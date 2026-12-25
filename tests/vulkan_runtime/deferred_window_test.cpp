@@ -68,8 +68,9 @@ struct FakeSink
     }
     // Where Cleaner UI's lists are emptied
     void EmitHudStart() { hudStarts.push_back(log.size()); }
+    void EmitHudCounts() { hudCounts.push_back(log.size()); }
 
-    std::vector<size_t> hudStarts;
+    std::vector<size_t> hudStarts, hudCounts;
 };
 
 using Window = xvk::DeferredWindow<FakeDispatch, FakeBarrier>;
@@ -110,7 +111,7 @@ void TestFlushAtEveryPosition()
 // Suite 2: Commit with map and without map preserves exact §5.3 order and middle steps.
 void TestCommitWithAndWithoutMap()
 {
-    auto runCommit = [](bool hasMap) {
+    auto runCommit = [](bool hasMap, bool hasFlowMap) {
         Window win;
         FakeSink sink;
         CHECK(win.Open(FakeDispatch{1u, 7423u}));
@@ -123,6 +124,8 @@ void TestCommitWithAndWithoutMap()
         rep.hasMap = hasMap;
         rep.preMapBarrier = FakeBarrier{900u, 0x11u};
         rep.motionMap = FakeDispatch{901u, 9001u};
+        rep.hasFlowMap = hasFlowMap;
+        rep.flowMap = FakeDispatch{905u, 9002u};
         rep.postMapBarrier = FakeBarrier{902u, 0x22u};
         rep.warp = FakeDispatch{903u, 7423u};
         rep.compose = FakeDispatch{904u, 7475u};
@@ -135,6 +138,7 @@ void TestCommitWithAndWithoutMap()
         if (hasMap) {
             expected.push_back({true, {}, rep.preMapBarrier});
             expected.push_back({false, rep.motionMap, {}});
+            if (hasFlowMap) expected.push_back({false, rep.flowMap, {}}); // next to it, before the same barrier
             expected.push_back({true, {}, rep.postMapBarrier});
         }
         expected.push_back({false, rep.warp, {}});
@@ -145,8 +149,10 @@ void TestCommitWithAndWithoutMap()
         expected.push_back({false, rep.compose, {}});
         CHECK(sink.log == expected);
     };
-    runCommit(false);
-    runCommit(true);
+    runCommit(false, false);
+    runCommit(true, false);
+    runCommit(true, true);
+    runCommit(false, true);
 }
 
 // Cleaner UI's passes: in order, each behind a barrier that comes after the one before it, the window's own steps as they were, and the
@@ -154,7 +160,7 @@ void TestCommitWithAndWithoutMap()
 void TestCommitWithCleanerUi()
 {
     const FakeBarrier between{950u, 0x33u};
-    const auto run = [&](std::vector<int> middle, uint32_t passCount, uint32_t composeCount, bool hasMask) {
+    const auto run = [&](std::vector<int> middle, uint32_t passCount, uint32_t composeCount, bool hasMask, bool hasBare) {
         Window win;
         FakeSink sink;
         CHECK(win.Open(FakeDispatch{1u, 7423u}));
@@ -172,6 +178,8 @@ void TestCommitWithCleanerUi()
         Window::HudPasses hud{};
         hud.hasMask = hasMask;
         hud.mask = FakeDispatch{910u, 1u};
+        hud.hasBare = hasBare;
+        hud.bare = FakeDispatch{911u, 1u};
         hud.passCount = passCount;
         for (uint32_t i = 0; i < passCount; ++i) hud.passes[i] = FakeDispatch{920u + i, 1u};
         hud.composeCount = composeCount;
@@ -199,6 +207,9 @@ void TestCommitWithCleanerUi()
         CHECK((at({false, hud.mask, {}}) != SIZE_MAX) == hasMask);
         const size_t ready = at({true, {}, rep.postMapBarrier});
         CHECK(!hasMask || at({false, hud.mask, {}}) < ready);
+        // By the game's picture: next to it, and its counts are copied right behind the barrier
+        CHECK((at({false, hud.bare, {}}) != SIZE_MAX) == hasBare && (!hasBare || at({false, hud.bare, {}}) < ready));
+        CHECK(sink.hudCounts == (hasBare ? std::vector<size_t>{ready + 1u} : std::vector<size_t>{}));
         CHECK(at({false, rep.warp, {}}) > ready);
         // XeFG's own composition isn't in it
         CHECK(at({false, rep.compose, {}}) == SIZE_MAX);
@@ -229,11 +240,12 @@ void TestCommitWithCleanerUi()
     };
     for (uint32_t passes = 0; passes <= 4; ++passes)
         for (uint32_t compositions = 1; compositions <= 3; ++compositions)
-            for (const bool mask : {false, true}) {
-                run({}, passes, compositions, mask);
-                run({1, 0, 1, 0, 1, 0, 1, 0, 1, 0}, passes, compositions, mask);
-                run({0, 0, 1, 0, 0, 0, 1, 1, 0}, passes, compositions, mask);
-                run({1, 1}, passes, compositions, mask);
+            for (const int beside : {0, 1, 2, 3}) {
+                const bool mask = (beside & 1) != 0, bare = (beside & 2) != 0;
+                run({}, passes, compositions, mask, bare);
+                run({1, 0, 1, 0, 1, 0, 1, 0, 1, 0}, passes, compositions, mask, bare);
+                run({0, 0, 1, 0, 0, 0, 1, 1, 0}, passes, compositions, mask, bare);
+                run({1, 1}, passes, compositions, mask, bare);
             }
 
     // Next to the network's dispatches, not in a row of their own after them
@@ -307,7 +319,7 @@ void TestCapacitySecondWarpAndReasons()
 
     // Exercise every §3 flush reason through a minimal driver wrapper.
     const char* kReasons[] = {
-        "fail", "close", "stale_begin", "copy", "clear", "query", "tensor",
+        "fail", "close", "stale_begin", "copy", "clear", "query",
         "aliasing", "second_warp", "too_long", "conflict_warp_image",
         "conflict_source", "conflict_unknown", "no_match", "resource_init",
     };

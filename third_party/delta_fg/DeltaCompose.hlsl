@@ -12,7 +12,8 @@ cbuffer ComposeMapParams : register(b0)
     float4 cells;
     float4 motionScale;
     int4 motionOrigin;
-    uint4 pad0[3]; // never a scalar array here: each element takes 16 bytes
+    float4 flowFrame; // DeltaFlow.hlsli
+    uint4 pad0[2]; // never a scalar array here: each element takes 16 bytes
     uint mapStride; // word 60
     uint mapRows;   // word 61
     uint2 pad1;
@@ -23,7 +24,7 @@ Texture2D<uint4> net : register(t0);
 StructuredBuffer<uint4> d18 : register(t5);
 StructuredBuffer<float4> d19 : register(t6);
 StructuredBuffer<float4> d20 : register(t7);
-#ifdef STORED // tools/D3D12ComposeCompare only: read what the warp stored, as XeFG's own pass does
+#ifdef STORED // tools/D3D12ComposeCompare only: read what the warp stored, as XeFG's own pass does (PACKED: as the one of 8-bit outputs)
 Texture2D<float4> storedOpticalA : register(t1);
 Texture2D<float4> storedOpticalB : register(t2);
 Texture2D<float4> storedMotionA : register(t3);
@@ -54,27 +55,28 @@ SamplerState bilinear : register(s0);
 #define MAP_ROWS mapRows
 #define DELTA_MOTION_MAP_READER
 #include "DeltaMotionMap.hlsli"
+#include "DeltaFlow.hlsli"
 
 void optical(uint2 q, out float4 A, out float4 B)
 {
     const uint2 fmx = flowLast.xy;
     const uint pitch = flowLast.z & 0xFFFFu;
     const uint lastRow = flowLast.y & 0xFFFFu;
-    const float2 fp = (float2(fmx) / flowStep.xy) * float2(q);
+    const float2 fp = flowCells(float2(q).xyxy).xy;
     float2 f = frac(fp);
     uint2 f0 = uint2(fp);
     if (f0.x >= fmx.x) { f0.x = fmx.x - 1u; f.x = 1.0f; }
-    const float2 g = 1.0f - f;
     const uint ia = (pitch * min(f0.y, lastRow) + f0.x) * 2u;
     const uint ic = (pitch * min(f0.y + 1u, lastRow) + f0.x) * 2u;
     const uint4 ab = fd.Load4(ia * 4u);
     const uint4 cd = fd.Load4(ic * 4u);
-    const float4 flow =
-        ((float4(UnpackHalf2x16(ab.z), UnpackHalf2x16(ab.w)) * (g.y * f.x) +
-          float4(UnpackHalf2x16(ab.x), UnpackHalf2x16(ab.y)) * (g.y * g.x)) +
-         float4(UnpackHalf2x16(cd.x), UnpackHalf2x16(cd.y)) * (g.x * f.y)) +
-        float4(UnpackHalf2x16(cd.z), UnpackHalf2x16(cd.w)) * (f.y * f.x);
-    const float4 op = inverse * (flowStep.z * flow + (float2(q) + 0.5f).xyxy);
+    const float2 here = float2(q) + 0.5f;
+    float4 op;
+    [branch]
+    if (FLOW_MOVED)
+        op = flowMoved(ab, cd, f, here);
+    else
+        op = flowOwn(ab, cd, f, here);
     A = warpA.SampleLevel(bilinear, op.xy, 0.0f);
     B = warpB.SampleLevel(bilinear, op.zw, 0.0f);
 }
@@ -132,7 +134,11 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     _612 = storedOpticalA.Load(at);
     _617 = storedOpticalB.Load(at);
     _602 = storedMotionA.Load(at);
+#ifdef PACKED
+    _607 = float4(_612.w, _617.w, _602.w, 0.0f);
+#else
     _607 = storedMotionB.Load(at);
+#endif
 #else
     motionWarps(q, _602, _607);
     optical(q, _612, _617);

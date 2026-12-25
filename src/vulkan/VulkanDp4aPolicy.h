@@ -126,6 +126,7 @@ struct SpirvBinding
 {
 	uint32_t binding = 0u;
 	DescriptorType type = DescriptorType::Unknown;
+	bool arrayed = false; // an image that is read or written as an array of layers: Vulkan wants a view of that kind
 };
 
 struct SpirvInterface
@@ -167,6 +168,7 @@ inline SpirvInterface InspectSpirvInterface(const uint32_t* words, size_t wordCo
 	std::unordered_map<uint32_t, bool> isBufferBlock;
 	std::unordered_map<uint32_t, bool> isBlock;
 	std::unordered_map<uint32_t, uint32_t> imageSampled; // id -> sampled operand (1=sampled, 2=storage)
+	std::unordered_map<uint32_t, bool> imageArrayed;
 	std::unordered_map<uint32_t, bool> isSamplerType;
 	std::unordered_map<uint32_t, uint32_t> arrayElemType;
 	std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> ptrInfo; // id -> (storageClass, pointee)
@@ -200,7 +202,10 @@ inline SpirvInterface InspectSpirvInterface(const uint32_t* words, size_t wordCo
 			break;
 		case kOpTypeImage:
 			if (len >= 9u)
+			{
 				imageSampled[words[idx + 1u]] = words[idx + 7u];
+				imageArrayed[words[idx + 1u]] = words[idx + 5u] == 1u;
+			}
 			break;
 		case kOpTypeSampler:
 			if (len >= 2u)
@@ -208,7 +213,10 @@ inline SpirvInterface InspectSpirvInterface(const uint32_t* words, size_t wordCo
 			break;
 		case kOpTypeSampledImage:
 			if (len >= 3u)
+			{
 				imageSampled[words[idx + 1u]] = 1u;
+				imageArrayed[words[idx + 1u]] = imageArrayed[words[idx + 2u]];
+			}
 			break;
 		case kOpTypeArray:
 		case kOpTypeRuntimeArray:
@@ -242,7 +250,7 @@ inline SpirvInterface InspectSpirvInterface(const uint32_t* words, size_t wordCo
 		return typeId;
 	};
 
-	std::map<uint32_t, DescriptorType> dedup;
+	std::map<uint32_t, SpirvBinding> dedup;
 	for (const auto& [varId, info] : vars)
 	{
 		const uint32_t ptrTypeId = info.first;
@@ -281,12 +289,12 @@ inline SpirvInterface InspectSpirvInterface(const uint32_t* words, size_t wordCo
 		}
 
 		if (dtype != DescriptorType::Unknown)
-			dedup[bIt->second] = dtype;
+			dedup[bIt->second] = { bIt->second, dtype, sc == kScUniformConstant && imageArrayed[pointee] };
 	}
 
 	out.bindings.reserve(dedup.size());
-	for (const auto& [b, t] : dedup)
-		out.bindings.push_back({ b, t });
+	for (const auto& [b, binding] : dedup)
+		out.bindings.push_back(binding);
 	out.valid = true;
 	return out;
 }

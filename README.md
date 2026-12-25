@@ -222,6 +222,22 @@ Loaded by OptiScaler from `custom\<name>\dlssg`, the dll adds a **dlssg-to-xefg*
 and its settings, kept in `[Plugin.<name>]` of `OptiScaler.ini`. Its **Vulkan** block shows the runtime's state (idle, ready, active
 or unavailable and why), the hooks, and the Vulkan models found next to the dll.
 
+### Ray reconstruction for Radeon
+
+In DX12 games with DLSS Ray Reconstruction, **FSR Ray Regeneration (Experimental, DX12, RX 9000)** under *Ray reconstruction*
+(`RayReconstruction=true`) lets AMD's denoiser take the noise out of the ray tracing, and FSR upscales the picture then. It is off until you turn it on.
+It has only been run on Windows' software renderer with stand-ins for AMD's dlls, never on a Radeon.
+
+- It needs an RX 9000, a driver that has FSR Ray Regeneration, and an OptiScaler that takes ray reconstruction from plugins (plugin API 3). The tab says
+  what is missing.
+- `amd_fidelityfx_denoiser_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` are AMD's and not in the package. Take them from the
+  [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and put them beside this mod's dll or beside OptiScaler's. The mod copies
+  the second one to `amd_fidelityfx_upscaler_dx12_rr.dll`, as OptiScaler would take the first name for its own.
+- Restart the game, pick **FSR Ray Regeneration** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the game.
+- *The denoiser's stability* (`RayReconstructionStability`, 0 to 100, 50 by default, `-1` for AMD's own, which is 100): lower keeps reflections sharper and follows changing light faster, higher flickers less.
+  *Detail that isn't denoised* (`RayReconstructionDetail`, 0 to 50) keeps hair, foliage and ripples, and some of the noise. Both count at once.
+- A game that doesn't give its camera, normals or albedos gets an upscaled picture without a denoiser, and the tab says so.
+
 ### Frame Warp with XeFG's output
 
 With **FG Output** set to XeFG, **Turn the frames with the mouse (Frame Warp, experimental)** under *Pacing & latency* (`HostFrameWarp=1`)
@@ -243,6 +259,29 @@ XeFG makes a picture's frames only after the last frame before it was shown. Fro
 needs longer for the first frame than one of these steps makes the whole game slower. **Don't hold the game back (3x and more, experimental)**
 under *Pacing & latency* (`HostPacingYields=1`) makes the steps a little shorter while that happens: the game keeps more of its rate, and one gap
 in each group is a little longer than the others. It is off until you turn it on. Compare the game's own frame rate with and without it.
+
+### NVIDIA DLSS: dll and presets
+
+On NVIDIA cards, in games that have DLSS Super Resolution or Ray Reconstruction, **Change the game's DLSS (experimental)** under *NVIDIA DLSS: dll
+and presets* (`NvDlss=1`) does two things. It is off until you turn it on, and needs one restart of the game then.
+
+- **A newer dll.** Put `nvngx_dlss.dll` (Super Resolution) or `nvngx_dlssd.dll` (Ray Reconstruction) beside this mod's dll. It is loaded instead of the
+  game's if it is newer and signed by NVIDIA; the game's files stay as they are. The mod brings none of NVIDIA's files. `NvDlssDlls=0` turns this
+  part off.
+- **The preset**, which is the network that NVIDIA's dll runs: J, K, L or M for Super Resolution (`NvDlssPreset=10` to `13`), D, E or F for Ray
+  Reconstruction (`NvDlssdPreset=4` to `6`), `0` for the game's. Another one counts at once in most games. Where the NVIDIA app sets a preset, that one
+  stays until the next start of the game if none was picked here before.
+
+The menu shows which version runs, whose it is and with which preset, and why the dll in the mod's folder isn't used if it isn't. Games with an online
+anti-cheat may not allow a changed dll.
+
+### Ray queries 32 lanes wide on Vulkan
+
+For AMD cards in Vulkan games that trace rays in compute shaders: **Game's ray queries 32 lanes wide (Vulkan, AMD, Experimental)** under *Performance
+(same image)* (`VkRayQueryWave32=1`, or the environment variable `XEFG_VK_RT_WAVE32=1`) asks the driver for 32 lanes for those shaders, where it picks
+32 or 64 by itself. It is off until you turn it on and counts from the next start of the game. Shaders whose result can depend on the width, and cards
+that only know one, are left alone, and so is any shader that the driver doesn't take that way. Nobody has measured yet whether it helps: compare the
+frame rate with and without it.
 
 ## Build
 
@@ -296,6 +335,22 @@ deleting the fatbin. `CudaRoot` is only for rebuilding the kernels from source w
 overwrites the extracted fatbin in the build output. The same fatbin serves the Vulkan route, see
 [Tensor cores (NVIDIA)](#tensor-cores-nvidia); `tests/vulkan_runtime/check_layer_tables.py --fatbin <file>` checks it (the pinned
 SHA-256, all 16 kernels) and that the two routes' layer tables agree, `build.yml` runs it on the build's output.
+
+### The network in one chain (experimental)
+
+**Network in one chain (DX12, RTX, Experimental)** in the menu (`CudaChain` in OptiScaler.ini, or the environment variable
+`XEFG_CUDA_CHAIN`, `1` or `0`) runs the U-Net of the ported model as 18 kernels in memory of their own, which hand their results on
+without XeFG's textures in between, and the first layer of the two flow nets on tensor cores as well. Which kernels run depends on
+the card (RTX 50, RTX 30 and 40, RTX 20) and on the resolution. It is off by default: nobody has measured it on a card.
+
+The image stays the same. The card first runs a test kernel with a known answer, then the chain runs beside the layers it is to
+replace and every texel is compared. Only then does it take over. When anything differs, or the driver refuses something, it stays
+off until the next start and the menu and the log (`cuda_chain`) say why. It takes more memory: 42 MB at 1080p, 71 MB at 1440p,
+158 MB at 4K. The kernels are in `xefg_mfg_programs\xefg_cuda_chain.fatbin`; without that file it says so and stays off. If the game
+crashes during its first launches, the whole CUDA path is off at the next start, as after a crash in the layers' own kernels.
+
+To compare, stand still in one scene, wait until the menu says `on`, then note the FPS with the option on, off, off and on again.
+**Measure features** in the menu does this by itself and lists it as `cuda_chain`, see [Measuring features in-game (M1)](#measuring-features-in-game-m1).
 
 ### Trying the tensor-core path
 

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -182,8 +183,6 @@ namespace
 		g.envOverride = -1;
 		g.iniEnabled = true;
 		g.isVulkanRoute = false;
-		g.isXmxPort = false;
-		g.vendorId = kOpticalD3d12VendorAmd;
 		g.shaderModel = kOpticalD3d12MinShaderModel;
 		g.waveLaneMin = 32;
 		g.waveLaneMax = 64;
@@ -210,18 +209,12 @@ namespace
 			t.envOverride = 1;
 			const auto d = EvaluateOpticalD3d12Gate(t);
 			CHECK(d.enabled);
-			t.vendorId = 0x10DEu;
-			const auto d2 = EvaluateOpticalD3d12Gate(t);
-			CHECK(!d2.enabled);
-			CHECK(std::string_view(d2.reason) == "not_amd");
 		}
 		{
 			OpticalD3d12GateInputs allBad{};
 			allBad.envOverride = 0;
 			allBad.iniEnabled = false;
 			allBad.isVulkanRoute = true;
-			allBad.isXmxPort = true;
-			allBad.vendorId = 0x8086u;
 			allBad.shaderModel = 0x62u;
 			allBad.waveLaneMin = 64u;
 			allBad.waveLaneMax = 64u;
@@ -235,10 +228,6 @@ namespace
 			allBad.iniEnabled = true;
 			CHECK(std::string_view(EvaluateOpticalD3d12Gate(allBad).reason) == "vulkan_route");
 			allBad.isVulkanRoute = false;
-			CHECK(std::string_view(EvaluateOpticalD3d12Gate(allBad).reason) == "xmx_port");
-			allBad.isXmxPort = false;
-			CHECK(std::string_view(EvaluateOpticalD3d12Gate(allBad).reason) == "not_amd");
-			allBad.vendorId = kOpticalD3d12VendorAmd;
 			CHECK(std::string_view(EvaluateOpticalD3d12Gate(allBad).reason) == "sm");
 			allBad.shaderModel = kOpticalD3d12MinShaderModel;
 			CHECK(std::string_view(EvaluateOpticalD3d12Gate(allBad).reason) == "wave");
@@ -285,10 +274,192 @@ namespace
 		CHECK(OpticalMapStride(1920u / 2u) == 962u);
 		CHECK(OpticalMapRows(1080u / 2u) == 542u);
 
-		// Only DXGI_FORMAT_R10G10B10A2_UNORM (24) maps to kOpticalVkFormatRgb10A2
+		// XeFG's formats, and nothing else
 		CHECK(DxgiToOpticalVkFormat(24u) == VulkanPolicy::kOpticalVkFormatRgb10A2);
-		CHECK(DxgiToOpticalVkFormat(28u) == 0u);
+		CHECK(DxgiToOpticalVkFormat(28u) == VulkanPolicy::kOpticalVkFormatRgba8);
+		CHECK(DxgiToOpticalVkFormat(29u) == VulkanPolicy::kOpticalVkFormatRgba8Srgb);
+		CHECK(DxgiToOpticalVkFormat(87u) == VulkanPolicy::kOpticalVkFormatBgra8);
+		CHECK(DxgiToOpticalVkFormat(91u) == VulkanPolicy::kOpticalVkFormatBgra8Srgb);
 		CHECK(DxgiToOpticalVkFormat(10u) == 0u);
+		CHECK(DxgiToOpticalVkFormat(27u) == 0u);
+	}
+
+	// XeFG's ten warps: which is which, and what the checks and the constants make of each
+	void TestWarpKinds()
+	{
+		using namespace OpticalD3d12Policy;
+		for (const auto& k : kWarpKinds)
+		{
+			const std::string_view sha = k.sha256;
+			CHECK(sha.size() == 8u);
+			CHECK(IsWarpSize(k.bytes));
+			CHECK(FindWarpKind(k.program).bytes == k.bytes);
+			CHECK(FindWarpKind(k.bytes, sha).program == k.program);
+			CHECK(FindWarpKind(k.bytes + 4u, sha).program == 0u);
+			CHECK(!(k.model16 && k.fullMotion) && !(k.normalDepth && k.fullMotion));
+		}
+		CHECK(!IsWarpSize(6108u) && !IsWarpSize(6032u));
+		CHECK(FindWarpKind(42068u, "00000000").program == 0u);
+		CHECK(FindWarpKind(0u).program == 0u);
+		CHECK(FindWarpKind(7478u).model16 && FindWarpKind(7478u).packed && FindWarpKind(7478u).normalDepth);
+
+		uint32_t w[51]{}, n[51]{};
+		for (uint32_t i = 0; i < 51u; ++i) w[i] = 100u + i;
+		NormalizeWarpWords(FindWarpKind(7423u), w, n);
+		CHECK(std::memcmp(w, n, sizeof(w)) == 0);
+		NormalizeWarpWords(FindWarpKind(7472u), w, n);
+		CHECK(std::memcmp(w, n, 47u * 4u) == 0);
+		CHECK(n[47] == w[50] && n[48] == w[47] && n[50] == w[49]); // scale, HDR, time
+		NormalizeWarpWords(FindWarpKind(7430u), w, n);
+		CHECK(n[22] == 0u && n[23] == 0u && n[21] == w[21] && n[50] == w[50]);
+
+		// An 8-bit output: three images, whose frames may be read as sRGB. And one of an odd size
+		ValidFixture fx;
+		fx.Init(1366, 768, 683, 384, 0);
+		CHECK(std::string_view(VulkanPolicy::CheckOpticalWarp(fx.warpIn).reason) == "unsupported_size"); // Vulkan has four sizes
+		fx.warpIn.anySize = true;
+		CHECK(VulkanPolicy::CheckOpticalWarp(fx.warpIn).ok);
+		fx.warpIn.packed = fx.compIn.packed = true;
+		CHECK(std::string_view(VulkanPolicy::CheckOpticalWarp(fx.warpIn).reason) == "frame_format");
+		fx.warpIn.frameA = MakeTex(0x1002, 1366, 768, 29u, true);
+		fx.warpIn.frameB = MakeTex(0x1003, 1366, 768, 91u, true);
+		CHECK(std::string_view(VulkanPolicy::CheckOpticalWarp(fx.warpIn).reason) == "warp_uav_format");
+		for (int i = 0; i < 3; ++i) fx.compIn.warpU[i] = fx.compIn.compT[i] = fx.warpIn.u[i] = MakeTex(0x2001 + i, 1366, 768, 28u);
+		fx.compIn.warpU[3] = fx.compIn.compT[3] = fx.warpIn.u[3] = {};
+		CHECK(VulkanPolicy::CheckOpticalWarp(fx.warpIn).ok);
+		fx.compIn.t0WrittenInWindow = true;
+		CHECK(std::string_view(VulkanPolicy::CheckOpticalComposition(fx.compIn).reason) == "output_format");
+		fx.compIn.outU0 = MakeTex(0x4001, 1366, 768, 29u, true);
+		CHECK(std::string_view(VulkanPolicy::CheckOpticalComposition(fx.compIn).reason) == "output_format"); // written as what it is
+		fx.compIn.outU0 = MakeTex(0x4001, 1366, 768, 87u, true);
+		CHECK(VulkanPolicy::CheckOpticalComposition(fx.compIn).ok);
+		fx.warpIn.packed = false;
+		CHECK(!VulkanPolicy::CheckOpticalWarp(fx.warpIn).ok);
+
+		ValidFixture odd;
+		odd.Init(1367, 769, 683, 385, 0);
+		odd.warpIn.anySize = true;
+		CHECK(std::string_view(VulkanPolicy::CheckOpticalWarp(odd.warpIn).reason) == "half_size");
+		odd.wWords[28] = odd.wWords[30] = 684u;
+		odd.wWords[29] = odd.wWords[31] = 385u;
+		odd.warpIn.x = 86u;
+		odd.warpIn.y = 25u;
+		CHECK(VulkanPolicy::CheckOpticalWarp(odd.warpIn).ok);
+		CHECK(VulkanPolicy::OpticalComposeQuadAllowed(0u, 0u, 1367u, 769u, true));
+		CHECK(!VulkanPolicy::OpticalComposeQuadAllowed(0u, 0u, 1367u, 769u));
+		CHECK(!VulkanPolicy::OpticalComposeQuadAllowed(3u, 0u, 1367u, 769u, true));
+		{
+			auto sm = std::make_unique<OpticalD3d12StateMachine>();
+			sm->BeginExecute(false, 0x5000);
+			CHECK(sm->OnWarp(odd.warpIn, odd.mapIn, 0, false, false).emitIndirect);
+			sm->OnBarrierTransition(0x7070, kStateUnorderedAccess, kStateNonPixelShaderResource, false);
+			const auto c = sm->OnCompose(odd.compIn, 0x7070);
+			CHECK(c.emitNewCompose && c.useQuads && c.quadArgs.x == 86u && c.quadArgs.y == 49u);
+		}
+
+		// Motion vectors of the output's size: each pixel has its own, and there's no depth
+		ValidFixture full;
+		full.Init(1920, 1080, 1920, 1080, 0);
+		full.mapIn.fullMotion = true;
+		full.mapIn.depth = {};
+		CHECK(std::string_view(VulkanPolicy::CheckMotionMap(full.mapIn).reason) == "mv_full_dims"); // w[18..19] aren't set
+		full.wWords[49] = 1u;
+		CHECK(VulkanPolicy::CheckMotionMap(full.mapIn).ok);
+		full.wWords[49] = 0u;
+		full.wWords[18] = VulkanPolicy::OpticalFloatToUintBits(1.0f / 1920.0f);
+		full.wWords[19] = VulkanPolicy::OpticalFloatToUintBits(1.0f / 1080.0f);
+		CHECK(VulkanPolicy::CheckMotionMap(full.mapIn).ok);
+		full.wWords[16] = 960u;
+		CHECK(!VulkanPolicy::CheckMotionMap(full.mapIn).ok);
+
+		// Model 16's flow map
+		CHECK(FlowMapBytes(480u, 270u) == 480ull * 270ull * 8ull);
+		CHECK(!FlowMapGridAllowed(1u, 270u) && !FlowMapGridAllowed(480u, 1u) && FlowMapGridAllowed(2u, 2u));
+		uint32_t gx = 0, gy = 0;
+		FlowMapGroups(481u, 270u, gx, gy);
+		CHECK(gx == 61u && gy == 34u);
+		ValidFixture m16;
+		m16.Init(1920, 1080, 960, 540, 0);
+		m16.wWords[36] = 480u;
+		m16.wWords[37] = 270u;
+		m16.wWords[46] = 512u;
+		m16.wWords[47] = VulkanPolicy::OpticalFloatToUintBits(4.0f);
+		auto word = [](uint32_t v) { return VulkanPolicy::OpticalUintBitsToFloat(v); };
+		uint32_t cb[64]{};
+		PackD3d12FlowMapCbv(m16.wWords.data(), cb);
+		CHECK(cb[0] == 480u && cb[1] == 270u && cb[2] == 512u);
+		CHECK(word(cb[4]) == 0.5f && word(cb[5]) == 0.5f); // 0.25 cells in a pixel, times 4, at half the time
+		PackD3d12WarpMapCbv(m16.wWords.data(), cb, true);
+		CHECK(word(cb[8]) == 1920.0f && word(cb[9]) == 1080.0f && cb[12] == 479u && cb[14] == 480u);
+		PackD3d12WarpMapCbv(m16.wWords.data(), cb);
+		CHECK(word(cb[8]) == 1919.0f && cb[14] == 512u);
+		// The compositions and Cleaner UI's passes read the same map, and know by the output's size behind their constants that it is one
+		const auto readsMap = [&](const uint32_t* step, const uint32_t* last, const uint32_t* frame) {
+			return word(step[0]) == 1920.0f && word(step[1]) == 1080.0f && word(step[3]) == 0.5f && last[0] == 479u && last[1] == 269u && last[2] == 480u &&
+				word(frame[0]) == 1920.0f && word(frame[1]) == 1080.0f;
+		};
+		uint32_t c[18]{};
+		PackD3d12ComposeMapCbv(c, m16.wWords.data(), cb, true);
+		CHECK(readsMap(cb + 24, cb + 28, cb + 48));
+		PackD3d12ComposeMapCbv(c, m16.wWords.data(), cb);
+		CHECK(cb[48] == 0u && cb[49] == 0u && word(cb[24]) == 1919.0f && cb[30] == 512u && word(cb[26]) == 4.0f);
+		uint32_t hud[64]{};
+		PackD3d12HudWarpCbv(m16.wWords.data(), 0x105u, true, hud, true);
+		CHECK(readsMap(hud + 24, hud + 28, hud + 48) && hud[31] == 0x105u);
+		PackD3d12HudWarpCbv(m16.wWords.data(), 0x105u, true, hud);
+		CHECK(hud[48] == 0u && word(hud[24]) == 1919.0f && hud[30] == 512u);
+
+		// Sharper motion from the splat of XeFG's warp: only one that has a cell for each vector, whole, and as the warp has read it
+		{
+			const uint32_t* w = m16.wWords.data();
+			D3d12DescriptorInfo splat{};
+			splat.resource = 0x6060;
+			splat.isBuffer = true;
+			splat.gpuVa = 0x40000u;
+			splat.bytes = 960ull * 540ull * 8ull;
+			const auto says = [&](const D3d12DescriptorInfo& d, bool untouched, const char* what) { return std::strcmp(CheckXefgSplat(w, d, untouched), what) == 0; };
+			CHECK(says(splat, true, "ok") && says(splat, false, "splat_touched"));
+			auto other = splat;
+			other.bytes -= 4u;
+			CHECK(says(other, true, "splat_size"));
+			other = splat;
+			other.gpuVa = 0u;
+			CHECK(says(other, true, "splat_view"));
+			other = splat;
+			other.isBuffer = false;
+			CHECK(says(other, true, "splat_view"));
+			CHECK(says({}, true, "splat_view"));
+			auto scaled = m16.wWords;
+			scaled[16] = 480u;
+			CHECK(std::strcmp(CheckXefgSplat(scaled.data(), splat, true), "grid_scale") == 0);
+			scaled = m16.wWords;
+			scaled[16] = scaled[17] = scaled[12] = scaled[13] = 0u;
+			CHECK(std::strcmp(CheckXefgSplat(scaled.data(), splat, true), "grid_scale") == 0);
+
+			// The rows of this mod's columns are a cell longer. Nothing else of the constants changes, bar the jitter
+			uint32_t columns[64]{}, xefg[64]{};
+			const uint32_t jitter[2] = { VulkanPolicy::OpticalFloatToUintBits(0.25f), VulkanPolicy::OpticalFloatToUintBits(-0.125f) };
+			PackD3d12ComposeMapCbv(c, w, columns, true);
+			std::copy(std::begin(columns), std::end(columns), xefg);
+			SetXefgSplat(w, jitter, xefg);
+			CHECK(columns[18] == 961u && xefg[18] == 960u && columns[19] == 540u && word(xefg[16]) == 0.25f && word(xefg[17]) == -0.125f);
+			for (int i = 0; i < 64; ++i)
+				CHECK(i == 16 || i == 17 || i == 18 || columns[i] == xefg[i]);
+		}
+
+		// XeFG may use the memory of model 16's flow again before the composition, which reads the map of it
+		for (const bool copied : { false, true })
+		{
+			ValidFixture t;
+			t.Init(1920, 1080, 960, 540, 0);
+			t.warpIn.flowCopied = copied;
+			auto sm = std::make_unique<OpticalD3d12StateMachine>();
+			sm->BeginExecute(false, 0x5000);
+			CHECK(sm->OnWarp(t.warpIn, t.mapIn, 0, false, false).emitIndirect);
+			sm->OnBarrierTransition(t.warpIn.flow.handle, kStateNonPixelShaderResource, kStateUnorderedAccess, false);
+			sm->OnBarrierTransition(0x7070, kStateUnorderedAccess, kStateNonPixelShaderResource, false);
+			CHECK(sm->OnCompose(t.compIn, 0x7070).emitNewCompose == copied);
+		}
 	}
 
 	void TestRingRetirementAndExhaustion()
@@ -582,10 +753,14 @@ namespace
 		CHECK(SlotTripletByteOffset(SlotTriplet::Near) == 8u * 12u);
 		CHECK(SlotTripletByteOffset(SlotTriplet::Tiles) == 9u * 12u);
 
-		// 2. Buffer sizing (r4 lists buffer: 64 + (tx*ty*5 + tx*2 + 4)*4)
+		// 2. Buffer sizing (the lists, 64 + (tx*ty*5 + tx*2)*4, and what DeltaHudBare.hlsl has after them, as the last of DeltaHudApart.hlsli's goes)
 		const uint32_t tx = (1920u + 15u) / 16u; // 120
 		const uint32_t ty = (1080u + 15u) / 16u; // 68
-		CHECK(HudListsBytes(tx, ty) == 64ull + (uint64_t(tx) * ty * 5ull + uint64_t(tx) * 2ull + 4ull) * 4ull);
+		CHECK(HudCountsAt(tx, ty) == 64ull + (uint64_t(tx) * ty * 5ull + uint64_t(tx) * 2ull) * 4ull);
+		CHECK(HudListsBytes(tx, ty) == HudCountsAt(tx, ty) + (13ull + 1ull + uint64_t(tx) * ty * 9ull) * 4ull);
+		CHECK(HudListsBytes(tx, ty) == VulkanPolicy::DeltaHudListsBytes(1920u, 1080u) && HudCountsAt(tx, ty) == VulkanPolicy::DeltaHudCountsAt(1920u, 1080u));
+		CHECK(HudSmallBytes(tx, ty) == uint64_t(tx) * ty * 16ull); // 4 x 4 of a byte each
+		CHECK(HudSwayBytes(tx, ty) == uint64_t(tx) * ty * 8ull);
 		CHECK(HudMaskBytes(1920u, 1080u) == uint64_t(960u) * 540u * 4ull);
 		CHECK(HudWideBytes(1920u, 1080u) == uint64_t(480u) * 270u * 4ull);
 		CHECK(HudWaysBytes(tx, ty) == uint64_t(tx) * ty * 4ull);
@@ -607,6 +782,28 @@ namespace
 		PackD3d12HudWarpCbv(w, 0x002u, false, cbHud);
 		CHECK(cbHud[10] == 0u);
 		CHECK(cbHud[31] == 0x002u);
+		// By the game's pictures without interface: words that nothing else has
+		CHECK(cbHud[0] == 0u && cbHud[1] == 0u && cbHud[52] == 0u && cbHud[53] == 0u);
+		SetHudPicture(1921u, HudPicture::Rgb10A2, cbHud);
+		CHECK(cbHud[52] == 7936u && HudPicturePitch(1920u) == 7680u && HudPictureBytes(1920u, 1080u) == 7680ull * 1080ull && cbHud[53] == 2u);
+		SetHudBare(1u, true, true, true, 0x107u, cbHud);
+		CHECK(cbHud[0] == 2u && cbHud[1] == 7u && cbHud[31] == 0x107u);
+		SetHudBare(0u, true, false, false, 7u, cbHud);
+		CHECK(cbHud[0] == 0u && cbHud[1] == 1u && cbHud[31] == 7u);
+		SetHudBare(1u, false, true, true, 7u, cbHud); // only looked at: no list of what moves, and nothing goes by it
+		CHECK(cbHud[0] == 2u && cbHud[1] == 0u);
+		// Their formats, by DXGI's numbers: R8G8B8A8, B8G8R8A8 and R10G10B10A2, typed or not, and none that isn't the bits of the shown one
+		CHECK(HudPictureOf(27u) == HudPicture::Rgba8 && HudPictureOf(28u) == HudPicture::Rgba8 && HudPictureOf(29u) == HudPicture::Rgba8);
+		CHECK(HudPictureOf(87u) == HudPicture::Bgra8 && HudPictureOf(90u) == HudPicture::Bgra8 && HudPictureOf(91u) == HudPicture::Bgra8);
+		CHECK(HudPictureOf(23u) == HudPicture::Rgb10A2 && HudPictureOf(24u) == HudPicture::Rgb10A2);
+		CHECK(HudPictureOf(10u) == HudPicture::None && HudPictureOf(26u) == HudPicture::None && HudPictureOf(0u) == HudPicture::None);
+		for (uint32_t format = 0u; format < 133u; ++format)
+		{
+			const uint32_t copied = HudPictureCopyFormat(format);
+			CHECK(HudPictureOf(copied) == HudPictureOf(format) && copied != 23u && copied != 27u && copied != 90u && copied != 92u); // typed, of the same kind
+			CHECK(HudShownFormat(format) == (format == 28u || format == 87u || format == 24u));
+			CHECK(!HudShownFormat(format) || HudPictureOf(format) != HudPicture::None);
+		}
 
 		// 4. SlotRing::CommitHud leaves HUD triplets 0 on abandon and writes non-zero on commit
 		SlotRing ring{};
@@ -638,12 +835,21 @@ namespace
 		g.quads = false;
 		CHECK(!EvaluateCleanerUiGate(g).usable && std::strcmp(EvaluateCleanerUiGate(g).reason, "not_quads") == 0);
 		g.quads = true;
+		g.oddSize = true;
+		CHECK(!EvaluateCleanerUiGate(g).usable && std::strcmp(EvaluateCleanerUiGate(g).reason, "odd_size") == 0);
+		g.oddSize = false;
 		g.opticalCommitting = false;
 		CHECK(!EvaluateCleanerUiGate(g).usable && std::strcmp(EvaluateCleanerUiGate(g).reason, "no_optical_commit") == 0);
 		g.opticalCommitting = true;
 		g.crashLatched = true;
 		dec = EvaluateCleanerUiGate(g);
 		CHECK(!dec.usable && !dec.active);
+
+		// 5b. A latch goes when what armed it hasn't been in a frame for a while, but never one that is there for making pipelines
+		CHECK(!CrashLatchIdle(true, false, false, 5u, 1000u + kOpticalD3d12LatchIdleExecutes, 1000u));
+		CHECK(CrashLatchIdle(true, false, false, 5u, 1001u + kOpticalD3d12LatchIdleExecutes, 1000u));
+		CHECK(!CrashLatchIdle(true, false, true, 5u, 5000u, 1000u) && !CrashLatchIdle(true, false, false, 0u, 5000u, 0u));
+		CHECK(!CrashLatchIdle(false, false, false, 5u, 5000u, 1000u) && !CrashLatchIdle(true, true, false, 5u, 5000u, 1000u));
 
 		// 6. The stamp: never 0, what fresh buffers have, nor above 8 bits, and 255 pairs until it comes back
 		uint32_t stamp = 0;
@@ -667,6 +873,108 @@ namespace
 		CHECK(HudHistoryValid(NextHudPair(NextHudPair(7u, true), false), NextHudPair(7u, true), true, true));
 	}
 } // namespace
+
+// Whether the game's picture without interface is of use, by what the GPU counts of it
+void TestHudBareWatch()
+{
+	using namespace OpticalD3d12Policy;
+	constexpr uint32_t kTiles = 8160u; // 1920 x 1080
+	struct Gpu
+	{
+		uint32_t counts[VulkanPolicy::kHudBareCounts]{};
+		// A pair of real frames: tiles that moved, of them the ones that differ, and what goes along with the scene (less than 0: what doesn't)
+		void Pair(uint32_t moved, uint32_t differ, int32_t along, uint32_t late = 0u)
+		{
+			counts[0] += differ; counts[1] += 1u; counts[2] += moved; counts[3] += uint32_t(along); counts[10] += late;
+		}
+	};
+	const auto run = [&](HudBareWatch& watch, Gpu& gpu, uint32_t pairs, uint32_t moved, uint32_t differ, int32_t along, uint32_t late = 0u) {
+		uint32_t looks = 0u;
+		for (uint32_t i = 0; i < pairs; ++i)
+		{
+			if (watch.Use() || watch.Look()) gpu.Pair(moved, differ, along, late); // it's counted only when somebody goes by it
+			watch.Pair(gpu.counts, kTiles);
+			looks += watch.Look() ? 1u : 0u;
+		}
+		return looks;
+	};
+	{
+		// A fine one: known after some movement, and soon where the interface stays while the scene goes far
+		HudBareWatch watch, fast; Gpu gpu, quick;
+		CHECK(watch.Use() && !watch.Known() && !watch.Look() && watch.By() == HudTier::CleanerUiBy::Looking);
+		run(watch, gpu, 7u, 4000u, 300u, 0);
+		CHECK(watch.Use() && !watch.Known());
+		run(watch, gpu, 40u, 4000u, 300u, 0);
+		CHECK(watch.Known() && watch.Share() == 7u && !watch.Lacks() && watch.By() == HudTier::CleanerUiBy::Hudless);
+		run(fast, quick, 9u, 4000u, 300u, -100);
+		CHECK(fast.Known());
+		// The interface goes away: it stays known. Nothing moves: nothing is decided
+		run(watch, gpu, 100u, 4000u, 0u, 0);
+		run(watch, gpu, 5000u, 0u, 0u, 0);
+		CHECK(watch.Use() && watch.Known());
+		// Hardly anything but the interface moves
+		run(watch, gpu, 400u, 100u, 90u, 0);
+		CHECK(watch.Use() && watch.Known());
+		// A flash of a moment is let go, more of it isn't
+		run(watch, gpu, 8u, 8000u, 7000u, 0);
+		CHECK(watch.Use());
+		run(watch, gpu, 40u, 8000u, 7000u, 0);
+		CHECK(!watch.Use() && !watch.Known() && watch.By() == HudTier::CleanerUiBy::HudlessWrong);
+	}
+	{
+		// The frame before's: it's never used, and looked at less and less often
+		HudBareWatch watch; Gpu gpu;
+		run(watch, gpu, 10u, 6000u, 5500u, 0, 5400u);
+		CHECK(!watch.Use() && !watch.Known() && watch.Share() == 91u && watch.Late() == 98u && watch.By() == HudTier::CleanerUiBy::HudlessOther);
+		const uint32_t first = run(watch, gpu, 400u, 6000u, 5500u, 0, 5400u), later = run(watch, gpu, 4000u, 6000u, 5500u, 0, 5400u);
+		CHECK(!watch.Use() && first > 0u && later > 0u && later * 2u < first * 10u); // ten times as many pairs: less than half as often
+		// And when the game gives a fine one, it's found
+		run(watch, gpu, 3000u, 4000u, 300u, 0);
+		CHECK(watch.Use() && watch.Known());
+	}
+	{
+		// The shown picture once more: nothing differs, so it isn't known to be one without interface. Or there's none now, as in a film: it's
+		// looked at again before long, however often that has been so
+		HudBareWatch watch; Gpu gpu;
+		run(watch, gpu, 500u, 6000u, 0u, 0);
+		CHECK(!watch.Known() && !watch.Use() && watch.By() == HudTier::CleanerUiBy::HudlessHasHud);
+		run(watch, gpu, 20000u, 6000u, 0u, 0);
+		CHECK(run(watch, gpu, 400u, 6000u, 0u, 0) >= 8u);
+		run(watch, gpu, 400u, 4000u, 300u, 0);
+		CHECK(watch.Use() && watch.Known());
+	}
+	{
+		// It lacks what is brightest: what differs goes with the scene. Not by a moment of it, and then that one isn't tried again
+		HudBareWatch watch; Gpu gpu;
+		run(watch, gpu, 9u, 6000u, 600u, 9 * 400);
+		CHECK(!watch.Lacks() && watch.Along() == 6u);
+		run(watch, gpu, 40u, 6000u, 600u, 9 * 400);
+		CHECK(!watch.Use() && watch.Lacks() && !watch.Look() && watch.By() == HudTier::CleanerUiBy::HudlessLacks);
+		CHECK(run(watch, gpu, 5000u, 6000u, 600u, 0) == 0u && !watch.Use());
+	}
+	{
+		// Names and marks go with the scene as well: a few of those don't make it a bad one
+		HudBareWatch watch; Gpu gpu;
+		run(watch, gpu, 3000u, 6000u, 600u, 9 * 80);
+		CHECK(watch.Use() && watch.Known() && !watch.Lacks() && watch.Along() == 1u);
+	}
+	{
+		// Another buffer, with numbers of its own
+		HudBareWatch watch; Gpu gpu;
+		run(watch, gpu, 60u, 4000u, 300u, 0);
+		CHECK(watch.Known());
+		for (auto& c : gpu.counts) c = 0xDEADBEEFu;
+		run(watch, gpu, 1u, 4000u, 4000u, 0);
+		run(watch, gpu, 30u, 4000u, 300u, 0);
+		CHECK(watch.Use() && watch.Known());
+	}
+	{
+		HudBareWait wait; // both, or none after two pairs
+		CHECK(!wait.Wait(true, true) && wait.Wait(false, true) && !wait.Wait(true, true));
+		CHECK(wait.Wait(true, false) && wait.Wait(false, true) && !wait.Wait(true, false) && !wait.Wait(false, true));
+		CHECK(!wait.Wait(false, false) && wait.Wait(false, true));
+	}
+}
 
 void TestComposeWave32Gate()
 {
@@ -693,9 +1001,11 @@ void TestComposeWave32Gate()
 
 int main()
 {
+	TestHudBareWatch();
 	TestComposeWave32Gate();
 	TestGatePriorityOrder();
 	Test51WordRootConstantsAndMapSizing();
+	TestWarpKinds();
 	TestRingRetirementAndExhaustion();
 	TestStateMachine100kFuzz();
 	TestT0AndBarriers();

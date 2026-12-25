@@ -337,8 +337,8 @@
       "bytes": 61876,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaSharpQuads.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [
@@ -366,8 +366,8 @@
       "bytes": 62756,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaSharpQuads.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "COLUMNS"
       ],
@@ -397,8 +397,8 @@
       "bytes": 64604,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaSharpQuads.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "HUDLESS"
       ],
@@ -430,8 +430,8 @@
       "bytes": 65484,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaSharpQuads.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "COLUMNS",
         "HUDLESS"
@@ -460,12 +460,12 @@
     },
     "DeltaSharpQuadsList": {
       "spv_file": "DeltaSharpQuadsList.spv",
-      "spv_sha256": "59ccf9eb10e2e437ae2a52613cd99c1a24e342ac6f4a023caaa98265e16f96c9",
+      "spv_sha256": "e990fccb078e950d951992b0bda6b5ebdaf671082e760ae400121a0a79b187a5",
       "bytes": 62832,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaSharpQuads.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "LIST=PlainTiles"
       ],
@@ -492,12 +492,12 @@
     },
     "DeltaSharpColumnsList": {
       "spv_file": "DeltaSharpColumnsList.spv",
-      "spv_sha256": "b5653cfb002c298e6dffc232b2ed28808851d30e3e77c92b8ea011c9ce42ff83",
+      "spv_sha256": "54800b8ec29a17d27647b2f7e289944de05757f1bef5bac11614fb441a406f90",
       "bytes": 63712,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaSharpQuads.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "COLUMNS",
         "LIST=PlainTiles"
@@ -525,12 +525,12 @@
     },
     "DeltaSharpQuadsHud": {
       "spv_file": "DeltaSharpQuadsHud.spv",
-      "spv_sha256": "5115485edca978374ab0c6b6f85a4019b01e6216d21ec4c342650d4df5ca973e",
+      "spv_sha256": "fc4483edadc371c1fe58ef18f150ab1c432888290a396102d18bfe3794f9224d",
       "bytes": 89860,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaSharpQuads.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "HUD",
         "LIST=MaskTiles"
@@ -559,12 +559,12 @@
     },
     "DeltaSharpColumnsHud": {
       "spv_file": "DeltaSharpColumnsHud.spv",
-      "spv_sha256": "43a462b7837a9f8b3c6ae9b8623b80bb7fe19440a213e1f0fe150157578482bb",
+      "spv_sha256": "cb174c61e2a6b420d7e6ab0ecd696dffaca46457af816c4eecd6959b7b88dfc5",
       "bytes": 90740,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaSharpQuads.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "COLUMNS",
         "HUD",
@@ -594,12 +594,12 @@
     },
     "DeltaQuadsList": {
       "spv_file": "DeltaQuadsList.spv",
-      "spv_sha256": "2662d836e996591447cfd687c6589b433d3a471ef79d6c930b3e9ec9dfd232d7",
+      "spv_sha256": "bb00f29d01819f83152ff0ab5dd40064084ada6896e127eb50dd274ee81f4fa3",
       "bytes": 38000,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaCompositionQuads.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaCompositionQuads.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "LIST=PlainTiles"
       ],
@@ -625,12 +625,12 @@
     },
     "DeltaQuadsHud": {
       "spv_file": "DeltaQuadsHud.spv",
-      "spv_sha256": "fdd398d397650573af37e1a217699a2b8e1f446c7a76ac37cf975a8feca7364a",
+      "spv_sha256": "bfdd62d99761d4a6ed1b0dc38137a71737f1c87c7ded7342710ee49caf65cbe5",
       "bytes": 59768,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaCompositionQuads.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaCompositionQuads.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "HUD",
         "LIST=MaskTiles"
@@ -658,12 +658,12 @@
     },
     "DeltaQuadsLayer": {
       "spv_file": "DeltaQuadsLayer.spv",
-      "spv_sha256": "dbc1160c57353cbcfc1d12137c37b051de94034ae73781e5b76b178c652471a3",
-      "bytes": 98276,
+      "spv_sha256": "90a6ed5afd4463d82a4f75216cf15f81d9caeefbbb63434aef13cd4b66cfb627",
+      "bytes": 109696,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaCompositionQuads.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaCompositionQuads.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "HUD",
         "LAYER",
@@ -695,12 +695,12 @@
     },
     "DeltaHudMask": {
       "spv_file": "DeltaHudMask.spv",
-      "spv_sha256": "9686e4f49b61cc001610e737a3d5c118fd4214fa84c4af3a6705e91cb85e68ec",
-      "bytes": 17924,
+      "spv_sha256": "1b6670422954a50c0033e4b24201fc2a912c6a543d832c66cf9cc1a489df82cc",
+      "bytes": 19140,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaHud.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaHud.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "SMALL"
       ],
@@ -719,12 +719,12 @@
     },
     "DeltaHudGrow": {
       "spv_file": "DeltaHudGrow.spv",
-      "spv_sha256": "eaff5d30964e83baf3f619b14c6eaf0629754a021d04bc914530faa07180c286",
+      "spv_sha256": "0ff3368ed9f1941023b2637dcc5056caa4d54b1fc22891f2215c12e0bd04ffa9",
       "bytes": 10464,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaHudGrow.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaHudGrow.comp",
+      "source_commit": "424b3f3",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [
@@ -739,12 +739,12 @@
     },
     "DeltaHudNear": {
       "spv_file": "DeltaHudNear.spv",
-      "spv_sha256": "146f19c5c27e2a2612e84a58d07533b0a4fe4c91d57ed322f8271f20f4d432a6",
+      "spv_sha256": "459428416c20f3b54e87ac58c09ab748a0699839c4272f29207a3d89f4000263",
       "bytes": 5796,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaHudNear.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaHudNear.comp",
+      "source_commit": "424b3f3",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [
@@ -756,12 +756,12 @@
     },
     "DeltaHudLayer": {
       "spv_file": "DeltaHudLayer.spv",
-      "spv_sha256": "f74f7f4b0637cc8c1d39b70ec9f48e9b52124c2c05600624ddba2cbd695b8cf8",
-      "bytes": 19732,
+      "spv_sha256": "7c9a55a1ae6d5a6840424cd84d74f823a6ff242ec481c4bd640f035fdc7dab2f",
+      "bytes": 26448,
       "push_constant_bytes": 192,
       "local_size": "16x16x1",
-      "source": "build78/DeltaHudLayer.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaHudLayer.comp",
+      "source_commit": "424b3f3",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [
@@ -781,12 +781,12 @@
     },
     "DeltaHudTiles": {
       "spv_file": "DeltaHudTiles.spv",
-      "spv_sha256": "859b560b885bf74b6978b0b1ea9cf22c1b1b7c01594bc4d7f2c8a6dd8353e3e8",
-      "bytes": 22440,
+      "spv_sha256": "ef4d1923e6cce2074263bb5c584b7562a1e6c364868375ac1eab298c49d8e94a",
+      "bytes": 33140,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaHudTiles.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaHudTiles.comp",
+      "source_commit": "424b3f3",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [
@@ -804,8 +804,8 @@
       "bytes": 48348,
       "push_constant_bytes": 204,
       "local_size": "8x8x1",
-      "source": "build78/DeltaMotionMap.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaMotionMap.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "OTHERS"
       ],
@@ -824,8 +824,8 @@
       "bytes": 64024,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaSharpQuads.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "FULL"
       ],
@@ -855,8 +855,8 @@
       "bytes": 66752,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaSharpQuads.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "FULL",
         "HUDLESS"
@@ -885,12 +885,12 @@
     },
     "DeltaSharpFullList": {
       "spv_file": "DeltaSharpFullList.spv",
-      "spv_sha256": "b23dadd33610f61fda07fd3f123335f65de05ac0c301c4c4b5b6fc0db0ba25ef",
+      "spv_sha256": "986307c3b10075406510c8d4b897827934e574a0486f303ba05c22f309666fdb",
       "bytes": 64980,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaSharpQuads.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "FULL",
         "LIST=PlainTiles"
@@ -918,12 +918,12 @@
     },
     "DeltaSharpFullHud": {
       "spv_file": "DeltaSharpFullHud.spv",
-      "spv_sha256": "beb27a20a07036cc6ed090357eb93e1cb519b61d963e84a027b09255e2618c03",
+      "spv_sha256": "4e968f78a83e5cb66005f096f21a68669862913aa2a78c20cabc114c11d2641f",
       "bytes": 92152,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
-      "source": "build78/DeltaSharpQuads.comp",
-      "source_commit": "396e8fd",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
       "defines": [
         "FULL",
         "HUD",
@@ -950,14 +950,683 @@
         64,
         192
       ]
+    },
+    "DeltaFlowMap": {
+      "spv_file": "DeltaFlowMap.spv",
+      "spv_sha256": "19e37666f9a4d6dc33ea7e80c8feeb21555d21f20fa6162b74ac7aefc6246f50",
+      "bytes": 2900,
+      "push_constant_bytes": 24,
+      "local_size": "8x8x1",
+      "source": "DeltaFlowMap.comp",
+      "source_commit": "2aab793",
+      "defines": [],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        0,
+        9,
+        80
+      ]
+    },
+    "DeltaQuads16": {
+      "spv_file": "DeltaQuads16.spv",
+      "spv_sha256": "b59421a9565a81aedd1e65e70b3a15f2005bbeb0465d215866bc43ec8bbd2a9b",
+      "bytes": 38416,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaCompositionQuads.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "MODEL16"
+      ],
+      "fma_no_contraction_count": 9,
+      "bindings": [
+        0,
+        5,
+        6,
+        7,
+        11,
+        12,
+        17,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        64,
+        192
+      ]
+    },
+    "DeltaWarpMap16": {
+      "spv_file": "DeltaWarpMap16.spv",
+      "spv_sha256": "0ec523c7c358b5b43d5c048c7114a5dd999a5896f0fca6a466fa4adeccd0e75b",
+      "bytes": 70232,
+      "push_constant_bytes": 128,
+      "local_size": "8x16x1",
+      "source": "DeltaWarpMap.comp",
+      "source_commit": "2aab793",
+      "defines": [
+        "MODEL16"
+      ],
+      "fma_no_contraction_count": 17,
+      "bindings": [
+        0,
+        2,
+        3,
+        4,
+        6,
+        27,
+        28,
+        64,
+        130,
+        131,
+        132,
+        192
+      ]
+    },
+    "DeltaWarpMap16Hdr": {
+      "spv_file": "DeltaWarpMap16Hdr.spv",
+      "spv_sha256": "ada12dc4274ad7e96f452e14a65622aa1cfc86b487cf24f755faeffe6eeb277c",
+      "bytes": 77408,
+      "push_constant_bytes": 128,
+      "local_size": "8x16x1",
+      "source": "DeltaWarpMap.comp",
+      "source_commit": "2aab793",
+      "defines": [
+        "MODEL16",
+        "HDR"
+      ],
+      "fma_no_contraction_count": 17,
+      "bindings": [
+        0,
+        2,
+        3,
+        4,
+        6,
+        27,
+        28,
+        64,
+        130,
+        131,
+        132,
+        192
+      ]
+    },
+    "DeltaComposeMap16": {
+      "spv_file": "DeltaComposeMap16.spv",
+      "spv_sha256": "c97b84b15926ff698c42ba30fa96c12b8450c6eafdba5312aba518fd6ccb284a",
+      "bytes": 21448,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "DeltaOptical.comp",
+      "source_commit": "2aab793",
+      "defines": [
+        "MODEL16",
+        "MAP"
+      ],
+      "fma_no_contraction_count": 3,
+      "bindings": [
+        0,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        17,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        64,
+        192
+      ]
+    },
+    "DeltaSharpQuads16": {
+      "spv_file": "DeltaSharpQuads16.spv",
+      "spv_sha256": "793dfb16db8949d0c9b4d7317dc88257b214c660951d78233aaada37cfedd59a",
+      "bytes": 63856,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "MODEL16"
+      ],
+      "fma_no_contraction_count": 9,
+      "bindings": [
+        0,
+        5,
+        6,
+        7,
+        11,
+        12,
+        17,
+        18,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        64,
+        192
+      ]
+    },
+    "DeltaSharpQuads16Hudless": {
+      "spv_file": "DeltaSharpQuads16Hudless.spv",
+      "spv_sha256": "848b43bb7b2d66b7004a3f4e78e0c6b12b554b27dfd5d747d0e8016aee051c31",
+      "bytes": 66724,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "MODEL16",
+        "HUDLESS"
+      ],
+      "fma_no_contraction_count": 9,
+      "bindings": [
+        0,
+        5,
+        6,
+        7,
+        8,
+        10,
+        11,
+        12,
+        17,
+        18,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        64,
+        192
+      ]
+    },
+    "DeltaSharpQuads16List": {
+      "spv_file": "DeltaSharpQuads16List.spv",
+      "spv_sha256": "e97fac60a15760d77c1937131a560699ae50c40ed61f1d78b54854c22ed870a3",
+      "bytes": 64884,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "MODEL16",
+        "LIST=PlainTiles"
+      ],
+      "fma_no_contraction_count": 9,
+      "bindings": [
+        0,
+        5,
+        6,
+        7,
+        11,
+        12,
+        17,
+        18,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        32,
+        64,
+        192
+      ]
+    },
+    "DeltaSharpQuads16Hud": {
+      "spv_file": "DeltaSharpQuads16Hud.spv",
+      "spv_sha256": "7f3565cd8409230db235e623efa671aaa5d83c21c778815cd9581b7d25500478",
+      "bytes": 92768,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaSharpQuads.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "MODEL16",
+        "HUD",
+        "LIST=MaskTiles"
+      ],
+      "fma_no_contraction_count": 9,
+      "bindings": [
+        0,
+        5,
+        6,
+        7,
+        11,
+        12,
+        13,
+        17,
+        18,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        32,
+        64,
+        192
+      ]
+    },
+    "DeltaQuads16List": {
+      "spv_file": "DeltaQuads16List.spv",
+      "spv_sha256": "e3a450154ed60c8d196f7fd1356f90d6761fcbf30092765c1ad70050dd7ada84",
+      "bytes": 39456,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaCompositionQuads.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "MODEL16",
+        "LIST=PlainTiles"
+      ],
+      "fma_no_contraction_count": 9,
+      "bindings": [
+        0,
+        5,
+        6,
+        7,
+        11,
+        12,
+        17,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        32,
+        64,
+        192
+      ]
+    },
+    "DeltaQuads16Hud": {
+      "spv_file": "DeltaQuads16Hud.spv",
+      "spv_sha256": "60edf9eeb0b86a26541caf618da65cb4f914e10da78820562e10c4194d778772",
+      "bytes": 61448,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaCompositionQuads.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "MODEL16",
+        "HUD",
+        "LIST=MaskTiles"
+      ],
+      "fma_no_contraction_count": 9,
+      "bindings": [
+        0,
+        5,
+        6,
+        7,
+        11,
+        12,
+        13,
+        17,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        32,
+        64,
+        192
+      ]
+    },
+    "DeltaQuads16Layer": {
+      "spv_file": "DeltaQuads16Layer.spv",
+      "spv_sha256": "de64fdf7f670cc8eb80edd58eb0dc93f3ab070e16b1e987a28a9980e7712b152",
+      "bytes": 112332,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaCompositionQuads.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "MODEL16",
+        "HUD",
+        "LAYER",
+        "LIST=LayerTiles"
+      ],
+      "fma_no_contraction_count": 9,
+      "bindings": [
+        0,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        11,
+        12,
+        13,
+        17,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        32,
+        64,
+        192
+      ]
+    },
+    "DeltaHudTiles16": {
+      "spv_file": "DeltaHudTiles16.spv",
+      "spv_sha256": "50ac1f8d76b785ec0c63a5c5724e6996ab6b350f17c8a47594efbdaf187dae4a",
+      "bytes": 35128,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaHudTiles.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "MODEL16"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        11,
+        15,
+        17,
+        27,
+        32,
+        192
+      ]
+    },
+    "DeltaHudBare": {
+      "spv_file": "DeltaHudBare.spv",
+      "spv_sha256": "bb16e9498c5a17a326bb0f3d5371d2d5282589586727fadf194af8189a959d9a",
+      "bytes": 29844,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaHudBare.comp",
+      "source_commit": "424b3f3",
+      "defines": [],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        3,
+        4,
+        11,
+        20,
+        21,
+        32,
+        64,
+        80
+      ]
+    },
+    "DeltaHudSwayCoarse": {
+      "spv_file": "DeltaHudSwayCoarse.spv",
+      "spv_sha256": "fe207b0305f18be59a1dc7628cd595d4f9be54e5a6864a7aff0b7cc5b16ce7ba",
+      "bytes": 26844,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaHudSway.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "COARSE"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        8,
+        9,
+        32,
+        64
+      ]
+    },
+    "DeltaHudSwayFine": {
+      "spv_file": "DeltaHudSwayFine.spv",
+      "spv_sha256": "5d1a0989b6774348359d3976565a8b8955d89fbea6f45e80b5c78b6368d9335a",
+      "bytes": 29868,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaHudSway.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "FINE"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        3,
+        4,
+        8,
+        9,
+        13,
+        15,
+        20,
+        21,
+        32,
+        64,
+        192
+      ]
+    },
+    "DeltaHudSwaySpread": {
+      "spv_file": "DeltaHudSwaySpread.spv",
+      "spv_sha256": "0c55981f4d1e130c0a682f8d8920b336558de45233242c3907ac1263c96c80b2",
+      "bytes": 12480,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaHudSway.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "SPREAD"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        13,
+        15,
+        32,
+        64
+      ]
+    },
+    "DeltaHudTilesBare": {
+      "spv_file": "DeltaHudTilesBare.spv",
+      "spv_sha256": "f2977b8bdc0960587d5fdcfa34efaddb215c26f9fb72c51aaf72f04efec59a43",
+      "bytes": 87660,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaHudTiles.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "BARE"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        8,
+        9,
+        13,
+        15,
+        17,
+        27,
+        28,
+        32,
+        192
+      ]
+    },
+    "DeltaQuadsBare": {
+      "spv_file": "DeltaQuadsBare.spv",
+      "spv_sha256": "bc8923dd8549d8c5d66fe0d0e7c6c442ed815f2ded2b0d7183fa100ce9d4e74a",
+      "bytes": 107128,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaCompositionQuads.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "BARE",
+        "LIST=LayerTiles"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        0,
+        3,
+        4,
+        5,
+        6,
+        7,
+        11,
+        12,
+        17,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        32,
+        64,
+        192
+      ]
+    },
+    "DeltaQuadsSway": {
+      "spv_file": "DeltaQuadsSway.spv",
+      "spv_sha256": "927a3f3633de1cabedaf79df6194e3a3bb216c2cc5d2a8805559c99791bda63b",
+      "bytes": 180048,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaCompositionQuads.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "BARE",
+        "SWAY",
+        "LIST=MaskTiles"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        0,
+        3,
+        4,
+        5,
+        6,
+        7,
+        11,
+        12,
+        13,
+        17,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        32,
+        64,
+        192
+      ]
+    },
+    "DeltaHudTiles16Bare": {
+      "spv_file": "DeltaHudTiles16Bare.spv",
+      "spv_sha256": "86a760dec29fe212cda6ae2e412323c0d0417df0bfccd7ce238d6213f3eb8fe9",
+      "bytes": 90976,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaHudTiles.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "MODEL16",
+        "BARE"
+      ],
+      "fma_no_contraction_count": 0,
+      "bindings": [
+        8,
+        9,
+        13,
+        15,
+        17,
+        27,
+        28,
+        32,
+        192
+      ]
+    },
+    "DeltaQuads16Bare": {
+      "spv_file": "DeltaQuads16Bare.spv",
+      "spv_sha256": "1a29bfe409f84d6bb6a5b0bc98300c4578aed337e1a21dba1b9db8b4ff786941",
+      "bytes": 109444,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaCompositionQuads.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "MODEL16",
+        "BARE",
+        "LIST=LayerTiles"
+      ],
+      "fma_no_contraction_count": 9,
+      "bindings": [
+        0,
+        3,
+        4,
+        5,
+        6,
+        7,
+        11,
+        12,
+        17,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        32,
+        64,
+        192
+      ]
+    },
+    "DeltaQuads16Sway": {
+      "spv_file": "DeltaQuads16Sway.spv",
+      "spv_sha256": "e2fce81273f0f5e7e8f705b2596e33614bc630788f21377534fc9baa21993dd4",
+      "bytes": 186024,
+      "push_constant_bytes": 192,
+      "local_size": "8x8x1",
+      "source": "build80/DeltaCompositionQuads.comp",
+      "source_commit": "424b3f3",
+      "defines": [
+        "MODEL16",
+        "BARE",
+        "SWAY",
+        "LIST=MaskTiles"
+      ],
+      "fma_no_contraction_count": 9,
+      "bindings": [
+        0,
+        3,
+        4,
+        5,
+        6,
+        7,
+        11,
+        12,
+        13,
+        17,
+        20,
+        21,
+        27,
+        28,
+        29,
+        31,
+        32,
+        64,
+        192
+      ]
     }
   },
   "d3d12_optical_verified": false,
   "d3d12_optical_shaders": {
     "D12MotionMap": {
       "dxil_file": "D12MotionMap.dxil",
-      "dxil_sha256": "9b7588aa3c5e4ac6f1cf65b7fc38a9831d692706abb814d29ddb5339792db5a1",
-      "bytes": 14932,
+      "dxil_sha256": "",
+      "bytes": 0,
       "local_size": "8x8x1",
       "layout": "warp",
       "source": "DeltaMotionMap.hlsl",
@@ -967,8 +1636,8 @@
     },
     "D12WarpMap": {
       "dxil_file": "D12WarpMap.dxil",
-      "dxil_sha256": "c03588d24d64bcd770cacab9ee27f03f48c92eb0b4d8f5703e738c3bfb12f099",
-      "bytes": 26216,
+      "dxil_sha256": "",
+      "bytes": 0,
       "local_size": "8x16x1",
       "layout": "warp",
       "source": "DeltaWarpMap.hlsl",
@@ -978,8 +1647,8 @@
     },
     "D12WarpMapHdr": {
       "dxil_file": "D12WarpMapHdr.dxil",
-      "dxil_sha256": "09c5dae75e6310f4f3593b3a6cbb8aa2225d85f4f5092a7d55580eaf3fedf3fb",
-      "bytes": 34376,
+      "dxil_sha256": "",
+      "bytes": 0,
       "local_size": "8x16x1",
       "layout": "warp",
       "source": "DeltaWarpMap.hlsl",
@@ -991,8 +1660,8 @@
     },
     "D12ComposeMap": {
       "dxil_file": "D12ComposeMap.dxil",
-      "dxil_sha256": "85bfbdac36201b2d164bd4f1dbf8b65dc78aed501cba44708bcc7db9b3951962",
-      "bytes": 12872,
+      "dxil_sha256": "",
+      "bytes": 0,
       "local_size": "8x8x1",
       "layout": "compose",
       "source": "DeltaCompose.hlsl",
@@ -1002,13 +1671,77 @@
     },
     "D12ComposeQuads": {
       "dxil_file": "D12ComposeQuads.dxil",
-      "dxil_sha256": "d64856e34bfbf5ed4c45f65b3038800a1a76d609ef5b20b887f9760f54674dfc",
-      "bytes": 20176,
+      "dxil_sha256": "",
+      "bytes": 0,
       "local_size": "8x8x1",
       "layout": "compose",
       "source": "DeltaCompositionQuads.hlsl",
       "source_commit": "build64",
       "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12MotionMapNormal": {
+      "dxil_file": "D12MotionMapNormal.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "warp",
+      "source": "DeltaMotionMap.hlsl",
+      "source_commit": "build64",
+      "defines": [
+        "NORMAL_DEPTH"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12MotionMapFull": {
+      "dxil_file": "D12MotionMapFull.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "warp",
+      "source": "DeltaMotionMap.hlsl",
+      "source_commit": "build64",
+      "defines": [
+        "FULL_MOTION"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12FlowMap": {
+      "dxil_file": "D12FlowMap.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "flow",
+      "source": "DeltaFlowMap.hlsl",
+      "source_commit": "build64",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12WarpMap16": {
+      "dxil_file": "D12WarpMap16.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x16x1",
+      "layout": "warp",
+      "source": "DeltaWarpMap.hlsl",
+      "source_commit": "build64",
+      "defines": [
+        "MODEL16"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12WarpMap16Hdr": {
+      "dxil_file": "D12WarpMap16Hdr.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x16x1",
+      "layout": "warp",
+      "source": "DeltaWarpMap.hlsl",
+      "source_commit": "build64",
+      "defines": [
+        "MODEL16",
+        "HDR"
+      ],
       "dxc_version": "v1.10.2611"
     }
   },
@@ -1368,6 +2101,20 @@
       ],
       "dxc_version": "v1.10.2611"
     },
+    "D12MotionMapColumnsNormal": {
+      "dxil_file": "D12MotionMapColumnsNormal.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "warp2",
+      "source": "DeltaMotionMap.hlsl",
+      "source_commit": "build69",
+      "defines": [
+        "COLUMNS",
+        "NORMAL_DEPTH"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
     "D12SharpQuads": {
       "dxil_file": "D12SharpQuads.dxil",
       "dxil_sha256": "",
@@ -1391,6 +2138,57 @@
       "source_commit": "build75",
       "defines": [
         "COLUMNS",
+        "HUDLESS"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpXefg": {
+      "dxil_file": "D12SharpXefg.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "compose2_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpXefgHudless": {
+      "dxil_file": "D12SharpXefgHudless.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "compose2_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "HUDLESS"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpFull": {
+      "dxil_file": "D12SharpFull.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "compose2_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "FULL"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpFullHudless": {
+      "dxil_file": "D12SharpFullHudless.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "compose2_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "FULL",
         "HUDLESS"
       ],
       "dxc_version": "v1.10.2611"
@@ -1544,6 +2342,154 @@
       "defines": [
         "COLUMNS",
         "HUD",
+        "LIST=1"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpXefgList": {
+      "dxil_file": "D12SharpXefgList.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "LIST=0"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpXefgHud": {
+      "dxil_file": "D12SharpXefgHud.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "HUD",
+        "LIST=1"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpFullList": {
+      "dxil_file": "D12SharpFullList.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "FULL",
+        "LIST=0"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12SharpFullHud": {
+      "dxil_file": "D12SharpFullHud.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose_xefg",
+      "source": "DeltaSharpQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "FULL",
+        "HUD",
+        "LIST=1"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12HudBare": {
+      "dxil_file": "D12HudBare.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_warp",
+      "source": "DeltaHudBare.hlsl",
+      "source_commit": "build80",
+      "defines": [],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12HudSwayCoarse": {
+      "dxil_file": "D12HudSwayCoarse.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_warp",
+      "source": "DeltaHudSway.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "COARSE"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12HudSwayFine": {
+      "dxil_file": "D12HudSwayFine.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_warp",
+      "source": "DeltaHudSway.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "FINE"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12HudSwaySpread": {
+      "dxil_file": "D12HudSwaySpread.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_warp",
+      "source": "DeltaHudSway.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "SPREAD"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12HudTilesBare": {
+      "dxil_file": "D12HudTilesBare.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_warp",
+      "source": "DeltaHudTiles.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "BARE"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12ComposeQuadsBare": {
+      "dxil_file": "D12ComposeQuadsBare.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose",
+      "source": "DeltaCompositionQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "BARE",
+        "LIST=2"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12ComposeQuadsSway": {
+      "dxil_file": "D12ComposeQuadsSway.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose",
+      "source": "DeltaCompositionQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "BARE",
+        "SWAY",
         "LIST=1"
       ],
       "dxc_version": "v1.10.2611"

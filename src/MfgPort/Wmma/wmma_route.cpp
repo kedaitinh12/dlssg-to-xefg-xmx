@@ -462,6 +462,13 @@ static void STDMETHODCALLTYPE CallCopyBufferRegion(
     list->CopyBufferRegion(dst, dstOff, src, srcOff, numBytes);
 }
 
+static void STDMETHODCALLTYPE CallCopyTextureRegion(
+    ID3D12GraphicsCommandList* list, const D3D12_TEXTURE_COPY_LOCATION* dst, UINT x, UINT y, UINT z,
+    const D3D12_TEXTURE_COPY_LOCATION* src, const D3D12_BOX* box)
+{
+    list->CopyTextureRegion(dst, x, y, z, src, box);
+}
+
 static void STDMETHODCALLTYPE CallExecuteIndirect(
     ID3D12GraphicsCommandList* list,
     ID3D12CommandSignature* pCommandSignature,
@@ -833,17 +840,13 @@ void STDMETHODCALLTYPE HookSetDescriptorHeaps(ID3D12GraphicsCommandList* list, U
     {
         if (gDispatchDump.IsCapturing())
             gDispatchDump.OnSetDescriptorHeaps(numHeaps, ppHeaps);
-        if (gRecording->opticalD3d12 && ppHeaps)
-        {
-            for (UINT h = 0; h < numHeaps; ++h)
-            {
-                if (ppHeaps[h] && ppHeaps[h]->GetDesc().Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
-                {
-                    xefg_optical_d3d12::OnSetDescriptorHeap(list, ppHeaps[h]);
-                    break;
-                }
-            }
-        }
+        ID3D12DescriptorHeap* views = nullptr;
+        for (UINT h = 0; ppHeaps && h < numHeaps && !views; ++h)
+            if (ppHeaps[h] && ppHeaps[h]->GetDesc().Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+                views = ppHeaps[h];
+        gRecording->hostRootState.OnSetHeap(views);
+        if (gRecording->opticalD3d12)
+            xefg_optical_d3d12::OnSetDescriptorHeap(list, views); // nothing for null
     }
     gLists.entries[I].original.setDescriptorHeaps(list, numHeaps, ppHeaps);
 }
@@ -874,6 +877,7 @@ void STDMETHODCALLTYPE HookClearUnorderedAccessViewUint(
         ocb.dispatch = orig.dispatch;
         ocb.executeIndirect = &CallExecuteIndirect;
         ocb.copyBufferRegion = &CallCopyBufferRegion;
+        ocb.copyTextureRegion = &CallCopyTextureRegion;
         if (xefg_optical_d3d12::OnClearUnorderedAccessViewUint(
             list, ocb, gRecording->currentPso, gRecording->hostRootState,
             viewGpuHandleInCurrentHeap, viewCpuHandle, pResource, values, numRects, pRects))
@@ -1075,6 +1079,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         ocb.dispatch = orig.dispatch;
         ocb.executeIndirect = &CallExecuteIndirect;
         ocb.copyBufferRegion = &CallCopyBufferRegion;
+        ocb.copyTextureRegion = &CallCopyTextureRegion;
         const bool paddedSplatActive = (recording->splatPaddedReplacement != nullptr);
         // Pass timing on: the warp and the composition are timed whole, whichever version runs
         if (recording->abBeginPass && xefg_optical_d3d12::IsTaggedPso(recording->currentPso))
@@ -1401,7 +1406,7 @@ bool RuntimeDevice(ID3D12Device* device, std::string& owner) noexcept
             owner = "not_an_image";
             return false;
         }
-        if (!_wcsicmp(leaf, L"D3D12Core.dll") || (system && !_wcsicmp(leaf, L"d3d12.dll")))
+        if (!_wcsicmp(leaf, L"D3D12Core.dll") || (system && !_wcsicmp(leaf, L"d3d12.dll")) || single_overlay::native::TakesDebugLayer(leaf))
             continue;
         owner.clear();
         for (; *leaf && owner.size() < 64; ++leaf)
@@ -2376,7 +2381,8 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
                                 : IsEnvOn(L"XEFG_NATIVE_CHAIN")  ? xefg_unet_chain::UNetChainEnvMode::ForceOn
                                                                  : xefg_unet_chain::UNetChainEnvMode::Default;
             (void)gUNetChain.Install(device, wmmaDir, chainGpuArch, isNativeAmdExt, chainLayout,
-                                     chainEnv, IsEnvOn(L"XEFG_NATIVE_CHAIN_VERIFY"), chainCb);
+                                     chainEnv, IsEnvOn(L"XEFG_NATIVE_CHAIN_VERIFY"),
+                                     IsEnvOff(L"XEFG_UNET_QUAD_UPS") ? 0 : IsEnvOn(L"XEFG_UNET_QUAD_UPS") ? 1 : -1, chainCb);
         }
         const char* dumpArchTag = arch == Arch::Rdna4 ? "rdna4"
                                 : arch == Arch::Rdna3 ? "rdna3"
@@ -3843,7 +3849,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
                             uint8_t dp4aPortBackend, uint8_t dp4aLinAlgShape,
                             bool dp4aLinAlgRtx50, bool opticalD3d12,
                             uint32_t realPair, bool pairReset, bool runCleanerUi, bool runCleanerUiProbe,
-                            bool cleanerUiLayer) noexcept
+                            bool cleanerUiLayer, const char* route) noexcept
 {
     static const bool sDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     auto& st = gActiveFallbackFlow;
@@ -3870,7 +3876,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
     {
         ComPtr<ID3D12Device> dev;
         (void)list->GetDevice(IID_PPV_ARGS(&dev));
-        xefg_optical_d3d12::BeginExecute(context, dev.Get(), list, nullptr, frameIndex, 0ull, "d3d12_fallback", realPair, pairReset, runCleanerUi, runCleanerUiProbe, cleanerUiLayer);
+        xefg_optical_d3d12::BeginExecute(context, dev.Get(), list, nullptr, frameIndex, 0ull, route, realPair, pairReset, runCleanerUi, runCleanerUiProbe, cleanerUiLayer);
     }
     if (st.recording.list && dp4aDotPort && st.hooks.original)
     {
@@ -3919,6 +3925,17 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
     gRecording = &st.recording;
     st.vptrSwap.emplace(st.recording.list, st.hooks.shadow);
     st.active = true;
+}
+
+void BeginOverCuda(xefgd_handle_t context, ID3D12GraphicsCommandList* list, uint32_t frameIndex, uint32_t frameCount,
+                   uint32_t realPair, bool pairReset, bool runCleanerUi, bool runCleanerUiProbe, bool cleanerUiLayer) noexcept
+{
+    BeginFallbackFlowScale(context, list, /*flowTime=*/0.0f, frameIndex, frameCount, /*shareFlows=*/false, 0ull, /*perBatch=*/false,
+                           /*padSplat=*/false, /*dp4aDotPort=*/false, 32u, 1u, 0u, false, /*opticalD3d12=*/true,
+                           realPair, pairReset, runCleanerUi, runCleanerUiProbe, cleanerUiLayer, "cuda");
+    auto& recording = gActiveFallbackFlow.recording;
+    if (recording.list)
+        xefg_cuda::HandOverPassTiming(recording.abPassUser, recording.abBeginPass, recording.abEndPass);
 }
 
 void EndFallbackFlowScale(xefgd_result_t result) noexcept

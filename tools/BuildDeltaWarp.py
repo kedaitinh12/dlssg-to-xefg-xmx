@@ -643,16 +643,17 @@ OPTICAL_SHADERS: list[dict] = [
 
 COLUMN_SPLAT_NAMES = {"DeltaSplatInverted", "DeltaSplatStandard", "DeltaMotionMapColumns"}
 
-# Sharper motion and Cleaner UI on Vulkan: Delta-FG build 78's compositions by quads and Cleaner UI's passes, from its own sources in
-# build78/. Only their binding numbers change: its images to write to and its sampler go where XeFG's programs have theirs.
-SHARP_HUD_SOURCE_COMMIT = "396e8fd"
+# Sharper motion and Cleaner UI on Vulkan: Delta-FG build 80's compositions by quads and Cleaner UI's passes, as they are in its build 89 (v13,
+# github.com/Valarck82/xefg-FakeMichau-tuned-by-Valarck, where the files begin with Tuned), from its own sources in build80/. Only their
+# binding numbers change: its images to write to and its sampler go where XeFG's programs have theirs.
+SHARP_HUD_SOURCE_COMMIT = "424b3f3"
 
 
 def _sharp_hud(name: str, source: str, array: str, bindings: list[int], defines: list[str] = [], local_size: str = "8x8x1") -> dict:
     return {
         "name": name,
         "spv_file": f"{name}.spv",
-        "source": f"build78/{source}.comp",
+        "source": f"build80/{source}.comp",
         "source_commit": SHARP_HUD_SOURCE_COMMIT,
         "defines": defines,
         "push_constant_bytes": 192,
@@ -683,7 +684,7 @@ SHARP_HUD_SHADERS: list[dict] = [
     _sharp_hud("DeltaHudLayer", "DeltaHudLayer", "HudLayer", [8, 11, 13, 14, 15, 16, 19, 20, 21, 29, 32, 33], local_size="16x16x1"),
     _sharp_hud("DeltaHudTiles", "DeltaHudTiles", "HudTiles", [11, 15, 17, 19, 27, 32]),
 ]
-# For XeFG's other warps, build 78's as well: the motion map for depth that isn't reversed and for motion vectors of the output's size, and
+# For XeFG's other warps, build 80's as well: the motion map for depth that isn't reversed and for motion vectors of the output's size, and
 # Sharper motion's compositions for the latter. What the mod asks of them goes in their specialization constants, from 0 on: the map's
 # NORMAL, FULL and COLUMNS, and the compositions' COLUMNS
 SHARP_HUD_SHADERS += [
@@ -694,12 +695,62 @@ SHARP_HUD_SHADERS += [
     _sharp_hud("DeltaSharpFullList", "DeltaSharpQuads", "SharpFullList", _SHARP + [32], ["FULL", "LIST=PlainTiles"]),
     _sharp_hud("DeltaSharpFullHud", "DeltaSharpQuads", "SharpFullHud", _SHARP + [13, 32], ["FULL", "HUD", "LIST=MaskTiles"]),
 ]
+# Cleaner UI by the image without interface that a game gives
+SHARP_HUD_SHADERS += [
+    _sharp_hud("DeltaHudBare", "DeltaHudBare", "HudBare", [3, 4, 11, 14, 16, 20, 21, 32]),
+    _sharp_hud("DeltaHudSwayCoarse", "DeltaHudSway", "SwayCoarse", [8, 9, 14, 32], ["COARSE"]),
+    _sharp_hud("DeltaHudSwayFine", "DeltaHudSway", "SwayFine", [3, 4, 8, 9, 13, 14, 15, 19, 20, 21, 32], ["FINE"]),
+    _sharp_hud("DeltaHudSwaySpread", "DeltaHudSway", "SwaySpread", [13, 14, 15, 32], ["SPREAD"]),
+    _sharp_hud("DeltaHudTilesBare", "DeltaHudTiles", "HudTilesBare", [8, 9, 13, 15, 17, 19, 27, 28, 32], ["BARE"]),
+    _sharp_hud("DeltaQuadsBare", "DeltaCompositionQuads", "QuadCompositionBare", _QUADS + [3, 4, 32], ["BARE", "LIST=LayerTiles"]),
+    _sharp_hud("DeltaQuadsSway", "DeltaCompositionQuads", "QuadCompositionSway", _QUADS + [3, 4, 13, 32], ["BARE", "SWAY", "LIST=MaskTiles"]),
+]
 OPTICAL_SHADERS += SHARP_HUD_SHADERS
+
+# For XeFG's model 16, as D12FlowMap and the MODEL16 variants on D3D12: its optical flow worked out once per cell, and the same shaders reading
+# that. Delta-FG has none of them: they're compiled from the sources here
+MODEL16_VARIANTS: dict[str, str] = {
+    "DeltaWarpMap16": "DeltaWarpMap",
+    "DeltaWarpMap16Hdr": "DeltaWarpMapHdr",
+    "DeltaComposeMap16": "DeltaComposeMap",
+    "DeltaSharpQuads16": "DeltaSharpQuads",
+    "DeltaSharpQuads16Hudless": "DeltaSharpQuadsHudless",
+    "DeltaSharpQuads16List": "DeltaSharpQuadsList",
+    "DeltaSharpQuads16Hud": "DeltaSharpQuadsHud",
+    "DeltaQuads16List": "DeltaQuadsList",
+    "DeltaQuads16Hud": "DeltaQuadsHud",
+    "DeltaQuads16Layer": "DeltaQuadsLayer",
+    "DeltaHudTiles16": "DeltaHudTiles",
+    "DeltaHudTiles16Bare": "DeltaHudTilesBare",
+    "DeltaQuads16Bare": "DeltaQuadsBare",
+    "DeltaQuads16Sway": "DeltaQuadsSway",
+}
+_model18 = {spec["name"]: spec for spec in OPTICAL_SHADERS}
+MODEL16_SHADERS: list[dict] = [
+    {
+        "name": "DeltaFlowMap",
+        "spv_file": "DeltaFlowMap.spv",
+        "source": "DeltaFlowMap.comp",
+        "defines": [],
+        "push_constant_bytes": 24,
+        "local_size": "8x8x1",
+        "binding_remap": {0: 0, 9: 9, 16: 80},
+    },
+    _sharp_hud("DeltaQuads16", "DeltaCompositionQuads", "", _QUADS, ["MODEL16"]),
+] + [
+    _model18[of] | {"name": name, "spv_file": f"{name}.spv", "defines": ["MODEL16"] + _model18[of]["defines"]}
+    for name, of in MODEL16_VARIANTS.items()
+]
+OPTICAL_SHADERS += MODEL16_SHADERS
 
 
 def sharp_hud_from_header(src_dir: Path, spec: dict) -> tuple[bytes, int]:
-    """A shader as Delta-FG's own headers (xefg/src) have it compiled, by the same commands as compile_optical_spv."""
-    text = (src_dir / spec["header"]).read_text(encoding="ascii")
+    """A shader as Delta-FG's own headers have it compiled, by the same commands as compile_optical_spv: xefg/src, and since its build 88
+    src/shaders/tuned, where they begin with Tuned."""
+    header = src_dir / spec["header"]
+    if not header.is_file():
+        header = src_dir / spec["header"].replace("Delta", "Tuned", 1)
+    text = header.read_text(encoding="ascii")
     match = re.search(rf"uint32_t {spec['array']}\[\] = \{{(.*?)\}};", text, re.S)
     if not match:
         raise ValueError(f"{spec['header']} has no {spec['array']}")
@@ -848,6 +899,52 @@ D3D12_OPTICAL_SHADERS: list[dict] = [
         "numthreads": (8, 8, 1),
         "layout": "compose",
     },
+    # For the rest of XeFG's warps: depth that isn't inverted, motion vectors of the output's size, and model 16
+    {
+        "name": "D12MotionMapNormal",
+        "dxil_file": "D12MotionMapNormal.dxil",
+        "source": "DeltaMotionMap.hlsl",
+        "defines": ["NORMAL_DEPTH"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "warp",
+    },
+    {
+        "name": "D12MotionMapFull",
+        "dxil_file": "D12MotionMapFull.dxil",
+        "source": "DeltaMotionMap.hlsl",
+        "defines": ["FULL_MOTION"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "warp",
+    },
+    {
+        "name": "D12FlowMap",
+        "dxil_file": "D12FlowMap.dxil",
+        "source": "DeltaFlowMap.hlsl",
+        "defines": [],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "flow",
+    },
+    {
+        "name": "D12WarpMap16",
+        "dxil_file": "D12WarpMap16.dxil",
+        "source": "DeltaWarpMap.hlsl",
+        "defines": ["MODEL16"],
+        "local_size": "8x16x1",
+        "numthreads": (8, 16, 1),
+        "layout": "warp",
+    },
+    {
+        "name": "D12WarpMap16Hdr",
+        "dxil_file": "D12WarpMap16Hdr.dxil",
+        "source": "DeltaWarpMap.hlsl",
+        "defines": ["MODEL16", "HDR"],
+        "local_size": "8x16x1",
+        "numthreads": (8, 16, 1),
+        "layout": "warp",
+    },
 ]
 
 # Expected RTS0 v1.1 layouts for W1d D3D12 OpticalCompose shaders
@@ -857,7 +954,6 @@ EXPECTED_D12_WARP_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] =
     0: [
         (0, 1, 0, 0, 2, 0xFFFFFFFF),  # t0 DATA_VOLATILE
         (0, 1, 8, 0, 2, 0xFFFFFFFF),  # t8 DATA_VOLATILE
-        (1, 1, 0, 0, 0, 0xFFFFFFFF),  # u0 (NO u1..u4)
     ],
     1: [(0, 1, 2, 0, 0, 0xFFFFFFFF)],
     2: [(0, 1, 3, 0, 0, 0xFFFFFFFF)],
@@ -871,11 +967,26 @@ EXPECTED_D12_WARP_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] =
         (0, 1, 6, 0, 0, 0xFFFFFFFF),
     ],
 }
-# Root descriptor tuple: (ptype, shader_reg, space, flags)  ptype: 2=CBV, 4=UAV
-EXPECTED_D12_WARP_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
+EXPECTED_D12_WARP1_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] = {
+    **EXPECTED_D12_WARP_TABLES,
+    9: [(1, 1, 0, 0, 0, 0xFFFFFFFF)],  # u0 (NO u1..u4), of its own: model 16 has t9 before it
+}
+# Root descriptor tuple: (ptype, shader_reg, space, flags)  ptype: 2=CBV, 3=SRV, 4=UAV
+_D12_WARP_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
     6: (2, 6, 0, 2),   # CBV b6 DATA_VOLATILE
     7: (4, 10, 0, 2),  # UAV u10 DATA_VOLATILE
     8: (4, 11, 0, 2),  # UAV u11 DATA_VOLATILE
+}
+EXPECTED_D12_WARP1_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
+    **_D12_WARP_ROOT_DESCS,
+    10: (3, 17, 0, 2),  # SRV t17 DATA_VOLATILE (D12FlowMap's flow)
+}
+EXPECTED_D12_FLOW_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] = {
+    0: [(0, 1, reg, 0, 2, 0xFFFFFFFF) for reg in (0, 8, 9)],  # t0, t8, t9 DATA_VOLATILE
+}
+EXPECTED_D12_FLOW_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
+    1: (2, 6, 0, 2),   # CBV b6 DATA_VOLATILE
+    2: (4, 12, 0, 2),  # UAV u12 DATA_VOLATILE
 }
 
 EXPECTED_D12_COMPOSE_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] = {
@@ -887,13 +998,13 @@ EXPECTED_D12_COMPOSE_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]
     5: [(0, 1, 10, 0, 0, 0xFFFFFFFF)],  # t10
     6: [(0, 1, 11, 0, 0, 0xFFFFFFFF)],  # t11
     7: [(0, 1, 12, 0, 0, 0xFFFFFFFF)],  # t12
-    8: [(0, 1, 17, 0, 2, 0xFFFFFFFF)],  # t17 DATA_VOLATILE (warp table 0)
     9: [(0, 1, 20, 0, 0, 0xFFFFFFFF)],  # t20 (warp table 1)
     10: [(0, 1, 21, 0, 0, 0xFFFFFFFF)], # t21 (warp table 2)
     11: [(0, 1, 29, 0, 0, 0xFFFFFFFF)], # t29 (warp table 3)
     12: [(0, 1, 31, 0, 0, 4)],          # t31 offset=4 (warp table 5)
 }
 EXPECTED_D12_COMPOSE_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
+    8: (3, 17, 0, 2),   # SRV t17 DATA_VOLATILE (the flow)
     13: (2, 0, 0, 2),   # CBV b0 DATA_VOLATILE
     14: (4, 10, 0, 2),  # UAV u10 DATA_VOLATILE
     15: (4, 11, 0, 2),  # UAV u11 DATA_VOLATILE
@@ -937,6 +1048,15 @@ D3D12_COLUMN_SHARP_SHADERS: list[dict] = [
         "layout": "warp2",
     },
     {
+        "name": "D12MotionMapColumnsNormal",
+        "dxil_file": "D12MotionMapColumnsNormal.dxil",
+        "source": "DeltaMotionMap.hlsl",
+        "defines": ["COLUMNS", "NORMAL_DEPTH"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "warp2",
+    },
+    {
         "name": "D12SharpQuads",
         "dxil_file": "D12SharpQuads.dxil",
         "source": "DeltaSharpQuads.hlsl",
@@ -954,6 +1074,43 @@ D3D12_COLUMN_SHARP_SHADERS: list[dict] = [
         "numthreads": (8, 8, 1),
         "layout": "compose2",
     },
+    # Without a splat of this mod's: from the one that XeFG's warp reads. The last two for motion vectors of the output's size
+    {
+        "name": "D12SharpXefg",
+        "dxil_file": "D12SharpXefg.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": [],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "compose2_xefg",
+    },
+    {
+        "name": "D12SharpXefgHudless",
+        "dxil_file": "D12SharpXefgHudless.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["HUDLESS"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "compose2_xefg",
+    },
+    {
+        "name": "D12SharpFull",
+        "dxil_file": "D12SharpFull.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["FULL"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "compose2_xefg",
+    },
+    {
+        "name": "D12SharpFullHudless",
+        "dxil_file": "D12SharpFullHudless.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["FULL", "HUDLESS"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "compose2_xefg",
+    },
 ]
 
 EXPECTED_D12_SPLAT_TABLES: dict[int, list[tuple[int, int, int, int, int, int]]] = {
@@ -969,7 +1126,7 @@ EXPECTED_D12_SPLAT_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
 }
 
 EXPECTED_D12_WARP2_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
-    **EXPECTED_D12_WARP_ROOT_DESCS,
+    **_D12_WARP_ROOT_DESCS,
     **{9 + i: (4, 12 + i, 0, 2) for i in range(12)},  # u12..u23 DATA_VOLATILE
 }
 EXPECTED_D12_COMPOSE2_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
@@ -1086,6 +1243,63 @@ D3D12_TIER4_SHADERS: list[dict] = [
         "numthreads": (8, 8, 1),
         "layout": "hud_compose",
     },
+    {
+        "name": "D12SharpXefgList",
+        "dxil_file": "D12SharpXefgList.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["LIST=0"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "hud_compose_xefg",
+    },
+    {
+        "name": "D12SharpXefgHud",
+        "dxil_file": "D12SharpXefgHud.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["HUD", "LIST=1"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "hud_compose_xefg",
+    },
+    {
+        "name": "D12SharpFullList",
+        "dxil_file": "D12SharpFullList.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["FULL", "LIST=0"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "hud_compose_xefg",
+    },
+    {
+        "name": "D12SharpFullHud",
+        "dxil_file": "D12SharpFullHud.dxil",
+        "source": "DeltaSharpQuads.hlsl",
+        "defines": ["FULL", "HUD", "LIST=1"],
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": "hud_compose_xefg",
+    },
+]
+# Cleaner UI by the picture without interface that a game gives
+D3D12_TIER4_SHADERS += [
+    {
+        "name": name,
+        "dxil_file": f"{name}.dxil",
+        "source": source,
+        "defines": defines.split(),
+        "local_size": "8x8x1",
+        "numthreads": (8, 8, 1),
+        "layout": layout,
+    }
+    for name, source, defines, layout in (
+        ("D12HudBare", "DeltaHudBare.hlsl", "", "hud_warp"),
+        ("D12HudSwayCoarse", "DeltaHudSway.hlsl", "COARSE", "hud_warp"),
+        ("D12HudSwayFine", "DeltaHudSway.hlsl", "FINE", "hud_warp"),
+        ("D12HudSwaySpread", "DeltaHudSway.hlsl", "SPREAD", "hud_warp"),
+        ("D12HudTilesBare", "DeltaHudTiles.hlsl", "BARE", "hud_warp"),
+        ("D12ComposeQuadsBare", "DeltaCompositionQuads.hlsl", "BARE LIST=2", "hud_compose"),
+        ("D12ComposeQuadsSway", "DeltaCompositionQuads.hlsl", "BARE SWAY LIST=1", "hud_compose"),
+    )
 ]
 
 # DX-W: the compositions of Sharper motion and Cleaner UI in waves of 32, which is what [WaveSize] of shader model 6.6 is for.
@@ -1141,11 +1355,13 @@ EXPECTED_D12_HUD_WARP_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
     **EXPECTED_D12_WARP2_ROOT_DESCS,
     21: (3, 32, 0, 2),  # SRV t32 DATA_VOLATILE (listsRead)
     22: (4, 24, 0, 2),  # UAV u24 DATA_VOLATILE (scenes)
+    23: (3, 17, 0, 2),  # SRV t17 DATA_VOLATILE (the flow)
 }
 EXPECTED_D12_HUD_COMPOSE_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
     **EXPECTED_D12_COMPOSE2_ROOT_DESCS,
     22: (3, 32, 0, 2),  # SRV t32 DATA_VOLATILE (listsRead)
 }
+_D12_XEFG_SPLAT = {16: (3, 33, 0, 2)}  # SRV t33 DATA_VOLATILE (XeFG's splat) in place of u12
 
 
 # The network kernels: b0 and root descriptors with the default flags, which is what the port sets
@@ -1169,9 +1385,14 @@ def verify_d3d12_optical_rts0(rts: bytes, layout: str) -> None:
     exp_consts: dict[int, tuple[int, int, int, int]] = {}
     exp_samplers = 1
     if layout == "warp":
-        exp_tables = EXPECTED_D12_WARP_TABLES
-        exp_descs = EXPECTED_D12_WARP_ROOT_DESCS
-        exp_count = 9
+        exp_tables = EXPECTED_D12_WARP1_TABLES
+        exp_descs = EXPECTED_D12_WARP1_ROOT_DESCS
+        exp_count = 11
+    elif layout == "flow":
+        exp_tables = EXPECTED_D12_FLOW_TABLES
+        exp_descs = EXPECTED_D12_FLOW_ROOT_DESCS
+        exp_count = 3
+        exp_samplers = 0
     elif layout == "warp2":
         exp_tables = EXPECTED_D12_WARP_TABLES
         exp_descs = EXPECTED_D12_WARP2_ROOT_DESCS
@@ -1183,6 +1404,10 @@ def verify_d3d12_optical_rts0(rts: bytes, layout: str) -> None:
     elif layout == "compose2":
         exp_tables = EXPECTED_D12_COMPOSE_TABLES
         exp_descs = EXPECTED_D12_COMPOSE2_ROOT_DESCS
+        exp_count = 22
+    elif layout == "compose2_xefg":
+        exp_tables = EXPECTED_D12_COMPOSE_TABLES
+        exp_descs = {**EXPECTED_D12_COMPOSE2_ROOT_DESCS, **_D12_XEFG_SPLAT}
         exp_count = 22
     elif layout == "splat":
         exp_tables = EXPECTED_D12_SPLAT_TABLES
@@ -1198,10 +1423,14 @@ def verify_d3d12_optical_rts0(rts: bytes, layout: str) -> None:
     elif layout == "hud_warp":
         exp_tables = EXPECTED_D12_WARP_TABLES
         exp_descs = EXPECTED_D12_HUD_WARP_ROOT_DESCS
-        exp_count = 23
+        exp_count = 24
     elif layout == "hud_compose":
         exp_tables = EXPECTED_D12_COMPOSE_TABLES
         exp_descs = EXPECTED_D12_HUD_COMPOSE_ROOT_DESCS
+        exp_count = 23
+    elif layout == "hud_compose_xefg":
+        exp_tables = EXPECTED_D12_COMPOSE_TABLES
+        exp_descs = {**EXPECTED_D12_HUD_COMPOSE_ROOT_DESCS, **_D12_XEFG_SPLAT}
         exp_count = 23
     elif layout in EXPECTED_D12_NET_LAYOUTS:
         exp_tables, exp_descs = EXPECTED_D12_NET_LAYOUTS[layout]
@@ -1285,14 +1514,18 @@ def verify_psv0_threads(psv: bytes, expected_threads: tuple[int, int, int]) -> t
 # How the shader reads each buffer must match the views XeFG makes: PSVResourceType 4 = raw SRV, 5 = structured SRV,
 # 7 = raw UAV. A wrong kind compiles and passes on some drivers, and reads garbage or nothing on others.
 D3D12_OPTICAL_BUFFER_KINDS = {
-    "warp": {("t", 0): 4, ("t", 8): 4, ("u", 10): 7, ("u", 11): 7},
+    "warp": {("t", 0): 4, ("t", 8): 4, ("t", 17): 4, ("u", 10): 7, ("u", 11): 7},
+    "flow": {("t", 0): 4, ("t", 9): 4, ("u", 12): 7},
     "warp2": {("t", 0): 4, ("u", 10): 7, ("u", 11): 7, ("u", 12): 7},
     "compose": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("u", 10): 7, ("u", 11): 7},
     "compose2": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("u", 10): 7, ("u", 11): 7, ("u", 12): 7},
     "splat": {("u", 12): 7},
     "hud_reset": {("u", 12): 7, ("u", 17): 7},
-    "hud_warp": {("t", 0): 4, ("t", 32): 4, **{("u", r): 7 for r in range(10, 25)}},
+    "hud_warp": {("t", 17): 4, ("t", 32): 4, **{("u", r): 7 for r in range(10, 25)}},
     "hud_compose": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("t", 32): 4, **{("u", r): 7 for r in range(10, 18)}},
+    "compose2_xefg": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("t", 33): 4, ("u", 10): 7, ("u", 11): 7},
+    "hud_compose_xefg": {("t", 5): 5, ("t", 6): 5, ("t", 7): 5, ("t", 17): 4, ("t", 32): 4, ("t", 33): 4,
+                         **{("u", r): 7 for r in (10, 11, *range(13, 18))}},
     "net_conv": {("t", 1): 5, ("t", 2): 4, ("u", 0): 7, ("u", 1): 7},
     "net_unet_in": {("t", 1): 5, ("t", 2): 4, ("t", 3): 4, ("t", 4): 3, ("u", 0): 7},
     "net_unet_up": {("t", 1): 5, ("t", 2): 4, ("t", 3): 4, ("u", 0): 7, ("u", 1): 7, ("u", 2): 7},
@@ -1301,8 +1534,9 @@ D3D12_OPTICAL_BUFFER_KINDS = {
 # What every shader of a layout reads
 D3D12_OPTICAL_BUFFERS_NEEDED = {
     **{layout: set(D3D12_OPTICAL_BUFFER_KINDS[layout])
-       for layout in ("compose", "compose2", "splat", "hud_reset", *EXPECTED_D12_NET_LAYOUTS)},
+       for layout in ("compose", "compose2", "compose2_xefg", "flow", "splat", "hud_reset", *EXPECTED_D12_NET_LAYOUTS)},
     "hud_compose": {("t", 5), ("t", 6), ("t", 7), ("t", 17), ("t", 32), ("u", 10), ("u", 11)},
+    "hud_compose_xefg": {("t", 5), ("t", 6), ("t", 7), ("t", 17), ("t", 32), ("t", 33), ("u", 10), ("u", 11)},
 }
 
 
@@ -1373,7 +1607,7 @@ def compile_d3d12_optical_dxil(delta_dir: Path, spec: dict, dxc_path: Path, out_
 D3D12_SETS: dict[str, dict] = {
     "optical": {"specs": D3D12_OPTICAL_SHADERS, "what": "W1d D3D12 optical", "commit": "build64"},
     "column_sharp": {"specs": D3D12_COLUMN_SHARP_SHADERS, "what": "DX-A D3D12 ColumnSplat/SharpMotion", "commit": "build69"},
-    "tier4": {"specs": D3D12_TIER4_SHADERS, "what": "DX-F D3D12 Tier 4 Cleaner UI", "commit": "build78"},
+    "tier4": {"specs": D3D12_TIER4_SHADERS, "what": "DX-F D3D12 Tier 4 Cleaner UI", "commit": "build80"},
     "wave32": {"specs": D3D12_WAVE32_SHADERS, "what": "DX-W D3D12 wave32", "commit": "build71"},
     "networks": {"specs": D3D12_NETWORK_SHADERS, "what": "D3D12 faster network", "commit": "build73"},
 }
@@ -1773,6 +2007,7 @@ def main() -> int:
     parser.add_argument("--build-dxil", action="store_true", help="Rebuild DeltaWarp4d0dee8a.dxil using --dxc")
     parser.add_argument("--build-columns", action="store_true", help="Build only the 3 ColumnSplat SPIR-V shaders without rebuilding existing W1c SPVs")
     parser.add_argument("--build-optical", action="store_true", help="Rebuild all optical SPIR-V shaders")
+    parser.add_argument("--build-model16", action="store_true", help="Build only the SPIR-V shaders for XeFG's model 16")
     parser.add_argument("--sharp-hud-from", type=Path, default=None, metavar="XEFG_SRC",
                         help="Take Sharper motion's and Cleaner UI's SPIR-V shaders from the headers of a Delta-FG checkout (its xefg/src)")
     for kind, d3d12_set in D3D12_SETS.items():
@@ -1886,10 +2121,11 @@ def main() -> int:
         manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
         return verify_artifacts(delta_dir, orig_path=orig_path)
 
-    if args.build_optical or args.sharp_hud_from is not None:
+    if args.build_optical or args.build_model16 or args.sharp_hud_from is not None:
         opt_entries: dict[str, dict] = {} if args.build_optical else dict(existing_manifest.get("optical_shaders", {}))
-        for spec in OPTICAL_SHADERS if args.build_optical else SHARP_HUD_SHADERS:
-            data, fma_count = compile_optical_spv(delta_dir, spec) if args.build_optical else sharp_hud_from_header(args.sharp_hud_from, spec)
+        compiled = OPTICAL_SHADERS if args.build_optical else MODEL16_SHADERS if args.build_model16 else None
+        for spec in SHARP_HUD_SHADERS if compiled is None else compiled:
+            data, fma_count = sharp_hud_from_header(args.sharp_hud_from, spec) if compiled is None else compile_optical_spv(delta_dir, spec)
             digest = sha256_hex(data)
             (delta_dir / spec["spv_file"]).write_bytes(data)
             opt_entries[spec["name"]] = {

@@ -2,6 +2,8 @@
 // is in OptiScaler's custom\<name>\dlssg, without OptiScaler the defaults are used
 #pragma once
 
+#include "HudTierPolicy.h"
+
 #include <atomic>
 #include <cstdint>
 
@@ -50,6 +52,9 @@ namespace Plugin
 		std::atomic_bool vkSourcePacing = false;
 		// Opt-in (OFF by default): enables VK_AMD_anti_lag on AMD GPUs in Vulkan games (skip if game already enables it)
 		std::atomic_bool vkAmdAntiLag = false;
+		// Opt-in: the game's compute shaders with ray queries run 32 lanes wide on AMD's cards that can do 32 and 64 (src/vulkan/RayQueryWave32.h;
+		// overridden by XEFG_VK_RT_WAVE32)
+		std::atomic_bool vkRayQueryWave32 = false;
 		// Experimental D3D12->Vulkan VK_KHR_cooperative_matrix bridge (default on; disable in OptiScaler menu or via
 		// XEFG_D3D12_VULKAN_WMMA=0 to fall back to D3D12 cs_6_6 WMMA overrides if a game freezes or conflicts with hooks)
 		std::atomic_bool d3d12VulkanWmmaBridge = true;
@@ -65,7 +70,9 @@ namespace Plugin
 		std::atomic_bool columnSplatD3d12 = false;
 		std::atomic_bool composeWave32 = false; // DX-W, RDNA 2
 		std::atomic_bool fastNetworksD3d12 = false; // Delta-FG's faster kernels for DP4A Performance, RDNA 2
+		std::atomic_bool cudaChain = false; // the U-Net of model 16 as one chain of tensor-core kernels (MfgPort/Cuda/CudaChain.h), DX12, RTX. Off until a card has compared it
 		std::atomic_bool sharpMotion = false;
+		std::atomic_bool fineFlow = false; // FineFlow.h (FineFlow, env XEFG_FINE_FLOW)
 		// W3: Skip unneeded barriers inside xvk CommandList (Vulkan native). Off by default.
 		std::atomic_bool skipWaits = false;
 		// W2: Fast RDNA 2 1440p DP4A Vulkan network kernels (6 kernels, Medium size). Off by default.
@@ -108,8 +115,8 @@ namespace Plugin
 		std::atomic<int32_t> uiAlphaMode = 0;
 		// Adaptive HUD Protection mode: 0 = Auto, 1 = Tier 1 Native, 2 = Tier 2 Diff, 3 = Tier 3 Hybrid, 4 = Tier 4 Cleaner UI (Experimental), 5 = Off
 		std::atomic<int32_t> hudTierMode = 0;
-		// Allow Auto mode to escalate from Tier 3 to Tier 4 Cleaner UI (HudTier4Auto, default false)
-		std::atomic_bool hudTier4Auto = false;
+		// Auto has Tier 4 Cleaner UI where it would have Tier 3 without a picture without the interface (HudTier4Auto, default true)
+		std::atomic_bool hudTier4Auto = true;
 		// Cleaner UI F2 layer separation toggle (CleanerUiLayer, default true; env XEFG_CLEANER_UI_LAYER)
 		std::atomic_bool cleanerUiLayer = true;
 		// Tier 4 Tone-Map Matcher mode: 0 = Auto (1D LUT -> 3D Bilateral Grid), 1 = 1D LUT only, 2 = 3D Bilateral Grid
@@ -159,6 +166,9 @@ namespace Plugin
 		std::atomic_bool hostPacingYields = false;
 		// Frame Warp on the host route (src/warp/HostWarp.h): each frame is turned to where the mouse points right before XeFG shows it
 		std::atomic_bool hostFrameWarp = false;
+		// NVIDIA's DLSS in the game (src/ngx/nv_dlss.h): a newer dll beside this one, and the presets. 0: the game's
+		std::atomic_bool nvDlss = false, nvDlssDlls = true;
+		std::atomic_int32_t nvDlssPreset = 0, nvDlssdPreset = 0;
 		// Ignores game-supplied DLSSG.Reset (fixes games that spam Reset=1 every frame; internal safety resets still apply)
 		std::atomic_bool ignoreGameReset = false;
 		// O1a D3D12 queue overlap: 0 = Off (Overlap=0 / XEFG_OVERLAP=0), 1 = Host only (Overlap=1 / XEFG_OVERLAP=1),
@@ -175,6 +185,14 @@ namespace Plugin
 	};
 
 	inline Options options;
+
+	// Cleaner UI may run with what is chosen now. It goes in the composition with the warp's colors, which is then on for it, whatever
+	// that one's own option says
+	inline bool CleanerUiMayRun() noexcept
+	{
+		return HudTier::CleanerUiMayRun(options.hudTierMode.load(std::memory_order_relaxed), options.hudlessUi.load(std::memory_order_relaxed),
+			options.hudTier4Auto.load(std::memory_order_relaxed));
+	}
 
 	enum class ActiveApi : int32_t
 	{

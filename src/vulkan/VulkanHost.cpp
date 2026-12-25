@@ -10,6 +10,7 @@
 #include "../pacing/PacingPolicy.h"
 #include "VulkanPolicy.h"
 #include "VulkanFeatureChain.h"
+#include "RayQueryWave32.h"
 #include "VulkanTensor.h"
 
 #include <MinHook.h>
@@ -1815,6 +1816,105 @@ namespace
 		}
 	}
 
+	// ---- Ray queries 32 lanes wide (RayQueryWave32.h): the game's compute pipelines, on the first device that is prepared
+	struct RayQueries
+	{
+		VulkanHost::RayQueryWave32::Device device;
+		std::atomic<VkDevice> of{ VK_NULL_HANDLE };
+		VkPhysicalDevice physical = VK_NULL_HANDLE; // that it was found out for
+		std::atomic<PFN_vkDestroyPipeline> destroy{ nullptr };
+		void* hooked[3]{};
+		std::atomic<PFN_vkCreateShaderModule> createModule{ nullptr };
+		std::atomic<PFN_vkDestroyShaderModule> destroyModule{ nullptr };
+		std::atomic<PFN_vkCreateComputePipelines> createPipelines{ nullptr };
+		std::atomic_bool active[3]{};
+		std::atomic<uint32_t> told{ 0u };
+	};
+	RayQueries& Rays()
+	{
+		static RayQueries r;
+		return r;
+	}
+
+	bool RayQueryWave32Wanted() noexcept
+	{
+		wchar_t value[8]{};
+		const DWORD length = GetEnvironmentVariableW(L"XEFG_VK_RT_WAVE32", value, static_cast<DWORD>(std::size(value)));
+		return length != 0u && length < std::size(value) ? value[0] == L'1' : Plugin::options.vkRayQueryWave32.load(std::memory_order_relaxed);
+	}
+
+	VKAPI_ATTR VkResult VKAPI_CALL HookCreateShaderModule(VkDevice device, const VkShaderModuleCreateInfo* info, const VkAllocationCallbacks* allocator, VkShaderModule* module)
+	{
+		RayQueries& r = Rays();
+		const VkResult result = r.createModule.load(std::memory_order_acquire)(device, info, allocator, module);
+		if (result == VK_SUCCESS && info && module && device == r.of.load(std::memory_order_acquire))
+			try
+			{
+				r.device.Made(*module, *info);
+			}
+			catch (...)
+			{
+			}
+		return result;
+	}
+	VKAPI_ATTR void VKAPI_CALL HookDestroyShaderModule(VkDevice device, VkShaderModule module, const VkAllocationCallbacks* allocator)
+	{
+		RayQueries& r = Rays();
+		if (device == r.of.load(std::memory_order_acquire))
+			r.device.Gone(module);
+		r.destroyModule.load(std::memory_order_acquire)(device, module, allocator);
+	}
+	VKAPI_ATTR VkResult VKAPI_CALL HookCreateComputePipelines(VkDevice device, VkPipelineCache cache, uint32_t count, const VkComputePipelineCreateInfo* infos,
+		const VkAllocationCallbacks* allocator, VkPipeline* pipelines)
+	{
+		RayQueries& r = Rays();
+		const auto next = r.createPipelines.load(std::memory_order_acquire);
+		if (device != r.of.load(std::memory_order_acquire))
+			return next(device, cache, count, infos, allocator, pipelines);
+		VkResult result = VK_SUCCESS;
+		try
+		{
+			result = r.device.Create(next, r.destroy.load(std::memory_order_acquire), device, cache, count, infos, allocator, pipelines);
+		}
+		catch (...) // out of memory, before anything was asked of the driver
+		{
+			return next(device, cache, count, infos, allocator, pipelines);
+		}
+		if (const uint32_t changed = r.device.Changed(), refused = r.device.Refused(); changed + refused != 0u && r.told.exchange(changed + refused) == 0u)
+			Log::Info("Vulkan ray queries: the first compute shader {}", changed != 0u ? "runs 32 lanes wide" : "stays as it is, the driver refused 32 lanes");
+		return result;
+	}
+
+	// The card and what the device was made with. False: nothing to hook
+	bool StartRayQueries(const VulkanHost::DeviceRecord& record, VkDevice device, PFN_vkGetDeviceProcAddr gdpa)
+	{
+		if (!RayQueryWave32Wanted() || Rays().of.load(std::memory_order_relaxed) != VK_NULL_HANDLE || !record.gipa || !gdpa)
+			return false;
+		const auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(record.gipa(record.instance, "vkGetPhysicalDeviceProperties2"));
+		if (!properties)
+			return false;
+		VkPhysicalDeviceSubgroupSizeControlProperties sizes{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES };
+		VkPhysicalDeviceProperties2 all{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &sizes };
+		properties(record.physical, &all);
+		VulkanHost::RayQueryWave32::Card card;
+		card.vendor = record.vendor;
+		card.least = sizes.minSubgroupSize;
+		card.most = sizes.maxSubgroupSize;
+		card.mostSubgroups = sizes.maxComputeWorkgroupSubgroups;
+		card.compute = (sizes.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0u;
+		card.sizes = record.coopSubgroupSizeControl;
+		card.full = record.coopComputeFullSubgroups;
+		const bool can = VulkanHost::RayQueryWave32::Can(card);
+		Log::Info("Vulkan ray queries, 32 lanes: {} (vendor {:#06x}, {} to {} lanes, asked for in compute: {})", can ? "on" : "not on this card", card.vendor, card.least, card.most, card.compute);
+		if (!can)
+			return false;
+		RayQueries& r = Rays();
+		r.device.Start(card);
+		r.physical = record.physical;
+		r.destroy.store(reinterpret_cast<PFN_vkDestroyPipeline>(gdpa(device, "vkDestroyPipeline")), std::memory_order_release);
+		return r.destroy.load(std::memory_order_relaxed) != nullptr;
+	}
+
 	void InstallDeviceLevelHooks(State& s, const VulkanHost::DeviceRecord& record, VkDevice device) noexcept;
 
 	void DeviceCreated(const DeviceEdit& edit, VkDevice device) noexcept
@@ -1853,6 +1953,9 @@ namespace
 				s.hwPacingActive.store(true, std::memory_order_release);
 
 			InstallDeviceLevelHooks(s, edit.record, device);
+			// A game that makes its device again: the driver's functions are the same ones, and hooked already
+			if (RayQueries& r = Rays(); r.of.load(std::memory_order_acquire) != VK_NULL_HANDLE && r.physical == edit.record.physical)
+				r.of.store(device, std::memory_order_release);
 
 			s.prepared++;
 			Log::Info("Vulkan device {} prepared for XeFG: graphics family {}, vendor {:#06x}{}{}{}",
@@ -2625,6 +2728,19 @@ namespace
 
 			if (hookedPresent)
 				s.presentHooked.store(true, std::memory_order_relaxed);
+
+			if (StartRayQueries(record, device, gdpa))
+			{
+				RayQueries& r = Rays();
+				std::string where = "none";
+				// Pipelines last: a shader that isn't known stays as it is
+				if (hookIcdFn("vkDestroyShaderModule", nullptr, reinterpret_cast<void*>(&HookDestroyShaderModule), nullptr, r.hooked[0], r.destroyModule, r.active[0], where, nullptr) &&
+					hookIcdFn("vkCreateShaderModule", nullptr, reinterpret_cast<void*>(&HookCreateShaderModule), nullptr, r.hooked[1], r.createModule, r.active[1], where, nullptr) &&
+					hookIcdFn("vkCreateComputePipelines", nullptr, reinterpret_cast<void*>(&HookCreateComputePipelines), nullptr, r.hooked[2], r.createPipelines, r.active[2], where, nullptr))
+					r.of.store(device, std::memory_order_release);
+				else
+					Log::Warn("Vulkan ray queries: the device's functions can't be hooked, nothing is changed");
+			}
 
 			if (s.hookedIcdCreateSwap || s.hookedIcdDestroySwap || s.hookedIcdQueuePresent)
 			{

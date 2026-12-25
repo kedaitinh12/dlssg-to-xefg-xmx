@@ -1,4 +1,5 @@
 #include "Plugin.h"
+#include "FineFlow.h"
 #include "PerfOptions.h"
 #include "MfgPort/OpticalD3d12.h"
 #include "MfgPort/Dp4aNetworkPort.h"
@@ -28,10 +29,12 @@
 #include "Timing/FeatureMeasure.h"
 #include "XeFG.h"
 #include "host/XeFgHost.h"
+#include "ngx/nv_dlss.h"
 #include "pacing/HostPresentWait.h"
 #include "loader/EarlyLoaderCore.h"
 #include "loader/SessionMarkerWin.h"
 #include "optiscaler_plugin.h"
+#include "rr/RayReconstruction.h"
 #include "vulkan/VulkanPolicy.h"
 #include "warp/HostWarp.h"
 
@@ -210,6 +213,54 @@ namespace
 	NoticeKind lastNoticeKind = NoticeKind::None;
 	std::string lastNoticeFeature;
 	bool unsavedSettings = false;
+	bool rayReconstructionOffered = false; // to this OptiScaler, since the game's start
+
+	// NVIDIA's DLSS by the settings. The first time it's on, loading libraries and NVIDIA's runtime are hooked
+	void ApplyNvDlss()
+	{
+		NvDlss::Choice c;
+		c.on = Plugin::options.nvDlss.load(std::memory_order_relaxed);
+		c.ownDlls = Plugin::options.nvDlssDlls.load(std::memory_order_relaxed);
+		c.sr = static_cast<uint32_t>(Plugin::options.nvDlssPreset.load(std::memory_order_relaxed));
+		c.rr = static_cast<uint32_t>(Plugin::options.nvDlssdPreset.load(std::memory_order_relaxed));
+		static std::atomic<bool> started{ false };
+		if (c.on && !started.exchange(true))
+		{
+			NvDlss::Start(ThisModulePath().parent_path(), [](bool warning, const std::string& text) {
+				if (warning)
+					Log::Warn("nv_dlss: {}", text);
+				else
+					Log::Info("nv_dlss: {}", text);
+			});
+			std::string why;
+			if (!AmdLinAlgUnlock::RegisterLoadLibraryObserver([](LPCWSTR name, HMODULE module) { NvDlss::Loaded(name, module); }, why) ||
+				!AmdLinAlgUnlock::SetLoadLibraryRedirect([](LPCWSTR name) { return NvDlss::Instead(name); }, why))
+				Log::Warn("nv_dlss: {}", why);
+		}
+		NvDlss::Choose(c);
+	}
+
+	std::string NvDlssLine(int kind, const NvDlss::State& state)
+	{
+		const NvDlss::Dll& dll = state.dll[kind];
+		const auto& feature = kind == 0 ? state.features.primary : state.features.rrPrimary;
+		const char* const name = kind == 0 ? "Super Resolution" : "Ray Reconstruction";
+		if (dll.running.empty())
+			return std::format("{}: the game hasn't started it", name);
+		std::string line = std::format("{}: {}, {}", name, dll.running, dll.ours ? "from the mod's folder" : "the game's or the driver's");
+		if (!feature.valid)
+			return line;
+		const auto letter = [](uint32_t preset) { return preset != 0u && preset < 26u ? std::string(1u, static_cast<char>('A' + preset - 1u)) : std::string("NVIDIA's choice"); };
+		line += feature.activePreset != 0u ? std::format(", preset {}", letter(feature.activePreset)) : std::format(", the game's preset ({})", letter(feature.gameHint));
+		switch (feature.unavailable)
+		{
+		case dlss_sr::Unavailable::eParameters: return line + ". The new one comes with the next change of resolution or the next start of the game";
+		case dlss_sr::Unavailable::eCreateFailed: return line + ". NVIDIA's dll refused the new one";
+		case dlss_sr::Unavailable::eDriverOverride: return line + ". The NVIDIA app sets one, so the new one comes with the next start of the game";
+		case dlss_sr::Unavailable::eCapacity: return line + ". Too many changes at once, pick it again";
+		default: return line;
+		}
+	}
 
 	void NotifySettingChanged(NoticeKind kind, const char* featureName)
 	{
@@ -1290,6 +1341,25 @@ namespace
 					  "DP4A models only. If the game crashes, they stay off the next time. Applies after game restart.");
 			}
 
+			// 2c. The game's own ray queries, not the frames
+			if (uiVis.showVulkanAmdAntiLag)
+			{
+				int envRays = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_VK_RT_WAVE32", envRays);
+				bool rays = envLocked ? envRays != 0 : Plugin::options.vkRayQueryWave32.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Game's ray queries 32 lanes wide (Vulkan, AMD, Experimental)", &rays))
+					{
+						Plugin::options.vkRayQueryWave32.store(rays, std::memory_order_relaxed);
+						api->SetBool(self, "VkRayQueryWave32", rays);
+						NotifySettingChanged(NoticeKind::RestartGame, "Ray queries 32 lanes wide");
+					}
+				}
+				HelpMarker("For Vulkan games with ray tracing in compute shaders, on RX 5000 and newer. The picture is the same; whether it is faster depends on\n"
+						   "the game, and nobody has measured it yet: compare the frame rate with and without it. Applies after game restart.");
+			}
+
 			// 3. Rewritten warp (DX12, AMD)
 			{
 				int envW12 = 0;
@@ -1333,14 +1403,14 @@ namespace
 					: "Also replaces XeFG's warp in the CUDA and WMMA models, and in 8-bit or standard-depth games. Same image. New, untested: it may not be faster on every GPU. Applies after game restart.");
 			}
 
-			// 3b. Warp colors in composition (DX12, AMD) (W1d)
+			// 3b. Warp colors in composition (DX12) (W1d)
 			{
 				int envOpt12 = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_OPTICAL_COMPOSE_D3D12", envOpt12);
 				bool opt12On = envLocked ? envOpt12 != 0 : Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Warp colors in composition (DX12, AMD)", &opt12On))
+					if (api->Checkbox("Warp colors in composition (DX12)", &opt12On))
 					{
 						auto next = ReadPerfOptions();
 						next.opticalComposeD3d12 = opt12On;
@@ -1350,32 +1420,36 @@ namespace
 				}
 				const auto opt12 = xefg_optical_d3d12::GetStatus();
 				std::string o12Label;
-				if (opt12.active && opt12.committed > 0)
-					o12Label = "on (map, quads)";
-				else if (opt12.enabled && !opt12.seenOtherWarpReason.empty())
-					o12Label = "off: " + opt12.seenOtherWarpReason;
+				if (opt12.heldBack)
+					o12Label = "off: only on where Cleaner UI needs it";
+				else if (opt12.enabled && !opt12.stockWarpReason.empty())
+					o12Label = "off: " + opt12.stockWarpReason;
+				else if (opt12.active && opt12.committed > 0)
+					o12Label = opt12.onlyForCleanerUi ? "on for Cleaner UI (map, quads)" : "on (map, quads)";
 				else if (opt12.enabled || (opt12On && opt12.reason == "off_in_menu"))
 					o12Label = "waiting";
 				else
 					o12Label = "off: " + (opt12.reason.empty() ? "not_active" : opt12.reason);
 				api->SameLine();
 				api->Text(o12Label.c_str());
-				std::string o12Help = envLocked
-					? "Overridden by XEFG_OPTICAL_COMPOSE_D3D12 environment variable. New, untested. 10-bit (RGB10A2) output only. Most pixels match or differ by 1/1023. Up to 4/1023 was seen on a few high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart."
-					: "New, untested. 10-bit (RGB10A2) output only. Most pixels match or differ by 1/1023. Up to 4/1023 was seen on a few high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart.";
-				if (!opt12.seenOtherWarpReason.empty())
-					o12Help += "\nLast warp mismatch: " + opt12.seenOtherWarpReason + ".";
+				std::string o12Help = envLocked ? "Overridden by XEFG_OPTICAL_COMPOSE_D3D12 environment variable. " : "";
+				o12Help += "Moves the colors of the game's two frames in the last pass, instead of storing them for it. Cleaner UI (Tier 4) turns it on "
+					"for itself, where it runs, even if this is off. For all DX12 models, "
+					"8-bit and 10-bit output, any GPU. New, untested. Most pixels match or differ by 1/1023. Up to 4/1023 was seen on a few "
+					"high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart.";
+				if (opt12.warpProgram != 0u)
+					o12Help += "\nXeFG's warp: " + std::to_string(opt12.warpProgram) + ".";
 				HelpMarker(o12Help.c_str());
 			}
 
-			// 3c. Faster motion splat (DX12, AMD) (DX-C)
+			// 3c. Faster motion splat (DX12, DP4A models) (DX-C)
 			{
 				int envCol12 = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_COLUMN_SPLAT_D3D12", envCol12);
 				bool col12On = envLocked ? envCol12 != 0 : Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Faster motion splat (DX12, AMD)", &col12On))
+					if (api->Checkbox("Faster motion splat (DX12, DP4A models)", &col12On))
 					{
 						auto next = ReadPerfOptions();
 						next.columnSplatD3d12 = col12On;
@@ -1389,6 +1463,8 @@ namespace
 					col12Label = "on";
 				else if (st12.columnSplatLearning)
 					col12Label = "learning";
+				else if (st12.columnSplatActive && st12.columnSplatStock > 0 && st12.columnSplatReason != "ok" && st12.columnSplatReason != "none")
+					col12Label = "off: " + st12.columnSplatReason; // it could, but XeFG's splat isn't one that it goes in place of
 				else if (st12.columnSplatEnabled || (col12On && st12.columnSplatReason == "off"))
 					col12Label = "waiting";
 				else
@@ -1421,6 +1497,30 @@ namespace
 				HelpMarker(envLocked
 					? "Overridden by XEFG_COMPOSE_WAVE32 environment variable. Same image. Only for Sharper motion and Tier 4. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies after game restart."
 					: "Same image. Only for Sharper motion and Tier 4. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies after game restart.");
+			}
+
+			// 3f. The U-Net of model 16 as one chain on tensor cores (DX12, RTX)
+			if (isD3D12 && Plugin::cudaSupport.load(std::memory_order_relaxed) == Plugin::CudaSupport::Supported)
+			{
+				int envChain = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_CUDA_CHAIN", envChain);
+				bool chainOn = envLocked ? envChain != 0 : Plugin::options.cudaChain.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Network in one chain (DX12, RTX, Experimental)", &chainOn))
+					{
+						Plugin::options.cudaChain.store(chainOn, std::memory_order_relaxed);
+						api->SetBool(self, "CudaChain", chainOn);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Network in one chain (DX12)");
+					}
+				}
+				api->SameLine();
+				api->Text(xefg_cuda::ChainStatus().c_str());
+				HelpMarker(envLocked
+					? "Overridden by XEFG_CUDA_CHAIN environment variable."
+					: "For the CUDA path. The largest part of the network goes from layer to layer in memory of its own instead of XeFG's\n"
+					  "textures. Same image: your card's result is compared first, and if one pixel differs it stays off. Needs more\n"
+					  "memory: 42 MB at 1080p, 71 at 1440p, 158 at 4K. Not measured on any card yet: compare FPS with it on and off. Applies at once.");
 			}
 
 			// 3e. Faster networks (DX12, RDNA 2)
@@ -1474,7 +1574,8 @@ namespace
 				api->Text(oLabel.c_str());
 				HelpMarker(envLocked
 					? "Overridden by XEFG_OPTICAL_COMPOSE environment variable. (new, untested) Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023. Applies after game restart."
-					: "Skips four warp images and samples the frames in the composition instead. DP4A models, 8-bit and 10-bit output.\n"
+					: "Skips the warp's images and samples the frames in the composition instead. All models, 8-bit and 10-bit output.\n"
+					  "Cleaner UI (Tier 4) goes in it: it's on for that one even if this is off.\n"
 					  "RX 6700 series on Linux; elsewhere also turn on \"Vulkan warp options on any GPU\". (new, untested)\n"
 					  "Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023.\n"
 					  "Applies after game restart.");
@@ -1489,7 +1590,7 @@ namespace
 				int envOpt = 0;
 				const bool optEnvLocked = readEnvOverride(L"XEFG_OPTICAL_COMPOSE", envOpt);
 				const bool optMenuOn = optEnvLocked ? envOpt != 0 : Plugin::options.opticalCompose.load(std::memory_order_relaxed);
-				const bool w1cOff = !optMenuOn || (!opt.active && opt.reason != "no_device" && !opt.reason.empty());
+				const bool w1cOff = !(optMenuOn || opt.active) || (!opt.active && opt.reason != "no_device" && !opt.reason.empty());
 				{
 					ScopedDisable dis(envLocked || w1cOff);
 					if (api->Checkbox("Faster motion splat (Vulkan)", &colOn))
@@ -1509,8 +1610,8 @@ namespace
 						api->Text(std::format("off: {}", cs.reason.empty() ? "off" : cs.reason).c_str());
 				}
 				HelpMarker(envLocked
-					? "Overridden by XEFG_COLUMN_SPLAT environment variable. Moves the game's motion vectors with half the writes. Same image. Helps most when the camera moves. Needs \"Rewritten warp\" and \"Optical compose\"."
-					: "Moves the game's motion vectors with half the writes. Same image. Helps most when the camera moves. Needs \"Rewritten warp\" and \"Optical compose\".");
+					? "Overridden by XEFG_COLUMN_SPLAT environment variable. Moves the game's motion vectors with half the writes. Same image. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\"."
+					: "Moves the game's motion vectors with half the writes. Same image. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\".");
 			}
 
 			// 5. Skip unneeded waits (Vulkan)
@@ -1619,15 +1720,18 @@ namespace
 				NotifySettingChanged(NoticeKind::LiveSaved, "HUD protection tier");
 			}
 			HelpMarker("Controls how the mod keeps your crosshair and game HUD clean:\n"
-					   "- Auto (3-Tier): Recommended. Uses fast Tier 1 on normal games (zero\n"
-					   "  extra cost) and auto-switches to Tier 3 only if HUD data breaks.\n"
+					   "- Auto (3-Tier): Recommended. Uses Tier 4. If that can't run, or is turned\n"
+					   "  off for Auto below: fast Tier 1 where the game gives a picture without\n"
+					   "  its HUD (zero extra cost), and Tier 3 where it doesn't.\n"
 					   "- Tier 1: Uses only the game's built-in HUD data.\n"
 					   "- Tier 2: Separates HUD manually (helps if Tier 1 flickers).\n"
 					   "- Tier 3 (Hybrid): Combines Tone-Map Matching (fixes HDR/dynamic UI)\n"
 					   "  with Static Mask (protects fixed crosshairs & text) on DX12 & Vulkan.\n"
-					   "- Tier 4: stops the game's HUD from being dragged along with the scene.\n"
-					   "  AMD, DP4A models. Needs \"Warp colors in composition (DX12)\", or on\n"
-					   "  Vulkan \"Optical compose\". Falls back to Tier 3 when it can't run.\n"
+					   "- Tier 4 (Cleaner UI): stops the game's HUD from being dragged along with\n"
+					   "  the scene. It turns on \"Warp colors in composition\" for itself. All\n"
+					   "  models. In Vulkan games on the RX 6700 series on Linux, and elsewhere\n"
+					   "  with \"Vulkan warp options on any GPU\". Falls back to Tier 3 when it\n"
+					   "  can't run.\n"
 					   "- Off (Pure XeFG / Max FPS): Disables all extra HUD compute passes\n"
 					   "  for maximum DX12/Vulkan FPS and lowest frametime overhead.");
 
@@ -1641,12 +1745,24 @@ namespace
 			{
 				const auto optSt = xefg_optical_d3d12::GetStatus();
 				const auto vkSt = isVulkan ? VulkanRuntime::GetSharpUiStatus() : VulkanRuntime::SharpUiStatus{};
+				int32_t tierNow = 0;
+				{
+					std::scoped_lock lock(mutex);
+					tierNow = status.hudTier;
+				}
 				std::string badge;
-				if (isVulkan)
-					badge = vkSt.cleanerUiActive ? "on" : vkSt.cleanerUiUsable && vkSt.cleanerUiFrames == 0u ? "waiting" :
+				if (tierNow == static_cast<int32_t>(HudTier::ActiveTier::Tier1Native) && hudTierMode == static_cast<int32_t>(HudTier::Mode::Auto) && hudTier4Auto)
+					badge = !isVulkan && optSt.cleanerUiCompiling ? "waiting" : "off: XeFG goes by the game's picture without HUD itself";
+				else if (!Plugin::CleanerUiMayRun())
+					badge = "off";
+				else if (isVulkan)
+					badge = vkSt.cleanerUiActive || (vkSt.cleanerUiUsable && vkSt.cleanerUiBy == HudTier::CleanerUiBy::Looking) ?
+						HudTier::CleanerUiOnText(vkSt.cleanerUiBy) : vkSt.cleanerUiUsable && vkSt.cleanerUiFrames == 0u ? "waiting" :
 						"off: " + (vkSt.cleanerUiReason.empty() ? std::string("unavailable") : vkSt.cleanerUiReason);
+				else if (!optSt.enabled && optSt.reason == "off_in_menu")
+					badge = "off: restart the game"; // it was started without it, so the composition is XeFG's
 				else if (optSt.cleanerUiActive)
-					badge = "on";
+					badge = HudTier::CleanerUiOnText(optSt.cleanerUiBy);
 				else if (optSt.cleanerUiCompiling)
 					badge = "waiting";
 				else if (optSt.cleanerUiEnabled && optSt.cleanerUiReason == "waiting")
@@ -1656,26 +1772,41 @@ namespace
 				api->SameLine();
 				api->TextDisabled(("[" + badge + "]").c_str());
 			}
-			HelpMarker("Tier 4: stops the game's HUD from being dragged along with the scene. "
-					   "AMD, DP4A models, needs \"Warp colors in composition (DX12)\", or on Vulkan \"Optical compose\". "
-					   "Falls back to Tier 3 when it can't run. Auto uses it on DX12 only: on Vulkan, choose Tier 4 itself.");
+			HelpMarker("On by default: Auto uses Tier 4 (Cleaner UI) instead of Tier 1 and Tier 3. It stops the HUD from being\n"
+					   "dragged along with the scene, and turns on \"Warp colors in composition\" for itself.\n"
+					   "Where the game gives a picture without its HUD, it looks at that one first, while the camera moves. If it's a\n"
+					   "good one, the HUD is found by it, and a HUD that sways with the camera moves at the full frame rate too.\n"
+					   "If not, what is next to the option says why, and the HUD is found without it. With OptiScaler's HUDfix: if\n"
+					   "the picture lacks a part of the scene try a higher HUDFix Limit, and a lower one if it has the HUD in it.\n"
+					   "It takes GPU time: up to 0.9 ms per real frame at 1440p on an RX 6700M in Delta-FG's tests, not measured in\n"
+					   "this mod. If the game crashes while it's in use, it stays off the next time. Turned on after the game was\n"
+					   "started without it, it needs a game restart.");
 
 			bool hudAlpha = Plugin::options.hudAlphaComposite;
 			const bool hudAlphaDisabled = !hudlessUi;
 			{
 				ScopedDisable dis(hudAlphaDisabled);
 				if (api->Checkbox(hudAlphaDisabled
-					? "HUD alpha blending (Tier 2, experimental) (needs HUDless UI)"
-					: "HUD alpha blending (Tier 2, experimental)", &hudAlpha))
+					? "HUD alpha blending (experimental) (needs HUDless UI)"
+					: "HUD alpha blending (experimental)", &hudAlpha))
 				{
 					Plugin::options.hudAlphaComposite = hudAlpha;
 					api->SetBool(self, "HudAlphaComposite", hudAlpha);
 					NotifySettingChanged(NoticeKind::LiveSaved, "HUD alpha blending");
 				}
 			}
-			HelpMarker("Opt-in (OFF by default; XEFG_HUD_ALPHA=1): blends translucent Tier 2 HUD\n"
-					   "edges smoothly using continuous alpha coverage on SDR UNORM and scRGB FP16.\n"
-					   "HDR10 PQ stays on the binary path.");
+			if (hudAlpha && !hudAlphaDisabled)
+			{
+				const char* const why = HudTier::gHudAlphaOffReason.load(std::memory_order_relaxed);
+				const bool asked = GetTickCount64() - HudTier::gHudAlphaAskedAtMs.load(std::memory_order_relaxed) < 2000u;
+				api->SameLine();
+				api->TextDisabled(!asked ? "not used: needs Tier 2, and the game's picture without its HUD" :
+					why ? (std::string("off: ") + why).c_str() : "on");
+			}
+			HelpMarker("For games that give a picture without their HUD. What is behind a translucent panel, a vignette or a glow of\n"
+					   "the HUD stands still in the generated frames otherwise, and only moves with the game's own ones: with this\n"
+					   "it moves in all of them. Auto uses Tier 2 for it then, and there's no fringe of old picture around the HUD.\n"
+					   "Off by default (XEFG_HUD_ALPHA=1). New, not tried in a game yet.");
 
 			bool hudDebug = Plugin::options.hudDebugMagenta;
 			const bool hudDebugDisabled = !hudlessUi;
@@ -1708,8 +1839,8 @@ namespace
 					NotifySettingChanged(NoticeKind::LiveTemp, "HUD alpha debug");
 				}
 			}
-			HelpMarker("Test mode: displays Tier 2 continuous HUD alpha coverage as grayscale\n"
-					   "(black = 0 background, gray = translucent edge, white = 1 opaque HUD).");
+			HelpMarker("Test mode: shows how opaque the HUD is taken for with HUD alpha blending\n"
+					   "(black = no HUD, gray = translucent, white = opaque).");
 
 			bool uiCooldown = Plugin::options.uiTransitionCooldown;
 			if (api->Checkbox("UI / HUDless transition guard (10 frames)", &uiCooldown))
@@ -1761,14 +1892,14 @@ namespace
 		{
 			static constexpr const char* TriStateNames[] = { "Auto (Game)", "Force Off", "Force On" };
 
-			// Sharper motion (DP4A models) (DX-D), in the compositions of both APIs
+			// Sharper motion (DX-D), in the compositions of both APIs
 			{
 				int envSharp = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_SHARP_MOTION", envSharp);
 				bool sharpOn = envLocked ? envSharp != 0 : Plugin::options.sharpMotion.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Sharper motion (DP4A models)", &sharpOn))
+					if (api->Checkbox("Sharper motion", &sharpOn))
 					{
 						Plugin::options.sharpMotion.store(sharpOn, std::memory_order_relaxed);
 						api->SetBool(self, "SharpMotion", sharpOn);
@@ -1783,8 +1914,8 @@ namespace
 						"off: " + (stVk.sharpReason.empty() ? std::string("off") : stVk.sharpReason);
 				else if (st12.sharpMotionActive && st12.sharpMotionColumns > 0)
 					sharpLabel = "on";
-				else if (st12.sharpMotionEnabled && st12.columnSplatLearning)
-					sharpLabel = "learning";
+				else if (st12.sharpMotionEnabled && st12.sharpMotionReason != "waiting" && st12.sharpMotionReason != "compiling" && st12.sharpMotionReason != "ok")
+					sharpLabel = "off: " + st12.sharpMotionReason;
 				else if (st12.sharpMotionEnabled || (sharpOn && st12.sharpMotionReason == "off"))
 					sharpLabel = "waiting";
 				else
@@ -1792,9 +1923,27 @@ namespace
 				api->SameLine();
 				api->Text(sharpLabel.c_str());
 				HelpMarker(envLocked
-					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper, with HUDless UI as well. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition (DX12)\", or on Vulkan \"Optical compose\"."
-					: "Keeps moving textures sharper, with HUDless UI as well. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition (DX12)\", or on Vulkan \"Optical compose\".");
+					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\"."
+					: "Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\".");
 			}
+
+			bool fineFlow = Plugin::options.fineFlow;
+			if (api->Checkbox("Finer optical flow (DP4A models)", &fineFlow))
+			{
+				Plugin::options.fineFlow = fineFlow;
+				api->SetBool(self, "FineFlow", fineFlow);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Finer optical flow");
+			}
+			if (const int32_t model = FineFlow::gModel.load(std::memory_order_relaxed); fineFlow && model != 0)
+			{
+				api->SameLine();
+				api->TextDisabled(model == FineFlow::kModel ? "on" : "off: other_model");
+			}
+			HelpMarker("XeFG looks for motion at half of the picture's size instead of a quarter: for small and thin things that move\n"
+					   "by themselves, which the game's motion vectors miss. Only with the network paths \"Fallback (DP4a)\" and\n"
+					   "\"DP4A Performance\", on all APIs: the model of the other paths doesn't have the choice. In a test scene the\n"
+					   "generated frames got about a fifth closer to the real ones, for half as much more work on the networks.\n"
+					   "\"Measure in game\" says what it costs here.");
 
 			bool ghostBuster = Plugin::options.ghostBuster;
 			if (api->Checkbox("GhostBuster anti-ghosting", &ghostBuster))
@@ -1880,6 +2029,55 @@ namespace
 			}
 			HelpMarker("Fixes rare games where frame generation stutters or turns itself off\n"
 					   "every frame because the game keeps sending false reset signals.");
+		}
+
+		if ((rayReconstructionOffered || Plugin::gpuVendorId.load(std::memory_order_relaxed) == 0x1002u) && Group("rr", "Ray reconstruction", false))
+		{
+			bool on = api->GetBool(self, "RayReconstruction", false);
+			if (api->Checkbox("FSR Ray Regeneration (Experimental, DX12, RX 9000)", &on))
+			{
+				api->SetBool(self, "RayReconstruction", on);
+				NotifySettingChanged(NoticeKind::RestartGame, "FSR Ray Regeneration");
+			}
+			HelpMarker("For games with DLSS Ray Reconstruction: AMD's FSR Ray Regeneration takes the noise out, then FSR upscales.\n"
+					   "Needs amd_fidelityfx_denoiser_dx12.dll and amd_fidelityfx_upscaler_dx12.dll from AMD's FidelityFX SDK, beside\n"
+					   "this mod or OptiScaler. They aren't in the package. AMD offers the denoiser for the RX 9000 series only.\n"
+					   "Turn ray reconstruction on in the game as well. (new, never run on such a card)");
+			if (rayReconstructionOffered)
+			{
+				const auto now = rr::GetStatus();
+				if (now.width == 0u)
+					api->Text(now.why.empty() ? "Waiting for a game with ray reconstruction" : ("Off: " + now.why).c_str());
+				else
+				{
+					api->Text(std::format("{}x{} to {}x{}: {}, {}", now.width, now.height, now.outWidth, now.outHeight, now.denoiser.empty() ? "not denoised" : now.denoiser,
+						now.upscaler.empty() ? "not upscaled" : now.upscaler).c_str());
+					if (!now.why.empty())
+						Yellow(("Only upscaled: " + now.why).c_str());
+				}
+				int32_t stability = rr::options.stability.load(std::memory_order_relaxed);
+				if (api->SliderInt("The denoiser's stability", &stability, -1, 100, stability < 0 ? "AMD's own" : "%d %%"))
+					rr::options.stability = std::clamp(stability, -1, 100);
+				if (api->ItemDeactivatedAfterEdit())
+				{
+					api->SetInt(self, "RayReconstructionStability", rr::options.stability.load(std::memory_order_relaxed));
+					NotifySettingChanged(NoticeKind::LiveSaved, "Ray reconstruction's stability");
+				}
+				HelpMarker("How much the denoiser holds on to what was there before. 50 % by default. All the way left: AMD's own\n"
+						   "choice, 100 %, with which moving signs and changing light lag behind. Lower keeps reflections and fine\n"
+						   "detail sharper, higher flickers less.");
+				int32_t detail = rr::options.detail.load(std::memory_order_relaxed);
+				if (api->SliderInt("Detail that isn't denoised", &detail, 0, 50, "%d %%"))
+					rr::options.detail = std::clamp(detail, 0, 50);
+				if (api->ItemDeactivatedAfterEdit())
+				{
+					api->SetInt(self, "RayReconstructionDetail", rr::options.detail.load(std::memory_order_relaxed));
+					NotifySettingChanged(NoticeKind::LiveSaved, "Ray reconstruction's detail");
+				}
+				HelpMarker("A share of the light goes round the denoiser: hair, foliage and ripples stay, and so does some noise.");
+			}
+			else if (on)
+				api->Text(OPTI_API_HAS(api, RegisterProvider) ? "Off: restart the game" : "Off: this OptiScaler doesn't take ray reconstruction from a plugin, it needs a newer one");
 		}
 
 		if (Group("pacing", "Pacing & latency", false))
@@ -2168,6 +2366,68 @@ namespace
 			}
 		}
 
+		if (constexpr uint32_t kNvidia = 0x10DEu, kUnknown = 0u; (Plugin::gpuVendorId.load(std::memory_order_relaxed) == kNvidia ||
+			Plugin::gpuVendorId.load(std::memory_order_relaxed) == kUnknown) && Group("nvdlss", "NVIDIA DLSS: dll and presets", false))
+		{
+			bool on = Plugin::options.nvDlss.load(std::memory_order_relaxed);
+			if (api->Checkbox("Change the game's DLSS (experimental)", &on))
+			{
+				Plugin::options.nvDlss.store(on, std::memory_order_relaxed);
+				api->SetBool(self, "NvDlss", on);
+				ApplyNvDlss();
+				NotifySettingChanged(NoticeKind::RestartGame, "NVIDIA DLSS");
+			}
+			HelpMarker("For NVIDIA cards, in games that have DLSS Super Resolution or Ray Reconstruction. If it was off when the game started, restart the game\n"
+					   "once. Games with an online anti-cheat may not allow a changed dll.");
+			ScopedDisable off(!on);
+			bool own = Plugin::options.nvDlssDlls.load(std::memory_order_relaxed);
+			if (api->Checkbox("Use the newer dll from the mod's folder", &own))
+			{
+				Plugin::options.nvDlssDlls.store(own, std::memory_order_relaxed);
+				api->SetBool(self, "NvDlssDlls", own);
+				ApplyNvDlss();
+				NotifySettingChanged(NoticeKind::RestartGame, "NVIDIA DLSS dll");
+			}
+			HelpMarker("Put nvngx_dlss.dll (Super Resolution) or nvngx_dlssd.dll (Ray Reconstruction) beside dlssg_to_xefg_intel_is_better.dll. Each is used when it\n"
+					   "is newer than the game's and signed by NVIDIA. This mod brings none. It counts from the next start of the game.");
+			const auto preset = [&](const char* label, const char* const* names, const int32_t* values, int32_t count, std::atomic_int32_t& option) {
+				const int32_t now = option.load(std::memory_order_relaxed);
+				int32_t at = 0;
+				for (int32_t i = 0; i < count; ++i)
+					if (values[i] == now)
+						at = i;
+				if (!api->Combo(label, &at, names, count, nullptr))
+					return false;
+				option.store(values[std::clamp(at, 0, count - 1)], std::memory_order_relaxed);
+				ApplyNvDlss();
+				NotifySettingChanged(NoticeKind::LiveSaved, label);
+				return true;
+			};
+			static const char* const SrNames[] = { "The game's", "J", "K", "L", "M" };
+			static const char* const RrNames[] = { "The game's", "D", "E", "F" };
+			static constexpr int32_t SrValues[] = { 0, 10, 11, 12, 13 }, RrValues[] = { 0, 4, 5, 6 };
+			if (preset("Super Resolution preset", SrNames, SrValues, 5, Plugin::options.nvDlssPreset))
+				api->SetInt(self, "NvDlssPreset", Plugin::options.nvDlssPreset.load(std::memory_order_relaxed));
+			if (preset("Ray Reconstruction preset", RrNames, RrValues, 4, Plugin::options.nvDlssdPreset))
+				api->SetInt(self, "NvDlssdPreset", Plugin::options.nvDlssdPreset.load(std::memory_order_relaxed));
+			HelpMarker("The networks of NVIDIA's dll. Which ones it has depends on its version: one that is missing leaves the game's. A change counts at once in\n"
+					   "most games.");
+			if (on)
+			{
+				const NvDlss::State state = NvDlss::Read();
+				if (!state.problem.empty())
+					Yellow(state.problem.c_str());
+				else if (!state.runtime)
+					api->TextDisabled("NVIDIA's DLSS runtime isn't there yet: the game starts it with DLSS");
+				for (int kind = 0; kind < 2; ++kind)
+				{
+					api->TextDisabled(NvDlssLine(kind, state).c_str());
+					if (own && !state.dll[kind].why.empty())
+						api->TextDisabled(std::format("  The one in the mod's folder ({}) isn't used: {}", state.dll[kind].own.empty() ? "?" : state.dll[kind].own, state.dll[kind].why).c_str());
+				}
+			}
+		}
+
 		if (Group("diag", "Diagnostics", false))
 		{
 			bool debugLines = Plugin::options.debugLines;
@@ -2405,11 +2665,12 @@ namespace
 		if (api->Button("Reset Defaults"))
 		{
 			static const char* const kAllKeys[] = {
-				"NetworkPath", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag",
+				"NetworkPath", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SkipWaits", "FastNetworks", "ColumnSplat"
+				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2434,6 +2695,7 @@ namespace
 			Plugin::options.autoVrrPacing = false;
 			Plugin::options.vkSourcePacing = false;
 			Plugin::options.vkAmdAntiLag = false;
+			Plugin::options.vkRayQueryWave32 = false;
 			Plugin::options.d3d12VulkanWmmaBridge = true;
 			Plugin::options.overlapMode = 2;
 			Plugin::options.overlapPacing = false;
@@ -2445,11 +2707,18 @@ namespace
 			Plugin::options.opticalComposeD3d12 = false;
 			Plugin::options.hostFrameWarp = false;
 			Plugin::options.hostPacingYields = false;
+			Plugin::options.nvDlss = false;
+			Plugin::options.nvDlssDlls = true;
+			Plugin::options.nvDlssPreset = 0;
+			Plugin::options.nvDlssdPreset = 0;
+			ApplyNvDlss();
 			Plugin::options.columnSplatD3d12 = false;
 			Plugin::options.composeWave32 = false;
 			Plugin::options.fastNetworksD3d12 = false;
 			xefg_dp4a_port::ConfigureFastNetworks(false, {});
+			Plugin::options.cudaChain = false;
 			Plugin::options.sharpMotion = false;
+			Plugin::options.fineFlow = false;
 			Plugin::options.skipWaits = false;
 			Plugin::options.fastNetworks = false;
 			Plugin::options.columnSplat = false;
@@ -2466,7 +2735,7 @@ namespace
 			Plugin::options.mvEdgeFixMode = 0;
 			Plugin::options.uiAlphaMode = 0;
 			Plugin::options.hudTierMode = 0;
-			Plugin::options.hudTier4Auto = false;
+			Plugin::options.hudTier4Auto = true;
 			Plugin::options.cleanerUiLayer = true;
 			Plugin::options.toneMapMatchMode = 0;
 			Plugin::options.ignoreGameReset = false;
@@ -2487,6 +2756,8 @@ namespace
 			Plugin::options.coopMatTune = false;
 			Plugin::options.coopRdna3RegMode.store(0, std::memory_order_relaxed);
 			Plugin::options.debugLines = false;
+			rr::options.stability = rr::Options::kStability;
+			rr::options.detail = 0;
 			api->SaveSettings(self);
 			unsavedSettings = false;
 			lastNoticeKind = NoticeKind::None;
@@ -3176,6 +3447,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.autoVrrPacing = getBoolSetting("AutoVrrPacing", Plugin::options.autoVrrPacing);
 	Plugin::options.vkSourcePacing = getBoolSetting("VulkanSourcePacing", Plugin::options.vkSourcePacing);
 	Plugin::options.vkAmdAntiLag = getBoolSetting("VkAmdAntiLag", Plugin::options.vkAmdAntiLag);
+	Plugin::options.vkRayQueryWave32 = getBoolSetting("VkRayQueryWave32", Plugin::options.vkRayQueryWave32);
 	Plugin::options.d3d12VulkanWmmaBridge = getBoolSetting("D3D12VulkanWmmaBridge", Plugin::options.d3d12VulkanWmmaBridge);
 	Plugin::options.rewrittenWarp = getBoolSetting("RewrittenWarp", Plugin::options.rewrittenWarp);
 	Plugin::options.vulkanWarpAnyAmd = getBoolSetting("VulkanWarpAnyAmd", Plugin::options.vulkanWarpAnyAmd);
@@ -3186,7 +3458,11 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.columnSplatD3d12 = getBoolSetting("ColumnSplatD3D12", Plugin::options.columnSplatD3d12);
 	Plugin::options.composeWave32 = getBoolSetting("ComposeWave32", Plugin::options.composeWave32);
 	Plugin::options.fastNetworksD3d12 = getBoolSetting("FastNetworksD3D12", Plugin::options.fastNetworksD3d12);
+	Plugin::options.cudaChain = getBoolSetting("CudaChain", Plugin::options.cudaChain);
 	Plugin::options.sharpMotion = getBoolSetting("SharpMotion", Plugin::options.sharpMotion);
+	Plugin::options.fineFlow = getBoolSetting("FineFlow", Plugin::options.fineFlow);
+	if (wchar_t flowEnv[8]{}; GetEnvironmentVariableW(L"XEFG_FINE_FLOW", flowEnv, 8) == 1 && (flowEnv[0] == L'0' || flowEnv[0] == L'1'))
+		Plugin::options.fineFlow = flowEnv[0] == L'1';
 	Plugin::options.skipWaits = getBoolSetting("SkipWaits", Plugin::options.skipWaits);
 	Plugin::options.fastNetworks = getBoolSetting("FastNetworks", Plugin::options.fastNetworks);
 	Plugin::options.columnSplat = getBoolSetting("ColumnSplat", Plugin::options.columnSplat);
@@ -3227,6 +3503,12 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.nvFlipMeteringMode.store(std::clamp(getIntSetting("HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
 	Plugin::options.hostFrameWarp = getBoolSetting("HostFrameWarp", false);
 	Plugin::options.hostPacingYields = getBoolSetting("HostPacingYields", false);
+	Plugin::options.nvDlss = getBoolSetting("NvDlss", false);
+	Plugin::options.nvDlssDlls = getBoolSetting("NvDlssDlls", true);
+	Plugin::options.nvDlssPreset = getIntSetting("NvDlssPreset", 0);
+	Plugin::options.nvDlssdPreset = getIntSetting("NvDlssdPreset", 0);
+	if (Plugin::options.nvDlss)
+		ApplyNvDlss();
 	{
 		bool sfExplicit = false;
 		const bool sfVal = getBoolSetting("ShareFlows", Plugin::options.shareFlows, &sfExplicit);
@@ -3260,7 +3542,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		if (savedHudTierVer < HudTier::kHudTierModeVersion)
 			api->SetInt(self, "HudTierModeVersion", HudTier::kHudTierModeVersion);
 	}
-	Plugin::options.hudTier4Auto = getBoolSetting("HudTier4Auto", false);
+	Plugin::options.hudTier4Auto = getBoolSetting("HudTier4Auto", Plugin::options.hudTier4Auto);
 	{
 		bool cleanerUiLayer = getBoolSetting("CleanerUiLayer", true);
 		wchar_t layerBuf[32]{};
@@ -3298,6 +3580,15 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	if (Plugin::options.forceDred)
 		Log::EnableDred();
 	RefreshAmdFlipMeterState(true);
+
+	// Now, so that it's there when the game asks what there is
+	if (getBoolSetting("RayReconstruction", false))
+	{
+		rr::options.stability = std::clamp(api->GetInt(self, "RayReconstructionStability", rr::Options::kStability), -1, 100);
+		rr::options.detail = std::clamp(api->GetInt(self, "RayReconstructionDetail", 0), 0, 50);
+		rayReconstructionOffered = OPTI_API_HAS(api, RegisterProvider) && api->RegisterProvider(self, rr::kName, OptiProvider_Dlssd, &rr::GetProc, nullptr);
+		Log::Info("Ray reconstruction: {}", rayReconstructionOffered ? "offered to OptiScaler" : "this OptiScaler doesn't take it from a plugin");
+	}
 
 	// Off in OptiScaler.ini, the Vulkan hooks aren't installed. Said before they are, and a copy started by
 	// InitializeASI that has installed them already only passes the game's calls on from here

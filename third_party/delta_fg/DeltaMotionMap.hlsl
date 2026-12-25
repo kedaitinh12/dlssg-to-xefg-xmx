@@ -3,6 +3,8 @@
 // W1d D3D12 motion-map prepass (cs_6_4): computes nearest projected motion vector per cell
 // into root UAV RWByteAddressBuffers map0 (4 B/cell) and map1 (8 B/cell).
 // With -DCOLUMNS: reads single-column splat from root UAV u12 (stride ssz.x + 1) using WARP2 root signature.
+// For XeFG's other warps (Delta-FG Build 70): -DNORMAL_DEPTH, depth that isn't inverted; -DFULL_MOTION, motion vectors of the output's size,
+// where there's nothing to search for: a pixel takes the vector that landed on it, whatever its jitter (0 in C[5].zw).
 
 #include "DeltaMotionMap.hlsli"
 
@@ -33,7 +35,11 @@ RWByteAddressBuffer map1 : register(u11);
 
 uint hole(float z)
 {
+#ifdef NORMAL_DEPTH
+    return 0x80000000u | (min(asuint(1000.0f - z) - 0x4479C000u, 0x7FFFu) << 16u);
+#else
     return 0x80000000u | (min(asuint(1000.0f + z) - 0x447A0000u, 0x7FFFu) << 16u);
+#endif
 }
 
 uint nearest(uint c, uint ul, uint ur, uint dl, uint dr)
@@ -124,12 +130,17 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, ui
     const int2 own = int2(groupThreadId.xy) * 2; // w0 in the window
     const int2 w0 = first + own;
     const int2 c0 = w0 + 2;
+#ifndef FULL_MOTION
     fillWindow(first, ssz, groupIndex);
     GroupMemoryBarrierWithGroupSync(); // before any thread returns
+#endif
     if (any(c0 >= msz + 2))
         return;
 
     uint best[4];
+#ifdef FULL_MOTION
+    best[0] = best[1] = best[2] = best[3] = 4u; // the one in the middle
+#else
     if (all(w0 >= int2(0, 0)) && all((w0 + 3) < min(msz, ssz)))
     {
         uint4 r[4];
@@ -184,6 +195,7 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, ui
             }
         }
     }
+#endif
 
     const float2 cs = 1.0f / float2(msz);
     const float2 flow = 2.0f * C[2].zw * C[6].zw;
@@ -197,12 +209,16 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, ui
         n[i] = clamp(c0 + int2(int(i & 1u), int(i >> 1u)) - 2 + int2((0x188u >> k) & 3u, (0x1A0u >> k) & 3u), int2(0, 0), msz - 1);
         const uint ni = uint(SPLAT_ROW * n[i].y + n[i].x);
         wy[i] = load1(ni + uint(ssz.y * SPLAT_ROW));
+#ifdef FULL_MOTION
+        wx[i] = load1(ni);
+#else
         // A splat smaller than the vectors: XeFG reads on past the end of its row, and the window doesn't
         [branch]
         if (any(ssz < msz))
             wx[i] = load1(ni);
         else
             wx[i] = WINDOW_AT(n[i] - w0 + own);
+#endif
     }
 
     uint code[4];

@@ -1,0 +1,141 @@
+# Temporary: tests/end_to_end on Vulkan with the package of an earlier run, to get it going without waiting for a whole build each time.
+# It goes into build.yml then.
+name: End to end, a trial
+
+on:
+  push:
+    paths:
+      - '.github/workflows/end-to-end-trial.yml'
+      - 'tests/end_to_end/**'
+      - 'src/**'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: end-to-end-trial-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vulkan:
+    name: On Mesa's software renderer
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: vulkan
+        uses: ./.github/actions/vulkan-headers
+
+      - uses: actions/download-artifact@v5
+        with:
+          run-id: 51619465955
+          github-token: ${{ github.token }}
+          name: dlssg-to-xefg-721
+          path: package
+
+      - uses: microsoft/setup-msbuild@v3
+
+      - name: Build
+        shell: pwsh
+        run: |
+          python tools/BuildHudShaders.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $id = (Get-Content (Get-ChildItem package -Recurse -Filter build_id.txt | Select-Object -First 1).FullName -TotalCount 1).Trim()
+          msbuild dlssg-to-xefg.vcxproj -p:Configuration=Release -p:Platform=x64 -m "-p:SolutionDir=$PWD\" "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" "-p:XefgBuildId=$id" "-p:XefgRequirePrecompiledHud=1" -nologo -v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Vulkan's loader and validation, Mesa's software renderer, XeFG
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $sdk = Join-Path $env:RUNNER_TEMP "vulkan-sdk.exe"
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe" -OutFile $sdk
+          Get-FileHash $sdk | Format-List
+          $p = Start-Process -Wait -PassThru $sdk -ArgumentList "--accept-licenses --default-answer --confirm-command install"
+          "the SDK's installer: $($p.ExitCode)"
+          "vulkan-1.dll in System32: $(Test-Path $env:SystemRoot\System32\vulkan-1.dll)"
+          Get-ItemProperty "HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers" -ErrorAction SilentlyContinue | Format-List
+
+          gh release download -R pal1000/mesa-dist-win -p "*release-msvc.7z" -D $env:RUNNER_TEMP
+          $zip = Get-ChildItem $env:RUNNER_TEMP -Filter "*release-msvc.7z" | Select-Object -First 1
+          Get-FileHash $zip.FullName | Format-List
+          $mesa = Join-Path $env:RUNNER_TEMP "mesa"
+          7z x $zip.FullName "-o$mesa" "x64\*" -y | Select-Object -Last 3
+          Get-ChildItem $mesa -Recurse | Where-Object Name -match "lvp|gallium|spirv" | Format-Table Name, Length
+          $icd = Get-ChildItem $mesa -Recurse -Filter "lvp_icd*.json" | Select-Object -First 1
+          Get-Content $icd.FullName
+          New-Item "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Force | Out-Null
+          New-ItemProperty "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Name $icd.FullName -Value 0 -PropertyType DWord -Force | Out-Null
+
+          New-Item -ItemType Directory -Force e2e | Out-Null
+          $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+          Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
+          Copy-Item bin\Release\dlssg_to_xefg_intel_is_better.dll e2e -Force
+          $delta = Get-ChildItem e2e -Recurse -Filter DeltaWarp7423.spv | Select-Object -First 1
+          Copy-Item third_party\delta_fg\*.spv, third_party\delta_fg\manifest.json $delta.DirectoryName -Force
+          Invoke-WebRequest "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
+          if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
+
+      - name: Build the test
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force e2e\rr | Out-Null
+          $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\"
+          cmd /c "call `"$vcvars`" && $cl /D END_TO_END_VULKAN /I `"${{ steps.vulkan.outputs.include }}`" tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\ray_reconstruction.cpp /Fe:e2e\ray_reconstruction.exe d3d12.lib dxgi.lib user32.lib && $cl /LD tests\end_to_end\amd.cpp /Fe:e2e\rr\amd_fidelityfx_denoiser_dx12.dll"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
+
+      - name: Ray reconstruction for Radeon
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Copy-Item e2e\dlssg_to_xefg_intel_is_better.dll e2e\rr
+          Copy-Item e2e\rr\amd_fidelityfx_denoiser_dx12.dll e2e\rr\amd_fidelityfx_upscaler_dx12.dll
+          $failed = 0
+          foreach ($set in @(), @("set")) {
+            & e2e\ray_reconstruction.exe e2e\rr\dlssg_to_xefg_intel_is_better.dll @set
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $LASTEXITCODE)
+            if ($LASTEXITCODE -ne 0) { $failed = 1 }
+            Get-Content e2e\rr\*.log | Select-Object -Last 60
+          }
+          exit $failed
+
+      - name: Generated frames
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -menu @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            if ($code -ne 0) { $script:failed += $name }
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last $(if ($code -ne 0) { 220 } else { 60 })
+          }
+          $quads = "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1"
+          $sharp = $quads + ("-set", "SharpMotion=1")
+          $alpha = "-hudless", "-set", "HudAlphaComposite=1"
+          $cleaner = "-set", "HudTierMode=4"
+          $byPicture = $quads + ("-hudless", "-parts", "-status", "on, by the game's picture without HUD")
+          Run "XeFG alone" ("-debug", "-set", "HudTierMode=5", "-save", "e2e\alone.bin")
+          Run "The same with the colors warped in the composition" ($quads + ("-debug", "-set", "HudTierMode=5", "-against", "e2e\alone.bin"))
+          Run "As it comes" ("-debug")
+          Run "As it comes, with a picture without the interface" ("-debug", "-hudless")
+          Run "Cleaner UI" ($quads + $cleaner + ("-debug", "-parts"))
+          Run "Cleaner UI by a picture without the interface" ($byPicture + ("-debug"))
+          Run "The same with DP4A" ($byPicture + ("-debug", "-set", "NetworkPath=2"))
+          Run "Cleaner UI and Sharper motion" ($sharp + $cleaner + ("-debug"))
+          Run "Everything, 4x" ($sharp + $alpha + ("-debug", "-frames", "3"))
+          Run "8 bits, large motion vectors, normal depth" ($alpha + ("-debug", "-bits", "8", "-motion", "full", "-depth", "normal"))
+          Run "DP4A" ($quads + ("-debug", "-set", "NetworkPath=2"))
+          if ($failed) { throw "Failed: $($failed -join '; ')" }

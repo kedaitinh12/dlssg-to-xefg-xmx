@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of Valarck82/Delta-FG Build 78 (kernels/DeltaHudLists.glsl, GPL-3.0) to HLSL cs_6_4
+// Port of Valarck82/Delta-FG Build 80 (kernels/DeltaHudLists.glsl, GPL-3.0) to HLSL cs_6_4
 // with buffer-backed R8G8_UNORM / RGBA16F helpers (no descriptor heap changes on D3D12).
 #ifndef DELTA_HUD_LISTS_HLSLI
 #define DELTA_HUD_LISTS_HLSLI
@@ -13,8 +13,7 @@
     "RootFlags(0)," \
     "DescriptorTable(" \
         "SRV(t0, numDescriptors=1, space=0, flags=DATA_VOLATILE)," \
-        "SRV(t8, numDescriptors=1, space=0, flags=DATA_VOLATILE)," \
-        "UAV(u0, numDescriptors=1, space=0, flags=0))," \
+        "SRV(t8, numDescriptors=1, space=0, flags=DATA_VOLATILE))," \
     "DescriptorTable(SRV(t2, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t3, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t4, numDescriptors=1, space=0, flags=0))," \
@@ -42,6 +41,7 @@
     "UAV(u23, space=0, flags=DATA_VOLATILE)," \
     "SRV(t32, space=0, flags=DATA_VOLATILE)," \
     "UAV(u24, space=0, flags=DATA_VOLATILE)," \
+    "SRV(t17, space=0, flags=DATA_VOLATILE)," \
     "StaticSampler(s0," \
         "filter=FILTER_MIN_MAG_MIP_LINEAR," \
         "addressU=TEXTURE_ADDRESS_CLAMP," \
@@ -54,7 +54,7 @@
         "minLOD=0.0f," \
         "maxLOD=3.402823466e+38f)"
 
-#define DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG \
+#define DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG_WITH(SPLAT) \
     "RootFlags(0)," \
     "DescriptorTable(SRV(t0, numDescriptors=5, space=0, flags=0))," \
     "DescriptorTable(SRV(t5, numDescriptors=3, space=0, flags=0))," \
@@ -64,7 +64,7 @@
     "DescriptorTable(SRV(t10, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t11, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t12, numDescriptors=1, space=0, flags=0))," \
-    "DescriptorTable(SRV(t17, numDescriptors=1, space=0, flags=DATA_VOLATILE))," \
+    "SRV(t17, space=0, flags=DATA_VOLATILE)," \
     "DescriptorTable(SRV(t20, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t21, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t29, numDescriptors=1, space=0, flags=0))," \
@@ -72,7 +72,7 @@
     "CBV(b0, space=0, flags=DATA_VOLATILE)," \
     "UAV(u10, space=0, flags=DATA_VOLATILE)," \
     "UAV(u11, space=0, flags=DATA_VOLATILE)," \
-    "UAV(u12, space=0, flags=DATA_VOLATILE)," \
+    SPLAT \
     "UAV(u13, space=0, flags=DATA_VOLATILE)," \
     "UAV(u14, space=0, flags=DATA_VOLATILE)," \
     "UAV(u15, space=0, flags=DATA_VOLATILE)," \
@@ -90,6 +90,7 @@
         "borderColor=STATIC_BORDER_COLOR_OPAQUE_WHITE," \
         "minLOD=0.0f," \
         "maxLOD=3.402823466e+38f)"
+#define DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG_WITH(DELTA_SPLAT_COLUMNS)
 
 
 static const uint PlainTiles = 0u;
@@ -101,7 +102,13 @@ static const uint HudListHeader = 16u;
 // With a tile's stamp: interface over what moves, and remembered over what doesn't
 static const uint HudSeen = 512u;
 static const uint HudHeld = 256u;
-static const uint HudHold = 0x80000000u; // with a tile in TrialTiles: it only has to be copied
+// With a tile. HudHold: in TrialTiles, that nothing of it changes, and in LayerTiles, that a light goes over it. HudMoves: that the
+// interface itself moves there, as a map that scrolls
+// In the compositions with BARE, HudHold: that only one of the two frames has interface there, and HudMoves: that what changes stays where
+// it is, and doesn't go with the scene. HudBlurs: that the interface doesn't let through any of the scene's detail (DeltaHudBare.hlsl)
+static const uint HudHold = 0x80000000u;
+static const uint HudMoves = 0x8000u;
+static const uint HudBlurs = 0x4000u;
 // Left in the mask's y by what was a light instead, for DeltaHudLayer.hlsl: next to interface it would take it for more
 static const float HudLight = 2.0f / 255.0f;
 
@@ -270,17 +277,33 @@ void addTile(RWByteAddressBuffer listsWrite, uint2 limitXy, uint list, uint2 til
     addTile(listsWrite, limitXy, list, tile, 0u);
 }
 #else
-bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile, out bool hold)
+bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile, out bool hold, out bool moves, out bool blurs)
 {
     hold = false;
+    moves = false;
+    blurs = false;
     const uint place = groupId.y * HudListRow + groupId.x;
     tile = uint2(0u, 0u);
     if (place >= listsRead.Load((list * 4u + 3u) * 4u))
         return false;
     const uint both = listsRead.Load(tileAt(limitXy, list, place) * 4u);
-    tile = uint2(both & 0xFFFFu, (both >> 16u) & 0x7FFFu);
+    tile = uint2(both, both >> 16u) & 0x3FFFu;
     hold = (both & HudHold) != 0u;
+    moves = (both & HudMoves) != 0u;
+    blurs = (both & HudBlurs) != 0u;
     return true;
+}
+
+bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile, out bool hold, out bool moves)
+{
+    bool blurs;
+    return takeTile(listsRead, limitXy, list, groupId, tile, hold, moves, blurs);
+}
+
+bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile, out bool hold)
+{
+    bool moves;
+    return takeTile(listsRead, limitXy, list, groupId, tile, hold, moves);
 }
 
 bool takeTile(ByteAddressBuffer listsRead, uint2 limitXy, uint list, uint2 groupId, out uint2 tile)

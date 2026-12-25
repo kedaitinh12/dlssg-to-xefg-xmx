@@ -15,6 +15,8 @@ g++ "${common[@]}" "$here/deferred_window_test.cpp" -o "$build/deferred-window"
 "$build/deferred-window"
 g++ "${common[@]}" "$here/spirv_dot_fuse_test.cpp" -o "$build/spirv-dot-fuse"
 "$build/spirv-dot-fuse" --real "$root/third_party/xefg_mfg_programs/vulkan"
+g++ "${common[@]}" "$here/rt_wave32_test.cpp" -o "$build/rt-wave32"
+"$build/rt-wave32" "$root/third_party/xefg_mfg_programs/vulkan"
 # ASan retains unused global provider tables and their Windows dependencies.
 # The copy harness uses UBSan; the feature-chain test above uses both sanitizers.
 g++ "${common[@]}" -fno-sanitize=address -I "$build" -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -25,6 +27,25 @@ g++ "${common[@]}" -fno-sanitize=address -I "$build" -ffunction-sections -fdata-
 g++ "${common[@]}" -I "$build" -DNOMINMAX -DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN \
     "$here/runtime_layout_test.cpp" -o "$build/runtime-layout"
 "$build/runtime-layout"
+
+# The U-Net chain of the CUDA path on the CPU, byte for byte against the kernels of a layer each, as the cards of the
+# three architectures would run them
+chain=(-std=c++20 -O2 -Wno-unknown-pragmas -I "$root/src" -I "$root/tests/cuda_chain" -I "$here/stubs")
+waits=()
+for arch in 750:75 860:86 1200:120; do
+    g++ "${chain[@]}" "-D__CUDA_ARCH__=${arch%:*}" "-DEMU_SM=${arch#*:}" -c "$root/tests/cuda_chain/emu_kernels.cpp" -o "$build/emu${arch#*:}.o" & waits+=($!)
+done
+g++ "${chain[@]}" -c "$root/tests/cuda_chain/chain_test.cpp" -o "$build/chain_test.o" & waits+=($!)
+for w in "${waits[@]}"; do wait "$w"; done
+g++ "$build"/emu*.o "$build/chain_test.o" -o "$build/chain-test"
+waits=()
+for part in 75 86 120 runtime; do
+    "$build/chain-test" "$part" > "$build/chain-$part.txt" & waits+=($!)
+done
+chain_ok=1
+for w in "${waits[@]}"; do wait "$w" || chain_ok=0; done
+grep -hE "FAILED|^==" "$build"/chain-*.txt
+[[ $chain_ok == 1 ]]
 else
     echo "skip: C++ harnesses (XEFG_REGRESS_PY_ONLY=1)"
 fi
@@ -1290,10 +1311,10 @@ allowed_bar = emit_barrier_body.count("vkCmdPipelineBarrier2(") + begin_body.cou
 assert total_bar == allowed_bar and total_bar >= 2, \
     f"vkCmdPipelineBarrier2 must appear only in EmitBarrier and Begin (total={total_bar}, allowed={allowed_bar})"
 
-# 3. Every function containing vkCmdCopy*, vkCmdFill*, vkCmdClear*, vkCmdWriteTimestamp2, vkCmdResetQueryPool, or TryLaunch
-#    must have FlushWindow( before it (sole exception: PassStampScope).
+# 3. Every function containing vkCmdCopy*, vkCmdFill*, vkCmdClear*, vkCmdWriteTimestamp2 or vkCmdResetQueryPool
+#    must have FlushWindow( before it (sole exception: PassStampScope). TryLaunch is in Launch alone, which goes with
+#    the window like any other dispatch (see 8).
 cmd_funcs = [
-    ("CommandList::DispatchRaw", "void CommandList::DispatchRaw(", ["TryLaunch("]),
     ("CommandList::CopyBufferRegion", "void STDMETHODCALLTYPE CommandList::CopyBufferRegion(", ["vkCmdCopyBuffer("]),
     ("CommandList::CopyResource", "void STDMETHODCALLTYPE CommandList::CopyResource(", ["vkCmdCopyBuffer(", "vkCmdCopyImage("]),
     ("CommandList::CopyTextureRegion", "void STDMETHODCALLTYPE CommandList::CopyTextureRegion(", ["vkCmdCopyBufferToImage(", "vkCmdCopyImageToBuffer(", "vkCmdCopyImage("]),
@@ -1313,7 +1334,12 @@ for fname, sig, tokens in cmd_funcs:
 # Verify no unexpected vkCmdCopy/Fill/Clear/ResetQueryPool/WriteTimestamp2/TryLaunch outside checked functions + PassStampScope
 pass_stamp_body = extract_func_body(cl_txt, "class PassStampScope")
 undo_col_body = extract_func_body(cl_txt, "void CommandList::UndoColumns(")
-checked_bodies = [pass_stamp_body, undo_col_body] + [extract_func_body(cl_txt, sig) for _, sig, _ in cmd_funcs]
+launch_body = extract_func_body(cl_txt, "bool CommandList::Launch(")
+# Cleaner UI's counts are copied by the window's own commit, which has closed it before anything goes out
+hud_counts_body = extract_func_body(cl_txt, "void CommandList::CopyHudCounts(")
+assert cl_txt.count("CopyHudCounts(") == 2 and "void EmitHudCounts() { self->CopyHudCounts(); }" in cl_txt, \
+    "CopyHudCounts must only be called by the commit of the window"
+checked_bodies = [pass_stamp_body, undo_col_body, launch_body, hud_counts_body] + [extract_func_body(cl_txt, sig) for _, sig, _ in cmd_funcs]
 for tok in ("vkCmdCopy", "vkCmdFill", "vkCmdClear", "vkCmdWriteTimestamp2", "vkCmdResetQueryPool", "TryLaunch("):
     total_tok = cl_txt.count(tok)
     covered_tok = sum(b.count(tok) for b in checked_bodies)
@@ -1396,10 +1422,14 @@ assert "M1 In-Game Feature Measurement" in notice_txt, "M1 Delta-FG credit missi
 assert "SettleSkipper(" in close_body, "CommandList::Close must call SettleSkipper("
 assert "SettleSkipper(" in fail_body, "CommandList::Fail must call SettleSkipper("
 assert "SettleSkipper(" in dev_init_body, "Device::InitializeResource must call SettleSkipper("
-for tag in ('FlushWindow("copy");', 'FlushWindow("clear");', 'FlushWindow("query");', 'FlushWindow("tensor");'):
+for tag in ('FlushWindow("copy");', 'FlushWindow("clear");', 'FlushWindow("query");'):
     pos = cl_txt.find(tag)
     assert pos >= 0, f"missing {tag} in xvk_commandlist.cpp"
     assert "SettleSkipper(" in cl_txt[pos:pos + 160], f"missing SettleSkipper( after {tag}"
+# The network's layers on CUDA and as cooperative matrices: put off with the window, and launched behind what is waited for
+assert 0 <= launch_body.find("SettleSkipper(") < launch_body.find("MarkSkipperUnknown(") < launch_body.find("TryLaunch("), "Launch must settle the skipper first"
+raw_body = extract_func_body(cl_txt, "void CommandList::DispatchRaw(")
+assert "TryLaunch(" not in raw_body and "if (launches && !window_.IsOpen())" in raw_body, "DispatchRaw must not launch a layer ahead of an open window"
 
 assert "ClearRecordingList(this)" in close_body, "Close must clear only its own recording list"
 assert "xvk_waits::kWidenAccessShaderStorageWrite == VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT" in cl_txt, "the widened mask bits must be checked against the Vulkan headers"
@@ -1488,7 +1518,8 @@ for fn_sig in (
     assert "CheckColumnSplatConflictOnResource(" in cl_txt[fp:fp + 700], f"ColumnSplat: {fn_sig} missing conflict check"
 dr_pos = cl_txt.find("void CommandList::DispatchRaw(")
 dr_body = cl_txt[dr_pos:dr_pos + 1600]
-assert dr_body.count("CheckColumnSplatConflictOnPsoTables(") >= 2, "ColumnSplat: tensor and coopmat branches must call CheckColumnSplatConflictOnPsoTables"
+assert 0 <= dr_body.find("CheckColumnSplatConflictOnPsoTables(") < dr_body.find("if (Launch("), "ColumnSplat: a layer that is launched at once must call CheckColumnSplatConflictOnPsoTables first"
+assert 0 <= emit_dispatch_body.find("CheckColumnSplatConflictOnDispatch(") < emit_dispatch_body.find("Launch("), "ColumnSplat: and one out of a window CheckColumnSplatConflictOnDispatch"
 rb_pos = cl_txt.find("if (hasAliasing)")
 assert rb_pos >= 0 and "UndoColumns(\"aliasing\")" in cl_txt[rb_pos:rb_pos + 250], "ColumnSplat: aliasing barrier must undo before barrier"
 assert "colTracker_.OnClose(" in close_body and "UndoColumns(\"close\")" in close_body, "ColumnSplat: Close must check colTracker_.OnClose and UndoColumns"
@@ -1687,6 +1718,18 @@ assert "std::atomic_bool fastNetworksD3d12 = false;" in (root / "src/Plugin.h").
 assert "FastNetworksD3d12Suspend(false);" in fm_cs[fm_cs.index("void RestoreAllTogglesLocked("):][:900], "RestoreAllTogglesLocked must give the faster networks of DX12 back"
 for host in ("src/host/XeFgHost.cpp", "src/FrameGenerator.cpp"):
     assert "xefg_dp4a_port::ConfigureFastNetworks(" in (root / host).read_text(encoding="utf-8"), f"{host}: the faster networks' folder"
+
+# 12.5g The U-Net's chain on the CUDA path: off by default, in every list, given back by M1, and its fatbin has every kernel
+cuda_dir = root / "src/MfgPort/Cuda"
+assert "std::atomic_bool cudaChain = false;" in (root / "src/Plugin.h").read_text(encoding="utf-8") and "Plugin::options.cudaChain = false;" in pl_cpp \
+    and '"ColumnSplat", "CudaChain"\n' in pl_cpp and 'getBoolSetting("CudaChain"' in pl_cpp and "cudaChain" not in po_h, "CudaChain: off by default, in kAllKeys and Reset Defaults, not recommended"
+assert "CudaChainSuspend(false);" in fm_cs[fm_cs.index("void RestoreAllTogglesLocked("):][:900], "RestoreAllTogglesLocked must give the CUDA chain back"
+chain_plan = (cuda_dir / "CudaChainPlan.h").read_text(encoding="utf-8")
+chain_ps1 = (root / "tools/GenerateXeFgCuda.ps1").read_text(encoding="utf-8")
+helpers = set(re.findall(r'"(chain_\w+)"', chain_plan))
+assert helpers and helpers == set(re.findall(r"'(chain_\w+)'", chain_ps1)) == set(re.findall(r"XEFG_CUDA_KERNEL void (?:__launch_bounds__\([^)]*\) )?(chain_\w+)\(", (cuda_dir / "xefg_cuda_chain.cu").read_text(encoding="utf-8"))), \
+    "the chain's kernels: CudaChainPlan.h, xefg_cuda_chain.cu and GenerateXeFgCuda.ps1 have to name the same"
+assert "Build-Fatbin 'xefg_cuda_chain'" in chain_ps1, "GenerateXeFgCuda.ps1 has to build the chain's fatbin"
 
 # 12.6 windows.h defines near and far away: no member or variable of the code can have those names
 for f in (*(root / "src/MfgPort").glob("OpticalD3d12*"), *(root / "src/standalone").rglob("*.cpp"), *(root / "src/standalone").rglob("*.h"),

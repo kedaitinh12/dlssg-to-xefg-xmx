@@ -140,8 +140,11 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
                             bool dp4aLinAlgRtx50 = false, bool opticalD3d12 = false,
                             uint32_t realPair = 0u, bool pairReset = false,
                             bool runCleanerUi = false, bool runCleanerUiProbe = false,
-                            bool cleanerUiLayer = true) noexcept;
+                            bool cleanerUiLayer = true, const char* route = "d3d12_fallback") noexcept;
 void EndFallbackFlowScale(xefgd_result_t result) noexcept;
+// Only the passes of OpticalD3d12.cpp, over the CUDA route's hooks. After xefg_cuda::BeginEval; EndFallbackFlowScale before EndEval.
+void BeginOverCuda(xefgd_handle_t context, ID3D12GraphicsCommandList* list, uint32_t frameIndex, uint32_t frameCount,
+                   uint32_t realPair, bool pairReset, bool runCleanerUi, bool runCleanerUiProbe, bool cleanerUiLayer) noexcept;
 xefgd_result_t ExecuteDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params,
                            float interpolationTime, bool& usedDot4, const char*& skipReason, float flowTime = 0.0f,
                            uint32_t frameIndex = 0u, uint32_t frameCount = 0u);

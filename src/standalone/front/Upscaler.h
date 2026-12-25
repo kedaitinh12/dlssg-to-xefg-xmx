@@ -53,7 +53,7 @@ public:
 // For pictures like this one. nullptr, and why: not here
 std::unique_ptr<SrBackend> MakeDittoSr(ID3D12Device* device, const OptiUpscale& first, std::string& why);
 std::unique_ptr<SrBackend> MakeXess(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, std::string& why);
-// sizesChange: the game draws more or fewer pixels from one picture to the next
+// folder: or the upscaler's dll itself. sizesChange: the game draws more or fewer pixels from one picture to the next
 std::unique_ptr<SrBackend> MakeFsr(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, bool sizesChange, std::string& why);
 // preset: of the network, as NVIDIA counts them (A is 1). 0: its own choice
 std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, uint32_t preset, std::string& why);

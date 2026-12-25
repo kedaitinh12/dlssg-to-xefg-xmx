@@ -57,7 +57,11 @@ public:
 		ID3D12Resource* hudlessTex, D3D12_RESOURCE_STATES hudlessState,
 		ID3D12Resource* outputTex, D3D12_RESOURCE_STATES outputState,
 		bool updateCounter, bool debugMagenta, bool fromToneMatched = false,
-		bool useAlpha = false, bool debugAlphaGray = false) noexcept;
+		bool useAlpha = false, bool debugAlphaGray = false,
+		ID3D12Resource* prevRealTex = nullptr, ID3D12Resource* prevHudlessTex = nullptr) noexcept;
+	// useAlpha: what is behind a translucent interface moves with the generated frame (kHudAlphaHlsl). It takes the earlier real frame as well, with
+	// and without the interface, in the same states as the later one. Whether it can on this device and for this output:
+	bool CanBlendAlpha(DXGI_FORMAT outputFormat) const noexcept;
 
 	// Tier 4 Tone-Map Match (lazy-allocated, 0 VRAM/cost when unused; async PSO compile = zero 500ms timeout):
 	// toneMapMode: 0 = Auto (1D 256-bin LUT, auto-promotes to 3D Bilateral Grid on residual spatial mismatch),
@@ -144,8 +148,8 @@ public:
 
 private:
 	static constexpr uint32_t kReadbackSlots = 4; // 4-frame readback ring prevents races on 3+ frames-in-flight DLSS-G pacer queues
-	static constexpr uint32_t kDescriptorBlocks = 96; // 96-block ring * 5 descriptors = 480 descriptors (safe across 8+ frames in flight at 6x MFG)
-	static constexpr uint32_t kDescriptorsPerBlock = 5; // t0, t1, [t2], u0, u1
+	static constexpr uint32_t kDescriptorBlocks = 96; // 96-block ring * 7 descriptors = 672 descriptors (safe across 8+ frames in flight at 6x MFG)
+	static constexpr uint32_t kDescriptorsPerBlock = 7; // t0, t1, [t2], [t3], [t4], u0, u1
 	static constexpr uint32_t kToneMatchDescSlots = 32; // 32-slot ring * 3 descriptors = 96 descriptors (never mutates in-flight descriptors)
 
 	bool CreatePipelines(ID3D12Device* device) noexcept;
@@ -180,6 +184,7 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSig_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoDiffGuard_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoDiffComposite_;
+	Microsoft::WRL::ComPtr<ID3D12RootSignature> alphaRootSig_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoDiffAlphaUav_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoDiffAlphaCopy_;
 	bool typedUavLoadAdditionalFormats_ = false;

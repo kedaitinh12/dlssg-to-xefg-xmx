@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Based on Valarck82/Delta-FG Build 63/64/78 (kernels/DeltaCompositionQuads.comp) + W1c r3 GPU divisions.
+// Based on Valarck82/Delta-FG Build 63/64/80 (kernels/DeltaCompositionQuads.comp) + W1c r3 GPU divisions.
 // W1d D3D12 2x2 quad composition shader (cs_6_4) -> D12ComposeQuads.dxil (+ Tier 4 LIST/HUD/LAYER variants).
+// BARE: of the tiles with interface where the game gives a picture without it (DeltaHudBare.hlsli). SWAY, with BARE: of the ones where it
+// goes from one place to another (xefg-FakeMichau-tuned-by-Valarck, v13, commit 424b3f3) -> D12ComposeQuadsBare.dxil, D12ComposeQuadsSway.dxil.
 
 cbuffer ComposeQuadsParams : register(b0)
 {
@@ -16,10 +18,14 @@ cbuffer ComposeQuadsParams : register(b0)
     float4 cells;
     float4 motionScale;
     int4 motionOrigin;
-    uint4 pad0[3]; // never a scalar array here: each element takes 16 bytes
+    float4 flowFrame; // DeltaFlow.hlsli
+    uint barePitch;    // word 52, DeltaHudApart.hlsli
+    uint bareFormat;   // word 53
+    uint2 pad0;
+    uint4 pad1;
     uint mapStride;    // word 60
     uint mapRows;      // word 61
-    uint2 pad1;
+    uint2 pad2;
 };
 
 Texture2D<uint4> net : register(t0);
@@ -49,6 +55,13 @@ RWByteAddressBuffer hudLayerA : register(u16);
 RWByteAddressBuffer hudLayerB : register(u17);
 #endif
 #endif
+#ifdef BARE
+#ifdef SWAY
+RWByteAddressBuffer sways : register(u13); // DeltaHudSway.hlsl's
+#endif
+RWByteAddressBuffer bareA : register(u16); // the game's pictures without interface, of the older frame
+RWByteAddressBuffer bareB : register(u17); // and the newer one
+#endif
 SamplerState bilinear : register(s0);
 
 #define INVERSE_SIZE size.zw
@@ -60,6 +73,7 @@ SamplerState bilinear : register(s0);
 #define MAP_ROWS mapRows
 #define DELTA_MOTION_MAP_READER
 #include "DeltaMotionMap.hlsli"
+#include "DeltaFlow.hlsli"
 
 #ifdef LIST
 #include "DeltaHudLists.hlsli"
@@ -83,6 +97,9 @@ float weight(uint4 n, uint quad, uint k)
 }
 
 #define BLEND(a, b, w) (((a) - (b)) * (w) + (b))
+#ifdef BARE
+#include "DeltaHudBare.hlsli"
+#endif
 
 #ifdef LIST
 [RootSignature(DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG)]
@@ -93,7 +110,8 @@ float weight(uint4 n, uint quad, uint k)
 void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
 {
     uint2 tile = uint2(0u, 0u);
-    if (!takeTile(listsRead, limit.xy, LIST, groupId.xy, tile))
+    bool light, moves, blurred;
+    if (!takeTile(listsRead, limit.xy, LIST, groupId.xy, tile, light, moves, blurred))
         return;
     const uint3 dispatchThreadId = uint3(tile * 8u + groupThreadId.xy, 0u);
 #else
@@ -111,7 +129,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     const float4 at = float4(q);
     const float4 here = at + 0.5f;
-    const float4 fp = (float2(flowLast.xy) / flowStep.xy).xyxy * at;
+    const float4 fp = flowCells(at);
     float4 f = frac(fp);
     uint4 f0 = uint4(fp);
     if (f0.x >= flowLast.x) { f0.x = flowLast.x - 1u; f.x = 1.0f; }
@@ -148,16 +166,14 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
     EACH sA[i] = stillA.Load(int3(int2(PIXEL2_U(q, i) + source.zw), 0)).xyz;
     EACH sB[i] = stillB.Load(int3(int2(PIXEL2_U(q, i) + source.zw), 0)).xyz;
-    EACH
+    [branch]
+    if (FLOW_MOVED)
     {
-        const float2 l = PIXEL2_F(f, i);
-        const float2 g = 1.0f - l;
-        const float4 flow =
-            ((float4(UnpackHalf2x16(ab[i].z), UnpackHalf2x16(ab[i].w)) * (g.y * l.x) +
-              float4(UnpackHalf2x16(ab[i].x), UnpackHalf2x16(ab[i].y)) * (g.y * g.x)) +
-             float4(UnpackHalf2x16(cd[i].x), UnpackHalf2x16(cd[i].y)) * (g.x * l.y)) +
-            float4(UnpackHalf2x16(cd[i].z), UnpackHalf2x16(cd[i].w)) * (l.y * l.x);
-        op[i] = inverse * (flowStep.z * flow + PIXEL2_F(here, i).xyxy);
+        EACH op[i] = flowMoved(ab[i], cd[i], PIXEL2_F(f, i), PIXEL2_F(here, i));
+    }
+    else
+    {
+        EACH op[i] = flowOwn(ab[i], cd[i], PIXEL2_F(f, i), PIXEL2_F(here, i));
     }
 
     float2 v[4];
@@ -271,10 +287,10 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             EACH hereA[i] = loadLayerHalf4(hudLayerA, int2(PIXEL2_U(q, i)), hudLayerDims());
             EACH hereB[i] = loadLayerHalf4(hudLayerB, int2(PIXEL2_U(q, i)), hudLayerDims());
             const float4 k = float4(min(hereA[0].w, hereB[0].w), min(hereA[1].w, hereB[1].w), min(hereA[2].w, hereB[2].w), min(hereA[3].w, hereB[3].w));
-            // Opaque by both frames: as it's seen here, which the mask has only in part if it's thin
+            // Opaque, and not just the scene for one of the frames: as it's seen here, which the mask has only in part if it's thin
             EACH
             {
-                if (k[i] > 0.0f && k[i] < 0.02f)
+                if (k[i] > 0.0f && k[i] < 0.02f && max(hereA[i].w, hereB[i].w) < HudLayerNone)
                     color[i] = lerp(color[i], lerp(sA[i], sB[i], flowStep.w), HUD_LINEAR(0.2f, 0.1f, hudMost(abs(sA[i] - sB[i]))));
             }
             [branch]
@@ -306,6 +322,49 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
                         max(fromA[i].w > 0.0f ? 1.0f - fromA[i].w : 1.0f, fromB[i].w > 0.0f ? 1.0f - fromB[i].w : 1.0f));
                     busy = busy || (k[i] >= 0.02f && some > 0.02f && (k[i] <= HudLayerKnown || hudMost(abs(mA[i] - mB[i])) > 0.03f));
                 }
+                // Under a light that goes with the camera, the scene of one frame isn't as bright here as the other's. What is taken from
+                // only one of them, because the other has interface there, would leave a darker or lighter hole of that shape. So it's given
+                // by how much they differ around it, if that is about the same on every side
+                float3 shade = float3(0.0f, 0.0f, 0.0f);
+                [branch]
+                if (light && ((min(hidden.x, hidden.y) < HudLayerKnown && max(hidden.x, hidden.y) >= HudLayerKnown) ||
+                              any(float4(w0[0], w0[1], w0[2], w0[3]) != float4(w[0][0], w[0][1], w[0][2], w[0][3]))))
+                {
+                    const float beside = 9.0f; // pixels: farther than a small mark reaches
+                    float3 sum = float3(0.0f, 0.0f, 0.0f);
+                    float3 lo = float3(1.0f, 1.0f, 1.0f);
+                    float3 hi = float3(-1.0f, -1.0f, -1.0f);
+                    float count = 0.0f;
+                    [unroll] for (int side = 0; side < 4; ++side)
+                    {
+                        const float2 to = (side < 2) ? float2(float(side * 2 - 1) * beside, 0.0f) : float2(0.0f, float(side * 2 - 5) * beside);
+                        const float2 pA = middle + older + to;
+                        const float2 pB = middle + newer + to;
+                        const float least = min(sampleLayerHalf4Bilinear(hudLayerA, pA * INVERSE_SIZE, hudLayerDims()).w,
+                                                sampleLayerHalf4Bilinear(hudLayerB, pB * INVERSE_SIZE, hudLayerDims()).w);
+                        const float3 differs = warpA.SampleLevel(bilinear, pA * inverse.xy, 0.0f).xyz - warpB.SampleLevel(bilinear, pB * inverse.zw, 0.0f).xyz;
+                        if (least > HudLayerNone)
+                        {
+                            sum += differs;
+                            count += 1.0f;
+                            lo = min(lo, differs);
+                            hi = max(hi, differs);
+                        }
+                    }
+                    if (count > 1.5f)
+                        shade = sum / count * HUD_LINEAR(0.06f, 0.04f, hudMost(hi - lo));
+                    EACH color[i] = saturate(color[i] + (w0[i] - w[0][i]) * w[1][i] * w[4][i] * shade);
+                }
+                // The mask is wider than the interface. Where there's none by any of the four layers, XeFG's own color
+                [branch]
+                if (cleaning.x != 0u)
+                {
+                    EACH
+                    {
+                        if (min(min(hereA[i].w, hereB[i].w), min(fromA[i].w, fromB[i].w)) > HudLayerNone)
+                            color[i] = BLEND(BLEND(BLEND(mA[i], mB[i], w0[i]), BLEND(oA[i], oB[i], w[2][i]), w1[i]), s[i], weight(n, i, 4u));
+                    }
+                }
                 [branch]
                 if (busy)
                 {
@@ -334,7 +393,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
                         l.here[1] = hereB[i];
                         l.from[0] = fromA[i];
                         l.from[1] = fromB[i];
-                        color[i] = hudApart(l, so, region, regionA, regionB, mA[i], mB[i], sA[i], sB[i], w0[i],
+                        color[i] = hudApart(l, shade, moves, so, region, regionA, regionB, mA[i], mB[i], sA[i], sB[i], w0[i],
                             BLEND(oA[i], oB[i], w[2][i]),
                             lerp(1.0f, w1[i], HUD_LINEAR(0.2f, 0.1f, hudMost(abs(oA[i] - oB[i])))),
                             color[i]);
@@ -346,12 +405,31 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #endif
     EACH image[origin.xy + PIXEL2_U(q, i)] = float4(color[i], 1.0f);
 #else
+#ifdef BARE
+    float3 hA[4], hB[4]; // the pictures without interface, unmoved
+    EACH hA[i] = bareAt(bareA, int2(PIXEL2_U(q, i) + source.zw));
+    EACH hB[i] = bareAt(bareB, int2(PIXEL2_U(q, i) + source.zw));
+    const Quad quad = quadOf(float2(q.xy) + 1.0f, blurred, moves, light, sA, sB, hA, hB);
+#endif
     EACH
     {
         m[i] = BLEND(mA[i], mB[i], w[0][i]);
         o[i] = BLEND(oA[i], oB[i], w[2][i]);
         const float3 c = BLEND(m[i], o[i], w[1][i]);
+#ifdef BARE
+        const float2 p = PIXEL2_F(here, i);
+        const float4 moved = float4(p + (flowStep.w / (1.0f - flowStep.w)) * v[i] * MOVE, p - MOVE * v[i]) * inverse;
+        const float weights[5] = { w[0][i], w[1][i], w[2][i], w[3][i], w[4][i] };
+#ifdef SWAY
+        const float3 shown = hudSway(quad, p + float2(source.zw), moved, op[i], hA[i], hB[i],
+#else
+        const float3 shown = hudBare(quad, moved, op[i], hA[i], hB[i],
+#endif
+            sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], weights, BLEND(c, s[i], w[4][i]));
+        image[origin.xy + PIXEL2_U(q, i)] = float4(shown, 1.0f);
+#else
         image[origin.xy + PIXEL2_U(q, i)] = float4(BLEND(c, s[i], w[4][i]), 1.0f);
+#endif
     }
 #endif
 }

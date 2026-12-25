@@ -1,0 +1,304 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_spirv_intrinsics : require
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// XeFG's composition (6108B) as DeltaOptical.comp with MAP does it, the same bytes, in fewer waits for memory: a thread is a texel of the
+// network's output, 2 x 2 pixels, and what doesn't depend on another read is asked for at once. Only for an even size, and for the
+// composition as games use it: neither the modes with an image of the HUD (word 14 from 2 to 5) nor the debug squares (word 15), which
+// DeltaOptical.comp still does. HUD: without the copies of the interface (DeltaHud.glsl). LAYER, with HUD: of the tiles whose interface is
+// told apart from the scene. BARE: of the tiles with interface where the game gives an image without it (DeltaHudBare.glsl). SWAY, with
+// BARE: of the ones where it goes from one place to another.
+layout(push_constant) uniform Params
+{
+    uvec4 unused;
+    uvec4 source;       // origin of the two unmoved frames in zw
+    uvec4 origin;       // of the image to write
+    uvec4 limit;        // its size
+    uvec4 unused2;
+    // As DeltaOptical.comp's with MAP
+    vec4 inverse, flowStep; uvec4 flowLast; vec4 size, cells, motionScale; ivec4 motionOrigin;
+} pc;
+layout(set = 0, binding = 0) uniform utexture2D net;
+layout(set = 0, binding = 5) readonly buffer Data18 { uint d18[]; };
+layout(set = 0, binding = 6) readonly buffer Data19 { float d19[]; };
+layout(set = 0, binding = 7) readonly buffer Data20 { float d20[]; };
+layout(set = 0, binding = 14, rgb10_a2) uniform writeonly image2D image;
+layout(set = 0, binding = 17) readonly buffer Flow { uint fd[]; };
+layout(set = 0, binding = 20) uniform texture2D warpA;
+layout(set = 0, binding = 21) uniform texture2D warpB;
+layout(set = 0, binding = 11) uniform texture2D stillA;
+layout(set = 0, binding = 12) uniform texture2D stillB;
+layout(set = 0, binding = 19) uniform sampler bilinear;
+layout(set = 0, binding = 29) uniform texture2D motion;
+layout(set = 0, binding = 31) uniform texture2D noise;
+#define INVERSE_SIZE pc.size.zw
+#define CELLS pc.motionOrigin.zw
+#define MOTION_SCALE pc.motionScale.xy
+#define MOTION_ORIGIN pc.motionOrigin.xy
+#define MOVE pc.cells.zw
+#include "DeltaMotionMap.glsl"
+#ifdef MODEL16 // a change of this mod: XeFG's model 16
+#include "../DeltaFlow.glsl"
+#endif
+#ifdef LIST
+layout(set = 0, binding = 32) readonly buffer Lists { uint lists[]; };
+#include "DeltaHudLists.glsl"
+#endif
+#ifdef HUD
+#include "DeltaHud.glsl"
+#endif
+spirv_instruction (extensions = ["SPV_KHR_integer_dot_product"], capabilities = [6019, 6018], id = 4450)
+uint sdot(uint a, uint b, spirv_literal uint packedFormat);
+vec3 movedA(vec2 here, vec2 v) { return textureLod(sampler2D(warpA, bilinear), (here + pc.flowStep.w * v * MOVE) * pc.inverse.xy, 0.0).xyz; }
+vec3 movedB(vec2 here, vec2 v) { return textureLod(sampler2D(warpB, bilinear), (here - MOVE * v) * pc.inverse.zw, 0.0).xyz; }
+// The blend weight k of the pixel of the quad
+float weight(uvec4 n, uint quad, uint k)
+{
+    const uint w = (quad | k * 4u) * 4u;
+    const uint s = sdot(n.x, d18[w], 0) + sdot(n.y, d18[w + 1u], 0) + sdot(n.z, d18[w + 2u], 0) + sdot(n.w, d18[w + 3u], 0);
+    return 1.0 / (exp2((d20[quad + k * 4u] + d19[quad + k * 4u] * float(int(s))) * (-1.44269502162933349609375)) + 1.0);
+}
+#define BLEND(a, b, w) (((a) - (b)) * (w) + (b))
+#ifdef BARE
+#include "DeltaHudBare.glsl"
+#endif
+
+void main()
+{
+#ifdef LIST
+    uvec2 tile; bool light, moves, blurred;
+    if (!takeTile(LIST, tile, light, moves, blurred)) return;
+#ifdef BARE
+    blurs = blurred;
+#endif
+    const uvec3 thread = uvec3(tile * 8u + gl_LocalInvocationID.xy, 0u);
+#define THREAD thread
+#else
+#define THREAD gl_GlobalInvocationID
+#endif
+    // A thread is a texel of the network's output, 2 x 2 pixels: x0, y0, x1, y1
+    const uvec4 q = THREAD.xyxy * 2u + uvec4(0u, 0u, 1u, 1u);
+    if (q.x >= pc.limit.x || q.y >= pc.limit.y) return;
+    const vec4 at = vec4(q), here = at + 0.5;
+#ifdef MODEL16
+    const vec4 fp = flowCells(here);
+#else
+    const vec4 fp = pc.flowStep.xyxy * at;
+#endif
+    vec4 f = fract(fp); uvec4 f0 = uvec4(fp);
+    if (f0.x >= pc.flowLast.x) { f0.x = pc.flowLast.x - 1u; f.x = 1.0; }
+    if (f0.z >= pc.flowLast.x) { f0.z = pc.flowLast.x - 1u; f.z = 1.0; }
+    const uint rowCells = pc.flowLast.z & 0xFFFFu, lastRow = pc.flowLast.y & 0xFFFFu; // Known to be small: a faster product
+    const uvec2 r0 = rowCells * min(f0.yw, uvec2(lastRow)), r1 = rowCells * min(f0.yw + 1u, uvec2(lastRow));
+    const ivec4 cell = ivec4(floor(pc.size.zwzw * here * pc.cells.xyxy + pc.motionScale.zwzw)) + 1;
+#define X(i) ((i & 1u) * 2u)
+#define Y(i) ((i >> 1u) * 2u + 1u)
+#define PIXEL(v, i) v[X(i)], v[Y(i)]
+#define EACH [[unroll]] for (uint i = 0u; i < 4u; i++)
+    uvec4 near, ab[4], cd[4]; vec3 sA[4], sB[4], mA[4], mB[4], oA[4], oB[4]; float w[5][4]; vec4 op[4];
+    const uvec4 n = texelFetch(net, ivec2(THREAD.xy), 0);
+    EACH near[i] = texelFetch(map0, ivec2(PIXEL(cell, i)), 0).x;
+    EACH
+    {
+        const uint ia = (r0[i >> 1u] + f0[X(i)]) * 2u, ic = (r1[i >> 1u] + f0[X(i)]) * 2u;
+        ab[i] = uvec4(fd[ia], fd[ia + 1u], fd[ia + 2u], fd[ia + 3u]);
+        cd[i] = uvec4(fd[ic], fd[ic + 1u], fd[ic + 2u], fd[ic + 3u]);
+    }
+    EACH sA[i] = texelFetch(stillA, ivec2(uvec2(PIXEL(q, i)) + pc.source.zw), 0).xyz;
+    EACH sB[i] = texelFetch(stillB, ivec2(uvec2(PIXEL(q, i)) + pc.source.zw), 0).xyz;
+#ifdef MODEL16
+    EACH op[i] = flowMoved(ab[i], cd[i], vec2(PIXEL(f, i)), vec2(PIXEL(here, i)), 1.0 / pc.flowStep.w);
+#else
+    EACH
+    {
+        const vec2 l = vec2(PIXEL(f, i)), g = 1.0 - l;
+        const vec4 flow = ((vec4(unpackHalf2x16(ab[i].z), unpackHalf2x16(ab[i].w)) * (g.y * l.x) + vec4(unpackHalf2x16(ab[i].x), unpackHalf2x16(ab[i].y)) * (g.y * g.x))
+            + vec4(unpackHalf2x16(cd[i].x), unpackHalf2x16(cd[i].y)) * (g.x * l.y)) + vec4(unpackHalf2x16(cd[i].z), unpackHalf2x16(cd[i].w)) * (l.y * l.x);
+        op[i] = pc.inverse * (pc.flowStep.z * flow + vec2(PIXEL(here, i)).xyxy);
+    }
+#endif
+    vec2 v[4];
+    EACH v[i] = unpackHalf2x16(near[i]);
+    const ivec4 codes = ivec4(near);
+    [[branch]] if (max(max(codes.x, codes.y), max(codes.z, codes.w)) >= int(HOLE))
+    {
+        uvec2 more[4];
+        EACH more[i] = texelFetch(map1, ivec2(PIXEL(cell, i)), 0).xy;
+        EACH if (CLOSER(near[i])) closerVector(near[i], more[i], ivec2(PIXEL(cell, i)), uvec2(PIXEL(q, i)), vec2(PIXEL(here, i)), v[i]);
+    }
+#ifdef HUD
+    // For the vectors' colors, with the interface here in w, and for the flow's, which the layer makes up for. Before the colors, for as
+    // many threads at once as without it
+    uvec2 cleaning = uvec2(0u);
+#ifdef LAYER
+    vec2 so; // whether each warp's scene moves as the vectors say
+#endif
+    {
+        const vec2 middle = here.xy + 0.5;
+#ifdef LAYER
+        const vec2 older = pc.flowStep.w * v[0] * MOVE, newer = -MOVE * v[0];
+        so = vec2(movesSo(middle, older, pc.flowStep.w), movesSo(middle, newer, -1.0));
+        cleaning.x = packUnorm4x8(vec4(cleaner(middle, older, newer, so), hudHere(middle)));
+#else
+        cleaning.x = packUnorm4x8(vec4(cleaner(middle, pc.flowStep.w * v[0] * MOVE, -MOVE * v[0]), hudHere(middle)));
+#endif
+#ifndef LAYER
+        cleaning.y = packUnorm4x8(vec4(cleaner(middle, op[0].xy / pc.inverse.xy - here.xy, op[0].zw / pc.inverse.zw - here.xy), 0.0));
+#endif
+    }
+#endif
+    vec3 s[4], o[4], m[4];
+#ifdef HUD
+    // Here, while the unmoved colors are still at hand, and in one register
+    uint shown = 0u;
+    [[branch]] if (cleaning.x >> 24u != 0u)
+        shown = packUnorm4x8(unpackUnorm4x8(cleaning.x).w * vec4(unchanged(sA[0], sB[0]), unchanged(sA[1], sB[1]), unchanged(sA[2], sB[2]), unchanged(sA[3], sB[3])));
+#endif
+    EACH { w[3][i] = weight(n, i, 3u); s[i] = BLEND(sA[i], sB[i], w[3][i]); }
+    EACH mA[i] = movedA(vec2(PIXEL(here, i)), v[i]);
+    EACH mB[i] = movedB(vec2(PIXEL(here, i)), v[i]);
+    EACH oA[i] = textureLod(sampler2D(warpA, bilinear), op[i].xy, 0.0).xyz;
+    EACH oB[i] = textureLod(sampler2D(warpB, bilinear), op[i].zw, 0.0).xyz;
+    EACH { w[0][i] = weight(n, i, 0u); w[1][i] = weight(n, i, 1u); w[2][i] = weight(n, i, 2u); w[4][i] = weight(n, i, 4u); }
+#ifdef HUD
+    // XeFG's own color, before its share of the unmoved frames, and what is made of it
+    vec3 color[4];
+    const float w0[4] = w[0], w1[4] = w[1];
+    EACH color[i] = BLEND(BLEND(mA[i], mB[i], w[0][i]), BLEND(oA[i], oB[i], w[2][i]), w[1][i]);
+    [[branch]] if ((cleaning.x | cleaning.y) != 0u)
+    {
+        // What tells how much of it is right, for the four pixels at once: between them, the sampler gives their mean
+        const vec2 middle = here.xy + 0.5, older = pc.flowStep.w * v[0] * MOVE, newer = -MOVE * v[0];
+        const vec4 stays = hudStays(middle, older, newer, 0.25 * (mA[0] + mA[1] + mA[2] + mA[3]), 0.25 * (mB[0] + mB[1] + mB[2] + mB[3]));
+        const vec4 clean = unpackUnorm4x8(cleaning.x) * stays, cleanFlow = unpackUnorm4x8(cleaning.y) * stays;
+        vec3 now[4];
+        EACH
+        {
+            w[0][i] = CLEANED(w[0][i], clean); w[2][i] = CLEANED(w[2][i], cleanFlow);
+            w[1][i] = mix(mix(w[1][i], 0.0, clean.z * (1.0 - cleanFlow.z)), 1.0, cleanFlow.z * (1.0 - clean.z));
+            now[i] = BLEND(mA[i], mB[i], w[0][i]);
+            const vec3 cleaned = BLEND(now[i], BLEND(oA[i], oB[i], w[2][i]), w[1][i]);
+            color[i] = mix(color[i], cleaned, hudStray(cleaned, color[i], sA[i], sB[i]));
+        }
+        [[branch]] if (shown != 0u)
+        {
+            const Behind behind = hudBehind(middle, older - newer);
+            EACH w[4][i] *= 1.0 - unpackUnorm4x8(shown)[i] * hudShown(behind, sA[i], sB[i], now[i]);
+        }
+    }
+    EACH color[i] = BLEND(color[i], s[i], w[4][i]);
+#ifdef LAYER
+    const vec2 middle = here.xy + 0.5, older = pc.flowStep.w * v[0] * MOVE, newer = -MOVE * v[0];
+    [[branch]] if (dot(older - newer, older - newer) > 4.0)
+    {
+        const float regionA = hudRegion(middle + older), regionB = hudRegion(middle + newer), region = hudRegion(middle);
+        [[branch]] if (max(so.x, so.y) > 0.0)
+        {
+            // The layers here first: hudApart has nothing to do where the interface isn't known or hides all the scene
+            vec4 ownA[4], ownB[4];
+            EACH ownA[i] = texelFetch(layerA, ivec2(PIXEL(q, i)), 0);
+            EACH ownB[i] = texelFetch(layerB, ivec2(PIXEL(q, i)), 0);
+            const vec4 k = vec4(min(ownA[0].w, ownB[0].w), min(ownA[1].w, ownB[1].w), min(ownA[2].w, ownB[2].w), min(ownA[3].w, ownB[3].w));
+            // Opaque, and not just the scene for one of the frames: as it's seen here, which the mask has only in part if it's thin
+            EACH if (k[i] > 0.0 && k[i] < 0.02 && max(ownA[i].w, ownB[i].w) < None) color[i] = mix(color[i], mix(sA[i], sB[i], pc.flowStep.w / (1.0 + pc.flowStep.w)), LINEAR(0.2, 0.1, most(abs(sA[i] - sB[i]))));
+            [[branch]] if (any(greaterThanEqual(k, vec4(0.02))))
+            {
+                vec4 fromA[4], fromB[4];
+                vec2 hidden = vec2(1.0);
+                EACH
+                {
+                    const vec2 p = vec2(PIXEL(here, i)), pA = p + pc.flowStep.w * v[i] * MOVE, pB = p - MOVE * v[i];
+                    fromA[i] = textureLod(sampler2D(layerA, bilinear), pA * INVERSE_SIZE, 0.0); fromB[i] = textureLod(sampler2D(layerB, bilinear), pB * INVERSE_SIZE, 0.0);
+                    hidden = min(hidden, vec2(fromA[i].w, fromB[i].w));
+                }
+                // Where the interface hides one of them and the other is out of the screen, or doesn't move so, neither has the scene. Only from
+                // near interface that is sure: a loose pixel of the scene that was lost isn't a copy
+                const vec2 none = LINEAR(0.6, 0.35, hidden) * (1.0 - so.yx) * LINEAR(0.7, 0.8, vec2(regionA, regionB));
+                const bool left = max(none.x, none.y) > 0.0;
+                // Many of the quads around the interface have nothing to do: there's none in any of these, or without it here both show the same
+                bool busy = left;
+                EACH
+                {
+                    const float some = max(max(1.0 - k[i], most(max(ownA[i].xyz, ownB[i].xyz))),
+                        max(fromA[i].w > 0.0 ? 1.0 - fromA[i].w : 1.0, fromB[i].w > 0.0 ? 1.0 - fromB[i].w : 1.0));
+                    busy = busy || k[i] >= 0.02 && some > 0.02 && (k[i] <= Known || most(abs(mA[i] - mB[i])) > 0.03);
+                }
+                // Under a light that goes with the camera, the scene of one frame isn't as bright here as the other's. What is taken from only
+                // one of them, because the other has interface there, would leave a darker or lighter hole of that shape. So it's given
+                // by how much they differ around it, if that is about the same on every side
+                vec3 shade = vec3(0.0);
+                [[branch]] if (light && (min(hidden.x, hidden.y) < Known && max(hidden.x, hidden.y) >= Known || any(notEqual(vec4(w0[0], w0[1], w0[2], w0[3]), vec4(w[0][0], w[0][1], w[0][2], w[0][3])))))
+                {
+                    const float Beside = 9.0; // pixels: farther than a small mark reaches
+                    vec3 sum = vec3(0.0), lo = vec3(1.0), hi = vec3(-1.0);
+                    float count = 0.0;
+                    [[unroll]] for (int i = 0; i < 4; i++)
+                    {
+                        const vec2 o = i < 2 ? vec2(float(i * 2 - 1) * Beside, 0.0) : vec2(0.0, float(i * 2 - 5) * Beside), pA = middle + older + o, pB = middle + newer + o;
+                        const float least = min(textureLod(sampler2D(layerA, bilinear), pA * INVERSE_SIZE, 0.0).w, textureLod(sampler2D(layerB, bilinear), pB * INVERSE_SIZE, 0.0).w);
+                        const vec3 differs = textureLod(sampler2D(warpA, bilinear), pA * pc.inverse.xy, 0.0).xyz - textureLod(sampler2D(warpB, bilinear), pB * pc.inverse.zw, 0.0).xyz;
+                        if (least > None) { sum += differs; count += 1.0; lo = min(lo, differs); hi = max(hi, differs); }
+                    }
+                    if (count > 1.5) shade = sum / count * LINEAR(0.06, 0.04, most(hi - lo));
+                    EACH color[i] = clamp(color[i] + (w0[i] - w[0][i]) * w[1][i] * w[4][i] * shade, 0.0, 1.0);
+                }
+                // The mask is wider than the interface. Where there's none by any of the four layers, XeFG's own color
+                [[branch]] if (cleaning.x != 0u) EACH if (min(min(ownA[i].w, ownB[i].w), min(fromA[i].w, fromB[i].w)) > None)
+                    color[i] = BLEND(BLEND(BLEND(mA[i], mB[i], w0[i]), BLEND(oA[i], oB[i], w[2][i]), w1[i]), s[i], weight(n, i, 4u));
+                [[branch]] if (busy)
+                {
+                    // Instead of a copy of the interface, what the two frames show here, from one to the other little by little. Not where their
+                    // interface isn't alike
+                    [[branch]] if (left) EACH if (k[i] >= 0.02)
+                    {
+                        const vec3 still = mix(sA[i], sB[i], pc.flowStep.w / (1.0 + pc.flowStep.w));
+                        const vec2 gone = none * hudAlike(ownA[i], ownB[i], sA[i], sB[i]);
+                        const vec3 used = w[4][i] * vec3(w[1][i] * vec2(w[0][i], 1.0 - w[0][i]), 1.0 - w[1][i]) * vec3(gone, max(gone.x, gone.y));
+                        color[i] = clamp(color[i] + used.x * (still - mA[i]) + used.y * (still - mB[i]) + used.z * (still - BLEND(oA[i], oB[i], w[2][i])), 0.0, 1.0);
+                    }
+                    EACH
+                    {
+                        Layered l;
+                        l.here[0] = ownA[i]; l.here[1] = ownB[i];
+                        l.from[0] = fromA[i]; l.from[1] = fromB[i];
+                        color[i] = hudApart(l, shade, moves, so, region, regionA, regionB, mA[i], mB[i], sA[i], sB[i], w0[i],
+                            BLEND(oA[i], oB[i], w[2][i]), mix(1.0, w1[i], LINEAR(0.2, 0.1, most(abs(oA[i] - oB[i])))), color[i]);
+                    }
+                }
+            }
+        }
+    }
+#endif
+    EACH imageStore(image, ivec2(pc.origin.xy + uvec2(PIXEL(q, i))), vec4(color[i], 1.0));
+#else
+#ifdef BARE
+    vec3 hA[4], hB[4];
+    EACH { const ivec2 at = ivec2(uvec2(PIXEL(q, i)) + pc.source.zw); hA[i] = texelFetch(bareA, at, 0).xyz; hB[i] = texelFetch(bareB, at, 0).xyz; }
+    const vec3 fine = fineOf(sA, sB, hA, hB);
+    if (blurs) blurredAt(vec2(q.xy) + 1.0);
+    const vec4 detail = vec4(detailOf(sA, hA), detailOf(sB, hB));
+#endif
+    EACH
+    {
+        m[i] = BLEND(mA[i], mB[i], w[0][i]);
+        o[i] = BLEND(oA[i], oB[i], w[2][i]);
+        const vec3 c = BLEND(m[i], o[i], w[1][i]);
+#ifdef BARE
+        const vec2 at = vec2(PIXEL(here, i));
+        const vec4 moved = vec4(at + pc.flowStep.w * v[i] * MOVE, at - MOVE * v[i]) * pc.inverse;
+#ifdef SWAY
+        const vec3 shown = hudSway(at + vec2(pc.source.zw), moved, op[i], hA[i], hB[i], fine, detail,
+#else
+        const vec3 shown = hudBare(moved, op[i], hA[i], hB[i], fine, detail,
+#endif
+            sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], float[5](w[0][i], w[1][i], w[2][i], w[3][i], w[4][i]), BLEND(c, s[i], w[4][i]), moves, light);
+        imageStore(image, ivec2(pc.origin.xy + uvec2(PIXEL(q, i))), vec4(shown, 1.0));
+#else
+        imageStore(image, ivec2(pc.origin.xy + uvec2(PIXEL(q, i))), vec4(BLEND(c, s[i], w[4][i]), 1.0));
+#endif
+    }
+#endif
+}

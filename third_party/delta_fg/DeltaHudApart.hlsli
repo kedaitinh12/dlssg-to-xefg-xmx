@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// "Cleaner UI" where the game gives a picture without its interface, of xefg-FakeMichau-tuned-by-Valarck (v13, commit 424b3f3: in
+// src/shaders/tuned, TunedHudApart.glsl, TunedHudSway.glsl and what TunedHudLists.glsl has after the lists, GPL-3.0), in HLSL and with its
+// images in buffers.
+//
+// XeFG's descriptors have nothing of those pictures, and only one heap of descriptors can be bound. So they are here as copies of the game's
+// textures, row by row.
+//
+// Includer must declare limit (.xy: the size of the output), barePitch and bareFormat, define BARE_LISTS, the buffer of lists that it reads
+// from, and include DeltaHudLists.hlsli before.
+#ifndef DELTA_HUD_APART_HLSLI
+#define DELTA_HUD_APART_HLSLI
+
+// Whether a pixel of the shown picture isn't as in the one without interface, and so has some. Not for what only the rounding makes differ,
+// nor for the blackest, since the screen's black may be put in after that picture is taken
+bool apart(float3 shown, float3 bare)
+{
+    const float black = 0.012f;
+    const float3 differs = abs(max(shown, black) - max(bare, black));
+    return max(max(differs.x, differs.y), differs.z) > 0.004f;
+}
+
+// Whether both shown pictures may have the same interface, where only one of them isn't as the scene behind it: what it lets through of the
+// scene can be any part, and where the scene is of its color it can't be told, as a dark panel over what is black
+bool sameOver(float3 shown, float3 behind, float3 shownOlder, float3 behindOlder)
+{
+    const float3 changes = behind - behindOlder;
+    const float k = saturate((0.0004f + dot(shown - shownOlder, changes)) / (0.0004f + dot(changes, changes)));
+    const float3 off = abs(shown - shownOlder - k * changes);
+    return max(max(off.x, off.y), off.z) < 0.03f;
+}
+
+// bareFormat. 0: RGBA8, 1: BGRA8, 2: RGB10A2. barePitch: the bytes of a row
+float3 bareColor(uint v)
+{
+    if (bareFormat == 2u)
+        return float3(uint3(v, v >> 10u, v >> 20u) & 1023u) * (1.0f / 1023.0f);
+    const float3 c = float3(uint3(v, v >> 8u, v >> 16u) & 255u) * (1.0f / 255.0f);
+    return bareFormat == 1u ? c.zyx : c;
+}
+
+float3 bareAt(RWByteAddressBuffer picture, int2 at)
+{
+    const uint2 q = uint2(clamp(at, int2(0, 0), int2(limit.xy) - 1));
+    return bareColor(picture.Load(q.y * barePitch + q.x * 4u));
+}
+
+// As a sampler does it, which has 8 bits for how far it is between two pixels: what the shown picture gives comes from one, and nothing but
+// the interface may differ
+float3 bareSampled(RWByteAddressBuffer picture, float2 uv)
+{
+    const precise float2 pos = round((uv * float2(limit.xy) - 0.5f) * 256.0f) * (1.0f / 256.0f);
+    const int2 p = int2(floor(pos));
+    const float2 f = frac(pos);
+    const float3 top = lerp(bareAt(picture, p), bareAt(picture, p + int2(1, 0)), f.x);
+    const float3 bottom = lerp(bareAt(picture, p + int2(0, 1)), bareAt(picture, p + int2(1, 1)), f.x);
+    return lerp(top, bottom, f.y);
+}
+
+// How far the interface of each tile of 16 x 16 pixels went from the older real frame to the newer one, in pixels, by where it is in the
+// newer one (DeltaHudSway.hlsl). The tiles without interface that are near one with it have that one's. Nowhere, for the others, and where
+// it isn't found in the older frame
+static const float Nowhere = 1000.0f;
+
+float4 swayOfTile(RWByteAddressBuffer sways, uint2 tile)
+{
+    return unpackHalf4x16(sways.Load2((tile.y * tilesOf(limit.xy).x + tile.x) * 8u));
+}
+
+float2 swayAt(RWByteAddressBuffer sways, float2 at)
+{
+    return swayOfTile(sways, uint2(clamp(int2(floor(at / 16.0f)), int2(0, 0), int2(tilesOf(limit.xy)) - 1))).xy;
+}
+
+bool goes(float2 d)
+{
+    return d.x != Nowhere && dot(d, d) > 0.0f;
+}
+
+// The same between the tiles, for what turns or grows: of the four around, those that go about as the pixel's own
+float2 swayBetween(RWByteAddressBuffer sways, float2 at)
+{
+    const float2 own = swayAt(sways, at);
+    if (!goes(own))
+        return own;
+    const float2 p = at / 16.0f - 0.5f;
+    const float2 o = floor(p);
+    const float2 f = p - o;
+    float3 sum = float3(own, 1.0f) * 1e-3f;
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        const float2 q = float2(float(i & 1), float(i >> 1));
+        const float2 d = swayAt(sways, (o + q + 0.5f) * 16.0f);
+        const float2 w = lerp(1.0f - f, f, q);
+        const float2 off = abs(d - own);
+        if (goes(d) && max(off.x, off.y) < 5.0f)
+            sum += float3(d, 1.0f) * (w.x * w.y);
+    }
+    return sum.xy / sum.z;
+}
+
+// For each 4 x 4 pixels, how many are interface, and its light: 8 bits, four in a row of a tile
+int2 smallDims()
+{
+    return int2((limit.xy + 3u) / 4u);
+}
+
+float smallNearest(RWByteAddressBuffer small, int2 at)
+{
+    const uint2 q = uint2(clamp(at, int2(0, 0), smallDims() - 1));
+    return float((small.Load((q.y * tilesOf(limit.xy).x + q.x / 4u) * 4u) >> ((q.x & 3u) * 8u)) & 255u) * (1.0f / 255.0f);
+}
+
+// None beyond the picture
+float smallAt(RWByteAddressBuffer small, int2 at)
+{
+    if (any(at < int2(0, 0)) || any(at >= smallDims()))
+        return 0.0f;
+    return smallNearest(small, at);
+}
+
+// What DeltaHudBare.hlsl counts, after the lists: the tiles that change and differ, the pairs, the tiles that change, the ones that
+// DeltaHudTiles.hlsl finds to go with the scene, and the first and third of them for the last two pairs, which take turns. And the tiles
+// whose interface moves, for the last two pairs too, since ever the ones that are as the frame before in the picture, and as the one after,
+// and whether the older frame's picture was of no use in the pair before, where it was the newer one's. After that whose turn it is, bare.x
+// for who doesn't have it, and what is for each tile: the pictures without interface as a color, its mean, the two of the pair by turns and
+// what there would be in between of them (DeltaHudTiles.hlsl), and last how much of the scene shows through, three uints, twice
+//
+// bare.x: which of the two pairs this one is, 0 or 2. bare.y: 1 if DeltaHudSway.hlsl goes after DeltaHudBare.hlsl, for which TrialTiles are,
+// 2 for the first generated frame of the pair, where DeltaHudTiles.hlsl counts what goes with the scene, and 4 if the picture is known to be of
+// use (OpticalD3d12Policy::HudBareWatch)
+#define BARE_COUNTS_AT tileAt(limit.xy, 5u, 2u * tilesOf(limit.xy).x)
+#define BARE_PAIR_AT (BARE_COUNTS_AT + 4u + bare.x)
+#define BARE_SWAYING_AT (BARE_COUNTS_AT + 8u + bare.x / 2u)
+#define BARE_WAS_OFF_AT (BARE_COUNTS_AT + 12u)
+#define BARE_TURN_AT (BARE_COUNTS_AT + 13u)
+
+// Most of what moved in a pair is as in its picture, by its two counts
+bool bareFits(uint pairAt)
+{
+    const uint2 differs = BARE_LISTS.Load2(pairAt * 4u); // and of how many
+    return differs.x * 10u <= differs.y * 6u;
+}
+
+void addCount(RWByteAddressBuffer lists, uint at, uint value)
+{
+    uint before = 0u;
+    lists.InterlockedAdd(at * 4u, value, before);
+}
+
+uint halves(float2 v)
+{
+    return f32tof16(v.x) | (f32tof16(v.y) << 16u);
+}
+
+float2 ofHalves(uint v)
+{
+    return float2(f16tof32(v & 0xFFFFu), f16tof32(v >> 16u));
+}
+
+uint tileOf(int2 tile)
+{
+    const int2 all = int2(tilesOf(limit.xy));
+    tile = clamp(tile, int2(0, 0), all - 1);
+    return uint(tile.y * all.x + tile.x);
+}
+
+uint tilesInAll()
+{
+    const uint2 all = tilesOf(limit.xy);
+    return all.x * all.y;
+}
+
+// which. 0 and 1: the pair's two pictures by turns, 2: in between of them
+uint meanAt(uint which, int2 tile)
+{
+    return BARE_TURN_AT + 1u + which * tilesInAll() + tileOf(tile);
+}
+
+uint packMean(float3 color)
+{
+    const uint3 c = uint3(saturate(color) * 1023.0f + 0.5f);
+    return c.x | (c.y << 10u) | (c.z << 20u);
+}
+
+float3 meanOf(uint which, int2 tile)
+{
+    const uint mean = BARE_LISTS.Load(meanAt(which, tile) * 4u);
+    return float3(uint3(mean, mean >> 10u, mean >> 20u) & 1023u) * (1.0f / 1023.0f);
+}
+
+// The picture blurred as much as a tile is wide, at a place in pixels
+float3 blurredOf(uint which, float2 at)
+{
+    const float2 p = at / 16.0f - 0.5f;
+    const int2 tile = int2(floor(p));
+    const float2 f = p - floor(p);
+    return lerp(lerp(meanOf(which, tile), meanOf(which, tile + int2(1, 0)), f.x),
+                lerp(meanOf(which, tile + int2(0, 1)), meanOf(which, tile + int2(1, 1)), f.x), f.y);
+}
+
+// How much of what changes in the scene shows through the interface of a tile, for the two pairs by turns (DeltaHudBare.hlsl). Of its detail:
+// how much changes, and how much of that does so in the shown picture. And of the rest, with how much changes in the shown picture
+struct Through
+{
+    float2 detail;
+    float3 coarse;
+};
+
+uint throughAt(uint which, int2 tile)
+{
+    return BARE_TURN_AT + 1u + (3u + 3u * which) * tilesInAll() + 3u * tileOf(tile);
+}
+
+uint3 packThrough(Through t)
+{
+    return uint3(halves(t.detail), halves(t.coarse.xy), f32tof16(t.coarse.z));
+}
+
+Through throughOf(uint which, int2 tile)
+{
+    const uint3 v = BARE_LISTS.Load3(throughAt(which, tile) * 4u);
+    Through t;
+    t.detail = ofHalves(v.x);
+    t.coarse = float3(ofHalves(v.y), f16tof32(v.z & 0xFFFFu));
+    return t;
+}
+
+#endif // DELTA_HUD_APART_HLSLI

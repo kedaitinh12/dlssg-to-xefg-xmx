@@ -24,6 +24,7 @@
 #include "../MfgPort/Wmma/wmma_route.h"
 #include "../vulkan/VulkanPolicy.h"
 #include "../PeVersion.h"
+#include "../FineFlow.h"
 #include "../Plugin.h"
 #include "../Util.h"
 #include "../WarpProbe.h"
@@ -847,6 +848,9 @@ struct HostHudTierRuntime
 	bool hasLoggedTier = false;
 	HudTier::ActiveTier loggedTier = HudTier::ActiveTier::Interpolated;
 	uint32_t cleanerUiRealPair = 0;
+	OpticalD3d12Policy::HudBareWait cleanerUiWait;
+	bool cleanerUiWaits = false; // for the other picture without interface of the pair
+	FineFlow::OfPair flowSize;
 	bool loggedOverlay = false;
 	bool loggedOverlayBackbuffer = false;
 };
@@ -913,6 +917,17 @@ void RestoreXeFgDescriptorHeap(ID3D12GraphicsCommandList* cmdList, ID3D12Descrip
 	}
 }
 
+// The whole of a texture of this size and format
+bool IsWholePicture(const xefgd_resource_t& picture, uint32_t width, uint32_t height, DXGI_FORMAT format) noexcept
+{
+	if (!picture.pResource)
+		return false;
+	const auto desc = picture.pResource->GetDesc();
+	return desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1u &&
+		desc.Width == width && desc.Height == height && desc.Format == format &&
+		picture.base.x == 0u && picture.base.y == 0u && picture.size.x == width && picture.size.y == height;
+}
+
 void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t* params, ExecuteGuard::CallContext& outCtx) noexcept
 {
@@ -971,6 +986,17 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 	if (FAILED(cmdList->GetDevice(IID_PPV_ARGS(&dev))) || !dev)
 		return;
 
+	const bool prevHudlessValid = assessed.hudlessStructurallyValid && params->prev.hudlessColor.pResource != prevBbRes &&
+		IsWholePicture(params->prev.hudlessColor, resIn.bbTexWidth, resIn.bbTexHeight, bbDesc.Format);
+
+	// Whether Cleaner UI can go by the pictures without interface
+	const auto bareFits = [&](const xefgd_frame_t& frame) {
+		return !hideHudless && frame.hudlessColor.pResource != frame.backBuffer.pResource &&
+			xefg_optical_d3d12::IsCleanerUiPicture(frame.hudlessColor, resIn.bbTexWidth, resIn.bbTexHeight) &&
+			xefg_optical_d3d12::IsCleanerUiPicture(frame.backBuffer, resIn.bbTexWidth, resIn.bbTexHeight);
+	};
+	const bool olderFits = bareFits(params->prev), newerFits = bareFits(params->next);
+
 	const uint64_t nowMs = GetTickCount64();
 	auto& rt = HostHudRuntime();
 	std::lock_guard lock(rt.mutex);
@@ -1008,7 +1034,8 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		}
 
 		const bool tier4AutoOpt = Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
-		if (requestedHudMode == HudTier::Mode::Tier4CleanerUi || tier4AutoOpt)
+		// By the frame before: a game that gives its picture without the interface has no use for them
+		if (rt.lastDecision.wantsCleanerUi)
 			xefg_optical_d3d12::EnsureCleanerUiPsosStarted();
 		const auto optStatus = xefg_optical_d3d12::GetStatus();
 		const bool cleanerUiFrozen = xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::Host);
@@ -1020,7 +1047,7 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 				rt.state.FeedCleanerUiStats(
 					statsSample.hudTiles, statsSample.dragTiles, statsSample.totalTiles,
 					statsSample.movingTiles, statsSample.layerTiles,
-					statsSample.consecutivePair, optStatus.cleanerUiUsable, cleanerUiFrozen, nowMs);
+					statsSample.consecutivePair, optStatus.cleanerUiUsable, cleanerUiFrozen, nowMs, tier4AutoOpt);
 			}
 			rt.state.NotifyCleanerUiRealPair(params->next.resetHistory != 0u, nowMs);
 		}
@@ -1034,12 +1061,17 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		hudInputs.hasSeparateUiPlane = !hideHudless && params->next.uiTexture.pResource != nullptr;
 		hudInputs.gpuComputeAvailable = hudComputeReady;
 		hudInputs.toneMapMatchAvailable = hudComputeReady && HudTierPass::IsToneMapMatchSupported(bbDesc.Format);
+		hudInputs.hudAlpha = hudComputeReady && prevHudlessValid && Plugin::options.hudAlphaComposite.load(std::memory_order_relaxed) &&
+			IsWholePicture(params->prev.backBuffer, resIn.bbTexWidth, resIn.bbTexHeight, bbDesc.Format) && rt.pass.CanBlendAlpha(bbDesc.Format);
 		hudInputs.preferNativeForWmma = false;
 		hudInputs.cleanerUiUsable = optStatus.cleanerUiUsable;
 		hudInputs.cleanerUiReason = !optStatus.cleanerUiReason.empty() ? optStatus.cleanerUiReason.c_str() : "unavailable";
 		hudInputs.tier4AutoEnabled = tier4AutoOpt;
+		hudInputs.cleanerUiFirst = tier4AutoOpt;
+		hudInputs.cleanerUiByImage = newerFits && optStatus.cleanerUiByPicture;
 		hudInputs.cleanerUiFrozen = cleanerUiFrozen;
 		rt.lastDecision = rt.state.Evaluate(hudInputs);
+		rt.cleanerUiWaits = rt.cleanerUiWait.Wait(olderFits, newerFits) && rt.lastDecision.cleanerUiByImage;
 
 		if (!rt.hasLoggedTier || rt.lastDecision.activeTier != rt.loggedTier)
 		{
@@ -1073,18 +1105,10 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 			rt.pass.BeginRealFrame();
 	}
 
-	bool prevHudlessValid = false;
-	if (assessed.hudlessStructurallyValid && params->prev.hudlessColor.pResource &&
-		params->prev.hudlessColor.pResource != prevBbRes)
+	if (rt.lastDecision.cleanerUiByImage && olderFits && newerFits)
 	{
-		const auto phDesc = params->prev.hudlessColor.pResource->GetDesc();
-		prevHudlessValid = (phDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D) &&
-			(phDesc.SampleDesc.Count == 1u) &&
-			(static_cast<uint32_t>(phDesc.Width) == resIn.bbTexWidth) &&
-			(phDesc.Height == resIn.bbTexHeight) &&
-			(phDesc.Format == bbDesc.Format) &&
-			(params->prev.hudlessColor.base.x == 0u && params->prev.hudlessColor.base.y == 0u) &&
-			(params->prev.hudlessColor.size.x == resIn.bbTexWidth && params->prev.hudlessColor.size.y == resIn.bbTexHeight);
+		outCtx.cleanerUiPictures[0] = params->prev.hudlessColor.pResource;
+		outCtx.cleanerUiPictures[1] = params->next.hudlessColor.pResource;
 	}
 
 	XeFgHost::HostHudPlanInput planIn{};
@@ -1217,6 +1241,9 @@ void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* c
 		: rawHudless;
 	const bool fromToneMatched = rt.lastDecision.runToneMapMatch && (rt.matchedHudless != nullptr);
 	const bool debugMagenta = Plugin::options.hudDebugMagenta.load(std::memory_order_relaxed);
+	// The frame before, for HUD alpha blending: only when the generated ones are of the scene without the interface
+	const bool withBefore = plan.patchUseHudlessAsScene &&
+		IsWholePicture(origParams->prev.backBuffer, rt.width, rt.height, bbRes->GetDesc().Format);
 	const float splitPos = Plugin::options.hudSplitPos.load(std::memory_order_relaxed);
 
 	constexpr D3D12_RESOURCE_STATES kInputState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -1254,7 +1281,8 @@ void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* c
 				rt.pass.RecordHudDiffComposite(cmdList, bbRes, kInputState,
 					compositeHudless, kInputState, outTex, kOutputState,
 					updateDiffCounter, debugMagenta, fromToneMatched,
-					useHudAlpha, debugAlphaGray);
+					useHudAlpha, debugAlphaGray, withBefore ? origParams->prev.backBuffer.pResource : nullptr,
+					withBefore ? origParams->prev.hudlessColor.pResource : nullptr);
 				didDispatch = true;
 			}
 			if (plan.runStaticHudComposite)
@@ -1499,6 +1527,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		case XeFgHost::HostExecuteKind::AdoptCuda:
 			outCtx.adoptCuda = true;
 			outCtx.padSplat = effectivePadSplat;
+			outCtx.opticalD3d12 = hostOpticalD3d12;
 			gHostExecRouteKind.store(1u, std::memory_order_relaxed);
 			hasRouteWork = true;
 			break;
@@ -1535,14 +1564,22 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	{
 		auto& rt = HostHudRuntime();
 		std::lock_guard lock(rt.mutex);
+		if (const uint32_t scales = rt.flowSize.For(params->firstFrameIndex, Plugin::options.fineFlow.load(std::memory_order_relaxed), model); scales != 0u && params->networkScales == 0u)
+		{
+			if (!outCtx.hasPatchedExecParams)
+				outCtx.patchedExecParams = *params;
+			outCtx.hasPatchedExecParams = true;
+			outCtx.patchedExecParams.networkScales = scales;
+		}
 		outCtx.realPair = rt.cleanerUiRealPair;
 		outCtx.pairReset = (params->next.resetHistory != 0u);
 		// With the protection off the last decision is an old one
 		const bool hudOn = hostOpticalD3d12 && Plugin::options.hudTierMode.load(std::memory_order_relaxed) != static_cast<int32_t>(HudTier::Mode::Off);
 		if (!hudOn) // nothing is counted then: what is known when it's turned on again would be of long ago
 			rt.cleanerUiRealPair = OpticalD3d12Policy::NextHudPair(rt.cleanerUiRealPair, true);
-		outCtx.runCleanerUi = hudOn && rt.lastDecision.runCleanerUi;
+		outCtx.runCleanerUi = hudOn && rt.lastDecision.runCleanerUi && !rt.cleanerUiWaits;
 		outCtx.runCleanerUiProbe = hudOn && rt.lastDecision.runCleanerUiProbe;
+		xefg_optical_d3d12::SetCleanerUiNeedsComposition(hudOn && rt.lastDecision.wantsCleanerUi);
 		if (outCtx.runCleanerUi)
 			outCtx.cleanerUiFramesBefore = xefg_optical_d3d12::GetStatus().cleanerUiFrames;
 		outCtx.cleanerUiLayer = Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed);
@@ -1593,13 +1630,10 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		Plugin::options.path.load(std::memory_order_relaxed) == Plugin::Path::XmxPort,
 		MfgKernels::ProgramsDirectory().wstring().c_str(),
 		Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed));
-	const bool hostWantCleanerUiInit =
-		(Plugin::options.hudTierMode.load(std::memory_order_relaxed) == static_cast<int>(HudTier::Mode::Tier4CleanerUi)) ||
-		Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
+	const bool hostWantCleanerUiInit = Plugin::CleanerUiMayRun();
 	xefg_optical_d3d12::Configure(
 		Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed),
 		/*isVulkanRoute=*/false,
-		Plugin::options.path.load(std::memory_order_relaxed) == Plugin::Path::XmxPort,
 		MfgKernels::ProgramsDirectory() / L"delta_fg",
 		MfgKernels::ProgramsDirectory(),
 		Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed),
@@ -1612,7 +1646,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 	if (!s.mfgPortInstalled)
 	{
 		xefg_cuda::InstallBlobCacheOnly(device, s.fgModule);
-		xefg_optical_d3d12::InitForDevice(device, vendorId);
+		xefg_optical_d3d12::InitForDevice(device);
 		const auto wmProbe = xefg_wave_matrix::Probe(device, vendorId, MfgKernels::ProgramsDirectory());
 		StoreHostWaveMatrixProbe(wmProbe);
 		return;
@@ -1647,7 +1681,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		if (xefg_cuda::InstallBlobCacheOnly(device, s.fgModule))
 			Log::Info("Host D3D12 compute PSO blob cache active (disk-backed)");
 	}
-	xefg_optical_d3d12::InitForDevice(device, vendorId);
+	xefg_optical_d3d12::InitForDevice(device);
 
 	std::string wmmaReason;
 	if (xefg_wmma::Install(device, s.fgModule, MfgKernels::ProgramsDirectory() / L"wmma", wmmaReason,

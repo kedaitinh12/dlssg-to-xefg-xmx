@@ -1,3 +1,4 @@
+#include "FineFlow.h"
 #include "MfgPort/FallbackFlowScalePolicy.h"
 
 #include <cmath>
@@ -351,6 +352,20 @@ int main()
         vkBatch.dispatch.completed = true;
         CHECK(AdvanceVulkanShareSubFrame(vkBatch));
         CHECK(vkBatch.dispatch.mode == ShareMode::Off);
+    }
+
+    // Finer optical flow: a pair of the game's frames keeps what its first generated frame got
+    {
+        FineFlow::OfPair pair;
+        CHECK(pair.For(1u, true, 18) == 0u);
+        CHECK(pair.For(0u, true, 18) == 1u && pair.For(1u, false, 18) == 1u && pair.For(2u, false, 18) == 1u);
+        CHECK(pair.For(0u, false, 18) == 0u && pair.For(1u, true, 18) == 0u);
+        CHECK(FineFlow::gPairs.load() == 1u);
+        FineFlow::gSuspended = true;
+        CHECK(pair.For(0u, true, 18) == 0u && FineFlow::gPairs.load() == 1u);
+        FineFlow::gSuspended = false;
+        CHECK(pair.For(1u, true, 18) == 0u && pair.For(0u, true, 18) == 1u);
+        CHECK(pair.For(0u, true, 16) == 0u && FineFlow::gModel.load() == 16 && FineFlow::gPairs.load() == 2u);
     }
 
     std::printf("fallback_flow_scale_test: %d passed, %d failed\n", gPassed, gFailed);

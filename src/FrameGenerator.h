@@ -8,6 +8,7 @@
 #include "HudTierPolicy.h"
 #include "EvalDiagnosticsPolicy.h"
 #include "FgResetPolicy.h"
+#include "FineFlow.h"
 #include "ContextLifecycle.h"
 #include "Timing/GpuProfiler.h"
 #include "GameReadsDonePolicy.h"
@@ -16,6 +17,7 @@
 #include "HudTierPass.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
+#include "MfgPort/OpticalD3d12Policy.h"
 #include "MfgPort/WaveMatrix.h"
 #include "XmxUploads.h"
 #include "Hdr16.h"
@@ -99,6 +101,7 @@ private:
 		bool halved = false;
 		bool padSplat = false;
 		bool rawHudRecheckRecorded = false;
+		bool hudlessWhole = false; // Cleaner UI can go by it
 		bool valid = false;
 	};
 
@@ -107,6 +110,7 @@ private:
 		xefgd_handle_t handle = nullptr;
 		ComPtr<ID3D12Resource> outputs[MaxFrames];
 		xefgd_2d_t outputBases[MaxFrames]{};
+		FineFlow::OfPair flowSize;
 
 		// 3-slot ring so CaptureList can capture frame N+1 while pair (N-1, N) is still executing on the FG queue
 		static constexpr uint32_t kFrameSlots = game_reads_done::kFrameSlotCount;
@@ -231,8 +235,9 @@ private:
 
 	bool HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
 		const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub) const;
+	// Depth and motion vectors at the size of result, which is at least half of the depth's
 	bool CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs,
-		xefgd_2d_t size, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub, bool depthInverted, Frame& frame, xefgd_2d_t& outHalf);
+		xefgd_2d_t result, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub, bool depthInverted, bool shared, Frame& frame);
 	struct DepthResamplePass
 	{
 		static constexpr uint32_t Sets = 8;
@@ -300,7 +305,10 @@ private:
 
 	// 3-Tier Adaptive HUD Protection (persists across XeFG context recreations when tier changes)
 	HudTier::StateMachine hudTierState;
+	HudTier::SteadyInput hudlessSteady;
 	uint32_t cleanerUiRealPair = 0;
+	OpticalD3d12Policy::HudBareWait cleanerUiWait;
+	bool cleanerUiWaits = false; // for the other picture without interface of the pair
 	HudTierPass hudTierPass;
 	HalfPass halfPass;
 	DepthResamplePass depthResamplePass;

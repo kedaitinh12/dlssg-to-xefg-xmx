@@ -175,7 +175,8 @@ namespace
 		const SplatBufferKey k{0x1000ull, 0ull};
 		const uint32_t W = 640u, H = 360u;
 		uint32_t expGx = 0, expGy = 0;
-		SplatDispatchGroups(W, H, expGx, expGy);
+		StockSplatDispatchGroups(W, H, expGx, expGy);
+		EXPECT(expGx == 80u && expGy == 45u);
 
 		SplatCheckInputs in{};
 		in.featureEnabled = true;
@@ -244,7 +245,7 @@ namespace
 		auto cAct = tr.OnClearUavUint(k, true, 0u, 0ull, StockSplatBytes(W, H), true, true, true, ring, 10);
 		EXPECT(cAct.replace);
 		// 12. groups
-		in.groupX = expGx + 1u;
+		in.groupX = expGx - 1u;
 		EXPECT_STREQ(tr.CheckSplat(in).reason, "groups");
 		in.groupX = expGx;
 		// 13. ring_full
@@ -254,6 +255,10 @@ namespace
 		// 14. ok
 		EXPECT(tr.CheckSplat(in).ok);
 		EXPECT_STREQ(tr.CheckSplat(in).reason, "ok");
+		// XeFG's own keeps its groups, the one by columns gets those of 16x8
+		const auto sAct = tr.OnSplatDispatch(in, ring);
+		EXPECT(sAct.replace && sAct.splatStockArgs.x == 80u && sAct.splatStockArgs.y == 45u && sAct.splatStockArgs.z == 1u);
+		EXPECT(sAct.splatColsArgs.x == 40u && sAct.splatColsArgs.y == 45u && sAct.splatColsArgs.z == 1u);
 		tr.EndExecute();
 	}
 
@@ -357,7 +362,7 @@ namespace
 			if (doSplat)
 			{
 				uint32_t gx = 0, gy = 0;
-				SplatDispatchGroups(W, H, gx, gy);
+				StockSplatDispatchGroups(W, H, gx, gy);
 				SplatCheckInputs sin{};
 				sin.featureEnabled = true;
 				sin.suspended = suspended;

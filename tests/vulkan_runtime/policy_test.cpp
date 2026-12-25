@@ -2931,6 +2931,13 @@ int main()
 		CHECK(!ShouldEnableUNetChain(UNetArch::None, true, UNetArch::None, 256, UNetChainEnvMode::ForceOn, true));
 		CHECK(!ShouldEnableUNetChain(UNetArch::None, true, UNetArch::Rdna4, 256, UNetChainEnvMode::ForceOn, true));
 
+		// The up passes: QUAD ones on RDNA 4 only, a setting decides for any GPU
+		CHECK(UseQuadUps(UNetArch::Rdna4, -1) && !UseQuadUps(UNetArch::Rdna3, -1) && !UseQuadUps(UNetArch::None, -1));
+		CHECK(!UseQuadUps(UNetArch::Rdna4, 0) && UseQuadUps(UNetArch::Rdna3, 1));
+		CHECK(UpPassGroups(960u, 540u, false) == 8100u && UpPassGroups(960u, 540u, true) == 2025u);
+		CHECK(UpPassGroups(121u, 69u, false) == 131u && UpPassGroups(121u, 69u, true) == 34u); // 61 x 35 threads
+		CHECK(UpPassGroups(1u, 1u, true) == 1u);
+
 		// Weight-table churn guard (<= 3 repacks allowed; > 3 disables chain)
 		CHECK(!IsWeightRepackExcessive(0u));
 		CHECK(!IsWeightRepackExcessive(1u));
@@ -4827,6 +4834,16 @@ int main()
 
 		const auto dForceOn = ResolveHalfInputsAndPadSplat(1920u, 1080u, 1920u, 1080u, 1920u, 1080u, false, true, SplatPadOverride::ForceOn);
 		CHECK(!dForceOn.runHalfInputs && dForceOn.padSplat);
+
+		// Depth and motion vectors of different sizes: an upscaler's depth with vectors of the output's size, and the other way round
+		CHECK(SharedInputSide(1280u, 1920u) == 1280u && SharedInputSide(1920u, 1280u) == 1280u && SharedInputSide(1920u, 640u) == 960u);
+		CHECK(SharedInputSide(1081u, 200u) == 541u && SharedInputSide(7u, 7u) == 7u && SharedInputSide(1u, 9u) == 1u && SharedInputSide(0xFFFFFFFFu, 1u) == 0x80000000u);
+		for (uint32_t depth = 1; depth < 200u; ++depth)
+			for (uint32_t vectors = 1; vectors < 200u; ++vectors)
+			{
+				const uint32_t side = SharedInputSide(depth, vectors);
+				CHECK(side <= depth && side * 2u >= depth && side >= (depth < vectors ? depth : vectors)); // HalfInputs.hlsl's blocks: one or two pixels
+			}
 
 		CHECK(!HudTimingWanted(1000ull, 0ull));
 		CHECK(HudTimingWanted(1000ull, 1000ull));
@@ -7710,69 +7727,105 @@ int main()
 		}
 	}
 
-	// v17r108 H0/H1: Continuous HUD coverage (larp-more-better GPL-3.0) & Tier 2 alpha plan
+	// Tier 2 with a translucent interface: how much of the scene shows through it, by both real frames
 	{
 		using namespace HudTier;
-		// H0-1: Opaque HUD -> 1.0
+		// 3x3 pixels of a scene that changes, under an interface that lets part of it through
+		const auto texels = [](float through, const std::array<float, 3>& adds, float flicker, float scale, bool changes) {
+			std::array<HudAlphaTexel, 9> t{};
+			for (int i = 0; i < 9; ++i)
+				for (int c = 0; c < 3; ++c)
+				{
+					const float before = scale * (0.2f + 0.05f * static_cast<float>((i * 5 + c * 3) % 7));
+					const float now = changes ? scale * (0.45f - 0.04f * static_cast<float>((i * 3 + c) % 5)) : before;
+					t[i].hudless[c] = now;
+					t[i].hudlessBefore[c] = before;
+					t[i].real[c] = adds[c] + through * now + flicker;
+					t[i].realBefore[c] = adds[c] + through * before;
+				}
+			return t;
+		};
+		const auto throughOf = [](const std::array<HudAlphaTexel, 9>& t, bool scRgb, float* sure = nullptr) {
+			HudAlphaSums s[9];
+			for (int i = 0; i < 9; ++i) s[i] = SumHudAlpha(t[i], scRgb);
+			if (sure) *sure = s[4].sure;
+			return HudThrough(s);
+		};
+		// Opaque, a panel, a vignette and a glow, whatever color they have
+		for (const float through : { 0.0f, 0.4f, 0.75f, 1.0f })
 		{
-			const float a = ComputeHudCoverage(1.0f, 1.0f, 1.0f, 0.2f, 0.2f, 0.2f, false);
-			CHECK(a > 0.999f && a <= 1.0f);
+			float sure = 0.0f;
+			const float found = throughOf(texels(through, { 0.1f, 0.15f, 0.12f }, 0.0f, 1.0f, true), false, &sure);
+			CHECK(std::fabs(found - through) < 0.02f && sure > 0.99f);
 		}
-		// H0-2: 50% white over 0.4 gray (b = 0.5*1.0 + 0.5*0.4 = 0.7) -> ~0.5
+		// The generated frame has the scene that it should have behind it
 		{
-			const float a = ComputeHudCoverage(0.7f, 0.7f, 0.7f, 0.4f, 0.4f, 0.4f, false);
-			CHECK(a > 0.49f && a < 0.51f);
+			const auto t = texels(0.4f, { 0.1f, 0.15f, 0.12f }, 0.0f, 1.0f, true);
+			const float found = throughOf(t, false);
+			CHECK(std::fabs(BlendHudAlpha(t[4].real[0], t[4].hudless[0], 0.5f, found, 1.0f) - (0.1f + 0.4f * 0.5f)) < 0.005f);
+			CHECK(std::fabs(BlendHudAlpha(0.8f, 0.2f, 0.5f, 0.0f, 1.0f) - 0.8f) < 1e-5f); // opaque: the picture's own
+			CHECK(std::fabs(BlendHudAlpha(0.8f, 0.2f, 0.5f, 0.0f, 0.0f) - 0.5f) < 1e-5f); // no interface: the generated scene
 		}
-		// H0-3: Noise below 1.5/255 -> 0.0
+		// Nothing shows through one that changed by itself in the meantime, and nothing is known where the scene stands still
+		CHECK(throughOf(texels(0.4f, { 0.1f, 0.15f, 0.12f }, 0.3f, 1.0f, true), false) == 0.0f);
+		CHECK(throughOf(texels(0.4f, { 0.1f, 0.15f, 0.12f }, 0.0f, 1.0f, false), false) == 0.0f);
+		// No interface: under 1.5/255
 		{
-			const float eps = 1.0f / 255.0f;
-			CHECK(ComputeHudCoverage(0.5f + eps, 0.5f, 0.5f - eps, 0.5f, 0.5f, 0.5f, false) == 0.0f);
+			HudAlphaTexel t{ { 0.5f + 1.0f / 255.0f, 0.5f, 0.5f - 1.0f / 255.0f }, { 0.5f, 0.5f, 0.5f }, { 0.1f, 0.1f, 0.1f }, { 0.9f, 0.9f, 0.9f } };
+			const auto s = SumHudAlpha(t);
+			CHECK(s.sure == 0.0f && s.scene == 0.0f && s.both == 0.0f && s.picture == 0.0f);
 		}
-		// H0-4: Darkening HUD (drop shadow via -d branch) -> > 0
+		// scRGB in linear light, dark and bright: by its square root what shows through isn't the same share, but near it
+		for (const float scale : { 0.05f, 1.0f, 8.0f })
 		{
-			const float a = ComputeHudCoverage(0.3f, 0.3f, 0.3f, 0.6f, 0.6f, 0.6f, false);
-			CHECK(a > 0.49f && a < 0.51f);
+			CHECK(throughOf(texels(0.0f, { 0.1f * scale, 0.1f * scale, 0.1f * scale }, 0.0f, scale, true), true) == 0.0f);
+			const auto t = texels(0.5f, { 0.02f * scale, 0.02f * scale, 0.02f * scale }, 0.0f, scale, true);
+			const float found = throughOf(t, true);
+			const float generated = 0.5f * (t[4].hudless[1] + t[4].hudlessBefore[1]);
+			const float want = 0.02f * scale + 0.5f * generated;
+			CHECK(std::fabs(BlendHudAlpha(t[4].real[1], t[4].hudless[1], generated, found, 1.0f, true) - want) < 0.03f * want);
 		}
-		// H0-5: scRGB negative and > 1.0 values + NaN/Inf -> finite in [0, 1], no NaN
+		// Negative, not finite: still a number between 0 and 1
 		{
-			const float aNeg = ComputeHudCoverage(-0.1f, 0.5f, 3.0f, -0.2f, 0.1f, 2.5f, true);
-			CHECK(aNeg == aNeg && aNeg >= 0.0f && aNeg <= 1.0f);
-			const float nanV = std::numeric_limits<float>::quiet_NaN();
-			const float infV = std::numeric_limits<float>::infinity();
-			const float aNan = ComputeHudCoverage(nanV, infV, -infV, 0.5f, nanV, 2.0f, true);
-			CHECK(aNan == aNan && aNan >= 0.0f && aNan <= 1.0f);
-		}
-		// Blend formula: a == 1 -> b, a == 0 -> gen, 0 < a < 1 -> b + (1-a)*(gen - h)
-		{
-			CHECK(std::fabs(CompositeHudAlphaChannel(0.8f, 0.2f, 0.5f, 1.0f, false) - 0.8f) < 1e-5f);
-			CHECK(std::fabs(CompositeHudAlphaChannel(0.2f, 0.2f, 0.6f, 0.0f, false) - 0.6f) < 1e-5f);
-			CHECK(std::fabs(CompositeHudAlphaChannel(0.7f, 0.4f, 0.6f, 0.5f, false) - 0.8f) < 1e-5f);
+			const float nanV = std::numeric_limits<float>::quiet_NaN(), infV = std::numeric_limits<float>::infinity();
+			std::array<HudAlphaTexel, 9> t{};
+			for (auto& x : t) x = { { nanV, infV, -infV }, { 0.5f, nanV, 2.0f }, { -0.1f, 0.5f, 3.0f }, { -0.2f, 0.1f, 2.5f } };
+			for (const bool scRgb : { false, true })
+			{
+				const float found = throughOf(t, scRgb);
+				CHECK(found >= 0.0f && found <= 1.0f);
+				CHECK(std::isfinite(BlendHudAlpha(nanV, -infV, infV, found, 1.0f, scRgb)));
+			}
+			CHECK(BlendHudAlpha(-0.1f, -0.1f, -0.1f, 1.0f, 1.0f, true) < 0.0f && BlendHudAlpha(-0.1f, 0.0f, 0.0f, 1.0f, 1.0f) == 0.0f);
 		}
 		// H1 read-path and format gating
 		{
-			const auto off = EvaluateHudAlphaPlan(false, false, HudAlphaFormatKind::SdrUnorm, true, true, true);
+			const auto off = EvaluateHudAlphaPlan(false, false, true, HudAlphaFormatKind::SdrUnorm, true, true, true);
 			CHECK(!off.useAlpha && off.readMode == HudAlphaReadMode::Off && std::string(off.state) == "off");
 
-			const auto sdrUav = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::SdrUnorm, true, true, true);
+			const auto sdrUav = EvaluateHudAlphaPlan(true, false, true, HudAlphaFormatKind::SdrUnorm, true, true, true);
 			CHECK(sdrUav.useAlpha && !sdrUav.fp16ScRgb && sdrUav.readMode == HudAlphaReadMode::Uav &&
 				std::string(HudAlphaReadModeName(sdrUav.readMode)) == "uav");
 
-			const auto sdrCopy = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::SdrUnorm, false, false, true);
+			const auto sdrCopy = EvaluateHudAlphaPlan(true, false, true, HudAlphaFormatKind::SdrUnorm, false, false, true);
 			CHECK(sdrCopy.useAlpha && sdrCopy.readMode == HudAlphaReadMode::Copy &&
 				std::string(HudAlphaReadModeName(sdrCopy.readMode)) == "copy" &&
 				std::string(sdrCopy.reason) == "no_typed_uav_load");
 
-			const auto scRgbUav = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::Fp16ScRgb, true, true, true);
+			const auto scRgbUav = EvaluateHudAlphaPlan(true, false, true, HudAlphaFormatKind::Fp16ScRgb, true, true, true);
 			CHECK(scRgbUav.useAlpha && scRgbUav.fp16ScRgb && scRgbUav.readMode == HudAlphaReadMode::Uav);
 
-			const auto hdr10Pq = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::Hdr10Pq, true, true, true);
-			CHECK(!hdr10Pq.useAlpha && hdr10Pq.readMode == HudAlphaReadMode::Off &&
-				std::string(hdr10Pq.state) == "fallback_binary" && std::string(hdr10Pq.reason) == "hdr10_pq");
+			const auto hdr10Pq = EvaluateHudAlphaPlan(true, false, true, HudAlphaFormatKind::Hdr10Pq, true, true, true);
+			CHECK(hdr10Pq.useAlpha && !hdr10Pq.fp16ScRgb && hdr10Pq.readMode == HudAlphaReadMode::Uav);
 
-			const auto t3Matched = EvaluateHudAlphaPlan(true, true, HudAlphaFormatKind::SdrUnorm, true, true, true);
+			const auto oneFrame = EvaluateHudAlphaPlan(true, false, false, HudAlphaFormatKind::SdrUnorm, true, true, true);
+			CHECK(!oneFrame.useAlpha && oneFrame.readMode == HudAlphaReadMode::Off &&
+				std::string(oneFrame.state) == "fallback_binary" && std::string(oneFrame.reason) == "one_frame");
+
+			const auto t3Matched = EvaluateHudAlphaPlan(true, true, true, HudAlphaFormatKind::SdrUnorm, true, true, true);
 			CHECK(!t3Matched.useAlpha && std::string(t3Matched.reason) == "tone_matched_t3");
 
-			const auto noRead = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::SdrUnorm, false, false, false);
+			const auto noRead = EvaluateHudAlphaPlan(true, false, true, HudAlphaFormatKind::SdrUnorm, false, false, false);
 			CHECK(!noRead.useAlpha && noRead.readMode == HudAlphaReadMode::Off &&
 				std::string(noRead.reason) == "no_read_path");
 		}
@@ -8344,9 +8397,15 @@ int main()
 				// OpTypePointer %5 PushConstant(9) %1; OpVariable %5 %12 PushConstant(9)
 				op(32, 4), 5u, 9u, 1u,
 				op(59, 4), 5u, 12u, 9u,
+				// The same as %3 with layers (Arrayed 1), at binding 64
+				op(71, 4), 13u, 33u, 64u,
+				op(25, 9), 6u, 1u, 1u, 0u, 1u, 0u, 2u, 0u,
+				op(32, 4), 7u, 0u, 6u,
+				op(59, 4), 7u, 13u, 0u,
 			};
 			const auto iface = InspectSpirvInterface(spv.data(), spv.size());
-			CHECK(iface.valid && iface.hasPushConstant && iface.bindings.size() == 2u);
+			CHECK(iface.valid && iface.hasPushConstant && iface.bindings.size() == 3u);
+			CHECK(!iface.bindings[1].arrayed && iface.bindings[2].arrayed && iface.bindings[2].binding == 64u && iface.bindings[2].type == DescriptorType::StorageImage);
 			CHECK(iface.bindings[0].binding == 1u && iface.bindings[0].type == DescriptorType::StorageBuffer);
 			CHECK(iface.bindings[1].binding == 6u && iface.bindings[1].type == DescriptorType::SampledImage);
 		}
@@ -10379,6 +10438,13 @@ int main()
 				CHECK(reason(other) == "ok_untested");
 				other.minSubgroupSize = 8u; other.maxSubgroupSize = 16u;
 				CHECK(reason(other) == "no_subgroup32");
+				// A driver that draws on the CPU has neither those lanes nor fast dot products, and is let through for its picture
+				other.dotPreferred = other.dotAccelerated = other.requiredSubgroupComputeStage = false; other.maxSubgroupSize = 8u; other.softwareDevice = true;
+				CHECK(ResolveDeltaWarpGate(other).enabled && reason(other) == "ok_untested");
+				other.crashLatched = true;
+				CHECK(reason(other) == "latched");
+				other.crashLatched = other.allowUntested = false;
+				CHECK(!ResolveDeltaWarpGate(other).enabled);
 				other = base; other.vendorId = vendor; other.allowUntested = other.crashLatched = true;
 				CHECK(!ResolveDeltaWarpGate(other).enabled && reason(other) == "latched");
 				other.iniEnabled = false; // the option for the warp itself stays the one that turns it on
@@ -10866,6 +10932,59 @@ int main()
 			CHECK(push[16] == full[22] && push[17] == full[23] && push[18] == 1367u && push[19] == 769u);
 		}
 
+		// 6b2. XeFG's model 16: the last constants of its warp are in another order, and its flow is worked out once, in cells
+		{
+			const auto word = [](uint32_t v) { return OpticalUintBitsToFloat(v); };
+			uint32_t w[51]{}, own[51]; OpticalWarpInputs wi{};
+			makeWarpCase(1920u, 1080u, w, wi);
+			std::memcpy(own, w, sizeof(own));
+			own[46] = 512u;
+			own[47] = 1u;                                  // HDR
+			own[48] = 0u;
+			own[49] = OpticalFloatToUintBits(0.25f);       // the time
+			own[50] = OpticalFloatToUintBits(4.0f);        // the flow's scale
+			OpticalWarpWords(own, false, w, true);
+			CHECK(std::memcmp(w, own, 47u * 4u) == 0 && word(w[47]) == 4.0f && w[48] == 1u && w[49] == 0u && word(w[50]) == 0.25f);
+			wi.w = w;
+			CHECK(CheckOpticalWarp(wi).ok);
+			uint32_t flow[kFlowMapWords]{};
+			PackFlowMapConstants(w, flow);
+			CHECK(flow[0] == 480u && flow[1] == 270u && flow[2] == 512u && flow[3] == 0u);
+			CHECK(word(flow[4]) == 0.25f && word(flow[5]) == 0.25f); // a quarter of a cell in a pixel, times 4, at a quarter of the time
+			uint32_t gx = 0u, gy = 0u;
+			FlowMapGroups(481u, 270u, gx, gy);
+			CHECK(gx == 61u && gy == 34u && FlowMapBytes(480u, 270u) == 480ull * 270ull * 8ull);
+			CHECK(!FlowMapGridAllowed(1u, 270u) && !FlowMapGridAllowed(480u, 1u) && FlowMapGridAllowed(2u, 2u));
+			// Whoever reads that flow: the frame's size, the last cell, no padding, and the time where the others have it
+			const auto reads = [&](const uint32_t* step, const uint32_t* last) {
+				return word(step[0]) == 1920.0f && word(step[1]) == 1080.0f && last[0] == 479u && last[1] == 269u && last[2] == 480u;
+			};
+			uint32_t push[48]{}, c[18]{};
+			PackMapWarpConstants(w, push);
+			CHECK(word(push[8]) == 1919.0f && push[14] == 512u);
+			PackFlowMapReader(w, push + 8, push + 12);
+			CHECK(reads(push + 8, push + 12) && word(push[11]) == 0.25f);
+			PackOpticalComposeMapConstants(c, w, push);
+			PackFlowMapReader(w, push + 24, push + 28);
+			CHECK(reads(push + 24, push + 28) && word(push[27]) == 0.25f);
+			PackDeltaCompositionConstants(c, w, push);
+			PackFlowMapReader(w, push + 24, push + 28);
+			CHECK(reads(push + 24, push + 28) && word(push[27]) == 0.25f / 0.75f);
+			// What Sharper motion and Cleaner UI have of their own for it, and what they don't
+			uint32_t ofModel16 = 0u;
+			for (uint32_t i = 0u; i < kSharpHudShaders; ++i)
+			{
+				const uint32_t s = Model16ShaderFor(i);
+				CHECK(s == kModel16Shaders || !ReadsColumns(i));
+				if (s == kModel16Shaders) continue;
+				++ofModel16;
+				std::string name = kModel16ShaderNames[s];
+				name.erase(name.find("16"), 2u);
+				CHECK(name == kSharpHudShaderNames[i]);
+			}
+			CHECK(ofModel16 == 11u);
+		}
+
 		// 6c. Which of XeFG's programs each mode is, and which of them a context asks for
 		{
 			uint32_t warps = 0u, compositions = 0u, base = 0u;
@@ -10875,21 +10994,29 @@ int main()
 				(m.composition ? compositions : warps) += 1u;
 				base += m.Base() ? 1u : 0u;
 				CHECK(!m.composition || (!m.normal && !m.full));
-				// The rewritten warps of model 18 say the same of theirs
+				// The rewritten warps say the same of theirs
 				if (const auto* v = FindDeltaWarpVariantBySha256(m.dxilSha256))
-					CHECK(v->program == m.program && v->model == 18u && v->packed == m.packed && v->holeMinus == m.normal);
+					CHECK(v->program == m.program && v->model == (m.model16 ? 16u : 18u) && v->packed == m.packed && v->holeMinus == m.normal);
+				CHECK(!m.model16 || (!m.composition && !m.full));
 				CHECK(OpticalModeExpected(m, 0u, -1));
+				CHECK(OpticalModeExpected(m, 0u, -1, 16) == (m.composition || m.model16) && OpticalModeExpected(m, 0u, -1, 18) == !m.model16);
 				CHECK(OpticalModeExpected(m, 8u, -1) == m.packed && OpticalModeExpected(m, 10u, -1) == !m.packed);
 			}
-			CHECK(warps == 6u && compositions == 2u && base == 2u);
+			CHECK(warps == 10u && compositions == 2u && base == 2u);
 			CHECK(FindOpticalMode(kDeltaWarpDxilSha256)->Base() && FindOpticalMode(kOpticalComposeDxilSha256)->Base() && FindOpticalMode("00") == nullptr);
-			// An 8-bit output and depth that isn't reversed: its own warp, the one for motion vectors of the output's size, and the composition
+			// An 8-bit output and depth that isn't reversed: its own warp, the one for motion vectors of the output's size, and the composition.
+			// Model 16's has no warp for motion vectors of the output's size
 			for (const uint32_t bits : {8u, 10u})
 				for (const int32_t inverted : {0, 1})
 				{
-					uint32_t asked = 0u;
-					for (const auto& m : kOpticalModes) asked += OpticalModeExpected(m, bits, inverted) ? 1u : 0u;
-					CHECK(asked == 3u);
+					uint32_t asked = 0u, model18 = 0u, model16 = 0u;
+					for (const auto& m : kOpticalModes)
+					{
+						asked += OpticalModeExpected(m, bits, inverted) ? 1u : 0u;
+						model18 += OpticalModeExpected(m, bits, inverted, 18) ? 1u : 0u;
+						model16 += OpticalModeExpected(m, bits, inverted, 16) ? 1u : 0u;
+					}
+					CHECK(asked == 4u && model18 == 3u && model16 == 2u);
 				}
 			CHECK(OpticalOutputBits(24u) == 10u && OpticalOutputBits(28u) == 8u && OpticalOutputBits(87u) == 8u && OpticalOutputBits(10u) == 0u);
 		}
@@ -10988,9 +11115,14 @@ int main()
 					};
 					// The splat is a buffer that only Sharper motion's read; the output is an image; the lists are a buffer
 					CHECK(has(18u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i <= kSharpColumnsHud));
-					if (i <= kQuadsLayer)
+					if (i <= kQuadsSway)
 						CHECK(has(64u, VulkanDp4aPolicy::DescriptorType::StorageImage) && has(192u, VulkanDp4aPolicy::DescriptorType::Sampler));
 					CHECK(has(32u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i >= kSharpQuadsList));
+					// The compositions by the game's pictures without interface read both of them, and the one for an interface that moves how far it went
+					if (i == kQuadsBare || i == kQuadsSway || i == kHudBare || i == kSwayFine)
+						CHECK(has(3u, VulkanDp4aPolicy::DescriptorType::SampledImage) && has(4u, VulkanDp4aPolicy::DescriptorType::SampledImage));
+					CHECK(!IsBareShader(i) || has(13u, VulkanDp4aPolicy::DescriptorType::SampledImage) ==
+						(i == kQuadsSway || i == kSwayFine || i == kSwaySpread || i == kHudTilesBare));
 				}
 
 				// The ones for XeFG's other warps: with the specialization constants that the mod sets, and the splat for Sharper motion's
@@ -11086,6 +11218,19 @@ int main()
 			CHECK(DeltaHudGroups(2560u, 16u) == 160u && DeltaHudGroups(1080u, 16u) == 68u);
 			CHECK(DeltaHudListsBytes(2560u, 1440u) >= 64u + (160u * 90u * 4u + 160u * 90u) * 4u);
 			CHECK(DeltaHudListsBytes(1920u, 1080u) % 4u == 0u && DeltaHudListsBytes(1920u, 1080u) < 1u << 20u);
+			CHECK(OpticalComposeOwnInterface(4u) && !OpticalComposeOwnInterface(0u) && !OpticalComposeOwnInterface(1u) && !OpticalComposeOwnInterface(6u));
+			// What is counted about the game's picture without interface, where DeltaHudLists.glsl has it: tileAt(5, 2 * tilesOf().x)
+			CHECK(DeltaHudCountsAt(2560u, 1440u) == (16u + 160u * 90u * 5u + 2u * 160u) * 4u);
+			// And a word, three colors and six numbers for each tile (meanAt and throughAt there)
+			CHECK(DeltaHudListsBytes(2560u, 1440u) == DeltaHudCountsAt(2560u, 1440u) + (13u + 1u + 160u * 90u * 9u) * 4u);
+			uint32_t bare = 0u;
+			for (uint32_t i = 0u; i < kSharpHudShaders; ++i)
+			{
+				const std::string_view name = kSharpHudShaderNames[i];
+				bare += IsBareShader(i) ? 1u : 0u;
+				CHECK(IsBareShader(i) == (name.find("Bare") != name.npos || name.find("Sway") != name.npos));
+			}
+			CHECK(bare == 7u);
 		}
 
 		// 10. UI label
@@ -11194,7 +11339,7 @@ int main()
 
 		// DXGI format mapping
 		CHECK(DxgiToOpticalVkFormat(24u) == VulkanPolicy::kOpticalVkFormatRgb10A2);
-		CHECK(DxgiToOpticalVkFormat(28u) == 0u); // R8G8B8A8_UNORM -> unsupported (0)
+		CHECK(DxgiToOpticalVkFormat(28u) == VulkanPolicy::kOpticalVkFormatRgba8);
 		CHECK(DxgiToOpticalVkFormat(10u) == 0u); // R16G16B16A16_FLOAT -> 0
 
 		// Map stride & rows (even and odd MV sizes)

@@ -5,11 +5,14 @@
 
 #include "FeatureMeasure.h"
 
+#include "../FineFlow.h"
 #include "../Log.h"
+#include "../Plugin.h"
 #include "../QueueHooks.h"
 #include "../Util.h"
 #include "../VulkanRuntime.h"
 #include "../MfgPort/CrashLatchPolicy.h"
+#include "../MfgPort/Cuda/cuda_route.h"
 #include "../MfgPort/Dp4aNetworkPort.h"
 #include "../MfgPort/OpticalD3d12.h"
 
@@ -126,9 +129,14 @@ void OpticalComposeSuspend(bool off)
 bool OpticalComposeD3d12Available(std::string& reason)
 {
 	const auto st = xefg_optical_d3d12::GetStatus();
+	if (st.heldBack)
+	{
+		reason = "only_for_cleaner_ui";
+		return false;
+	}
 	if (st.active && st.committed > 0)
 		return true;
-	reason = st.reason.empty() ? "unavailable" : st.reason;
+	reason = !st.stockWarpReason.empty() ? st.stockWarpReason : st.reason.empty() ? "unavailable" : st.reason;
 	return false;
 }
 
@@ -265,6 +273,11 @@ bool CleanerUiAvailable(std::string& reason)
 		reason = "no_optical";
 		return false;
 	}
+	if (st.heldBack)
+	{
+		reason = "not_needed";
+		return false;
+	}
 	if (st.cleanerUiUsable && st.cleanerUiFrames > 0u)
 		return true;
 	reason = st.cleanerUiReason.empty() ? "cleaner_ui_off" : st.cleanerUiReason;
@@ -332,6 +345,37 @@ void FastNetworksD3d12Suspend(bool off)
 	xefg_dp4a_port::SetFastNetworksMeasureSuspended(off);
 }
 
+bool FineFlowAvailable(std::string& reason)
+{
+	if (!Plugin::options.fineFlow.load(std::memory_order_relaxed))
+	{
+		reason = "off_in_menu";
+		return false;
+	}
+	const int32_t model = FineFlow::gModel.load(std::memory_order_relaxed);
+	reason = model != 0 && model != FineFlow::kModel ? "other_model" : "not_seen";
+	return model == FineFlow::kModel && FineFlow::gPairs.load(std::memory_order_relaxed) != 0u;
+}
+
+void FineFlowSuspend(bool off)
+{
+	FineFlow::gSuspended.store(off, std::memory_order_relaxed);
+}
+
+bool CudaChainAvailable(std::string& reason)
+{
+	const std::string st = xefg_cuda::ChainStatus();
+	if (st.starts_with("on"))
+		return true;
+	reason = st;
+	return false;
+}
+
+void CudaChainSuspend(bool off)
+{
+	xefg_cuda::SetChainMeasureSuspended(off);
+}
+
 const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 {
 	static const FeatureToggle kOverlapDlssg{ "overlap", &OverlapAvailableDlssg, &OverlapSuspend };
@@ -353,6 +397,8 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kCleanerUiVulkan{ "cleaner_ui", &CleanerUiAvailableVulkan, &CleanerUiSuspendVulkan };
 	static const FeatureToggle kComposeWave32{ "compose_wave32", &ComposeWave32Available, &ComposeWave32Suspend };
 	static const FeatureToggle kFastNetworksD3d12{ "fast_networks_d3d12", &FastNetworksD3d12Available, &FastNetworksD3d12Suspend };
+	static const FeatureToggle kFineFlow{ "fine_flow", &FineFlowAvailable, &FineFlowSuspend };
+	static const FeatureToggle kCudaChain{ "cuda_chain", &CudaChainAvailable, &CudaChainSuspend };
 
 	if (name == "overlap")
 	{
@@ -376,6 +422,8 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	if (name == "cleaner_ui") return route == Route::Vulkan ? &kCleanerUiVulkan : &kCleanerUi;
 	if (name == "compose_wave32") return &kComposeWave32;
 	if (name == "fast_networks_d3d12") return &kFastNetworksD3d12;
+	if (name == "fine_flow") return &kFineFlow;
+	if (name == "cuda_chain") return &kCudaChain;
 	return nullptr;
 }
 
@@ -452,6 +500,7 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 		xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
 		xefg_optical_d3d12::SetComposeWave32MeasureSuspended(false);
 		xefg_dp4a_port::SetFastNetworksMeasureSuspended(false);
+		xefg_cuda::SetChainMeasureSuspended(false);
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
 		VulkanRuntime::SetSkipWaitsMeasureSuspended(false);
 		VulkanRuntime::SetFastNetworksMeasureSuspended(false);
@@ -477,6 +526,8 @@ void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
 	xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
 	ComposeWave32Suspend(false);
 	FastNetworksD3d12Suspend(false);
+	FineFlowSuspend(false);
+	CudaChainSuspend(false);
 	RewrittenWarpSuspend(false);
 	SharpMotionSuspendVulkan(false);
 	CleanerUiSuspendVulkan(false);

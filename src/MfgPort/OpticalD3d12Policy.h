@@ -4,11 +4,13 @@
 // device gate, 128-slot upload ring, and state machine for W1d (D3D12 OpticalCompose).
 // Built and tested on Linux with ASan/UBSan without Windows headers.
 
+#include "../HudTierPolicy.h"
 #include "../vulkan/VulkanPolicy.h"
 
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 
 namespace OpticalD3d12Policy
 {
@@ -18,18 +20,104 @@ namespace OpticalD3d12Policy
 	inline constexpr uint32_t kOpticalD3d12StatsInterval = 600u;
 	inline constexpr uint32_t kOpticalD3d12CrashLatchClearCommits = 600u;
 	inline constexpr uint32_t kOpticalD3d12ProbeMaxLinesPerContext = 8u;
-	inline constexpr uint32_t kOpticalD3d12VendorAmd = 0x1002u;
 	inline constexpr uint32_t kOpticalD3d12MinShaderModel = 0x64u; // D3D_SHADER_MODEL_6_4
 
 	// D3D12_RESOURCE_STATES bit constants (matching d3d12.h)
 	inline constexpr uint32_t kStateUnorderedAccess = 0x8u;
 	inline constexpr uint32_t kStateNonPixelShaderResource = 0x40u;
 
-	// Map DXGI format to shared VulkanPolicy OpticalResourceDesc::vkFormat.
-	// Spec §3.3: only DXGI_FORMAT_R10G10B10A2_UNORM (24) maps to kOpticalVkFormatRgb10A2; all others -> 0.
+	// Map DXGI format to shared VulkanPolicy OpticalResourceDesc::vkFormat. The formats that XeFG takes; all others -> 0.
 	inline constexpr uint32_t DxgiToOpticalVkFormat(uint32_t dxgiFormat) noexcept
 	{
-		return (dxgiFormat == kDxgiFormatR10G10B10A2Unorm) ? VulkanPolicy::kOpticalVkFormatRgb10A2 : 0u;
+		switch (dxgiFormat)
+		{
+		case kDxgiFormatR10G10B10A2Unorm: return VulkanPolicy::kOpticalVkFormatRgb10A2;
+		case 28u: return VulkanPolicy::kOpticalVkFormatRgba8;     // DXGI_FORMAT_R8G8B8A8_UNORM
+		case 29u: return VulkanPolicy::kOpticalVkFormatRgba8Srgb; // DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+		case 87u: return VulkanPolicy::kOpticalVkFormatBgra8;     // DXGI_FORMAT_B8G8R8A8_UNORM
+		case 91u: return VulkanPolicy::kOpticalVkFormatBgra8Srgb; // DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+		default: return 0u;
+		}
+	}
+
+	// XeFG's warps, and what the passes that take their place have to do differently for each. Delta-FG has the six of model 18 since
+	// Build 70. The four of model 16 (its multi-frame network) take the optical flow from two buffers and tell the network where from.
+	struct WarpKind
+	{
+		uint32_t program = 0;        // its number in the Vulkan model set. 0: not one of them
+		uint32_t bytes = 0;          // of its DXIL
+		const char* sha256 = "";     // and how the hash of that starts
+		bool model16 = false;
+		bool packed = false;         // an output with 8 bits of alpha: three images, the fourth one's colour in their alphas
+		bool normalDepth = false;    // depth that isn't inverted
+		bool fullMotion = false;     // motion vectors of the output's size: no depth, and nothing to search for
+	};
+
+	inline constexpr std::array<WarpKind, 10> kWarpKinds = {{
+		{ 7423u, 42068u, "4d0dee8a" },
+		{ 7417u, 42068u, "4008095b", false, false, true },
+		{ 7444u, 41888u, "8c72d23e", false, true },
+		{ 7420u, 41888u, "41fdd0aa", false, true, true },
+		{ 7430u, 38888u, "64e48214", false, false, false, true },
+		{ 7421u, 38704u, "43c0c713", false, true, false, true },
+		{ 7472u, 49580u, "e6800a53", true },
+		{ 7445u, 49580u, "8cb7e938", true, false, true },
+		{ 7440u, 49372u, "8bde7db0", true, true },
+		{ 7478u, 49372u, "f5326c8b", true, true, true },
+	}};
+
+	inline constexpr bool IsWarpSize(uint64_t bytes) noexcept
+	{
+		for (const auto& k : kWarpKinds)
+			if (k.bytes == bytes)
+				return true;
+		return false;
+	}
+
+	inline constexpr WarpKind FindWarpKind(uint64_t bytes, std::string_view sha256) noexcept
+	{
+		for (const auto& k : kWarpKinds)
+			if (k.bytes == bytes && sha256.substr(0, 8) == k.sha256)
+				return k;
+		return {};
+	}
+
+	inline constexpr WarpKind FindWarpKind(uint32_t program) noexcept
+	{
+		for (const auto& k : kWarpKinds)
+			if (k.program == program)
+				return k;
+		return {};
+	}
+
+	// The warp's 51 root constants as model 18's has them, whose the passes of this mod take: model 16's has its last four in another
+	// order. And the jitter is that warp's own business, one with vectors of the output's size doesn't use it either.
+	inline void NormalizeWarpWords(const WarpKind& kind, const uint32_t w[51], uint32_t out[51]) noexcept
+	{
+		VulkanPolicy::OpticalWarpWords(w, kind.fullMotion, out, kind.model16);
+	}
+
+	using VulkanPolicy::FlowMapBytes;
+	using VulkanPolicy::FlowMapGridAllowed;
+	using VulkanPolicy::FlowMapGroups;
+
+	// 256-byte (64-word) CBV for D12FlowMap, of the words of NormalizeWarpWords.
+	inline void PackD3d12FlowMapCbv(const uint32_t w[51], uint32_t out64[64]) noexcept
+	{
+		std::memset(out64, 0, 64u * sizeof(uint32_t));
+		VulkanPolicy::PackFlowMapConstants(w, out64);
+	}
+
+	// As VulkanPolicy's. flowFrame, the output's size, tells the compositions and Cleaner UI's passes that the flow is D12FlowMap's
+	// (DeltaFlow.hlsli); the warp has a shader of its own.
+	inline void PackFlowMapReader(const uint32_t w[51], uint32_t flowStep[4], uint32_t flowLast[4], uint32_t* flowFrame = nullptr) noexcept
+	{
+		VulkanPolicy::PackFlowMapReader(w, flowStep, flowLast);
+		if (flowFrame)
+		{
+			flowFrame[0] = VulkanPolicy::OpticalFloatToUintBits(float(w[8]));
+			flowFrame[1] = VulkanPolicy::OpticalFloatToUintBits(float(w[9]));
+		}
 	}
 
 	// Spec §2.3: root UAV has no bounds check, and MotionMap writes 2x2 cells.
@@ -67,6 +155,7 @@ namespace OpticalD3d12Policy
 		uint64_t firstElement = 0;
 		uint64_t byteOffset = 0;
 		uint64_t bytes = 0;
+		uint64_t gpuVa = 0;         // buffer SRVs: where the view starts
 		uint32_t width = 0;
 		uint32_t height = 0;
 		// Placed resource metadata (0 if committed or external)
@@ -112,21 +201,25 @@ namespace OpticalD3d12Policy
 		out64[61] = OpticalMapRows(w[13]);
 	}
 
-	// Spec §2.3 & §4.3: 256-byte (64-word) CBV for D12WarpMap / D12WarpMapHdr.
-	inline void PackD3d12WarpMapCbv(const uint32_t w[51], uint32_t out64[64]) noexcept
+	// Spec §2.3 & §4.3: 256-byte (64-word) CBV for D12WarpMap / D12WarpMapHdr, and with model16 for D12WarpMap16 / D12WarpMap16Hdr.
+	inline void PackD3d12WarpMapCbv(const uint32_t w[51], uint32_t out64[64], bool model16 = false) noexcept
 	{
 		std::memset(out64, 0, 64u * sizeof(uint32_t));
 		VulkanPolicy::PackMapWarpConstants(w, out64);
+		if (model16)
+			PackFlowMapReader(w, out64 + 8, out64 + 12);
 		out64[60] = OpticalMapStride(w[12]);
 		out64[61] = OpticalMapRows(w[13]);
 	}
 
 	// Spec §2.3 & §4.5 (and DX12 r2 §2.4): 256-byte (64-word) CBV for D12ComposeMap / D12ComposeQuads / D12SharpQuads.
 	// Words 18..19 hold cols row stride (w[16] + 1) and rows (w[17]); words 62..63 hold tilesX/tilesY.
-	inline void PackD3d12ComposeMapCbv(const uint32_t c[18], const uint32_t w[51], uint32_t out64[64]) noexcept
+	inline void PackD3d12ComposeMapCbv(const uint32_t c[18], const uint32_t w[51], uint32_t out64[64], bool model16 = false) noexcept
 	{
 		std::memset(out64, 0, 64u * sizeof(uint32_t));
 		VulkanPolicy::PackOpticalComposeMapConstants(c, w, out64);
+		if (model16)
+			PackFlowMapReader(w, out64 + 24, out64 + 28, out64 + 48);
 		out64[18] = w[16] + 1u;
 		out64[19] = w[17];
 		out64[60] = OpticalMapStride(w[12]);
@@ -135,11 +228,37 @@ namespace OpticalD3d12Policy
 		out64[63] = (c[13] + 15u) / 16u;
 	}
 
-	// Phụ lục r4: Tier 4 Cleaner UI buffer sizing helpers.
+	// Sharper motion from the splat that XeFG's warp has read, as nobody has touched it since: XeFG's own, the padded one, or model 16's.
+	// All of them have a cell for each motion vector, x in the first plane and y in the second one. splat: the view that the warp had
+	inline const char* CheckXefgSplat(const uint32_t w[51], const D3d12DescriptorInfo& splat, bool untouched) noexcept
+	{
+		if (!splat.isBuffer || splat.gpuVa == 0u || (splat.gpuVa & 3u) != 0u)
+			return "splat_view";
+		if (!untouched)
+			return "splat_touched";
+		if (w[16] == 0u || w[17] == 0u || w[16] != w[12] || w[17] != w[13])
+			return "grid_scale";
+		return splat.bytes >= static_cast<uint64_t>(w[16]) * w[17] * 8ull ? "ok" : "splat_size";
+	}
+
+	// Its rows aren't a cell longer. And with vectors of the output's size the shader wants the jitter, which is taken out of w for the rest
+	inline void SetXefgSplat(const uint32_t w[51], const uint32_t jitter[2], uint32_t out64[64]) noexcept
+	{
+		out64[16] = jitter[0];
+		out64[17] = jitter[1];
+		out64[18] = w[16];
+	}
+
+	// Phụ lục r4: Tier 4 Cleaner UI buffer sizing helpers. After the lists, what DeltaHudBare.hlsl counts about the game's picture without
+	// interface (HudBareWatch)
+	inline constexpr uint64_t HudCountsAt(uint32_t tilesX, uint32_t tilesY) noexcept
+	{
+		return 64ull + (static_cast<uint64_t>(tilesX) * static_cast<uint64_t>(tilesY) * 5ull + static_cast<uint64_t>(tilesX) * 2ull) * 4ull;
+	}
+
 	inline constexpr uint64_t HudListsBytes(uint32_t tilesX, uint32_t tilesY) noexcept
 	{
-		return 64ull + (static_cast<uint64_t>(tilesX) * static_cast<uint64_t>(tilesY) * 5ull
-			+ static_cast<uint64_t>(tilesX) * 2ull + 4ull) * 4ull;
+		return HudCountsAt(tilesX, tilesY) + VulkanPolicy::DeltaHudBareBytes(tilesX, tilesY);
 	}
 
 	inline constexpr uint64_t HudMaskBytes(uint32_t outW, uint32_t outH) noexcept
@@ -175,6 +294,45 @@ namespace OpticalD3d12Policy
 		return (n > 0ull) ? (n * 4ull) : 256ull;
 	}
 
+	// Cleaner UI by the game's pictures without interface (DeltaHudApart.hlsli). For each 4 x 4 pixels a byte, and for each tile how far its
+	// interface went, two of them with how sure each is
+	inline constexpr uint64_t HudSmallBytes(uint32_t tilesX, uint32_t tilesY) noexcept { return HudWaysBytes(tilesX, tilesY) * 4ull; }
+	inline constexpr uint64_t HudSwayBytes(uint32_t tilesX, uint32_t tilesY) noexcept { return HudWaysBytes(tilesX, tilesY) * 2ull; }
+
+	// The pictures are copied to buffers, for no descriptor of XeFG's is of them: rows as CopyTextureRegion wants them
+	inline constexpr uint32_t HudPicturePitch(uint32_t outW) noexcept { return (outW * 4u + 255u) & ~255u; }
+	inline constexpr uint64_t HudPictureBytes(uint32_t outW, uint32_t outH) noexcept { return static_cast<uint64_t>(HudPicturePitch(outW)) * outH; }
+
+	// How the kernels read a picture of this DXGI_FORMAT, typed or not. The bits count, as in the shown one: XeFG takes that as it is
+	enum class HudPicture : uint32_t { Rgba8 = 0, Bgra8 = 1, Rgb10A2 = 2, None = ~0u };
+	inline constexpr HudPicture HudPictureOf(uint32_t dxgi) noexcept
+	{
+		switch (dxgi)
+		{
+		case 23u: case 24u: return HudPicture::Rgb10A2;                                 // R10G10B10A2
+		case 27u: case 28u: case 29u: return HudPicture::Rgba8;                         // R8G8B8A8
+		case 87u: case 88u: case 90u: case 91u: case 92u: case 93u: return HudPicture::Bgra8; // B8G8R8A8, B8G8R8X8
+		default: return HudPicture::None;
+		}
+	}
+	// The shown ones are compared as their views give them, which would decode any other format
+	inline constexpr bool HudShownFormat(uint32_t viewDxgi) noexcept
+	{
+		return viewDxgi == 28u || viewDxgi == 87u || viewDxgi == 24u; // R8G8B8A8_UNORM, B8G8R8A8_UNORM, R10G10B10A2_UNORM
+	}
+	// The format to name for the copy, typed: the kind and the size of the pixels are what has to be the same
+	inline constexpr uint32_t HudPictureCopyFormat(uint32_t dxgi) noexcept
+	{
+		switch (dxgi)
+		{
+		case 23u: return 24u;
+		case 27u: return 28u;
+		case 90u: return 87u;
+		case 92u: return 88u;
+		default: return dxgi;
+		}
+	}
+
 	// The stamp of the next pair, 1 to 255: 0 is what a fresh buffer has in every tile. It only goes on: starting over after a reset
 	// would take the marks of a few pairs ago for this pair's.
 	inline constexpr uint32_t NextHudStamp(uint32_t stamp) noexcept
@@ -198,6 +356,129 @@ namespace OpticalD3d12Policy
 		return committedPair != 0u && pair > committedPair && pair - committedPair <= kHudPairsKept && (committedLayer || !useLayer);
 	}
 
+	// Cleaner UI where the game gives a picture without its interface: whether that picture is of use. It can be another frame's, or from before the
+	// game's last effects, and then a good part of what moves isn't as in the shown one. It can have the interface as well, and then nothing differs.
+	// The GPU counts that, and the counts get here some frames later. While nothing moves any picture looks right, so it's judged once a whole screen
+	// has moved, and until it's known nothing goes by it. One that is of no use is looked at again now and then. One that lacks a part of the scene,
+	// such as what is brightest, isn't tried again: there, what differs goes along with the scene, which most of an interface doesn't. Names, marks
+	// and such do, so some of that is fine
+	// (after TunedMap::BareWatch of xefg-FakeMichau-tuned-by-Valarck, GPL-3.0; tests/vulkan_runtime/optical_d3d12_test.cpp)
+	class HudBareWatch
+	{
+	public:
+		// Once for each pair of real frames that both have such a picture. counts: VulkanPolicy::kHudBareCounts, what the GPU counted since ever.
+		// tiles: how many the output has.
+		// True if what it says about the picture is another thing now
+		bool Pair(const volatile uint32_t* counts, uint32_t tiles) noexcept
+		{
+			const Counts now{ counts[0], counts[1], counts[2], counts[3], counts[10], counts[11] };
+			const bool used = use_, knew = known_;
+			const uint32_t pairs = now.pairs - last_.pairs, moved = now.moved - last_.moved;
+			const bool enough = pairs >= kEnough && pairs < kRestarted && moved >= tiles;
+			if (enough && !lacks_)
+				Judge(now, pairs, moved, tiles);
+			if (enough || pairs >= kOld)
+				last_ = now;
+			look_ = !use_ && !lacks_ && (left_ == 0u || --left_ == 0u);
+			return use_ != used || known_ != knew;
+		}
+
+		bool Use() const noexcept { return use_; }     // the pair goes by the picture, once it's known
+		bool Look() const noexcept { return look_; }   // or it doesn't, and its picture is to be looked at
+		bool Known() const noexcept { return known_; } // that it's of use
+		bool Lacks() const noexcept { return lacks_; } // a part of the scene
+		uint32_t Share() const noexcept { return share_; } // of what moved, what differs, in %
+		uint32_t Late() const noexcept { return late_; }   // and of that, what is as in the frame before, or in the one after
+		uint32_t Early() const noexcept { return early_; }
+		uint32_t Along() const noexcept { return along_; } // of what moved, how much more differs and goes along with the scene than doesn't, in %
+
+		// What the pair goes by, for the menu
+		HudTier::CleanerUiBy By() const noexcept
+		{
+			using Is = HudTier::CleanerUiBy;
+			if (use_)
+				return known_ ? Is::Hudless : Is::Looking;
+			return lacks_ ? Is::HudlessLacks : !share_ ? Is::HudlessHasHud : late_ > 50u || early_ > 50u ? Is::HudlessOther : Is::HudlessWrong;
+		}
+
+	private:
+		struct Counts { uint32_t differ = 0u, pairs = 0u, moved = 0u, along = 0u, late = 0u, early = 0u; };
+		static constexpr uint32_t kEnough = 8u, kOld = 512u, kRestarted = 4096u; // pairs. With more than the last the counts are another buffer's
+		static constexpr uint32_t kMostShare = 35u, kCalm = 4u, kLong = 16u, kFirstWait = 32u, kMostWait = 1024u, kSettled = 1024u;
+		static constexpr uint32_t kAlong = 9u; // a tile that goes along counts as this many that don't
+
+		void Judge(const Counts& now, uint32_t pairs, uint32_t moved, uint32_t tiles) noexcept
+		{
+			const uint32_t differ = now.differ - last_.differ, some = differ ? differ : 1u;
+			// More than the few that are fine, and not all at once: a moment of it isn't enough to leave the picture for good
+			const int32_t along = int32_t(now.along - last_.along), fine = int32_t(moved / 4u), much = int32_t(tiles / 16u);
+			strays_ = Within(strays_ + Within(along <= 0 ? along : along > fine ? along - fine : 0, -much, much / 4), -much, much);
+			lacks_ = strays_ >= much / 4 * 4;
+			along_ = along > 0 ? uint32_t(uint64_t(along) * 100u / kAlong / moved) : 0u;
+			share_ = uint32_t(uint64_t(differ) * 100u / moved);
+			late_ = uint32_t(uint64_t(now.late - last_.late) * 100u / some);
+			early_ = uint32_t(uint64_t(now.early - last_.early) * 100u / some);
+			if (lacks_)
+				use_ = known_ = false;
+			else if (share_ <= kMostShare && (known_ || differ)) // once it has had an interface, none now is fine
+			{
+				// Where the scene doesn't go far nothing tells whether all of it is there: then it's fine after a while
+				calm_ += strays_ <= 0 ? 1u : 0u;
+				known_ = known_ || strays_ == -much || calm_ >= kCalm;
+				use_ = true;
+				bad_ = 0u;
+				good_ += pairs;
+				if (good_ >= kSettled)
+					wait_ = kFirstWait;
+			}
+			else if (known_ && moved < uint64_t(pairs) * tiles / 10u)
+			{
+				// Hardly anything but the interface moves, which doesn't make it a bad one
+			}
+			else if (use_)
+			{
+				bad_ += pairs;
+				use_ = known_ = known_ && bad_ < kLong; // a flash can be a moment
+				calm_ = 0u;
+				if (!use_)
+				{
+					left_ = wait_;
+					Longer();
+					good_ = 0u;
+				}
+			}
+			else
+			{
+				Longer();
+				left_ = wait_;
+			}
+			if (!differ && !use_ && !lacks_) // it has the interface as well, or there's none now: soon there may be
+				left_ = wait_ = kFirstWait;
+		}
+		void Longer() noexcept { wait_ = wait_ * 2u < kMostWait ? wait_ * 2u : kMostWait; }
+		static constexpr int32_t Within(int32_t v, int32_t least, int32_t most) noexcept { return v < least ? least : v > most ? most : v; }
+
+		Counts last_{};
+		bool use_ = true, look_ = false, known_ = false, lacks_ = false;
+		uint32_t share_ = 0u, late_ = 0u, early_ = 0u, along_ = 0u, bad_ = 0u, good_ = 0u, wait_ = kFirstWait, left_ = 0u, calm_ = 0u;
+		int32_t strays_ = 0;
+	};
+
+	// Both real frames of a pair need such a picture. When one alone has it, because the option has just been turned on or the game left a frame out,
+	// nothing is cleaned for a pair or two: finding the interface without it would hardly get anywhere in that time
+	class HudBareWait
+	{
+	public:
+		bool Wait(bool older, bool newer) noexcept // once per pair
+		{
+			waited_ = older == newer ? 0u : waited_ + 1u;
+			return waited_ != 0u && waited_ <= 2u;
+		}
+
+	private:
+		uint32_t waited_ = 0u;
+	};
+
 	// Phụ lục r4 (Build 71 #1): 256-byte (64-word) CBV for HUD warp-time passes (Mask/Grow/Near/Layer/Tiles).
 	// Populates limit.xy (words 12..13) and tilesX/tilesY (words 62..63) from warp constants w[38], w[39],
 	// NOT from compose constants (which do not exist yet at warp time).
@@ -207,7 +488,8 @@ namespace OpticalD3d12Policy
 		const uint32_t w[51],
 		uint32_t pairStamp,
 		bool useLayer,
-		uint32_t out64[64]) noexcept
+		uint32_t out64[64],
+		bool model16 = false) noexcept
 	{
 		std::memset(out64, 0, 64u * sizeof(uint32_t));
 		out64[10] = useLayer ? 1u : 0u;
@@ -219,11 +501,29 @@ namespace OpticalD3d12Policy
 		VulkanPolicy::PackMapWarpConstants(w, mapWarp);
 		for (uint32_t i = 0; i < 28u; ++i)
 			out64[20u + i] = mapWarp[4u + i];
+		if (model16)
+			PackFlowMapReader(w, out64 + 24, out64 + 28, out64 + 48);
 		out64[31] = pairStamp;
 		out64[60] = OpticalMapStride(w[12]);
 		out64[61] = OpticalMapRows(w[13]);
 		out64[62] = (w[38] + 15u) / 16u;
 		out64[63] = (w[39] + 15u) / 16u;
+	}
+
+	// How the pictures without interface lie, for the passes and the compositions that read them
+	inline constexpr void SetHudPicture(uint32_t outW, HudPicture kind, uint32_t out64[64]) noexcept
+	{
+		out64[52] = HudPicturePitch(outW);
+		out64[53] = static_cast<uint32_t>(kind);
+	}
+
+	// And what else the passes by them want to know, in the constants of PackD3d12HudWarpCbv. parity: which of the counts of two pairs are this
+	// one's. byPicture: the interface that moves gets followed, first: it's the pair's first frame, which counts, known: the picture is of use
+	inline constexpr void SetHudBare(uint32_t parity, bool byPicture, bool first, bool known, uint32_t pairStamp, uint32_t out64[64]) noexcept
+	{
+		out64[0] = 2u * parity;
+		out64[1] = byPicture ? 1u | (first ? 2u : 0u) | (known ? 4u : 0u) : 0u;
+		out64[31] = pairStamp;
 	}
 
 	// DX12 r2 §4.2: 2D dispatch groups and 12-DWORD root constants for D12SplatClear (1024 B/group).
@@ -292,8 +592,6 @@ namespace OpticalD3d12Policy
 		int envOverride = -1; // -1 unset, 0 off, 1 on (overrides ini only, never bypasses checks)
 		bool iniEnabled = false;
 		bool isVulkanRoute = false;
-		bool isXmxPort = false;
-		uint32_t vendorId = 0;
 		uint32_t shaderModel = 0; // e.g. 0x64 for SM 6.4
 		uint32_t waveLaneMin = 0;
 		uint32_t waveLaneMax = 0;
@@ -309,12 +607,21 @@ namespace OpticalD3d12Policy
 		const char* reason = "unknown";
 	};
 
+	// Whether the crash latch of something that has been in frames, and isn't any more, can go until it is again: a driver that one of them
+	// had hung takes no more frames. It would stay armed for the rest of the session in a game that has it in its menus alone
+	inline constexpr uint64_t kOpticalD3d12LatchIdleExecutes = 120u;
+	inline constexpr bool CrashLatchIdle(bool armed, bool cleared, bool compiling, uint64_t commits, uint64_t execute, uint64_t lastCommit) noexcept
+	{
+		return armed && !cleared && !compiling && commits != 0u && execute > lastCommit + kOpticalD3d12LatchIdleExecutes;
+	}
+
 	struct CleanerUiGateInputs
 	{
 		bool opticalEnabled = false;
 		bool opticalActive = false;
 		bool opticalCommitting = true; // the composition of ours went in lately
 		bool quads = true;             // and it was the one by quads, the only one with Cleaner UI
+		bool oddSize = false;          // of the output: the mask would end before it
 		bool crashLatched = false;
 		bool f1ProgramsValid = false;
 		bool f2ProgramsValid = false;
@@ -346,6 +653,8 @@ namespace OpticalD3d12Policy
 			return {false, false, false, "optical_inactive"};
 		if (!in.opticalCommitting)
 			return {false, false, false, "no_optical_commit"};
+		if (in.oddSize)
+			return {false, false, false, "odd_size"};
 		if (!in.quads)
 			return {false, false, false, "not_quads"};
 		const bool layerOk = in.layerRequested && in.f2ProgramsValid;
@@ -390,10 +699,6 @@ namespace OpticalD3d12Policy
 			return {false, "off_in_menu"};
 		if (in.isVulkanRoute)
 			return {false, "vulkan_route"};
-		if (in.isXmxPort)
-			return {false, "xmx_port"};
-		if (in.vendorId != kOpticalD3d12VendorAmd)
-			return {false, "not_amd"};
 		if (in.shaderModel < kOpticalD3d12MinShaderModel)
 			return {false, "sm"};
 		if (!(in.waveLaneMin <= 32u && 32u <= in.waveLaneMax))
@@ -797,7 +1102,7 @@ namespace OpticalD3d12Policy
 			armedHdr_ = (warpIn.w[48] == 1u);
 			heapAtWarp_ = boundHeap_;
 			writtenCount_ = 0;
-			flowRes_ = warpIn.flow.handle;
+			flowRes_ = warpIn.flowCopied ? 0u : warpIn.flow.handle;
 			frameARes_ = warpIn.frameA.handle;
 			frameBRes_ = warpIn.frameB.handle;
 			motionRes_ = mapIn.motion.handle;
@@ -918,13 +1223,13 @@ namespace OpticalD3d12Policy
 			}
 
 			const bool useQuads = VulkanPolicy::OpticalComposeQuadAllowed(
-				compIn.c[14], compIn.c[15], compIn.warpW, compIn.warpH);
+				compIn.c[14], compIn.c[15], compIn.warpW, compIn.warpH, /*anySize=*/true);
 			uint32_t qx = 0, qy = 0;
 			VulkanPolicy::OpticalComposeQuadGroups(compIn.x, compIn.y, qx, qy);
 
 			act.emitNewCompose = true;
 			act.useQuads = useQuads;
-			act.addsInterface = VulkanPolicy::OpticalComposeAddsInterface(compIn.c[14], compIn.c[15], compIn.warpW, compIn.warpH);
+			act.addsInterface = VulkanPolicy::OpticalComposeAddsInterface(compIn.c[14], compIn.c[15], compIn.warpW, compIn.warpH, /*anySize=*/true);
 			act.slot = activeSlot_;
 			act.quadArgs = {qx, qy, 1u};
 			act.composeArgs = useQuads ? act.quadArgs : DispatchArgs{compIn.x, compIn.y, compIn.z};

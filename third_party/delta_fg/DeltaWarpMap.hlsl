@@ -2,12 +2,14 @@
 // Based on Valarck82/Delta-FG Build 63/64 (kernels/DeltaWarpMap.comp).
 // W1d D3D12 map-based warp shader (cs_6_4): computes U-Net input u0 without writing u1..u4.
 // Compile twice: default (SDR) -> D12WarpMap.dxil, -DHDR -> D12WarpMapHdr.dxil.
+// -DMODEL16: for the warps of XeFG's model 16. Their flow is the one that DeltaFlowMap.hlsl leaves, and the network takes one input more,
+// whether anything landed on the flow's cell that is nearest to the pixel. The rest is the same as model 18's.
 
 cbuffer WarpMapParams : register(b6)
 {
     uint4 rect;        // b6[7]
     float4 inverse;    // of the two frames' sizes
-    float4 flowStep;   // last pixel of the flow's frame, the flow's scale, t
+    float4 flowStep;   // last pixel of the flow's frame (MODEL16: its size), the flow's scale, t
     uint4 flowLast;    // last flow cell, cells in a row
     float4 size;       // b6[2]
     float4 cells;      // of the motion vectors, b6[6].zw
@@ -34,7 +36,11 @@ cbuffer BiasCoefficients : register(b4)
     float4 bias[4];
 };
 
+#ifdef MODEL16
+ByteAddressBuffer fd : register(t17); // two floats in a cell, in cells at the time of the frame. The first one's last bit: it landed
+#else
 ByteAddressBuffer fd : register(t0);
+#endif
 Texture2D<float4> frameA : register(t2);
 Texture2D<float4> frameB : register(t3);
 Texture2D<float2> motion : register(t4);
@@ -120,7 +126,11 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     const uint4 q = id.xyxy * 2u + uint4(0u, 0u, 1u, 1u);
     const float4 at = float4(q);
     const float4 here = at + 0.5f;
+#ifdef MODEL16
+    const precise float4 fp = max(mad((float2(flowLast.xy + 1u) / flowStep.xy).xyxy, here, float4(-0.5f, -0.5f, -0.5f, -0.5f)), float4(0.0f, 0.0f, 0.0f, 0.0f));
+#else
     const float4 fp = (float2(flowLast.xy) / flowStep.xy).xyxy * at;
+#endif
     back = flowStep.w / (1.0f - flowStep.w);
     float4 f = frac(fp);
     uint4 f0 = uint4(fp);
@@ -155,6 +165,29 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
 
     float4 op[4];
+#ifdef MODEL16
+    uint flowMask = 0u;
+    const float2 cellSize = float2(asuint(size.xy)) / float2(flowLast.xy + 1u);
+    const float later = (1.0f - flowStep.w) / flowStep.w;
+    [unroll]
+    for (uint i = 0u; i < 4u; ++i)
+    {
+        const float2 w = PIXEL2_F(f, i);
+        const float2 g = 1.0f - w;
+        const float4 share = float4(g.y * g.x, g.y * w.x, g.x * w.y, w.y * w.x);
+        const float2 flow = ((asfloat(ab[i].xy) * share.x + asfloat(ab[i].zw) * share.y) + asfloat(cd[i].xy) * share.z) + asfloat(cd[i].zw) * share.w;
+        const precise float2 older = mad(-cellSize, flow, PIXEL2_F(here, i));
+        const precise float2 newer = mad(later * flow, cellSize, PIXEL2_F(here, i));
+        op[i] = inverse * float4(older, newer);
+        // The nearest cell: the first one of the largest share
+        uint landed = ab[i].x;
+        float most = share.x;
+        if (share.y > most) { most = share.y; landed = ab[i].z; }
+        if (share.z > most) { most = share.z; landed = cd[i].x; }
+        if (share.w > most) landed = cd[i].z;
+        flowMask |= (landed & 1u) != 0u ? 255u << (8u * i) : 0u;
+    }
+#else
     [unroll]
     for (uint i = 0u; i < 4u; ++i)
     {
@@ -167,6 +200,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             float4(UnpackHalf2x16(cd[i].z), UnpackHalf2x16(cd[i].w)) * (w.y * w.x);
         op[i] = inverse * (flowStep.z * flow + PIXEL2_F(here, i).xyxy);
     }
+#endif
 
     int4 found[4];
     [unroll]
@@ -176,9 +210,13 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         for (uint j = 0u; j < 4u; ++j)
         {
             const int f12 = (int(total(W[48u + i][j])) - 512) * 127;
-            const int f19 = (int(total(W[76u + i][j])) - 512) << 7;
             found[i][j] = f12;
+#ifdef MODEL16
+            sums[i][j] = f12;
+#else
+            const int f19 = (int(total(W[76u + i][j])) - 512) << 7;
             sums[i][j] = f12 - f19;
+#endif
         }
     }
 
@@ -218,8 +256,10 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         oB[i] = frameB.SampleLevel(smp, op[i].zw, 0.0f).xyz;
     addColor(13u, stillA);
     addColor(16u, stillB);
+#ifndef MODEL16
     addColor(6u, oA);
     addColor(9u, oB);
+#endif
 
     [unroll]
     for (uint i = 0u; i < 4u; ++i)
@@ -239,9 +279,18 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             {
                 mA[i] = float3(0.0f, 0.0f, 0.0f);
                 mB[i] = float3(0.0f, 0.0f, 0.0f);
+#ifdef MODEL16
+                oA[i] = float3(0.0f, 0.0f, 0.0f);
+                oB[i] = float3(0.0f, 0.0f, 0.0f);
+#endif
             }
         }
     }
+#ifdef MODEL16
+    addColor(6u, oA);
+    addColor(9u, oB);
+    add(19u, flowMask ^ 0x80808080u);
+#endif
     addColor(0u, mA);
     addColor(3u, mB);
     [branch]

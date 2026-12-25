@@ -60,6 +60,10 @@ layout(set = 0, binding = 20) uniform texture2D warpA;
 layout(set = 0, binding = 21) uniform texture2D warpB;
 layout(set = 0, binding = 19) uniform sampler bilinear;
 
+#ifdef MODEL16 // with MAP: XeFG's model 16
+#include "DeltaFlow.glsl"
+#endif
+
 #if defined(MAP) && !defined(ROUNDED)
 #define q10(v) (v)
 #else
@@ -83,7 +87,11 @@ void optical(out vec4 A, out vec4 B){
 #ifdef MAP
     const uvec2 fmx = pc.flowLast.xy;
     const uint pitch = pc.flowLast.z;
+#ifdef MODEL16
+    const vec2 fp = flowCells((vec2(q) + 0.5).xyxy).xy;
+#else
     const vec2 fp = (vec2(fmx) / pc.flowStep.xy) * vec2(q);
+#endif
 #else
     const float E = 0.50010001659393310546875;
     const uvec4 fsz = floatBitsToUint(pc.flowSize), ra = floatBitsToUint(pc.rectA), rb = floatBitsToUint(pc.rectB);
@@ -97,9 +105,14 @@ void optical(out vec4 A, out vec4 B){
     const vec2 g = 1.0 - f;
     const uint ia = (pitch * min(f0.y, fmx.y) + f0.x) * 2u, ic = (pitch * min(f0.y + 1u, fmx.y) + f0.x) * 2u;
     const uvec4 ab = uvec4(fd[ia], fd[ia + 1u], fd[ia + 2u], fd[ia + 3u]), cd = uvec4(fd[ic], fd[ic + 1u], fd[ic + 2u], fd[ic + 3u]);
+#ifdef MODEL16
+    const vec4 op = flowMoved(ab, cd, f, vec2(q) + 0.5, (1.0 - pc.flowStep.w) / pc.flowStep.w);
+#else
     const vec4 flow = ((vec4(unpackHalf2x16(ab.z), unpackHalf2x16(ab.w)) * (g.y * f.x) + vec4(unpackHalf2x16(ab.x), unpackHalf2x16(ab.y)) * (g.y * g.x))
         + vec4(unpackHalf2x16(cd.x), unpackHalf2x16(cd.y)) * (g.x * f.y)) + vec4(unpackHalf2x16(cd.z), unpackHalf2x16(cd.w)) * (f.y * f.x);
-#ifdef MAP
+#endif
+#ifdef MODEL16
+#elif defined(MAP)
     const vec4 op = pc.inverse * (pc.flowStep.z * flow + (vec2(q) + 0.5).xyxy);
 #else
     const vec4 off = vec4(vec2(ra.xy), vec2(rb.xy)), lo = off + E, hi = vec4(vec2(ra.zw + ra.xy), vec2(rb.zw + rb.xy)) - E;

@@ -17,6 +17,7 @@
 
 #include "../FrameGenerator.h"
 #include "../FgResetPolicy.h"
+#include "../FineFlow.h"
 #include "../Log.h"
 #include "../MfgKernels.h"
 #include "../MfgPort/Cuda/cuda_route.h"
@@ -77,8 +78,7 @@ namespace
 	{
 		static const int sharpEnv = PerfEnvSwitch(L"XEFG_SHARP_MOTION");
 		const bool sharp = sharpEnv >= 0 ? sharpEnv == 1 : Plugin::options.sharpMotion.load(std::memory_order_relaxed);
-		const bool cleaner = Plugin::options.hudTierMode.load(std::memory_order_relaxed) == static_cast<int32_t>(HudTier::Mode::Tier4CleanerUi);
-		return (sharp ? kWantsSharpMotion : 0u) | (cleaner ? kWantsCleanerUi : 0u);
+		return (sharp ? kWantsSharpMotion : 0u) | (Plugin::CleanerUiMayRun() ? kWantsCleanerUi : 0u);
 	}
 
 	// Options that apply without a restart; called for every evaluation.
@@ -294,6 +294,7 @@ namespace
 		xefg_crash_latch::CrashLatchSession sharpUiLatch{};
 		bool sharpUiLatchArmed = false;
 		uint32_t sharpUiProven = 0; // which of them (WantedSharpUi) have run for long enough
+		uint32_t sharpUiIdle = 0;   // evaluations in a row without one that hasn't
 
 #define VULKAN_RUNTIME_FIELD(name) PFN_##name name = nullptr;
 		VULKAN_RUNTIME_FNS(VULKAN_RUNTIME_FIELD)
@@ -315,6 +316,10 @@ namespace
 		bool hudHybridReady = false;
 		VkPipeline hudGhostClampPipelines[2] = {};
 		bool hudGhostClampReady = false;
+		VkDescriptorSetLayout hudAlphaSetLayout = VK_NULL_HANDLE;
+		VkPipelineLayout hudAlphaPipelineLayout = VK_NULL_HANDLE;
+		VkPipeline hudAlphaPipelines[2] = {};
+		bool hudAlphaReady = false;
 
 		// Tier 3 Hybrid Tone-Map Matcher pipelines (clear, accumulate, median, fill, apply[rgba8/rgb10a2])
 		VkDescriptorSetLayout hudTmSetLayout = VK_NULL_HANDLE;
@@ -354,15 +359,30 @@ namespace
 		return true;
 	}
 
-	// The same for Sharper motion and Cleaner UI, which may be turned on long after the composition has shown that it doesn't crash
-	bool ArmSharpUiLatch(Device& d)
+	// The same for Sharper motion and Cleaner UI, which may be turned on long after the composition has shown that it doesn't crash.
+	// which: of WantedSharpUi, the ones whose pipelines are made or that are in the frame
+	bool ArmSharpUiLatch(Device& d, uint32_t which)
 	{
-		if (!d.d3d || d.sharpUiLatchArmed || !(WantedSharpUi() & ~d.sharpUiProven) || !xvk::IsOpticalComposeActive(d.d3d.Get()) ||
+		if (!d.d3d || d.sharpUiLatchArmed || !(which & ~d.sharpUiProven) || !xvk::IsOpticalComposeActive(d.d3d.Get()) ||
 		    d.sharpUiLatch.decision == xefg_crash_latch::CrashLatchDecision::LatchedOff)
 			return false;
 		WriteCrashLatch(kSharpUiLatchFile, d.sharpUiLatch.Arm());
 		d.sharpUiLatchArmed = true;
+		d.sharpUiIdle = 0;
 		return true;
+	}
+
+	// Cleaner UI may never be in a frame, or in a game's menus alone. Its latch goes after a while without it, or whatever ends the game
+	// later would be put down to it. The next frame with it arms the latch again, and a retry stays one
+	void IdleSharpUiLatch(Device& d, uint32_t which)
+	{
+		if (!d.sharpUiLatchArmed)
+			return;
+		d.sharpUiIdle = which & ~d.sharpUiProven ? 0u : d.sharpUiIdle + 1u;
+		if (d.sharpUiIdle < VulkanPolicy::kSharpUiLatchIdleFrames)
+			return;
+		DeleteCrashLatch(kSharpUiLatchFile);
+		d.sharpUiLatchArmed = false;
 	}
 
 	void ClearSharpUiLatch(Device& d, uint32_t proven)
@@ -440,8 +460,13 @@ namespace
 
 		// 3-Tier Adaptive HUD Protection (zero-PCL-overhead inline compute + 4-slot non-blocking readback)
 		HudTier::StateMachine hudTierState;
+		HudTier::SteadyInput hudlessSteady, uiSteady;
 		HudTier::Decision hudDecision{};
 		uint32_t cleanerUiRealPair = 0;
+		// The game's pictures without interface that Cleaner UI goes by, of the pair's older frame and its newer one, or neither. Slots' own
+		ID3D12Resource* cleanerUiImages[2]{};
+		OpticalD3d12Policy::HudBareWait cleanerUiWait;
+		bool cleanerUiWaits = false; // for the other one
 		HudTier::ActiveTier loggedHudTier = HudTier::ActiveTier::Interpolated;
 		bool hasLoggedHudTier = false;
 		bool loggedHudOverlay = false;
@@ -858,6 +883,30 @@ namespace
 		d.vkCmdDispatch(command, (width + 7u) / 8u, (height + 7u) / 8u, 1u);
 	}
 
+	// Tier 2 with what is behind a translucent interface: all as big as the picture, the last two are of the frame before
+	void RecordHudAlphaDispatch(const Device& d, VkCommandBuffer command, VkPipeline pipeline, VkBuffer counterBuf,
+		const std::array<VkImageView, 5>& views, uint32_t width, uint32_t height, uint32_t flags) noexcept
+	{
+		std::array<VkDescriptorImageInfo, 5> images{};
+		const VkDescriptorBufferInfo counter{ counterBuf, 0, 16 };
+		std::array<VkWriteDescriptorSet, 6> writes{};
+		for (uint32_t i = 0; i < 5u; ++i)
+		{
+			images[i] = { VK_NULL_HANDLE, views[i], VK_IMAGE_LAYOUT_GENERAL };
+			writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, i < 3u ? i : i + 1u, 0, 1,
+				VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images[i], nullptr, nullptr };
+		}
+		writes[5] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 3, 0, 1,
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &counter, nullptr };
+
+		d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+		d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.hudAlphaPipelineLayout, 0,
+			static_cast<uint32_t>(writes.size()), writes.data());
+		const VkHudPushConstants pc{ width, height, 0.02f, flags };
+		d.vkCmdPushConstants(command, d.hudAlphaPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+		d.vkCmdDispatch(command, (width + 7u) / 8u, (height + 7u) / 8u, 1u);
+	}
+
 	bool LoadSpirvFileBytes(const std::filesystem::path& path, std::vector<uint32_t>& outWords) noexcept
 	{
 		try
@@ -877,6 +926,33 @@ namespace
 		{
 			return false;
 		}
+	}
+
+	// One of the shaders that only some options need, for 8 and for 10 bits
+	bool CreateHudPipelinePair(Device& d, const std::filesystem::path& hudDir, const char* const (&names)[2],
+		VkPipelineLayout layout, VkPipeline (&pipelines)[2]) noexcept
+	{
+		std::vector<uint32_t> words;
+		for (int f = 0; f < 2; ++f)
+		{
+			if (!LoadSpirvFileBytes(hudDir / names[f], words))
+				return false;
+			VkShaderModuleCreateInfo modInfo{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0,
+				words.size() * sizeof(uint32_t), words.data() };
+			VkShaderModule mod = VK_NULL_HANDLE;
+			if (d.vkCreateShaderModule(d.device, &modInfo, nullptr, &mod) != VK_SUCCESS)
+				return false;
+			VkComputePipelineCreateInfo pipeInfo{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+			pipeInfo.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+				VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr };
+			pipeInfo.layout = layout;
+			const VkResult res = VulkanPolicy::CreateComputePipeline(d.vkCreateComputePipelines, d.device, VkPipelineCache{}, pipeInfo,
+				&pipelines[f]);
+			d.vkDestroyShaderModule(d.device, mod, nullptr);
+			if (res != VK_SUCCESS)
+				return false;
+		}
+		return true;
 	}
 
 	void CreateHudPipelines(Device& d) noexcept
@@ -968,33 +1044,7 @@ namespace
 				static constexpr const char* kHybridNames[2] = {
 					"hud_hybrid_composite_rgba8.spv", "hud_hybrid_composite_rgb10a2.spv"
 				};
-				bool hybridOk = true;
-				for (int f = 0; f < 2 && hybridOk; ++f)
-				{
-					if (!LoadSpirvFileBytes(hudDir / kHybridNames[f], words))
-					{
-						hybridOk = false;
-						break;
-					}
-					VkShaderModuleCreateInfo modInfo{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0,
-						words.size() * sizeof(uint32_t), words.data() };
-					VkShaderModule mod = VK_NULL_HANDLE;
-					if (d.vkCreateShaderModule(d.device, &modInfo, nullptr, &mod) != VK_SUCCESS)
-					{
-						hybridOk = false;
-						break;
-					}
-					VkComputePipelineCreateInfo pipeInfo{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
-					pipeInfo.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-						VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr };
-					pipeInfo.layout = d.hudHybridPipelineLayout;
-					const VkResult res = VulkanPolicy::CreateComputePipeline(d.vkCreateComputePipelines, d.device, VkPipelineCache{}, pipeInfo,
-						&d.hudHybridPipelines[f]);
-					d.vkDestroyShaderModule(d.device, mod, nullptr);
-					if (res != VK_SUCCESS)
-						hybridOk = false;
-				}
-				d.hudHybridReady = hybridOk;
+				d.hudHybridReady = CreateHudPipelinePair(d, hudDir, kHybridNames, d.hudHybridPipelineLayout, d.hudHybridPipelines);
 			}
 		}
 
@@ -1004,35 +1054,28 @@ namespace
 			static constexpr const char* kGhostClampNames[2] = {
 				"hud_ghost_clamp_rgba8.spv", "hud_ghost_clamp_rgb10a2.spv"
 			};
-			bool gcOk = true;
-			for (int f = 0; f < 2 && gcOk; ++f)
-			{
-				if (!LoadSpirvFileBytes(hudDir / kGhostClampNames[f], words))
-				{
-					gcOk = false;
-					break;
-				}
-				VkShaderModuleCreateInfo modInfo{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0,
-					words.size() * sizeof(uint32_t), words.data() };
-				VkShaderModule mod = VK_NULL_HANDLE;
-				if (d.vkCreateShaderModule(d.device, &modInfo, nullptr, &mod) != VK_SUCCESS)
-				{
-					gcOk = false;
-					break;
-				}
-				VkComputePipelineCreateInfo pipeInfo{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
-				pipeInfo.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-					VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr };
-				pipeInfo.layout = d.hudPipelineLayout;
-				const VkResult res = VulkanPolicy::CreateComputePipeline(d.vkCreateComputePipelines, d.device, VkPipelineCache{}, pipeInfo,
-					&d.hudGhostClampPipelines[f]);
-				d.vkDestroyShaderModule(d.device, mod, nullptr);
-				if (res != VK_SUCCESS)
-					gcOk = false;
-			}
-			d.hudGhostClampReady = gcOk;
-			if (gcOk)
+			d.hudGhostClampReady = CreateHudPipelinePair(d, hudDir, kGhostClampNames, d.hudPipelineLayout, d.hudGhostClampPipelines);
+			if (d.hudGhostClampReady)
 				Log::Info("Vulkan 3D Ghost Clamp compute pipelines ready (2/2 SPIR-V)");
+		}
+
+		// Optional opt-in HUD alpha blending: as Tier 2, with the real frame before in two more images
+		d.hudAlphaReady = false;
+		VkDescriptorSetLayoutBinding alphaBindings[6]{};
+		for (uint32_t i = 0; i < 6u; ++i)
+			alphaBindings[i] = { i, i == 3u ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
+				VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+		const VkDescriptorSetLayoutCreateInfo alphaSetInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr,
+			VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, 6, alphaBindings };
+		if (d.vkCreateDescriptorSetLayout(d.device, &alphaSetInfo, nullptr, &d.hudAlphaSetLayout) == VK_SUCCESS)
+		{
+			const VkPipelineLayoutCreateInfo alphaLayoutInfo{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1,
+				&d.hudAlphaSetLayout, 1, &push };
+			static constexpr const char* kAlphaNames[2] = {
+				"hud_alpha_composite_rgba8.spv", "hud_alpha_composite_rgb10a2.spv"
+			};
+			d.hudAlphaReady = d.vkCreatePipelineLayout(d.device, &alphaLayoutInfo, nullptr, &d.hudAlphaPipelineLayout) == VK_SUCCESS &&
+				CreateHudPipelinePair(d, hudDir, kAlphaNames, d.hudAlphaPipelineLayout, d.hudAlphaPipelines);
 		}
 
 		// Optional Tier 3 Hybrid Tone-Map Matcher pipelines (6 SPIR-V files in the same hud/ directory).
@@ -1445,7 +1488,7 @@ namespace
 			d.sharpUiLatch.CountFallback([](const auto& record) { WriteCrashLatch(kSharpUiLatchFile, record); });
 		d.sharpUiLatchArmed = false;
 		d.sharpUiProven = 0u;
-		desc.opticalComposeEnabled = Plugin::options.opticalCompose.load(std::memory_order_relaxed);
+		desc.opticalComposeEnabled = Plugin::options.opticalCompose.load(std::memory_order_relaxed) || Plugin::CleanerUiMayRun();
 		desc.opticalComposeCrashLatched = (d.opticalLatch.decision == xefg_crash_latch::CrashLatchDecision::LatchedOff);
 
 		if (FAILED(xvk::CreateDevice(desc, IID_PPV_ARGS(&d.d3d))) || !d.d3d)
@@ -1908,7 +1951,7 @@ namespace
 		xefgd_handle_t context = nullptr;
 		// Before XeFG builds its pipelines: a driver that crashes compiling one of the rewritten shaders must be latched too
 		const bool latchArmedHere = ArmWarpLatch(gDevice);
-		const bool sharpUiArmedHere = ArmSharpUiLatch(gDevice);
+		const bool sharpUiArmedHere = ArmSharpUiLatch(gDevice, WantedSharpUi());
 		const auto dropLatch = [&] {
 			if (sharpUiArmedHere)
 			{
@@ -1919,7 +1962,7 @@ namespace
 			DeleteCrashLatch(kOpticalLatchFile);
 			gDevice.opticalLatchArmed = false;
 		};
-		xvk::SetOpticalOutput(d3d, VulkanPolicy::OpticalOutputBits(static_cast<uint32_t>(format)), inverted ? 1 : 0);
+		xvk::SetOpticalOutput(d3d, VulkanPolicy::OpticalOutputBits(static_cast<uint32_t>(format)), inverted ? 1 : 0, model);
 		xefgd_result_t result = CallXeFG("CreateContext", [&] { return XeFG::CreateContext(d3d, &context); });
 
 		if (result != XEFGD_RESULT_SUCCESS || !context)
@@ -2721,17 +2764,21 @@ namespace
 			++f.coopParitySeq;
 		}
 		ArmWarpLatch(d);
-		ArmSharpUiLatch(d);
 		// The game's pair of real frames, for all that is generated between them
-		const bool cleanerUi = f.hudDecision.runCleanerUi && d.d3d;
+		const bool cleanerUi = f.hudDecision.runCleanerUi && !f.cleanerUiWaits && d.d3d;
+		const uint32_t sharpUi = (WantedSharpUi() & kWantsSharpMotion) | (cleanerUi ? kWantsCleanerUi : 0u);
+		ArmSharpUiLatch(d, sharpUi);
+		IdleSharpUiLatch(d, sharpUi);
 		uint64_t cleanerUiFrames = 0u;
 		if (d.d3d)
 		{
-			xvk::SetCleanerUiPair(d.d3d.Get(), cleanerUi ? f.cleanerUiRealPair : 0u);
+			xvk::SetCleanerUiPair(d.d3d.Get(), cleanerUi ? f.cleanerUiRealPair : 0u, f.cleanerUiImages[0], f.cleanerUiImages[1]);
 			cleanerUiFrames = cleanerUi ? xvk::GetSharpHudStats(d.d3d.Get()).cleanerUiFrames : 0u;
 		}
 		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize);
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });
+		if (d.d3d)
+			xvk::SetCleanerUiPair(d.d3d.Get(), 0u); // the slots can go before the next recording
 		if (d.opticalLatchArmed && !d.opticalLatchCleared && d.d3d && ++d.opticalLatchFrames &&
 		    // The composition can turn itself off (never_matched, stale_read): no crash of its own, but an untested warp goes on
 		    VulkanPolicy::WarpLatchDone(xvk::IsOpticalComposeActive(d.d3d.Get()), xvk::IsDeltaWarpUntested(d.d3d.Get()),
@@ -2746,11 +2793,10 @@ namespace
 			const auto now = xvk::GetSharpHudStats(d.d3d.Get());
 			if (cleanerUi && !xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::Vulkan))
 				f.hudTierState.NotifyCleanerUiCommit(now.cleanerUiFrames > cleanerUiFrames);
-			// Enough frames of each that is on
-			const uint32_t wanted = WantedSharpUi();
-			if ((!(wanted & kWantsSharpMotion) || now.sharpFrames >= VulkanPolicy::kOpticalCrashLatchClearCommits) &&
-			    (!(wanted & kWantsCleanerUi) || now.cleanerUiFrames >= VulkanPolicy::kOpticalCrashLatchClearCommits))
-				ClearSharpUiLatch(d, wanted);
+			// Enough frames of each that is in them
+			if (sharpUi && (!(sharpUi & kWantsSharpMotion) || now.sharpFrames >= VulkanPolicy::kOpticalCrashLatchClearCommits) &&
+			    (!(sharpUi & kWantsCleanerUi) || now.cleanerUiFrames >= VulkanPolicy::kOpticalCrashLatchClearCommits))
+				ClearSharpUiLatch(d, sharpUi);
 		}
 		uint32_t dotPartsNow = 0u;
 		if (dotPortBegan)
@@ -2918,9 +2964,27 @@ namespace
 								VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 						}
 						const uint32_t flags = (updateCounter ? 1u : 0u) | (debugMagenta ? 2u : 0u);
-						RecordHudDispatch(d, command, d.hudPipelines[1][fmtIdx],
-							curSlot.bbView, compositeHudlessView, f.outputViews[outIdx], f.hudCounterGpuBuf,
-							f.width, f.height, 0.02f, flags);
+						bool blended = false;
+						if (Plugin::options.hudAlphaComposite.load(std::memory_order_relaxed))
+						{
+							// Both real frames with and without the interface, and the generated one is of the scene without it
+							const Slot& before = f.slots[f.activeBatchSlot ^ 1u];
+							const bool both = f.havePrevious && f.hudDecision.useHudlessAsSceneSource && curSlot.hasHudless &&
+								before.hasHudless && before.bbView && before.hudlessView;
+							const auto plan = HudTier::EvaluateHudAlphaPlan(true, useMatched, both,
+								fmtIdx ? HudTier::HudAlphaFormatKind::Hdr10Pq : HudTier::HudAlphaFormatKind::SdrUnorm, true, d.hudAlphaReady, false);
+							HudTier::NoteHudAlpha(GetTickCount64(), plan);
+							blended = plan.useAlpha;
+							if (blended)
+								RecordHudAlphaDispatch(d, command, d.hudAlphaPipelines[fmtIdx], f.hudCounterGpuBuf,
+									{ curSlot.bbView, curSlot.hudlessView, f.outputViews[outIdx], before.bbView, before.hudlessView },
+									f.width, f.height,
+									flags | (Plugin::options.hudDebugAlphaGray.load(std::memory_order_relaxed) ? HudTier::kHudFlagDebugAlphaGray : 0u));
+						}
+						if (!blended)
+							RecordHudDispatch(d, command, d.hudPipelines[1][fmtIdx],
+								curSlot.bbView, compositeHudlessView, f.outputViews[outIdx], f.hudCounterGpuBuf,
+								f.width, f.height, 0.02f, flags);
 						dispatched = true;
 						if (updateCounter)
 						{
@@ -3027,7 +3091,11 @@ namespace
 					Log::Info("Vulkan UnityUpscalerBridge: using Opti.Hudless as HUD-less source (SDR)");
 			}
 		}
+		if (!f.hudlessSteady.Use(rawGameHudless != nullptr))
+			rawGameHudless = nullptr;
 		const NgxResource* rawGameUi = ImageParameter(parameters, "DLSSG.UI");
+		if (!f.uiSteady.Use(rawGameUi != nullptr))
+			rawGameUi = nullptr;
 		const auto vkHudMode = static_cast<HudTier::Mode>(
 			std::clamp(Plugin::options.hudTierMode.load(std::memory_order_relaxed), 0, HudTier::kHudTierModeMax));
 		if (d.d3d)
@@ -3215,6 +3283,13 @@ namespace
 		const auto sharpUiStats = d.d3d ? xvk::GetSharpHudStats(d.d3d.Get()) : xvk::SharpHudStats{};
 		vkHudInputs.cleanerUiUsable = sharpUiStats.cleanerUiReady;
 		vkHudInputs.cleanerUiReason = sharpUiStats.cleanerUiReason.c_str();
+		// It compares the picture pixel by pixel with the shown one: both have to be whole. Up to here they are of one size and of one place
+		const auto whole = [&](const char* key, uint32_t pixels) { const uint32_t given = parameters.GetOr<uint32_t>(key, 0u); return !given || given == pixels; };
+		vkHudInputs.cleanerUiByImage = sharpUiStats.cleanerUiByImage && in.hudless && !parameters.GetOr<uint32_t>("DLSSG.HUDLessSubrectBaseX", 0u) &&
+			!parameters.GetOr<uint32_t>("DLSSG.HUDLessSubrectBaseY", 0u) && whole("DLSSG.HUDLessSubrectWidth", in.hudless->width) &&
+			whole("DLSSG.HUDLessSubrectHeight", in.hudless->height);
+		// Nothing is counted on this route, so there it isn't given up for taking too much for interface
+		vkHudInputs.tier4AutoEnabled = vkHudInputs.cleanerUiFirst = Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
 		vkHudInputs.mode = vkHudMode;
 		vkHudInputs.hudlessUiEnabled = hudlessUiEnabled;
 		vkHudInputs.hasGameHudless = !hideHudless && rawGameHudless != nullptr;
@@ -3224,6 +3299,7 @@ namespace
 		vkHudInputs.gpuComputeAvailable = d.hudPipelinesReady;
 		vkHudInputs.toneMapMatchAvailable = d.hudToneMatchReady && IsVkToneMapSupported(bbFormat) &&
 			toneMatchHudless != nullptr && toneMatchHudless->imageView != VK_NULL_HANDLE && in.backbuffer->imageView != VK_NULL_HANDLE;
+		vkHudInputs.hudAlpha = d.hudPipelinesReady && d.hudAlphaReady && Plugin::options.hudAlphaComposite.load(std::memory_order_relaxed);
 		f.hudDecision = f.hudTierState.Evaluate(vkHudInputs);
 
 		if (!f.hasLoggedHudTier || f.hudDecision.activeTier != f.loggedHudTier)
@@ -3260,7 +3336,8 @@ namespace
 
 		const NgxResource* contextHudless = in.hudless;
 		const NgxResource* contextUi = in.ui;
-		if (!f.hudDecision.useXeFgNativeUi && !f.hudDecision.useHudlessAsSceneSource && !f.hudDecision.runHudDiffGuard && !f.hudDecision.runToneMapMatch)
+		if (!f.hudDecision.useXeFgNativeUi && !f.hudDecision.useHudlessAsSceneSource && !f.hudDecision.runHudDiffGuard && !f.hudDecision.runToneMapMatch &&
+			!f.hudDecision.cleanerUiByImage)
 			in.hudless = nullptr;
 		// Keep in.ui intact when the game supplies DLSSG.UI so UI_TEXTURE / PREMULTIPLIED contexts
 		// always receive a valid uiTexture in DescribeFrame; exec.uiCompositionEnabled gates composition.
@@ -3643,6 +3720,15 @@ namespace
 		// A reset, or the first frame, has no previous frame: the current one stands in for it
 		const Slot& previous = f.havePrevious && !reset ? f.slots[f.current ^ 1] : slot;
 
+		// Cleaner UI by the game's pictures without interface needs both, whole and of the output's size: it compares them pixel by pixel
+		const auto pictureOf = [&](const Slot& s) -> ID3D12Resource* {
+			const auto whole = [&](const xefgd_2d_t& base, const xefgd_2d_t& size) { return !base.x && !base.y && size.x == f.width && size.y == f.height; };
+			return f.hudDecision.cleanerUiByImage && s.hasHudless && whole(s.hudlessBase, s.hudlessSize) && whole(s.bbBase, s.bbSize) ? s.hudless.Get() : nullptr;
+		};
+		f.cleanerUiImages[0] = pictureOf(previous);
+		f.cleanerUiImages[1] = pictureOf(slot);
+		f.cleanerUiWaits = f.cleanerUiWait.Wait(f.cleanerUiImages[0] != nullptr, f.cleanerUiImages[1] != nullptr);
+
 		// The batch's call, kept for its later evaluations (the slots it names stay until the next batch)
 		f.exec = {};
 		DescribeFrame(f, previous, f.exec.prev);
@@ -3662,6 +3748,7 @@ namespace
 		f.exec.ppOutputs = f.execOutputs.data();
 		f.exec.pOutputBases = f.execBases.data();
 		f.exec.numInterpolatedFrames = static_cast<uint8_t>(count);
+		f.exec.networkScales = FineFlow::Scales(Plugin::options.fineFlow.load(std::memory_order_relaxed), f.model);
 		f.exec.uiCompositionEnabled = (f.hudDecision.useXeFgNativeUi && (slot.hasHudless || slot.hasUi)) ? 1u : 0u;
 
 		if (!RecordOutputs(d, f, command, range))
@@ -4694,6 +4781,7 @@ VulkanRuntime::SharpUiStatus VulkanRuntime::GetSharpUiStatus()
 	out.sharpFrames = st.sharpFrames;
 	out.cleanerUiUsable = st.cleanerUiReady && (wanted & kWantsCleanerUi) != 0u;
 	out.cleanerUiActive = st.cleanerUiActive;
+	out.cleanerUiBy = st.cleanerUiBy;
 	out.cleanerUiReason = st.cleanerUiReason;
 	out.cleanerUiFrames = st.cleanerUiFrames;
 	return out;

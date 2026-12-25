@@ -91,7 +91,6 @@ public:
 		d.pEnabledFeatures = newer ? nullptr : &features.features;
 		if (!Ok(Loaded<PFN_vkCreateDevice>("vkCreateDevice")(physical, &d, nullptr, &device), "vkCreateDevice"))
 			return false;
-		std::printf("step device\n"); std::fflush(stdout); 
 		if (features.features.shaderStorageImageExtendedFormats)
 			std::printf("the game's own features were changed for good\n");
 		const auto ofDevice = Loaded<PFN_vkGetDeviceProcAddr>("vkGetDeviceProcAddr");
@@ -106,7 +105,8 @@ public:
 #undef X
 		if (!all || (newer && !vk.QueueSubmit2))
 			return Ok(VK_ERROR_EXTENSION_NOT_PRESENT, "a function");
-		std::printf("step functions\n"); std::fflush(stdout); vk.GetDeviceQueue(device, 0u, 0u, &queue); std::printf("step queue\n"); std::fflush(stdout); const bool own = Own(); std::printf("step own\n"); std::fflush(stdout); const bool t = own && Targets(w, h); std::printf("step targets\n"); std::fflush(stdout); return t;
+		vk.GetDeviceQueue(device, 0u, 0u, &queue);
+		return Own() && Targets(w, h);
 	}
 	bool Frame(int x) override
 	{
@@ -209,7 +209,7 @@ private:
 		return list(nullptr, &n, all.data()) >= VK_SUCCESS &&
 			std::any_of(all.begin(), all.end(), [](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, VK_LUNARG_DIRECT_DRIVER_LOADING_EXTENSION_NAME) == 0; });
 	}
-	bool Made(VkResult r) { static int n = 0; std::printf("made %d: %d\n", ++n, static_cast<int>(r)); std::fflush(stdout); return r == VK_SUCCESS; }
+	bool Made(VkResult r) { return r == VK_SUCCESS; }
 
 	bool Own()
 	{
