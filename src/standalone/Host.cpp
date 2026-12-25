@@ -1063,6 +1063,8 @@ private:
 		GamePicture game{ number, block.pictureCalls[slot], block.pictureBegan[slot], block.pictureCalled[slot], 0, block.held.load(std::memory_order_relaxed) };
 		if (const int64_t t = Now(); drawing || t - at < TicksPerSecond() / 1000) // else it was so before anybody looked
 			game.drawn = t;
+		block.throughAt[slot].store(game.drawn, std::memory_order_relaxed);
+		block.through.store(number, std::memory_order_release);
 		measure.Arrived(game);
 		if (measure.On())
 		{

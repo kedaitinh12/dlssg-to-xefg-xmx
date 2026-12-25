@@ -199,9 +199,9 @@ inline void Run()
 	// 15 pixels of the scene come in from the right. The newer picture has all of it
 	const Turn seen{ 0.06, 0.0, true }, turn{ 0.04, 0.0, true };
 	const Shown none = Turn2(bench, seen, 0.25, turn, 0, 0, false), real = Turn2(bench, seen, 0.25, turn, 1, 1, false), sign = Turn2(bench, seen, 0.25, turn, 1, 1, true),
-		bare = Turn2(bench, seen, 0.25, turn, 2, 2, true);
+		bare = Turn2(bench, seen, 0.25, turn, 2, 2, true), own = Turn2(bench, seen, 0.25, turn, 0, 0, true); // own: what the frame's own interface leaves beside it
 	Check("Frame Warp: what comes in at the edge is the game's own picture", none.ran && real.ran && real.strip < 2.0 && real.worst < 12 && none.strip > real.strip * 8.0, real.Say() + "; stretched " + none.Say());
-	Check("Frame Warp: the interface of that picture isn't taken along", sign.ran && bare.ran && sign.signs == 0 && bare.signs == 0 && sign.strip < 2.0 && bare.strip < 2.0, sign.Say() + "; without one " + bare.Say());
+	Check("Frame Warp: the interface of that picture isn't taken along", sign.ran && bare.ran && sign.signs <= own.signs && bare.signs <= own.signs && own.signs < 30 && sign.strip < 2.0 && bare.strip < 2.0, sign.Say() + "; without one " + bare.Say() + "; without them " + own.Say());
 	// The view turned back: the older one has it. And further than either has: only what they lack is stretched
 	const Shown back = Turn2(bench, { -0.06, 0.0, true }, 0.75, turn, 1, 1, false), partly = Turn2(bench, { 0.03, 0.0, true }, 0.25, turn, 1, 1, false);
 	Check("Frame Warp: the older picture has it when the view turns back", back.ran && back.strip < 2.0 && back.worst < 12, back.Say());

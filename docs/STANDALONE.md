@@ -84,9 +84,10 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - `EvenPictures=1` (in the menu: **Even out the game's pictures**) is for games that need short and long for a picture in turn, as with a shadow
   that is drawn in every second one. They move unevenly although the frames come evenly. The short pictures are held back a little, by 4 % of the
   time between two pictures and 2.5 ms at most. Games that don't do that aren't touched. Not from outside the game.
-- `LowLatency=1` (in the menu: **Keep the game from working ahead**) lets the game go on to its next picture only when the graphics card is
-  through with the one before the last. Where the graphics card is what holds the game up, the pictures don't queue then: less delay, for a few
-  frames a second. Games with Reflex, Anti-Lag 2 or XeLL do better with those.
+- `LowLatency=1` (in the menu: **Keep the game from working ahead**) is for games that the graphics card holds up: their pictures wait for it,
+  and with them what you did. The game goes on to its next picture later then, by a part of the time that its pictures wait, and by 150 ms at
+  most. It is learned while you play and changes nothing where the processor is what holds the game up. Games with Reflex, Anti-Lag 2 or XeLL do
+  better with those.
 - **Measurements** in the menu (`Measurements=1`) puts a table on the screen: how long the processor is at a picture and how long the game is held
   in the call that shows it, when the graphics card is through with it, what holds the game up, how evenly the frames come, how far the motion is
   from where it should be, and the time from the game's start of a picture, or from a mouse click, to the display. No administrator's rights are
@@ -131,8 +132,9 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   points right before it is shown. Looking around has next to none of the game's and of frame generation's delay then. Only turning gets
   quicker, not walking or shooting. It needs a few seconds of looking around in the game to find out how the view follows the mouse, and the
   menu says when it knows. What stands still on the screen (the interface, a weapon, the inside of a car) stays in place once it has been
-  seen standing still while the view turned. In a quick turn the edges of the picture are stretched. It pauses while there is a cursor. It
-  isn't for gamepads, and it is off until you turn it on.
+  seen standing still while the view turned. A hero seen from behind is held as a whole or turned as a whole. In a quick turn, what comes into
+  the view at an edge is taken from the game's own pictures before and behind the frame, and only what neither has is stretched. It pauses while
+  there is a cursor. It isn't for gamepads, and it is off until you turn it on.
 - Turn off other overlays for the first try (RTSS, Steam, Discord, ReShade), and add them back one at a time.
 
 If the game doesn't get to its first picture, the next start goes without the standalone. `Enabled=0` in the ini turns it off for good; removing
