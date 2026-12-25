@@ -78,6 +78,7 @@ LONG WINAPI Crash(EXCEPTION_POINTERS* e)
 	std::printf("CRASH: 0x%08lx at %p, %s %p, thread %lu\n", e->ExceptionRecord->ExceptionCode, e->ExceptionRecord->ExceptionAddress,
 		e->ExceptionRecord->NumberParameters >= 2 && e->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
 		reinterpret_cast<void*>(e->ExceptionRecord->NumberParameters >= 2 ? e->ExceptionRecord->ExceptionInformation[1] : 0u), GetCurrentThreadId());
+	std::fflush(stdout); // should the rest crash, too
 	SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
 	SymInitialize(process, nullptr, TRUE);
 	CONTEXT context = *e->ContextRecord;
@@ -113,6 +114,7 @@ LONG WINAPI Crash(EXCEPTION_POINTERS* e)
 		const bool named = SymFromAddr(process, frame.AddrPC.Offset, &off, symbol) != FALSE, lined = SymGetLineFromAddr64(process, frame.AddrPC.Offset, &column, &line) != FALSE;
 		std::printf("  %s+0x%llx %s %s:%lu\n", leaf ? leaf + 1 : name, static_cast<unsigned long long>(frame.AddrPC.Offset - reinterpret_cast<uintptr_t>(module)),
 			named ? symbol->Name : "", lined ? line.FileName : "", lined ? line.LineNumber : 0ul);
+		std::fflush(stdout);
 	}
 	std::fflush(stdout);
 	return EXCEPTION_EXECUTE_HANDLER;
