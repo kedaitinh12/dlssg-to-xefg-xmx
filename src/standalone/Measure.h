@@ -28,9 +28,8 @@ public:
 	void Reset() noexcept;
 
 private:
-	static constexpr uint32_t kNodes = 32u;
 	int64_t asked = 0;
-	uint64_t ran[kNodes]{};
+	EngineLoad engines;
 	uint32_t nodes = 0u;
 	double busy = -1.0;
 	bool failed = false;

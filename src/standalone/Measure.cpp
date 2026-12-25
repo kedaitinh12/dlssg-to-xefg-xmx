@@ -46,25 +46,21 @@ double CardLoad::Next(const LUID& adapter, int64_t now) noexcept
 			failed = true;
 			return busy;
 		}
-		nodes = (std::min)(static_cast<uint32_t>(q.QueryResult.AdapterInformation.NodeCount), kNodes);
+		nodes = (std::min)(static_cast<uint32_t>(q.QueryResult.AdapterInformation.NodeCount), EngineLoad::kEngines);
 	}
-	uint64_t most = 0u;
+	std::array<uint64_t, EngineLoad::kEngines> ran;
+	ran.fill(EngineLoad::kSilent);
 	for (uint32_t i = 0u; i < nodes; ++i)
 	{
 		q = {};
 		q.Type = D3DKMT_QUERYSTATISTICS_NODE;
 		q.AdapterLuid = adapter;
 		q.QueryNode.NodeId = i;
-		if (ask(&q) < 0)
-			continue;
-		const auto time = static_cast<uint64_t>(q.QueryResult.NodeInformation.GlobalInformation.RunningTime.QuadPart); // in 100 ns
-		most = (std::max)(most, asked != 0 && time > ran[i] ? time - ran[i] : 0u);
-		ran[i] = time;
+		if (ask(&q) >= 0)
+			ran[i] = static_cast<uint64_t>(q.QueryResult.NodeInformation.GlobalInformation.RunningTime.QuadPart);
 	}
-	if (asked != 0)
-		busy = (std::min)(1.0, static_cast<double>(most) * 1e-7 * static_cast<double>(TicksPerSecond()) / static_cast<double>(now - asked));
 	asked = now;
-	return busy;
+	return busy = engines.Next(ran, now, TicksPerSecond());
 }
 
 void CardLoad::Reset() noexcept { *this = {}; }

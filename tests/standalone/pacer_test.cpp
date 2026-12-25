@@ -643,6 +643,33 @@ int main(int argc, char**)
 		CHECK(table.slowMs > table.gameMs && table.clicks >= 3u && table.errorMs > 0.0);
 		CHECK(WhatHolds(table, 0.99) == HeldBy::GraphicsCard && WhatHolds(table, 0.4) == HeldBy::Processor && WhatHolds(table, -1.0) == HeldBy::Unknown);
 
+		{
+			// How busy the graphics card is: a part of it that doesn't answer isn't idle
+			using Times = std::array<uint64_t, EngineLoad::kEngines>;
+			constexpr uint64_t kMs100 = 10000u; // a millisecond in 100 ns
+			Times ran;
+			ran.fill(EngineLoad::kSilent);
+			ran[0] = 5000u * kMs100, ran[1] = 70u * kMs100;
+			EngineLoad load;
+			CHECK(load.Next(ran, 1 * kSecond, kSecond) < 0.0); // nothing to go by yet
+			ran[0] += 600u * kMs100, ran[1] += 30u * kMs100;
+			CHECK(std::fabs(load.Next(ran, 2 * kSecond, kSecond) - 0.6) < 1e-9);
+			ran[0] += 1020u * kMs100; // what began before
+			CHECK(load.Next(ran, 3 * kSecond, kSecond) == 1.0);
+			CHECK(load.Next(ran, 4 * kSecond, kSecond) == 0.0); // this is idle
+			const Times good = ran;
+			ran[0] = EngineLoad::kSilent;
+			CHECK(load.Next(ran, 5 * kSecond, kSecond) < 0.0);
+			ran = good;
+			CHECK(load.Next(ran, 6 * kSecond, kSecond) < 0.0); // it's back, and nobody knows what it did meanwhile
+			ran[0] += 100u * kMs100;
+			CHECK(std::fabs(load.Next(ran, 7 * kSecond, kSecond) - 0.1) < 1e-9);
+			ran[0] = 1u; // it starts over
+			CHECK(load.Next(ran, 8 * kSecond, kSecond) < 0.0);
+			ran[0] += 5000u * kMs100; // that can't be
+			CHECK(load.Next(ran, 9 * kSecond, kSecond) < 0.0);
+		}
+
 		// Without the display's times: the lines come all the same, a while later, and say so
 		Measurements blind(kSecond);
 		lines.clear();

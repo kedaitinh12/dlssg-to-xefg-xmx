@@ -326,6 +326,39 @@ private:
 	Spread frameMs, busyMs, waitMs, heldMs, drawnMs, shownMs, latencyMs, errorMs, clickMs;
 };
 
+// The share of its time that the busiest part of a graphics card works, by how long each of them has run since ever. One that doesn't answer any more
+// or starts over, as after a reset, or that says it ran for longer than there was time: then it isn't known, which isn't the same as idle
+class EngineLoad
+{
+public:
+	static constexpr uint32_t kEngines = 32u;
+	static constexpr uint64_t kSilent = ~uint64_t(0);
+
+	// ran: in 100 ns, kSilent for one that doesn't answer. at: when that was. Below 0 while it isn't known
+	double Next(const std::array<uint64_t, kEngines>& ran, int64_t at, int64_t ticksPerSecond) noexcept
+	{
+		uint64_t most = 0u;
+		bool known = last != 0 && at > last && ticksPerSecond > 0;
+		for (uint32_t i = 0u; i < kEngines; ++i)
+		{
+			if (before[i] == kSilent && ran[i] == kSilent)
+				continue;
+			if (before[i] == kSilent || ran[i] == kSilent || ran[i] < before[i])
+				known = false;
+			else
+				most = (std::max)(most, ran[i] - before[i]);
+		}
+		const double share = known ? static_cast<double>(most) * 1e-7 * static_cast<double>(ticksPerSecond) / static_cast<double>(at - last) : -1.0;
+		before = ran;
+		last = at;
+		return share > 2.0 ? -1.0 : (std::min)(share, 1.0); // a bit over 1 is work that began before the last time
+	}
+
+private:
+	std::array<uint64_t, kEngines> before = [] { std::array<uint64_t, kEngines> none; none.fill(kSilent); return none; }();
+	int64_t last = 0;
+};
+
 // What keeps the game from being quicker. gpuBusy: the share of its time that the graphics card works, below 0 when it isn't known
 enum class HeldBy : uint8_t { Unknown, Display, GraphicsCard, Processor };
 inline HeldBy WhatHolds(const Measurements::Table& t, double gpuBusy) noexcept
