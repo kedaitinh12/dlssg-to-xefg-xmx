@@ -459,6 +459,7 @@ int main(int argc, char** argv)
 				double d = 0.0;
 				for (int c = 0; c < 3; ++c) d = (std::max)(d, std::abs(Level(all[p], c, eight) - Level(other[p], c, eight)) / level);
 				most = (std::max)(most, d);
+				if (d > 0.5 && different < 30u) std::printf("(%u,%u frame %u: %.0f) ", unsigned(p % 640u), unsigned(p / 640u % 360u), unsigned(p / 230400u), d);
 				different += d > 0.5;
 				two += d > 1.5;
 			}
