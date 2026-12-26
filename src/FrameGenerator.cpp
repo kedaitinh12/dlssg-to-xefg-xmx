@@ -5174,10 +5174,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	}
 	const auto netPortPref = xefg_network_port::ClampBackendPref(
 		Plugin::options.networkPortBackend.load(std::memory_order_relaxed));
+	const bool model16UNet = settings.model == MfgKernels::MfgModel && Plugin::options.model16UNet.load(std::memory_order_relaxed);
 	const auto netPortDecision = xefg_network_port::ResolveNetworkPortBackend({
 		static_cast<int32_t>(execRuntimePath),
 		settings.model,
-		!vkd3dInterop && currentExecRoute == ActiveExecRoute::D3D12Dxil,
+		!vkd3dInterop && (currentExecRoute == ActiveExecRoute::D3D12Dxil || (currentExecRoute == ActiveExecRoute::D3D12Dot4 && settings.model == MfgKernels::MfgModel)),
 		dp4aPerfDegraded,
 		xefg_dp4a_perf::IsDisabledByEnv(),
 		xefg_dp4a_perf::IsPortDisabledByEnv(),
@@ -5188,9 +5189,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		waveMatrixProbe.selfTestK16Passed,
 		waveMatrixProbe.selfTestK32Passed,
 		waveMatrixProbe.shapePref,
-		waveMatrixProbe.linAlgRtx50
+		waveMatrixProbe.linAlgRtx50,
+		model16UNet,
+		model16UNet && xefg_wmma::HasAmdMatrixCores()
 	});
-	if (settings.model == MfgKernels::Dp4aModel && !loggedNetworkPort)
+	if ((settings.model == MfgKernels::Dp4aModel || model16UNet) && !loggedNetworkPort)
 	{
 		loggedNetworkPort = true;
 		Log::Info("network_port {}", xefg_network_port::FormatNetworkPortLog(netPortDecision, netPortPref));

@@ -1558,7 +1558,23 @@ namespace
 					: "Same image. Only for DP4A Performance. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies immediately.");
 			}
 
-			// 3f. The U-Net at a part of its size (DX12, dot product kernels)
+			// 3f. Model 16's U-Net by DP4A Performance's kernels
+			{
+				bool unet16 = Plugin::options.model16UNet.load(std::memory_order_relaxed);
+				if (api->Checkbox("Faster U-Net for the XMX model", &unet16))
+				{
+					Plugin::options.model16UNet.store(unet16, std::memory_order_relaxed);
+					api->SetBool(self, "Model16UNet", unet16);
+					NotifySettingChanged(NoticeKind::LiveSaved, "Faster U-Net for the XMX model");
+				}
+				api->SameLine();
+				api->Text(!unet16 ? "off" : xefg_dp4a_port::GetUNetModel() == xefg_network_port::kPortedXmxModel ? "on" : isD3D12 && xefg_wmma::HasAmdMatrixCores() ? "off: amd_unet_chain" : !isD3D12 && xefg_cuda::CoopMatrixActive() ? "off: matrix_cores" : "off: no frame yet, or this graphics card can't");
+				HelpMarker("Same image. For the paths that run XeFG's XMX model (16) on RX 6000, RTX and other graphics cards: the largest part of its network\n"
+						   "goes through buffers in one go, by the kernels that DP4A Performance has, instead of XeFG's twelve steps through textures. RX 7000\n"
+						   "and 9000 have their own, and so has every card with matrix cores on Vulkan. Nobody has measured yet how much faster it is: dlssg_to_xefg_measure.txt with model16_unet does. Applies at once.");
+			}
+
+			// 3g. The U-Net at a part of its size (DX12, dot product kernels)
 			if (isD3D12)
 			{
 				static const char* const ScaleNames[] = { "Whole", "3/4", "1/2" };
@@ -1573,10 +1589,10 @@ namespace
 				if (const auto ran = xefg_dp4a_port::GetUNetSizes(); scale != 0)
 				{
 					api->SameLine();
-					api->Text(ran.width == 0u ? "off: needs_dp4a_performance" : ran.width == ran.fullWidth && ran.height == ran.fullHeight ? "off: whole on this path"
+					api->Text(ran.width == 0u ? "off: needs_dp4a_performance_or_the_one_above" : ran.width == ran.fullWidth && ran.height == ran.fullHeight ? "off: whole on this path"
 						: std::format("on: {}x{} of {}x{}", ran.width, ran.height, ran.fullWidth, ran.fullHeight).c_str());
 				}
-				HelpMarker("Only for DP4A Performance. The largest part of the network, which puts the two moved pictures together, runs on a\n"
+				HelpMarker("For DP4A Performance, and for the XMX model with the setting above. The largest part of the network, which puts the two moved pictures together, runs on a\n"
 						   "smaller picture: at 3/4 it has about half the pixels, at 1/2 a quarter. For slow graphics cards, in\n"
 						   "games that give a picture without their interface (Cleaner UI's line says so): the frames stay as good at 3/4 there.\n"
 						   "In others thin lines and letters of the interface waver. Applies at once.");
@@ -2789,7 +2805,7 @@ namespace
 		if (api->Button("Reset Defaults"))
 		{
 			static const char* const kAllKeys[] = {
-				"NetworkPath", "UNetScale", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
+				"NetworkPath", "UNetScale", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
@@ -2839,6 +2855,7 @@ namespace
 			Plugin::options.columnSplatD3d12 = false;
 			Plugin::options.composeWave32 = false;
 			Plugin::options.unetScale = 0;
+			Plugin::options.model16UNet = false;
 			xefg_dp4a_port::SetUNetScale(0);
 			Plugin::options.fastNetworksD3d12 = false;
 			xefg_dp4a_port::ConfigureFastNetworks(false, {});
@@ -3621,6 +3638,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.columnSplatD3d12 = getBoolSetting("ColumnSplatD3D12", Plugin::options.columnSplatD3d12);
 	Plugin::options.composeWave32 = getBoolSetting("ComposeWave32", Plugin::options.composeWave32);
 	Plugin::options.unetScale = std::clamp(getIntSetting("UNetScale", 0), 0, 2);
+	Plugin::options.model16UNet = getBoolSetting("Model16UNet", Plugin::options.model16UNet);
 	xefg_dp4a_port::SetUNetScale(Plugin::options.unetScale);
 	Plugin::options.fastNetworksD3d12 = getBoolSetting("FastNetworksD3D12", Plugin::options.fastNetworksD3d12);
 	Plugin::options.cudaChain = getBoolSetting("CudaChain", Plugin::options.cudaChain);
