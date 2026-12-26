@@ -6740,6 +6740,30 @@ int main()
 			CHECK(ResolveNetworkPortBackend(deg).backend == NetworkPortBackend::None);
 			auto m16 = base; m16.model = 16;
 			CHECK(ResolveNetworkPortBackend(m16).backend == NetworkPortBackend::None);
+			// Its U-Net, with the setting: on its own paths, too, but not beside the chain that RDNA 3 and 4 have
+			for (const int32_t path : { 0, 4, 5 })
+			{
+				auto unet = m16;
+				unet.runtimePath = path;
+				unet.model16UNet = true;
+				CHECK(ResolveNetworkPortBackend(unet).backend == ResolveNetworkPortBackend(base).backend && ResolveNetworkPortBackend(unet).backend != NetworkPortBackend::None);
+				unet.amdMatrixCores = true;
+				d = ResolveNetworkPortBackend(unet);
+				CHECK(d.backend == NetworkPortBackend::None && std::string_view(d.reason) == "amd_unet_chain");
+				unet.amdMatrixCores = false;
+				unet.isD3D12 = false;
+				CHECK(ResolveNetworkPortBackend(unet).backend == NetworkPortBackend::None);
+				unet.isD3D12 = true;
+				unet.portEnvDisabled = true;
+				CHECK(ResolveNetworkPortBackend(unet).backend == NetworkPortBackend::None);
+			}
+			{
+				auto other = base; // the setting says nothing about model 18
+				other.model16UNet = other.amdMatrixCores = true;
+				CHECK(ResolveNetworkPortBackend(other).backend == ResolveNetworkPortBackend(base).backend);
+				other.runtimePath = 2;
+				CHECK(ResolveNetworkPortBackend(other).backend == NetworkPortBackend::None);
+			}
 			auto vk = base; vk.isD3D12 = false;
 			CHECK(ResolveNetworkPortBackend(vk).backend == NetworkPortBackend::None);
 
@@ -6850,6 +6874,17 @@ int main()
 						}
 					CHECK(conv);
 					CHECK(unet);
+					// The smaller U-Net's sizes: even, never larger than whole, and no more than one pixel away from the share that they are
+					bool smaller = true;
+					for (uint32_t n = 4u; n <= 2160u; ++n)
+						for (const int32_t s : { 1, 2 })
+						{
+							const uint32_t is = ScaledUNetSize(n, s), four = n * (s == 1 ? 3u : 2u);
+							smaller = smaller && is % 2u == 0u && is <= n && is * 4u + 4u >= four && is * 4u <= four + 4u;
+						}
+					CHECK(smaller);
+					CHECK(ScaledUNetSize(960u, 1) == 720u && ScaledUNetSize(540u, 1) == 406u && ScaledUNetSize(960u, 2) == 480u && ScaledUNetSize(540u, 2) == 270u);
+					CHECK(ScaledUNetSize(541u, 0) == 541u && ScaledUNetSize(541u, 3) == 541u && ScaledUNetSize(1u, 2) == 1u);
 					const uint8_t blob[4]{};
 					uint32_t filled = 0u;
 					for (uint32_t i = 0u; i < xefg_dp4a_fast::kItemCount; ++i)
@@ -10235,6 +10270,23 @@ int main()
 				auto autoP = gate;
 				autoP.effectivePath = 0; // Path::Auto
 				CHECK(!ResolveVulkanDotPortGate(autoP).active);
+			}
+			// Model 16's U-Net, with the setting: on its own paths, too, but not in place of matrix cores
+			{
+				auto unet = gate;
+				unet.model = 16;
+				CHECK(!ResolveVulkanDotPortGate(unet).active);
+				unet.model16UNet = true;
+				for (const int32_t path : { 0, 4, 5 })
+				{
+					unet.effectivePath = path;
+					unet.matrixCores = false;
+					CHECK(ResolveVulkanDotPortGate(unet).active);
+					unet.matrixCores = true;
+					CHECK(!ResolveVulkanDotPortGate(unet).active && std::strcmp(ResolveVulkanDotPortGate(unet).reason, "matrix_cores") == 0);
+				}
+				unet.model = xefg_dp4a_perf::kDp4aModel;
+				CHECK(ResolveVulkanDotPortGate(unet).active);
 			}
 			{
 				auto otherModel = gate;

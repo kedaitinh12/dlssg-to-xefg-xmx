@@ -35,6 +35,7 @@ struct RunConfig
 	xefg_network_port::LinAlgShape linAlgShape = xefg_network_port::LinAlgShape::None;
 	bool linAlgRtx50 = false;
 	uint32_t dotWaveSize = 32u;
+	int32_t model = 18; // kPortedXmxModel: only the U-Net
 	bool vulkan = false;
 	const VulkanDp4aPolicy::VulkanDotTables* vulkanTables = nullptr;
 	VulkanVariantReaderFn readVulkanVariant = nullptr;
@@ -101,6 +102,19 @@ uint32_t PortedParts() noexcept;
 // one keeps the folder that was given before. The switch works while the game runs.
 void ConfigureFastNetworks(bool enabled, const std::filesystem::path& dir) noexcept;
 void SetFastNetworksMeasureSuspended(bool suspended) noexcept;
+
+// The fusion U-Net at a part of its size, on DX12 with the dot product kernels: 0 whole, 1 three quarters, 2 half (xefg_network_port::ScaledUNetSize). Works while
+// the game runs.
+void SetUNetScale(int32_t scale) noexcept;
+int32_t GetUNetModel() noexcept; // whose U-Net it has run last, 0: none yet
+// M1: as if the setting was off for the moment
+void SetUNetScaleMeasureSuspended(bool suspended) noexcept;
+void SetModel16MeasureSuspended(bool suspended) noexcept;
+struct UNetSizes
+{
+	uint32_t fullWidth, fullHeight, width, height; // XeFG's and what the last one ran at; all 0 before the first
+};
+UNetSizes GetUNetSizes() noexcept;
 struct FastNetworksStatus
 {
 	bool usable = false; // every part has its faster kernels compiled, whether or not M1 is holding them back

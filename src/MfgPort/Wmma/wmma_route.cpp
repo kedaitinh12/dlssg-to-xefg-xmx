@@ -2722,6 +2722,12 @@ bool IsRdna2() noexcept
     return gArch.load(std::memory_order_acquire) == Arch::Rdna2;
 }
 
+bool HasAmdMatrixCores() noexcept
+{
+    const auto arch = gArch.load(std::memory_order_acquire);
+    return arch == Arch::Rdna3 || arch == Arch::Rdna4;
+}
+
 bool IsRdna3() noexcept
 {
     return gArch.load(std::memory_order_acquire) == Arch::Rdna3;
@@ -3752,10 +3758,37 @@ struct ActiveFallbackFlowState
 };
 thread_local ActiveFallbackFlowState gActiveFallbackFlow{};
 
+// DP4A Performance's network port over this recording, for model 16 only the U-Net. Without the list's own functions it isn't begun and nothing is asked of it
+static void BeginNetworkPort(Recording& recording, const ListVtableOrig* original, int32_t model, uint32_t dotWaveSize, uint8_t backend,
+                             uint8_t linAlgShape, bool linAlgRtx50) noexcept
+{
+    if (!recording.list || !original)
+        return;
+    xefg_dp4a_port::CmdListOrig orig{};
+    orig.bind = original->bind;
+    orig.setRootSig = original->setRootSig;
+    orig.setRootTable = original->setRootTable;
+    orig.setConstant = original->setConstant;
+    orig.setConstants = original->setConstants;
+    orig.setRootCbv = original->setRootCbv;
+    orig.setRootSrv = original->setRootSrv;
+    orig.setRootUav = original->setRootUav;
+    orig.dispatch = original->dispatch;
+    orig.resourceBarrier = original->resourceBarrier;
+    xefg_dp4a_port::RunConfig cfg{};
+    cfg.backend = static_cast<xefg_network_port::NetworkPortBackend>(backend);
+    cfg.linAlgShape = static_cast<xefg_network_port::LinAlgShape>(linAlgShape);
+    cfg.linAlgRtx50 = linAlgRtx50;
+    cfg.dotWaveSize = dotWaveSize;
+    cfg.model = model;
+    xefg_dp4a_port::Begin(recording.list, orig, cfg);
+}
+
 void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params,
                float flowTime, uint32_t frameIndex, uint32_t frameCount, bool padSplat, bool opticalD3d12,
                uint32_t realPair, bool pairReset, bool runCleanerUi, bool runCleanerUiProbe,
-               bool cleanerUiLayer) noexcept
+               bool cleanerUiLayer, bool networkPort, uint32_t dotWaveSize, uint8_t portBackend,
+               uint8_t linAlgShape, bool linAlgRtx50) noexcept
 {
     static const bool sFlowScaleDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     auto& st = gActiveDot4;
@@ -3788,6 +3821,10 @@ void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xe
     st.recording.abBeginPass = gAbBeginPass.load(std::memory_order_acquire);
     st.recording.abEndPass = gAbEndPass.load(std::memory_order_acquire);
     PollWmmaLayerMaskFile(/*force=*/false);
+    // Not while layers are compared or left out one by one: it runs all of the U-Net's
+    st.recording.dp4aDotPort = networkPort && !st.recording.abOverrideActive && gWmmaLayerOff.load(std::memory_order_acquire) == 0u;
+    if (st.recording.dp4aDotPort)
+        BeginNetworkPort(st.recording, st.hooks.original, st.recording.model, dotWaveSize, portBackend, linAlgShape, linAlgRtx50);
     st.prevChainOriginal = gChainOriginal;
     gChainOriginal = st.recording.list ? st.hooks.original : nullptr;
     if (st.recording.list)
@@ -3809,6 +3846,8 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
     st.active = false;
     if (st.recording.opticalD3d12)
         xefg_optical_d3d12::EndExecute(st.recording.list, result == XEFGD_RESULT_SUCCESS, 0ull, 0ull);
+    if (st.recording.dp4aDotPort)
+        xefg_dp4a_port::End();
     st.vptrSwap.reset();
     gRecording = st.prevRecording;
     if (st.dumpThis)
@@ -3878,26 +3917,8 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
         (void)list->GetDevice(IID_PPV_ARGS(&dev));
         xefg_optical_d3d12::BeginExecute(context, dev.Get(), list, nullptr, frameIndex, 0ull, route, realPair, pairReset, runCleanerUi, runCleanerUiProbe, cleanerUiLayer);
     }
-    if (st.recording.list && dp4aDotPort && st.hooks.original)
-    {
-        xefg_dp4a_port::CmdListOrig dp4aOrig{};
-        dp4aOrig.bind = st.hooks.original->bind;
-        dp4aOrig.setRootSig = st.hooks.original->setRootSig;
-        dp4aOrig.setRootTable = st.hooks.original->setRootTable;
-        dp4aOrig.setConstant = st.hooks.original->setConstant;
-        dp4aOrig.setConstants = st.hooks.original->setConstants;
-        dp4aOrig.setRootCbv = st.hooks.original->setRootCbv;
-        dp4aOrig.setRootSrv = st.hooks.original->setRootSrv;
-        dp4aOrig.setRootUav = st.hooks.original->setRootUav;
-        dp4aOrig.dispatch = st.hooks.original->dispatch;
-        dp4aOrig.resourceBarrier = st.hooks.original->resourceBarrier;
-        xefg_dp4a_port::RunConfig portCfg{};
-        portCfg.backend = static_cast<xefg_network_port::NetworkPortBackend>(dp4aPortBackend);
-        portCfg.linAlgShape = static_cast<xefg_network_port::LinAlgShape>(dp4aLinAlgShape);
-        portCfg.linAlgRtx50 = dp4aLinAlgRtx50;
-        portCfg.dotWaveSize = dp4aDotWaveSize;
-        xefg_dp4a_port::Begin(st.recording.list, dp4aOrig, portCfg);
-    }
+    if (st.recording.dp4aDotPort)
+        BeginNetworkPort(st.recording, st.hooks.original, XeFG::ContextModel(context), dp4aDotWaveSize, dp4aPortBackend, dp4aLinAlgShape, dp4aLinAlgRtx50);
     st.ctxKey = reinterpret_cast<uintptr_t>(context);
     st.frameIndex = frameIndex;
     st.frameCount = frameCount;

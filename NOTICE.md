@@ -174,6 +174,12 @@ Fork arithmetic modifications in W1c (only two locations):
   how Delta-FG splits the work of those kernels and of `PortConvDot.hlsl`. Both upstream shaders are unchanged in
   `src/MfgPort/Dp4aShaders/src/`.
 
+### The U-Net at a part of its size (Delta-FG)
+- `src/MfgPort/Dp4aShaders/src/PortUNetDown.hlsl` and `PortUNetUpscale.hlsl`, the order of the passes around them in
+  `src/MfgPort/Dp4aNetworkPort.cpp` and `tools/BuildUNetScale.py`, which compiles them and the U-Net's first and last layer for buffers into
+  `PortUNetScale.h`, are after `DeltaUNetDown.hlsl`, `DeltaUNetUpscale.hlsl`, `NetworkPort.cpp` and `build_unet_scale_dxil.py` of
+  **Valarck82/Delta-FG** (Build 28 to 32, GPL-3.0).
+
 ### W1d D3D12 OpticalCompose and Build 63 Shader Optimizations (Delta-FG)
 - The scalar `total()` / `found[]` precomputed ch12/ch19 sums and 16-bit flow index optimizations in
   `third_party/delta_fg/DeltaWarpMap.comp` and `DeltaCompositionQuads.comp`, and the HLSL ports

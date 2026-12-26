@@ -2705,7 +2705,9 @@ namespace
 			vkDotPayload,
 			ExecuteGuard::IsYielded(),
 			vkDotWholeOff,
-			vkDotPortOff
+			vkDotPortOff,
+			f.model == MfgKernels::MfgModel && Plugin::options.model16UNet.load(std::memory_order_relaxed),
+			xefg_cuda::CoopMatrixActive()
 		});
 		if (f.model == MfgKernels::Dp4aModel && static_cast<int32_t>(vkEffPath) != f.dp4aPathLogged)
 		{
@@ -2782,7 +2784,7 @@ namespace
 			cleanerUiFrames = cleanerUi ? xvk::GetSharpHudStats(d.d3d.Get()).cleanerUiFrames : 0u;
 			composed = xvk::OpticalComposeCommitCount(d.d3d.Get());
 		}
-		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize);
+		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize, f.model);
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });
 		if (d.d3d)
 			xvk::SetCleanerUiPair(d.d3d.Get(), 0u); // the slots can go before the next recording

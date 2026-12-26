@@ -1482,6 +1482,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 
 	const auto hostNetPortPref = xefg_network_port::ClampBackendPref(
 		Plugin::options.networkPortBackend.load(std::memory_order_relaxed));
+	const bool hostModel16UNet = model == MfgKernels::MfgModel && Plugin::options.model16UNet.load(std::memory_order_relaxed);
 	const auto hostNetPortDecision = xefg_network_port::ResolveNetworkPortBackend({
 		static_cast<int32_t>(hostRuntimePath),
 		model,
@@ -1496,9 +1497,11 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		gHostLinAlgK16Passed.load(std::memory_order_acquire),
 		gHostLinAlgK32Passed.load(std::memory_order_acquire),
 		static_cast<xefg_network_port::LinAlgShapePref>(gHostLinAlgShapePref.load(std::memory_order_acquire)),
-		gHostLinAlgRtx50.load(std::memory_order_acquire)
+		gHostLinAlgRtx50.load(std::memory_order_acquire),
+		hostModel16UNet,
+		hostModel16UNet && xefg_wmma::HasAmdMatrixCores()
 	});
-	if (model == MfgKernels::Dp4aModel && !gHostNetworkPortLogged.exchange(true, std::memory_order_acq_rel))
+	if ((model == MfgKernels::Dp4aModel || hostModel16UNet) && !gHostNetworkPortLogged.exchange(true, std::memory_order_acq_rel))
 	{
 		Log::Info("network_port {}", xefg_network_port::FormatNetworkPortLog(hostNetPortDecision, hostNetPortPref));
 	}
@@ -1551,6 +1554,11 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		case XeFgHost::HostExecuteKind::WmmaD3D12:
 			outCtx.tryDot4 = true;
 			outCtx.padSplat = effectivePadSplat;
+			outCtx.dp4aDotPort = hostDotPortActive;
+			outCtx.dp4aDotWaveSize = hostDotWaveSize;
+			outCtx.dp4aPortBackend = hostPortBackend;
+			outCtx.dp4aLinAlgShape = hostLinAlgShape;
+			outCtx.dp4aLinAlgRtx50 = hostLinAlgRtx50;
 			outCtx.opticalD3d12 = hostOpticalD3d12;
 			gHostExecRouteKind.store(2u, std::memory_order_relaxed);
 			hasRouteWork = true;
@@ -1658,6 +1666,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		hostWantCleanerUiInit,
 		Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed),
 		Plugin::options.composeWave32.load(std::memory_order_relaxed));
+	xefg_dp4a_port::SetUNetScale(Plugin::options.unetScale.load(std::memory_order_relaxed));
 	xefg_dp4a_port::ConfigureFastNetworks(Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed),
 		MfgKernels::ProgramsDirectory() / L"delta_fg");
 	if (!s.mfgPortInstalled)

@@ -2618,7 +2618,7 @@ bool ReadVulkanDotVariant(ID3D12Device* device, const char* variantName,
 
 } // namespace
 
-bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept
+bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t model) noexcept
 {
     auto* own = Own<CommandList>(list);
     if (!own || !own->ownerDevice()) return false;
@@ -2642,6 +2642,7 @@ bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept
     xefg_dp4a_port::RunConfig cfg{};
     cfg.backend = xefg_network_port::NetworkPortBackend::DotProduct;
     cfg.dotWaveSize = waveSize;
+    cfg.model = model;
     cfg.vulkan = true;
     if (xefg_dp4a_port::HasFailedVulkanFastVariant())
         dev->DisableFastNetworksPipelineFailed();
