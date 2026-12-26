@@ -4,6 +4,7 @@
 // and OpticalD3d12StateMachine invariants).
 
 #include "HudlessColors.h"
+#include "HudByAlphaPolicy.h"
 #include "MfgPort/OpticalD3d12Policy.h"
 
 #include <algorithm>
@@ -1001,6 +1002,42 @@ void TestHudBareWatch()
 		link.SetAlone(true);
 		link.Reset(); // where the picture comes from has nothing to do with its colors
 		CHECK(link.Alone());
+	}
+	{
+		// By the shown one's alpha: it's its own source, and the pairs of the one before aren't judged with it
+		HudBareWatch watch; Gpu gpu;
+		run(watch, gpu, 60u, 4000u, 300u, 0);
+		CHECK(watch.Known());
+		watch.Restart();
+		CHECK(watch.Use() && !watch.Known() && watch.ByAlpha() == HudTier::CleanerUiBy::AlphaLooking);
+		gpu.counts[0] += 4000u; gpu.counts[2] += 4000u; // what the other one left behind
+		run(watch, gpu, 8u, 4000u, 4000u, 0);
+		CHECK(watch.Use() && !watch.Known());
+		run(watch, gpu, 60u, 4000u, 300u, 0);
+		CHECK(watch.Known() && watch.ByAlpha() == HudTier::CleanerUiBy::Alpha);
+		run(watch, gpu, 60u, 8000u, 7000u, 0);
+		CHECK(!watch.Use() && watch.ByAlpha() == HudTier::CleanerUiBy::AlphaTurnedDown);
+	}
+	{
+		// Which alpha is the one of no interface
+		HudAlphaBase alpha;
+		uint32_t counts[256]{};
+		const auto frame = [&](uint32_t base, uint32_t others, uint32_t above) { counts[base] += 10000u; counts[(base + 100u) % 256u] += others; counts[255] += above; };
+		CHECK(alpha.Base() == -1 && !alpha.Look(counts)); // nothing has been counted
+		frame(0u, 0u, 500u);
+		CHECK(!alpha.Look(counts) && alpha.Base() == -1); // once may be by half of the numbers
+		frame(0u, 0u, 500u);
+		CHECK(alpha.Look(counts) && alpha.Base() == 0 && alpha.Share() > 0.04f && alpha.Share() < 0.05f);
+		CHECK(!alpha.Look(counts) && alpha.Base() == 0);
+		frame(128u, 0u, 500u);
+		CHECK(!alpha.Look(counts) && alpha.Base() == 0);
+		frame(128u, 0u, 500u);
+		CHECK(alpha.Look(counts) && alpha.Base() == 128);
+		// All of it the same, and nothing that most has
+		for (int i = 0; i < 2; ++i) { counts[255] += 10000u; alpha.Look(counts); }
+		CHECK(alpha.Base() == -1);
+		for (int i = 0; i < 3; ++i) { for (auto& c : counts) c += 40u; alpha.Look(counts); }
+		CHECK(alpha.Base() == -1);
 	}
 	{
 		// The constants of the passes by the pictures that are made here

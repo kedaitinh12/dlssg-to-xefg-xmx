@@ -148,8 +148,8 @@ namespace
 		EXPECT(c12[0] == (3840u * 2160u * 8u)); // bytes, as DeltaSplatClear.hlsl reads it
 		EXPECT(c12[1] == 32768u);
 
-		// SlotRing 11-triplet invariants
-		static_assert(kSlotTripletCount == 11u && kSlotArgsBytes == 132u);
+		// SlotRing 12-triplet invariants
+		static_assert(kSlotTripletCount == 12u && kSlotArgsBytes == 144u);
 		SlotRing ring;
 		uint32_t slot = 0;
 		EXPECT(ring.Acquire(0, slot));

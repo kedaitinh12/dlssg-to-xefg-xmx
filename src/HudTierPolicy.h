@@ -79,7 +79,8 @@ namespace HudTier
 	// known to be of use the frames are XeFG's own. The ones after are by itself too, for what was seen in that HUDless
 	enum class CleanerUiBy : uint8_t { Itself = 0, Looking, Hudless, HudlessHasHud, HudlessLacks, HudlessOther, HudlessWrong,
 		LookingMatched, HudlessMatched, // with the shown picture's colors, which something changes after it (src/HudlessColors.h)
-		HudlessSame, HudlessTurnedDown }; // where it's the only way: it's as the frame now, or not of use, and nothing is cleaned
+		HudlessSame, HudlessTurnedDown, // where it's the only way: it's as the frame now, or not of use, and nothing is cleaned
+		AlphaLooking, Alpha, AlphaTurnedDown }; // by a picture that is made of the shown one's alpha (src/HudByAlpha.h)
 
 	inline constexpr bool GoesByHudless(CleanerUiBy by) noexcept { return by == CleanerUiBy::Hudless || by == CleanerUiBy::HudlessMatched; }
 
@@ -98,6 +99,9 @@ namespace HudTier
 		case CleanerUiBy::HudlessMatched: return "on, by the game's picture without HUD, its colors adapted to the frame's";
 		case CleanerUiBy::HudlessSame: return "waiting: the game's picture without HUD is as the frame, nothing to clean";
 		case CleanerUiBy::HudlessTurnedDown: return "waiting: the game's picture without HUD isn't of use now, nothing is cleaned";
+		case CleanerUiBy::AlphaLooking: return "on by itself, and looking at what the frame's alpha says of the HUD";
+		case CleanerUiBy::Alpha: return "on, by the frame's alpha";
+		case CleanerUiBy::AlphaTurnedDown: return "on by itself: what the frame's alpha says of the HUD isn't right";
 		default: return "on";
 		}
 	}
@@ -117,6 +121,9 @@ namespace HudTier
 		case CleanerUiBy::HudlessMatched: return "used_colors_adapted";
 		case CleanerUiBy::HudlessSame: return "as_the_frame";
 		case CleanerUiBy::HudlessTurnedDown: return "nothing_cleaned";
+		case CleanerUiBy::AlphaLooking: return "looking_at_the_alpha";
+		case CleanerUiBy::Alpha: return "alpha_used";
+		case CleanerUiBy::AlphaTurnedDown: return "alpha_not_of_use";
 		default: return "none";
 		}
 	}

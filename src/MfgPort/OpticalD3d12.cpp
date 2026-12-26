@@ -346,6 +346,8 @@ namespace
 		uint32_t bareParity = 0;
 		OpticalD3d12Policy::HudBareWatch bareWatch;
 		uint32_t bareWatchedPair = 0;
+		bool picturesByAlpha = false; // the caller's are made of the shown ones' alphas
+		bool watchedByAlpha = false;  // and those that the watch goes by
 		uint32_t bareCounts[VulkanPolicy::kHudBareCounts]{}; // the last ones that got here
 		HudTier::CleanerUiBy cleanerUiBy = HudTier::CleanerUiBy::Itself;
 
@@ -400,6 +402,7 @@ namespace
 		bool armedHudRbBare = false;
 		bool armedBare = false;       // the frame goes by the pictures,
 		bool armedBareLook = false;   // or by itself, and they are looked at
+		bool armedAlpha = false;      // they are made of the shown ones' alphas
 		bool armedMade = false;       // or by the ones that are made here
 		bool armedNothing = false;    // or by none, as the game's are the only way and aren't of use now: nothing is cleaned
 		HudTier::CleanerUiBy armedBy = HudTier::CleanerUiBy::Itself; // and what was seen of them
@@ -1947,7 +1950,7 @@ Status GetStatus() noexcept
 	// They are made with the others: up to then as far as it's known
 	s.cleanerUiByPicture = t4F1Ready ? gRt.tier4BarePsosReady.load(std::memory_order_acquire) : s.cleanerUiEnabled && gRt.blobs.tier4BareValid;
 	s.cleanerUiBy = gRt.cleanerUiBy;
-	s.cleanerUiJudges = s.cleanerUiByPicture && gHudColors.Judges(gRt.bareWatch.By());
+	s.cleanerUiJudges = s.cleanerUiByPicture && !gRt.watchedByAlpha && gHudColors.Judges(gRt.bareWatch.By());
 	s.cleanerUiCanFeed = s.cleanerUiActive && gRt.cleanerUiCanFeed;
 	if (t4Failed)
 		s.cleanerUiReason = gRt.cleanerUiGateReason;
@@ -2480,12 +2483,13 @@ bool IsCleanerUiPicture(const xefgd_resource_t& picture, uint32_t width, uint32_
 		d.SampleDesc.Count == 1u && OpticalD3d12Policy::HudPictureOf(static_cast<uint32_t>(d.Format)) != OpticalD3d12Policy::HudPicture::None;
 }
 
-void SetCleanerUiPictures(ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* olderShown, ID3D12Resource* newerShown) noexcept
+void SetCleanerUiPictures(ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* olderShown, ID3D12Resource* newerShown, bool byAlpha) noexcept
 {
 	std::lock_guard lock(gRt.mutex);
 	const bool both = older && newer, shown = olderShown && newerShown;
 	gRt.cleanerUiPictures[0] = both ? older : nullptr;
 	gRt.cleanerUiPictures[1] = both ? newer : nullptr;
+	gRt.picturesByAlpha = both && byAlpha;
 	gRt.cleanerUiShown[0] = shown ? olderShown : nullptr;
 	gRt.cleanerUiShown[1] = shown ? newerShown : nullptr;
 }
@@ -3169,26 +3173,33 @@ bool OnDispatch(
 				? PicturesLocked(w[38], w[39], fed ? gRt.shownView : dFrameA.viewFormat, fed ? gRt.shownView : dFrameB.viewFormat) : OpticalD3d12Policy::HudPicture::None;
 			const bool given = picture != OpticalD3d12Policy::HudPicture::None;
 			auto& watch = gRt.bareWatch;
+			const bool byAlpha = given && gRt.picturesByAlpha;
+			if (given && std::exchange(gRt.watchedByAlpha, byAlpha) != byAlpha)
+				watch.Restart();
 			if (given && gRt.bareWatchedPair != gRt.execRealPair)
 			{
 				gRt.bareWatchedPair = gRt.execRealPair;
-				const bool news = watch.Pair(gRt.bareCounts, hudTilesX * hudTilesY, gHudColors.Now() == OpticalD3d12Policy::HudColorsLink::State::Matched, gHudColors.Alone());
-				if (news)
+				const bool news = watch.Pair(gRt.bareCounts, hudTilesX * hudTilesY, 
+					!byAlpha && gHudColors.Now() == OpticalD3d12Policy::HudColorsLink::State::Matched, !byAlpha && gHudColors.Alone());
+				if (news && !byAlpha)
 					gHudColors.Judged(watch);
 				if (news && (!watch.Refused() || std::has_single_bit(watch.Refusals()))) // each one at first, then less and less often
 				{
 					char buf[160]{};
 					std::snprintf(buf, sizeof(buf), R"({"state":"%s","differs":%u,"as_frame_before":%u,"as_frame_after":%u,"with_the_scene":%u})",
-						HudTier::CleanerUiByName(watch.By()), watch.Share(), watch.Late(), watch.Early(), watch.Along());
+						HudTier::CleanerUiByName(byAlpha ? watch.ByAlpha() : watch.By()), watch.Share(), watch.Late(), watch.Early(), watch.Along());
 					EmitLog("cleaner_ui_image", buf);
 				}
 			}
 			// Where the game's picture is the only way, looking at one that wasn't of use goes the same way as using it: nothing is cleaned by it
-			const bool alone = wantCleanerUiActive && gHudColors.Alone();
-			const bool byPicture = given && (watch.Use() || (alone && watch.Look()));
-			const bool look = given && !byPicture && watch.Look();
+			// By the shown one's alpha it's the other way around: until it's known to be of use, the interface is found without it
+			const bool alone = wantCleanerUiActive && !byAlpha && gHudColors.Alone();
+			const bool byPicture = given && (byAlpha ? watch.Use() && watch.Known() : watch.Use() || (alone && watch.Look()));
+			const bool look = given && !byPicture && (watch.Look() || (byAlpha && watch.Use()));
+			gRt.armedAlpha = byAlpha && byPicture;
 			const bool nothing = alone && !byPicture;
-			gRt.armedBy = nothing || (alone && !watch.Use()) ? HudTier::CleanerUiBy::HudlessTurnedDown : given ? watch.By() : HudTier::CleanerUiBy::Itself;
+			gRt.armedBy = nothing || (alone && !watch.Use()) ? HudTier::CleanerUiBy::HudlessTurnedDown : 
+				byAlpha ? watch.ByAlpha() : given ? watch.By() : HudTier::CleanerUiBy::Itself;
 
 			const bool wantLayer = wantCleanerUiActive && !byPicture && !nothing && gRt.execCleanerUiLayer &&
 			                       gRt.tier4F2PsosReady.load(std::memory_order_acquire) &&
@@ -3558,10 +3569,10 @@ bool OnDispatch(
 			{
 				// The tiles where the frames aren't as the ones without interface, and which ones each composition gets
 				ID3D12Resource* const tiles = gRt.hudMadeTiles[hudCurrParity].Get();
-				ID3D12Resource* const small = gRt.hudMadeSmall[hudCurrParity].Get();
+				ID3D12Resource* const smalls = gRt.hudMadeSmall[hudCurrParity].Get();
 				EmitSingleUavBarrier(list, cb, gRt.hudMadeLists.Get());
 				cb.setRootUav(list, 10u, gRt.hudMadeSmall[hudPrevParity]->GetGPUVirtualAddress());
-				cb.setRootUav(list, 11u, small->GetGPUVirtualAddress());
+				cb.setRootUav(list, 11u, smalls->GetGPUVirtualAddress());
 				cb.setRootUav(list, 12u, gRt.hudWays[hudCurrParity]->GetGPUVirtualAddress());
 				cb.setRootUav(list, 13u, gRt.hudMadeLists->GetGPUVirtualAddress());
 				cb.setRootUav(list, 14u, dummyGpu);
@@ -3578,7 +3589,7 @@ bool OnDispatch(
 					cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, gRt.uploadRing.Get(),
 						slotOffset + kOffArgsBase + OpticalD3d12Policy::SlotTripletByteOffset(OpticalD3d12Policy::SlotTriplet::Mask), nullptr, 0u);
 					EmitSingleUavBarrier(list, cb, tiles);
-					EmitSingleUavBarrier(list, cb, small);
+					EmitSingleUavBarrier(list, cb, smalls);
 					EmitSingleUavBarrier(list, cb, gRt.hudMadeLists.Get());
 				}
 				cb.setPso(list, gRt.psoBare.tiles.Get());
@@ -3821,7 +3832,9 @@ bool OnDispatch(
 
 			if (byPicture || byMade)
 			{
-				cb.setPso(list, byMade ? gRt.psoMade.compose.Get() : gRt.psoBare.compose.Get());
+				// The ones by the alpha say as well where the scene behind the interface isn't known
+				const bool tells = byMade || (gRt.armedAlpha && gRt.tier4MadePsosReady.load(std::memory_order_acquire));
+				cb.setPso(list, tells ? gRt.psoMade.compose.Get() : gRt.psoBare.compose.Get());
 				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, lists, 32u, nullptr, 0u);
 			}
 			else if (gRt.armedHudUseLayer && gRt.psoComposeQuadsLayer)
@@ -3952,7 +3965,7 @@ bool OnDispatch(
 				}
 				if (gRt.cleanerUiCommits++ == 0u)
 					EmitLog("cleaner_ui", std::string(R"({"state":"active","reason":"first_commit","layer":)") + (gRt.armedHudUseLayer ? "true" : "false") +
-						(gRt.armedBare ? R"(,"by":"hudless"})" : gRt.armedMade ? R"(,"by":"made"})" : R"(,"by":"itself"})"));
+						(gRt.armedAlpha ? R"(,"by":"alpha"})" : gRt.armedBare ? R"(,"by":"hudless"})" : gRt.armedMade ? R"(,"by":"made"})" : R"(,"by":"itself"})"));
 				if (gRt.armedHudUseLayer)
 					++gRt.cleanerUiLayerCommits;
 				if (!gRt.cleanerUiLatchArmed && !gRt.cleanerUiLatchCleared)

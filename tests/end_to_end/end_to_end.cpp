@@ -4,7 +4,7 @@
 // is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-frames 1]
-//              [-hudless] [-colors] [-names] [-pan 12,4] [-status text]... [-settle 60] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
+//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-status text]... [-settle 60] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
 //              [-debug] [-gbv]
 //
 // -set       a setting by its name in OptiScaler.ini. The dll reads them once, so a run each
@@ -12,6 +12,7 @@
 // -save      the frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
 // -better    fails unless they are nearer to the real ones than this: everywhere, near the interface, around the disc
 // -menu      all that the menu says
+// -alpha     how much of a pixel the interface covers is in the frame's alpha, as some engines leave it. Without, it's opaque
 // -colors    something changes the colors of the frame after the picture without interface, as ReShade's effects do
 // -names     and names over things of the scene, which go where it goes
 // -pan       how far the scene goes with each frame of the game's, in pixels: two even numbers
@@ -116,7 +117,7 @@ struct Scene
 {
 	int W = 640, H = 360;
 	double pan[2] = { 12.0, 4.0 }, disc[2] = { -16.0, 4.0 };
-	bool names = false, colors = false;
+	bool names = false, colors = false, alpha = false;
 
 	double Radius() const { return H / 6.0; }
 	bool InDisc(double x, double y, double t) const
@@ -172,9 +173,9 @@ struct Scene
 	}
 };
 
-uint32_t Pack(const float* rgb, bool eight)
+uint32_t Pack(const float* rgb, bool eight, float alpha = 1.0f)
 {
-	uint32_t v = eight ? 0xFF000000u : 0xC0000000u;
+	uint32_t v = static_cast<uint32_t>(std::lround(alpha * (eight ? 255.0f : 3.0f))) << (eight ? 24 : 30);
 	const float most = eight ? 255.0f : 1023.0f;
 	for (int i = 0; i < 3; ++i)
 		v |= static_cast<uint32_t>(std::lround(std::clamp(rgb[i], 0.0f, 1.0f) * most)) << (i * (eight ? 8 : 10));
@@ -195,7 +196,7 @@ std::vector<uint32_t> Picture(const Scene& s, double t, bool eight, bool withInt
 			if (a > 0.0f)
 				for (int i = 0; i < 3; ++i) c[i] += (ui[i] - c[i]) * a;
 			if (shown) s.Shown(c);
-			out[size_t(y) * s.W + x] = Pack(c, eight);
+			out[size_t(y) * s.W + x] = Pack(c, eight, s.alpha && withInterface ? a : 1.0f);
 		}
 	return out;
 }
@@ -244,6 +245,7 @@ int main(int argc, char** argv)
 		else if (a == "-depth") normal = std::string(next()) == "normal";
 		else if (a == "-frames") frames = static_cast<uint32_t>(std::clamp(std::atoi(next()), 1, 3));
 		else if (a == "-hudless") hudless = true;
+		else if (a == "-alpha") scene.alpha = true;
 		else if (a == "-colors") scene.colors = true;
 		else if (a == "-names") scene.names = true;
 		else if (a == "-pan") { if (std::sscanf(next(), "%lf,%lf", &scene.pan[0], &scene.pan[1]) != 2) return 2; }

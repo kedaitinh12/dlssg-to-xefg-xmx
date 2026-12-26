@@ -5,6 +5,7 @@
 
 #include "../HudTierPass.h"
 #include "../HudTierPolicy.h"
+#include "../HudByAlpha.h"
 #include "../HudlessMatch.h"
 #include "../Log.h"
 #include "../MfgKernels.h"
@@ -853,6 +854,8 @@ struct HostHudTierRuntime
 	bool cleanerUiFeeds = false; // XeFG gets the pictures without interface in place of the shown ones in this pair
 	bool cleanerUiWaits = false; // for the other picture without interface of the pair
 	HudlessMatch match;
+	HudByAlpha byAlpha;
+	Microsoft::WRL::ComPtr<ID3D12Resource> ofAlpha[2]; // the pair's pictures without interface by the shown ones' alphas, where there are no others
 	Microsoft::WRL::ComPtr<ID3D12Resource> adapted[2]; // the pair's pictures with the shown ones' colors, where something changes them afterwards
 	ID3D12Resource* adaptedOf = nullptr; // the shown picture of the newer one. Only compared
 	FineFlow::OfPair flowSize;
@@ -1082,6 +1085,7 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 			// Both pictures have the game's colors, or both the shown ones'
 			auto& colors = xefg_optical_d3d12::CleanerUiColors();
 			colors.SetAlone(false); // it's OptiScaler's here, wherever that has it from
+			const bool goesOn = rt.adaptedOf == prevBbRes && params->next.resetHistory == 0u;
 			rt.adapted[0] = rt.adaptedOf == prevBbRes ? std::move(rt.adapted[1]) : nullptr;
 			rt.adapted[1].Reset();
 			rt.adaptedOf = bbRes;
@@ -1095,6 +1099,29 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 			sameColors = (rt.adapted[0] != nullptr) == (rt.adapted[1] != nullptr);
 			if (sameColors && rt.adapted[1])
 				colors.MatchedPair();
+			rt.ofAlpha[0] = goesOn ? std::move(rt.ofAlpha[1]) : nullptr;
+			rt.ofAlpha[1].Reset();
+			if (const auto& vectors = params->next.motionVectors; Plugin::options.hudByAlpha.load(std::memory_order_relaxed) && !rawHudless &&
+				rt.lastDecision.runCleanerUi && vectors.pResource)
+			{
+				HudByAlpha::Input in{};
+				in.shown = bbRes;
+				in.shownBefore = rt.ofAlpha[0] ? prevBbRes : nullptr;
+				in.before = rt.ofAlpha[0].Get();
+				in.vectors = vectors.pResource;
+				in.vectorBase[0] = vectors.base.x;
+				in.vectorBase[1] = vectors.base.y;
+				in.vectorSize[0] = in.rendered[0] = vectors.size.x;
+				in.vectorSize[1] = in.rendered[1] = vectors.size.y;
+				in.vectorScale[0] = params->next.motionVectorScale[0];
+				in.vectorScale[1] = params->next.motionVectorScale[1];
+				in.width = resIn.bbTexWidth;
+				in.height = resIn.bbTexHeight;
+				bool recorded = false;
+				rt.ofAlpha[1] = rt.byAlpha.Record(dev.Get(), cmdList, in, recorded);
+				if (recorded)
+					RestoreXeFgDescriptorHeap(cmdList, params->pDescriptorHeap);
+			}
 		}
 		rt.cleanerUiWaits = rt.cleanerUiWait.Wait(olderFits && sameColors, newerFits) && rt.lastDecision.cleanerUiByImage;
 		// Once they are known to be of use, XeFG's networks work on them (as FrameGenerator)
@@ -1138,6 +1165,12 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 	{
 		outCtx.cleanerUiPictures[0] = adapted ? rt.adapted[0].Get() : params->prev.hudlessColor.pResource;
 		outCtx.cleanerUiPictures[1] = adapted ? rt.adapted[1].Get() : params->next.hudlessColor.pResource;
+	}
+	else if (rt.lastDecision.runCleanerUi && !rt.lastDecision.cleanerUiByImage && rt.ofAlpha[0] && rt.ofAlpha[1])
+	{
+		outCtx.cleanerUiPictures[0] = rt.ofAlpha[0].Get();
+		outCtx.cleanerUiPictures[1] = rt.ofAlpha[1].Get();
+		outCtx.cleanerUiPicturesByAlpha = true;
 	}
 
 	XeFgHost::HostHudPlanInput planIn{};

@@ -198,8 +198,9 @@ namespace xefg_optical_d3d12
 	// them. They are the caller's: none again after it (ExecuteGuard)
 	// olderShown, newerShown: XeFG has these pictures in place of the shown ones, which only this mod's compositions get then (Status's
 	// cleanerUiCanFeed). An output that isn't one of them, by Status's committed, has no interface
+	// byAlpha: they aren't the game's, but made of the shown ones' alphas (src/HudByAlpha.h)
 	void SetCleanerUiPictures(ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* olderShown = nullptr,
-		ID3D12Resource* newerShown = nullptr) noexcept;
+		ID3D12Resource* newerShown = nullptr, bool byAlpha = false) noexcept;
 
 	void EndExecute(ID3D12GraphicsCommandList* list, bool succeeded, uint64_t completedFence, uint64_t signalFence) noexcept;
 	void OnSetDescriptorHeap(ID3D12GraphicsCommandList* list, ID3D12DescriptorHeap* cbvSrvUavHeap) noexcept;

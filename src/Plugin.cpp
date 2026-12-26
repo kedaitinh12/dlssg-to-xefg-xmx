@@ -16,6 +16,7 @@
 #include "MfgPort/Cuda/cuda_route.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "HudTierPolicy.h"
+#include "HudByAlpha.h"
 #include "HudlessMatch.h"
 #include "MvEdgeFixPolicy.h"
 #include "AmdFlipMeterReg.h"
@@ -1790,6 +1791,29 @@ namespace
 					   "this mod. If the game crashes while it's in use, it stays off the next time. Turned on after the game was\n"
 					   "started without it, it needs a game restart.");
 
+			bool hudByAlpha = Plugin::options.hudByAlpha;
+			const bool byAlphaDisabled = isVulkan || !Plugin::CleanerUiMayRun();
+			{
+				ScopedDisable dis(byAlphaDisabled);
+				if (api->Checkbox(isVulkan ? "HUD by the frame's alpha (experimental) (DX12 only)" : byAlphaDisabled ? "HUD by the frame's alpha (experimental) (needs Cleaner UI)"
+					: "HUD by the frame's alpha (experimental)", &hudByAlpha))
+				{
+					Plugin::options.hudByAlpha = hudByAlpha;
+					api->SetBool(self, "HudByAlpha", hudByAlpha);
+				}
+			}
+			if (hudByAlpha && !byAlphaDisabled)
+			{
+				const int32_t base = HudByAlpha::Base();
+				api->SameLine();
+				api->TextDisabled(base == -2 ? "[waiting: only for a game that gives no picture without HUD]" : base == -1 ? "[the alpha doesn't tell where the HUD is]" :
+					"[the alpha tells where the HUD is]");
+			}
+			HelpMarker("Off by default. For games that give no picture without their HUD: some, as many with Unreal Engine, leave in\n"
+					   "the frame's alpha how much of each pixel the HUD covers. Cleaner UI then finds the HUD by that, once it has seen\n"
+					   "that it's right, and what is next to the option above says so. It costs a bit more GPU time per real frame.\n"
+					   "Where the alpha doesn't tell, Cleaner UI goes on as without it.");
+
 			bool hudAlpha = Plugin::options.hudAlphaComposite;
 			const bool hudAlphaDisabled = !hudlessUi;
 			{
@@ -2684,7 +2708,7 @@ namespace
 			static const char* const kAllKeys[] = {
 				"NetworkPath", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
-				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite",
+				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
@@ -2762,6 +2786,7 @@ namespace
 			Log::SetEnabled(true);
 			Log::SetCrashMiniDumpEnabled(false);
 			Plugin::options.hudAlphaComposite = false;
+			Plugin::options.hudByAlpha = false;
 			Plugin::options.hudDebugMagenta = false;
 			Plugin::options.hudDebugAlphaGray = false;
 			Plugin::options.debugHideHudless = false;
@@ -3180,6 +3205,20 @@ void Plugin::ApplyEnvOverrides() noexcept
 		}
 	}
 
+	if (readEnvAscii(L"XEFG_HUD_BY_ALPHA", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.hudByAlpha.store(*parsed, std::memory_order_relaxed);
+			appendField("hud_by_alpha", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_HUD_BY_ALPHA", raw);
+		}
+	}
+
 	if (readEnvAscii(L"XEFG_HUD_ALPHA", raw))
 	{
 		bool invalid = false;
@@ -3593,6 +3632,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		Plugin::options.cleanerUiLayer = cleanerUiLayer;
 	}
 	Plugin::options.hudAlphaComposite = getBoolSetting("HudAlphaComposite", false);
+	Plugin::options.hudByAlpha = getBoolSetting("HudByAlpha", false);
 	Plugin::options.toneMapMatchMode = std::clamp(getIntSetting("ToneMapMatchMode", 0), 0, 2);
 	Plugin::options.ignoreGameReset = getBoolSetting("IgnoreGameReset", Plugin::options.ignoreGameReset);
 	{

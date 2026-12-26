@@ -97,6 +97,7 @@ struct CallContext
 	bool runCleanerUiProbe = false;
 	bool cleanerUiLayer = true;
 	ID3D12Resource* cleanerUiPictures[2]{}; // xefg_optical_d3d12::SetCleanerUiPictures
+	bool cleanerUiPicturesByAlpha = false;  // and whether they are HudByAlpha's
 	ID3D12Resource* cleanerUiShown[2]{};    // the same, if XeFG has the ones above in their place
 	uint64_t composedBefore = 0;            // host route: this mod's compositions up to this Execute
 	uint64_t cleanerUiFramesBefore = 0; // host route: whether this Execute had Cleaner UI in it
@@ -160,7 +161,8 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 	const xefgd_exec_params_t* params) noexcept
 {
 	if (ctx.opticalD3d12)
-		xefg_optical_d3d12::SetCleanerUiPictures(ctx.cleanerUiPictures[0], ctx.cleanerUiPictures[1], ctx.cleanerUiShown[0], ctx.cleanerUiShown[1]);
+		xefg_optical_d3d12::SetCleanerUiPictures(ctx.cleanerUiPictures[0], ctx.cleanerUiPictures[1], ctx.cleanerUiShown[0], ctx.cleanerUiShown[1],
+			ctx.cleanerUiPicturesByAlpha);
 	if (ctx.adoptCuda)
 	{
 		xefg_cuda::Adopt(cmdList);

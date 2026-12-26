@@ -376,6 +376,9 @@ namespace OpticalD3d12Policy
 		bool Pair(const volatile uint32_t* counts, uint32_t tiles, bool matched = false, bool alone = false) noexcept
 		{
 			alone_ = alone;
+			if (starts_)
+				last_ = Counts{ counts[0], counts[1], counts[2], counts[3], counts[10], counts[11] };
+			starts_ = false;
 			const Counts now{ counts[0], counts[1], counts[2], counts[3], counts[10], counts[11] };
 			const bool used = use_, knew = known_, same = same_;
 			refused_ = false;
@@ -414,6 +417,13 @@ namespace OpticalD3d12Policy
 			return use_ != used || known_ != knew || same_ != same || refused_;
 		}
 
+		// The pictures come from somewhere else now, and the pairs on their way were still with the others
+		void Restart() noexcept
+		{
+			*this = HudBareWatch{};
+			settles_ = starts_ = true;
+		}
+
 		bool Use() const noexcept { return use_; }     // the pair goes by the picture, once it's known
 		bool Look() const noexcept { return look_; }   // or it doesn't, and its picture is to be looked at
 		bool Known() const noexcept { return known_; } // that it's of use
@@ -439,6 +449,13 @@ namespace OpticalD3d12Policy
 			if (use_ || matched_)
 				return matched_ ? Is::LookingMatched : Is::Looking;
 			return lacks_ ? Is::HudlessLacks : !share_ ? Is::HudlessHasHud : late_ > 50u || early_ > 50u ? Is::HudlessOther : Is::HudlessWrong;
+		}
+
+		// The same where it's one that is made of the shown one's alpha
+		HudTier::CleanerUiBy ByAlpha() const noexcept
+		{
+			using Is = HudTier::CleanerUiBy;
+			return use_ && known_ ? Is::Alpha : use_ ? Is::AlphaLooking : Is::AlphaTurnedDown;
 		}
 
 	private:
@@ -522,6 +539,7 @@ namespace OpticalD3d12Policy
 		Counts last_{};
 		bool use_ = true, look_ = false, known_ = false, lacks_ = false, refused_ = false, matched_ = false, differs_ = false, same_ = false, alone_ = false;
 		bool settles_ = false; // the picture has been another one for a moment
+		bool starts_ = false;  // and what has been counted by now is of the one before
 		uint32_t share_ = 0u, late_ = 0u, early_ = 0u, along_ = 0u, bad_ = 0u, good_ = 0u, wait_ = kFirstWait, left_ = 0u, calm_ = 0u;
 		uint32_t refusals_ = 0u;
 		int32_t strays_ = 0;

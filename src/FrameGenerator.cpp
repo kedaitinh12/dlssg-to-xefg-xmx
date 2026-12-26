@@ -4402,6 +4402,32 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		resetMask |= FgResetPolicy::kHudlessMismatch;
 
 	context->pairValid = captured && previous.valid && !reset && !inUiCooldown && !hudlessMismatch;
+	// Where the game gives no picture without interface, the shown one's alpha may tell where that is
+	frame.alphaHudless.Reset();
+	if (Plugin::options.hudByAlpha.load(std::memory_order_relaxed) && captured && !vkd3dInterop && !rawHudless && hudDecision.runCleanerUi &&
+		isWhole(kBackbufferSubrect, backbuffer) && frame.backbuffer && frame.mvecs)
+	{
+		const auto drawn = Subrect(params, kMVecsSubrect, mvecs).size;
+		const bool goesOn = context->pairValid && previous.alphaHudless && previous.backbuffer;
+		HudByAlpha::Input in{};
+		in.shown = frame.backbuffer.Get();
+		in.shownBefore = goesOn ? previous.backbuffer.Get() : nullptr;
+		in.before = goesOn ? previous.alphaHudless.Get() : nullptr;
+		in.vectors = frame.mvecs.Get();
+		in.vectorBase[0] = data.motionVectors.base.x;
+		in.vectorBase[1] = data.motionVectors.base.y;
+		in.vectorSize[0] = data.motionVectors.size.x;
+		in.vectorSize[1] = data.motionVectors.size.y;
+		in.vectorScale[0] = data.motionVectorScale[0];
+		in.vectorScale[1] = data.motionVectorScale[1];
+		in.rendered[0] = drawn.x;
+		in.rendered[1] = drawn.y;
+		in.width = settings.width;
+		in.height = settings.height;
+		bool recorded = false;
+		frame.alphaHudless = hudByAlpha.Record(device.Get(), cmdList, in, recorded);
+	}
+
 	// Both pictures have the game's colors, or both the shown ones'
 	const bool sameColors = (previous.adaptedHudless != nullptr) == (frame.adaptedHudless != nullptr);
 	cleanerUiWaits = cleanerUiWait.Wait(previous.hudlessWhole && sameColors, frame.hudlessWhole) && hudDecision.cleanerUiByImage;
@@ -5194,6 +5220,12 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 				guardCtx.cleanerUiShown[0] = older.backbuffer.Get();
 				guardCtx.cleanerUiShown[1] = newer.backbuffer.Get();
 			}
+		}
+		else if (guardCtx.runCleanerUi && !hudDecision.cleanerUiByImage && context->pairValid && older.alphaHudless && newer.alphaHudless)
+		{
+			guardCtx.cleanerUiPictures[0] = older.alphaHudless.Get();
+			guardCtx.cleanerUiPictures[1] = newer.alphaHudless.Get();
+			guardCtx.cleanerUiPicturesByAlpha = true;
 		}
 		guardCtx.runCleanerUiProbe = !vkd3dInterop && hudDecision.runCleanerUiProbe;
 		guardCtx.cleanerUiLayer = Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed);

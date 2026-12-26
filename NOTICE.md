@@ -235,6 +235,12 @@ Fork arithmetic modifications in W1c (only two locations):
   `EarlyLoader::HudlessFromNvngx`) and when changed colors are learnt again (`src/HudlessMatch.cpp`) follow its `TunedNative.inl`, `TunedOptical.inl`, `TunedMap.h`,
   `FrameGenerator.cpp`, `Plugin.cpp` and `TunedMatch.inl` of the same version.
 
+### Cleaner UI by the frame's alpha (upstream dlssg-to-xefg after build 28)
+
+- `src/HudByAlpha.{h,cpp}` and `src/HudByAlphaPolicy.h`, which make a picture without interface from the shown one's alpha and the motion vectors, are
+  `MakeBare`, `ReadAlpha` and `shaders/UiBare.hlsl` of **dlssg-to-xefg** by **FakeMichau** (commit `6ecb166`, GPL-3.0), as is `src/MfgPort/HdrConvert.{hlsl,h}`, which
+  keeps the alpha for it. That the picture then goes through Cleaner UI's own passes, and its alpha says what is known, are this mod's.
+
 ### Padded splat and half-size inputs (upstream dlssg-to-xefg after build 25)
 - `src/MfgPort/XeFGSplatPadded.{hlsl,h}` with the version for inverted depth (`XeFGSplatPaddedInverted.h`) and `src/MfgPort/HalfInputs.{hlsl,h}` for
   inputs smaller than the output are those of **dlssg-to-xefg** by **FakeMichau** (commit `ba2f839`, GPL-3.0).

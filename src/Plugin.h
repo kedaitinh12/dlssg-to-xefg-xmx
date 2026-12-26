@@ -123,6 +123,8 @@ namespace Plugin
 		std::atomic<int32_t> toneMapMatchMode = 0;
 		// Opt-in Tier 2 continuous HUD alpha blending (v17r108 H1, OFF by default; overridden by XEFG_HUD_ALPHA)
 		std::atomic_bool hudAlphaComposite = false;
+		// Cleaner UI in a game that gives no picture without interface: by the shown one's alpha, where that tells (HudByAlpha, XEFG_HUD_BY_ALPHA)
+		std::atomic_bool hudByAlpha = false;
 		// Debug overlay (not saved): paints detected Tier 2 / Tier 3 HUD mask pixels magenta
 		std::atomic_bool hudDebugMagenta = false;
 		// Debug overlay (not saved): renders Tier 2 continuous HUD alpha coverage as grayscale (0..1)
