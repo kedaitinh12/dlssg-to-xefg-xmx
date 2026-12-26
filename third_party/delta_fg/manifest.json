@@ -695,12 +695,12 @@
     },
     "DeltaHudMask": {
       "spv_file": "DeltaHudMask.spv",
-      "spv_sha256": "1e4821bed97c5dc3196f2aeee117bbbe6272c00953bd2122022e01a5d36da383",
-      "bytes": 21992,
+      "spv_sha256": "e5493039925f5d6cbf131bd2c50e75b678c5f69d0073dbcb0217e17bf20004c5",
+      "bytes": 24064,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHud.comp",
-      "source_commit": "2de78a5",
+      "source_commit": "ca63177",
       "defines": [
         "SMALL"
       ],
@@ -756,12 +756,12 @@
     },
     "DeltaHudLayer": {
       "spv_file": "DeltaHudLayer.spv",
-      "spv_sha256": "41db9d94ec6ca2edf95bcfe4315a064709fc4d4857090782104f2c95bc9e5ab5",
-      "bytes": 26568,
+      "spv_sha256": "32da143419bc2c0719a59ca032076c799b38fe6cc14219aafe4d67933e63cf9a",
+      "bytes": 30352,
       "push_constant_bytes": 192,
       "local_size": "16x16x1",
       "source": "build80/DeltaHudLayer.comp",
-      "source_commit": "2de78a5",
+      "source_commit": "ca63177",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [

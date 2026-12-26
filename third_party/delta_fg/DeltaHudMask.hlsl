@@ -51,6 +51,8 @@ static const float HudAgain = 0.3f;
 static const float HudDenied = 0.3f;
 static const float HudChanged = 0.08f;
 static const float HudIdle = 0.04f;
+static const float HudHides = 0.35f; // of the scene, in what hides it
+static const float HudOwn = 0.03f;   // how much its color may differ
 static const float HudGone = 0.06f; // color that interface doesn't change by, whatever there is behind
 // Interface that covers a flat area ends at an edge: from one pixel to the next, more than HudDrop of it goes. It's looked for by halving the
 // way to where the vectors lead, until what is left is HudFine pixels or after so many halvings
@@ -286,6 +288,17 @@ float2 hudFind(int2 id, int2 maskDims, out bool held)
         }
         const float moved = smoothstep(2.0f, 5.0f, (stillError + HudNoise) / (min(olderError, newerError) + HudNoise));
         const float sumVal = min(was + HudAgain * now - HudDenied * moved * (1.0f - now) - HudIdle, 1.0f);
+        [branch] if (origin.z != 0u)
+        {
+            // Over a scene of its own color nothing tells it: what hides the scene and is seen as its layer says is still there
+            const float4 own = sampleLayerHalf4Bilinear(layerPrev, p * size.zw, int2(limit.xy));
+            [branch] if (own.w >= 0.0f && own.w < HudHides)
+            {
+                const float3 seen = frameB.SampleLevel(bilinear, p * inverse.zw, 0.0f).xyz;
+                if (all(seen > own.xyz - HudOwn) && all(seen < own.xyz + own.w + HudOwn))
+                    return hudRemembered(max(sumVal, was));
+            }
+        }
         if (sumVal > HudFound)
             return hudRemembered(sumVal);
     }
