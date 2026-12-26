@@ -1,0 +1,518 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// What of NGX's inputs is what of the runtime's is after OpenRR's own plugin for OptiScaler (asi/src/rr_asi_main.cpp of OpenRR 0.2.3, Copyright (c) 2026
+// OpenNR, GPL-3.0-or-later). The runtime puts its work onto the game's own command list. It isn't told when lists and allocators are reset, so it takes
+// a recording for over by its age, as it does for each caller that doesn't.
+#include "OpenRr.h"
+#include "RrHost.h"
+
+#include "../Log.h"
+#include "../Util.h"
+
+#include "../../third_party/openrr/opennr_rr_api.h"
+
+#include <wrl/client.h>
+
+#include <cstring>
+#include <iterator>
+#include <memory>
+#include <mutex>
+#include <utility>
+
+using Microsoft::WRL::ComPtr;
+
+namespace open_rr
+{
+namespace
+{
+constexpr uint64_t kStillInUse = 3000u; // ms, after which the graphics card isn't at anything that has been let go
+constexpr uint64_t kPause = 250u;       // ms without a picture, after which the last one says nothing of the next
+
+struct Feature;
+struct Gone
+{
+	uint64_t at = 0u;
+	std::unique_ptr<Feature> what;
+};
+// Never taken down: Direct3D may be gone by the time that a dll's own things are
+struct All
+{
+	std::mutex mutex;
+	Status status;
+	std::wstring network; // the nvngx_dlssd.dll that the runtime takes
+	std::vector<Gone> gone;
+	std::vector<std::unique_ptr<Feature>> features;
+};
+All& all = *new All;
+
+// ---- The runtime ----------------------------------------------------------------------------------------------------------------------------
+
+struct Runtime
+{
+	OnrRrApi4 api{};
+	decltype(&OnrRrSetFastMode) setMode = nullptr; // an older one has none
+
+	const OnrRrApi& First() const noexcept { return api.v3.v2.v1; }
+	// It stays loaded
+	bool Load(std::string& why)
+	{
+		if (First().Create)
+			return true;
+		const auto path = rr::Find(L"OpenNrRrRuntime.dll");
+		const HMODULE dll = path.empty() ? nullptr : LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+		if (!dll)
+			return why = path.empty() ? "OpenNrRrRuntime.dll isn't beside the mod or OptiScaler" : "OpenNrRrRuntime.dll doesn't load", false;
+		const auto get = reinterpret_cast<PFN_OnrRrGetApi>(reinterpret_cast<void*>(GetProcAddress(dll, "OnrRrGetApi")));
+		OnrRrApi4 a{};
+		const OnrRrApi& f = a.v3.v2.v1;
+		if (!get || get(ONR_RR_ABI_VERSION_4, &a.v3.v2.v1) != ONR_RR_OK || !f.Check || !f.Create || !f.Destroy || !f.GetInfo || !f.GetLastError || !a.GetBackend || !a.Record)
+			return why = "this OpenNrRrRuntime.dll is too old: this mod was written for OpenRR 0.2.3", false;
+		setMode = reinterpret_cast<decltype(setMode)>(reinterpret_cast<void*>(GetProcAddress(dll, "OnrRrSetFastMode")));
+		api = a;
+		return true;
+	}
+	std::string Error() const
+	{
+		char text[512]{};
+		First().GetLastError(text, sizeof(text));
+		return text;
+	}
+};
+Runtime runtime;
+
+// Where games have it. The runtime only takes some versions, so the first one isn't always it
+std::vector<std::filesystem::path> Networks()
+{
+	constexpr const wchar_t* kFile = L"nvngx_dlssd.dll";
+	std::vector<std::filesystem::path> found;
+	std::error_code error;
+	const auto add = [&](const std::filesystem::path& p) {
+		if (std::filesystem::is_regular_file(p, error) && std::find(found.begin(), found.end(), p) == found.end())
+			found.push_back(p);
+	};
+	const auto folders = rr::PlayersFolders();
+	for (const auto& folder : folders)
+	{
+		add(folder / L"opennr-rr" / kFile);
+		add(folder / kFile);
+		add(folder / L"streamline" / kFile);
+	}
+	wchar_t path[MAX_PATH]{};
+	if (const HMODULE loaded = GetModuleHandleW(kFile); loaded && GetModuleFileNameW(loaded, path, MAX_PATH) - 1u < MAX_PATH - 1u)
+		add(path);
+	if (GetModuleFileNameW(nullptr, path, MAX_PATH) - 1u >= MAX_PATH - 1u)
+		return found;
+	const auto under = [&](const std::filesystem::path& root, int deep) {
+		std::filesystem::recursive_directory_iterator i(root, std::filesystem::directory_options::skip_permission_denied, error), end;
+		for (; !error && i != end; i.increment(error))
+		{
+			if (i.depth() >= deep)
+				i.disable_recursion_pending();
+			if (_wcsicmp(i->path().filename().c_str(), kFile) == 0)
+				add(i->path());
+		}
+	};
+	const auto game = std::filesystem::path(path).parent_path();
+	under(game, 3);
+	under(game.parent_path(), 3);
+	// An Unreal Engine game's is in <game>\Plugins or Engine\Plugins, with <game>\Binaries\Win64 for the exe
+	const auto project = game.parent_path().parent_path();
+	under(project / L"Plugins", 9);
+	under(project.parent_path() / L"Engine" / L"Plugins", 9);
+	return found;
+}
+
+bool Ready(ID3D12Device* device, std::string& why)
+{
+	if (!runtime.Load(why))
+		return false;
+	const LUID card = device->GetAdapterLuid();
+	if (runtime.First().Check(&card, nullptr) != ONR_RR_OK)
+		return why = "OpenRR doesn't take this graphics card: " + runtime.Error(), false;
+	if (!all.network.empty())
+		return true;
+	why = "there is no nvngx_dlssd.dll in the game's folders: put one beside the mod";
+	for (const auto& at : Networks())
+	{
+		if (runtime.First().Check(&card, at.c_str()) == ONR_RR_OK)
+		{
+			all.network = at.wstring();
+			why.clear();
+			Log::Info("OpenRR: the network of {}", at.string());
+			return true;
+		}
+		why = "OpenRR doesn't take the nvngx_dlssd.dll that was found: " + runtime.Error();
+		Log::Info("OpenRR: not {}: {}", at.string(), runtime.Error());
+	}
+	return false;
+}
+bool Told(ID3D12Device* device)
+{
+	std::string why;
+	if (Ready(device, why))
+		return true;
+	if (all.status.why != why)
+		Log::Warn("OpenRR: {}", why);
+	all.status.why = why;
+	return false;
+}
+
+// ---- One of the game's ray reconstructions --------------------------------------------------------------------------------------------------
+
+struct Feature final : NGXHandle
+{
+	ComPtr<ID3D12Device> device;
+	void* context = nullptr;
+	uint32_t width = 0u, height = 0u, outWidth = 0u, outHeight = 0u, flags = 0u;
+	int hardwareDepth = -1, packedRoughness = -1; // -1: the game hasn't said
+	int mode = -1;
+	uint64_t pictures = 0u, last = 0u; // and when the last one was
+	bool failed = false;
+
+	~Feature()
+	{
+		if (context)
+			runtime.First().Destroy(context);
+	}
+	NGXResult Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter& p);
+	void Look();
+	NGXResult Not(std::string why)
+	{
+		if (!failed)
+			Log::Error("OpenRR: {}", why);
+		failed = true;
+		all.status.why = std::move(why);
+		return NGX_FAIL;
+	}
+};
+
+// A texture that depth is drawn to has the hardware's depth in it, whatever the game says
+bool Hardware(ID3D12Resource* depth, int told) noexcept
+{
+	const D3D12_RESOURCE_DESC d = depth->GetDesc();
+	if (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
+		return true;
+	switch (d.Format)
+	{
+	case DXGI_FORMAT_R32G8X24_TYPELESS:
+	case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
+	case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+	case DXGI_FORMAT_D32_FLOAT:
+	case DXGI_FORMAT_R24G8_TYPELESS:
+	case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
+	case DXGI_FORMAT_D24_UNORM_S8_UINT:
+	case DXGI_FORMAT_D16_UNORM: return true;
+	default: break;
+	}
+	return told >= 0 ? told != 0 : !(d.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
+}
+void Camera(const NGXParameter& p, const char* name, float (&to)[16]) noexcept
+{
+	void* from = nullptr;
+	if (p.Get(name, &from) != NGX_SUCCESS || !from)
+		return;
+	std::memcpy(to, from, sizeof(to));
+	if (!std::all_of(std::begin(to), std::end(to), [](float v) { return std::isfinite(v); }))
+		std::fill(std::begin(to), std::end(to), 0.0f); // none
+}
+
+NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter& p)
+{
+	const auto size = [&](const char* name, uint32_t whole) { const uint32_t v = p.GetOr<uint32_t>(name, 0u); return v ? v : whole; };
+	OnrRrFrame f{};
+	f.size = sizeof(f);
+	f.render_width = size("DLSS.Render.Subrect.Dimensions.Width", width);
+	f.render_height = size("DLSS.Render.Subrect.Dimensions.Height", height);
+	if (f.render_width > width || f.render_height > height)
+		return Not("the game draws more than it said it would");
+
+	constexpr uint32_t kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+	const auto texture = [&](OnrRrTexture& to, const char* name, const char* corner, uint32_t w, uint32_t h, uint32_t state) {
+		to = {};
+		ID3D12Resource* const r = rr::Resource(p, name);
+		if (!r)
+			return;
+		const std::string base = corner ? corner : name;
+		to.x = p.GetOr<uint32_t>((base + ".Subrect.Base.X").c_str(), 0u);
+		to.y = p.GetOr<uint32_t>((base + ".Subrect.Base.Y").c_str(), 0u);
+		const D3D12_RESOURCE_DESC d = r->GetDesc();
+		if (d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.SampleDesc.Count != 1u || uint64_t{ to.x } + w > d.Width || uint64_t{ to.y } + h > d.Height)
+			to = {}; // none
+		else
+		{
+			to.resource = r;
+			to.state = state;
+		}
+	};
+	struct { OnrRrTexture& to; const char *name, *corner; } const kInputs[] = {
+		{ f.color, "Color", "DLSS.Input.Color" },
+		{ f.depth, "Depth", "DLSS.Input.Depth" },
+		{ f.motion, "MotionVectors", "DLSS.Input.MV" },
+		{ f.normals, "GBuffer.Normals", "DLSS.Input.Normals" },
+		{ f.roughness, "GBuffer.Roughness", "DLSS.Input.Roughness" },
+		{ f.diffuse_albedo, "DLSS.Input.DiffuseAlbedo", nullptr },
+		{ f.specular_albedo, "DLSS.Input.SpecularAlbedo", nullptr },
+		{ f.specular_hit_distance, "DLSSD.SpecularHitDistance", nullptr },
+		// What OpenRR's own plugin also gives unless told otherwise
+		{ f.transparency_layer, "DLSSD.ColorBeforeParticles", "DLSS.TransparencyLayer" },
+		{ f.disocclusion_mask, "DLSS.DisocclusionMask", nullptr },
+		{ f.sss_guide, "DLSSD.ColorBeforeFog", "DLSS.Input.Color" },
+	};
+	for (const auto& i : kInputs)
+		texture(i.to, i.name, i.corner, f.render_width, f.render_height, kRead);
+	if (!f.transparency_layer.resource)
+		texture(f.transparency_layer, "DLSS.TransparencyLayer", nullptr, f.render_width, f.render_height, kRead);
+	if (!f.sss_guide.resource)
+		texture(f.sss_guide, "DLSSD.ScreenSpaceSubsurfaceScatteringGuide", "DLSS.Input.Color", f.render_width, f.render_height, kRead);
+	texture(f.output, "Output", "DLSS.Output", outWidth, outHeight, kWrite);
+	if (!f.color.resource || !f.depth.resource || !f.motion.resource || !f.output.resource)
+		return Not("a texture is missing, or has another size than the game said");
+	if (!(flags & 2u) && (outWidth > width || outHeight > height))
+		if (const D3D12_RESOURCE_DESC d = static_cast<ID3D12Resource*>(f.motion.resource)->GetDesc(); d.Width >= outWidth && d.Height >= outHeight)
+			return Not("the game's motion vectors have the output's size, and OpenRR takes them in the size that is drawn");
+	f.disocclusion_mask_scale = 1.0f;
+
+	f.jitter_x = rr::Finite(p.GetOr<float>("Jitter.Offset.X", 0.0f), 0.0f);
+	f.jitter_y = rr::Finite(p.GetOr<float>("Jitter.Offset.Y", 0.0f), 0.0f);
+	const auto scale = [&](const char* name) { const float v = rr::Finite(p.GetOr<float>(name, 1.0f), 1.0f); return v != 0.0f ? v : 1.0f; };
+	f.mv_scale_x = scale("MV.Scale.X");
+	f.mv_scale_y = scale("MV.Scale.Y");
+	Camera(p, "WorldToViewMatrix", f.world_to_view);
+	Camera(p, "ViewToClipMatrix", f.view_to_clip);
+
+	const uint64_t now = GetTickCount64();
+	const bool anew = pictures == 0u || now - last > kPause || p.GetOr<uint32_t>("Reset", 0u) != 0u;
+	last = now;
+	int packed = p.GetOr<int>("DLSS.Roughness.Mode", packedRoughness);
+	if (packed < 0)
+		packed = f.roughness.resource ? 0 : 1;
+	f.flags = (anew ? uint32_t{ ONR_RR_FRAME_RESET } : 0u) |
+		(Hardware(static_cast<ID3D12Resource*>(f.depth.resource), p.GetOr<int>("DLSS.Use.HW.Depth", hardwareDepth)) ? uint32_t{ ONR_RR_FRAME_HW_DEPTH } : 0u) |
+		(flags & 8u ? uint32_t{ ONR_RR_FRAME_DEPTH_INVERTED } : 0u) | (flags & 4u ? uint32_t{ ONR_RR_FRAME_MV_JITTERED } : 0u) |
+		(packed == 1 ? uint32_t{ ONR_RR_FRAME_ROUGHNESS_PACKED } : 0u);
+
+	if (const int wanted = std::clamp(options.mode.load(std::memory_order_relaxed), 0, 2); wanted != mode && runtime.setMode)
+	{
+		constexpr int32_t kModes[] = { 1, 2, 0 }; // New, Fast and Legacy, as the runtime counts them
+		runtime.setMode(context, kModes[wanted]);
+		mode = wanted;
+	}
+	// It can turn to Vulkan while it makes its kernels, and then needs the game's list cut in two, which isn't done here
+	uint32_t backend = ONR_RR_BACKEND_D3D12;
+	if (runtime.api.GetBackend(context, &backend) != ONR_RR_OK || backend != ONR_RR_BACKEND_D3D12)
+	{
+		OnrRrInfo info{};
+		info.size = sizeof(info);
+		(void)runtime.First().GetInfo(context, &info);
+		info.backend_message[sizeof(info.backend_message) - 1] = 0;
+		return Not(std::string("it doesn't run on the game's own Direct3D 12 here: ") + info.backend_message);
+	}
+	void* job = nullptr;
+	const int32_t r = runtime.api.Record(context, &f, list, ONR_RR_EDIT_OFF, nullptr, &job);
+	if (r != ONR_RR_OK && r != ONR_RR_BUSY)
+		return Not("a picture gave " + std::to_string(r) + ": " + runtime.Error());
+	failed = false;
+	Status& s = all.status;
+	s.why.clear();
+	s.width = f.render_width;
+	s.height = f.render_height;
+	s.outWidth = outWidth;
+	s.outHeight = outHeight;
+	if (pictures++ % 16u == 0u || !s.ready)
+		Look();
+	return NGX_SUCCESS;
+}
+
+// What the runtime says of itself
+void Feature::Look()
+{
+	OnrRrInfo info{};
+	info.size = sizeof(info);
+	if (runtime.First().GetInfo(context, &info) != ONR_RR_OK)
+		return;
+	info.message[sizeof(info.message) - 1] = 0;
+	Status& s = all.status;
+	const bool ready = info.state == ONR_RR_STATE_READY;
+	if (ready && !s.ready)
+		Log::Info("OpenRR: ready, {}x{} to {}x{}", width, height, outWidth, outHeight);
+	else if (info.state == ONR_RR_STATE_FAILED && s.doing != info.message)
+		Log::Error("OpenRR: {}", info.message);
+	s.ready = ready;
+	s.doing = info.message;
+	s.ms = info.gpu_ms_average;
+	s.done = info.frames;
+}
+
+// Ends what has been let go long enough. Not under the mutex: it can wait for the runtime's own thread
+void Tidy() noexcept
+{
+	std::vector<Gone> over;
+	{
+		const std::lock_guard lock(all.mutex);
+		const uint64_t now = GetTickCount64();
+		const auto from = std::partition(all.gone.begin(), all.gone.end(), [&](const Gone& g) { return now - g.at <= kStillInUse; });
+		over.assign(std::make_move_iterator(from), std::make_move_iterator(all.gone.end()));
+		all.gone.erase(from, all.gone.end());
+	}
+}
+void CALLBACK TidyLater(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER timer)
+{
+	try
+	{
+		Tidy();
+	}
+	catch (...)
+	{
+	}
+	CloseThreadpoolTimer(timer);
+}
+
+// ---- NGX ------------------------------------------------------------------------------------------------------------------------------------
+
+constexpr uint32_t kRayReconstruction = 13u;
+
+NGXResult InitExt(unsigned long long, const wchar_t*, ID3D12Device* device, uint32_t, const void*)
+{
+	if (!device)
+		return NGX_FAIL_INVALID_PARAMETER;
+	try
+	{
+		const std::lock_guard lock(all.mutex);
+		return Told(device) ? NGX_SUCCESS : NGX_FAIL_FEATURE_NOT_SUPPORTED;
+	}
+	catch (...)
+	{
+		return NGX_FAIL;
+	}
+}
+NGXResult CreateFeature(ID3D12GraphicsCommandList* list, uint32_t feature, NGXParameter* parameters, NGXHandle** handle)
+{
+	if (feature != kRayReconstruction)
+		return NGX_FAIL_FEATURE_NOT_SUPPORTED;
+	if (!list || !parameters || !handle)
+		return NGX_FAIL_INVALID_PARAMETER;
+	*handle = nullptr;
+	try
+	{
+		const NGXParameter& p = *parameters;
+		const std::lock_guard lock(all.mutex);
+		auto made = std::make_unique<Feature>();
+		made->width = p.GetOr<uint32_t>("Width", 0u);
+		made->height = p.GetOr<uint32_t>("Height", 0u);
+		made->outWidth = p.GetOr<uint32_t>("OutWidth", 0u);
+		made->outHeight = p.GetOr<uint32_t>("OutHeight", 0u);
+		made->flags = p.GetOr<uint32_t>("DLSS.Feature.Create.Flags", 0u);
+		made->hardwareDepth = p.GetOr<int>("DLSS.Use.HW.Depth", -1);
+		made->packedRoughness = p.GetOr<int>("DLSS.Roughness.Mode", -1);
+		if (made->width < 8u || made->height < 8u || made->outWidth < made->width || made->outHeight < made->height || made->outWidth > 16384u || made->outHeight > 16384u ||
+			FAILED(list->GetDevice(IID_PPV_ARGS(&made->device))))
+			return NGX_FAIL_INVALID_PARAMETER;
+		if (!Told(made->device.Get()))
+			return NGX_FAIL_FEATURE_NOT_SUPPORTED;
+		OnrRrCreateInfo info{};
+		info.size = sizeof(info);
+		info.mode = ONR_RR_MODE_FAST;
+		info.d3d12_device = made->device.Get();
+		info.max_render_width = made->width;
+		info.max_render_height = made->height;
+		info.output_width = made->outWidth;
+		info.output_height = made->outHeight;
+		info.dlssd_path = all.network.c_str();
+		info.backend = ONR_RR_BACKEND_CHOICE_D3D12;
+		if (const int32_t r = runtime.First().Create(&info, &made->context); r != ONR_RR_OK || !made->context)
+		{
+			made->context = nullptr;
+			(void)made->Not("it can't be made (" + std::to_string(r) + "): " + runtime.Error());
+			return NGX_FAIL;
+		}
+		made->Id = AllocateSharedNGXHandleId();
+		Log::Info("OpenRR: {}x{} to {}x{}, flags 0x{:X}", made->width, made->height, made->outWidth, made->outHeight, made->flags);
+		all.status = {};
+		*handle = made.get();
+		all.features.push_back(std::move(made));
+		return NGX_SUCCESS;
+	}
+	catch (...)
+	{
+		return NGX_FAIL;
+	}
+}
+NGXResult EvaluateFeature(ID3D12GraphicsCommandList* list, const NGXHandle* handle, const NGXParameter* parameters, void*)
+{
+	if (!list || !parameters || !handle)
+		return NGX_FAIL_INVALID_PARAMETER;
+	try
+	{
+		const std::lock_guard lock(all.mutex);
+		const auto it = std::find_if(all.features.begin(), all.features.end(), [&](const auto& f) { return f.get() == handle; });
+		return it == all.features.end() ? NGX_FAIL_FEATURE_NOT_FOUND : (*it)->Evaluate(list, *parameters);
+	}
+	catch (...)
+	{
+		return NGX_FAIL;
+	}
+}
+NGXResult ReleaseFeature(NGXHandle* handle)
+{
+	try
+	{
+		const std::lock_guard lock(all.mutex);
+		const auto it = std::find_if(all.features.begin(), all.features.end(), [&](const auto& f) { return f.get() == handle; });
+		if (it == all.features.end())
+			return NGX_SUCCESS;
+		all.gone.push_back({ GetTickCount64(), std::move(*it) });
+		all.features.erase(it);
+		all.status = {};
+		// Nothing may be asked of this any more, and it is much video memory
+		PinThisModule();
+		if (PTP_TIMER const timer = CreateThreadpoolTimer(&TidyLater, nullptr, nullptr))
+		{
+			ULARGE_INTEGER at;
+			at.QuadPart = static_cast<ULONGLONG>(-static_cast<LONGLONG>((kStillInUse + 500u) * 10000u));
+			FILETIME when{ at.LowPart, at.HighPart };
+			SetThreadpoolTimer(timer, &when, 0u, 0u);
+		}
+		return NGX_SUCCESS;
+	}
+	catch (...)
+	{
+		return NGX_FAIL;
+	}
+}
+NGXResult Shutdown()
+{
+	std::vector<NGXHandle*> left;
+	{
+		const std::lock_guard lock(all.mutex);
+		for (const auto& f : all.features)
+			left.push_back(f.get());
+	}
+	for (NGXHandle* const handle : left)
+		(void)ReleaseFeature(handle);
+	return NGX_SUCCESS;
+}
+NGXResult Shutdown1(ID3D12Device*) { return Shutdown(); }
+} // namespace
+
+Status GetStatus()
+{
+	const std::lock_guard lock(all.mutex);
+	return all.status;
+}
+
+void* GetProc(void*, const char* name) noexcept
+{
+	struct { const char* name; void* is; } const kAll[] = {
+		{ "NVSDK_NGX_D3D12_Init_Ext", reinterpret_cast<void*>(&InitExt) },
+		{ "NVSDK_NGX_D3D12_CreateFeature", reinterpret_cast<void*>(&CreateFeature) },
+		{ "NVSDK_NGX_D3D12_EvaluateFeature", reinterpret_cast<void*>(&EvaluateFeature) },
+		{ "NVSDK_NGX_D3D12_ReleaseFeature", reinterpret_cast<void*>(&ReleaseFeature) },
+		{ "NVSDK_NGX_D3D12_Shutdown", reinterpret_cast<void*>(&Shutdown) },
+		{ "NVSDK_NGX_D3D12_Shutdown1", reinterpret_cast<void*>(&Shutdown1) },
+	};
+	for (const auto& f : kAll)
+		if (name && std::strcmp(f.name, name) == 0)
+			return f.is;
+	return nullptr;
+}
+} // namespace open_rr
