@@ -1535,7 +1535,8 @@ jobs:
             # A camera that turns: without the option these are at 19.2, 16.4 and 16.0
             Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "14.7,34.0,18.0"))
             Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "11.9,30.0,15.4"))
-            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.1,29.3,23.1"))
+            # Cleaner UI takes only what is an interface for sure since v17, and in a scene that goes this fast little of it is: without CurvedFrames, too
+            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.2,33.6,23.1"))
           }
           Part 3 {
             Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.9,11.5,29.7")
@@ -1653,6 +1654,8 @@ jobs:
           Part 1 {
             Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,31.9")
             Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "110", "1.5"))
+            # A camera that turns: without the option these are at 19.3, 16.6 and 16.0
+            Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "15.0,33.9,20.4"))
           }
           Part 2 {
             Run "As it comes" ("-better", "5.0,13.4,31.9")
@@ -1680,10 +1683,9 @@ jobs:
             Run "DP4A" ($quads + ("-set", "NetworkPath=2", "-better", "4.6,9.6,34.9"))
           }
           Part 8 {
-            # A camera that turns: without the option these are at 19.3, 16.6 and 16.0
-            Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "15.0,33.9,20.4"))
-            Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "12.1,29.8,16.8"))
-            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.2,29.4,23.1"))
+            Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "12.3,30.3,16.8"))
+            # Cleaner UI takes only what is an interface for sure since v17, and in a scene that goes this fast little of it is: without CurvedFrames, too
+            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.6,34.8,23.1"))
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
