@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def download():
     # GitHub's server for raw files answers 503 now and then
-    for wait in 5, 10, 20:
+    for wait in 5, 10, 20, 40, 80:
         try:
             return urllib.request.urlopen(URL, timeout=60).read().decode()
         except OSError as error:
