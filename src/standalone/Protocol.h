@@ -20,7 +20,7 @@ namespace xemfg_standalone
 {
 
 inline constexpr uint32_t kMagic = 0x464D4558u; // "XEMF"
-inline constexpr uint32_t kVersion = 8u;
+inline constexpr uint32_t kVersion = 9u;
 inline constexpr uint32_t kSlots = 3u; // pictures on their way to the host
 
 enum class Api : uint32_t
@@ -44,6 +44,7 @@ enum class HostState : uint32_t
 
 inline constexpr uint32_t kRequestBottomUp = 1u; // the first row is the lowest one (OpenGL)
 inline constexpr uint32_t kRequestOutside = 2u;  // the front isn't in the game: Request::window is one of its own, there while the game has the keyboard
+inline constexpr uint32_t kRequestWithout = 4u;  // the front has the pictures as they were before the game drew its interface, too (Block::slotWithout)
 
 inline constexpr uint32_t kInputs = 64u;
 
@@ -162,6 +163,10 @@ struct Block
 	// Host to front
 	alignas(8) std::atomic<uint64_t> through; // the last picture that the graphics card is through with
 	std::atomic<int64_t> throughAt[kSlots];   // since when, for the picture in the slot. 0: nobody saw
+
+	// kRequestWithout
+	uint64_t slotWithout[kSlots];                 // host to front, with the reply: as Reply::slot, for the picture without the game's interface
+	std::atomic<uint32_t> pictureWithout[kSlots]; // front to host: 1: there is one for the picture in the slot. Written before that is handed over
 };
 
 static_assert(std::atomic<uint64_t>::is_always_lock_free && std::atomic<int64_t>::is_always_lock_free && std::atomic<float>::is_always_lock_free);
@@ -175,7 +180,8 @@ static_assert(offsetof(Block, minimumInterval) == 1000u && offsetof(Block, beat)
 static_assert(offsetof(Block, gameMs) == 1048u && offsetof(Block, held) == 1064u);
 static_assert(sizeof(SceneFrame) == 96u && sizeof(SceneTextures) == 104u);
 static_assert(offsetof(Block, sceneTextures) == 1072u && offsetof(Block, scene) == 1176u && offsetof(Block, sceneText) == 1464u && offsetof(Block, oneAhead) == 1624u);
-static_assert(offsetof(Block, pictureBegan) == 1632u && offsetof(Block, pictureCalls) == 1680u && offsetof(Block, through) == 1696u && sizeof(Block) == 1728u);
+static_assert(offsetof(Block, pictureBegan) == 1632u && offsetof(Block, pictureCalls) == 1680u && offsetof(Block, through) == 1696u);
+static_assert(offsetof(Block, slotWithout) == 1728u && offsetof(Block, pictureWithout) == 1752u && sizeof(Block) == 1768u);
 
 // The words for hostReason
 enum class Reason : uint32_t

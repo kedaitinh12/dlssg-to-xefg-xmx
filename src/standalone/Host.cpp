@@ -749,6 +749,19 @@ private:
 				return Fail(Reason::NoShared, hr, "a slot");
 			reply.slot[i] = Give(handle);
 			reply.slotBytes[i] = bytes;
+			withouts[i].Reset();
+			block.slotWithout[i] = 0u;
+			block.pictureWithout[i].store(0u, std::memory_order_relaxed);
+			if ((r.flags & kRequestWithout) == 0u)
+				continue;
+			handle = nullptr;
+			withouts[i] = Texture(w, h, readFormat, D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+				D3D12_HEAP_FLAG_SHARED, kCommon, hr);
+			if (SUCCEEDED(hr))
+				hr = device->CreateSharedHandle(withouts[i].Get(), nullptr, GENERIC_ALL, nullptr, &handle);
+			if (FAILED(hr))
+				return Fail(Reason::NoShared, hr, "a slot for the picture without the interface");
+			block.slotWithout[i] = Give(handle);
 		}
 		HANDLE ready = nullptr, taken = nullptr;
 		readyFence.Reset();
@@ -773,7 +786,7 @@ private:
 			g.busy = false;
 		}
 		hudless.Reset();
-		hudlessFailed = false;
+		hudlessFailed = saidWithout = false;
 		kept.Reset();
 		keptAt = 0u;
 		repeats.Reset();
@@ -918,9 +931,15 @@ private:
 	// The picture without the game's interface, for the generator. Null: there is none
 	ID3D12Resource* TakeHudless(const SceneFrame& scene, uint32_t slot) noexcept
 	{
-		ID3D12Resource* const from = (scene.flags & kSceneHudless) != 0u ? sceneHudless[slot].Get() : nullptr;
-		if (!from || hudlessFailed || WorkFormat(hudlessRead) != workFormat)
+		// The front of an API without a scene feed has it in a slot of its own
+		const bool beside = withouts[slot] && block.pictureWithout[slot].load(std::memory_order_relaxed) != 0u;
+		ID3D12Resource* const from = beside ? withouts[slot].Get() : (scene.flags & kSceneHudless) != 0u ? sceneHudless[slot].Get() : nullptr;
+		const DXGI_FORMAT read = beside ? readFormat : hudlessRead;
+		if (!from || hudlessFailed || WorkFormat(read) != workFormat)
 			return nullptr;
+		if (beside && !saidWithout)
+			Say("info", "host: the picture without the interface, %ux%u in format %u: for the generator", width, height, static_cast<uint32_t>(read));
+		saidWithout |= beside;
 		const D3D12_RESOURCE_DESC d = from->GetDesc();
 		if (d.Width != width || d.Height != height)
 			return nullptr;
@@ -937,8 +956,8 @@ private:
 		}
 		D3D12_RESOURCE_BARRIER b[2] = { Transition(from, kCommon, kRead), Transition(hudless.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kWrite) };
 		workList->ResourceBarrier(2, b);
-		const uint32_t take[4] = { width, height, (scene.flags & kSceneHudlessBottomUp) != 0u ? 1u : 0u, 0u };
-		Pass(takePso.Get(), from, hudlessRead, hudless.Get(), take, width, height);
+		const uint32_t take[4] = { width, height, !beside && (scene.flags & kSceneHudlessBottomUp) != 0u ? 1u : 0u, 0u };
+		Pass(takePso.Get(), from, read, hudless.Get(), take, width, height);
 		for (auto& t : b)
 			std::swap(t.Transition.StateBefore, t.Transition.StateAfter);
 		workList->ResourceBarrier(2, b);
@@ -2076,11 +2095,11 @@ private:
 	DXGI_FORMAT workFormat = DXGI_FORMAT_UNKNOWN, readFormat = DXGI_FORMAT_UNKNOWN;
 	DXGI_COLOR_SPACE_TYPE colorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 	bool bottomUp = false;
-	ComPtr<ID3D12Resource> slots[kSlots], motion, depth;
+	ComPtr<ID3D12Resource> slots[kSlots], withouts[kSlots], motion, depth;
 	bool depthFlat = true; // nothing but one value in it
 	ComPtr<ID3D12Resource> sceneDepth[kSlots], sceneMotion[kSlots], sceneHudless[kSlots], hudless;
 	DXGI_FORMAT hudlessRead = DXGI_FORMAT_UNKNOWN;
-	bool hudlessFailed = false;
+	bool hudlessFailed = false, saidWithout = false;
 	ComPtr<ID3D12Fence> sceneFence;
 	uint32_t sceneGeneration = 0u, sceneWidth = 0u, sceneHeight = 0u, sceneKind = 0u, sceneChanges = 0u;
 	OpticalFlowDx12 flow;
