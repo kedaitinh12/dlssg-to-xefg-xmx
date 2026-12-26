@@ -738,7 +738,7 @@ jobs:
         shell: pwsh
         run: |
           $wrong = @(Get-ChildItem third_party\delta_fg\* -Include *.spv, *.dxil | Where-Object {
-            $packaged = Join-Path "bin\Release\xefg_mfg_programs\delta_fg" $_.Name
+            $packaged = "bin\Release\xefg_mfg_programs\$(if ($_.Extension -eq '.spv') { 'vulkan\' })delta_fg\$($_.Name)"
             -not (Test-Path -LiteralPath $packaged -PathType Leaf) -or (Get-FileHash $packaged).Hash -ne (Get-FileHash $_.FullName).Hash
           } | ForEach-Object Name)
           if ($wrong.Count) { throw "Missing from the package, or other files: $($wrong -join ', ')" }
