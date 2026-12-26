@@ -1160,7 +1160,7 @@ ct_v3 = Path("$root/tests/vulkan_runtime/copy_test.cpp").read_text()
 assert "ResolveVulkanDotPortGate(" in vdp_v3 and "storage_offset_align_gt_64" in vdp_v3 and "struct VulkanDotTables" in vdp_v3
 assert "vulkanTables" in dph_v3 and "readVulkanVariant" in dph_v3
 assert 'r.cfg.vulkan ? "vulkan" : "d3d12"' in dp_p3
-assert "bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept;" in xvk_h_v3
+assert "bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t model) noexcept;" in xvk_h_v3
 assert "missing_dispatch_tables" in xvk_prog_v3 and "dotTables_ = std::move(manifest.tables);" in xvk_prog_v3
 assert "in.minStorageBufferOffsetAlignment = properties_.limits.minStorageBufferOffsetAlignment;" in xvk_dev_v3
 assert "!xefg_dp4a_port::IsCreatingKernel()" in xvk_dev_v3 and "xefg_dp4a_port::OnPipeline(" in xvk_dev_v3
