@@ -1650,6 +1650,8 @@ int main(int argc, char** argv)
 		return what();
 	};
 	const auto shownFrames = [&] { return Record(record).size(); };
+	// More than have to be shown: on a slow machine the host leaves out what the graphics card isn't through with in time, and has no frames between
+	constexpr int kAfterResize = 12;
 	PROCESS_INFORMATION other{}; // XeMFG-Host.exe, from outside
 	const auto finish = [&] {
 		if (twelve)
@@ -1732,7 +1734,7 @@ int main(int argc, char** argv)
 		size_t before = shownFrames();
 		SetWindowPos(window, HWND_TOPMOST, 40, 40, 720, 405, SWP_SHOWWINDOW);
 		const bool resized = game->Resize(720u, 405u) && until(90000.0, [&] { return Count(Text(hostLog), "the game's depth and motion vectors, 720x405") == 1u; });
-		Check("they are found again after a new size", resized && play(8, nullptr) && shownFrames() > before + 8u);
+		Check("they are found again after a new size", resized && play(kAfterResize, nullptr) && shownFrames() > before + 8u, std::to_string(shownFrames() - before) + " frames");
 #ifdef VULKAN_GAME
 		if (vulkan)
 		{
@@ -1789,7 +1791,7 @@ int main(int argc, char** argv)
 		size_t before = shownFrames();
 		SetWindowPos(window, HWND_TOPMOST, 40, 40, 720, 405, SWP_SHOWWINDOW);
 		const bool resized = game->Resize(720u, 405u) && until(90000.0, [&] { return once("the game's depth and motion vectors, 360x202") && once("interface, 720x405 in format 28: for the generator"); });
-		Check("they are taken again after a new size", resized && play(8, nullptr) && shownFrames() > before + 8u);
+		Check("they are taken again after a new size", resized && play(kAfterResize, nullptr) && shownFrames() > before + 8u, std::to_string(shownFrames() - before) + " frames");
 		// The bridge ends itself for the rest of the game when a call fails, so what is off counts at the next start
 		set(L"SuperResolution", L"0");
 		before = shownFrames();
