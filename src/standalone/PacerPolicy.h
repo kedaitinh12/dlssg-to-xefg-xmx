@@ -146,6 +146,27 @@ private:
 	double lead = 0.0;
 };
 
+// The copy of a frame into the display's buffer takes longer at one time than at another, and what follows it is shown that much later. So it is
+// made ahead of the frame's moment, and all that is left to do then is to hand it over. This is how far ahead: as long as it took lately at most,
+// and a little more
+class CopyRoom
+{
+public:
+	explicit CopyRoom(int64_t ticksPerSecond) noexcept : second(static_cast<double>(ticksPerSecond > 0 ? ticksPerSecond : 1)) {}
+
+	// took: from its beginning until the graphics card was through with it. Not there in time: how long it had
+	void Took(int64_t took, bool inTime) noexcept
+	{
+		const double t = inTime ? static_cast<double>(took) : (std::max)(longest, static_cast<double>(took)) * 1.5;
+		longest = (std::min)(t > longest ? t : longest + (t - longest) * kDown, second * kMost);
+	}
+	int64_t Get() const noexcept { return static_cast<int64_t>(std::clamp(longest + second * kMore, second * kLeast, second * kMost)); }
+
+private:
+	static constexpr double kLeast = 0.001, kMost = 0.006, kMore = 0.0003, kDown = 0.02;
+	double second, longest = 0.0;
+};
+
 struct GroupPlan
 {
 	int64_t first = 0; // when the first frame is due
@@ -675,7 +696,9 @@ private:
 // graphics card's queue with the picture. Nothing is lost if the game begins its next picture later, as long as that picture's work is there when the
 // graphics card is through with the one before. So where the game's call comes back it is held for a part of the time that its pictures wait. How long
 // is learned from picture to picture, from what every API has: when the game went on, and when the graphics card was through with the picture that it
-// had just shown. How much of the wait stays and how fast it follows are what LarpSandwich Native found (GPL-3.0-or-later)
+// had just shown. How much of the wait stays and how fast it follows are what LarpSandwich Native found (GPL-3.0-or-later).
+// It goes up slowly and down at once: a graphics card that was through before the game even went on had nothing to do meanwhile, and every picture
+// that is held then is one that is missing. After a pause or a hitch it doesn't go up until a few pictures have come as they usually do
 class Holder
 {
 public:
@@ -688,7 +711,9 @@ public:
 		if (number == 0u || p.number != number || at == 0 || works <= 0.0)
 			return;
 		const double early = static_cast<double>(at - p.wentOn), wanted = (std::max)(works * kLead, second * kLeastSeconds);
-		hold = std::clamp(hold + (early - wanted) * kGain, 0.0, second * kMostSeconds);
+		if (rest != 0u && early > wanted)
+			return;
+		hold = std::clamp(hold + (early - wanted) * (early < 0.0 ? 1.0 : kGain), 0.0, second * kMostSeconds);
 	}
 
 	// The game called for this picture at `called`, and could go on with the next one at `now`. When it is to
@@ -696,9 +721,21 @@ public:
 	{
 		const double took = static_cast<double>(called - wentOn);
 		if (wentOn == 0 || took < 0.0 || took > second * kPauseSeconds)
+		{
 			hold = works = 0.0;
+			rest = wentOn == 0 ? 0u : kRest;
+		}
+		else if (works > 0.0 && took > works * kHitch && hitches < kHitches) // more of them, and the game is that slow now
+		{
+			rest = kRest;
+			++hitches;
+		}
 		else
+		{
 			works += (took - works) * (works == 0.0 ? 1.0 : kGain);
+			rest -= rest != 0u;
+			hitches = 0u;
+		}
 		wentOn = now + static_cast<int64_t>(hold);
 		past[number % kPast] = { number, wentOn };
 		return wentOn;
@@ -708,7 +745,8 @@ public:
 private:
 	static constexpr double kLead = 0.85, kLeastSeconds = 0.004; // of the game's own time for a picture: that much before the graphics card needs it, it goes on
 	static constexpr double kGain = 0.15;
-	static constexpr double kMostSeconds = 0.15, kPauseSeconds = 0.25;
+	static constexpr double kMostSeconds = 0.15, kPauseSeconds = 0.25, kHitch = 3.0;
+	static constexpr uint32_t kRest = 4u, kHitches = 3u;
 	static constexpr size_t kPast = 8u;
 	struct Past
 	{
@@ -718,6 +756,7 @@ private:
 	std::array<Past, kPast> past{};
 	double second, hold = 0.0, works = 0.0;
 	int64_t wentOn = 0;
+	uint32_t rest = 0u, hitches = 0u;
 };
 
 // The same from outside the game, which can't be held back there. When its pictures come much sooner than `minimum` apart, only every second,
