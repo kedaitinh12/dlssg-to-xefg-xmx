@@ -19,6 +19,7 @@
 #include "../MfgPort/WaveMatrix.h"
 #include "../MfgPort/Wmma/wmma_route.h"
 
+#include <algorithm>
 #include <atomic>
 #include <iterator>
 #include <cstring>
@@ -89,6 +90,23 @@ namespace
 		{
 		}
 		return false;
+	}
+
+	bool AskWhetherDescriptorHeap(ID3D12DXVKInteropDevice1* interop) noexcept
+	{
+		try
+		{
+			UINT count = 0u;
+			if (FAILED(interop->GetDeviceExtensions(&count, nullptr)) || count == 0u)
+				return false;
+			std::vector<const char*> names(count, nullptr);
+			return SUCCEEDED(interop->GetDeviceExtensions(&count, names.data())) &&
+				Vkd3dInteropPolicy::UsesDescriptorHeap(names.data(), (std::min)(count, static_cast<UINT>(names.size())));
+		}
+		catch (...)
+		{
+			return false;
+		}
 	}
 
 	void EmitImageBarrier(VkCommandBuffer cmdBuf, PFN_vkCmdPipelineBarrier cmdBarrier,
@@ -164,6 +182,7 @@ ProbeResult ProbeDevice(ID3D12Device* d3dDevice, int32_t effectivePath, int32_t 
 				out.device != VK_NULL_HANDLE)
 			{
 				in.hasVulkanHandles = true;
+				out.usesDescriptorHeap = AskWhetherDescriptorHeap(interop.Get());
 
 				const VkPhysicalDeviceFeatures2* features = nullptr;
 				interop->GetDeviceFeatures(&features);
@@ -234,7 +253,8 @@ ProbeResult ProbeDevice(ID3D12Device* d3dDevice, int32_t effectivePath, int32_t 
 					out.coopMatrixFeature,
 					out.coopMatrixCoordsFeature,
 					out.subgroupSizeControl && out.computeFullSubgroups,
-					out.isMesaRadv));
+					out.isMesaRadv,
+					out.usesDescriptorHeap));
 			}
 			catch (...)
 			{
@@ -351,34 +371,6 @@ void ResourceMapper::Clear() noexcept
 {
 	m_entries.clear();
 }
-
-ScopedCommandBufferInterop::ScopedCommandBufferInterop(
-	ID3D12DXVKInteropDevice1* interop, ID3D12CommandList* cmdList) noexcept
-	: m_interop(interop), m_cmdList(cmdList)
-{
-	if (!m_interop || !m_cmdList)
-		return;
-	VkCommandBuffer cb = VK_NULL_HANDLE;
-	if (SUCCEEDED(m_interop->BeginVkCommandBufferInterop(m_cmdList, &cb)) && cb != VK_NULL_HANDLE)
-	{
-		m_commandBuffer = cb;
-		m_active = true;
-	}
-}
-
-ScopedCommandBufferInterop::~ScopedCommandBufferInterop() noexcept
-{
-	End();
-}
-
-void ScopedCommandBufferInterop::End() noexcept
-{
-	if (m_active && m_interop && m_cmdList)
-		m_interop->EndVkCommandBufferInterop(m_cmdList);
-	m_active = false;
-	m_commandBuffer = VK_NULL_HANDLE;
-}
-
 
 namespace
 {
@@ -535,6 +527,24 @@ bool Runtime::Initialize(ID3D12Device* d3dDevice, int32_t effectivePath, int32_t
 	if (!cmdBarrier)
 		return false;
 
+	// Without this heap the game would go on with descriptors that aren't there: rather Direct3D 12's path then. By vkd3d's own device, which is
+	// what its command lists take, not by the one that an overlay may have put before it
+	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heapAtEnd;
+	if (probe.usesDescriptorHeap)
+	{
+		D3D12_DESCRIPTOR_HEAP_DESC heap{};
+		heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+		heap.NumDescriptors = 1u;
+		heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+		Microsoft::WRL::ComPtr<ID3D12Device> own;
+		if (FAILED(probe.interop->QueryInterface(IID_PPV_ARGS(&own))) || !own ||
+			FAILED(own->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&heapAtEnd))) || !heapAtEnd)
+		{
+			Log::Warn("vkd3d_interop \"state\":\"init_failed\",\"reason\":\"descriptor_heap\"");
+			return false;
+		}
+	}
+
 	xvk::DeviceDesc desc{};
 	desc.instance = probe.instance;
 	desc.physicalDevice = probe.physicalDevice;
@@ -610,6 +620,7 @@ bool Runtime::Initialize(ID3D12Device* d3dDevice, int32_t effectivePath, int32_t
 	m_xvkDevice = std::move(xvkDev);
 	m_xvkAllocator = std::move(alloc);
 	m_xvkCmdList.Reset();
+	m_heapAtEnd = std::move(heapAtEnd);
 	m_vkDevice = probe.device;
 	m_vkCmdPipelineBarrier = cmdBarrier;
 	m_vkCreateQueryPool = reinterpret_cast<PFN_vkCreateQueryPool>(gdpa(probe.device, "vkCreateQueryPool"));
@@ -631,7 +642,8 @@ bool Runtime::Initialize(ID3D12Device* d3dDevice, int32_t effectivePath, int32_t
 	m_radvOverride = probe.radvOverride;
 	m_ready = true;
 
-	Log::Info("vkd3d_interop \"state\":\"ready\",\"radv_override\":{}", m_radvOverride ? "true" : "false");
+	Log::Info("vkd3d_interop \"state\":\"ready\",\"radv_override\":{},\"heap_at_end\":{}",
+		m_radvOverride ? "true" : "false", m_heapAtEnd ? "true" : "false");
 	return true;
 }
 
@@ -669,6 +681,7 @@ void Runtime::Shutdown() noexcept
 		xefg_wmma::ReleasePaddedSplats(m_xvkDevice.Get());
 	}
 	m_xvkDevice.Reset();
+	m_heapAtEnd.Reset();
 	m_interop.Reset();
 	m_d3dDevice.Reset();
 	m_vkCmdPipelineBarrier = nullptr;
@@ -782,6 +795,7 @@ NGXResult Runtime::Evaluate(ID3D12GraphicsCommandList* d3dCmdList, const NGXPara
 		return NGX_FAIL_PLATFORM_ERROR;
 	}
 
+	scopedInterop.SetHeapAtEnd(m_heapAtEnd.Get());
 	const VkCommandBuffer cmdBuf = scopedInterop.CommandBuffer();
 
 	// Step 2: Fresh per-Evaluate ResourceMapper so raw ID3D12Resource* keys never alias across frames.

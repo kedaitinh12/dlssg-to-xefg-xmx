@@ -171,7 +171,7 @@ inline std::string FormatMovedLog(bool toVulkan)
 	return toVulkan ? "\"moved\":\"vulkan\"" : "\"moved\":\"d3d12\"";
 }
 
-inline std::string FormatGateLog(EnableReason reason, bool matrices, bool coords, bool subgroups, bool isRadv)
+inline std::string FormatGateLog(EnableReason reason, bool matrices, bool coords, bool subgroups, bool isRadv, bool descriptorHeap)
 {
 	std::string out;
 	out.reserve(128u);
@@ -185,8 +185,75 @@ inline std::string FormatGateLog(EnableReason reason, bool matrices, bool coords
 	out += subgroups ? "true" : "false";
 	out += ",\"radv\":";
 	out += isRadv ? "true" : "false";
+	out += ",\"descriptor_heap\":";
+	out += descriptorHeap ? "true" : "false";
 	return out;
 }
+
+// vkd3d-proton 3.2 binds the game's descriptor heaps by VK_EXT_descriptor_heap where the driver has it (VKD3D_CONFIG=no_descriptor_heap: not).
+// names as ID3D12DXVKInteropDevice::GetDeviceExtensions gives them
+inline bool UsesDescriptorHeap(const char* const* names, uint32_t count) noexcept
+{
+	for (uint32_t i = 0u; names && i < count; ++i)
+	{
+		if (names[i] && std::string_view(names[i]) == "VK_EXT_descriptor_heap")
+			return true;
+	}
+	return false;
+}
+
+// What is recorded into the Vulkan command buffer behind one of vkd3d-proton's command lists, from Begin to End.
+//
+// Our push descriptors and push constants there undo the binding of the heaps of VK_EXT_descriptor_heap, by that extension's rules.
+// BeginVkCommandBufferInterop makes vkd3d bind the pipeline and the root parameters again, but not the heaps (3.2, command.c:
+// d3d12_command_list_invalidate_all_state), and when the game sets the same heaps as before, vkd3d takes them for bound and does nothing. What the
+// game draws next would read descriptors from anywhere. So a heap of our own is set at the end: the game's are other ones then, and vkd3d binds them.
+// As with any use of a command list by NGX, the game has to set its heaps again before it goes on.
+template <class Interop, class List, class CommandBufferHandle, class Heap>
+class CommandBufferScope
+{
+public:
+	CommandBufferScope(Interop* interop, List* list) noexcept : m_interop(interop), m_list(list)
+	{
+		if (!m_interop || !m_list)
+			return;
+		CommandBufferHandle commandBuffer{};
+		if (m_interop->BeginVkCommandBufferInterop(m_list, &commandBuffer) >= 0 && commandBuffer)
+		{
+			m_commandBuffer = commandBuffer;
+			m_active = true;
+		}
+	}
+	~CommandBufferScope() noexcept { End(); }
+
+	CommandBufferScope(const CommandBufferScope&) = delete;
+	CommandBufferScope& operator=(const CommandBufferScope&) = delete;
+
+	// The heap that End sets. None where vkd3d doesn't use that extension
+	void SetHeapAtEnd(Heap* heap) noexcept { m_heap = heap; }
+
+	bool Active() const noexcept { return m_active; }
+	CommandBufferHandle CommandBuffer() const noexcept { return m_commandBuffer; }
+
+	void End() noexcept
+	{
+		if (m_active)
+		{
+			m_interop->EndVkCommandBufferInterop(m_list);
+			if (m_heap)
+				m_list->SetDescriptorHeaps(1u, &m_heap);
+		}
+		m_active = false;
+		m_commandBuffer = {};
+	}
+
+private:
+	Interop* m_interop = nullptr;
+	List* m_list = nullptr;
+	Heap* m_heap = nullptr;
+	CommandBufferHandle m_commandBuffer{};
+	bool m_active = false;
+};
 
 // Runtime fallback policy for vkd3d-proton D3D12-to-Vulkan interop (v17r68b).
 // Falls back immediately on BeginVkCommandBufferInterop / ResourceMapper::Wrap / recording errors,
