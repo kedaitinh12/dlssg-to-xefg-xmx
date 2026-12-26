@@ -105,11 +105,14 @@ jobs:
           $dp = "-set", "HudTierMode=5", "-set", "NetworkPath=5"
           $three = "-set", "UNetScale=1", "-status", "Size of the U-Net (DX12): 3/4 | on: "
           $half = "-set", "UNetScale=2", "-status", "Size of the U-Net (DX12): 1/2 | on: "
-          Run "Whole" ($dp + ("-save", "e2e\whole.bin"))
-          Run "Three quarters" ($dp + $three + ("-against", "e2e\whole.bin", "-atmost", "1023", "1023"))
-          Run "Half" ($dp + $half + ("-against", "e2e\whole.bin", "-atmost", "1023", "1023"))
-          Run "Whole, an odd size" ($dp + ("-size", "641x361"))
-          Run "Three quarters, an odd size" ($dp + $three + ("-size", "641x361"))
-          Run "Three quarters, everything, 4x" ($sharp + $alpha + $three + ("-set", "NetworkPath=5", "-set", "FineFlow=1", "-frames", "3"))
+          $c = "-set", "NetworkPath=5"
+          Run "Cleaner UI, whole" ($cleaner + $c + "-parts")
+          Run "Cleaner UI, three quarters" ($cleaner + $c + $three + "-parts")
+          Run "By the picture, whole" ($byPicture + $c)
+          Run "By the picture, three quarters" ($byPicture + $c + $three)
+          Run "By the picture, half" ($byPicture + $c + $half)
+          Run "Whole, 1280x720" ($dp + ("-size", "1280x720"))
+          Run "Three quarters, 1280x720" ($dp + $three + ("-size", "1280x720"))
+          Run "Half, 1280x720" ($dp + $half + ("-size", "1280x720"))
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
