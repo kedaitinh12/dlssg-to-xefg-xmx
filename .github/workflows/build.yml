@@ -1460,6 +1460,7 @@ jobs:
             $code = $LASTEXITCODE
             Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
             Get-Content e2e\*.log | Where-Object { $_ -match "cleaner_ui_image|Cleaner UI" } | Select-Object -Last 6
+            Get-Content e2e\*.log | Where-Object { $_ -match "splat_shader|splat_inputs|splat_pad|padded" } | Select-Object -First 8
             if ($code -eq 0) { return }
             $script:failed += $name
             Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
@@ -1474,6 +1475,9 @@ jobs:
           function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
           Part 1 {
             Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
+            $env:XEFG_SPLAT_PAD = "off"
+            Run "The same without the padded splat" ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "1023", "100")
+            $env:XEFG_SPLAT_PAD = $null
             Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
             Run "XeFG alone, with a depth of integers" ("-set", "HudTierMode=5", "-uint", "-against", "e2e\alone.bin", "-atmost", "0", "0")
             Run "The depth of half the vectors' size" ("-set", "HudTierMode=5", "-motion", "full", "-upscaled", "-save", "e2e\half.bin")
