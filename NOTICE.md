@@ -259,6 +259,8 @@ Fork arithmetic modifications in W1c (only two locations):
 ### Padded splat and half-size inputs (upstream dlssg-to-xefg after build 25)
 - `src/MfgPort/XeFGSplatPadded.{hlsl,h}` with the version for inverted depth (`XeFGSplatPaddedInverted.h`) and `src/MfgPort/HalfInputs.{hlsl,h}` for
   inputs smaller than the output are those of **dlssg-to-xefg** by **FakeMichau** (commit `ba2f839`, GPL-3.0).
+- The rule for which cells are filled between pixels of one surface and which are padded, in those files and in the
+  `SPLAT_PADDED` variant of `src/MfgPort/splat_motion_aware.hlsl`: archive `deab695`.
 - That depth and motion vectors of different sizes are both given the smaller one (`src/FrameGenerator.cpp`, `src/MfgPort/SplatPaddedPolicy.h`), and that a
   real frame which wasn't captured ends the pair, follow **Valarck82/Delta-FG** (Build 78 and 79, commit `c1f97c2`, GPL-3.0).
 
