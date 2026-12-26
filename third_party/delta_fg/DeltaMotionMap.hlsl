@@ -119,6 +119,7 @@ void fillWindow(int2 first, int2 ssz, uint thread)
 // where a thing hasn't come to yet at the time of this frame: what is behind it still shows there, and goes its own way.
 #define FILL_BEHIND 1u // the motion of what is behind it, from what landed around
 #define FILL_SURE 2u   // and it counts as one that landed
+#define FILL_CRACKS 4u // also the cracks within a thing
 
 // own: the depth there in the newer frame. The nearest of what landed around and is farther away
 bool behind(int2 cell, uint own, int2 msz, int2 ssz, out uint2 w)
@@ -126,6 +127,17 @@ bool behind(int2 cell, uint own, int2 msz, int2 ssz, out uint2 w)
     #define FAR(x) (((x) >> 16u) & 0x7FFFu) // what landed has the highest bit
     static const int2 ways[8] = { int2(1, 0), int2(0, 1), int2(-1, 0), int2(0, -1), int2(1, 1), int2(-1, 1), int2(-1, -1), int2(1, -1) };
     const uint most = own - own / 8u;
+    // Where the picture is stretched, the thing itself lands with cracks: what is on both sides of one is as near as it
+    [unroll]
+    for (int side = 0; side < 4; ++side)
+    {
+        const int2 to = side == 3 ? int2(-1, 1) : ways[side * 2 - (side == 1 ? 1 : 0)];
+        if (any(cell - abs(to) < 0) || any(cell + abs(to) >= min(msz, ssz)))
+            continue;
+        const uint one = load1(uint(SPLAT_ROW * (cell.y + to.y) + cell.x + to.x)), other = load1(uint(SPLAT_ROW * (cell.y - to.y) + cell.x - to.x));
+        if ((fill & FILL_CRACKS) == 0u && one != 0u && other != 0u && FAR(one) >= most && FAR(other) >= most)
+            return false;
+    }
     w = uint2(load1(uint(SPLAT_ROW * cell.y + cell.x)), load1(uint(SPLAT_ROW * (cell.y + ssz.y) + cell.x)));
     if (w.x != 0u && FAR(w.x) < most)
         return true;
