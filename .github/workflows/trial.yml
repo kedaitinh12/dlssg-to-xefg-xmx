@@ -1,0 +1,127 @@
+# Builds the dll on every push and pull request, checks that it exports what the sources declare, runs the tests that need no
+# Windows and keeps the result as a workflow artifact (custom\XeMFG XMX\dlssg\... plus plugins\...). release.yml, started by hand,
+# publishes that artifact as it is.
+#
+# The dll has the Vulkan runtime built in (src/vulkan: MFG-Unlocker's D3D12-on-Vulkan layer and the hooks that prepare a
+# game's VkDevice for it), so the build clones the Khronos Vulkan headers (.github/actions/vulkan-headers) and fails when
+# the runtime didn't get built. MFGUnlocker.asi isn't needed to run it.
+#
+# What the runtime runs are the Vulkan models, xefg_mfg_programs\vulkan. They are Intel derived data and aren't in the
+# repository's history unless its owner puts them there. The build takes them from the first of
+#   third_party/xefg_mfg_programs/vulkan/    a folder made by tools/ExtractXeFgVulkanPrograms.py (programs.tsv, <id>.spv, ...)
+#   third_party/MFGUnlocker.asi              an MFGUnlocker.asi, 1.7.1 or newer, that the models are extracted from
+# that exists, and the artifact has them next to the dll. Missing Vulkan data fails this workflow.
+#
+# A libxess_fg.dll (XeFG, Intel's as well, so not in the history either) at third_party/libxess_fg.dll is checked from the file
+# alone: tools/CheckXeFgBuild.py says whether the build has what this dll relies on, see the step "libxess_fg.dll" of the
+# models test.
+name: Build OptiScaler XeMFG Vulkan
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore: ['docs/**', '**/*.md', 'NOTICE.md']
+  pull_request:
+    paths-ignore: ['docs/**', '**/*.md', 'NOTICE.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  end-to-end:
+    name: Generated frames on WARP
+    runs-on: windows-latest
+    timeout-minutes: 35
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51890027138
+          name: dlssg-to-xefg-772
+          path: package
+
+      - shell: pwsh
+        run: |
+          $p = "third_party\delta_fg\DeltaSharpQuads.hlsl"
+          (Get-Content $p -Raw).Replace("#define STILLS stills", "#define STILLS 1u") | Set-Content $p -NoNewline
+      - uses: ./.github/actions/delta-fg-dxil
+
+      - name: Build the test
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force e2e\rr | Out-Null
+          $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\"
+          cmd /c "call `"$vcvars`" && $cl tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\ray_reconstruction.cpp /Fe:e2e\ray_reconstruction.exe d3d12.lib dxgi.lib user32.lib && $cl /LD tests\end_to_end\amd.cpp /Fe:e2e\rr\amd_fidelityfx_denoiser_dx12.dll"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
+
+      - name: WARP and XeFG
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          Copy-Item "$dir\build\native\bin\x64\d3d10warp.dll" e2e
+          $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+          Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
+          Invoke-WebRequest "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
+          if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
+
+      # The limits are a little above what each run has: how far the generated frames may be from the scene's own, in levels of 1023, everywhere,
+      # near the interface and around the disc, which moves by itself
+      - name: Generated frames
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            if ($code -eq 0) { Get-Content e2e\*.log | Select-String "network_port|unet_scale|dp4a_port|port_active|execution route|xefg model" | Select-Object -First 6 | ForEach-Object { "  $_".Substring(0, [Math]::Min(230, "  $_".Length)) | Write-Host }; return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $quads = "-set", "OpticalComposeD3D12=1", "-status", "Warp colors in composition (DX12) | on"
+          $sharp = $quads + ("-set", "SharpMotion=1", "-status", "Sharper motion | on")
+          $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
+          $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
+          $byPicture = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
+          $env:XEFG_NETWORK_PORT_BACKEND = "dot"
+          $m = "-set", "NetworkPath=0"
+          $fast = "-set", "Model16UNet=1", "-status", "Faster U-Net for the XMX model | on"
+          $plain = "-set", "HudTierMode=5"
+          $env:XEFG_NETWORK_PORT_BACKEND = $null
+          $here = (Get-ChildItem e2e -Recurse -Filter D12SharpXefg.dxil | Select-Object -First 1).DirectoryName
+          foreach ($set in "off", "on") {
+            if ($set -eq "on") { Copy-Item third_party\delta_fg\*.dxil, third_party\delta_fg\manifest.json $here -Force }
+            Run "${set}: shadow, 40 pixels" ($sharp + $plain + ("-shadow", "-pan", "40,0"))
+            Run "${set}: shadow, 88 pixels" ($sharp + $plain + ("-shadow", "-pan", "88,14"))
+            Run "${set}: shadow, 40 pixels, 4x, Cleaner UI" ($sharp + $cleaner + ("-shadow", "-pan", "40,0", "-frames", "3"))
+            Run "${set}: shadow, 12 pixels" ($sharp + $plain + ("-shadow"))
+            Run "${set}: no shadow, 40 pixels" ($sharp + $plain + ("-pan", "40,0"))
+            Run "${set}: no shadow, 88 pixels" ($sharp + $plain + ("-pan", "88,14"))
+          }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+
