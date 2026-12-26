@@ -3,7 +3,7 @@
 // This mod's dll with Intel's libxess_fg.dll, called as Streamline calls it, on a software renderer: Windows' for D3D12, Mesa's for Vulkan. The game
 // is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
-//   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-frames 1]
+//   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-upscaled] [-frames 1]
 //              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-status text]... [-settle 60] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
 //              [-debug] [-gbv]
 //
@@ -11,6 +11,8 @@
 // -status    fails unless the mod's menu says this. It gets as many seconds for that as -settle says: the mod makes and learns things on the side
 // -save      the frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
 // -better    fails unless they are nearer to the real ones than this: everywhere, near the interface, around the disc
+// -uint      the depth is a texture of integers that are the bits of its floats. Direct3D
+// -upscaled  the depth is of half the output's size whatever the motion vectors are, as with an upscaler and vectors of the output's size
 // -menu      all that the menu says
 // -alpha     how much of a pixel the interface covers is in the frame's alpha, as some engines leave it. Without, it's opaque
 // -colors    something changes the colors of the frame after the picture without interface, as ReShade's effects do
@@ -222,7 +224,7 @@ int main(int argc, char** argv)
 	std::string dll, save, against;
 	std::vector<std::string> statuses;
 	Scene scene;
-	bool full = false, eight = false, normal = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false;
+	bool full = false, eight = false, normal = false, integers = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false;
 	uint32_t frames = 1u, settle = 60u;
 	double atMostLevels = -1.0, atMostPercent = 0.0, better[3] = { -1.0, -1.0, -1.0 };
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
@@ -243,6 +245,8 @@ int main(int argc, char** argv)
 		else if (a == "-motion") full = std::string(next()) == "full";
 		else if (a == "-bits") eight = std::string(next()) == "8";
 		else if (a == "-depth") normal = std::string(next()) == "normal";
+		else if (a == "-uint") integers = true;
+		else if (a == "-upscaled") upscaled = true;
 		else if (a == "-frames") frames = static_cast<uint32_t>(std::clamp(std::atoi(next()), 1, 3));
 		else if (a == "-hudless") hudless = true;
 		else if (a == "-alpha") scene.alpha = true;
@@ -280,6 +284,7 @@ int main(int argc, char** argv)
 	if (!mod) { std::printf("FAIL: OptiPluginInit, or the dll has no GetTickCount64\n"); return 3; }
 
 	const uint32_t W = static_cast<uint32_t>(scene.W), H = static_cast<uint32_t>(scene.H), mW = full ? W : (W + 1u) / 2u, mH = full ? H : (H + 1u) / 2u;
+	const uint32_t dW = upscaled ? (W + 1u) / 2u : mW, dH = upscaled ? (H + 1u) / 2u : mH;
 	Parameters params;
 	params.Set("Width", W);
 	params.Set("Height", H);
@@ -291,7 +296,7 @@ int main(int argc, char** argv)
 		f.picture = gpu.Texture(W, H, Kind::Picture, eight);
 		f.hudless = gpu.Texture(W, H, Kind::Hudless, eight);
 		f.motion = gpu.Texture(mW, mH, Kind::Motion, eight);
-		f.depth = gpu.Texture(mW, mH, Kind::Depth, eight);
+		f.depth = gpu.Texture(dW, dH, integers ? Kind::DepthBits : Kind::Depth, eight);
 	}
 	std::vector<uint32_t> outputs(frames);
 	for (uint32_t& o : outputs) o = gpu.Texture(W, H, Kind::Output, eight);
@@ -311,15 +316,17 @@ int main(int argc, char** argv)
 		gpu.Upload(f.picture, Picture(scene, t, eight, true).data());
 		if (hudless) gpu.Upload(f.hudless, Picture(scene, t, eight, false, /*shown=*/false).data());
 		std::vector<uint16_t> motion(size_t(mW) * mH * 2u);
-		std::vector<float> depth(size_t(mW) * mH);
+		std::vector<float> depth(size_t(dW) * dH);
 		for (uint32_t y = 0; y < mH; ++y)
 			for (uint32_t x = 0; x < mW; ++x)
 			{
 				const size_t i = size_t(y) * mW + x;
 				const bool own = scene.InDisc((x + 0.5) * W / mW, (y + 0.5) * H / mH, t);
 				for (int k = 0; k < 2; ++k) motion[i * 2u + k] = half(static_cast<float>(-(own ? scene.disc : scene.pan)[k]));
-				depth[i] = own != normal ? 0.6f : 0.2f;
 			}
+		for (uint32_t y = 0; y < dH; ++y)
+			for (uint32_t x = 0; x < dW; ++x)
+				depth[size_t(y) * dW + x] = scene.InDisc((x + 0.5) * W / dW, (y + 0.5) * H / dH, t) != normal ? 0.6f : 0.2f;
 		gpu.Upload(f.motion, motion.data());
 		gpu.Upload(f.depth, depth.data());
 		gpu.Run();

@@ -19,6 +19,7 @@ enum class Kind
 	Hudless, // the picture without the interface
 	Motion,  // two half floats
 	Depth,   // a float
+	DepthBits, // the same as an integer of its bits, as Streamline gives it in some games. Direct3D
 	Output,  // what a generated frame goes into
 };
 

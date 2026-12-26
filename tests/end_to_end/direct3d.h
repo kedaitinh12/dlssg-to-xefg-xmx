@@ -55,7 +55,7 @@ public:
 	{
 		// In the states that DLSS-G has them in
 		return Texture(w, h,
-			kind == Kind::Motion ? DXGI_FORMAT_R16G16_FLOAT : kind == Kind::Depth ? DXGI_FORMAT_R32_FLOAT : eight ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R10G10B10A2_UNORM,
+			kind == Kind::Motion ? DXGI_FORMAT_R16G16_FLOAT : kind == Kind::Depth ? DXGI_FORMAT_R32_FLOAT : kind == Kind::DepthBits ? DXGI_FORMAT_R32_UINT : eight ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R10G10B10A2_UNORM,
 			kind == Kind::Picture || kind == Kind::Hudless ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET : kind == Kind::Output ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE,
 			kind == Kind::Output ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : kind == Kind::Picture ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COPY_DEST);
 	}

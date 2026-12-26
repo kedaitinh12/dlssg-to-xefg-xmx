@@ -1073,6 +1073,12 @@ static void MakeReadableDepth(D3D12_RESOURCE_DESC& desc)
 		desc.Format = TypedFormat(desc.Format);
 		desc.Flags &= ~D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
 		break;
+	// Streamline's copy of the game's depth (kBufferTypeDepth, as in Cyberpunk 2077): the floats' bits, which XeFG would read through a view of
+	// integers (FakeMichau's dlssg-to-xefg)
+	case DXGI_FORMAT_R32_UINT:
+		desc.Format = DXGI_FORMAT_R32_FLOAT;
+		desc.Flags &= ~D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+		break;
 	case DXGI_FORMAT_R32_FLOAT:
 	case DXGI_FORMAT_R16_FLOAT:
 		// Alan Wake 2 (Northlight) and other engines submitting R16_FLOAT / R32_FLOAT depth:
@@ -2722,6 +2728,8 @@ static DXGI_FORMAT HalfDepthViewFormat(DXGI_FORMAT format) noexcept
 	case DXGI_FORMAT_D32_FLOAT:
 	case DXGI_FORMAT_R32_FLOAT:
 		return DXGI_FORMAT_R32_FLOAT;
+	case DXGI_FORMAT_R32_UINT: // the floats' bits, see MakeReadableDepth
+		return DXGI_FORMAT_R32_UINT;
 	case DXGI_FORMAT_R16_TYPELESS:
 	case DXGI_FORMAT_D16_UNORM:
 	case DXGI_FORMAT_R16_UNORM:
@@ -2833,12 +2841,17 @@ static bool HalfReadable(ID3D12Resource* depth, ID3D12Resource* mvecs) noexcept
 		HalfVectorViewFormat(vectorDesc.Format) != DXGI_FORMAT_UNKNOWN;
 }
 
+FrameGenerator::HalfPass& FrameGenerator::HalfPassOf(ID3D12Resource* depth)
+{
+	return depth->GetDesc().Format == DXGI_FORMAT_R32_UINT ? halfUintPass : halfPass;
+}
+
 bool FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
-	const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub) const
+	const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub)
 {
 	const auto size = backBufferSub.size;
 	using xefg_splat_policy::CanHalve;
-	return !halfPass.failed && depth && mvecs && size.x >= 2 && size.y >= 2 &&
+	return depth && mvecs && !HalfPassOf(depth).failed && size.x >= 2 && size.y >= 2 &&
 		CanHalve(depthSub.size.x, size.x) && CanHalve(depthSub.size.y, size.y) &&
 		CanHalve(mvecSub.size.x, size.x) && CanHalve(mvecSub.size.y, size.y) && HalfReadable(depth, mvecs);
 }
@@ -2855,7 +2868,7 @@ bool FrameGenerator::ResampleDepthToMvSize(ID3D12GraphicsCommandList* cmdList, I
 		return false;
 	}
 	const DXGI_FORMAT depthFormat = HalfDepthViewFormat(depth->GetDesc().Format);
-	if (depthFormat == DXGI_FORMAT_UNKNOWN)
+	if (depthFormat == DXGI_FORMAT_UNKNOWN || depthFormat == DXGI_FORMAT_R32_UINT) // the shader reads floats
 		return false;
 
 	if (!depthResamplePass.pipeline)
@@ -3031,14 +3044,16 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 	if (depthFormat == DXGI_FORMAT_UNKNOWN || vectorFormat == DXGI_FORMAT_UNKNOWN)
 		return false;
 
+	auto& halfPass = HalfPassOf(depth);
 	if (!halfPass.pipeline)
 	{
 		D3D12_COMPUTE_PIPELINE_STATE_DESC pipelineDesc{};
-		pipelineDesc.CS = { HalfInputs, sizeof(HalfInputs) };
+		pipelineDesc.CS = &halfPass == &halfUintPass ? D3D12_SHADER_BYTECODE{ HalfInputsUint, sizeof(HalfInputsUint) }
+			: D3D12_SHADER_BYTECODE{ HalfInputs, sizeof(HalfInputs) };
 		const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, HalfPass::Sets * 4,
 			D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
 
-		HRESULT hr = device->CreateRootSignature(0, HalfInputs, sizeof(HalfInputs), IID_PPV_ARGS(&halfPass.rootSignature));
+		HRESULT hr = device->CreateRootSignature(0, pipelineDesc.CS.pShaderBytecode, pipelineDesc.CS.BytecodeLength, IID_PPV_ARGS(&halfPass.rootSignature));
 		pipelineDesc.pRootSignature = halfPass.rootSignature.Get();
 		if (SUCCEEDED(hr))
 			hr = device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&halfPass.heap));
@@ -3863,7 +3878,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		uint32_t tmpDw = preDepthSub.size.x, tmpDh = preDepthSub.size.y;
 		uint32_t tmpMw = preMvSub.size.x, tmpMh = preMvSub.size.y;
 		const auto preClampRes = XeFgEnabler::ClampSharedDepthMotionSize(tmpDw, tmpDh, tmpMw, tmpMh);
-		if (preClampRes == XeFgEnabler::DepthMotionClampResult::LargeMismatch && !vkd3dInterop && !needMvecsUav && !halfPass.failed &&
+		if (preClampRes == XeFgEnabler::DepthMotionClampResult::LargeMismatch && !vkd3dInterop && !needMvecsUav && !HalfPassOf(depth).failed &&
 			HalfReadable(depth, mvecs))
 		{
 			captureReduced = true;

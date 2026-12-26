@@ -14,6 +14,7 @@
 // That would take away what is only a pixel or two wide, so a block keeps its nearest pixel where no block around it
 // is all in front: where the object has no inside next to the block.
 
+// UINT 1: the depth is a texture of integers that are the bits of its floats
 #define RS "RootConstants(num32BitConstants=11, b0), DescriptorTable(SRV(t0, numDescriptors=2), UAV(u0, numDescriptors=2))"
 
 cbuffer Constants : register(b0)
@@ -26,7 +27,13 @@ cbuffer Constants : register(b0)
 	uint inverted;   // depth 1 is near
 };
 
+#if UINT
+Texture2D<uint> depths : register(t0);
+float Depth(uint2 pixel) { return asfloat(depths.Load(int3(pixel, 0))); }
+#else
 Texture2D<float> depths : register(t0);
+float Depth(uint2 pixel) { return depths.Load(int3(pixel, 0)); }
+#endif
 Texture2D<float2> vectors : register(t1);
 RWTexture2D<float> halfDepths : register(u0);
 RWTexture2D<float2> halfVectors : register(u1);
@@ -54,7 +61,7 @@ uint2 VectorPixel(uint2 pixel)
 // Depth with smaller values nearer, whichever way the buffer goes
 float Distance(uint2 pixel)
 {
-	const float depth = depths.Load(int3(pixel + depthBase, 0));
+	const float depth = Depth(pixel + depthBase);
 	return inverted ? -depth : depth;
 }
 
@@ -109,6 +116,6 @@ void main(uint3 id : SV_DispatchThreadID)
 		}
 	}
 
-	halfDepths[id.xy] = depths.Load(int3(pick + depthBase, 0));
+	halfDepths[id.xy] = Depth(pick + depthBase);
 	halfVectors[id.xy] = vectors.Load(int3(VectorPixel(pick) + vectorBase, 0));
 }

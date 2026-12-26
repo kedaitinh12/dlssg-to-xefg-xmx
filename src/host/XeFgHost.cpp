@@ -56,6 +56,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #define XEFG_HOST_EXPORT extern "C" __declspec(dllexport)
@@ -833,9 +834,101 @@ xefg_splat_policy::SplatPadOverride ReadHostSplatPadEnvOverride() noexcept
 }
 
 
+// The pair's depths where the game gives integers that are the bits of its floats, as Streamline's copies in Cyberpunk 2077: XeFG would read them
+// through a view of integers. As FrameGenerator.cpp's MakeReadableDepth does for games with DLSS-G
+struct HostDepthFloats
+{
+	Microsoft::WRL::ComPtr<ID3D12Resource> copies[2]; // older, newer
+	ID3D12Resource* of[2]{};                          // only compared
+	bool logged = false;
+
+	static bool Fits(const xefgd_resource_t& depth) noexcept
+	{
+		if (!depth.pResource)
+			return false;
+		const auto desc = depth.pResource->GetDesc();
+		return desc.Format == DXGI_FORMAT_R32_UINT && desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1u &&
+			desc.DepthOrArraySize == 1u;
+	}
+
+	// Records the copies with a pair's first generated frame. false: the depths stay as they are
+	bool Record(ID3D12GraphicsCommandList* cmdList, const xefgd_exec_params_t& params)
+	{
+		ID3D12Resource* const sources[2] = { params.prev.depth.pResource, params.next.depth.pResource };
+		if (!Fits(params.prev.depth) || !Fits(params.next.depth))
+		{
+			of[0] = of[1] = nullptr;
+			return false;
+		}
+		if (params.firstFrameIndex != 0u && of[0] == sources[0] && of[1] == sources[1])
+			return true;
+		of[0] = of[1] = nullptr;
+
+		Microsoft::WRL::ComPtr<ID3D12Device> device;
+		if (FAILED(cmdList->GetDevice(IID_PPV_ARGS(&device))) || !device)
+			return false;
+		constexpr D3D12_RESOURCE_STATES kInput = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+		for (uint32_t i = 0u; i < 2u; ++i)
+		{
+			const auto from = sources[i]->GetDesc();
+			Microsoft::WRL::ComPtr<ID3D12Device> owner;
+			if (copies[i])
+			{
+				const auto has = copies[i]->GetDesc();
+				copies[i]->GetDevice(IID_PPV_ARGS(&owner));
+				if (has.Width != from.Width || has.Height != from.Height || owner.Get() != device.Get())
+					DeferredDestroy::Add(std::make_shared<Microsoft::WRL::ComPtr<ID3D12Resource>>(std::move(copies[i])));
+			}
+			if (copies[i])
+				continue;
+			const D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
+			D3D12_RESOURCE_DESC desc{};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+			desc.Width = from.Width;
+			desc.Height = from.Height;
+			desc.DepthOrArraySize = 1;
+			desc.MipLevels = 1;
+			desc.Format = DXGI_FORMAT_R32_FLOAT;
+			desc.SampleDesc.Count = 1;
+			if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, kInput, nullptr, IID_PPV_ARGS(&copies[i]))) || !copies[i])
+				return false;
+			copies[i]->SetName(L"Host depth as floats");
+		}
+
+		const bool one = sources[0] == sources[1];
+		D3D12_RESOURCE_BARRIER barriers[4]{};
+		const uint32_t count = one ? 3u : 4u;
+		for (uint32_t i = 0u; i < count; ++i)
+		{
+			barriers[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+			barriers[i].Transition = i < 2u
+				? D3D12_RESOURCE_TRANSITION_BARRIER{ copies[i].Get(), 0u, kInput, D3D12_RESOURCE_STATE_COPY_DEST }
+				: D3D12_RESOURCE_TRANSITION_BARRIER{ sources[i - 2u], 0u, kInput, D3D12_RESOURCE_STATE_COPY_SOURCE };
+		}
+		cmdList->ResourceBarrier(count, barriers);
+		for (uint32_t i = 0u; i < 2u; ++i)
+		{
+			D3D12_TEXTURE_COPY_LOCATION to{}, from{};
+			to.pResource = copies[i].Get();
+			from.pResource = sources[i];
+			to.Type = from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+			cmdList->CopyTextureRegion(&to, 0u, 0u, 0u, &from, nullptr);
+		}
+		for (uint32_t i = 0u; i < count; ++i)
+			std::swap(barriers[i].Transition.StateBefore, barriers[i].Transition.StateAfter);
+		cmdList->ResourceBarrier(count, barriers);
+		of[0] = sources[0];
+		of[1] = sources[1];
+		if (!std::exchange(logged, true))
+			Log::Info("Host route: the depth is of integers (R32_UINT), XeFG gets it as the floats they are");
+		return true;
+	}
+};
+
 struct HostHudTierRuntime
 {
 	std::mutex mutex;
+	HostDepthFloats depths;
 	HudTierPass pass;
 	HudTier::StateMachine state;
 	HudTier::Decision lastDecision{};
@@ -1651,6 +1744,14 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 				outCtx.patchedExecParams = *params;
 			outCtx.hasPatchedExecParams = true;
 			outCtx.patchedExecParams.networkScales = scales;
+		}
+		if (!in.yielded && rt.depths.Record(cmdList, *params))
+		{
+			if (!outCtx.hasPatchedExecParams)
+				outCtx.patchedExecParams = *params;
+			outCtx.hasPatchedExecParams = true;
+			outCtx.patchedExecParams.prev.depth.pResource = rt.depths.copies[0].Get();
+			outCtx.patchedExecParams.next.depth.pResource = rt.depths.copies[1].Get();
 		}
 		outCtx.realPair = rt.cleanerUiRealPair;
 		outCtx.pairReset = (params->next.resetHistory != 0u);

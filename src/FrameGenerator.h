@@ -238,7 +238,7 @@ private:
 	};
 
 	bool HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
-		const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub) const;
+		const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub);
 	// Depth and motion vectors at the size of result, which is at least half of the depth's
 	bool CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs,
 		xefgd_2d_t result, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub, bool depthInverted, bool shared, Frame& frame);
@@ -319,6 +319,8 @@ private:
 	bool cleanerUiWaits = false; // for the other picture without interface of the pair
 	HudTierPass hudTierPass;
 	HalfPass halfPass;
+	HalfPass halfUintPass; // for a depth of integers that are the bits of its floats
+	HalfPass& HalfPassOf(ID3D12Resource* depth);
 	DepthResamplePass depthResamplePass;
 	HudTier::Decision hudDecision{};
 	HudTier::ActiveTier loggedHudTier = HudTier::ActiveTier::Interpolated;

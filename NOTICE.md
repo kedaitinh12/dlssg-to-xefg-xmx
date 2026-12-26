@@ -71,7 +71,7 @@ incorporate transactional patching and unlock site designs adapted from:
 
 ## Upstream dlssg-to-xefg
 
-`src/MfgPort/HalfInputs.hlsl`, `src/MfgPort/HalfInputs.h`, `src/MfgPort/XeFGSplatPadded.hlsl`,
+`src/MfgPort/HalfInputs.hlsl`, `src/MfgPort/HalfInputs.h` and the reading of depths that are integers (`R32_UINT`, archive `6ecb166`), `src/MfgPort/XeFGSplatPadded.hlsl`,
 `src/MfgPort/XeFGSplatPadded.h`, the `SPLAT_PADDED` edge-padding variant in `src/MfgPort/splat_motion_aware.hlsl`,
 `src/MfgPort/XeFGFlowUp.hlsl`, `src/MfgPort/XeFGFlowUp.h`, and the OptiScaler HUD timing idle gate
 (`Timing::Wanted`), the `CalledFrom` return-address + stack-walk fallback pattern in `src/Util.h`, and the vkd3d-proton
