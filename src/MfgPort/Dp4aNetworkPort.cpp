@@ -106,6 +106,7 @@ inline constexpr PortUNetVariant PortUNetLinAlgK32EmuRtx50Layers[3][12]{};
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -1526,6 +1527,8 @@ Result RecordUNet(Recording& r)
 	}
 	const uint32_t W = xefg_network_port::ScaledUNetSize(fullW, scale), H = xefg_network_port::ScaledUNetSize(fullH, scale);
 	const bool scaled = W != fullW || H != fullH;
+	const uint32_t pictureW = (*k[kUNetLayers - 1u])[0], pictureH = (*k[kUNetLayers - 1u])[1]; // the picture, without what its input is padded by
+	const uint32_t scaledPictureW = static_cast<uint32_t>((uint64_t{ pictureW } * W + fullW - 1u) / fullW), scaledPictureH = static_cast<uint32_t>((uint64_t{ pictureH } * H + fullH - 1u) / fullH);
 	const int sizeClass = UNetSizeClass(W, H);
 	if (r.cfg.vulkan && (!r.cfg.vulkanTables || !r.cfg.vulkanTables->valid || !r.cfg.readVulkanVariant))
 		return Result::Failed;
@@ -1555,8 +1558,9 @@ Result RecordUNet(Recording& r)
 	auto& part = gPort.unet;
 	auto& t = part.tensors;
 	uint32_t widths[kUNetLayers]{}, heights[kUNetLayers]{};
-	// The sizes that XeFG says have to be those of its input's; with a smaller U-Net the sizes to run at are worked out after that
-	const auto layerSizes = [&](const uint32_t W, const uint32_t H, const bool check) noexcept -> bool {
+	// The sizes that XeFG says have to be those of its input's; with a smaller U-Net the sizes to run at are worked out after that.
+	// Model 16's input is padded (512 x 192 for 320 x 180): what goes up again has only the picture's size
+	const auto layerSizes = [&](const uint32_t W, const uint32_t H, const uint32_t shownW, const uint32_t shownH, const bool check) noexcept -> bool {
 		uint32_t w = W, h = H;
 		for (uint32_t i = 0; i < kUNetLayers; ++i)
 		{
@@ -1570,8 +1574,12 @@ Result RecordUNet(Recording& r)
 			}
 			else if (d.kind == UNetKind::Up)
 			{
-				w = d.skip < 0 ? W : widths[d.skip];
-				h = d.skip < 0 ? H : heights[d.skip];
+				const uint32_t part = 1u << static_cast<uint32_t>(d.skip + 1);
+				const uint32_t upW = (shownW + part - 1u) / part, upH = (shownH + part - 1u) / part;
+				if (upW > (d.skip < 0 ? W : widths[d.skip]) || upH > (d.skip < 0 ? H : heights[d.skip]) || upW > 2u * w || upH > 2u * h)
+					return false;
+				w = upW;
+				h = upH;
 			}
 			if (check && d.kind != UNetKind::Pool && ((*k[i])[0] != w || (*k[i])[1] != h))
 				return false;
@@ -1580,7 +1588,7 @@ Result RecordUNet(Recording& r)
 		}
 		return true;
 	};
-	if (!layerSizes(fullW, fullH, true) || (scaled && !layerSizes(W, H, false)))
+	if (!layerSizes(fullW, fullH, pictureW, pictureH, true) || (scaled && !layerSizes(W, H, scaledPictureW, scaledPictureH, false)))
 		return Result::Failed;
 
 	std::vector<Blob> wanted = {
@@ -1612,8 +1620,11 @@ Result RecordUNet(Recording& r)
 			return Result::Failed;
 	}
 	for (Tensor& reduced : part.reduced)
-		if (scaled && !EnsureTensor(reduced, W, H, 16u, 4u))
+	{
+		const bool made = &reduced == &part.reduced[2];
+		if (scaled && !EnsureTensor(reduced, made ? scaledPictureW : W, made ? scaledPictureH : H, 16u, 4u))
 			return Result::Failed;
+	}
 
 	if (!Repacked(part, k32) && !RepackUNet(r, c, k32))
 		return Result::Failed;
@@ -1636,11 +1647,11 @@ Result RecordUNet(Recording& r)
 		}
 		EmitLog("dp4a_port_active", buf);
 	}
-	const uint64_t sizes = uint64_t{ fullW } << 48u | uint64_t{ fullH & 0xFFFFu } << 32u | uint64_t{ W & 0xFFFFu } << 16u | (H & 0xFFFFu);
+	const uint64_t sizes = uint64_t{ pictureW } << 48u | uint64_t{ pictureH & 0xFFFFu } << 32u | uint64_t{ scaledPictureW & 0xFFFFu } << 16u | (scaledPictureH & 0xFFFFu);
 	if (const uint64_t before = gUNetSizes.exchange(sizes, std::memory_order_acq_rel); before != sizes && (scaled || (before != 0u && uint32_t(before) != uint32_t(before >> 32u))))
 	{
 		char buf[96]{};
-		std::snprintf(buf, sizeof(buf), "\"size\":\"%ux%u\",\"of\":\"%ux%u\"", W, H, fullW, fullH);
+		std::snprintf(buf, sizeof(buf), "\"size\":\"%ux%u\",\"of\":\"%ux%u\"", scaledPictureW, scaledPictureH, pictureW, pictureH);
 		EmitLog("dp4a_port_unet_scale", buf);
 	}
 
@@ -1737,7 +1748,8 @@ Result RecordUNet(Recording& r)
 		const Tensor& out = part.reduced[2];
 		const auto params = part.params[kUNetLayers - 1u]->GetGPUVirtualAddress();
 		Use(r, K(PortUNetUpscale));
-		const uint32_t ku[12] = { fullW, fullH, W, H, out.padded, out.rows };
+		const uint32_t ku[12] = { pictureW, pictureH, scaledPictureW, scaledPictureH, out.padded, out.rows,
+			std::bit_cast<uint32_t>(static_cast<float>(W) / static_cast<float>(fullW)), std::bit_cast<uint32_t>(static_cast<float>(H) / static_cast<float>(fullH)) };
 		r.orig.setConstants(r.list, 0, 12, ku, 0);
 		r.orig.setRootUav(r.list, 1, out.buffer->GetGPUVirtualAddress());
 		r.orig.setRootSrv(r.list, 2, part.weights[kUNetLayers - 1u]->GetGPUVirtualAddress());
@@ -1745,7 +1757,7 @@ Result RecordUNet(Recording& r)
 		r.orig.setRootSrv(r.list, 4, params + static_cast<uint64_t>(kUNetDefs[kUNetLayers - 1u].cout) * 4u);
 		r.orig.setRootUav(r.list, 5, gPort.magic->GetGPUVirtualAddress());
 		r.orig.setRootTable(r.list, 6, output);
-		r.orig.dispatch(r.list, (fullW + 7u) / 8u, (fullH + 7u) / 8u, 1u);
+		r.orig.dispatch(r.list, (pictureW + 7u) / 8u, (pictureH + 7u) / 8u, 1u);
 		UavBarrier(r);
 	}
 	return Result::Done;
