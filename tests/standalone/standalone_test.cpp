@@ -36,6 +36,7 @@
 #include "../../src/standalone/scene/KnownTaa.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -442,7 +443,9 @@ private:
 class Game9 final : public Game
 {
 public:
-	explicit Game9(bool e) : ex(e) {}
+	// overlay: a tint over everything and an interface over a part, both blended over the finished picture
+	Game9(bool e, bool o) : ex(e), overlay(o) {}
+	static constexpr int kInterface[4] = { 20, 30, 140, 90 };
 	~Game9() override
 	{
 		if (!device)
@@ -490,6 +493,25 @@ public:
 		const D3DRECT bar{ x, 0, (std::min)(x + kBar, static_cast<int>(width)), static_cast<LONG>(height) };
 		device->Clear(0, nullptr, D3DCLEAR_TARGET, color(kDark), 1.0f, 0);
 		device->Clear(1, &bar, D3DCLEAR_TARGET, color(kLight), 1.0f, 0);
+		if (overlay && SUCCEEDED(device->BeginScene()))
+		{
+			struct Corner { float x, y, z, w; D3DCOLOR color; };
+			const auto over = [&](float left, float top, float right, float bottom, D3DCOLOR c, bool blended) {
+				const Corner corners[4] = { { left, top, 0.5f, 1.0f, c }, { right, top, 0.5f, 1.0f, c }, { left, bottom, 0.5f, 1.0f, c }, { right, bottom, 0.5f, 1.0f, c } };
+				device->SetRenderState(D3DRS_ALPHABLENDENABLE, blended);
+				device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2u, corners, sizeof(Corner));
+			};
+			device->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+			device->SetRenderState(D3DRS_LIGHTING, FALSE);
+			device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+			device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+			device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+			device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
+			over(0.0f, 0.0f, 10.0f, 10.0f, 0xFF102030u, false); // the last thing of the scene
+			over(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0x40FF0000u, true);
+			over(kInterface[0], kInterface[1], kInterface[2], kInterface[3], 0xC000FF00u, true);
+			device->EndScene();
+		}
 		return SUCCEEDED(Came(device->Present(nullptr, nullptr, nullptr, nullptr), x));
 	}
 	bool Resize(UINT w, UINT h) override
@@ -518,7 +540,7 @@ private:
 		p.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
 		return p;
 	}
-	bool ex;
+	bool ex, overlay;
 	HWND window = nullptr;
 	ComPtr<IDirect3D9> parent;
 	ComPtr<IDirect3DDevice9> device;
@@ -692,6 +714,21 @@ void Look(HWND window, int height, Seen& seen)
 		++seen.pictures;
 	else
 		++seen.other;
+}
+
+// Of the file that XEMFG_STANDALONE_MOTION names, where it has both pictures: x, y and the colors of both
+std::vector<std::array<int, 8>> Colors(const std::wstring& path)
+{
+	std::vector<std::array<int, 8>> places;
+	std::istringstream lines(Text(path));
+	for (std::string line; std::getline(lines, line);)
+	{
+		std::array<int, 8> p{};
+		float m[2], depth;
+		if (sscanf_s(line.c_str(), "%d,%d,%f,%f,%f,%d,%d,%d,%d,%d,%d", &p[0], &p[1], &m[0], &m[1], &depth, &p[2], &p[3], &p[4], &p[5], &p[6], &p[7]) == 11)
+			places.push_back(p);
+	}
+	return places.size() == 144u ? places : std::vector<std::array<int, 8>>{};
 }
 
 // What the generator gets, against what the game drew (scene_games.h)
@@ -1349,6 +1386,8 @@ int main(int argc, char** argv)
 	if (api == "d3d12" && sizeof(void*) == 8u)
 		for (const wchar_t* const other : { L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
 			gFailed += Another(other, seconds);
+	if (api == "d3d9" || api == "d3d9ex")
+		gFailed += Another(api == "d3d9" ? L"d3d9interface" : L"d3d9exinterface", seconds);
 	// From outside: this process is only the game, and XeMFG-Host.exe has a folder of its own, with WARP beside it
 	const bool outside = api == "outside";
 	const std::wstring tests = Folder(), folder = outside ? tests + L"outside\\" : tests, record = folder + L"record.csv",
@@ -1366,12 +1405,13 @@ int main(int argc, char** argv)
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
 	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk", scene = vulkan || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow",
-		waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
+		overlaid = api == "d3d9interface" || api == "d3d9exinterface", waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
 	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
 	const UINT startWidth = scene || unity || within ? 800u : taa ? 576u : 320u, startHeight = scene || unity || within ? 450u : taa ? 324u : 200u;
 	const auto set = [&](const wchar_t* key, const std::wstring& value) { WritePrivateProfileStringW(L"Standalone", key, value.c_str(), (folder + L"XeMFG-Standalone.ini").c_str()); };
 	const auto setFeed = [&](const wchar_t* key, const wchar_t* value) { WritePrivateProfileStringW(L"SceneFeed", key, value, (folder + L"XeMFG-Standalone.ini").c_str()); };
 	set(L"SceneData", scene || taa || unity || within ? L"1" : L"0");
+	set(L"FindInterface", overlaid ? L"1" : L"0");
 	set(L"FrameWarp", looking ? L"1" : L"0");
 	set(L"TargetFps", std::to_wstring(steady ? kSteadyFps : 0));
 	// This game is slow itself on a software renderer, under ten pictures a second, and has its frames all the same but where that is what is tested
@@ -1400,7 +1440,7 @@ int main(int argc, char** argv)
 	set(L"Notices", L"0"); // the pictures are looked at
 	const std::wstring motion = folder + L"motion.csv";
 	DeleteFileW(motion.c_str());
-	SetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", scene || unity || within ? motion.c_str() : nullptr);
+	SetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", scene || unity || within || overlaid ? motion.c_str() : nullptr);
 	std::printf("== %s, %d-bit\n", api.c_str(), static_cast<int>(sizeof(void*) * 8u));
 	std::printf("WARP: %s\n", LoadLibraryW((tests + (sizeof(void*) == 8u ? L"warp\\x64\\d3d10warp.dll" : L"warp\\win32\\d3d10warp.dll")).c_str()) ? "the package's" : "Windows' own");
 
@@ -1524,9 +1564,9 @@ int main(int argc, char** argv)
 	}
 	else if (api == "d3d10")
 		game = std::make_unique<Game10>();
-	else if (api == "d3d9" || api == "d3d9ex")
+	else if (api == "d3d9" || api == "d3d9ex" || overlaid)
 	{
-		auto g = std::make_unique<Game9>(api == "d3d9ex");
+		auto g = std::make_unique<Game9>(api.rfind("d3d9ex", 0) == 0, overlaid);
 		nine = g.get();
 		game = std::move(g);
 	}
@@ -1770,6 +1810,34 @@ int main(int argc, char** argv)
 		set(L"SuperResolution", L"0");
 		setFeed(L"GameTaa", L"1");
 		setFeed(L"KnownTaa", L"");
+		return finish();
+	}
+	if (overlaid)
+	{
+		period = std::clamp(1.35 * median, 33.0, 2000.0);
+		const bool found = until(120000.0, [&] { return Count(Text(hostLog), "the picture without the interface, 320x200") == 1u; });
+		Check("the picture without the interface gets to the generator", found && Count(Text(log), "is found, before draw 2 over the scene") == 1u);
+		DeleteFileW(motion.c_str());
+		std::vector<std::array<int, 8>> places;
+		until(60000.0, [&] { return !(places = Colors(motion)).empty(); });
+		int inside = 0, there = 0, others = 0;
+		for (const auto& p : places) // x, y, the picture's color, the other one's
+		{
+			const int off = (std::max)({ std::abs(p[2] - p[5]), std::abs(p[3] - p[6]), std::abs(p[4] - p[7]) });
+			if (p[0] > Game9::kInterface[0] + 2 && p[0] < Game9::kInterface[2] - 2 && p[1] > Game9::kInterface[1] + 2 && p[1] < Game9::kInterface[3] - 2)
+			{
+				++inside;
+				there += off > 60;
+			}
+			else if (p[0] < Game9::kInterface[0] - 2 || p[0] > Game9::kInterface[2] + 2 || p[1] < Game9::kInterface[1] - 2 || p[1] > Game9::kInterface[3] + 2)
+				others += off > 3;
+		}
+		Check("it is the picture but for the interface", inside >= 12 && there == inside && others == 0, std::to_string(there) + " of " + std::to_string(inside) +
+			" places of the interface, " + std::to_string(others) + " others differ, of " + std::to_string(places.size()));
+		SetWindowPos(window, HWND_TOPMOST, 40, 40, 336, 200, SWP_SHOWWINDOW);
+		const bool resized = game->Resize(336u, 200u) && until(120000.0, [&] { return Count(Text(hostLog), "the picture without the interface, 336x200") == 1u; });
+		Check("and again after a new size", resized);
+		set(L"FindInterface", L"0");
 		return finish();
 	}
 	// The pacer and Frame Warp take a quarter of a second for a pause, and the front puts the surface away after half a second without a frame.
