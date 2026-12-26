@@ -14,7 +14,7 @@ cbuffer MotionMapParams : register(b6)
     uint hdr;
     uint unused;
     float when;
-    uint pad0;
+    uint fill; // word 51: FILL_*
     uint4 pad1[2]; // never a scalar array here: each element takes 16 bytes
     uint mapStride; // word 60
     uint mapRows;   // word 61
@@ -113,6 +113,40 @@ void fillWindow(int2 first, int2 ssz, uint thread)
     [unroll]
     for (int j = 0; j < 6; ++j)
         WINDOW_AT(own + int2(j, 0)) = r[j];
+}
+
+// Where nothing of the newer frame lands, the game has the vector of what is there in the newer frame. That is right for what stays in view, but not
+// where a thing hasn't come to yet at the time of this frame: what is behind it still shows there, and goes its own way.
+#define FILL_BEHIND 1u // the motion of what is behind it, from what landed around
+#define FILL_SURE 2u   // and it counts as one that landed
+
+// own: the depth there in the newer frame. The nearest of what landed around and is farther away
+bool behind(int2 cell, uint own, int2 msz, int2 ssz, out uint2 w)
+{
+    static const int2 ways[8] = { int2(1, 0), int2(0, 1), int2(-1, 0), int2(0, -1), int2(1, 1), int2(-1, 1), int2(-1, -1), int2(1, -1) };
+    const uint most = own - own / 8u;
+    w = uint2(0u, 0u);
+    [loop]
+    for (int far = 1; far <= 64; far *= 2)
+    {
+        uint least = most;
+        [unroll]
+        for (int i = 0; i < 8; ++i)
+        {
+            const int2 to = cell + ways[i] * far;
+            if (any(to < 0) || any(to >= min(msz, ssz)))
+                continue;
+            const uint x = load1(uint(SPLAT_ROW * to.y + to.x));
+            if (x != 0u && (x >> 16u) < least)
+            {
+                least = x >> 16u;
+                w = uint2(x, load1(uint(SPLAT_ROW * (to.y + ssz.y) + to.x)));
+            }
+        }
+        if (least < most)
+            return true;
+    }
+    return false;
 }
 
 #ifdef COLUMNS
@@ -223,6 +257,7 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, ui
 
     uint code[4];
     uint both[4];
+    bool filled[4];
     [unroll]
     for (uint i = 0u; i < 4u; ++i)
     {
@@ -233,6 +268,21 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, ui
         const float2 own = abs(at) - cs;
         const float spare = clamp((max(own.x, own.y) - 0.8f) * 5.0f + 0.25f, 0.0f, 1.0f) * 0.099f;
         code[i] = (wx[i] == 0u) ? HOLE : (max(e.x, e.y) <= 0.898f + spare ? both[i] : BORDER);
+        filled[i] = false;
+        [branch]
+        if (wx[i] == 0u && (fill & FILL_BEHIND) != 0u && all(cell >= 1) && all(cell <= msz))
+        {
+            uint2 w;
+            const uint there = (hole(depth.Load(int3(cell - 1 + org, 0))) & 0x7FFFFFFFu) >> 16u;
+            filled[i] = behind(cell - 1, there, msz, ssz, w);
+            if (filled[i])
+            {
+                both[i] = (w.x & 0xFFFFu) | (w.y << 16u);
+                const float2 to = abs(at - flow * UnpackHalf2x16(both[i])) + cs;
+                if ((fill & FILL_SURE) != 0u && max(to.x, to.y) <= 0.898f + spare)
+                    code[i] = both[i];
+            }
+        }
         if (uint(cell.x) < mapStride && uint(cell.y) < mapRows)
             map0.Store((uint(cell.y) * mapStride + uint(cell.x)) * 4u, code[i]);
     }
@@ -252,7 +302,7 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, ui
         const int2 cell = c0 + int2(int(i & 1u), int(i >> 1u));
         if (uint(cell.x) < mapStride && uint(cell.y) < mapRows)
         {
-            const uint2 val = (code[i] == HOLE) ? asuint(game[i]) : uint2(both[i], best[i] & 7u);
+            const uint2 val = (code[i] == HOLE) ? asuint(filled[i] ? UnpackHalf2x16(both[i]) : game[i]) : uint2(both[i], best[i] & 7u);
             map1.Store2((uint(cell.y) * mapStride + uint(cell.x)) * 8u, val);
         }
     }

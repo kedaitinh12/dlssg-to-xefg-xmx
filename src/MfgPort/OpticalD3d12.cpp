@@ -3009,6 +3009,8 @@ bool OnDispatch(
 		uint32_t cbMotion[64]{};
 		uint32_t cbWarp[64]{};
 		OpticalD3d12Policy::PackD3d12MotionMapCbv(w, cbMotion);
+		static const uint32_t fill = []() -> uint32_t { char text[8]{}; return GetEnvironmentVariableA("XEFG_MAP_FILL", text, 8) ? std::strtoul(text, nullptr, 10) : 0u; }();
+		cbMotion[51] = fill;
 		OpticalD3d12Policy::PackD3d12WarpMapCbv(w, cbWarp, kind.model16);
 		std::memcpy(slotBase + kOffCbvWarp, cbMotion, sizeof(cbMotion));
 		std::memcpy(slotBase + kOffCbvWarpMap, cbWarp, sizeof(cbWarp));
