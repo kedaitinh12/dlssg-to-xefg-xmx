@@ -198,6 +198,7 @@ struct
 	std::unordered_map<const NGXHandle*, std::unique_ptr<Feature>> features;
 	Sr sr = Sr::Off;
 	uint32_t preset = 0u, sharpness = 0u;
+	SrExtras extras;
 	double askedAt = 0.0;
 	std::string says;
 }& gState = *new std::remove_reference_t<decltype(gState)>; // the process may end in a call
@@ -216,8 +217,9 @@ void AskSettings() noexcept
 		gState.sr = wanted;
 	gState.preset = WantedPreset();
 	gState.sharpness = WantedSharpness();
+	gState.extras = WantedExtras();
 	for (auto& [handle, f] : gState.features)
-		f->upscaler.Select(gState.sr, gState.preset, gState.sharpness);
+		f->upscaler.Select(gState.sr, gState.preset, gState.sharpness, gState.extras);
 }
 
 Call ReadCall(const NGXParameter& p) noexcept
@@ -387,11 +389,11 @@ bool Describe(ID3D11Resource* r, ComPtr<ID3D11Texture2D>& texture, D3D11_TEXTURE
 	return d.SampleDesc.Count == 1u;
 }
 
-// XeSS in the game's own Direct3D 11, if this is Intel's graphics card and their dll for it is there. What sharpens it is in Direct3D 12
+// XeSS in the game's own Direct3D 11, if this is Intel's graphics card and their dll for it is there. What sharpens and steadies it is in Direct3D 12
 #ifdef _WIN64
 bool In11(const Beside& b, Feature& f, const OptiUpscale& u, bool exposed)
 {
-	if (gState.sr != Sr::Xess || gState.sharpness != 0u || !b.intel)
+	if (gState.sr != Sr::Xess || gState.sharpness != 0u || gState.extras.Any() || !b.intel)
 		return false;
 	if (f.eleven && f.eleven->Fits(u, exposed))
 		return true;
@@ -592,7 +594,7 @@ NGXResult Create(uint32_t feature, NGXParameter* p, NGXHandle** out) noexcept
 		if (f->width == 0u || f->height == 0u)
 			return NGX_FAIL_INVALID_PARAMETER;
 		AskSettings();
-		f->upscaler.Open(device, Front::Get().Folder() + L"XeMFG-SR\\", gState.sr, gState.preset, gState.sharpness);
+		f->upscaler.Open(device, Front::Get().Folder() + L"XeMFG-SR\\", gState.sr, gState.preset, gState.sharpness, gState.extras);
 		*out = &f->handle;
 		FrontLog("Unity bridge: a camera, %ux%u to %ux%u, flags 0x%x", p->GetOr("Width", 0u), p->GetOr("Height", 0u), f->width, f->height, static_cast<unsigned>(f->flags));
 		gState.features.emplace(*out, std::move(f));

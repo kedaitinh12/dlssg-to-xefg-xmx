@@ -150,6 +150,9 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.superResolution = static_cast<uint32_t>((std::max)(number(L"SuperResolution", static_cast<int>(s.superResolution)), 0));
 	s.dlssPreset = static_cast<uint32_t>((std::max)(number(L"DlssPreset", static_cast<int>(s.dlssPreset)), 0));
 	s.srSharpness = number(L"SrSharpness", s.srSharpness);
+	s.srTrails = number(L"SrTrails", s.srTrails) != 0;
+	s.srSteady = number(L"SrSteady", s.srSteady);
+	s.sharperTextures = number(L"SharperTextures", s.sharperTextures) != 0;
 	wchar_t mode[24]{};
 	GetPrivateProfileStringW(L"SceneFeed", L"DlssMode", L"", mode, static_cast<DWORD>(std::size(mode)), ini);
 	for (uint32_t i = 0u; i < std::size(kSuperModes); ++i)
@@ -183,7 +186,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		number(L"EvenPictures", s.evenPictures) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) &&
 		number(L"LowLatency", s.lowLatency) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
 		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
-		number(L"SrSharpness", s.srSharpness) &&
+		number(L"SrSharpness", s.srSharpness) && number(L"SrTrails", s.srTrails) && number(L"SrSteady", s.srSteady) && number(L"SharperTextures", s.sharperTextures) &&
 		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE &&
 		WritePrivateProfileStringW(L"SceneFeed", L"GameTaa", s.gameTaa ? L"1" : L"0", ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpStrength", s.warpStrength);
 }

@@ -131,6 +131,15 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   others. When no picture came for half a second (a menu, a loading screen), it starts anew, so nothing of the last scene is left in the next one.
   - `SrSharpness` (in the menu: **Sharpen what it makes**), 0 to 100, sharpens its picture with FSR 1's RCAS before the game goes on with it. It is 0, so
     off. `Sharpness` is another one: for a picture that is scaled up to the window (`Scaler`).
+  - `SrTrails=1` (in the menu: **Less of a trail behind what moves fast**) is for something in front that goes by quickly and leaves some of its color
+    behind. What it has just uncovered gets a motion vector that points off the screen, so the upscaler starts anew there, and where it was up to two
+    pictures ago the finished picture stays within the colors that the game draws there now.
+  - `SrSteady` (in the menu: **Fewer blinking dots**), 0 to 100, is for the dots that shadows, reflections and hair at half the size leave. A pattern of
+    every other pixel is evened out, and the picture is mixed with the one before, along the motion and within what is around each pixel now. In the
+    test's scene, which stands still, the dots change by 0.5 of 255 levels from picture to picture instead of 3.1. Fine things in motion can get a
+    little softer. Both run behind whichever upscaler is chosen, before `SrSharpness`, and are off by default: no game has been tried with them.
+  - `SharperTextures=1` (in the menu: **Sharper textures**), while the game draws fewer pixels: its samplers take the versions of the textures that fit
+    the whole size, as an engine with an upscaler of its own does. It adds to what the game sets itself. Not in Unreal, which does it by itself.
   - **In place of the game's own anti-aliasing (TAA)** (`GameTaa=0` in the ini's section `[SceneFeed]`) puts it where the game's temporal anti-aliasing
     is, before the interface is drawn, and leaves the game's out. Leave the game's on in its settings: its pass is what is looked for, and until it is
     found with the camera's offset the game's stays. That works by what a pass reads and writes, so in Unity, Unreal and other engines with a plain

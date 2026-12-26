@@ -1367,6 +1367,7 @@ int Another(const wchar_t* api, double seconds, const wchar_t* name = nullptr)
 
 #ifdef _M_X64
 #include "upscale_checks.h"
+#include "steady_checks.h"
 #include "edge_checks.h"
 #include "frayxel_checks.h"
 #include "warp_checks.h"
@@ -1471,6 +1472,7 @@ int main(int argc, char** argv)
 	if (api == "d3d12")
 	{
 		upscale_checks::Run(); // before the standalone's hooks are there
+		steady_checks::Run();
 		edge_checks::Run();
 		frayxel_checks::Run();
 		warp_checks::Run();
