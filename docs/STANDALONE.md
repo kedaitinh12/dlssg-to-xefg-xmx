@@ -148,7 +148,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   - DLSS on a Radeon RX 9000: [OpenSR](https://github.com/OpenNeuralRendering/OpenSR), which has kernels of its own for DLSS's networks K, L and M. Put its
     `OpenSrRuntime.dll` and its folder `opensr` in `XeMFG-SR`, with an `nvngx_dlss.dll` 310.5.3 or newer beside them, and pick `SuperResolution=4`.
     `DlssPreset` 11, 12 and 13 are K, L and M; every other number is K, the quickest. The first start makes the networks ready for your graphics card, which
-    can take a while: DittoSR does it until then. RX 7000 (with the folder `opensr-gfx11`) and RX 6000 (`opensr-gfx103`, only K) are experimental in OpenSR.
+    can take a while: DittoSR does it until then. RX 7000 (with the folder `opensr-gfx11`) and RX 6000 (`opensr-gfx103`) are experimental in OpenSR. An RX 6000
+    has only K, and so do `nvngx_dlss.dll` 310.2.1 and 310.3.0: K goes instead of L or M then. OpenSR 0.1.5 is the version that this was written for.
     Untried so far: only the calls to it are tested.
   - DLSS on a Radeon with a replacement of NVIDIA's NGX, such as [d4r](https://github.com/countervolts/d4r)'s `nvngx.dll`, with `nvngx_dlss.dll` and
     what else it needs beside it, in `XeMFG-SR` or in `XeMFG-SR\d4r`. Untried: such replacements are made for OptiScaler.
