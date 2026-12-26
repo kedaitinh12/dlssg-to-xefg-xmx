@@ -1912,10 +1912,15 @@ PipelineStats GetPipelineStats() noexcept
 	};
 }
 
+static std::map<ID3D12PipelineState*, std::pair<size_t, uint64_t>> gListed;
 void OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t size) noexcept
 {
 	if (!pso || !blob || size == 0u || gCreatingKernel)
 		return;
+	{
+		std::scoped_lock guard(gLock);
+		gListed[pso] = { size, Fnv1a64(blob, size) };
+	}
 	try
 	{
 		const uint64_t hash = Fnv1a64(blob, size);
@@ -2328,6 +2333,19 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 
 	try
 	{
+		if (static std::atomic<int> lines{ 0 }; lines.load() < 150)
+		{
+			std::scoped_lock guard(gLock);
+			const auto it = gListed.find(r->pso);
+			char buf[400]{};
+			int at = std::snprintf(buf, sizeof(buf), "\"n\":%d,\"size\":%zu,\"hash\":\"%016llx\",\"known\":%d,\"groups\":\"%ux%ux%u\",\"k\":\"", lines.fetch_add(1), it == gListed.end() ? size_t{ 0 } : it->second.first,
+				it == gListed.end() ? 0ull : static_cast<unsigned long long>(it->second.second), r->shader ? int(r->shader->layer) : -1, x, y, z);
+			for (const auto& [index, arg] : r->args)
+				for (size_t w = 0; w < arg.constants.size() && at < 380; ++w)
+					at += std::snprintf(buf + at, sizeof(buf) - at, "%u ", arg.constants[w]);
+			std::snprintf(buf + (std::min)(at, 390), 4, "\"");
+			EmitLog("port_list", buf);
+		}
 		if (!r->captured.empty() &&
 			(!r->shader || PartOf(r->shader->layer) != PartOf(r->captured.front().shader->layer)))
 		{
