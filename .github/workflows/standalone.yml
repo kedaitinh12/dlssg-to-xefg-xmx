@@ -105,7 +105,7 @@ jobs:
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
-          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip -MaximumRetryCount 5 -RetryIntervalSec 5
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip -MaximumRetryCount 4 -RetryIntervalSec 10
           if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
           $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
           Expand-Archive $zip $dir -Force
@@ -135,7 +135,7 @@ jobs:
                 "D56A5C473B33AD7197BEB52A09EE6A664ABE6D84C29044068564C27962912E7D"))) {
             $to = Join-Path $sr $file[0]
             New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
-            Invoke-WebRequest $file[1] -OutFile $to -MaximumRetryCount 5 -RetryIntervalSec 5
+            Invoke-WebRequest $file[1] -OutFile $to -MaximumRetryCount 4 -RetryIntervalSec 10
             if ((Get-FileHash $to).Hash -ne $file[2]) { throw "Unexpected hash of $($file[0])" }
           }
           Expand-Archive "$sr\fsr4shaders.zip" "$sr\unpacked" -Force
