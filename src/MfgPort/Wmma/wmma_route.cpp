@@ -848,6 +848,8 @@ void STDMETHODCALLTYPE HookSetDescriptorHeaps(ID3D12GraphicsCommandList* list, U
         if (gRecording->opticalD3d12)
             xefg_optical_d3d12::OnSetDescriptorHeap(list, views); // nothing for null
     }
+    for (UINT h = 0; ppHeaps && h < numHeaps; ++h)
+        if (ppHeaps[h] && ppHeaps[h]->GetDesc().Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) xefg_dp4a_port::gDumpHeap = ppHeaps[h];
     gLists.entries[I].original.setDescriptorHeaps(list, numHeaps, ppHeaps);
 }
 

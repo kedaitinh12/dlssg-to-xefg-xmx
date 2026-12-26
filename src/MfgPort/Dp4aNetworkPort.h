@@ -26,6 +26,7 @@ namespace xefg_dp4a_port
 
 using LogFn = void (*)(const char* stage, const std::string& fields) noexcept;
 
+inline ID3D12DescriptorHeap* gDumpHeap = nullptr;
 struct RunConfig
 {
 	using VulkanVariantReaderFn = bool (*)(ID3D12Device* device, const char* variantName,

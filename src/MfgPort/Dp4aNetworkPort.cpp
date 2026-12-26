@@ -101,6 +101,7 @@ inline constexpr PortUNetVariant PortUNetLinAlgK32EmuRtx50Layers[3][12]{};
 } // namespace
 #endif
 
+#include "ProviderDescriptors.h"
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -183,6 +184,15 @@ constexpr Known kKnownShaders[] = {
 	{ 23508, 0xce3d0c05362738f7ULL, Layer::RefineDown, 131072 },
 	{ 23912, 0xadd67a1f7bdd508aULL, Layer::RefineConv, 65536 },
 	{ 23912, 0xacdcb7bf292678d8ULL, Layer::RefineConv, 131072 },
+	{ 9204,  0x5e189d8a81460728ULL, Layer::CoarseIn,   131072 },
+	{ 15788, 0x7f4199616a67be6dULL, Layer::CoarseDown, 65536 },
+	{ 15948, 0x81e9a5303a944296ULL, Layer::CoarseConv, 262144 },
+	{ 15948, 0xf50bdd3c5aa3bb06ULL, Layer::CoarseConv, 524288 },
+	{ 7332,  0x497868e3a255bc4aULL, Layer::CoarseHead, 131072 },
+	{ 20372, 0x5cf8f2083ee5c33eULL, Layer::RefineIn,   131072 },
+	{ 26164, 0xbd23d6b85a99917bULL, Layer::RefineConv, 131072 },
+	{ 26164, 0xee61bd0be41f0940ULL, Layer::RefineConv, 262144 },
+	{ 6848,  0xe534f9caaeda6089ULL, Layer::RefineHead, 65536 },
 	{ 47728, 0xe1baf9b34c7b55d1ULL, Layer::UNet0,      0 },
 	{ 53304, 0xc186d009be4ccbd1ULL, Layer::UNet1,      0 },
 	{ 54196, 0x10c80c9b41dc5a1fULL, Layer::UNet2,      0 },
@@ -1821,6 +1831,99 @@ bool IsUNet(const std::vector<Capture>& c) noexcept
 	return c[11].shader->layer == Layer::UNet9;
 }
 
+struct DumpItem { std::string name; ComPtr<ID3D12Resource> buffer; uint64_t bytes = 0; };
+std::vector<DumpItem> gDump;
+std::set<std::string> gDumped;
+int gDumpCalls[2]{};
+void DumpOne(const Recording& r, uint32_t part, size_t index, const Capture& c, bool before) noexcept
+{
+	ComPtr<ID3D12Device> device;
+	if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device)))) return;
+	for (UINT i = 0; i < static_cast<UINT>(c.shader->params.size()); ++i)
+	{
+		const auto arg = c.args.find(i);
+		if (arg == c.args.end() || c.shader->params[i].type != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) continue;
+		for (const auto& range : c.shader->params[i].ranges)
+			for (UINT n = 0; n < range.count; ++n)
+			{
+				const bool uav = range.type == D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+				if (before == uav) continue;
+				OpticalD3d12Policy::D3d12DescriptorInfo d;
+				char name[160], text[400];
+				const bool found = xefg_provider_desc::ResolveGpuHandle(device.Get(), gDumpHeap, { arg->second.value }, range.offset + n, d);
+				std::snprintf(name, sizeof(name), "p%u_l%02u_%c%u", part, unsigned(index), uav ? 'u' : 't', range.base + n);
+				auto* res = found ? reinterpret_cast<ID3D12Resource*>(d.resource) : nullptr;
+				const D3D12_RESOURCE_DESC desc = res ? res->GetDesc() : D3D12_RESOURCE_DESC{};
+				std::string words;
+				if (const auto* k = Constants(c)) for (uint32_t w : *k) words += std::to_string(w) + " ";
+				std::snprintf(text, sizeof(text), "\"name\":\"%s\",\"res\":\"%p\",\"dim\":%d,\"format\":%d,\"view\":%u,\"w\":%llu,\"h\":%u,\"layers\":%u,\"offset\":%llu,\"bytes\":%llu,\"first\":%llu,\"k\":\"%s\"",
+					name, static_cast<void*>(res), int(desc.Dimension), int(desc.Format), d.viewFormat, static_cast<unsigned long long>(desc.Width), desc.Height, unsigned(desc.DepthOrArraySize),
+					static_cast<unsigned long long>(d.byteOffset), static_cast<unsigned long long>(d.bytes), static_cast<unsigned long long>(d.firstElement), words.c_str());
+				EmitLog("flow_dump", text);
+				if (!res) continue;
+				const bool ends = index == 0 || index + 1 == r.captured.size();
+				if (!ends && uav == false && range.base + n > 0 && index > 2) continue; // the middle layers' weights: layers 1 and 2 only
+				D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_READBACK };
+				D3D12_RESOURCE_DESC to{ D3D12_RESOURCE_DIMENSION_BUFFER, 0, 0, 1, 1, 1, DXGI_FORMAT_UNKNOWN, { 1, 0 }, D3D12_TEXTURE_LAYOUT_ROW_MAJOR };
+				DumpItem item{ name };
+				if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
+				{
+					const uint64_t from = d.byteOffset, left = desc.Width - (std::min<uint64_t>)(from, desc.Width);
+					item.bytes = d.bytes ? (std::min<uint64_t>)(d.bytes, left) : left;
+					item.bytes = (std::min<uint64_t>)(item.bytes, 4u << 20);
+					to.Width = item.bytes;
+					if (!item.bytes || FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &to, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&item.buffer)))) continue;
+					r.list->CopyBufferRegion(item.buffer.Get(), 0, res, from, item.bytes);
+				}
+				else
+				{
+					const UINT layers = desc.DepthOrArraySize;
+					std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> prints(layers);
+					UINT64 total = 0;
+					device->GetCopyableFootprints(&desc, 0, layers, 0, prints.data(), nullptr, nullptr, &total);
+					item.bytes = to.Width = total;
+					if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &to, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&item.buffer)))) continue;
+					for (UINT a = 0; a < layers; ++a)
+					{
+						D3D12_TEXTURE_COPY_LOCATION dst{ item.buffer.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT }, src{ res, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+						dst.PlacedFootprint = prints[a];
+						src.SubresourceIndex = a;
+						r.list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+					}
+					std::snprintf(text, sizeof(text), "\"name\":\"%s\",\"pitch\":%u,\"rows\":%u,\"slice\":%llu", name, prints[0].Footprint.RowPitch, prints[0].Footprint.Height,
+						static_cast<unsigned long long>(layers > 1 ? prints[1].Offset : total));
+					EmitLog("flow_dump_layout", text);
+				}
+				gDump.push_back(std::move(item));
+			}
+	}
+}
+void DumpPart(Recording& r, uint32_t part) noexcept
+{
+	const int call = ++gDumpCalls[part];
+	if (call == 5)
+	{
+		UavBarrier(r);
+		for (size_t i = 0; i < r.captured.size(); ++i)
+		{
+			const auto& c = r.captured[i];
+			DumpOne(r, part, i, c, true);
+			Apply(r, c.rootSignature, c.pso, c.args);
+			r.orig.dispatch(r.list, c.groups[0], c.groups[1], c.groups[2]);
+			UavBarrier(r);
+			DumpOne(r, part, i, c, false);
+		}
+	}
+	else Replay(r);
+	if (call == 16 && part == 1)
+		for (auto& item : gDump)
+		{
+			void* data = nullptr;
+			if (FAILED(item.buffer->Map(0, nullptr, &data))) continue;
+			if (FILE* f = std::fopen(("dump_" + item.name + ".bin").c_str(), "wb")) { std::fwrite(data, 1, size_t(item.bytes), f); std::fclose(f); }
+		}
+}
+
 void FailPart(Recording& r, uint32_t part) noexcept
 {
 	const bool wasOff = gPartOff[part].exchange(true, std::memory_order_acq_rel);
@@ -2351,7 +2454,7 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 
 		const uint32_t part = PartOf(r->shader->layer);
 		if (gPartOff[part].load(std::memory_order_acquire) || (r->cfg.model == xefg_network_port::kPortedXmxModel &&
-			(part != xefg_dp4a_perf::kDotPortPartUNet || gModel16Suspended.load(std::memory_order_acquire))))
+			(gModel16Suspended.load(std::memory_order_acquire))))
 			return false;
 
 		r->captured.push_back({ r->shader, r->rootSignature, r->pso, r->args, { x, y, z } });
@@ -2362,6 +2465,13 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 			return true;
 
 		Result res = Result::Failed;
+		if (r->cfg.model == xefg_network_port::kPortedXmxModel && part < 2)
+		{
+			DumpPart(*r, part);
+			r->captured.clear();
+			Apply(*r, r->rootSignature, r->pso, r->args);
+			return true;
+		}
 		{
 			std::scoped_lock guard(gLock);
 			if (!gPort.bufferFailed)
