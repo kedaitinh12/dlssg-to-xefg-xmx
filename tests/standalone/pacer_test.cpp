@@ -3,6 +3,7 @@
 // The standalone host's pacing (src/standalone/PacerPolicy.h) on made-up games: how even the shown frames come out, how much later than
 // they could be, and what a hitch or another frame rate does. Build: g++ -std=c++20 -O2 -I ../../src pacer_test.cpp
 #include "standalone/HostSettings.h"
+#include "standalone/InterfacePolicy.h"
 #include "standalone/MeasurePolicy.h"
 #include "standalone/PacerPolicy.h"
 #include "standalone/outside/OutsidePolicy.h"
@@ -888,6 +889,65 @@ int main(int argc, char**)
 		CHECK(h.Seconds() < 0.006); // nobody saw, or it is another picture
 		const int64_t later = kSecond * 2;
 		CHECK(h.Next(3u, later, later) == later && h.Seconds() == 0.0); // after a pause it is learned anew
+	}
+
+	// Where a game's interface begins: InterfacePolicy.h
+	{
+		using Cells = InterfaceRule::Cells;
+		const auto area = [](uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
+			Cells c;
+			for (uint32_t y = y0; y < y1; ++y)
+				for (uint32_t x = x0; x < x1; ++x)
+					c.set(y * InterfaceRule::kAcross + x);
+			return c;
+		};
+		const Cells all = area(0u, 0u, 64u, 36u), panel = area(2u, 2u, 14u, 8u), none;
+		// A game's picture: the scene, `tints` passes over everything, the interface. Which of its draws the copy is from before, -1: none
+		const auto picture = [&](InterfaceRule& rule, int tints, int widgets, const Cells& interface_) {
+			int from = -1;
+			for (int i = 0; i < 3; ++i)
+				CHECK(!rule.Draw(false));
+			for (int i = 0; i < tints + widgets; ++i)
+				if (rule.Draw(true))
+					from = i;
+			const bool had = rule.Shown();
+			CHECK(had == (from >= 0));
+			if (had)
+				rule.Compared(from < tints ? all : interface_);
+			return had && rule.Sure() ? from : -1;
+		};
+		for (int tints = 0; tints <= 3; ++tints)
+		{
+			InterfaceRule rule;
+			int found = -1, after = 0;
+			for (; after < 100 && found < 0; ++after)
+				found = picture(rule, tints, 5, panel);
+			CHECK(found == tints && after == 8 * tints + 9); // the first of a place has none before it to compare with
+			for (int i = 0; i < 100; ++i) // a pause menu, over everything
+				CHECK(picture(rule, tints, 5, all) < 0);
+			for (int i = 0; i < 8; ++i)
+				CHECK(picture(rule, tints, 5, panel) < 0);
+			CHECK(picture(rule, tints, 5, panel) == tints && rule.Skipped() == static_cast<uint32_t>(tints));
+			for (int i = 0; i < 20; ++i) // the interface is gone for a while
+				CHECK(picture(rule, tints, 0, none) == -1 || tints != 0);
+		}
+		{
+			InterfaceRule rule; // something blended that goes about, as smoke in front of everything does, isn't an interface
+			bool found = false;
+			for (uint32_t i = 0; i < 400u; ++i)
+				found |= picture(rule, 0, 1, area(i * 7u % 50u, i * 5u % 24u, i * 7u % 50u + 10u, i * 5u % 24u + 10u)) >= 0;
+			CHECK(!found && rule.GaveUp() == false); // with a single draw there is none behind it to try
+		}
+		{
+			InterfaceRule rule; // blended draws over everything, to the last
+			for (int i = 0; i < 200; ++i)
+				CHECK(picture(rule, 12, 0, none) < 0);
+			CHECK(rule.GaveUp() && !rule.Draw(true) && !rule.Shown());
+		}
+		{
+			InterfaceRule rule; // a scene that goes on behind some of the interface: the last run counts
+			CHECK(rule.Draw(true) && !rule.Draw(true) && !rule.Draw(false) && rule.Draw(true) && rule.Shown() && !rule.Shown());
+		}
 	}
 
 	std::printf("pacer_test: %d checks, %d failed\n", gChecks, gFailed);
