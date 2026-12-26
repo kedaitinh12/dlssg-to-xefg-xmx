@@ -1,0 +1,24 @@
+name: Trial, the kernels of a smaller U-Net
+on:
+  push:
+permissions:
+  contents: read
+jobs:
+  dxil:
+    name: Build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = (gh release list --repo microsoft/DirectXShaderCompiler --limit 15 --json tagName | ConvertFrom-Json | Where-Object { $_.tagName -like "v1.10.2611*" } | Select-Object -First 1).tagName
+          gh release download $tag --repo microsoft/DirectXShaderCompiler --pattern "dxc_*.zip" --dir dxc
+          Expand-Archive (Get-ChildItem dxc\*.zip | Where-Object { $_.Name -notmatch "arm64" } | Select-Object -First 1).FullName dxc\x
+          $exe = (Get-ChildItem dxc\x -Recurse -Filter dxc.exe | Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1).FullName
+          & $exe --version
+          python tools\BuildUNetScale.py $exe
+          if ($LASTEXITCODE -ne 0) { throw "failed" }
+          python -c "import lzma,base64;d=base64.b64encode(lzma.compress(open(r'src/MfgPort/Dp4aShaders/PortUNetScale.h','rb').read(),preset=9)).decode();print('BEGIN FILES');[print(d[i:i+120]) for i in range(0,len(d),120)];print('END FILES')"
