@@ -1523,14 +1523,14 @@ jobs:
 
   # The same on Vulkan, with Mesa's software renderer and Vulkan's validation
   end-to-end-vulkan:
-    name: Generated frames on lavapipe ${{ matrix.part }}/4
+    name: Generated frames on lavapipe ${{ matrix.part }}/7
     needs: windows
     runs-on: windows-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7]
 
     steps:
       - uses: actions/checkout@v5
@@ -1604,23 +1604,29 @@ jobs:
           Part 1 {
             Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,31.9")
             Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "110", "1.5"))
+          }
+          Part 2 {
             Run "As it comes" ("-better", "5.0,13.4,31.9")
             Run "As it comes, with a picture without the interface" ("-hudless", "-better", "5.1,24.3,30.4")
           }
-          Part 2 {
+          Part 3 {
             # By a picture made here, only what is an interface for sure is taken for one (v17): less is cleaned than by the copies before it, 9.1
             Run "Cleaner UI" ($quads + $cleaner + ("-better", "4.8,11.2,31.9"))
             Run "XeFG alone, long after a cut" ("-set", "HudTierMode=5", "-before", "30", "-parts", "-better", "2.6,11.6,30.1")
-            Run "Cleaner UI, long after a cut" ($quads + $cleaner + ("-before", "30", "-parts", "-better", "2.4,10.5,30.1"))
-          }
-          Part 3 {
-            Run "Cleaner UI by a picture without the interface" ($byPicture + ("-better", "3.7,0.7,30.5"))
-            Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-better", "3.7,0.7,32.2"))
-            Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.9,17.8,40.9"))
-            Run "Cleaner UI and Sharper motion" ($sharp + $cleaner + ("-better", "3.9,11.0,31.4"))
           }
           Part 4 {
+            Run "Cleaner UI, long after a cut" ($quads + $cleaner + ("-before", "30", "-parts", "-better", "2.4,10.5,30.1"))
+            Run "Cleaner UI and Sharper motion" ($sharp + $cleaner + ("-better", "3.9,11.0,31.4"))
+          }
+          Part 5 {
+            Run "Cleaner UI by a picture without the interface" ($byPicture + ("-better", "3.7,0.7,30.5"))
+            Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-better", "3.7,0.7,32.2"))
+          }
+          Part 6 {
+            Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.9,17.8,40.9"))
             Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.2,0.7,23.9"))
+          }
+          Part 7 {
             Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.2,1.2,25.3"))
             Run "DP4A" ($quads + ("-set", "NetworkPath=2", "-better", "4.6,9.6,34.9"))
           }
