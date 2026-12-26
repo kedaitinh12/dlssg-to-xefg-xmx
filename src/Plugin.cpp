@@ -2224,6 +2224,16 @@ namespace
 				}
 				HelpMarker("OpenRR's own choice. New: quick, and the default. Fast: quicker still, with more loss in motion and on very\n"
 						   "bright points. Legacy: the closest to NVIDIA's, and the slowest.");
+				bool even = open_rr::options.even.load(std::memory_order_relaxed);
+				if (api->Checkbox("Less slow flicker (Experimental)", &even))
+				{
+					open_rr::options.even = even;
+					api->SetBool(self, "OpenRrEven", even);
+					NotifySettingChanged(NoticeKind::LiveSaved, "Less slow flicker");
+				}
+				HelpMarker("Path traced light that wanders over walls and floors for a few frames is evened out before the network sees it: each\n"
+						   "8x8 pixels are compared with themselves in up to 14 frames before. Light that really changes comes a frame later.\n"
+						   "Turn it off if signs or screens that move lag behind. (new, never run on such a card)");
 			}
 			else if (openRr)
 				api->Text(OPTI_API_HAS(api, RegisterProvider) ? "Off: restart the game" : "Off: this OptiScaler doesn't take ray reconstruction from a plugin, it needs a newer one");
@@ -2827,7 +2837,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "OpenRr", "OpenRrMode", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
+				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "OpenRr", "OpenRrMode", "OpenRrEven", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
@@ -3797,6 +3807,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	if (getBoolSetting("OpenRr", false))
 	{
 		open_rr::options.mode = std::clamp(api->GetInt(self, "OpenRrMode", 0), 0, 2);
+		open_rr::options.even = getBoolSetting("OpenRrEven", false);
 		openRrOffered = OPTI_API_HAS(api, RegisterProvider) && api->RegisterProvider(self, open_rr::kName, OptiProvider_Dlssd, &open_rr::GetProc, nullptr);
 		Log::Info("OpenRR: {}", openRrOffered ? "offered to OptiScaler" : "this OptiScaler doesn't take it from a plugin");
 	}

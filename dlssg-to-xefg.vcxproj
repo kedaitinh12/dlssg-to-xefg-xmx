@@ -171,6 +171,7 @@
     <ClInclude Include="src\HudlessMatch.h" />
     <ClInclude Include="src\rr\OpenRr.h" />
     <ClInclude Include="src\rr\RayReconstruction.h" />
+    <ClInclude Include="src\rr\EvenLight.h" />
     <ClInclude Include="src\rr\RrHost.h" />
     <ClInclude Include="src\rr\RrMath.h" />
     <ClInclude Include="src\rr\RrShaders.h" />

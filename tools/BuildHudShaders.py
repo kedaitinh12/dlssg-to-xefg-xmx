@@ -74,6 +74,10 @@ SHADER_TABLE: tuple[ShaderSpec, ...] = (
     # src/rr/RrShaders.h, used by src/rr/RayReconstruction.cpp
     ShaderSpec("src/rr/RrShaders.h", "kRrPrepareHlsl", "PrepareCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     ShaderSpec("src/rr/RrShaders.h", "kRrComposeHlsl", "ComposeCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
+    # and by src/rr/EvenLight.h
+    ShaderSpec("src/rr/RrShaders.h", "kRrEvenHlsl", "CellsCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
+    ShaderSpec("src/rr/RrShaders.h", "kRrEvenHlsl", "HoldCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
+    ShaderSpec("src/rr/RrShaders.h", "kRrEvenHlsl", "EvenCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
 )
 
 
@@ -199,8 +203,8 @@ def discover_source_shader_calls(repo_root: Path) -> set[tuple[str, str, str, st
         raise RuntimeError("Missing FindPrecompiledHudShader call for kDepthResampleHlsl in src/FrameGenerator.cpp")
     found.add(("src/FrameGenerator.cpp", m.group(1), m.group(2), m.group(3), int(m.group(4))))
 
-    # 7. RayReconstruction.cpp's table of passes: { kConst, sizeof(kConst) - 1, "Entry", ... } -> cs_5_0, LEVEL3
-    rr_cpp = (repo_root / "src/rr/RayReconstruction.cpp").read_text(encoding="utf-8")
+    # 7. The tables of passes of RayReconstruction.cpp and EvenLight.h: { kConst, sizeof(kConst) - 1, "Entry", ... } -> cs_5_0, LEVEL3
+    rr_cpp = "".join((repo_root / f"src/rr/{name}").read_text(encoding="utf-8") for name in ("RayReconstruction.cpp", "EvenLight.h"))
     for m in re.finditer(r'\{\s*(kRr\w+Hlsl)\s*,\s*sizeof\(\1\)\s*-\s*1\s*,\s*"([^"]+)"', rr_cpp):
         found.add(("src/rr/RrShaders.h", m.group(1), m.group(2), "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3))
 
