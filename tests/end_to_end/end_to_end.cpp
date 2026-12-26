@@ -5,7 +5,7 @@
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-upscaled] [-frames 1]
 //              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
-//              [-debug] [-gbv]
+//              [-debug] [-gbv] [-turn 0,-6]
 //
 // -set       a setting by its name in OptiScaler.ini. The dll reads them once, so a run each
 // -status    fails unless the mod's menu says this. It gets as many seconds for that as -settle says: the mod makes and learns things on the side
@@ -20,6 +20,8 @@
 // -names     and names over things of the scene, which go where it goes
 // -pan       how far the scene goes with each frame of the game's, in pixels: two even numbers
 // -parts     how far each part of the interface and what is beside it are from the real picture, and from what else could be there
+// -turn      degrees that the camera turns in a frame, down and to the right, in place of the scene going by in a straight line. The disc and the
+//            interface stay as they are
 // -debug     Direct3D's debug layer or Vulkan's validation listens, and fails for its errors. -gbv: with Direct3D's checks on the GPU as well
 
 #include "direct3d.h"
@@ -121,6 +123,38 @@ struct Scene
 	int W = 640, H = 360;
 	double pan[2] = { 12.0, 4.0 }, disc[2] = { -16.0, 4.0 };
 	bool names = false, colors = false, alpha = false;
+	double turn[2] = {}; // radians in a frame around the camera's axes to the right and down
+	static constexpr double kFov = 1.0; // from the top to the bottom
+
+	using Axes = std::array<std::array<double, 3>, 3>; // to the right, down and ahead
+	bool Turns() const { return turn[0] != 0.0 || turn[1] != 0.0; }
+	// The camera's axes after so many frames, by its first ones
+	Axes Camera(double t) const
+	{
+		const double x = turn[0] * t, y = turn[1] * t, angle = std::sqrt(x * x + y * y);
+		if (angle == 0.0) return { { { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 }, { 0.0, 0.0, 1.0 } } };
+		const double a = x / angle, b = y / angle, s = std::sin(angle), c = std::cos(angle), r = 1.0 - c;
+		return { { { c + a * a * r, a * b * r, b * s }, { a * b * r, c + b * b * r, -a * s }, { -b * s, a * s, c } } };
+	}
+	double Focal() const { return H * 0.5 / std::tan(kFov * 0.5); }
+	// Where what is seen at a place is so many frames later
+	void Later(double x, double y, double frames, double* to) const
+	{
+		const Axes m = Camera(frames);
+		const double f = Focal(), p[3] = { (x - W * 0.5) / f, (y - H * 0.5) / f, 1.0 };
+		double q[3];
+		for (int i = 0; i < 3; ++i) q[i] = m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2];
+		to[0] = q[0] / q[2] * f + W * 0.5;
+		to[1] = q[1] / q[2] * f + H * 0.5;
+	}
+	// The background's motion from the frame before, in pixels
+	void Motion(double x, double y, double* by) const
+	{
+		if (!Turns()) { by[0] = pan[0]; by[1] = pan[1]; return; }
+		Later(x, y, -1.0, by);
+		by[0] = x - by[0];
+		by[1] = y - by[1];
+	}
 
 	double Radius() const { return H / 6.0; }
 	bool InDisc(double x, double y, double t) const
@@ -131,7 +165,16 @@ struct Scene
 	void Color(double x, double y, double t, float* rgb) const
 	{
 		const bool own = InDisc(x, y, t);
-		const double u = x - (own ? disc[0] : pan[0]) * t, v = y - (own ? disc[1] : pan[1]) * t;
+		double u = x - (own ? disc[0] : pan[0]) * t, v = y - (own ? disc[1] : pan[1]) * t;
+		if (Turns() && !own) // painted around the camera, far away
+		{
+			const Axes m = Camera(t);
+			const double f = Focal(), p[3] = { (x - W * 0.5) / f, (y - H * 0.5) / f, 1.0 };
+			double d[3];
+			for (int i = 0; i < 3; ++i) d[i] = m[0][i] * p[0] + m[1][i] * p[1] + m[2][i] * p[2];
+			u = f * std::atan2(d[0], d[2]);
+			v = f * std::atan2(d[1], std::sqrt(d[0] * d[0] + d[2] * d[2]));
+		}
 		const double base = own ? 0.5 : 0.42;
 		rgb[0] = static_cast<float>(base + 0.17 * std::sin(u * 0.31 + 0.9 * std::sin(v * 0.11)) + 0.14 * std::sin(u * 0.047 + v * 0.13));
 		rgb[1] = static_cast<float>(base + 0.16 * std::sin(u * 0.23 + v * 0.17) + 0.14 * std::cos(u * 0.061 - v * 0.09) + (own ? 0.12 : 0.0));
@@ -265,6 +308,11 @@ int main(int argc, char** argv)
 		else if (a == "-parts") parts = true;
 		else if (a == "-debug") listen = true;
 		else if (a == "-gbv") gpuBased = true;
+		else if (a == "-turn")
+		{
+			if (std::sscanf(next(), "%lf,%lf", &scene.turn[0], &scene.turn[1]) != 2) return 2;
+			for (double& angle : scene.turn) angle *= 3.14159265358979323846 / 180.0;
+		}
 		else if (a[0] == '-') { std::printf("FAIL: %s?\n", a.c_str()); return 2; }
 		else dll = a;
 	}
@@ -323,8 +371,11 @@ int main(int argc, char** argv)
 			for (uint32_t x = 0; x < mW; ++x)
 			{
 				const size_t i = size_t(y) * mW + x;
-				const bool own = scene.InDisc((x + 0.5) * W / mW, (y + 0.5) * H / mH, t);
-				for (int k = 0; k < 2; ++k) motion[i * 2u + k] = half(static_cast<float>(-(own ? scene.disc : scene.pan)[k]));
+				const double px = (x + 0.5) * W / mW, py = (y + 0.5) * H / mH;
+				const bool own = scene.InDisc(px, py, t);
+				double by[2];
+				scene.Motion(px, py, by);
+				for (int k = 0; k < 2; ++k) motion[i * 2u + k] = half(static_cast<float>(-(own ? scene.disc : by)[k]));
 			}
 		for (uint32_t y = 0; y < dH; ++y)
 			for (uint32_t x = 0; x < dW; ++x)
@@ -347,13 +398,15 @@ int main(int argc, char** argv)
 		params.Set("DLSSG.MultiFrameCount", frames);
 		params.Set("DLSSG.CameraNear", 0.1f);
 		params.Set("DLSSG.CameraFar", 1000.0f);
-		params.Set("DLSSG.CameraFOV", 1.0f);
+		params.Set("DLSSG.CameraFOV", static_cast<float>(Scene::kFov));
 		params.Set("DLSSG.CameraAspectRatio", static_cast<float>(W) / static_cast<float>(H));
 		const char* const axes[4] = { "Pos", "Up", "Right", "Fwd" };
-		const float vectors[4][3] = { { 0, 0, 0 }, { 0, 1, 0 }, { 1, 0, 0 }, { 0, 0, 1 } };
+		// In the game's world y goes up
+		const Scene::Axes m = scene.Camera(t);
+		const double vectors[4][3] = { { 0, 0, 0 }, { -m[1][0], m[1][1], -m[1][2] }, { m[0][0], -m[0][1], m[0][2] }, { m[2][0], -m[2][1], m[2][2] } };
 		for (int a = 0; a < 4; ++a)
 			for (int c = 0; c < 3; ++c)
-				params.Set((std::string("DLSSG.Camera") + axes[a] + "XYZ"[c]).c_str(), vectors[a][c]);
+				params.Set((std::string("DLSSG.Camera") + axes[a] + "XYZ"[c]).c_str(), static_cast<float>(vectors[a][c]));
 		for (uint32_t i = 1u; i <= frames; ++i)
 		{
 			params.Set("DLSSG.MultiFrameIndex", i);

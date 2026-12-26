@@ -756,6 +756,16 @@ MODEL16_SHADERS: list[dict] = [
 ]
 OPTICAL_SHADERS += MODEL16_SHADERS
 
+# The warps by the motion map and all the compositions that read it once more, along the camera's turn (DeltaTurn.glsl): only with that option on,
+# so that without it nothing is another shader than before. Compiled from the sources here as well
+TURN_SHADERS: list[dict] = [
+    spec | {"name": f"{spec['name']}Turn", "spv_file": f"{spec['name']}Turn.spv", "defines": ["TURNS"] + spec["defines"]}
+    for spec in OPTICAL_SHADERS
+    if spec["source"].split("/")[-1] in ("DeltaWarpMap.comp", "DeltaCompositionQuads.comp", "DeltaSharpQuads.comp") or
+    spec["name"] in ("DeltaComposeMap", "DeltaComposeMap16")
+]
+OPTICAL_SHADERS += TURN_SHADERS
+
 
 def sharp_hud_from_header(src_dir: Path, spec: dict) -> tuple[bytes, int]:
     """A shader as Delta-FG's own headers have it compiled, by the same commands as compile_optical_spv: xefg/src, and since its build 88
@@ -2037,6 +2047,7 @@ def main() -> int:
     parser.add_argument("--build-columns", action="store_true", help="Build only the 3 ColumnSplat SPIR-V shaders without rebuilding existing W1c SPVs")
     parser.add_argument("--build-optical", action="store_true", help="Rebuild all optical SPIR-V shaders")
     parser.add_argument("--build-model16", action="store_true", help="Build only the SPIR-V shaders for XeFG's model 16")
+    parser.add_argument("--build-turns", action="store_true", help="Build only the SPIR-V shaders that go along the camera's turn")
     parser.add_argument("--sharp-hud-from", type=Path, default=None, metavar="XEFG_SRC",
                         help="Take Sharper motion's and Cleaner UI's SPIR-V shaders from the headers of a Delta-FG checkout (its xefg/src)")
     for kind, d3d12_set in D3D12_SETS.items():
@@ -2150,9 +2161,9 @@ def main() -> int:
         manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
         return verify_artifacts(delta_dir, orig_path=orig_path)
 
-    if args.build_optical or args.build_model16 or args.sharp_hud_from is not None:
+    if args.build_optical or args.build_model16 or args.build_turns or args.sharp_hud_from is not None:
         opt_entries: dict[str, dict] = {} if args.build_optical else dict(existing_manifest.get("optical_shaders", {}))
-        compiled = OPTICAL_SHADERS if args.build_optical else MODEL16_SHADERS if args.build_model16 else None
+        compiled = OPTICAL_SHADERS if args.build_optical else MODEL16_SHADERS if args.build_model16 else TURN_SHADERS if args.build_turns else None
         for spec in SHARP_HUD_SHADERS if compiled is None else compiled:
             if compiled is None and spec["name"] in SHARP_HUD_OLDER and spec["name"] in opt_entries:
                 continue  # these stay as they are

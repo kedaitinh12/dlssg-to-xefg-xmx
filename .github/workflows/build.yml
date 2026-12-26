@@ -464,6 +464,7 @@ jobs:
             )) {
               Copy-Item (Join-Path $deltaSrc $optSpv) $deltaDst -Force
             }
+            Copy-Item (Join-Path $deltaSrc "*Turn.spv") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "DeltaWarp4d0dee8a.dxil") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "manifest.json") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "LICENSE") $deltaDst -Force
@@ -1400,6 +1401,48 @@ jobs:
 
           if ($other.Count) { throw "The package has other files than the ones tested here: $($other -join ', ')" }
 
+  # Beside the build, which it doesn't need
+  ngx:
+    name: DLSS dll and presets
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v5
+
+      # Which dll of NVIDIA's is loaded and which preset arrives: src/ngx with a runtime and dlls that are fake, on Direct3D 11 and 12 and Vulkan.
+      # There is no NVIDIA card here, so this says nothing about how NVIDIA's own behave
+      - name: DLSS dll and presets with fake dlls (tests/ngx)
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          $out = "obj\ngx_test"
+          New-Item -ItemType Directory -Force $out\driver, $out\game, $out\mod, $out\obj | Out-Null
+          $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /MT /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D UNICODE /D _UNICODE /D _CRT_SECURE_NO_WARNINGS /I third_party\minhook\include"
+          $hook = "third_party\minhook\src"
+          $steps = @("$cl /LD /D FAKE_RUNTIME tests\ngx\fake_ngx.cpp /Fo:$out\obj\runtime.obj /Fe:$out\driver\_nvngx.dll /link /OPT:NOICF")
+          foreach ($d in "game\nvngx_dlss 310,1,0,0", "game\nvngx_dlssd 310,5,0,0", "mod\nvngx_dlss 310,6,0,0", "mod\nvngx_dlssd 310,2,0,0") {
+            $file, $version = $d -split " "
+            $steps += "rc /nologo /d FAKE_VERSION=$version /fo $out\obj\fake.res tests\ngx\fake_ngx.rc"
+            $steps += "$cl /LD tests\ngx\fake_ngx.cpp /Fo:$out\obj\snippet.obj /Fe:$out\$file.dll /link $out\obj\fake.res"
+          }
+          $steps += "$cl tests\ngx\nv_dlss_test.cpp src\ngx\nv_dlss.cpp src\ngx\dlss_sr.cpp $hook\buffer.c $hook\hook.c $hook\trampoline.c $hook\hde\hde64.c /Fo:$out\obj\ /Fe:$out\nv_dlss_test.exe"
+          $steps += "$cl tests\ngx\dlss_sr_test.cpp /Fo:$out\obj\ /Fe:$out\dlss_sr_test.exe"
+          foreach ($s in $steps) {
+            cmd /c "call `"$vcvars`" >nul && $s"
+            if ($LASTEXITCODE -ne 0) { throw "Failed: $s" }
+          }
+          $failed = @()
+          foreach ($test in "dlss_sr_test", "nv_dlss_test") {
+            $lines = & "$out\$test.exe"
+            $code = $LASTEXITCODE
+            $lines | Where-Object { $_ -notmatch "^PASS" }
+            Write-Host ("{0}: exit code 0x{1:x8}, {2} checks passed" -f $test, $code, @($lines -match "^PASS").Count)
+            if ($code -ne 0) { $failed += $test }
+          }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
   # The Windows job's package with Intel's public libxess_fg.dll on WARP, Windows' software renderer. A scene that is known at every moment goes in
   # as Streamline would give it, and the generated frames are compared with it: tests/end_to_end.
   end-to-end:
@@ -1470,6 +1513,7 @@ jobs:
           $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
           $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
           $byPicture = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
+          $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
           # Beside each other, each in a job: a run that goes by another's frames has to be in its part
           function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
           Part 1 {
@@ -1488,6 +1532,10 @@ jobs:
           Part 2 {
             Run "Colors that are changed after the picture without the interface" ("-hudless", "-colors", "-settle", "300", "-status", "on, by the game's picture without HUD, its colors adapted to the frame's", "-parts", "-better", "4.4,1.6,31.4")
             Run "DP4A Performance, everything" ($sharp + $alpha + ("-set", "NetworkPath=5", "-set", "FineFlow=1", "-better", "2.4,0.6,28.5"))
+            # A camera that turns: without the option these are at 19.2, 16.4 and 16.0
+            Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "14.7,34.0,18.0"))
+            Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "11.9,30.0,15.4"))
+            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.1,29.3,23.1"))
           }
           Part 3 {
             Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.9,11.5,29.7")
@@ -1523,14 +1571,14 @@ jobs:
 
   # The same on Vulkan, with Mesa's software renderer and Vulkan's validation
   end-to-end-vulkan:
-    name: Generated frames on lavapipe ${{ matrix.part }}/7
+    name: Generated frames on lavapipe ${{ matrix.part }}/8
     needs: windows
     runs-on: windows-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
 
     steps:
       - uses: actions/checkout@v5
@@ -1599,6 +1647,7 @@ jobs:
           $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
           $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
           $byPicture = $quads + ("-hudless", "-status", "on, by the game's picture without HUD")
+          $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
           # Beside each other, each in a job: a run that goes by another's frames has to be in its part
           function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
           Part 1 {
@@ -1629,6 +1678,12 @@ jobs:
           Part 7 {
             Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.2,1.2,25.3"))
             Run "DP4A" ($quads + ("-set", "NetworkPath=2", "-better", "4.6,9.6,34.9"))
+          }
+          Part 8 {
+            # A camera that turns: without the option these are at 19.3, 16.6 and 16.0
+            Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "15.0,33.9,20.4"))
+            Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "12.1,29.8,16.8"))
+            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.2,29.4,23.1"))
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
