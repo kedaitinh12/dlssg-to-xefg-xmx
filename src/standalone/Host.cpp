@@ -268,6 +268,8 @@ public:
 			settings.toggleKey, settings.menuKey);
 		SetState(working ? HostState::Starting : HostState::Passing);
 		Follow();
+		for (const uint32_t key : { settings.toggleKey, settings.latencyKey, settings.menuKey })
+			(void)GetAsyncKeyState(static_cast<int>(key)); // what was pressed before says nothing
 
 		bool ok = true;
 		while (!Stopping())
@@ -380,8 +382,10 @@ private:
 	{
 		if (key == 0u)
 			return false;
-		const bool down = (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) != 0;
-		const bool pressed = down && !wasDown;
+		// The lowest bit: down since the last look, and up again. A look can be a slow picture later, and a tap is shorter than that
+		const SHORT state = GetAsyncKeyState(static_cast<int>(key));
+		const bool down = (state & 0x8000) != 0;
+		const bool pressed = !wasDown && (down || (state & 1) != 0);
 		wasDown = down;
 		if (!pressed)
 			return false;
