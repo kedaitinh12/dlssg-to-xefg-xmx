@@ -10,6 +10,7 @@
 
 #include "Bridge11.h"
 #include "Hooks.h"
+#include "../InterfacePolicy.h"
 
 #include <d3d9.h>
 
@@ -32,6 +33,12 @@ using ResetFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRESENT_PARAME
 using ResetExFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9Ex*, D3DPRESENT_PARAMETERS*, D3DDISPLAYMODEEX*);
 using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, const RECT*, const RECT*, HWND, const RGNDATA*);
 using PresentExFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9Ex*, const RECT*, const RECT*, HWND, const RGNDATA*, DWORD);
+using SetTargetFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, IDirect3DSurface9*);
+using SetStateFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DRENDERSTATETYPE, DWORD);
+using DrawFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT);
+using DrawIndexedFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT);
+using DrawUpFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, const void*, UINT);
+using DrawIndexedUpFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT, UINT, const void*, D3DFORMAT, const void*, UINT);
 using ChainPresentFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DSwapChain9*, const RECT*, const RECT*, HWND, const RGNDATA*, DWORD);
 
 using CreateFn = IDirect3D9*(WINAPI*)(UINT);
@@ -54,6 +61,13 @@ Twice<ResetExFn> gResetEx;
 Twice<PresentFn> gPresent;
 Twice<PresentExFn> gPresentEx;
 Twice<ChainPresentFn> gChainPresent;
+// Only with FindInterface=1
+Twice<SetTargetFn> gSetTarget;
+Twice<SetStateFn> gSetState;
+Twice<DrawFn> gDraw;
+Twice<DrawIndexedFn> gDrawIndexed;
+Twice<DrawUpFn> gDrawUp;
+Twice<DrawIndexedUpFn> gDrawIndexedUp;
 CreateFn gCreate = nullptr;
 CreateExFn gCreateEx = nullptr;
 CreateOn12Fn gCreateOn12 = nullptr;
@@ -73,6 +87,156 @@ int64_t TicksPerSecond() noexcept
 	static const int64_t f = [] { LARGE_INTEGER v{}; QueryPerformanceFrequency(&v); return v.QuadPart; }();
 	return f;
 }
+
+bool WantsInterface() noexcept
+{
+	static const bool wants = GetPrivateProfileIntW(L"Standalone", L"FindInterface", 0, (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str()) != 0;
+	return wants;
+}
+
+// The picture as it was before the game drew its interface over it: InterfacePolicy.h says before which draw that is, and learns it from small
+// copies of both pictures, which come back a few pictures later
+class BeforeInterface
+{
+public:
+	HRESULT Open(IDirect3DDevice9* d, uint32_t w, uint32_t h, DWORD behavior) noexcept
+	{
+		rule = {};
+		said = Said::Nothing;
+		pure = (behavior & D3DCREATE_PUREDEVICE) != 0u;
+		ComPtr<IDirect3DSurface9> back, target;
+		D3DSURFACE_DESC b{};
+		HRESULT hr = d->GetBackBuffer(0u, 0u, D3DBACKBUFFER_TYPE_MONO, &back);
+		if (SUCCEEDED(hr))
+			hr = back->GetDesc(&b);
+		if (FAILED(hr) || b.Width != w || b.Height != h) // the game shows a part of it
+			return hr;
+		hr = d->CreateRenderTarget(w, h, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0u, FALSE, &kept, nullptr);
+		for (auto& l : looks)
+			for (int i = 0; i < 2 && SUCCEEDED(hr); ++i)
+			{
+				hr = d->CreateRenderTarget(InterfaceRule::kAcross, InterfaceRule::kDown, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0u, FALSE, &l.small[i], nullptr);
+				if (SUCCEEDED(hr))
+					hr = d->CreateOffscreenPlainSurface(InterfaceRule::kAcross, InterfaceRule::kDown, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &l.read[i], nullptr);
+				if (SUCCEEDED(hr) && i == 0)
+					hr = d->CreateQuery(D3DQUERYTYPE_EVENT, &l.query);
+			}
+		if (FAILED(hr))
+			return hr;
+		picture = back.Get(); // only compared
+		onPicture.store(SUCCEEDED(d->GetRenderTarget(0u, &target)) && target.Get() == back.Get(), std::memory_order_relaxed);
+		device.store(d, std::memory_order_release);
+		return S_OK;
+	}
+	void Drop() noexcept
+	{
+		device.store(nullptr, std::memory_order_release);
+		kept.Reset();
+		for (auto& l : looks)
+			l = {};
+	}
+
+	void Target(IDirect3DDevice9* d, DWORD index, IDirect3DSurface9* target) noexcept
+	{
+		if (index == 0u && d == device.load(std::memory_order_relaxed))
+			onPicture.store(target == picture, std::memory_order_relaxed);
+	}
+	void State(IDirect3DDevice9* d, D3DRENDERSTATETYPE state, DWORD value) noexcept
+	{
+		if (d == device.load(std::memory_order_relaxed) && static_cast<uint32_t>(state) < std::size(states))
+			states[state] = value;
+	}
+	bool Watches(IDirect3DDevice9* d) const noexcept { return d == device.load(std::memory_order_acquire) && onPicture.load(std::memory_order_relaxed); }
+	// Before a draw onto the picture
+	void Draw(IDirect3DDevice9* d) noexcept
+	{
+		const auto state = [&](D3DRENDERSTATETYPE s) {
+			DWORD value = states[s];
+			if (!pure) // one without that doesn't say
+				d->GetRenderState(s, &value);
+			return value;
+		};
+		const bool over = state(D3DRS_ALPHABLENDENABLE) != FALSE && (state(D3DRS_ZENABLE) == D3DZB_FALSE || state(D3DRS_ZFUNC) == D3DCMP_ALWAYS);
+		if (rule.Draw(over))
+			d->StretchRect(picture, nullptr, kept.Get(), nullptr, D3DTEXF_NONE);
+	}
+
+	// At the end of a picture, of which `whole` is a copy. What it was before its interface, when that is known
+	IDirect3DSurface9* Shown(IDirect3DDevice9* d, IDirect3DSurface9* whole) noexcept
+	{
+		if (d != device.load(std::memory_order_acquire))
+			return nullptr;
+		const bool had = rule.Shown();
+		for (Look& l : looks)
+			if (l.asked && l.query->GetData(nullptr, 0u, D3DGETDATA_FLUSH) != S_FALSE)
+			{
+				l.asked = false;
+				Compare(l);
+			}
+		Look& next = looks[turn % std::size(looks)];
+		if (had && !next.asked && SUCCEEDED(d->StretchRect(kept.Get(), nullptr, next.small[0].Get(), nullptr, D3DTEXF_LINEAR)) &&
+			SUCCEEDED(d->StretchRect(whole, nullptr, next.small[1].Get(), nullptr, D3DTEXF_LINEAR)) &&
+			SUCCEEDED(d->GetRenderTargetData(next.small[0].Get(), next.read[0].Get())) && SUCCEEDED(d->GetRenderTargetData(next.small[1].Get(), next.read[1].Get())))
+		{
+			next.asked = SUCCEEDED(next.query->Issue(D3DISSUE_END));
+			++turn;
+		}
+		const bool sure = rule.Sure();
+		if (const Said now = rule.GaveUp() ? Said::Never : sure ? Said::Found : said; now != said)
+		{
+			said = now;
+			if (now == Said::Found)
+				FrontLog("Direct3D 9: the picture without the interface is found, before draw %u over the scene", rule.Skipped() + 1u);
+			else
+				FrontLog("Direct3D 9: the interface isn't told apart from the scene");
+		}
+		return had && sure ? kept.Get() : nullptr;
+	}
+
+private:
+	enum class Said : uint32_t { Nothing, Found, Never };
+	struct Look
+	{
+		ComPtr<IDirect3DSurface9> small[2], read[2];
+		ComPtr<IDirect3DQuery9> query;
+		bool asked = false;
+	};
+
+	void Compare(Look& l) noexcept
+	{
+		D3DLOCKED_RECT r[2]{};
+		if (FAILED(l.read[0]->LockRect(&r[0], nullptr, D3DLOCK_READONLY)))
+			return;
+		if (SUCCEEDED(l.read[1]->LockRect(&r[1], nullptr, D3DLOCK_READONLY)))
+		{
+			InterfaceRule::Cells differ;
+			for (uint32_t y = 0u; y < InterfaceRule::kDown; ++y)
+				for (uint32_t x = 0u; x < InterfaceRule::kAcross; ++x)
+				{
+					const auto* const a = static_cast<const uint8_t*>(r[0].pBits) + static_cast<size_t>(y) * r[0].Pitch + x * 4u;
+					const auto* const b = static_cast<const uint8_t*>(r[1].pBits) + static_cast<size_t>(y) * r[1].Pitch + x * 4u;
+					for (int c = 0; c < 3; ++c)
+						if (std::abs(a[c] - b[c]) > 10)
+							differ.set(static_cast<size_t>(y) * InterfaceRule::kAcross + x);
+				}
+			rule.Compared(differ);
+			l.read[1]->UnlockRect();
+		}
+		l.read[0]->UnlockRect();
+	}
+
+	std::atomic<IDirect3DDevice9*> device{ nullptr };
+	std::atomic<bool> onPicture{ false };
+	IDirect3DSurface9* picture = nullptr; // the device's, as long as that isn't reset
+	ComPtr<IDirect3DSurface9> kept;
+	Look looks[4];
+	InterfaceRule rule;
+	DWORD states[256]{};
+	uint32_t turn = 0u;
+	bool pure = false;
+	Said said = Said::Nothing;
+};
+BeforeInterface& gBefore = *new BeforeInterface; // the hooks may be called as long as the process is there
 
 class Copier
 {
@@ -154,7 +318,21 @@ public:
 			}
 			if (SUCCEEDED(hr))
 				hr = d->CreateQuery(D3DQUERYTYPE_EVENT, &queries[i]);
+			if (SUCCEEDED(hr) && s.without[i] && share)
+			{
+				HANDLE handle = nullptr;
+				hr = d->CreateTexture(w, h, 1u, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &texturesWithout[i], &handle);
+				if (SUCCEEDED(hr))
+					hr = bridge.Device()->OpenSharedResource(handle, IID_PPV_ARGS(&thereWithout[i]));
+				if (SUCCEEDED(hr))
+					hr = texturesWithout[i]->GetSurfaceLevel(0u, &targetsWithout[i]);
+			}
+			else if (SUCCEEDED(hr) && s.without[i])
+				hr = d->CreateOffscreenPlainSurface(w, h, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &readsWithout[i], nullptr);
 		}
+		D3DDEVICE_CREATION_PARAMETERS c{};
+		if (SUCCEEDED(hr) && s.without[0] && SUCCEEDED(hr = d->GetCreationParameters(&c)))
+			hr = gBefore.Open(d, w, h, c.BehaviorFlags);
 		if (SUCCEEDED(hr))
 			hr = d->CreateQuery(D3DQUERYTYPE_EVENT, &flush);
 		refs = Count(d) - before;
@@ -172,7 +350,8 @@ public:
 		return !threads || thread;
 	}
 
-	bool Copy(IDirect3DDevice9* d, IDirect3DSurface9* back, const RECT* from, uint32_t slot, uint64_t number) noexcept
+	// without: whether the picture as it was before its interface goes with it
+	bool Copy(IDirect3DDevice9* d, IDirect3DSurface9* back, const RECT* from, uint32_t slot, uint64_t number, bool& without) noexcept
 	{
 		{
 			std::scoped_lock lock(jobMutex);
@@ -184,12 +363,15 @@ public:
 			return false;
 		if (reads[i] && FAILED(d->GetRenderTargetData(targets[i].Get(), reads[i].Get())))
 			return false;
+		IDirect3DSurface9* const before = gBefore.Shown(d, targets[i].Get());
+		without = before && SUCCEEDED(readsWithout[i] ? d->GetRenderTargetData(before, readsWithout[i].Get()) :
+			targetsWithout[i] ? d->StretchRect(before, nullptr, targetsWithout[i].Get(), nullptr, D3DTEXF_NONE) : E_FAIL);
 		if (FAILED(queries[i]->Issue(D3DISSUE_END)))
 			return false;
 		queries[i]->GetData(nullptr, 0u, D3DGETDATA_FLUSH); // on its way to the GPU
 		{
 			std::scoped_lock lock(jobMutex);
-			jobs.push_back({ i, slot, number, Now() });
+			jobs.push_back({ i, slot, number, Now(), without });
 		}
 		if (threaded)
 			jobChanged.notify_all();
@@ -215,6 +397,10 @@ public:
 		device.store(nullptr, std::memory_order_release);
 		for (uint32_t i = 0; i < kSlots; ++i)
 		{
+			readsWithout[i].Reset();
+			targetsWithout[i].Reset();
+			thereWithout[i].Reset();
+			texturesWithout[i].Reset();
 			queries[i].Reset();
 			reads[i].Reset();
 			targets[i].Reset();
@@ -222,6 +408,7 @@ public:
 			textures[i].Reset();
 		}
 		flush.Reset();
+		gBefore.Drop();
 		bridge.Close();
 		refs = 0u;
 		std::scoped_lock lock(jobMutex);
@@ -236,6 +423,7 @@ private:
 		uint32_t i, slot;
 		uint64_t number;
 		int64_t since;
+		bool without;
 	};
 
 	static ULONG Count(IDirect3DDevice9* d) noexcept
@@ -254,6 +442,13 @@ private:
 			return false;
 		if (hr != S_OK)
 			return true;
+		if (job.without && !readsWithout[job.i])
+			bridge.CopyWithout(thereWithout[job.i].Get(), job.slot);
+		else if (D3DLOCKED_RECT r{}; job.without && SUCCEEDED(readsWithout[job.i]->LockRect(&r, nullptr, D3DLOCK_READONLY)))
+		{
+			bridge.WriteWithout(r.pBits, static_cast<uint32_t>(r.Pitch), job.slot);
+			readsWithout[job.i]->UnlockRect();
+		}
 		if (!reads[job.i])
 		{
 			bridge.Copy(there[job.i].Get(), job.slot, job.number);
@@ -303,10 +498,10 @@ private:
 	std::atomic<ULONG> refs{ 0u }; // of the device, that what is below holds
 	bool shares = false, threaded = false;
 	uint32_t turn = 0u;
-	ComPtr<IDirect3DTexture9> textures[kSlots];
-	ComPtr<IDirect3DSurface9> targets[kSlots], reads[kSlots];
+	ComPtr<IDirect3DTexture9> textures[kSlots], texturesWithout[kSlots];
+	ComPtr<IDirect3DSurface9> targets[kSlots], reads[kSlots], targetsWithout[kSlots], readsWithout[kSlots];
 	ComPtr<IDirect3DQuery9> queries[kSlots], flush; // flush: only there to send on what the game has drawn
-	ComPtr<ID3D11Texture2D> there[kSlots];
+	ComPtr<ID3D11Texture2D> there[kSlots], thereWithout[kSlots];
 	Bridge11 bridge;
 
 	std::mutex jobMutex;
@@ -357,15 +552,22 @@ void OnPresent(IDirect3DDevice9* device, IDirect3DSwapChain9* chain, const RECT*
 	p.colorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 	p.adapter = gCopier.Adapter();
 	p.exclusive = !pp.Windowed;
+	p.flags = WantsInterface() && !from ? kRequestWithout : 0u;
 	switch (front.Next(p, gCopier.Taken(), [](uint64_t number, uint32_t ms) { gCopier.Drawn(number, ms); }))
 	{
 	case Step::Open:
 		front.Opened(gCopier.Open(device, p.width, p.height, (c.BehaviorFlags & D3DCREATE_MULTITHREADED) != 0u, front.Handles()));
 		break;
 	case Step::Copy:
-		if (gCopier.Device() == device && gCopier.Copy(device, back.Get(), from, front.Slot(), front.Number()))
+	{
+		bool without = false;
+		if (gCopier.Device() == device && gCopier.Copy(device, back.Get(), from, front.Slot(), front.Number(), without))
+		{
+			front.Without(without);
 			front.Handed();
+		}
 		break;
+	}
 	default:
 		break;
 	}
@@ -538,6 +740,56 @@ ULONG STDMETHODCALLTYPE HookRelease(IDirect3DDevice9* device)
 	return 0u;
 }
 
+// What says where the interface begins. The front's own draws don't come here: it has none
+void OnDraw(IDirect3DDevice9* device) noexcept
+{
+	if (!gBefore.Watches(device) || Inside::Now())
+		return;
+	Inside inside;
+	std::scoped_lock lock(gMutex);
+	if (gBefore.Watches(device))
+		gBefore.Draw(device);
+}
+template <int I>
+HRESULT STDMETHODCALLTYPE HookSetTarget(IDirect3DDevice9* device, DWORD index, IDirect3DSurface9* target)
+{
+	const HRESULT hr = gSetTarget.original[I](device, index, target);
+	if (SUCCEEDED(hr))
+		gBefore.Target(device, index, target);
+	return hr;
+}
+template <int I>
+HRESULT STDMETHODCALLTYPE HookSetState(IDirect3DDevice9* device, D3DRENDERSTATETYPE state, DWORD value)
+{
+	gBefore.State(device, state, value);
+	return gSetState.original[I](device, state, value);
+}
+template <int I>
+HRESULT STDMETHODCALLTYPE HookDraw(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UINT first, UINT count)
+{
+	OnDraw(device);
+	return gDraw.original[I](device, type, first, count);
+}
+template <int I>
+HRESULT STDMETHODCALLTYPE HookDrawIndexed(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, INT base, UINT least, UINT vertices, UINT first, UINT count)
+{
+	OnDraw(device);
+	return gDrawIndexed.original[I](device, type, base, least, vertices, first, count);
+}
+template <int I>
+HRESULT STDMETHODCALLTYPE HookDrawUp(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UINT count, const void* data, UINT stride)
+{
+	OnDraw(device);
+	return gDrawUp.original[I](device, type, count, data, stride);
+}
+template <int I>
+HRESULT STDMETHODCALLTYPE HookDrawIndexedUp(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UINT least, UINT vertices, UINT count, const void* indices, D3DFORMAT format,
+	const void* data, UINT stride)
+{
+	OnDraw(device);
+	return gDrawIndexedUp.original[I](device, type, least, vertices, count, indices, format, data, stride);
+}
+
 template <class Fn>
 bool Learn(Twice<Fn>& known, void* object, size_t index, Fn first, Fn second, const char* name) noexcept
 {
@@ -554,7 +806,8 @@ bool Learn(Twice<Fn>& known, void* object, size_t index, Fn first, Fn second, co
 	return false;
 }
 
-// IDirect3DDevice9: Release 2, Reset 16, Present 17. IDirect3DDevice9Ex: PresentEx 121, ResetEx 132. IDirect3DSwapChain9: Present 3
+// IDirect3DDevice9: Release 2, Reset 16, Present 17, SetRenderTarget 37, SetRenderState 57, DrawPrimitive 81, DrawIndexedPrimitive 82,
+// DrawPrimitiveUP 83, DrawIndexedPrimitiveUP 84. IDirect3DDevice9Ex: PresentEx 121, ResetEx 132. IDirect3DSwapChain9: Present 3
 void LearnDevice(IDirect3DDevice9* device) noexcept
 {
 	Inside inside; // what is released here isn't the game's
@@ -570,6 +823,18 @@ void LearnDevice(IDirect3DDevice9* device) noexcept
 	if (ex)
 		ok = Learn(gPresentEx, ex.Get(), 121u, &HookPresentEx<0>, &HookPresentEx<1>, "Direct3D 9's PresentEx") &&
 			Learn(gResetEx, ex.Get(), 132u, &HookResetEx<0>, &HookResetEx<1>, "Direct3D 9's ResetEx") && ok;
+	if (WantsInterface())
+	{
+		D3DDEVICE_CREATION_PARAMETERS c{};
+		ok = Learn(gSetTarget, device, 37u, &HookSetTarget<0>, &HookSetTarget<1>, "Direct3D 9's SetRenderTarget") &&
+			Learn(gDraw, device, 81u, &HookDraw<0>, &HookDraw<1>, "Direct3D 9's DrawPrimitive") &&
+			Learn(gDrawIndexed, device, 82u, &HookDrawIndexed<0>, &HookDrawIndexed<1>, "Direct3D 9's DrawIndexedPrimitive") &&
+			Learn(gDrawUp, device, 83u, &HookDrawUp<0>, &HookDrawUp<1>, "Direct3D 9's DrawPrimitiveUP") &&
+			Learn(gDrawIndexedUp, device, 84u, &HookDrawIndexedUp<0>, &HookDrawIndexedUp<1>, "Direct3D 9's DrawIndexedPrimitiveUP") && ok;
+		// A pure device doesn't say what its states are
+		if (SUCCEEDED(device->GetCreationParameters(&c)) && (c.BehaviorFlags & D3DCREATE_PUREDEVICE) != 0u)
+			ok = Learn(gSetState, device, 57u, &HookSetState<0>, &HookSetState<1>, "Direct3D 9's SetRenderState") && ok;
+	}
 	static bool said = false;
 	if (!said)
 		FrontLog("Direct3D 9: %s", ok ? "ready" : "not all hooks are in");
