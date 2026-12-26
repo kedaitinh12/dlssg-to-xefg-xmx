@@ -5929,6 +5929,8 @@ namespace VulkanPolicy
 		bool hasModeShaders = false;
 		OpticalShaderManifestEntry model16Shaders[16]{};
 		bool hasModel16Shaders = false;
+		OpticalShaderManifestEntry turnShaders[34]{};
+		bool hasTurnShaders = false;
 	};
 
 	inline constexpr const char* kOpticalShaderNames[8] = {
@@ -5989,6 +5991,26 @@ namespace VulkanPolicy
 		"DeltaQuads16List", "DeltaQuads16Hud", "DeltaQuads16Layer", "DeltaHudTiles16",
 		"DeltaQuads16Bare", "DeltaQuads16Sway", "DeltaHudTiles16Bare",
 	};
+
+	// The warps by the motion map and the compositions that read it, once more along the camera's turn (DeltaTurn.glsl). Each one goes in place of
+	// the one with its name but for the Turn, with the same bindings and constants, while the option is on
+	inline constexpr uint32_t kTurnShaders = 34u;
+	inline constexpr const char* kTurnShaderNames[kTurnShaders] = {
+		"DeltaWarpMapTurn", "DeltaWarpMapHdrTurn", "DeltaComposeMapTurn", "DeltaComposeQuadsTurn",
+		"DeltaSharpQuadsTurn", "DeltaSharpColumnsTurn", "DeltaSharpQuadsHudlessTurn", "DeltaSharpColumnsHudlessTurn",
+		"DeltaSharpQuadsListTurn", "DeltaSharpColumnsListTurn", "DeltaSharpQuadsHudTurn", "DeltaSharpColumnsHudTurn",
+		"DeltaQuadsListTurn", "DeltaQuadsHudTurn", "DeltaQuadsLayerTurn", "DeltaQuadsBareTurn", "DeltaQuadsSwayTurn",
+		"DeltaSharpFullTurn", "DeltaSharpFullHudlessTurn", "DeltaSharpFullListTurn", "DeltaSharpFullHudTurn",
+		"DeltaWarpMap16Turn", "DeltaWarpMap16HdrTurn", "DeltaComposeMap16Turn", "DeltaQuads16Turn",
+		"DeltaSharpQuads16Turn", "DeltaSharpQuads16HudlessTurn", "DeltaSharpQuads16ListTurn", "DeltaSharpQuads16HudTurn",
+		"DeltaQuads16ListTurn", "DeltaQuads16HudTurn", "DeltaQuads16LayerTurn", "DeltaQuads16BareTurn", "DeltaQuads16SwayTurn",
+	};
+
+	// Whether turned is what goes in place of name
+	inline constexpr bool TurnsFor(std::string_view turned, std::string_view name) noexcept
+	{
+		return turned.size() == name.size() + 4u && turned.substr(0u, name.size()) == name && turned.substr(name.size()) == "Turn";
+	}
 
 	// Which of model 16's goes in place of one of Sharper motion's or Cleaner UI's, kModel16Shaders: none, it's the same one or isn't used
 	inline constexpr uint32_t Model16ShaderFor(uint32_t sharpHudShader) noexcept
@@ -6164,6 +6186,7 @@ namespace VulkanPolicy
 		out.hasSharpHudShaders = optional(kSharpHudShaderNames, kSharpHudShaders, out.sharpHudShaders);
 		out.hasModeShaders = optional(kModeShaderNames, kModeShaders, out.modeShaders);
 		out.hasModel16Shaders = optional(kModel16ShaderNames, kModel16Shaders, out.model16Shaders);
+		out.hasTurnShaders = optional(kTurnShaderNames, kTurnShaders, out.turnShaders);
 		return true;
 	}
 

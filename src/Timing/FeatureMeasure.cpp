@@ -7,6 +7,7 @@
 
 #include "CardSensors.h"
 
+#include "../CurvedFrames.h"
 #include "../FineFlow.h"
 #include "../Log.h"
 #include "../Plugin.h"
@@ -365,6 +366,18 @@ void FineFlowSuspend(bool off)
 	FineFlow::gSuspended.store(off, std::memory_order_relaxed);
 }
 
+bool CurvedFramesAvailable(std::string& reason)
+{
+	const auto camera = CurvedFrames::gCamera.load(std::memory_order_relaxed);
+	reason = !CurvedFrames::gOn.load(std::memory_order_relaxed) ? "off_in_menu" : camera == CurvedFrames::Camera::None ? "no_camera" : "not_seen";
+	return CurvedFrames::gOn.load(std::memory_order_relaxed) && camera == CurvedFrames::Camera::Known && CurvedFrames::gFrames.load(std::memory_order_relaxed) != 0u;
+}
+
+void CurvedFramesSuspend(bool off)
+{
+	CurvedFrames::gSuspended.store(off, std::memory_order_relaxed);
+}
+
 bool CudaChainAvailable(std::string& reason)
 {
 	const std::string st = xefg_cuda::ChainStatus();
@@ -425,6 +438,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kComposeWave32{ "compose_wave32", &ComposeWave32Available, &ComposeWave32Suspend };
 	static const FeatureToggle kFastNetworksD3d12{ "fast_networks_d3d12", &FastNetworksD3d12Available, &FastNetworksD3d12Suspend };
 	static const FeatureToggle kFineFlow{ "fine_flow", &FineFlowAvailable, &FineFlowSuspend };
+	static const FeatureToggle kCurvedFrames{ "curved_frames", &CurvedFramesAvailable, &CurvedFramesSuspend };
 	static const FeatureToggle kCudaChain{ "cuda_chain", &CudaChainAvailable, &CudaChainSuspend };
 	static const FeatureToggle kModel16UNet{ "model16_unet", &Model16UNetAvailable, &Model16UNetSuspend };
 	static const FeatureToggle kUNetScale{ "unet_scale", &UNetScaleAvailable, &UNetScaleSuspend };
@@ -452,6 +466,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	if (name == "compose_wave32") return &kComposeWave32;
 	if (name == "fast_networks_d3d12") return &kFastNetworksD3d12;
 	if (name == "fine_flow") return &kFineFlow;
+	if (name == "curved_frames") return &kCurvedFrames;
 	if (name == "cuda_chain") return &kCudaChain;
 	if (name == "model16_unet") return &kModel16UNet;
 	if (name == "unet_scale") return &kUNetScale;
@@ -562,6 +577,7 @@ void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
 	ComposeWave32Suspend(false);
 	FastNetworksD3d12Suspend(false);
 	FineFlowSuspend(false);
+	CurvedFramesSuspend(false);
 	CudaChainSuspend(false);
 	Model16UNetSuspend(false);
 	UNetScaleSuspend(false);

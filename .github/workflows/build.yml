@@ -498,6 +498,7 @@ jobs:
             )) {
               Copy-Item (Join-Path $deltaSrc $optSpv) $deltaDst -Force
             }
+            Copy-Item (Join-Path $deltaSrc "*Turn.spv") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "DeltaWarp4d0dee8a.dxil") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "manifest.json") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "LICENSE") $deltaDst -Force
@@ -761,6 +762,39 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Push-Location obj\tailjump_test
           try { .\host_tailjump_test.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } finally { Pop-Location }
+
+      # Which dll of NVIDIA's is loaded and which preset arrives: src/ngx with a runtime and dlls that are fake, on Direct3D 11 and 12 and Vulkan.
+      # There is no NVIDIA card here, so this says nothing about how NVIDIA's own behave
+      - name: DLSS dll and presets with fake dlls (tests/ngx)
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          $out = "obj\ngx_test"
+          New-Item -ItemType Directory -Force $out\driver, $out\game, $out\mod, $out\obj | Out-Null
+          $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /MT /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D UNICODE /D _UNICODE /D _CRT_SECURE_NO_WARNINGS /I third_party\minhook\include"
+          $hook = "third_party\minhook\src"
+          $steps = @("$cl /LD /D FAKE_RUNTIME tests\ngx\fake_ngx.cpp /Fo:$out\obj\runtime.obj /Fe:$out\driver\_nvngx.dll /link /OPT:NOICF")
+          foreach ($d in "game\nvngx_dlss 310,1,0,0", "game\nvngx_dlssd 310,5,0,0", "mod\nvngx_dlss 310,6,0,0", "mod\nvngx_dlssd 310,2,0,0") {
+            $file, $version = $d -split " "
+            $steps += "rc /nologo /d FAKE_VERSION=$version /fo $out\obj\fake.res tests\ngx\fake_ngx.rc"
+            $steps += "$cl /LD tests\ngx\fake_ngx.cpp /Fo:$out\obj\snippet.obj /Fe:$out\$file.dll /link $out\obj\fake.res"
+          }
+          $steps += "$cl tests\ngx\nv_dlss_test.cpp src\ngx\nv_dlss.cpp src\ngx\dlss_sr.cpp $hook\buffer.c $hook\hook.c $hook\trampoline.c $hook\hde\hde64.c /Fo:$out\obj\ /Fe:$out\nv_dlss_test.exe"
+          $steps += "$cl tests\ngx\dlss_sr_test.cpp /Fo:$out\obj\ /Fe:$out\dlss_sr_test.exe"
+          foreach ($s in $steps) {
+            cmd /c "call `"$vcvars`" >nul && $s"
+            if ($LASTEXITCODE -ne 0) { throw "Failed: $s" }
+          }
+          $failed = @()
+          foreach ($test in "dlss_sr_test", "nv_dlss_test") {
+            $lines = & "$out\$test.exe"
+            $code = $LASTEXITCODE
+            $lines | Where-Object { $_ -notmatch "^PASS" }
+            Write-Host ("{0}: exit code 0x{1:x8}, {2} checks passed" -f $test, $code, @($lines -match "^PASS").Count)
+            if ($code -ne 0) { $failed += $test }
+          }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       - name: Verify W1b DeltaWarp4d0dee8a.dxil (DXC 1.10.2611 + WARP debug-layer PSO)
         id: w1b_dxil
@@ -1459,6 +1493,7 @@ jobs:
           $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
           $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
           $byPicture = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
+          $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
           Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
           Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
           Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-better", "4.9,11.5,29.7")
@@ -1471,6 +1506,10 @@ jobs:
           Run "DP4A, everything" ($sharp + $cleaner + ("-set", "NetworkPath=2", "-set", "ColumnSplatD3D12=1", "-set", "FineFlow=1", "-status", "Faster motion splat (DX12, DP4A models) | on",
             "-status", "Finer optical flow (DP4A models) | on", "-better", "3.7,9.0,34.4"))
           Run "DP4A Performance, everything" ($sharp + $alpha + ("-set", "NetworkPath=5", "-set", "FineFlow=1", "-better", "2.4,0.6,28.5"))
+          # A camera that turns: without the option these are at 19.2, 16.4 and 16.0
+          Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "14.7,34.0,18.0"))
+          Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "11.9,30.0,15.4"))
+          Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.1,29.3,23.1"))
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # AMD's denoiser only runs on an RX 9000. Two dlls of the test's own stand in for AMD's: what they are given is looked at, and the picture has to
@@ -1564,6 +1603,7 @@ jobs:
           $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
           $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
           $byPicture = $quads + ("-hudless", "-status", "on, by the game's picture without HUD")
+          $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
           Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,31.9")
           Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "110", "1.5"))
           Run "As it comes" ("-better", "5.0,13.4,31.9")
@@ -1575,6 +1615,10 @@ jobs:
           Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.2,0.7,23.9"))
           Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.2,1.2,25.3"))
           Run "DP4A" ($quads + ("-set", "NetworkPath=2", "-better", "4.6,8.3,34.9"))
+          # A camera that turns: without the option these are at 19.3, 16.6 and 16.0
+          Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "15.0,33.9,20.4"))
+          Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "12.1,29.8,16.8"))
+          Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.2,29.4,23.1"))
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
   # The two ways the Vulkan exports find their provider, on Linux against fakes: the runtime built into the dll (what this
@@ -1810,7 +1854,8 @@ jobs:
           bash tests/vulkan_runtime/check_syntax.sh
 
       - name: DeltaWarp manifest
-        run: python3 tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil
+        # W1d's five DXIL files aren't in the repository: the Windows job builds them and checks the package with --require-d3d12-optical
+        run: python3 tools/BuildDeltaWarp.py --check --require-warp-variants-dxil
 
       # On its own, so that a file that is still missing above doesn't hide what the comparisons find
       - name: DeltaWarp llvmpipe compare (VkWarpCompare W1 + W1b 6a)

@@ -237,6 +237,7 @@ struct Program
     std::vector<ProgramBinding> bindings;
     uint32_t pushConstantBytes = 0;
     bool isDeltaWarp = false;
+    std::shared_ptr<const Program> turned; // the same along the camera's turn (VulkanPolicy::kTurnShaderNames)
 };
 // The embedded set (RCDATA): a program's SPIR-V is read and its SHA-256 verified on first use.
 class ProgramSet
@@ -282,6 +283,7 @@ public:
         bool modesLoaded = false;
         Program model16Shaders[VulkanPolicy::kModel16Shaders]{};
         bool model16Loaded = false;
+        bool turnsLoaded = false; // every one of those has its Program::turned
     };
     bool LoadOpticalFromDisk(std::string& outReason);
     const OpticalProgramSet& opticalPrograms() const noexcept { return opticalPrograms_; }
@@ -557,6 +559,7 @@ public:
         bool sharpReady = false;     // all of Sharper motion's are there
         bool cleanerUiReady = false; // and of Cleaner UI's; with both, the ones that do both too
         bool cleanerUiByImage = false; // and of its ones by the game's pictures without interface
+        bool turns = false;            // they are the ones that go along the camera's turn, but for motionWarp, compose and composeMapRounded
         ~OpticalVariants();
     };
     void SetOpticalRole(OpticalRole role) noexcept { opticalRole_ = role; }

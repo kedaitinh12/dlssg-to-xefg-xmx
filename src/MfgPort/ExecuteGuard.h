@@ -15,6 +15,7 @@
 #include <Windows.h>
 #include <psapi.h>
 #include "MinHook.h"
+#include "../CurvedFrames.h"
 #include "../XeFG.h"
 #include "Cuda/cuda_route.h"
 #include "Wmma/wmma_route.h"
@@ -159,6 +160,8 @@ inline std::string WideToUtf8(std::wstring_view w) noexcept
 inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t* params) noexcept
 {
+	if (params)
+		CurvedFrames::Begin(params->prev.viewMatrix, params->next.viewMatrix, params->next.projectionMatrix, params->next.resetHistory != 0u);
 	if (ctx.opticalD3d12)
 		xefg_optical_d3d12::SetCleanerUiPictures(ctx.cleanerUiPictures[0], ctx.cleanerUiPictures[1], ctx.cleanerUiShown[0], ctx.cleanerUiShown[1]);
 	if (ctx.adoptCuda)
@@ -196,6 +199,7 @@ inline void RunAfter(CallContext& ctx, xefgd_result_t result) noexcept
 		xefg_wmma::EndFallbackFlowScale(result);
 	if (ctx.opticalD3d12)
 		xefg_optical_d3d12::SetCleanerUiPictures(nullptr, nullptr);
+	CurvedFrames::End();
 }
 
 inline xefgd_result_t InvokeOrigExecuteSafe(ExecuteFn fn, xefgd_handle_t context,

@@ -13,7 +13,9 @@ cbuffer ComposeMapParams : register(b0)
     float4 motionScale;
     int4 motionOrigin;
     float4 flowFrame; // DeltaFlow.hlsli
-    uint4 pad0[2]; // never a scalar array here: each element takes 16 bytes
+    uint4 pad0;
+    uint turn;      // word 56, DeltaTurn.hlsli
+    uint3 pad2;
     uint mapStride; // word 60
     uint mapRows;   // word 61
     uint2 pad1;
@@ -56,6 +58,9 @@ SamplerState bilinear : register(s0);
 #define DELTA_MOTION_MAP_READER
 #include "DeltaMotionMap.hlsli"
 #include "DeltaFlow.hlsli"
+#define TURN turn
+#define TURN_TIME (flowStep.w / (1.0f - flowStep.w))
+#include "DeltaTurn.hlsli"
 
 void optical(uint2 q, out float4 A, out float4 B)
 {
@@ -77,6 +82,9 @@ void optical(uint2 q, out float4 A, out float4 B)
         op = flowMoved(ab, cd, f, here);
     else
         op = flowOwn(ab, cd, f, here);
+    [branch]
+    if (TURN != 0u)
+        op += inverse * turnedBy(here, op.zw / inverse.zw - op.xy / inverse.xy).xyxy;
     A = warpA.SampleLevel(bilinear, op.xy, 0.0f);
     B = warpB.SampleLevel(bilinear, op.zw, 0.0f);
 }
@@ -87,8 +95,12 @@ void motionWarps(uint2 q, out float4 A, out float4 B)
     float2 v;
     const precise float2 place = size.zw * here * cells.xy + motionScale.zw; // in this order, as DeltaWarp.hlsl
     mapVector(int2(floor(place)) + 1, q, here, v);
-    A = warpA.SampleLevel(bilinear, (here + (flowStep.w / (1.0f - flowStep.w)) * v * MOVE) * inverse.xy, 0.0f);
-    B = warpB.SampleLevel(bilinear, (here - MOVE * v) * inverse.zw, 0.0f);
+    float2 turned = here; // the pixel, where the straight line would have it
+    [branch]
+    if (TURN != 0u)
+        turned += turnedBy(here, -(1.0f + TURN_TIME) * MOVE * v);
+    A = warpA.SampleLevel(bilinear, (turned + (flowStep.w / (1.0f - flowStep.w)) * v * MOVE) * inverse.xy, 0.0f);
+    B = warpB.SampleLevel(bilinear, (turned - MOVE * v) * inverse.zw, 0.0f);
 }
 
 float weight(uint4 n, uint quad, uint k)
