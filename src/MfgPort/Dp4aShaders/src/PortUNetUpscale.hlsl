@@ -6,7 +6,7 @@
 
 #define RS "RootConstants(num32BitConstants=12, b0), UAV(u1), SRV(t1), SRV(t2), SRV(t3), UAV(u0), DescriptorTable(UAV(u3))"
 
-cbuffer Constants : register(b0) { uint W, H, srcW, srcH, srcWP, srcHB; };
+cbuffer Constants : register(b0) { uint W, H, srcW, srcH, srcWP, srcHB; float2 ratio; }; // ratio: of the sizes that the network runs at, which model 16 pads
 
 RWByteAddressBuffer Src : register(u1);
 RWTexture2D<uint4> Dst : register(u3); // XeFG's own UAV
@@ -35,7 +35,7 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
 	const uint2 p = group.xy * 8u + uint2(index & 7u, index >> 3u);
 	if (p.x >= W || p.y >= H)
 		return;
-	const float2 f = (float2(p) + 0.5) * float2(srcW, srcH) / float2(W, H) - 0.5;
+	const float2 f = (float2(p) + 0.5) * ratio - 0.5;
 	const float2 fl = floor(f), t = f - fl;
 	const int2 last = int2(srcW, srcH) - 1;
 	const int2 p0 = clamp(int2(fl), int2(0, 0), last), p1 = clamp(int2(fl) + 1, int2(0, 0), last);
