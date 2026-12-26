@@ -2,7 +2,7 @@
 
 ## OpenSR
 
-`third_party/opensr/opensr_api.h` is the C API of [OpenSR](https://github.com/OpenNeuralRendering/OpenSR) (`runtime/include/opensr_api.h` at commit `e689b86`),
+`third_party/opensr/opensr_api.h` is the C API of [OpenSR](https://github.com/OpenNeuralRendering/OpenSR) (`runtime/include/opensr_api.h` at commit `c692928`),
 Copyright (c) 2026 OpenNR, GPL-3.0-or-later (`third_party/opensr/LICENSE`). The standalone calls the player's own `OpenSrRuntime.dll` through it
 (`src/standalone/front/UpscalerOpenSr.cpp`). Neither that dll nor NVIDIA's `nvngx_dlss.dll` is in this repository or in what it releases.
 

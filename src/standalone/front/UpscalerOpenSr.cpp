@@ -61,6 +61,13 @@ struct Making
 			{
 				context = nullptr;
 				why = Error("making it", r);
+				// An RX 6000 and an older nvngx_dlss.dll have K only
+				if (info.preset != OSR_PRESET_K)
+				{
+					info.preset = OSR_PRESET_K;
+					if (api.Create(&info, &context) != OSR_OK)
+						context = nullptr;
+				}
 			}
 		}
 		catch (...)
@@ -102,8 +109,6 @@ public:
 		i.output_height = first.output.height;
 		i.dlss_path = making->dlss.c_str();
 		i.options = OSR_OPTION_GIVEN | OSR_OPTION_FAST | OSR_OPTION_FILTER_FAST | OSR_OPTION_HISTORY_TEX; // the ones that its own plugin starts with
-		const char letter = i.preset == OSR_PRESET_L ? 'L' : i.preset == OSR_PRESET_M ? 'M' : 'K';
-		std::snprintf(name, sizeof(name), "DLSS %c by OpenSR", letter);
 		std::snprintf(until, sizeof(until), "DittoSR until OpenSR is ready");
 		meanwhile = MakeDittoSr(d, first, why);
 		std::thread([shared = making] { shared->Run(); }).detach();
@@ -162,7 +167,13 @@ private:
 			return false;
 		}
 		if (!used)
+		{
+			const uint32_t made = making->info.preset;
+			std::snprintf(name, sizeof(name), "DLSS %c by OpenSR", made == OSR_PRESET_L ? 'L' : made == OSR_PRESET_M ? 'M' : 'K');
+			if (!making->why.empty())
+				FrontLog("super resolution: OpenSR: %s. K goes instead", making->why.c_str());
 			FrontLog("super resolution: %s takes over, %ux%u to %ux%u", name, u.renderWidth, u.renderHeight, u.output.width, u.output.height);
+		}
 		used = true;
 		return true;
 	}
