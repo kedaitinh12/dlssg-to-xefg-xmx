@@ -249,9 +249,11 @@ float byKnown(inout float w[5], float4 has)
 }
 
 // Interface that wasn't told, or was taken for the scene, leaves a hole: what is made is none of the colors that there are here in the real
-// frames, nor in between, and XeFG's is
+// frames, nor in between, and XeFG's is. That is so as well where a scene with fine detail goes far, so not where the interface is known for sure
 float hole(float3 color, float3 own, float3 stillA, float3 stillB)
 {
+    if (bareExact != 0u)
+        return 0.0f;
     const float3 lo = min(stillA, stillB);
     const float3 hi = max(stillA, stillB);
     return BARE_LINEAR(1.0f, 2.0f, most(max(lo - color, color - hi)) / (max(most(max(lo - own, own - hi)), 0.0f) + 0.03f));

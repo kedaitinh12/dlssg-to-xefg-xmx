@@ -3737,7 +3737,10 @@ bool OnDispatch(
 		if (byXefg)
 			OpticalD3d12Policy::SetXefgSplat(gRt.armedWarpWords, gRt.armedJitter, cbComp);
 		if (gRt.armedBare || gRt.armedMade)
+		{
 			OpticalD3d12Policy::SetHudPicture(gRt.armedWarpWords[38], gRt.armedBare ? gRt.armedPicture : OpticalD3d12Policy::HudPicture::Rgb10A2, cbComp);
+			cbComp[54] = gRt.armedBare && gRt.armedAlpha ? 1u : 0u; // bareExact
+		}
 		std::memcpy(slotBase + kOffCbvCompose, cbComp, sizeof(cbComp));
 
 		gRt.lastComposeKnown = true;

@@ -214,7 +214,12 @@ void AlphaPictureCS(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, ui
 		[branch] if (known)
 		{
 			const float2 at = (float2(p) + 0.5 + motion) / float2(size);
-			const bool guessed = any(bareBefore.GatherAlpha(linearClamp, at) < 0.5);
+			// What was covered there and isn't taken off is the interface itself, from before its cell was believed
+			const bool4 kept = abs(before.GatherRed(linearClamp, at) - bareBefore.GatherRed(linearClamp, at)) < 0.003 &&
+				abs(before.GatherGreen(linearClamp, at) - bareBefore.GatherGreen(linearClamp, at)) < 0.003;
+			const float4 alphas = before.GatherAlpha(linearClamp, at);
+			const bool4 covering = bool4(Cover(alphas.x) > Opaque, Cover(alphas.y) > Opaque, Cover(alphas.z) > Opaque, Cover(alphas.w) > Opaque);
+			const bool guessed = any(bareBefore.GatherAlpha(linearClamp, at) < 0.5) || any(kept && covering);
 			result = float4(bareBefore.SampleLevel(linearClamp, at, 0).rgb, guessed ? unknown : 1.0);
 		}
 		else

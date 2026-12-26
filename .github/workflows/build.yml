@@ -494,7 +494,13 @@ jobs:
               "DeltaQuadsSway.spv",
               "DeltaHudTiles16Bare.spv",
               "DeltaQuads16Bare.spv",
-              "DeltaQuads16Sway.spv"
+              "DeltaQuads16Sway.spv",
+              "DeltaHudMadeRaw.spv",
+              "DeltaHudMade.spv",
+              "DeltaHudMadeOlder.spv",
+              "DeltaHudBareMade.spv",
+              "DeltaQuadsMade.spv",
+              "DeltaQuads16Made.spv"
             )) {
               Copy-Item (Join-Path $deltaSrc $optSpv) $deltaDst -Force
             }
@@ -1459,6 +1465,7 @@ jobs:
             & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
             $code = $LASTEXITCODE
             Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "cleaner_ui_image|Cleaner UI" } | Select-Object -Last 6
             if ($code -eq 0) { return }
             $script:failed += $name
             Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
@@ -1471,7 +1478,7 @@ jobs:
           $byPicture = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
           Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
           Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
-          Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-better", "4.9,11.5,29.7")
+          Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.9,11.5,29.7")
           Run "As it comes, with a picture without the interface" ($byPicture + ("-parts", "-better", "3.9,0.8,29.7"))
           Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-parts", "-better", "3.9,0.8,33.0"))
           Run "Colors that are changed after that picture" ("-hudless", "-colors", "-settle", "300", "-status", "on, by the game's picture without HUD, its colors adapted to the frame's", "-parts", "-better", "4.4,1.6,31.4")

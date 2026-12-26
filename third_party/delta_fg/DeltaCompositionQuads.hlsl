@@ -22,7 +22,8 @@ cbuffer ComposeQuadsParams : register(b0)
     float4 flowFrame; // DeltaFlow.hlsli
     uint barePitch;    // word 52, DeltaHudApart.hlsli
     uint bareFormat;   // word 53
-    uint2 pad0;
+    uint bareExact;    // word 54: with MADE. The interface is told by the frame's alpha (src/HudByAlpha.cpp), and none can have been missed
+    uint pad0;
     uint4 pad1;
     uint mapStride;    // word 60
     uint mapRows;      // word 61
