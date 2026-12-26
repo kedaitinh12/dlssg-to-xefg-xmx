@@ -222,7 +222,8 @@ public:
 		if (timer)
 			CloseHandle(timer);
 	}
-	void Until(int64_t at) noexcept
+	// sooner: an event that ends the wait before. A timeout in milliseconds would be up to 16 of them late
+	void Until(int64_t at, HANDLE sooner = nullptr) noexcept
 	{
 		const int64_t spin = TicksPerSecond() / (coarse ? 500 : 1250); // 2 ms, or 0.8 ms with the fine timer
 		const int64_t left = at - Now() - spin;
@@ -231,7 +232,11 @@ public:
 			LARGE_INTEGER due{};
 			due.QuadPart = -static_cast<LONGLONG>(static_cast<double>(left) * 1e7 / static_cast<double>(TicksPerSecond()));
 			if (due.QuadPart < 0 && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
-				WaitForSingleObject(timer, 1000);
+			{
+				const HANDLE either[] = { timer, sooner };
+				if (WaitForMultipleObjects(sooner ? 2u : 1u, either, FALSE, 1000) == WAIT_OBJECT_0 + 1u)
+					return;
+			}
 		}
 		while (Now() < at)
 			YieldProcessor();
@@ -1718,10 +1723,11 @@ private:
 						break;
 					if (ahead)
 					{
-						showQueue->Signal(copyFence.Get(), ++copies);
-						const int64_t left = due - Now();
-						const bool inTime = left > 0 && Wait(copyFence.Get(), copies, copyEvent, static_cast<DWORD>(left * 1000 / TicksPerSecond()) + 1u);
-						room.Took(Now() - began, inTime);
+						ResetEvent(copyEvent);
+						if (SUCCEEDED(showQueue->Signal(copyFence.Get(), ++copies)) && copyFence->GetCompletedValue() < copies &&
+							SUCCEEDED(copyFence->SetEventOnCompletion(copies, copyEvent)))
+							clock.Until(due, copyEvent);
+						room.Took(Now() - began, copyFence->GetCompletedValue() >= copies);
 						clock.Until(due);
 					}
 					if (!HandOver())
