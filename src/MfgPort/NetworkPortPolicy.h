@@ -331,8 +331,8 @@ inline LinAlgShapeDecision ResolveLinAlgShape(const LinAlgShapeInputs& in) noexc
 	}
 }
 
-// Model 16's fusion U-Net runs the same eleven programs as model 18's, in the same order, with other weights. So this port can run it, too; its
-// optical flow is another network
+// Model 16's fusion U-Net runs the same eleven programs as model 18's, in the same order, with other weights, and its flow networks the same
+// kinds of layers, two more of them and other heads. So this port can run it, too
 inline constexpr int32_t kPortedXmxModel = 16;
 
 struct NetworkPortInputs

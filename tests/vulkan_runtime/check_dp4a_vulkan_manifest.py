@@ -3,10 +3,10 @@
 #
 # V1 (v17r115) manifest test:
 # 1. Always checks variant-list parity between tools/BuildXeFgDp4aVulkan.py and
-#    src/MfgPort/Dp4aShaders/PortDotDxil.h (2x4x3 convs + 2x3x12 U-Net layers + 14 non-conv kernels),
+#    src/MfgPort/Dp4aShaders/PortDotDxil.h (2x4x3 convs + 2x3x12 U-Net layers + 16 non-conv kernels),
 #    matching by variant names & dispatch parameters (not raw .spv file count, since identical SPIR-V aliases).
 # 2. Verifies all 6 verbatim upstream shader sources exist in src/MfgPort/Dp4aShaders/src/ and
-#    all 14 non-conv DXIL symbols exist in PortCoarse.h / PortRefine.h / PortRefineDot.h / PortUNetUp.h
+#    all 16 non-conv DXIL symbols exist in PortCoarse.h / PortRefine.h / PortRefineDot.h / PortUNetUp.h
 #    (and K32 LinAlg-only repack kernels are excluded).
 # 3. When --output <dir> is provided (after CI build), verifies dp4a_manifest.json, every .spv and .rs file,
 #    SHA-256 digests, SPIR-V magic (0x07230203), and DXBC magic for .rs blobs.
@@ -142,9 +142,9 @@ def check_static_parity() -> int:
                         assert vk_e[k] == dx_e[k], f"U-Net param {k} mismatch at [{w}][{s}][{l}]: {vk_e[k]} vs {dx_e[k]}"
                 checks += 1
 
-    # 5. Verify 14 non-conv kernels exist in fork's DXIL headers and K32 variants are excluded
+    # 5. Verify 16 non-conv kernels exist in fork's DXIL headers and K32 variants are excluded
     non_conv_names = [k["name"] for k in spec["non_conv"]]
-    assert len(non_conv_names) == 14, f"Expected 14 non-conv kernels, got {len(non_conv_names)}"
+    assert len(non_conv_names) == 16, f"Expected 16 non-conv kernels, got {len(non_conv_names)}"
     assert "PortRepackConvK32" not in non_conv_names and "PortRepackUNetK32" not in non_conv_names
     for item in spec["non_conv"]:
         sha = builder.extract_dxil_sha256(hdr_dir / item["dxil_header"], item["name"])
@@ -220,8 +220,8 @@ def check_built_output(out_dir: Path) -> int:
         assert vinfo["rs_file"] in rs_by_file, f"Variant {vname} points to missing rs {vinfo['rs_file']}"
         checks += 1
 
-    # Check all 14 non-conv .spv files
-    assert len(m["non_conv"]) == 14
+    # Check all 16 non-conv .spv files
+    assert len(m["non_conv"]) == 16
     for item in m["non_conv"]:
         p = out_dir / item["file"]
         assert p.is_file(), f"Missing non-conv .spv: {p}"

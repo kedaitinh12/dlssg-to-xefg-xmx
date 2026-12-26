@@ -245,6 +245,7 @@
     <ClInclude Include="src\MfgPort\Dp4aShaders\PortUNetLinAlgK32Emu.h" />
     <ClInclude Include="src\MfgPort\Dp4aShaders\PortUNetLinAlgK32EmuRtx50.h" />
     <ClInclude Include="src\MfgPort\Dp4aShaders\PortUNetLinAlgK32Rtx50.h" />
+    <ClInclude Include="src\MfgPort\Dp4aShaders\PortHead16.h" />
     <ClInclude Include="src\MfgPort\Dp4aShaders\PortUNetScale.h" />
     <ClInclude Include="src\MfgPort\Dp4aShaders\PortUNetUp.h" />
     <ClInclude Include="src\MfgPort\ExecuteGuard.h" />

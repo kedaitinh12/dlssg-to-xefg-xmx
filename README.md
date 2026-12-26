@@ -319,8 +319,9 @@ a picture the network needs its full size to hold thin lines and letters, and th
 So it is off (`0`, *Whole*) until you pick another. The line beside it says at which size it runs. It works with DP4A Performance, and with the XMX model
 once the next setting is on.
 
-**Faster U-Net for the XMX model** (`Model16UNet=1`, DX12 and Vulkan): the paths that run XeFG's XMX model on graphics cards without Intel's matrix cores (RX 6000,
-RTX and others) take the kernels of DP4A Performance for its U-Net, too. It is the same network there with other weights, so the picture stays the same.
+**Faster networks for the XMX model** (`Model16UNet=1`, DX12 and Vulkan): the paths that run XeFG's XMX model on graphics cards without Intel's matrix cores (RX 6000,
+RTX and others) take the kernels of DP4A Performance for its U-Net and its two motion networks, too. The U-Net is the same network there with other
+weights, the motion networks have two layers more and a last layer of their own. The picture stays the same.
 RX 7000 and 9000 have a version of their own already, and on Vulkan it is only for cards without matrix cores. It is off by default until somebody has measured it: write `model16_unet` into
 `dlssg_to_xefg_measure.txt`.
 
