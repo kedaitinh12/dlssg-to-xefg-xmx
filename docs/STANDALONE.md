@@ -9,7 +9,8 @@ card or in a real game yet. Keep a copy of your saves and don't use it online.
 ## What it needs
 
 - Windows 10 2004 or later, a graphics card with Direct3D 12
-- `libxess_fg.dll` 1.3.1 or later from Intel's XeSS SDK 3.0.2 or later (OptiScaler's package has one, too)
+- `libxess_fg.dll` 1.3.1 or later from Intel's XeSS SDK 3.0.2 or later (OptiScaler's package has one, too). Without it, or on a graphics card that XeFG
+  doesn't run on, Frayxel makes the frames instead (`Generator`, below)
 - An ASI loader, for example [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader): 64-bit for a 64-bit game, 32-bit for a
   32-bit one
 - A game **without anti-cheat**. It stays off where it finds one
@@ -65,6 +66,10 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   the desktop's resolution in the game then.
 - With `Upscale=1` a game that runs at a lower resolution than its window is scaled up, with FSR 1 or MAKO (`Scaler=1`).
 - `Multiplier=0` picks the number of frames by itself: as many as the display can show, fewer when the graphics card can't keep up.
+- `Generator=1` (in the menu: **Made by**) has Frayxel make the frames instead of XeFG. It searches the two pictures for the motion and blends them along
+  it, without a network, so it runs on every graphics card and needs no `libxess_fg.dll`. It searches once for all frames of a pair, and where the scene
+  is cut it shows the nearer picture instead of a blend. Things that move in front of others have rougher edges than with XeFG, and `FindInterface` does
+  nothing for it. It also takes over by itself where XeFG doesn't start or fails eight times in a row; the menu says so then, and the log says why.
 - `TargetFps` (in the menu: **How many**) shows frames at a rate of its own instead of a multiple of the game's: 1 is the display's rate, any
   other number is taken as it is, for example 144 from a game that runs between 50 and 70. The frames are made for exactly the moments they
   are shown at, so they stay even while the game's rate goes up and down. Up to five are made for a picture. Compared with a multiple it costs
