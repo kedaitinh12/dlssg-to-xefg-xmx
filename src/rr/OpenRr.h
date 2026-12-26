@@ -24,6 +24,7 @@ inline constexpr char kName[] = "OpenRR (dlssg-to-xefg)"; // in OptiScaler's lis
 struct Options
 {
 	std::atomic<int> mode{ 0 }; // 0: OpenRR's New, 1: Fast, 2: Legacy. At once
+	std::atomic<bool> even{ false }; // light that wanders slowly is evened out before the network sees it (EvenLight.h). At once
 };
 inline Options options;
 
