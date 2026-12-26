@@ -2,11 +2,13 @@
 //
 // In place of AMD's dlls, for ray_reconstruction.cpp: a denoiser that gives the light back as it is, and an upscaler that copies the picture into the
 // output's corner. Through the FidelityFX API (third_party/ffx_api, MIT). It notes what it is asked, for the test to look at.
+// By the name OpenNrRrRuntime.dll it is OpenRR's runtime (third_party/openrr), which gives the picture as it is too.
 
 #include "amd.h"
 
 #include <d3d12.h>
 
+#include <cstdio>
 #include <cstring>
 
 namespace
@@ -116,3 +118,78 @@ FFX_API_ENTRY ffxReturnCode_t ffxDispatch(ffxContext* context, const ffxDispatch
 	}
 	return FFX_API_RETURN_ERROR_PARAMETER;
 }
+
+// ---- OpenRR's runtime -----------------------------------------------------------------------------------------------------------------------
+
+namespace
+{
+SeenOpenRr openRr;
+
+int32_t OrCheck(const void* card, const wchar_t* network)
+{
+	if (!card) return ONR_RR_INVALID_ARGUMENT;
+	if (!network) return ONR_RR_OK;
+	char first[4]{};
+	FILE* file = nullptr;
+	if (_wfopen_s(&file, network, L"rb") != 0 || !file) return ONR_RR_UNSUPPORTED;
+	(void)std::fread(first, 1u, 3u, file);
+	std::fclose(file);
+	if (std::strcmp(first, "new") == 0) return ONR_RR_OK;
+	++openRr.refused;
+	return ONR_RR_UNSUPPORTED;
+}
+int32_t OrCreate(const OnrRrCreateInfo* info, void** context)
+{
+	openRr.create = *info;
+	wcsncpy_s(openRr.network, info->dlssd_path, _TRUNCATE);
+	++openRr.made;
+	*context = &openRr;
+	return ONR_RR_OK;
+}
+int32_t OrDestroy(void* context) { return context == &openRr ? ++openRr.gone, ONR_RR_OK : ONR_RR_INVALID_ARGUMENT; }
+int32_t OrGetInfo(void*, OnrRrInfo* info)
+{
+	info->state = openRr.recorded > 1u ? ONR_RR_STATE_READY : ONR_RR_STATE_BUILDING;
+	info->frames = openRr.recorded;
+	info->gpu_ms_average = 2.5f;
+	std::snprintf(info->message, sizeof(info->message), "making the kernels");
+	std::snprintf(info->backend_message, sizeof(info->backend_message), "a kernel that this driver doesn't take");
+	return ONR_RR_OK;
+}
+int32_t OrError(char* text, uint32_t size) { return std::snprintf(text, size, "that is why"), ONR_RR_OK; }
+int32_t OrBackend(void*, uint32_t* backend) { return *backend = openRr.backend, ONR_RR_OK; }
+int32_t OrRecord(void* context, const OnrRrFrame* frame, void* list, uint32_t edit, OnrRrDenoisedImage* image, void** job)
+{
+	if (context != &openRr || !frame || !list || !job || edit != ONR_RR_EDIT_OFF || image) return ONR_RR_INVALID_ARGUMENT;
+	const OnrRrFrame& f = openRr.frame = *frame;
+	auto* const from = static_cast<ID3D12Resource*>(f.color.resource);
+	auto* const to = static_cast<ID3D12Resource*>(f.output.resource);
+	auto* const l = static_cast<ID3D12GraphicsCommandList*>(list);
+	const auto was = static_cast<D3D12_RESOURCE_STATES>(f.color.state), then = static_cast<D3D12_RESOURCE_STATES>(f.output.state);
+	Go(l, from, was, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	Go(l, to, then, D3D12_RESOURCE_STATE_COPY_DEST);
+	const D3D12_TEXTURE_COPY_LOCATION source{ from, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, target{ to, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+	const D3D12_BOX box{ f.color.x, f.color.y, 0u, f.color.x + f.render_width, f.color.y + f.render_height, 1u };
+	l->CopyTextureRegion(&target, f.output.x, f.output.y, 0u, &source, &box);
+	Go(l, from, D3D12_RESOURCE_STATE_COPY_SOURCE, was);
+	Go(l, to, D3D12_RESOURCE_STATE_COPY_DEST, then);
+	l->ClearState(nullptr);
+	*job = nullptr;
+	++openRr.recorded;
+	return ONR_RR_OK;
+}
+} // namespace
+
+extern "C" __declspec(dllexport) SeenOpenRr* WhatOpenRrWasAsked() { return &openRr; }
+#pragma comment(linker, "/EXPORT:OnrRrGetApi /EXPORT:OnrRrSetFastMode")
+int32_t OnrRrGetApi(uint32_t version, OnrRrApi* api)
+{
+	if (version != ONR_RR_ABI_VERSION_4) return ONR_RR_UNSUPPORTED;
+	auto& a = *reinterpret_cast<OnrRrApi4*>(api);
+	a = {};
+	a.v3.v2.v1 = { version, &OrCheck, &OrCreate, &OrDestroy, nullptr, nullptr, nullptr, nullptr, nullptr, &OrGetInfo, &OrError };
+	a.GetBackend = &OrBackend;
+	a.Record = &OrRecord;
+	return ONR_RR_OK;
+}
+int32_t OnrRrSetFastMode(void*, int32_t on) { return openRr.mode = on, ONR_RR_OK; }

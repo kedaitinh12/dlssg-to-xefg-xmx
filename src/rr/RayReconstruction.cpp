@@ -3,6 +3,7 @@
 // What the calls mean and how AMD's denoiser is asked is after d4r's native D3D12 route (tools/windows/fsr_rr_backend.cpp, rr_ngx_snapshot.h,
 // Copyright 2026 countervolts and the d4r contributors, GPL-3.0-only). Here everything goes onto the game's own command list, and nothing waits.
 #include "RayReconstruction.h"
+#include "RrHost.h"
 #include "RrMath.h"
 #include "RrShaders.h"
 
@@ -81,28 +82,6 @@ private:
 };
 
 // ---- AMD's dlls -----------------------------------------------------------------------------------------------------------------------------
-
-// Beside this mod's dll, up to three folders above it, where OptiScaler's is, and beside the game
-std::filesystem::path Find(const wchar_t* file)
-{
-	std::vector<std::filesystem::path> folders;
-	HMODULE self = nullptr;
-	wchar_t path[MAX_PATH]{};
-	if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&Tidy), &self) &&
-		GetModuleFileNameW(self, path, MAX_PATH) - 1u < MAX_PATH - 1u)
-	{
-		std::filesystem::path folder = std::filesystem::path(path).parent_path();
-		for (int i = 0; i < 4 && !folder.empty(); ++i, folder = folder.parent_path())
-			folders.push_back(folder);
-	}
-	if (GetModuleFileNameW(nullptr, path, MAX_PATH) - 1u < MAX_PATH - 1u)
-		folders.push_back(std::filesystem::path(path).parent_path());
-	std::error_code error;
-	for (const auto& folder : folders)
-		if (std::filesystem::is_regular_file(folder / file, error))
-			return folder / file;
-	return {};
-}
 
 struct Denoiser
 {
@@ -388,11 +367,6 @@ struct Feature final : NGXHandle
 	bool Upscale(ID3D12GraphicsCommandList* list, const NGXParameter& p, uint32_t w, uint32_t h, const Camera& camera, bool reset, std::string& why);
 };
 
-ID3D12Resource* Resource(const NGXParameter& p, const char* name) noexcept
-{
-	ID3D12Resource* r = nullptr;
-	return p.Get(name, &r) == NGX_SUCCESS ? r : nullptr;
-}
 bool MatrixOf(const NGXParameter& p, const char* name, Matrix& to) noexcept
 {
 	void* from = nullptr;
@@ -401,7 +375,6 @@ bool MatrixOf(const NGXParameter& p, const char* name, Matrix& to) noexcept
 	to = ToMatrix(static_cast<const float*>(from));
 	return std::all_of(to.begin(), to.end(), [](double v) { return std::isfinite(v); }) && std::any_of(to.begin(), to.end(), [](double v) { return v != 0.0; });
 }
-float Finite(float v, float instead) noexcept { return std::isfinite(v) ? v : instead; }
 
 NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter& p)
 {

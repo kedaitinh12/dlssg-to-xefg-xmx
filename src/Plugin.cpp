@@ -34,6 +34,7 @@
 #include "loader/EarlyLoaderCore.h"
 #include "loader/SessionMarkerWin.h"
 #include "optiscaler_plugin.h"
+#include "rr/OpenRr.h"
 #include "rr/RayReconstruction.h"
 #include "vulkan/VulkanPolicy.h"
 #include "warp/HostWarp.h"
@@ -214,6 +215,7 @@ namespace
 	std::string lastNoticeFeature;
 	bool unsavedSettings = false;
 	bool rayReconstructionOffered = false; // to this OptiScaler, since the game's start
+	bool openRrOffered = false;            // the same for OpenRR
 
 	// NVIDIA's DLSS by the settings. The first time it's on, loading libraries and NVIDIA's runtime are hooked
 	void ApplyNvDlss()
@@ -2031,7 +2033,7 @@ namespace
 					   "every frame because the game keeps sending false reset signals.");
 		}
 
-		if ((rayReconstructionOffered || Plugin::gpuVendorId.load(std::memory_order_relaxed) == 0x1002u) && Group("rr", "Ray reconstruction", false))
+		if ((rayReconstructionOffered || openRrOffered || Plugin::gpuVendorId.load(std::memory_order_relaxed) == 0x1002u) && Group("rr", "Ray reconstruction", false))
 		{
 			bool on = api->GetBool(self, "RayReconstruction", false);
 			if (api->Checkbox("FSR Ray Regeneration (Experimental, DX12, RX 9000)", &on))
@@ -2077,6 +2079,42 @@ namespace
 				HelpMarker("A share of the light goes round the denoiser: hair, foliage and ripples stay, and so does some noise.");
 			}
 			else if (on)
+				api->Text(OPTI_API_HAS(api, RegisterProvider) ? "Off: restart the game" : "Off: this OptiScaler doesn't take ray reconstruction from a plugin, it needs a newer one");
+
+			bool openRr = api->GetBool(self, "OpenRr", false);
+			if (api->Checkbox("OpenRR (Experimental, DX12, RX 9000 and RX 7000)", &openRr))
+			{
+				api->SetBool(self, "OpenRr", openRr);
+				NotifySettingChanged(NoticeKind::RestartGame, "OpenRR");
+			}
+			HelpMarker("For games with DLSS Ray Reconstruction: OpenRR runs NVIDIA's own network on the Radeon. It does the upscaling too.\n"
+					   "Needs OpenNrRrRuntime.dll and the folder opennr-rr from OpenRR's release, beside this mod or OptiScaler, and an\n"
+					   "nvngx_dlssd.dll that it takes (310.7.128, 310.9.0, 310.9.1 or 310.9.16), the game's own or one beside the mod.\n"
+					   "They aren't in the package. The first start makes the network ready for the graphics card, which can take a while.\n"
+					   "Then pick OpenRR (dlssg-to-xefg) in OptiScaler. (new, never run on such a card)");
+			if (openRrOffered)
+			{
+				const auto now = open_rr::GetStatus();
+				if (!now.why.empty())
+					Yellow(("Off: " + now.why).c_str());
+				else if (now.width == 0u)
+					api->Text("Waiting for a game with ray reconstruction");
+				else if (now.ready)
+					api->Text(std::format("{}x{} to {}x{}: {:.2f} ms", now.width, now.height, now.outWidth, now.outHeight, now.ms).c_str());
+				else
+					Yellow(("Only upscaled so far: " + now.doing).c_str());
+				static const char* const ModeNames[] = { "New", "Fast (experimental)", "Legacy" };
+				int32_t mode = std::clamp(open_rr::options.mode.load(std::memory_order_relaxed), 0, 2);
+				if (api->Combo("OpenRR's kernels", &mode, ModeNames, 3, nullptr))
+				{
+					open_rr::options.mode = std::clamp(mode, 0, 2);
+					api->SetInt(self, "OpenRrMode", std::clamp(mode, 0, 2));
+					NotifySettingChanged(NoticeKind::LiveSaved, "OpenRR's kernels");
+				}
+				HelpMarker("OpenRR's own choice. New: quick, and the default. Fast: quicker still, with more loss in motion and on very\n"
+						   "bright points. Legacy: the closest to NVIDIA's, and the slowest.");
+			}
+			else if (openRr)
 				api->Text(OPTI_API_HAS(api, RegisterProvider) ? "Off: restart the game" : "Off: this OptiScaler doesn't take ray reconstruction from a plugin, it needs a newer one");
 		}
 
@@ -2678,7 +2716,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
+				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "OpenRr", "OpenRrMode", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
@@ -2767,6 +2805,7 @@ namespace
 			Plugin::options.debugLines = false;
 			rr::options.stability = rr::Options::kStability;
 			rr::options.detail = 0;
+			open_rr::options.mode = 0;
 			api->SaveSettings(self);
 			unsavedSettings = false;
 			lastNoticeKind = NoticeKind::None;
@@ -3597,6 +3636,12 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		rr::options.detail = std::clamp(api->GetInt(self, "RayReconstructionDetail", 0), 0, 50);
 		rayReconstructionOffered = OPTI_API_HAS(api, RegisterProvider) && api->RegisterProvider(self, rr::kName, OptiProvider_Dlssd, &rr::GetProc, nullptr);
 		Log::Info("Ray reconstruction: {}", rayReconstructionOffered ? "offered to OptiScaler" : "this OptiScaler doesn't take it from a plugin");
+	}
+	if (getBoolSetting("OpenRr", false))
+	{
+		open_rr::options.mode = std::clamp(api->GetInt(self, "OpenRrMode", 0), 0, 2);
+		openRrOffered = OPTI_API_HAS(api, RegisterProvider) && api->RegisterProvider(self, open_rr::kName, OptiProvider_Dlssd, &open_rr::GetProc, nullptr);
+		Log::Info("OpenRR: {}", openRrOffered ? "offered to OptiScaler" : "this OptiScaler doesn't take it from a plugin");
 	}
 
 	// Off in OptiScaler.ini, the Vulkan hooks aren't installed. Said before they are, and a copy started by

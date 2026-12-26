@@ -238,6 +238,20 @@ It has only been run on Windows' software renderer with stand-ins for AMD's dlls
   *Detail that isn't denoised* (`RayReconstructionDetail`, 0 to 50) keeps hair, foliage and ripples, and some of the noise. Both count at once.
 - A game that doesn't give its camera, normals or albedos gets an upscaled picture without a denoiser, and the tab says so.
 
+**OpenRR (Experimental, DX12, RX 9000 and RX 7000)** in the same place (`OpenRr=true`) runs NVIDIA's own ray reconstruction network on the Radeon, with
+[OpenRR](https://github.com/OpenNeuralRendering/OpenRR). It does the upscaling too. It is off until you turn it on, and here it has only been run on Windows'
+software renderer with a stand-in for OpenRR's dll.
+
+- It needs an RX 9000; an RX 7000 is an experiment of OpenRR's own. The OptiScaler has to take ray reconstruction from plugins, as above.
+- From OpenRR's release, `OpenNrRrRuntime.dll` and its folder `opennr-rr` go beside this mod's dll or beside OptiScaler's. They aren't in the package.
+- The network is read from an `nvngx_dlssd.dll` 310.7.128, 310.9.0, 310.9.1 or 310.9.16. The mod looks for it beside itself and in the game's folders; when
+  the game has another version, put one of these beside the mod.
+- Restart the game, pick **OpenRR (dlssg-to-xefg)** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the game. The first
+  start makes the network ready for the graphics card, which can take a while: the picture is only upscaled until then, and the tab says so.
+- *OpenRR's kernels* (`OpenRrMode`: 0 New, 1 Fast, 2 Legacy) counts at once.
+- Where OpenRR would have to turn from Direct3D 12 to Vulkan, it doesn't run here, and the tab says why. OpenRR's own plugin for OptiScaler
+  (`openrr-amd.asi`) can do that, and Vulkan games. The two have different names in OptiScaler's list.
+
 ### Frame Warp with XeFG's output
 
 With **FG Output** set to XeFG, **Turn the frames with the mouse (Frame Warp, experimental)** under *Pacing & latency* (`HostFrameWarp=1`)
