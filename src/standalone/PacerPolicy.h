@@ -175,9 +175,17 @@ public:
 		{
 			lead.Set(static_cast<double>(ready - at) + margin); // show it as soon as it's there
 			plan.restarted = true;
+			fresh = kFresh;
 			return Finish(plan, ready, frames, 0.0);
 		}
-		lead.Follow(static_cast<double>(ready) - beat.At() + margin);
+		// The picture that the beat starts with often stands alone, and is there much sooner than one with frames before it. Following from there
+		// takes twenty groups, and all of them are shown as they come meanwhile
+		const double needed = static_cast<double>(ready) - beat.At() + margin;
+		if (fresh != 0u && needed > lead.Get())
+			lead.Set(needed);
+		else
+			lead.Follow(needed);
+		fresh -= fresh != 0u;
 
 		// What the beat will give in by next time is shared out over this group's frames instead of falling between two groups
 		const double left = static_cast<double>(at) - beat.At();
@@ -189,6 +197,7 @@ public:
 private:
 	static constexpr double kWaitMost = 0.8; // of a period, or of one and a half of the last interval
 	static constexpr double kStepMost = 1.5; // of the time between the two pictures
+	static constexpr uint32_t kFresh = 3u;
 
 	GroupPlan Finish(GroupPlan plan, int64_t ready, uint32_t frames, double more) noexcept
 	{
@@ -214,6 +223,7 @@ private:
 	Beat beat;
 	Lead lead;
 	int64_t lastFrame = 0;
+	uint32_t fresh = 0u; // of the first groups of a beat, how many are left
 };
 
 // Frames at a rate of their own instead of a number for each picture: one every `step`, whatever the game manages, each made for the moment
