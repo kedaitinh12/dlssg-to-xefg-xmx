@@ -179,6 +179,17 @@ vec4 told(ivec2 id, vec2 p, out bool near, out bool lit, out float sure, out vec
                 times = min(times + 1u, Most);
             }
         }
+        // Not told yet, but it isn't the scene, and next to it there's interface that hides it, of the same color: a piece of the same letter
+        [[branch]] if (times < Used + 1u && most(abs(shown - behind.xyz)) > 0.1 && most(abs(a - b)) < 0.04)
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                const vec4 next = texelFetch(before, id + (i < 4 ? 1 : 2) * ivec2((i & 1) * (1 - (i & 2)), (1 - (i & 1)) * (1 - (i & 2))), 0);
+                if (next.w < 0.0 || next.w > 0.2 || (uint(next.w * 2048.0 + 0.5) & Most) < Used || most(abs(shown - next.w * behind.xyz - next.xyz)) > 0.02) continue;
+                k = floor(next.w * 256.0) / 256.0; adds = shown - k * behind.xyz; times = Used; lost = false; mean = behind.xyz; varied = 0.0;
+                break;
+            }
+        }
         const vec3 glow = adds + (k - Glow) * mean;
         adds = clamp(adds, vec3(0.0), vec3(1.0 - k));
         imageStore(scenes, id, uvec4((packUnorm4x8(vec4(mean, 0.0)) & 0xFFFFFFu) | uint(clamp((log2(varied + 1.0e-7) + 20.0) * 12.0, 0.0, 255.0) + 0.5) << 24u));
@@ -186,6 +197,8 @@ vec4 told(ivec2 id, vec2 p, out bool near, out bool lit, out float sure, out vec
         if (most(abs((1.0 - k) * mean - adds)) < 0.005 && (1.0 - k) * (1.0 - k) * varied < 1.0e-4) { k = 1.0; adds = vec3(0.0); }
         else if (k >= Glow) { k = Glow; adds = clamp(glow, vec3(0.0), vec3(1.0 - Glow)); }
     }
+    // The older frame may have told it, and the newer one not have it anymore
+    if (k < 0.2 && (any(lessThan(b, adds - 0.04)) || any(greaterThan(b, adds + k + 0.04)))) { lost = true; times = min(times, 1u); }
     // Interface that isn't told apart: as the mask alone takes it
     if (times == 0u) return sure > 0.7 || masked > 0.05 ? asMasked(b, masked) : vec4(0.0, 0.0, 0.0, Unknown);
     // From 1 up, a half doesn't have the last one of those bits

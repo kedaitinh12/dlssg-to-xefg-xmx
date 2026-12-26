@@ -49,6 +49,7 @@ const float Drop = 0.7, Fine = 6.0;
 const int Halvings = 4;
 // Left in y by what was a light instead, for DeltaHudLayer.comp: next to interface it would take it for more
 const float Light = 2.0 / 255.0;
+const float Hides = 0.35, Own = 0.03;     // of the scene, in what hides it, and how much its color may differ
 const float Gone = 0.06; // color that interface doesn't change by, whatever there is behind
 
 // The interface is drawn once the scene is done, so what is opaque of it comes out the same in both frames, within Same. The scene never
@@ -220,6 +221,13 @@ vec2 found(out bool held)
         if (all(greaterThan(textureGather(sampler2D(layer, bilinear), p * pc.size.zw, 3), vec4(1.0012)))) return vec2(0.0);
         const float moved = smoothstep(2.0, 5.0, (stillError + Noise) / (min(olderError, newerError) + Noise));
         const float sum = min(was + Again * now - Denied * moved * (1.0 - now) - Idle, 1.0);
+        const vec4 own = textureLod(sampler2D(layer, bilinear), p * pc.size.zw, 0.0);
+        // Over a scene of its own color nothing tells it: what hides the scene and is seen as its layer says is still there
+        if (own.w >= 0.0 && own.w < Hides)
+        {
+            const vec3 seen = textureLod(sampler2D(frameB, bilinear), p * pc.inverse.zw, 0.0).xyz;
+            if (all(greaterThan(seen, own.xyz - Own)) && all(lessThan(seen, own.xyz + own.w + Own))) return remembered(max(sum, was));
+        }
         if (sum > Found) return remembered(sum);
     }
     else if (known && now > 0.0)

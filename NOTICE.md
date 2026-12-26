@@ -234,6 +234,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - The order of the passes (`src/MfgPort/OpticalD3d12.cpp`, `src/vulkan/xvk_commandlist.cpp`), a picture that is the only way (`HudBareWatch`, `HudColorsLink::Alone`,
   `EarlyLoader::HudlessFromNvngx`) and when changed colors are learnt again (`src/HudlessMatch.cpp`) follow its `TunedNative.inl`, `TunedOptical.inl`, `TunedMap.h`,
   `FrameGenerator.cpp`, `Plugin.cpp` and `TunedMatch.inl` of the same version.
+- That `DeltaHud.comp` and `DeltaHudLayer.comp` (`DeltaHudMask.hlsl` and `DeltaHudLayer.hlsl`) keep interface over a scene of its own color, and know a piece of a
+  letter by what is next to it, is its v18 (commit `ca63177`, GPL-3.0).
 
 ### Cleaner UI by the frame's alpha (upstream dlssg-to-xefg after build 28)
 

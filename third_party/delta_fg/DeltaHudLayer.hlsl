@@ -248,6 +248,26 @@ float4 layerTold(int2 id, float2 p, out bool near, out bool lit, out float sure,
                 times = min(times + 1u, LayerMost);
             }
         }
+        // Not told yet, but it isn't the scene, and next to it there's interface that hides it, of the same color: a piece of the same letter
+        [branch] if (times < LayerUsed + 1u && layerMost(abs(shown - behind.xyz)) > 0.1f && layerMost(abs(a - b)) < 0.04f)
+        {
+            for (int i = 0; i < 8; ++i)
+            {
+                const int2 beside = int2((i & 1) * (1 - (i & 2)), (1 - (i & 1)) * (1 - (i & 2)));
+                const float4 next = loadLayerHalf4(layerPrev, id + ((i < 4) ? 1 : 2) * beside, int2(limit.xy));
+                if (next.w >= 0.0f && next.w <= 0.2f && (uint(next.w * 2048.0f + 0.5f) & LayerMost) >= LayerUsed &&
+                    layerMost(abs(shown - next.w * behind.xyz - next.xyz)) <= 0.02f)
+                {
+                    k = floor(next.w * 256.0f) / 256.0f;
+                    adds = shown - k * behind.xyz;
+                    times = LayerUsed;
+                    lost = false;
+                    mean = behind.xyz;
+                    varied = 0.0f;
+                    break;
+                }
+            }
+        }
         const float3 glow = adds + (k - LayerGlow) * mean;
         adds = clamp(adds, float3(0.0f, 0.0f, 0.0f), float3(1.0f - k, 1.0f - k, 1.0f - k));
         scenes.Store(place, (packUnorm4x8(float4(mean, 0.0f)) & 0xFFFFFFu) |
@@ -264,6 +284,12 @@ float4 layerTold(int2 id, float2 p, out bool near, out bool lit, out float sure,
             const float most = 1.0f - LayerGlow;
             adds = clamp(glow, float3(0.0f, 0.0f, 0.0f), float3(most, most, most));
         }
+    }
+    // The older frame may have told it, and the newer one not have it anymore
+    if (k < 0.2f && (any(b < adds - 0.04f) || any(b > adds + k + 0.04f)))
+    {
+        lost = true;
+        times = min(times, 1u);
     }
     // Interface that isn't told apart: as the mask alone takes it
     if (times == 0u)
