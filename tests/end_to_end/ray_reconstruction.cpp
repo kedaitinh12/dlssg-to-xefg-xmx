@@ -5,7 +5,7 @@
 // upscaler are given is worked out here once more.
 //
 //   ray_reconstruction <the mod's dll> [set], with amd_fidelityfx_denoiser_dx12.dll and amd_fidelityfx_upscaler_dx12.dll beside it, both built from
-//   amd.cpp. set: with the two sliders of the menu moved, and OpenRR's slowest kernels
+//   amd.cpp. set: with the two sliders of the menu moved, OpenRR's slowest kernels and OpenRrEven
 
 #include "amd.h"
 #include "direct3d.h"
@@ -59,6 +59,7 @@ struct Case
 };
 double gDetail = 0.0; // of the light that goes round the denoiser
 float gStability = 0.5f; // that the denoiser is told
+bool gEven = false;      // its light is evened out before OpenRR sees it
 
 // Any numbers that are the same each time
 struct Dice
@@ -481,7 +482,9 @@ void RunOpenRr(Direct3D& gpu, const CaseOpenRr& c, SeenOpenRr& seen, int32_t mod
 			{ f.output, resource("Output") },
 		};
 		for (const auto& t : kTextures)
-			Expect(t.is.resource == t.wanted && t.is.x == (t.wanted ? s : 0u) && t.is.y == (t.wanted ? s : 0u) &&
+			if (gEven && &t.is == &f.color)
+				Expect(t.is.resource && t.is.resource != t.wanted && t.is.x == 0u && t.is.y == 0u && t.is.state == uint32_t(kRead), "the picture with its light evened out");
+			else Expect(t.is.resource == t.wanted && t.is.x == (t.wanted ? s : 0u) && t.is.y == (t.wanted ? s : 0u) &&
 				(!t.wanted || t.is.state == uint32_t(&t.is == &f.output ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : kRead)), ("texture " + std::to_string(&t - kTextures)).c_str());
 		Expect(seen.mode == mode, "which kernels");
 		const auto shown = gpu.Read<uint16_t>(resource("Output"), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -502,6 +505,133 @@ void RunOpenRr(Direct3D& gpu, const CaseOpenRr& c, SeenOpenRr& seen, int32_t mod
 	Expect(release(feature) == NGX_SUCCESS && seen.gone == gone, "ReleaseFeature"); // the graphics card could still be at it
 	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
 }
+
+// OpenRrEven (src/rr/EvenLight.h). A wall whose light is known, with noise in it that is two cells wide and another in each frame, and on its left a sign
+// that shines by itself. step: how far the wall goes to the left in a frame, in pixels. The light is three times as bright from kBrighter on
+void RunEven(Direct3D& gpu, uint32_t step, double most, Create create, Evaluate evaluate, Release release)
+{
+	std::printf("OpenRR: the light evened out, %u pixels a frame\n", step);
+	const int before = failures;
+	constexpr int kFrames = 36, kSettled = 16, kBrighter = 30;
+	constexpr uint32_t kSign = 16u, kOutW = 144u, kOutH = 81u;
+	constexpr auto kNone = D3D12_RESOURCE_FLAG_NONE;
+	constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	const DXGI_FORMAT half4 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	const uint32_t color = gpu.Texture(kW, kH, half4, kNone, kRead), motion = gpu.Texture(kW, kH, DXGI_FORMAT_R16G16_FLOAT, kNone, kRead), normals = gpu.Texture(kW, kH, half4, kNone, kRead);
+	const uint32_t depth = gpu.Texture(kW, kH, DXGI_FORMAT_R32_FLOAT, kNone, kRead), roughness = gpu.Texture(kW, kH, DXGI_FORMAT_R16_FLOAT, kNone, kRead);
+	const uint32_t diffuse = gpu.Texture(kW, kH, half4, kNone, kRead), specular = gpu.Texture(kW, kH, half4, kNone, kRead);
+	const uint32_t output = gpu.Texture(kOutW, kOutH, half4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	const size_t all = size_t(kW) * kH;
+	std::vector<uint16_t> col(all * 4), moved(all * 2), direction(all * 4), rough(all, Half(0.8f)), albedo(all * 4);
+	const std::vector<float> near_(all, 0.02f);
+	// Noise between exp(-w) and exp(w) that is right on average
+	Dice dice;
+	const auto noise = [&](float w) { return std::exp(dice(-w, w)) * w / std::sinh(w); };
+	const auto wall = [&](uint32_t x, uint32_t frame) { return x + step * frame; }; // where on the wall a pixel is
+	const auto paint = [&](uint32_t x, uint32_t y, uint32_t frame) { return x < kSign ? 0.0f : (wall(x, frame) + y) & 1u ? 0.3f : 0.6f; };
+	const auto light = [&](uint32_t x, int frame) { return ((wall(x, uint32_t(frame)) / 32u) & 1u ? 2.0f : 1.0f) * (frame >= kBrighter ? 3.0f : 1.0f); };
+	for (size_t i = 0; i < all; ++i)
+	{
+		moved[i * 2] = Half(static_cast<float>(step) / 2.0f); // and MV.Scale.X is 2
+		direction[i * 4 + 2] = Half(-1.0f);
+	}
+	Parameters p;
+	p.Set("Width", kW);
+	p.Set("Height", kH);
+	p.Set("OutWidth", kOutW);
+	p.Set("OutHeight", kOutH);
+	p.Set("DLSS.Feature.Create.Flags", 1 | 2 | 8 | 64);
+	p.Set("DLSS.Use.HW.Depth", 1);
+	p.Set("DLSS.Roughness.Mode", 0);
+	p.Set("MV.Scale.X", 2.0f);
+	p.Set("MV.Scale.Y", 1.0f);
+	const struct { const char* name; uint32_t texture; } kGiven[] = { { "Color", color }, { "Depth", depth }, { "MotionVectors", motion }, { "GBuffer.Normals", normals },
+		{ "GBuffer.Roughness", roughness }, { "DLSS.Input.DiffuseAlbedo", diffuse }, { "DLSS.Input.SpecularAlbedo", specular }, { "Output", output } };
+	for (const auto& g : kGiven) gpu.Give(p, g.name, g.texture);
+	ID3D12Resource* out = nullptr;
+	p.Get("Output", &out);
+	NGXHandle* feature = nullptr;
+	gpu.Begin();
+	const NGXResult made = create(gpu.List(), 13u, &p, &feature);
+	gpu.Upload(depth, near_.data());
+	gpu.Upload(motion, moved.data());
+	gpu.Upload(normals, direction.data());
+	gpu.Upload(roughness, rough.data());
+	gpu.Run();
+	gpu.Wait();
+	Expect(made == NGX_SUCCESS && feature && out, "CreateFeature");
+	if (!feature || !out) return;
+
+	double was = 0.0, is = 0.0, late[3]{};
+	bool sign = true, slow = true;
+	for (int attempt = 0; attempt < 3 && slow; ++attempt)
+	{
+		slow = false; // a pause between two pictures, and what was before is forgotten: once more
+		was = is = 0.0;
+		uint64_t last = 0u;
+		for (int frame = 0; frame < kFrames; ++frame)
+		{
+			float wide[kH / 16u + 1u][kW / 16u];
+			for (auto& row : wide) for (float& v : row) v = noise(0.5f);
+			for (uint32_t y = 0; y < kH; ++y)
+				for (uint32_t x = 0; x < kW; ++x)
+				{
+					const float a = paint(x, y, uint32_t(frame)), v = x < kSign ? std::exp(dice(-3.0f, 3.0f)) : a * light(x, frame) * wide[y / 16u][x / 16u] * noise(0.7f);
+					const size_t i = (size_t(y) * kW + x) * 4;
+					for (size_t k = 0; k < 3; ++k) col[i + k] = Half(v), albedo[i + k] = Half(a);
+				}
+			gpu.Begin();
+			gpu.Upload(color, col.data());
+			gpu.Upload(diffuse, albedo.data());
+			gpu.Run();
+			gpu.Wait();
+			p.Set("Reset", frame == 0 ? 1 : 0);
+			const uint64_t now = GetTickCount64();
+			if (frame && now - last > 200u) slow = true;
+			last = now;
+			gpu.Begin();
+			const NGXResult r = evaluate(gpu.List(), feature, &p, nullptr);
+			gpu.Run();
+			gpu.Wait();
+			if (r != NGX_SUCCESS) return Expect(false, "EvaluateFeature");
+			const auto shown = gpu.Read<uint16_t>(out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			for (uint32_t y = 0; y < kH; ++y)
+				sign = sign && std::memcmp(shown.data() + size_t(y) * kOutW * 4, col.data() + size_t(y) * kW * 4, kSign * 8u) == 0;
+			double sums[2]{};
+			for (uint32_t cy = 0; cy < kH / 8u; ++cy)
+				for (uint32_t cx = kSign / 8u + 1u; cx < kW / 8u - 1u; ++cx)
+				{
+					double in = 0.0, after = 0.0, right = 0.0;
+					for (uint32_t k = 0; k < 64u; ++k)
+					{
+						const uint32_t x = cx * 8u + (k & 7u), y = cy * 8u + (k >> 3);
+						const double a = Real(albedo[(size_t(y) * kW + x) * 4]);
+						in += Real(col[(size_t(y) * kW + x) * 4]) / a;
+						after += Real(shown[(size_t(y) * kOutW + x) * 4]) / a;
+						right += light(x, frame);
+					}
+					sums[0] += in;
+					sums[1] += after;
+					if (frame >= kSettled && frame < kBrighter)
+					{
+						was += (in / right - 1.0) * (in / right - 1.0);
+						is += (after / right - 1.0) * (after / right - 1.0);
+					}
+				}
+			if (frame >= kBrighter && frame < kBrighter + 3) late[frame - kBrighter] = sums[1] / sums[0];
+		}
+	}
+	const double cells = double(kFrames - kSettled - (kFrames - kBrighter)) * (kH / 8u) * (kW / 8u - kSign / 8u - 2u);
+	std::printf("  the light is off by %.1f %% in the game's picture and by %.1f %% in the one that is given on. Three times as bright: %.2f, %.2f and %.2f of it\n",
+		100.0 * std::sqrt(was / cells), 100.0 * std::sqrt(is / cells), late[0], late[1], late[2]);
+	Expect(!slow, "the pictures came too slowly three times");
+	Expect(std::sqrt(is) <= most * std::sqrt(was), "the light isn't evener");
+	Expect(sign, "the sign has changed");
+	Expect(std::abs(late[1] - 1.0) < 0.1 && std::abs(late[2] - 1.0) < 0.1, "light that changes is held on to");
+	Expect(release(feature) == NGX_SUCCESS, "ReleaseFeature");
+	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
+}
+
 bool OpenRr(Direct3D& gpu, bool set)
 {
 	const OptiGetProcFn get = gPlugin.named["OpenRR (dlssg-to-xefg)"];
@@ -526,8 +656,15 @@ bool OpenRr(Direct3D& gpu, bool set)
 	c = { "The hardware's depth, whatever the game doesn't say" };
 	c.saysDepth = false; c.depth = DXGI_FORMAT_R32_TYPELESS;
 	RunOpenRr(gpu, c, seen, mode, create, evaluate, release);
+	if (gEven)
+	{
+		RunEven(gpu, 0u, 0.55, create, evaluate, release);
+		RunEven(gpu, 8u, 0.7, create, evaluate, release); // half of the cells came into the view less than 6 frames ago
+		RunEven(gpu, 3u, 0.9, create, evaluate, release); // and between two cells most of the time, where less is held
+	}
 	for (int i = 0; i < 80 && seen.gone != seen.made; ++i) Sleep(100);
-	Expect(seen.made == 4u && seen.gone == 4u, "what the game let go isn't ended");
+	const uint32_t made = gEven ? 7u : 4u;
+	Expect(seen.made == made && seen.gone == made, "what the game let go isn't ended");
 	return true;
 }
 } // namespace
@@ -540,6 +677,8 @@ int main(int argc, char** argv)
 	if (argc == 3)
 	{
 		gPlugin.settings["openrrmode"] = "2";
+		gPlugin.settings["openrreven"] = "true";
+		gEven = true;
 		gPlugin.settings["rayreconstructionstability"] = "75";
 		gPlugin.settings["rayreconstructiondetail"] = "20";
 		gStability = 0.75f;

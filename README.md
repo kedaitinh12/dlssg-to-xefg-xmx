@@ -249,6 +249,9 @@ software renderer with a stand-in for OpenRR's dll.
 - Restart the game, pick **OpenRR (dlssg-to-xefg)** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the game. The first
   start makes the network ready for the graphics card, which can take a while: the picture is only upscaled until then, and the tab says so.
 - *OpenRR's kernels* (`OpenRrMode`: 0 New, 1 Fast, 2 Legacy) counts at once.
+- *Less slow flicker* (`OpenRrEven=true`, off by default) evens out path traced light that wanders over walls and floors for a few frames, before the
+  network sees it. Light that really changes comes a frame later. What shines by itself and clear reflections are left as they are. The idea is from
+  VIPT, the code is this mod's own.
 - Where OpenRR would have to turn from Direct3D 12 to Vulkan, it doesn't run here, and the tab says why. OpenRR's own plugin for OptiScaler
   (`openrr-amd.asi`) can do that, and Vulkan games. The two have different names in OptiScaler's list.
 

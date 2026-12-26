@@ -210,4 +210,232 @@ void ComposeCS(uint3 id : SV_DispatchThreadID)
 }
 )RR";
 
+constexpr char kRrEvenHlsl[] = R"RR(
+Texture2D<float4> InColor : register(t0);
+Texture2D<float> InDepth : register(t1);
+Texture2D<float2> InMotion : register(t2);
+Texture2D<float4> InNormals : register(t3);
+Texture2D<float> InRoughness : register(t4);
+Texture2D<float4> InDiffuse : register(t5);
+Texture2D<float4> InSpecular : register(t6);
+Texture2D<uint4> Cells : register(t7);  // the light's mean, how far off it can be, nearness, direction | which pixel << 24 | valid << 27
+Texture2D<uint4> Before : register(t8); // the light that is held, the scale, nearness, direction | frames << 24 | brighter or darker << 30
+Texture2D<uint4> Now : register(t9);
+
+RWTexture2D<uint4> OutCells : register(u0);
+RWTexture2D<uint4> OutNow : register(u1);
+RWTexture2D<float4> Out : register(u2);
+
+cbuffer Constants : register(b0)
+{
+	uint2 size;
+	uint flags;
+	float exposure;
+	float2 toPixels;
+	uint2 unused;
+	uint4 base[2];
+};
+
+static const int2 kPlaces[5] = { int2(4, 4), int2(2, 2), int2(6, 2), int2(2, 6), int2(6, 6) };
+static const float kFrames = 14.0;
+
+int3 At(uint input, int2 p)
+{
+	const uint b = base[input >> 2][input & 3];
+	return int3(p + int2(b & 0xFFFF, b >> 16), 0);
+}
+// Not a number, or less than 0: 0
+float Bright(float3 v)
+{
+	v = float3(v.x >= 0.0 ? min(v.x, 65000.0) : 0.0, v.y >= 0.0 ? min(v.y, 65000.0) : 0.0, v.z >= 0.0 ? min(v.z, 65000.0) : 0.0);
+	return dot(v, float3(0.2126, 0.7152, 0.0722));
+}
+
+struct Surface
+{
+	float nearness; // 1 / distance, times something that is the same everywhere
+	float3 normal;
+	float light;    // without the albedo
+	bool counts;    // neither sky, nor shining by itself, nor a clear reflection
+};
+Surface Look(int2 p)
+{
+	Surface s;
+	const float d = InDepth.Load(At(1, p));
+	s.nearness = flags & 2 ? (flags & 4 ? d : 1.0 - d) : (d > 0.0 ? 1.0 / d : 0.0);
+	const float4 n = InNormals.Load(At(3, p));
+	const float l = dot(n.xyz, n.xyz);
+	s.normal = (flags & 8) && l > 1e-6 ? n.xyz / sqrt(l) : float3(0.0, 0.0, 1.0);
+	const float rough = flags & 16 ? n.w : flags & 32 ? InRoughness.Load(At(4, p)) : 1.0;
+	const float diffuse = Bright(InDiffuse.Load(At(5, p)).rgb), specular = Bright(InSpecular.Load(At(6, p)).rgb);
+	s.counts = s.nearness > 1e-6 && diffuse + specular >= 0.02 && !(rough < 0.2 && specular > diffuse);
+	s.light = Bright(InColor.Load(At(0, p)).rgb) * exposure / max(diffuse + specular, 0.02);
+	return s;
+}
+bool Same(float nearness, float3 normal, float otherNearness, float3 otherNormal, float most)
+{
+	return abs(nearness - otherNearness) <= most * max(nearness, otherNearness) && dot(normal, otherNormal) > 0.9;
+}
+
+uint Pack(float3 n)
+{
+	n /= abs(n.x) + abs(n.y) + abs(n.z);
+	const float2 o = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+	const uint2 u = uint2(round(saturate(o * 0.5 + 0.5) * 4095.0));
+	return u.x | u.y << 12;
+}
+float3 Unpack(uint u)
+{
+	const float2 o = float2(u & 4095, (u >> 12) & 4095) / 4095.0 * 2.0 - 1.0;
+	float3 n = float3(o, 1.0 - abs(o.x) - abs(o.y));
+	if (n.z < 0.0)
+		n.xy = (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+	return normalize(n);
+}
+bool Inside(int2 p, int2 within) { return all(p >= 0) && all(p < within); }
+
+// The light of each cell, on the surface that its middle is on
+[numthreads(8, 8, 1)]
+void CellsCS(uint3 id : SV_DispatchThreadID)
+{
+	const int2 corner = int2(id.xy) * 8;
+	if (any(corner >= int2(size)))
+		return;
+	Surface middle = Look(min(corner + kPlaces[0], int2(size) - 1));
+	uint which = 0;
+	[loop] for (uint i = 1; i < 5 && !middle.counts; ++i)
+	{
+		middle = Look(min(corner + kPlaces[i], int2(size) - 1));
+		which = i;
+	}
+	float sum = 0.0, squares = 0.0, count = 0.0;
+	if (middle.counts)
+	{
+		[loop] for (uint k = 0; k < 64; ++k)
+		{
+			const int2 p = corner + int2(k & 7, k >> 3);
+			if (any(p >= int2(size)))
+				continue;
+			const Surface s = Look(p);
+			if (!s.counts || !Same(s.nearness, s.normal, middle.nearness, middle.normal, 0.1))
+				continue;
+			sum += s.light;
+			squares += s.light * s.light;
+			count += 1.0;
+		}
+	}
+	if (count < 8.0)
+	{
+		OutCells[id.xy] = 0;
+		return;
+	}
+	const float mean = sum / count;
+	OutCells[id.xy] = uint4(asuint(mean), asuint(sqrt(max(squares / count - mean * mean, 0.0) / count)), asuint(middle.nearness), Pack(middle.normal) | which << 24 | 1u << 27);
+}
+
+// What each cell had before, and by how much it has to be scaled to have it again
+[numthreads(8, 8, 1)]
+void HoldCS(uint3 id : SV_DispatchThreadID)
+{
+	const int2 cells = int2((size + 7) / 8), cell = int2(id.xy);
+	if (any(cell >= cells))
+		return;
+	const uint4 c = Cells.Load(int3(cell, 0));
+	if (!(c.w >> 27))
+	{
+		OutNow[cell] = 0;
+		return;
+	}
+	const float mean = asfloat(c.x), nearness = asfloat(c.z);
+	const float3 normal = Unpack(c.w);
+	float held = mean, frames = 0.0;
+	uint turned = 0;
+	const float2 moved = InMotion.Load(At(2, min(cell * 8 + kPlaces[(c.w >> 24) & 7], int2(size) - 1))) * toPixels / 8.0;
+	if (!(flags & 1) && dot(moved, moved) < 1e8)
+	{
+		const float2 at = float2(cell) + moved;
+		const int2 first = int2(floor(at));
+		const float2 part = at - float2(first);
+		float light = 0.0, count = 0.0, weights = 0.0;
+		[unroll] for (uint i = 0; i < 4; ++i)
+		{
+			const int2 to = int2(i & 1, i >> 1), p = first + to;
+			const uint4 b = Inside(p, cells) ? Before.Load(int3(p, 0)) : 0;
+			const uint n = (b.w >> 24) & 63;
+			if (!n || !Same(nearness, normal, asfloat(b.z), Unpack(b.w), 0.25))
+				continue;
+			const float w = (to.x ? part.x : 1.0 - part.x) * (to.y ? part.y : 1.0 - part.y);
+			light += w * asfloat(b.x);
+			count += w * n;
+			weights += w;
+		}
+		if (weights > 0.05)
+		{
+			held = light / weights;
+			// Between two cells the light is mixed anew in each frame, and its edges with it: not for as long then
+			const float2 between = part * (1.0 - part);
+			frames = min(count / weights, lerp(kFrames, 4.0, saturate(4.0 * max(between.x, between.y))) - 1.0);
+			// Noise is as often above as below, and is less in 25 cells. Light that has changed is not
+			const int2 shift = int2(round(moved));
+			float now = 0.0, was = 0.0, off = 0.0;
+			[loop] for (int k = 0; k < 25; ++k)
+			{
+				const int2 p = cell + int2(k % 5, k / 5) - 2;
+				if (!Inside(p, cells) || !Inside(p + shift, cells))
+					continue;
+				const uint4 a = Cells.Load(int3(p, 0)), b = Before.Load(int3(p + shift, 0));
+				if (!(a.w >> 27) || !((b.w >> 24) & 63))
+					continue;
+				const float3 direction = Unpack(a.w);
+				if (!Same(asfloat(a.z), direction, nearness, normal, 0.25) || !Same(asfloat(a.z), direction, asfloat(b.z), Unpack(b.w), 0.25))
+					continue;
+				now += asfloat(a.x);
+				was += asfloat(b.x);
+				off += asfloat(a.y) * asfloat(a.y);
+			}
+			if (abs(now - was) > 3.0 * sqrt(off) + 0.25 * was)
+				turned = now > was ? 1 : 2;
+			const int2 nearest = cell + shift;
+			if (turned && Inside(nearest, cells) && Before.Load(int3(nearest, 0)).w >> 30 == turned)
+				frames = 0.0;
+		}
+	}
+	frames = min(floor(frames + 0.5) + 1.0, kFrames);
+	held = lerp(held, mean, 1.0 / frames);
+	OutNow[cell] = uint4(asuint(held), asuint(mean > 1e-8 ? clamp(held / mean, 0.4, 2.5) : 1.0), c.z, (c.w & 0xFFFFFF) | uint(frames) << 24 | turned << 30);
+}
+
+// The picture, each pixel scaled by the cells round it that are on its surface
+[numthreads(8, 8, 1)]
+void EvenCS(uint3 id : SV_DispatchThreadID)
+{
+	const int2 p = int2(id.xy);
+	if (any(p >= int2(size)))
+		return;
+	float4 color = InColor.Load(At(0, p));
+	const Surface s = Look(p);
+	if (s.counts)
+	{
+		const int2 cells = int2((size + 7) / 8);
+		const float2 at = (float2(p) + 0.5) / 8.0 - 0.5;
+		const int2 first = int2(floor(at));
+		const float2 part = at - float2(first);
+		float sum = 0.0, weights = 0.0;
+		[unroll] for (uint i = 0; i < 4; ++i)
+		{
+			const int2 to = int2(i & 1, i >> 1), c = first + to;
+			const uint4 n = Inside(c, cells) ? Now.Load(int3(c, 0)) : 0;
+			if (!((n.w >> 24) & 63) || !Same(s.nearness, s.normal, asfloat(n.z), Unpack(n.w), 0.1))
+				continue;
+			const float w = (to.x ? part.x : 1.0 - part.x) * (to.y ? part.y : 1.0 - part.y);
+			sum += w * asfloat(n.y);
+			weights += w;
+		}
+		if (weights > 0.01)
+			color.rgb *= min(sum / weights, 65000.0 / max(max(color.r, color.g), max(color.b, 26000.0)));
+	}
+	Out[p] = color;
+}
+)RR";
+
 } // namespace rr

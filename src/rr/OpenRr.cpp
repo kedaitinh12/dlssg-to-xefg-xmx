@@ -4,6 +4,7 @@
 // OpenNR, GPL-3.0-or-later). The runtime puts its work onto the game's own command list. It isn't told when lists and allocators are reset, so it takes
 // a recording for over by its age, as it does for each caller that doesn't.
 #include "OpenRr.h"
+#include "EvenLight.h"
 #include "RrHost.h"
 
 #include "../Log.h"
@@ -168,6 +169,8 @@ struct Feature final : NGXHandle
 	int mode = -1;
 	uint64_t pictures = 0u, last = 0u; // and when the last one was
 	bool failed = false;
+	std::unique_ptr<rr::EvenLight> even; // once it has been asked for
+	bool cantEven = false;
 
 	~Feature()
 	{
@@ -175,6 +178,7 @@ struct Feature final : NGXHandle
 			runtime.First().Destroy(context);
 	}
 	NGXResult Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter& p);
+	void Even(ID3D12GraphicsCommandList* list, const NGXParameter& p, OnrRrFrame& f);
 	void Look();
 	NGXResult Not(std::string why)
 	{
@@ -307,6 +311,7 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 		info.backend_message[sizeof(info.backend_message) - 1] = 0;
 		return Not(std::string("it doesn't run on the game's own Direct3D 12 here: ") + info.backend_message);
 	}
+	Even(list, p, f);
 	void* job = nullptr;
 	const int32_t r = runtime.api.Record(context, &f, list, ONR_RR_EDIT_OFF, nullptr, &job);
 	if (r != ONR_RR_OK && r != ONR_RR_BUSY)
@@ -321,6 +326,51 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	if (pictures++ % 16u == 0u || !s.ready)
 		Look();
 	return NGX_SUCCESS;
+}
+
+// The picture with its light evened out in place of the game's (EvenLight.h)
+void Feature::Even(ID3D12GraphicsCommandList* list, const NGXParameter& p, OnrRrFrame& f)
+{
+	if (!options.even.load(std::memory_order_relaxed) || !f.diffuse_albedo.resource || cantEven)
+	{
+		if (even)
+			even->Forget();
+		return;
+	}
+	if (!even)
+	{
+		std::string why;
+		auto made = std::make_unique<rr::EvenLight>();
+		if (!made->Make(device.Get(), width, height, why))
+		{
+			cantEven = true;
+			Log::Error("OpenRR: the light isn't evened out: {}", why);
+			return;
+		}
+		even = std::move(made);
+		Log::Info("OpenRR: the light is evened out before the network, {}x{}", width, height);
+	}
+	const auto part = [](const OnrRrTexture& t) { return rr::EvenLight::Part{ static_cast<ID3D12Resource*>(t.resource), t.x, t.y }; };
+	rr::EvenLight::Frame e;
+	e.color = part(f.color);
+	e.depth = part(f.depth);
+	e.motion = part(f.motion);
+	e.normals = part(f.normals);
+	e.roughness = part(f.roughness);
+	e.diffuse = part(f.diffuse_albedo);
+	e.specular = part(f.specular_albedo);
+	e.width = f.render_width;
+	e.height = f.render_height;
+	e.toPixels[0] = f.mv_scale_x;
+	e.toPixels[1] = f.mv_scale_y;
+	e.exposure = rr::Finite(p.GetOr<float>("DLSS.Pre.Exposure", 1.0f), 1.0f);
+	e.anew = (f.flags & ONR_RR_FRAME_RESET) != 0u;
+	e.hardwareDepth = (f.flags & ONR_RR_FRAME_HW_DEPTH) != 0u;
+	e.inverted = (f.flags & ONR_RR_FRAME_DEPTH_INVERTED) != 0u;
+	e.packedRoughness = (f.flags & ONR_RR_FRAME_ROUGHNESS_PACKED) != 0u;
+	f.color.resource = even->Run(device.Get(), list, e);
+	f.color.x = f.color.y = 0u;
+	f.color.state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 }
 
 // What the runtime says of itself
