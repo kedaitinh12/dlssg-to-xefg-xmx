@@ -4,11 +4,12 @@
 // is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-upscaled] [-frames 1]
-//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-status text]... [-settle 60] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
+//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
 //              [-debug] [-gbv]
 //
 // -set       a setting by its name in OptiScaler.ini. The dll reads them once, so a run each
 // -status    fails unless the mod's menu says this. It gets as many seconds for that as -settle says: the mod makes and learns things on the side
+// -before    how many of the game's frames there are between the last cut and the part that is looked at: what is behind the interface is seen bit by bit
 // -save      the frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
 // -better    fails unless they are nearer to the real ones than this: everywhere, near the interface, around the disc
 // -uint      the depth is a texture of integers that are the bits of its floats. Direct3D
@@ -225,7 +226,7 @@ int main(int argc, char** argv)
 	std::vector<std::string> statuses;
 	Scene scene;
 	bool full = false, eight = false, normal = false, integers = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false;
-	uint32_t frames = 1u, settle = 60u;
+	uint32_t frames = 1u, settle = 60u, before = 10u;
 	double atMostLevels = -1.0, atMostPercent = 0.0, better[3] = { -1.0, -1.0, -1.0 };
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
 	gPlugin.settings = { { "overlap", "0" }, { "xefghostmode", "1" }, { "hudtiermodeversion", "2" } };
@@ -254,6 +255,7 @@ int main(int argc, char** argv)
 		else if (a == "-names") scene.names = true;
 		else if (a == "-pan") { if (std::sscanf(next(), "%lf,%lf", &scene.pan[0], &scene.pan[1]) != 2) return 2; }
 		else if (a == "-settle") settle = static_cast<uint32_t>(std::atoi(next()));
+		else if (a == "-before") before = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-save") save = next();
 		else if (a == "-against") against = next();
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
@@ -376,17 +378,17 @@ int main(int argc, char** argv)
 	}
 
 	// The part that is looked at
-	constexpr uint32_t kBefore = 10u, kPairs = 8u;
+	constexpr uint32_t kPairs = 8u;
 	std::vector<uint32_t> all;
 	double away[3]{}, count[3]{}; // everywhere, near the interface, around the disc
 	double part[5][2][5]{};       // [a part of the interface][in it, beside it][the count, from the real picture, from the others below]
 	// How far the frame is from the scene's other moments, by some of its pixels: the nearest one says which moment it shows
 	constexpr int kMoments = 25;
 	std::vector<std::array<double, kMoments>> moments(frames);
-	for (uint32_t k = 0; k <= kBefore + kPairs; ++k)
+	for (uint32_t k = 0; k <= before + kPairs; ++k)
 	{
 		show(k, k == 0u);
-		if (k <= kBefore) continue;
+		if (k <= before) continue;
 		for (uint32_t i = 0; i < frames; ++i)
 		{
 			const double t = k - 1.0 + (i + 1.0) / (frames + 1.0);
