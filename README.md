@@ -138,6 +138,19 @@ tab says `Vulkan models: 83 programs`, or `Vulkan models: not installed` without
 `tools/InspectMfgUnlockerAsi.py MFGUnlocker.asi` says whether an asi has what this dll relies on. The models are Intel derived
 program data, so they aren't in the repository, see [NOTICE.md](NOTICE.md).
 
+### Proton: Direct3D 12 games with vkd3d-proton 3.2
+
+With model 16, a Direct3D 12 game under Proton has its frames generated in vkd3d-proton's own Vulkan command buffer. From version 3.2 on,
+vkd3d-proton binds the game's descriptors another way (`VK_EXT_descriptor_heap`), and the game could crash or hang after a generated frame. The
+mod now makes vkd3d-proton bind them again. This has not been confirmed on a Linux machine yet. If a game still crashes, start it with
+
+```
+VKD3D_CONFIG=no_descriptor_heap %command%
+```
+
+or, to keep the frame generation off vkd3d-proton's Vulkan device altogether, with `XEFG_VKD3D_INTEROP=0 %command%`, and send the log of both. The
+line `vkd3d_interop` in it says whether vkd3d-proton uses the extension (`descriptor_heap`).
+
 ### Choosing the model
 
 The tab's network path picks the model on Vulkan too, and XeFG's context is created again when it changes:

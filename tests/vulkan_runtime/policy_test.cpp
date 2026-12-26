@@ -5373,8 +5373,116 @@ int main()
 
 			CHECK(FormatMovedLog(true) == "\"moved\":\"vulkan\"");
 			CHECK(FormatMovedLog(false) == "\"moved\":\"d3d12\"");
-			CHECK(FormatGateLog(EnableReason::OkRadvOverride, false, false, false, true) ==
-				"\"interop\":\"radv_feature_override\",\"matrices\":false,\"coords\":false,\"subgroups\":false,\"radv\":true");
+			CHECK(FormatGateLog(EnableReason::OkRadvOverride, false, false, false, true, false) ==
+				"\"interop\":\"radv_feature_override\",\"matrices\":false,\"coords\":false,\"subgroups\":false,\"radv\":true,\"descriptor_heap\":false");
+			CHECK(FormatGateLog(EnableReason::Ok, true, true, true, true, true) ==
+				"\"interop\":\"enabled\",\"matrices\":true,\"coords\":true,\"subgroups\":true,\"radv\":true,\"descriptor_heap\":true");
+		}
+
+		// Which vkd3d-proton binds the game's heaps by VK_EXT_descriptor_heap
+		{
+			const char* before[] = { "VK_KHR_push_descriptor", nullptr, "VK_EXT_descriptor_buffer" };
+			const char* after[] = { "VK_KHR_push_descriptor", "VK_EXT_descriptor_heap" };
+			CHECK(!UsesDescriptorHeap(before, 3u) && UsesDescriptorHeap(after, 2u));
+			CHECK(!UsesDescriptorHeap(after, 1u) && !UsesDescriptorHeap(nullptr, 2u) && !UsesDescriptorHeap(after, 0u));
+		}
+
+		// What the game's heaps are after something was recorded into its command list. The list does what vkd3d-proton 3.2 does (command.c,
+		// d3d12_command_list_set_descriptor_heaps: the same heaps as before are taken for bound), and Vulkan what VK_EXT_descriptor_heap says
+		{
+			struct Heap { uint64_t va; };
+			struct List
+			{
+				uint64_t known = 0u; // vkd3d's: which heap is set
+				uint64_t bound = 0u; // Vulkan's: which one the shaders read. 0: none
+				int sets = 0;
+				bool recording = false;
+				bool setWhileRecording = false;
+				void SetDescriptorHeaps(uint32_t count, Heap* const* heaps)
+				{
+					++sets;
+					setWhileRecording |= recording;
+					const uint64_t before = known;
+					if (count)
+						known = heaps[0]->va;
+					if (known != before)
+						bound = known;
+				}
+				void PushDescriptors() { bound = 0u; }
+			};
+			struct Interop
+			{
+				bool works = true;
+				int ends = 0;
+				long BeginVkCommandBufferInterop(List* list, List** commandBuffer)
+				{
+					if (!works)
+						return -1;
+					list->recording = true;
+					*commandBuffer = list;
+					return 0;
+				}
+				long EndVkCommandBufferInterop(List* list)
+				{
+					++ends;
+					list->recording = false;
+					return 0;
+				}
+			};
+			using Scope = CommandBufferScope<Interop, List, List*, Heap>;
+			Heap game{ 0x1000u }, own{ 0x2000u };
+			Heap* const games = &game;
+			// The bug: without a heap of ours in between, the game's stays unbound
+			{
+				Interop interop;
+				List list;
+				list.SetDescriptorHeaps(1u, &games);
+				CHECK(list.bound == game.va);
+				{
+					Scope scope(&interop, &list);
+					CHECK(scope.Active() && scope.CommandBuffer() == &list);
+					scope.CommandBuffer()->PushDescriptors();
+				}
+				list.SetDescriptorHeaps(1u, &games);
+				CHECK(list.bound == 0u && list.sets == 2);
+			}
+			// With one: every time, frame after frame, and once for each
+			{
+				Interop interop;
+				List list;
+				for (int frame = 0; frame < 3; ++frame)
+				{
+					list.sets = 0;
+					list.SetDescriptorHeaps(1u, &games);
+					CHECK(list.bound == game.va);
+					{
+						Scope scope(&interop, &list);
+						scope.SetHeapAtEnd(&own);
+						scope.CommandBuffer()->PushDescriptors();
+						CHECK(list.sets == 1);
+						scope.End();
+						CHECK(list.sets == 2 && list.known == own.va && !scope.Active() && !scope.CommandBuffer());
+						scope.End();
+					}
+					CHECK(list.sets == 2 && interop.ends == frame + 1);
+					list.SetDescriptorHeaps(1u, &games);
+					CHECK(list.bound == game.va);
+				}
+				CHECK(!list.setWhileRecording);
+			}
+			// Nothing was recorded: nothing is set
+			{
+				Interop interop;
+				interop.works = false;
+				List list;
+				{
+					Scope scope(&interop, &list);
+					scope.SetHeapAtEnd(&own);
+					CHECK(!scope.Active());
+				}
+				Scope none(nullptr, &list), nowhere(&interop, nullptr);
+				CHECK(!none.Active() && !nowhere.Active() && list.sets == 0 && interop.ends == 0);
+			}
 		}
 
 		// v17r68b: Runtime fallback policy (immediate on begin/wrap/recording failure; 3 consecutive on execute failure)
