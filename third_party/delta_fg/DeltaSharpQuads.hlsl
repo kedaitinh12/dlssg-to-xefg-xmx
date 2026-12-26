@@ -333,9 +333,6 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     float3 movedMean = float3(0.0f, 0.0f, 0.0f);
     float movedError = 0.0f;
     float largest = 0.0f;
-    float2 bright = float2(0.0f, 0.0f); // of the two moved frames around here
-    float3 fromA[4], fromB[4];         // and what they have for each pixel
-    EACH { fromA[i] = float3(0.0f, 0.0f, 0.0f); fromB[i] = float3(0.0f, 0.0f, 0.0f); }
 
     [branch]
     if (!moves)
@@ -454,8 +451,39 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             result[i] = b + (wm[i] + detail) * apart - 0.2f * detail * (sum0 - sum1);
             movedMean += lerp(sum1, sum0, wm[i]) * 0.05f;
         }
-        bright = float2(total0, total1) / 12.0f;
-        EACH { fromA[i] = s0[(i >> 1u) + 1u][(i & 1u) + 1u]; fromB[i] = s1[(i >> 1u) + 1u][(i & 1u) + 1u]; }
+        // What stands still on the screen while the ground goes through under it: the shadow of the car that the camera follows. The vectors are the ground's,
+        // so one of the two moved frames has its edge already where the other one hasn't. How bright it is around here in the two unmoved frames, which have
+        // the shadow where it belongs, tells which one is right; the ground is in its place in both. The idea to look at the unmoved ones is Vodka's.
+        // Only where a frame is a sixty-fourth of the picture's height and more from the next, and before the unmoved frames come in: an interface stands
+        // still as well, and the network takes them for it
+        [branch]
+        if (STILLS != 0u && dot(move, move) * timeSpan * timeSpan * 4096.0f > float(limit.y * limit.y))
+        {
+            const float2 bright = float2(total0, total1) / 12.0f;
+            const float differ = abs(bright.x - bright.y) / max(max(bright.x, bright.y), 0.02f);
+            [branch]
+            if (differ > 0.15f)
+            {
+                const float2 texel = 1.0f / float2(stillSize());
+                const float2 middle = here.xy + 0.5f + float2(source.zw);
+                float2 stands = float2(0.0f, 0.0f);
+                [unroll]
+                for (int j = 0; j < 4; ++j)
+                    [unroll]
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        const float2 at = (middle + float2(i, j) * 2.0f - 3.0f) * texel;
+                        stands += float2(dot(stillA.SampleLevel(bilinear, at, 0.0f).xyz, Luma), dot(stillB.SampleLevel(bilinear, at, 0.0f).xyz, Luma));
+                    }
+                stands /= 16.0f;
+                const float same = abs(stands.x - stands.y) / max(max(stands.x, stands.y), 0.02f);
+                const float between = 0.5f * (stands.x + stands.y);
+                const float2 off = abs(bright - between);
+                const float older = smoothstep(0.35f, 0.65f, off.y / max(off.x + off.y, 1e-4f));
+                const float leans = smoothstep(0.15f, 0.35f, differ) * (1.0f - smoothstep(0.3f, 0.7f, same / differ));
+                EACH result[i] = lerp(result[i], BLEND(s0[(i >> 1u) + 1u][(i & 1u) + 1u], s1[(i >> 1u) + 1u][(i & 1u) + 1u], older), leans);
+            }
+        }
     }
 
 #ifdef HUD
@@ -590,38 +618,6 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #else
             result[i] = BLEND(result[i], s, lerp(w, 1.0f, toWarps * smoothstep(0.3f, 0.7f, w)));
 #endif
-        }
-    }
-
-    // What stands still on the screen while the ground goes through under it: the shadow of the car that the camera follows. The vectors are the ground's,
-    // so one of the two moved frames has its edge already where the other one hasn't. How bright it is around here in the two unmoved frames, which have
-    // the shadow where it belongs, tells which one is right; the ground is in its place in both. The idea to look at the unmoved ones is Vodka's.
-    // Only where a frame is a sixty-fourth of the picture's height and more from the next
-    [branch]
-    if (STILLS != 0u && moves && dot(move, move) * timeSpan * timeSpan * 4096.0f > float(limit.y * limit.y))
-    {
-        const float differ = abs(bright.x - bright.y) / max(max(bright.x, bright.y), 0.02f);
-        [branch]
-        if (differ > 0.15f)
-        {
-            const float2 texel = 1.0f / float2(stillSize());
-            const float2 middle = here.xy + 0.5f + float2(source.zw);
-            float2 stands = float2(0.0f, 0.0f);
-            [unroll]
-            for (int j = 0; j < 4; ++j)
-                [unroll]
-                for (int i = 0; i < 4; ++i)
-                {
-                    const float2 at = (middle + float2(i, j) * 2.0f - 3.0f) * texel;
-                    stands += float2(dot(stillA.SampleLevel(bilinear, at, 0.0f).xyz, Luma), dot(stillB.SampleLevel(bilinear, at, 0.0f).xyz, Luma));
-                }
-            stands /= 16.0f;
-            const float same = abs(stands.x - stands.y) / max(max(stands.x, stands.y), 0.02f);
-            const float between = 0.5f * (stands.x + stands.y);
-            const float2 off = abs(bright - between);
-            const float older = smoothstep(0.35f, 0.65f, off.y / max(off.x + off.y, 1e-4f));
-            const float leans = smoothstep(0.15f, 0.35f, differ) * (1.0f - smoothstep(0.3f, 0.7f, same / differ));
-            EACH result[i] = lerp(result[i], BLEND(fromA[i], fromB[i], older), leans);
         }
     }
 
