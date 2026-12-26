@@ -1785,7 +1785,13 @@ int main(int argc, char** argv)
 		auto& played = static_cast<BridgeGame&>(*game);
 		period = std::clamp(1.35 * median, 33.0, 2000.0);
 		std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", median, period);
-		BridgeChecks(played, motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), "motion is the game's") >= 1u; }); }, [&](int pictures) { return play(pictures, nullptr); });
+		BridgeChecks(played, motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), "motion is the game's") >= 1u; }); }, [&](int pictures) { return play(pictures, nullptr); },
+			[&](int pictures) {
+				const double usual = std::exchange(period, (std::min)(period, 250.0)); // the host can leave pictures out, super resolution is the game's
+				const bool all = play(pictures, nullptr);
+				period = usual;
+				return all;
+			});
 		const auto once = [&](const char* text) { return Count(Text(hostLog), text) == 1u; };
 		Check("the picture without the interface crosses over once", once("the picture without the interface, 800x450 in format 28: for the generator"));
 		size_t before = shownFrames();
