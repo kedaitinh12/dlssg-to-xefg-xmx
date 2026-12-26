@@ -255,7 +255,7 @@ jobs:
           if ($older.Count) {
             "changed=true" >> $env:GITHUB_OUTPUT
             $older | ForEach-Object { Write-Host "  $_" }
-            Write-Host "::warning::$($older.Count) DXIL files are missing from third_party/delta_fg or older than their HLSL. The package has this run's. Artifact 'delta-fg-dxil' has them with their manifest, for builds without DXC 1.10."
+            Write-Host "$($older.Count) DXIL files are missing from third_party/delta_fg or older than their HLSL. The package has this run's. Artifact 'delta-fg-dxil' has them with their manifest, for builds without DXC 1.10."
           }
 
       - name: Upload the DXIL that the repository doesn't have
@@ -667,14 +667,14 @@ jobs:
 
       - name: Cache SPIRV-Tools (spirv-opt + spirv-val)
         id: spirv_tools_cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/spirv-tools
           key: spirv-tools-vulkansdk-1.4.309.0-win64
 
       - name: Cache Vulkan DP4A SPIR-V payload
         id: dp4a_vk_cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: bin/Release/xefg_mfg_programs/vulkan/dp4a
           key: dp4a-vk-v2-${{ hashFiles('third_party/delta_fg/networks/**', 'src/MfgPort/Dp4aShaders/src/**', 'src/MfgPort/Dp4aShaders/PortCoarse.h', 'src/MfgPort/Dp4aShaders/PortRefine.h', 'src/MfgPort/Dp4aShaders/PortRefineDot.h', 'src/MfgPort/Dp4aShaders/PortUNetUp.h', 'tools/BuildXeFgDp4aVulkan.py', 'tools/BuildXeFgDp4aVulkan.ps1', 'third_party/glslang/**') }}
