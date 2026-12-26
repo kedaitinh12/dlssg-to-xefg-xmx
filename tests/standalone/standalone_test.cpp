@@ -2064,13 +2064,16 @@ int main(int argc, char** argv)
 	play(4, nullptr);
 	if (GetForegroundWindow() == window)
 	{
-		const auto press = [&](WORD key) {
+		const auto press = [&](WORD key, double ms = 200.0) {
 			INPUT in{};
 			in.type = INPUT_KEYBOARD;
 			in.ki.wVk = key;
 			SendInput(1, &in, sizeof(in));
-			const double held = Now() + 200.0; // the host looks every 50 ms at the latest
-			until(400.0, [&] { return Now() > held; });
+			const double held = Now() + ms; // the host looks every 50 ms, or once a picture where one takes longer
+			if (ms < 50.0)
+				Sleep(static_cast<DWORD>(ms)); // the game's next picture would take longer than that
+			else
+				until(ms * 2.0, [&] { return Now() > held; });
 			in.ki.dwFlags = KEYEVENTF_KEYUP;
 			SendInput(1, &in, sizeof(in));
 		};
@@ -2095,6 +2098,10 @@ int main(int argc, char** argv)
 		press(VK_INSERT);
 		Check("the menu opens and closes", opened && until(3000.0, [&] { return Count(Text(hostLog), "menu closed") == 1u; }), std::to_string(panel) + " of " +
 			std::to_string(row.size()) + " pixels of a row aren't the game's, " + InFront(window));
+		press(VK_INSERT, 5.0);
+		const bool tapped = until(3000.0, [&] { return Count(Text(hostLog), "menu open") == 2u; });
+		press(VK_INSERT, 5.0);
+		Check("a tap that is shorter than a picture counts too", tapped && until(3000.0, [&] { return Count(Text(hostLog), "menu closed") == 2u; }), InFront(window));
 		if (outside)
 			Check("the game has the mouse and the keyboard back", until(3000.0, [&] { return at() == window && GetForegroundWindow() == window; }));
 	}
