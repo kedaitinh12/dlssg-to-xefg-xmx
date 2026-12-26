@@ -94,6 +94,13 @@ SamplerState bilinear : register(s0);
 #include "DeltaHudless.hlsli"
 #endif
 
+uint2 stillSize()
+{
+    uint width = 1u, height = 1u;
+    stillA.GetDimensions(width, height);
+    return uint2(width, height);
+}
+
 float3 movedA(float2 here, float2 v)
 {
     return warpA.SampleLevel(bilinear, (here + TIME_RATIO * v * MOVE) * inverse.xy, 0.0f).xyz;
@@ -326,7 +333,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     float3 movedMean = float3(0.0f, 0.0f, 0.0f);
     float movedError = 0.0f;
     float largest = 0.0f;
-    float2 bright = float2(0.0f, 0.0f); // of the two moved frames here
+    float2 bright = float2(0.0f, 0.0f); // of the two moved frames around here
+    float3 fromA[4], fromB[4];         // and what they have for each pixel
+    EACH { fromA[i] = float3(0.0f, 0.0f, 0.0f); fromB[i] = float3(0.0f, 0.0f, 0.0f); }
 
     [branch]
     if (!moves)
@@ -445,7 +454,8 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             result[i] = b + (wm[i] + detail) * apart - 0.2f * detail * (sum0 - sum1);
             movedMean += lerp(sum1, sum0, wm[i]) * 0.05f;
         }
-        bright = float2(dot(s0[1][1] + s0[1][2] + s0[2][1] + s0[2][2], Luma), dot(s1[1][1] + s1[1][2] + s1[2][1] + s1[2][2], Luma)) * 0.25f;
+        bright = float2(total0, total1) / 12.0f;
+        EACH { fromA[i] = s0[(i >> 1u) + 1u][(i & 1u) + 1u]; fromB[i] = s1[(i >> 1u) + 1u][(i & 1u) + 1u]; }
     }
 
 #ifdef HUD
@@ -583,38 +593,35 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         }
     }
 
-    // What stands still on the screen while the ground goes through under it: the shadow of the car that the camera follows, or a reflection. The vectors
-    // are the ground's, so the two moved frames have its edge at two places. Where they differ in brightness and the two unmoved ones don't, those are right.
-    // After Vodka's idea (its patch is FSR 3's, this isn't from it): only where a frame is a sixty-fourth of the picture's height and more from the next
+    // What stands still on the screen while the ground goes through under it: the shadow of the car that the camera follows. The vectors are the ground's,
+    // so one of the two moved frames has its edge already where the other one hasn't. How bright it is around here in the two unmoved frames, which have
+    // the shadow where it belongs, tells which one is right; the ground is in its place in both. The idea to look at the unmoved ones is Vodka's.
+    // Only where a frame is a sixty-fourth of the picture's height and more from the next
     [branch]
     if (STILLS != 0u && moves && dot(move, move) * timeSpan * timeSpan * 4096.0f > float(limit.y * limit.y))
     {
         const float differ = abs(bright.x - bright.y) / max(max(bright.x, bright.y), 0.02f);
         [branch]
-        if (differ > 0.08f)
+        if (differ > 0.15f)
         {
-            float3 sA[4], sB[4];
-            float2 sum = float2(0.0f, 0.0f);
-            float apart = 0.0f;
+            const float2 texel = 1.0f / float2(stillSize());
+            const float2 middle = here.xy + 0.5f + float2(source.zw);
+            float2 stands = float2(0.0f, 0.0f);
             [unroll]
-            for (int j = -1; j < 3; ++j)
+            for (int j = 0; j < 4; ++j)
                 [unroll]
-                for (int i = -1; i < 3; ++i)
+                for (int i = 0; i < 4; ++i)
                 {
-                    const int3 p = int3(clamp(int2(q.xy) + int2(i, j), int2(0, 0), int2(limit.xy) - 1) + int2(source.zw), 0);
-                    const float3 a = stillA.Load(p).xyz, b = stillB.Load(p).xyz;
-                    const float2 l = float2(dot(a, Luma), dot(b, Luma));
-                    sum += l;
-                    apart += abs(l.x - l.y);
-                    if (i >= 0 && i < 2 && j >= 0 && j < 2)
-                    {
-                        sA[i + 2 * j] = a;
-                        sB[i + 2 * j] = b;
-                    }
+                    const float2 at = (middle + float2(i, j) * 2.0f - 3.0f) * texel;
+                    stands += float2(dot(stillA.SampleLevel(bilinear, at, 0.0f).xyz, Luma), dot(stillB.SampleLevel(bilinear, at, 0.0f).xyz, Luma));
                 }
-            const float stands = apart / max(max(sum.x, sum.y), 0.32f);
-            const float leans = smoothstep(0.08f, 0.30f, differ) * (1.0f - smoothstep(0.4f, 0.9f, stands / differ));
-            EACH result[i] = lerp(result[i], BLEND(sA[i], sB[i], wm[i]), leans);
+            stands /= 16.0f;
+            const float same = abs(stands.x - stands.y) / max(max(stands.x, stands.y), 0.02f);
+            const float between = 0.5f * (stands.x + stands.y);
+            const float2 off = abs(bright - between);
+            const float older = smoothstep(0.35f, 0.65f, off.y / max(off.x + off.y, 1e-4f));
+            const float leans = smoothstep(0.15f, 0.35f, differ) * (1.0f - smoothstep(0.3f, 0.7f, same / differ));
+            EACH result[i] = lerp(result[i], BLEND(fromA[i], fromB[i], older), leans);
         }
     }
 
