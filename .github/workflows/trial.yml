@@ -1,0 +1,60 @@
+name: Trial
+'on':
+  push:
+    branches:
+    - trial/evenrr
+permissions:
+  contents: read
+concurrency:
+  group: trial-evenrr
+  cancel-in-progress: true
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  rr:
+    name: RR
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v5
+    - uses: microsoft/setup-msbuild@v3
+    - name: Vulkan headers
+      id: vulkan
+      uses: ./.github/actions/vulkan-headers
+    - name: Precompile HUD shaders
+      shell: pwsh
+      run: 'python tools/BuildHudShaders.py
+
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        '
+    - name: Build
+      shell: pwsh
+      run: "$id = $env:GITHUB_SHA.Substring(0, 12)\nmsbuild dlssg-to-xefg.sln -p:Configuration=Release -p:Platform=x64 -m \"-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}\" \"-p:XefgBuildId=$id\" \"-p:XefgRequirePrecompiledHud=1\" '-flp:logfile=msbuild.log;verbosity=minimal'\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n\n# Without the headers the project builds a dll that has no Vulkan runtime and only warns, which this job must not pass for a good build\nif (-not (Select-String -Path msbuild.log -Pattern \"Vulkan runtime: built in\" -Quiet)) {\n  throw \"The dll was built without the Vulkan runtime, see the 'Vulkan runtime' line of the build log\"\n}\n\n# The standalone's part in a 32-bit game. The solution has the 64-bit ones\nmsbuild xemfg-standalone.vcxproj -p:Configuration=Release -p:Platform=Win32 -m \"-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}\" -nologo -v:minimal\nif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n"
+    - name: Dll
+      shell: pwsh
+      run: 'New-Item -ItemType Directory -Force e2e | Out-Null
+
+        $dll = Get-ChildItem -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+
+        Copy-Item $dll.FullName e2e
+
+        '
+    - name: Build the test
+      shell: pwsh
+      run: '$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+
+        $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+
+        New-Item -ItemType Directory -Force e2e\rr | Out-Null
+
+        $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\"
+
+        cmd /c "call `"$vcvars`" && $cl tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\ray_reconstruction.cpp /Fe:e2e\ray_reconstruction.exe d3d12.lib dxgi.lib user32.lib && $cl /LD tests\end_to_end\amd.cpp /Fe:e2e\rr\amd_fidelityfx_denoiser_dx12.dll"
+
+        if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn''t build" }
+
+        '
+    - name: Ray reconstruction for Radeon
+      shell: pwsh
+      run: "Copy-Item e2e\\dlssg_to_xefg_intel_is_better.dll e2e\\rr\nCopy-Item e2e\\rr\\amd_fidelityfx_denoiser_dx12.dll e2e\\rr\\amd_fidelityfx_upscaler_dx12.dll\nforeach ($set in @(), @(\"set\")) {\n  & e2e\\ray_reconstruction.exe e2e\\rr\\dlssg_to_xefg_intel_is_better.dll @set\n  $code = $LASTEXITCODE\n  if ($code -ne 0) {\n    Get-Content e2e\\rr\\*.log | Select-Object -Last 100\n    throw (\"Ray reconstruction: exit code 0x{0:x8}\" -f $code)\n  }\n}\n"
