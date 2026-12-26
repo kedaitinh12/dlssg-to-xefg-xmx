@@ -230,6 +230,14 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 
 	ImGui::SeparatorText("Frame generation");
 	ImGui::Checkbox("Generated frames", &on);
+	int madeBy = static_cast<int>(s.madeBy);
+	if (ImGui::Combo("Made by", &madeBy, "XeFG\0Frayxel\0"))
+		s.madeBy = static_cast<MadeBy>(madeBy);
+	Tip("XeFG: Intel's network, with the most quality.\n"
+		"Frayxel: a search for the motion in the pictures and a blend, without a network. It runs on every graphics card and needs no\n"
+		"libxess_fg.dll. Things that move in front of others have rougher edges. It also takes over where XeFG can't run.");
+	if (news.standsIn)
+		ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "XeFG can't run here, so Frayxel makes the frames. The log says why");
 	enum { Multiple, Automatic, Display, Rate };
 	int mode = s.targetFps == 1u ? Display : s.targetFps != 0u ? Rate : s.multiplier == 0u ? Automatic : Multiple;
 	const int multiplier = static_cast<int>(s.multiplier == 0u ? (std::max)(block.multiplier.load(std::memory_order_relaxed), 2u) : s.multiplier);

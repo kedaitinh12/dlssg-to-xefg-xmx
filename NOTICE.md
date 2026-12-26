@@ -254,6 +254,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - `third_party/optical_f5low`: **Optical F5Low**, motion estimated from the picture, by **janblade** (OptiScaler-F5-DLSSNR-Multipass, GPL-3.0,
   commit `f8d6cc3f`; whose ideas it uses is in that repository's `docs/CREDITS.md`). Changed here: no debug view, and no state that a
   compute queue can't use.
+- `third_party/frayxel`: **Frayxel**'s shader (shiquc, 0.8.1, commit `4002abd`, MIT, Copyright (c) 2026 shiquc), unchanged. `src/standalone/Frayxel.cpp`
+  runs it, in the order and with the sizes and constants of Frayxel's `native/dispatch_graph.h`.
 - `third_party/scene_feed`: **MFG-Unlocker**'s scene feed 1.8.1 (dashdogy, MIT, Copyright (c) 2026 Michael Robles), with changes from **MFG
   Unlock** 2.1.1 (commit `069406c`, MIT, Copyright (c) 2026 ImDreamt, `third_party/scene_feed/LICENSE-MFG-Unlock`). Which these are and what
   else is changed is in the README there. `src/standalone/scene/shim/ui_host.h` has `ReadOnOff` of MFG-Unlocker.

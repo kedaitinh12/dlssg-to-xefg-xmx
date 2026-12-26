@@ -21,6 +21,7 @@
       <DelayLoadDLLs>d3dcompiler_47.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
   </ItemDefinitionGroup>
+  <Import Project="$(MSBuildThisFileDirectory)Frayxel.props" />
   <ItemGroup>
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Take.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Same.hlsl" />
@@ -68,6 +69,7 @@
     <ClCompile Include="$(MSBuildThisFileDirectory)..\..\third_party\presentmon_provider\PresentMonProvider.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)GeneratorXeFg.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)GeneratorTest.cpp" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)GeneratorFrayxel.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Menu.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)PluginBridge.cpp" />
     <ClCompile Include="$(MSBuildThisFileDirectory)..\..\third_party\optical_f5low\OpticalFlow_Dx12.cpp" />

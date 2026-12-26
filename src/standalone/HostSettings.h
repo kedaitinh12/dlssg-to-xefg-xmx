@@ -35,6 +35,12 @@ enum class Scaler : uint32_t
 	Mako = 1, // one pass instead of two, and the only one for half floats
 };
 
+enum class MadeBy : uint32_t
+{
+	XeFg = 0,
+	Frayxel = 1, // Frayxel.h. Also where XeFG can't run
+};
+
 struct HostSettings
 {
 	uint32_t multiplier = 2u;   // frames shown per picture of the game, 1: off, 0: as many as fit (AutoMultiplier)
@@ -44,6 +50,7 @@ struct HostSettings
 	bool limitToDisplay = true; // keep the game slow enough for the display to show every frame
 	uint32_t leastFps = 10u;    // no frames where the game shows fewer pictures a second than this (Crawl). 0: always
 	bool mendEdges = false;     // the frames' edges, from the one picture that has what is there (Edges)
+	MadeBy madeBy = MadeBy::XeFg; // the frames
 	bool evenPictures = false;  // a game whose pictures take short and long in turn is held back a little after the short ones (Evener)
 	bool lowLatency = false;    // the game doesn't work ahead of the graphics card by more than a picture
 	bool measure = false;       // a table on the screen (Measure.h)
@@ -72,6 +79,8 @@ inline HostSettings Clamped(HostSettings s) noexcept
 	if (s.targetFps > 1u)
 		s.targetFps = std::clamp(s.targetFps, 5u, 1000u);
 	s.leastFps = (std::min)(s.leastFps, 60u);
+	if (s.madeBy != MadeBy::Frayxel)
+		s.madeBy = MadeBy::XeFg;
 	if (s.scaler != Scaler::Mako)
 		s.scaler = Scaler::Fsr1;
 	s.sharpness = std::clamp(s.sharpness, 0, 100);

@@ -1331,6 +1331,7 @@ int Another(const wchar_t* api, double seconds, const wchar_t* name = nullptr)
 #ifdef _M_X64
 #include "upscale_checks.h"
 #include "edge_checks.h"
+#include "frayxel_checks.h"
 #include "warp_checks.h"
 #endif
 
@@ -1347,7 +1348,7 @@ int main(int argc, char** argv)
 		gFailed += Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe") + Another(L"d3d12built", seconds) + Another(L"d3d12queues", seconds) + Another(L"vulkan", seconds) +
 			Another(L"dxvk", seconds);
 	if (api == "d3d12" && sizeof(void*) == 8u)
-		for (const wchar_t* const other : { L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
+		for (const wchar_t* const other : { L"d3d12noxefg", L"d3d12xefgfails", L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
 			gFailed += Another(other, seconds);
 	// From outside: this process is only the game, and XeMFG-Host.exe has a folder of its own, with WARP beside it
 	const bool outside = api == "outside";
@@ -1363,7 +1364,8 @@ int main(int argc, char** argv)
 	for (const auto& f : { record, log, hostLog }) // the host of the game before this one may still be at its last lines
 		for (int i = 0; i < 100 && !DeleteFileW(f.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND; ++i)
 			Sleep(100);
-	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", L"1");
+	const bool never = api == "d3d12noxefg", fails = api == "d3d12xefgfails"; // XeFG: Frayxel takes over
+	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", never ? L"2" : fails ? L"3" : L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
 	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk", scene = vulkan || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow",
 		waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
@@ -1430,6 +1432,7 @@ int main(int argc, char** argv)
 	{
 		upscale_checks::Run(); // before the standalone's hooks are there
 		edge_checks::Run();
+		frayxel_checks::Run();
 		warp_checks::Run();
 	}
 #endif
@@ -1469,7 +1472,7 @@ int main(int argc, char** argv)
 	LookGame11* look = nullptr;
 	SceneGame11* smoothed = nullptr;
 	const char* missing = nullptr;
-	if (api == "d3d12" || waits)
+	if (api == "d3d12" || waits || never || fails)
 	{
 		auto g = std::make_unique<Game12>();
 		twelve = plain = g.get();
@@ -1887,6 +1890,14 @@ int main(int argc, char** argv)
 	const auto generated = static_cast<int>(std::count_if(all.begin(), all.end(), [](const Shown& s) { return s.frame < s.frames; }));
 	Check("nearly every picture has a generated frame before it", generated * 5 > pictures * 4, std::to_string(generated) + " of " + std::to_string(all.size()) + " frames, " +
 		std::to_string(pictures) + " pictures");
+
+	if (never || fails)
+	{
+		const std::string said = Text(hostLog);
+		Check("Frayxel makes the frames where XeFG can't", Count(said, "XeFG makes the frames") == (fails ? 1u : 0u) && Count(said, "XeFG can't make the frames here, Frayxel does") == 1u &&
+			Count(said, "host: off for this session") == 0u);
+		return finish();
+	}
 
 	// Pacing: the frames' distances against the game's
 	if (!fast)

@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Frayxel by itself (src/standalone/Frayxel.h and GeneratorFrayxel.cpp): pictures of a scene that is known at every point and time, the frames
+// between them against that scene, and the motion that is found against the true one, beside what the host's optical flow finds. Included by
+// standalone_test.cpp, after upscale_checks.h.
+
+#include "../../src/standalone/Dx12.h"
+#include "../../src/standalone/Frayxel.h"
+#include "../../src/standalone/Generator.h"
+#include "../../third_party/optical_f5low/OpticalFlow_Dx12.h"
+
+namespace frayxel_checks
+{
+using upscale_checks::Bench;
+constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+constexpr int kSign[4] = { 40, 30, 150, 56 }; // the interface: it stands still
+
+// From one picture to the next: the view goes along and turns, and a disc goes its own way in front of it
+struct Move
+{
+	double pan[2] = { 12.0, -6.0 }, turn = 0.0; // pixels, degrees
+	double disc[2] = { -24.0, 9.0 }, radius = 60.0;
+};
+
+inline double Cell(int x, int y, uint32_t seed)
+{
+	uint32_t h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(y) * 668265263u + seed * 2246822519u;
+	h = (h ^ (h >> 13)) * 1274126177u;
+	return ((h ^ (h >> 16)) & 0xFFFFu) / 65535.0;
+}
+inline double Noise(double x, double y, uint32_t seed)
+{
+	const double fx = std::floor(x), fy = std::floor(y), u = x - fx, v = y - fy, a = u * u * (3.0 - 2.0 * u), b = v * v * (3.0 - 2.0 * v);
+	const int i = static_cast<int>(fx), j = static_cast<int>(fy);
+	return (Cell(i, j, seed) * (1.0 - a) + Cell(i + 1, j, seed) * a) * (1.0 - b) + (Cell(i, j + 1, seed) * (1.0 - a) + Cell(i + 1, j + 1, seed) * a) * b;
+}
+inline double Texture(double x, double y, uint32_t seed) // as large as leaves, stones and walls
+{
+	return 0.5 * Noise(x / 37.0, y / 37.0, seed) + 0.3 * Noise(x / 13.0, y / 13.0, seed + 1u) + 0.2 * Noise(x / 5.0, y / 5.0, seed + 2u);
+}
+
+struct Scene
+{
+	int w, h;
+	Move move;
+
+	bool Interface(double x, double y) const { return x >= kSign[0] && x < kSign[2] && y >= kSign[1] && y < kSign[3]; }
+	bool Disc(double x, double y, double t) const { return std::hypot(x - w * 0.55 - move.disc[0] * t, y - h * 0.5 - move.disc[1] * t) < move.radius; }
+	// Where what is here at t was at 0
+	void Before(double x, double y, double t, double& bx, double& by) const
+	{
+		bx = x;
+		by = y;
+		if (Interface(x, y))
+			return;
+		if (Disc(x, y, t))
+		{
+			bx -= move.disc[0] * t;
+			by -= move.disc[1] * t;
+			return;
+		}
+		const double a = -move.turn * t * 3.14159265358979 / 180.0, px = x - w * 0.5 - move.pan[0] * t, py = y - h * 0.5 - move.pan[1] * t;
+		bx = std::cos(a) * px - std::sin(a) * py + w * 0.5;
+		by = std::sin(a) * px + std::cos(a) * py + h * 0.5;
+	}
+	void Color(double x, double y, double t, double* rgb) const
+	{
+		double bx = 0.0, by = 0.0;
+		Before(x, y, t, bx, by);
+		if (Interface(x, y))
+		{
+			rgb[0] = rgb[1] = rgb[2] = static_cast<int>(x) / 4 % 2 ? 0.95 : 0.1;
+			return;
+		}
+		const bool disc = Disc(x, y, t);
+		const double v = Texture(bx + 500.0, by + 500.0, disc ? 7u : 1u);
+		rgb[0] = disc ? 0.3 + 0.6 * v : 0.05 + 0.75 * v;
+		rgb[1] = disc ? 0.2 + 0.5 * v : 0.05 + 0.8 * v;
+		rgb[2] = disc ? 0.1 + 0.4 * v : 0.1 + 0.6 * v;
+	}
+};
+
+inline uint16_t ToHalf(double value)
+{
+	const float v = static_cast<float>(value);
+	uint32_t b;
+	std::memcpy(&b, &v, 4u);
+	const uint32_t e = (b >> 23) & 255u;
+	return static_cast<uint16_t>(e < 113u ? 0u : ((b >> 16) & 0x8000u) | ((e - 112u) << 10) | ((b >> 13) & 1023u));
+}
+inline double FromHalf(uint16_t h)
+{
+	const int e = (h >> 10) & 31, m = h & 1023;
+	const double v = e == 0 ? std::ldexp(m, -24) : std::ldexp(m + 1024, e - 25);
+	return (h & 0x8000) ? -v : v;
+}
+
+// A picture's bytes. Half floats are light, of which 1 is 80 nits: twice the scene's values, squared
+inline void Put(DXGI_FORMAT f, BYTE* p, const double* rgb)
+{
+	if (f == DXGI_FORMAT_R8G8B8A8_UNORM)
+	{
+		for (int c = 0; c < 3; ++c)
+			p[c] = static_cast<BYTE>(std::lround(rgb[c] * 255.0));
+		p[3] = 255;
+	}
+	else if (f == DXGI_FORMAT_R10G10B10A2_UNORM)
+	{
+		const auto v = [&](int c) { return static_cast<uint32_t>(std::lround(rgb[c] * 1023.0)); };
+		const uint32_t all = v(0) | (v(1) << 10) | (v(2) << 20) | (3u << 30);
+		std::memcpy(p, &all, 4u);
+	}
+	else
+	{
+		uint16_t v[4] = { 0, 0, 0, ToHalf(1.0) };
+		for (int c = 0; c < 3; ++c)
+			v[c] = ToHalf(4.0 * rgb[c] * rgb[c]);
+		std::memcpy(p, v, 8u);
+	}
+}
+inline void Get(DXGI_FORMAT f, const BYTE* p, double* rgb)
+{
+	if (f == DXGI_FORMAT_R8G8B8A8_UNORM)
+		for (int c = 0; c < 3; ++c)
+			rgb[c] = p[c] / 255.0;
+	else if (f == DXGI_FORMAT_R10G10B10A2_UNORM)
+	{
+		uint32_t all;
+		std::memcpy(&all, p, 4u);
+		for (int c = 0; c < 3; ++c)
+			rgb[c] = ((all >> (10 * c)) & 1023u) / 1023.0;
+	}
+	else
+	{
+		uint16_t v[4];
+		std::memcpy(v, p, 8u);
+		for (int c = 0; c < 3; ++c)
+			rgb[c] = std::sqrt((std::max)(FromHalf(v[c]), 0.0) / 4.0);
+	}
+}
+inline UINT Bytes(DXGI_FORMAT f) { return f == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8u : 4u; }
+
+using Image = std::vector<double>; // three for a pixel
+template <class At>
+Image Draw(int w, int h, const At& at)
+{
+	Image image(static_cast<size_t>(w) * h * 3u);
+	for (int y = 0; y < h; ++y)
+		for (int x = 0; x < w; ++x)
+			at(x + 0.5, y + 0.5, &image[(static_cast<size_t>(y) * w + x) * 3u]);
+	return image;
+}
+
+inline D3D12_TEXTURE_COPY_LOCATION Place(ID3D12Resource* buffer, DXGI_FORMAT f, UINT w, UINT h, UINT pitch)
+{
+	D3D12_TEXTURE_COPY_LOCATION at{};
+	at.pResource = buffer;
+	at.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+	at.PlacedFootprint.Footprint = { f, w, h, 1u, pitch };
+	return at;
+}
+// The image as a texture that a compute shader can read
+inline ComPtr<ID3D12Resource> Upload(Bench& bench, const Image& image, UINT w, UINT h, DXGI_FORMAT f)
+{
+	const UINT pitch = (w * Bytes(f) + 255u) & ~255u;
+	const auto texture = bench.Make(D3D12_HEAP_TYPE_DEFAULT, w, h, f, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+	const auto up = bench.Make(D3D12_HEAP_TYPE_UPLOAD, 0, 0, DXGI_FORMAT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, UINT64{ pitch } * h);
+	BYTE* bytes = nullptr;
+	if (!texture || !up || FAILED(up->Map(0, nullptr, reinterpret_cast<void**>(&bytes))))
+		return nullptr;
+	for (UINT y = 0u; y < h; ++y)
+		for (UINT x = 0u; x < w; ++x)
+			Put(f, bytes + static_cast<size_t>(y) * pitch + x * Bytes(f), &image[(static_cast<size_t>(y) * w + x) * 3u]);
+	up->Unmap(0, nullptr);
+	D3D12_TEXTURE_COPY_LOCATION to{};
+	to.pResource = texture.Get();
+	const D3D12_TEXTURE_COPY_LOCATION from = Place(up.Get(), f, w, h, pitch);
+	bench.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+	const auto b = xemfg_standalone::Transition(texture.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
+	bench.list->ResourceBarrier(1, &b);
+	return bench.Run() ? texture : nullptr;
+}
+// What a texture holds, once everything in the list has run. is: its state, and it stays in it
+inline std::vector<BYTE> Download(Bench& bench, ID3D12Resource* texture, D3D12_RESOURCE_STATES is, UINT& pitch)
+{
+	const D3D12_RESOURCE_DESC d = texture->GetDesc();
+	pitch = (static_cast<UINT>(d.Width) * Bytes(d.Format) + 255u) & ~255u;
+	const auto back = bench.Make(D3D12_HEAP_TYPE_READBACK, 0, 0, DXGI_FORMAT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, UINT64{ pitch } * d.Height);
+	auto b = xemfg_standalone::Transition(texture, is, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	bench.list->ResourceBarrier(1, &b);
+	D3D12_TEXTURE_COPY_LOCATION from{};
+	from.pResource = texture;
+	const D3D12_TEXTURE_COPY_LOCATION to = Place(back.Get(), d.Format, static_cast<UINT>(d.Width), d.Height, pitch);
+	bench.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+	std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+	bench.list->ResourceBarrier(1, &b);
+	BYTE* bytes = nullptr;
+	if (!bench.Run() || FAILED(back->Map(0, nullptr, reinterpret_cast<void**>(&bytes))))
+		return {};
+	const std::vector<BYTE> all(bytes, bytes + static_cast<size_t>(pitch) * d.Height);
+	back->Unmap(0, nullptr);
+	return all;
+}
+inline double Apart(const Image& a, const Image& b) // on average, in levels of 255
+{
+	double sum = 0.0;
+	for (size_t i = 0u; i < a.size(); ++i)
+		sum += std::fabs(a[i] - b[i]);
+	return a.size() == b.size() && !a.empty() ? sum * 255.0 / static_cast<double>(a.size()) : 1000.0;
+}
+inline Image Mixed(const Image& a, const Image& b, double share)
+{
+	Image c(a.size());
+	for (size_t i = 0u; i < a.size(); ++i)
+		c[i] = a[i] * (1.0 - share) + b[i] * share;
+	return c;
+}
+
+// The frames between two pictures, after another one that they have nothing to do with. restart: the generator is told that the second one is new
+inline std::vector<Image> Frames(Bench& bench, const Image& first, const Image& second, UINT w, UINT h, DXGI_FORMAT f, uint32_t count, bool restart = false)
+{
+	std::vector<Image> made;
+	const auto generator = xemfg_standalone::MakeFrayxelGenerator(bench.device.Get());
+	const auto older = Upload(bench, first, w, h, f), newer = Upload(bench, second, w, h, f);
+	const auto frame = bench.Make(D3D12_HEAP_TYPE_DEFAULT, w, h, f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	std::string error;
+	if (!older || !newer || !frame || !generator->Create(bench.list.Get(), w, h, error))
+		return made;
+	xemfg_standalone::GeneratorInputs in{};
+	in.width = w;
+	in.height = h;
+	in.pq = f == DXGI_FORMAT_R10G10B10A2_UNORM;
+	in.picture = older.Get();
+	in.restart = true;
+	if (!generator->Make(bench.list.Get(), in, frame.Get(), 1u, count, 0.0f) || !bench.Run())
+		return made;
+	in.picture = newer.Get();
+	in.restart = restart;
+	for (uint32_t i = 1u; i <= count; ++i)
+	{
+		if (!generator->Make(bench.list.Get(), in, frame.Get(), i, count, 0.0f))
+			return made;
+		UINT pitch = 0u;
+		const std::vector<BYTE> bytes = Download(bench, frame.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, pitch);
+		if (bytes.empty())
+			return made;
+		Image& image = made.emplace_back(static_cast<size_t>(w) * h * 3u);
+		for (UINT y = 0u; y < h; ++y)
+			for (UINT x = 0u; x < w; ++x)
+				Get(f, &bytes[static_cast<size_t>(y) * pitch + x * Bytes(f)], &image[(static_cast<size_t>(y) * w + x) * 3u]);
+	}
+	return made;
+}
+
+inline void Between(Bench& bench, const char* name, int w, int h, DXGI_FORMAT f, uint32_t count, const Move& move = {})
+{
+	const Scene scene{ w, h, move };
+	const auto at = [&](double t) { return Draw(w, h, [&](double x, double y, double* rgb) { scene.Color(x, y, t, rgb); }); };
+	const Image a = at(0.0), b = at(1.0);
+	const std::vector<Image> made = Frames(bench, a, b, static_cast<UINT>(w), static_cast<UINT>(h), f, count);
+	bool good = made.size() == count;
+	std::string detail = made.size() == count ? "" : std::to_string(made.size()) + " frames";
+	for (uint32_t i = 0u; i < made.size(); ++i)
+	{
+		const double share = (i + 1.0) / (count + 1.0);
+		const Image right = at(share);
+		const double off = Apart(made[i], right), blend = Apart(Mixed(a, b, share), right);
+		good &= off * 4.0 < blend;
+		char text[80];
+		std::snprintf(text, sizeof(text), "%sat %.2f %.2f, a blend %.2f", i ? "; " : "", share, off, blend);
+		detail += text;
+	}
+	Check(name, good, detail);
+}
+
+// How far the motion that is found is off, in pixels, where the older picture has what the newer one shows
+struct Off
+{
+	double sum = 0.0;
+	int all = 0, wrong = 0; // by more than a pixel
+	void Add(double x, double y)
+	{
+		const double by = std::hypot(x, y);
+		sum += (std::min)(by, 100.0);
+		++all;
+		wrong += by > 1.0;
+	}
+	double Mean() const { return all ? sum / all : 1000.0; }
+	double Wrong() const { return all ? wrong * 100.0 / all : 100.0; }
+};
+inline void Motion(Bench& bench, const char* name, const Move& move, Off& ours, Off& flows)
+{
+	constexpr int w = 1280, h = 720;
+	const Scene scene{ w, h, move };
+	const auto at = [&](double t) { return Upload(bench, Draw(w, h, [&](double x, double y, double* rgb) { scene.Color(x, y, t, rgb); }), w, h, DXGI_FORMAT_R8G8B8A8_UNORM); };
+	const auto older = at(0.0), newer = at(1.0);
+	xemfg_standalone::Frayxel frayxel;
+	OpticalFlowDx12 flow;
+	std::string error;
+	if (!older || !newer || !frayxel.Prepare(bench.device.Get(), w, h, DXGI_FORMAT_R8G8B8A8_UNORM, false, error) || !flow.Init(bench.device.Get()))
+	{
+		Check(name, false, error + flow.Error());
+		return;
+	}
+	frayxel.Search(bench.list.Get(), older.Get(), newer.Get());
+	UINT pitch = 0u, flowPitch = 0u;
+	const std::vector<BYTE> found = Download(bench, frayxel.Vectors(), kRead, pitch);
+	bool ran = flow.Dispatch(bench.list.Get(), older.Get(), DXGI_FORMAT_R8G8B8A8_UNORM) && bench.Run();
+	ran = ran && flow.Dispatch(bench.list.Get(), newer.Get(), DXGI_FORMAT_R8G8B8A8_UNORM) && flow.FlowValid();
+	const std::vector<BYTE> flowed = ran ? Download(bench, flow.Flow(), kRead, flowPitch) : std::vector<BYTE>{};
+	if (found.empty() || flowed.empty() || flow.Flow()->GetDesc().Format != DXGI_FORMAT_R16G16B16A16_FLOAT)
+	{
+		Check(name, false, "nothing was found");
+		return;
+	}
+	Off one, other;
+	for (int y = 0; y < h / 4; ++y)
+		for (int x = 0; x < w / 4; ++x)
+		{
+			const double px = x * 4 + 2.0, py = y * 4 + 2.0;
+			double bx = 0.0, by = 0.0;
+			scene.Before(px, py, 1.0, bx, by);
+			if (bx < 0.0 || by < 0.0 || bx >= w || by >= h || scene.Interface(bx, by) != scene.Interface(px, py) || scene.Disc(bx, by, 0.0) != scene.Disc(px, py, 1.0))
+				continue; // not in the older picture
+			uint16_t v[4], f[4];
+			std::memcpy(v, &found[static_cast<size_t>(y) * pitch + x * 8u], 8u);
+			std::memcpy(f, &flowed[static_cast<size_t>(y * 2 + 1) * flowPitch + (x * 2 + 1) * 8u], 8u);
+			one.Add(FromHalf(v[2]) - (bx - px), FromHalf(v[3]) - (by - py));
+			other.Add(FromHalf(f[0]) - (bx - px), FromHalf(f[1]) - (by - py));
+		}
+	char text[160];
+	std::snprintf(text, sizeof(text), "Frayxel off by %.2f pixels, %.1f %% by more than one; the optical flow %.2f and %.1f %%", one.Mean(), one.Wrong(), other.Mean(), other.Wrong());
+	std::printf("%-58s %s\n", name, text);
+	for (const auto& [from, to] : { std::pair{ &one, &ours }, std::pair{ &other, &flows } })
+	{
+		to->sum += from->sum;
+		to->all += from->all;
+		to->wrong += from->wrong;
+	}
+}
+
+inline void Run()
+{
+	Bench bench;
+	if (!bench.Open())
+	{
+		Check("Frayxel: the bench opens", false);
+		return;
+	}
+	Between(bench, "Frayxel's frames are nearer to the scene than a blend", 640, 360, DXGI_FORMAT_R8G8B8A8_UNORM, 1u);
+	Between(bench, "Frayxel: three frames, an odd size, the view turns", 641, 363, DXGI_FORMAT_R8G8B8A8_UNORM, 3u, { { 7.0, 3.0 }, 2.0 });
+	Between(bench, "Frayxel: HDR10", 640, 360, DXGI_FORMAT_R10G10B10A2_UNORM, 2u);
+	Between(bench, "Frayxel: half floats", 640, 360, DXGI_FORMAT_R16G16B16A16_FLOAT, 2u);
+
+	const Scene scene{ 640, 360, {} };
+	const Image dark = Draw(640, 360, [&](double x, double y, double* rgb) { scene.Color(x, y, 0.0, rgb); for (int c = 0; c < 3; ++c) rgb[c] *= 0.25; });
+	const Image bright = Draw(640, 360, [&](double x, double y, double* rgb) { scene.Color(x + 3000.0, y, 0.0, rgb); for (int c = 0; c < 3; ++c) rgb[c] = 0.5 + 0.5 * rgb[c]; });
+	const std::vector<Image> cut = Frames(bench, dark, bright, 640u, 360u, DXGI_FORMAT_R8G8B8A8_UNORM, 2u), fresh = Frames(bench, dark, bright, 640u, 360u, DXGI_FORMAT_R8G8B8A8_UNORM, 1u, true);
+	const double first = cut.size() == 2u ? Apart(cut[0], dark) : 1000.0, last = cut.size() == 2u ? Apart(cut[1], bright) : 1000.0;
+	Check("Frayxel: a cut has the nearer picture instead of a blend", first < 0.5 && last < 0.5, std::to_string(first) + " and " + std::to_string(last));
+	Check("Frayxel: nothing of a picture that doesn't belong to it", fresh.size() == 1u && Apart(fresh[0], bright) < 0.5);
+	Check("Frayxel: a small picture", Frames(bench, Draw(64, 64, [&](double x, double y, double* rgb) { scene.Color(x + 200.0, y + 100.0, 0.0, rgb); }),
+		Draw(64, 64, [&](double x, double y, double* rgb) { scene.Color(x + 200.0, y + 100.0, 0.2, rgb); }), 64u, 64u, DXGI_FORMAT_R8G8B8A8_UNORM, 1u).size() == 1u);
+
+	Off ours, flows;
+	Motion(bench, "motion, a slow view", { { 5.0, -2.0 }, 0.0, { -10.0, 4.0 }, 90.0 }, ours, flows);
+	Motion(bench, "motion, a quick view", { { 46.0, 11.0 }, 0.0, { -10.0, 4.0 }, 90.0 }, ours, flows);
+	Motion(bench, "motion, a very quick view", { { 120.0, -20.0 }, 0.0, { 0.0, 0.0 }, 90.0 }, ours, flows);
+	Motion(bench, "motion, the view turns", { { 0.0, 0.0 }, 3.0, { 20.0, 0.0 }, 90.0 }, ours, flows);
+	Motion(bench, "motion, a quick disc and a view that stands", { { 0.0, 0.0 }, 0.0, { 60.0, -30.0 }, 120.0 }, ours, flows);
+	Motion(bench, "motion, a small quick disc", { { 3.0, 0.0 }, 0.0, { 60.0, -30.0 }, 30.0 }, ours, flows);
+	char text[160];
+	std::snprintf(text, sizeof(text), "Frayxel off by %.2f pixels, %.1f %% by more than one; the optical flow %.2f and %.1f %%", ours.Mean(), ours.Wrong(), flows.Mean(), flows.Wrong());
+	Check("Frayxel finds the motion", ours.Wrong() < 25.0, text);
+	upscale_checks::Messages(bench);
+}
+} // namespace frayxel_checks
