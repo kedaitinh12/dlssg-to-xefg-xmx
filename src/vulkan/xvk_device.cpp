@@ -1,6 +1,7 @@
 #include "xvk_internal.h"
 #include "../Timing/FeatureMeasure.h"
 #include "../CurvedFrames.h"
+#include "../StillShadows.h"
 #include "SpirvDotFuse.h"
 #include "VulkanPolicy.h"
 #include <cstdio>
@@ -2658,7 +2659,7 @@ void Device::CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSign
     auto variants = std::make_unique<PipelineState::OpticalVariants>();
     variants->owner = this;
     variants->mode = mode;
-    variants->turns = optSet.turnsLoaded && CurvedFrames::gOn.load(std::memory_order_relaxed);
+    variants->turns = optSet.turnsLoaded && (CurvedFrames::gOn.load(std::memory_order_relaxed) || StillShadows::gOn.load(std::memory_order_relaxed));
     if (mode.Base() && !CreateOpticalPipeline(optSet.shaders[0], variants->motionWarp)) {
         DisableOpticalCompose("pipeline_failed");
         return;
@@ -2721,7 +2722,7 @@ void Device::CreateOpticalComposition(PipelineState& pso, const VulkanPolicy::Op
     mode.model16 = opticalModel_.load(std::memory_order_acquire) == 16;
     variants->owner = this;
     variants->mode = mode;
-    variants->turns = optSet.turnsLoaded && CurvedFrames::gOn.load(std::memory_order_relaxed);
+    variants->turns = optSet.turnsLoaded && (CurvedFrames::gOn.load(std::memory_order_relaxed) || StillShadows::gOn.load(std::memory_order_relaxed));
     if (mode.model16) {
         const bool ready = optSet.model16Loaded &&
             CreateOpticalPipeline(OfTurns(optSet.model16Shaders[VulkanPolicy::kM16Compose], variants->turns), variants->composeMap, {}, mode.packed) &&

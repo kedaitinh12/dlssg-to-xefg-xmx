@@ -7,6 +7,7 @@
 #include "DeltaFgPayload.h"
 #include "KernelCreate.h"
 #include "../CurvedFrames.h"
+#include "../StillShadows.h"
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include <Windows.h>
@@ -3727,6 +3728,7 @@ bool OnDispatch(
 		const bool model16 = gRt.armedKind.model16;
 		OpticalD3d12Policy::PackD3d12ComposeMapCbv(c, gRt.armedWarpWords, cbComp, model16);
 		cbComp[OpticalD3d12Policy::kTurnAt] = CurvedFrames::Word();
+		cbComp[OpticalD3d12Policy::kStillShadowsAt] = StillShadows::Word();
 		CurvedFrames::Count();
 
 		// Sharper motion goes by the columns of this mod's splat, or by the one that XeFG's warp has read: with the padded splat, model 16 or

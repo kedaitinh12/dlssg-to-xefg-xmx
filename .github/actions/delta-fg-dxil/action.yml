@@ -22,14 +22,14 @@ runs:
         $ErrorActionPreference = "Stop"
         $headers = @{ "User-Agent" = "dlssg-to-xefg-ci" }
         if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $env:GH_TOKEN" }
-        $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/microsoft/DirectXShaderCompiler/releases?per_page=15" -Headers $headers
+        $releases = Invoke-RestMethod -MaximumRetryCount 12 -RetryIntervalSec 15 -Uri "https://api.github.com/repos/microsoft/DirectXShaderCompiler/releases?per_page=15" -Headers $headers
         $rel = $releases | Where-Object { $_.tag_name -like "v1.10.2611*" } | Select-Object -First 1
         if (-not $rel) { throw "DXC v1.10.2611 release not found" }
         $asset = $rel.assets | Where-Object { $_.name -match "^dxc_.*\.zip$" -and $_.name -notmatch "arm64" } | Select-Object -First 1
         if (-not $asset) { throw "No Windows x64 dxc zip in $($rel.tag_name)" }
         $zip = Join-Path $env:RUNNER_TEMP "dxc110.zip"
         $dir = Join-Path $env:RUNNER_TEMP "dxc110"
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -Headers $headers
+        Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 -Uri $asset.browser_download_url -OutFile $zip -Headers $headers
         Expand-Archive -Path $zip -DestinationPath $dir -Force
         $exe = Get-ChildItem $dir -Recurse -Filter dxc.exe | Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1 -ExpandProperty FullName
         if (-not $exe) { throw "dxc.exe not found in $($asset.name)" }

@@ -180,6 +180,7 @@
     <ClInclude Include="src\VtableHooks.h" />
     <ClInclude Include="src\XmxUploads.h" />
     <ClInclude Include="src\CurvedFrames.h" />
+    <ClInclude Include="src\StillShadows.h" />
     <ClInclude Include="src\FineFlow.h" />
     <ClInclude Include="src\Hdr16.h" />
     <ClInclude Include="src\FgResetPolicy.h" />

@@ -1,4 +1,4 @@
-name: Trial, the Vulkan shaders that go along a turn
+name: Trial, Turn shaders
 on:
   push:
 permissions:

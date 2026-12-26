@@ -4,6 +4,7 @@
 #include "../MfgPort/OpticalD3d12Policy.h"
 #include "../MfgPort/Cuda/cuda_route.h"
 #include "../CurvedFrames.h"
+#include "../StillShadows.h"
 #include <bit>
 
 namespace xvk {
@@ -2068,6 +2069,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
             VulkanPolicy::OpticalComposeQuadGroups(rd.x, rd.y, own.x, own.y);
             packComposition(true, own.push.data());
             if (sharp) VulkanPolicy::SetSharpSplat(origWarp.push.data(), useColMap, own.push.data());
+            if (sharp) own.push[2] = compVar->turns ? StillShadows::Word() : 0u;
             if (sharp && mode.full) VulkanPolicy::SetSharpJitter(origWarp.push.data(), own.push.data());
             own.splatLayout = sharp && useColMap ? xvk_columns::SplatLayout::Columns : xvk_columns::SplatLayout::Stock;
             const uint32_t columns = useColMap ? 1u : 0u;
@@ -2707,7 +2709,7 @@ bool ReadVulkanDotVariant(ID3D12Device* device, const char* variantName,
 
 } // namespace
 
-bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept
+bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t model) noexcept
 {
     auto* own = Own<CommandList>(list);
     if (!own || !own->ownerDevice()) return false;
@@ -2731,6 +2733,7 @@ bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept
     xefg_dp4a_port::RunConfig cfg{};
     cfg.backend = xefg_network_port::NetworkPortBackend::DotProduct;
     cfg.dotWaveSize = waveSize;
+    cfg.model = model;
     cfg.vulkan = true;
     if (xefg_dp4a_port::HasFailedVulkanFastVariant())
         dev->DisableFastNetworksPipelineFailed();
