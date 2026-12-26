@@ -524,6 +524,9 @@ void RunEven(Direct3D& gpu, uint32_t step, double most, Create create, Evaluate 
 	const size_t all = size_t(kW) * kH;
 	std::vector<uint16_t> col(all * 4), moved(all * 2), direction(all * 4), rough(all, Half(0.8f)), albedo(all * 4);
 	const std::vector<float> near_(all, 0.02f);
+	// Noise between exp(-w) and exp(w) that is right on average
+	Dice dice;
+	const auto noise = [&](float w) { return std::exp(dice(-w, w)) * w / std::sinh(w); };
 	const auto wall = [&](uint32_t x, uint32_t frame) { return x + step * frame; }; // where on the wall a pixel is
 	const auto paint = [&](uint32_t x, uint32_t y, uint32_t frame) { return x < kSign ? 0.0f : (wall(x, frame) + y) & 1u ? 0.3f : 0.6f; };
 	const auto light = [&](uint32_t x, int frame) { return ((wall(x, uint32_t(frame)) / 32u) & 1u ? 2.0f : 1.0f) * (frame >= kBrighter ? 3.0f : 1.0f); };
@@ -559,7 +562,6 @@ void RunEven(Direct3D& gpu, uint32_t step, double most, Create create, Evaluate 
 	Expect(made == NGX_SUCCESS && feature && out, "CreateFeature");
 	if (!feature || !out) return;
 
-	Dice dice;
 	double was = 0.0, is = 0.0, late[3]{};
 	bool sign = true, slow = true;
 	for (int attempt = 0; attempt < 3 && slow; ++attempt)
@@ -570,11 +572,11 @@ void RunEven(Direct3D& gpu, uint32_t step, double most, Create create, Evaluate 
 		for (int frame = 0; frame < kFrames; ++frame)
 		{
 			float wide[kH / 16u + 1u][kW / 16u];
-			for (auto& row : wide) for (float& v : row) v = std::exp(dice(-0.5f, 0.5f));
+			for (auto& row : wide) for (float& v : row) v = noise(0.5f);
 			for (uint32_t y = 0; y < kH; ++y)
 				for (uint32_t x = 0; x < kW; ++x)
 				{
-					const float a = paint(x, y, uint32_t(frame)), v = x < kSign ? std::exp(dice(-3.0f, 3.0f)) : a * light(x, frame) * wide[y / 16u][x / 16u] * std::exp(dice(-0.7f, 0.7f));
+					const float a = paint(x, y, uint32_t(frame)), v = x < kSign ? std::exp(dice(-3.0f, 3.0f)) : a * light(x, frame) * wide[y / 16u][x / 16u] * noise(0.7f);
 					const size_t i = (size_t(y) * kW + x) * 4;
 					for (size_t k = 0; k < 3; ++k) col[i + k] = Half(v), albedo[i + k] = Half(a);
 				}
@@ -656,9 +658,9 @@ bool OpenRr(Direct3D& gpu, bool set)
 	RunOpenRr(gpu, c, seen, mode, create, evaluate, release);
 	if (gEven)
 	{
-		RunEven(gpu, 0u, 0.6, create, evaluate, release);
-		RunEven(gpu, 8u, 0.6, create, evaluate, release);
-		RunEven(gpu, 3u, 1.0, create, evaluate, release); // between two cells most of the time
+		RunEven(gpu, 0u, 0.55, create, evaluate, release);
+		RunEven(gpu, 8u, 0.7, create, evaluate, release); // half of the cells came into the view less than 6 frames ago
+		RunEven(gpu, 3u, 0.9, create, evaluate, release); // and between two cells most of the time, where less is held
 	}
 	for (int i = 0; i < 80 && seen.gone != seen.made; ++i) Sleep(100);
 	const uint32_t made = gEven ? 7u : 4u;
