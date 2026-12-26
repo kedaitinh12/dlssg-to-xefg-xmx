@@ -5,7 +5,7 @@
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-upscaled] [-frames 1]
 //              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
-//              [-debug] [-gbv] [-turn 0,-6]
+//              [-debug] [-gbv] [-turn 0,-6] [-shadow]
 //
 // -set       a setting by its name in OptiScaler.ini. The dll reads them once, so a run each
 // -status    fails unless the mod's menu says this. It gets as many seconds for that as -settle says: the mod makes and learns things on the side
@@ -22,6 +22,8 @@
 // -parts     how far each part of the interface and what is beside it are from the real picture, and from what else could be there
 // -turn      degrees that the camera turns in a frame, down and to the right, in place of the scene going by in a straight line. The disc and the
 //            interface stay as they are
+// -shadow    a shadow that stands still on the screen while the ground goes through under it, as the one of a car that the camera follows. The motion
+//            vectors are the ground's. How far the frames are from the real ones within 24 pixels of its edge is told, too, and is -better's fourth
 // -debug     Direct3D's debug layer or Vulkan's validation listens, and fails for its errors. -gbv: with Direct3D's checks on the GPU as well
 
 #include "direct3d.h"
@@ -122,7 +124,7 @@ struct Scene
 {
 	int W = 640, H = 360;
 	double pan[2] = { 12.0, 4.0 }, disc[2] = { -16.0, 4.0 };
-	bool names = false, colors = false, alpha = false;
+	bool names = false, colors = false, alpha = false, shadow = false;
 	double turn[2] = {}; // radians in a frame around the camera's axes to the right and down
 	static constexpr double kFov = 1.0; // from the top to the bottom
 
@@ -162,6 +164,8 @@ struct Scene
 		const double cx = W * 0.82 + disc[0] * t, cy = H * 0.42 + disc[1] * t;
 		return (x - cx) * (x - cx) + (y - cy) * (y - cy) < Radius() * Radius();
 	}
+	// How far from the middle of the shadow, 1 at its edge
+	double Shadow(double x, double y) const { return std::hypot((x - W * 0.36) / (W * 0.17), (y - H * 0.68) / (H * 0.14)); }
 	void Color(double x, double y, double t, float* rgb) const
 	{
 		const bool own = InDisc(x, y, t);
@@ -179,6 +183,8 @@ struct Scene
 		rgb[0] = static_cast<float>(base + 0.17 * std::sin(u * 0.31 + 0.9 * std::sin(v * 0.11)) + 0.14 * std::sin(u * 0.047 + v * 0.13));
 		rgb[1] = static_cast<float>(base + 0.16 * std::sin(u * 0.23 + v * 0.17) + 0.14 * std::cos(u * 0.061 - v * 0.09) + (own ? 0.12 : 0.0));
 		rgb[2] = static_cast<float>(base + 0.16 * std::cos(u * 0.19 - v * 0.27) + 0.14 * std::sin(u * 0.071 + v * 0.053) - (own ? 0.12 : 0.0));
+		if (shadow && !own && Shadow(x, y) < 1.0)
+			for (int i = 0; i < 3; ++i) rgb[i] *= 0.4f;
 	}
 	// Letters of 6 x 10 pixels, twelve in each name, all over the scene
 	bool Name(double x, double y, double t) const
@@ -296,13 +302,14 @@ int main(int argc, char** argv)
 		else if (a == "-alpha") scene.alpha = true;
 		else if (a == "-colors") scene.colors = true;
 		else if (a == "-names") scene.names = true;
+		else if (a == "-shadow") scene.shadow = true;
 		else if (a == "-pan") { if (std::sscanf(next(), "%lf,%lf", &scene.pan[0], &scene.pan[1]) != 2) return 2; }
 		else if (a == "-settle") settle = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-before") before = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-save") save = next();
 		else if (a == "-against") against = next();
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
-		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf", &better[0], &better[1], &better[2]);
+		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3]);
 		else if (a == "-status") statuses.push_back(next());
 		else if (a == "-menu") menu = true;
 		else if (a == "-parts") parts = true;
@@ -433,7 +440,7 @@ int main(int argc, char** argv)
 	// The part that is looked at
 	constexpr uint32_t kPairs = 8u;
 	std::vector<uint32_t> all;
-	double away[3]{}, count[3]{}; // everywhere, near the interface, around the disc
+	double away[4]{}, count[4]{}; // everywhere, near the interface, around the disc, around the shadow
 	double part[5][2][5]{};       // [a part of the interface][in it, beside it][the count, from the real picture, from the others below]
 	// How far the frame is from the scene's other moments, by some of its pixels: the nearest one says which moment it shows
 	constexpr int kMoments = 25;
@@ -479,6 +486,12 @@ int main(int argc, char** argv)
 					away[0] += d; count[0] += 1.0;
 					if (nearUi) { away[1] += d; count[1] += 1.0; }
 					if (around && !nearUi) { away[2] += d; count[2] += 1.0; }
+					if (scene.shadow && !nearUi && !around)
+					{
+						bool in = false, out = false;
+						for (const auto& [ox, oy] : { std::pair{ 0, 0 }, { -24, 0 }, { 24, 0 }, { 0, -24 }, { 0, 24 } }) (scene.Shadow(x + ox, y + oy) < 1.0 ? in : out) = true;
+						if (in && out) { away[3] += d; count[3] += 1.0; }
+					}
 					if (!parts) continue;
 					int of = scene.Part(x, y, t);
 					const bool beside = of == 0;
@@ -501,9 +514,10 @@ int main(int argc, char** argv)
 				}
 		}
 	}
-	for (int i = 0; i < 3; ++i) away[i] /= (std::max)(count[i], 1.0);
+	for (int i = 0; i < 4; ++i) away[i] /= (std::max)(count[i], 1.0);
 	bool ok = failures == 0u;
 	std::printf("from the real picture: %.2f of 1023 everywhere, %.2f near the interface, %.2f around the disc (%u game frames to settle)\n", away[0], away[1], away[2], shown);
+	if (scene.shadow) std::printf("around the shadow: %.2f\n", away[3]);
 
 	if (parts)
 		for (int of = 1; of < (scene.names ? 5 : 4); ++of)
@@ -560,10 +574,10 @@ int main(int argc, char** argv)
 		}
 		if (f) std::fclose(f);
 	}
-	for (int i = 0; i < 3; ++i)
+	for (int i = 0; i < 4; ++i)
 		if (better[i] >= 0.0 && away[i] > better[i])
 		{
-			std::printf("FAIL: %.2f away %s, more than %.2f\n", away[i], i == 0 ? "everywhere" : i == 1 ? "near the interface" : "around the disc", better[i]);
+			std::printf("FAIL: %.2f away %s, more than %.2f\n", away[i], i == 0 ? "everywhere" : i == 1 ? "near the interface" : i == 2 ? "around the disc" : "around the shadow", better[i]);
 			ok = false;
 		}
 

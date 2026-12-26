@@ -28,7 +28,8 @@ cbuffer SharpQuadsParams : register(b0)
     float4 flowFrame;   // DeltaFlow.hlsli
     uint4 pad0;
     uint turn;          // word 56, DeltaTurn.hlsli
-    uint3 pad1;
+    uint stills;        // word 57: not 0 for what stands still on the screen (StillShadows)
+    uint2 pad1;
     uint mapStride;     // word 60
     uint mapRows;       // word 61
     uint tilesX;        // word 62
@@ -65,6 +66,9 @@ RWByteAddressBuffer hudMask : register(u13);
 #endif
 SamplerState bilinear : register(s0);
 
+#ifndef STILLS
+#define STILLS stills
+#endif
 #define INVERSE_SIZE size.zw
 #define CELLS motionOrigin.zw
 #define MOTION_SCALE motionScale.xy
@@ -322,6 +326,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     float3 movedMean = float3(0.0f, 0.0f, 0.0f);
     float movedError = 0.0f;
     float largest = 0.0f;
+    float2 bright = float2(0.0f, 0.0f); // of the two moved frames here
 
     [branch]
     if (!moves)
@@ -440,6 +445,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             result[i] = b + (wm[i] + detail) * apart - 0.2f * detail * (sum0 - sum1);
             movedMean += lerp(sum1, sum0, wm[i]) * 0.05f;
         }
+        bright = float2(dot(s0[1][1] + s0[1][2] + s0[2][1] + s0[2][2], Luma), dot(s1[1][1] + s1[1][2] + s1[2][1] + s1[2][2], Luma)) * 0.25f;
     }
 
 #ifdef HUD
@@ -574,6 +580,41 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #else
             result[i] = BLEND(result[i], s, lerp(w, 1.0f, toWarps * smoothstep(0.3f, 0.7f, w)));
 #endif
+        }
+    }
+
+    // What stands still on the screen while the ground goes through under it: the shadow of the car that the camera follows, or a reflection. The vectors
+    // are the ground's, so the two moved frames have its edge at two places. Where they differ in brightness and the two unmoved ones don't, those are right.
+    // After Vodka's idea (its patch is FSR 3's, this isn't from it): only where a frame is a sixty-fourth of the picture's height and more from the next
+    [branch]
+    if (STILLS != 0u && moves && dot(move, move) * timeSpan * timeSpan * 4096.0f > float(limit.y * limit.y))
+    {
+        const float differ = abs(bright.x - bright.y) / max(max(bright.x, bright.y), 0.02f);
+        [branch]
+        if (differ > 0.08f)
+        {
+            float3 sA[4], sB[4];
+            float2 sum = float2(0.0f, 0.0f);
+            float apart = 0.0f;
+            [unroll]
+            for (int j = -1; j < 3; ++j)
+                [unroll]
+                for (int i = -1; i < 3; ++i)
+                {
+                    const int3 p = int3(clamp(int2(q.xy) + int2(i, j), int2(0, 0), int2(limit.xy) - 1) + int2(source.zw), 0);
+                    const float3 a = stillA.Load(p).xyz, b = stillB.Load(p).xyz;
+                    const float2 l = float2(dot(a, Luma), dot(b, Luma));
+                    sum += l;
+                    apart += abs(l.x - l.y);
+                    if (i >= 0 && i < 2 && j >= 0 && j < 2)
+                    {
+                        sA[i + 2 * j] = a;
+                        sB[i + 2 * j] = b;
+                    }
+                }
+            const float stands = apart / max(max(sum.x, sum.y), 0.32f);
+            const float leans = smoothstep(0.08f, 0.30f, differ) * (1.0f - smoothstep(0.4f, 0.9f, stands / differ));
+            EACH result[i] = lerp(result[i], BLEND(sA[i], sB[i], wm[i]), leans);
         }
     }
 
