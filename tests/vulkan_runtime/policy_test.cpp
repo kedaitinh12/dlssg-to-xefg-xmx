@@ -6742,6 +6742,17 @@ int main()
 						}
 					CHECK(conv);
 					CHECK(unet);
+					// The smaller U-Net's sizes: even, never larger than whole, and no more than one pixel away from the share that they are
+					bool smaller = true;
+					for (uint32_t n = 4u; n <= 2160u; ++n)
+						for (const int32_t s : { 1, 2 })
+						{
+							const uint32_t is = ScaledUNetSize(n, s), four = n * (s == 1 ? 3u : 2u);
+							smaller = smaller && is % 2u == 0u && is <= n && is * 4u + 4u >= four && is * 4u <= four + 4u;
+						}
+					CHECK(smaller);
+					CHECK(ScaledUNetSize(960u, 1) == 720u && ScaledUNetSize(540u, 1) == 406u && ScaledUNetSize(960u, 2) == 480u && ScaledUNetSize(540u, 2) == 270u);
+					CHECK(ScaledUNetSize(541u, 0) == 541u && ScaledUNetSize(541u, 3) == 541u && ScaledUNetSize(1u, 2) == 1u);
 					const uint8_t blob[4]{};
 					uint32_t filled = 0u;
 					for (uint32_t i = 0u; i < xefg_dp4a_fast::kItemCount; ++i)

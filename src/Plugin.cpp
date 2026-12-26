@@ -1553,6 +1553,30 @@ namespace
 					: "Same image. Only for DP4A Performance. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies immediately.");
 			}
 
+			// 3f. The U-Net at a part of its size (DX12, dot product kernels)
+			if (isD3D12)
+			{
+				static const char* const ScaleNames[] = { "Whole", "3/4", "1/2" };
+				int32_t scale = std::clamp(Plugin::options.unetScale.load(std::memory_order_relaxed), 0, 2);
+				if (api->Combo("Size of the U-Net (DX12)", &scale, ScaleNames, 3, nullptr))
+				{
+					Plugin::options.unetScale = std::clamp(scale, 0, 2);
+					xefg_dp4a_port::SetUNetScale(scale);
+					api->SetInt(self, "UNetScale", std::clamp(scale, 0, 2));
+					NotifySettingChanged(NoticeKind::LiveSaved, "Size of the U-Net");
+				}
+				if (const auto ran = xefg_dp4a_port::GetUNetSizes(); scale != 0)
+				{
+					api->SameLine();
+					api->Text(ran.width == 0u ? "off: needs_dp4a_performance" : ran.width == ran.fullWidth && ran.height == ran.fullHeight ? "off: whole on this path"
+						: std::format("on: {}x{} of {}x{}", ran.width, ran.height, ran.fullWidth, ran.fullHeight).c_str());
+				}
+				HelpMarker("Only for DP4A Performance. The largest part of the network, which puts the two moved pictures together, runs on a\n"
+						   "smaller picture: at 3/4 it has about half the pixels, at 1/2 a quarter. For slow graphics cards, in\n"
+						   "games that give a picture without their interface (Cleaner UI's line says so): the frames stay as good at 3/4 there.\n"
+						   "In others thin lines and letters of the interface waver. Applies at once.");
+			}
+
 			// 4. Warp colors in composition (Vulkan)
 			{
 				int envOpt = 0;
@@ -2674,7 +2698,7 @@ namespace
 		if (api->Button("Reset Defaults"))
 		{
 			static const char* const kAllKeys[] = {
-				"NetworkPath", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
+				"NetworkPath", "UNetScale", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
@@ -2723,6 +2747,8 @@ namespace
 			ApplyNvDlss();
 			Plugin::options.columnSplatD3d12 = false;
 			Plugin::options.composeWave32 = false;
+			Plugin::options.unetScale = 0;
+			xefg_dp4a_port::SetUNetScale(0);
 			Plugin::options.fastNetworksD3d12 = false;
 			xefg_dp4a_port::ConfigureFastNetworks(false, {});
 			Plugin::options.cudaChain = false;
@@ -3466,6 +3492,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.opticalComposeD3d12 = getBoolSetting("OpticalComposeD3D12", Plugin::options.opticalComposeD3d12);
 	Plugin::options.columnSplatD3d12 = getBoolSetting("ColumnSplatD3D12", Plugin::options.columnSplatD3d12);
 	Plugin::options.composeWave32 = getBoolSetting("ComposeWave32", Plugin::options.composeWave32);
+	Plugin::options.unetScale = std::clamp(getIntSetting("UNetScale", 0), 0, 2);
+	xefg_dp4a_port::SetUNetScale(Plugin::options.unetScale);
 	Plugin::options.fastNetworksD3d12 = getBoolSetting("FastNetworksD3D12", Plugin::options.fastNetworksD3d12);
 	Plugin::options.cudaChain = getBoolSetting("CudaChain", Plugin::options.cudaChain);
 	Plugin::options.sharpMotion = getBoolSetting("SharpMotion", Plugin::options.sharpMotion);
