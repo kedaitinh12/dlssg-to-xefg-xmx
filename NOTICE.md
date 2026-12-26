@@ -176,6 +176,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - That they take every output size, 8-bit outputs, depth that isn't inverted (`NORMAL_DEPTH`) and motion vectors of the output's size (`FULL_MOTION`)
   follows **Valarck82/Delta-FG** Build 70 (GPL-3.0). `third_party/delta_fg/DeltaFlowMap.hlsl`, the `MODEL16` path of `DeltaWarpMap.hlsl` and
   `flowMoved()` in `DeltaFlow.hlsli`, which do the same for XeFG's model 16, are this mod's own; the rest of `DeltaFlow.hlsli` was in the compositions.
+- `third_party/delta_fg/DeltaTurn.glsl`, `DeltaTurn.hlsli` and what the other shaders do with `TURNS` or the word of a turn (generated frames along the
+  camera's turn, `src/CurvedFrames.h`) are this mod's own. The `*Turn.spv` are the Vulkan shaders above with `TURNS`; those without it are unchanged.
 
 ### ColumnSplat (Delta-FG)
 - `third_party/delta_fg/DeltaSplat.comp`, the `COLUMNS` path in `third_party/delta_fg/DeltaMotionMap.comp`,

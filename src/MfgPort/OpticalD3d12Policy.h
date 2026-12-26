@@ -212,6 +212,9 @@ namespace OpticalD3d12Policy
 		out64[61] = OpticalMapRows(w[13]);
 	}
 
+	// Where both of those constant buffers have how the camera turned (DeltaTurn.hlsli): 0 leaves them as they are
+	inline constexpr uint32_t kTurnAt = 56u;
+
 	// Spec §2.3 & §4.5 (and DX12 r2 §2.4): 256-byte (64-word) CBV for D12ComposeMap / D12ComposeQuads / D12SharpQuads.
 	// Words 18..19 hold cols row stride (w[16] + 1) and rows (w[17]); words 62..63 hold tilesX/tilesY.
 	inline void PackD3d12ComposeMapCbv(const uint32_t c[18], const uint32_t w[51], uint32_t out64[64], bool model16 = false) noexcept

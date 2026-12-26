@@ -41,6 +41,14 @@ layout(set = 0, binding = 31) uniform texture2D noise;
 #define MOTION_ORIGIN pc.motionOrigin.xy
 #define MOVE pc.cells.zw
 #include "DeltaMotionMap.glsl"
+#ifdef TURNS // a change of this mod: the frames go along the camera's turn, by the word that is 0 in the ones without this
+#define TURN pc.flowLast.w
+#define TURN_TIME (pc.flowStep.w / (1.0 - pc.flowStep.w))
+#include "DeltaTurn.glsl"
+#define HERE(i) turned[i]
+#else
+#define HERE(i) vec2(PIXEL(here, i))
+#endif
 spirv_instruction (extensions = ["SPV_KHR_integer_dot_product"], capabilities = [6019, 6018], id = 4450)
 uint sdot(uint a, uint b, spirv_literal uint packedFormat);
 vec3 movedA(vec2 here, vec2 v) { return textureLod(sampler2D(warpA, bilinear), (here + (pc.flowStep.w / (1.0 - pc.flowStep.w)) * v * MOVE) * pc.inverse.xy, 0.0).xyz; }
@@ -100,8 +108,17 @@ void main()
     }
     vec3 s[4], o[4], m[4];
     EACH { w[3][i] = weight(n, i, 3u); s[i] = BLEND(sA[i], sB[i], w[3][i]); }
-    EACH mA[i] = movedA(vec2(PIXEL(here, i)), v[i]);
-    EACH mB[i] = movedB(vec2(PIXEL(here, i)), v[i]);
+#ifdef TURNS
+    vec2 turned[4]; // the pixels, each one where the straight line would have it
+    EACH turned[i] = vec2(PIXEL(here, i));
+    [[branch]] if (TURN != 0u) EACH
+    {
+        turned[i] += turnedBy(turned[i], -(1.0 + TURN_TIME) * MOVE * v[i]);
+        op[i] += pc.inverse * turnedBy(vec2(PIXEL(here, i)), op[i].zw / pc.inverse.zw - op[i].xy / pc.inverse.xy).xyxy;
+    }
+#endif
+    EACH mA[i] = movedA(HERE(i), v[i]);
+    EACH mB[i] = movedB(HERE(i), v[i]);
     EACH oA[i] = textureLod(sampler2D(warpA, bilinear), op[i].xy, 0.0).xyz;
     EACH oB[i] = textureLod(sampler2D(warpB, bilinear), op[i].zw, 0.0).xyz;
     EACH { w[0][i] = weight(n, i, 0u); w[1][i] = weight(n, i, 1u); w[2][i] = weight(n, i, 2u); w[4][i] = weight(n, i, 4u); }
