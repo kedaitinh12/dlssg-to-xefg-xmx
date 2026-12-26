@@ -1,0 +1,58 @@
+# DXC 1.10.2611, and the DXIL of third_party/delta_fg made with it, in place of the repository's
+name: Delta-FG's DXIL
+description: Downloads DXC 1.10.2611 and makes the DXIL of third_party/delta_fg from its HLSL
+
+outputs:
+  exe:
+    description: DXC's path
+    value: ${{ steps.dxc.outputs.exe }}
+  changed:
+    description: true if the repository lacks some of the files, or has older ones
+    value: ${{ steps.dxil.outputs.changed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Download DXC 1.10
+      id: dxc
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        $headers = @{ "User-Agent" = "dlssg-to-xefg-ci" }
+        if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $env:GH_TOKEN" }
+        $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/microsoft/DirectXShaderCompiler/releases?per_page=15" -Headers $headers
+        $rel = $releases | Where-Object { $_.tag_name -like "v1.10.2611*" } | Select-Object -First 1
+        if (-not $rel) { throw "DXC v1.10.2611 release not found" }
+        $asset = $rel.assets | Where-Object { $_.name -match "^dxc_.*\.zip$" -and $_.name -notmatch "arm64" } | Select-Object -First 1
+        if (-not $asset) { throw "No Windows x64 dxc zip in $($rel.tag_name)" }
+        $zip = Join-Path $env:RUNNER_TEMP "dxc110.zip"
+        $dir = Join-Path $env:RUNNER_TEMP "dxc110"
+        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -Headers $headers
+        Expand-Archive -Path $zip -DestinationPath $dir -Force
+        $exe = Get-ChildItem $dir -Recurse -Filter dxc.exe | Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1 -ExpandProperty FullName
+        if (-not $exe) { throw "dxc.exe not found in $($asset.name)" }
+        $dxilDll = Join-Path (Split-Path $exe -Parent) "dxil.dll"
+        if (-not (Test-Path -LiteralPath $dxilDll -PathType Leaf)) { throw "dxil.dll not found next to $exe" }
+        Write-Host "DXC $($rel.tag_name): $exe"
+        "exe=$exe" >> $env:GITHUB_OUTPUT
+
+    - name: Build the DXIL
+      id: dxil
+      shell: pwsh
+      env:
+        DXC110: ${{ steps.dxc.outputs.exe }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        foreach ($set in "--build-dxil", "--build-warp-variants-dxil", "--build-d3d12-optical", "--build-d3d12-column-sharp", "--build-d3d12-tier4", "--build-d3d12-wave32", "--build-d3d12-networks") {
+          python tools/BuildDeltaWarp.py $set --dxc $env:DXC110
+          if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py $set failed" }
+        }
+        $older = @(git status --porcelain -- third_party/delta_fg | Where-Object { $_ -match '\.dxil$' })
+        if ($LASTEXITCODE -ne 0) { throw "git status failed" }
+        if ($older.Count) {
+          "changed=true" >> $env:GITHUB_OUTPUT
+          $older | ForEach-Object { Write-Host "  $_" }
+          Write-Host "::warning::$($older.Count) DXIL files are missing from third_party/delta_fg or older than their HLSL. The package has this run's. Artifact 'delta-fg-dxil' has them with their manifest, for builds without DXC 1.10."
+        }

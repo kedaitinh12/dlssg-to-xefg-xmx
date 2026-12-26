@@ -1651,11 +1651,13 @@ assert "Allow Tier 4 in Auto (Experimental)" in pl_cpp, "DX-G: Allow Tier 4 in A
 colw = od_cpp[od_cpp.index("void BuildColSharpPsosWorker("):]
 assert 0 < colw.index("ArmCrashLatchLocked();") < colw.index('createPso("D12SplatClear", gRt.blobs.splatClear'), "DX-C: arm the latch before the PSOs"
 
-# 12.5c The package has the DXIL that the run made of the HLSL, all of it, and the checks run on what the package has
+# 12.5c The package has the DXIL that the run made of the HLSL, all of it, and the checks in the job beside run on what the same action makes
 steps = (root / ".github/workflows/build.yml").read_text(encoding="utf-8").split("\n      - name: ")
 at = lambda name: next(i for i, s in enumerate(steps) if s.startswith(name))
-built, packed = steps[at("Build Delta-FG's DXIL from HLSL")], steps[at("Vulkan models")]
-assert at("Download DXC 1.10") < at("Build Delta-FG's DXIL from HLSL") < at("Vulkan models"), "CI: build the DXIL before it's copied"
+built, packed = (root / ".github/actions/delta-fg-dxil/action.yml").read_text(encoding="utf-8"), steps[at("Vulkan models")]
+makes = [i for i, s in enumerate(steps) if "uses: ./.github/actions/delta-fg-dxil" in s]
+assert len(makes) == 2 and makes[0] < at("Vulkan models") < at("All of Delta-FG's shaders are in the package") < makes[1] < at("Verify W1b"), \
+    "CI: build the DXIL before it's copied, look at all of the package, and make it for the checks"
 for what in ("--build-dxil", "--build-warp-variants-dxil", "--build-d3d12-optical", "--build-d3d12-column-sharp", "--build-d3d12-tier4", "--build-d3d12-wave32"):
     assert f'"{what}"' in built, f"CI: {what} is missing"
 for what in ("--require-d3d12-optical", "--require-warp-variants-dxil", "--require-d3d12-column-sharp", "--require-d3d12-tier4", "--require-d3d12-wave32"):
