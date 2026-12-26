@@ -1559,19 +1559,19 @@ namespace
 					: "Same image. Only for DP4A Performance. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies immediately.");
 			}
 
-			// 3f. Model 16's U-Net by DP4A Performance's kernels
+			// 3f. Model 16's networks by DP4A Performance's kernels
 			{
 				bool unet16 = Plugin::options.model16UNet.load(std::memory_order_relaxed);
-				if (api->Checkbox("Faster U-Net for the XMX model", &unet16))
+				if (api->Checkbox("Faster networks for the XMX model", &unet16))
 				{
 					Plugin::options.model16UNet.store(unet16, std::memory_order_relaxed);
 					api->SetBool(self, "Model16UNet", unet16);
-					NotifySettingChanged(NoticeKind::LiveSaved, "Faster U-Net for the XMX model");
+					NotifySettingChanged(NoticeKind::LiveSaved, "Faster networks for the XMX model");
 				}
 				api->SameLine();
-				api->Text(!unet16 ? "off" : xefg_dp4a_port::GetUNetModel() == xefg_network_port::kPortedXmxModel ? "on" : isD3D12 && xefg_wmma::HasAmdMatrixCores() ? "off: amd_unet_chain" : !isD3D12 && xefg_cuda::CoopMatrixActive() ? "off: matrix_cores" : "off: no frame yet, or this graphics card can't");
-				HelpMarker("Same image. For the paths that run XeFG's XMX model (16) on RX 6000, RTX and other graphics cards: the largest part of its network\n"
-						   "goes through buffers in one go, by the kernels that DP4A Performance has, instead of XeFG's twelve steps through textures. RX 7000\n"
+				api->Text(!unet16 ? "off" : xefg_dp4a_port::GetUNetModel() == xefg_network_port::kPortedXmxModel ? (xefg_dp4a_port::PortedParts() == 3u ? "on" : "on, the U-Net alone") : isD3D12 && xefg_wmma::HasAmdMatrixCores() ? "off: amd_unet_chain" : !isD3D12 && xefg_cuda::CoopMatrixActive() ? "off: matrix_cores" : "off: no frame yet, or this graphics card can't");
+				HelpMarker("Same image. For the paths that run XeFG's XMX model (16) on RX 6000, RTX and other graphics cards: its two motion networks and\n"
+						   "its U-Net go through buffers, by the kernels that DP4A Performance has, instead of XeFG's 34 steps through textures. RX 7000\n"
 						   "and 9000 have their own, and so has every card with matrix cores on Vulkan. Nobody has measured yet how much faster it is: dlssg_to_xefg_measure.txt with model16_unet does. Applies at once.");
 			}
 

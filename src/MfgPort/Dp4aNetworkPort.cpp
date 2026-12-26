@@ -29,6 +29,7 @@
 #include "Dp4aShaders/PortConvLinAlgK32EmuRtx50.h"
 #include "Dp4aShaders/PortConvLinAlgK32Rtx50.h"
 #include "Dp4aShaders/PortDotDxil.h"
+#include "Dp4aShaders/PortHead16.h"
 #include "Dp4aShaders/PortLinAlgK32Emu.h"
 #include "Dp4aShaders/PortRefine.h"
 #include "Dp4aShaders/PortRefineDot.h"
@@ -58,6 +59,8 @@ inline constexpr uint8_t PortRepackParams[4]{};
 inline constexpr uint8_t PortRepackHead[4]{};
 inline constexpr uint8_t PortRepackHeadBias[4]{};
 inline constexpr uint8_t PortRepack16432[4]{};
+inline constexpr uint8_t PortHead16[4]{};
+inline constexpr uint8_t PortRepackHead16[4]{};
 inline constexpr uint8_t PortRepackUNet[4]{};
 inline constexpr uint8_t PortRepackUNetK32[4]{};
 inline constexpr uint8_t PortRepackUNetParams[4]{};
@@ -129,7 +132,9 @@ namespace
 using Microsoft::WRL::ComPtr;
 
 constexpr uint32_t kParts = xefg_dp4a_perf::kDotPortTotalParts; // 0=coarse, 1=refine, 2=unet
-constexpr uint32_t kFlowLayers = 9u;
+constexpr uint32_t kMostFlowLayers = 11u;
+// Of either flow network: its input's layer, one of stride 2, 3x3 convs and its head, eight of them for model 16 and six for model 18
+constexpr uint32_t FlowLayers(int32_t model) noexcept { return model == xefg_network_port::kPortedXmxModel ? 11u : 9u; }
 constexpr uint32_t kUNetLayers = 12u;
 
 enum class Layer : uint8_t
@@ -183,6 +188,18 @@ constexpr Known kKnownShaders[] = {
 	{ 23508, 0xce3d0c05362738f7ULL, Layer::RefineDown, 131072 },
 	{ 23912, 0xadd67a1f7bdd508aULL, Layer::RefineConv, 65536 },
 	{ 23912, 0xacdcb7bf292678d8ULL, Layer::RefineConv, 131072 },
+	// Model 16's flow networks, which have the programs with 131072 of the middle layers in common with model 18's. The clamp is 2^31 / 2^shift
+	// everywhere, as it is in cuda_layers.h
+	{ 9204,  0x5e189d8a81460728ULL, Layer::CoarseIn,   131072 },
+	{ 15788, 0x7f4199616a67be6dULL, Layer::CoarseDown, 65536 },
+	{ 15948, 0x81e9a5303a944296ULL, Layer::CoarseConv, 262144 },
+	{ 15948, 0xf50bdd3c5aa3bb06ULL, Layer::CoarseConv, 524288 },
+	{ 7332,  0x497868e3a255bc4aULL, Layer::CoarseHead, 131072 },
+	{ 20372, 0x5cf8f2083ee5c33eULL, Layer::RefineIn,   131072 },
+	{ 26164, 0xbd23d6b85a99917bULL, Layer::RefineConv, 131072 },
+	{ 26164, 0xee61bd0be41f0940ULL, Layer::RefineConv, 262144 },
+	{ 6848,  0xe534f9caaeda6089ULL, Layer::RefineHead, 65536 },
+	// The U-Net, the same programs for both models
 	{ 47728, 0xe1baf9b34c7b55d1ULL, Layer::UNet0,      0 },
 	{ 53304, 0xc186d009be4ccbd1ULL, Layer::UNet1,      0 },
 	{ 54196, 0x10c80c9b41dc5a1fULL, Layer::UNet2,      0 },
@@ -1016,13 +1033,12 @@ const std::vector<uint32_t>* Constants(const Capture& c) noexcept
 	return nullptr;
 }
 
-bool AllConstants(const std::vector<Capture>& c, const std::vector<uint32_t>* (&k)[kFlowLayers],
-	const uint32_t (&count)[kFlowLayers]) noexcept
+bool AllConstants(const std::vector<Capture>& c, const std::vector<uint32_t>* (&k)[kMostFlowLayers]) noexcept
 {
-	for (uint32_t i = 0; i < kFlowLayers; ++i)
+	for (size_t i = 0; i < c.size(); ++i)
 	{
 		k[i] = Constants(c[i]);
-		if (!k[i] || k[i]->size() < count[i])
+		if (!k[i] || k[i]->size() < (i == 0 ? 12u : i + 1 == c.size() ? 9u : 11u))
 			return false;
 	}
 	return true;
@@ -1143,34 +1159,70 @@ void RecordConv(const Recording& r, const Kernel& kernel, ConvKind kind, int siz
 
 enum class Result : uint8_t { Failed, NotReady, Done };
 
+// Model 16's heads, twelve outputs of the last layer alone (PortCoarse.hlsl, KIND 4). blocks: that one's channels / 16
+constexpr uint32_t kHead16Outputs = 12u;
+
+bool RepackHead16(const Recording& r, Part& part, uint32_t head, uint32_t blocks)
+{
+	const auto w = Descriptor(r.captured[head], kSrv, 1u), bias = Descriptor(r.captured[head], kSrv, 2u);
+	const uint32_t dwords = kHead16Outputs * blocks * 4u;
+	if (!w.ptr || !bias.ptr || !CreateLayer(part, head, dwords * 4ULL, kHead16Outputs * 4ULL))
+		return false;
+	Repack(r, K(PortRepackHead16), part.weights[head].Get(), dwords, kHead16Outputs, blocks * 4u, 0, w);
+	Repack(r, K(PortRepackHeadBias), part.params[head].Get(), kHead16Outputs, kHead16Outputs, 0, 0, bias);
+	return true;
+}
+
+void RecordHead16(const Recording& r, const Part& part, uint32_t head, uint32_t blocks, D3D12_GPU_DESCRIPTOR_HANDLE out, bool third) noexcept
+{
+	const auto& c = r.captured[head];
+	const auto& k = *Constants(c);
+	const auto& in = part.tensors[head - 1u];
+	// XeFG's threads, 8 x 8 a group, as far as its grid of cells goes: two by two of them a pixel
+	const uint32_t gx = (std::min)(c.groups[0] * 8u, k[2] / 2u), gy = (std::min)(c.groups[1] * 8u, k[5] / 2u);
+	Use(r, K(PortHead16));
+	const uint32_t ch[12] = { in.width, in.height, k[2], k[7], k[8], in.padded, blocks, c.shader->clamp, gx, gy, third ? 1u : 0u, 0 };
+	r.orig.setConstants(r.list, 0, 12, ch, 0);
+	r.orig.setRootUav(r.list, 1, in.buffer->GetGPUVirtualAddress());
+	r.orig.setRootSrv(r.list, 2, part.weights[head]->GetGPUVirtualAddress());
+	r.orig.setRootSrv(r.list, 3, part.params[head]->GetGPUVirtualAddress());
+	r.orig.setRootTable(r.list, 4, out);
+	r.orig.dispatch(r.list, (gx * gy * 4u + 63u) / 64u, 1, 1);
+	UavBarrier(r);
+}
+
 bool RepackCoarse(const Recording& r, const std::vector<Capture>& c, bool k32)
 {
 	auto& part = gPort.coarse;
-	for (uint32_t i = 0; i < kFlowLayers; ++i)
+	const bool model16 = r.cfg.model == xefg_network_port::kPortedXmxModel;
+	const uint32_t head = static_cast<uint32_t>(c.size()) - 1u;
+	if (model16 && !RepackHead16(r, part, head, 14u))
+		return false;
+	for (uint32_t i = 0; i < head + (model16 ? 0u : 1u); ++i)
 	{
 		const auto& l = c[i];
-		const auto w = Descriptor(l, kSrv, i == 8u ? 2u : 1u);
-		const auto bias = Descriptor(l, kSrv, i == 8u ? 3u : 2u);
+		const auto w = Descriptor(l, kSrv, i == head ? 2u : 1u);
+		const auto bias = Descriptor(l, kSrv, i == head ? 3u : 2u);
 		const auto neg = Descriptor(l, kSrv, 3u);
-		if (!w.ptr || !bias.ptr || (i < 8u && !neg.ptr))
+		if (!w.ptr || !bias.ptr || (i < head && !neg.ptr))
 			return false;
 
-		const uint32_t cout = i == 0u ? 128u : i == 8u ? 20u : 224u;
+		const uint32_t cout = i == 0u ? 128u : i == head ? 20u : 224u;
 		const uint32_t chunks = i == 1u ? 7u : 14u;
-		const uint64_t weightBytes = i == 0u ? 128ULL * 9 * 4 : i == 8u ? 20ULL * 56 * 4 :
+		const uint64_t weightBytes = i == 0u ? 128ULL * 9 * 4 : i == head ? 20ULL * 56 * 4 :
 			static_cast<uint64_t>(cout) * chunks * (k32 ? 6ULL * 32 : 9ULL * 16);
-		if (!CreateLayer(part, i, weightBytes, i == 8u ? 20ULL * 4 : static_cast<uint64_t>(cout) * 8))
+		if (!CreateLayer(part, i, weightBytes, i == head ? 20ULL * 4 : static_cast<uint64_t>(cout) * 8))
 			return false;
 
 		const uint32_t dwords = static_cast<uint32_t>(weightBytes / 4);
 		if (i == 0u)
 			Repack(r, K(PortRepack6468), part.weights[i].Get(), dwords, cout, 0, 0, w);
-		else if (i == 8u)
+		else if (i == head)
 			Repack(r, K(PortRepackHead), part.weights[i].Get(), dwords, cout, 0, 0, w);
 		else
 			Repack(r, K(k32 ? PortRepackConvK32 : PortRepackConv), part.weights[i].Get(), dwords, cout, chunks, 8, w);
 
-		if (i == 8u)
+		if (i == head)
 			Repack(r, K(PortRepackHeadBias), part.params[i].Get(), 20, 20, 0, 0, bias);
 		else
 			Repack(r, K(PortRepackParams), part.params[i].Get(), cout, cout, 0, 0, bias, neg);
@@ -1186,10 +1238,12 @@ Result RecordCoarse(Recording& r)
 		return Result::Failed;
 
 	const auto& c = r.captured;
-	const std::vector<uint32_t>* k[kFlowLayers]{};
+	const std::vector<uint32_t>* k[kMostFlowLayers]{};
+	const bool model16 = r.cfg.model == xefg_network_port::kPortedXmxModel;
+	const uint32_t head = static_cast<uint32_t>(c.size()) - 1u; // the layer, so one more than its input's
 	const auto features = Descriptor(c[0], kSrv, 0);
-	const auto flow = Descriptor(c[8], kUav, 0);
-	if (!AllConstants(c, k, { 12, 11, 11, 11, 11, 11, 11, 11, 9 }) || !features.ptr || !flow.ptr)
+	const auto flow = Descriptor(c[head], kUav, 0);
+	if (!AllConstants(c, k) || !features.ptr || !flow.ptr)
 		return Result::Failed;
 
 	const auto& k0 = *k[0];
@@ -1210,9 +1264,9 @@ Result RecordCoarse(Recording& r)
 			? LinAlgConvBlob(r.cfg, ConvKind::In224, sizeClass)
 			: Blob{ DotConv(ConvKind::In224, sizeClass).blob, DotConv(ConvKind::In224, sizeClass).size };
 	const auto readyState = Ready(device.Get(), {
-		B(PortCoarseIn), B(PortCoarseHead), B(PortRepack6468),
+		B(PortCoarseIn), model16 ? B(PortHead16) : B(PortCoarseHead), B(PortRepack6468),
 		k32 ? B(PortRepackConvK32) : B(PortRepackConv),
-		B(PortRepackParams), B(PortRepackHead), B(PortRepackHeadBias),
+		B(PortRepackParams), model16 ? B(PortRepackHead16) : B(PortRepackHead), B(PortRepackHeadBias),
 		convDown, conv
 	}, xefg_dp4a_perf::kDotPortPartCoarse, r.cfg.readVulkanVariant);
 	if (readyState == ReadyState::NotReady)
@@ -1228,7 +1282,7 @@ Result RecordCoarse(Recording& r)
 	auto& t = part.tensors;
 	if (!EnsureTensor(t[0], w0, h0, 128))
 		return Result::Failed;
-	for (uint32_t i = 1; i < 8; ++i)
+	for (uint32_t i = 1; i < head; ++i)
 	{
 		if (!EnsureTensor(t[i], w1, h1, 224))
 			return Result::Failed;
@@ -1244,15 +1298,15 @@ Result RecordCoarse(Recording& r)
 		if (linAlg)
 		{
 			std::snprintf(buf, sizeof(buf),
-				"\"part\":\"coarse\",\"backend\":\"linalg\",\"shape\":\"%s\",\"tuning\":\"%s\",\"in\":\"%ux%u\",\"mid\":\"%ux%u\",\"out\":\"%ux%u\"",
-				xefg_network_port::LinAlgShapeName(r.cfg.linAlgShape), r.cfg.linAlgRtx50 ? "rtx50" : "rtx30",
+				"\"part\":\"coarse\",\"model\":%d,\"backend\":\"linalg\",\"shape\":\"%s\",\"tuning\":\"%s\",\"in\":\"%ux%u\",\"mid\":\"%ux%u\",\"out\":\"%ux%u\"",
+				r.cfg.model, xefg_network_port::LinAlgShapeName(r.cfg.linAlgShape), r.cfg.linAlgRtx50 ? "rtx50" : "rtx30",
 				k0[2], k0[3], w0, h0, w1, h1);
 		}
 		else
 		{
 			std::snprintf(buf, sizeof(buf),
-				"\"part\":\"coarse\",\"backend\":\"dot\",\"api\":\"%s\",\"in\":\"%ux%u\",\"mid\":\"%ux%u\",\"out\":\"%ux%u\",\"wave\":%u",
-				r.cfg.vulkan ? "vulkan" : "d3d12", k0[2], k0[3], w0, h0, w1, h1, gPort.dotTable ? 64u : 32u);
+				"\"part\":\"coarse\",\"model\":%d,\"backend\":\"dot\",\"api\":\"%s\",\"in\":\"%ux%u\",\"mid\":\"%ux%u\",\"out\":\"%ux%u\",\"wave\":%u",
+				r.cfg.model, r.cfg.vulkan ? "vulkan" : "d3d12", k0[2], k0[3], w0, h0, w1, h1, gPort.dotTable ? 64u : 32u);
 		}
 		EmitLog("dp4a_port_active", buf);
 	}
@@ -1270,7 +1324,7 @@ Result RecordCoarse(Recording& r)
 	r.orig.dispatch(r.list, (w0 * h0 + 63u) / 64u, 128u / 16u, 1);
 	UavBarrier(r);
 
-	for (uint32_t i = 1; i < 8; ++i)
+	for (uint32_t i = 1; i < head; ++i)
 	{
 		const ConvKind kind = (i == 1u) ? ConvKind::Stride2In112 : ConvKind::In224;
 		const Blob& b = (i == 1u) ? convDown : conv;
@@ -1278,17 +1332,22 @@ Result RecordCoarse(Recording& r)
 			part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp);
 	}
 
-	const auto& kh = *k[8];
+	if (model16)
+	{
+		RecordHead16(r, part, head, 14u, flow, true);
+		return Result::Done;
+	}
+	const auto& kh = *k[head];
 	Use(r, K(PortCoarseHead));
-	const uint32_t ch[12] = { t[7].width, t[7].height, kh[2], kh[7], kh[8], t[7].padded, t[1].padded,
-		c[8].shader->clamp, 0, 0, 0, 0 };
+	const uint32_t ch[12] = { t[head - 1u].width, t[head - 1u].height, kh[2], kh[7], kh[8], t[head - 1u].padded, t[1].padded,
+		c[head].shader->clamp, 0, 0, 0, 0 };
 	r.orig.setConstants(r.list, 0, 12, ch, 0);
-	r.orig.setRootUav(r.list, 1, t[7].buffer->GetGPUVirtualAddress());
+	r.orig.setRootUav(r.list, 1, t[head - 1u].buffer->GetGPUVirtualAddress());
 	r.orig.setRootUav(r.list, 2, t[1].buffer->GetGPUVirtualAddress());
-	r.orig.setRootSrv(r.list, 3, part.weights[8]->GetGPUVirtualAddress());
-	r.orig.setRootSrv(r.list, 4, part.params[8]->GetGPUVirtualAddress());
+	r.orig.setRootSrv(r.list, 3, part.weights[head]->GetGPUVirtualAddress());
+	r.orig.setRootSrv(r.list, 4, part.params[head]->GetGPUVirtualAddress());
 	r.orig.setRootTable(r.list, 5, flow);
-	r.orig.dispatch(r.list, kh[2] / 2u * t[7].height, 1, 1);
+	r.orig.dispatch(r.list, kh[2] / 2u * t[head - 1u].height, 1, 1);
 	UavBarrier(r);
 	return Result::Done;
 }
@@ -1296,7 +1355,10 @@ Result RecordCoarse(Recording& r)
 bool RepackRefine(const Recording& r, const std::vector<Capture>& c, bool k32)
 {
 	auto& part = gPort.refine;
-	for (uint32_t i = 0; i < 8; ++i)
+	const uint32_t head = static_cast<uint32_t>(c.size()) - 1u;
+	if (r.cfg.model == xefg_network_port::kPortedXmxModel && !RepackHead16(r, part, head, 4u))
+		return false;
+	for (uint32_t i = 0; i < head; ++i)
 	{
 		const auto w = Descriptor(c[i], kSrv, 1), bias = Descriptor(c[i], kSrv, 2), neg = Descriptor(c[i], kSrv, 3);
 		if (!w.ptr || !bias.ptr || !neg.ptr)
@@ -1328,17 +1390,19 @@ Result RecordRefine(Recording& r)
 		return Result::Failed;
 
 	const auto& c = r.captured;
-	const std::vector<uint32_t>* k[kFlowLayers]{};
+	const std::vector<uint32_t>* k[kMostFlowLayers]{};
+	const bool model16 = r.cfg.model == xefg_network_port::kPortedXmxModel;
+	const uint32_t head = static_cast<uint32_t>(c.size()) - 1u;
 	const auto flow = Descriptor(c[0], kSrv, 0), features = Descriptor(c[0], kSrv, 4);
-	const auto headWeights = Descriptor(c[8], kSrv, 2), headBias = Descriptor(c[8], kSrv, 3);
-	const auto out = Descriptor(c[8], kUav, 0);
-	if (!AllConstants(c, k, { 12, 11, 11, 11, 11, 11, 11, 11, 9 }) || !flow.ptr || !features.ptr ||
+	const auto headWeights = Descriptor(c[head], kSrv, model16 ? 1u : 2u), headBias = Descriptor(c[head], kSrv, model16 ? 2u : 3u);
+	const auto out = Descriptor(c[head], kUav, 0);
+	if (!AllConstants(c, k) || !flow.ptr || !features.ptr ||
 		!headWeights.ptr || !headBias.ptr || !out.ptr)
 		return Result::Failed;
 
 	const auto& k0 = *k[0];
 	const uint32_t w0 = k0[4], h0 = k0[5], w1 = (*k[1])[4], h1 = (*k[1])[5];
-	for (uint32_t i = 2; i < 8; ++i)
+	for (uint32_t i = 2; i < head; ++i)
 	{
 		if ((*k[i])[4] != w1 || (*k[i])[5] != h1)
 			return Result::Failed;
@@ -1361,9 +1425,9 @@ Result RecordRefine(Recording& r)
 			? LinAlgConvBlob(r.cfg, ConvKind::In64, sizeClass)
 			: Blob{ DotConv(ConvKind::In64, sizeClass).blob, DotConv(ConvKind::In64, sizeClass).size };
 	const auto readyState = Ready(device.Get(), {
-		B(PortRefineHead), B(PortRepack16432),
+		model16 ? B(PortHead16) : B(PortRefineHead), B(PortRepack16432),
 		k32 ? B(PortRepackConvK32) : B(PortRepackConv),
-		B(PortRepackParams), refineIn, convDown, conv
+		B(PortRepackParams), model16 ? B(PortRepackHead16) : B(PortRepackParams), model16 ? B(PortRepackHeadBias) : B(PortRepackParams), refineIn, convDown, conv
 	}, xefg_dp4a_perf::kDotPortPartRefine, r.cfg.readVulkanVariant);
 	if (readyState == ReadyState::NotReady)
 		return Result::NotReady;
@@ -1381,7 +1445,7 @@ Result RecordRefine(Recording& r)
 	auto& t = part.tensors;
 	if (!EnsureTensor(t[0], w0, h0, 32))
 		return Result::Failed;
-	for (uint32_t i = 1; i < 8; ++i)
+	for (uint32_t i = 1; i < head; ++i)
 	{
 		if (!EnsureTensor(t[i], w1, h1, 64))
 			return Result::Failed;
@@ -1397,15 +1461,15 @@ Result RecordRefine(Recording& r)
 		if (linAlg)
 		{
 			std::snprintf(buf, sizeof(buf),
-				"\"part\":\"refine\",\"backend\":\"linalg\",\"shape\":\"%s\",\"tuning\":\"%s\",\"in\":\"%ux%u\",\"out\":\"%ux%u\"",
-				xefg_network_port::LinAlgShapeName(r.cfg.linAlgShape), r.cfg.linAlgRtx50 ? "rtx50" : "rtx30",
+				"\"part\":\"refine\",\"model\":%d,\"backend\":\"linalg\",\"shape\":\"%s\",\"tuning\":\"%s\",\"in\":\"%ux%u\",\"out\":\"%ux%u\"",
+				r.cfg.model, xefg_network_port::LinAlgShapeName(r.cfg.linAlgShape), r.cfg.linAlgRtx50 ? "rtx50" : "rtx30",
 				w0, h0, w1, h1);
 		}
 		else
 		{
 			std::snprintf(buf, sizeof(buf),
-				"\"part\":\"refine\",\"backend\":\"dot\",\"api\":\"%s\",\"in\":\"%ux%u\",\"out\":\"%ux%u\",\"wave\":%u",
-				r.cfg.vulkan ? "vulkan" : "d3d12", w0, h0, w1, h1, gPort.dotTable ? 64u : 32u);
+				"\"part\":\"refine\",\"model\":%d,\"backend\":\"dot\",\"api\":\"%s\",\"in\":\"%ux%u\",\"out\":\"%ux%u\",\"wave\":%u",
+				r.cfg.model, r.cfg.vulkan ? "vulkan" : "d3d12", w0, h0, w1, h1, gPort.dotTable ? 64u : 32u);
 		}
 		EmitLog("dp4a_port_active", buf);
 	}
@@ -1429,7 +1493,7 @@ Result RecordRefine(Recording& r)
 		r.orig.dispatch(r.list, (w0 * h0 + 63u) / 64u, 32u / 16u, 1);
 	UavBarrier(r);
 
-	for (uint32_t i = 1; i < 8; ++i)
+	for (uint32_t i = 1; i < head; ++i)
 	{
 		const ConvKind kind = (i == 1u) ? ConvKind::Stride2In32 : ConvKind::In64;
 		const Blob& b = (i == 1u) ? convDown : conv;
@@ -1437,17 +1501,22 @@ Result RecordRefine(Recording& r)
 			part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp);
 	}
 
-	const auto& kh = *k[8];
+	if (model16)
+	{
+		RecordHead16(r, part, head, 4u, out, false);
+		return Result::Done;
+	}
+	const auto& kh = *k[head];
 	Use(r, K(PortRefineHead));
 	uint32_t ch[16]{};
 	std::copy_n(kh.begin(), (std::min)(kh.size(), size_t(12)), ch);
-	const uint32_t gx = c[8].groups[0] * 8u, gy = c[8].groups[1] * 8u;
-	ch[12] = t[7].padded;
+	const uint32_t gx = c[head].groups[0] * 8u, gy = c[head].groups[1] * 8u;
+	ch[12] = t[head - 1u].padded;
 	ch[13] = t[1].padded;
 	ch[14] = h1;
 	ch[15] = gx | (gy << 16);
 	r.orig.setConstants(r.list, 0, 16, ch, 0);
-	r.orig.setRootUav(r.list, 1, t[7].buffer->GetGPUVirtualAddress());
+	r.orig.setRootUav(r.list, 1, t[head - 1u].buffer->GetGPUVirtualAddress());
 	r.orig.setRootUav(r.list, 2, t[1].buffer->GetGPUVirtualAddress());
 	r.orig.setRootTable(r.list, 3, headWeights);
 	r.orig.setRootTable(r.list, 4, headBias);
@@ -1795,13 +1864,14 @@ void Replay(const Recording& r) noexcept
 	}
 }
 
-bool IsPart(const std::vector<Capture>& c, Layer first) noexcept
+bool IsPart(const std::vector<Capture>& c, Layer first, int32_t model) noexcept
 {
-	if (c.size() != kFlowLayers || c[0].shader->layer != first ||
+	const uint32_t layers = FlowLayers(model);
+	if (c.size() != layers || c[0].shader->layer != first ||
 		static_cast<uint8_t>(c[1].shader->layer) != static_cast<uint8_t>(first) + 1u ||
-		static_cast<uint8_t>(c[8].shader->layer) != static_cast<uint8_t>(first) + 3u)
+		static_cast<uint8_t>(c[layers - 1u].shader->layer) != static_cast<uint8_t>(first) + 3u)
 		return false;
-	for (uint32_t i = 2; i < 8; ++i)
+	for (uint32_t i = 2; i + 1u < layers; ++i)
 	{
 		if (static_cast<uint8_t>(c[i].shader->layer) != static_cast<uint8_t>(first) + 2u)
 			return false;
@@ -2174,12 +2244,16 @@ void Begin(ID3D12GraphicsCommandList* list, const CmdListOrig& orig, const RunCo
 		}
 		if (gPort.retired.size() > 64u)
 			gPort.retired.erase(gPort.retired.begin(), gPort.retired.begin() + 32);
-		if (Part& unet = gPort.unet; unet.model != cfg.model) // the same programs, other weights
+		Part* const parts[kParts] = { &gPort.coarse, &gPort.refine, &gPort.unet };
+		for (uint32_t p = 0u; p < kParts; ++p)
 		{
-			if (unet.model != 0)
-				gPartOff[xefg_dp4a_perf::kDotPortPartUNet].store(false, std::memory_order_release);
-			unet.model = cfg.model;
-			unet.repacked = unet.logged = false;
+			Part& part = *parts[p];
+			if (part.model == cfg.model) // else the same programs, other weights
+				continue;
+			if (part.model != 0)
+				gPartOff[p].store(false, std::memory_order_release);
+			part.model = cfg.model;
+			part.repacked = part.logged = false;
 		}
 	}
 	catch (...)
@@ -2351,7 +2425,7 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 
 		const uint32_t part = PartOf(r->shader->layer);
 		if (gPartOff[part].load(std::memory_order_acquire) || (r->cfg.model == xefg_network_port::kPortedXmxModel &&
-			(part != xefg_dp4a_perf::kDotPortPartUNet || gModel16Suspended.load(std::memory_order_acquire))))
+			gModel16Suspended.load(std::memory_order_acquire)))
 			return false;
 
 		r->captured.push_back({ r->shader, r->rootSignature, r->pso, r->args, { x, y, z } });
@@ -2367,9 +2441,9 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 			if (!gPort.bufferFailed)
 			{
 				if (layer == Layer::CoarseHead)
-					res = IsPart(r->captured, Layer::CoarseIn) ? RecordCoarse(*r) : Result::Failed;
+					res = IsPart(r->captured, Layer::CoarseIn, r->cfg.model) ? RecordCoarse(*r) : Result::Failed;
 				else if (layer == Layer::RefineHead)
-					res = IsPart(r->captured, Layer::RefineIn) ? RecordRefine(*r) : Result::Failed;
+					res = IsPart(r->captured, Layer::RefineIn, r->cfg.model) ? RecordRefine(*r) : Result::Failed;
 				else
 					res = IsUNet(r->captured) ? RecordUNet(*r) : Result::Failed;
 			}

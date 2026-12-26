@@ -3,6 +3,8 @@
 // port's buffers through root views.
 // KIND 0: XeFG's 6468, stride-2 3x3 conv of the R8G8 features plus the t byte -> 128 channels, free layout out.
 // KIND 3: XeFG's 6972, 1x1 head on (A + B) -> 20 channels, written to XeFG's 2x pixel-shuffle buffer.
+// KIND 4: model 16's heads of both flow nets, 1x1 on A alone -> 12 channels, written likewise. KIND 0, 10 and 15 do its inputs' layers as they
+//         are: the weights of what model 16 doesn't have, t and the last two of the flow's numbers, are zero.
 // KIND 10..19: XeFG's weights, biases and scales -> the port's layouts (once per context), also those of the
 // refinement flow net (PortRefine.hlsl, 15) and the fusion U-Net (PortUNetConv.hlsl, 16, 17).
 
@@ -96,13 +98,53 @@ void main(uint3 gid : SV_GroupID, uint lane : SV_GroupIndex)
 	}
 }
 
+#elif KIND == 4
+
+// Model 16's own, for its head: no skip, twelve outputs, and cells of 4 bytes, the last one zero
+#define RS "RootConstants(num32BitConstants=12, b0), UAV(u1), SRV(t2), SRV(t3), DescriptorTable(UAV(u0))"
+RWByteAddressBuffer A : register(u1);
+ByteAddressBuffer Wt : register(t2);     // [j][blocks * 4] dwords
+ByteAddressBuffer Params : register(t3); // int bias per j
+RWByteAddressBuffer Out : register(u0);  // XeFG's flow buffer
+
+// A: a free-layout tensor of 16 * blocks channels, OW x OH in a buffer WPa pixels wide. XeFG's threads cover gx x gy input pixels, those
+// right of the image with its zero padding. third: 0 leaves the third number out, as the refinement net's head does
+cbuffer Constants : register(b0) { uint OW, OH, gw, scale, shift, WPa, blocks, clampV, gx, gy, third, pad0; };
+
+// One thread per input pixel and output cell s: outputs s, 4 + s, 8 + s
+[RootSignature(RS)]
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+	const uint s = id.x % 4, pixel = id.x / 4, x = pixel % gx, y = pixel / gx;
+	if (y >= gy)
+		return;
+	uint cell = 0;
+	[unroll] for (uint q = 0; q < 3; q++)
+	{
+		const uint j = q * 4 + s;
+		int v = asint(Params.Load(j * 4));
+		[loop] for (uint cb = 0; cb < blocks; cb++)
+		{
+			const uint4 a = A.Load4(((cb * (OH + 2) + y + 1) * WPa + x + 1) * 16);
+			const uint4 w = Wt.Load4((j * blocks * 4 + cb * 4) * 4);
+			[unroll] for (uint k = 0; k < 4; k++)
+				v = dot4add_i8packed(a[k], w[k], v);
+		}
+		v = clamp(v, -int(clampV), int(clampV) - 1);
+		if (q < 2 || third)
+			cell |= (uint(clamp((v * int(scale) + int(1u << ((shift + 31) & 31))) >> (shift & 31), -128, 127)) & 0xFF) << (8 * q);
+	}
+	Out.Store(((2 * y + s / 2) * gw + 2 * x + s % 2) * 4, cell);
+}
+
 #else
 
 // Repacking: t0 / t1 are XeFG's structured buffers as its own shaders bind them, u0 the port's buffer, count threads
 #define RS "RootConstants(num32BitConstants=4, b0), DescriptorTable(SRV(t0)), DescriptorTable(SRV(t1)), UAV(u0)"
 cbuffer Constants : register(b0) { uint count, cout, chunks, group; };
 RWByteAddressBuffer Out : register(u0);
-#if KIND == 13
+#if KIND == 13 || KIND == 20
 StructuredBuffer<uint> Src : register(t0);
 #else
 StructuredBuffer<uint4> Src : register(t0);
@@ -133,6 +175,9 @@ void main(uint3 id : SV_DispatchThreadID)
 #elif KIND == 13
 	// 6972: [j][56] dwords from w[k * 20 + j]
 	Out.Store(i * 4, Src[(i % 56) * 20 + i / 56]);
+#elif KIND == 20
+	// Model 16's heads: [j][chunks] dwords from w[k * cout + j]
+	Out.Store(i * 4, Src[(i % chunks) * cout + i / chunks]);
 #elif KIND == 14
 	// 6972's bias, one int per output
 	Out.Store(i * 4, Src[i / 4][i % 4]);

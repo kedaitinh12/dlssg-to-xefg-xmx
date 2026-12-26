@@ -35,7 +35,7 @@ struct RunConfig
 	xefg_network_port::LinAlgShape linAlgShape = xefg_network_port::LinAlgShape::None;
 	bool linAlgRtx50 = false;
 	uint32_t dotWaveSize = 32u;
-	int32_t model = 18; // kPortedXmxModel: only the U-Net
+	int32_t model = 18; // or kPortedXmxModel
 	bool vulkan = false;
 	const VulkanDp4aPolicy::VulkanDotTables* vulkanTables = nullptr;
 	VulkanVariantReaderFn readVulkanVariant = nullptr;

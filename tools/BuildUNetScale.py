@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Builds src/MfgPort/Dp4aShaders/PortUNetScale.h: what the fusion U-Net at 3/4 or 1/2 of its size needs on DX12, beside upstream's kernels.
 And the U-Net's kernels in upstream's PortDotDxil.h once more, by the defines that stand above each, since PortUNetConvDot.hlsl has a change here.
+And PortHead16.h, the heads of model 16's flow networks, the only layers of those that need kernels of their own (PortCoarse.hlsl, KIND 4 and 20).
 
 After Delta-FG's xefg/kernels/build_unet_scale_dxil.py (Valarck82, GPL-3.0). For each entry of upstream's PortUNetDotDxilLayers[lanes][size] (PortDotDxil.h)
 PortUNetConvDot.hlsl is compiled with that entry's defines, but
@@ -46,7 +47,18 @@ def rebuild_conv(dxc: str) -> str:
     return text
 
 
+def build_heads(dxc: str) -> None:
+    lines = ["// Made by tools/BuildUNetScale.py from src/PortCoarse.hlsl, not by hand", "#pragma once", "#include <cstdint>", ""]
+    for name, defines in (("PortHead16", "-DKIND=4"), ("PortRepackHead16", "-DKIND=20")):
+        data = compile_dxil(dxc, "PortCoarse.hlsl", "cs_6_6", defines)
+        lines += [f"// {defines}", f"inline constexpr uint8_t {name}[] = {{"]
+        lines += ["\t" + ", ".join(f"0x{b:02X}" for b in data[i:i + 32]) + "," for i in range(0, len(data), 32)]
+        lines += ["};", ""]
+    (SHADERS / "PortHead16.h").write_text("\n".join(lines), encoding="utf-8", newline="\n")
+
+
 def main(dxc: str) -> None:
+    build_heads(dxc)
     text = rebuild_conv(dxc)
     start = text.index("PortUNetDotDxilLayers[2][3][12] = {")
     rows = re.findall(r"\{ (\{ PortUNetDotDxil.*?\}) \},", text[start:text.index("};", start)])
