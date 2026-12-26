@@ -54,5 +54,5 @@ runs:
         if ($older.Count) {
           "changed=true" >> $env:GITHUB_OUTPUT
           $older | ForEach-Object { Write-Host "  $_" }
-          Write-Host "::warning::$($older.Count) DXIL files are missing from third_party/delta_fg or older than their HLSL. The package has this run's. Artifact 'delta-fg-dxil' has them with their manifest, for builds without DXC 1.10."
+          Write-Host "$($older.Count) DXIL files are missing from third_party/delta_fg or older than their HLSL. The package has this run's. Artifact 'delta-fg-dxil' has them with their manifest, for builds without DXC 1.10."
         }
