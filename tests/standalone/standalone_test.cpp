@@ -716,8 +716,6 @@ void Look(HWND window, int height, Seen& seen)
 		++seen.other;
 }
 
-// What the generator gets, against what the game drew (scene_games.h)
-template <class Find, class Play>
 // Of the file that XEMFG_STANDALONE_MOTION names, where it has both pictures: x, y and the colors of both
 std::vector<std::array<int, 8>> Colors(const std::wstring& path)
 {
@@ -733,6 +731,8 @@ std::vector<std::array<int, 8>> Colors(const std::wstring& path)
 	return places.size() == 144u ? places : std::vector<std::array<int, 8>>{};
 }
 
+// What the generator gets, against what the game drew (scene_games.h)
+template <class Find, class Play>
 void SceneChecks(const std::wstring& motion, const Find& find, const Play& play)
 {
 	const bool found = find();

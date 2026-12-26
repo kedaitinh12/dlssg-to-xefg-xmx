@@ -292,12 +292,17 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"Cleaner edges and less work for the graphics card where it finds them. Unity, Unreal and most other engines, and games that call an\n"
 		"upscaler. Direct3D 11, 12 and Vulkan, and older games on DXVK.\n\n"
 		"Takes effect when the game starts the next time. It hooks the game's drawing: turn it off if the game crashes or draws something wrong.");
-	ImGui::BeginDisabled(block.api == Api::Vulkan); // nothing goes back into the game's picture there
+	ImGui::EndDisabled();
+	const bool intoPicture = canHaveScene && block.api != Api::Vulkan; // nothing goes back into the game's picture there
+	ImGui::BeginDisabled(!intoPicture && (outside || block.api != Api::D3D9));
 	ImGui::Checkbox("Leave the game's interface out of the frames", &s.findInterface);
 	Tip("Looks for the picture as it is before the game draws its interface over it, so that the interface stands still in the frames that are made\n"
 		"between the game's, instead of being drawn along with what moves behind it. For games that draw it over the finished picture, or into a\n"
 		"picture of its own that the last step lays over the scene. It goes on when the two pictures only differ in some places that\n"
-		"stay where they are. Needs the depth and motion above, or super resolution. Turn it off if things flicker or an outline is left behind.");
+		"stay where they are. Needs the depth and motion above, or super resolution, but not in Direct3D 9, where a change takes effect when the game\n"
+		"starts the next time. Turn it off if things flicker or an outline is left behind.");
+	ImGui::EndDisabled();
+	ImGui::BeginDisabled(!intoPicture);
 	int super = static_cast<int>(s.superResolution);
 	if (ImGui::Combo("Super resolution", &super, "Off\0DittoSR\0XeSS\0FSR\0DLSS\0"))
 		s.superResolution = static_cast<uint32_t>(super);
@@ -336,7 +341,6 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		Tip("Which of the networks in nvngx_dlss.dll. E is the older and quicker one. J, K, L and M are transformers: steadier and sharper, and slower.\n"
 			"L and M came with DLSS 4.5 and are quick on the RTX 40 and 50 only. A dll that doesn't have one takes its own choice.");
 	}
-	ImGui::EndDisabled();
 	ImGui::EndDisabled();
 	if (canHaveScene && block.sceneText[0] != 0)
 	{

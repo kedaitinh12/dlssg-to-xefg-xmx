@@ -115,7 +115,7 @@ public:
 		for (auto& l : looks)
 			for (int i = 0; i < 2 && SUCCEEDED(hr); ++i)
 			{
-				hr = d->CreateRenderTarget(InterfaceRule::kAcross, InterfaceRule::kDown, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0u, FALSE, &l.small[i], nullptr);
+				hr = d->CreateRenderTarget(InterfaceRule::kAcross, InterfaceRule::kDown, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0u, FALSE, &l.little[i], nullptr);
 				if (SUCCEEDED(hr))
 					hr = d->CreateOffscreenPlainSurface(InterfaceRule::kAcross, InterfaceRule::kDown, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &l.read[i], nullptr);
 				if (SUCCEEDED(hr) && i == 0)
@@ -174,9 +174,9 @@ public:
 				Compare(l);
 			}
 		Look& next = looks[turn % std::size(looks)];
-		if (had && !next.asked && SUCCEEDED(d->StretchRect(kept.Get(), nullptr, next.small[0].Get(), nullptr, D3DTEXF_LINEAR)) &&
-			SUCCEEDED(d->StretchRect(whole, nullptr, next.small[1].Get(), nullptr, D3DTEXF_LINEAR)) &&
-			SUCCEEDED(d->GetRenderTargetData(next.small[0].Get(), next.read[0].Get())) && SUCCEEDED(d->GetRenderTargetData(next.small[1].Get(), next.read[1].Get())))
+		if (had && !next.asked && SUCCEEDED(d->StretchRect(kept.Get(), nullptr, next.little[0].Get(), nullptr, D3DTEXF_LINEAR)) &&
+			SUCCEEDED(d->StretchRect(whole, nullptr, next.little[1].Get(), nullptr, D3DTEXF_LINEAR)) &&
+			SUCCEEDED(d->GetRenderTargetData(next.little[0].Get(), next.read[0].Get())) && SUCCEEDED(d->GetRenderTargetData(next.little[1].Get(), next.read[1].Get())))
 		{
 			next.asked = SUCCEEDED(next.query->Issue(D3DISSUE_END));
 			++turn;
@@ -197,7 +197,7 @@ private:
 	enum class Said : uint32_t { Nothing, Found, Never };
 	struct Look
 	{
-		ComPtr<IDirect3DSurface9> small[2], read[2];
+		ComPtr<IDirect3DSurface9> little[2], read[2];
 		ComPtr<IDirect3DQuery9> query;
 		bool asked = false;
 	};
