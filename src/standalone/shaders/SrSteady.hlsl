@@ -75,19 +75,30 @@ void main(uint2 id : SV_DispatchThreadID)
     float trail = 0.0;
     if (trails != 0)
     {
-        // A thing in front that goes by so much from picture to picture was here up to two pictures ago, when it is no farther away than twice that
+        // The quickest of the things in front around here that go away from here
         const float2 own = Motion.Load(int3(at, 0)) * scale;
         const float depth = Depth.Load(int3(at, 0));
         static const int2 ways[8] = { int2(1, 0), int2(0, 1), int2(-1, 0), int2(0, -1), int2(1, 1), int2(-1, 1), int2(-1, -1), int2(1, -1) };
         static const int far[4] = { 2, 6, 14, 30 };
+        float2 away = 0.0; // how far it goes from here in a picture
         [unroll] for (int i = 0; i < 4; ++i)
             [unroll] for (int w = 0; w < 8; ++w)
             {
-                const int2 q = at + ways[w] * far[i];
+                const int2 to = ways[w] * far[i], q = at + to;
                 if (any(q < 0) || any(q > last) || !Nearer(Depth.Load(int3(q, 0)), depth))
                     continue;
-                const float apart = length(Motion.Load(int3(q, 0)) * scale - own);
-                trail = max(trail, saturate(2.0 * apart / far[i] - 1.0) * saturate(apart - 1.5));
+                const float2 goes = own - Motion.Load(int3(q, 0)) * scale;
+                if (dot(goes, float2(to)) > 0.0 && dot(goes, goes) > dot(away, away))
+                    away = goes;
+            }
+        // It was here one or two pictures ago if it is that far away now
+        if (dot(away, away) > 1.5 * 1.5)
+            [unroll] for (int ago = 1; ago <= 4; ++ago)
+            {
+                const int2 q = at + int2(round(away * (0.5 * ago)));
+                if (all(q >= 0) && all(q <= last) && Nearer(Depth.Load(int3(q, 0)), depth) &&
+                    length(own - Motion.Load(int3(q, 0)) * scale - away) < 0.25 * length(away))
+                    trail = saturate(length(away) - 1.5);
             }
         if (trail > 0.0)
         {
