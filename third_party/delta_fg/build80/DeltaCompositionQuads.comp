@@ -43,6 +43,16 @@ layout(set = 0, binding = 31) uniform texture2D noise;
 #ifdef MODEL16 // a change of this mod: XeFG's model 16
 #include "../DeltaFlow.glsl"
 #endif
+#ifdef TURNS // a change of this mod: the frames go along the camera's turn, by the word that is 0 in the ones without this
+#define TURN pc.flowLast.w
+#define TURN_TIME pc.flowStep.w
+#include "../DeltaTurn.glsl"
+#define HERE(i) turned[i]
+#define BESIDE(p) ((p) + (turned[0] - here.xy))
+#else
+#define HERE(i) vec2(PIXEL(here, i))
+#define BESIDE(p) p
+#endif
 #ifdef LIST
 layout(set = 0, binding = 32) readonly buffer Lists { uint lists[]; };
 #include "DeltaHudLists.glsl"
@@ -158,8 +168,17 @@ void main()
         shown = packUnorm4x8(unpackUnorm4x8(cleaning.x).w * vec4(unchanged(sA[0], sB[0]), unchanged(sA[1], sB[1]), unchanged(sA[2], sB[2]), unchanged(sA[3], sB[3])));
 #endif
     EACH { w[3][i] = weight(n, i, 3u); s[i] = BLEND(sA[i], sB[i], w[3][i]); }
-    EACH mA[i] = movedA(vec2(PIXEL(here, i)), v[i]);
-    EACH mB[i] = movedB(vec2(PIXEL(here, i)), v[i]);
+#ifdef TURNS
+    vec2 turned[4]; // the pixels, each one where the straight line would have it
+    EACH turned[i] = vec2(PIXEL(here, i));
+    [[branch]] if (TURN != 0u) EACH
+    {
+        turned[i] += turnedBy(turned[i], -(1.0 + TURN_TIME) * MOVE * v[i]);
+        op[i] += pc.inverse * turnedBy(vec2(PIXEL(here, i)), op[i].zw / pc.inverse.zw - op[i].xy / pc.inverse.xy).xyxy;
+    }
+#endif
+    EACH mA[i] = movedA(HERE(i), v[i]);
+    EACH mB[i] = movedB(HERE(i), v[i]);
     EACH oA[i] = textureLod(sampler2D(warpA, bilinear), op[i].xy, 0.0).xyz;
     EACH oB[i] = textureLod(sampler2D(warpB, bilinear), op[i].zw, 0.0).xyz;
     EACH { w[0][i] = weight(n, i, 0u); w[1][i] = weight(n, i, 1u); w[2][i] = weight(n, i, 2u); w[4][i] = weight(n, i, 4u); }
@@ -172,7 +191,7 @@ void main()
     {
         // What tells how much of it is right, for the four pixels at once: between them, the sampler gives their mean
         const vec2 middle = here.xy + 0.5, older = pc.flowStep.w * v[0] * MOVE, newer = -MOVE * v[0];
-        const vec4 stays = hudStays(middle, older, newer, 0.25 * (mA[0] + mA[1] + mA[2] + mA[3]), 0.25 * (mB[0] + mB[1] + mB[2] + mB[3]));
+        const vec4 stays = hudStays(BESIDE(middle), older, newer, 0.25 * (mA[0] + mA[1] + mA[2] + mA[3]), 0.25 * (mB[0] + mB[1] + mB[2] + mB[3]));
         const vec4 clean = unpackUnorm4x8(cleaning.x) * stays, cleanFlow = unpackUnorm4x8(cleaning.y) * stays;
         vec3 now[4];
         EACH
@@ -210,7 +229,7 @@ void main()
                 vec2 hidden = vec2(1.0);
                 EACH
                 {
-                    const vec2 p = vec2(PIXEL(here, i)), pA = p + pc.flowStep.w * v[i] * MOVE, pB = p - MOVE * v[i];
+                    const vec2 p = HERE(i), pA = p + pc.flowStep.w * v[i] * MOVE, pB = p - MOVE * v[i];
                     fromA[i] = textureLod(sampler2D(layerA, bilinear), pA * INVERSE_SIZE, 0.0); fromB[i] = textureLod(sampler2D(layerB, bilinear), pB * INVERSE_SIZE, 0.0);
                     hidden = min(hidden, vec2(fromA[i].w, fromB[i].w));
                 }
@@ -237,7 +256,7 @@ void main()
                     float count = 0.0;
                     [[unroll]] for (int i = 0; i < 4; i++)
                     {
-                        const vec2 o = i < 2 ? vec2(float(i * 2 - 1) * Beside, 0.0) : vec2(0.0, float(i * 2 - 5) * Beside), pA = middle + older + o, pB = middle + newer + o;
+                        const vec2 o = i < 2 ? vec2(float(i * 2 - 1) * Beside, 0.0) : vec2(0.0, float(i * 2 - 5) * Beside), pA = BESIDE(middle) + older + o, pB = BESIDE(middle) + newer + o;
                         const float least = min(textureLod(sampler2D(layerA, bilinear), pA * INVERSE_SIZE, 0.0).w, textureLod(sampler2D(layerB, bilinear), pB * INVERSE_SIZE, 0.0).w);
                         const vec3 differs = textureLod(sampler2D(warpA, bilinear), pA * pc.inverse.xy, 0.0).xyz - textureLod(sampler2D(warpB, bilinear), pB * pc.inverse.zw, 0.0).xyz;
                         if (least > None) { sum += differs; count += 1.0; lo = min(lo, differs); hi = max(hi, differs); }
@@ -298,7 +317,11 @@ void main()
         const vec3 c = BLEND(m[i], o[i], w[1][i]);
 #ifdef BARE
         const vec2 at = vec2(PIXEL(here, i));
+        #ifdef TURNS
+        const vec4 moved = vec4(turned[i] + pc.flowStep.w * v[i] * MOVE, turned[i] - MOVE * v[i]) * pc.inverse;
+#else
         const vec4 moved = vec4(at + pc.flowStep.w * v[i] * MOVE, at - MOVE * v[i]) * pc.inverse;
+#endif
 #ifdef MADE
         behindHas = has[i];
 #endif

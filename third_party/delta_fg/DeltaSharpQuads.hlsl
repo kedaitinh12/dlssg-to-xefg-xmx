@@ -26,7 +26,9 @@ cbuffer SharpQuadsParams : register(b0)
     float4 motionScale;
     int4 motionOrigin;
     float4 flowFrame;   // DeltaFlow.hlsli
-    uint4 pad0[2];      // never a scalar array here: each element takes 16 bytes
+    uint4 pad0;
+    uint turn;          // word 56, DeltaTurn.hlsli
+    uint3 pad1;
     uint mapStride;     // word 60
     uint mapRows;       // word 61
     uint tilesX;        // word 62
@@ -74,6 +76,9 @@ SamplerState bilinear : register(s0);
 #define DELTA_MOTION_MAP_READER
 #include "DeltaMotionMap.hlsli"
 #include "DeltaFlow.hlsli"
+#define TURN turn
+#define TURN_TIME TIME_RATIO
+#include "DeltaTurn.hlsli"
 
 #ifdef LIST
 #include "DeltaHudLists.hlsli"
@@ -340,8 +345,15 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             }
         }
         float3 mA[4], mB[4];
-        EACH mA[i] = movedA(PIXEL2_F(here, i), v[i]);
-        EACH mB[i] = movedB(PIXEL2_F(here, i), v[i]);
+        float2 turned[4]; // the pixels, each one where the straight line would have it
+        EACH turned[i] = PIXEL2_F(here, i);
+        [branch]
+        if (TURN != 0u)
+        {
+            EACH turned[i] += turnedBy(turned[i], -(1.0f + TURN_TIME) * MOVE * v[i]);
+        }
+        EACH mA[i] = movedA(turned[i], v[i]);
+        EACH mB[i] = movedB(turned[i], v[i]);
 #ifdef HUD
         {
             const float2 middle = here.xy + 0.5f;
@@ -358,8 +370,12 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     else
     {
         float3 s0[4][4], s1[4][4];
-        const float2 p0 = here.xy + move * TIME_RATIO;
-        const float2 p1 = here.xy - move;
+        float2 turned = here.xy;
+        [branch]
+        if (TURN != 0u)
+            turned += turnedBy(here.xy + 0.5f, -(1.0f + TURN_TIME) * move);
+        const float2 p0 = turned + move * TIME_RATIO;
+        const float2 p1 = turned - move;
         AROUND(s0, warpA, p0, inverse.xy)
         AROUND(s1, warpB, p1, inverse.zw)
         const float2 f0 = frac(p0 - 0.5f);
@@ -460,6 +476,11 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         else
         {
             EACH op[i] = flowOwn(ab[i], cd[i], PIXEL2_F(f, i), PIXEL2_F(here, i));
+        }
+        [branch]
+        if (TURN != 0u)
+        {
+            EACH op[i] += inverse * turnedBy(PIXEL2_F(here, i), op[i].zw / inverse.zw - op[i].xy / inverse.xy).xyxy;
         }
         float3 oA[4], oB[4], o[4];
         EACH oA[i] = warpA.SampleLevel(bilinear, op[i].xy, 0.0f).xyz;

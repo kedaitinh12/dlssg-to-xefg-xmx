@@ -24,7 +24,8 @@ cbuffer ComposeQuadsParams : register(b0)
     uint bareFormat;   // word 53
     uint bareExact;    // word 54: with MADE. The interface is told by the frame's alpha (src/HudByAlpha.cpp), and none can have been missed
     uint pad0;
-    uint4 pad1;
+    uint turn;         // word 56, DeltaTurn.hlsli
+    uint3 pad1;
     uint mapStride;    // word 60
     uint mapRows;      // word 61
     uint2 pad2;
@@ -76,6 +77,9 @@ SamplerState bilinear : register(s0);
 #define DELTA_MOTION_MAP_READER
 #include "DeltaMotionMap.hlsli"
 #include "DeltaFlow.hlsli"
+#define TURN turn
+#define TURN_TIME (flowStep.w / (1.0f - flowStep.w))
+#include "DeltaTurn.hlsli"
 
 #ifdef LIST
 #include "DeltaHudLists.hlsli"
@@ -229,8 +233,19 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
 #endif
     EACH { w[3][i] = weight(n, i, 3u); s[i] = BLEND(sA[i], sB[i], w[3][i]); }
-    EACH mA[i] = movedA(PIXEL2_F(here, i), v[i]);
-    EACH mB[i] = movedB(PIXEL2_F(here, i), v[i]);
+    float2 turned[4]; // the pixels, each one where the straight line would have it
+    EACH turned[i] = PIXEL2_F(here, i);
+    [branch]
+    if (TURN != 0u)
+    {
+        EACH
+        {
+            turned[i] += turnedBy(turned[i], -(1.0f + TURN_TIME) * MOVE * v[i]);
+            op[i] += inverse * turnedBy(PIXEL2_F(here, i), op[i].zw / inverse.zw - op[i].xy / inverse.xy).xyxy;
+        }
+    }
+    EACH mA[i] = movedA(turned[i], v[i]);
+    EACH mB[i] = movedB(turned[i], v[i]);
     EACH oA[i] = warpA.SampleLevel(bilinear, op[i].xy, 0.0f).xyz;
     EACH oB[i] = warpB.SampleLevel(bilinear, op[i].zw, 0.0f).xyz;
     EACH
@@ -252,7 +267,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         const float2 middle = here.xy + 0.5f;
         const float2 older = TIME_RATIO * v[0] * MOVE;
         const float2 newer = -MOVE * v[0];
-        const float4 stays = hudStays(middle, older, newer,
+        const float4 stays = hudStays(middle + (turned[0] - here.xy), older, newer,
             0.25f * (mA[0] + mA[1] + mA[2] + mA[3]),
             0.25f * (mB[0] + mB[1] + mB[2] + mB[3]));
         const float4 clean = unpackUnorm4x8(cleaning.x) * stays;
@@ -306,7 +321,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
                 float2 hidden = float2(1.0f, 1.0f);
                 EACH
                 {
-                    const float2 p = PIXEL2_F(here, i);
+                    const float2 p = turned[i];
                     fromA[i] = sampleLayerHalf4Bilinear(hudLayerA, (p + TIME_RATIO * v[i] * MOVE) * INVERSE_SIZE, hudLayerDims());
                     fromB[i] = sampleLayerHalf4Bilinear(hudLayerB, (p - MOVE * v[i]) * INVERSE_SIZE, hudLayerDims());
                     hidden = min(hidden, float2(fromA[i].w, fromB[i].w));
@@ -340,8 +355,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
                     [unroll] for (int side = 0; side < 4; ++side)
                     {
                         const float2 to = (side < 2) ? float2(float(side * 2 - 1) * beside, 0.0f) : float2(0.0f, float(side * 2 - 5) * beside);
-                        const float2 pA = middle + older + to;
-                        const float2 pB = middle + newer + to;
+                        const float2 along = middle + (turned[0] - here.xy) + to;
+                        const float2 pA = along + older;
+                        const float2 pB = along + newer;
                         const float least = min(sampleLayerHalf4Bilinear(hudLayerA, pA * INVERSE_SIZE, hudLayerDims()).w,
                                                 sampleLayerHalf4Bilinear(hudLayerB, pB * INVERSE_SIZE, hudLayerDims()).w);
                         const float3 differs = warpA.SampleLevel(bilinear, pA * inverse.xy, 0.0f).xyz - warpB.SampleLevel(bilinear, pB * inverse.zw, 0.0f).xyz;
@@ -432,7 +448,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         const float3 c = BLEND(m[i], o[i], w[1][i]);
 #ifdef BARE
         const float2 p = PIXEL2_F(here, i);
-        const float4 moved = float4(p + (flowStep.w / (1.0f - flowStep.w)) * v[i] * MOVE, p - MOVE * v[i]) * inverse;
+        const float4 moved = float4(turned[i] + (flowStep.w / (1.0f - flowStep.w)) * v[i] * MOVE, turned[i] - MOVE * v[i]) * inverse;
         const float weights[5] = { w[0][i], w[1][i], w[2][i], w[3][i], w[4][i] };
 #ifdef MADE
         behindHas = has[i];

@@ -1,5 +1,6 @@
 #include "xvk_internal.h"
 #include "../Timing/FeatureMeasure.h"
+#include "../CurvedFrames.h"
 #include "SpirvDotFuse.h"
 #include "VulkanPolicy.h"
 #include <cstdio>
@@ -2643,6 +2644,12 @@ bool Device::CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPi
     return true;
 }
 
+// The one along the camera's turn, if it's wanted and there's one
+static const Program& OfTurns(const Program& program, bool turns) noexcept
+{
+    return turns && program.turned ? *program.turned : program;
+}
+
 // What goes in place of one of XeFG's warps. Every mode has the motion map, the same warp by it and the splat by columns; only the first
 // one also goes without the map. Model 16's have a warp of their own, which goes by a map of the optical flow as well, and no columns
 void Device::CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSignature, const VulkanPolicy::OpticalMode& mode)
@@ -2651,6 +2658,7 @@ void Device::CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSign
     auto variants = std::make_unique<PipelineState::OpticalVariants>();
     variants->owner = this;
     variants->mode = mode;
+    variants->turns = optSet.turnsLoaded && CurvedFrames::gOn.load(std::memory_order_relaxed);
     if (mode.Base() && !CreateOpticalPipeline(optSet.shaders[0], variants->motionWarp)) {
         DisableOpticalCompose("pipeline_failed");
         return;
@@ -2663,8 +2671,8 @@ void Device::CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSign
     };
     const Program* const warps = mode.model16 ? &optSet.model16Shaders[VulkanPolicy::kM16Warp] : &optSet.shaders[2]; // and the one for HDR after it
     const bool there = (!mode.model16 || optSet.model16Loaded) && (!others || optSet.modesLoaded);
-    bool mapOk = there && map(false, variants->motionMap) && CreateOpticalPipeline(warps[0], variants->mapWarp) &&
-        CreateOpticalPipeline(warps[1], variants->mapWarpHdr) &&
+    bool mapOk = there && map(false, variants->motionMap) && CreateOpticalPipeline(OfTurns(warps[0], variants->turns), variants->mapWarp) &&
+        CreateOpticalPipeline(OfTurns(warps[1], variants->turns), variants->mapWarpHdr) &&
         (!mode.model16 || CreateOpticalPipeline(optSet.model16Shaders[VulkanPolicy::kM16FlowMap], variants->flowMap));
     // W1c-B §0.2: copy s0 static sampler desc and clamp all 3 axes for map shaders.
     VkSamplerCreateInfo clampInfo = SamplerInfo(
@@ -2713,10 +2721,11 @@ void Device::CreateOpticalComposition(PipelineState& pso, const VulkanPolicy::Op
     mode.model16 = opticalModel_.load(std::memory_order_acquire) == 16;
     variants->owner = this;
     variants->mode = mode;
+    variants->turns = optSet.turnsLoaded && CurvedFrames::gOn.load(std::memory_order_relaxed);
     if (mode.model16) {
         const bool ready = optSet.model16Loaded &&
-            CreateOpticalPipeline(optSet.model16Shaders[VulkanPolicy::kM16Compose], variants->composeMap, {}, mode.packed) &&
-            CreateOpticalPipeline(optSet.model16Shaders[VulkanPolicy::kM16Quads], variants->composeQuads, {}, mode.packed);
+            CreateOpticalPipeline(OfTurns(optSet.model16Shaders[VulkanPolicy::kM16Compose], variants->turns), variants->composeMap, {}, mode.packed) &&
+            CreateOpticalPipeline(OfTurns(optSet.model16Shaders[VulkanPolicy::kM16Quads], variants->turns), variants->composeQuads, {}, mode.packed);
         Log("optical_mode {\"program\":%u,\"model\":16,\"state\":\"%s\"}", mode.program, ready ? "ready" : optSet.model16Loaded ? "pipeline_failed" : "no_program");
         if (!ready) return;
         CreateSharpHudPipelines(*variants);
@@ -2728,8 +2737,8 @@ void Device::CreateOpticalComposition(PipelineState& pso, const VulkanPolicy::Op
         return;
     }
     // The rounded one gives XeFG's own rounding of the warps it stores, in 10 bits
-    const bool mapOk = CreateOpticalPipeline(optSet.shaders[5], variants->composeMap, {}, mode.packed) &&
-        CreateOpticalPipeline(optSet.shaders[6], variants->composeQuads, {}, mode.packed) &&
+    const bool mapOk = CreateOpticalPipeline(OfTurns(optSet.shaders[5], variants->turns), variants->composeMap, {}, mode.packed) &&
+        CreateOpticalPipeline(OfTurns(optSet.shaders[6], variants->turns), variants->composeQuads, {}, mode.packed) &&
         (mode.packed || CreateOpticalPipeline(optSet.shaders[7], variants->composeMapRounded));
     if (!mapOk && !mode.Base()) {
         Log("optical_mode {\"program\":%u,\"state\":\"off\",\"reason\":\"pipeline_failed\"}", mode.program);
@@ -2762,7 +2771,7 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
         const uint32_t own = model16 ? VulkanPolicy::Model16ShaderFor(i) : VulkanPolicy::kModel16Shaders;
         const Program& program = own < VulkanPolicy::kModel16Shaders ? optSet.model16Shaders[own] : optSet.sharpHudShaders[i];
         // Cleaner UI's passes write images of their own, which aren't of 10 bits: for them it's the same shader
-        if (CreateOpticalPipeline(program, variants.sharpHud[i], {}, variants.mode.packed && i <= VulkanPolicy::kQuadsMade)) return true;
+        if (CreateOpticalPipeline(OfTurns(program, variants.turns), variants.sharpHud[i], {}, variants.mode.packed && i <= VulkanPolicy::kQuadsMade)) return true;
         Log("sharp_hud: the driver refused %s", VulkanPolicy::kSharpHudShaderNames[i]);
         return false;
     };
@@ -2791,7 +2800,7 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
         for (uint32_t columns = 0; full && columns < 2u; ++columns)
             if (VulkanPolicy::NeedsModeShader(i, wantSharp, wantHud) && !(made && i == VulkanPolicy::kModeSharpFullHud))
                 full = maxPushDescriptors_ >= optSet.modeShaders[i].bindings.size() &&
-                    CreateOpticalPipeline(optSet.modeShaders[i], variants.sharpFull[i][columns], {columns}, variants.mode.packed);
+                    CreateOpticalPipeline(OfTurns(optSet.modeShaders[i], variants.turns), variants.sharpFull[i][columns], {columns}, variants.mode.packed);
     if (wantSharp && !full && !model16) Log("sharp_hud: none for motion vectors of the output's size");
     variants.sharpFullReady = full;
     variants.sharpReady = wantSharp;
