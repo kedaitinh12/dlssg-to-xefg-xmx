@@ -102,6 +102,7 @@ inline constexpr PortUNetVariant PortUNetLinAlgK32EmuRtx50Layers[3][12]{};
 #endif
 
 #include "ProviderDescriptors.h"
+#include <fstream>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -1920,7 +1921,7 @@ void DumpPart(Recording& r, uint32_t part) noexcept
 		{
 			void* data = nullptr;
 			if (FAILED(item.buffer->Map(0, nullptr, &data))) continue;
-			if (FILE* f = std::fopen(("dump_" + item.name + ".bin").c_str(), "wb")) { std::fwrite(data, 1, size_t(item.bytes), f); std::fclose(f); }
+			std::ofstream("dump_" + item.name + ".bin", std::ios::binary).write(static_cast<const char*>(data), std::streamsize(item.bytes));
 		}
 }
 
