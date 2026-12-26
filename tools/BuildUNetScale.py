@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Builds src/MfgPort/Dp4aShaders/PortUNetScale.h: what the fusion U-Net at 3/4 or 1/2 of its size needs on DX12, beside upstream's kernels.
+And the U-Net's kernels in upstream's PortDotDxil.h once more, by the defines that stand above each, since PortUNetConvDot.hlsl has a change here.
 
 After Delta-FG's xefg/kernels/build_unet_scale_dxil.py (Valarck82, GPL-3.0). For each entry of upstream's PortUNetDotDxilLayers[lanes][size] (PortDotDxil.h)
 PortUNetConvDot.hlsl is compiled with that entry's defines, but
@@ -29,8 +30,24 @@ def compile_dxil(dxc: str, source: str, target: str, defines: str) -> bytes:
         return blob.read_bytes()
 
 
+def rebuild_conv(dxc: str) -> str:
+    header = SHADERS / "PortDotDxil.h"
+    text = header.read_text(encoding="utf-8")
+    kernels = list(re.finditer(r"// PortUNetConvDot\.hlsl ([^\n]*)\ninline constexpr uint8_t \w+\[\] = \{\n(.*?)\};", text, re.S))
+    with ThreadPoolExecutor(8) as pool:
+        blobs = list(pool.map(lambda kernel: compile_dxil(dxc, CONV, "cs_6_6", kernel[1]), kernels))
+    parts, end = [], 0
+    for kernel, data in zip(kernels, blobs):
+        parts += [text[end:kernel.start(2)], *("\t" + ", ".join(f"0x{b:02X}" for b in data[i:i + 24]) + ",\n" for i in range(0, len(data), 24))]
+        end = kernel.end(2)
+    text = "".join(parts) + text[end:]
+    header.write_text(text, encoding="utf-8", newline="\n")
+    print(f"{header.name}: {len(kernels)} kernels, {sum(map(len, blobs))} bytes")
+    return text
+
+
 def main(dxc: str) -> None:
-    text = (SHADERS / "PortDotDxil.h").read_text(encoding="utf-8")
+    text = rebuild_conv(dxc)
     start = text.index("PortUNetDotDxilLayers[2][3][12] = {")
     rows = re.findall(r"\{ (\{ PortUNetDotDxil.*?\}) \},", text[start:text.index("};", start)])
     assert len(rows) == 6, len(rows)

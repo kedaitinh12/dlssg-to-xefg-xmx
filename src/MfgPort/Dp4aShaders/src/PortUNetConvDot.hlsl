@@ -158,7 +158,8 @@ uint4 InAt(uint pixel) { return In.Load4(pixel * 16); }
 
 uint Requant(int s, uint oc)
 {
-	const float f = float(s) * asfloat(Scale.Load(oc * 4)) + asfloat(Bias.Load(oc * 4));
+	// XeFG's own is a mad: with a multiplication and an addition apart one output in some millions came out one lower
+	const float f = mad(float(s), asfloat(Scale.Load(oc * 4)), asfloat(Bias.Load(oc * 4)));
 	return uint(clamp(int(f), LO, 127)) & 0xFF;
 }
 

@@ -7,7 +7,7 @@ jobs:
   dxil:
     name: Build
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       - shell: pwsh
@@ -21,4 +21,4 @@ jobs:
           & $exe --version
           python tools\BuildUNetScale.py $exe
           if ($LASTEXITCODE -ne 0) { throw "failed" }
-          python -c "import lzma,base64;d=base64.b64encode(lzma.compress(open(r'src/MfgPort/Dp4aShaders/PortUNetScale.h','rb').read(),preset=9)).decode();print('BEGIN FILES');[print(d[i:i+120]) for i in range(0,len(d),120)];print('END FILES')"
+          python -c "import lzma,base64,json;r='src/MfgPort/Dp4aShaders/';d=base64.b64encode(lzma.compress(json.dumps([open(r+n,encoding='utf-8').read() for n in ('PortDotDxil.h','PortUNetScale.h')]).encode(),preset=9)).decode();print('BEGIN FILES');[print(d[i:i+4000]) for i in range(0,len(d),4000)];print('END FILES')"
