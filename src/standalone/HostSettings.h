@@ -64,6 +64,9 @@ struct HostSettings
 	uint32_t superResolution = 0u; // 0: off, 1: DittoSR, 2: XeSS, 3: FSR, 4: DLSS (front/Upscaler.h). The front reads this and the next four
 	uint32_t dlssPreset = 0u;      // kDlssPresets
 	int srSharpness = 0;           // 0 to 100, behind super resolution, before the game goes on with the picture
+	bool srTrails = false;         // around it: less of a trail behind what moves fast (front/UpscalerSteady.cpp). The front reads these three
+	int srSteady = 0;              // 0 to 100: fewer dots that blink
+	bool sharperTextures = false;  // while the game draws fewer pixels it takes its textures as sharp as for all of them
 	uint32_t superMode = 1u;       // kSuperModes: how much smaller the game draws
 	bool gameTaa = true;           // the game's temporal anti-aliasing stays. false: super resolution takes its place. GameTaa in [SceneFeed]
 	bool warp = false;          // frames are turned to where the mouse points by the time they are shown
@@ -87,6 +90,7 @@ inline HostSettings Clamped(HostSettings s) noexcept
 	s.superResolution = (std::min)(s.superResolution, 4u);
 	s.dlssPreset = ClampedPreset(s.dlssPreset);
 	s.srSharpness = std::clamp(s.srSharpness, 0, 100);
+	s.srSteady = std::clamp(s.srSteady, 0, 100);
 	s.superMode = (std::min)(s.superMode, 4u);
 	s.warpStrength = std::clamp(s.warpStrength, 10, 100);
 	if (s.toggleKey > 0xFEu)
