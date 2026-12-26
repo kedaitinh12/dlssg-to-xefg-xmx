@@ -123,9 +123,12 @@ void fillWindow(int2 first, int2 ssz, uint thread)
 // own: the depth there in the newer frame. The nearest of what landed around and is farther away
 bool behind(int2 cell, uint own, int2 msz, int2 ssz, out uint2 w)
 {
+    #define FAR(x) (((x) >> 16u) & 0x7FFFu) // what landed has the highest bit
     static const int2 ways[8] = { int2(1, 0), int2(0, 1), int2(-1, 0), int2(0, -1), int2(1, 1), int2(-1, 1), int2(-1, -1), int2(1, -1) };
     const uint most = own - own / 8u;
-    w = uint2(0u, 0u);
+    w = uint2(load1(uint(SPLAT_ROW * cell.y + cell.x)), load1(uint(SPLAT_ROW * (cell.y + ssz.y) + cell.x)));
+    if (w.x != 0u && FAR(w.x) < most)
+        return true;
     [loop]
     for (int far = 1; far <= 64; far *= 2)
     {
@@ -137,9 +140,9 @@ bool behind(int2 cell, uint own, int2 msz, int2 ssz, out uint2 w)
             if (any(to < 0) || any(to >= min(msz, ssz)))
                 continue;
             const uint x = load1(uint(SPLAT_ROW * to.y + to.x));
-            if (x != 0u && (x >> 16u) < least)
+            if (x != 0u && FAR(x) < least)
             {
-                least = x >> 16u;
+                least = FAR(x);
                 w = uint2(x, load1(uint(SPLAT_ROW * (to.y + ssz.y) + to.x)));
             }
         }
@@ -270,10 +273,10 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, ui
         code[i] = (wx[i] == 0u) ? HOLE : (max(e.x, e.y) <= 0.898f + spare ? both[i] : BORDER);
         filled[i] = false;
         [branch]
-        if (wx[i] == 0u && (fill & FILL_BEHIND) != 0u && all(cell >= 1) && all(cell <= msz))
+        if (wx[i] == 0u && (fill & FILL_BEHIND) != 0u && all(cell >= 1) && all(cell <= min(msz, ssz)))
         {
             uint2 w;
-            const uint there = (hole(depth.Load(int3(cell - 1 + org, 0))) & 0x7FFFFFFFu) >> 16u;
+            const uint there = (hole(depth.Load(int3(n[i] + org, 0))) & 0x7FFFFFFFu) >> 16u;
             filled[i] = behind(cell - 1, there, msz, ssz, w);
             if (filled[i])
             {
