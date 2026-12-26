@@ -298,6 +298,12 @@ For AMD cards in Vulkan games that trace rays in compute shaders: **Game's ray q
 that only know one, are left alone, and so is any shader that the driver doesn't take that way. Nobody has measured yet whether it helps: compare the
 frame rate with and without it.
 
+For slow cards on **DP4A Performance** in DX12 games: **Size of the U-Net (DX12)** (`UNetScale=1` or `2`) runs the largest part of XeFG's network on a
+picture of 3/4 or 1/2 of the size and enlarges what comes out. Use it where the game gives a picture without its interface (Cleaner UI's line says so):
+in the end-to-end test the frames are then as near to the real ones as with the whole size (3.0 of 1023 levels off for both, 3.6 at 1/2). Without such
+a picture the network needs its full size to hold thin lines and letters, and they waver (next to the interface 29 to 156 levels off instead of 7 to 12).
+So it is off (`0`, *Whole*) until you pick another. The line beside it says at which size it runs. It does nothing on the other paths.
+
 ## Build
 
 Visual Studio 2026 (v145 toolset), open `dlssg-to-xefg.sln` and build Release x64. The output lands in `bin\Release`.

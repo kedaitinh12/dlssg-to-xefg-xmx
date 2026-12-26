@@ -101,6 +101,15 @@ uint32_t PortedParts() noexcept;
 // one keeps the folder that was given before. The switch works while the game runs.
 void ConfigureFastNetworks(bool enabled, const std::filesystem::path& dir) noexcept;
 void SetFastNetworksMeasureSuspended(bool suspended) noexcept;
+
+// The fusion U-Net at a part of its size, on DX12 with the dot product kernels: 0 whole, 1 three quarters, 2 half (xefg_network_port::ScaledUNetSize). Works while
+// the game runs.
+void SetUNetScale(int32_t scale) noexcept;
+struct UNetSizes
+{
+	uint32_t fullWidth, fullHeight, width, height; // XeFG's and what the last one ran at; all 0 before the first
+};
+UNetSizes GetUNetSizes() noexcept;
 struct FastNetworksStatus
 {
 	bool usable = false; // every part has its faster kernels compiled, whether or not M1 is holding them back
