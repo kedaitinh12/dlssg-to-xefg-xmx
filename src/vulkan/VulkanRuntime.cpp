@@ -18,6 +18,7 @@
 #include "../FrameGenerator.h"
 #include "../FgResetPolicy.h"
 #include "../CurvedFrames.h"
+#include "../StillShadows.h"
 #include "../FineFlow.h"
 #include "../Log.h"
 #include "../MfgKernels.h"
@@ -452,7 +453,7 @@ namespace
 		int32_t model = 0;
 		int32_t loggedPath = -1;
 		uint32_t sharpUi = 0; // WantedSharpUi, when it was made
-		bool curved = false;  // and CurvedFrames::gOn
+		bool curved = false;  // and CurvedFrames::gOn or StillShadows::gOn: the shaders of both are the same ones
 		bool createFailed = false; // retried when settings or network path (including WMMA) change
 
 		std::array<Slot, 2> slots;
@@ -1766,7 +1767,7 @@ namespace
 		const uint32_t sharpUi = d.d3d && xvk::IsOpticalComposeActive(d.d3d.Get()) &&
 			d.sharpUiLatch.decision != xefg_crash_latch::CrashLatchDecision::LatchedOff ? WantedSharpUi() : 0u;
 
-		const bool curved = CurvedFrames::gOn.load(std::memory_order_relaxed);
+		const bool curved = CurvedFrames::gOn.load(std::memory_order_relaxed) || StillShadows::gOn.load(std::memory_order_relaxed);
 
 		ApplyTensorGate(d, model);
 

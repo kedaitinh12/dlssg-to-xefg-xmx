@@ -51,6 +51,7 @@ layout(set = 0, binding = 31) uniform texture2D noise;
 #endif
 #ifdef TURNS // a change of this mod: the frames go along the camera's turn, by the word that is 0 in the ones without this
 #define TURN pc.flowLast.w
+#define STILLS pc.shown.z // and by this one what stands still on the screen keeps its edge (src/StillShadows.h), as in DeltaSharpQuads.hlsl
 #define TURN_TIME pc.flowStep.w
 #include "../DeltaTurn.glsl"
 #define HERE(i) turned[i]
@@ -248,6 +249,11 @@ void main()
     // The vectors' colors first, and only what the rest needs of them stays: few registers, many threads at once
     vec3 result[4], movedMean = vec3(0.0);
     float movedError = 0.0, largest = 0.0;
+#ifdef TURNS
+    vec2 bright = vec2(0.0); // of the two moved frames around here
+    vec3 fromA[4], fromB[4]; // and what they have for each pixel
+    EACH { fromA[i] = vec3(0.0); fromB[i] = vec3(0.0); }
+#endif
     [[branch]] if (!moves)
     {
         // DeltaCompositionQuads.comp
@@ -310,6 +316,10 @@ void main()
         const float variance0 = max(square0 - total0 * total0 / 12.0, 0.0), variance1 = max(square1 - total1 * total1 / 12.0, 0.0);
         const float sharper = variance0 * variance0 / (variance0 * variance0 + variance1 * variance1 + 1e-10);
         const float alike = smoothstep(0.4, 0.7, (product - total0 * total1 / 12.0) / sqrt(variance0 * variance1 + 1e-9));
+#ifdef TURNS
+        bright = vec2(total0, total1) / 12.0;
+        EACH { fromA[i] = s0[(i >> 1u) + 1u][(i & 1u) + 1u]; fromB[i] = s1[(i >> 1u) + 1u][(i & 1u) + 1u]; }
+#endif
         [[branch]] if (flowUsed || stillUsed)
         {
             [[unroll]] for (int j = 0; j < 4; j++) [[unroll]] for (int i = 0; i < 4; i++) if (!CORNER(i, j))
@@ -447,6 +457,33 @@ void main()
 #endif
         }
     }
+#ifdef TURNS
+    [[branch]] if (STILLS != 0u && moves && dot(move, move) * (1.0 + pc.flowStep.w) * (1.0 + pc.flowStep.w) * 4096.0 > float(pc.limit.y * pc.limit.y))
+    {
+        const float differ = abs(bright.x - bright.y) / max(max(bright.x, bright.y), 0.02);
+        [[branch]] if (differ > 0.15)
+        {
+            const vec2 texel = 1.0 / vec2(textureSize(sampler2D(stillA, bilinear), 0)), middle = here.xy + 0.5 + vec2(pc.source.zw);
+            vec2 stands = vec2(0.0);
+            [[unroll]] for (int j = 0; j < 4; j++) [[unroll]] for (int i = 0; i < 4; i++)
+            {
+                const vec2 around = (middle + vec2(i, j) * 2.0 - 3.0) * texel;
+                stands += vec2(dot(textureLod(sampler2D(stillA, bilinear), around, 0.0).xyz, Luma), dot(textureLod(sampler2D(stillB, bilinear), around, 0.0).xyz, Luma));
+            }
+            stands /= 16.0;
+            const float same = abs(stands.x - stands.y) / max(max(stands.x, stands.y), 0.02), between = 0.5 * (stands.x + stands.y);
+            const vec2 off = abs(bright - between);
+            const float older = smoothstep(0.35, 0.65, off.y / max(off.x + off.y, 1e-4));
+            const float leans = smoothstep(0.15, 0.35, differ) * (1.0 - smoothstep(0.3, 0.7, same / differ));
+            vec3 sA[4], sB[4];
+            EACH sA[i] = texelFetch(stillA, ivec2(uvec2(PIXEL(q, i)) + pc.source.zw), 0).xyz;
+            EACH sB[i] = texelFetch(stillB, ivec2(uvec2(PIXEL(q, i)) + pc.source.zw), 0).xyz;
+            const float goes = dot(abs(sA[0] - sB[0]) + abs(sA[1] - sB[1]) + abs(sA[2] - sB[2]) + abs(sA[3] - sB[3]), Luma) * 0.25 / max(between, 0.02);
+            const float ground = smoothstep(0.03, 0.1, goes);
+            EACH result[i] = mix(result[i], mix(BLEND(sA[i], sB[i], 0.5), BLEND(fromA[i], fromB[i], older), ground), leans);
+        }
+    }
+#endif
 #ifdef HUDLESS
     EACH result[i] = withInterface(result[i], uvec2(PIXEL(q, i)));
 #endif

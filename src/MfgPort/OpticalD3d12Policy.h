@@ -215,6 +215,7 @@ namespace OpticalD3d12Policy
 
 	// Where both of those constant buffers have how the camera turned (DeltaTurn.hlsli): 0 leaves them as they are
 	inline constexpr uint32_t kTurnAt = 56u;
+	inline constexpr uint32_t kStillShadowsAt = 57u; // of Sharper motion's compositions
 
 	// Spec §2.3 & §4.5 (and DX12 r2 §2.4): 256-byte (64-word) CBV for D12ComposeMap / D12ComposeQuads / D12SharpQuads.
 	// Words 18..19 hold cols row stride (w[16] + 1) and rows (w[17]); words 62..63 hold tilesX/tilesY.

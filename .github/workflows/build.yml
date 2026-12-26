@@ -1550,6 +1550,8 @@ jobs:
             Run "By the frame's alpha, long after a cut" ("-alpha", "-set", "HudByAlpha=1", "-status", "on, by the frame's alpha", "-before", "30", "-parts", "-better", "2.0,8.3,26.0")
             Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.6,1.2,28.2"))
             Run "An odd size" ($alpha + ("-size", "641x361", "-better", "4.2,1.2,26.4"))
+            # A shadow that stands still: without the option its edge is at 28.2, the fourth number
+            Run "A shadow that stands still" ($sharp + ("-set", "HudTierMode=5", "-set", "StillShadows=1", "-shadow", "-pan", "40,0", "-better", "7.1,21.7,22.4,22.2"))
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
@@ -1681,6 +1683,8 @@ jobs:
           Part 7 {
             Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.2,1.2,25.3"))
             Run "DP4A" ($quads + ("-set", "NetworkPath=2", "-better", "4.6,9.6,34.9"))
+            # A shadow that stands still: the fourth number is its edge
+            Run "A shadow that stands still" ($sharp + ("-set", "HudTierMode=5", "-set", "StillShadows=1", "-shadow", "-pan", "40,0", "-better", "7.4,22.5,24.0,23.5"))
           }
           Part 8 {
             Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "12.3,30.3,16.8"))

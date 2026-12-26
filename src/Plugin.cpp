@@ -1,5 +1,6 @@
 #include "Plugin.h"
 #include "CurvedFrames.h"
+#include "StillShadows.h"
 #include "FineFlow.h"
 #include "PerfOptions.h"
 #include "MfgPort/OpticalD3d12.h"
@@ -2002,6 +2003,23 @@ namespace
 					: "Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\".");
 			}
 
+			bool stillShadows = StillShadows::gOn.load(std::memory_order_relaxed);
+			if (api->Checkbox("Shadows that stand still (Sharper motion, experimental)", &stillShadows))
+			{
+				StillShadows::gOn.store(stillShadows, std::memory_order_relaxed);
+				api->SetBool(self, "StillShadows", stillShadows);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Shadows that stand still");
+			}
+			if (stillShadows && !Plugin::options.sharpMotion.load(std::memory_order_relaxed))
+			{
+				api->SameLine();
+				api->TextDisabled("off: Sharper motion is off");
+			}
+			HelpMarker("The shadow of a car that the camera follows stands still on the screen while the road goes through under it, and the generated\n"
+					   "frames have its edge twice. This puts the edge where the game's own frames have it, only where the picture goes fast. In a\n"
+					   "test scene the edge comes out 15 to 24 % nearer to the real picture, and a scene without such a shadow 3 to 4 % farther off.\n"
+					   "Only with \"Sharper motion\". Not tried in a game yet.");
+
 			bool curved = CurvedFrames::gOn.load(std::memory_order_relaxed);
 			if (api->Checkbox("Generated frames along the camera's turn (experimental)", &curved))
 			{
@@ -2810,7 +2828,7 @@ namespace
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "OpenRr", "OpenRrMode", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2863,6 +2881,7 @@ namespace
 			Plugin::options.sharpMotion = false;
 			Plugin::options.fineFlow = false;
 			CurvedFrames::gOn = false;
+			StillShadows::gOn = false;
 			Plugin::options.skipWaits = false;
 			Plugin::options.fastNetworks = false;
 			Plugin::options.columnSplat = false;
@@ -3645,6 +3664,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.sharpMotion = getBoolSetting("SharpMotion", Plugin::options.sharpMotion);
 	Plugin::options.fineFlow = getBoolSetting("FineFlow", Plugin::options.fineFlow);
 	CurvedFrames::gOn = getBoolSetting("CurvedFrames", CurvedFrames::gOn);
+	StillShadows::gOn = getBoolSetting("StillShadows", StillShadows::gOn);
 	if (wchar_t flowEnv[8]{}; GetEnvironmentVariableW(L"XEFG_FINE_FLOW", flowEnv, 8) == 1 && (flowEnv[0] == L'0' || flowEnv[0] == L'1'))
 		Plugin::options.fineFlow = flowEnv[0] == L'1';
 	Plugin::options.skipWaits = getBoolSetting("SkipWaits", Plugin::options.skipWaits);
