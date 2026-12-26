@@ -6632,6 +6632,30 @@ int main()
 			CHECK(ResolveNetworkPortBackend(deg).backend == NetworkPortBackend::None);
 			auto m16 = base; m16.model = 16;
 			CHECK(ResolveNetworkPortBackend(m16).backend == NetworkPortBackend::None);
+			// Its U-Net, with the setting: on its own paths, too, but not beside the chain that RDNA 3 and 4 have
+			for (const int32_t path : { 0, 4, 5 })
+			{
+				auto unet = m16;
+				unet.runtimePath = path;
+				unet.model16UNet = true;
+				CHECK(ResolveNetworkPortBackend(unet).backend == ResolveNetworkPortBackend(base).backend && ResolveNetworkPortBackend(unet).backend != NetworkPortBackend::None);
+				unet.amdMatrixCores = true;
+				d = ResolveNetworkPortBackend(unet);
+				CHECK(d.backend == NetworkPortBackend::None && std::string_view(d.reason) == "amd_unet_chain");
+				unet.amdMatrixCores = false;
+				unet.isD3D12 = false;
+				CHECK(ResolveNetworkPortBackend(unet).backend == NetworkPortBackend::None);
+				unet.isD3D12 = true;
+				unet.portEnvDisabled = true;
+				CHECK(ResolveNetworkPortBackend(unet).backend == NetworkPortBackend::None);
+			}
+			{
+				auto other = base; // the setting says nothing about model 18
+				other.model16UNet = other.amdMatrixCores = true;
+				CHECK(ResolveNetworkPortBackend(other).backend == ResolveNetworkPortBackend(base).backend);
+				other.runtimePath = 2;
+				CHECK(ResolveNetworkPortBackend(other).backend == NetworkPortBackend::None);
+			}
 			auto vk = base; vk.isD3D12 = false;
 			CHECK(ResolveNetworkPortBackend(vk).backend == NetworkPortBackend::None);
 
@@ -10138,6 +10162,23 @@ int main()
 				auto autoP = gate;
 				autoP.effectivePath = 0; // Path::Auto
 				CHECK(!ResolveVulkanDotPortGate(autoP).active);
+			}
+			// Model 16's U-Net, with the setting: on its own paths, too, but not in place of matrix cores
+			{
+				auto unet = gate;
+				unet.model = 16;
+				CHECK(!ResolveVulkanDotPortGate(unet).active);
+				unet.model16UNet = true;
+				for (const int32_t path : { 0, 4, 5 })
+				{
+					unet.effectivePath = path;
+					unet.matrixCores = false;
+					CHECK(ResolveVulkanDotPortGate(unet).active);
+					unet.matrixCores = true;
+					CHECK(!ResolveVulkanDotPortGate(unet).active && std::strcmp(ResolveVulkanDotPortGate(unet).reason, "matrix_cores") == 0);
+				}
+				unet.model = xefg_dp4a_perf::kDp4aModel;
+				CHECK(ResolveVulkanDotPortGate(unet).active);
 			}
 			{
 				auto otherModel = gate;

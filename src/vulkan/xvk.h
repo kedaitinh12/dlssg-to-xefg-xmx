@@ -261,7 +261,7 @@ xefg_dp4a_perf::DotSupportLevel DotSupport(ID3D12Device* device, uint32_t* outWa
 const char* DotSupportReason(ID3D12Device* device) noexcept;
 VulkanDp4aPolicy::SelfTestState DotSelfTestState(ID3D12Device* device) noexcept;
 bool HasDotPayload(ID3D12Device* device) noexcept;
-bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept;
+bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t model) noexcept;
 void EndDotPort(ID3D12GraphicsCommandList* list) noexcept;
 uint32_t DotPortedParts() noexcept;
 bool IsXvkDevice(ID3D12Device* device) noexcept;

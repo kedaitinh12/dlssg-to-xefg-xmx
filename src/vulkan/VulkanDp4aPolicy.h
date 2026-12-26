@@ -1410,6 +1410,8 @@ struct VulkanDotPortGateInput
 	bool yielded = false;
 	bool wholePathEnvDisabled = false; // XEFG_DP4A_PERF=0
 	bool portEnvDisabled = false;      // XEFG_DP4A_PORT=0 or DLSSG_TO_XEFG_PORT=0
+	bool model16UNet = false;          // the setting: model 16's U-Net by the same kernels (NetworkPortPolicy.h)
+	bool matrixCores = false;          // its layers run on them, which is faster
 };
 
 struct VulkanDotPortGateDecision
@@ -1421,9 +1423,12 @@ struct VulkanDotPortGateDecision
 
 inline constexpr VulkanDotPortGateDecision ResolveVulkanDotPortGate(const VulkanDotPortGateInput& in) noexcept
 {
-	if (in.effectivePath != xefg_dp4a_perf::kPathDp4aPerformance)
+	const bool model16 = in.model == 16 && in.model16UNet;
+	if (model16 && in.matrixCores)
+		return { false, 0u, "matrix_cores" };
+	if (!model16 && in.effectivePath != xefg_dp4a_perf::kPathDp4aPerformance)
 		return { false, 0u, "other_path" };
-	if (in.model != xefg_dp4a_perf::kDp4aModel)
+	if (!model16 && in.model != xefg_dp4a_perf::kDp4aModel)
 		return { false, 0u, "other_model" };
 	if (in.yielded)
 		return { false, 0u, "yielded" };

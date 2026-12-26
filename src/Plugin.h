@@ -69,7 +69,8 @@ namespace Plugin
 		std::atomic_bool opticalComposeD3d12 = false;
 		std::atomic_bool columnSplatD3d12 = false;
 		std::atomic_bool composeWave32 = false; // DX-W, RDNA 2
-		std::atomic_int32_t unetScale = 0;         // the U-Net of DP4A Performance on DX12: 0 whole, 1 three quarters, 2 half
+		std::atomic_int32_t unetScale = 0;         // the U-Net of DP4A Performance (and model 16's with the next one) on DX12: 0 whole, 1 three quarters, 2 half
+		std::atomic_bool model16UNet = false;      // model 16's U-Net by DP4A Performance's kernels, DX12
 		std::atomic_bool fastNetworksD3d12 = false; // Delta-FG's faster kernels for DP4A Performance, RDNA 2
 		std::atomic_bool cudaChain = false; // the U-Net of model 16 as one chain of tensor-core kernels (MfgPort/Cuda/CudaChain.h), DX12, RTX. Off until a card has compared it
 		std::atomic_bool sharpMotion = false;

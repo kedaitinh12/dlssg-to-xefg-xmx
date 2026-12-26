@@ -272,6 +272,7 @@ struct Part
 	bool repacked = false;
 	bool k32 = false;
 	bool logged = false;
+	int32_t model = 0; // whose weights these are
 };
 
 struct Blob
@@ -340,6 +341,9 @@ std::array<std::atomic<bool>, kParts> gPartOff{ false, false, false };
 std::array<std::atomic<bool>, kParts> gPartPorted{ false, false, false };
 std::atomic<uint64_t> gGeneration{ 0u };
 std::atomic<int32_t> gUNetScale{ 0 };         // xefg_network_port::ScaledUNetSize
+std::atomic<int32_t> gUNetModel{ 0 };         // whose U-Net this has recorded last
+std::atomic<bool> gUNetScaleSuspended{ false }; // M1 compares with and without
+std::atomic<bool> gModel16Suspended{ false };
 std::atomic<uint64_t> gUNetSizes{ 0u };       // of the last one: XeFG's and the one that ran, 16 bits each
 Queue& gQueue = *new Queue;
 
@@ -1512,7 +1516,7 @@ Result RecordUNet(Recording& r)
 	const bool k32 = !r.cfg.vulkan && IsK32(r.cfg);
 	// Delta-FG's smaller U-Net, for the dot product kernels: XeFG's input is made smaller, every layer runs at that size, and the last one's output
 	// becomes XeFG's size again
-	int32_t scale = linAlg || r.cfg.vulkan ? 0 : gUNetScale.load(std::memory_order_acquire);
+	int32_t scale = linAlg || r.cfg.vulkan || gUNetScaleSuspended.load(std::memory_order_acquire) ? 0 : gUNetScale.load(std::memory_order_acquire);
 	if (scale != 0)
 	{
 		const auto& own = PortUNetScaleDxilLayers[gPort.dotTable][UNetSizeClass(xefg_network_port::ScaledUNetSize(fullW, scale), xefg_network_port::ScaledUNetSize(fullH, scale))];
@@ -1621,14 +1625,14 @@ Result RecordUNet(Recording& r)
 		if (linAlg)
 		{
 			std::snprintf(buf, sizeof(buf),
-				"\"part\":\"unet\",\"backend\":\"linalg\",\"shape\":\"%s\",\"tuning\":\"%s\",\"size\":\"%ux%u\"",
-				xefg_network_port::LinAlgShapeName(r.cfg.linAlgShape), r.cfg.linAlgRtx50 ? "rtx50" : "rtx30", W, H);
+				"\"part\":\"unet\",\"backend\":\"linalg\",\"shape\":\"%s\",\"tuning\":\"%s\",\"size\":\"%ux%u\",\"model\":%d",
+				xefg_network_port::LinAlgShapeName(r.cfg.linAlgShape), r.cfg.linAlgRtx50 ? "rtx50" : "rtx30", W, H, r.cfg.model);
 		}
 		else
 		{
 			std::snprintf(buf, sizeof(buf),
-				"\"part\":\"unet\",\"backend\":\"dot\",\"api\":\"%s\",\"size\":\"%ux%u\",\"wave\":%u",
-				r.cfg.vulkan ? "vulkan" : "d3d12", W, H, gPort.dotTable ? 64u : 32u);
+				"\"part\":\"unet\",\"backend\":\"dot\",\"api\":\"%s\",\"size\":\"%ux%u\",\"wave\":%u,\"model\":%d",
+				r.cfg.vulkan ? "vulkan" : "d3d12", W, H, gPort.dotTable ? 64u : 32u, r.cfg.model);
 		}
 		EmitLog("dp4a_port_active", buf);
 	}
@@ -1639,6 +1643,8 @@ Result RecordUNet(Recording& r)
 		std::snprintf(buf, sizeof(buf), "\"size\":\"%ux%u\",\"of\":\"%ux%u\"", W, H, fullW, fullH);
 		EmitLog("dp4a_port_unet_scale", buf);
 	}
+
+	gUNetModel.store(r.cfg.model, std::memory_order_release);
 
 	UavBarrier(r);
 
@@ -2085,6 +2091,21 @@ void SetUNetScale(int32_t scale) noexcept
 	gUNetScale.store(scale == 1 || scale == 2 ? scale : 0, std::memory_order_release);
 }
 
+int32_t GetUNetModel() noexcept
+{
+	return gUNetModel.load(std::memory_order_acquire);
+}
+
+void SetUNetScaleMeasureSuspended(bool suspended) noexcept
+{
+	gUNetScaleSuspended.store(suspended, std::memory_order_release);
+}
+
+void SetModel16MeasureSuspended(bool suspended) noexcept
+{
+	gModel16Suspended.store(suspended, std::memory_order_release);
+}
+
 UNetSizes GetUNetSizes() noexcept
 {
 	const uint64_t s = gUNetSizes.load(std::memory_order_acquire);
@@ -2141,6 +2162,13 @@ void Begin(ID3D12GraphicsCommandList* list, const CmdListOrig& orig, const RunCo
 		}
 		if (gPort.retired.size() > 64u)
 			gPort.retired.erase(gPort.retired.begin(), gPort.retired.begin() + 32);
+		if (Part& unet = gPort.unet; unet.model != cfg.model) // the same programs, other weights
+		{
+			if (unet.model != 0)
+				gPartOff[xefg_dp4a_perf::kDotPortPartUNet].store(false, std::memory_order_release);
+			unet.model = cfg.model;
+			unet.repacked = unet.logged = false;
+		}
 	}
 	catch (...)
 	{
@@ -2310,7 +2338,8 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 			return false;
 
 		const uint32_t part = PartOf(r->shader->layer);
-		if (gPartOff[part].load(std::memory_order_acquire))
+		if (gPartOff[part].load(std::memory_order_acquire) || (r->cfg.model == xefg_network_port::kPortedXmxModel &&
+			(part != xefg_dp4a_perf::kDotPortPartUNet || gModel16Suspended.load(std::memory_order_acquire))))
 			return false;
 
 		r->captured.push_back({ r->shader, r->rootSignature, r->pso, r->args, { x, y, z } });
