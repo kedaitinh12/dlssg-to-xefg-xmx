@@ -170,7 +170,8 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 	}
 	else if (ctx.tryDot4 && params)
 	{
-		xefg_wmma::BeginDot4(context, cmdList, *params, ctx.flowTime, ctx.frameIndex, ctx.frameCount, ctx.padSplat, ctx.opticalD3d12, ctx.realPair, ctx.pairReset, ctx.runCleanerUi, ctx.runCleanerUiProbe, ctx.cleanerUiLayer);
+		xefg_wmma::BeginDot4(context, cmdList, *params, ctx.flowTime, ctx.frameIndex, ctx.frameCount, ctx.padSplat, ctx.opticalD3d12, ctx.realPair, ctx.pairReset, ctx.runCleanerUi, ctx.runCleanerUiProbe, ctx.cleanerUiLayer,
+			ctx.dp4aDotPort, ctx.dp4aDotWaveSize, ctx.dp4aPortBackend, ctx.dp4aLinAlgShape, ctx.dp4aLinAlgRtx50);
 	}
 	else if (ctx.flowTime > 0.0f || ctx.padSplat || ctx.dp4aDotPort || ctx.opticalD3d12)
 	{

@@ -331,6 +331,10 @@ inline LinAlgShapeDecision ResolveLinAlgShape(const LinAlgShapeInputs& in) noexc
 	}
 }
 
+// Model 16's fusion U-Net runs the same eleven programs as model 18's, in the same order, with other weights. So this port can run it, too; its
+// optical flow is another network
+inline constexpr int32_t kPortedXmxModel = 16;
+
 struct NetworkPortInputs
 {
 	int32_t runtimePath = 0; // 5 == Plugin::Path::Dp4aPerformance
@@ -347,6 +351,8 @@ struct NetworkPortInputs
 	bool selfTestK32Passed = false;
 	LinAlgShapePref shapePref = LinAlgShapePref::Auto;
 	bool linAlgRtx50 = false;
+	bool model16UNet = false;     // the setting for kPortedXmxModel
+	bool amdMatrixCores = false;  // RDNA 3 and 4 have a chain of their own for that (Wmma/MfgUNetChainRuntime.h)
 };
 
 struct NetworkPortDecision
@@ -451,6 +457,7 @@ constexpr DotGroups UNetDotGroups(const ConfigT& v, uint32_t outW, uint32_t outH
 
 // Pure decision gate for Model 18 NetworkPort backend selection.
 // Precedence:
+//   0. Model 16 with its setting: any path, only for its U-Net, not with AMD's matrix cores ("amd_unet_chain")
 //   1. Non-Dp4aPerformance path (including Fallback) -> ALWAYS None ("other_path")
 //   2. Degraded to Fallback / XEFG_DP4A_PERF=0 / XEFG_DP4A_PORT=0 / non-D3D12 / non-Model-18 -> None
 //   3. pref == Off    -> None ("backend_off")
@@ -462,7 +469,13 @@ inline NetworkPortDecision ResolveNetworkPortBackend(const NetworkPortInputs& in
 	NetworkPortDecision out{};
 	out.dotWaveSize = (in.dotWaveSize == 64u) ? 64u : 32u;
 
-	if (in.runtimePath != xefg_dp4a_perf::kPathDp4aPerformance)
+	const bool model16 = in.model == kPortedXmxModel && in.model16UNet;
+	if (model16 && in.amdMatrixCores)
+	{
+		out.reason = "amd_unet_chain";
+		return out;
+	}
+	if (!model16 && in.runtimePath != xefg_dp4a_perf::kPathDp4aPerformance)
 	{
 		out.reason = "other_path";
 		return out;
@@ -487,7 +500,7 @@ inline NetworkPortDecision ResolveNetworkPortBackend(const NetworkPortInputs& in
 		out.reason = "not_d3d12";
 		return out;
 	}
-	if (in.model != xefg_dp4a_perf::kDp4aModel)
+	if (!model16 && in.model != xefg_dp4a_perf::kDp4aModel)
 	{
 		out.reason = "wrong_model";
 		return out;

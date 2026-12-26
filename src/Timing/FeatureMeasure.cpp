@@ -379,6 +379,30 @@ void CudaChainSuspend(bool off)
 	xefg_cuda::SetChainMeasureSuspended(off);
 }
 
+bool Model16UNetAvailable(std::string& reason)
+{
+	const bool on = Plugin::options.model16UNet.load(std::memory_order_relaxed);
+	reason = on ? "not_run" : "off_in_menu";
+	return on && xefg_dp4a_port::GetUNetModel() == xefg_network_port::kPortedXmxModel;
+}
+
+void Model16UNetSuspend(bool off)
+{
+	xefg_dp4a_port::SetModel16MeasureSuspended(off);
+}
+
+bool UNetScaleAvailable(std::string& reason)
+{
+	const bool on = Plugin::options.unetScale.load(std::memory_order_relaxed) != 0;
+	reason = on ? "not_run" : "off_in_menu";
+	return on && xefg_dp4a_port::GetUNetModel() != 0;
+}
+
+void UNetScaleSuspend(bool off)
+{
+	xefg_dp4a_port::SetUNetScaleMeasureSuspended(off);
+}
+
 const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 {
 	static const FeatureToggle kOverlapDlssg{ "overlap", &OverlapAvailableDlssg, &OverlapSuspend };
@@ -402,6 +426,8 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kFastNetworksD3d12{ "fast_networks_d3d12", &FastNetworksD3d12Available, &FastNetworksD3d12Suspend };
 	static const FeatureToggle kFineFlow{ "fine_flow", &FineFlowAvailable, &FineFlowSuspend };
 	static const FeatureToggle kCudaChain{ "cuda_chain", &CudaChainAvailable, &CudaChainSuspend };
+	static const FeatureToggle kModel16UNet{ "model16_unet", &Model16UNetAvailable, &Model16UNetSuspend };
+	static const FeatureToggle kUNetScale{ "unet_scale", &UNetScaleAvailable, &UNetScaleSuspend };
 
 	if (name == "overlap")
 	{
@@ -427,6 +453,8 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	if (name == "fast_networks_d3d12") return &kFastNetworksD3d12;
 	if (name == "fine_flow") return &kFineFlow;
 	if (name == "cuda_chain") return &kCudaChain;
+	if (name == "model16_unet") return &kModel16UNet;
+	if (name == "unet_scale") return &kUNetScale;
 	return nullptr;
 }
 
@@ -506,6 +534,8 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 		xefg_optical_d3d12::SetComposeWave32MeasureSuspended(false);
 		xefg_dp4a_port::SetFastNetworksMeasureSuspended(false);
 		xefg_cuda::SetChainMeasureSuspended(false);
+		xefg_dp4a_port::SetModel16MeasureSuspended(false);
+		xefg_dp4a_port::SetUNetScaleMeasureSuspended(false);
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
 		VulkanRuntime::SetSkipWaitsMeasureSuspended(false);
 		VulkanRuntime::SetFastNetworksMeasureSuspended(false);
@@ -533,6 +563,8 @@ void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
 	FastNetworksD3d12Suspend(false);
 	FineFlowSuspend(false);
 	CudaChainSuspend(false);
+	Model16UNetSuspend(false);
+	UNetScaleSuspend(false);
 	RewrittenWarpSuspend(false);
 	SharpMotionSuspendVulkan(false);
 	CleanerUiSuspendVulkan(false);
