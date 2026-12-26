@@ -91,7 +91,7 @@ jobs:
             & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
             $code = $LASTEXITCODE
             Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
-            if ($code -eq 0) { Get-Content e2e\*.log | Select-String "network_port|unet_scale|dp4a_port|execution route|xefg model" | Select-Object -First 6 | ForEach-Object { "  $_".Substring(0, [Math]::Min(230, "  $_".Length)) | Write-Host }; return }
+            if ($code -eq 0) { Get-Content e2e\*.log | Select-String "network_port|unet_scale|dp4a_port|port_active|execution route|xefg model" | Select-Object -First 6 | ForEach-Object { "  $_".Substring(0, [Math]::Min(230, "  $_".Length)) | Write-Host }; return }
             $script:failed += $name
             Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
             Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
@@ -105,12 +105,14 @@ jobs:
           $m = "-set", "NetworkPath=0"
           $fast = "-set", "Model16UNet=1", "-status", "Faster U-Net for the XMX model | on"
           $plain = "-set", "HudTierMode=5"
-          Run "XMX model" ($quads + $plain + $m + ("-save", "e2e\m16.bin"))
-          Run "XMX model, faster U-Net" ($quads + $plain + $m + $fast + ("-against", "e2e\m16.bin", "-atmost", "0", "0"))
-          $env:XEFG_NETWORK_PORT = "0"
-          Run "DP4A, XeFG's own shaders" ($quads + $plain + ("-set", "NetworkPath=2", "-save", "e2e\m18.bin"))
-          Remove-Item env:XEFG_NETWORK_PORT
-          Run "DP4A Performance" ($quads + $plain + ("-set", "NetworkPath=5", "-against", "e2e\m18.bin", "-atmost", "0", "0"))
+          foreach ($turn in "1", "3") {
+            $env:XEFG_DP4A_PORT = "0"
+            Run "XeFG's own shaders, frames $turn" ($quads + $plain + ("-set", "NetworkPath=5", "-frames", $turn, "-save", "e2e\m18.bin"))
+            Remove-Item env:XEFG_DP4A_PORT
+            Run "DP4A Performance by the port, frames $turn" ($quads + $plain + ("-set", "NetworkPath=5", "-frames", $turn, "-against", "e2e\m18.bin", "-atmost", "0", "0"))
+            Run "XMX model, frames $turn" ($quads + $plain + $m + ("-frames", $turn, "-save", "e2e\m16.bin"))
+            Run "XMX model, faster U-Net, frames $turn" ($quads + $plain + $m + $fast + ("-frames", $turn, "-against", "e2e\m16.bin", "-atmost", "0", "0"))
+          }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
 
