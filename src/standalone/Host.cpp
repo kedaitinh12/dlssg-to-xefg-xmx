@@ -137,6 +137,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.skipRepeats = number(L"SkipRepeats", s.skipRepeats) != 0;
 	s.notices = number(L"Notices", s.notices) != 0;
 	s.limitToDisplay = number(L"LimitToDisplay", s.limitToDisplay) != 0;
+	s.copyAhead = number(L"CopyAhead", s.copyAhead) != 0;
 	s.evenPictures = number(L"EvenPictures", s.evenPictures) != 0;
 	s.mendEdges = number(L"MendEdges", s.mendEdges) != 0;
 	s.madeBy = static_cast<MadeBy>((std::max)(number(L"Generator", 0), 0));
@@ -183,7 +184,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 	};
 	return number(L"Measurements", s.measure) && number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) && number(L"LeastFps", static_cast<int>(s.leastFps)) &&
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
-		number(L"EvenPictures", s.evenPictures) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) &&
+		number(L"EvenPictures", s.evenPictures) && number(L"CopyAhead", s.copyAhead) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) &&
 		number(L"LowLatency", s.lowLatency) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
 		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
 		number(L"SrSharpness", s.srSharpness) && number(L"SrTrails", s.srTrails) && number(L"SrSteady", s.srSteady) && number(L"SharperTextures", s.sharperTextures) &&
@@ -221,7 +222,8 @@ public:
 		if (timer)
 			CloseHandle(timer);
 	}
-	void Until(int64_t at) noexcept
+	// sooner: an event that ends the wait before. A timeout in milliseconds would be up to 16 of them late
+	void Until(int64_t at, HANDLE sooner = nullptr) noexcept
 	{
 		const int64_t spin = TicksPerSecond() / (coarse ? 500 : 1250); // 2 ms, or 0.8 ms with the fine timer
 		const int64_t left = at - Now() - spin;
@@ -230,7 +232,11 @@ public:
 			LARGE_INTEGER due{};
 			due.QuadPart = -static_cast<LONGLONG>(static_cast<double>(left) * 1e7 / static_cast<double>(TicksPerSecond()));
 			if (due.QuadPart < 0 && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
-				WaitForSingleObject(timer, 1000);
+			{
+				const HANDLE either[] = { timer, sooner };
+				if (WaitForMultipleObjects(sooner ? 2u : 1u, either, FALSE, 1000) == WAIT_OBJECT_0 + 1u)
+					return;
+			}
 		}
 		while (Now() < at)
 			YieldProcessor();
@@ -379,7 +385,12 @@ private:
 		wasDown = down;
 		if (!pressed)
 			return false;
-		const HWND front = GetForegroundWindow(); // not what is typed into another window
+		return InFront(); // not what is typed into another window
+	}
+
+	bool InFront() const noexcept
+	{
+		const HWND front = GetForegroundWindow();
 		return front == nullptr || GetAncestor(front, GA_ROOT) == GetAncestor(GamesWindow(), GA_ROOT);
 	}
 
@@ -511,13 +522,15 @@ private:
 		workQueue->SetName(L"XeMFG standalone, frames");
 		showQueue->SetName(L"XeMFG standalone, showing");
 		if (FAILED(hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&workFence))) ||
-			FAILED(hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&showFence))))
+			FAILED(hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&showFence))) ||
+			FAILED(hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&copyFence))))
 			return Fail(Reason::NoDevice, hr, "the fences");
 		workEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 		slotEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 		showEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+		copyEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 		frameEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-		if (!workEvent || !slotEvent || !showEvent || !frameEvent)
+		if (!workEvent || !slotEvent || !showEvent || !copyEvent || !frameEvent)
 			return Fail(Reason::NoDevice, HRESULT_FROM_WIN32(GetLastError()), "the events");
 
 		for (auto& g : groups)
@@ -1243,12 +1256,22 @@ private:
 				Remember(g);
 		}
 
+		// Behind another window a game may be slow on purpose. That says nothing about how it is in front of it, so nothing is learned there and all
+		// of it begins anew once the player is back
+		if (const bool front = InFront(); front != wasInFront)
+		{
+			wasInFront = front;
+			hitch.Reset();
+			crawl.Reset();
+			overload.Reset();
+			budget.Reset();
+		}
 		const bool late = !still && hitch.Is(sinceLast), slow = !still && crawl.Is(sinceLast, now.leastFps), alone = still || late || slow;
 		if (late)
 			hitches.fetch_add(1u, std::memory_order_relaxed);
 		const double usual = !still && skipped <= repeats.Times() ? sinceLast : 0.0; // not one in which the game stood still
 		skipped = 0u;
-		if (g.timed != 0u && multiplier > 1u) // of the last time these textures were used
+		if (g.timed != 0u && multiplier > 1u && wasInFront) // of the last time these textures were used
 		{
 			const double work = WorkMs(g);
 			makeMs.store(static_cast<float>(work), std::memory_order_relaxed);
@@ -1652,6 +1675,7 @@ private:
 	{
 		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 		Clock clock;
+		CopyRoom room(TicksPerSecond());
 		Pacer pacer(TicksPerSecond());
 		for (;;)
 		{
@@ -1690,9 +1714,23 @@ private:
 					const int64_t due = g->steady ? f.due : plan.first + plan.step * static_cast<int64_t>(i);
 					if (!Wait(workFence.Get(), f.done, frameEvent, kGpuTimeoutMs))
 						break;
-					clock.Until(due);
+					// Frame Warp turns the frame by the mouse as it is at the last moment
+					const bool ahead = now.copyAhead && !now.warp;
+					clock.Until(ahead ? due - room.Get() : due);
+					const int64_t began = Now();
 					measure.Tell(g->number, f.share < 1.0);
 					if (!Draw(f.what, f.share))
+						break;
+					if (ahead)
+					{
+						ResetEvent(copyEvent);
+						if (SUCCEEDED(showQueue->Signal(copyFence.Get(), ++copies)) && copyFence->GetCompletedValue() < copies &&
+							SUCCEEDED(copyFence->SetEventOnCompletion(copies, copyEvent)))
+							clock.Until(due, copyEvent);
+						room.Took(Now() - began, copyFence->GetCompletedValue() >= copies);
+						clock.Until(due);
+					}
+					if (!HandOver())
 						break;
 					const int64_t shown = Now();
 					Record(*g, i, due, ready);
@@ -1932,7 +1970,12 @@ private:
 		showList->Close();
 		ID3D12CommandList* lists[] = { showList.Get() };
 		showQueue->ExecuteCommandLists(1, lists);
-		const HRESULT hr = surface->Present(now.vsync ? 1u : 0u, 0u);
+		return true;
+	}
+
+	bool HandOver() noexcept
+	{
+		const HRESULT hr = surface->Present(Settings().vsync ? 1u : 0u, 0u);
 		showQueue->Signal(showFence.Get(), ++showDone);
 		if (FAILED(hr))
 			return Fail(Reason::DeviceLost, hr, "Present");
@@ -2051,7 +2094,7 @@ private:
 		record = nullptr;
 		Say("info", "host: stopped after %llu frames (%llu generated, %u hitches, %llu repeated pictures), GPU idle %d", static_cast<unsigned long long>(block.shown.load()),
 			static_cast<unsigned long long>(block.generated.load()), hitches.load(), static_cast<unsigned long long>(repeated.load()), idle ? 1 : 0);
-		for (HANDLE* e : { &workEvent, &slotEvent, &showEvent, &frameEvent })
+		for (HANDLE* e : { &workEvent, &slotEvent, &showEvent, &copyEvent, &frameEvent })
 		{
 			if (*e)
 				CloseHandle(*e);
@@ -2080,8 +2123,9 @@ private:
 	ComPtr<ID3D12InfoQueue> messages;
 	UINT64 message = 0u;
 	ComPtr<ID3D12CommandQueue> workQueue, showQueue;
-	ComPtr<ID3D12Fence> workFence, showFence, readyFence, takenFence;
-	HANDLE workEvent = nullptr, slotEvent = nullptr, showEvent = nullptr, frameEvent = nullptr;
+	ComPtr<ID3D12Fence> workFence, showFence, copyFence, readyFence, takenFence;
+	uint64_t copies = 0u; // the shown frames' copies, the showing thread's
+	HANDLE workEvent = nullptr, slotEvent = nullptr, showEvent = nullptr, copyEvent = nullptr, frameEvent = nullptr;
 	uint64_t workDone = 0u, showDone = 0u;
 	ComPtr<ID3D12GraphicsCommandList> workList, showList;
 	ComPtr<ID3D12CommandAllocator> showAllocators[4];
@@ -2126,6 +2170,7 @@ private:
 	Edges edges;
 	bool edgesOn = false, edgesFailed = false;
 	bool warpFailed = false;
+	bool wasInFront = true;
 	Hitch hitch;
 	Crawl crawl;
 	AutoMultiplier automatic;

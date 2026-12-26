@@ -89,9 +89,13 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - `EvenPictures=1` (in the menu: **Even out the game's pictures**) is for games that need short and long for a picture in turn, as with a shadow
   that is drawn in every second one. They move unevenly although the frames come evenly. The short pictures are held back a little, by 4 % of the
   time between two pictures and 2.5 ms at most. Games that don't do that aren't touched. Not from outside the game.
+- `CopyAhead=1` (in the menu: **Get every frame ready before its moment**) copies a frame into the display's buffer 1 to 6 ms before its moment,
+  by how long that took lately, and only hands it over at it. The frames come more evenly then. With Frame Warp a frame is turned by the mouse at
+  the last moment, so it isn't done there.
 - `LowLatency=1` (in the menu: **Keep the game from working ahead**) is for games that the graphics card holds up: their pictures wait for it,
   and with them what you did. The game goes on to its next picture later then, by a part of the time that its pictures wait, and by 150 ms at
-  most. It is learned while you play and changes nothing where the processor is what holds the game up. Games with Reflex, Anti-Lag 2 or XeLL do
+  most. It is learned while you play and changes nothing where the processor is what holds the game up. When a scene gets lighter it lets go at
+  once. Games with Reflex, Anti-Lag 2 or XeLL do
   better with those.
 - **Measurements** in the menu (`Measurements=1`) puts a table on the screen: how long the processor is at a picture and how long the game is held
   in the call that shows it, when the graphics card is through with it, what holds the game up, how evenly the frames come, how far the motion is

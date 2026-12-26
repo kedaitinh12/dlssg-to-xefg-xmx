@@ -865,10 +865,12 @@ int main(int argc, char**)
 			double thinks, sends, draws; // ms
 			double uneven = 0.05;
 			double changesTo = 0.0;      // what drawing takes in the second half
+			int turns = 0;               // or in turn with the other, for so many pictures
 		};
 		struct Played
 		{
 			double fps, delay, most; // from the input to the graphics card's end, on average, and the most in the last quarter
+			double after;            // pictures a second in the first twenty of a lighter scene
 		};
 		enum class Hold { None, OneAhead, Holder };
 		const auto play = [](const Game& g, Hold how) {
@@ -877,14 +879,14 @@ int main(int argc, char**)
 			Holder holder(kSecond);
 			constexpr int kPictures = 4000, kAhead = 3; // as many as DXGI lets wait
 			std::vector<double> through(kPictures + 1, 0.0);
-			double goes = 1000.0, delays = 0.0, most = 0.0, start = 0.0;
+			double goes = 1000.0, delays = 0.0, most = 0.0, start = 0.0, light = 0.0, lights = 0.0;
 			int told = 0, counted = 0;
 			for (int n = 1; n <= kPictures; ++n)
 			{
 				const auto about = [&](double ms) { return ms * (std::max)(1.0 + g.uneven * noise(rng), 0.3); };
 				const double read = goes, first = read + about(g.thinks), sent = first + about(g.sends);
 				const double begins = (std::max)(first, through[n - 1]);
-				through[n] = (std::max)(begins + about(g.changesTo > 0.0 && n > kPictures / 2 ? g.changesTo : g.draws), sent + 0.3);
+				through[n] = (std::max)(begins + about(g.changesTo > 0.0 && (g.turns != 0 ? n / g.turns % 2 == 1 : n > kPictures / 2) ? g.changesTo : g.draws), sent + 0.3);
 				double back = sent;
 				if (n > kAhead)
 					back = (std::max)(back, through[n - kAhead]);
@@ -897,6 +899,13 @@ int main(int argc, char**)
 						holder.Through(static_cast<uint64_t>(told + 1), static_cast<int64_t>(through[told + 1] * kSecond / 1000.0));
 					goes = static_cast<double>(holder.Next(static_cast<uint64_t>(n), static_cast<int64_t>(sent * kSecond / 1000.0), static_cast<int64_t>(back * kSecond / 1000.0))) * 1000.0 / kSecond;
 				}
+				if (g.turns != 0 && n / g.turns % 2 == 1 && n > 2 * g.turns)
+				{
+					if (n % g.turns == 0)
+						light = through[n];
+					if (n % g.turns == 20)
+						lights += (through[n] - light) / 20.0;
+				}
 				if (n == kPictures * 3 / 4)
 					start = through[n];
 				if (n > kPictures * 3 / 4)
@@ -906,7 +915,8 @@ int main(int argc, char**)
 					++counted;
 				}
 			}
-			return Played{ counted * 1000.0 / (through[kPictures] - start), delays / counted, most };
+			const int scenes = g.turns != 0 ? kPictures / (2 * g.turns) - 1 : 1;
+			return Played{ counted * 1000.0 / (through[kPictures] - start), delays / counted, most, lights > 0.0 ? 1000.0 * scenes / lights : 0.0 };
 		};
 		const Game slow{ 3.0, 5.0, 24.0 }, quick{ 1.0, 3.0, 8.0 }, heavy{ 6.0, 4.0, 40.0 }, bound{ 9.0, 6.0, 5.0 }, lighter{ 3.0, 5.0, 24.0, 0.05, 7.0 }, uneven{ 3.0, 5.0, 24.0, 0.15 };
 		for (const auto& [name, g] : { std::pair{ "24 ms", slow }, std::pair{ "8 ms", quick }, std::pair{ "40 ms", heavy }, std::pair{ "24 ms, uneven", uneven } })
@@ -924,6 +934,14 @@ int main(int argc, char**)
 				std::printf("low latency, %-14s %.1f fps %.1f ms, held %.1f fps %.1f ms\n", name, none.fps, none.delay, held.fps, held.delay);
 			CHECK(held.fps > none.fps * 0.99 && held.delay < none.delay + 0.3); // nothing waits, so nothing is held
 		}
+		// Heavy and light scenes in turn. Letting go by 15 % a picture had 91 pictures a second in the first twenty of a light one, where 129 are there
+		{
+			Game turns{ 3.0, 5.0, 24.0, 0.05, 7.0, 200 };
+			const Played one = play(turns, Hold::OneAhead), held = play(turns, Hold::Holder);
+			if (print)
+				std::printf("low latency, a lighter scene: %.1f fps at first, one ahead %.1f fps. %.1f ms, one ahead %.1f ms\n", held.after, one.after, held.delay, one.delay);
+			CHECK(held.after > one.after * 0.87 && held.delay < one.delay * 0.8);
+		}
 		Holder h(kSecond);
 		CHECK(h.Next(1u, 0, kSecond) == kSecond && h.Next(2u, kSecond + kSecond / 100, kSecond + kSecond / 100) == kSecond + kSecond / 100);
 		h.Through(2u, kSecond + kSecond / 20);
@@ -933,6 +951,23 @@ int main(int argc, char**)
 		CHECK(h.Seconds() < 0.006); // nobody saw, or it is another picture
 		const int64_t later = kSecond * 2;
 		CHECK(h.Next(3u, later, later) == later && h.Seconds() == 0.0); // after a pause it is learned anew
+	}
+
+	// How far ahead of its moment a frame is copied
+	{
+		CopyRoom room(kSecond);
+		const auto ms = [](double t) { return static_cast<int64_t>(t * kSecond / 1000.0); };
+		CHECK(room.Get() == ms(1.0));
+		room.Took(ms(2.0), true);
+		CHECK(room.Get() == ms(2.3)); // at once, with a little more
+		for (int i = 0; i < 30; ++i)
+			room.Took(ms(1.0), true);
+		CHECK(room.Get() > ms(1.7) && room.Get() < ms(2.0)); // slowly down
+		room.Took(ms(2.0), false);
+		CHECK(room.Get() == ms(3.3)); // it wasn't there: more than it had
+		for (int i = 0; i < 9; ++i)
+			room.Took(ms(5.0), false);
+		CHECK(room.Get() == ms(6.0)); // and no more than that
 	}
 
 	// Where a game's interface begins: InterfacePolicy.h

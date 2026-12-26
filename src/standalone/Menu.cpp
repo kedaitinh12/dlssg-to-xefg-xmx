@@ -291,6 +291,11 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"later then. Less delay, and hardly any frames a second for it. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside\n"
 		"the game.");
 	ImGui::EndDisabled();
+	ImGui::BeginDisabled(s.warp);
+	ImGui::Checkbox("Get every frame ready before its moment", &s.copyAhead);
+	Tip("A frame is copied into the display's buffer a little early, and only handed over at its moment, so that the time the copy takes doesn't move it.\n"
+		"Turn it off if the frames come less evenly with it. Not together with Frame Warp.");
+	ImGui::EndDisabled();
 	ImGui::Checkbox("V-Sync", &s.vsync);
 	Tip("No tearing without a variable refresh rate, for more latency.");
 	const bool canHaveScene = !outside && (block.api == Api::D3D11 || block.api == Api::D3D12 || block.api == Api::Vulkan);

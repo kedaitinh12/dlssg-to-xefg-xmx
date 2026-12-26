@@ -51,6 +51,7 @@ struct HostSettings
 	uint32_t leastFps = 10u;    // no frames where the game shows fewer pictures a second than this (Crawl). 0: always
 	bool mendEdges = false;     // the frames' edges, from the one picture that has what is there (Edges)
 	MadeBy madeBy = MadeBy::XeFg; // the frames
+	bool copyAhead = true;      // a frame is copied into the display's buffer before its moment, not at it (CopyRoom)
 	bool evenPictures = false;  // a game whose pictures take short and long in turn is held back a little after the short ones (Evener)
 	bool lowLatency = false;    // the game doesn't work ahead of the graphics card by more than a picture
 	bool measure = false;       // a table on the screen (Measure.h)
