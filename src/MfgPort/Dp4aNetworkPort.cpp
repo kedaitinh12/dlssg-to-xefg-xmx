@@ -38,6 +38,7 @@
 #include "Dp4aShaders/PortUNetLinAlgK32Emu.h"
 #include "Dp4aShaders/PortUNetLinAlgK32EmuRtx50.h"
 #include "Dp4aShaders/PortUNetLinAlgK32Rtx50.h"
+#include "Dp4aShaders/PortUNetScale.h"
 #include "Dp4aShaders/PortUNetUp.h"
 #else
 // Lightweight stubs for Linux check_syntax.sh so multi-MB DXIL headers are not parsed by g++/clang++.
@@ -69,6 +70,10 @@ inline constexpr uint8_t PortUNetUp[4]{};
 inline constexpr uint8_t PortUNetUpTex[4]{};
 inline constexpr PortDotConv PortDotDxilConvs[2][4][3]{};
 inline constexpr PortUNetDotVariant PortUNetDotDxilLayers[2][3][12]{};
+inline constexpr uint8_t PortUNetDown[4]{};
+inline constexpr uint8_t PortUNetUpscale[4]{};
+struct PortUNetScaleLayers { PortUNetDotVariant first, last; };
+inline constexpr PortUNetScaleLayers PortUNetScaleDxilLayers[2][3]{};
 #define XEFG_STUB_LINALG_CONV_FAMILY(prefix) \
 	inline constexpr uint8_t prefix##In224Small[4]{}; \
 	inline constexpr uint8_t prefix##In224Medium[4]{}; \
@@ -263,6 +268,7 @@ struct Part
 	ComPtr<ID3D12Resource> params[kUNetLayers];
 	Tensor tensors[kUNetLayers];
 	Tensor ups[kUNetLayers];
+	Tensor reduced[3]; // the U-Net at a smaller size: layer 0's input, the last layer's skip and its output
 	bool repacked = false;
 	bool k32 = false;
 	bool logged = false;
@@ -274,6 +280,7 @@ struct Blob
 	size_t size = 0;
 	const char* variant = nullptr; // non-null for Vulkan raw SPIR-V dot variants
 	bool fast = false;             // one of Dp4aFastKernels.h: a part can do without it
+	bool smaller = false;          // for the U-Net at a part of its size, and so can it without this
 
 	constexpr bool IsVulkanVariant() const noexcept
 	{
@@ -282,9 +289,9 @@ struct Blob
 };
 
 template <size_t N>
-constexpr Blob B(const uint8_t (&blob)[N]) noexcept
+constexpr Blob B(const uint8_t (&blob)[N], bool smaller = false) noexcept
 {
-	return { blob, N, nullptr };
+	return { blob, N, nullptr, false, smaller };
 }
 
 struct Port
@@ -332,6 +339,8 @@ Port gPort;
 std::array<std::atomic<bool>, kParts> gPartOff{ false, false, false };
 std::array<std::atomic<bool>, kParts> gPartPorted{ false, false, false };
 std::atomic<uint64_t> gGeneration{ 0u };
+std::atomic<int32_t> gUNetScale{ 0 };         // xefg_network_port::ScaledUNetSize
+std::atomic<uint64_t> gUNetSizes{ 0u };       // of the last one: XeFG's and the one that ran, 16 bits each
 Queue& gQueue = *new Queue;
 
 // The faster kernels of DX12. Never destroyed: the pipelines are created from the blobs on the worker thread
@@ -513,7 +522,7 @@ void Work() noexcept
 				}
 				else
 				{
-					const bool isFastDelta = job.blob.fast || job.variant.rfind("Delta", 0) == 0;
+					const bool isFastDelta = job.blob.fast || job.blob.smaller || job.variant.rfind("Delta", 0) == 0;
 					if (job.blob.fast)
 						gFast.failed.store(true, std::memory_order_release); // from the next frame on upstream's run again
 					if (!job.variant.empty())
@@ -536,11 +545,11 @@ void Work() noexcept
 			}
 		}
 
-		if (!res.ok && !stale && job.blob.fast)
+		if (!res.ok && !stale && (job.blob.fast || job.blob.smaller))
 		{
 			try
 			{
-				EmitLog("dp4a_fast_networks", std::string("\"api\":\"d3d12\",\"state\":\"off\",\"reason\":\"pipeline_failed\",\"stage\":\"") +
+				EmitLog(job.blob.fast ? "dp4a_fast_networks" : "dp4a_port_unet_scale", std::string("\"api\":\"d3d12\",\"state\":\"off\",\"reason\":\"pipeline_failed\",\"stage\":\"") +
 					res.stage + "\",\"hr\":\"" + HexHr(res.hr) + "\"");
 			}
 			catch (...)
@@ -1498,15 +1507,30 @@ Result RecordUNet(Recording& r)
 	if (!input.ptr || !output.ptr)
 		return Result::Failed;
 
-	const uint32_t W = (*k[0])[0], H = (*k[0])[1];
-	const int sizeClass = UNetSizeClass(W, H);
+	const uint32_t fullW = (*k[0])[0], fullH = (*k[0])[1];
 	const bool linAlg = !r.cfg.vulkan && IsLinAlg(r.cfg);
 	const bool k32 = !r.cfg.vulkan && IsK32(r.cfg);
+	// Delta-FG's smaller U-Net, for the dot product kernels: XeFG's input is made smaller, every layer runs at that size, and the last one's output
+	// becomes XeFG's size again
+	int32_t scale = linAlg || r.cfg.vulkan ? 0 : gUNetScale.load(std::memory_order_acquire);
+	if (scale != 0)
+	{
+		const auto& own = PortUNetScaleDxilLayers[gPort.dotTable][UNetSizeClass(xefg_network_port::ScaledUNetSize(fullW, scale), xefg_network_port::ScaledUNetSize(fullH, scale))];
+		for (const uint8_t* const blob : { own.first.blob, own.last.blob, B(PortUNetDown).data, B(PortUNetUpscale).data })
+			if (gPort.failedBlobs.contains(blob))
+				scale = 0; // whole then
+	}
+	const uint32_t W = xefg_network_port::ScaledUNetSize(fullW, scale), H = xefg_network_port::ScaledUNetSize(fullH, scale);
+	const bool scaled = W != fullW || H != fullH;
+	const int sizeClass = UNetSizeClass(W, H);
 	if (r.cfg.vulkan && (!r.cfg.vulkanTables || !r.cfg.vulkanTables->valid || !r.cfg.readVulkanVariant))
 		return Result::Failed;
 	const auto& upstreamDots = PortUNetDotDxilLayers[gPort.dotTable][sizeClass];
+	const auto& scaledDots = PortUNetScaleDxilLayers[gPort.dotTable][sizeClass];
 	bool fast = false; // settled once upstream's kernels are there
 	const auto dotOf = [&](uint32_t i) noexcept -> const PortUNetDotVariant& {
+		if (scaled && (i == 0u || i == kUNetLayers - 1u)) // these have buffers where the others have XeFG's textures
+			return i == 0u ? scaledDots.first : scaledDots.last;
 		return fast && r.fast->unet[i].LANES ? r.fast->unet[i] : upstreamDots[i];
 	};
 	const auto* vkDots = r.cfg.vulkan ? &r.cfg.vulkanTables->unet[gPort.dotTable][sizeClass] : nullptr;
@@ -1514,7 +1538,9 @@ Result RecordUNet(Recording& r)
 	const auto blobOf = [&](uint32_t i) noexcept -> Blob {
 		if (vkDots)
 			return Blob{ nullptr, 0u, (*vkDots)[i].variant.c_str() };
-		return linAlg ? Blob{ laVariants[i].blob, laVariants[i].size } : Blob{ dotOf(i).blob, dotOf(i).size };
+		if (linAlg)
+			return Blob{ laVariants[i].blob, laVariants[i].size };
+		return Blob{ dotOf(i).blob, dotOf(i).size, nullptr, false, scaled && (i == 0u || i == kUNetLayers - 1u) };
 	};
 	const auto isFusedLayer = [&](uint32_t i) noexcept -> bool {
 		if (vkDots)
@@ -1525,27 +1551,33 @@ Result RecordUNet(Recording& r)
 	auto& part = gPort.unet;
 	auto& t = part.tensors;
 	uint32_t widths[kUNetLayers]{}, heights[kUNetLayers]{};
-	uint32_t w = W, h = H;
-	for (uint32_t i = 0; i < kUNetLayers; ++i)
-	{
-		const auto& d = kUNetDefs[i];
-		if (d.kind == UNetKind::Pool && ((*k[i])[0] != w || (*k[i])[1] != h))
-			return Result::Failed;
-		if (d.kind == UNetKind::Pool)
+	// The sizes that XeFG says have to be those of its input's; with a smaller U-Net the sizes to run at are worked out after that
+	const auto layerSizes = [&](const uint32_t W, const uint32_t H, const bool check) noexcept -> bool {
+		uint32_t w = W, h = H;
+		for (uint32_t i = 0; i < kUNetLayers; ++i)
 		{
-			w = (w + 1u) / 2u;
-			h = (h + 1u) / 2u;
+			const auto& d = kUNetDefs[i];
+			if (check && d.kind == UNetKind::Pool && ((*k[i])[0] != w || (*k[i])[1] != h))
+				return false;
+			if (d.kind == UNetKind::Pool)
+			{
+				w = (w + 1u) / 2u;
+				h = (h + 1u) / 2u;
+			}
+			else if (d.kind == UNetKind::Up)
+			{
+				w = d.skip < 0 ? W : widths[d.skip];
+				h = d.skip < 0 ? H : heights[d.skip];
+			}
+			if (check && d.kind != UNetKind::Pool && ((*k[i])[0] != w || (*k[i])[1] != h))
+				return false;
+			widths[i] = w;
+			heights[i] = h;
 		}
-		else if (d.kind == UNetKind::Up)
-		{
-			w = d.skip < 0 ? W : widths[d.skip];
-			h = d.skip < 0 ? H : heights[d.skip];
-		}
-		if (d.kind != UNetKind::Pool && ((*k[i])[0] != w || (*k[i])[1] != h))
-			return Result::Failed;
-		widths[i] = w;
-		heights[i] = h;
-	}
+		return true;
+	};
+	if (!layerSizes(fullW, fullH, true) || (scaled && !layerSizes(W, H, false)))
+		return Result::Failed;
 
 	std::vector<Blob> wanted = {
 		k32 ? B(PortRepackUNetK32) : B(PortRepackUNet),
@@ -1553,6 +1585,11 @@ Result RecordUNet(Recording& r)
 	};
 	for (uint32_t i = 0; i < kUNetLayers; ++i)
 		wanted.push_back(blobOf(i));
+	if (scaled)
+	{
+		wanted.push_back(B(PortUNetDown, true));
+		wanted.push_back(B(PortUNetUpscale, true));
+	}
 
 	const auto readyState = Ready(device.Get(), wanted, xefg_dp4a_perf::kDotPortPartUNet, r.cfg.readVulkanVariant);
 	if (readyState == ReadyState::NotReady)
@@ -1570,6 +1607,9 @@ Result RecordUNet(Recording& r)
 		if (i < kUNetLayers - 1u && !EnsureTensor(t[i], widths[i], heights[i], d.cout, 4u))
 			return Result::Failed;
 	}
+	for (Tensor& reduced : part.reduced)
+		if (scaled && !EnsureTensor(reduced, W, H, 16u, 4u))
+			return Result::Failed;
 
 	if (!Repacked(part, k32) && !RepackUNet(r, c, k32))
 		return Result::Failed;
@@ -1592,15 +1632,37 @@ Result RecordUNet(Recording& r)
 		}
 		EmitLog("dp4a_port_active", buf);
 	}
+	const uint64_t sizes = uint64_t{ fullW } << 48u | uint64_t{ fullH & 0xFFFFu } << 32u | uint64_t{ W & 0xFFFFu } << 16u | (H & 0xFFFFu);
+	if (const uint64_t before = gUNetSizes.exchange(sizes, std::memory_order_acq_rel); before != sizes && (scaled || (before != 0u && uint32_t(before) != uint32_t(before >> 32u))))
+	{
+		char buf[96]{};
+		std::snprintf(buf, sizeof(buf), "\"size\":\"%ux%u\",\"of\":\"%ux%u\"", W, H, fullW, fullH);
+		EmitLog("dp4a_port_unet_scale", buf);
+	}
 
 	UavBarrier(r);
+
+	if (scaled)
+	{
+		// XeFG's input -> what layer 0 and the last layer's skip read
+		const Tensor& in = part.reduced[0];
+		Use(r, K(PortUNetDown));
+		const uint32_t kd[12] = { fullW, fullH, W, H, in.padded, in.rows };
+		r.orig.setConstants(r.list, 0, 12, kd, 0);
+		r.orig.setRootUav(r.list, 1, in.buffer->GetGPUVirtualAddress());
+		r.orig.setRootUav(r.list, 2, part.reduced[1].buffer->GetGPUVirtualAddress());
+		r.orig.setRootUav(r.list, 3, gPort.magic->GetGPUVirtualAddress()); // not used
+		r.orig.setRootTable(r.list, 4, input);
+		r.orig.dispatch(r.list, (in.padded + 7u) / 8u, (in.rows + 7u) / 8u, 1u);
+		UavBarrier(r);
+	}
 
 	for (uint32_t i = 0; i < kUNetLayers; ++i)
 	{
 		const auto& d = kUNetDefs[i];
 		const bool isFused = isFusedLayer(i);
-		const Tensor* in = i > 0u ? &t[i - 1u] : nullptr;
-		const Tensor* skip = (d.kind == UNetKind::Up && d.skip >= 0) ? &t[d.skip] : nullptr;
+		const Tensor* in = i > 0u ? &t[i - 1u] : scaled ? &part.reduced[0] : nullptr;
+		const Tensor* skip = d.kind != UNetKind::Up ? nullptr : d.skip >= 0 ? &t[d.skip] : scaled ? &part.reduced[1] : nullptr;
 
 		if (d.kind == UNetKind::Up && !isFused)
 		{
@@ -1628,7 +1690,7 @@ Result RecordUNet(Recording& r)
 		const uint32_t tilesX = (convW + 15u) / 16u;
 		const uint32_t unitsX = linAlg ? (vertical ? tilesX : (tilesX + v.MT - 1u) / v.MT) : 0u;
 		const uint32_t unitsY = linAlg ? (pool ? outH : vertical ? (convH + v.MT - 1u) / v.MT : convH) : 0u;
-		const Tensor* out = i < kUNetLayers - 1u ? &t[i] : nullptr;
+		const Tensor* out = i < kUNetLayers - 1u ? &t[i] : scaled ? &part.reduced[2] : nullptr;
 		const uint32_t kc[12] = { convW, convH, out ? out->padded : 0u, unitsX,
 			in ? in->rows : 0u, in ? in->padded : 0u,
 			outW, outH, out ? out->rows : 0u, unitsY,
@@ -1642,7 +1704,7 @@ Result RecordUNet(Recording& r)
 		r.orig.setRootSrv(r.list, 4, params + static_cast<uint64_t>(d.cout) * 4u);
 		r.orig.setRootUav(r.list, 5, (out ? out->buffer : gPort.magic)->GetGPUVirtualAddress());
 		UINT slot = 6;
-		if (i == 0u || (isFused && !skip))
+		if ((i == 0u && !scaled) || (isFused && !skip))
 			r.orig.setRootTable(r.list, slot++, input);
 		else if (isFused)
 			r.orig.setRootUav(r.list, slot++, skip->buffer->GetGPUVirtualAddress());
@@ -1660,6 +1722,24 @@ Result RecordUNet(Recording& r)
 			const auto groups = xefg_network_port::UNetDotGroups(dotOf(i), outW, outH, d.cout);
 			r.orig.dispatch(r.list, groups.x, groups.y, 1);
 		}
+		UavBarrier(r);
+	}
+
+	if (scaled)
+	{
+		// The last layer's output -> XeFG's output texture, with that layer's root signature when it writes the texture itself
+		const Tensor& out = part.reduced[2];
+		const auto params = part.params[kUNetLayers - 1u]->GetGPUVirtualAddress();
+		Use(r, K(PortUNetUpscale));
+		const uint32_t ku[12] = { fullW, fullH, W, H, out.padded, out.rows };
+		r.orig.setConstants(r.list, 0, 12, ku, 0);
+		r.orig.setRootUav(r.list, 1, out.buffer->GetGPUVirtualAddress());
+		r.orig.setRootSrv(r.list, 2, part.weights[kUNetLayers - 1u]->GetGPUVirtualAddress());
+		r.orig.setRootSrv(r.list, 3, params);
+		r.orig.setRootSrv(r.list, 4, params + static_cast<uint64_t>(kUNetDefs[kUNetLayers - 1u].cout) * 4u);
+		r.orig.setRootUav(r.list, 5, gPort.magic->GetGPUVirtualAddress());
+		r.orig.setRootTable(r.list, 6, output);
+		r.orig.dispatch(r.list, (fullW + 7u) / 8u, (fullH + 7u) / 8u, 1u);
 		UavBarrier(r);
 	}
 	return Result::Done;
@@ -1998,6 +2078,17 @@ void ConfigureFastNetworks(bool enabled, const std::filesystem::path& dir) noexc
 	catch (...)
 	{
 	}
+}
+
+void SetUNetScale(int32_t scale) noexcept
+{
+	gUNetScale.store(scale == 1 || scale == 2 ? scale : 0, std::memory_order_release);
+}
+
+UNetSizes GetUNetSizes() noexcept
+{
+	const uint64_t s = gUNetSizes.load(std::memory_order_acquire);
+	return { static_cast<uint32_t>(s >> 48u), static_cast<uint32_t>(s >> 32u) & 0xFFFFu, static_cast<uint32_t>(s >> 16u) & 0xFFFFu, static_cast<uint32_t>(s) & 0xFFFFu };
 }
 
 void SetFastNetworksMeasureSuspended(bool suspended) noexcept

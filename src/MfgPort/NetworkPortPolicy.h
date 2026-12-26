@@ -426,6 +426,14 @@ constexpr DotGroups ConvDotGroups(const ConfigT& c, uint32_t width, uint32_t hei
 	return { (width * height + pixels - 1u) / pixels, channels / c.OC };
 }
 
+// A side of the fusion U-Net at a part of its size, as Delta-FG has it (Valarck82, GPL-3.0): 0 whole, 1 three quarters, 2 half. Even, so that layer 0's pooling
+// reads no further than its tensor's halo
+constexpr uint32_t ScaledUNetSize(uint32_t whole, int32_t scale) noexcept
+{
+	const uint32_t part = scale == 1 ? (whole * 3u / 4u + 1u) / 2u * 2u : scale == 2 ? (whole / 2u + 1u) / 2u * 2u : whole;
+	return part < 2u ? whole : part;
+}
+
 // PortUNetConvDot, for outW x outH output pixels (its header comment)
 template <typename ConfigT>
 constexpr DotGroups UNetDotGroups(const ConfigT& v, uint32_t outW, uint32_t outH, uint32_t channels) noexcept
