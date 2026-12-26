@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The passes, their order, sizes and constants are those of Frayxel's own host (native/dispatch_graph.h, MIT, Copyright (c) 2026 shiquc) for its
+// standard quality, without the variants that make two frames in one pass.
+
+#include "Frayxel.h"
+
+#include "Dx12.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+#include "XemfgFrayxelBetween.h"
+#include "XemfgFrayxelBetweenHdr.h"
+#include "XemfgFrayxelCoarse.h"
+#include "XemfgFrayxelCut.h"
+#include "XemfgFrayxelCutHdr.h"
+#include "XemfgFrayxelFine.h"
+#include "XemfgFrayxelLuma.h"
+#include "XemfgFrayxelLumaHdr.h"
+#include "XemfgFrayxelMiddle.h"
+#include "XemfgFrayxelMiddleHdr.h"
+#include "XemfgFrayxelSearch.h"
+#include "XemfgFrayxelShrink.h"
+#include "XemfgFrayxelSparse.h"
+#include "XemfgFrayxelWide.h"
+
+namespace xemfg_standalone
+{
+namespace
+{
+constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+} // namespace
+
+bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT format, bool pq, std::string& error)
+{
+	encoding = format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 1.0f : pq ? 2.0f : 0.0f;
+	HRESULT hr = S_OK;
+	const char* what = "its root signature";
+	if (!root)
+	{
+		device = d;
+		D3D12_DESCRIPTOR_RANGE ranges[2]{};
+		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4u, 0u, 0u, 0u };
+		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 3u, 0u, 0u, 4u };
+		D3D12_ROOT_PARAMETER p[2]{};
+		p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+		p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		p[1].DescriptorTable = { 2u, ranges };
+		D3D12_STATIC_SAMPLER_DESC sampler{};
+		sampler.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+		sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+		sampler.MaxLOD = D3D12_FLOAT32_MAX;
+		const D3D12_ROOT_SIGNATURE_DESC desc{ 2u, p, 1u, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+		Microsoft::WRL::ComPtr<ID3DBlob> blob, message;
+		hr = D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &message);
+		if (SUCCEEDED(hr)) hr = d->CreateRootSignature(0u, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root));
+		const D3D12_DESCRIPTOR_HEAP_DESC v{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kRuns * kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0u };
+		if (SUCCEEDED(hr)) hr = d->CreateDescriptorHeap(&v, IID_PPV_ARGS(&heap));
+		viewSize = d->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+		if (SUCCEEDED(hr))
+			hr = MakeResource(d, BufferDesc(kRuns * sizeof(Constants), D3D12_RESOURCE_FLAG_NONE), D3D12_HEAP_TYPE_UPLOAD, D3D12_HEAP_FLAG_NONE,
+				D3D12_RESOURCE_STATE_GENERIC_READ, constants);
+		if (SUCCEEDED(hr)) hr = constants->Map(0u, nullptr, reinterpret_cast<void**>(&mapped));
+		if (FAILED(hr))
+			root.Reset();
+	}
+	if (SUCCEEDED(hr) && (!pso[Fine] || hdr != (encoding != 0.0f)))
+	{
+		hdr = encoding != 0.0f;
+		const auto code = [](const auto& bytes) noexcept { return D3D12_SHADER_BYTECODE{ bytes, sizeof(bytes) }; };
+		const D3D12_SHADER_BYTECODE all[Kernels] = {
+			hdr ? code(g_XemfgFrayxelLumaHdr) : code(g_XemfgFrayxelLuma), hdr ? code(g_XemfgFrayxelCutHdr) : code(g_XemfgFrayxelCut),
+			hdr ? code(g_XemfgFrayxelMiddleHdr) : code(g_XemfgFrayxelMiddle), hdr ? code(g_XemfgFrayxelBetweenHdr) : code(g_XemfgFrayxelBetween),
+			code(g_XemfgFrayxelShrink), code(g_XemfgFrayxelCoarse), code(g_XemfgFrayxelWide), code(g_XemfgFrayxelSearch), code(g_XemfgFrayxelSparse),
+			code(g_XemfgFrayxelFine) };
+		what = "its shaders";
+		for (uint32_t i = 0u; i < Kernels && SUCCEEDED(hr); ++i)
+		{
+			D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
+			p.pRootSignature = root.Get();
+			p.CS = all[i];
+			hr = d->CreateComputePipelineState(&p, IID_PPV_ARGS(pso[i].ReleaseAndGetAddressOf()));
+		}
+	}
+	if (SUCCEEDED(hr) && (width != w || height != h || levels.empty()))
+	{
+		Release();
+		what = "its textures";
+		const auto make = [&](uint32_t x, uint32_t y, DXGI_FORMAT f, Microsoft::WRL::ComPtr<ID3D12Resource>& out) noexcept {
+			if (SUCCEEDED(hr))
+				hr = MakeResource(d, TextureDesc(x, y, f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_NONE, kRead, out);
+		};
+		for (uint32_t x = w, y = h; SUCCEEDED(hr) && (levels.empty() || (levels.size() < 6u && (std::min)(levels.back().width, levels.back().height) >= 40u));
+			x = (x + 1u) / 2u, y = (y + 1u) / 2u)
+		{
+			Level& level = levels.emplace_back(Level{ x, y, nullptr, nullptr });
+			make(x, y, DXGI_FORMAT_R16G16_FLOAT, level.luma);
+			make((x + 3u) / 4u, (y + 3u) / 4u, DXGI_FORMAT_R16G16B16A16_FLOAT, level.vectors);
+		}
+		make(1u, 1u, DXGI_FORMAT_R16G16_FLOAT, cut);
+		width = w;
+		height = h;
+	}
+	if (SUCCEEDED(hr))
+		return true;
+	Release();
+	char text[64];
+	std::snprintf(text, sizeof(text), "%s: 0x%08x", what, static_cast<unsigned>(hr));
+	error = text;
+	return false;
+}
+
+void Frayxel::Release() noexcept
+{
+	levels.clear();
+	cut.Reset();
+	width = height = 0u;
+}
+
+// in: t0 to t3. at: which of u0 to u2 the pass writes to
+void Frayxel::Run(ID3D12GraphicsCommandList* list, Kernel kernel, const Constants& c, const std::array<ID3D12Resource*, 4>& in, uint32_t at, ID3D12Resource* out,
+	uint32_t x, uint32_t y) noexcept
+{
+	const uint32_t slot = run++ % kRuns;
+	std::memcpy(mapped + slot * sizeof(Constants), &c, sizeof(c));
+	D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
+	cpu.ptr += static_cast<SIZE_T>(slot) * kViews * viewSize;
+	D3D12_SHADER_RESOURCE_VIEW_DESC s{};
+	s.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	s.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+	s.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	s.Texture2D.MipLevels = 1u;
+	for (ID3D12Resource* r : in)
+	{
+		device->CreateShaderResourceView(r, r ? nullptr : &s, cpu);
+		cpu.ptr += viewSize;
+	}
+	D3D12_UNORDERED_ACCESS_VIEW_DESC u{};
+	u.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	u.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+	for (uint32_t i = 0u; i < 3u; ++i)
+	{
+		device->CreateUnorderedAccessView(i == at ? out : nullptr, nullptr, i == at ? nullptr : &u, cpu);
+		cpu.ptr += viewSize;
+	}
+
+	const bool scratch = at != 2u; // a frame is the caller's
+	auto b = Transition(out, kRead, kWrite);
+	if (scratch)
+		list->ResourceBarrier(1u, &b);
+	list->SetPipelineState(pso[kernel].Get());
+	list->SetComputeRootConstantBufferView(0u, constants->GetGPUVirtualAddress() + slot * sizeof(Constants));
+	D3D12_GPU_DESCRIPTOR_HANDLE gpu = heap->GetGPUDescriptorHandleForHeapStart();
+	gpu.ptr += static_cast<UINT64>(slot) * kViews * viewSize;
+	list->SetComputeRootDescriptorTable(1u, gpu);
+	list->Dispatch(x, y, 1u);
+	b = Transition(out, kWrite, kRead);
+	if (scratch)
+		list->ResourceBarrier(1u, &b);
+}
+
+void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer) noexcept
+{
+	ID3D12DescriptorHeap* const heaps[] = { heap.Get() };
+	list->SetDescriptorHeaps(1u, heaps);
+	list->SetComputeRootSignature(root.Get());
+
+	ID3D12Resource* larger = nullptr;
+	for (const Level& level : levels)
+	{
+		Constants c{ { level.width, level.height }, 0u, 0u, {} };
+		c.weights[123] = encoding;
+		Run(list, larger ? Shrink : Luma, c, { larger ? nullptr : older, larger ? nullptr : newer, larger, nullptr }, 0u, level.luma.Get(),
+			(level.width + 7u) / 8u, (level.height + 7u) / 8u);
+		larger = level.luma.Get();
+	}
+	Constants whole{ { width, height }, 0u, 0u, {} };
+	whole.weights[123] = encoding;
+	Run(list, Cut, whole, { older, newer, larger, nullptr }, 0u, cut.Get(), 1u, 1u);
+
+	ID3D12Resource* prior = nullptr;
+	for (auto level = levels.rbegin(); level != levels.rend(); ++level)
+	{
+		const bool large = (std::max)(level->width, level->height) > 400u;
+		const Kernel kernel = !prior ? (levels.size() == 6u ? Wide : Coarse) : !large ? Full : level->width == width && level->height == height ? Fine : Sparse;
+		const uint32_t tile = prior ? 32u : 16u;
+		const Constants c{ { level->width, level->height }, prior ? 0u : 1u, 0u, {} };
+		Run(list, kernel, c, { cut.Get(), nullptr, level->luma.Get(), prior }, 1u, level->vectors.Get(), (level->width + tile - 1u) / tile,
+			(level->height + tile - 1u) / tile);
+		prior = level->vectors.Get();
+	}
+}
+
+void Frayxel::Frame(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* frame, float share) noexcept
+{
+	ID3D12DescriptorHeap* const heaps[] = { heap.Get() }; // each frame has a list of its own
+	list->SetDescriptorHeaps(1u, heaps);
+	list->SetComputeRootSignature(root.Get());
+	Constants c{ { width, height }, 0u, 1u, {} };
+	c.weights[123] = encoding;
+	const bool middle = share == 0.5f;
+	if (!middle)
+	{
+		c.weights[121] = share;
+		c.weights[122] = 1.0f - share;
+	}
+	Run(list, middle ? Middle : Between, c, { older, newer, nullptr, Vectors() }, 2u, frame, (width + 7u) / 8u, (height + 7u) / 8u);
+}
+
+} // namespace xemfg_standalone

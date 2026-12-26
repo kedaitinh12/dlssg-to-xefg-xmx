@@ -139,6 +139,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.limitToDisplay = number(L"LimitToDisplay", s.limitToDisplay) != 0;
 	s.evenPictures = number(L"EvenPictures", s.evenPictures) != 0;
 	s.mendEdges = number(L"MendEdges", s.mendEdges) != 0;
+	s.madeBy = static_cast<MadeBy>((std::max)(number(L"Generator", 0), 0));
 	s.lowLatency = number(L"LowLatency", s.lowLatency) != 0;
 	s.upscale = number(L"Upscale", s.upscale) != 0;
 	s.scaler = static_cast<Scaler>((std::max)(number(L"Scaler", 0), 0));
@@ -179,7 +180,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 	};
 	return number(L"Measurements", s.measure) && number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) && number(L"LeastFps", static_cast<int>(s.leastFps)) &&
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
-		number(L"EvenPictures", s.evenPictures) && number(L"MendEdges", s.mendEdges) &&
+		number(L"EvenPictures", s.evenPictures) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) &&
 		number(L"LowLatency", s.lowLatency) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
 		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
 		number(L"SrSharpness", s.srSharpness) &&
@@ -271,6 +272,8 @@ public:
 			Messages();
 			Keys();
 			Follow();
+			if (failed)
+				continue;
 			const uint32_t wanted = block.request.generation.load(std::memory_order_acquire);
 			if (wanted != 0u && wanted != generation && !Rebuild(wanted))
 			{
@@ -410,6 +413,9 @@ private:
 		const HostSettings s = Settings();
 		if (generation != 0u) // made, and its route can change while the game runs
 		{
+			// Another one was picked in the menu, or XeFG can't go on
+			if ((s.madeBy != madeByAsked || (xefgBroke && madeBy == MadeBy::XeFg)) && !StartGenerator(s.madeBy, false))
+				return;
 			const char* const why = generator->OnlyEvenSteps();
 			if (why && s.targetFps != 0u && (why != evenSteps || target == 0u))
 				Say("warn", "host: %s, so the multiplier is automatic instead of a steady rate", why);
@@ -469,7 +475,8 @@ private:
 		if (!createDevice)
 			return Fail(Reason::NoDevice, E_NOINTERFACE, "d3d12.dll");
 		wchar_t text[8]{};
-		const bool test = GetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", text, 8u) == 1u && text[0] == L'1';
+		const bool test = GetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", text, 8u) == 1u && text[0] >= L'1' && text[0] <= L'3';
+		blend = test && text[0] == L'1'; // 2 and 3: XeFG, which isn't in the test's dll and fails (tests/standalone/Stubs.cpp)
 		if (test && OwnProcess() && debugInterface) // in the game's process the test's game has done it
 		{
 			ComPtr<ID3D12Debug> debug;
@@ -531,10 +538,48 @@ private:
 			return Fail(Reason::NoDevice, E_FAIL, "the optical flow");
 		}
 
-		generator = test ? MakeTestGenerator(device.Get()) : MakeXeFgGenerator();
-		if (!generator)
-			return Fail(Reason::NoGenerator, E_FAIL, "the generator");
-		Say("info", "host: on %ls (0x%04x:0x%04x), %s, %s process", ad.Description, ad.VendorId, ad.DeviceId, generator->Name(), OwnProcess() ? "own" : "the game's");
+		Say("info", "host: on %ls (0x%04x:0x%04x), %s process", ad.Description, ad.VendorId, ad.DeviceId, OwnProcess() ? "own" : "the game's");
+		return true;
+	}
+
+	// What makes the frames, for pictures of this size, in place of what did. Frayxel takes over where XeFG can't run. flat: the depth is new, too
+	bool StartGenerator(MadeBy wanted, bool flat) noexcept
+	{
+		if (!WaitWork(workDone, kGpuTimeoutMs))
+			return Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "waiting for the last frames");
+		if (generator)
+			generator->Destroy();
+		if (wanted != madeByAsked)
+			xefgBroke = false;
+		madeByAsked = wanted;
+		standsIn = false;
+		for (MadeBy next = xefgBroke ? MadeBy::Frayxel : wanted;; next = MadeBy::Frayxel)
+		{
+			if (!generator || next != madeBy)
+				generator = next == MadeBy::Frayxel ? MakeFrayxelGenerator(device.Get()) : blend ? MakeTestGenerator(device.Get()) : MakeXeFgGenerator();
+			madeBy = next;
+			std::string error = "no command list";
+			bool made = Begin(groups[0], 0u);
+			if (made)
+			{
+				if (flat)
+					ClearDepth();
+				flat = false;
+				made = generator->Create(workList.Get(), width, height, error);
+				workList->Close();
+				ExecuteWork();
+			}
+			if (made)
+				break;
+			Say(next == MadeBy::Frayxel ? "error" : "warn", "host: %s: %s", generator->Name(), error.c_str());
+			if (next == MadeBy::Frayxel || !WaitWork(workDone, kGpuTimeoutMs))
+				return Fail(Reason::NoGenerator, E_FAIL, generator->Name());
+			generator->Destroy();
+		}
+		standsIn = madeBy != wanted;
+		Say(standsIn ? "warn" : "info", standsIn ? "host: XeFG can't make the frames here, %s does" : "host: %s makes the frames", generator->Name());
+		failures = 0u;
+		restart = true;
 		return true;
 	}
 
@@ -742,21 +787,9 @@ private:
 		if (!MakeDrawPipelines(work) || !EnsureSurface())
 			return false;
 
-		generator->Destroy();
 		warp.Reset();
-		Group& g = groups[0];
-		g.allocators[0]->Reset();
-		workList->Reset(g.allocators[0].Get(), nullptr);
-		ClearDepth();
-		std::string error;
-		const bool made = generator->Create(workList.Get(), w, h, error);
-		workList->Close();
-		ExecuteWork();
-		if (!made)
-		{
-			Say("error", "host: %s: %s", generator->Name(), error.c_str());
-			return Fail(Reason::NoGenerator, E_FAIL, generator->Name());
-		}
+		if (!StartGenerator(Settings().madeBy, true))
+			return false;
 		flow.Reset();
 		restart = true;
 		pictures = 0u;
@@ -1293,10 +1326,12 @@ private:
 	// False: off for this session
 	bool Make(Group& g, uint64_t number, const SceneFrame& scene, uint32_t slot, bool first, bool alone, const float* wanted, uint32_t count, uint32_t& made) noexcept
 	{
-		if (first)
+		// What finds the motion by itself needs none here, unless something else does
+		const bool finds = generator->FindsMotion(), moves = !finds || Settings().warp || latencyOn.load(std::memory_order_relaxed) || Settings().mendEdges;
+		if (first || !moves)
 			flow.Reset();
-		const bool sceneHere = (scene.flags & kSceneDepth) != 0u, vectors = (scene.flags & kSceneMotion) != 0u;
-		ID3D12Resource* const without = TakeHudless(scene, slot);
+		const bool sceneHere = moves && (scene.flags & kSceneDepth) != 0u, vectors = moves && (scene.flags & kSceneMotion) != 0u;
+		ID3D12Resource* const without = finds ? nullptr : TakeHudless(scene, slot);
 		D3D12_RESOURCE_BARRIER s[2]{};
 		if (sceneHere)
 		{
@@ -1307,13 +1342,13 @@ private:
 		flow.KeepOnly(vectors); // the game knows its motion better. The picture is kept for the one after a frame without
 		const auto encoding = workFormat == DXGI_FORMAT_R16G16B16A16_FLOAT ? OpticalFlowDx12::Encoding::ScRgb :
 			colorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ? OpticalFlowDx12::Encoding::Pq : OpticalFlowDx12::Encoding::Srgb;
-		const bool dispatched = flow.Dispatch(workList.Get(), g.picture.Get(), workFormat, sceneHere ? sceneDepth[slot].Get() : nullptr,
+		const bool dispatched = moves && flow.Dispatch(workList.Get(), g.picture.Get(), workFormat, sceneHere ? sceneDepth[slot].Get() : nullptr,
 			sceneHere ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_UNKNOWN, !sceneHere || (scene.flags & kSceneReversed) != 0u, encoding);
-		const bool flowed = dispatched && flow.FlowValid(), valid = flowed || (dispatched && vectors);
+		const bool flowed = dispatched && flow.FlowValid(), known = flowed || (dispatched && vectors), valid = finds || known;
 		D3D12_RESOURCE_BARRIER b{};
 		if ((sceneHere || !depthFlat) && dispatched)
 			ScenePass(scene, slot, flowed, first, without != nullptr);
-		else
+		else if (moves)
 		{
 			b = Transition(motion.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kWrite);
 			workList->ResourceBarrier(1, &b);
@@ -1336,7 +1371,7 @@ private:
 			if (warp.Prepare(device.Get(), start.ini, OwnProcess(), width, height, motionWidth, motionHeight, workFormat))
 			{
 				warp.Copy(workList.Get(), g.picture.Get(), pictures + 1u);
-				if (valid && !first)
+				if (known && !first)
 					warp.Keep(workList.Get(), index, motion.Get(), sceneHere ? scene.verticalFov : 0.0f);
 			}
 			else
@@ -1365,6 +1400,7 @@ private:
 		in.motionWidth = motionWidth;
 		in.motionHeight = motionHeight;
 		in.restart = first;
+		in.pq = encoding == OpticalFlowDx12::Encoding::Pq;
 		if (sceneHere)
 		{
 			in.nearPlane = scene.nearPlane;
@@ -1385,7 +1421,7 @@ private:
 			workList->ResourceBarrier(1, &b);
 			const uint32_t steps = steady ? count : multiplier - 1u;
 			const bool ok = generator->Make(workList.Get(), in, frame, i, steps, wanted[i - 1u]);
-			if (ok && valid && !first && !alone)
+			if (ok && known && !first && !alone)
 				Mend(g, i, wanted[i - 1u] > 0.0f ? wanted[i - 1u] : static_cast<float>(i) / static_cast<float>(steps + 1u), !vectors);
 			if (edgesOn && (i == count || !ok))
 				edges.Keep(workList.Get(), g.picture.Get());
@@ -1414,6 +1450,12 @@ private:
 			{
 				if (++failures < 8u)
 					break;
+				if (madeBy == MadeBy::XeFg && !blend)
+				{
+					Say("warn", "host: XeFG failed on %u pictures in a row", failures);
+					xefgBroke = true; // Follow() puts Frayxel in its place
+					break;
+				}
 				Fail(Reason::Generation, E_FAIL, generator->Name());
 				return false;
 			}
@@ -1893,6 +1935,7 @@ private:
 		news.warp = warp.State();
 		news.tooMuch = tooMuch;
 		news.evenSteps = evenSteps;
+		news.standsIn = standsIn;
 		news.repeated = repeated.load(std::memory_order_relaxed);
 		news.notice = Now() < noticeUntil ? "XeMFG: the graphics card can't make the frames in time. Fewer frames, lower settings or a limit to the game's frame rate help" : nullptr;
 		news.table = table;
@@ -2042,6 +2085,9 @@ private:
 	uint32_t sceneGeneration = 0u, sceneWidth = 0u, sceneHeight = 0u, sceneKind = 0u, sceneChanges = 0u;
 	OpticalFlowDx12 flow;
 	std::unique_ptr<Generator> generator;
+	MadeBy madeBy = MadeBy::XeFg, madeByAsked = MadeBy::XeFg;
+	bool blend = false, xefgBroke = false;
+	std::atomic<bool> standsIn{ false }; // Frayxel makes the frames because XeFG can't
 
 	ComPtr<IDXGISwapChain3> surface;
 	ComPtr<ID3D12Resource> backBuffers[kBackBuffers], scaled;
