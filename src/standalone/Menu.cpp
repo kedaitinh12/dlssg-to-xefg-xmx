@@ -323,6 +323,17 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		ImGui::SliderInt("Sharpen what it makes", &s.srSharpness, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
 		Tip("FSR 1's sharpening (RCAS) over the picture that super resolution makes. 0: none. XeSS and FSR 2 to 4 are a little soft, DLSS seldom needs it.\n"
 			"The other slider, Sharpness, is for a picture that is scaled up to the window.");
+		ImGui::Checkbox("Less of a trail behind what moves fast", &s.srTrails);
+		Tip("What a thing in front has just uncovered starts anew instead of keeping some of its color, and next to where something quick was the picture stays\n"
+			"within the colors that the game draws there now. Off: as the upscaler makes it. Turn it off if places behind moving things get rough.");
+		ImGui::SliderInt("Fewer blinking dots", &s.srSteady, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+		Tip("Evens out the pattern of every other pixel that shadows and reflections at half the size leave, and mixes the picture with the one before along\n"
+			"the motion. 0: none. Fine things in motion get a little softer with it.");
+		ImGui::BeginDisabled(s.superMode == 0u);
+		ImGui::Checkbox("Sharper textures", &s.sharperTextures);
+		Tip("A game that draws fewer pixels takes smaller versions of its textures. This has it take those for the whole size, as an engine with an upscaler\n"
+			"of its own does. For textures that repeat, on top of what the game sets. Not in Unreal, which does it itself.");
+		ImGui::EndDisabled();
 	}
 	if (s.superResolution == 4u)
 	{
