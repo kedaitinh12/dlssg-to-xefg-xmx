@@ -21,14 +21,14 @@ struct Scene
 	double At(double x, double y, double t) const { return Disc(x, y, t) ? 0.95 : 0.6 * upscale_checks::Scene(x - pan * t, y); }
 };
 // One picture, over what lies within each pixel
-inline Image Draw(const Scene& scene, const int* size, double t)
+inline Image Draw(const Scene& scene, const int* size, double t, double jitterX = 0.0, double jitterY = 0.0) // which moves the picture, in its pixels
 {
 	Image image(static_cast<size_t>(size[0]) * size[1]);
 	const double ratio = static_cast<double>(kOut[0]) / size[0];
 	for (int y = 0; y < size[1]; ++y)
 		for (int x = 0; x < size[0]; ++x)
 			for (int s = 0; s < 16; ++s)
-				image[static_cast<size_t>(y) * size[0] + x] += scene.At((x + (s % 4 + 0.5) * 0.25) * ratio, (y + (s / 4 + 0.5) * 0.25) * ratio, t) / 16.0;
+				image[static_cast<size_t>(y) * size[0] + x] += scene.At((x + (s % 4 + 0.5) * 0.25 - jitterX) * ratio, (y + (s / 4 + 0.5) * 0.25 - jitterY) * ratio, t) / 16.0;
 	return image;
 }
 inline double Apart(const Image& a, const Image& b) // on average, in levels of 255
@@ -58,7 +58,7 @@ public:
 	// What comes out for the scene at t, when the upscaler made `upscaled` of it. vectors: those that the upscaler would get. Empty: it failed
 	Image Run(const Scene& scene, int t, const Image& upscaled, bool trails, double share, std::vector<float>* vectors = nullptr)
 	{
-		const Image drawn = Draw(scene, kDrawn, t);
+		const Image drawn = Draw(scene, kDrawn, t, 0.35, -0.25);
 		BYTE* bytes = nullptr;
 		if (!up || !back || FAILED(up->Map(0, nullptr, reinterpret_cast<void**>(&bytes))))
 			return {};
@@ -100,6 +100,8 @@ public:
 		u.renderWidth = u.color.width;
 		u.renderHeight = u.color.height;
 		u.motionScaleX = u.motionScaleY = 1.0f;
+		u.jitterX = 0.35f;
+		u.jitterY = -0.25f;
 		u.cameraNear = 0.1f;
 		u.cameraFar = 1000.0f;
 		std::string why;

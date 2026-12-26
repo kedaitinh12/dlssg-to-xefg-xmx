@@ -34,8 +34,9 @@ struct Steady
 	uint32_t outSize[2], size[2];
 	float scale[2], share;
 	uint32_t trails, linearLight, inverted, restart, unused;
+	float jitter[2];
 };
-constexpr UINT kConstants = 12u;
+constexpr UINT kConstants = 14u;
 static_assert(sizeof(Uncover) <= kConstants * 4u && sizeof(Steady) == kConstants * 4u);
 
 class Steadier final : public SrSteadier
@@ -143,7 +144,7 @@ public:
 		const Steady c{ { u.output.width, u.output.height }, { width, height }, { u.motionScaleX, u.motionScaleY }, share, trails ? 1u : 0u,
 			(u.flags & OptiUpscale_Hdr) || Float(ViewFormat(made.Format)) ? 1u : 0u, (u.flags & OptiUpscale_InvertedDepth) ? 1u : 0u,
 			// Vectors that have the camera's jitter in them are off by less than a pixel, which is too much to mix with the picture before
-			!hasPicture || (u.flags & (OptiUpscale_Reset | OptiUpscale_JitteredMV)) ? 1u : 0u, 0u };
+			!hasPicture || (u.flags & (OptiUpscale_Reset | OptiUpscale_JitteredMV)) ? 1u : 0u, 0u, { u.jitterX, u.jitterY } };
 		Pass(list, steady.Get(), 1u, &c, sizeof(c), { copy.Get(), pictures[(turn & 1u) ^ 1u].Get(), color, depth, vectors }, { output, now }, u.output.width,
 			u.output.height);
 		b[0] = Transition(output, kWrite, D3D12_RESOURCE_STATE_COPY_SOURCE);

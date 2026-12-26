@@ -23,6 +23,7 @@ cbuffer Constants : register(b0)
     uint inverted;    // depth: 1 is near
     uint restart;     // there is no picture before
     uint unused;
+    float2 jitter; // how far the game's picture is moved, in its pixels
 };
 
 float Most(float3 c) { return max(c.r, max(c.g, c.b)); }
@@ -106,12 +107,15 @@ void main(uint2 id : SV_DispatchThreadID)
             [unroll] for (int y = -1; y <= 1; ++y)
                 [unroll] for (int x = -1; x <= 1; ++x)
                 {
-                    const float3 drawn = Curve(Color.Load(int3(clamp(at + int2(x, y), 0, last), 0)).rgb);
-                    low = min(low, drawn);
-                    high = max(high, drawn);
+                    const float3 near = Curve(Color.Load(int3(clamp(at + int2(x, y), 0, last), 0)).rgb);
+                    low = min(low, near);
+                    high = max(high, near);
                 }
-            const float3 room = 0.1 * (high - low) + 0.004;
-            c = lerp(c, clamp(c, low - room, high + room), trail);
+            uint2 whole; // the game may draw into a part of its texture
+            Color.GetDimensions(whole.x, whole.y);
+            const float3 drawn = Curve(Color.SampleLevel(Linear, clamp(p / ratio + jitter, 0.5, float2(size) - 0.5) / whole, 0).rgb);
+            const float3 room = 0.2 * (high - low) + 0.004;
+            c = lerp(c, clamp(c, drawn - room, drawn + room), trail);
         }
     }
 
