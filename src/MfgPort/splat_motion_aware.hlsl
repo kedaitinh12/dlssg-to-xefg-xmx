@@ -22,9 +22,11 @@
 // SPLAT_PADDED=1 (v17r61): optional edge-padded variant adapted from upstream dlssg-to-xefg
 // (https://github.com/Michau/dlssg-to-xefg, src/shaders/XeFGSplatPadded.hlsl, GPL-3.0; see NOTICE.md).
 // Used ONLY when padSplat is active (half-res or upscaler-smaller MVs): writes 1 cell at full
-// depth priority, and on motion discontinuities (`apart`) pads the 8 surrounding cells at
-// priority 0 (bit 31 set, depthKey 0) so holes around moving edges are filled without overriding
-// foreground depth. Standard SPLAT_PADDED=0 remains byte-identical to Intel's native splat.
+// depth priority, and the cells between it and the next pixel of the same surface where that lands
+// further off, so nothing behind shows through a surface that comes nearer. Next to something else
+// it pads the 8 surrounding cells at priority 0 (bit 31 set, depthKey 0), but not from behind a thin
+// object: the hole beside that one tells the network what is hidden in one of the frames
+// (archive deab695). Standard SPLAT_PADDED=0 remains byte-identical to Intel's native splat.
 #define SPLAT_ROOT_SIGNATURE \
     "DescriptorTable(SRV(t0)), DescriptorTable(SRV(t1)), DescriptorTable(UAV(u0)), " \
     "RootConstants(num32BitConstants = 10, b0)"
@@ -90,6 +92,20 @@ void WriteCell(int x, int y, int ox, int oy, int w, int h, uint vx, uint vy)
         Target.InterlockedMax(uint((y + int(dstSize.y)) * int(dstSize.x) + x) * 4u, vy, ignored);
     }
 }
+
+// How near a pixel is, 0 at the far plane
+float Nearness(int2 coord)
+{
+    const float depth = Depth.Load(int3(coord + depthOffset, 0));
+#if SPLAT_INVERTED_DEPTH
+    return depth;
+#else
+    return 1.0f - depth;
+#endif
+}
+
+// Whether two pixels can be of one surface
+bool Alike(float a, float b) { return abs(a - b) <= 0.1f * max(a, b); }
 #endif
 
 [RootSignature(SPLAT_ROOT_SIGNATURE)]
@@ -103,7 +119,8 @@ void main(uint3 group : SV_GroupID, uint3 pixel : SV_DispatchThreadID, uint inde
     int tx = 0, ty = 0;
     uint keyX = 0u, keyY = 0u;
 #if SPLAT_PADDED
-    bool apart = false;
+    bool pads = false;
+    int2 low = int2(0, 0), high = int2(0, 0); // the cells of the gaps to the next pixels of the same surface
     uint padKeyX = 0u, padKeyY = 0u;
 #endif
     if (pixel.x < srcSize.x && pixel.y < srcSize.y)
@@ -141,6 +158,9 @@ void main(uint3 group : SV_GroupID, uint3 pixel : SV_DispatchThreadID, uint inde
             padKeyX = PackHalf(dx) | 0x80000000u;
             padKeyY = PackHalf(dy) | 0x80000000u;
             const int2 landing = int2(tx, ty);
+            const float near = Nearness(int2(pixel.xy));
+            const int gap = 2;  // cells a pixel of the same surface can land off its place next to this one
+            const int wide = 4; // pixels something in front has to go on for
             [unroll] for (uint n = 0u; n < 4u; ++n)
             {
                 const int2 step = int2(n == 0u ? -1 : n == 1u ? 1 : 0, n == 2u ? -1 : n == 3u ? 1 : 0);
@@ -150,15 +170,35 @@ void main(uint3 group : SV_GroupID, uint3 pixel : SV_DispatchThreadID, uint inde
                 const float2 other = Motion.Load(int3(motionOffset.x + nb.x, motionOffset.y + nb.y, 0));
                 if (!isfinite(other.x) || !isfinite(other.y))
                 {
-                    apart = true;
+                    pads = true;
                 }
                 else
                 {
                     const float2 otherScaled = float2(
                         clamp(scale.x * other.x, -maxDx, maxDx),
                         clamp(scale.y * other.y, -maxDy, maxDy));
-                    if (any(ComputeLanding(nb, otherScaled) != landing + step))
-                        apart = true;
+                    const int2 off = ComputeLanding(nb, otherScaled) - landing - step;
+                    if (any(off != int2(0, 0)))
+                    {
+                        const float beside = Nearness(nb);
+                        if (all(abs(off) <= gap) && Alike(near, beside))
+                        {
+                            // The gaps to the left and above are those pixels' own, and one that lands nearer leaves none
+                            if ((n & 1u) != 0u)
+                            {
+                                const int2 between = max(off, n == 1u ? int2(0, -gap) : int2(-gap, 0));
+                                low = min(low, between);
+                                high = max(high, between);
+                            }
+                        }
+                        else if (beside <= near)
+                            pads = true;
+                        else
+                        {
+                            const int2 beyond = int2(pixel.xy) + step * wide;
+                            pads = pads || (all(beyond >= int2(0, 0)) && all(uint2(beyond) < srcSize) && Alike(Nearness(beyond), beside));
+                        }
+                    }
                 }
             }
 #endif
@@ -179,11 +219,17 @@ void main(uint3 group : SV_GroupID, uint3 pixel : SV_DispatchThreadID, uint inde
 #endif
     }
 #if SPLAT_PADDED
-    // Padded footprint: 1 cell when smooth, 3x3 around landing cell on motion discontinuities.
-    const int x0 = max(apart ? (tx - 1) : tx, 0);
-    const int x1 = min(apart ? (tx + 1) : tx, int(dstSize.x) - 1);
-    const int y0 = max(apart ? (ty - 1) : ty, 0);
-    const int y1 = min(apart ? (ty + 1) : ty, int(dstSize.y) - 1);
+    // Priority 0 is the padding's
+    if (valid)
+    {
+        if ((keyX & 0x7FFF0000u) == 0u) { keyX |= 0x10000u; keyY |= 0x10000u; }
+    }
+    // Padded footprint: 1 cell when smooth, with the gaps to the next pixels, and 3x3 around the landing cell where it pads.
+    const int2 lower = pads ? min(low, int2(-1, -1)) : low, upper = pads ? max(high, int2(1, 1)) : high;
+    const int x0 = max(tx + lower.x, 0);
+    const int x1 = min(tx + upper.x, int(dstSize.x) - 1);
+    const int y0 = max(ty + lower.y, 0);
+    const int y1 = min(ty + upper.y, int(dstSize.y) - 1);
 #else
     // The footprint (tx..tx+1, ty..ty+1) clipped to the destination; box over the clipped taps.
     const int x0 = max(tx, 0), x1 = min(tx + 1, int(dstSize.x) - 1);
@@ -228,8 +274,10 @@ void main(uint3 group : SV_GroupID, uint3 pixel : SV_DispatchThreadID, uint inde
     if (any)
     {
 #if SPLAT_PADDED
-        WriteCell(tx, ty, ox, oy, w, h, keyX, keyY);
-        if (apart)
+        for (int row = low.y; row <= high.y; ++row)
+            for (int column = low.x; column <= high.x; ++column)
+                WriteCell(tx + column, ty + row, ox, oy, w, h, keyX, keyY);
+        if (pads)
         {
             [unroll] for (uint k = 0u; k < 9u; ++k)
             {
