@@ -1577,10 +1577,10 @@ jobs:
           Copy-Item e2e\end_to_end.exe, tools\measure\Measure.ps1, tools\measure\Measure.bat, tools\measure\README.txt $kit
           Copy-Item kit try -Recurse
           Copy-Item e2e\d3d10warp.dll try\XeMFG-Measure
-          powershell -NoProfile -ExecutionPolicy Bypass -File try\XeMFG-Measure\Measure.ps1 -Size 640x360 -Seconds 3 -Quick -Xess e2e\libxess_fg.dll
+          powershell -NoProfile -ExecutionPolicy Bypass -File try\XeMFG-Measure\Measure.ps1 -Size 640x360 -Seconds 3 -Only 2,4 -Xess e2e\libxess_fg.dll
           if ($LASTEXITCODE -ne 0) { throw "The kit failed: $LASTEXITCODE" }
           $said = Get-Content try\XeMFG-Measure\XeMFG-Measure.txt -Raw
-          if (([regex]::Matches($said, " ms ")).Count -lt 2 -or $said -match "failed") { throw "The kit's report lacks something" }
+          if ($said -notmatch " ms " -or $said -notmatch "not run: this card runs" -or $said -match "failed") { throw "The kit's report lacks something" }
 
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() && matrix.part == 4 }}
