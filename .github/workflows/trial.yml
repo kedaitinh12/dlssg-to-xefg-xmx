@@ -1,0 +1,118 @@
+name: Trial
+on:
+  push:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  spv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update >/dev/null; sudo apt-get install -y --no-install-recommends spirv-tools glslang-tools >/dev/null
+          cp -r third_party/delta_fg /tmp/was
+          for v in 0; do
+          rm -rf third_party/delta_fg; cp -r /tmp/was third_party/delta_fg
+          sed -i "s/^#define VARIANT 0$/#define VARIANT $v/" third_party/delta_fg/build80/DeltaHudBare.glsl
+          python3 tools/BuildDeltaWarp.py --build-optical >/dev/null || true
+          python3 tools/BuildDeltaWarp.py --build-model16 >/dev/null || true
+          python3 tools/BuildDeltaWarp.py --build-turns >/dev/null || true
+          mkdir -p new; python3 - <<'P'
+          import json,shutil
+          m=json.load(open('/tmp/was/manifest.json')); n=json.load(open('third_party/delta_fg/manifest.json'))
+          for k in ('DeltaQuadsMade','DeltaQuads16Made','DeltaQuadsMadeTurn','DeltaQuads16MadeTurn','DeltaHud','DeltaHudMask','DeltaHud16','DeltaHudMask16'):
+              if k not in n['optical_shaders']: print('none', k); continue
+              m['optical_shaders'][k]=n['optical_shaders'][k]; shutil.copy('third_party/delta_fg/'+k+'.spv','new')
+          open('new/manifest.json','w').write(json.dumps(m,indent=2)+chr(10))
+          P
+          (cd new; sha256sum *; echo "BEGIN FILES $v"; tar c --sort=name --owner=0 --group=0 --mtime=2026-01-01 * | xz -9e | base64 -w 120; echo "END FILES")
+          mkdir -p all; mv new all/$v
+          done
+      - uses: actions/upload-artifact@v7
+        with: { name: spv, path: all }
+  vulkan:
+    needs: spv
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { v: [0], part: [1, 2] } }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: dlssg-to-xefg-805
+          path: package
+          run-id: 52054584477
+          github-token: ${{ github.token }}
+      - id: vulkan
+        uses: ./.github/actions/vulkan-headers
+      - uses: actions/download-artifact@v7
+        with: { name: spv, path: spv }
+      - name: Build the test
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force e2e | Out-Null
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /D END_TO_END_VULKAN /I `"${{ steps.vulkan.outputs.include }}`" /Fo:e2e\ tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
+
+      - name: Vulkan's loader and validation, lavapipe, XeFG
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $sdk = Join-Path $env:RUNNER_TEMP "vulkan-sdk.exe"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe" -OutFile $sdk
+          if ((Get-FileHash $sdk).Hash -ne "05B984F7279C82B5E4CEE9DB326ADE1F759230FA07A37F5F1F486F158F3A4102") { throw "Unexpected hash of the Vulkan SDK" }
+          $p = Start-Process -Wait -PassThru $sdk -ArgumentList "--accept-licenses --default-answer --confirm-command install"
+          if ($p.ExitCode -ne 0) { throw "The Vulkan SDK's installer: $($p.ExitCode)" }
+
+          $zip = Join-Path $env:RUNNER_TEMP "mesa.7z"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "13E1EAC06EAE95235D9FC539479E76249AAE620073DB2A9F3724C25A4D92F48C") { throw "Unexpected hash of Mesa" }
+          $mesa = Join-Path $env:RUNNER_TEMP "mesa"
+          7z x $zip "-o$mesa" "x64\*" -y | Select-Object -Last 3
+          $icd = Get-ChildItem $mesa -Recurse -Filter "lvp_icd*.json" | Select-Object -First 1
+          New-Item "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Force | Out-Null
+          New-ItemProperty "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Name $icd.FullName -Value 0 -PropertyType DWord -Force | Out-Null
+
+          $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+          Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
+          if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
+
+      - name: Its shaders
+        shell: pwsh
+        run: |
+          $to = "e2e\xefg_mfg_programs\vulkan\delta_fg"; Test-Path "$to\manifest.json"
+          Copy-Item spv\${{ matrix.v }}\* $to
+
+      # The limits are a little above what each run has, as in the job before. -debug fails for every error of Vulkan's validation
+      - name: Generated frames
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 220
+          }
+          $quads = "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-status", "Warp colors in composition (Vulkan) | on"
+          $sharp = $quads + ("-set", "SharpMotion=1", "-status", "Sharper motion | on")
+          $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
+          $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
+          $byPicture = $quads + ("-hudless", "-status", "on, by the game's picture without HUD")
+          $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
+          if (${{ matrix.part }} -eq 1) { Run "Cleaner UI, long after a cut" ($quads + $cleaner + ("-before", "30", "-parts"))
+            Run "Cleaner UI over a scene that goes fast" ($quads + $cleaner + ("-before", "30", "-pan", "16,5", "-parts")) }
+          elseif (${{ matrix.part }} -eq 9) { Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-parts")) }
+          else { Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-parts")) }
