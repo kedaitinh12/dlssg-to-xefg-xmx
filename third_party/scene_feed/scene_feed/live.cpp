@@ -2864,6 +2864,8 @@ void TrustGameCameraLocked(Feed& feed, const compose::FillReport& before, uint64
 // The generator needs the post-processed image in display coordinates. A game-provided layer always has priority.
 // XeMFG: opti::SeekInterface has OptiScaler's seat do the same, for opti::WithoutInterface
 std::atomic<bool> gSeekInterface{false};
+// XeMFG: the standalone's super resolution comes in on OptiScaler's seat and has no texture bias of its own (opti::BiasTextures)
+std::atomic<bool> gBiasTextures{false};
 ID3D12Resource* BeforeInterfaceLocked(Feed& feed, ID3D12Resource* color, const SceneCapture& capture,
     bool terminal, layers::Detector::Pair& pair) noexcept
 {
@@ -3759,7 +3761,7 @@ void MipBiasLocked(Feed& feed, const DlssOutcome& dlss, bool gameUpscaler, Statu
     in.renderHeight = dlss.renderHeight;
     in.outputWidth = dlss.outputWidth;
     in.outputHeight = dlss.outputHeight;
-    in.optiScaler = feed.opti || feed.seat == Seat::eOptiScaler;
+    in.optiScaler = (feed.opti || feed.seat == Seat::eOptiScaler) && !gBiasTextures.load(std::memory_order_relaxed);
     in.gameUpscaler = gameUpscaler;
     in.unreal = feed.unreal;
     const mip_bias::Decision wanted = mip_bias::Decide(in);
@@ -5355,6 +5357,10 @@ void FrameEnd() noexcept
     } catch (...) {}
 }
 
+void BiasTextures(bool bias) noexcept
+{
+    gBiasTextures.store(bias, std::memory_order_relaxed);
+}
 void SeekInterface(bool seek) noexcept
 {
     gSeekInterface.store(seek, std::memory_order_relaxed);

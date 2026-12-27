@@ -107,7 +107,8 @@ struct Constants
 	float size[4];        // of the picture, and 1 / that
 	float motion[4];      // a stored vector to UV; what goes with the jitter, in UV
 	float depth[4];       // the side of z, the sky's hardware depth, what is behind everything, 0
-	float split[4];       // how much of the light goes round the denoiser, the least albedo to divide by, how far above its neighbours' light one may be, 0
+	float split[4];       // how much of the light goes round the denoiser, the least albedo to divide by, how far above its neighbours' light one may be,
+	                      // and how much of what the game marks goes round it
 	uint32_t motionSize[2];
 	uint32_t flags;
 	uint32_t unused;
@@ -115,7 +116,7 @@ struct Constants
 };
 static_assert(sizeof(Constants) == 320u);
 
-enum Input : uint32_t { Color, Depth, Motion, Normals, Roughness, DiffuseAlbedo, SpecularAlbedo, SpecularHit, DiffuseHit, BeforeParticles, kInputs };
+enum Input : uint32_t { Color, Depth, Motion, Normals, Roughness, DiffuseAlbedo, SpecularAlbedo, SpecularHit, DiffuseHit, BeforeParticles, Marked, kInputs };
 
 enum Flags : uint32_t
 {

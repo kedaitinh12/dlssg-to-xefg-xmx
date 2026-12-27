@@ -165,6 +165,7 @@ namespace VulkanRuntime
 		uint64_t sharpFrames = 0;
 		bool cleanerUiUsable = false;
 		bool cleanerUiActive = false;
+		bool cleanerUiRuns = false; // for the menu: a frame or two without it don't count
 		HudTier::CleanerUiBy cleanerUiBy = HudTier::CleanerUiBy::Itself;
 		std::string cleanerUiReason;
 		uint64_t cleanerUiFrames = 0;

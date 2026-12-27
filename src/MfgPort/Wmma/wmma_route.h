@@ -74,6 +74,7 @@ bool CheckAbSetReadiness(uint8_t routeMode, bool chainEnabled, bool& unavailable
 bool Supported() noexcept;
 bool IsRdna4() noexcept;
 bool IsRdna2() noexcept;
+bool HasAmdMatrixCores() noexcept; // RDNA 3 and 4
 bool IsRdna3() noexcept;
 bool IsRdna3Igpu() noexcept;
 bool PrefersD3D12Dot4() noexcept;
@@ -129,7 +130,8 @@ void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xe
                bool padSplat = false, bool opticalD3d12 = false,
                uint32_t realPair = 0u, bool pairReset = false,
                bool runCleanerUi = false, bool runCleanerUiProbe = false,
-               bool cleanerUiLayer = true) noexcept;
+               bool cleanerUiLayer = true, bool networkPort = false, uint32_t dotWaveSize = 32u,
+               uint8_t portBackend = 1u, uint8_t linAlgShape = 0u, bool linAlgRtx50 = false) noexcept;
 void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noexcept;
 void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* list, float flowTime,
                             uint32_t frameIndex = 0u, uint32_t frameCount = 0u,

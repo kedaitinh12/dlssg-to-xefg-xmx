@@ -4,6 +4,8 @@
 // fails once, and what that may be due to for the log. After Valarck82/Delta-FG (xefg/src/NetworkPort.cpp, Build 78, GPL-3.0), see
 // NOTICE.md.
 
+#include "../DriverOptimize.h"
+
 #include <Windows.h>
 #include <d3d12.h>
 
@@ -77,6 +79,8 @@ namespace xefg_kernel_create
 			const HRESULT result = create();
 			QueryPerformanceCounter(&to);
 			QueryPerformanceFrequency(&frequency);
+			if (SUCCEEDED(result) && pipeline)
+				xefg_pipelines_created.fetch_add(1u, std::memory_order_relaxed);
 			const HRESULT removed = SUCCEEDED(result) ? S_OK : device->GetDeviceRemovedReason();
 			const bool again = FAILED(result) && attempt == 0 && SUCCEEDED(removed);
 			try

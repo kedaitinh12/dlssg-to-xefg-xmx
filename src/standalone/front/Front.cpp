@@ -500,6 +500,7 @@ void Front::TakeHandles() noexcept
 	{
 		shared.slot[i] = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(reply.slot[i]));
 		shared.slotBytes[i] = reply.slotBytes[i];
+		shared.without[i] = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(block->slotWithout[i]));
 	}
 	shared.readyFence = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(reply.readyFence));
 	shared.takenFence = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(reply.takenFence));
@@ -562,6 +563,12 @@ void Front::Handed() noexcept
 void Front::CloseShared() noexcept
 {
 	for (HANDLE& h : shared.slot)
+	{
+		if (h)
+			CloseHandle(h);
+		h = nullptr;
+	}
+	for (HANDLE& h : shared.without)
 	{
 		if (h)
 			CloseHandle(h);

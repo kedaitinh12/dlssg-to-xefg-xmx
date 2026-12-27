@@ -490,6 +490,16 @@ public:
 		};
 		if ((lasts < kSpanMost || spanPictures < kSpanPictures) && std::hypot(either(at), either(spanFrom)) > kUnsure * std::hypot(moved.x, moved.y))
 			return;
+		// One picture that is much later than the others has an older mouse than that, and is on time again in the next one. A miss counts when that
+		// one misses as well
+		const auto misses = [](double turned, double counts, const warp_probe::AxisCalibrator& axis) {
+			return axis.IsKnown() && std::fabs(counts) >= 0.5 && !axis.Fits(counts, turned);
+		};
+		if (!missed && (misses(spanRight, moved.x, right) || misses(spanDown, moved.y, down)))
+		{
+			missed = true;
+			return;
+		}
 		const auto ms = static_cast<uint64_t>(static_cast<double>(at) * 1000.0 / second);
 		// Counts next to the span's ends say whether the view can still be following the mouse
 		const Counts around = mouse.At(at) - mouse.At(spanFrom - Ticks(2.0 * age + 0.05));
@@ -581,6 +591,7 @@ private:
 		spanFrom = from;
 		spanRight = spanDown = 0.0;
 		spanPictures = 0;
+		missed = false;
 	}
 
 	// The mouse in a picture isn't always equally old. A few milliseconds are pixels in a quick turn, and would be seen as a shiver: how far the
@@ -669,6 +680,7 @@ private:
 	int64_t spanFrom = 0;
 	double spanRight = 0.0, spanDown = 0.0;
 	int spanPictures = 0;
+	bool missed = false; // the picture before didn't fit
 	bool late = false; // the last picture was
 	Counts hadBefore, hadNow; // the mouse in the last two pictures
 	Counts offBefore, offNow; // and how far the views were off that, in radians

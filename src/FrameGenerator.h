@@ -10,11 +10,14 @@
 #include "FgResetPolicy.h"
 #include "FineFlow.h"
 #include "ContextLifecycle.h"
+#include "DriverOptimize.h"
 #include "Timing/GpuProfiler.h"
 #include "GameReadsDonePolicy.h"
 #include "InitTimingPolicy.h"
 #include "Timing/MfgCopiesPolicy.h"
 #include "HudTierPass.h"
+#include "HudByAlpha.h"
+#include "HudlessMatch.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
 #include "MfgPort/OpticalD3d12Policy.h"
@@ -102,6 +105,8 @@ private:
 		bool padSplat = false;
 		bool rawHudRecheckRecorded = false;
 		bool hudlessWhole = false; // Cleaner UI can go by it
+		ComPtr<ID3D12Resource> alphaHudless; // the game gives none, and this one is made of the shown picture's alpha (HudByAlpha)
+		ComPtr<ID3D12Resource> adaptedHudless; // and it has other colors than the shown one: this one goes in its place (HudlessMatch)
 		bool valid = false;
 	};
 
@@ -234,7 +239,7 @@ private:
 	};
 
 	bool HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
-		const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub) const;
+		const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub);
 	// Depth and motion vectors at the size of result, which is at least half of the depth's
 	bool CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs,
 		xefgd_2d_t result, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub, bool depthInverted, bool shared, Frame& frame);
@@ -308,11 +313,15 @@ private:
 	HudTier::SteadyInput hudlessSteady;
 	uint32_t cleanerUiRealPair = 0;
 	OpticalD3d12Policy::HudBareWait cleanerUiWait;
+	HudlessMatch hudlessMatch;
+	HudByAlpha hudByAlpha;
 	bool cleanerUiFeeds = false;   // XeFG has the pictures without interface in place of the shown ones in this pair
 	bool interfaceMissing = false; // in what the last Execute made
 	bool cleanerUiWaits = false; // for the other picture without interface of the pair
 	HudTierPass hudTierPass;
 	HalfPass halfPass;
+	HalfPass halfUintPass; // for a depth of integers that are the bits of its floats
+	HalfPass& HalfPassOf(ID3D12Resource* depth);
 	DepthResamplePass depthResamplePass;
 	HudTier::Decision hudDecision{};
 	HudTier::ActiveTier loggedHudTier = HudTier::ActiveTier::Interpolated;
@@ -377,11 +386,17 @@ private:
 		}
 
 		bool EnsureReady(ID3D12Device* dev) noexcept;
-		void PollAndAdvance() noexcept;
+		float PollAndAdvance() noexcept; // the generated frame's time, in ms, where a new one is there
 		void Mark(ID3D12GraphicsCommandList* cmdList, uint32_t idx) noexcept;
 		void ResolveSlot(ID3D12GraphicsCommandList* cmdList) noexcept;
 	};
 	HudPassProfiler hudPassProfiler;
+
+	// Lets NVIDIA's driver finish the optimization of the generator's shaders (DriverOptimize.h)
+	void DriverOptimizes() noexcept;
+	DriverOptimize driverOptimize;
+	TimeChange driverOptimizeTime;
+	uint32_t driverOptimizeLines = 0;
 
 	// v17r38: wmma_gpu_bench for the D3D12 route (native WMMA / dot4 / DP4a), so native batch time can be compared
 	// with the Vulkan bridge's wmma_gpu_bench. Times each XeFG::Execute on the command list it runs on; allocated only

@@ -27,6 +27,7 @@ struct Options
 	static constexpr int kStability = 50;     // with AMD's own, which is 100, signs that move and light that changes lag behind
 	std::atomic<int> stability{ kStability }; // 0 .. 100 %: how much the denoiser holds on to what was there before. Less than 0: AMD's own
 	std::atomic<int> detail{ 0 };     // 0 .. 50 %: how much of the light goes round the denoiser
+	std::atomic<int> marked{ 0 };     // 0 .. 100 %: how much of what the game marks (rain, sparks) goes round it
 };
 inline Options options;
 
@@ -36,6 +37,7 @@ struct Status
 	std::string why;                // the picture is only upscaled, or nothing happens
 	uint32_t width = 0u, height = 0u, outWidth = 0u, outHeight = 0u;
 	uint64_t denoised = 0u, plain = 0u; // pictures
+	uint64_t mended = 0u, resets = 0u;  // points that the denoiser broke, and how often its history was emptied for it
 };
 Status GetStatus();
 

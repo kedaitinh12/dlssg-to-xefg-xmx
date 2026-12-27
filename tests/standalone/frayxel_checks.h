@@ -208,6 +208,20 @@ inline double Apart(const Image& a, const Image& b) // on average, in levels of 
 		sum += std::fabs(a[i] - b[i]);
 	return a.size() == b.size() && !a.empty() ? sum * 255.0 / static_cast<double>(a.size()) : 1000.0;
 }
+// The same of the interface, which stands still over what goes by, and of what is up to 8 pixels beside it
+inline double ApartAtSign(const Image& a, const Image& b, int w)
+{
+	double sum = 0.0;
+	int all = 0;
+	for (int y = kSign[1] - 8; y < kSign[3] + 8; ++y)
+		for (int x = kSign[0] - 8; x < kSign[2] + 8; ++x)
+			for (int c = 0; c < 3; ++c, ++all)
+			{
+				const size_t i = (static_cast<size_t>(y) * w + x) * 3u + c;
+				sum += std::fabs(a[i] - b[i]);
+			}
+	return sum * 255.0 / all;
+}
 inline Image Mixed(const Image& a, const Image& b, double share)
 {
 	Image c(a.size());
@@ -266,8 +280,8 @@ inline void Between(Bench& bench, const char* name, int w, int h, DXGI_FORMAT f,
 		const Image right = at(share);
 		const double off = Apart(made[i], right), blend = Apart(Mixed(a, b, share), right);
 		good &= off * 4.0 < blend;
-		char text[80];
-		std::snprintf(text, sizeof(text), "%sat %.2f %.2f, a blend %.2f", i ? "; " : "", share, off, blend);
+		char text[120];
+		std::snprintf(text, sizeof(text), "%sat %.2f %.2f, a blend %.2f, at the interface %.2f", i ? "; " : "", share, off, blend, ApartAtSign(made[i], right, w));
 		detail += text;
 	}
 	Check(name, good, detail);
@@ -307,7 +321,7 @@ inline void Motion(Bench& bench, const char* name, const Move& move, Off& ours, 
 	const std::vector<BYTE> found = Download(bench, frayxel.Vectors(), kRead, pitch);
 	bool ran = flow.Dispatch(bench.list.Get(), older.Get(), DXGI_FORMAT_R8G8B8A8_UNORM) && bench.Run();
 	ran = ran && flow.Dispatch(bench.list.Get(), newer.Get(), DXGI_FORMAT_R8G8B8A8_UNORM) && flow.FlowValid();
-	const std::vector<BYTE> flowed = ran ? Download(bench, flow.Flow(), kRead | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, flowPitch) : std::vector<BYTE>{};
+	const std::vector<BYTE> flowed = ran ? Download(bench, flow.Flow(), kRead, flowPitch) : std::vector<BYTE>{};
 	if (found.empty() || flowed.empty() || flow.Flow()->GetDesc().Format != DXGI_FORMAT_R16G16B16A16_FLOAT)
 	{
 		Check(name, false, "nothing was found");

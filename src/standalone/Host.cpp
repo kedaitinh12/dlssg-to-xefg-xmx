@@ -137,6 +137,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.skipRepeats = number(L"SkipRepeats", s.skipRepeats) != 0;
 	s.notices = number(L"Notices", s.notices) != 0;
 	s.limitToDisplay = number(L"LimitToDisplay", s.limitToDisplay) != 0;
+	s.copyAhead = number(L"CopyAhead", s.copyAhead) != 0;
 	s.evenPictures = number(L"EvenPictures", s.evenPictures) != 0;
 	s.mendEdges = number(L"MendEdges", s.mendEdges) != 0;
 	s.madeBy = static_cast<MadeBy>((std::max)(number(L"Generator", 0), 0));
@@ -150,6 +151,9 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.superResolution = static_cast<uint32_t>((std::max)(number(L"SuperResolution", static_cast<int>(s.superResolution)), 0));
 	s.dlssPreset = static_cast<uint32_t>((std::max)(number(L"DlssPreset", static_cast<int>(s.dlssPreset)), 0));
 	s.srSharpness = number(L"SrSharpness", s.srSharpness);
+	s.srTrails = number(L"SrTrails", s.srTrails) != 0;
+	s.srSteady = number(L"SrSteady", s.srSteady);
+	s.sharperTextures = number(L"SharperTextures", s.sharperTextures) != 0;
 	wchar_t mode[24]{};
 	GetPrivateProfileStringW(L"SceneFeed", L"DlssMode", L"", mode, static_cast<DWORD>(std::size(mode)), ini);
 	for (uint32_t i = 0u; i < std::size(kSuperModes); ++i)
@@ -180,10 +184,10 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 	};
 	return number(L"Measurements", s.measure) && number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) && number(L"LeastFps", static_cast<int>(s.leastFps)) &&
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
-		number(L"EvenPictures", s.evenPictures) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) &&
+		number(L"EvenPictures", s.evenPictures) && number(L"CopyAhead", s.copyAhead) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) &&
 		number(L"LowLatency", s.lowLatency) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
 		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
-		number(L"SrSharpness", s.srSharpness) &&
+		number(L"SrSharpness", s.srSharpness) && number(L"SrTrails", s.srTrails) && number(L"SrSteady", s.srSteady) && number(L"SharperTextures", s.sharperTextures) &&
 		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE &&
 		WritePrivateProfileStringW(L"SceneFeed", L"GameTaa", s.gameTaa ? L"1" : L"0", ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpStrength", s.warpStrength);
 }
@@ -218,7 +222,8 @@ public:
 		if (timer)
 			CloseHandle(timer);
 	}
-	void Until(int64_t at) noexcept
+	// sooner: an event that ends the wait before. A timeout in milliseconds would be up to 16 of them late
+	void Until(int64_t at, HANDLE sooner = nullptr) noexcept
 	{
 		const int64_t spin = TicksPerSecond() / (coarse ? 500 : 1250); // 2 ms, or 0.8 ms with the fine timer
 		const int64_t left = at - Now() - spin;
@@ -227,7 +232,11 @@ public:
 			LARGE_INTEGER due{};
 			due.QuadPart = -static_cast<LONGLONG>(static_cast<double>(left) * 1e7 / static_cast<double>(TicksPerSecond()));
 			if (due.QuadPart < 0 && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
-				WaitForSingleObject(timer, 1000);
+			{
+				const HANDLE either[] = { timer, sooner };
+				if (WaitForMultipleObjects(sooner ? 2u : 1u, either, FALSE, 1000) == WAIT_OBJECT_0 + 1u)
+					return;
+			}
 		}
 		while (Now() < at)
 			YieldProcessor();
@@ -259,6 +268,8 @@ public:
 			settings.toggleKey, settings.menuKey);
 		SetState(working ? HostState::Starting : HostState::Passing);
 		Follow();
+		for (const uint32_t key : { settings.toggleKey, settings.latencyKey, settings.menuKey })
+			(void)GetAsyncKeyState(static_cast<int>(key)); // what was pressed before says nothing
 
 		bool ok = true;
 		while (!Stopping())
@@ -310,6 +321,7 @@ private:
 		Frame list[kMaxMultiplier]; // in the order they're shown. The picture itself can only be the last
 		uint32_t frames = 0u;       // of them. 0: this picture falls between two frames
 		uint64_t first = 0u;        // of the work fence: the first list, with everything that is needed to go on
+		uint64_t last = 0u;         // of the work fence: the last list. Its allocators can't be used again before
 		bool steady = false;        // the frames have their times
 		bool compared = false;      // with the picture before, so all four times are there
 		uint32_t timed = 0u;        // how many frames were made, once the graphics card's time for them can be read. 0: not timed
@@ -371,12 +383,19 @@ private:
 	{
 		if (key == 0u)
 			return false;
-		const bool down = (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) != 0;
-		const bool pressed = down && !wasDown;
+		// The lowest bit: down since the last look, and up again. A look can be a slow picture later, and a tap is shorter than that
+		const SHORT state = GetAsyncKeyState(static_cast<int>(key));
+		const bool down = (state & 0x8000) != 0;
+		const bool pressed = !wasDown && (down || (state & 1) != 0);
 		wasDown = down;
 		if (!pressed)
 			return false;
-		const HWND front = GetForegroundWindow(); // not what is typed into another window
+		return InFront(); // not what is typed into another window
+	}
+
+	bool InFront() const noexcept
+	{
+		const HWND front = GetForegroundWindow();
 		return front == nullptr || GetAncestor(front, GA_ROOT) == GetAncestor(GamesWindow(), GA_ROOT);
 	}
 
@@ -508,13 +527,15 @@ private:
 		workQueue->SetName(L"XeMFG standalone, frames");
 		showQueue->SetName(L"XeMFG standalone, showing");
 		if (FAILED(hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&workFence))) ||
-			FAILED(hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&showFence))))
+			FAILED(hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&showFence))) ||
+			FAILED(hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&copyFence))))
 			return Fail(Reason::NoDevice, hr, "the fences");
 		workEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 		slotEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 		showEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+		copyEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 		frameEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-		if (!workEvent || !slotEvent || !showEvent || !frameEvent)
+		if (!workEvent || !slotEvent || !showEvent || !copyEvent || !frameEvent)
 			return Fail(Reason::NoDevice, HRESULT_FROM_WIN32(GetLastError()), "the events");
 
 		for (auto& g : groups)
@@ -567,7 +588,7 @@ private:
 				flat = false;
 				made = generator->Create(workList.Get(), width, height, error);
 				workList->Close();
-				ExecuteWork();
+				groups[0].last = ExecuteWork();
 			}
 			if (made)
 				break;
@@ -749,6 +770,19 @@ private:
 				return Fail(Reason::NoShared, hr, "a slot");
 			reply.slot[i] = Give(handle);
 			reply.slotBytes[i] = bytes;
+			withouts[i].Reset();
+			block.slotWithout[i] = 0u;
+			block.pictureWithout[i].store(0u, std::memory_order_relaxed);
+			if ((r.flags & kRequestWithout) == 0u)
+				continue;
+			handle = nullptr;
+			withouts[i] = Texture(w, h, readFormat, D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+				D3D12_HEAP_FLAG_SHARED, kCommon, hr);
+			if (SUCCEEDED(hr))
+				hr = device->CreateSharedHandle(withouts[i].Get(), nullptr, GENERIC_ALL, nullptr, &handle);
+			if (FAILED(hr))
+				return Fail(Reason::NoShared, hr, "a slot for the picture without the interface");
+			block.slotWithout[i] = Give(handle);
 		}
 		HANDLE ready = nullptr, taken = nullptr;
 		readyFence.Reset();
@@ -773,7 +807,7 @@ private:
 			g.busy = false;
 		}
 		hudless.Reset();
-		hudlessFailed = false;
+		hudlessFailed = saidWithout = false;
 		kept.Reset();
 		keptAt = 0u;
 		repeats.Reset();
@@ -918,9 +952,15 @@ private:
 	// The picture without the game's interface, for the generator. Null: there is none
 	ID3D12Resource* TakeHudless(const SceneFrame& scene, uint32_t slot) noexcept
 	{
-		ID3D12Resource* const from = (scene.flags & kSceneHudless) != 0u ? sceneHudless[slot].Get() : nullptr;
-		if (!from || hudlessFailed || WorkFormat(hudlessRead) != workFormat)
+		// The front of an API without a scene feed has it in a slot of its own
+		const bool beside = withouts[slot] && block.pictureWithout[slot].load(std::memory_order_relaxed) != 0u;
+		ID3D12Resource* const from = beside ? withouts[slot].Get() : (scene.flags & kSceneHudless) != 0u ? sceneHudless[slot].Get() : nullptr;
+		const DXGI_FORMAT read = beside ? readFormat : hudlessRead;
+		if (!from || hudlessFailed || WorkFormat(read) != workFormat)
 			return nullptr;
+		if (beside && !saidWithout)
+			Say("info", "host: the picture without the interface, %ux%u in format %u: for the generator", width, height, static_cast<uint32_t>(read));
+		saidWithout |= beside;
 		const D3D12_RESOURCE_DESC d = from->GetDesc();
 		if (d.Width != width || d.Height != height)
 			return nullptr;
@@ -937,8 +977,8 @@ private:
 		}
 		D3D12_RESOURCE_BARRIER b[2] = { Transition(from, kCommon, kRead), Transition(hudless.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kWrite) };
 		workList->ResourceBarrier(2, b);
-		const uint32_t take[4] = { width, height, (scene.flags & kSceneHudlessBottomUp) != 0u ? 1u : 0u, 0u };
-		Pass(takePso.Get(), from, hudlessRead, hudless.Get(), take, width, height);
+		const uint32_t take[4] = { width, height, !beside && (scene.flags & kSceneHudlessBottomUp) != 0u ? 1u : 0u, 0u };
+		Pass(takePso.Get(), from, read, hudless.Get(), take, width, height);
 		for (auto& t : b)
 			std::swap(t.Transition.StateBefore, t.Transition.StateAfter);
 		workList->ResourceBarrier(2, b);
@@ -1043,8 +1083,9 @@ private:
 	bool WaitWork(uint64_t value, DWORD ms) noexcept { return !workFence || Wait(workFence.Get(), value, workEvent, ms); }
 
 	// Whether the picture that was just taken is the one before it once more. The answer has to be there before anything is made of it, so this
-	// closes the list, waits, and opens another. False: off for this session
-	bool Compare(Group& g, uint64_t number, bool& same) noexcept
+	// closes the list, waits, and opens another. more: what else is in the slot is only read when the frames are made, so the front can't have
+	// it back yet. False: off for this session
+	bool Compare(Group& g, uint64_t number, bool more, bool& same) noexcept
 	{
 		const uint32_t c[4] = { width, height, ++mark, 0u };
 		D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
@@ -1062,7 +1103,8 @@ private:
 		Stamp(g, 2u);
 		workList->Close();
 		const uint64_t done = ExecuteWork();
-		workQueue->Signal(takenFence.Get(), number);
+		if (!more)
+			workQueue->Signal(takenFence.Get(), number);
 		const D3D12_RANGE all{ 0, sizeof(uint32_t) }, nothing{};
 		void* data = nullptr;
 		uint32_t found = mark;
@@ -1171,6 +1213,13 @@ private:
 			group = &next;
 		}
 		Group& g = *group;
+		// A generator that was only just made has used the first group's list, and a frame that couldn't be shown isn't waited for
+		if (!WaitWork(g.last, kGpuTimeoutMs))
+		{
+			restart = true;
+			workQueue->Signal(takenFence.Get(), number);
+			return;
+		}
 		const HostSettings now = Settings();
 		const bool first = restart || pictures == 0u;
 		const double sinceLast = lastAt != 0 && at > lastAt ? static_cast<double>(at - lastAt) * 1000.0 / static_cast<double>(TicksPerSecond()) : 0.0;
@@ -1197,7 +1246,8 @@ private:
 		{
 			bool same = false;
 			compared = repeats.Looks() && keptAt == pictures;
-			if (compared && !Compare(g, number, same))
+			const bool more = scene.flags != 0u || block.pictureWithout[slot].load(std::memory_order_relaxed) != 0u;
+			if (compared && !Compare(g, number, more, same))
 				return;
 			// Frame Warp turns a view that stands still, too: only what the game shows more often than once all the time is left out with it
 			const bool turned = (now.warp || latencyOn.load(std::memory_order_relaxed)) && skipped + 1u >= repeats.Times();
@@ -1221,12 +1271,22 @@ private:
 				Remember(g);
 		}
 
+		// Behind another window a game may be slow on purpose. That says nothing about how it is in front of it, so nothing is learned there and all
+		// of it begins anew once the player is back
+		if (const bool front = InFront(); front != wasInFront)
+		{
+			wasInFront = front;
+			hitch.Reset();
+			crawl.Reset();
+			overload.Reset();
+			budget.Reset();
+		}
 		const bool late = !still && hitch.Is(sinceLast), slow = !still && crawl.Is(sinceLast, now.leastFps), alone = still || late || slow;
 		if (late)
 			hitches.fetch_add(1u, std::memory_order_relaxed);
 		const double usual = !still && skipped <= repeats.Times() ? sinceLast : 0.0; // not one in which the game stood still
 		skipped = 0u;
-		if (g.timed != 0u && multiplier > 1u) // of the last time these textures were used
+		if (g.timed != 0u && multiplier > 1u && wasInFront) // of the last time these textures were used
 		{
 			const double work = WorkMs(g);
 			makeMs.store(static_cast<float>(work), std::memory_order_relaxed);
@@ -1302,6 +1362,7 @@ private:
 				}
 		if (!steady || (plan.count != 0u && (!between || plan.frames[plan.count - 1u].share >= 1.0)))
 			g.list[g.frames++] = { g.picture.Get(), 1.0, steady ? plan.frames[plan.count - 1u].due : 0, workDone };
+		g.last = workDone;
 		g.at = at;
 		g.before = first ? 0 : lastAt;
 		g.game = game;
@@ -1630,6 +1691,7 @@ private:
 	{
 		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 		Clock clock;
+		CopyRoom room(TicksPerSecond());
 		Pacer pacer(TicksPerSecond());
 		for (;;)
 		{
@@ -1668,9 +1730,23 @@ private:
 					const int64_t due = g->steady ? f.due : plan.first + plan.step * static_cast<int64_t>(i);
 					if (!Wait(workFence.Get(), f.done, frameEvent, kGpuTimeoutMs))
 						break;
-					clock.Until(due);
+					// Frame Warp turns the frame by the mouse as it is at the last moment
+					const bool ahead = now.copyAhead && !now.warp;
+					clock.Until(ahead ? due - room.Get() : due);
+					const int64_t began = Now();
 					measure.Tell(g->number, f.share < 1.0);
 					if (!Draw(f.what, f.share))
+						break;
+					if (ahead)
+					{
+						ResetEvent(copyEvent);
+						if (SUCCEEDED(showQueue->Signal(copyFence.Get(), ++copies)) && copyFence->GetCompletedValue() < copies &&
+							SUCCEEDED(copyFence->SetEventOnCompletion(copies, copyEvent)))
+							clock.Until(due, copyEvent);
+						room.Took(Now() - began, copyFence->GetCompletedValue() >= copies);
+						clock.Until(due);
+					}
+					if (!HandOver())
 						break;
 					const int64_t shown = Now();
 					Record(*g, i, due, ready);
@@ -1910,7 +1986,12 @@ private:
 		showList->Close();
 		ID3D12CommandList* lists[] = { showList.Get() };
 		showQueue->ExecuteCommandLists(1, lists);
-		const HRESULT hr = surface->Present(now.vsync ? 1u : 0u, 0u);
+		return true;
+	}
+
+	bool HandOver() noexcept
+	{
+		const HRESULT hr = surface->Present(Settings().vsync ? 1u : 0u, 0u);
 		showQueue->Signal(showFence.Get(), ++showDone);
 		if (FAILED(hr))
 			return Fail(Reason::DeviceLost, hr, "Present");
@@ -2029,7 +2110,7 @@ private:
 		record = nullptr;
 		Say("info", "host: stopped after %llu frames (%llu generated, %u hitches, %llu repeated pictures), GPU idle %d", static_cast<unsigned long long>(block.shown.load()),
 			static_cast<unsigned long long>(block.generated.load()), hitches.load(), static_cast<unsigned long long>(repeated.load()), idle ? 1 : 0);
-		for (HANDLE* e : { &workEvent, &slotEvent, &showEvent, &frameEvent })
+		for (HANDLE* e : { &workEvent, &slotEvent, &showEvent, &copyEvent, &frameEvent })
 		{
 			if (*e)
 				CloseHandle(*e);
@@ -2058,8 +2139,9 @@ private:
 	ComPtr<ID3D12InfoQueue> messages;
 	UINT64 message = 0u;
 	ComPtr<ID3D12CommandQueue> workQueue, showQueue;
-	ComPtr<ID3D12Fence> workFence, showFence, readyFence, takenFence;
-	HANDLE workEvent = nullptr, slotEvent = nullptr, showEvent = nullptr, frameEvent = nullptr;
+	ComPtr<ID3D12Fence> workFence, showFence, copyFence, readyFence, takenFence;
+	uint64_t copies = 0u; // the shown frames' copies, the showing thread's
+	HANDLE workEvent = nullptr, slotEvent = nullptr, showEvent = nullptr, copyEvent = nullptr, frameEvent = nullptr;
 	uint64_t workDone = 0u, showDone = 0u;
 	ComPtr<ID3D12GraphicsCommandList> workList, showList;
 	ComPtr<ID3D12CommandAllocator> showAllocators[4];
@@ -2076,11 +2158,11 @@ private:
 	DXGI_FORMAT workFormat = DXGI_FORMAT_UNKNOWN, readFormat = DXGI_FORMAT_UNKNOWN;
 	DXGI_COLOR_SPACE_TYPE colorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 	bool bottomUp = false;
-	ComPtr<ID3D12Resource> slots[kSlots], motion, depth;
+	ComPtr<ID3D12Resource> slots[kSlots], withouts[kSlots], motion, depth;
 	bool depthFlat = true; // nothing but one value in it
 	ComPtr<ID3D12Resource> sceneDepth[kSlots], sceneMotion[kSlots], sceneHudless[kSlots], hudless;
 	DXGI_FORMAT hudlessRead = DXGI_FORMAT_UNKNOWN;
-	bool hudlessFailed = false;
+	bool hudlessFailed = false, saidWithout = false;
 	ComPtr<ID3D12Fence> sceneFence;
 	uint32_t sceneGeneration = 0u, sceneWidth = 0u, sceneHeight = 0u, sceneKind = 0u, sceneChanges = 0u;
 	OpticalFlowDx12 flow;
@@ -2104,6 +2186,7 @@ private:
 	Edges edges;
 	bool edgesOn = false, edgesFailed = false;
 	bool warpFailed = false;
+	bool wasInFront = true;
 	Hitch hitch;
 	Crawl crawl;
 	AutoMultiplier automatic;

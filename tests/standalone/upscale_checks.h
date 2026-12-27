@@ -284,6 +284,7 @@ struct State
 	std::wstring dlss;
 	HANDLE go = CreateEventW(nullptr, TRUE, FALSE, nullptr); // it is made as long as this isn't set
 	int32_t make = OSR_OK, run = OSR_OK;
+	bool onlyK = false;
 	std::atomic<int> made{ 0 }, ended{ 0 }, ran{ 0 };
 } state;
 int32_t Check(const void* card, const wchar_t* dlss) { return card && dlss ? OSR_OK : OSR_INVALID_ARGUMENT; }
@@ -294,6 +295,8 @@ int32_t Create(const OsrCreateInfo* info, void** context)
 	state.dlss = info->dlss_path;
 	if (state.make != OSR_OK)
 		return state.make;
+	if (state.onlyK && info->preset != OSR_PRESET_K)
+		return OSR_INVALID_ARGUMENT;
 	++state.made;
 	*context = &state;
 	return OSR_OK;
@@ -376,9 +379,18 @@ void OpenSr(Bench& bench)
 		const bool told = two && until(*two, [&] { return std::strcmp(two->Name(), "DittoSR") == 0; });
 		Check("OpenSR: where it doesn't run DittoSR does it", told && s.info.preset == OSR_PRESET_K && two->Record(u, why) == OptiUpscaleResult_Evaluated && bench.Run());
 	}
+	{
+		// As on an RX 6000, and with an older nvngx_dlss.dll
+		osr::state.make = OSR_OK;
+		osr::state.onlyK = true;
+		const int ran = s.ran;
+		const auto three = MakeOpenSr(bench.device.Get(), u, api, L"", 13u, why);
+		const bool done = three && until(*three, [&] { return s.ran > ran; });
+		Check("OpenSR: K where M can't be made", done && s.info.preset == OSR_PRESET_K && std::strcmp(three->Name(), "DLSS K by OpenSR") == 0, three ? three->Name() : why);
+	}
 	for (int i = 0; i < 100 && s.ended != s.made; ++i)
 		Sleep(10);
-	Check("OpenSR: each is ended", s.made == 1 && s.ended == 1, std::to_string(s.made) + " made, " + std::to_string(s.ended) + " ended");
+	Check("OpenSR: each is ended", s.made == 2 && s.ended == 2, std::to_string(s.made) + " made, " + std::to_string(s.ended) + " ended");
 }
 
 // Intel's dll for Direct3D 11 only runs on their graphics cards, so here are functions that write down what they are called with

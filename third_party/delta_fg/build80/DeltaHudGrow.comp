@@ -35,7 +35,11 @@ void main()
         if ((had & 255u) == (pc.flowLast.w & 255u)) any |= had;
     }
     const uint own = lists[stampAt(ivec2(p) / 16)];
-    const bool some = (any & Seen) != 0u;
+    // And only near what is interface for sure: something else may stay in its place too, as the character that the camera follows. An aiming
+    // mark may let some of the scene through all over, which is never for sure: in the middle, wherever there's any
+    const vec2 off = abs(p - 0.5 * vec2(pc.limit.xy));
+    const bool middle = max(off.x, off.y) < float(pc.limit.y) / 24.0;
+    const bool sure = isProven(lists[middle ? ProvenAny : provenAt(ivec2(p) / 64)], pc.flowLast.w & 255u, pc.flowLast.w > 255u), some = sure && (any & Seen) != 0u;
     // What is known of the interface stays while what is behind doesn't move
     const bool holds = !some && (any & Held) != 0u || (own & 255u) == (pc.flowLast.w & 255u) && (own & Held) != 0u;
     [[branch]] if (some)
@@ -52,7 +56,7 @@ void main()
     const vec2 t = p / 16.0;
     int corners = 0;
     for (int i = 0; i < 4; i++) corners += int(tile(t + vec2((i & 1) * 2 - 1, (i & 2) - 1) * 2.5));
-    [[branch]] if (corners >= 3)
+    [[branch]] if (sure && corners >= 3)
     {
         const bool l = tile(t - vec2(1.5, 0.0)) || tile(t - vec2(3.5, 0.0)), r = tile(t + vec2(1.5, 0.0)) || tile(t + vec2(3.5, 0.0));
         const bool u = tile(t - vec2(0.0, 1.5)) || tile(t - vec2(0.0, 3.5)), b = tile(t + vec2(0.0, 1.5)) || tile(t + vec2(0.0, 3.5));

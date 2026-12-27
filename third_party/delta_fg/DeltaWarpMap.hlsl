@@ -15,7 +15,9 @@ cbuffer WarpMapParams : register(b6)
     float4 cells;      // of the motion vectors, b6[6].zw
     float4 motionScale;// b6[5]
     int4 motionOrigin; // b6[8].xy, cells again
-    uint4 pad0[7];     // never a scalar array here: each element takes 16 bytes
+    uint4 pad0[6];     // never a scalar array here: each element takes 16 bytes
+    uint turn;         // word 56, DeltaTurn.hlsli
+    uint3 pad2;
     uint mapStride;    // word 60
     uint mapRows;      // word 61
     uint2 pad1;
@@ -59,6 +61,9 @@ SamplerState smp : register(s0);
 #define MAP_ROWS mapRows
 #define DELTA_MOTION_MAP_READER
 #include "DeltaMotionMap.hlsli"
+#define TURN turn
+#define TURN_TIME (flowStep.w / (1.0f - flowStep.w))
+#include "DeltaTurn.hlsli"
 
 #ifdef HDR
 float3 network(float3 c)
@@ -241,6 +246,17 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         }
     }
 
+    float2 turned[4]; // the pixels, each one where the straight line would have it
+    [unroll] for (uint i = 0u; i < 4u; ++i) turned[i] = PIXEL2_F(here, i);
+    [branch]
+    if (TURN != 0u)
+    {
+        [unroll] for (uint i = 0u; i < 4u; ++i)
+        {
+            turned[i] += turnedBy(turned[i], -(1.0f + TURN_TIME) * MOVE * v[i]);
+            op[i] += inverse * turnedBy(PIXEL2_F(here, i), op[i].zw / inverse.zw - op[i].xy / inverse.xy).xyxy;
+        }
+    }
     float3 stillA[4], stillB[4], mA[4], mB[4], oA[4], oB[4];
     [unroll]
     for (uint i = 0u; i < 4u; ++i)
@@ -263,10 +279,10 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 
     [unroll]
     for (uint i = 0u; i < 4u; ++i)
-        mA[i] = movedA(PIXEL2_F(here, i), v[i]);
+        mA[i] = movedA(turned[i], v[i]);
     [unroll]
     for (uint i = 0u; i < 4u; ++i)
-        mB[i] = movedB(PIXEL2_F(here, i), v[i]);
+        mB[i] = movedB(turned[i], v[i]);
 
     const uint2 outSz = asuint(size.xy);
     [branch]

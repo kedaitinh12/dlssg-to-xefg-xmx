@@ -3,16 +3,30 @@
 // This mod's dll with Intel's libxess_fg.dll, called as Streamline calls it, on a software renderer: Windows' for D3D12, Mesa's for Vulkan. The game
 // is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
-//   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-frames 1]
-//              [-hudless] [-status text]... [-settle 60] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
-//              [-debug] [-gbv]
+//   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-upscaled] [-frames 1]
+//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
+//              [-debug] [-gbv] [-turn 0,-6] [-shadow]
+//
+// It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
+// dark in turn, as the game's own frames around it are right. A detail that is a pixel off isn't seen like that, and the patch's average leaves it out.
 //
 // -set       a setting by its name in OptiScaler.ini. The dll reads them once, so a run each
 // -status    fails unless the mod's menu says this. It gets as many seconds for that as -settle says: the mod makes and learns things on the side
+// -before    how many of the game's frames there are between the last cut and the part that is looked at: what is behind the interface is seen bit by bit
 // -save      the frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
 // -better    fails unless they are nearer to the real ones than this: everywhere, near the interface, around the disc
+// -uint      the depth is a texture of integers that are the bits of its floats. Direct3D
+// -upscaled  the depth is of half the output's size whatever the motion vectors are, as with an upscaler and vectors of the output's size
 // -menu      all that the menu says
+// -alpha     how much of a pixel the interface covers is in the frame's alpha, as some engines leave it. Without, it's opaque
+// -colors    something changes the colors of the frame after the picture without interface, as ReShade's effects do
+// -names     and names over things of the scene, which go where it goes
+// -pan       how far the scene goes with each frame of the game's, in pixels: two even numbers
 // -parts     how far each part of the interface and what is beside it are from the real picture, and from what else could be there
+// -turn      degrees that the camera turns in a frame, down and to the right, in place of the scene going by in a straight line. The disc and the
+//            interface stay as they are
+// -shadow    a shadow that stands still on the screen while the ground goes through under it, as the one of a car that the camera follows. The motion
+//            vectors are the ground's. How far the frames are from the real ones within 24 pixels of its edge is told, too, and is -better's fourth
 // -debug     Direct3D's debug layer or Vulkan's validation listens, and fails for its errors. -gbv: with Direct3D's checks on the GPU as well
 
 #include "direct3d.h"
@@ -113,6 +127,39 @@ struct Scene
 {
 	int W = 640, H = 360;
 	double pan[2] = { 12.0, 4.0 }, disc[2] = { -16.0, 4.0 };
+	bool names = false, colors = false, alpha = false, shadow = false;
+	double turn[2] = {}; // radians in a frame around the camera's axes to the right and down
+	static constexpr double kFov = 1.0; // from the top to the bottom
+
+	using Axes = std::array<std::array<double, 3>, 3>; // to the right, down and ahead
+	bool Turns() const { return turn[0] != 0.0 || turn[1] != 0.0; }
+	// The camera's axes after so many frames, by its first ones
+	Axes Camera(double t) const
+	{
+		const double x = turn[0] * t, y = turn[1] * t, angle = std::sqrt(x * x + y * y);
+		if (angle == 0.0) return { { { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 }, { 0.0, 0.0, 1.0 } } };
+		const double a = x / angle, b = y / angle, s = std::sin(angle), c = std::cos(angle), r = 1.0 - c;
+		return { { { c + a * a * r, a * b * r, b * s }, { a * b * r, c + b * b * r, -a * s }, { -b * s, a * s, c } } };
+	}
+	double Focal() const { return H * 0.5 / std::tan(kFov * 0.5); }
+	// Where what is seen at a place is so many frames later
+	void Later(double x, double y, double frames, double* to) const
+	{
+		const Axes m = Camera(frames);
+		const double f = Focal(), p[3] = { (x - W * 0.5) / f, (y - H * 0.5) / f, 1.0 };
+		double q[3];
+		for (int i = 0; i < 3; ++i) q[i] = m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2];
+		to[0] = q[0] / q[2] * f + W * 0.5;
+		to[1] = q[1] / q[2] * f + H * 0.5;
+	}
+	// The background's motion from the frame before, in pixels
+	void Motion(double x, double y, double* by) const
+	{
+		if (!Turns()) { by[0] = pan[0]; by[1] = pan[1]; return; }
+		Later(x, y, -1.0, by);
+		by[0] = x - by[0];
+		by[1] = y - by[1];
+	}
 
 	double Radius() const { return H / 6.0; }
 	bool InDisc(double x, double y, double t) const
@@ -120,38 +167,70 @@ struct Scene
 		const double cx = W * 0.82 + disc[0] * t, cy = H * 0.42 + disc[1] * t;
 		return (x - cx) * (x - cx) + (y - cy) * (y - cy) < Radius() * Radius();
 	}
+	// How far from the middle of the shadow, 1 at its edge
+	double Shadow(double x, double y) const { return std::hypot((x - W * 0.36) / (W * 0.17), (y - H * 0.68) / (H * 0.14)); }
 	void Color(double x, double y, double t, float* rgb) const
 	{
 		const bool own = InDisc(x, y, t);
-		const double u = x - (own ? disc[0] : pan[0]) * t, v = y - (own ? disc[1] : pan[1]) * t;
+		double u = x - (own ? disc[0] : pan[0]) * t, v = y - (own ? disc[1] : pan[1]) * t;
+		if (Turns() && !own) // painted around the camera, far away
+		{
+			const Axes m = Camera(t);
+			const double f = Focal(), p[3] = { (x - W * 0.5) / f, (y - H * 0.5) / f, 1.0 };
+			double d[3];
+			for (int i = 0; i < 3; ++i) d[i] = m[0][i] * p[0] + m[1][i] * p[1] + m[2][i] * p[2];
+			u = f * std::atan2(d[0], d[2]);
+			v = f * std::atan2(d[1], std::sqrt(d[0] * d[0] + d[2] * d[2]));
+		}
 		const double base = own ? 0.5 : 0.42;
 		rgb[0] = static_cast<float>(base + 0.17 * std::sin(u * 0.31 + 0.9 * std::sin(v * 0.11)) + 0.14 * std::sin(u * 0.047 + v * 0.13));
 		rgb[1] = static_cast<float>(base + 0.16 * std::sin(u * 0.23 + v * 0.17) + 0.14 * std::cos(u * 0.061 - v * 0.09) + (own ? 0.12 : 0.0));
 		rgb[2] = static_cast<float>(base + 0.16 * std::cos(u * 0.19 - v * 0.27) + 0.14 * std::sin(u * 0.071 + v * 0.053) - (own ? 0.12 : 0.0));
+		if (shadow && !own && Shadow(x, y) < 1.0)
+			for (int i = 0; i < 3; ++i) rgb[i] *= 0.4f;
 	}
-	// A panel with lines 1, a translucent one 2, a cross 3, nothing 0
-	int Part(int x, int y) const
+	// Letters of 6 x 10 pixels, twelve in each name, all over the scene
+	bool Name(double x, double y, double t) const
+	{
+		const auto within = [](double v, double all) { return v - all * std::floor(v / all); };
+		const double u = std::floor(x - pan[0] * t), v = std::floor(y - pan[1] * t);
+		const int nx = static_cast<int>(within(u, 352.0)), ny = static_cast<int>(within(v, 176.0));
+		if (!names || nx >= 96 || ny >= 10 || nx % 8 >= 6) return false;
+		const uint32_t letter = static_cast<uint32_t>(nx / 8 + 1) * 2654435761u + static_cast<uint32_t>(std::floor(u / 352.0) * 31.0 + std::floor(v / 176.0) * 17.0) * 40503u;
+		return ((letter >> 9u) >> (nx % 8 / 2 + ny / 2 * 3)) & 1u;
+	}
+	// A panel with lines 1, a translucent one 2, a cross 3, a name of the scene's 4, nothing 0
+	int Part(int x, int y, double t) const
 	{
 		if (x >= 24 && x < 24 + W / 5 && y >= 24 && y < 64) return 1;
 		if (x >= W - 24 - W / 5 && x < W - 24 && y >= H - 72 && y < H - 24) return 2;
-		return (x == W / 2 && std::abs(y - H / 2) < 12) || (y == H / 2 && std::abs(x - W / 2) < 12) ? 3 : 0;
+		if ((x == W / 2 && std::abs(y - H / 2) < 12) || (y == H / 2 && std::abs(x - W / 2) < 12)) return 3;
+		return Name(x, y, t) ? 4 : 0;
 	}
 	// How much of the interface there is, and its colour
-	float Interface(int x, int y, float* rgb) const
+	float Interface(int x, int y, double t, float* rgb) const
 	{
-		switch (Part(x, y))
+		switch (Part(x, y, t))
 		{
 		case 1: rgb[0] = rgb[1] = rgb[2] = y / 3 % 2 && x / 5 % 3 ? 0.95f : 0.05f; return 1.0f;
 		case 2: rgb[0] = 0.1f; rgb[1] = 0.15f; rgb[2] = 0.2f; return 0.6f;
 		case 3: rgb[0] = rgb[1] = rgb[2] = 1.0f; return 0.9f;
+		case 4: rgb[0] = 0.98f; rgb[1] = 0.95f; rgb[2] = 0.8f; return 1.0f;
 		default: return 0.0f;
 		}
 	}
+	// What is done to the whole frame at the end: more contrast and saturation, and warmer
+	void Shown(float* rgb) const
+	{
+		if (!colors) return;
+		const float grey = 0.3f * rgb[0] + 0.6f * rgb[1] + 0.1f * rgb[2], tint[3] = { 1.0f, 0.96f, 0.88f };
+		for (int i = 0; i < 3; ++i) rgb[i] = std::pow(std::clamp(grey + 1.25f * (rgb[i] - grey), 0.0f, 1.0f), 0.8f) * tint[i];
+	}
 };
 
-uint32_t Pack(const float* rgb, bool eight)
+uint32_t Pack(const float* rgb, bool eight, float alpha = 1.0f)
 {
-	uint32_t v = eight ? 0xFF000000u : 0xC0000000u;
+	uint32_t v = static_cast<uint32_t>(std::lround(alpha * (eight ? 255.0f : 3.0f))) << (eight ? 24 : 30);
 	const float most = eight ? 255.0f : 1023.0f;
 	for (int i = 0; i < 3; ++i)
 		v |= static_cast<uint32_t>(std::lround(std::clamp(rgb[i], 0.0f, 1.0f) * most)) << (i * (eight ? 8 : 10));
@@ -160,7 +239,7 @@ uint32_t Pack(const float* rgb, bool eight)
 // In levels of 1023, whatever the format is
 double Level(uint32_t v, int i, bool eight) { return eight ? ((v >> (i * 8)) & 255u) * (1023.0 / 255.0) : double((v >> (i * 10)) & 1023u); }
 
-std::vector<uint32_t> Picture(const Scene& s, double t, bool eight, bool withInterface)
+std::vector<uint32_t> Picture(const Scene& s, double t, bool eight, bool withInterface, bool shown = true)
 {
 	std::vector<uint32_t> out(size_t(s.W) * s.H);
 	for (int y = 0; y < s.H; ++y)
@@ -168,10 +247,11 @@ std::vector<uint32_t> Picture(const Scene& s, double t, bool eight, bool withInt
 		{
 			float c[3], ui[3];
 			s.Color(x + 0.5, y + 0.5, t, c);
-			const float a = withInterface ? s.Interface(x, y, ui) : 0.0f;
+			const float a = withInterface ? s.Interface(x, y, t, ui) : 0.0f;
 			if (a > 0.0f)
 				for (int i = 0; i < 3; ++i) c[i] += (ui[i] - c[i]) * a;
-			out[size_t(y) * s.W + x] = Pack(c, eight);
+			if (shown) s.Shown(c);
+			out[size_t(y) * s.W + x] = Pack(c, eight, s.alpha && withInterface ? a : 1.0f);
 		}
 	return out;
 }
@@ -197,9 +277,9 @@ int main(int argc, char** argv)
 	std::string dll, save, against;
 	std::vector<std::string> statuses;
 	Scene scene;
-	bool full = false, eight = false, normal = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false;
-	uint32_t frames = 1u, settle = 60u;
-	double atMostLevels = -1.0, atMostPercent = 0.0, better[3] = { -1.0, -1.0, -1.0 };
+	bool full = false, eight = false, normal = false, integers = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false;
+	uint32_t frames = 1u, settle = 60u, before = 10u;
+	double atMostLevels = -1.0, atMostPercent = 0.0, better[4] = { -1.0, -1.0, -1.0, -1.0 };
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
 	gPlugin.settings = { { "overlap", "0" }, { "xefghostmode", "1" }, { "hudtiermodeversion", "2" } };
 	for (int i = 1; i < argc; ++i)
@@ -218,18 +298,31 @@ int main(int argc, char** argv)
 		else if (a == "-motion") full = std::string(next()) == "full";
 		else if (a == "-bits") eight = std::string(next()) == "8";
 		else if (a == "-depth") normal = std::string(next()) == "normal";
+		else if (a == "-uint") integers = true;
+		else if (a == "-upscaled") upscaled = true;
 		else if (a == "-frames") frames = static_cast<uint32_t>(std::clamp(std::atoi(next()), 1, 3));
 		else if (a == "-hudless") hudless = true;
+		else if (a == "-alpha") scene.alpha = true;
+		else if (a == "-colors") scene.colors = true;
+		else if (a == "-names") scene.names = true;
+		else if (a == "-shadow") scene.shadow = true;
+		else if (a == "-pan") { if (std::sscanf(next(), "%lf,%lf", &scene.pan[0], &scene.pan[1]) != 2) return 2; }
 		else if (a == "-settle") settle = static_cast<uint32_t>(std::atoi(next()));
+		else if (a == "-before") before = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-save") save = next();
 		else if (a == "-against") against = next();
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
-		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf", &better[0], &better[1], &better[2]);
+		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3]);
 		else if (a == "-status") statuses.push_back(next());
 		else if (a == "-menu") menu = true;
 		else if (a == "-parts") parts = true;
 		else if (a == "-debug") listen = true;
 		else if (a == "-gbv") gpuBased = true;
+		else if (a == "-turn")
+		{
+			if (std::sscanf(next(), "%lf,%lf", &scene.turn[0], &scene.turn[1]) != 2) return 2;
+			for (double& angle : scene.turn) angle *= 3.14159265358979323846 / 180.0;
+		}
 		else if (a[0] == '-') { std::printf("FAIL: %s?\n", a.c_str()); return 2; }
 		else dll = a;
 	}
@@ -251,6 +344,7 @@ int main(int argc, char** argv)
 	if (!mod) { std::printf("FAIL: OptiPluginInit, or the dll has no GetTickCount64\n"); return 3; }
 
 	const uint32_t W = static_cast<uint32_t>(scene.W), H = static_cast<uint32_t>(scene.H), mW = full ? W : (W + 1u) / 2u, mH = full ? H : (H + 1u) / 2u;
+	const uint32_t dW = upscaled ? (W + 1u) / 2u : mW, dH = upscaled ? (H + 1u) / 2u : mH;
 	Parameters params;
 	params.Set("Width", W);
 	params.Set("Height", H);
@@ -262,7 +356,7 @@ int main(int argc, char** argv)
 		f.picture = gpu.Texture(W, H, Kind::Picture, eight);
 		f.hudless = gpu.Texture(W, H, Kind::Hudless, eight);
 		f.motion = gpu.Texture(mW, mH, Kind::Motion, eight);
-		f.depth = gpu.Texture(mW, mH, Kind::Depth, eight);
+		f.depth = gpu.Texture(dW, dH, integers ? Kind::DepthBits : Kind::Depth, eight);
 	}
 	std::vector<uint32_t> outputs(frames);
 	for (uint32_t& o : outputs) o = gpu.Texture(W, H, Kind::Output, eight);
@@ -280,17 +374,22 @@ int main(int argc, char** argv)
 		const Inputs& f = in[ring++ % 3u];
 		gpu.Begin();
 		gpu.Upload(f.picture, Picture(scene, t, eight, true).data());
-		if (hudless) gpu.Upload(f.hudless, Picture(scene, t, eight, false).data());
+		if (hudless) gpu.Upload(f.hudless, Picture(scene, t, eight, false, /*shown=*/false).data());
 		std::vector<uint16_t> motion(size_t(mW) * mH * 2u);
-		std::vector<float> depth(size_t(mW) * mH);
+		std::vector<float> depth(size_t(dW) * dH);
 		for (uint32_t y = 0; y < mH; ++y)
 			for (uint32_t x = 0; x < mW; ++x)
 			{
 				const size_t i = size_t(y) * mW + x;
-				const bool own = scene.InDisc((x + 0.5) * W / mW, (y + 0.5) * H / mH, t);
-				for (int k = 0; k < 2; ++k) motion[i * 2u + k] = half(static_cast<float>(-(own ? scene.disc : scene.pan)[k]));
-				depth[i] = own != normal ? 0.6f : 0.2f;
+				const double px = (x + 0.5) * W / mW, py = (y + 0.5) * H / mH;
+				const bool own = scene.InDisc(px, py, t);
+				double by[2];
+				scene.Motion(px, py, by);
+				for (int k = 0; k < 2; ++k) motion[i * 2u + k] = half(static_cast<float>(-(own ? scene.disc : by)[k]));
 			}
+		for (uint32_t y = 0; y < dH; ++y)
+			for (uint32_t x = 0; x < dW; ++x)
+				depth[size_t(y) * dW + x] = scene.InDisc((x + 0.5) * W / dW, (y + 0.5) * H / dH, t) != normal ? 0.6f : 0.2f;
 		gpu.Upload(f.motion, motion.data());
 		gpu.Upload(f.depth, depth.data());
 		gpu.Run();
@@ -309,13 +408,15 @@ int main(int argc, char** argv)
 		params.Set("DLSSG.MultiFrameCount", frames);
 		params.Set("DLSSG.CameraNear", 0.1f);
 		params.Set("DLSSG.CameraFar", 1000.0f);
-		params.Set("DLSSG.CameraFOV", 1.0f);
+		params.Set("DLSSG.CameraFOV", static_cast<float>(Scene::kFov));
 		params.Set("DLSSG.CameraAspectRatio", static_cast<float>(W) / static_cast<float>(H));
 		const char* const axes[4] = { "Pos", "Up", "Right", "Fwd" };
-		const float vectors[4][3] = { { 0, 0, 0 }, { 0, 1, 0 }, { 1, 0, 0 }, { 0, 0, 1 } };
+		// In the game's world y goes up
+		const Scene::Axes m = scene.Camera(t);
+		const double vectors[4][3] = { { 0, 0, 0 }, { -m[1][0], m[1][1], -m[1][2] }, { m[0][0], -m[0][1], m[0][2] }, { m[2][0], -m[2][1], m[2][2] } };
 		for (int a = 0; a < 4; ++a)
 			for (int c = 0; c < 3; ++c)
-				params.Set((std::string("DLSSG.Camera") + axes[a] + "XYZ"[c]).c_str(), vectors[a][c]);
+				params.Set((std::string("DLSSG.Camera") + axes[a] + "XYZ"[c]).c_str(), static_cast<float>(vectors[a][c]));
 		for (uint32_t i = 1u; i <= frames; ++i)
 		{
 			params.Set("DLSSG.MultiFrameIndex", i);
@@ -340,17 +441,20 @@ int main(int argc, char** argv)
 	}
 
 	// The part that is looked at
-	constexpr uint32_t kBefore = 10u, kPairs = 8u;
+	constexpr uint32_t kPairs = 8u;
 	std::vector<uint32_t> all;
-	double away[3]{}, count[3]{}; // everywhere, near the interface, around the disc
-	double part[4][2][5]{};       // [a part of the interface][in it, beside it][the count, from the real picture, from the others below]
+	double away[4]{}, count[4]{}; // everywhere, near the interface, around the disc, around the shadow
+	constexpr int kPatch = 8;     // pixels across
+	double blinks = 0.0, patches = 0.0, blinkMost = 0.0;
+	uint32_t blinking = 0u;       // patches that are a hundredth of the whole range off
+	double part[5][2][5]{};       // [a part of the interface][in it, beside it][the count, from the real picture, from the others below]
 	// How far the frame is from the scene's other moments, by some of its pixels: the nearest one says which moment it shows
 	constexpr int kMoments = 25;
 	std::vector<std::array<double, kMoments>> moments(frames);
-	for (uint32_t k = 0; k <= kBefore + kPairs; ++k)
+	for (uint32_t k = 0; k <= before + kPairs; ++k)
 	{
 		show(k, k == 0u);
-		if (k <= kBefore) continue;
+		if (k <= before) continue;
 		for (uint32_t i = 0; i < frames; ++i)
 		{
 			const double t = k - 1.0 + (i + 1.0) / (frames + 1.0);
@@ -369,11 +473,32 @@ int main(int argc, char** argv)
 					for (int x = 5; x < scene.W; x += 13)
 					{
 						float c[3], ignored[3];
-						if (scene.Interface(x, y, ignored) > 0.0f) continue;
+						if (scene.Interface(x, y, t, ignored) > 0.0f) continue;
 						scene.Color(x + 0.5, y + 0.5, t + (m - kMoments / 2) / 8.0, c);
+						scene.Shown(c);
 						const uint32_t there = Pack(c, eight);
 						for (int j = 0; j < 3; ++j) moments[i][m] += std::abs(Level(got[size_t(y) * W + x], j, eight) - Level(there, j, eight));
 					}
+			for (int y = 0; y + kPatch <= scene.H; y += kPatch)
+				for (int x = 0; x + kPatch <= scene.W; x += kPatch)
+				{
+					double light = 0.0;
+					bool of = false; // the interface
+					for (int q = 0; q < kPatch * kPatch && !of; ++q)
+					{
+						const int px = x + q % kPatch, py = y + q / kPatch;
+						const size_t p = size_t(py) * W + px;
+						float ignored[3];
+						of = scene.Interface(px, py, t, ignored) > 0.0f;
+						static constexpr double kLuma[3] = { 0.2126, 0.7152, 0.0722 };
+						for (int c = 0; c < 3; ++c) light += kLuma[c] * (Level(got[p], c, eight) - Level(real[p], c, eight)) / (kPatch * kPatch);
+					}
+					if (of) continue;
+					patches += 1.0;
+					blinks += std::abs(light);
+					blinkMost = (std::max)(blinkMost, std::abs(light));
+					blinking += std::abs(light) > 10.23;
+				}
 			for (int y = 0; y < scene.H; ++y)
 				for (int x = 0; x < scene.W; ++x)
 				{
@@ -382,17 +507,23 @@ int main(int argc, char** argv)
 					for (int c = 0; c < 3; ++c) d += std::abs(Level(got[p], c, eight) - Level(real[p], c, eight)) / 3.0;
 					bool nearUi = false;
 					float ignored[3];
-					for (int o = -16; o <= 16 && !nearUi; o += 4) nearUi = x + o >= 0 && x + o < scene.W && scene.Interface(x + o, y, ignored) > 0.0f;
+					for (int o = -16; o <= 16 && !nearUi; o += 4) nearUi = x + o >= 0 && x + o < scene.W && scene.Interface(x + o, y, t, ignored) > 0.0f;
 					const bool around = scene.InDisc(x, y, t - 1.0) || scene.InDisc(x, y, t) || scene.InDisc(x, y, t + 1.0);
 					away[0] += d; count[0] += 1.0;
 					if (nearUi) { away[1] += d; count[1] += 1.0; }
 					if (around && !nearUi) { away[2] += d; count[2] += 1.0; }
+					if (scene.shadow && !nearUi && !around)
+					{
+						bool in = false, out = false;
+						for (const auto& [ox, oy] : { std::pair{ 0, 0 }, { -24, 0 }, { 24, 0 }, { 0, -24 }, { 0, 24 } }) (scene.Shadow(x + ox, y + oy) < 1.0 ? in : out) = true;
+						if (in && out) { away[3] += d; count[3] += 1.0; }
+					}
 					if (!parts) continue;
-					int of = scene.Part(x, y);
+					int of = scene.Part(x, y, t);
 					const bool beside = of == 0;
 					for (int o = 1; o <= 16 && of == 0; ++o)
 						for (const auto& [ox, oy] : { std::pair{ o, 0 }, { -o, 0 }, { 0, o }, { 0, -o } })
-							if (of == 0) of = scene.Part(x + ox, y + oy);
+							if (of == 0) of = scene.Part(x + ox, y + oy, t);
 					if (of == 0) continue;
 					double from[3]{}; // the scene without the interface; the next real frame; the scene and what the interface adds to the next one
 					for (int c = 0; c < 3; ++c)
@@ -409,18 +540,21 @@ int main(int argc, char** argv)
 				}
 		}
 	}
-	for (int i = 0; i < 3; ++i) away[i] /= (std::max)(count[i], 1.0);
+	for (int i = 0; i < 4; ++i) away[i] /= (std::max)(count[i], 1.0);
 	bool ok = failures == 0u;
 	std::printf("from the real picture: %.2f of 1023 everywhere, %.2f near the interface, %.2f around the disc (%u game frames to settle)\n", away[0], away[1], away[2], shown);
+	if (scene.shadow) std::printf("around the shadow: %.2f\n", away[3]);
+	std::printf("light and dark in turn: %.2f of 1023 on average over patches of %dx%d pixels, %.1f at most, %.2f %% of them by more than a hundredth\n",
+		blinks / (std::max)(patches, 1.0), kPatch, kPatch, blinkMost, 100.0 * blinking / (std::max)(patches, 1.0));
 
 	if (parts)
-		for (int of = 1; of < 4; ++of)
+		for (int of = 1; of < (scene.names ? 5 : 4); ++of)
 			for (int beside = 0; beside < 2; ++beside)
 			{
 				const double* v = part[of][beside];
 				const double n = (std::max)(v[0], 1.0);
 				std::printf("  %s %-17s: %6.2f from the real picture, %6.2f from the scene without it, %6.2f from the next real frame, %6.2f from the scene and what the next frame's adds\n",
-					beside ? "beside" : "in    ", of == 1 ? "the panel" : of == 2 ? "the translucent one" : "the cross", v[1] / n, v[2] / n, v[3] / n, v[4] / n);
+					beside ? "beside" : "in    ", of == 1 ? "the panel" : of == 2 ? "the translucent one" : of == 3 ? "the cross" : "the names", v[1] / n, v[2] / n, v[3] / n, v[4] / n);
 			}
 
 	for (uint32_t i = 0; i < frames; ++i)
@@ -468,10 +602,10 @@ int main(int argc, char** argv)
 		}
 		if (f) std::fclose(f);
 	}
-	for (int i = 0; i < 3; ++i)
+	for (int i = 0; i < 4; ++i)
 		if (better[i] >= 0.0 && away[i] > better[i])
 		{
-			std::printf("FAIL: %.2f away %s, more than %.2f\n", away[i], i == 0 ? "everywhere" : i == 1 ? "near the interface" : "around the disc", better[i]);
+			std::printf("FAIL: %.2f away %s, more than %.2f\n", away[i], i == 0 ? "everywhere" : i == 1 ? "near the interface" : i == 2 ? "around the disc" : "around the shadow", better[i]);
 			ok = false;
 		}
 

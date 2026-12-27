@@ -201,7 +201,7 @@ void Hdr16::Convert(ID3D12GraphicsCommandList* list, ID3D12Resource* target, D3D
 	written.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 	device->CreateUnorderedAccessView(target, nullptr, &written, cpu);
 
-	const uint32_t constants[5] = { static_cast<uint32_t>(to.Width), to.Height, baseX, baseY, toPq ? 1u : 0u };
+	const uint32_t constants[5] = { static_cast<uint32_t>(to.Width), to.Height, baseX, baseY, toPq ? (Plugin::options.hudByAlpha.load(std::memory_order_relaxed) ? 2u : 1u) : 0u };
 	ID3D12DescriptorHeap* heaps[] = { heap.Get() };
 	Barrier(list, source, sourceState, Read);
 	Barrier(list, target, targetState, Written);

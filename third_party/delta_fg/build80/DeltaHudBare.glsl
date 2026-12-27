@@ -3,12 +3,16 @@
 // XeFG's own weights, and the interface that is the same in both real frames goes over it, in its place. The one that changes is left to
 // XeFG, and so is the one that moves but with SWAY, which puts it where it is in between, for it to go at the rate of the generated
 // frames. The includer declares what DeltaCompositionQuads.comp does
+// MADE: by the images that DeltaHudMade.comp makes where the game gives none. How much is known of the scene is in their alphas
 layout(set = 0, binding = 3) uniform texture2D bareA;
 layout(set = 0, binding = 4) uniform texture2D bareB;
 #include "DeltaHudApart.glsl"
 #define LINEAR(from, to, x) clamp(((x) - (from)) * (1.0 / ((to) - (from))), 0.0, 1.0)
 float most(vec3 v) { return max(max(v.x, v.y), v.z); }
 float least(vec3 v) { return min(min(v.x, v.y), v.z); }
+#ifdef MADE
+float behindHas = 1.0; // of the pixel, the least of both frames
+#endif
 // The most of the scene that can show through the interface: what it adds is neither less than nothing nor more than what it hides
 bool blurs = false; // the tile's interface lets through nothing of the scene, or only a blurred one, that can't be put together: it goes as it is
 float through(vec3 shown, vec3 bare) { return blurs ? 0.0 : min(least(shown / max(bare, 0.002)), least((1.0 - shown) / max(1.0 - bare, 0.002))); }
@@ -110,6 +114,10 @@ vec3 stillOver(vec3 stillA, vec3 hereA, bool hasA, vec3 stillB, vec3 hereB, bool
     vec3 fine, vec4 detail, vec3 scene, float later, vec3 own, bool stays, bool alone)
 {
     float same;
+#ifdef MADE
+    if (behindHas < 0.2) return mix(own, mix(stillA, stillB, later), LINEAR(0.08, 0.03, most(abs(stillA - stillB)))); // as it's seen, whatever is behind it
+    if (behindHas < 0.5) return own;
+#endif
     if (blurs) // where it's of the color of the scene behind it, a frame seems to have none
     {
         const vec3 still = overBlurred(stillA, stillB, later, same);
@@ -121,13 +129,41 @@ vec3 stillOver(vec3 stillA, vec3 hereA, bool hasA, vec3 stillB, vec3 hereB, bool
     return mix(stays ? changes : own, still, alone && !(hasA && hasB) ? 0.0 : same);
 }
 
+#ifdef MADE
+// XeFG's weights by whether the scene is known where each warp reads, and how much of the pixel's isn't
+float byKnown(inout float w[5], vec4 has)
+{
+    if (all(greaterThan(has, vec4(0.99)))) return 0.0;
+    const vec4 k = clamp((has - 0.5) * 2.0, 0.0, 1.0), sure = max(k, 0.01);
+    const vec2 a = vec2(w[0], w[2]), all_ = a * sure.xz + (1.0 - a) * sure.yw;
+    w[0] = a.x * sure.x / all_.x; w[2] = a.y * sure.z / all_.y;
+    w[1] = w[1] * all_.x / (w[1] * all_.x + (1.0 - w[1]) * all_.y);
+    const vec2 left = vec2(w[0] * k.x + (1.0 - w[0]) * k.y, w[2] * k.z + (1.0 - w[2]) * k.w);
+    return 1.0 - (w[1] * left.x + (1.0 - w[1]) * left.y);
+}
+// Interface that wasn't told, or was taken for the scene, leaves a hole: what is made is none of the colors that there are here in the real
+// frames, nor in between, and XeFG's is
+float hole(vec3 color, vec3 own, vec3 stillA, vec3 stillB)
+{
+    const vec3 lo = min(stillA, stillB), hi = max(stillA, stillB);
+    return LINEAR(1.0, 2.0, most(max(lo - color, color - hi)) / (max(most(max(lo - own, own - hi)), 0.0) + 0.03));
+}
+#endif
+
 // A pixel. moved: where the warps by the motion vectors read, and flow: by the optical flow, in their images' coordinates. hereA and hereB:
 // the images without interface, unmoved. What each of the warps found in the shown images, XeFG's weights, and the color that they make
 vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 detail, vec3 stillA, vec3 stillB,
     vec3 seenA, vec3 seenB, vec3 flowA, vec3 flowB, float w[5], vec3 own, bool stays, bool alone)
 {
+#ifdef MADE
+    const vec4 scenesA = textureLod(sampler2D(bareA, bilinear), moved.xy, 0.0), scenesB = textureLod(sampler2D(bareB, bilinear), moved.zw, 0.0);
+    const vec4 othersA = textureLod(sampler2D(bareA, bilinear), flow.xy, 0.0), othersB = textureLod(sampler2D(bareB, bilinear), flow.zw, 0.0);
+    const vec3 sceneA = scenesA.xyz, sceneB = scenesB.xyz, otherA = othersA.xyz, otherB = othersB.xyz;
+    const float unknown = byKnown(w, vec4(scenesA.w, scenesB.w, othersA.w, othersB.w));
+#else
     const vec3 sceneA = textureLod(sampler2D(bareA, bilinear), moved.xy, 0.0).xyz, sceneB = textureLod(sampler2D(bareB, bilinear), moved.zw, 0.0).xyz;
     const vec3 otherA = textureLod(sampler2D(bareA, bilinear), flow.xy, 0.0).xyz, otherB = textureLod(sampler2D(bareB, bilinear), flow.zw, 0.0).xyz;
+#endif
     const bool hasA = apart(stillA, hereA), hasB = apart(stillB, hereB);
     if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB))) return own;
     // The unmoved frames have a large share under the interface and next to it, because it doesn't move: here only if the scene doesn't either
@@ -135,13 +171,34 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     const vec3 scene = mix(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]), unmoved);
     // Names and marks over what is in the scene, or an effect that isn't in the images without interface, are XeFG's to make
     const float along = mix(strays(seenA, sceneA, seenB, sceneB, moved), strays(flowA, otherA, flowB, otherB, flow), w[1]);
+#ifdef MADE
+    if (!(hasA || hasB)) return mix(scene, own, max(along, max(LINEAR(0.8, 1.0, unknown), hole(scene, own, stillA, stillB))));
+#else
     if (!(hasA || hasB)) return mix(scene, own, along);
+#endif
     // It may show in one of them alone: over a scene of its color it can't be told, as a dark panel over what is black
-    return stillOver(stillA, hereA, hasA, stillB, hereB, hasB, fine, detail, scene, pc.flowStep.w / (1.0 + pc.flowStep.w), own, stays, alone);
+    const vec3 over = stillOver(stillA, hereA, hasA, stillB, hereB, hasB, fine, detail, scene, pc.flowStep.w / (1.0 + pc.flowStep.w), own, stays, alone);
+#ifdef MADE
+    return mix(over, own, hole(over, own, stillA, stillB));
+#else
+    return over;
+#endif
 }
 
 #ifdef SWAY
 #include "DeltaHudSway.glsl"
+// Whether interface is in the same place in the other frame too, over the scene that this one has there
+bool stuck(vec3 went, vec3 behind, texture2D shown, texture2D bare, vec2 at)
+{
+    const vec3 there = textureLod(sampler2D(shown, bilinear), at, 0.0).xyz, scene = textureLod(sampler2D(bare, bilinear), at, 0.0).xyz;
+    return apart(there, scene) && most(abs(went - there)) < 0.1 + min(most(abs(behind - scene)), 0.2);
+}
+// As the one above, by two places. both: whether the second one counts
+float strays(vec3 seenA, vec3 sceneA, vec3 seenB, vec3 sceneB, vec4 at, vec4 stays, bool both)
+{
+    return float((strays(seenA, sceneA, warpB, bareB, at.xy) && (!both || strays(seenA, sceneA, warpB, bareB, stays.xy))) ||
+        (strays(seenB, sceneB, warpA, bareA, at.zw) && (!both || strays(seenB, sceneB, warpA, bareA, stays.zw))));
+}
 // Where the interface that is at a pixel goes, from the older frame to the newer one. later: how much of the way it still has to go
 vec2 swayOf(vec2 at, float later)
 {
@@ -155,7 +212,7 @@ vec3 hudSway(vec2 at, vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, 
 {
     const float t = pc.flowStep.w / (1.0 + pc.flowStep.w);
     const vec2 d = swayOf(at, 1.0 - t);
-    const bool sways = dot(d, d) > 0.0;
+    const bool sways = dot(d, d) > 0.0, far = dot(d, d) > 1024.0; // far: so that it isn't alike in its old place, nor what turns next to a rim
     const vec4 from = vec4(at - t * d, at + (1.0 - t) * d) * pc.inverse; // where it is in each frame
     const vec3 wentA = textureLod(sampler2D(warpA, bilinear), from.xy, 0.0).xyz, wentB = textureLod(sampler2D(warpB, bilinear), from.zw, 0.0).xyz;
     const vec3 behindA = textureLod(sampler2D(bareA, bilinear), from.xy, 0.0).xyz, behindB = textureLod(sampler2D(bareB, bilinear), from.zw, 0.0).xyz;
@@ -171,29 +228,50 @@ vec3 hudSway(vec2 at, vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, 
     const bool panel = blurs && (hasA || hasB);
     if (panel) still = overBlurred(stillA, stillB, t, stay);
     else if (hasA || hasB) still = overScene(stillA, hereA, stillB, hereB, fine, scene, t, stay);
-    vec3 color = scene;
+    // What stays, as a crosshair, while something goes past it: neither did it come from where that would have, nor is it where that would go
+    [[branch]] if (sways && hasA && hasB && !panel && most(abs(stillA - stillB)) < most(abs(hereA - hereB)) + 0.03)
+    {
+        const vec4 ways = vec4(at - d, at + d) * pc.inverse;
+        const vec3 cameA = textureLod(sampler2D(warpA, bilinear), ways.xy, 0.0).xyz, goesB = textureLod(sampler2D(warpB, bilinear), ways.zw, 0.0).xyz;
+        const float came = apart(cameA, textureLod(sampler2D(bareA, bilinear), ways.xy, 0.0).xyz) ? most(abs(cameA - stillB)) : 1.0;
+        const float left = apart(goesB, textureLod(sampler2D(bareB, bilinear), ways.zw, 0.0).xyz) ? most(abs(goesB - stillA)) : 1.0;
+        if (max(came, left) > 0.3) return still;
+    }
+    vec3 color = scene; float found = 0.0;
     if (goneA && goneB)
     {
         const vec3 gone = overScene(wentA, behindA, wentB, behindB, vec3(0.0, 0.0, 1.0), scene, step(0.499, t), same);
         // Not alike, as in a map that turns or a number that changes: as in the nearer frame, since both would be a copy of each. But if it is
         // where it stays, it's of something else, next to it. What differs little is still the same one, however little the scene behind it changed
-        color = mix(gone, still, stay * (1.0 - max(same, LINEAR(0.25, 0.1, differ))));
+        found = max(same, LINEAR(0.25, 0.1, differ));
+        color = mix(gone, still, stay * (1.0 - found));
+        // One of them may be what stays there, over the one that goes
+        [[branch]] if (far && found < 0.5)
+        {
+            const bool stuckA = stuck(wentA, behindA, warpB, bareB, from.xy), stuckB = stuck(wentB, behindB, warpA, bareA, from.zw);
+            if (stuckA != stuckB) color = stuckA ? overOne(wentB, behindB, vec2(0.0), scene, false, 1.0) : overOne(wentA, behindA, vec2(0.0), scene, true, 0.0);
+            else if (stuckA) color = scene;
+            if (stuckA || stuckB) found = 1.0;
+        }
     }
     else if ((goneA || goneB) && (hasA || hasB))
     {
         // Its edge, or what is there in one frame alone. Not where neither of them has any: what goes past there, both have
-        color = overOne(goneA ? wentA : wentB, goneA ? behindA : behindB, vec2(0.0), scene, goneA, t);
+        // Not what stays in the place that it would come from
+        if (far && (goneA ? stuck(wentA, behindA, warpB, bareB, from.xy) : stuck(wentB, behindB, warpA, bareA, from.zw))) found = 1.0;
+        else color = overOne(goneA ? wentA : wentB, goneA ? behindA : behindB, vec2(0.0), scene, goneA, t);
     }
     else
     {
         // As in hudBare, but the interface that a warp finds in a frame is in the other one as far as this one goes
         const vec4 other = vec4(moved.xy + d * pc.inverse.zw, moved.zw - d * pc.inverse.xy), others = vec4(flow.xy + d * pc.inverse.zw, flow.zw - d * pc.inverse.xy);
-        const float along = mix(strays(seenA, sceneA, seenB, sceneB, other), strays(flowA, otherA, flowB, otherB, others), w[1]);
+        // Nor what stays next to it, that a warp brings here
+        const float along = mix(strays(seenA, sceneA, seenB, sceneB, other, moved, sways), strays(flowA, otherA, flowB, otherB, others, flow, sways), w[1]);
         return sways || !(hasA || hasB) ? mix(scene, own, along) : stillOver(stillA, hereA, hasA, stillB, hereB, hasB, fine, detail, scene, t, own, stays, alone);
     }
     // What goes with the scene, as names and marks over it or an effect that isn't in the images without interface, is XeFG's to make
     const vec4 away = (from - moved) / pc.inverse;
-    color = mix(color, own, LINEAR(4.0, 2.0, sqrt(max(dot(away.xy, away.xy), dot(away.zw, away.zw)))));
+    color = mix(color, own, (1.0 - found) * LINEAR(4.0, 2.0, sqrt(max(dot(away.xy, away.xy), dot(away.zw, away.zw)))));
     return panel ? mix(color, still, stay) : color;
 }
 #endif

@@ -5,7 +5,7 @@
 // upscaler are given is worked out here once more.
 //
 //   ray_reconstruction <the mod's dll> [set], with amd_fidelityfx_denoiser_dx12.dll and amd_fidelityfx_upscaler_dx12.dll beside it, both built from
-//   amd.cpp. set: with the two sliders of the menu moved
+//   amd.cpp. set: with the two sliders of the menu moved, OpenRR's slowest kernels and OpenRrEven
 
 #include "amd.h"
 #include "direct3d.h"
@@ -16,7 +16,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -53,9 +56,13 @@ struct Case
 	uint32_t shift = 0u;                       // where the inputs' part of their textures begins
 	int hits = 0;                              // 1: distances, 2: in the w of the rays' directions
 	bool particles = false, noCamera = false;
+	int marked = 0;                            // rain and sparks. 1: in the mask that DLSS has for it, 2: in the newer one, which goes from -1 to 1
+	bool holes = false;                        // points that aren't numbers, or have no end
 };
 double gDetail = 0.0; // of the light that goes round the denoiser
+double gMarked = 0.0; // of what the game marks
 float gStability = 0.5f; // that the denoiser is told
+bool gEven = false;      // its light is evened out before OpenRR sees it
 
 // Any numbers that are the same each time
 struct Dice
@@ -74,6 +81,70 @@ Matrix View(double turn, double x, double y, double z)
 	m[14] = static_cast<float>(-(x * s + z * c));
 	return m;
 }
+
+bool Broken(uint16_t h) { return (h & 0x7C00u) == 0x7C00u; }
+
+// What the first shader makes of the game's light, on the processor. The textures are w wide and the picture begins s from their corner
+struct Seeing
+{
+	const std::vector<uint16_t>&color, &light, &diffuse, &specular; // light: before the particles, or the color
+	const std::vector<float>& marks;
+	uint32_t w, s;
+	using Light = std::array<double, 3>;
+
+	size_t At(int x, int y) const { return size_t(y + int(s)) * w + size_t(x + int(s)); }
+	static bool Whole(const std::vector<uint16_t>& of, size_t i) { return !Broken(of[i * 4]) && !Broken(of[i * 4 + 1]) && !Broken(of[i * 4 + 2]); }
+	static double Of(uint16_t h) { return std::clamp(double(Real(h)), 0.0, 65000.0); }
+	Light Mended(const std::vector<uint16_t>& of, int x, int y) const
+	{
+		Light sum{};
+		if (const size_t i = At(x, y); Whole(of, i))
+		{
+			for (size_t k = 0; k < 3u; ++k) sum[k] = Of(of[i * 4 + k]);
+			return sum;
+		}
+		int sound = 0;
+		for (int dy = -1; dy <= 1; ++dy)
+			for (int dx = -1; dx <= 1; ++dx)
+			{
+				const size_t i = At(std::clamp(x + dx, 0, int(kW) - 1), std::clamp(y + dy, 0, int(kH) - 1));
+				if (!Whole(of, i)) continue;
+				for (size_t k = 0; k < 3u; ++k) sum[k] += Of(of[i * 4 + k]);
+				++sound;
+			}
+		for (double& v : sum) v /= (std::max)(sound, 1);
+		return sum;
+	}
+	double Mark(size_t i) const { return std::clamp(double(marks[i]), 0.0, 1.0) * gMarked; }
+	double White(size_t i, size_t k) const { return (std::min)(double(Real(diffuse[i * 4 + k])) + Real(specular[i * 4 + k]), 1.0); }
+	// What the denoiser is to make of it
+	Light Before(int x, int y) const
+	{
+		Light is = Mended(light, x, y);
+		const size_t i = At(x, y);
+		const double mark = Mark(i);
+		if (mark <= 0.0) return is;
+		constexpr int kAround[8][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 }, { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } };
+		for (int away = 1; away <= 16; away *= 2)
+		{
+			Light sum{};
+			int seen = 0;
+			for (const auto& a : kAround)
+			{
+				const int qx = x + a[0] * away, qy = y + a[1] * away;
+				if (qx < 0 || qy < 0 || qx >= int(kW) || qy >= int(kH)) continue;
+				const size_t q = At(qx, qy);
+				if (!Whole(light, q) || !(Mark(q) < mark * 0.5) || !(White(q, 0) + White(q, 1) + White(q, 2) > 3e-3)) continue;
+				for (size_t k = 0; k < 3u; ++k) sum[k] += Of(light[q * 4 + k]) / (std::max)(White(q, k), 0.1);
+				++seen;
+			}
+			if (!seen) continue;
+			for (size_t k = 0; k < 3u; ++k) is[k] += ((std::min)(sum[k] / seen * White(i, k), 65000.0) - is[k]) * mark;
+			break;
+		}
+		return is;
+	}
+};
 
 int failures = 0;
 void Expect(bool ok, const char* what)
@@ -148,6 +219,7 @@ void Run(Direct3D& gpu, const Case& c, Create create, Evaluate evaluate, Release
 	const uint32_t normals = gpu.Texture(w, h, c.unormNormals ? DXGI_FORMAT_R16G16B16A16_UNORM : half4, kNone, kRead), roughness = gpu.Texture(w, h, DXGI_FORMAT_R16_FLOAT, kNone, kRead);
 	const uint32_t diffuse = gpu.Texture(w, h, half4, kNone, kRead), specular = gpu.Texture(w, h, half4, kNone, kRead);
 	const uint32_t specularHit = gpu.Texture(w, h, half4, kNone, kRead), diffuseHit = gpu.Texture(w, h, half4, kNone, kRead), clean = gpu.Texture(w, h, half4, kNone, kRead);
+	const uint32_t marked = gpu.Texture(w, h, c.marked == 2 ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R8_UNORM, kNone, kRead);
 	const uint32_t output = gpu.Texture(c.outW, c.outH, half4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
 	auto* const denoiser = reinterpret_cast<Seen* (*)()>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("amd_fidelityfx_denoiser_dx12.dll"), "WhatWasAsked")))();
@@ -160,7 +232,7 @@ void Run(Direct3D& gpu, const Case& c, Create create, Evaluate evaluate, Release
 	{
 		const size_t n = size_t(w) * h;
 		std::vector<uint16_t> col(n * 4), nor(n * 4), dif(n * 4), spe(n * 4), sHit(n * 4), dHit(n * 4), cle(n * 4), rou(n), mot(size_t(mW + s) * (mH + s) * 2);
-		std::vector<float> dep(n), distance(n), normal(n * 3);
+		std::vector<float> dep(n), distance(n), normal(n * 3), marks(n);
 		for (auto& v : mot) v = Half(dice(-6.0f, 6.0f));
 		for (size_t i = 0; i < n; ++i)
 		{
@@ -190,7 +262,36 @@ void Run(Direct3D& gpu, const Case& c, Create create, Evaluate evaluate, Release
 				dHit[i * 4 + k] = Half(k == (c.hits == 2 ? 3 : 0) ? hit[1] : -1.0f);
 			}
 		}
+		std::vector<uint8_t> marksOfBytes(n);
+		std::vector<uint16_t> marksOfHalves(n);
+		if (c.marked)
+			for (uint32_t y = 0; y < h; ++y)
+				for (uint32_t x = 0; x < w; ++x)
+				{
+					// Rain here and there, and something of 40 pixels
+					const float any = dice(0.0f, 1.0f);
+					const size_t i = size_t(y) * w + x;
+					marks[i] = x >= s + 20u && x < s + 60u && y >= s + 8u && y < s + 48u ? 1.0f : any < 0.1f ? 1.0f : any < 0.2f ? 0.2f : any < 0.3f && c.marked == 2 ? -0.75f : 0.0f;
+					marksOfBytes[i] = static_cast<uint8_t>(std::lround((std::max)(marks[i], 0.0f) * 255.0f));
+					marksOfHalves[i] = Half(marks[i]);
+				}
+		if (c.holes)
+		{
+			constexpr uint16_t kNone3[3] = { 0x7E00u, 0x7C00u, 0xFC00u }; // no number, and without an end on either side
+			for (auto* const of : { &col, &cle })
+				for (size_t i = 0; i < n; ++i)
+				{
+					const uint32_t x = uint32_t(i % w) - s, y = uint32_t(i / w) - s; // and a patch without a sound one next to its middle
+					const float any = dice(0.0f, 1.0f);
+					if (any < 0.03f || (x >= 70u && x < 75u && y >= 20u && y < 25u)) (*of)[i * 4 + size_t(any * 100.0f) % 3u] = kNone3[i % 3u];
+				}
+			for (size_t i = 0; i < mot.size(); ++i)
+				if (dice(0.0f, 1.0f) < 0.01f) mot[i] = kNone3[i % 3u];
+		}
+		const Seeing seeing{ col, c.particles ? cle : col, dif, spe, marks, w, s };
 		gpu.Begin();
+		if (c.marked == 2) gpu.Upload(marked, marksOfHalves.data());
+		else gpu.Upload(marked, marksOfBytes.data());
 		gpu.Upload(color, col.data());
 		gpu.Upload(depth, dep.data());
 		gpu.Upload(motion, mot.data());
@@ -216,9 +317,11 @@ void Run(Direct3D& gpu, const Case& c, Create create, Evaluate evaluate, Release
 			gpu.Give(p, c.hits == 2 ? "DLSSD.DiffuseRayDirectionHitDistance" : "DLSSD.DiffuseHitDistance", diffuseHit);
 		}
 		if (c.particles) gpu.Give(p, "DLSSD.ColorBeforeParticles", clean);
+		if (c.marked) gpu.Give(p, c.marked == 2 ? "DLSSD.ResponsivityMask" : "DLSS.Input.Bias.Current.Color.Mask", marked);
 		gpu.Give(p, "Output", output);
 		for (const char* const name : { "DLSS.Input.Color", "DLSS.Input.Depth", "DLSS.Input.MV", "DLSS.Input.Normals", "DLSS.Input.Roughness", "DLSS.Input.DiffuseAlbedo", "DLSS.Input.SpecularAlbedo",
-			     "DLSSD.SpecularHitDistance", "DLSSD.DiffuseHitDistance", "DLSSD.SpecularRayDirectionHitDistance", "DLSSD.DiffuseRayDirectionHitDistance", "DLSSD.ColorBeforeParticles" })
+			     "DLSSD.SpecularHitDistance", "DLSSD.DiffuseHitDistance", "DLSSD.SpecularRayDirectionHitDistance", "DLSSD.DiffuseRayDirectionHitDistance", "DLSSD.ColorBeforeParticles",
+			     "DLSS.Input.Bias.Current.Color", "DLSSD.ResponsivityMask" })
 			for (const char* const xy : { ".Subrect.Base.X", ".Subrect.Base.Y" })
 				p.Set((std::string(name) + xy).c_str(), s);
 		if (!c.noCamera)
@@ -249,11 +352,14 @@ void Run(Direct3D& gpu, const Case& c, Create create, Evaluate evaluate, Release
 		Apart picture;
 		for (uint32_t y = 0; y < kH; ++y)
 			for (uint32_t x = 0; x < kW; ++x)
-				for (int k = 0; k < 3; ++k)
+			{
+				const auto is = seeing.Mended(col, int(x), int(y)), was = seeing.Before(int(x), int(y));
+				for (size_t k = 0; k < 3u; ++k)
 				{
-					const float is = Real(col[(size_t(y + s) * w + x + s) * 4 + k]);
-					picture(Real(shown[(size_t(y) * c.outW + x) * 4 + k]), is, is + (c.particles ? Real(cle[(size_t(y + s) * w + x + s) * 4 + k]) : 0.0f), x, y);
+					const uint16_t got = shown[(size_t(y) * c.outW + x) * 4 + k];
+					picture(Broken(got) ? 1.0e9 : Real(got), is[k], is[k] + (c.particles || c.marked ? was[k] : 0.0) + (c.holes ? 0.01 : 0.0), x, y);
 				}
+			}
 		picture.Within(0.004, "the picture");
 
 		// What the upscaler got
@@ -277,8 +383,9 @@ void Run(Direct3D& gpu, const Case& c, Create create, Evaluate evaluate, Release
 				const uint32_t mx = uint32_t((x + 0.5) * mW / kW), my = uint32_t((y + 0.5) * mH / kH);
 				const size_t m = (size_t(my + s) * (mW + s) + mx + s) * 2;
 				const double scale[2] = { 2.0 / mW, -1.5 / mH }, size[2] = { kW, kH };
+				const bool lost = Broken(mot[m]) || Broken(mot[m + 1u]);
 				for (int k = 0; k < 2; ++k)
-					vectors(Real(moved[o * 4 + k]), Real(mot[m + k]) * scale[k] + (c.jittered && frame ? (jitters[1][k] - jitters[0][k]) / size[k] : 0.0), 1.0, x, y);
+					vectors(Real(moved[o * 4 + k]), (lost ? 0.0 : Real(mot[m + k]) * scale[k]) + (c.jittered && frame ? (jitters[1][k] - jitters[0][k]) / size[k] : 0.0), 1.0, x, y);
 			}
 		hardware.Within(2e-4, "the upscaler's depth");
 		vectors.Within(1.5e-4, "the motion vectors");
@@ -339,12 +446,13 @@ void Run(Direct3D& gpu, const Case& c, Create create, Evaluate evaluate, Release
 				const double length = std::sqrt(e[0] * e[0] + e[1] * e[1] + nz * nz);
 				turned((e[0] * normal[i * 3] + e[1] * normal[i * 3 + 1] + nz * normal[i * 3 + 2]) / length, 1.0, 1.0, x, y);
 				rough(Real(shape[o * 4 + 2]), Real(rou[i]), 1.0, x, y);
+				const auto before = seeing.Before(int(x), int(y));
 				for (int k = 0; k < 3; ++k)
 				{
 					const double sp = Real(spe[i * 4 + k]), di = (std::max)(Real(dif[i * 4 + k]) - (std::max)(Real(dif[i * 4 + k]) + sp - 1.0, 0.0), 0.0);
 					albedos(Real(whiteD[o * 4 + k]), di, 1.0, x, y);
 					albedos(Real(whiteS[o * 4 + k]), sp, 1.0, x, y);
-					const double all = Real((c.particles ? cle : col)[i * 4 + k]), through = 1.0 - gDetail;
+					const double all = before[size_t(k)], through = 1.0 - gDetail;
 					const double bright = all * sp / (std::max)(di + sp, 1e-4);
 					light(Real(lightD[o * 4 + k]), (std::min)((all - bright) / (std::max)(di, 0.1), 65000.0) * through, 0.01 + all * 10.0, x, y);
 					light(Real(lightS[o * 4 + k]), (std::min)(bright / (std::max)(sp, 0.1), 65000.0) * through, 0.01 + all * 10.0, x, y);
@@ -369,19 +477,414 @@ void Run(Direct3D& gpu, const Case& c, Create create, Evaluate evaluate, Release
 	Expect(release(feature) == NGX_SUCCESS, "ReleaseFeature");
 	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
 }
+
+// The denoiser gives points that aren't numbers. always: in every picture but the first, or only in the second one
+void RunSpoiled(Direct3D& gpu, bool always, Create create, Evaluate evaluate, Release release)
+{
+	std::printf("Points that the denoiser broke, %s\n", always ? "in every picture" : "once");
+	const int before = failures;
+	Parameters p;
+	p.Set("Width", kW);
+	p.Set("Height", kH);
+	p.Set("OutWidth", kW);
+	p.Set("OutHeight", kH);
+	p.Set("DLSS.Feature.Create.Flags", 1 | 2 | 8 | 64);
+	p.Set("DLSS.Use.HW.Depth", 1);
+	NGXHandle* feature = nullptr;
+	gpu.Begin();
+	const NGXResult made = create(gpu.List(), 13u, &p, &feature);
+	gpu.Run();
+	gpu.Wait();
+	Expect(made == NGX_SUCCESS && feature, "CreateFeature");
+	if (!feature) return;
+	constexpr auto kNone = D3D12_RESOURCE_FLAG_NONE;
+	constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	const DXGI_FORMAT half4 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	const size_t n = size_t(kW) * kH;
+	Dice dice;
+	std::vector<uint16_t> col(n * 4), nor(n * 4), dif(n * 4, Half(0.5f)), spe(n * 4, Half(0.25f)), rou(n, Half(0.5f)), mot(n * 2), none(8u * 8u * 4u, uint16_t{ 0x7E00u });
+	const std::vector<float> dep(n, 0.01f);
+	for (auto& v : col) v = Half(std::exp(dice(-2.0f, 2.0f)));
+	for (size_t i = 0; i < n; ++i) nor[i * 4 + 2] = Half(1.0f);
+	struct { const char* name; DXGI_FORMAT format; const void* data; } const kInputs[] = {
+		{ "Color", half4, col.data() }, { "Depth", DXGI_FORMAT_R32_FLOAT, dep.data() }, { "MotionVectors", DXGI_FORMAT_R16G16_FLOAT, mot.data() }, { "GBuffer.Normals", half4, nor.data() },
+		{ "GBuffer.Roughness", DXGI_FORMAT_R16_FLOAT, rou.data() }, { "DLSS.Input.DiffuseAlbedo", half4, dif.data() }, { "DLSS.Input.SpecularAlbedo", half4, spe.data() },
+	};
+	gpu.Begin();
+	for (const auto& i : kInputs)
+	{
+		const uint32_t t = gpu.Texture(kW, kH, i.format, kNone, kRead);
+		gpu.Upload(t, i.data);
+		gpu.Give(p, i.name, t);
+	}
+	Parameters own; // only to get at the texture
+	const uint32_t spoiled = gpu.Texture(8u, 8u, half4, kNone, kRead);
+	gpu.Upload(spoiled, none.data());
+	gpu.Give(own, "Spoiled", spoiled);
+	gpu.Run();
+	gpu.Wait();
+	gpu.Give(p, "Output", gpu.Texture(kW, kH, half4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+	const Matrix view = View(0.3, 4.0, 1.5, -7.0), clip{ 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, -1, 0, 0, 0.1f, 0 };
+	p.Set("WorldToViewMatrix", const_cast<void*>(static_cast<const void*>(view.data())));
+	p.Set("ViewToClipMatrix", const_cast<void*>(static_cast<const void*>(clip.data())));
+
+	auto* const seen = reinterpret_cast<Seen* (*)()>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("amd_fidelityfx_denoiser_dx12.dll"), "WhatWasAsked")))();
+	auto* const upscaler = reinterpret_cast<Seen* (*)()>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("amd_fidelityfx_upscaler_dx12_rr.dll"), "WhatWasAsked")))();
+	std::string emptied; // the pictures with which the history began anew
+	for (int frame = 0; frame < 60; ++frame)
+	{
+		ID3D12Resource* of = nullptr;
+		(void)own.Get("Spoiled", &of);
+		seen->spoiled = frame == 1 || (always && frame > 1) ? of : nullptr;
+		p.Set("Reset", frame == 0 ? 1 : 0);
+		const uint32_t denoised = seen->denoised;
+		gpu.Begin();
+		const NGXResult r = evaluate(gpu.List(), feature, &p, nullptr);
+		gpu.Run();
+		gpu.Wait();
+		Expect(r == NGX_SUCCESS && seen->denoised == denoised + 1u, "EvaluateFeature");
+		if (frame && (seen->denoise.flags & FFX_DENOISER_DISPATCH_RESET)) emptied += " " + std::to_string(frame);
+		Expect(upscaler->upscale.reset == (frame == 0), "the upscaler's reset");
+		if (frame != 1 && frame != 2 && frame != 59) continue;
+		const auto shown = gpu.Read<uint16_t>(static_cast<ID3D12Resource*>(upscaler->upscale.output.resource), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		Apart picture;
+		for (size_t i = 0; i < n * 4; ++i)
+			if (i % 4 != 3) picture(Broken(shown[i]) ? 1.0e9 : Real(shown[i]), Real(col[i]), Real(col[i]), uint32_t(i / 4 % kW), uint32_t(i / 4 / kW));
+		picture.Within(0.004, "the picture");
+	}
+	seen->spoiled = nullptr;
+	// 16 pictures until the count is read, four in a row, and the next time not before 32 more
+	const char* const wanted = always ? " 20 53" : "";
+	if (emptied != wanted) std::printf("  FAIL: the history began anew at%s, should be%s\n", emptied.c_str(), wanted), ++failures;
+	Expect(!seen->wrong && !upscaler->wrong, "a texture's state");
+	Expect(release(feature) == NGX_SUCCESS, "ReleaseFeature");
+	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
+}
+
+// OpenRR (src/rr/OpenRr.cpp): amd.cpp stands in for its runtime as well and copies the picture, so what is looked at is what it is given
+struct CaseOpenRr
+{
+	const char* name;
+	uint32_t shift = 0u; // where the inputs' part of their textures begins, and the output's
+	bool inverted = true, saysDepth = true, linearDepth = false, packedRoughness = false, jittered = false, particles = false, camera = true;
+	DXGI_FORMAT depth = DXGI_FORMAT_R32_FLOAT;
+	int marked = 0; // rain and sparks. 1: in the mask that DLSS has for it, 2: in the newer one as well
+};
+void RunOpenRr(Direct3D& gpu, const CaseOpenRr& c, SeenOpenRr& seen, int32_t mode, Create create, Evaluate evaluate, Release release)
+{
+	std::printf("OpenRR: %s\n", c.name);
+	const int before = failures;
+	constexpr uint32_t outW = 144u, outH = 81u;
+	Parameters p;
+	p.Set("Width", kW);
+	p.Set("Height", kH);
+	p.Set("OutWidth", outW);
+	p.Set("OutHeight", outH);
+	p.Set("DLSS.Feature.Create.Flags", 1 | 2 | (c.jittered ? 4 : 0) | (c.inverted ? 8 : 0) | 64);
+	if (c.saysDepth) p.Set("DLSS.Use.HW.Depth", c.linearDepth ? 0 : 1);
+	p.Set("DLSS.Roughness.Mode", c.packedRoughness ? 1 : 0);
+	NGXHandle* feature = nullptr;
+	const uint32_t madeBefore = seen.made;
+	gpu.Begin();
+	const NGXResult made = create(gpu.List(), 13u, &p, &feature);
+	gpu.Run();
+	gpu.Wait();
+	Expect(made == NGX_SUCCESS && feature && seen.made == madeBefore + 1u, "CreateFeature");
+	if (!feature) return;
+	Expect(seen.create.max_render_width == kW && seen.create.max_render_height == kH && seen.create.output_width == outW && seen.create.output_height == outH && seen.create.d3d12_device,
+		"the sizes that it is made for");
+	Expect(seen.create.backend == ONR_RR_BACKEND_CHOICE_D3D12 && !seen.create.data_dir && !seen.create.vk_device, "how it is made");
+	Expect(std::wcsstr(seen.network, L"\\nvngx_dlssd.dll") && !std::wcsstr(seen.network, L"opennr-rr") && seen.refused == 1u, "which nvngx_dlssd.dll it takes");
+
+	const uint32_t s = c.shift, w = kW + s, h = kH + s;
+	constexpr auto kNone = D3D12_RESOURCE_FLAG_NONE;
+	constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	const DXGI_FORMAT half4 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	const uint32_t color = gpu.Texture(w, h, half4, kNone, kRead), motion = gpu.Texture(w, h, DXGI_FORMAT_R16G16_FLOAT, kNone, kRead), normals = gpu.Texture(w, h, half4, kNone, kRead);
+	const uint32_t depth = gpu.Texture(w, h, c.depth, c.depth == DXGI_FORMAT_R32_FLOAT ? kNone : D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, kRead);
+	const uint32_t roughness = gpu.Texture(w, h, DXGI_FORMAT_R16_FLOAT, kNone, kRead), diffuse = gpu.Texture(w, h, half4, kNone, kRead), specular = gpu.Texture(w, h, half4, kNone, kRead);
+	const uint32_t hit = gpu.Texture(w, h, half4, kNone, kRead), particles = gpu.Texture(w, h, half4, kNone, kRead), rain = gpu.Texture(w, h, DXGI_FORMAT_R8_UNORM, kNone, kRead), sparks = gpu.Texture(w, h, DXGI_FORMAT_R16_FLOAT, kNone, kRead), little = gpu.Texture(kW / 2u, kH / 2u, half4, kNone, kRead);
+	const uint32_t output = gpu.Texture(outW + s, outH + s, half4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	gpu.Give(p, "Color", color);
+	gpu.Give(p, "Depth", depth);
+	gpu.Give(p, "MotionVectors", motion);
+	gpu.Give(p, "GBuffer.Normals", normals);
+	if (!c.packedRoughness) gpu.Give(p, "GBuffer.Roughness", roughness);
+	gpu.Give(p, "DLSS.Input.DiffuseAlbedo", diffuse);
+	gpu.Give(p, "DLSS.Input.SpecularAlbedo", specular);
+	gpu.Give(p, "DLSSD.SpecularHitDistance", hit);
+	if (c.particles) gpu.Give(p, "DLSSD.ColorBeforeParticles", particles);
+	if (c.marked) gpu.Give(p, "DLSS.Input.Bias.Current.Color.Mask", rain);
+	if (c.marked == 2) gpu.Give(p, "DLSSD.ResponsivityMask", sparks);
+	gpu.Give(p, "DLSS.DisocclusionMask", little); // smaller than what is drawn: it isn't given on
+	gpu.Give(p, "Output", output);
+	const auto resource = [&](const char* name) { ID3D12Resource* r = nullptr; return p.Get(name, &r) == NGX_SUCCESS ? r : nullptr; };
+	for (const char* const name : { "DLSS.Input.Color", "DLSS.Input.Depth", "DLSS.Input.MV", "DLSS.Input.Normals", "DLSS.Input.Roughness", "DLSS.Input.DiffuseAlbedo", "DLSS.Input.SpecularAlbedo",
+		     "DLSSD.SpecularHitDistance", "DLSS.TransparencyLayer", "DLSS.Output", "DLSS.Input.Bias.Current.Color", "DLSSD.ResponsivityMask" })
+		for (const char* const xy : { ".Subrect.Base.X", ".Subrect.Base.Y" })
+			p.Set((std::string(name) + xy).c_str(), s);
+	const Matrix view = View(0.3, 4.0, 1.5, -7.0), clip{ 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 3, 1, 0, 0, 4, 0 };
+	if (c.camera)
+	{
+		p.Set("WorldToViewMatrix", const_cast<void*>(static_cast<const void*>(view.data())));
+		p.Set("ViewToClipMatrix", const_cast<void*>(static_cast<const void*>(clip.data())));
+	}
+	p.Set("Jitter.Offset.X", 0.25f);
+	p.Set("Jitter.Offset.Y", -0.375f);
+	p.Set("MV.Scale.X", 2.0f);
+	p.Set("MV.Scale.Y", -1.5f);
+
+	Dice dice;
+	std::vector<uint16_t> col(size_t(w) * h * 4);
+	uint64_t last = 0u, between = 0u; // ms, of the pictures
+	const auto draw = [&] {
+		const uint64_t now = GetTickCount64();
+		between = now - std::exchange(last, now);
+		gpu.Begin();
+		const NGXResult r = evaluate(gpu.List(), feature, &p, nullptr);
+		gpu.Run();
+		gpu.Wait();
+		return r;
+	};
+	for (int frame = 0; frame < 3; ++frame)
+	{
+		if (frame == 2) Sleep(400); // a menu in between: what was before says nothing any more
+		for (auto& v : col) v = Half(std::exp(dice(-4.0f, 4.0f)));
+		gpu.Begin();
+		gpu.Upload(color, col.data());
+		gpu.Run();
+		const uint32_t recorded = seen.recorded;
+		Expect(draw() == NGX_SUCCESS && seen.recorded == recorded + 1u, "EvaluateFeature");
+		const auto& f = seen.frame;
+		if (frame == 1 && between > 200u) std::printf("  %llu ms between two pictures: no word on Reset\n", static_cast<unsigned long long>(between));
+		const uint32_t anew = frame != 1 ? uint32_t{ ONR_RR_FRAME_RESET } : between > 200u ? f.flags & ONR_RR_FRAME_RESET : 0u;
+		const uint32_t flags = anew | (c.linearDepth ? 0 : ONR_RR_FRAME_HW_DEPTH) | (c.inverted ? ONR_RR_FRAME_DEPTH_INVERTED : 0) |
+			(c.jittered ? ONR_RR_FRAME_MV_JITTERED : 0) | (c.packedRoughness ? ONR_RR_FRAME_ROUGHNESS_PACKED : 0);
+		if (f.flags != flags) std::printf("  flags 0x%x, should be 0x%x\n", f.flags, flags);
+		Expect(f.size == sizeof(OnrRrFrame) && f.flags == flags, "a picture's flags");
+		Expect(f.render_width == kW && f.render_height == kH && f.jitter_x == 0.25f && f.jitter_y == -0.375f && f.mv_scale_x == 2.0f && f.mv_scale_y == -1.5f, "a picture's size, jitter or scale of motion");
+		const Matrix none{};
+		Expect(std::memcmp(f.world_to_view, (c.camera ? view : none).data(), 64u) == 0 && std::memcmp(f.view_to_clip, (c.camera ? clip : none).data(), 64u) == 0, "the camera");
+		const struct { const OnrRrTexture& is; ID3D12Resource* wanted; } kTextures[] = {
+			{ f.color, resource("Color") }, { f.depth, resource("Depth") }, { f.motion, resource("MotionVectors") }, { f.normals, resource("GBuffer.Normals") },
+			{ f.roughness, resource("GBuffer.Roughness") }, { f.diffuse_albedo, resource("DLSS.Input.DiffuseAlbedo") }, { f.specular_albedo, resource("DLSS.Input.SpecularAlbedo") },
+			{ f.specular_hit_distance, resource("DLSSD.SpecularHitDistance") }, { f.transparency_layer, resource("DLSSD.ColorBeforeParticles") }, { f.disocclusion_mask, nullptr }, { f.sss_guide, nullptr },
+			{ f.responsivity_mask, gMarked == 0.0 ? nullptr : resource(c.marked == 2 ? "DLSSD.ResponsivityMask" : "DLSS.Input.Bias.Current.Color.Mask") },
+			{ f.output, resource("Output") },
+		};
+		for (const auto& t : kTextures)
+			if (gEven && &t.is == &f.color)
+				Expect(t.is.resource && t.is.resource != t.wanted && t.is.x == 0u && t.is.y == 0u && t.is.state == uint32_t(kRead), "the picture with its light evened out");
+			else Expect(t.is.resource == t.wanted && t.is.x == (t.wanted ? s : 0u) && t.is.y == (t.wanted ? s : 0u) &&
+				(!t.wanted || t.is.state == uint32_t(&t.is == &f.output ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : kRead)), ("texture " + std::to_string(&t - kTextures)).c_str());
+		Expect(seen.mode == mode, "which kernels");
+		const auto shown = gpu.Read<uint16_t>(resource("Output"), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		bool same = true;
+		for (uint32_t y = 0; y < kH; ++y)
+			same = same && std::memcmp(shown.data() + (size_t(y + s) * (outW + s) + s) * 4, col.data() + (size_t(y + s) * w + s) * 4, kW * 8u) == 0;
+		Expect(same, "the picture");
+	}
+	// It turned to Vulkan on its own, and what it needs then isn't here
+	seen.backend = ONR_RR_BACKEND_VULKAN;
+	const uint32_t recorded = seen.recorded;
+	Expect(draw() == NGX_FAIL && seen.recorded == recorded, "with the backend that isn't Direct3D 12");
+	seen.backend = ONR_RR_BACKEND_D3D12;
+	Expect(draw() == NGX_SUCCESS, "with Direct3D 12 again");
+	p.Set("Depth", static_cast<ID3D12Resource*>(nullptr));
+	Expect(draw() == NGX_FAIL, "without depth");
+	const uint32_t gone = seen.gone;
+	Expect(release(feature) == NGX_SUCCESS && seen.gone == gone, "ReleaseFeature"); // the graphics card could still be at it
+	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
+}
+
+// OpenRrEven (src/rr/EvenLight.h). A wall whose light is known, with noise in it that is two cells wide and another in each frame, and on its left a sign
+// that shines by itself. step: how far the wall goes to the left in a frame, in pixels. The light is three times as bright from kBrighter on
+void RunEven(Direct3D& gpu, uint32_t step, double most, Create create, Evaluate evaluate, Release release)
+{
+	std::printf("OpenRR: the light evened out, %u pixels a frame\n", step);
+	const int before = failures;
+	constexpr int kFrames = 36, kSettled = 16, kBrighter = 30;
+	constexpr uint32_t kSign = 16u, kOutW = 144u, kOutH = 81u;
+	constexpr auto kNone = D3D12_RESOURCE_FLAG_NONE;
+	constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	const DXGI_FORMAT half4 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	const uint32_t color = gpu.Texture(kW, kH, half4, kNone, kRead), motion = gpu.Texture(kW, kH, DXGI_FORMAT_R16G16_FLOAT, kNone, kRead), normals = gpu.Texture(kW, kH, half4, kNone, kRead);
+	const uint32_t depth = gpu.Texture(kW, kH, DXGI_FORMAT_R32_FLOAT, kNone, kRead), roughness = gpu.Texture(kW, kH, DXGI_FORMAT_R16_FLOAT, kNone, kRead);
+	const uint32_t diffuse = gpu.Texture(kW, kH, half4, kNone, kRead), specular = gpu.Texture(kW, kH, half4, kNone, kRead);
+	const uint32_t output = gpu.Texture(kOutW, kOutH, half4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	const size_t all = size_t(kW) * kH;
+	std::vector<uint16_t> col(all * 4), moved(all * 2), direction(all * 4), rough(all, Half(0.8f)), albedo(all * 4);
+	const std::vector<float> near_(all, 0.02f);
+	// Noise between exp(-w) and exp(w) that is right on average
+	Dice dice;
+	const auto noise = [&](float w) { return std::exp(dice(-w, w)) * w / std::sinh(w); };
+	const auto wall = [&](uint32_t x, uint32_t frame) { return x + step * frame; }; // where on the wall a pixel is
+	const auto paint = [&](uint32_t x, uint32_t y, uint32_t frame) { return x < kSign ? 0.0f : (wall(x, frame) + y) & 1u ? 0.3f : 0.6f; };
+	const auto light = [&](uint32_t x, int frame) { return ((wall(x, uint32_t(frame)) / 32u) & 1u ? 2.0f : 1.0f) * (frame >= kBrighter ? 3.0f : 1.0f); };
+	for (size_t i = 0; i < all; ++i)
+	{
+		moved[i * 2] = Half(static_cast<float>(step) / 2.0f); // and MV.Scale.X is 2
+		direction[i * 4 + 2] = Half(-1.0f);
+	}
+	Parameters p;
+	p.Set("Width", kW);
+	p.Set("Height", kH);
+	p.Set("OutWidth", kOutW);
+	p.Set("OutHeight", kOutH);
+	p.Set("DLSS.Feature.Create.Flags", 1 | 2 | 8 | 64);
+	p.Set("DLSS.Use.HW.Depth", 1);
+	p.Set("DLSS.Roughness.Mode", 0);
+	p.Set("MV.Scale.X", 2.0f);
+	p.Set("MV.Scale.Y", 1.0f);
+	const struct { const char* name; uint32_t texture; } kGiven[] = { { "Color", color }, { "Depth", depth }, { "MotionVectors", motion }, { "GBuffer.Normals", normals },
+		{ "GBuffer.Roughness", roughness }, { "DLSS.Input.DiffuseAlbedo", diffuse }, { "DLSS.Input.SpecularAlbedo", specular }, { "Output", output } };
+	for (const auto& g : kGiven) gpu.Give(p, g.name, g.texture);
+	ID3D12Resource* out = nullptr;
+	p.Get("Output", &out);
+	NGXHandle* feature = nullptr;
+	gpu.Begin();
+	const NGXResult made = create(gpu.List(), 13u, &p, &feature);
+	gpu.Upload(depth, near_.data());
+	gpu.Upload(motion, moved.data());
+	gpu.Upload(normals, direction.data());
+	gpu.Upload(roughness, rough.data());
+	gpu.Run();
+	gpu.Wait();
+	Expect(made == NGX_SUCCESS && feature && out, "CreateFeature");
+	if (!feature || !out) return;
+
+	double was = 0.0, is = 0.0, late[3]{};
+	bool sign = true, slow = true;
+	for (int attempt = 0; attempt < 3 && slow; ++attempt)
+	{
+		slow = false; // a pause between two pictures, and what was before is forgotten: once more
+		was = is = 0.0;
+		uint64_t last = 0u;
+		for (int frame = 0; frame < kFrames; ++frame)
+		{
+			float wide[kH / 16u + 1u][kW / 16u];
+			for (auto& row : wide) for (float& v : row) v = noise(0.5f);
+			for (uint32_t y = 0; y < kH; ++y)
+				for (uint32_t x = 0; x < kW; ++x)
+				{
+					const float a = paint(x, y, uint32_t(frame)), v = x < kSign ? std::exp(dice(-3.0f, 3.0f)) : a * light(x, frame) * wide[y / 16u][x / 16u] * noise(0.7f);
+					const size_t i = (size_t(y) * kW + x) * 4;
+					for (size_t k = 0; k < 3; ++k) col[i + k] = Half(v), albedo[i + k] = Half(a);
+				}
+			gpu.Begin();
+			gpu.Upload(color, col.data());
+			gpu.Upload(diffuse, albedo.data());
+			gpu.Run();
+			gpu.Wait();
+			p.Set("Reset", frame == 0 ? 1 : 0);
+			const uint64_t now = GetTickCount64();
+			if (frame && now - last > 200u) slow = true;
+			last = now;
+			gpu.Begin();
+			const NGXResult r = evaluate(gpu.List(), feature, &p, nullptr);
+			gpu.Run();
+			gpu.Wait();
+			if (r != NGX_SUCCESS) return Expect(false, "EvaluateFeature");
+			const auto shown = gpu.Read<uint16_t>(out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			for (uint32_t y = 0; y < kH; ++y)
+				sign = sign && std::memcmp(shown.data() + size_t(y) * kOutW * 4, col.data() + size_t(y) * kW * 4, kSign * 8u) == 0;
+			double sums[2]{};
+			for (uint32_t cy = 0; cy < kH / 8u; ++cy)
+				for (uint32_t cx = kSign / 8u + 1u; cx < kW / 8u - 1u; ++cx)
+				{
+					double in = 0.0, after = 0.0, right = 0.0;
+					for (uint32_t k = 0; k < 64u; ++k)
+					{
+						const uint32_t x = cx * 8u + (k & 7u), y = cy * 8u + (k >> 3);
+						const double a = Real(albedo[(size_t(y) * kW + x) * 4]);
+						in += Real(col[(size_t(y) * kW + x) * 4]) / a;
+						after += Real(shown[(size_t(y) * kOutW + x) * 4]) / a;
+						right += light(x, frame);
+					}
+					sums[0] += in;
+					sums[1] += after;
+					if (frame >= kSettled && frame < kBrighter)
+					{
+						was += (in / right - 1.0) * (in / right - 1.0);
+						is += (after / right - 1.0) * (after / right - 1.0);
+					}
+				}
+			if (frame >= kBrighter && frame < kBrighter + 3) late[frame - kBrighter] = sums[1] / sums[0];
+		}
+	}
+	const double cells = double(kFrames - kSettled - (kFrames - kBrighter)) * (kH / 8u) * (kW / 8u - kSign / 8u - 2u);
+	std::printf("  the light is off by %.1f %% in the game's picture and by %.1f %% in the one that is given on. Three times as bright: %.2f, %.2f and %.2f of it\n",
+		100.0 * std::sqrt(was / cells), 100.0 * std::sqrt(is / cells), late[0], late[1], late[2]);
+	Expect(!slow, "the pictures came too slowly three times");
+	Expect(std::sqrt(is) <= most * std::sqrt(was), "the light isn't evener");
+	Expect(sign, "the sign has changed");
+	Expect(std::abs(late[1] - 1.0) < 0.1 && std::abs(late[2] - 1.0) < 0.1, "light that changes is held on to");
+	Expect(release(feature) == NGX_SUCCESS, "ReleaseFeature");
+	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
+}
+
+bool OpenRr(Direct3D& gpu, bool set)
+{
+	const OptiGetProcFn get = gPlugin.named["OpenRR (dlssg-to-xefg)"];
+	if (!get) return std::printf("FAIL: the mod doesn't offer OpenRR\n"), false;
+	const auto start = reinterpret_cast<NGXResult (*)(unsigned long long, const wchar_t*, ID3D12Device*, uint32_t, const void*)>(get(nullptr, "NVSDK_NGX_D3D12_Init_Ext"));
+	const auto create = reinterpret_cast<Create>(get(nullptr, "NVSDK_NGX_D3D12_CreateFeature"));
+	const auto evaluate = reinterpret_cast<Evaluate>(get(nullptr, "NVSDK_NGX_D3D12_EvaluateFeature"));
+	const auto release = reinterpret_cast<Release>(get(nullptr, "NVSDK_NGX_D3D12_ReleaseFeature"));
+	if (!start || !create || !evaluate || !release) return std::printf("FAIL: a function of OpenRR's is missing\n"), false;
+	if (const NGXResult r = start(0u, L".", gpu.Device(), 0x15u, nullptr); r != NGX_SUCCESS) return std::printf("FAIL: OpenRR's Init 0x%08x\n", r), false;
+	auto& seen = *reinterpret_cast<SeenOpenRr* (*)()>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("OpenNrRrRuntime.dll"), "WhatOpenRrWasAsked")))();
+	const int32_t mode = set ? 0 : 1; // the runtime's numbers for Legacy and New
+
+	CaseOpenRr c{ "As most games have it" };
+	RunOpenRr(gpu, c, seen, mode, create, evaluate, release);
+	c = { "Parts of larger textures, roughness beside the normals, jitter in the motion vectors, particles" };
+	c.shift = 9u; c.packedRoughness = c.jittered = c.particles = true; c.inverted = false; c.marked = 2;
+	RunOpenRr(gpu, c, seen, mode, create, evaluate, release);
+	c = { "Linear depth, no camera" };
+	c.linearDepth = true; c.camera = false; c.marked = 1;
+	RunOpenRr(gpu, c, seen, mode, create, evaluate, release);
+	c = { "The hardware's depth, whatever the game doesn't say" };
+	c.saysDepth = false; c.depth = DXGI_FORMAT_R32_TYPELESS;
+	RunOpenRr(gpu, c, seen, mode, create, evaluate, release);
+	if (gEven)
+	{
+		RunEven(gpu, 0u, 0.55, create, evaluate, release);
+		RunEven(gpu, 8u, 0.7, create, evaluate, release); // half of the cells came into the view less than 6 frames ago
+		RunEven(gpu, 3u, 0.9, create, evaluate, release); // and between two cells most of the time, where less is held
+	}
+	for (int i = 0; i < 80 && seen.gone != seen.made; ++i) Sleep(100);
+	const uint32_t made = gEven ? 7u : 4u;
+	Expect(seen.made == made && seen.gone == made, "what the game let go isn't ended");
+	return true;
+}
 } // namespace
 
 int main(int argc, char** argv)
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
 	if (argc != 2 && argc != 3) return 2;
-	gPlugin.settings = { { "rayreconstruction", "true" }, { "overlap", "0" }, { "xefghostmode", "1" }, { "vulkanhooks", "false" } };
+	gPlugin.settings = { { "rayreconstruction", "true" }, { "overlap", "0" }, { "xefghostmode", "1" }, { "vulkanhooks", "false" }, { "openrr", "true" } };
 	if (argc == 3)
 	{
+		gPlugin.settings["openrrmode"] = "2";
+		gPlugin.settings["openrreven"] = "true";
+		gEven = true;
 		gPlugin.settings["rayreconstructionstability"] = "75";
 		gPlugin.settings["rayreconstructiondetail"] = "20";
+		gPlugin.settings["rayreconstructionmarked"] = "75";
+		gPlugin.settings["openrrmarked"] = "true";
+		gMarked = 0.75;
 		gStability = 0.75f;
 		gDetail = 0.2;
+	}
+	// amd.cpp by its other name. The nvngx_dlssd.dll that is found first is one that it doesn't take
+	{
+		const auto folder = std::filesystem::absolute(argv[1]).parent_path();
+		std::filesystem::copy_file(folder / "amd_fidelityfx_denoiser_dx12.dll", folder / "OpenNrRrRuntime.dll", std::filesystem::copy_options::overwrite_existing);
+		std::filesystem::create_directories(folder / "opennr-rr");
+		std::ofstream(folder / "opennr-rr" / "nvngx_dlssd.dll") << "old";
+		std::ofstream(folder / "nvngx_dlssd.dll") << "new";
 	}
 	const OptiPluginApi api = MakeApi();
 	Direct3D gpu(true, false);
@@ -389,7 +892,7 @@ int main(int argc, char** argv)
 		const auto init = reinterpret_cast<PFN_OptiPluginInit>(reinterpret_cast<void*>(GetProcAddress(module, OPTI_PLUGIN_INIT_NAME)));
 		return init && init(&api, &gPlugin);
 	});
-	const OptiGetProcFn get = gPlugin.provider[OptiProvider_Dlssd];
+	const OptiGetProcFn get = gPlugin.named["FSR Ray Regeneration"];
 	if (!mod || !get) { std::printf("FAIL: the mod doesn't offer ray reconstruction\n"); return 3; }
 	const auto start = reinterpret_cast<NGXResult (*)(unsigned long long, const wchar_t*, ID3D12Device*, uint32_t, const void*)>(get(nullptr, "NVSDK_NGX_D3D12_Init_Ext"));
 	const auto create = reinterpret_cast<Create>(get(nullptr, "NVSDK_NGX_D3D12_CreateFeature"));
@@ -416,8 +919,17 @@ int main(int argc, char** argv)
 	c = { "Without a camera: only upscaled" };
 	c.noCamera = true; c.outW = 144u; c.outH = 81u;
 	Run(gpu, c, create, evaluate, release);
+	c = { "Rain in the game's mask, points that aren't numbers" };
+	c.marked = 1; c.holes = true;
+	Run(gpu, c, create, evaluate, release);
+	c = { "Sparks in the newer mask, parts of larger textures, particles, points that aren't numbers, jitter in the motion vectors" };
+	c.marked = 2; c.holes = c.particles = c.jittered = true; c.shift = 9u;
+	Run(gpu, c, create, evaluate, release);
+	RunSpoiled(gpu, true, create, evaluate, release);
+	RunSpoiled(gpu, false, create, evaluate, release);
 
 	stop();
+	if (!OpenRr(gpu, argc == 3)) ++failures;
 	const uint64_t errors = gpu.Complaints();
 	std::printf("debug layer errors: %llu\n%s\n", static_cast<unsigned long long>(errors), errors == 0u && failures == 0 ? "OK" : "FAIL");
 	std::fflush(stdout);

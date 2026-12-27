@@ -237,6 +237,7 @@ struct Program
     std::vector<ProgramBinding> bindings;
     uint32_t pushConstantBytes = 0;
     bool isDeltaWarp = false;
+    std::shared_ptr<const Program> turned; // the same along the camera's turn (VulkanPolicy::kTurnShaderNames)
 };
 // The embedded set (RCDATA): a program's SPIR-V is read and its SHA-256 verified on first use.
 class ProgramSet
@@ -282,6 +283,7 @@ public:
         bool modesLoaded = false;
         Program model16Shaders[VulkanPolicy::kModel16Shaders]{};
         bool model16Loaded = false;
+        bool turnsLoaded = false; // every one of those has its Program::turned
     };
     bool LoadOpticalFromDisk(std::string& outReason);
     const OpticalProgramSet& opticalPrograms() const noexcept { return opticalPrograms_; }
@@ -557,6 +559,8 @@ public:
         bool sharpReady = false;     // all of Sharper motion's are there
         bool cleanerUiReady = false; // and of Cleaner UI's; with both, the ones that do both too
         bool cleanerUiByImage = false; // and of its ones by the game's pictures without interface
+        bool cleanerUiMade = false;    // and by the ones that are made here, in place of the copies of the interface
+        bool turns = false;            // they are the ones that go along the camera's turn, but for motionWarp, compose and composeMapRounded
         ~OpticalVariants();
     };
     void SetOpticalRole(OpticalRole role) noexcept { opticalRole_ = role; }
@@ -877,7 +881,7 @@ private:
     Resource* MakeStorageImage(uint32_t w, uint32_t h, DXGI_FORMAT format);
     Resource* MakeStorageBuffer(uint64_t bytes, bool indirect = false);
     Resource* MakeReadbackBuffer(uint64_t bytes);
-    bool EnsureHudImages(uint32_t w, uint32_t h, uint32_t pair);
+    bool EnsureHudImages(uint32_t w, uint32_t h, uint32_t pair, bool canMake);
     void ReleaseHudImages() noexcept;
     static bool FillFrom(ResolvedDispatch& dst, const PipelineState::OpticalPipeline& pipe, const ResolvedDispatch& pool);
     bool PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::OpticalVariants& variants, const PipelineState::OpticalPipeline& plain,
@@ -942,7 +946,16 @@ private:
         bool byImage = false;  // this pair goes by it
         HudTier::CleanerUiBy by = HudTier::CleanerUiBy::Itself; // and what was seen of it
         bool look = false;     // or only counts whether it could
-        std::unique_ptr<OpticalWindow::HudPasses> passes; // some 70 KB, only with Cleaner UI
+
+        // Where it gives none: the two frames without it as they are made here, what is found with them, and its lists
+        Resource* mades[2]{};      // a texel for each pixel
+        Resource* madeTiles[2]{};  // 16 x 16
+        Resource* madeSmalls[2]{}; // 4 x 4
+        Resource* madeLists = nullptr;
+        uint32_t madePair = 0;     // the last pair with them
+        bool made = false;         // this pair goes by them
+        bool nothing = false;      // the game's picture is the only way and isn't of use now, so nothing is cleaned
+        std::unique_ptr<OpticalWindow::HudPasses> passes; // some 100 KB, only with Cleaner UI
     } hud_;
 
     OpticalWindow window_;
@@ -1057,8 +1070,9 @@ public:
             !sharpHudForcedOff_.load(std::memory_order_acquire);
     }
     void SetCleanerUiWanted(bool on) noexcept { cleanerUiWanted_.store(on, std::memory_order_release); }
-    void SetCleanerUiPair(uint32_t pair, Resource* older, Resource* newer, Resource* olderShown, Resource* newerShown) noexcept
+    void SetCleanerUiPair(uint32_t pair, Resource* older, Resource* newer, Resource* olderShown, Resource* newerShown, bool alone) noexcept
     {
+        cleanerUiAlone_.store(alone, std::memory_order_release);
         const bool both = pair && older && newer, shown = olderShown && newerShown;
         cleanerUiImages_[0].store(both ? older : nullptr, std::memory_order_release);
         cleanerUiImages_[1].store(both ? newer : nullptr, std::memory_order_release);
@@ -1069,6 +1083,8 @@ public:
     Resource* CleanerUiImage(uint32_t which) const noexcept { return cleanerUiImages_[which].load(std::memory_order_acquire); }
     // Not null: XeFG's pictures of this pair are the ones without interface, and this is the shown one
     Resource* CleanerUiShown(uint32_t which) const noexcept { return cleanerUiShown_[which].load(std::memory_order_acquire); }
+    bool IsCleanerUiMade() const noexcept { return cleanerUiMade_.load(std::memory_order_acquire); } // it makes them where the game gives none
+    bool IsCleanerUiAlone() const noexcept { return cleanerUiAlone_.load(std::memory_order_acquire); } // by those pictures or not at all
     bool IsCleanerUiByImageReady() const noexcept { return cleanerUiByImage_.load(std::memory_order_acquire); }
     bool IsCleanerUiReady() const noexcept { return cleanerUiReady_.load(std::memory_order_acquire); }
     uint32_t CleanerUiPair() const noexcept
@@ -1082,7 +1098,7 @@ public:
     void SetSharpHudForcedOff(bool off) noexcept { sharpHudForcedOff_.store(off, std::memory_order_release); }
     void SetSharpHudCrashLatched(bool latched) noexcept { sharpHudCrashLatched_.store(latched, std::memory_order_release); }
     void CreateSharpHudPipelines(PipelineState::OpticalVariants& variants);
-    void NoteSharpHud(bool sharp, bool cleanerUi, bool remembered, HudTier::CleanerUiBy by, bool quads, const char* sharpReason, const char* cleanerUiReason) noexcept;
+    void NoteSharpHud(bool sharp, bool cleanerUi, bool remembered, HudTier::CleanerUiBy by, bool quads, const char* sharpReason, const char* cleanerUiReason, bool nothing) noexcept;
     SharpHudStats GetSharpHudStats() const;
     void SetColumnSplatEnabled(bool on) noexcept;
     bool IsColumnSplatEnabled() const noexcept { return columnSplatEnabled_.load(std::memory_order_acquire); }
@@ -1382,6 +1398,8 @@ private:
     std::atomic<Resource*> cleanerUiImages_[2]{}; // its two frames without interface, the older one first
     std::atomic<Resource*> cleanerUiShown_[2]{};  // and with it, if XeFG has those
     std::atomic<bool> cleanerUiByImage_{false};   // the pipelines for those
+    std::atomic<bool> cleanerUiMade_{false};      // and the ones that make them
+    std::atomic<bool> cleanerUiAlone_{false};
     std::atomic<bool> sharpSuspended_{false};
     std::atomic<bool> cleanerUiSuspended_{false};
     std::atomic<bool> sharpHudForcedOff_{false};
@@ -1391,6 +1409,7 @@ private:
     std::atomic<bool> lastByQuads_{true}; // the last composition, or none yet, or it would be without XeFG's interface: Cleaner UI goes in no other kind
     std::atomic<bool> sharpActive_{false};
     std::atomic<bool> cleanerUiActive_{false};
+    std::atomic<uint32_t> cleanerUiMissed_{0}; // compositions in a row without it
     std::atomic<HudTier::CleanerUiBy> cleanerUiBy_{HudTier::CleanerUiBy::Itself};
     std::atomic<uint64_t> sharpCommitted_{0u};
     std::atomic<uint64_t> cleanerUiCommitted_{0u};

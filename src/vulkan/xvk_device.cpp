@@ -1,5 +1,7 @@
 #include "xvk_internal.h"
 #include "../Timing/FeatureMeasure.h"
+#include "../CurvedFrames.h"
+#include "../StillShadows.h"
 #include "SpirvDotFuse.h"
 #include "VulkanPolicy.h"
 #include <cstdio>
@@ -2643,6 +2645,12 @@ bool Device::CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPi
     return true;
 }
 
+// The one along the camera's turn, if it's wanted and there's one
+static const Program& OfTurns(const Program& program, bool turns) noexcept
+{
+    return turns && program.turned ? *program.turned : program;
+}
+
 // What goes in place of one of XeFG's warps. Every mode has the motion map, the same warp by it and the splat by columns; only the first
 // one also goes without the map. Model 16's have a warp of their own, which goes by a map of the optical flow as well, and no columns
 void Device::CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSignature, const VulkanPolicy::OpticalMode& mode)
@@ -2651,6 +2659,7 @@ void Device::CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSign
     auto variants = std::make_unique<PipelineState::OpticalVariants>();
     variants->owner = this;
     variants->mode = mode;
+    variants->turns = optSet.turnsLoaded && (CurvedFrames::gOn.load(std::memory_order_relaxed) || StillShadows::gOn.load(std::memory_order_relaxed));
     if (mode.Base() && !CreateOpticalPipeline(optSet.shaders[0], variants->motionWarp)) {
         DisableOpticalCompose("pipeline_failed");
         return;
@@ -2663,8 +2672,8 @@ void Device::CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSign
     };
     const Program* const warps = mode.model16 ? &optSet.model16Shaders[VulkanPolicy::kM16Warp] : &optSet.shaders[2]; // and the one for HDR after it
     const bool there = (!mode.model16 || optSet.model16Loaded) && (!others || optSet.modesLoaded);
-    bool mapOk = there && map(false, variants->motionMap) && CreateOpticalPipeline(warps[0], variants->mapWarp) &&
-        CreateOpticalPipeline(warps[1], variants->mapWarpHdr) &&
+    bool mapOk = there && map(false, variants->motionMap) && CreateOpticalPipeline(OfTurns(warps[0], variants->turns), variants->mapWarp) &&
+        CreateOpticalPipeline(OfTurns(warps[1], variants->turns), variants->mapWarpHdr) &&
         (!mode.model16 || CreateOpticalPipeline(optSet.model16Shaders[VulkanPolicy::kM16FlowMap], variants->flowMap));
     // W1c-B §0.2: copy s0 static sampler desc and clamp all 3 axes for map shaders.
     VkSamplerCreateInfo clampInfo = SamplerInfo(
@@ -2713,10 +2722,11 @@ void Device::CreateOpticalComposition(PipelineState& pso, const VulkanPolicy::Op
     mode.model16 = opticalModel_.load(std::memory_order_acquire) == 16;
     variants->owner = this;
     variants->mode = mode;
+    variants->turns = optSet.turnsLoaded && (CurvedFrames::gOn.load(std::memory_order_relaxed) || StillShadows::gOn.load(std::memory_order_relaxed));
     if (mode.model16) {
         const bool ready = optSet.model16Loaded &&
-            CreateOpticalPipeline(optSet.model16Shaders[VulkanPolicy::kM16Compose], variants->composeMap, {}, mode.packed) &&
-            CreateOpticalPipeline(optSet.model16Shaders[VulkanPolicy::kM16Quads], variants->composeQuads, {}, mode.packed);
+            CreateOpticalPipeline(OfTurns(optSet.model16Shaders[VulkanPolicy::kM16Compose], variants->turns), variants->composeMap, {}, mode.packed) &&
+            CreateOpticalPipeline(OfTurns(optSet.model16Shaders[VulkanPolicy::kM16Quads], variants->turns), variants->composeQuads, {}, mode.packed);
         Log("optical_mode {\"program\":%u,\"model\":16,\"state\":\"%s\"}", mode.program, ready ? "ready" : optSet.model16Loaded ? "pipeline_failed" : "no_program");
         if (!ready) return;
         CreateSharpHudPipelines(*variants);
@@ -2728,8 +2738,8 @@ void Device::CreateOpticalComposition(PipelineState& pso, const VulkanPolicy::Op
         return;
     }
     // The rounded one gives XeFG's own rounding of the warps it stores, in 10 bits
-    const bool mapOk = CreateOpticalPipeline(optSet.shaders[5], variants->composeMap, {}, mode.packed) &&
-        CreateOpticalPipeline(optSet.shaders[6], variants->composeQuads, {}, mode.packed) &&
+    const bool mapOk = CreateOpticalPipeline(OfTurns(optSet.shaders[5], variants->turns), variants->composeMap, {}, mode.packed) &&
+        CreateOpticalPipeline(OfTurns(optSet.shaders[6], variants->turns), variants->composeQuads, {}, mode.packed) &&
         (mode.packed || CreateOpticalPipeline(optSet.shaders[7], variants->composeMapRounded));
     if (!mapOk && !mode.Base()) {
         Log("optical_mode {\"program\":%u,\"state\":\"off\",\"reason\":\"pipeline_failed\"}", mode.program);
@@ -2758,13 +2768,22 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
     if (maxPushDescriptors_ < most) return off("push_descriptors");
     const bool model16 = variants.mode.model16;
     bool byImage = wantHud;
-    for (uint32_t i = 0; i < VulkanPolicy::kSharpHudShaders; ++i) {
-        if (!VulkanPolicy::NeedsSharpHudShader(i, wantSharp, wantHud) || (model16 && VulkanPolicy::ReadsColumns(i))) continue;
+    const auto create = [&](uint32_t i) {
         const uint32_t own = model16 ? VulkanPolicy::Model16ShaderFor(i) : VulkanPolicy::kModel16Shaders;
         const Program& program = own < VulkanPolicy::kModel16Shaders ? optSet.model16Shaders[own] : optSet.sharpHudShaders[i];
         // Cleaner UI's passes write images of their own, which aren't of 10 bits: for them it's the same shader
-        if (!CreateOpticalPipeline(program, variants.sharpHud[i], {}, variants.mode.packed && i <= VulkanPolicy::kQuadsSway)) {
-            Log("sharp_hud: the driver refused %s", VulkanPolicy::kSharpHudShaderNames[i]);
+        if (CreateOpticalPipeline(OfTurns(program, variants.turns), variants.sharpHud[i], {}, variants.mode.packed && i <= VulkanPolicy::kQuadsMade)) return true;
+        Log("sharp_hud: the driver refused %s", VulkanPolicy::kSharpHudShaderNames[i]);
+        return false;
+    };
+    // The ones that make a picture without interface first: with them there's no need for some of the others
+    bool made = wantHud && create(VulkanPolicy::kHudTilesBare);
+    for (uint32_t i = 0; made && i < VulkanPolicy::kSharpHudShaders; ++i)
+        if (VulkanPolicy::IsMadeShader(i)) made = create(i);
+    for (uint32_t i = 0; i < VulkanPolicy::kSharpHudShaders; ++i) {
+        if (!VulkanPolicy::NeedsSharpHudShader(i, wantSharp, wantHud) || (model16 && VulkanPolicy::ReadsColumns(i)) || VulkanPolicy::IsMadeShader(i) ||
+            (made && VulkanPolicy::InsteadOfMade(i)) || variants.sharpHud[i].valid()) continue;
+        if (!create(i)) {
             if (VulkanPolicy::IsBareShader(i)) {
                 byImage = false;
                 continue;
@@ -2780,27 +2799,39 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
     bool full = wantSharp && !model16 && optSet.modesLoaded;
     for (uint32_t i = 0; full && i < VulkanPolicy::kModeShaders; ++i)
         for (uint32_t columns = 0; full && columns < 2u; ++columns)
-            if (VulkanPolicy::NeedsModeShader(i, wantSharp, wantHud))
+            if (VulkanPolicy::NeedsModeShader(i, wantSharp, wantHud) && !(made && i == VulkanPolicy::kModeSharpFullHud))
                 full = maxPushDescriptors_ >= optSet.modeShaders[i].bindings.size() &&
-                    CreateOpticalPipeline(optSet.modeShaders[i], variants.sharpFull[i][columns], {columns}, variants.mode.packed);
+                    CreateOpticalPipeline(OfTurns(optSet.modeShaders[i], variants.turns), variants.sharpFull[i][columns], {columns}, variants.mode.packed);
     if (wantSharp && !full && !model16) Log("sharp_hud: none for motion vectors of the output's size");
     variants.sharpFullReady = full;
     variants.sharpReady = wantSharp;
     variants.cleanerUiReady = wantHud;
     variants.cleanerUiByImage = byImage;
+    variants.cleanerUiMade = made;
     sharpReady_.store(wantSharp, std::memory_order_release);
     cleanerUiReady_.store(wantHud, std::memory_order_release);
     cleanerUiByImage_.store(byImage, std::memory_order_release);
+    cleanerUiMade_.store(made, std::memory_order_release);
     if (wantSharp) sharpReason_.store("waiting", std::memory_order_release);
     if (wantHud) cleanerUiReason_.store("waiting", std::memory_order_release);
-    Log("sharp_hud {\"state\":\"ready\",\"sharper_motion\":%d,\"cleaner_ui\":%d,\"by_hudless\":%d}", wantSharp ? 1 : 0, wantHud ? 1 : 0, byImage ? 1 : 0);
+    Log("sharp_hud {\"state\":\"ready\",\"sharper_motion\":%d,\"cleaner_ui\":%d,\"by_hudless\":%d,\"makes_hudless\":%d}", wantSharp ? 1 : 0, wantHud ? 1 : 0,
+        byImage ? 1 : 0, made ? 1 : 0);
 }
 
-void Device::NoteSharpHud(bool sharp, bool cleanerUi, bool remembered, HudTier::CleanerUiBy by, bool quads, const char* sharpReason, const char* cleanerUiReason) noexcept
+// The menu isn't to say that it's off for a frame or two without it (as Plugin::CleanUiRuns of xefg-FakeMichau-tuned-by-Valarck, v15, GPL-3.0)
+static constexpr uint32_t kCleanerUiHeld = 16u;
+
+void Device::NoteSharpHud(bool sharp, bool cleanerUi, bool remembered, HudTier::CleanerUiBy by, bool quads, const char* sharpReason, const char* cleanerUiReason,
+                          bool nothing) noexcept
 {
     lastByQuads_.store(quads, std::memory_order_release);
     sharpActive_.store(sharp, std::memory_order_release);
     cleanerUiActive_.store(cleanerUi && remembered, std::memory_order_release);
+    if (nothing) { // as it should be: whoever waits for Cleaner UI isn't to take it for one that can't run
+        cleanerUiBy_.store(by, std::memory_order_release);
+        cleanerUiCommitted_.fetch_add(1, std::memory_order_relaxed);
+    }
+    cleanerUiMissed_.store((cleanerUi && remembered) || nothing ? 0u : (std::min)(cleanerUiMissed_.load(std::memory_order_relaxed) + 1u, kCleanerUiHeld), std::memory_order_release);
     if (cleanerUi) cleanerUiBy_.store(by, std::memory_order_release);
     if (sharp) sharpCommitted_.fetch_add(1, std::memory_order_relaxed);
     if (cleanerUi) cleanerUiCommitted_.fetch_add(1, std::memory_order_relaxed);
@@ -2820,6 +2851,8 @@ SharpHudStats Device::GetSharpHudStats() const
     st.cleanerUiBy = cleanerUiBy_.load(std::memory_order_acquire);
     st.sharpActive = st.sharpReady && wantSharp && sharpActive_.load(std::memory_order_acquire);
     st.cleanerUiActive = st.cleanerUiReady && wantHud && cleanerUiActive_.load(std::memory_order_acquire);
+    st.cleanerUiRuns = st.cleanerUiReady && wantHud && cleanerUiCommitted_.load(std::memory_order_relaxed) != 0u &&
+        cleanerUiMissed_.load(std::memory_order_acquire) < kCleanerUiHeld;
     st.sharpFrames = sharpCommitted_.load(std::memory_order_relaxed);
     st.cleanerUiFrames = cleanerUiCommitted_.load(std::memory_order_relaxed);
     // Turned on after XeFG's pipelines were made: there are none for it yet
@@ -3005,10 +3038,10 @@ void SetCleanerUiWanted(ID3D12Device* device, bool on) noexcept
 }
 
 void SetCleanerUiPair(ID3D12Device* device, uint32_t pair, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* olderShown,
-                      ID3D12Resource* newerShown) noexcept
+                      ID3D12Resource* newerShown, bool alone) noexcept
 {
     if (auto* own = Own<Device>(device))
-        own->SetCleanerUiPair(pair, Own<Resource>(older), Own<Resource>(newer), Own<Resource>(olderShown), Own<Resource>(newerShown));
+        own->SetCleanerUiPair(pair, Own<Resource>(older), Own<Resource>(newer), Own<Resource>(olderShown), Own<Resource>(newerShown), alone);
 }
 
 void SetSharpHudCrashLatched(ID3D12Device* device, bool latched) noexcept

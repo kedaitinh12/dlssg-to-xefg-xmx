@@ -69,6 +69,8 @@ namespace Plugin
 		std::atomic_bool opticalComposeD3d12 = false;
 		std::atomic_bool columnSplatD3d12 = false;
 		std::atomic_bool composeWave32 = false; // DX-W, RDNA 2
+		std::atomic_int32_t unetScale = 0;         // the U-Net of DP4A Performance (and model 16's with the next one) on DX12: 0 whole, 1 three quarters, 2 half
+		std::atomic_bool model16UNet = false;      // model 16's networks by DP4A Performance's kernels
 		std::atomic_bool fastNetworksD3d12 = false; // Delta-FG's faster kernels for DP4A Performance, RDNA 2
 		std::atomic_bool cudaChain = false; // the U-Net of model 16 as one chain of tensor-core kernels (MfgPort/Cuda/CudaChain.h), DX12, RTX. Off until a card has compared it
 		std::atomic_bool sharpMotion = false;
@@ -123,6 +125,8 @@ namespace Plugin
 		std::atomic<int32_t> toneMapMatchMode = 0;
 		// Opt-in Tier 2 continuous HUD alpha blending (v17r108 H1, OFF by default; overridden by XEFG_HUD_ALPHA)
 		std::atomic_bool hudAlphaComposite = false;
+		// Cleaner UI in a game that gives no picture without interface: by the shown one's alpha, where that tells (HudByAlpha, XEFG_HUD_BY_ALPHA)
+		std::atomic_bool hudByAlpha = false;
 		// Debug overlay (not saved): paints detected Tier 2 / Tier 3 HUD mask pixels magenta
 		std::atomic_bool hudDebugMagenta = false;
 		// Debug overlay (not saved): renders Tier 2 continuous HUD alpha coverage as grayscale (0..1)
@@ -142,6 +146,9 @@ namespace Plugin
 		std::atomic_bool gpuProfiler = false;
 		// Opt-in WMMA / CoopMat GPU batch timing benchmark log (OFF by default; 0% overhead when OFF).
 		std::atomic_bool wmmaGpuBench = false;
+		// NVIDIA's driver is asked to finish the optimization of the generator's shaders (DriverOptimize.h). Not in the menu: only the ini key
+		// DriverOptimizes turns it off
+		std::atomic_bool driverOptimizes = true;
 		// Opt-in per-real-frame TSV timing log written asynchronously on a BELOW_NORMAL thread (0% overhead when OFF).
 		std::atomic_bool frameTimingLog = false;
 		// Opt-in per-layer cooperative-matrix GPU timing in log (requires game restart; 0% overhead when off;
@@ -164,6 +171,8 @@ namespace Plugin
 		std::atomic_int32_t nvFlipMeteringMode = 0;
 		// 3x and more on the host route: the pace of the frames gives in where it would hold the game back (Pacing::HoldBack)
 		std::atomic_bool hostPacingYields = false;
+		// Intel's swap chain is told the game's time for a picture without its hitches (src/host/HostFrameTime.h)
+		std::atomic_bool hostSteadyFrameTime = false;
 		// Frame Warp on the host route (src/warp/HostWarp.h): each frame is turned to where the mouse points right before XeFG shows it
 		std::atomic_bool hostFrameWarp = false;
 		// NVIDIA's DLSS in the game (src/ngx/nv_dlss.h): a newer dll beside this one, and the presets. 0: the game's
@@ -423,6 +432,8 @@ namespace Plugin
 	// causing XeFG's XEFGD_UI_MODE_BACKBUFFER_HUDLESS UI extractor to overwrite interpolated frames with the real backbuffer.
 	bool IsKnownBrokenHudlessGame() noexcept;
 	void ApplyBrokenHudlessQuirkOnce() noexcept;
+	// Whether the picture without interface is the game's own, given to nvngx, by OptiScaler's settings and the matrices that came with it
+	bool HudlessFromNvngx(const void* clipToPrevious, const void* previousToClip) noexcept;
 
 	// Applies option-modifying XEFG_* environment variable overrides (env > OptiScaler.ini > Auto).
 	// Safe to call from both OptiPluginInit and standalone NGX Init entry points.

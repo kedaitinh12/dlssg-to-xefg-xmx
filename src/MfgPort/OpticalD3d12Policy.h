@@ -8,6 +8,7 @@
 #include "../vulkan/VulkanPolicy.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
@@ -212,6 +213,10 @@ namespace OpticalD3d12Policy
 		out64[61] = OpticalMapRows(w[13]);
 	}
 
+	// Where both of those constant buffers have how the camera turned (DeltaTurn.hlsli): 0 leaves them as they are
+	inline constexpr uint32_t kTurnAt = 56u;
+	inline constexpr uint32_t kStillShadowsAt = 57u; // of Sharper motion's compositions
+
 	// Spec §2.3 & §4.5 (and DX12 r2 §2.4): 256-byte (64-word) CBV for D12ComposeMap / D12ComposeQuads / D12SharpQuads.
 	// Words 18..19 hold cols row stride (w[16] + 1) and rows (w[17]); words 62..63 hold tilesX/tilesY.
 	inline void PackD3d12ComposeMapCbv(const uint32_t c[18], const uint32_t w[51], uint32_t out64[64], bool model16 = false) noexcept
@@ -363,30 +368,75 @@ namespace OpticalD3d12Policy
 	// such as what is brightest, isn't tried again: there, what differs goes along with the scene, which most of an interface doesn't. Names, marks
 	// and such do, so some of that is fine
 	// (after TunedMap::BareWatch of xefg-FakeMichau-tuned-by-Valarck, GPL-3.0; tests/vulkan_runtime/optical_d3d12_test.cpp)
+	// One whose colors something changed afterwards, as ReShade's effects or RenoDX do, differs in most of what moves. That change is learnt then
+	// (HudlessColors.h) and the picture comes with it: that one is looked at from the start, and isn't used until it's known to be right
 	class HudBareWatch
 	{
 	public:
 		// Once for each pair of real frames that both have such a picture. counts: VulkanPolicy::kHudBareCounts, what the GPU counted since ever.
-		// tiles: how many the output has.
-		// True if what it says about the picture is another thing now
-		bool Pair(const volatile uint32_t* counts, uint32_t tiles) noexcept
+		// tiles: how many the output has. matched: this pair's pictures have the shown ones' colors, as they were learnt.
+		// alone: there's no other way when it isn't of use, so one that is as the frame isn't turned down, and an interface is seen as soon as there
+		// is any. True if what it says about the picture is another thing now, or if it turned it down once more
+		bool Pair(const volatile uint32_t* counts, uint32_t tiles, bool matched = false, bool alone = false) noexcept
 		{
+			alone_ = alone;
+			if (starts_)
+				last_ = Counts{ counts[0], counts[1], counts[2], counts[3], counts[10], counts[11] };
+			starts_ = false;
 			const Counts now{ counts[0], counts[1], counts[2], counts[3], counts[10], counts[11] };
-			const bool used = use_, knew = known_;
+			const bool used = use_, knew = known_, same = same_;
+			refused_ = false;
+			if (matched != matched_)
+			{
+				// Another picture. The pairs on their way were still with the one before, unless that was only looked at now and then
+				matched_ = matched;
+				settles_ = matched || use_;
+				if (settles_)
+					left_ = 0u;
+				use_ = known_ = lacks_ = differs_ = same_ = false;
+				bad_ = good_ = calm_ = 0u;
+				strays_ = 0;
+			}
+			if (!settles_ && !use_ && !look_) // what has come since then is from before it was looked at
+				last_ = now;
 			const uint32_t pairs = now.pairs - last_.pairs, moved = now.moved - last_.moved;
 			const bool enough = pairs >= kEnough && pairs < kRestarted && moved >= tiles;
-			if (enough && !lacks_)
-				Judge(now, pairs, moved, tiles);
-			if (enough || pairs >= kOld)
-				last_ = now;
+			if (settles_)
+			{
+				if (pairs >= kEnough)
+				{
+					last_ = now;
+					settles_ = false;
+				}
+			}
+			else
+			{
+				if (enough && !lacks_)
+					Judge(now, pairs, moved, tiles);
+				if (enough || pairs >= kOld)
+					last_ = now;
+			}
 			look_ = !use_ && !lacks_ && (left_ == 0u || --left_ == 0u);
-			return use_ != used || known_ != knew;
+			refusals_ = refused_ ? refusals_ + 1u : use_ ? 0u : refusals_;
+			return use_ != used || known_ != knew || same_ != same || refused_;
+		}
+
+		// The pictures come from somewhere else now, and the pairs on their way were still with the others
+		void Restart() noexcept
+		{
+			*this = HudBareWatch{};
+			settles_ = starts_ = true;
 		}
 
 		bool Use() const noexcept { return use_; }     // the pair goes by the picture, once it's known
 		bool Look() const noexcept { return look_; }   // or it doesn't, and its picture is to be looked at
 		bool Known() const noexcept { return known_; } // that it's of use
 		bool Lacks() const noexcept { return lacks_; } // a part of the scene
+		bool Same() const noexcept { return same_; }   // as the frame, and nothing goes by it until it isn't: no interface now, or it has it too
+		bool Refused() const noexcept { return refused_; } // looked at just now, and it isn't of use
+		uint32_t Refusals() const noexcept { return refusals_; } // how often since it was the last time
+		bool Matched() const noexcept { return matched_; } // it's the one with the learnt colors
+		bool Differs() const noexcept { return differs_; } // in most of what moves, and not as another frame would: its colors may be other ones
 		uint32_t Share() const noexcept { return share_; } // of what moved, what differs, in %
 		uint32_t Late() const noexcept { return late_; }   // and of that, what is as in the frame before, or in the one after
 		uint32_t Early() const noexcept { return early_; }
@@ -396,36 +446,62 @@ namespace OpticalD3d12Policy
 		HudTier::CleanerUiBy By() const noexcept
 		{
 			using Is = HudTier::CleanerUiBy;
-			if (use_)
-				return known_ ? Is::Hudless : Is::Looking;
+			if (use_ && known_)
+				return matched_ ? Is::HudlessMatched : Is::Hudless;
+			if (same_)
+				return Is::HudlessSame;
+			if (use_ || matched_)
+				return matched_ ? Is::LookingMatched : Is::Looking;
 			return lacks_ ? Is::HudlessLacks : !share_ ? Is::HudlessHasHud : late_ > 50u || early_ > 50u ? Is::HudlessOther : Is::HudlessWrong;
+		}
+
+		// The same where it's one that is made of the shown one's alpha
+		HudTier::CleanerUiBy ByAlpha() const noexcept
+		{
+			using Is = HudTier::CleanerUiBy;
+			return use_ && known_ ? Is::Alpha : use_ ? Is::AlphaLooking : Is::AlphaTurnedDown;
 		}
 
 	private:
 		struct Counts { uint32_t differ = 0u, pairs = 0u, moved = 0u, along = 0u, late = 0u, early = 0u; };
 		static constexpr uint32_t kEnough = 8u, kOld = 512u, kRestarted = 4096u; // pairs. With more than the last the counts are another buffer's
-		static constexpr uint32_t kMostShare = 35u, kCalm = 4u, kLong = 16u, kFirstWait = 32u, kMostWait = 1024u, kSettled = 1024u;
+		static constexpr uint32_t kMostShare = 35u, kCalm = 4u, kLong = 16u, kFirstWait = 32u, kMostLooks = 64u, kMostWait = 1024u, kSettled = 1024u;
 		static constexpr uint32_t kAlong = 9u; // a tile that goes along counts as this many that don't
 
 		void Judge(const Counts& now, uint32_t pairs, uint32_t moved, uint32_t tiles) noexcept
 		{
 			const uint32_t differ = now.differ - last_.differ, some = differ ? differ : 1u;
-			// More than the few that are fine, and not all at once: a moment of it isn't enough to leave the picture for good
-			const int32_t along = int32_t(now.along - last_.along), fine = int32_t(moved / 4u), much = int32_t(tiles / 16u);
+			// More than the few that are fine, and not all at once: a moment of it isn't enough to leave the picture for good. With learnt colors
+			// it's what those are wrong about, so none of it is fine
+			const int32_t along = int32_t(now.along - last_.along), fine = matched_ ? 0 : int32_t(moved / 4u), much = int32_t(tiles / 16u);
 			strays_ = Within(strays_ + Within(along <= 0 ? along : along > fine ? along - fine : 0, -much, much / 4), -much, much);
-			lacks_ = strays_ >= much / 4 * 4;
+			const bool withScene = strays_ >= much / 4 * 4;
+			lacks_ = withScene && !matched_; // with learnt colors there may be some that haven't been learnt
 			along_ = along > 0 ? uint32_t(uint64_t(along) * 100u / kAlong / moved) : 0u;
 			share_ = uint32_t(uint64_t(differ) * 100u / moved);
 			late_ = uint32_t(uint64_t(now.late - last_.late) * 100u / some);
 			early_ = uint32_t(uint64_t(now.early - last_.early) * 100u / some);
+			differs_ = share_ > kMostShare && late_ <= 50u && early_ <= 50u;
+			// Nothing alike: a loading screen or a menu, which says nothing of the picture later on, or other colors. It isn't left out for long
+			const bool another = share_ >= 90u && late_ <= 10u && early_ <= 10u;
+			same_ = alone_ && !differ && !known_ && !lacks_;
 			if (lacks_)
+			{
 				use_ = known_ = false;
-			else if (share_ <= kMostShare && (known_ || differ)) // once it has had an interface, none now is fine
+				refused_ = true;
+			}
+			else if (same_) // and right in all that moved, which leaves little to find out
+			{
+				use_ = true;
+				bad_ = 0u;
+				calm_ = calm_ > kCalm - 1u ? calm_ : kCalm - 1u;
+			}
+			else if (share_ <= kMostShare && (known_ || differ) && !withScene) // once it has had an interface, none now is fine
 			{
 				// Where the scene doesn't go far nothing tells whether all of it is there: then it's fine after a while
 				calm_ += strays_ <= 0 ? 1u : 0u;
 				known_ = known_ || strays_ == -much || calm_ >= kCalm;
-				use_ = true;
+				use_ = !matched_ || known_;
 				bad_ = 0u;
 				good_ += pairs;
 				if (good_ >= kSettled)
@@ -443,14 +519,20 @@ namespace OpticalD3d12Policy
 				if (!use_)
 				{
 					left_ = wait_;
-					Longer();
+					if (!another)
+						Longer();
 					good_ = 0u;
+					refused_ = true;
 				}
 			}
 			else
 			{
-				Longer();
+				if (!another)
+					Longer();
+				else if (wait_ < kMostLooks)
+					wait_ = wait_ * 2u < kMostLooks ? wait_ * 2u : kMostLooks;
 				left_ = wait_;
+				refused_ = true;
 			}
 			if (!differ && !use_ && !lacks_) // it has the interface as well, or there's none now: soon there may be
 				left_ = wait_ = kFirstWait;
@@ -459,9 +541,78 @@ namespace OpticalD3d12Policy
 		static constexpr int32_t Within(int32_t v, int32_t least, int32_t most) noexcept { return v < least ? least : v > most ? most : v; }
 
 		Counts last_{};
-		bool use_ = true, look_ = false, known_ = false, lacks_ = false;
+		bool use_ = true, look_ = false, known_ = false, lacks_ = false, refused_ = false, matched_ = false, differs_ = false, same_ = false, alone_ = false;
+		bool settles_ = false; // the picture has been another one for a moment
+		bool starts_ = false;  // and what has been counted by now is of the one before
 		uint32_t share_ = 0u, late_ = 0u, early_ = 0u, along_ = 0u, bad_ = 0u, good_ = 0u, wait_ = kFirstWait, left_ = 0u, calm_ = 0u;
+		uint32_t refusals_ = 0u;
 		int32_t strays_ = 0;
+	};
+
+	// Between the watch, which finds that the game's picture without interface has other colors, and who learns how they change
+	// (src/HudlessMatch.cpp). The composition's thread and the game's may be two
+	class HudColorsLink
+	{
+	public:
+		// The picture is the game's own. It has been asked for with the shown one's colors. It comes with them. It isn't right with them either
+		enum class State : uint8_t { Own = 0, Asked, Matched, Refused };
+		static constexpr uint32_t kUnseen = 8u; // that many times nothing differs: with the learnt colors it may have the interface in it
+
+		State Now() const noexcept { return state_.load(std::memory_order_acquire); }
+		// After each HudBareWatch::Pair that returned true
+		void Judged(const HudBareWatch& watch) noexcept
+		{
+			if (watch.Refused() && (watch.Matched() ? watch.Share() != 0u || watch.Refusals() >= kUnseen : watch.Differs()))
+				state_.store(watch.Matched() ? State::Refused : State::Asked, std::memory_order_release);
+			else if (watch.Use() && !watch.Matched())
+				Change(State::Asked, State::Own); // it's right as it is, as after a loading screen
+			if (watch.Use())
+				failed_.store(false, std::memory_order_release);
+		}
+
+		// Both pictures of a pair have the learnt colors: from now on it's these that are looked at
+		void MatchedPair() noexcept
+		{
+			if (!Change(State::Asked, State::Matched))
+				Change(State::Own, State::Matched);
+		}
+		// The learning is over. failed: that wasn't it, and it's of no use to look for a while
+		void Stopped(bool failed) noexcept
+		{
+			if (failed)
+			{
+				failed_.store(true, std::memory_order_release);
+				waits_.store(true, std::memory_order_release);
+			}
+			state_.store(State::Own, std::memory_order_release);
+		}
+		void TryAgain() noexcept { waits_.store(false, std::memory_order_release); }
+		// The game gives the picture to nvngx itself, with the rest of what a frame is made from: then it's by it or not at all. The interface found
+		// without it left ghosts around the character while the camera turned with none on the screen (Valarck's v16.1)
+		void SetAlone(bool alone) noexcept { alone_.store(alone, std::memory_order_release); }
+		bool Alone() const noexcept { return alone_.load(std::memory_order_acquire); }
+		bool Waits() const noexcept { return waits_.load(std::memory_order_acquire); }
+		bool Failed() const noexcept { return failed_.load(std::memory_order_acquire); } // it has been tried and the picture hasn't been right since
+		void Reset() noexcept
+		{
+			state_.store(State::Own, std::memory_order_release);
+			failed_.store(false, std::memory_order_release);
+			waits_.store(false, std::memory_order_release);
+		}
+		// Whether it's for Cleaner UI to say if the picture is of use, and not for whoever counts how many pixels differ, which with other colors
+		// are most of them. by: what the watch says of it
+		bool Judges(HudTier::CleanerUiBy by) const noexcept
+		{
+			using Is = HudTier::CleanerUiBy;
+			const State now = Now();
+			return now == State::Matched || now == State::Refused || (!Waits() && (now == State::Asked || by == Is::Looking || by == Is::HudlessWrong));
+		}
+
+	private:
+		bool Change(State from, State to) noexcept { return state_.compare_exchange_strong(from, to, std::memory_order_acq_rel); }
+
+		std::atomic<State> state_{ State::Own };
+		std::atomic<bool> failed_{ false }, waits_{ false }, alone_{ false };
 	};
 
 	// Both real frames of a pair need such a picture. When one alone has it, because the option has just been turned on or the game left a frame out,
@@ -524,6 +675,14 @@ namespace OpticalD3d12Policy
 		out64[0] = 2u * parity;
 		out64[1] = byPicture ? 1u | (first ? 2u : 0u) | (known ? 4u : 0u) : 0u;
 		out64[31] = pairStamp;
+	}
+
+	// And the ones by the pictures that DeltaHudMade.hlsl makes, where the game gives none. They are known to be of use
+	inline constexpr void SetHudMade(uint32_t outW, uint32_t parity, uint32_t out64[64]) noexcept
+	{
+		SetHudPicture(outW, HudPicture::Rgb10A2, out64);
+		out64[0] = 2u * parity;
+		out64[1] = 4u;
 	}
 
 	// DX12 r2 §4.2: 2D dispatch groups and 12-DWORD root constants for D12SplatClear (1024 B/group).
@@ -722,7 +881,7 @@ namespace OpticalD3d12Policy
 		bool operator!=(const DispatchArgs& o) const noexcept { return !(*this == o); }
 	};
 
-	// DX12 r2 §3.1: 11 dispatch triplets (132 bytes) per ring slot in exact order.
+	// DX12 r2 §3.1: 12 dispatch triplets (144 bytes) per ring slot in exact order.
 	enum class SlotTriplet : uint32_t
 	{
 		ClearStock = 0,
@@ -736,11 +895,12 @@ namespace OpticalD3d12Policy
 		Near = 8,
 		Tiles = 9,
 		WarpOld = 10,
-		Count = 11,
+		Made = 11, // the whole frame that DeltaHudMade.hlsl starts from
+		Count = 12,
 	};
 
 	inline constexpr uint32_t kSlotTripletCount = static_cast<uint32_t>(SlotTriplet::Count);
-	inline constexpr uint32_t kSlotArgsBytes = kSlotTripletCount * 12u; // 132 bytes
+	inline constexpr uint32_t kSlotArgsBytes = kSlotTripletCount * 12u; // 144 bytes
 
 	inline constexpr uint32_t SlotTripletByteOffset(SlotTriplet t) noexcept
 	{
@@ -760,13 +920,14 @@ namespace OpticalD3d12Policy
 		DispatchArgs nearTiles{}; // not "near": windows.h defines that name away
 		DispatchArgs tiles{};
 		DispatchArgs warpOld{};
+		DispatchArgs made{};
 		bool bothMode = false;
 		bool inUse = false;
 		bool pendingFence = false;
 		uint64_t retireFence = 0;
 	};
 
-	// Spec §4.2 & DX12 r2 §3.1: 128-slot ring, 11 triplets (132 B) per slot, reused oldest first.
+	// Spec §4.2 & DX12 r2 §3.1: 128-slot ring, 12 triplets (144 B) per slot, reused oldest first.
 	class SlotRing
 	{
 	public:
@@ -847,6 +1008,7 @@ namespace OpticalD3d12Policy
 			slots_[idx].warpNew = {0u, 0u, 0u};
 			slots_[idx].nearTiles = {0u, 0u, 0u};
 			slots_[idx].tiles = {0u, 0u, 0u};
+			slots_[idx].made = {0u, 0u, 0u};
 			slots_[idx].warpOld = oldArgs;
 		}
 
@@ -863,9 +1025,11 @@ namespace OpticalD3d12Policy
 			DispatchArgs maskArgs,
 			DispatchArgs growArgs,
 			DispatchArgs nearArgs,
-			DispatchArgs tilesArgs) noexcept
+			DispatchArgs tilesArgs,
+			DispatchArgs madeArgs = {}) noexcept
 		{
 			if (idx >= kSlots) return;
+			slots_[idx].made = madeArgs;
 			slots_[idx].mask = maskArgs;
 			slots_[idx].grow = growArgs;
 			slots_[idx].nearTiles = nearArgs;

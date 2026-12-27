@@ -68,7 +68,13 @@ void main(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID)
             anyMark |= had;
     }
     const uint own = listsRead.Load(stampAt(limit.xy, int2(p) / 16) * 4u);
-    const bool some = (anyMark & HudSeen) != 0u;
+    // And only near what is interface for sure: something else may stay in its place too, as the character that the camera follows. An aiming
+    // mark may let some of the scene through all over, which is never for sure: in the middle, wherever there's any
+    const float2 off = abs(p - 0.5f * float2(limit.xy));
+    const bool middle = max(off.x, off.y) < float(limit.y) / 24.0f;
+    const uint provenPlace = middle ? provenAnyAt(limit.xy) : provenAt(limit.xy, int2(p) / 64);
+    const bool sure = isProven(listsRead.Load(provenPlace * 4u), stamp, flowLast.w > 255u);
+    const bool some = sure && (anyMark & HudSeen) != 0u;
     // What is known of the interface stays while what is behind doesn't move
     const bool holds = (!some && (anyMark & HudHeld) != 0u) || ((own & 255u) == stamp && (own & HudHeld) != 0u);
 
@@ -93,7 +99,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID)
         const float2 d = float2(float((i & 1) * 2 - 1), float((i & 2) - 1));
         corners += tileHasStamp(t + d * 2.5f, tileDims, stamp) ? 1 : 0;
     }
-    [branch] if (corners >= 3)
+    [branch] if (sure && corners >= 3)
     {
         const bool l = tileHasStamp(t - float2(1.5f, 0.0f), tileDims, stamp) || tileHasStamp(t - float2(3.5f, 0.0f), tileDims, stamp);
         const bool r = tileHasStamp(t + float2(1.5f, 0.0f), tileDims, stamp) || tileHasStamp(t + float2(3.5f, 0.0f), tileDims, stamp);

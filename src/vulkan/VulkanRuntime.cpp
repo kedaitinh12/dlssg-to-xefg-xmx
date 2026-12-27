@@ -17,6 +17,8 @@
 
 #include "../FrameGenerator.h"
 #include "../FgResetPolicy.h"
+#include "../CurvedFrames.h"
+#include "../StillShadows.h"
 #include "../FineFlow.h"
 #include "../Log.h"
 #include "../MfgKernels.h"
@@ -451,6 +453,7 @@ namespace
 		int32_t model = 0;
 		int32_t loggedPath = -1;
 		uint32_t sharpUi = 0; // WantedSharpUi, when it was made
+		bool curved = false;  // and CurvedFrames::gOn or StillShadows::gOn: the shaders of both are the same ones
 		bool createFailed = false; // retried when settings or network path (including WMMA) change
 
 		std::array<Slot, 2> slots;
@@ -466,6 +469,7 @@ namespace
 		uint32_t cleanerUiRealPair = 0;
 		// The game's pictures without interface that Cleaner UI goes by, of the pair's older frame and its newer one, or neither. Slots' own
 		ID3D12Resource* cleanerUiImages[2]{};
+		bool cleanerUiAlone = false; // by them or not at all
 		OpticalD3d12Policy::HudBareWait cleanerUiWait;
 		bool cleanerUiWaits = false; // for the other one
 		ID3D12Resource* cleanerUiShown[2]{}; // the shown ones, if XeFG has the others in their place: then only the compositions get these
@@ -1763,6 +1767,8 @@ namespace
 		const uint32_t sharpUi = d.d3d && xvk::IsOpticalComposeActive(d.d3d.Get()) &&
 			d.sharpUiLatch.decision != xefg_crash_latch::CrashLatchDecision::LatchedOff ? WantedSharpUi() : 0u;
 
+		const bool curved = CurvedFrames::gOn.load(std::memory_order_relaxed) || StillShadows::gOn.load(std::memory_order_relaxed);
+
 		ApplyTensorGate(d, model);
 
 		const auto path = static_cast<int32_t>(Plugin::options.path.load());
@@ -1776,7 +1782,7 @@ namespace
 		const bool sameSettings = f.width == bb.width && f.height == bb.height && f.format == format &&
 			f.depthWidth == depth.width && f.depthHeight == depth.height && f.motionFormat == motionFormat &&
 			f.uiMode == wantedUiMode && f.inverted == inverted && f.jittered == jittered && f.model == model &&
-			!(sharpUi & ~f.sharpUi);
+			!(sharpUi & ~f.sharpUi) && (f.curved || !curved);
 
 		if (sameSettings)
 		{
@@ -1828,6 +1834,7 @@ namespace
 		f.jittered = jittered;
 		f.model = model;
 		f.sharpUi = sharpUi;
+		f.curved = curved;
 
 		ID3D12Device* d3d = d.d3d.Get();
 		const VkFormat motionView = motionFormat == DXGI_FORMAT_R32G32_FLOAT ? VK_FORMAT_R32G32_SFLOAT
@@ -2705,7 +2712,9 @@ namespace
 			vkDotPayload,
 			ExecuteGuard::IsYielded(),
 			vkDotWholeOff,
-			vkDotPortOff
+			vkDotPortOff,
+			f.model == MfgKernels::MfgModel && Plugin::options.model16UNet.load(std::memory_order_relaxed),
+			xefg_cuda::CoopMatrixActive()
 		});
 		if (f.model == MfgKernels::Dp4aModel && static_cast<int32_t>(vkEffPath) != f.dp4aPathLogged)
 		{
@@ -2778,12 +2787,14 @@ namespace
 		if (d.d3d)
 		{
 			xvk::SetCleanerUiPair(d.d3d.Get(), cleanerUi ? f.cleanerUiRealPair : 0u, f.cleanerUiImages[0], f.cleanerUiImages[1], f.cleanerUiShown[0],
-				f.cleanerUiShown[1]);
+				f.cleanerUiShown[1], f.cleanerUiAlone);
 			cleanerUiFrames = cleanerUi ? xvk::GetSharpHudStats(d.d3d.Get()).cleanerUiFrames : 0u;
 			composed = xvk::OpticalComposeCommitCount(d.d3d.Get());
 		}
-		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize);
+		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize, f.model);
+		CurvedFrames::Begin(f.exec.prev.viewMatrix, f.exec.next.viewMatrix, f.exec.next.projectionMatrix, f.exec.next.resetHistory != 0u);
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });
+		CurvedFrames::End();
 		if (d.d3d)
 			xvk::SetCleanerUiPair(d.d3d.Get(), 0u); // the slots can go before the next recording
 		// XeFG's own composition has no interface then: it gets the newer frame's below
@@ -3102,6 +3113,9 @@ namespace
 		}
 		if (!f.hudlessSteady.Use(rawGameHudless != nullptr))
 			rawGameHudless = nullptr;
+		if (rawGameHudless)
+			f.cleanerUiAlone = ImageParameter(parameters, "DLSSG.HUDLess") &&
+				Plugin::HudlessFromNvngx(parameters.GetOr<void*>("DLSSG.ClipToPrevClip", nullptr), parameters.GetOr<void*>("DLSSG.PrevClipToClip", nullptr));
 		const NgxResource* rawGameUi = ImageParameter(parameters, "DLSSG.UI");
 		if (!f.uiSteady.Use(rawGameUi != nullptr))
 			rawGameUi = nullptr;
@@ -4798,6 +4812,7 @@ VulkanRuntime::SharpUiStatus VulkanRuntime::GetSharpUiStatus()
 	out.sharpFrames = st.sharpFrames;
 	out.cleanerUiUsable = st.cleanerUiReady && (wanted & kWantsCleanerUi) != 0u;
 	out.cleanerUiActive = st.cleanerUiActive;
+	out.cleanerUiRuns = st.cleanerUiRuns;
 	out.cleanerUiBy = st.cleanerUiBy;
 	out.cleanerUiReason = st.cleanerUiReason;
 	out.cleanerUiFrames = st.cleanerUiFrames;

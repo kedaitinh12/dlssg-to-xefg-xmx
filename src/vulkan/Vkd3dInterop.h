@@ -89,6 +89,7 @@ namespace Vkd3dInterop
 		bool computeFullSubgroups = false;
 		bool isMesaRadv = false;
 		bool hardwareCoopMatSupported = false;
+		bool usesDescriptorHeap = false; // VK_EXT_descriptor_heap, vkd3d-proton 3.2 and later
 
 		Microsoft::WRL::ComPtr<ID3D12DXVKInteropDevice1> interop;
 	};
@@ -142,25 +143,8 @@ namespace Vkd3dInterop
 
 	// RAII BeginVkCommandBufferInterop / EndVkCommandBufferInterop scope.
 	// Records directly into vkd3d-proton's active VkCommandBuffer without vkQueueSubmit or LockCommandQueue.
-	class ScopedCommandBufferInterop
-	{
-	public:
-		ScopedCommandBufferInterop(ID3D12DXVKInteropDevice1* interop, ID3D12CommandList* cmdList) noexcept;
-		~ScopedCommandBufferInterop() noexcept;
-
-		ScopedCommandBufferInterop(const ScopedCommandBufferInterop&) = delete;
-		ScopedCommandBufferInterop& operator=(const ScopedCommandBufferInterop&) = delete;
-
-		bool Active() const noexcept { return m_active; }
-		VkCommandBuffer CommandBuffer() const noexcept { return m_commandBuffer; }
-		void End() noexcept;
-
-	private:
-		ID3D12DXVKInteropDevice1* m_interop = nullptr;
-		ID3D12CommandList* m_cmdList = nullptr;
-		VkCommandBuffer m_commandBuffer = VK_NULL_HANDLE;
-		bool m_active = false;
-	};
+	using ScopedCommandBufferInterop = Vkd3dInteropPolicy::CommandBufferScope<
+		ID3D12DXVKInteropDevice1, ID3D12GraphicsCommandList, VkCommandBuffer, ID3D12DescriptorHeap>;
 
 	// Manages a recorded xvk ID3D12Device on vkd3d-proton's own VkDevice for Model 16 WMMA/coopmat (v17r68b).
 	// Records directly into vkd3d-proton's active VkCommandBuffer via Begin/EndVkCommandBufferInterop with
@@ -194,6 +178,7 @@ namespace Vkd3dInterop
 		Microsoft::WRL::ComPtr<ID3D12Device> m_xvkDevice;
 		Microsoft::WRL::ComPtr<ID3D12CommandAllocator> m_xvkAllocator;
 		Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> m_xvkCmdList;
+		Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> m_heapAtEnd; // see CommandBufferScope; none where vkd3d has no descriptor heaps in Vulkan
 		void HarvestProfilerLocked() noexcept;
 
 		static constexpr uint32_t kProfRingSlots = 16u;
