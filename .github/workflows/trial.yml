@@ -4,11 +4,6 @@ name: Own ray reconstruction
 
 on:
   push:
-    branches: ["**"]
-    paths:
-      - 'src/rr/KpuNet.hlsl'
-      - 'tests/own_rr/**'
-      - '.github/workflows/own-rr.yml'
   workflow_dispatch:
 
 permissions:
