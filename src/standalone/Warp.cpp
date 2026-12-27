@@ -353,8 +353,8 @@ const char* Warp::News() noexcept
 	if (look.Ready() && !told)
 	{
 		told = true;
-		std::snprintf(news, sizeof(news), "Frame Warp: a picture has the %s of %.0f ms before in it, a %s turns the view by %.6f", look.ByStick() ? "stick" : "mouse", look.AgeSeconds() * 1000.0,
-			look.ByStick() ? "second" : "count", look.PerCount());
+		std::snprintf(news, sizeof(news), "Frame Warp: a picture has the %s of %.0f ms before in it, a %s turns the view by %.6f%s", look.ByStick() ? "stick" : "mouse", look.AgeSeconds() * 1000.0,
+			look.ByStick() ? "second" : "count", look.PerCount(), mouse.InSums() ? ". Windows hands the mouse over in sums, about 125 times a second" : "");
 		return news;
 	}
 	if (told && does != toldDoes && changes < 20u)

@@ -101,8 +101,19 @@ void ListenToMouse(MouseRing& ring, const HANDLE* quit, uint32_t quits) noexcept
 	c.lpszClassName = L"XeMFG mouse";
 	RegisterClassW(&c);
 	const HWND window = CreateWindowExW(0, c.lpszClassName, nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, module, nullptr);
-	const RAWINPUTDEVICE device{ 1, 2, RIDEV_INPUTSINK, window }; // a mouse, whoever has the keyboard's focus
-	if (!window || !RegisterRawInputDevices(&device, 1, sizeof(device)))
+	// Since 2023 Windows 11 hands a mouse to a program in the background in sums, about 125 times a second, and this one always is in the background:
+	// with a mouse of 1000 reports a second a frame would be turned to where the hand was up to 8 ms ago. The bit 0x8000 asks for every report.
+	// Microsoft doesn't document it. A Windows that doesn't know it refuses, and is asked as before
+	constexpr DWORD kEveryReport = 0x8000u;
+	RAWINPUTDEVICE device{ 1, 2, RIDEV_INPUTSINK | kEveryReport, window }; // a mouse, whoever has the keyboard's focus
+	bool listens = window && RegisterRawInputDevices(&device, 1, sizeof(device));
+	if (window && !listens)
+	{
+		ring.error = GetLastError(); // InSums()
+		device.dwFlags = RIDEV_INPUTSINK;
+		listens = RegisterRawInputDevices(&device, 1, sizeof(device)) != FALSE;
+	}
+	if (!listens)
 	{
 		ring.error = GetLastError();
 		ring.state.store(MouseRing::kFailed, std::memory_order_release);

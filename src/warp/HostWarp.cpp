@@ -686,8 +686,8 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 	if (known && !told)
 	{
 		told = true;
-		Log::Info("frame_warp \"state\":\"knows\",\"by\":\"{}\",\"mouse_age_ms\":{:.1f},\"glide_ms\":{:.0f},\"per_count\":{:.6f},\"camera\":{}", look.ByStick() ? "stick" : "mouse",
-			look.AgeSeconds() * 1000.0, look.GlideSeconds() * 1000.0, look.PerCount(), camera.Trusted());
+		Log::Info("frame_warp \"state\":\"knows\",\"by\":\"{}\",\"mouse_age_ms\":{:.1f},\"glide_ms\":{:.0f},\"per_count\":{:.6f},\"camera\":{},\"every_report\":{}", look.ByStick() ? "stick" : "mouse",
+			look.AgeSeconds() * 1000.0, look.GlideSeconds() * 1000.0, look.PerCount(), camera.Trusted(), !mouse.InSums());
 	}
 
 	const bool draws = last.known && std::hypot(last.right, last.down) * focal >= 0.02;

@@ -31,7 +31,7 @@ struct MouseRing
 	};
 	std::atomic<uint64_t> count; // so far, event n is in n % kEvents
 	std::atomic<uint32_t> state;
-	uint32_t error;
+	uint32_t error; // why it failed, or while it listens why Windows doesn't hand over every report
 	std::atomic<int64_t> click; // when a button went down last
 	std::atomic<uint64_t> stickCount; // while it is pushed, and once when it was let go
 	Event events[kEvents];
@@ -52,6 +52,7 @@ public:
 	int64_t Clicked() noexcept; // when a button went down, once for each. 0: none did since the last time
 	void Stop() noexcept;
 	bool Listening() const noexcept { return ring && ring->state.load(std::memory_order_acquire) == MouseRing::kListening; }
+	bool InSums() const noexcept { return Listening() && ring->error != 0u; } // of what the mouse reports, by Windows
 	uint32_t Error() const noexcept { return failed ? failed : ring && ring->state.load(std::memory_order_acquire) == MouseRing::kFailed ? ring->error : 0u; }
 
 private:
