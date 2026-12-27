@@ -154,21 +154,22 @@ float hole(vec3 color, vec3 own, vec3 stillA, vec3 stillB)
 // the scene goes to or comes from, and it isn't the same in both, as interface is. Next to a panel, what is made of the scene is none of the
 // colors of these frames either, but there's no hole: what comes from under the panel is only seen in one of them, and what XeFG makes there is
 // a copy of the panel's rim. This mod's own. moved: where the warps by the motion vectors read
-float follows(vec3 stillA, vec3 stillB, vec4 moved, float later)
+float follows(vec3 stillA, vec3 stillB, vec4 moved, float later, vec4 scenesA, vec4 scenesB)
 {
     const vec2 way = moved.zw - moved.xy, here = moved.xy + later * way;
     const vec4 thereB = textureLod(sampler2D(bareB, bilinear), here + way, 0.0), thereA = textureLod(sampler2D(bareA, bilinear), here - way, 0.0);
-#if VARIANT == 1 || VARIANT == 3
-    const float offA = thereB.w < 0.9 ? 1.0 : most(abs(stillA - thereB.xyz));
-    const float offB = thereA.w < 0.9 ? 1.0 : most(abs(stillB - thereA.xyz));
+    const float offA = most(abs(stillA - thereB.xyz)), offB = most(abs(stillB - thereA.xyz));
+#if VARIANT == 21 || VARIANT == 23
+    const float off = max(thereA.w, thereB.w) < 0.9 ? 1.0 : max(thereB.w < 0.9 ? 0.0 : offA, thereA.w < 0.9 ? 0.0 : offB);
 #else
-    const float offA = most(abs(stillA - thereB.xyz));
-    const float offB = most(abs(stillB - thereA.xyz));
+    const float off = min(offA, offB);
 #endif
-#if VARIANT == 2 || VARIANT == 3
-    if (behindHas < 0.9) return 0.0;
+#if VARIANT == 22 || VARIANT == 23
+    const float agree = min(scenesA.w, scenesB.w) < 0.9 ? 1.0 : LINEAR(0.1, 0.05, most(abs(scenesA.xyz - scenesB.xyz)));
+#else
+    const float agree = 1.0;
 #endif
-    return LINEAR(0.1, 0.05, min(offA, offB)) * LINEAR(0.01, 0.03, most(abs(stillA - stillB)));
+    return agree * LINEAR(0.1, 0.05, off) * LINEAR(0.01, 0.03, most(abs(stillA - stillB)));
 }
 #endif
 
@@ -187,12 +188,7 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     const vec3 otherA = textureLod(sampler2D(bareA, bilinear), flow.xy, 0.0).xyz, otherB = textureLod(sampler2D(bareB, bilinear), flow.zw, 0.0).xyz;
 #endif
     const bool hasA = apart(stillA, hereA), hasB = apart(stillB, hereB);
-    if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB)))
-#if VARIANT == 11
-        return vec3(1.0, 0.0, 0.0);
-#else
-        return own;
-#endif
+    if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB))) return own;
     // The unmoved frames have a large share under the interface and next to it, because it doesn't move: here only if the scene doesn't either
     const float unmoved = (1.0 - w[4]) * LINEAR(1.0, 0.5, (most(abs(hereA - hereB)) + 0.004) / (most(abs(sceneA - sceneB)) + 0.004));
     const vec3 scene = mix(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]), unmoved);
@@ -201,11 +197,8 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
 #ifdef MADE
     if (!(hasA || hasB))
     {
-#if VARIANT == 12
-        return vec3(1.0, 0.0, 0.0);
-#endif
         float gap = hole(scene, own, stillA, stillB);
-        if (gap > 0.0) gap *= 1.0 - follows(stillA, stillB, moved, pc.flowStep.w / (1.0 + pc.flowStep.w));
+        if (gap > 0.0) gap *= 1.0 - follows(stillA, stillB, moved, pc.flowStep.w / (1.0 + pc.flowStep.w), scenesA, scenesB);
         return mix(scene, own, max(along, max(LINEAR(0.8, 1.0, unknown), gap)));
     }
 #else
@@ -214,9 +207,6 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     // It may show in one of them alone: over a scene of its color it can't be told, as a dark panel over what is black
     const vec3 over = stillOver(stillA, hereA, hasA, stillB, hereB, hasB, fine, detail, scene, pc.flowStep.w / (1.0 + pc.flowStep.w), own, stays, alone);
 #ifdef MADE
-#if VARIANT == 13
-    return vec3(1.0, 0.0, 0.0);
-#endif
     return mix(over, own, hole(over, own, stillA, stillB));
 #else
     return over;
