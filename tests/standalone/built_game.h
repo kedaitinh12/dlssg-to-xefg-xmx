@@ -48,6 +48,12 @@ class BuiltGame final : public BridgeGame12
 public:
 	uint32_t own = 0u, taken = 0u, wrong = 0u; // pictures from the game's own last pass, from another's, and those whose plain ground hasn't its color
 
+	bool Frame(int x) override
+	{
+		bar = x;
+		return BridgeGame12::Frame(x);
+	}
+
 protected:
 	bool Ready() override
 	{
@@ -179,6 +185,7 @@ protected:
 		list->CopyTextureRegion(&to, 0, 0, 0, &from, &box);
 		move({ output.Get() }, D3D12_RESOURCE_STATE_COPY_SOURCE, kWrite);
 		asked[i] = true;
+		bars[i] = bar;
 	}
 
 private:
@@ -191,9 +198,15 @@ private:
 			return;
 		const uint8_t* const ground = data + read.Begin;
 		const uint8_t* const corner = ground + (kLooks - 2u) * 4u;
-		++(corner[0] > 200u && corner[1] < 50u && corner[2] > 200u ? own : taken);
+		const bool theirs = !(corner[0] > 200u && corner[1] < 50u && corner[2] > 200u);
+		++(theirs ? taken : own);
 		const auto is = [&](int red, int green, int blue) { return std::abs(ground[0] - red) <= 10 && std::abs(ground[1] - green) <= 10 && std::abs(ground[2] - blue) <= 10; };
-		wrong += !is(16, 32, 64) && !is(240, 224, 192); // the second is the bar's
+		// The bar passes there after some 65 pictures. Where its edge is, super resolution makes a color between the two, within a few pixels
+		const auto edge = [&](int x) { return std::abs(x - static_cast<int>(width - kLooks)) <= 6; };
+		const float share = static_cast<float>(ground[0] - 16) / 224.0f;
+		const bool between = theirs && (edge(bars[i]) || edge(bars[i] + kBar)) && share > -0.05f && share < 1.05f &&
+			is(ground[0], static_cast<int>(32.0f + 192.0f * share), static_cast<int>(64.0f + 128.0f * share));
+		wrong += !is(16, 32, 64) && !is(240, 224, 192) && !between; // the second is the bar's
 		seen->Unmap(0, &none);
 	}
 	bool Buffer(D3D12_HEAP_TYPE type, D3D12_RESOURCE_STATES state, ComPtr<ID3D12Resource>& r)
@@ -208,13 +221,14 @@ private:
 	ComPtr<ID3D12Resource> numbers, seen, pyramid, exposure, ownVelocity, ownDepth, images[2];
 	uint8_t* written = nullptr;
 	bool asked[3]{};
+	int bar = 0, bars[3]{}; // where the bar is, and where it was in the pictures that are to be looked at
 };
 
-// says: whether a log has this by now, upscale: super resolution on or off
-template <class Says, class Play, class Upscale>
-void BuiltChecks(BuiltGame& game, const std::wstring& motion, const Says& says, const Play& play, const Upscale& upscale)
+// says: whether a log has this by now, anew: the motion's record is of a picture after now, upscale: super resolution on or off
+template <class Says, class Anew, class Play, class Upscale>
+void BuiltChecks(BuiltGame& game, const std::wstring& motion, const Says& says, const Anew& anew, const Play& play, const Upscale& upscale)
 {
-	const bool found = says("motion is the game's");
+	const bool found = says("motion is the game's") && anew();
 	Check("the depth and the motion vectors of FSR 2 in the engine are taken", found, std::to_string(game.bridge.calls) + " pictures");
 	if (!found || !play(24))
 		return;
