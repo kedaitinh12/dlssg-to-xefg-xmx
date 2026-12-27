@@ -309,13 +309,20 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
     const bool hasA = apart(stillA, hereA);
     const bool hasB = apart(stillB, hereB);
     if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB)))
+#if VARIANT == 11
+        return float3(1.0f, 0.0f, 0.0f);
+#else
         return own;
+#endif
     const float3 scene = sceneOf(hereA, hereB, sceneA, sceneB, otherA, otherB, w);
     [branch] if (!(hasA || hasB))
     {
         // Names and marks over what is in the scene, or an effect that isn't in the pictures without interface, are XeFG's to make
         const float along = lerp(strays(seenA, sceneA, seenB, sceneB, moved), strays(flowA, otherA, flowB, otherB, flow), w[1]);
 #ifdef MADE
+#if VARIANT == 12
+        return float3(1.0f, 0.0f, 0.0f);
+#endif
         float gap = hole(scene, own, stillA, stillB);
         [branch] if (gap > 0.0f)
             gap *= 1.0f - follows(stillA, stillB, moved, q.later);
@@ -327,6 +334,9 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
     // It may show in one of them alone: over a scene of its color it can't be told, as a dark panel over what is black
     const float3 over = stillOver(q, stillA, hereA, hasA, stillB, hereB, hasB, scene, own);
 #ifdef MADE
+#if VARIANT == 13
+    return float3(1.0f, 0.0f, 0.0f);
+#endif
     return lerp(over, own, hole(over, own, stillA, stillB));
 #else
     return over;
