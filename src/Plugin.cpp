@@ -1556,8 +1556,8 @@ namespace
 				api->SameLine();
 				api->Text(fnLabel.c_str());
 				HelpMarker(envLocked
-					? "Overridden by XEFG_FAST_NETWORKS_D3D12 environment variable. Same image. Only for DP4A Performance. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies immediately."
-					: "Same image. Only for DP4A Performance. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies immediately.");
+					? "Overridden by XEFG_FAST_NETWORKS_D3D12 environment variable. Same image. For DP4A Performance, and for the XMX model with the setting below. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies immediately."
+					: "Same image. For DP4A Performance, and for the XMX model with the setting below. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies immediately.");
 			}
 
 			// 3f. Model 16's networks by DP4A Performance's kernels
