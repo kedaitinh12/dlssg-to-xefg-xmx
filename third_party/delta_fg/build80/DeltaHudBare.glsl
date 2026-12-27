@@ -6,6 +6,7 @@
 // MADE: by the images that DeltaHudMade.comp makes where the game gives none. How much is known of the scene is in their alphas
 layout(set = 0, binding = 3) uniform texture2D bareA;
 layout(set = 0, binding = 4) uniform texture2D bareB;
+#define VARIANT 0
 #include "DeltaHudApart.glsl"
 #define LINEAR(from, to, x) clamp(((x) - (from)) * (1.0 / ((to) - (from))), 0.0, 1.0)
 float most(vec3 v) { return max(max(v.x, v.y), v.z); }
@@ -152,19 +153,28 @@ float hole(vec3 color, vec3 own, vec3 stillA, vec3 stillB)
 // Whether a pixel shows the scene in one of the real frames at least: what is seen there is in the other frame's image without interface, where
 // the scene goes to or comes from, and it isn't the same in both, as interface is. Next to a panel, what is made of the scene is none of the
 // colors of these frames either, but there's no hole: what comes from under the panel is only seen in one of them, and what XeFG makes there is
-// a copy of the panel's rim. This mod's own. at: the pixel, and way: how far the scene goes there from the one frame to the other, both in the
-// images' coordinates
-float follows(vec3 stillA, vec3 stillB, vec2 at, vec2 way)
+// a copy of the panel's rim. This mod's own. moved: where the warps by the motion vectors read
+float follows(vec3 stillA, vec3 stillB, vec4 moved, float later)
 {
-    const float offA = most(abs(stillA - textureLod(sampler2D(bareB, bilinear), at + way, 0.0).xyz));
-    const float offB = most(abs(stillB - textureLod(sampler2D(bareA, bilinear), at - way, 0.0).xyz));
+    const vec2 way = moved.zw - moved.xy, here = moved.xy + later * way;
+    const vec4 thereB = textureLod(sampler2D(bareB, bilinear), here + way, 0.0), thereA = textureLod(sampler2D(bareA, bilinear), here - way, 0.0);
+#if VARIANT == 1 || VARIANT == 3
+    const float offA = thereB.w < 0.9 ? 1.0 : most(abs(stillA - thereB.xyz));
+    const float offB = thereA.w < 0.9 ? 1.0 : most(abs(stillB - thereA.xyz));
+#else
+    const float offA = most(abs(stillA - thereB.xyz));
+    const float offB = most(abs(stillB - thereA.xyz));
+#endif
+#if VARIANT == 2 || VARIANT == 3
+    if (behindHas < 0.9) return 0.0;
+#endif
     return LINEAR(0.1, 0.05, min(offA, offB)) * LINEAR(0.01, 0.03, most(abs(stillA - stillB)));
 }
 #endif
 
-// A pixel, at. moved: where the warps by the motion vectors read, and flow: by the optical flow, in their images' coordinates. hereA and hereB:
+// A pixel. moved: where the warps by the motion vectors read, and flow: by the optical flow, in their images' coordinates. hereA and hereB:
 // the images without interface, unmoved. What each of the warps found in the shown images, XeFG's weights, and the color that they make
-vec3 hudBare(vec2 at, vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 detail, vec3 stillA, vec3 stillB,
+vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 detail, vec3 stillA, vec3 stillB,
     vec3 seenA, vec3 seenB, vec3 flowA, vec3 flowB, float w[5], vec3 own, bool stays, bool alone)
 {
 #ifdef MADE
@@ -187,7 +197,7 @@ vec3 hudBare(vec2 at, vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, 
     if (!(hasA || hasB))
     {
         float gap = hole(scene, own, stillA, stillB);
-        if (gap > 0.0) gap *= 1.0 - follows(stillA, stillB, at, moved.zw - moved.xy);
+        if (gap > 0.0) gap *= 1.0 - follows(stillA, stillB, moved, pc.flowStep.w / (1.0 + pc.flowStep.w));
         return mix(scene, own, max(along, max(LINEAR(0.8, 1.0, unknown), gap)));
     }
 #else

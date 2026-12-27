@@ -1715,8 +1715,8 @@
     },
     "DeltaQuadsMade": {
       "spv_file": "DeltaQuadsMade.spv",
-      "spv_sha256": "5aa47c3818c4fdeb92ba78a43c6c809a5ab060f199510334abc2379093f8ae68",
-      "bytes": 125256,
+      "spv_sha256": "6143f75ac97a8bcf4c1a08348db9bec602fe2b304db6a7f3f329e81ca7995cb1",
+      "bytes": 125496,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaCompositionQuads.comp",
@@ -1750,8 +1750,8 @@
     },
     "DeltaQuads16Made": {
       "spv_file": "DeltaQuads16Made.spv",
-      "spv_sha256": "0a7ce5e181809a1101c7b628b048e18f481653842caad1e5f7580e699a0e7337",
-      "bytes": 125204,
+      "spv_sha256": "8c86d53d99d5b1ebe0f76289c9916eb738b90d0b35737618c5ad3fb11f95c3b5",
+      "bytes": 125444,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaCompositionQuads.comp",
@@ -2488,8 +2488,8 @@
     },
     "DeltaQuadsMadeTurn": {
       "spv_file": "DeltaQuadsMadeTurn.spv",
-      "spv_sha256": "8e718bb0683cfd719dfecdd9554735ee9588caaa3f875561a62518595e0c8f4a",
-      "bytes": 132612,
+      "spv_sha256": "48e38bf25226eff5106febd5f9149812953316a409f55d2ce8ff3663b482e079",
+      "bytes": 132852,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaCompositionQuads.comp",
@@ -2965,8 +2965,8 @@
     },
     "DeltaQuads16MadeTurn": {
       "spv_file": "DeltaQuads16MadeTurn.spv",
-      "spv_sha256": "8f8b7dbeca6f1ca4b04eb0bc1fd62fddec604823203fb5b70ea2a52eab75ad15",
-      "bytes": 132520,
+      "spv_sha256": "bca74b4cc152baa510fce32e2d27778f2142fe429a32e408be04f8be2aa9dd3c",
+      "bytes": 132760,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaCompositionQuads.comp",
