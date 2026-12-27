@@ -917,12 +917,25 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 	double age = 0.0, perCount = 0.0;
 	if (const size_t at = said.find(mark); at != std::string::npos)
 		sscanf_s(said.c_str() + at + mark.size(), "%lf ms before in it, a count turns the view by %lf", &age, &perCount);
-	// The mouse is as old as the game made it and what the machine took to get the picture to the front
-	double is = 0.0;
-	const size_t pictures = (std::min)(game.shown.size(), size_t{ 60u });
-	for (size_t i = game.shown.size() - pictures; i < game.shown.size(); ++i)
-		is += (game.shown[i].at - game.shown[i].began + kLookAge) / static_cast<double>(pictures);
-	std::snprintf(detail, sizeof(detail), "%.0f ms old and %.6f a count. It is %.0f and %.6f", age, perCount, is, kLookPerCount);
+	// The mouse is as old as the game made it, its last move was then, and what the machine took to get the picture to the front, by the
+	// time that the front gives it
+	double is = 0.0, last = 0.0;
+	int pictures = 0;
+	const auto frames = Record(record);
+	for (size_t i = frames.size(); i-- > 0 && pictures < 60;)
+	{
+		if (frames[i].game == last)
+			continue;
+		last = frames[i].game;
+		const auto after = std::find_if(game.shown.begin(), game.shown.end(), [&](const auto& p) { return p.at > last; });
+		if (after == game.shown.begin())
+			continue;
+		is += last - std::prev(after)->began + kLookAge;
+		++pictures;
+	}
+	const double late = game.hand ? game.hand->Late() : 0.0;
+	is = is / (std::max)(pictures, 1) + late;
+	std::snprintf(detail, sizeof(detail), "%.0f ms old and %.6f a count. It is %.0f and %.6f, %.1f of it since the last move", age, perCount, is, kLookPerCount, late);
 	Check("how the view follows the mouse is found out", found && std::fabs(age - is) < 15.0 && std::fabs(perCount / kLookPerCount - 1.0) < 0.12, detail);
 	if (!found)
 	{
