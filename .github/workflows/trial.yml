@@ -5,6 +5,7 @@ on:
     branches: ["trial/slot-early"]
 permissions:
   contents: read
+  actions: read
 jobs:
   run:
     runs-on: windows-latest
