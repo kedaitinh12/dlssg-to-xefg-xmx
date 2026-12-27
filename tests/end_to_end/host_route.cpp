@@ -304,6 +304,15 @@ int main(int argc, char** argv)
 	}
 
 	const Library xefg(folder / "libxess_fg.dll"), xell(folder / "libxell.dll");
+	{
+		// The mod gets into it on a thread of its own, soon after it was loaded. OptiScaler takes longer than that until it uses it
+		const auto* const first = reinterpret_cast<const volatile uint8_t*>(reinterpret_cast<void*>(GetProcAddress(xefg.dll, "xefgSwapChainD3D12CreateContext")));
+		const uint8_t was = *first;
+		int tries = 0;
+		while (*first == was && tries < 200) Sleep(50), ++tries;
+		Sleep(200);
+		std::printf("the mod is in XeFG after %d ms\n", tries * 50);
+	}
 	Chain chain = nullptr;
 	void* latency = nullptr;
 	xefg("xefgSwapChainD3D12CreateContext", device.Get(), &chain);
