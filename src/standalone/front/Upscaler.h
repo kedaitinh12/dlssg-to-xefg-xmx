@@ -199,6 +199,7 @@ private:
 	std::unique_ptr<SrSteadier> steadier;
 	bool dull = false;    // no sharpener here
 	bool shaky = false;   // no steadier here
+	uint32_t steadied = 0u, hasty = 0u; // calls since one was made, and how often in a row it didn't last for 30
 	uint64_t last = 0u;   // GetTickCount64() of the last call
 	std::string instead; // why DittoSR runs although another one was asked for
 	std::vector<std::pair<std::shared_ptr<void>, uint64_t>> retired;
