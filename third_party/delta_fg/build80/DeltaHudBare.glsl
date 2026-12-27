@@ -187,7 +187,12 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     const vec3 otherA = textureLod(sampler2D(bareA, bilinear), flow.xy, 0.0).xyz, otherB = textureLod(sampler2D(bareB, bilinear), flow.zw, 0.0).xyz;
 #endif
     const bool hasA = apart(stillA, hereA), hasB = apart(stillB, hereB);
-    if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB))) return own;
+    if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB)))
+#if VARIANT == 11
+        return vec3(1.0, 0.0, 0.0);
+#else
+        return own;
+#endif
     // The unmoved frames have a large share under the interface and next to it, because it doesn't move: here only if the scene doesn't either
     const float unmoved = (1.0 - w[4]) * LINEAR(1.0, 0.5, (most(abs(hereA - hereB)) + 0.004) / (most(abs(sceneA - sceneB)) + 0.004));
     const vec3 scene = mix(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]), unmoved);
@@ -196,6 +201,9 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
 #ifdef MADE
     if (!(hasA || hasB))
     {
+#if VARIANT == 12
+        return vec3(1.0, 0.0, 0.0);
+#endif
         float gap = hole(scene, own, stillA, stillB);
         if (gap > 0.0) gap *= 1.0 - follows(stillA, stillB, moved, pc.flowStep.w / (1.0 + pc.flowStep.w));
         return mix(scene, own, max(along, max(LINEAR(0.8, 1.0, unknown), gap)));
@@ -206,6 +214,9 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     // It may show in one of them alone: over a scene of its color it can't be told, as a dark panel over what is black
     const vec3 over = stillOver(stillA, hereA, hasA, stillB, hereB, hasB, fine, detail, scene, pc.flowStep.w / (1.0 + pc.flowStep.w), own, stays, alone);
 #ifdef MADE
+#if VARIANT == 13
+    return vec3(1.0, 0.0, 0.0);
+#endif
     return mix(over, own, hole(over, own, stillA, stillB));
 #else
     return over;
