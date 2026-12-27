@@ -242,7 +242,9 @@ void BuiltChecks(BuiltGame& game, const std::wstring& motion, const Says& says, 
 	const bool played = made && play(16);
 	Check("super resolution takes the last pass's place", played && game.taken >= 15u && game.own <= 1u && game.wrong == 0u, counts());
 	upscale(false);
-	const bool after = play(12);
+	// The ini is read once a second, and on a fast machine twelve pictures can take less than that
+	const bool after = getenv("OLDWAIT") ? play(12) : says("super resolution: off") && play(6);
 	game.own = game.taken = game.wrong = 0u;
-	Check("switched off, the game's own is back", after && play(12) && game.own == 12u && game.taken == 0u && game.wrong == 0u, counts());
+	const bool back = after && play(12);
+	Check("switched off, the game's own is back", back && game.own == 12u && game.taken == 0u && game.wrong == 0u, counts());
 }

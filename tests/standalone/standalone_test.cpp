@@ -265,29 +265,6 @@ bool Went(HRESULT hr, const char* call, ID3D12Device* device)
 	if (SUCCEEDED(hr))
 		return true;
 	std::printf("the game's %s: 0x%08lx, its device: 0x%08lx\n", call, static_cast<unsigned long>(hr), static_cast<unsigned long>(device->GetDeviceRemovedReason()));
-	ComPtr<ID3D12DeviceRemovedExtendedData> data;
-	D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT crumbs{};
-	D3D12_DRED_PAGE_FAULT_OUTPUT fault{};
-	if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&data))))
-	{
-		if (SUCCEEDED(data->GetAutoBreadcrumbsOutput(&crumbs)))
-			for (auto* n = crumbs.pHeadAutoBreadcrumbNode; n; n = n->pNext)
-			{
-				const UINT at = n->pLastBreadcrumbValue ? *n->pLastBreadcrumbValue : 0u;
-				if (at == 0u || at == n->BreadcrumbCount)
-					continue;
-				std::printf("DRED list %s queue %s: %u of %u:", n->pCommandListDebugNameA ? n->pCommandListDebugNameA : "-", n->pCommandQueueDebugNameA ? n->pCommandQueueDebugNameA : "-", at, n->BreadcrumbCount);
-				for (UINT k = at > 6u ? at - 6u : 0u; k < n->BreadcrumbCount && k < at + 4u; ++k)
-					std::printf(" %d%s", static_cast<int>(n->pCommandHistory[k]), k + 1u == at ? "<" : "");
-				std::printf("\n");
-			}
-		if (SUCCEEDED(data->GetPageFaultAllocationOutput(&fault)))
-		{
-			std::printf("DRED fault at 0x%llx\n", static_cast<unsigned long long>(fault.PageFaultVA));
-			for (auto* n = fault.pHeadRecentFreedAllocationNode; n; n = n->pNext)
-				std::printf("DRED freed %s type %d\n", n->ObjectNameA ? n->ObjectNameA : "-", static_cast<int>(n->AllocationType));
-		}
-	}
 	return false;
 }
 
@@ -1504,12 +1481,6 @@ int main(int argc, char** argv)
 	ComPtr<ID3D12Debug> debug;
 	if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
 		debug->EnableDebugLayer();
-	ComPtr<ID3D12DeviceRemovedExtendedDataSettings> dred;
-	if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dred))))
-	{
-		dred->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-		dred->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-	}
 #ifdef VULKAN_GAME
 	if (vulkan && !stand_in::Start()) // before the standalone's hooks are there: a driver doesn't draw with the game's Direct3D
 	{
@@ -1866,7 +1837,7 @@ int main(int argc, char** argv)
 	if (within)
 	{
 		auto& built = static_cast<BuiltGame&>(*game);
-		period = std::clamp(1.35 * median, 33.0, 2000.0);
+		period = getenv("QUICK") ? 45.0 : std::clamp(1.35 * median, 33.0, 2000.0);
 		std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", median, period);
 		BuiltChecks(built, motion, [&](const char* text) { return until(120000.0, [&] { return Count(Text(hostLog), text) + Count(Text(log), text) >= 1u; }); },
 			[&](int pictures) { return play(pictures, nullptr); }, [&](bool on) { set(L"SuperResolution", on ? L"1" : L"0"); });
