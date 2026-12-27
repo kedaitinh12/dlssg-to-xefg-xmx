@@ -2,6 +2,7 @@
 
 #include <d3d12.h>
 #include <wrl/client.h>
+#include <utility>
 
 namespace scene_feed::snapshot
 {
@@ -77,6 +78,24 @@ inline void Record(ID3D12GraphicsCommandList* list, ID3D12Resource* src, ID3D12R
     list->CopyTextureRegion(&to,0,0,0,&from,nullptr);
     pair[0].Transition = {src,0,D3D12_RESOURCE_STATE_COPY_SOURCE,found};
     pair[1].Transition = {dst,0,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+    list->ResourceBarrier(2,pair);
+}
+
+// XeMFG: what Record kept, back into the game's texture
+inline void Restore(ID3D12GraphicsCommandList* list, ID3D12Resource* src, ID3D12Resource* kept,
+    D3D12_RESOURCE_STATES found) noexcept
+{
+    D3D12_RESOURCE_BARRIER pair[2]{};
+    pair[0].Transition = {src,0,found,D3D12_RESOURCE_STATE_COPY_DEST};
+    pair[1].Transition = {kept,0,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_SOURCE};
+    list->ResourceBarrier(2,pair);
+    D3D12_TEXTURE_COPY_LOCATION to{}, from{};
+    to.pResource = src;
+    from.pResource = kept;
+    to.Type = from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    list->CopyTextureRegion(&to,0,0,0,&from,nullptr);
+    std::swap(pair[0].Transition.StateBefore,pair[0].Transition.StateAfter);
+    std::swap(pair[1].Transition.StateBefore,pair[1].Transition.StateAfter);
     list->ResourceBarrier(2,pair);
 }
 }

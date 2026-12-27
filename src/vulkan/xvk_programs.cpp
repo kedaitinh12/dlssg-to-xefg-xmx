@@ -475,10 +475,10 @@ bool ProgramSet::InstallDeltaWarpFromDisk(
         std::filesystem::path deltaDir = programsDir / "vulkan" / "delta_fg";
         std::filesystem::path manifestPath = deltaDir / "manifest.json";
         std::vector<uint8_t> manifestBytes;
-        if (!ReadFileBytes(manifestPath, 64u * 1024u, manifestBytes)) {
+        if (!ReadFileBytes(manifestPath, VulkanPolicy::kDeltaManifestMaxBytes, manifestBytes)) {
             deltaDir = programsDir / "delta_fg";
             manifestPath = deltaDir / "manifest.json";
-            if (!ReadFileBytes(manifestPath, 64u * 1024u, manifestBytes)) {
+            if (!ReadFileBytes(manifestPath, VulkanPolicy::kDeltaManifestMaxBytes, manifestBytes)) {
                 outReason = "missing_manifest";
                 return false;
             }
@@ -598,10 +598,10 @@ bool ProgramSet::LoadOpticalFromDisk(std::string& outReason)
         auto deltaDir = programsDir / "vulkan" / "delta_fg";
         auto manifestPath = deltaDir / "manifest.json";
         std::vector<uint8_t> manifestBytes;
-        if (!ReadFileBytes(manifestPath, 64u * 1024u, manifestBytes)) {
+        if (!ReadFileBytes(manifestPath, VulkanPolicy::kDeltaManifestMaxBytes, manifestBytes)) {
             deltaDir = programsDir / "delta_fg";
             manifestPath = deltaDir / "manifest.json";
-            if (!ReadFileBytes(manifestPath, 64u * 1024u, manifestBytes)) {
+            if (!ReadFileBytes(manifestPath, VulkanPolicy::kDeltaManifestMaxBytes, manifestBytes)) {
                 outReason = "missing_manifest";
                 return false;
             }
@@ -693,6 +693,23 @@ bool ProgramSet::LoadOpticalFromDisk(std::string& outReason)
             loadedSet.sharpHudLoaded = optional(manifest.sharpHudShaders, VulkanPolicy::kSharpHudShaders, loadedSet.sharpHudShaders);
         if (manifest.hasModeShaders)
             loadedSet.modesLoaded = optional(manifest.modeShaders, VulkanPolicy::kModeShaders, loadedSet.modeShaders);
+        if (manifest.hasModel16Shaders)
+            loadedSet.model16Loaded = optional(manifest.model16Shaders, VulkanPolicy::kModel16Shaders, loadedSet.model16Shaders);
+        std::array<Program, VulkanPolicy::kTurnShaders> turned{};
+        if (manifest.hasTurnShaders && optional(manifest.turnShaders, VulkanPolicy::kTurnShaders, turned.data())) {
+            // Each one with the program that it goes in place of
+            const auto give = [&](Program* programs, const char* const* names, uint32_t count) {
+                for (uint32_t i = 0; i < count; ++i)
+                    for (uint32_t k = 0; k < VulkanPolicy::kTurnShaders; ++k)
+                        if (VulkanPolicy::TurnsFor(VulkanPolicy::kTurnShaderNames[k], names[i]))
+                            programs[i].turned = std::make_shared<const Program>(turned[k]);
+            };
+            give(loadedSet.shaders, VulkanPolicy::kOpticalShaderNames, 8u);
+            give(loadedSet.sharpHudShaders, VulkanPolicy::kSharpHudShaderNames, VulkanPolicy::kSharpHudShaders);
+            give(loadedSet.modeShaders, VulkanPolicy::kModeShaderNames, VulkanPolicy::kModeShaders);
+            give(loadedSet.model16Shaders, VulkanPolicy::kModel16ShaderNames, VulkanPolicy::kModel16Shaders);
+            loadedSet.turnsLoaded = true;
+        }
 
         loadedSet.loaded = true;
         {

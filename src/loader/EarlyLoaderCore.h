@@ -27,6 +27,7 @@ namespace EarlyLoader
 		bool found = false;
 		std::string fgNvngxReplacement;
 		std::string fgOutput;
+		std::string fgInput;
 		bool hasVulkanHooks = false;
 		bool vulkanHooks = true;
 		bool hasForceDred = false;
@@ -321,6 +322,10 @@ namespace EarlyLoader
 			{
 				config.fgOutput = detail::TrimAscii(value);
 			}
+			else if (key == "fginput" && section == "framegen")
+			{
+				config.fgInput = detail::TrimAscii(value);
+			}
 			else if (key == "vulkanhooks")
 			{
 				bool parsed = true;
@@ -341,6 +346,18 @@ namespace EarlyLoader
 			}
 		});
 		return config;
+	}
+
+	// Whether a picture without interface that comes with FGInput set to this is the game's own, given to nvngx, and not Streamline's, HUDfix's or
+	// another frame generation's. OptiScaler gives one of its own inputs' one and the same matrix for both ways between two frames, and a game that
+	// calls nvngx has one for each: that tells if the setting doesn't (after xefg-FakeMichau-tuned-by-Valarck, v16.1)
+	inline bool HudlessFromNvngx(std::string_view fgInput, bool oneMatrix)
+	{
+		const std::string input = detail::ToLowerAscii(fgInput);
+		for (const char* other : { "dlssg", "upscaler", "fsrfg", "fsrfg30", "xefg" })
+			if (input == other)
+				return false;
+		return input == "nvngxfg" || !oneMatrix;
 	}
 
 	inline IniSectionValues ParseIniSection(const std::filesystem::path& iniPath, std::string_view targetSection)

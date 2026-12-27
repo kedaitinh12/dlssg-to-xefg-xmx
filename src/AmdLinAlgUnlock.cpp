@@ -57,7 +57,8 @@ namespace
 	std::atomic<LoadLibraryExWFn> gOrigLoadLibraryExW{ nullptr };
 	std::atomic<bool> gLoadLibraryHookInstalled{ false };
 	std::atomic<bool> gRedirectActive{ false };
-	std::atomic<AmdLinAlgUnlock::LoadLibraryObserver> gObserver{ nullptr };
+	std::atomic<AmdLinAlgUnlock::LoadLibraryObserver> gObservers[4]{};
+	std::atomic<AmdLinAlgUnlock::LoadLibraryRedirect> gRedirect{ nullptr };
 
 	std::atomic_flag gOpenAdapterPatched = ATOMIC_FLAG_INIT;
 	std::atomic_flag gRedirectLogged = ATOMIC_FLAG_INIT;
@@ -460,15 +461,23 @@ namespace
 			return loaded;
 		}
 
-		const HMODULE module = orig(path, file, flags);
+		std::wstring instead;
+		if (const auto redirect = gRedirect.load(std::memory_order_acquire); redirect && path && !(flags & kNotCode) && !tInside)
+		{
+			tInside = true;
+			instead = redirect(path);
+			tInside = false;
+		}
+		HMODULE module = instead.empty() ? nullptr : orig(instead.c_str(), file, flags);
+		if (!module)
+			module = orig(path, file, flags);
 		if (module && path && !(flags & kNotCode) && !tInside)
 		{
-			if (const auto obs = gObserver.load(std::memory_order_acquire))
-			{
-				tInside = true;
-				obs(path, module);
-				tInside = false;
-			}
+			tInside = true;
+			for (const auto& observer : gObservers)
+				if (const auto obs = observer.load(std::memory_order_acquire))
+					obs(path, module);
+			tInside = false;
 		}
 		return module;
 	}
@@ -638,6 +647,26 @@ void AmdLinAlgUnlock::Start(const char* caller)
 bool AmdLinAlgUnlock::RegisterLoadLibraryObserver(LoadLibraryObserver observer, std::string& why)
 {
 	std::lock_guard lock(HookInstallMutex());
-	gObserver.store(observer, std::memory_order_release);
+	bool there = false;
+	for (const auto& o : gObservers)
+		there |= o.load(std::memory_order_relaxed) == observer;
+	for (auto& o : gObservers)
+		if (!there && !o.load(std::memory_order_relaxed))
+		{
+			o.store(observer, std::memory_order_release);
+			there = true;
+		}
+	if (!there)
+	{
+		why = "Too many LoadLibraryExW observers";
+		return false;
+	}
+	return EnsureLoadLibraryHookLocked(why);
+}
+
+bool AmdLinAlgUnlock::SetLoadLibraryRedirect(LoadLibraryRedirect redirect, std::string& why)
+{
+	std::lock_guard lock(HookInstallMutex());
+	gRedirect.store(redirect, std::memory_order_release);
 	return EnsureLoadLibraryHookLocked(why);
 }

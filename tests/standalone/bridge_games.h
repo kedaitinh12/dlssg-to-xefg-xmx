@@ -383,7 +383,7 @@ private:
 };
 
 // In its depth near is 1, as in most of Unity's
-class BridgeGame12 final : public BridgeGame, public DebugMessages
+class BridgeGame12 : public BridgeGame, public DebugMessages
 {
 public:
 	~BridgeGame12() override { Wait(done); }
@@ -442,7 +442,7 @@ public:
 			return false;
 		const auto chainDesc = ChainDesc(w, h);
 		ComPtr<IDXGISwapChain1> c;
-		return SUCCEEDED(factory->CreateSwapChainForHwnd(queue.Get(), window, &chainDesc, nullptr, nullptr, &c)) && SUCCEEDED(c.As(&chain)) && bridge.Open("D3D12", device.Get()) && Targets(w, h);
+		return SUCCEEDED(factory->CreateSwapChainForHwnd(queue.Get(), window, &chainDesc, nullptr, nullptr, &c)) && SUCCEEDED(c.As(&chain)) && Ready() && Targets(w, h);
 	}
 	bool Frame(int x) override
 	{
@@ -495,13 +495,7 @@ public:
 		barriers({ { scene.Get(), 0, D3D12_RESOURCE_STATE_RENDER_TARGET, kRead }, { velocity.Get(), 0, D3D12_RESOURCE_STATE_RENDER_TARGET, kRead },
 			{ depth.Get(), 0, D3D12_RESOURCE_STATE_DEPTH_WRITE, kRead }, { output.Get(), 0, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS } });
 
-		bridge.call->Set("Color", scene.Get());
-		bridge.call->Set("Depth", depth.Get());
-		bridge.call->Set("MotionVectors", velocity.Get());
-		bridge.call->Set("Output", output.Get());
-		bridge.call->Set("ExposureTexture", static_cast<ID3D12Resource*>(nullptr));
-		bridge.call->Set("Opti.Hudless", without.Get());
-		bridge.Evaluate(list.Get(), rw, rh, jitter, true, false, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		Upscale(i, jitter);
 
 		barriers({ { output.Get(), 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE }, { without.Get(), 0, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST },
 			{ buffers[i].Get(), 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST } });
@@ -530,7 +524,20 @@ public:
 		return SUCCEEDED(chain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0)) && Targets(w, h);
 	}
 
-private:
+protected:
+	// What makes the picture's size of the scene's: `output` is to be written, on the list
+	virtual bool Ready() { return bridge.Open("D3D12", device.Get()); }
+	virtual bool Sized() { return bridge.Camera(list.Get(), rw, rh, width, height, 2 | 8 | 64); }
+	virtual void Upscale(UINT, std::pair<float, float> jitter)
+	{
+		bridge.call->Set("Color", scene.Get());
+		bridge.call->Set("Depth", depth.Get());
+		bridge.call->Set("MotionVectors", velocity.Get());
+		bridge.call->Set("Output", output.Get());
+		bridge.call->Set("ExposureTexture", static_cast<ID3D12Resource*>(nullptr));
+		bridge.call->Set("Opti.Hudless", without.Get());
+		bridge.Evaluate(list.Get(), rw, rh, jitter, true, false, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	}
 	bool Targets(UINT w, UINT h)
 	{
 		width = w;
@@ -567,7 +574,7 @@ private:
 		view.Format = DXGI_FORMAT_D32_FLOAT;
 		view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
 		device->CreateDepthStencilView(depth.Get(), &view, depthHeap->GetCPUDescriptorHandleForHeapStart());
-		return bridge.Camera(list.Get(), rw, rh, w, h, 2 | 8 | 64);
+		return Sized();
 	}
 	bool Wait(UINT64 value)
 	{
@@ -593,18 +600,20 @@ private:
 };
 
 // What the generator gets: the game's motion and depth, and the picture that it shows without the panel
-template <class Find, class Play>
-void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find, const Play& play)
+// quickly: the same as play, at a pace at which super resolution goes on from one picture to the next
+template <class Find, class Play, class Quickly>
+void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find, const Play& play, const Quickly& quickly)
 {
 	const bool found = find();
 	Check("the depth and the motion vectors of the bridge's calls are taken", found, std::to_string(game.bridge.calls) + " calls");
 	if (!found || !play(24))
 		return;
 	int wall = 0, wallRight = 0, under = 0, underRight = 0, flat = 0, flatRight = 0, beside = 0, same = 0, covered = 0, differ = 0;
-	std::string wrong;
+	std::string wrong, off;
 	const auto look = [&] {
 		wall = wallRight = under = underRight = flat = flatRight = beside = same = covered = differ = 0;
 		wrong.clear();
+		off.clear();
 		std::istringstream in(Text(motion));
 		std::string line;
 		while (std::getline(in, line))
@@ -635,7 +644,12 @@ void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find
 					wrong += " " + line;
 			}
 			if (read == 11 && y > static_cast<float>(game.height) * 0.7f + 8.0f)
-				++flat, flatRight += std::abs(c[0] - 16) < 10 && std::abs(c[1] - 32) < 10 && std::abs(c[2] - 64) < 10;
+			{
+				const bool right = std::abs(c[0] - 16) < 10 && std::abs(c[1] - 32) < 10 && std::abs(c[2] - 64) < 10;
+				++flat, flatRight += right;
+				if (!right && off.size() < 200u)
+					off += " " + line;
+			}
 		}
 	};
 	look();
@@ -648,19 +662,28 @@ void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find
 	Check("the generator has the picture without the interface", covered >= 4 && differ * 4 >= covered * 3 && underRight * 4 >= under * 3, share(differ, covered) + " places of the panel, motion " +
 		share(underRight, under));
 	Check("it is the same picture the same way up", beside >= 60 && same == beside, share(same, beside));
-	Check("what the game shows is what came out of the call", flat >= 20 && flatRight * 20 >= flat * 19, share(flatRight, flat));
+	Check("what the game shows is what came out of the call", flat >= 20 && flatRight * 20 >= flat * 19, share(flatRight, flat) + off);
 	Check("every call was answered, and the game's state is its own", game.bridge.refused == 0u && game.broken == 0u, std::to_string(game.bridge.refused) + " refused, " + std::to_string(game.broken) +
 		" broken of " + std::to_string(game.bridge.calls));
-	const auto quality = [&](const BridgeGame::Way& way, BridgeGame::Quality& q) { return game.Begin(way) && play(16) && game.End(q); };
+	const auto quality = [&](const BridgeGame::Way& way, BridgeGame::Quality& q) { return game.Begin(way) && quickly(16) && game.End(q); };
 	BridgeGame::Quality still, stillWrong, moving, movingWrong;
 	if (game.Measures())
 	{
+		const double began = Now();
 		const bool all = quality({ 0 }, still) && quality({ 0, -1.0f }, stillWrong) && quality({ 5 }, moving) && quality({ 5, 1.0f, -1.0f }, movingWrong);
 		const auto said = [](const BridgeGame::Quality& q, const char* other, double decibels) {
 			char text[128];
 			std::snprintf(text, sizeof(text), "%.1f dB, the small picture stretched %.1f dB, %s %.1f dB", q.upscaled, q.plain, other, decibels);
 			return std::string(text);
 		};
+		// It starts anew behind half a second without a picture (kPauseMs in Upscaler.h), and then has nothing to find fine lines with
+		if (const double each = (Now() - began) / 64.0; all && each > 450.0)
+		{
+			const std::string slow = "a picture takes the game " + std::to_string(static_cast<int>(each)) + " ms here";
+			NotRun("super resolution of a still scene finds its fine lines", slow);
+			NotRun("and with the camera moving it keeps them", slow);
+			return;
+		}
 		Check("super resolution of a still scene finds its fine lines", all && still.upscaled > still.plain + 4.0 && still.upscaled > stillWrong.upscaled + 8.0,
 			said(still, "with the offsets the wrong way round", stillWrong.upscaled));
 		Check("and with the camera moving it keeps them", all && moving.upscaled > moving.plain + 1.0 && moving.upscaled > movingWrong.upscaled + 8.0,

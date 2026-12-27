@@ -26,10 +26,12 @@ struct Api
 	bool Load(const std::wstring& folder) noexcept
 	{
 		// The loader asks for the upscaler by its name alone, and gets the one that is loaded. They stay loaded
-		LoadLibraryExW((folder + L"amd_fidelityfx_upscaler_dx12.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+		const bool one = folder.ends_with(L".dll");
+		if (!one)
+			LoadLibraryExW((folder + L"amd_fidelityfx_upscaler_dx12.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
 		for (const wchar_t* const file : { L"amd_fidelityfx_loader_dx12.dll", L"amd_fidelityfx_dx12.dll", L"amd_fidelityfx_upscaler_dx12.dll" })
 		{
-			const HMODULE dll = LoadLibraryExW((folder + file).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+			const HMODULE dll = LoadLibraryExW((one ? folder : folder + file).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
 			if (!dll)
 				continue;
 			create = reinterpret_cast<decltype(create)>(GetProcAddress(dll, "ffxCreateContext"));

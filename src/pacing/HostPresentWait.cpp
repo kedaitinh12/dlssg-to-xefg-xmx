@@ -1089,4 +1089,9 @@ StatusSnapshot GetStatusSnapshot() noexcept
 	snap.p99Ms = stats.p99Ms;
 	return snap;
 }
+
+bool Paces() noexcept
+{
+	return State().pacingEnabled.load(std::memory_order_acquire);
+}
 } // namespace Pacing::HostPresentWait

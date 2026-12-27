@@ -31,9 +31,17 @@ namespace D3d12ColumnPolicy
 		return static_cast<uint64_t>(w + 1u) * static_cast<uint64_t>(h) * 8ull;
 	}
 
+	// Of the splat by columns, which goes by 16x8
 	inline constexpr void SplatDispatchGroups(uint32_t w, uint32_t h, uint32_t& outGx, uint32_t& outGy) noexcept
 	{
 		outGx = (w + 15u) / 16u;
+		outGy = (h + 7u) / 8u;
+	}
+
+	// The least of XeFG's own, which goes by 8x8
+	inline constexpr void StockSplatDispatchGroups(uint32_t w, uint32_t h, uint32_t& outGx, uint32_t& outGy) noexcept
+	{
+		outGx = (w + 7u) / 8u;
 		outGy = (h + 7u) / 8u;
 	}
 
@@ -404,9 +412,9 @@ namespace D3d12ColumnPolicy
 				return {false, "not_learned"};
 			if (state_ != SplatState::Cleared || !hasActiveSlot_)
 				return {false, "not_cleared"};
-			uint32_t expGx = 0, expGy = 0;
-			SplatDispatchGroups(in.outW, in.outH, expGx, expGy);
-			if (in.groupX != expGx || in.groupY != expGy || in.groupZ != 1u)
+			uint32_t needX = 0, needY = 0;
+			StockSplatDispatchGroups(in.outW, in.outH, needX, needY);
+			if (in.groupX < needX || in.groupY < needY || in.groupZ != 1u)
 				return {false, "groups"};
 			if (!in.ringHasSlot)
 				return {false, "ring_full"};
@@ -473,15 +481,17 @@ namespace D3d12ColumnPolicy
 			}
 
 			const OpticalD3d12Policy::DispatchArgs splatArgs{in.groupX, in.groupY, in.groupZ};
+			OpticalD3d12Policy::DispatchArgs colsArgs{0u, 0u, 1u};
+			SplatDispatchGroups(in.outW, in.outH, colsArgs.x, colsArgs.y);
 			ring.WriteSplatInitial(activeSlot_, splatArgs);
 			armedSplatStockArgs_ = splatArgs;
-			armedSplatColsArgs_ = splatArgs;
+			armedSplatColsArgs_ = colsArgs;
 			state_ = SplatState::Splatted;
 
 			act.replace = true;
 			act.slot = activeSlot_;
 			act.splatStockArgs = splatArgs;
-			act.splatColsArgs = splatArgs;
+			act.splatColsArgs = colsArgs;
 			act.reason = "ok";
 			return act;
 		}

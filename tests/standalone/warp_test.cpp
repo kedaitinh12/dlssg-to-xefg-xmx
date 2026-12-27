@@ -75,8 +75,10 @@ struct Game
 	int frames = 2;
 	bool driven = true;                           // by the mouse at all
 	double late = 0.0;                            // seconds that some of the pictures come later than their mouse has them, on average. 30 ms at most
+	double held = 0.0;                            // the share of the pictures that come 5 to 35 ms later than their mouse has them
 	double stutter = 0.0;                         // the share of the pictures that the game shows 30 to 70 ms late, long after it had their mouse
 	int unread = 0;                               // frames that are shown before the graphics card has the turn of their picture
+	double glide = 0.0;                           // seconds that the camera goes on for after the mouse
 	double takenAt = 1e9;                         // seconds after which the view goes its own way, with the hand still on the mouse
 };
 
@@ -84,7 +86,7 @@ struct Outcome
 {
 	bool ready = false;
 	double readyAfter = 0.0;  // seconds
-	double age = 0.0, perCount = 0.0;
+	double age = 0.0, perCount = 0.0, glide = 0.0;
 	double before = 0.0, after = 0.0; // how far a frame is off, on average, in radians: as it is and turned
 	double turned = 0.0;              // by how much it was turned, on average
 	double steps = 0.0;               // of the shown view from frame to frame against the hand's own, on average, as a share
@@ -92,6 +94,7 @@ struct Outcome
 	int trust = 0;
 	int lost = 0;                     // how often it didn't know any more
 	double known = 0.0;               // the share of the pictures that it knew in, once it did
+	double weak = 0.0;                // and that it turned by less than 0.85 of what was missing
 	double wrong = 0.0;               // seconds that it went on for after the view was taken from the mouse
 };
 
@@ -113,6 +116,10 @@ Outcome Play(const Game& g, double seconds, uint32_t seed)
 		yaw[i] = yaw[i - 1u] + (g.driven && t < g.takenAt ? d.x * scale(t) : 0.0) + (t < g.takenAt ? g.drift : 0.4 * std::sin(t * 1.7)) * 0.001;
 		pitch[i] = pitch[i - 1u] + (g.driven && t < g.takenAt ? d.y * scale(t) * g.ratio : 0.0);
 	}
+	if (g.glide > 0.0)
+		for (std::vector<double>* const v : { &yaw, &pitch })
+			for (size_t i = 1u; i < v->size(); ++i)
+				(*v)[i] = (*v)[i - 1u] + ((*v)[i] - (*v)[i - 1u]) * (1.0 - std::exp(-0.001 / g.glide));
 	const auto kicked = [&](double t) { return -g.recoil * (std::max)(0.0, 1.0 - std::fmod(t, 0.5) * 5.0); };
 	const auto view = [&](const std::vector<double>& v, double t) { return v[static_cast<size_t>(std::clamp(t * 1000.0, 0.0, static_cast<double>(v.size() - 1u)))]; };
 
@@ -140,6 +147,8 @@ Outcome Play(const Game& g, double seconds, uint32_t seed)
 		double has = at - stuck - g.age - noise(rng) * g.ageJitter; // the moment of the mouse in this picture
 		if (g.late > 0.0)
 			has -= (std::min)(-g.late * std::log(1.0 - std::uniform_real_distribution<double>(0.0, 1.0)(rng)), 0.03);
+		if (std::uniform_real_distribution<double> one(0.0, 1.0); g.held > 0.0 && one(rng) < g.held)
+			has -= 0.005 + 0.03 * one(rng);
 		handOver(at + 0.004);
 		if (any)
 		{
@@ -149,6 +158,7 @@ Outcome Play(const Game& g, double seconds, uint32_t seed)
 				look.Observe(*mouse, Ticks(before), Ticks(at), t);
 				o.lost += knew && !look.Ready();
 				o.known += look.Ready();
+				o.weak += o.ready && look.Missing(1.0, { 1.0, 0.0 }).right - look.Missing(1.0, {}).right < 0.85 * g.perCount;
 				seenSince += knew || look.Ready() || o.ready;
 				if (at > g.takenAt && look.Ready())
 					o.wrong = at - g.takenAt;
@@ -163,7 +173,7 @@ Outcome Play(const Game& g, double seconds, uint32_t seed)
 				handOver(shown);
 				if (g.unread != 0 && i == g.unread + 1)
 					observe();
-				const Counts now = mouse->Now(Ticks(shown));
+				const Counts now = look.Now(*mouse, Ticks(shown));
 				const Turn w = Limited(i <= g.unread ? look.Ahead(*mouse, Ticks(before), Ticks(at), share, now) : look.Missing(share, now), WarpLimits{});
 				if (hand.Still(shown - 0.25, shown))
 					o.still = (std::max)(o.still, std::hypot(w.right, w.down));
@@ -207,16 +217,139 @@ Outcome Play(const Game& g, double seconds, uint32_t seed)
 	}
 	o.steps = stepAll > 0.0 ? stepOff / stepAll : 0.0;
 	o.known = seenSince != 0u ? o.known / static_cast<double>(seenSince) : 0.0;
+	o.weak = seenSince != 0u ? o.weak / static_cast<double>(seenSince) : 0.0;
 	o.age = look.AgeSeconds();
+	o.glide = look.GlideSeconds();
 	o.perCount = look.PerCount();
 	o.trust = look.Trust();
 	return o;
 }
 
+// A thumb on a gamepad's right stick, a thousand times a second: it is pushed to a side for a while, all the way or not, let go, thrown over
+struct Thumb
+{
+	std::vector<Counts> is; // from -1 to 1
+	Thumb(double seconds, uint32_t seed)
+	{
+		std::mt19937 rng(seed);
+		std::uniform_real_distribution<double> any(0.0, 1.0);
+		std::normal_distribution<double> noise(0.0, 1.0);
+		Counts at, want, shake;
+		double left = 0.0, quick = 0.05;
+		for (int ms = 0; ms < static_cast<int>(seconds * 1000.0); ++ms)
+		{
+			if (--left <= 0.0)
+			{
+				const double kind = any(rng), push = kind < 0.3 ? 0.0 : kind < 0.6 ? 1.0 : 0.3 + 0.6 * any(rng), way = (any(rng) < 0.5 ? 0.0 : 3.14159265) + noise(rng) * 0.35;
+				want = { std::cos(way) * push, std::sin(way) * push };
+				left = 120.0 + any(rng) * 900.0;
+				quick = 1.0 / (10.0 + any(rng) * 25.0);
+			}
+			shake = shake + (Counts{ noise(rng) * 0.05, noise(rng) * 0.05 } - shake) * 0.02;
+			at = at + (want + shake * (want.x != 0.0 ? 1.0 : 0.0) - at) * quick;
+			is.push_back(at * (1.0 / (std::max)(1.0, std::hypot(at.x, at.y))));
+		}
+	}
+	Counts At(double t) const { return is[static_cast<size_t>(std::clamp(t * 1000.0, 0.0, static_cast<double>(is.size() - 1u)))]; }
+};
+
+// What a game makes of it
+struct StickGame
+{
+	double fps = 60.0, age = 0.05;
+	double dead = 0.2, curve = 1.0, most = 3.0;   // of the stick, the power of what is left, radians a second
+	double glide = 0.0, gathers = 0.0;            // seconds; how much quicker it gets by half a second of a stick that is pushed all the way
+	int frames = 2;
+	double held = 0.0;                            // as in Game
+	bool driven = true;
+};
+
+Outcome Play(const StickGame& g, double seconds, uint32_t seed)
+{
+	const Thumb thumb(seconds + 1.0, seed);
+	std::mt19937 rng(seed + 5u);
+	std::normal_distribution<double> noise(0.0, 1.0);
+	std::uniform_real_distribution<double> one(0.0, 1.0);
+	std::vector<double> yaw(static_cast<size_t>((seconds + 1.0) * 1000.0)), pitch(yaw.size());
+	double full = 0.0;
+	Counts turns;
+	for (size_t i = 1u; i < yaw.size(); ++i)
+	{
+		const Counts p = thumb.At(static_cast<double>(i) / 1000.0);
+		const double all = std::hypot(p.x, p.y), left = std::clamp((all - g.dead) / (1.0 - g.dead), 0.0, 1.0);
+		full = left > 0.95 ? full + 0.001 : 0.0;
+		const double each = all > 0.0 ? std::pow(left, g.curve) * g.most / all * (1.0 + g.gathers * std::clamp((full - 0.2) / 0.3, 0.0, 1.0)) : 0.0;
+		turns = turns + (Counts{ p.x * each, p.y * each * 0.6 } - turns) * (g.glide > 0.0 ? 0.001 / g.glide : 1.0);
+		yaw[i] = yaw[i - 1u] + (g.driven ? turns.x : 1.2 * std::sin(static_cast<double>(i) * 0.0017)) * 0.001;
+		pitch[i] = pitch[i - 1u] + (g.driven ? turns.y : 0.0) * 0.001;
+	}
+	const auto view = [&](const std::vector<double>& v, double t) { return v[static_cast<size_t>(std::clamp(t * 1000.0, 0.0, static_cast<double>(v.size() - 1u)))]; };
+	auto look = std::make_unique<InputLook>(kSecond);
+	Outcome o{};
+	double at = 0.2, before = 0.0, hasBefore = 0.0, polled = 0.0;
+	size_t n = 0u, since = 0u;
+	const auto poll = [&](double now) {
+		for (; polled + 0.001 <= now; polled += 0.004)
+			look->stick.Add(Ticks(polled + 0.0005), thumb.At(polled).x, thumb.At(polled).y);
+	};
+	while (at < seconds)
+	{
+		const double period = 1.0 / g.fps;
+		double has = at - g.age - noise(rng) * 0.002;
+		if (g.held > 0.0 && one(rng) < g.held)
+			has -= 0.005 + 0.03 * one(rng);
+		poll(at + 0.004);
+		if (before != 0.0)
+		{
+			const bool knew = look->Ready();
+			look->Observe(Ticks(before), Ticks(at), { view(yaw, has) - view(yaw, hasBefore) + noise(rng) * 0.0003, view(pitch, has) - view(pitch, hasBefore) + noise(rng) * 0.0003, true });
+			o.lost += knew && !look->Ready();
+			since += o.ready;
+			o.known += o.ready && look->Ready();
+			if (!o.ready && look->Ready())
+			{
+				o.ready = true;
+				o.readyAfter = at;
+			}
+			for (int i = 1; i <= g.frames; ++i)
+			{
+				const double share = static_cast<double>(i) / g.frames, shown = at + 0.004 + period * (i - 1) / g.frames;
+				poll(shown);
+				const Turn w = look->Ready() ? Limited(look->Missing(share, Ticks(shown)), WarpLimits{}) : Turn{};
+				bool rests = true;
+				for (double b = 0.0; b < 0.35 + 4.0 * g.glide && rests; b += 0.01)
+					rests = std::hypot(thumb.At(shown - b).x, thumb.At(shown - b).y) < 0.1;
+				if (rests)
+					o.still = (std::max)(o.still, std::hypot(w.right, w.down));
+				const double drawn = view(yaw, hasBefore) + (view(yaw, has) - view(yaw, hasBefore)) * share, want = view(yaw, shown);
+				if (at > seconds * 0.5 && std::fabs(want - drawn) < 0.1)
+				{
+					++n;
+					o.before += std::fabs(want - drawn);
+					o.after += std::fabs(want - drawn - w.right);
+				}
+			}
+		}
+		before = at;
+		hasBefore = has;
+		at += period * (1.0 + std::clamp(noise(rng), -2.5, 2.5) * 0.08);
+	}
+	if (n != 0u)
+	{
+		o.before /= static_cast<double>(n);
+		o.after /= static_cast<double>(n);
+	}
+	o.known = since != 0u ? o.known / static_cast<double>(since) : 0.0;
+	o.age = look->AgeSeconds();
+	o.glide = look->GlideSeconds();
+	o.perCount = look->PerCount();
+	return o;
+}
+
 void Print(const char* name, const Outcome& o)
 {
-	std::printf("%-34s ready %d after %4.1f s, age %5.1f ms, per count %8.6f, off %.4f -> %.4f rad, turned %.4f, steps off %.0f %%, still %.4f, trust %d, known %.0f %%, lost %d times\n", name, o.ready, o.readyAfter,
-		o.age * 1000.0, o.perCount, o.before, o.after, o.turned, o.steps * 100.0, o.still, o.trust, o.known * 100.0, o.lost);
+	std::printf("%-34s ready %d after %4.1f s, age %5.1f ms, per count %8.6f, off %.4f -> %.4f rad, turned %.4f, steps off %.0f %%, still %.4f, trust %d, known %.0f %%, lost %d times, glides %.0f ms\n", name, o.ready, o.readyAfter,
+		o.age * 1000.0, o.perCount, o.before, o.after, o.turned, o.steps * 100.0, o.still, o.trust, o.known * 100.0, o.lost, o.glide * 1000.0);
 }
 } // namespace
 
@@ -266,6 +399,100 @@ int main(int argc, char**)
 		for (auto& p : s)
 			p = { any(rng) * 16.0f, any(rng) * 9.0f, any(rng), any(rng) };
 		CHECK(!TurnOf(s, s.size(), focal).known); // everything goes its own way
+	}
+
+	// What the pictures before and behind a frame have beyond its edges
+	{
+		const double focal = Focal(1080.0, 1.03);
+		const Turn seen{ 0.04, -0.01, true };
+		const Beyond newer = BeyondOf(1920.0, 1080.0, ToNewer(seen, 0.25), focal), older = BeyondOf(1920.0, 1080.0, ToOlder(seen, 0.25), focal);
+		CHECK(newer.right > 45.0 && newer.left == 0.0 && newer.bottom == 0.0);
+		CHECK(older.left > 12.0 && older.left < 20.0 && older.right == 0.0 && older.top == 0.0);
+		const Beyond up = BeyondOf(1920.0, 1080.0, { 0.0, -0.01, true }, focal);
+		CHECK(up.top > 9.0 && up.bottom == 0.0 && up.left == 0.0 && up.right == 0.0);
+		CHECK(BeyondOf(1920.0, 1080.0, ToNewer(seen, 1.0), focal).right == 0.0); // the newer one itself
+		const Beyond both = Most(newer, older);
+		CHECK(both.right == newer.right && both.left == older.left);
+		// A place within that is in the picture: turned by as much the other way
+		for (const double y : { -500.0, 0.0, 500.0 })
+		{
+			const Turn by = ToNewer(seen, 0.25);
+			const Place in = Turned({ 960.0 + newer.right, y }, -by.right, -by.down, focal);
+			CHECK(in.x < 960.0 && in.x > 900.0);
+		}
+	}
+
+	// A hero seen from behind is held whole or not at all, and what is small or at the side is each pixel's own
+	{
+		const double focal = Focal(1080.0, 1.03);
+		std::mt19937 rng(5);
+		const Turn turn{ 0.02, 0.0, true };
+		const auto picture = [&](auto&& stands) {
+			std::array<MotionSample, Figure::kCells> s{};
+			for (uint32_t i = 0u; i < Figure::kCells; ++i)
+			{
+				const double x = (i % 32u + 0.5) * 60.0 - 960.0, y = (static_cast<double>(i / 32u) + 0.5) * 60.0 - 540.0;
+				const Place was = Turned({ x, y }, turn.right, turn.down, focal);
+				const int does = stands(i % 32u, i / 32u); // 0: turns with the view, 1: stands still, 2: goes its own way
+				const float vx = does == 1 ? 0.0f : static_cast<float>(was.x - x), vy = does == 1 ? 0.0f : static_cast<float>(was.y - y);
+				s[i] = { static_cast<float>(x), static_cast<float>(y), does == 2 ? vx * 0.4f : vx, does == 2 ? vy + 14.0f : vy };
+			}
+			return s;
+		};
+		const auto hero = [](uint32_t x, uint32_t y) { return x >= 13u && x < 19u && y >= 6u && y < 17u; };
+		std::uniform_real_distribution<double> chance(0.0, 1.0);
+		const auto counts = [&](const Figure& f) {
+			std::array<int, 4> n{}, out{};
+			for (uint32_t i = 0u; i < Figure::kCells; ++i)
+				++(hero(i % 32u, i / 32u) ? n : out)[static_cast<size_t>(f.At(i % 32u, i / 32u))];
+			return std::pair{ n, out };
+		};
+		{
+			// Four fifths of it stand still in each picture, other ones each time, and three places never do
+			Figure f;
+			for (int n = 0; n < 40; ++n)
+				f.Learn(picture([&](uint32_t x, uint32_t y) { return !hero(x, y) ? 0 : chance(rng) < 0.85 && !(y == 10u && x >= 14u && x < 17u) ? 1 : 2; }), nullptr, turn, focal);
+			const auto [in, out] = counts(f);
+			CHECK(in[static_cast<size_t>(Figure::Cell::Held)] >= 30 && in[static_cast<size_t>(Figure::Cell::AsItIs)] + in[static_cast<size_t>(Figure::Cell::Dropped)] <= 4);
+			CHECK(out[static_cast<size_t>(Figure::Cell::Held)] == 0 && out[static_cast<size_t>(Figure::Cell::Dropped)] == 0);
+			CHECK(f.At(15u, 10u) == Figure::Cell::Held); // a gap in it
+			const auto packed = f.Packed();
+			CHECK((packed[(10u * 32u + 15u) / 16u] >> ((10u * 32u + 15u) % 16u * 2u) & 3u) == static_cast<uint32_t>(Figure::Cell::Held));
+			// It runs now, and little of it matches
+			for (int n = 0; n < 40; ++n)
+				f.Learn(picture([&](uint32_t x, uint32_t y) { return !hero(x, y) ? 0 : y < 9u || chance(rng) < 0.3 ? 1 : 2; }), nullptr, turn, focal);
+			const auto [less, others] = counts(f);
+			CHECK(less[static_cast<size_t>(Figure::Cell::Held)] == 0 && less[static_cast<size_t>(Figure::Cell::Edge)] == 0 && less[static_cast<size_t>(Figure::Cell::Dropped)] >= 24);
+			CHECK(others[static_cast<size_t>(Figure::Cell::Held)] == 0);
+			// And it is gone: the scene is seen where it was
+			for (int n = 0; n < 40; ++n)
+				f.Learn(picture([](uint32_t, uint32_t) { return 0; }), nullptr, turn, focal);
+			CHECK(f.At(15u, 10u) == Figure::Cell::AsItIs && f.At(15u, 7u) == Figure::Cell::AsItIs);
+		}
+		Figure none, small, menu, car;
+		for (int n = 0; n < 40; ++n)
+		{
+			none.Learn(picture([](uint32_t, uint32_t) { return 0; }), nullptr, turn, focal);
+			small.Learn(picture([](uint32_t x, uint32_t y) { return (x == 15u || x == 16u) && y == 8u ? 1 : 0; }), nullptr, turn, focal); // a crosshair
+			menu.Learn(picture([](uint32_t, uint32_t y) { return y < 15u ? 1 : 0; }), nullptr, turn, focal);
+			car.Learn(picture([](uint32_t x, uint32_t y) { return y < 2u || y >= 12u || x < 2u || x >= 30u ? 1 : 0; }), nullptr, turn, focal);
+		}
+		const auto all = [](const Figure& f, Figure::Cell what) {
+			uint32_t n = 0u;
+			for (uint32_t i = 0u; i < Figure::kCells; ++i)
+				n += f.At(i % 32u, i / 32u) == what;
+			return n;
+		};
+		CHECK(all(none, Figure::Cell::AsItIs) == Figure::kCells && all(small, Figure::Cell::AsItIs) == Figure::kCells && all(menu, Figure::Cell::AsItIs) == Figure::kCells);
+		CHECK(car.At(16u, 15u) == Figure::Cell::Held && car.At(16u, 7u) == Figure::Cell::AsItIs); // the wheel, and not what is seen through the window
+		// What the pictures say counts where the motion has nothing of it
+		Figure shown;
+		std::array<float, Figure::kCells> pictures{};
+		for (uint32_t i = 0u; i < Figure::kCells; ++i)
+			pictures[i] = hero(i % 32u, i / 32u) ? 1.0f : -1.0f;
+		for (int n = 0; n < 40; ++n)
+			shown.Learn(picture([](uint32_t, uint32_t) { return 0; }), pictures.data(), turn, focal);
+		CHECK(shown.At(16u, 12u) == Figure::Cell::Held);
 	}
 
 	// Players and games
@@ -342,6 +569,104 @@ int main(int argc, char**)
 		if (print)
 			std::printf("with stutters: lost %d times in 16 games, known in %.1f %% of the pictures\n", lost, known * 100.0);
 		CHECK(lost <= 2 && known > 0.98);
+	}
+
+	// A machine that is behind: a quarter of the pictures come 5 to 35 ms later than their mouse. One at the end of a span is no miss of the calibration
+	{
+		int lost = 0;
+		double weak = 0.0, most = 0.0;
+		for (const double fps : { 17.0, 25.0, 40.0 })
+			for (uint32_t seed = 1u; seed <= 16u; ++seed)
+			{
+				Game g;
+				g.fps = fps;
+				g.held = 0.25;
+				const Outcome o = Play(g, 40.0, seed);
+				if (print && seed == 1u)
+					Print("a quarter 5 to 35 ms late", o);
+				lost += o.lost;
+				weak += o.weak / 48.0;
+				most = (std::max)(most, o.weak);
+			}
+		if (print)
+			std::printf("a quarter late: lost %d times in 48 games, turned by too little in %.1f %% of the pictures, %.1f %% at most\n", lost, weak * 100.0, most * 100.0);
+		CHECK(lost <= 2 && weak < 0.01 && most < 0.06);
+	}
+
+	// Games whose camera glides after the mouse. By a fixed turn for each count a frame would be turned too far and come back
+	{
+		double worst = 0.0;
+		for (const double glide : { 0.05, 0.1 })
+			for (uint32_t seed = 1u; seed <= 8u; ++seed)
+			{
+				Game g;
+				g.glide = glide;
+				const Outcome o = Play(g, 40.0, seed);
+				if (print && seed == 1u)
+					Print("the camera glides", o);
+				CHECK(o.ready && std::fabs(o.glide - glide) < 0.03);
+				CHECK(std::fabs(o.perCount / g.perCount - 1.0) < 0.15);
+				CHECK(o.steps < 0.35);
+				worst = (std::max)(worst, o.after / o.before);
+			}
+		if (print)
+			std::printf("gliding cameras: %.0f %% of what was off is left at most\n", worst * 100.0);
+		CHECK(worst < 0.4);
+	}
+
+	// A gamepad's right stick, in games that make different things of it
+	{
+		StickGame linear, gentle, glides, gathers, fast, late, other;
+		gentle.curve = 2.0;
+		glides.glide = 0.08;
+		gathers.gathers = 0.8;
+		fast.fps = 120.0;
+		fast.age = 0.025;
+		fast.frames = 4;
+		late.held = 0.25;
+		other.driven = false;
+		const struct { const char* name; StickGame game; double most, soon; } sticks[] = { { "a stick", linear, 0.2, 6.0 }, { "gently at first", gentle, 0.3, 6.0 }, { "the camera glides", glides, 0.35, 15.0 },
+			{ "it gathers speed", gathers, 0.3, 6.0 }, { "120 fps, 25 ms old, 4x", fast, 0.2, 6.0 }, { "a quarter 5 to 35 ms late", late, 0.9, 40.0 } };
+		for (const auto& s : sticks)
+			for (uint32_t seed = 1u; seed <= 6u; ++seed)
+			{
+				const Outcome o = Play(s.game, 40.0, seed);
+				if (print && seed == 1u)
+					Print(s.name, o);
+				CHECK(o.ready && o.readyAfter < s.soon);
+				CHECK(o.after < o.before * s.most);
+				CHECK(o.known > 0.9 && o.lost <= 1);
+				CHECK(o.still < 0.002);
+			}
+		for (uint32_t seed = 1u; seed <= 6u; ++seed)
+			CHECK(!Play(other, 40.0, seed).ready); // the view goes its own way
+
+		// The one that is used
+		InputLook look(kSecond);
+		look.mouse.Add(Ticks(1.0), 5.0, 0.0);
+		look.Observe(Ticks(1.0), Ticks(1.01), { 0.0, 0.0, true });
+		CHECK(!look.ByStick());
+		look.stick.Add(Ticks(1.2), 1.0, 0.0);
+		look.Observe(Ticks(1.19), Ticks(1.2), { 0.0, 0.0, true });
+		CHECK(!look.ByStick()); // the hand has just left the mouse
+		look.stick.Add(Ticks(1.4), 1.0, 0.0);
+		look.Observe(Ticks(1.39), Ticks(1.4), { 0.0, 0.0, true });
+		CHECK(look.ByStick());
+		look.mouse.Add(Ticks(1.5), 1.0, 0.0);
+		look.Observe(Ticks(1.49), Ticks(1.5), { 0.0, 0.0, true });
+		CHECK(look.ByStick());
+		look.mouse.Add(Ticks(1.8), 1.0, 0.0);
+		look.Observe(Ticks(1.79), Ticks(1.8), { 0.0, 0.0, true });
+		CHECK(!look.ByStick());
+
+		// The stick's track: nothing in the middle, all of it at the end, no longer than it is asked
+		CHECK(StickTrack::Pushed(0.1, 0.0).x == 0.0 && std::fabs(StickTrack::Pushed(1.0, 0.0).x - 1.0) < 1e-9 && StickTrack::Pushed(-0.5, 0.0).x < 0.0);
+		StickTrack track(kSecond);
+		track.Add(Ticks(1.0), 1.0, 0.0);
+		CHECK(std::fabs(track.At(Ticks(1.02)).x - 20.0) < 1e-6 && std::fabs(track.At(Ticks(2.0)).x - 50.0) < 1e-6);
+		track.Add(Ticks(1.02), 0.0, 0.0);
+		CHECK(std::fabs(track.At(Ticks(2.0)).x - 20.0) < 1e-6 && track.At(Ticks(0.5)).x == 0.0);
+		CHECK(std::fabs(track.At(Ticks(3.0), 4u).x - 20.0) < 1e-3 && track.At(Ticks(1.05), 4u).x < 5.0); // the gliding camera gets there as well, later
 	}
 
 	// The game's camera, as OptiScaler hands it on: the axes in the columns
@@ -507,6 +832,19 @@ int main(int argc, char**)
 		}
 	}
 
+	// The usual time and the long ones, of the last 128
+	{
+		WaitTimes t;
+		for (int i = 0; i < 15; ++i) t.Add(1.0);
+		CHECK(t.Usual() < 0.0 && t.Most() < 0.0);
+		t.Add(1.0);
+		CHECK(t.Usual() == 1.0 && t.Most() == 1.0);
+		for (int i = 0; i < 128; ++i) t.Add(i % 8 == 0 ? 5.0 : 0.25);
+		CHECK(t.Usual() == 0.25 && t.Most() == 5.0);
+		for (int i = 0; i < 128; ++i) t.Add(-0.01); // the two clocks are only so exact
+		CHECK(t.Usual() == 0.0 && t.Most() == 0.0);
+	}
+
 	// What is drawn stays within what can be
 	{
 		// As it is up to 0.072, then less and less of it, without a corner anywhere and never as much as 0.12
@@ -531,6 +869,50 @@ int main(int argc, char**)
 		for (int i = 0; i < 12; ++i)
 			share = f.Next(false, 8.0);
 		CHECK(share == 0.0);
+	}
+
+	// What is near: the limit over the distance, from the depth that the camera's matrix makes of it, for every way that games have the depth
+	{
+		const auto matrix = [](double one, double other, double along) { // the distances where the depth is 0 and 1
+			const double a = std::isinf(other) ? 1.0 : std::isinf(one) ? 0.0 : other / (other - one), b = std::isinf(other) ? -one : std::isinf(one) ? other : -one * a;
+			std::array<float, 16u> m{};
+			m[0] = 1.0f;
+			m[5] = 1.8f;
+			m[10] = static_cast<float>(a * along);
+			m[11] = static_cast<float>(along);
+			m[14] = static_cast<float>(b);
+			return m;
+		};
+		const auto of = [](const std::array<float, 16u>& m) {
+			float all[16];
+			std::copy(m.begin(), m.end(), all);
+			return PlanesOf(all);
+		};
+		constexpr double kFar = std::numeric_limits<double>::infinity();
+		for (const double along : { 1.0, -1.0 })
+			for (const auto& [one, other] : { std::pair{ 0.1, 1000.0 }, { 1000.0, 0.1 }, { 0.1, kFar }, { kFar, 0.1 }, { 10.0, kFar }, { 5000000.0, 10.0 } })
+			{
+				const auto m = matrix(one, other, along);
+				const Planes planes = of(m);
+				const double begin = (std::min)(one, other);
+				CHECK(std::fabs(planes.begin / begin - 1.0) < 1e-3 && planes.end > begin * 1000.0);
+				const double limit = begin * 7.5;
+				const Nearer n = NearerThan(limit, planes, one > other);
+				for (const double away : { 1.0, 2.0, 7.0, 7.5, 8.0, 30.0, 5000.0 })
+				{
+					const double z = begin * away * along, depth = (z * m[10] + m[14]) / (z * m[11]);
+					CHECK(std::fabs(depth * n.scale + n.base - 7.5 / away) < 0.004 * 7.5 / away + 2e-4);
+				}
+				CHECK(NearerThan(begin * 0.9, planes, one > other).scale == 0.0f && NearerThan(0.0, planes, one > other).scale == 0.0f);
+			}
+		CHECK(of({}).begin == 0.0); // no camera
+		auto broken = matrix(0.1, 1000.0, 1.0);
+		broken[14] = NAN;
+		CHECK(of(broken).begin == 0.0);
+		CHECK(of({ 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.01f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f }).begin == 0.0); // nothing gets smaller with the distance
+		CHECK(PlanesOf(0.0, 1000.0).begin == 0.0 && PlanesOf(1000.0, 0.1).begin == 0.1 && PlanesOf(3.4028234663852886e38, 0.1).begin == 0.1 && PlanesOf(0.1, 0.1).begin == 0.0);
+		CHECK(NearerThan(1.0, Planes{}, true).scale == 0.0f);
+		CHECK(ClampedNear(-5) == 0 && ClampedNear(75) == 75 && ClampedNear(1000000) == kNearLimits.back() && std::is_sorted(kNearLimits.begin(), kNearLimits.end()));
 	}
 
 	std::printf("warp_test: %d checks, %d failed\n", gChecks, gFailed);

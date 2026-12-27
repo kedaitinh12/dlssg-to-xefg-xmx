@@ -46,25 +46,21 @@ double CardLoad::Next(const LUID& adapter, int64_t now) noexcept
 			failed = true;
 			return busy;
 		}
-		nodes = (std::min)(static_cast<uint32_t>(q.QueryResult.AdapterInformation.NodeCount), kNodes);
+		nodes = (std::min)(static_cast<uint32_t>(q.QueryResult.AdapterInformation.NodeCount), EngineLoad::kEngines);
 	}
-	uint64_t most = 0u;
+	std::array<uint64_t, EngineLoad::kEngines> ran;
+	ran.fill(EngineLoad::kSilent);
 	for (uint32_t i = 0u; i < nodes; ++i)
 	{
 		q = {};
 		q.Type = D3DKMT_QUERYSTATISTICS_NODE;
 		q.AdapterLuid = adapter;
 		q.QueryNode.NodeId = i;
-		if (ask(&q) < 0)
-			continue;
-		const auto time = static_cast<uint64_t>(q.QueryResult.NodeInformation.GlobalInformation.RunningTime.QuadPart); // in 100 ns
-		most = (std::max)(most, asked != 0 && time > ran[i] ? time - ran[i] : 0u);
-		ran[i] = time;
+		if (ask(&q) >= 0)
+			ran[i] = static_cast<uint64_t>(q.QueryResult.NodeInformation.GlobalInformation.RunningTime.QuadPart);
 	}
-	if (asked != 0)
-		busy = (std::min)(1.0, static_cast<double>(most) * 1e-7 * static_cast<double>(TicksPerSecond()) / static_cast<double>(now - asked));
 	asked = now;
-	return busy;
+	return busy = engines.Next(ran, now, TicksPerSecond());
 }
 
 void CardLoad::Reset() noexcept { *this = {}; }
@@ -115,6 +111,8 @@ void Meter::Want(bool table, bool wants, bool test, const wchar_t* ini, uint32_t
 		text[0] = 0;
 	}
 	any.store(is, std::memory_order_relaxed);
+	if (!is)
+		Rest();
 	if (!wantsFile || file)
 		return;
 	try
@@ -166,7 +164,20 @@ void Meter::Arrived(const GamePicture& p) noexcept
 	}
 }
 
-void Meter::Look(const LUID& adapter) noexcept { busy.store(load.Next(adapter, Now()), std::memory_order_relaxed); }
+void Meter::Look(const LUID& adapter, uint32_t process) noexcept
+{
+	busy.store(load.Next(adapter, Now()), std::memory_order_relaxed);
+	std::scoped_lock guard(mutex);
+	if (On())
+		sensors.Start(adapter, process);
+}
+
+void Meter::Rest() noexcept
+{
+	std::scoped_lock guard(mutex);
+	sensors.Stop();
+	source.card = {};
+}
 
 void Meter::Click(int64_t at) noexcept
 {
@@ -192,6 +203,7 @@ void Meter::Frame(ShownFrame f, IDXGISwapChain3* surface, bool vsync) noexcept
 			for (const GamePicture& p : arrived)
 				numbers.Picture(p);
 			arrived.clear();
+			sensors.Latest(source.card);
 		}
 		UINT present = 0u;
 		f.present = SUCCEEDED(surface->GetLastPresentCount(&present)) ? present : 0u;
@@ -226,7 +238,7 @@ void Meter::Frame(ShownFrame f, IDXGISwapChain3* surface, bool vsync) noexcept
 	}
 }
 
-const char* Meter::Text(double makeMs, uint32_t frames) noexcept
+const char* Meter::Text(double makeMs, uint32_t frames, double waitsMs, double waitsMostMs) noexcept
 {
 	if (!on)
 		return nullptr;
@@ -262,8 +274,9 @@ const char* Meter::Text(double makeMs, uint32_t frames) noexcept
 			line("   mouse click to %s %.0f ms, %zu clicks\n", t.display ? "display" : "the call that shows it", t.clickMs, t.clicks);
 		if (makeMs > 0.0 && frames != 0u)
 			line("   %u generated in %.1f ms\n", frames, makeMs);
-		if (card >= 0.0)
-			line("Graphics card  %.0f %%\n", card * 100.0);
+		if (waitsMs >= 0.0)
+			line("   turned %.2f ms after the mouse was read, %.2f ms one time in ten\n", waitsMs, waitsMostMs);
+		line("%s", CardLines(card, source.card).c_str());
 		if (used != 0u && text[used - 1u] == '\n')
 			text[used - 1u] = 0;
 	}
@@ -280,6 +293,7 @@ void Meter::Stop() noexcept
 	file = nullptr;
 	on = wantsFile = false;
 	any.store(false, std::memory_order_relaxed);
+	Rest();
 	name[0] = 0;
 }
 

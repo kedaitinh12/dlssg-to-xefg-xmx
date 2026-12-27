@@ -4,13 +4,15 @@
 // Super resolution for games that have none: what upscales the picture that the scene feed takes out of the game (Scene.cpp), with the depth,
 // the motion vectors and the jitter that go with it. The feed asks an OptiScaler for that, through OptiFgAttach. 64-bit only.
 //
-// DittoSR is in the standalone. XeSS, FSR and DLSS come from their makers' dlls, if they are in the folder XeMFG-SR beside it.
+// DittoSR is in the standalone. XeSS, FSR and DLSS come from their makers' dlls, if they are in the folder XeMFG-SR beside it, and DLSS on Radeon
+// from OpenSR's.
 
 #include "../Dx12.h"
 
 #include "../../../third_party/scene_feed/optiscaler_plugin.h"
 
 #include <Windows.h>
+#include <d3d11.h>
 #include <d3d12.h>
 
 #include <atomic>
@@ -38,6 +40,36 @@ inline const char* NameOf(Sr sr) noexcept
 	return sr == Sr::Off ? "off" : sr == Sr::Ditto ? "DittoSR" : sr == Sr::Xess ? "XeSS" : sr == Sr::Fsr ? "FSR" : "DLSS";
 }
 
+// The formats that a view can't have
+inline DXGI_FORMAT ViewFormat(DXGI_FORMAT f) noexcept
+{
+	switch (f)
+	{
+	case DXGI_FORMAT_R32G8X24_TYPELESS:
+	case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+	case DXGI_FORMAT_R24G8_TYPELESS:
+	case DXGI_FORMAT_D24_UNORM_S8_UINT: return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+	case DXGI_FORMAT_R32_TYPELESS:
+	case DXGI_FORMAT_D32_FLOAT: return DXGI_FORMAT_R32_FLOAT;
+	case DXGI_FORMAT_R16_TYPELESS:
+	case DXGI_FORMAT_D16_UNORM: return DXGI_FORMAT_R16_UNORM;
+	case DXGI_FORMAT_R16G16_TYPELESS: return DXGI_FORMAT_R16G16_FLOAT;
+	case DXGI_FORMAT_R32G32_TYPELESS: return DXGI_FORMAT_R32G32_FLOAT;
+	case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+	case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
+	case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_UNORM;
+	case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_UNORM;
+	case DXGI_FORMAT_B8G8R8X8_TYPELESS: return DXGI_FORMAT_B8G8R8X8_UNORM;
+	default: return f;
+	}
+}
+
+// Pictures without the HDR flag that hold more than 0 to 1 all the same
+inline bool Float(DXGI_FORMAT f) noexcept
+{
+	return f == DXGI_FORMAT_R16G16B16A16_FLOAT || f == DXGI_FORMAT_R11G11B10_FLOAT || f == DXGI_FORMAT_R32G32B32A32_FLOAT || f == DXGI_FORMAT_R32G32B32_FLOAT;
+}
+
 class SrBackend
 {
 public:
@@ -51,10 +83,51 @@ public:
 // For pictures like this one. nullptr, and why: not here
 std::unique_ptr<SrBackend> MakeDittoSr(ID3D12Device* device, const OptiUpscale& first, std::string& why);
 std::unique_ptr<SrBackend> MakeXess(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, std::string& why);
-// sizesChange: the game draws more or fewer pixels from one picture to the next
+// folder: or the upscaler's dll itself. sizesChange: the game draws more or fewer pixels from one picture to the next
 std::unique_ptr<SrBackend> MakeFsr(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, bool sizesChange, std::string& why);
 // preset: of the network, as NVIDIA counts them (A is 1). 0: its own choice
 std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, uint32_t preset, std::string& why);
+
+// Behind any of them, for outputs like this one
+class SrSharpener : public SrBackend
+{
+public:
+	virtual void Strength(float share) noexcept = 0; // 0 to 1
+};
+// Around any of them, for sizes and outputs like these: UpscalerSteady.cpp
+struct SrExtras
+{
+	bool trails = false; // less of a trail behind what moves fast
+	uint32_t steady = 0u; // 0 to 100: fewer dots that blink
+	bool Any() const noexcept { return trails || steady != 0u; }
+};
+class SrSteadier
+{
+public:
+	virtual ~SrSteadier() = default;
+	virtual bool Fits(const OptiUpscale& u) const noexcept = 0;
+	virtual void Before(OptiUpscale& u) = 0; // for trails: u gets other motion vectors
+	virtual void Behind(const OptiUpscale& u, bool trails, float share) = 0; // u as the game gave it. share: of steady, 0 to 1
+	virtual void Next() noexcept = 0; // behind both
+};
+std::unique_ptr<SrSteadier> MakeSteadier(ID3D12Device* device, const OptiUpscale& first, std::string& why);
+std::unique_ptr<SrSharpener> MakeSharpener(ID3D12Device* device, const OptiUpscale& first, std::string& why);
+
+// XeSS on a game's own Direct3D 11 device, without the way through Direct3D 12 and back. Intel's libxess_dx11.dll only runs on Intel's graphics
+// cards. It works on the immediate context, whose state is the caller's to keep. `u` has the sizes and the rest, not the textures
+struct Textures11
+{
+	ID3D11Resource *color, *depth, *motion, *exposure, *output; // exposure may be null
+};
+class SrBackend11
+{
+public:
+	virtual ~SrBackend11() = default;
+	virtual const char* Name() const noexcept = 0;
+	virtual bool Fits(const OptiUpscale& u, bool exposed) const noexcept = 0;
+	virtual bool Run(const OptiUpscale& u, const Textures11& t, std::string& why) = 0;
+};
+std::unique_ptr<SrBackend11> MakeXess11(ID3D11Device* device, const OptiUpscale& first, bool exposed, const std::wstring& folder, std::string& why);
 
 // The textures of a call in the states that an upscaler wants them in, and back
 class Borrowed
@@ -88,10 +161,13 @@ private:
 class Upscaler
 {
 public:
-	void Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t dlssPreset = 0u) noexcept;
+	void Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t dlssPreset = 0u, uint32_t sharpness = 0u, SrExtras extras = {}) noexcept;
 	void Close() noexcept; // the graphics card is through with it
-	void Select(Sr wanted, uint32_t dlssPreset) noexcept
+	void Select(Sr wanted, uint32_t dlssPreset, uint32_t sharpness, SrExtras extras = {}) noexcept // sharpness: 0 to 100
 	{
+		trails.store(extras.trails, std::memory_order_relaxed);
+		steady.store(extras.steady, std::memory_order_relaxed);
+		sharp.store(sharpness, std::memory_order_relaxed);
 		preset.store(dlssPreset, std::memory_order_relaxed);
 		asked.store(static_cast<uint32_t>(wanted), std::memory_order_relaxed);
 	}
@@ -103,20 +179,30 @@ public:
 
 private:
 	uint32_t Run(const OptiUpscale& u, std::string& why);
-	void Retire() noexcept;
+	void Retire(std::shared_ptr<void> old) noexcept;
+	SrSteadier* Steadier(const OptiUpscale& u, const SrExtras& extras);
+	void Sharpen(const OptiUpscale& u);
 
 	static constexpr uint32_t kFramesInFlight = 16u; // calls until the graphics card can't be at something any more
 	ID3D12Device* device = nullptr; // the feed's, which outlives this
 	std::wstring folder;
-	std::atomic<uint32_t> asked{ 0u }, preset{ 0u };
+	static constexpr uint64_t kPauseMs = 500u; // behind that much time without a picture the ones before have nothing to do with it
+	std::atomic<uint32_t> asked{ 0u }, preset{ 0u }, sharp{ 0u }, steady{ 0u };
+	std::atomic<bool> trails{ false };
 	static inline thread_local bool running = false;
 	Sr made = Sr::Off;
 	uint32_t madePreset = 0u;
 	uint32_t before[4]{}; // the sizes of the last call
 	bool sizesChange = false;
 	std::unique_ptr<SrBackend> backend;
+	std::unique_ptr<SrSharpener> sharpener;
+	std::unique_ptr<SrSteadier> steadier;
+	bool dull = false;    // no sharpener here
+	bool shaky = false;   // no steadier here
+	uint32_t steadied = 0u, hasty = 0u; // calls since one was made, and how often in a row it didn't last for 30
+	uint64_t last = 0u;   // GetTickCount64() of the last call
 	std::string instead; // why DittoSR runs although another one was asked for
-	std::vector<std::pair<std::unique_ptr<SrBackend>, uint64_t>> retired;
+	std::vector<std::pair<std::shared_ptr<void>, uint64_t>> retired;
 	uint64_t calls = 0u;
 };
 

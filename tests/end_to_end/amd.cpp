@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// In place of AMD's dlls, for ray_reconstruction.cpp: a denoiser that gives the light back as it is, and an upscaler that copies the picture into the
+// output's corner. Through the FidelityFX API (third_party/ffx_api, MIT). It notes what it is asked, for the test to look at.
+// By the name OpenNrRrRuntime.dll it is OpenRR's runtime (third_party/openrr), which gives the picture as it is too.
+
+#include "amd.h"
+
+#include <d3d12.h>
+
+#include <cstdio>
+#include <cstring>
+
+namespace
+{
+Seen seen;
+int denoiser, upscaler; // their addresses are the contexts
+
+ID3D12Resource* Of(const FfxApiResource& r) { return static_cast<ID3D12Resource*>(r.resource); }
+void Go(ID3D12GraphicsCommandList* list, ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
+{
+	D3D12_RESOURCE_BARRIER b{};
+	b.Transition = { r, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to };
+	list->ResourceBarrier(1u, &b);
+}
+// The states are those that the mod has to say it has them in; the debug layer hears it if they aren't
+void Copy(ID3D12GraphicsCommandList* list, const FfxApiResource& from, const FfxApiResource& to, uint32_t w, uint32_t h, uint32_t x = 0u, uint32_t y = 0u)
+{
+	if (from.state != FFX_API_RESOURCE_STATE_COMPUTE_READ || to.state != FFX_API_RESOURCE_STATE_UNORDERED_ACCESS)
+	{
+		seen.wrong = "a texture's state";
+		return;
+	}
+	Go(list, Of(from), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	Go(list, Of(to), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+	const D3D12_TEXTURE_COPY_LOCATION source{ Of(from), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, target{ Of(to), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+	const D3D12_BOX box{ 0u, 0u, 0u, w, h, 1u };
+	list->CopyTextureRegion(&target, x, y, 0u, &source, &box);
+	Go(list, Of(from), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	Go(list, Of(to), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	list->ClearState(nullptr); // whatever the caller had set isn't there any more
+}
+} // namespace
+
+extern "C" __declspec(dllexport) Seen* WhatWasAsked() { return &seen; }
+
+FFX_API_ENTRY ffxReturnCode_t ffxCreateContext(ffxContext* context, ffxCreateContextDescHeader* desc, const ffxAllocationCallbacks*)
+{
+	bool device = false;
+	for (const ffxApiHeader* h = desc; h; h = h->pNext)
+		if (h->type == FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12) device = reinterpret_cast<const ffxCreateBackendDX12Desc*>(h)->device != nullptr;
+	if (!device) return FFX_API_RETURN_ERROR_PARAMETER;
+	if (desc->type == FFX_API_CREATE_CONTEXT_DESC_TYPE_DENOISER)
+	{
+		seen.denoiser = *reinterpret_cast<const ffxCreateContextDescDenoiser*>(desc);
+		*context = &denoiser;
+	}
+	else if (desc->type == FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE)
+	{
+		seen.upscaler = *reinterpret_cast<const ffxCreateContextDescUpscale*>(desc);
+		*context = &upscaler;
+	}
+	else return FFX_API_RETURN_ERROR_UNKNOWN_DESCTYPE;
+	++seen.made;
+	return FFX_API_RETURN_OK;
+}
+FFX_API_ENTRY ffxReturnCode_t ffxDestroyContext(ffxContext* context, const ffxAllocationCallbacks*)
+{
+	++seen.gone;
+	*context = nullptr;
+	return FFX_API_RETURN_OK;
+}
+FFX_API_ENTRY ffxReturnCode_t ffxConfigure(ffxContext*, const ffxConfigureDescHeader* desc)
+{
+	if (desc->type != FFX_API_CONFIGURE_DESC_TYPE_DENOISER_KEYVALUE) return FFX_API_RETURN_OK;
+	const auto& k = *reinterpret_cast<const ffxConfigureDescDenoiserKeyValue*>(desc);
+	if (k.key == FFX_API_CONFIGURE_DENOISER_KEY_STABILITY_BIAS && k.count == 1u) seen.stability = *static_cast<const float*>(k.data);
+	return FFX_API_RETURN_OK;
+}
+FFX_API_ENTRY ffxReturnCode_t ffxQuery(ffxContext*, ffxQueryDescHeader* desc)
+{
+	static const char* const name = "the test's own";
+	if (desc->type == FFX_API_QUERY_DESC_TYPE_GET_VERSIONS)
+	{
+		auto& q = *reinterpret_cast<ffxQueryDescGetVersions*>(desc);
+		if (q.createDescType != FFX_API_CREATE_CONTEXT_DESC_TYPE_DENOISER || !q.device) return FFX_API_RETURN_ERROR_PARAMETER;
+		*q.outputCount = 1u;
+		if (q.versionIds) q.versionIds[0] = 7u;
+		if (q.versionNames) q.versionNames[0] = name;
+	}
+	else if (desc->type == FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION) reinterpret_cast<ffxQueryGetProviderVersion*>(desc)->versionName = name;
+	else if (desc->type == FFX_API_QUERY_DESC_TYPE_DENOISER_GET_DEFAULT_KEYVALUE) *static_cast<float*>(reinterpret_cast<ffxQueryDescDenoiserGetDefaultKeyValue*>(desc)->data) = 1.0f;
+	else return FFX_API_RETURN_ERROR_UNKNOWN_DESCTYPE;
+	return FFX_API_RETURN_OK;
+}
+FFX_API_ENTRY ffxReturnCode_t ffxDispatch(ffxContext* context, const ffxDispatchDescHeader* desc)
+{
+	if (desc->type == FFX_API_DISPATCH_DESC_TYPE_DENOISER && *context == &denoiser)
+	{
+		const auto& d = seen.denoise = *reinterpret_cast<const ffxDispatchDescDenoiser*>(desc);
+		int n = 0;
+		for (const ffxApiHeader* h = desc->pNext; h && n < 2; h = h->pNext, ++n)
+		{
+			seen.signalType[n] = h->type;
+			seen.light[n] = reinterpret_cast<const ffxDispatchDescDenoiserDirectDiffuse*>(h)->signal; // all of them have it there
+			Copy(static_cast<ID3D12GraphicsCommandList*>(d.commandList), seen.light[n].input, seen.light[n].output, d.renderSize.width, d.renderSize.height);
+			if (seen.spoiled) Copy(static_cast<ID3D12GraphicsCommandList*>(d.commandList), ffxApiGetResourceDX12(seen.spoiled, FFX_API_RESOURCE_STATE_COMPUTE_READ), seen.light[n].output, 8u, 8u, n ? 20u : 16u, 16u);
+		}
+		if (n != 2) seen.wrong = "how many signals there are";
+		++seen.denoised;
+		return FFX_API_RETURN_OK;
+	}
+	if (desc->type == FFX_API_DISPATCH_DESC_TYPE_UPSCALE && *context == &upscaler)
+	{
+		const auto& d = seen.upscale = *reinterpret_cast<const ffxDispatchDescUpscale*>(desc);
+		Copy(static_cast<ID3D12GraphicsCommandList*>(d.commandList), d.color, d.output, d.renderSize.width, d.renderSize.height);
+		++seen.upscaled;
+		return FFX_API_RETURN_OK;
+	}
+	return FFX_API_RETURN_ERROR_PARAMETER;
+}
+
+// ---- OpenRR's runtime -----------------------------------------------------------------------------------------------------------------------
+
+namespace
+{
+SeenOpenRr openRr;
+
+int32_t OrCheck(const void* card, const wchar_t* network)
+{
+	if (!card) return ONR_RR_INVALID_ARGUMENT;
+	if (!network) return ONR_RR_OK;
+	char first[4]{};
+	FILE* file = nullptr;
+	if (_wfopen_s(&file, network, L"rb") != 0 || !file) return ONR_RR_UNSUPPORTED;
+	(void)std::fread(first, 1u, 3u, file);
+	std::fclose(file);
+	if (std::strcmp(first, "new") == 0) return ONR_RR_OK;
+	++openRr.refused;
+	return ONR_RR_UNSUPPORTED;
+}
+int32_t OrCreate(const OnrRrCreateInfo* info, void** context)
+{
+	openRr.create = *info;
+	wcsncpy_s(openRr.network, info->dlssd_path, _TRUNCATE);
+	++openRr.made;
+	*context = &openRr;
+	return ONR_RR_OK;
+}
+int32_t OrDestroy(void* context) { return context == &openRr ? ++openRr.gone, ONR_RR_OK : ONR_RR_INVALID_ARGUMENT; }
+int32_t OrGetInfo(void*, OnrRrInfo* info)
+{
+	info->state = openRr.recorded > 1u ? ONR_RR_STATE_READY : ONR_RR_STATE_BUILDING;
+	info->frames = openRr.recorded;
+	info->gpu_ms_average = 2.5f;
+	std::snprintf(info->message, sizeof(info->message), "making the kernels");
+	std::snprintf(info->backend_message, sizeof(info->backend_message), "a kernel that this driver doesn't take");
+	return ONR_RR_OK;
+}
+int32_t OrError(char* text, uint32_t size) { return std::snprintf(text, size, "that is why"), ONR_RR_OK; }
+int32_t OrBackend(void*, uint32_t* backend) { return *backend = openRr.backend, ONR_RR_OK; }
+int32_t OrRecord(void* context, const OnrRrFrame* frame, void* list, uint32_t edit, OnrRrDenoisedImage* image, void** job)
+{
+	if (context != &openRr || !frame || !list || !job || edit != ONR_RR_EDIT_OFF || image) return ONR_RR_INVALID_ARGUMENT;
+	const OnrRrFrame& f = openRr.frame = *frame;
+	auto* const from = static_cast<ID3D12Resource*>(f.color.resource);
+	auto* const to = static_cast<ID3D12Resource*>(f.output.resource);
+	auto* const l = static_cast<ID3D12GraphicsCommandList*>(list);
+	const auto was = static_cast<D3D12_RESOURCE_STATES>(f.color.state), then = static_cast<D3D12_RESOURCE_STATES>(f.output.state);
+	Go(l, from, was, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	Go(l, to, then, D3D12_RESOURCE_STATE_COPY_DEST);
+	const D3D12_TEXTURE_COPY_LOCATION source{ from, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, target{ to, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+	const D3D12_BOX box{ f.color.x, f.color.y, 0u, f.color.x + f.render_width, f.color.y + f.render_height, 1u };
+	l->CopyTextureRegion(&target, f.output.x, f.output.y, 0u, &source, &box);
+	Go(l, from, D3D12_RESOURCE_STATE_COPY_SOURCE, was);
+	Go(l, to, D3D12_RESOURCE_STATE_COPY_DEST, then);
+	l->ClearState(nullptr);
+	*job = nullptr;
+	++openRr.recorded;
+	return ONR_RR_OK;
+}
+} // namespace
+
+extern "C" __declspec(dllexport) SeenOpenRr* WhatOpenRrWasAsked() { return &openRr; }
+#pragma comment(linker, "/EXPORT:OnrRrGetApi /EXPORT:OnrRrSetFastMode")
+int32_t OnrRrGetApi(uint32_t version, OnrRrApi* api)
+{
+	if (version != ONR_RR_ABI_VERSION_4) return ONR_RR_UNSUPPORTED;
+	auto& a = *reinterpret_cast<OnrRrApi4*>(api);
+	a = {};
+	a.v3.v2.v1 = { version, &OrCheck, &OrCreate, &OrDestroy, nullptr, nullptr, nullptr, nullptr, nullptr, &OrGetInfo, &OrError };
+	a.GetBackend = &OrBackend;
+	a.Record = &OrRecord;
+	return ONR_RR_OK;
+}
+int32_t OnrRrSetFastMode(void*, int32_t on) { return openRr.mode = on, ONR_RR_OK; }

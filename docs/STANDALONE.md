@@ -9,7 +9,8 @@ card or in a real game yet. Keep a copy of your saves and don't use it online.
 ## What it needs
 
 - Windows 10 2004 or later, a graphics card with Direct3D 12
-- `libxess_fg.dll` 1.3.1 or later from Intel's XeSS SDK 3.0.2 or later (OptiScaler's package has one, too)
+- `libxess_fg.dll` 1.3.1 or later from Intel's XeSS SDK 3.0.2 or later (OptiScaler's package has one, too). Without it, or on a graphics card that XeFG
+  doesn't run on, Frayxel makes the frames instead (`Generator`, below)
 - An ASI loader, for example [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader): 64-bit for a 64-bit game, 32-bit for a
   32-bit one
 - A game **without anti-cheat**. It stays off where it finds one
@@ -65,6 +66,10 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   the desktop's resolution in the game then.
 - With `Upscale=1` a game that runs at a lower resolution than its window is scaled up, with FSR 1 or MAKO (`Scaler=1`).
 - `Multiplier=0` picks the number of frames by itself: as many as the display can show, fewer when the graphics card can't keep up.
+- `Generator=1` (in the menu: **Made by**) has Frayxel make the frames instead of XeFG. It searches the two pictures for the motion and blends them along
+  it, without a network, so it runs on every graphics card and needs no `libxess_fg.dll`. It searches once for all frames of a pair, and where the scene
+  is cut it shows the nearer picture instead of a blend. Things that move in front of others have rougher edges than with XeFG, and `FindInterface` does
+  nothing for it. It also takes over by itself where XeFG doesn't start or fails eight times in a row; the menu says so then, and the log says why.
 - `TargetFps` (in the menu: **How many**) shows frames at a rate of its own instead of a multiple of the game's: 1 is the display's rate, any
   other number is taken as it is, for example 144 from a game that runs between 50 and 70. The frames are made for exactly the moments they
   are shown at, so they stay even while the game's rate goes up and down. Up to five are made for a picture. Compared with a multiple it costs
@@ -84,46 +89,90 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - `EvenPictures=1` (in the menu: **Even out the game's pictures**) is for games that need short and long for a picture in turn, as with a shadow
   that is drawn in every second one. They move unevenly although the frames come evenly. The short pictures are held back a little, by 4 % of the
   time between two pictures and 2.5 ms at most. Games that don't do that aren't touched. Not from outside the game.
-- `LowLatency=1` (in the menu: **Keep the game from working ahead**) lets the game go on to its next picture only when the graphics card is
-  through with the one before the last. Where the graphics card is what holds the game up, the pictures don't queue then: less delay, for a few
-  frames a second. Games with Reflex, Anti-Lag 2 or XeLL do better with those.
+- `CopyAhead=1` (in the menu: **Get every frame ready before its moment**) copies a frame into the display's buffer 1 to 6 ms before its moment,
+  by how long that took lately, and only hands it over at it. The frames come more evenly then. With Frame Warp a frame is turned by the mouse at
+  the last moment, so it isn't done there.
+- `LowLatency=1` (in the menu: **Keep the game from working ahead**) is for games that the graphics card holds up: their pictures wait for it,
+  and with them what you did. The game goes on to its next picture later then, by a part of the time that its pictures wait, and by 150 ms at
+  most. It is learned while you play and changes nothing where the processor is what holds the game up. When a scene gets lighter it lets go at
+  once. Games with Reflex, Anti-Lag 2 or XeLL do
+  better with those.
 - **Measurements** in the menu (`Measurements=1`) puts a table on the screen: how long the processor is at a picture and how long the game is held
   in the call that shows it, when the graphics card is through with it, what holds the game up, how evenly the frames come, how far the motion is
-  from where it should be, and the time from the game's start of a picture, or from a mouse click, to the display. No administrator's rights are
-  needed. **Into a file** writes every frame to `XeMFG-Measurements-<date>.csv` beside the ini, with the columns that PresentMon has
-  (`--v2_metrics`), so what reads PresentMon's files reads it, `tools/present_cadence.py` as well. What only Windows knows says `NA`: when the
-  graphics card began with a picture and how long it worked at it. The display's times are DXGI's; where it has none, the table goes by the
-  calls and says so.
+  from where it should be, and the time from the game's start of a picture, or from a mouse click, to the display. Under it is what the graphics
+  card says of itself, asked once a second: how busy it is, its clock, temperature and power, the game's memory on it, how much of that had to go
+  into RAM, and on NVIDIA's cards why the clock is held back. What it doesn't say isn't there. No administrator's rights are needed. **Into a file**
+  writes every frame to `XeMFG-Measurements-<date>.csv` beside the ini, with the columns that PresentMon has (`--v2_metrics`), so what reads
+  PresentMon's files reads it, `tools/present_cadence.py` as well; four columns more at the end are the graphics card's clock (MHz), power
+  (percent), temperature (Celsius) and the game's memory that went into RAM (MB). What only Windows knows says `NA`: when the graphics card began
+  with a picture and how long it worked at it. The display's times are DXGI's; where it has none, the table goes by the calls and says so.
   - PresentMon itself: started with `--track_frame_type`, it is told which frames are the game's and which are generated.
 - **Test the latency** in the menu (or `LatencyKey`) moves the mouse to and fro twenty times and measures how long it takes until the view turns:
   the whole way from the mouse through the game and the frame generation. It needs a game that is looked around in with the mouse, at a place where
   nothing happens. The part of the display and of the mouse itself isn't in it.
-- `SceneData=1` (in the menu: **The game's own depth and motion**, takes effect at the next start) looks for the depth and the motion vectors
-  that the game itself draws with, in 64-bit Direct3D 11 and 12 games: in its upscaler's calls (DLSS, XeSS, FSR), in Unity's cameras, or among
-  what it draws. Where it finds them they replace the motion estimated from the picture; where it only finds the depth, the estimate gets better.
-  The menu says what it found. It is off because it hooks the game's drawing: if a game doesn't get to its first picture with it, the next
-  start goes without it.
+- `SceneData=1` (in the menu: **The game's own depth and motion**, takes effect at the next start) looks for the depth and the motion vectors that
+  the game itself draws with, in Direct3D 11, 12 and Vulkan games: in its upscaler's calls (DLSS, XeSS, FSR, and in Direct3D 12 an FSR 2 that is
+  built into the game), in Unity's cameras, or among what it draws. A Direct3D 8 to 11 game on DXVK counts as Vulkan. In a 32-bit game it is only
+  looked for among what the game draws. Where it finds them they replace the motion estimated from the picture; where it only finds the depth, the
+  estimate gets better. The menu says what it found. It is off because it hooks the game's drawing: if a game doesn't get to its first picture with
+  it, the next start goes without it.
+- `FindInterface=1` (in the menu: **Leave the game's interface out of the frames**) looks for the picture as it is before the game's interface goes
+  over it, and hands it to the generator beside the finished one. The interface then stands still in the frames between the game's, instead of being
+  moved with what is behind it. In Direct3D 9 it works by itself, else with `SceneData` or `SuperResolution`. Two ways of drawing an interface are known: with transparency over
+  the finished picture, and into a texture of its own that the game's last pass lays over the scene. For that one the pass is drawn once more, with
+  an empty texture in the interface's place. In Direct3D 12 the texture has to be drawn and laid over in the same command list. The two pictures are
+  compared all the time: only when they differ in less than a quarter of the screen, at places that stay where they are, is it used. It is off by
+  default, no game has been tried with it. Not in Vulkan games.
+  In Direct3D 9 only the first way is known: the picture is kept before the first draw that is blended over it without a look at the depth, behind the
+  last one that isn't. When that turns out to be a tint or a glow over everything, the draw behind it is tried, up to eight of them.
+  `XeMFG-Standalone.log` says when the picture is found or given up. A change of the setting needs a restart of the game there.
 - `SuperResolution` (in the menu under the depth and motion) makes a larger or smoother picture out of the game's and the ones before, for games
-  that have no upscaler of their own: 1 is DittoSR, which is part of this, 2 is XeSS, 3 is FSR, 4 is DLSS. It works with the game's own depth and motion
-  vectors, so it is there once `SceneData` has found them, and turns that on. **The game draws** (`DlssMode` in the ini's section
-  `[SceneFeed]`) is how many pixels are left to the game: Unity, Unreal, FromSoftware's and some other engines are asked for the smaller size
-  by themselves; with the others it only smooths the edges. The menu's line says what runs and from which size to which. It stays out of games that
-  call an upscaler themselves.
+  that have no upscaler of their own, or an FSR 2 that is built into a Direct3D 12 game: 1 is DittoSR, which is part of this, 2 is XeSS, 3 is FSR, 4
+  is DLSS. It works with the game's own depth and motion vectors, so it is there once `SceneData` has found them, and turns that on. **The game
+  draws** (`DlssMode` in the ini's section `[SceneFeed]`) is how many pixels are left to the game: Unity, Unreal, FromSoftware's and some other
+  engines are asked for the smaller size by themselves; with the others it only smooths the edges. The menu's line says what runs and from which
+  size to which. It stays out of games that call an upscaler themselves. A 32-bit game can only have DittoSR: there are no 32-bit dlls of the
+  others. When no picture came for half a second (a menu, a loading screen), it starts anew, so nothing of the last scene is left in the next one.
+  - `SrSharpness` (in the menu: **Sharpen what it makes**), 0 to 100, sharpens its picture with FSR 1's RCAS before the game goes on with it. It is 0, so
+    off. `Sharpness` is another one: for a picture that is scaled up to the window (`Scaler`).
+  - `SrTrails=1` (in the menu: **Less of a trail behind what moves fast**) is for something in front that goes by quickly and leaves some of its color
+    behind. What it has just uncovered gets a motion vector that points off the screen, so the upscaler starts anew there, and where it was up to two
+    pictures ago the finished picture stays within the colors that the game draws there now.
+  - `SrSteady` (in the menu: **Fewer blinking dots**), 0 to 100, is for the dots that shadows, reflections and hair at half the size leave. A pattern of
+    every other pixel is evened out, and the picture is mixed with the one before, along the motion and within what is around each pixel now. In the
+    test's scene, which stands still, the dots change by 0.5 of 255 levels from picture to picture instead of 3.1. Fine things in motion can get a
+    little softer. Both run behind whichever upscaler is chosen, before `SrSharpness`, and are off by default: no game has been tried with them.
+  - `SharperTextures=1` (in the menu: **Sharper textures**), while the game draws fewer pixels: its samplers take the versions of the textures that fit
+    the whole size, as an engine with an upscaler of its own does. It adds to what the game sets itself. Not in Unreal, which does it by itself.
   - **In place of the game's own anti-aliasing (TAA)** (`GameTaa=0` in the ini's section `[SceneFeed]`) puts it where the game's temporal anti-aliasing
     is, before the interface is drawn, and leaves the game's out. Leave the game's on in its settings: its pass is what is looked for, and until it is
     found with the camera's offset the game's stays. That works by what a pass reads and writes, so in Unity, Unreal and other engines with a plain
-    one. Direct3D 11 games known by the shader of that pass: Fallout 4, Middle-earth: Shadow of War, Deus Ex: Mankind Divided and Mortal Kombat 11,
-    untried so far. Another version of the game may have another shader, and then it isn't recognized.
+    one. Direct3D 11 games known by the shader of that pass: Fallout 4, Middle-earth: Shadow of War, Deus Ex: Mankind Divided, Mortal Kombat 11 and
+    GreedFall, untried so far. Another version of the game may have another shader, and then it isn't recognized.
   - One more game can be tried without a new build: `KnownTaa=ps,61cc29e6,0,1,2,4,uv,1,-1` in the same section is Fallout 4's entry. It is the kind of
     shader and its number, which `XeMFG-Standalone.log` has in its lines `game effect trace` and `game compute trace`; the slot of the picture and the
     number of the target with the result; the constant buffer with the camera's offset (-1: not among the pass's) and the offset's first float in it;
     its unit (`pixels`, `half_pixels`, `uv` or `clip`); and 1 or -1 for each axis, so that it is how the picture moves, right and down.
-  - XeSS: `libxess.dll` from Intel's XeSS SDK in a folder `XeMFG-SR` beside the standalone.
+  - XeSS: `libxess.dll` from Intel's XeSS SDK in a folder `XeMFG-SR` beside the standalone. On an Arc graphics card, `libxess_dx11.dll` from the same
+    SDK beside it lets a Direct3D 11 game with UnityUpscalerBridge have XeSS without the way through Direct3D 12 and back. That one doesn't go with
+    `SrSharpness`, and hasn't been tried on a card yet.
   - FSR: `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK 2, or `amd_fidelityfx_dx12.dll` of
-    SDK 1, in the same folder.
+    SDK 1, in the same folder. That upscaler has FSR 4 for the RX 9000 and FSR 3.1 for the others.
+  - FSR 4 on an RX 6000 or RX 7000: `amd_fidelityfx_upscaler_dx12.dll` from the folder `exact` of
+    [fsr4-shader-performance-overrides](https://github.com/zgauthier2000/fsr4-shader-performance-overrides) (the archive for your graphics card) in place of
+    AMD's, with AMD's `amd_fidelityfx_loader_dx12.dll` beside it. It makes AMD's own picture of FSR 4.1.2 with quicker shaders. The menu's line then says
+    `FSR 4.1.2-exact`. Tested with the archive for graphics built into the processor (2026-11-22), on Windows' software renderer: it is loaded, and its
+    picture was 31.2 dB from the scene drawn at the full size, FSR 3.1's 25.1. The two archives for the RX 6000 and RX 7000 are untried here. Its author says:
+    only in single-player games, anti-cheat software can take a changed dll for tampering.
   - DLSS on an RTX graphics card: `nvngx_dlss.dll` in the same folder, from NVIDIA's DLSS SDK or from a game. NVIDIA's driver has the rest.
     `DlssPreset` (in the menu: **DLSS preset**) picks the network.
-  - DLSS on a Radeon: a replacement of NVIDIA's NGX, such as [d4r](https://github.com/countervolts/d4r)'s `nvngx.dll`, with `nvngx_dlss.dll` and
+  - DLSS on a Radeon RX 9000: [OpenSR](https://github.com/OpenNeuralRendering/OpenSR), which has kernels of its own for DLSS's networks K, L and M. Put its
+    `OpenSrRuntime.dll` and its folder `opensr` in `XeMFG-SR`, with an `nvngx_dlss.dll` 310.5.3 or newer beside them, and pick `SuperResolution=4`.
+    `DlssPreset` 11, 12 and 13 are K, L and M; every other number is K, the quickest. The first start makes the networks ready for your graphics card, which
+    can take a while: DittoSR does it until then. RX 7000 (with the folder `opensr-gfx11`) and RX 6000 (`opensr-gfx103`) are experimental in OpenSR. An RX 6000
+    has only K, and so do `nvngx_dlss.dll` 310.2.1 and 310.3.0: K goes instead of L or M then. OpenSR 0.1.5 is the version that this was written for.
+    Untried so far: only the calls to it are tested.
+  - DLSS on a Radeon with a replacement of NVIDIA's NGX, such as [d4r](https://github.com/countervolts/d4r)'s `nvngx.dll`, with `nvngx_dlss.dll` and
     what else it needs beside it, in `XeMFG-SR` or in `XeMFG-SR\d4r`. Untried: such replacements are made for OptiScaler.
   - In a Unity game (64-bit, Direct3D 11 or 12), [UnityUpscalerBridge](https://github.com/cdozdil/UnityUpscalerBridge) can say where it goes: put its
     `UnityUpscalerBridge.asi` and `UnityUpscalerBridge.ini` beside the standalone's `.asi`, where the same ASI loader finds them, set `SuperResolution` to
@@ -137,9 +186,14 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - `FrameWarp=1` (in the menu: **Turn the frames with the mouse**) turns every frame, the game's own and the generated ones, to where the mouse
   points right before it is shown. Looking around has next to none of the game's and of frame generation's delay then. Only turning gets
   quicker, not walking or shooting. It needs a few seconds of looking around in the game to find out how the view follows the mouse, and the
-  menu says when it knows. What stands still on the screen (the interface, a weapon, the inside of a car) stays in place once it has been
-  seen standing still while the view turned. In a quick turn the edges of the picture are stretched. It pauses while there is a cursor. It
-  isn't for gamepads, and it is off until you turn it on.
+  menu says when it knows. A camera that glides on after the hand is found out about as well. What stands still on the screen (the interface, a weapon, the inside of a car) stays in place once it has been
+  seen standing still while the view turned. A hero seen from behind is held as a whole or turned as a whole.
+  With `WarpNear` (in the menu: **What is nearer stays still**) and `SceneData=1`, what is nearer than that stays in place as well, for a weapon that
+  sways. Where a game's picture begins isn't known here, so it is taken for 0.1 m: 75 is 0.75 m then. In other games find the value by trying. In a quick turn, what comes into
+  the view at an edge is taken from the game's own pictures before and behind the frame, and only what neither has is stretched. It pauses while
+  there is a cursor. It is off until you turn it on.
+  - A gamepad's right stick works as well: the frames are turned to where the view would be by now for how the stick was pushed. The one of the two
+    that moved last counts. It takes a gamepad that Windows has as an Xbox controller (XInput); others need Steam Input or the like. Untried so far.
 - Turn off other overlays for the first try (RTSS, Steam, Discord, ReShade), and add them back one at a time.
 
 If the game doesn't get to its first picture, the next start goes without the standalone. `Enabled=0` in the ini turns it off for good; removing

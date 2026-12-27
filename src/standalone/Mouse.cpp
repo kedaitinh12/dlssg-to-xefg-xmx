@@ -11,6 +11,85 @@
 
 namespace xemfg_standalone
 {
+namespace
+{
+
+// The gamepads as Windows' XInput has them. Asking for one that isn't there takes long, so that is done now and then
+class Pads
+{
+public:
+	Pads() noexcept
+	{
+		if ((dll = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) != nullptr)
+			get = reinterpret_cast<DWORD(WINAPI*)(DWORD, State*)>(reinterpret_cast<void*>(GetProcAddress(dll, "XInputGetState")));
+		timer = get ? CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS) : nullptr;
+		Next();
+	}
+	~Pads()
+	{
+		if (timer)
+			CloseHandle(timer);
+		if (dll)
+			FreeLibrary(dll);
+	}
+	HANDLE Timer() const noexcept { return timer; }
+
+	// When the timer is through
+	void Read(MouseRing& ring) noexcept
+	{
+		const ULONGLONG ms = GetTickCount64();
+		const bool all = there == 0u || ms - looked >= 3000u;
+		if (all)
+			looked = ms;
+		float x = 0.0f, y = 0.0f;
+		for (DWORD i = 0u; i < 4u; ++i)
+		{
+			if (!all && !(there >> i & 1u))
+				continue;
+			State s{};
+			const bool is = get(i, &s) == ERROR_SUCCESS;
+			there = is ? there | 1u << i : there & ~(1u << i);
+			const float px = static_cast<float>(s.rightX) / 32767.0f, py = -static_cast<float>(s.rightY) / 32767.0f;
+			if (is && px * px + py * py > x * x + y * y)
+				x = px, y = py;
+		}
+		const bool now = x * x + y * y > 0.01f;
+		if (now || pushed)
+		{
+			LARGE_INTEGER at{};
+			QueryPerformanceCounter(&at);
+			ring.sticks[count % MouseRing::kSticks] = { at.QuadPart, x, y };
+			ring.stickCount.store(++count, std::memory_order_release);
+		}
+		pushed = now;
+		Next();
+	}
+
+private:
+	struct State // XINPUT_STATE
+	{
+		DWORD packet;
+		WORD buttons;
+		BYTE leftTrigger, rightTrigger;
+		SHORT leftX, leftY, rightX, rightY;
+	};
+	static_assert(sizeof(State) == 16u);
+	void Next() noexcept
+	{
+		LARGE_INTEGER due{};
+		due.QuadPart = there != 0u ? -40'000 : -20'000'000; // 4 ms, or 2 s until one is there
+		if (timer)
+			SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
+	}
+	HMODULE dll = nullptr;
+	DWORD(WINAPI* get)(DWORD, State*) = nullptr;
+	HANDLE timer = nullptr;
+	ULONGLONG looked = 0u;
+	uint64_t count = 0u;
+	DWORD there = 0u;
+	bool pushed = false;
+};
+} // namespace
 
 void ListenToMouse(MouseRing& ring, const HANDLE* quit, uint32_t quits) noexcept
 {
@@ -22,8 +101,19 @@ void ListenToMouse(MouseRing& ring, const HANDLE* quit, uint32_t quits) noexcept
 	c.lpszClassName = L"XeMFG mouse";
 	RegisterClassW(&c);
 	const HWND window = CreateWindowExW(0, c.lpszClassName, nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, module, nullptr);
-	const RAWINPUTDEVICE device{ 1, 2, RIDEV_INPUTSINK, window }; // a mouse, whoever has the keyboard's focus
-	if (!window || !RegisterRawInputDevices(&device, 1, sizeof(device)))
+	// Since 2023 Windows 11 hands a mouse to a program in the background in sums, about 125 times a second, and this one always is in the background:
+	// with a mouse of 1000 reports a second a frame would be turned to where the hand was up to 8 ms ago. The bit 0x8000 asks for every report.
+	// Microsoft doesn't document it. A Windows that doesn't know it refuses, and is asked as before
+	constexpr DWORD kEveryReport = 0x8000u;
+	RAWINPUTDEVICE device{ 1, 2, RIDEV_INPUTSINK | kEveryReport, window }; // a mouse, whoever has the keyboard's focus
+	bool listens = window && RegisterRawInputDevices(&device, 1, sizeof(device));
+	if (window && !listens)
+	{
+		ring.error = GetLastError(); // InSums()
+		device.dwFlags = RIDEV_INPUTSINK;
+		listens = RegisterRawInputDevices(&device, 1, sizeof(device)) != FALSE;
+	}
+	if (!listens)
 	{
 		ring.error = GetLastError();
 		ring.state.store(MouseRing::kFailed, std::memory_order_release);
@@ -33,8 +123,23 @@ void ListenToMouse(MouseRing& ring, const HANDLE* quit, uint32_t quits) noexcept
 	}
 	ring.state.store(MouseRing::kListening, std::memory_order_release);
 	uint64_t count = 0u;
-	while (MsgWaitForMultipleObjectsEx(quits, quit, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 + quits)
+	Pads pads;
+	HANDLE handles[4]{}; // quit, and the timer
+	quits = quits < 3u ? quits : 3u;
+	for (uint32_t i = 0u; i < quits; ++i)
+		handles[i] = quit[i];
+	handles[quits] = pads.Timer();
+	const DWORD waits = quits + (pads.Timer() ? 1u : 0u);
+	for (;;)
 	{
+		const DWORD what = MsgWaitForMultipleObjectsEx(waits, handles, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+		if (what < WAIT_OBJECT_0 + quits || what > WAIT_OBJECT_0 + waits)
+			break;
+		if (what == WAIT_OBJECT_0 + quits && waits != quits)
+		{
+			pads.Read(ring);
+			continue;
+		}
 		MSG m{};
 		while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
 		{
@@ -126,7 +231,7 @@ bool Mouse::Start(const wchar_t* ini, bool own) noexcept
 	return false;
 }
 
-void Mouse::Read(xemfg_warp::MouseTrack& track) noexcept
+void Mouse::Read(xemfg_warp::MouseTrack& track, xemfg_warp::StickTrack& stick) noexcept
 {
 	if (!ring)
 		return;
@@ -137,6 +242,14 @@ void Mouse::Read(xemfg_warp::MouseTrack& track) noexcept
 	{
 		const MouseRing::Event e = ring->events[read % MouseRing::kEvents];
 		track.Add(e.at, e.x, e.y);
+	}
+	const uint64_t sticks = ring->stickCount.load(std::memory_order_acquire);
+	if (sticks - readSticks > MouseRing::kSticks / 2u)
+		readSticks = sticks - MouseRing::kSticks / 2u;
+	for (; readSticks != sticks; ++readSticks)
+	{
+		const MouseRing::Stick s = ring->sticks[readSticks % MouseRing::kSticks];
+		stick.Add(s.at, s.x, s.y);
 	}
 }
 
@@ -164,7 +277,7 @@ void Mouse::Stop() noexcept
 	if (mapping)
 		CloseHandle(mapping);
 	mapping = nullptr;
-	read = 0u;
+	read = readSticks = 0u;
 	lastClick = 0;
 	failed = 0u;
 }

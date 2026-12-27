@@ -22,6 +22,21 @@ namespace
 	std::unordered_map<uint64_t, PlacedRecord> gPlaced;
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+	// The place of a resource that the provider has placed, with the resource itself. It isn't known by its address alone: nobody says when one
+	// goes, and what comes next can get the same address, a texture of the mod's or the game's as well
+	constexpr GUID kPlacedGuid = { 0x5c0f2d7a, 0x94b3, 0x4e61, { 0xa8, 0x1d, 0x37, 0xe2, 0x6b, 0x90, 0x4f, 0xc5 } };
+
+	void NotePlace(ID3D12Resource* resource, DescriptorRecord& rec) noexcept
+	{
+		PlacedRecord place{};
+		UINT bytes = sizeof(place);
+		if (!resource || FAILED(resource->GetPrivateData(kPlacedGuid, &bytes, &place)) || bytes != sizeof(place))
+			return;
+		rec.heap = place.heap;
+		rec.heapOffset = place.offset;
+		rec.placedSize = place.size;
+	}
+
 	bool ReadEnvOn(const wchar_t* name) noexcept
 	{
 		wchar_t buf[16]{};
@@ -152,6 +167,34 @@ bool HooksInstalled() noexcept
 	return gHooksInstalled.load(std::memory_order_acquire);
 }
 
+// {5E0C7C52-0B0B-4D6B-9F0E-3B1E5C6D7A41}: on such a heap, the number of XeFG's own descriptors
+static constexpr GUID kOwnFrom{ 0x5e0c7c52, 0x0b0b, 0x4d6b, { 0x9f, 0x0e, 0x3b, 0x1e, 0x5c, 0x6d, 0x7a, 0x41 } };
+
+void OnLargerDescriptorHeap(IUnknown* heap, uint32_t ownFrom) noexcept
+{
+	ID3D12DescriptorHeap* made = nullptr;
+	if (heap && SUCCEEDED(heap->QueryInterface(__uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&made))) && made)
+	{
+		made->SetPrivateData(kOwnFrom, sizeof(ownFrom), &ownFrom);
+		made->Release();
+	}
+}
+
+bool OwnDescriptor(ID3D12Device* device, ID3D12DescriptorHeap* heap, uint32_t index,
+	D3D12_CPU_DESCRIPTOR_HANDLE& cpu, D3D12_GPU_DESCRIPTOR_HANDLE& gpu) noexcept
+{
+	uint32_t from = 0;
+	UINT size = sizeof(from);
+	if (!device || !heap || index >= kOwnDescriptors || FAILED(heap->GetPrivateData(kOwnFrom, &size, &from)) || size != sizeof(from))
+		return false;
+	const uint64_t at = uint64_t(from + index) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	cpu = heap->GetCPUDescriptorHandleForHeapStart();
+	gpu = heap->GetGPUDescriptorHandleForHeapStart();
+	cpu.ptr += static_cast<SIZE_T>(at);
+	gpu.ptr += at;
+	return true;
+}
+
 void OnCreateShaderResourceView(ID3D12Device* /*device*/, ID3D12Resource* resource,
 	const D3D12_SHADER_RESOURCE_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE dest) noexcept
 {
@@ -216,6 +259,9 @@ void OnCreateShaderResourceView(ID3D12Device* /*device*/, ID3D12Resource* resour
 			break;
 		}
 	}
+	if (resource && rec.isBuffer)
+		rec.gpuVa = resource->GetGPUVirtualAddress() + rec.byteOffset;
+	NotePlace(resource, rec);
 
 	std::lock_guard lock(gMutex);
 	gDescriptors[static_cast<uint64_t>(dest.ptr)] = rec;
@@ -286,6 +332,7 @@ void OnCreateUnorderedAccessView(ID3D12Device* /*device*/, ID3D12Resource* resou
 			break;
 		}
 	}
+	NotePlace(resource, rec);
 
 	std::lock_guard lock(gMutex);
 	gDescriptors[static_cast<uint64_t>(dest.ptr)] = rec;
@@ -364,9 +411,10 @@ void OnCreatePlacedResource(ID3D12Device* device, ID3D12Heap* heap, UINT64 heapO
 	rec.heap = reinterpret_cast<uint64_t>(heap);
 	rec.offset = heapOffset;
 	rec.size = info.SizeInBytes;
+	rec.generation = gProviderGeneration.load(std::memory_order_acquire);
+	created->SetPrivateData(kPlacedGuid, sizeof(rec), &rec);
 
 	std::lock_guard lock(gMutex);
-	rec.generation = gProviderGeneration.load(std::memory_order_acquire);
 	gPlaced[reinterpret_cast<uint64_t>(created)] = rec;
 }
 
@@ -409,17 +457,14 @@ bool ResolveGpuHandle(ID3D12Device* device, ID3D12DescriptorHeap* heap,
 	out.firstElement = r.firstElement;
 	out.byteOffset = r.byteOffset;
 	out.bytes = r.bytes;
+	out.gpuVa = r.gpuVa;
 	out.width = r.width;
 	out.height = r.height;
 
-	const auto pit = gPlaced.find(r.resource);
-	if (pit != gPlaced.end())
-	{
-		out.heap = pit->second.heap;
-		out.heapOffset = pit->second.offset;
-		out.placedSize = pit->second.size;
-		out.createdByProvider = true;
-	}
+	out.heap = r.heap;
+	out.heapOffset = r.heapOffset;
+	out.placedSize = r.placedSize;
+	out.createdByProvider = r.heap != 0;
 	return true;
 }
 
@@ -445,16 +490,13 @@ bool ResolveCpuHandle(D3D12_CPU_DESCRIPTOR_HANDLE cpuHandle,
 	out.firstElement = r.firstElement;
 	out.byteOffset = r.byteOffset;
 	out.bytes = r.bytes;
+	out.gpuVa = r.gpuVa;
 	out.width = r.width;
 	out.height = r.height;
-	const auto pit = gPlaced.find(r.resource);
-	if (pit != gPlaced.end())
-	{
-		out.heap = pit->second.heap;
-		out.heapOffset = pit->second.offset;
-		out.placedSize = pit->second.size;
-		out.createdByProvider = true;
-	}
+	out.heap = r.heap;
+	out.heapOffset = r.heapOffset;
+	out.placedSize = r.placedSize;
+	out.createdByProvider = r.heap != 0;
 	return true;
 }
 

@@ -1,0 +1,504 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This mod's dll with Intel's libxess_fg.dll, called as Streamline calls it, on a software renderer: Windows' for D3D12, Mesa's for Vulkan. The game
+// is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
+//
+//   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-upscaled] [-frames 1]
+//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
+//              [-debug] [-gbv] [-turn 0,-6] [-shadow] [-addon]
+//
+// It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
+// dark in turn, as the game's own frames around it are right. A detail that is a pixel off isn't seen like that, and the patch's average leaves it out.
+//
+// -set       a setting by its name in OptiScaler.ini. The dll reads them once, so a run each
+// -status    fails unless the mod's menu says this. It gets as many seconds for that as -settle says: the mod makes and learns things on the side
+// -before    how many of the game's frames there are between the last cut and the part that is looked at: what is behind the interface is seen bit by bit
+// -save      the frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
+// -better    fails unless they are nearer to the real ones than this: everywhere, near the interface, around the disc
+// -uint      the depth is a texture of integers that are the bits of its floats. Direct3D
+// -upscaled  the depth is of half the output's size whatever the motion vectors are, as with an upscaler and vectors of the output's size
+// -menu      all that the menu says
+// -alpha     how much of a pixel the interface covers is in the frame's alpha, as some engines leave it. Without, it's opaque
+// -colors    something changes the colors of the frame after the picture without interface, as ReShade's effects do
+// -names     and names over things of the scene, which go where it goes
+// -pan       how far the scene goes with each frame of the game's, in pixels: two even numbers
+// -parts     how far each part of the interface and what is beside it are from the real picture, and from what else could be there
+// -turn      degrees that the camera turns in a frame, down and to the right, in place of the scene going by in a straight line. The disc and the
+//            interface stay as they are
+// -shadow    a shadow that stands still on the screen while the ground goes through under it, as the one of a car that the camera follows. The motion
+//            vectors are the ground's. How far the frames are from the real ones within 24 pixels of its edge is told, too, and is -better's fourth
+// -addon     every root signature has 13 constants more behind its end, as with a ReShade add-on like RenoDX. Direct3D
+// -debug     Direct3D's debug layer or Vulkan's validation listens, and fails for its errors. -gbv: with Direct3D's checks on the GPU as well
+
+#include "direct3d.h"
+#include "host.h"
+#include "scene.h"
+#ifdef END_TO_END_VULKAN
+#include "vulkan.h"
+#endif
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace
+{
+// ---- The mod's clock --------------------------------------------------------------------------------------------------------------------------
+
+// Half a second without a frame is a pause in the game to the mod, and a software renderer can need that long for one. So it gets the game's time:
+// 300 ms for each frame, which gets it over the two seconds that it waits here and there, and a little of what really passes, for whoever waits.
+class GameTime
+{
+public:
+	// chrono: the clock of std::chrono as well
+	static void For(HMODULE mod, bool chrono)
+	{
+		QueryPerformanceFrequency(&second);
+		QueryPerformanceCounter(&began);
+		time = began.QuadPart;
+		start = time - static_cast<LONGLONG>(GetTickCount64()) * second.QuadPart / 1000;
+		auto* image = reinterpret_cast<uint8_t*>(mod);
+		const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
+		const auto& imports = headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+		for (auto* from = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(image + imports.VirtualAddress); from->Name; ++from)
+		{
+			const auto* name = reinterpret_cast<const IMAGE_THUNK_DATA*>(image + from->OriginalFirstThunk);
+			auto* place = reinterpret_cast<IMAGE_THUNK_DATA*>(image + from->FirstThunk);
+			for (; from->OriginalFirstThunk && name->u1.AddressOfData; ++name, ++place)
+			{
+				if (IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal)) continue;
+				const char* is = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(image + name->u1.AddressOfData)->Name;
+				const auto ours = std::strcmp(is, "GetTickCount64") == 0 ? reinterpret_cast<ULONGLONG>(&Ticks) :
+					chrono && std::strcmp(is, "QueryPerformanceCounter") == 0 ? reinterpret_cast<ULONGLONG>(&Counter) : 0u;
+				if (!ours) continue;
+				DWORD before = 0u;
+				VirtualProtect(place, sizeof(*place), PAGE_READWRITE, &before);
+				place->u1.Function = ours;
+				VirtualProtect(place, sizeof(*place), before, &before);
+				++places;
+			}
+		}
+	}
+	static void Frame()
+	{
+		AcquireSRWLockExclusive(&lock);
+		time = Now() + second.QuadPart * 3 / 10;
+		QueryPerformanceCounter(&began);
+		ReleaseSRWLockExclusive(&lock);
+	}
+	static inline int places = 0;
+
+private:
+	static LONGLONG Now()
+	{
+		LARGE_INTEGER real;
+		QueryPerformanceCounter(&real);
+		return time + (real.QuadPart - began.QuadPart) / 16;
+	}
+	static BOOL WINAPI Counter(LARGE_INTEGER* to)
+	{
+		AcquireSRWLockShared(&lock);
+		to->QuadPart = Now();
+		ReleaseSRWLockShared(&lock);
+		return TRUE;
+	}
+	static ULONGLONG WINAPI Ticks()
+	{
+		LARGE_INTEGER now;
+		Counter(&now);
+		return static_cast<ULONGLONG>((now.QuadPart - start) / (second.QuadPart / 1000));
+	}
+	static inline SRWLOCK lock = SRWLOCK_INIT;
+	static inline LARGE_INTEGER second{}, began{};
+	static inline LONGLONG time = 0, start = 0;
+};
+
+struct Inputs
+{
+	uint32_t picture = 0u, hudless = 0u, motion = 0u, depth = 0u; // Gpu::Texture's
+};
+
+// Whether the mod's menu has it now
+bool MenuSays(const std::string& text)
+{
+	gPlugin.shown.clear();
+	gPlugin.beside = false;
+	if (gPlugin.draw) gPlugin.draw(gPlugin.user);
+	return std::any_of(gPlugin.shown.begin(), gPlugin.shown.end(), [&](const std::string& line) { return line.find(text) != std::string::npos; });
+}
+} // namespace
+
+int main(int argc, char** argv)
+{
+	setvbuf(stdout, nullptr, _IONBF, 0);
+	std::string dll, save, against;
+	std::vector<std::string> statuses;
+	Scene scene;
+	bool full = false, eight = false, normal = false, integers = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false;
+	uint32_t frames = 1u, settle = 60u, before = 10u;
+	double atMostLevels = -1.0, atMostPercent = 0.0, better[4] = { -1.0, -1.0, -1.0, -1.0 };
+	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
+	gPlugin.settings = { { "overlap", "0" }, { "xefghostmode", "1" }, { "hudtiermodeversion", "2" } };
+	for (int i = 1; i < argc; ++i)
+	{
+		const std::string a = argv[i];
+		const auto next = [&] { return i + 1 < argc ? argv[++i] : ""; };
+		if (a == "-set")
+		{
+			const std::string s = next();
+			const size_t at = s.find('=');
+			if (at == std::string::npos) { std::printf("FAIL: -set %s\n", s.c_str()); return 2; }
+			gPlugin.settings[Lower(s.substr(0, at))] = s.substr(at + 1);
+		}
+		else if (a == "-vulkan") vulkan = true;
+		else if (a == "-size") { if (std::sscanf(next(), "%dx%d", &scene.W, &scene.H) != 2) return 2; }
+		else if (a == "-motion") full = std::string(next()) == "full";
+		else if (a == "-bits") eight = std::string(next()) == "8";
+		else if (a == "-depth") normal = std::string(next()) == "normal";
+		else if (a == "-uint") integers = true;
+		else if (a == "-upscaled") upscaled = true;
+		else if (a == "-frames") frames = static_cast<uint32_t>(std::clamp(std::atoi(next()), 1, 3));
+		else if (a == "-hudless") hudless = true;
+		else if (a == "-alpha") scene.alpha = true;
+		else if (a == "-colors") scene.colors = true;
+		else if (a == "-names") scene.names = true;
+		else if (a == "-shadow") scene.shadow = true;
+		else if (a == "-pan") { if (std::sscanf(next(), "%lf,%lf", &scene.pan[0], &scene.pan[1]) != 2) return 2; }
+		else if (a == "-settle") settle = static_cast<uint32_t>(std::atoi(next()));
+		else if (a == "-before") before = static_cast<uint32_t>(std::atoi(next()));
+		else if (a == "-save") save = next();
+		else if (a == "-against") against = next();
+		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
+		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3]);
+		else if (a == "-status") statuses.push_back(next());
+		else if (a == "-menu") menu = true;
+		else if (a == "-parts") parts = true;
+		else if (a == "-debug") listen = true;
+		else if (a == "-gbv") gpuBased = true;
+		else if (a == "-addon") addon = true;
+		else if (a == "-turn")
+		{
+			if (std::sscanf(next(), "%lf,%lf", &scene.turn[0], &scene.turn[1]) != 2) return 2;
+			for (double& angle : scene.turn) angle *= 3.14159265358979323846 / 180.0;
+		}
+		else if (a[0] == '-') { std::printf("FAIL: %s?\n", a.c_str()); return 2; }
+		else dll = a;
+	}
+
+	gPlugin.settings["vulkanhooks"] = vulkan ? "true" : "false";
+	const OptiPluginApi api = MakeApi();
+	std::unique_ptr<Gpu> made;
+#ifdef END_TO_END_VULKAN
+	if (vulkan) made = std::make_unique<Vulkan>(listen);
+#endif
+	if (!vulkan) made = std::make_unique<Direct3D>(listen, gpuBased, addon);
+	if (!made) { std::printf("FAIL: built without Vulkan\n"); return 2; }
+	Gpu& gpu = *made;
+	const HMODULE mod = gpu.Start(dll.c_str(), [&](HMODULE module) {
+		GameTime::For(module, vulkan);
+		const auto init = reinterpret_cast<PFN_OptiPluginInit>(reinterpret_cast<void*>(GetProcAddress(module, OPTI_PLUGIN_INIT_NAME)));
+		return GameTime::places && init && init(&api, &gPlugin);
+	});
+	if (!mod) { std::printf("FAIL: OptiPluginInit, or the dll has no GetTickCount64\n"); return 3; }
+
+	const uint32_t W = static_cast<uint32_t>(scene.W), H = static_cast<uint32_t>(scene.H), mW = full ? W : (W + 1u) / 2u, mH = full ? H : (H + 1u) / 2u;
+	const uint32_t dW = upscaled ? (W + 1u) / 2u : mW, dH = upscaled ? (H + 1u) / 2u : mH;
+	Parameters params;
+	params.Set("Width", W);
+	params.Set("Height", H);
+	if (const NGXResult r = gpu.Create(params); r != NGX_SUCCESS) { std::printf("FAIL: CreateFeature 0x%08x\n", r); return 3; }
+
+	Inputs in[3];
+	for (Inputs& f : in)
+	{
+		f.picture = gpu.Texture(W, H, Kind::Picture, eight);
+		f.hudless = gpu.Texture(W, H, Kind::Hudless, eight);
+		f.motion = gpu.Texture(mW, mH, Kind::Motion, eight);
+		f.depth = gpu.Texture(dW, dH, integers ? Kind::DepthBits : Kind::Depth, eight);
+	}
+	std::vector<uint32_t> outputs(frames);
+	for (uint32_t& o : outputs) o = gpu.Texture(W, H, Kind::Output, eight);
+
+	const auto half = [](float f) { // -2048 .. 2048 in steps that a pixel's motion has
+		uint32_t b;
+		std::memcpy(&b, &f, 4u);
+		const uint32_t e = (b >> 23) & 255u;
+		return static_cast<uint16_t>(e < 113u ? (b >> 16) & 0x8000u : ((b >> 16) & 0x8000u) | ((e - 112u) << 10) | ((b >> 13) & 1023u));
+	};
+	// One of the game's frames at t, and the generated ones to the one before
+	uint32_t ring = 0u, failures = 0u;
+	const auto show = [&](double t, bool restart) {
+		GameTime::Frame();
+		const Inputs& f = in[ring++ % 3u];
+		gpu.Begin();
+		gpu.Upload(f.picture, Picture(scene, t, eight, true).data());
+		if (hudless) gpu.Upload(f.hudless, Picture(scene, t, eight, false, /*shown=*/false).data());
+		std::vector<uint16_t> motion(size_t(mW) * mH * 2u);
+		std::vector<float> depth(size_t(dW) * dH);
+		for (uint32_t y = 0; y < mH; ++y)
+			for (uint32_t x = 0; x < mW; ++x)
+			{
+				const size_t i = size_t(y) * mW + x;
+				const double px = (x + 0.5) * W / mW, py = (y + 0.5) * H / mH;
+				const bool own = scene.InDisc(px, py, t);
+				double by[2];
+				scene.Motion(px, py, by);
+				for (int k = 0; k < 2; ++k) motion[i * 2u + k] = half(static_cast<float>(-(own ? scene.disc : by)[k]));
+			}
+		for (uint32_t y = 0; y < dH; ++y)
+			for (uint32_t x = 0; x < dW; ++x)
+				depth[size_t(y) * dW + x] = scene.InDisc((x + 0.5) * W / dW, (y + 0.5) * H / dH, t) != normal ? 0.6f : 0.2f;
+		gpu.Upload(f.motion, motion.data());
+		gpu.Upload(f.depth, depth.data());
+		gpu.Run();
+
+		params.Reset();
+		gpu.Give(params, "DLSSG.Backbuffer", f.picture);
+		gpu.Give(params, "DLSSG.MVecs", f.motion);
+		gpu.Give(params, "DLSSG.Depth", f.depth);
+		if (hudless) gpu.Give(params, "DLSSG.HUDLess", f.hudless);
+		params.Set("DLSSG.MvecScaleX", static_cast<float>(mW) / static_cast<float>(W));
+		params.Set("DLSSG.MvecScaleY", static_cast<float>(mH) / static_cast<float>(H));
+		params.Set("DLSSG.DepthInverted", normal ? 0u : 1u);
+		params.Set("DLSSG.CameraMotionIncluded", 1u);
+		params.Set("DLSSG.EnableInterp", 1u);
+		params.Set("DLSSG.Reset", restart ? 1u : 0u);
+		params.Set("DLSSG.MultiFrameCount", frames);
+		params.Set("DLSSG.CameraNear", 0.1f);
+		params.Set("DLSSG.CameraFar", 1000.0f);
+		params.Set("DLSSG.CameraFOV", static_cast<float>(Scene::kFov));
+		params.Set("DLSSG.CameraAspectRatio", static_cast<float>(W) / static_cast<float>(H));
+		const char* const axes[4] = { "Pos", "Up", "Right", "Fwd" };
+		// In the game's world y goes up
+		const Scene::Axes m = scene.Camera(t);
+		const double vectors[4][3] = { { 0, 0, 0 }, { -m[1][0], m[1][1], -m[1][2] }, { m[0][0], -m[0][1], m[0][2] }, { m[2][0], -m[2][1], m[2][2] } };
+		for (int a = 0; a < 4; ++a)
+			for (int c = 0; c < 3; ++c)
+				params.Set((std::string("DLSSG.Camera") + axes[a] + "XYZ"[c]).c_str(), static_cast<float>(vectors[a][c]));
+		for (uint32_t i = 1u; i <= frames; ++i)
+		{
+			params.Set("DLSSG.MultiFrameIndex", i);
+			gpu.Give(params, "DLSSG.OutputInterpolated", outputs[i - 1u]);
+			gpu.Begin();
+			const NGXResult r = gpu.Evaluate(params);
+			if (r != NGX_SUCCESS && failures++ < 4u) std::printf("  EvaluateFeature 0x%08x\n", r);
+			gpu.Run();
+		}
+		gpu.Wait();
+	};
+
+	// Until the menu says what it should, and it has seen something of the game
+	constexpr double kRound = 16.0;
+	ULONGLONG began = 0u; // after the first ones: a software renderer can take a minute to make its programs
+	uint32_t shown = 0u;
+	const auto settled = [&] { return std::all_of(statuses.begin(), statuses.end(), MenuSays); };
+	for (; shown < 12u || (GetTickCount64() - began < settle * 1000u && !settled()); ++shown)
+	{
+		show(std::fmod(shown, kRound), shown % static_cast<uint32_t>(kRound) == 0u);
+		if (shown < 12u) began = GetTickCount64();
+	}
+
+	// The part that is looked at
+	constexpr uint32_t kPairs = 8u;
+	std::vector<uint32_t> all;
+	double away[4]{}, count[4]{}; // everywhere, near the interface, around the disc, around the shadow
+	constexpr int kPatch = 8;     // pixels across
+	double blinks = 0.0, patches = 0.0, blinkMost = 0.0;
+	uint32_t blinking = 0u;       // patches that are a hundredth of the whole range off
+	double part[5][2][5]{};       // [a part of the interface][in it, beside it][the count, from the real picture, from the others below]
+	// How far the frame is from the scene's other moments, by some of its pixels: the nearest one says which moment it shows
+	constexpr int kMoments = 25;
+	std::vector<std::array<double, kMoments>> moments(frames);
+	for (uint32_t k = 0; k <= before + kPairs; ++k)
+	{
+		show(k, k == 0u);
+		if (k <= before) continue;
+		for (uint32_t i = 0; i < frames; ++i)
+		{
+			const double t = k - 1.0 + (i + 1.0) / (frames + 1.0);
+			const auto got = gpu.Read(outputs[i]);
+			const auto real = Picture(scene, t, eight, true);
+			std::vector<uint32_t> bare, next, bareNext;
+			if (parts)
+			{
+				bare = Picture(scene, t, eight, false);
+				next = Picture(scene, k, eight, true);
+				bareNext = Picture(scene, k, eight, false);
+			}
+			all.insert(all.end(), got.begin(), got.end());
+			for (int m = 0; m < kMoments; ++m)
+				for (int y = 3; y < scene.H; y += 11)
+					for (int x = 5; x < scene.W; x += 13)
+					{
+						float c[3], ignored[3];
+						if (scene.Interface(x, y, t, ignored) > 0.0f) continue;
+						scene.Color(x + 0.5, y + 0.5, t + (m - kMoments / 2) / 8.0, c);
+						scene.Shown(c);
+						const uint32_t there = Pack(c, eight);
+						for (int j = 0; j < 3; ++j) moments[i][m] += std::abs(Level(got[size_t(y) * W + x], j, eight) - Level(there, j, eight));
+					}
+			for (int y = 0; y + kPatch <= scene.H; y += kPatch)
+				for (int x = 0; x + kPatch <= scene.W; x += kPatch)
+				{
+					double light = 0.0;
+					bool of = false; // the interface
+					for (int q = 0; q < kPatch * kPatch && !of; ++q)
+					{
+						const int px = x + q % kPatch, py = y + q / kPatch;
+						const size_t p = size_t(py) * W + px;
+						float ignored[3];
+						of = scene.Interface(px, py, t, ignored) > 0.0f;
+						static constexpr double kLuma[3] = { 0.2126, 0.7152, 0.0722 };
+						for (int c = 0; c < 3; ++c) light += kLuma[c] * (Level(got[p], c, eight) - Level(real[p], c, eight)) / (kPatch * kPatch);
+					}
+					if (of) continue;
+					patches += 1.0;
+					blinks += std::abs(light);
+					blinkMost = (std::max)(blinkMost, std::abs(light));
+					blinking += std::abs(light) > 10.23;
+				}
+			for (int y = 0; y < scene.H; ++y)
+				for (int x = 0; x < scene.W; ++x)
+				{
+					const size_t p = size_t(y) * W + x;
+					double d = 0.0;
+					for (int c = 0; c < 3; ++c) d += std::abs(Level(got[p], c, eight) - Level(real[p], c, eight)) / 3.0;
+					bool nearUi = false;
+					float ignored[3];
+					for (int o = -16; o <= 16 && !nearUi; o += 4) nearUi = x + o >= 0 && x + o < scene.W && scene.Interface(x + o, y, t, ignored) > 0.0f;
+					const bool around = scene.InDisc(x, y, t - 1.0) || scene.InDisc(x, y, t) || scene.InDisc(x, y, t + 1.0);
+					away[0] += d; count[0] += 1.0;
+					if (nearUi) { away[1] += d; count[1] += 1.0; }
+					if (around && !nearUi) { away[2] += d; count[2] += 1.0; }
+					if (scene.shadow && !nearUi && !around)
+					{
+						bool in = false, out = false;
+						for (const auto& [ox, oy] : { std::pair{ 0, 0 }, { -24, 0 }, { 24, 0 }, { 0, -24 }, { 0, 24 } }) (scene.Shadow(x + ox, y + oy) < 1.0 ? in : out) = true;
+						if (in && out) { away[3] += d; count[3] += 1.0; }
+					}
+					if (!parts) continue;
+					int of = scene.Part(x, y, t);
+					const bool beside = of == 0;
+					for (int o = 1; o <= 16 && of == 0; ++o)
+						for (const auto& [ox, oy] : { std::pair{ o, 0 }, { -o, 0 }, { 0, o }, { 0, -o } })
+							if (of == 0) of = scene.Part(x + ox, y + oy, t);
+					if (of == 0) continue;
+					double from[3]{}; // the scene without the interface; the next real frame; the scene and what the interface adds to the next one
+					for (int c = 0; c < 3; ++c)
+					{
+						const double v = Level(got[p], c, eight), n = Level(next[p], c, eight), b = Level(bare[p], c, eight);
+						from[0] += std::abs(v - b) / 3.0;
+						from[1] += std::abs(v - n) / 3.0;
+						from[2] += std::abs(v - (b + n - Level(bareNext[p], c, eight))) / 3.0;
+					}
+					double* to = part[of][beside];
+					to[0] += 1.0;
+					to[1] += d;
+					for (int i2 = 0; i2 < 3; ++i2) to[2 + i2] += from[i2];
+				}
+		}
+	}
+	for (int i = 0; i < 4; ++i) away[i] /= (std::max)(count[i], 1.0);
+	bool ok = failures == 0u;
+	std::printf("from the real picture: %.2f of 1023 everywhere, %.2f near the interface, %.2f around the disc (%u game frames to settle)\n", away[0], away[1], away[2], shown);
+	if (scene.shadow) std::printf("around the shadow: %.2f\n", away[3]);
+	std::printf("light and dark in turn: %.2f of 1023 on average over patches of %dx%d pixels, %.1f at most, %.2f %% of them by more than a hundredth\n",
+		blinks / (std::max)(patches, 1.0), kPatch, kPatch, blinkMost, 100.0 * blinking / (std::max)(patches, 1.0));
+
+	if (parts)
+		for (int of = 1; of < (scene.names ? 5 : 4); ++of)
+			for (int beside = 0; beside < 2; ++beside)
+			{
+				const double* v = part[of][beside];
+				const double n = (std::max)(v[0], 1.0);
+				std::printf("  %s %-17s: %6.2f from the real picture, %6.2f from the scene without it, %6.2f from the next real frame, %6.2f from the scene and what the next frame's adds\n",
+					beside ? "beside" : "in    ", of == 1 ? "the panel" : of == 2 ? "the translucent one" : of == 3 ? "the cross" : "the names", v[1] / n, v[2] / n, v[3] / n, v[4] / n);
+			}
+
+	for (uint32_t i = 0; i < frames; ++i)
+	{
+		const int nearest = static_cast<int>(std::min_element(moments[i].begin(), moments[i].end()) - moments[i].begin()) - kMoments / 2;
+		if (nearest == 0) continue;
+		std::printf("FAIL: frame %u of %u shows the scene %+.3f of a game frame from its time\n", i + 1u, frames, nearest / 8.0);
+		ok = false;
+	}
+
+	if (!save.empty())
+	{
+		std::FILE* f = nullptr;
+		if (fopen_s(&f, save.c_str(), "wb") == 0 && f)
+		{
+			std::fwrite(all.data(), 4u, all.size(), f);
+			std::fclose(f);
+		}
+	}
+	if (!against.empty())
+	{
+		std::vector<uint32_t> other(all.size());
+		std::FILE* f = nullptr;
+		if (fopen_s(&f, against.c_str(), "rb") != 0 || !f || std::fread(other.data(), 4u, other.size(), f) != other.size())
+		{
+			std::printf("FAIL: %s isn't there or of another size\n", against.c_str());
+			ok = false;
+		}
+		else
+		{
+			double most = 0.0;
+			uint64_t different = 0u, two = 0u;
+			const double level = eight ? 1023.0 / 255.0 : 1.0;
+			for (size_t p = 0; p < all.size(); ++p)
+			{
+				double d = 0.0;
+				for (int c = 0; c < 3; ++c) d = (std::max)(d, std::abs(Level(all[p], c, eight) - Level(other[p], c, eight)) / level);
+				most = (std::max)(most, d);
+				different += d > 0.5;
+				two += d > 1.5;
+			}
+			const double percent = 100.0 * double(two) / double(all.size());
+			std::printf("against %s: at most %.0f levels, %.3f %% of the pixels differ, %.4f %% by two or more\n", against.c_str(), most, 100.0 * double(different) / double(all.size()), percent);
+			if (atMostLevels >= 0.0 && (most > atMostLevels || percent > atMostPercent)) ok = false;
+		}
+		if (f) std::fclose(f);
+	}
+	for (int i = 0; i < 4; ++i)
+		if (better[i] >= 0.0 && away[i] > better[i])
+		{
+			std::printf("FAIL: %.2f away %s, more than %.2f\n", away[i], i == 0 ? "everywhere" : i == 1 ? "near the interface" : i == 2 ? "around the disc" : "around the shadow", better[i]);
+			ok = false;
+		}
+
+	(void)MenuSays("");
+	for (const std::string& s : statuses)
+	{
+		const bool there = MenuSays(s);
+		std::printf("the menu %s \"%s\"\n", there ? "says" : "doesn't say", s.c_str());
+		ok = ok && there;
+	}
+	if (addon)
+	{
+		std::printf("root signatures made longer: %u, left as they were: %u\n", LongerRoots::made, LongerRoots::asTheyWere);
+		ok = ok && LongerRoots::made != 0u;
+	}
+	const uint64_t complaints = gpu.Complaints();
+	ok = ok && complaints == 0u;
+	if (listen || gpuBased) std::printf("%s errors: %llu\n", vulkan ? "validation" : "debug layer", static_cast<unsigned long long>(complaints));
+	if (!ok || menu)
+		for (const std::string& line : gPlugin.shown) std::printf("  menu: %s\n", line.c_str());
+
+	gpu.Release();
+	gpu.Wait();
+	std::printf("%s\n", ok ? "OK" : "FAIL");
+	std::fflush(stdout);
+	TerminateProcess(GetCurrentProcess(), ok ? 0u : 1u); // the mod's threads may still be at it
+	return 1;
+}

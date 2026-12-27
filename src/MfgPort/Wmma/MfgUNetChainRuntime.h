@@ -10,6 +10,7 @@
 
 #include "MfgUNetChainPolicy.h"
 #include "../AdapterIdentity.h"
+#include "../../DriverOptimize.h"
 #include "../../XeFG.h"
 
 #include <d3d12.h>
@@ -73,11 +74,13 @@ struct ComputeRootState
     };
 
     ID3D12RootSignature* rootSig = nullptr;
+    ID3D12DescriptorHeap* heap = nullptr; // the one that the tables are in
     std::array<Param, kMaxParams> params{};
 
     void ClearAll() noexcept
     {
         rootSig = nullptr;
+        heap = nullptr;
         ClearParams();
     }
 
@@ -96,6 +99,19 @@ struct ComputeRootState
     {
         rootSig = rs;
         ClearParams();
+    }
+
+    // A table is a place in the heap that is set. With another one the tables from before are gone, and mustn't be set again
+    void OnSetHeap(ID3D12DescriptorHeap* h) noexcept
+    {
+        if (h == heap) return;
+        heap = h;
+        for (auto& p : params)
+            if (p.kind == Kind::Table)
+            {
+                p.kind = Kind::Empty;
+                p.table.ptr = 0;
+            }
     }
 
     void OnSetTable(UINT idx, D3D12_GPU_DESCRIPTOR_HANDLE h) noexcept
@@ -334,7 +350,7 @@ public:
 
     bool Install(ID3D12Device* device, const std::filesystem::path& wmmaDir,
                  UNetArch gpuArch, bool isNativeAmdExt, UNetArch amdExtLayout,
-                 UNetChainEnvMode envMode, bool envVerify,
+                 UNetChainEnvMode envMode, bool envVerify, int envQuadUps,
                  const RuntimeCallbacks& cbs,
                  uint32_t preferredWidth = 0, uint32_t preferredHeight = 0) noexcept
     {
@@ -418,8 +434,10 @@ public:
             {
                 job.items.push_back({ CompileItemKind::HelperRepackW, chainRoot / L"PortRepackUNet.dxil", {} });
                 job.items.push_back({ CompileItemKind::HelperRepackP, chainRoot / L"PortRepackUNetParams.dxil", {} });
-                job.items.push_back({ CompileItemKind::HelperUp, chainRoot / L"PortUNetUp.dxil", {} });
-                job.items.push_back({ CompileItemKind::HelperUpTex, chainRoot / L"PortUNetUpTex.dxil", {} });
+                const auto quadUp = chainRoot / L"PortUNetUpQuad.dxil", quadUpTex = chainRoot / L"PortUNetUpTexQuad.dxil";
+                quadUps_ = UseQuadUps(gpuArch, envQuadUps) && std::filesystem::exists(quadUp, ec) && std::filesystem::exists(quadUpTex, ec);
+                job.items.push_back({ CompileItemKind::HelperUp, quadUps_ ? quadUp : chainRoot / L"PortUNetUp.dxil", {} });
+                job.items.push_back({ CompileItemKind::HelperUpTex, quadUps_ ? quadUpTex : chainRoot / L"PortUNetUpTex.dxil", {} });
                 if (verifyRequested_)
                 {
                     job.items.push_back({ CompileItemKind::VerifySnap, chainRoot / L"PortVerifySnapUNet.dxil", {} });
@@ -454,7 +472,7 @@ public:
             if (!optInProbeOnly_)
             {
                 LogMsg(std::string("\"state\":\"compiling\",\"arch\":\"") + archTag +
-                       "\",\"done\":0,\"total\":" + std::to_string(total));
+                       "\",\"done\":0,\"total\":" + std::to_string(total) + ",\"quad_ups\":" + (quadUps_ ? "1" : "0"));
             }
             shouldEnqueue = true;
         }
@@ -1056,7 +1074,10 @@ private:
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
         pd.pRootSignature = out.rs.Get();
         pd.CS = { bytes.data(), bytes.size() };
-        return SUCCEEDED(dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out.pso))) && out.pso != nullptr;
+        if (FAILED(dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out.pso))) || !out.pso)
+            return false;
+        xefg_pipelines_created.fetch_add(1u, std::memory_order_relaxed);
+        return true;
     }
 
     bool LoadManifest(const std::filesystem::path& tsvPath) noexcept
@@ -1494,7 +1515,7 @@ private:
                 cb_.setRootUav(list, 3, up.buf->GetGPUVirtualAddress());
                 if (!skip)
                     cb_.setRootTable(list, 4, skipTexH);
-                cb_.dispatch(list, (up.w * up.h + 63u) / 64u, uint32_t(d.cin) / 16u, 1u);
+                cb_.dispatch(list, UpPassGroups(up.w, up.h, quadUps_), uint32_t(d.cin) / 16u, 1u);
                 UavBarrier(list);
                 in = &up;
             }
@@ -1779,7 +1800,8 @@ private:
     Kernel kSelfTest_{};
     Kernel kRepackW_{};
     Kernel kRepackP_{};
-    Kernel kUp_{};
+    bool quadUps_ = false;
+    Kernel kUp_{}; // the QUAD ones of these two with quadUps_
     Kernel kUpTex_{};
     Kernel kVerifySnap_{};
     Kernel kVerifyCmp_{};

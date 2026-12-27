@@ -33,6 +33,7 @@ struct MenuNews
 	const char* warp = nullptr;   // Frame Warp's state
 	bool tooMuch = false;         // the graphics card can't keep up
 	const char* evenSteps = nullptr; // why a steady rate isn't possible
+	bool standsIn = false;           // Frayxel makes the frames because XeFG can't
 	uint64_t repeated = 0u;       // pictures that were left out
 	const char* table = nullptr;  // the measurements, in a corner of the screen
 	const char* file = "";        // that they're written to

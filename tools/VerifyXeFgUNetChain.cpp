@@ -344,7 +344,7 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
                       ID3D12GraphicsCommandList* list, ID3D12Fence* fence, HANDLE ev, uint64_t& fenceVal,
                       const std::filesystem::path& wmmaDir, const std::string& backend,
                       const ResCase& rc, bool runBench, int dumpStep, double tickToMs,
-                      bool smallDataset = false, bool negativeControl = false)
+                      bool smallDataset = false, bool negativeControl = false, bool quadUps = false)
 {
     const uint32_t W = rc.w, H = rc.h;
     uint32_t outW[kUNetSteps]{}, outH[kUNetSteps]{};
@@ -392,8 +392,8 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
     Kernel kRepackW, kRepackP, kUp, kUpTex;
     if (!CreateEmbeddedKernel(dev, chainRoot / "PortRepackUNet.dxil", kRepackW) ||
         !CreateEmbeddedKernel(dev, chainRoot / "PortRepackUNetParams.dxil", kRepackP) ||
-        !CreateEmbeddedKernel(dev, chainRoot / "PortUNetUp.dxil", kUp) ||
-        !CreateEmbeddedKernel(dev, chainRoot / "PortUNetUpTex.dxil", kUpTex))
+        !CreateEmbeddedKernel(dev, chainRoot / (quadUps ? "PortUNetUpQuad.dxil" : "PortUNetUp.dxil"), kUp) ||
+        !CreateEmbeddedKernel(dev, chainRoot / (quadUps ? "PortUNetUpTexQuad.dxil" : "PortUNetUpTex.dxil"), kUpTex))
         return false;
 
     std::map<std::string, Kernel> unetKernels;
@@ -747,7 +747,7 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
                 cl->SetComputeRootUnorderedAccessView(3, up.buf->GetGPUVirtualAddress());
                 if (!skip)
                     cl->SetComputeRootDescriptorTable(4, gpuH(80));
-                cl->Dispatch((up.w * up.h + 63u) / 64u, uint32_t(d.cin) / 16u, 1);
+                cl->Dispatch(UpPassGroups(up.w, up.h, quadUps), uint32_t(d.cin) / 16u, 1);
                 UavBarrier(cl);
                 in = &up;
             }
@@ -894,7 +894,7 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
 
     const double clampPct = totalBytes > 0 ? (100.0 * double(clampedRef) / double(totalBytes)) : 0.0;
     const double diffPct = totalBytes > 0 ? (100.0 * double(mismatches) / double(totalBytes)) : 0.0;
-    const char* dsTag = smallDataset ? "small" : "full";
+    const char* dsTag = quadUps ? "quads" : smallDataset ? "small" : "full";
 
     if (negativeControl)
     {
@@ -1269,6 +1269,9 @@ int main(int argc, char** argv)
             allExact = false;
         if (!VerifyResolution(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
                               wmmaDir, backend, rc, /*runBench=*/false, -1, tickToMs, /*smallDataset=*/true, /*negativeControl=*/false))
+            allExact = false;
+        if (!VerifyResolution(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
+                              wmmaDir, backend, rc, runBench, -1, tickToMs, /*smallDataset=*/false, /*negativeControl=*/false, /*quadUps=*/true))
             allExact = false;
         if (ci == 0)
         {

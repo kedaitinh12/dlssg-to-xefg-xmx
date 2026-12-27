@@ -1,10 +1,13 @@
 #include "XeFgHost.h"
+#include "HostFrameTime.h"
 #include "HostReadsDonePolicy.h"
 #include "XeFgHostPolicy.h"
 #include "XeFgPatchTransaction.h"
 
 #include "../HudTierPass.h"
 #include "../HudTierPolicy.h"
+#include "../HudByAlpha.h"
+#include "../HudlessMatch.h"
 #include "../Log.h"
 #include "../MfgKernels.h"
 #include "../MfgPort/AdapterIdentity.h"
@@ -24,6 +27,7 @@
 #include "../MfgPort/Wmma/wmma_route.h"
 #include "../vulkan/VulkanPolicy.h"
 #include "../PeVersion.h"
+#include "../FineFlow.h"
 #include "../Plugin.h"
 #include "../Util.h"
 #include "../WarpProbe.h"
@@ -53,6 +57,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #define XEFG_HOST_EXPORT extern "C" __declspec(dllexport)
@@ -830,9 +835,101 @@ xefg_splat_policy::SplatPadOverride ReadHostSplatPadEnvOverride() noexcept
 }
 
 
+// The pair's depths where the game gives integers that are the bits of its floats, as Streamline's copies in Cyberpunk 2077: XeFG would read them
+// through a view of integers. As FrameGenerator.cpp's MakeReadableDepth does for games with DLSS-G
+struct HostDepthFloats
+{
+	Microsoft::WRL::ComPtr<ID3D12Resource> copies[2]; // older, newer
+	ID3D12Resource* of[2]{};                          // only compared
+	bool logged = false;
+
+	static bool Fits(const xefgd_resource_t& depth) noexcept
+	{
+		if (!depth.pResource)
+			return false;
+		const auto desc = depth.pResource->GetDesc();
+		return desc.Format == DXGI_FORMAT_R32_UINT && desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1u &&
+			desc.DepthOrArraySize == 1u;
+	}
+
+	// Records the copies with a pair's first generated frame. false: the depths stay as they are
+	bool Record(ID3D12GraphicsCommandList* cmdList, const xefgd_exec_params_t& params)
+	{
+		ID3D12Resource* const sources[2] = { params.prev.depth.pResource, params.next.depth.pResource };
+		if (!Fits(params.prev.depth) || !Fits(params.next.depth))
+		{
+			of[0] = of[1] = nullptr;
+			return false;
+		}
+		if (params.firstFrameIndex != 0u && of[0] == sources[0] && of[1] == sources[1])
+			return true;
+		of[0] = of[1] = nullptr;
+
+		Microsoft::WRL::ComPtr<ID3D12Device> device;
+		if (FAILED(cmdList->GetDevice(IID_PPV_ARGS(&device))) || !device)
+			return false;
+		constexpr D3D12_RESOURCE_STATES kInput = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+		for (uint32_t i = 0u; i < 2u; ++i)
+		{
+			const auto from = sources[i]->GetDesc();
+			Microsoft::WRL::ComPtr<ID3D12Device> owner;
+			if (copies[i])
+			{
+				const auto has = copies[i]->GetDesc();
+				copies[i]->GetDevice(IID_PPV_ARGS(&owner));
+				if (has.Width != from.Width || has.Height != from.Height || owner.Get() != device.Get())
+					DeferredDestroy::Add(std::make_shared<Microsoft::WRL::ComPtr<ID3D12Resource>>(std::move(copies[i])));
+			}
+			if (copies[i])
+				continue;
+			const D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
+			D3D12_RESOURCE_DESC desc{};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+			desc.Width = from.Width;
+			desc.Height = from.Height;
+			desc.DepthOrArraySize = 1;
+			desc.MipLevels = 1;
+			desc.Format = DXGI_FORMAT_R32_FLOAT;
+			desc.SampleDesc.Count = 1;
+			if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, kInput, nullptr, IID_PPV_ARGS(&copies[i]))) || !copies[i])
+				return false;
+			copies[i]->SetName(L"Host depth as floats");
+		}
+
+		const bool one = sources[0] == sources[1];
+		D3D12_RESOURCE_BARRIER barriers[4]{};
+		const uint32_t count = one ? 3u : 4u;
+		for (uint32_t i = 0u; i < count; ++i)
+		{
+			barriers[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+			barriers[i].Transition = i < 2u
+				? D3D12_RESOURCE_TRANSITION_BARRIER{ copies[i].Get(), 0u, kInput, D3D12_RESOURCE_STATE_COPY_DEST }
+				: D3D12_RESOURCE_TRANSITION_BARRIER{ sources[i - 2u], 0u, kInput, D3D12_RESOURCE_STATE_COPY_SOURCE };
+		}
+		cmdList->ResourceBarrier(count, barriers);
+		for (uint32_t i = 0u; i < 2u; ++i)
+		{
+			D3D12_TEXTURE_COPY_LOCATION to{}, from{};
+			to.pResource = copies[i].Get();
+			from.pResource = sources[i];
+			to.Type = from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+			cmdList->CopyTextureRegion(&to, 0u, 0u, 0u, &from, nullptr);
+		}
+		for (uint32_t i = 0u; i < count; ++i)
+			std::swap(barriers[i].Transition.StateBefore, barriers[i].Transition.StateAfter);
+		cmdList->ResourceBarrier(count, barriers);
+		of[0] = sources[0];
+		of[1] = sources[1];
+		if (!std::exchange(logged, true))
+			Log::Info("Host route: the depth is of integers (R32_UINT), XeFG gets it as the floats they are");
+		return true;
+	}
+};
+
 struct HostHudTierRuntime
 {
 	std::mutex mutex;
+	HostDepthFloats depths;
 	HudTierPass pass;
 	HudTier::StateMachine state;
 	HudTier::Decision lastDecision{};
@@ -847,6 +944,15 @@ struct HostHudTierRuntime
 	bool hasLoggedTier = false;
 	HudTier::ActiveTier loggedTier = HudTier::ActiveTier::Interpolated;
 	uint32_t cleanerUiRealPair = 0;
+	OpticalD3d12Policy::HudBareWait cleanerUiWait;
+	bool cleanerUiFeeds = false; // XeFG gets the pictures without interface in place of the shown ones in this pair
+	bool cleanerUiWaits = false; // for the other picture without interface of the pair
+	HudlessMatch match;
+	HudByAlpha byAlpha;
+	Microsoft::WRL::ComPtr<ID3D12Resource> ofAlpha[2]; // the pair's pictures without interface by the shown ones' alphas, where there are no others
+	Microsoft::WRL::ComPtr<ID3D12Resource> adapted[2]; // the pair's pictures with the shown ones' colors, where something changes them afterwards
+	ID3D12Resource* adaptedOf = nullptr; // the shown picture of the newer one. Only compared
+	FineFlow::OfPair flowSize;
 	bool loggedOverlay = false;
 	bool loggedOverlayBackbuffer = false;
 };
@@ -913,6 +1019,17 @@ void RestoreXeFgDescriptorHeap(ID3D12GraphicsCommandList* cmdList, ID3D12Descrip
 	}
 }
 
+// The whole of a texture of this size and format
+bool IsWholePicture(const xefgd_resource_t& picture, uint32_t width, uint32_t height, DXGI_FORMAT format) noexcept
+{
+	if (!picture.pResource)
+		return false;
+	const auto desc = picture.pResource->GetDesc();
+	return desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1u &&
+		desc.Width == width && desc.Height == height && desc.Format == format &&
+		picture.base.x == 0u && picture.base.y == 0u && picture.size.x == width && picture.size.y == height;
+}
+
 void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t* params, ExecuteGuard::CallContext& outCtx) noexcept
 {
@@ -971,6 +1088,17 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 	if (FAILED(cmdList->GetDevice(IID_PPV_ARGS(&dev))) || !dev)
 		return;
 
+	const bool prevHudlessValid = assessed.hudlessStructurallyValid && params->prev.hudlessColor.pResource != prevBbRes &&
+		IsWholePicture(params->prev.hudlessColor, resIn.bbTexWidth, resIn.bbTexHeight, bbDesc.Format);
+
+	// Whether Cleaner UI can go by the pictures without interface
+	const auto bareFits = [&](const xefgd_frame_t& frame) {
+		return !hideHudless && frame.hudlessColor.pResource != frame.backBuffer.pResource &&
+			xefg_optical_d3d12::IsCleanerUiPicture(frame.hudlessColor, resIn.bbTexWidth, resIn.bbTexHeight) &&
+			xefg_optical_d3d12::IsCleanerUiPicture(frame.backBuffer, resIn.bbTexWidth, resIn.bbTexHeight);
+	};
+	const bool olderFits = bareFits(params->prev), newerFits = bareFits(params->next);
+
 	const uint64_t nowMs = GetTickCount64();
 	auto& rt = HostHudRuntime();
 	std::lock_guard lock(rt.mutex);
@@ -1008,7 +1136,8 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		}
 
 		const bool tier4AutoOpt = Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
-		if (requestedHudMode == HudTier::Mode::Tier4CleanerUi || tier4AutoOpt)
+		// By the frame before: a game that gives its picture without the interface has no use for them
+		if (rt.lastDecision.wantsCleanerUi)
 			xefg_optical_d3d12::EnsureCleanerUiPsosStarted();
 		const auto optStatus = xefg_optical_d3d12::GetStatus();
 		const bool cleanerUiFrozen = xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::Host);
@@ -1020,7 +1149,7 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 				rt.state.FeedCleanerUiStats(
 					statsSample.hudTiles, statsSample.dragTiles, statsSample.totalTiles,
 					statsSample.movingTiles, statsSample.layerTiles,
-					statsSample.consecutivePair, optStatus.cleanerUiUsable, cleanerUiFrozen, nowMs);
+					statsSample.consecutivePair, optStatus.cleanerUiUsable, cleanerUiFrozen, nowMs, tier4AutoOpt);
 			}
 			rt.state.NotifyCleanerUiRealPair(params->next.resetHistory != 0u, nowMs);
 		}
@@ -1034,12 +1163,64 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		hudInputs.hasSeparateUiPlane = !hideHudless && params->next.uiTexture.pResource != nullptr;
 		hudInputs.gpuComputeAvailable = hudComputeReady;
 		hudInputs.toneMapMatchAvailable = hudComputeReady && HudTierPass::IsToneMapMatchSupported(bbDesc.Format);
+		hudInputs.hudAlpha = hudComputeReady && prevHudlessValid && Plugin::options.hudAlphaComposite.load(std::memory_order_relaxed) &&
+			IsWholePicture(params->prev.backBuffer, resIn.bbTexWidth, resIn.bbTexHeight, bbDesc.Format) && rt.pass.CanBlendAlpha(bbDesc.Format);
 		hudInputs.preferNativeForWmma = false;
 		hudInputs.cleanerUiUsable = optStatus.cleanerUiUsable;
 		hudInputs.cleanerUiReason = !optStatus.cleanerUiReason.empty() ? optStatus.cleanerUiReason.c_str() : "unavailable";
 		hudInputs.tier4AutoEnabled = tier4AutoOpt;
+		hudInputs.cleanerUiFirst = tier4AutoOpt;
+		hudInputs.cleanerUiByImage = newerFits && optStatus.cleanerUiByPicture;
+		hudInputs.cleanerUiJudges = optStatus.cleanerUiJudges;
 		hudInputs.cleanerUiFrozen = cleanerUiFrozen;
 		rt.lastDecision = rt.state.Evaluate(hudInputs);
+		bool sameColors = true;
+		{
+			// Both pictures have the game's colors, or both the shown ones'
+			auto& colors = xefg_optical_d3d12::CleanerUiColors();
+			colors.SetAlone(false); // it's OptiScaler's here, wherever that has it from
+			const bool goesOn = rt.adaptedOf == prevBbRes && params->next.resetHistory == 0u;
+			rt.adapted[0] = rt.adaptedOf == prevBbRes ? std::move(rt.adapted[1]) : nullptr;
+			rt.adapted[1].Reset();
+			rt.adaptedOf = bbRes;
+			if (newerFits)
+			{
+				bool recorded = false;
+				rt.adapted[1] = rt.match.Record(dev.Get(), cmdList, bbRes, rawHudless, resIn.bbTexWidth, resIn.bbTexHeight, colors, recorded);
+				if (recorded)
+					RestoreXeFgDescriptorHeap(cmdList, params->pDescriptorHeap);
+			}
+			sameColors = (rt.adapted[0] != nullptr) == (rt.adapted[1] != nullptr);
+			if (sameColors && rt.adapted[1])
+				colors.MatchedPair();
+			rt.ofAlpha[0] = goesOn ? std::move(rt.ofAlpha[1]) : nullptr;
+			rt.ofAlpha[1].Reset();
+			if (const auto& vectors = params->next.motionVectors; Plugin::options.hudByAlpha.load(std::memory_order_relaxed) && !rawHudless &&
+				rt.lastDecision.runCleanerUi && vectors.pResource)
+			{
+				HudByAlpha::Input in{};
+				in.shown = bbRes;
+				in.shownBefore = rt.ofAlpha[0] ? prevBbRes : nullptr;
+				in.before = rt.ofAlpha[0].Get();
+				in.vectors = vectors.pResource;
+				in.vectorBase[0] = vectors.base.x;
+				in.vectorBase[1] = vectors.base.y;
+				in.vectorSize[0] = in.rendered[0] = vectors.size.x;
+				in.vectorSize[1] = in.rendered[1] = vectors.size.y;
+				in.vectorScale[0] = params->next.motionVectorScale[0];
+				in.vectorScale[1] = params->next.motionVectorScale[1];
+				in.width = resIn.bbTexWidth;
+				in.height = resIn.bbTexHeight;
+				bool recorded = false;
+				rt.ofAlpha[1] = rt.byAlpha.Record(dev.Get(), cmdList, in, recorded);
+				if (recorded)
+					RestoreXeFgDescriptorHeap(cmdList, params->pDescriptorHeap);
+			}
+		}
+		rt.cleanerUiWaits = rt.cleanerUiWait.Wait(olderFits && sameColors, newerFits) && rt.lastDecision.cleanerUiByImage;
+		// Once they are known to be of use, XeFG's networks work on them (as FrameGenerator)
+		rt.cleanerUiFeeds = params->next.resetHistory == 0u && rt.lastDecision.runCleanerUi && rt.lastDecision.cleanerUiByImage &&
+			!rt.cleanerUiWaits && olderFits && newerFits && sameColors && optStatus.cleanerUiCanFeed && hudComputeReady;
 
 		if (!rt.hasLoggedTier || rt.lastDecision.activeTier != rt.loggedTier)
 		{
@@ -1073,18 +1254,17 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 			rt.pass.BeginRealFrame();
 	}
 
-	bool prevHudlessValid = false;
-	if (assessed.hudlessStructurallyValid && params->prev.hudlessColor.pResource &&
-		params->prev.hudlessColor.pResource != prevBbRes)
+	const bool adapted = rt.adapted[0] && rt.adapted[1];
+	if (rt.lastDecision.cleanerUiByImage && olderFits && newerFits && (rt.adapted[0] != nullptr) == (rt.adapted[1] != nullptr))
 	{
-		const auto phDesc = params->prev.hudlessColor.pResource->GetDesc();
-		prevHudlessValid = (phDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D) &&
-			(phDesc.SampleDesc.Count == 1u) &&
-			(static_cast<uint32_t>(phDesc.Width) == resIn.bbTexWidth) &&
-			(phDesc.Height == resIn.bbTexHeight) &&
-			(phDesc.Format == bbDesc.Format) &&
-			(params->prev.hudlessColor.base.x == 0u && params->prev.hudlessColor.base.y == 0u) &&
-			(params->prev.hudlessColor.size.x == resIn.bbTexWidth && params->prev.hudlessColor.size.y == resIn.bbTexHeight);
+		outCtx.cleanerUiPictures[0] = adapted ? rt.adapted[0].Get() : params->prev.hudlessColor.pResource;
+		outCtx.cleanerUiPictures[1] = adapted ? rt.adapted[1].Get() : params->next.hudlessColor.pResource;
+	}
+	else if (rt.lastDecision.runCleanerUi && !rt.lastDecision.cleanerUiByImage && rt.ofAlpha[0] && rt.ofAlpha[1])
+	{
+		outCtx.cleanerUiPictures[0] = rt.ofAlpha[0].Get();
+		outCtx.cleanerUiPictures[1] = rt.ofAlpha[1].Get();
+		outCtx.cleanerUiPicturesByAlpha = true;
 	}
 
 	XeFgHost::HostHudPlanInput planIn{};
@@ -1103,7 +1283,7 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 	planIn.canUseHudlessAsScene = assessed.hudlessStructurallyValid && prevHudlessValid;
 	planIn.hasCompositeHudless = assessed.hasGameHudless && (assessed.hudlessStructurallyValid || assessed.hudlessFormatMismatch);
 	planIn.useXeFgNativeUi = rt.lastDecision.useXeFgNativeUi;
-	planIn.useHudlessAsSceneSource = rt.lastDecision.useHudlessAsSceneSource;
+	planIn.useHudlessAsSceneSource = rt.lastDecision.useHudlessAsSceneSource || rt.cleanerUiFeeds;
 	planIn.substituteBackbufferForHudless = rt.lastDecision.substituteBackbufferForHudless;
 	planIn.runToneMapMatch = rt.lastDecision.runToneMapMatch;
 	planIn.runHudDiffGuard = rt.lastDecision.runHudDiffGuard;
@@ -1156,6 +1336,11 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		{
 			outCtx.patchedExecParams.prev.backBuffer = params->prev.hudlessColor;
 			outCtx.patchedExecParams.next.backBuffer = params->next.hudlessColor;
+			if (rt.cleanerUiFeeds && adapted)
+			{
+				outCtx.patchedExecParams.prev.backBuffer.pResource = rt.adapted[0].Get();
+				outCtx.patchedExecParams.next.backBuffer.pResource = rt.adapted[1].Get();
+			}
 		}
 		if (plan.patchDisableNativeUi)
 			outCtx.patchedExecParams.uiCompositionEnabled = 0u;
@@ -1166,6 +1351,13 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		}
 	}
 
+	if (rt.cleanerUiFeeds && plan.patchUseHudlessAsScene && outCtx.cleanerUiPictures[1])
+	{
+		outCtx.cleanerUiShown[0] = prevBbRes;
+		outCtx.cleanerUiShown[1] = bbRes;
+		outCtx.composedBefore = xefg_optical_d3d12::GetStatus().committed;
+		outCtx.runHostHudPost = true;
+	}
 	if (plan.runHudDiffComposite || plan.runStaticHudComposite || plan.runSplitCompare)
 		outCtx.runHostHudPost = true;
 }
@@ -1212,15 +1404,22 @@ void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* c
 	const auto& plan = rt.lastPlan;
 	const bool hideHudless = Plugin::options.debugHideHudless.load(std::memory_order_relaxed);
 	ID3D12Resource* rawHudless = hideHudless ? nullptr : origParams->next.hudlessColor.pResource;
+	const bool adapted = rt.cleanerUiFeeds && rt.adapted[0] && rt.adapted[1];
 	ID3D12Resource* compositeHudless = (rt.lastDecision.runToneMapMatch && rt.matchedHudless)
 		? rt.matchedHudless
-		: rawHudless;
+		: adapted && rawHudless ? rt.adapted[1].Get() : rawHudless;
 	const bool fromToneMatched = rt.lastDecision.runToneMapMatch && (rt.matchedHudless != nullptr);
 	const bool debugMagenta = Plugin::options.hudDebugMagenta.load(std::memory_order_relaxed);
+	// The frame before, for HUD alpha blending: only when the generated ones are of the scene without the interface
+	const bool withBefore = plan.patchUseHudlessAsScene &&
+		IsWholePicture(origParams->prev.backBuffer, rt.width, rt.height, bbRes->GetDesc().Format);
 	const float splitPos = Plugin::options.hudSplitPos.load(std::memory_order_relaxed);
 
 	constexpr D3D12_RESOURCE_STATES kInputState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 	constexpr D3D12_RESOURCE_STATES kOutputState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+
+	// XeFG's own composition has no interface where it got the pictures without: it gets the newer frame's
+	const bool interfaceMissing = ctx.cleanerUiShown[1] && xefg_optical_d3d12::GetStatus().committed < ctx.composedBefore + plan.outCount;
 
 	bool didDispatch = false;
 	const uint32_t outEnd = std::min<uint32_t>(plan.outFirst + plan.outCount, origParams->numInterpolatedFrames);
@@ -1247,14 +1446,15 @@ void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* c
 		}
 		else
 		{
-			if (plan.runHudDiffComposite && compositeHudless)
+			if ((plan.runHudDiffComposite || interfaceMissing) && compositeHudless)
 			{
 				const bool useHudAlpha = Plugin::options.hudAlphaComposite.load(std::memory_order_relaxed);
 				const bool debugAlphaGray = Plugin::options.hudDebugAlphaGray.load(std::memory_order_relaxed);
 				rt.pass.RecordHudDiffComposite(cmdList, bbRes, kInputState,
 					compositeHudless, kInputState, outTex, kOutputState,
 					updateDiffCounter, debugMagenta, fromToneMatched,
-					useHudAlpha, debugAlphaGray);
+					useHudAlpha, debugAlphaGray, withBefore ? origParams->prev.backBuffer.pResource : nullptr,
+					!withBefore ? nullptr : adapted ? rt.adapted[0].Get() : origParams->prev.hudlessColor.pResource);
 				didDispatch = true;
 			}
 			if (plan.runStaticHudComposite)
@@ -1312,7 +1512,10 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 			mMeta.gpu = xefg_wmma::Snapshot().gpuName;
 			Microsoft::WRL::ComPtr<ID3D12Device> mDevice;
 			if (cmdList && SUCCEEDED(cmdList->GetDevice(IID_PPV_ARGS(&mDevice))))
+			{
 				mMeta.driver = xefg_measure::DriverVersion(mDevice.Get());
+				mMeta.card = xefg_measure::CardOf(mDevice.Get());
+			}
 			mMeta.mult = mTotal + 1u;
 			mMeta.width = bw;
 			mMeta.height = bh;
@@ -1437,6 +1640,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 
 	const auto hostNetPortPref = xefg_network_port::ClampBackendPref(
 		Plugin::options.networkPortBackend.load(std::memory_order_relaxed));
+	const bool hostModel16UNet = model == MfgKernels::MfgModel && Plugin::options.model16UNet.load(std::memory_order_relaxed);
 	const auto hostNetPortDecision = xefg_network_port::ResolveNetworkPortBackend({
 		static_cast<int32_t>(hostRuntimePath),
 		model,
@@ -1451,9 +1655,11 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		gHostLinAlgK16Passed.load(std::memory_order_acquire),
 		gHostLinAlgK32Passed.load(std::memory_order_acquire),
 		static_cast<xefg_network_port::LinAlgShapePref>(gHostLinAlgShapePref.load(std::memory_order_acquire)),
-		gHostLinAlgRtx50.load(std::memory_order_acquire)
+		gHostLinAlgRtx50.load(std::memory_order_acquire),
+		hostModel16UNet,
+		hostModel16UNet && xefg_wmma::HasAmdMatrixCores()
 	});
-	if (model == MfgKernels::Dp4aModel && !gHostNetworkPortLogged.exchange(true, std::memory_order_acq_rel))
+	if ((model == MfgKernels::Dp4aModel || hostModel16UNet) && !gHostNetworkPortLogged.exchange(true, std::memory_order_acq_rel))
 	{
 		Log::Info("network_port {}", xefg_network_port::FormatNetworkPortLog(hostNetPortDecision, hostNetPortPref));
 	}
@@ -1499,12 +1705,18 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		case XeFgHost::HostExecuteKind::AdoptCuda:
 			outCtx.adoptCuda = true;
 			outCtx.padSplat = effectivePadSplat;
+			outCtx.opticalD3d12 = hostOpticalD3d12;
 			gHostExecRouteKind.store(1u, std::memory_order_relaxed);
 			hasRouteWork = true;
 			break;
 		case XeFgHost::HostExecuteKind::WmmaD3D12:
 			outCtx.tryDot4 = true;
 			outCtx.padSplat = effectivePadSplat;
+			outCtx.dp4aDotPort = hostDotPortActive;
+			outCtx.dp4aDotWaveSize = hostDotWaveSize;
+			outCtx.dp4aPortBackend = hostPortBackend;
+			outCtx.dp4aLinAlgShape = hostLinAlgShape;
+			outCtx.dp4aLinAlgRtx50 = hostLinAlgRtx50;
 			outCtx.opticalD3d12 = hostOpticalD3d12;
 			gHostExecRouteKind.store(2u, std::memory_order_relaxed);
 			hasRouteWork = true;
@@ -1535,14 +1747,30 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	{
 		auto& rt = HostHudRuntime();
 		std::lock_guard lock(rt.mutex);
+		if (const uint32_t scales = rt.flowSize.For(params->firstFrameIndex, Plugin::options.fineFlow.load(std::memory_order_relaxed), model); scales != 0u && params->networkScales == 0u)
+		{
+			if (!outCtx.hasPatchedExecParams)
+				outCtx.patchedExecParams = *params;
+			outCtx.hasPatchedExecParams = true;
+			outCtx.patchedExecParams.networkScales = scales;
+		}
+		if (!in.yielded && rt.depths.Record(cmdList, *params))
+		{
+			if (!outCtx.hasPatchedExecParams)
+				outCtx.patchedExecParams = *params;
+			outCtx.hasPatchedExecParams = true;
+			outCtx.patchedExecParams.prev.depth.pResource = rt.depths.copies[0].Get();
+			outCtx.patchedExecParams.next.depth.pResource = rt.depths.copies[1].Get();
+		}
 		outCtx.realPair = rt.cleanerUiRealPair;
 		outCtx.pairReset = (params->next.resetHistory != 0u);
 		// With the protection off the last decision is an old one
 		const bool hudOn = hostOpticalD3d12 && Plugin::options.hudTierMode.load(std::memory_order_relaxed) != static_cast<int32_t>(HudTier::Mode::Off);
 		if (!hudOn) // nothing is counted then: what is known when it's turned on again would be of long ago
 			rt.cleanerUiRealPair = OpticalD3d12Policy::NextHudPair(rt.cleanerUiRealPair, true);
-		outCtx.runCleanerUi = hudOn && rt.lastDecision.runCleanerUi;
+		outCtx.runCleanerUi = hudOn && rt.lastDecision.runCleanerUi && !rt.cleanerUiWaits;
 		outCtx.runCleanerUiProbe = hudOn && rt.lastDecision.runCleanerUiProbe;
+		xefg_optical_d3d12::SetCleanerUiNeedsComposition(hudOn && rt.lastDecision.wantsCleanerUi);
 		if (outCtx.runCleanerUi)
 			outCtx.cleanerUiFramesBefore = xefg_optical_d3d12::GetStatus().cleanerUiFrames;
 		outCtx.cleanerUiLayer = Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed);
@@ -1593,13 +1821,10 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		Plugin::options.path.load(std::memory_order_relaxed) == Plugin::Path::XmxPort,
 		MfgKernels::ProgramsDirectory().wstring().c_str(),
 		Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed));
-	const bool hostWantCleanerUiInit =
-		(Plugin::options.hudTierMode.load(std::memory_order_relaxed) == static_cast<int>(HudTier::Mode::Tier4CleanerUi)) ||
-		Plugin::options.hudTier4Auto.load(std::memory_order_relaxed);
+	const bool hostWantCleanerUiInit = Plugin::CleanerUiMayRun();
 	xefg_optical_d3d12::Configure(
 		Plugin::options.opticalComposeD3d12.load(std::memory_order_relaxed),
 		/*isVulkanRoute=*/false,
-		Plugin::options.path.load(std::memory_order_relaxed) == Plugin::Path::XmxPort,
 		MfgKernels::ProgramsDirectory() / L"delta_fg",
 		MfgKernels::ProgramsDirectory(),
 		Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed),
@@ -1607,12 +1832,13 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		hostWantCleanerUiInit,
 		Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed),
 		Plugin::options.composeWave32.load(std::memory_order_relaxed));
+	xefg_dp4a_port::SetUNetScale(Plugin::options.unetScale.load(std::memory_order_relaxed));
 	xefg_dp4a_port::ConfigureFastNetworks(Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed),
 		MfgKernels::ProgramsDirectory() / L"delta_fg");
 	if (!s.mfgPortInstalled)
 	{
 		xefg_cuda::InstallBlobCacheOnly(device, s.fgModule);
-		xefg_optical_d3d12::InitForDevice(device, vendorId);
+		xefg_optical_d3d12::InitForDevice(device);
 		const auto wmProbe = xefg_wave_matrix::Probe(device, vendorId, MfgKernels::ProgramsDirectory());
 		StoreHostWaveMatrixProbe(wmProbe);
 		return;
@@ -1647,7 +1873,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		if (xefg_cuda::InstallBlobCacheOnly(device, s.fgModule))
 			Log::Info("Host D3D12 compute PSO blob cache active (disk-backed)");
 	}
-	xefg_optical_d3d12::InitForDevice(device, vendorId);
+	xefg_optical_d3d12::InitForDevice(device);
 
 	std::string wmmaReason;
 	if (xefg_wmma::Install(device, s.fgModule, MfgKernels::ProgramsDirectory() / L"wmma", wmmaReason,
@@ -2421,6 +2647,30 @@ void LogRealSwapChainProbe(
 		snap.rawMod, snap.realMod, proxyMod);
 }
 
+// What the game told XeFG about its depth: 1 is near (XEFG_SWAPCHAIN_INIT_FLAG_INVERTED_DEPTH)
+bool DepthReversed(const xefg_swapchain_d3d12_init_params_t* params) noexcept { return params && (params->initFlags & 1u) != 0u; }
+
+// The number of frames that Init asked for (CountAfterInit), told to XeFG
+xefg_swapchain_result_t Impl_SetNumInterpolatedFrames(
+	const RealXeFgApi& api, xefg_swapchain_handle_t hSwapChain, uint32_t numInterpolatedFrames) noexcept;
+void AskForCountOfInit(
+	const RealXeFgApi& api, xefg_swapchain_handle_t hSwapChain, const xefg_swapchain_d3d12_init_params_t* pInitParams) noexcept
+{
+	uint32_t count = 0u;
+	{
+		auto& s = State();
+		std::lock_guard lock(s.mutex);
+		const auto it = s.contexts.find(hSwapChain);
+		if (it != s.contexts.end() && it->second.hostActive && IsHostRouteActiveState(s.routeState) && !s.poisoned)
+			count = XeFgHost::CountAfterInit(pInitParams ? pInitParams->maxInterpolatedFrames : 1u, s.unlockSucceeded, s.unlockedMax,
+				s.routeState == "intel_native");
+	}
+	if (count == 0u)
+		return;
+	const auto res = Impl_SetNumInterpolatedFrames(api, hSwapChain, count);
+	Log::Info("xefg_host_init \"count\":{},\"set\":{}", count, static_cast<int32_t>(res));
+}
+
 xefg_swapchain_result_t Impl_D3D12InitFromSwapChainDesc(
 	const RealXeFgApi& api,
 	xefg_swapchain_handle_t hSwapChain,
@@ -2450,11 +2700,14 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChainDesc(
 		if (probe && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 			LogRealSwapChainProbe(api, hSwapChain, "desc", scCapture.hookStatus, scCapture.state, SwapChainSnapshot{});
 		if (warp && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
-			xemfg_warp::host::Attach(hSwapChain, scCapture.state.captured.Get(), scCapture.state.queue.Get());
+			xemfg_warp::host::Attach(hSwapChain, scCapture.state.captured.Get(), scCapture.state.queue.Get(), DepthReversed(pInitParams));
 	}
 	ClearHostAsyncPipelineBuild(hSwapChain);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+	{
+		AskForCountOfInit(api, hSwapChain, pInitParams);
 		PostHostInitSuccess(hSwapChain, pApplicationSwapChainCommandQueue);
+	}
 	else
 		PostHostInitFailure();
 	return res;
@@ -2497,11 +2750,14 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChain(
 		if (probe && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 			LogRealSwapChainProbe(api, hSwapChain, "swapchain", scCapture.hookStatus, scCapture.state, appInput);
 		if (warp && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
-			xemfg_warp::host::Attach(hSwapChain, scCapture.state.captured.Get(), scCapture.state.queue.Get());
+			xemfg_warp::host::Attach(hSwapChain, scCapture.state.captured.Get(), scCapture.state.queue.Get(), DepthReversed(pInitParams));
 	}
 	ClearHostAsyncPipelineBuild(hSwapChain);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+	{
+		AskForCountOfInit(api, hSwapChain, pInitParams);
 		PostHostInitSuccess(hSwapChain, pApplicationSwapChainCommandQueue);
+	}
 	else
 		PostHostInitFailure();
 	return res;
@@ -3015,13 +3271,35 @@ xefg_swapchain_result_t Detour_Destroy(xefg_swapchain_handle_t hSwapChain) noexc
 	return Impl_Destroy(gEatRealApi, hSwapChain);
 }
 
+// The time that Intel's swap chain is told, without the game's hitches (HostFrameTime.h). into: where the changed constants are kept
+const xefg_swapchain_frame_constant_data_t* SteadyConstants(const xefg_swapchain_frame_constant_data_t* told, xefg_swapchain_frame_constant_data_t& into) noexcept
+{
+	if (!told || !Plugin::options.hostSteadyFrameTime.load(std::memory_order_relaxed))
+		return told;
+	static std::mutex lock;
+	static xefg_host_frame_time::Smoother smoother;
+	static const double tick = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return 1000.0 / static_cast<double>(f.QuadPart); }();
+	LARGE_INTEGER now{};
+	QueryPerformanceCounter(&now);
+	std::scoped_lock hold(lock);
+	if (Pacing::HostPresentWait::Paces()) // the mod spaces the frames then, not Intel's code
+	{
+		smoother.Reset();
+		return told;
+	}
+	into = *told;
+	into.frameRenderTime = smoother.Next(into.frameRenderTime, static_cast<double>(now.QuadPart) * tick);
+	return &into;
+}
+
 xefg_swapchain_result_t Detour_TagFrameConstants(
 	xefg_swapchain_handle_t hSwapChain, uint32_t frameId, const xefg_swapchain_frame_constant_data_t* pConstants) noexcept
 {
 	CallbackScope cb;
 	if (pConstants && warp_probe::IsEnabled())
 		warp_probe::ObserveFrame(pConstants->viewMatrix, pConstants->resetHistory != 0u, GetTickCount64());
-	return gEatRealApi.TagFrameConstants ? gEatRealApi.TagFrameConstants(hSwapChain, frameId, pConstants) : XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	xefg_swapchain_frame_constant_data_t steady;
+	return gEatRealApi.TagFrameConstants ? gEatRealApi.TagFrameConstants(hSwapChain, frameId, SteadyConstants(pConstants, steady)) : XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 }
 
 xefg_swapchain_result_t Detour_SetPresentId(xefg_swapchain_handle_t hSwapChain, uint32_t frameId) noexcept
@@ -3990,7 +4268,8 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainTagFrameConstants(
 	RealXeFgApi api{};
 	if (!EnsureProxyRealApi(api) || !api.TagFrameConstants)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
-	return api.TagFrameConstants(hSwapChain, frameId, pConstants);
+	xefg_swapchain_frame_constant_data_t steady;
+	return api.TagFrameConstants(hSwapChain, frameId, SteadyConstants(pConstants, steady));
 }
 
 XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetPresentId(

@@ -10,6 +10,7 @@
 
 #include "Bridge11.h"
 #include "Hooks.h"
+#include "Scene.h"
 
 #include <atomic>
 #include <chrono>
@@ -27,6 +28,8 @@
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <vulkan/vulkan.h>
 
+#include "VulkanScene.h"
+
 namespace xemfg_standalone
 {
 namespace
@@ -37,7 +40,7 @@ PFN_vkGetDeviceProcAddr gGetDeviceProcAddr = nullptr;
 PFN_vkCreateInstance gCreateInstance = nullptr;
 PFN_vkDestroyInstance gDestroyInstance = nullptr;
 PFN_vkCreateDevice gCreateDevice = nullptr;
-PFN_vkDestroyDevice gDestroyDevice = nullptr;
+PFN_vkDestroyDevice gDestroyDevice = nullptr; // this one and the queues': only from here. vkGetDeviceProcAddr gives the exports for them, which are hooked
 PFN_vkCreateWin32SurfaceKHR gCreateSurface = nullptr;
 PFN_vkCreateSwapchainKHR gCreateSwapchain = nullptr;
 PFN_vkDestroySwapchainKHR gDestroySwapchain = nullptr;
@@ -51,9 +54,10 @@ PFN_vkEnumeratePhysicalDevices gPhysicalDevices = nullptr;
 PFN_vkGetPhysicalDeviceQueueFamilyProperties gQueueFamilies = nullptr;
 PFN_vkGetPhysicalDeviceMemoryProperties gMemoryProperties = nullptr;
 PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR gSurfaceCapabilities = nullptr;
+PFN_vkGetPhysicalDeviceFeatures gFeatures = nullptr;
 
 #define XEMFG_VK_DEVICE(X) \
-	X(DestroyDevice) X(CreateSwapchainKHR) X(DestroySwapchainKHR) X(GetSwapchainImagesKHR) X(QueuePresentKHR) X(GetDeviceQueue) X(QueueSubmit) \
+	X(CreateSwapchainKHR) X(DestroySwapchainKHR) X(GetSwapchainImagesKHR) X(QueuePresentKHR) X(QueueSubmit) \
 	X(CreateImage) X(DestroyImage) X(GetImageMemoryRequirements) X(GetMemoryWin32HandlePropertiesKHR) X(AllocateMemory) X(FreeMemory) X(BindImageMemory) \
 	X(CreateCommandPool) X(DestroyCommandPool) X(AllocateCommandBuffers) X(BeginCommandBuffer) X(EndCommandBuffer) X(CmdPipelineBarrier) X(CmdCopyImage) \
 	X(CreateFence) X(DestroyFence) X(ResetFences) X(WaitForFences) X(CreateSemaphore) X(DestroySemaphore)
@@ -65,7 +69,6 @@ struct Device
 	bool usable = false;    // it has what the copies need
 	bool exclusive = false; // VK_EXT_full_screen_exclusive
 	LUID luid{};
-	PFN_vkGetDeviceQueue2 GetDeviceQueue2 = nullptr; // Vulkan 1.1
 #define X(name) PFN_vk##name name = nullptr;
 	XEMFG_VK_DEVICE(X)
 #undef X
@@ -74,7 +77,7 @@ struct Queue
 {
 	Device* device = nullptr;
 	uint32_t family = 0u;
-	bool copies = false;
+	bool copies = false, computes = false;
 };
 struct Chain
 {
@@ -228,8 +231,8 @@ public:
 		return false;
 	}
 
-	// On the queue the picture is shown on. present: is changed to wait for the copy
-	bool Copy(VkQueue queue, const Chain& chain, uint32_t image, uint32_t slot, uint64_t number, VkPresentInfoKHR& present) noexcept
+	// On the queue the picture is shown on. present: is changed to wait for the copy. converts: VulkanScenePresent() said so
+	bool Copy(VkQueue queue, const Chain& chain, uint32_t image, uint32_t slot, uint64_t number, VkPresentInfoKHR& present, bool converts) noexcept
 	{
 		if (image >= chain.images.size() || image >= copied.size() || chain.size.width != size.width || chain.size.height != size.height)
 			return false;
@@ -245,6 +248,8 @@ public:
 		begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 		if (d.ResetFences(d.handle, 1u, &fences[i]) != VK_SUCCESS || d.BeginCommandBuffer(list, &begin) != VK_SUCCESS)
 			return false;
+		if (converts)
+			VulkanSceneConvert(list);
 		VkImageMemoryBarrier b[2]{};
 		for (auto& x : b)
 		{
@@ -278,7 +283,7 @@ public:
 		if (d.EndCommandBuffer(list) != VK_SUCCESS)
 			return false;
 
-		stages.assign(present.waitSemaphoreCount, VK_PIPELINE_STAGE_TRANSFER_BIT);
+		stages.assign(present.waitSemaphoreCount, VK_PIPELINE_STAGE_TRANSFER_BIT | (converts ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : 0u));
 		VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
 		submit.waitSemaphoreCount = present.waitSemaphoreCount;
 		submit.pWaitSemaphores = present.pWaitSemaphores;
@@ -457,13 +462,13 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL MyGetInstanceProcAddr(VkInstance instan
 {
 	const PFN_vkVoidFunction there = gGetInstanceProcAddr(instance, name);
 	const PFN_vkVoidFunction ours = there && name ? Ours(name, true) : nullptr;
-	return ours ? ours : there;
+	return ours ? ours : VulkanSceneCall(name, there);
 }
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL MyGetDeviceProcAddr(VkDevice device, const char* name)
 {
 	const PFN_vkVoidFunction there = gGetDeviceProcAddr(device, name);
 	const PFN_vkVoidFunction ours = there && name ? Ours(name, false) : nullptr;
-	return ours ? ours : there;
+	return ours ? ours : VulkanSceneCall(name, there);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL MyCreateInstance(const VkInstanceCreateInfo* info, const VkAllocationCallbacks* allocator, VkInstance* instance)
@@ -557,7 +562,17 @@ VKAPI_ATTR VkResult VKAPI_CALL MyCreateDevice(VkPhysicalDevice physical, const V
 	VkDeviceCreateInfo mine = *info;
 	mine.enabledExtensionCount = static_cast<uint32_t>(names.list.size());
 	mine.ppEnabledExtensionNames = names.list.data();
-	VkResult r = usable && shows ? gCreateDevice(physical, &mine, allocator, device) : VK_ERROR_EXTENSION_NOT_PRESENT;
+	VkResult r = VK_ERROR_EXTENSION_NOT_PRESENT;
+	bool followed = false;
+	{
+		VulkanSceneEdit edit;
+		VkDeviceCreateInfo more = mine;
+		if (usable && shows && edit.Add(physical, gFeatures, there, more))
+			r = gCreateDevice(physical, &more, allocator, device);
+		followed = r == VK_SUCCESS;
+	}
+	if (!followed && usable && shows)
+		r = gCreateDevice(physical, &mine, allocator, device);
 	const bool ours = r == VK_SUCCESS;
 	if (!ours)
 		r = gCreateDevice(physical, info, allocator, device);
@@ -575,7 +590,6 @@ VKAPI_ATTR VkResult VKAPI_CALL MyCreateDevice(VkPhysicalDevice physical, const V
 	all = all && d->name;
 	XEMFG_VK_DEVICE(X)
 #undef X
-	d->GetDeviceQueue2 = reinterpret_cast<PFN_vkGetDeviceQueue2>(gGetDeviceProcAddr(*device, "vkGetDeviceQueue2"));
 	d->usable = d->usable && all;
 	auto properties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(gGetInstanceProcAddr(instance, core ? "vkGetPhysicalDeviceProperties2" : "vkGetPhysicalDeviceProperties2KHR"));
 	if (properties2)
@@ -587,7 +601,11 @@ VKAPI_ATTR VkResult VKAPI_CALL MyCreateDevice(VkPhysicalDevice physical, const V
 			std::memcpy(&d->luid, id.deviceLUID, sizeof(d->luid));
 	}
 	if (shows)
+	{
 		FrontLog("Vulkan: the game's device %s", d->usable ? "is ready for copies" : ours ? "lacks a function" : "can't have VK_KHR_external_memory_win32: no frames in this game");
+		if (followed && d->usable)
+			VulkanSceneMade(instance, physical, *device, d->luid, *info, gGetInstanceProcAddr, gGetDeviceProcAddr);
+	}
 	std::scoped_lock lock(gMutex);
 	gDevices[*device] = d;
 	return r;
@@ -602,6 +620,7 @@ VKAPI_ATTR void VKAPI_CALL MyDestroyDevice(VkDevice device, const VkAllocationCa
 		{
 			d = it->second;
 			gCopier.Leave(d);
+			VulkanSceneGone(device); // behind the copies: Direct3D 12 waits for the last ones
 			gDevices.erase(it);
 			std::erase_if(gQueues, [d](const auto& q) { return q.second.device == d; });
 			for (auto c = gChains.begin(); c != gChains.end();)
@@ -614,7 +633,7 @@ VKAPI_ATTR void VKAPI_CALL MyDestroyDevice(VkDevice device, const VkAllocationCa
 					++c;
 		}
 	}
-	(d ? d->DestroyDevice : gDestroyDevice)(device, allocator);
+	gDestroyDevice(device, allocator);
 	delete d;
 }
 
@@ -673,6 +692,8 @@ VKAPI_ATTR VkResult VKAPI_CALL MyCreateSwapchain(VkDevice device, const VkSwapch
 	c->images.resize(count);
 	if (r == VK_SUCCESS)
 		r = d->GetSwapchainImagesKHR(device, *chain, &count, c->images.data());
+	if (r == VK_SUCCESS)
+		VulkanSceneImages(device, c->images);
 	std::scoped_lock lock(gMutex);
 	const auto w = gWindows.find(info->surface);
 	c->window = w != gWindows.end() ? w->second : nullptr;
@@ -686,11 +707,13 @@ VKAPI_ATTR VkResult VKAPI_CALL MyCreateSwapchain(VkDevice device, const VkSwapch
 VKAPI_ATTR void VKAPI_CALL MyDestroySwapchain(VkDevice device, VkSwapchainKHR chain, const VkAllocationCallbacks* allocator)
 {
 	Device* const d = Find(device);
+	bool shown = false;
 	{
 		std::scoped_lock lock(gMutex);
 		if (const auto it = gChains.find(chain); it != gChains.end())
 		{
-			if (Front::Get().IsMine(it->second))
+			shown = Front::Get().IsMine(it->second);
+			if (shown)
 			{
 				Front::Get().Leave();
 				gCopier.Drop(); // waits for the copies out of its images
@@ -699,6 +722,8 @@ VKAPI_ATTR void VKAPI_CALL MyDestroySwapchain(VkDevice device, VkSwapchainKHR ch
 			gChains.erase(it);
 		}
 	}
+	if (shown && VulkanSceneFollows(device))
+		LeaveScene();
 	(d ? d->DestroySwapchainKHR : gDestroySwapchain)(device, chain, allocator);
 }
 
@@ -710,65 +735,84 @@ void NoteQueue(Device* d, uint32_t family, VkQueue queue) noexcept
 	gQueueFamilies(d->physical, &count, nullptr);
 	std::vector<VkQueueFamilyProperties> all(count);
 	gQueueFamilies(d->physical, &count, all.data());
-	const bool copies = family < count && (all[family].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT)) != 0u;
+	const VkQueueFlags can = family < count ? all[family].queueFlags : 0u;
 	std::scoped_lock lock(gMutex);
-	gQueues[queue] = { d, family, copies };
+	gQueues[queue] = { d, family, (can & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT)) != 0u, (can & VK_QUEUE_COMPUTE_BIT) != 0u };
 }
 VKAPI_ATTR void VKAPI_CALL MyGetDeviceQueue(VkDevice device, uint32_t family, uint32_t index, VkQueue* queue)
 {
 	Device* const d = Find(device);
-	(d ? d->GetDeviceQueue : gGetDeviceQueue)(device, family, index, queue);
+	gGetDeviceQueue(device, family, index, queue);
 	NoteQueue(d, family, *queue);
 }
 VKAPI_ATTR void VKAPI_CALL MyGetDeviceQueue2(VkDevice device, const VkDeviceQueueInfo2* info, VkQueue* queue)
 {
 	Device* const d = Find(device);
-	(d && d->GetDeviceQueue2 ? d->GetDeviceQueue2 : gGetDeviceQueue2)(device, info, queue);
+	gGetDeviceQueue2(device, info, queue);
 	NoteQueue(d, info->queueFamilyIndex, *queue);
 }
 
-// Changes what the present waits for when the picture was copied
-void OnPresent(VkQueue queue, const Queue& q, VkPresentInfoKHR& present) noexcept
+// Changes what the present waits for when the picture was copied. True: the scene feed had a look at it
+bool OnPresent(VkQueue queue, const Queue& q, VkPresentInfoKHR& present) noexcept
 {
 	Front& front = Front::Get();
-	std::scoped_lock lock(gMutex);
-	Chain* chain = nullptr;
-	uint32_t image = 0u;
-	for (uint32_t i = 0; i < present.swapchainCount && !chain; ++i)
-	{
-		const auto it = gChains.find(present.pSwapchains[i]);
-		if (it == gChains.end())
-			continue;
-		Chain* const c = it->second;
-		DWORD owner = 0;
-		GetWindowThreadProcessId(c->window, &owner);
-		if (c->size.width < 320u || c->size.height < 200u || owner != GetCurrentProcessId() || !front.Mine(c, Api::Vulkan, c->window, c->size.width, c->size.height))
-			continue;
-		chain = c;
-		image = present.pImageIndices[i];
-	}
-	if (!chain)
-		return;
 	Picture p{};
-	p.api = Api::Vulkan;
-	p.window = chain->window;
-	p.width = chain->size.width;
-	p.height = chain->size.height;
-	p.format = static_cast<uint32_t>(chain->format);
-	p.colorSpace = static_cast<uint32_t>(chain->colorSpace);
-	p.adapter = q.device->luid;
-	switch (front.Next(p, gCopier.Taken(), [](uint64_t number, uint32_t ms) { gCopier.Drawn(number, ms); }))
+	const Chain* chain = nullptr;
+	bool followed = false, copied = false;
 	{
-	case Step::Open:
-		front.Opened(gCopier.Open(q.device, q.family, *chain, front.Handles()));
-		break;
-	case Step::Copy:
-		if (gCopier.On() == q.device && gCopier.Copy(queue, *chain, image, front.Slot(), front.Number(), present))
-			front.Handed();
-		break;
-	default:
-		break;
+		std::scoped_lock lock(gMutex);
+		uint32_t image = 0u;
+		for (uint32_t i = 0; i < present.swapchainCount && !chain; ++i)
+		{
+			const auto it = gChains.find(present.pSwapchains[i]);
+			if (it == gChains.end())
+				continue;
+			const Chain* const c = it->second;
+			DWORD owner = 0;
+			GetWindowThreadProcessId(c->window, &owner);
+			if (c->size.width < 320u || c->size.height < 200u || owner != GetCurrentProcessId() || !front.Mine(c, Api::Vulkan, c->window, c->size.width, c->size.height))
+				continue;
+			chain = c;
+			image = present.pImageIndices[i];
+		}
+		if (!chain)
+			return false;
+		p.api = Api::Vulkan;
+		p.window = chain->window;
+		p.width = chain->size.width;
+		p.height = chain->size.height;
+		p.format = static_cast<uint32_t>(chain->format);
+		p.colorSpace = static_cast<uint32_t>(chain->colorSpace);
+		p.adapter = q.device->luid;
+		const Step step = front.Next(p, gCopier.Taken(), [](uint64_t number, uint32_t ms) { gCopier.Drawn(number, ms); });
+		if (step == Step::Open)
+		{
+			const bool open = gCopier.Open(q.device, q.family, *chain, front.Handles());
+			if (open)
+				VulkanSceneOpen(q.device->handle, front.Handles());
+			front.Opened(open);
+		}
+		followed = VulkanSceneFollows(q.device->handle);
+		if (followed && !front.Taking())
+		{
+			followed = false;
+			VulkanSceneIdle(q.device->handle);
+		}
+		const bool converts = followed && VulkanScenePresent(q.device->handle, present, p.width, p.height, q.computes);
+		copied = step == Step::Copy && gCopier.On() == q.device && gCopier.Copy(queue, *chain, image, front.Slot(), front.Number(), present, converts);
+		if (!followed)
+		{
+			if (copied)
+				front.Handed();
+			return false;
+		}
 	}
+	// Without the lock, as in DxgiFront.cpp: the feed asks the game's engine
+	VulkanSceneFollow(p.window, p.width, p.height, p.format, front.Shares(), front.Slot(), copied ? front.Number() : 0u);
+	std::scoped_lock lock(gMutex);
+	if (copied && front.IsMine(chain))
+		front.Handed();
+	return true;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL MyQueuePresent(VkQueue queue, const VkPresentInfoKHR* info)
@@ -784,8 +828,11 @@ VKAPI_ATTR VkResult VKAPI_CALL MyQueuePresent(VkQueue queue, const VkPresentInfo
 		return next(queue, info);
 	Inside inside; // a driver can show it through DXGI
 	VkPresentInfoKHR mine = *info;
-	OnPresent(queue, q, mine);
-	return next(queue, &mine);
+	const bool followed = OnPresent(queue, q, mine);
+	const VkResult r = next(queue, &mine);
+	if (followed)
+		VulkanSceneShown(r >= VK_SUCCESS);
+	return r;
 }
 
 PFN_vkVoidFunction Ours(const char* name, bool instanceToo) noexcept
@@ -830,7 +877,7 @@ void InstallVulkanFront() noexcept
 	};
 	if (!get(gInstanceExtensions, "vkEnumerateInstanceExtensionProperties") || !get(gDeviceExtensions, "vkEnumerateDeviceExtensionProperties") ||
 		!get(gPhysicalDevices, "vkEnumeratePhysicalDevices") || !get(gQueueFamilies, "vkGetPhysicalDeviceQueueFamilyProperties") ||
-		!get(gMemoryProperties, "vkGetPhysicalDeviceMemoryProperties") || !get(gSurfaceCapabilities, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))
+		!get(gMemoryProperties, "vkGetPhysicalDeviceMemoryProperties") || !get(gFeatures, "vkGetPhysicalDeviceFeatures") || !get(gSurfaceCapabilities, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))
 		return;
 	// The ones that make things last: what the game gets from them has to be known from the start
 	const bool ok = hook("vkQueuePresentKHR", &MyQueuePresent, gQueuePresent) && hook("vkGetDeviceQueue", &MyGetDeviceQueue, gGetDeviceQueue) &&
@@ -840,6 +887,8 @@ void InstallVulkanFront() noexcept
 		(!GetProcAddress(dll, "vkGetDeviceQueue2") || hook("vkGetDeviceQueue2", &MyGetDeviceQueue2, gGetDeviceQueue2)) &&
 		hook("vkGetInstanceProcAddr", &MyGetInstanceProcAddr, gGetInstanceProcAddr) && hook("vkCreateDevice", &MyCreateDevice, gCreateDevice) &&
 		hook("vkCreateInstance", &MyCreateInstance, gCreateInstance);
+	if (ok)
+		InstallVulkanScene(dll);
 	FrontLog("Vulkan: %s", ok ? "ready" : "not all hooks are in");
 }
 

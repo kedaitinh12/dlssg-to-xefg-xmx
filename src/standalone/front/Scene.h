@@ -3,7 +3,7 @@
 //
 // The depth, the motion vectors and the camera that the game draws its picture with, for the generator. MFG-Unlocker's scene feed finds them
 // (third_party/scene_feed, dashdogy, MIT): among what the game draws, or in the call that it makes to its own upscaler. It hands them to an
-// OptiScaler that asks for them, and this is that OptiScaler for it. 64-bit Direct3D 11 and 12 games.
+// OptiScaler that asks for them, and this is that OptiScaler for it. Direct3D 11, 12 and Vulkan games.
 //
 // Off unless XeMFG-Standalone.ini has SceneData=1: it hooks the game's drawing from the start.
 
@@ -17,6 +17,7 @@ struct ID3D11Texture2D;
 struct ID3D12Device;
 struct ID3D12CommandQueue;
 struct ID3D12GraphicsCommandList;
+struct ID3D12Resource;
 struct NGXParameter;
 
 namespace xemfg_standalone
@@ -31,10 +32,13 @@ struct ScenePlace
 	ID3D11Device* device11;
 	ID3D12Device* device12;
 	ID3D12CommandQueue* queue12;
+	ID3D12Resource* picture = nullptr; // Vulkan (VulkanScene.h): the device is our own, there is no swap chain to ask, and `chain` is only a name
 };
 
 #ifdef XEMFG_SCENE_FEED
 void StartScene() noexcept; // before the game makes its device
+bool SceneFeedOn() noexcept; // after that: it is looked for
+void WatchVulkanScene() noexcept; // the game draws with Vulkan: what its upscaler is called with is read there
 void WatchScene(ID3D11Device* any) noexcept; // and before it makes its shaders. Any device shows where Direct3D 11's functions are
 // In each of the game's Presents while the host takes pictures. number: the picture that is put into the slot after this. 0: none is
 void FollowScene(const ScenePlace& place, Block& block, uint32_t slot, uint64_t number) noexcept;
@@ -48,6 +52,7 @@ void SceneCalled(ID3D12GraphicsCommandList* list, const NGXParameter& call) noex
 void SceneCalled(ID3D11Texture2D* depth, ID3D11Texture2D* motion, uint32_t width, uint32_t height, const float (&scale)[2], const float (&jitter)[2], bool reset, bool reversed) noexcept;
 #else
 inline void StartScene() noexcept {}
+inline bool SceneFeedOn() noexcept { return false; }
 inline void WatchScene(ID3D11Device*) noexcept {}
 inline void FollowScene(const ScenePlace&, Block&, uint32_t, uint64_t) noexcept {}
 inline void SceneMissed() noexcept {}

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#version 450
+// The game's depth or its motion vectors out of its own format into a texture that Direct3D 12 sees, texel for texel (VulkanScene.h).
+// KIND 0: depth, 1: motion vectors of two 16-bit floats, 2: of two 32-bit ones
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D From;
+#if KIND == 0
+layout(binding = 1, r32f) uniform writeonly image2D To;
+#elif KIND == 1
+layout(binding = 1, rg16f) uniform writeonly image2D To;
+#else
+layout(binding = 1, rg32f) uniform writeonly image2D To;
+#endif
+layout(push_constant) uniform Sizes { uvec4 size; };
+
+void main()
+{
+	const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+	if (all(lessThan(gl_GlobalInvocationID.xy, size.xy)))
+		imageStore(To, at, texelFetch(From, at, 0));
+}

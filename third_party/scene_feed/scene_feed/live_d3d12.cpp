@@ -51,6 +51,7 @@
 #include "overlay_native.h"
 #endif
 #include <d3d12.h>
+#include "scene_feed_dxbc/depth.h"
 #include "scene_feed_dxbc/taa.h"
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -268,8 +269,25 @@ struct BindingView
     bool copyOnly = false;
 };
 
+// MFG Unlock: how far FSR 2's own passes have come on a list this frame (OnBuiltUpscaler).
+struct BuiltUpscaler
+{
+    uint32_t stage = 0;                // 0 none, 1 its picture is known, 2 its depth and vectors, 3 its accumulated image
+    uint64_t frame = 0;
+    ID3D12Resource* color = nullptr;   // identities, valid while the list records
+    ID3D12Resource* depth = nullptr;
+    ID3D12Resource* motion = nullptr;
+    ID3D12Resource* accumulated = nullptr;
+    uint32_t width = 0, height = 0, outWidth = 0, outHeight = 0;
+    bool lost = false;                 // the memory behind one of them was given away
+    live_policy::Fsr2Constants numbers;
+    float values[48]{};                // the constants as read, for the log
+    uint32_t floats = 0;
+};
+
 struct ListState
 {
+    BuiltUpscaler built;
     uint64_t epoch = 0;                // the attachment its Reset happened in
     Phase phase = Phase::eIdle;
     bool overflowed = false;           // more happened on it than is kept: it counts as a list that was not seen
@@ -283,6 +301,8 @@ struct ListState
     // The application may immediately reuse the same descriptor memory.
     std::array<BindingView,8> colours{};
     layers::Sequence overlay{};
+    layers::Aparts aparts;             // XeMFG: an interface in a texture of its own, cleared and drawn on this list
+    layers::Apart* boundApart = nullptr;
     ID3D12Resource* boundOutput = nullptr;
     ID3D12Resource* layerCopy = nullptr;    // held by its source until the game has finished executing the list
     bool outputTouched = false, inPass = false, predicated = false;
@@ -384,6 +404,7 @@ struct Pick
     live_policy::DepthDirection copyDirection{};
     uint64_t copyJitter = 0;           // what the draws the copy holds were moved by, packed like gJitter
     bool copyMoved = false, copyMixed = false;   // any of them were; not all of them by the one offset
+    bool read = false;                 // the copy is made by a shader that reads the texture as it is (ReadableNow)
     bool copied = false;               // this frame
     Skip why = Skip::eNoCapture;       // this frame
 };
@@ -519,6 +540,7 @@ struct PipelineInfo
     bool compute = false;
     bool reflected = false;
     std::vector<d3d12_bindings::ShaderRegisters> registers;
+    std::string names;                      // a compute shader's textures by name, where it says them (TraceUpscaler)
 };
 
 // Where an anti-aliasing pass's constants come from: root constants (their values, taken as they were set) or a
@@ -674,6 +696,12 @@ struct Core
     const uint8_t* copyMapped = nullptr;
     bool copyFailed = false;
     ConstantsPending pending[kConstantsInFlight];
+    // MFG Unlock 2.0.0: what reads a depth without moving it to another state (RecordReadLocked).
+    ComPtr<ID3D12RootSignature> readRoot;
+    ComPtr<ID3D12PipelineState> readPipeline, readColors;
+    ComPtr<ID3D12DescriptorHeap> readHeap;
+    uint32_t readNext = 0;
+    bool readFailed = false;
 };
 
 class SrwExclusive
@@ -819,7 +847,7 @@ void UnpackJitter(uint64_t jitter, float& x, float& y) noexcept
 
 void LogLine(const wchar_t* format, ...) noexcept
 {
-    wchar_t text[512];
+    wchar_t text[1600];
     constexpr size_t prefix = std::size(kLogPrefix) - 1;
     std::memcpy(text, kLogPrefix, sizeof(kLogPrefix));
     va_list arguments;
@@ -857,6 +885,7 @@ const char* FormatName(DXGI_FORMAT format) noexcept
     case DXGI_FORMAT_R16G16_SNORM: return "R16G16_SNORM";
     case DXGI_FORMAT_R32G32_FLOAT: return "R32G32_FLOAT";
     case DXGI_FORMAT_R16G16B16A16_UNORM: return "R16G16B16A16_UNORM";
+    case DXGI_FORMAT_R16G16B16A16_SNORM: return "R16G16B16A16_SNORM";
     case DXGI_FORMAT_R8G8_UNORM: return "R8G8_UNORM";
     case DXGI_FORMAT_R8G8_SNORM: return "R8G8_SNORM";
     default: return nullptr;
@@ -913,6 +942,13 @@ template<class T> bool Native(IUnknown* input, ComPtr<T>& output) noexcept
     output.Reset();
 #endif
     return input && SUCCEEDED(input->QueryInterface(IID_PPV_ARGS(&output))) && output;
+}
+
+// MFG Unlock: ReShade's hook on a resource's GetDevice answers with its wrapper (overlay_native.h, OwnerDevice).
+bool OwnerDevice(ID3D12Resource* resource, ComPtr<ID3D12Device>& device) noexcept
+{
+    ComPtr<ID3D12Device> reported;
+    return SUCCEEDED(resource->GetDevice(IID_PPV_ARGS(&reported))) && reported && Native(reported.Get(), device);
 }
 
 // Separate because a pointer from a stale table entry could in principle be gone: structured exception handling can't
@@ -1540,6 +1576,12 @@ try
     info->reflected = reflected;
     info->blend = blend;
     if (reflected) info->registers.assign(registers, registers + count);
+    if (compute)
+    {
+        char names[320];
+        d3d12_bindings::ReadNames(shader.pShaderBytecode, shader.BytecodeLength, names, sizeof(names));
+        info->names = names;
+    }
     core.pipelineStore.push_back(std::move(info));
     core.pipelines[pipeline.Get()] = core.pipelineStore.back().get();
 }
@@ -1726,6 +1768,8 @@ void Open(ListState& state, bool recorded, bool direct, ID3D12PipelineState* pip
     state.outputViewport = {};
     state.layerCopy = nullptr;
     state.overlay.Clear();
+    state.aparts.Clear();
+    state.boundApart = nullptr;
     state.overflowed = false;
     state.pendingDraws = state.unknownDepthDraws = state.enhancedBarriers = 0;
     state.passDiscardCount = 0;
@@ -1735,6 +1779,7 @@ void Open(ListState& state, bool recorded, bool direct, ID3D12PipelineState* pip
     state.direct = direct;
     ForgetBindings(state, pipeline);
     state.states.clear();
+    state.built = {};
     state.epoch = gEpoch.load(std::memory_order_acquire);
     state.phase = recorded ? Phase::eOpen : Phase::eIdle;
 }
@@ -2491,7 +2536,7 @@ ID3D12Resource* SaveImage(ID3D12GraphicsCommandList* list, ListState& state, ID3
     if (!SafeDescribe(source,src) || (shape && !(ShapeOf(src) == *shape))
         || (display && (src.MipLevels != 1 || layers::Storage(src.Format) != format
             || !layers::Full(state.outputViewport,uint32_t(src.Width),src.Height)))
-        || FAILED(source->GetDevice(IID_PPV_ARGS(&device))) || !device || device.Get() != gDevice.load(std::memory_order_acquire)
+        || !OwnerDevice(source, device) || device.Get() != gDevice.load(std::memory_order_acquire)
         || FAILED(list->GetDevice(IID_PPV_ARGS(&listDevice))) || listDevice.Get() != device.Get()
         || !snapshot::Get(device.Get(),source,src,format,depth,display,saved)) return nullptr;
     snapshot::Record(list,source,saved.Get(),required);
@@ -2532,7 +2577,78 @@ void KeepAttachment(ID3D12GraphicsCommandList* list, ListState& state, int32_t i
     }
 }
 
-void OutputDraw(ID3D12GraphicsCommandList* list, ListState& state, UINT vertices, UINT instances) noexcept
+// XeMFG: the last pass lays an interface that has its own texture over the scene (layers::Aparts). In Direct3D 12 it isn't told which textures a
+// pass reads without its root signature, so the texture itself is emptied for as long as `draw`, the pass once more, takes: kept, cleared as the
+// game cleared it, and put back. All of it on the game's list, so only where that list itself left the texture readable for a pixel shader.
+// Whether the pass had read it is seen in the picture (layers::Detector).
+using DrawAgain = void(*)(void* call);
+constexpr uint64_t kThisList = 1u;   // a list's textures are its own: no frame number
+std::atomic<bool> gSeekApart{false};
+bool EmptyView(ID3D12Device* device, ID3D12Resource* resource, DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE& view) noexcept
+{
+    // A view is read while the clear is recorded, so a few in turn are enough
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static ComPtr<ID3D12DescriptorHeap> heap;
+    static ComPtr<ID3D12Device> of;
+    static uint32_t next = 0;
+    constexpr uint32_t kViews = 64;
+    SrwExclusive guard(lock);
+    if (!heap || of.Get() != device) {
+        D3D12_DESCRIPTOR_HEAP_DESC desc{};
+        desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        desc.NumDescriptors = kViews;
+        heap.Reset();
+        if (FAILED(device->CreateDescriptorHeap(&desc,IID_PPV_ARGS(&heap))) || !heap) return false;
+        of = device;
+    }
+    view = heap->GetCPUDescriptorHandleForHeapStart();
+    view.ptr += SIZE_T(next++ % kViews) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    D3D12_RENDER_TARGET_VIEW_DESC desc{};
+    desc.Format = format;
+    desc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+    device->CreateRenderTargetView(resource,&desc,view);
+    return true;
+}
+
+ID3D12Resource* ComposeWithout(ID3D12GraphicsCommandList* list, ListState& state, ID3D12Resource* output, DXGI_FORMAT format, DrawAgain draw, void* call) noexcept
+{
+    const layers::Apart* apart = nullptr;
+    for (const auto& a : state.aparts.All()) if (a.Holds(kThisList)) {
+        if (apart) return nullptr;
+        apart = &a;
+    }
+    if (!apart || !state.direct || state.overflowed || state.enhancedBarriers) return nullptr;
+    auto* const layer = reinterpret_cast<ID3D12Resource*>(apart->id);
+    const auto found = state.states.find(layer);
+    if (found == state.states.end() || !(found->second & uint32_t(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE))
+        || (found->second & ~uint32_t(D3D12_RESOURCE_STATE_GENERIC_READ))) return nullptr;
+    const auto readable = D3D12_RESOURCE_STATES(found->second);
+    InsideScope inside;
+    if (!SafeAddRef(layer)) return nullptr;
+    ComPtr<ID3D12Resource> held, kept;
+    held.Attach(layer);
+    ComPtr<ID3D12Device> device;
+    D3D12_RESOURCE_DESC desc{};
+    D3D12_CPU_DESCRIPTOR_HANDLE view{};
+    if (!SafeDescribe(layer,desc) || FAILED(layer->GetDevice(IID_PPV_ARGS(&device))) || !device || device.Get() != gDevice.load(std::memory_order_acquire)
+        || desc.MipLevels != 1 || !(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
+        || !snapshot::Get(device.Get(),layer,desc,desc.Format,false,false,kept) || !EmptyView(device.Get(),layer,DXGI_FORMAT(apart->view),view)) return nullptr;
+    const auto move = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Transition = {layer,0,before,after};
+        list->ResourceBarrier(1,&b);
+    };
+    snapshot::Record(list,layer,kept.Get(),readable);
+    move(readable,D3D12_RESOURCE_STATE_RENDER_TARGET);
+    list->ClearRenderTargetView(view,apart->clear,0,nullptr);
+    move(D3D12_RESOURCE_STATE_RENDER_TARGET,readable);
+    draw(call);
+    ID3D12Resource* const picture = SaveImage(list,state,output,format,false,true,nullptr);
+    snapshot::Restore(list,layer,kept.Get(),readable);
+    return picture;
+}
+
+void OutputDraw(ID3D12GraphicsCommandList* list, ListState& state, UINT vertices, UINT instances, DrawAgain draw, void* call) noexcept
 {
     state.outputTouched = true;
     const auto& first = state.colours[0];
@@ -2544,19 +2660,30 @@ void OutputDraw(ID3D12GraphicsCommandList* list, ListState& state, UINT vertices
         state.overlay.Clear();
         return;
     }
-    if (state.overlay.Observe(reinterpret_cast<uintptr_t>(target),info->blend,vertices,instances) != layers::Step::Save) return;
+    const layers::Step step = state.overlay.Observe(reinterpret_cast<uintptr_t>(target),info->blend,vertices,instances);
+    const bool lays = step == layers::Step::Cancel && state.overlay.scene && draw && gSeekApart.load(std::memory_order_relaxed);
+    if (step != layers::Step::Save && !lays) return;
     const DXGI_FORMAT format = layers::Storage(first.format);
     if (format == DXGI_FORMAT_UNKNOWN || format != layers::Storage(first.viewFormat)) return;
+    if (lays) {
+        state.layerCopy = ComposeWithout(list,state,target,format,draw,call);
+        state.overlay.saved = state.overlay.composed = state.layerCopy != nullptr;
+        return;
+    }
     state.layerCopy = SaveImage(list,state,target,format,false,true,nullptr);
     state.overlay.saved = state.layerCopy != nullptr;
 }
 
-inline void OnDraw(ID3D12GraphicsCommandList* list, uint32_t count, UINT vertices = 0, UINT instances = 0) noexcept
+inline void OnDraw(ID3D12GraphicsCommandList* list, uint32_t count, UINT vertices = 0, UINT instances = 0, DrawAgain draw = nullptr, void* call = nullptr) noexcept
 {
     ListState* const state = FindList(list);
     if (!state || state->phase != Phase::eOpen) return;
     state->pendingDraws += count;
-    if (state->boundOutput) OutputDraw(list,*state,vertices,instances);
+    if (state->boundOutput) OutputDraw(list,*state,vertices,instances,draw,call);
+    else if (state->boundApart) {
+        const auto* info = state->pipelineKnown && state->pipeline ? FindPipeline(state->pipeline) : nullptr;
+        layers::Aparts::Drawn(*state->boundApart,info && !state->bundled && !state->predicated ? info->blend : layers::Draw::Unknown);
+    }
     if (!state->colourNoted && gEffects.load(std::memory_order_relaxed)) NoteColourTargets(*state);
     // gamecam.1: the game's camera at the scene's depth draws.
     if (gCameraRead.load(std::memory_order_relaxed) && state->depth >= 0) CameraOnDraw(*state, count);
@@ -2589,6 +2716,7 @@ try
     if (gEffects.load(std::memory_order_relaxed))
         for (UINT slot = 0; slot < limit; ++slot) LookupBinding(next[slot],UINT(increment),state->colours[slot]);
     state->boundOutput = nullptr;
+    state->boundApart = limit == 1 && gSeekApart.load(std::memory_order_relaxed) ? state->aparts.Find(reinterpret_cast<uintptr_t>(state->colours[0].resource),kThisList) : nullptr;
     for (UINT slot = 0; slot < limit; ++slot) if (IsOutput(state->colours[slot].resource)) {
         if (limit == 1 && !next[8]) state->boundOutput = state->colours[slot].resource;
         else { state->outputTouched = true; state->overlay.Clear(); }
@@ -2648,9 +2776,18 @@ try
             else Push(*state, EventKind::eBarrier, uint32_t(transition.StateAfter), Subject(transition.pResource), transition.Subresource);
         }
         else if (barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) {
-            Flush(*state);
             ID3D12Resource* before = barrier.Aliasing.pResourceBefore;
             ID3D12Resource* after = barrier.Aliasing.pResourceAfter;
+            if (BuiltUpscaler& built = state->built; built.stage && after)
+            {
+                const order::Placement taken = PlacementOf(after);
+                for (ID3D12Resource* const held : {built.color, built.depth, built.motion})
+                    if (held && held != after && !order::Apart(PlacementOf(held), taken)) built.lost = true;
+            }
+            // MFG Unlock: DLSS-G records barriers that name nothing, on compute lists of a queue of its own, while
+            // the game draws its next frame. Taken as "every target is gone", they dropped the depth of many frames.
+            if (!before && !after && !state->direct) continue;
+            Flush(*state);
             // V1.8.1: with no texture going out named, what is lost is what shares the memory of the one coming in.
             const order::Placement place = before ? order::Placement{} : PlacementOf(after);
             if ((!before && !place.Known()) || IsOutput(before) || IsOutput(after)) {
@@ -3024,7 +3161,7 @@ void HoldPickLocked(Core& core, Tracked& target)
     held.Attach(resource);
     D3D12_RESOURCE_DESC desc{};
     ComPtr<ID3D12Device> owner;
-    if (!SafeDescribe(resource, desc) || !(ShapeOf(desc) == target.view.shape) || FAILED(resource->GetDevice(IID_PPV_ARGS(&owner)))
+    if (!SafeDescribe(resource, desc) || !(ShapeOf(desc) == target.view.shape) || !OwnerDevice(resource, owner)
         || owner.Get() != core.device.Get())
     {
         target.foreign = true;   // `held` lets go of it again
@@ -3934,6 +4071,113 @@ void TracePass(const Pass& pass, const void* pipeline, const live_policy::Effect
         !edge.temporal ? "no_history" : edge.other ? "another_effect" : "anti_aliasing");
 }
 
+// An upscaler built into the engine (FSR 2 as shaders, with no DLL to hook) is a chain of passes: one reads the scene's
+// depth and vectors, the later ones only what that made of them, and the last ones write at the size of the screen. No
+// single pass has everything DLSS needs, so the judge above finds nothing. A pass that takes a smaller picture and an
+// image of its output's own size into that output names the two sizes; then every pass of the next two whole frames that
+// touches either size is written down, each texture by a number of its own, so the chain can be read off the log.
+struct UpscalerTrace
+{
+    static constexpr uint32_t kSizes = 6, kLines = 70;
+    static constexpr uint64_t kAgain = 1800;        // frames before the same sizes are written down again: a menu came first
+    struct Pair { uint32_t width = 0, height = 0, outWidth = 0, outHeight = 0; uint64_t at = 0; } pairs[kSizes];
+    uint32_t pairCount = 0, lines = 0, textures = 0;
+    uint64_t from = 0;                              // the first of the two frames written down (0: none)
+    uintptr_t ids[192]{};
+};
+std::mutex gUpscalerMutex;
+UpscalerTrace gUpscaler;
+std::atomic<uint64_t> gUpscalerFrom{0};
+std::atomic<bool> gUpscalerFull{false};             // every pair of sizes is taken: only the frames in hand are left
+
+void TraceUpscaler(const Pass& pass, const void* pipeline, const void* list, const PickShape& depth, const PickShape& velocity,
+    uint32_t groupsX, uint32_t groupsY, uint64_t now)
+{
+    const uint64_t from = gUpscalerFrom.load(std::memory_order_acquire);
+    const bool writing = from && now >= from && now < from + 2;
+    if (!writing)
+    {
+        if (from && now < from) return;
+        if (gUpscalerFull.load(std::memory_order_relaxed) || !pass.compute || pass.readCount < 4) return;
+        for (uint32_t index = 0; index < pass.writeCount; ++index)
+        {
+            const live_policy::EffectWrite& write = pass.writes[index];
+            if (write.width < 1280 || write.height < 720) continue;
+            bool same = false;
+            const live_policy::EffectRead* lesser = nullptr;
+            for (uint32_t at = 0; at < pass.readCount; ++at)
+            {
+                const live_policy::EffectRead& read = pass.reads[at];
+                if (read.width == write.width && read.height == write.height) same = true;
+                if (!read.width || !read.height) continue;
+                const float x = float(write.width) / float(read.width), y = float(write.height) / float(read.height);
+                if (x >= 1.1f && x <= 3.2f && std::fabs(x - y) < 0.03f * x && (!lesser || read.width > lesser->width)) lesser = &read;
+            }
+            if (!same || !lesser) continue;
+            std::lock_guard lock(gUpscalerMutex);
+            UpscalerTrace& trace = gUpscaler;
+            if (gUpscalerFrom.load(std::memory_order_relaxed) != from) return;
+            for (uint32_t pair = 0; pair < trace.pairCount; ++pair)
+                if (trace.pairs[pair].width == lesser->width && trace.pairs[pair].height == lesser->height
+                    && trace.pairs[pair].outWidth == write.width && trace.pairs[pair].outHeight == write.height
+                    && now < trace.pairs[pair].at + UpscalerTrace::kAgain) return;
+            if (trace.pairCount == UpscalerTrace::kSizes) return;
+            trace.pairs[trace.pairCount++] = {lesser->width, lesser->height, write.width, write.height, now};
+            if (trace.pairCount == UpscalerTrace::kSizes) gUpscalerFull.store(true, std::memory_order_relaxed);
+            trace.lines = trace.textures = 0;
+            trace.from = now + 1;
+            gUpscalerFrom.store(now + 1, std::memory_order_release);
+            LogLine(L"game upscaler? a pass takes %ux%u to %ux%u: the passes of frames %llu and %llu follow (scene depth pick %ux%u, "
+                L"vectors pick %ux%u)", lesser->width, lesser->height, write.width, write.height, static_cast<unsigned long long>(now + 1),
+                static_cast<unsigned long long>(now + 2), depth.width, depth.height, velocity.width, velocity.height);
+            return;
+        }
+        return;
+    }
+    std::lock_guard lock(gUpscalerMutex);
+    UpscalerTrace& trace = gUpscaler;
+    if (!trace.pairCount || trace.lines >= UpscalerTrace::kLines) return;
+    const UpscalerTrace::Pair& pair = trace.pairs[trace.pairCount - 1];
+    const auto touches = [&](uint32_t width, uint32_t height) {
+        return (width == pair.width && height == pair.height) || (width == pair.outWidth && height == pair.outHeight);
+    };
+    bool any = false;
+    for (uint32_t index = 0; index < pass.readCount; ++index) any = any || touches(pass.reads[index].width, pass.reads[index].height);
+    for (uint32_t index = 0; index < pass.writeCount; ++index) any = any || touches(pass.writes[index].width, pass.writes[index].height);
+    if (!any) return;
+    const auto number = [&](uintptr_t id) {
+        uint32_t at = 0;
+        while (at < trace.textures && trace.ids[at] != id) ++at;
+        if (at == trace.textures && at < std::size(trace.ids)) trace.ids[trace.textures++] = id;
+        return at;
+    };
+    char line[900]{};
+    size_t used = 0;
+    const auto add = [&](const char* format, auto... values) {
+        if (used + 1 >= sizeof(line)) return;
+        const int wrote = std::snprintf(line + used, sizeof(line) - used, format, values...);
+        if (wrote > 0) used = (std::min)(sizeof(line) - 1, used + size_t(wrote));
+    };
+    add("reads");
+    for (uint32_t index = 0; index < pass.readCount; ++index)
+    {
+        const live_policy::EffectRead& read = pass.reads[index];
+        add(" t%u=%ux%u/%u:%u%s%s%s%s", number(read.id), read.width, read.height, unsigned(read.format), unsigned(pass.readViews[index]),
+            pass.readResources[index] == depth.resource && depth.resource ? "Z" : "",
+            pass.readResources[index] == velocity.resource && velocity.resource ? "V" : "", read.drawn ? "d" : "", read.drawnBefore ? "b" : "");
+    }
+    add(" | writes");
+    for (uint32_t index = 0; index < pass.writeCount; ++index)
+        add(" t%u=%ux%u/%u:%u%s", number(pass.writes[index].id), pass.writes[index].width, pass.writes[index].height,
+            unsigned(pass.writes[index].format), unsigned(pass.writeViews[index]), pass.writeSimultaneous[index] ? "s" : "");
+    const PipelineInfo* const info = FindPipeline(pipeline);
+    LogLine(L"game upscaler %u frame=%llu list=%04X %ls %04X groups=%ux%u of %ux%u: %hs | shader_read=%d unknown=%u/%u constants=%u%hs%hs", ++trace.lines,
+        static_cast<unsigned long long>(now), unsigned(reinterpret_cast<uintptr_t>(list) >> 4) & 0xFFFFu, pass.compute ? L"compute" : L"draw",
+        unsigned(reinterpret_cast<uintptr_t>(pipeline) >> 4) & 0xFFFFu, groupsX, groupsY, pass.threads.x, pass.threads.y, line,
+        int(pass.reflected), pass.unknownReads, pass.unknownWrites, pass.sourceCount, info && !info->names.empty() ? " names: " : "",
+        info ? info->names.c_str() : "");
+}
+
 // V1.8.1: why a pass judged the anti-aliasing is not one DLSS may take, each time that changes.
 void NoteUnproven(const char* why, const Pass& pass, const live_policy::EffectVerdict& verdict, int depthRead, int motionRead,
     uint32_t groupsX, uint32_t groupsY) noexcept
@@ -4308,6 +4552,229 @@ bool TakePass(List* list, ListState& state, const Pass& pass, const live_policy:
     return leftOut || ran;
 }
 
+// ---------------------------------------------------------------- MFG Unlock: FSR 2 built into the engine
+// The order of its passes on one list, whichever of FSR 2's versions it was made from:
+//   the luminance pyramid reads the scene's picture alone and writes a 1x1 exposure among its mips;
+//   the first pass after it that reads the vectors (two channels) and the depth (one) at the picture's size;
+//   the accumulation reads that size and an image of the screen's size, and writes one of the screen's size;
+//   the sharpening reads the accumulated image and writes another of that size, in groups of 16x16 pixels.
+// Anything out of place ends the chain, and the game's own passes run as they were made.
+std::atomic<game_inputs::CallHandler> gUpscalerHandler{nullptr};
+std::atomic<uint64_t> gBuiltFrame{0};               // the last frame whose chain went to the handler
+std::mutex gBuiltMutex;
+const char* gBuiltWhy = "";
+uint32_t gBuiltLogs = 0;
+
+void NoteBuilt(const char* why, const BuiltUpscaler& chain, const float* values = nullptr, uint32_t floats = 0) noexcept
+{
+    {
+        std::lock_guard lock(gBuiltMutex);
+        if (!std::strcmp(why, gBuiltWhy) || gBuiltLogs >= 24) return;
+        gBuiltWhy = why;
+        ++gBuiltLogs;
+    }
+    LogLine(L"game upscaler: FSR 2 in the engine, %ux%u -> %ux%u: %hs", chain.width, chain.height, chain.outWidth, chain.outHeight, why);
+    if (!values) return;
+    char line[1200]{};
+    size_t used = 0;
+    for (uint32_t index = 0; index < floats && index < 48 && used + 32 < sizeof(line); ++index) {
+        uint32_t whole = 0;
+        std::memcpy(&whole, values + index, sizeof(whole));
+        const int wrote = whole < 65536 ? std::snprintf(line + used, sizeof(line) - used, " %u", whole)
+            : std::snprintf(line + used, sizeof(line) - used, " %.6g", double(values[index]));
+        if (wrote > 0) used += size_t(wrote);
+    }
+    LogLine(L"game upscaler: its constants (%u floats):%hs", floats, line);
+}
+
+const char* BuiltRefusal(const ListState& state, const Pass& pass) noexcept
+{
+    if (state.overflowed) return "its list holds more than is followed";
+    if (state.inPass || state.predicated) return "a render pass or a predicate is open on its list";
+    if (pass.writeSimultaneous[0]) return "its output allows simultaneous access";
+    if (!gTaaHooked.load(std::memory_order_acquire)) return "the hooks that put the list's bindings back are not placed";
+    if (!state.pipelineKnown || !state.pipeline || !state.heapCount || state.bundled) return "the list's pipeline or heaps are not known";
+    if (!state.compute.signature || !state.compute.layout || (state.graphics.signature && !state.graphics.layout))
+        return "a root signature on the list is not known";
+    if (state.enhancedBarriers) return "its list uses enhanced barriers";
+    return nullptr;
+}
+
+// True: DLSS's image is in the pass's output, and the pass is not recorded.
+bool OnBuiltUpscaler(List* list, ListState& state, const Pass& pass, const PickShape& depth, uint32_t groupsX, uint32_t groupsY, uint64_t now) noexcept
+{
+    const game_inputs::CallHandler handler = gUpscalerHandler.load(std::memory_order_acquire);
+    BuiltUpscaler& chain = state.built;
+    if (!handler || !pass.compute) return false;
+    if (chain.stage && chain.frame != now) chain = {};
+    // One of the textures DLSS would read is written again: it no longer holds what the chain read.
+    if (chain.stage) for (uint32_t index = 0; index < pass.writeCount; ++index)
+        if (pass.writeResources[index] == chain.color || (chain.stage > 1 && (pass.writeResources[index] == chain.depth
+            || pass.writeResources[index] == chain.motion))) { chain = {}; break; }
+
+    // The pyramid. A game's own exposure pass looks the same, so the last one before the inputs counts.
+    if (chain.stage < 2)
+    {
+        bool one = false;
+        int picture = -1;
+        uint32_t pictures = 0;
+        for (uint32_t index = 0; index < pass.writeCount; ++index) one = one || (pass.writes[index].width == 1 && pass.writes[index].height == 1);
+        for (uint32_t index = 0; one && index < pass.readCount; ++index)
+            if (pass.readWhole[index] && live_policy::PictureFormat(pass.readViews[index]) && pass.reads[index].width >= 320
+                && pass.reads[index].height >= 180 && !pass.readSimultaneous[index]) { picture = int(index); ++pictures; }
+        if (pictures == 1)
+        {
+            chain = {};
+            chain.stage = 1;
+            chain.frame = now;
+            chain.color = pass.readResources[picture];
+            chain.width = pass.reads[picture].width;
+            chain.height = pass.reads[picture].height;
+            return false;
+        }
+    }
+    if (chain.stage == 1)
+    {
+        int motion = -1, deep = -1;
+        uint32_t motions = 0, depths = 0;
+        for (uint32_t index = 0; index < pass.readCount; ++index)
+        {
+            if (!pass.readWhole[index] || pass.readSimultaneous[index] || pass.reads[index].width != chain.width
+                || pass.reads[index].height != chain.height || pass.readResources[index] == chain.color) continue;
+            const DXGI_FORMAT view = pass.readViews[index];
+            if (view == DXGI_FORMAT_R16G16_FLOAT || view == DXGI_FORMAT_R32G32_FLOAT || view == DXGI_FORMAT_R16G16_SNORM) { motion = int(index); ++motions; }
+            else if (view == DXGI_FORMAT_R32_FLOAT || view == DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS || view == DXGI_FORMAT_R24_UNORM_X8_TYPELESS
+                || view == DXGI_FORMAT_R16_UNORM) { deep = int(index); ++depths; }
+        }
+        if (motions != 1 || depths != 1) return false;
+        chain.stage = 2;
+        chain.motion = pass.readResources[motion];
+        chain.depth = pass.readResources[deep];
+        return false;
+    }
+    if (chain.stage == 2)
+    {
+        if (pass.readCount < 4) return false;
+        for (uint32_t index = 0; index < pass.writeCount; ++index)
+        {
+            const live_policy::EffectWrite& write = pass.writes[index];
+            const float x = float(write.width) / float(chain.width), y = float(write.height) / float(chain.height);
+            if (x < 1.1f || x > 3.2f || std::fabs(x - y) > 0.03f * x || !live_policy::PictureFormat(pass.writeViews[index])
+                || !live_policy::CoversImage(groupsX, groupsY, write.width, write.height, pass.threads)) continue;
+            bool history = false, scene = false;
+            for (uint32_t at = 0; at < pass.readCount; ++at)
+            {
+                history = history || (pass.reads[at].width == write.width && pass.reads[at].height == write.height);
+                scene = scene || (pass.reads[at].width == chain.width && pass.reads[at].height == chain.height);
+            }
+            if (!history || !scene) continue;
+            chain.stage = 3;
+            chain.accumulated = pass.writeResources[index];
+            chain.outWidth = write.width;
+            chain.outHeight = write.height;
+            return false;
+        }
+        return false;
+    }
+    if (chain.stage != 3) return false;
+    bool reads = false;
+    for (uint32_t index = 0; index < pass.readCount; ++index) reads = reads || pass.readResources[index] == chain.accumulated;
+    if (!reads) return false;
+    const BuiltUpscaler made = chain;
+    chain = {};
+    if (pass.writeCount != 1 || pass.unknownWrites || pass.writes[0].width != made.outWidth || pass.writes[0].height != made.outHeight
+        || !pass.writeWhole[0] || pass.writeResources[0] == made.accumulated || groupsX != (made.outWidth + 15) / 16
+        || groupsY != (made.outHeight + 15) / 16)
+    {
+        NoteBuilt("the pass after its accumulation is not its sharpening (sharpening switched off?)", made);
+        return false;
+    }
+    if (const char* const why = BuiltRefusal(state, pass)) { NoteBuilt(why, made); return false; }
+    if (made.lost) { NoteBuilt("the memory of its picture, depth or vectors was given to another texture", made); return false; }
+    // Its numbers, from whichever of the pass's constant buffers is FSR's; the sharpening has it bound beside its own.
+    live_policy::Fsr2Constants numbers;
+    float values[1024]{};
+    uint32_t floats = 0;
+    for (uint32_t index = 0; index < pass.sourceCount && !numbers.found; ++index)
+    {
+        const ConstantSource& source = pass.sources[index];
+        if (source.kind == 1)
+        {
+            floats = source.count;
+            std::memcpy(values, source.values, sizeof(uint32_t) * source.count);
+        }
+        else floats = ReadSource(source, values);
+        numbers = live_policy::ReadFsr2(values, floats, made.width, made.height, made.outWidth, made.outHeight);
+    }
+    if (!numbers.found) numbers = made.numbers;
+    if (!numbers.found)
+    {
+        NoteBuilt(made.floats ? "its constants are not laid out as FSR 2's" : "its constants could not be read", made, made.values, made.floats);
+        return false;
+    }
+    game_inputs::Call call;
+    call.runtime = game_inputs::Runtime::eFsr2;
+    call.list = list;
+    // A texture with no barrier since it was read in compute is still in a state compute can read.
+    const auto image = [&](ID3D12Resource* resource, uint32_t width, uint32_t height, game_inputs::Image12& out) {
+        const auto found = state.states.find(resource);
+        out.resource = resource;
+        out.state = found == state.states.end() ? uint32_t(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) : found->second;
+        out.width = width;
+        out.height = height;
+    };
+    image(made.color, numbers.renderWidth, numbers.renderHeight, call.color);
+    image(made.depth, numbers.renderWidth, numbers.renderHeight, call.depth);
+    image(made.motion, numbers.renderWidth, numbers.renderHeight, call.motion);
+    image(pass.writeResources[0], made.outWidth, made.outHeight, call.output);
+    call.output.state = uint32_t(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    call.jitterX = numbers.jitterX;
+    call.jitterY = numbers.jitterY;
+    call.motionScaleX = numbers.scaleX * float(numbers.renderWidth);
+    call.motionScaleY = numbers.scaleY * float(numbers.renderHeight);
+    call.flagsKnown = depth.reversedKnown;
+    call.inverted = depth.reversed;
+    const uint64_t before = gBuiltFrame.exchange(now, std::memory_order_acq_rel);
+    call.reset = before + 1 != now;
+    game_inputs::Answer answer = game_inputs::Answer::eNotTaken;
+    {
+        InsideScope inside;
+        answer = handler(call);
+        RestoreBindings(list, state);
+    }
+    const char* const said = answer == game_inputs::Answer::eReplaced ? "DLSS takes its place"
+        : answer == game_inputs::Answer::eTaken ? "its inputs feed the generator, and its own picture stays" : "the feed did not take it";
+    NoteBuilt(said, made, made.values, made.floats);
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true))
+        LogLine(L"game upscaler: read as FSR 2 layout %u: render %ux%u, jitter (%.4f, %.4f) px, vector scale (%.6f, %.6f), reversed=%d/%d, "
+            L"states colour 0x%X depth 0x%X vectors 0x%X", numbers.layout, numbers.renderWidth, numbers.renderHeight, double(numbers.jitterX),
+            double(numbers.jitterY), double(numbers.scaleX), double(numbers.scaleY), int(call.flagsKnown), int(call.inverted), call.color.state,
+            call.depth.state, call.motion.state);
+    return answer == game_inputs::Answer::eReplaced;
+}
+
+// Every pass of the chain binds FSR's constants: read at whichever holds them, for the last one, which may not.
+void ReadBuiltConstants(ListState& state, const Pass& pass) noexcept
+{
+    BuiltUpscaler& chain = state.built;
+    if (chain.stage != 3 || chain.numbers.found) return;
+    for (uint32_t index = 0; index < pass.sourceCount && !chain.numbers.found; ++index)
+    {
+        const ConstantSource& source = pass.sources[index];
+        float values[1024]{};
+        uint32_t floats = source.kind == 1 ? source.count : ReadSource(source, values);
+        if (source.kind == 1) std::memcpy(values, source.values, sizeof(uint32_t) * source.count);
+        if (!floats) continue;
+        chain.numbers = live_policy::ReadFsr2(values, floats, chain.width, chain.height, chain.outWidth, chain.outHeight);
+        if (chain.numbers.found || floats > chain.floats)
+        {
+            chain.floats = (std::min)(floats, uint32_t(std::size(chain.values)));
+            std::memcpy(chain.values, values, sizeof(float) * chain.floats);
+        }
+    }
+}
+
 // A pass about to be recorded while the feed watches: what it reads and writes, judged as the DirectX 11 observer
 // judges its own (live_policy::JudgeComputeEffect for a dispatch, JudgeEffect for a full-screen draw), and taken or
 // left out where it is the frame's anti-aliasing. `groupsX`, `groupsY`: a dispatch's thread groups (0, 0: a draw).
@@ -4347,6 +4814,13 @@ try
         tracedOutputs = gTracedOutputs;
         displayedSlot = gDisplayedSlot;
     }
+    TraceUpscaler(pass, state->pipeline, list, depth, velocity, groupsX, groupsY, now);
+    if (compute && recorder.c == 1 && OnBuiltUpscaler(list, *state, pass, depth, groupsX, groupsY, now))
+    {
+        for (uint32_t index = 0; index < pass.writeCount; ++index) NoteWritten(pass.writes[index].id, 0);
+        return true;
+    }
+    if (compute) ReadBuiltConstants(*state, pass);
     int depthRead = -1, motionRead = -1;
     bool touches = false;
     if (velocity.resource && pass.writeCount)
@@ -4516,11 +4990,22 @@ template<int W> void STDMETHODCALLTYPE HookRSSetViewports(List* list, UINT count
     if (Jittering() && OnJitterViewports(list, count, viewports, Original<ViewportsFn, W, kRSSetViewports>())) return;
     Original<ViewportsFn, W, kRSSetViewports>()(list, count, viewports);
 }
+template<int W> struct InstancedAgain
+{
+    List* list;
+    UINT vertices, instances, startVertex, startInstance;
+    static void Run(void* data) noexcept
+    {
+        const auto& c = *static_cast<const InstancedAgain*>(data);
+        Original<DrawInstancedFn, W, kDrawInstanced>()(c.list, c.vertices, c.instances, c.startVertex, c.startInstance);
+    }
+};
 template<int W> void STDMETHODCALLTYPE HookDrawInstanced(List* list, UINT vertices, UINT instances, UINT startVertex, UINT startInstance)
 {
     if (Active())
     {
-        OnDraw(list, 1, vertices, instances);
+        InstancedAgain<W> call{list, vertices, instances, startVertex, startInstance};
+        OnDraw(list, 1, vertices, instances, &InstancedAgain<W>::Run, &call);
         // A full-screen-shaped draw while the feed watches the game's passes (d3d12taa.1).
         if (Watching() && census_policy::FullscreenDraw(vertices, instances))
         {
@@ -4537,11 +5022,24 @@ template<int W> void STDMETHODCALLTYPE HookDrawInstanced(List* list, UINT vertic
     }
     Original<DrawInstancedFn, W, kDrawInstanced>()(list, vertices, instances, startVertex, startInstance);
 }
+template<int W> struct IndexedAgain
+{
+    List* list;
+    UINT indices, instances, startIndex;
+    INT baseVertex;
+    UINT startInstance;
+    static void Run(void* data) noexcept
+    {
+        const auto& c = *static_cast<const IndexedAgain*>(data);
+        Original<DrawIndexedInstancedFn, W, kDrawIndexedInstanced>()(c.list, c.indices, c.instances, c.startIndex, c.baseVertex, c.startInstance);
+    }
+};
 template<int W> void STDMETHODCALLTYPE HookDrawIndexedInstanced(List* list, UINT indices, UINT instances, UINT startIndex, INT baseVertex, UINT startInstance)
 {
     if (Active())
     {
-        OnDraw(list, 1, indices, instances);
+        IndexedAgain<W> call{list, indices, instances, startIndex, baseVertex, startInstance};
+        OnDraw(list, 1, indices, instances, &IndexedAgain<W>::Run, &call);
         // V1.8.1: Unreal Engine draws its full-screen passes from an index buffer (a triangle or a quad, no depth bound).
         // Without them nothing leads from the screen back to its anti-aliasing.
         if (Watching() && indices >= 3 && census_policy::FullscreenDraw(indices, instances))
@@ -4595,7 +5093,7 @@ template<int W> void STDMETHODCALLTYPE HookSetPredication(List* list, ID3D12Reso
     Original<decltype(&HookSetPredication<W>), W, kSetPredication>()(list,predicate,offset,operation);
 }
 
-void OnClearColour(List* list, SIZE_T handle, UINT rects) noexcept
+void OnClearColour(List* list, SIZE_T handle, const FLOAT* values, UINT rects) noexcept
 try
 {
     ListState* state = OpenList(list);
@@ -4604,6 +5102,15 @@ try
     BindingView colour;
     if (LookupBinding(handle,gRtvIncrement.load(std::memory_order_relaxed),colour) && colour.kind == Binding::eColour) {
         if (IsOutput(colour.resource)) { state->outputTouched = true; state->overlay.Clear(); }
+        else if (gSeekApart.load(std::memory_order_relaxed) && !rects && values && colour.whole && !colour.simultaneous && colour.resource
+            && layers::HasAlpha(colour.format) && gCore && colour.width == gCore->outputWidth && colour.height == gCore->outputHeight) {
+            layers::Apart& apart = state->aparts.Cleared(reinterpret_cast<uintptr_t>(colour.resource),kThisList,values,
+                uint32_t(colour.viewFormat != DXGI_FORMAT_UNKNOWN ? colour.viewFormat : colour.format));
+            // Bound and then cleared, as often as the other way round
+            uint32_t others = 0;
+            for (int slot = 1; slot < 8; ++slot) others += state->handles[slot] != 0;
+            state->boundApart = !others && !state->boundOutput && state->colours[0].resource == colour.resource ? &apart : nullptr;
+        }
         state->trace.Transfer(reinterpret_cast<uintptr_t>(colour.resource),0,graph::Kind::Clear);
     }
     ViewEntry view;
@@ -4618,7 +5125,7 @@ catch (...) {}
 template<int W> void STDMETHODCALLTYPE HookClearRenderTargetView(List* list, D3D12_CPU_DESCRIPTOR_HANDLE handle,
     const FLOAT* values, UINT count, const D3D12_RECT* rectangles)
 {
-    if (Active()) OnClearColour(list,handle.ptr,count);
+    if (Active()) OnClearColour(list,handle.ptr,values,count);
     Original<decltype(&HookClearRenderTargetView<W>), W, kClearRenderTargetView>()(list,handle,values,count,rectangles);
 }
 
@@ -5826,8 +6333,40 @@ bool EarlierSegment(const Tracked& target) noexcept
     return target.kept.object && target.kept.draws && (target.discarded || target.kept.draws > target.tail);
 }
 
-Skip CopyRefusal(const Core& core, const Pick& pick, const Tracked& target, const ID3D12Device* listDevice) noexcept
+// The formats of motion vectors a shader copies value for value (dxbc::ColorsCS): not the integer ones.
+bool ReadsAsColor(DXGI_FORMAT format) noexcept
 {
+    switch (format) {
+    case DXGI_FORMAT_R16G16_FLOAT: case DXGI_FORMAT_R16G16_UNORM: case DXGI_FORMAT_R16G16_SNORM: case DXGI_FORMAT_R32G32_FLOAT:
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R16G16B16A16_UNORM: case DXGI_FORMAT_R16G16B16A16_SNORM:
+    case DXGI_FORMAT_R8G8_UNORM: case DXGI_FORMAT_R8G8_SNORM: return true;
+    default: return false;
+    }
+}
+
+// MFG Unlock 2.0.0: whether a compute shader may read the depth in the state it is in. The copy below moves it to another
+// state, which has to come after every read of it. RE Engine reads its depth on a compute queue, and the fences between
+// its queues tell nothing (Resident Evil 4): the copy was refused in every frame. A read beside other reads needs no order.
+// 2.1.0: its motion vectors too, which it reads on that queue as well: they were found and refused in every frame, so
+// the camera's stood in for them and moving objects ghosted.
+bool ReadableNow(const Tracked& target) noexcept
+{
+    const Shape& shape = target.view.shape;
+    if (shape.samples != 1 || shape.layers != 1 || (shape.flags & uint32_t(D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE))) return false;
+    if (target.view.kind != Kind::eDepth) { if (!ReadsAsColor(target.view.viewFormat)) return false; }
+    else if (shape.format != live_policy::DepthCopyFormat(shape.format)) return false;   // a typed depth has no such view
+    if (!target.enhanced) return target.stateKnown && (UINT(target.state) & UINT(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
+    if (!target.layoutKnown) return false;
+    switch (target.layout.after) {
+    case D3D12_BARRIER_LAYOUT_GENERIC_READ: case D3D12_BARRIER_LAYOUT_SHADER_RESOURCE:
+    case D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_GENERIC_READ: case D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_SHADER_RESOURCE: return true;
+    default: return false;
+    }
+}
+
+Skip CopyRefusal(const Core& core, const Pick& pick, const Tracked& target, const ID3D12Device* listDevice, bool& read) noexcept
+{
+    read = false;
     const Shape& shape = target.view.shape;
     if (shape.samples != 1) return Skip::eMsaa;
     if (!target.view.Valid()) return Skip::eLayout;
@@ -5842,8 +6381,14 @@ Skip CopyRefusal(const Core& core, const Pick& pick, const Tracked& target, cons
     if (!kept && target.discarded) return Skip::eDiscarded;
     if (!target.draws) return Skip::eIdle;
     if (!kept && !target.tail) return Skip::eCleared;
-    if (target.unorderedFrame == core.frame || !core.ordering.Follows(core.reader, target.access, target.accessFrom)
-        || target.readers.Ahead(core.ordering, core.reader) != order::kInvalid) return Skip::eQueueOrder;
+    if (target.unorderedFrame == core.frame || !core.ordering.Follows(core.reader, target.access, target.accessFrom)) return Skip::eQueueOrder;
+    // A segment kept is a copy of ours, which the game's readers do not touch.
+    if (!kept) {
+        const bool ahead = target.readers.Ahead(core.ordering, core.reader) != order::kInvalid;
+        const bool readable = (ahead || pick.read) && !core.readFailed && ReadableNow(target);
+        if (ahead && !readable) return Skip::eQueueOrder;
+        read = readable;   // once it was needed it stays, so the copy is not made anew each time the order is known
+    }
     if (kept) return pick.held ? Skip::eNone : Skip::eNoReference;
     if (target.enhanced) {
         if (!target.layoutKnown) return Skip::eEnhanced;
@@ -5864,10 +6409,95 @@ void NoteOrderLocked(Core& core, Kind kind, const Tracked& target)
     core.orderNoted = now;
     ++core.orderNotes;
     LogLine(L"%hs target #%llu, queue order: last drawn or moved on queue %d, presented on queue %d (known to come after it: %d, "
-        L"out of order this frame: %d); read on queues 0x%X, not known to be done: %d; %u of %u fences say nothing",
+        L"out of order this frame: %d); read on queues 0x%X, not known to be done: %d; %u of %u fences say nothing; format %u, state %hs0x%X",
         kind == Kind::eDepth ? "depth" : "velocity", static_cast<unsigned long long>(target.view.key), int(target.access.queue),
         int(core.reader), int(after), int(crossed), mask, ahead == order::kInvalid ? -1 : int(ahead), core.ordering.Refused(),
-        KnownFences(core));
+        KnownFences(core), unsigned(target.view.shape.format), target.stateKnown ? "" : "not known ", unsigned(target.state));
+}
+
+constexpr uint32_t kReadViews = 64;   // pairs: two depths a frame, far more frames than are ever in flight
+
+bool EnsureReaderLocked(Core& core, Kind kind) noexcept
+try
+{
+    const bool depth = kind == Kind::eDepth;
+    ComPtr<ID3D12PipelineState>& reader = depth ? core.readPipeline : core.readColors;
+    if (core.readFailed) return false;
+    if (core.readRoot && reader && core.readHeap) return true;
+    const auto fail = [&](const char* step, HRESULT hr) {
+        core.readFailed = true;
+        LogLine(L"a target cannot be read in place: %hs 0x%08X", step, unsigned(hr));
+        return false;
+    };
+    using SerializeFn = HRESULT(WINAPI*)(const D3D12_ROOT_SIGNATURE_DESC*, D3D_ROOT_SIGNATURE_VERSION, ID3DBlob**, ID3DBlob**);
+    HRESULT hr = S_OK;
+    if (!core.readRoot) {
+        const HMODULE d3d12 = GetModuleHandleW(L"d3d12.dll");
+        const auto serialize = d3d12 ? reinterpret_cast<SerializeFn>(GetProcAddress(d3d12, "D3D12SerializeRootSignature")) : nullptr;
+        if (!serialize) return fail("root_serializer_unavailable", E_NOINTERFACE);
+        const D3D12_DESCRIPTOR_RANGE ranges[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 1}};
+        D3D12_ROOT_PARAMETER parameters[2]{};
+        parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        parameters[0].Constants.Num32BitValues = 4;
+        parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        parameters[1].DescriptorTable = {2, ranges};
+        D3D12_ROOT_SIGNATURE_DESC rootDesc{};
+        rootDesc.NumParameters = 2;
+        rootDesc.pParameters = parameters;
+        ComPtr<ID3DBlob> blob;
+        hr = serialize(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr);
+        if (FAILED(hr) || !blob) return fail("root_signature", hr);
+        hr = core.device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(core.readRoot.ReleaseAndGetAddressOf()));
+        if (FAILED(hr)) return fail("root_signature_object", hr);
+    }
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
+    pipeline.pRootSignature = core.readRoot.Get();
+    pipeline.CS = depth ? dxbc::DepthCS : dxbc::ColorsCS;
+    hr = core.device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(reader.ReleaseAndGetAddressOf()));
+    if (FAILED(hr)) return fail("pipeline", hr);
+    if (!core.readHeap) {
+        D3D12_DESCRIPTOR_HEAP_DESC heap{};
+        heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        heap.NumDescriptors = kReadViews * 2;
+        heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        hr = core.device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(core.readHeap.ReleaseAndGetAddressOf()));
+        if (FAILED(hr)) return fail("heap", hr);
+    }
+    LogLine(L"%hs: read by a shader in the state the game left it in, since another queue of the game's may still be reading it", depth ? "depth" : "motion vectors");
+    return true;
+}
+catch (...) { core.readFailed = true; return false; }
+
+// The depth plane of `from` into `to` (R32), or its motion vectors into their own format, with no barrier on the game's texture.
+void RecordReadLocked(Core& core, ID3D12GraphicsCommandList* list, const Tracked& target, ID3D12Resource* from, ID3D12Resource* to, uint32_t width, uint32_t height) noexcept
+{
+    const UINT step = core.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    const uint32_t pair = core.readNext++ % kReadViews * 2;
+    const SIZE_T cpu = core.readHeap->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(pair) * step;
+    const bool depth = target.view.kind == Kind::eDepth;
+    D3D12_SHADER_RESOURCE_VIEW_DESC source{};
+    source.Format = depth ? live_policy::DepthReadFormat(target.view.shape.format) : target.view.viewFormat;
+    source.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    source.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    source.Texture2D.MostDetailedMip = target.view.mip;
+    source.Texture2D.MipLevels = 1;
+    core.device->CreateShaderResourceView(from, &source, {cpu});
+    D3D12_UNORDERED_ACCESS_VIEW_DESC written{};
+    written.Format = depth ? DXGI_FORMAT_R32_FLOAT : target.view.viewFormat;
+    written.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    core.device->CreateUnorderedAccessView(to, nullptr, &written, {cpu + step});
+    auto barrier = Transition(to, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    list->ResourceBarrier(1, &barrier);
+    ID3D12DescriptorHeap* const heaps[] = {core.readHeap.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(core.readRoot.Get());
+    list->SetPipelineState(depth ? core.readPipeline.Get() : core.readColors.Get());
+    const UINT region[4] = {};
+    list->SetComputeRoot32BitConstants(0, 4, region, 0);
+    list->SetComputeRootDescriptorTable(1, {core.readHeap->GetGPUDescriptorHandleForHeapStart().ptr + UINT64(pair) * step});
+    list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+    std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+    list->ResourceBarrier(1, &barrier);
 }
 
 // Under the core mutex, on the presenting thread: the copy of one pick onto the feed's list. True: recorded.
@@ -5880,7 +6510,9 @@ bool CopyPickLocked(Core& core, Pick& pick, Kind kind, ID3D12GraphicsCommandList
         return false;
     }
     const Tracked* const target = FindTrackedLocked(core, pick.key);
-    pick.why = target ? CopyRefusal(core, pick, *target, listDevice) : Skip::eIdle;
+    bool read = false;
+    pick.why = target ? CopyRefusal(core, pick, *target, listDevice, read) : Skip::eIdle;
+    if (pick.why == Skip::eNone && read && !EnsureReaderLocked(core, kind)) pick.why = Skip::eQueueOrder;
     D3D12_RESOURCE_DESC source{};
     if (pick.why == Skip::eNone && (!SafeDescribe(pick.held.Get(), source) || !(ShapeOf(source) == target->view.shape))) pick.why = Skip::eChanged;
     if (pick.why != Skip::eNone)
@@ -5898,7 +6530,7 @@ bool CopyPickLocked(Core& core, Pick& pick, Kind kind, ID3D12GraphicsCommandList
         return false;
     }
     ComPtr<ID3D12GraphicsCommandList7> enhanced;
-    if (!kept && target->enhanced && (list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT
+    if (!kept && !read && target->enhanced && (list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT
         || FAILED(list->QueryInterface(IID_PPV_ARGS(&enhanced))) || !enhanced)) {
         pick.why = Skip::eEnhanced;
         return false;
@@ -5907,8 +6539,9 @@ bool CopyPickLocked(Core& core, Pick& pick, Kind kind, ID3D12GraphicsCommandList
     shape.width = target->view.Width();
     shape.height = target->view.Height();
     const UINT sub = kept ? 0 : target->view.Sub();
-    const DXGI_FORMAT format = kind == Kind::eDepth ? live_policy::DepthCopyFormat(shape.format) : target->view.viewFormat;
-    if (!pick.copy || !(pick.copyOf == shape) || pick.copyFormat != format)
+    const DXGI_FORMAT format = read && kind == Kind::eDepth ? DXGI_FORMAT_R32_TYPELESS
+        : kind == Kind::eDepth ? live_policy::DepthCopyFormat(shape.format) : target->view.viewFormat;
+    if (!pick.copy || pick.read != read || !(pick.copyOf == shape) || pick.copyFormat != format)
     {
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -5922,7 +6555,7 @@ bool CopyPickLocked(Core& core, Pick& pick, Kind kind, ID3D12GraphicsCommandList
         desc.SampleDesc.Count = 1;
         // A depth copy stays a depth-stencil texture of the typeless family, which is what a copy between the two
         // needs, and a shader may read it.
-        desc.Flags = kind == Kind::eDepth ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_NONE;
+        desc.Flags = read ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : kind == Kind::eDepth ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_NONE;
         ComPtr<ID3D12Resource> fresh;
         if (FAILED(core.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
                 IID_PPV_ARGS(&fresh))) || !fresh)
@@ -5935,6 +6568,7 @@ bool CopyPickLocked(Core& core, Pick& pick, Kind kind, ID3D12GraphicsCommandList
         pick.copy = std::move(fresh);
         pick.copyOf = shape;
         pick.copyFormat = format;
+        pick.read = read;
         pick.copyKey = 0;
     }
 
@@ -5952,6 +6586,8 @@ bool CopyPickLocked(Core& core, Pick& pick, Kind kind, ID3D12GraphicsCommandList
         group.pTextureBarriers = &transition;
         enhanced->Barrier(1, &group);
     };
+    if (read) RecordReadLocked(core, list, *target, from, to, shape.width, shape.height);
+    else {
     changeLayout(false);
     const bool planes = live_policy::DepthCopyFormat(shape.format) == DXGI_FORMAT_R32G8X24_TYPELESS || live_policy::DepthCopyFormat(shape.format) == DXGI_FORMAT_R24G8_TYPELESS;
     D3D12_RESOURCE_BARRIER barriers[2];
@@ -5977,6 +6613,7 @@ bool CopyPickLocked(Core& core, Pick& pick, Kind kind, ID3D12GraphicsCommandList
     if (leave) barriers[count++] = Transition(from, sub, D3D12_RESOURCE_STATE_COPY_SOURCE, found);
     barriers[count++] = Transition(to, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     list->ResourceBarrier(count, barriers);
+    }
 
     pick.copyKey = pick.key;
     pick.copyDraws = kept ? target->kept.draws : target->tail;
@@ -6770,6 +7407,15 @@ void DetachHeld()
         core.copyRoot.Reset();
         core.copyPipeline.Reset();
         core.copyFailed = false;
+        const auto drop = [&](auto& object) {
+            if (object) { if (quiet) released.emplace_back(std::move(object)); else core.parked.emplace_back(std::move(object)); }
+            object.Reset();
+        };
+        drop(core.readRoot);
+        drop(core.readPipeline);
+        drop(core.readColors);
+        drop(core.readHeap);
+        core.readFailed = false;
         core.fence.Reset();
         core.fenceEvent = nullptr;
         core.fenceValue = 0;
@@ -7098,10 +7744,17 @@ try
 }
 catch (...) {}
 
+void SetUpscalerHandler(game_inputs::CallHandler handler) noexcept
+{
+    gUpscalerHandler.store(handler, std::memory_order_release);
+}
+
 void SetTaaHandler(TaaHandler handler) noexcept
 {
     gTaaHandler.store(handler, std::memory_order_release);
 }
+
+void SeekApart(bool seek) noexcept { gSeekApart.store(seek, std::memory_order_relaxed); }
 
 void SetGameEffects(bool watch, bool leaveOutTaa) noexcept
 {
@@ -7422,6 +8075,7 @@ try
     gPassesTouching.store(0, std::memory_order_relaxed);
     gPassesUnknownRoot.store(0, std::memory_order_relaxed);
     gTaaHandler.store(nullptr, std::memory_order_release);
+    gUpscalerHandler.store(nullptr, std::memory_order_release);
     if (gTaa)
     {
         std::lock_guard taaLock(gTaaMutex);

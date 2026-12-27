@@ -14,7 +14,7 @@ cbuffer Constants : register(b0)
 {
 	uint2 size;
 	uint2 base; // the frame's top left in its texture: the pattern starts there, the same in every input of a frame
-	uint toPq;  // 0: from HDR10 to scRGB
+	uint toPq;  // 0: from HDR10 to scRGB. 2: to HDR10 with the alpha kept, in its two bits, for UiBare.hlsl
 };
 
 Texture2D<float4> source : register(t0);
@@ -58,11 +58,13 @@ void main(uint3 id : SV_DispatchThreadID)
 	if (any(id.xy >= size))
 		return;
 
-	const float3 color = source.Load(int3(id.xy, 0)).rgb;
+	const float4 texel = source.Load(int3(id.xy, 0));
+	const float3 color = texel.rgb;
 
 	// Not quite 0 to 1 of a code: rounding must not take black, or any other code, to the next one
 	if (toPq)
-		target[id.xy] = float4(floor(ToPq(color) * 1023.0 + lerp(0.005, 0.995, Noise(id.xy - base))) / 1023.0, 1.0);
+		target[id.xy] = float4(floor(ToPq(color) * 1023.0 + lerp(0.005, 0.995, Noise(id.xy - base))) / 1023.0,
+			toPq == 2 ? saturate(texel.a) : 1.0);
 	else
 		target[id.xy] = float4(FromPq(color), 1.0);
 }

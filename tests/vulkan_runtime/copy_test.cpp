@@ -52,13 +52,13 @@ namespace xvk
         return xefg_dp4a_perf::DotSupportLevel::None;
     }
     bool HasDotPayload(ID3D12Device*) noexcept { return false; }
-    bool BeginDotPort(ID3D12GraphicsCommandList*, uint32_t) noexcept { return false; }
+    bool BeginDotPort(ID3D12GraphicsCommandList*, uint32_t, int32_t) noexcept { return false; }
     void EndDotPort(ID3D12GraphicsCommandList*) noexcept {}
     const char* DotSupportReason(ID3D12Device*) noexcept { return "stub"; }
     bool IsXvkDevice(ID3D12Device*) noexcept { return false; }
     bool IsDeltaWarpActive(ID3D12Device*) noexcept { return false; }
     bool IsDeltaWarpUntested(ID3D12Device*) noexcept { return false; }
-    void SetOpticalOutput(ID3D12Device*, uint32_t, int32_t) noexcept {}
+    void SetOpticalOutput(ID3D12Device*, uint32_t, int32_t, int32_t) noexcept {}
     bool IsOpticalComposeActive(ID3D12Device*) noexcept { return false; }
     std::string DeltaWarpReason(ID3D12Device*) { return "stub"; }
     VulkanDp4aPolicy::SelfTestState DotSelfTestState(ID3D12Device*) noexcept { return VulkanDp4aPolicy::SelfTestState::NotRun; }

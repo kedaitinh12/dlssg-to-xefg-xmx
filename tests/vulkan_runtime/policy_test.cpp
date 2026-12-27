@@ -3,10 +3,12 @@
 // reads, and what each reason code means. The values it expects are written out here from MFG-Unlocker's own policy
 // (xess/ngx_provider_policy.h and xess/standalone_policy.h) and from the formats' registry values, not computed from the
 // header's code.
+#include "DriverOptimize.h"
 #include "vulkan/VulkanPolicy.h"
 #include "MfgPort/OpticalD3d12Policy.h"
 #include <fstream>
 #include "HudTierPolicy.h"
+#include "CurvedFrames.h"
 #include "InterpolationTimePolicy.h"
 #include <string_view>
 #include <limits>
@@ -47,6 +49,7 @@
 #include "Plugin.h"
 #include "MfgPort/SplatPaddedPolicy.h"
 #include "host/XeFgHostPolicy.h"
+#include "host/HostFrameTime.h"
 #include "ContextLifecycle.h"
 #include "pacing/PacingPolicy.h"
 #include "pacing/HostPresentWaitPolicy.h"
@@ -90,6 +93,51 @@ static bool Near(float a, float b, float tolerance = 1e-5f)
 }
 
 using VulkanPolicy::OutputRange;
+
+// DeltaTurn.glsl and DeltaTurn.hlsli as they are, with what they take of their languages
+namespace turn_shaders
+{
+	struct vec2
+	{
+		double x = 0.0, y = 0.0;
+		vec2(double a, double b) : x(a), y(b) {}
+	};
+	struct vec3
+	{
+		double x = 0.0, y = 0.0, z = 0.0;
+		vec3(double a, double b, double c) : x(a), y(b), z(c) {}
+	};
+	inline vec2 operator-(vec2 a, vec2 b) { return { a.x - b.x, a.y - b.y }; }
+	inline vec2 operator*(double a, vec2 b) { return { a * b.x, a * b.y }; }
+	inline vec2 operator/(vec2 a, double b) { return { a.x / b, a.y / b }; }
+	inline vec2 operator/(double a, vec2 b) { return { a / b.x, a / b.y }; }
+	inline vec3 operator*(vec3 a, double b) { return { a.x * b, a.y * b, a.z * b }; }
+	inline double dot(vec2 a, vec2 b) { return a.x * b.x + a.y * b.y; }
+	inline double max(double a, double b) { return a > b ? a : b; }
+	inline double clamp(double v, double lo, double hi) { return v < lo ? lo : v > hi ? hi : v; }
+	inline double exp2(double v) { return std::exp2(v); }
+	inline int bitfieldExtract(int v, int at, int bits) { return static_cast<int>(static_cast<unsigned>(v) << (32 - at - bits)) >> (32 - bits); }
+	using uint = unsigned;
+	using float2 = vec2;
+	using float3 = vec3;
+	uint given = 0u;
+	double ratio = 1.0;
+	vec2 inverseSize{ 1.0, 1.0 };
+#define TURN given
+#define TURN_TIME ratio
+#define INVERSE_SIZE inverseSize
+	namespace glsl
+	{
+#include "../../third_party/delta_fg/DeltaTurn.glsl"
+	}
+	namespace hlsl
+	{
+#include "../../third_party/delta_fg/DeltaTurn.hlsli"
+	}
+#undef TURN
+#undef TURN_TIME
+#undef INVERSE_SIZE
+}
 
 int main()
 {
@@ -2931,6 +2979,13 @@ int main()
 		CHECK(!ShouldEnableUNetChain(UNetArch::None, true, UNetArch::None, 256, UNetChainEnvMode::ForceOn, true));
 		CHECK(!ShouldEnableUNetChain(UNetArch::None, true, UNetArch::Rdna4, 256, UNetChainEnvMode::ForceOn, true));
 
+		// The up passes: QUAD ones on RDNA 4 only, a setting decides for any GPU
+		CHECK(UseQuadUps(UNetArch::Rdna4, -1) && !UseQuadUps(UNetArch::Rdna3, -1) && !UseQuadUps(UNetArch::None, -1));
+		CHECK(!UseQuadUps(UNetArch::Rdna4, 0) && UseQuadUps(UNetArch::Rdna3, 1));
+		CHECK(UpPassGroups(960u, 540u, false) == 8100u && UpPassGroups(960u, 540u, true) == 2025u);
+		CHECK(UpPassGroups(121u, 69u, false) == 131u && UpPassGroups(121u, 69u, true) == 34u); // 61 x 35 threads
+		CHECK(UpPassGroups(1u, 1u, true) == 1u);
+
 		// Weight-table churn guard (<= 3 repacks allowed; > 3 disables chain)
 		CHECK(!IsWeightRepackExcessive(0u));
 		CHECK(!IsWeightRepackExcessive(1u));
@@ -4483,6 +4538,16 @@ int main()
 			CHECK(d.effectiveMaxInterpolated == 1u);
 		}
 
+		// What Init asked for is told to XeFG again where the unlock put the largest number in its place
+		CHECK(CountAfterInit(1u, true, 5u, false) == 1u);
+		CHECK(CountAfterInit(0u, true, 5u, false) == 1u);
+		CHECK(CountAfterInit(3u, true, 5u, false) == 3u);
+		CHECK(CountAfterInit(5u, true, 5u, false) == 0u);
+		CHECK(CountAfterInit(9u, true, 5u, false) == 0u);
+		CHECK(CountAfterInit(kUseMaxSupportedInterpolatedFrames, true, 5u, false) == 0u);
+		CHECK(CountAfterInit(1u, false, 5u, false) == 0u);
+		CHECK(CountAfterInit(1u, true, 5u, true) == 0u);
+
 		// 0xFFFFFFFF (USE_MAX_SUPPORTED) with unlock succeeded -> model 16 + CUDA/WMMA enabled per path, overrideModel=16
 		{
 			HostInitModelInput in{};
@@ -4827,6 +4892,16 @@ int main()
 
 		const auto dForceOn = ResolveHalfInputsAndPadSplat(1920u, 1080u, 1920u, 1080u, 1920u, 1080u, false, true, SplatPadOverride::ForceOn);
 		CHECK(!dForceOn.runHalfInputs && dForceOn.padSplat);
+
+		// Depth and motion vectors of different sizes: an upscaler's depth with vectors of the output's size, and the other way round
+		CHECK(SharedInputSide(1280u, 1920u) == 1280u && SharedInputSide(1920u, 1280u) == 1280u && SharedInputSide(1920u, 640u) == 960u);
+		CHECK(SharedInputSide(1081u, 200u) == 541u && SharedInputSide(7u, 7u) == 7u && SharedInputSide(1u, 9u) == 1u && SharedInputSide(0xFFFFFFFFu, 1u) == 0x80000000u);
+		for (uint32_t depth = 1; depth < 200u; ++depth)
+			for (uint32_t vectors = 1; vectors < 200u; ++vectors)
+			{
+				const uint32_t side = SharedInputSide(depth, vectors);
+				CHECK(side <= depth && side * 2u >= depth && side >= (depth < vectors ? depth : vectors)); // HalfInputs.hlsl's blocks: one or two pixels
+			}
 
 		CHECK(!HudTimingWanted(1000ull, 0ull));
 		CHECK(HudTimingWanted(1000ull, 1000ull));
@@ -5356,8 +5431,116 @@ int main()
 
 			CHECK(FormatMovedLog(true) == "\"moved\":\"vulkan\"");
 			CHECK(FormatMovedLog(false) == "\"moved\":\"d3d12\"");
-			CHECK(FormatGateLog(EnableReason::OkRadvOverride, false, false, false, true) ==
-				"\"interop\":\"radv_feature_override\",\"matrices\":false,\"coords\":false,\"subgroups\":false,\"radv\":true");
+			CHECK(FormatGateLog(EnableReason::OkRadvOverride, false, false, false, true, false) ==
+				"\"interop\":\"radv_feature_override\",\"matrices\":false,\"coords\":false,\"subgroups\":false,\"radv\":true,\"descriptor_heap\":false");
+			CHECK(FormatGateLog(EnableReason::Ok, true, true, true, true, true) ==
+				"\"interop\":\"enabled\",\"matrices\":true,\"coords\":true,\"subgroups\":true,\"radv\":true,\"descriptor_heap\":true");
+		}
+
+		// Which vkd3d-proton binds the game's heaps by VK_EXT_descriptor_heap
+		{
+			const char* before[] = { "VK_KHR_push_descriptor", nullptr, "VK_EXT_descriptor_buffer" };
+			const char* after[] = { "VK_KHR_push_descriptor", "VK_EXT_descriptor_heap" };
+			CHECK(!UsesDescriptorHeap(before, 3u) && UsesDescriptorHeap(after, 2u));
+			CHECK(!UsesDescriptorHeap(after, 1u) && !UsesDescriptorHeap(nullptr, 2u) && !UsesDescriptorHeap(after, 0u));
+		}
+
+		// What the game's heaps are after something was recorded into its command list. The list does what vkd3d-proton 3.2 does (command.c,
+		// d3d12_command_list_set_descriptor_heaps: the same heaps as before are taken for bound), and Vulkan what VK_EXT_descriptor_heap says
+		{
+			struct Heap { uint64_t va; };
+			struct List
+			{
+				uint64_t known = 0u; // vkd3d's: which heap is set
+				uint64_t bound = 0u; // Vulkan's: which one the shaders read. 0: none
+				int sets = 0;
+				bool recording = false;
+				bool setWhileRecording = false;
+				void SetDescriptorHeaps(uint32_t count, Heap* const* heaps)
+				{
+					++sets;
+					setWhileRecording |= recording;
+					const uint64_t before = known;
+					if (count)
+						known = heaps[0]->va;
+					if (known != before)
+						bound = known;
+				}
+				void PushDescriptors() { bound = 0u; }
+			};
+			struct Interop
+			{
+				bool works = true;
+				int ends = 0;
+				long BeginVkCommandBufferInterop(List* list, List** commandBuffer)
+				{
+					if (!works)
+						return -1;
+					list->recording = true;
+					*commandBuffer = list;
+					return 0;
+				}
+				long EndVkCommandBufferInterop(List* list)
+				{
+					++ends;
+					list->recording = false;
+					return 0;
+				}
+			};
+			using Scope = CommandBufferScope<Interop, List, List*, Heap>;
+			Heap game{ 0x1000u }, own{ 0x2000u };
+			Heap* const games = &game;
+			// The bug: without a heap of ours in between, the game's stays unbound
+			{
+				Interop interop;
+				List list;
+				list.SetDescriptorHeaps(1u, &games);
+				CHECK(list.bound == game.va);
+				{
+					Scope scope(&interop, &list);
+					CHECK(scope.Active() && scope.CommandBuffer() == &list);
+					scope.CommandBuffer()->PushDescriptors();
+				}
+				list.SetDescriptorHeaps(1u, &games);
+				CHECK(list.bound == 0u && list.sets == 2);
+			}
+			// With one: every time, frame after frame, and once for each
+			{
+				Interop interop;
+				List list;
+				for (int frame = 0; frame < 3; ++frame)
+				{
+					list.sets = 0;
+					list.SetDescriptorHeaps(1u, &games);
+					CHECK(list.bound == game.va);
+					{
+						Scope scope(&interop, &list);
+						scope.SetHeapAtEnd(&own);
+						scope.CommandBuffer()->PushDescriptors();
+						CHECK(list.sets == 1);
+						scope.End();
+						CHECK(list.sets == 2 && list.known == own.va && !scope.Active() && !scope.CommandBuffer());
+						scope.End();
+					}
+					CHECK(list.sets == 2 && interop.ends == frame + 1);
+					list.SetDescriptorHeaps(1u, &games);
+					CHECK(list.bound == game.va);
+				}
+				CHECK(!list.setWhileRecording);
+			}
+			// Nothing was recorded: nothing is set
+			{
+				Interop interop;
+				interop.works = false;
+				List list;
+				{
+					Scope scope(&interop, &list);
+					scope.SetHeapAtEnd(&own);
+					CHECK(!scope.Active());
+				}
+				Scope none(nullptr, &list), nowhere(&interop, nullptr);
+				CHECK(!none.Active() && !nowhere.Active() && list.sets == 0 && interop.ends == 0);
+			}
 		}
 
 		// v17r68b: Runtime fallback policy (immediate on begin/wrap/recording failure; 3 consecutive on execute failure)
@@ -6615,6 +6798,30 @@ int main()
 			CHECK(ResolveNetworkPortBackend(deg).backend == NetworkPortBackend::None);
 			auto m16 = base; m16.model = 16;
 			CHECK(ResolveNetworkPortBackend(m16).backend == NetworkPortBackend::None);
+			// Its U-Net, with the setting: on its own paths, too, but not beside the chain that RDNA 3 and 4 have
+			for (const int32_t path : { 0, 4, 5 })
+			{
+				auto unet = m16;
+				unet.runtimePath = path;
+				unet.model16UNet = true;
+				CHECK(ResolveNetworkPortBackend(unet).backend == ResolveNetworkPortBackend(base).backend && ResolveNetworkPortBackend(unet).backend != NetworkPortBackend::None);
+				unet.amdMatrixCores = true;
+				d = ResolveNetworkPortBackend(unet);
+				CHECK(d.backend == NetworkPortBackend::None && std::string_view(d.reason) == "amd_unet_chain");
+				unet.amdMatrixCores = false;
+				unet.isD3D12 = false;
+				CHECK(ResolveNetworkPortBackend(unet).backend == NetworkPortBackend::None);
+				unet.isD3D12 = true;
+				unet.portEnvDisabled = true;
+				CHECK(ResolveNetworkPortBackend(unet).backend == NetworkPortBackend::None);
+			}
+			{
+				auto other = base; // the setting says nothing about model 18
+				other.model16UNet = other.amdMatrixCores = true;
+				CHECK(ResolveNetworkPortBackend(other).backend == ResolveNetworkPortBackend(base).backend);
+				other.runtimePath = 2;
+				CHECK(ResolveNetworkPortBackend(other).backend == NetworkPortBackend::None);
+			}
 			auto vk = base; vk.isD3D12 = false;
 			CHECK(ResolveNetworkPortBackend(vk).backend == NetworkPortBackend::None);
 
@@ -6725,6 +6932,17 @@ int main()
 						}
 					CHECK(conv);
 					CHECK(unet);
+					// The smaller U-Net's sizes: even, never larger than whole, and no more than one pixel away from the share that they are
+					bool smaller = true;
+					for (uint32_t n = 4u; n <= 2160u; ++n)
+						for (const int32_t s : { 1, 2 })
+						{
+							const uint32_t is = ScaledUNetSize(n, s), four = n * (s == 1 ? 3u : 2u);
+							smaller = smaller && is % 2u == 0u && is <= n && is * 4u + 4u >= four && is * 4u <= four + 4u;
+						}
+					CHECK(smaller);
+					CHECK(ScaledUNetSize(960u, 1) == 720u && ScaledUNetSize(540u, 1) == 406u && ScaledUNetSize(960u, 2) == 480u && ScaledUNetSize(540u, 2) == 270u);
+					CHECK(ScaledUNetSize(541u, 0) == 541u && ScaledUNetSize(541u, 3) == 541u && ScaledUNetSize(1u, 2) == 1u);
 					const uint8_t blob[4]{};
 					uint32_t filled = 0u;
 					for (uint32_t i = 0u; i < xefg_dp4a_fast::kItemCount; ++i)
@@ -7710,69 +7928,105 @@ int main()
 		}
 	}
 
-	// v17r108 H0/H1: Continuous HUD coverage (larp-more-better GPL-3.0) & Tier 2 alpha plan
+	// Tier 2 with a translucent interface: how much of the scene shows through it, by both real frames
 	{
 		using namespace HudTier;
-		// H0-1: Opaque HUD -> 1.0
+		// 3x3 pixels of a scene that changes, under an interface that lets part of it through
+		const auto texels = [](float through, const std::array<float, 3>& adds, float flicker, float scale, bool changes) {
+			std::array<HudAlphaTexel, 9> t{};
+			for (int i = 0; i < 9; ++i)
+				for (int c = 0; c < 3; ++c)
+				{
+					const float before = scale * (0.2f + 0.05f * static_cast<float>((i * 5 + c * 3) % 7));
+					const float now = changes ? scale * (0.45f - 0.04f * static_cast<float>((i * 3 + c) % 5)) : before;
+					t[i].hudless[c] = now;
+					t[i].hudlessBefore[c] = before;
+					t[i].real[c] = adds[c] + through * now + flicker;
+					t[i].realBefore[c] = adds[c] + through * before;
+				}
+			return t;
+		};
+		const auto throughOf = [](const std::array<HudAlphaTexel, 9>& t, bool scRgb, float* sure = nullptr) {
+			HudAlphaSums s[9];
+			for (int i = 0; i < 9; ++i) s[i] = SumHudAlpha(t[i], scRgb);
+			if (sure) *sure = s[4].sure;
+			return HudThrough(s);
+		};
+		// Opaque, a panel, a vignette and a glow, whatever color they have
+		for (const float through : { 0.0f, 0.4f, 0.75f, 1.0f })
 		{
-			const float a = ComputeHudCoverage(1.0f, 1.0f, 1.0f, 0.2f, 0.2f, 0.2f, false);
-			CHECK(a > 0.999f && a <= 1.0f);
+			float sure = 0.0f;
+			const float found = throughOf(texels(through, { 0.1f, 0.15f, 0.12f }, 0.0f, 1.0f, true), false, &sure);
+			CHECK(std::fabs(found - through) < 0.02f && sure > 0.99f);
 		}
-		// H0-2: 50% white over 0.4 gray (b = 0.5*1.0 + 0.5*0.4 = 0.7) -> ~0.5
+		// The generated frame has the scene that it should have behind it
 		{
-			const float a = ComputeHudCoverage(0.7f, 0.7f, 0.7f, 0.4f, 0.4f, 0.4f, false);
-			CHECK(a > 0.49f && a < 0.51f);
+			const auto t = texels(0.4f, { 0.1f, 0.15f, 0.12f }, 0.0f, 1.0f, true);
+			const float found = throughOf(t, false);
+			CHECK(std::fabs(BlendHudAlpha(t[4].real[0], t[4].hudless[0], 0.5f, found, 1.0f) - (0.1f + 0.4f * 0.5f)) < 0.005f);
+			CHECK(std::fabs(BlendHudAlpha(0.8f, 0.2f, 0.5f, 0.0f, 1.0f) - 0.8f) < 1e-5f); // opaque: the picture's own
+			CHECK(std::fabs(BlendHudAlpha(0.8f, 0.2f, 0.5f, 0.0f, 0.0f) - 0.5f) < 1e-5f); // no interface: the generated scene
 		}
-		// H0-3: Noise below 1.5/255 -> 0.0
+		// Nothing shows through one that changed by itself in the meantime, and nothing is known where the scene stands still
+		CHECK(throughOf(texels(0.4f, { 0.1f, 0.15f, 0.12f }, 0.3f, 1.0f, true), false) == 0.0f);
+		CHECK(throughOf(texels(0.4f, { 0.1f, 0.15f, 0.12f }, 0.0f, 1.0f, false), false) == 0.0f);
+		// No interface: under 1.5/255
 		{
-			const float eps = 1.0f / 255.0f;
-			CHECK(ComputeHudCoverage(0.5f + eps, 0.5f, 0.5f - eps, 0.5f, 0.5f, 0.5f, false) == 0.0f);
+			HudAlphaTexel t{ { 0.5f + 1.0f / 255.0f, 0.5f, 0.5f - 1.0f / 255.0f }, { 0.5f, 0.5f, 0.5f }, { 0.1f, 0.1f, 0.1f }, { 0.9f, 0.9f, 0.9f } };
+			const auto s = SumHudAlpha(t);
+			CHECK(s.sure == 0.0f && s.scene == 0.0f && s.both == 0.0f && s.picture == 0.0f);
 		}
-		// H0-4: Darkening HUD (drop shadow via -d branch) -> > 0
+		// scRGB in linear light, dark and bright: by its square root what shows through isn't the same share, but near it
+		for (const float scale : { 0.05f, 1.0f, 8.0f })
 		{
-			const float a = ComputeHudCoverage(0.3f, 0.3f, 0.3f, 0.6f, 0.6f, 0.6f, false);
-			CHECK(a > 0.49f && a < 0.51f);
+			CHECK(throughOf(texels(0.0f, { 0.1f * scale, 0.1f * scale, 0.1f * scale }, 0.0f, scale, true), true) == 0.0f);
+			const auto t = texels(0.5f, { 0.02f * scale, 0.02f * scale, 0.02f * scale }, 0.0f, scale, true);
+			const float found = throughOf(t, true);
+			const float generated = 0.5f * (t[4].hudless[1] + t[4].hudlessBefore[1]);
+			const float want = 0.02f * scale + 0.5f * generated;
+			CHECK(std::fabs(BlendHudAlpha(t[4].real[1], t[4].hudless[1], generated, found, 1.0f, true) - want) < 0.03f * want);
 		}
-		// H0-5: scRGB negative and > 1.0 values + NaN/Inf -> finite in [0, 1], no NaN
+		// Negative, not finite: still a number between 0 and 1
 		{
-			const float aNeg = ComputeHudCoverage(-0.1f, 0.5f, 3.0f, -0.2f, 0.1f, 2.5f, true);
-			CHECK(aNeg == aNeg && aNeg >= 0.0f && aNeg <= 1.0f);
-			const float nanV = std::numeric_limits<float>::quiet_NaN();
-			const float infV = std::numeric_limits<float>::infinity();
-			const float aNan = ComputeHudCoverage(nanV, infV, -infV, 0.5f, nanV, 2.0f, true);
-			CHECK(aNan == aNan && aNan >= 0.0f && aNan <= 1.0f);
-		}
-		// Blend formula: a == 1 -> b, a == 0 -> gen, 0 < a < 1 -> b + (1-a)*(gen - h)
-		{
-			CHECK(std::fabs(CompositeHudAlphaChannel(0.8f, 0.2f, 0.5f, 1.0f, false) - 0.8f) < 1e-5f);
-			CHECK(std::fabs(CompositeHudAlphaChannel(0.2f, 0.2f, 0.6f, 0.0f, false) - 0.6f) < 1e-5f);
-			CHECK(std::fabs(CompositeHudAlphaChannel(0.7f, 0.4f, 0.6f, 0.5f, false) - 0.8f) < 1e-5f);
+			const float nanV = std::numeric_limits<float>::quiet_NaN(), infV = std::numeric_limits<float>::infinity();
+			std::array<HudAlphaTexel, 9> t{};
+			for (auto& x : t) x = { { nanV, infV, -infV }, { 0.5f, nanV, 2.0f }, { -0.1f, 0.5f, 3.0f }, { -0.2f, 0.1f, 2.5f } };
+			for (const bool scRgb : { false, true })
+			{
+				const float found = throughOf(t, scRgb);
+				CHECK(found >= 0.0f && found <= 1.0f);
+				CHECK(std::isfinite(BlendHudAlpha(nanV, -infV, infV, found, 1.0f, scRgb)));
+			}
+			CHECK(BlendHudAlpha(-0.1f, -0.1f, -0.1f, 1.0f, 1.0f, true) < 0.0f && BlendHudAlpha(-0.1f, 0.0f, 0.0f, 1.0f, 1.0f) == 0.0f);
 		}
 		// H1 read-path and format gating
 		{
-			const auto off = EvaluateHudAlphaPlan(false, false, HudAlphaFormatKind::SdrUnorm, true, true, true);
+			const auto off = EvaluateHudAlphaPlan(false, false, true, HudAlphaFormatKind::SdrUnorm, true, true, true);
 			CHECK(!off.useAlpha && off.readMode == HudAlphaReadMode::Off && std::string(off.state) == "off");
 
-			const auto sdrUav = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::SdrUnorm, true, true, true);
+			const auto sdrUav = EvaluateHudAlphaPlan(true, false, true, HudAlphaFormatKind::SdrUnorm, true, true, true);
 			CHECK(sdrUav.useAlpha && !sdrUav.fp16ScRgb && sdrUav.readMode == HudAlphaReadMode::Uav &&
 				std::string(HudAlphaReadModeName(sdrUav.readMode)) == "uav");
 
-			const auto sdrCopy = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::SdrUnorm, false, false, true);
+			const auto sdrCopy = EvaluateHudAlphaPlan(true, false, true, HudAlphaFormatKind::SdrUnorm, false, false, true);
 			CHECK(sdrCopy.useAlpha && sdrCopy.readMode == HudAlphaReadMode::Copy &&
 				std::string(HudAlphaReadModeName(sdrCopy.readMode)) == "copy" &&
 				std::string(sdrCopy.reason) == "no_typed_uav_load");
 
-			const auto scRgbUav = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::Fp16ScRgb, true, true, true);
+			const auto scRgbUav = EvaluateHudAlphaPlan(true, false, true, HudAlphaFormatKind::Fp16ScRgb, true, true, true);
 			CHECK(scRgbUav.useAlpha && scRgbUav.fp16ScRgb && scRgbUav.readMode == HudAlphaReadMode::Uav);
 
-			const auto hdr10Pq = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::Hdr10Pq, true, true, true);
-			CHECK(!hdr10Pq.useAlpha && hdr10Pq.readMode == HudAlphaReadMode::Off &&
-				std::string(hdr10Pq.state) == "fallback_binary" && std::string(hdr10Pq.reason) == "hdr10_pq");
+			const auto hdr10Pq = EvaluateHudAlphaPlan(true, false, true, HudAlphaFormatKind::Hdr10Pq, true, true, true);
+			CHECK(hdr10Pq.useAlpha && !hdr10Pq.fp16ScRgb && hdr10Pq.readMode == HudAlphaReadMode::Uav);
 
-			const auto t3Matched = EvaluateHudAlphaPlan(true, true, HudAlphaFormatKind::SdrUnorm, true, true, true);
+			const auto oneFrame = EvaluateHudAlphaPlan(true, false, false, HudAlphaFormatKind::SdrUnorm, true, true, true);
+			CHECK(!oneFrame.useAlpha && oneFrame.readMode == HudAlphaReadMode::Off &&
+				std::string(oneFrame.state) == "fallback_binary" && std::string(oneFrame.reason) == "one_frame");
+
+			const auto t3Matched = EvaluateHudAlphaPlan(true, true, true, HudAlphaFormatKind::SdrUnorm, true, true, true);
 			CHECK(!t3Matched.useAlpha && std::string(t3Matched.reason) == "tone_matched_t3");
 
-			const auto noRead = EvaluateHudAlphaPlan(true, false, HudAlphaFormatKind::SdrUnorm, false, false, false);
+			const auto noRead = EvaluateHudAlphaPlan(true, false, true, HudAlphaFormatKind::SdrUnorm, false, false, false);
 			CHECK(!noRead.useAlpha && noRead.readMode == HudAlphaReadMode::Off &&
 				std::string(noRead.reason) == "no_read_path");
 		}
@@ -8344,9 +8598,15 @@ int main()
 				// OpTypePointer %5 PushConstant(9) %1; OpVariable %5 %12 PushConstant(9)
 				op(32, 4), 5u, 9u, 1u,
 				op(59, 4), 5u, 12u, 9u,
+				// The same as %3 with layers (Arrayed 1), at binding 64
+				op(71, 4), 13u, 33u, 64u,
+				op(25, 9), 6u, 1u, 1u, 0u, 1u, 0u, 2u, 0u,
+				op(32, 4), 7u, 0u, 6u,
+				op(59, 4), 7u, 13u, 0u,
 			};
 			const auto iface = InspectSpirvInterface(spv.data(), spv.size());
-			CHECK(iface.valid && iface.hasPushConstant && iface.bindings.size() == 2u);
+			CHECK(iface.valid && iface.hasPushConstant && iface.bindings.size() == 3u);
+			CHECK(!iface.bindings[1].arrayed && iface.bindings[2].arrayed && iface.bindings[2].binding == 64u && iface.bindings[2].type == DescriptorType::StorageImage);
 			CHECK(iface.bindings[0].binding == 1u && iface.bindings[0].type == DescriptorType::StorageBuffer);
 			CHECK(iface.bindings[1].binding == 6u && iface.bindings[1].type == DescriptorType::SampledImage);
 		}
@@ -10069,6 +10329,23 @@ int main()
 				autoP.effectivePath = 0; // Path::Auto
 				CHECK(!ResolveVulkanDotPortGate(autoP).active);
 			}
+			// Model 16's U-Net, with the setting: on its own paths, too, but not in place of matrix cores
+			{
+				auto unet = gate;
+				unet.model = 16;
+				CHECK(!ResolveVulkanDotPortGate(unet).active);
+				unet.model16UNet = true;
+				for (const int32_t path : { 0, 4, 5 })
+				{
+					unet.effectivePath = path;
+					unet.matrixCores = false;
+					CHECK(ResolveVulkanDotPortGate(unet).active);
+					unet.matrixCores = true;
+					CHECK(!ResolveVulkanDotPortGate(unet).active && std::strcmp(ResolveVulkanDotPortGate(unet).reason, "matrix_cores") == 0);
+				}
+				unet.model = xefg_dp4a_perf::kDp4aModel;
+				CHECK(ResolveVulkanDotPortGate(unet).active);
+			}
 			{
 				auto otherModel = gate;
 				otherModel.model = 14;
@@ -10379,6 +10656,13 @@ int main()
 				CHECK(reason(other) == "ok_untested");
 				other.minSubgroupSize = 8u; other.maxSubgroupSize = 16u;
 				CHECK(reason(other) == "no_subgroup32");
+				// A driver that draws on the CPU has neither those lanes nor fast dot products, and is let through for its picture
+				other.dotPreferred = other.dotAccelerated = other.requiredSubgroupComputeStage = false; other.maxSubgroupSize = 8u; other.softwareDevice = true;
+				CHECK(ResolveDeltaWarpGate(other).enabled && reason(other) == "ok_untested");
+				other.crashLatched = true;
+				CHECK(reason(other) == "latched");
+				other.crashLatched = other.allowUntested = false;
+				CHECK(!ResolveDeltaWarpGate(other).enabled);
 				other = base; other.vendorId = vendor; other.allowUntested = other.crashLatched = true;
 				CHECK(!ResolveDeltaWarpGate(other).enabled && reason(other) == "latched");
 				other.iniEnabled = false; // the option for the warp itself stays the one that turns it on
@@ -10866,6 +11150,59 @@ int main()
 			CHECK(push[16] == full[22] && push[17] == full[23] && push[18] == 1367u && push[19] == 769u);
 		}
 
+		// 6b2. XeFG's model 16: the last constants of its warp are in another order, and its flow is worked out once, in cells
+		{
+			const auto word = [](uint32_t v) { return OpticalUintBitsToFloat(v); };
+			uint32_t w[51]{}, own[51]; OpticalWarpInputs wi{};
+			makeWarpCase(1920u, 1080u, w, wi);
+			std::memcpy(own, w, sizeof(own));
+			own[46] = 512u;
+			own[47] = 1u;                                  // HDR
+			own[48] = 0u;
+			own[49] = OpticalFloatToUintBits(0.25f);       // the time
+			own[50] = OpticalFloatToUintBits(4.0f);        // the flow's scale
+			OpticalWarpWords(own, false, w, true);
+			CHECK(std::memcmp(w, own, 47u * 4u) == 0 && word(w[47]) == 4.0f && w[48] == 1u && w[49] == 0u && word(w[50]) == 0.25f);
+			wi.w = w;
+			CHECK(CheckOpticalWarp(wi).ok);
+			uint32_t flow[kFlowMapWords]{};
+			PackFlowMapConstants(w, flow);
+			CHECK(flow[0] == 480u && flow[1] == 270u && flow[2] == 512u && flow[3] == 0u);
+			CHECK(word(flow[4]) == 0.25f && word(flow[5]) == 0.25f); // a quarter of a cell in a pixel, times 4, at a quarter of the time
+			uint32_t gx = 0u, gy = 0u;
+			FlowMapGroups(481u, 270u, gx, gy);
+			CHECK(gx == 61u && gy == 34u && FlowMapBytes(480u, 270u) == 480ull * 270ull * 8ull);
+			CHECK(!FlowMapGridAllowed(1u, 270u) && !FlowMapGridAllowed(480u, 1u) && FlowMapGridAllowed(2u, 2u));
+			// Whoever reads that flow: the frame's size, the last cell, no padding, and the time where the others have it
+			const auto reads = [&](const uint32_t* step, const uint32_t* last) {
+				return word(step[0]) == 1920.0f && word(step[1]) == 1080.0f && last[0] == 479u && last[1] == 269u && last[2] == 480u;
+			};
+			uint32_t push[48]{}, c[18]{};
+			PackMapWarpConstants(w, push);
+			CHECK(word(push[8]) == 1919.0f && push[14] == 512u);
+			PackFlowMapReader(w, push + 8, push + 12);
+			CHECK(reads(push + 8, push + 12) && word(push[11]) == 0.25f);
+			PackOpticalComposeMapConstants(c, w, push);
+			PackFlowMapReader(w, push + 24, push + 28);
+			CHECK(reads(push + 24, push + 28) && word(push[27]) == 0.25f);
+			PackDeltaCompositionConstants(c, w, push);
+			PackFlowMapReader(w, push + 24, push + 28);
+			CHECK(reads(push + 24, push + 28) && word(push[27]) == 0.25f / 0.75f);
+			// What Sharper motion and Cleaner UI have of their own for it, and what they don't
+			uint32_t ofModel16 = 0u;
+			for (uint32_t i = 0u; i < kSharpHudShaders; ++i)
+			{
+				const uint32_t s = Model16ShaderFor(i);
+				CHECK(s == kModel16Shaders || !ReadsColumns(i));
+				if (s == kModel16Shaders) continue;
+				++ofModel16;
+				std::string name = kModel16ShaderNames[s];
+				name.erase(name.find("16"), 2u);
+				CHECK(name == kSharpHudShaderNames[i]);
+			}
+			CHECK(ofModel16 == 12u);
+		}
+
 		// 6c. Which of XeFG's programs each mode is, and which of them a context asks for
 		{
 			uint32_t warps = 0u, compositions = 0u, base = 0u;
@@ -10875,21 +11212,29 @@ int main()
 				(m.composition ? compositions : warps) += 1u;
 				base += m.Base() ? 1u : 0u;
 				CHECK(!m.composition || (!m.normal && !m.full));
-				// The rewritten warps of model 18 say the same of theirs
+				// The rewritten warps say the same of theirs
 				if (const auto* v = FindDeltaWarpVariantBySha256(m.dxilSha256))
-					CHECK(v->program == m.program && v->model == 18u && v->packed == m.packed && v->holeMinus == m.normal);
+					CHECK(v->program == m.program && v->model == (m.model16 ? 16u : 18u) && v->packed == m.packed && v->holeMinus == m.normal);
+				CHECK(!m.model16 || (!m.composition && !m.full));
 				CHECK(OpticalModeExpected(m, 0u, -1));
+				CHECK(OpticalModeExpected(m, 0u, -1, 16) == (m.composition || m.model16) && OpticalModeExpected(m, 0u, -1, 18) == !m.model16);
 				CHECK(OpticalModeExpected(m, 8u, -1) == m.packed && OpticalModeExpected(m, 10u, -1) == !m.packed);
 			}
-			CHECK(warps == 6u && compositions == 2u && base == 2u);
+			CHECK(warps == 10u && compositions == 2u && base == 2u);
 			CHECK(FindOpticalMode(kDeltaWarpDxilSha256)->Base() && FindOpticalMode(kOpticalComposeDxilSha256)->Base() && FindOpticalMode("00") == nullptr);
-			// An 8-bit output and depth that isn't reversed: its own warp, the one for motion vectors of the output's size, and the composition
+			// An 8-bit output and depth that isn't reversed: its own warp, the one for motion vectors of the output's size, and the composition.
+			// Model 16's has no warp for motion vectors of the output's size
 			for (const uint32_t bits : {8u, 10u})
 				for (const int32_t inverted : {0, 1})
 				{
-					uint32_t asked = 0u;
-					for (const auto& m : kOpticalModes) asked += OpticalModeExpected(m, bits, inverted) ? 1u : 0u;
-					CHECK(asked == 3u);
+					uint32_t asked = 0u, model18 = 0u, model16 = 0u;
+					for (const auto& m : kOpticalModes)
+					{
+						asked += OpticalModeExpected(m, bits, inverted) ? 1u : 0u;
+						model18 += OpticalModeExpected(m, bits, inverted, 18) ? 1u : 0u;
+						model16 += OpticalModeExpected(m, bits, inverted, 16) ? 1u : 0u;
+					}
+					CHECK(asked == 4u && model18 == 3u && model16 == 2u);
 				}
 			CHECK(OpticalOutputBits(24u) == 10u && OpticalOutputBits(28u) == 8u && OpticalOutputBits(87u) == 8u && OpticalOutputBits(10u) == 0u);
 		}
@@ -10988,9 +11333,14 @@ int main()
 					};
 					// The splat is a buffer that only Sharper motion's read; the output is an image; the lists are a buffer
 					CHECK(has(18u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i <= kSharpColumnsHud));
-					if (i <= kQuadsLayer)
+					if (i <= kQuadsMade)
 						CHECK(has(64u, VulkanDp4aPolicy::DescriptorType::StorageImage) && has(192u, VulkanDp4aPolicy::DescriptorType::Sampler));
-					CHECK(has(32u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i >= kSharpQuadsList));
+					CHECK(has(32u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i >= kSharpQuadsList && i != kHudMadeRaw)); // which only copies
+					// The compositions by the game's pictures without interface read both of them, and the one for an interface that moves how far it went
+					if (i == kQuadsBare || i == kQuadsSway || i == kHudBare || i == kSwayFine || i == kQuadsMade || i == kHudBareMade)
+						CHECK(has(3u, VulkanDp4aPolicy::DescriptorType::SampledImage) && has(4u, VulkanDp4aPolicy::DescriptorType::SampledImage));
+					CHECK(!IsBareShader(i) || has(13u, VulkanDp4aPolicy::DescriptorType::SampledImage) ==
+						(i == kQuadsSway || i == kSwayFine || i == kSwaySpread || i == kHudTilesBare));
 				}
 
 				// The ones for XeFG's other warps: with the specialization constants that the mod sets, and the splat for Sharper motion's
@@ -11086,6 +11436,22 @@ int main()
 			CHECK(DeltaHudGroups(2560u, 16u) == 160u && DeltaHudGroups(1080u, 16u) == 68u);
 			CHECK(DeltaHudListsBytes(2560u, 1440u) >= 64u + (160u * 90u * 4u + 160u * 90u) * 4u);
 			CHECK(DeltaHudListsBytes(1920u, 1080u) % 4u == 0u && DeltaHudListsBytes(1920u, 1080u) < 1u << 20u);
+			CHECK(OpticalComposeOwnInterface(4u) && !OpticalComposeOwnInterface(0u) && !OpticalComposeOwnInterface(1u) && !OpticalComposeOwnInterface(6u));
+			// What is counted about the game's picture without interface, where DeltaHudLists.glsl has it: tileAt(5, 2 * tilesOf().x)
+			CHECK(DeltaHudCountsAt(2560u, 1440u) == (16u + 160u * 90u * 5u + 2u * 160u) * 4u);
+			// And a word, three colors and six numbers for each tile (meanAt and throughAt there), and the stamps of what is interface for sure
+			CHECK(DeltaHudListsBytes(2560u, 1440u) == DeltaHudCountsAt(2560u, 1440u) + (13u + 2u + 160u * 90u * 9u + 40u * 23u) * 4u);
+			uint32_t bare = 0u, made = 0u, instead = 0u;
+			for (uint32_t i = 0u; i < kSharpHudShaders; ++i)
+			{
+				const std::string_view name = kSharpHudShaderNames[i];
+				bare += IsBareShader(i) ? 1u : 0u;
+				made += IsMadeShader(i) ? 1u : 0u;
+				instead += InsteadOfMade(i) ? 1u : 0u;
+				CHECK(IsMadeShader(i) == (name.find("Made") != name.npos) && !(IsMadeShader(i) && (IsBareShader(i) || InsteadOfMade(i))));
+				CHECK(IsBareShader(i) == (!IsMadeShader(i) && (name.find("Bare") != name.npos || name.find("Sway") != name.npos)));
+			}
+			CHECK(bare == 7u && made == 5u && instead == 5u);
 		}
 
 		// 10. UI label
@@ -11194,7 +11560,7 @@ int main()
 
 		// DXGI format mapping
 		CHECK(DxgiToOpticalVkFormat(24u) == VulkanPolicy::kOpticalVkFormatRgb10A2);
-		CHECK(DxgiToOpticalVkFormat(28u) == 0u); // R8G8B8A8_UNORM -> unsupported (0)
+		CHECK(DxgiToOpticalVkFormat(28u) == VulkanPolicy::kOpticalVkFormatRgba8);
 		CHECK(DxgiToOpticalVkFormat(10u) == 0u); // R16G16B16A16_FLOAT -> 0
 
 		// Map stride & rows (even and odd MV sizes)
@@ -11480,6 +11846,263 @@ int main()
 			CHECK(!ValidateDeltaWarpDxilContainer(bytes.data(), bytes.size(), &reason, 16u) && reason == "bad_rts0_tables");
 			CHECK(!ValidateDeltaWarpDxilContainer(bytes.data(), bytes.size(), &reason, 17u) && reason == "bad_model");
 		}
+	}
+
+	// Generated frames along the camera's turn: a word for the shaders, and what they make of it
+	{
+		using Matrix = std::array<float, 16>;
+		// The camera's axes to the right, up and ahead in a world whose y goes up, after a turn around the ones to the right, down and ahead of it as
+		// it was, and then the matrix that FrameGenerator.cpp and VulkanRuntime.cpp give XeFG
+		const auto view = [](double right, double down, double ahead) {
+			const double angle = std::sqrt(right * right + down * down + ahead * ahead), k = angle > 0.0 ? 1.0 / angle : 0.0;
+			const double a = right * k, b = down * k, c = ahead * k, s = std::sin(angle), co = std::cos(angle), q = 1.0 - co;
+			const double m[3][3] = { { co + a * a * q, a * b * q - c * s, a * c * q + b * s }, { a * b * q + c * s, co + b * b * q, b * c * q - a * s },
+				{ a * c * q - b * s, b * c * q + a * s, co + c * c * q } };
+			// Rows: where the world's point goes. Its columns are the first camera's axes
+			Matrix out{};
+			for (int axis = 0; axis < 3; ++axis)
+				for (int i = 0; i < 3; ++i)
+					out[i * 4 + axis] = static_cast<float>(m[axis][i] * ((axis == 1) == (i == 1) ? 1.0 : -1.0));
+			out[15] = 1.0f;
+			return out;
+		};
+		const auto projection = [](double fov) { // from the top to the bottom
+			Matrix out{};
+			VulkanPolicy::Projection(16.0f / 9.0f, 0.1f, 1000.0f, static_cast<float>(fov), true, out.data());
+			return out;
+		};
+		constexpr double kDegree = 3.14159265358979323846 / 180.0;
+		const Matrix straight = view(0.0, 0.0, 0.0), usual = projection(1.0);
+		const auto word = [&](const Matrix& before, const Matrix& now, const Matrix& how) { return CurvedFrames::TurnWord(CurvedFrames::TurnOf(before.data(), now.data()), how.data()); };
+
+		const auto turn = CurvedFrames::TurnOf(view(0.1, 0.0, 0.0).data(), view(0.1, 0.0, 0.0).data());
+		CHECK(turn.known && turn.right == 0.0 && std::fabs(turn.down) < 1e-6 && std::fabs(turn.ahead) < 1e-6);
+		for (const auto& w : { std::array{ 0.06, 0.0, 0.0 }, std::array{ 0.0, -0.1, 0.0 }, std::array{ 0.02, 0.09, -0.03 }, std::array{ 0.0, 0.0, 0.2 } })
+		{
+			const auto t = CurvedFrames::TurnOf(straight.data(), view(w[0], w[1], w[2]).data());
+			CHECK(t.known && std::fabs(t.right - w[0]) < 1e-5 && std::fabs(t.down - w[1]) < 1e-5 && std::fabs(t.ahead - w[2]) < 1e-5);
+		}
+		// What isn't a camera or isn't a turn: no word, and the frames stay as they are
+		const Matrix none{};
+		Matrix bent = view(0.0, 0.05, 0.0), flat = usual;
+		bent[0] *= 1.1f;
+		flat[15] = 1.0f;
+		CHECK(!CurvedFrames::TurnOf(none.data(), straight.data()).known && !CurvedFrames::TurnOf(straight.data(), none.data()).known && !CurvedFrames::TurnOf(straight.data(), bent.data()).known);
+		CHECK(word(none, none, usual) == 0u && word(straight, straight, usual) == 0u && word(straight, view(0.0, 0.05 * kDegree, 0.0), usual) == 0u);
+		CHECK(word(straight, view(0.0, 25.0 * kDegree, 0.0), usual) == 0u && word(straight, view(0.0, 0.05, 0.0), flat) == 0u && word(straight, view(0.0, 0.05, 0.0), none) == 0u);
+		CHECK(word(straight, view(0.0, 0.05, 0.0), usual) != 0u);
+		Matrix nan = straight;
+		nan[5] = std::numeric_limits<float>::quiet_NaN();
+		CHECK(!CurvedFrames::TurnOf(nan.data(), straight.data()).known && !CurvedFrames::TurnOf(straight.data(), nan.data()).known);
+
+		// Off, held back by the measurement, after a cut, or once XeFG is through: nothing
+		CurvedFrames::Begin(straight.data(), view(0.0, 0.05, 0.0).data(), usual.data(), false);
+		CHECK(CurvedFrames::Word() == 0u && CurvedFrames::gCamera == CurvedFrames::Camera::Unknown);
+		CurvedFrames::gOn = true;
+		CurvedFrames::Begin(straight.data(), view(0.0, 0.05, 0.0).data(), usual.data(), true);
+		CHECK(CurvedFrames::Word() == 0u);
+		CurvedFrames::Begin(straight.data(), view(0.0, 0.05, 0.0).data(), usual.data(), false);
+		CHECK(CurvedFrames::Word() == word(straight, view(0.0, 0.05, 0.0), usual) && CurvedFrames::gCamera == CurvedFrames::Camera::Known);
+		CurvedFrames::Count();
+		CurvedFrames::End();
+		CurvedFrames::Count();
+		CHECK(CurvedFrames::Word() == 0u && CurvedFrames::gFrames == 1u);
+		CurvedFrames::gSuspended = true;
+		CurvedFrames::Begin(straight.data(), view(0.0, 0.05, 0.0).data(), usual.data(), false);
+		CHECK(CurvedFrames::Word() == 0u);
+		CurvedFrames::gSuspended = false;
+		CurvedFrames::Begin(none.data(), none.data(), usual.data(), false);
+		CHECK(CurvedFrames::Word() == 0u && CurvedFrames::gCamera == CurvedFrames::Camera::None);
+		CurvedFrames::End();
+		CurvedFrames::gOn = false;
+
+		// Points of a scene, near and far: how far the straight line has them from where they are in between, and how far the shaders do
+		constexpr double W = 1920.0, H = 1080.0;
+		turn_shaders::inverseSize = { 1.0 / W, 1.0 / H };
+		uint32_t seed = 7u;
+		const auto random = [&](double lo, double hi) { seed = seed * 1664525u + 1013904223u; return lo + (hi - lo) * (seed >> 8) / 16777216.0; };
+		struct Off { double line = 0.0, curve = 0.0, most = 0.0; };
+		// mirrored: the game's camera has its axis to the right the other way round
+		const auto off = [&](std::array<double, 3> degrees, double fov, double t, std::array<double, 3> walk, bool mirrored = false) {
+			const std::array<double, 3> w{ degrees[0] * kDegree, degrees[1] * kDegree, degrees[2] * kDegree };
+			const double f = H * 0.5 / std::tan(fov * 0.5);
+			Matrix now = view(w[0], w[1], w[2]), before = straight;
+			if (mirrored)
+				for (int i = 0; i < 3; ++i) now[i * 4] = -now[i * 4], before[i * 4] = -before[i * 4];
+			turn_shaders::given = word(before, now, projection(fov));
+			turn_shaders::ratio = t / (1.0 - t);
+			Off out;
+			int count = 0;
+			for (int n = 0; n < 4000; ++n)
+			{
+				// Where it is at the time in between, and so in the world
+				const double x = random(0.0, W), y = random(0.0, H), z = random(1.5, 60.0);
+				const double p[3] = { (x - W * 0.5) / f * z, (y - H * 0.5) / f * z, z };
+				const auto camera = [&](double at) { // rows: the axes to the right, down and ahead
+					const Matrix v = view(w[0] * at, w[1] * at, w[2] * at);
+					std::array<std::array<double, 3>, 3> m{};
+					for (int a = 0; a < 3; ++a)
+						for (int i = 0; i < 3; ++i) m[a][i] = v[i * 4 + a] * ((a == 1) == (i == 1) ? 1.0 : -1.0);
+					return m;
+				};
+				const auto middle = camera(t);
+				double world[3];
+				for (int i = 0; i < 3; ++i) world[i] = middle[0][i] * p[0] + middle[1][i] * p[1] + middle[2][i] * p[2] + walk[i] * t;
+				const auto seen = [&](double at, double* to) {
+					const auto m = camera(at);
+					double q[3];
+					for (int a = 0; a < 3; ++a) q[a] = m[a][0] * (world[0] - walk[0] * at) + m[a][1] * (world[1] - walk[1] * at) + m[a][2] * (world[2] - walk[2] * at);
+					to[0] = q[0] / q[2] * f + W * 0.5;
+					to[1] = q[1] / q[2] * f + H * 0.5;
+					return q[2] > 0.1 && to[0] > 0.0 && to[0] < W && to[1] > 0.0 && to[1] < H;
+				};
+				double a[2], b[2];
+				if (!seen(0.0, a) || !seen(1.0, b))
+					continue;
+				const turn_shaders::vec2 here{ x, y }, by{ b[0] - a[0], b[1] - a[1] };
+				const auto g = turn_shaders::glsl::turnedBy(here, by), h = turn_shaders::hlsl::turnedBy(here, by);
+				if (turn_shaders::given != 0u)
+					CHECK(std::fabs(g.x - h.x) < 1e-6 && std::fabs(g.y - h.y) < 1e-6);
+				// What the older frame has at the place that is looked at should be this point
+				const double line[2] = { x - t * by.x - a[0], y - t * by.y - a[1] };
+				const auto shift = turn_shaders::given != 0u ? g : turn_shaders::vec2{ 0.0, 0.0 };
+				const double curve = std::hypot(line[0] + shift.x, line[1] + shift.y);
+				out.line += std::hypot(line[0], line[1]);
+				out.curve += curve;
+				out.most = std::max(out.most, curve);
+				++count;
+			}
+			out.line /= std::max(count, 1);
+			out.curve /= std::max(count, 1);
+			return out;
+		};
+		const double wide = 58.7155 * kDegree; // 90 degrees from the left to the right
+		const Off side = off({ 0.0, 6.0, 0.0 }, wide, 0.5, {});
+		CHECK(side.line > 1.5 && side.curve < 0.06 && side.most < 0.25);
+		const Off first = off({ 0.0, -6.0, 0.0 }, wide, 0.25, {}), last = off({ 0.0, -6.0, 0.0 }, wide, 0.75, {});
+		CHECK(first.line > 1.0 && first.curve < 0.1 && last.line > 1.0 && last.curve < 0.1);
+		const Off both = off({ 3.0, 4.0, 0.0 }, wide, 0.5, {});
+		CHECK(both.line > 0.8 && both.curve < 0.06);
+		const Off roll = off({ 0.0, 0.0, 5.0 }, wide, 0.5, {});
+		CHECK(roll.line > 0.4 && roll.curve < 0.15 * roll.line);
+		const Off fast = off({ 0.0, 10.0, 0.0 }, 80.0 * kDegree, 0.5, {});
+		CHECK(fast.line > 4.0 && fast.curve < 0.05 * fast.line);
+		const Off walking = off({ 0.0, 6.0, 0.0 }, wide, 0.5, { 0.1, 0.0, 0.1 });
+		CHECK(walking.line > 1.0 && walking.curve < 0.35 * walking.line);
+		// A camera that says the turn goes the other way changes nothing
+		const Off other = off({ 0.0, 6.0, 0.0 }, wide, 0.5, {}, true);
+		CHECK(std::fabs(other.curve - other.line) < 1e-9);
+		// What doesn't move on the screen stays: a weapon, the interface
+		turn_shaders::given = word(straight, view(0.0, 0.1, 0.0), usual);
+		const auto still = turn_shaders::glsl::turnedBy({ 1500.0, 200.0 }, { 0.0, 0.0 });
+		CHECK(turn_shaders::given != 0u && still.x == 0.0 && still.y == 0.0);
+
+		// Each of those shaders has one that it goes in place of, and no other
+		for (const char* turned : VulkanPolicy::kTurnShaderNames)
+		{
+			int of = 0;
+			for (const char* name : VulkanPolicy::kOpticalShaderNames) of += VulkanPolicy::TurnsFor(turned, name);
+			for (const char* name : VulkanPolicy::kSharpHudShaderNames) of += VulkanPolicy::TurnsFor(turned, name);
+			for (const char* name : VulkanPolicy::kModeShaderNames) of += VulkanPolicy::TurnsFor(turned, name);
+			for (const char* name : VulkanPolicy::kModel16ShaderNames) of += VulkanPolicy::TurnsFor(turned, name);
+			CHECK(of == 1);
+		}
+		// And what Cleaner UI's tiles are composed with has one, with a picture of its own as well: beside the warp they'd be off by the turn
+		for (const char* name : { "DeltaQuadsList", "DeltaQuadsMade", "DeltaQuads16List", "DeltaQuads16Made", "DeltaComposeQuads", "DeltaQuads16" })
+			CHECK(std::any_of(std::begin(VulkanPolicy::kTurnShaderNames), std::end(VulkanPolicy::kTurnShaderNames), [&](const char* turned) { return VulkanPolicy::TurnsFor(turned, name); }));
+		CHECK(!VulkanPolicy::TurnsFor("DeltaWarpMapHdrTurn", "DeltaWarpMap") && !VulkanPolicy::TurnsFor("DeltaWarpMap", "DeltaWarpMap"));
+	}
+
+	// NVIDIA's driver is asked to finish its optimization, until it has had enough or for two minutes, and again for new shaders
+	{
+		using Call = DriverOptimize::Call;
+		// The driver wants frames for `wants` ms from each new pipeline on. How long it was asked for, how often, and whether it's on in the end
+		struct Run { uint64_t asked = 0, calls = 0; bool on = false; };
+		const auto play = [](DriverOptimize& d, uint64_t from, uint64_t lasts, uint64_t wants, uint32_t created, bool enabled = true, bool works = true) {
+			Run r{};
+			for (uint64_t now = from; now < from + lasts; now += 16u)
+				if (const Call call = d.Next(now, enabled, created); call != Call::None)
+				{
+					++r.calls;
+					d.Answer(now, call, works, now - from < wants);
+					if (call == Call::Ask)
+						r.asked = now - from;
+				}
+			r.on = d.On();
+			return r;
+		};
+		DriverOptimize d;
+		Run r = play(d, 1000u, 200000u, 5000u, 60u);
+		CHECK(r.asked >= 34000u && r.asked < 37000u && !r.on && r.calls < 40u); // 30 s after it wanted no more
+		CHECK(d.Watches(1000u + r.asked + 59000u) && !d.Watches(1000u + r.asked + 61000u));
+		r = play(d, 300000u, 5000u, 0u, 60u);
+		CHECK(r.calls == 0u && !r.on); // nothing new
+		r = play(d, 400000u, 200000u, 1000000u, 61u);
+		CHECK(r.asked >= 119000u && r.asked < 122000u && !r.on); // one that never has enough
+		r = play(d, 700000u, 3000u, 1000000u, 62u);
+		CHECK(r.on);
+		r = play(d, 703000u, 3000u, 1000000u, 62u, false);
+		CHECK(r.calls == 1u && !r.on); // turned off meanwhile: once back to the driver
+		r = play(d, 706000u, 3000u, 1000000u, 62u);
+		CHECK(r.on);
+
+		DriverOptimize refused;
+		r = play(refused, 1000u, 60000u, 0u, 1u, true, false);
+		CHECK(r.calls == 1u && !r.on);
+		DriverOptimize never;
+		never.Never();
+		CHECK(play(never, 1000u, 60000u, 0u, 1u).calls == 0u);
+		DriverOptimize news;
+		CHECK(news.Next(0u, true, 1u) == Call::Ask && news.Answer(0u, Call::Ask, true, true));
+		CHECK(news.Next(999u, true, 1u) == Call::None && news.Next(1000u, true, 1u) == Call::Ask && !news.Answer(1000u, Call::Ask, true, true));
+		CHECK(news.Next(2000u, true, 1u) == Call::Ask && news.Answer(2000u, Call::Ask, true, false));
+
+		TimeChange t;
+		const auto frames = [&](double ms) { double told = 0.0; for (uint32_t i = 0u; i < TimeChange::kFrames; ++i) told += t.Add(ms); return told; };
+		CHECK(std::fabs(frames(4.0) - 4.0) < 1e-6 && frames(4.3) == 0.0 && std::fabs(frames(3.5) - 3.5) < 1e-6 && t.Add(0.0) == 0.0 && frames(3.6) == 0.0);
+	}
+
+	// The frame time that Intel's swap chain is told, without the game's hitches
+	{
+		using xefg_host_frame_time::Smoother;
+		Smoother s;
+		double now = 0.0;
+		const auto next = [&](float ms) { now += ms; return s.Next(ms, now); };
+		CHECK(next(16.0f) == 16.0f);
+		for (int i = 0; i < 20; ++i)
+			next(16.0f);
+		// A hitch of 90 ms moves it by a thirty-second, and it's back within a few pictures
+		const float hitch = next(90.0f);
+		CHECK(std::fabs(hitch - 16.5f) < 0.01f);
+		for (int i = 0; i < 16; ++i)
+			next(16.0f);
+		CHECK(std::fabs(next(16.0f) - 16.0f) < 0.06f);
+		// Uneven pictures: what it's told is ten times as even, and as long on average
+		double sum = 0.0, most = 0.0;
+		for (int i = 0; i < 400; ++i)
+		{
+			const float told = next(i % 2 ? 14.0f : 18.0f);
+			if (i >= 200)
+			{
+				sum += told / 200.0;
+				most = (std::max)(most, std::fabs(told - 16.0));
+			}
+		}
+		CHECK(std::fabs(sum - 16.0) < 0.05 && most < 0.2);
+		// A game that is half as quick from now on: there after a second
+		double since = 0.0;
+		float told = 0.0f;
+		while (since < 1000.0)
+		{
+			told = next(32.0f);
+			since += 32.0;
+		}
+		CHECK(told > 31.0f && told <= 32.0f);
+		// After a pause it begins anew, and nothing said stays nothing said
+		CHECK(next(400.0f) == 400.0f && next(10.0f) == 10.0f);
+		now += 300.0;
+		CHECK(s.Next(20.0f, now) == 20.0f);
+		CHECK(s.Next(0.0f, now + 16.0) == 0.0f && s.Next(20.0f, now + 32.0) == 20.0f);
 	}
 
 	// A refused pipeline is asked for again without the driver's optimizer

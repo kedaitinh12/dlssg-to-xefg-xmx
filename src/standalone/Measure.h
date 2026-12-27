@@ -5,6 +5,7 @@
 // without an administrator's rights. And every frame says what it is to a PresentMon that is running.
 
 #include "MeasurePolicy.h"
+#include "../Timing/CardSensors.h"
 
 #include <dxgi1_4.h>
 
@@ -28,9 +29,8 @@ public:
 	void Reset() noexcept;
 
 private:
-	static constexpr uint32_t kNodes = 32u;
 	int64_t asked = 0;
-	uint64_t ran[kNodes]{};
+	EngineLoad engines;
 	uint32_t nodes = 0u;
 	double busy = -1.0;
 	bool failed = false;
@@ -48,7 +48,7 @@ public:
 
 	// ---- On the thread that makes the frames
 	void Arrived(const GamePicture& p) noexcept; // every picture that gets to the host, also one that nothing is shown of
-	void Look(const LUID& adapter) noexcept;     // how busy the graphics card is
+	void Look(const LUID& adapter, uint32_t process) noexcept; // what the graphics card does, and the game's memory on it
 
 	// ---- On the thread that shows them
 	// Right before a frame's Present, on the same thread: what it is
@@ -61,16 +61,20 @@ public:
 	void Click(int64_t at) noexcept;
 	void Broke() noexcept { display.Reset(); } // the surface has another size: DXGI counts anew
 
-	const char* Text(double makeMs, uint32_t frames) noexcept; // the table, null while there is nothing to tell
+	// The table, null while there is nothing to tell. waits: how long Frame Warp's turn is old when the graphics card uses it (QueueWait.h), below 0: not known
+	const char* Text(double makeMs, uint32_t frames, double waitsMs, double waitsMostMs) noexcept;
 	double ToDisplayMs() const noexcept { return numbers.ToDisplayMs(); } // from our Present on, 0 while it isn't known
 	const char* File() const noexcept { return name; }         // that is being written, for the menu. Empty: none
 	void Stop() noexcept;
 
 private:
+	void Rest() noexcept; // nobody asks the graphics card any more
+
 	PresentMonProvider* provider = nullptr;
 	std::atomic<bool> any{ false };
-	std::mutex mutex; // the pictures that arrived
+	std::mutex mutex; // the pictures that arrived and the sensors
 	std::vector<GamePicture> arrived;
+	xefg_card::Sensors sensors;
 	CardLoad load;
 	std::atomic<double> busy{ -1.0 };
 
@@ -79,7 +83,7 @@ private:
 	MeasureSource source;
 	std::FILE* file = nullptr;
 	bool on = false, wantsFile = false;
-	char name[80]{}, text[900]{};
+	char name[80]{}, text[1100]{};
 	double perRefresh = 0.0;
 	uint32_t lastRefresh = 0u;
 	int64_t lastSync = 0, told = 0, flushed = 0;

@@ -10,12 +10,15 @@
 #ifndef DELTA_MOTION_MAP_HLSLI
 #define DELTA_MOTION_MAP_HLSLI
 
+// The tables are XeFG's own descriptors, in its warp's and its composition's order. Its warps of model 16 have one more in the first table,
+// so what comes after t8 there (u0) has a table of its own. t17: the optical flow as XeFG's model 18 has it, 4 halves in a cell. Of model 16
+// it's DeltaFlowMap.hlsl's, which no descriptor of XeFG's is of: both by address
+
 #define DELTA_OPTICAL_WARP_ROOT_SIG \
     "RootFlags(0)," \
     "DescriptorTable(" \
         "SRV(t0, numDescriptors=1, space=0, flags=DATA_VOLATILE)," \
-        "SRV(t8, numDescriptors=1, space=0, flags=DATA_VOLATILE)," \
-        "UAV(u0, numDescriptors=1, space=0, flags=0))," \
+        "SRV(t8, numDescriptors=1, space=0, flags=DATA_VOLATILE))," \
     "DescriptorTable(SRV(t2, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t3, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t4, numDescriptors=1, space=0, flags=0))," \
@@ -29,6 +32,8 @@
     "CBV(b6, space=0, flags=DATA_VOLATILE)," \
     "UAV(u10, space=0, flags=DATA_VOLATILE)," \
     "UAV(u11, space=0, flags=DATA_VOLATILE)," \
+    "DescriptorTable(UAV(u0, numDescriptors=1, space=0, flags=0))," \
+    "SRV(t17, space=0, flags=DATA_VOLATILE)," \
     "StaticSampler(s0," \
         "filter=FILTER_MIN_MAG_MIP_LINEAR," \
         "addressU=TEXTURE_ADDRESS_CLAMP," \
@@ -51,7 +56,7 @@
     "DescriptorTable(SRV(t10, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t11, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t12, numDescriptors=1, space=0, flags=0))," \
-    "DescriptorTable(SRV(t17, numDescriptors=1, space=0, flags=DATA_VOLATILE))," \
+    "SRV(t17, space=0, flags=DATA_VOLATILE)," \
     "DescriptorTable(SRV(t20, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t21, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t29, numDescriptors=1, space=0, flags=0))," \
@@ -82,8 +87,7 @@
     "RootFlags(0)," \
     "DescriptorTable(" \
         "SRV(t0, numDescriptors=1, space=0, flags=DATA_VOLATILE)," \
-        "SRV(t8, numDescriptors=1, space=0, flags=DATA_VOLATILE)," \
-        "UAV(u0, numDescriptors=1, space=0, flags=0))," \
+        "SRV(t8, numDescriptors=1, space=0, flags=DATA_VOLATILE))," \
     "DescriptorTable(SRV(t2, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t3, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t4, numDescriptors=1, space=0, flags=0))," \
@@ -121,7 +125,11 @@
         "minLOD=0.0f," \
         "maxLOD=3.402823466e+38f)"
 
-#define DELTA_OPTICAL_COMPOSE2_ROOT_SIG \
+// The splat that Sharper motion reads: this mod's own, of a column for each vector, or XeFG's
+#define DELTA_SPLAT_COLUMNS "UAV(u12, space=0, flags=DATA_VOLATILE),"
+#define DELTA_SPLAT_XEFG "SRV(t33, space=0, flags=DATA_VOLATILE),"
+
+#define DELTA_OPTICAL_COMPOSE2_ROOT_SIG_WITH(SPLAT) \
     "RootFlags(0)," \
     "DescriptorTable(SRV(t0, numDescriptors=5, space=0, flags=0))," \
     "DescriptorTable(SRV(t5, numDescriptors=3, space=0, flags=0))," \
@@ -131,7 +139,7 @@
     "DescriptorTable(SRV(t10, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t11, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t12, numDescriptors=1, space=0, flags=0))," \
-    "DescriptorTable(SRV(t17, numDescriptors=1, space=0, flags=DATA_VOLATILE))," \
+    "SRV(t17, space=0, flags=DATA_VOLATILE)," \
     "DescriptorTable(SRV(t20, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t21, numDescriptors=1, space=0, flags=0))," \
     "DescriptorTable(SRV(t29, numDescriptors=1, space=0, flags=0))," \
@@ -139,7 +147,7 @@
     "CBV(b0, space=0, flags=DATA_VOLATILE)," \
     "UAV(u10, space=0, flags=DATA_VOLATILE)," \
     "UAV(u11, space=0, flags=DATA_VOLATILE)," \
-    "UAV(u12, space=0, flags=DATA_VOLATILE)," \
+    SPLAT \
     "UAV(u13, space=0, flags=DATA_VOLATILE)," \
     "UAV(u14, space=0, flags=DATA_VOLATILE)," \
     "UAV(u15, space=0, flags=DATA_VOLATILE)," \
@@ -156,6 +164,7 @@
         "borderColor=STATIC_BORDER_COLOR_OPAQUE_WHITE," \
         "minLOD=0.0f," \
         "maxLOD=3.402823466e+38f)"
+#define DELTA_OPTICAL_COMPOSE2_ROOT_SIG DELTA_OPTICAL_COMPOSE2_ROOT_SIG_WITH(DELTA_SPLAT_COLUMNS)
 
 #define BORDER 0x7FFF7FFFu
 #define HOLE 0x7FFE7FFFu

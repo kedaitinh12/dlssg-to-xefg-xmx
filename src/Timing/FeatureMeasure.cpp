@@ -5,11 +5,18 @@
 
 #include "FeatureMeasure.h"
 
+#include "CardSensors.h"
+
+#include "../CurvedFrames.h"
+#include "../StillShadows.h"
+#include "../FineFlow.h"
 #include "../Log.h"
+#include "../Plugin.h"
 #include "../QueueHooks.h"
 #include "../Util.h"
 #include "../VulkanRuntime.h"
 #include "../MfgPort/CrashLatchPolicy.h"
+#include "../MfgPort/Cuda/cuda_route.h"
 #include "../MfgPort/Dp4aNetworkPort.h"
 #include "../MfgPort/OpticalD3d12.h"
 
@@ -18,6 +25,7 @@
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 #include <atomic>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -126,9 +134,14 @@ void OpticalComposeSuspend(bool off)
 bool OpticalComposeD3d12Available(std::string& reason)
 {
 	const auto st = xefg_optical_d3d12::GetStatus();
+	if (st.heldBack)
+	{
+		reason = "only_for_cleaner_ui";
+		return false;
+	}
 	if (st.active && st.committed > 0)
 		return true;
-	reason = st.reason.empty() ? "unavailable" : st.reason;
+	reason = !st.stockWarpReason.empty() ? st.stockWarpReason : st.reason.empty() ? "unavailable" : st.reason;
 	return false;
 }
 
@@ -265,6 +278,11 @@ bool CleanerUiAvailable(std::string& reason)
 		reason = "no_optical";
 		return false;
 	}
+	if (st.heldBack)
+	{
+		reason = "not_needed";
+		return false;
+	}
 	if (st.cleanerUiUsable && st.cleanerUiFrames > 0u)
 		return true;
 	reason = st.cleanerUiReason.empty() ? "cleaner_ui_off" : st.cleanerUiReason;
@@ -332,6 +350,85 @@ void FastNetworksD3d12Suspend(bool off)
 	xefg_dp4a_port::SetFastNetworksMeasureSuspended(off);
 }
 
+bool FineFlowAvailable(std::string& reason)
+{
+	if (!Plugin::options.fineFlow.load(std::memory_order_relaxed))
+	{
+		reason = "off_in_menu";
+		return false;
+	}
+	const int32_t model = FineFlow::gModel.load(std::memory_order_relaxed);
+	reason = model != 0 && model != FineFlow::kModel ? "other_model" : "not_seen";
+	return model == FineFlow::kModel && FineFlow::gPairs.load(std::memory_order_relaxed) != 0u;
+}
+
+void FineFlowSuspend(bool off)
+{
+	FineFlow::gSuspended.store(off, std::memory_order_relaxed);
+}
+
+bool StillShadowsAvailable(std::string& reason)
+{
+	const bool on = StillShadows::gOn.load(std::memory_order_relaxed), sharp = Plugin::options.sharpMotion.load(std::memory_order_relaxed);
+	reason = !on ? "off_in_menu" : "no_sharp_motion";
+	return on && sharp;
+}
+
+void StillShadowsSuspend(bool off)
+{
+	StillShadows::gSuspended.store(off, std::memory_order_relaxed);
+}
+
+bool CurvedFramesAvailable(std::string& reason)
+{
+	const auto camera = CurvedFrames::gCamera.load(std::memory_order_relaxed);
+	reason = !CurvedFrames::gOn.load(std::memory_order_relaxed) ? "off_in_menu" : camera == CurvedFrames::Camera::None ? "no_camera" : "not_seen";
+	return CurvedFrames::gOn.load(std::memory_order_relaxed) && camera == CurvedFrames::Camera::Known && CurvedFrames::gFrames.load(std::memory_order_relaxed) != 0u;
+}
+
+void CurvedFramesSuspend(bool off)
+{
+	CurvedFrames::gSuspended.store(off, std::memory_order_relaxed);
+}
+
+bool CudaChainAvailable(std::string& reason)
+{
+	const std::string st = xefg_cuda::ChainStatus();
+	if (st.starts_with("on"))
+		return true;
+	reason = st;
+	return false;
+}
+
+void CudaChainSuspend(bool off)
+{
+	xefg_cuda::SetChainMeasureSuspended(off);
+}
+
+bool Model16UNetAvailable(std::string& reason)
+{
+	const bool on = Plugin::options.model16UNet.load(std::memory_order_relaxed);
+	reason = on ? "not_run" : "off_in_menu";
+	return on && xefg_dp4a_port::GetUNetModel() == xefg_network_port::kPortedXmxModel;
+}
+
+void Model16UNetSuspend(bool off)
+{
+	xefg_dp4a_port::SetModel16MeasureSuspended(off);
+}
+
+bool UNetScaleAvailable(std::string& reason)
+{
+	const bool on = Plugin::options.unetScale.load(std::memory_order_relaxed) != 0;
+	reason = on ? "not_run" : "off_in_menu";
+	return on && xefg_dp4a_port::GetUNetModel() != 0;
+}
+
+void UNetScaleSuspend(bool off)
+{
+	xefg_dp4a_port::SetUNetScaleMeasureSuspended(off);
+}
+
 const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 {
 	static const FeatureToggle kOverlapDlssg{ "overlap", &OverlapAvailableDlssg, &OverlapSuspend };
@@ -353,6 +450,12 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kCleanerUiVulkan{ "cleaner_ui", &CleanerUiAvailableVulkan, &CleanerUiSuspendVulkan };
 	static const FeatureToggle kComposeWave32{ "compose_wave32", &ComposeWave32Available, &ComposeWave32Suspend };
 	static const FeatureToggle kFastNetworksD3d12{ "fast_networks_d3d12", &FastNetworksD3d12Available, &FastNetworksD3d12Suspend };
+	static const FeatureToggle kFineFlow{ "fine_flow", &FineFlowAvailable, &FineFlowSuspend };
+	static const FeatureToggle kStillShadows{ "still_shadows", &StillShadowsAvailable, &StillShadowsSuspend };
+	static const FeatureToggle kCurvedFrames{ "curved_frames", &CurvedFramesAvailable, &CurvedFramesSuspend };
+	static const FeatureToggle kCudaChain{ "cuda_chain", &CudaChainAvailable, &CudaChainSuspend };
+	static const FeatureToggle kModel16UNet{ "model16_unet", &Model16UNetAvailable, &Model16UNetSuspend };
+	static const FeatureToggle kUNetScale{ "unet_scale", &UNetScaleAvailable, &UNetScaleSuspend };
 
 	if (name == "overlap")
 	{
@@ -376,6 +479,12 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	if (name == "cleaner_ui") return route == Route::Vulkan ? &kCleanerUiVulkan : &kCleanerUi;
 	if (name == "compose_wave32") return &kComposeWave32;
 	if (name == "fast_networks_d3d12") return &kFastNetworksD3d12;
+	if (name == "fine_flow") return &kFineFlow;
+	if (name == "curved_frames") return &kCurvedFrames;
+	if (name == "still_shadows") return &kStillShadows;
+	if (name == "cuda_chain") return &kCudaChain;
+	if (name == "model16_unet") return &kModel16UNet;
+	if (name == "unet_scale") return &kUNetScale;
 	return nullptr;
 }
 
@@ -397,6 +506,8 @@ struct CoordinatorState
 	size_t loggedResultCount{ 0u };
 	std::string suspendedFeature;
 	const FeatureToggle* suspendedToggle{ nullptr };
+	xefg_card::Sensors card; // asked for as long as something is measured
+	uint64_t cardAnswers{ 0u };
 
 	xefg_ab::FeatureMeasure engine;
 	xefg_ab::FeatureMeasureStep lastStep{};
@@ -452,6 +563,9 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 		xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
 		xefg_optical_d3d12::SetComposeWave32MeasureSuspended(false);
 		xefg_dp4a_port::SetFastNetworksMeasureSuspended(false);
+		xefg_cuda::SetChainMeasureSuspended(false);
+		xefg_dp4a_port::SetModel16MeasureSuspended(false);
+		xefg_dp4a_port::SetUNetScaleMeasureSuspended(false);
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
 		VulkanRuntime::SetSkipWaitsMeasureSuspended(false);
 		VulkanRuntime::SetFastNetworksMeasureSuspended(false);
@@ -477,6 +591,12 @@ void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
 	xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
 	ComposeWave32Suspend(false);
 	FastNetworksD3d12Suspend(false);
+	FineFlowSuspend(false);
+	CurvedFramesSuspend(false);
+	StillShadowsSuspend(false);
+	CudaChainSuspend(false);
+	Model16UNetSuspend(false);
+	UNetScaleSuspend(false);
 	RewrittenWarpSuspend(false);
 	SharpMotionSuspendVulkan(false);
 	CleanerUiSuspendVulkan(false);
@@ -538,10 +658,12 @@ void FlushResultsLocked(CoordinatorState& st) noexcept
 		std::string content = st.headerLine;
 		for (size_t i = 0; i < results.size(); ++i)
 		{
-			const std::string line = xefg_ab::FormatFeatureResultLine(results[i]);
-			content += line;
-			if (i >= st.loggedResultCount)
-				Log::Info("M1 measure: {}", xefg_ab::TrimAscii(line));
+			for (const std::string& line : { xefg_ab::FormatFeatureResultLine(results[i]), xefg_ab::FormatFeatureCardLine(results[i]) })
+			{
+				content += line;
+				if (i >= st.loggedResultCount && !line.empty())
+					Log::Info("M1 measure: {}", xefg_ab::TrimAscii(line));
+			}
 		}
 		st.loggedResultCount = results.size();
 
@@ -604,6 +726,13 @@ void StartSessionLocked(CoordinatorState& st, Route route, const std::vector<std
 	const bool expectGpuDrain = (route != Route::Host);
 	st.engine.Start(std::move(queue), 0u, expectGpuDrain);
 	const bool running = st.engine.IsRunning();
+	if (running && meta.card != 0u)
+	{
+		LUID luid{};
+		std::memcpy(&luid, &meta.card, sizeof(luid));
+		st.cardAnswers = 0u;
+		st.card.Start(luid, 0u);
+	}
 	gActiveRoute.store(running ? static_cast<uint8_t>(route) : 0u, std::memory_order_release);
 	gSessionRunning.store(running, std::memory_order_release);
 	if (!running)
@@ -663,6 +792,7 @@ void StopFromMenu() noexcept
 		st.activeRoute = Route::None;
 		gActiveRoute.store(0u, std::memory_order_release);
 		gSessionRunning.store(false, std::memory_order_release);
+		st.card.Stop();
 	}
 }
 
@@ -712,6 +842,14 @@ std::string DriverVersion(ID3D12Device* device)
 		SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd)))
 		sVersion = xefg_crash_latch::FormatDriverVersion(static_cast<uint64_t>(umd.QuadPart));
 	return sVersion;
+}
+
+uint64_t CardOf(ID3D12Device* device) noexcept
+{
+	const LUID luid = device ? device->GetAdapterLuid() : LUID{};
+	uint64_t card = 0u;
+	std::memcpy(&card, &luid, sizeof(card));
+	return card;
 }
 
 bool IsMeasuringOnRoute(Route route) noexcept
@@ -772,6 +910,7 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 				st.activeRoute = Route::None;
 				gActiveRoute.store(0u, std::memory_order_release);
 				gSessionRunning.store(false, std::memory_order_release);
+				st.card.Stop();
 			}
 			return;
 		}
@@ -816,6 +955,13 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 		if (!meta.gpu.empty()) st.headerMeta.gpu = meta.gpu;
 		if (!meta.driver.empty()) st.headerMeta.driver = meta.driver;
 
+		if (xefg_card::Reading now; const uint64_t answers = st.card.Latest(now))
+			if (answers != st.cardAnswers)
+			{
+				st.cardAnswers = answers;
+				st.engine.OnCard(now);
+			}
+
 		// Verify active feature is still genuinely running before stepping.
 		xefg_ab::FeatureFrameInfo checked = info;
 		const uint64_t qpcNs = QueryQpcNs();
@@ -844,6 +990,7 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 			st.activeRoute = Route::None;
 			gActiveRoute.store(0u, std::memory_order_release);
 			gSessionRunning.store(false, std::memory_order_release);
+			st.card.Stop();
 			return;
 		}
 
@@ -878,6 +1025,7 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 						st.activeRoute = Route::None;
 						gActiveRoute.store(0u, std::memory_order_release);
 						gSessionRunning.store(false, std::memory_order_release);
+						st.card.Stop();
 					}
 					return;
 				}
@@ -897,6 +1045,7 @@ void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const Sessi
 		st.activeRoute = Route::None;
 		gActiveRoute.store(0u, std::memory_order_release);
 		gSessionRunning.store(false, std::memory_order_release);
+		st.card.Stop();
 	}
 }
 
@@ -922,6 +1071,7 @@ void OnContextRecreated(Route route) noexcept
 		st.activeRoute = Route::None;
 		gActiveRoute.store(0u, std::memory_order_release);
 		gSessionRunning.store(false, std::memory_order_release);
+		st.card.Stop();
 	}
 }
 
@@ -938,6 +1088,7 @@ void OnShutdown() noexcept
 	st.activeRoute = Route::None;
 	gActiveRoute.store(0u, std::memory_order_release);
 	gSessionRunning.store(false, std::memory_order_release);
+	st.card.Stop();
 }
 
 } // namespace xefg_measure

@@ -4,6 +4,8 @@
 // D3D12 "Sharper motion" 2x2 quad composition shader (cs_6_4, -DCOLUMNS) -> D12SharpQuads.dxil (+ Tier 4 LIST/HUD variants).
 
 // HUDLESS: with the game's interface added afterwards (DeltaHudless.hlsli), for XeFG's composition mode 4.
+// Without COLUMNS it goes by the splat that XeFG's warp has read, whichever wrote it: XeFG's own, the padded one, model 16's.
+// FULL, only without COLUMNS: for motion vectors of the output's size, whose splat has a cell for every pixel.
 
 cbuffer SharpQuadsParams : register(b0)
 {
@@ -15,7 +17,7 @@ cbuffer SharpQuadsParams : register(b0)
     uint4 source;       // origin of the two unmoved frames in zw, with HUDLESS of the newer one without its interface in xy
     uint4 origin;       // of the image to write
     uint4 limit;        // its size
-    uint4 splat;        // word 18 = cols row stride (w[16] + 1), word 19 = cols rows (w[17])
+    uint4 splat;        // word 18 = cols row stride (w[16] + 1, without COLUMNS w[16]), word 19 = cols rows (w[17]); with FULL, the jitter in xy
     float4 inverse;
     float4 flowStep;
     uint4 flowLast;     // word 31 = HUD pair stamp (0 when HUD off)
@@ -23,7 +25,11 @@ cbuffer SharpQuadsParams : register(b0)
     float4 cells;
     float4 motionScale;
     int4 motionOrigin;
-    uint4 pad0[3];      // never a scalar array here: each element takes 16 bytes
+    float4 flowFrame;   // DeltaFlow.hlsli
+    uint4 pad0;
+    uint turn;          // word 56, DeltaTurn.hlsli
+    uint stills;        // word 57: not 0 for what stands still on the screen (StillShadows)
+    uint2 pad1;
     uint mapStride;     // word 60
     uint mapRows;       // word 61
     uint tilesX;        // word 62
@@ -45,7 +51,13 @@ Texture2D<float2> motion : register(t29);
 Texture2D<float> noise : register(t31);
 RWByteAddressBuffer map0 : register(u10);
 RWByteAddressBuffer map1 : register(u11);
+#ifdef COLUMNS
+#define SPLAT_BINDING DELTA_SPLAT_COLUMNS
 RWByteAddressBuffer cols : register(u12);
+#else
+#define SPLAT_BINDING DELTA_SPLAT_XEFG
+ByteAddressBuffer cols : register(t33);
+#endif
 #ifdef LIST
 ByteAddressBuffer listsRead : register(t32);
 #endif
@@ -54,6 +66,9 @@ RWByteAddressBuffer hudMask : register(u13);
 #endif
 SamplerState bilinear : register(s0);
 
+#ifndef STILLS
+#define STILLS stills
+#endif
 #define INVERSE_SIZE size.zw
 #define CELLS motionOrigin.zw
 #define MOTION_SCALE motionScale.xy
@@ -62,9 +77,12 @@ SamplerState bilinear : register(s0);
 #define MAP_STRIDE mapStride
 #define MAP_ROWS mapRows
 #define TIME_RATIO (flowStep.w / (1.0f - flowStep.w))
-#define FLOW_SCALE (float2(flowLast.xy) / flowStep.xy)
 #define DELTA_MOTION_MAP_READER
 #include "DeltaMotionMap.hlsli"
+#include "DeltaFlow.hlsli"
+#define TURN turn
+#define TURN_TIME TIME_RATIO
+#include "DeltaTurn.hlsli"
 
 #ifdef LIST
 #include "DeltaHudLists.hlsli"
@@ -75,6 +93,13 @@ SamplerState bilinear : register(s0);
 #ifdef HUDLESS
 #include "DeltaHudless.hlsli"
 #endif
+
+uint2 stillSize()
+{
+    uint width = 1u, height = 1u;
+    stillA.GetDimensions(width, height);
+    return uint2(width, height);
+}
 
 float3 movedA(float2 here, float2 v)
 {
@@ -137,14 +162,25 @@ float alikeMotion(float2 v)
 float2 quadMotion(int2 corner, out bool edge)
 {
     const float2 middle = float2(corner) + 1.0f;
+#ifdef FULL
+    const precise float2 position = middle * INVERSE_SIZE * cells.xy + asfloat(splat.xy);
+#else
     const precise float2 position = middle * INVERSE_SIZE * cells.xy + motionScale.zw;
+#endif
     const int2 last = CELLS - 1;
     const int2 cell = clamp(int2(floor(position)), int2(0, 0), last);
+    const uint plane = splat.z * splat.w;
+#ifdef FULL // the quad's own four, against its first
+    const int2 lo = corner;
+    const int2 hi = corner + 1;
+    const uint x = landed(lo, 0u);
+    const uint y = landed(lo, plane);
+#else
     const int2 lo = max(cell - 1, int2(0, 0));
     const int2 hi = min(cell + 1, last);
-    const uint plane = splat.z * splat.w;
     const uint x = landed(cell, 0u);
     const uint y = landed(cell, plane);
+#endif
     const uint4 xs = uint4(landed(lo, 0u), landed(int2(hi.x, lo.y), 0u), landed(int2(lo.x, hi.y), 0u), landed(hi, 0u));
     const uint4 ys = uint4(landed(lo, plane), landed(int2(hi.x, lo.y), plane), landed(int2(lo.x, hi.y), plane), landed(hi, plane));
 
@@ -220,7 +256,7 @@ float3 sharp(float3 s[4][4], uint i, float3 sharpen, out float3 sum)
 }
 
 #ifdef LIST
-[RootSignature(DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG)]
+[RootSignature(DELTA_OPTICAL_HUD_COMPOSE_ROOT_SIG_WITH(SPLAT_BINDING))]
 #ifdef COMPOSE_WAVE
 [WaveSize(COMPOSE_WAVE)]
 #endif
@@ -232,7 +268,7 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID)
         return;
     const uint3 dispatchThreadId = uint3(tile * 8u + groupThreadId.xy, 0u);
 #else
-[RootSignature(DELTA_OPTICAL_COMPOSE2_ROOT_SIG)]
+[RootSignature(DELTA_OPTICAL_COMPOSE2_ROOT_SIG_WITH(SPLAT_BINDING))]
 #ifdef COMPOSE_WAVE
 [WaveSize(COMPOSE_WAVE)]
 #endif
@@ -297,6 +333,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     float3 movedMean = float3(0.0f, 0.0f, 0.0f);
     float movedError = 0.0f;
     float largest = 0.0f;
+    float2 bright = float2(0.0f, 0.0f); // of the two moved frames around here
+    float3 fromA[4], fromB[4];         // and what they have for each pixel
+    EACH { fromA[i] = float3(0.0f, 0.0f, 0.0f); fromB[i] = float3(0.0f, 0.0f, 0.0f); }
 
     [branch]
     if (!moves)
@@ -320,8 +359,15 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             }
         }
         float3 mA[4], mB[4];
-        EACH mA[i] = movedA(PIXEL2_F(here, i), v[i]);
-        EACH mB[i] = movedB(PIXEL2_F(here, i), v[i]);
+        float2 turned[4]; // the pixels, each one where the straight line would have it
+        EACH turned[i] = PIXEL2_F(here, i);
+        [branch]
+        if (TURN != 0u)
+        {
+            EACH turned[i] += turnedBy(turned[i], -(1.0f + TURN_TIME) * MOVE * v[i]);
+        }
+        EACH mA[i] = movedA(turned[i], v[i]);
+        EACH mB[i] = movedB(turned[i], v[i]);
 #ifdef HUD
         {
             const float2 middle = here.xy + 0.5f;
@@ -338,8 +384,12 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     else
     {
         float3 s0[4][4], s1[4][4];
-        const float2 p0 = here.xy + move * TIME_RATIO;
-        const float2 p1 = here.xy - move;
+        float2 turned = here.xy;
+        [branch]
+        if (TURN != 0u)
+            turned += turnedBy(here.xy + 0.5f, -(1.0f + TURN_TIME) * move);
+        const float2 p0 = turned + move * TIME_RATIO;
+        const float2 p1 = turned - move;
         AROUND(s0, warpA, p0, inverse.xy)
         AROUND(s1, warpB, p1, inverse.zw)
         const float2 f0 = frac(p0 - 0.5f);
@@ -404,6 +454,8 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             result[i] = b + (wm[i] + detail) * apart - 0.2f * detail * (sum0 - sum1);
             movedMean += lerp(sum1, sum0, wm[i]) * 0.05f;
         }
+        bright = float2(total0, total1) / 12.0f;
+        EACH { fromA[i] = s0[(i >> 1u) + 1u][(i & 1u) + 1u]; fromB[i] = s1[(i >> 1u) + 1u][(i & 1u) + 1u]; }
     }
 
 #ifdef HUD
@@ -414,7 +466,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     [branch]
     if (flowUsed)
     {
-        const float4 fp = FLOW_SCALE.xyxy * at;
+        const float4 fp = flowCells(at);
         float4 f = frac(fp);
         uint4 f0 = uint4(fp);
         if (f0.x >= flowLast.x) { f0.x = flowLast.x - 1u; f.x = 1.0f; }
@@ -432,16 +484,19 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             ab[i] = fd.Load4(ia * 4u);
             cd[i] = fd.Load4(ic * 4u);
         }
-        EACH
+        [branch]
+        if (FLOW_MOVED)
         {
-            const float2 l = PIXEL2_F(f, i);
-            const float2 g = 1.0f - l;
-            const float4 flow =
-                ((float4(UnpackHalf2x16(ab[i].z), UnpackHalf2x16(ab[i].w)) * (g.y * l.x) +
-                  float4(UnpackHalf2x16(ab[i].x), UnpackHalf2x16(ab[i].y)) * (g.y * g.x)) +
-                 float4(UnpackHalf2x16(cd[i].x), UnpackHalf2x16(cd[i].y)) * (g.x * l.y)) +
-                float4(UnpackHalf2x16(cd[i].z), UnpackHalf2x16(cd[i].w)) * (l.y * l.x);
-            op[i] = inverse * (flowStep.z * flow + PIXEL2_F(here, i).xyxy);
+            EACH op[i] = flowMoved(ab[i], cd[i], PIXEL2_F(f, i), PIXEL2_F(here, i));
+        }
+        else
+        {
+            EACH op[i] = flowOwn(ab[i], cd[i], PIXEL2_F(f, i), PIXEL2_F(here, i));
+        }
+        [branch]
+        if (TURN != 0u)
+        {
+            EACH op[i] += inverse * turnedBy(PIXEL2_F(here, i), op[i].zw / inverse.zw - op[i].xy / inverse.xy).xyxy;
         }
         float3 oA[4], oB[4], o[4];
         EACH oA[i] = warpA.SampleLevel(bilinear, op[i].xy, 0.0f).xyz;
@@ -535,6 +590,44 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #else
             result[i] = BLEND(result[i], s, lerp(w, 1.0f, toWarps * smoothstep(0.3f, 0.7f, w)));
 #endif
+        }
+    }
+
+    // What stands still on the screen while the ground goes through under it: the shadow of the car that the camera follows. The vectors are the ground's,
+    // so one of the two moved frames has its edge already where the other one hasn't. How bright it is around here in the two unmoved frames, which have
+    // the shadow where it belongs, tells which one is right; the ground is in its place in both (src/StillShadows.h).
+    // Only where a frame is a sixty-fourth of the picture's height and more from the next
+    [branch]
+    if (STILLS != 0u && moves && dot(move, move) * timeSpan * timeSpan * 4096.0f > float(limit.y * limit.y))
+    {
+        const float differ = abs(bright.x - bright.y) / max(max(bright.x, bright.y), 0.02f);
+        [branch]
+        if (differ > 0.15f)
+        {
+            const float2 texel = 1.0f / float2(stillSize());
+            const float2 middle = here.xy + 0.5f + float2(source.zw);
+            float2 stands = float2(0.0f, 0.0f);
+            [unroll]
+            for (int j = 0; j < 4; ++j)
+                [unroll]
+                for (int i = 0; i < 4; ++i)
+                {
+                    const float2 at = (middle + float2(i, j) * 2.0f - 3.0f) * texel;
+                    stands += float2(dot(stillA.SampleLevel(bilinear, at, 0.0f).xyz, Luma), dot(stillB.SampleLevel(bilinear, at, 0.0f).xyz, Luma));
+                }
+            stands /= 16.0f;
+            const float same = abs(stands.x - stands.y) / max(max(stands.x, stands.y), 0.02f);
+            const float between = 0.5f * (stands.x + stands.y);
+            const float2 off = abs(bright - between);
+            const float older = smoothstep(0.35f, 0.65f, off.y / max(off.x + off.y, 1e-4f));
+            const float leans = smoothstep(0.15f, 0.35f, differ) * (1.0f - smoothstep(0.3f, 0.7f, same / differ));
+            // What is the very same in both unmoved frames stands still itself, as an interface does; of a shadow only its brightness does
+            float3 sA[4], sB[4];
+            EACH sA[i] = stillA.Load(int3(int2(PIXEL2_U(q, i) + source.zw), 0)).xyz;
+            EACH sB[i] = stillB.Load(int3(int2(PIXEL2_U(q, i) + source.zw), 0)).xyz;
+            const float goes = dot(abs(sA[0] - sB[0]) + abs(sA[1] - sB[1]) + abs(sA[2] - sB[2]) + abs(sA[3] - sB[3]), Luma) * 0.25f / max(between, 0.02f);
+            const float ground = smoothstep(0.03f, 0.1f, goes);
+            EACH result[i] = lerp(result[i], lerp(BLEND(sA[i], sB[i], 0.5f), BLEND(fromA[i], fromB[i], older), ground), leans);
         }
     }
 

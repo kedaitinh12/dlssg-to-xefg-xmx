@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of Valarck82/Delta-FG after Build 78 (kernels/DeltaHud.comp, 9e4e343, GPL-3.0, SMALL variant) to HLSL cs_6_4.
+// Port of Valarck82/Delta-FG Build 80 (kernels/DeltaHud.comp, GPL-3.0, SMALL variant) to HLSL cs_6_4.
 // Uses groupshared halves[2] + InterlockedAdd (wave-size independent) and TIME_RATIO per DX12 spec r3/r4.
 // D3D12 cs_6_4 -> D12HudMask.dxil (layout: hud_warp).
 
@@ -51,11 +51,26 @@ static const float HudAgain = 0.3f;
 static const float HudDenied = 0.3f;
 static const float HudChanged = 0.08f;
 static const float HudIdle = 0.04f;
+static const float HudHides = 0.35f; // of the scene, in what hides it
+static const float HudOwn = 0.03f;   // how much its color may differ
+static const float HudGone = 0.06f; // color that interface doesn't change by, whatever there is behind
 // Interface that covers a flat area ends at an edge: from one pixel to the next, more than HudDrop of it goes. It's looked for by halving the
 // way to where the vectors lead, until what is left is HudFine pixels or after so many halvings
 static const float HudDrop = 0.7f;
 static const float HudFine = 6.0f;
 static const int HudHalvings = 4;
+
+// The interface is drawn once the scene is done, so what is opaque of it comes out the same in both frames, within HudSame. The scene never
+// does, not even what stays in its place while the camera turns, as the character that it follows. In blocks with at least HudSharp of contrast
+// (xefg-FakeMichau-tuned-by-Valarck, v17)
+static const float HudSame = 1.5f / 1023.0f;
+static const float HudSharp = 0.15f;
+static const uint HudProofs = 2u; // blocks of a group
+static uint proof = 0u;
+bool hudSame(float4 x, float4 y)
+{
+    return all(abs(x - y) < float4(HudSame, HudSame, HudSame, HudSame)) && max(max(y.x, y.y), max(y.z, y.w)) - min(min(y.x, y.y), min(y.z, y.w)) > HudSharp;
+}
 
 bool hudInside(float2 q)
 {
@@ -122,8 +137,16 @@ float2 hudFind(int2 id, int2 maskDims, out bool held)
     const bool newer = hudInside(p - move);
     if (dot(move, move) <= 4.0f || !(older || newer))
     {
-        // Nothing to tell it by, nor anything to clean: what was known stays for when it moves again
-        const float kept = known ? loadUnorm2(maskPrev, id, maskDims).y : 0.0f;
+        // Nothing to tell it by, nor anything to clean: what was known stays for when it moves again. Unless it's of another color than its
+        // layer can have, as where a menu has been closed
+        float kept = known ? loadUnorm2(maskPrev, id, maskDims).y : 0.0f;
+        [branch] if (kept > HudFound && origin.z != 0u)
+        {
+            const float4 own = sampleLayerHalf4Bilinear(layerPrev, p * size.zw, int2(limit.xy));
+            const float3 seen = frameB.SampleLevel(bilinear, p * inverse.zw, 0.0f).xyz;
+            if (own.w >= 0.0f && own.w < 0.97f && any(max(own.xyz - seen, seen - own.xyz - own.w) > float3(HudGone, HudGone, HudGone)))
+                kept = 0.0f;
+        }
         held = kept > HudFound;
         return float2(0.0f, kept);
     }
@@ -163,6 +186,7 @@ float2 hudFind(int2 id, int2 maskDims, out bool held)
 
     [unroll] for (int i = 0; i < HudG; ++i)
         a[i] = hudTake(frameA, p + HudAround[i], inverse.xy, i);
+    proof = (hudSame(a[0], b[0]) ? 1u : 0u) + (hudSame(a[1], b[1]) ? 1u : 0u);
     [unroll] for (int i = 0; i < HudG; ++i)
     {
         sum[i].x = dot(a[i], One);
@@ -264,6 +288,17 @@ float2 hudFind(int2 id, int2 maskDims, out bool held)
         }
         const float moved = smoothstep(2.0f, 5.0f, (stillError + HudNoise) / (min(olderError, newerError) + HudNoise));
         const float sumVal = min(was + HudAgain * now - HudDenied * moved * (1.0f - now) - HudIdle, 1.0f);
+        [branch] if (origin.z != 0u)
+        {
+            // Over a scene of its own color nothing tells it: what hides the scene and is seen as its layer says is still there
+            const float4 own = sampleLayerHalf4Bilinear(layerPrev, p * size.zw, int2(limit.xy));
+            [branch] if (own.w >= 0.0f && own.w < HudHides)
+            {
+                const float3 seen = frameB.SampleLevel(bilinear, p * inverse.zw, 0.0f).xyz;
+                if (all(seen > own.xyz - HudOwn) && all(seen < own.xyz + own.w + HudOwn))
+                    return hudRemembered(max(sumVal, was));
+            }
+        }
         if (sumVal > HudFound)
             return hudRemembered(sumVal);
     }
@@ -285,6 +320,7 @@ float2 hudFind(int2 id, int2 maskDims, out bool held)
 }
 
 groupshared uint halves[2];
+groupshared uint proofs;
 
 [RootSignature(DELTA_OPTICAL_HUD_WARP_ROOT_SIG)]
 [numthreads(8, 8, 1)]
@@ -302,9 +338,13 @@ void main(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gidx : S
 
     if (gidx < 2u)
         halves[gidx] = 0u;
+    if (gidx == 0u)
+        proofs = 0u;
     GroupMemoryBarrierWithGroupSync();
     uint prevHalf = 0u;
     InterlockedAdd(halves[gidx / 32u], uint(texel.x * 65535.0f) + (held ? (1u << 24u) : 0u), prevHalf);
+    if (proof != 0u)
+        InterlockedAdd(proofs, proof, prevHalf);
     GroupMemoryBarrierWithGroupSync();
     if (gidx != 0u)
         return;
@@ -317,6 +357,12 @@ void main(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint gidx : S
     const uint second = halves[1] & 0xFFFFFFu;
     const float sum = float(max(first, second)) / 65535.0f;
     const bool holds = (halves[0] | halves[1]) >= (1u << 24u);
+    [branch] if (proofs >= HudProofs)
+    {
+        [unroll] for (int i = 0; i < 25; ++i)
+            listsWrite.Store(provenAt(limit.xy, int2(gid.xy) / 4 + int2(i % 5, i / 5) - 2) * 4u, stamp);
+        listsWrite.Store(provenAnyAt(limit.xy) * 4u, stamp);
+    }
     if (sum > 0.0f || holds)
         listsWrite.Store(stampAt(limit.xy, int2(gid.xy)) * 4u, stamp | (sum > 0.0f ? HudSeen : 0u) | (holds ? HudHeld : 0u));
     if (sum >= 1.0f)

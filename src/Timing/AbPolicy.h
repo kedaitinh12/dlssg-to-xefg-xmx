@@ -6,6 +6,7 @@
 // CSV output formatters (v17r56a). Zero Win32/D3D12 dependencies so Linux CI exercises it directly.
 
 #include "CadencePolicy.h"
+#include "CardPolicy.h"
 
 #include <algorithm>
 #include <array>
@@ -779,7 +780,7 @@ inline constexpr uint32_t kFeatureMeasureMaxDelaySec = 600u;
 inline constexpr double kFeatureMeasureMinPacePoints = 2.0; // Percentage points of uneven that a change has to pass to be called one
 inline constexpr size_t kFeatureMeasureMaxPresentsPerBlock = 512u;
 
-inline constexpr std::array<std::string_view, 12> kKnownMeasureFeatures = {
+inline constexpr std::array<std::string_view, 18> kKnownMeasureFeatures = {
 	"overlap",
 	"overlap_pacing",
 	"optical_compose",
@@ -792,6 +793,12 @@ inline constexpr std::array<std::string_view, 12> kKnownMeasureFeatures = {
 	"cleaner_ui",
 	"compose_wave32",
 	"fast_networks_d3d12",
+	"fine_flow",
+	"curved_frames",
+	"still_shadows",
+	"cuda_chain",
+	"model16_unet",
+	"unet_scale",
 };
 
 inline bool IsKnownMeasureFeature(std::string_view name) noexcept
@@ -963,6 +970,11 @@ struct FeatureResult
 	std::array<double, 3> outOnMs{};
 	std::vector<double> phaseOff;
 	std::vector<double> phaseOn;
+
+	// What the graphics card did meanwhile (CardPolicy.h). At another clock the times can't be compared
+	xefg_card::Side cardOff;
+	xefg_card::Side cardOn;
+	xefg_card::Clocks Clocks() const noexcept { return xefg_card::Compare(cardOff, cardOn); }
 };
 
 struct FeatureFrameInfo
@@ -993,6 +1005,8 @@ inline const char* FeatureVerdict(const FeatureResult& r) noexcept
 {
 	if (r.status != "ok" || r.pairs < 2u)
 		return "no measurable change";
+	if (r.Clocks() == xefg_card::Clocks::Differ)
+		return "not sure, the graphics card's clock changed";
 	if (std::fabs(r.deltaMs) > 2.0 * r.stderrMs)
 		return (r.deltaMs < 0.0) ? "faster" : "slower";
 	return "no measurable change";
@@ -1002,6 +1016,8 @@ inline const char* FeatureVerdictToken(const FeatureResult& r) noexcept
 {
 	if (r.status != "ok" || r.pairs < 2u)
 		return "no_measurable_change";
+	if (r.Clocks() == xefg_card::Clocks::Differ)
+		return "not_sure";
 	if (std::fabs(r.deltaMs) > 2.0 * r.stderrMs)
 		return (r.deltaMs < 0.0) ? "faster" : "slower";
 	return "no_measurable_change";
@@ -1118,6 +1134,23 @@ inline std::string FormatFeatureResultLine(const FeatureResult& r)
 	}
 	out.push_back('\n');
 	return out;
+}
+
+// Under it: what the graphics card did on both sides, "unknown" for what it doesn't say. Empty when nothing was compared
+inline std::string FormatFeatureCardLine(const FeatureResult& r)
+{
+	if (r.status != "ok")
+		return {};
+	std::string out = "card_of=" + SanitizeMeasureToken(r.name);
+	const auto card = [&out](const char* name, double off, double on, const char* format) {
+		out += std::string(" ") + name + "_off=" + xefg_card::Number(off, format) + " " + name + "_on=" + xefg_card::Number(on, format);
+	};
+	out += std::string(" clocks=") + xefg_card::ClocksToken(r.Clocks());
+	card("clock_mhz", r.cardOff.clock.Now(), r.cardOn.clock.Now(), "%.0f");
+	card("power_pct", r.cardOff.power.Now(), r.cardOn.power.Now(), "%.1f");
+	card("temp_c", r.cardOff.heat.Now(), r.cardOn.heat.Now(), "%.1f");
+	card("in_ram_mb", r.cardOff.inRamMB, r.cardOn.inRamMB, "%.0f");
+	return out + " held_back_off=" + xefg_card::SlowedText(r.cardOff.slowed, "+") + " held_back_on=" + xefg_card::SlowedText(r.cardOn.slowed, "+") + "\n";
 }
 
 class FeatureMeasure
@@ -1423,6 +1456,13 @@ public:
 			currentBlock_.presents.push_back(p);
 	}
 
+	// What the graphics card does right now. It counts for the block that is open, as a Present does
+	void OnCard(const xefg_card::Reading& now)
+	{
+		if (running_ && currentBlock_.active)
+			currentBlock_.card.Add(now);
+	}
+
 	void Abort(std::string_view reason)
 	{
 		if (!running_)
@@ -1451,6 +1491,7 @@ private:
 		std::vector<double> keptIntervals;
 		std::vector<double> gpuSamples;
 		std::vector<xefg_cadence::Present> presents;
+		xefg_card::Side card;
 		FeatureBlock summary{};
 		bool valid{ false };
 	};
@@ -1655,6 +1696,8 @@ private:
 			pairDelta.push_back(p.on.summary.intervalMs - p.off.summary.intervalMs);
 			allOff.insert(allOff.end(), p.off.keptIntervals.begin(), p.off.keptIntervals.end());
 			allOn.insert(allOn.end(), p.on.keptIntervals.begin(), p.on.keptIntervals.end());
+			r.cardOff.Add(p.off.card);
+			r.cardOn.Add(p.on.card);
 
 			if (!p.off.gpuSamples.empty() && !p.on.gpuSamples.empty())
 			{

@@ -2,6 +2,8 @@
 // is in OptiScaler's custom\<name>\dlssg, without OptiScaler the defaults are used
 #pragma once
 
+#include "HudTierPolicy.h"
+
 #include <atomic>
 #include <cstdint>
 
@@ -50,6 +52,9 @@ namespace Plugin
 		std::atomic_bool vkSourcePacing = false;
 		// Opt-in (OFF by default): enables VK_AMD_anti_lag on AMD GPUs in Vulkan games (skip if game already enables it)
 		std::atomic_bool vkAmdAntiLag = false;
+		// Opt-in: the game's compute shaders with ray queries run 32 lanes wide on AMD's cards that can do 32 and 64 (src/vulkan/RayQueryWave32.h;
+		// overridden by XEFG_VK_RT_WAVE32)
+		std::atomic_bool vkRayQueryWave32 = false;
 		// Experimental D3D12->Vulkan VK_KHR_cooperative_matrix bridge (default on; disable in OptiScaler menu or via
 		// XEFG_D3D12_VULKAN_WMMA=0 to fall back to D3D12 cs_6_6 WMMA overrides if a game freezes or conflicts with hooks)
 		std::atomic_bool d3d12VulkanWmmaBridge = true;
@@ -64,8 +69,12 @@ namespace Plugin
 		std::atomic_bool opticalComposeD3d12 = false;
 		std::atomic_bool columnSplatD3d12 = false;
 		std::atomic_bool composeWave32 = false; // DX-W, RDNA 2
+		std::atomic_int32_t unetScale = 0;         // the U-Net of DP4A Performance (and model 16's with the next one) on DX12: 0 whole, 1 three quarters, 2 half
+		std::atomic_bool model16UNet = false;      // model 16's networks by DP4A Performance's kernels
 		std::atomic_bool fastNetworksD3d12 = false; // Delta-FG's faster kernels for DP4A Performance, RDNA 2
+		std::atomic_bool cudaChain = false; // the U-Net of model 16 as one chain of tensor-core kernels (MfgPort/Cuda/CudaChain.h), DX12, RTX. Off until a card has compared it
 		std::atomic_bool sharpMotion = false;
+		std::atomic_bool fineFlow = false; // FineFlow.h (FineFlow, env XEFG_FINE_FLOW)
 		// W3: Skip unneeded barriers inside xvk CommandList (Vulkan native). Off by default.
 		std::atomic_bool skipWaits = false;
 		// W2: Fast RDNA 2 1440p DP4A Vulkan network kernels (6 kernels, Medium size). Off by default.
@@ -108,14 +117,16 @@ namespace Plugin
 		std::atomic<int32_t> uiAlphaMode = 0;
 		// Adaptive HUD Protection mode: 0 = Auto, 1 = Tier 1 Native, 2 = Tier 2 Diff, 3 = Tier 3 Hybrid, 4 = Tier 4 Cleaner UI (Experimental), 5 = Off
 		std::atomic<int32_t> hudTierMode = 0;
-		// Allow Auto mode to escalate from Tier 3 to Tier 4 Cleaner UI (HudTier4Auto, default false)
-		std::atomic_bool hudTier4Auto = false;
+		// Auto has Tier 4 Cleaner UI where it would have Tier 3 without a picture without the interface (HudTier4Auto, default true)
+		std::atomic_bool hudTier4Auto = true;
 		// Cleaner UI F2 layer separation toggle (CleanerUiLayer, default true; env XEFG_CLEANER_UI_LAYER)
 		std::atomic_bool cleanerUiLayer = true;
 		// Tier 4 Tone-Map Matcher mode: 0 = Auto (1D LUT -> 3D Bilateral Grid), 1 = 1D LUT only, 2 = 3D Bilateral Grid
 		std::atomic<int32_t> toneMapMatchMode = 0;
 		// Opt-in Tier 2 continuous HUD alpha blending (v17r108 H1, OFF by default; overridden by XEFG_HUD_ALPHA)
 		std::atomic_bool hudAlphaComposite = false;
+		// Cleaner UI in a game that gives no picture without interface: by the shown one's alpha, where that tells (HudByAlpha, XEFG_HUD_BY_ALPHA)
+		std::atomic_bool hudByAlpha = false;
 		// Debug overlay (not saved): paints detected Tier 2 / Tier 3 HUD mask pixels magenta
 		std::atomic_bool hudDebugMagenta = false;
 		// Debug overlay (not saved): renders Tier 2 continuous HUD alpha coverage as grayscale (0..1)
@@ -135,6 +146,9 @@ namespace Plugin
 		std::atomic_bool gpuProfiler = false;
 		// Opt-in WMMA / CoopMat GPU batch timing benchmark log (OFF by default; 0% overhead when OFF).
 		std::atomic_bool wmmaGpuBench = false;
+		// NVIDIA's driver is asked to finish the optimization of the generator's shaders (DriverOptimize.h). Not in the menu: only the ini key
+		// DriverOptimizes turns it off
+		std::atomic_bool driverOptimizes = true;
 		// Opt-in per-real-frame TSV timing log written asynchronously on a BELOW_NORMAL thread (0% overhead when OFF).
 		std::atomic_bool frameTimingLog = false;
 		// Opt-in per-layer cooperative-matrix GPU timing in log (requires game restart; 0% overhead when off;
@@ -157,8 +171,14 @@ namespace Plugin
 		std::atomic_int32_t nvFlipMeteringMode = 0;
 		// 3x and more on the host route: the pace of the frames gives in where it would hold the game back (Pacing::HoldBack)
 		std::atomic_bool hostPacingYields = false;
+		// Intel's swap chain is told the game's time for a picture without its hitches (src/host/HostFrameTime.h)
+		std::atomic_bool hostSteadyFrameTime = false;
 		// Frame Warp on the host route (src/warp/HostWarp.h): each frame is turned to where the mouse points right before XeFG shows it
 		std::atomic_bool hostFrameWarp = false;
+		std::atomic_int hostWarpNear = 0; // HostWarpNear, kNearLimits in src/warp/WarpPolicy.h
+		// NVIDIA's DLSS in the game (src/ngx/nv_dlss.h): a newer dll beside this one, and the presets. 0: the game's
+		std::atomic_bool nvDlss = false, nvDlssDlls = true;
+		std::atomic_int32_t nvDlssPreset = 0, nvDlssdPreset = 0;
 		// Ignores game-supplied DLSSG.Reset (fixes games that spam Reset=1 every frame; internal safety resets still apply)
 		std::atomic_bool ignoreGameReset = false;
 		// O1a D3D12 queue overlap: 0 = Off (Overlap=0 / XEFG_OVERLAP=0), 1 = Host only (Overlap=1 / XEFG_OVERLAP=1),
@@ -175,6 +195,14 @@ namespace Plugin
 	};
 
 	inline Options options;
+
+	// Cleaner UI may run with what is chosen now. It goes in the composition with the warp's colors, which is then on for it, whatever
+	// that one's own option says
+	inline bool CleanerUiMayRun() noexcept
+	{
+		return HudTier::CleanerUiMayRun(options.hudTierMode.load(std::memory_order_relaxed), options.hudlessUi.load(std::memory_order_relaxed),
+			options.hudTier4Auto.load(std::memory_order_relaxed));
+	}
 
 	enum class ActiveApi : int32_t
 	{
@@ -405,6 +433,8 @@ namespace Plugin
 	// causing XeFG's XEFGD_UI_MODE_BACKBUFFER_HUDLESS UI extractor to overwrite interpolated frames with the real backbuffer.
 	bool IsKnownBrokenHudlessGame() noexcept;
 	void ApplyBrokenHudlessQuirkOnce() noexcept;
+	// Whether the picture without interface is the game's own, given to nvngx, by OptiScaler's settings and the matrices that came with it
+	bool HudlessFromNvngx(const void* clipToPrevious, const void* previousToClip) noexcept;
 
 	// Applies option-modifying XEFG_* environment variable overrides (env > OptiScaler.ini > Auto).
 	// Safe to call from both OptiPluginInit and standalone NGX Init entry points.

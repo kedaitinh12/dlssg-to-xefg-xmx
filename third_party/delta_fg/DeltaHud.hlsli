@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of Valarck82/Delta-FG Build 78 (kernels/DeltaHud.glsl, GPL-3.0) to HLSL cs_6_4.
+// Port of Valarck82/Delta-FG Build 80 (kernels/DeltaHud.glsl, GPL-3.0) to HLSL cs_6_4.
 // Uses TIME_RATIO = flowStep.w / (1 - flowStep.w) per DX12 spec §2.3 and buffer-backed masks/layers per §2.6.
 #ifndef DELTA_HUD_HLSLI
 #define DELTA_HUD_HLSLI
@@ -179,8 +179,9 @@ float hudAlike(float4 a, float4 b, float3 sA, float3 sB)
 
 // The pixel with the interface apart from the scene, instead of color, which is made with the mask alone: also only where all this says
 // that it's right. so: whether each warp's scene moves as the vectors say; region: hudRegion here and where they come from; flowed and w1:
-// the optical flow's color, and the vectors' share against it. DeltaCompositionQuads.hlsl only does it where it changes something
-float3 hudApart(Layered l, float2 so, float region, float regionA, float regionB,
+// the optical flow's color, and the vectors' share against it; shade: how much brighter mA's scene is than mB's under a light that goes
+// with the camera; moves: whether the interface itself does. DeltaCompositionQuads.hlsl only does it where it changes something
+float3 hudApart(Layered l, float3 shade, bool moves, float2 so, float region, float regionA, float regionB,
                 float3 mA, float3 mB, float3 sA, float3 sB, float w0, float3 flowed, float w1, float3 color)
 {
     // The interface here: what is known of it by each frame has to be alike, and opaque it's as well with the mask
@@ -217,16 +218,21 @@ float3 hudApart(Layered l, float2 so, float region, float regionA, float regionB
     const float onlyA = cleanA * (1.0f - cleanB);
     const float onlyB = cleanB * (1.0f - cleanA);
     trust *= max(both * agree, max(onlyA * so.x * hudFree(aA, regionA), onlyB * so.y * hudFree(aB, regionB)));
-    float3 by = lerp(b, a, saturate(lerp(lerp(w0, 1.0f, onlyA), 0.0f, onlyB))) * k + over;
+    const float w = saturate(lerp(lerp(w0, 1.0f, onlyA), 0.0f, onlyB));
+    float3 by = (lerp(b, a, w) + (w0 - w) * shade) * k + over;
     // Without interface here, XeFG's own share of the optical flow, unless the two of them say the same; and nothing if there's no copy
     if (bare)
     {
         by = lerp(by, flowed, (1.0f - w1) * (1.0f - both * agree));
         trust *= HUD_LINEAR(0.03f, 0.08f, hudMost(abs(mA - mB)));
     }
-    // Something that neither frame has here, nor the color by the mask
-    trust *= lerp(1.0f, hudStray(by, color, sA, sB, bare ? float2(0.15f, 0.0495f) : float2(0.1f, 0.03f)),
-        bare ? 1.0f : max(HUD_LINEAR(0.06f, 0.03f, hudMost(abs(sA - sB))), HUD_LINEAR(0.85f, 0.95f, region)));
+    // Something that neither frame has here, nor the color by the mask. An interface that moves is taken for the scene in parts: nearly
+    // nothing. But where one of them surely has a small mark and the other only the scene, it's a copy: what goes by between the two may be
+    // in neither
+    const bool copy = bare && !moves && max(aA, aB) > HudLayerNone && min(aA, aB) >= 0.0f && min(aA, aB) < 0.35f && max(regionA, regionB) < 0.9f;
+    [branch] if (!copy)
+        trust *= lerp(1.0f, hudStray(by, color, sA, sB, moves ? float2(0.04f, 0.0132f) : bare ? float2(0.15f, 0.0495f) : float2(0.1f, 0.03f)),
+            (bare || moves) ? 1.0f : max(HUD_LINEAR(0.06f, 0.03f, hudMost(abs(sA - sB))), HUD_LINEAR(0.85f, 0.95f, region)));
     // Nor for a difference that isn't seen, nor without interface
     const float some = max(max(1.0f - k, hudMost(over)), max(aA > 0.0f ? 1.0f - aA : 1.0f, aB > 0.0f ? 1.0f - aB : 1.0f));
     return lerp(color, by, trust * HUD_LINEAR(0.025f, 0.05f, hudMost(abs(by - color))) * HUD_LINEAR(0.02f, 0.06f, some));

@@ -14,6 +14,7 @@
 #include "scene_feed/live.h"
 #include "scene_feed/live_d3d11.h"
 #include "scene_feed/live_opti.h"
+#include "scene_feed/vulkan_game_inputs.h"
 #include "nvsdk_ngx_params.h"
 
 #include <d3d11_4.h>
@@ -112,20 +113,85 @@ NGXResult HookNgxEvaluate(ID3D12GraphicsCommandList* list, const NGXHandle* hand
 	return gNgxEvaluate(list, handle, parameters, progress);
 }
 
+// With Vulkan the command buffer is all that is another one
+using NgxCreateVkFn = NGXResult (*)(void*, uint32_t, NGXParameter*, NGXHandle**);
+using NgxCreate1VkFn = NGXResult (*)(void*, void*, uint32_t, NGXParameter*, NGXHandle**);
+using NgxEvaluateVkFn = NGXResult (*)(void*, const NGXHandle*, const NGXParameter*, void*);
+NgxCreateVkFn gNgxCreateVk = nullptr;
+NgxCreate1VkFn gNgxCreate1Vk = nullptr;
+NgxEvaluateVkFn gNgxEvaluateVk = nullptr;
+
+void Made(NGXResult r, uint32_t feature, NGXHandle** handle)
+{
+	if (r != NGX_SUCCESS || !handle || !*handle)
+		return;
+	std::scoped_lock lock(gNgxMutex);
+	gNgxFeatures[*handle] = feature;
+}
+NGXResult HookNgxCreateVk(void* list, uint32_t feature, NGXParameter* parameters, NGXHandle** handle)
+{
+	const NGXResult r = gNgxCreateVk(list, feature, parameters, handle);
+	Made(r, feature, handle);
+	return r;
+}
+NGXResult HookNgxCreate1Vk(void* device, void* list, uint32_t feature, NGXParameter* parameters, NGXHandle** handle)
+{
+	const NGXResult r = gNgxCreate1Vk(device, list, feature, parameters, handle);
+	Made(r, feature, handle);
+	return r;
+}
+NGXResult HookNgxEvaluateVk(void* list, const NGXHandle* handle, const NGXParameter* parameters, void* progress)
+{
+	if (handle && parameters && Upscales(handle, *parameters))
+		scene_feed::vulkan_inputs::OnDlssEvaluate(list, static_cast<const NVSDK_NGX_Parameter*>(parameters));
+	return gNgxEvaluateVk(list, handle, parameters, progress);
+}
+
+HMODULE PinnedNgx() noexcept
+{
+	HMODULE dll = GetModuleHandleW(L"_nvngx.dll");
+	if (!dll)
+		dll = GetModuleHandleW(L"nvngx.dll");
+	HMODULE pinned = nullptr;
+	if (dll)
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(dll), &pinned);
+	return dll;
+}
+
+void WatchVulkanUpscalers() noexcept
+{
+	static bool ngx = false, others[4]{};
+	if (const HMODULE dll = ngx ? nullptr : PinnedNgx())
+	{
+		ngx = true;
+		const auto create = reinterpret_cast<void*>(GetProcAddress(dll, "NVSDK_NGX_VULKAN_CreateFeature"));
+		const auto create1 = reinterpret_cast<void*>(GetProcAddress(dll, "NVSDK_NGX_VULKAN_CreateFeature1"));
+		const auto evaluate = reinterpret_cast<void*>(GetProcAddress(dll, "NVSDK_NGX_VULKAN_EvaluateFeature"));
+		if (create1)
+			HookFunction(create1, &HookNgxCreate1Vk, gNgxCreate1Vk, "NVSDK_NGX_VULKAN_CreateFeature1");
+		if (create && evaluate)
+			FrontLog("scene: DLSS on Vulkan: %s", HookFunction(create, &HookNgxCreateVk, gNgxCreateVk, "NVSDK_NGX_VULKAN_CreateFeature") &&
+				HookFunction(evaluate, &HookNgxEvaluateVk, gNgxEvaluateVk, "NVSDK_NGX_VULKAN_EvaluateFeature") ? "its calls are read" : "not hooked");
+	}
+	bool look = false;
+	static constexpr const wchar_t* kNames[] = { L"libxess.dll", L"amd_fidelityfx_vk.dll", L"ffx_fsr2_api_vk_x64.dll", L"ffx_fsr2_api_x64.dll" };
+	static_assert(std::size(kNames) == std::size(others));
+	for (size_t i = 0; i < std::size(kNames); ++i)
+		if (!others[i] && GetModuleHandleW(kNames[i]))
+			others[i] = look = true;
+	if (look)
+		game_inputs::Discover();
+}
+
 // The game loads its upscaler when it likes. Only modules that are there are looked at, and each once
 void WatchUpscalers() noexcept
 {
 	static bool ngx = false, others[8]{};
 	if (!ngx)
 	{
-		HMODULE dll = GetModuleHandleW(L"_nvngx.dll");
-		if (!dll)
-			dll = GetModuleHandleW(L"nvngx.dll");
-		if (dll)
+		if (const HMODULE dll = PinnedNgx())
 		{
 			ngx = true;
-			HMODULE pinned = nullptr;
-			GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(dll), &pinned);
 			const auto create = reinterpret_cast<void*>(GetProcAddress(dll, "NVSDK_NGX_D3D12_CreateFeature"));
 			const auto evaluate = reinterpret_cast<void*>(GetProcAddress(dll, "NVSDK_NGX_D3D12_EvaluateFeature"));
 			if (create && evaluate)
@@ -516,7 +582,8 @@ struct Following
 };
 
 // Where Unity's bridge calls for an upscaler the feed doesn't look for a place for one, too
-Sr FeedsSr() noexcept { return UnityBridgeThere() ? Sr::Off : WantedSr(); }
+// and with Vulkan there is no way back for its picture
+Sr FeedsSr(const ScenePlace& p) noexcept { return p.picture || UnityBridgeThere() ? Sr::Off : WantedSr(); }
 
 std::mutex gMutex;
 Following& gFollowing = *new Following; // the process may end in a Present
@@ -572,7 +639,8 @@ bool Attach(Following& f, const ScenePlace& p) noexcept
 			FrontLog("scene: off, the game shows its picture on a queue that doesn't draw");
 			return false;
 		}
-		live::OnDeviceD3D12(p.device12); // for a game that made its device before the hook was there
+		if (!p.picture)
+			live::OnDeviceD3D12(p.device12); // for a game that made its device before the hook was there
 		a.api = OptiFgApi_Dx12;
 		a.d3d12Device = p.device12;
 		a.d3d12Queue = p.queue12;
@@ -583,12 +651,12 @@ bool Attach(Following& f, const ScenePlace& p) noexcept
 	a.height = p.height;
 	a.format = p.format;
 	a.output = 3u; // XeFG
-	f.sr = FeedsSr();
+	f.sr = FeedsSr(p);
 	if (f.sr != Sr::Off)
 	{
 		f.srDevice = static_cast<ID3D12Device*>(a.d3d12Device);
 		f.srQueue = static_cast<ID3D12CommandQueue*>(a.d3d12Queue);
-		f.upscaler.Open(f.srDevice.Get(), Front::Get().Folder() + L"XeMFG-SR\\", f.sr, WantedPreset());
+		f.upscaler.Open(f.srDevice.Get(), Front::Get().Folder() + L"XeMFG-SR\\", f.sr, WantedPreset(), WantedSharpness(), WantedExtras());
 		a.upscaleContext = &f.upscaler; // the ratio isn't given: the render size is DlssMode's, in the ini's section [SceneFeed]
 		a.upscale = &Upscaler::Upscale;
 		a.upscaleRelease = &Upscaler::Release;
@@ -676,6 +744,14 @@ void StartScene() noexcept
 
 CreateDeviceFn PlainCreateDevice() noexcept { return gCreateDevice; }
 
+bool SceneFeedOn() noexcept { return gOn; }
+
+void WatchVulkanScene() noexcept
+{
+	game_inputs::SetFeedHandlerVk(&scene_feed::vulkan_inputs::OnCall);
+	WatchVulkanUpscalers();
+}
+
 void SceneCalled(ID3D12GraphicsCommandList* list, const NGXParameter& call) noexcept
 {
 	if (gOn)
@@ -727,7 +803,9 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 	if (now - f.askedAt > 1000.0) // the menu writes it to the ini
 	{
 		f.askedAt = now;
-		if (const Sr wanted = FeedsSr(); f.chain && !f.refused)
+		live::opti::SeekInterface(WantedInterface());
+		live::opti::BiasTextures(WantedTextures());
+		if (const Sr wanted = FeedsSr(p); f.chain && !f.refused)
 		{
 			if (wanted != f.sr)
 			{
@@ -736,7 +814,7 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 					Detach(f, OptiFgDetach_SwapchainReleased); // the feed asks for an upscaler when it is attached, which it is below
 				f.sr = wanted;
 			}
-			f.upscaler.Select(wanted, WantedPreset());
+			f.upscaler.Select(wanted, WantedPreset(), WantedSharpness(), WantedExtras());
 		}
 	}
 	const void* const device = p.device11 ? static_cast<const void*>(p.device11) : p.device12;
@@ -755,7 +833,10 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 	if (p.device12 && now - f.lookedAt > 1000.0)
 	{
 		f.lookedAt = now;
-		WatchUpscalers();
+		if (p.picture)
+			WatchVulkanUpscalers();
+		else
+			WatchUpscalers();
 	}
 
 	OptiFgPresent present{};
@@ -785,7 +866,8 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 				without = without12.Get();
 		}
 		ComPtr<IDXGISwapChain3> chain3;
-		if (SUCCEEDED(p.chain->QueryInterface(IID_PPV_ARGS(&chain3))))
+		back = p.picture;
+		if (!back && SUCCEEDED(p.chain->QueryInterface(IID_PPV_ARGS(&chain3))))
 			p.chain->GetBuffer(chain3->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back));
 		present.d3d12Queue = p.queue12;
 		present.backBuffer = back.Get();
@@ -796,9 +878,20 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 		Taken(frame.motion, DXGI_FORMAT_R16G16_FLOAT) && frame.depth.width == frame.motion.width && frame.depth.height == frame.motion.height;
 	f.presenting = true;
 
+	auto withoutIs = p.device11 ? D3D12_RESOURCE_STATE_COMMON : static_cast<D3D12_RESOURCE_STATES>(hudless.state);
+	if (ID3D12Resource* const found = without ? nullptr : live::opti::WithoutInterface())
+	{
+		const D3D12_RESOURCE_DESC d = found->GetDesc();
+		if (d.Width == p.width && d.Height == p.height && HudlessFormat(d.Format) != DXGI_FORMAT_UNKNOWN)
+		{
+			without = found;
+			withoutIs = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+		}
+	}
+
 	const live::Status status = live::Snapshot();
 	if (number != 0u && given && status.depth && f.out.Fit(block.sceneTextures, frame.depth.width, frame.depth.height, without) &&
-		f.out.Copy(frame.depth, frame.motion, without, p.device11 ? D3D12_RESOURCE_STATE_COMMON : static_cast<D3D12_RESOURCE_STATES>(hudless.state), slot, number))
+		f.out.Copy(frame.depth, frame.motion, without, withoutIs, slot, number))
 	{
 		SceneFrame& s = block.scene[slot];
 		s.generation = f.out.generation;
@@ -809,7 +902,7 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 		s.verticalFov = frame.cameraVerticalFov;
 		std::memcpy(s.clipToPrevClip, frame.clipToPrevClip, sizeof(s.clipToPrevClip));
 		s.flags = kSceneDepth | ((frame.flags & OptiFgFrame_InvertedDepth) ? kSceneReversed : 0u) | (without ? kSceneHudless : 0u) |
-			(without && hudless.bottomUp ? kSceneHudlessBottomUp : 0u);
+			(without && hudless.texture && hudless.bottomUp ? kSceneHudlessBottomUp : 0u);
 		// They go to the picture of the Present before
 		if (f.handedLast && !(frame.flags & OptiFgFrame_Reset))
 			s.flags |= (status.motion == scene_feed::live_policy::MotionSource::eVelocity ? kSceneMotion : 0u) |

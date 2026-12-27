@@ -3,6 +3,8 @@
 //
 // XeMFG-Standalone.ini, next to the standalone dll. Every value is clamped where it is read: the file is edited by hand.
 
+#include "../warp/WarpPolicy.h"
+
 #include <algorithm>
 #include <cstdint>
 
@@ -35,6 +37,12 @@ enum class Scaler : uint32_t
 	Mako = 1, // one pass instead of two, and the only one for half floats
 };
 
+enum class MadeBy : uint32_t
+{
+	XeFg = 0,
+	Frayxel = 1, // Frayxel.h. Also where XeFG can't run
+};
+
 struct HostSettings
 {
 	uint32_t multiplier = 2u;   // frames shown per picture of the game, 1: off, 0: as many as fit (AutoMultiplier)
@@ -44,6 +52,8 @@ struct HostSettings
 	bool limitToDisplay = true; // keep the game slow enough for the display to show every frame
 	uint32_t leastFps = 10u;    // no frames where the game shows fewer pictures a second than this (Crawl). 0: always
 	bool mendEdges = false;     // the frames' edges, from the one picture that has what is there (Edges)
+	MadeBy madeBy = MadeBy::XeFg; // the frames
+	bool copyAhead = true;      // a frame is copied into the display's buffer before its moment, not at it (CopyRoom)
 	bool evenPictures = false;  // a game whose pictures take short and long in turn is held back a little after the short ones (Evener)
 	bool lowLatency = false;    // the game doesn't work ahead of the graphics card by more than a picture
 	bool measure = false;       // a table on the screen (Measure.h)
@@ -53,12 +63,18 @@ struct HostSettings
 	int sharpness = 30;         // 0 to 100, after upscaling
 	bool vsync = false;
 	bool sceneData = false;     // the game's own depth and motion vectors. The front reads it when the game starts
-	uint32_t superResolution = 0u; // 0: off, 1: DittoSR, 2: XeSS, 3: FSR, 4: DLSS (front/Upscaler.h). The front reads this and the next three
+	bool findInterface = false; // and the picture before the game's interface went over it. The front reads it
+	uint32_t superResolution = 0u; // 0: off, 1: DittoSR, 2: XeSS, 3: FSR, 4: DLSS (front/Upscaler.h). The front reads this and the next four
 	uint32_t dlssPreset = 0u;      // kDlssPresets
+	int srSharpness = 0;           // 0 to 100, behind super resolution, before the game goes on with the picture
+	bool srTrails = false;         // around it: less of a trail behind what moves fast (front/UpscalerSteady.cpp). The front reads these three
+	int srSteady = 0;              // 0 to 100: fewer dots that blink
+	bool sharperTextures = false;  // while the game draws fewer pixels it takes its textures as sharp as for all of them
 	uint32_t superMode = 1u;       // kSuperModes: how much smaller the game draws
 	bool gameTaa = true;           // the game's temporal anti-aliasing stays. false: super resolution takes its place. GameTaa in [SceneFeed]
 	bool warp = false;          // frames are turned to where the mouse points by the time they are shown
 	int warpStrength = 100;     // of the way there, 10 to 100
+	int warpNear = 0;           // what is nearer than this stays still, in hundredths of a meter for a picture that begins 0.1 m away. Needs sceneData. 0: off
 	uint32_t toggleKey = 0x23u; // End: generated frames on and off
 	uint32_t menuKey = 0x2Du;   // Insert, as OptiScaler's
 	uint32_t latencyKey = 0u;   // starts the latency test, as the button in the menu does
@@ -70,13 +86,18 @@ inline HostSettings Clamped(HostSettings s) noexcept
 	if (s.targetFps > 1u)
 		s.targetFps = std::clamp(s.targetFps, 5u, 1000u);
 	s.leastFps = (std::min)(s.leastFps, 60u);
+	if (s.madeBy != MadeBy::Frayxel)
+		s.madeBy = MadeBy::XeFg;
 	if (s.scaler != Scaler::Mako)
 		s.scaler = Scaler::Fsr1;
 	s.sharpness = std::clamp(s.sharpness, 0, 100);
 	s.superResolution = (std::min)(s.superResolution, 4u);
 	s.dlssPreset = ClampedPreset(s.dlssPreset);
+	s.srSharpness = std::clamp(s.srSharpness, 0, 100);
+	s.srSteady = std::clamp(s.srSteady, 0, 100);
 	s.superMode = (std::min)(s.superMode, 4u);
 	s.warpStrength = std::clamp(s.warpStrength, 10, 100);
+	s.warpNear = xemfg_warp::ClampedNear(s.warpNear);
 	if (s.toggleKey > 0xFEu)
 		s.toggleKey = 0u;
 	if (s.menuKey > 0xFEu)

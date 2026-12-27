@@ -59,6 +59,9 @@ bool Allows(const void* address, size_t size, bool write) noexcept
 
 const char* FindRatios() noexcept
 {
+#ifndef _WIN64
+    return "64_bit_only";   // XeMFG: the code it looks for
+#else
     const Span text = SectionOf(".text");
     if (!text.base || !text.size || !Allows(text.base, 1, false)) return "no_code";
     creation_policy::RatioCode code;
@@ -88,6 +91,7 @@ const char* FindRatios() noexcept
     LogLine(L"SCENEFEED_LIVE creation engine: its dynamic resolution was found (ratios %.3f x %.3f now): DLSS modes render "
         L"at their own size through it", double(width), double(height));
     return nullptr;
+#endif
 }
 
 bool LookForOffset(creation_policy::OffsetHunt& hunt, const Span& data, uint32_t width, uint32_t height, size_t& found) noexcept

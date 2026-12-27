@@ -86,7 +86,7 @@ PipelineState::OpticalVariants::~OpticalVariants()
 {
     if (!owner) return;
     struct Handles { VkPipeline p; VkPipelineLayout l; VkDescriptorSetLayout s; };
-    std::array<Handles, 10 + VulkanPolicy::kSharpHudShaders + 2 * VulkanPolicy::kModeShaders> h{{
+    std::array<Handles, 11 + VulkanPolicy::kSharpHudShaders + 2 * VulkanPolicy::kModeShaders> h{{
         {motionWarp.pipeline, motionWarp.layout, motionWarp.setLayout},
         {motionMap.pipeline, motionMap.layout, motionMap.setLayout},
         {mapWarp.pipeline, mapWarp.layout, mapWarp.setLayout},
@@ -97,12 +97,13 @@ PipelineState::OpticalVariants::~OpticalVariants()
         {composeMapRounded.pipeline, composeMapRounded.layout, composeMapRounded.setLayout},
         {columnSplat.pipeline, columnSplat.layout, columnSplat.setLayout},
         {motionMapColumns.pipeline, motionMapColumns.layout, motionMapColumns.setLayout},
+        {flowMap.pipeline, flowMap.layout, flowMap.setLayout},
     }};
     for (size_t i = 0; i < sharpHud.size(); ++i)
-        h[10 + i] = {sharpHud[i].pipeline, sharpHud[i].layout, sharpHud[i].setLayout};
+        h[11 + i] = {sharpHud[i].pipeline, sharpHud[i].layout, sharpHud[i].setLayout};
     for (size_t i = 0; i < 2u * sharpFull.size(); ++i) {
         const auto& p = sharpFull[i / 2u][i % 2u];
-        h[10 + sharpHud.size() + i] = {p.pipeline, p.layout, p.setLayout};
+        h[11 + sharpHud.size() + i] = {p.pipeline, p.layout, p.setLayout};
     }
     Device* dev = owner;
     dev->DeferDestroy([dev, h] {
@@ -152,7 +153,8 @@ HRESULT PipelineState::Init(RootSignature* rootSignature, const Program& program
 
     std::map<uint32_t, VkDescriptorType> declared;
     for (const auto& b : program.bindings) declared[b.binding] = b.type;
-    std::map<uint32_t, bool> covered;
+    std::map<uint32_t, bool> covered, arrayed;
+    for (const auto& b : VulkanDp4aPolicy::InspectSpirvInterface(program.spirv.data(), program.spirv.size()).bindings) arrayed[b.binding] = b.arrayed;
 
     for (uint32_t p = 0; p < root.parameters.size(); ++p) {
         const auto& parameter = root.parameters[p];
@@ -184,7 +186,7 @@ HRESULT PipelineState::Init(RootSignature* rootSignature, const Program& program
                 auto it = declared.find(binding);
                 if (it == declared.end()) continue;   // the program does not use this register
                 if (!Compatible(range.type, it->second)) return fail("binding " + std::to_string(binding) + " type does not match its range");
-                ranges_.push_back({p, range.offset + i, binding, it->second});
+                ranges_.push_back({p, range.offset + i, binding, it->second, arrayed[binding]});
                 covered[binding] = true;
             }
         }
@@ -320,7 +322,8 @@ HRESULT PipelineState::InitKernel(RootSignature* rootSignature, const uint32_t* 
     }
     for (const auto& rg : mapRes.ranges) {
         const VkDescriptorType vkType = ToVkDescriptorType(rg.type);
-        ranges_.push_back({rg.parameter, rg.offset, rg.binding, vkType});
+        const auto has = std::find_if(iface.bindings.begin(), iface.bindings.end(), [&](const auto& b) { return b.binding == rg.binding; });
+        ranges_.push_back({rg.parameter, rg.offset, rg.binding, vkType, has != iface.bindings.end() && has->arrayed});
         setBindings.push_back({rg.binding, vkType, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
     }
 

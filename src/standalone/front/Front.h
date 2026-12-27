@@ -42,7 +42,7 @@ struct Picture
 	uint32_t width = 0u, height = 0u;
 	uint32_t format = 0u;     // DXGI_FORMAT
 	uint32_t colorSpace = 0u; // DXGI_COLOR_SPACE_TYPE
-	uint32_t flags = 0u;      // kRequestBottomUp
+	uint32_t flags = 0u;      // kRequestBottomUp, kRequestWithout
 	LUID adapter{};
 	bool exclusive = false; // the display is the game's alone: nothing can be put over it
 	// From outside the game (kRequestOutside)
@@ -55,6 +55,7 @@ struct Shared
 {
 	HANDLE slot[kSlots]{};
 	uint64_t slotBytes[kSlots]{};
+	HANDLE without[kSlots]{}; // for the pictures without the game's interface, with kRequestWithout
 	HANDLE readyFence = nullptr, takenFence = nullptr;
 };
 
@@ -86,6 +87,7 @@ public:
 	void Opened(bool ok) noexcept;
 	uint32_t Slot() const noexcept { return static_cast<uint32_t>(number % kSlots); }
 	uint64_t Number() const noexcept { return number; }
+	void Without(bool there) noexcept { block->pictureWithout[Slot()].store(there ? 1u : 0u, std::memory_order_relaxed); } // before Handed(), with kRequestWithout
 	void Handed() noexcept;
 	static void CallIsOver() noexcept; // on every thread, behind each hooked call: the game goes on
 
@@ -114,6 +116,7 @@ private:
 	void DropSurface() noexcept;
 	void CloseShared() noexcept;
 	void LeaveLocked() noexcept;
+	int64_t GoesOn() noexcept;
 	bool OtherHostHere() const noexcept;
 
 	std::mutex mutex;
@@ -131,6 +134,9 @@ private:
 	std::atomic<int64_t> cameBack{ 0 }; // the game's last call that showed a picture
 	int64_t began = 0, called = 0;
 	uint32_t calls = 0u;
+	std::optional<Holder> holder; // with LowLatency
+	uint64_t through = 0u;        // the last picture that it knows of that the graphics card is through with it
+	bool handed = false;          // a picture, in the call that isn't over yet
 	Shared shared{};
 
 	HWND coveredWindow = nullptr;

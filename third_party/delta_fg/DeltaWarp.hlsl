@@ -3,6 +3,8 @@
 // Rewritten XeFG warp + U-Net input shader in HLSL (cs_6_4) for D3D12 and vkd3d-proton,
 // supporting all 8 depth-enabled variants of model 18 (7423/7417/7444/7420) and model 16
 // (7472/7445/7440/7478) via MODEL16, PACKED, and HOLE_MINUS defines.
+// FULL_MOTION: the two of model 18 for motion vectors of the output's size (7430, 7421 with PACKED), which look for nothing. The tests
+// compare the motion map's route with them.
 
 #ifdef MODEL16
 #define DELTA_WARP_ROOT_SIG \
@@ -288,12 +290,19 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         pos[i] = float2(q) + 0.5f;
         at[i] = FROM(off, pos[i].xyxy);
         // Precise: a driver may swap the products too, and a pixel right between two vectors would take the other one
+#ifdef FULL_MOTION
+        mv[i] = int2(q);
+#else
         const precise float2 cell = pass_cb.C[2].zw * pos[i] * float2(msz) + pass_cb.C[5].zw;
         mv[i] = int2(floor(cell));
+#endif
     }
 
     // Nearest projected motion vector around each pixel: the 4 pixels share a window of 4 x 4 except at borders
     uint best[4];
+#ifdef FULL_MOTION
+    best[0] = best[1] = best[2] = best[3] = 4u; // the pixel's own
+#else
     const int2 w0 = mv[0] - 1;
     const int2 dm = mv[1] - mv[0];
     if (all(w0 >= int2(0, 0)) && all((w0 + 3) < min(msz, ssz)) && all(uint2(dm) <= uint2(1u, 1u)))
@@ -360,6 +369,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             }
         }
     }
+#endif
 
 #ifdef MODEL16
     uint word[20];

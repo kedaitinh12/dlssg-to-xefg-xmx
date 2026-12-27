@@ -1,8 +1,10 @@
-// W1c Vulkan compare harness: compares stock 7423 -> 7475 against:
+// W1c Vulkan compare harness: compares stock 7423 -> 7475, and XeFG's other warps with their compositions, against:
 //   1. DeltaWarpMotion -> DeltaCompose (non-map path)
 //   2. DeltaMotionMap -> DeltaWarpMap[Hdr] -> DeltaComposeMapRounded (map rounded path; bit-exact on llvmpipe)
 //   3. DeltaComposeMap (unrounded map path; --max-diff 1 default on llvmpipe, --max-diff 4 on RDNA 2)
 //   4. DeltaComposeQuads vs DeltaComposeMap (exact 0 diff when quads allowed)
+// XeFG's model 16 (7472, 7445, 7440, 7478) has DeltaFlowMap before them, and its own ones of these. Its quads are of Delta-FG's later source,
+// for which the CPU divides: where the time isn't exact, a pixel may be a level off.
 // Also runs two consecutive generated frames sharing the motion map in a single command buffer (W1c-B §8), and Sharper motion and
 // Cleaner UI over scenes whose image in between is known.
 //
@@ -298,11 +300,12 @@ struct VkCtx
         vkUnmapMemory(device, b.mem);
     }
 
-    Img CreateImg(uint32_t w, uint32_t h, uint32_t layers, VkFormat fmt, VkImageUsageFlags usage, bool forceArrayView = false) const
+    Img CreateImg(uint32_t w, uint32_t h, uint32_t layers, VkFormat fmt, VkImageUsageFlags usage, bool forceArrayView = false, bool otherViews = false) const
     {
         Img im{};
         im.w = w; im.h = h; im.layers = layers; im.fmt = fmt;
         VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ci.flags = otherViews ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0u;
         ci.imageType = VK_IMAGE_TYPE_2D;
         ci.format = fmt;
         ci.extent = {w, h, 1};
@@ -326,6 +329,25 @@ struct VkCtx
         vi.viewType = (layers > 1 || forceArrayView) ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
         vi.format = fmt;
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers};
+        VkCheck(vkCreateImageView(device, &vi, nullptr, &im.view), "vkCreateImageView");
+        return im;
+    }
+
+    // The same image, looked at in another way: only its view is one's own, for DestroyImg
+    Img ReadAs(const Img& of, VkFormat fmt) const
+    {
+        Img im = of;
+        im.img = VK_NULL_HANDLE;
+        im.mem = VK_NULL_HANDLE;
+        im.fmt = fmt;
+        VkImageViewUsageCreateInfo usage{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+        usage.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.pNext = &usage;
+        vi.image = of.img;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = fmt;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         VkCheck(vkCreateImageView(device, &vi, nullptr, &im.view), "vkCreateImageView");
         return im;
     }
@@ -987,7 +1009,7 @@ static int RunColumnSplatHarness(VkCtx& ctx, const std::string& stockDir, const 
     return failures;
 }
 
-// Sharper motion and Cleaner UI (Delta-FG build 78's own shaders), with the constants, the lists and the order that the mod gives them.
+// Sharper motion and Cleaner UI (Delta-FG build 80's own shaders), with the constants, the lists and the order that the mod gives them.
 // Their bindings and types come out of the SPIR-V, as they do in the mod.
 struct Shader
 {
@@ -1071,24 +1093,38 @@ struct SharpHudShaders
     Shader all[VulkanPolicy::kSharpHudShaders];
     Shader quads, map[2], splat[2];              // [1]: by the columns of ColumnSplat
     Shader full[VulkanPolicy::kModeShaders][2];  // for motion vectors of the output's size
+    Shader flowMap;                              // only with model16
     bool packed = false;                         // the compositions are for an 8-bit output
+    bool model16 = false;                        // those that read a flow map are model 16's
 
     const Shader& Sharp(uint32_t plain, uint32_t ofFull, bool isFull, bool columns) const { return isFull ? full[ofFull][columns] : all[plain + columns]; }
 };
 
-// XeFG's constants and buffers for two frames of which the second has moved, at t, with vectors that say so and a network that says
-// nothing: the biases choose the warps along the motion vectors, half of each frame
-struct MovedScene
+// What the optical flow of a scene says, and to whom
+struct MovedFlow
 {
-    uint32_t W = 0, H = 0, mW = 0, mH = 0, fW = 0, fH = 0;
-    Img mv, depth, noise, net;
-    Buf flow, d18, d19, d20;
+    float shift = 0.0f;   // the frames' motion, as the vectors say it
+    float t = 0.5f;       // when the generated frame is
+    bool chosen = false;  // the network takes the warps along the flow and not those along the vectors
+    bool model16 = false; // XeFG's model 16 has the motion from one frame to the other, and what it's moved to the time of the generated one
 };
 
-static MovedScene MakeMovedScene(const VkCtx& ctx, uint32_t W, uint32_t H, uint32_t mW, uint32_t mH, float shift)
+// XeFG's constants and buffers for two frames of which the second has moved, at t, with vectors that say so and a network that says
+// nothing: the biases choose the warps along the motion vectors, or along the flow, half of each frame
+struct MovedScene
+{
+    uint32_t W = 0, H = 0, mW = 0, mH = 0, fW = 0, fH = 0, fPitch = 0;
+    bool model16 = false;
+    Img mv, depth, noise, net;
+    Buf flow, flowMoved, flowMap, d18, d19, d20; // the two in the middle: only of model 16
+};
+
+static MovedScene MakeMovedScene(const VkCtx& ctx, uint32_t W, uint32_t H, uint32_t mW, uint32_t mH, float shift, const MovedFlow& flow = {})
 {
     MovedScene s;
     s.W = W; s.H = H; s.mW = mW; s.mH = mH; s.fW = W / 8u; s.fH = H / 8u;
+    s.fPitch = s.fW + (flow.model16 ? 3u : 0u);
+    s.model16 = flow.model16;
     std::vector<float> mv(size_t(mW) * mH * 2u), depth(size_t(mW) * mH, 0.5f), noise(32u * 32u, 0.5f);
     // From the later frame to the one before it, in cells of their own grid
     for (size_t i = 0; i < mv.size(); i += 2u) mv[i] = -shift * float(mW) / float(W);
@@ -1107,8 +1143,32 @@ static MovedScene MakeMovedScene(const VkCtx& ctx, uint32_t W, uint32_t H, uint3
         return b;
     };
     std::vector<uint32_t> bias(20u);
-    for (uint32_t i = 0; i < 4u; ++i) bias[4u + i] = bias[16u + i] = FloatBits(10.0f);
-    s.flow = make(std::vector<uint32_t>(size_t(s.fW) * s.fH * 2u + 16u));
+    for (uint32_t i = 0; i < 4u; ++i)
+    {
+        bias[4u + i] = FloatBits(flow.chosen ? -10.0f : 10.0f);
+        bias[16u + i] = FloatBits(10.0f);
+    }
+    // In quarters of a pixel (MovedConstants). Model 18's is where the older and the newer frame have what is here at t
+    constexpr float kScale = 4.0f;
+    std::vector<uint32_t> cells(size_t(s.fPitch) * s.fH * 2u + 16u);
+    for (uint32_t y = 0; y < s.fH; ++y)
+        for (uint32_t x = 0; x < s.fPitch; ++x)
+        {
+            uint32_t* const cell = &cells[(size_t(y) * s.fPitch + x) * 2u];
+            if (x >= s.fW) cell[0] = cell[1] = 0x7BFFE3FFu; // what is behind a row isn't a part of it
+            else if (flow.model16) cell[0] = FloatToHalf(flow.shift / kScale);
+            else { cell[0] = FloatToHalf(-flow.shift * flow.t / kScale); cell[1] = FloatToHalf(flow.shift * (1.0f - flow.t) / kScale); }
+        }
+    s.flow = make(cells);
+    if (flow.model16)
+    {
+        // On every third cell nothing lands, and what the flow itself says is taken there
+        std::vector<uint32_t> moved(size_t(s.fW) * s.fH * 2u);
+        for (size_t i = 0; i < moved.size() / 2u; ++i)
+            if (i % 3u) moved[i] = 0x80000000u | FloatToHalf(flow.shift * flow.t * float(s.fW) / float(W));
+        s.flowMoved = make(moved);
+        s.flowMap = ctx.CreateBuf(VulkanPolicy::FlowMapBytes(s.fW, s.fH), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    }
     s.d18 = make(std::vector<uint32_t>(80u));
     s.d19 = make(std::vector<uint32_t>(20u));
     s.d20 = make(bias);
@@ -1118,7 +1178,7 @@ static MovedScene MakeMovedScene(const VkCtx& ctx, uint32_t W, uint32_t H, uint3
 static void DestroyMovedScene(const VkCtx& ctx, MovedScene& s)
 {
     for (Img* i : {&s.mv, &s.depth, &s.noise, &s.net}) ctx.DestroyImg(*i);
-    for (Buf* b : {&s.flow, &s.d18, &s.d19, &s.d20}) ctx.DestroyBuf(*b);
+    for (Buf* b : {&s.flow, &s.flowMoved, &s.flowMap, &s.d18, &s.d19, &s.d20}) ctx.DestroyBuf(*b);
 }
 
 static void MovedConstants(const MovedScene& s, float t, uint32_t w[51], uint32_t c[18])
@@ -1134,8 +1194,15 @@ static void MovedConstants(const MovedScene& s, float t, uint32_t w[51], uint32_
     w[28] = w[30] = (s.W + 1u) / 2u; w[29] = w[31] = (s.H + 1u) / 2u;
     w[36] = s.fW; w[37] = s.fH; w[38] = s.W; w[39] = s.H;
     w[42] = w[44] = FloatBits(1.0f / float(s.W)); w[43] = w[45] = FloatBits(1.0f / float(s.H));
-    w[46] = s.fW; w[47] = FloatBits(4.0f); w[50] = FloatBits(t);
+    w[46] = s.fPitch; w[47] = FloatBits(4.0f); w[50] = FloatBits(t);
     c[12] = s.W; c[13] = s.H;
+}
+
+// The constants of Delta-FG's own compositions, as CommandList::TryCommitOpticalComposition packs them
+static void PackOwn(const uint32_t c[18], const uint32_t w[51], bool model16, uint32_t push[48])
+{
+    VulkanPolicy::PackDeltaCompositionConstants(c, w, push);
+    if (model16) VulkanPolicy::PackFlowMapReader(w, push + 24, push + 28);
 }
 
 // The projected vectors and the motion map of one generated frame, as XeFG's splat writes them and as ColumnSplat does
@@ -1201,6 +1268,15 @@ static void RecordMap(const VkCtx& ctx, VkCommandBuffer cmd, const SharpHudShade
     VulkanPolicy::OpticalMotionMapGroups(s.mW, s.mH, gx, gy);
     Bind(cmd, shader.p, BindFrom(ctx, shader, pool), w, 204);
     vkCmdDispatch(cmd, gx, gy, 1);
+    if (!s.model16) return;
+    // And its flow, which doesn't need the map
+    Pool flow;
+    flow.buffers = {{0u, {&s.flow, s.flow.size}}, {9u, {&s.flowMoved, s.flowMoved.size}}, {80u, {&s.flowMap, s.flowMap.size}}};
+    uint32_t push[VulkanPolicy::kFlowMapWords];
+    VulkanPolicy::PackFlowMapConstants(w, push);
+    VulkanPolicy::FlowMapGroups(s.fW, s.fH, gx, gy);
+    Bind(cmd, sh.flowMap.p, BindFrom(ctx, sh.flowMap, flow), push, sizeof(push));
+    vkCmdDispatch(cmd, gx, gy, 1);
 }
 
 // What the compositions read that doesn't depend on the option: a the older frame, b the newer one
@@ -1208,7 +1284,8 @@ static Pool ComposePool(const MovedScene& s, const Motion& m, const uint32_t w[5
 {
     Pool p;
     p.images = {{0u, &s.net}, {11u, &a}, {12u, &b}, {20u, &a}, {21u, &b}, {27u, &m.map0}, {28u, &m.map1}, {29u, &s.mv}, {31u, &s.noise}, {64u, &out}};
-    p.buffers = {{5u, {&s.d18, s.d18.size}}, {6u, {&s.d19, s.d19.size}}, {7u, {&s.d20, s.d20.size}}, {17u, {&s.flow, s.flow.size}},
+    const Buf& flow = s.model16 ? s.flowMap : s.flow;
+    p.buffers = {{5u, {&s.d18, s.d18.size}}, {6u, {&s.d19, s.d19.size}}, {7u, {&s.d20, s.d20.size}}, {17u, {&flow, flow.size}},
         {18u, {&m.splat, VulkanPolicy::SharpSplatBytes(w, columns)}}};
     return p;
 }
@@ -1217,15 +1294,21 @@ static float Part(uint32_t v, uint32_t s) { return float((v >> s) & 1023u) / 102
 
 // A pattern that moves by a known amount: the image in between is known too. Still, the sharp composition is the plain one; moving, it has
 // to come closer to the real image. D3D12ComposeCompare.cpp has the same for D3D12's
-static int RunSharpMotion(const VkCtx& ctx, const SharpHudShaders& sh10, const SharpHudShaders& sh8)
+static int RunSharpMotion(const VkCtx& ctx, const SharpHudShaders& sh10, const SharpHudShaders& sh8, const SharpHudShaders& sh16, const SharpHudShaders& sh168)
 {
     using namespace VulkanPolicy;
-    // full: motion vectors of the output's size, with a jitter that has to stay without effect. packed: an 8-bit output
-    struct Case { const char* name; float shift, t; bool full = false, packed = false; uint32_t W = 384, H = 216; };
+    // full: motion vectors of the output's size, with a jitter that has to stay without effect. packed: an 8-bit output. flow: only the optical
+    // flow says how it moves, and the network goes by that: there the sharp composition is the plain one
+    struct Case { const char* name; float shift, t; bool full = false, packed = false; uint32_t W = 384, H = 216; bool model16 = false, flow = false; };
     constexpr Case cases[] = {{"still", 0.0f, 0.5f}, {"13px_t25", 13.0f, 0.25f}, {"37px_t50", 37.0f, 0.5f}, {"91px_t75", 91.0f, 0.75f},
         {"8bit_still", 0.0f, 0.5f, false, true}, {"8bit", 37.0f, 0.5f, false, true}, {"full_still", 0.0f, 0.5f, true}, {"full_t25", 13.0f, 0.25f, true},
         {"full_t50", 37.0f, 0.5f, true}, {"8bit_full", 37.0f, 0.5f, true, true}, {"odd", 37.0f, 0.5f, false, false, 385, 217},
-        {"odd_full", 37.0f, 0.5f, true, false, 385, 217}};
+        {"odd_full", 37.0f, 0.5f, true, false, 385, 217},
+        {"flow_t25", 13.0f, 0.25f, false, false, 384, 216, false, true}, {"flow_t75", 37.0f, 0.75f, false, false, 384, 216, false, true},
+        {"16_still", 0.0f, 0.5f, false, false, 384, 216, true}, {"16_13px_t25", 13.0f, 0.25f, false, false, 384, 216, true},
+        {"16_91px_t75", 91.0f, 0.75f, false, false, 384, 216, true}, {"16_8bit", 37.0f, 0.5f, false, true, 384, 216, true},
+        {"16_odd", 37.0f, 0.5f, false, false, 385, 217, true}, {"16_flow_t25", 13.0f, 0.25f, false, false, 384, 216, true, true},
+        {"16_flow_t75", 37.0f, 0.75f, false, false, 384, 216, true, true}, {"16_flow_8bit", 13.0f, 0.5f, false, true, 384, 216, true, true}};
     const auto pattern = [](float x, float y) {
         return PackRgb10A2(0.5f + 0.4f * std::sin(x * 1.7f) * std::cos(y * 0.6f), 0.5f + 0.4f * std::sin((x + y) * 1.3f),
             0.5f + 0.4f * std::cos((x - y * 1.3f) * 1.1f), 1.0f);
@@ -1234,7 +1317,7 @@ static int RunSharpMotion(const VkCtx& ctx, const SharpHudShaders& sh10, const S
     for (const auto& sc : cases)
     {
         const uint32_t W = sc.W, H = sc.H, step = sc.packed ? 5u : 1u; // a level of the output, in 10 bits
-        const SharpHudShaders& sh = sc.packed ? sh8 : sh10;
+        const SharpHudShaders& sh = sc.model16 ? (sc.packed ? sh168 : sh16) : sc.packed ? sh8 : sh10;
         const VkFormat format = sc.packed ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_A2B10G10R10_UNORM_PACK32;
         std::vector<uint32_t> a(size_t(W) * H), b(a.size()), real(a.size());
         for (uint32_t y = 0; y < H; ++y)
@@ -1254,7 +1337,7 @@ static int RunSharpMotion(const VkCtx& ctx, const SharpHudShaders& sh10, const S
                 if (x < 190) p = PackRgb10A2(0.9f, 0.1f, 0.2f, 1.0f);
                 else if (x >= 200) p += 14u | (14u << 10) | (14u << 20); // the pattern stays far below 1
             }
-        MovedScene s = MakeMovedScene(ctx, W, H, sc.full ? W : W / 2u, sc.full ? H : H / 2u, sc.shift);
+        MovedScene s = MakeMovedScene(ctx, W, H, sc.full ? W : W / 2u, sc.full ? H : H / 2u, sc.flow ? 0.0f : sc.shift, {sc.shift, sc.t, sc.flow, sc.model16});
         const auto frame = [&](std::vector<uint32_t>& data) {
             Img im = ctx.CreateImg(W, H, 1, format, VK_IMAGE_USAGE_SAMPLED_BIT);
             const auto image = sc.packed ? ToRgba8(data) : data;
@@ -1270,8 +1353,9 @@ static int RunSharpMotion(const VkCtx& ctx, const SharpHudShaders& sh10, const S
         MovedConstants(s, sc.t, given, c);
         if (sc.full) { given[22] = FloatBits(0.4f); given[23] = FloatBits(-0.3f); }
         OpticalWarpWords(given, sc.full, w);
-        PackOpticalComposeMapConstants(c, w, plainPush);
-        PackDeltaCompositionConstants(c, w, push);
+        if (sc.model16) PackOwn(c, w, true, plainPush); // its plain one is of the same source
+        else PackOpticalComposeMapConstants(c, w, plainPush);
+        PackOwn(c, w, sc.model16, push);
         if (sc.full) SetSharpJitter(given, push);
         uint32_t qx = 0, qy = 0;
         OpticalComposeQuadGroups((W + 7u) / 8u, (H + 7u) / 8u, qx, qy);
@@ -1281,6 +1365,7 @@ static int RunSharpMotion(const VkCtx& ctx, const SharpHudShaders& sh10, const S
             ctx.TransitionToGeneral(cmd, m.map1);
             for (const bool columns : {false, true})
             {
+                if (columns && sc.model16) break;
                 RecordSplat(ctx, cmd, sh, s, m, sc.t, columns);
                 RecordMap(ctx, cmd, sh, s, m, w, columns);
                 Barrier(cmd);
@@ -1305,7 +1390,7 @@ static int RunSharpMotion(const VkCtx& ctx, const SharpHudShaders& sh10, const S
         std::vector<uint32_t> got[5];
         for (int i = 0; i < 5; ++i)
         {
-            got[i] = ctx.ReadbackImgU32(out[i], size_t(W) * H);
+            got[i] = ctx.ReadbackImgU32(out[sc.model16 && i && i % 2 == 0 ? i - 1 : i], size_t(W) * H);
             if (sc.packed) got[i] = FromRgba8(got[i]);
         }
         // XeFG's mode 4 of the sharp image on the CPU. That one is rounded already, so it may be a level or two off. From an 8-bit image it is
@@ -1335,9 +1420,10 @@ static int RunSharpMotion(const VkCtx& ctx, const SharpHudShaders& sh10, const S
         const uint64_t columnsApart = CompareU32Exact(got[1], got[2]) + CompareU32Exact(got[3], got[4]);
         // Both are near the real image, which they are not when a constant is in the wrong place
         const bool ok = columnsApart == 0u && added.maxDiff <= 2u * step && seen.diffPixels > 60u * 80u &&
-            (sc.shift == 0.0f ? d.maxDiff <= step && plainAway < 2.0 : sharpAway < plainAway * 0.9 && plainAway < 120.0);
+            (sc.shift == 0.0f ? d.maxDiff <= step && plainAway < 2.0
+                : sc.flow ? d.maxDiff <= step && plainAway < 120.0 : sharpAway < plainAway * 0.9 && plainAway < 120.0);
         failures += !ok;
-        std::printf("sharp %-10s: from the real image plain=%.2f sharp=%.2f, sharp against plain max=%u, by columns %llu px apart, interface added max=%u (%llu px have it) %s\n",
+        std::printf("sharp %-12s: from the real image plain=%.2f sharp=%.2f, sharp against plain max=%u, by columns %llu px apart, interface added max=%u (%llu px have it) %s\n",
             sc.name, plainAway, sharpAway, d.maxDiff, static_cast<unsigned long long>(columnsApart), added.maxDiff,
             static_cast<unsigned long long>(seen.diffPixels), ok ? "OK" : "FAIL");
         for (auto& o : out) ctx.DestroyImg(o);
@@ -1358,6 +1444,11 @@ struct HudCase
     uint32_t frames;            // generated between a pair
     uint32_t reset = ~0u;       // a pair after which nothing is remembered
     bool packed = false;        // an 8-bit output
+    bool map = false;           // with a map in the interface, which scrolls: between two frames neither has it as it is
+    bool model16 = false;
+    bool flow = false;          // the network goes by the optical flow, which says the same as the vectors. For frames = 1
+    bool dot = false;           // no interface but a label and an aiming dot in the middle, where tiles meet, over a bright scene
+    bool made = false;          // by the frames without interface that it makes
 };
 
 // Cleaner UI over a scene that moves by a known amount with an interface that doesn't: the image in between is known
@@ -1382,9 +1473,24 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
         rgb[1] = 0.45f + 0.18f * std::sin(x * 0.27f + y * 0.09f) + 0.17f * std::cos(x * 0.071f - y * 0.19f);
         rgb[2] = 0.45f + 0.18f * std::cos(x * 0.23f - y * 0.13f) + 0.17f * std::sin(x * 0.059f + y * 0.15f);
     };
-    // The interface: a panel with lines, a translucent one, a thin translucent cross and a cyan mark. 0 where there's none
+    // The interface: a panel with lines, a translucent one, a thin translucent cross and a cyan mark. 0 where there's none. And with map
+    // one that scrolls the other way, a quarter as fast
     const int32_t cx = int32_t(W / 2u), cy = int32_t(H / 2u);
-    const auto hud = [&](int32_t x, int32_t y, float* rgb) -> float {
+    const auto hud = [&](int32_t x, int32_t y, float* rgb, float offset) -> float {
+        if (hc.dot)
+        {
+            // Something that only an interface can be, elsewhere: a dot alone may as well be of the scene (build80/DeltaHud.comp, v17)
+            if (x >= 24 && x < 56 && y >= 24 && y < 40) { rgb[0] = rgb[1] = rgb[2] = (y / 3) % 2 ? 0.95f : 0.05f; return 1.0f; }
+            rgb[0] = rgb[1] = rgb[2] = 1.0f;
+            return x >= cx - 2 && x < cx + 2 && y >= cy - 2 && y < cy + 2 ? 1.0f : 0.0f;
+        }
+        if (hc.map && x >= int32_t(W) - 104 && x < int32_t(W) - 40 && y >= int32_t(H) - 72 && y < int32_t(H) - 24)
+        {
+            const int32_t at = x + int32_t(offset / 4.0f);
+            const float street = at % 13 < 2 || (y + at / 26) % 11 < 2 ? 0.85f : (at / 13 + y / 11) % 2 ? 0.3f : 0.18f;
+            rgb[0] = street; rgb[1] = street * 0.9f; rgb[2] = street * 0.7f;
+            return 1.0f;
+        }
         if (x >= 24 && x < 88 && y >= 24 && y < 56) { rgb[0] = rgb[1] = rgb[2] = (y / 3) % 2 ? 0.95f : 0.05f; return 1.0f; }
         if (x >= int32_t(W) - 104 && x < int32_t(W) - 40 && y >= 24 && y < 56) { rgb[0] = rgb[1] = rgb[2] = 0.1f; return 0.5f; }
         if ((x == cx && std::abs(y - cy) <= 12) || (y == cy && std::abs(x - cx) <= 12)) { rgb[0] = rgb[1] = rgb[2] = 1.0f; return 0.6f; }
@@ -1396,7 +1502,7 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
         for (int32_t x = 0; x < int32_t(W); ++x)
         {
             float c[3];
-            if (hud(x, y, c) > 0.0f)
+            if (hud(x, y, c, 0.0f) > 0.0f)
                 for (int32_t d = -int32_t(Shift); d <= int32_t(Shift); ++d)
                     if (x + d >= 0 && x + d < int32_t(W)) nearHud[size_t(y) * W + size_t(x + d)] = 1u;
         }
@@ -1407,14 +1513,16 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
             {
                 float s[3], u[3];
                 scene(float(x) - offset, float(y), s);
-                const float a = hud(int32_t(x), int32_t(y), u);
+                if (hc.dot) for (float& c : s) c = 0.7f + 0.55f * (c - 0.45f);
+                const float a = hud(int32_t(x), int32_t(y), u, offset);
                 if (a > 0.0f) for (int i = 0; i < 3; ++i) s[i] += (u[i] - s[i]) * a;
                 image[size_t(y) * W + x] = PackRgb10A2(s[0], s[1], s[2], 1.0f);
             }
         return image;
     };
 
-    MovedScene still = MakeMovedScene(ctx, W, H, hc.mW, hc.mH, 0.0f), moved = MakeMovedScene(ctx, W, H, hc.mW, hc.mH, Shift);
+    MovedScene still = MakeMovedScene(ctx, W, H, hc.mW, hc.mH, 0.0f, {0.0f, 0.5f, hc.flow, hc.model16}),
+        moved = MakeMovedScene(ctx, W, H, hc.mW, hc.mH, Shift, {Shift, 0.5f, hc.flow, hc.model16});
     Motion motion = MakeMotion(ctx, moved);
     // What the mod keeps (CommandList::EnsureHudImages)
     const auto make = [&](uint32_t pixels, VkFormat format) {
@@ -1428,13 +1536,24 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
         ways[i] = make(16u, VK_FORMAT_R8G8_UNORM);
         layers[i] = make(1u, VK_FORMAT_R16G16B16A16_SFLOAT);
     }
+    // And with the frames without interface that it makes
+    Img mades[2], madesRead[2], madeTiles[2], madeSmalls[2];
+    for (int i = 0; hc.made && i < 2; ++i)
+    {
+        mades[i] = ctx.CreateImg(W, H, 1, VK_FORMAT_R32_UINT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, false, true);
+        madesRead[i] = ctx.ReadAs(mades[i], VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+        madeTiles[i] = make(16u, VK_FORMAT_R8G8_UNORM);
+        madeSmalls[i] = make(4u, VK_FORMAT_R8_UNORM);
+    }
     constexpr uint32_t Guard = 64u, GuardValue = 0xA5A55A5Au;
     const uint32_t listWords = static_cast<uint32_t>(DeltaHudListsBytes(W, H) / 4u);
-    Buf lists = ctx.CreateBuf((size_t(listWords) + Guard) * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
+    Buf lists{}, madeLists{};
+    for (Buf* b : {&lists, &madeLists})
     {
+        *b = ctx.CreateBuf((size_t(listWords) + Guard) * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
         std::vector<uint32_t> zero(size_t(listWords) + Guard);
         std::fill(zero.end() - Guard, zero.end(), GuardValue);
-        ctx.UploadBuf(lists, zero.data(), zero.size() * 4u);
+        ctx.UploadBuf(*b, zero.data(), zero.size() * 4u);
     }
     std::vector<Img> on(hc.frames), off(hc.frames);
     for (auto* v : {&on, &off})
@@ -1443,6 +1562,7 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
         // New images are cleared in the mod
         std::vector<const Img*> all{&scenes, &tileMarks, &motion.map0, &motion.map1};
         for (int i = 0; i < 2; ++i) for (const Img* im : {&masks[i], &wides[i], &ways[i], &layers[i]}) all.push_back(im);
+        for (int i = 0; hc.made && i < 2; ++i) for (const Img* im : {&mades[i], &madeTiles[i], &madeSmalls[i]}) all.push_back(im);
         for (auto* v : {&on, &off}) for (auto& i : *v) all.push_back(&i);
         const VkClearColorValue zero{};
         const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -1461,7 +1581,7 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
     uint32_t qx = 0, qy = 0;
     OpticalComposeQuadGroups((W + 7u) / 8u, (H + 7u) / 8u, qx, qy);
 
-    uint64_t badTiles = 0, headers = 0, stillWrong = 0, better = 0, worse = 0, hudCount = 0, past = 0;
+    uint64_t lit = 0, shifting = 0, byLayer = 0, badTiles = 0, headers = 0, stillWrong = 0, better = 0, worse = 0, hudCount = 0, past = 0;
     double most[3]{}, hudOff = 0.0, hudOn = 0.0; // tiles of a moving pair, in %: by the mask, by the layer, and of the layer's pass
     bool firstAll = true, forgot = true;
     uint32_t pair = 0, committed = 0, current = 0;
@@ -1483,8 +1603,9 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
             {
                 uint32_t w[51], c[18], plainPush[48], push[48], passPush[48];
                 MovedConstants(s, shot(f), w, c);
-                PackOpticalComposeMapConstants(c, w, plainPush);
-                PackDeltaCompositionConstants(c, w, push);
+                if (hc.model16) PackOwn(c, w, true, plainPush);
+                else PackOpticalComposeMapConstants(c, w, plainPush);
+                PackOwn(c, w, hc.model16, push);
                 if (hc.sharp) SetSharpSplat(w, hc.columns, push);
                 std::memcpy(passPush, push, sizeof(push));
                 passPush[31] = DeltaHudStamp(pair, f == 0u && remembered);
@@ -1493,11 +1614,12 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
                 uint32_t start[kHudLists][4];
                 for (auto& l : start) std::memcpy(l, kHudListStart, sizeof(l));
                 vkCmdUpdateBuffer(cmd, lists.buf, 0, sizeof(start), start);
+                vkCmdUpdateBuffer(cmd, madeLists.buf, 0, sizeof(start), start);
                 RecordMap(ctx, cmd, sh, s, motion, w, hc.columns);
-                const std::pair<const Buf*, VkDeviceSize> listRange{&lists, VkDeviceSize(listWords) * 4u};
-                const auto pass = [&](uint32_t shader, std::map<uint32_t, const Img*> images, uint32_t x, uint32_t y) {
+                const std::pair<const Buf*, VkDeviceSize> listRange{&lists, VkDeviceSize(listWords) * 4u}, madeRange{&madeLists, VkDeviceSize(listWords) * 4u};
+                const auto pass = [&](uint32_t shader, std::map<uint32_t, const Img*> images, uint32_t x, uint32_t y, bool byMade = false) {
                     Pool pool = ComposePool(s, motion, w, hc.columns, older, newer, on[f]);
-                    pool.buffers[32u] = listRange;
+                    pool.buffers[32u] = byMade ? madeRange : listRange;
                     for (const auto& [b, im] : images) pool.images[b] = im;
                     Bind(cmd, sh.all[shader].p, BindFrom(ctx, sh.all[shader], pool), passPush, 192);
                     if (x) vkCmdDispatch(cmd, x, y, 1);
@@ -1506,6 +1628,11 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
                 if (f == 0u)
                 {
                     pass(kHudMask, {{8u, &layers[before]}, {13u, &masks[before]}, {64u, &masks[now]}, {80u, &tileMarks}}, tx, ty);
+                    if (hc.made)
+                    {
+                        pass(kHudMadeRaw, {{64u, &mades[now]}}, DeltaHudGroups(W, 8u), DeltaHudGroups(H, 8u));
+                        if (!remembered) pass(kHudMadeRaw, {{21u, &older}, {64u, &mades[before]}}, DeltaHudGroups(W, 8u), DeltaHudGroups(H, 8u));
+                    }
                     Barrier(cmd);
                     pass(kHudGrow, {{8u, &wides[before]}, {11u, &ways[before]}, {13u, &masks[now]}, {64u, &wides[now]}, {15u, &tileMarks}},
                         DeltaHudGroups(W, 32u), DeltaHudGroups(H, 32u));
@@ -1513,20 +1640,42 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
                     pass(kHudNear, {{11u, &ways[before]}, {13u, &wides[now]}, {80u, &ways[now]}}, DeltaHudGroups(tx, 8u), DeltaHudGroups(ty, 8u));
                     Barrier(cmd);
                     pass(kHudLayer, {{8u, &layers[before]}, {11u, &ways[before]}, {13u, &wides[now]}, {64u, &layers[now]}, {15u, &masks[now]}, {80u, &ways[now]}, {97u, &scenes}}, 0u, 0u);
+                    for (uint32_t i = 0; hc.made && i < (remembered ? 2u : 1u); ++i)
+                    {
+                        Barrier(cmd);
+                        const uint32_t to = i ? before : now;
+                        pass(i ? kHudMadeOlder : kHudMade, {{8u, &layers[before]}, {9u, &layers[now]}, {10u, &madesRead[to ^ 1u]}, {15u, &masks[now]},
+                            {64u, &mades[to]}, {97u, &scenes}}, 0u, 0u);
+                    }
                 }
                 Barrier(cmd);
-                pass(kHudTiles, {{11u, &ways[now]}, {15u, &tileMarks}}, DeltaHudGroups(tx, 8u), DeltaHudGroups(ty, 8u));
+                if (hc.made)
+                {
+                    passPush[0] = 2u * now; passPush[1] = 4u;
+                    if (f == 0u)
+                    {
+                        pass(kHudBareMade, {{2u, &ways[now]}, {3u, &madesRead[before]}, {4u, &madesRead[now]}, {11u, &madeTiles[before]}, {64u, &madeTiles[now]},
+                            {80u, &madeSmalls[now]}}, tx, ty, true);
+                        Barrier(cmd);
+                    }
+                    pass(kHudTilesBare, {{8u, &madeSmalls[before]}, {9u, &madeSmalls[now]}, {13u, &madeTiles[before]}, {15u, &madeTiles[now]}},
+                        DeltaHudGroups(tx, 8u), DeltaHudGroups(ty, 8u), true);
+                }
+                else
+                    pass(kHudTiles, {{11u, &ways[now]}, {15u, &tileMarks}}, DeltaHudGroups(tx, 8u), DeltaHudGroups(ty, 8u));
                 Barrier(cmd);
                 Pool pool = ComposePool(s, motion, w, hc.columns, older, newer, on[f]);
-                pool.buffers[32u] = listRange;
+                pool.buffers[32u] = hc.made ? madeRange : listRange;
                 pool.images[2u] = &wides[now]; pool.images[3u] = &layers[before]; pool.images[4u] = &layers[now]; pool.images[13u] = &masks[now];
+                if (hc.made) { pool.images[3u] = &madesRead[before]; pool.images[4u] = &madesRead[now]; }
                 const uint32_t columns = hc.columns ? 1u : 0u;
                 for (const auto& [shader, list] : {std::pair{hc.sharp ? &sh.Sharp(kSharpQuadsList, kModeSharpFullList, full, columns) : &sh.all[kQuadsList], uint32_t(kHudListPlain)},
                          std::pair{hc.sharp ? &sh.Sharp(kSharpQuadsHud, kModeSharpFullHud, full, columns) : &sh.all[kQuadsHud], uint32_t(kHudListMask)},
-                         std::pair{&sh.all[kQuadsLayer], uint32_t(kHudListLayer)}})
+                         std::pair{&sh.all[hc.made ? kQuadsMade : kQuadsLayer], uint32_t(kHudListLayer)}})
                 {
+                    if (hc.made && list == kHudListMask) continue; // none of it sways
                     Bind(cmd, shader->p, BindFrom(ctx, *shader, pool), push, 192);
-                    vkCmdDispatchIndirect(cmd, lists.buf, DeltaHudListAt(list));
+                    vkCmdDispatchIndirect(cmd, (hc.made ? madeLists : lists).buf, DeltaHudListAt(list));
                 }
                 // Without the option
                 const Shader& plain = hc.sharp ? sh.Sharp(kSharpQuads, kModeSharpFull, full, columns) : sh.quads;
@@ -1540,13 +1689,25 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
         vkResetDescriptorPool(ctx.device, ctx.descPool, 0);
 
         // The lists are the last frame's, but for the trial's, which only the first one writes
-        const auto L = ReadbackBufU32(ctx, lists, size_t(listWords) + Guard);
+        auto L = ReadbackBufU32(ctx, lists, size_t(listWords) + Guard);
+        if (hc.made)
+        {
+            // The compositions' are others, and the trial's isn't in those
+            auto own = ReadbackBufU32(ctx, madeLists, size_t(listWords) + Guard);
+            std::copy_n(L.begin() + 12, 4, own.begin() + 12);
+            for (uint32_t i = 0; i < Guard; ++i) past += L[listWords + i] != GuardValue;
+            L = std::move(own);
+        }
         std::vector<uint8_t> seen(tiles);
         for (uint32_t l = 0; l < 3u; ++l)
             for (uint32_t i = 0; i < std::min(L[l * 4u + 3u], tiles); ++i)
             {
-                const uint32_t t = L[16u + l * tiles + i], x = t & 0xFFFFu, y = t >> 16u;
-                if (x < tx && y < ty) ++seen[size_t(y) * tx + x]; else ++badTiles;
+                // The bits that aren't the tile's are for the ones by the layer: over a light, and with interface that moves. By the frames without
+                // it they say other things, and one more does, and the plain ones have them too
+                const uint32_t t = L[16u + l * tiles + i], x = t & (hc.made ? 0x3FFFu : 0x7FFFu), y = t >> 16u & 0x7FFFu;
+                if (x < tx && y < ty && (l == 2u || hc.made || !(t & 0x80008000u))) ++seen[size_t(y) * tx + x]; else ++badTiles;
+                if (l == 2u && !hc.made) { lit += t >> 31u; shifting += t >> 15u & 1u; }
+                byLayer += l == 2u;
             }
         for (const uint8_t n : seen) badTiles += n != 1u;
         for (uint32_t l = 0; l < 4u; ++l) headers += L[l * 4u] != 64u || L[l * 4u + 1u] != (L[l * 4u + 3u] + 63u) / 64u || L[l * 4u + 2u] != 1u;
@@ -1559,7 +1720,7 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
         }
         if (moves)
         {
-            most[0] = std::max(most[0], 100.0 * L[7] / tiles);
+            most[0] = std::max(most[0], 100.0 * L[hc.made ? 11 : 7] / tiles);
             most[1] = std::max(most[1], 100.0 * L[11] / tiles);
             if (p > 1u && p != hc.reset) most[2] = std::max(most[2], 100.0 * L[15] / tiles);
         }
@@ -1598,18 +1759,20 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
 
     const double gain = hudOff > 0.0 ? 100.0 * (1.0 - hudOn / hudOff) : 0.0;
     const bool ok = !badTiles && !headers && !past && !stillWrong && firstAll && forgot && most[0] > 0.0 &&
-        (!hudCount || (gain >= 40.0 && worse * 10u <= better && most[1] > 0.0));
-    std::printf("cleaner ui %-10s: pairs=%u frames=%u tiles=%u mask=%.1f%% layer=%.1f%% trial=%.1f%% | bad tiles=%llu headers=%llu past=%llu still=%llu first=%d forgot=%d"
+        (!hudCount || (gain >= (hc.map ? 25.0 : 40.0) && worse * (hc.map ? 5u : 10u) <= better && most[1] > 0.0)) && (hc.made || hc.map == (shifting != 0u));
+    std::printf("cleaner ui %-13s: pairs=%u frames=%u tiles=%u mask=%.1f%% layer=%.1f%% (%.0f%% over a light, %.0f%% moving) trial=%.1f%% | bad tiles=%llu headers=%llu past=%llu still=%llu first=%d forgot=%d"
         " | interface: off=%.1f on=%.1f (%.0f%% less), blocks better=%llu worse=%llu %s\n",
-        hc.name, pairs, hc.frames, tiles, most[0], most[1], most[2], static_cast<unsigned long long>(badTiles), static_cast<unsigned long long>(headers),
+        hc.name, pairs, hc.frames, tiles, most[0], most[1], 100.0 * double(lit) / double(std::max<uint64_t>(byLayer, 1u)), 100.0 * double(shifting) / double(std::max<uint64_t>(byLayer, 1u)),
+        most[2], static_cast<unsigned long long>(badTiles), static_cast<unsigned long long>(headers),
         static_cast<unsigned long long>(past), static_cast<unsigned long long>(stillWrong), firstAll, forgot, hudCount ? hudOff / double(hudCount) : 0.0,
         hudCount ? hudOn / double(hudCount) : 0.0, gain, static_cast<unsigned long long>(better), static_cast<unsigned long long>(worse), ok ? "OK" : "FAIL");
     std::fflush(stdout);
 
     for (int i = 0; i < 2; ++i) for (Img* im : {&masks[i], &wides[i], &ways[i], &layers[i], &frames[i]}) ctx.DestroyImg(*im);
     for (auto* v : {&on, &off}) for (auto& i : *v) ctx.DestroyImg(i);
+    for (int i = 0; i < 2; ++i) for (Img* im : {&madesRead[i], &mades[i], &madeTiles[i], &madeSmalls[i]}) ctx.DestroyImg(*im);
     ctx.DestroyImg(scenes); ctx.DestroyImg(tileMarks);
-    ctx.DestroyBuf(lists);
+    ctx.DestroyBuf(lists); ctx.DestroyBuf(madeLists);
     DestroyMotion(ctx, motion);
     DestroyMovedScene(ctx, still); DestroyMovedScene(ctx, moved);
     return ok;
@@ -1618,13 +1781,18 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
 static int RunSharpHudHarness(const VkCtx& ctx, const std::string& stockDir, const std::string& deltaDir)
 {
     using namespace VulkanPolicy;
-    // As Device::CreateSharpHudPipelines makes them, of the composition for outputs of 10 bits and of the one for 8
-    const auto load = [&](bool packed) {
+    // As Device::CreateSharpHudPipelines makes them, of the composition for outputs of 10 bits and of the one for 8, and of either model
+    const auto load = [&](bool packed, bool model16) {
         SharpHudShaders sh;
         sh.packed = packed;
+        sh.model16 = model16;
         for (uint32_t i = 0; i < kSharpHudShaders; ++i)
-            sh.all[i] = LoadShader(ctx, deltaDir + "/" + kSharpHudShaderNames[i] + ".spv", {}, packed && i <= kQuadsLayer);
-        sh.quads = LoadShader(ctx, deltaDir + "/DeltaComposeQuads.spv", {}, packed);
+        {
+            const uint32_t own = model16 ? Model16ShaderFor(i) : kModel16Shaders;
+            sh.all[i] = LoadShader(ctx, deltaDir + "/" + (own < kModel16Shaders ? kModel16ShaderNames[own] : kSharpHudShaderNames[i]) + ".spv", {}, packed && i <= kQuadsMade);
+        }
+        sh.quads = LoadShader(ctx, deltaDir + "/" + (model16 ? kModel16ShaderNames[kM16Quads] : "DeltaComposeQuads") + ".spv", {}, packed);
+        sh.flowMap = LoadShader(ctx, deltaDir + "/" + kModel16ShaderNames[kM16FlowMap] + ".spv", {}, false, kFlowMapWords * 4u);
         for (uint32_t columns = 0; columns < 2u; ++columns)
         {
             sh.map[columns] = LoadShader(ctx, deltaDir + (columns ? "/DeltaMotionMapColumns.spv" : "/DeltaMotionMap.spv"), {}, false, 204);
@@ -1637,9 +1805,9 @@ static int RunSharpHudHarness(const VkCtx& ctx, const std::string& stockDir, con
         }
         return sh;
     };
-    SharpHudShaders sh10 = load(false), sh8 = load(true);
+    SharpHudShaders sh10 = load(false, false), sh8 = load(true, false), sh16 = load(false, true), sh168 = load(true, true);
 
-    int failures = RunSharpMotion(ctx, sh10, sh8);
+    int failures = RunSharpMotion(ctx, sh10, sh8, sh16, sh168);
     std::vector<uint8_t> turns(48, 1); // turning, still and turning again
     std::fill(turns.begin() + 20, turns.begin() + 32, uint8_t(0));
     const std::vector<uint8_t> few(3, 1), twelve(12, 1);
@@ -1650,6 +1818,8 @@ static int RunSharpHudHarness(const VkCtx& ctx, const std::string& stockDir, con
         {"3x", 384, 216, 192, 108, twelve, false, true, 2u},
         {"3x_sharp", 384, 216, 192, 108, twelve, true, true, 2u},
         {"cut", 384, 216, 192, 108, std::vector<uint8_t>(18, 1), false, false, 1u, 9u},
+        {"map", 384, 216, 192, 108, turns, false, false, 1u, ~0u, false, true},
+        {"map_sharp", 384, 216, 192, 108, turns, true, true, 1u, ~0u, false, true},
         {"1080p", 1920, 1080, 960, 540, few, false, false, 1u},
         {"1440p", 2560, 1440, 1280, 720, few, true, true, 1u},
         {"8bit", 384, 216, 192, 108, twelve, false, false, 1u, ~0u, true},
@@ -1658,13 +1828,37 @@ static int RunSharpHudHarness(const VkCtx& ctx, const std::string& stockDir, con
         {"full_sharp", 384, 216, 384, 216, twelve, true, false, 1u},
         {"8bit_full", 384, 216, 384, 216, twelve, true, true, 1u, ~0u, true},
         {"odd", 401, 219, 200, 109, twelve, true, true, 1u},
+        {"dot", 384, 216, 192, 108, turns, false, false, 1u, ~0u, false, false, false, false, true},
+        {"dot_corner", 384, 224, 192, 112, turns, true, true, 1u, ~0u, false, false, false, false, true},
+        {"flow", 384, 216, 192, 108, twelve, false, false, 1u, ~0u, false, false, false, true},
+        {"16", 384, 216, 192, 108, turns, false, false, 1u, ~0u, false, false, true},
+        {"16_sharp", 384, 216, 192, 108, twelve, true, false, 1u, ~0u, false, false, true},
+        {"16_3x_sharp", 384, 216, 192, 108, twelve, true, false, 2u, ~0u, false, false, true},
+        {"16_map", 384, 216, 192, 108, turns, false, false, 1u, ~0u, false, true, true},
+        {"16_8bit", 384, 216, 192, 108, twelve, true, false, 1u, ~0u, true, false, true},
+        {"16_odd", 401, 219, 200, 109, twelve, true, false, 1u, ~0u, false, false, true},
+        {"16_flow", 384, 216, 192, 108, twelve, false, false, 1u, ~0u, false, false, true, true},
+        {"16_flow_sharp", 384, 216, 192, 108, twelve, true, false, 1u, ~0u, false, false, true, true},
+        {"16_dot", 384, 224, 192, 112, turns, true, false, 1u, ~0u, false, false, true, false, true},
+        // By the frames without interface that it makes, which is how the mod does it. The ones above are for a driver that refuses those pipelines
+        {"made", 384, 216, 192, 108, turns, false, false, 1u, ~0u, false, false, false, false, false, true},
+        {"made_sharp", 384, 216, 192, 108, twelve, true, false, 1u, ~0u, false, false, false, false, false, true},
+        {"made_3x_sharp", 384, 216, 192, 108, twelve, true, true, 2u, ~0u, false, false, false, false, false, true},
+        {"made_cut", 384, 216, 192, 108, std::vector<uint8_t>(18, 1), false, false, 1u, 9u, false, false, false, false, false, true},
+        {"made_map", 384, 216, 192, 108, turns, false, false, 1u, ~0u, false, true, false, false, false, true},
+        {"made_8bit", 384, 216, 192, 108, twelve, false, false, 1u, ~0u, true, false, false, false, false, true},
+        {"made_odd", 401, 219, 200, 109, twelve, true, true, 1u, ~0u, false, false, false, false, false, true},
+        {"made_dot", 384, 216, 192, 108, turns, false, false, 1u, ~0u, false, false, false, false, true, true},
+        {"made_1080p", 1920, 1080, 960, 540, few, false, false, 1u, ~0u, false, false, false, false, false, true},
+        {"16_made", 384, 216, 192, 108, turns, false, false, 1u, ~0u, false, false, true, false, false, true},
+        {"16_made_flow", 384, 216, 192, 108, twelve, true, false, 1u, ~0u, false, false, true, true, false, true},
     };
-    for (const auto& hc : cases) failures += !RunCleanerUiCase(ctx, hc.packed ? sh8 : sh10, hc);
-    for (SharpHudShaders* sh : {&sh10, &sh8})
+    for (const auto& hc : cases) failures += !RunCleanerUiCase(ctx, hc.model16 ? (hc.packed ? sh168 : sh16) : hc.packed ? sh8 : sh10, hc);
+    for (SharpHudShaders* sh : {&sh10, &sh8, &sh16, &sh168})
     {
         for (auto& s : sh->all) ctx.DestroyPipe(s.p);
         for (auto& of : sh->full) for (auto& s : of) ctx.DestroyPipe(s.p);
-        for (Shader* s : {&sh->quads, &sh->map[0], &sh->map[1], &sh->splat[0], &sh->splat[1]}) ctx.DestroyPipe(s->p);
+        for (Shader* s : {&sh->quads, &sh->map[0], &sh->map[1], &sh->splat[0], &sh->splat[1], &sh->flowMap}) ctx.DestroyPipe(s->p);
     }
     std::printf("SharpHud harness summary: failures=%d\n", failures);
     return failures;
@@ -1772,12 +1966,14 @@ int main(int argc, char** argv)
         std::erase_if(all, [&](const auto& b) { return std::find(bindings.begin(), bindings.end(), b.binding) != bindings.end(); });
         return all;
     };
-    // XeFG's own, by VulkanPolicy::kOpticalModes: no depth for motion vectors of the output's size, and an image less for 8-bit outputs
+    // XeFG's own, by VulkanPolicy::kOpticalModes: no depth for motion vectors of the output's size, and an image less for 8-bit outputs.
+    // Model 16's has the depth and the noise one further, and the flow that was moved to the time of the frame
     std::map<uint32_t, Pipe> stock;
     for (const auto& m : VulkanPolicy::kOpticalModes)
     {
         auto bindings = m.composition ? bStock7475 : bWarpAll;
-        if (m.full) bindings = without(bindings, {5u});
+        if (m.full || m.model16) bindings = without(bindings, {5u});
+        if (m.model16) { bindings.push_back(B(7, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)); bindings.push_back(B(9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)); }
         if (m.packed) bindings = without(bindings, {m.composition ? 4u : 68u});
         stock[m.program] = ctx.CreatePipeline(stockDir + "/" + std::to_string(m.program) + ".spv", bindings, m.composition ? 72 : 204);
     }
@@ -1794,6 +1990,18 @@ int main(int argc, char** argv)
     auto pMapFull      = ctx.CreatePipeline(deltaDir + "/DeltaMotionMapOthers.spv", bMotionMap, 204, {0u, 1u, 0u});
     auto pComposeMap8  = ctx.CreatePipeline(deltaDir + "/DeltaComposeMap.spv", bComposeMap, 192, {}, true);
     auto pComposeQds8  = ctx.CreatePipeline(deltaDir + "/DeltaComposeQuads.spv", bComposeQuads, 192, {}, true);
+    // And for model 16
+    const std::vector<VkDescriptorSetLayoutBinding> bFlowMap = {
+        B(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER), B(9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER), B(80, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+    };
+    const auto model16 = [&](uint32_t shader, const std::vector<VkDescriptorSetLayoutBinding>& bindings, uint32_t push, bool anyFormat = false) {
+        return ctx.CreatePipeline(deltaDir + "/" + VulkanPolicy::kModel16ShaderNames[shader] + ".spv", bindings, push, {}, anyFormat);
+    };
+    auto pFlowMap      = model16(VulkanPolicy::kM16FlowMap, bFlowMap, VulkanPolicy::kFlowMapWords * 4u);
+    auto pWarpMap16    = model16(VulkanPolicy::kM16Warp, bWarpMap, 128);
+    auto pWarpMap16Hdr = model16(VulkanPolicy::kM16WarpHdr, bWarpMap, 128);
+    auto pComposeMap16 = model16(VulkanPolicy::kM16Compose, bComposeMap, 192), pComposeMap168 = model16(VulkanPolicy::kM16Compose, bComposeMap, 192, true);
+    auto pComposeQds16 = model16(VulkanPolicy::kM16Quads, bComposeQuads, 192), pComposeQds168 = model16(VulkanPolicy::kM16Quads, bComposeQuads, 192, true);
 
     std::vector<SceneDesc> scenes = {
         {"sdr_t50",        101, 320, 180, 160, 90, 0, 0.5f,          0.03f, 1.0f,  0.20f, -0.20f, 0, 0},
@@ -1835,6 +2043,24 @@ int main(int argc, char** argv)
         {"odd_full",       317, 333, 187, 333, 187, 0, 0.5f,         0.05f, 1.5f,  0.20f, -0.20f, 0, 0, 7430},
         {"1366x768",       318, 1366, 768, 683, 384, 0, 0.5f,        0.03f, 1.5f,  0.10f, -0.10f, 0, 0},
         {"8bit_1080p",     319, 1920, 1080, 960, 540, 0, 0.5f,       0.03f, 1.0f,  0.10f, -0.10f, 0, 0, 7444},
+        // Model 16
+        {"16",             401, 320, 180, 160, 90, 0, 0.5f,          0.05f, 1.5f,  0.20f, -0.20f, 0, 0, 7472},
+        {"16_t25",         402, 320, 180, 160, 90, 0, 0.25f,         0.05f, 3.0f, -0.10f,  0.20f, 1, 0, 7472},
+        {"16_t33_hdr",     403, 320, 180, 160, 90, 1, 1.0f / 3.0f,   0.15f, 1.5f,  0.10f,  0.10f, 0, 0, 7472},
+        {"16_t83",         404, 320, 180, 160, 90, 0, 5.0f / 6.0f,   0.05f, 2.0f, -0.20f,  0.10f, 0, 0, 7472},
+        {"16_hud2",        405, 320, 180, 160, 90, 0, 0.5f,          0.05f, 1.5f,  0.10f, -0.10f, 2, 0, 7472},
+        {"16_hud4",        406, 320, 180, 160, 90, 0, 0.5f,          0.05f, 1.5f,  0.10f, -0.10f, 4, 0, 7472},
+        {"16_debug",       407, 320, 180, 160, 90, 0, 0.5f,          0.05f, 1.5f,  0.10f, -0.10f, 0, 1, 7472},
+        {"16_normal",      408, 320, 180, 160, 90, 0, 0.75f,         0.15f, 1.5f,  0.20f, -0.20f, 0, 0, 7445},
+        {"16_normal_hdr",  409, 320, 180, 160, 90, 1, 0.25f,         0.15f, 1.5f, -0.20f,  0.15f, 0, 0, 7445},
+        {"16_8bit",        410, 320, 180, 160, 90, 0, 0.5f,          0.05f, 1.5f,  0.20f, -0.20f, 0, 0, 7440},
+        {"16_8bit_hud4",   411, 320, 180, 160, 90, 0, 0.25f,         0.05f, 1.5f,  0.10f, -0.10f, 4, 0, 7440},
+        {"16_8bit_normal", 412, 320, 180, 160, 90, 0, 0.67f,         0.15f, 1.5f,  0.20f, -0.20f, 0, 0, 7478},
+        {"16_odd",         413, 333, 187, 160, 90, 0, 0.5f,          0.05f, 1.5f,  0.20f, -0.20f, 0, 0, 7472},
+        {"16_odd_8bit",    414, 333, 187, 160, 90, 0, 0.25f,         0.05f, 1.5f,  0.20f, -0.20f, 0, 0, 7440},
+        {"16_ratio_15",    415, 960, 540, 640, 360, 0, 0.5f,         0.03f, 3.0f,  0.0f,   0.0f,  0, 0, 7472},
+        {"16_1440p",       416, 2560, 1440, 1280, 720, 0, 1.0f / 3.0f, 0.03f, 1.0f, -0.10f, 0.10f, 0, 0, 7472},
+        {"16_8bit_1080p",  417, 1920, 1080, 960, 540, 0, 0.5f,       0.03f, 1.0f,  0.10f, -0.10f, 0, 0, 7440},
     };
     if (fullRes)
     {
@@ -1856,15 +2082,16 @@ int main(int argc, char** argv)
         const auto& mode = *std::find_if(VulkanPolicy::kOpticalModes.begin(), VulkanPolicy::kOpticalModes.end(), [&](const auto& m) { return m.program == sc.warp; });
         const Pipe &pStockWarp = stock.at(mode.program), &pStockCompose = stock.at(mode.packed ? 7468u : 7475u);
         const Pipe &pMap = mode.full ? pMapFull : mode.normal ? pMapNormal : pMotionMap;
-        const Pipe &pMapCompose = mode.packed ? pComposeMap8 : pComposeMap, &pQuads = mode.packed ? pComposeQds8 : pComposeQds;
+        const Pipe &pMapCompose = mode.model16 ? (mode.packed ? pComposeMap168 : pComposeMap16) : mode.packed ? pComposeMap8 : pComposeMap;
+        const Pipe &pQuads = mode.model16 ? (mode.packed ? pComposeQds168 : pComposeQds16) : mode.packed ? pComposeQds8 : pComposeQds;
         const VkFormat colour = !mode.packed ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : sc.seed & 1u ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
         const auto compare = [&](const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) { return mode.packed ? CompareRgba8(a, b) : CompareRgb10A2(a, b); };
         const uint32_t fW = std::max(4u, W / 4u), fH = std::max(4u, H / 4u);
-        const uint32_t fPitch = fW;
+        const uint32_t fPitch = fW + (mode.model16 ? 1u + sc.seed % 5u : 0u);
         const uint32_t mW = sc.mW, mH = sc.mH;
 
-        // Buffers matching VkWarpCompare binary layouts for 7423
-        std::vector<uint32_t> fdData(size_t(fW) * fH * 2u);
+        // Buffers matching VkWarpCompare binary layouts for 7423. Behind the cells of a row is something else
+        std::vector<uint32_t> fdData(size_t(fPitch) * fH * 2u, 0x7BFFE3FFu);
         for (uint32_t y = 0; y < fH; ++y)
         {
             for (uint32_t x = 0; x < fW; ++x)
@@ -1873,10 +2100,20 @@ int main(int argc, char** argv)
                 const float fb = sc.amp * 0.7f * std::cos(float(y) * 0.13f);
                 const uint16_t a = FloatToHalf(fa), na = FloatToHalf(-fa);
                 const uint16_t b = FloatToHalf(fb), nb = FloatToHalf(-fb);
-                const size_t idx = (size_t(y) * fW + x) * 2u;
+                const size_t idx = (size_t(y) * fPitch + x) * 2u;
                 fdData[idx + 0] = uint32_t(na) | (uint32_t(b) << 16);
                 fdData[idx + 1] = uint32_t(a)  | (uint32_t(nb) << 16);
             }
+        }
+        // Model 16: the flow moved to the time of the frame, in cells. On some of them nothing lands
+        std::vector<uint32_t> movedData(mode.model16 ? size_t(fW) * fH * 2u : 0u);
+        for (size_t i = 0; i < movedData.size() / 2u; ++i)
+        {
+            const float x = float(i % fW), y = float(i / fW);
+            if (u01(rng) < 0.3f) continue;
+            const uint32_t key = 0x80000000u | (uint32_t(i * 7u) & 0x7FFFu) << 16;
+            movedData[i] = key | FloatToHalf(sc.amp * 0.6f * std::sin(x * 0.1f + y * 0.05f));
+            movedData[movedData.size() / 2u + i] = u01(rng) < 0.02f ? 0u : (key | FloatToHalf(sc.amp * 0.3f * std::cos(y * 0.13f)));
         }
         const size_t mPlane = size_t(mW) * mH;
         std::vector<uint32_t> sdData(mPlane * 2u);
@@ -1922,6 +2159,13 @@ int main(int argc, char** argv)
         Buf d18   = ctx.CreateBuf(d18Data.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         Buf d19   = ctx.CreateBuf(d19Data.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         Buf d20   = ctx.CreateBuf(d20Data.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        Buf movedBuf, flowMapBuf;
+        if (mode.model16)
+        {
+            movedBuf = ctx.CreateBuf(movedData.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            ctx.UploadBuf(movedBuf, movedData.data(), movedData.size() * 4u);
+            flowMapBuf = ctx.CreateBuf(VulkanPolicy::FlowMapBytes(fW, fH), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        }
         ctx.UploadBuf(fdBuf, fdData.data(), fdData.size() * 4u);
         ctx.UploadBuf(sdBuf, sdData.data(), sdData.size() * 4u);
         ctx.UploadBuf(wUbo, wBufData.data(), wBufData.size() * 4u);
@@ -2009,8 +2253,9 @@ int main(int argc, char** argv)
         w[48] = sc.hdr;
         w[49] = mode.full && (sc.seed & 1u) ? 1u : 0u;
         w[50] = FloatBits(sc.t);
+        if (mode.model16) { w[47] = sc.hdr; w[48] = 0u; w[49] = FloatBits(sc.t); w[50] = FloatBits(4.0f); }
         uint32_t ours[51]; // what CommandList::TryCommitOpticalComposition gives the kernels of it
-        VulkanPolicy::OpticalWarpWords(w, mode.full, ours);
+        VulkanPolicy::OpticalWarpWords(w, mode.full, ours, mode.model16);
 
         uint32_t c[18]{};
         c[8] = 0; c[9] = 0; c[12] = W; c[13] = H;
@@ -2025,7 +2270,8 @@ int main(int argc, char** argv)
 
         auto bindWarp = [&](VkDescriptorSet ds, const Img& netOut, bool includeOpt, bool includeMotion, bool isMap) {
             std::vector<VkWriteDescriptorSet> ws;
-            VkDescriptorBufferInfo biFd{fdBuf.buf, 0, fdBuf.size}, biSd{sdBuf.buf, 0, sdBuf.size};
+            const Buf& flow = isMap && mode.model16 ? flowMapBuf : fdBuf;
+            VkDescriptorBufferInfo biFd{flow.buf, 0, flow.size}, biSd{sdBuf.buf, 0, sdBuf.size}, biMoved{movedBuf.buf, 0, movedBuf.size};
             VkDescriptorBufferInfo biW{wUbo.buf, 0, wUbo.size}, biS{sUbo.buf, 0, sUbo.size}, biB{bUbo.buf, 0, bUbo.size};
             VkDescriptorImageInfo iiA{VK_NULL_HANDLE, imgA.view, VK_IMAGE_LAYOUT_GENERAL};
             VkDescriptorImageInfo iiB{VK_NULL_HANDLE, imgB.view, VK_IMAGE_LAYOUT_GENERAL};
@@ -2055,9 +2301,11 @@ int main(int argc, char** argv)
             addI(2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiA);
             addI(3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiB);
             addI(4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiMv);
-            if (!isMap && !mode.full) addI(5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiDp);
+            const uint32_t further = !isMap && mode.model16 ? 1u : 0u;
+            if (!isMap && !mode.full) addI(5u + further, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiDp);
             if (!isMap) { addB(8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &biSd); }
-            addI(6, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiNs);
+            if (further) addB(9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &biMoved);
+            addI(6u + further, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiNs);
             if (isMap) { addI(27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiM0); addI(28, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &iiM1); }
             addI(64, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &iiU0);
             if (includeOpt) { addI(65, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &iiU1); addI(66, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &iiU2); }
@@ -2088,7 +2336,8 @@ int main(int argc, char** argv)
         auto bindCompose = [&](VkDescriptorSet ds, const Img& outImg, int kind) {
             std::vector<VkWriteDescriptorSet> ws;
             VkDescriptorBufferInfo bi18{d18.buf, 0, d18.size}, bi19{d19.buf, 0, d19.size}, bi20{d20.buf, 0, d20.size};
-            VkDescriptorBufferInfo biFd{fdBuf.buf, 0, fdBuf.size};
+            const Buf& flow = mode.model16 ? flowMapBuf : fdBuf;
+            VkDescriptorBufferInfo biFd{flow.buf, 0, flow.size};
             VkDescriptorImageInfo iiNet{VK_NULL_HANDLE, imgUnet.view, VK_IMAGE_LAYOUT_GENERAL};
             VkDescriptorImageInfo iiO1{VK_NULL_HANDLE, optA.view, VK_IMAGE_LAYOUT_GENERAL};
             VkDescriptorImageInfo iiO2{VK_NULL_HANDLE, optB.view, VK_IMAGE_LAYOUT_GENERAL};
@@ -2151,6 +2400,16 @@ int main(int argc, char** argv)
             dsCompose = ctx.AllocSet(pCompose.dsl);    bindCompose(dsCompose, outTest, 1);
         }
         auto dsMap      = ctx.AllocSet(pMap.dsl);        bindMapPass(dsMap);
+        VkDescriptorSet dsFlowMap = VK_NULL_HANDLE;
+        if (mode.model16)
+        {
+            dsFlowMap = ctx.AllocSet(pFlowMap.dsl);
+            const VkDescriptorBufferInfo of[3] = {{fdBuf.buf, 0, fdBuf.size}, {movedBuf.buf, 0, movedBuf.size}, {flowMapBuf.buf, 0, flowMapBuf.size}};
+            VkWriteDescriptorSet ws[3]{};
+            for (uint32_t i = 0; i < 3u; ++i)
+                ws[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dsFlowMap, bFlowMap[i].binding, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &of[i]};
+            vkUpdateDescriptorSets(ctx.device, 3, ws, 0, nullptr);
+        }
         auto dsWarpMap  = ctx.AllocSet(pWarpMap.dsl);    bindWarp(dsWarpMap, netInTest, false, false, true);
         auto dsCompMap  = ctx.AllocSet(pMapCompose.dsl); bindCompose(dsCompMap, outTest, 2);
         auto dsCompQds  = ctx.AllocSet(pQuads.dsl);      bindCompose(dsCompQds, outTest, 3);
@@ -2193,11 +2452,24 @@ int main(int argc, char** argv)
         // 2. DeltaMotionMap -> DeltaWarpMap[Hdr] -> DeltaComposeMapRounded (single CB; 2 consecutive frames on sdr_t50)
         uint32_t pcWarpMap[32]{};
         uint32_t pcCompMap[48]{};
+        uint32_t pcQuads[48]{};
+        uint32_t pcFlowMap[VulkanPolicy::kFlowMapWords]{};
+        uint32_t gxFlow = 0, gyFlow = 0;
         VulkanPolicy::PackMapWarpConstants(ours, pcWarpMap);
         VulkanPolicy::PackOpticalComposeMapConstants(c, ours, pcCompMap);
-        // The rounding is that of images of 10 bits
-        const Pipe& pRounded = mode.packed ? pMapCompose : pComposeRnd;
-        const auto& activeWarpMap = sc.hdr ? pWarpMapHdr : pWarpMap;
+        if (mode.model16)
+        {
+            VulkanPolicy::PackFlowMapConstants(ours, pcFlowMap);
+            VulkanPolicy::FlowMapGroups(fW, fH, gxFlow, gyFlow);
+            VulkanPolicy::PackFlowMapReader(ours, pcWarpMap + 8, pcWarpMap + 12);
+            VulkanPolicy::PackFlowMapReader(ours, pcCompMap + 24, pcCompMap + 28);
+            PackOwn(c, ours, true, pcQuads);
+        }
+        else
+            std::memcpy(pcQuads, pcCompMap, sizeof(pcQuads));
+        // The rounding is that of images of 10 bits, and only for model 18
+        const Pipe& pRounded = mode.packed || mode.model16 ? pMapCompose : pComposeRnd;
+        const auto& activeWarpMap = mode.model16 ? (sc.hdr ? pWarpMap16Hdr : pWarpMap16) : sc.hdr ? pWarpMapHdr : pWarpMap;
         ctx.Submit([&](VkCommandBuffer cmd) {
             const int frames = twoFramesSharedMap ? 2 : 1;
             for (int f = 0; f < frames; ++f)
@@ -2207,6 +2479,11 @@ int main(int argc, char** argv)
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pMap.layout, 0, 1, &dsMap, 0, nullptr);
                 vkCmdPushConstants(cmd, pMap.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 204, ours);
                 vkCmdDispatch(cmd, gxMap, gyMap, 1);
+                if (mode.model16)
+                {
+                    Bind(cmd, pFlowMap, dsFlowMap, pcFlowMap, sizeof(pcFlowMap));
+                    vkCmdDispatch(cmd, gxFlow, gyFlow, 1);
+                }
                 VkCtx::ComputeBarrier(cmd);
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, activeWarpMap.pipe);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, activeWarpMap.layout, 0, 1, &dsWarpMap, 0, nullptr);
@@ -2250,17 +2527,19 @@ int main(int argc, char** argv)
         totalGe2 += imgMapDiff.ge2Pixels;
 
         // 4. DeltaComposeQuads vs DeltaComposeMap (must be exact: 0 diff)
-        ImgDiff imgQuadDiff{};
+        ImgDiff imgQuadDiff{}, quadStockDiff{};
         const bool quadOk = VulkanPolicy::OpticalComposeQuadAllowed(c[14], c[15], W, H, true);
         if (quadOk)
         {
             ctx.Submit([&](VkCommandBuffer cmd) {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pQuads.pipe);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pQuads.layout, 0, 1, &dsCompQds, 0, nullptr);
-                vkCmdPushConstants(cmd, pQuads.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 192, pcCompMap);
+                vkCmdPushConstants(cmd, pQuads.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 192, pcQuads);
                 vkCmdDispatch(cmd, gxQuad, gyQuad, 1);
             });
-            imgQuadDiff = compare(mapUnroundedImg, ctx.ReadbackImgU32(outTest, size_t(W) * H));
+            const auto image = ctx.ReadbackImgU32(outTest, size_t(W) * H);
+            imgQuadDiff = compare(mapUnroundedImg, image);
+            quadStockDiff = compare(refImg, image);
             worstQuads = std::max(worstQuads, imgQuadDiff.maxDiff);
         }
 
@@ -2268,7 +2547,8 @@ int main(int argc, char** argv)
         const bool pass = (u0MotionDiff == 0) && (imgMotionDiff.maxDiff <= 1) && (imgMotionDiff.ge2Pixels == 0) &&
                           (imgMotionDiff.diffPixels * 10000u <= imgMotionDiff.totalPixels) && // same math: a stray pixel at most
                           (u0MapDiff.maxByteDiff <= 1) && (u0MapPct < 0.5) && (imgRndDiff.maxDiff <= maxDiff) &&
-                          (imgMapDiff.maxDiff <= maxDiff) && (!quadOk || imgQuadDiff.maxDiff == 0);
+                          (imgMapDiff.maxDiff <= maxDiff) && (quadStockDiff.maxDiff <= maxDiff) &&
+                          (imgQuadDiff.maxDiff == 0 || (mode.model16 && imgQuadDiff.maxDiff == 1 && imgQuadDiff.diffPixels * 1000u <= imgQuadDiff.totalPixels));
         if (!pass) ++failures;
 
         const double mapPct = 100.0 * double(imgMapDiff.diffPixels) / double(std::max<uint64_t>(1, imgMapDiff.totalPixels));
@@ -2278,7 +2558,7 @@ int main(int argc, char** argv)
                     static_cast<unsigned long long>(imgMotionDiff.diffPixels),
                     u0MapDiff.maxByteDiff, u0MapPct, imgRndDiff.maxDiff,
                     imgMapDiff.maxDiff, mapPct, static_cast<unsigned long long>(imgMapDiff.ge2Pixels),
-                    quadOk ? (imgQuadDiff.maxDiff == 0 ? "exact" : "DIFF") : "skip",
+                    !quadOk ? "skip" : imgQuadDiff.maxDiff == 0 ? "exact" : ("max=" + std::to_string(imgQuadDiff.maxDiff) + " px=" + std::to_string(imgQuadDiff.diffPixels)).c_str(),
                     past ? (" past the edge: " + std::to_string(past) + " words of the network's input").c_str() : "",
                     pass ? "OK" : "FAIL");
 
@@ -2286,7 +2566,7 @@ int main(int argc, char** argv)
         for (Img* im : {&imgA, &imgB, &imgUi, &imgMv, &imgDepth, &imgNoise, &imgUnet,
                         &netInStock, &netInTest, &optA, &optB, &warpA, &warpB, &map0, &map1, &outStock, &outTest})
             ctx.DestroyImg(*im);
-        for (Buf* b : {&fdBuf, &sdBuf, &wUbo, &sUbo, &bUbo, &d18, &d19, &d20})
+        for (Buf* b : {&fdBuf, &movedBuf, &flowMapBuf, &sdBuf, &wUbo, &sUbo, &bUbo, &d18, &d19, &d20})
             ctx.DestroyBuf(*b);
     };
 
@@ -2301,7 +2581,8 @@ int main(int argc, char** argv)
                 static_cast<unsigned long long>(totalGe2));
 
     for (Pipe* p : {&pWarpMotion, &pMotionMap, &pWarpMap, &pWarpMapHdr, &pCompose, &pComposeMap, &pComposeRnd, &pComposeQds,
-                    &pMapNormal, &pMapFull, &pComposeMap8, &pComposeQds8})
+                    &pMapNormal, &pMapFull, &pComposeMap8, &pComposeQds8, &pFlowMap, &pWarpMap16, &pWarpMap16Hdr, &pComposeMap16, &pComposeMap168,
+                    &pComposeQds16, &pComposeQds168})
         ctx.DestroyPipe(*p);
     for (auto& [program, pipe] : stock) ctx.DestroyPipe(pipe);
     ctx.Shutdown();

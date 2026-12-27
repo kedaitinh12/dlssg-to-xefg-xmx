@@ -3,17 +3,35 @@
 #include "WarpTurn.hlsli"
 Texture2D<float4> Frame : register(t0);
 Texture2D<float> Wide : register(t1); // WarpHold.hlsl
+Texture2D<float4> Newer : register(t2); // the game's own pictures, that the frame is between
+Texture2D<float4> Older : register(t3);
 SamplerState Linear : register(s0);
 cbuffer Constants : register(b0)
 {
     float2 size;
-    float2 unused;
+    float2 real;    // whether there are those two. 2: without the interface
     float4 turn;
     float focal;
-    float3 unused2;
+    float3 unused;
+    float4 toNewer; // from the frame's view to theirs, for Turned()
+    float4 toOlder;
+    float4 beyond;  // the pixels that they have past the frame's edges: to the left, above, to the right, below
 };
 
-float Held(float2 at) { return smoothstep(0.35, 0.65, Wide.SampleLevel(Linear, at / size, 0)); }
+bool Inside(float2 at) { return all(at >= 0.5) && all(at <= size - 0.5); }
+float Held(float2 at) { return all(at >= 0.0) && all(at <= size) ? smoothstep(0.35, 0.65, Wide.SampleLevel(Linear, at / size, 0)) : 0.0; }
+
+// What the game's own pictures have at a place of the frame, or past its edge. a = 0: nothing, or the interface is there
+float4 Real(float2 at)
+{
+    const float2 p = at - size * 0.5;
+    const float2 a = Turned(p, toNewer, focal) + size * 0.5, b = Turned(p, toOlder, focal) + size * 0.5;
+    if (real.x != 0.0 && Inside(a) && (real.x > 1.5 || Held(a) < 0.5))
+        return float4(Newer.SampleLevel(Linear, a / size, 0).rgb, 1.0);
+    if (real.y != 0.0 && Inside(b) && (real.y > 1.5 || Held(b) < 0.5))
+        return float4(Older.SampleLevel(Linear, b / size, 0).rgb, 1.0);
+    return 0.0;
+}
 
 // Catmull-Rom in five bilinear samples, kept to what the four pixels around the place have
 float3 Sharp(float2 at)
@@ -37,10 +55,10 @@ float4 Picture(float2 at)
     const float2 p = at - size * 0.5;
     float2 s = Turned(p, turn, focal) - p;
 
-    // Beyond the edge there is no picture: towards it the frame is stretched instead, more and more of it over a strip that is wide enough for
-    // nothing to be folded over
-    const float2 room = s > 0.0 ? size - at : at;
-    s *= smoothstep(0.0, 1.0, room / max(abs(s) * 4.0, size * 0.12));
+    // Beyond the frame's edge there is what the game's own pictures have. Where that ends as well there is no picture: towards it the frame is
+    // stretched instead, more and more of it over a strip that is wide enough for nothing to be folded over
+    const float2 room = s > 0.0 ? size - at : at, lacks = max(abs(s) - (s > 0.0 ? beyond.zw : beyond.xy), 0.0);
+    s -= sign(s) * lacks * (1.0 - smoothstep(0.0, 1.0, room / max(lacks * 4.0, size * 0.12)));
 
     // What is held stays, and isn't taken for what is behind it either
     s *= 1.0 - Held(at);
@@ -53,7 +71,14 @@ float4 Picture(float2 at)
         [unroll] for (int i = 0; i < 4; ++i)
             if (Held(at + s * share) > 0.5)
                 share -= 0.25;
-        color = float4(Sharp(at + s * share), 1.0);
+        const float2 from = at + s * share, rim = min(from, size - from);
+        color = float4(Sharp(from), 1.0);
+        const float within = min(rim.x, rim.y); // the frame's last pixels go over into the picture
+        if (within < 4.0)
+        {
+            const float4 other = Real(from);
+            color.rgb = lerp(color.rgb, other.rgb, other.a * saturate(1.0 - within / 4.0));
+        }
     }
     return color;
 }

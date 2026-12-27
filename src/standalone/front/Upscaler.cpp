@@ -10,17 +10,22 @@
 namespace xemfg_standalone
 {
 
-void Upscaler::Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t dlssPreset) noexcept
+void Upscaler::Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t dlssPreset, uint32_t sharpness, SrExtras extras) noexcept
 {
 	Close();
 	device = d;
 	folder = std::move(dlls);
-	Select(wanted, dlssPreset);
+	Select(wanted, dlssPreset, sharpness, extras);
 }
 
 void Upscaler::Close() noexcept
 {
 	backend.reset();
+	sharpener.reset();
+	steadier.reset();
+	dull = shaky = false;
+	steadied = hasty = 0u;
+	last = 0u;
 	retired.clear();
 	made = Sr::Off;
 	instead.clear();
@@ -28,15 +33,65 @@ void Upscaler::Close() noexcept
 	std::fill(std::begin(before), std::end(before), 0u);
 }
 
-void Upscaler::Retire() noexcept
+void Upscaler::Retire(std::shared_ptr<void> old) noexcept
 {
-	if (backend)
-		retired.emplace_back(std::move(backend), calls + kFramesInFlight);
-	backend = nullptr;
+	if (old)
+		retired.emplace_back(std::move(old), calls + kFramesInFlight);
 }
 
-uint32_t Upscaler::Run(const OptiUpscale& u, std::string& why)
+void Upscaler::Sharpen(const OptiUpscale& u)
 {
+	const uint32_t wanted = sharp.load(std::memory_order_relaxed);
+	if (wanted == 0u || dull)
+		return;
+	if (sharpener && !sharpener->Fits(u))
+		Retire(std::move(sharpener));
+	std::string why;
+	if (!sharpener && !(sharpener = MakeSharpener(device, u, why)))
+	{
+		dull = true;
+		FrontLog("super resolution: without sharpening, %s", why.c_str());
+		return;
+	}
+	sharpener->Strength(static_cast<float>(wanted) / 100.0f);
+	sharpener->Record(u, why);
+}
+
+// For the passes around the upscaler, when one is asked for. Null: without them
+SrSteadier* Upscaler::Steadier(const OptiUpscale& u, const SrExtras& extras)
+{
+	if (!extras.Any() || shaky)
+		return nullptr;
+	++steadied;
+	if (steadier && !steadier->Fits(u))
+	{
+		Retire(std::move(steadier));
+		// All that it has is made anew then. Each time for a game that draws another size in nearly every frame, that is slower than it is worth
+		hasty = steadied < 30u ? hasty + 1u : 0u;
+		steadied = 0u;
+		if (hasty >= 4u)
+		{
+			shaky = true;
+			FrontLog("super resolution: its trails and blinking dots stay, the game draws another size too often");
+			return nullptr;
+		}
+	}
+	std::string why;
+	if (!steadier && !(steadier = MakeSteadier(device, u, why)))
+	{
+		shaky = true;
+		FrontLog("super resolution: its trails and blinking dots stay, %s", why.c_str());
+	}
+	return steadier.get();
+}
+
+uint32_t Upscaler::Run(const OptiUpscale& asIs, std::string& why)
+{
+	OptiUpscale u = asIs;
+	const uint64_t now = GetTickCount64();
+	if (last != 0u && now - last > kPauseMs)
+		u.flags |= OptiUpscale_Reset; // a menu or a loading screen was in between
+	last = now;
 	++calls;
 	std::erase_if(retired, [&](const auto& r) { return calls >= r.second; });
 	if (!device || !u.commandList || !u.color.resource || !u.depth.resource || !u.motion.resource || !u.output.resource || u.renderWidth == 0u || u.renderHeight == 0u ||
@@ -57,16 +112,21 @@ uint32_t Upscaler::Run(const OptiUpscale& u, std::string& why)
 	std::copy(sizes, sizes + 4, before);
 	const uint32_t dlssPreset = wanted == Sr::Dlss ? preset.load(std::memory_order_relaxed) : 0u;
 	if (backend && (made != wanted || madePreset != dlssPreset || !backend->Fits(u)))
-		Retire();
+		Retire(std::move(backend));
 	if (!backend)
 	{
 		std::string reason;
+#ifdef _WIN64
 		if (wanted == Sr::Xess)
 			backend = MakeXess(device, u, folder, reason);
 		else if (wanted == Sr::Fsr)
 			backend = MakeFsr(device, u, folder, sizesChange, reason);
 		else if (wanted == Sr::Dlss)
 			backend = MakeDlss(device, u, folder, dlssPreset, reason);
+#else
+		if (wanted != Sr::Ditto)
+			reason = "its maker has no 32-bit dll, and this game is 32-bit";
+#endif
 		if (reason != instead && !reason.empty())
 			FrontLog("super resolution: %s: %s. DittoSR does it instead", NameOf(wanted), reason.c_str());
 		instead = reason;
@@ -90,7 +150,21 @@ uint32_t Upscaler::Run(const OptiUpscale& u, std::string& why)
 		std::fprintf(f, "%.4f,%.4f\n", u.jitterX, u.jitterY);
 		std::fclose(f);
 	}
-	return backend->Record(u, why);
+	const SrExtras extras{ trails.load(std::memory_order_relaxed), (std::min)(steady.load(std::memory_order_relaxed), 100u) };
+	SrSteadier* const around = Steadier(u, extras);
+	OptiUpscale given = u;
+	if (around && extras.trails)
+		around->Before(given);
+	const uint32_t result = backend->Record(given, why);
+	if (result == OptiUpscaleResult_Evaluated)
+	{
+		if (around)
+			around->Behind(u, extras.trails, static_cast<float>(extras.steady) / 100.0f);
+		Sharpen(u);
+	}
+	if (around)
+		around->Next();
+	return result;
 }
 
 uint32_t Upscaler::Upscale(void* context, const OptiUpscale* upscale, OptiUpscaleInfo* info)

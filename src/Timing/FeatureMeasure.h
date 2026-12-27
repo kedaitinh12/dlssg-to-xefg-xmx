@@ -37,6 +37,7 @@ struct SessionMeta
 	uint32_t mult{ 0u };
 	uint32_t width{ 0u };
 	uint32_t height{ 0u };
+	uint64_t card{ 0u }; // the graphics card's LUID, 0: not known
 };
 
 struct UiStatus
@@ -83,6 +84,7 @@ bool WantsRealFrames() noexcept;
 
 // The user-mode driver version of a D3D12 device's adapter ("a.b.c.d"), looked up once. "unknown" if DXGI doesn't say.
 std::string DriverVersion(ID3D12Device* device);
+uint64_t CardOf(ID3D12Device* device) noexcept; // SessionMeta::card
 
 // Real-frame boundary hook (frameIndex == 1 / first evaluate of a real frame), before recording any commands.
 void OnRealFrame(Route route, const xefg_ab::FeatureFrameInfo& info, const SessionMeta& meta) noexcept;

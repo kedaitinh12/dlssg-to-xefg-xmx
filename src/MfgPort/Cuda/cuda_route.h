@@ -74,8 +74,16 @@ void SetAbPairState(bool active, bool launchCuda,
 // has not hooked it yet. No-op for a table that is already hooked.
 void Adopt(ID3D12GraphicsCommandList* list) noexcept;
 // Scopes one XeFG::Execute call on the calling thread so HookSetPipelineState swaps padded splat PSOs only during active evals.
-void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat) noexcept;
+// context: XeFG's, whose weights the U-Net's chain keeps repacked (nullptr: no chain in this Execute)
+void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat, const void* context = nullptr) noexcept;
 void EndEval() noexcept;
+// For what is put over this route's hooks after BeginEval: from here on it times the passes of this Execute, if any are timed, and not this route.
+void HandOverPassTiming(void*& user, AbPassBeginFn& beginPass, AbPassEndFn& endPass) noexcept;
+// The U-Net as one chain of kernels in buffers of its own (CudaChain.h), OptiScaler.ini CudaChain: "off", "starting",
+// "checking", "on (sm_120)" or "off: " and the reason
+std::string ChainStatus();
+// The layers' own kernels for a while, with the chain kept ready (the menu's measurement)
+void SetChainMeasureSuspended(bool off) noexcept;
 
 // P2 (7b98268): process-wide counter for this mod's own XeFG Init / BuildPipelines windows.
 // PSO recognition runs only while the counter is > 0 so a second libxess_fg.dll or external caller

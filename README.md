@@ -138,6 +138,19 @@ tab says `Vulkan models: 83 programs`, or `Vulkan models: not installed` without
 `tools/InspectMfgUnlockerAsi.py MFGUnlocker.asi` says whether an asi has what this dll relies on. The models are Intel derived
 program data, so they aren't in the repository, see [NOTICE.md](NOTICE.md).
 
+### Proton: Direct3D 12 games with vkd3d-proton 3.2
+
+With model 16, a Direct3D 12 game under Proton has its frames generated in vkd3d-proton's own Vulkan command buffer. From version 3.2 on,
+vkd3d-proton binds the game's descriptors another way (`VK_EXT_descriptor_heap`), and the game could crash or hang after a generated frame. The
+mod now makes vkd3d-proton bind them again. This has not been confirmed on a Linux machine yet. If a game still crashes, start it with
+
+```
+VKD3D_CONFIG=no_descriptor_heap %command%
+```
+
+or, to keep the frame generation off vkd3d-proton's Vulkan device altogether, with `XEFG_VKD3D_INTEROP=0 %command%`, and send the log of both. The
+line `vkd3d_interop` in it says whether vkd3d-proton uses the extension (`descriptor_heap`).
+
 ### Choosing the model
 
 The tab's network path picks the model on Vulkan too, and XeFG's context is created again when it changes:
@@ -222,6 +235,41 @@ Loaded by OptiScaler from `custom\<name>\dlssg`, the dll adds a **dlssg-to-xefg*
 and its settings, kept in `[Plugin.<name>]` of `OptiScaler.ini`. Its **Vulkan** block shows the runtime's state (idle, ready, active
 or unavailable and why), the hooks, and the Vulkan models found next to the dll.
 
+### Ray reconstruction for Radeon
+
+In DX12 games with DLSS Ray Reconstruction, **FSR Ray Regeneration (Experimental, DX12, RX 9000)** under *Ray reconstruction*
+(`RayReconstruction=true`) lets AMD's denoiser take the noise out of the ray tracing, and FSR upscales the picture then. It is off until you turn it on.
+It has only been run on Windows' software renderer with stand-ins for AMD's dlls, never on a Radeon.
+
+- It needs an RX 9000, a driver that has FSR Ray Regeneration, and an OptiScaler that takes ray reconstruction from plugins (plugin API 3). The tab says
+  what is missing.
+- `amd_fidelityfx_denoiser_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` are AMD's and not in the package. Take them from the
+  [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and put them beside this mod's dll or beside OptiScaler's. The mod copies
+  the second one to `amd_fidelityfx_upscaler_dx12_rr.dll`, as OptiScaler would take the first name for its own.
+- Restart the game, pick **FSR Ray Regeneration** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the game.
+- *The denoiser's stability* (`RayReconstructionStability`, 0 to 100, 50 by default, `-1` for AMD's own, which is 100): lower keeps reflections sharper and follows changing light faster, higher flickers less.
+  *Detail that isn't denoised* (`RayReconstructionDetail`, 0 to 50) keeps hair, foliage and ripples, and some of the noise.
+  *Rain and sparks that aren't denoised* (`RayReconstructionMarked`, 0 to 100, off by default) does so only where the game marks them for DLSS. They count at once.
+- A game that doesn't give its camera, normals or albedos gets an upscaled picture without a denoiser, and the tab says so.
+
+**OpenRR (Experimental, DX12, RX 9000 and RX 7000)** in the same place (`OpenRr=true`) runs NVIDIA's own ray reconstruction network on the Radeon, with
+[OpenRR](https://github.com/OpenNeuralRendering/OpenRR). It does the upscaling too. It is off until you turn it on, and here it has only been run on Windows'
+software renderer with a stand-in for OpenRR's dll.
+
+- It needs an RX 9000; an RX 7000 is an experiment of OpenRR's own. The OptiScaler has to take ray reconstruction from plugins, as above.
+- From OpenRR's release, `OpenNrRrRuntime.dll` and its folder `opennr-rr` go beside this mod's dll or beside OptiScaler's. They aren't in the package.
+- The network is read from an `nvngx_dlssd.dll` 310.7.128, 310.9.0, 310.9.1 or 310.9.16. The mod looks for it beside itself and in the game's folders; when
+  the game has another version, put one of these beside the mod.
+- Restart the game, pick **OpenRR (dlssg-to-xefg)** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the game. The first
+  start makes the network ready for the graphics card, which can take a while: the picture is only upscaled until then, and the tab says so.
+- *OpenRR's kernels* (`OpenRrMode`: 0 New, 1 Fast, 2 Legacy) counts at once.
+- *The game's mask for rain and sparks* (`OpenRrMarked=true`, off by default as in OpenRR) lets the network hold on for a shorter time to what the game marks.
+- *Less slow flicker* (`OpenRrEven=true`, off by default) evens out path traced light that wanders over walls and floors for a few frames, before the
+  network sees it. Light that really changes comes a frame later. What shines by itself and clear reflections are left as they are. The idea is from
+  VIPT, the code is this mod's own.
+- Where OpenRR would have to turn from Direct3D 12 to Vulkan, it doesn't run here, and the tab says why. OpenRR's own plugin for OptiScaler
+  (`openrr-amd.asi`) can do that, and Vulkan games. The two have different names in OptiScaler's list.
+
 ### Frame Warp with XeFG's output
 
 With **FG Output** set to XeFG, **Turn the frames with the mouse (Frame Warp, experimental)** under *Pacing & latency* (`HostFrameWarp=1`)
@@ -231,11 +279,19 @@ has next to none of the game's and of frame generation's delay then. It is off u
 - It works from the game's next start on, as XeFG's swap chain has to be seen while it is made. After that the box turns it off and on at once.
 - `XeMFG-Host.exe` from the package's `standalone` folder follows the mouse. It has to be beside the dll, in a folder `standalone` beside it, or in
   up to three folders above it.
-- It needs a few seconds of looking around in the game to find out how the view follows the mouse. The tab says when it knows.
+- It needs a few seconds of looking around in the game to find out how the view follows the mouse. The tab says when it knows. A camera that glides
+  on after the hand is found out about as well.
+- A gamepad's right stick works as well, if Windows has it as an Xbox controller (XInput). The one of the two that moved last counts. Untried so far.
 - The interface stays in place where the game gives XeFG a picture without it, or the interface by itself. Without those, what stands still on
   the screen while the view turns is taken for it.
-- It pauses while there is a cursor, and does nothing for gamepads. In a quick turn the edges of the picture are stretched, and what is missing of
-  the turn beyond that is made up for less and less instead of stopping at once.
+- A hero seen from behind, a weapon or a wheel is held as a whole or turned as a whole, by how much of it stands still, so that it isn't torn.
+- **What is nearer than this stays still** (`HostWarpNear`, in hundredths, off at first) is for a weapon or hands that sway as the view turns, which
+  can't be told from the scene by that. It goes by the game's depth and is in the game's own unit: 0.75 is a good start where that is a meter, as in
+  most engines, and 75 in Unreal Engine, where it is a centimeter. A wall that is as near stays still as well. The tab says where the game's picture
+  begins, or that the game doesn't say how far away things are.
+- It pauses while there is a cursor. In a quick turn, what comes into the view at an edge is taken from the game's own
+  pictures before and behind the frame. Only what neither has is stretched, and what is missing of the turn beyond that is made up for less and less
+  instead of stopping at once.
 
 ### Even frames that hold the game back
 
@@ -243,6 +299,42 @@ XeFG makes a picture's frames only after the last frame before it was shown. Fro
 needs longer for the first frame than one of these steps makes the whole game slower. **Don't hold the game back (3x and more, experimental)**
 under *Pacing & latency* (`HostPacingYields=1`) makes the steps a little shorter while that happens: the game keeps more of its rate, and one gap
 in each group is a little longer than the others. It is off until you turn it on. Compare the game's own frame rate with and without it.
+
+### NVIDIA DLSS: dll and presets
+
+On NVIDIA cards, in games that have DLSS Super Resolution or Ray Reconstruction, **Change the game's DLSS (experimental)** under *NVIDIA DLSS: dll
+and presets* (`NvDlss=1`) does two things. It is off until you turn it on, and needs one restart of the game then.
+
+- **A newer dll.** Put `nvngx_dlss.dll` (Super Resolution) or `nvngx_dlssd.dll` (Ray Reconstruction) beside this mod's dll. It is loaded instead of the
+  game's if it is newer and signed by NVIDIA; the game's files stay as they are. The mod brings none of NVIDIA's files. `NvDlssDlls=0` turns this
+  part off.
+- **The preset**, which is the network that NVIDIA's dll runs: J, K, L or M for Super Resolution (`NvDlssPreset=10` to `13`), D, E or F for Ray
+  Reconstruction (`NvDlssdPreset=4` to `6`), `0` for the game's. Another one counts at once in most games. Where the NVIDIA app sets a preset, that one
+  stays until the next start of the game if none was picked here before.
+
+The menu shows which version runs, whose it is and with which preset, and why the dll in the mod's folder isn't used if it isn't. Games with an online
+anti-cheat may not allow a changed dll.
+
+### Ray queries 32 lanes wide on Vulkan
+
+For AMD cards in Vulkan games that trace rays in compute shaders: **Game's ray queries 32 lanes wide (Vulkan, AMD, Experimental)** under *Performance
+(same image)* (`VkRayQueryWave32=1`, or the environment variable `XEFG_VK_RT_WAVE32=1`) asks the driver for 32 lanes for those shaders, where it picks
+32 or 64 by itself. It is off until you turn it on and counts from the next start of the game. Shaders whose result can depend on the width, and cards
+that only know one, are left alone, and so is any shader that the driver doesn't take that way. Nobody has measured yet whether it helps: compare the
+frame rate with and without it.
+
+For slow cards on **DP4A Performance** in DX12 games: **Size of the U-Net (DX12)** (`UNetScale=1` or `2`) runs the largest part of XeFG's network on a
+picture of 3/4 or 1/2 of the size and enlarges what comes out. Use it where the game gives a picture without its interface (Cleaner UI's line says so):
+in the end-to-end test the frames are then as near to the real ones as with the whole size (3.0 of 1023 levels off for both, 3.6 at 1/2). Without such
+a picture the network needs its full size to hold thin lines and letters, and they waver (next to the interface 29 to 156 levels off instead of 7 to 12).
+So it is off (`0`, *Whole*) until you pick another. The line beside it says at which size it runs. It works with DP4A Performance, and with the XMX model
+once the next setting is on.
+
+**Faster networks for the XMX model** (`Model16UNet=1`, DX12 and Vulkan): the paths that run XeFG's XMX model on graphics cards without Intel's matrix cores (RX 6000,
+RTX and others) take the kernels of DP4A Performance for its U-Net and its two motion networks, too. The U-Net is the same network there with other
+weights, the motion networks have two layers more and a last layer of their own. The picture stays the same.
+RX 7000 and 9000 have a version of their own already, and on Vulkan it is only for cards without matrix cores. It is off by default until somebody has measured it: write `model16_unet` into
+`dlssg_to_xefg_measure.txt`.
 
 ## Build
 
@@ -297,6 +389,22 @@ overwrites the extracted fatbin in the build output. The same fatbin serves the 
 [Tensor cores (NVIDIA)](#tensor-cores-nvidia); `tests/vulkan_runtime/check_layer_tables.py --fatbin <file>` checks it (the pinned
 SHA-256, all 16 kernels) and that the two routes' layer tables agree, `build.yml` runs it on the build's output.
 
+### The network in one chain (experimental)
+
+**Network in one chain (DX12, RTX, Experimental)** in the menu (`CudaChain` in OptiScaler.ini, or the environment variable
+`XEFG_CUDA_CHAIN`, `1` or `0`) runs the U-Net of the ported model as 18 kernels in memory of their own, which hand their results on
+without XeFG's textures in between, and the first layer of the two flow nets on tensor cores as well. Which kernels run depends on
+the card (RTX 50, RTX 30 and 40, RTX 20) and on the resolution. It is off by default: nobody has measured it on a card.
+
+The image stays the same. The card first runs a test kernel with a known answer, then the chain runs beside the layers it is to
+replace and every texel is compared. Only then does it take over. When anything differs, or the driver refuses something, it stays
+off until the next start and the menu and the log (`cuda_chain`) say why. It takes more memory: 42 MB at 1080p, 71 MB at 1440p,
+158 MB at 4K. The kernels are in `xefg_mfg_programs\xefg_cuda_chain.fatbin`; without that file it says so and stays off. If the game
+crashes during its first launches, the whole CUDA path is off at the next start, as after a crash in the layers' own kernels.
+
+To compare, stand still in one scene, wait until the menu says `on`, then note the FPS with the option on, off, off and on again.
+**Measure features** in the menu does this by itself and lists it as `cuda_chain`, see [Measuring features in-game (M1)](#measuring-features-in-game-m1).
+
 ### Trying the tensor-core path
 
 1. Build Release normally; the pinned fatbin is extracted automatically. Only set `CudaRoot` if you changed the kernels.
@@ -325,6 +433,13 @@ others of the menu) using paired off–on–on–off ABBA blocks:
 3. Load into a scene and **stand still** for about 1 minute. Results are written incrementally to
    `dlssg_to_xefg_measure_result.txt` next to the DLL (and logged); run the `.bat` a second time to print the results
    and remove `dlssg_to_xefg_measure.txt`.
+
+The times of a graphics card only compare at the same clock. Under each result a line `card_of=<feature>` says what the card
+did on both sides, asked once a second: its clock, its power (percent of what it may draw; Windows has no watts), its
+temperature, how much of the game's memory had to go into RAM (`in_ram_mb`, a known cause of stutter once frames are
+generated), and on NVIDIA cards why the driver held the clock back (`held_back`). When the clocks of the two sides are more
+than 2 % apart the result is `verdict=not_sure`: measure again, with the clock locked if you can. What the card or its driver
+doesn't say is `unknown`, never 0; with an unknown clock (`clocks=unknown`) the times stand as they are.
 
 A higher FPS doesn't mean smoother frames. When XeFG is the game's own frame generation (or OptiScaler's), the results also
 say how even they come out: `uneven_off` and `uneven_on` (percent, 0 is perfectly even) and `pace=smoother` or

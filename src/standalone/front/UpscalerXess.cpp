@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Super resolution with Intel's libxess.dll. What it is called with is written down here from its documentation (XeSS SDK 2, xess.h and
-// xess_d3d12.h), so the SDK isn't needed to build this.
+// Super resolution with Intel's libxess.dll, and libxess_dx11.dll on their own graphics cards in Direct3D 11. What they are called with is written
+// down here from their documentation (XeSS SDK 2, xess.h, xess_d3d12.h and xess_d3d11.h), so the SDK isn't needed to build this.
 
-#include "Upscaler.h"
+#include "UpscalerXess.h"
 
-#include <cstddef>
 #include <cstdio>
 #include <initializer_list>
 #include <type_traits>
@@ -14,79 +13,64 @@ namespace xemfg_standalone
 {
 namespace
 {
-using Handle = struct XessContext*;
-struct Size
-{
-	uint32_t x, y;
-};
-struct Version
-{
-	uint16_t major, minor, patch, reserved;
-};
+using namespace xess;
 
-enum Quality : int32_t
+template <class Device, class Init, class Execute>
+bool Load(xess::Api<Device, Init, Execute>& api, const std::wstring& file, const char* createName, const char* initName, const char* executeName) noexcept
 {
-	UltraPerformance = 100, Performance = 101, Balanced = 102, QualityMode = 103, UltraQuality = 104, UltraQualityPlus = 105, AntiAliasing = 106,
-};
-enum InitFlag : uint32_t
-{
-	InvertedDepth = 1u << 1, ExposureTexture = 1u << 2, LdrColor = 1u << 6, JitteredMotion = 1u << 7, AutoExposure = 1u << 8,
-};
+	// It stays loaded: the driver's part of it may have threads
+	const HMODULE dll = LoadLibraryExW(file.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+	const auto get = [&](auto& f, const char* name) {
+		f = dll ? reinterpret_cast<std::remove_reference_t<decltype(f)>>(GetProcAddress(dll, name)) : nullptr;
+		return f != nullptr;
+	};
+	get(api.inputSizes, "xessGetOptimalInputResolution");
+	return get(api.version, "xessGetVersion") && get(api.create, createName) && get(api.init, initName) && get(api.execute, executeName) && get(api.destroy, "xessDestroyContext") &&
+		get(api.motionScale, "xessSetVelocityScale") && get(api.inputSize, "xessGetInputResolution");
+}
 
-struct InitParams
+// The first quality that takes a picture as large as this one, from the smallest up. A game may change how much it draws from one picture to the
+// next: within `least` and `most` it stays the same one
+template <class Api>
+int32_t QualityOf(const Api& api, Handle context, const Size& output, const Size& render, Size& least, Size& most) noexcept
 {
-	Size output;
-	int32_t quality;
-	uint32_t flags;
-	uint32_t creationNodes, visibleNodes;
-	ID3D12Heap* buffers;
-	uint64_t bufferOffset;
-	ID3D12Heap* textures;
-	uint64_t textureOffset;
-	void* pipelines;
-};
-static_assert(sizeof(InitParams) == 64u && offsetof(InitParams, buffers) == 24u);
-
-struct ExecuteParams
-{
-	ID3D12Resource* color;
-	ID3D12Resource* motion;
-	ID3D12Resource* depth;
-	ID3D12Resource* exposure;
-	ID3D12Resource* responsive;
-	ID3D12Resource* output;
-	float jitterX, jitterY, exposureScale;
-	uint32_t reset, width, height;
-	Size colorAt, motionAt, depthAt, responsiveAt, reserved, outputAt;
-	ID3D12DescriptorHeap* heap;
-	uint32_t heapOffset;
-};
-static_assert(sizeof(ExecuteParams) == 136u && offsetof(ExecuteParams, jitterX) == 48u && offsetof(ExecuteParams, heap) == 120u);
-
-struct Api
-{
-	int32_t (*version)(Version*) = nullptr;
-	int32_t (*create)(ID3D12Device*, Handle*) = nullptr;
-	int32_t (*init)(Handle, const InitParams*) = nullptr;
-	int32_t (*execute)(Handle, ID3D12GraphicsCommandList*, const ExecuteParams*) = nullptr;
-	int32_t (*destroy)(Handle) = nullptr;
-	int32_t (*motionScale)(Handle, float, float) = nullptr;
-	int32_t (*inputSize)(Handle, const Size*, int32_t, Size*) = nullptr;
-	int32_t (*inputSizes)(Handle, const Size*, int32_t, Size*, Size*, Size*) = nullptr; // the best, the least and the most. From XeSS 1.2 on
-
-	bool Load(const std::wstring& file) noexcept
+	int32_t found = AntiAliasing;
+	for (const int32_t quality : { UltraPerformance, Performance, Balanced, QualityMode, UltraQuality, UltraQualityPlus })
 	{
-		// It stays loaded: the driver's part of it may have threads
-		const HMODULE dll = LoadLibraryExW(file.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-		const auto get = [&](auto& f, const char* name) {
-			f = dll ? reinterpret_cast<std::remove_reference_t<decltype(f)>>(GetProcAddress(dll, name)) : nullptr;
-			return f != nullptr;
-		};
-		get(inputSizes, "xessGetOptimalInputResolution");
-		return get(version, "xessGetVersion") && get(create, "xessD3D12CreateContext") && get(init, "xessD3D12Init") && get(execute, "xessD3D12Execute") &&
-			get(destroy, "xessDestroyContext") && get(motionScale, "xessSetVelocityScale") && get(inputSize, "xessGetInputResolution");
+		Size size{};
+		if (api.inputSize(context, &output, quality, &size) >= 0 && size.x >= render.x && size.y >= render.y)
+		{
+			found = quality;
+			break;
+		}
 	}
-};
+	Size best{};
+	if (!api.inputSizes || api.inputSizes(context, &output, found, &best, &least, &most) < 0)
+		least = most = render;
+	return found;
+}
+
+bool Failed(const char* what, int32_t r, std::string& why)
+{
+	char text[96];
+	std::snprintf(text, sizeof(text), "%s gave %d%s", what, r, r == -1 ? ", it doesn't run on this graphics card" : r == -2 ? ", the driver is too old for it" : "");
+	why = text;
+	return false;
+}
+
+uint32_t FlagsOf(const OptiUpscale& u, bool exposed) noexcept
+{
+	const bool hdr = (u.flags & OptiUpscale_Hdr) != 0u;
+	return ((u.flags & OptiUpscale_InvertedDepth) ? InvertedDepth : 0u) | ((u.flags & OptiUpscale_JitteredMV) ? JitteredMotion : 0u) | (hdr ? 0u : LdrColor) |
+		(hdr && (u.flags & OptiUpscale_AutoExposure) ? AutoExposure : hdr && exposed ? ExposureTexture : 0u);
+}
+
+bool Takes(const OptiUpscale& u, const Size& output, const Size& render, const Size& least, const Size& most) noexcept
+{
+	const bool same = u.renderWidth == render.x && u.renderHeight == render.y;
+	const bool within = u.renderWidth >= least.x && u.renderHeight >= least.y && u.renderWidth <= most.x && u.renderHeight <= most.y;
+	return u.output.width == output.x && u.output.height == output.y && (same || within);
+}
 
 class Xess final : public SrBackend
 {
@@ -99,14 +83,12 @@ public:
 	const char* Name() const noexcept override { return name; }
 	bool Fits(const OptiUpscale& u) const noexcept override
 	{
-		const bool same = u.renderWidth == render.x && u.renderHeight == render.y;
-		const bool within = u.renderWidth >= least.x && u.renderHeight >= least.y && u.renderWidth <= most.x && u.renderHeight <= most.y;
-		return u.output.width == made.output.x && u.output.height == made.output.y && (same || within) && Flags(u) == made.flags;
+		return Takes(u, made.output, render, least, most) && FlagsOf(u, u.exposure.resource != nullptr) == made.flags;
 	}
 
 	bool Open(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, std::string& why)
 	{
-		if (!api.Load(folder + L"libxess.dll"))
+		if (!Load(api, folder + L"libxess.dll", "xessD3D12CreateContext", "xessD3D12Init", "xessD3D12Execute"))
 		{
 			why = "libxess.dll isn't in the folder XeMFG-SR";
 			return false;
@@ -119,22 +101,8 @@ public:
 			return Failed("xessD3D12CreateContext", r, why);
 		render = { first.renderWidth, first.renderHeight };
 		made.output = { first.output.width, first.output.height };
-		made.flags = Flags(first);
-		// The first that takes a picture as large as this one, from the smallest up
-		made.quality = AntiAliasing;
-		for (const int32_t quality : { UltraPerformance, Performance, Balanced, QualityMode, UltraQuality, UltraQualityPlus })
-		{
-			Size size{};
-			if (api.inputSize(context, &made.output, quality, &size) >= 0 && size.x >= render.x && size.y >= render.y)
-			{
-				made.quality = quality;
-				break;
-			}
-		}
-		// A game may change how much it draws from one picture to the next. Within these it stays the same one
-		Size best{};
-		if (!api.inputSizes || api.inputSizes(context, &made.output, made.quality, &best, &least, &most) < 0)
-			least = most = render;
+		made.flags = FlagsOf(first, first.exposure.resource != nullptr);
+		made.quality = QualityOf(api, context, made.output, render, least, most);
 		r = api.init(context, &made);
 		return r >= 0 || Failed("xessD3D12Init", r, why);
 	}
@@ -164,25 +132,69 @@ public:
 	}
 
 private:
-	static uint32_t Flags(const OptiUpscale& u) noexcept
-	{
-		const bool hdr = (u.flags & OptiUpscale_Hdr) != 0u;
-		return ((u.flags & OptiUpscale_InvertedDepth) ? InvertedDepth : 0u) | ((u.flags & OptiUpscale_JitteredMV) ? JitteredMotion : 0u) | (hdr ? 0u : LdrColor) |
-			(hdr && (u.flags & OptiUpscale_AutoExposure) ? AutoExposure : hdr && u.exposure.resource ? ExposureTexture : 0u);
-	}
-	static bool Failed(const char* what, int32_t r, std::string& why)
-	{
-		char text[96];
-		std::snprintf(text, sizeof(text), "%s gave %d%s", what, r, r == -1 ? ", it doesn't run on this graphics card" : r == -2 ? ", the driver is too old for it" : "");
-		why = text;
-		return false;
-	}
-
-	Api api;
+	Api12 api;
 	Handle context = nullptr;
 	InitParams made{};
 	Size render{}, least{}, most{};
 	char name[32] = "XeSS";
+};
+
+class Xess11 final : public SrBackend11
+{
+public:
+	~Xess11() override
+	{
+		if (context)
+			api.destroy(context);
+	}
+	const char* Name() const noexcept override { return name; }
+	bool Fits(const OptiUpscale& u, bool exposed) const noexcept override
+	{
+		return Takes(u, made.output, render, least, most) && FlagsOf(u, exposed) == made.flags;
+	}
+
+	bool Open(ID3D11Device* device, const OptiUpscale& first, bool exposed, const Api11& calls, std::string& why)
+	{
+		api = calls;
+		Version v{};
+		api.version(&v);
+		std::snprintf(name, sizeof(name), "XeSS %u.%u.%u in Direct3D 11", v.major, v.minor, v.patch);
+		int32_t r = api.create(device, &context);
+		if (r < 0)
+			return Failed("xessD3D11CreateContext", r, why);
+		render = { first.renderWidth, first.renderHeight };
+		made.output = { first.output.width, first.output.height };
+		made.flags = FlagsOf(first, exposed);
+		made.quality = QualityOf(api, context, made.output, render, least, most);
+		r = api.init(context, &made);
+		return r >= 0 || Failed("xessD3D11Init", r, why);
+	}
+
+	bool Run(const OptiUpscale& u, const Textures11& t, std::string& why) override
+	{
+		ExecuteParams11 p{};
+		p.color = t.color;
+		p.depth = t.depth;
+		p.motion = t.motion;
+		p.exposure = (made.flags & ExposureTexture) != 0u ? t.exposure : nullptr;
+		p.output = t.output;
+		p.jitterX = u.jitterX;
+		p.jitterY = u.jitterY;
+		p.exposureScale = 1.0f;
+		p.reset = (u.flags & OptiUpscale_Reset) != 0u;
+		p.width = u.renderWidth;
+		p.height = u.renderHeight;
+		api.motionScale(context, u.motionScaleX, u.motionScaleY);
+		const int32_t r = api.execute(context, &p);
+		return r >= 0 || Failed("xessD3D11Execute", r, why);
+	}
+
+private:
+	Api11 api;
+	Handle context = nullptr;
+	InitParams11 made{};
+	Size render{}, least{}, most{};
+	char name[48] = "XeSS";
 };
 } // namespace
 
@@ -190,6 +202,21 @@ std::unique_ptr<SrBackend> MakeXess(ID3D12Device* device, const OptiUpscale& fir
 {
 	auto made = std::make_unique<Xess>();
 	return made->Open(device, first, folder, why) ? std::move(made) : nullptr;
+}
+
+std::unique_ptr<SrBackend11> MakeXess11(ID3D11Device* device, const OptiUpscale& first, bool exposed, const Api11& api, std::string& why)
+{
+	auto made = std::make_unique<Xess11>();
+	return made->Open(device, first, exposed, api, why) ? std::move(made) : nullptr;
+}
+
+std::unique_ptr<SrBackend11> MakeXess11(ID3D11Device* device, const OptiUpscale& first, bool exposed, const std::wstring& folder, std::string& why)
+{
+	Api11 api;
+	if (Load(api, folder + L"libxess_dx11.dll", "xessD3D11CreateContext", "xessD3D11Init", "xessD3D11Execute"))
+		return MakeXess11(device, first, exposed, api, why);
+	why = "libxess_dx11.dll isn't in the folder XeMFG-SR";
+	return nullptr;
 }
 
 } // namespace xemfg_standalone

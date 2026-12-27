@@ -143,6 +143,16 @@ struct HostInitModelDecision
 	int32_t overrideModel = 0;
 };
 
+// How many frames XeFG is to be told to make after Init, 0: nothing to say. Intel's library makes as many as Init's maxInterpolatedFrames, but on
+// a card that isn't Intel's it puts its own number in place of that: 1, and with the unlock the largest one. So a host that asks for 1 in Init and
+// never calls SetNumInterpolatedFrames had 3 or more frames between two of its own instead of one, made by the network for one.
+inline constexpr uint32_t CountAfterInit(uint32_t requestedMaxInterpolated, bool unlockSucceeded, uint32_t unlockedMax, bool intelNative) noexcept
+{
+	if (!unlockSucceeded || intelNative || requestedMaxInterpolated == kUseMaxSupportedInterpolatedFrames || requestedMaxInterpolated >= unlockedMax)
+		return 0u;
+	return requestedMaxInterpolated > 0u ? requestedMaxInterpolated : 1u;
+}
+
 // v17r59d/v17r59g: Selects the host context model and hardware route strictly from Init's maxInterpolatedFrames
 // (and unlock/path state). When maxInterpolatedFrames == 1 (2x init), libxess_fg.dll picks the 2x DP4a
 // model (18) rather than model 16, so CUDA and WMMA MUST stay off (preserving rs_override "applied":0).

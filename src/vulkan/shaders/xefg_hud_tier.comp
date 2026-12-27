@@ -11,6 +11,7 @@
 //   3 = Tier 3 Static HUD Composite (copy CurrReal where StaticCount >= 4 -> OutColor)
 //   4 = Tier 3 Hybrid Fused Composite (3x3 dilated |Real - Hudless| > Tolerance OR StaticCount >= 4 -> OutColor in 1 pass)
 //   5 = Opt-in 3D Ghost Clamp (deferred-halo YCoCg 5-point variance clamp + soft agree->near in-place on OutColor)
+//   6 = Opt-in HUD alpha blending (Tier 2 with what is behind a translucent interface, by both real frames; in-place on OutColor)
 
 #ifndef HUD_MODE
 #define HUD_MODE 0
@@ -39,7 +40,7 @@ layout(set = 0, binding = 1, COLOR_FMT) uniform readonly image2D TexB;
 
 #if HUD_MODE == 2
 layout(set = 0, binding = 2, r8ui) uniform uimage2D StaticCountOut;
-#elif HUD_MODE == 5
+#elif HUD_MODE == 5 || HUD_MODE == 6
 layout(set = 0, binding = 2, COLOR_FMT) uniform image2D OutColor;
 #else
 layout(set = 0, binding = 2, COLOR_FMT) uniform writeonly image2D OutColor;
@@ -51,6 +52,9 @@ layout(set = 0, binding = 3, std430) buffer CounterBuf {
 
 #if HUD_MODE == 4
 layout(set = 0, binding = 4, r8ui) uniform readonly uimage2D StaticCountHybrid;
+#elif HUD_MODE == 6
+layout(set = 0, binding = 4, COLOR_FMT) uniform readonly image2D RealBefore; // the earlier one of the two real frames
+layout(set = 0, binding = 5, COLOR_FMT) uniform readonly image2D HudlessBefore;
 #endif
 
 // Reversible lifting YCoCg perceptual diff & static match (matches DX12 HudTierPass.cpp & HudTierPolicy.h).
@@ -390,5 +394,88 @@ void main() {
     vec3 finalRgb = yCoCgToRgb(finalY);
     float outA = (isnan(interpSample.a) || isinf(interpSample.a)) ? 1.0 : interpSample.a;
     imageStore(OutColor, ivec2(id), vec4(finalRgb, outA));
+}
+#elif HUD_MODE == 6
+// As kHudAlphaHlsl in HudTierPass.cpp, and SumHudAlpha, HudThrough and BlendHudAlpha in HudTierPolicy.h.
+// Of the tile and a pixel around it: the scene's change squared, that times the picture's, the picture's squared, how sure the interface is
+shared vec4 sSums[100];
+shared uint sAny;
+shared uint sCount;
+
+// How much of the scene's change shows through the interface. Nothing does if the picture changed by itself as well
+float through() {
+    uint middle = (gl_LocalInvocationID.y + 1u) * 10u + gl_LocalInvocationID.x + 1u;
+    vec3 own = sSums[middle].xyz;
+    // The less the pixel itself says, the more of what the ones around it do is taken. Those without interface have nothing
+    float share = 0.0022145 / (0.0022145 + 4.0 * own.x);
+    vec2 sums = own.xy;
+    sums += share * (sSums[middle - 11u].xy + sSums[middle - 10u].xy + sSums[middle - 9u].xy + sSums[middle - 1u].xy +
+                    sSums[middle + 1u].xy + sSums[middle + 9u].xy + sSums[middle + 10u].xy + sSums[middle + 11u].xy);
+    float t = clamp(sums.y / (sums.x + 0.0001038), 0.0, 1.0);
+    float unexplained = max(own.z - 2.0 * t * own.y + t * t * own.x, 0.0);
+    return t * (1.0 - smoothstep(1.0, 4.0, unexplained / (0.0004152 + 0.02 * own.x)));
+}
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) {
+        sAny = 0u;
+        sCount = 0u;
+    }
+    memoryBarrierShared();
+    barrier();
+
+    ivec2 maxCoord = ivec2(int(Width) - 1, int(Height) - 1);
+    ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy * 8u) - ivec2(1, 1);
+    for (uint i = gl_LocalInvocationIndex; i < 100u; i += 64u) {
+        ivec2 q = clamp(tileOrigin + ivec2(int(i % 10u), int(i / 10u)), ivec2(0), maxCoord);
+        vec3 apart = abs(imageLoad(TexA, q).rgb - imageLoad(TexB, q).rgb);
+        float sure = smoothstep(1.5 / 255.0, 4.0 / 255.0, max(apart.r, max(apart.g, apart.b)));
+        sSums[i] = vec4(0.0, 0.0, 0.0, sure);
+        if (sure > 0.0) atomicOr(sAny, 1u);
+    }
+    memoryBarrierShared();
+    barrier();
+
+    // Uniform across all 64 threads
+    if (sAny == 0u && (Flags & 8u) == 0u) return;
+
+    for (uint j = gl_LocalInvocationIndex; j < 100u; j += 64u) {
+        if (sSums[j].w > 0.0) {
+            ivec2 q = clamp(tileOrigin + ivec2(int(j % 10u), int(j / 10u)), ivec2(0), maxCoord);
+            vec3 scene = imageLoad(TexB, q).rgb - imageLoad(HudlessBefore, q).rgb;
+            vec3 picture = imageLoad(TexA, q).rgb - imageLoad(RealBefore, q).rgb;
+            sSums[j].xyz = vec3(dot(scene, scene), dot(picture, scene), dot(picture, picture));
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+
+    uvec2 id = gl_GlobalInvocationID.xy;
+    if (id.x < Width && id.y < Height) {
+        ivec2 p = ivec2(id);
+        float sure = sSums[(gl_LocalInvocationID.y + 1u) * 10u + gl_LocalInvocationID.x + 1u].w;
+        if (sure > 0.0 && (id.x & 3u) == 0u && (id.y & 3u) == 0u) atomicAdd(sCount, 1u);
+        if ((Flags & 8u) != 0u) {
+            float opaque = sure > 0.0 ? sure * (1.0 - through()) : 0.0;
+            imageStore(OutColor, p, vec4(vec3(opaque), 1.0));
+        } else if (sure > 0.0) {
+            if ((Flags & 2u) != 0u) {
+                imageStore(OutColor, p, vec4(1.0, 0.0, 1.0, 1.0));
+            } else {
+                vec4 real = imageLoad(TexA, p);
+                vec3 scene = imageLoad(OutColor, p).rgb;
+                vec3 shown = real.rgb + through() * (scene - imageLoad(TexB, p).rgb);
+                imageStore(OutColor, p, vec4(mix(scene, shown, sure), real.a));
+            }
+        }
+    }
+
+    if ((Flags & 1u) != 0u) {
+        memoryBarrierShared();
+        barrier();
+        if (gl_LocalInvocationIndex == 0u && sCount != 0u) {
+            atomicAdd(Counts[0], sCount);
+        }
+    }
 }
 #endif

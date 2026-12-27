@@ -1,6 +1,7 @@
 // Standalone Vulkan compute comparison harness (llvmpipe / hardware) for W1, W1b, and W16:
 // Compares stock XeFG warp SPIR-V against Delta-FG rewritten warp SPIR-V across all 8
-// depth-enabled variants of model 18 (7423, 7417, 7444, 7420) and model 16 (7472, 7445, 7440, 7478).
+// depth-enabled variants of model 18 (7423, 7417, 7444, 7420) and model 16 (7472, 7445, 7440, 7478), and the
+// two of model 18 for motion vectors of the output's size (7430, 7421), which have no depth.
 //
 // Build (Ubuntu):
 //   g++ -std=c++20 -O2 -Wall -Wextra tools/VkWarpCompare.cpp -lvulkan -o VkWarpCompare
@@ -93,6 +94,7 @@ struct VariantSpec
     bool model16 = false;
     bool packed = false;
     bool holeMinus = false;
+    bool fullMotion = false; // motion vectors of the output's size
 };
 
 bool ResolveVariant(uint32_t prog, VariantSpec& out)
@@ -103,6 +105,8 @@ bool ResolveVariant(uint32_t prog, VariantSpec& out)
         case 7417: out = {7417, false, false, true};  return true;
         case 7444: out = {7444, false, true,  false}; return true;
         case 7420: out = {7420, false, true,  true};  return true;
+        case 7430: out = {7430, false, false, false, true}; return true;
+        case 7421: out = {7421, false, true,  false, true}; return true;
         case 7472: out = {7472, true,  false, false}; return true;
         case 7445: out = {7445, true,  false, true};  return true;
         case 7440: out = {7440, true,  true,  false}; return true;
@@ -375,8 +379,9 @@ struct SceneData
     ImageObj iFrameA, iFrameB, iMotion, iDepth, iNoise;
 };
 
-SceneData BuildScene(const VkCtx& ctx, const SceneDesc& s, const VariantSpec& var)
+SceneData BuildScene(const VkCtx& ctx, SceneDesc s, const VariantSpec& var)
 {
+    if (var.fullMotion) { s.mW = s.W; s.mH = s.H; }
     std::mt19937 rng(s.seed);
     std::uniform_real_distribution<float> uf(0.0f, 1.0f);
 
@@ -612,6 +617,12 @@ SceneData BuildScene(const VkCtx& ctx, const SceneDesc& s, const VariantSpec& va
             FloatBits(1.0f / float(tw)), FloatBits(1.0f / float(th)), fPitch, FloatBits(4.0f), // C[11]
             s.hdr, 0u, FloatBits(s.t)                                  // 48=hdr, 49=unused, 50=when
         };
+        if (var.fullMotion)
+        {
+            out.pc[18] = FloatBits(1.0f / float(s.mW));
+            out.pc[19] = FloatBits(1.0f / float(s.mH));
+            out.pc[49] = s.seed & 1u; // which way it finds a pixel's own vector
+        }
     }
     return out;
 }
@@ -845,7 +856,7 @@ int main(int argc, char** argv)
 {
     if (argc < 3)
     {
-        std::fprintf(stderr, "Usage: %s <orig.spv> <delta_warp.spv> [--variant 7423|7417|7444|7420|7472|7445|7440|7478] [--max-diff N] [--u0-max-diff N]\n", argv[0]);
+        std::fprintf(stderr, "Usage: %s <orig.spv> <delta_warp.spv> [--variant 7423|7417|7444|7420|7430|7421|7472|7445|7440|7478] [--max-diff N] [--u0-max-diff N]\n", argv[0]);
         return 2;
     }
     const std::string origPath = argv[1];
@@ -869,7 +880,7 @@ int main(int argc, char** argv)
     VariantSpec var{};
     if (!ResolveVariant(variantProg, var))
     {
-        std::fprintf(stderr, "Unknown --variant %u (expected 7423,7417,7444,7420,7472,7445,7440,7478)\n", variantProg);
+        std::fprintf(stderr, "Unknown --variant %u (expected 7423,7417,7444,7420,7430,7421,7472,7445,7440,7478)\n", variantProg);
         return 2;
     }
     // Keep u0 strict (0) unless explicitly overridden via --u0-max-diff
@@ -1069,6 +1080,19 @@ int main(int argc, char** argv)
         SceneData sc = BuildScene(ctx, s, var);
         RunOutputs refOut = DispatchWarp(ctx, origPipe, sc, var);
         RunOutputs gotOut = DispatchWarp(ctx, deltaPipe, sc, var);
+        // In an odd size the last texels of the network's input also have pixels past the picture's edge. XeFG's warps for motion vectors of the
+        // output's size have something else there than Delta-FG's kernels. It's no part of the picture, so it is only counted (as VkComposeCompare)
+        uint32_t past = 0u;
+        if (var.fullMotion)
+            for (size_t i = 0; i + 4u <= gotOut.uav[0].size(); i += 4u)
+            {
+                const uint32_t* ref = &refOut.uav[0][i];
+                uint32_t* got = &gotOut.uav[0][i];
+                const size_t x = i / 4u % sc.aw, y = i / 4u / sc.aw;
+                if ((x * 2u + 1u < sc.W && y * 2u + 1u < sc.H) || std::equal(ref, ref + 4, got)) continue;
+                std::copy_n(ref, 4, got);
+                ++past;
+            }
 
         bool sceneOk = true;
         std::printf("scene %-15s (%ux%u t=%.3f hdr=%u): ", s.name, s.W, s.H, s.t, s.hdr);
@@ -1110,6 +1134,7 @@ int main(int argc, char** argv)
                 std::printf("%s=exact ", kUavNames[u]);
             }
         }
+        if (past) std::printf("past the edge: %u texels of the network's input", past);
         std::printf("\n");
         if (!sceneOk) ++failures;
     }

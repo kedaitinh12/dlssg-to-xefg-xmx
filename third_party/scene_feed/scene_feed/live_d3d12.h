@@ -21,6 +21,7 @@
 // (VelocityRank) with the most draws among the best rank.
 #include "live_types.h"
 #include <dxgi.h>
+#include "../game_inputs/game_inputs.h"
 
 namespace scene_feed::live12
 {
@@ -148,9 +149,15 @@ struct TaaPass
 enum class TaaAnswer : int { eRefused = 0, eNotRun = 1, eDone = 2 };
 using TaaHandler = TaaAnswer (*)(const TaaPass& pass) noexcept;
 void SetTaaHandler(TaaHandler handler) noexcept;
+// MFG Unlock: FSR 2 built into the engine as shaders of its own, with no DLL to hook. Its chain of passes is followed on
+// the list, and its last one (the sharpening, which writes the picture at the screen's size) goes to the handler first as
+// the call the DLL would have been given: on Answer::eReplaced the pass is not recorded, otherwise the game's runs.
+void SetUpscalerHandler(game_inputs::CallHandler handler) noexcept;
 // Called by the feed every frame. `watch`: judge the game's passes (DLSS asked for); `leaveOutTaa`: leave the
 // anti-aliasing pass out when the camera offset is known (DLSS runs, or waits only on that).
 void SetGameEffects(bool watch, bool leaveOutTaa) noexcept;
+// XeMFG: whether an interface in a texture of its own is looked for, and the last pass recorded once more without it
+void SeekApart(bool seek) noexcept;
 // Called by the feed every frame: whether the anti-aliasing pass goes to the handler (a DLSS mode is picked).
 void SetTaaEvent(bool on) noexcept;
 
