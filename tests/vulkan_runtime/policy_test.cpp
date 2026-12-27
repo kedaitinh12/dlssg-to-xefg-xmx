@@ -11543,6 +11543,32 @@ int main()
 		CHECK(mFast.fastTables.unet[0][1][11].variant == "DeltaUNetLayer11" && mFast.fastTables.unet[0][1][11].patch);
 		CHECK(mFast.fastTables.unet[0][1][0].variant == "BaseV" && mFast.fastTables.unet[1][1][7].variant == "BaseV");
 
+		// The shapes for RADV, by size: they stand in for the others where there are both, and the rest stays
+		const auto withSizes = [&](const std::string& medium) {
+			std::string s = fastSec.substr(0u, fastSec.size() - 1u) + ",\"sizes\":[";
+			for (int size = 0; size < 3; ++size)
+				s += std::string(size ? "," : "") + "{\"conv\":[{\"variant\":\"AcoCoarse\",\"layer_name\":\"In224\",\"OC\":8,\"PX\":1,\"LANES\":32,\"WAVES\":3,\"KSPLIT\":3,\"channels_first\":" +
+					(size == 1 ? medium : "false") + "},{\"variant\":\"AcoCoarse\",\"layer_name\":\"In64\",\"OC\":16,\"PX\":1,\"LANES\":32,\"WAVES\":2,\"KSPLIT\":1}],"
+					"\"unet\":[{\"variant\":\"AcoDeep\",\"layer\":3,\"OC\":8,\"PX\":1,\"LANES\":32,\"WAVES\":4,\"OSPLIT\":1,\"BSPLIT\":1,\"TW\":0,\"patch\":true,\"fused\":false}]}";
+			return s + "]}";
+		};
+		const std::string acoVars = fastVars + ",\"AcoCoarse\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32},\"AcoDeep\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32}";
+		Dp4aManifest mAco{};
+		CHECK(ParseDp4aManifestJson(makeJson(acoVars, withSizes("true")), mAco, err));
+		CHECK(mAco.fastTables.valid);
+		for (size_t s = 0u; s < 3u; ++s)
+		{
+			CHECK(mAco.fastTables.conv[0][1][s].variant == "AcoCoarse" && mAco.fastTables.conv[0][1][s].channelsFirst == (s == 1u));
+			CHECK(mAco.fastTables.conv[0][3][s].variant == "AcoCoarse" && mAco.fastTables.conv[0][3][s].WAVES == 2u && !mAco.fastTables.conv[0][3][s].channelsFirst);
+			CHECK(mAco.fastTables.unet[0][s][3].variant == "AcoDeep" && mAco.fastTables.unet[0][s][4].variant == "BaseV");
+			CHECK(mAco.fastTables.conv[1][1][s].variant == "BaseV" && mAco.fastTables.unet[1][s][3].variant == "BaseV");
+		}
+		CHECK(mAco.fastTables.conv[0][0][1].variant == "DeltaCoarseStride2" && mAco.fastTables.unet[0][1][7].variant == "DeltaUNetLayer7");
+		CHECK(!mAco.tables.conv[0][1][1].channelsFirst && mAco.tables.conv[0][1][1].variant == "BaseV");
+		Dp4aManifest mBadAco{};
+		CHECK(ParseDp4aManifestJson(makeJson(acoVars, withSizes("3")), mBadAco, err));
+		CHECK(mBadAco.tables.valid && !mBadAco.fastTables.valid);
+
 		// Unknown variant in fast_table must discard entire fastTables while keeping base manifest valid
 		std::string badSec = fastSec;
 		const auto pos = badSec.find("DeltaUNetLayer11");

@@ -104,6 +104,65 @@ NON_CONV_KERNELS = (
 )
 
 
+# RDNA 2 on RADV, whose compiler is ACO: the same two shaders in the shapes that Valarck measured as the fastest on Navi 22
+# (dlssg-to-xefg tuned by Valarck, v19.1, build_aco.py and build_aco_unet.py, GPL-3.0). By size: Small, Medium, Large.
+# name, OC, WAVES, KSPLIT, and whether the output channels are on the dispatch's x
+ACO_COARSE = (
+    ("AcoCoarseSmall", 16, 3, 3, False),
+    ("AcoCoarseMedium", 8, 3, 3, True),
+    ("AcoCoarseLarge", 16, 6, 3, False),
+)
+ACO_REFINE = ("AcoRefine", 16, 2, 1, False)
+ACO_UNET = {
+    3: ("o8w4P", "o8w4P", "o8w4O2P"),
+    4: ("o8p2w4B2P", "o8w4O2P", "o8w4O2P"),
+    5: ("o16w4O2P", "o16w4O2P", "o16w1P"),
+    6: ("o16w2B2P", "o16w4O2P", "o8p2w4P"),
+    8: ("o16w2P", "o16p4w4P", "o16p2w4P"),
+}
+
+
+def aco_conv_source(text: str, channels: int, channels_first: bool) -> str:
+    """PortConvDot.comp with what leaves ACO more room. The results stay the same."""
+    def once(old: str, new: str) -> None:
+        nonlocal text
+        if text.count(old) != 1:
+            raise RuntimeError(f"PortConvDot.comp has {text.count(old)} times '{old}', the ACO variant needs it once")
+        text = text.replace(old, new)
+
+    if channels == 224:
+        once("W >> 31", "0")  # a bit that no width has. Without it the loads can be moved
+    else:
+        once("for (uint tap = tap0;", "[[unroll]] for (uint tap = tap0;")
+    if channels_first:
+        once("const uint oc0 = gl_WorkGroupID.y * OC;", "const uint oc0 = gl_WorkGroupID.x * OC;")
+        once("first = gl_WorkGroupID.x * (T * PX);", "first = gl_WorkGroupID.y * (T * PX);")
+    return text
+
+
+def aco_variants() -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    """What to compile, and the fast table's rows by size."""
+    jobs: dict[str, dict[str, object]] = {}
+    sizes = []
+    for size_idx, size_name in enumerate(PORT_SIZES):
+        conv, unet = [], []
+        for (name, oc, waves, ksplit, flip), channels, layer in ((ACO_COARSE[size_idx], 224, "In224"), (ACO_REFINE, 64, "In64")):
+            defines = [f"-D{k}={v}" for k, v in (("CIN", channels), ("COUT", channels), ("STRIDE", 1), ("LANES", 32), ("OC", oc),
+                                                 ("PX", 1), ("WAVES", waves), ("KSPLIT", ksplit), ("BSPLIT", 1), ("UNROLL", 1))]
+            jobs[name] = {"name": name, "source": "PortConvDot.comp", "defines": defines, "lanes": 32, "root_signature": CONV_DOT_RS,
+                          "channels": channels, "channels_first": flip}
+            conv.append({"variant": name, "layer_name": layer, "OC": oc, "PX": 1, "LANES": 32, "WAVES": waves, "KSPLIT": ksplit,
+                         "channels_first": flip})
+        for layer_idx, configs in ACO_UNET.items():
+            d, meta = unet_dot_pick(layer_idx, configs[size_idx], 32)
+            name = f"AcoUNet{layer_idx}_{configs[size_idx]}"
+            jobs[name] = {"name": name, "source": "PortUNetConvDot.comp", "defines": [f"-D{k}={v}" for k, v in d.items()], "lanes": 32,
+                          "root_signature": unet_rs(d)}
+            unet.append({"variant": name, "layer": layer_idx, **meta})
+        sizes.append({"size": size_name, "conv": conv, "unet": unet})
+    return list(jobs.values()), sizes
+
+
 def unet_rs(d: dict[str, int]) -> str:
     rs = "RootConstants(num32BitConstants=12, b0), UAV(u1), SRV(t1), SRV(t2), SRV(t3), UAV(u0)"
     if d["IN_TEX"] == 1 or d["SKIP_TEX"] == 1:
@@ -404,7 +463,32 @@ def build_all(args: argparse.Namespace) -> None:
                 "rs_file": rs_file,
             }
             variant_to_spv[name] = {"file": canonical_file, "rs_file": rs_file, "lanes": 32, "aliased": False}
-        fast_table = {"lanes": 32, "size": "Medium", "conv": fast_conv_specs, "unet": fast_unet_specs}
+        # 1c. The shapes for RADV on RDNA 2, at every size. Where both have a kernel, these are the ones that were measured later
+        aco_jobs, aco_sizes = aco_variants()
+        for job in aco_jobs:
+            name = str(job["name"])
+            spv_out = out_dir / f"{name}.spv"
+            shader = src_dir / str(job["source"])
+            if job["source"] == "PortConvDot.comp":
+                text = aco_conv_source(shader.read_text(encoding="utf-8"), int(job["channels"]), bool(job["channels_first"]))
+                shader = tmp / f"{name}.comp"
+                shader.write_text(text, encoding="utf-8")
+            run_cmd([args.glslang, "-V", "--quiet", "--target-env", "vulkan1.3", "-g0", f"-I{src_dir}", *job["defines"],
+                     "-o", str(spv_out), str(shader)], f"glslang {name}")
+            run_cmd([args.spirv_val, "--target-env", "vulkan1.3", str(spv_out)], f"spirv-val {name}")
+            data = spv_out.read_bytes()
+            validate_spirv_bytes(data, name)
+            rs_file = ensure_rs(str(job["root_signature"]))
+            spv_files[f"{name}.spv"] = {
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "lanes": 32,
+                "source": job["source"],
+                "optimized": False,
+                "rs_file": rs_file,
+            }
+            variant_to_spv[name] = {"file": f"{name}.spv", "rs_file": rs_file, "lanes": 32, "aliased": False}
+        fast_table = {"lanes": 32, "size": "Medium", "conv": fast_conv_specs, "unet": fast_unet_specs, "sizes": aco_sizes}
 
         # 2. Compile 16 non-conv HLSL kernels via dxc -spirv
         non_conv_manifest = []

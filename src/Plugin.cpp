@@ -1708,7 +1708,7 @@ namespace
 				{
 					const auto fnSt = VulkanRuntime::GetFastNetworksStatus();
 					if (fnSt.active)
-						api->Text("on (used at 1440p)");
+						api->Text("on");
 					else if (fnOn && fnSt.reason == "off_in_menu") // nothing has asked for the kernels yet
 						api->Text("off: needs_dp4a_performance");
 					else
@@ -1716,7 +1716,7 @@ namespace
 				}
 				HelpMarker(envLocked
 					? "Overridden by XEFG_FAST_NETWORKS environment variable. (new, untested) Applies immediately."
-					: "Uses 6 tuned RDNA 2 1440p DP4A Vulkan kernels (flow + U-Net 7/9/11). (new, untested) Applies immediately.");
+					: "RDNA 2 on Linux (RADV): the networks' shaders in the shapes that Valarck measured as the fastest there. The frames stay the same.\n(new, untested) Applies immediately.");
 			}
 		}
 

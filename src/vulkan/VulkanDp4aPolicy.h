@@ -615,6 +615,7 @@ struct ConvDotTableEntry
 	uint32_t LANES = 0u;
 	uint32_t WAVES = 0u;
 	uint32_t KSPLIT = 0u;
+	bool channelsFirst = false; // the output channels are on the dispatch's x
 };
 
 struct UNetDotTableEntry
@@ -1167,7 +1168,7 @@ inline bool ParseDp4aManifestJson(std::string_view jsonText, Dp4aManifest& out, 
 		}
 		out.tables.valid = true;
 
-		// Optional P1-C (W2) RDNA 2 1440p fast_table: copy base tables and replace up to 6 [wave32][Medium] entries.
+		// Optional P1-C (W2) RDNA 2 fast_table: copy base tables and replace up to 6 [wave32][Medium] entries, then those of "sizes".
 		// Any unknown variant or malformed entry discards the entire fast table without failing the base manifest.
 		const auto* fastTbl = root.Get("fast_table");
 		if (fastTbl && fastTbl->kind == json_detail::Value::Kind::Object)
@@ -1187,66 +1188,58 @@ inline bool ParseDp4aManifestJson(std::string_view jsonText, Dp4aManifest& out, 
 			{
 				fastOk = false;
 			}
-			if (fastOk)
-			{
-				for (const auto& item : fConv->arr)
+			const auto readConvs = [&](const json_detail::Value& rows, size_t size) {
+				for (const auto& item : rows.arr)
 				{
 					const auto* vname = item.Get("variant");
 					const auto* lname = item.Get("layer_name");
+					const auto* first = item.Get("channels_first");
 					if (!vname || vname->kind != json_detail::Value::Kind::String || !knownVariants.count(vname->str) ||
 					    !lname || lname->kind != json_detail::Value::Kind::String)
-					{
-						fastOk = false;
-						break;
-					}
+						return false;
 					const int kIdx = convKindIndex(lname->str);
-					if (kIdx < 0)
-					{
-						fastOk = false;
-						break;
-					}
 					ConvDotTableEntry e{};
 					e.variant = vname->str;
-					if (!readPosU32(item, "OC", e.OC) || !readPosU32(item, "PX", e.PX) ||
+					if (kIdx < 0 || !readPosU32(item, "OC", e.OC) || !readPosU32(item, "PX", e.PX) ||
 					    !readPosU32(item, "LANES", e.LANES) || !readPosU32(item, "WAVES", e.WAVES) ||
-					    !readPosU32(item, "KSPLIT", e.KSPLIT))
-					{
-						fastOk = false;
-						break;
-					}
-					fast.conv[0][static_cast<size_t>(kIdx)][1] = std::move(e);
+					    !readPosU32(item, "KSPLIT", e.KSPLIT) || (first && !readBool(item, "channels_first", e.channelsFirst)))
+						return false;
+					fast.conv[0][static_cast<size_t>(kIdx)][size] = std::move(e);
 				}
-			}
-			if (fastOk)
-			{
-				for (const auto& item : fUnet->arr)
+				return true;
+			};
+			const auto readUNets = [&](const json_detail::Value& rows, size_t size) {
+				for (const auto& item : rows.arr)
 				{
 					const auto* vname = item.Get("variant");
 					const auto* layerNum = item.Get("layer");
 					if (!vname || vname->kind != json_detail::Value::Kind::String || !knownVariants.count(vname->str) ||
 					    !layerNum || layerNum->kind != json_detail::Value::Kind::Number)
-					{
-						fastOk = false;
-						break;
-					}
+						return false;
 					const int lIdx = static_cast<int>(layerNum->num);
-					if (lIdx < 0 || lIdx >= 12)
-					{
-						fastOk = false;
-						break;
-					}
 					UNetDotTableEntry e{};
 					e.variant = vname->str;
-					if (!readPosU32(item, "OC", e.OC) || !readPosU32(item, "PX", e.PX) ||
+					if (lIdx < 0 || lIdx >= 12 || !readPosU32(item, "OC", e.OC) || !readPosU32(item, "PX", e.PX) ||
 					    !readPosU32(item, "LANES", e.LANES) || !readPosU32(item, "WAVES", e.WAVES) ||
 					    !readPosU32(item, "OSPLIT", e.OSPLIT) || !readPosU32(item, "BSPLIT", e.BSPLIT) ||
 					    !readNonNegU32(item, "TW", e.TW) || !readBool(item, "patch", e.patch) ||
 					    !readBool(item, "fused", e.fused))
-					{
-						fastOk = false;
-						break;
-					}
-					fast.unet[0][1][static_cast<size_t>(lIdx)] = std::move(e);
+						return false;
+					fast.unet[0][size][static_cast<size_t>(lIdx)] = std::move(e);
+				}
+				return true;
+			};
+			fastOk = fastOk && readConvs(*fConv, 1u) && readUNets(*fUnet, 1u);
+			// The shapes for RADV, by size: after the ones above, which they stand in for where there are both
+			if (const auto* sizes = fastOk ? fastTbl->Get("sizes") : nullptr)
+			{
+				fastOk = sizes->kind == json_detail::Value::Kind::Array && sizes->arr.size() == 3u;
+				for (size_t s = 0u; fastOk && s < 3u; ++s)
+				{
+					const auto* conv = sizes->arr[s].Get("conv");
+					const auto* unet = sizes->arr[s].Get("unet");
+					fastOk = conv && conv->kind == json_detail::Value::Kind::Array && unet && unet->kind == json_detail::Value::Kind::Array &&
+					         readConvs(*conv, s) && readUNets(*unet, s);
 				}
 			}
 			if (fastOk)
