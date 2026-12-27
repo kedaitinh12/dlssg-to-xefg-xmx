@@ -258,6 +258,19 @@ float hole(float3 color, float3 own, float3 stillA, float3 stillB)
     const float3 hi = max(stillA, stillB);
     return BARE_LINEAR(1.0f, 2.0f, most(max(lo - color, color - hi)) / (max(most(max(lo - own, own - hi)), 0.0f) + 0.03f));
 }
+
+// Whether a pixel shows the scene in one of the real frames at least: what is seen there is in the other frame's image without interface, where
+// the scene goes to or comes from, and it isn't the same in both, as interface is. Next to a panel, what is made of the scene is none of the
+// colors of these frames either, but there's no hole: what comes from under the panel is only seen in one of them, and what XeFG makes there is
+// a copy of the panel's rim. This mod's own. moved: where the warps by the motion vectors read
+float follows(float3 stillA, float3 stillB, float4 moved, float later)
+{
+    const float2 way = moved.zw - moved.xy;
+    const float2 here = moved.xy + later * way;
+    const float offA = most(abs(stillA - bareSampled(bareB, here + way)));
+    const float offB = most(abs(stillB - bareSampled(bareA, here - way)));
+    return BARE_LINEAR(0.1f, 0.05f, min(offA, offB)) * BARE_LINEAR(0.01f, 0.03f, most(abs(stillA - stillB)));
+}
 #endif
 
 #ifndef SWAY
@@ -292,7 +305,10 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
         // Names and marks over what is in the scene, or an effect that isn't in the pictures without interface, are XeFG's to make
         const float along = lerp(strays(seenA, sceneA, seenB, sceneB, moved), strays(flowA, otherA, flowB, otherB, flow), w[1]);
 #ifdef MADE
-        return lerp(scene, own, max(along, max(BARE_LINEAR(0.8f, 1.0f, unknown), hole(scene, own, stillA, stillB))));
+        float gap = hole(scene, own, stillA, stillB);
+        [branch] if (gap > 0.0f)
+            gap *= 1.0f - follows(stillA, stillB, moved, q.later);
+        return lerp(scene, own, max(along, max(BARE_LINEAR(0.8f, 1.0f, unknown), gap)));
 #else
         return lerp(scene, own, along);
 #endif

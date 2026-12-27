@@ -148,6 +148,18 @@ float hole(vec3 color, vec3 own, vec3 stillA, vec3 stillB)
     const vec3 lo = min(stillA, stillB), hi = max(stillA, stillB);
     return LINEAR(1.0, 2.0, most(max(lo - color, color - hi)) / (max(most(max(lo - own, own - hi)), 0.0) + 0.03));
 }
+
+// Whether a pixel shows the scene in one of the real frames at least: what is seen there is in the other frame's image without interface, where
+// the scene goes to or comes from, and it isn't the same in both, as interface is. Next to a panel, what is made of the scene is none of the
+// colors of these frames either, but there's no hole: what comes from under the panel is only seen in one of them, and what XeFG makes there is
+// a copy of the panel's rim. This mod's own. moved: where the warps by the motion vectors read
+float follows(vec3 stillA, vec3 stillB, vec4 moved, float later)
+{
+    const vec2 way = moved.zw - moved.xy, here = moved.xy + later * way;
+    const float offA = most(abs(stillA - textureLod(sampler2D(bareB, bilinear), here + way, 0.0).xyz));
+    const float offB = most(abs(stillB - textureLod(sampler2D(bareA, bilinear), here - way, 0.0).xyz));
+    return LINEAR(0.1, 0.05, min(offA, offB)) * LINEAR(0.01, 0.03, most(abs(stillA - stillB)));
+}
 #endif
 
 // A pixel. moved: where the warps by the motion vectors read, and flow: by the optical flow, in their images' coordinates. hereA and hereB:
@@ -172,7 +184,12 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     // Names and marks over what is in the scene, or an effect that isn't in the images without interface, are XeFG's to make
     const float along = mix(strays(seenA, sceneA, seenB, sceneB, moved), strays(flowA, otherA, flowB, otherB, flow), w[1]);
 #ifdef MADE
-    if (!(hasA || hasB)) return mix(scene, own, max(along, max(LINEAR(0.8, 1.0, unknown), hole(scene, own, stillA, stillB))));
+    if (!(hasA || hasB))
+    {
+        float gap = hole(scene, own, stillA, stillB);
+        if (gap > 0.0) gap *= 1.0 - follows(stillA, stillB, moved, pc.flowStep.w / (1.0 + pc.flowStep.w));
+        return mix(scene, own, max(along, max(LINEAR(0.8, 1.0, unknown), gap)));
+    }
 #else
     if (!(hasA || hasB)) return mix(scene, own, along);
 #endif
