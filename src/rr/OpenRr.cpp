@@ -268,6 +268,16 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 		texture(f.transparency_layer, "DLSS.TransparencyLayer", nullptr, f.render_width, f.render_height, kRead);
 	if (!f.sss_guide.resource)
 		texture(f.sss_guide, "DLSSD.ScreenSpaceSubsurfaceScatteringGuide", "DLSS.Input.Color", f.render_width, f.render_height, kRead);
+	// Rain, sparks, textures that move: from -1, for what should be held longer, to 1. OpenRR's own plugin has it off as well unless told otherwise. A game
+	// that has only the older mask, 0 to 1, means the same by it
+	if (options.marked.load(std::memory_order_relaxed))
+	{
+		texture(f.responsivity_mask, "DLSSD.ResponsivityMask", nullptr, f.render_width, f.render_height, kRead);
+		if (!f.responsivity_mask.resource)
+			texture(f.responsivity_mask, "DLSS.Input.Bias.Current.Color.Mask", "DLSS.Input.Bias.Current.Color", f.render_width, f.render_height, kRead);
+		if (f.responsivity_mask.resource && rr::IsWhole(static_cast<ID3D12Resource*>(f.responsivity_mask.resource)->GetDesc().Format))
+			f.responsivity_mask = {};
+	}
 	texture(f.output, "Output", "DLSS.Output", outWidth, outHeight, kWrite);
 	if (!f.color.resource || !f.depth.resource || !f.motion.resource || !f.output.resource)
 		return Not("a texture is missing, or has another size than the game said");

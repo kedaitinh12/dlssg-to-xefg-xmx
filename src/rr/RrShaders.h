@@ -4,7 +4,8 @@
 // From the inputs of DLSS Ray Reconstruction to those of AMD's FSR Ray Regeneration, and back to one picture. After d4r's fsr_rr_prepare.hlsl and
 // fsr_rr_compose.hlsl (Copyright 2026 countervolts and the d4r contributors, GPL-3.0-only), whose split of the light into two parts by their albedo is
 // from Zach Hembree's OptiScaler branch ffx-denoise-experimental and burak113's continuation of it (GPL-3.0). This mod's own: parts of textures and
-// motion vectors of any size for every input, vectors with the jitter in them, depth and motion for the upscaler.
+// motion vectors of any size for every input, vectors with the jitter in them, depth and motion for the upscaler, what the game marks, points that aren't
+// numbers.
 //
 // tools/BuildHudShaders.py compiles them when the mod is built
 
@@ -22,6 +23,7 @@ Texture2D<float4> InSpecularAlbedo : register(t6);
 Texture2D<float4> InSpecularHit : register(t7);
 Texture2D<float4> InDiffuseHit : register(t8);
 Texture2D<float4> InBeforeParticles : register(t9);
+Texture2D<float> InMarked : register(t10);
 
 RWTexture2D<float> OutLinearDepth : register(u0);
 RWTexture2D<float4> OutMotion : register(u1);
@@ -57,6 +59,56 @@ int3 At(uint input, int2 p)
 }
 // Not a number, or less than 0: 0
 float3 Light(float3 v) { return float3(v.x >= 0.0 ? min(v.x, kMost) : 0.0, v.y >= 0.0 ? min(v.y, kMost) : 0.0, v.z >= 0.0 ? min(v.z, kMost) : 0.0); }
+// Not a number, or without an end. By its bits: the compiler may take it that there is no such thing
+bool Broken(float3 v) { return any((asuint(v) & 0x7F800000) == 0x7F800000); }
+
+float3 Stored(int2 p) { return (flags & 128u) ? InBeforeParticles.Load(At(9, p)).rgb : InColor.Load(At(0, p)).rgb; }
+// A broken point has the mean of the sound ones beside it. In the denoiser's history it would spread
+float3 Mended(float3 v, bool before, int2 p)
+{
+	if (!Broken(v))
+		return Light(v);
+	float3 sum = 0.0;
+	float sound = 0.0;
+	for (int y = -1; y <= 1; ++y)
+		for (int x = -1; x <= 1; ++x)
+		{
+			const int2 q = clamp(p + int2(x, y), 0, int2(size.xy) - 1);
+			const float3 beside = before ? Stored(q) : InColor.Load(At(0, q)).rgb;
+			if (!Broken(beside))
+			{
+				sum += Light(beside);
+				sound += 1.0;
+			}
+		}
+	return sum / max(sound, 1.0);
+}
+
+float MarkedAt(int2 p) { return saturate(InMarked.Load(At(10, p)) * split.w); }
+float3 White(int2 p) { return min(saturate(InDiffuseAlbedo.Load(At(5, p)).rgb) + saturate(InSpecularAlbedo.Load(At(6, p)).rgb), 1.0); }
+static const int2 kAround[8] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1), int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1) };
+// What is marked (rain, sparks, a texture that moves) is in front of a surface. This is how the surface would look without it: in the light of the
+// nearest places around that are less than half as marked, up to 16 pixels away. Farther inside of something large: as it is
+float3 Behind(int2 p, float3 is, float marked)
+{
+	float3 light = 0.0;
+	float seen = 0.0;
+	for (int away = 1; away <= 16 && seen == 0.0; away *= 2)
+		for (uint i = 0; i < 8; ++i)
+		{
+			const int2 q = p + kAround[i] * away;
+			if (all(q >= 0) && all(q < int2(size.xy)))
+			{
+				const float3 v = Stored(q), white = White(q);
+				if (!Broken(v) && MarkedAt(q) < marked * 0.5 && dot(white, 1.0) > 3e-3)
+				{
+					light += Light(v) / max(white, split.y);
+					seen += 1.0;
+				}
+			}
+		}
+	return seen > 0.0 ? Light(light / max(seen, 1.0) * White(p)) : is;
+}
 
 // AMD's NormalToOctahedronUv
 float2 Octahedron(float3 n)
@@ -97,10 +149,14 @@ void PrepareCS(uint3 id : SV_DispatchThreadID)
 	OutDepth[p] = hardware;
 
 	// Of twice the size, the middle of a pixel is on the edge between two: in whole numbers it's always the same one of them
-	const float2 moved = InMotion.Load(At(2, int2((id.xy * 2 + 1) * motionSize / (uint2(size.xy) * 2)))) * motion.xy + motion.zw;
+	const float2 way = InMotion.Load(At(2, int2((id.xy * 2 + 1) * motionSize / (uint2(size.xy) * 2))));
+	const float2 moved = (Broken(way.xyx) ? float2(0.0, 0.0) : way * motion.xy) + motion.zw;
 
-	const float3 color = Light(InColor.Load(At(0, p)).rgb);
-	const float3 before = (flags & 128u) ? Light(InBeforeParticles.Load(At(9, p)).rgb) : color;
+	const float3 color = Mended(InColor.Load(At(0, p)).rgb, false, p);
+	float3 before = (flags & 128u) ? Mended(Stored(p), true, p) : color;
+	const float marked = MarkedAt(p);
+	if (marked > 0.0)
+		before = lerp(before, Behind(p, before, marked), marked);
 	const float3 particles = color - before; // smoke takes light away
 
 	float3 diffuseAlbedo = saturate(InDiffuseAlbedo.Load(At(5, p)).rgb);
@@ -169,6 +225,7 @@ Texture2D<float4> Rest : register(t4);
 Texture2D<float4> NoisyDiffuse : register(t5);
 Texture2D<float4> NoisySpecular : register(t6);
 RWTexture2D<float4> Out : register(u0);
+RWByteAddressBuffer Count : register(u1); // the points that the denoiser broke, of all pictures
 
 cbuffer Constants : register(b0)
 {
@@ -179,14 +236,28 @@ cbuffer Constants : register(b0)
 	float4 split;
 };
 
+// Not a number, or without an end. By its bits: the compiler may take it that there is no such thing
+bool Broken(float3 v) { return any((asuint(v) & 0x7F800000) == 0x7F800000); }
+
 [numthreads(8, 8, 1)]
 void ComposeCS(uint3 id : SV_DispatchThreadID)
 {
 	const int2 p = int2(id.xy);
 	if (any(p >= int2(size.xy)))
 		return;
-	float3 diffuse = Diffuse.Load(int3(p, 0)).rgb * DiffuseAlbedo.Load(int3(p, 0)).rgb;
-	float3 specular = Specular.Load(int3(p, 0)).rgb * SpecularAlbedo.Load(int3(p, 0)).rgb;
+	float3 diffuse = Diffuse.Load(int3(p, 0)).rgb, specular = Specular.Load(int3(p, 0)).rgb;
+	const bool2 broken = bool2(Broken(diffuse), Broken(specular));
+	if (any(broken))
+	{
+		// The light as it was before the denoiser
+		if (broken.x)
+			diffuse = NoisyDiffuse.Load(int3(p, 0)).rgb;
+		if (broken.y)
+			specular = NoisySpecular.Load(int3(p, 0)).rgb;
+		Count.InterlockedAdd(0, 1);
+	}
+	diffuse *= DiffuseAlbedo.Load(int3(p, 0)).rgb;
+	specular *= SpecularAlbedo.Load(int3(p, 0)).rgb;
 	if (split.z > 0.0)
 	{
 		// The denoiser can carry the large number of a thin dark object over its edge, where another albedo makes a bright fringe of it. So a part

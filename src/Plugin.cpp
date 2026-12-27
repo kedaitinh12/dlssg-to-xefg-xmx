@@ -2188,6 +2188,19 @@ namespace
 					NotifySettingChanged(NoticeKind::LiveSaved, "Ray reconstruction's detail");
 				}
 				HelpMarker("A share of the light goes round the denoiser: hair, foliage and ripples stay, and so does some noise.");
+				int32_t marked = rr::options.marked.load(std::memory_order_relaxed);
+				if (api->SliderInt("Rain and sparks that aren't denoised (Experimental)", &marked, 0, 100, marked ? "%d %%" : "Off"))
+					rr::options.marked = std::clamp(marked, 0, 100);
+				if (api->ItemDeactivatedAfterEdit())
+				{
+					api->SetInt(self, "RayReconstructionMarked", rr::options.marked.load(std::memory_order_relaxed));
+					NotifySettingChanged(NoticeKind::LiveSaved, "Rain and sparks that aren't denoised");
+				}
+				HelpMarker("Games can mark rain, sparks and textures that move for DLSS. That much of them goes round the denoiser, which\n"
+						   "would drag them along, and it gets the light from beside them. Some noise stays there. Off by default, and\n"
+						   "without effect in games that mark nothing. (new, never run on such a card)");
+				if (now.mended != 0u)
+					api->Text(std::format("Points mended after the denoiser: {}, its history begun anew {} times", now.mended, now.resets).c_str());
 			}
 			else if (on)
 				api->Text(OPTI_API_HAS(api, RegisterProvider) ? "Off: restart the game" : "Off: this OptiScaler doesn't take ray reconstruction from a plugin, it needs a newer one");
@@ -2224,6 +2237,15 @@ namespace
 				}
 				HelpMarker("OpenRR's own choice. New: quick, and the default. Fast: quicker still, with more loss in motion and on very\n"
 						   "bright points. Legacy: the closest to NVIDIA's, and the slowest.");
+				bool marked = open_rr::options.marked.load(std::memory_order_relaxed);
+				if (api->Checkbox("The game's mask for rain and sparks (Experimental)", &marked))
+				{
+					open_rr::options.marked = marked;
+					api->SetBool(self, "OpenRrMarked", marked);
+					NotifySettingChanged(NoticeKind::LiveSaved, "The game's mask for rain and sparks");
+				}
+				HelpMarker("Games can mark what changes fast, and the network holds on to it for a shorter time then. OpenRR has it off by\n"
+						   "default as well. Without effect in games that mark nothing. (new, never run on such a card)");
 				bool even = open_rr::options.even.load(std::memory_order_relaxed);
 				if (api->Checkbox("Less slow flicker (Experimental)", &even))
 				{
@@ -2837,7 +2859,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "OpenRr", "OpenRrMode", "OpenRrEven", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
+				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrEven", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
@@ -3801,12 +3823,14 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	{
 		rr::options.stability = std::clamp(api->GetInt(self, "RayReconstructionStability", rr::Options::kStability), -1, 100);
 		rr::options.detail = std::clamp(api->GetInt(self, "RayReconstructionDetail", 0), 0, 50);
+		rr::options.marked = std::clamp(api->GetInt(self, "RayReconstructionMarked", 0), 0, 100);
 		rayReconstructionOffered = OPTI_API_HAS(api, RegisterProvider) && api->RegisterProvider(self, rr::kName, OptiProvider_Dlssd, &rr::GetProc, nullptr);
 		Log::Info("Ray reconstruction: {}", rayReconstructionOffered ? "offered to OptiScaler" : "this OptiScaler doesn't take it from a plugin");
 	}
 	if (getBoolSetting("OpenRr", false))
 	{
 		open_rr::options.mode = std::clamp(api->GetInt(self, "OpenRrMode", 0), 0, 2);
+		open_rr::options.marked = getBoolSetting("OpenRrMarked", false);
 		open_rr::options.even = getBoolSetting("OpenRrEven", false);
 		openRrOffered = OPTI_API_HAS(api, RegisterProvider) && api->RegisterProvider(self, open_rr::kName, OptiProvider_Dlssd, &open_rr::GetProc, nullptr);
 		Log::Info("OpenRR: {}", openRrOffered ? "offered to OptiScaler" : "this OptiScaler doesn't take it from a plugin");
