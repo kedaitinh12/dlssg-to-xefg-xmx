@@ -139,11 +139,11 @@ bool Ready(ID3D12Device* device, std::string& why)
 		{
 			all.network = at.wstring();
 			why.clear();
-			Log::Info("OpenRR: the network of {}", at.string());
+			Log::Info("OpenRR: the network of {}", Log::PathToUtf8(at));
 			return true;
 		}
 		why = "OpenRR doesn't take the nvngx_dlssd.dll that was found: " + runtime.Error();
-		Log::Info("OpenRR: not {}: {}", at.string(), runtime.Error());
+		Log::Info("OpenRR: not {}: {}", Log::PathToUtf8(at), runtime.Error());
 	}
 	return false;
 }
@@ -327,6 +327,8 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	if (r != ONR_RR_OK && r != ONR_RR_BUSY)
 		return Not("a picture gave " + std::to_string(r) + ": " + runtime.Error());
 	failed = false;
+	if (r == ONR_RR_BUSY) // nothing was written: the game shows its last picture once more, which is no reason for it to give up on the feature
+		return NGX_SUCCESS;
 	Status& s = all.status;
 	s.why.clear();
 	s.width = f.render_width;

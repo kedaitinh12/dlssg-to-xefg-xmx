@@ -442,7 +442,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> HudByAlpha::Record(ID3D12Device* device, 
 			return nullptr;
 		if (!EnsurePasses() || !EnsureBuffers(in.width, in.height))
 		{
-			heap_.Reset();
+			LetGo(heap_);
 			failed_ = true;
 			Log::Warn("Cleaner UI: what finds the HUD by the frame's alpha couldn't be created, so it isn't used");
 			return nullptr;

@@ -12007,6 +12007,9 @@ int main()
 			for (const char* name : VulkanPolicy::kModel16ShaderNames) of += VulkanPolicy::TurnsFor(turned, name);
 			CHECK(of == 1);
 		}
+		// And what Cleaner UI's tiles are composed with has one, with a picture of its own as well: beside the warp they'd be off by the turn
+		for (const char* name : { "DeltaQuadsList", "DeltaQuadsMade", "DeltaQuads16List", "DeltaQuads16Made", "DeltaComposeQuads", "DeltaQuads16" })
+			CHECK(std::any_of(std::begin(VulkanPolicy::kTurnShaderNames), std::end(VulkanPolicy::kTurnShaderNames), [&](const char* turned) { return VulkanPolicy::TurnsFor(turned, name); }));
 		CHECK(!VulkanPolicy::TurnsFor("DeltaWarpMapHdrTurn", "DeltaWarpMap") && !VulkanPolicy::TurnsFor("DeltaWarpMap", "DeltaWarpMap"));
 	}
 

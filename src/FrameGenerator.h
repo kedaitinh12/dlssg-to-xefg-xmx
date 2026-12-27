@@ -311,6 +311,7 @@ private:
 	// 3-Tier Adaptive HUD Protection (persists across XeFG context recreations when tier changes)
 	HudTier::StateMachine hudTierState;
 	HudTier::SteadyInput hudlessSteady;
+	HudTier::OnlyByPicture onlyByHudless;
 	uint32_t cleanerUiRealPair = 0;
 	OpticalD3d12Policy::HudBareWait cleanerUiWait;
 	HudlessMatch hudlessMatch;

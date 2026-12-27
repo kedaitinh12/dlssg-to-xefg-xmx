@@ -465,6 +465,7 @@ namespace
 		// 3-Tier Adaptive HUD Protection (zero-PCL-overhead inline compute + 4-slot non-blocking readback)
 		HudTier::StateMachine hudTierState;
 		HudTier::SteadyInput hudlessSteady, uiSteady;
+		HudTier::OnlyByPicture onlyByHudless;
 		HudTier::Decision hudDecision{};
 		uint32_t cleanerUiRealPair = 0;
 		// The game's pictures without interface that Cleaner UI goes by, of the pair's older frame and its newer one, or neither. Slots' own
@@ -3113,9 +3114,6 @@ namespace
 		}
 		if (!f.hudlessSteady.Use(rawGameHudless != nullptr))
 			rawGameHudless = nullptr;
-		if (rawGameHudless)
-			f.cleanerUiAlone = ImageParameter(parameters, "DLSSG.HUDLess") &&
-				Plugin::HudlessFromNvngx(parameters.GetOr<void*>("DLSSG.ClipToPrevClip", nullptr), parameters.GetOr<void*>("DLSSG.PrevClipToClip", nullptr));
 		const NgxResource* rawGameUi = ImageParameter(parameters, "DLSSG.UI");
 		if (!f.uiSteady.Use(rawGameUi != nullptr))
 			rawGameUi = nullptr;
@@ -3257,6 +3255,8 @@ namespace
 				toneMatchHudless = in.hudless;
 			}
 		}
+		f.cleanerUiAlone = f.onlyByHudless.Next(rawGameHudless != nullptr, in.hudless != nullptr, ImageParameter(parameters, "DLSSG.HUDLess") &&
+			Plugin::HudlessFromNvngx(parameters.GetOr<void*>("DLSSG.ClipToPrevClip", nullptr), parameters.GetOr<void*>("DLSSG.PrevClipToClip", nullptr)));
 		if (!usableUi(in.ui, false)) in.ui = nullptr;
 
 		// 3-Tier Adaptive HUD Protection: poll oldest slot in the 4-slot readback ring (0 GPU stall / 0 PCL overhead)

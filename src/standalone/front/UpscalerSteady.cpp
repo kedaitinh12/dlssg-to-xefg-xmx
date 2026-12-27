@@ -45,15 +45,16 @@ public:
 	bool Fits(const OptiUpscale& u) const noexcept override
 	{
 		const D3D12_RESOURCE_DESC d = static_cast<ID3D12Resource*>(u.output.resource)->GetDesc();
-		return d.Width == made.Width && d.Height == made.Height && d.Format == made.Format && u.renderWidth == width && u.renderHeight == height;
+		return d.Width == made.Width && d.Height == made.Height && d.Format == made.Format && u.renderWidth <= mostWidth && u.renderHeight <= mostHeight;
 	}
 
 	bool Open(ID3D12Device* d, const OptiUpscale& first, std::string& why)
 	{
 		device = d;
 		made = static_cast<ID3D12Resource*>(first.output.resource)->GetDesc();
-		width = first.renderWidth;
-		height = first.renderHeight;
+		// The game may draw another size in every frame: there is room for all up to the output's
+		mostWidth = (std::max)(static_cast<uint32_t>(made.Width), first.renderWidth);
+		mostHeight = (std::max)(made.Height, first.renderHeight);
 		const auto serialize = reinterpret_cast<decltype(&D3D12SerializeRootSignature)>(GetProcAddress(GetModuleHandleW(L"d3d12.dll"), "D3D12SerializeRootSignature"));
 		D3D12_DESCRIPTOR_RANGE ranges[2]{ { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvs, 0, 0, 0 }, { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavs, 0, 0, kSrvs } };
 		D3D12_ROOT_PARAMETER params[2]{};
@@ -87,11 +88,11 @@ public:
 					D3D12_HEAP_FLAG_NONE, kRead, out);
 		};
 		texture(made.Width, made.Height, picture, copy);
-		texture(width, height, DXGI_FORMAT_R32G32_FLOAT, motion);
+		texture(mostWidth, mostHeight, DXGI_FORMAT_R32G32_FLOAT, motion);
 		for (int i = 0; i < 2; ++i)
 		{
 			texture(made.Width, made.Height, picture, pictures[i]);
-			texture(width, height, DXGI_FORMAT_R32_FLOAT, depths[i]);
+			texture(mostWidth, mostHeight, DXGI_FORMAT_R32_FLOAT, depths[i]);
 		}
 		if (SUCCEEDED(hr))
 			return true;
@@ -110,7 +111,12 @@ public:
 		theirs.Begin(list);
 		D3D12_RESOURCE_BARRIER b[2] = { Transition(motion.Get(), kRead, kWrite), Transition(depths[turn & 1u].Get(), kRead, kWrite) };
 		list->ResourceBarrier(2, b);
-		const Uncover c{ { width, height }, { u.motionScaleX, u.motionScaleY }, u.cameraNear, u.cameraFar, (u.flags & OptiUpscale_InvertedDepth) ? 1u : 0u,
+		const uint32_t width = u.renderWidth, height = u.renderHeight;
+		hasDepth = hasDepth && width == depthWidth && height == depthHeight;
+		depthWidth = width;
+		depthHeight = height;
+		// Where 1 is near the scene feed has the two planes the other way round
+		const Uncover c{ { width, height }, { u.motionScaleX, u.motionScaleY }, (std::min)(u.cameraNear, u.cameraFar), (std::max)(u.cameraNear, u.cameraFar), (u.flags & OptiUpscale_InvertedDepth) ? 1u : 0u,
 			!hasDepth || (u.flags & OptiUpscale_Reset) ? 1u : 0u };
 		Pass(list, uncover.Get(), 0u, &c, sizeof(c), { depth, vectors, depths[(turn & 1u) ^ 1u].Get() }, { motion.Get(), depths[turn & 1u].Get() }, width, height);
 		for (auto& t : b)
@@ -141,7 +147,7 @@ public:
 		b[1] = Transition(output, D3D12_RESOURCE_STATE_COPY_SOURCE, kWrite);
 		b[2] = Transition(now, kRead, kWrite);
 		list->ResourceBarrier(3, b);
-		const Steady c{ { u.output.width, u.output.height }, { width, height }, { u.motionScaleX, u.motionScaleY }, share, trails ? 1u : 0u,
+		const Steady c{ { u.output.width, u.output.height }, { u.renderWidth, u.renderHeight }, { u.motionScaleX, u.motionScaleY }, share, trails ? 1u : 0u,
 			(u.flags & OptiUpscale_Hdr) || Float(ViewFormat(made.Format)) ? 1u : 0u, (u.flags & OptiUpscale_InvertedDepth) ? 1u : 0u,
 			// Vectors that have the camera's jitter in them are off by less than a pixel, which is too much to mix with the picture before
 			!hasPicture || (u.flags & (OptiUpscale_Reset | OptiUpscale_JitteredMV)) ? 1u : 0u, 0u, { u.jitterX, u.jitterY } };
@@ -199,7 +205,7 @@ private:
 
 	ID3D12Device* device = nullptr;
 	D3D12_RESOURCE_DESC made{};
-	uint32_t width = 0u, height = 0u;
+	uint32_t mostWidth = 0u, mostHeight = 0u, depthWidth = 0u, depthHeight = 0u;
 	ComPtr<ID3D12RootSignature> root;
 	ComPtr<ID3D12PipelineState> uncover, steady;
 	ComPtr<ID3D12DescriptorHeap> heap;

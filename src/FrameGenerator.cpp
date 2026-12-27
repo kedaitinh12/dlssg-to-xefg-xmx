@@ -3187,9 +3187,6 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 				Log::Info("UnityUpscalerBridge: using Opti.Hudless as HUD-less source (SDR)");
 		}
 	}
-	if (const auto given = params.GetOr<ID3D12Resource*>("DLSSG.HUDLess", nullptr); rawHudless)
-		xefg_optical_d3d12::CleanerUiColors().SetAlone(given && Plugin::HudlessFromNvngx(params.GetOr<void*>("DLSSG.ClipToPrevClip", nullptr),
-			params.GetOr<void*>("DLSSG.PrevClipToClip", nullptr)));
 	if (!hudlessSteady.Use(rawHudless != nullptr))
 		rawHudless = nullptr;
 	const bool hudlessUiEnabled = Plugin::options.hudlessUi.load(std::memory_order_relaxed);
@@ -3288,6 +3285,8 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			return xefg_optical_d3d12::IsCleanerUiPicture(region, wanted.width, wanted.height);
 		};
 	const bool hudlessWhole = !vkd3dInterop && hudless && !hudlessFormatMismatch && isWhole(kHudlessSubrect, hudless) && isWhole(kBackbufferSubrect, backbuffer);
+	xefg_optical_d3d12::CleanerUiColors().SetAlone(onlyByHudless.Next(rawHudless != nullptr, hudlessWhole, params.GetOr<ID3D12Resource*>("DLSSG.HUDLess", nullptr) &&
+		Plugin::HudlessFromNvngx(params.GetOr<void*>("DLSSG.ClipToPrevClip", nullptr), params.GetOr<void*>("DLSSG.PrevClipToClip", nullptr))));
 	wanted.format = TypedFormat(outputDesc.Format);
 	wanted.initFlags = (depthInverted ? XEFGD_INIT_FLAG_INVERTED_DEPTH : 0) |
 		(mvecJittered ? XEFGD_INIT_FLAG_JITTERED_MV : 0);

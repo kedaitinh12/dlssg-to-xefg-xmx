@@ -266,6 +266,7 @@ struct Recording
 	std::map<UINT, Arg> args;
 	std::vector<Capture> captured;
 	const xefg_dp4a_fast::Kernels* fast = nullptr; // null: only upstream's kernels
+	bool suspended = false; // gModel16Suspended as it began: it may change on another thread halfway
 };
 
 struct Kernel
@@ -2233,6 +2234,7 @@ void Begin(ID3D12GraphicsCommandList* list, const CmdListOrig& orig, const RunCo
 		sRec.list = list;
 		sRec.orig = orig;
 		sRec.cfg = cfg;
+		sRec.suspended = gModel16Suspended.load(std::memory_order_acquire);
 		sRec.fast = FastKernels(list, cfg);
 		gRecording = &sRec;
 
@@ -2424,8 +2426,7 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 			return false;
 
 		const uint32_t part = PartOf(r->shader->layer);
-		if (gPartOff[part].load(std::memory_order_acquire) || (r->cfg.model == xefg_network_port::kPortedXmxModel &&
-			gModel16Suspended.load(std::memory_order_acquire)))
+		if (gPartOff[part].load(std::memory_order_acquire) || (r->cfg.model == xefg_network_port::kPortedXmxModel && r->suspended))
 			return false;
 
 		r->captured.push_back({ r->shader, r->rootSignature, r->pso, r->args, { x, y, z } });

@@ -74,7 +74,7 @@ struct HostSettings
 	bool gameTaa = true;           // the game's temporal anti-aliasing stays. false: super resolution takes its place. GameTaa in [SceneFeed]
 	bool warp = false;          // frames are turned to where the mouse points by the time they are shown
 	int warpStrength = 100;     // of the way there, 10 to 100
-	int warpNear = 0;           // what is nearer than this stays still, in hundredths of the game's unit. Needs sceneData. 0: off
+	int warpNear = 0;           // what is nearer than this stays still, in hundredths of a meter for a picture that begins 0.1 m away. Needs sceneData. 0: off
 	uint32_t toggleKey = 0x23u; // End: generated frames on and off
 	uint32_t menuKey = 0x2Du;   // Insert, as OptiScaler's
 	uint32_t latencyKey = 0u;   // starts the latency test, as the button in the menu does

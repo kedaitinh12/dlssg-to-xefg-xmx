@@ -3271,6 +3271,27 @@ xefg_swapchain_result_t Detour_Destroy(xefg_swapchain_handle_t hSwapChain) noexc
 	return Impl_Destroy(gEatRealApi, hSwapChain);
 }
 
+// The time that Intel's swap chain is told, without the game's hitches (HostFrameTime.h). into: where the changed constants are kept
+const xefg_swapchain_frame_constant_data_t* SteadyConstants(const xefg_swapchain_frame_constant_data_t* told, xefg_swapchain_frame_constant_data_t& into) noexcept
+{
+	if (!told || !Plugin::options.hostSteadyFrameTime.load(std::memory_order_relaxed))
+		return told;
+	static std::mutex lock;
+	static xefg_host_frame_time::Smoother smoother;
+	static const double tick = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return 1000.0 / static_cast<double>(f.QuadPart); }();
+	LARGE_INTEGER now{};
+	QueryPerformanceCounter(&now);
+	std::scoped_lock hold(lock);
+	if (Pacing::HostPresentWait::Paces()) // the mod spaces the frames then, not Intel's code
+	{
+		smoother.Reset();
+		return told;
+	}
+	into = *told;
+	into.frameRenderTime = smoother.Next(into.frameRenderTime, static_cast<double>(now.QuadPart) * tick);
+	return &into;
+}
+
 xefg_swapchain_result_t Detour_TagFrameConstants(
 	xefg_swapchain_handle_t hSwapChain, uint32_t frameId, const xefg_swapchain_frame_constant_data_t* pConstants) noexcept
 {
@@ -3278,24 +3299,7 @@ xefg_swapchain_result_t Detour_TagFrameConstants(
 	if (pConstants && warp_probe::IsEnabled())
 		warp_probe::ObserveFrame(pConstants->viewMatrix, pConstants->resetHistory != 0u, GetTickCount64());
 	xefg_swapchain_frame_constant_data_t steady;
-	if (pConstants && Plugin::options.hostSteadyFrameTime.load(std::memory_order_relaxed))
-	{
-		static std::mutex lock;
-		static xefg_host_frame_time::Smoother smoother;
-		static const double tick = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return 1000.0 / static_cast<double>(f.QuadPart); }();
-		LARGE_INTEGER now{};
-		QueryPerformanceCounter(&now);
-		std::scoped_lock hold(lock);
-		if (Pacing::HostPresentWait::Paces()) // the mod spaces the frames then, not Intel's code
-			smoother.Reset();
-		else
-		{
-			steady = *pConstants;
-			steady.frameRenderTime = smoother.Next(steady.frameRenderTime, static_cast<double>(now.QuadPart) * tick);
-			pConstants = &steady;
-		}
-	}
-	return gEatRealApi.TagFrameConstants ? gEatRealApi.TagFrameConstants(hSwapChain, frameId, pConstants) : XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	return gEatRealApi.TagFrameConstants ? gEatRealApi.TagFrameConstants(hSwapChain, frameId, SteadyConstants(pConstants, steady)) : XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 }
 
 xefg_swapchain_result_t Detour_SetPresentId(xefg_swapchain_handle_t hSwapChain, uint32_t frameId) noexcept
@@ -4264,7 +4268,8 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainTagFrameConstants(
 	RealXeFgApi api{};
 	if (!EnsureProxyRealApi(api) || !api.TagFrameConstants)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
-	return api.TagFrameConstants(hSwapChain, frameId, pConstants);
+	xefg_swapchain_frame_constant_data_t steady;
+	return api.TagFrameConstants(hSwapChain, frameId, SteadyConstants(pConstants, steady));
 }
 
 XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetPresentId(
