@@ -2647,6 +2647,27 @@ void LogRealSwapChainProbe(
 		snap.rawMod, snap.realMod, proxyMod);
 }
 
+// The number of frames that Init asked for (CountAfterInit), told to XeFG
+xefg_swapchain_result_t Impl_SetNumInterpolatedFrames(
+	const RealXeFgApi& api, xefg_swapchain_handle_t hSwapChain, uint32_t numInterpolatedFrames) noexcept;
+void AskForCountOfInit(
+	const RealXeFgApi& api, xefg_swapchain_handle_t hSwapChain, const xefg_swapchain_d3d12_init_params_t* pInitParams) noexcept
+{
+	uint32_t count = 0u;
+	{
+		auto& s = State();
+		std::lock_guard lock(s.mutex);
+		const auto it = s.contexts.find(hSwapChain);
+		if (it != s.contexts.end() && it->second.hostActive && IsHostRouteActiveState(s.routeState) && !s.poisoned)
+			count = XeFgHost::CountAfterInit(pInitParams ? pInitParams->maxInterpolatedFrames : 1u, s.unlockSucceeded, s.unlockedMax,
+				s.routeState == "intel_native");
+	}
+	if (count == 0u)
+		return;
+	const auto res = Impl_SetNumInterpolatedFrames(api, hSwapChain, count);
+	Log::Info("xefg_host_init \"count\":{},\"set\":{}", count, static_cast<int32_t>(res));
+}
+
 xefg_swapchain_result_t Impl_D3D12InitFromSwapChainDesc(
 	const RealXeFgApi& api,
 	xefg_swapchain_handle_t hSwapChain,
@@ -2680,7 +2701,10 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChainDesc(
 	}
 	ClearHostAsyncPipelineBuild(hSwapChain);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+	{
+		AskForCountOfInit(api, hSwapChain, pInitParams);
 		PostHostInitSuccess(hSwapChain, pApplicationSwapChainCommandQueue);
+	}
 	else
 		PostHostInitFailure();
 	return res;
@@ -2727,7 +2751,10 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChain(
 	}
 	ClearHostAsyncPipelineBuild(hSwapChain);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+	{
+		AskForCountOfInit(api, hSwapChain, pInitParams);
 		PostHostInitSuccess(hSwapChain, pApplicationSwapChainCommandQueue);
+	}
 	else
 		PostHostInitFailure();
 	return res;

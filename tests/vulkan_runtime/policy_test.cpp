@@ -4538,6 +4538,16 @@ int main()
 			CHECK(d.effectiveMaxInterpolated == 1u);
 		}
 
+		// What Init asked for is told to XeFG again where the unlock put the largest number in its place
+		CHECK(CountAfterInit(1u, true, 5u, false) == 1u);
+		CHECK(CountAfterInit(0u, true, 5u, false) == 1u);
+		CHECK(CountAfterInit(3u, true, 5u, false) == 3u);
+		CHECK(CountAfterInit(5u, true, 5u, false) == 0u);
+		CHECK(CountAfterInit(9u, true, 5u, false) == 0u);
+		CHECK(CountAfterInit(kUseMaxSupportedInterpolatedFrames, true, 5u, false) == 0u);
+		CHECK(CountAfterInit(1u, false, 5u, false) == 0u);
+		CHECK(CountAfterInit(1u, true, 5u, true) == 0u);
+
 		// 0xFFFFFFFF (USE_MAX_SUPPORTED) with unlock succeeded -> model 16 + CUDA/WMMA enabled per path, overrideModel=16
 		{
 			HostInitModelInput in{};

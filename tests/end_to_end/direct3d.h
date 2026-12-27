@@ -15,12 +15,63 @@
 #include <map>
 #include <utility>
 
+// ReShade's add-ons can have settings of their own in a game's shaders. RenoDX has them in 13 constants, which it puts behind the end of every root
+// signature that the game makes, this mod's and XeFG's as well. Nobody else may notice
+struct LongerRoots
+{
+	using Create = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, UINT, const void*, SIZE_T, REFIID, void**);
+	static inline Create real = nullptr;
+	static inline uint32_t made = 0u, asTheyWere = 0u;
+
+	// In units of 32 bits, of which a root signature has room for 64
+	static uint32_t Size(const std::vector<D3D12_ROOT_PARAMETER1>& all)
+	{
+		uint32_t size = 0u;
+		for (const D3D12_ROOT_PARAMETER1& p : all)
+			size += p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE ? 1u : p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS ? p.Constants.Num32BitValues : 2u;
+		return size;
+	}
+
+	static HRESULT STDMETHODCALLTYPE Longer(ID3D12Device* device, UINT nodes, const void* bytes, SIZE_T size, REFIID iid, void** out)
+	{
+		Microsoft::WRL::ComPtr<ID3D12VersionedRootSignatureDeserializer> read;
+		const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* is = nullptr;
+		if (SUCCEEDED(D3D12CreateVersionedRootSignatureDeserializer(bytes, size, IID_PPV_ARGS(&read))) &&
+			SUCCEEDED(read->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1, &is)))
+		{
+			std::vector<D3D12_ROOT_PARAMETER1> all(is->Desc_1_1.pParameters, is->Desc_1_1.pParameters + is->Desc_1_1.NumParameters);
+			all.emplace_back();
+			all.back().ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+			all.back().Constants = { 13u, 50u, 13u };
+			D3D12_VERSIONED_ROOT_SIGNATURE_DESC longer = *is;
+			longer.Desc_1_1.NumParameters = static_cast<UINT>(all.size());
+			longer.Desc_1_1.pParameters = all.data();
+			Microsoft::WRL::ComPtr<ID3DBlob> blob;
+			if (Size(all) <= 64u && SUCCEEDED(D3D12SerializeVersionedRootSignature(&longer, &blob, nullptr)) && SUCCEEDED(real(device, nodes, blob->GetBufferPointer(), blob->GetBufferSize(), iid, out)))
+			{
+				++made;
+				return S_OK;
+			}
+		}
+		++asTheyWere; // no room for more in it
+		return real(device, nodes, bytes, size, iid, out);
+	}
+	static bool For(ID3D12Device* device)
+	{
+		void** const at = *reinterpret_cast<void***>(device) + 16; // CreateRootSignature
+		DWORD was = 0u;
+		if (!VirtualProtect(at, sizeof(void*), PAGE_READWRITE, &was)) return false;
+		real = reinterpret_cast<Create>(std::exchange(*at, reinterpret_cast<void*>(&Longer)));
+		return VirtualProtect(at, sizeof(void*), was, &was) != FALSE;
+	}
+};
+
 class Direct3D final : public Gpu
 {
 	template <class T> using Ptr = Microsoft::WRL::ComPtr<T>;
 
 public:
-	Direct3D(bool listening, bool gpuBasedChecks) : listen(listening || gpuBasedChecks), gpuBased(gpuBasedChecks) {}
+	Direct3D(bool listening, bool gpuBasedChecks, bool longerRoots = false) : listen(listening || gpuBasedChecks), gpuBased(gpuBasedChecks), longer(longerRoots) {}
 
 	HMODULE Start(const char* dll, const std::function<bool(HMODULE)>& init) override
 	{
@@ -38,6 +89,7 @@ public:
 		Ptr<IDXGIAdapter> warp;
 		Check(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)), "EnumWarpAdapter");
 		Check(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "D3D12CreateDevice");
+		if (longer && !LongerRoots::For(device.Get())) Stop("the root signatures can't be made longer", 0);
 		if (SUCCEEDED(device.As(&messages)))
 			messages->SetMessageCountLimit(~0ull);
 		D3D12_COMMAND_QUEUE_DESC q{ D3D12_COMMAND_LIST_TYPE_DIRECT };
@@ -221,7 +273,7 @@ private:
 		return r;
 	}
 
-	bool listen, gpuBased;
+	bool listen, gpuBased, longer;
 	Ptr<ID3D12Device> device;
 	Ptr<ID3D12CommandQueue> queue;
 	Ptr<ID3D12InfoQueue> messages;
