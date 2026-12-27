@@ -24,6 +24,7 @@ void Upscaler::Close() noexcept
 	sharpener.reset();
 	steadier.reset();
 	dull = shaky = false;
+	steadied = hasty = 0u;
 	last = 0u;
 	retired.clear();
 	made = Sr::Off;
@@ -61,8 +62,20 @@ SrSteadier* Upscaler::Steadier(const OptiUpscale& u, const SrExtras& extras)
 {
 	if (!extras.Any() || shaky)
 		return nullptr;
+	++steadied;
 	if (steadier && !steadier->Fits(u))
+	{
 		Retire(std::move(steadier));
+		// All that it has is made anew then. Each time for a game that draws another size in nearly every frame, that is slower than it is worth
+		hasty = steadied < 30u ? hasty + 1u : 0u;
+		steadied = 0u;
+		if (hasty >= 4u)
+		{
+			shaky = true;
+			FrontLog("super resolution: its trails and blinking dots stay, the game draws another size too often");
+			return nullptr;
+		}
+	}
 	std::string why;
 	if (!steadier && !(steadier = MakeSteadier(device, u, why)))
 	{
