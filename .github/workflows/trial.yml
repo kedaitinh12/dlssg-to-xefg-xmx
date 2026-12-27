@@ -6,61 +6,15 @@ on:
 permissions:
   contents: read
 jobs:
-  build:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v5
-        with: { path: b, fetch-depth: 0 }
-      - uses: actions/checkout@v5
-        with: { path: a, ref: cc5dc623866ff2409d2c6fbe43aeb9a1600fba71 }
-      - uses: microsoft/setup-msbuild@v3
-      - name: Vulkan headers
-        id: vulkan
-        uses: ./b/.github/actions/vulkan-headers
-      # The same in both: 30 ms between comparing two pictures and reading the rest of the slot, and 150 ms until a new generator's first list runs
-      - name: Hold the races open
-        shell: python
-        run: |
-          import re
-          for side in "ab":
-              path = side + "/src/standalone/Host.cpp"
-              s = open(path, encoding="utf-8", newline="").read()
-              s, n = re.subn(r"(if \(compared && !Compare\([^)]*\)\)\s*return;)", r"\1 if (part == 1) Sleep(30);", s)
-              s = s.replace("namespace xemfg_standalone\n", "static const int part = GetEnvironmentVariableW(L\"RACE\", nullptr, 0) > 1 ? 2 : 1;\nnamespace xemfg_standalone\n", 1) if "namespace xemfg_standalone\n" in s else s.replace("namespace xemfg_standalone\r\n", "static const int part = GetEnvironmentVariableW(L\"RACE\", nullptr, 0) > 1 ? 2 : 1;\r\nnamespace xemfg_standalone\r\n", 1)
-              assert "static const int part" in s
-              stall = "if (part == 2) { static ComPtr<ID3D12Fence> stall; stall.Reset(); device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&stall)); workQueue->Wait(stall.Get(), 1); std::thread([f = stall] { Sleep(150); f->Signal(1); }).detach(); } "
-              s, m = re.subn(r"(made = generator->Create\(workList\.Get\(\), width, height, error\);\s*workList->Close\(\);\s*)", lambda x: x.group(1) + stall, s)
-              assert (n, m) == (1, 1), (n, m)
-              open(path, "w", encoding="utf-8", newline="").write(s)
-      - name: Build
-        shell: pwsh
-        run: |
-          foreach ($side in 'a', 'b') {
-            Push-Location $side
-            foreach ($build in @(@('xemfg-standalone.vcxproj', 'Win32'), @('xemfg-standalone.vcxproj', 'x64'), @('xemfg-host.vcxproj', 'x64'), @('tests\standalone\host.vcxproj', 'x64'), @('tests\standalone\standalone_test.vcxproj', 'Win32'), @('tests\standalone\standalone_test.vcxproj', 'x64'))) {
-              msbuild $build[0] -p:Configuration=Release "-p:Platform=$($build[1])" "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" -m -nologo -v:minimal '-clp:NoSummary;ForceNoAlign'
-              if ($LASTEXITCODE -ne 0) { throw "$side $($build[0])" }
-            }
-            Copy-Item bin\Release\XeMFG-Standalone64.asi, bin\Release\XeMFG-Standalone32.asi, bin\Release\XeMFG-Host.exe, src\standalone\XeMFG-Standalone.ini tests\standalone\bin
-            Pop-Location
-          }
-          Copy-Item b\tests\standalone\bin\standalone_test32.exe, b\tests\standalone\bin\standalone_test64.exe a\tests\standalone\bin -Force
-      - uses: actions/upload-artifact@v6
-        with:
-          name: programs
-          path: "?/tests/standalone/bin/**"
-          retention-days: 1
   run:
-    needs: build
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 14
     strategy:
       fail-fast: false
-      matrix: { part: [1, 2] }
+      matrix: { part: [2] }
     steps:
       - uses: actions/download-artifact@v7
-        with: { name: programs }
+        with: { name: programs, run-id: 52047670904, github-token: "${{ github.token }}" }
       - name: A newer WARP
         shell: pwsh
         run: |
@@ -74,13 +28,13 @@ jobs:
         shell: pwsh
         run: |
           if (${{ matrix.part }} -eq 2) { $env:RACE = "22" }
-          foreach ($side in 'a', 'b', 'b', 'a', 'a', 'b') {
+          foreach ($side in 'b', 'a', 'b', 'a', 'b') {
             $bin = "$side\tests\standalone\bin"
             Remove-Item $bin\XeMFG-Standalone.starting, $bin\record.csv -ErrorAction SilentlyContinue
-            if (${{ matrix.part }} -eq 1) {
-              foreach ($api in 'd3d9interface', 'd3d9exinterface') { & "$bin\standalone_test32.exe" $api | Select-String "but for the interface|gets to the generator|after a new size" | ForEach-Object { "$side $api $_" } }
-            } else {
-              & "$bin\standalone_test64.exe" d3d12xefgfails | Select-String "passed|FAILED" | ForEach-Object { "$side $_" }
-            }
+            $p = Start-Process "$bin\standalone_test64.exe" d3d12xefgfails -NoNewWindow -PassThru -RedirectStandardOutput "$side.txt"
+            $over = $p.WaitForExit(120000)
+            if (-not $over) { taskkill /F /T /PID $p.Id | Out-Null; Start-Sleep 2 }
+            "$side ended by itself: $over"
+            Get-Content "$side.txt" | Select-String "passed|FAILED|failed" | ForEach-Object { "$side $_" }
           }
           exit 0
