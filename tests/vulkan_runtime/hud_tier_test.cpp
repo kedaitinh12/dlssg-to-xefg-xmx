@@ -1450,6 +1450,19 @@ int main()
 		for (int i = 0; i < 9; ++i) CHECK(late.Use(i != 0) == (i == 8));
 	}
 
+	// Cleaner UI goes by the game's picture or not at all, but only while that picture is handed over
+	{
+		OnlyByPicture by;
+		CHECK(!by.Next(false, false, true)); // the game has given none yet
+		CHECK(by.Next(true, true, true) && !by.Next(true, true, false));
+		CHECK(by.Next(true, true, true) && !by.Next(true, false, true)); // turned off in the menu, or of another size
+		CHECK(by.Next(true, true, true));
+		for (int i = 0; i < 119; ++i)
+			CHECK(by.Next(false, false, true)); // left out for a moment
+		CHECK(!by.Next(false, false, true) && !by.Next(false, false, true)); // it's gone
+		CHECK(by.Next(true, true, true));
+	}
+
 	std::printf("hud_tier_test: %d checks, %d failed\n", gChecks, gFailures);
 	return gFailures == 0 ? 0 : 1;
 }

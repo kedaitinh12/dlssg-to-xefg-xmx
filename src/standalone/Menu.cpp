@@ -396,8 +396,8 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 			s.warpNear = limits[static_cast<size_t>(at)];
 		ImGui::EndDisabled();
 		Tip("For a weapon or hands that come along when the view turns, as they sway: by itself it sees only what stands still on the screen. It needs\n"
-			"the game's own depth (above) and is in the game's own unit. Most engines count in meters, where 0.75 is a good start, Unreal Engine in\n"
-			"centimeters, where it is 75. A wall that is as near stays still as well.");
+			"the game's own depth (above). It is in meters if the game's picture begins 0.1 m away, as many do: start with 0.75, and take less or more\n"
+			"until the weapon stays and the scene turns. A wall that is as near stays still as well.");
 	}
 	ImGui::EndDisabled();
 	if (s.warp && news.warp && *news.warp)

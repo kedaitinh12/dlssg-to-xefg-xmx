@@ -14,6 +14,7 @@
 
 #include <d3d9.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -99,6 +100,7 @@ bool WantsInterface() noexcept
 class BeforeInterface
 {
 public:
+	BeforeInterface() noexcept { Fresh(); }
 	HRESULT Open(IDirect3DDevice9* d, uint32_t w, uint32_t h, DWORD behavior) noexcept
 	{
 		rule = {};
@@ -143,8 +145,19 @@ public:
 	}
 	void State(IDirect3DDevice9* d, D3DRENDERSTATETYPE state, DWORD value) noexcept
 	{
-		if (d == device.load(std::memory_order_relaxed) && static_cast<uint32_t>(state) < std::size(states))
+		(void)d; // also before the host is there, and between a reset and the next picture
+		if (static_cast<uint32_t>(state) < std::size(states))
 			states[state] = value;
+	}
+	void Fresh() noexcept // a device that was just made or reset
+	{
+		std::fill(std::begin(states), std::end(states), 0u);
+		states[D3DRS_ZENABLE] = D3DZB_TRUE;
+		states[D3DRS_ZWRITEENABLE] = TRUE;
+		states[D3DRS_ZFUNC] = D3DCMP_LESSEQUAL;
+		states[D3DRS_SRCBLEND] = D3DBLEND_ONE;
+		states[D3DRS_DESTBLEND] = D3DBLEND_ZERO;
+		states[D3DRS_COLORWRITEENABLE] = 0xFu;
 	}
 	bool Watches(IDirect3DDevice9* d) const noexcept { return d == device.load(std::memory_order_acquire) && onPicture.load(std::memory_order_relaxed); }
 	// Before a draw onto the picture
@@ -664,14 +677,20 @@ HRESULT ResetWith(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* p, const Fn& 
 	OnLeave(device);
 	ComPtr<IDirect3D9> parent;
 	D3DDEVICE_CREATION_PARAMETERS c{};
+	const auto again = [&](D3DPRESENT_PARAMETERS* q, bool changed) {
+		const HRESULT hr = reset(q, changed);
+		if (SUCCEEDED(hr))
+			gBefore.Fresh();
+		return hr;
+	};
 	if (!p || FAILED(device->GetDirect3D(&parent)) || FAILED(device->GetCreationParameters(&c)))
-		return reset(p, false);
+		return again(p, false);
 	D3DPRESENT_PARAMETERS mine = *p;
 	if (!MakeWindowed(parent.Get(), c.AdapterOrdinal, c.DeviceType, mine))
-		return reset(p, false);
-	const HRESULT hr = reset(&mine, true);
+		return again(p, false);
+	const HRESULT hr = again(&mine, true);
 	if (FAILED(hr))
-		return reset(p, false);
+		return again(p, false);
 	GiveBack(*p, mine);
 	MakeBorderless(mine.hDeviceWindow ? mine.hDeviceWindow : c.hFocusWindow);
 	return hr;
@@ -810,6 +829,7 @@ bool Learn(Twice<Fn>& known, void* object, size_t index, Fn first, Fn second, co
 // DrawPrimitiveUP 83, DrawIndexedPrimitiveUP 84. IDirect3DDevice9Ex: PresentEx 121, ResetEx 132. IDirect3DSwapChain9: Present 3
 void LearnDevice(IDirect3DDevice9* device) noexcept
 {
+	gBefore.Fresh();
 	Inside inside; // what is released here isn't the game's
 	ComPtr<IDirect3DDevice9Ex> ex;
 	ComPtr<IDirect3DSwapChain9> chain;

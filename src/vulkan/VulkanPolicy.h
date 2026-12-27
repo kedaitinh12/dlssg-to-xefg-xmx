@@ -5929,7 +5929,7 @@ namespace VulkanPolicy
 		bool hasModeShaders = false;
 		OpticalShaderManifestEntry model16Shaders[17]{};
 		bool hasModel16Shaders = false;
-		OpticalShaderManifestEntry turnShaders[34]{};
+		OpticalShaderManifestEntry turnShaders[36]{};
 		bool hasTurnShaders = false;
 	};
 
@@ -5996,7 +5996,7 @@ namespace VulkanPolicy
 
 	// The warps by the motion map and the compositions that read it, once more along the camera's turn (DeltaTurn.glsl). Each one goes in place of
 	// the one with its name but for the Turn, with the same bindings and constants, while the option is on
-	inline constexpr uint32_t kTurnShaders = 34u;
+	inline constexpr uint32_t kTurnShaders = 36u;
 	inline constexpr const char* kTurnShaderNames[kTurnShaders] = {
 		"DeltaWarpMapTurn", "DeltaWarpMapHdrTurn", "DeltaComposeMapTurn", "DeltaComposeQuadsTurn",
 		"DeltaSharpQuadsTurn", "DeltaSharpColumnsTurn", "DeltaSharpQuadsHudlessTurn", "DeltaSharpColumnsHudlessTurn",
@@ -6006,6 +6006,7 @@ namespace VulkanPolicy
 		"DeltaWarpMap16Turn", "DeltaWarpMap16HdrTurn", "DeltaComposeMap16Turn", "DeltaQuads16Turn",
 		"DeltaSharpQuads16Turn", "DeltaSharpQuads16HudlessTurn", "DeltaSharpQuads16ListTurn", "DeltaSharpQuads16HudTurn",
 		"DeltaQuads16ListTurn", "DeltaQuads16HudTurn", "DeltaQuads16LayerTurn", "DeltaQuads16BareTurn", "DeltaQuads16SwayTurn",
+		"DeltaQuadsMadeTurn", "DeltaQuads16MadeTurn",
 	};
 
 	// Whether turned is what goes in place of name

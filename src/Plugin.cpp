@@ -3000,7 +3000,10 @@ namespace
 			Plugin::options.debugLines = false;
 			rr::options.stability = rr::Options::kStability;
 			rr::options.detail = 0;
+			rr::options.marked = 0;
 			open_rr::options.mode = 0;
+			open_rr::options.marked = false;
+			open_rr::options.even = false;
 			api->SaveSettings(self);
 			unsavedSettings = false;
 			lastNoticeKind = NoticeKind::None;

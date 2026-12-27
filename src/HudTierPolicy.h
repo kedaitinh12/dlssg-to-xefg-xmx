@@ -252,6 +252,31 @@ namespace HudTier
 		uint32_t frames_ = kFrames;
 	};
 
+	// Whether Cleaner UI goes by the game's picture without the interface or not at all. That holds only while the mod hands the picture over: one
+	// that is turned off, of another size or the frame itself says nothing, and Cleaner UI finds the interface by itself as in a game that has none.
+	// A game that leaves it out for a moment stays what it was, one that no longer gives it for two seconds or so has none
+	class OnlyByPicture
+	{
+	public:
+		// there: the game gives one, steadily. used: it's handed over. only: there would be no other way (Plugin::HudlessFromNvngx)
+		bool Next(bool there, bool used, bool only) noexcept
+		{
+			if (there)
+			{
+				missing_ = 0u;
+				is_ = used && only;
+			}
+			else if (missing_ < kGone && ++missing_ == kGone)
+				is_ = false;
+			return is_;
+		}
+
+	private:
+		static constexpr uint32_t kGone = 120u; // pictures
+		uint32_t missing_ = 0u;
+		bool is_ = false;
+	};
+
 	class StateMachine
 	{
 	public:
