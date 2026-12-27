@@ -171,6 +171,13 @@ public:
 		return m_perUnit * m_eased;
 	}
 
+	// Whether a turn is what the scale says. Tolerance: up to 1.5 units (capped at 0.0025 rad) + 20% of predicted turn.
+	bool Fits(double delta, double angle) const noexcept
+	{
+		const double told = m_perUnit * delta;
+		return std::abs(angle - told) <= std::min(1.5 * std::abs(m_perUnit), 0.0025) + 0.20 * std::abs(told);
+	}
+
 	void Reset() noexcept
 	{
 		m_perUnit = 0.0;
@@ -320,11 +327,7 @@ private:
 		// 3. Per-frame trust scoring against active m_perUnit.
 		if (m_known)
 		{
-			const double told = m_perUnit * delta;
-			const double off = std::abs(angle - told);
-			// Tolerance: up to 1.5 units (capped at 0.0025 rad) + 20% of predicted turn.
-			const double tol = std::min(1.5 * std::abs(m_perUnit), 0.0025) + 0.20 * std::abs(told);
-			if (off <= tol)
+			if (Fits(delta, angle))
 				m_trust = std::min(kTrustMost, m_trust + 1);
 			else
 				m_trust = std::max(0, m_trust - kTrustCut);

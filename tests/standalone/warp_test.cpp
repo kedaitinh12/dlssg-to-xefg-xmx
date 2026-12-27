@@ -75,6 +75,7 @@ struct Game
 	int frames = 2;
 	bool driven = true;                           // by the mouse at all
 	double late = 0.0;                            // seconds that some of the pictures come later than their mouse has them, on average. 30 ms at most
+	double held = 0.0;                            // the share of the pictures that come 5 to 35 ms later than their mouse has them
 	double stutter = 0.0;                         // the share of the pictures that the game shows 30 to 70 ms late, long after it had their mouse
 	int unread = 0;                               // frames that are shown before the graphics card has the turn of their picture
 	double takenAt = 1e9;                         // seconds after which the view goes its own way, with the hand still on the mouse
@@ -92,6 +93,7 @@ struct Outcome
 	int trust = 0;
 	int lost = 0;                     // how often it didn't know any more
 	double known = 0.0;               // the share of the pictures that it knew in, once it did
+	double weak = 0.0;                // and that it turned by less than 0.85 of what was missing
 	double wrong = 0.0;               // seconds that it went on for after the view was taken from the mouse
 };
 
@@ -140,6 +142,8 @@ Outcome Play(const Game& g, double seconds, uint32_t seed)
 		double has = at - stuck - g.age - noise(rng) * g.ageJitter; // the moment of the mouse in this picture
 		if (g.late > 0.0)
 			has -= (std::min)(-g.late * std::log(1.0 - std::uniform_real_distribution<double>(0.0, 1.0)(rng)), 0.03);
+		if (std::uniform_real_distribution<double> one(0.0, 1.0); g.held > 0.0 && one(rng) < g.held)
+			has -= 0.005 + 0.03 * one(rng);
 		handOver(at + 0.004);
 		if (any)
 		{
@@ -149,6 +153,7 @@ Outcome Play(const Game& g, double seconds, uint32_t seed)
 				look.Observe(*mouse, Ticks(before), Ticks(at), t);
 				o.lost += knew && !look.Ready();
 				o.known += look.Ready();
+				o.weak += o.ready && look.Missing(1.0, { 1.0, 0.0 }).right - look.Missing(1.0, {}).right < 0.85 * g.perCount;
 				seenSince += knew || look.Ready() || o.ready;
 				if (at > g.takenAt && look.Ready())
 					o.wrong = at - g.takenAt;
@@ -207,6 +212,7 @@ Outcome Play(const Game& g, double seconds, uint32_t seed)
 	}
 	o.steps = stepAll > 0.0 ? stepOff / stepAll : 0.0;
 	o.known = seenSince != 0u ? o.known / static_cast<double>(seenSince) : 0.0;
+	o.weak = seenSince != 0u ? o.weak / static_cast<double>(seenSince) : 0.0;
 	o.age = look.AgeSeconds();
 	o.perCount = look.PerCount();
 	o.trust = look.Trust();
@@ -436,6 +442,28 @@ int main(int argc, char**)
 		if (print)
 			std::printf("with stutters: lost %d times in 16 games, known in %.1f %% of the pictures\n", lost, known * 100.0);
 		CHECK(lost <= 2 && known > 0.98);
+	}
+
+	// A machine that is behind: a quarter of the pictures come 5 to 35 ms later than their mouse. One at the end of a span is no miss of the calibration
+	{
+		int lost = 0;
+		double weak = 0.0, most = 0.0;
+		for (const double fps : { 17.0, 25.0, 40.0 })
+			for (uint32_t seed = 1u; seed <= 16u; ++seed)
+			{
+				Game g;
+				g.fps = fps;
+				g.held = 0.25;
+				const Outcome o = Play(g, 40.0, seed);
+				if (print && seed == 1u)
+					Print("a quarter 5 to 35 ms late", o);
+				lost += o.lost;
+				weak += o.weak / 48.0;
+				most = (std::max)(most, o.weak);
+			}
+		if (print)
+			std::printf("a quarter late: lost %d times in 48 games, turned by too little in %.1f %% of the pictures, %.1f %% at most\n", lost, weak * 100.0, most * 100.0);
+		CHECK(lost <= 2 && weak < 0.01 && most < 0.06);
 	}
 
 	// The game's camera, as OptiScaler hands it on: the axes in the columns
