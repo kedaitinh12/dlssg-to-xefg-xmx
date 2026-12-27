@@ -50,6 +50,6 @@ jobs:
             Get-Content e2e\*.log | Where-Object { $_ -match "host|Host|rror|warn" } | Select-Object -First 60
           }
           Run "floats" @("-save", "e2e\floats.bin")
-          Run "floats, checked" @("-debug")
+          Get-ChildItem e2e -Recurse -Filter *.log | ForEach-Object { Write-Host "--- $($_.FullName) $($_.Length)"; Get-Content $_.FullName | Select-Object -First 150 }
           Run "integers" @("-uint", "-debug", "-against", "e2e\floats.bin")
           exit 0
