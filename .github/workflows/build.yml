@@ -1551,6 +1551,8 @@ jobs:
             Run "As it comes, with a picture without the interface" ($byPicture + ("-parts", "-better", "3.9,0.8,29.7"))
             Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-parts", "-better", "3.9,0.8,33.0"))
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.6,19.6,35.9"))
+            # What the scene uncovers beside a panel was left to XeFG, as a hole: 20.9 near the interface
+            Run "Cleaner UI over a scene that goes fast" ($cleaner + ("-before", "30", "-pan", "16,5", "-parts", "-better", "4.1,16.3,25.0"))
             Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.0,0.6,21.8"))
           }
           Part 4 {
@@ -1716,6 +1718,7 @@ jobs:
           }
           Part 6 {
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.9,17.8,40.9"))
+            Run "Cleaner UI over a scene that goes fast" ($quads + $cleaner + ("-before", "30", "-pan", "16,5", "-parts", "-better", "4.2,16.4,29.0"))
             Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.2,0.7,23.9"))
           }
           Part 7 {

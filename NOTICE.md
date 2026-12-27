@@ -247,7 +247,7 @@ Fork arithmetic modifications in W1c (only two locations):
 - `third_party/delta_fg/build80/DeltaHudMade.comp`, `MADE` in `DeltaHudBare.comp`, `DeltaHudBare.glsl` and `DeltaCompositionQuads.comp`, what tells
   interface for sure in `DeltaHud.comp`, `DeltaHudGrow.comp`, `DeltaHudNear.comp`, `DeltaHudLayer.comp` and `DeltaHudLists.glsl`, and the `.spv` made of them are
   **Valarck82/xefg-FakeMichau-tuned-by-Valarck**'s (`Tuned*` there, v17, commit `2de78a5`, GPL-3.0). `DeltaHudMade.hlsl` and the same parts of the other
-  `DeltaHud*.hlsl` and of `DeltaCompositionQuads.hlsl` are ports of them.
+  `DeltaHud*.hlsl` and of `DeltaCompositionQuads.hlsl` are ports of them. `follows`, in `DeltaHudBare.glsl` and `DeltaHudBare.hlsli`, is this mod's.
 - The order of the passes (`src/MfgPort/OpticalD3d12.cpp`, `src/vulkan/xvk_commandlist.cpp`), a picture that is the only way (`HudBareWatch`, `HudColorsLink::Alone`,
   `EarlyLoader::HudlessFromNvngx`) and when changed colors are learnt again (`src/HudlessMatch.cpp`) follow its `TunedNative.inl`, `TunedOptical.inl`, `TunedMap.h`,
   `FrameGenerator.cpp`, `Plugin.cpp` and `TunedMatch.inl` of the same version.

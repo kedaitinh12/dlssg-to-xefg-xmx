@@ -2781,13 +2781,16 @@ namespace
 		ArmWarpLatch(d);
 		// The game's pair of real frames, for all that is generated between them
 		const bool cleanerUi = f.hudDecision.runCleanerUi && !f.cleanerUiWaits && d.d3d;
+		// After a cut the newer frame stands in for the older one, too. All of it stays in its place then, whatever the motion vectors say, and would
+		// pass for something that only an interface can be, for two seconds. DirectX 12 has no such pair. The game's own pictures tell it anyway
+		const bool cleanerUiPair = cleanerUi && (f.exec.next.resetHistory == 0u || f.cleanerUiImages[0]);
 		const uint32_t sharpUi = (WantedSharpUi() & kWantsSharpMotion) | (cleanerUi ? kWantsCleanerUi : 0u);
 		ArmSharpUiLatch(d, sharpUi);
 		IdleSharpUiLatch(d, sharpUi);
 		uint64_t cleanerUiFrames = 0u, composed = 0u;
 		if (d.d3d)
 		{
-			xvk::SetCleanerUiPair(d.d3d.Get(), cleanerUi ? f.cleanerUiRealPair : 0u, f.cleanerUiImages[0], f.cleanerUiImages[1], f.cleanerUiShown[0],
+			xvk::SetCleanerUiPair(d.d3d.Get(), cleanerUiPair ? f.cleanerUiRealPair : 0u, f.cleanerUiImages[0], f.cleanerUiImages[1], f.cleanerUiShown[0],
 				f.cleanerUiShown[1], f.cleanerUiAlone);
 			cleanerUiFrames = cleanerUi ? xvk::GetSharpHudStats(d.d3d.Get()).cleanerUiFrames : 0u;
 			composed = xvk::OpticalComposeCommitCount(d.d3d.Get());
@@ -2812,7 +2815,7 @@ namespace
 		if (d.d3d && (cleanerUi || d.sharpUiLatchArmed))
 		{
 			const auto now = xvk::GetSharpHudStats(d.d3d.Get());
-			if (cleanerUi && !xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::Vulkan))
+			if (cleanerUiPair && !xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::Vulkan))
 				f.hudTierState.NotifyCleanerUiCommit(now.cleanerUiFrames > cleanerUiFrames);
 			// Enough frames of each that is in them
 			if (sharpUi && (!(sharpUi & kWantsSharpMotion) || now.sharpFrames >= VulkanPolicy::kOpticalCrashLatchClearCommits) &&
