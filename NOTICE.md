@@ -323,5 +323,7 @@ Fork arithmetic modifications in W1c (only two locations):
   chasmlol). The rest of it (`src/warp/`, `src/standalone/Warp.cpp`, `Mouse.cpp` and the shaders) is this mod's own.
 - `Holder` in `src/standalone/PacerPolicy.h`, how long a game is kept from working ahead of the graphics card, follows **LarpSandwich Native**
   (GPL-3.0-or-later): how much of the wait stays, and how fast that is followed. No code of it is used.
+- `src/host/HostFrameTime.h`, the frame time that Intel's swap chain is told without the game's hitches, follows the rule and the numbers of
+  **Tequila** (`crates/larp-gpu/src/pacing.rs`, GPL-3.0). No code of it is used.
 - The names that the anti-cheat check looks for are from **MFG-Unlocker** (`census_policy.h`, dashdogy, MIT). The start guard follows the
   idea of **MFG Unlock**'s `start_guard.hpp` (ImDreamt, MIT).

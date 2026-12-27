@@ -168,6 +168,8 @@ namespace Plugin
 		std::atomic_int32_t nvFlipMeteringMode = 0;
 		// 3x and more on the host route: the pace of the frames gives in where it would hold the game back (Pacing::HoldBack)
 		std::atomic_bool hostPacingYields = false;
+		// Intel's swap chain is told the game's time for a picture without its hitches (src/host/HostFrameTime.h)
+		std::atomic_bool hostSteadyFrameTime = false;
 		// Frame Warp on the host route (src/warp/HostWarp.h): each frame is turned to where the mouse points right before XeFG shows it
 		std::atomic_bool hostFrameWarp = false;
 		// NVIDIA's DLSS in the game (src/ngx/nv_dlss.h): a newer dll beside this one, and the presets. 0: the game's

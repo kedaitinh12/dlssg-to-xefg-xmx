@@ -48,6 +48,7 @@
 #include "Plugin.h"
 #include "MfgPort/SplatPaddedPolicy.h"
 #include "host/XeFgHostPolicy.h"
+#include "host/HostFrameTime.h"
 #include "ContextLifecycle.h"
 #include "pacing/PacingPolicy.h"
 #include "pacing/HostPresentWaitPolicy.h"
@@ -11996,6 +11997,49 @@ int main()
 			CHECK(of == 1);
 		}
 		CHECK(!VulkanPolicy::TurnsFor("DeltaWarpMapHdrTurn", "DeltaWarpMap") && !VulkanPolicy::TurnsFor("DeltaWarpMap", "DeltaWarpMap"));
+	}
+
+	// The frame time that Intel's swap chain is told, without the game's hitches
+	{
+		using xefg_host_frame_time::Smoother;
+		Smoother s;
+		double now = 0.0;
+		const auto next = [&](float ms) { now += ms; return s.Next(ms, now); };
+		CHECK(next(16.0f) == 16.0f);
+		for (int i = 0; i < 20; ++i)
+			next(16.0f);
+		// A hitch of 90 ms moves it by a thirty-second, and it's back within a few pictures
+		const float hitch = next(90.0f);
+		CHECK(std::fabs(hitch - 16.5f) < 0.01f);
+		for (int i = 0; i < 16; ++i)
+			next(16.0f);
+		CHECK(std::fabs(next(16.0f) - 16.0f) < 0.06f);
+		// Uneven pictures: what it's told is ten times as even, and as long on average
+		double sum = 0.0, most = 0.0;
+		for (int i = 0; i < 400; ++i)
+		{
+			const float told = next(i % 2 ? 14.0f : 18.0f);
+			if (i >= 200)
+			{
+				sum += told / 200.0;
+				most = (std::max)(most, std::fabs(told - 16.0));
+			}
+		}
+		CHECK(std::fabs(sum - 16.0) < 0.05 && most < 0.2);
+		// A game that is half as quick from now on: there after a second
+		double since = 0.0;
+		float told = 0.0f;
+		while (since < 1000.0)
+		{
+			told = next(32.0f);
+			since += 32.0;
+		}
+		CHECK(told > 31.0f && told <= 32.0f);
+		// After a pause it begins anew, and nothing said stays nothing said
+		CHECK(next(400.0f) == 400.0f && next(10.0f) == 10.0f);
+		now += 300.0;
+		CHECK(s.Next(20.0f, now) == 20.0f);
+		CHECK(s.Next(0.0f, now + 16.0) == 0.0f && s.Next(20.0f, now + 32.0) == 20.0f);
 	}
 
 	// A refused pipeline is asked for again without the driver's optimizer

@@ -2335,6 +2335,16 @@ namespace
 				HelpMarker("XeFG makes a picture's frames only after the last frame before it was shown. Where the graphics card needs longer for the first one\n"
 						   "than one frame's share, even spacing slows the game itself down. With this the frames follow each other a little quicker then:\n"
 						   "the game keeps its rate, and one gap in each group is a little longer. Not with NVIDIA's flip metering.");
+				bool steadyTime = Plugin::options.hostSteadyFrameTime.load(std::memory_order_relaxed);
+				if (api->Checkbox("Tell XeFG a steady frame time (experimental)", &steadyTime))
+				{
+					Plugin::options.hostSteadyFrameTime.store(steadyTime, std::memory_order_relaxed);
+					api->SetBool(self, "HostSteadyFrameTime", steadyTime);
+					NotifySettingChanged(NoticeKind::LiveSaved, "Steady frame time");
+				}
+				HelpMarker("Where XeFG spaces the frames itself (2x, or \"XeFG Native\"), it goes by the time that the game took for its last picture on cards\n"
+						   "that aren't Intel's, so one hitch puts the frames after it out of step. With this it's told that time without the hitches.\n"
+						   "It does nothing while the host pacing above spaces the frames, or where OptiScaler is set to say no frame time.");
 				bool hostWarp = Plugin::options.hostFrameWarp.load(std::memory_order_relaxed);
 				if (api->Checkbox("Turn the frames with the mouse (Frame Warp, experimental)", &hostWarp))
 				{
@@ -2838,7 +2848,7 @@ namespace
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "OpenRr", "OpenRrMode", "OpenRrEven", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2875,6 +2885,7 @@ namespace
 			Plugin::options.opticalComposeD3d12 = false;
 			Plugin::options.hostFrameWarp = false;
 			Plugin::options.hostPacingYields = false;
+			Plugin::options.hostSteadyFrameTime = false;
 			Plugin::options.nvDlss = false;
 			Plugin::options.nvDlssDlls = true;
 			Plugin::options.nvDlssPreset = 0;
@@ -3717,6 +3728,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.nvFlipMeteringMode.store(std::clamp(getIntSetting("HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
 	Plugin::options.hostFrameWarp = getBoolSetting("HostFrameWarp", false);
 	Plugin::options.hostPacingYields = getBoolSetting("HostPacingYields", false);
+	Plugin::options.hostSteadyFrameTime = getBoolSetting("HostSteadyFrameTime", false);
 	Plugin::options.nvDlss = getBoolSetting("NvDlss", false);
 	Plugin::options.nvDlssDlls = getBoolSetting("NvDlssDlls", true);
 	Plugin::options.nvDlssPreset = getIntSetting("NvDlssPreset", 0);
