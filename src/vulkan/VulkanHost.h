@@ -47,6 +47,7 @@ namespace VulkanHost
 		// Opt-in VK_AMD_anti_lag enabled by us (never injected if the game already enabled it)
 		bool amdAntiLagEnabled = false;
 		bool amdAntiLagGameEnabled = false;
+		uint32_t driverId = 0; // VkDriverId, 0 where it isn't known
 		// Diagnostic-only hardware DP4a acceleration properties (logged at device creation; not gating execution)
 		bool dotProductSigned8Accelerated = false;
 		bool dotProductPacked4x8Accelerated = false;
@@ -76,6 +77,8 @@ namespace VulkanHost
 	// Frame-pacing cadence signals from VulkanRuntime::Evaluate (recorded-mode MFG)
 	void NotifyBatchStart(uint32_t generatedCount) noexcept;
 	void NotifyPaused() noexcept;
+	// Whether Anti-Lag 2 is on but waits until no frames are generated (VulkanPolicy::AmdAntiLagRests)
+	bool AntiLagRests() noexcept;
 
 	// For the log and the menu
 	VulkanRuntime::Status Snapshot();
