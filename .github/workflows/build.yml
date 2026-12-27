@@ -1565,6 +1565,31 @@ jobs:
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
+      # tools/measure: the same program on a tester's own graphics card, with its time. Here it only has to get through, on WARP. Intel's dll isn't in it
+      - name: The kit that measures a real card
+        if: ${{ !cancelled() && matrix.part == 4 }}
+        shell: pwsh
+        run: |
+          $kit = "kit\XeMFG-Measure"
+          New-Item -ItemType Directory -Force $kit | Out-Null
+          $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+          Copy-Item "$($dll.DirectoryName)\*" $kit -Recurse -Force
+          Copy-Item e2e\end_to_end.exe, tools\measure\Measure.ps1, tools\measure\Measure.bat, tools\measure\README.txt $kit
+          Copy-Item kit try -Recurse
+          Copy-Item e2e\d3d10warp.dll try\XeMFG-Measure
+          powershell -NoProfile -ExecutionPolicy Bypass -File try\XeMFG-Measure\Measure.ps1 -Size 640x360 -Seconds 3 -Quick -Xess e2e\libxess_fg.dll
+          if ($LASTEXITCODE -ne 0) { throw "The kit failed: $LASTEXITCODE" }
+          $said = Get-Content try\XeMFG-Measure\XeMFG-Measure.txt -Raw
+          if (([regex]::Matches($said, " ms ")).Count -lt 2 -or $said -match "failed") { throw "The kit's report lacks something" }
+
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() && matrix.part == 4 }}
+        with:
+          name: XeMFG-Measure-${{ github.run_number }}
+          path: kit
+          if-no-files-found: error
+          retention-days: 30
+
       # As with OptiScaler's FG Output = XeFG and in a game that has XeFG: Intel's library makes and shows the frames, with the mod in its functions
       - name: Frames of XeFG's own swap chain
         if: ${{ !cancelled() && matrix.part == 4 }}

@@ -71,7 +71,9 @@ class Direct3D final : public Gpu
 	template <class T> using Ptr = Microsoft::WRL::ComPtr<T>;
 
 public:
-	Direct3D(bool listening, bool gpuBasedChecks, bool longerRoots = false) : listen(listening || gpuBasedChecks), gpuBased(gpuBasedChecks), longer(longerRoots) {}
+	// onCard: on the machine's graphics card in place of WARP, if it has one
+	Direct3D(bool listening, bool gpuBasedChecks, bool longerRoots = false, bool onCard = false) :
+		listen(listening || gpuBasedChecks), gpuBased(gpuBasedChecks), longer(longerRoots), card(onCard) {}
 
 	HMODULE Start(const char* dll, const std::function<bool(HMODULE)>& init) override
 	{
@@ -86,9 +88,18 @@ public:
 		}
 		Ptr<IDXGIFactory4> factory;
 		Check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "CreateDXGIFactory2");
-		Ptr<IDXGIAdapter> warp;
-		Check(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)), "EnumWarpAdapter");
-		Check(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "D3D12CreateDevice");
+		Ptr<IDXGIAdapter> on;
+		if (card) on = Card(factory.Get());
+		if (!on) Check(factory->EnumWarpAdapter(IID_PPV_ARGS(&on)), "EnumWarpAdapter");
+		Check(D3D12CreateDevice(on.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "D3D12CreateDevice");
+		if (card)
+		{
+			DXGI_ADAPTER_DESC d{};
+			LARGE_INTEGER driver{};
+			on->GetDesc(&d);
+			on->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver);
+			std::printf("card: %ls, driver %u.%u.%u.%u\n", d.Description, HIWORD(driver.HighPart), LOWORD(driver.HighPart), HIWORD(driver.LowPart), LOWORD(driver.LowPart));
+		}
 		if (longer && !LongerRoots::For(device.Get())) Stop("the root signatures can't be made longer", 0);
 		if (SUCCEEDED(device.As(&messages)))
 			messages->SetMessageCountLimit(~0ull);
@@ -193,6 +204,41 @@ public:
 	NGXResult Evaluate(NGXParameter& parameters) override { return evaluate(list, feature, &parameters, nullptr); }
 	void Release() override { release(feature); }
 
+	void Stamp() override
+	{
+		if (!stampHeap)
+		{
+			D3D12_QUERY_HEAP_DESC d{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kStamps };
+			Check(device->CreateQueryHeap(&d, IID_PPV_ARGS(&stampHeap)), "CreateQueryHeap");
+			D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_READBACK };
+			D3D12_RESOURCE_DESC b{};
+			b.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			b.Width = kStamps * 8u;
+			b.Height = b.DepthOrArraySize = b.MipLevels = 1u;
+			b.SampleDesc.Count = 1u;
+			b.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			Check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &b, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&stampBack)), "a buffer");
+		}
+		if (stamps < kStamps) list->EndQuery(stampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, stamps++);
+	}
+	std::vector<double> Stamps() override
+	{
+		std::vector<double> ms(stamps);
+		if (ms.empty()) return ms;
+		Begin();
+		list->ResolveQueryData(stampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0u, stamps, stampBack.Get(), 0u);
+		Run();
+		Wait();
+		uint64_t frequency = 0u;
+		const uint64_t* p = nullptr;
+		Check(queue->GetTimestampFrequency(&frequency), "GetTimestampFrequency");
+		Check(stampBack->Map(0u, nullptr, reinterpret_cast<void**>(const_cast<uint64_t**>(&p))), "Map");
+		for (uint32_t i = 0; i < stamps; ++i) ms[i] = static_cast<double>(p[i] - p[0]) * 1000.0 / static_cast<double>(frequency);
+		stampBack->Unmap(0u, nullptr);
+		stamps = 0u;
+		return ms;
+	}
+
 	std::vector<uint32_t> Read(uint32_t texture) override { return Read<uint32_t>(textures[texture].resource.Get(), textures[texture].state); }
 	template <class T> std::vector<T> Read(ID3D12Resource* texture, D3D12_RESOURCE_STATES state)
 	{
@@ -249,6 +295,20 @@ private:
 	};
 
 	static void Check(HRESULT hr, const char* what) { if (FAILED(hr)) Stop(what, hr); }
+	// The fastest one by Windows' settings, none if there's only a software renderer
+	static Ptr<IDXGIAdapter> Card(IDXGIFactory4* factory)
+	{
+		Ptr<IDXGIFactory6> by;
+		Ptr<IDXGIAdapter1> a;
+		if (SUCCEEDED(factory->QueryInterface(IID_PPV_ARGS(&by))))
+			for (UINT i = 0; by->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&a)) != DXGI_ERROR_NOT_FOUND; ++i)
+			{
+				DXGI_ADAPTER_DESC1 d{};
+				if (SUCCEEDED(a->GetDesc1(&d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) return a;
+			}
+		std::printf("no graphics card, on WARP\n");
+		return nullptr;
+	}
 	void Go(const Tex& t, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
 	{
 		if (from == to) return;
@@ -273,7 +333,11 @@ private:
 		return r;
 	}
 
-	bool listen, gpuBased, longer;
+	static constexpr uint32_t kStamps = 512u;
+	bool listen, gpuBased, longer, card;
+	Ptr<ID3D12QueryHeap> stampHeap;
+	Ptr<ID3D12Resource> stampBack;
+	uint32_t stamps = 0u;
 	Ptr<ID3D12Device> device;
 	Ptr<ID3D12CommandQueue> queue;
 	Ptr<ID3D12InfoQueue> messages;

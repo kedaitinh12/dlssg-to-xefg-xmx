@@ -43,6 +43,9 @@ public:
 	virtual void Release() = 0;
 
 	virtual std::vector<uint32_t> Read(uint32_t texture) = 0;
+	// The GPU's time at this place in the list. Stamps() waits and gives them all, in milliseconds
+	virtual void Stamp() {}
+	virtual std::vector<double> Stamps() { return {}; }
 	// Errors that the API's own checks found, if they are on. Says what they are
 	virtual uint64_t Complaints() = 0;
 

@@ -5,7 +5,7 @@
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-upscaled] [-frames 1]
 //              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
-//              [-debug] [-gbv] [-turn 0,-6] [-shadow] [-addon]
+//              [-debug] [-gbv] [-turn 0,-6] [-shadow] [-addon] [-card] [-time 6]
 //
 // It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
 // dark in turn, as the game's own frames around it are right. A detail that is a pixel off isn't seen like that, and the patch's average leaves it out.
@@ -28,6 +28,9 @@
 // -shadow    a shadow that stands still on the screen while the ground goes through under it, as the one of a car that the camera follows. The motion
 //            vectors are the ground's. How far the frames are from the real ones within 24 pixels of its edge is told, too, and is -better's fourth
 // -addon     every root signature has 13 constants more behind its end, as with a ReShade add-on like RenoDX. Direct3D
+// -card      on the machine's graphics card in place of WARP. Direct3D
+// -time      for so many seconds the same pictures over and over, how long the generated frames take the GPU, and all that the menu says. Nothing is
+//            said about how they look then
 // -debug     Direct3D's debug layer or Vulkan's validation listens, and fails for its errors. -gbv: with Direct3D's checks on the GPU as well
 
 #include "direct3d.h"
@@ -144,9 +147,9 @@ int main(int argc, char** argv)
 	std::string dll, save, against;
 	std::vector<std::string> statuses;
 	Scene scene;
-	bool full = false, eight = false, normal = false, integers = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false;
+	bool full = false, eight = false, normal = false, integers = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
 	uint32_t frames = 1u, settle = 60u, before = 10u;
-	double atMostLevels = -1.0, atMostPercent = 0.0, better[4] = { -1.0, -1.0, -1.0, -1.0 };
+	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[4] = { -1.0, -1.0, -1.0, -1.0 };
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
 	gPlugin.settings = { { "overlap", "0" }, { "xefghostmode", "1" }, { "hudtiermodeversion", "2" } };
 	for (int i = 1; i < argc; ++i)
@@ -186,6 +189,8 @@ int main(int argc, char** argv)
 		else if (a == "-debug") listen = true;
 		else if (a == "-gbv") gpuBased = true;
 		else if (a == "-addon") addon = true;
+		else if (a == "-card") card = true;
+		else if (a == "-time") seconds = std::atof(next()); // how long the generated frames take the GPU, in place of how they look
 		else if (a == "-turn")
 		{
 			if (std::sscanf(next(), "%lf,%lf", &scene.turn[0], &scene.turn[1]) != 2) return 2;
@@ -201,7 +206,7 @@ int main(int argc, char** argv)
 #ifdef END_TO_END_VULKAN
 	if (vulkan) made = std::make_unique<Vulkan>(listen);
 #endif
-	if (!vulkan) made = std::make_unique<Direct3D>(listen, gpuBased, addon);
+	if (!vulkan) made = std::make_unique<Direct3D>(listen, gpuBased, addon, card);
 	if (!made) { std::printf("FAIL: built without Vulkan\n"); return 2; }
 	Gpu& gpu = *made;
 	const HMODULE mod = gpu.Start(dll.c_str(), [&](HMODULE module) {
@@ -237,31 +242,7 @@ int main(int argc, char** argv)
 	};
 	// One of the game's frames at t, and the generated ones to the one before
 	uint32_t ring = 0u, failures = 0u;
-	const auto show = [&](double t, bool restart) {
-		GameTime::Frame();
-		const Inputs& f = in[ring++ % 3u];
-		gpu.Begin();
-		gpu.Upload(f.picture, Picture(scene, t, eight, true).data());
-		if (hudless) gpu.Upload(f.hudless, Picture(scene, t, eight, false, /*shown=*/false).data());
-		std::vector<uint16_t> motion(size_t(mW) * mH * 2u);
-		std::vector<float> depth(size_t(dW) * dH);
-		for (uint32_t y = 0; y < mH; ++y)
-			for (uint32_t x = 0; x < mW; ++x)
-			{
-				const size_t i = size_t(y) * mW + x;
-				const double px = (x + 0.5) * W / mW, py = (y + 0.5) * H / mH;
-				const bool own = scene.InDisc(px, py, t);
-				double by[2];
-				scene.Motion(px, py, by);
-				for (int k = 0; k < 2; ++k) motion[i * 2u + k] = half(static_cast<float>(-(own ? scene.disc : by)[k]));
-			}
-		for (uint32_t y = 0; y < dH; ++y)
-			for (uint32_t x = 0; x < dW; ++x)
-				depth[size_t(y) * dW + x] = scene.InDisc((x + 0.5) * W / dW, (y + 0.5) * H / dH, t) != normal ? 0.6f : 0.2f;
-		gpu.Upload(f.motion, motion.data());
-		gpu.Upload(f.depth, depth.data());
-		gpu.Run();
-
+	const auto generate = [&](const Inputs& f, double t, bool restart, bool timed) {
 		params.Reset();
 		gpu.Give(params, "DLSSG.Backbuffer", f.picture);
 		gpu.Give(params, "DLSSG.MVecs", f.motion);
@@ -290,10 +271,39 @@ int main(int argc, char** argv)
 			params.Set("DLSSG.MultiFrameIndex", i);
 			gpu.Give(params, "DLSSG.OutputInterpolated", outputs[i - 1u]);
 			gpu.Begin();
+			if (timed) gpu.Stamp();
 			const NGXResult r = gpu.Evaluate(params);
+			if (timed) gpu.Stamp();
 			if (r != NGX_SUCCESS && failures++ < 4u) std::printf("  EvaluateFeature 0x%08x\n", r);
 			gpu.Run();
 		}
+	};
+	const auto show = [&](double t, bool restart) {
+		GameTime::Frame();
+		const Inputs& f = in[ring++ % 3u];
+		gpu.Begin();
+		gpu.Upload(f.picture, Picture(scene, t, eight, true).data());
+		if (hudless) gpu.Upload(f.hudless, Picture(scene, t, eight, false, /*shown=*/false).data());
+		std::vector<uint16_t> motion(size_t(mW) * mH * 2u);
+		std::vector<float> depth(size_t(dW) * dH);
+		for (uint32_t y = 0; y < mH; ++y)
+			for (uint32_t x = 0; x < mW; ++x)
+			{
+				const size_t i = size_t(y) * mW + x;
+				const double px = (x + 0.5) * W / mW, py = (y + 0.5) * H / mH;
+				const bool own = scene.InDisc(px, py, t);
+				double by[2];
+				scene.Motion(px, py, by);
+				for (int k = 0; k < 2; ++k) motion[i * 2u + k] = half(static_cast<float>(-(own ? scene.disc : by)[k]));
+			}
+		for (uint32_t y = 0; y < dH; ++y)
+			for (uint32_t x = 0; x < dW; ++x)
+				depth[size_t(y) * dW + x] = scene.InDisc((x + 0.5) * W / dW, (y + 0.5) * H / dH, t) != normal ? 0.6f : 0.2f;
+		gpu.Upload(f.motion, motion.data());
+		gpu.Upload(f.depth, depth.data());
+		gpu.Run();
+
+		generate(f, t, restart, false);
 		gpu.Wait();
 	};
 
@@ -306,6 +316,39 @@ int main(int argc, char** argv)
 	{
 		show(std::fmod(shown, kRound), shown % static_cast<uint32_t>(kRound) == 0u);
 		if (shown < 12u) began = GetTickCount64();
+	}
+
+	if (seconds > 0.0)
+	{
+		// The same three pictures over and over, with nothing to send to the card in between: one that waits for the program lowers its clock.
+		// The first third doesn't count, it's for the clock and for what the mod still makes
+		std::vector<double> took, first;
+		const ULONGLONG start = GetTickCount64(), whole = static_cast<ULONGLONG>(seconds * 1000.0);
+		uint32_t games = 0u;
+		while (GetTickCount64() - start < whole)
+		{
+			const bool counts = (GetTickCount64() - start) * 3u >= whole;
+			for (uint32_t i = 0; i < 3u; ++i, ++games) // as many as a game has on their way
+			{
+				GameTime::Frame();
+				generate(in[ring++ % 3u], std::fmod(games, kRound), false, true);
+			}
+			const std::vector<double> at = gpu.Stamps();
+			for (size_t i = 0; counts && i + 1u < at.size(); i += 2u) (i / 2u % frames == 0u ? first : took).push_back(at[i + 1u] - at[i]);
+		}
+		// The first one of each frame of the game's has the networks for the motion in it, which the others share
+		const auto of = [](std::vector<double>& v, double share) { std::sort(v.begin(), v.end()); return v.empty() ? 0.0 : v[static_cast<size_t>(share * static_cast<double>(v.size() - 1u))]; };
+		std::printf("time: %.3f ms for the first generated frame (nine of ten %.3f to %.3f)", of(first, 0.5), of(first, 0.05), of(first, 0.95));
+		if (frames > 1u) std::printf(", %.3f ms for each further one", of(took, 0.5));
+		std::printf(", %zu frames of the game's at %ux%u\n", first.size(), W, H);
+		(void)MenuSays("");
+		for (const std::string& line : gPlugin.shown) std::printf("  menu: %s\n", line.c_str());
+		const bool ok = failures == 0u && !first.empty();
+		gpu.Release();
+		gpu.Wait();
+		std::printf("%s\n", ok ? "OK" : "FAIL");
+		std::fflush(stdout);
+		TerminateProcess(GetCurrentProcess(), ok ? 0u : 1u); // the mod's threads may still be at it
 	}
 
 	// The part that is looked at
