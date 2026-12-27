@@ -5,7 +5,7 @@
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-upscaled] [-frames 1]
 //              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
-//              [-debug] [-gbv] [-turn 0,-6] [-shadow]
+//              [-debug] [-gbv] [-turn 0,-6] [-shadow] [-addon]
 //
 // -set       a setting by its name in OptiScaler.ini. The dll reads them once, so a run each
 // -status    fails unless the mod's menu says this. It gets as many seconds for that as -settle says: the mod makes and learns things on the side
@@ -24,10 +24,12 @@
 //            interface stay as they are
 // -shadow    a shadow that stands still on the screen while the ground goes through under it, as the one of a car that the camera follows. The motion
 //            vectors are the ground's. How far the frames are from the real ones within 24 pixels of its edge is told, too, and is -better's fourth
+// -addon     every root signature has 13 constants more behind its end, as with a ReShade add-on like RenoDX. Direct3D
 // -debug     Direct3D's debug layer or Vulkan's validation listens, and fails for its errors. -gbv: with Direct3D's checks on the GPU as well
 
 #include "direct3d.h"
 #include "host.h"
+#include "scene.h"
 #ifdef END_TO_END_VULKAN
 #include "vulkan.h"
 #endif
@@ -118,141 +120,6 @@ private:
 	static inline LONGLONG time = 0, start = 0;
 };
 
-// ---- The scene: everything moves by a whole number of pixels a frame, a disc its own way, under an interface that stands still --------------
-
-struct Scene
-{
-	int W = 640, H = 360;
-	double pan[2] = { 12.0, 4.0 }, disc[2] = { -16.0, 4.0 };
-	bool names = false, colors = false, alpha = false, shadow = false;
-	double turn[2] = {}; // radians in a frame around the camera's axes to the right and down
-	static constexpr double kFov = 1.0; // from the top to the bottom
-
-	using Axes = std::array<std::array<double, 3>, 3>; // to the right, down and ahead
-	bool Turns() const { return turn[0] != 0.0 || turn[1] != 0.0; }
-	// The camera's axes after so many frames, by its first ones
-	Axes Camera(double t) const
-	{
-		const double x = turn[0] * t, y = turn[1] * t, angle = std::sqrt(x * x + y * y);
-		if (angle == 0.0) return { { { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 }, { 0.0, 0.0, 1.0 } } };
-		const double a = x / angle, b = y / angle, s = std::sin(angle), c = std::cos(angle), r = 1.0 - c;
-		return { { { c + a * a * r, a * b * r, b * s }, { a * b * r, c + b * b * r, -a * s }, { -b * s, a * s, c } } };
-	}
-	double Focal() const { return H * 0.5 / std::tan(kFov * 0.5); }
-	// Where what is seen at a place is so many frames later
-	void Later(double x, double y, double frames, double* to) const
-	{
-		const Axes m = Camera(frames);
-		const double f = Focal(), p[3] = { (x - W * 0.5) / f, (y - H * 0.5) / f, 1.0 };
-		double q[3];
-		for (int i = 0; i < 3; ++i) q[i] = m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2];
-		to[0] = q[0] / q[2] * f + W * 0.5;
-		to[1] = q[1] / q[2] * f + H * 0.5;
-	}
-	// The background's motion from the frame before, in pixels
-	void Motion(double x, double y, double* by) const
-	{
-		if (!Turns()) { by[0] = pan[0]; by[1] = pan[1]; return; }
-		Later(x, y, -1.0, by);
-		by[0] = x - by[0];
-		by[1] = y - by[1];
-	}
-
-	double Radius() const { return H / 6.0; }
-	bool InDisc(double x, double y, double t) const
-	{
-		const double cx = W * 0.82 + disc[0] * t, cy = H * 0.42 + disc[1] * t;
-		return (x - cx) * (x - cx) + (y - cy) * (y - cy) < Radius() * Radius();
-	}
-	// How far from the middle of the shadow, 1 at its edge
-	double Shadow(double x, double y) const { return std::hypot((x - W * 0.36) / (W * 0.17), (y - H * 0.68) / (H * 0.14)); }
-	void Color(double x, double y, double t, float* rgb) const
-	{
-		const bool own = InDisc(x, y, t);
-		double u = x - (own ? disc[0] : pan[0]) * t, v = y - (own ? disc[1] : pan[1]) * t;
-		if (Turns() && !own) // painted around the camera, far away
-		{
-			const Axes m = Camera(t);
-			const double f = Focal(), p[3] = { (x - W * 0.5) / f, (y - H * 0.5) / f, 1.0 };
-			double d[3];
-			for (int i = 0; i < 3; ++i) d[i] = m[0][i] * p[0] + m[1][i] * p[1] + m[2][i] * p[2];
-			u = f * std::atan2(d[0], d[2]);
-			v = f * std::atan2(d[1], std::sqrt(d[0] * d[0] + d[2] * d[2]));
-		}
-		const double base = own ? 0.5 : 0.42;
-		rgb[0] = static_cast<float>(base + 0.17 * std::sin(u * 0.31 + 0.9 * std::sin(v * 0.11)) + 0.14 * std::sin(u * 0.047 + v * 0.13));
-		rgb[1] = static_cast<float>(base + 0.16 * std::sin(u * 0.23 + v * 0.17) + 0.14 * std::cos(u * 0.061 - v * 0.09) + (own ? 0.12 : 0.0));
-		rgb[2] = static_cast<float>(base + 0.16 * std::cos(u * 0.19 - v * 0.27) + 0.14 * std::sin(u * 0.071 + v * 0.053) - (own ? 0.12 : 0.0));
-		if (shadow && !own && Shadow(x, y) < 1.0)
-			for (int i = 0; i < 3; ++i) rgb[i] *= 0.4f;
-	}
-	// Letters of 6 x 10 pixels, twelve in each name, all over the scene
-	bool Name(double x, double y, double t) const
-	{
-		const auto within = [](double v, double all) { return v - all * std::floor(v / all); };
-		const double u = std::floor(x - pan[0] * t), v = std::floor(y - pan[1] * t);
-		const int nx = static_cast<int>(within(u, 352.0)), ny = static_cast<int>(within(v, 176.0));
-		if (!names || nx >= 96 || ny >= 10 || nx % 8 >= 6) return false;
-		const uint32_t letter = static_cast<uint32_t>(nx / 8 + 1) * 2654435761u + static_cast<uint32_t>(std::floor(u / 352.0) * 31.0 + std::floor(v / 176.0) * 17.0) * 40503u;
-		return ((letter >> 9u) >> (nx % 8 / 2 + ny / 2 * 3)) & 1u;
-	}
-	// A panel with lines 1, a translucent one 2, a cross 3, a name of the scene's 4, nothing 0
-	int Part(int x, int y, double t) const
-	{
-		if (x >= 24 && x < 24 + W / 5 && y >= 24 && y < 64) return 1;
-		if (x >= W - 24 - W / 5 && x < W - 24 && y >= H - 72 && y < H - 24) return 2;
-		if ((x == W / 2 && std::abs(y - H / 2) < 12) || (y == H / 2 && std::abs(x - W / 2) < 12)) return 3;
-		return Name(x, y, t) ? 4 : 0;
-	}
-	// How much of the interface there is, and its colour
-	float Interface(int x, int y, double t, float* rgb) const
-	{
-		switch (Part(x, y, t))
-		{
-		case 1: rgb[0] = rgb[1] = rgb[2] = y / 3 % 2 && x / 5 % 3 ? 0.95f : 0.05f; return 1.0f;
-		case 2: rgb[0] = 0.1f; rgb[1] = 0.15f; rgb[2] = 0.2f; return 0.6f;
-		case 3: rgb[0] = rgb[1] = rgb[2] = 1.0f; return 0.9f;
-		case 4: rgb[0] = 0.98f; rgb[1] = 0.95f; rgb[2] = 0.8f; return 1.0f;
-		default: return 0.0f;
-		}
-	}
-	// What is done to the whole frame at the end: more contrast and saturation, and warmer
-	void Shown(float* rgb) const
-	{
-		if (!colors) return;
-		const float grey = 0.3f * rgb[0] + 0.6f * rgb[1] + 0.1f * rgb[2], tint[3] = { 1.0f, 0.96f, 0.88f };
-		for (int i = 0; i < 3; ++i) rgb[i] = std::pow(std::clamp(grey + 1.25f * (rgb[i] - grey), 0.0f, 1.0f), 0.8f) * tint[i];
-	}
-};
-
-uint32_t Pack(const float* rgb, bool eight, float alpha = 1.0f)
-{
-	uint32_t v = static_cast<uint32_t>(std::lround(alpha * (eight ? 255.0f : 3.0f))) << (eight ? 24 : 30);
-	const float most = eight ? 255.0f : 1023.0f;
-	for (int i = 0; i < 3; ++i)
-		v |= static_cast<uint32_t>(std::lround(std::clamp(rgb[i], 0.0f, 1.0f) * most)) << (i * (eight ? 8 : 10));
-	return v;
-}
-// In levels of 1023, whatever the format is
-double Level(uint32_t v, int i, bool eight) { return eight ? ((v >> (i * 8)) & 255u) * (1023.0 / 255.0) : double((v >> (i * 10)) & 1023u); }
-
-std::vector<uint32_t> Picture(const Scene& s, double t, bool eight, bool withInterface, bool shown = true)
-{
-	std::vector<uint32_t> out(size_t(s.W) * s.H);
-	for (int y = 0; y < s.H; ++y)
-		for (int x = 0; x < s.W; ++x)
-		{
-			float c[3], ui[3];
-			s.Color(x + 0.5, y + 0.5, t, c);
-			const float a = withInterface ? s.Interface(x, y, t, ui) : 0.0f;
-			if (a > 0.0f)
-				for (int i = 0; i < 3; ++i) c[i] += (ui[i] - c[i]) * a;
-			if (shown) s.Shown(c);
-			out[size_t(y) * s.W + x] = Pack(c, eight, s.alpha && withInterface ? a : 1.0f);
-		}
-	return out;
-}
-
 struct Inputs
 {
 	uint32_t picture = 0u, hudless = 0u, motion = 0u, depth = 0u; // Gpu::Texture's
@@ -274,7 +141,7 @@ int main(int argc, char** argv)
 	std::string dll, save, against;
 	std::vector<std::string> statuses;
 	Scene scene;
-	bool full = false, eight = false, normal = false, integers = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false;
+	bool full = false, eight = false, normal = false, integers = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false;
 	uint32_t frames = 1u, settle = 60u, before = 10u;
 	double atMostLevels = -1.0, atMostPercent = 0.0, better[4] = { -1.0, -1.0, -1.0, -1.0 };
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
@@ -315,6 +182,7 @@ int main(int argc, char** argv)
 		else if (a == "-parts") parts = true;
 		else if (a == "-debug") listen = true;
 		else if (a == "-gbv") gpuBased = true;
+		else if (a == "-addon") addon = true;
 		else if (a == "-turn")
 		{
 			if (std::sscanf(next(), "%lf,%lf", &scene.turn[0], &scene.turn[1]) != 2) return 2;
@@ -330,7 +198,7 @@ int main(int argc, char** argv)
 #ifdef END_TO_END_VULKAN
 	if (vulkan) made = std::make_unique<Vulkan>(listen);
 #endif
-	if (!vulkan) made = std::make_unique<Direct3D>(listen, gpuBased);
+	if (!vulkan) made = std::make_unique<Direct3D>(listen, gpuBased, addon);
 	if (!made) { std::printf("FAIL: built without Vulkan\n"); return 2; }
 	Gpu& gpu = *made;
 	const HMODULE mod = gpu.Start(dll.c_str(), [&](HMODULE module) {
@@ -587,6 +455,11 @@ int main(int argc, char** argv)
 		const bool there = MenuSays(s);
 		std::printf("the menu %s \"%s\"\n", there ? "says" : "doesn't say", s.c_str());
 		ok = ok && there;
+	}
+	if (addon)
+	{
+		std::printf("root signatures made longer: %u, left as they were: %u\n", LongerRoots::made, LongerRoots::asTheyWere);
+		ok = ok && LongerRoots::made != 0u;
 	}
 	const uint64_t complaints = gpu.Complaints();
 	ok = ok && complaints == 0u;
