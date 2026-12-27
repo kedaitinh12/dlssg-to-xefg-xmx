@@ -259,6 +259,15 @@ private:
 };
 
 // The debug layer sees what the standalone does with the game's queue and buffers
+// Says which call of a game failed, a check only tells that the game didn't go on
+bool Went(HRESULT hr, const char* call, ID3D12Device* device)
+{
+	if (SUCCEEDED(hr))
+		return true;
+	std::printf("the game's %s: 0x%08lx, its device: 0x%08lx\n", call, static_cast<unsigned long>(hr), static_cast<unsigned long>(device->GetDeviceRemovedReason()));
+	return false;
+}
+
 struct DebugMessages
 {
 	ComPtr<ID3D12InfoQueue> messages;
@@ -313,7 +322,7 @@ public:
 	bool Frame(int x) override
 	{
 		const UINT i = chain->GetCurrentBackBufferIndex();
-		if (!Wait(used[i]))
+		if (!Wait(used[i]) && !Went(HRESULT_FROM_WIN32(WAIT_TIMEOUT), "wait for the graphics card", device.Get()))
 			return false;
 		allocators[i]->Reset();
 		list->Reset(allocators[i].Get(), nullptr);
@@ -338,7 +347,7 @@ public:
 		const HRESULT hr = Came(chain->Present(0, 0), x);
 		queue->Signal(fence.Get(), ++done); // behind the present, which uses the buffer too
 		used[i] = done;
-		return SUCCEEDED(hr);
+		return Went(hr, "Present", device.Get());
 	}
 	bool Resize(UINT w, UINT h) override
 	{
@@ -908,12 +917,25 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 	double age = 0.0, perCount = 0.0;
 	if (const size_t at = said.find(mark); at != std::string::npos)
 		sscanf_s(said.c_str() + at + mark.size(), "%lf ms before in it, a count turns the view by %lf", &age, &perCount);
-	// The mouse is as old as the game made it and what the machine took to get the picture to the front
-	double is = 0.0;
-	const size_t pictures = (std::min)(game.shown.size(), size_t{ 60u });
-	for (size_t i = game.shown.size() - pictures; i < game.shown.size(); ++i)
-		is += (game.shown[i].at - game.shown[i].began + kLookAge) / static_cast<double>(pictures);
-	std::snprintf(detail, sizeof(detail), "%.0f ms old and %.6f a count. It is %.0f and %.6f", age, perCount, is, kLookPerCount);
+	// The mouse is as old as the game made it, its last move was then, and what the machine took to get the picture to the front, by the
+	// time that the front gives it
+	double is = 0.0, last = 0.0;
+	int pictures = 0;
+	const auto frames = Record(record);
+	for (size_t i = frames.size(); i-- > 0 && pictures < 60;)
+	{
+		if (frames[i].game == last)
+			continue;
+		last = frames[i].game;
+		const auto after = std::find_if(game.shown.begin(), game.shown.end(), [&](const auto& p) { return p.at > last; });
+		if (after == game.shown.begin())
+			continue;
+		is += last - std::prev(after)->began + kLookAge;
+		++pictures;
+	}
+	const double late = game.hand ? game.hand->Late() : 0.0;
+	is = is / (std::max)(pictures, 1) + late;
+	std::snprintf(detail, sizeof(detail), "%.0f ms old and %.6f a count. It is %.0f and %.6f, %.1f of it since the last move", age, perCount, is, kLookPerCount, late);
 	Check("how the view follows the mouse is found out", found && std::fabs(age - is) < 15.0 && std::fabs(perCount / kLookPerCount - 1.0) < 0.12, detail);
 	if (!found)
 	{
@@ -1670,6 +1692,18 @@ int main(int argc, char** argv)
 		}
 		return what();
 	};
+	// The host's test generator records the motion of every eighth picture four pictures later: the next one can still be of a picture before now,
+	// where the motion wasn't found yet, the one after it can't
+	const auto anew = [&] {
+		for (int i = 0; i < 2; ++i)
+		{
+			while (!DeleteFileW(motion.c_str()) && GetLastError() == ERROR_SHARING_VIOLATION)
+				Sleep(1);
+			if (!until(60000.0, [&] { return !Text(motion).empty(); }))
+				return false;
+		}
+		return true;
+	};
 	const auto shownFrames = [&] { return Record(record).size(); };
 	// More than have to be shown: on a slow machine the host leaves out what the graphics card isn't through with in time, and has no frames between
 	constexpr int kAfterResize = 12;
@@ -1696,7 +1730,12 @@ int main(int argc, char** argv)
 				TerminateProcess(other.hProcess, 1u);
 		}
 		const std::string said = Text(log); // the scene feed counts what failed
-		Check("nothing failed in the host", Count(Text(hostLog), "[error]") == 0u && Count(said, "failed") == Count(said, "failed=0 "));
+		std::string failed;
+		std::istringstream lines(said);
+		for (std::string line; std::getline(lines, line) && !lines.eof();) // the last line can still be on its way
+			if (Count(line, "failed") != Count(line, "failed=0 "))
+				failed += "\n  " + line;
+		Check("nothing failed in the host", Count(Text(hostLog), "[error]") == 0u && failed.empty(), failed);
 		std::printf("== %d failed\n", gFailed);
 		std::fflush(stdout);
 		DestroyWindow(window);
@@ -1738,7 +1777,7 @@ int main(int argc, char** argv)
 		// The game's vectors are from one picture to the next, so the host has to get them all
 		period = std::clamp(1.35 * median, 33.0, 2000.0);
 		std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", median, period);
-		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), "motion is the game's") >= 1u; }); }, [&](int pictures) { return play(pictures, nullptr); });
+		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), "motion is the game's") >= 1u; }) && anew(); }, [&](int pictures) { return play(pictures, nullptr); });
 		if (api == "d3d12queues")
 			return finish();
 #ifdef VULKAN_GAME
@@ -1806,7 +1845,7 @@ int main(int argc, char** argv)
 		auto& played = static_cast<BridgeGame&>(*game);
 		period = std::clamp(1.35 * median, 33.0, 2000.0);
 		std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", median, period);
-		BridgeChecks(played, motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), "motion is the game's") >= 1u; }); }, [&](int pictures) { return play(pictures, nullptr); },
+		BridgeChecks(played, motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), "motion is the game's") >= 1u; }) && anew(); }, [&](int pictures) { return play(pictures, nullptr); },
 			[&](int pictures) {
 				const double usual = std::exchange(period, (std::min)(period, 250.0)); // the host can leave pictures out, super resolution is the game's
 				const bool all = play(pictures, nullptr);
@@ -1830,7 +1869,7 @@ int main(int argc, char** argv)
 		auto& built = static_cast<BuiltGame&>(*game);
 		period = std::clamp(1.35 * median, 33.0, 2000.0);
 		std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", median, period);
-		BuiltChecks(built, motion, [&](const char* text) { return until(120000.0, [&] { return Count(Text(hostLog), text) + Count(Text(log), text) >= 1u; }); },
+		BuiltChecks(built, motion, [&](const char* text) { return until(120000.0, [&] { return Count(Text(hostLog), text) + Count(Text(log), text) >= 1u; }); }, anew,
 			[&](int pictures) { return play(pictures, nullptr); }, [&](bool on) { set(L"SuperResolution", on ? L"1" : L"0"); });
 		return finish();
 	}

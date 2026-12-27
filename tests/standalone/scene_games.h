@@ -412,7 +412,7 @@ public:
 	{
 		pan += kPan;
 		const UINT i = chain->GetCurrentBackBufferIndex();
-		if (!Wait(used[i]) || (apart && !layer && !Apart()))
+		if ((!Wait(used[i]) && !Went(HRESULT_FROM_WIN32(WAIT_TIMEOUT), "wait for the graphics card", device.Get())) || (apart && !layer && !Apart()))
 			return false;
 		allocators[i]->Reset();
 		list->Reset(allocators[i].Get(), scenePso.Get());
@@ -496,7 +496,7 @@ public:
 		const HRESULT hr = chain->Present(0, 0);
 		queue->Signal(fence.Get(), ++done);
 		used[i] = done;
-		return SUCCEEDED(hr);
+		return Went(hr, "Present", device.Get());
 	}
 	bool Resize(UINT w, UINT h) override
 	{

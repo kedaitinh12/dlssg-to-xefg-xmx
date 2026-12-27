@@ -63,6 +63,21 @@ public:
 		return after == moves.begin() ? 0.0 : static_cast<double>((after - 1)->sum);
 	}
 
+	// How old the last move is at any time, on average, in ms. The game has the mouse where that one left it, and Frame Warp, that takes it to
+	// go evenly from one move to the next, finds it so much older
+	double Late() const
+	{
+		std::scoped_lock lock(mutex);
+		double sum = 0.0, squares = 0.0;
+		for (size_t i = 1; i < moves.size(); ++i)
+		{
+			const double between = moves[i].at - moves[i - 1].at;
+			sum += between;
+			squares += between * between;
+		}
+		return sum > 0.0 ? 0.5 * squares / sum : 0.0;
+	}
+
 private:
 	struct Step
 	{
