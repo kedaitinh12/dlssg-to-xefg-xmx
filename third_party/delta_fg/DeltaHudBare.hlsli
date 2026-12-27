@@ -12,7 +12,6 @@
 #ifndef DELTA_HUD_BARE_HLSLI
 #define DELTA_HUD_BARE_HLSLI
 
-#define VARIANT 0
 #define BARE_LISTS listsRead
 #include "DeltaHudApart.hlsli"
 
@@ -260,27 +259,22 @@ float hole(float3 color, float3 own, float3 stillA, float3 stillB)
     return BARE_LINEAR(1.0f, 2.0f, most(max(lo - color, color - hi)) / (max(most(max(lo - own, own - hi)), 0.0f) + 0.03f));
 }
 
-// Whether a pixel shows the scene in one of the real frames at least: what is seen there is in the other frame's image without interface, where
-// the scene goes to or comes from, and it isn't the same in both, as interface is. Next to a panel, what is made of the scene is none of the
-// colors of these frames either, but there's no hole: what comes from under the panel is only seen in one of them, and what XeFG makes there is
-// a copy of the panel's rim. This mod's own. moved: where the warps by the motion vectors read
-float follows(float3 stillA, float3 stillB, float4 moved, float later, float4 scenesA, float4 scenesB)
+// Whether a pixel shows the scene in both real frames: what is seen there is in the other frame's image without interface, where the scene goes
+// to and comes from, and it isn't the same in both, as interface is. Where that image doesn't know the scene, the other side tells it alone.
+// Next to a panel, what is made of the scene is none of the colors of these frames either, but there's no hole: what comes from under the panel
+// is only seen in one of them, and what XeFG makes there is a copy of the panel's rim. In a translucent one that wasn't told, which goes along
+// with the scene on one side only, there is. This mod's own. moved: where the warps by the motion vectors read
+float follows(float3 stillA, float3 stillB, float4 moved, float later)
 {
     const float2 way = moved.zw - moved.xy;
     const float2 here = moved.xy + later * way;
-    const float4 thereB = bareSampled4(bareB, here + way), thereA = bareSampled4(bareA, here - way);
-    const float offA = most(abs(stillA - thereB.xyz)), offB = most(abs(stillB - thereA.xyz));
-#if VARIANT == 21 || VARIANT == 23
-    const float off = max(thereA.w, thereB.w) < 0.9f ? 1.0f : max(thereB.w < 0.9f ? 0.0f : offA, thereA.w < 0.9f ? 0.0f : offB);
-#else
-    const float off = min(offA, offB);
-#endif
-#if VARIANT == 22 || VARIANT == 23
-    const float agree = min(scenesA.w, scenesB.w) < 0.9f ? 1.0f : BARE_LINEAR(0.1f, 0.05f, most(abs(scenesA.xyz - scenesB.xyz)));
-#else
-    const float agree = 1.0f;
-#endif
-    return agree * BARE_LINEAR(0.1f, 0.05f, off) * BARE_LINEAR(0.01f, 0.03f, most(abs(stillA - stillB)));
+    const float4 thereB = bareSampled4(bareB, here + way);
+    const float4 thereA = bareSampled4(bareA, here - way);
+    const float offA = thereB.w < 0.9f ? 0.0f : most(abs(stillA - thereB.xyz));
+    const float offB = thereA.w < 0.9f ? 0.0f : most(abs(stillB - thereA.xyz));
+    if (max(thereA.w, thereB.w) < 0.9f)
+        return 0.0f;
+    return BARE_LINEAR(0.1f, 0.05f, max(offA, offB)) * BARE_LINEAR(0.01f, 0.03f, most(abs(stillA - stillB)));
 }
 #endif
 
@@ -318,7 +312,7 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
 #ifdef MADE
         float gap = hole(scene, own, stillA, stillB);
         [branch] if (gap > 0.0f)
-            gap *= 1.0f - follows(stillA, stillB, moved, q.later, scenesA, scenesB);
+            gap *= 1.0f - follows(stillA, stillB, moved, q.later);
         return lerp(scene, own, max(along, max(BARE_LINEAR(0.8f, 1.0f, unknown), gap)));
 #else
         return lerp(scene, own, along);
