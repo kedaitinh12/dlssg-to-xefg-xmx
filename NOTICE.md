@@ -214,6 +214,8 @@ Fork arithmetic modifications in W1c (only two locations):
   dot where tiles meet, GPL-3.0), as are the numbers of the pairs in `src/MfgPort/OpticalD3d12Policy.h`.
 - `src/MfgPort/KernelCreate.h` (a kernel that the driver refuses is tried a second time, and the module that took the call goes to the log) is written after
   `xefg/src/NetworkPort.cpp` of **Valarck82/Delta-FG** (Build 78, GPL-3.0).
+- `src/DriverOptimize.h` (NVIDIA's driver is asked to finish the optimization of the generator's shaders) is written after `DriverOptimizes` in
+  `src/FrameGenerator.cpp` of **Valarck's dlssg-to-xefg** (build 98, v18.1, GPL-3.0).
 - The compositions in waves of 32 (`COMPOSE_WAVE` in `DeltaSharpQuads.hlsl` and `DeltaCompositionQuads.hlsl`) follow **Valarck82/Delta-FG** after Build 71 (GPL-3.0).
 - `third_party/delta_fg/DeltaHudless.hlsli` (Sharper motion where XeFG adds the game's interface) is ported from **Valarck82/Delta-FG** (Build 75, GPL-3.0).
 - `FULL` in `third_party/delta_fg/DeltaSharpQuads.hlsl` (motion vectors of the output's size) is ported from **Valarck82/Delta-FG** (Build 80, GPL-3.0).
