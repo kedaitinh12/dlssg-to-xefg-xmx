@@ -336,6 +336,15 @@ namespace VulkanPolicy
 		return optInEnabled && vendorId == 0x1002u && hasProc && !gameAlreadyEnabled && !abandoned;
 	}
 
+	// Mesa's RADV takes whatever is submitted between two vkQueuePresentKHR for a frame, and does nothing at the PRESENT stage
+	// (src/vulkan/runtime/vk_frame_pacer.h, src/amd/vulkan/radv_anti_lag.c, and the layer before Mesa 26.3 did the same). With generated
+	// frames that is each of them, too, and the wait before the next input would go by times much shorter than the game's. So it rests then
+	inline constexpr uint32_t kAntiLagDriverMesaRadv = 3u; // VK_DRIVER_ID_MESA_RADV
+	inline bool AmdAntiLagRests(uint32_t driverId, uint32_t generatedCount) noexcept
+	{
+		return driverId == kAntiLagDriverMesaRadv && generatedCount > 0u;
+	}
+
 	// Gates VK_AMD_anti_lag Present/Input markers to registered swapchains owned by the Anti-Lag device
 	// and strictly once to the real-frame present of an active MFG batch (skipping interpolated presents
 	// and any extra presents arriving before the next batch begins).

@@ -90,6 +90,9 @@ namespace VulkanRuntime
 
 	TensorStatus GetTensorStatus();
 
+	// Anti-Lag 2 is on, but waits until no frames are generated (VulkanPolicy::AmdAntiLagRests)
+	bool AntiLagRests() noexcept;
+
 	// What became of the VK_KHR_cooperative_matrix route (src/vulkan/VulkanCoopMat.h): on AMD RDNA3/RDNA4 (WMMA) and
 	// Intel Arc/Battlemage (XMX) GPUs, the XMX Port and XMX (native) paths run the ported model's int8 layers as
 	// SPV_KHR_cooperative_matrix shaders in the game's command buffers, instead of DP4a SPIR-V programs

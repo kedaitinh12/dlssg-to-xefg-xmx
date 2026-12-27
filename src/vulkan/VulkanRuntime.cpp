@@ -4573,6 +4573,11 @@ std::string VulkanRuntime::ModelName()
 	return gModelName;
 }
 
+bool VulkanRuntime::AntiLagRests() noexcept
+{
+	return VulkanHost::AntiLagRests();
+}
+
 VulkanRuntime::TensorStatus VulkanRuntime::GetTensorStatus()
 {
 	TensorStatus status;

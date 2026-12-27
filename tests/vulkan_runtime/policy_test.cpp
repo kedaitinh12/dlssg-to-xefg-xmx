@@ -1148,6 +1148,12 @@ int main()
 		CHECK(!ShouldDispatchAmdAntiLag(true, 0x1002u, true, false, true));
 
 		// Anti-Lag swapchain ownership + MFG real-frame gating
+		CHECK(AmdAntiLagRests(3u, 1u));   // RADV with generated frames
+		CHECK(AmdAntiLagRests(3u, 5u));
+		CHECK(!AmdAntiLagRests(3u, 0u));  // it goes on where there are none
+		CHECK(!AmdAntiLagRests(1u, 3u));  // AMD's own driver goes by the markers
+		CHECK(!AmdAntiLagRests(0u, 3u));  // a driver that isn't known
+
 		CHECK(!IsRealFramePresentForAntiLag(false, 0u, 1u)); // unregistered / foreign swapchain: never fire
 		CHECK(!IsRealFramePresentForAntiLag(false, 2u, 3u)); // unregistered swapchain even on real frame: never fire
 		CHECK(IsRealFramePresentForAntiLag(true, 0u, 1u));   // FG paused/off: every present is a real frame

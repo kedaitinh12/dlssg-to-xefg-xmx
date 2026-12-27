@@ -2479,8 +2479,12 @@ namespace
 				}
 				HelpMarker("Opt-in (OFF by default; requires game restart): enables VK_AMD_anti_lag\n"
 						   "on AMD GPUs in Vulkan games to reduce input latency during Frame Generation.\n"
+						   "On Linux with Mesa's RADV it rests while frames are generated: RADV takes each of\n"
+						   "them for a frame of the game's, and would wait for the wrong time.\n"
 						   "WARNING: Keep OFF if the game or OptiScaler already enables Anti-Lag 2 or\n"
 						   "Reflex, as running two low-latency pacers together can cause stutter or hangs.");
+				if (vkAmdAntiLag && !isD3D12 && VulkanRuntime::AntiLagRests())
+					api->TextDisabled("Anti-Lag 2 rests while frames are generated (RADV)");
 			}
 
 			if (uiVis.showVulkanPacing)

@@ -125,6 +125,7 @@ namespace
 		VkDevice antiLagDevice = VK_NULL_HANDLE;
 		VkInstance antiLagInstance = VK_NULL_HANDLE;
 		uint32_t antiLagVendor = 0;
+		uint32_t antiLagDriver = 0; // VkDriverId
 		bool antiLagGameOwned = false;
 		void* antiLagUpdateFn = nullptr;
 		std::unordered_map<VkSwapchainKHR, VkDevice> swapchainDevices;
@@ -133,6 +134,7 @@ namespace
 		std::atomic_uint64_t antiLagFrameIndex = 0;
 		std::atomic_uint32_t antiLagGenCount = 0;
 		std::atomic_uint32_t antiLagPresentsInBatch = 0;
+		std::atomic_bool antiLagRests = false; // VulkanPolicy::AmdAntiLagRests, for the menu
 
 		// Dedicated lock for low-overhead present pacing
 		std::mutex pacerMutex;
@@ -875,6 +877,7 @@ namespace
 				s.antiLagHasOpenFrame.store(false, std::memory_order_release);
 				s.antiLagGenCount.store(0, std::memory_order_relaxed);
 				s.antiLagPresentsInBatch.store(0, std::memory_order_relaxed);
+				s.antiLagRests.store(false, std::memory_order_relaxed);
 			}
 		}
 		catch (...)
@@ -1305,6 +1308,7 @@ namespace
 			properties2(physical, &properties);
 
 			edit->record.vendor = properties.properties.vendorID;
+			edit->record.driverId = static_cast<uint32_t>(driverProps.driverID);
 
 			if (properties.properties.apiVersion < xvk::kRequiredApiVersion)
 				return Refuse(physical, "device_api_version");
@@ -1940,6 +1944,7 @@ namespace
 							s.antiLagDevice = device;
 							s.antiLagInstance = edit.record.instance;
 							s.antiLagVendor = edit.record.vendor;
+							s.antiLagDriver = edit.record.driverId;
 							s.antiLagGameOwned = false;
 							s.antiLagUpdateFn = fn;
 						}
@@ -2385,6 +2390,7 @@ namespace
 		bool wantAntiLag = false;
 		bool swapchainOwnedByAlDevice = false;
 		bool isRealFramePresent = false;
+		bool antiLagRests = false;
 		const bool optInAntiLag = Plugin::options.vkAmdAntiLag.load(std::memory_order_relaxed);
 		if (prepared && (optInAntiLag || s.antiLagActive.load(std::memory_order_relaxed)))
 		{
@@ -2396,7 +2402,10 @@ namespace
 				const auto it = s.swapchainDevices.find(info->pSwapchains[0]);
 				swapchainOwnedByAlDevice = (it != s.swapchainDevices.end() && it->second == alDevice);
 			}
-			wantAntiLag = swapchainOwnedByAlDevice && VulkanPolicy::ShouldDispatchAmdAntiLag(
+			antiLagRests = VulkanPolicy::AmdAntiLagRests(s.antiLagDriver, s.antiLagGenCount.load(std::memory_order_relaxed));
+			if (antiLagRests != s.antiLagRests.exchange(antiLagRests, std::memory_order_relaxed))
+				Log::Info("Vulkan: Anti-Lag 2 {}", antiLagRests ? "rests while frames are generated, RADV would count each of them" : "goes on");
+			wantAntiLag = !antiLagRests && swapchainOwnedByAlDevice && VulkanPolicy::ShouldDispatchAmdAntiLag(
 				optInAntiLag, s.antiLagVendor, alUpdate != nullptr && alDevice != VK_NULL_HANDLE, s.antiLagGameOwned, false);
 			if (wantAntiLag)
 			{
@@ -2462,7 +2471,7 @@ namespace
 			VkAntiLagDataAMD data{ kVkStructureTypeAntiLagDataAMD, nullptr, VK_ANTI_LAG_MODE_ON_AMD, 0u, &inputInfo };
 			alUpdate(alDevice, &data);
 		}
-		else if (!optInAntiLag && swapchainOwnedByAlDevice && alUpdate && alDevice &&
+		else if ((!optInAntiLag || antiLagRests) && swapchainOwnedByAlDevice && alUpdate && alDevice &&
 			s.antiLagActive.exchange(false, std::memory_order_acq_rel))
 		{
 			s.antiLagHasOpenFrame.store(false, std::memory_order_relaxed);
@@ -3317,6 +3326,11 @@ void VulkanHost::NotifyBatchStart(uint32_t generatedCount) noexcept
 	}
 	if (sourceWaitNs > 0)
 		WaitPreciseNs(sourceWaitNs);
+}
+
+bool VulkanHost::AntiLagRests() noexcept
+{
+	return S().antiLagRests.load(std::memory_order_relaxed);
 }
 
 void VulkanHost::NotifyPaused() noexcept
