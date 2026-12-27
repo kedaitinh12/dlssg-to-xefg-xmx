@@ -6,7 +6,6 @@
 // MADE: by the images that DeltaHudMade.comp makes where the game gives none. How much is known of the scene is in their alphas
 layout(set = 0, binding = 3) uniform texture2D bareA;
 layout(set = 0, binding = 4) uniform texture2D bareB;
-#define VARIANT 0
 #include "DeltaHudApart.glsl"
 #define LINEAR(from, to, x) clamp(((x) - (from)) * (1.0 / ((to) - (from))), 0.0, 1.0)
 float most(vec3 v) { return max(max(v.x, v.y), v.z); }
@@ -150,26 +149,18 @@ float hole(vec3 color, vec3 own, vec3 stillA, vec3 stillB)
     return LINEAR(1.0, 2.0, most(max(lo - color, color - hi)) / (max(most(max(lo - own, own - hi)), 0.0) + 0.03));
 }
 
-// Whether a pixel shows the scene in one of the real frames at least: what is seen there is in the other frame's image without interface, where
-// the scene goes to or comes from, and it isn't the same in both, as interface is. Next to a panel, what is made of the scene is none of the
-// colors of these frames either, but there's no hole: what comes from under the panel is only seen in one of them, and what XeFG makes there is
-// a copy of the panel's rim. This mod's own. moved: where the warps by the motion vectors read
-float follows(vec3 stillA, vec3 stillB, vec4 moved, float later, vec4 scenesA, vec4 scenesB)
+// Whether a pixel shows the scene in both real frames: what is seen there is in the other frame's image without interface, where the scene goes
+// to and comes from, and it isn't the same in both, as interface is. Where that image doesn't know the scene, the other side tells it alone.
+// Next to a panel, what is made of the scene is none of the colors of these frames either, but there's no hole: what comes from under the panel
+// is only seen in one of them, and what XeFG makes there is a copy of the panel's rim. In a translucent one that wasn't told, which goes along
+// with the scene on one side only, there is. This mod's own. moved: where the warps by the motion vectors read
+float follows(vec3 stillA, vec3 stillB, vec4 moved, float later)
 {
     const vec2 way = moved.zw - moved.xy, here = moved.xy + later * way;
     const vec4 thereB = textureLod(sampler2D(bareB, bilinear), here + way, 0.0), thereA = textureLod(sampler2D(bareA, bilinear), here - way, 0.0);
-    const float offA = most(abs(stillA - thereB.xyz)), offB = most(abs(stillB - thereA.xyz));
-#if VARIANT == 21 || VARIANT == 23
-    const float off = max(thereA.w, thereB.w) < 0.9 ? 1.0 : max(thereB.w < 0.9 ? 0.0 : offA, thereA.w < 0.9 ? 0.0 : offB);
-#else
-    const float off = min(offA, offB);
-#endif
-#if VARIANT == 22 || VARIANT == 23
-    const float agree = min(scenesA.w, scenesB.w) < 0.9 ? 1.0 : LINEAR(0.1, 0.05, most(abs(scenesA.xyz - scenesB.xyz)));
-#else
-    const float agree = 1.0;
-#endif
-    return agree * LINEAR(0.1, 0.05, off) * LINEAR(0.01, 0.03, most(abs(stillA - stillB)));
+    if (max(thereA.w, thereB.w) < 0.9) return 0.0;
+    const float offA = thereB.w < 0.9 ? 0.0 : most(abs(stillA - thereB.xyz)), offB = thereA.w < 0.9 ? 0.0 : most(abs(stillB - thereA.xyz));
+    return LINEAR(0.1, 0.05, max(offA, offB)) * LINEAR(0.01, 0.03, most(abs(stillA - stillB)));
 }
 #endif
 
@@ -198,7 +189,7 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     if (!(hasA || hasB))
     {
         float gap = hole(scene, own, stillA, stillB);
-        if (gap > 0.0) gap *= 1.0 - follows(stillA, stillB, moved, pc.flowStep.w / (1.0 + pc.flowStep.w), scenesA, scenesB);
+        if (gap > 0.0) gap *= 1.0 - follows(stillA, stillB, moved, pc.flowStep.w / (1.0 + pc.flowStep.w));
         return mix(scene, own, max(along, max(LINEAR(0.8, 1.0, unknown), gap)));
     }
 #else

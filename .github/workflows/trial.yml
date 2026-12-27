@@ -13,7 +13,7 @@ jobs:
       - run: |
           sudo apt-get update >/dev/null; sudo apt-get install -y --no-install-recommends spirv-tools glslang-tools >/dev/null
           cp -r third_party/delta_fg /tmp/was
-          for v in 21 22 23; do
+          for v in 0; do
           rm -rf third_party/delta_fg; cp -r /tmp/was third_party/delta_fg
           sed -i "s/^#define VARIANT 0$/#define VARIANT $v/" third_party/delta_fg/build80/DeltaHudBare.glsl
           python3 tools/BuildDeltaWarp.py --build-optical >/dev/null || true
@@ -35,7 +35,7 @@ jobs:
     needs: spv
     runs-on: windows-latest
     timeout-minutes: 25
-    strategy: { fail-fast: false, matrix: { v: [21, 22, 23], part: [1, 2] } }
+    strategy: { fail-fast: false, matrix: { v: [0], part: [1, 2, 9] } }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
@@ -118,7 +118,7 @@ jobs:
   dx12:
     runs-on: windows-latest
     timeout-minutes: 25
-    strategy: { fail-fast: false, matrix: { v: [21, 22, 23] } }
+    strategy: { fail-fast: false, matrix: { v: [0] } }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
