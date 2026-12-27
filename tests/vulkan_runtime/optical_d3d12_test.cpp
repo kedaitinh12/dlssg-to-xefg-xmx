@@ -997,6 +997,41 @@ void TestHudBareWatch()
 			other.Pair(late.counts, kTiles, false, true);
 		}
 		CHECK(!other.Use() && !other.Same() && other.By() == HudTier::CleanerUiBy::HudlessOther);
+		// It's looked at once more right away, then after 4, 8, 16 and 32 pairs, and never later than that. A fine one is found soon
+		{
+			HudBareWatch once; Gpu gone;
+			uint32_t pair = 0u, gap = 0u;
+			std::vector<uint32_t> gaps;
+			const auto step = [&](uint32_t moved, uint32_t differ, int32_t with) {
+				const bool counted = once.Use() || once.Look();
+				if (counted) gone.Pair(moved, differ, with);
+				once.Pair(gone.counts, kTiles, false, true, ++pair);
+				if (!once.Use() && !once.Look()) ++gap;
+				else if (gap) { gaps.push_back(gap); gap = 0u; }
+			};
+			for (uint32_t i = 0; i < 400u; ++i) step(6000u, 5500u, 0);
+			CHECK(gaps.size() >= 6u && gaps[0] == 3u && gaps[1] == 7u && gaps[2] == 15u && gaps[3] == 31u && gaps[4] == 31u && gaps.back() == 31u);
+			CHECK(!once.Use() && !once.Known() && once.Differs());
+			for (uint32_t i = 0; i < 60u; ++i) step(4000u, 300u, 0);
+			CHECK(once.Use() && once.Known());
+			// After a cut a fine one stays one
+			pair += kHudPairsKept + 1u;
+			step(4000u, 300u, 0);
+			CHECK(once.Use() && once.Known());
+			// One that lacks something is left out for good, but only until there's another scene. What was on its way isn't judged with that
+			for (uint32_t i = 0; i < 60u; ++i) step(6000u, 600u, 9 * 400);
+			CHECK(!once.Use() && once.Lacks() && !once.Look());
+			for (uint32_t i = 0; i < 500u; ++i) step(6000u, 600u, 0);
+			CHECK(!once.Use() && !once.Look());
+			pair += kHudPairsKept + 1u;
+			gone.Pair(8000u, 8000u, 0);
+			step(4000u, 300u, 0);
+			CHECK(once.Use() && !once.Known() && !once.Lacks() && !once.Look() && once.By() == HudTier::CleanerUiBy::Looking);
+			for (uint32_t i = 0; i < 7u; ++i) step(4000u, 4000u, 0); // of before the cut
+			CHECK(once.Use() && !once.Known() && once.Refusals() == 0u);
+			for (uint32_t i = 0; i < 40u; ++i) step(4000u, 300u, 0);
+			CHECK(once.Use() && once.Known());
+		}
 		HudColorsLink link;
 		CHECK(!link.Alone());
 		link.SetAlone(true);

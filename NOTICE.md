@@ -248,7 +248,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - `third_party/delta_fg/DeltaHudApart.hlsli`, `DeltaHudBare.hlsl`, `DeltaHudBare.hlsli` and `DeltaHudSway.hlsl`, the `BARE` and `SWAY` parts of `DeltaHudTiles.hlsl` and
   `DeltaCompositionQuads.hlsl` and `HudBlurs` in `DeltaHudLists.hlsli` are ports of the same ones to HLSL, with its images in buffers.
 - `HudBareWatch` and `HudBareWait` in `src/MfgPort/OpticalD3d12Policy.h`, which say whether that picture is of use, and the order, images and constants of these passes in
-  `src/vulkan/xvk_commandlist.cpp` and `src/MfgPort/OpticalD3d12.cpp` follow its `TunedMap.h`, `TunedOptical.inl` and `FrameGenerator.cpp`.
+  `src/vulkan/xvk_commandlist.cpp` and `src/MfgPort/OpticalD3d12.cpp` follow its `TunedMap.h`, `TunedOptical.inl` and `FrameGenerator.cpp`. How soon the
+  watch looks again at a picture that is the only way is that of its v20.1 (commit `4c0aca3`).
 
 
 ### Cleaner UI by pictures without interface that are made here (xefg-FakeMichau-tuned-by-Valarck, v16 to v17)

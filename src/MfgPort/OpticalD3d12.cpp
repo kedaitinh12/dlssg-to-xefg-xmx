@@ -3183,7 +3183,7 @@ bool OnDispatch(
 			{
 				gRt.bareWatchedPair = gRt.execRealPair;
 				const bool news = watch.Pair(gRt.bareCounts, hudTilesX * hudTilesY, 
-					!byAlpha && gHudColors.Now() == OpticalD3d12Policy::HudColorsLink::State::Matched, !byAlpha && gHudColors.Alone());
+					!byAlpha && gHudColors.Now() == OpticalD3d12Policy::HudColorsLink::State::Matched, !byAlpha && gHudColors.Alone(), gRt.execRealPair);
 				if (news && !byAlpha)
 					gHudColors.Judged(watch);
 				if (news && (!watch.Refused() || std::has_single_bit(watch.Refusals()))) // each one at first, then less and less often
