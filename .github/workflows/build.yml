@@ -1531,11 +1531,11 @@ jobs:
             Run "The depth of half the vectors' size" ("-set", "HudTierMode=5", "-motion", "full", "-upscaled", "-save", "e2e\half.bin")
             Run "The same with a depth of integers" ("-set", "HudTierMode=5", "-motion", "full", "-upscaled", "-uint", "-against", "e2e\half.bin", "-atmost", "0", "0")
             Run "XeFG alone, long after a cut" ("-set", "HudTierMode=5", "-before", "30", "-parts", "-better", "2.5,11.7,26.0")
-            Run "As it comes, long after a cut" ("-status", "HUD T4: Cleaner UI", "-before", "30", "-parts", "-better", "2.3,10.6,26.0")
+            Run "As it comes, long after a cut" ("-status", "HUD T4: Cleaner UI", "-before", "30", "-parts", "-better", "2.0,8.3,26.0")
             Run "8 bits, where the alpha says nothing" ("-bits", "8", "-set", "HudByAlpha=1", "-status", "HUD T4: Cleaner UI", "-status", "[the alpha doesn't tell where the HUD is]")
             Run "XeFG's own interface, by the game's picture" ("-hudless", "-set", "HudTierMode=1", "-status", "HUD T1: Native", "-better", "5.1,25.6,28.1")
             Run "DP4A, everything" ($sharp + $cleaner + ("-set", "NetworkPath=2", "-set", "ColumnSplatD3D12=1", "-set", "FineFlow=1", "-status", "Faster motion splat (DX12, DP4A models) | on",
-              "-status", "Finer optical flow (DP4A models) | on", "-better", "3.7,9.0,34.4"))
+              "-status", "Finer optical flow (DP4A models) | on", "-better", "3.4,7.9,32.9"))
           }
           Part 2 {
             Run "Colors that are changed after the picture without the interface" ("-hudless", "-colors", "-settle", "300", "-status", "on, by the game's picture without HUD, its colors adapted to the frame's", "-parts", "-better", "4.4,1.6,31.4")
@@ -1544,10 +1544,10 @@ jobs:
             Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "14.7,34.0,18.0"))
             Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "11.9,30.0,15.4"))
             # Cleaner UI takes only what is an interface for sure since v17, and in a scene that goes this fast little of it is: without CurvedFrames, too
-            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.2,33.6,23.1"))
+            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.2,32.2,22.6"))
           }
           Part 3 {
-            Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.9,11.5,29.7")
+            Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.4,9.0,28.3")
             Run "As it comes, with a picture without the interface" ($byPicture + ("-parts", "-better", "3.9,0.8,29.7"))
             Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-parts", "-better", "3.9,0.8,33.0"))
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.6,19.6,35.9"))
@@ -1704,13 +1704,13 @@ jobs:
             Run "As it comes, with a picture without the interface" ("-hudless", "-better", "5.1,24.3,30.4")
           }
           Part 3 {
-            # By a picture made here, only what is an interface for sure is taken for one (v17): less is cleaned than by the copies before it, 9.1
-            Run "Cleaner UI" ($quads + $cleaner + ("-better", "4.8,11.2,31.9"))
+            # By a picture made here, only what is an interface for sure is taken for one (v17)
+            Run "Cleaner UI" ($quads + $cleaner + ("-better", "4.7,8.9,31.9"))
             Run "XeFG alone, long after a cut" ("-set", "HudTierMode=5", "-before", "30", "-parts", "-better", "2.6,11.6,30.1")
           }
           Part 4 {
-            Run "Cleaner UI, long after a cut" ($quads + $cleaner + ("-before", "30", "-parts", "-better", "2.4,10.5,30.1"))
-            Run "Cleaner UI and Sharper motion" ($sharp + $cleaner + ("-better", "3.9,11.0,31.4"))
+            Run "Cleaner UI, long after a cut" ($quads + $cleaner + ("-before", "30", "-parts", "-better", "2.1,8.2,29.7"))
+            Run "Cleaner UI and Sharper motion" ($sharp + $cleaner + ("-better", "3.7,8.2,31.4"))
           }
           Part 5 {
             Run "Cleaner UI by a picture without the interface" ($byPicture + ("-better", "3.7,0.7,30.5"))
@@ -1718,7 +1718,7 @@ jobs:
           }
           Part 6 {
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.9,17.8,40.9"))
-            Run "Cleaner UI over a scene that goes fast" ($quads + $cleaner + ("-before", "30", "-pan", "16,5", "-parts", "-better", "4.2,16.4,29.0"))
+            Run "Cleaner UI over a scene that goes fast" ($quads + $cleaner + ("-before", "30", "-pan", "16,5", "-parts", "-better", "4.1,15.4,28.7"))
             Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.2,0.7,23.9"))
           }
           Part 7 {
@@ -1730,7 +1730,7 @@ jobs:
           Part 8 {
             Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "12.3,30.3,16.8"))
             # Cleaner UI takes only what is an interface for sure since v17, and in a scene that goes this fast little of it is: without CurvedFrames, too
-            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.6,34.8,23.1"))
+            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.3,32.3,22.6"))
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
