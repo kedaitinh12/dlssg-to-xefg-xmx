@@ -519,6 +519,14 @@ std::string Narrow(const wchar_t* s)
 
 int main(int argc, char** argv)
 {
+	// Started with a double click, its window would go with it
+	std::atexit([] {
+		DWORD ids[2]{};
+		if (GetConsoleProcessList(ids, 2) != 1)
+			return;
+		std::printf("\nown_rr_speed.txt has this, too. Press Enter to close.\n");
+		std::getchar();
+	});
 	bool warp = false;
 	const char* check = nullptr;
 	uint32_t runs = 60;
