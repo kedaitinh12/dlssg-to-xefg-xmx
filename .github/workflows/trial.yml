@@ -1,0 +1,55 @@
+# Trial: XeFG's own swap chain on WARP with the mod in it
+name: Trial
+on:
+  push:
+    branches: ["trial/host-route"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  run:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with: { name: dlssg-to-xefg-793, path: package, run-id: 52039568214, github-token: "${{ github.token }}" }
+      - name: Build
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force e2e | Out-Null
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\ tests\end_to_end\host_route.cpp /Fe:e2e\host_route.exe d3d12.lib dxgi.lib user32.lib"
+          if ($LASTEXITCODE -ne 0) { throw "doesn't build" }
+      - name: WARP and XeFG
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          Copy-Item "$dir\build\native\bin\x64\d3d10warp.dll" e2e
+          $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+          Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
+          foreach ($name in "libxess_fg.dll", "libxell.dll") {
+            Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/$name" -OutFile e2e\$name
+            Write-Host $name (Get-FileHash e2e\$name).Hash
+          }
+      - name: Run
+        shell: pwsh
+        run: |
+          function Run($name, $arguments) {
+            Write-Host "=== $name"
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\host_route.exe e2e\dlssg_to_xefg_intel_is_better.dll @arguments
+            Write-Host ("exit code 0x{0:x8}, {1} s" -f $LASTEXITCODE, [int]$clock.Elapsed.TotalSeconds)
+            Get-Content e2e\*.log | Where-Object { $_ -match "host|Host|rror|warn" } | Select-Object -First 60
+          }
+          Run "floats" @("-save", "e2e\floats.bin")
+          Run "floats, checked" @("-debug")
+          Run "integers" @("-uint", "-debug", "-against", "e2e\floats.bin")
+          exit 0
