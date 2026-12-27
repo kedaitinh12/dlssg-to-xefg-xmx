@@ -1032,20 +1032,21 @@ void TestHudBareWatch()
 			for (uint32_t i = 0; i < 40u; ++i) step(4000u, 300u, 0);
 			CHECK(once.Use() && once.Known());
 		}
-		// One with the colors as they were learnt is looked at for longer than a scene of 16 pairs, and a cut doesn't start that over
+		// A cut every 16 pairs: one with the learnt colors, which isn't used until it's known, gets there all the same. So does one that has only
+		// just become right
+		for (const bool matched : { true, false })
 		{
-			HudBareWatch learnt; Gpu gone;
+			HudBareWatch often; Gpu seen;
 			uint32_t pair = 0u;
-			bool found = false;
-			for (uint32_t i = 0; i < 400u && !found; ++i)
-			{
-				pair += i % 16u == 0u ? kHudPairsKept + 1u : 1u;
-				const bool counted = learnt.Use() || learnt.Look(), matched = i >= 60u;
-				if (counted) matched ? gone.Pair(4000u, 300u, 0) : gone.Pair(6000u, 5900u, 0);
-				learnt.Pair(gone.counts, kTiles, matched, true, pair);
-				found = learnt.Known() && learnt.Matched();
-			}
-			CHECK(found);
+			const auto step = [&](bool with, uint32_t moved, uint32_t differ) {
+				if (often.Use() || often.Look()) seen.Pair(moved, differ, 0);
+				pair += pair % 25u == 16u ? kHudPairsKept + 1u : 1u;
+				often.Pair(seen.counts, kTiles, with, true, pair);
+			};
+			for (uint32_t i = 0; i < 100u; ++i) step(false, 6000u, 5900u);
+			CHECK(!often.Known() && often.Share() == 98u);
+			for (uint32_t i = 0; i < 80u; ++i) step(matched, 6000u, 240u);
+			CHECK(often.Use() && often.Known() && often.Matched() == matched);
 		}
 		HudColorsLink link;
 		CHECK(!link.Alone());

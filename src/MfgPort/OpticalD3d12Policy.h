@@ -376,15 +376,16 @@ namespace OpticalD3d12Policy
 		// Once for each pair of real frames that both have such a picture. counts: VulkanPolicy::kHudBareCounts, what the GPU counted since ever.
 		// tiles: how many the output has. matched: this pair's pictures have the shown ones' colors, as they were learnt.
 		// alone: there's no other way when it isn't of use, so one that is as the frame isn't turned down, and an interface is seen as soon as there
-		// is any. pair: the number of it (NextHudPair), 0 where it isn't known. After a cut one that was turned down there is looked at anew, but not
-		// one with the learnt colors that is still being looked at: with a cut every second or so it would never get through. True if
+		// is any. pair: the number of it (NextHudPair), 0 where it isn't known. After a cut one that was turned down there is looked at anew, and one that
+		// is being looked at goes on: in a scene with a cut every few pairs it would never be known. True if
 		// what it says about the picture is another thing now, or if it turned it down once more
 		bool Pair(const volatile uint32_t* counts, uint32_t tiles, bool matched = false, bool alone = false, uint32_t pair = 0u) noexcept
 		{
 			const uint32_t before = pair_;
 			pair_ = pair;
-			if (alone && !use_ && !(matched_ && matched && look_) && pair != 0u && before != 0u && pair - before > kHudPairsKept)
+			if (alone && !use_ && !look_ && pair != 0u && before != 0u && pair - before > kHudPairsKept)
 			{
+				const uint32_t refusals = refusals_;
 				// Another scene, or the pictures weren't there for a while. What has been counted by now is of before that, and so are the pairs on their way
 				*this = HudBareWatch{};
 				last_ = Counts{ counts[0], counts[1], counts[2], counts[3], counts[10], counts[11] };
@@ -393,6 +394,7 @@ namespace OpticalD3d12Policy
 				matched_ = look_ = matched;
 				use_ = !matched;
 				settles_ = true;
+				refusals_ = refusals; // for the log, which has fewer and fewer of them
 				return false;
 			}
 			alone_ = alone;
