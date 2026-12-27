@@ -1032,6 +1032,21 @@ void TestHudBareWatch()
 			for (uint32_t i = 0; i < 40u; ++i) step(4000u, 300u, 0);
 			CHECK(once.Use() && once.Known());
 		}
+		// One with the colors as they were learnt is looked at for longer than a scene of 16 pairs, and a cut doesn't start that over
+		{
+			HudBareWatch learnt; Gpu gone;
+			uint32_t pair = 0u;
+			bool found = false;
+			for (uint32_t i = 0; i < 400u && !found; ++i)
+			{
+				pair += i % 16u == 0u ? kHudPairsKept + 1u : 1u;
+				const bool counted = learnt.Use() || learnt.Look(), matched = i >= 60u;
+				if (counted) matched ? gone.Pair(4000u, 300u, 0) : gone.Pair(6000u, 5900u, 0);
+				learnt.Pair(gone.counts, kTiles, matched, true, pair);
+				found = learnt.Known() && learnt.Matched();
+			}
+			CHECK(found);
+		}
 		HudColorsLink link;
 		CHECK(!link.Alone());
 		link.SetAlone(true);
