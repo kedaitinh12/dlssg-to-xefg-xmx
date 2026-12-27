@@ -1,0 +1,83 @@
+# The network of the mod's own ray reconstruction (src/rr/KpuNet.hlsl): whether it gives on WARP what its reference gives, and own_rr.exe, which
+# tells how long it takes on a graphics card
+name: Own ray reconstruction
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - 'src/rr/KpuNet.hlsl'
+      - 'tests/own_rr/**'
+      - '.github/workflows/own-rr.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: own-rr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Build, and check on WARP
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $asset = (gh api "repos/microsoft/DirectXShaderCompiler/releases?per_page=15" | ConvertFrom-Json | Where-Object tag_name -like "v1.10.2611*" | Select-Object -First 1).assets |
+            Where-Object { $_.name -match "^dxc_.*\.zip$" -and $_.name -notmatch "arm64" } | Select-Object -First 1
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\dxc.zip"
+          Expand-Archive "$env:RUNNER_TEMP\dxc.zip" "$env:RUNNER_TEMP\dxc" -Force
+          $dxc = (Get-ChildItem "$env:RUNNER_TEMP\dxc" -Recurse -Filter dxc.exe | Where-Object FullName -match "\\x64\\")[0].FullName
+          New-Item -ItemType Directory -Force own_rr | Out-Null
+          $kernels = [ordered]@{ conv = @("0"); mlp96pool = "1", "POOL", "CHANNELS=96"; mlp128pool = "1", "POOL", "CHANNELS=128"; mlp96 = "1", "CHANNELS=96"; mlp128 = "1", "CHANNELS=128"
+            last = "2", "CHANNELS=128"; head = @("3"); add = @("4") }
+          $all = foreach ($wave in "", "32", "64") {
+            foreach ($name in $kernels.Keys) {
+              $id = "g_$name" + $(if ($wave) { "_$wave" })
+              $defines = @("KERNEL=" + $kernels[$name][0]) + ($kernels[$name] | Select-Object -Skip 1) + $(if ($wave) { "WAVE=$wave" }) | ForEach-Object { "-D", $_ }
+              & $dxc -nologo -T $(if ($wave) { "cs_6_6" } else { "cs_6_4" }) -E main -O3 -HV 2021 -WX $defines -Vn $id -Fh "own_rr\$id.h" src\rr\KpuNet.hlsl
+              if ($LASTEXITCODE -ne 0) { throw "$id doesn't compile" }
+              "#include `"$id.h`""
+            }
+          }
+          $all | Set-Content own_rr\own_rr_shaders.h
+          Get-ChildItem own_rr\g_*.h | ForEach-Object { "{0,-22} {1,8}" -f $_.Name, $_.Length } | Write-Host
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /MT /EHsc /std:c++20 /W4 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /I own_rr /Fo:own_rr\ tests\own_rr\own_rr.cpp /Fe:own_rr\own_rr.exe"
+          if ($LASTEXITCODE -ne 0) { throw "own_rr.cpp doesn't build" }
+
+      # The weights are Intel's (Apache-2.0), as vk_oidn has them. They aren't in the repository
+      - name: What the reference gives
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $file = "own_rr\temporal.vkoidnw"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/nvpro-samples/vk_oidn/v0.3.0/weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb.vkoidnw" -OutFile $file
+          if ((Get-FileHash $file).Hash -ne "04D286927109D9712413E4AAD5A9F0E276341A0069D142B1532CF030A2749BC1") { throw "Unexpected hash of the weights" }
+          python -m pip install --quiet --disable-pip-version-check numpy
+          python tests\own_rr\reference.py $file own_rr\wanted.bin
+          if ($LASTEXITCODE -ne 0) { throw "reference.py failed" }
+
+      - name: Check
+        shell: pwsh
+        run: |
+          own_rr\own_rr.exe -warp -check own_rr\wanted.bin
+          if ($LASTEXITCODE -ne 0) { throw "The features aren't the reference's" }
+          own_rr\own_rr.exe -warp -size 256 144 -runs 3
+          if ($LASTEXITCODE -ne 0) { throw "own_rr.exe failed" }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: own-rr-${{ github.run_number }}
+          path: own_rr/own_rr.exe
