@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace xemfg_warp
 {
@@ -1162,6 +1163,54 @@ public:
 private:
 	double share = 0.0;
 };
+
+// What is nearer than a limit stays where it is on the screen: a weapon or a hand also while it sways, which the pictures don't tell from the scene.
+// 1 / distance is a straight line over the depth, so two numbers say it: depth * scale + base is above 1 for what is nearer. Both 0: nothing is
+struct Nearer
+{
+	float scale = 0.0f, base = 0.0f;
+};
+
+// The limits that the menus have, in hundredths of the game's unit. Most engines count in meters, Unreal Engine in centimeters. 0: off
+inline constexpr std::array<int, 16u> kNearLimits{ 0, 25, 50, 75, 100, 150, 200, 300, 500, 1000, 2500, 5000, 7500, 10000, 20000, 50000 };
+inline constexpr int ClampedNear(int hundredths) noexcept { return hundredths < 0 ? 0 : hundredths > kNearLimits.back() ? kNearLimits.back() : hundredths; }
+
+// Where the picture begins and ends, as the camera has it. end: infinity where it doesn't. begin = 0: it isn't known
+struct Planes
+{
+	double begin = 0.0, end = 0.0;
+};
+
+// Games hand the two over in either order, and infinity as itself or as the largest number that there is
+inline Planes PlanesOf(double one, double other) noexcept
+{
+	const double begin = (std::min)(one, other), end = (std::max)(one, other);
+	return begin > 0.0 && end > begin && std::isfinite(begin) ? Planes{ begin, end } : Planes{};
+}
+
+// Of a projection for row vectors, row major, that looks along either direction of z
+inline Planes PlanesOf(const float (&m)[16]) noexcept
+{
+	const double along = m[11], scale = m[10], base = m[14];
+	if (!(std::abs(std::abs(along) - 1.0) < 1e-3) || !(std::abs(m[15]) < 1e-6) || !std::isfinite(scale) || !std::isfinite(base) || base == 0.0)
+		return {};
+	double zero = -scale / base, one = (along - scale) / base; // 1 / distance where the depth is 0 and 1
+	if (zero + one < 0.0)
+		zero = -zero, one = -one;
+	const double least = (std::min)(zero, one), most = (std::max)(zero, one);
+	if (!(most > 0.0) || least < -1e-6 * most)
+		return {};
+	return { 1.0 / most, least > 1e-9 * most ? 1.0 / least : std::numeric_limits<double>::infinity() };
+}
+
+// reversed: the depth is 1 where the picture begins
+inline Nearer NearerThan(double limit, const Planes& planes, bool reversed) noexcept
+{
+	if (!(planes.begin > 0.0) || !(limit > planes.begin))
+		return {};
+	const double begin = limit / planes.begin, end = limit / planes.end;
+	return { static_cast<float>(reversed ? begin - end : end - begin), static_cast<float>(reversed ? end : begin) };
+}
 
 // Some times in ms of the last ones: what it usually is, and what it is at least one time in ten
 class WaitTimes

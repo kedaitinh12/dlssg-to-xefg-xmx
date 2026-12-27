@@ -45,7 +45,7 @@ constexpr auto kFrom = D3D12_RESOURCE_STATE_COPY_SOURCE;
 constexpr auto kTo = D3D12_RESOURCE_STATE_COPY_DEST;
 constexpr uint32_t kGridX = 32u, kGridY = 18u, kPlaces = kGridX * kGridY;
 constexpr uint32_t kLists = 8u;
-constexpr uint32_t kCopyViews = 5u, kTakeViews = 7u + kCopyViews, kHoldViews = 4u, kDrawViews = 5u;
+constexpr uint32_t kCopyViews = 5u, kTakeViews = 9u + kCopyViews, kHoldViews = 5u, kDrawViews = 5u;
 constexpr uint32_t kListViews = 2u * kHoldViews + kDrawViews;
 constexpr uint32_t kViews = Pairs::kKept * kTakeViews + kLists * kListViews;
 constexpr double kUsualFov = 1.03; // as in src/standalone/Warp.cpp
@@ -89,6 +89,37 @@ DXGI_FORMAT ViewFormat(ID3D12Resource* texture) noexcept
 	return f == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || f == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ? f : TypedFormat(f);
 }
 
+// How a depth is read: as a number, or as the bits of one. Unknown: it can't be
+struct DepthViews
+{
+	DXGI_FORMAT number = DXGI_FORMAT_UNKNOWN, bits = DXGI_FORMAT_UNKNOWN;
+	explicit operator bool() const noexcept { return number != DXGI_FORMAT_UNKNOWN || bits != DXGI_FORMAT_UNKNOWN; }
+};
+DepthViews ViewsOfDepth(const xefgd_resource_t& depth) noexcept
+{
+	if (!depth.pResource || depth.size.x == 0u || depth.size.y == 0u)
+		return {};
+	const D3D12_RESOURCE_DESC d = depth.pResource->GetDesc();
+	if (d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.SampleDesc.Count != 1u || (d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) != 0u ||
+		uint64_t{ depth.base.x } + depth.size.x > d.Width || uint64_t{ depth.base.y } + depth.size.y > d.Height)
+		return {};
+	switch (d.Format)
+	{
+	case DXGI_FORMAT_R32G8X24_TYPELESS:
+	case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+		return { DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS };
+	case DXGI_FORMAT_R24G8_TYPELESS:
+	case DXGI_FORMAT_D24_UNORM_S8_UINT:
+		return { DXGI_FORMAT_R24_UNORM_X8_TYPELESS };
+	case DXGI_FORMAT_R32_UINT:
+		return { DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_R32_UINT };
+	default:
+		break;
+	}
+	const DXGI_FORMAT f = TypedFormat(d.Format);
+	return { f == DXGI_FORMAT_R32_FLOAT || f == DXGI_FORMAT_R16_UNORM || f == DXGI_FORMAT_R16_FLOAT ? f : DXGI_FORMAT_UNKNOWN };
+}
+
 // XeMFG-Host.exe listens to the mouse (src/standalone/Mouse.h). It is in the package's folder "standalone": beside this dll, or beside one of the
 // folders that the dll is in
 std::filesystem::path Listener()
@@ -118,7 +149,7 @@ class HostWarp
 public:
 	HostWarp() noexcept : look(TicksPerSecond()) {}
 
-	void Attach(const void* handle, IDXGISwapChain* made, ID3D12CommandQueue* itsQueue) noexcept;
+	void Attach(const void* handle, IDXGISwapChain* made, ID3D12CommandQueue* itsQueue, bool depthReversed) noexcept;
 	void Detach(const void* handle) noexcept;
 	bool Take(ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params) noexcept;
 	void Pause() noexcept;
@@ -126,6 +157,7 @@ public:
 
 	std::atomic<bool> active{ false };     // attached, and on or not faded out yet
 	std::atomic<const char*> state{ nullptr };
+	std::atomic<double> begins{ -1.0 }; // Begins()
 	QueueWait wait; // its numbers are for any thread
 
 private:
@@ -152,11 +184,13 @@ private:
 	D3D12_CPU_DESCRIPTOR_HANDLE Cpu(uint32_t view) const noexcept;
 	D3D12_GPU_DESCRIPTOR_HANDLE Gpu(uint32_t view) const noexcept;
 	void Picture(ID3D12Resource* texture, uint32_t view) const noexcept;
+	void View(ID3D12Resource* texture, DXGI_FORMAT format, uint32_t view) const noexcept; // null: it reads as 0
 
 	std::mutex mutex; // never held around a call of the swap chain's: one of those can wait for the window's thread
 	const void* context = nullptr;
 	std::atomic<IDXGISwapChain3*> chain{ nullptr }; // XeFG's, without a reference
 	HWND window = nullptr;
+	bool reversed = false; // the depth
 	bool failed = false;
 
 	ComPtr<ID3D12CommandQueue> queue;
@@ -214,8 +248,13 @@ D3D12_GPU_DESCRIPTOR_HANDLE HostWarp::Gpu(uint32_t view) const noexcept
 // A view of a texture, or of nothing
 void HostWarp::Picture(ID3D12Resource* texture, uint32_t view) const noexcept
 {
+	View(texture, texture ? ViewFormat(texture) : DXGI_FORMAT_R8G8B8A8_UNORM, view);
+}
+
+void HostWarp::View(ID3D12Resource* texture, DXGI_FORMAT f, uint32_t view) const noexcept
+{
 	D3D12_SHADER_RESOURCE_VIEW_DESC s{};
-	s.Format = texture ? ViewFormat(texture) : DXGI_FORMAT_R8G8B8A8_UNORM;
+	s.Format = f;
 	s.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 	s.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 	s.Texture2D.MipLevels = 1u;
@@ -230,7 +269,7 @@ void HostWarp::Stop(const char* why, HRESULT hr) noexcept
 	Log::Warn("frame_warp \"state\":\"stopped\",\"reason\":\"{}\",\"hr\":\"0x{:08X}\"", why, static_cast<uint32_t>(hr));
 }
 
-void HostWarp::Attach(const void* handle, IDXGISwapChain* made, ID3D12CommandQueue* itsQueue) noexcept
+void HostWarp::Attach(const void* handle, IDXGISwapChain* made, ID3D12CommandQueue* itsQueue, bool depthReversed) noexcept
 {
 	// The swap chain's own calls come before the lock
 	ComPtr<IDXGISwapChain3> three;
@@ -256,6 +295,8 @@ void HostWarp::Attach(const void* handle, IDXGISwapChain* made, ID3D12CommandQue
 	}
 	queue = itsQueue;
 	window = itsWindow;
+	reversed = depthReversed;
+	begins.store(-1.0, std::memory_order_relaxed);
 	chain.store(three.Get(), std::memory_order_release);
 	Log::Info("frame_warp \"state\":\"attached\",\"queue\":\"{}\"", type == D3D12_COMMAND_LIST_TYPE_DIRECT ? "direct" : "compute");
 }
@@ -335,8 +376,8 @@ bool HostWarp::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT f) n
 		p.CS = { code, bytes };
 		if (SUCCEEDED(hr)) hr = d->CreateComputePipelineState(&p, IID_PPV_ARGS(&out));
 	};
-	if (SUCCEEDED(hr)) hr = xemfg_standalone::MakeRootSignature(d, 16u, 5u, 2u, takeRoot);
-	if (SUCCEEDED(hr)) hr = xemfg_standalone::MakeRootSignature(d, 48u, 2u, 2u, holdRoot);
+	if (SUCCEEDED(hr)) hr = xemfg_standalone::MakeRootSignature(d, 22u, 7u, 2u, takeRoot);
+	if (SUCCEEDED(hr)) hr = xemfg_standalone::MakeRootSignature(d, 50u, 3u, 2u, holdRoot);
 	if (SUCCEEDED(hr)) hr = xemfg_standalone::MakeRootSignature(d, 24u, 4u, 1u, drawRoot);
 	pipeline(g_XemfgHostWarpTake, sizeof(g_XemfgHostWarpTake), takeRoot.Get(), takePso);
 	pipeline(g_XemfgWarpHold, sizeof(g_XemfgWarpHold), holdRoot.Get(), holdPso);
@@ -459,24 +500,35 @@ bool HostWarp::Take(ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& 
 	Picture(hasBefore ? params.prev.backBuffer.pResource : nullptr, views + 2u);
 	Picture(hasScene ? now.hudlessColor.pResource : nullptr, views + 3u);
 	Picture(hasInterface ? now.uiTexture.pResource : nullptr, views + 4u);
-	device->CreateUnorderedAccessView(k.motion.Get(), nullptr, nullptr, Cpu(views + 5u));
+	const Planes planes = PlanesOf(now.projectionMatrix);
+	begins.store(planes.begin, std::memory_order_relaxed);
+	const DepthViews depth = ViewsOfDepth(now.depth);
+	const Nearer nearer = depth ? NearerThan(Plugin::options.hostWarpNear.load(std::memory_order_relaxed) / 100.0, planes, reversed) : Nearer{};
+	pair->nearby = nearer.scale != 0.0f;
+	const auto see = [&](DXGI_FORMAT f, DXGI_FORMAT otherwise, uint32_t view) { View(pair->nearby && f != DXGI_FORMAT_UNKNOWN ? now.depth.pResource : nullptr, f != DXGI_FORMAT_UNKNOWN ? f : otherwise, view); };
+	see(depth.number, DXGI_FORMAT_R32_FLOAT, views + 5u);
+	see(depth.bits, DXGI_FORMAT_R32_UINT, views + 6u);
+	device->CreateUnorderedAccessView(k.motion.Get(), nullptr, nullptr, Cpu(views + 7u));
 	D3D12_UNORDERED_ACCESS_VIEW_DESC u{};
 	u.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
 	u.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
 	u.Buffer.NumElements = kPlaces;
-	device->CreateUnorderedAccessView(k.grid.Get(), nullptr, &u, Cpu(views + 6u));
+	device->CreateUnorderedAccessView(k.grid.Get(), nullptr, &u, Cpu(views + 8u));
 
 	struct Constants
 	{
 		uint32_t size[2], grid[2], picture[2], motionBase[2], motionSize[2];
 		float motionScale[2];
 		uint32_t hasScene, hasInterface, hasBefore, unused;
+		uint32_t depthBase[2], depthSize[2];
+		Nearer nearer;
 	} c{ { mapWidth, mapHeight }, { kGridX, kGridY }, { w, h }, { now.motionVectors.base.x, now.motionVectors.base.y }, { now.motionVectors.size.x, now.motionVectors.size.y },
 		// Times the scale, XeFG's motion is in pixels of the motion's own size
 		{ now.motionVectorScale[0] * static_cast<float>(w) / static_cast<float>(now.motionVectors.size.x),
 			now.motionVectorScale[1] * static_cast<float>(h) / static_cast<float>(now.motionVectors.size.y) },
-		hasScene ? 1u : 0u, hasInterface ? 1u : 0u, hasBefore ? 1u : 0u, 0u };
-	static_assert(sizeof(Constants) == 64u);
+		hasScene ? 1u : 0u, hasInterface ? 1u : 0u, hasBefore ? 1u : 0u, 0u,
+		{ now.depth.base.x, now.depth.base.y }, { now.depth.size.x, now.depth.size.y }, nearer };
+	static_assert(sizeof(Constants) == 88u);
 	D3D12_RESOURCE_BARRIER b[2] = { Transition(k.motion.Get(), kRead, kWrite), Transition(k.grid.Get(), kCommon, kWrite) };
 	list->ResourceBarrier(2u, b);
 	ID3D12DescriptorHeap* heaps[] = { heap.Get() };
@@ -495,7 +547,7 @@ bool HostWarp::Take(ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& 
 
 	// The picture, for what is past the edges of the frames around it: with nothing to turn, the shader that draws them only copies
 	k.bare = hasScene;
-	const uint32_t copy = views + 7u;
+	const uint32_t copy = views + 9u;
 	Picture(hasScene ? now.hudlessColor.pResource : picture, copy);
 	for (uint32_t i = 1u; i < 4u; ++i)
 		Picture(nullptr, copy + i);
@@ -548,8 +600,8 @@ void HostWarp::Read(Pair& p) noexcept
 		const uint32_t x = ((i % kGridX) * 2u + 1u) * mapWidth / (kGridX * 2u), y = ((i / kGridX) * 2u + 1u) * mapHeight / (kGridY * 2u);
 		samples[i] = { (static_cast<float>(x) + 0.5f) / static_cast<float>(mapWidth) * static_cast<float>(width) - static_cast<float>(width) * 0.5f,
 			(static_cast<float>(y) + 0.5f) / static_cast<float>(mapHeight) * static_cast<float>(height) - static_cast<float>(height) * 0.5f, data[i * 4u], data[i * 4u + 1u] };
-		covered += data[i * 4u + 2u] > 0.5f;
-		stands[i] = data[i * 4u + 3u] != 0.0f ? data[i * 4u + 2u] : -1.0f; // the interface is known by itself
+		covered += data[i * 4u + 2u] > 0.5f && data[i * 4u + 3u] >= 0.0f;
+		stands[i] = data[i * 4u + 3u] > 0.0f ? data[i * 4u + 2u] : -1.0f; // the interface and what is near are known by themselves
 	}
 	k.places->Unmap(0u, &nothing);
 	if (p.sure && covered * 2u > kPlaces)
@@ -572,17 +624,19 @@ void HostWarp::Hold(ID3D12GraphicsCommandList* list, uint32_t at, Pair& p, bool 
 		float picture[2];
 		float turn[4];
 		float focal;
-		uint32_t learn, fresh, unused;
+		uint32_t learn, fresh, nearby;
 		std::array<uint32_t, 36u> cells;
-	} c{ { mapWidth, mapHeight }, { static_cast<float>(width), static_cast<float>(height) }, {}, static_cast<float>(Focal(height, p.fov)), learn ? 1u : 0u, fresh ? 1u : 0u, 0u, figure.Packed() };
-	static_assert(sizeof(Constants) == 192u);
+		Nearer nearer; // of a depth beside the motion, which is the standalone's way
+	} c{ { mapWidth, mapHeight }, { static_cast<float>(width), static_cast<float>(height) }, {}, static_cast<float>(Focal(height, p.fov)), learn ? 1u : 0u, fresh ? 1u : 0u, p.nearby ? 1u : 0u, figure.Packed(), {} };
+	static_assert(sizeof(Constants) == 200u);
 	Turning(learn ? p.turn : Turn{}, c.turn);
 	ID3D12Resource* const before = held[turns % 2u].Get();
 	ID3D12Resource* const now = held[++turns % 2u].Get();
 	device->CreateShaderResourceView(kept[pairs.Slot(p)].motion.Get(), nullptr, Cpu(at));
 	device->CreateShaderResourceView(before, nullptr, Cpu(at + 1u));
-	device->CreateUnorderedAccessView(now, nullptr, nullptr, Cpu(at + 2u));
-	device->CreateUnorderedAccessView(wide.Get(), nullptr, nullptr, Cpu(at + 3u));
+	View(nullptr, DXGI_FORMAT_R32_FLOAT, at + 2u);
+	device->CreateUnorderedAccessView(now, nullptr, nullptr, Cpu(at + 3u));
+	device->CreateUnorderedAccessView(wide.Get(), nullptr, nullptr, Cpu(at + 4u));
 	D3D12_RESOURCE_BARRIER b[2] = { Transition(now, kRead, kWrite), Transition(wide.Get(), kRead, kWrite) };
 	list->ResourceBarrier(2u, b);
 	list->SetComputeRootSignature(holdRoot.Get());
@@ -751,13 +805,14 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 } // namespace
 
 bool Wanted() noexcept { return Plugin::options.hostFrameWarp.load(std::memory_order_relaxed); }
-void Attach(const void* context, IDXGISwapChain* swapChain, ID3D12CommandQueue* queue) noexcept { The().Attach(context, swapChain, queue); }
+void Attach(const void* context, IDXGISwapChain* swapChain, ID3D12CommandQueue* queue, bool depthReversed) noexcept { The().Attach(context, swapChain, queue, depthReversed); }
 void Detach(const void* context) noexcept { The().Detach(context); }
 bool Take(ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params) noexcept { return The().Take(list, params); }
 void Pause() noexcept { The().Pause(); }
 bool Active() noexcept { return The().active.load(std::memory_order_acquire); }
 void BeforePresent(From from, uint64_t place) noexcept { The().BeforePresent(from, place); }
 const char* State() noexcept { return The().state.load(std::memory_order_acquire); }
+double Begins() noexcept { return The().begins.load(std::memory_order_relaxed); }
 double QueueWaitMs(bool oneInTen) noexcept { return oneInTen ? The().wait.Most() : The().wait.Usual(); }
 
 } // namespace xemfg_warp::host

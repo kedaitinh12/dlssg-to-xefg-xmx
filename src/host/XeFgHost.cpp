@@ -2647,6 +2647,9 @@ void LogRealSwapChainProbe(
 		snap.rawMod, snap.realMod, proxyMod);
 }
 
+// What the game told XeFG about its depth: 1 is near (XEFG_SWAPCHAIN_INIT_FLAG_INVERTED_DEPTH)
+bool DepthReversed(const xefg_swapchain_d3d12_init_params_t* params) noexcept { return params && (params->initFlags & 1u) != 0u; }
+
 // The number of frames that Init asked for (CountAfterInit), told to XeFG
 xefg_swapchain_result_t Impl_SetNumInterpolatedFrames(
 	const RealXeFgApi& api, xefg_swapchain_handle_t hSwapChain, uint32_t numInterpolatedFrames) noexcept;
@@ -2697,7 +2700,7 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChainDesc(
 		if (probe && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 			LogRealSwapChainProbe(api, hSwapChain, "desc", scCapture.hookStatus, scCapture.state, SwapChainSnapshot{});
 		if (warp && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
-			xemfg_warp::host::Attach(hSwapChain, scCapture.state.captured.Get(), scCapture.state.queue.Get());
+			xemfg_warp::host::Attach(hSwapChain, scCapture.state.captured.Get(), scCapture.state.queue.Get(), DepthReversed(pInitParams));
 	}
 	ClearHostAsyncPipelineBuild(hSwapChain);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
@@ -2747,7 +2750,7 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChain(
 		if (probe && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 			LogRealSwapChainProbe(api, hSwapChain, "swapchain", scCapture.hookStatus, scCapture.state, appInput);
 		if (warp && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
-			xemfg_warp::host::Attach(hSwapChain, scCapture.state.captured.Get(), scCapture.state.queue.Get());
+			xemfg_warp::host::Attach(hSwapChain, scCapture.state.captured.Get(), scCapture.state.queue.Get(), DepthReversed(pInitParams));
 	}
 	ClearHostAsyncPipelineBuild(hSwapChain);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)

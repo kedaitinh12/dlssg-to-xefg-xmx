@@ -165,6 +165,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 		s.gameTaa = s.gameTaa && _wcsicmp(mode, off) != 0;
 	s.warp = number(L"FrameWarp", s.warp) != 0;
 	s.warpStrength = number(L"WarpStrength", s.warpStrength);
+	s.warpNear = number(L"WarpNear", s.warpNear);
 	s.measure = number(L"Measurements", s.measure) != 0;
 	s.measureFile = number(L"MeasurementsFile", s.measureFile) != 0;
 	s.latencyKey = static_cast<uint32_t>((std::max)(number(L"LatencyKey", static_cast<int>(s.latencyKey)), 0));
@@ -190,7 +191,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
 		number(L"SrSharpness", s.srSharpness) && number(L"SrTrails", s.srTrails) && number(L"SrSteady", s.srSteady) && number(L"SharperTextures", s.sharperTextures) &&
 		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE &&
-		WritePrivateProfileStringW(L"SceneFeed", L"GameTaa", s.gameTaa ? L"1" : L"0", ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpStrength", s.warpStrength);
+		WritePrivateProfileStringW(L"SceneFeed", L"GameTaa", s.gameTaa ? L"1" : L"0", ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpNear", s.warpNear) && number(L"WarpStrength", s.warpStrength);
 }
 
 double RefreshRate(HWND window) noexcept
@@ -1435,7 +1436,8 @@ private:
 			{
 				warp.Copy(workList.Get(), g.picture.Get(), pictures + 1u);
 				if (known && !first)
-					warp.Keep(workList.Get(), index, motion.Get(), sceneHere ? scene.verticalFov : 0.0f);
+					warp.Keep(workList.Get(), index, motion.Get(), sceneHere ? scene.verticalFov : 0.0f, sceneHere ? depth.Get() : nullptr,
+						xemfg_warp::NearerThan(sceneHere ? Settings().warpNear / 100.0 : 0.0, xemfg_warp::PlanesOf(scene.nearPlane, scene.farPlane), true));
 			}
 			else
 			{

@@ -2,13 +2,16 @@
 // Frame Warp behind OptiScaler's XeFG output: what XeFG is given for a pair of pictures, at half the picture's size. The game's motion has nothing of
 // the interface, which is drawn over the scene later and stands still. Where the game gives a picture without it, or the interface by itself, a place is
 // known to belong to it. Otherwise the two pictures say so: a place that looks as it did before, and not as the motion has it, stands still.
+#include "../../standalone/shaders/WarpTurn.hlsli"
 Texture2D<float2> Motion : register(t0); // to the picture before
 Texture2D<float3> Now : register(t1);
 Texture2D<float3> Before : register(t2);
 Texture2D<float3> Scene : register(t3); // Now without the interface
 Texture2D<float4> Interface : register(t4);
+Texture2D<float> Depth : register(t5);
+Texture2D<uint> DepthBits : register(t6); // where the game gives the bits of its floats. The one of the two that isn't there reads as 0
 SamplerState Linear : register(s0);
-RWTexture2D<float4> Kept : register(u0); // motion in pixels of the picture; how much stands still, -1: can't be told; 0: that is certain. For WarpHold.hlsl
+RWTexture2D<float4> Kept : register(u0); // motion in pixels of the picture; how much stands still, -1: can't be told; 0: that is certain, -1: it is near. For WarpHold.hlsl
 RWBuffer<float4> Places : register(u1);  // the same at 32 x 18 places
 cbuffer Constants : register(b0)
 {
@@ -19,6 +22,9 @@ cbuffer Constants : register(b0)
     uint2 motionSize;
     float2 motionScale; // to pixels of the picture
     uint hasScene, hasInterface, hasBefore, unused;
+    uint2 depthBase;
+    uint2 depthSize;
+    float2 nearer; // Nearness(). 0, 0: nothing is held for being near
 };
 
 float Most(float3 c) { return max(c.r, max(c.g, c.b)); }
@@ -61,6 +67,16 @@ void main(uint2 id : SV_DispatchThreadID)
             }
             if (same + moved > 0.08)
                 still = 1.0 - smoothstep(0.1, 0.35, same / (same + moved));
+        }
+    }
+    if (any(nearer != 0.0))
+    {
+        const int3 at = int3(depthBase + min(uint2(middle * float2(depthSize)), depthSize - 1), 0);
+        const float near = Nearness(Depth.Load(at) + asfloat(DepthBits.Load(at)), nearer);
+        if (near > max(still, 0.0))
+        {
+            still = near;
+            guessed = -1.0;
         }
     }
     const float4 kept = float4(v, still, guessed);

@@ -84,7 +84,7 @@ bool Warp::Pipelines(ID3D12Device* d) noexcept
 		return device->CreateComputePipelineState(&p, IID_PPV_ARGS(&out));
 	};
 	HRESULT hr = MakeRootSignature(d, 4u, 1u, 1u, gridRoot);
-	if (SUCCEEDED(hr)) hr = MakeRootSignature(d, 48u, 2u, 2u, holdRoot);
+	if (SUCCEEDED(hr)) hr = MakeRootSignature(d, 50u, 3u, 2u, holdRoot);
 	if (SUCCEEDED(hr)) hr = MakeRootSignature(d, 24u, 4u, 0u, drawRoot);
 	if (SUCCEEDED(hr)) hr = compute(g_XemfgWarpGrid, sizeof(g_XemfgWarpGrid), gridRoot.Get(), gridPso);
 	if (SUCCEEDED(hr)) hr = compute(g_XemfgWarpHold, sizeof(g_XemfgWarpHold), holdRoot.Get(), holdPso);
@@ -126,6 +126,8 @@ bool Warp::Prepare(ID3D12Device* d, const wchar_t* ini, bool ownProcess, uint32_
 	for (Kept& k : kept)
 	{
 		texture(mw, mh, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE, kCommon, k.motion);
+		k.depth.Reset();
+		k.nearer = {};
 		k.there = false;
 	}
 	for (auto& t : held)
@@ -168,7 +170,7 @@ void Warp::Copy(ID3D12GraphicsCommandList* list, ID3D12Resource* picture, uint64
 	list->ResourceBarrier(2, b);
 }
 
-void Warp::Keep(ID3D12GraphicsCommandList* list, uint32_t g, ID3D12Resource* motion, float verticalFov) noexcept
+void Warp::Keep(ID3D12GraphicsCommandList* list, uint32_t g, ID3D12Resource* motion, float verticalFov, ID3D12Resource* depth, const xemfg_warp::Nearer& nearer) noexcept
 {
 	Kept& k = kept[g];
 	k.there = true;
@@ -180,6 +182,19 @@ void Warp::Keep(ID3D12GraphicsCommandList* list, uint32_t g, ID3D12Resource* mot
 		Transition(grid.Get(), kCommon, kWrite) };
 	list->ResourceBarrier(3, b);
 	list->CopyResource(k.motion.Get(), motion);
+	k.nearer = depth ? nearer : xemfg_warp::Nearer{};
+	if (k.nearer.scale != 0.0f && !k.depth &&
+		FAILED(MakeResource(device.Get(), TextureDesc(motionWidth, motionHeight, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE), D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_NONE, kCommon, k.depth)))
+		k.nearer = {};
+	if (k.nearer.scale != 0.0f)
+	{
+		D3D12_RESOURCE_BARRIER d[2] = { Transition(depth, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE), Transition(k.depth.Get(), kCommon, D3D12_RESOURCE_STATE_COPY_DEST) };
+		list->ResourceBarrier(2, d);
+		list->CopyResource(k.depth.Get(), depth);
+		for (auto& x : d)
+			std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
+		list->ResourceBarrier(2, d);
+	}
 
 	device->CreateShaderResourceView(motion, nullptr, Cpu(g * 2u));
 	D3D12_UNORDERED_ACCESS_VIEW_DESC u{};
@@ -249,29 +264,45 @@ void Warp::Learn(ID3D12GraphicsCommandList* list, uint32_t slot) noexcept
 		float picture[2];
 		float turn[4];
 		float focal;
-		uint32_t learn, fresh, unused;
+		uint32_t learn, fresh, nearby;
 		std::array<uint32_t, 36u> cells;
-	} c{ { motionWidth, motionHeight }, { static_cast<float>(width), static_cast<float>(height) }, {}, static_cast<float>(focal), learn ? 1u : 0u, fresh ? 1u : 0u, 0u, figure.Packed() };
-	static_assert(sizeof(Constants) == 192u);
+		xemfg_warp::Nearer nearer;
+	} c{ { motionWidth, motionHeight }, { static_cast<float>(width), static_cast<float>(height) }, {}, static_cast<float>(focal), learn ? 1u : 0u, fresh ? 1u : 0u, 0u, figure.Packed(), {} };
+	static_assert(sizeof(Constants) == 200u);
 	Turning(seen, c.turn);
 	ID3D12Resource* const before = held[turns % 2u].Get();
 	ID3D12Resource* const now = held[++turns % 2u].Get();
 	Kept& k = kept[group];
-	const uint32_t at = kGroups * 2u + slot * 8u;
+	const bool nearby = k.there && k.nearer.scale != 0.0f;
+	if (nearby)
+	{
+		c.nearby = 1u;
+		c.nearer = k.nearer;
+	}
+	const uint32_t at = kGroups * 2u + slot * kSlotViews;
 	device->CreateShaderResourceView(k.motion.Get(), nullptr, Cpu(at));
 	device->CreateShaderResourceView(before, nullptr, Cpu(at + 1u));
-	device->CreateUnorderedAccessView(now, nullptr, nullptr, Cpu(at + 2u));
-	device->CreateUnorderedAccessView(wide.Get(), nullptr, nullptr, Cpu(at + 3u));
-	D3D12_RESOURCE_BARRIER b[3] = { Transition(k.motion.Get(), kCommon, kRead), Transition(now, kRead, kWrite), Transition(wide.Get(), kSample, kWrite) };
-	list->ResourceBarrier(3, b);
+	D3D12_SHADER_RESOURCE_VIEW_DESC v{}; // without a depth it reads as 0
+	v.Format = DXGI_FORMAT_R32_FLOAT;
+	v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+	v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	v.Texture2D.MipLevels = 1;
+	device->CreateShaderResourceView(nearby ? k.depth.Get() : nullptr, &v, Cpu(at + 2u));
+	device->CreateUnorderedAccessView(now, nullptr, nullptr, Cpu(at + 3u));
+	device->CreateUnorderedAccessView(wide.Get(), nullptr, nullptr, Cpu(at + 4u));
+	D3D12_RESOURCE_BARRIER b[4] = { Transition(k.motion.Get(), kCommon, kRead), Transition(now, kRead, kWrite), Transition(wide.Get(), kSample, kWrite), {} };
+	const UINT barriers = nearby ? 4u : 3u;
+	if (nearby)
+		b[3] = Transition(k.depth.Get(), kCommon, kRead);
+	list->ResourceBarrier(barriers, b);
 	list->SetComputeRootSignature(holdRoot.Get());
 	list->SetPipelineState(holdPso.Get());
 	list->SetComputeRoot32BitConstants(0, sizeof(c) / 4u, &c, 0);
 	list->SetComputeRootDescriptorTable(1, Gpu(at));
 	list->Dispatch((motionWidth + 7u) / 8u, (motionHeight + 7u) / 8u, 1);
-	for (auto& x : b)
-		std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
-	list->ResourceBarrier(3, b);
+	for (UINT i = 0u; i < barriers; ++i)
+		std::swap(b[i].Transition.StateBefore, b[i].Transition.StateAfter);
+	list->ResourceBarrier(barriers, b);
 	learn = fresh = false;
 }
 
@@ -314,7 +345,7 @@ ID3D12Resource* Warp::Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D1
 	const Kept& k = kept[group];
 	const xemfg_warp::PictureConstants c = xemfg_warp::ConstantsOf(width, height, focal, last, seen, share, k.there ? 1 : 0, k.there && k.older ? 1 : 0);
 	ID3D12Resource* const pictures[2] = { copies[k.picture % kCopies].Get(), copies[(k.picture + kCopies - 1u) % kCopies].Get() };
-	const uint32_t at = kGroups * 2u + slot * 8u + 4u;
+	const uint32_t at = kGroups * 2u + slot * kSlotViews + 5u;
 	device->CreateShaderResourceView(frame, nullptr, Cpu(at));
 	device->CreateShaderResourceView(wide.Get(), nullptr, Cpu(at + 1u));
 	device->CreateShaderResourceView(pictures[0], nullptr, Cpu(at + 2u));
