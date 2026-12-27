@@ -10,6 +10,7 @@
 #include "FgResetPolicy.h"
 #include "FineFlow.h"
 #include "ContextLifecycle.h"
+#include "DriverOptimize.h"
 #include "Timing/GpuProfiler.h"
 #include "GameReadsDonePolicy.h"
 #include "InitTimingPolicy.h"
@@ -385,11 +386,17 @@ private:
 		}
 
 		bool EnsureReady(ID3D12Device* dev) noexcept;
-		void PollAndAdvance() noexcept;
+		float PollAndAdvance() noexcept; // the generated frame's time, in ms, where a new one is there
 		void Mark(ID3D12GraphicsCommandList* cmdList, uint32_t idx) noexcept;
 		void ResolveSlot(ID3D12GraphicsCommandList* cmdList) noexcept;
 	};
 	HudPassProfiler hudPassProfiler;
+
+	// Lets NVIDIA's driver finish the optimization of the generator's shaders (DriverOptimize.h)
+	void DriverOptimizes() noexcept;
+	DriverOptimize driverOptimize;
+	TimeChange driverOptimizeTime;
+	uint32_t driverOptimizeLines = 0;
 
 	// v17r38: wmma_gpu_bench for the D3D12 route (native WMMA / dot4 / DP4a), so native batch time can be compared
 	// with the Vulkan bridge's wmma_gpu_bench. Times each XeFG::Execute on the command list it runs on; allocated only

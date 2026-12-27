@@ -3,6 +3,7 @@
 #include "InterpolationTimePolicy.h"
 #include "FenceStatus.h"
 #include "D3DCompilerLoader.h"
+#include "VulkanRuntime.h"
 #include "HudShaderCache.h"
 #include <d3dcompiler.h>
 #include "AsyncFrameTimer.h"
@@ -783,8 +784,37 @@ void FrameGenerator::LogPendingHudOverlayExit() noexcept
 			exitInfo.frames, exitInfo.durationMs, hudlessSrc);
 }
 
+// See DriverOptimize.h
+void FrameGenerator::DriverOptimizes() noexcept
+{
+	constexpr uint32_t kLines = 40;
+	const uint64_t now = GetTickCount64();
+	if (vkd3dInterop || VulkanRuntime::IsXvkDevice(device.Get()) || ResolveRealVendorIds(device.Get()).realVendorId != 0x10DEu)
+		driverOptimize.Never();
+	const auto call = driverOptimize.Next(now, Plugin::options.driverOptimizes.load(std::memory_order_relaxed), xefg_pipelines_created.load(std::memory_order_relaxed));
+	if (call == DriverOptimize::Call::None)
+		return;
+	const bool was = driverOptimize.On(), ask = call == DriverOptimize::Call::Ask;
+	BOOL more = FALSE;
+	ComPtr<ID3D12Device6> device6;
+	HRESULT hr = device.As(&device6);
+	if (SUCCEEDED(hr))
+		hr = device6->SetBackgroundProcessingMode(ask ? D3D12_BACKGROUND_PROCESSING_MODE_ALLOW_INTRUSIVE_MEASUREMENTS : D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED,
+			D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, &more);
+	if (!driverOptimize.Answer(now, call, SUCCEEDED(hr), more != FALSE) || driverOptimizeLines++ >= kLines)
+		return;
+	if (FAILED(hr))
+		Log::Warn("Driver optimization: it can't be {} ({:#010x})", ask ? "asked for" : "left to the driver again", static_cast<uint32_t>(hr));
+	else if (!ask)
+		Log::Info("Driver optimization: up to the driver again");
+	else
+		Log::Info("Driver optimization: {}, the driver {}", was ? "goes on" : "asked for", more ? "wants to see more frames" : "needs no more frames");
+}
+
 FrameGenerator::~FrameGenerator()
 {
+	if (ComPtr<ID3D12Device6> device6; driverOptimize.On() && SUCCEEDED(device.As(&device6)))
+		device6->SetBackgroundProcessingMode(D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED, D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, nullptr);
 	if (!vkd3dInterop)
 	{
 		QueueHooks::NotifyOverlapDisarm("destroy");
@@ -2605,6 +2635,7 @@ bool FrameGenerator::CreateContext()
 	newContext->sharedTexturesMode = !vkd3dInterop && UseWmmaBridge(settings.model, D3D12VulkanWmma::WantsSharedTextures());
 	// Transfer global bridge/cache ownership ONLY AFTER XeFG::CreateContext() and XeFG::Init() succeeded,
 	// serialized against any deferred ~Context() so an old destructor can never reset the new live bridge.
+	xefg_pipelines_created.fetch_add(1u, std::memory_order_relaxed); // XeFG's own, and what the mod put in their place
 	std::shared_ptr<Context> retiredOld;
 	ContextOwner().Commit([&](uint64_t gen) noexcept {
 		newContext->generation = gen;
@@ -5586,17 +5617,18 @@ bool FrameGenerator::HudPassProfiler::EnsureReady(ID3D12Device* dev) noexcept
 	return true;
 }
 
-void FrameGenerator::HudPassProfiler::PollAndAdvance() noexcept
+float FrameGenerator::HudPassProfiler::PollAndAdvance() noexcept
 {
+	float read = 0.0f;
 	if (!ready || !mapped || freqHz == 0)
-		return;
+		return read;
 	slot = (slot + 1u) % kSlots;
 	if (framesRecorded >= kSlots && slotValid[slot])
 	{
 		const uint64_t* q = mapped + static_cast<size_t>(slot) * kQueriesPerSlot;
 		// Verify the GPU actually finished resolving this 4-frame-old slot (new monotonic end timestamp > start)
 		if (q[5] == 0 || q[5] == lastConsumedEnd[slot] || q[5] <= q[0])
-			return;
+			return read;
 		lastConsumedEnd[slot] = q[5];
 		const double tickToMs = 1000.0 / static_cast<double>(freqHz);
 		auto spanMs = [tickToMs](uint64_t a, uint64_t b) noexcept -> float {
@@ -5608,6 +5640,7 @@ void FrameGenerator::HudPassProfiler::PollAndAdvance() noexcept
 		if (curTotal > 0.0f && curTotal < 100.0f)
 		{
 			constexpr float kAlpha = 0.15f;
+			read = curInterp;
 			if (!hasReading)
 			{
 				totalMs = curTotal;
@@ -5624,6 +5657,7 @@ void FrameGenerator::HudPassProfiler::PollAndAdvance() noexcept
 		}
 	}
 	slotValid[slot] = false;
+	return read;
 }
 
 void FrameGenerator::HudPassProfiler::Mark(ID3D12GraphicsCommandList* cmdList, uint32_t idx) noexcept
@@ -6276,11 +6310,16 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 
 	const bool hudTimingWanted = Plugin::HudTimingWanted() ||
 		Plugin::options.frameTimingLog.load(std::memory_order_relaxed);
-	const bool profileThisFrame = (frameIndex == 1) && Plugin::options.gpuProfiler.load(std::memory_order_relaxed) &&
-		hudTimingWanted && hudPassProfiler.EnsureReady(device.Get());
+	if (frameIndex == 1)
+		DriverOptimizes();
+	const bool driverWatched = driverOptimize.Watches(GetTickCount64());
+	const bool profileThisFrame = (frameIndex == 1) && (driverWatched || (hudTimingWanted &&
+		Plugin::options.gpuProfiler.load(std::memory_order_relaxed))) && hudPassProfiler.EnsureReady(device.Get());
 	if (profileThisFrame)
 	{
-		hudPassProfiler.PollAndAdvance();
+		const double changed = driverOptimizeTime.Add(driverWatched ? hudPassProfiler.PollAndAdvance() : (hudPassProfiler.PollAndAdvance(), 0.0f));
+		if (changed > 0.0)
+			Log::Info("Driver optimization: {:.2f} ms of the graphics card for the first generated frame of a pair", changed);
 		hudPassProfiler.Mark(cmdList, 0);
 	}
 

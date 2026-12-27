@@ -3,6 +3,7 @@
 // reads, and what each reason code means. The values it expects are written out here from MFG-Unlocker's own policy
 // (xess/ngx_provider_policy.h and xess/standalone_policy.h) and from the formats' registry values, not computed from the
 // header's code.
+#include "DriverOptimize.h"
 #include "vulkan/VulkanPolicy.h"
 #include "MfgPort/OpticalD3d12Policy.h"
 #include <fstream>
@@ -11996,6 +11997,55 @@ int main()
 			CHECK(of == 1);
 		}
 		CHECK(!VulkanPolicy::TurnsFor("DeltaWarpMapHdrTurn", "DeltaWarpMap") && !VulkanPolicy::TurnsFor("DeltaWarpMap", "DeltaWarpMap"));
+	}
+
+	// NVIDIA's driver is asked to finish its optimization, until it has had enough or for two minutes, and again for new shaders
+	{
+		using Call = DriverOptimize::Call;
+		// The driver wants frames for `wants` ms from each new pipeline on. How long it was asked for, how often, and whether it's on in the end
+		struct Run { uint64_t asked = 0, calls = 0; bool on = false; };
+		const auto play = [](DriverOptimize& d, uint64_t from, uint64_t lasts, uint64_t wants, uint32_t created, bool enabled = true, bool works = true) {
+			Run r{};
+			for (uint64_t now = from; now < from + lasts; now += 16u)
+				if (const Call call = d.Next(now, enabled, created); call != Call::None)
+				{
+					++r.calls;
+					d.Answer(now, call, works, now - from < wants);
+					if (call == Call::Ask)
+						r.asked = now - from;
+				}
+			r.on = d.On();
+			return r;
+		};
+		DriverOptimize d;
+		Run r = play(d, 1000u, 200000u, 5000u, 60u);
+		CHECK(r.asked >= 34000u && r.asked < 37000u && !r.on && r.calls < 40u); // 30 s after it wanted no more
+		CHECK(d.Watches(1000u + r.asked + 59000u) && !d.Watches(1000u + r.asked + 61000u));
+		r = play(d, 300000u, 5000u, 0u, 60u);
+		CHECK(r.calls == 0u && !r.on); // nothing new
+		r = play(d, 400000u, 200000u, 1000000u, 61u);
+		CHECK(r.asked >= 119000u && r.asked < 122000u && !r.on); // one that never has enough
+		r = play(d, 700000u, 3000u, 1000000u, 62u);
+		CHECK(r.on);
+		r = play(d, 703000u, 3000u, 1000000u, 62u, false);
+		CHECK(r.calls == 1u && !r.on); // turned off meanwhile: once back to the driver
+		r = play(d, 706000u, 3000u, 1000000u, 62u);
+		CHECK(r.on);
+
+		DriverOptimize refused;
+		r = play(refused, 1000u, 60000u, 0u, 1u, true, false);
+		CHECK(r.calls == 1u && !r.on);
+		DriverOptimize never;
+		never.Never();
+		CHECK(play(never, 1000u, 60000u, 0u, 1u).calls == 0u);
+		DriverOptimize news;
+		CHECK(news.Next(0u, true, 1u) == Call::Ask && news.Answer(0u, Call::Ask, true, true));
+		CHECK(news.Next(999u, true, 1u) == Call::None && news.Next(1000u, true, 1u) == Call::Ask && !news.Answer(1000u, Call::Ask, true, true));
+		CHECK(news.Next(2000u, true, 1u) == Call::Ask && news.Answer(2000u, Call::Ask, true, false));
+
+		TimeChange t;
+		const auto frames = [&](double ms) { double told = 0.0; for (uint32_t i = 0u; i < TimeChange::kFrames; ++i) told += t.Add(ms); return told; };
+		CHECK(std::fabs(frames(4.0) - 4.0) < 1e-6 && frames(4.3) == 0.0 && std::fabs(frames(3.5) - 3.5) < 1e-6 && t.Add(0.0) == 0.0 && frames(3.6) == 0.0);
 	}
 
 	// A refused pipeline is asked for again without the driver's optimizer
