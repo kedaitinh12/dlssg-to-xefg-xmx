@@ -321,6 +321,7 @@ private:
 		Frame list[kMaxMultiplier]; // in the order they're shown. The picture itself can only be the last
 		uint32_t frames = 0u;       // of them. 0: this picture falls between two frames
 		uint64_t first = 0u;        // of the work fence: the first list, with everything that is needed to go on
+		uint64_t last = 0u;         // of the work fence: the last list. Its allocators can't be used again before
 		bool steady = false;        // the frames have their times
 		bool compared = false;      // with the picture before, so all four times are there
 		uint32_t timed = 0u;        // how many frames were made, once the graphics card's time for them can be read. 0: not timed
@@ -587,7 +588,7 @@ private:
 				flat = false;
 				made = generator->Create(workList.Get(), width, height, error);
 				workList->Close();
-				ExecuteWork();
+				groups[0].last = ExecuteWork();
 			}
 			if (made)
 				break;
@@ -1082,8 +1083,9 @@ private:
 	bool WaitWork(uint64_t value, DWORD ms) noexcept { return !workFence || Wait(workFence.Get(), value, workEvent, ms); }
 
 	// Whether the picture that was just taken is the one before it once more. The answer has to be there before anything is made of it, so this
-	// closes the list, waits, and opens another. False: off for this session
-	bool Compare(Group& g, uint64_t number, bool& same) noexcept
+	// closes the list, waits, and opens another. more: what else is in the slot is only read when the frames are made, so the front can't have
+	// it back yet. False: off for this session
+	bool Compare(Group& g, uint64_t number, bool more, bool& same) noexcept
 	{
 		const uint32_t c[4] = { width, height, ++mark, 0u };
 		D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
@@ -1101,7 +1103,8 @@ private:
 		Stamp(g, 2u);
 		workList->Close();
 		const uint64_t done = ExecuteWork();
-		workQueue->Signal(takenFence.Get(), number);
+		if (!more)
+			workQueue->Signal(takenFence.Get(), number);
 		const D3D12_RANGE all{ 0, sizeof(uint32_t) }, nothing{};
 		void* data = nullptr;
 		uint32_t found = mark;
@@ -1210,6 +1213,13 @@ private:
 			group = &next;
 		}
 		Group& g = *group;
+		// A generator that was only just made has used the first group's list, and a frame that couldn't be shown isn't waited for
+		if (!WaitWork(g.last, kGpuTimeoutMs))
+		{
+			restart = true;
+			workQueue->Signal(takenFence.Get(), number);
+			return;
+		}
 		const HostSettings now = Settings();
 		const bool first = restart || pictures == 0u;
 		const double sinceLast = lastAt != 0 && at > lastAt ? static_cast<double>(at - lastAt) * 1000.0 / static_cast<double>(TicksPerSecond()) : 0.0;
@@ -1236,7 +1246,8 @@ private:
 		{
 			bool same = false;
 			compared = repeats.Looks() && keptAt == pictures;
-			if (compared && !Compare(g, number, same))
+			const bool more = scene.flags != 0u || block.pictureWithout[slot].load(std::memory_order_relaxed) != 0u;
+			if (compared && !Compare(g, number, more, same))
 				return;
 			// Frame Warp turns a view that stands still, too: only what the game shows more often than once all the time is left out with it
 			const bool turned = (now.warp || latencyOn.load(std::memory_order_relaxed)) && skipped + 1u >= repeats.Times();
@@ -1351,6 +1362,7 @@ private:
 				}
 		if (!steady || (plan.count != 0u && (!between || plan.frames[plan.count - 1u].share >= 1.0)))
 			g.list[g.frames++] = { g.picture.Get(), 1.0, steady ? plan.frames[plan.count - 1u].due : 0, workDone };
+		g.last = workDone;
 		g.at = at;
 		g.before = first ? 0 : lastAt;
 		g.game = game;

@@ -1851,23 +1851,38 @@ int main(int argc, char** argv)
 		period = std::clamp(1.35 * median, 33.0, 2000.0);
 		const bool found = until(120000.0, [&] { return Count(Text(hostLog), "the picture without the interface, 320x200") == 1u; });
 		Check("the picture without the interface gets to the generator", found && Count(Text(log), "is found, before draw 2 over the scene") == 1u);
-		DeleteFileW(motion.c_str());
-		std::vector<std::array<int, 8>> places;
-		until(60000.0, [&] { return !(places = Colors(motion)).empty(); });
-		int inside = 0, there = 0, others = 0;
-		for (const auto& p : places) // x, y, the picture's color, the other one's
+		// From here on the game is as far ahead of the host as the front lets it be: what is in a slot is written again as soon as the host has
+		// given it back, so what the host still reads then comes from another picture. The generator tells of every eighth one
+		const double usual = std::exchange(period, 1.0);
+		constexpr int kTimes = 12;
+		int times = 0, fewest = INT_MAX, of = 0, inside = 0, others = 0, wrong = 0;
+		for (; times < kTimes; ++times)
 		{
-			const int off = (std::max)({ std::abs(p[2] - p[5]), std::abs(p[3] - p[6]), std::abs(p[4] - p[7]) });
-			if (p[0] > Game9::kInterface[0] + 2 && p[0] < Game9::kInterface[2] - 2 && p[1] > Game9::kInterface[1] + 2 && p[1] < Game9::kInterface[3] - 2)
+			DeleteFileW(motion.c_str());
+			std::vector<std::array<int, 8>> places;
+			if (!until(60000.0, [&] { return !(places = Colors(motion)).empty(); }))
+				break;
+			int here = 0, there = 0, off = 0;
+			for (const auto& p : places) // x, y, the picture's color, the other one's
 			{
-				++inside;
-				there += off > 60;
+				const int apart = (std::max)({ std::abs(p[2] - p[5]), std::abs(p[3] - p[6]), std::abs(p[4] - p[7]) });
+				if (p[0] > Game9::kInterface[0] + 2 && p[0] < Game9::kInterface[2] - 2 && p[1] > Game9::kInterface[1] + 2 && p[1] < Game9::kInterface[3] - 2)
+				{
+					++here;
+					there += apart > 60;
+				}
+				else if (p[0] < Game9::kInterface[0] - 2 || p[0] > Game9::kInterface[2] + 2 || p[1] < Game9::kInterface[1] - 2 || p[1] > Game9::kInterface[3] + 2)
+					off += apart > 3;
 			}
-			else if (p[0] < Game9::kInterface[0] - 2 || p[0] > Game9::kInterface[2] + 2 || p[1] < Game9::kInterface[1] - 2 || p[1] > Game9::kInterface[3] + 2)
-				others += off > 3;
+			inside = here;
+			of = static_cast<int>(places.size());
+			fewest = (std::min)(fewest, there);
+			others = (std::max)(others, off);
+			wrong += there != here || off != 0;
 		}
-		Check("it is the picture but for the interface", inside >= 12 && there == inside && others == 0, std::to_string(there) + " of " + std::to_string(inside) +
-			" places of the interface, " + std::to_string(others) + " others differ, of " + std::to_string(places.size()));
+		period = usual;
+		Check("it is the picture but for the interface", times == kTimes && inside >= 12 && wrong == 0, std::to_string(wrong) + " of " + std::to_string(times) + " pictures wrong, at the worst " +
+			std::to_string(times ? fewest : 0) + " of " + std::to_string(inside) + " places of the interface and " + std::to_string(others) + " others differ, of " + std::to_string(of));
 		SetWindowPos(window, HWND_TOPMOST, 40, 40, 336, 200, SWP_SHOWWINDOW);
 		const bool resized = game->Resize(336u, 200u) && until(120000.0, [&] { return Count(Text(hostLog), "the picture without the interface, 336x200") == 1u; });
 		Check("and again after a new size", resized);
