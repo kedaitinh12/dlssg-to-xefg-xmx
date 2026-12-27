@@ -7,6 +7,7 @@
 // and in the mask's, with SWAY, where the interface goes from one place to another (xefg-FakeMichau-tuned-by-Valarck, v13, commit 424b3f3:
 // src/shaders/tuned/TunedHudTiles.comp, GPL-3.0) -> D12HudTilesBare.dxil.
 
+#define VARIANT 0
 cbuffer HudWarpParams : register(b6)
 {
     uint4 bare;         // DeltaHudApart.hlsli, with BARE
@@ -257,7 +258,17 @@ void main(uint3 tid : SV_DispatchThreadID)
         listsWrite.Store(meanAt(2u, int2(tid.xy)) * 4u, packMean(sum.xyz / sum.w));
     }
     // While it isn't known whether the picture is of use, nothing goes by it
+#if VARIANT == 32
+    const bool cleaned = true;
+#elif VARIANT == 33
+    const bool cleaned = some > 0.5f;
+#elif VARIANT == 34
+    const bool cleaned = moves;
+#elif VARIANT == 35
+    const bool cleaned = byBare && (bare.y & 4u) != 0u && (!lost || stays);
+#else
     const bool cleaned = (some > 0.5f || swayed) && moves && byBare && (bare.y & 4u) != 0u && (!lost || stays);
+#endif
     addTile(listsWrite, limit.xy, cleaned ? (swayed ? MaskTiles : LayerTiles) : PlainTiles, tid.xy,
         (stays ? HudMoves : 0u) | (has.x < 0.9f && has.y < 0.9f ? HudHold : 0u) | (blurs ? HudBlurs : 0u));
 #else

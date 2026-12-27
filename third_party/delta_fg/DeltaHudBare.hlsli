@@ -12,6 +12,7 @@
 #ifndef DELTA_HUD_BARE_HLSLI
 #define DELTA_HUD_BARE_HLSLI
 
+#define VARIANT 0
 #define BARE_LISTS listsRead
 #include "DeltaHudApart.hlsli"
 
@@ -279,6 +280,10 @@ float follows(float3 stillA, float3 stillB, float4 moved, float later)
 float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, float3 stillA, float3 stillB, float3 seenA, float3 seenB,
                float3 flowA, float3 flowB, float w[5], float3 own)
 {
+#if defined(MADE) && VARIANT >= 31
+    if (q.later > -1.0f)
+        return float3(1.0f, 0.0f, 0.0f);
+#endif
 #ifdef MADE
     const float4 scenesA = bareSampled4(bareA, moved.xy);
     const float4 scenesB = bareSampled4(bareB, moved.zw);
