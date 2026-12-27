@@ -1008,6 +1008,7 @@ public:
     bool flowUpFailed() const noexcept { return flowUpFailed_.load(std::memory_order_acquire); }
     bool subgroupSizeControlEnabled() const noexcept { return subgroupSizeControlEnabled_; }
     bool computeFullSubgroupsEnabled() const noexcept { return computeFullSubgroupsEnabled_; }
+    bool shaderInt16Enabled() const noexcept { return shaderInt16Enabled_; }
     const VkPhysicalDeviceSubgroupSizeControlProperties& subgroupSizeProps() const noexcept { return subgroupSizeProps_; }
     xefg_dp4a_perf::DotSupportLevel DotSupport(uint32_t* outWaveSize = nullptr) const noexcept;
     const char* DotSupportReason() const noexcept;
@@ -1362,6 +1363,7 @@ private:
     bool dot4x8SignedAccel_ = false;
     bool subgroupSizeControlEnabled_ = false;
     bool computeFullSubgroupsEnabled_ = false;
+    bool shaderInt16Enabled_ = false;
     VkPhysicalDeviceSubgroupSizeControlProperties subgroupSizeProps_{};
     VulkanDp4aPolicy::VulkanDotSupportDecision dotBaseDecision_{};
     std::atomic<uint8_t> dotSelfTestState_{static_cast<uint8_t>(VulkanDp4aPolicy::SelfTestState::NotRun)};

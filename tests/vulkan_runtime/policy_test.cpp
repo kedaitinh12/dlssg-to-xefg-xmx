@@ -11581,6 +11581,16 @@ int main()
 		Dp4aManifest mBadAco{};
 		CHECK(ParseDp4aManifestJson(makeJson(acoVars, withSizes("3")), mBadAco, err));
 		CHECK(mBadAco.tables.valid && !mBadAco.fastTables.valid);
+		// The upsample in 16-bit lanes: only there if the table names one, and a name that isn't known takes the fast table with it
+		CHECK(mAco.fastTables.up.empty() && mAco.tables.up.empty());
+		std::string upSec = withSizes("true");
+		upSec.back() = ',';
+		Dp4aManifest mUp{}, mBadUp{};
+		CHECK(ParseDp4aManifestJson(makeJson(acoVars, upSec + "\"up\":\"AcoDeep\"}"), mUp, err));
+		CHECK(mUp.fastTables.valid && mUp.fastTables.up == "AcoDeep" && mUp.tables.up.empty());
+		CHECK(ParseDp4aManifestJson(makeJson(acoVars, upSec + "\"up\":\"AcoNone\"}"), mBadUp, err));
+		CHECK(mBadUp.tables.valid && !mBadUp.fastTables.valid);
+		CHECK(IsFastVariant("DeltaRefineConv") && IsFastVariant("AcoCoarseSmall") && !IsFastVariant("PortConvDot32In224Small") && !IsFastVariant(""));
 
 		// Unknown variant in fast_table must discard entire fastTables while keeping base manifest valid
 		std::string badSec = fastSec;

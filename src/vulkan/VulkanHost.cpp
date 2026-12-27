@@ -1629,6 +1629,11 @@ namespace
 					edit->Raise(f2->features.shaderStorageImageWriteWithoutFormat);
 					edit->record.storageImageWriteWithoutFormat = true;
 				}
+				if (supported.features.shaderInt16)
+				{
+					edit->Raise(f2->features.shaderInt16);
+					edit->record.shaderInt16 = true;
+				}
 			}
 			else
 			{
@@ -1643,6 +1648,11 @@ namespace
 				{
 					edit->features10.shaderStorageImageWriteWithoutFormat = VK_TRUE;
 					edit->record.storageImageWriteWithoutFormat = true;
+				}
+				if (supported.features.shaderInt16)
+				{
+					edit->features10.shaderInt16 = VK_TRUE;
+					edit->record.shaderInt16 = true;
 				}
 				edit->info.pEnabledFeatures = &edit->features10;
 			}

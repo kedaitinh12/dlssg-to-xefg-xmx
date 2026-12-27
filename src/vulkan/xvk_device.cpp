@@ -219,6 +219,7 @@ HRESULT Device::Init(const DeviceDesc& desc)
     dot4x8SignedAccel_ = (dotProps.integerDotProduct4x8BitPackedSignedAccelerated == VK_TRUE);
     subgroupSizeControlEnabled_ = desc.subgroupSizeControlEnabled;
     computeFullSubgroupsEnabled_ = desc.computeFullSubgroupsEnabled;
+    shaderInt16Enabled_ = desc.shaderInt16Enabled;
     storageImageWriteWithoutFormatEnabled_ = desc.storageImageWriteWithoutFormatEnabled;
     rewrittenWarpEnabled_ = desc.rewrittenWarpEnabled;
     rewrittenWarpAllEnabled_ = desc.rewrittenWarpAllEnabled;

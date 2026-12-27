@@ -120,6 +120,9 @@ ACO_UNET = {
     6: ("o16w2B2P", "o16w4O2P", "o8p2w4P"),
     8: ("o16w2P", "o16p4w4P", "o16p2w4P"),
 }
+# The upsample between two buffers, two bytes at a time (Valarck's v20)
+ACO_UP = "AcoUNetUp"
+UP_RS = "RootConstants(num32BitConstants=12, b0), UAV(u1), UAV(u2), UAV(u0)"
 
 
 def aco_conv_source(text: str, channels: int, channels_first: bool) -> str:
@@ -160,6 +163,7 @@ def aco_variants() -> tuple[list[dict[str, object]], list[dict[str, object]]]:
                           "root_signature": unet_rs(d)}
             unet.append({"variant": name, "layer": layer_idx, **meta})
         sizes.append({"size": size_name, "conv": conv, "unet": unet})
+    jobs[ACO_UP] = {"name": ACO_UP, "source": "PortUNetUp16.comp", "defines": [], "lanes": 32, "root_signature": UP_RS}
     return list(jobs.values()), sizes
 
 
@@ -488,7 +492,7 @@ def build_all(args: argparse.Namespace) -> None:
                 "rs_file": rs_file,
             }
             variant_to_spv[name] = {"file": f"{name}.spv", "rs_file": rs_file, "lanes": 32, "aliased": False}
-        fast_table = {"lanes": 32, "size": "Medium", "conv": fast_conv_specs, "unet": fast_unet_specs, "sizes": aco_sizes}
+        fast_table = {"lanes": 32, "size": "Medium", "conv": fast_conv_specs, "unet": fast_unet_specs, "sizes": aco_sizes, "up": ACO_UP}
 
         # 2. Compile 16 non-conv HLSL kernels via dxc -spirv
         non_conv_manifest = []

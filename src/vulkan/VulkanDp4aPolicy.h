@@ -640,6 +640,7 @@ struct VulkanDotTables
 	bool valid = false;
 	std::array<std::array<std::array<ConvDotTableEntry, 3>, 4>, 2> conv{};
 	std::array<std::array<std::array<UNetDotTableEntry, 12>, 3>, 2> unet{};
+	std::string up; // the upsample between two buffers in 16-bit lanes, empty: the usual one. The fast table's alone
 };
 
 struct Dp4aManifest
@@ -1242,6 +1243,12 @@ inline bool ParseDp4aManifestJson(std::string_view jsonText, Dp4aManifest& out, 
 					         readConvs(*conv, s) && readUNets(*unet, s);
 				}
 			}
+			if (const auto* up = fastOk ? fastTbl->Get("up") : nullptr)
+			{
+				fastOk = up->kind == json_detail::Value::Kind::String && knownVariants.count(up->str) != 0u;
+				if (fastOk)
+					fast.up = up->str;
+			}
 			if (fastOk)
 			{
 				fast.valid = true;
@@ -1250,6 +1257,12 @@ inline bool ParseDp4aManifestJson(std::string_view jsonText, Dp4aManifest& out, 
 		}
 	}
 	return true;
+}
+
+// Whether a kernel is the fast table's alone. One of those that can't be made takes no part of the network with it: the usual ones run again
+inline constexpr bool IsFastVariant(std::string_view name) noexcept
+{
+	return name.starts_with("Delta") || name.starts_with("Aco");
 }
 
 // ---- P1-C (W2) FastNetworks gate policy (RDNA 2, wave32, Medium 1440p) ---------------------------

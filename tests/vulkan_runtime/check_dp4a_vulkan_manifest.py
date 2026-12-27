@@ -154,7 +154,7 @@ def check_static_parity() -> int:
     # The shapes for RADV: every edit still finds its place in the shader, and each layer of each size has one
     conv_text = (src_dir / "PortConvDot.comp").read_text(encoding="utf-8")
     aco_jobs, aco_sizes = builder.aco_variants()
-    assert len({j["name"] for j in aco_jobs}) == len(aco_jobs) == 16
+    assert len({j["name"] for j in aco_jobs}) == len(aco_jobs) == 17
     for job in aco_jobs:
         if job["source"] == "PortConvDot.comp":
             assert builder.aco_conv_source(conv_text, job["channels"], job["channels_first"]) != conv_text
@@ -167,6 +167,18 @@ def check_static_parity() -> int:
         for c in size["conv"]:
             assert c["WAVES"] % c["KSPLIT"] == 0 and (224 if c["layer_name"] == "In224" else 64) % c["OC"] == 0, c
         checks += 1
+
+    # The upsample in 16-bit lanes takes the place of PortUNetUp.comp: the same constants, buffers and groups
+    ups = [(src_dir / fn).read_text(encoding="utf-8") for fn in ("PortUNetUp.comp", "PortUNetUp16.comp")]
+    for line in ("layout(local_size_x = 64) in;", "layout(push_constant) uniform Constants { uint W, H, WP, HB, lowWP, lowHB, skipWP, skipHB; };",
+                 "layout(set = 0, binding = 1) readonly buffer LowBuffer { uvec4 Low[]; };",
+                 "layout(set = 0, binding = 2) readonly buffer SkipBuffer { uvec4 Skip[]; };",
+                 "layout(set = 0, binding = 3) writeonly buffer DstBuffer { uvec4 Dst[]; };"):
+        assert all(line in up for up in ups), f"PortUNetUp16.comp isn't laid out as PortUNetUp.comp: {line}"
+        checks += 1
+    assert f'#define RS "{builder.UP_RS}"' in (src_dir / "PortUNetUp.hlsl").read_text(encoding="utf-8")
+    assert [j["name"] for j in aco_jobs if j["source"] == "PortUNetUp16.comp"] == [builder.ACO_UP]
+    checks += 2
 
     # 6. Verify NOTICE.md records upstream archive SHA-256
     notice = (REPO_ROOT / "NOTICE.md").read_text(encoding="utf-8")
@@ -229,6 +241,7 @@ def check_built_output(out_dir: Path) -> int:
         assert tup == expected_fast_unet[fu["variant"]], f"fast_table unet mismatch: {fu}"
     aco_jobs, aco_sizes = builder.aco_variants()
     assert ft["sizes"] == aco_sizes, "fast_table sizes mismatch"
+    assert ft["up"] == builder.ACO_UP, "fast_table's upsample"
     expected_variants = {j["name"] for j in spec["conv_jobs"] + spec["unet_jobs"] + aco_jobs} | set(expected_fast_conv) | set(expected_fast_unet)
     assert set(m["variants"].keys()) == expected_variants, (
         f"Variant set mismatch: missing={expected_variants - set(m['variants'])}, "

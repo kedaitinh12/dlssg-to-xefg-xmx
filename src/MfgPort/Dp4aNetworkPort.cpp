@@ -603,7 +603,7 @@ void Work() noexcept
 				}
 				else
 				{
-					const bool isFastDelta = job.blob.fast || job.blob.smaller || job.variant.rfind("Delta", 0) == 0;
+					const bool isFastDelta = job.blob.fast || job.blob.smaller || VulkanDp4aPolicy::IsFastVariant(job.variant);
 					if (job.blob.fast)
 						gFast.failed.store(true, std::memory_order_release); // from the next frame on upstream's run again
 					if (!job.variant.empty())
@@ -795,7 +795,7 @@ ReadyState Ready(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t 
 			{
 				// Failed would turn the whole part off for the session. Replay the stock shaders for this
 				// recording; the next BeginDotPort sees the failure and goes back to the normal tables.
-				if (vname.rfind("Delta", 0) == 0)
+				if (VulkanDp4aPolicy::IsFastVariant(vname))
 					return ReadyState::NotReady;
 				return markCachedFail();
 			}
@@ -1727,9 +1727,11 @@ Result RecordUNet(Recording& r)
 	if (!layerSizes(fullW, fullH, pictureW, pictureH, true) || (scaled && !layerSizes(W, H, scaledPictureW, scaledPictureH, false)))
 		return Result::Failed;
 
+	const Blob upsample = r.cfg.vulkan && r.cfg.shaderInt16 && r.cfg.vulkanTables && !r.cfg.vulkanTables->up.empty()
+		? Blob{ nullptr, 0u, r.cfg.vulkanTables->up.c_str() } : B(PortUNetUp);
 	std::vector<Blob> wanted = {
 		k32 ? B(PortRepackUNetK32) : B(PortRepackUNet),
-		B(PortRepackUNetParams), B(PortUNetUp), B(PortUNetUpTex)
+		B(PortRepackUNetParams), upsample, B(PortUNetUpTex)
 	};
 	for (uint32_t i = 0; i < kUNetLayers; ++i)
 		wanted.push_back(blobOf(i));
@@ -1823,7 +1825,7 @@ Result RecordUNet(Recording& r)
 		if (d.kind == UNetKind::Up && !isFused)
 		{
 			const Tensor& up = part.ups[i];
-			Use(r, K(skip ? PortUNetUp : PortUNetUpTex));
+			Use(r, skip ? K(upsample) : K(PortUNetUpTex));
 			const uint32_t ku[12] = { up.width, up.height, up.padded, up.rows, in->padded, in->rows,
 				skip ? skip->padded : 0u, skip ? skip->rows : 0u, 0u, 0u, 0u, 0u };
 			r.orig.setConstants(r.list, 0, 12, ku, 0);
@@ -2552,7 +2554,7 @@ bool HasFailedVulkanFastVariant() noexcept
 {
 	std::scoped_lock lock(gLock);
 	for (const auto& v : gPort.vkFailedVariants)
-		if (v.rfind("Delta", 0) == 0)
+		if (VulkanDp4aPolicy::IsFastVariant(v))
 			return true;
 	return false;
 }

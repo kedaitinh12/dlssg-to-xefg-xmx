@@ -2750,6 +2750,7 @@ bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t mo
     dev->RecordFastNetworksState(fnDec.enabled, fnDec.reason);
     cfg.vulkanTables = useFast ? &dev->programs().FastDotTables() : &dev->programs().DotTables();
     cfg.readVulkanVariant = &ReadVulkanDotVariant;
+    cfg.shaderInt16 = dev->shaderInt16Enabled();
 
     own->SetDotPortActive(true);
     xefg_dp4a_port::Begin(list, orig, cfg);
