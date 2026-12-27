@@ -180,7 +180,7 @@ layout(set = 0, binding = OUT_TEX_BINDING, rgba32ui) uniform writeonly uimage2D 
 
 uint Requant(int s, uint oc)
 {
-	const float f = float(s) * Scale[oc] + Bias[oc];
+	const float f = fma(float(s), Scale[oc], Bias[oc]); // as XeFG's own
 	return uint(clamp(int(f), LO, 127)) & 0xFF;
 }
 

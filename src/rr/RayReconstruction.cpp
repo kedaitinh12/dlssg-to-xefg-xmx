@@ -3,6 +3,7 @@
 // What the calls mean and how AMD's denoiser is asked is after d4r's native D3D12 route (tools/windows/fsr_rr_backend.cpp, rr_ngx_snapshot.h,
 // Copyright 2026 countervolts and the d4r contributors, GPL-3.0-only). Here everything goes onto the game's own command list, and nothing waits.
 #include "RayReconstruction.h"
+#include "RrHost.h"
 #include "RrMath.h"
 #include "RrShaders.h"
 
@@ -81,28 +82,6 @@ private:
 };
 
 // ---- AMD's dlls -----------------------------------------------------------------------------------------------------------------------------
-
-// Beside this mod's dll, up to three folders above it, where OptiScaler's is, and beside the game
-std::filesystem::path Find(const wchar_t* file)
-{
-	std::vector<std::filesystem::path> folders;
-	HMODULE self = nullptr;
-	wchar_t path[MAX_PATH]{};
-	if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&Tidy), &self) &&
-		GetModuleFileNameW(self, path, MAX_PATH) - 1u < MAX_PATH - 1u)
-	{
-		std::filesystem::path folder = std::filesystem::path(path).parent_path();
-		for (int i = 0; i < 4 && !folder.empty(); ++i, folder = folder.parent_path())
-			folders.push_back(folder);
-	}
-	if (GetModuleFileNameW(nullptr, path, MAX_PATH) - 1u < MAX_PATH - 1u)
-		folders.push_back(std::filesystem::path(path).parent_path());
-	std::error_code error;
-	for (const auto& folder : folders)
-		if (std::filesystem::is_regular_file(folder / file, error))
-			return folder / file;
-	return {};
-}
 
 struct Denoiser
 {
@@ -195,32 +174,6 @@ std::wstring UpscalerDll(std::string& why)
 
 // ---- Shaders and textures -------------------------------------------------------------------------------------------------------------------
 
-DXGI_FORMAT ReadAs(DXGI_FORMAT f) noexcept
-{
-	switch (f)
-	{
-	case DXGI_FORMAT_R32G8X24_TYPELESS:
-	case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
-	case DXGI_FORMAT_R24G8_TYPELESS:
-	case DXGI_FORMAT_D24_UNORM_S8_UINT: return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
-	case DXGI_FORMAT_D32_FLOAT:
-	case DXGI_FORMAT_R32_TYPELESS: return DXGI_FORMAT_R32_FLOAT;
-	case DXGI_FORMAT_D16_UNORM: return DXGI_FORMAT_R16_UNORM;
-	case DXGI_FORMAT_R16_TYPELESS: return DXGI_FORMAT_R16_FLOAT;
-	case DXGI_FORMAT_R8_TYPELESS: return DXGI_FORMAT_R8_UNORM;
-	case DXGI_FORMAT_R8G8_TYPELESS: return DXGI_FORMAT_R8G8_UNORM;
-	case DXGI_FORMAT_R16G16_TYPELESS: return DXGI_FORMAT_R16G16_FLOAT;
-	case DXGI_FORMAT_R32G32_TYPELESS: return DXGI_FORMAT_R32G32_FLOAT;
-	case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-	case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return DXGI_FORMAT_R8G8B8A8_UNORM; // what is stored is linear
-	case DXGI_FORMAT_B8G8R8A8_TYPELESS:
-	case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return DXGI_FORMAT_B8G8R8A8_UNORM;
-	case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
-	case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
-	case DXGI_FORMAT_R32G32B32A32_TYPELESS: return DXGI_FORMAT_R32G32B32A32_FLOAT;
-	default: return f;
-	}
-}
 bool IsUnorm(DXGI_FORMAT f) noexcept
 {
 	switch (ReadAs(f))
@@ -243,19 +196,21 @@ enum Texture : uint32_t
 
 struct Passes
 {
-	static constexpr uint32_t kFirst = 10u + 9u, kSecond = 7u + 1u, kViews = kFirst + kSecond;
+	static constexpr uint32_t kFirst = kInputs + 9u, kSecond = 7u + 1u, kViews = kFirst + kSecond;
 	static constexpr uint32_t kConstants = (sizeof(Constants) + 255u) & ~255u;
 	ComPtr<ID3D12RootSignature> root[2];
 	ComPtr<ID3D12PipelineState> pipeline[2];
 	ComPtr<ID3D12DescriptorHeap> heap;
 	ComPtr<ID3D12Resource> constants, texture[kTextures];
+	ComPtr<ID3D12Resource> count, counted; // the points that the denoiser broke, of all pictures, and what it was after each of the last ones
 	uint8_t* mapped = nullptr;
+	const uint32_t* broken = nullptr;
 	uint32_t step = 0u;
 
 	bool Make(ID3D12Device* device, uint32_t width, uint32_t height, std::string& why)
 	{
 		struct { const char* source; size_t length; const char* entry; UINT srvs, uavs; } const kPasses[2] = {
-			{ kRrPrepareHlsl, sizeof(kRrPrepareHlsl) - 1, "PrepareCS", 10u, 9u },
+			{ kRrPrepareHlsl, sizeof(kRrPrepareHlsl) - 1, "PrepareCS", kInputs, 9u },
 			{ kRrComposeHlsl, sizeof(kRrComposeHlsl) - 1, "ComposeCS", 7u, 1u },
 		};
 		for (uint32_t i = 0; i < 2u; ++i)
@@ -265,11 +220,13 @@ struct Passes
 				{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, pass.srvs, 0u, 0u, 0u },
 				{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, pass.uavs, 0u, 0u, pass.srvs },
 			};
-			D3D12_ROOT_PARAMETER p[2]{};
+			D3D12_ROOT_PARAMETER p[3]{};
 			p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 			p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 			p[1].DescriptorTable = { 2u, ranges };
-			const D3D12_ROOT_SIGNATURE_DESC rd{ 2u, p };
+			p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; // the second pass counts there
+			p[2].Descriptor.ShaderRegister = 1u;
+			const D3D12_ROOT_SIGNATURE_DESC rd{ i == 1u ? 3u : 2u, p };
 			ComPtr<ID3DBlob> blob, error, code;
 			if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
 				FAILED(device->CreateRootSignature(0u, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root[i]))))
@@ -303,7 +260,16 @@ struct Passes
 		if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&constants))) ||
 			FAILED(constants->Map(0u, nullptr, reinterpret_cast<void**>(&mapped))))
 			return why = "out of memory", false;
+		hp.Type = D3D12_HEAP_TYPE_READBACK;
+		d.Width = uint64_t{ kSlots } * sizeof(uint32_t);
+		if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&counted))) ||
+			FAILED(counted->Map(0u, nullptr, reinterpret_cast<void**>(const_cast<uint32_t**>(&broken)))))
+			return why = "out of memory", false;
 		hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+		d.Width = 256u;
+		d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+		if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&count))))
+			return why = "out of video memory", false;
 		d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
 		d.Width = width;
 		d.Height = height;
@@ -351,7 +317,19 @@ struct Passes
 		list->SetPipelineState(pipeline[which].Get());
 		list->SetComputeRootConstantBufferView(0u, constants->GetGPUVirtualAddress() + uint64_t{ slot } * kConstants);
 		list->SetComputeRootDescriptorTable(1u, gpu);
+		if (which == 1u)
+			list->SetComputeRootUnorderedAccessView(2u, count->GetGPUVirtualAddress());
 		list->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
+	}
+	// Where the count stands after this picture
+	void Note(ID3D12GraphicsCommandList* list, uint32_t slot)
+	{
+		D3D12_RESOURCE_BARRIER b{};
+		b.Transition = { count.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE };
+		list->ResourceBarrier(1u, &b);
+		list->CopyBufferRegion(counted.Get(), uint64_t{ slot } * sizeof(uint32_t), count.Get(), 0u, sizeof(uint32_t));
+		std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+		list->ResourceBarrier(1u, &b);
 	}
 };
 
@@ -380,6 +358,8 @@ struct Feature final : NGXHandle
 	Matrix worldToView{};
 	bool hasView = false;
 	float jitter[2]{};
+	uint32_t brokenBefore = 0u, brokenInARow = 0u; // where the count stood, and the pictures one after the other in which it rose
+	uint64_t emptied = 0u;                         // the picture at which the denoiser's history was let go for it
 	uint64_t shown = 0u; // ms
 
 	NGXResult Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter& p);
@@ -388,11 +368,6 @@ struct Feature final : NGXHandle
 	bool Upscale(ID3D12GraphicsCommandList* list, const NGXParameter& p, uint32_t w, uint32_t h, const Camera& camera, bool reset, std::string& why);
 };
 
-ID3D12Resource* Resource(const NGXParameter& p, const char* name) noexcept
-{
-	ID3D12Resource* r = nullptr;
-	return p.Get(name, &r) == NGX_SUCCESS ? r : nullptr;
-}
 bool MatrixOf(const NGXParameter& p, const char* name, Matrix& to) noexcept
 {
 	void* from = nullptr;
@@ -401,11 +376,10 @@ bool MatrixOf(const NGXParameter& p, const char* name, Matrix& to) noexcept
 	to = ToMatrix(static_cast<const float*>(from));
 	return std::all_of(to.begin(), to.end(), [](double v) { return std::isfinite(v); }) && std::any_of(to.begin(), to.end(), [](double v) { return v != 0.0; });
 }
-float Finite(float v, float instead) noexcept { return std::isfinite(v) ? v : instead; }
 
 NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter& p)
 {
-	struct { const char *name, *other, *base; } constexpr kInputNames[kInputs] = {
+	struct { const char *name, *other, *base, *otherBase; } constexpr kInputNames[kInputs] = {
 		{ "Color", nullptr, "DLSS.Input.Color.Subrect.Base" },
 		{ "Depth", nullptr, "DLSS.Input.Depth.Subrect.Base" },
 		{ "MotionVectors", nullptr, "DLSS.Input.MV.Subrect.Base" },
@@ -416,7 +390,10 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 		{ "DLSSD.SpecularHitDistance", "DLSSD.SpecularRayDirectionHitDistance", nullptr },
 		{ "DLSSD.DiffuseHitDistance", "DLSSD.DiffuseRayDirectionHitDistance", nullptr },
 		{ "DLSSD.ColorBeforeParticles", nullptr, "DLSSD.ColorBeforeParticles.Subrect.Base" },
+		// 0 .. 1. The other one goes from -1, for what should be held longer, to 1: only what is above 0 counts here
+		{ "DLSS.Input.Bias.Current.Color.Mask", "DLSSD.ResponsivityMask", "DLSS.Input.Bias.Current.Color.Subrect.Base", "DLSSD.ResponsivityMask.Subrect.Base" },
 	};
+	const float marked = static_cast<float>(std::clamp(options.marked.load(std::memory_order_relaxed), 0, 100)) / 100.0f;
 	const auto size = [&](const char* name, uint32_t whole) { const uint32_t v = p.GetOr<uint32_t>(name, 0u); return v ? v : whole; };
 	const uint32_t w = size("DLSS.Render.Subrect.Dimensions.Width", width), h = size("DLSS.Render.Subrect.Dimensions.Height", height);
 
@@ -425,21 +402,24 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	bool rayDirection[kInputs]{};
 	for (uint32_t i = 0; i < kInputs; ++i)
 	{
-		const char* used = kInputNames[i].name;
+		if (i == Marked && marked == 0.0f)
+			continue;
+		const char *used = kInputNames[i].name, *corner = kInputNames[i].base;
 		in[i] = Resource(p, used);
 		if (!in[i] && kInputNames[i].other && (in[i] = Resource(p, kInputNames[i].other)) != nullptr)
 		{
 			used = kInputNames[i].other;
+			corner = kInputNames[i].otherBase ? kInputNames[i].otherBase : corner;
 			rayDirection[i] = true;
 		}
-		const std::string base = kInputNames[i].base ? kInputNames[i].base : std::string(used) + ".Subrect.Base";
+		const std::string base = corner ? corner : std::string(used) + ".Subrect.Base";
 		const uint32_t x = p.GetOr<uint32_t>((base + ".X").c_str(), 0u), y = p.GetOr<uint32_t>((base + ".Y").c_str(), 0u);
 		if (!in[i])
 			continue;
 		const D3D12_RESOURCE_DESC d = in[i]->GetDesc();
 		const bool wide = i == Motion && !(flags & 2u);
 		if (d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.SampleDesc.Count != 1u || (d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) ||
-			uint64_t{ x } + (wide ? outWidth : w) > d.Width || uint64_t{ y } + (wide ? outHeight : h) > d.Height || x > 0xFFFFu || y > 0xFFFFu)
+			uint64_t{ x } + (wide ? outWidth : w) > d.Width || uint64_t{ y } + (wide ? outHeight : h) > d.Height || x > 0xFFFFu || y > 0xFFFFu || (i == Marked && IsWhole(d.Format)))
 			in[i] = nullptr;
 		c.base[i] = x | y << 16;
 	}
@@ -495,12 +475,30 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	c.split[0] = static_cast<float>(std::clamp(options.detail.load(std::memory_order_relaxed), 0, 50)) / 100.0f;
 	c.split[1] = 0.1f;
 	c.split[2] = 1.0f;
+	c.split[3] = in[Marked] ? marked : 0.0f;
 	c.flags = (p.GetOr<uint32_t>("DLSS.Use.HW.Depth", hardwareDepth) ? HardwareDepth : 0u) | (inNormals ? RoughnessInNormals : 0u) |
 		(specularHit ? HasSpecularHit : 0u) | (rayDirection[SpecularHit] ? SpecularHitInW : 0u) | (diffuseHit ? HasDiffuseHit : 0u) |
 		(rayDirection[DiffuseHit] ? DiffuseHitInW : 0u) | (in[Normals] && IsUnorm(in[Normals]->GetDesc().Format) ? NormalsUnorm : 0u) |
 		(in[BeforeParticles] ? HasBeforeParticles : 0u) | (why.empty() ? 0u : NothingToDenoise);
 
 	const uint32_t slot = static_cast<uint32_t>(pictures++ % kSlots);
+	// How many points the denoiser gave as no number, or without an end, kSlots pictures ago. The picture has the light from before the denoiser there.
+	// Where they come in one picture after the other they are in its history. That begins anew then, and not again before it can be seen whether it helped
+	bool empty = false;
+	if (pictures > kSlots)
+	{
+		const uint32_t stands = passes.broken[slot], more = stands - std::exchange(brokenBefore, stands);
+		brokenInARow = more ? brokenInARow + 1u : 0u;
+		all.status.mended += more;
+		if (brokenInARow >= 4u && (emptied == 0u || pictures - emptied > 2u * kSlots))
+		{
+			empty = true;
+			emptied = pictures;
+			brokenInARow = 0u;
+			if (all.status.resets++ == 0u)
+				Log::Warn("Ray reconstruction: the denoiser gives points that aren't numbers, {} in one picture. Its history begins anew", more);
+		}
+	}
 	std::memcpy(passes.mapped + size_t{ slot } * Passes::kConstants, &c, sizeof(c));
 
 	Passes::View first[Passes::kFirst];
@@ -525,7 +523,7 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	{
 		const uint32_t wanted = (diffuseHit ? FFX_DENOISER_SIGNAL_INDIRECT_DIFFUSE : FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE) |
 			(specularHit ? FFX_DENOISER_SIGNAL_INDIRECT_SPECULAR : FFX_DENOISER_SIGNAL_DIRECT_SPECULAR);
-		denoised = Denoise(list, w, h, wanted, c, view, viewToClip, viewToWorld, previousView, reset, why);
+		denoised = Denoise(list, w, h, wanted, c, view, viewToClip, viewToWorld, previousView, reset || empty, why);
 		if (!denoised)
 		{
 			broken = why;
@@ -540,6 +538,7 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 		second[i] = { passes.texture[read[i]].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT };
 	second[7] = { passes.texture[Composed].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT };
 	passes.Dispatch(device.Get(), list, 1u, slot, second, 7u, 1u, w, h);
+	passes.Note(list, slot);
 	change(Composed, Composed, kWritten, kRead);
 
 	worldToView = view;

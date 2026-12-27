@@ -1803,7 +1803,7 @@ struct HudCase
     bool sharp, twoInOne;       // twoInOne: every other command list has two frames
     bool map = false;           // with a map in the interface, which scrolls: between two frames neither has it as it is
     bool xefgSplat = false;     // Sharper motion by XeFG's splat. With motion vectors of the output's size there's no other
-    bool dot = false;           // no interface but an aiming dot in the middle, where tiles meet, over a bright scene
+    bool dot = false;           // no interface but a label and an aiming dot in the middle, where tiles meet, over a bright scene
 };
 
 // Cleaner UI over a scene that moves by a known amount with an interface that doesn't: the image in between is known. The same passes
@@ -1827,6 +1827,8 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
     auto hud = [&](int32_t x, int32_t y, float* rgb, float offset) -> float {
         if (hc.dot)
         {
+            // Something that only an interface can be, elsewhere: a dot alone may as well be of the scene (DeltaHudMask.hlsl, v17)
+            if (x >= 24 && x < 56 && y >= 24 && y < 40) { rgb[0] = rgb[1] = rgb[2] = (y / 3) % 2 ? 0.95f : 0.05f; return 1.0f; }
             rgb[0] = rgb[1] = rgb[2] = 1.0f;
             return x >= cx - 2 && x < cx + 2 && y >= cy - 2 && y < cy + 2 ? 1.0f : 0.0f;
         }
@@ -2082,16 +2084,17 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
                 std::memcpy(cbHud, up + 1024u + 256u * p, 256);
                 for (uint32_t i = 0; i < tiles; ++i)
                 {
-                    uint32_t marks = 0u;
+                    uint32_t marks = 0u, has = 0u;
                     for (int32_t n = 0; n < 9; ++n)
                     {
                         const int32_t x = std::clamp(int32_t(i % tx) + n % 3 - 1, 0, int32_t(tx) - 1), y = std::clamp(int32_t(i / tx) + n / 3 - 1, 0, int32_t(ty) - 1);
                         const uint32_t had = l[16u + 4u * tiles + uint32_t(y) * tx + uint32_t(x)];
                         if ((had & 255u) == (cbHud[31] & 255u)) marks |= had;
+                        has = std::max(has, w0[size_t(y) * tx + size_t(x)] & 255u);
                     }
-                    const bool rests = (marks & 768u) == 256u && cbHud[31] > 255u, twice = (w0[i] >> 8u & 255u) > 242u; // HudHeld without HudSeen, 0.95
+                    const bool rests = (marks & 768u) == 256u && cbHud[31] > 255u && has != 0u; // HudHeld without HudSeen, and something is known
                     ++(rests ? held : kept0);
-                    if (!rests || twice) still[4u + count++] = i % tx | (i / tx) << 16u | (rests ? 0x80000000u : 0u);
+                    still[4u + count++] = i % tx | (i / tx) << 16u | (rests ? 0x80000000u : 0u);
                 }
                 still[0] = 64u; still[1] = (count + 63u) / 64u; still[2] = 1u; still[3] = count;
                 every = stillList.Get();

@@ -132,6 +132,28 @@ uint stampAt(uint2 limitXy, int2 tile)
     return uint(clamp(idx, base, maxIdx));
 }
 
+// After what DeltaHudApart.hlsli has, the stamp of the last pair that had something that only an interface can be (DeltaHudMask.hlsl), or 0:
+// anywhere, and near each square of 4 x 4 tiles
+uint provenAnyAt(uint2 limitXy)
+{
+    const uint2 all = tilesOf(limitXy);
+    return tileAt(limitXy, 5u, 2u * all.x) + 14u + 9u * all.x * all.y;
+}
+
+uint provenAt(uint2 limitXy, int2 square)
+{
+    const int2 all = int2((tilesOf(limitXy) + 3u) / 4u);
+    square = clamp(square, int2(0, 0), all - 1);
+    return provenAnyAt(limitXy) + 1u + uint(square.y * all.x + square.x);
+}
+
+// Whether one of those is recent. known: there was a pair before
+static const uint HudProven = 120u;
+bool isProven(uint had, uint stamp, bool known)
+{
+    return had != 0u && had < 256u && (had == stamp || (known && (stamp + 255u - had) % 255u < HudProven));
+}
+
 // UNORM8x2 pack/unpack in lower 16 bits of a uint (exact R8G8_UNORM rounding).
 uint packUnorm2x8(float2 v)
 {

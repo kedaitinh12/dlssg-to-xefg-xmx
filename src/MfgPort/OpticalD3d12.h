@@ -76,6 +76,7 @@ namespace xefg_optical_d3d12
 		std::string cleanerUiReason = "off";
 		bool cleanerUiByPicture = false; // it can go by the game's pictures without interface, once it's usable
 		HudTier::CleanerUiBy cleanerUiBy = HudTier::CleanerUiBy::Itself; // and whether the last composition did
+		bool cleanerUiJudges = false; // it's still for Cleaner UI to say whether those are of use (HudColorsLink::Judges)
 		bool cleanerUiCanFeed = false; // the next pair's pictures without interface can go to XeFG in place of the shown ones
 
 		// DX-W: compositions in waves of 32 (RDNA 2)
@@ -185,6 +186,9 @@ namespace xefg_optical_d3d12
 		bool runCleanerUiProbe = false,
 		bool cleanerUiLayer = true) noexcept;
 
+	// Whether those pictures have other colors than the shown ones, for whoever learns and adapts them (src/HudlessMatch.h)
+	OpticalD3d12Policy::HudColorsLink& CleanerUiColors() noexcept;
+
 	// Cleaner UI by the game's picture without interface compares it pixel by pixel with the shown one: whether either is whole, of the output's
 	// size and of a format that it reads
 	bool IsCleanerUiPicture(const xefgd_resource_t& picture, uint32_t width, uint32_t height) noexcept;
@@ -194,8 +198,9 @@ namespace xefg_optical_d3d12
 	// them. They are the caller's: none again after it (ExecuteGuard)
 	// olderShown, newerShown: XeFG has these pictures in place of the shown ones, which only this mod's compositions get then (Status's
 	// cleanerUiCanFeed). An output that isn't one of them, by Status's committed, has no interface
+	// byAlpha: they aren't the game's, but made of the shown ones' alphas (src/HudByAlpha.h)
 	void SetCleanerUiPictures(ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* olderShown = nullptr,
-		ID3D12Resource* newerShown = nullptr) noexcept;
+		ID3D12Resource* newerShown = nullptr, bool byAlpha = false) noexcept;
 
 	void EndExecute(ID3D12GraphicsCommandList* list, bool succeeded, uint64_t completedFence, uint64_t signalFence) noexcept;
 	void OnSetDescriptorHeap(ID3D12GraphicsCommandList* list, ID3D12DescriptorHeap* cbvSrvUavHeap) noexcept;

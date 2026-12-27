@@ -1,0 +1,65 @@
+#pragma once
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Frayxel (third_party/frayxel, MIT): a search for the motion between two pictures, from a small size to the full one, and frames at any place between
+// them. Plain compute shaders of Direct3D 12's feature level 11, so it runs on every card, and the search is done once for all frames of a pair.
+
+#include <d3d12.h>
+#include <wrl/client.h>
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace xemfg_standalone
+{
+
+class Frayxel
+{
+public:
+	// Everything it needs for pictures of this size and format. pq: they are HDR10's. Half floats are taken for scRGB. The graphics card is done
+	// with everything then
+	bool Prepare(ID3D12Device* device, uint32_t width, uint32_t height, DXGI_FORMAT format, bool pq, std::string& error);
+	void Release() noexcept;
+
+	// The motion between two pictures, both to be read by a compute shader
+	void Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer) noexcept;
+	// Behind Search(), with the same pictures. frame: in UNORDERED_ACCESS. share: how far it is from the older picture to the newer one, between 0 and 1
+	void Frame(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* frame, float share) noexcept;
+	// What Search() found, to be read by a compute shader: a quarter of the picture's size, in the picture's pixels, xy from the older picture to
+	// the newer one and zw the other way. kCut in all of it where the two have nothing to do with each other
+	ID3D12Resource* Vectors() const noexcept { return levels.empty() ? nullptr : levels.front().vectors.Get(); }
+	static constexpr float kCut = 16384.0f;
+
+private:
+	enum Kernel : uint32_t { Luma, Cut, Middle, Between, Shrink, Coarse, Wide, Full, Sparse, Fine, Kernels };
+	struct Level
+	{
+		uint32_t width, height;
+		Microsoft::WRL::ComPtr<ID3D12Resource> luma, vectors;
+	};
+	struct Constants // cbuffer Settings
+	{
+		uint32_t size[2], first, plain;
+		float weights[124];
+	};
+	static_assert(sizeof(Constants) == 512u);
+	static constexpr uint32_t kViews = 7u, kRuns = 160u; // of a pass; passes that the graphics card may have at once: 18 at most for a picture
+
+	void Run(ID3D12GraphicsCommandList* list, Kernel kernel, const Constants& c, const std::array<ID3D12Resource*, 4>& in, uint32_t at, ID3D12Resource* out,
+		uint32_t x, uint32_t y) noexcept;
+
+	Microsoft::WRL::ComPtr<ID3D12Device> device;
+	Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
+	std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, Kernels> pso;
+	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;
+	Microsoft::WRL::ComPtr<ID3D12Resource> constants, cut;
+	std::vector<Level> levels; // the full size first
+	uint8_t* mapped = nullptr;
+	uint32_t viewSize = 0u, width = 0u, height = 0u, run = 0u;
+	float encoding = 0.0f; // the shader's: 0: as for a display, 1: scRGB, 2: PQ
+	bool hdr = false;      // what the pipelines are for
+};
+
+} // namespace xemfg_standalone

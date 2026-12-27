@@ -73,6 +73,15 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, O
 	return api->RegisterTab(plugin, "Test", "A tab", DrawTab, nullptr);
 }
 
-extern "C" __declspec(dllexport) NGXResult NVSDK_NGX_D3D12_CreateFeature(ID3D12GraphicsCommandList*, uint32_t, NGXParameter*, NGXHandle**) { return NGX_FAIL_FEATURE_NOT_SUPPORTED; }
+// XEMFG_STANDALONE_TEST=3: XeFG starts and then fails on every frame. Else it doesn't start
+extern "C" __declspec(dllexport) NGXResult NVSDK_NGX_D3D12_CreateFeature(ID3D12GraphicsCommandList*, uint32_t, NGXParameter*, NGXHandle** handle)
+{
+	static NGXHandle one{};
+	wchar_t text[8]{};
+	if (GetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", text, 8u) != 1u || text[0] != L'3')
+		return NGX_FAIL_FEATURE_NOT_SUPPORTED;
+	*handle = &one;
+	return NGX_SUCCESS;
+}
 extern "C" __declspec(dllexport) NGXResult NVSDK_NGX_D3D12_ReleaseFeature(NGXHandle*) { return NGX_SUCCESS; }
 extern "C" __declspec(dllexport) NGXResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList*, const NGXHandle*, NGXParameter*, void*) { return NGX_FAIL_FEATURE_NOT_SUPPORTED; }

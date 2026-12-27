@@ -53,4 +53,7 @@ void RefreshPolicy() noexcept;
 bool Detach(bool workersStopped) noexcept;
 
 StatusSnapshot GetStatusSnapshot() noexcept;
+
+// Whether the frames are spaced from here
+bool Paces() noexcept;
 } // namespace Pacing::HostPresentWait

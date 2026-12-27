@@ -3,6 +3,7 @@
 // The standalone host's pacing (src/standalone/PacerPolicy.h) on made-up games: how even the shown frames come out, how much later than
 // they could be, and what a hitch or another frame rate does. Build: g++ -std=c++20 -O2 -I ../../src pacer_test.cpp
 #include "standalone/HostSettings.h"
+#include "standalone/InterfacePolicy.h"
 #include "standalone/MeasurePolicy.h"
 #include "standalone/PacerPolicy.h"
 #include "standalone/outside/OutsidePolicy.h"
@@ -78,6 +79,41 @@ Result Run(double fps, double jitter, double gpuMs, double gpuSpreadMs, uint32_t
 	return r;
 }
 
+// The first groups after a picture that stood alone (a hitch, a cut, a loading screen), which is ready much sooner than one with frames before it.
+// How uneven they are, as a share of what they were if each started when it is ready. Over many games: there is little to see in twenty groups
+double AfterAlone(double fps, double jitter, double gpuMs, double aloneMs, uint32_t frames)
+{
+	const auto ticks = [](double ms) { return ms * kSecond / 1000.0; };
+	double shown = 0.0, naive = 0.0;
+	for (uint32_t seed = 1u; seed <= 400u; ++seed)
+	{
+		std::mt19937 rng(seed);
+		std::uniform_real_distribution<double> any(-1.0, 1.0);
+		Pacer pacer(kSecond);
+		double at = 1e9, last[2]{};
+		pacer.Reset(); // as the host does for it
+		pacer.Plan(static_cast<int64_t>(at), static_cast<int64_t>(at + ticks(aloneMs)), 1u);
+		for (int i = 0; i < 20; ++i)
+		{
+			at += kSecond / fps * (1.0 + any(rng) * jitter);
+			const double ready = at + ticks(gpuMs);
+			const auto p = pacer.Plan(static_cast<int64_t>(at), static_cast<int64_t>(ready), frames);
+			for (uint32_t f = 0u; f < frames; ++f)
+			{
+				const double now[2] = { static_cast<double>(p.first + p.step * f), ready + kSecond / fps / frames * f };
+				if (i > 0 || f > 0u)
+				{
+					shown += std::fabs(now[0] - last[0] - kSecond / fps / frames);
+					naive += std::fabs(now[1] - last[1] - kSecond / fps / frames);
+				}
+				last[0] = now[0];
+				last[1] = now[1];
+			}
+		}
+	}
+	return shown / naive;
+}
+
 struct Steady
 {
 	double fps = 0.0;          // that are shown
@@ -144,6 +180,15 @@ Steady RunSteady(double fps, double jitter, double wander, double workMs, double
 int main(int argc, char**)
 {
 	const bool print = argc > 1;
+
+	for (const auto& [fps, gpu, alone] : { std::array{ 5.2, 142.0, 41.0 }, std::array{ 30.0, 12.0, 2.0 }, std::array{ 60.0, 12.0, 2.0 }, std::array{ 60.0, 5.0, 1.0 }, std::array{ 120.0, 6.0, 1.0 } })
+		for (const uint32_t frames : { 2u, 4u })
+		{
+			const double left = AfterAlone(fps, 0.2, gpu, alone, frames);
+			if (print)
+				std::printf("after a lone picture: %.0f fps, %.0f ms, %u frames: %.2f of the unevenness is left\n", fps, gpu, frames, left);
+			CHECK(left < 0.9); // 0.95 to 1.17 where the lead has to climb from what the lone picture needed
+		}
 	struct Case { double fps, jitter, gpuMs, gpuSpreadMs; uint32_t frames; };
 	const Case cases[] = {
 		{ 60, 0.00, 3.0, 0.0, 2 }, { 60, 0.03, 3.0, 0.3, 2 }, { 60, 0.08, 4.0, 0.5, 4 }, { 45, 0.10, 5.0, 0.8, 4 },
@@ -820,10 +865,12 @@ int main(int argc, char**)
 			double thinks, sends, draws; // ms
 			double uneven = 0.05;
 			double changesTo = 0.0;      // what drawing takes in the second half
+			int turns = 0;               // or in turn with the other, for so many pictures
 		};
 		struct Played
 		{
 			double fps, delay, most; // from the input to the graphics card's end, on average, and the most in the last quarter
+			double after;            // pictures a second in the first twenty of a lighter scene
 		};
 		enum class Hold { None, OneAhead, Holder };
 		const auto play = [](const Game& g, Hold how) {
@@ -832,14 +879,14 @@ int main(int argc, char**)
 			Holder holder(kSecond);
 			constexpr int kPictures = 4000, kAhead = 3; // as many as DXGI lets wait
 			std::vector<double> through(kPictures + 1, 0.0);
-			double goes = 1000.0, delays = 0.0, most = 0.0, start = 0.0;
+			double goes = 1000.0, delays = 0.0, most = 0.0, start = 0.0, light = 0.0, lights = 0.0;
 			int told = 0, counted = 0;
 			for (int n = 1; n <= kPictures; ++n)
 			{
 				const auto about = [&](double ms) { return ms * (std::max)(1.0 + g.uneven * noise(rng), 0.3); };
 				const double read = goes, first = read + about(g.thinks), sent = first + about(g.sends);
 				const double begins = (std::max)(first, through[n - 1]);
-				through[n] = (std::max)(begins + about(g.changesTo > 0.0 && n > kPictures / 2 ? g.changesTo : g.draws), sent + 0.3);
+				through[n] = (std::max)(begins + about(g.changesTo > 0.0 && (g.turns != 0 ? n / g.turns % 2 == 1 : n > kPictures / 2) ? g.changesTo : g.draws), sent + 0.3);
 				double back = sent;
 				if (n > kAhead)
 					back = (std::max)(back, through[n - kAhead]);
@@ -852,6 +899,13 @@ int main(int argc, char**)
 						holder.Through(static_cast<uint64_t>(told + 1), static_cast<int64_t>(through[told + 1] * kSecond / 1000.0));
 					goes = static_cast<double>(holder.Next(static_cast<uint64_t>(n), static_cast<int64_t>(sent * kSecond / 1000.0), static_cast<int64_t>(back * kSecond / 1000.0))) * 1000.0 / kSecond;
 				}
+				if (g.turns != 0 && n / g.turns % 2 == 1 && n > 2 * g.turns)
+				{
+					if (n % g.turns == 0)
+						light = through[n];
+					if (n % g.turns == 20)
+						lights += (through[n] - light) / 20.0;
+				}
 				if (n == kPictures * 3 / 4)
 					start = through[n];
 				if (n > kPictures * 3 / 4)
@@ -861,7 +915,8 @@ int main(int argc, char**)
 					++counted;
 				}
 			}
-			return Played{ counted * 1000.0 / (through[kPictures] - start), delays / counted, most };
+			const int scenes = g.turns != 0 ? kPictures / (2 * g.turns) - 1 : 1;
+			return Played{ counted * 1000.0 / (through[kPictures] - start), delays / counted, most, lights > 0.0 ? 1000.0 * scenes / lights : 0.0 };
 		};
 		const Game slow{ 3.0, 5.0, 24.0 }, quick{ 1.0, 3.0, 8.0 }, heavy{ 6.0, 4.0, 40.0 }, bound{ 9.0, 6.0, 5.0 }, lighter{ 3.0, 5.0, 24.0, 0.05, 7.0 }, uneven{ 3.0, 5.0, 24.0, 0.15 };
 		for (const auto& [name, g] : { std::pair{ "24 ms", slow }, std::pair{ "8 ms", quick }, std::pair{ "40 ms", heavy }, std::pair{ "24 ms, uneven", uneven } })
@@ -879,6 +934,14 @@ int main(int argc, char**)
 				std::printf("low latency, %-14s %.1f fps %.1f ms, held %.1f fps %.1f ms\n", name, none.fps, none.delay, held.fps, held.delay);
 			CHECK(held.fps > none.fps * 0.99 && held.delay < none.delay + 0.3); // nothing waits, so nothing is held
 		}
+		// Heavy and light scenes in turn. Letting go by 15 % a picture had 91 pictures a second in the first twenty of a light one, where 129 are there
+		{
+			Game turns{ 3.0, 5.0, 24.0, 0.05, 7.0, 200 };
+			const Played one = play(turns, Hold::OneAhead), held = play(turns, Hold::Holder);
+			if (print)
+				std::printf("low latency, a lighter scene: %.1f fps at first, one ahead %.1f fps. %.1f ms, one ahead %.1f ms\n", held.after, one.after, held.delay, one.delay);
+			CHECK(held.after > one.after * 0.87 && held.delay < one.delay * 0.8);
+		}
 		Holder h(kSecond);
 		CHECK(h.Next(1u, 0, kSecond) == kSecond && h.Next(2u, kSecond + kSecond / 100, kSecond + kSecond / 100) == kSecond + kSecond / 100);
 		h.Through(2u, kSecond + kSecond / 20);
@@ -888,6 +951,82 @@ int main(int argc, char**)
 		CHECK(h.Seconds() < 0.006); // nobody saw, or it is another picture
 		const int64_t later = kSecond * 2;
 		CHECK(h.Next(3u, later, later) == later && h.Seconds() == 0.0); // after a pause it is learned anew
+	}
+
+	// How far ahead of its moment a frame is copied
+	{
+		CopyRoom room(kSecond);
+		const auto ms = [](double t) { return static_cast<int64_t>(t * kSecond / 1000.0); };
+		CHECK(room.Get() == ms(1.0));
+		room.Took(ms(2.0), true);
+		CHECK(room.Get() == ms(2.3)); // at once, with a little more
+		for (int i = 0; i < 30; ++i)
+			room.Took(ms(1.0), true);
+		CHECK(room.Get() > ms(1.7) && room.Get() < ms(2.0)); // slowly down
+		room.Took(ms(2.0), false);
+		CHECK(room.Get() == ms(3.3)); // it wasn't there: more than it had
+		for (int i = 0; i < 9; ++i)
+			room.Took(ms(5.0), false);
+		CHECK(room.Get() == ms(6.0)); // and no more than that
+	}
+
+	// Where a game's interface begins: InterfacePolicy.h
+	{
+		using Cells = InterfaceRule::Cells;
+		const auto area = [](uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
+			Cells c;
+			for (uint32_t y = y0; y < y1; ++y)
+				for (uint32_t x = x0; x < x1; ++x)
+					c.set(y * InterfaceRule::kAcross + x);
+			return c;
+		};
+		const Cells all = area(0u, 0u, 64u, 36u), panel = area(2u, 2u, 14u, 8u), none;
+		// A game's picture: the scene, `tints` passes over everything, the interface. Which of its draws the copy is from before, -1: none
+		const auto picture = [&](InterfaceRule& rule, int tints, int widgets, const Cells& interface_) {
+			int from = -1;
+			for (int i = 0; i < 3; ++i)
+				CHECK(!rule.Draw(false));
+			for (int i = 0; i < tints + widgets; ++i)
+				if (rule.Draw(true))
+					from = i;
+			const bool had = rule.Shown();
+			CHECK(had == (from >= 0));
+			if (had)
+				rule.Compared(from < tints ? all : interface_);
+			return had && rule.Sure() ? from : -1;
+		};
+		for (int tints = 0; tints <= 3; ++tints)
+		{
+			InterfaceRule rule;
+			int found = -1, after = 0;
+			for (; after < 100 && found < 0; ++after)
+				found = picture(rule, tints, 5, panel);
+			CHECK(found == tints && after == 8 * tints + 9); // the first of a place has none before it to compare with
+			for (int i = 0; i < 100; ++i) // a pause menu, over everything
+				CHECK(picture(rule, tints, 5, all) < 0);
+			for (int i = 0; i < 8; ++i)
+				CHECK(picture(rule, tints, 5, panel) < 0);
+			CHECK(picture(rule, tints, 5, panel) == tints && rule.Skipped() == static_cast<uint32_t>(tints));
+			for (int i = 0; i < 20; ++i) // the interface is gone for a while
+				CHECK(picture(rule, tints, 0, none) == -1 || tints != 0);
+		}
+		{
+			InterfaceRule rule; // something blended that goes about, as smoke in front of everything does, isn't an interface
+			bool found = false;
+			for (uint32_t i = 0; i < 400u; ++i)
+				found |= picture(rule, 0, 1, area(i * 7u % 50u, i * 5u % 24u, i * 7u % 50u + 10u, i * 5u % 24u + 10u)) >= 0;
+			CHECK(!found && rule.GaveUp() == false); // with a single draw there is none behind it to try
+		}
+		{
+			InterfaceRule rule; // blended draws over everything, to the last
+			for (int i = 0; i < 200; ++i)
+				CHECK(picture(rule, 12, 0, none) < 0);
+			CHECK(rule.GaveUp() && !rule.Draw(true) && !rule.Shown());
+		}
+		{
+			InterfaceRule rule; // a scene that goes on behind some of the interface: the last run counts
+			CHECK(rule.Draw(true) && !rule.Draw(true) && !rule.Draw(false) && rule.Draw(true) && rule.Shown() && !rule.Shown());
+		}
 	}
 
 	std::printf("pacer_test: %d checks, %d failed\n", gChecks, gFailed);

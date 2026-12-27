@@ -3,6 +3,7 @@
 // W1d D3D12 2x2 quad composition shader (cs_6_4) -> D12ComposeQuads.dxil (+ Tier 4 LIST/HUD/LAYER variants).
 // BARE: of the tiles with interface where the game gives a picture without it (DeltaHudBare.hlsli). SWAY, with BARE: of the ones where it
 // goes from one place to another (xefg-FakeMichau-tuned-by-Valarck, v13, commit 424b3f3) -> D12ComposeQuadsBare.dxil, D12ComposeQuadsSway.dxil.
+// MADE, with BARE: where that picture is one of DeltaHudMade.hlsl's (v17) -> D12ComposeQuadsMade.dxil.
 
 cbuffer ComposeQuadsParams : register(b0)
 {
@@ -21,8 +22,10 @@ cbuffer ComposeQuadsParams : register(b0)
     float4 flowFrame; // DeltaFlow.hlsli
     uint barePitch;    // word 52, DeltaHudApart.hlsli
     uint bareFormat;   // word 53
-    uint2 pad0;
-    uint4 pad1;
+    uint bareExact;    // word 54: with MADE. The interface is told by the frame's alpha (src/HudByAlpha.cpp), and none can have been missed
+    uint pad0;
+    uint turn;         // word 56, DeltaTurn.hlsli
+    uint3 pad1;
     uint mapStride;    // word 60
     uint mapRows;      // word 61
     uint2 pad2;
@@ -74,6 +77,9 @@ SamplerState bilinear : register(s0);
 #define DELTA_MOTION_MAP_READER
 #include "DeltaMotionMap.hlsli"
 #include "DeltaFlow.hlsli"
+#define TURN turn
+#define TURN_TIME (flowStep.w / (1.0f - flowStep.w))
+#include "DeltaTurn.hlsli"
 
 #ifdef LIST
 #include "DeltaHudLists.hlsli"
@@ -227,8 +233,19 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
 #endif
     EACH { w[3][i] = weight(n, i, 3u); s[i] = BLEND(sA[i], sB[i], w[3][i]); }
-    EACH mA[i] = movedA(PIXEL2_F(here, i), v[i]);
-    EACH mB[i] = movedB(PIXEL2_F(here, i), v[i]);
+    float2 turned[4]; // the pixels, each one where the straight line would have it
+    EACH turned[i] = PIXEL2_F(here, i);
+    [branch]
+    if (TURN != 0u)
+    {
+        EACH
+        {
+            turned[i] += turnedBy(turned[i], -(1.0f + TURN_TIME) * MOVE * v[i]);
+            op[i] += inverse * turnedBy(PIXEL2_F(here, i), op[i].zw / inverse.zw - op[i].xy / inverse.xy).xyxy;
+        }
+    }
+    EACH mA[i] = movedA(turned[i], v[i]);
+    EACH mB[i] = movedB(turned[i], v[i]);
     EACH oA[i] = warpA.SampleLevel(bilinear, op[i].xy, 0.0f).xyz;
     EACH oB[i] = warpB.SampleLevel(bilinear, op[i].zw, 0.0f).xyz;
     EACH
@@ -250,7 +267,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         const float2 middle = here.xy + 0.5f;
         const float2 older = TIME_RATIO * v[0] * MOVE;
         const float2 newer = -MOVE * v[0];
-        const float4 stays = hudStays(middle, older, newer,
+        const float4 stays = hudStays(middle + (turned[0] - here.xy), older, newer,
             0.25f * (mA[0] + mA[1] + mA[2] + mA[3]),
             0.25f * (mB[0] + mB[1] + mB[2] + mB[3]));
         const float4 clean = unpackUnorm4x8(cleaning.x) * stays;
@@ -304,7 +321,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
                 float2 hidden = float2(1.0f, 1.0f);
                 EACH
                 {
-                    const float2 p = PIXEL2_F(here, i);
+                    const float2 p = turned[i];
                     fromA[i] = sampleLayerHalf4Bilinear(hudLayerA, (p + TIME_RATIO * v[i] * MOVE) * INVERSE_SIZE, hudLayerDims());
                     fromB[i] = sampleLayerHalf4Bilinear(hudLayerB, (p - MOVE * v[i]) * INVERSE_SIZE, hudLayerDims());
                     hidden = min(hidden, float2(fromA[i].w, fromB[i].w));
@@ -338,8 +355,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
                     [unroll] for (int side = 0; side < 4; ++side)
                     {
                         const float2 to = (side < 2) ? float2(float(side * 2 - 1) * beside, 0.0f) : float2(0.0f, float(side * 2 - 5) * beside);
-                        const float2 pA = middle + older + to;
-                        const float2 pB = middle + newer + to;
+                        const float2 along = middle + (turned[0] - here.xy) + to;
+                        const float2 pA = along + older;
+                        const float2 pB = along + newer;
                         const float least = min(sampleLayerHalf4Bilinear(hudLayerA, pA * INVERSE_SIZE, hudLayerDims()).w,
                                                 sampleLayerHalf4Bilinear(hudLayerB, pB * INVERSE_SIZE, hudLayerDims()).w);
                         const float3 differs = warpA.SampleLevel(bilinear, pA * inverse.xy, 0.0f).xyz - warpB.SampleLevel(bilinear, pB * inverse.zw, 0.0f).xyz;
@@ -407,8 +425,20 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #else
 #ifdef BARE
     float3 hA[4], hB[4]; // the pictures without interface, unmoved
+#ifdef MADE
+    float has[4];
+    EACH
+    {
+        const float4 a = bareAt4(bareA, int2(PIXEL2_U(q, i) + source.zw));
+        const float4 b = bareAt4(bareB, int2(PIXEL2_U(q, i) + source.zw));
+        hA[i] = a.xyz;
+        hB[i] = b.xyz;
+        has[i] = min(a.w, b.w);
+    }
+#else
     EACH hA[i] = bareAt(bareA, int2(PIXEL2_U(q, i) + source.zw));
     EACH hB[i] = bareAt(bareB, int2(PIXEL2_U(q, i) + source.zw));
+#endif
     const Quad quad = quadOf(float2(q.xy) + 1.0f, blurred, moves, light, sA, sB, hA, hB);
 #endif
     EACH
@@ -418,8 +448,11 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         const float3 c = BLEND(m[i], o[i], w[1][i]);
 #ifdef BARE
         const float2 p = PIXEL2_F(here, i);
-        const float4 moved = float4(p + (flowStep.w / (1.0f - flowStep.w)) * v[i] * MOVE, p - MOVE * v[i]) * inverse;
+        const float4 moved = float4(turned[i] + (flowStep.w / (1.0f - flowStep.w)) * v[i] * MOVE, turned[i] - MOVE * v[i]) * inverse;
         const float weights[5] = { w[0][i], w[1][i], w[2][i], w[3][i], w[4][i] };
+#ifdef MADE
+        behindHas = has[i];
+#endif
 #ifdef SWAY
         const float3 shown = hudSway(quad, p + float2(source.zw), moved, op[i], hA[i], hB[i],
 #else

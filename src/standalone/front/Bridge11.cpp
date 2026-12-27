@@ -61,7 +61,11 @@ bool Bridge11::Open(const Shared& s) noexcept
 	ComPtr<ID3D11Device5> five;
 	HRESULT hr = device ? device.As(&five) : E_POINTER;
 	for (uint32_t i = 0; SUCCEEDED(hr) && i < kSlots; ++i)
+	{
 		hr = five->OpenSharedResource1(s.slot[i], IID_PPV_ARGS(&slots[i]));
+		if (SUCCEEDED(hr) && s.without[i])
+			hr = five->OpenSharedResource1(s.without[i], IID_PPV_ARGS(&without[i]));
+	}
 	if (SUCCEEDED(hr))
 		hr = five->OpenSharedFence(s.readyFence, IID_PPV_ARGS(&ready));
 	if (SUCCEEDED(hr))
@@ -78,6 +82,10 @@ void Bridge11::Close() noexcept
 	for (auto& t : slots)
 		t.Reset();
 	for (auto& t : uploads)
+		t.Reset();
+	for (auto& t : without)
+		t.Reset();
+	for (auto& t : uploadsWithout)
 		t.Reset();
 	ready.Reset();
 	taken.Reset();
@@ -107,11 +115,29 @@ bool Bridge11::Copy(ID3D11Texture2D* from, uint32_t slot, uint64_t number, const
 
 bool Bridge11::Write(const void* rows, uint32_t pitch, uint32_t slot, uint64_t number) noexcept
 {
-	if (!ready || !rows)
+	if (!ready || !rows || !Fill(slots[slot].Get(), uploads[slot], rows, pitch))
 		return false;
+	Give(number);
+	return true;
+}
+
+bool Bridge11::CopyWithout(ID3D11Texture2D* from, uint32_t slot) noexcept
+{
+	if (!ready || !from || !without[slot])
+		return false;
+	context->CopyResource(without[slot].Get(), from);
+	return true;
+}
+
+bool Bridge11::WriteWithout(const void* rows, uint32_t pitch, uint32_t slot) noexcept
+{
+	return ready && rows && without[slot] && Fill(without[slot].Get(), uploadsWithout[slot], rows, pitch);
+}
+
+bool Bridge11::Fill(ID3D11Texture2D* to, ComPtr<ID3D11Texture2D>& upload, const void* rows, uint32_t pitch) noexcept
+{
 	D3D11_TEXTURE2D_DESC d{};
-	slots[slot]->GetDesc(&d);
-	ComPtr<ID3D11Texture2D>& upload = uploads[slot];
+	to->GetDesc(&d);
 	if (!upload)
 	{
 		d.Usage = D3D11_USAGE_DYNAMIC;
@@ -129,8 +155,7 @@ bool Bridge11::Write(const void* rows, uint32_t pitch, uint32_t slot, uint64_t n
 	for (UINT y = 0; y < d.Height; ++y)
 		std::memcpy(static_cast<char*>(m.pData) + static_cast<size_t>(m.RowPitch) * y, static_cast<const char*>(rows) + static_cast<size_t>(pitch) * y, row);
 	context->Unmap(upload.Get(), 0u);
-	context->CopyResource(slots[slot].Get(), upload.Get());
-	Give(number);
+	context->CopyResource(to, upload.Get());
 	return true;
 }
 

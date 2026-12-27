@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Frayxel.cpp and its shaders, each with its own entry point of third_party\frayxel\midpoint.hlsl: for the host (Host.props) and the test
+     (tests\standalone\standalone_test.vcxproj). How a shader is compiled, and into which folder's header, is up to who imports this -->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelLuma.hlsl">
+      <EntryPointName>luminance</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelLumaHdr.hlsl">
+      <EntryPointName>luminance</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelShrink.hlsl">
+      <EntryPointName>shrink</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelCut.hlsl">
+      <EntryPointName>detectCut</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelCutHdr.hlsl">
+      <EntryPointName>detectCut</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelCoarse.hlsl">
+      <EntryPointName>estimate</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelWide.hlsl">
+      <EntryPointName>estimate</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelSearch.hlsl">
+      <EntryPointName>estimate</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelSparse.hlsl">
+      <EntryPointName>estimate</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelFine.hlsl">
+      <EntryPointName>estimate</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelMiddle.hlsl">
+      <EntryPointName>compose</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelMiddleHdr.hlsl">
+      <EntryPointName>compose</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelBetween.hlsl">
+      <EntryPointName>composeAt</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelBetweenHdr.hlsl">
+      <EntryPointName>composeAt</EntryPointName>
+    </FxCompile>
+    <None Include="$(MSBuildThisFileDirectory)shaders\Frayxel.hlsli" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\third_party\frayxel\midpoint.hlsl" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Frayxel.cpp">
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\obj\generated\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemGroup>
+</Project>

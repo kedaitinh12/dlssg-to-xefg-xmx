@@ -91,6 +91,8 @@ sources=(
 	src/Log.cpp
 	src/MvEdgeFixPolicy.h
 	src/HudTierPass.cpp
+	src/HudByAlpha.cpp
+	src/HudlessMatch.cpp
 	src/FrameGenerator.cpp
 	src/RealVendor.cpp
 	src/VtableHooks.h
@@ -110,6 +112,7 @@ sources=(
 	src/host/XeFgPatchTransaction.h
 	src/host/HostReadsDonePolicy.h
 	src/host/XeFgHostPolicy.h
+	src/host/HostFrameTime.h
 	src/host/XeFgHost.cpp
 )
 

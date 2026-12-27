@@ -3,6 +3,9 @@
 #include "../MfgPort/Dp4aNetworkPort.h"
 #include "../MfgPort/OpticalD3d12Policy.h"
 #include "../MfgPort/Cuda/cuda_route.h"
+#include "../CurvedFrames.h"
+#include "../StillShadows.h"
+#include <bit>
 
 namespace xvk {
 
@@ -892,15 +895,23 @@ void CommandList::ReleaseHudImages() noexcept
         release(hud_.smalls[i]);
         release(hud_.sways[i]);
     }
+    for (uint32_t i = 0; i < 2u; ++i) {
+        release(hud_.mades[i]);
+        release(hud_.madeTiles[i]);
+        release(hud_.madeSmalls[i]);
+    }
+    release(hud_.madeLists);
     release(hud_.counts);
     hud_.counted = nullptr;
     hud_.w = hud_.h = 0;
-    hud_.pair = hud_.barePair = 0; // nothing in the next ones yet
+    hud_.pair = hud_.barePair = hud_.madePair = 0; // nothing in the next ones yet
+    hud_.made = false;
 }
 
 // How this pair of real frames finds the interface, by the game's pictures without it or by itself, and Cleaner UI's images for that and an
-// output of w x h. Before a window opens, as the map's: making one flushes it
-bool CommandList::EnsureHudImages(uint32_t w, uint32_t h, uint32_t pair)
+// output of w x h. canMake: with a picture without it that is made here, where the game gives none. Before a window opens, as the map's: making one
+// flushes it
+bool CommandList::EnsureHudImages(uint32_t w, uint32_t h, uint32_t pair, bool canMake)
 {
     if (hud_.failed) return false;
     if (hud_.w != w || hud_.h != h) ReleaseHudImages();
@@ -932,19 +943,32 @@ bool CommandList::EnsureHudImages(uint32_t w, uint32_t h, uint32_t pair)
     if (ok && given && hud_.watched != pair) {
         hud_.watched = pair;
         const auto& watch = hud_.watch;
-        if (hud_.watch.Pair(hud_.counted, tilesX * tilesY))
+        if (hud_.watch.Pair(hud_.counted, tilesX * tilesY, /*matched=*/false, device_->IsCleanerUiAlone()) && (!watch.Refused() || std::has_single_bit(watch.Refusals())))
             Log("cleaner_ui_image {\"state\":\"%s\",\"differs\":%u,\"as_frame_before\":%u,\"as_frame_after\":%u,\"with_the_scene\":%u}",
                 HudTier::CleanerUiByName(watch.By()), watch.Share(), watch.Late(), watch.Early(), watch.Along());
     }
-    hud_.by = ok && given ? hud_.watch.By() : HudTier::CleanerUiBy::Itself;
-    hud_.byImage = ok && given && hud_.watch.Use();
+    // Where the game's picture is the only way, looking at one that wasn't of use goes the same way as using it: nothing is cleaned by it
+    const bool alone = device_->IsCleanerUiAlone();
+    hud_.byImage = ok && given && (hud_.watch.Use() || (alone && hud_.watch.Look()));
+    hud_.nothing = ok && alone && !hud_.byImage;
+    hud_.by = hud_.nothing || (alone && !hud_.watch.Use()) ? HudTier::CleanerUiBy::HudlessTurnedDown :
+        ok && given ? hud_.watch.By() : HudTier::CleanerUiBy::Itself;
     hud_.look = ok && given && !hud_.byImage && hud_.watch.Look();
-    if (ok && !hud_.byImage && !hud_.scenes) {
+    if (ok && !hud_.byImage && !hud_.nothing && !hud_.scenes) {
         for (uint32_t i = 0; i < 2u && ok; ++i)
             ok = make(hud_.masks[i], 2u, DXGI_FORMAT_R8G8_UNORM) && make(hud_.wides[i], 4u, DXGI_FORMAT_R8G8_UNORM) &&
                  make(hud_.ways[i], 16u, DXGI_FORMAT_R8G8_UNORM) && make(hud_.layers[i], 1u, DXGI_FORMAT_R16G16B16A16_FLOAT);
         ok = ok && make(hud_.tiles, 16u, DXGI_FORMAT_R8_UNORM) && make(hud_.scenes, 1u, DXGI_FORMAT_R32_UINT);
     }
+    if (ok && canMake && hud_.scenes && !hud_.madeLists) {
+        // The frames as whole numbers, which every GPU can write: a pass reads what it writes. The others see them as RGB10A2
+        for (uint32_t i = 0; i < 2u && ok; ++i)
+            ok = make(hud_.mades[i], 1u, DXGI_FORMAT_R32_UINT) && make(hud_.madeTiles[i], 16u, DXGI_FORMAT_R8G8_UNORM) &&
+                 make(hud_.madeSmalls[i], 4u, DXGI_FORMAT_R8_UNORM);
+        if (ok) hud_.madeLists = MakeStorageBuffer(VulkanPolicy::DeltaHudListsBytes(w, h), /*indirect=*/true);
+        ok = hud_.madeLists != nullptr;
+    }
+    hud_.made = ok && canMake && !hud_.byImage && !hud_.nothing;
     if (!ok) {
         Log("sharp_hud: no memory for Cleaner UI's images (%ux%u)", w, h);
         ReleaseHudImages();
@@ -969,6 +993,7 @@ void CommandList::ResetHudLists()
     uint32_t start[VulkanPolicy::kHudLists][4];
     for (auto& list : start) memcpy(list, VulkanPolicy::kHudListStart, sizeof(list));
     device_->vk().vkCmdUpdateBuffer(buffer_, hud_.lists->buffer(), 0, sizeof(start), start);
+    if (hud_.made) device_->vk().vkCmdUpdateBuffer(buffer_, hud_.madeLists->buffer(), 0, sizeof(start), start);
     MarkSkipperUnknown();
 }
 
@@ -1121,7 +1146,7 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
 
     // Cleaner UI's images as well: without them the composition goes without it
     if (useMap && device_->CleanerUiPair() != 0u && device_->IsCleanerUiReady())
-        EnsureHudImages(rd.push[38], rd.push[39], device_->CleanerUiPair());
+        EnsureHudImages(rd.push[38], rd.push[39], device_->CleanerUiPair(), device_->IsCleanerUiMade());
 
     if (!window_.Open(rd)) return false;
 
@@ -1481,7 +1506,7 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
 {
     using namespace VulkanPolicy;
     const uint32_t w = optWin_.warpW, h = optWin_.warpH;
-    if (!hud_.lists || hud_.w != w || hud_.h != h || !(hud_.byImage ? hud_.counts : hud_.scenes)) return false;
+    if (!hud_.lists || hud_.w != w || hud_.h != h || !(hud_.byImage ? hud_.counts : hud_.scenes) || (hud_.made && !hud_.madeLists)) return false;
     const uint32_t pair = device_->CleanerUiPair();
     const uint32_t now = firstOfPair ? hud_.current ^ 1u : hud_.current, before = now ^ 1u;
     const uint32_t bareNow = firstByImage ? hud_.bareCurrent ^ 1u : hud_.bareCurrent, bareBefore = bareNow ^ 1u;
@@ -1500,17 +1525,18 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
         to.resources[to.bindingCount++] = res;
         return true;
     };
-    const auto addLists = [&](ResolvedDispatch& to, bool write) {
+    const auto addListsOf = [&](Resource* lists, ResolvedDispatch& to, bool write) {
         if (to.bindingCount >= to.bindings.size()) return false;
         auto& bv = to.bindings[to.bindingCount];
         bv = {};
         bv.binding = 32;
         bv.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bv.isUav = write;
-        bv.buffer = {hud_.lists->buffer(), 0, hud_.lists->size()};
-        to.resources[to.bindingCount++] = hud_.lists;
+        bv.buffer = {lists->buffer(), 0, lists->size()};
+        to.resources[to.bindingCount++] = lists;
         return true;
     };
+    const auto addLists = [&](ResolvedDispatch& to, bool write) { return addListsOf(hud_.lists, to, write); };
     const auto share = [&](ResolvedDispatch& to, std::initializer_list<uint32_t> bindings) {
         for (const uint32_t b : bindings) {
             const int idx = FindBindingIndex(pool, b);
@@ -1521,6 +1547,9 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
         return true;
     };
     constexpr VkFormat kTwo = VK_FORMAT_R8G8_UNORM, kLayer = VK_FORMAT_R16G16B16A16_SFLOAT, kTile = VK_FORMAT_R8_UNORM;
+    constexpr VkFormat kMade = VK_FORMAT_A2B10G10R10_UNORM_PACK32, kWhole = VK_FORMAT_R32_UINT; // the made pictures, read and written
+    const bool byMade = hud_.made;
+    if (byMade && !variants.cleanerUiMade) return false; // another mode's pipelines, for a frame
     const auto addPictures = [&](ResolvedDispatch& to) { // the older frame without interface and the newer one
         for (uint32_t i = 0; i < 2u; ++i) {
             Resource* picture = device_->CleanerUiImage(i);
@@ -1532,7 +1561,7 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
     if (!hud_.passes) hud_.passes = std::make_unique<OpticalWindow::HudPasses>();
     auto& passes = *hud_.passes;
     passes.hasMask = passes.hasBare = false;
-    passes.passCount = passes.composeCount = 0;
+    passes.frameCount = passes.passCount = passes.composeCount = 0;
     const bool remembered = firstOfPair && OpticalD3d12Policy::HudHistoryValid(pair, hud_.pair, true, true);
     // What a pass reads and writes, before it goes into its place
     ResolvedDispatch use{};
@@ -1576,8 +1605,8 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
     if (firstByImage && hud_.byImage) {
         // How far the interface that moves went: roughly, to a part of a pixel, and by the tiles around
         auto& coarse = passes.passes[passes.passCount++];
-        if (!addLists(use, false) || !addImage(use, 8, hud_.smalls[bareBefore], kTile, false) || !addImage(use, 9, hud_.smalls[bareNow], kTile, false) ||
-            !addImage(use, 64, hud_.sways[0], kLayer, true) || !finishByImage(coarse, kSwayCoarse, 0u, 0u))
+        if (!share(use, {27u, 28u}) || !addLists(use, false) || !addImage(use, 8, hud_.smalls[bareBefore], kTile, false) ||
+            !addImage(use, 9, hud_.smalls[bareNow], kTile, false) || !addImage(use, 64, hud_.sways[0], kLayer, true) || !finishByImage(coarse, kSwayCoarse, 0u, 0u))
             return false;
         ofTrials(coarse);
         auto& fine = passes.passes[passes.passCount++];
@@ -1599,6 +1628,21 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
             !finish(passes.mask, kHudMask, tilesX, tilesY))
             return false;
         passes.hasMask = true;
+        if (byMade) {
+            // The newer frame as it is, and the older one if there isn't one made with the pair right before
+            const bool older = !remembered || hud_.madePair != hud_.pair;
+            for (uint32_t i = 0; i < (older ? 2u : 1u); ++i) {
+                const int from = FindBindingIndex(pool, i ? 20u : 21u);
+                if (from < 0) return false;
+                use.bindings[0] = pool.bindings[from];
+                use.bindings[0].binding = 21; // the one to copy
+                use.resources[0] = pool.resources[from];
+                use.bindingCount = 1;
+                if (!addImage(use, 64, hud_.mades[i ? before : now], kWhole, true) ||
+                    !finish(passes.frames[passes.frameCount++], kHudMadeRaw, DeltaHudGroups(w, 8u), DeltaHudGroups(h, 8u)))
+                    return false;
+            }
+        }
         if (!share(use, {192u}) || !addLists(use, true) ||
             !addImage(use, 8, hud_.wides[before], kTwo, false) || !addImage(use, 11, hud_.ways[before], kTwo, false) ||
             !addImage(use, 13, hud_.masks[now], kTwo, false) || !addImage(use, 64, hud_.wides[now], kTwo, true) ||
@@ -1616,8 +1660,29 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
             !addImage(use, 15, hud_.masks[now], kTwo, false) || !addImage(use, 80, hud_.ways[now], kTwo, true) ||
             !addImage(use, 97, hud_.scenes, VK_FORMAT_R32_UINT, true) || !finish(layer, kHudLayer, 0u, 0u))
             return false;
-        layer.indirect = hud_.lists->buffer();
-        layer.indirectOffset = DeltaHudListAt(kHudListTrial);
+        ofTrials(layer);
+        if (byMade) {
+            // The interface off the newer frame, and then off the older one by what is known now
+            for (uint32_t i = 0; i < (remembered ? 2u : 1u); ++i) {
+                auto& made = passes.passes[passes.passCount++];
+                const uint32_t to = i ? before : now;
+                if (!share(use, {20u, 21u, 29u, 192u}) || !addLists(use, false) || (i && !addImage(use, 8, hud_.layers[before], kLayer, false)) ||
+                    !addImage(use, 9, hud_.layers[now], kLayer, false) || !addImage(use, 10, hud_.mades[to ^ 1u], kMade, false) ||
+                    !addImage(use, 15, hud_.masks[now], kTwo, false) || !addImage(use, 64, hud_.mades[to], kWhole, true) ||
+                    !addImage(use, 97, hud_.scenes, VK_FORMAT_R32_UINT, true) || !finish(made, i ? kHudMadeOlder : kHudMade, 0u, 0u))
+                    return false;
+                ofTrials(made);
+            }
+            // The tiles where the frames aren't as the ones without it
+            auto& found = passes.passes[passes.passCount++];
+            if (!share(use, {20u, 21u, 192u}) || !addListsOf(hud_.madeLists, use, true) || !addImage(use, 2, hud_.ways[now], kTwo, false) ||
+                !addImage(use, 3, hud_.mades[before], kMade, false) || !addImage(use, 4, hud_.mades[now], kMade, false) ||
+                !addImage(use, 11, hud_.madeTiles[before], kTwo, false) || !addImage(use, 64, hud_.madeTiles[now], kTwo, true) ||
+                !addImage(use, 80, hud_.madeSmalls[now], kTile, true) || !finish(found, kHudBareMade, tilesX, tilesY))
+                return false;
+            found.push[0] = 2u * now;
+            found.push[1] = 4u; // they are known to be of use
+        }
     }
     // Which tiles each composition of this frame gets
     if (hud_.byImage) {
@@ -1627,6 +1692,19 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
             !finishByImage(passes.passes[passes.passCount++], kHudTilesBare, DeltaHudGroups(tilesX, 8u), DeltaHudGroups(tilesY, 8u)))
             return false;
         if (!addPictures(pool) || !addImage(pool, 13, hud_.sways[0], kLayer, false) || !addLists(pool, false)) return false;
+    } else if (byMade) {
+        // Nothing of it sways: none of the tiles is in the mask's list, and there's nothing in the image that would say how far
+        auto& tiles = passes.passes[passes.passCount++];
+        if (!share(use, {17u, 27u, 28u, 192u}) || !addListsOf(hud_.madeLists, use, true) || !addImage(use, 8, hud_.madeSmalls[before], kTile, false) ||
+            !addImage(use, 9, hud_.madeSmalls[now], kTile, false) || !addImage(use, 13, hud_.madeTiles[before], kTwo, false) ||
+            !addImage(use, 15, hud_.madeTiles[now], kTwo, false) ||
+            !finish(tiles, kHudTilesBare, DeltaHudGroups(tilesX, 8u), DeltaHudGroups(tilesY, 8u)))
+            return false;
+        tiles.push[0] = 2u * now;
+        tiles.push[1] = 4u;
+        if (!addImage(pool, 3, hud_.mades[before], kMade, false) || !addImage(pool, 4, hud_.mades[now], kMade, false) ||
+            !addListsOf(hud_.madeLists, pool, false))
+            return false;
     } else {
         if (!share(use, {17u, 27u, 192u}) || !addLists(use, true) ||
             !addImage(use, 11, hud_.ways[now], kTwo, false) || !addImage(use, 15, hud_.tiles, kTile, false) ||
@@ -1636,15 +1714,16 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
             !addImage(pool, 4, hud_.layers[now], kLayer, false) || !addImage(pool, 13, hud_.masks[now], kTwo, false) || !addLists(pool, false))
             return false;
     }
-    // By the pictures, the mask's list are the tiles that interface goes through on its way, and the layer's the ones where it stays
+    // By the game's pictures, the mask's list are the tiles that interface goes through on its way, and the layer's the ones where it stays
     for (const auto [pipe, list] : {std::pair{&plain, uint32_t(kHudListPlain)},
                                     std::pair{hud_.byImage ? &variants.sharpHud[kQuadsSway] : &masked, uint32_t(kHudListMask)},
-                                    std::pair{&variants.sharpHud[hud_.byImage ? kQuadsBare : kQuadsLayer], uint32_t(kHudListLayer)}}) {
+                                    std::pair{&variants.sharpHud[hud_.byImage ? kQuadsBare : byMade ? kQuadsMade : kQuadsLayer], uint32_t(kHudListLayer)}}) {
+        if (byMade && list == kHudListMask) continue;
         auto& c = passes.compositions[passes.composeCount++];
         if (!FillFrom(c, *pipe, pool)) return false;
         memcpy(c.push.data(), composition.push.data(), c.pushBytes);
         c.x = c.y = c.z = 0u;
-        c.indirect = hud_.lists->buffer();
+        c.indirect = (byMade ? hud_.madeLists : hud_.lists)->buffer();
         c.indirectOffset = DeltaHudListAt(list);
         c.programKey = composition.programKey;
         c.stampKind = composition.stampKind;
@@ -1816,13 +1895,14 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
     const bool hdr = (warpWords[48] == 1u);
     const char* composeMode = "pixels";
     bool useColMap = false;
-    bool sharp = false, cleanerUi = false, firstOfPair = false, firstByImage = false, byQuads = false;
+    bool sharp = false, cleanerUi = false, firstOfPair = false, firstByImage = false, byQuads = false, nothing = false;
     // XeFG has the interface, by what the game gives. It doesn't once Cleaner UI has it, and then the composition is one that this goes in
     const bool ownInterface = VulkanPolicy::OpticalComposeOwnInterface(rd.push[14]);
     const uint32_t uiPair = device_->CleanerUiPair();
     const char* sharpReason = "no_map";
     const char* cleanerUiReason = "no_map";
     xvk_columns::KnownGrid learnedGrid{};
+    bool turned = false; // the pair goes along the camera's turn
 
     if (useMap) {
         VkMemoryBarrier2 mapBar{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
@@ -1887,6 +1967,9 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
                 return false;
         }
 
+        // How the camera turned, for the warp and the composition alike: 0 unless both are the ones that know what to do with it
+        const uint32_t turn = warpVar->turns && compVar->turns && !device_->opticalForceRounded() ? CurvedFrames::Word() : 0u;
+
         // 2) DeltaWarpMap / DeltaWarpMapHdr
         const auto& mwPipe = hdr ? warpVar->mapWarpHdr : warpVar->mapWarp;
         rep.warp.pipeline = mwPipe.pipeline;
@@ -1898,6 +1981,8 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         rep.warp.constantsParameter = -1;
         VulkanPolicy::PackMapWarpConstants(warpWords, rep.warp.push.data());
         if (mode.model16) VulkanPolicy::PackFlowMapReader(warpWords, rep.warp.push.data() + 8, rep.warp.push.data() + 12);
+        rep.warp.push[15] = turn;
+        turned = turn != 0u;
         for (uint32_t b : {2u, 3u, 4u, 64u, 130u, 131u, 132u}) {
             if (!copyFrom(rep.warp, origWarp, b, b)) return false;
         }
@@ -1923,6 +2008,8 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
             origWarp.bindings[iSplat].buffer.range < VulkanPolicy::SharpSplatBytes(origWarp.push.data(), false) ? "splat" : "ok";
         sharp = std::string_view(sharpReason) == "ok";
         cleanerUiReason = !uiPair ? "off" : !compVar->cleanerUiReady ? "restart_needed" : !quadOk ? "not_quads" : "ok";
+        nothing = std::string_view(cleanerUiReason) == "ok" && hud_.nothing;
+        if (nothing) cleanerUiReason = "nothing_cleaned";
         cleanerUi = std::string_view(cleanerUiReason) == "ok";
         const PipelineState::OpticalPipeline* cPipe = &compVar->composeMap;
         uint32_t cx = rd.x, cy = rd.y;
@@ -1951,6 +2038,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
             if (own) VulkanPolicy::PackDeltaCompositionConstants(rd.push.data(), warpWords, to);
             else VulkanPolicy::PackOpticalComposeMapConstants(rd.push.data(), warpWords, to);
             if (mode.model16) VulkanPolicy::PackFlowMapReader(warpWords, to + 24, to + 28);
+            to[31] = turn; // Cleaner UI's own passes have the pair's stamp there
         };
         packComposition(isQuads && mode.model16, rep.compose.push.data());
         for (uint32_t b : {0u, 5u, 6u, 7u, 11u, 12u, 64u}) {
@@ -1981,6 +2069,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
             VulkanPolicy::OpticalComposeQuadGroups(rd.x, rd.y, own.x, own.y);
             packComposition(true, own.push.data());
             if (sharp) VulkanPolicy::SetSharpSplat(origWarp.push.data(), useColMap, own.push.data());
+            if (sharp) own.push[2] = compVar->turns ? StillShadows::Word() : 0u;
             if (sharp && mode.full) VulkanPolicy::SetSharpJitter(origWarp.push.data(), own.push.data());
             own.splatLayout = sharp && useColMap ? xvk_columns::SplatLayout::Columns : xvk_columns::SplatLayout::Stock;
             const uint32_t columns = useColMap ? 1u : 0u;
@@ -2082,13 +2171,14 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         hud_.remembered = OpticalD3d12Policy::HudHistoryValid(uiPair, hud_.pair, true, true);
         hud_.current ^= 1u;
         hud_.pair = uiPair;
+        if (hud_.made) hud_.madePair = uiPair;
     }
     if (cleanerUi && firstByImage) {
         hud_.bareCurrent ^= 1u;
         hud_.barePair = uiPair;
     }
-    device_->NoteSharpHud(sharp, cleanerUi, hud_.byImage ? hud_.by == HudTier::CleanerUiBy::Hudless : hud_.remembered, hud_.by, byQuads || ownInterface,
-                          sharpReason, cleanerUiReason);
+    device_->NoteSharpHud(sharp, cleanerUi, hud_.byImage ? HudTier::GoesByHudless(hud_.by) : hud_.remembered, hud_.by, byQuads || ownInterface,
+                          sharpReason, cleanerUiReason, nothing);
     if (useColMap) {
         colTracker_.OnColumnsConsumed();
     }
@@ -2104,6 +2194,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
     constantsDirty_ = 0xFFFFu;
     device_->MarkOpticalStaleImages(staleImages);
     device_->NoteOpticalCommit(useMap, composeMode, hdr, commitW, commitH, stepCount, commitProgram);
+    if (turned) CurvedFrames::Count();
     return true;
 }
 
@@ -2618,7 +2709,7 @@ bool ReadVulkanDotVariant(ID3D12Device* device, const char* variantName,
 
 } // namespace
 
-bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept
+bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t model) noexcept
 {
     auto* own = Own<CommandList>(list);
     if (!own || !own->ownerDevice()) return false;
@@ -2642,6 +2733,7 @@ bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept
     xefg_dp4a_port::RunConfig cfg{};
     cfg.backend = xefg_network_port::NetworkPortBackend::DotProduct;
     cfg.dotWaveSize = waveSize;
+    cfg.model = model;
     cfg.vulkan = true;
     if (xefg_dp4a_port::HasFailedVulkanFastVariant())
         dev->DisableFastNetworksPipelineFailed();

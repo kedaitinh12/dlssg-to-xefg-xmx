@@ -212,54 +212,14 @@ jobs:
       #   wmma\amd_ext_rdna3  AMD driver ext, RDNA 3 layout (17 layers + self-test, cs_6_6)
       #   wmma\linalg         SM 6.10 LinAlg Wave64 (17 layers, cs_6_10, needs DXC 1.10.2611 and Agility SDK 1.621 at runtime)
       # Each set is all-or-nothing: an incomplete folder is removed so the runtime never sees a partial set.
-      - name: Download DXC 1.10 (SM 6.10) for the LinAlg & W1b payloads
+      # The package gets the DXIL that this run makes of the HLSL, and the job "DXIL of Delta-FG's shaders" tests the same: after a change of a
+      # shader nobody has to carry files into the repository first. The committed ones are for builds without DXC 1.10
+      - name: DXC 1.10 (SM 6.10), and Delta-FG's DXIL from HLSL
         id: dxc110
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $headers = @{ "User-Agent" = "dlssg-to-xefg-ci" }
-          if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $env:GH_TOKEN" }
-          $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/microsoft/DirectXShaderCompiler/releases?per_page=15" -Headers $headers
-          $rel = $releases | Where-Object { $_.tag_name -like "v1.10.2611*" } | Select-Object -First 1
-          if (-not $rel) { throw "DXC v1.10.2611 release not found" }
-          $asset = $rel.assets | Where-Object { $_.name -match "^dxc_.*\.zip$" -and $_.name -notmatch "arm64" } | Select-Object -First 1
-          if (-not $asset) { throw "No Windows x64 dxc zip in $($rel.tag_name)" }
-          $zip = Join-Path $env:RUNNER_TEMP "dxc110.zip"
-          $dir = Join-Path $env:RUNNER_TEMP "dxc110"
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -Headers $headers
-          Expand-Archive -Path $zip -DestinationPath $dir -Force
-          $exe = Get-ChildItem $dir -Recurse -Filter dxc.exe | Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $exe) { throw "dxc.exe not found in $($asset.name)" }
-          $dxilDll = Join-Path (Split-Path $exe -Parent) "dxil.dll"
-          if (-not (Test-Path -LiteralPath $dxilDll -PathType Leaf)) { throw "dxil.dll not found next to $exe" }
-          Write-Host "DXC $($rel.tag_name): $exe"
-          "exe=$exe" >> $env:GITHUB_OUTPUT
-
-      # The package gets the DXIL that this run makes of the HLSL, and the checks further down run on the same bytes: after a change
-      # of a shader nobody has to carry files into the repository first. The committed ones are for builds without DXC 1.10
-      - name: Build Delta-FG's DXIL from HLSL (DXC 1.10.2611)
-        id: delta_dxil
-        shell: pwsh
-        env:
-          DXC110: ${{ steps.dxc110.outputs.exe }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          foreach ($set in "--build-dxil", "--build-warp-variants-dxil", "--build-d3d12-optical", "--build-d3d12-column-sharp", "--build-d3d12-tier4", "--build-d3d12-wave32", "--build-d3d12-networks") {
-            python tools/BuildDeltaWarp.py $set --dxc $env:DXC110
-            if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py $set failed" }
-          }
-          $older = @(git status --porcelain -- third_party/delta_fg | Where-Object { $_ -match '\.dxil$' })
-          if ($LASTEXITCODE -ne 0) { throw "git status failed" }
-          if ($older.Count) {
-            "changed=true" >> $env:GITHUB_OUTPUT
-            $older | ForEach-Object { Write-Host "  $_" }
-            Write-Host "$($older.Count) DXIL files are missing from third_party/delta_fg or older than their HLSL. The package has this run's. Artifact 'delta-fg-dxil' has them with their manifest, for builds without DXC 1.10."
-          }
+        uses: ./.github/actions/delta-fg-dxil
 
       - name: Upload the DXIL that the repository doesn't have
-        if: steps.delta_dxil.outputs.changed == 'true'
+        if: steps.dxc110.outputs.changed == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: delta-fg-dxil
@@ -494,10 +454,17 @@ jobs:
               "DeltaQuadsSway.spv",
               "DeltaHudTiles16Bare.spv",
               "DeltaQuads16Bare.spv",
-              "DeltaQuads16Sway.spv"
+              "DeltaQuads16Sway.spv",
+              "DeltaHudMadeRaw.spv",
+              "DeltaHudMade.spv",
+              "DeltaHudMadeOlder.spv",
+              "DeltaHudBareMade.spv",
+              "DeltaQuadsMade.spv",
+              "DeltaQuads16Made.spv"
             )) {
               Copy-Item (Join-Path $deltaSrc $optSpv) $deltaDst -Force
             }
+            Copy-Item (Join-Path $deltaSrc "*Turn.spv") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "DeltaWarp4d0dee8a.dxil") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "manifest.json") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "LICENSE") $deltaDst -Force
@@ -576,6 +543,11 @@ jobs:
               "D12HudTilesBare.dxil",
               "D12ComposeQuadsBare.dxil",
               "D12ComposeQuadsSway.dxil",
+              "D12HudMadeRaw.dxil",
+              "D12HudMade.dxil",
+              "D12HudMadeOlder.dxil",
+              "D12HudBareMade.dxil",
+              "D12ComposeQuadsMade.dxil",
               "D12SharpQuadsW32.dxil",
               "D12SharpQuadsHudlessW32.dxil",
               "D12SharpQuadsListW32.dxil",
@@ -706,7 +678,7 @@ jobs:
           $sdkRoot = Join-Path $env:RUNNER_TEMP "vulkansdk-$ver"
           $url = "https://sdk.lunarg.com/sdk/download/$ver/windows/VulkanSDK-$ver-Installer.exe"
           Write-Host "Downloading Vulkan SDK $ver for spirv-opt / spirv-val..."
-          Invoke-WebRequest -Uri $url -OutFile $installer
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 -Uri $url -OutFile $installer
           & $installer --root $sdkRoot --accept-licenses --default-answer --confirm-command install | Out-Host
           if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK installer failed (exit code $LASTEXITCODE)" }
           New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
@@ -761,6 +733,323 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Push-Location obj\tailjump_test
           try { .\host_tailjump_test.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } finally { Pop-Location }
+
+      # The checks of the DXIL run beside this job, on files made by the same DXC from the same HLSL
+      - name: All of Delta-FG's shaders are in the package
+        shell: pwsh
+        run: |
+          $wrong = @(Get-ChildItem third_party\delta_fg\* -Include *.spv, *.dxil | Where-Object {
+            $packaged = "bin\Release\xefg_mfg_programs\$(if ($_.Extension -eq '.spv') { 'vulkan\' })delta_fg\$($_.Name)"
+            -not (Test-Path -LiteralPath $packaged -PathType Leaf) -or (Get-FileHash $packaged).Hash -ne (Get-FileHash $_.FullName).Hash
+          } | ForEach-Object Name)
+          if ($wrong.Count) { throw "Missing from the package, or other files: $($wrong -join ', ')" }
+
+      - name: Resolve crash offsets
+        if: hashFiles('tools/crash_offsets.txt') != ''
+        shell: pwsh
+        run: |
+          $map = "bin\Release\dlssg_to_xefg_intel_is_better.map"
+          if (-not (Test-Path $map)) { Write-Host "no map"; exit 0 }
+          $base = [Convert]::ToUInt64("180000000", 16)
+          $syms = foreach ($line in Get-Content $map) {
+            $c = $line.Trim() -split '\s+'
+            if ($c.Count -ge 3 -and $c[0] -match '^[0-9a-fA-F]{4}:[0-9a-fA-F]{8}$' -and $c[2] -match '^[0-9a-fA-F]{16}$') {
+              $va = [Convert]::ToUInt64($c[2], 16)
+              if ($va -ge $base) { [pscustomobject]@{ Rva = $va - $base; Name = $c[1]; Obj = $c[-1] } }
+            }
+          }
+          $syms = $syms | Sort-Object Rva
+          foreach ($line in Get-Content tools\crash_offsets.txt) {
+            if ($line -notmatch '^\s*0x([0-9a-fA-F]+)') { continue }
+            $rva = [Convert]::ToUInt64($Matches[1], 16)
+            $hit = $syms | Where-Object { $_.Rva -le $rva } | Select-Object -Last 1
+            if ($hit) { Write-Host ("crash_offset 0x{0:X} = {1}+0x{2:X} ({3})" -f $rva, $hit.Name, ($rva - $hit.Rva), $hit.Obj) }
+            else { Write-Host ("crash_offset 0x{0:X} = ?" -f $rva) }
+          }
+
+      - name: Stage
+        shell: pwsh
+        run: |
+          $dlssg = Join-Path $PWD "staging\custom\XeMFG XMX\dlssg"
+          $programs = Join-Path $dlssg "xefg_mfg_programs"
+          New-Item -ItemType Directory -Path $programs -Force | Out-Null
+
+          Copy-Item bin\Release\dlssg_to_xefg_intel_is_better.dll $dlssg
+          # Dedicated lightweight early loader for Vulkan games (supports renamed custom folders & DLLs).
+          New-Item -ItemType Directory -Path staging\plugins -Force | Out-Null
+          Copy-Item bin\Release\dlssg_to_xefg_loader.asi staging\plugins\dlssg_to_xefg_loader.asi
+          Copy-Item docs\OPTISCALER_BUILD_VI.md staging\README-VI.md
+          if (Test-Path third_party\libxess_fg.dll) {
+            Copy-Item third_party\libxess_fg.dll staging\libxess_fg.dll
+          }
+          Copy-Item bin\Release\xefg_mfg_programs\* $programs -Recurse
+
+          # Frame generation without OptiScaler goes into the game's folder, so it has one of its own here
+          $alone = (New-Item -ItemType Directory -Path staging\standalone -Force).FullName
+          foreach ($file in "bin\Release\XeMFG-Standalone64.asi", "bin\Release\XeMFG-Standalone32.asi", "bin\Release\XeMFG-Host.exe",
+              "src\standalone\XeMFG-Standalone.ini", "docs\STANDALONE.md") {
+            if (-not (Test-Path $file)) { throw "The standalone is incomplete: $file" }
+            Copy-Item $file $alone
+          }
+
+          if ($env:GITHUB_REF -in @('refs/heads/test/wmma-pf0-ab','refs/heads/test/o1a-overlap')) {
+            . ./tools/Sha256Helper.ps1
+            Copy-Item tools/dlssg_to_xefg_ab.txt.example $dlssg
+            foreach ($backend in @('amd_ext','amd_ext_rdna3','amd_ext_pf0','amd_ext_rdna3_pf0')) {
+              $dir = Join-Path $programs "wmma/$backend"
+              $rows = @(Import-Csv (Join-Path $dir 'wmma_layers.tsv') -Delimiter "`t")
+              if (@($rows.program | Sort-Object -Unique).Count -ne 17) { throw "Incomplete payload $backend" }
+              foreach ($row in $rows) {
+                $blob = Join-Path $dir "$($row.program).dxil"
+                if ((Get-FileSha256Hex $blob) -ne $row.sha256) { throw "Invalid shader $blob" }
+              }
+              Write-Host "Validated $backend (17 programs)"
+            }
+          }
+
+          # The licenses a binary distribution has to carry: this project's, MFG-Unlocker's (its code is in the dll), MinHook's
+          Copy-Item LICENSE (Join-Path $dlssg "LICENSE")
+          Copy-Item NOTICE.md $dlssg
+          Copy-Item src\vulkan\LICENSE-MFG-Unlocker.txt $dlssg
+          Copy-Item third_party\scene_feed\LICENSE-MFG-Unlock (Join-Path $dlssg "LICENSE-MFG-Unlock.txt")
+          Copy-Item third_party\minhook\LICENSE.txt (Join-Path $dlssg "LICENSE-MinHook.txt")
+          Copy-Item third_party\fsr1\LICENSE.txt (Join-Path $dlssg "LICENSE-FSR1.txt")
+          Copy-Item third_party\imgui\LICENSE.txt (Join-Path $dlssg "LICENSE-DearImGui.txt")
+
+          $needed = @("programs.tsv", "LICENSE", "xefg_cuda_layers.fatbin")
+          if ("${{ steps.cuda_rebuild.outputs.rebuilt }}" -eq "true") { $needed += "xefg_cuda_chain.fatbin" }
+          foreach ($name in $needed) {
+            if (-not (Test-Path (Join-Path $programs $name))) { throw "$name is missing from the XeFG MFG program set" }
+          }
+
+          $models = "none"
+          if ("${{ steps.models.outputs.source }}" -ne "none") {
+            foreach ($name in "programs.tsv", "SOURCE.txt", "LICENSE", "7400.spv", "7482.spv") {
+              if (-not (Test-Path (Join-Path $programs "vulkan\$name"))) { throw "$name is missing from the Vulkan models" }
+            }
+            $models = (Get-Content (Join-Path $programs "vulkan\SOURCE.txt") -TotalCount 1)
+          }
+
+          python tools/CheckXeFgWmma.py (Join-Path $programs "wmma")
+          if ($LASTEXITCODE -ne 0) { throw "Staged D3D12 WMMA payload is invalid" }
+          python tools/CheckXeFgCoopMat.py (Join-Path $programs "vulkan/coopmat")
+          if ($LASTEXITCODE -ne 0) { throw "Staged cooperative-matrix payload is invalid" }
+
+          @(
+            "### dlssg-to-xefg build ${{ github.run_number }}",
+            "",
+            "- Vulkan runtime: built in, Vulkan headers VK_HEADER_VERSION ${{ steps.vulkan.outputs.version }}",
+            "- Vulkan models: $models",
+            "- Routes built in: XMX (native), XMX Port (DP4a INT8), CUDA Tensor Cores (sm_75/86/89/120 + compute_86 PTX, rebuilt=${{ steps.cuda_rebuild.outputs.rebuilt }}), AMD WMMA INT8 (D3D12 cs_6_6 & Vulkan VK_KHR_cooperative_matrix)",
+            "- Artifact: ``custom\XeMFG XMX\dlssg\dlssg_to_xefg_intel_is_better.dll`` with ``xefg_mfg_programs`` beside it"
+          ) -join "`n" >> $env:GITHUB_STEP_SUMMARY
+
+          $inputsStamp = Join-Path $programs "wmma\.inputs.sha256"
+          if (Test-Path $inputsStamp) { Remove-Item $inputsStamp -Force }
+          Write-Host "=== xefg_mfg_programs SHA-256 ==="
+          Get-ChildItem $programs -Recurse -File | Where-Object { $_.Name -ne "build_id.txt" } | Sort-Object FullName | ForEach-Object {
+            $rel = $_.FullName.Substring($programs.Length + 1).Replace('\', '/')
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            Write-Host "$h  $rel"
+          }
+
+      - name: Cache extract tools (XeFgGraphProbe, XeFgLayerBench, Agility SDK)
+        id: extract_cache
+        uses: actions/cache@v5
+        with:
+          path: obj/Release/extract_tools_cache
+          key: extract-tools-agility1.621.0-${{ hashFiles('tools/XeFgGraphProbe.cpp', 'tools/linalg_bench/**', 'src/XeFG.cpp', 'src/MfgKernels.cpp', 'src/MfgPort/RuntimePayload.cpp', 'src/**/*.h') }}
+
+      - name: Extract tools (XeFgGraphProbe)
+        id: extract_tools
+        shell: pwsh
+        run: |
+          $extractRoot = "bin\Release\xefg_extract"
+          New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
+          $extCache = "obj\Release\extract_tools_cache"
+
+          if ("${{ steps.extract_cache.outputs.cache-hit }}" -eq "true" -and
+              (Test-Path (Join-Path $extCache "xefg_graph_probe.exe")) -and
+              (Test-Path (Join-Path $extCache "xefg_layer_bench.exe")) -and
+              (Test-Path (Join-Path $extCache "D3D12\D3D12Core.dll"))) {
+            Write-Host "Restored cached extract tools and Agility SDK."
+            Copy-Item (Join-Path $extCache "xefg_graph_probe.exe") $extractRoot -Force
+            Copy-Item (Join-Path $extCache "xefg_layer_bench.exe") $extractRoot -Force
+            Copy-Item (Join-Path $extCache "D3D12") $extractRoot -Recurse -Force
+          } else {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if (-not $vsPath) { throw "Visual Studio C++ x64 toolset not found" }
+            $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+
+            cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D UNICODE /D _UNICODE /I src tools\XeFgGraphProbe.cpp src\XeFG.cpp src\MfgKernels.cpp src\MfgPort\RuntimePayload.cpp d3d12.lib dxgi.lib bcrypt.lib /Fe:bin\Release\xefg_extract\xefg_graph_probe.exe"
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path "bin\Release\xefg_extract\xefg_graph_probe.exe")) {
+              throw "Failed to compile tools/XeFgGraphProbe.cpp"
+            }
+
+            cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D UNICODE /D _UNICODE /I src tools\linalg_bench\XeFgLayerBench.cpp d3d12.lib dxgi.lib /Fe:bin\Release\xefg_extract\xefg_layer_bench.exe"
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path "bin\Release\xefg_extract\xefg_layer_bench.exe")) {
+              throw "Failed to compile tools/linalg_bench/XeFgLayerBench.cpp"
+            }
+
+            # App-local runtime for the standalone layer bench (the game keeps its own D3D12 runtime).
+            $sdkZip = Join-Path $env:RUNNER_TEMP "agility-1.621.0.zip"
+            Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg" -OutFile $sdkZip
+            if ((Get-FileHash $sdkZip).Hash -ne "560fb6b1904812529fb505a71840674ec1f34bbe48fba47729170370cdaf0141") {
+              throw "Unexpected Agility SDK package hash"
+            }
+            $sdkDir = Join-Path $env:RUNNER_TEMP "agility-1.621.0"
+            Expand-Archive $sdkZip $sdkDir -Force
+            $runtime = New-Item -ItemType Directory -Force (Join-Path $extractRoot "D3D12")
+            Copy-Item "$sdkDir/build/native/bin/x64/D3D12Core.dll","$sdkDir/LICENSE.txt" -Destination $runtime.FullName
+
+            New-Item -ItemType Directory -Force -Path $extCache | Out-Null
+            Copy-Item (Join-Path $extractRoot "xefg_graph_probe.exe") $extCache -Force
+            Copy-Item (Join-Path $extractRoot "xefg_layer_bench.exe") $extCache -Force
+            Copy-Item (Join-Path $extractRoot "D3D12") $extCache -Recurse -Force
+          }
+
+          Copy-Item "tools\3_run_graph_probe.bat" (Join-Path $extractRoot "3_run_graph_probe.bat") -Force
+          Copy-Item "tools\4_run_layer_bench.bat" (Join-Path $extractRoot "4_run_layer_bench.bat") -Force
+          Copy-Item "tools\5_run_layer_verify.bat" (Join-Path $extractRoot "5_run_layer_verify.bat") -Force
+          Copy-Item "tools\run_all_extract.bat" (Join-Path $extractRoot "run_all_extract.bat") -Force
+          if (Test-Path "bin\Release\xefg_mfg_programs") {
+            Copy-Item "bin\Release\xefg_mfg_programs" (Join-Path $extractRoot "xefg_mfg_programs") -Recurse -Force
+          }
+          if (Test-Path "third_party\libxess_fg.dll") {
+            Copy-Item "third_party\libxess_fg.dll" (Join-Path $extractRoot "libxess_fg.dll") -Force
+          }
+          if (Test-Path "bin\Release\unet_chain_verify\xefg_unet_chain_verify.exe") {
+            Copy-Item "bin\Release\unet_chain_verify\xefg_unet_chain_verify.exe" (Join-Path $extractRoot "xefg_unet_chain_verify.exe") -Force
+          }
+          "built=true" >> $env:GITHUB_OUTPUT
+
+      - name: Verify tool binaries and zero ordinal imports
+        shell: pwsh
+        run: |
+          $requiredBins = @(
+            "bin\Release\dlssg_to_xefg_intel_is_better.dll",
+            "bin\Release\dlssg_to_xefg_loader.asi",
+            "bin\Release\XeMFG-Standalone64.asi",
+            "bin\Release\XeMFG-Standalone32.asi",
+            "bin\Release\XeMFG-Host.exe",
+            "bin\Release\xefg_extract\xefg_graph_probe.exe",
+            "bin\Release\xefg_extract\xefg_layer_bench.exe",
+            "bin\Release\unet_chain_verify\xefg_unet_chain_verify.exe"
+          )
+          foreach ($b in $requiredBins) {
+            if (-not (Test-Path $b)) { throw "Missing required build output: $b" }
+          }
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ x64 toolset not found" }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+
+          foreach ($b in $requiredBins) {
+            $imp = cmd /c "call `"$vcvars`" >nul && dumpbin /imports `"$b`""
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin /imports failed for $b" }
+            $inProtectedDll = $false
+            foreach ($line in $imp) {
+              if ($line -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') {
+                $dll = $Matches[1].ToLowerInvariant()
+                $inProtectedDll = ($dll -eq "d3d12.dll" -or $dll -eq "dxgi.dll" -or $dll -eq "dxgicore.dll")
+                continue
+              }
+              if ($inProtectedDll -and $line -match '\bOrdinal\b') {
+                # No shipped DLL/ASI or tool may import d3d12/dxgi by ordinal (breaks next to OptiScaler's dxgi.dll
+                # and on older d3d12.dll); tools resolve D3D12 exports at run time (tools/D3D12Dynamic.h).
+                throw "Ordinal import detected in $b ($dll): $($line.Trim())"
+              }
+            }
+            Write-Host "OK zero ordinal imports (d3d12/dxgi): $b"
+          }
+
+      - uses: actions/upload-artifact@v6
+        if: steps.unet_chain.outputs.built == 'true'
+        with:
+          name: xefg-unet-chain-verify-${{ github.run_number }}
+          path: bin/Release/unet_chain_verify
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v6
+        if: steps.extract_tools.outputs.built == 'true'
+        with:
+          name: xefg-extract-${{ github.run_number }}
+          path: bin/Release/xefg_extract
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Build v17r130 GPU test kit (probe.exe)
+        if: hashFiles('tools/v17r130_gpu_kit/preinit.cpp') != ''
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          $kitOut = "staging_v17r130_kit"
+          New-Item -ItemType Directory -Path $kitOut -Force | Out-Null
+          New-Item -ItemType Directory -Path obj\v17r130_probe -Force | Out-Null
+          cmd /c "call `"$vcvars`" && cl /nologo /std:c++20 /EHsc /W4 /O2 /MT /Isrc tools\v17r130_gpu_kit\preinit.cpp /Fo:obj\v17r130_probe\probe.obj /Fe:$kitOut\probe.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -Path "bin\Release\dlssg_to_xefg_intel_is_better.dll" -Destination $kitOut -Force
+          Copy-Item -Path "tools\v17r130_gpu_kit\run_probe.cmd","tools\v17r130_gpu_kit\capture_presentmon.cmd","tools\v17r130_gpu_kit\analyze_v17r130_run.py","tools\v17r130_gpu_kit\HUONG_DAN_DO_v17r130.md" -Destination $kitOut -Force
+
+      - uses: actions/upload-artifact@v6
+        if: hashFiles('staging_v17r130_kit/probe.exe') != ''
+        with:
+          name: v17r130-gpu-test-kit-${{ github.run_number }}
+          path: staging_v17r130_kit
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dlssg-to-xefg-${{ github.run_number }}
+          path: staging
+          if-no-files-found: error
+          retention-days: 30
+
+      # Symbols for the shipped dll: "Unhandled exception ... at dlssg_to_xefg_intel_is_better.dll+0x..." in a
+      # tester log maps to a function through these (llvm-pdbutil or the .map), without a minidump
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dlssg-to-xefg-symbols-${{ github.run_number }}
+          path: |
+            bin/Release/dlssg_to_xefg_intel_is_better.pdb
+            bin/Release/dlssg_to_xefg_intel_is_better.map
+          if-no-files-found: warn
+          retention-days: 90
+
+      # The build log has the compiler's own messages when something above failed
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: msbuild-log-${{ github.run_number }}
+          path: msbuild.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # What DXC makes of Delta-FG's HLSL, and the same shaders against XeFG's and upstream's on WARP
+  dxil:
+    name: DXIL of Delta-FG's shaders
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: DXC 1.10 (SM 6.10), and Delta-FG's DXIL from HLSL
+        id: dxc110
+        uses: ./.github/actions/delta-fg-dxil
+
+      # As the package has them
+      - name: The package's folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path bin\Release\xefg_mfg_programs\delta_fg -Force | Out-Null
+          Copy-Item third_party\delta_fg\*.dxil bin\Release\xefg_mfg_programs\delta_fg
 
       - name: Verify W1b DeltaWarp4d0dee8a.dxil (DXC 1.10.2611 + WARP debug-layer PSO)
         id: w1b_dxil
@@ -980,7 +1269,12 @@ jobs:
             @{ Out = "D12HudSwaySpread.dxil";     Src = "DeltaHudSway.hlsl";          Def = @("-DSPREAD") },
             @{ Out = "D12HudTilesBare.dxil";      Src = "DeltaHudTiles.hlsl";         Def = @("-DBARE") },
             @{ Out = "D12ComposeQuadsBare.dxil";  Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DLIST=2") },
-            @{ Out = "D12ComposeQuadsSway.dxil";  Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DSWAY", "-DLIST=1") }
+            @{ Out = "D12ComposeQuadsSway.dxil";  Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DSWAY", "-DLIST=1") },
+            @{ Out = "D12HudMadeRaw.dxil";        Src = "DeltaHudMade.hlsl";          Def = @("-DRAW") },
+            @{ Out = "D12HudMade.dxil";           Src = "DeltaHudMade.hlsl";          Def = @() },
+            @{ Out = "D12HudMadeOlder.dxil";      Src = "DeltaHudMade.hlsl";          Def = @("-DFIX") },
+            @{ Out = "D12HudBareMade.dxil";       Src = "DeltaHudBare.hlsl";          Def = @("-DMADE") },
+            @{ Out = "D12ComposeQuadsMade.dxil";  Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DMADE", "-DLIST=2") }
           )
           $other = @()
           foreach ($s in $shaders) {
@@ -1107,300 +1401,59 @@ jobs:
 
           if ($other.Count) { throw "The package has other files than the ones tested here: $($other -join ', ')" }
 
-      - name: Resolve crash offsets
-        if: hashFiles('tools/crash_offsets.txt') != ''
-        shell: pwsh
-        run: |
-          $map = "bin\Release\dlssg_to_xefg_intel_is_better.map"
-          if (-not (Test-Path $map)) { Write-Host "no map"; exit 0 }
-          $base = [Convert]::ToUInt64("180000000", 16)
-          $syms = foreach ($line in Get-Content $map) {
-            $c = $line.Trim() -split '\s+'
-            if ($c.Count -ge 3 -and $c[0] -match '^[0-9a-fA-F]{4}:[0-9a-fA-F]{8}$' -and $c[2] -match '^[0-9a-fA-F]{16}$') {
-              $va = [Convert]::ToUInt64($c[2], 16)
-              if ($va -ge $base) { [pscustomobject]@{ Rva = $va - $base; Name = $c[1]; Obj = $c[-1] } }
-            }
-          }
-          $syms = $syms | Sort-Object Rva
-          foreach ($line in Get-Content tools\crash_offsets.txt) {
-            if ($line -notmatch '^\s*0x([0-9a-fA-F]+)') { continue }
-            $rva = [Convert]::ToUInt64($Matches[1], 16)
-            $hit = $syms | Where-Object { $_.Rva -le $rva } | Select-Object -Last 1
-            if ($hit) { Write-Host ("crash_offset 0x{0:X} = {1}+0x{2:X} ({3})" -f $rva, $hit.Name, ($rva - $hit.Rva), $hit.Obj) }
-            else { Write-Host ("crash_offset 0x{0:X} = ?" -f $rva) }
-          }
+  # Beside the build, which it doesn't need
+  ngx:
+    name: DLSS dll and presets
+    runs-on: windows-latest
+    timeout-minutes: 15
 
-      - name: Stage
-        shell: pwsh
-        run: |
-          $dlssg = Join-Path $PWD "staging\custom\XeMFG XMX\dlssg"
-          $programs = Join-Path $dlssg "xefg_mfg_programs"
-          New-Item -ItemType Directory -Path $programs -Force | Out-Null
+    steps:
+      - uses: actions/checkout@v5
 
-          Copy-Item bin\Release\dlssg_to_xefg_intel_is_better.dll $dlssg
-          # Dedicated lightweight early loader for Vulkan games (supports renamed custom folders & DLLs).
-          New-Item -ItemType Directory -Path staging\plugins -Force | Out-Null
-          Copy-Item bin\Release\dlssg_to_xefg_loader.asi staging\plugins\dlssg_to_xefg_loader.asi
-          Copy-Item docs\OPTISCALER_BUILD_VI.md staging\README-VI.md
-          if (Test-Path third_party\libxess_fg.dll) {
-            Copy-Item third_party\libxess_fg.dll staging\libxess_fg.dll
-          }
-          Copy-Item bin\Release\xefg_mfg_programs\* $programs -Recurse
-
-          # Frame generation without OptiScaler goes into the game's folder, so it has one of its own here
-          $alone = (New-Item -ItemType Directory -Path staging\standalone -Force).FullName
-          foreach ($file in "bin\Release\XeMFG-Standalone64.asi", "bin\Release\XeMFG-Standalone32.asi", "bin\Release\XeMFG-Host.exe",
-              "src\standalone\XeMFG-Standalone.ini", "docs\STANDALONE.md") {
-            if (-not (Test-Path $file)) { throw "The standalone is incomplete: $file" }
-            Copy-Item $file $alone
-          }
-
-          if ($env:GITHUB_REF -in @('refs/heads/test/wmma-pf0-ab','refs/heads/test/o1a-overlap')) {
-            . ./tools/Sha256Helper.ps1
-            Copy-Item tools/dlssg_to_xefg_ab.txt.example $dlssg
-            foreach ($backend in @('amd_ext','amd_ext_rdna3','amd_ext_pf0','amd_ext_rdna3_pf0')) {
-              $dir = Join-Path $programs "wmma/$backend"
-              $rows = @(Import-Csv (Join-Path $dir 'wmma_layers.tsv') -Delimiter "`t")
-              if (@($rows.program | Sort-Object -Unique).Count -ne 17) { throw "Incomplete payload $backend" }
-              foreach ($row in $rows) {
-                $blob = Join-Path $dir "$($row.program).dxil"
-                if ((Get-FileSha256Hex $blob) -ne $row.sha256) { throw "Invalid shader $blob" }
-              }
-              Write-Host "Validated $backend (17 programs)"
-            }
-          }
-
-          # The licenses a binary distribution has to carry: this project's, MFG-Unlocker's (its code is in the dll), MinHook's
-          Copy-Item LICENSE (Join-Path $dlssg "LICENSE")
-          Copy-Item NOTICE.md $dlssg
-          Copy-Item src\vulkan\LICENSE-MFG-Unlocker.txt $dlssg
-          Copy-Item third_party\scene_feed\LICENSE-MFG-Unlock (Join-Path $dlssg "LICENSE-MFG-Unlock.txt")
-          Copy-Item third_party\minhook\LICENSE.txt (Join-Path $dlssg "LICENSE-MinHook.txt")
-          Copy-Item third_party\fsr1\LICENSE.txt (Join-Path $dlssg "LICENSE-FSR1.txt")
-          Copy-Item third_party\imgui\LICENSE.txt (Join-Path $dlssg "LICENSE-DearImGui.txt")
-
-          $needed = @("programs.tsv", "LICENSE", "xefg_cuda_layers.fatbin")
-          if ("${{ steps.cuda_rebuild.outputs.rebuilt }}" -eq "true") { $needed += "xefg_cuda_chain.fatbin" }
-          foreach ($name in $needed) {
-            if (-not (Test-Path (Join-Path $programs $name))) { throw "$name is missing from the XeFG MFG program set" }
-          }
-
-          $models = "none"
-          if ("${{ steps.models.outputs.source }}" -ne "none") {
-            foreach ($name in "programs.tsv", "SOURCE.txt", "LICENSE", "7400.spv", "7482.spv") {
-              if (-not (Test-Path (Join-Path $programs "vulkan\$name"))) { throw "$name is missing from the Vulkan models" }
-            }
-            $models = (Get-Content (Join-Path $programs "vulkan\SOURCE.txt") -TotalCount 1)
-          }
-
-          python tools/CheckXeFgWmma.py (Join-Path $programs "wmma")
-          if ($LASTEXITCODE -ne 0) { throw "Staged D3D12 WMMA payload is invalid" }
-          python tools/CheckXeFgCoopMat.py (Join-Path $programs "vulkan/coopmat")
-          if ($LASTEXITCODE -ne 0) { throw "Staged cooperative-matrix payload is invalid" }
-
-          @(
-            "### dlssg-to-xefg build ${{ github.run_number }}",
-            "",
-            "- Vulkan runtime: built in, Vulkan headers VK_HEADER_VERSION ${{ steps.vulkan.outputs.version }}",
-            "- Vulkan models: $models",
-            "- Routes built in: XMX (native), XMX Port (DP4a INT8), CUDA Tensor Cores (sm_75/86/89/120 + compute_86 PTX, rebuilt=${{ steps.cuda_rebuild.outputs.rebuilt }}), AMD WMMA INT8 (D3D12 cs_6_6 & Vulkan VK_KHR_cooperative_matrix)",
-            "- Artifact: ``custom\XeMFG XMX\dlssg\dlssg_to_xefg_intel_is_better.dll`` with ``xefg_mfg_programs`` beside it"
-          ) -join "`n" >> $env:GITHUB_STEP_SUMMARY
-
-          $inputsStamp = Join-Path $programs "wmma\.inputs.sha256"
-          if (Test-Path $inputsStamp) { Remove-Item $inputsStamp -Force }
-          Write-Host "=== xefg_mfg_programs SHA-256 ==="
-          Get-ChildItem $programs -Recurse -File | Where-Object { $_.Name -ne "build_id.txt" } | Sort-Object FullName | ForEach-Object {
-            $rel = $_.FullName.Substring($programs.Length + 1).Replace('\', '/')
-            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            Write-Host "$h  $rel"
-          }
-
-      - name: Cache extract tools (XeFgGraphProbe, XeFgLayerBench, Agility SDK)
-        id: extract_cache
-        uses: actions/cache@v5
-        with:
-          path: obj/Release/extract_tools_cache
-          key: extract-tools-agility1.621.0-${{ hashFiles('tools/XeFgGraphProbe.cpp', 'tools/linalg_bench/**', 'src/XeFG.cpp', 'src/MfgKernels.cpp', 'src/MfgPort/RuntimePayload.cpp', 'src/**/*.h') }}
-
-      - name: Extract tools (XeFgGraphProbe)
-        id: extract_tools
-        shell: pwsh
-        run: |
-          $extractRoot = "bin\Release\xefg_extract"
-          New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
-          $extCache = "obj\Release\extract_tools_cache"
-
-          if ("${{ steps.extract_cache.outputs.cache-hit }}" -eq "true" -and
-              (Test-Path (Join-Path $extCache "xefg_graph_probe.exe")) -and
-              (Test-Path (Join-Path $extCache "xefg_layer_bench.exe")) -and
-              (Test-Path (Join-Path $extCache "D3D12\D3D12Core.dll"))) {
-            Write-Host "Restored cached extract tools and Agility SDK."
-            Copy-Item (Join-Path $extCache "xefg_graph_probe.exe") $extractRoot -Force
-            Copy-Item (Join-Path $extCache "xefg_layer_bench.exe") $extractRoot -Force
-            Copy-Item (Join-Path $extCache "D3D12") $extractRoot -Recurse -Force
-          } else {
-            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-            $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-            if (-not $vsPath) { throw "Visual Studio C++ x64 toolset not found" }
-            $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
-
-            cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D UNICODE /D _UNICODE /I src tools\XeFgGraphProbe.cpp src\XeFG.cpp src\MfgKernels.cpp src\MfgPort\RuntimePayload.cpp d3d12.lib dxgi.lib bcrypt.lib /Fe:bin\Release\xefg_extract\xefg_graph_probe.exe"
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path "bin\Release\xefg_extract\xefg_graph_probe.exe")) {
-              throw "Failed to compile tools/XeFgGraphProbe.cpp"
-            }
-
-            cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D UNICODE /D _UNICODE /I src tools\linalg_bench\XeFgLayerBench.cpp d3d12.lib dxgi.lib /Fe:bin\Release\xefg_extract\xefg_layer_bench.exe"
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path "bin\Release\xefg_extract\xefg_layer_bench.exe")) {
-              throw "Failed to compile tools/linalg_bench/XeFgLayerBench.cpp"
-            }
-
-            # App-local runtime for the standalone layer bench (the game keeps its own D3D12 runtime).
-            $sdkZip = Join-Path $env:RUNNER_TEMP "agility-1.621.0.zip"
-            Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg" -OutFile $sdkZip
-            if ((Get-FileHash $sdkZip).Hash -ne "560fb6b1904812529fb505a71840674ec1f34bbe48fba47729170370cdaf0141") {
-              throw "Unexpected Agility SDK package hash"
-            }
-            $sdkDir = Join-Path $env:RUNNER_TEMP "agility-1.621.0"
-            Expand-Archive $sdkZip $sdkDir -Force
-            $runtime = New-Item -ItemType Directory -Force (Join-Path $extractRoot "D3D12")
-            Copy-Item "$sdkDir/build/native/bin/x64/D3D12Core.dll","$sdkDir/LICENSE.txt" -Destination $runtime.FullName
-
-            New-Item -ItemType Directory -Force -Path $extCache | Out-Null
-            Copy-Item (Join-Path $extractRoot "xefg_graph_probe.exe") $extCache -Force
-            Copy-Item (Join-Path $extractRoot "xefg_layer_bench.exe") $extCache -Force
-            Copy-Item (Join-Path $extractRoot "D3D12") $extCache -Recurse -Force
-          }
-
-          Copy-Item "tools\3_run_graph_probe.bat" (Join-Path $extractRoot "3_run_graph_probe.bat") -Force
-          Copy-Item "tools\4_run_layer_bench.bat" (Join-Path $extractRoot "4_run_layer_bench.bat") -Force
-          Copy-Item "tools\5_run_layer_verify.bat" (Join-Path $extractRoot "5_run_layer_verify.bat") -Force
-          Copy-Item "tools\run_all_extract.bat" (Join-Path $extractRoot "run_all_extract.bat") -Force
-          if (Test-Path "bin\Release\xefg_mfg_programs") {
-            Copy-Item "bin\Release\xefg_mfg_programs" (Join-Path $extractRoot "xefg_mfg_programs") -Recurse -Force
-          }
-          if (Test-Path "third_party\libxess_fg.dll") {
-            Copy-Item "third_party\libxess_fg.dll" (Join-Path $extractRoot "libxess_fg.dll") -Force
-          }
-          if (Test-Path "bin\Release\unet_chain_verify\xefg_unet_chain_verify.exe") {
-            Copy-Item "bin\Release\unet_chain_verify\xefg_unet_chain_verify.exe" (Join-Path $extractRoot "xefg_unet_chain_verify.exe") -Force
-          }
-          "built=true" >> $env:GITHUB_OUTPUT
-
-      - name: Verify tool binaries and zero ordinal imports
-        shell: pwsh
-        run: |
-          $requiredBins = @(
-            "bin\Release\dlssg_to_xefg_intel_is_better.dll",
-            "bin\Release\dlssg_to_xefg_loader.asi",
-            "bin\Release\XeMFG-Standalone64.asi",
-            "bin\Release\XeMFG-Standalone32.asi",
-            "bin\Release\XeMFG-Host.exe",
-            "bin\Release\xefg_extract\xefg_graph_probe.exe",
-            "bin\Release\xefg_extract\xefg_layer_bench.exe",
-            "bin\Release\unet_chain_verify\xefg_unet_chain_verify.exe"
-          )
-          foreach ($b in $requiredBins) {
-            if (-not (Test-Path $b)) { throw "Missing required build output: $b" }
-          }
-
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vsPath) { throw "Visual Studio C++ x64 toolset not found" }
-          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
-
-          foreach ($b in $requiredBins) {
-            $imp = cmd /c "call `"$vcvars`" >nul && dumpbin /imports `"$b`""
-            if ($LASTEXITCODE -ne 0) { throw "dumpbin /imports failed for $b" }
-            $inProtectedDll = $false
-            foreach ($line in $imp) {
-              if ($line -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') {
-                $dll = $Matches[1].ToLowerInvariant()
-                $inProtectedDll = ($dll -eq "d3d12.dll" -or $dll -eq "dxgi.dll" -or $dll -eq "dxgicore.dll")
-                continue
-              }
-              if ($inProtectedDll -and $line -match '\bOrdinal\b') {
-                # No shipped DLL/ASI or tool may import d3d12/dxgi by ordinal (breaks next to OptiScaler's dxgi.dll
-                # and on older d3d12.dll); tools resolve D3D12 exports at run time (tools/D3D12Dynamic.h).
-                throw "Ordinal import detected in $b ($dll): $($line.Trim())"
-              }
-            }
-            Write-Host "OK zero ordinal imports (d3d12/dxgi): $b"
-          }
-
-      - uses: actions/upload-artifact@v6
-        if: steps.unet_chain.outputs.built == 'true'
-        with:
-          name: xefg-unet-chain-verify-${{ github.run_number }}
-          path: bin/Release/unet_chain_verify
-          if-no-files-found: ignore
-          retention-days: 30
-
-      - uses: actions/upload-artifact@v6
-        if: steps.extract_tools.outputs.built == 'true'
-        with:
-          name: xefg-extract-${{ github.run_number }}
-          path: bin/Release/xefg_extract
-          if-no-files-found: ignore
-          retention-days: 30
-
-      - name: Build v17r130 GPU test kit (probe.exe)
-        if: hashFiles('tools/v17r130_gpu_kit/preinit.cpp') != ''
+      # Which dll of NVIDIA's is loaded and which preset arrives: src/ngx with a runtime and dlls that are fake, on Direct3D 11 and 12 and Vulkan.
+      # There is no NVIDIA card here, so this says nothing about how NVIDIA's own behave
+      - name: DLSS dll and presets with fake dlls (tests/ngx)
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
-          $kitOut = "staging_v17r130_kit"
-          New-Item -ItemType Directory -Path $kitOut -Force | Out-Null
-          New-Item -ItemType Directory -Path obj\v17r130_probe -Force | Out-Null
-          cmd /c "call `"$vcvars`" && cl /nologo /std:c++20 /EHsc /W4 /O2 /MT /Isrc tools\v17r130_gpu_kit\preinit.cpp /Fo:obj\v17r130_probe\probe.obj /Fe:$kitOut\probe.exe"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item -Path "bin\Release\dlssg_to_xefg_intel_is_better.dll" -Destination $kitOut -Force
-          Copy-Item -Path "tools\v17r130_gpu_kit\run_probe.cmd","tools\v17r130_gpu_kit\capture_presentmon.cmd","tools\v17r130_gpu_kit\analyze_v17r130_run.py","tools\v17r130_gpu_kit\HUONG_DAN_DO_v17r130.md" -Destination $kitOut -Force
-
-      - uses: actions/upload-artifact@v6
-        if: hashFiles('staging_v17r130_kit/probe.exe') != ''
-        with:
-          name: v17r130-gpu-test-kit-${{ github.run_number }}
-          path: staging_v17r130_kit
-          if-no-files-found: error
-          retention-days: 30
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: dlssg-to-xefg-${{ github.run_number }}
-          path: staging
-          if-no-files-found: error
-          retention-days: 30
-
-      # Symbols for the shipped dll: "Unhandled exception ... at dlssg_to_xefg_intel_is_better.dll+0x..." in a
-      # tester log maps to a function through these (llvm-pdbutil or the .map), without a minidump
-      - uses: actions/upload-artifact@v6
-        with:
-          name: dlssg-to-xefg-symbols-${{ github.run_number }}
-          path: |
-            bin/Release/dlssg_to_xefg_intel_is_better.pdb
-            bin/Release/dlssg_to_xefg_intel_is_better.map
-          if-no-files-found: warn
-          retention-days: 90
-
-      # The build log has the compiler's own messages when something above failed
-      - uses: actions/upload-artifact@v6
-        if: failure()
-        with:
-          name: msbuild-log-${{ github.run_number }}
-          path: msbuild.log
-          if-no-files-found: ignore
-          retention-days: 7
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          $out = "obj\ngx_test"
+          New-Item -ItemType Directory -Force $out\driver, $out\game, $out\mod, $out\obj | Out-Null
+          $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /MT /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D UNICODE /D _UNICODE /D _CRT_SECURE_NO_WARNINGS /I third_party\minhook\include"
+          $hook = "third_party\minhook\src"
+          $steps = @("$cl /LD /D FAKE_RUNTIME tests\ngx\fake_ngx.cpp /Fo:$out\obj\runtime.obj /Fe:$out\driver\_nvngx.dll /link /OPT:NOICF")
+          foreach ($d in "game\nvngx_dlss 310,1,0,0", "game\nvngx_dlssd 310,5,0,0", "mod\nvngx_dlss 310,6,0,0", "mod\nvngx_dlssd 310,2,0,0") {
+            $file, $version = $d -split " "
+            $steps += "rc /nologo /d FAKE_VERSION=$version /fo $out\obj\fake.res tests\ngx\fake_ngx.rc"
+            $steps += "$cl /LD tests\ngx\fake_ngx.cpp /Fo:$out\obj\snippet.obj /Fe:$out\$file.dll /link $out\obj\fake.res"
+          }
+          $steps += "$cl tests\ngx\nv_dlss_test.cpp src\ngx\nv_dlss.cpp src\ngx\dlss_sr.cpp $hook\buffer.c $hook\hook.c $hook\trampoline.c $hook\hde\hde64.c /Fo:$out\obj\ /Fe:$out\nv_dlss_test.exe"
+          $steps += "$cl tests\ngx\dlss_sr_test.cpp /Fo:$out\obj\ /Fe:$out\dlss_sr_test.exe"
+          foreach ($s in $steps) {
+            cmd /c "call `"$vcvars`" >nul && $s"
+            if ($LASTEXITCODE -ne 0) { throw "Failed: $s" }
+          }
+          $failed = @()
+          foreach ($test in "dlss_sr_test", "nv_dlss_test") {
+            $lines = & "$out\$test.exe"
+            $code = $LASTEXITCODE
+            $lines | Where-Object { $_ -notmatch "^PASS" }
+            Write-Host ("{0}: exit code 0x{1:x8}, {2} checks passed" -f $test, $code, @($lines -match "^PASS").Count)
+            if ($code -ne 0) { $failed += $test }
+          }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
 
   # The Windows job's package with Intel's public libxess_fg.dll on WARP, Windows' software renderer. A scene that is known at every moment goes in
   # as Streamline would give it, and the generated frames are compared with it: tests/end_to_end.
   end-to-end:
-    name: Generated frames on WARP
+    name: Generated frames on WARP ${{ matrix.part }}/4
     needs: windows
     runs-on: windows-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
 
     steps:
       - uses: actions/checkout@v5
@@ -1417,7 +1470,7 @@ jobs:
           $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
           New-Item -ItemType Directory -Force e2e\rr | Out-Null
           $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\"
-          cmd /c "call `"$vcvars`" && $cl tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\ray_reconstruction.cpp /Fe:e2e\ray_reconstruction.exe d3d12.lib dxgi.lib user32.lib && $cl /LD tests\end_to_end\amd.cpp /Fe:e2e\rr\amd_fidelityfx_denoiser_dx12.dll"
+          cmd /c "call `"$vcvars`" && $cl tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\ray_reconstruction.cpp /Fe:e2e\ray_reconstruction.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\host_route.cpp /Fe:e2e\host_route.exe d3d12.lib dxgi.lib user32.lib && $cl /LD tests\end_to_end\amd.cpp /Fe:e2e\rr\amd_fidelityfx_denoiser_dx12.dll"
           if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
 
       - name: WARP and XeFG
@@ -1425,14 +1478,14 @@ jobs:
         run: |
           $ProgressPreference = "SilentlyContinue"
           $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
-          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip
           if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
           $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
           Expand-Archive $zip $dir -Force
           Copy-Item "$dir\build\native\bin\x64\d3d10warp.dll" e2e
           $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
           Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
-          Invoke-WebRequest "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
           if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
 
       # The limits are a little above what each run has: how far the generated frames may be from the scene's own, in levels of 1023, everywhere,
@@ -1449,6 +1502,8 @@ jobs:
             & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
             $code = $LASTEXITCODE
             Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "cleaner_ui_image|Cleaner UI" } | Select-Object -Last 6
+            Get-Content e2e\*.log | Where-Object { $_ -match "splat_shader|splat_inputs|splat_pad|padded" } | Select-Object -First 8
             if ($code -eq 0) { return }
             $script:failed += $name
             Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
@@ -1459,24 +1514,89 @@ jobs:
           $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
           $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
           $byPicture = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
-          Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
-          Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
-          Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-better", "4.9,11.5,29.7")
-          Run "As it comes, with a picture without the interface" ($byPicture + ("-parts", "-better", "3.9,0.8,29.7"))
-          Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-parts", "-better", "3.9,0.8,33.0"))
-          Run "XeFG's own interface, by that picture" ("-hudless", "-set", "HudTierMode=1", "-status", "HUD T1: Native", "-better", "5.1,25.6,28.1")
-          Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.0,0.6,21.8"))
-          Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.6,1.2,28.2"))
-          Run "An odd size" ($alpha + ("-size", "641x361", "-better", "4.2,1.2,26.4"))
-          Run "DP4A, everything" ($sharp + $cleaner + ("-set", "NetworkPath=2", "-set", "ColumnSplatD3D12=1", "-set", "FineFlow=1", "-status", "Faster motion splat (DX12, DP4A models) | on",
-            "-status", "Finer optical flow (DP4A models) | on", "-better", "3.7,9.0,34.4"))
-          Run "DP4A Performance, everything" ($sharp + $alpha + ("-set", "NetworkPath=5", "-set", "FineFlow=1", "-better", "2.4,0.6,28.5"))
+          $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
+          # Beside each other, each in a job: a run that goes by another's frames has to be in its part
+          function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
+          Part 1 {
+            Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
+            $env:XEFG_SPLAT_PAD = "off"
+            Run "The same without the padded splat" ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "1023", "100")
+            $env:XEFG_SPLAT_PAD = $null
+            Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
+            $env:XEFG_NETWORK_PORT_BACKEND = "dot" # on its own it takes a graphics card with fast dot products
+            Run "XeFG alone, all three networks by the kernels of DP4A Performance" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-status", "Faster networks for the XMX model | on", "-against", "e2e\alone.bin", "-atmost", "0", "0")
+            Remove-Item env:XEFG_NETWORK_PORT_BACKEND
+            Run "XeFG alone, with a depth of integers" ("-set", "HudTierMode=5", "-uint", "-against", "e2e\alone.bin", "-atmost", "0", "0")
+            Run "XeFG alone, with a ReShade add-on's constants behind each root signature" ("-set", "HudTierMode=5", "-addon", "-against", "e2e\alone.bin", "-atmost", "0", "0")
+            Run "The depth of half the vectors' size" ("-set", "HudTierMode=5", "-motion", "full", "-upscaled", "-save", "e2e\half.bin")
+            Run "The same with a depth of integers" ("-set", "HudTierMode=5", "-motion", "full", "-upscaled", "-uint", "-against", "e2e\half.bin", "-atmost", "0", "0")
+            Run "XeFG alone, long after a cut" ("-set", "HudTierMode=5", "-before", "30", "-parts", "-better", "2.5,11.7,26.0")
+            Run "As it comes, long after a cut" ("-status", "HUD T4: Cleaner UI", "-before", "30", "-parts", "-better", "2.3,10.6,26.0")
+            Run "8 bits, where the alpha says nothing" ("-bits", "8", "-set", "HudByAlpha=1", "-status", "HUD T4: Cleaner UI", "-status", "[the alpha doesn't tell where the HUD is]")
+            Run "XeFG's own interface, by the game's picture" ("-hudless", "-set", "HudTierMode=1", "-status", "HUD T1: Native", "-better", "5.1,25.6,28.1")
+            Run "DP4A, everything" ($sharp + $cleaner + ("-set", "NetworkPath=2", "-set", "ColumnSplatD3D12=1", "-set", "FineFlow=1", "-status", "Faster motion splat (DX12, DP4A models) | on",
+              "-status", "Finer optical flow (DP4A models) | on", "-better", "3.7,9.0,34.4"))
+          }
+          Part 2 {
+            Run "Colors that are changed after the picture without the interface" ("-hudless", "-colors", "-settle", "300", "-status", "on, by the game's picture without HUD, its colors adapted to the frame's", "-parts", "-better", "4.4,1.6,31.4")
+            Run "DP4A Performance, everything" ($sharp + $alpha + ("-set", "NetworkPath=5", "-set", "FineFlow=1", "-better", "2.4,0.6,28.5"))
+            # A camera that turns: without the option these are at 19.2, 16.4 and 16.0
+            Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "14.7,34.0,18.0"))
+            Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "11.9,30.0,15.4"))
+            # Cleaner UI takes only what is an interface for sure since v17, and in a scene that goes this fast little of it is: without CurvedFrames, too
+            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.2,33.6,23.1"))
+          }
+          Part 3 {
+            Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.9,11.5,29.7")
+            Run "As it comes, with a picture without the interface" ($byPicture + ("-parts", "-better", "3.9,0.8,29.7"))
+            Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-parts", "-better", "3.9,0.8,33.0"))
+            Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.6,19.6,35.9"))
+            Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.0,0.6,21.8"))
+          }
+          Part 4 {
+            Run "The interface by the frame's alpha" ("-alpha", "-set", "HudByAlpha=1", "-status", "HUD T4: Cleaner UI", "-status", "on, by the frame's alpha", "-parts", "-better", "4.5,9.3,29.4")
+            Run "By the frame's alpha, long after a cut" ("-alpha", "-set", "HudByAlpha=1", "-status", "on, by the frame's alpha", "-before", "30", "-parts", "-better", "2.0,8.3,26.0")
+            Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.6,1.2,28.2"))
+            Run "An odd size" ($alpha + ("-size", "641x361", "-better", "4.2,1.2,26.4"))
+            # A shadow that stands still: without the option its edge is at 28.2, the fourth number
+            Run "A shadow that stands still" ($sharp + ("-set", "HudTierMode=5", "-set", "StillShadows=1", "-shadow", "-pan", "40,0", "-better", "7.1,21.7,22.4,22.2"))
+          }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+      # As with OptiScaler's FG Output = XeFG and in a game that has XeFG: Intel's library makes and shows the frames, with the mod in its functions
+      - name: Frames of XeFG's own swap chain
+        if: ${{ !cancelled() && matrix.part == 4 }}
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxell.dll" -OutFile e2e\libxell.dll
+          if ((Get-FileHash e2e\libxell.dll).Hash -ne "D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7") { throw "Unexpected hash of libxell.dll" }
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\host_route.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "xefg_host|host_pacing|HUD protection|rror" } | Select-Object -First 12
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 60
+          }
+          $host_ = "-log", "`"state`":`"active`""
+          Run "A game that asks for one frame" ($host_ + ("-frames", "1", "-save", "e2e\host.bin", "-better", "8.0"))
+          Run "The same with a depth of integers" ($host_ + ("-frames", "1", "-uint", "-log", "the depth is of integers", "-against", "e2e\host.bin", "-atmost", "0", "0"))
+          Run "A game that asks for three" ($host_ + ("-frames", "3", "-games", "8"))
+          Run "OptiScaler at 2x" ($host_ + ("-frames", "5", "-count", "1", "-games", "8"))
+          Run "OptiScaler at 4x" ($host_ + ("-frames", "5", "-count", "3", "-games", "8"))
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # AMD's denoiser only runs on an RX 9000. Two dlls of the test's own stand in for AMD's: what they are given is looked at, and the picture has to
       # come out as it went in
       - name: Ray reconstruction for Radeon
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 1 }}
         shell: pwsh
         run: |
           Copy-Item e2e\dlssg_to_xefg_intel_is_better.dll e2e\rr
@@ -1492,10 +1612,14 @@ jobs:
 
   # The same on Vulkan, with Mesa's software renderer and Vulkan's validation
   end-to-end-vulkan:
-    name: Generated frames on lavapipe
+    name: Generated frames on lavapipe ${{ matrix.part }}/8
     needs: windows
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
 
     steps:
       - uses: actions/checkout@v5
@@ -1522,13 +1646,13 @@ jobs:
         run: |
           $ProgressPreference = "SilentlyContinue"
           $sdk = Join-Path $env:RUNNER_TEMP "vulkan-sdk.exe"
-          Invoke-WebRequest -MaximumRetryCount 4 -RetryIntervalSec 10 "https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe" -OutFile $sdk
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe" -OutFile $sdk
           if ((Get-FileHash $sdk).Hash -ne "05B984F7279C82B5E4CEE9DB326ADE1F759230FA07A37F5F1F486F158F3A4102") { throw "Unexpected hash of the Vulkan SDK" }
           $p = Start-Process -Wait -PassThru $sdk -ArgumentList "--accept-licenses --default-answer --confirm-command install"
           if ($p.ExitCode -ne 0) { throw "The Vulkan SDK's installer: $($p.ExitCode)" }
 
           $zip = Join-Path $env:RUNNER_TEMP "mesa.7z"
-          Invoke-WebRequest -MaximumRetryCount 4 -RetryIntervalSec 10 "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z" -OutFile $zip
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z" -OutFile $zip
           if ((Get-FileHash $zip).Hash -ne "13E1EAC06EAE95235D9FC539479E76249AAE620073DB2A9F3724C25A4D92F48C") { throw "Unexpected hash of Mesa" }
           $mesa = Join-Path $env:RUNNER_TEMP "mesa"
           7z x $zip "-o$mesa" "x64\*" -y | Select-Object -Last 3
@@ -1538,7 +1662,7 @@ jobs:
 
           $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
           Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
-          Invoke-WebRequest -MaximumRetryCount 4 -RetryIntervalSec 10 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
           if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
 
       # The limits are a little above what each run has, as in the job before. -debug fails for every error of Vulkan's validation
@@ -1564,17 +1688,47 @@ jobs:
           $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
           $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
           $byPicture = $quads + ("-hudless", "-status", "on, by the game's picture without HUD")
-          Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,31.9")
-          Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "110", "1.5"))
-          Run "As it comes" ("-better", "5.0,13.4,31.9")
-          Run "As it comes, with a picture without the interface" ("-hudless", "-better", "5.1,24.3,30.4")
-          Run "Cleaner UI" ($quads + $cleaner + ("-better", "4.8,9.5,31.9"))
-          Run "Cleaner UI by a picture without the interface" ($byPicture + ("-better", "3.7,0.7,30.5"))
-          Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-better", "3.7,0.7,32.2"))
-          Run "Cleaner UI and Sharper motion" ($sharp + $cleaner + ("-better", "3.9,9.3,31.4"))
-          Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.2,0.7,23.9"))
-          Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.2,1.2,25.3"))
-          Run "DP4A" ($quads + ("-set", "NetworkPath=2", "-better", "4.6,8.3,34.9"))
+          $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
+          # Beside each other, each in a job: a run that goes by another's frames has to be in its part
+          function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
+          Part 1 {
+            Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,31.9")
+            Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "110", "1.5"))
+            # A camera that turns: without the option these are at 19.3, 16.6 and 16.0
+            Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "15.0,33.9,20.4"))
+          }
+          Part 2 {
+            Run "As it comes" ("-better", "5.0,13.4,31.9")
+            Run "As it comes, with a picture without the interface" ("-hudless", "-better", "5.1,24.3,30.4")
+          }
+          Part 3 {
+            # By a picture made here, only what is an interface for sure is taken for one (v17): less is cleaned than by the copies before it, 9.1
+            Run "Cleaner UI" ($quads + $cleaner + ("-better", "4.8,11.2,31.9"))
+            Run "XeFG alone, long after a cut" ("-set", "HudTierMode=5", "-before", "30", "-parts", "-better", "2.6,11.6,30.1")
+          }
+          Part 4 {
+            Run "Cleaner UI, long after a cut" ($quads + $cleaner + ("-before", "30", "-parts", "-better", "2.4,10.5,30.1"))
+            Run "Cleaner UI and Sharper motion" ($sharp + $cleaner + ("-better", "3.9,11.0,31.4"))
+          }
+          Part 5 {
+            Run "Cleaner UI by a picture without the interface" ($byPicture + ("-better", "3.7,0.7,30.5"))
+            Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-better", "3.7,0.7,32.2"))
+          }
+          Part 6 {
+            Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.9,17.8,40.9"))
+            Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.2,0.7,23.9"))
+          }
+          Part 7 {
+            Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.2,1.2,25.3"))
+            Run "DP4A" ($quads + ("-set", "NetworkPath=2", "-better", "4.6,9.6,34.9"))
+            # A shadow that stands still: the fourth number is its edge
+            Run "A shadow that stands still" ($sharp + ("-set", "HudTierMode=5", "-set", "StillShadows=1", "-shadow", "-pan", "40,0", "-better", "7.4,22.5,24.0,23.5"))
+          }
+          Part 8 {
+            Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "12.3,30.3,16.8"))
+            # Cleaner UI takes only what is an interface for sure since v17, and in a scene that goes this fast little of it is: without CurvedFrames, too
+            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.6,34.8,23.1"))
+          }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
   # The two ways the Vulkan exports find their provider, on Linux against fakes: the runtime built into the dll (what this
@@ -1810,7 +1964,8 @@ jobs:
           bash tests/vulkan_runtime/check_syntax.sh
 
       - name: DeltaWarp manifest
-        run: python3 tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil
+        # Of DXIL the repository only has what is older than Delta-FG's composition: the Windows job makes the rest and requires all of it
+        run: python3 tools/BuildDeltaWarp.py --check --require-warp-variants-dxil
 
       # On its own, so that a file that is still missing above doesn't hide what the comparisons find
       - name: DeltaWarp llvmpipe compare (VkWarpCompare W1 + W1b 6a)
@@ -1832,16 +1987,24 @@ jobs:
           /tmp/VkComposeCompare third_party/xefg_mfg_programs/vulkan third_party/delta_fg
           # W1b 6a: compile DeltaWarp.hlsl with linux_dxc v1.10.2611 -> SPIR-V -> spirv-val -> VkWarpCompare
           python3 - <<'PY'
-          import json, os, tarfile, urllib.request
+          import json, os, tarfile, time, urllib.request
+          def again(download):
+              for wait in 5, 10, 20, 40, 80:
+                  try:
+                      return download()
+                  except OSError as error:
+                      print(f"{error}, again in {wait} s")
+                      time.sleep(wait)
+              return download()
           headers = {"User-Agent": "dlssg-to-xefg-ci"}
           if os.environ.get("GH_TOKEN"):
               headers["Authorization"] = f"Bearer {os.environ['GH_TOKEN']}"
           req = urllib.request.Request("https://api.github.com/repos/microsoft/DirectXShaderCompiler/releases?per_page=15", headers=headers)
-          rels = json.loads(urllib.request.urlopen(req, timeout=30).read().decode())
+          rels = json.loads(again(lambda: urllib.request.urlopen(req, timeout=30).read().decode()))
           rel = next(r for r in rels if r["tag_name"].startswith("v1.10.2611"))
           asset = next(a for a in rel["assets"] if a["name"].startswith("linux_dxc_") and a["name"].endswith(".tar.gz"))
           tgz = "/tmp/linux_dxc.tar.gz"
-          urllib.request.urlretrieve(asset["browser_download_url"], tgz)
+          again(lambda: urllib.request.urlretrieve(asset["browser_download_url"], tgz))
           os.makedirs("/tmp/linux_dxc", exist_ok=True)
           with tarfile.open(tgz, "r:gz") as tf:
               tf.extractall("/tmp/linux_dxc")
@@ -1912,6 +2075,11 @@ jobs:
           dis D12HudTilesBare -DBARE DeltaHudTiles.hlsl
           dis D12ComposeQuadsBare -DBARE -DLIST=2 DeltaCompositionQuads.hlsl
           dis D12ComposeQuadsSway -DBARE -DSWAY -DLIST=1 DeltaCompositionQuads.hlsl
+          dis D12HudMadeRaw -DRAW DeltaHudMade.hlsl
+          dis D12HudMade DeltaHudMade.hlsl
+          dis D12HudMadeOlder -DFIX DeltaHudMade.hlsl
+          dis D12HudBareMade -DMADE DeltaHudBare.hlsl
+          dis D12ComposeQuadsMade -DBARE -DMADE -DLIST=2 DeltaCompositionQuads.hlsl
           MODEL=cs_6_6 dis D12SharpQuadsW32 -DCOLUMNS -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
           MODEL=cs_6_6 dis D12SharpQuadsHudlessW32 -DCOLUMNS -DHUDLESS -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
           MODEL=cs_6_6 dis D12SharpQuadsListW32 -DCOLUMNS -DLIST=0 -DCOMPOSE_WAVE=32 DeltaSharpQuads.hlsl
@@ -1920,7 +2088,7 @@ jobs:
           python3 ../../tools/CheckDxilOrder.py /tmp/DeltaWarp.txt /tmp/DeltaWarp16.txt /tmp/DeltaWarp16Packed.txt /tmp/D12WarpMap.txt /tmp/D12WarpMapHdr.txt /tmp/D12WarpMap16.txt /tmp/D12WarpMap16Hdr.txt /tmp/D12ComposeMap.txt /tmp/D12ComposeQuads.txt /tmp/D12SharpQuads.txt /tmp/D12ComposeQuadsList.txt /tmp/D12ComposeQuadsHud.txt /tmp/D12ComposeQuadsLayer.txt /tmp/D12SharpQuadsList.txt /tmp/D12SharpQuadsHud.txt \
             /tmp/D12SharpQuadsHudless.txt /tmp/D12SharpQuadsHudlessW32.txt /tmp/D12SharpQuadsW32.txt /tmp/D12SharpQuadsListW32.txt /tmp/D12SharpQuadsHudW32.txt /tmp/D12ComposeQuadsLayerW32.txt \
             /tmp/D12SharpXefg.txt /tmp/D12SharpXefgHudless.txt /tmp/D12SharpXefgList.txt /tmp/D12SharpXefgHud.txt /tmp/D12SharpFull.txt /tmp/D12SharpFullHudless.txt /tmp/D12SharpFullList.txt /tmp/D12SharpFullHud.txt \
-            /tmp/D12ComposeQuadsBare.txt /tmp/D12ComposeQuadsSway.txt
+            /tmp/D12ComposeQuadsBare.txt /tmp/D12ComposeQuadsSway.txt /tmp/D12ComposeQuadsMade.txt
 
       - name: Tools
         run: python3 -m py_compile tools/*.py tests/vulkan_runtime/check_reasons.py tests/vulkan_runtime/check_layer_tables.py tests/xefg_build/check_tool.py

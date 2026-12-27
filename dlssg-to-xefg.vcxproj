@@ -89,6 +89,8 @@
     <ClCompile Include="src\ExportsVulkan.cpp" />
     <ClCompile Include="src\FrameGenerator.cpp" />
     <ClCompile Include="src\HudTierPass.cpp" />
+    <ClCompile Include="src\HudByAlpha.cpp" />
+    <ClCompile Include="src\HudlessMatch.cpp" />
     <ClCompile Include="src\Log.cpp" />
     <ClCompile Include="src\MfgKernels.cpp" />
     <ClCompile Include="src\MfgPort\RuntimePayload.cpp" />
@@ -104,6 +106,7 @@
     <ClCompile Include="src\MfgPort\Wmma\wmma_route.cpp" />
     <ClCompile Include="src\Plugin.cpp" />
     <ClCompile Include="src\RealVendor.cpp" />
+    <ClCompile Include="src\rr\OpenRr.cpp" />
     <ClCompile Include="src\rr\RayReconstruction.cpp" />
     <ClCompile Include="src\standalone\front\UpscalerFsr.cpp" />
     <ClCompile Include="src\XmxUploads.cpp" />
@@ -162,7 +165,14 @@
     <ClInclude Include="src\FrameGenerator.h" />
     <ClInclude Include="src\D3DCompilerLoader.h" />
     <ClInclude Include="src\HudTierPass.h" />
+    <ClInclude Include="src\HudlessColors.h" />
+    <ClInclude Include="src\HudByAlpha.h" />
+    <ClInclude Include="src\HudByAlphaPolicy.h" />
+    <ClInclude Include="src\HudlessMatch.h" />
+    <ClInclude Include="src\rr\OpenRr.h" />
     <ClInclude Include="src\rr\RayReconstruction.h" />
+    <ClInclude Include="src\rr\EvenLight.h" />
+    <ClInclude Include="src\rr\RrHost.h" />
     <ClInclude Include="src\rr\RrMath.h" />
     <ClInclude Include="src\rr\RrShaders.h" />
     <ClInclude Include="src\CadenceDiagnostics.h" />
@@ -170,6 +180,8 @@
     <ClInclude Include="src\MvEdgeFixPolicy.h" />
     <ClInclude Include="src\VtableHooks.h" />
     <ClInclude Include="src\XmxUploads.h" />
+    <ClInclude Include="src\CurvedFrames.h" />
+    <ClInclude Include="src\StillShadows.h" />
     <ClInclude Include="src\FineFlow.h" />
     <ClInclude Include="src\Hdr16.h" />
     <ClInclude Include="src\FgResetPolicy.h" />
@@ -234,6 +246,8 @@
     <ClInclude Include="src\MfgPort\Dp4aShaders\PortUNetLinAlgK32Emu.h" />
     <ClInclude Include="src\MfgPort\Dp4aShaders\PortUNetLinAlgK32EmuRtx50.h" />
     <ClInclude Include="src\MfgPort\Dp4aShaders\PortUNetLinAlgK32Rtx50.h" />
+    <ClInclude Include="src\MfgPort\Dp4aShaders\PortHead16.h" />
+    <ClInclude Include="src\MfgPort\Dp4aShaders\PortUNetScale.h" />
     <ClInclude Include="src\MfgPort\Dp4aShaders\PortUNetUp.h" />
     <ClInclude Include="src\MfgPort\ExecuteGuard.h" />
     <ClInclude Include="src\MfgPort\FallbackFlowScalePolicy.h" />

@@ -180,6 +180,8 @@ void TestCommitWithCleanerUi()
         hud.mask = FakeDispatch{910u, 1u};
         hud.hasBare = hasBare;
         hud.bare = FakeDispatch{911u, 1u};
+        hud.frameCount = hasMask ? passCount % 3u : 0u;
+        for (uint32_t i = 0; i < hud.frameCount; ++i) hud.frames[i] = FakeDispatch{912u + i, 1u};
         hud.passCount = passCount;
         for (uint32_t i = 0; i < passCount; ++i) hud.passes[i] = FakeDispatch{920u + i, 1u};
         hud.composeCount = composeCount;
@@ -207,6 +209,7 @@ void TestCommitWithCleanerUi()
         CHECK((at({false, hud.mask, {}}) != SIZE_MAX) == hasMask);
         const size_t ready = at({true, {}, rep.postMapBarrier});
         CHECK(!hasMask || at({false, hud.mask, {}}) < ready);
+        for (uint32_t i = 0; i < hud.frameCount; ++i) CHECK(at({false, hud.frames[i], {}}) < ready); // the frames that are copied, next to it
         // By the game's picture: next to it, and its counts are copied right behind the barrier
         CHECK((at({false, hud.bare, {}}) != SIZE_MAX) == hasBare && (!hasBare || at({false, hud.bare, {}}) < ready));
         CHECK(sink.hudCounts == (hasBare ? std::vector<size_t>{ready + 1u} : std::vector<size_t>{}));
@@ -238,7 +241,7 @@ void TestCommitWithCleanerUi()
         steps.insert(steps.begin(), RecordedCmd{false, rep.warp, {}});
         CHECK(left == steps);
     };
-    for (uint32_t passes = 0; passes <= 4; ++passes)
+    for (uint32_t passes = 0; passes <= 7; ++passes)
         for (uint32_t compositions = 1; compositions <= 3; ++compositions)
             for (const int beside : {0, 1, 2, 3}) {
                 const bool mask = (beside & 1) != 0, bare = (beside & 2) != 0;

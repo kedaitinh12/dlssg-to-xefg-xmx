@@ -33,7 +33,7 @@ public:
 	bool Prepare(ID3D12Device* device, const wchar_t* ini, bool ownProcess, uint32_t width, uint32_t height, uint32_t motionWidth, uint32_t motionHeight,
 		DXGI_FORMAT format) noexcept;
 	// Into the list that makes the frames of a group: the motion is kept for Next(). It is in COPY_DEST before and after
-	void Keep(ID3D12GraphicsCommandList* list, uint32_t group, ID3D12Resource* motion, float verticalFov) noexcept;
+	void Keep(ID3D12GraphicsCommandList* list, uint32_t group, ID3D12Resource* motion, float verticalFov, ID3D12Resource* depth, const xemfg_warp::Nearer& nearer) noexcept;
 	// And before that the game's picture itself, each one. It is in NON_PIXEL_SHADER_RESOURCE before and after. number: goes up by one each time
 	void Copy(ID3D12GraphicsCommandList* list, ID3D12Resource* picture, uint64_t number) noexcept;
 	void Forget(uint32_t group) noexcept { kept[group].there = false; }
@@ -58,7 +58,7 @@ public:
 
 private:
 	static constexpr uint32_t kGridX = 32u, kGridY = 18u, kPlaces = kGridX * kGridY;
-	static constexpr uint32_t kViews = kGroups * 2u + kSlots * 8u, kCopies = kGroups + 1u;
+	static constexpr uint32_t kSlotViews = 9u, kViews = kGroups * 2u + kSlots * kSlotViews, kCopies = kGroups + 1u;
 	bool Pipelines(ID3D12Device* device) noexcept;
 	void Learn(ID3D12GraphicsCommandList* list, uint32_t slot) noexcept;
 	D3D12_CPU_DESCRIPTOR_HANDLE Cpu(uint32_t view) const noexcept;
@@ -67,6 +67,8 @@ private:
 	struct Kept
 	{
 		Microsoft::WRL::ComPtr<ID3D12Resource> motion, places; // places: to be read by the processor
+		Microsoft::WRL::ComPtr<ID3D12Resource> depth;          // made once something is to be held for being near
+		xemfg_warp::Nearer nearer;
 		double fov = 0.0;
 		uint64_t picture = 0u; // of the copies
 		bool there = false, older = false; // older: the one before it is there as well
@@ -85,8 +87,7 @@ private:
 	HRESULT failed = S_OK;
 
 	Mouse mouse;
-	xemfg_warp::MouseTrack track;
-	xemfg_warp::MouseLook look;
+	xemfg_warp::InputLook look;
 	xemfg_warp::Fade fade;
 	xemfg_warp::Figure figure;
 	xemfg_warp::Turn seen, last; // seen: how the view turned to the picture that is shown now

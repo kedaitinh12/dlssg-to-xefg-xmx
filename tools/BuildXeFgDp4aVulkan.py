@@ -7,7 +7,7 @@
 # Follows upstream dlssg-to-xefg (master_12) src/shaders/build.py:
 # - PortConvDot.comp:     glslang -V --quiet --target-env vulkan1.3 -g0 -I<src> ... + spirv-opt -O + spirv-val
 # - PortUNetConvDot.comp: glslang -V --quiet --target-env vulkan1.3 -g0 -I<src> ... (NO spirv-opt: >8 GB RAM on PATCH) + spirv-val
-# - 14 non-conv HLSL kernels (PortCoarse.hlsl KIND=0,3,10..17; PortRefine.hlsl KIND=0,3; PortUNetUp.hlsl SKIP_TEX=0,1):
+# - 16 non-conv HLSL kernels (PortCoarse.hlsl KIND=0,3,4,10..17,20; PortRefine.hlsl KIND=0,3; PortUNetUp.hlsl SKIP_TEX=0,1):
 #   dxc -spirv -T cs_6_6 -E main -fspv-target-env=vulkan1.3 -fvk-use-dx-layout -fvk-t-shift 0 0 -fvk-u-shift 64 0 + spirv-val
 #   with temp-copy cbuffer->[[vk::push_constant]] transform (matching XeFGFlowUp.hlsl) so upstream HLSL stays verbatim.
 # - Root signatures: dxc -nologo -T rootsig_1_1 -E RS -Fo <rs> (shipped alongside .spv so V2 passes pRootSignature directly).
@@ -83,7 +83,7 @@ UNET_DOT_DXIL_OVERRIDES = {
 
 CONV_DOT_RS = "RootConstants(num32BitConstants=12, b0), UAV(u1), SRV(t1), SRV(t2), UAV(u0)"
 
-# 14 non-conv HLSL kernels used by the dot route (excludes K32 LinAlg-only PortRepackConvK32 / PortRepackUNetK32)
+# 16 non-conv HLSL kernels used by the dot route (excludes K32 LinAlg-only PortRepackConvK32 / PortRepackUNetK32)
 NON_CONV_KERNELS = (
     ("PortCoarseIn",         "PortCoarse.hlsl", "PortCoarse.h",    ["-DKIND=0"]),
     ("PortCoarseHead",       "PortCoarse.hlsl", "PortCoarse.h",    ["-DKIND=3"]),
@@ -92,6 +92,8 @@ NON_CONV_KERNELS = (
     ("PortRepackParams",     "PortCoarse.hlsl", "PortCoarse.h",    ["-DKIND=12"]),
     ("PortRepackHead",       "PortCoarse.hlsl", "PortCoarse.h",    ["-DKIND=13"]),
     ("PortRepackHeadBias",   "PortCoarse.hlsl", "PortCoarse.h",    ["-DKIND=14"]),
+    ("PortHead16",           "PortCoarse.hlsl", "PortHead16.h",    ["-DKIND=4"]),
+    ("PortRepackHead16",     "PortCoarse.hlsl", "PortHead16.h",    ["-DKIND=20"]),
     ("PortRepack16432",      "PortCoarse.hlsl", "PortCoarse.h",    ["-DKIND=15"]),
     ("PortRepackUNet",       "PortCoarse.hlsl", "PortCoarse.h",    ["-DKIND=16"]),
     ("PortRepackUNetParams", "PortCoarse.hlsl", "PortCoarse.h",    ["-DKIND=17"]),
@@ -404,7 +406,7 @@ def build_all(args: argparse.Namespace) -> None:
             variant_to_spv[name] = {"file": canonical_file, "rs_file": rs_file, "lanes": 32, "aliased": False}
         fast_table = {"lanes": 32, "size": "Medium", "conv": fast_conv_specs, "unet": fast_unet_specs}
 
-        # 2. Compile 14 non-conv HLSL kernels via dxc -spirv
+        # 2. Compile 16 non-conv HLSL kernels via dxc -spirv
         non_conv_manifest = []
         rewritten_cache: dict[str, Path] = {}
         for item in spec["non_conv"]:

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of xefg-FakeMichau-tuned-by-Valarck (v13, commit 424b3f3: src/shaders/tuned/TunedHudSway.comp, GPL-3.0) to HLSL cs_6_4.
+// Port of xefg-FakeMichau-tuned-by-Valarck (v15, commit 6956bfb: src/shaders/tuned/TunedHudSway.comp, GPL-3.0) to HLSL cs_6_4.
 // D3D12 cs_6_4 -> D12HudSwayCoarse.dxil (-DCOARSE), D12HudSwayFine.dxil (-DFINE) and D12HudSwaySpread.dxil (-DSPREAD) (layout: hud_warp).
 //
 // "Cleaner UI" where the game gives a picture without the interface: how far the interface that doesn't stay in its place went between the
 // two real frames, as the one of a game that sways with the camera, for DeltaHudBare.hlsli. Once per pair, a group per tile of 16 x 16
-// pixels that DeltaHudBare.hlsl found it in. COARSE: the best of all the places up to 56 pixels away, by images of a quarter of the size.
+// pixels that DeltaHudBare.hlsl found it in. COARSE: the best of all the places up to 56 pixels away, by images of a quarter of the size, and
+// if it's in none of them, up to as far from where it would be if it went with the scene.
 // FINE: which of the places that the tiles around say is the best one, and to a part of a pixel. SPREAD, a thread for each of all the
 // tiles: the same for the ones that are part of the same thing, and for the ones without interface what the nearest one with it has.
 
@@ -44,6 +45,12 @@ RWByteAddressBuffer tilesNow : register(u21); // DeltaHudBare.hlsl's
 #include "DeltaHudLists.hlsli"
 #include "DeltaHudApart.hlsli"
 
+// Left as how sure it is in the tiles without interface that some goes past, in this pair
+float pastMark()
+{
+    return -1.0f - float(flowLast.w & 255u);
+}
+
 float most(float2 v)
 {
     return max(v.x, v.y);
@@ -60,6 +67,10 @@ RWByteAddressBuffer smallB : register(u14);
 #endif
 
 #ifdef COARSE
+RWByteAddressBuffer map0 : register(u10);     // the motion map's, for where the scene goes
+RWByteAddressBuffer map1 : register(u11);
+static const uint Hole = 0x7FFE7FFFu;         // as DeltaMotionMap.hlsl's
+static const uint Border = 0x7FFF7FFFu;
 static const int Range = 14;
 static const int Window = 12;
 static const int Before = 4;
@@ -70,6 +81,28 @@ groupshared float there[Region * Region];
 groupshared float costs[Side * Side];
 groupshared float leasts[64];
 groupshared float2 places[64];
+groupshared float2 scenes[64];
+groupshared float2 nearAt;
+groupshared float whole;
+groupshared float nearLeast;
+groupshared float nearNext;
+groupshared uint again;
+
+float2 halvesOf(uint v)
+{
+    return float2(f16tof32(v & 0xFFFFu), f16tof32(v >> 16u));
+}
+
+// How far the scene goes at a place, in pixels
+float2 sceneAt(float2 p)
+{
+    const int2 cell = clamp(int2(p * size.zw * cells.xy), int2(0, 0), motionOrigin.zw - 1) + 1;
+    const uint at = uint(cell.y) * mapStride + uint(cell.x);
+    const uint known = map0.Load(at * 4u);
+    const uint2 more = map1.Load2(at * 8u);
+    const float2 v = known == Hole ? asfloat(more) : halvesOf(known == Border ? more.x : known);
+    return -v * cells.zw * (1.0f + flowStep.w);
+}
 
 [RootSignature(DELTA_OPTICAL_HUD_WARP_ROOT_SIG)]
 [numthreads(8, 8, 1)]
@@ -82,64 +115,132 @@ void main(uint3 gid : SV_GroupID, uint index : SV_GroupIndex)
     const int2 from = int2(tile) * 4 - Before;
     for (int i = id; i < Window * Window; i += 64)
         here[i] = smallAt(smallB, from + int2(i % Window, i / Window));
-    for (int i = id; i < Region * Region; i += 64)
-        there[i] = smallAt(smallA, from - Range + int2(i % Region, i / Region));
+    scenes[id] = sceneAt((float2(tile) + 0.5f) * 16.0f + (float2(int2(id & 7, id >> 3)) - 3.5f) * 0.1f * float(limit.y));
+    if (id == 0)
+    {
+        whole = 0.125f;
+        again = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (id == 0)
+    {
+        float sum = 0.125f;
+        for (int i = 0; i < Window * Window; ++i)
+            sum += 0.5f * here[i];
+        whole = sum;
+    }
+    // Where most of the scene around goes, if that is far: what is over a thing of the scene goes there too, or near
+    float backed = 0.0f;
+    const float farthest = most(abs(scenes[id]));
+    if (farthest > 30.0f && farthest < 1000.0f)
+    {
+        for (int i = 0; i < 64; ++i)
+        {
+            if (most(abs(scenes[i] - scenes[id])) < 24.0f)
+            {
+                const float2 o = float2(int2(i & 7, i >> 3)) - 3.5f;
+                backed += 1.0f / (1.0f + 0.5f * dot(o, o));
+            }
+        }
+    }
+    leasts[id] = backed;
+    GroupMemoryBarrierWithGroupSync();
+    float2 with = float2(0.0f, 0.0f);
+    {
+        int first = 0;
+        for (int i = 1; i < 64; ++i)
+        {
+            if (leasts[i] > leasts[first])
+                first = i;
+        }
+        if (leasts[first] >= 1.0f)
+            with = round(scenes[first] / 4.0f);
+    }
     GroupMemoryBarrierWithGroupSync();
 
-    // Every other texel, as on a chessboard. The nearest of those that are as good
-    float least = 1e9f;
+    // First around where it is, and if it isn't there, around where it would be if it went with the scene
     float2 at = float2(0.0f, 0.0f);
-    for (int c = id; c < Side * Side; c += 64)
-    {
-        const int2 d = int2(c % Side, c / Side); // where it was
-        const float2 went = float2(Range - d);
-        float sum = 0.003f * (abs(went.x) + abs(went.y));
-        for (int y = 0; y < Window; ++y)
-            for (int x = y & 1; x < Window; x += 2)
-                sum += abs(here[y * Window + x] - there[(y + d.y) * Region + x + d.x]);
-        costs[c] = sum;
-        if (sum < least)
-        {
-            least = sum;
-            at = went;
-        }
-    }
-    leasts[id] = least;
-    places[id] = at;
-    GroupMemoryBarrierWithGroupSync();
-    for (int i = 0; i < 64; ++i)
-    {
-        if (leasts[i] < least)
-        {
-            least = leasts[i];
-            at = places[i];
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-    // How much worse the best of the others is, but the ones next to it: among marks that repeat, not much
+    float least = 1e9f;
     float next = 1e9f;
-    for (int c = id; c < Side * Side; c += 64)
+    [loop] for (int turn = 0; turn < 2; ++turn)
     {
-        if (most(abs(float2(Range - int2(c % Side, c / Side)) - at)) > 1.5f)
-            next = min(next, costs[c]);
+        const float2 around = turn == 0 ? float2(0.0f, 0.0f) : with;
+        const int2 region = from - int2(around) - Range;
+        for (int i = id; i < Region * Region; i += 64)
+            there[i] = smallAt(smallA, region + int2(i % Region, i / Region));
+        GroupMemoryBarrierWithGroupSync();
+        // Every other texel, as on a chessboard. The nearest of those that are as good
+        least = 1e9f;
+        at = float2(0.0f, 0.0f);
+        for (int c = id; c < Side * Side; c += 64)
+        {
+            const int2 d = int2(c % Side, c / Side); // where it was
+            const float2 went = float2(Range - d);
+            float sum = 0.003f * (abs(went.x) + abs(went.y));
+            for (int y = 0; y < Window; ++y)
+                for (int x = y & 1; x < Window; x += 2)
+                    sum += abs(here[y * Window + x] - there[(y + d.y) * Region + x + d.x]);
+            costs[c] = sum;
+            if (sum < least)
+            {
+                least = sum;
+                at = went;
+            }
+        }
+        leasts[id] = least;
+        places[id] = at;
+        GroupMemoryBarrierWithGroupSync();
+        for (int i = 0; i < 64; ++i)
+        {
+            if (leasts[i] < least)
+            {
+                least = leasts[i];
+                at = places[i];
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        // How much worse the best of the others is, but the ones next to it: among marks that repeat, not much
+        next = 1e9f;
+        for (int c = id; c < Side * Side; c += 64)
+        {
+            if (most(abs(float2(Range - int2(c % Side, c / Side)) - at)) > 1.5f)
+                next = min(next, costs[c]);
+        }
+        leasts[id] = next;
+        GroupMemoryBarrierWithGroupSync();
+        for (int i = 0; i < 64; ++i)
+            next = min(next, leasts[i]);
+        // To a part of a texel, by how much worse the ones next to it are
+        const int2 place = Range - int2(at);
+        const int c = place.y * Side + place.x;
+        if (place.x > 0 && place.x < Side - 1)
+            at.x -= 0.5f * (costs[c - 1] - costs[c + 1]) / max(max(costs[c - 1], costs[c + 1]) - least, 1e-4f);
+        if (place.y > 0 && place.y < Side - 1)
+            at.y -= 0.5f * (costs[c - Side] - costs[c + Side]) / max(max(costs[c - Side], costs[c + Side]) - least, 1e-4f);
+        at += around;
+        if (turn == 0)
+        {
+            if (id == 0)
+            {
+                nearAt = at;
+                nearLeast = least;
+                nearNext = next;
+                again = (least > 0.2f * whole && any(with != float2(0.0f, 0.0f))) ? 1u : 0u;
+            }
+            GroupMemoryBarrierWithGroupSync();
+            if (again == 0u)
+                break;
+        }
+        else if (least > 0.5f * nearLeast) // it has to be clear
+        {
+            at = nearAt;
+            least = nearLeast;
+            next = nearNext;
+        }
     }
-    leasts[id] = next;
-    GroupMemoryBarrierWithGroupSync();
     if (id != 0)
         return;
-    for (int i = 1; i < 64; ++i)
-        next = min(next, leasts[i]);
-    // To a part of a texel, by how much worse the ones next to it are
-    const int2 place = Range - int2(at);
-    const int c = place.y * Side + place.x;
-    if (place.x > 0 && place.x < Side - 1)
-        at.x -= 0.5f * (costs[c - 1] - costs[c + 1]) / max(max(costs[c - 1], costs[c + 1]) - least, 1e-4f);
-    if (place.y > 0 && place.y < Side - 1)
-        at.y -= 0.5f * (costs[c - Side] - costs[c + Side]) / max(max(costs[c - Side], costs[c + Side]) - least, 1e-4f);
-    float all = 0.125f;
-    for (int i = 0; i < Window * Window; ++i)
-        all += 0.5f * here[i];
-    const float sure = (next - least) / all;
+    const float sure = (next - least) / whole;
     // Which way its edges go: along them it can't be told how far it went
     float3 edges = float3(0.0f, 0.0f, 0.0f);
     for (int y = 1; y < Window - 1; ++y)
@@ -163,9 +264,9 @@ Texture2D<float4> shownB : register(t3);
 RWByteAddressBuffer bareA : register(u22);
 RWByteAddressBuffer bareB : register(u23);
 
-static const int Tries = 13;
+static const int Tries = 14;
 static const int Still = 9;
-static const int Turned = 12;
+static const int Turned = 13;
 static const int Wide = 16;
 static const int Window = 24;
 static const int Range = 2;
@@ -264,11 +365,13 @@ void main(uint3 gid : SV_GroupID, uint index : SV_GroupIndex)
     GroupMemoryBarrierWithGroupSync();
     if (id == 0)
     {
-        // What this tile and the ones next to it say, that it stays, and the two that the most tiles say
+        // What this tile and the ones next to it say, that it stays, and the three that the most tiles say
         int first = 0;
         int second = 0;
+        int third = 0;
         float whole = 1e-6f;
         float other = 0.0f;
+        float another = 0.0f;
         float stay = 0.0f;
         float going = 0.0f;
         float together = 0.0f;
@@ -294,9 +397,17 @@ void main(uint3 gid : SV_GroupID, uint index : SV_GroupIndex)
                 second = i;
             }
         }
+        for (int i = 0; i < 64; ++i)
+        {
+            if (most(abs(said[i].xy - said[first].xy)) >= 4.5f && most(abs(said[i].xy - said[second].xy)) >= 4.5f && backed[i] > another)
+            {
+                another = backed[i];
+                third = i;
+            }
+        }
         for (int i = 0; i < Tries; ++i)
         {
-            const int from = i < Still ? i : i == Still + 2 ? second : first;
+            const int from = i < Still ? i : i == Still + 2 ? second : i == Still + 3 ? third : first;
             tried[i] = i == Still ? float2(0.0f, 0.0f) : said[from].xy;
             agreed[i] = i == Still ? stay / whole : backed[from] / whole;
         }
@@ -463,7 +574,24 @@ void main(uint3 gid : SV_GroupID, uint index : SV_GroupIndex)
     if (turning == 2u && !copied && first != Still && (lost || (most(sure) < 0.3f && most(abs(went - tried[Turned])) > 3.0f)))
         store(tile, float4(tried[Turned], 0.0f, 0.0f));
     else
+    {
         store(tile, first == Still ? float4(0.0f, 0.0f, 0.0f, 0.0f) : lost ? float4(Nowhere, Nowhere, 0.0f, 0.0f) : float4(went, sure));
+        // For the tiles that it goes past, farther than SPREAD looks
+        const float steps = ceil(most(abs(went)) / 8.0f);
+        [branch] if (first != Still && !lost && steps > 5.0f)
+        {
+            [loop] for (float i = 1.0f; i <= steps; i += 1.0f)
+            {
+                const float2 past = (float2(tile) * 16.0f - went * i / steps) / 16.0f;
+                [unroll] for (int k = 0; k < 4; ++k)
+                {
+                    const int2 q = int2(floor(past)) + int2(k & 1, k >> 1);
+                    if (!any(q < int2(0, 0)) && !any(q >= tileDims) && loadUnorm2(tilesNow, q, tileDims).y == 0.0f)
+                        store(uint2(q), float4(went, pastMark(), i / steps));
+                }
+            }
+        }
+    }
 }
 #endif
 
@@ -492,13 +620,20 @@ void main(uint3 tid : SV_DispatchThreadID)
     int least = 1000;
     int2 at = tile;
     float kind = 0.0f;
+    bool blind = false;
     for (int y = -Far; y <= Far; ++y)
     {
         for (int x = -Far; x <= Far; ++x)
         {
             const int2 q = tile + int2(x, y);
-            const int away = x * x + y * y;
+            int away = x * x + y * y;
             const float has = interfaceOf(q, tileDims);
+            // One that can't tell whether it moves, by the ones next to it if they can: a bar that jumps far comes in pieces otherwise
+            const bool unsure = has > 0.9f && has < 0.96f;
+            if (away == 0)
+                blind = unsure;
+            if (unsure)
+                away += away == 0 ? 8 : 40;
             if (has > 0.0f && away < least)
             {
                 least = away;
@@ -508,6 +643,26 @@ void main(uint3 tid : SV_DispatchThreadID)
         }
     }
     float2 v = kind == 0.0f ? float2(Nowhere, Nowhere) : float2(0.0f, 0.0f);
+    [branch] if (kind == 0.0f)
+    {
+        const float4 past = swayOfTile(before, uint2(tile));
+        if (past.z == pastMark())
+        {
+            // If the ones next to where it came from say so too
+            const int2 from = int2(floor(float2(tile) + 0.5f + past.xy * past.w / 16.0f));
+            int same = 0;
+            for (int i = 0; i < 9; ++i)
+            {
+                const int2 q = from + int2(i % 3, i / 3) - 1;
+                if (interfaceOf(q, tileDims) == 0.0f)
+                    continue;
+                if (most(abs(swayOfTile(before, uint2(clamp(q, int2(0, 0), tileDims - 1))).xy - past.xy)) < 3.0f)
+                    ++same;
+            }
+            if (same >= 3)
+                v = past.xy;
+        }
+    }
     if (kind > 0.0f && kind < 0.9f)
     {
         // A tile can't be sure along an edge, or among marks that repeat, and the ones around may be
@@ -614,6 +769,9 @@ void main(uint3 tid : SV_DispatchThreadID)
                 v = mean;
         }
     }
+    // But only if those moved a lot: next to a map that turns its rim stays
+    if (blind && (v.x == Nowhere || most(abs(v)) < 20.0f))
+        v = float2(0.0f, 0.0f);
     store(uint2(tile), float4(v, 0.0f, 0.0f));
 }
 #endif

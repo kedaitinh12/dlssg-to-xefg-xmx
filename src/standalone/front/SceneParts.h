@@ -74,6 +74,16 @@ inline bool WantedInterface() noexcept
 	return GetPrivateProfileIntW(L"Standalone", L"FindInterface", 0, (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str()) != 0;
 }
 
+inline SrExtras WantedExtras() noexcept
+{
+	const std::wstring ini = Front::Get().Folder() + L"XeMFG-Standalone.ini";
+	return { GetPrivateProfileIntW(L"Standalone", L"SrTrails", 0, ini.c_str()) != 0, (std::min)(GetPrivateProfileIntW(L"Standalone", L"SrSteady", 0, ini.c_str()), 100u) };
+}
+inline bool WantedTextures() noexcept
+{
+	return GetPrivateProfileIntW(L"Standalone", L"SharperTextures", 0, (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str()) != 0;
+}
+
 inline uint32_t WantedSharpness() noexcept
 {
 	return (std::min)(GetPrivateProfileIntW(L"Standalone", L"SrSharpness", 0, (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str()), 100u);

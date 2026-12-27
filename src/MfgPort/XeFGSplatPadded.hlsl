@@ -11,9 +11,13 @@
 // cells. A cell is one output pixel with inputs of the output's size and two with half-size ones, where the loss
 // and that one-sided cover both show.
 //
-// Here a pixel is written to the one cell it lands on, and where a neighbour of it lands somewhere else than beside
-// it (an edge between two motions, or motion that spreads out) also to the eight cells around, at the lowest
-// priority: those only stay where nothing else lands, and take the place of the hole next to the pixel.
+// Here a pixel is written to the one cell it lands on, and:
+// - where the next pixel of the same surface lands further off than beside it, to the cells between the two as well, with
+//   its own priority. What is behind a surface that comes nearer or turns would show through the gaps otherwise;
+// - where something else is next to it, also to the eight cells around, at the lowest priority: those only stay where
+//   nothing lands, and take the place of the hole next to the pixel. Only what is in front does that, or what is behind
+//   something wide. The background next to a thin object would fill all of the hole behind it, which is what tells the
+//   network that the background there is hidden in one of the two frames: it would show the object a second time.
 //
 // Same bindings, constants and buffer layout as XeFG's shader, used with its root signature. Its networks have different
 // ones, and each has a second one for inverted depth:
@@ -27,6 +31,9 @@
 #endif
 #ifndef ROWS
 #define ROWS 8
+#endif
+#ifndef INVERTED
+#define INVERTED 0
 #endif
 
 cbuffer Constants : register(CONSTANTS)
@@ -73,9 +80,8 @@ void Put(int2 cell, uint x, uint y)
 	splat.InterlockedMax(((cell.y + outSize.y) * outSize.x + cell.x) << 2, y);
 }
 
-// x and y at the lowest priority in the cells around one, where nothing has landed yet. Nearly every cell has something
-// in a game: with motion that changes a little from pixel to pixel most pixels have a neighbour that lands apart, and
-// the maxima of all their paddings were most of this pass. Reading first is safe, the cells only ever grow
+// x and y at the lowest priority in the cells around one, where nothing has landed yet. Most have something already, and
+// reading first is safe, the cells only ever grow
 void Pad(int2 cell, uint x, uint y)
 {
 	const uint plane = (outSize.y * outSize.x) << 2;
@@ -108,12 +114,24 @@ void Pad(int2 cell, uint x, uint y)
 	}
 }
 
+// How near a pixel is, 0 at the far plane and in most games about 1 / distance
+float Nearness(int2 id)
+{
+	const float depth = depths.Load(int3(id + depthBase, 0));
+	return INVERTED ? depth : 1.0 - depth;
+}
+
+bool Inside(int2 id) { return all(id >= 0) && all(uint2(id) < inSize); }
+
+// Whether two pixels can be of one surface
+bool Alike(float a, float b) { return abs(a - b) <= 0.1 * max(a, b); }
+
 [numthreads(8, ROWS, 1)]
 void main(uint3 thread : SV_DispatchThreadID)
 {
 	const int2 id = thread.xy;
 
-	if (thread.x >= inSize.x || thread.y >= inSize.y)
+	if (!Inside(id))
 		return;
 
 	float2 vector = vectors.Load(int3(id + vectorBase, 0));
@@ -122,31 +140,66 @@ void main(uint3 thread : SV_DispatchThreadID)
 		return;
 
 	vector *= scale;
-	float depth = depths.Load(int3(id + depthBase, 0));
-#if INVERTED
-	depth = 1.0 - depth;
-#endif
+	const float near = Nearness(id);
 	const int2 landing = Landing(id, vector);
 
-	// Bit 31 marks a written cell, the 15 bits below it are the priority, nearer is higher
-	const uint priority = min(uint((1.0 - depth) * 32767.0), 32767u) << 16;
+	// Bit 31 marks a written cell, the 15 bits below it are the priority, nearer is higher. 0 is the padding's
+	const uint priority = clamp(uint(near * 32767.0), 1u, 32767u) << 16;
 	const uint x = Half(vector.x) | 0x80000000, y = Half(vector.y) | 0x80000000;
-	Put(landing, x | priority, y | priority);
 
-	bool apart = false;
+	static const int Gap = 2;  // cells a pixel of the same surface can land off its place next to this one
+	static const int Wide = 4; // pixels something in front has to go on for
+	int2 low = 0, high = 0;
+	bool pads = false;
 
 	for (uint n = 0; n < 4; n++)
 	{
 		const int2 step = int2(n == 0 ? -1 : n == 1 ? 1 : 0, n == 2 ? -1 : n == 3 ? 1 : 0);
 		const int2 neighbour = id + step;
 
-		if (neighbour.x < 0 || neighbour.y < 0 || uint(neighbour.x) >= inSize.x || uint(neighbour.y) >= inSize.y)
+		if (!Inside(neighbour))
 			continue;
 
 		const float2 other = vectors.Load(int3(neighbour + vectorBase, 0));
-		apart = apart || !all(isfinite(other)) || any(Landing(neighbour, other * scale) != landing + step);
+
+		if (!all(isfinite(other)))
+		{
+			pads = true;
+			continue;
+		}
+
+		const int2 off = Landing(neighbour, other * scale) - landing - step;
+
+		if (all(off == 0))
+			continue;
+
+		const float beside = Nearness(neighbour);
+
+		if (all(abs(off) <= Gap) && Alike(near, beside))
+		{
+			// The gaps to the left and above are those pixels' own, and one that lands nearer leaves none
+			if (n & 1)
+			{
+				const int2 gap = max(off, n == 1 ? int2(0, -Gap) : int2(-Gap, 0));
+				low = min(low, gap);
+				high = max(high, gap);
+			}
+		}
+		else if (beside <= near)
+			pads = true;
+		else
+		{
+			const int2 beyond = id + step * Wide;
+			pads = pads || (Inside(beyond) && Alike(Nearness(beyond), beside));
+		}
 	}
 
-	if (apart)
+	for (int row = low.y; row <= high.y; row++)
+	{
+		for (int column = low.x; column <= high.x; column++)
+			Put(landing + int2(column, row), x | priority, y | priority);
+	}
+
+	if (pads)
 		Pad(landing, x, y);
 }

@@ -3,6 +3,7 @@
 #include "InterpolationTimePolicy.h"
 #include "FenceStatus.h"
 #include "D3DCompilerLoader.h"
+#include "VulkanRuntime.h"
 #include "HudShaderCache.h"
 #include <d3dcompiler.h>
 #include "AsyncFrameTimer.h"
@@ -783,8 +784,37 @@ void FrameGenerator::LogPendingHudOverlayExit() noexcept
 			exitInfo.frames, exitInfo.durationMs, hudlessSrc);
 }
 
+// See DriverOptimize.h
+void FrameGenerator::DriverOptimizes() noexcept
+{
+	constexpr uint32_t kLines = 40;
+	const uint64_t now = GetTickCount64();
+	if (vkd3dInterop || VulkanRuntime::IsXvkDevice(device.Get()) || ResolveRealVendorIds(device.Get()).realVendorId != 0x10DEu)
+		driverOptimize.Never();
+	const auto call = driverOptimize.Next(now, Plugin::options.driverOptimizes.load(std::memory_order_relaxed), xefg_pipelines_created.load(std::memory_order_relaxed));
+	if (call == DriverOptimize::Call::None)
+		return;
+	const bool was = driverOptimize.On(), ask = call == DriverOptimize::Call::Ask;
+	BOOL more = FALSE;
+	ComPtr<ID3D12Device6> device6;
+	HRESULT hr = device.As(&device6);
+	if (SUCCEEDED(hr))
+		hr = device6->SetBackgroundProcessingMode(ask ? D3D12_BACKGROUND_PROCESSING_MODE_ALLOW_INTRUSIVE_MEASUREMENTS : D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED,
+			D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, &more);
+	if (!driverOptimize.Answer(now, call, SUCCEEDED(hr), more != FALSE) || driverOptimizeLines++ >= kLines)
+		return;
+	if (FAILED(hr))
+		Log::Warn("Driver optimization: it can't be {} ({:#010x})", ask ? "asked for" : "left to the driver again", static_cast<uint32_t>(hr));
+	else if (!ask)
+		Log::Info("Driver optimization: up to the driver again");
+	else
+		Log::Info("Driver optimization: {}, the driver {}", was ? "goes on" : "asked for", more ? "wants to see more frames" : "needs no more frames");
+}
+
 FrameGenerator::~FrameGenerator()
 {
+	if (ComPtr<ID3D12Device6> device6; driverOptimize.On() && SUCCEEDED(device.As(&device6)))
+		device6->SetBackgroundProcessingMode(D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED, D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, nullptr);
 	if (!vkd3dInterop)
 	{
 		QueueHooks::NotifyOverlapDisarm("destroy");
@@ -1071,6 +1101,12 @@ static void MakeReadableDepth(D3D12_RESOURCE_DESC& desc)
 	case DXGI_FORMAT_R16_TYPELESS:
 	case DXGI_FORMAT_D16_UNORM:
 		desc.Format = TypedFormat(desc.Format);
+		desc.Flags &= ~D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+		break;
+	// Streamline's copy of the game's depth (kBufferTypeDepth, as in Cyberpunk 2077): the floats' bits, which XeFG would read through a view of
+	// integers (FakeMichau's dlssg-to-xefg)
+	case DXGI_FORMAT_R32_UINT:
+		desc.Format = DXGI_FORMAT_R32_FLOAT;
 		desc.Flags &= ~D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
 		break;
 	case DXGI_FORMAT_R32_FLOAT:
@@ -2599,6 +2635,7 @@ bool FrameGenerator::CreateContext()
 	newContext->sharedTexturesMode = !vkd3dInterop && UseWmmaBridge(settings.model, D3D12VulkanWmma::WantsSharedTextures());
 	// Transfer global bridge/cache ownership ONLY AFTER XeFG::CreateContext() and XeFG::Init() succeeded,
 	// serialized against any deferred ~Context() so an old destructor can never reset the new live bridge.
+	xefg_pipelines_created.fetch_add(1u, std::memory_order_relaxed); // XeFG's own, and what the mod put in their place
 	std::shared_ptr<Context> retiredOld;
 	ContextOwner().Commit([&](uint64_t gen) noexcept {
 		newContext->generation = gen;
@@ -2722,6 +2759,8 @@ static DXGI_FORMAT HalfDepthViewFormat(DXGI_FORMAT format) noexcept
 	case DXGI_FORMAT_D32_FLOAT:
 	case DXGI_FORMAT_R32_FLOAT:
 		return DXGI_FORMAT_R32_FLOAT;
+	case DXGI_FORMAT_R32_UINT: // the floats' bits, see MakeReadableDepth
+		return DXGI_FORMAT_R32_UINT;
 	case DXGI_FORMAT_R16_TYPELESS:
 	case DXGI_FORMAT_D16_UNORM:
 	case DXGI_FORMAT_R16_UNORM:
@@ -2833,12 +2872,17 @@ static bool HalfReadable(ID3D12Resource* depth, ID3D12Resource* mvecs) noexcept
 		HalfVectorViewFormat(vectorDesc.Format) != DXGI_FORMAT_UNKNOWN;
 }
 
+FrameGenerator::HalfPass& FrameGenerator::HalfPassOf(ID3D12Resource* depth)
+{
+	return depth->GetDesc().Format == DXGI_FORMAT_R32_UINT ? halfUintPass : halfPass;
+}
+
 bool FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs,
-	const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub) const
+	const xefgd_resource_t& backBufferSub, const xefgd_resource_t& depthSub, const xefgd_resource_t& mvecSub)
 {
 	const auto size = backBufferSub.size;
 	using xefg_splat_policy::CanHalve;
-	return !halfPass.failed && depth && mvecs && size.x >= 2 && size.y >= 2 &&
+	return depth && mvecs && !HalfPassOf(depth).failed && size.x >= 2 && size.y >= 2 &&
 		CanHalve(depthSub.size.x, size.x) && CanHalve(depthSub.size.y, size.y) &&
 		CanHalve(mvecSub.size.x, size.x) && CanHalve(mvecSub.size.y, size.y) && HalfReadable(depth, mvecs);
 }
@@ -2855,7 +2899,7 @@ bool FrameGenerator::ResampleDepthToMvSize(ID3D12GraphicsCommandList* cmdList, I
 		return false;
 	}
 	const DXGI_FORMAT depthFormat = HalfDepthViewFormat(depth->GetDesc().Format);
-	if (depthFormat == DXGI_FORMAT_UNKNOWN)
+	if (depthFormat == DXGI_FORMAT_UNKNOWN || depthFormat == DXGI_FORMAT_R32_UINT) // the shader reads floats
 		return false;
 
 	if (!depthResamplePass.pipeline)
@@ -3031,14 +3075,16 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 	if (depthFormat == DXGI_FORMAT_UNKNOWN || vectorFormat == DXGI_FORMAT_UNKNOWN)
 		return false;
 
+	auto& halfPass = HalfPassOf(depth);
 	if (!halfPass.pipeline)
 	{
 		D3D12_COMPUTE_PIPELINE_STATE_DESC pipelineDesc{};
-		pipelineDesc.CS = { HalfInputs, sizeof(HalfInputs) };
+		pipelineDesc.CS = &halfPass == &halfUintPass ? D3D12_SHADER_BYTECODE{ HalfInputsUint, sizeof(HalfInputsUint) }
+			: D3D12_SHADER_BYTECODE{ HalfInputs, sizeof(HalfInputs) };
 		const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, HalfPass::Sets * 4,
 			D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
 
-		HRESULT hr = device->CreateRootSignature(0, HalfInputs, sizeof(HalfInputs), IID_PPV_ARGS(&halfPass.rootSignature));
+		HRESULT hr = device->CreateRootSignature(0, pipelineDesc.CS.pShaderBytecode, pipelineDesc.CS.BytecodeLength, IID_PPV_ARGS(&halfPass.rootSignature));
 		pipelineDesc.pRootSignature = halfPass.rootSignature.Get();
 		if (SUCCEEDED(hr))
 			hr = device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&halfPass.heap));
@@ -3239,6 +3285,8 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			return xefg_optical_d3d12::IsCleanerUiPicture(region, wanted.width, wanted.height);
 		};
 	const bool hudlessWhole = !vkd3dInterop && hudless && !hudlessFormatMismatch && isWhole(kHudlessSubrect, hudless) && isWhole(kBackbufferSubrect, backbuffer);
+	xefg_optical_d3d12::CleanerUiColors().SetAlone(onlyByHudless.Next(rawHudless != nullptr, hudlessWhole, params.GetOr<ID3D12Resource*>("DLSSG.HUDLess", nullptr) &&
+		Plugin::HudlessFromNvngx(params.GetOr<void*>("DLSSG.ClipToPrevClip", nullptr), params.GetOr<void*>("DLSSG.PrevClipToClip", nullptr))));
 	wanted.format = TypedFormat(outputDesc.Format);
 	wanted.initFlags = (depthInverted ? XEFGD_INIT_FLAG_INVERTED_DEPTH : 0) |
 		(mvecJittered ? XEFGD_INIT_FLAG_JITTERED_MV : 0);
@@ -3340,6 +3388,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	hudInputs.tier4AutoEnabled = tier4AutoOpt;
 	hudInputs.cleanerUiFirst = tier4AutoOpt;
 	hudInputs.cleanerUiByImage = hudlessWhole && optStatus.cleanerUiByPicture;
+	hudInputs.cleanerUiJudges = optStatus.cleanerUiJudges;
 	hudInputs.cleanerUiFrozen = cleanerUiFrozen;
 	hudDecision = hudTierState.Evaluate(hudInputs);
 	if (!vkd3dInterop)
@@ -3387,7 +3436,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 
 	// Only keep HUD-less capture when Tier 1 Native, Tier 2 Diff-Composite, Tier 4 Tone-Map Match, Cleaner UI by it, or diff-guard needs it.
 	if (!hudDecision.useXeFgNativeUi && !hudDecision.useHudlessAsSceneSource && !hudDecision.runHudDiffGuard && !hudDecision.runToneMapMatch &&
-		!hudDecision.cleanerUiByImage)
+		!hudDecision.cleanerUiByImage && !(hudlessWhole && hudlessMatch.Busy()))
 	{
 		hudless = nullptr;
 		hudlessFormat = DXGI_FORMAT_UNKNOWN;
@@ -3859,7 +3908,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		uint32_t tmpDw = preDepthSub.size.x, tmpDh = preDepthSub.size.y;
 		uint32_t tmpMw = preMvSub.size.x, tmpMh = preMvSub.size.y;
 		const auto preClampRes = XeFgEnabler::ClampSharedDepthMotionSize(tmpDw, tmpDh, tmpMw, tmpMh);
-		if (preClampRes == XeFgEnabler::DepthMotionClampResult::LargeMismatch && !vkd3dInterop && !needMvecsUav && !halfPass.failed &&
+		if (preClampRes == XeFgEnabler::DepthMotionClampResult::LargeMismatch && !vkd3dInterop && !needMvecsUav && !HalfPassOf(depth).failed &&
 			HalfReadable(depth, mvecs))
 		{
 			captureReduced = true;
@@ -4054,6 +4103,13 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			data.hudlessColor = Subrect(params, kHudlessSubrect, hudless);
 	}
 	frame.hudlessWhole = captured && hudlessCaptured && hudlessWhole;
+	frame.adaptedHudless.Reset();
+	if (frame.hudlessWhole && frame.hudless && frame.backbuffer)
+	{
+		bool recorded = false;
+		frame.adaptedHudless = hudlessMatch.Record(device.Get(), cmdList, frame.backbuffer.Get(), frame.hudless.Get(), settings.width, settings.height,
+			xefg_optical_d3d12::CleanerUiColors(), recorded);
+	}
 
 	{
 		uint32_t outBaseX = 0, outBaseY = 0, outW = 0, outH = 0;
@@ -4391,11 +4447,41 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		resetMask |= FgResetPolicy::kHudlessMismatch;
 
 	context->pairValid = captured && previous.valid && !reset && !inUiCooldown && !hudlessMismatch;
-	cleanerUiWaits = cleanerUiWait.Wait(previous.hudlessWhole, frame.hudlessWhole) && hudDecision.cleanerUiByImage;
+	// Where the game gives no picture without interface, the shown one's alpha may tell where that is
+	frame.alphaHudless.Reset();
+	if (Plugin::options.hudByAlpha.load(std::memory_order_relaxed) && captured && !vkd3dInterop && !rawHudless && hudDecision.runCleanerUi &&
+		isWhole(kBackbufferSubrect, backbuffer) && frame.backbuffer && frame.mvecs)
+	{
+		const auto drawn = Subrect(params, kMVecsSubrect, mvecs).size;
+		const bool goesOn = context->pairValid && previous.alphaHudless && previous.backbuffer;
+		HudByAlpha::Input in{};
+		in.shown = frame.backbuffer.Get();
+		in.shownBefore = goesOn ? previous.backbuffer.Get() : nullptr;
+		in.before = goesOn ? previous.alphaHudless.Get() : nullptr;
+		in.vectors = frame.mvecs.Get();
+		in.vectorBase[0] = data.motionVectors.base.x;
+		in.vectorBase[1] = data.motionVectors.base.y;
+		in.vectorSize[0] = data.motionVectors.size.x;
+		in.vectorSize[1] = data.motionVectors.size.y;
+		in.vectorScale[0] = data.motionVectorScale[0];
+		in.vectorScale[1] = data.motionVectorScale[1];
+		in.rendered[0] = drawn.x;
+		in.rendered[1] = drawn.y;
+		in.width = settings.width;
+		in.height = settings.height;
+		bool recorded = false;
+		frame.alphaHudless = hudByAlpha.Record(device.Get(), cmdList, in, recorded);
+	}
+
+	// Both pictures have the game's colors, or both the shown ones'
+	const bool sameColors = (previous.adaptedHudless != nullptr) == (frame.adaptedHudless != nullptr);
+	cleanerUiWaits = cleanerUiWait.Wait(previous.hudlessWhole && sameColors, frame.hudlessWhole) && hudDecision.cleanerUiByImage;
+	if (sameColors && frame.adaptedHudless && previous.hudlessWhole)
+		xefg_optical_d3d12::CleanerUiColors().MatchedPair();
 	// Once they are known to be of use, XeFG's networks work on the pictures without interface: one that stands still in a picture that moves
 	// puts the motion that they find beside it off, most of all beside something thin, as a crosshair
 	cleanerUiFeeds = context->pairValid && hudDecision.runCleanerUi && hudDecision.cleanerUiByImage && !cleanerUiWaits && previous.hudlessWhole &&
-		frame.hudlessWhole && optStatus.cleanerUiCanFeed && hudTierPass.Available();
+		frame.hudlessWhole && sameColors && optStatus.cleanerUiCanFeed && hudTierPass.Available();
 	if (!context->pairValid)
 		context->ClearMfgDirectPair();
 	if (captured && previous.valid && context->resetLogTracker.Observe(context->pairValid, resetMask))
@@ -4535,7 +4621,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		{
 			ID3D12Resource* effective = (hudDecision.runToneMapMatch && frame.matchedHudless)
 				? frame.matchedHudless
-				: frame.hudless.Get();
+				: cleanerUiFeeds && frame.adaptedHudless ? frame.adaptedHudless.Get() : frame.hudless.Get();
 			if (hudDecision.useXeFgNativeUi && hudDecision.substituteBackbufferForHudless &&
 				frame.backbuffer && effective)
 			{
@@ -5118,10 +5204,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	}
 	const auto netPortPref = xefg_network_port::ClampBackendPref(
 		Plugin::options.networkPortBackend.load(std::memory_order_relaxed));
+	const bool model16UNet = settings.model == MfgKernels::MfgModel && Plugin::options.model16UNet.load(std::memory_order_relaxed);
 	const auto netPortDecision = xefg_network_port::ResolveNetworkPortBackend({
 		static_cast<int32_t>(execRuntimePath),
 		settings.model,
-		!vkd3dInterop && currentExecRoute == ActiveExecRoute::D3D12Dxil,
+		!vkd3dInterop && (currentExecRoute == ActiveExecRoute::D3D12Dxil || (currentExecRoute == ActiveExecRoute::D3D12Dot4 && settings.model == MfgKernels::MfgModel)),
 		dp4aPerfDegraded,
 		xefg_dp4a_perf::IsDisabledByEnv(),
 		xefg_dp4a_perf::IsPortDisabledByEnv(),
@@ -5132,9 +5219,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		waveMatrixProbe.selfTestK16Passed,
 		waveMatrixProbe.selfTestK32Passed,
 		waveMatrixProbe.shapePref,
-		waveMatrixProbe.linAlgRtx50
+		waveMatrixProbe.linAlgRtx50,
+		model16UNet,
+		model16UNet && xefg_wmma::HasAmdMatrixCores()
 	});
-	if (settings.model == MfgKernels::Dp4aModel && !loggedNetworkPort)
+	if ((settings.model == MfgKernels::Dp4aModel || model16UNet) && !loggedNetworkPort)
 	{
 		loggedNetworkPort = true;
 		Log::Info("network_port {}", xefg_network_port::FormatNetworkPortLog(netPortDecision, netPortPref));
@@ -5169,15 +5258,22 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.pairReset = (params.next.resetHistory != 0u);
 		guardCtx.runCleanerUi = !vkd3dInterop && hudDecision.runCleanerUi && !cleanerUiWaits;
 		if (const Frame &older = context->frames[context->PrevIndex()], &newer = context->frames[context->current];
-			guardCtx.runCleanerUi && hudDecision.cleanerUiByImage && older.hudlessWhole && newer.hudlessWhole)
+			guardCtx.runCleanerUi && hudDecision.cleanerUiByImage && older.hudlessWhole && newer.hudlessWhole &&
+			(older.adaptedHudless != nullptr) == (newer.adaptedHudless != nullptr))
 		{
-			guardCtx.cleanerUiPictures[0] = older.hudless.Get();
-			guardCtx.cleanerUiPictures[1] = newer.hudless.Get();
+			guardCtx.cleanerUiPictures[0] = (older.adaptedHudless ? older.adaptedHudless : older.hudless).Get();
+			guardCtx.cleanerUiPictures[1] = (newer.adaptedHudless ? newer.adaptedHudless : newer.hudless).Get();
 			if (cleanerUiFeeds)
 			{
 				guardCtx.cleanerUiShown[0] = older.backbuffer.Get();
 				guardCtx.cleanerUiShown[1] = newer.backbuffer.Get();
 			}
+		}
+		else if (guardCtx.runCleanerUi && !hudDecision.cleanerUiByImage && context->pairValid && older.alphaHudless && newer.alphaHudless)
+		{
+			guardCtx.cleanerUiPictures[0] = older.alphaHudless.Get();
+			guardCtx.cleanerUiPictures[1] = newer.alphaHudless.Get();
+			guardCtx.cleanerUiPicturesByAlpha = true;
 		}
 		guardCtx.runCleanerUiProbe = !vkd3dInterop && hudDecision.runCleanerUiProbe;
 		guardCtx.cleanerUiLayer = Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed);
@@ -5520,17 +5616,18 @@ bool FrameGenerator::HudPassProfiler::EnsureReady(ID3D12Device* dev) noexcept
 	return true;
 }
 
-void FrameGenerator::HudPassProfiler::PollAndAdvance() noexcept
+float FrameGenerator::HudPassProfiler::PollAndAdvance() noexcept
 {
+	float read = 0.0f;
 	if (!ready || !mapped || freqHz == 0)
-		return;
+		return read;
 	slot = (slot + 1u) % kSlots;
 	if (framesRecorded >= kSlots && slotValid[slot])
 	{
 		const uint64_t* q = mapped + static_cast<size_t>(slot) * kQueriesPerSlot;
 		// Verify the GPU actually finished resolving this 4-frame-old slot (new monotonic end timestamp > start)
 		if (q[5] == 0 || q[5] == lastConsumedEnd[slot] || q[5] <= q[0])
-			return;
+			return read;
 		lastConsumedEnd[slot] = q[5];
 		const double tickToMs = 1000.0 / static_cast<double>(freqHz);
 		auto spanMs = [tickToMs](uint64_t a, uint64_t b) noexcept -> float {
@@ -5542,6 +5639,7 @@ void FrameGenerator::HudPassProfiler::PollAndAdvance() noexcept
 		if (curTotal > 0.0f && curTotal < 100.0f)
 		{
 			constexpr float kAlpha = 0.15f;
+			read = curInterp;
 			if (!hasReading)
 			{
 				totalMs = curTotal;
@@ -5558,6 +5656,7 @@ void FrameGenerator::HudPassProfiler::PollAndAdvance() noexcept
 		}
 	}
 	slotValid[slot] = false;
+	return read;
 }
 
 void FrameGenerator::HudPassProfiler::Mark(ID3D12GraphicsCommandList* cmdList, uint32_t idx) noexcept
@@ -6210,11 +6309,16 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 
 	const bool hudTimingWanted = Plugin::HudTimingWanted() ||
 		Plugin::options.frameTimingLog.load(std::memory_order_relaxed);
-	const bool profileThisFrame = (frameIndex == 1) && Plugin::options.gpuProfiler.load(std::memory_order_relaxed) &&
-		hudTimingWanted && hudPassProfiler.EnsureReady(device.Get());
+	if (frameIndex == 1)
+		DriverOptimizes();
+	const bool driverWatched = driverOptimize.Watches(GetTickCount64());
+	const bool profileThisFrame = (frameIndex == 1) && (driverWatched || (hudTimingWanted &&
+		Plugin::options.gpuProfiler.load(std::memory_order_relaxed))) && hudPassProfiler.EnsureReady(device.Get());
 	if (profileThisFrame)
 	{
-		hudPassProfiler.PollAndAdvance();
+		const double changed = driverOptimizeTime.Add(driverWatched ? hudPassProfiler.PollAndAdvance() : (hudPassProfiler.PollAndAdvance(), 0.0f));
+		if (changed > 0.0)
+			Log::Info("Driver optimization: {:.2f} ms of the graphics card for the first generated frame of a pair", changed);
 		hudPassProfiler.Mark(cmdList, 0);
 	}
 
@@ -6758,8 +6862,9 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 						: (HudTierPass::IsUavCompatibleFormat(output->GetDesc().Format) ? output : nullptr));
 				if (compositeTarget && curFrame.backbuffer)
 				{
+					const auto fedHudless = [&](const Frame& f) { return (cleanerUiFeeds && f.adaptedHudless ? f.adaptedHudless : f.hudless).Get(); };
 					ID3D12Resource* compositeHudless = (hudDecision.runToneMapMatch && curFrame.matchedHudless)
-						? curFrame.matchedHudless : curFrame.hudless.Get();
+						? curFrame.matchedHudless : fedHudless(curFrame);
 					const bool updateDiffCounter = (frameIndex == 1) && !curFrame.rawHudRecheckRecorded;
 					if (runTier2 && runTier3 && compositeHudless && hudTierPass.HasHybridComposite())
 					{
@@ -6779,7 +6884,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 								compositeHudless, XeFGInputState, compositeTarget, OutputState,
 								updateDiffCounter, debugMagenta, hudDecision.runToneMapMatch && curFrame.matchedHudless != nullptr,
 								useHudAlpha, debugAlphaGray,
-								prevFrame.valid ? prevFrame.backbuffer.Get() : nullptr, prevFrame.valid ? prevFrame.hudless.Get() : nullptr);
+								prevFrame.valid ? prevFrame.backbuffer.Get() : nullptr, prevFrame.valid ? fedHudless(prevFrame) : nullptr);
 						}
 						// In Tier 3 Hybrid, Static HUD Mask runs alongside Tone-Map Match to lock fixed UI (crosshairs/text)
 						// sharp, and takes over completely when HUDLess is missing or Tone-Map Match is unavailable.

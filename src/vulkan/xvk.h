@@ -261,7 +261,7 @@ xefg_dp4a_perf::DotSupportLevel DotSupport(ID3D12Device* device, uint32_t* outWa
 const char* DotSupportReason(ID3D12Device* device) noexcept;
 VulkanDp4aPolicy::SelfTestState DotSelfTestState(ID3D12Device* device) noexcept;
 bool HasDotPayload(ID3D12Device* device) noexcept;
-bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize) noexcept;
+bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t model) noexcept;
 void EndDotPort(ID3D12GraphicsCommandList* list) noexcept;
 uint32_t DotPortedParts() noexcept;
 bool IsXvkDevice(ID3D12Device* device) noexcept;
@@ -300,6 +300,7 @@ struct SharpHudStats
     uint64_t sharpFrames = 0;
     bool cleanerUiReady = false;
     bool cleanerUiActive = false;
+    bool cleanerUiRuns = false; // the same but for a frame or two without it, for the menu
     bool cleanerUiByImage = false; // it can go by the game's pictures without interface
     HudTier::CleanerUiBy cleanerUiBy = HudTier::CleanerUiBy::Itself; // and whether the last composition did
     std::string cleanerUiReason = "off";
@@ -309,9 +310,10 @@ void SetSharperMotionEnabled(ID3D12Device* device, bool on) noexcept;
 void SetCleanerUiWanted(ID3D12Device* device, bool on) noexcept;
 // The pair of real frames that the next recordings are for, as OpticalD3d12Policy::NextHudPair counts them. 0: no Cleaner UI. older, newer: the
 // game's pictures without interface for the two, whole and of the output's size, or null. olderShown, newerShown: the shown ones, if XeFG has
-// those without interface in their place: the compositions go on with these. They are only read until the next call
+// those without interface in their place: the compositions go on with these. They are only read until the next call.
+// alone: Cleaner UI goes by the game's pictures or not at all (OpticalD3d12Policy::HudColorsLink::SetAlone)
 void SetCleanerUiPair(ID3D12Device* device, uint32_t pair, ID3D12Resource* older = nullptr, ID3D12Resource* newer = nullptr,
-                      ID3D12Resource* olderShown = nullptr, ID3D12Resource* newerShown = nullptr) noexcept;
+                      ID3D12Resource* olderShown = nullptr, ID3D12Resource* newerShown = nullptr, bool alone = false) noexcept;
 void SetSharpHudCrashLatched(ID3D12Device* device, bool latched) noexcept;
 // Before XeFG makes a context's pipelines: the bits of its output's colours, 1 if its depth is reversed, 0 if not, and its model. OpticalCompose
 // then only makes its own for that. 0 and -1: not known, all of them

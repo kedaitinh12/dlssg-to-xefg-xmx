@@ -230,6 +230,14 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 
 	ImGui::SeparatorText("Frame generation");
 	ImGui::Checkbox("Generated frames", &on);
+	int madeBy = static_cast<int>(s.madeBy);
+	if (ImGui::Combo("Made by", &madeBy, "XeFG\0Frayxel\0"))
+		s.madeBy = static_cast<MadeBy>(madeBy);
+	Tip("XeFG: Intel's network, with the most quality.\n"
+		"Frayxel: a search for the motion in the pictures and a blend, without a network. It runs on every graphics card and needs no\n"
+		"libxess_fg.dll. Things that move in front of others have rougher edges. It also takes over where XeFG can't run.");
+	if (news.standsIn)
+		ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "XeFG can't run here, so Frayxel makes the frames. The log says why");
 	enum { Multiple, Automatic, Display, Rate };
 	int mode = s.targetFps == 1u ? Display : s.targetFps != 0u ? Rate : s.multiplier == 0u ? Automatic : Multiple;
 	const int multiplier = static_cast<int>(s.multiplier == 0u ? (std::max)(block.multiplier.load(std::memory_order_relaxed), 2u) : s.multiplier);
@@ -283,6 +291,11 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"later then. Less delay, and hardly any frames a second for it. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside\n"
 		"the game.");
 	ImGui::EndDisabled();
+	ImGui::BeginDisabled(s.warp);
+	ImGui::Checkbox("Get every frame ready before its moment", &s.copyAhead);
+	Tip("A frame is copied into the display's buffer a little early, and only handed over at its moment, so that the time the copy takes doesn't move it.\n"
+		"Turn it off if the frames come less evenly with it. Not together with Frame Warp.");
+	ImGui::EndDisabled();
 	ImGui::Checkbox("V-Sync", &s.vsync);
 	Tip("No tearing without a variable refresh rate, for more latency.");
 	const bool canHaveScene = !outside && (block.api == Api::D3D11 || block.api == Api::D3D12 || block.api == Api::Vulkan);
@@ -292,12 +305,17 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"Cleaner edges and less work for the graphics card where it finds them. Unity, Unreal and most other engines, and games that call an\n"
 		"upscaler. Direct3D 11, 12 and Vulkan, and older games on DXVK.\n\n"
 		"Takes effect when the game starts the next time. It hooks the game's drawing: turn it off if the game crashes or draws something wrong.");
-	ImGui::BeginDisabled(block.api == Api::Vulkan); // nothing goes back into the game's picture there
+	ImGui::EndDisabled();
+	const bool intoPicture = canHaveScene && block.api != Api::Vulkan; // nothing goes back into the game's picture there
+	ImGui::BeginDisabled(!intoPicture && (outside || block.api != Api::D3D9));
 	ImGui::Checkbox("Leave the game's interface out of the frames", &s.findInterface);
 	Tip("Looks for the picture as it is before the game draws its interface over it, so that the interface stands still in the frames that are made\n"
 		"between the game's, instead of being drawn along with what moves behind it. For games that draw it over the finished picture, or into a\n"
 		"picture of its own that the last step lays over the scene. It goes on when the two pictures only differ in some places that\n"
-		"stay where they are. Needs the depth and motion above, or super resolution. Turn it off if things flicker or an outline is left behind.");
+		"stay where they are. Needs the depth and motion above, or super resolution, but not in Direct3D 9, where a change takes effect when the game\n"
+		"starts the next time. Turn it off if things flicker or an outline is left behind.");
+	ImGui::EndDisabled();
+	ImGui::BeginDisabled(!intoPicture);
 	int super = static_cast<int>(s.superResolution);
 	if (ImGui::Combo("Super resolution", &super, "Off\0DittoSR\0XeSS\0FSR\0DLSS\0"))
 		s.superResolution = static_cast<uint32_t>(super);
@@ -323,6 +341,17 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		ImGui::SliderInt("Sharpen what it makes", &s.srSharpness, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
 		Tip("FSR 1's sharpening (RCAS) over the picture that super resolution makes. 0: none. XeSS and FSR 2 to 4 are a little soft, DLSS seldom needs it.\n"
 			"The other slider, Sharpness, is for a picture that is scaled up to the window.");
+		ImGui::Checkbox("Less of a trail behind what moves fast", &s.srTrails);
+		Tip("What a thing in front has just uncovered starts anew instead of keeping some of its color, and next to where something quick was the picture stays\n"
+			"within the colors that the game draws there now. Off: as the upscaler makes it. Turn it off if places behind moving things get rough.");
+		ImGui::SliderInt("Fewer blinking dots", &s.srSteady, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+		Tip("Evens out the pattern of every other pixel that shadows and reflections at half the size leave, and mixes the picture with the one before along\n"
+			"the motion. 0: none. Fine things in motion get a little softer with it.");
+		ImGui::BeginDisabled(s.superMode == 0u);
+		ImGui::Checkbox("Sharper textures", &s.sharperTextures);
+		Tip("A game that draws fewer pixels takes smaller versions of its textures. This has it take those for the whole size, as an engine with an upscaler\n"
+			"of its own does. For textures that repeat, on top of what the game sets. Not in Unreal, which does it itself.");
+		ImGui::EndDisabled();
 	}
 	if (s.superResolution == 4u)
 	{
@@ -337,7 +366,6 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 			"L and M came with DLSS 4.5 and are quick on the RTX 40 and 50 only. A dll that doesn't have one takes its own choice.");
 	}
 	ImGui::EndDisabled();
-	ImGui::EndDisabled();
 	if (canHaveScene && block.sceneText[0] != 0)
 	{
 		char text[sizeof(block.sceneText)]{};
@@ -350,10 +378,27 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	Tip("Every frame, the game's own and the generated ones, is turned to where the mouse points right before it is shown. Looking around then has\n"
 		"next to none of the delay of the game and of frame generation. Only turning: walking, aiming assistance and hits stay the game's.\n\n"
 		"It finds out by itself how the view follows the mouse, in a few seconds of looking around. The interface and the weapon stay in place. What\n"
-		"comes in at an edge is taken from the game's own pictures, and stretched a little in a quick turn. Not for a gamepad.");
+		"comes in at an edge is taken from the game's own pictures, and stretched a little in a quick turn. A gamepad's right stick works as well\n"
+		"(XInput).");
 	ImGui::BeginDisabled(!s.warp);
 	ImGui::SliderInt("Strength", &s.warpStrength, 10, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
 	Tip("Less leaves more of the delay and has less to stretch at the edges.");
+	{
+		constexpr auto& limits = xemfg_warp::kNearLimits;
+		const auto name = [](void*, int i) -> const char* {
+			static char text[limits.size()][12];
+			std::snprintf(text[i], sizeof(text[i]), i == 0 ? "Off" : "%g", limits[static_cast<size_t>(i)] / 100.0);
+			return text[i];
+		};
+		int at = static_cast<int>(std::lower_bound(limits.begin(), limits.end() - 1, s.warpNear) - limits.begin());
+		ImGui::BeginDisabled(!s.sceneData);
+		if (ImGui::Combo("What is nearer stays still", &at, name, nullptr, static_cast<int>(limits.size())))
+			s.warpNear = limits[static_cast<size_t>(at)];
+		ImGui::EndDisabled();
+		Tip("For a weapon or hands that come along when the view turns, as they sway: by itself it sees only what stands still on the screen. It needs\n"
+			"the game's own depth (above). It is in meters if the game's picture begins 0.1 m away, as many do: start with 0.75, and take less or more\n"
+			"until the weapon stays and the scene turns. A wall that is as near stays still as well.");
+	}
 	ImGui::EndDisabled();
 	if (s.warp && news.warp && *news.warp)
 		ImGui::TextDisabled("%s", news.warp);

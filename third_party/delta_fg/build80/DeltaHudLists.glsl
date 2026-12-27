@@ -10,7 +10,9 @@
 // interface moves, for the last two pairs too, since ever the ones that are as the frame before in the image, and as the one after, and
 // whether the older frame's image was of no use in the pair before, where it was the newer one's. After that, whose turn it is, BarePair, for
 // who doesn't have it, and the images without interface as a color for each tile, its mean: the two of the pair by turns, and what there would
-// be in between of them (DeltaHudTiles.comp). And last, how much of the scene shows through, three uints for each tile, twice
+// be in between of them (DeltaHudTiles.comp). Then how much of the scene shows through, three uints for each tile,
+// twice. And last the stamp of the last pair that had something that only an interface can be (DeltaHud.comp), or 0: anywhere, and near each
+// square of 4 x 4 tiles
 const uint PlainTiles = 0u, MaskTiles = 1u, LayerTiles = 2u, TrialTiles = 3u;
 const uint Row = 64u, Header = 16u;
 const uint Seen = 512u, Held = 256u; // with a tile's stamp: interface over what moves, and remembered over what doesn't
@@ -36,6 +38,12 @@ struct Through { vec2 detail; vec3 coarse; };
 uint throughAt(uint which, ivec2 tile) { const ivec2 all = ivec2(tilesOf()); tile = clamp(tile, ivec2(0), all - 1); return BareTurn + 1u + uint(((3 + 3 * int(which)) * all.y + 3 * tile.y) * all.x + 3 * tile.x); }
 uvec3 packThrough(Through t) { return uvec3(packHalf2x16(t.detail), packHalf2x16(t.coarse.xy), packHalf2x16(vec2(t.coarse.z, 0.0))); }
 Through throughOf(uvec3 t) { return Through(unpackHalf2x16(t.x), vec3(unpackHalf2x16(t.y), unpackHalf2x16(t.z).x)); }
+ivec2 squaresOf() { return ivec2((tilesOf() + 3u) / 4u); }
+#define ProvenAny throughAt(2u, ivec2(0))
+uint provenAt(ivec2 square) { const ivec2 all = squaresOf(); square = clamp(square, ivec2(0), all - 1); return ProvenAny + 1u + uint(square.y * all.x + square.x); }
+// Whether one of those is recent. known: there was a pair before
+const uint Proven = 120u;
+bool isProven(uint had, uint stamp, bool known) { return had != 0u && had < 256u && (had == stamp || known && (stamp + 255u - had) % 255u < Proven); }
 uint packMean(vec3 color) { const uvec3 c = uvec3(clamp(color, 0.0, 1.0) * 1023.0 + 0.5); return c.x | c.y << 10u | c.z << 20u; }
 vec3 meanOf(uint mean) { return vec3(mean & 0x3FFu, mean >> 10u & 0x3FFu, mean >> 20u) / 1023.0; }
 // The image blurred as much as a tile is wide, at a place in pixels

@@ -10,6 +10,7 @@
 
 #include "MfgUNetChainPolicy.h"
 #include "../AdapterIdentity.h"
+#include "../../DriverOptimize.h"
 #include "../../XeFG.h"
 
 #include <d3d12.h>
@@ -1073,7 +1074,10 @@ private:
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
         pd.pRootSignature = out.rs.Get();
         pd.CS = { bytes.data(), bytes.size() };
-        return SUCCEEDED(dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out.pso))) && out.pso != nullptr;
+        if (FAILED(dev->CreateComputePipelineState(&pd, IID_PPV_ARGS(&out.pso))) || !out.pso)
+            return false;
+        xefg_pipelines_created.fetch_add(1u, std::memory_order_relaxed);
+        return true;
     }
 
     bool LoadManifest(const std::filesystem::path& tsvPath) noexcept

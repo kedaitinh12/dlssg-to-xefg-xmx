@@ -600,18 +600,20 @@ protected:
 };
 
 // What the generator gets: the game's motion and depth, and the picture that it shows without the panel
-template <class Find, class Play>
-void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find, const Play& play)
+// quickly: the same as play, at a pace at which super resolution goes on from one picture to the next
+template <class Find, class Play, class Quickly>
+void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find, const Play& play, const Quickly& quickly)
 {
 	const bool found = find();
 	Check("the depth and the motion vectors of the bridge's calls are taken", found, std::to_string(game.bridge.calls) + " calls");
 	if (!found || !play(24))
 		return;
 	int wall = 0, wallRight = 0, under = 0, underRight = 0, flat = 0, flatRight = 0, beside = 0, same = 0, covered = 0, differ = 0;
-	std::string wrong;
+	std::string wrong, off;
 	const auto look = [&] {
 		wall = wallRight = under = underRight = flat = flatRight = beside = same = covered = differ = 0;
 		wrong.clear();
+		off.clear();
 		std::istringstream in(Text(motion));
 		std::string line;
 		while (std::getline(in, line))
@@ -642,7 +644,12 @@ void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find
 					wrong += " " + line;
 			}
 			if (read == 11 && y > static_cast<float>(game.height) * 0.7f + 8.0f)
-				++flat, flatRight += std::abs(c[0] - 16) < 10 && std::abs(c[1] - 32) < 10 && std::abs(c[2] - 64) < 10;
+			{
+				const bool right = std::abs(c[0] - 16) < 10 && std::abs(c[1] - 32) < 10 && std::abs(c[2] - 64) < 10;
+				++flat, flatRight += right;
+				if (!right && off.size() < 200u)
+					off += " " + line;
+			}
 		}
 	};
 	look();
@@ -655,19 +662,28 @@ void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find
 	Check("the generator has the picture without the interface", covered >= 4 && differ * 4 >= covered * 3 && underRight * 4 >= under * 3, share(differ, covered) + " places of the panel, motion " +
 		share(underRight, under));
 	Check("it is the same picture the same way up", beside >= 60 && same == beside, share(same, beside));
-	Check("what the game shows is what came out of the call", flat >= 20 && flatRight * 20 >= flat * 19, share(flatRight, flat));
+	Check("what the game shows is what came out of the call", flat >= 20 && flatRight * 20 >= flat * 19, share(flatRight, flat) + off);
 	Check("every call was answered, and the game's state is its own", game.bridge.refused == 0u && game.broken == 0u, std::to_string(game.bridge.refused) + " refused, " + std::to_string(game.broken) +
 		" broken of " + std::to_string(game.bridge.calls));
-	const auto quality = [&](const BridgeGame::Way& way, BridgeGame::Quality& q) { return game.Begin(way) && play(16) && game.End(q); };
+	const auto quality = [&](const BridgeGame::Way& way, BridgeGame::Quality& q) { return game.Begin(way) && quickly(16) && game.End(q); };
 	BridgeGame::Quality still, stillWrong, moving, movingWrong;
 	if (game.Measures())
 	{
+		const double began = Now();
 		const bool all = quality({ 0 }, still) && quality({ 0, -1.0f }, stillWrong) && quality({ 5 }, moving) && quality({ 5, 1.0f, -1.0f }, movingWrong);
 		const auto said = [](const BridgeGame::Quality& q, const char* other, double decibels) {
 			char text[128];
 			std::snprintf(text, sizeof(text), "%.1f dB, the small picture stretched %.1f dB, %s %.1f dB", q.upscaled, q.plain, other, decibels);
 			return std::string(text);
 		};
+		// It starts anew behind half a second without a picture (kPauseMs in Upscaler.h), and then has nothing to find fine lines with
+		if (const double each = (Now() - began) / 64.0; all && each > 450.0)
+		{
+			const std::string slow = "a picture takes the game " + std::to_string(static_cast<int>(each)) + " ms here";
+			NotRun("super resolution of a still scene finds its fine lines", slow);
+			NotRun("and with the camera moving it keeps them", slow);
+			return;
+		}
 		Check("super resolution of a still scene finds its fine lines", all && still.upscaled > still.plain + 4.0 && still.upscaled > stillWrong.upscaled + 8.0,
 			said(still, "with the offsets the wrong way round", stillWrong.upscaled));
 		Check("and with the camera moving it keeps them", all && moving.upscaled > moving.plain + 1.0 && moving.upscaled > movingWrong.upscaled + 8.0,

@@ -10,19 +10,21 @@
 namespace xemfg_standalone
 {
 
-void Upscaler::Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t dlssPreset, uint32_t sharpness) noexcept
+void Upscaler::Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t dlssPreset, uint32_t sharpness, SrExtras extras) noexcept
 {
 	Close();
 	device = d;
 	folder = std::move(dlls);
-	Select(wanted, dlssPreset, sharpness);
+	Select(wanted, dlssPreset, sharpness, extras);
 }
 
 void Upscaler::Close() noexcept
 {
 	backend.reset();
 	sharpener.reset();
-	dull = false;
+	steadier.reset();
+	dull = shaky = false;
+	steadied = hasty = 0u;
 	last = 0u;
 	retired.clear();
 	made = Sr::Off;
@@ -31,7 +33,7 @@ void Upscaler::Close() noexcept
 	std::fill(std::begin(before), std::end(before), 0u);
 }
 
-void Upscaler::Retire(std::unique_ptr<SrBackend> old) noexcept
+void Upscaler::Retire(std::shared_ptr<void> old) noexcept
 {
 	if (old)
 		retired.emplace_back(std::move(old), calls + kFramesInFlight);
@@ -53,6 +55,34 @@ void Upscaler::Sharpen(const OptiUpscale& u)
 	}
 	sharpener->Strength(static_cast<float>(wanted) / 100.0f);
 	sharpener->Record(u, why);
+}
+
+// For the passes around the upscaler, when one is asked for. Null: without them
+SrSteadier* Upscaler::Steadier(const OptiUpscale& u, const SrExtras& extras)
+{
+	if (!extras.Any() || shaky)
+		return nullptr;
+	++steadied;
+	if (steadier && !steadier->Fits(u))
+	{
+		Retire(std::move(steadier));
+		// All that it has is made anew then. Each time for a game that draws another size in nearly every frame, that is slower than it is worth
+		hasty = steadied < 30u ? hasty + 1u : 0u;
+		steadied = 0u;
+		if (hasty >= 4u)
+		{
+			shaky = true;
+			FrontLog("super resolution: its trails and blinking dots stay, the game draws another size too often");
+			return nullptr;
+		}
+	}
+	std::string why;
+	if (!steadier && !(steadier = MakeSteadier(device, u, why)))
+	{
+		shaky = true;
+		FrontLog("super resolution: its trails and blinking dots stay, %s", why.c_str());
+	}
+	return steadier.get();
 }
 
 uint32_t Upscaler::Run(const OptiUpscale& asIs, std::string& why)
@@ -120,9 +150,20 @@ uint32_t Upscaler::Run(const OptiUpscale& asIs, std::string& why)
 		std::fprintf(f, "%.4f,%.4f\n", u.jitterX, u.jitterY);
 		std::fclose(f);
 	}
-	const uint32_t result = backend->Record(u, why);
+	const SrExtras extras{ trails.load(std::memory_order_relaxed), (std::min)(steady.load(std::memory_order_relaxed), 100u) };
+	SrSteadier* const around = Steadier(u, extras);
+	OptiUpscale given = u;
+	if (around && extras.trails)
+		around->Before(given);
+	const uint32_t result = backend->Record(given, why);
 	if (result == OptiUpscaleResult_Evaluated)
+	{
+		if (around)
+			around->Behind(u, extras.trails, static_cast<float>(extras.steady) / 100.0f);
 		Sharpen(u);
+	}
+	if (around)
+		around->Next();
 	return result;
 }
 

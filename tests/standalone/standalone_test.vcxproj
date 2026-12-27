@@ -73,9 +73,16 @@
     <FxCompile Include="..\..\src\standalone\shaders\Edge.hlsl" />
     <FxCompile Include="..\..\src\standalone\shaders\WarpHold.hlsl" />
     <FxCompile Include="..\..\src\warp\shaders\HostWarpDraw.hlsl" />
+    <FxCompile Include="..\..\src\warp\shaders\HostWarpTake.hlsl" />
     <ClCompile Include="..\..\src\standalone\Edges.cpp">
       <AdditionalIncludeDirectories>$(XemfgSrGenerated);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
+  </ItemGroup>
+  <Import Project="..\..\src\standalone\Frayxel.props" Condition="'$(Platform)'=='x64'" />
+  <ItemGroup Condition="'$(Platform)'=='x64'">
+    <ClCompile Include="..\..\src\standalone\GeneratorFrayxel.cpp" />
+    <ClCompile Include="..\..\third_party\optical_f5low\OpticalFlow_Dx12.cpp" />
+    <ClCompile Include="..\..\third_party\optical_f5low\SceneCut_Dx12.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

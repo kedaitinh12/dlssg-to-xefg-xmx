@@ -21,7 +21,8 @@ namespace xemfg_warp::host
 bool Wanted() noexcept;
 
 // XeFG has made its swap chain, `context` is its handle. Both are XeFG's: no reference to the swap chain is kept, there can be only one for a window
-void Attach(const void* context, IDXGISwapChain* swapChain, ID3D12CommandQueue* queue) noexcept;
+// depthReversed: it was told that the depth is 1 where the picture begins
+void Attach(const void* context, IDXGISwapChain* swapChain, ID3D12CommandQueue* queue, bool depthReversed) noexcept;
 // After XeFG has destroyed it: nothing is shown any more
 void Detach(const void* context) noexcept;
 
@@ -36,5 +37,9 @@ bool Active() noexcept;
 void BeforePresent(From from, uint64_t place) noexcept;
 
 const char* State() noexcept; // for the menu
+// Where the game's picture begins, in the game's unit, for the limit of what stays still because it is near. 0: the game doesn't say. Below 0: no picture yet
+double Begins() noexcept;
+// How long a frame waits in the queue before the graphics card turns it, in ms (QueueWait.h): usually, or at least one time in ten. Below 0: not known
+double QueueWaitMs(bool oneInTen) noexcept;
 
 } // namespace xemfg_warp::host

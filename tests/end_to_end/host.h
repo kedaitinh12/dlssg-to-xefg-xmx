@@ -24,7 +24,8 @@ struct OptiPlugin
 	void* user = nullptr;
 	std::vector<std::string> shown; // what the tab says, a line for each widget. What is beside another one is on its line
 	bool beside = false;
-	OptiGetProcFn provider[7]{}; // by OptiProviderKind
+	OptiGetProcFn provider[7]{}; // by OptiProviderKind, the last one
+	std::map<std::string, OptiGetProcFn> named; // and each by its name
 };
 
 inline OptiPlugin gPlugin;
@@ -88,7 +89,7 @@ inline OptiPluginApi MakeApi()
 	a.ResetValue = [](OptiPlugin*, const char* key) { gPlugin.settings.erase(Lower(key)); };
 	a.SaveSettings = [](OptiPlugin*) { return true; };
 	a.Log = [](OptiPlugin*, OptiLogLevel, const char*) {};
-	a.RegisterProvider = [](OptiPlugin* p, const char*, OptiProviderKind kind, OptiGetProcFn get, void*) { p->provider[kind] = get; return true; };
+	a.RegisterProvider = [](OptiPlugin* p, const char* name, OptiProviderKind kind, OptiGetProcFn get, void*) { p->provider[kind] = p->named[name] = get; return true; };
 	return a;
 }
 

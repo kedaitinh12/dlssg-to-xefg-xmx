@@ -29,13 +29,17 @@ public:
 
 	bool Copy(ID3D11Texture2D* from, uint32_t slot, uint64_t number, const D3D11_BOX* part = nullptr) noexcept; // of the slot's size
 	bool Write(const void* rows, uint32_t pitch, uint32_t slot, uint64_t number) noexcept;
+	// The picture without the game's interface, before the picture itself is copied or written
+	bool CopyWithout(ID3D11Texture2D* from, uint32_t slot) noexcept;
+	bool WriteWithout(const void* rows, uint32_t pitch, uint32_t slot) noexcept;
 	void Give(uint64_t number) noexcept; // the picture is in its slot
 
 private:
 	LUID luid{};
 	Microsoft::WRL::ComPtr<ID3D11Device> device;
 	Microsoft::WRL::ComPtr<ID3D11DeviceContext4> context;
-	Microsoft::WRL::ComPtr<ID3D11Texture2D> slots[kSlots], uploads[kSlots];
+	bool Fill(ID3D11Texture2D* to, Microsoft::WRL::ComPtr<ID3D11Texture2D>& upload, const void* rows, uint32_t pitch) noexcept;
+	Microsoft::WRL::ComPtr<ID3D11Texture2D> slots[kSlots], uploads[kSlots], without[kSlots], uploadsWithout[kSlots];
 	Microsoft::WRL::ComPtr<ID3D11Fence> ready, taken;
 };
 

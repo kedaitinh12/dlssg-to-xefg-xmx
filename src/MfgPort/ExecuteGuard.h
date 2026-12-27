@@ -15,6 +15,7 @@
 #include <Windows.h>
 #include <psapi.h>
 #include "MinHook.h"
+#include "../CurvedFrames.h"
 #include "../XeFG.h"
 #include "Cuda/cuda_route.h"
 #include "Wmma/wmma_route.h"
@@ -97,6 +98,7 @@ struct CallContext
 	bool runCleanerUiProbe = false;
 	bool cleanerUiLayer = true;
 	ID3D12Resource* cleanerUiPictures[2]{}; // xefg_optical_d3d12::SetCleanerUiPictures
+	bool cleanerUiPicturesByAlpha = false;  // and whether they are HudByAlpha's
 	ID3D12Resource* cleanerUiShown[2]{};    // the same, if XeFG has the ones above in their place
 	uint64_t composedBefore = 0;            // host route: this mod's compositions up to this Execute
 	uint64_t cleanerUiFramesBefore = 0; // host route: whether this Execute had Cleaner UI in it
@@ -159,8 +161,11 @@ inline std::string WideToUtf8(std::wstring_view w) noexcept
 inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t* params) noexcept
 {
+	if (params)
+		CurvedFrames::Begin(params->prev.viewMatrix, params->next.viewMatrix, params->next.projectionMatrix, params->next.resetHistory != 0u);
 	if (ctx.opticalD3d12)
-		xefg_optical_d3d12::SetCleanerUiPictures(ctx.cleanerUiPictures[0], ctx.cleanerUiPictures[1], ctx.cleanerUiShown[0], ctx.cleanerUiShown[1]);
+		xefg_optical_d3d12::SetCleanerUiPictures(ctx.cleanerUiPictures[0], ctx.cleanerUiPictures[1], ctx.cleanerUiShown[0], ctx.cleanerUiShown[1],
+			ctx.cleanerUiPicturesByAlpha);
 	if (ctx.adoptCuda)
 	{
 		xefg_cuda::Adopt(cmdList);
@@ -170,7 +175,8 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 	}
 	else if (ctx.tryDot4 && params)
 	{
-		xefg_wmma::BeginDot4(context, cmdList, *params, ctx.flowTime, ctx.frameIndex, ctx.frameCount, ctx.padSplat, ctx.opticalD3d12, ctx.realPair, ctx.pairReset, ctx.runCleanerUi, ctx.runCleanerUiProbe, ctx.cleanerUiLayer);
+		xefg_wmma::BeginDot4(context, cmdList, *params, ctx.flowTime, ctx.frameIndex, ctx.frameCount, ctx.padSplat, ctx.opticalD3d12, ctx.realPair, ctx.pairReset, ctx.runCleanerUi, ctx.runCleanerUiProbe, ctx.cleanerUiLayer,
+			ctx.dp4aDotPort, ctx.dp4aDotWaveSize, ctx.dp4aPortBackend, ctx.dp4aLinAlgShape, ctx.dp4aLinAlgRtx50);
 	}
 	else if (ctx.flowTime > 0.0f || ctx.padSplat || ctx.dp4aDotPort || ctx.opticalD3d12)
 	{
@@ -195,6 +201,7 @@ inline void RunAfter(CallContext& ctx, xefgd_result_t result) noexcept
 		xefg_wmma::EndFallbackFlowScale(result);
 	if (ctx.opticalD3d12)
 		xefg_optical_d3d12::SetCleanerUiPictures(nullptr, nullptr);
+	CurvedFrames::End();
 }
 
 inline xefgd_result_t InvokeOrigExecuteSafe(ExecuteFn fn, xefgd_handle_t context,
