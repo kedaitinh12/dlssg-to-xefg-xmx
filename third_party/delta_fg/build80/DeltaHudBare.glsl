@@ -149,16 +149,18 @@ float hole(vec3 color, vec3 own, vec3 stillA, vec3 stillB)
     return LINEAR(1.0, 2.0, most(max(lo - color, color - hi)) / (max(most(max(lo - own, own - hi)), 0.0) + 0.03));
 }
 
-// Whether a pixel shows the scene in one of the real frames at least: what is seen there is in the other frame's image without interface, where
-// the scene goes to or comes from, and it isn't the same in both, as interface is. Next to a panel, what is made of the scene is none of the
-// colors of these frames either, but there's no hole: what comes from under the panel is only seen in one of them, and what XeFG makes there is
-// a copy of the panel's rim. This mod's own. moved: where the warps by the motion vectors read
+// Whether a pixel shows the scene in both real frames: what is seen there is in the other frame's image without interface, where the scene goes
+// to and comes from, and it isn't the same in both, as interface is. Where that image doesn't know the scene, the other side tells it alone.
+// Next to a panel, what is made of the scene is none of the colors of these frames either, but there's no hole: what comes from under the panel
+// is only seen in one of them, and what XeFG makes there is a copy of the panel's rim. In a translucent one that wasn't told, which goes along
+// with the scene on one side only, there is. This mod's own. moved: where the warps by the motion vectors read
 float follows(vec3 stillA, vec3 stillB, vec4 moved, float later)
 {
     const vec2 way = moved.zw - moved.xy, here = moved.xy + later * way;
-    const float offA = most(abs(stillA - textureLod(sampler2D(bareB, bilinear), here + way, 0.0).xyz));
-    const float offB = most(abs(stillB - textureLod(sampler2D(bareA, bilinear), here - way, 0.0).xyz));
-    return LINEAR(0.1, 0.05, min(offA, offB)) * LINEAR(0.01, 0.03, most(abs(stillA - stillB)));
+    const vec4 thereB = textureLod(sampler2D(bareB, bilinear), here + way, 0.0), thereA = textureLod(sampler2D(bareA, bilinear), here - way, 0.0);
+    if (max(thereA.w, thereB.w) < 0.9) return 0.0;
+    const float offA = thereB.w < 0.9 ? 0.0 : most(abs(stillA - thereB.xyz)), offB = thereA.w < 0.9 ? 0.0 : most(abs(stillB - thereA.xyz));
+    return LINEAR(0.1, 0.05, max(offA, offB)) * LINEAR(0.01, 0.03, most(abs(stillA - stillB)));
 }
 #endif
 
