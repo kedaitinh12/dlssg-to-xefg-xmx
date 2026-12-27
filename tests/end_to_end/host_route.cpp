@@ -172,15 +172,39 @@ struct Display
 		back.Reset();
 		shown.push_back(std::move(picture));
 	}
+	static void Trace(const char* what, IDXGISwapChain* chain, UINT interval, UINT flags, HRESULT hr)
+	{
+		static std::atomic<int> times{ 0 };
+		if (!looks || ++times > 24) return;
+		ComPtr<IDXGISwapChain3> three;
+		chain->QueryInterface(IID_PPV_ARGS(&three));
+		UINT count = 0u;
+		chain->GetLastPresentCount(&count);
+		void* frames[6]{};
+		const USHORT n = CaptureStackBackTrace(1u, 6u, frames, nullptr);
+		std::printf("  %s(%p, %u, 0x%x) 0x%08lx, then buffer %u, count %u, thread %lu, from", what, static_cast<void*>(chain), interval, flags, static_cast<unsigned long>(hr), three->GetCurrentBackBufferIndex(), count, GetCurrentThreadId());
+		for (USHORT i = 0; i < n; ++i)
+		{
+			HMODULE m = nullptr;
+			char name[MAX_PATH] = "?";
+			if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<const char*>(frames[i]), &m)) GetModuleFileNameA(m, name, MAX_PATH);
+			std::printf(" %s", std::strrchr(name, '\\') ? std::strrchr(name, '\\') + 1 : name);
+		}
+		std::printf("\n");
+	}
 	static HRESULT STDMETHODCALLTYPE Present(IDXGISwapChain* chain, UINT interval, UINT flags)
 	{
 		if (!(flags & DXGI_PRESENT_TEST)) Look(chain);
-		return present(chain, interval, flags);
+		const HRESULT hr = present(chain, interval, flags);
+		Trace("Present", chain, interval, flags, hr);
+		return hr;
 	}
 	static HRESULT STDMETHODCALLTYPE Present1(IDXGISwapChain1* chain, UINT interval, UINT flags, const DXGI_PRESENT_PARAMETERS* p)
 	{
 		if (!(flags & DXGI_PRESENT_TEST)) Look(chain);
-		return present1(chain, interval, flags, p);
+		const HRESULT hr = present1(chain, interval, flags, p);
+		Trace("Present1", chain, interval, flags, hr);
+		return hr;
 	}
 	static HRESULT STDMETHODCALLTYPE Create(IDXGIFactory2* factory, IUnknown* of, HWND window, const DXGI_SWAP_CHAIN_DESC1* d, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* f, IDXGIOutput* o, IDXGISwapChain1** out)
 	{

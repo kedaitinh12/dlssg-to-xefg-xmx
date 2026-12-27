@@ -47,9 +47,9 @@ jobs:
             $clock = [Diagnostics.Stopwatch]::StartNew()
             & e2e\host_route.exe e2e\dlssg_to_xefg_intel_is_better.dll @arguments
             Write-Host ("exit code 0x{0:x8}, {1} s" -f $LASTEXITCODE, [int]$clock.Elapsed.TotalSeconds)
-            Get-Content e2e\*.log | Where-Object { $_ -match "host|Host|rror|warn" } | Select-Object -First 60
+            Get-Content e2e\*.log | Where-Object { $_ -match "host|Host|rror|warn" } | Select-Object -First 12
           }
-          Run "floats" @("-save", "e2e\floats.bin")
-          Get-ChildItem e2e -Recurse -Filter *.log | ForEach-Object { Write-Host "--- $($_.FullName) $($_.Length)"; Get-Content $_.FullName | Select-Object -First 150 }
-          Run "integers" @("-uint", "-debug", "-against", "e2e\floats.bin")
+          Run "floats" @("-games", "8", "-save", "e2e\floats.bin")
+          $env:XEFG_HOST = "off"
+          Run "without the mod" @("-games", "8")
           exit 0
