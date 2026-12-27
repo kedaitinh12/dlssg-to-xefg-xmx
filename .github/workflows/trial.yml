@@ -51,7 +51,7 @@ jobs:
         shell: pwsh
         run: |
           # Part 1: the switch is seen after the pictures were counted, by the old check and the new one in turns. The others: three at once
-          $first = ${{ matrix.part }} -eq 1
+          $first = ${{ matrix.part }} -eq 0
           if ($first) { $env:QUICK = "1" } else { Copy-Item a c -Recurse }
           $sides = $first ? @('a') : @('a', 'b', 'c')
           $end = (Get-Date).AddMinutes($first ? 5 : 9); $runs = 0; $bad = 0
