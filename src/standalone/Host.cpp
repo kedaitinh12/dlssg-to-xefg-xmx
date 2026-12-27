@@ -18,6 +18,7 @@
 #include "PacerPolicy.h"
 #include "PluginBridge.h"
 #include "Warp.h"
+#include "../warp/QueueWait.h"
 #include "../../third_party/optical_f5low/OpticalFlow_Dx12.h"
 
 #include <d3d12.h>
@@ -530,6 +531,7 @@ private:
 			FAILED(hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&showFence))) ||
 			FAILED(hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&copyFence))))
 			return Fail(Reason::NoDevice, hr, "the fences");
+		wait.Make(device.Get(), showQueue.Get());
 		workEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 		slotEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 		showEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -1941,7 +1943,17 @@ private:
 		const UINT index = surface->GetCurrentBackBufferIndex();
 		ID3D12Resource* back = backBuffers[index].Get();
 		static_assert(std::extent_v<decltype(showAllocators)> == Warp::kSlots && kGroups == Warp::kGroups);
+		static_assert(std::extent_v<decltype(showAllocators)> <= xemfg_warp::QueueWait::kSlots);
+		wait.Read(showQueue.Get(), showFence->GetCompletedValue());
+		wait.Begin(showList.Get(), turn);
+		ID3D12Resource* const straight = frame;
 		frame = warp.Draw(showList.Get(), turn, frame, share, GamesWindow(), now.warp && on && !menuOpen, now.warpStrength);
+		const bool turned = frame != straight;
+		if (!waitTold && turned && ++turnedFrames >= 600u && wait.Usual() >= 0.0)
+		{
+			waitTold = true;
+			Say("info", "host: the graphics card turns a frame %.2f ms after it's told to, %.2f ms one time in ten", wait.Usual(), wait.Most());
+		}
 		if (const char* news = warp.News())
 			Say("info", "host: %s", news);
 		if (!scaled)
@@ -1980,11 +1992,13 @@ private:
 		}
 		if (noticeAsked.exchange(false) && noticeUntil == 0) // once a session
 			noticeUntil = Now() + TicksPerSecond() * 10;
-		const char* const table = measure.Text(makeMs.load(std::memory_order_relaxed), makeFrames.load(std::memory_order_relaxed));
+		const char* const table = measure.Text(makeMs.load(std::memory_order_relaxed), makeFrames.load(std::memory_order_relaxed), now.warp ? wait.Usual() : -1.0, wait.Most());
 		if (menuOpen || Now() < noticeUntil || table || LatencyNews())
 			DrawMenu(back, index, table);
 		showList->Close();
 		ID3D12CommandList* lists[] = { showList.Get() };
+		if (turned)
+			wait.Sent(turn, showDone + 1u);
 		showQueue->ExecuteCommandLists(1, lists);
 		return true;
 	}
@@ -2140,6 +2154,9 @@ private:
 	UINT64 message = 0u;
 	ComPtr<ID3D12CommandQueue> workQueue, showQueue;
 	ComPtr<ID3D12Fence> workFence, showFence, copyFence, readyFence, takenFence;
+	xemfg_warp::QueueWait wait; // before a frame is turned
+	uint32_t turnedFrames = 0u;
+	bool waitTold = false;
 	uint64_t copies = 0u; // the shown frames' copies, the showing thread's
 	HANDLE workEvent = nullptr, slotEvent = nullptr, showEvent = nullptr, copyEvent = nullptr, frameEvent = nullptr;
 	uint64_t workDone = 0u, showDone = 0u;

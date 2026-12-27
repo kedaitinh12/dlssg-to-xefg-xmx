@@ -36,5 +36,7 @@ bool Active() noexcept;
 void BeforePresent(From from, uint64_t place) noexcept;
 
 const char* State() noexcept; // for the menu
+// How long a frame waits in the queue before the graphics card turns it, in ms (QueueWait.h): usually, or at least one time in ten. Below 0: not known
+double QueueWaitMs(bool oneInTen) noexcept;
 
 } // namespace xemfg_warp::host

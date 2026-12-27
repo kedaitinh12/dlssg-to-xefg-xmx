@@ -2381,6 +2381,8 @@ namespace
 				{
 					const char* const says = xemfg_warp::host::State();
 					api->TextDisabled(std::format("Frame Warp: {}", says ? says : ps.installed ? "waits for generated frames" : "this version of XeFG isn't known").c_str());
+					if (const double waits = xemfg_warp::host::QueueWaitMs(false); waits >= 0.0)
+						api->TextDisabled(std::format("The graphics card turns a frame {:.2f} ms after it's told to, {:.2f} ms one time in ten", waits, xemfg_warp::host::QueueWaitMs(true)).c_str());
 				}
 
 				if (ps.active)

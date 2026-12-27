@@ -8,6 +8,7 @@
 #include "../XeFG.h"
 #include "../standalone/Dx12.h"
 #include "../standalone/Mouse.h"
+#include "QueueWait.h"
 
 #include <Windows.h>
 #include <d3d12.h>
@@ -125,6 +126,7 @@ public:
 
 	std::atomic<bool> active{ false };     // attached, and on or not faded out yet
 	std::atomic<const char*> state{ nullptr };
+	QueueWait wait; // its numbers are for any thread
 
 private:
 	struct Slot
@@ -169,6 +171,8 @@ private:
 	std::array<Kept, Pairs::kKept> kept;
 	uint32_t viewSize = 0u, next = 0u, width = 0u, height = 0u, mapWidth = 0u, mapHeight = 0u, turns = 0u;
 	DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+	uint32_t turned = 0u; // frames
+	bool waitTold = false;
 	bool ready = false, fresh = true;
 
 	xemfg_standalone::Mouse mouse;
@@ -369,6 +373,8 @@ bool HostWarp::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT f) n
 		Stop("Something of Direct3D couldn't be made", hr);
 		return false;
 	}
+	wait.Make(d, queue.Get());
+	waitTold = false;
 	ready = true;
 	Log::Info("frame_warp \"state\":\"ready\",\"size\":\"{}x{}\",\"format\":{}", w, h, static_cast<uint32_t>(f));
 	return true;
@@ -637,6 +643,12 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 		Stop("The graphics device was lost", device->GetDeviceRemovedReason());
 		return;
 	}
+	wait.Read(queue.Get(), done);
+	if (!waitTold && turned >= 600u && wait.Usual() >= 0.0)
+	{
+		waitTold = true;
+		Log::Info("frame_warp \"queue_wait_ms\":{:.2f},\"one_in_ten_ms\":{:.2f}", wait.Usual(), wait.Most());
+	}
 	const bool hears = listens.load(std::memory_order_acquire);
 	if (hears)
 		mouse.Read(track);
@@ -699,13 +711,19 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 			Hold(s.list.Get(), views + kHoldViews, *sure, false);
 		Pair* const older = draws ? pairs.Before(*frame.pair) : nullptr;
 		if (draws)
+		{
+			wait.Begin(s.list.Get(), next);
 			Draw(s.list.Get(), views + 2u * kHoldViews, buffer.Get(), *frame.pair, older, frame.share);
+			++turned;
+		}
 		if (FAILED(s.list->Close()))
 		{
 			Stop("A command list couldn't be closed", device->GetDeviceRemovedReason());
 			return;
 		}
 		ID3D12CommandList* lists[] = { s.list.Get() };
+		if (draws)
+			wait.Sent(next, signalled + 1u);
 		queue->ExecuteCommandLists(1u, lists);
 		s.through = signalled + 1u;
 		for (Pair* const p : { learn, sure })
@@ -741,5 +759,6 @@ void Pause() noexcept { The().Pause(); }
 bool Active() noexcept { return The().active.load(std::memory_order_acquire); }
 void BeforePresent(From from, uint64_t place) noexcept { The().BeforePresent(from, place); }
 const char* State() noexcept { return The().state.load(std::memory_order_acquire); }
+double QueueWaitMs(bool oneInTen) noexcept { return oneInTen ? The().wait.Most() : The().wait.Usual(); }
 
 } // namespace xemfg_warp::host

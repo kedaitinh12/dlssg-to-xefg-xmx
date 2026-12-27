@@ -238,7 +238,7 @@ void Meter::Frame(ShownFrame f, IDXGISwapChain3* surface, bool vsync) noexcept
 	}
 }
 
-const char* Meter::Text(double makeMs, uint32_t frames) noexcept
+const char* Meter::Text(double makeMs, uint32_t frames, double waitsMs, double waitsMostMs) noexcept
 {
 	if (!on)
 		return nullptr;
@@ -274,6 +274,8 @@ const char* Meter::Text(double makeMs, uint32_t frames) noexcept
 			line("   mouse click to %s %.0f ms, %zu clicks\n", t.display ? "display" : "the call that shows it", t.clickMs, t.clicks);
 		if (makeMs > 0.0 && frames != 0u)
 			line("   %u generated in %.1f ms\n", frames, makeMs);
+		if (waitsMs >= 0.0)
+			line("   turned %.2f ms after the mouse was read, %.2f ms one time in ten\n", waitsMs, waitsMostMs);
 		line("%s", CardLines(card, source.card).c_str());
 		if (used != 0u && text[used - 1u] == '\n')
 			text[used - 1u] = 0;

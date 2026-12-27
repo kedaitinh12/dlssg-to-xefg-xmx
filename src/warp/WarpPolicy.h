@@ -729,4 +729,28 @@ private:
 	double share = 0.0;
 };
 
+// Some times in ms of the last ones: what it usually is, and what it is at least one time in ten
+class WaitTimes
+{
+public:
+	void Add(double ms) noexcept { last[count++ % kKept] = (std::max)(ms, 0.0); }
+	double Usual() const noexcept { return At(0.5); } // below 0 while there are too few
+	double Most() const noexcept { return At(0.9); }
+
+private:
+	static constexpr size_t kKept = 128u, kLeast = 16u;
+	double At(double share) const noexcept
+	{
+		const size_t n = (std::min)(count, kKept);
+		if (n < kLeast)
+			return -1.0;
+		std::array<double, kKept> sorted = last;
+		const auto at = sorted.begin() + static_cast<ptrdiff_t>(share * static_cast<double>(n - 1u) + 0.5);
+		std::nth_element(sorted.begin(), at, sorted.begin() + static_cast<ptrdiff_t>(n));
+		return *at;
+	}
+	std::array<double, kKept> last{};
+	size_t count = 0u;
+};
+
 } // namespace xemfg_warp

@@ -629,6 +629,19 @@ int main(int argc, char**)
 		}
 	}
 
+	// The usual time and the long ones, of the last 128
+	{
+		WaitTimes t;
+		for (int i = 0; i < 15; ++i) t.Add(1.0);
+		CHECK(t.Usual() < 0.0 && t.Most() < 0.0);
+		t.Add(1.0);
+		CHECK(t.Usual() == 1.0 && t.Most() == 1.0);
+		for (int i = 0; i < 128; ++i) t.Add(i % 8 == 0 ? 5.0 : 0.25);
+		CHECK(t.Usual() == 0.25 && t.Most() == 5.0);
+		for (int i = 0; i < 128; ++i) t.Add(-0.01); // the two clocks are only so exact
+		CHECK(t.Usual() == 0.0 && t.Most() == 0.0);
+	}
+
 	// What is drawn stays within what can be
 	{
 		// As it is up to 0.072, then less and less of it, without a corner anywhere and never as much as 0.12
