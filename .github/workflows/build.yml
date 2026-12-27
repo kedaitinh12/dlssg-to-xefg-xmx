@@ -1470,7 +1470,7 @@ jobs:
           $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
           New-Item -ItemType Directory -Force e2e\rr | Out-Null
           $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\"
-          cmd /c "call `"$vcvars`" && $cl tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\ray_reconstruction.cpp /Fe:e2e\ray_reconstruction.exe d3d12.lib dxgi.lib user32.lib && $cl /LD tests\end_to_end\amd.cpp /Fe:e2e\rr\amd_fidelityfx_denoiser_dx12.dll"
+          cmd /c "call `"$vcvars`" && $cl tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\ray_reconstruction.cpp /Fe:e2e\ray_reconstruction.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\host_route.cpp /Fe:e2e\host_route.exe d3d12.lib dxgi.lib user32.lib && $cl /LD tests\end_to_end\amd.cpp /Fe:e2e\rr\amd_fidelityfx_denoiser_dx12.dll"
           if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
 
       - name: WARP and XeFG
@@ -1527,6 +1527,7 @@ jobs:
             Run "XeFG alone, all three networks by the kernels of DP4A Performance" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-status", "Faster networks for the XMX model | on", "-against", "e2e\alone.bin", "-atmost", "0", "0")
             Remove-Item env:XEFG_NETWORK_PORT_BACKEND
             Run "XeFG alone, with a depth of integers" ("-set", "HudTierMode=5", "-uint", "-against", "e2e\alone.bin", "-atmost", "0", "0")
+            Run "XeFG alone, with a ReShade add-on's constants behind each root signature" ("-set", "HudTierMode=5", "-addon", "-against", "e2e\alone.bin", "-atmost", "0", "0")
             Run "The depth of half the vectors' size" ("-set", "HudTierMode=5", "-motion", "full", "-upscaled", "-save", "e2e\half.bin")
             Run "The same with a depth of integers" ("-set", "HudTierMode=5", "-motion", "full", "-upscaled", "-uint", "-against", "e2e\half.bin", "-atmost", "0", "0")
             Run "XeFG alone, long after a cut" ("-set", "HudTierMode=5", "-before", "30", "-parts", "-better", "2.5,11.7,26.0")
@@ -1560,6 +1561,36 @@ jobs:
             # A shadow that stands still: without the option its edge is at 28.2, the fourth number
             Run "A shadow that stands still" ($sharp + ("-set", "HudTierMode=5", "-set", "StillShadows=1", "-shadow", "-pan", "40,0", "-better", "7.1,21.7,22.4,22.2"))
           }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+      # As with OptiScaler's FG Output = XeFG and in a game that has XeFG: Intel's library makes and shows the frames, with the mod in its functions
+      - name: Frames of XeFG's own swap chain
+        if: ${{ !cancelled() && matrix.part == 4 }}
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxell.dll" -OutFile e2e\libxell.dll
+          if ((Get-FileHash e2e\libxell.dll).Hash -ne "D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7") { throw "Unexpected hash of libxell.dll" }
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\host_route.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "xefg_host|host_pacing|HUD protection|rror" } | Select-Object -First 12
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 60
+          }
+          $host_ = "-log", "`"state`":`"active`""
+          Run "A game that asks for one frame" ($host_ + ("-frames", "1", "-save", "e2e\host.bin", "-better", "8.0"))
+          Run "The same with a depth of integers" ($host_ + ("-frames", "1", "-uint", "-log", "the depth is of integers", "-against", "e2e\host.bin", "-atmost", "0", "0"))
+          Run "A game that asks for three" ($host_ + ("-frames", "3", "-games", "8"))
+          Run "OptiScaler at 2x" ($host_ + ("-frames", "5", "-count", "1", "-games", "8"))
+          Run "OptiScaler at 4x" ($host_ + ("-frames", "5", "-count", "3", "-games", "8"))
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # AMD's denoiser only runs on an RX 9000. Two dlls of the test's own stand in for AMD's: what they are given is looked at, and the picture has to
