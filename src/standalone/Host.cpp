@@ -321,6 +321,7 @@ private:
 		Frame list[kMaxMultiplier]; // in the order they're shown. The picture itself can only be the last
 		uint32_t frames = 0u;       // of them. 0: this picture falls between two frames
 		uint64_t first = 0u;        // of the work fence: the first list, with everything that is needed to go on
+		uint64_t last = 0u;         // of the work fence: the last list. Its allocators can't be used again before
 		bool steady = false;        // the frames have their times
 		bool compared = false;      // with the picture before, so all four times are there
 		uint32_t timed = 0u;        // how many frames were made, once the graphics card's time for them can be read. 0: not timed
@@ -587,7 +588,7 @@ private:
 				flat = false;
 				made = generator->Create(workList.Get(), width, height, error);
 				workList->Close();
-				ExecuteWork();
+				groups[0].last = ExecuteWork();
 			}
 			if (made)
 				break;
@@ -1212,6 +1213,13 @@ private:
 			group = &next;
 		}
 		Group& g = *group;
+		// A generator that was only just made has used the first group's list, and a frame that couldn't be shown isn't waited for
+		if (!WaitWork(g.last, kGpuTimeoutMs))
+		{
+			restart = true;
+			workQueue->Signal(takenFence.Get(), number);
+			return;
+		}
 		const HostSettings now = Settings();
 		const bool first = restart || pictures == 0u;
 		const double sinceLast = lastAt != 0 && at > lastAt ? static_cast<double>(at - lastAt) * 1000.0 / static_cast<double>(TicksPerSecond()) : 0.0;
@@ -1354,6 +1362,7 @@ private:
 				}
 		if (!steady || (plan.count != 0u && (!between || plan.frames[plan.count - 1u].share >= 1.0)))
 			g.list[g.frames++] = { g.picture.Get(), 1.0, steady ? plan.frames[plan.count - 1u].due : 0, workDone };
+		g.last = workDone;
 		g.at = at;
 		g.before = first ? 0 : lastAt;
 		g.game = game;
