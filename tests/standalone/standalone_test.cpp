@@ -901,7 +901,7 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 		}
 		before = s.game;
 	}
-	char detail[240];
+	char detail[420];
 	std::snprintf(detail, sizeof(detail), "%.4f radians on average, off by %.4f, %d pictures", turns ? turned / turns : 0.0, turns ? wrong / turns : 0.0, turns);
 	Check("the view's turns are seen", turns > 12 && turned > 0.0 && wrong < turned * 0.1, detail);
 
@@ -952,6 +952,11 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 	all.erase(all.begin(), all.begin() + static_cast<ptrdiff_t>((std::min)(from, all.size())));
 	double off = 0.0, left = 0.0, yaw = 0.0, yawBefore = 0.0;
 	int n = 0, picture = 0;
+	struct Turned
+	{
+		double at, yaw; // when the host showed the frame, and where it points
+	};
+	std::vector<Turned> turnedTo;
 	std::string trail; // to go through it again: what is missing in a frame / what it was turned by, in thousandths of a radian
 	for (const Shown& s : all)
 	{
@@ -962,6 +967,7 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 			picture = s.picture;
 		}
 		const double drawn = yawBefore + (yaw - yawBefore) * s.frame / s.frames, want = game.hand->At(s.shown) * kLookPerCount;
+		turnedTo.push_back({ s.shown, drawn + s.right });
 		off += std::fabs(want - drawn);
 		left += std::fabs(want - drawn - s.right);
 		++n;
@@ -984,11 +990,13 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 	Check("frames are turned to where the mouse points", n > 60 && left < off * 0.45,
 		detail + std::string(n > 60 && left < off * 0.45 ? "" : ", " + InFront(window) + ", the cursor's flags are " + std::to_string(cursor.flags)));
 
-	// By what is on the display. Only a frame that isn't a blend of two has one direction to be found
+	// By what is on the display. Only a frame that isn't a blend of two has one direction to be found, and that is the one of a frame which the host
+	// showed a moment ago. How long it stays there and what the desktop takes to get it there is this machine's: it counts against where the mouse
+	// pointed when the frame was shown, not when somebody looked
 	const auto value = [](DWORD p) { return (static_cast<float>((p >> 16) & 255u) - 16.0f) / 224.0f; };
 	const int w = static_cast<int>(game.width);
-	double seen = 0.0, best = 0.0;
-	int sharp = 0, panels = 0, still = 0;
+	double seen = 0.0, best = 0.0, seenLate = 0.0, bestLate = 0.0, longAgo = 0.0;
+	int sharp = 0, told = 0, panels = 0, still = 0;
 	for (const Look& l : looks)
 	{
 		const double want = game.hand->At(l.at) * kLookPerCount;
@@ -1007,8 +1015,20 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 		if (least < 0.06 * w / 2)
 		{
 			++sharp;
-			seen += std::fabs(at - want);
-			best += std::fabs(yawAt(l.at) - want);
+			seenLate += std::fabs(at - want);
+			bestLate += std::fabs(yawAt(l.at) - want);
+			const Turned* is = nullptr;
+			for (const Turned& t : turnedTo)
+				if (t.at <= l.at && t.at > l.at - 150.0 && (!is || std::fabs(t.yaw - at) <= std::fabs(is->yaw - at)))
+					is = &t;
+			if (is && std::fabs(is->yaw - at) < 0.008)
+			{
+				const double then = game.hand->At(is->at) * kLookPerCount;
+				++told;
+				seen += std::fabs(at - then);
+				best += std::fabs(yawAt(is->at) - then);
+				longAgo += l.at - is->at;
+			}
 		}
 		if (static_cast<int>(l.panel.size()) != w)
 			continue;
@@ -1019,8 +1039,9 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 		++panels;
 		still += change < 0.1 * count;
 	}
-	std::snprintf(detail, sizeof(detail), "%d of %d looks at a single picture: %.4f radians behind the mouse on average, the game's newest picture is %.4f", sharp,
-		static_cast<int>(looks.size()), sharp ? seen / sharp : 0.0, sharp ? best / sharp : 0.0);
+	std::snprintf(detail, sizeof(detail), "%d of %d looks at a single picture, %d as the host turned it %.0f ms before: %.4f radians off the mouse then, the game's newest "
+		"picture is %.4f. When looked at %.4f and %.4f", sharp, static_cast<int>(looks.size()), told, told ? longAgo / told : 0.0, told ? seen / told : 0.0,
+		told ? best / told : 0.0, sharp ? seenLate / sharp : 0.0, sharp ? bestLate / sharp : 0.0);
 	if (sharp < 12)
 		NotRun("the display shows where the mouse points", detail);
 	else
