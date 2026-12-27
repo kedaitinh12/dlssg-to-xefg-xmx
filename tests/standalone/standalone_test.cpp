@@ -1837,7 +1837,7 @@ int main(int argc, char** argv)
 	if (within)
 	{
 		auto& built = static_cast<BuiltGame&>(*game);
-		period = getenv("QUICK") ? 45.0 : std::clamp(1.35 * median, 33.0, 2000.0);
+		period = GetEnvironmentVariableA("QUICK", nullptr, 0) ? 45.0 : std::clamp(1.35 * median, 33.0, 2000.0);
 		std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", median, period);
 		BuiltChecks(built, motion, [&](const char* text) { return until(120000.0, [&] { return Count(Text(hostLog), text) + Count(Text(log), text) >= 1u; }); },
 			[&](int pictures) { return play(pictures, nullptr); }, [&](bool on) { set(L"SuperResolution", on ? L"1" : L"0"); });
