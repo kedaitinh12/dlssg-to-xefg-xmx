@@ -253,14 +253,41 @@ float byKnown(inout float w[5], float4 has)
 // frames, nor in between, and XeFG's is. That is so as well where a scene with fine detail goes far, so not where the interface is known for sure
 float hole(float3 color, float3 own, float3 stillA, float3 stillB)
 {
-#if VARIANT >= 1 && VARIANT <= 3
-    return 0.0f;
-#endif
     if (bareExact != 0u)
         return 0.0f;
     const float3 lo = min(stillA, stillB);
     const float3 hi = max(stillA, stillB);
     return BARE_LINEAR(1.0f, 2.0f, most(max(lo - color, color - hi)) / (max(most(max(lo - own, own - hi)), 0.0f) + 0.03f));
+}
+
+// Whether a pixel shows the scene in both real frames: what is seen there in the one is in the other's picture where the scene goes, and it
+// isn't the same in both, as interface is. moved: where the warps by the motion vectors read
+#if VARIANT == 2
+#define FOLLOWS_FROM 0.2f
+#define FOLLOWS_TO 0.1f
+#elif VARIANT == 3
+#define FOLLOWS_FROM 0.06f
+#define FOLLOWS_TO 0.03f
+#else
+#define FOLLOWS_FROM 0.1f
+#define FOLLOWS_TO 0.05f
+#endif
+float follows(float3 stillA, float3 stillB, float4 moved, float later)
+{
+    const float2 way = moved.zw - moved.xy;
+    const float2 here = moved.xy + later * way;
+    const float offA = most(abs(stillA - bareSampled(bareB, here + way)));
+    const float offB = most(abs(stillB - bareSampled(bareA, here - way)));
+#if VARIANT == 6
+    const float off = min(offA, offB);
+#else
+    const float off = max(offA, offB);
+#endif
+#if VARIANT == 4
+    return BARE_LINEAR(FOLLOWS_FROM, FOLLOWS_TO, off);
+#else
+    return BARE_LINEAR(FOLLOWS_FROM, FOLLOWS_TO, off) * BARE_LINEAR(0.01f, 0.03f, most(abs(stillA - stillB)));
+#endif
 }
 #endif
 
@@ -279,10 +306,7 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
     const float3 sceneB = scenesB.xyz;
     const float3 otherA = othersA.xyz;
     const float3 otherB = othersB.xyz;
-    float unknown = byKnown(w, float4(scenesA.w, scenesB.w, othersA.w, othersB.w));
-#if VARIANT == 2 || VARIANT == 3
-    unknown = 0.0f;
-#endif
+    const float unknown = byKnown(w, float4(scenesA.w, scenesB.w, othersA.w, othersB.w));
 #else
     const float3 sceneA = bareSampled(bareA, moved.xy);
     const float3 sceneB = bareSampled(bareB, moved.zw);
@@ -291,27 +315,18 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
 #endif
     const bool hasA = apart(stillA, hereA);
     const bool hasB = apart(stillB, hereB);
-    [branch] if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB)))
-    {
-#if defined(MADE) && VARIANT == 5
-        return own + 0.0001f * (w[0] + unknown + most(sceneA + sceneB + otherA + otherB)) + float3(0.5f, 0.0f, 0.0f);
-#endif
+    if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB)))
         return own;
-    }
     const float3 scene = sceneOf(hereA, hereB, sceneA, sceneB, otherA, otherB, w);
     [branch] if (!(hasA || hasB))
     {
         // Names and marks over what is in the scene, or an effect that isn't in the pictures without interface, are XeFG's to make
         const float along = lerp(strays(seenA, sceneA, seenB, sceneB, moved), strays(flowA, otherA, flowB, otherB, flow), w[1]);
 #ifdef MADE
-#if VARIANT == 3
-        return scene;
-#elif VARIANT == 4
-        return float3(1.0f, 0.0f, 1.0f);
-#elif VARIANT == 6
-        return lerp(scene, own, max(along, hole(scene, own, stillA, stillB)));
-#endif
-        return lerp(scene, own, max(along, max(BARE_LINEAR(0.8f, 1.0f, unknown), hole(scene, own, stillA, stillB))));
+        float gap = hole(scene, own, stillA, stillB);
+        [branch] if (gap > 0.0f)
+            gap *= 1.0f - follows(stillA, stillB, moved, q.later);
+        return lerp(scene, own, max(along, max(BARE_LINEAR(0.8f, 1.0f, unknown), gap)));
 #else
         return lerp(scene, own, along);
 #endif
@@ -319,6 +334,9 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
     // It may show in one of them alone: over a scene of its color it can't be told, as a dark panel over what is black
     const float3 over = stillOver(q, stillA, hereA, hasA, stillB, hereB, hasB, scene, own);
 #ifdef MADE
+#if VARIANT == 5
+    return over;
+#endif
     return lerp(over, own, hole(over, own, stillA, stillB));
 #else
     return over;
