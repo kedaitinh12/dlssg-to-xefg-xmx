@@ -23,6 +23,15 @@ struct LongerRoots
 	static inline Create real = nullptr;
 	static inline uint32_t made = 0u, asTheyWere = 0u;
 
+	// In units of 32 bits, of which a root signature has room for 64
+	static uint32_t Size(const std::vector<D3D12_ROOT_PARAMETER1>& all)
+	{
+		uint32_t size = 0u;
+		for (const D3D12_ROOT_PARAMETER1& p : all)
+			size += p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE ? 1u : p.ParameterType == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS ? p.Constants.Num32BitValues : 2u;
+		return size;
+	}
+
 	static HRESULT STDMETHODCALLTYPE Longer(ID3D12Device* device, UINT nodes, const void* bytes, SIZE_T size, REFIID iid, void** out)
 	{
 		Microsoft::WRL::ComPtr<ID3D12VersionedRootSignatureDeserializer> read;
@@ -38,7 +47,7 @@ struct LongerRoots
 			longer.Desc_1_1.NumParameters = static_cast<UINT>(all.size());
 			longer.Desc_1_1.pParameters = all.data();
 			Microsoft::WRL::ComPtr<ID3DBlob> blob;
-			if (SUCCEEDED(D3D12SerializeVersionedRootSignature(&longer, &blob, nullptr)) && SUCCEEDED(real(device, nodes, blob->GetBufferPointer(), blob->GetBufferSize(), iid, out)))
+			if (Size(all) <= 64u && SUCCEEDED(D3D12SerializeVersionedRootSignature(&longer, &blob, nullptr)) && SUCCEEDED(real(device, nodes, blob->GetBufferPointer(), blob->GetBufferSize(), iid, out)))
 			{
 				++made;
 				return S_OK;
