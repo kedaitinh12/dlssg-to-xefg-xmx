@@ -63,6 +63,13 @@ public:
 		return after == moves.begin() ? 0.0 : static_cast<double>((after - 1)->sum);
 	}
 
+	// How long it took to send one, on average, in ms
+	double Took() const
+	{
+		std::scoped_lock lock(mutex);
+		return moves.empty() ? 0.0 : took / static_cast<double>(moves.size());
+	}
+
 private:
 	struct Step
 	{
@@ -99,16 +106,19 @@ private:
 			i.type = INPUT_MOUSE;
 			i.mi.dwFlags = MOUSEEVENTF_MOVE;
 			i.mi.dx = want - sum;
+			const double sent = LookNow(); // SendInput only comes back when the mouse's hooks are through with it, which takes some ms on a busy machine
 			if (SendInput(1, &i, sizeof(i)) != 1u)
 				continue;
 			sum = want;
 			std::scoped_lock lock(mutex);
-			moves.push_back({ LookNow(), sum });
+			moves.push_back({ sent, sum });
+			took += LookNow() - sent;
 		}
 	}
 	double fastest;
 	mutable std::mutex mutex;
 	std::vector<Step> moves;
+	double took = 0.0; // by all of them
 	std::atomic<bool> quit{ false };
 	std::thread thread;
 };

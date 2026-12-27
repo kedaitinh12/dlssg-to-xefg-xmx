@@ -933,7 +933,7 @@ void LookChecks(HWND window, LookGame11& game, const std::wstring& hostLog, cons
 		++pictures;
 	}
 	is /= (std::max)(pictures, 1);
-	std::snprintf(detail, sizeof(detail), "%.0f ms old and %.6f a count. It is %.0f and %.6f", age, perCount, is, kLookPerCount);
+	std::snprintf(detail, sizeof(detail), "%.0f ms old and %.6f a count. It is %.0f and %.6f. Sending a move takes %.1f ms", age, perCount, is, kLookPerCount, game.hand ? game.hand->Took() : 0.0);
 	Check("how the view follows the mouse is found out", found && std::fabs(age - is) < 15.0 && std::fabs(perCount / kLookPerCount - 1.0) < 0.12, detail);
 	if (!found)
 	{
