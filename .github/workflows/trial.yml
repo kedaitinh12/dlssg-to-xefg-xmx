@@ -33,7 +33,7 @@ jobs:
     timeout-minutes: 14
     strategy:
       fail-fast: false
-      matrix: { part: [1, 2, 3, 4, 5, 6, 7, 8] }
+      matrix: { part: [1, 2, 3, 4, 5, 6] }
     steps:
       - uses: actions/download-artifact@v7
         with: { name: programs, path: a }
@@ -50,38 +50,13 @@ jobs:
       - name: Run
         shell: pwsh
         run: |
-          # Part 1: the switch is seen after the pictures were counted, by the old check and the new one in turns. The others: three at once
-          $first = ${{ matrix.part }} -eq 0
-          if ($first) { $env:QUICK = "1" } else { Copy-Item a c -Recurse }
-          $sides = $first ? @('a') : @('a', 'b', 'c')
-          $end = (Get-Date).AddMinutes($first ? 5 : 9); $runs = 0; $bad = 0
+          $end = (Get-Date).AddMinutes(6); $runs = 0
           while ((Get-Date) -lt $end) {
-            if ($first) { if ($runs % 2) { Remove-Item env:OLDWAIT } else { $env:OLDWAIT = "1" } }
-            $all = foreach ($side in $sides) {
-              Remove-Item $side\XeMFG-Standalone.starting, $side\record.csv, $side\*.log -ErrorAction SilentlyContinue
-              Start-Process "$side\standalone_test64.exe" d3d12built -NoNewWindow -PassThru -RedirectStandardOutput "$side.txt"
-            }
-            foreach ($i in 0..($sides.Count - 1)) {
-              $p = $all[$i]; $side = $sides[$i]
-              $over = $p.WaitForExit(120000)
-              if (-not $over) { taskkill /F /T /PID $p.Id | Out-Null; Start-Sleep 2 }
-              ++$runs
-              $text = @(Get-Content "$side.txt")
-              $fails = @($text -match '\sFAILED')
-              if ($first) { "run $runs old=$env:OLDWAIT : $($fails.Count) failed $($fails -match 'switched off')"; continue }
-              if (-not $over -or $fails.Count) {
-                ++$bad
-                "---- run $runs, ended by itself: $over"
-                $text | Where-Object { $_ -match "passed|FAILED|failed|the game's (Present|wait)" }
-                if ($bad -le 5) {
-                  $log = @(Get-Content "$side\XeMFG-Standalone.log" | Where-Object { $_ })
-                  $log | Where-Object { $_ -match 'failed=[1-9]|super resolution|upscaler|DittoSR|last_why=[^-]' } | Select-Object -First 30
-                  "..."
-                  $log | Where-Object { $_ -notmatch 'SCENEFEED_LIVE status' } | Select-Object -Last 30
-                  Get-Content "$side\host.log" | Where-Object { $_ } | Select-Object -Last 8
-                }
-              }
-            }
+            Remove-Item a\XeMFG-Standalone.starting, a\record.csv, a\*.log -ErrorAction SilentlyContinue
+            $p = Start-Process "a\standalone_test64.exe" d3d11look -NoNewWindow -PassThru -RedirectStandardOutput "a.txt"
+            if (-not $p.WaitForExit(150000)) { taskkill /F /T /PID $p.Id | Out-Null; Start-Sleep 2 }
+            ++$runs
+            Get-Content "a.txt" | Where-Object { $_ -cmatch "found out|FAILED|points|latency from" }
           }
-          "$bad of $runs runs failed"
+          "$runs runs"
           exit 0
