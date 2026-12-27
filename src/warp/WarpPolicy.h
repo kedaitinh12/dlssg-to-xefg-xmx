@@ -32,6 +32,44 @@ inline Counts operator-(Counts a, Counts b) noexcept { return { a.x - b.x, a.y -
 inline Counts operator+(Counts a, Counts b) noexcept { return { a.x + b.x, a.y + b.y }; }
 inline Counts operator*(Counts a, double s) noexcept { return { a.x * s, a.y * s }; }
 
+// Some games let the camera glide after the hand: it goes on for a while when the hand stops, and what it lacks shrinks by the same share in each moment.
+// So a track has where such a camera is as well, by how long it takes: the first one doesn't glide. What is told by a track as `glide` is one of these
+struct Glides
+{
+	static constexpr std::array<double, 5> kSeconds{ 0.0, 0.025, 0.05, 0.09, 0.15 };
+	std::array<Counts, kSeconds.size() - 1u> lacks{};
+
+	// For how long the hand went by `each` a second
+	void Go(Counts each, double seconds) noexcept
+	{
+		for (size_t g = 1u; g < kSeconds.size(); ++g)
+			lacks[g - 1u] = After(lacks[g - 1u], each, seconds, g);
+	}
+	static Counts After(Counts lacked, Counts each, double seconds, size_t g) noexcept
+	{
+		const Counts even = each * kSeconds[g];
+		return even + (lacked - even) * std::exp(-seconds / kSeconds[g]);
+	}
+	// What the camera lacks of `sum` some time later
+	Counts Of(Counts sum, Counts each, double seconds, size_t g) const noexcept { return g == 0u ? sum : sum - After(lacks[g - 1u], each, seconds, g); }
+};
+
+template <class Track, size_t N>
+void Backwards(const Track& track, int64_t at, int64_t each, size_t glide, std::array<Counts, N>& out) noexcept
+{
+	out = {};
+	if (track.count == 0u)
+		return;
+	size_t after = track.After(at);
+	const size_t first = track.First();
+	for (size_t i = 0u; i < N; ++i, at -= each)
+	{
+		while (after > first && track.events[(after - 1u) % Track::kKept].at > at)
+			--after;
+		out[i] = track.From(after, at, glide);
+	}
+}
+
 // Where the mouse was, as the sum of its counts, for the last second or so. Windows 11 hands them to a program in the background in steps
 // of some 8 ms, so between two steps it is taken to have moved evenly
 class MouseTrack
@@ -47,16 +85,33 @@ public:
 			apart += (static_cast<double>(at - Last().at) - apart) * 0.05;
 		const Counts sum = count != 0u ? Last().sum + Counts{ dx, dy } : Counts{ dx, dy };
 		if (count == 0u)
-			events[count++ % kKept] = { at - step, {} };
-		events[count++ % kKept] = { at, sum };
+			events[count++ % kKept] = { at - step, {}, {} };
+		Glides glides = Last().glides;
+		const int64_t from = (std::max)(Last().at, at - step);
+		glides.Go({}, Seconds(from - Last().at));
+		if (at > from)
+			glides.Go((sum - Last().sum) * (1.0 / Seconds(at - from)), Seconds(at - from));
+		else
+			for (Counts& c : glides.lacks)
+				c = c + (sum - Last().sum);
+		events[count++ % kKept] = { at, sum, glides };
 	}
 
-	Counts At(int64_t at) const noexcept
+	Counts At(int64_t at, size_t glide = 0u) const noexcept { return count == 0u ? Counts{} : From(After(at), at, glide); }
+
+	// The same at `at` and at each step before it
+	template <size_t N>
+	void Back(int64_t at, int64_t each, size_t glide, std::array<Counts, N>& out) const noexcept { Backwards(*this, at, each, glide, out); }
+
+private:
+	template <class Track, size_t N>
+	friend void Backwards(const Track& track, int64_t at, int64_t each, size_t glide, std::array<Counts, N>& out) noexcept;
+
+	size_t First() const noexcept { return count - (std::min)(count, kKept); }
+	// The first event after `at`, or count
+	size_t After(int64_t at) const noexcept
 	{
-		if (count == 0u)
-			return {};
-		const size_t kept = (std::min)(count, kKept);
-		size_t low = count - kept, high = count; // the first event after `at` is in [low, high]
+		size_t low = First(), high = count;
 		while (low < high)
 		{
 			const size_t middle = (low + high) / 2u;
@@ -65,37 +120,49 @@ public:
 			else
 				high = middle;
 		}
+		return low;
+	}
+	Counts From(size_t low, int64_t at, size_t glide) const noexcept
+	{
 		if (low == count)
-			return Last().sum;
+			return Last().glides.Of(Last().sum, {}, Seconds(at - Last().at), glide);
 		const Event& after = events[low % kKept];
-		if (low == count - kept)
-			return after.sum;
+		if (low == First())
+			return after.glides.Of(after.sum, {}, 0.0, glide);
 		const Event& before = events[(low - 1u) % kKept];
 		const int64_t from = (std::max)(before.at, after.at - step);
 		if (at <= from)
-			return before.sum;
-		return before.sum + (after.sum - before.sum) * (static_cast<double>(at - from) / static_cast<double>(after.at - from));
+			return before.glides.Of(before.sum, {}, Seconds(at - before.at), glide);
+		const Counts is = before.sum + (after.sum - before.sum) * (static_cast<double>(at - from) / static_cast<double>(after.at - from));
+		if (glide == 0u)
+			return is;
+		const Counts lacked = Glides::After(before.glides.lacks[glide - 1u], {}, Seconds(from - before.at), glide);
+		return is - Glides::After(lacked, (after.sum - before.sum) * (1.0 / Seconds(after.at - from)), Seconds(at - from), glide);
 	}
 
+public:
 	bool Empty() const noexcept { return count == 0u; }
+	int64_t Moved() const noexcept { return count != 0u ? Last().at : 0; } // when it did last
 
 	// Where the mouse is by now. The last counts that came are up to a step old, and going by them would be a step forward and none in turn. So
 	// it is read where everything has come, a little more than a step ago, and moved on from there by a part of what it did in the step before
-	Counts Now(int64_t now) const noexcept
+	Counts Now(int64_t now, size_t glide = 0u) const noexcept
 	{
 		const auto behind = static_cast<int64_t>(apart * 1.2 + static_cast<double>(second) * 0.0005);
-		const Counts known = At(now - behind), before = At(now - 2 * behind);
-		return known + (known - before) * kAhead;
+		const Counts known = At(now - behind, glide), before = At(now - 2 * behind, glide);
+		return known + (known - before) * (glide == 0u ? kAhead : kAheadGliding);
 	}
 
 private:
 	static constexpr size_t kKept = 2048u;
-	static constexpr double kAhead = 0.5; // more of it is quicker, and overshoots where the hand stops
+	static constexpr double kAhead = 0.5, kAheadGliding = 0.9; // more of it is quicker, and overshoots where the hand stops
 	struct Event
 	{
 		int64_t at;
 		Counts sum;
+		Glides glides;
 	};
+	double Seconds(int64_t ticks) const noexcept { return static_cast<double>(ticks) / static_cast<double>(second); }
 	const Event& Last() const noexcept { return events[(count - 1u) % kKept]; }
 	std::array<Event, kKept> events{};
 	size_t count = 0u;
@@ -430,142 +497,28 @@ private:
 	bool whole = false;
 };
 
-// ---- What the mouse does to the view -------------------------------------------------------------------------------------------------------
+// ---- How old what a picture shows of the hand is ---------------------------------------------------------------------------------------------
 
-class MouseLook
+// From the last pictures and how the view turned between them, against what the hand did. Input: MouseTrack or StickTrack
+class InputAge
 {
 public:
-	explicit MouseLook(int64_t ticksPerSecond) noexcept : second(static_cast<double>(ticksPerSecond)) {}
+	explicit InputAge(int64_t ticksPerSecond) noexcept : second(static_cast<double>(ticksPerSecond)) {}
 
-	// The game showed a picture at `at` and the one before it at `before`, and the view turned by `turn` between them
-	void Observe(const MouseTrack& mouse, int64_t before, int64_t at, const Turn& turn) noexcept
+	template <class Track>
+	void Add(const Track& input, int64_t before, int64_t at, const Turn& turn) noexcept
 	{
-		hadBefore = hadNow;
-		hadNow = mouse.At(at - Ticks(age));
-		offBefore = offNow;
-		if (!turn.known || at <= before || static_cast<double>(at - before) > second * 0.25 || std::hypot(turn.right, turn.down) > kCut)
-		{
-			Break();
-			return;
-		}
-		if (count == 0u || seen[(count - 1u) % kSeen].at != before)
-		{
-			spanFrom = 0;
-			hadBefore = mouse.At(before - Ticks(age));
-			offBefore = {};
-		}
 		seen[count % kSeen] = { before, at, turn.right, turn.down };
 		++count;
-		if (count % (ageKnown ? 12u : 4u) == 0u)
-			FitAge(mouse);
-		Follow(static_cast<double>(at - before) / second, turn);
-
-		// Turns against counts, over spans that are long against the steps that the counts come in. A picture that the game was late with has an
-		// older mouse than the others, by as much as nobody can tell: no span begins or ends there
-		const bool wasLate = late;
-		late = Late(at - before);
-		if (late)
-		{
-			spanFrom = 0;
-			return;
-		}
-		if (spanFrom == 0)
-		{
-			BeginSpan(wasLate ? at : before);
-			if (wasLate)
-				return;
-		}
-		spanRight += turn.right;
-		spanDown += turn.down;
-		++spanPictures;
-		const double lasts = static_cast<double>(at - spanFrom) / second;
-		if (!ageKnown || lasts < kSpan)
-			return;
-		const Counts moved = mouse.At(at - Ticks(age)) - mouse.At(spanFrom - Ticks(age));
-		// And against how unevenly old the mouse in the game's pictures is: the counts at the two ends can be this span's or the next one's. Where
-		// that is much of them, a longer one tells more
-		const auto either = [&](int64_t end) {
-			const Counts c = mouse.At(end - Ticks(age - uneven)) - mouse.At(end - Ticks(age + uneven));
-			return std::hypot(c.x, c.y) * 0.5;
-		};
-		if ((lasts < kSpanMost || spanPictures < kSpanPictures) && std::hypot(either(at), either(spanFrom)) > kUnsure * std::hypot(moved.x, moved.y))
-			return;
-		// One picture that is much later than the others has an older mouse than that, and is on time again in the next one. A miss counts when that
-		// one misses as well
-		const auto misses = [](double turned, double counts, const warp_probe::AxisCalibrator& axis) {
-			return axis.IsKnown() && std::fabs(counts) >= 0.5 && !axis.Fits(counts, turned);
-		};
-		if (!missed && (misses(spanRight, moved.x, right) || misses(spanDown, moved.y, down)))
-		{
-			missed = true;
-			return;
-		}
-		const auto ms = static_cast<uint64_t>(static_cast<double>(at) * 1000.0 / second);
-		// Counts next to the span's ends say whether the view can still be following the mouse
-		const Counts around = mouse.At(at) - mouse.At(spanFrom - Ticks(2.0 * age + 0.05));
-		const bool quiet = std::fabs(around.x) + std::fabs(around.y) < 1.0;
-		right.Measure(std::fabs(moved.x) < 0.5 ? 0.0 : moved.x, spanRight, quiet, ms);
-		down.Measure(std::fabs(moved.y) < 0.5 ? 0.0 : moved.y, spanDown, quiet, ms);
-		BeginSpan(at);
-		ready = right.IsTrusted() || (ready && right.Trust() >= kLetGo);
+		if (count % (known ? 12u : 4u) == 0u)
+			Fit(input);
 	}
-
-	// The game's next picture doesn't follow from its last: a cut, a pause
-	void Break() noexcept
-	{
-		count = 0u;
-		spanFrom = 0;
-		late = false;
-	}
-
-	double AgeSeconds() const noexcept { return ageKnown ? age : 0.0; }
-	bool Ready() const noexcept { return ageKnown && ready; }
-	double PerCount() const noexcept { return right.PerUnit(); }
-	int Trust() const noexcept { return right.Trust(); }
-
-	// What a frame between the last two pictures has to turn by for the mouse to be where it is now. share: 1 is the newer picture
-	Turn Missing(double share, Counts now) const noexcept
-	{
-		if (!ageKnown)
-			return {};
-		const Counts moved = now - (hadBefore + (hadNow - hadBefore) * share);
-		const Counts off = offBefore + (offNow - offBefore) * share;
-		return { moved.x * right.WeightedScale() - off.x, moved.y * down.WeightedScale() - off.y, true };
-	}
-
-	// The same for the pictures after those, which the game showed at `before` and `at`. The graphics card is still at the motion between them, so
-	// how far the view did turn isn't known yet, and it is taken to have followed the mouse. before = 0: the newer one doesn't follow from the other
-	Turn Ahead(const MouseTrack& mouse, int64_t before, int64_t at, double share, Counts now) const noexcept
-	{
-		if (!ageKnown)
-			return {};
-		const Counts has = mouse.At(at - Ticks(age)), had = before != 0 ? mouse.At(before - Ticks(age)) : has;
-		const Counts moved = now - (had + (has - had) * share);
-		const Counts off = before != 0 ? offNow * (1.0 - share * (1.0 - kOffKept)) : Counts{};
-		return { moved.x * right.WeightedScale() - off.x, moved.y * down.WeightedScale() - off.y, true };
-	}
-
-private:
-	static constexpr size_t kSeen = 48u;
-	static constexpr double kCut = 0.6;         // radians in one picture: a cut, a map
-	static constexpr double kSpan = 0.04, kSpanMost = 0.2; // seconds
-	static constexpr int kSpanPictures = 3;     // or as many, where the game shows few
-	static constexpr double kUnsure = 0.12;     // of a span's counts
-	static constexpr int kLetGo = 4;            // of the calibration's trust, which begins at 10 and loses 3 with a span that doesn't fit
-	static constexpr double kAgeStep = 0.002, kAgeMost = 0.16;
-	static constexpr double kExplained = 0.8;   // of what the view turned, by the mouse
-	static constexpr double kUneven = 0.006;    // seconds that the mouse in a picture may be older or younger than usual
-	static constexpr double kOffKept = 0.8;     // of what a picture was off, in the next one
-	static constexpr double kLate = 3.0, kLateLeast = 0.08; // times how far the last pictures are from the middle one, and of what that one took
-	static constexpr double kUnevenMost = 0.015; // and that it's taken to be, by how well one age fits all pictures
-
-	struct Seen
-	{
-		int64_t before, at;
-		double right, down;
-	};
-
-	int64_t Ticks(double seconds) const noexcept { return static_cast<int64_t>(seconds * second); }
+	bool Follows(int64_t before) const noexcept { return count != 0u && seen[(count - 1u) % kSeen].at == before; }
+	void Break() noexcept { count = 0u; }
+	bool Known() const noexcept { return known; }
+	double Seconds() const noexcept { return age; }
+	double Uneven() const noexcept { return uneven; } // by how much it differs from picture to picture, in seconds
+	size_t Glide() const noexcept { return glide; }   // how the camera goes after the hand, one of Glides
 
 	// Against the last pictures, this one among them: far over the middle one by how far they are from it otherwise
 	bool Late(int64_t took) const noexcept
@@ -585,6 +538,252 @@ private:
 		std::sort(last.begin(), last.end());
 		return static_cast<double>(took - usual) > (std::max)(static_cast<double>(last[4]) * kLate, static_cast<double>(usual) * kLateLeast);
 	}
+
+private:
+	static constexpr size_t kSeen = 48u;
+	static constexpr double kAgeStep = 0.002, kAgeMost = 0.16;
+	static constexpr double kExplained = 0.8;   // of what the view turned, by the hand
+	static constexpr double kLate = 3.0, kLateLeast = 0.08; // times how far the last pictures are from the middle one, and of what that one took
+	static constexpr double kGlides = 0.6, kGlidesLeast = 0.004, kGlidesBeside = 0.9; // of what isn't explained, for another way to go after the hand
+	static constexpr int kVotes = 3;
+	static constexpr double kUnevenMost = 0.015; // that it's taken to be, by how well one age fits all pictures
+
+	struct Seen
+	{
+		int64_t before, at;
+		double right, down;
+	};
+
+	int64_t Ticks(double seconds) const noexcept { return static_cast<int64_t>(seconds * second); }
+
+	static constexpr size_t kSteps = static_cast<size_t>(kAgeMost / kAgeStep) + 1u;
+	using Costs = std::array<double, kSteps>;
+
+	// The share of the turns that the hand doesn't explain when it is so and so old in every picture, for each age
+	template <class Track>
+	Costs CostsOf(const Track& input, size_t gliding, size_t n) const noexcept
+	{
+		struct Sums { double xx = 0.0, xr = 0.0, yy = 0.0, yd = 0.0; };
+		std::array<Sums, kSteps> sums{};
+		std::array<Counts, kSteps> ends[2];
+		double rr = 0.0, dd = 0.0;
+		for (size_t i = count - n; i < count; ++i)
+		{
+			const Seen& s = seen[i % kSeen];
+			if (i == count - n || seen[(i - 1u) % kSeen].at != s.before)
+				input.Back(s.before, Ticks(kAgeStep), gliding, ends[i & 1u]);
+			input.Back(s.at, Ticks(kAgeStep), gliding, ends[~i & 1u]);
+			for (size_t a = 0u; a < kSteps; ++a)
+			{
+				const Counts moved = ends[~i & 1u][a] - ends[i & 1u][a];
+				sums[a].xx += moved.x * moved.x;
+				sums[a].xr += moved.x * s.right;
+				sums[a].yy += moved.y * moved.y;
+				sums[a].yd += moved.y * s.down;
+			}
+			rr += s.right * s.right;
+			dd += s.down * s.down;
+		}
+		Costs cost;
+		for (size_t a = 0u; a < kSteps; ++a)
+		{
+			const Sums& m = sums[a];
+			cost[a] = m.xx < 400.0 || rr + dd <= 0.0 ? 1.0 :
+				(std::max)((rr - m.xr * m.xr / m.xx) + (m.yy > 100.0 ? dd - m.yd * m.yd / m.yy : dd), 0.0) / (rr + dd);
+		}
+		return cost;
+	}
+
+	template <class Track>
+	void Fit(const Track& input) noexcept
+	{
+		const size_t n = (std::min)(count, kSeen);
+		if (n < 16u || input.Empty())
+			return;
+		double turned = 0.0;
+		for (size_t i = count - n; i < count; ++i)
+			turned += std::hypot(seen[i % kSeen].right, seen[i % kSeen].down);
+		if (turned < 0.05)
+			return; // three degrees: nothing to go by
+		const auto leastOf = [](const Costs& c) { return static_cast<int>(std::min_element(c.begin(), c.end()) - c.begin()); };
+		Costs cost = CostsOf(input, glide, n);
+		int best = leastOf(cost);
+		// One other way to go after the hand each time, once it glides one beside it. To glide at all has to tell clearly more
+		constexpr size_t kAll = Glides::kSeconds.size();
+		other = glide == 0u ? other % (kAll - 1u) + 1u : other == glide - 1u && glide + 1u < kAll ? glide + 1u : glide - 1u;
+		{
+			const Costs others = CostsOf(input, other, n);
+			const double is = cost[static_cast<size_t>(best)], would = others[static_cast<size_t>(leastOf(others))];
+			int& vote = votes[other];
+			vote = (glide == 0u ? would < is * kGlides && is - would > kGlidesLeast : other == 0u ? would < is * 1.05 : would < is * kGlidesBeside) ? vote + 1 : 0;
+			if (vote >= kVotes)
+			{
+				votes = {};
+				glide = other;
+				cost = others;
+				best = leastOf(cost);
+				fits = 0u;
+			}
+		}
+		const double least = cost[static_cast<size_t>(best)];
+		// What is left of the turns at the best age is a hand's speed times how far a picture's input is off that age, at both of its ends
+		const double period = static_cast<double>(seen[(count - 1u) % kSeen].at - seen[(count - n) % kSeen].before) / second / static_cast<double>(n);
+		uneven = (std::min)(std::sqrt(least * 0.5) * period, kUnevenMost);
+		if (least > 1.0 - kExplained || best == 0 || best == static_cast<int>(kSteps) - 1)
+			return;
+		// An even movement fits every age alike: a wrong one has to be clearly worse
+		const auto beside = [&](int off) { return cost[static_cast<size_t>(std::clamp(best + off, 0, static_cast<int>(kSteps) - 1))]; };
+		if ((std::min)(beside(-10), beside(10)) < least + (glide == 0u ? 0.03 : 0.012))
+			return;
+		const double bend = beside(-1) - 2.0 * least + beside(1);
+		const double fine = bend > 1e-12 ? std::clamp(0.5 * (beside(-1) - beside(1)) / bend, -0.5, 0.5) : 0.0;
+		ages[fits++ % ages.size()] = (best + fine) * kAgeStep;
+		if (fits < 3u)
+			return;
+		std::array<double, 7> sorted = ages;
+		const size_t kept = (std::min)(fits, ages.size());
+		std::sort(sorted.begin(), sorted.begin() + static_cast<ptrdiff_t>(kept));
+		const double middle = sorted[kept / 2u];
+		age = !known || std::fabs(middle - age) > 0.02 ? middle : age + (middle - age) * 0.2;
+		known = true;
+	}
+
+	double second;
+	std::array<Seen, kSeen> seen{};
+	size_t count = 0u, fits = 0u;
+	std::array<double, 7> ages{};
+	double age = 0.0, uneven = 0.0; // seconds
+	bool known = false;
+	size_t glide = 0u, other = 0u;
+	std::array<int, Glides::kSeconds.size()> votes{};
+};
+
+// ---- What the mouse does to the view -------------------------------------------------------------------------------------------------------
+
+class MouseLook
+{
+public:
+	explicit MouseLook(int64_t ticksPerSecond) noexcept : second(static_cast<double>(ticksPerSecond)), age(ticksPerSecond) {}
+
+	// The game showed a picture at `at` and the one before it at `before`, and the view turned by `turn` between them
+	void Observe(const MouseTrack& mouse, int64_t before, int64_t at, const Turn& turn) noexcept
+	{
+		hadBefore = hadNow;
+		hadNow = mouse.At(at - Ticks(age.Seconds()), age.Glide());
+		offBefore = offNow;
+		if (!turn.known || at <= before || static_cast<double>(at - before) > second * 0.25 || std::hypot(turn.right, turn.down) > kCut)
+		{
+			Break();
+			return;
+		}
+		if (!age.Follows(before))
+		{
+			spanFrom = 0;
+			hadBefore = mouse.At(before - Ticks(age.Seconds()), age.Glide());
+			offBefore = {};
+		}
+		age.Add(mouse, before, at, turn);
+		Follow(static_cast<double>(at - before) / second, turn);
+
+		// Turns against counts, over spans that are long against the steps that the counts come in. A picture that the game was late with has an
+		// older mouse than the others, by as much as nobody can tell: no span begins or ends there
+		const bool wasLate = late;
+		late = age.Late(at - before);
+		if (late)
+		{
+			spanFrom = 0;
+			return;
+		}
+		if (spanFrom == 0)
+		{
+			BeginSpan(wasLate ? at : before);
+			if (wasLate)
+				return;
+		}
+		spanRight += turn.right;
+		spanDown += turn.down;
+		++spanPictures;
+		const double lasts = static_cast<double>(at - spanFrom) / second;
+		if (!age.Known() || lasts < kSpan)
+			return;
+		const Counts moved = mouse.At(at - Ticks(age.Seconds()), age.Glide()) - mouse.At(spanFrom - Ticks(age.Seconds()), age.Glide());
+		// And against how unevenly old the mouse in the game's pictures is: the counts at the two ends can be this span's or the next one's. Where
+		// that is much of them, a longer one tells more
+		const auto either = [&](int64_t end) {
+			const Counts c = mouse.At(end - Ticks(age.Seconds() - age.Uneven()), age.Glide()) - mouse.At(end - Ticks(age.Seconds() + age.Uneven()), age.Glide());
+			return std::hypot(c.x, c.y) * 0.5;
+		};
+		if ((lasts < kSpanMost || spanPictures < kSpanPictures) && std::hypot(either(at), either(spanFrom)) > kUnsure * std::hypot(moved.x, moved.y))
+			return;
+		// One picture that is much later than the others has an older mouse than that, and is on time again in the next one. A miss counts when that
+		// one misses as well
+		const auto misses = [](double turned, double counts, const warp_probe::AxisCalibrator& axis) {
+			return axis.IsKnown() && std::fabs(counts) >= 0.5 && !axis.Fits(counts, turned);
+		};
+		if (!missed && (misses(spanRight, moved.x, right) || misses(spanDown, moved.y, down)))
+		{
+			missed = true;
+			return;
+		}
+		const auto ms = static_cast<uint64_t>(static_cast<double>(at) * 1000.0 / second);
+		// Counts next to the span's ends say whether the view can still be following the mouse
+		const Counts around = mouse.At(at) - mouse.At(spanFrom - Ticks(2.0 * age.Seconds() + 0.05));
+		const bool quiet = std::fabs(around.x) + std::fabs(around.y) < 1.0;
+		right.Measure(std::fabs(moved.x) < 0.5 ? 0.0 : moved.x, spanRight, quiet, ms);
+		down.Measure(std::fabs(moved.y) < 0.5 ? 0.0 : moved.y, spanDown, quiet, ms);
+		BeginSpan(at);
+		ready = right.IsTrusted() || (ready && right.Trust() >= kLetGo);
+	}
+
+	// The game's next picture doesn't follow from its last: a cut, a pause
+	void Break() noexcept
+	{
+		age.Break();
+		spanFrom = 0;
+		late = false;
+	}
+
+	double AgeSeconds() const noexcept { return age.Known() ? age.Seconds() : 0.0; }
+	bool Ready() const noexcept { return age.Known() && ready; }
+	double GlideSeconds() const noexcept { return Glides::kSeconds[age.Glide()]; }
+	double PerCount() const noexcept { return right.PerUnit(); }
+	int Trust() const noexcept { return right.Trust(); }
+
+	// Where the view that follows the mouse would be by now, for what comes next
+	Counts Now(const MouseTrack& mouse, int64_t now) const noexcept { return mouse.Now(now, age.Glide()); }
+
+	// What a frame between the last two pictures has to turn by for the mouse to be where it is now. share: 1 is the newer picture
+	Turn Missing(double share, Counts now) const noexcept
+	{
+		if (!age.Known())
+			return {};
+		const Counts moved = now - (hadBefore + (hadNow - hadBefore) * share);
+		const Counts off = offBefore + (offNow - offBefore) * share;
+		return { moved.x * right.WeightedScale() - off.x, moved.y * down.WeightedScale() - off.y, true };
+	}
+
+	// The same for the pictures after those, which the game showed at `before` and `at`. The graphics card is still at the motion between them, so
+	// how far the view did turn isn't known yet, and it is taken to have followed the mouse. before = 0: the newer one doesn't follow from the other
+	Turn Ahead(const MouseTrack& mouse, int64_t before, int64_t at, double share, Counts now) const noexcept
+	{
+		if (!age.Known())
+			return {};
+		const Counts has = mouse.At(at - Ticks(age.Seconds()), age.Glide()), had = before != 0 ? mouse.At(before - Ticks(age.Seconds()), age.Glide()) : has;
+		const Counts moved = now - (had + (has - had) * share);
+		const Counts off = before != 0 ? offNow * (1.0 - share * (1.0 - kOffKept)) : Counts{};
+		return { moved.x * right.WeightedScale() - off.x, moved.y * down.WeightedScale() - off.y, true };
+	}
+
+private:
+	static constexpr double kCut = 0.6;         // radians in one picture: a cut, a map
+	static constexpr double kSpan = 0.04, kSpanMost = 0.2; // seconds
+	static constexpr int kSpanPictures = 3;     // or as many, where the game shows few
+	static constexpr double kUnsure = 0.12;     // of a span's counts
+	static constexpr int kLetGo = 4;            // of the calibration's trust, which begins at 10 and loses 3 with a span that doesn't fit
+	static constexpr double kUneven = 0.006;    // seconds that the mouse in a picture may be older or younger than usual
+	static constexpr double kOffKept = 0.8;     // of what a picture was off, in the next one
+
+	int64_t Ticks(double seconds) const noexcept { return static_cast<int64_t>(seconds * second); }
 
 	void BeginSpan(int64_t from) noexcept
 	{
@@ -606,77 +805,9 @@ private:
 		offNow = { one(offBefore.x, turn.right, moved.x, right), one(offBefore.y, turn.down, moved.y, down) };
 	}
 
-	// The share of the turns that the mouse doesn't explain when it is `candidate` seconds old in every picture
-	double Unexplained(const MouseTrack& mouse, double candidate, size_t n) const noexcept
-	{
-		const int64_t old = Ticks(candidate);
-		double xx = 0.0, xr = 0.0, rr = 0.0, yy = 0.0, yd = 0.0, dd = 0.0;
-		for (size_t i = count - n; i < count; ++i)
-		{
-			const Seen& s = seen[i % kSeen];
-			const Counts moved = mouse.At(s.at - old) - mouse.At(s.before - old);
-			xx += moved.x * moved.x;
-			xr += moved.x * s.right;
-			rr += s.right * s.right;
-			yy += moved.y * moved.y;
-			yd += moved.y * s.down;
-			dd += s.down * s.down;
-		}
-		if (xx < 400.0 || rr + dd <= 0.0)
-			return 1.0;
-		const double left = (rr - xr * xr / xx) + (yy > 100.0 ? dd - yd * yd / yy : dd);
-		return (std::max)(left, 0.0) / (rr + dd);
-	}
-
-	void FitAge(const MouseTrack& mouse) noexcept
-	{
-		const size_t n = (std::min)(count, kSeen);
-		if (n < 16u || mouse.Empty())
-			return;
-		double turned = 0.0;
-		for (size_t i = count - n; i < count; ++i)
-			turned += std::hypot(seen[i % kSeen].right, seen[i % kSeen].down);
-		if (turned < 0.05)
-			return; // three degrees: nothing to go by
-		constexpr int kSteps = static_cast<int>(kAgeMost / kAgeStep) + 1;
-		std::array<double, kSteps> cost{};
-		int best = 0;
-		for (int i = 0; i < kSteps; ++i)
-		{
-			cost[static_cast<size_t>(i)] = Unexplained(mouse, i * kAgeStep, n);
-			if (cost[static_cast<size_t>(i)] < cost[static_cast<size_t>(best)])
-				best = i;
-		}
-		const double least = cost[static_cast<size_t>(best)];
-		// What is left of the turns at the best age is a hand's speed times how far a picture's mouse is off that age, at both of its ends
-		const double period = static_cast<double>(seen[(count - 1u) % kSeen].at - seen[(count - n) % kSeen].before) / second / static_cast<double>(n);
-		uneven = (std::min)(std::sqrt(least * 0.5) * period, kUnevenMost);
-		if (least > 1.0 - kExplained || best == 0 || best == kSteps - 1)
-			return;
-		// An even movement fits every age alike: a wrong one has to be clearly worse
-		const auto beside = [&](int off) { return cost[static_cast<size_t>(std::clamp(best + off, 0, kSteps - 1))]; };
-		if ((std::min)(beside(-10), beside(10)) < least + 0.03)
-			return;
-		const double bend = beside(-1) - 2.0 * least + beside(1);
-		const double fine = bend > 1e-12 ? std::clamp(0.5 * (beside(-1) - beside(1)) / bend, -0.5, 0.5) : 0.0;
-		ages[fits++ % ages.size()] = (best + fine) * kAgeStep;
-		if (fits < 3u)
-			return;
-		std::array<double, 7> sorted = ages;
-		const size_t kept = (std::min)(fits, ages.size());
-		std::sort(sorted.begin(), sorted.begin() + static_cast<ptrdiff_t>(kept));
-		const double middle = sorted[kept / 2u];
-		age = !ageKnown || std::fabs(middle - age) > 0.02 ? middle : age + (middle - age) * 0.2;
-		ageKnown = true;
-	}
-
 	double second;
-	std::array<Seen, kSeen> seen{};
-	size_t count = 0u, fits = 0u;
-	std::array<double, 7> ages{};
-	double age = 0.0;
-	double uneven = 0.0; // seconds
-	bool ageKnown = false, ready = false;
+	InputAge age;
+	bool ready = false;
 	int64_t spanFrom = 0;
 	double spanRight = 0.0, spanDown = 0.0;
 	int spanPictures = 0;
@@ -685,6 +816,309 @@ private:
 	Counts hadBefore, hadNow; // the mouse in the last two pictures
 	Counts offBefore, offNow; // and how far the views were off that, in radians
 	warp_probe::AxisCalibrator right, down;
+};
+
+// ---- What a gamepad's right stick does to it ------------------------------------------------------------------------------------------------
+
+// A stick says how quickly to turn and not how far. So what is kept is how far it was pushed, over time: in thousandths of a second of a stick that is
+// pushed all the way. To the right and down
+class StickTrack
+{
+public:
+	explicit StickTrack(int64_t ticksPerSecond) noexcept : longest(ticksPerSecond / 20), second(static_cast<double>(ticksPerSecond)) {}
+
+	// Where the stick is now, each way from -1 to 1
+	void Add(int64_t at, double x, double y) noexcept
+	{
+		if (count != 0u && at < Last().at)
+			at = Last().at;
+		const Counts is = Pushed(x, y);
+		if (is.x != 0.0 || is.y != 0.0)
+			moved = at;
+		const Counts sum = count != 0u ? Since(Last(), at, 0u) : Counts{};
+		Glides glides;
+		if (count != 0u)
+		{
+			glides = Last().glides;
+			const double seconds = static_cast<double>(at - Last().at) / second, pushed = (std::min)(seconds, static_cast<double>(longest) / second);
+			glides.Go(Last().pushed * 1000.0, pushed);
+			glides.Go({}, seconds - pushed);
+		}
+		events[count++ % kKept] = { at, sum, is, glides };
+	}
+
+	Counts At(int64_t at, size_t glide = 0u) const noexcept { return count == 0u ? Counts{} : From(After(at), at, glide); }
+	template <size_t N>
+	void Back(int64_t at, int64_t each, size_t glide, std::array<Counts, N>& out) const noexcept { Backwards(*this, at, each, glide, out); }
+
+private:
+	template <class Track, size_t N>
+	friend void Backwards(const Track& track, int64_t at, int64_t each, size_t glide, std::array<Counts, N>& out) noexcept;
+
+	size_t First() const noexcept { return count - (std::min)(count, kKept); }
+	size_t After(int64_t at) const noexcept // as MouseTrack's
+	{
+		size_t low = First(), high = count;
+		while (low < high)
+		{
+			const size_t middle = (low + high) / 2u;
+			if (events[middle % kKept].at <= at)
+				low = middle + 1u;
+			else
+				high = middle;
+		}
+		return low;
+	}
+	Counts From(size_t low, int64_t at, size_t glide) const noexcept
+	{
+		return low == First() ? events[low % kKept].glides.Of(events[low % kKept].sum, {}, 0.0, glide) : Since(events[(low - 1u) % kKept], at, glide);
+	}
+
+public:
+	Counts Now(int64_t now, size_t glide = 0u) const noexcept { return At(now, glide); }
+	bool Empty() const noexcept { return count == 0u; }
+	int64_t Moved() const noexcept { return moved; } // when it was pushed last
+
+	// How far it is pushed, without the middle, where a stick rests and never quite the same, and gently at first, as most games have it. After Darner's
+	// framewarp/predict.rs (GPL-3.0)
+	static Counts Pushed(double x, double y) noexcept
+	{
+		constexpr double kDead = 0.12;
+		const double all = std::hypot(x, y);
+		if (!(all > kDead) || !std::isfinite(all))
+			return {};
+		const double push = (std::min)((all - kDead) / (1.0 - kDead), 1.0);
+		return Counts{ x, y } * (push * (0.45 + 0.55 * push) / all);
+	}
+
+private:
+	static constexpr size_t kKept = 1024u;
+	struct Event
+	{
+		int64_t at;
+		Counts sum, pushed;
+		Glides glides;
+	};
+	const Event& Last() const noexcept { return events[(count - 1u) % kKept]; }
+	// It is asked every few milliseconds while it is pushed. Longer than a twentieth of a second is a gamepad that went away
+	Counts Since(const Event& e, int64_t at, size_t glide) const noexcept
+	{
+		const double all = static_cast<double>(at - e.at) / second, seconds = static_cast<double>((std::min)(at - e.at, longest)) / second;
+		const Counts each = e.pushed * 1000.0, sum = e.sum + each * seconds;
+		return glide == 0u ? sum : sum - Glides::After(Glides::After(e.glides.lacks[glide - 1u], each, seconds, glide), {}, all - seconds, glide);
+	}
+	std::array<Event, kKept> events{};
+	size_t count = 0u;
+	int64_t longest, moved = 0;
+	double second;
+};
+
+// As MouseLook, for a stick. Each game turns by it in its own way: gently or quickly at first, gathering speed, more to the side than up. So what it does
+// to the view isn't one number that is learned once but what it did in the last tenth of a second, and at the beginning of a push what it did at the
+// beginning of others. It goes by that only as long as the view follows
+class StickLook
+{
+public:
+	explicit StickLook(int64_t ticksPerSecond) noexcept : second(static_cast<double>(ticksPerSecond)), age(ticksPerSecond) {}
+
+	void Observe(const StickTrack& stick, int64_t before, int64_t at, const Turn& turn) noexcept
+	{
+		hadBefore = hadNow;
+		hadNow = stick.At(at - Ticks(age.Seconds()), age.Glide());
+		offBefore = offNow;
+		if (!turn.known || at <= before || static_cast<double>(at - before) > second * 0.25 || std::hypot(turn.right, turn.down) > kCut)
+		{
+			Break();
+			return;
+		}
+		if (!age.Follows(before))
+		{
+			hadBefore = stick.At(before - Ticks(age.Seconds()), age.Glide());
+			offBefore = {};
+		}
+		age.Add(stick, before, at, turn);
+		if (!age.Known())
+			return;
+		const double seconds = static_cast<double>(at - before) / second;
+		const Counts pushed = hadNow - hadBefore;
+		offNow = { right.Observe(pushed.x, turn.right, seconds, offBefore.x), down.Observe(pushed.y, turn.down, seconds, offBefore.y) };
+	}
+
+	void Break() noexcept
+	{
+		age.Break();
+		right.Break();
+		down.Break();
+		offNow = {};
+	}
+
+	double AgeSeconds() const noexcept { return age.Known() ? age.Seconds() : 0.0; }
+	bool Ready() const noexcept { return age.Known() && right.Ready(); }
+	double GlideSeconds() const noexcept { return Glides::kSeconds[age.Glide()]; }
+	double PerCount() const noexcept { return right.Usual(); }
+	int Trust() const noexcept { return right.Trust(); }
+
+	Counts Now(const StickTrack& stick, int64_t now) const noexcept { return stick.Now(now, age.Glide()); }
+
+	Turn Missing(double share, Counts now) const noexcept
+	{
+		if (!age.Known())
+			return {};
+		return Of(now - (hadBefore + (hadNow - hadBefore) * share), offBefore + (offNow - offBefore) * share);
+	}
+
+	Turn Ahead(const StickTrack& stick, int64_t before, int64_t at, double share, Counts now) const noexcept
+	{
+		if (!age.Known())
+			return {};
+		const Counts has = stick.At(at - Ticks(age.Seconds()), age.Glide()), had = before != 0 ? stick.At(before - Ticks(age.Seconds()), age.Glide()) : has;
+		return Of(now - (had + (has - had) * share), before != 0 ? offNow * (1.0 - share * (1.0 - kOffKept)) : Counts{});
+	}
+
+private:
+	static constexpr double kCut = 0.6, kOffKept = 0.8, kUneven = 0.006; // as in MouseLook
+
+	class Axis
+	{
+	public:
+		// pushed: by how much the stick was, in the time between the two pictures. Returns by how much the newer one is off
+		double Observe(double pushed, double turned, double seconds, double off) noexcept
+		{
+			const double told = Per() * pushed, most = std::fabs(told) / seconds * kUneven;
+			spanPushed += pushed;
+			spanTurned += turned;
+			span += seconds;
+			if (span >= kSpan)
+				Judge();
+			return ready ? std::clamp(off * kOffKept + turned - told, -most, most) : 0.0;
+		}
+		void Break() noexcept
+		{
+			spanPushed = spanTurned = span = 0.0;
+			missed = false;
+		}
+		double Per() const noexcept { return own > 0.0 ? both / own : 0.0; }
+		double Usual() const noexcept { return begins; }
+		bool Ready() const noexcept { return ready; }
+		int Trust() const noexcept { return trust; }
+
+	private:
+		void Judge() noexcept
+		{
+			const double pushed = spanPushed, turned = spanTurned, seconds = span;
+			if (std::fabs(pushed) < seconds * 1000.0 * kLeast)
+			{
+				rests += seconds;
+				Break();
+				return;
+			}
+			if (rests > kRest || (last > 0.0) != (pushed > 0.0))
+			{
+				// Another push: what is known is how others began
+				both = begins * kPrior;
+				own = begins != 0.0 ? kPrior : 0.0;
+				beginBoth = beginOwn = since = 0.0;
+			}
+			rests = 0.0;
+			last = pushed;
+			const double told = Per() * pushed;
+			if (own > 0.0)
+			{
+				const bool fits = std::fabs(turned - told) <= kFits * std::fabs(told) + kFitsLeast;
+				if (!fits && !missed)
+				{
+					missed = true; // a picture that is late has an older stick, and the next one makes up for it
+					return;
+				}
+				trust = fits ? (std::min)(trust + 1, kMost) : (std::max)(trust - kCut, 0);
+			}
+			ready = trust >= kOn || (ready && trust >= kLetGo);
+			const double keep = std::exp(-seconds / kMemory);
+			both = both * keep + turned * pushed;
+			own = own * keep + pushed * pushed;
+			if (since < kBegins)
+			{
+				beginBoth += turned * pushed;
+				beginOwn += pushed * pushed;
+				since += seconds;
+				if (since >= kBegins && beginOwn > 0.0)
+					begins += (beginBoth / beginOwn - begins) * (begins == 0.0 ? 1.0 : 0.3);
+			}
+			Break();
+		}
+
+		static constexpr double kLeast = 0.03;           // of a stick that is pushed all the way
+		static constexpr double kSpan = 0.015;           // seconds that are judged at once, or a picture that takes longer
+		static constexpr double kRest = 0.1, kBegins = 0.15, kMemory = 0.1; // seconds
+		static constexpr double kPrior = 400.0;          // a stick that is pushed half the way for 40 ms
+		static constexpr double kFits = 0.35, kFitsLeast = 0.0025;
+		static constexpr int kMost = 24, kOn = 10, kLetGo = 4, kCut = 3; // as warp_probe::AxisCalibrator
+		double both = 0.0, own = 0.0, begins = 0.0, beginBoth = 0.0, beginOwn = 0.0, since = 1.0, rests = 1.0, last = 0.0;
+		double spanPushed = 0.0, spanTurned = 0.0, span = 0.0;
+		int trust = 0;
+		bool ready = false, missed = false;
+	};
+
+	Turn Of(Counts pushed, Counts off) const noexcept
+	{
+		return { pushed.x * right.Per() - off.x, down.Ready() ? pushed.y * down.Per() - off.y : 0.0, true };
+	}
+	int64_t Ticks(double seconds) const noexcept { return static_cast<int64_t>(seconds * second); }
+
+	double second;
+	InputAge age;
+	Counts hadBefore, hadNow, offBefore, offNow;
+	Axis right, down;
+};
+
+// ---- The one of them that is used ----------------------------------------------------------------------------------------------------------
+
+class InputLook
+{
+public:
+	explicit InputLook(int64_t ticksPerSecond) noexcept : mouse(ticksPerSecond), stick(ticksPerSecond), hand(ticksPerSecond), thumb(ticksPerSecond), rest(ticksPerSecond * 3 / 10) {}
+
+	MouseTrack mouse;
+	StickTrack stick;
+
+	void Observe(int64_t before, int64_t at, const Turn& turn) noexcept
+	{
+		// The one that moved last, once the other has rested for a while: a hand on the mouse trembles
+		if (byStick ? mouse.Moved() - stick.Moved() > rest : stick.Moved() - mouse.Moved() > rest)
+		{
+			byStick = !byStick;
+			hand.Break();
+			thumb.Break();
+		}
+		if (byStick)
+			thumb.Observe(stick, before, at, turn);
+		else
+			hand.Observe(mouse, before, at, turn);
+	}
+	void Break() noexcept
+	{
+		hand.Break();
+		thumb.Break();
+	}
+
+	bool ByStick() const noexcept { return byStick; }
+	bool Ready() const noexcept { return byStick ? thumb.Ready() : hand.Ready(); }
+	double AgeSeconds() const noexcept { return byStick ? thumb.AgeSeconds() : hand.AgeSeconds(); }
+	double GlideSeconds() const noexcept { return byStick ? thumb.GlideSeconds() : hand.GlideSeconds(); }
+	// Radians for a count of the mouse, or a second of a stick that is pushed all the way
+	double PerCount() const noexcept { return byStick ? thumb.PerCount() * 1000.0 : hand.PerCount(); }
+
+	Turn Missing(double share, int64_t now) const noexcept { return byStick ? thumb.Missing(share, thumb.Now(stick, now)) : hand.Missing(share, hand.Now(mouse, now)); }
+	Turn Ahead(int64_t before, int64_t at, double share, int64_t now) const noexcept
+	{
+		return byStick ? thumb.Ahead(stick, before, at, share, thumb.Now(stick, now)) : hand.Ahead(mouse, before, at, share, hand.Now(mouse, now));
+	}
+
+private:
+	MouseLook hand;
+	StickLook thumb;
+	int64_t rest;
+	bool byStick = false;
 };
 
 // ---- What a frame is drawn with ------------------------------------------------------------------------------------------------------------

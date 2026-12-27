@@ -58,7 +58,7 @@ void Turning(const xemfg_warp::Turn& t, float out[4]) noexcept
 }
 } // namespace
 
-Warp::Warp() noexcept : track(TicksPerSecond()), look(TicksPerSecond()) {}
+Warp::Warp() noexcept : look(TicksPerSecond()) {}
 
 D3D12_CPU_DESCRIPTOR_HANDLE Warp::Cpu(uint32_t view) const noexcept
 {
@@ -219,7 +219,7 @@ void Warp::Next(uint32_t g, int64_t before, int64_t at) noexcept
 		k.there = false;
 		return;
 	}
-	mouse.Read(track);
+	mouse.Read(look.mouse, look.stick);
 	focal = xemfg_warp::Focal(height, k.fov);
 	std::array<xemfg_warp::MotionSample, kPlaces> samples{};
 	const float* data = nullptr;
@@ -235,7 +235,7 @@ void Warp::Next(uint32_t g, int64_t before, int64_t at) noexcept
 	}
 	k.places->Unmap(0, &nothing);
 	seen = xemfg_warp::TurnOf(samples, kPlaces, focal);
-	look.Observe(track, before, at, seen);
+	look.Observe(before, at, seen);
 	figure.Learn(samples, nullptr, seen, focal);
 	learn = seen.known;
 }
@@ -297,16 +297,16 @@ ID3D12Resource* Warp::Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D1
 		Learn(list, slot);
 	if (part > 0.0)
 	{
-		mouse.Read(track);
+		mouse.Read(look.mouse, look.stick);
 		xemfg_warp::WarpLimits limits;
 		limits.strength = part * strength / 100.0;
 		limits.most = (std::min)(limits.most, std::atan(0.16 * width / (std::max)(focal, 1.0)));
-		last = xemfg_warp::Limited(look.Missing(share, track.Now(now)), limits);
+		last = xemfg_warp::Limited(look.Missing(share, now), limits);
 	}
 	std::snprintf(state, sizeof(state), "%s", !mouse.Listening() ? (mouse.Error() ? "The mouse can't be followed: XeMFG-Host.exe has to be beside the standalone" : "Starting") :
-		!known ? "Move the mouse in the game: it is being found out how the view follows it" : !looks ? "Paused while there is a cursor" : "");
+		!known ? "Move the mouse or the right stick in the game: it is being found out how the view follows it" : !looks ? "Paused while there is a cursor" : "");
 	if (state[0] == 0)
-		std::snprintf(state, sizeof(state), "The view shows the mouse of %.0f ms ago, frames are turned by the rest", look.AgeSeconds() * 1000.0);
+		std::snprintf(state, sizeof(state), "The view shows the %s of %.0f ms ago, frames are turned by the rest", look.ByStick() ? "stick" : "mouse", look.AgeSeconds() * 1000.0);
 	if (!last.known || std::hypot(last.right, last.down) * focal < 0.02)
 		return frame;
 
@@ -353,7 +353,8 @@ const char* Warp::News() noexcept
 	if (look.Ready() && !told)
 	{
 		told = true;
-		std::snprintf(news, sizeof(news), "Frame Warp: a picture has the mouse of %.0f ms before in it, a count turns the view by %.6f", look.AgeSeconds() * 1000.0, look.PerCount());
+		std::snprintf(news, sizeof(news), "Frame Warp: a picture has the %s of %.0f ms before in it, a %s turns the view by %.6f", look.ByStick() ? "stick" : "mouse", look.AgeSeconds() * 1000.0,
+			look.ByStick() ? "second" : "count", look.PerCount());
 		return news;
 	}
 	if (told && does != toldDoes && changes < 20u)

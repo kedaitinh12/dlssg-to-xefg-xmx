@@ -116,7 +116,7 @@ double VerticalFov(const float projection[16]) noexcept
 class HostWarp
 {
 public:
-	HostWarp() noexcept : track(TicksPerSecond()), look(TicksPerSecond()) {}
+	HostWarp() noexcept : look(TicksPerSecond()) {}
 
 	void Attach(const void* handle, IDXGISwapChain* made, ID3D12CommandQueue* itsQueue) noexcept;
 	void Detach(const void* handle) noexcept;
@@ -178,8 +178,7 @@ private:
 	xemfg_standalone::Mouse mouse;
 	std::thread starter;
 	std::atomic<bool> listens{ false }, deaf{ false }; // the one or the other when the starter is through
-	MouseTrack track;
-	MouseLook look;
+	InputLook look;
 	Pairs pairs;
 	CameraTrust camera;
 	Fade fade;
@@ -528,7 +527,7 @@ void HostWarp::Observe(const Pair& p, const Turn& turn) noexcept
 	if (p.before == 0 || p.before >= p.at)
 		look.Break();
 	else
-		look.Observe(track, p.before, p.at, turn);
+		look.Observe(p.before, p.at, turn);
 }
 
 // How the view turned, from the motion that the graphics card is through with
@@ -651,7 +650,7 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 	}
 	const bool hears = listens.load(std::memory_order_acquire);
 	if (hears)
-		mouse.Read(track);
+		mouse.Read(look.mouse, look.stick);
 	Pair* learn = nullptr;
 	while (Pair* const p = pairs.Readable(done))
 	{
@@ -680,15 +679,15 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 		WarpLimits limits;
 		limits.strength = part;
 		limits.most = (std::min)(limits.most, std::atan(0.16 * width / (std::max)(focal, 1.0)));
-		const Counts mouseNow = track.Now(now);
-		last = Limited(observed == p.id ? look.Missing(frame.share, mouseNow) : look.Ahead(track, p.before, p.at, frame.share, mouseNow), limits);
+		last = Limited(observed == p.id ? look.Missing(frame.share, now) : look.Ahead(p.before, p.at, frame.share, now), limits);
 	}
-	state.store(heard ? (!known ? "Move the mouse in the game: it is being found out how the view follows it" : resting ? resting : "The frames are turned with the mouse") :
+	state.store(heard ? (!known ? "Move the mouse or the right stick in the game: it is being found out how the view follows it" : resting ? resting : look.ByStick() ? "The frames are turned with the right stick" : "The frames are turned with the mouse") :
 		deaf.load(std::memory_order_acquire) || (hears && mouse.Error() != 0u) ? "The mouse can't be followed: XeMFG-Host.exe has to be beside this dll or in the folder \"standalone\"" : "Starting", std::memory_order_release);
 	if (known && !told)
 	{
 		told = true;
-		Log::Info("frame_warp \"state\":\"knows\",\"mouse_age_ms\":{:.1f},\"per_count\":{:.6f},\"camera\":{}", look.AgeSeconds() * 1000.0, look.PerCount(), camera.Trusted());
+		Log::Info("frame_warp \"state\":\"knows\",\"by\":\"{}\",\"mouse_age_ms\":{:.1f},\"glide_ms\":{:.0f},\"per_count\":{:.6f},\"camera\":{}", look.ByStick() ? "stick" : "mouse",
+			look.AgeSeconds() * 1000.0, look.GlideSeconds() * 1000.0, look.PerCount(), camera.Trusted());
 	}
 
 	const bool draws = last.known && std::hypot(last.right, last.down) * focal >= 0.02;

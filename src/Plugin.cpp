@@ -2376,7 +2376,8 @@ namespace
 				}
 				HelpMarker("Every frame, the game's own and the generated ones, is turned to where the mouse points right before XeFG shows it, so looking around\n"
 						   "feels like the higher frame rate. Moving and shooting get no quicker. It needs OptiScaler's FGOutput = XeFG and XeMFG-Host.exe (in the\n"
-						   "package's folder \"standalone\"), and finds out by itself how the view follows the mouse. If it was off when the game started, restart the game.");
+						   "package's folder \"standalone\"), and finds out by itself how the view follows the mouse. A gamepad's right stick works as well (XInput).\n"
+						   "If it was off when the game started, restart the game.");
 				if (hostWarp && hs.attached)
 				{
 					const char* const says = xemfg_warp::host::State();

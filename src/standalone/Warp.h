@@ -85,8 +85,7 @@ private:
 	HRESULT failed = S_OK;
 
 	Mouse mouse;
-	xemfg_warp::MouseTrack track;
-	xemfg_warp::MouseLook look;
+	xemfg_warp::InputLook look;
 	xemfg_warp::Fade fade;
 	xemfg_warp::Figure figure;
 	xemfg_warp::Turn seen, last; // seen: how the view turned to the picture that is shown now
