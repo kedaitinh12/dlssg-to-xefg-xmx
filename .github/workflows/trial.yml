@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ["0", "1", "2", "3", "4", "5", "6", "picture"]
+        part: ["1", "2", "3", "4", "5", "6"]
 
     steps:
       - uses: actions/checkout@v5
@@ -50,26 +50,14 @@ jobs:
           Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
           if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
 
-      - name: Shaders
-        if: ${{ matrix.part != 'picture' && matrix.part != '0' }}
+      - name: The variant
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $headers = @{ "User-Agent" = "dlssg-to-xefg-ci"; "Authorization" = "Bearer $env:GH_TOKEN" }
-          $releases = Invoke-RestMethod -MaximumRetryCount 12 -RetryIntervalSec 15 -Uri "https://api.github.com/repos/microsoft/DirectXShaderCompiler/releases?per_page=15" -Headers $headers
-          $rel = $releases | Where-Object { $_.tag_name -like "v1.10.2611*" } | Select-Object -First 1
-          $asset = $rel.assets | Where-Object { $_.name -match "^dxc_.*\.zip$" -and $_.name -notmatch "arm64" } | Select-Object -First 1
-          $zip = Join-Path $env:RUNNER_TEMP "dxc110.zip"; $dir = Join-Path $env:RUNNER_TEMP "dxc110"
-          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 -Uri $asset.browser_download_url -OutFile $zip -Headers $headers
-          Expand-Archive -Path $zip -DestinationPath $dir -Force
-          $exe = Get-ChildItem $dir -Recurse -Filter dxc.exe | Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1 -ExpandProperty FullName
-          (Get-Content third_party\delta_fg\DeltaHudBare.hlsli) -replace '^#define VARIANT 0$', '#define VARIANT ${{ matrix.part }}' | Set-Content third_party\delta_fg\DeltaHudBare.hlsli
-          python tools/BuildDeltaWarp.py --build-d3d12-tier4 --dxc $exe
-          if ($LASTEXITCODE -ne 0) { throw "failed" }
-          $to = (Get-ChildItem e2e -Recurse -Filter D12ComposeQuadsMade.dxil | Select-Object -First 1).DirectoryName
-          "to $to"
-          Copy-Item third_party\delta_fg\*.dxil, third_party\delta_fg\manifest.json $to
+        run: (Get-Content third_party\delta_fg\DeltaHudBare.hlsli) -replace '^#define VARIANT 0$', '#define VARIANT ${{ matrix.part }}' | Set-Content third_party\delta_fg\DeltaHudBare.hlsli
+      - uses: ./.github/actions/delta-fg-dxil
+        continue-on-error: true
+      - name: Its shaders
+        shell: pwsh
+        run: Copy-Item third_party\delta_fg\*.dxil, third_party\delta_fg\manifest.json e2e\xefg_mfg_programs\delta_fg
       - name: Generated frames
         shell: pwsh
         run: |

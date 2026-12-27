@@ -283,9 +283,6 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
 #if VARIANT == 2 || VARIANT == 3
     unknown = 0.0f;
 #endif
-#if VARIANT == 5
-    return float3(1.0f, 0.0f, 1.0f);
-#endif
 #else
     const float3 sceneA = bareSampled(bareA, moved.xy);
     const float3 sceneB = bareSampled(bareB, moved.zw);
@@ -294,8 +291,13 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
 #endif
     const bool hasA = apart(stillA, hereA);
     const bool hasB = apart(stillB, hereB);
-    if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB)))
+    [branch] if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB)))
+    {
+#if defined(MADE) && VARIANT == 5
+        return own + 0.0001f * (w[0] + unknown + most(sceneA + sceneB + otherA + otherB)) + float3(0.5f, 0.0f, 0.0f);
+#endif
         return own;
+    }
     const float3 scene = sceneOf(hereA, hereB, sceneA, sceneB, otherA, otherB, w);
     [branch] if (!(hasA || hasB))
     {
