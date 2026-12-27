@@ -500,6 +500,35 @@ inline constexpr DotPortGateDecision ResolveDotPortGate(const DotPortGateInput& 
 	return { true, "rdna2_dot_preferred" };
 }
 
+// Full video memory is a matter of moments. What the port has no memory for, a kernel or a buffer, is tried again after a while, and XeFG's own
+// shaders run until then. A driver may give that reason for a kernel that it never makes, so one isn't tried for the rest of the session (after
+// FakeMichau/dlssg-to-xefg Build 30, src/NetworkPort.cpp, GPL-3.0, see NOTICE.md)
+class MemoryRetry
+{
+public:
+	static constexpr uint64_t kWaitMs = 2000u;
+	static constexpr uint32_t kMostTries = 30u; // of one kernel
+
+	constexpr bool Waits(uint64_t nowMs) const noexcept { return nowMs < at_; }
+	// Whether it's the first time since there was memory
+	constexpr bool Lacked(uint64_t nowMs) noexcept
+	{
+		const bool first = at_ == 0u;
+		at_ = nowMs + kWaitMs;
+		return first;
+	}
+	// Whether there wasn't any before
+	constexpr bool Worked() noexcept
+	{
+		const bool lacked = at_ != 0u;
+		at_ = 0u;
+		return lacked;
+	}
+
+private:
+	uint64_t at_ = 0u; // 0: nothing has failed
+};
+
 // Marks only the part(s) in failedPartMask as failed (bits 0..2), returning newly failed bits.
 inline constexpr uint8_t ApplyDotPortKernelFailure(uint8_t& partFailedMask, uint8_t failedPartMask) noexcept
 {

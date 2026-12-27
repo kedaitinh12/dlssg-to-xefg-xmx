@@ -158,6 +158,14 @@ namespace xefg_splat_policy
 		return smaller > half ? smaller : half;
 	}
 
+	// The camera's jitter for XeFG, which adds it to a pixel's place in cells of the depth it is given. The game's is in pixels of its own depth,
+	// so it goes with the size when the depth is given in another one (FakeMichau/dlssg-to-xefg Build 30)
+	inline constexpr float JitterInCells(float jitter, uint32_t gameSide, uint32_t givenSide) noexcept
+	{
+		return gameSide == 0u || givenSide == 0u || gameSide == givenSide ? jitter
+			: jitter * static_cast<float>(givenSide) / static_cast<float>(gameSide);
+	}
+
 	inline constexpr HalfInputsDecision ResolveHalfInputsAndPadSplat(
 		uint32_t outW, uint32_t outH,
 		uint32_t depthW, uint32_t depthH,

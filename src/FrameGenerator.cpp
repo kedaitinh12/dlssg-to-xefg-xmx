@@ -4154,6 +4154,12 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		data.depth = { nullptr, {}, reduced };
 		data.motionVectors = { nullptr, {}, reduced };
 	}
+	if (captured && (frame.halved || resampledDepthToMv))
+	{
+		const xefgd_2d_t given = frame.halved ? reduced : preMvSub.size;
+		data.jitterOffset[0] = xefg_splat_policy::JitterInCells(data.jitterOffset[0], preDepthSub.size.x, given.x);
+		data.jitterOffset[1] = xefg_splat_policy::JitterInCells(data.jitterOffset[1], preDepthSub.size.y, given.y);
+	}
 
 	bool reset = gameReset;
 	uint32_t resetMask = gameReset ? FgResetPolicy::kGameReset : 0u;

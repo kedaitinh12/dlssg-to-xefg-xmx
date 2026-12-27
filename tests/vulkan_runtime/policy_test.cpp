@@ -4896,6 +4896,9 @@ int main()
 		// Depth and motion vectors of different sizes: an upscaler's depth with vectors of the output's size, and the other way round
 		CHECK(SharedInputSide(1280u, 1920u) == 1280u && SharedInputSide(1920u, 1280u) == 1280u && SharedInputSide(1920u, 640u) == 960u);
 		CHECK(SharedInputSide(1081u, 200u) == 541u && SharedInputSide(7u, 7u) == 7u && SharedInputSide(1u, 9u) == 1u && SharedInputSide(0xFFFFFFFFu, 1u) == 0x80000000u);
+		// The jitter counts in cells of the depth that XeFG gets: half of it at half the size, the game's own where nothing is resized
+		CHECK(JitterInCells(0.4f, 3840u, 1920u) == 0.2f && JitterInCells(-0.25f, 1920u, 3840u) == -0.5f &&
+			JitterInCells(0.3f, 1280u, 1280u) == 0.3f && JitterInCells(0.3f, 0u, 1280u) == 0.3f && JitterInCells(0.3f, 1280u, 0u) == 0.3f);
 		for (uint32_t depth = 1; depth < 200u; ++depth)
 			for (uint32_t vectors = 1; vectors < 200u; ++vectors)
 			{
@@ -5884,6 +5887,16 @@ int main()
 			const auto d = ResolveDotPortGate(in);
 			CHECK(!d.active);
 			CHECK(std::string_view(d.reason) == "port_env_disabled");
+		}
+
+		// No memory: what lacks it waits two seconds each time, and the log says so once
+		{
+			MemoryRetry memory;
+			CHECK(!memory.Waits(0u) && !memory.Worked());
+			CHECK(memory.Lacked(1000u) && memory.Waits(1000u) && memory.Waits(2999u) && !memory.Waits(3000u));
+			CHECK(!memory.Lacked(3000u) && memory.Waits(4999u) && !memory.Waits(5000u));
+			CHECK(memory.Worked() && !memory.Worked() && !memory.Waits(3001u));
+			CHECK(memory.Lacked(0u) && memory.Waits(1u));
 		}
 
 		// Per-part kernel creation failure isolation (failing one part keeps others active)
