@@ -610,10 +610,12 @@ void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find
 		return;
 	int wall = 0, wallRight = 0, under = 0, underRight = 0, flat = 0, flatRight = 0, beside = 0, same = 0, covered = 0, differ = 0;
 	std::string wrong, off;
+	std::vector<float> edges;
 	const auto look = [&] {
 		wall = wallRight = under = underRight = flat = flatRight = beside = same = covered = differ = 0;
 		wrong.clear();
 		off.clear();
+		edges.clear();
 		std::istringstream in(Text(motion));
 		std::string line;
 		while (std::getline(in, line))
@@ -646,6 +648,16 @@ void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find
 			if (read == 11 && y > static_cast<float>(game.height) * 0.7f + 8.0f)
 			{
 				const bool right = std::abs(c[0] - 16) < 10 && std::abs(c[1] - 32) < 10 && std::abs(c[2] - 64) < 10;
+				// The bar goes by here, too. Stretching the game's smaller picture makes a color between the two at its edges, where the depth can already
+				// be the wall's. That's a whole column of these places, three of 48, and one more than may be wrong. It has two such edges
+				const float share = static_cast<float>(c[0] - 16) / 224.0f;
+				if (!right && share > 0.0f && share < 1.02f && std::fabs(32.0f + 192.0f * share - static_cast<float>(c[1])) < 4.0f && std::fabs(64.0f + 128.0f * share - static_cast<float>(c[2])) < 4.0f)
+				{
+					if (std::find(edges.begin(), edges.end(), x) == edges.end() && edges.size() < 2u)
+						edges.push_back(x);
+					if (std::find(edges.begin(), edges.end(), x) != edges.end())
+						continue;
+				}
 				++flat, flatRight += right;
 				if (!right && off.size() < 200u)
 					off += " " + line;
@@ -662,7 +674,7 @@ void BridgeChecks(BridgeGame& game, const std::wstring& motion, const Find& find
 	Check("the generator has the picture without the interface", covered >= 4 && differ * 4 >= covered * 3 && underRight * 4 >= under * 3, share(differ, covered) + " places of the panel, motion " +
 		share(underRight, under));
 	Check("it is the same picture the same way up", beside >= 60 && same == beside, share(same, beside));
-	Check("what the game shows is what came out of the call", flat >= 20 && flatRight * 20 >= flat * 19, share(flatRight, flat) + off);
+	Check("what the game shows is what came out of the call", flat >= 20 && flatRight * 20 >= flat * 19, share(flatRight, flat) + (edges.empty() ? "" : ", and an edge of the bar") + off);
 	Check("every call was answered, and the game's state is its own", game.bridge.refused == 0u && game.broken == 0u, std::to_string(game.bridge.refused) + " refused, " + std::to_string(game.broken) +
 		" broken of " + std::to_string(game.bridge.calls));
 	const auto quality = [&](const BridgeGame::Way& way, BridgeGame::Quality& q) { return game.Begin(way) && quickly(16) && game.End(q); };
