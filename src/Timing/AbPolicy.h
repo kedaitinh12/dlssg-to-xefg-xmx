@@ -1136,6 +1136,55 @@ inline std::string FormatFeatureResultLine(const FeatureResult& r)
 	return out;
 }
 
+// All of it in one line to paste in a message: what it was measured on, each feature with how sure that is, and what makes the times
+// doubtful. Empty while nothing has been measured
+inline std::string FormatFeatureShareLine(
+	std::string_view build, std::string_view gpu, std::string_view driver,
+	std::string_view route, uint32_t mult, uint32_t width, uint32_t height, const std::vector<FeatureResult>& results)
+{
+	std::string measured, others;
+	double frameMs = 0.0, inRamMB = 0.0;
+	uint32_t count = 0u;
+	bool capped = false;
+	for (const FeatureResult& r : results)
+	{
+		if (r.status != "ok")
+		{
+			others += (others.empty() ? "" : ", ") + r.name;
+			continue;
+		}
+		char buf[160]{};
+		std::snprintf(buf, sizeof(buf), " %+.2f ms (+/- %.2f", r.deltaMs, r.stderrMs);
+		measured += " | " + r.name + buf;
+		if (r.hasGpu)
+		{
+			std::snprintf(buf, sizeof(buf), ", GPU %+.2f", r.gpuDeltaMs);
+			measured += buf;
+		}
+		measured += std::string(") ") + FeatureVerdict(r) + FeaturePaceText(r);
+		frameMs += r.onMs;
+		++count;
+		capped = capped || r.possibleFpsCap;
+		inRamMB = (std::max)({ inRamMB, r.cardOff.inRamMB, r.cardOn.inRamMB });
+	}
+	if (count == 0u)
+		return {};
+	const auto known = [](std::string_view s) { return s.empty() ? std::string("unknown") : std::string(s); };
+	char head[160]{};
+	std::snprintf(head, sizeof(head), " %ux%u %ux, %.1f ms a real frame", width, height, mult, frameMs / count);
+	std::string out = "dlssg-to-xefg-xmx " + known(build) + " | " + known(gpu) + ", driver " + known(driver) + " | " + known(route) + head + measured;
+	if (!others.empty())
+		out += " | not measured: " + others;
+	if (capped)
+		out += " | possible FPS cap";
+	if (xefg_card::Spills(inRamMB))
+		out += " | the card's memory was full";
+	for (char& c : out)
+		if (static_cast<unsigned char>(c) < 0x20u)
+			c = ' ';
+	return out;
+}
+
 // Under it: what the graphics card did on both sides, "unknown" for what it doesn't say. Empty when nothing was compared
 inline std::string FormatFeatureCardLine(const FeatureResult& r)
 {

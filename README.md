@@ -435,6 +435,8 @@ others of the menu) using paired off–on–on–off ABBA blocks:
 3. Load into a scene and **stand still** for about 1 minute. Results are written incrementally to
    `dlssg_to_xefg_measure_result.txt` next to the DLL (and logged); run the `.bat` a second time to print the results
    and remove `dlssg_to_xefg_measure.txt`.
+4. **Copy the results**, the button under them in the menu, puts one line on the clipboard to paste in a message: the graphics
+   card, the driver, the size, each feature with how sure its number is, and what makes them doubtful (an FPS cap, a full card).
 
 The times of a graphics card only compare at the same clock. Under each result a line `card_of=<feature>` says what the card
 did on both sides, asked once a second: its clock, its power (percent of what it may draw; Windows has no watts), its

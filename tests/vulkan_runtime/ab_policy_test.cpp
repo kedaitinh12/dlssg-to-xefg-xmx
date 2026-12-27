@@ -212,6 +212,25 @@ static void TestCadenceInMeasure()
 		const std::string line = FormatFeatureResultLine(r);
 		CHECK(line.find(" verdict=faster fps_cap=0 out=ok uneven_off=0.0 uneven_on=50.0 ") != std::string::npos);
 		CHECK(line.find(" phase_on=2.00/0.33/0.83/0.83 pace=rougher\n") != std::string::npos);
+
+		// The line to paste
+		FeatureResult skipped{}, capped = r;
+		skipped.name = "sharp_hud";
+		skipped.status = "skipped";
+		skipped.reason = "off";
+		CHECK(FormatFeatureShareLine("b", "card", "1.2", "vulkan", 4u, 2560u, 1440u, {}).empty());
+		CHECK(FormatFeatureShareLine("b", "card", "1.2", "vulkan", 4u, 2560u, 1440u, { skipped }).empty());
+		char want[256]{};
+		std::snprintf(want, sizeof(want), "dlssg-to-xefg-xmx b | card one, driver unknown | dlssg_d3d12 2560x1440 4x, 12.0 ms a real frame | %s -2.00 ms (+/- %.2f) "
+			"faster, higher FPS but less even frames | not measured: sharp_hud, sharp_hud", r.name.c_str(), r.stderrMs);
+		CHECK(!r.hasGpu && FormatFeatureShareLine("b", "card\none", "", "dlssg_d3d12", 4u, 2560u, 1440u, { skipped, r, skipped }) == want);
+		capped.possibleFpsCap = true;
+		capped.hasGpu = true;
+		capped.gpuDeltaMs = -0.256;
+		capped.cardOn.inRamMB = 900.0;
+		const std::string doubtful = FormatFeatureShareLine("b", "card", "1.2", "vulkan", 4u, 2560u, 1440u, { r, capped });
+		CHECK(doubtful.find(", GPU -0.26) faster") != std::string::npos);
+		CHECK(doubtful.ends_with(" | possible FPS cap | the card's memory was full"));
 	}
 	// Off is the rough one: smoother
 	{

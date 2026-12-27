@@ -135,7 +135,8 @@ License v3, archive `dlssg-to-xefg-master (12).zip`, SHA-256
 ### Lowered inputs and video memory (dlssg-to-xefg, Build 30)
 - `xefg_splat_policy::JitterInCells` in `src/MfgPort/SplatPaddedPolicy.h` (the camera's jitter goes with the size of the depth) and
   `xefg_dp4a_perf::MemoryRetry` with its use in `src/MfgPort/Dp4aNetworkPort.cpp` (the networks' buffers are asked for again when
-  the card's memory was full) follow **dlssg-to-xefg** Build 30 (commit `8a280d9`, FakeMichau, GPL-3.0).
+  the card's memory was full) follow **dlssg-to-xefg** Build 30 (commit `8a280d9`, FakeMichau, GPL-3.0). That the results of the measurement
+  can be copied as one line is an idea of the same build; no code of it is used for that.
 
 ### O1a Queue Overlap (Delta-FG / dlssg-to-xefg)
 - The O1a D3D12 host queue overlap design (`src/OverlapPolicy.h`, `src/QueueHooks.cpp`) is derived from **dlssg-to-xefg** (FakeMichau, GPL-3.0) and **Delta-FG** (Valarck82/Delta-FG build 37–45, GPL-3.0).

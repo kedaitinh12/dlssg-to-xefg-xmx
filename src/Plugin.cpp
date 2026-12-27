@@ -167,6 +167,28 @@ namespace
 	void Green(const char* text) { api->TextColored(0.45f, 0.85f, 0.45f, 1.0f, text); }
 	void Yellow(const char* text) { api->TextColored(1.0f, 0.80f, 0.30f, 1.0f, text); }
 	void Red(const char* text) { api->TextColored(1.0f, 0.45f, 0.4f, 1.0f, text); }
+	bool CopyToClipboard(const std::string& text)
+	{
+		const int chars = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0); // with the 0 at its end
+		HGLOBAL block = chars > 0 ? GlobalAlloc(GMEM_MOVEABLE, static_cast<size_t>(chars) * sizeof(wchar_t)) : nullptr;
+		if (!block)
+			return false;
+		bool taken = false;
+		if (auto* const wide = static_cast<wchar_t*>(GlobalLock(block)))
+		{
+			MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, wide, chars);
+			GlobalUnlock(block);
+			if (OpenClipboard(nullptr))
+			{
+				taken = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, block) != nullptr;
+				CloseClipboard();
+			}
+		}
+		if (!taken) // or else it's the clipboard's
+			GlobalFree(block);
+		return taken;
+	}
+
 	void HelpMarker(const char* text)
 	{
 		api->SameLine();
@@ -2749,6 +2771,19 @@ namespace
 							r.reason.empty() ? "-" : r.reason.c_str());
 					}
 					api->Text(line);
+				}
+
+				if (!mSt.shareLine.empty())
+				{
+					static std::string copied;
+					if (api->Button("Copy the results##FeatureMeasure") && CopyToClipboard(mSt.shareLine))
+						copied = mSt.shareLine;
+					if (copied == mSt.shareLine)
+					{
+						api->SameLine();
+						api->Text("Copied");
+					}
+					HelpMarker("One line with the graphics card, the driver and the results, to paste in a message.");
 				}
 			}
 

@@ -57,6 +57,8 @@ using HWND = HWND__*;
 struct HRSRC__;
 using HRSRC = HRSRC__*;
 using HGLOBAL = void*;
+#define GMEM_MOVEABLE 0x0002
+#define CF_UNICODETEXT 13
 using FARPROC = long long (*)();
 
 struct LUID
@@ -343,6 +345,14 @@ extern "C++"
 	HWND GetForegroundWindow();
 	DWORD GetWindowThreadProcessId(HWND, DWORD*);
 	SHORT GetAsyncKeyState(int);
+	HGLOBAL GlobalAlloc(UINT, SIZE_T);
+	LPVOID GlobalLock(HGLOBAL);
+	BOOL GlobalUnlock(HGLOBAL);
+	HGLOBAL GlobalFree(HGLOBAL);
+	BOOL OpenClipboard(HWND);
+	BOOL EmptyClipboard();
+	HANDLE SetClipboardData(UINT, HANDLE);
+	BOOL CloseClipboard();
 	BOOL SetThreadPriority(HANDLE, int);
 	constexpr int THREAD_PRIORITY_BELOW_NORMAL = -1;
 	HMONITOR MonitorFromWindow(HWND hwnd, DWORD dwFlags);
