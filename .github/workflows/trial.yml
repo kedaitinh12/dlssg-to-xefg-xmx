@@ -1,0 +1,66 @@
+# Trial: Frame Warp's look test, the commit before and this one in turns on the same machine
+name: Trial
+on:
+  push:
+    branches: ["trial/warp-trust"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: b, fetch-depth: 0 }
+      - uses: actions/checkout@v5
+        with: { path: a, ref: cc5dc623866ff2409d2c6fbe43aeb9a1600fba71 }
+      - uses: microsoft/setup-msbuild@v3
+      - name: Vulkan headers
+        id: vulkan
+        uses: ./b/.github/actions/vulkan-headers
+      - name: Build
+        shell: pwsh
+        run: |
+          foreach ($side in 'a', 'b') {
+            Push-Location $side
+            foreach ($build in @(@('xemfg-standalone.vcxproj', 'Win32'), @('xemfg-standalone.vcxproj', 'x64'), @('xemfg-host.vcxproj', 'x64'), @('tests\standalone\host.vcxproj', 'x64'), @('tests\standalone\standalone_test.vcxproj', 'Win32'))) {
+              msbuild $build[0] -p:Configuration=Release "-p:Platform=$($build[1])" "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" -m -nologo -v:minimal '-clp:NoSummary;ForceNoAlign'
+              if ($LASTEXITCODE -ne 0) { throw "$side $($build[0])" }
+            }
+            Copy-Item bin\Release\XeMFG-Standalone64.asi, bin\Release\XeMFG-Standalone32.asi, bin\Release\XeMFG-Host.exe, src\standalone\XeMFG-Standalone.ini tests\standalone\bin
+            Pop-Location
+          }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: programs
+          path: "?/tests/standalone/bin/**"
+          retention-days: 1
+  run:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: { part: [1, 2, 3, 4] }
+    steps:
+      - uses: actions/download-artifact@v7
+        with: { name: programs }
+      - name: A newer WARP
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip -MaximumRetryCount 12 -RetryIntervalSec 15
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          foreach ($side in 'a', 'b') { foreach ($arch in "x64", "win32") { Copy-Item "$dir\build\native\bin\$arch\d3d10warp.dll" -Destination (New-Item -ItemType Directory -Force "$side\tests\standalone\bin\warp\$arch").FullName } }
+      - name: Run
+        shell: pwsh
+        run: |
+          foreach ($side in 'a', 'b', 'b', 'a', 'a', 'b', 'b', 'a', 'a', 'b', 'b', 'a') {
+            $bin = "$side\tests\standalone\bin"
+            (Get-Content $bin\XeMFG-Standalone.ini) -replace '^LimitToDisplay=1', 'LimitToDisplay=0' | Set-Content $bin\XeMFG-Standalone.ini
+            Remove-Item $bin\XeMFG-Standalone.starting, $bin\record.csv -ErrorAction SilentlyContinue
+            & "$bin\standalone_test32.exe" d3d11look 8 | Select-String "turned to where|display shows|found out|mouse in a picture|any more" | ForEach-Object { "$side $_" }
+          }
+          exit 0
