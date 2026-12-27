@@ -7,6 +7,9 @@
 //              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
 //              [-debug] [-gbv] [-turn 0,-6] [-shadow]
 //
+// It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
+// dark in turn, as the game's own frames around it are right. A detail that is a pixel off isn't seen like that, and the patch's average leaves it out.
+//
 // -set       a setting by its name in OptiScaler.ini. The dll reads them once, so a run each
 // -status    fails unless the mod's menu says this. It gets as many seconds for that as -settle says: the mod makes and learns things on the side
 // -before    how many of the game's frames there are between the last cut and the part that is looked at: what is behind the interface is seen bit by bit
@@ -441,6 +444,9 @@ int main(int argc, char** argv)
 	constexpr uint32_t kPairs = 8u;
 	std::vector<uint32_t> all;
 	double away[4]{}, count[4]{}; // everywhere, near the interface, around the disc, around the shadow
+	constexpr int kPatch = 8;     // pixels across
+	double blinks = 0.0, patches = 0.0, blinkMost = 0.0;
+	uint32_t blinking = 0u;       // patches that are a hundredth of the whole range off
 	double part[5][2][5]{};       // [a part of the interface][in it, beside it][the count, from the real picture, from the others below]
 	// How far the frame is from the scene's other moments, by some of its pixels: the nearest one says which moment it shows
 	constexpr int kMoments = 25;
@@ -473,6 +479,26 @@ int main(int argc, char** argv)
 						const uint32_t there = Pack(c, eight);
 						for (int j = 0; j < 3; ++j) moments[i][m] += std::abs(Level(got[size_t(y) * W + x], j, eight) - Level(there, j, eight));
 					}
+			for (int y = 0; y + kPatch <= scene.H; y += kPatch)
+				for (int x = 0; x + kPatch <= scene.W; x += kPatch)
+				{
+					double light = 0.0;
+					bool of = false; // the interface
+					for (int q = 0; q < kPatch * kPatch && !of; ++q)
+					{
+						const int px = x + q % kPatch, py = y + q / kPatch;
+						const size_t p = size_t(py) * W + px;
+						float ignored[3];
+						of = scene.Interface(px, py, t, ignored) > 0.0f;
+						static constexpr double kLuma[3] = { 0.2126, 0.7152, 0.0722 };
+						for (int c = 0; c < 3; ++c) light += kLuma[c] * (Level(got[p], c, eight) - Level(real[p], c, eight)) / (kPatch * kPatch);
+					}
+					if (of) continue;
+					patches += 1.0;
+					blinks += std::abs(light);
+					blinkMost = (std::max)(blinkMost, std::abs(light));
+					blinking += std::abs(light) > 10.23;
+				}
 			for (int y = 0; y < scene.H; ++y)
 				for (int x = 0; x < scene.W; ++x)
 				{
@@ -518,6 +544,8 @@ int main(int argc, char** argv)
 	bool ok = failures == 0u;
 	std::printf("from the real picture: %.2f of 1023 everywhere, %.2f near the interface, %.2f around the disc (%u game frames to settle)\n", away[0], away[1], away[2], shown);
 	if (scene.shadow) std::printf("around the shadow: %.2f\n", away[3]);
+	std::printf("light and dark in turn: %.2f of 1023 on average over patches of %dx%d pixels, %.1f at most, %.2f %% of them by more than a hundredth\n",
+		blinks / (std::max)(patches, 1.0), kPatch, kPatch, blinkMost, 100.0 * blinking / (std::max)(patches, 1.0));
 
 	if (parts)
 		for (int of = 1; of < (scene.names ? 5 : 4); ++of)
