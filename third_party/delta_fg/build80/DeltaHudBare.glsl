@@ -6,6 +6,7 @@
 // MADE: by the images that DeltaHudMade.comp makes where the game gives none. How much is known of the scene is in their alphas
 layout(set = 0, binding = 3) uniform texture2D bareA;
 layout(set = 0, binding = 4) uniform texture2D bareB;
+#define VARIANT 0
 #include "DeltaHudApart.glsl"
 #define LINEAR(from, to, x) clamp(((x) - (from)) * (1.0 / ((to) - (from))), 0.0, 1.0)
 float most(vec3 v) { return max(max(v.x, v.y), v.z); }
@@ -156,8 +157,17 @@ float hole(vec3 color, vec3 own, vec3 stillA, vec3 stillB)
 float follows(vec3 stillA, vec3 stillB, vec4 moved, float later)
 {
     const vec2 way = moved.zw - moved.xy, here = moved.xy + later * way;
-    const float offA = most(abs(stillA - textureLod(sampler2D(bareB, bilinear), here + way, 0.0).xyz));
-    const float offB = most(abs(stillB - textureLod(sampler2D(bareA, bilinear), here - way, 0.0).xyz));
+    const vec4 thereB = textureLod(sampler2D(bareB, bilinear), here + way, 0.0), thereA = textureLod(sampler2D(bareA, bilinear), here - way, 0.0);
+#if VARIANT == 1 || VARIANT == 3
+    const float offA = thereB.w < 0.9 ? 1.0 : most(abs(stillA - thereB.xyz));
+    const float offB = thereA.w < 0.9 ? 1.0 : most(abs(stillB - thereA.xyz));
+#else
+    const float offA = most(abs(stillA - thereB.xyz));
+    const float offB = most(abs(stillB - thereA.xyz));
+#endif
+#if VARIANT == 2 || VARIANT == 3
+    if (behindHas < 0.9) return 0.0;
+#endif
     return LINEAR(0.1, 0.05, min(offA, offB)) * LINEAR(0.01, 0.03, most(abs(stillA - stillB)));
 }
 #endif

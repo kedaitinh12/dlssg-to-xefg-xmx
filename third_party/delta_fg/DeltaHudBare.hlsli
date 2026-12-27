@@ -12,6 +12,7 @@
 #ifndef DELTA_HUD_BARE_HLSLI
 #define DELTA_HUD_BARE_HLSLI
 
+#define VARIANT 0
 #define BARE_LISTS listsRead
 #include "DeltaHudApart.hlsli"
 
@@ -267,8 +268,18 @@ float follows(float3 stillA, float3 stillB, float4 moved, float later)
 {
     const float2 way = moved.zw - moved.xy;
     const float2 here = moved.xy + later * way;
-    const float offA = most(abs(stillA - bareSampled(bareB, here + way)));
-    const float offB = most(abs(stillB - bareSampled(bareA, here - way)));
+    const float4 thereB = bareSampled4(bareB, here + way), thereA = bareSampled4(bareA, here - way);
+#if VARIANT == 1 || VARIANT == 3
+    const float offA = thereB.w < 0.9f ? 1.0f : most(abs(stillA - thereB.xyz));
+    const float offB = thereA.w < 0.9f ? 1.0f : most(abs(stillB - thereA.xyz));
+#else
+    const float offA = most(abs(stillA - thereB.xyz));
+    const float offB = most(abs(stillB - thereA.xyz));
+#endif
+#if VARIANT == 2 || VARIANT == 3
+    if (behindHas < 0.9f)
+        return 0.0f;
+#endif
     return BARE_LINEAR(0.1f, 0.05f, min(offA, offB)) * BARE_LINEAR(0.01f, 0.03f, most(abs(stillA - stillB)));
 }
 #endif
