@@ -1,4 +1,4 @@
-# Trial: d3d12built over and over, to see why the game sometimes doesn't go on after super resolution was switched off
+# Trial: the games that call for DLSS as Unity's bridge does, over and over
 name: Trial
 on:
   push:
@@ -50,13 +50,14 @@ jobs:
       - name: Run
         shell: pwsh
         run: |
-          $end = (Get-Date).AddMinutes(6); $runs = 0
+          Copy-Item a\standalone_test64.exe a\UnityUpscalerBridge-test.exe
+          $end = (Get-Date).AddMinutes(9); $runs = 0
           while ((Get-Date) -lt $end) {
             Remove-Item a\XeMFG-Standalone.starting, a\record.csv, a\*.log -ErrorAction SilentlyContinue
-            $p = Start-Process "a\standalone_test64.exe" d3d11look -NoNewWindow -PassThru -RedirectStandardOutput "a.txt"
+            $p = Start-Process "a\UnityUpscalerBridge-test.exe" $(if ($runs % 2) { "unity11" } else { "unity12" }) -NoNewWindow -PassThru -RedirectStandardOutput "a.txt"
             if (-not $p.WaitForExit(150000)) { taskkill /F /T /PID $p.Id | Out-Null; Start-Sleep 2 }
             ++$runs
-            Get-Content "a.txt" | Where-Object { $_ -cmatch "found out|FAILED|points|latency from" }
+            Get-Content "a.txt" | Where-Object { $_ -cmatch "came out of the call|FAILED|== \d+ failed" }
           }
           "$runs runs"
           exit 0
