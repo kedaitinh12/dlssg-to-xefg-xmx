@@ -153,7 +153,7 @@ vec2 found(out bool held)
         stillError += dot(still, still);
     }
     variance.x = square.x - SUMS(x, x);
-    proof = uint(same(a[0], b[0])) + uint(same(a[1], b[1]));
+    if (known) proof = uint(same(a[0], b[0])) + uint(same(a[1], b[1]));
     alike.x = (product.x - SUMS(x, y)) / (max(variance.x, variance.y) + Flat);
     // What moves and is already something else here, and again what only the rest could take for interface
     if (alike.x <= 0.55 && stillError > Different) return was - Changed > Found ? remembered(was - Changed) : vec2(0.0);
