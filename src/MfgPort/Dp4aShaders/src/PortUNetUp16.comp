@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PortUNetUp.comp with SKIP_TEX 0 for RDNA 2: two bytes at a time in 16-bit lanes, which these cards add and multiply together.
+// From AcoUp.comp of dlssg-to-xefg tuned by Valarck (v20, GPL-3.0), see NOTICE.md. The numbers are the same ones:
+// 9 a + 3 b + 3 c + d is between -2048 and 2032, so its top four bits are 15 where it is negative and 0 elsewhere. With them added the shift
+// rounds towards zero, as PortUNetUp.comp's division does.
+#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x = 64) in;
+
+// PortUNetUp.comp's
+layout(push_constant) uniform Constants { uint W, H, WP, HB, lowWP, lowHB, skipWP, skipHB; };
+layout(set = 0, binding = 1) readonly buffer LowBuffer { uvec4 Low[]; };
+layout(set = 0, binding = 2) readonly buffer SkipBuffer { uvec4 Skip[]; };
+layout(set = 0, binding = 3) writeonly buffer DstBuffer { uvec4 Dst[]; };
+
+i16vec2 Even(uint v) { return unpack16(int(v << 8)) >> int16_t(8); } // bytes 0 and 2
+i16vec2 Odd(uint v) { return unpack16(int(v)) >> int16_t(8); }       // bytes 1 and 3
+
+uint Mix(i16vec2 a, i16vec2 b, i16vec2 c, i16vec2 d, i16vec2 skip)
+{
+	const i16vec2 sum = (a * int16_t(3) + b + c) * int16_t(3) + d;
+	const i16vec2 sixteenth = (sum + i16vec2(u16vec2(sum) >> uint16_t(12))) >> int16_t(4);
+	return uint(pack32(clamp(skip + sixteenth, int16_t(0), int16_t(127))));
+}
+
+void main()
+{
+	const uint i = gl_GlobalInvocationID.x, cb = gl_WorkGroupID.y;
+	if (i >= W * H)
+		return;
+	const uint X = i % W, Y = i / W;
+	// The nearest low-res pixel and the one on the pixel's other side, both past the halo
+	const uint nx = X / 2 + 1, ny = Y / 2 + 1;
+	const uint fx = nx - 1 + ((X & 1) << 1), fy = ny - 1 + ((Y & 1) << 1);
+	const uint nearRow = (cb * lowHB + ny) * lowWP, farRow = (cb * lowHB + fy) * lowWP;
+	const uvec4 a = Low[nearRow + nx], b = Low[nearRow + fx], c = Low[farRow + nx], d = Low[farRow + fx];
+	const uvec4 skip = Skip[(cb * skipHB + Y + 1) * skipWP + X + 1];
+	uvec4 o;
+	[[unroll]] for (uint k = 0; k < 4; k++)
+		o[k] = Mix(Even(a[k]), Even(b[k]), Even(c[k]), Even(d[k]), Even(skip[k])) |
+			Mix(Odd(a[k]), Odd(b[k]), Odd(c[k]), Odd(d[k]), Odd(skip[k])) << 8;
+	Dst[(cb * HB + Y + 1) * WP + X + 1] = o;
+}

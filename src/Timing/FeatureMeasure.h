@@ -50,6 +50,7 @@ struct UiStatus
 	std::string activeFeature;
 	std::string activeRoute;
 	std::vector<xefg_ab::FeatureResult> results;
+	std::string shareLine; // the results in one line to paste, once it's over
 };
 
 // Reads dlssg_to_xefg_measure.txt once per session (if present next to the DLL).

@@ -3503,6 +3503,7 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	xvkDesc.coopMatrixSpec = coopSpec;
 	xvkDesc.pipelineExecutableProperties = enablePipeExecProps;
 	xvkDesc.memoryPriority = enableMemPrio;
+	xvkDesc.shaderInt16Enabled = enableFeats.features.shaderInt16 == VK_TRUE;
 	xvkDesc.rewrittenWarpEnabled = false; // the model 18 warp never runs here
 	if (xefg_cuda::DeltaWarpAllRequested())
 	{

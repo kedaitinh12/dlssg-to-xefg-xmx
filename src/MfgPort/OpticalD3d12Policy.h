@@ -376,9 +376,24 @@ namespace OpticalD3d12Policy
 		// Once for each pair of real frames that both have such a picture. counts: VulkanPolicy::kHudBareCounts, what the GPU counted since ever.
 		// tiles: how many the output has. matched: this pair's pictures have the shown ones' colors, as they were learnt.
 		// alone: there's no other way when it isn't of use, so one that is as the frame isn't turned down, and an interface is seen as soon as there
-		// is any. True if what it says about the picture is another thing now, or if it turned it down once more
-		bool Pair(const volatile uint32_t* counts, uint32_t tiles, bool matched = false, bool alone = false) noexcept
+		// is any. pair: the number of it (NextHudPair), 0 where it isn't known. After a cut one that was turned down there is looked at anew. True if
+		// what it says about the picture is another thing now, or if it turned it down once more
+		bool Pair(const volatile uint32_t* counts, uint32_t tiles, bool matched = false, bool alone = false, uint32_t pair = 0u) noexcept
 		{
+			const uint32_t before = pair_;
+			pair_ = pair;
+			if (alone && !use_ && pair != 0u && before != 0u && pair - before > kHudPairsKept)
+			{
+				// Another scene, or the pictures weren't there for a while. What has been counted by now is of before that, and so are the pairs on their way
+				*this = HudBareWatch{};
+				last_ = Counts{ counts[0], counts[1], counts[2], counts[3], counts[10], counts[11] };
+				pair_ = pair;
+				alone_ = true;
+				matched_ = look_ = matched;
+				use_ = !matched;
+				settles_ = true;
+				return false;
+			}
 			alone_ = alone;
 			if (starts_)
 				last_ = Counts{ counts[0], counts[1], counts[2], counts[3], counts[10], counts[11] };
@@ -391,7 +406,7 @@ namespace OpticalD3d12Policy
 				// Another picture. The pairs on their way were still with the one before, unless that was only looked at now and then
 				matched_ = matched;
 				settles_ = matched || use_;
-				if (settles_)
+				if (settles_ || alone)
 					left_ = 0u;
 				use_ = known_ = lacks_ = differs_ = same_ = false;
 				bad_ = good_ = calm_ = 0u;
@@ -415,6 +430,15 @@ namespace OpticalD3d12Policy
 					Judge(now, pairs, moved, tiles);
 				if (enough || pairs >= kOld)
 					last_ = now;
+			}
+			// Where there's no other way it's looked at once more right away, as it can have been a moment, and then after 4, 8, 16 and 32 pairs: each
+			// look costs the GPU something. Nothing is cleaned by it any sooner for that
+			if (!alone || known_)
+				retry_ = 0u;
+			else if (refused_ && !lacks_)
+			{
+				left_ = retry_;
+				retry_ = retry_ == 0u ? 4u : retry_ * 2u < kFirstWait ? retry_ * 2u : kFirstWait;
 			}
 			look_ = !use_ && !lacks_ && (left_ == 0u || --left_ == 0u);
 			refusals_ = refused_ ? refusals_ + 1u : use_ ? 0u : refusals_;
@@ -545,7 +569,7 @@ namespace OpticalD3d12Policy
 		bool settles_ = false; // the picture has been another one for a moment
 		bool starts_ = false;  // and what has been counted by now is of the one before
 		uint32_t share_ = 0u, late_ = 0u, early_ = 0u, along_ = 0u, bad_ = 0u, good_ = 0u, wait_ = kFirstWait, left_ = 0u, calm_ = 0u;
-		uint32_t refusals_ = 0u;
+		uint32_t refusals_ = 0u, retry_ = 0u, pair_ = 0u;
 		int32_t strays_ = 0;
 	};
 

@@ -66,6 +66,8 @@ struct DeviceDesc
     // Vulkan 1.3 subgroupSizeControl / computeFullSubgroups enabled on VkDevice (required for DP4A dot kernels)
     bool subgroupSizeControlEnabled = false;
     bool computeFullSubgroupsEnabled = false;
+    // Vulkan 1.0 shaderInt16 enabled on VkDevice (the U-Net's upsample in 16-bit lanes)
+    bool shaderInt16Enabled = false;
     // Optional dedicated queue for synchronous startup self-test (null = use xvk queue or deferred recorded epoch)
     VkQueue selfTestQueue = VK_NULL_HANDLE;
     // Vulkan 1.0 shaderStorageImageWriteWithoutFormat enabled on VkDevice (required for W1 DeltaWarp)

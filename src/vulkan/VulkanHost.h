@@ -54,6 +54,8 @@ namespace VulkanHost
 		// Vulkan 1.0 shaderStorageImageWriteWithoutFormat enabled on the prepared device (used by W1 DeltaWarp gate)
 		bool storageImageWriteWithoutFormat = false;
 		bool storageImageExtendedFormats = false;
+		// Vulkan 1.0 shaderInt16, the game's own or added
+		bool shaderInt16 = false;
 	};
 
 	// Installs the hooks, or arranges for them to be installed when vulkan-1.dll is loaded. Later calls do nothing. Not

@@ -328,6 +328,10 @@ struct Port
 	std::vector<ComPtr<ID3D12Resource>> retired;
 	uint8_t partFailedMask = 0u;
 	bool bufferFailed = false;
+	xefg_dp4a_perf::MemoryRetry memory;
+	bool lacksMemory = false; // what is being recorded got no buffer for want of memory
+	std::unordered_map<const uint8_t*, uint32_t> starved;            // how often a kernel had no memory
+	std::unordered_map<std::string, uint32_t> starvedVariants;
 };
 
 struct Job
@@ -407,8 +411,44 @@ uint64_t Fnv1a64(const void* data, size_t size) noexcept
 	return h;
 }
 
+// With gLock held
+void NoMemory(const char* what, uint64_t size) noexcept
+{
+	if (!gPort.memory.Lacked(GetTickCount64()))
+		return;
+	try
+	{
+		char buf[160]{};
+		std::snprintf(buf, sizeof(buf), "\"state\":\"waiting\",\"for\":\"%s\",\"kb\":%llu,\"retry_ms\":%llu,\"until_then\":\"stock\"", what,
+			static_cast<unsigned long long>((size + 1023u) / 1024u), static_cast<unsigned long long>(xefg_dp4a_perf::MemoryRetry::kWaitMs));
+		EmitLog("dp4a_port_memory", buf);
+	}
+	catch (...)
+	{
+	}
+}
+
+void HasMemory() noexcept
+{
+	if (!gPort.memory.Worked())
+		return;
+	try
+	{
+		EmitLog("dp4a_port_memory", "\"state\":\"there_again\"");
+	}
+	catch (...)
+	{
+	}
+}
+
+// With gLock held, as everything of gPort
 ComPtr<ID3D12Resource> CreateBuffer(uint64_t size) noexcept
 {
+	if (gPort.memory.Waits(GetTickCount64()))
+	{
+		gPort.lacksMemory = true;
+		return {};
+	}
 	D3D12_HEAP_PROPERTIES heap{};
 	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
 	D3D12_RESOURCE_DESC desc{};
@@ -422,9 +462,18 @@ ComPtr<ID3D12Resource> CreateBuffer(uint64_t size) noexcept
 	desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 	desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 	ComPtr<ID3D12Resource> resource;
-	if (!gPort.device || FAILED(gPort.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
-		D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource))))
+	const HRESULT hr = gPort.device ? gPort.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+		D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource)) : E_FAIL;
+	if (FAILED(hr))
+	{
+		if (hr == E_OUTOFMEMORY)
+		{
+			gPort.lacksMemory = true;
+			NoMemory("a buffer", size);
+		}
 		return {};
+	}
+	HasMemory();
 	return resource;
 }
 
@@ -532,12 +581,21 @@ void Work() noexcept
 		}
 
 		uint8_t newlyFailedParts = 0u;
+		bool again = false; // it had no memory and is asked for once more later (Ready)
 		{
 			std::scoped_lock guard(gLock);
 			if (job.generation == gGeneration.load(std::memory_order_acquire))
 			{
-				if (res.ok)
+				if (!res.ok && res.hr == E_OUTOFMEMORY)
 				{
+					auto& tries = job.variant.empty() ? gPort.starved[job.blob.data] : gPort.starvedVariants[job.variant];
+					again = ++tries < xefg_dp4a_perf::MemoryRetry::kMostTries;
+				}
+				if (again)
+					NoMemory("a kernel", job.blob.size);
+				else if (res.ok)
+				{
+					HasMemory();
 					if (!job.variant.empty())
 						gPort.vkKernels[job.variant] = std::move(kernel);
 					else
@@ -545,7 +603,7 @@ void Work() noexcept
 				}
 				else
 				{
-					const bool isFastDelta = job.blob.fast || job.blob.smaller || job.variant.rfind("Delta", 0) == 0;
+					const bool isFastDelta = job.blob.fast || job.blob.smaller || VulkanDp4aPolicy::IsFastVariant(job.variant);
 					if (job.blob.fast)
 						gFast.failed.store(true, std::memory_order_release); // from the next frame on upstream's run again
 					if (!job.variant.empty())
@@ -568,7 +626,7 @@ void Work() noexcept
 			}
 		}
 
-		if (!res.ok && !stale && (job.blob.fast || job.blob.smaller))
+		if (!res.ok && !stale && !again && (job.blob.fast || job.blob.smaller))
 		{
 			try
 			{
@@ -637,6 +695,8 @@ bool Enqueue(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t part
 	RunConfig::VulkanVariantReaderFn vkReader = nullptr) noexcept
 {
 	const uint8_t partBit = static_cast<uint8_t>(1u << part);
+	if (gPort.memory.Waits(GetTickCount64()))
+		return true; // they stay missing, so they come again
 	std::scoped_lock guard(gQueue.mutex);
 	if (!gQueue.started)
 	{
@@ -735,7 +795,7 @@ ReadyState Ready(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t 
 			{
 				// Failed would turn the whole part off for the session. Replay the stock shaders for this
 				// recording; the next BeginDotPort sees the failure and goes back to the normal tables.
-				if (vname.rfind("Delta", 0) == 0)
+				if (VulkanDp4aPolicy::IsFastVariant(vname))
 					return ReadyState::NotReady;
 				return markCachedFail();
 			}
@@ -973,22 +1033,22 @@ UNetLayerTable UNetLinAlgVariants(const RunConfig& cfg) noexcept
 
 bool Prepare(ID3D12Device* device, uint32_t waveSize) noexcept
 {
-	if (gPort.device == device)
-		return !gPort.bufferFailed;
-
-	gPort = Port{};
-	gPort.device = device;
-	gGeneration.fetch_add(1u, std::memory_order_acq_rel);
-	for (uint32_t p = 0u; p < kParts; ++p)
+	if (gPort.device != device)
 	{
-		gPartOff[p].store(false, std::memory_order_release);
-		gPartPorted[p].store(false, std::memory_order_release);
+		gPort = Port{};
+		gPort.device = device;
+		gGeneration.fetch_add(1u, std::memory_order_acq_rel);
+		for (uint32_t p = 0u; p < kParts; ++p)
+		{
+			gPartOff[p].store(false, std::memory_order_release);
+			gPartPorted[p].store(false, std::memory_order_release);
+		}
+		gPort.increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+		gPort.dotTable = (waveSize == 64u) ? 1u : 0u;
+		gFast.failed.store(false, std::memory_order_release);
+		gFast.partsReady.store(0u, std::memory_order_release);
 	}
-	gPort.increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-	gPort.dotTable = (waveSize == 64u) ? 1u : 0u;
-	gFast.failed.store(false, std::memory_order_release);
-	gFast.partsReady.store(0u, std::memory_order_release);
-	if (!(gPort.magic = CreateBuffer(4096)))
+	if (!gPort.magic && !gPort.bufferFailed && !(gPort.magic = CreateBuffer(4096)) && !gPort.lacksMemory)
 	{
 		gPort.bufferFailed = true;
 		try
@@ -999,7 +1059,7 @@ bool Prepare(ID3D12Device* device, uint32_t waveSize) noexcept
 		{
 		}
 	}
-	return !gPort.bufferFailed;
+	return gPort.magic != nullptr;
 }
 
 constexpr auto kSrv = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
@@ -1290,7 +1350,10 @@ Result RecordCoarse(Recording& r)
 	}
 
 	if (!Repacked(part, k32) && !RepackCoarse(r, c, k32))
+	{
+		part.repacked = false; // some of its buffers may be new ones
 		return Result::Failed;
+	}
 
 	if (!part.logged)
 	{
@@ -1453,7 +1516,10 @@ Result RecordRefine(Recording& r)
 	}
 
 	if (!Repacked(part, k32) && !RepackRefine(r, c, k32))
+	{
+		part.repacked = false; // some of its buffers may be new ones
 		return Result::Failed;
+	}
 
 	if (!part.logged)
 	{
@@ -1661,9 +1727,11 @@ Result RecordUNet(Recording& r)
 	if (!layerSizes(fullW, fullH, pictureW, pictureH, true) || (scaled && !layerSizes(W, H, scaledPictureW, scaledPictureH, false)))
 		return Result::Failed;
 
+	const Blob upsample = r.cfg.vulkan && r.cfg.shaderInt16 && r.cfg.vulkanTables && !r.cfg.vulkanTables->up.empty()
+		? Blob{ nullptr, 0u, r.cfg.vulkanTables->up.c_str() } : B(PortUNetUp);
 	std::vector<Blob> wanted = {
 		k32 ? B(PortRepackUNetK32) : B(PortRepackUNet),
-		B(PortRepackUNetParams), B(PortUNetUp), B(PortUNetUpTex)
+		B(PortRepackUNetParams), upsample, B(PortUNetUpTex)
 	};
 	for (uint32_t i = 0; i < kUNetLayers; ++i)
 		wanted.push_back(blobOf(i));
@@ -1697,7 +1765,10 @@ Result RecordUNet(Recording& r)
 	}
 
 	if (!Repacked(part, k32) && !RepackUNet(r, c, k32))
+	{
+		part.repacked = false; // some of its buffers may be new ones
 		return Result::Failed;
+	}
 
 	if (!part.logged)
 	{
@@ -1754,7 +1825,7 @@ Result RecordUNet(Recording& r)
 		if (d.kind == UNetKind::Up && !isFused)
 		{
 			const Tensor& up = part.ups[i];
-			Use(r, K(skip ? PortUNetUp : PortUNetUpTex));
+			Use(r, skip ? K(upsample) : K(PortUNetUpTex));
 			const uint32_t ku[12] = { up.width, up.height, up.padded, up.rows, in->padded, in->rows,
 				skip ? skip->padded : 0u, skip ? skip->rows : 0u, 0u, 0u, 0u, 0u };
 			r.orig.setConstants(r.list, 0, 12, ku, 0);
@@ -2439,6 +2510,7 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 		Result res = Result::Failed;
 		{
 			std::scoped_lock guard(gLock);
+			gPort.lacksMemory = false;
 			if (!gPort.bufferFailed)
 			{
 				if (layer == Layer::CoarseHead)
@@ -2447,6 +2519,8 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 					res = IsPart(r->captured, Layer::RefineIn, r->cfg.model) ? RecordRefine(*r) : Result::Failed;
 				else
 					res = IsUNet(r->captured) ? RecordUNet(*r) : Result::Failed;
+				if (res == Result::Failed && gPort.lacksMemory)
+					res = Result::NotReady; // for this frame alone: what was recorded so far only wrote to the port's own buffers
 			}
 		}
 
@@ -2480,7 +2554,7 @@ bool HasFailedVulkanFastVariant() noexcept
 {
 	std::scoped_lock lock(gLock);
 	for (const auto& v : gPort.vkFailedVariants)
-		if (v.rfind("Delta", 0) == 0)
+		if (VulkanDp4aPolicy::IsFastVariant(v))
 			return true;
 	return false;
 }

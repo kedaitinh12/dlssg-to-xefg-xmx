@@ -943,7 +943,7 @@ bool CommandList::EnsureHudImages(uint32_t w, uint32_t h, uint32_t pair, bool ca
     if (ok && given && hud_.watched != pair) {
         hud_.watched = pair;
         const auto& watch = hud_.watch;
-        if (hud_.watch.Pair(hud_.counted, tilesX * tilesY, /*matched=*/false, device_->IsCleanerUiAlone()) && (!watch.Refused() || std::has_single_bit(watch.Refusals())))
+        if (hud_.watch.Pair(hud_.counted, tilesX * tilesY, /*matched=*/false, device_->IsCleanerUiAlone(), pair) && (!watch.Refused() || std::has_single_bit(watch.Refusals())))
             Log("cleaner_ui_image {\"state\":\"%s\",\"differs\":%u,\"as_frame_before\":%u,\"as_frame_after\":%u,\"with_the_scene\":%u}",
                 HudTier::CleanerUiByName(watch.By()), watch.Share(), watch.Late(), watch.Early(), watch.Along());
     }
@@ -2750,6 +2750,7 @@ bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t mo
     dev->RecordFastNetworksState(fnDec.enabled, fnDec.reason);
     cfg.vulkanTables = useFast ? &dev->programs().FastDotTables() : &dev->programs().DotTables();
     cfg.readVulkanVariant = &ReadVulkanDotVariant;
+    cfg.shaderInt16 = dev->shaderInt16Enabled();
 
     own->SetDotPortActive(true);
     xefg_dp4a_port::Begin(list, orig, cfg);

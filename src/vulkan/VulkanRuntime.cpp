@@ -1480,6 +1480,7 @@ namespace
 		desc.pipelineExecutableProperties = record.pipelineExecutableProperties;
 		desc.subgroupSizeControlEnabled = record.coopSubgroupSizeControl;
 		desc.computeFullSubgroupsEnabled = record.coopComputeFullSubgroups;
+		desc.shaderInt16Enabled = record.shaderInt16;
 		desc.storageImageWriteWithoutFormatEnabled = record.storageImageWriteWithoutFormat;
 		desc.storageImageExtendedFormatsEnabled = record.storageImageExtendedFormats;
 		desc.rewrittenWarpEnabled = Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);

@@ -37,6 +37,7 @@ struct RunConfig
 	uint32_t dotWaveSize = 32u;
 	int32_t model = 18; // or kPortedXmxModel
 	bool vulkan = false;
+	bool shaderInt16 = false; // the Vulkan device's feature
 	const VulkanDp4aPolicy::VulkanDotTables* vulkanTables = nullptr;
 	VulkanVariantReaderFn readVulkanVariant = nullptr;
 };

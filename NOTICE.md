@@ -132,6 +132,12 @@ copied verbatim from upstream [dlssg-to-xefg](https://github.com/Michau/dlssg-to
 License v3, archive `dlssg-to-xefg-master (12).zip`, SHA-256
 `542e344197cfde79341b2ec11766135297eff698ece52352221cbecbeed92724`).
 
+### Lowered inputs and video memory (dlssg-to-xefg, Build 30)
+- `xefg_splat_policy::JitterInCells` in `src/MfgPort/SplatPaddedPolicy.h` (the camera's jitter goes with the size of the depth) and
+  `xefg_dp4a_perf::MemoryRetry` with its use in `src/MfgPort/Dp4aNetworkPort.cpp` (the networks' buffers are asked for again when
+  the card's memory was full) follow **dlssg-to-xefg** Build 30 (commit `8a280d9`, FakeMichau, GPL-3.0). That the results of the measurement
+  can be copied as one line is an idea of the same build; no code of it is used for that.
+
 ### O1a Queue Overlap (Delta-FG / dlssg-to-xefg)
 - The O1a D3D12 host queue overlap design (`src/OverlapPolicy.h`, `src/QueueHooks.cpp`) is derived from **dlssg-to-xefg** (FakeMichau, GPL-3.0) and **Delta-FG** (Valarck82/Delta-FG build 37–45, GPL-3.0).
 - O1b, its frame pacing (`src/OverlapPacerPolicy.h`): the rule, the bounds and the states are those of `framegen/overlap/FGOverlapPacer.cpp` of **OptiScaler** (commit `8dd0d6c`, FakeMichau, GPL-3.0), with the wait moved from the game's Present to its next submit.
@@ -175,6 +181,8 @@ Fork arithmetic modifications in W1c (only two locations):
   `src/MfgPort/Dp4aShaders/src/`.
 - The shapes of the Vulkan kernels for RADV on RDNA 2, at every size (`ACO_COARSE`, `ACO_REFINE`, `ACO_UNET` and `aco_conv_source` in
   `tools/BuildXeFgDp4aVulkan.py`) are those of **Valarck's dlssg-to-xefg** (v19.1, commit `cab25e8`: `build_aco.py` and `build_aco_unet.py`, GPL-3.0).
+- `src/MfgPort/Dp4aShaders/src/PortUNetUp16.comp`, the U-Net's upsample in 16-bit lanes on Vulkan, is derived from `AcoUp.comp` of
+  **Valarck's dlssg-to-xefg** (v20, GPL-3.0).
 
 ### The U-Net at a part of its size (Delta-FG)
 - `src/MfgPort/Dp4aShaders/src/PortUNetDown.hlsl` and `PortUNetUpscale.hlsl`, the order of the passes around them in
@@ -241,7 +249,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - `third_party/delta_fg/DeltaHudApart.hlsli`, `DeltaHudBare.hlsl`, `DeltaHudBare.hlsli` and `DeltaHudSway.hlsl`, the `BARE` and `SWAY` parts of `DeltaHudTiles.hlsl` and
   `DeltaCompositionQuads.hlsl` and `HudBlurs` in `DeltaHudLists.hlsli` are ports of the same ones to HLSL, with its images in buffers.
 - `HudBareWatch` and `HudBareWait` in `src/MfgPort/OpticalD3d12Policy.h`, which say whether that picture is of use, and the order, images and constants of these passes in
-  `src/vulkan/xvk_commandlist.cpp` and `src/MfgPort/OpticalD3d12.cpp` follow its `TunedMap.h`, `TunedOptical.inl` and `FrameGenerator.cpp`.
+  `src/vulkan/xvk_commandlist.cpp` and `src/MfgPort/OpticalD3d12.cpp` follow its `TunedMap.h`, `TunedOptical.inl` and `FrameGenerator.cpp`. How soon the
+  watch looks again at a picture that is the only way is that of its v20.1 (commit `4c0aca3`).
 
 
 ### Cleaner UI by pictures without interface that are made here (xefg-FakeMichau-tuned-by-Valarck, v16 to v17)

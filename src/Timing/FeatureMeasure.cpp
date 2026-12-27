@@ -502,6 +502,7 @@ struct CoordinatorState
 	double pendingRemainingSec{ 0.0 };
 	Route activeRoute{ Route::None };
 	SessionMeta headerMeta{};
+	const char* measuredRoute{ "" }; // activeRoute is None again once it's over
 	std::string headerLine;
 	size_t loggedResultCount{ 0u };
 	std::string suspendedFeature;
@@ -644,6 +645,7 @@ void FlushResultsLocked(CoordinatorState& st) noexcept
 		const auto& results = st.engine.Results();
 		if (st.headerLine.empty())
 		{
+			st.measuredRoute = RouteToken(st.activeRoute);
 			st.headerLine = xefg_ab::FormatFeatureMeasureHeader(
 				__DATE__ "_" __TIME__,
 				st.headerMeta.gpu.empty() ? "unknown" : st.headerMeta.gpu,
@@ -817,6 +819,9 @@ UiStatus GetUiStatus()
 		out.progress01 = st.lastStep.progress01;
 		out.activeFeature = st.lastStep.activeFeature;
 	}
+	if (!out.running)
+		out.shareLine = xefg_ab::FormatFeatureShareLine(__DATE__, st.headerMeta.gpu, st.headerMeta.driver, st.measuredRoute,
+			st.headerMeta.mult, st.headerMeta.width, st.headerMeta.height, out.results);
 	return out;
 }
 
