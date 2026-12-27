@@ -1,0 +1,84 @@
+# Trial: what keeps the composition with the made picture from cleaning
+name: Trial
+on:
+  push:
+    branches: ["trial/hud-variants"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  end-to-end:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["0", "1", "2", "3", "4", "5", "6", "picture"]
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: dlssg-to-xefg-805
+          path: package
+          run-id: 52054584477
+          github-token: ${{ github.token }}
+
+      - name: Build the test
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force e2e\rr | Out-Null
+          $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\"
+          cmd /c "call `"$vcvars`" && $cl tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\ray_reconstruction.cpp /Fe:e2e\ray_reconstruction.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\host_route.cpp /Fe:e2e\host_route.exe d3d12.lib dxgi.lib user32.lib && $cl /LD tests\end_to_end\amd.cpp /Fe:e2e\rr\amd_fidelityfx_denoiser_dx12.dll"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
+
+      - name: WARP and XeFG
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          Copy-Item "$dir\build\native\bin\x64\d3d10warp.dll" e2e
+          $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+          Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
+          if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
+
+      - name: Shaders
+        if: ${{ matrix.part != 'picture' && matrix.part != '0' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $headers = @{ "User-Agent" = "dlssg-to-xefg-ci"; "Authorization" = "Bearer $env:GH_TOKEN" }
+          $releases = Invoke-RestMethod -MaximumRetryCount 12 -RetryIntervalSec 15 -Uri "https://api.github.com/repos/microsoft/DirectXShaderCompiler/releases?per_page=15" -Headers $headers
+          $rel = $releases | Where-Object { $_.tag_name -like "v1.10.2611*" } | Select-Object -First 1
+          $asset = $rel.assets | Where-Object { $_.name -match "^dxc_.*\.zip$" -and $_.name -notmatch "arm64" } | Select-Object -First 1
+          $zip = Join-Path $env:RUNNER_TEMP "dxc110.zip"; $dir = Join-Path $env:RUNNER_TEMP "dxc110"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 -Uri $asset.browser_download_url -OutFile $zip -Headers $headers
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          $exe = Get-ChildItem $dir -Recurse -Filter dxc.exe | Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1 -ExpandProperty FullName
+          (Get-Content third_party\delta_fg\DeltaHudBare.hlsli) -replace '^#define VARIANT 0$', '#define VARIANT ${{ matrix.part }}' | Set-Content third_party\delta_fg\DeltaHudBare.hlsli
+          python tools/BuildDeltaWarp.py --build-d3d12-tier4 --dxc $exe
+          if ($LASTEXITCODE -ne 0) { throw "failed" }
+          $to = (Get-ChildItem e2e -Recurse -Filter D12ComposeQuadsMade.dxil | Select-Object -First 1).DirectoryName
+          "to $to"
+          Copy-Item third_party\delta_fg\*.dxil, third_party\delta_fg\manifest.json $to
+      - name: Generated frames
+        shell: pwsh
+        run: |
+          foreach ($pan in "12,4", "16,5", "45,10") {
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $more = "${{ matrix.part }}" -eq "picture" ? @("-hudless") : @()
+            "=== $pan v${{ matrix.part }} 30"
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll @more -set HudTierMode=4 -before 30 -parts -pan $pan | Select-Object -Last 14
+            Get-Content e2e\*.log | Where-Object { $_ -match "cleaner_ui_image|Cleaner UI|made" } | Select-Object -Last 3
+          }
+          exit 0
