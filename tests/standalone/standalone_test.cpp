@@ -259,6 +259,15 @@ private:
 };
 
 // The debug layer sees what the standalone does with the game's queue and buffers
+// Says which call of a game failed, a check only tells that the game didn't go on
+bool Went(HRESULT hr, const char* call, ID3D12Device* device)
+{
+	if (SUCCEEDED(hr))
+		return true;
+	std::printf("the game's %s: 0x%08lx, its device: 0x%08lx\n", call, static_cast<unsigned long>(hr), static_cast<unsigned long>(device->GetDeviceRemovedReason()));
+	return false;
+}
+
 struct DebugMessages
 {
 	ComPtr<ID3D12InfoQueue> messages;
@@ -313,7 +322,7 @@ public:
 	bool Frame(int x) override
 	{
 		const UINT i = chain->GetCurrentBackBufferIndex();
-		if (!Wait(used[i]))
+		if (!Wait(used[i]) && !Went(HRESULT_FROM_WIN32(WAIT_TIMEOUT), "wait for the graphics card", device.Get()))
 			return false;
 		allocators[i]->Reset();
 		list->Reset(allocators[i].Get(), nullptr);
@@ -338,7 +347,7 @@ public:
 		const HRESULT hr = Came(chain->Present(0, 0), x);
 		queue->Signal(fence.Get(), ++done); // behind the present, which uses the buffer too
 		used[i] = done;
-		return SUCCEEDED(hr);
+		return Went(hr, "Present", device.Get());
 	}
 	bool Resize(UINT w, UINT h) override
 	{

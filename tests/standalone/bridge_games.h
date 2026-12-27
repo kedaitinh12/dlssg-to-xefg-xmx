@@ -449,7 +449,7 @@ public:
 		pan += kPan;
 		const auto jitter = SceneJitter(bridge.calls);
 		const UINT i = chain->GetCurrentBackBufferIndex();
-		if (!Wait(used[i]))
+		if (!Wait(used[i]) && !Went(HRESULT_FROM_WIN32(WAIT_TIMEOUT), "wait for the graphics card", device.Get()))
 			return false;
 		allocators[i]->Reset();
 		list->Reset(allocators[i].Get(), scenePso.Get());
@@ -513,7 +513,7 @@ public:
 		const HRESULT hr = chain->Present(0, 0);
 		queue->Signal(fence.Get(), ++done);
 		used[i] = done;
-		return SUCCEEDED(hr);
+		return Went(hr, "Present", device.Get());
 	}
 	bool Resize(UINT w, UINT h) override
 	{
