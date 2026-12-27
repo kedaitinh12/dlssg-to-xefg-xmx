@@ -17,7 +17,7 @@ struct PerfOptions
 	bool opticalCompose = false;
 	bool opticalComposeD3d12 = false;
 	bool skipWaits = false;
-	bool fastNetworks = false;
+	bool fastNetworks = true;
 	bool columnSplat = false;
 	bool columnSplatD3d12 = false;
 };

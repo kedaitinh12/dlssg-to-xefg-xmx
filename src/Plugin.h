@@ -71,14 +71,14 @@ namespace Plugin
 		std::atomic_bool composeWave32 = false; // DX-W, RDNA 2
 		std::atomic_int32_t unetScale = 0;         // the U-Net of DP4A Performance (and model 16's with the next one) on DX12: 0 whole, 1 three quarters, 2 half
 		std::atomic_bool model16UNet = false;      // model 16's networks by DP4A Performance's kernels
-		std::atomic_bool fastNetworksD3d12 = false; // Delta-FG's faster kernels for DP4A Performance, RDNA 2
+		std::atomic_bool fastNetworksD3d12 = true; // Delta-FG's faster kernels for DP4A Performance, RDNA 2 only. On, as in Valarck's builds since v19
 		std::atomic_bool cudaChain = false; // the U-Net of model 16 as one chain of tensor-core kernels (MfgPort/Cuda/CudaChain.h), DX12, RTX. Off until a card has compared it
 		std::atomic_bool sharpMotion = false;
 		std::atomic_bool fineFlow = false; // FineFlow.h (FineFlow, env XEFG_FINE_FLOW)
 		// W3: Skip unneeded barriers inside xvk CommandList (Vulkan native). Off by default.
 		std::atomic_bool skipWaits = false;
-		// W2: Fast RDNA 2 1440p DP4A Vulkan network kernels (6 kernels, Medium size). Off by default.
-		std::atomic_bool fastNetworks = false;
+		// W2: the DP4A Vulkan network kernels in the shapes that are fastest on RDNA 2 with RADV, and only there. On, as in Valarck's builds since v19
+		std::atomic_bool fastNetworks = true;
 		std::atomic_bool columnSplat = false;
 		// Native D3D12 WMMA tri-state (-1 = Auto [RDNA 4 ON, RDNA 3 opt-in OFF], 0 = Off, 1 = On)
 		std::atomic_int32_t d3d12NativeWmmaMode = -1;

@@ -2953,15 +2953,15 @@ namespace
 			Plugin::options.unetScale = 0;
 			Plugin::options.model16UNet = false;
 			xefg_dp4a_port::SetUNetScale(0);
-			Plugin::options.fastNetworksD3d12 = false;
-			xefg_dp4a_port::ConfigureFastNetworks(false, {});
+			Plugin::options.fastNetworksD3d12 = true;
+			xefg_dp4a_port::ConfigureFastNetworks(true, {});
 			Plugin::options.cudaChain = false;
 			Plugin::options.sharpMotion = false;
 			Plugin::options.fineFlow = false;
 			CurvedFrames::gOn = false;
 			StillShadows::gOn = false;
 			Plugin::options.skipWaits = false;
-			Plugin::options.fastNetworks = false;
+			Plugin::options.fastNetworks = true;
 			Plugin::options.columnSplat = false;
 			Plugin::options.d3d12NativeWmmaMode.store(-1, std::memory_order_relaxed);
 			Plugin::options.wmmaQueueMode.store(0, std::memory_order_relaxed);

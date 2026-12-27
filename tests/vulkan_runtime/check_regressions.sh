@@ -1687,7 +1687,7 @@ od_w = (root / "src/MfgPort/OpticalD3d12.cpp").read_text(encoding="utf-8")
 assert not re.search(r'(?:&&|\|\||=)\s*createPso\("\w+", gRt\.blobs\.\w+W32', od_w), "DX-W: a W32 pipeline that can't be made must not count against the others"
 
 # 12.5f The faster network kernels of DX12: the mod dispatches them the way they are compiled, a failure of theirs never takes a part
-# with it, and they are off by default, in every list, and given back by M1
+# with it, and they are on by default (RDNA 2 only), in every list, and given back by M1
 import sys
 sys.path.insert(0, str(root / "tools"))
 sys.dont_write_bytecode = True
@@ -1715,8 +1715,8 @@ for part in ("RecordCoarse", "RecordRefine", "RecordUNet"):
     body = np_f[np_f.index(f"Result {part}(Recording& r)"):]
     body = body[:body.index("\n}\n")]
     assert body.count("FastReady(device.Get(), r, ") == 1 and body.index("readyState == ReadyState::Failed") < body.index("FastReady("), f"{part}: upstream's kernels come first"
-assert "std::atomic_bool fastNetworksD3d12 = false;" in (root / "src/Plugin.h").read_text(encoding="utf-8") and "Plugin::options.fastNetworksD3d12 = false;" in pl_cpp \
-    and "fastNetworksD3d12" not in po_h, "the faster networks of DX12 are off by default, in Reset Defaults, not recommended"
+assert "std::atomic_bool fastNetworksD3d12 = true;" in (root / "src/Plugin.h").read_text(encoding="utf-8") and "Plugin::options.fastNetworksD3d12 = true;" in pl_cpp \
+    and "std::atomic_bool fastNetworks = true;" in (root / "src/Plugin.h").read_text(encoding="utf-8") and "Plugin::options.fastNetworks = true;" in pl_cpp, "the faster networks are on by default, and after Reset Defaults (they only count on RDNA 2)"
 assert "FastNetworksD3d12Suspend(false);" in fm_cs[fm_cs.index("void RestoreAllTogglesLocked("):][:900], "RestoreAllTogglesLocked must give the faster networks of DX12 back"
 for host in ("src/host/XeFgHost.cpp", "src/FrameGenerator.cpp"):
     assert "xefg_dp4a_port::ConfigureFastNetworks(" in (root / host).read_text(encoding="utf-8"), f"{host}: the faster networks' folder"
