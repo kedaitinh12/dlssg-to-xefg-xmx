@@ -248,7 +248,8 @@ It has only been run on Windows' software renderer with stand-ins for AMD's dlls
   the second one to `amd_fidelityfx_upscaler_dx12_rr.dll`, as OptiScaler would take the first name for its own.
 - Restart the game, pick **FSR Ray Regeneration** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the game.
 - *The denoiser's stability* (`RayReconstructionStability`, 0 to 100, 50 by default, `-1` for AMD's own, which is 100): lower keeps reflections sharper and follows changing light faster, higher flickers less.
-  *Detail that isn't denoised* (`RayReconstructionDetail`, 0 to 50) keeps hair, foliage and ripples, and some of the noise. Both count at once.
+  *Detail that isn't denoised* (`RayReconstructionDetail`, 0 to 50) keeps hair, foliage and ripples, and some of the noise.
+  *Rain and sparks that aren't denoised* (`RayReconstructionMarked`, 0 to 100, off by default) does so only where the game marks them for DLSS. They count at once.
 - A game that doesn't give its camera, normals or albedos gets an upscaled picture without a denoiser, and the tab says so.
 
 **OpenRR (Experimental, DX12, RX 9000 and RX 7000)** in the same place (`OpenRr=true`) runs NVIDIA's own ray reconstruction network on the Radeon, with
@@ -262,6 +263,7 @@ software renderer with a stand-in for OpenRR's dll.
 - Restart the game, pick **OpenRR (dlssg-to-xefg)** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the game. The first
   start makes the network ready for the graphics card, which can take a while: the picture is only upscaled until then, and the tab says so.
 - *OpenRR's kernels* (`OpenRrMode`: 0 New, 1 Fast, 2 Legacy) counts at once.
+- *The game's mask for rain and sparks* (`OpenRrMarked=true`, off by default as in OpenRR) lets the network hold on for a shorter time to what the game marks.
 - *Less slow flicker* (`OpenRrEven=true`, off by default) evens out path traced light that wanders over walls and floors for a few frames, before the
   network sees it. Light that really changes comes a frame later. What shines by itself and clear reflections are left as they are. The idea is from
   VIPT, the code is this mod's own.

@@ -48,6 +48,11 @@ inline ID3D12Resource* Resource(const NGXParameter& p, const char* name) noexcep
 	return p.Get(name, &r) == NGX_SUCCESS ? r : nullptr;
 }
 // What a shader reads a texture as
+// One channel of whole numbers, which can't be read as a share
+inline bool IsWhole(DXGI_FORMAT f) noexcept
+{
+	return f == DXGI_FORMAT_R8_UINT || f == DXGI_FORMAT_R8_SINT || f == DXGI_FORMAT_R16_UINT || f == DXGI_FORMAT_R16_SINT || f == DXGI_FORMAT_R32_UINT || f == DXGI_FORMAT_R32_SINT;
+}
 inline DXGI_FORMAT ReadAs(DXGI_FORMAT f) noexcept
 {
 	switch (f)

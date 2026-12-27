@@ -20,6 +20,7 @@ struct Seen
 	ffxCreateContextDescUpscale upscaler{};
 	ffxDispatchDescUpscale upscale{};
 	const char* wrong = nullptr;
+	ID3D12Resource* spoiled = nullptr; // for the test to set: 8x8 points that the denoiser gives in the place of its own, at 16,16 of the diffuse and 20,16 of the specular light
 };
 // And as OpenRR's runtime
 struct SeenOpenRr

@@ -24,7 +24,7 @@ void Go(ID3D12GraphicsCommandList* list, ID3D12Resource* r, D3D12_RESOURCE_STATE
 	list->ResourceBarrier(1u, &b);
 }
 // The states are those that the mod has to say it has them in; the debug layer hears it if they aren't
-void Copy(ID3D12GraphicsCommandList* list, const FfxApiResource& from, const FfxApiResource& to, uint32_t w, uint32_t h)
+void Copy(ID3D12GraphicsCommandList* list, const FfxApiResource& from, const FfxApiResource& to, uint32_t w, uint32_t h, uint32_t x = 0u, uint32_t y = 0u)
 {
 	if (from.state != FFX_API_RESOURCE_STATE_COMPUTE_READ || to.state != FFX_API_RESOURCE_STATE_UNORDERED_ACCESS)
 	{
@@ -35,7 +35,7 @@ void Copy(ID3D12GraphicsCommandList* list, const FfxApiResource& from, const Ffx
 	Go(list, Of(to), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
 	const D3D12_TEXTURE_COPY_LOCATION source{ Of(from), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, target{ Of(to), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
 	const D3D12_BOX box{ 0u, 0u, 0u, w, h, 1u };
-	list->CopyTextureRegion(&target, 0u, 0u, 0u, &source, &box);
+	list->CopyTextureRegion(&target, x, y, 0u, &source, &box);
 	Go(list, Of(from), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	Go(list, Of(to), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	list->ClearState(nullptr); // whatever the caller had set isn't there any more
@@ -104,6 +104,7 @@ FFX_API_ENTRY ffxReturnCode_t ffxDispatch(ffxContext* context, const ffxDispatch
 			seen.signalType[n] = h->type;
 			seen.light[n] = reinterpret_cast<const ffxDispatchDescDenoiserDirectDiffuse*>(h)->signal; // all of them have it there
 			Copy(static_cast<ID3D12GraphicsCommandList*>(d.commandList), seen.light[n].input, seen.light[n].output, d.renderSize.width, d.renderSize.height);
+			if (seen.spoiled) Copy(static_cast<ID3D12GraphicsCommandList*>(d.commandList), ffxApiGetResourceDX12(seen.spoiled, FFX_API_RESOURCE_STATE_COMPUTE_READ), seen.light[n].output, 8u, 8u, n ? 20u : 16u, 16u);
 		}
 		if (n != 2) seen.wrong = "how many signals there are";
 		++seen.denoised;
