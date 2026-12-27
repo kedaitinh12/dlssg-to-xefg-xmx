@@ -1,4 +1,5 @@
 #include "XeFgHost.h"
+#include "HostFrameTime.h"
 #include "HostReadsDonePolicy.h"
 #include "XeFgHostPolicy.h"
 #include "XeFgPatchTransaction.h"
@@ -3246,6 +3247,24 @@ xefg_swapchain_result_t Detour_TagFrameConstants(
 	CallbackScope cb;
 	if (pConstants && warp_probe::IsEnabled())
 		warp_probe::ObserveFrame(pConstants->viewMatrix, pConstants->resetHistory != 0u, GetTickCount64());
+	xefg_swapchain_frame_constant_data_t steady;
+	if (pConstants && Plugin::options.hostSteadyFrameTime.load(std::memory_order_relaxed))
+	{
+		static std::mutex lock;
+		static xefg_host_frame_time::Smoother smoother;
+		static const double tick = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return 1000.0 / static_cast<double>(f.QuadPart); }();
+		LARGE_INTEGER now{};
+		QueryPerformanceCounter(&now);
+		std::scoped_lock hold(lock);
+		if (Pacing::HostPresentWait::Paces()) // the mod spaces the frames then, not Intel's code
+			smoother.Reset();
+		else
+		{
+			steady = *pConstants;
+			steady.frameRenderTime = smoother.Next(steady.frameRenderTime, static_cast<double>(now.QuadPart) * tick);
+			pConstants = &steady;
+		}
+	}
 	return gEatRealApi.TagFrameConstants ? gEatRealApi.TagFrameConstants(hSwapChain, frameId, pConstants) : XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 }
 

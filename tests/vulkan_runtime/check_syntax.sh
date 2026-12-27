@@ -112,6 +112,7 @@ sources=(
 	src/host/XeFgPatchTransaction.h
 	src/host/HostReadsDonePolicy.h
 	src/host/XeFgHostPolicy.h
+	src/host/HostFrameTime.h
 	src/host/XeFgHost.cpp
 )
 
