@@ -1,0 +1,76 @@
+# Trial: d3d12built over and over, to see why the game sometimes doesn't go on after super resolution was switched off
+name: Trial
+on:
+  push:
+    branches: ["trial/why-fail"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: microsoft/setup-msbuild@v3
+      - name: Vulkan headers
+        id: vulkan
+        uses: ./.github/actions/vulkan-headers
+      - name: Build
+        shell: pwsh
+        run: |
+          foreach ($project in 'xemfg-standalone.vcxproj', 'xemfg-host.vcxproj', 'tests\standalone\host.vcxproj', 'tests\standalone\standalone_test.vcxproj') {
+            msbuild $project -p:Configuration=Release -p:Platform=x64 "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" -m -nologo -v:minimal '-clp:NoSummary;ForceNoAlign'
+            if ($LASTEXITCODE -ne 0) { throw "failed" }
+          }
+          $bin = "tests\standalone\bin"
+          Copy-Item bin\Release\XeMFG-Standalone64.asi, bin\Release\XeMFG-Host.exe, src\standalone\XeMFG-Standalone.ini $bin
+          (Get-Content $bin\XeMFG-Standalone.ini) -replace '^LimitToDisplay=1', 'LimitToDisplay=0' | Set-Content $bin\XeMFG-Standalone.ini
+      - uses: actions/upload-artifact@v6
+        with: { name: programs, path: "tests/standalone/bin/**", retention-days: 3 }
+  run:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix: { part: [1, 2, 3, 4, 5, 6, 7, 8] }
+    steps:
+      - uses: actions/download-artifact@v7
+        with: { name: programs, path: a }
+      - name: A newer WARP
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip -MaximumRetryCount 12 -RetryIntervalSec 15
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          Copy-Item "$dir\build\native\bin\x64\d3d10warp.dll" -Destination (New-Item -ItemType Directory -Force "a\warp\x64").FullName
+          Copy-Item a b -Recurse
+      - name: Run
+        shell: pwsh
+        run: |
+          # Odd parts one at a time, even ones two at once: slower machines
+          $sides = ${{ matrix.part }} % 2 -eq 1 ? @('a') : @('a', 'b')
+          $end = (Get-Date).AddMinutes(9); $runs = 0; $bad = 0
+          while ((Get-Date) -lt $end) {
+            $all = foreach ($side in $sides) {
+              Remove-Item $side\XeMFG-Standalone.starting, $side\record.csv, $side\*.log -ErrorAction SilentlyContinue
+              Start-Process "$side\standalone_test64.exe" d3d12built -NoNewWindow -PassThru -RedirectStandardOutput "$side.txt"
+            }
+            foreach ($i in 0..($sides.Count - 1)) {
+              $p = $all[$i]; $side = $sides[$i]
+              $over = $p.WaitForExit(120000)
+              if (-not $over) { taskkill /F /T /PID $p.Id | Out-Null; Start-Sleep 2 }
+              ++$runs
+              $text = @(Get-Content "$side.txt")
+              if (-not $over -or $text -match 'FAILED|the game''s .*: 0x') {
+                ++$bad
+                "---- run $runs, ended by itself: $over"
+                $text | Where-Object { $_ -match "passed|FAILED|failed|the game's|DRED" }
+                if ($bad -le 4) { Get-Content "$side\XeMFG-Standalone.log" | Where-Object { $_ -and $_ -notmatch 'SCENEFEED_LIVE status' } | Select-Object -Last 30; Get-Content "$side\host.log" | Where-Object { $_ } | Select-Object -Last 12 }
+              }
+            }
+          }
+          "$bad of $runs runs failed"
+          exit 0
