@@ -383,6 +383,22 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	ImGui::BeginDisabled(!s.warp);
 	ImGui::SliderInt("Strength", &s.warpStrength, 10, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
 	Tip("Less leaves more of the delay and has less to stretch at the edges.");
+	{
+		constexpr auto& limits = xemfg_warp::kNearLimits;
+		const auto name = [](void*, int i) -> const char* {
+			static char text[limits.size()][12];
+			std::snprintf(text[i], sizeof(text[i]), i == 0 ? "Off" : "%g", limits[static_cast<size_t>(i)] / 100.0);
+			return text[i];
+		};
+		int at = static_cast<int>(std::lower_bound(limits.begin(), limits.end() - 1, s.warpNear) - limits.begin());
+		ImGui::BeginDisabled(!s.sceneData);
+		if (ImGui::Combo("What is nearer stays still", &at, name, nullptr, static_cast<int>(limits.size())))
+			s.warpNear = limits[static_cast<size_t>(at)];
+		ImGui::EndDisabled();
+		Tip("For a weapon or hands that come along when the view turns, as they sway: by itself it sees only what stands still on the screen. It needs\n"
+			"the game's own depth (above) and is in the game's own unit. Most engines count in meters, where 0.75 is a good start, Unreal Engine in\n"
+			"centimeters, where it is 75. A wall that is as near stays still as well.");
+	}
 	ImGui::EndDisabled();
 	if (s.warp && news.warp && *news.warp)
 		ImGui::TextDisabled("%s", news.warp);

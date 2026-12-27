@@ -44,6 +44,7 @@
 #include "warp/HostWarp.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <format>
 #include <mutex>
@@ -2378,6 +2379,36 @@ namespace
 						   "feels like the higher frame rate. Moving and shooting get no quicker. It needs OptiScaler's FGOutput = XeFG and XeMFG-Host.exe (in the\n"
 						   "package's folder \"standalone\"), and finds out by itself how the view follows the mouse. A gamepad's right stick works as well (XInput).\n"
 						   "If it was off when the game started, restart the game.");
+				if (hostWarp)
+				{
+					static constexpr auto kLimits = xemfg_warp::kNearLimits;
+					static const std::array<std::string, kLimits.size()> kNames = [] {
+						std::array<std::string, kLimits.size()> names{ "Off" };
+						for (size_t i = 1u; i < kLimits.size(); ++i)
+							names[i] = std::format("{:g}", kLimits[i] / 100.0);
+						return names;
+					}();
+					static const std::array<const char*, kLimits.size()> kItems = [] {
+						std::array<const char*, kLimits.size()> items{};
+						for (size_t i = 0u; i < items.size(); ++i)
+							items[i] = kNames[i].c_str();
+						return items;
+					}();
+					const int limit = Plugin::options.hostWarpNear.load(std::memory_order_relaxed);
+					int32_t at = static_cast<int32_t>(std::lower_bound(kLimits.begin(), kLimits.end() - 1, limit) - kLimits.begin());
+					if (api->Combo("What is nearer than this stays still", &at, kItems.data(), static_cast<int32_t>(kItems.size()), nullptr))
+					{
+						const int now = kLimits[static_cast<size_t>(std::clamp<int32_t>(at, 0, static_cast<int32_t>(kLimits.size()) - 1))];
+						Plugin::options.hostWarpNear.store(now, std::memory_order_relaxed);
+						api->SetInt(self, "HostWarpNear", now);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Frame Warp, what is near");
+					}
+					HelpMarker("For a weapon or hands that come along when the view turns, as they sway: Frame Warp sees by itself only what stands still on the screen.\n"
+							   "It is in the game's own unit. Most engines count in meters, where 0.75 is a good start, Unreal Engine in centimeters, where it is 75.\n"
+							   "A wall that is as near stays still as well.");
+					if (const double begins = xemfg_warp::host::Begins(); limit != 0 && hs.attached && begins >= 0.0)
+						api->TextDisabled(begins > 0.0 ? std::format("The game's picture begins at {:.3g}", begins).c_str() : "The game doesn't say how far away things are, so this does nothing");
+				}
 				if (hostWarp && hs.attached)
 				{
 					const char* const says = xemfg_warp::host::State();
@@ -2873,7 +2904,7 @@ namespace
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrEven", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -2909,6 +2940,7 @@ namespace
 			Plugin::options.opticalCompose = false;
 			Plugin::options.opticalComposeD3d12 = false;
 			Plugin::options.hostFrameWarp = false;
+			Plugin::options.hostWarpNear = 0;
 			Plugin::options.hostPacingYields = false;
 			Plugin::options.hostSteadyFrameTime = false;
 			Plugin::options.nvDlss = false;
@@ -3753,6 +3785,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.hostPacingMode.store(std::clamp(getIntSetting("HostPacingMode", 0), 0, 1), std::memory_order_relaxed);
 	Plugin::options.nvFlipMeteringMode.store(std::clamp(getIntSetting("HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
 	Plugin::options.hostFrameWarp = getBoolSetting("HostFrameWarp", false);
+	Plugin::options.hostWarpNear = xemfg_warp::ClampedNear(getIntSetting("HostWarpNear", 0));
 	Plugin::options.hostPacingYields = getBoolSetting("HostPacingYields", false);
 	Plugin::options.hostSteadyFrameTime = getBoolSetting("HostSteadyFrameTime", false);
 	Plugin::options.nvDlss = getBoolSetting("NvDlss", false);

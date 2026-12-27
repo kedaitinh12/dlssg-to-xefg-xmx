@@ -187,7 +187,9 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   points right before it is shown. Looking around has next to none of the game's and of frame generation's delay then. Only turning gets
   quicker, not walking or shooting. It needs a few seconds of looking around in the game to find out how the view follows the mouse, and the
   menu says when it knows. A camera that glides on after the hand is found out about as well. What stands still on the screen (the interface, a weapon, the inside of a car) stays in place once it has been
-  seen standing still while the view turned. A hero seen from behind is held as a whole or turned as a whole. In a quick turn, what comes into
+  seen standing still while the view turned. A hero seen from behind is held as a whole or turned as a whole.
+  With `WarpNear`, in hundredths of the game's unit (in the menu: **What is nearer stays still**), and `SceneData=1`, what is nearer than that stays in
+  place as well, for a weapon that sways: 75 is 0.75 m in most engines, 7500 the same in Unreal Engine, which counts in centimeters. In a quick turn, what comes into
   the view at an edge is taken from the game's own pictures before and behind the frame, and only what neither has is stretched. It pauses while
   there is a cursor. It is off until you turn it on.
   - A gamepad's right stick works as well: the frames are turned to where the view would be by now for how the stick was pushed. The one of the two

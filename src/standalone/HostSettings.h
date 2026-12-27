@@ -3,6 +3,8 @@
 //
 // XeMFG-Standalone.ini, next to the standalone dll. Every value is clamped where it is read: the file is edited by hand.
 
+#include "../warp/WarpPolicy.h"
+
 #include <algorithm>
 #include <cstdint>
 
@@ -72,6 +74,7 @@ struct HostSettings
 	bool gameTaa = true;           // the game's temporal anti-aliasing stays. false: super resolution takes its place. GameTaa in [SceneFeed]
 	bool warp = false;          // frames are turned to where the mouse points by the time they are shown
 	int warpStrength = 100;     // of the way there, 10 to 100
+	int warpNear = 0;           // what is nearer than this stays still, in hundredths of the game's unit. Needs sceneData. 0: off
 	uint32_t toggleKey = 0x23u; // End: generated frames on and off
 	uint32_t menuKey = 0x2Du;   // Insert, as OptiScaler's
 	uint32_t latencyKey = 0u;   // starts the latency test, as the button in the menu does
@@ -94,6 +97,7 @@ inline HostSettings Clamped(HostSettings s) noexcept
 	s.srSteady = std::clamp(s.srSteady, 0, 100);
 	s.superMode = (std::min)(s.superMode, 4u);
 	s.warpStrength = std::clamp(s.warpStrength, 10, 100);
+	s.warpNear = xemfg_warp::ClampedNear(s.warpNear);
 	if (s.toggleKey > 0xFEu)
 		s.toggleKey = 0u;
 	if (s.menuKey > 0xFEu)

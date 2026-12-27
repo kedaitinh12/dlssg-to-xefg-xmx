@@ -871,6 +871,50 @@ int main(int argc, char**)
 		CHECK(share == 0.0);
 	}
 
+	// What is near: the limit over the distance, from the depth that the camera's matrix makes of it, for every way that games have the depth
+	{
+		const auto matrix = [](double one, double other, double along) { // the distances where the depth is 0 and 1
+			const double a = std::isinf(other) ? 1.0 : std::isinf(one) ? 0.0 : other / (other - one), b = std::isinf(other) ? -one : std::isinf(one) ? other : -one * a;
+			std::array<float, 16u> m{};
+			m[0] = 1.0f;
+			m[5] = 1.8f;
+			m[10] = static_cast<float>(a * along);
+			m[11] = static_cast<float>(along);
+			m[14] = static_cast<float>(b);
+			return m;
+		};
+		const auto of = [](const std::array<float, 16u>& m) {
+			float all[16];
+			std::copy(m.begin(), m.end(), all);
+			return PlanesOf(all);
+		};
+		constexpr double kFar = std::numeric_limits<double>::infinity();
+		for (const double along : { 1.0, -1.0 })
+			for (const auto& [one, other] : { std::pair{ 0.1, 1000.0 }, { 1000.0, 0.1 }, { 0.1, kFar }, { kFar, 0.1 }, { 10.0, kFar }, { 5000000.0, 10.0 } })
+			{
+				const auto m = matrix(one, other, along);
+				const Planes planes = of(m);
+				const double begin = (std::min)(one, other);
+				CHECK(std::fabs(planes.begin / begin - 1.0) < 1e-3 && planes.end > begin * 1000.0);
+				const double limit = begin * 7.5;
+				const Nearer n = NearerThan(limit, planes, one > other);
+				for (const double away : { 1.0, 2.0, 7.0, 7.5, 8.0, 30.0, 5000.0 })
+				{
+					const double z = begin * away * along, depth = (z * m[10] + m[14]) / (z * m[11]);
+					CHECK(std::fabs(depth * n.scale + n.base - 7.5 / away) < 0.004 * 7.5 / away + 2e-4);
+				}
+				CHECK(NearerThan(begin * 0.9, planes, one > other).scale == 0.0f && NearerThan(0.0, planes, one > other).scale == 0.0f);
+			}
+		CHECK(of({}).begin == 0.0); // no camera
+		auto broken = matrix(0.1, 1000.0, 1.0);
+		broken[14] = NAN;
+		CHECK(of(broken).begin == 0.0);
+		CHECK(of({ 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.01f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f }).begin == 0.0); // nothing gets smaller with the distance
+		CHECK(PlanesOf(0.0, 1000.0).begin == 0.0 && PlanesOf(1000.0, 0.1).begin == 0.1 && PlanesOf(3.4028234663852886e38, 0.1).begin == 0.1 && PlanesOf(0.1, 0.1).begin == 0.0);
+		CHECK(NearerThan(1.0, Planes{}, true).scale == 0.0f);
+		CHECK(ClampedNear(-5) == 0 && ClampedNear(75) == 75 && ClampedNear(1000000) == kNearLimits.back() && std::is_sorted(kNearLimits.begin(), kNearLimits.end()));
+	}
+
 	std::printf("warp_test: %d checks, %d failed\n", gChecks, gFailed);
 	return gFailed == 0 ? 0 : 1;
 }
