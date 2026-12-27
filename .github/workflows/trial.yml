@@ -2,7 +2,7 @@
 name: Trial
 on:
   push:
-    branches: ["trial/warp-trust"]
+    branches: ["trial/warp-look"]
 permissions:
   contents: read
 jobs:
