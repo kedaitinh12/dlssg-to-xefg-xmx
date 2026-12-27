@@ -871,6 +871,27 @@ bool colorStroke(uint2 p, float3 left, float3 right, float delta) {
 }
 #endif
 
+#if defined(FX_STANDARD_FLOW) && defined(FX_FLOW_ONLY) && !defined(FX_HDR) && !defined(FX_LEGACY_FUSION)
+#define FX_FIXED_EDGES
+// A single matching edge can also be part of a moving texture. Require
+// agreement at more than one neighbour before restoring a fixed stroke.
+float fixedEdgeWeight(int2 p, float delta) {
+    float3 a = imageA[p].rgb, b = imageB[p].rgb;
+    float evidence = 0, stable = 0;
+    [unroll] for (int i = 0; i < 4; ++i) {
+        int2 offset = i == 0 ? int2(1, 0) : i == 1 ? int2(-1, 0) :
+                      i == 2 ? int2(0, 1) : int2(0, -1);
+        int2 q = clamp(p + offset, int2(0, 0), int2(size) - 1);
+        float3 u = imageA[q].rgb, v = imageB[q].rgb;
+        stable += saturate((0.105 - difference(u, v)) * 17);
+        float contrast = min(difference(a, u), difference(b, v));
+        float disagreement = difference(a - u, b - v);
+        evidence = max(evidence, contrast - 1.4 * disagreement - 0.65 * delta);
+    }
+    return saturate((evidence - 0.045) * 12) * saturate((stable - 1.4) * 0.82);
+}
+#endif
+
 float2 candidates(uint2 p, out Candidate a, out Candidate b, out float3 raw) {
     a = warp(p, false);
     b = warp(p, true);
@@ -1006,6 +1027,18 @@ void compose(uint2 id : SV_DispatchThreadID) {
     float limit = 0.10 + 0.40 * saturate(0.5 * miss + 2 * error - 0.25);
     float fallback = limit * saturate(4 * error) * saturate(miss);
     rgb = lerp(rgb, raw, fallback);
+#ifdef FX_FIXED_EDGES
+    // Restore only conspicuous errors that neither motion projection explains.
+    float delta = a.f1.z;
+    [branch] if (delta < 0.072 && difference(rgb, raw) > 0.045 + delta) {
+        float4 v = atGrid(id);
+        float fa = difference(colorAt(id + v.xy, true), raw);
+        float fb = difference(colorAt(id + v.zw, false), raw);
+        float trust = saturate((min(fa, fb) - 0.030 - delta) * 20);
+        [branch] if (trust > 0)
+            rgb = lerp(rgb, raw, trust * fixedEdgeWeight(int2(id), delta));
+    }
+#endif
 #else
     // When both warps equal the raw midpoint, every blend gives that colour.
     [branch] if (passValue == 0 && (a.f1.y != 0 || any(a.rgb != raw))) {
