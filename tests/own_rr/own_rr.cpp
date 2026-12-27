@@ -16,7 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <map>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -306,10 +306,9 @@ struct Pipelines
 	}
 };
 
-void Record(Device& d, const Pipelines& pipelines, const Network& n, ID3D12QueryHeap* times)
+void Record(Device& d, const Pipelines& pipelines, const Network& n, ID3D12QueryHeap* times, uint32_t stamp = 0)
 {
 	d.list->SetComputeRootSignature(pipelines.root.Get());
-	uint32_t stamp = 0;
 	if (times)
 		d.list->EndQuery(times, D3D12_QUERY_TYPE_TIMESTAMP, stamp++);
 	for (const Pass& p : n.passes)
@@ -327,6 +326,14 @@ void Record(Device& d, const Pipelines& pipelines, const Network& n, ID3D12Query
 		if (times)
 			d.list->EndQuery(times, D3D12_QUERY_TYPE_TIMESTAMP, stamp++);
 	}
+	// To be written again by the next one in the list
+	std::vector<D3D12_RESOURCE_BARRIER> back;
+	for (const Pass& p : n.passes)
+	{
+		back.push_back({ D3D12_RESOURCE_BARRIER_TYPE_TRANSITION });
+		back.back().Transition = { p.result, 0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
+	}
+	d.list->ResourceBarrier(static_cast<UINT>(back.size()), back.data());
 }
 
 // Everything to 0x80, which is what is around the images, and the embedding and the weights
@@ -367,42 +374,77 @@ void Fill(Device& d, Network& n, const uint8_t* embed)
 
 struct Speed { double total = 0.0; std::vector<double> passes; };
 
-Speed Measure(Device& d, const Pipelines& pipelines, const Network& n, uint32_t runs)
+double Middle(std::vector<double>& v)
 {
-	const uint32_t stamps = static_cast<uint32_t>(n.passes.size()) + 1;
-	const D3D12_QUERY_HEAP_DESC desc{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, stamps };
+	std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+	return v[v.size() / 2];
+}
+
+// The times of a network by a set of pipelines. A graphics card that waits between short lists doesn't raise its clocks, so there are as many
+// networks in a list as take a tenth of a second, and none is counted in the first second
+struct Meter
+{
+	Device& d;
+	const Pipelines pipelines;
+	const Network& n;
+	uint32_t stamps, chain = 1;
+	double toMs = 0.0;
 	ComPtr<ID3D12QueryHeap> times;
-	Check(d.device->CreateQueryHeap(&desc, IID_PPV_ARGS(&times)), "CreateQueryHeap");
-	const auto back = d.Buffer(stamps * 8ull, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
-	uint64_t frequency = 1;
-	Check(d.queue->GetTimestampFrequency(&frequency), "GetTimestampFrequency");
-	std::vector<std::vector<double>> all(n.passes.size() + 1);
-	for (uint32_t run = 0; run < runs + 10; ++run) // the first ones raise the clocks
+	ComPtr<ID3D12Resource> back;
+	std::vector<std::vector<double>> all;
+	static constexpr uint32_t kMostInList = 16;
+
+	Meter(Device& device, uint32_t waves, const Network& network) : d(device), pipelines(device, waves), n(network), stamps(static_cast<uint32_t>(network.passes.size()) + 1), all(stamps)
+	{
+		const D3D12_QUERY_HEAP_DESC desc{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, stamps * kMostInList };
+		Check(d.device->CreateQueryHeap(&desc, IID_PPV_ARGS(&times)), "CreateQueryHeap");
+		back = d.Buffer(stamps * kMostInList * 8ull, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+		uint64_t frequency = 1;
+		Check(d.queue->GetTimestampFrequency(&frequency), "GetTimestampFrequency");
+		toMs = 1e3 / static_cast<double>(frequency);
+		List(false);
+	}
+
+	double List(bool counts)
 	{
 		d.Open();
-		Record(d, pipelines, n, times.Get());
-		d.list->ResolveQueryData(times.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, stamps, back.Get(), 0);
+		for (uint32_t i = 0; i < chain; ++i)
+			Record(d, pipelines, n, times.Get(), i * stamps);
+		d.list->ResolveQueryData(times.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, stamps * chain, back.Get(), 0);
 		d.Run();
 		const uint64_t* t = nullptr;
 		Check(back->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint64_t**>(&t))), "Map");
-		if (run >= 10)
+		const auto ms = [&](uint32_t from, uint32_t to) { return static_cast<double>(t[to] - t[from]) * toMs; };
+		const double whole = ms(0, stamps * chain - 1);
+		for (uint32_t i = 0; counts && i < chain; ++i)
 		{
-			for (size_t i = 0; i < n.passes.size(); ++i)
-				all[i].push_back(static_cast<double>(t[i + 1] - t[i]) * 1e3 / frequency);
-			all.back().push_back(static_cast<double>(t[stamps - 1] - t[0]) * 1e3 / frequency);
+			for (uint32_t p = 0; p + 1 < stamps; ++p)
+				all[p].push_back(ms(i * stamps + p, i * stamps + p + 1));
+			all.back().push_back(ms(i * stamps, i * stamps + stamps - 1));
 		}
+		chain = std::clamp(static_cast<uint32_t>(100.0 / std::max(whole / chain, 0.1)), 1u, kMostInList);
 		back->Unmap(0, nullptr);
+		return whole;
 	}
-	Speed s;
-	for (auto& v : all)
+
+	void Measure(uint32_t runs, double warm)
 	{
-		std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-		s.passes.push_back(v[v.size() / 2]);
+		for (double spent = 0.0; spent < warm;)
+			spent += std::max(List(false), 0.1);
+		for (uint32_t i = 0; i < runs; i += chain)
+			List(true);
 	}
-	s.total = s.passes.back();
-	s.passes.pop_back();
-	return s;
-}
+
+	Speed Result()
+	{
+		Speed s;
+		for (auto& v : all)
+			s.passes.push_back(Middle(v));
+		s.total = s.passes.back();
+		s.passes.pop_back();
+		return s;
+	}
+};
 
 int CheckFeatures(Device& d, const char* path)
 {
@@ -544,13 +586,19 @@ int main(int argc, char** argv)
 		for (const Pass& p : n.passes)
 			work += p.work;
 		Say("\n%u x %u, %.0f MB, %.0f billion multiplications\n", width, height, n.memory / 1048576.0, work / 1000.0);
-		Speed best;
+		std::vector<std::pair<uint32_t, std::unique_ptr<Meter>>> meters;
 		for (uint32_t i = 0; i < 3; ++i)
+			if (!i || (d.leastLanes <= i * 32 && d.mostLanes >= i * 32))
+				meters.emplace_back(i, std::make_unique<Meter>(d, i, n));
+		// One after the other, and back again: what the card's heat does to one it does to all
+		for (auto& m : meters)
+			m.second->Measure(runs, warp ? 0.0 : 1000.0);
+		for (size_t i = meters.size(); i-- > 0;)
+			meters[i].second->Measure(runs, warp ? 0.0 : 300.0);
+		Speed best;
+		for (auto& [i, m] : meters)
 		{
-			if (i && (d.leastLanes > i * 32 || d.mostLanes < i * 32))
-				continue;
-			const Pipelines pipelines(d, i);
-			const Speed s = Measure(d, pipelines, n, runs);
+			const Speed s = m->Result();
 			Say("  %-26s %7.3f ms\n", i == 0 ? "waves as the driver picks" : i == 1 ? "waves of 32" : "waves of 64", s.total);
 			if (i == 0 || s.total < best.total)
 				best = s;
