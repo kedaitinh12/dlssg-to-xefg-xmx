@@ -12,6 +12,7 @@
 #ifndef DELTA_HUD_BARE_HLSLI
 #define DELTA_HUD_BARE_HLSLI
 
+#define VARIANT 0
 #define BARE_LISTS listsRead
 #include "DeltaHudApart.hlsli"
 
@@ -252,6 +253,9 @@ float byKnown(inout float w[5], float4 has)
 // frames, nor in between, and XeFG's is. That is so as well where a scene with fine detail goes far, so not where the interface is known for sure
 float hole(float3 color, float3 own, float3 stillA, float3 stillB)
 {
+#if VARIANT >= 1 && VARIANT <= 3
+    return 0.0f;
+#endif
     if (bareExact != 0u)
         return 0.0f;
     const float3 lo = min(stillA, stillB);
@@ -275,7 +279,13 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
     const float3 sceneB = scenesB.xyz;
     const float3 otherA = othersA.xyz;
     const float3 otherB = othersB.xyz;
-    const float unknown = byKnown(w, float4(scenesA.w, scenesB.w, othersA.w, othersB.w));
+    float unknown = byKnown(w, float4(scenesA.w, scenesB.w, othersA.w, othersB.w));
+#if VARIANT == 2 || VARIANT == 3
+    unknown = 0.0f;
+#endif
+#if VARIANT == 5
+    return float3(1.0f, 0.0f, 1.0f);
+#endif
 #else
     const float3 sceneA = bareSampled(bareA, moved.xy);
     const float3 sceneB = bareSampled(bareB, moved.zw);
@@ -292,6 +302,13 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
         // Names and marks over what is in the scene, or an effect that isn't in the pictures without interface, are XeFG's to make
         const float along = lerp(strays(seenA, sceneA, seenB, sceneB, moved), strays(flowA, otherA, flowB, otherB, flow), w[1]);
 #ifdef MADE
+#if VARIANT == 3
+        return scene;
+#elif VARIANT == 4
+        return float3(1.0f, 0.0f, 1.0f);
+#elif VARIANT == 6
+        return lerp(scene, own, max(along, hole(scene, own, stillA, stillB)));
+#endif
         return lerp(scene, own, max(along, max(BARE_LINEAR(0.8f, 1.0f, unknown), hole(scene, own, stillA, stillB))));
 #else
         return lerp(scene, own, along);
