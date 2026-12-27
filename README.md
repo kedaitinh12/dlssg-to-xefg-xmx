@@ -279,11 +279,13 @@ has next to none of the game's and of frame generation's delay then. It is off u
 - It works from the game's next start on, as XeFG's swap chain has to be seen while it is made. After that the box turns it off and on at once.
 - `XeMFG-Host.exe` from the package's `standalone` folder follows the mouse. It has to be beside the dll, in a folder `standalone` beside it, or in
   up to three folders above it.
-- It needs a few seconds of looking around in the game to find out how the view follows the mouse. The tab says when it knows.
+- It needs a few seconds of looking around in the game to find out how the view follows the mouse. The tab says when it knows. A camera that glides
+  on after the hand is found out about as well.
+- A gamepad's right stick works as well, if Windows has it as an Xbox controller (XInput). The one of the two that moved last counts. Untried so far.
 - The interface stays in place where the game gives XeFG a picture without it, or the interface by itself. Without those, what stands still on
   the screen while the view turns is taken for it.
 - A hero seen from behind, a weapon or a wheel is held as a whole or turned as a whole, by how much of it stands still, so that it isn't torn.
-- It pauses while there is a cursor, and does nothing for gamepads. In a quick turn, what comes into the view at an edge is taken from the game's own
+- It pauses while there is a cursor. In a quick turn, what comes into the view at an edge is taken from the game's own
   pictures before and behind the frame. Only what neither has is stretched, and what is missing of the turn beyond that is made up for less and less
   instead of stopping at once.
 

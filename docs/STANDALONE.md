@@ -186,10 +186,12 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - `FrameWarp=1` (in the menu: **Turn the frames with the mouse**) turns every frame, the game's own and the generated ones, to where the mouse
   points right before it is shown. Looking around has next to none of the game's and of frame generation's delay then. Only turning gets
   quicker, not walking or shooting. It needs a few seconds of looking around in the game to find out how the view follows the mouse, and the
-  menu says when it knows. What stands still on the screen (the interface, a weapon, the inside of a car) stays in place once it has been
+  menu says when it knows. A camera that glides on after the hand is found out about as well. What stands still on the screen (the interface, a weapon, the inside of a car) stays in place once it has been
   seen standing still while the view turned. A hero seen from behind is held as a whole or turned as a whole. In a quick turn, what comes into
   the view at an edge is taken from the game's own pictures before and behind the frame, and only what neither has is stretched. It pauses while
-  there is a cursor. It isn't for gamepads, and it is off until you turn it on.
+  there is a cursor. It is off until you turn it on.
+  - A gamepad's right stick works as well: the frames are turned to where the view would be by now for how the stick was pushed. The one of the two
+    that moved last counts. It takes a gamepad that Windows has as an Xbox controller (XInput); others need Steam Input or the like. Untried so far.
 - Turn off other overlays for the first try (RTSS, Steam, Discord, ReShade), and add them back one at a time.
 
 If the game doesn't get to its first picture, the next start goes without the standalone. `Enabled=0` in the ini turns it off for good; removing

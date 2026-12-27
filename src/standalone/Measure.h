@@ -61,7 +61,8 @@ public:
 	void Click(int64_t at) noexcept;
 	void Broke() noexcept { display.Reset(); } // the surface has another size: DXGI counts anew
 
-	const char* Text(double makeMs, uint32_t frames) noexcept; // the table, null while there is nothing to tell
+	// The table, null while there is nothing to tell. waits: how long Frame Warp's turn is old when the graphics card uses it (QueueWait.h), below 0: not known
+	const char* Text(double makeMs, uint32_t frames, double waitsMs, double waitsMostMs) noexcept;
 	double ToDisplayMs() const noexcept { return numbers.ToDisplayMs(); } // from our Present on, 0 while it isn't known
 	const char* File() const noexcept { return name; }         // that is being written, for the menu. Empty: none
 	void Stop() noexcept;

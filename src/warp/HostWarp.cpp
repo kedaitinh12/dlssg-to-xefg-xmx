@@ -8,6 +8,7 @@
 #include "../XeFG.h"
 #include "../standalone/Dx12.h"
 #include "../standalone/Mouse.h"
+#include "QueueWait.h"
 
 #include <Windows.h>
 #include <d3d12.h>
@@ -115,7 +116,7 @@ double VerticalFov(const float projection[16]) noexcept
 class HostWarp
 {
 public:
-	HostWarp() noexcept : track(TicksPerSecond()), look(TicksPerSecond()) {}
+	HostWarp() noexcept : look(TicksPerSecond()) {}
 
 	void Attach(const void* handle, IDXGISwapChain* made, ID3D12CommandQueue* itsQueue) noexcept;
 	void Detach(const void* handle) noexcept;
@@ -125,6 +126,7 @@ public:
 
 	std::atomic<bool> active{ false };     // attached, and on or not faded out yet
 	std::atomic<const char*> state{ nullptr };
+	QueueWait wait; // its numbers are for any thread
 
 private:
 	struct Slot
@@ -169,13 +171,14 @@ private:
 	std::array<Kept, Pairs::kKept> kept;
 	uint32_t viewSize = 0u, next = 0u, width = 0u, height = 0u, mapWidth = 0u, mapHeight = 0u, turns = 0u;
 	DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+	uint32_t turned = 0u; // frames
+	bool waitTold = false;
 	bool ready = false, fresh = true;
 
 	xemfg_standalone::Mouse mouse;
 	std::thread starter;
 	std::atomic<bool> listens{ false }, deaf{ false }; // the one or the other when the starter is through
-	MouseTrack track;
-	MouseLook look;
+	InputLook look;
 	Pairs pairs;
 	CameraTrust camera;
 	Fade fade;
@@ -369,6 +372,8 @@ bool HostWarp::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT f) n
 		Stop("Something of Direct3D couldn't be made", hr);
 		return false;
 	}
+	wait.Make(d, queue.Get());
+	waitTold = false;
 	ready = true;
 	Log::Info("frame_warp \"state\":\"ready\",\"size\":\"{}x{}\",\"format\":{}", w, h, static_cast<uint32_t>(f));
 	return true;
@@ -522,7 +527,7 @@ void HostWarp::Observe(const Pair& p, const Turn& turn) noexcept
 	if (p.before == 0 || p.before >= p.at)
 		look.Break();
 	else
-		look.Observe(track, p.before, p.at, turn);
+		look.Observe(p.before, p.at, turn);
 }
 
 // How the view turned, from the motion that the graphics card is through with
@@ -637,9 +642,15 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 		Stop("The graphics device was lost", device->GetDeviceRemovedReason());
 		return;
 	}
+	wait.Read(queue.Get(), done);
+	if (!waitTold && turned >= 600u && wait.Usual() >= 0.0)
+	{
+		waitTold = true;
+		Log::Info("frame_warp \"queue_wait_ms\":{:.2f},\"one_in_ten_ms\":{:.2f}", wait.Usual(), wait.Most());
+	}
 	const bool hears = listens.load(std::memory_order_acquire);
 	if (hears)
-		mouse.Read(track);
+		mouse.Read(look.mouse, look.stick);
 	Pair* learn = nullptr;
 	while (Pair* const p = pairs.Readable(done))
 	{
@@ -668,15 +679,15 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 		WarpLimits limits;
 		limits.strength = part;
 		limits.most = (std::min)(limits.most, std::atan(0.16 * width / (std::max)(focal, 1.0)));
-		const Counts mouseNow = track.Now(now);
-		last = Limited(observed == p.id ? look.Missing(frame.share, mouseNow) : look.Ahead(track, p.before, p.at, frame.share, mouseNow), limits);
+		last = Limited(observed == p.id ? look.Missing(frame.share, now) : look.Ahead(p.before, p.at, frame.share, now), limits);
 	}
-	state.store(heard ? (!known ? "Move the mouse in the game: it is being found out how the view follows it" : resting ? resting : "The frames are turned with the mouse") :
+	state.store(heard ? (!known ? "Move the mouse or the right stick in the game: it is being found out how the view follows it" : resting ? resting : look.ByStick() ? "The frames are turned with the right stick" : "The frames are turned with the mouse") :
 		deaf.load(std::memory_order_acquire) || (hears && mouse.Error() != 0u) ? "The mouse can't be followed: XeMFG-Host.exe has to be beside this dll or in the folder \"standalone\"" : "Starting", std::memory_order_release);
 	if (known && !told)
 	{
 		told = true;
-		Log::Info("frame_warp \"state\":\"knows\",\"mouse_age_ms\":{:.1f},\"per_count\":{:.6f},\"camera\":{}", look.AgeSeconds() * 1000.0, look.PerCount(), camera.Trusted());
+		Log::Info("frame_warp \"state\":\"knows\",\"by\":\"{}\",\"mouse_age_ms\":{:.1f},\"glide_ms\":{:.0f},\"per_count\":{:.6f},\"camera\":{}", look.ByStick() ? "stick" : "mouse",
+			look.AgeSeconds() * 1000.0, look.GlideSeconds() * 1000.0, look.PerCount(), camera.Trusted());
 	}
 
 	const bool draws = last.known && std::hypot(last.right, last.down) * focal >= 0.02;
@@ -699,13 +710,19 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 			Hold(s.list.Get(), views + kHoldViews, *sure, false);
 		Pair* const older = draws ? pairs.Before(*frame.pair) : nullptr;
 		if (draws)
+		{
+			wait.Begin(s.list.Get(), next);
 			Draw(s.list.Get(), views + 2u * kHoldViews, buffer.Get(), *frame.pair, older, frame.share);
+			++turned;
+		}
 		if (FAILED(s.list->Close()))
 		{
 			Stop("A command list couldn't be closed", device->GetDeviceRemovedReason());
 			return;
 		}
 		ID3D12CommandList* lists[] = { s.list.Get() };
+		if (draws)
+			wait.Sent(next, signalled + 1u);
 		queue->ExecuteCommandLists(1u, lists);
 		s.through = signalled + 1u;
 		for (Pair* const p : { learn, sure })
@@ -741,5 +758,6 @@ void Pause() noexcept { The().Pause(); }
 bool Active() noexcept { return The().active.load(std::memory_order_acquire); }
 void BeforePresent(From from, uint64_t place) noexcept { The().BeforePresent(from, place); }
 const char* State() noexcept { return The().state.load(std::memory_order_acquire); }
+double QueueWaitMs(bool oneInTen) noexcept { return oneInTen ? The().wait.Most() : The().wait.Usual(); }
 
 } // namespace xemfg_warp::host

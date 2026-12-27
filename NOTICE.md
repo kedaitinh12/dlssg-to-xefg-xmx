@@ -322,7 +322,9 @@ Fork arithmetic modifications in W1c (only two locations):
 - `third_party/minhook/src/hde/hde32.*`, `table32.h`: **Hacker Disassembler Engine 32 C** (Vyacheslav Patkov, BSD-2-Clause, `third_party/minhook/LICENSE.txt`).
 - Frame Warp: `AxisCalibrator` in `src/WarpProbePolicy.h`, how the mouse's counts are measured against the turns of the view, is ported from
   **vodka** by skuza-oss (`crates/larp-gpu/src/framewarp.rs`, GPL-3.0), after **reflex2-framewarp-reshade** (MIT, Copyright (c) 2026
-  chasmlol). The rest of it (`src/warp/`, `src/standalone/Warp.cpp`, `Mouse.cpp` and the shaders) is this mod's own.
+  chasmlol). `StickTrack::Pushed` in `src/warp/WarpPolicy.h`, a gamepad's stick without its middle and gently at first, is ported from **Darner**
+  (`crates/darner-gpu/src/dlss/framewarp/predict.rs`, GPL-3.0). The rest of it (`src/warp/`, `src/standalone/Warp.cpp`, `Mouse.cpp` and the shaders)
+  is this mod's own.
 - `Holder` in `src/standalone/PacerPolicy.h`, how long a game is kept from working ahead of the graphics card, follows **LarpSandwich Native**
   (GPL-3.0-or-later): how much of the wait stays, and how fast that is followed. No code of it is used.
 - `src/host/HostFrameTime.h`, the frame time that Intel's swap chain is told without the game's hitches, follows the rule and the numbers of
