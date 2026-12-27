@@ -456,7 +456,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #ifdef SWAY
         const float3 shown = hudSway(quad, p + float2(source.zw), moved, op[i], hA[i], hB[i],
 #else
-        const float3 shown = hudBare(quad, moved, op[i], hA[i], hB[i],
+        const float3 shown = hudBare(quad, p * inverse.xy, moved, op[i], hA[i], hB[i],
 #endif
             sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], weights, BLEND(c, s[i], w[4][i]));
         image[origin.xy + PIXEL2_U(q, i)] = float4(shown, 1.0f);

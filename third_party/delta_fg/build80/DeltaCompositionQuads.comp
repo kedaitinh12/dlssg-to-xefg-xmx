@@ -328,7 +328,7 @@ void main()
 #ifdef SWAY
         const vec3 shown = hudSway(at + vec2(pc.source.zw), moved, op[i], hA[i], hB[i], fine, detail,
 #else
-        const vec3 shown = hudBare(moved, op[i], hA[i], hB[i], fine, detail,
+        const vec3 shown = hudBare(at * pc.inverse.xy, moved, op[i], hA[i], hB[i], fine, detail,
 #endif
             sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], float[5](w[0][i], w[1][i], w[2][i], w[3][i], w[4][i]), BLEND(c, s[i], w[4][i]), moves, light);
         imageStore(image, ivec2(pc.origin.xy + uvec2(PIXEL(q, i))), vec4(shown, 1.0));

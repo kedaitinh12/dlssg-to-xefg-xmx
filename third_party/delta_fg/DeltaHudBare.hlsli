@@ -262,21 +262,20 @@ float hole(float3 color, float3 own, float3 stillA, float3 stillB)
 // Whether a pixel shows the scene in one of the real frames at least: what is seen there is in the other frame's image without interface, where
 // the scene goes to or comes from, and it isn't the same in both, as interface is. Next to a panel, what is made of the scene is none of the
 // colors of these frames either, but there's no hole: what comes from under the panel is only seen in one of them, and what XeFG makes there is
-// a copy of the panel's rim. This mod's own. moved: where the warps by the motion vectors read
-float follows(float3 stillA, float3 stillB, float4 moved, float later)
+// a copy of the panel's rim. This mod's own. at: the pixel, and way: how far the scene goes there from the one frame to the other, both in the
+// images' coordinates
+float follows(float3 stillA, float3 stillB, float2 at, float2 way)
 {
-    const float2 way = moved.zw - moved.xy;
-    const float2 here = moved.xy + later * way;
-    const float offA = most(abs(stillA - bareSampled(bareB, here + way)));
-    const float offB = most(abs(stillB - bareSampled(bareA, here - way)));
+    const float offA = most(abs(stillA - bareSampled(bareB, at + way)));
+    const float offB = most(abs(stillB - bareSampled(bareA, at - way)));
     return BARE_LINEAR(0.1f, 0.05f, min(offA, offB)) * BARE_LINEAR(0.01f, 0.03f, most(abs(stillA - stillB)));
 }
 #endif
 
 #ifndef SWAY
-// A pixel. moved: where the warps by the motion vectors read, and flow: by the optical flow, in their pictures' coordinates. hereA and hereB:
+// A pixel, at. moved: where the warps by the motion vectors read, and flow: by the optical flow, in their pictures' coordinates. hereA and hereB:
 // the pictures without interface, unmoved. What each of the warps found in the shown pictures, XeFG's weights, and the color that they make
-float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, float3 stillA, float3 stillB, float3 seenA, float3 seenB,
+float3 hudBare(Quad q, float2 at, float4 moved, float4 flow, float3 hereA, float3 hereB, float3 stillA, float3 stillB, float3 seenA, float3 seenB,
                float3 flowA, float3 flowB, float w[5], float3 own)
 {
 #ifdef MADE
@@ -307,7 +306,7 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
 #ifdef MADE
         float gap = hole(scene, own, stillA, stillB);
         [branch] if (gap > 0.0f)
-            gap *= 1.0f - follows(stillA, stillB, moved, q.later);
+            gap *= 1.0f - follows(stillA, stillB, at, moved.zw - moved.xy);
         return lerp(scene, own, max(along, max(BARE_LINEAR(0.8f, 1.0f, unknown), gap)));
 #else
         return lerp(scene, own, along);
