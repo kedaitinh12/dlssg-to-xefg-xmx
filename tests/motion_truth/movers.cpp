@@ -1,0 +1,195 @@
+// A measurement: the motion that the standalone gives a generator when a game has depth and a camera but no motion vectors, against a made scene whose
+// motion is known (MFG-Unlocker's tests/scene_feed/truth_scene.h, MIT)
+#include "../../third_party/optical_f5low/OpticalFlow_Dx12.h"
+#include "truth_scene.h"
+#include <d3d12.h>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <string>
+using Microsoft::WRL::ComPtr;
+using truth::kWidth; using truth::kHeight;
+constexpr uint32_t W = kWidth / 2, H = kHeight / 2;
+#define OK(x) do { const HRESULT hr_ = (x); if (FAILED(hr_)) { std::printf("%s: %08lx\n", #x, static_cast<unsigned long>(hr_)); std::exit(1); } } while (0)
+
+struct Gpu
+{
+	ComPtr<ID3D12Device> device; ComPtr<ID3D12CommandQueue> queue; ComPtr<ID3D12CommandAllocator> pool; ComPtr<ID3D12GraphicsCommandList> list;
+	ComPtr<ID3D12Fence> fence; HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr); UINT64 value = 0;
+	void Start()
+	{
+		ComPtr<IDXGIFactory4> f; ComPtr<IDXGIAdapter> a;
+		OK(CreateDXGIFactory2(0, IID_PPV_ARGS(&f))); OK(f->EnumWarpAdapter(IID_PPV_ARGS(&a)));
+		OK(D3D12CreateDevice(a.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)));
+		D3D12_COMMAND_QUEUE_DESC q{}; OK(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)));
+		OK(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&pool)));
+		OK(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, pool.Get(), nullptr, IID_PPV_ARGS(&list)));
+		OK(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
+	}
+	void Run()
+	{
+		OK(list->Close()); ID3D12CommandList* l[] = { list.Get() }; queue->ExecuteCommandLists(1, l);
+		OK(queue->Signal(fence.Get(), ++value)); OK(fence->SetEventOnCompletion(value, event)); WaitForSingleObject(event, INFINITE);
+		OK(pool->Reset()); OK(list->Reset(pool.Get(), nullptr));
+	}
+	ComPtr<ID3D12Resource> Make(D3D12_HEAP_TYPE heap, DXGI_FORMAT f, UINT w, UINT h, D3D12_RESOURCE_STATES s)
+	{
+		D3D12_HEAP_PROPERTIES p{}; p.Type = heap; D3D12_RESOURCE_DESC d{};
+		d.Dimension = f == DXGI_FORMAT_UNKNOWN ? D3D12_RESOURCE_DIMENSION_BUFFER : D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = w; d.Height = h;
+		d.DepthOrArraySize = 1; d.MipLevels = 1; d.Format = f; d.SampleDesc.Count = 1;
+		d.Layout = f == DXGI_FORMAT_UNKNOWN ? D3D12_TEXTURE_LAYOUT_ROW_MAJOR : D3D12_TEXTURE_LAYOUT_UNKNOWN;
+		ComPtr<ID3D12Resource> r; OK(device->CreateCommittedResource(&p, D3D12_HEAP_FLAG_NONE, &d, s, nullptr, IID_PPV_ARGS(&r))); return r;
+	}
+	void Move(ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b)
+	{
+		D3D12_RESOURCE_BARRIER t{}; t.Transition = { r, 0, a, b }; list->ResourceBarrier(1, &t);
+	}
+};
+constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+D3D12_TEXTURE_COPY_LOCATION Tex(ID3D12Resource* r) { D3D12_TEXTURE_COPY_LOCATION l{}; l.pResource = r; return l; }
+D3D12_TEXTURE_COPY_LOCATION Buf(ID3D12Resource* r, DXGI_FORMAT f, UINT w, UINT h, UINT pitch)
+{
+	D3D12_TEXTURE_COPY_LOCATION l{}; l.pResource = r; l.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; l.PlacedFootprint.Footprint = { f, w, h, 1, pitch }; return l;
+}
+float Half(uint16_t h)
+{
+	const int e = (h >> 10) & 31, m = h & 1023; const float v = e ? std::ldexp(float(m + 1024), e - 25) : std::ldexp(float(m), -24); return (h & 0x8000) ? -v : v;
+}
+struct V { float x = 0, y = 0; };
+using Field = std::vector<V>;
+struct Half2 { std::vector<float> luma, near_; };
+
+// The two pictures' brightness and depth at half their size
+Half2 Reduce(const truth::Frame& f)
+{
+	Half2 r; r.luma.resize(W * H); r.near_.resize(W * H);
+	for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x)
+	{
+		const size_t a = size_t(y) * 2 * kWidth + x * 2;
+		r.luma[y * W + x] = (f.grey[a] + f.grey[a + 1] + f.grey[a + kWidth] + f.grey[a + kWidth + 1]) / 4.0f; // steps of 255
+		r.near_[y * W + x] = (std::max)((std::max)(f.depth[a], f.depth[a + 1]), (std::max)(f.depth[a + kWidth], f.depth[a + kWidth + 1]));
+	}
+	return r;
+}
+float At(const std::vector<float>& t, float x, float y) // in texels, from the first one's middle
+{
+	x = (std::min)((std::max)(x, 0.0f), W - 1.0f); y = (std::min)((std::max)(y, 0.0f), H - 1.0f);
+	const int i = (std::min)(int(x), int(W) - 2), j = (std::min)(int(y), int(H) - 2); const float u = x - i, v = y - j; const float* p = &t[size_t(j) * W + i];
+	return (p[0] * (1 - u) + p[1] * u) * (1 - v) + (p[W] * (1 - u) + p[W + 1] * u) * v;
+}
+struct Pair { const Half2 *now, *before; const Field *flow, *camera; const truth::Frame* f; };
+// How much a window changes when the picture before is moved by v (pixels of the picture). own: only what is as near as the middle counts
+float Change(const Pair& p, int x, int y, V v, int r, bool own, bool light)
+{
+	float s = 0, n = 0, d = 0; const float z = p.now->near_[size_t(y) * W + x]; float a[128], b[128]; int k = 0;
+	for (int j = -r; j <= r; ++j) for (int i = -r; i <= r; ++i)
+	{
+		const int u = (std::min)((std::max)(x + i, 0), int(W) - 1), w = (std::min)((std::max)(y + j, 0), int(H) - 1); const size_t at = size_t(w) * W + u;
+		if (own && std::fabs(p.now->near_[at] - z) > 0.06f * z + 1e-6f) continue;
+		a[k] = p.now->luma[at]; b[k] = At(p.before->luma, u + v.x * 0.5f, w + v.y * 0.5f); d += a[k] - b[k]; ++k; ++n;
+	}
+	d = light && k ? d / k : 0;
+	for (int i = 0; i < k; ++i) s += (std::min)(std::fabs(a[i] - b[i] - d), 12.0f);
+	return n ? s / n + std::fabs(d) * 0.25f : 0;
+}
+using Tallies = std::array<truth::Tally, truth::kRegions>;
+void Show(const char* name, const Tallies& t)
+{
+	double within = 0; uint64_t all = 0; double miss = 0;
+	for (uint32_t r = 0; r < truth::kRegions; ++r)
+	{
+		std::printf("SCORE ours %-22s %-9s off=%6.2f nine_of_ten=%6.2f within_1px=%5.1f%% within_2px=%5.1f%%\n", name, truth::RegionName(r), t[r].Mean(), t[r].Ninth(),
+			t[r].Within(1.0) * 100.0, t[r].Within(2.0) * 100.0);
+		within += t[r].Within(1.0) * double(t[r].places); miss += t[r].miss; all += t[r].places;
+	}
+	std::printf("SCORE ours %-22s all       off=%6.2f within_1px=%5.1f%%\n", name, miss / double(all), within * 100.0 / double(all));
+}
+int main()
+{
+	truth::Scene scene; scene.Make();
+	Gpu g; g.Start();
+	OpticalFlowDx12 flow;
+	if (!flow.Init(g.device.Get())) { std::printf("flow: %s\n", flow.Error().c_str()); return 1; }
+	const UINT pitch = (kWidth * 4 + 255) & ~255u, back = (W * 8 + 255) & ~255u;
+	const auto picture = g.Make(D3D12_HEAP_TYPE_DEFAULT, DXGI_FORMAT_R8G8B8A8_UNORM, kWidth, kHeight, kRead), depth = g.Make(D3D12_HEAP_TYPE_DEFAULT, DXGI_FORMAT_R32_FLOAT, kWidth, kHeight, kRead);
+	const auto up = g.Make(D3D12_HEAP_TYPE_UPLOAD, DXGI_FORMAT_UNKNOWN, pitch * kHeight * 2, 1, D3D12_RESOURCE_STATE_GENERIC_READ);
+	const auto down = g.Make(D3D12_HEAP_TYPE_READBACK, DXGI_FORMAT_UNKNOWN, back * H, 1, D3D12_RESOURCE_STATE_COPY_DEST);
+	const auto up2 = g.Make(D3D12_HEAP_TYPE_UPLOAD, DXGI_FORMAT_UNKNOWN, pitch * kHeight, 1, D3D12_RESOURCE_STATE_GENERIC_READ);
+	uint8_t *a = nullptr, *b = nullptr; OK(up->Map(0, nullptr, reinterpret_cast<void**>(&a))); OK(up2->Map(0, nullptr, reinterpret_cast<void**>(&b)));
+
+	struct Way { std::string name; std::function<V(const Pair&, int, int)> pick; Tallies t; };
+	std::vector<Way> ways;
+	ways.push_back({ "flow (as now)", [](const Pair& p, int x, int y) { return (*p.flow)[size_t(y) * W + x]; } });
+	ways.push_back({ "camera", [](const Pair& p, int x, int y) { return (*p.camera)[size_t(y) * W + x]; } });
+	for (const int r : { 1, 2, 3 }) for (const bool own : { false, true }) for (const float more : { 0.5f, 1.0f, 2.0f, 4.0f })
+	{
+		char n[64]; std::snprintf(n, sizeof(n), "w%d %s +%.1f", 2 * r + 1, own ? "own" : "all", more);
+		ways.push_back({ n, [=](const Pair& p, int x, int y) {
+			const V f = (*p.flow)[size_t(y) * W + x], c = (*p.camera)[size_t(y) * W + x];
+			return Change(p, x, y, c, r, own, false) <= Change(p, x, y, f, r, own, false) * 1.25f + more ? c : f; } });
+		if (own) { std::snprintf(n, sizeof(n), "w%d own light +%.1f", 2 * r + 1, more); ways.push_back({ n, [=](const Pair& p, int x, int y) {
+			const V f = (*p.flow)[size_t(y) * W + x], c = (*p.camera)[size_t(y) * W + x];
+			return Change(p, x, y, c, r, own, true) <= Change(p, x, y, f, r, own, true) * 1.25f + more ? c : f; } }); }
+	}
+	// Whatever is nearer the truth of the two: the most that a choice between them can give
+	ways.push_back({ "the better of the two", [](const Pair& p, int x, int y) {
+		const V f = (*p.flow)[size_t(y) * W + x], c = (*p.camera)[size_t(y) * W + x]; const size_t at = size_t(y) * 2 * kWidth + x * 2;
+		const float tx = p.f->MotionX(at), ty = p.f->MotionY(at); return std::hypot(f.x - tx, f.y - ty) < std::hypot(c.x - tx, c.y - ty) ? f : c; } });
+
+	Half2 before;
+	Field found(W * H), camera(W * H);
+	for (uint32_t frame = 1; frame <= 88; ++frame)
+	{
+		const truth::Frame& now = scene.At(frame);
+		for (uint32_t y = 0; y < kHeight; ++y)
+		{
+			for (uint32_t x = 0; x < kWidth; ++x) std::memset(a + size_t(y) * pitch + x * 4, now.grey[size_t(y) * kWidth + x], 4);
+			std::memcpy(b + size_t(y) * pitch, &now.depth[size_t(y) * kWidth], kWidth * 4);
+		}
+		g.Move(picture.Get(), kRead, D3D12_RESOURCE_STATE_COPY_DEST); g.Move(depth.Get(), kRead, D3D12_RESOURCE_STATE_COPY_DEST);
+		auto to = Tex(picture.Get()); auto from = Buf(up.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, kWidth, kHeight, pitch); g.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+		to = Tex(depth.Get()); from = Buf(up2.Get(), DXGI_FORMAT_R32_FLOAT, kWidth, kHeight, pitch); g.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+		g.Move(picture.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead); g.Move(depth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
+		if (!flow.Dispatch(g.list.Get(), picture.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, depth.Get(), DXGI_FORMAT_R32_FLOAT, true)) { std::printf("dispatch: %s\n", flow.Error().c_str()); return 1; }
+		const bool valid = flow.FlowValid();
+		if (valid)
+		{
+			constexpr auto kShown = kRead | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+			g.Move(flow.Flow(), kShown, D3D12_RESOURCE_STATE_COPY_SOURCE);
+			to = Buf(down.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, W, H, back); from = Tex(flow.Flow()); g.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+			g.Move(flow.Flow(), D3D12_RESOURCE_STATE_COPY_SOURCE, kShown);
+		}
+		g.Run();
+		Half2 half = Reduce(now);
+		if (valid && frame > 24 && !(frame & 1))
+		{
+			const uint8_t* m = nullptr; OK(down->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&m))));
+			for (uint32_t y = 0; y < H; ++y) for (uint32_t x = 0; x < W; ++x)
+			{
+				const auto* t = reinterpret_cast<const uint16_t*>(m + size_t(y) * back + x * 8); found[size_t(y) * W + x] = { Half(t[0]), Half(t[1]) };
+				double cx = 0, cy = 0; // of the texel's middle, which lies between four pixels
+				const double z = half.near_[size_t(y) * W + x]; double sx = 0, sy = 0;
+				for (int k = 0; k < 4; ++k) { truth::CameraMotion(now.camera, x * 2 + (k & 1), y * 2 + (k >> 1), z, sx, sy); cx += sx / 4; cy += sy / 4; }
+				camera[size_t(y) * W + x] = { float(cx), float(cy) };
+			}
+			down->Unmap(0, nullptr);
+			const Pair pair{ &half, &before, &found, &camera, &now };
+			for (Way& way : ways)
+			{
+				Field out(W * H);
+				truth::InRows(H, [&](uint32_t y) { for (uint32_t x = 0; x < W; ++x) out[size_t(y) * W + x] = way.pick(pair, int(x), int(y)); });
+				for (uint32_t y = 0; y < kHeight; y += 2) for (uint32_t x = 0; x < kWidth; x += 2)
+				{
+					const size_t at = size_t(y) * kWidth + x; if (now.region[at] >= truth::kRegions) continue;
+					const V v = out[size_t(y / 2) * W + x / 2]; const double tx = now.MotionX(at), ty = now.MotionY(at);
+					way.t[now.region[at]].Add(std::hypot(v.x - tx, v.y - ty), std::hypot(tx, ty));
+				}
+			}
+		}
+		before = std::move(half);
+	}
+	for (const Way& way : ways) Show(way.name.c_str(), way.t);
+	return 0;
+}

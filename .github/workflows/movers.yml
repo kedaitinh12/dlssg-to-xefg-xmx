@@ -1,0 +1,38 @@
+# the motion without a game's vectors against the truth, the standalone's and MFG-Unlocker's
+name: Motion without vectors
+on:
+  push:
+    branches: ["test/movers"]
+permissions:
+  contents: read
+jobs:
+  ours:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with: { repository: dashdogy/MFG-Unlocker, ref: e9ac94c53d5785a8c4e6d45859c49cab6e99d3e1, path: mfgu, persist-credentials: false }
+      - name: Build and run
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul
+          cl /nologo /std:c++20 /O2 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DUNICODE /D_UNICODE /I mfgu\tests\scene_feed tests\motion_truth\movers.cpp third_party\optical_f5low\OpticalFlow_Dx12.cpp third_party\optical_f5low\SceneCut_Dx12.cpp /Fe:movers.exe /link d3d12.lib dxgi.lib d3dcompiler.lib user32.lib || exit /b 1
+          movers.exe
+  theirs:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with: { repository: dashdogy/MFG-Unlocker, ref: e9ac94c53d5785a8c4e6d45859c49cab6e99d3e1, persist-credentials: false }
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -S tests/scene_feed -B b -A x64 *> cfg.txt; if ($LASTEXITCODE) { Get-Content cfg.txt -Tail 30; exit 1 }
+          cmake --build b --config Release --target SceneFeedMotionTruthWarp *> build.txt; if ($LASTEXITCODE) { Select-String "error" build.txt | Select-Object -First 20; exit 1 }
+      - name: Run
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem b -Recurse -Filter SceneFeedMotionTruthWarp.exe)[0].FullName
+          & $exe --moving; & $exe --measured
+          exit 0
