@@ -1147,7 +1147,7 @@ void RecordConv(const Recording& r, const Kernel& kernel, ConvKind kind, int siz
 	{
 		const auto& dotCfg = r.cfg.vulkanTables->conv[gPort.dotTable][static_cast<size_t>(kind)][sizeClass];
 		const auto groups = xefg_network_port::ConvDotGroups(dotCfg, dst.width, dst.height, dst.channels);
-		r.orig.dispatch(r.list, groups.x, groups.y, 1);
+		r.orig.dispatch(r.list, dotCfg.channelsFirst ? groups.y : groups.x, dotCfg.channelsFirst ? groups.x : groups.y, 1);
 	}
 	else
 	{

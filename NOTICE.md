@@ -173,6 +173,8 @@ Fork arithmetic modifications in W1c (only two locations):
   with the changes of **Delta-FG**'s `kernels/build_networks_dxil.py` (Builds 59 and 73, GPL-3.0). `src/MfgPort/Dp4aFastKernels.h` has
   how Delta-FG splits the work of those kernels and of `PortConvDot.hlsl`. Both upstream shaders are unchanged in
   `src/MfgPort/Dp4aShaders/src/`.
+- The shapes of the Vulkan kernels for RADV on RDNA 2, at every size (`ACO_COARSE`, `ACO_REFINE`, `ACO_UNET` and `aco_conv_source` in
+  `tools/BuildXeFgDp4aVulkan.py`) are those of **Valarck's dlssg-to-xefg** (v19.1, commit `cab25e8`: `build_aco.py` and `build_aco_unet.py`, GPL-3.0).
 
 ### The U-Net at a part of its size (Delta-FG)
 - `src/MfgPort/Dp4aShaders/src/PortUNetDown.hlsl` and `PortUNetUpscale.hlsl`, the order of the passes around them in

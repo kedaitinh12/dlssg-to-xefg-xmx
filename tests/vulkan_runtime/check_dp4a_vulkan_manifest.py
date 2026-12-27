@@ -151,6 +151,23 @@ def check_static_parity() -> int:
         assert len(sha) == 64
         checks += 1
 
+    # The shapes for RADV: every edit still finds its place in the shader, and each layer of each size has one
+    conv_text = (src_dir / "PortConvDot.comp").read_text(encoding="utf-8")
+    aco_jobs, aco_sizes = builder.aco_variants()
+    assert len({j["name"] for j in aco_jobs}) == len(aco_jobs) == 16
+    for job in aco_jobs:
+        if job["source"] == "PortConvDot.comp":
+            assert builder.aco_conv_source(conv_text, job["channels"], job["channels_first"]) != conv_text
+        checks += 1
+    assert [s["size"] for s in aco_sizes] == ["Small", "Medium", "Large"]
+    for size in aco_sizes:
+        assert [c["layer_name"] for c in size["conv"]] == ["In224", "In64"]
+        assert [u["layer"] for u in size["unet"]] == [3, 4, 5, 6, 8]
+        # A group goes through whole subgroups, and the dispatch through all the output channels
+        for c in size["conv"]:
+            assert c["WAVES"] % c["KSPLIT"] == 0 and (224 if c["layer_name"] == "In224" else 64) % c["OC"] == 0, c
+        checks += 1
+
     # 6. Verify NOTICE.md records upstream archive SHA-256
     notice = (REPO_ROOT / "NOTICE.md").read_text(encoding="utf-8")
     assert "542e344197cfde79341b2ec11766135297eff698ece52352221cbecbeed92724" in notice
@@ -210,7 +227,9 @@ def check_built_output(out_dir: Path) -> int:
     for fu in ft["unet"]:
         tup = (fu["layer"], fu["OC"], fu["PX"], fu["LANES"], fu["WAVES"], fu["OSPLIT"], fu["BSPLIT"], fu["TW"], fu["patch"], fu["fused"])
         assert tup == expected_fast_unet[fu["variant"]], f"fast_table unet mismatch: {fu}"
-    expected_variants = {j["name"] for j in spec["conv_jobs"] + spec["unet_jobs"]} | set(expected_fast_conv) | set(expected_fast_unet)
+    aco_jobs, aco_sizes = builder.aco_variants()
+    assert ft["sizes"] == aco_sizes, "fast_table sizes mismatch"
+    expected_variants = {j["name"] for j in spec["conv_jobs"] + spec["unet_jobs"] + aco_jobs} | set(expected_fast_conv) | set(expected_fast_unet)
     assert set(m["variants"].keys()) == expected_variants, (
         f"Variant set mismatch: missing={expected_variants - set(m['variants'])}, "
         f"extra={set(m['variants']) - expected_variants}"
