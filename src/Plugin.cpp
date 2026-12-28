@@ -19,6 +19,7 @@
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "HudTierPolicy.h"
 #include "HudByAlpha.h"
+#include "HudPanels.h"
 #include "HudlessMatch.h"
 #include "MvEdgeFixPolicy.h"
 #include "AmdFlipMeterReg.h"
@@ -1928,6 +1929,27 @@ namespace
 					   "that it's right, and what is next to the option above says so. It costs a bit more GPU time per real frame.\n"
 					   "Where the alpha doesn't tell, Cleaner UI goes on as without it.");
 
+			bool hudPanels = Plugin::options.hudPanels;
+			{
+				ScopedDisable dis(isVulkan);
+				if (api->Checkbox(isVulkan ? "HUD panels that slide (experimental) (DX12 only)" : "HUD panels that slide (experimental)", &hudPanels))
+				{
+					Plugin::options.hudPanels = hudPanels;
+					api->SetBool(self, "HudPanels", hudPanels);
+				}
+			}
+			if (hudPanels && !isVulkan)
+			{
+				const uint64_t frames = HudPanels::Frames();
+				api->SameLine();
+				api->TextDisabled(frames == 0u ? "[no panel slid yet]" : ("[panels slid in " + std::to_string(frames) + " frames]").c_str());
+			}
+			HelpMarker("Off by default. For games that give no picture without their HUD: a panel of a menu that slides in is torn in\n"
+					   "generated frames otherwise, as the game's motion vectors know nothing of it. This finds solid panels that slide and\n"
+					   "moves them as a whole. Panels that the scene shows through, or that fade or grow, stay as they are without it.\n"
+					   "Not needed, and not used, where Cleaner UI goes by the game's picture without HUD: that moves them already.\n"
+					   "It costs GPU time per real frame, more in fast scenes. How much wasn't measured on a graphics card yet.");
+
 			bool hudAlpha = Plugin::options.hudAlphaComposite;
 			const bool hudAlphaDisabled = !hudlessUi;
 			{
@@ -3170,7 +3192,7 @@ namespace
 			static const char* const kAllKeys[] = {
 				"NetworkPath", "UNetScale", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
-				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
+				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
@@ -3260,6 +3282,7 @@ namespace
 			Log::SetCrashMiniDumpEnabled(false);
 			Plugin::options.hudAlphaComposite = false;
 			Plugin::options.hudByAlpha = false;
+			Plugin::options.hudPanels = false;
 			Plugin::options.hudDebugMagenta = false;
 			Plugin::options.hudDebugAlphaGray = false;
 			Plugin::options.debugHideHudless = false;
@@ -3698,6 +3721,20 @@ void Plugin::ApplyEnvOverrides() noexcept
 		}
 	}
 
+	if (readEnvAscii(L"XEFG_HUD_PANELS", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.hudPanels.store(*parsed, std::memory_order_relaxed);
+			appendField("hud_panels", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_HUD_PANELS", raw);
+		}
+	}
+
 	if (readEnvAscii(L"XEFG_HUD_ALPHA", raw))
 	{
 		bool invalid = false;
@@ -4124,6 +4161,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	}
 	Plugin::options.hudAlphaComposite = getBoolSetting("HudAlphaComposite", false);
 	Plugin::options.hudByAlpha = getBoolSetting("HudByAlpha", false);
+	Plugin::options.hudPanels = getBoolSetting("HudPanels", false);
 	Plugin::options.toneMapMatchMode = std::clamp(getIntSetting("ToneMapMatchMode", 0), 0, 2);
 	Plugin::options.ignoreGameReset = getBoolSetting("IgnoreGameReset", Plugin::options.ignoreGameReset);
 	{
