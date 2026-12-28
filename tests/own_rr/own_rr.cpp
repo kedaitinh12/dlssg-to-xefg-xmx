@@ -568,8 +568,8 @@ int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights
 	{
 		const uint32_t less[2] = { inW * 3 / 4, inH * 3 / 4 };
 		const Picture result = Make(d, outW, outH, DXGI_FORMAT_R32G32B32A32_FLOAT, 16, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-		std::vector<float> flat(size_t{ less[0] } * less[1] * 4, 0.5f), far(size_t{ less[0] } * less[1], 3.0f), still(flat.size(), 0.0f);
-		const Picture c = Upload(d, less[0], less[1], 4, flat), z = Upload(d, less[0], less[1], 1, far), m = Upload(d, less[0], less[1], 4, still);
+		std::vector<float> flat(size_t{ less[0] } * less[1] * 4, 0.5f), distant(size_t{ less[0] } * less[1], 3.0f), still(flat.size(), 0.0f);
+		const Picture c = Upload(d, less[0], less[1], 4, flat), z = Upload(d, less[0], less[1], 1, distant), m = Upload(d, less[0], less[1], 4, still);
 		const kpu::Filter::Taken t{ c.texture.Get(), c.texture.Get(), c.texture.Get(), c.texture.Get(), z.texture.Get(), m.texture.Get() };
 		for (uint32_t i = 0; i < 4; ++i)
 		{

@@ -205,7 +205,7 @@ bool Weights::Read(const Bytes& packed, std::string& why)
 bool Programs::Load(const std::filesystem::path& folder, std::string& why)
 {
 	const auto load = [&](const std::string& name, Bytes& to) {
-		return ReadFile(folder / (name + ".dxil"), to) || (why = "there is no " + name + ".dxil in " + folder.string(), false);
+		return ReadFile(folder / (name + ".dxil"), to) || (why = "there is no " + name + ".dxil", false);
 	};
 	for (uint32_t w = 0; w < kWaves; ++w)
 		for (uint32_t k = 0; k < kKernels; ++k)
