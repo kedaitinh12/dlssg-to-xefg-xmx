@@ -127,7 +127,7 @@ ComPtr<ID3DBlob> Compile(const wchar_t* file, const char* entry, UINT flags)
 	}
 	return code;
 }
-enum : uint32_t { kFlow = 1u, kDepth = 2u, kVectors = 4u, kReversed = 8u, kCamera = 16u, kBefore = 32u, kHalves = 64u }; // SceneMotion.hlsl's
+enum : uint32_t { kFlow = 1u, kDepth = 2u, kVectors = 4u, kReversed = 8u, kCamera = 16u, kBefore = 32u, kHalves = 64u, kSearched = 128u }; // SceneMotion.hlsl's
 // src/standalone/shaders/SceneMotion.hlsl as the host runs it for a game with depth and a camera, but without motion vectors
 struct SceneMotion
 {
@@ -193,7 +193,7 @@ struct Made
 			if (!xemfg_standalone::CameraModel(m, true, model)) { std::printf("no camera\n"); std::exit(1); }
 			movers.Record(g.list.Get(), 0, number, last + 1 == number, flow.LumaOfLastFrame(), camera ? &model : nullptr);
 			last = number;
-			shader.Record(g, flow, scene | kBefore | kVectors, movers.Near(), movers.Motion(), W, H, 2, m, motion.Get(), near_.Get());
+			shader.Record(g, flow, scene | kBefore | kVectors | kSearched, movers.Near(), movers.Motion(), W, H, 2, m, motion.Get(), near_.Get());
 		}
 		g.Move(motion.Get(), kRead, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		const auto to = Buf(down.Get(), DXGI_FORMAT_R16G16_FLOAT, W, H, W * 4), from = Tex(motion.Get()); g.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);

@@ -1037,7 +1037,7 @@ private:
 		return s;
 	}
 
-	enum : uint32_t { kFlow = 1u, kDepth = 2u, kVectors = 4u, kReversed = 8u, kCamera = 16u, kBefore = 32u, kHalves = 64u }; // of SceneMotion.hlsl
+	enum : uint32_t { kFlow = 1u, kDepth = 2u, kVectors = 4u, kReversed = 8u, kCamera = 16u, kBefore = 32u, kHalves = 64u, kSearched = 128u, kCameraFar = 256u }; // of SceneMotion.hlsl
 
 	// One run of SceneMotion.hlsl. from: the size of near and vectors. toPicture: from vectors to pixels of the picture. rest: how both that it writes
 	// are found, and left
@@ -1103,7 +1103,7 @@ private:
 			movers.Record(workList.Get(), group, pictures + 1u, camera != nullptr, flow.LumaOfLastFrame(), camera);
 		}
 		if (camera)
-			SceneShader(kDepth | kReversed | kVectors | before, s, movers.Near(), movers.Motion(), motionWidth, motionHeight, 2.0f, 2.0f, motion.Get(), depth.Get(),
+			SceneShader(kDepth | kReversed | kVectors | kSearched | ((s.flags & kSceneReversed) != 0u ? 0u : kCameraFar) | before, s, movers.Near(), movers.Motion(), motionWidth, motionHeight, 2.0f, 2.0f, motion.Get(), depth.Get(),
 				D3D12_RESOURCE_STATE_COPY_DEST);
 		else
 			SceneShader((flowed ? kFlow : 0u) | scene | flag(kSceneMotion, kVectors) | flag(kSceneCamera, kCamera) | before, s, z, here ? sceneMotion[slot].Get() : nullptr, sceneWidth,
