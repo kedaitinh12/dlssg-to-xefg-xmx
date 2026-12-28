@@ -126,7 +126,7 @@ void SlideSeekCS(uint3 id : SV_DispatchThreadID)
 						}
 						const uint bin = uint((y + Reach) * Side + x + Reach);
 						words.InterlockedAdd(bin * 4, 1, was);
-						words.InterlockedAdd((Bins + bin) * 4, 16384 * more / (72 * count), was);
+						words.InterlockedAdd((Bins + bin) * 4, 16384 * more / (72 * max(count, 1)), was);
 					}
 				}
 			}
