@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -482,7 +483,7 @@ int main(int argc, char** argv)
 			for (int c = 0; c < 3; ++c) all += std::abs(Level(a[i], c, false) - Level(b[i], c, false)) / 3.0;
 		return all / static_cast<double>(a.size());
 	};
-	std::vector<uint32_t> all;
+	std::map<uint32_t, std::vector<uint32_t>> all; // by the place in between. Which ones the display got at first isn't the same each time
 	double away = 0.0;
 	uint32_t generated = 0u, own = 0u;
 	std::printf("%zu pictures got to the display\n", Display::shown.size());
@@ -499,7 +500,7 @@ int main(int argc, char** argv)
 		if (!made) { ++own; continue; }
 		++generated;
 		away += best[1];
-		all.insert(all.end(), picture.begin(), picture.end());
+		all.try_emplace(static_cast<uint32_t>(at[1]), picture);
 	}
 	away /= (std::max)(generated, 1u);
 	std::printf("%u of the game's %u, %u generated, %.2f of 1023 from the real picture\n", own, games, generated, away);
@@ -511,26 +512,39 @@ int main(int argc, char** argv)
 	}
 	if (better >= 0.0 && away > better) { std::printf("FAIL: %.2f away, more than %.2f\n", away, better); ok = false; }
 	if (!save.empty())
-		std::ofstream(save, std::ios::binary).write(reinterpret_cast<const char*>(all.data()), static_cast<std::streamsize>(all.size() * 4u));
+	{
+		std::ofstream f(save, std::ios::binary);
+		for (const auto& [place, picture] : all)
+		{
+			f.write(reinterpret_cast<const char*>(&place), 4);
+			f.write(reinterpret_cast<const char*>(picture.data()), static_cast<std::streamsize>(picture.size() * 4u));
+		}
+	}
 	if (!against.empty())
 	{
-		std::ifstream f(against, std::ios::binary | std::ios::ate);
-		std::vector<uint32_t> other(f ? static_cast<size_t>(f.tellg()) / 4u : 0u);
-		f.seekg(0);
-		f.read(reinterpret_cast<char*>(other.data()), static_cast<std::streamsize>(other.size() * 4u));
-		const size_t both = (std::min)(all.size(), other.size());
+		std::ifstream f(against, std::ios::binary);
+		std::vector<uint32_t> other(size_t(W) * H);
+		size_t both = 0u;
 		double most = 0.0;
 		uint64_t two = 0u;
-		for (size_t p = 0; p < both; ++p)
+		for (uint32_t place = 0u; f.read(reinterpret_cast<char*>(&place), 4) &&
+			f.read(reinterpret_cast<char*>(other.data()), static_cast<std::streamsize>(other.size() * 4u));)
 		{
-			double by = 0.0;
-			for (int c = 0; c < 3; ++c) by = (std::max)(by, std::abs(Level(all[p], c, false) - Level(other[p], c, false)));
-			most = (std::max)(most, by);
-			two += by > 1.5;
+			const auto same = all.find(place);
+			if (same == all.end() || same->second.size() != other.size()) continue;
+			both += other.size();
+			for (size_t p = 0; p < other.size(); ++p)
+			{
+				double by = 0.0;
+				for (int c = 0; c < 3; ++c) by = (std::max)(by, std::abs(Level(same->second[p], c, false) - Level(other[p], c, false)));
+				most = (std::max)(most, by);
+				two += by > 1.5;
+			}
 		}
+		const size_t enough = between.size() / 2u * other.size();
 		const double percent = 100.0 * static_cast<double>(two) / static_cast<double>((std::max)(both, size_t{ 1 }));
-		std::printf("against %s: %zu and %zu pixels, at most %.0f levels, %.4f %% by two or more\n", against.c_str(), all.size(), other.size(), most, percent);
-		if (both == 0u || (atMostLevels >= 0.0 && (most > atMostLevels || percent > atMostPercent))) ok = false;
+		std::printf("against %s: %zu pictures of the same places, at most %.0f levels, %.4f %% by two or more\n", against.c_str(), both / other.size(), most, percent);
+		if (both < enough || (atMostLevels >= 0.0 && (most > atMostLevels || percent > atMostPercent))) ok = false;
 	}
 	for (const std::string& text : inTheLog)
 	{

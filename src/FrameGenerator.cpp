@@ -133,17 +133,8 @@ constexpr auto XeFGInputState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 // XeFG's own XMX network, shipped in libxess_fg.dll. XeFG only picks it on Intel GPUs whose driver reports XMX
 constexpr int32_t XeFGXmxModel = 17;
 
-// The mod's passes in XeFG's XMX network (src/xmx/XmxPasses.h): the setting, or XEFG_XMX_PASSES where that is 0 or 1
-static bool XmxPassesWanted() noexcept
-{
-	static const int environment = []
-		{
-			char value[4]{};
-			return XmxPasses::StandIn() ? 1 : GetEnvironmentVariableA("XEFG_XMX_PASSES", value, sizeof(value)) == 1 &&
-				(value[0] == '0' || value[0] == '1') ? value[0] - '0' : -1;
-		}();
-	return environment >= 0 ? environment == 1 : Plugin::options.xmxPasses.load(std::memory_order_relaxed);
-}
+// The mod's passes in XeFG's XMX network (src/xmx/XmxPasses.h)
+static bool XmxPassesWanted() noexcept { return XmxPasses::Wanted(Plugin::options.xmxPasses.load(std::memory_order_relaxed)); }
 
 // The raw DXGI_FORMAT number says nothing in a log, the games' formats are worth naming
 static const char* FormatName(DXGI_FORMAT format)
@@ -2475,6 +2466,8 @@ bool FrameGenerator::CreateContext()
 	xefg_cuda::ResetPsoHookStats();
 	xefg_cuda::ResetResidencyPriorityStats();
 	xefg_dp4a_port::ResetPipelineStats();
+	if (settings.model == XeFGXmxModel)
+		XmxPasses::Watch(device.Get(), XeFG::Module());
 	const auto xmxPassesBefore = XmxPasses::Count();
 	const auto vendorIds = ResolveRealVendorIds(device.Get());
 	const bool showRealVendor = RealVendorPolicy::ShouldShowRealVendorToXeFG(
@@ -2563,7 +2556,12 @@ bool FrameGenerator::CreateContext()
 		Log::Info("XMX network's constants: {}", XmxUploads::Name(uploads));
 	}
 	if (settings.model == XeFGXmxModel || (settings.model == MfgKernels::Dp4aModel && XmxPasses::StandIn()))
+	{
 		newContext->passes = std::make_unique<XmxPasses::Context>(device.Get(), xmxPassesBefore);
+		const auto known = XmxPasses::Count();
+		Log::Info("XMX passes: of XeFG's {} pipelines the mod knows {} splats and {} stems", known.made - xmxPassesBefore.made,
+			known.scales - xmxPassesBefore.scales, known.stems - xmxPassesBefore.stems);
+	}
 	else
 		XmxPasses::ClearStatus(); // the menu would go on saying what the last one had
 	newContext->shareFlowsGeneration = 1;

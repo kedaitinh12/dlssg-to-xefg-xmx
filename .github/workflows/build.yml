@@ -1620,7 +1620,7 @@ jobs:
             & e2e\host_route.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
             $code = $LASTEXITCODE
             Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
-            Get-Content e2e\*.log | Where-Object { $_ -match "xefg_host|host_pacing|HUD protection|rror" } | Select-Object -First 12
+            Get-Content e2e\*.log | Where-Object { $_ -match "xefg_host|host_pacing|HUD protection|XMX passes|rror" } | Select-Object -First 14
             if ($code -eq 0) { return }
             $script:failed += $name
             Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
@@ -1632,6 +1632,15 @@ jobs:
           Run "A game that asks for three" ($host_ + ("-frames", "3", "-games", "8"))
           Run "OptiScaler at 2x" ($host_ + ("-frames", "5", "-count", "1", "-games", "8"))
           Run "OptiScaler at 4x" ($host_ + ("-frames", "5", "-count", "3", "-games", "8"))
+          # The mod's passes for Intel's XMX network (src/xmx/XmxPasses.h), which WARP doesn't have: model 18 stands in for it
+          $four = $host_ + ("-frames", "5", "-count", "3", "-games", "8", "-set", "NetworkPath=2")
+          Run "The same with DP4A" ($four + ("-better", "6"))
+          $env:XEFG_XMX_PASSES = "18"
+          $env:XEFG_SPLAT_PAD = "on"
+          $four += "-set", "HostXmxPasses=1", "-better", "6", "-log", "`"splats`":1,`"stems`":1", "-log", "XeFG's flow nets run at 0.5"
+          Run "By the passes for the XMX network" ($four + ("-set", "ShareFlows=1", "-save", "e2e\hosted.bin"))
+          Run "The same with the motion anew for each frame" ($four + ("-set", "ShareFlows=0", "-against", "e2e\hosted.bin", "-atmost", "0", "0"))
+          Remove-Item env:XEFG_XMX_PASSES, env:XEFG_SPLAT_PAD
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # AMD's denoiser only runs on an RX 9000. Two dlls of the test's own stand in for AMD's: what they are given is looked at, and the picture has to

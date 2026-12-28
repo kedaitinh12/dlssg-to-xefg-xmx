@@ -55,8 +55,10 @@ namespace
 
 	struct InterpolationTimeOverride
 	{
-		const void* outputBasesKey = nullptr; // matches [r14 + 0x238] (xefgd_exec_params_t::pOutputBases)
-		float step = 0.0f;                    // interpolationTime / (firstFrameIndex + 1)
+		const void* outputBasesKey = &None; // matches [r14 + 0x238] (xefgd_exec_params_t::pOutputBases), which can be null
+		float step = 0.0f;                  // interpolationTime / (firstFrameIndex + 1)
+
+		static constexpr char None = 0; // no frame has these
 	};
 	static_assert(offsetof(InterpolationTimeOverride, outputBasesKey) == 0);
 	static_assert(offsetof(InterpolationTimeOverride, step) == 8);
@@ -777,16 +779,19 @@ bool XeFG::SupportsInterpolationTime() { return Module() != nullptr && api.inter
 xefgd_result_t XeFG::Execute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t& params, float interpolationTime)
 {
-	if (interpolationTime > 0.0f && interpolationTime < 1.0f && PatchInterpolationTime())
-	{
-		gInterpTimeOverride.outputBasesKey = params.pOutputBases;
-		gInterpTimeOverride.step = interpolationTime / static_cast<float>(params.firstFrameIndex + 1);
-		const auto result = api.execute(context, cmdList, &params);
-		gInterpTimeOverride.outputBasesKey = nullptr;
-		return result;
-	}
+	const FrameTime time(params, interpolationTime);
 	return api.execute(context, cmdList, &params);
 }
+
+XeFG::FrameTime::FrameTime(const xefgd_exec_params_t& params, float time)
+{
+	if (!(time > 0.0f && time < 1.0f) || !PatchInterpolationTime())
+		return;
+	gInterpTimeOverride.outputBasesKey = params.pOutputBases;
+	gInterpTimeOverride.step = time / static_cast<float>(params.firstFrameIndex + 1);
+}
+
+XeFG::FrameTime::~FrameTime() { gInterpTimeOverride.outputBasesKey = &InterpolationTimeOverride::None; }
 
 xefgd_result_t XeFG::Destroy(xefgd_handle_t context) { return api.destroy(context); }
 

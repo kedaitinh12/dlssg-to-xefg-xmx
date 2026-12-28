@@ -339,8 +339,13 @@ stays, with these things done for it, all from FakeMichau's dlssg-to-xefg:
 - **Sharper motion** (`SharpMotion=1`, off at first) works here too, without *Warp colors in composition*. It costs time: FakeMichau measured 4.53 ms with
   it and 4.09 without for the frames of 4x at 1440p on an Arc B580. It stays off while XeFG puts a game's separate interface in, and with the debug lines.
 
-The line below the box says what runs. Where XeFG does something that the mod doesn't know, XeFG's own passes run and the line says why. With OptiScaler's
-**FG Output** set to XeFG, nothing changes. `XEFG_XMX_PASSES=0` turns it all off without the menu. It hasn't been run on an Intel card with this mod yet: in
+With OptiScaler's **FG Output** set to XeFG, XeFG's own swap chain makes the frames, and the mod leaves it alone on an Intel card. **The mod's passes in
+XeFG's XMX network** (`HostXmxPasses=1`, off at first, among the XeFG host's options) gives it the same: motion once for two real frames at 3x and 4x,
+padded edges, and *Sharper motion* where that is on and XeFG puts no separate interface in. FakeMichau's mod doesn't have that there. Restart the game after
+turning it on.
+
+The line below each box says what runs. Where XeFG does something that the mod doesn't know, XeFG's own passes run and the line says why.
+`XEFG_XMX_PASSES=0` turns it all off without the menu. It hasn't been run on an Intel card with this mod yet: in
 the tests something else records what XeFG's network records there.
 
 ### Lower latency with XeFG's output

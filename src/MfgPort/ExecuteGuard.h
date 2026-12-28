@@ -123,6 +123,7 @@ using ExecuteFn = xefgd_result_t (*)(xefgd_handle_t, ID3D12GraphicsCommandList*,
 inline std::atomic<LogFunction> gLog{ nullptr };
 inline std::atomic<HostPrepareFunction> gHostPrepare{ nullptr };
 inline std::atomic<HostPostExecuteFunction> gHostPostExecute{ nullptr };
+inline std::atomic<ExecuteFn> gHostAround{ nullptr };
 inline std::mutex gMutex;
 inline void* gTarget = nullptr;
 inline ExecuteFn gOrigExecute = nullptr;
@@ -243,7 +244,8 @@ inline xefgd_result_t DetourExecute(xefgd_handle_t context, ID3D12GraphicsComman
 		RunBefore(*ctx, context, cmdList, execParams);
 	}
 	bool caughtException = false;
-	const xefgd_result_t result = InvokeOrigExecuteSafe(gOrigExecute, context, cmdList, execParams, caughtException);
+	const auto around = gActiveContext ? nullptr : gHostAround.load(std::memory_order_acquire);
+	const xefgd_result_t result = InvokeOrigExecuteSafe(around ? around : gOrigExecute, context, cmdList, execParams, caughtException);
 	if (ctx)
 	{
 		ctx->guardException = caughtException;
@@ -271,6 +273,19 @@ inline void SetHostPrepare(HostPrepareFunction fn) noexcept
 inline void SetHostPostExecute(HostPostExecuteFunction fn) noexcept
 {
 	detail::gHostPostExecute.store(fn, std::memory_order_release);
+}
+
+// What XeFG's own swap chain gets in place of Execute, null: Execute. It calls Original
+inline void SetHostAround(detail::ExecuteFn fn) noexcept
+{
+	detail::gHostAround.store(fn, std::memory_order_release);
+}
+
+inline bool HasHostAround() noexcept { return detail::gHostAround.load(std::memory_order_acquire) != nullptr; }
+
+inline xefgd_result_t Original(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList, const xefgd_exec_params_t* params)
+{
+	return detail::gOrigExecute(context, cmdList, params);
 }
 
 inline bool IsInstalled() noexcept

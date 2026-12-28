@@ -37,6 +37,7 @@
 #include "../QueueHooks.h"
 #include "../Timing/FeatureMeasure.h"
 #include "../warp/HostWarp.h"
+#include "../xmx/XmxPasses.h"
 
 #include <Windows.h>
 #include <TlHelp32.h>
@@ -54,6 +55,8 @@
 #include <cstring>
 #include <cwchar>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -835,6 +838,122 @@ xefg_splat_policy::SplatPadOverride ReadHostSplatPadEnvOverride() noexcept
 	return sOverride;
 }
 
+// The mod's passes in the XMX network (src/xmx/XmxPasses.h) for the frames of XeFG's own swap chain, HostXmxPasses. Upstream has them for games with
+// DLSS-G only. The swap chain calls Execute for each generated frame, as FrameGenerator does. Where one call makes them all, only the splat is the mod's
+struct HostPasses
+{
+	struct Network
+	{
+		std::unique_ptr<XmxPasses::Context> passes;
+		uint64_t pair = 0;
+	};
+
+	std::mutex mutex; // an Execute at a time
+	ID3D12Device* device = nullptr; // that XeFG was given. Null: nothing is hooked
+	XmxPasses::Seen before;         // from before XeFG's last Init
+	std::map<xefgd_handle_t, Network> networks;
+	bool logged = false;
+};
+
+HostPasses& Passes()
+{
+	static auto* const passes = new HostPasses; // the hook can run until the process ends
+	return *passes;
+}
+
+// Of model's network, 0: not known
+bool HostPassesWanted(int32_t model) noexcept
+{
+	return (model == 0 || model == 17 || (model == MfgKernels::Dp4aModel && XmxPasses::StandIn())) &&
+		Plugin::options.hostXmxPasses.load(std::memory_order_relaxed) && XmxPasses::Wanted(Plugin::options.xmxPasses.load(std::memory_order_relaxed));
+}
+
+// XeFG is about to make its pipelines for a swap chain, or the last one is gone: what it had goes once the card is through with it
+void RenewHostPasses(bool over) noexcept
+{
+	auto& p = Passes();
+	const std::scoped_lock lock(p.mutex);
+	for (auto& [handle, network] : p.networks)
+		if (network.passes)
+			DeferredDestroy::Add(std::shared_ptr<XmxPasses::Context>(std::move(network.passes)));
+	p.networks.clear();
+	p.before = XmxPasses::Count();
+	p.logged = false;
+	if (over && std::exchange(p.device, nullptr))
+		XmxPasses::ClearStatus();
+}
+
+xefgd_result_t ExecuteWithHostPasses(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xefgd_exec_params_t* params)
+{
+	auto& p = Passes();
+	const int32_t model = XeFG::ContextModel(context);
+	const bool wanted = HostPassesWanted(model);
+	const std::unique_lock lock(p.mutex);
+	auto known = p.networks.find(context);
+	// Once they ran the network's own state has to go on being told, also with the box off
+	if (!list || !params || !p.device || (!wanted && known == p.networks.end()))
+		return ExecuteGuard::Original(context, list, params);
+	if (known == p.networks.end())
+		known = p.networks.emplace(context, HostPasses::Network{ std::make_unique<XmxPasses::Context>(p.device, p.before) }).first;
+	auto& network = known->second;
+
+	const uint32_t total = std::max<uint32_t>(1u, params->numInterpolatedFrames);
+	const bool one = total == 1u || params->frameCount == 1u;
+	if (params->firstFrameIndex == 0u || network.pair == 0u)
+	{
+		++network.pair;
+		DeferredDestroy::Collect();
+	}
+	const auto output = XeFgHost::ResolveHostOutputDimensions(params->next.backBuffer.size.x, params->next.backBuffer.size.y,
+		params->next.outputResolution[0], params->next.outputResolution[1]);
+
+	XmxPasses::Frame frame{ network.pair, one ? params->firstFrameIndex + 1u : 1u, total };
+	frame.padSplat = wanted && xefg_splat_policy::ResolveHalfInputsAndPadSplat(output.width, output.height, params->next.depth.size.x, params->next.depth.size.y,
+		params->next.motionVectors.size.x, params->next.motionVectors.size.y, /*halfInputsRequested=*/false, network.passes->CanPad(), ReadHostSplatPadEnvOverride()).padSplat;
+	frame.scaleFlows = wanted && one && XeFG::SupportsInterpolationTime();
+	frame.shareFlows = Plugin::options.shareFlows.load(std::memory_order_relaxed);
+	// Sharper motion composes no interface
+	frame.sharp = wanted && one && Plugin::options.sharpMotion.load(std::memory_order_relaxed) &&
+		(!params->uiCompositionEnabled || (!params->next.hudlessColor.pResource && !params->next.uiTexture.pResource));
+	frame.width = output.width;
+	frame.height = output.height;
+	if (one && params->pOutputBases)
+	{
+		frame.baseX = params->pOutputBases[params->firstFrameIndex].x;
+		frame.baseY = params->pOutputBases[params->firstFrameIndex].y;
+	}
+	if (!std::exchange(p.logged, true))
+	{
+		const auto now = XmxPasses::Count();
+		Log::Info("xefg_host_passes \"model\":{},\"frames\":{},\"call_frames\":{},\"splats\":{},\"stems\":{},\"output\":\"{}x{}\",\"mv\":\"{}x{}\",\"ui\":{}", model, total,
+			params->frameCount, now.scales - p.before.scales, now.stems - p.before.stems, output.width, output.height, params->next.motionVectors.size.x,
+			params->next.motionVectors.size.y, params->uiCompositionEnabled);
+	}
+
+	XmxPasses::Scope passes(network.passes.get(), list, frame);
+	const float asked = static_cast<float>(params->firstFrameIndex + 1u) / static_cast<float>(total + 1u);
+	const float time = passes.Time(asked);
+	xefgd_result_t result;
+	{
+		const XeFG::FrameTime at(*params, time != asked ? time : 0.0f);
+		result = ExecuteGuard::Original(context, list, params);
+	}
+	passes.Finish(result == XEFGD_RESULT_SUCCESS);
+	return result;
+}
+
+// XeFG's swap chain is about to be made on device
+void AttachHostPasses(ID3D12Device* device, HMODULE xefg, bool intel) noexcept
+{
+	if (!device || !HostPassesWanted(intel ? 17 : MfgKernels::Dp4aModel))
+		return;
+	auto& p = Passes();
+	const std::scoped_lock lock(p.mutex);
+	if (!XeFG::ExecuteAddress() || !ExecuteGuard::Install(XeFG::ExecuteAddress()) || (intel && !XmxPasses::Watch(device, xefg)))
+		return;
+	p.device = device;
+	ExecuteGuard::SetHostAround(&ExecuteWithHostPasses);
+}
 
 // The pair's depths where the game gives integers that are the bits of its floats, as Streamline's copies in Cyberpunk 2077: XeFG would read them
 // through a view of integers. As FrameGenerator.cpp's MakeReadableDepth does for games with DLSS-G
@@ -1566,7 +1685,8 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
 		-1
 	});
-	in.shareFlowsEnabled = hostDp4aFeat.wantShareFlows;
+	const bool ownPasses = HostPassesWanted(model) && ExecuteGuard::HasHostAround(); // they share the flows and pad the splat themselves
+	in.shareFlowsEnabled = hostDp4aFeat.wantShareFlows && !ownPasses;
 	in.numInterpolatedFrames = params->numInterpolatedFrames;
 	in.firstFrameIndex = params->firstFrameIndex;
 	in.paramFrameCount = params->frameCount;
@@ -1608,7 +1728,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		if (!padFeat.allowPaddedSplat)
 			policyPadSplat = false;
 	}
-	const bool effectivePadSplat = XeFgHost::ShouldApplyHostPadSplat(
+	const bool effectivePadSplat = !ownPasses && XeFgHost::ShouldApplyHostPadSplat(
 		action.kind, policyPadSplat, in.yielded);
 
 	if (context)
@@ -2014,6 +2134,7 @@ bool PrepareHostInit(xefg_swapchain_handle_t hSwapChain,
 	else
 		XeFG::ClearModelOverride();
 
+	RenewHostPasses(false);
 	xefg_wmma::ResetFallbackFlowShaderSetLog();
 	xefg_wmma::ResetRsOverrideStats();
 	xefg_cuda::ResetPsoHookStats();
@@ -2125,6 +2246,7 @@ xefg_swapchain_result_t Impl_D3D12CreateContext(
 			s.routeState = s.poisoned ? "poisoned" : "active";
 			if (!s.poisoned)
 				ProbeHostHardwareRoutesLocked(s, pDevice, vendorId);
+			AttachHostPasses(pDevice, s.fgModule, false);
 		}
 		else if (decision.active && vendorId == XeFgHost::kVendorIntel)
 		{
@@ -2133,6 +2255,8 @@ xefg_swapchain_result_t Impl_D3D12CreateContext(
 			s.attachMode = isAutoDetour ? "auto" : "proxy";
 			s.attachReason = "intel_native";
 			s.routeState = "intel_native";
+			if (routeIn.versionSupported)
+				AttachHostPasses(pDevice, s.fgModule, true);
 		}
 		else
 		{
@@ -3033,6 +3157,7 @@ xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_hand
 	}
 	if (noMoreContexts)
 	{
+		RenewHostPasses(true);
 		xefg_measure::OnShutdown();
 		xefg_optical_d3d12::OnCleanShutdown(false);
 		xefg_cuda::NoteDeltaWarpAllCleanShutdown(false);

@@ -214,5 +214,14 @@ namespace XeFG
 	// so the generated frame lands at exactly t = interpolationTime between prev and next.
 	xefgd_result_t Execute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdList, const xefgd_exec_params_t& params,
 		float interpolationTime = 0.0f);
+	// The same for an Execute that someone else calls, XeFG's own swap chain: while one of these is there, the frame of params is at time. One at a time
+	class FrameTime
+	{
+	public:
+		FrameTime(const xefgd_exec_params_t& params, float time);
+		~FrameTime();
+		FrameTime(const FrameTime&) = delete;
+		FrameTime& operator=(const FrameTime&) = delete;
+	};
 	xefgd_result_t Destroy(xefgd_handle_t context);
 } // namespace XeFG

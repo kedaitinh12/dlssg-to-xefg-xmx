@@ -274,6 +274,22 @@ namespace
 		NvDlss::Choose(c);
 	}
 
+	// What of the mod's ran in the XMX network's last frame, and why something didn't
+	std::string XmxPassesLine(const XmxPasses::Status& passes)
+	{
+		std::string line;
+		const auto add = [&line](std::string_view what, const char* between = ", ") {
+			if (!what.empty())
+				line.append(line.empty() ? "" : between).append(what);
+		};
+		if (passes.ran & XmxPasses::RanScaled)
+			add(passes.ran & XmxPasses::RanShared ? "motion once for a pair" : "motion scaled to each frame");
+		if (passes.ran & XmxPasses::RanSplat)
+			add("edges padded");
+		add(passes.why, "; ");
+		return line.empty() ? "XeFG's own passes run" : line;
+	}
+
 	std::string NvDlssLine(int kind, const NvDlss::State& state)
 	{
 		const NvDlss::Dll& dll = state.dll[kind];
@@ -1780,11 +1796,8 @@ namespace
 				if (xmxPasses)
 				{
 					const auto passes = XmxPasses::Last();
-					const std::string runs = std::format("{}{}{}", passes.ran & XmxPasses::RanScaled ? passes.ran & XmxPasses::RanShared
-						? "motion once for a pair" : "motion scaled to each frame" : "", passes.ran & XmxPasses::RanScaled && passes.ran & XmxPasses::RanSplat ? ", " : "",
-						passes.ran & XmxPasses::RanSplat ? "edges padded" : "");
-					if (!runs.empty() || !passes.why.empty())
-						api->TextDisabled(std::format("XMX native: {}{}{}", runs, !runs.empty() && !passes.why.empty() ? "; " : "", passes.why).c_str());
+					if (passes.ran & (XmxPasses::RanScaled | XmxPasses::RanSplat) || !passes.why.empty())
+						api->TextDisabled(std::format("XMX native: {}", XmxPassesLine(passes)).c_str());
 				}
 			}
 
@@ -2580,6 +2593,21 @@ namespace
 					api->TextDisabled(why ? std::format("Low latency: off, {}", why).c_str() : held < 0.0 ? "Low latency: waits for the game's next picture" :
 						std::format("Low latency: the game was held for {:.1f} ms", held).c_str());
 				}
+				if (hs.state == "intel_native" || XmxPasses::StandIn())
+				{
+					bool hostPasses = Plugin::options.hostXmxPasses.load(std::memory_order_relaxed);
+					if (api->Checkbox("The mod's passes in XeFG's XMX network (experimental)", &hostPasses))
+					{
+						Plugin::options.hostXmxPasses.store(hostPasses, std::memory_order_relaxed);
+						api->SetBool(self, "HostXmxPasses", hostPasses);
+						NotifySettingChanged(NoticeKind::LiveSaved, "XMX passes");
+					}
+					HelpMarker("Intel Arc cards with XMX: at 3x and 4x XeFG's motion networks run once for two real frames, the edges of what moves are padded where the\n"
+							   "game renders below the output's size, and Sharper motion works where it's on. As with DLSS-G games, but here nobody has tried it on a card\n"
+							   "yet. Where XeFG does something that the mod doesn't know, XeFG's own passes run. If it was off when the game started, restart the game.");
+					if (hostPasses && hs.attached)
+						api->TextDisabled(std::format("XMX network: {}", XmxPassesLine(XmxPasses::Last())).c_str());
+				}
 				bool hostWarp = Plugin::options.hostFrameWarp.load(std::memory_order_relaxed);
 				if (api->Checkbox("Turn the frames with the mouse (Frame Warp, experimental)", &hostWarp))
 				{
@@ -3145,7 +3173,7 @@ namespace
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -3182,6 +3210,7 @@ namespace
 			Plugin::options.opticalComposeD3d12 = false;
 			Plugin::options.hostLowLatency = false;
 			Plugin::options.xmxPasses = true;
+			Plugin::options.hostXmxPasses = false;
 			Plugin::options.hostFrameWarp = false;
 			Plugin::options.hostWarpMost = xemfg_warp::kUsualTurn;
 			Plugin::options.hostWarpNear = 0;
@@ -4062,6 +4091,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.jitteredMvOverride = std::clamp(getIntSetting("JitteredMvOverride", 0), 0, 2);
 	Plugin::options.xmxUploads = std::clamp(getIntSetting("XmxUploads", 2), 0, 3);
 	Plugin::options.xmxPasses = getBoolSetting("XmxPasses", true);
+	Plugin::options.hostXmxPasses = getBoolSetting("HostXmxPasses", false);
 	Plugin::options.mvEdgeFixMode = std::clamp(getIntSetting("MvEdgeFixMode", 0), 0, 2);
 	Plugin::options.uiAlphaMode = std::clamp(getIntSetting("UiAlphaMode", 0), 0, 2);
 	{

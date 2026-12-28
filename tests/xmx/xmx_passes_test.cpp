@@ -659,6 +659,18 @@ int main()
 	D3D12_FEATURE_DATA_D3D12_OPTIONS4 options{};
 	bench.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &options, sizeof(options));
 	std::printf("16-bit floats: %d\n", options.Native16BitShaderOpsSupported);
+	{
+		// This program in XeFG's place, whose pipelines are watched, and then something else in it
+		const uint32_t none = XmxPasses::Count().made;
+		const bool watched = XmxPasses::Watch(bench.device.Get(), GetModuleHandleW(nullptr));
+		const Setup usual{ "" };
+		const FakeXeFg one(bench, usual);
+		const uint32_t some = XmxPasses::Count().made;
+		const bool again = XmxPasses::Watch(bench.device.Get(), GetModuleHandleW(L"kernel32.dll"));
+		const FakeXeFg other(bench, usual);
+		const uint32_t after = XmxPasses::Count().made;
+		Check("XeFG's pipelines are seen, and nobody else's", watched && again && none == 0 && some > 20 && after == some, std::to_string(none) + " " + std::to_string(some) + " " + std::to_string(after));
+	}
 	Setup setup{ "along the vectors" };
 	Run(bench, setup);
 	setup = { "along the flow, the weights as on Alchemist" };

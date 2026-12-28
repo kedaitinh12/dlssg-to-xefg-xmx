@@ -58,6 +58,10 @@ namespace XmxPasses
 		RanMap = 1u << 4,    // and the stem before it by the motion map
 	};
 
+	// Before a context of the XMX network is made: from now on OnPipeline gets the pipelines that xefg, XeFG's dll, creates on device. The other
+	// networks' come from cuda_route.cpp, whose hooks aren't there on an Intel card. False: device can't be hooked
+	bool Watch(ID3D12Device* device, HMODULE xefg) noexcept;
+
 	// XeFG created a compute pipeline. Only the ones of the XMX network are looked at. The mod's hang on them and go with them
 	void OnPipeline(ID3D12PipelineState* pso, ID3D12RootSignature* rootSignature, const void* blob, size_t size) noexcept;
 
@@ -77,11 +81,14 @@ namespace XmxPasses
 
 	// XEFG_XMX_PASSES=18, for the tests: model 18's evaluations go through here too. It has the same passes in the same order, on any graphics card
 	bool StandIn() noexcept;
+	// The setting, or XEFG_XMX_PASSES where that is 0 or 1
+	bool Wanted(bool setting) noexcept;
 
 	// Pipelines known so far. A context only counts what came since it was begun
 	struct Seen
 	{
 		uint32_t padded = 0, scales = 0, stems = 0;
+		uint32_t made = 0; // all that XeFG created under Watch
 	};
 	Seen Count() noexcept;
 

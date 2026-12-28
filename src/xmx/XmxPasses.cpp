@@ -13,6 +13,7 @@
 #include "XeFGStemMapCm.h"
 
 #include <Windows.h>
+#include <intrin.h>
 
 #include <algorithm>
 #include <atomic>
@@ -88,7 +89,7 @@ namespace
 	constexpr GUID ScaleId{ 0x6d1f0a54, 0x3c1e, 0x4b57, { 0x9a, 0x0e, 0x51, 0x7c, 0x2d, 0x88, 0x41, 0x17 } };
 	constexpr GUID ScaleSignatureId{ 0x6d1f0a55, 0x3c1e, 0x4b57, { 0x9a, 0x0e, 0x51, 0x7c, 0x2d, 0x88, 0x41, 0x17 } };
 
-	std::atomic_uint32_t padded{ 0 }, scales{ 0 }, stems{ 0 };
+	std::atomic_uint32_t padded{ 0 }, scales{ 0 }, stems{ 0 }, made{ 0 };
 
 	std::mutex statusLock;
 	Status status;
@@ -127,6 +128,7 @@ namespace
 	using DispatchFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT);
 	using BarrierFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*);
 	using SetHeapsFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, ID3D12DescriptorHeap* const*);
+	using CreatePipelineFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**);
 	using CreateSrvFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE);
 
 	// Of each command list class XeFG has recorded into. A method's slot is in Slots
@@ -135,6 +137,9 @@ namespace
 	VtableHooks::Classes<Methods> lists;
 	constexpr size_t SlotCreateSrv = 18;
 	VtableHooks::Classes<1> devices;
+	constexpr size_t SlotCreatePipeline = 11;
+	VtableHooks::Classes<1> makers;
+	std::atomic<uintptr_t> xefgFrom{ 0 }, xefgTo{ 0 }; // where XeFG's dll is
 
 	// Calls a list's original method, whichever class it is of
 	template <class F, Method M> struct Original;
@@ -1064,6 +1069,16 @@ bool XmxPasses::StandIn() noexcept
 	return on;
 }
 
+bool XmxPasses::Wanted(bool setting) noexcept
+{
+	static const int environment = []
+		{
+			char value[4]{};
+			return StandIn() ? 1 : GetEnvironmentVariableA("XEFG_XMX_PASSES", value, sizeof(value)) == 1 && (value[0] == '0' || value[0] == '1') ? value[0] - '0' : -1;
+		}();
+	return environment >= 0 ? environment == 1 : setting;
+}
+
 void XmxPasses::OnPipeline(ID3D12PipelineState* pso, ID3D12RootSignature* rootSignature, const void* blob, size_t size) noexcept
 try
 {
@@ -1163,7 +1178,46 @@ void XmxPasses::Learn(ID3D12PipelineState* pso, ID3D12RootSignature* rootSignatu
 		stems++;
 }
 
-Seen XmxPasses::Count() noexcept { return { padded.load(), scales.load(), stems.load() }; }
+Seen XmxPasses::Count() noexcept { return { padded.load(), scales.load(), stems.load(), made.load() }; }
+
+namespace
+{
+	__declspec(noinline) HRESULT CreateXeFGs(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID riid, void** out)
+	{
+		const HRESULT hr = reinterpret_cast<CreatePipelineFn>(makers.Original(device, 0))(device, desc, riid, out);
+		ComPtr<ID3D12PipelineState> pso;
+		if (SUCCEEDED(hr) && out && *out && SUCCEEDED(static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&pso))))
+		{
+			made++;
+			XmxPasses::OnPipeline(pso.Get(), desc->pRootSignature, desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+		}
+		return hr;
+	}
+
+	// As the lists' hooks: everyone else's calls go on as they came
+	HRESULT STDMETHODCALLTYPE HookCreatePipeline(ID3D12Device* device, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID riid, void** out)
+	{
+		if (const auto from = reinterpret_cast<uintptr_t>(_ReturnAddress()); desc && from >= xefgFrom && from < xefgTo)
+			return CreateXeFGs(device, desc, riid, out);
+		return reinterpret_cast<CreatePipelineFn>(makers.Original(device, 0))(device, desc, riid, out);
+	}
+} // namespace
+
+bool XmxPasses::Watch(ID3D12Device* device, HMODULE xefg) noexcept
+{
+	if (!device || !xefg)
+		return false;
+	const auto base = reinterpret_cast<uintptr_t>(xefg);
+	const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+	const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+	xefgTo = base + nt->OptionalHeader.SizeOfImage;
+	xefgFrom = base;
+	static const VtableHooks::Classes<1>::Hooks hooks{ { SlotCreatePipeline, reinterpret_cast<void*>(&HookCreatePipeline) } };
+	if (makers.Hook(device, hooks))
+		return true;
+	Log::Warn("XMX passes: the device can't be hooked, XeFG's own passes run");
+	return false;
+}
 
 Status XmxPasses::Last()
 {

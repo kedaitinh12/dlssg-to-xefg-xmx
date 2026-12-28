@@ -297,7 +297,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - `src/xmx/XmxPasses.{h,cpp}` (flows once for a pair in the XMX network, the padded splat and Sharper motion there) is `BeginCm` and what goes with it in
   `src/NetworkPort.cpp` of **dlssg-to-xefg** by **FakeMichau** (commit `39dcd73`, GPL-3.0). `src/xmx/shaders` and the headers made from it, `src/xmx/*.h` but
   `XmxPasses.h`, are from the same commit. The motion map and when Sharper motion stands back in them come from Valarck's fork, as the files say.
-  That a pair has a number, what may pass the splat that waits, how XeFG's buffers are found, and that the mod's pipelines hang on XeFG's are this mod's.
+  That a pair has a number, what may pass the splat that waits, how XeFG's buffers are found, that the mod's pipelines hang on XeFG's, and all of it for the
+  frames of XeFG's own swap chain are this mod's.
 
 ### The U-Net in one chain on tensor cores (upstream dlssg-to-xefg after build 25)
 - `src/MfgPort/Cuda/xefg_cuda_chain.cu` (the kernels, how weights and tensors lie in memory), `xefg_cuda_chain_variants.inc` and
