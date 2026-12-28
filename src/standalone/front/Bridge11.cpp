@@ -93,10 +93,30 @@ void Bridge11::Close() noexcept
 
 void Bridge11::Drawn(uint64_t number, uint32_t ms) const noexcept { WaitForFence(ready.Get(), number, ms); }
 
+static int Trial() noexcept
+{
+	static const int trial = [] { wchar_t v[8]{}; GetEnvironmentVariableW(L"XEMFG_RACE", v, 8); return _wtoi(v); }();
+	return trial;
+}
+
 void Bridge11::Give(uint64_t number) noexcept
 {
 	if (!ready)
 		return;
+	if (Trial() == 6)
+		context->Flush();
+	if (Trial() == 5)
+	{
+		ComPtr<ID3D11Query> q;
+		const D3D11_QUERY_DESC qd{ D3D11_QUERY_EVENT, 0u };
+		if (SUCCEEDED(device->CreateQuery(&qd, &q)))
+		{
+			context->End(q.Get());
+			context->Flush();
+			while (context->GetData(q.Get(), nullptr, 0u, 0u) == S_FALSE)
+				Sleep(0);
+		}
+	}
 	context->Signal(ready.Get(), number);
 	context->Flush();
 }

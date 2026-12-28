@@ -1242,6 +1242,9 @@ private:
 			workQueue->Signal(takenFence.Get(), number); // the front may write to its slot again
 			return;
 		}
+		static const int trial = [] { wchar_t v[8]{}; GetEnvironmentVariableW(L"XEMFG_RACE", v, 8); return _wtoi(v); }();
+		if (trial == 7)
+			Sleep(8);
 		if (readyFence->GetCompletedValue() == UINT64_MAX || FAILED(device->GetDeviceRemovedReason()))
 		{
 			Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "the game's picture");

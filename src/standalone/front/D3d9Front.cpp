@@ -478,6 +478,13 @@ private:
 		static const int trial = [] { wchar_t v[8]{}; GetEnvironmentVariableW(L"XEMFG_RACE", v, 8); return _wtoi(v); }();
 		if (trial == 1)
 			Sleep(15);
+		if (trial == 4 && job.without && !reads[job.i])
+		{
+			bridge.CopyFirst(there[job.i].Get(), job.slot); // the picture first, and then the one without the interface
+			bridge.CopyWithout(thereWithout[job.kept].Get(), job.slot);
+			bridge.Give(job.number);
+			return true;
+		}
 		if (job.without && !readsWithout[job.i])
 			bridge.CopyWithout(thereWithout[job.kept].Get(), job.slot);
 		else if (D3DLOCKED_RECT r{}; job.without && SUCCEEDED(readsWithout[job.i]->LockRect(&r, nullptr, D3DLOCK_READONLY)))

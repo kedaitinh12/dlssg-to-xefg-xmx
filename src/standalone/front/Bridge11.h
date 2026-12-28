@@ -31,6 +31,7 @@ public:
 	bool Write(const void* rows, uint32_t pitch, uint32_t slot, uint64_t number) noexcept;
 	// The picture without the game's interface, before the picture itself is copied or written
 	bool CopyWithout(ID3D11Texture2D* from, uint32_t slot) noexcept;
+	void CopyFirst(ID3D11Texture2D* from, uint32_t slot) noexcept { context->CopyResource(slots[slot].Get(), from); }
 	bool WriteWithout(const void* rows, uint32_t pitch, uint32_t slot) noexcept;
 	void Give(uint64_t number) noexcept; // the picture is in its slot
 
