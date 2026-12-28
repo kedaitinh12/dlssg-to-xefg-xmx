@@ -315,7 +315,8 @@ Fork arithmetic modifications in W1c (only two locations):
   compute queue can't use.
 - `third_party/frayxel`: **Frayxel**'s shader (shiquc, 0.8.4, commit `ea8e3e5`, MIT, Copyright (c) 2026 shiquc), unchanged. `src/standalone/Frayxel.cpp`
   runs it, in the order and with the sizes and constants of Frayxel's `native/dispatch_graph.h`.
-- `third_party/scene_feed`: **MFG-Unlocker**'s scene feed 1.8.1 (dashdogy, MIT, Copyright (c) 2026 Michael Robles), with changes from **MFG
+- `third_party/scene_feed`: **MFG-Unlocker**'s scene feed 1.8.1, and the search for what moves by itself of 1.8.2 (commit `e9ac94c`, run by
+  `src/standalone/Movers.h`; dashdogy, MIT, Copyright (c) 2026 Michael Robles), with changes from **MFG
   Unlock** 2.1.1 (commit `069406c`, MIT, Copyright (c) 2026 ImDreamt, `third_party/scene_feed/LICENSE-MFG-Unlock`). Which these are and what
   else is changed is in the README there. `src/standalone/scene/shim/ui_host.h` has `ReadOnOff` of MFG-Unlocker.
 - `third_party/fsr1`: **AMD FidelityFX Super Resolution 1.0** (`ffx_a.h`, `ffx_fsr1.h`, MIT, Copyright (c) 2021 Advanced Micro Devices, Inc.).

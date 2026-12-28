@@ -740,12 +740,12 @@ std::vector<std::array<int, 8>> Colors(const std::wstring& path)
 	return places.size() == 144u ? places : std::vector<std::array<int, 8>>{};
 }
 
-// What the generator gets, against what the game drew (scene_games.h)
+// What the generator gets, against what the game drew (scene_games.h). searched: it has only the camera's motion from the game
 template <class Find, class Play>
-void SceneChecks(const std::wstring& motion, const Find& find, const Play& play)
+void SceneChecks(const std::wstring& motion, const Find& find, const Play& play, bool searched = false)
 {
 	const bool found = find();
-	Check("the game's depth and motion vectors are found", found);
+	Check(searched ? "what moves by itself is searched for" : "the game's depth and motion vectors are found", found);
 	if (!found || !play(24))
 		return;
 	int wall = 0, wallRight = 0, bar = 0, barRight = 0, panel = 0, panelRight = 0;
@@ -785,7 +785,10 @@ void SceneChecks(const std::wstring& motion, const Find& find, const Play& play)
 	const auto share = [](int right, int all) { return std::to_string(right) + " of " + std::to_string(all); };
 	Check("the wall has its motion and its depth", wall >= 30 && wallRight * 20 >= wall * 19, share(wallRight, wall) + wrong);
 	Check("the panel stands still in front", panel >= 2 && panelRight == panel, share(panelRight, panel));
-	std::printf("the bar: %s\n", share(barRight, bar).c_str());
+	if (searched)
+		Check("the bar has its own motion", bar >= 1 && barRight * 2 >= bar, share(barRight, bar) + wrong);
+	else
+		std::printf("the bar: %s\n", share(barRight, bar).c_str());
 }
 
 // The interface in a texture of its own: the generator has the scene without it, and the same picture everywhere else
@@ -1426,8 +1429,8 @@ int main(int argc, char** argv)
 	if (api == "d3d11scene" && sizeof(void*) == 8u)
 		gFailed += Another(L"d3d11taa", seconds) + Another(L"unity11", seconds, L"UnityUpscalerBridge-test.exe");
 	if (api == "d3d12scene" && sizeof(void*) == 8u)
-		gFailed += Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe") + Another(L"d3d12built", seconds) + Another(L"d3d12queues", seconds) + Another(L"vulkan", seconds) +
-			Another(L"dxvk", seconds);
+		gFailed += Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe") + Another(L"d3d12built", seconds) + Another(L"d3d12queues", seconds) + Another(L"d3d12camera", seconds) +
+			Another(L"vulkan", seconds) + Another(L"dxvk", seconds);
 	if (api == "d3d12" && sizeof(void*) == 8u)
 		for (const wchar_t* const other : { L"d3d12noxefg", L"d3d12xefgfails", L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
 			gFailed += Another(other, seconds);
@@ -1450,7 +1453,7 @@ int main(int argc, char** argv)
 	const bool never = api == "d3d12noxefg", fails = api == "d3d12xefgfails"; // XeFG: Frayxel takes over
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", never ? L"2" : fails ? L"3" : L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk", scene = vulkan || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow",
+	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk", scene = vulkan || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow",
 		overlaid = api == "d3d9interface" || api == "d3d9exinterface", waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
 	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
 	const UINT startWidth = scene || unity || within ? 800u : taa ? 576u : 320u, startHeight = scene || unity || within ? 450u : taa ? 324u : 200u;
@@ -1458,6 +1461,8 @@ int main(int argc, char** argv)
 	const auto setFeed = [&](const wchar_t* key, const wchar_t* value) { WritePrivateProfileStringW(L"SceneFeed", key, value, (folder + L"XeMFG-Standalone.ini").c_str()); };
 	set(L"SceneData", scene || taa || unity || within ? L"1" : L"0");
 	set(L"FindInterface", overlaid ? L"1" : L"0");
+	// Before a game's vectors are proven the search would take WARP so long that the time for that runs out
+	set(L"FindMovers", api == "d3d12camera" ? L"1" : L"0");
 	set(L"FrameWarp", looking ? L"1" : L"0");
 	set(L"TargetFps", std::to_wstring(steady ? kSteadyFps : 0));
 	// This game is slow itself on a software renderer, under ten pictures a second, and has its frames all the same but where that is what is tested
@@ -1487,6 +1492,9 @@ int main(int argc, char** argv)
 	const std::wstring motion = folder + L"motion.csv";
 	DeleteFileW(motion.c_str());
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", scene || unity || within || overlaid ? motion.c_str() : nullptr);
+	// The host leaves this game's vectors out and has a camera instead, which goes with the wall: the bar is what moves by itself (src/standalone/Movers.h)
+	const bool camera = api == "d3d12camera";
+	SetEnvironmentVariableW(L"XEMFG_STANDALONE_PAN", camera ? std::to_wstring(kPan).c_str() : nullptr);
 	std::printf("== %s, %d-bit\n", api.c_str(), static_cast<int>(sizeof(void*) * 8u));
 	std::printf("WARP: %s\n", LoadLibraryW((tests + (sizeof(void*) == 8u ? L"warp\\x64\\d3d10warp.dll" : L"warp\\win32\\d3d10warp.dll")).c_str()) ? "the package's" : "Windows' own");
 
@@ -1563,9 +1571,9 @@ int main(int argc, char** argv)
 		twelve = plain = g.get();
 		game = std::move(g);
 	}
-	else if (api == "d3d12scene" || api == "d3d12queues")
+	else if (api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera")
 	{
-		auto g = std::make_unique<SceneGame12>(api == "d3d12queues");
+		auto g = std::make_unique<SceneGame12>(api == "d3d12queues", camera);
 		twelve = g.get();
 		game = std::move(g);
 	}
@@ -1777,8 +1785,9 @@ int main(int argc, char** argv)
 		// The game's vectors are from one picture to the next, so the host has to get them all
 		period = std::clamp(1.35 * median, 33.0, 2000.0);
 		std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", median, period);
-		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), "motion is the game's") >= 1u; }) && anew(); }, [&](int pictures) { return play(pictures, nullptr); });
-		if (api == "d3d12queues")
+		const char* const kind = camera ? "what moves by itself is searched for" : "motion is the game's";
+		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), kind) >= 1u; }) && anew(); }, [&](int pictures) { return play(pictures, nullptr); }, camera);
+		if (api == "d3d12queues" || camera)
 			return finish();
 #ifdef VULKAN_GAME
 		const auto says = [&] {

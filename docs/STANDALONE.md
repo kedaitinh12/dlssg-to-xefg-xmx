@@ -116,6 +116,11 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   looked for among what the game draws. Where it finds them they replace the motion estimated from the picture; where it only finds the depth, the
   estimate gets better. The menu says what it found. It is off because it hooks the game's drawing: if a game doesn't get to its first picture with
   it, the next start goes without it.
+- `FindMovers=1` (in the menu: **Search for what moves by itself**, on) is for games where `SceneData` finds the depth and the camera, but no motion
+  vectors. What stands still moves on the screen as the camera says. What moves by itself is searched for in the two pictures, with
+  [MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker)'s shaders, and written over that. With `0` the optical flow is asked for it. On a scene
+  whose motion is known exactly the search is right more often for everything that was measured (`tests/motion_truth`). Its programs take the driver
+  some seconds, on a thread of their own; until then the optical flow does it.
 - `FindInterface=1` (in the menu: **Leave the game's interface out of the frames**) looks for the picture as it is before the game's interface goes
   over it, and hands it to the generator beside the finished one. The interface then stands still in the frames between the game's, instead of being
   moved with what is behind it. In Direct3D 9 it works by itself, else with `SceneData` or `SuperResolution`. Two ways of drawing an interface are known: with transparency over

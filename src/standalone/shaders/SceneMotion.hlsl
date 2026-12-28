@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Motion vectors and depth for the generator, at half the picture's size, from the game's own textures (front/Scene.h). Where the game has no
-// motion vectors they are the optical flow's, as in Motion.hlsl. In the depth that goes out 1 is near.
+// motion vectors they are the camera's where that explains the picture, and the optical flow's where it doesn't, for what moves by itself. Without
+// the camera they are the flow's, as in Motion.hlsl. In the depth that goes out 1 is near.
+// With Movers.h it runs twice: it makes the motion that the search for what moves by itself starts from, and takes what that has found for the game's.
 Texture2D<float4> Flow : register(t0);
 Texture2D<float> Depth : register(t1);
 Texture2D<float2> Vectors : register(t2);
@@ -19,7 +21,22 @@ cbuffer Constants : register(b0)
     row_major float4x4 clipToPrevClip;
 };
 
-static const uint kFlow = 1, kDepth = 2, kVectors = 4, kReversed = 8, kCamera = 16, kBefore = 32;
+static const uint kFlow = 1, kDepth = 2, kVectors = 4, kReversed = 8, kCamera = 16, kBefore = 32, kHalves = 64;
+static const uint kSearched = 128, kCameraFar = 256; // Vectors are what Movers.h found. The camera's depth is 1 far away, whatever Depth's is
+
+// What stands still moves by this, by the camera, in pixels of the picture. False: it was behind the camera
+bool ByCamera(uint2 id, float near, out float2 moved)
+{
+    const float2 uv = (float2(id) + 0.5) / float2(size);
+    const float2 clip = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    const float z = (flags & kReversed) != 0 && (flags & kCameraFar) == 0 ? near : 1.0 - near;
+    const float4 before = mul(float4(clip, z, 1.0), clipToPrevClip);
+    moved = float2(0.0, 0.0);
+    if (before.w <= 1e-6)
+        return false;
+    moved = (before.xy / before.w - clip) * float2(0.5, -0.5) * float2(size) * 2.0;
+    return true;
+}
 
 // How much a small window changes when the picture before is moved by v, in half pixels of the picture
 float Change(int2 id, float2 v)
@@ -31,6 +48,32 @@ float Change(int2 id, float2 v)
         sum += abs(Now[at] - Before.SampleLevel(Smooth, (float2(at) + 0.5 + v) / float2(size), 0));
     }
     return sum / 9.0;
+}
+
+float Nearness(int2 at)
+{
+    const float z = Depth.Load(int3(at, 0));
+    return (flags & kReversed) != 0 ? z : 1.0 - z;
+}
+
+// How much the surface that the pixel is on changes around it with the motion a (x), and with b (y). Both are in half pixels of the picture
+float2 ChangeOfSurface(int2 id, float2 a, float2 b)
+{
+    const float2 toScene = float2(sceneSize) / float2(size);
+    const float here = Nearness(min(int2((float2(id) + 0.5) * toScene), int2(sceneSize) - 1));
+    float2 sum = float2(0.0, 0.0);
+    float count = 0.0;
+    [loop] for (int i = 0; i < 25; ++i)
+    {
+        const int2 at = clamp(id + int2(i % 5, i / 5) - 2, 0, int2(size) - 1);
+        if (abs(Nearness(min(int2((float2(at) + 0.5) * toScene), int2(sceneSize) - 1)) - here) > 0.06 * here + 1e-6)
+            continue;
+        const float2 middle = float2(at) + 0.5;
+        const float2 was = float2(Before.SampleLevel(Smooth, (middle + a) / float2(size), 0), Before.SampleLevel(Smooth, (middle + b) / float2(size), 0));
+        sum += min(abs(Now[at] - was), 12.0 / 255.0); // what was hidden has nothing to be compared with
+        count += 1.0;
+    }
+    return sum / max(count, 1.0);
 }
 
 [numthreads(8, 8, 1)]
@@ -59,18 +102,26 @@ void main(uint2 id : SV_DispatchThreadID)
         }
         near = saturate(near);
         if ((flags & kVectors) != 0)
-            v = expected = Vectors.Load(int3(best, 0)) * toPicture;
-        else if ((flags & kCamera) != 0)
         {
-            const float2 uv = (float2(id) + 0.5) / float2(size);
-            const float2 clip = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-            const float4 before = mul(float4(clip, (flags & kReversed) != 0 ? near : 1.0 - near, 1.0), clipToPrevClip);
-            if (before.w > 1e-6)
-                expected = (before.xy / before.w - clip) * float2(0.5, -0.5) * float2(size) * 2.0;
+            v = expected = Vectors.Load(int3(best, 0)) * toPicture;
+            if ((flags & kSearched) != 0) // the interface was found to stand still, too: what is behind it moves as the camera says
+                ByCamera(id, near, expected);
+        }
+        else if ((flags & kCamera) != 0 && ByCamera(id, near, expected))
+        {
+            // The camera's is exact, and right for what was hidden a picture ago, too. The flow only has the word where it's clearly better
+            if ((flags & kFlow) == 0)
+                v = expected;
+            else if (all(isfinite(expected)))
+            {
+                const float2 change = ChangeOfSurface(int2(id), expected * 0.5, v * 0.5);
+                if (change.x <= change.y * 1.25 + 0.5 / 255.0)
+                    v = expected;
+            }
         }
         // The interface is in the picture, but the depth and the vectors don't know of it: it stands still on the screen while the scene behind
-        // it moves. It is in front of everything
-        if ((flags & kBefore) != 0 && all(isfinite(expected)) && dot(expected, expected) > 1.0)
+        // it moves. It is in front of everything. What was found to move isn't it
+        if ((flags & kBefore) != 0 && all(isfinite(expected)) && dot(expected, expected) > 1.0 && ((flags & kSearched) == 0 || dot(v, v) < 0.25))
         {
             const float still = Change(int2(id), float2(0.0, 0.0));
             if (still < 0.006 && Change(int2(id), expected * 0.5) > still * 2.0 + 0.012)
@@ -80,6 +131,8 @@ void main(uint2 id : SV_DispatchThreadID)
             }
         }
     }
+    if ((flags & kHalves) != 0) // in pixels of this size
+        v *= 0.5;
     Motion[id] = all(isfinite(v)) ? v : float2(0.0, 0.0);
     Near[id] = near;
 }
