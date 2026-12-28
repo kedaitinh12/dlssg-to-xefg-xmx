@@ -586,13 +586,18 @@ void Run(Bench& bench, const Setup& setup)
 			!((seen.ran[0] | seen.ran[1] | seen.ran[2]) & (XmxPasses::RanSharp | XmxPasses::RanMap)) && (seen.ran[2] & XmxPasses::RanShared), Say(seen) + ", " + status.sharpWhy);
 		return;
 	}
-	bool first = false; // the sharper blend with XeFG's own stem
+	bool first = false; // the sharper blend with XeFG's own stem. Where the pipelines are made quickly it's only in the pair above
+	const auto look = [&]
+		{
+			for (int i = 0; i < 3; i++)
+				if ((seen.ran[i] & XmxPasses::RanSharp) && !(seen.ran[i] & XmxPasses::RanMap) && !std::exchange(first, true))
+					Check("the sharper blend after XeFG's own stem", !seen.own[i] && seen.off[i] < Close, Say(seen));
+		};
+	look();
 	do
 	{
 		seen = Pair(bench, xefg, context, pair++, all);
-		for (int i = 0; i < 3; i++)
-			if ((seen.ran[i] & XmxPasses::RanSharp) && !(seen.ran[i] & XmxPasses::RanMap) && !std::exchange(first, true))
-				Check("the sharper blend after XeFG's own stem", !seen.own[i] && seen.off[i] < Close, Say(seen));
+		look();
 	} while ((seen.ran[0] & seen.ran[1] & seen.ran[2] & XmxPasses::RanMap) == 0 && GetTickCount64() - began < 180000);
 	Check("it came after XeFG's own stem first", first);
 
