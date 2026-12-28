@@ -230,7 +230,7 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 	D3D12_RESOURCE_BARRIER b[4]{ Turn(distance.Get(), kRead, kWrite), Turn(light.Get(), kRead, kWrite), Turn(facing.Get(), kRead, kWrite), {} };
 	list->ResourceBarrier(3, b);
 	const View color{ in.color, ViewAs(made.Format) };
-	Pass(list, kPrepare, c, { { in.depth, ViewAs(in.depth->GetDesc().Format) }, color }, { { distance.Get(), DXGI_FORMAT_R32_FLOAT }, { light.Get(), kSome }, n }, width, height);
+	Pass(list, kPrepare, c, { { in.depth, ViewAs(in.depth->GetDesc().Format) }, color }, { { distance.Get(), DXGI_FORMAT_R32_FLOAT }, n, { light.Get(), kSome } }, width, height);
 	for (uint32_t i = 1u; i < kLevels; ++i)
 	{
 		b[0] = Turn(distance.Get(), kWrite, kRead, i - 1u);

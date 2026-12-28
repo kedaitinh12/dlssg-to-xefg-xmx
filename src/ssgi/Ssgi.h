@@ -5,7 +5,7 @@
 // depth, before the game's upscaler gets them. The upscaler then evens out what is left of the noise, and the interface isn't in the picture yet.
 // Only what is on the screen gives light and shade. It takes compute shaders and nothing else, so it runs on every Direct3D 12 graphics card.
 //
-// That it goes before the upscaler is DLSS Enabler's idea (its author's article on SSRTGI). The search is after two papers, see SsgiGather.hlsl.
+// The search is after two papers, see SsgiGather.hlsl.
 
 #include <d3d12.h>
 #include <wrl/client.h>
