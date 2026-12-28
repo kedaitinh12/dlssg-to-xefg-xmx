@@ -75,6 +75,7 @@ Half2 Reduce(const truth::Frame& f)
 }
 float At(const std::vector<float>& t, float x, float y) // in texels, from the first one's middle
 {
+	if (!std::isfinite(x) || !std::isfinite(y)) return 1000.0f; // no motion that can be looked at
 	x = (std::min)((std::max)(x, 0.0f), W - 1.0f); y = (std::min)((std::max)(y, 0.0f), H - 1.0f);
 	const int i = (std::min)(int(x), int(W) - 2), j = (std::min)(int(y), int(H) - 2); const float u = x - i, v = y - j; const float* p = &t[size_t(j) * W + i];
 	return (p[0] * (1 - u) + p[1] * u) * (1 - v) + (p[W] * (1 - u) + p[W + 1] * u) * v;
@@ -106,12 +107,23 @@ void Show(const char* name, const Tallies& t)
 	}
 	std::printf("SCORE ours %-22s all       off=%6.2f within_1px=%5.1f%%\n", name, miss / double(all), within * 100.0 / double(all));
 }
+const char* gAt = "the scene";
+LONG WINAPI Crashed(EXCEPTION_POINTERS* e)
+{
+	char name[MAX_PATH] = "?"; HMODULE in = nullptr;
+	if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCSTR>(e->ExceptionRecord->ExceptionAddress), &in)) GetModuleFileNameA(in, name, MAX_PATH);
+	std::printf("crashed: 0x%08lx in %s at +0x%llx, during %s\n", e->ExceptionRecord->ExceptionCode, name,
+		static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(e->ExceptionRecord->ExceptionAddress) - reinterpret_cast<uintptr_t>(in)), gAt);
+	return EXCEPTION_EXECUTE_HANDLER;
+}
 int main()
 {
+	setvbuf(stdout, nullptr, _IONBF, 0);
+	SetUnhandledExceptionFilter(Crashed);
 	truth::Scene scene; scene.Make();
-	Gpu g; g.Start();
+	gAt = "the device"; Gpu g; g.Start();
 	OpticalFlowDx12 flow;
-	if (!flow.Init(g.device.Get())) { std::printf("flow: %s\n", flow.Error().c_str()); return 1; }
+	gAt = "the flow's start"; if (!flow.Init(g.device.Get())) { std::printf("flow: %s\n", flow.Error().c_str()); return 1; }
 	const UINT pitch = (kWidth * 4 + 255) & ~255u, back = (W * 8 + 255) & ~255u;
 	const auto picture = g.Make(D3D12_HEAP_TYPE_DEFAULT, DXGI_FORMAT_R8G8B8A8_UNORM, kWidth, kHeight, kRead), depth = g.Make(D3D12_HEAP_TYPE_DEFAULT, DXGI_FORMAT_R32_FLOAT, kWidth, kHeight, kRead);
 	const auto up = g.Make(D3D12_HEAP_TYPE_UPLOAD, DXGI_FORMAT_UNKNOWN, pitch * kHeight * 2, 1, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -152,7 +164,7 @@ int main()
 		auto to = Tex(picture.Get()); auto from = Buf(up.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, kWidth, kHeight, pitch); g.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
 		to = Tex(depth.Get()); from = Buf(up2.Get(), DXGI_FORMAT_R32_FLOAT, kWidth, kHeight, pitch); g.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
 		g.Move(picture.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead); g.Move(depth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
-		if (!flow.Dispatch(g.list.Get(), picture.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, depth.Get(), DXGI_FORMAT_R32_FLOAT, true)) { std::printf("dispatch: %s\n", flow.Error().c_str()); return 1; }
+		gAt = "the flow"; if (!flow.Dispatch(g.list.Get(), picture.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, depth.Get(), DXGI_FORMAT_R32_FLOAT, true)) { std::printf("dispatch: %s\n", flow.Error().c_str()); return 1; }
 		const bool valid = flow.FlowValid();
 		if (valid)
 		{
@@ -161,7 +173,7 @@ int main()
 			to = Buf(down.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, W, H, back); from = Tex(flow.Flow()); g.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
 			g.Move(flow.Flow(), D3D12_RESOURCE_STATE_COPY_SOURCE, kShown);
 		}
-		g.Run();
+		gAt = "the GPU's work"; g.Run(); gAt = "the comparison";
 		Half2 half = Reduce(now);
 		if (valid && frame > 24 && !(frame & 1))
 		{
@@ -191,5 +203,6 @@ int main()
 		before = std::move(half);
 	}
 	for (const Way& way : ways) Show(way.name.c_str(), way.t);
+	gAt = "the end";
 	return 0;
 }
