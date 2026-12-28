@@ -25,6 +25,7 @@ struct Options
 {
 	std::atomic<int> mode{ 0 }; // 0: OpenRR's New, 1: Fast, 2: Legacy. At once
 	std::atomic<bool> marked{ false }; // the game's mask of what changes fast goes to the network. At once
+	std::atomic<int> skin{ 0 }; // the game's guide for light under the skin: 0: as it is, as for DLSS, 1: nothing under 0, 2: from 0 to 1. At once
 	std::atomic<bool> even{ false }; // light that wanders slowly is evened out before the network sees it (EvenLight.h). At once
 };
 inline Options options;

@@ -97,6 +97,10 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   most. It is learned while you play and changes nothing where the processor is what holds the game up. When a scene gets lighter it lets go at
   once. Games with Reflex, Anti-Lag 2 or XeLL do
   better with those.
+- `AntiLagNotice=1` (in the menu on a Radeon: **Tell Radeon Anti-Lag about the frames**, off) is for when Anti-Lag is on in AMD's software and the
+  picture stops again and again at four frames for a picture and more. The driver's Anti-Lag then waits for the wrong frame, up to 200 ms; before every
+  frame it hears that frames are generated. OpenNR-OptiScaler found that. Whether it happens here, where a frame is only a copy, isn't known: no
+  Radeon has run it yet. Turning Anti-Lag off in AMD's software is the other way.
 - **Measurements** in the menu (`Measurements=1`) puts a table on the screen: how long the processor is at a picture and how long the game is held
   in the call that shows it, when the graphics card is through with it, what holds the game up, how evenly the frames come, how far the motion is
   from where it should be, and the time from the game's start of a picture, or from a mouse click, to the display. Under it is what the graphics

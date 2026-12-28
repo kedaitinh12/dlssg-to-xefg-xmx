@@ -319,6 +319,8 @@ Fork arithmetic modifications in W1c (only two locations):
   `src/standalone/Movers.h`; dashdogy, MIT, Copyright (c) 2026 Michael Robles), with changes from **MFG
   Unlock** 2.1.1 (commit `069406c`, MIT, Copyright (c) 2026 ImDreamt, `third_party/scene_feed/LICENSE-MFG-Unlock`). Which these are and what
   else is changed is in the README there. `src/standalone/scene/shim/ui_host.h` has `ReadOnOff` of MFG-Unlocker.
+- `src/standalone/AntiLag.h` is after **OpenNR-OptiScaler** (`OpenFG_Pacer.cpp`, `FrameGenDeclaration`, GPL-3.0-or-later): what a Radeon's driver has to
+  hear of generated frames. The interface is of AMD's Anti-Lag 2 SDK (`ffx_antilag2_dx12.h`, MIT, Copyright (c) 2024 Advanced Micro Devices, Inc.).
 - `third_party/fsr1`: **AMD FidelityFX Super Resolution 1.0** (`ffx_a.h`, `ffx_fsr1.h`, MIT, Copyright (c) 2021 Advanced Micro Devices, Inc.).
 - `src/standalone/shaders/Mako.hlsli`: **MAKO**'s spatial scaler (`spatial_scaling.comp`, Copyright (C) 2025-2026 Eugenio Segala and
   contributors, GPL-3.0-or-later), with **Longshot**'s limits for light past 1 (`gpu/vk/shaders/mako_scale.comp`, Copyright (C) 2026 the

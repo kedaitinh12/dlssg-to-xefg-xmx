@@ -304,6 +304,8 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 		(Hardware(static_cast<ID3D12Resource*>(f.depth.resource), p.GetOr<int>("DLSS.Use.HW.Depth", hardwareDepth)) ? uint32_t{ ONR_RR_FRAME_HW_DEPTH } : 0u) |
 		(flags & 8u ? uint32_t{ ONR_RR_FRAME_DEPTH_INVERTED } : 0u) | (flags & 4u ? uint32_t{ ONR_RR_FRAME_MV_JITTERED } : 0u) |
 		(packed == 1 ? uint32_t{ ONR_RR_FRAME_ROUGHNESS_PACKED } : 0u);
+	if (const int skin = options.skin.load(std::memory_order_relaxed); skin != 0)
+		f.flags |= skin == 1 ? uint32_t{ ONR_RR_FRAME_SSS_POSITIVE } : uint32_t{ ONR_RR_FRAME_SSS_CLAMP };
 
 	if (const int wanted = std::clamp(options.mode.load(std::memory_order_relaxed), 0, 2); wanted != mode && runtime.setMode)
 	{

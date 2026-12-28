@@ -39,6 +39,7 @@ struct MenuNews
 	const char* file = "";        // that they're written to
 	const char* latency = nullptr; // what the latency test says
 	bool testing = false;          // it is at work
+	bool radeon = false;           // whose driver can be told of the generated frames
 };
 
 class Menu

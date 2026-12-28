@@ -2274,6 +2274,18 @@ namespace
 				}
 				HelpMarker("Games can mark what changes fast, and the network holds on to it for a shorter time then. OpenRR has it off by\n"
 						   "default as well. Without effect in games that mark nothing. (new, never run on such a card)");
+				static const char* const SkinNames[] = { "As the game has it", "Nothing under 0", "From 0 to 1" };
+				int32_t skin = std::clamp(open_rr::options.skin.load(std::memory_order_relaxed), 0, 2);
+				if (api->Combo("The game's guide for skin (Experimental)", &skin, SkinNames, 3, nullptr))
+				{
+					skin = std::clamp(skin, 0, 2);
+					open_rr::options.skin = skin;
+					api->SetInt(self, "OpenRrSkin", skin);
+					NotifySettingChanged(NoticeKind::LiveSaved, "The game's guide for skin");
+				}
+				HelpMarker("Some games write more than skin into it: Resident Evil Requiem has values under 0 on glass, and the network makes noise\n"
+						   "of them there and in reflections. Nothing under 0 makes it weaker. As the game has it is what DLSS does, and the default.\n"
+						   "(new, never run on such a card)");
 				bool even = open_rr::options.even.load(std::memory_order_relaxed);
 				if (api->Checkbox("Less slow flicker (Experimental)", &even))
 				{
@@ -2949,7 +2961,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrEven", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
+				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
@@ -3929,6 +3941,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	{
 		open_rr::options.mode = std::clamp(api->GetInt(self, "OpenRrMode", 0), 0, 2);
 		open_rr::options.marked = getBoolSetting("OpenRrMarked", false);
+		open_rr::options.skin = std::clamp(api->GetInt(self, "OpenRrSkin", 0), 0, 2);
 		open_rr::options.even = getBoolSetting("OpenRrEven", false);
 		openRrOffered = OPTI_API_HAS(api, RegisterProvider) && api->RegisterProvider(self, open_rr::kName, OptiProvider_Dlssd, &open_rr::GetProc, nullptr);
 		Log::Info("OpenRR: {}", openRrOffered ? "offered to OptiScaler" : "this OptiScaler doesn't take it from a plugin");

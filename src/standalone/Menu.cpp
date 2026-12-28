@@ -291,6 +291,12 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"later then. Less delay, and hardly any frames a second for it. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside\n"
 		"the game.");
 	ImGui::EndDisabled();
+	if (news.radeon)
+	{
+		ImGui::Checkbox("Tell Radeon Anti-Lag about the frames (Experimental)", &s.antiLagNotice);
+		Tip("For when Anti-Lag is on in AMD's software and the picture stops again and again at four frames for a picture and more: the driver then waits for\n"
+			"the wrong frame. Changes nothing else. No Radeon has run it yet.");
+	}
 	ImGui::BeginDisabled(s.warp);
 	ImGui::Checkbox("Get every frame ready before its moment", &s.copyAhead);
 	Tip("A frame is copied into the display's buffer a little early, and only handed over at its moment, so that the time the copy takes doesn't move it.\n"
