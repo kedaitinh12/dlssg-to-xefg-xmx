@@ -343,7 +343,8 @@ weights, the motion networks have two layers more and a last layer of their own.
 **Faster networks (DX12, RDNA 2)** and **(Vulkan, RDNA 2)** then count for this model, too. They are on by default and only count on RX 6000 cards:
 the same picture, with kernels in the shapes that Valarck found to be the fastest there. On Vulkan, seven of the U-Net's twelve layers also need a third fewer
 products: their kernels are made while the game runs, from the weights in your own `libxess_fg.dll`, and the usual ones run until they are there. FakeMichau
-measured about 6 % less GPU time for these on an RX 6700M in his mod. Nobody has measured this build on such a card yet.
+measured about 6 % less GPU time for these on an RX 6700M in his mod. Nobody has measured this build on such a card yet. On Vulkan the mod runs both kinds side by
+side for three frames first and compares what they wrote. If anything differs, the usual kernels go on and the log says which one it was.
 RX 7000 and 9000 have a version of their own already, and on Vulkan it is only for cards without matrix cores. It is off by default until somebody has measured it: write `model16_unet` into
 `dlssg_to_xefg_measure.txt`.
 

@@ -154,7 +154,7 @@ def check_static_parity() -> int:
     # The shapes for RADV: every edit still finds its place in the shader, and each layer of each size has one
     conv_text = (src_dir / "PortConvDot.comp").read_text(encoding="utf-8")
     aco_jobs, aco_sizes = builder.aco_variants()
-    assert len({j["name"] for j in aco_jobs}) == len(aco_jobs) == 17
+    assert len({j["name"] for j in aco_jobs}) == len(aco_jobs) == 19
     for job in aco_jobs:
         if job["source"] == "PortConvDot.comp":
             assert builder.aco_conv_source(conv_text, job["channels"], job["channels_first"]) != conv_text
@@ -178,6 +178,8 @@ def check_static_parity() -> int:
         checks += 1
     assert f'#define RS "{builder.UP_RS}"' in (src_dir / "PortUNetUp.hlsl").read_text(encoding="utf-8")
     assert [j["name"] for j in aco_jobs if j["source"] == "PortUNetUp16.comp"] == [builder.ACO_UP]
+    port = (src_dir.parents[1] / "Dp4aNetworkPort.cpp").read_text(encoding="utf-8")
+    assert re.findall(r'kT\w+Sums = "(\w+)"', port) == [name for name, _, _ in builder.ACO_SUMS]
     checks += 2
 
     # The layers with fewer products: each has its place in the U-Net, and a group's part of the output is what the shader's groups make

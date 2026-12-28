@@ -1640,14 +1640,14 @@ jobs:
 
   # The same on Vulkan, with Mesa's software renderer and Vulkan's validation
   end-to-end-vulkan:
-    name: Generated frames on lavapipe ${{ matrix.part }}/8
+    name: Generated frames on lavapipe ${{ matrix.part }}/9
     needs: windows
     runs-on: windows-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9]
 
     steps:
       - uses: actions/checkout@v5
@@ -1771,6 +1771,17 @@ jobs:
             Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "12.3,30.3,16.8"))
             # Cleaner UI takes only what is an interface for sure since v17, and in a scene that goes this fast little of it is: without CurvedFrames, too
             Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.3,32.3,22.6"))
+          }
+          # The kernels for an RX 6000. lavapipe has neither its lanes nor its products: XEFG_FAST_NETWORKS_TEST lets a device that is the CPU take them
+          Part 9 {
+            $performance = "-set", "HudTierMode=5", "-set", "NetworkPath=5"
+            $env:XEFG_FAST_NETWORKS_TEST = "1"
+            Run "DP4A Performance, the usual kernels" ($performance + ("-set", "FastNetworks=0", "-save", "e2e\usual.bin", "-better", "5.0,13.4,36.0"))
+            Run "Faster networks" ($performance + ("-set", "FastNetworks=1", "-settle", "600", "-status", "Faster networks (Vulkan, RDNA 2) | on, same image, fewer products in the U-Net",
+              "-against", "e2e\usual.bin", "-atmost", "0", "0"))
+            $env:XEFG_FAST_NETWORKS_TEST = "2"
+            Run "Faster networks, one of which writes something else" ($performance + ("-set", "FastNetworks=1", "-settle", "300", "-status", "Faster networks (Vulkan, RDNA 2) | off: pipeline_failed",
+              "-against", "e2e\usual.bin", "-atmost", "0", "0"))
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 

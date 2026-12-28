@@ -2764,7 +2764,7 @@ bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t mo
     fnIn.iniEnabled = dev->IsFastNetworksEnabled();
     fnIn.envSet = dev->IsFastNetworksEnvSet();
     fnIn.envValue = dev->IsFastNetworksEnvVal();
-    fnIn.isRdna2 = dev->IsRdna2();
+    fnIn.isRdna2 = dev->IsRdna2() || dev->DotKernelTest() != 0u;
     fnIn.waveSize = waveSize;
     fnIn.hasFastPayload = dev->programs().FastDotTables().valid;
     fnIn.pipelineFailed = dev->IsFastNetworksPipelineFailed();
@@ -2772,6 +2772,11 @@ bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t mo
     const bool useFast = fnDec.enabled && !dev->IsFastNetworksSuspended();
     dev->RecordFastNetworksState(fnDec.enabled, fnDec.reason);
     cfg.vulkanTables = useFast ? &dev->programs().FastDotTables() : &dev->programs().DotTables();
+    cfg.vulkanUsualTables = useFast ? &dev->programs().DotTables() : nullptr;
+    if (dev->DotKernelTest() != 0u) {
+        cfg.vulkanWait = 6u;
+        cfg.vulkanTrialFails = dev->DotKernelTest() == 2u;
+    }
     cfg.readVulkanVariant = &ReadVulkanDotVariant;
     cfg.shaderInt16 = dev->shaderInt16Enabled();
 

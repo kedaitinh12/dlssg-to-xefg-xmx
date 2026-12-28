@@ -123,6 +123,9 @@ ACO_UNET = {
 # The upsample between two buffers, two bytes at a time (Valarck's v20)
 ACO_UP = "AcoUNetUp"
 UP_RS = "RootConstants(num32BitConstants=12, b0), UAV(u1), UAV(u2), UAV(u0)"
+# What a layer wrote, summed up: the faster kernels are compared with the usual ones as they run (PortTensorSums.comp)
+ACO_SUMS = (("AcoTensorSums", 0, "RootConstants(num32BitConstants=12, b0), UAV(u1), UAV(u0)"),
+            ("AcoTextureSums", 1, "RootConstants(num32BitConstants=12, b0), UAV(u0), DescriptorTable(UAV(u3))"))
 # The layers with fewer products (PortUNetProducts.comp), in the shapes that Valarck's build_aco_unet.py (v20.1) has for RADV on RDNA 2:
 # name, layer, threads, pixels tall per thread, and what the driver does with a thread's rows. The last layer has a second one, for small
 # pictures: its rows in a loop take fewer registers. src/MfgPort/UNetProducts.h puts XeFG's weights in once it runs
@@ -175,6 +178,8 @@ def aco_variants() -> tuple[list[dict[str, object]], list[dict[str, object]]]:
             unet.append({"variant": name, "layer": layer_idx, **meta})
         sizes.append({"size": size_name, "conv": conv, "unet": unet})
     jobs[ACO_UP] = {"name": ACO_UP, "source": "PortUNetUp16.comp", "defines": [], "lanes": 32, "root_signature": UP_RS}
+    for name, texture, root_signature in ACO_SUMS:
+        jobs[name] = {"name": name, "source": "PortTensorSums.comp", "defines": [f"-DTEX={texture}"], "lanes": 32, "root_signature": root_signature}
     return list(jobs.values()), sizes
 
 

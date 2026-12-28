@@ -334,14 +334,15 @@ HRESULT PipelineState::InitKernel(RootSignature* rootSignature, const uint32_t* 
         const auto& sp = device_->subgroupSizeProps();
         const bool stageOk = (sp.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
         const bool rangeOk = (sp.minSubgroupSize <= requiredSubgroupSize && requiredSubgroupSize <= sp.maxSubgroupSize);
-        if (!device_->subgroupSizeControlEnabled() || !stageOk || !rangeOk) {
+        const bool any = !rangeOk && device_->DotKernelTest() != 0u;
+        if (!any && (!device_->subgroupSizeControlEnabled() || !stageOk || !rangeOk)) {
             Log("kernel pipeline %s: required subgroup size %u unsupported (enabled=%d, stage=%d, range=%u..%u)",
                 program_.c_str(), requiredSubgroupSize, int(device_->subgroupSizeControlEnabled()),
                 int(stageOk), sp.minSubgroupSize, sp.maxSubgroupSize);
             return E_FAIL;
         }
         reqSubgroup.requiredSubgroupSize = requiredSubgroupSize;
-        attachSubgroupSize = true;
+        attachSubgroupSize = !any;
     }
     if (requireFullSubgroups && !device_->computeFullSubgroupsEnabled()) {
         Log("kernel pipeline %s: computeFullSubgroups required but not enabled on device", program_.c_str());

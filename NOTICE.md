@@ -187,6 +187,8 @@ Fork arithmetic modifications in W1c (only two locations):
   `product_lines` and `finish_product_template` in `tools/BuildXeFgDp4aVulkan.py`, and how XeFG's weights get into them in
   `src/MfgPort/Dp4aNetworkPort.cpp`) are after `TunedUNetProducts.comp`, `TunedProducts.h`, `build_unet_products.py` and `build_aco_unet.py` of
   **Valarck's dlssg-to-xefg** (v20.1, commit `4c0aca3`, GPL-3.0).
+- The comparison of the faster kernels with the usual ones as the game runs (`PortTensorSums.comp`, and `Trial` in `src/MfgPort/Dp4aNetworkPort.cpp`) is after
+  `PortTensorHash.comp` and `CompareSets` of **dlssg-to-xefg** by **FakeMichau** (commit `39dcd73`, GPL-3.0).
 - `StoredFormat` in `src/FrameGenerator.cpp` (a copy of a game's texture always has a format that a view can have) is from **dlssg-to-xefg** by
   **FakeMichau** (commit `39dcd73`, GPL-3.0).
 

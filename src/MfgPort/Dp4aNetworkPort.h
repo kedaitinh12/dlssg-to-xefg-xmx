@@ -39,6 +39,9 @@ struct RunConfig
 	bool vulkan = false;
 	bool shaderInt16 = false; // the Vulkan device's feature
 	const VulkanDp4aPolicy::VulkanDotTables* vulkanTables = nullptr;
+	const VulkanDp4aPolicy::VulkanDotTables* vulkanUsualTables = nullptr; // with faster kernels in vulkanTables: the ones they have to give the bytes of
+	uint32_t vulkanWait = 60u;     // recordings after which the GPU has long run one and what it copied can be read
+	bool vulkanTrialFails = false; // XEFG_FAST_NETWORKS_TEST=2
 	VulkanVariantReaderFn readVulkanVariant = nullptr;
 };
 
@@ -125,7 +128,9 @@ struct FastNetworksStatus
 };
 FastNetworksStatus GetFastNetworksStatus() noexcept;
 bool HasFailedVulkanFastVariant() noexcept;
-bool AreVulkanVariantsReady(const char* const* names, size_t count) noexcept;
+// Vulkan's faster kernels: in use once every one of them gave the bytes of the usual one, which is there then, too
+enum class VulkanFastKernels : uint8_t { Compared, InUse, InUseWithFewerProducts };
+VulkanFastKernels GetVulkanFastKernels() noexcept;
 
 // Drops device-bound kernels/tensors/shaders and waits for the background compiler thread to go idle.
 void Release(ID3D12Device* device) noexcept;
