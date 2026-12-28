@@ -541,13 +541,13 @@ bool Filter::Make(ID3D12Device* on, const Weights& w, uint32_t width, uint32_t h
 	dataBytes = (w.data.size() + 255u) & ~size_t{ 255u };
 	const uint64_t embedBytes = (w.embed.size() * sizeof(float) + 255u) & ~uint64_t{ 255u };
 	scratch = Buffer(device.Get(), network->Memory(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, true);
-	weights = Buffer(device.Get(), dataBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
-	embedding = Buffer(device.Get(), embedBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ); // 15 KB, which stay in the graphics card's cache
-	upload = Buffer(device.Get(), dataBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+	// All that the shaders read again and again is in video memory: without Resizable BAR an upload heap is on the other side of the PCIe bus
+	weights = Buffer(device.Get(), dataBytes + embedBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+	upload = Buffer(device.Get(), dataBytes + embedBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
 	counted = Buffer(device.Get(), kSlots * 2u * sizeof(uint64_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
 	const D3D12_QUERY_HEAP_DESC qd{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kSlots * 2u, 0u };
 	const D3D12_DESCRIPTOR_HEAP_DESC hd{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSlots * kPasses * (kReads + kWrites), D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0u };
-	if (!scratch || !weights || !embedding || !upload || !counted || FAILED(device->CreateQueryHeap(&qd, IID_PPV_ARGS(&times))) || FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap))))
+	if (!scratch || !weights || !upload || !counted || FAILED(device->CreateQueryHeap(&qd, IID_PPV_ARGS(&times))) || FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap))))
 		return why = "out of video memory", false;
 	descriptor = device->GetDescriptorHandleIncrementSize(hd.Type);
 	scratch->SetName(L"dlssg-to-xefg own ray reconstruction, network");
@@ -558,11 +558,8 @@ bool Filter::Make(ID3D12Device* on, const Weights& w, uint32_t width, uint32_t h
 	if (FAILED(upload->Map(0u, &none, &mapped)))
 		return why = "out of memory", false;
 	std::memcpy(mapped, w.data.data(), w.data.size());
+	std::memcpy(static_cast<uint8_t*>(mapped) + dataBytes, w.embed.data(), w.embed.size() * sizeof(float));
 	upload->Unmap(0u, nullptr);
-	if (FAILED(embedding->Map(0u, &none, &mapped)))
-		return why = "out of memory", false;
-	std::memcpy(mapped, w.embed.data(), w.embed.size() * sizeof(float));
-	embedding->Unmap(0u, nullptr);
 	if (FAILED(counted->Map(0u, nullptr, reinterpret_cast<void**>(const_cast<uint64_t**>(&ticks)))))
 		return why = "out of memory", false;
 	const D3D12_COMMAND_QUEUE_DESC cq{ D3D12_COMMAND_LIST_TYPE_DIRECT };
@@ -606,7 +603,6 @@ void Filter::Begin(ID3D12GraphicsCommandList* list, const Pipelines& pipelines, 
 	list->SetDescriptorHeaps(1u, heaps);
 	list->SetComputeRootSignature(pipelines.frame.Get());
 	list->SetComputeRoot32BitConstants(0u, bytes / 4u, constants, 0u);
-	list->SetComputeRootConstantBufferView(2u, embedding->GetGPUVirtualAddress());
 	list->SetComputeRootUnorderedAccessView(3u, scratch->GetGPUVirtualAddress());
 }
 
@@ -774,9 +770,9 @@ void Filter::Run(ID3D12GraphicsCommandList* list, const Pipelines& pipelines, co
 	used[slot] = f.waves < 0 ? static_cast<int>(waves) : -1;
 	if (pictures == 0u)
 	{
-		list->CopyBufferRegion(weights.Get(), 0u, upload.Get(), 0u, dataBytes);
+		list->CopyBufferRegion(weights.Get(), 0u, upload.Get(), 0u, upload->GetDesc().Width);
 		D3D12_RESOURCE_BARRIER b{};
-		b.Transition = { weights.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST, kRead };
+		b.Transition = { weights.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST, kRead | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER };
 		list->ResourceBarrier(1u, &b);
 	}
 	else if (pictures == kSlots)
@@ -791,6 +787,7 @@ void Filter::Run(ID3D12GraphicsCommandList* list, const Pipelines& pipelines, co
 	const auto features = [&](uint32_t level) { return base + network->tensors[network->features[level]].at; };
 
 	Begin(list, pipelines, &c, sizeof(c));
+	list->SetComputeRootConstantBufferView(2u, weights->GetGPUVirtualAddress() + dataBytes);
 	To(list, { Bins, Guide, depthNow }, kWrite);
 	Go(list, pipelines, kBins, { { t.color } }, { Own(Bins) }, static_cast<uint32_t>(c.bins[0]), static_cast<uint32_t>(c.bins[1]));
 	Go(list, pipelines, kGuide, { { t.depth }, { t.motion }, Own(depthBefore) }, { Own(Guide), Own(depthNow) }, f.width, f.height);

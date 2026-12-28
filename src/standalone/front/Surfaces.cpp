@@ -23,7 +23,7 @@ namespace xemfg_standalone::surfaces
 namespace
 {
 constexpr uint32_t kTurnsHere = 3u; // Direct3D 11: what one is drawn into while the ones before are read
-constexpr uint64_t kWantedMs = 1000u, kKnownMs = 2000u, kParkedMs = 3000u;
+constexpr uint64_t kWantedMs = 5000u, kKnownMs = 6000u, kParkedMs = 5000u; // a loading game may take seconds from one picture to the next
 
 std::atomic<bool> gOn{ false };
 std::atomic<uint64_t> gUntil{ 0u }; // GetTickCount64(): so long they're wanted

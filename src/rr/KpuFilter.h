@@ -198,7 +198,7 @@ private:
 
 	Microsoft::WRL::ComPtr<ID3D12Device> device;
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;
-	Microsoft::WRL::ComPtr<ID3D12Resource> texture[kTextures], scratch, weights, embedding, upload, counted;
+	Microsoft::WRL::ComPtr<ID3D12Resource> texture[kTextures], scratch, weights, upload, counted; // behind the weights is the embedding, from dataBytes on
 	Microsoft::WRL::ComPtr<ID3D12QueryHeap> times;
 	D3D12_RESOURCE_STATES state[kTextures]{};
 	std::unique_ptr<Network> network;
