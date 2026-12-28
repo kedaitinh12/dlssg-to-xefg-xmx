@@ -131,7 +131,7 @@ private:
 					says[t] = bits(c[0] - 63.75) | bits(c[1]) << 3 | bits(c[2]) << 6;
 				}
 				if (says[0] != says[1])
-					if (std::FILE* r = _wfopen(L"race.txt", L"a"))
+					if (std::FILE* r = nullptr; _wfopen_s(&r, L"race.txt", L"a") == 0 && r)
 					{
 						std::fprintf(r, "the host has %d and %d\n", says[0], says[1]);
 						std::fclose(r);
