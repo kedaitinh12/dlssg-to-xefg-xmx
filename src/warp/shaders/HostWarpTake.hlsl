@@ -11,7 +11,9 @@ Texture2D<float4> Interface : register(t4);
 Texture2D<float> Depth : register(t5);
 Texture2D<uint> DepthBits : register(t6); // where the game gives the bits of its floats. The one of the two that isn't there reads as 0
 SamplerState Linear : register(s0);
-RWTexture2D<float4> Kept : register(u0); // motion in pixels of the picture; how much stands still, -1: can't be told; 0: that is certain, -1: it is near. For WarpHold.hlsl
+// Motion in pixels of the picture; how much stands still, -1: can't be told; 0: that is certain, -1: it is near, 0.25: certain, and it went as the motion
+// has it. For WarpHold.hlsl
+RWTexture2D<float4> Kept : register(u0);
 RWBuffer<float4> Places : register(u1);  // the same at 32 x 18 places
 cbuffer Constants : register(b0)
 {
@@ -38,8 +40,21 @@ void main(uint2 id : SV_DispatchThreadID)
     const float2 middle = (float2(id) + 0.5) / float2(size);
     const float2 v = Motion.Load(int3(motionBase + min(uint2(middle * float2(motionSize)), motionSize - 1), 0)) * motionScale;
     const int2 corner = int2(id * picture / size), last = int2(picture) - 1;
-    float still = 0.0, guessed = 0.0;
+    float still = 0.0, guessed = 0.0, looks = -1.0;
     int i;
+    if (hasBefore != 0 && all(isfinite(v)) && dot(v, v) > 1.5 * 1.5)
+    {
+        float same = 0.0, moved = 0.0;
+        [unroll] for (i = 0; i < 4; ++i)
+        {
+            const int3 p = int3(min(corner + int2(i & 1, i >> 1), last), 0);
+            const float3 now = Now.Load(p);
+            same += Apart(now, Before.Load(p));
+            moved += Apart(now, Before.SampleLevel(Linear, (float2(p.xy) + 0.5 + v) / float2(picture), 0));
+        }
+        if (same + moved > 0.08)
+            looks = 1.0 - smoothstep(0.1, 0.35, same / (same + moved));
+    }
     if (hasScene + hasInterface != 0)
     {
         [unroll] for (i = 0; i < 4; ++i)
@@ -50,24 +65,13 @@ void main(uint2 id : SV_DispatchThreadID)
             if (hasInterface != 0 && Interface.Load(p).a > 0.02)
                 still = 1.0;
         }
+        if (still == 0.0 && looks >= 0.0 && looks < 0.5)
+            guessed = 0.25;
     }
     else
     {
-        still = -1.0;
+        still = looks;
         guessed = 1.0;
-        if (hasBefore != 0 && all(isfinite(v)) && dot(v, v) > 1.5 * 1.5)
-        {
-            float same = 0.0, moved = 0.0;
-            [unroll] for (i = 0; i < 4; ++i)
-            {
-                const int3 p = int3(min(corner + int2(i & 1, i >> 1), last), 0);
-                const float3 now = Now.Load(p);
-                same += Apart(now, Before.Load(p));
-                moved += Apart(now, Before.SampleLevel(Linear, (float2(p.xy) + 0.5 + v) / float2(picture), 0));
-            }
-            if (same + moved > 0.08)
-                still = 1.0 - smoothstep(0.1, 0.35, same / (same + moved));
-        }
     }
     if (any(nearer != 0.0))
     {

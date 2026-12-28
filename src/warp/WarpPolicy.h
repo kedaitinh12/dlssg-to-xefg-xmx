@@ -390,6 +390,8 @@ public:
 	{
 		if (!turn.known)
 			return;
+		if (Unsure(samples, turn, focal))
+			return;
 		for (uint32_t i = 0u; i < kCells; ++i)
 		{
 			const MotionSample& s = samples[i];
@@ -397,7 +399,7 @@ public:
 			const double moves = std::hypot(at.x - s.x, at.y - s.y); // if it turned with the view
 			if (!(moves > 1.5) || !std::isfinite(s.vx) || !std::isfinite(s.vy))
 				continue;
-			const bool now = std::hypot(s.vx, s.vy) < moves * 0.35 || (shown && shown[i] > 0.5f), turned = !now && std::hypot(at.x - s.x - s.vx, at.y - s.y - s.vy) < moves * 0.35;
+			const bool now = (std::min)(std::hypot(double{ s.vx }, double{ s.vy }), std::hypot(s.vx - sways.x, s.vy - sways.y)) < moves * 0.35 || (shown && shown[i] > 0.5f), turned = !now && std::hypot(at.x - s.x - s.vx, at.y - s.y - s.vy) < moves * 0.35;
 			const auto to = [&](float& what, bool on, float rate) { what += ((on ? 1.0f : 0.0f) - what) * rate * static_cast<float>((std::min)(moves / 4.0, 1.0)); };
 			to(still[i], now, now ? 0.2f : 0.3f);
 			if (now || turned)
@@ -407,6 +409,7 @@ public:
 	}
 
 	Cell At(uint32_t x, uint32_t y) const noexcept { return cells[y * kX + x]; }
+	Place Sway() const noexcept { return sways; } // how what is held moves by itself, in pixels to the picture before. 0, 0: it stands still
 	// Two bits for each, for WarpHold.hlsl
 	std::array<uint32_t, kCells / 16u> Packed() const noexcept
 	{
@@ -418,6 +421,54 @@ public:
 
 private:
 	using Mask = std::array<bool, kCells>;
+
+	// A weapon sways after the view. Where a turn begins and ends that is a good part of how the view moves, or more, and taken for something that
+	// doesn't stand still the weapon would be let go with the scene. All of it moves alike, though: as the middle one of its places. True: for a
+	// moment it goes as the scene does, as when the view turns back. Whether it is the scene by now is seen in one of the next pictures
+	bool Unsure(const std::array<MotionSample, kCells>& samples, const Turn& turn, double focal) noexcept
+	{
+		const Place last = sways;
+		sways = {};
+		const double slow = focal * 0.02; // 12 pixels with 720 lines, for the usual view
+		std::array<double, kCells> x, y;
+		size_t n = 0u, on = 0u;
+		Place goesOn{}; // of the places that go on as the weapon did: of a small one that is only some of them, once it has moved
+		for (uint32_t i = 0u; whole && i < kCells; ++i)
+			if (belongs[i] > 0.4f && (cells[i] == Cell::Held || cells[i] == Cell::Edge) && std::isfinite(samples[i].vx) && std::isfinite(samples[i].vy))
+			{
+				x[n] = samples[i].vx;
+				y[n++] = samples[i].vy;
+				if (std::hypot(x[n - 1u] - last.x, y[n - 1u] - last.y) < slow * 0.2)
+				{
+					goesOn.x += x[n - 1u];
+					goesOn.y += y[n - 1u];
+					++on;
+				}
+			}
+		if (n < 4u)
+			return false;
+		const auto middle = [n](std::array<double, kCells>& of) {
+			std::nth_element(of.begin(), of.begin() + static_cast<ptrdiff_t>(n / 2u), of.begin() + static_cast<ptrdiff_t>(n));
+			return of[n / 2u];
+		};
+		const Place by = on * 3u >= n ? Place{ goesOn.x / static_cast<double>(on), goesOn.y / static_cast<double>(on) } : Place{ middle(x), middle(y) };
+		const Place view = Turned({ 0.0, 0.0 }, turn.right, turn.down, focal);
+		const double moves = std::hypot(view.x, view.y);
+		if (std::hypot(by.x - view.x, by.y - view.y) > moves * 0.35)
+		{
+			sways = by;
+			unsure = 0u;
+			return false;
+		}
+		// The scene would be seen where it was from one picture to the next, with a jump in how its places move
+		if (moves < slow && std::hypot(by.x - last.x, by.y - last.y) < slow * 0.2 && unsure < 8u)
+		{
+			sways = by;
+			++unsure;
+			return true;
+		}
+		return false;
+	}
 	// Whether it is so for the place and its four neighbours, or for one of them. outside: what there is beyond the screen, next to each place
 	static Mask Around(const Mask& m, bool all, const Mask& outside) noexcept
 	{
@@ -495,6 +546,8 @@ private:
 
 	std::array<float, kCells> still{}, belongs{};
 	std::array<Cell, kCells> cells{};
+	Place sways{};
+	uint32_t unsure = 0u; // pictures in a row
 	bool whole = false;
 };
 
@@ -1124,11 +1177,27 @@ private:
 
 // ---- What a frame is drawn with ------------------------------------------------------------------------------------------------------------
 
+// The furthest that a frame is turned, in degrees. Past the usual one more and more of what comes in at an edge is in none of the game's pictures
+inline constexpr int kLeastTurn = 3, kUsualTurn = 7, kFurthestTurn = 25;
+inline constexpr int ClampedTurn(int degrees) noexcept { return degrees < kLeastTurn ? kLeastTurn : degrees > kFurthestTurn ? kFurthestTurn : degrees; }
+inline constexpr double Radians(double degrees) noexcept { return degrees * 0.017453292519943295; }
+
 struct WarpLimits
 {
-	double most = 0.12; // radians. More than that hasn't been drawn by anyone
+	double most = Radians(kUsualTurn);
 	double strength = 1.0;
 };
+
+// The most for a turn that goes the way of t. A narrow view (a scope) crosses the whole picture in a few degrees, so the middle of the picture never
+// goes further than a share of the width either: 0.16 with the usual limit, up to 0.4 with the furthest one. Down it is never more than 0.4 of the
+// height. WarpPicture.hlsli can't stretch what is left over more than that
+inline double MostOf(const Turn& t, int degrees, double width, double height, double focal) noexcept
+{
+	const double limit = ClampedTurn(degrees), all = std::hypot(t.right, t.down), least = 1e-9;
+	const double across = (0.16 + 0.24 * (std::max)(limit - kUsualTurn, 0.0) / (kFurthestTurn - kUsualTurn)) * width, down = 0.4 * height;
+	const double pixels = all > least ? (std::min)(across, down * all / (std::max)(std::fabs(t.down), least)) : across;
+	return (std::min)(Radians(limit), std::atan(pixels / (std::max)(focal, 1.0)));
+}
 
 inline Turn Limited(Turn t, const WarpLimits& limits) noexcept
 {

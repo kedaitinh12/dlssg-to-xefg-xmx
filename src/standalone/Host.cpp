@@ -184,6 +184,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 		s.gameTaa = s.gameTaa && _wcsicmp(mode, off) != 0;
 	s.warp = number(L"FrameWarp", s.warp) != 0;
 	s.warpStrength = number(L"WarpStrength", s.warpStrength);
+	s.warpMost = number(L"WarpMost", s.warpMost);
 	s.warpNear = number(L"WarpNear", s.warpNear);
 	s.measure = number(L"Measurements", s.measure) != 0;
 	s.measureFile = number(L"MeasurementsFile", s.measureFile) != 0;
@@ -213,7 +214,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		number(L"SsgiQuality", s.light.quality) && number(L"SsgiShow", s.light.show) && number(L"Ssr", s.light.mirrors) && number(L"SsrStrength", s.light.strength) &&
 		number(L"SsrBlur", s.light.blur) && number(L"SsgiRelief", s.light.relief) && number(L"SsgiNormals", s.light.own) &&
 		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE &&
-		WritePrivateProfileStringW(L"SceneFeed", L"GameTaa", s.gameTaa ? L"1" : L"0", ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpNear", s.warpNear) && number(L"WarpStrength", s.warpStrength);
+		WritePrivateProfileStringW(L"SceneFeed", L"GameTaa", s.gameTaa ? L"1" : L"0", ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpNear", s.warpNear) && number(L"WarpMost", s.warpMost) && number(L"WarpStrength", s.warpStrength);
 }
 
 double RefreshRate(HWND window) noexcept
@@ -2031,7 +2032,7 @@ private:
 		wait.Read(showQueue.Get(), showFence->GetCompletedValue());
 		wait.Begin(showList.Get(), turn);
 		ID3D12Resource* const straight = frame;
-		frame = warp.Draw(showList.Get(), turn, frame, share, GamesWindow(), now.warp && on && !menuOpen, now.warpStrength);
+		frame = warp.Draw(showList.Get(), turn, frame, share, GamesWindow(), now.warp && on && !menuOpen, now.warpStrength, now.warpMost);
 		const bool turned = frame != straight;
 		if (!waitTold && turned && ++turnedFrames >= 600u && wait.Usual() >= 0.0)
 		{

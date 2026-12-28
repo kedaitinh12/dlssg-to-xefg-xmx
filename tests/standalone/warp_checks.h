@@ -258,7 +258,7 @@ inline Near HoldNear(Bench& bench, double limit, bool bits, bool bare)
 		bits ? nullptr : load(kMapWidth, kMapHeight, DXGI_FORMAT_R32_FLOAT, 4u, depth.data()), bits ? load(kMapWidth, kMapHeight, DXGI_FORMAT_R32_UINT, 4u, depth.data()) : nullptr };
 	constexpr DXGI_FORMAT formats[7] = { DXGI_FORMAT_R32G32_FLOAT, kColor, kColor, kColor, kColor, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_UINT };
 	ID3D12Resource* const kept = texture(kMapWidth, kMapHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, uav, kWrite);
-	ID3D12Resource* const held = texture(kMapWidth, kMapHeight, DXGI_FORMAT_R8_UNORM, uav, kWrite);
+	ID3D12Resource* const held = texture(kMapWidth, kMapHeight, DXGI_FORMAT_R8G8_UNORM, uav, kWrite);
 	ID3D12Resource* const wide = texture(kMapWidth, kMapHeight, DXGI_FORMAT_R8_UNORM, uav, kWrite);
 	ID3D12Resource* const old = load(kMapWidth, kMapHeight, DXGI_FORMAT_R32_FLOAT, 4u, nothing.data());
 	constexpr UINT kPlaces = 32u * 18u, kPitch = (kMapWidth + 255u) & ~255u;
@@ -276,7 +276,7 @@ inline Near HoldNear(Bench& bench, double limit, bool bits, bool bare)
 		return SUCCEEDED(bench.device->CreateComputePipelineState(&p, IID_PPV_ARGS(&out)));
 	};
 	if (!ok || !kept || !held || !wide || !old || !places || !back || FAILED(bench.device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&heap))) ||
-		FAILED(xemfg_standalone::MakeRootSignature(bench.device.Get(), 22u, 7u, 2u, takeRoot)) || FAILED(xemfg_standalone::MakeRootSignature(bench.device.Get(), 50u, 3u, 2u, holdRoot)) ||
+		FAILED(xemfg_standalone::MakeRootSignature(bench.device.Get(), 22u, 7u, 2u, takeRoot)) || FAILED(xemfg_standalone::MakeRootSignature(bench.device.Get(), 52u, 3u, 2u, holdRoot)) ||
 		!pipeline(g_XemfgHostWarpTake, sizeof(g_XemfgHostWarpTake), takeRoot.Get(), takePso) || !pipeline(g_XemfgWarpHold, sizeof(g_XemfgWarpHold), holdRoot.Get(), holdPso))
 		return n;
 	const UINT size = bench.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -323,8 +323,9 @@ inline Near HoldNear(Bench& bench, double limit, bool bits, bool bare)
 		uint32_t learn, fresh, nearby;
 		std::array<uint32_t, 36u> cells;
 		Nearer nearer;
+		float sway[2];
 	} hold{ { kMapWidth, kMapHeight }, { static_cast<float>(kWidth), static_cast<float>(kHeight) }, { static_cast<float>(std::sin(turn)), static_cast<float>(std::cos(turn)), 0.0f, 1.0f },
-		static_cast<float>(Focal360()), 1u, 1u, nearer.scale != 0.0f ? 1u : 0u, {}, {} };
+		static_cast<float>(Focal360()), 1u, 1u, nearer.scale != 0.0f ? 1u : 0u, {}, {}, {} };
 	const auto run = [&](ID3D12RootSignature* root, ID3D12PipelineState* pso, UINT count, const void* constants, UINT views) {
 		auto at = heap->GetGPUDescriptorHandleForHeapStart();
 		at.ptr += UINT64{ views } * size;
@@ -357,6 +358,284 @@ inline Near HoldNear(Bench& bench, double limit, bool bits, bool bare)
 	return n;
 }
 
+// How a frame is stretched towards an edge that nothing is known behind: its colors rise from left to right (or down), so they say where each was taken from
+struct Stretched
+{
+	bool ran = false;
+	double middle = 0.0; // pixels that the picture's middle was turned by
+	int folded = 0;      // places that were taken from before the one beside them
+};
+inline Stretched Stretch(Bench& bench, const Turn& turn, bool down)
+{
+	const auto along = [down](UINT x, UINT y) { return down ? y : x; };
+	const UINT last = along(kWidth, kHeight) - 1u;
+	Image frame(size_t{ kWidth } * kHeight), wide(size_t{ kMapWidth } * kMapHeight), got;
+	for (UINT y = 0u; y < kHeight; ++y)
+		for (UINT x = 0u; x < kWidth; ++x)
+			frame[size_t{ y } * kWidth + x] = static_cast<BYTE>((along(x, y) * 255u + last / 2u) / last);
+	const PictureConstants c = ConstantsOf(kWidth, kHeight, Focal360(), turn, {}, 0.5, 0, 0);
+	Stretched s;
+	s.ran = Pass(bench, g_XemfgHostWarpDraw, sizeof(g_XemfgHostWarpDraw), &c, sizeof(c) / 4u, { { &frame, kWidth, kHeight, false }, { &wide, kMapWidth, kMapHeight, true },
+		{ &frame, kWidth, kHeight, false }, { &frame, kWidth, kHeight, false } }, 1u, false, nullptr, got);
+	if (!s.ran)
+		return s;
+	s.middle = got[size_t{ kHeight / 2u } * kWidth + kWidth / 2u] / 255.0 * last - along(kWidth / 2u, kHeight / 2u);
+	for (UINT y = 1u; y < kHeight; ++y)
+		for (UINT x = 1u; x < kWidth; ++x)
+			s.folded += got[size_t{ y } * kWidth + x] + 1 < got[(down ? size_t{ y } - 1u : size_t{ y }) * kWidth + (down ? x : x - 1u)];
+	return s;
+}
+
+// An axe in front of the scene that sways after a view that swings from side to side, over some pictures: HostWarpTake.hlsl, WarpHold.hlsl and
+// HostWarpDraw.hlsl, with the figure in between, as HostWarp.cpp runs them. Each picture is then turned further by six tenths of its own turn
+struct Axe
+{
+	bool ran = false;
+	int pictures = 0;
+	double scene = 0.0; // how much of the scene is held along with it, by its own size
+	double lost = 0.0;  // how much of it isn't held
+	double off = 0.0;   // how far the scene close beside it is from what it should be, of 255
+	std::string Say() const
+	{
+		char text[120];
+		std::snprintf(text, sizeof(text), "%.3f of the scene held with it, %.3f of it not held, %.1f of 255 off beside it", scene, lost, off);
+		return text;
+	}
+};
+// bare: the game has a picture without its interface, so that alone says what the interface is
+inline Axe Swing(Bench& bench, bool bare)
+{
+	constexpr DXGI_FORMAT kColor = DXGI_FORMAT_R8G8B8A8_UNORM;
+	constexpr UINT kPlaces = 32u * 18u, kMapPitch = (kMapWidth + 255u) & ~255u, kPitch = (kWidth * 4u + 255u) & ~255u;
+	const double focal = Focal360();
+	const auto axe = [](double x, double y) {
+		const double grip = 380.0 - (360.0 - y) * 0.12;
+		return (y > 165.0 && std::fabs(x - grip) < 7.0) || (y > 150.0 && y < 215.0 && x > 320.0 && x < grip + 3.0 && std::fabs(y - 182.5) < 12.5 + (grip - x) * 0.33);
+	};
+	const auto scene = [&](double x, double y, double yaw) {
+		const double across = std::atan(x / focal), u = (across + yaw) * focal, v = std::atan(y / focal * std::cos(across)) * focal;
+		return 0.45 + 0.13 * std::sin(u / 6.0) + 0.13 * std::cos(v / 8.0) + 0.1 * std::sin((u + v) / 21.0) + 0.08 * std::sin(u / 47.0 - v / 33.0);
+	};
+	const auto gray = [](double c) { return static_cast<uint32_t>(std::clamp(std::lround(c * 255.0), 0L, 255L)) * 0x010101u | 0xFF000000u; };
+
+	const auto uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+	const auto texture = [&](UINT w, UINT h, DXGI_FORMAT f, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES s) { return bench.Make(D3D12_HEAP_TYPE_DEFAULT, w, h, f, flags, s); };
+	const auto none = D3D12_RESOURCE_FLAG_NONE;
+	const ComPtr<ID3D12Resource> color[2] = { texture(kWidth, kHeight, kColor, none, kRead), texture(kWidth, kHeight, kColor, none, kRead) }, motion = texture(kMapWidth, kMapHeight, DXGI_FORMAT_R32G32_FLOAT, none, kRead),
+		kept = texture(kMapWidth, kMapHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, uav, kRead), held[2] = { texture(kMapWidth, kMapHeight, DXGI_FORMAT_R8G8_UNORM, uav, kRead), texture(kMapWidth, kMapHeight, DXGI_FORMAT_R8G8_UNORM, uav, kRead) },
+		wide = texture(kMapWidth, kMapHeight, DXGI_FORMAT_R8_UNORM, uav, kRead), shown = texture(kWidth, kHeight, kColor, uav, kWrite), places = bench.Make(D3D12_HEAP_TYPE_DEFAULT, 0, 0, DXGI_FORMAT_UNKNOWN, uav, kWrite, UINT64{ kPlaces } * 16u),
+		up = bench.Make(D3D12_HEAP_TYPE_UPLOAD, 0, 0, DXGI_FORMAT_UNKNOWN, none, D3D12_RESOURCE_STATE_GENERIC_READ, UINT64{ kPitch } * kHeight * 2u),
+		back = bench.Make(D3D12_HEAP_TYPE_READBACK, 0, 0, DXGI_FORMAT_UNKNOWN, none, D3D12_RESOURCE_STATE_COPY_DEST, UINT64{ kPitch } * kHeight * 2u);
+	ComPtr<ID3D12RootSignature> roots[3];
+	ComPtr<ID3D12PipelineState> passes[3];
+	const std::pair<const void*, size_t> code[3] = { { g_XemfgHostWarpTake, sizeof(g_XemfgHostWarpTake) }, { g_XemfgWarpHold, sizeof(g_XemfgWarpHold) }, { g_XemfgHostWarpDraw, sizeof(g_XemfgHostWarpDraw) } };
+	constexpr UINT counts[3][3] = { { 22u, 7u, 2u }, { 52u, 3u, 2u }, { 24u, 4u, 1u } };
+	Axe a;
+	for (int i = 0; i < 3; ++i)
+	{
+		D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
+		if (FAILED(xemfg_standalone::MakeRootSignature(bench.device.Get(), counts[i][0], counts[i][1], counts[i][2], roots[i])))
+			return a;
+		p.pRootSignature = roots[i].Get();
+		p.CS = { code[i].first, code[i].second };
+		if (FAILED(bench.device->CreateComputePipelineState(&p, IID_PPV_ARGS(&passes[i]))))
+			return a;
+	}
+	ComPtr<ID3D12DescriptorHeap> heap;
+	const D3D12_DESCRIPTOR_HEAP_DESC h{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 19u, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
+	BYTE* rows = nullptr;
+	if (!color[0] || !color[1] || !motion || !kept || !held[0] || !held[1] || !wide || !shown || !places || !up || !back || FAILED(bench.device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&heap))) ||
+		FAILED(up->Map(0, nullptr, reinterpret_cast<void**>(&rows))))
+		return a;
+	const UINT size = bench.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	const auto see = [&](ID3D12Resource* t, DXGI_FORMAT f, UINT i) {
+		D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+		v.Format = f;
+		v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+		v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		v.Texture2D.MipLevels = 1;
+		auto at = heap->GetCPUDescriptorHandleForHeapStart();
+		at.ptr += SIZE_T{ i } * size;
+		bench.device->CreateShaderResourceView(t, &v, at);
+	};
+	const auto write = [&](ID3D12Resource* t, UINT i, const D3D12_UNORDERED_ACCESS_VIEW_DESC* v = nullptr) {
+		auto at = heap->GetCPUDescriptorHandleForHeapStart();
+		at.ptr += SIZE_T{ i } * size;
+		bench.device->CreateUnorderedAccessView(t, nullptr, v, at);
+	};
+	const auto turnTo = [&](ID3D12Resource* t, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+		const auto b = xemfg_standalone::Transition(t, before, after);
+		bench.list->ResourceBarrier(1, &b);
+	};
+	const auto run = [&](int i, const void* constants, UINT views, UINT w, UINT height) {
+		ID3D12DescriptorHeap* heaps[] = { heap.Get() };
+		bench.list->SetDescriptorHeaps(1, heaps);
+		auto at = heap->GetGPUDescriptorHandleForHeapStart();
+		at.ptr += UINT64{ views } * size;
+		bench.list->SetComputeRootSignature(roots[i].Get());
+		bench.list->SetPipelineState(passes[i].Get());
+		bench.list->SetComputeRoot32BitConstants(0, counts[i][0], constants, 0);
+		bench.list->SetComputeRootDescriptorTable(1, at);
+		bench.list->Dispatch((w + 7u) / 8u, (height + 7u) / 8u, 1);
+	};
+	const auto place = [](ID3D12Resource* buffer, UINT64 offset, DXGI_FORMAT f, UINT w, UINT height, UINT pitch) {
+		D3D12_TEXTURE_COPY_LOCATION at{};
+		at.pResource = buffer;
+		at.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+		at.PlacedFootprint = { offset, { f, w, height, 1u, pitch } };
+		return at;
+	};
+	const auto whole = [](ID3D12Resource* t) {
+		D3D12_TEXTURE_COPY_LOCATION at{};
+		at.pResource = t;
+		return at;
+	};
+
+	Figure figure;
+	std::vector<uint8_t> weapon(size_t{ kWidth } * kHeight);
+	double yaw = 0.0, sway = 0.0;
+	for (int n = 0; n < 34; ++n)
+	{
+		const double by = n < 4 ? 0.0 : 22.0 * std::sin((n - 4) * 0.21) / focal, now = yaw + by, moved = n < 4 ? 0.0 : (-12.0 * std::sin((n - 4) * 0.21) - sway) * 0.35;
+		const Turn turn{ by, 0.0, true };
+		sway += moved;
+		for (UINT y = 0u; y < kHeight; ++y)
+			for (UINT x = 0u; x < kWidth; ++x)
+			{
+				const double px = x + 0.5 - kWidth * 0.5, py = y + 0.5 - kHeight * 0.5, ax = x + 0.5 - sway, ay = y + 0.5;
+				const bool on = weapon[size_t{ y } * kWidth + x] = axe(ax, ay);
+				const uint32_t c = gray(on ? 0.35 + 0.2 * std::sin(ax / 2.5) * std::cos(ay / 3.5) + 0.15 * std::sin((ax - ay) / 6.5) : scene(px, py, now));
+				std::memcpy(rows + size_t{ y } * kPitch + x * 4u, &c, 4u);
+				if ((x & 1u) == 0u || (y & 1u) == 0u)
+					continue;
+				const Place was = Turned({ px, py }, by, 0.0, focal);
+				const float v[2] = { static_cast<float>(on ? -moved : was.x - px), static_cast<float>(on ? 0.0 : was.y - py) };
+				std::memcpy(rows + size_t{ kPitch } * kHeight + size_t{ y / 2u } * kPitch + x / 2u * 8u, v, 8u);
+			}
+		ID3D12Resource *const is = color[n % 2].Get(), *const before = color[(n + 1) % 2].Get();
+		for (ID3D12Resource* const t : { is, motion.Get() })
+		{
+			turnTo(t, kRead, D3D12_RESOURCE_STATE_COPY_DEST);
+			const auto to = whole(t), from = t == is ? place(up.Get(), 0u, kColor, kWidth, kHeight, kPitch) : place(up.Get(), UINT64{ kPitch } * kHeight, DXGI_FORMAT_R32G32_FLOAT, kMapWidth, kMapHeight, kPitch);
+			bench.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+			turnTo(t, D3D12_RESOURCE_STATE_COPY_DEST, kRead);
+		}
+		// HostWarpTake.hlsl, and what the processor makes of its places
+		const struct
+		{
+			uint32_t size[2], grid[2], picture[2], motionBase[2], motionSize[2];
+			float motionScale[2];
+			uint32_t hasScene, hasInterface, hasBefore, unused, depthBase[2], depthSize[2];
+			Nearer nearer;
+		} take{ { kMapWidth, kMapHeight }, { 32u, 18u }, { kWidth, kHeight }, {}, { kMapWidth, kMapHeight }, { 1.0f, 1.0f }, bare ? 1u : 0u, 0u, n ? 1u : 0u, 0u, {}, { kMapWidth, kMapHeight }, {} };
+		see(motion.Get(), DXGI_FORMAT_R32G32_FLOAT, 0u);
+		see(is, kColor, 1u);
+		see(before, kColor, 2u);
+		see(bare ? is : nullptr, kColor, 3u); // there is no interface here
+		see(nullptr, kColor, 4u);
+		see(nullptr, DXGI_FORMAT_R32_FLOAT, 5u);
+		see(nullptr, DXGI_FORMAT_R32_UINT, 6u);
+		write(kept.Get(), 7u);
+		D3D12_UNORDERED_ACCESS_VIEW_DESC u{};
+		u.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+		u.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+		u.Buffer.NumElements = kPlaces;
+		write(places.Get(), 8u, &u);
+		turnTo(kept.Get(), kRead, kWrite);
+		run(0, &take, 0u, kMapWidth, kMapHeight);
+		turnTo(kept.Get(), kWrite, kRead);
+		turnTo(places.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		bench.list->CopyBufferRegion(back.Get(), 0u, places.Get(), 0u, UINT64{ kPlaces } * 16u);
+		turnTo(places.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kWrite);
+		const float* data = nullptr;
+		if (!bench.Run() || FAILED(back->Map(0, nullptr, reinterpret_cast<void**>(const_cast<float**>(&data)))))
+			return a;
+		std::array<MotionSample, kPlaces> samples{};
+		std::array<float, kPlaces> stands{};
+		for (UINT i = 0u; i < kPlaces; ++i)
+		{
+			const UINT x = (i % 32u * 2u + 1u) * kMapWidth / 64u, y = (i / 32u * 2u + 1u) * kMapHeight / 36u;
+			samples[i] = { static_cast<float>(x * 2u + 1u) - kWidth * 0.5f, static_cast<float>(y * 2u + 1u) - kHeight * 0.5f, data[i * 4u], data[i * 4u + 1u] };
+			stands[i] = data[i * 4u + 3u] > 0.0f ? data[i * 4u + 2u] : -1.0f;
+		}
+		back->Unmap(0, nullptr);
+		if (n)
+			figure.Learn(samples, stands.data(), turn, focal);
+
+		const struct
+		{
+			uint32_t size[2];
+			float picture[2], turn[4], focal;
+			uint32_t learn, fresh, nearby;
+			std::array<uint32_t, 36u> cells;
+			Nearer nearer;
+			float sway[2];
+		} hold{ { kMapWidth, kMapHeight }, { static_cast<float>(kWidth), static_cast<float>(kHeight) }, { static_cast<float>(std::sin(by)), static_cast<float>(std::cos(by)), 0.0f, 1.0f }, static_cast<float>(focal), n ? 1u : 0u,
+			n ? 0u : 1u, 0u, figure.Packed(), {}, { static_cast<float>(figure.Sway().x), static_cast<float>(figure.Sway().y) } };
+		see(kept.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 9u);
+		see(held[n % 2].Get(), DXGI_FORMAT_R8G8_UNORM, 10u);
+		see(nullptr, DXGI_FORMAT_R32_FLOAT, 11u);
+		write(held[(n + 1) % 2].Get(), 12u);
+		write(wide.Get(), 13u);
+		turnTo(held[(n + 1) % 2].Get(), kRead, kWrite);
+		turnTo(wide.Get(), kRead, kWrite);
+		run(1, &hold, 9u, kMapWidth, kMapHeight);
+		turnTo(held[(n + 1) % 2].Get(), kWrite, kRead);
+		turnTo(wide.Get(), kWrite, kRead);
+
+		const Turn on{ by * 0.6, 0.0, true };
+		const PictureConstants c = ConstantsOf(kWidth, kHeight, focal, on, turn, 1.0, 1, 1); // the game's own picture is shown: the one before is behind it
+		see(is, kColor, 14u);
+		see(wide.Get(), DXGI_FORMAT_R8_UNORM, 15u);
+		see(is, kColor, 16u);
+		see(before, kColor, 17u);
+		write(shown.Get(), 18u);
+		run(2, &c, 14u, kWidth, kHeight);
+		turnTo(shown.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		turnTo(wide.Get(), kRead, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		const auto from = whole(shown.Get()), map = whole(wide.Get()), to = place(back.Get(), 0u, kColor, kWidth, kHeight, kPitch), mapTo = place(back.Get(), UINT64{ kPitch } * kHeight, DXGI_FORMAT_R8_UNORM, kMapWidth, kMapHeight, kMapPitch);
+		bench.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+		bench.list->CopyTextureRegion(&mapTo, 0, 0, 0, &map, nullptr);
+		turnTo(shown.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kWrite);
+		turnTo(wide.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kRead);
+		const BYTE* got = nullptr;
+		if (!bench.Run() || FAILED(back->Map(0, nullptr, reinterpret_cast<void**>(const_cast<BYTE**>(&got)))))
+			return a;
+		if (n > 8 && std::fabs(by) * focal > 3.0)
+		{
+			int area = 0, lost = 0, along = 0, beside = 0;
+			double off = 0.0;
+			for (UINT y = 100u; y < 350u; ++y)
+				for (UINT x = 150u; x < 500u; ++x)
+				{
+					const bool is1 = weapon[size_t{ y } * kWidth + x] != 0, keeps = got[size_t{ kPitch } * kHeight + size_t{ y / 2u } * kMapPitch + x / 2u] > 127;
+					area += is1;
+					lost += is1 && !keeps;
+					along += !is1 && keeps;
+					bool close = false;
+					for (int j = -12; !is1 && !close && j <= 12; j += 3)
+						for (int i = -12; !close && i <= 12; i += 3)
+							close = weapon[static_cast<size_t>(std::clamp(static_cast<int>(y) + j, 0, static_cast<int>(kHeight) - 1)) * kWidth + static_cast<size_t>(static_cast<int>(x) + i)] != 0;
+					if (!close)
+						continue;
+					++beside;
+					off += std::abs(static_cast<int>(got[size_t{ y } * kPitch + x * 4u]) - static_cast<int>(gray(scene(x + 0.5 - kWidth * 0.5, y + 0.5 - kHeight * 0.5, now + on.right)) & 255u));
+				}
+			a.scene += static_cast<double>(along) / area;
+			a.lost += static_cast<double>(lost) / area;
+			a.off += off / beside;
+			++a.pictures;
+		}
+		back->Unmap(0, nullptr);
+		yaw = now;
+	}
+	up->Unmap(0, nullptr);
+	a.ran = a.pictures > 15;
+	for (double* const of : { &a.scene, &a.lost, &a.off })
+		*of /= (std::max)(a.pictures, 1);
+	return a;
+}
+
 inline void Run()
 {
 	Bench bench;
@@ -374,6 +653,29 @@ inline void Run()
 	// The view turned back: the older one has it. And further than either has: only what they lack is stretched
 	const Shown back = Turn2(bench, { -0.06, 0.0, true }, 0.75, turn, 1, 1, false), partly = Turn2(bench, { 0.03, 0.0, true }, 0.25, turn, 1, 1, false);
 	Check("Frame Warp: the older picture has it when the view turns back", back.ran && back.strip < 2.0 && back.worst < 12, back.Say());
+	// The further it may be turned, the further the middle gets, up to the furthest that there is, and nothing is folded over
+	for (const bool down : { false, true })
+	{
+		bool ran = true, further = true;
+		int folded = 0;
+		double before = 0.0, least = 1.0;
+		std::string all;
+		for (const int degrees : { 3, 7, 11, 15, 20, 25 })
+		{
+			const Turn way{ down ? 0.0 : 1.0, down ? 1.0 : 0.0, true };
+			const double by = MostOf(way, degrees, kWidth, kHeight, Focal360()), asked = std::tan(by) * Focal360();
+			const Stretched s = Stretch(bench, { way.right * by, way.down * by, true }, down);
+			ran = ran && s.ran;
+			further = further && s.middle > before + 5.0;
+			before = s.middle;
+			least = (std::min)(least, s.middle / asked);
+			folded += s.folded;
+			char text[48];
+			std::snprintf(text, sizeof(text), "%s%.0f of %.0f", all.empty() ? "" : ", ", s.middle, asked);
+			all += text;
+		}
+		Check(down ? "Frame Warp: down, a larger limit turns the middle further and folds nothing" : "Frame Warp: a larger limit turns the middle further and folds nothing", ran && further && least > 0.8 && folded == 0, all + " pixels, " + std::to_string(folded) + " folded");
+	}
 	Check("Frame Warp: only what neither has is stretched", partly.ran && partly.strip < none.strip * 0.75 && partly.rest <= none.rest + 0.1, partly.Say());
 
 	// WarpHold.hlsl: cells that are held, that aren't and that are sooner, over places that say nothing or the opposite themselves
@@ -386,7 +688,8 @@ inline void Run()
 		uint32_t learn, fresh, nearby;
 		std::array<uint32_t, 36u> cells;
 		Nearer nearer;
-	} c{ { kMapWidth, kMapHeight }, { static_cast<float>(kWidth), static_cast<float>(kHeight) }, { 0.0f, 1.0f, 0.0f, 1.0f }, static_cast<float>(Focal360()), 0u, 0u, 0u, {}, {} };
+		float sway[2];
+	} c{ { kMapWidth, kMapHeight }, { static_cast<float>(kWidth), static_cast<float>(kHeight) }, { 0.0f, 1.0f, 0.0f, 1.0f }, static_cast<float>(Focal360()), 0u, 0u, 0u, {}, {}, {} };
 	const auto cell = [&](uint32_t x, uint32_t y, uint32_t what) { c.cells[(y * 32u + x) / 16u] |= what << ((y * 32u + x) % 16u * 2u); };
 	for (uint32_t y = 4u; y < 14u; ++y)
 		for (uint32_t x = 0u; x < 4u; ++x)
@@ -407,6 +710,10 @@ inline void Run()
 	const auto held3 = [](const Near& n) { return n.ran && n.weapon > 250 && n.limit > 118 && n.limit < 137 && n.scene < 5; };
 	Check("Frame Warp: what is nearer than the limit is held, and nothing without one", off.ran && off.weapon < 5 && off.limit < 5 && off.scene < 5 && held3(is) && held3(bits), off.Say() + "; " + is.Say() + "; as integers " + bits.Say());
 	Check("Frame Warp: beside an interface that is known", held3(known) && known.sign > 250 && less.ran && less.weapon < 5 && less.limit < 5 && less.sign > 250, known.Say() + "; nearer than anything " + less.Say());
+	// Before the weapon's own sway counted it was 0.24, 0.30 and 13 of 255 here: a rim of the scene hung on, and the weapon went along with the view now and then
+	const Axe swings = Swing(bench, false), without = Swing(bench, true);
+	Check("Frame Warp: a weapon that sways keeps its edge in a quick turn", swings.ran && swings.scene < 0.17 && swings.lost < 0.1 && swings.off < 7.0, swings.Say());
+	Check("Frame Warp: and beside an interface that is known", without.ran && without.scene < 0.17 && without.lost < 0.1 && without.off < 7.0, without.Say());
 	upscale_checks::Messages(bench);
 }
 } // namespace warp_checks

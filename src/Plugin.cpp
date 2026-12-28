@@ -2560,6 +2560,16 @@ namespace
 							items[i] = kNames[i].c_str();
 						return items;
 					}();
+					int32_t most = Plugin::options.hostWarpMost.load(std::memory_order_relaxed);
+					if (api->SliderInt("A frame is turned by at most", &most, xemfg_warp::kLeastTurn, xemfg_warp::kFurthestTurn, "%d degrees"))
+						Plugin::options.hostWarpMost.store(xemfg_warp::ClampedTurn(most), std::memory_order_relaxed);
+					if (api->ItemDeactivatedAfterEdit())
+					{
+						api->SetInt(self, "HostWarpMost", Plugin::options.hostWarpMost.load(std::memory_order_relaxed));
+						NotifySettingChanged(NoticeKind::LiveSaved, "Frame Warp, the furthest turn");
+					}
+					HelpMarker("In a quick turn a frame would have to be turned further than there is picture for. More follows the hand closer then, and shows more of\n"
+							   "the edge that the turn goes to stretched, as the game hasn't drawn that yet. 7 is the usual one. Slow turns are the same with every one.");
 					const int limit = Plugin::options.hostWarpNear.load(std::memory_order_relaxed);
 					int32_t at = static_cast<int32_t>(std::lower_bound(kLimits.begin(), kLimits.end() - 1, limit) - kLimits.begin());
 					if (api->Combo("What is nearer than this stays still", &at, kItems.data(), static_cast<int32_t>(kItems.size()), nullptr))
@@ -3089,7 +3099,7 @@ namespace
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -3125,6 +3135,7 @@ namespace
 			Plugin::options.opticalCompose = false;
 			Plugin::options.opticalComposeD3d12 = false;
 			Plugin::options.hostFrameWarp = false;
+			Plugin::options.hostWarpMost = xemfg_warp::kUsualTurn;
 			Plugin::options.hostWarpNear = 0;
 			Plugin::options.hostPacingYields = false;
 			Plugin::options.hostSteadyFrameTime = false;
@@ -3975,6 +3986,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.hostPacingMode.store(std::clamp(getIntSetting("HostPacingMode", 0), 0, 1), std::memory_order_relaxed);
 	Plugin::options.nvFlipMeteringMode.store(std::clamp(getIntSetting("HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
 	Plugin::options.hostFrameWarp = getBoolSetting("HostFrameWarp", false);
+	Plugin::options.hostWarpMost = xemfg_warp::ClampedTurn(getIntSetting("HostWarpMost", xemfg_warp::kUsualTurn));
 	Plugin::options.hostWarpNear = xemfg_warp::ClampedNear(getIntSetting("HostWarpNear", 0));
 	Plugin::options.hostPacingYields = getBoolSetting("HostPacingYields", false);
 	Plugin::options.hostSteadyFrameTime = getBoolSetting("HostSteadyFrameTime", false);

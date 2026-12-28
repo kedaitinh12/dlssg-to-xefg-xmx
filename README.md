@@ -343,10 +343,14 @@ has next to none of the game's and of frame generation's delay then. It is off u
 - The interface stays in place where the game gives XeFG a picture without it, or the interface by itself. Without those, what stands still on
   the screen while the view turns is taken for it.
 - A hero seen from behind, a weapon or a wheel is held as a whole or turned as a whole, by how much of it stands still, so that it isn't torn.
+  A weapon that sways after the view stays held by its own movement, also where the view turns back. The scene close beside it turns with the rest, and
+  what comes out from behind it is taken from the game's picture before, where that shows it.
 - **What is nearer than this stays still** (`HostWarpNear`, in hundredths, off at first) is for a weapon or hands that sway as the view turns, which
   can't be told from the scene by that. It goes by the game's depth and is in the game's own unit: 0.75 is a good start where that is a meter, as in
   most engines, and 75 in Unreal Engine, where it is a centimeter. A wall that is as near stays still as well. The tab says where the game's picture
   begins, or that the game doesn't say how far away things are.
+- **A frame is turned by at most** (`HostWarpMost`, 3 to 25 degrees, 7 at first) is for quick turns. With more the view follows a flick closer, and
+  more of the edge that it goes to is stretched, as the game hasn't drawn that yet. Slow turns are the same with every one. Untried in games so far.
 - It pauses while there is a cursor. In a quick turn, what comes into the view at an edge is taken from the game's own
   pictures before and behind the frame. Only what neither has is stretched, and what is missing of the turn beyond that is made up for less and less
   instead of stopping at once.

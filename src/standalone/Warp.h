@@ -47,7 +47,7 @@ public:
 	// Into the list that shows a frame: returns what to show instead, which is in COMMON like the frame is. share: where the frame is between
 	// the two pictures, 1 is the newer one. slot: of the lists that the graphics card may have at once, under kSlots
 	static constexpr uint32_t kSlots = 4u;
-	ID3D12Resource* Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D12Resource* frame, double share, HWND window, bool wanted, int strength) noexcept;
+	ID3D12Resource* Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D12Resource* frame, double share, HWND window, bool wanted, int strength, int most) noexcept;
 	void Stop() noexcept;
 
 	const xemfg_warp::Turn& Last() const noexcept { return last; } // what the last frame was turned by

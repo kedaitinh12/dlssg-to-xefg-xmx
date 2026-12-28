@@ -21,14 +21,15 @@ cbuffer Constants : register(b0)
 bool Inside(float2 at) { return all(at >= 0.5) && all(at <= size - 0.5); }
 float Held(float2 at) { return all(at >= 0.0) && all(at <= size) ? smoothstep(0.35, 0.65, Wide.SampleLevel(Linear, at / size, 0)) : 0.0; }
 
-// What the game's own pictures have at a place of the frame, or past its edge. a = 0: nothing, or the interface is there
-float4 Real(float2 at)
+// What the game's own pictures have at a place of the frame, or past its edge. a = 0: nothing, or the interface is there. hidden: the place is behind
+// what is held, and a picture without the interface still has a weapon
+float4 Real(float2 at, bool hidden)
 {
     const float2 p = at - size * 0.5;
     const float2 a = Turned(p, toNewer, focal) + size * 0.5, b = Turned(p, toOlder, focal) + size * 0.5;
-    if (real.x != 0.0 && Inside(a) && (real.x > 1.5 || Held(a) < 0.5))
+    if (real.x != 0.0 && Inside(a) && ((real.x > 1.5 && !hidden) || Held(a) < 0.5))
         return float4(Newer.SampleLevel(Linear, a / size, 0).rgb, 1.0);
-    if (real.y != 0.0 && Inside(b) && (real.y > 1.5 || Held(b) < 0.5))
+    if (real.y != 0.0 && Inside(b) && ((real.y > 1.5 && !hidden) || Held(b) < 0.5))
         return float4(Older.SampleLevel(Linear, b / size, 0).rgb, 1.0);
     return 0.0;
 }
@@ -56,15 +57,19 @@ float4 Picture(float2 at)
     float2 s = Turned(p, turn, focal) - p;
 
     // Beyond the frame's edge there is what the game's own pictures have. Where that ends as well there is no picture: towards it the frame is
-    // stretched instead, more and more of it over a strip that is wide enough for nothing to be folded over
+    // stretched instead, more and more of it over a strip that is wide enough for nothing to be folded over. The strip never takes much more than
+    // half of the picture: with a wider one the middle would be turned less the further the view turns
     const float2 room = s > 0.0 ? size - at : at, lacks = max(abs(s) - (s > 0.0 ? beyond.zw : beyond.xy), 0.0);
-    s -= sign(s) * lacks * (1.0 - smoothstep(0.0, 1.0, room / max(lacks * 4.0, size * 0.12)));
+    s -= sign(s) * lacks * (1.0 - smoothstep(0.0, 1.0, room / clamp(lacks * 4.0, size * 0.12, size * 0.64)));
 
     // What is held stays, and isn't taken for what is behind it either
     s *= 1.0 - Held(at);
     float4 color;
+    const float4 behind = dot(s, s) >= 1e-4 && Held(at + s) > 0.5 ? Real(at + s, true) : float4(0.0, 0.0, 0.0, 0.0); // it was seen a picture ago, beside it
     if (dot(s, s) < 1e-4)
         color = Frame.Load(int3(at, 0));
+    else if (behind.a > 0.5)
+        color = behind;
     else
     {
         float share = 1.0;
@@ -76,7 +81,7 @@ float4 Picture(float2 at)
         const float within = min(rim.x, rim.y); // the frame's last pixels go over into the picture
         if (within < 4.0)
         {
-            const float4 other = Real(from);
+            const float4 other = Real(from, false);
             color.rgb = lerp(color.rgb, other.rgb, other.a * saturate(1.0 - within / 4.0));
         }
     }

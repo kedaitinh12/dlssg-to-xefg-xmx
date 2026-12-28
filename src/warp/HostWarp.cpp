@@ -377,7 +377,7 @@ bool HostWarp::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT f) n
 		if (SUCCEEDED(hr)) hr = d->CreateComputePipelineState(&p, IID_PPV_ARGS(&out));
 	};
 	if (SUCCEEDED(hr)) hr = xemfg_standalone::MakeRootSignature(d, 22u, 7u, 2u, takeRoot);
-	if (SUCCEEDED(hr)) hr = xemfg_standalone::MakeRootSignature(d, 50u, 3u, 2u, holdRoot);
+	if (SUCCEEDED(hr)) hr = xemfg_standalone::MakeRootSignature(d, 52u, 3u, 2u, holdRoot);
 	if (SUCCEEDED(hr)) hr = xemfg_standalone::MakeRootSignature(d, 24u, 4u, 1u, drawRoot);
 	pipeline(g_XemfgHostWarpTake, sizeof(g_XemfgHostWarpTake), takeRoot.Get(), takePso);
 	pipeline(g_XemfgWarpHold, sizeof(g_XemfgWarpHold), holdRoot.Get(), holdPso);
@@ -398,7 +398,7 @@ bool HostWarp::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT f) n
 		if (SUCCEEDED(hr)) hr = MakeResource(d, xemfg_standalone::BufferDesc(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_NONE, kCommon, k.grid);
 	}
 	for (ComPtr<ID3D12Resource>& t : held)
-		texture(mapWidth, mapHeight, DXGI_FORMAT_R8_UNORM, kRead, t);
+		texture(mapWidth, mapHeight, DXGI_FORMAT_R8G8_UNORM, kRead, t);
 	texture(mapWidth, mapHeight, DXGI_FORMAT_R8_UNORM, kRead, wide);
 	texture(w, h, f, kWrite, shown);
 	const D3D12_COMMAND_LIST_TYPE type = queue->GetDesc().Type;
@@ -627,8 +627,10 @@ void HostWarp::Hold(ID3D12GraphicsCommandList* list, uint32_t at, Pair& p, bool 
 		uint32_t learn, fresh, nearby;
 		std::array<uint32_t, 36u> cells;
 		Nearer nearer; // of a depth beside the motion, which is the standalone's way
-	} c{ { mapWidth, mapHeight }, { static_cast<float>(width), static_cast<float>(height) }, {}, static_cast<float>(Focal(height, p.fov)), learn ? 1u : 0u, fresh ? 1u : 0u, p.nearby ? 1u : 0u, figure.Packed(), {} };
-	static_assert(sizeof(Constants) == 200u);
+		float sway[2];
+	} c{ { mapWidth, mapHeight }, { static_cast<float>(width), static_cast<float>(height) }, {}, static_cast<float>(Focal(height, p.fov)), learn ? 1u : 0u, fresh ? 1u : 0u, p.nearby ? 1u : 0u, figure.Packed(), {},
+		{ static_cast<float>(figure.Sway().x), static_cast<float>(figure.Sway().y) } };
+	static_assert(sizeof(Constants) == 208u);
 	Turning(learn ? p.turn : Turn{}, c.turn);
 	ID3D12Resource* const before = held[turns % 2u].Get();
 	ID3D12Resource* const now = held[++turns % 2u].Get();
@@ -732,8 +734,9 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 		focal = Focal(height, p.fov);
 		WarpLimits limits;
 		limits.strength = part;
-		limits.most = (std::min)(limits.most, std::atan(0.16 * width / (std::max)(focal, 1.0)));
-		last = Limited(observed == p.id ? look.Missing(frame.share, now) : look.Ahead(p.before, p.at, frame.share, now), limits);
+		const Turn missing = observed == p.id ? look.Missing(frame.share, now) : look.Ahead(p.before, p.at, frame.share, now);
+		limits.most = MostOf(missing, Plugin::options.hostWarpMost.load(std::memory_order_relaxed), width, height, focal);
+		last = Limited(missing, limits);
 	}
 	state.store(heard ? (!known ? "Move the mouse or the right stick in the game: it is being found out how the view follows it" : resting ? resting : look.ByStick() ? "The frames are turned with the right stick" : "The frames are turned with the mouse") :
 		deaf.load(std::memory_order_acquire) || (hears && mouse.Error() != 0u) ? "The mouse can't be followed: XeMFG-Host.exe has to be beside this dll or in the folder \"standalone\"" : "Starting", std::memory_order_release);

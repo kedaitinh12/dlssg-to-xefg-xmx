@@ -175,6 +175,7 @@ namespace Plugin
 		std::atomic_bool hostSteadyFrameTime = false;
 		// Frame Warp on the host route (src/warp/HostWarp.h): each frame is turned to where the mouse points right before XeFG shows it
 		std::atomic_bool hostFrameWarp = false;
+		std::atomic_int hostWarpMost = 7; // HostWarpMost, degrees: kUsualTurn in src/warp/WarpPolicy.h
 		std::atomic_int hostWarpNear = 0; // HostWarpNear, kNearLimits in src/warp/WarpPolicy.h
 		// NVIDIA's DLSS in the game (src/ngx/nv_dlss.h): a newer dll beside this one, and the presets. 0: the game's
 		std::atomic_bool nvDlss = false, nvDlssDlls = true;

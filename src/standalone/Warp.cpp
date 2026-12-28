@@ -84,7 +84,7 @@ bool Warp::Pipelines(ID3D12Device* d) noexcept
 		return device->CreateComputePipelineState(&p, IID_PPV_ARGS(&out));
 	};
 	HRESULT hr = MakeRootSignature(d, 4u, 1u, 1u, gridRoot);
-	if (SUCCEEDED(hr)) hr = MakeRootSignature(d, 50u, 3u, 2u, holdRoot);
+	if (SUCCEEDED(hr)) hr = MakeRootSignature(d, 52u, 3u, 2u, holdRoot);
 	if (SUCCEEDED(hr)) hr = MakeRootSignature(d, 24u, 4u, 0u, drawRoot);
 	if (SUCCEEDED(hr)) hr = compute(g_XemfgWarpGrid, sizeof(g_XemfgWarpGrid), gridRoot.Get(), gridPso);
 	if (SUCCEEDED(hr)) hr = compute(g_XemfgWarpHold, sizeof(g_XemfgWarpHold), holdRoot.Get(), holdPso);
@@ -131,7 +131,7 @@ bool Warp::Prepare(ID3D12Device* d, const wchar_t* ini, bool ownProcess, uint32_
 		k.there = false;
 	}
 	for (auto& t : held)
-		texture(mw, mh, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kRead, t);
+		texture(mw, mh, DXGI_FORMAT_R8G8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kRead, t);
 	texture(mw, mh, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kSample, wide);
 	for (auto& t : copies)
 		texture(w, h, f, D3D12_RESOURCE_FLAG_NONE, kCommon, t);
@@ -267,8 +267,10 @@ void Warp::Learn(ID3D12GraphicsCommandList* list, uint32_t slot) noexcept
 		uint32_t learn, fresh, nearby;
 		std::array<uint32_t, 36u> cells;
 		xemfg_warp::Nearer nearer;
-	} c{ { motionWidth, motionHeight }, { static_cast<float>(width), static_cast<float>(height) }, {}, static_cast<float>(focal), learn ? 1u : 0u, fresh ? 1u : 0u, 0u, figure.Packed(), {} };
-	static_assert(sizeof(Constants) == 200u);
+		float sway[2];
+	} c{ { motionWidth, motionHeight }, { static_cast<float>(width), static_cast<float>(height) }, {}, static_cast<float>(focal), learn ? 1u : 0u, fresh ? 1u : 0u, 0u, figure.Packed(), {},
+		{ static_cast<float>(figure.Sway().x), static_cast<float>(figure.Sway().y) } };
+	static_assert(sizeof(Constants) == 208u);
 	Turning(seen, c.turn);
 	ID3D12Resource* const before = held[turns % 2u].Get();
 	ID3D12Resource* const now = held[++turns % 2u].Get();
@@ -306,7 +308,7 @@ void Warp::Learn(ID3D12GraphicsCommandList* list, uint32_t slot) noexcept
 	learn = fresh = false;
 }
 
-ID3D12Resource* Warp::Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D12Resource* frame, double share, HWND window, bool wanted, int strength) noexcept
+ID3D12Resource* Warp::Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D12Resource* frame, double share, HWND window, bool wanted, int strength, int most) noexcept
 {
 	last = {};
 	if (!ready.load(std::memory_order_acquire))
@@ -331,8 +333,9 @@ ID3D12Resource* Warp::Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D1
 		mouse.Read(look.mouse, look.stick);
 		xemfg_warp::WarpLimits limits;
 		limits.strength = part * strength / 100.0;
-		limits.most = (std::min)(limits.most, std::atan(0.16 * width / (std::max)(focal, 1.0)));
-		last = xemfg_warp::Limited(look.Missing(share, now), limits);
+		const xemfg_warp::Turn missing = look.Missing(share, now);
+		limits.most = xemfg_warp::MostOf(missing, most, width, height, focal);
+		last = xemfg_warp::Limited(missing, limits);
 	}
 	std::snprintf(state, sizeof(state), "%s", !mouse.Listening() ? (mouse.Error() ? "The mouse can't be followed: XeMFG-Host.exe has to be beside the standalone" : "Starting") :
 		!known ? "Move the mouse or the right stick in the game: it is being found out how the view follows it" : !looks ? "Paused while there is a cursor" : "");

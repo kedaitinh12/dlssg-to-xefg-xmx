@@ -426,6 +426,9 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	ImGui::BeginDisabled(!s.warp);
 	ImGui::SliderInt("Strength", &s.warpStrength, 10, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
 	Tip("Less leaves more of the delay and has less to stretch at the edges.");
+	ImGui::SliderInt("Turned by at most", &s.warpMost, xemfg_warp::kLeastTurn, xemfg_warp::kFurthestTurn, "%d degrees", ImGuiSliderFlags_AlwaysClamp);
+	Tip("In a quick turn a frame would have to be turned further than there is picture for. More follows the hand closer then, and shows more of the\n"
+		"edge that the turn goes to stretched, as the game hasn't drawn that yet. 7 is the usual one. Slow turns are the same with every one.");
 	{
 		constexpr auto& limits = xemfg_warp::kNearLimits;
 		const auto name = [](void*, int i) -> const char* {

@@ -435,7 +435,9 @@ int main(int argc, char**)
 				const Place was = Turned({ x, y }, turn.right, turn.down, focal);
 				const int does = stands(i % 32u, i / 32u); // 0: turns with the view, 1: stands still, 2: goes its own way
 				const float vx = does == 1 ? 0.0f : static_cast<float>(was.x - x), vy = does == 1 ? 0.0f : static_cast<float>(was.y - y);
-				s[i] = { static_cast<float>(x), static_cast<float>(y), does == 2 ? vx * 0.4f : vx, does == 2 ? vy + 14.0f : vy };
+				// An arm goes one way and a leg another
+				const float own = 12.0f + 4.0f * static_cast<float>(i % 5u), around = 2.4f * static_cast<float>(i % 7u);
+				s[i] = { static_cast<float>(x), static_cast<float>(y), does == 2 ? vx * 0.4f + own * std::cos(around) : vx, does == 2 ? vy + own * std::sin(around) : vy };
 			}
 			return s;
 		};
@@ -493,6 +495,38 @@ int main(int argc, char**)
 		for (int n = 0; n < 40; ++n)
 			shown.Learn(picture([](uint32_t, uint32_t) { return 0; }), pictures.data(), turn, focal);
 		CHECK(shown.At(16u, 12u) == Figure::Cell::Held);
+
+		// A weapon that sways after a view that swings from side to side, by a fifth of what the view does. It stays held where the view turns back and
+		// both move alike for a moment. And once it is put away, the scene in its place is let go
+		for (const float more : { 0.0f, 3.0f })
+		{
+			Figure held;
+			const auto swing = [&](int n, bool there) {
+				const auto by = [&](double at) { return 0.03 * std::sin(at * 0.21); };
+				const Turn t{ by(n), 0.0, true };
+				std::array<MotionSample, Figure::kCells> s{};
+				for (uint32_t i = 0u; i < Figure::kCells; ++i)
+				{
+					const double x = (i % 32u + 0.5) * 60.0 - 960.0, y = (static_cast<double>(i / 32u) + 0.5) * 60.0 - 540.0;
+					const Place was = Turned({ x, y }, t.right, t.down, focal);
+					const bool weapon = there && hero(i % 32u, i / 32u);
+					const auto sway = static_cast<float>(-0.2 * focal * by(n - 3.0)) - more * static_cast<float>(std::cos((n - 3.0) * 0.21));
+					s[i] = { static_cast<float>(x), static_cast<float>(y), weapon ? sway : static_cast<float>(was.x - x), weapon ? 0.0f : static_cast<float>(was.y - y) };
+				}
+				held.Learn(s, nullptr, t, focal);
+			};
+			bool always = true;
+			for (int n = 0; n < 150; ++n)
+			{
+				swing(n, true);
+				always = always && (n < 12 || held.At(16u, 12u) == Figure::Cell::Held);
+			}
+			CHECK(always);
+			int gone = 0;
+			for (int n = 150; n < 180 && held.At(16u, 12u) != Figure::Cell::AsItIs; ++n, ++gone)
+				swing(n, false);
+			CHECK(gone < 25);
+		}
 	}
 
 	// Players and games
@@ -847,20 +881,32 @@ int main(int argc, char**)
 
 	// What is drawn stays within what can be
 	{
-		// As it is up to 0.072, then less and less of it, without a corner anywhere and never as much as 0.12
+		// As it is up to six tenths of the most, then less and less of it, without a corner anywhere and never as much as that
+		const double most = WarpLimits{}.most;
+		CHECK(std::fabs(most - 0.1222) < 1e-4);
 		const Turn t = Limited({ 0.3, 0.4, true }, WarpLimits{});
-		CHECK(std::hypot(t.right, t.down) < 0.12 && std::hypot(t.right, t.down) > 0.1199 && std::fabs(t.down / t.right - 4.0 / 3.0) < 1e-9);
+		CHECK(std::hypot(t.right, t.down) < most && std::hypot(t.right, t.down) > most - 1e-4 && std::fabs(t.down / t.right - 4.0 / 3.0) < 1e-9);
 		double before = 0.0, slope = 1.0;
 		for (int i = 1; i <= 300; ++i)
 		{
 			const double asked = i * 0.001, is = Limited({ asked, 0.0, true }, WarpLimits{}).right, now = (is - before) / 0.001;
-			CHECK(is <= 0.12 && is >= before && now <= slope + 1e-9 && now > slope - 0.03);
-			CHECK(i > 72 || std::fabs(is - asked) < 1e-12);
+			CHECK(is <= most && is >= before && now <= slope + 1e-9 && now > slope - 0.03);
+			CHECK(i > 73 || std::fabs(is - asked) < 1e-12);
 			before = is;
 			slope = now;
 		}
 		CHECK(Limited({ 0.1, 0.0, true }, WarpLimits{ 0.0, 1.0 }).right == 0.0);
 		CHECK(!Limited({ NAN, 0.0, true }, WarpLimits{}).known);
+		// The setting: 7 degrees at first, 25 at most, and less where that would be too much of the picture
+		CHECK(ClampedTurn(0) == 3 && ClampedTurn(7) == 7 && ClampedTurn(90) == 25);
+		const double wide = Focal(1080.0, 1.03), scope = Focal(1080.0, 0.2); // 90 degrees across, and 20
+		const Turn right{ 0.5, 0.0, true }, down{ 0.0, -0.5, true }, both{ 0.3, 0.3, true };
+		CHECK(std::fabs(MostOf(right, 7, 1920.0, 1080.0, wide) - most) < 1e-12 && std::fabs(MostOf(right, 25, 1920.0, 1080.0, wide) - 0.4363) < 1e-4);
+		CHECK(std::fabs(std::tan(MostOf(right, 7, 1920.0, 1080.0, scope)) * scope - 0.16 * 1920.0) < 1e-6 && std::fabs(std::tan(MostOf(right, 25, 1920.0, 1080.0, scope)) * scope - 0.4 * 1920.0) < 1e-6);
+		CHECK(std::fabs(std::tan(MostOf(down, 25, 1920.0, 1080.0, scope)) * scope - 0.4 * 1080.0) < 1e-6 && std::fabs(std::tan(MostOf(both, 25, 1920.0, 1080.0, scope)) * scope - 0.4 * 1080.0 * std::sqrt(2.0)) < 1e-6);
+		for (int degrees = 4; degrees <= 25; ++degrees)
+			for (const Turn& way : { right, down, both, Turn{} })
+				CHECK(MostOf(way, degrees, 1920.0, 1080.0, wide) >= MostOf(way, degrees - 1, 1920.0, 1080.0, wide) && MostOf(way, degrees, 1920.0, 1080.0, scope) >= MostOf(way, degrees - 1, 1920.0, 1080.0, scope));
 		Fade f;
 		double share = 0.0;
 		for (int i = 0; i < 40; ++i)
