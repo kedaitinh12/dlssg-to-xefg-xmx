@@ -21,11 +21,14 @@
 //   2 last    1 x 1 to twice the channels, and 1 x 1 to the features of the finest level
 //   3 head    1 x 1 to the features of 2 x 2 pixels
 //   4 add     the coarser level, each pixel for 2 x 2, and the skip connection
+//   5 around  the bytes of 0x80 around a tensor of codes
+//
+// The tensors lie in one buffer, where one that isn't needed any more makes room for another. So all of them are written and read as the same kind.
 
-ByteAddressBuffer source : register(t0);
-ByteAddressBuffer other : register(t1); // add: the skip connection
-ByteAddressBuffer weights : register(t2);
 RWByteAddressBuffer result : register(u0);
+RWByteAddressBuffer source : register(u1);
+RWByteAddressBuffer other : register(u2); // add: the skip connection
+ByteAddressBuffer weights : register(t0);
 
 cbuffer Sizes : register(b0)
 {
@@ -284,5 +287,18 @@ void main(uint3 id : SV_DispatchThreadID)
     const uint coarse = codesAt(size / 2u, id.z, id.xy / 2u), at = codesAt(size, id.z, id.xy);
     [unroll] for (uint i = 0u; i < 2u; ++i)
         result.Store4(at + i * 16u, added(source.Load4(coarse + i * 16u) ^ 0x80808080u, other.Load4(at + i * 16u) ^ 0x80808080u) ^ 0x80808080u);
+}
+
+#elif KERNEL == 5
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    const uint wide = size.x + 2u, high = size.y + 2u;
+    if (id.x >= 2u * wide + 2u * high)
+        return;
+    const int2 at = id.x < 2u * wide ? int2(int(id.x % wide) - 1, id.x < wide ? -1 : int(size.y)) : int2(id.x - 2u * wide < high ? -1 : int(size.x), int((id.x - 2u * wide) % high) - 1);
+    const uint to = codesAt(size, id.y, at);
+    result.Store4(to, 0x80808080u);
+    result.Store4(to + 16u, 0x80808080u);
 }
 #endif

@@ -1,13 +1,14 @@
-# The network of the mod's own ray reconstruction (src/rr/KpuNet.hlsl): whether it gives on WARP what its reference gives, and own_rr.exe, which
-# tells how long it takes on a graphics card
+# The mod's own ray reconstruction (src/rr/KpuFilter.h): whether it gives on WARP what its reference gives, and own_rr.exe, which tells how long it takes
+# on a graphics card
 name: Own ray reconstruction
 
 on:
   push:
     branches: ["**"]
     paths:
-      - 'src/rr/KpuNet.hlsl'
+      - 'src/rr/Kpu*'
       - 'tests/own_rr/**'
+      - 'tools/BuildOwnRr.ps1'
       - '.github/workflows/own-rr.yml'
   workflow_dispatch:
 
@@ -38,46 +39,46 @@ jobs:
           Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\dxc.zip"
           Expand-Archive "$env:RUNNER_TEMP\dxc.zip" "$env:RUNNER_TEMP\dxc" -Force
           $dxc = (Get-ChildItem "$env:RUNNER_TEMP\dxc" -Recurse -Filter dxc.exe | Where-Object FullName -match "\\x64\\")[0].FullName
-          New-Item -ItemType Directory -Force own_rr | Out-Null
-          $kernels = [ordered]@{ conv = @("0"); mlp96pool = "1", "POOL", "CHANNELS=96"; mlp128pool = "1", "POOL", "CHANNELS=128"; mlp96 = "1", "CHANNELS=96"; mlp128 = "1", "CHANNELS=128"
-            last = "2", "CHANNELS=128"; head = @("3"); add = @("4") }
-          $all = foreach ($wave in "", "32", "64") {
-            foreach ($name in $kernels.Keys) {
-              $id = "g_$name" + $(if ($wave) { "_$wave" })
-              $defines = @("KERNEL=" + $kernels[$name][0]) + ($kernels[$name] | Select-Object -Skip 1) + $(if ($wave) { "WAVE=$wave" }) | ForEach-Object { "-D", $_ }
-              & $dxc -nologo -T $(if ($wave) { "cs_6_6" } else { "cs_6_4" }) -E main -O3 -HV 2021 -WX $defines -Vn $id -Fh "own_rr\$id.h" src\rr\KpuNet.hlsl
-              if ($LASTEXITCODE -ne 0) { throw "$id doesn't compile" }
-              "#include `"$id.h`""
-            }
-          }
-          $all | Set-Content own_rr\own_rr_shaders.h
-          Get-ChildItem own_rr\g_*.h | ForEach-Object { "{0,-22} {1,8}" -f $_.Name, $_.Length } | Write-Host
+          ./tools/BuildOwnRr.ps1 -Output t\own_rr -Dxc $dxc
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
-          cmd /c "call `"$vcvars`" && cl /nologo /O2 /MT /EHsc /std:c++20 /W4 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /I own_rr /Fo:own_rr\ tests\own_rr\own_rr.cpp /Fe:own_rr\own_rr.exe"
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /MT /EHsc /std:c++20 /W4 /D NOMINMAX /D WIN32_LEAN_AND_MEAN /D _CRT_SECURE_NO_WARNINGS /Fo:t\ tests\own_rr\own_rr.cpp src\rr\KpuFilter.cpp /Fe:t\own_rr.exe"
           if ($LASTEXITCODE -ne 0) { throw "own_rr.cpp doesn't build" }
 
-      # The weights are Intel's (Apache-2.0), as vk_oidn has them. They aren't in the repository
+      # vk_oidn's own scripts (Apache-2.0) work out what is right
       - name: What the reference gives
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $file = "own_rr\temporal.vkoidnw"
-          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/nvpro-samples/vk_oidn/v0.3.0/weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb.vkoidnw" -OutFile $file
-          if ((Get-FileHash $file).Hash -ne "04D286927109D9712413E4AAD5A9F0E276341A0069D142B1532CF030A2749BC1") { throw "Unexpected hash of the weights" }
+          $scripts = [ordered]@{ "kpunet_reference.py" = "DA29A122523F95AC7B2413C2901254E21B46BE21625567745F7BD7AAF6C485B6"
+            "gen_sequence.py" = "DA954847A4013D9C48C86108BC13E24AF3DB9C96073554BA3919DCEFC1C9A7DE" }
+          New-Item -ItemType Directory -Force vk_oidn | Out-Null
+          foreach ($name in $scripts.Keys) {
+            Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/nvpro-samples/vk_oidn/v0.3.0/tests/scripts/$name" -OutFile "vk_oidn\$name"
+            if ((Get-FileHash "vk_oidn\$name").Hash -ne $scripts[$name]) { throw "Unexpected hash of $name" }
+          }
           python -m pip install --quiet --disable-pip-version-check numpy
-          python tests\own_rr\reference.py $file own_rr\wanted.bin
+          python tests\own_rr\reference.py vk_oidn t\own_rr\temporal.vkoidnw wanted.bin
           if ($LASTEXITCODE -ne 0) { throw "reference.py failed" }
 
       - name: Check
         shell: pwsh
         run: |
-          own_rr\own_rr.exe -warp -check own_rr\wanted.bin
-          if ($LASTEXITCODE -ne 0) { throw "The features aren't the reference's" }
-          own_rr\own_rr.exe -warp -size 256 144 -runs 3
+          t\own_rr.exe -warp -check wanted.bin t\own_rr\temporal.vkoidnw
+          if ($LASTEXITCODE -ne 0) { throw "It doesn't give what the reference gives" }
+          t\own_rr.exe -warp -size 256 144 -runs 3
           if ($LASTEXITCODE -ne 0) { throw "own_rr.exe failed" }
+
+      - name: Check with the debug layer
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          t\own_rr.exe -warp -check wanted.bin t\own_rr\temporal.vkoidnw -debug
+          if ($LASTEXITCODE -ne 0) { throw "Failed with the debug layer" }
 
       - uses: actions/upload-artifact@v7
         with:
           name: own-rr-${{ github.run_number }}
-          path: own_rr/own_rr.exe
+          path: |
+            t/own_rr.exe
+            t/own_rr

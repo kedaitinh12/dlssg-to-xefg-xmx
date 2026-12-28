@@ -1,26 +1,32 @@
-// The integer network of the mod's own ray reconstruction (src/rr/KpuNet.hlsl), alone.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The mod's own ray reconstruction (src/rr/KpuFilter.h), alone.
 //
 //   own_rr.exe                 how long it takes on this computer's graphics card, for the usual output sizes. Writes own_rr_speed.txt, too
 //   own_rr.exe -size 1920 1080 for this one
-//   own_rr.exe -warp -check f  whether it gives the features that tests/own_rr/reference.py wrote to f, all of them the same
+//   own_rr.exe -warp -check f weights.vkoidnw
+//                              whether it gives what tests/own_rr/reference.py wrote to f: the network's features, all of them the same, and the pictures of a
+//                              short sequence, from the filter's own inputs and from what a game has
 //
-// How long it takes doesn't depend on the weights, so those of the first two are made up.
-#include <windows.h>
-#include <d3d12.h>
+// How long it takes doesn't depend on the weights, so those of the first two are made up. The shaders are beside it, in own_rr.
+#include "../../src/rr/KpuFilter.h"
+
 #include <dxgi1_6.h>
-#include <wrl/client.h>
+#include <d3d12sdklayers.h>
+
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdarg>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <random>
 #include <string>
 #include <vector>
-#include "own_rr_shaders.h"
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
 
@@ -53,67 +59,29 @@ void Check(HRESULT hr, const char* what)
 	std::exit(2);
 }
 
-enum Kernel { kConv, kMlp96Pool, kMlp128Pool, kMlp96, kMlp128, kLast, kHead, kAdd, kKernels };
-struct Blob { const void* data; size_t size; };
-#define B(name) Blob{ name, sizeof(name) }
-// By how the driver picks, in waves of 32 and of 64
-const Blob kBlobs[3][kKernels] = {
-	{ B(g_conv), B(g_mlp96pool), B(g_mlp128pool), B(g_mlp96), B(g_mlp128), B(g_last), B(g_head), B(g_add) },
-	{ B(g_conv_32), B(g_mlp96pool_32), B(g_mlp128pool_32), B(g_mlp96_32), B(g_mlp128_32), B(g_last_32), B(g_head_32), B(g_add_32) },
-	{ B(g_conv_64), B(g_mlp96pool_64), B(g_mlp128pool_64), B(g_mlp96_64), B(g_mlp128_64), B(g_last_64), B(g_head_64), B(g_add_64) },
-};
-#undef B
-
-// The convolutions in the order of reference.py's CONVS
-struct Conv { const char* name; uint32_t outputs, inputs, taps; };
-const Conv kConvs[] = {
-	{ "enc0.spat", 96, 128, 9 }, { "enc0.expd", 192, 96, 1 }, { "enc0.proj", 96, 192, 1 }, { "enc1.spat", 96, 96, 9 }, { "enc1.expd", 192, 96, 1 }, { "enc1.proj", 96, 192, 1 },
-	{ "enc2.spat", 128, 96, 9 }, { "enc2.expd", 256, 128, 1 }, { "enc2.proj", 128, 256, 1 }, { "enc3.spat", 128, 128, 9 }, { "enc3.expd", 256, 128, 1 }, { "enc3.proj", 128, 256, 1 },
-	{ "enc4a.spat", 192, 128, 9 }, { "enc4b.spat", 128, 192, 9 }, { "enc4b.fe", 64, 128, 1 },
-	{ "dec3.spat", 96, 128, 9 }, { "dec3.expd", 192, 96, 1 }, { "dec3.proj", 96, 192, 1 }, { "dec3.fe", 64, 96, 1 },
-	{ "dec2.spat", 96, 96, 9 }, { "dec2.expd", 192, 96, 1 }, { "dec2.proj", 96, 192, 1 }, { "dec2.fe", 64, 96, 1 },
-	{ "dec1.spat", 128, 96, 9 }, { "dec1.expd", 256, 128, 1 }, { "dec1.proj", 128, 256, 1 }, { "dec1.fe", 64, 128, 1 },
-	{ "dec0.spat", 128, 128, 9 }, { "dec0.expd", 256, 128, 1 }, { "dec0.fe", 128, 256, 1 },
-};
-constexpr uint32_t kConvCount = static_cast<uint32_t>(std::size(kConvs));
-const char* const kResiduals[] = { "enc0", "enc1", "enc2", "enc3", "dec3", "dec2", "dec1" };
-
-struct Weights
+kpu::Weights MadeUp()
 {
-	std::vector<uint8_t> data;
-	std::vector<uint32_t> places; // of each convolution's weights, and of its table
-	std::vector<float> residuals;
-};
-
-uint32_t ConvIndex(const std::string& name)
-{
-	for (uint32_t i = 0; i < kConvCount; ++i)
-		if (name == kConvs[i].name)
-			return i;
-	std::abort();
-}
-
-Weights MadeUp()
-{
-	Weights w;
+	kpu::Weights w;
 	std::mt19937 any(1);
-	for (const Conv& c : kConvs)
+	for (uint32_t i = 0; i < kpu::kConvs; ++i)
 	{
-		w.places.push_back(static_cast<uint32_t>(w.data.size()));
+		const kpu::Conv& c = kpu::kConv3x3[i];
+		w.places[2 * i] = static_cast<uint32_t>(w.data.size());
 		const size_t bytes = static_cast<size_t>(c.outputs) * c.inputs * c.taps;
-		for (size_t i = 0; i < bytes; ++i)
+		for (size_t j = 0; j < bytes; ++j)
 			w.data.push_back(static_cast<uint8_t>(any() >> 24));
-		w.places.push_back(static_cast<uint32_t>(w.data.size()));
-		for (uint32_t i = 0; i < c.outputs / 32 * 96; ++i)
+		w.places[2 * i + 1] = static_cast<uint32_t>(w.data.size());
+		for (uint32_t j = 0; j < c.outputs / 32 * 96; ++j)
 		{
-			const uint32_t kind = i / 32 % 3;
-			const float scale = 1e-4f, bias = 40.0f;
-			const uint32_t v = kind == 0 ? *reinterpret_cast<const uint32_t*>(&scale) : kind == 1 ? *reinterpret_cast<const uint32_t*>(&bias) : 0u;
+			const float v = j / 32 % 3 == 0 ? 1e-4f : j / 32 % 3 == 1 ? 40.0f : 0.0f; // the scale, what is added, and the sums' start
 			const auto* p = reinterpret_cast<const uint8_t*>(&v);
 			w.data.insert(w.data.end(), p, p + 4);
 		}
 	}
-	w.residuals.assign(std::size(kResiduals), 0.5f);
+	std::fill(std::begin(w.residuals), std::end(w.residuals), 0.5f);
+	w.embed.assign(26 * 64 + 64 * 32 + 64 + 32, 0.01f);
+	w.accumulate = 0.9f;
+	w.threshold = 0.1f;
 	return w;
 }
 
@@ -126,8 +94,6 @@ struct Device
 	ComPtr<ID3D12Fence> fence;
 	HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 	uint64_t value = 0;
-	uint32_t leastLanes = 0, mostLanes = 0;
-	bool dots = false;
 
 	ComPtr<ID3D12Resource> Buffer(uint64_t bytes, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state)
 	{
@@ -157,219 +123,52 @@ struct Device
 	}
 };
 
-struct Tensor { uint32_t width = 0, height = 0, blocks = 0; ComPtr<ID3D12Resource> buffer; uint64_t bytes = 0; };
-struct Constants { uint32_t width, height, inBlocks, outBlocks, firstTable, second, secondTable; float residual; };
-struct Pass
-{
-	std::string name;
-	Kernel kernel;
-	Constants constants;
-	ID3D12Resource *source, *other, *result;
-	uint64_t weights;
-	uint32_t groups[3];
-	double work; // multiplications, in millions
-};
-
-struct Network
+// The network with what it needs to run by itself
+struct Net
 {
 	Device& d;
-	const Weights& w;
-	ComPtr<ID3D12Resource> weights;
-	std::vector<Tensor> tensors;
-	std::vector<Pass> passes;
-	Tensor embed, features[5];
-	uint64_t memory = 0;
+	const kpu::Weights& w;
+	const kpu::Network n;
+	ComPtr<ID3D12Resource> weights, scratch;
 
-	Tensor Make(uint32_t width, uint32_t height, uint32_t channels, bool plain = false, uint32_t bytesPerPixel = 32)
-	{
-		Tensor t{ width, height, channels / 32 };
-		t.bytes = plain ? static_cast<uint64_t>(width) * height * bytesPerPixel : static_cast<uint64_t>(width + 2) * (height + 2) * t.blocks * 32;
-		t.buffer = d.Buffer(t.bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
-		memory += t.bytes;
-		tensors.push_back(t);
-		return t;
-	}
-
-	void Add(const std::string& name, Kernel kernel, const Tensor& from, const Tensor* other, const Tensor& to, uint32_t width, uint32_t height, uint32_t z,
-		const char* first = nullptr, const char* second = nullptr, float residual = 0.0f)
-	{
-		Pass p{ name, kernel, { width, height, from.blocks, to.blocks, 0, 0, 0, residual }, from.buffer.Get(), other ? other->buffer.Get() : nullptr, to.buffer.Get(), 0,
-			{ (width + 7) / 8, (height + 7) / 8, z }, 0.0 };
-		const auto count = [&](uint32_t i) { return static_cast<double>(kConvs[i].outputs) * kConvs[i].inputs * kConvs[i].taps * width * height * 1e-6; };
-		if (first)
-		{
-			const uint32_t i = ConvIndex(first);
-			p.weights = w.places[i * 2];
-			p.constants.firstTable = w.places[i * 2 + 1] - w.places[i * 2];
-			p.work += count(i);
-			if (second)
-			{
-				const uint32_t j = ConvIndex(second);
-				p.constants.second = w.places[j * 2] - w.places[i * 2];
-				p.constants.secondTable = w.places[j * 2 + 1] - w.places[i * 2];
-				p.work += count(j);
-			}
-		}
-		passes.push_back(p);
-	}
-
-	float Residual(const std::string& block) const
-	{
-		for (size_t i = 0; i < std::size(kResiduals); ++i)
-			if (block == kResiduals[i])
-				return w.residuals[i];
-		std::abort();
-	}
-
-	Tensor Conv3(const std::string& block, const Tensor& from)
-	{
-		const std::string name = block + ".spat";
-		const uint32_t outputs = kConvs[ConvIndex(name)].outputs;
-		Tensor to = Make(from.width, from.height, outputs);
-		Add(name, kConv, from, nullptr, to, from.width, from.height, outputs / 32, name.c_str());
-		return to;
-	}
-
-	Tensor Mlp(const std::string& block, const Tensor& from, bool pool)
-	{
-		const uint32_t channels = from.blocks * 32;
-		Tensor to = pool ? Make(from.width / 2, from.height / 2, channels) : Make(from.width, from.height, channels);
-		Add(block + ".mlp", channels == 96 ? pool ? kMlp96Pool : kMlp96 : pool ? kMlp128Pool : kMlp128, from, nullptr, to, from.width, from.height, 1,
-			(block + ".expd").c_str(), (block + ".proj").c_str(), Residual(block));
-		return to;
-	}
-
-	void Head(const std::string& block, const Tensor& from, uint32_t level)
-	{
-		features[level] = Make(from.width * 2, from.height * 2, 32, true, 16);
-		Add(block + ".fe", kHead, from, nullptr, features[level], from.width, from.height, 1, (block + ".fe").c_str());
-	}
-
-	// width, height: the network's input, at half the output's size
-	Network(Device& device, const Weights& of, uint32_t width, uint32_t height) : d(device), w(of)
+	Net(Device& device, const kpu::Weights& of, uint32_t width, uint32_t height) : d(device), w(of), n(of, width, height)
 	{
 		weights = d.Buffer(w.data.size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
-		embed = Make(width, height, 128);
-		Tensor skips[4], up = embed;
-		for (uint32_t i = 0; i < 4; ++i)
-		{
-			const std::string block = "enc" + std::to_string(i);
-			skips[i] = up;
-			up = Mlp(block, Conv3(block, up), true);
-		}
-		up = Conv3("enc4b", Conv3("enc4a", up));
-		Head("enc4b", up, 4);
-		for (uint32_t level = 4; level-- > 0;)
-		{
-			const std::string block = "dec" + std::to_string(level);
-			const Tensor& skip = skips[level];
-			Tensor sum = Make(skip.width, skip.height, skip.blocks * 32);
-			Add(block + ".add", kAdd, up, &skip, sum, skip.width, skip.height, skip.blocks);
-			const Tensor spat = Conv3(block, sum);
-			if (level)
-			{
-				up = Mlp(block, spat, false);
-				Head(block, up, level);
-				continue;
-			}
-			features[0] = Make(spat.width * 2, spat.height * 2, 32, true, 32);
-			Add("dec0.last", kLast, spat, nullptr, features[0], spat.width, spat.height, 1, "dec0.expd", "dec0.fe");
-		}
+		scratch = d.Buffer(n.Memory(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+		Put(weights.Get(), 0, w.data.data(), w.data.size());
+	}
+
+	void Put(ID3D12Resource* to, uint64_t at, const void* data, uint64_t bytes)
+	{
+		const auto upload = d.Buffer(bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+		void* mapped = nullptr;
+		const D3D12_RANGE none{};
+		Check(upload->Map(0, &none, &mapped), "Map");
+		std::memcpy(mapped, data, bytes);
+		d.Open();
+		d.list->CopyBufferRegion(to, at, upload.Get(), 0, bytes);
+		d.Run();
+	}
+
+	// [4][height][width][32] codes, which the shaders keep ^ 0x80. What is around them isn't written here: the network has to do that itself
+	void Embed(const uint8_t* codes)
+	{
+		const kpu::Network::Tensor& t = n.tensors[n.embed];
+		std::vector<uint8_t> all(t.bytes, 0x33);
+		for (uint32_t b = 0; b < t.blocks; ++b)
+			for (uint32_t y = 0; y < t.height; ++y)
+				for (uint32_t x = 0; x < t.width * 32; ++x)
+					all[((static_cast<size_t>(b) * (t.height + 2) + y + 1) * (t.width + 2) + 1) * 32 + x] = *codes++ ^ 0x80;
+		Put(scratch.Get(), t.at, all.data(), all.size());
 	}
 };
 
-struct Pipelines
+void Record(Device& d, const kpu::Pipelines& pipelines, uint32_t waves, const Net& n, ID3D12QueryHeap* times, uint32_t stamp = 0)
 {
-	ComPtr<ID3D12RootSignature> root;
-	ComPtr<ID3D12PipelineState> states[kKernels];
-
-	Pipelines(Device& d, uint32_t waves)
-	{
-		D3D12_ROOT_PARAMETER p[5]{};
-		p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		p[0].Constants = { 0, 0, sizeof(Constants) / 4 };
-		for (uint32_t i = 0; i < 3; ++i)
-		{
-			p[i + 1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-			p[i + 1].Descriptor = { i, 0 };
-		}
-		p[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-		const D3D12_ROOT_SIGNATURE_DESC desc{ 5, p };
-		ComPtr<ID3DBlob> blob, error;
-		Check(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error), "D3D12SerializeRootSignature");
-		Check(d.device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)), "CreateRootSignature");
-		for (uint32_t i = 0; i < kKernels; ++i)
-		{
-			D3D12_COMPUTE_PIPELINE_STATE_DESC c{ root.Get(), { kBlobs[waves][i].data, kBlobs[waves][i].size } };
-			Check(d.device->CreateComputePipelineState(&c, IID_PPV_ARGS(&states[i])), "CreateComputePipelineState");
-		}
-	}
-};
-
-void Record(Device& d, const Pipelines& pipelines, const Network& n, ID3D12QueryHeap* times, uint32_t stamp = 0)
-{
-	d.list->SetComputeRootSignature(pipelines.root.Get());
-	if (times)
-		d.list->EndQuery(times, D3D12_QUERY_TYPE_TIMESTAMP, stamp++);
-	for (const Pass& p : n.passes)
-	{
-		d.list->SetPipelineState(pipelines.states[p.kernel].Get());
-		d.list->SetComputeRoot32BitConstants(0, sizeof(Constants) / 4, &p.constants, 0);
-		d.list->SetComputeRootShaderResourceView(1, p.source->GetGPUVirtualAddress());
-		d.list->SetComputeRootShaderResourceView(2, (p.other ? p.other : p.source)->GetGPUVirtualAddress());
-		d.list->SetComputeRootShaderResourceView(3, n.weights->GetGPUVirtualAddress() + p.weights);
-		d.list->SetComputeRootUnorderedAccessView(4, p.result->GetGPUVirtualAddress());
-		d.list->Dispatch(p.groups[0], p.groups[1], p.groups[2]);
-		D3D12_RESOURCE_BARRIER b{ D3D12_RESOURCE_BARRIER_TYPE_TRANSITION };
-		b.Transition = { p.result, 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE };
-		d.list->ResourceBarrier(1, &b);
-		if (times)
-			d.list->EndQuery(times, D3D12_QUERY_TYPE_TIMESTAMP, stamp++);
-	}
-	// To be written again by the next one in the list
-	std::vector<D3D12_RESOURCE_BARRIER> back;
-	for (const Pass& p : n.passes)
-	{
-		back.push_back({ D3D12_RESOURCE_BARRIER_TYPE_TRANSITION });
-		back.back().Transition = { p.result, 0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
-	}
-	d.list->ResourceBarrier(static_cast<UINT>(back.size()), back.data());
-}
-
-// Everything to 0x80, which is what is around the images, and the embedding and the weights
-void Fill(Device& d, Network& n, const uint8_t* embed)
-{
-	uint64_t most = n.w.data.size();
-	for (const Tensor& t : n.tensors)
-		most = std::max(most, t.bytes);
-	const auto upload = d.Buffer(most, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
-	uint8_t* mapped = nullptr;
-	const D3D12_RANGE none{};
-	Check(upload->Map(0, &none, reinterpret_cast<void**>(&mapped)), "Map");
-	std::memset(mapped, 0x80, most);
-	d.Open();
-	for (const Tensor& t : n.tensors)
-		d.list->CopyBufferRegion(t.buffer.Get(), 0, upload.Get(), 0, t.bytes);
-	d.Run();
-	std::memcpy(mapped, n.w.data.data(), n.w.data.size());
-	d.Open();
-	d.list->CopyBufferRegion(n.weights.Get(), 0, upload.Get(), 0, n.w.data.size());
-	d.Run();
-	std::vector<uint8_t> any;
-	if (!embed)
-	{
-		std::mt19937 random(2);
-		any.assign(n.embed.bytes, 0x80);
-		for (uint32_t b = 0; b < n.embed.blocks; ++b)
-			for (uint32_t y = 0; y < n.embed.height; ++y)
-				for (uint32_t x = 0; x < n.embed.width * 32; ++x)
-					any[((static_cast<size_t>(b) * (n.embed.height + 2) + y + 1) * (n.embed.width + 2) + 1) * 32 + x] = static_cast<uint8_t>((random() >> 26) ^ 0x80);
-		embed = any.data();
-	}
-	std::memcpy(mapped, embed, n.embed.bytes);
-	d.Open();
-	d.list->CopyBufferRegion(n.embed.buffer.Get(), 0, upload.Get(), 0, n.embed.bytes);
-	d.Run();
+	if (!times)
+		return n.n.Record(d.list.Get(), pipelines, waves, n.scratch.Get(), n.weights.Get());
+	d.list->EndQuery(times, D3D12_QUERY_TYPE_TIMESTAMP, stamp++);
+	n.n.Record(d.list.Get(), pipelines, waves, n.scratch.Get(), n.weights.Get(), [&] { d.list->EndQuery(times, D3D12_QUERY_TYPE_TIMESTAMP, stamp++); });
 }
 
 struct Speed { double total = 0.0; std::vector<double> passes; };
@@ -385,8 +184,9 @@ double Middle(std::vector<double>& v)
 struct Meter
 {
 	Device& d;
-	const Pipelines pipelines;
-	const Network& n;
+	const kpu::Pipelines& pipelines;
+	const uint32_t waves;
+	const Net& n;
 	uint32_t stamps, chain = 1;
 	double toMs = 0.0;
 	ComPtr<ID3D12QueryHeap> times;
@@ -394,7 +194,8 @@ struct Meter
 	std::vector<std::vector<double>> all;
 	static constexpr uint32_t kMostInList = 16;
 
-	Meter(Device& device, uint32_t waves, const Network& network) : d(device), pipelines(device, waves), n(network), stamps(static_cast<uint32_t>(network.passes.size()) + 1), all(stamps)
+	Meter(Device& device, const kpu::Pipelines& with, uint32_t kind, const Net& network)
+		: d(device), pipelines(with), waves(kind), n(network), stamps(static_cast<uint32_t>(network.n.steps.size()) + 1), all(stamps)
 	{
 		const D3D12_QUERY_HEAP_DESC desc{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, stamps * kMostInList };
 		Check(d.device->CreateQueryHeap(&desc, IID_PPV_ARGS(&times)), "CreateQueryHeap");
@@ -409,7 +210,7 @@ struct Meter
 	{
 		d.Open();
 		for (uint32_t i = 0; i < chain; ++i)
-			Record(d, pipelines, n, times.Get(), i * stamps);
+			Record(d, pipelines, waves, n, times.Get(), i * stamps);
 		d.list->ResolveQueryData(times.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, stamps * chain, back.Get(), 0);
 		d.Run();
 		const uint64_t* t = nullptr;
@@ -446,67 +247,355 @@ struct Meter
 	}
 };
 
-int CheckFeatures(Device& d, const char* path)
+// ---- Against the reference ------------------------------------------------------------------------------------------------------------------
+
+struct Wanted
 {
-	std::ifstream in(path, std::ios::binary);
-	uint32_t head[8]{};
-	in.read(reinterpret_cast<char*>(head), sizeof(head));
-	if (!in || head[0] != 0x5552504Bu || head[6] != kConvCount * 2 || head[7] != std::size(kResiduals))
+	std::ifstream in;
+	uint32_t head[9]{};
+	explicit Wanted(const char* path) : in(path, std::ios::binary)
 	{
-		Say("%s isn't what reference.py writes\n", path);
-		return 2;
-	}
-	Weights w;
-	w.places.resize(head[6]);
-	w.residuals.resize(head[7]);
-	w.data.resize(head[3]);
-	std::vector<uint8_t> embed(head[4]), wanted(head[5]);
-	in.read(reinterpret_cast<char*>(w.places.data()), w.places.size() * 4);
-	in.read(reinterpret_cast<char*>(w.residuals.data()), w.residuals.size() * 4);
-	in.read(reinterpret_cast<char*>(w.data.data()), w.data.size());
-	in.read(reinterpret_cast<char*>(embed.data()), embed.size());
-	in.read(reinterpret_cast<char*>(wanted.data()), wanted.size());
-	Network n(d, w, head[1], head[2]);
-	if (!in || embed.size() != n.embed.bytes)
-	{
-		Say("%s is cut off or of another size\n", path);
-		return 2;
-	}
-	int failed = 0;
-	for (uint32_t waves = 0; waves < 3; ++waves)
-	{
-		if (waves && (d.leastLanes > waves * 32 || d.mostLanes < waves * 32))
+		in.read(reinterpret_cast<char*>(head), sizeof(head));
+		if (!in || head[0] != 0x3252524Bu)
 		{
-			Say("waves of %u: skipped, the device has %u to %u\n", waves * 32, d.leastLanes, d.mostLanes);
+			Say("%s isn't what reference.py writes\n", path);
+			std::exit(2);
+		}
+	}
+	template <class T>
+	std::vector<T> Read(size_t count)
+	{
+		std::vector<T> v(count);
+		in.read(reinterpret_cast<char*>(v.data()), static_cast<std::streamsize>(count * sizeof(T)));
+		if (!in)
+		{
+			Say("the reference's file is cut off\n");
+			std::exit(2);
+		}
+		return v;
+	}
+};
+
+int CheckFeatures(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights& w, Wanted& wanted)
+{
+	Net n(d, w, wanted.head[1], wanted.head[2]);
+	const auto embed = wanted.Read<uint8_t>(size_t{ wanted.head[1] } * wanted.head[2] * 128);
+	std::vector<uint8_t> features[5];
+	for (uint32_t level = 0; level < 5; ++level)
+		features[level] = wanted.Read<uint8_t>(n.n.tensors[n.n.features[level]].bytes);
+	int failed = 0;
+	for (uint32_t waves = 0; waves < kpu::kWaves; ++waves)
+	{
+		if (!(pipelines.ready >> waves & 1u))
+		{
+			Say("%s: skipped, the device has none\n", kpu::WavesName(waves));
 			continue;
 		}
-		Fill(d, n, embed.data());
-		const Pipelines pipelines(d, waves);
+		n.Embed(embed.data());
 		d.Open();
-		Record(d, pipelines, n, nullptr);
+		Record(d, pipelines, waves, n, nullptr);
 		d.Run();
-		size_t at = 0;
 		for (uint32_t level = 0; level < 5; ++level)
 		{
-			const Tensor& t = n.features[level];
+			const kpu::Network::Tensor& t = n.n.tensors[n.n.features[level]];
 			const auto back = d.Buffer(t.bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
 			d.Open();
-			d.list->CopyBufferRegion(back.Get(), 0, t.buffer.Get(), 0, t.bytes);
+			d.list->CopyBufferRegion(back.Get(), 0, n.scratch.Get(), t.at, t.bytes);
 			d.Run();
 			const uint8_t* got = nullptr;
 			Check(back->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&got))), "Map");
 			size_t off = 0, first = 0;
 			for (size_t i = 0; i < t.bytes; ++i)
-				if (got[i] != wanted[at + i] && !off++)
+				if (got[i] != features[level][i] && !off++)
 					first = i;
-			Say("%s, level %u: %zu of %llu features differ%s\n", waves == 0 ? "waves as the driver picks" : waves == 1 ? "waves of 32" : "waves of 64", level, off,
-				static_cast<unsigned long long>(t.bytes), off ? (", the first one at " + std::to_string(first)).c_str() : "");
+			Say("%s, level %u: %zu of %llu features differ%s\n", kpu::WavesName(waves), level, off, static_cast<unsigned long long>(t.bytes),
+				off ? (", the first one at " + std::to_string(first)).c_str() : "");
 			failed += off != 0;
-			at += t.bytes;
 		}
 	}
-	Say(failed ? "FAILED\n" : "all the same\n");
-	return failed != 0;
+	return failed;
+}
+
+struct Picture
+{
+	ComPtr<ID3D12Resource> texture;
+	uint32_t width = 0, height = 0, bytes = 0; // of a pixel
+	D3D12_PLACED_SUBRESOURCE_FOOTPRINT foot{};
+	uint64_t whole = 0;
+};
+Picture Make(Device& d, uint32_t width, uint32_t height, DXGI_FORMAT format, uint32_t bytes, D3D12_RESOURCE_STATES state)
+{
+	Picture p{ nullptr, width, height, bytes };
+	const D3D12_HEAP_PROPERTIES h{ D3D12_HEAP_TYPE_DEFAULT };
+	D3D12_RESOURCE_DESC t{ D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, width, height, 1, 1, format, { 1, 0 }, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS };
+	Check(d.device->CreateCommittedResource(&h, D3D12_HEAP_FLAG_NONE, &t, state, nullptr, IID_PPV_ARGS(&p.texture)), "CreateCommittedResource");
+	d.device->GetCopyableFootprints(&t, 0, 1, 0, &p.foot, nullptr, nullptr, &p.whole);
+	return p;
+}
+// The data goes from corner x, y on, and something else is around it
+Picture Upload(Device& d, uint32_t width, uint32_t height, uint32_t channels, const std::vector<float>& data, uint32_t x = 0, uint32_t y = 0)
+{
+	const uint32_t bytes = channels * 4;
+	Picture p = Make(d, width + 2 * x, height + 2 * y, channels == 1 ? DXGI_FORMAT_R32_FLOAT : channels == 2 ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT, bytes, D3D12_RESOURCE_STATE_COPY_DEST);
+	const auto upload = d.Buffer(p.whole, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+	uint8_t* to = nullptr;
+	const D3D12_RANGE none{};
+	Check(upload->Map(0, &none, reinterpret_cast<void**>(&to)), "Map");
+	std::fill(reinterpret_cast<float*>(to), reinterpret_cast<float*>(to + p.whole), 77.0f);
+	for (uint32_t row = 0; row < height; ++row)
+		std::memcpy(to + (y + row) * p.foot.Footprint.RowPitch + size_t{ x } * bytes, &data[size_t{ row } * width * channels], size_t{ width } * bytes);
+	d.Open();
+	D3D12_TEXTURE_COPY_LOCATION a{ p.texture.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, b{ upload.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+	b.PlacedFootprint = p.foot;
+	d.list->CopyTextureRegion(&a, 0, 0, 0, &b, nullptr);
+	D3D12_RESOURCE_BARRIER r{};
+	r.Transition = { p.texture.Get(), 0, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE };
+	d.list->ResourceBarrier(1, &r);
+	d.Run();
+	return p;
+}
+std::vector<float> Download(Device& d, const Picture& p)
+{
+	const auto back = d.Buffer(p.whole, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+	d.Open();
+	D3D12_RESOURCE_BARRIER r{};
+	r.Transition = { p.texture.Get(), 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE };
+	d.list->ResourceBarrier(1, &r);
+	D3D12_TEXTURE_COPY_LOCATION a{ back.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT }, b{ p.texture.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+	a.PlacedFootprint = p.foot;
+	d.list->CopyTextureRegion(&a, 0, 0, 0, &b, nullptr);
+	std::swap(r.Transition.StateBefore, r.Transition.StateAfter);
+	d.list->ResourceBarrier(1, &r);
+	d.Run();
+	const uint8_t* from = nullptr;
+	Check(back->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&from))), "Map");
+	std::vector<float> v(size_t{ p.width } * p.height * p.bytes / 4);
+	for (uint32_t row = 0; row < p.height; ++row)
+		std::memcpy(&v[size_t{ row } * p.width * p.bytes / 4], from + row * p.foot.Footprint.RowPitch, size_t{ p.width } * p.bytes);
+	return v;
+}
+// n numbers of each pixel, and more of them behind
+std::vector<float> Wide(const std::vector<float>& v, uint32_t from, uint32_t to, const std::vector<float>* fourth = nullptr)
+{
+	std::vector<float> out(v.size() / from * to, 1.0f);
+	for (size_t i = 0; i < v.size() / from; ++i)
+	{
+		for (uint32_t c = 0; c < (std::min)(from, to); ++c)
+			out[i * to + c] = v[i * from + c];
+		if (fourth)
+			out[i * to + 3] = (*fourth)[i];
+	}
+	return out;
+}
+
+using Matrix = std::array<float, 16>; // v' = v * M
+Matrix operator*(const Matrix& a, const Matrix& b)
+{
+	Matrix m{};
+	for (int r = 0; r < 4; ++r)
+		for (int c = 0; c < 4; ++c)
+			for (int k = 0; k < 4; ++k)
+				m[r * 4 + c] += a[r * 4 + k] * b[k * 4 + c];
+	return m;
+}
+// Of one that only turns and moves
+Matrix Back(const Matrix& m)
+{
+	Matrix b{};
+	for (int r = 0; r < 3; ++r)
+		for (int c = 0; c < 3; ++c)
+		{
+			b[r * 4 + c] = m[c * 4 + r];
+			b[12 + r] -= m[12 + c] * m[r * 4 + c];
+		}
+	b[15] = 1.0f;
+	return b;
+}
+
+// The pictures of the sequence, in one of two ways: from the filter's own inputs, and from what a game has
+int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights& w, Wanted& wanted)
+{
+	const uint32_t inW = wanted.head[3], inH = wanted.head[4], outW = wanted.head[5], outH = wanted.head[6], frames = wanted.head[7];
+	const size_t in = size_t{ inW } * inH, out = size_t{ outW } * outH;
+	constexpr float kExposure = 2.5f;
+	int failed = 0;
+	std::string why;
+	kpu::Filter filters[2];
+	for (auto& f : filters) // the second one could draw more than it does
+		if (!f.Make(d.device.Get(), w, inW + (&f == filters ? 0 : 24), inH + (&f == filters ? 0 : 10), outW, outH, why))
+		{
+			Say("the filter can't be made: %s\n", why.c_str());
+			return 1;
+		}
+	Matrix viewBefore{};
+	float jitterBefore[2]{};
+	for (uint32_t i = 0; i < frames; ++i)
+	{
+		const auto jitter = wanted.Read<float>(2);
+		Matrix view, clip;
+		const auto matrices = wanted.Read<float>(32);
+		std::copy_n(matrices.begin(), 16, view.begin());
+		std::copy_n(matrices.begin() + 16, 16, clip.begin());
+		const auto color = wanted.Read<float>(in * 3), diffuse = wanted.Read<float>(in * 3), specular = wanted.Read<float>(in * 3), normal = wanted.Read<float>(in * 3), roughness = wanted.Read<float>(in),
+				   depth = wanted.Read<float>(in), motion = wanted.Read<float>(in * 3), want = wanted.Read<float>(out * 3), clean = wanted.Read<float>(out * 3);
+		for (uint32_t way = 0; way < 2; ++way)
+		{
+			kpu::Filter& filter = filters[way];
+			const uint32_t corner = way ? 6u : 0u;
+			const Picture result = Make(d, outW + 2 * corner, outH + 2 * corner, DXGI_FORMAT_R32G32B32A32_FLOAT, 16, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			kpu::Filter::Frame f;
+			f.width = inW;
+			f.height = inH;
+			f.jitter[0] = jitter[0];
+			f.jitter[1] = jitter[1];
+			f.reset = i == 0;
+			f.out = { result.texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, corner, corner };
+			f.waves = static_cast<int>(i % kpu::kWaves);
+			std::vector<Picture> all;
+			kpu::Filter::Taken taken;
+			kpu::Filter::Game g;
+			const auto part = [&](kpu::Filter::Part& to, uint32_t channels, const std::vector<float>& data) {
+				const uint32_t x = static_cast<uint32_t>(all.size()) * 3 + 2, y = 11 - static_cast<uint32_t>(all.size());
+				all.push_back(Upload(d, inW, inH, channels, data, x, y));
+				to = { all.back().texture.Get(), all.back().texture->GetDesc().Format, x, y };
+			};
+			const auto own = [&](ID3D12Resource*& to, uint32_t channels, const std::vector<float>& data) {
+				all.push_back(Upload(d, inW, inH, channels, data));
+				to = all.back().texture.Get();
+			};
+			if (way == 0)
+			{
+				own(taken.color, 4, Wide(color, 3, 4, &roughness)); // the fourth of the picture is to stay as it is
+				own(taken.diffuse, 4, Wide(diffuse, 3, 4));
+				own(taken.specular, 4, Wide(specular, 3, 4));
+				own(taken.normal, 4, Wide(normal, 3, 4, &roughness));
+				own(taken.depth, 1, depth);
+				own(taken.motion, 4, Wide(motion, 3, 4));
+				f.taken = &taken;
+			}
+			else
+			{
+				// A picture that is multiplied by an exposure, 1 / distance as depth, vectors that are shares of the picture and have the jitter in them, normals
+				// from 0 to 1 that aren't of length 1, and matrices
+				std::vector<float> lit = Wide(color, 3, 4, &roughness), hardware(in), shares(in * 2), facing = Wide(normal, 3, 4, &roughness);
+				for (size_t p = 0; p < in; ++p)
+				{
+					for (int c = 0; c < 3; ++c)
+					{
+						lit[p * 4 + c] *= kExposure;
+						facing[p * 4 + c] = facing[p * 4 + c] * 0.4f + 0.5f;
+					}
+					hardware[p] = std::isfinite(depth[p]) ? clip[14] / depth[p] : 0.0f;
+					for (int c = 0; c < 2; ++c)
+						shares[p * 2 + c] = (motion[p * 3 + c] - (i ? jitter[c] - jitterBefore[c] : 0.0f)) / static_cast<float>(c ? inH : inW);
+				}
+				lit[(size_t{ inW } * 9 + 9) * 4 + 1] = std::nanf(""); // one that would spread. Where it is, and near to it, isn't compared
+				part(g.color, 4, lit);
+				part(g.depth, 1, hardware);
+				part(g.motion, 2, shares);
+				part(g.normals, 4, facing);
+				part(g.diffuse, 4, Wide(diffuse, 3, 4));
+				part(g.specular, 4, Wide(specular, 3, 4));
+				g.width = g.motionWidth = inW;
+				g.height = g.motionHeight = inH;
+				g.motionScale[0] = static_cast<float>(inW);
+				g.motionScale[1] = static_cast<float>(inH);
+				for (int c = 0; c < 2; ++c)
+					g.motionOffset[c] = i ? jitter[c] - jitterBefore[c] : 0.0f;
+				g.exposure = f.scale = kExposure;
+				g.roughnessInNormals = g.normalsUnorm = g.camera = true;
+				// The usual matrix without a far plane, turned round by hand
+				g.clipToView[0] = 1.0f / clip[0];
+				g.clipToView[5] = 1.0f / clip[5];
+				g.clipToView[11] = 1.0f / clip[14];
+				g.clipToView[14] = 1.0f;
+				const Matrix to = Back(view) * (i ? viewBefore : view);
+				for (int c = 0; c < 4; ++c)
+					g.previousDepth[c] = to[c * 4 + 2];
+			}
+			d.Open();
+			if (way)
+				filter.Take(d.list.Get(), pipelines, g);
+			filter.Run(d.list.Get(), pipelines, f);
+			d.Run();
+			const std::vector<float> got = Download(d, result);
+			double sum = 0.0, most = 0.0, from = 0.0, theirs = 0.0;
+			size_t counted = 0, alpha = 0, outside = 0;
+			std::vector<double> offs;
+			for (uint32_t y = 0; y < outH + 2 * corner; ++y)
+				for (uint32_t x = 0; x < outW + 2 * corner; ++x)
+				{
+					const float* is = &got[(size_t{ y } * (outW + 2 * corner) + x) * 4];
+					if (x < corner || y < corner || x >= outW + corner || y >= outH + corner)
+					{
+						outside += is[0] != 0.0f || is[3] != 0.0f;
+						continue;
+					}
+					const uint32_t px = x - corner, py = y - corner;
+					if (way && px < 40 && py < 40)
+						continue;
+					const size_t at = size_t{ py } * outW + px;
+					for (int c = 0; c < 3; ++c)
+					{
+						const double v = is[c] / f.scale, off = std::abs(v - want[at * 3 + c]) / (want[at * 3 + c] + 0.05);
+						offs.push_back(std::isfinite(off) ? off : 1e9);
+						most = std::max(most, offs.back());
+						sum += off * off;
+						const double ours = std::min(v, 4.0) - std::min(clean[at * 3 + c], 4.0f), reference = std::min(want[at * 3 + c], 4.0f) - std::min(clean[at * 3 + c], 4.0f);
+						from += ours * ours;
+						theirs += reference * reference;
+						++counted;
+					}
+					const uint32_t qx = std::min(static_cast<uint32_t>((px + 0.5f) * inW / outW), inW - 1), qy = std::min(static_cast<uint32_t>((py + 0.5f) * inH / outH), inH - 1);
+					alpha += std::abs(is[3] - roughness[size_t{ qy } * inW + qx]) > 1e-3f;
+				}
+			std::nth_element(offs.begin(), offs.begin() + offs.size() * 99 / 100, offs.end());
+			const double rms = std::sqrt(sum / static_cast<double>(counted)), of99 = offs[offs.size() * 99 / 100];
+			from = std::sqrt(from / static_cast<double>(counted));
+			theirs = std::sqrt(theirs / static_cast<double>(counted));
+			// The reference rounds the same sums in 64 bits, so that a code now and then is another one by 1
+			const bool good = rms < (way ? 0.02 : 0.004) && of99 < (way ? 0.05 : 0.01) && std::abs(from - theirs) < 0.002 && !alpha && !outside;
+			failed += !good;
+			Say("%s, picture %u: off by %.5f, 99%% by at most %.5f, one by %.4f; %.4f from the clean one, the reference %.4f; %zu of the fourth numbers wrong, %zu written outside  %s\n",
+				way ? "as a game has it" : "its own inputs", i, rms, of99, most, from, theirs, alpha, outside, good ? "passed" : "FAILED");
+		}
+		viewBefore = view;
+		jitterBefore[0] = jitter[0];
+		jitterBefore[1] = jitter[1];
+	}
+
+	// Another size from one picture to the next, a new start, and the picture before the kernels are there: only that nothing is broken
+	{
+		const uint32_t less[2] = { inW * 3 / 4, inH * 3 / 4 };
+		const Picture result = Make(d, outW, outH, DXGI_FORMAT_R32G32B32A32_FLOAT, 16, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		std::vector<float> flat(size_t{ less[0] } * less[1] * 4, 0.5f), far(size_t{ less[0] } * less[1], 3.0f), still(flat.size(), 0.0f);
+		const Picture c = Upload(d, less[0], less[1], 4, flat), z = Upload(d, less[0], less[1], 1, far), m = Upload(d, less[0], less[1], 4, still);
+		const kpu::Filter::Taken t{ c.texture.Get(), c.texture.Get(), c.texture.Get(), c.texture.Get(), z.texture.Get(), m.texture.Get() };
+		for (uint32_t i = 0; i < 4; ++i)
+		{
+			kpu::Filter::Frame f;
+			f.width = less[0];
+			f.height = less[1];
+			f.reset = i == 2;
+			f.out = { result.texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT };
+			f.taken = &t;
+			d.Open();
+			if (i == 3)
+				filters[0].Plain(d.list.Get(), pipelines, f);
+			else
+				filters[0].Run(d.list.Get(), pipelines, f);
+			d.Run();
+			const auto got = Download(d, result);
+			double off = 0.0;
+			for (size_t p = 0; p < got.size(); ++p)
+				if (p % 4 != 3)
+					off = std::max(off, std::isfinite(got[p]) ? std::abs(got[p] - 0.5) : 1e9);
+			const bool good = off < (i < 2 ? 100.0 : 0.001); // from the start, and without the network, one light stays as it is
+			failed += !good;
+			Say("%s: off by at most %.4f  %s\n", i == 0 ? "in another size" : i == 1 ? "and once more" : i == 2 ? "from the start" : "without the network", off, good ? "passed" : "FAILED");
+		}
+	}
+	return failed;
 }
 
 std::string Narrow(const wchar_t* s)
@@ -527,20 +616,21 @@ int main(int argc, char** argv)
 		std::printf("\nown_rr_speed.txt has this, too. Press Enter to close.\n");
 		std::getchar();
 	});
-	bool warp = false;
-	const char* check = nullptr;
+	bool warp = false, debug = false;
+	const char *check = nullptr, *weights = nullptr;
 	uint32_t runs = 60;
 	std::vector<std::pair<uint32_t, uint32_t>> sizes;
 	for (int i = 1; i < argc; ++i)
 	{
 		const std::string a = argv[i];
 		if (a == "-warp") warp = true;
-		else if (a == "-check" && i + 1 < argc) check = argv[++i];
+		else if (a == "-debug") debug = true;
+		else if (a == "-check" && i + 2 < argc) { check = argv[++i]; weights = argv[++i]; }
 		else if (a == "-runs" && i + 1 < argc) runs = std::max(1, std::atoi(argv[++i]));
 		else if (a == "-size" && i + 2 < argc) { const uint32_t x = std::atoi(argv[++i]); sizes.emplace_back(x, std::atoi(argv[++i])); }
 		else
 		{
-			std::printf("own_rr.exe [-warp] [-size width height]... [-runs n] [-check file]\n");
+			std::printf("own_rr.exe [-warp] [-size width height]... [-runs n] [-check file weights.vkoidnw [-debug]]\n");
 			return 2;
 		}
 	}
@@ -549,6 +639,12 @@ int main(int argc, char** argv)
 	if (!check)
 		fopen_s(&gReport, "own_rr_speed.txt", "w");
 
+	if (debug)
+	{
+		ComPtr<ID3D12Debug> layer;
+		Check(D3D12GetDebugInterface(IID_PPV_ARGS(&layer)), "The debug layer");
+		layer->EnableDebugLayer();
+	}
 	ComPtr<IDXGIFactory6> factory;
 	Check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "CreateDXGIFactory2");
 	ComPtr<IDXGIAdapter1> adapter;
@@ -570,34 +666,76 @@ int main(int argc, char** argv)
 	Check(d.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, d.allocator.Get(), nullptr, IID_PPV_ARGS(&d.list)), "CreateCommandList");
 	d.list->Close();
 	Check(d.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&d.fence)), "CreateFence");
-	D3D12_FEATURE_DATA_SHADER_MODEL model{ D3D_SHADER_MODEL_6_6 };
-	const bool six = SUCCEEDED(d.device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model))) && model.HighestShaderModel >= D3D_SHADER_MODEL_6_6;
-	if (!six)
+	std::string why;
+	kpu::Programs programs;
+	kpu::Pipelines pipelines;
+	wchar_t self[MAX_PATH]{};
+	GetModuleFileNameW(nullptr, self, MAX_PATH);
+	if (!programs.Load(std::filesystem::path(self).parent_path() / L"own_rr", why) || !pipelines.Make(d.device.Get(), programs, why))
 	{
-		Say("This needs Shader Model 6.6: a newer driver, or a newer card.\n");
+		Say("%s\n", why.c_str());
 		return 2;
 	}
-	D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
-	if (SUCCEEDED(d.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves))))
-		d.leastLanes = waves.WaveLaneCountMin, d.mostLanes = waves.WaveLaneCountMax;
-	Say("waves of %u to %u\n", d.leastLanes, d.mostLanes);
+	// All kinds of waves that the device has, also where the mod wouldn't try them
+	for (uint32_t i = 0; i < kpu::kWaves; ++i)
+		if (kpu::Pipelines::Takes(d.device.Get(), i) && !pipelines.MakeKernels(d.device.Get(), programs, i, why))
+		{
+			Say("%s\n", why.c_str());
+			return 2;
+		}
 	if (check)
-		return CheckFeatures(d, check);
+	{
+		kpu::Weights w;
+		kpu::Bytes file;
+		if (!kpu::ReadFile(weights, file) || !w.Read(file, why))
+		{
+			Say("%s: %s\n", weights, why.c_str());
+			return 2;
+		}
+		Wanted wanted(check);
+		int failed = CheckFeatures(d, pipelines, w, wanted);
+		failed += CheckSequence(d, pipelines, w, wanted);
+		if (debug)
+		{
+			ComPtr<ID3D12InfoQueue> said;
+			Check(d.device.As(&said), "ID3D12InfoQueue");
+			uint32_t errors = 0;
+			for (uint64_t i = 0; i < said->GetNumStoredMessages(); ++i)
+			{
+				size_t bytes = 0;
+				said->GetMessage(i, nullptr, &bytes);
+				std::vector<uint8_t> room(bytes);
+				auto* const what = reinterpret_cast<D3D12_MESSAGE*>(room.data());
+				if (SUCCEEDED(said->GetMessage(i, what, &bytes)) && what->Severity <= D3D12_MESSAGE_SEVERITY_ERROR && errors++ < 10)
+					Say("%s\n", what->pDescription);
+			}
+			Say("Direct3D is used as it has to be: %u errors  %s\n", errors, errors ? "FAILED" : "passed");
+			failed += errors != 0;
+		}
+		Say(failed ? "== %d failed\n" : "== all passed\n", failed);
+		return failed != 0;
+	}
 
-	const Weights w = MadeUp();
+	const kpu::Weights w = MadeUp();
 	for (const auto& [width, height] : sizes)
 	{
 		// As the filter does: the output's size up to a multiple of 32, and half of that
-		Network n(d, w, std::max((width + 31) / 32 * 32, 64u) / 2, (height + 31) / 32 * 32 / 2);
-		Fill(d, n, nullptr);
+		Net n(d, w, std::max((width + 31) / 32 * 32, 64u) / 2, (height + 31) / 32 * 32 / 2);
+		{
+			std::mt19937 random(2);
+			std::vector<uint8_t> any(size_t{ n.n.tensors[n.n.embed].width } * n.n.tensors[n.n.embed].height * 128);
+			for (uint8_t& v : any)
+				v = static_cast<uint8_t>(random() >> 26);
+			n.Embed(any.data());
+		}
 		double work = 0.0;
-		for (const Pass& p : n.passes)
+		for (const kpu::Network::Step& p : n.n.steps)
 			work += p.work;
-		Say("\n%u x %u, %.0f MB, %.0f billion multiplications\n", width, height, n.memory / 1048576.0, work / 1000.0);
+		Say("\n%u x %u, %.0f MB, %.0f billion multiplications\n", width, height, n.n.Memory() / 1048576.0, work / 1000.0);
 		std::vector<std::pair<uint32_t, std::unique_ptr<Meter>>> meters;
 		for (uint32_t i = 0; i < 3; ++i)
-			if (!i || (d.leastLanes <= i * 32 && d.mostLanes >= i * 32))
-				meters.emplace_back(i, std::make_unique<Meter>(d, i, n));
+			if (pipelines.ready >> i & 1u)
+				meters.emplace_back(i, std::make_unique<Meter>(d, pipelines, i, n));
 		// One after the other, and back again: what the card's heat does to one it does to all
 		for (auto& m : meters)
 			m.second->Measure(runs, warp ? 0.0 : 1000.0);
@@ -607,18 +745,50 @@ int main(int argc, char** argv)
 		for (auto& [i, m] : meters)
 		{
 			const Speed s = m->Result();
-			Say("  %-26s %7.3f ms\n", i == 0 ? "waves as the driver picks" : i == 1 ? "waves of 32" : "waves of 64", s.total);
+			Say("  %-26s %7.3f ms\n", kpu::WavesName(i), s.total);
 			if (i == 0 || s.total < best.total)
 				best = s;
 		}
-		std::vector<size_t> order(n.passes.size());
+		std::vector<size_t> order(n.n.steps.size());
 		for (size_t i = 0; i < order.size(); ++i)
 			order[i] = i;
 		std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return best.passes[a] > best.passes[b]; });
 		Say("  the slowest of the fastest:\n");
 		for (size_t i = 0; i < 8; ++i)
-			Say("    %-10s %7.3f ms, %6.0f billion multiplications a second\n", n.passes[order[i]].name.c_str(), best.passes[order[i]],
-				best.passes[order[i]] > 0.0 ? n.passes[order[i]].work / best.passes[order[i]] : 0.0);
+			Say("    %-10s %7.3f ms, %6.0f billion multiplications a second\n", n.n.steps[order[i]].name.c_str(), best.passes[order[i]],
+				best.passes[order[i]] > 0.0 ? n.n.steps[order[i]].work / best.passes[order[i]] : 0.0);
+
+		// With all that is around the network, as the mod runs it, from two thirds of the size
+		kpu::Filter filter;
+		const uint32_t w2 = (width * 2 + 2) / 3, h2 = (height * 2 + 2) / 3;
+		if (!filter.Make(d.device.Get(), w, w2, h2, width, height, why))
+		{
+			Say("  the whole filter: %s\n", why.c_str());
+			continue;
+		}
+		const Picture out = Make(d, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		const Picture in = Make(d, w2, h2, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		const Picture depth = Make(d, w2, h2, DXGI_FORMAT_R32_FLOAT, 4, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		for (uint32_t i = 0; i < runs * 2 + 32; ++i)
+		{
+			kpu::Filter::Game g;
+			const kpu::Filter::Part p{ in.texture.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT };
+			g.color = g.motion = g.normals = g.diffuse = g.specular = p;
+			g.depth = { depth.texture.Get(), DXGI_FORMAT_R32_FLOAT };
+			g.width = g.motionWidth = w2;
+			g.height = g.motionHeight = h2;
+			g.roughnessInNormals = true;
+			kpu::Filter::Frame f;
+			f.width = w2;
+			f.height = h2;
+			f.out = { out.texture.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT };
+			d.Open();
+			filter.Take(d.list.Get(), pipelines, g);
+			filter.Run(d.list.Get(), pipelines, f);
+			d.Run();
+		}
+		Say("  the whole filter, from %u x %u: %.3f ms, %.0f MB, %s\n", w2, h2, filter.Milliseconds(), filter.Memory() / 1048576.0,
+			filter.Chosen() < 0 ? "not enough pictures to pick the waves" : (std::string("it picks ") + kpu::WavesName(filter.Chosen())).c_str());
 	}
 	if (gReport)
 		std::fclose(gReport);
