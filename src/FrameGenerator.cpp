@@ -2563,7 +2563,7 @@ bool FrameGenerator::CreateContext()
 		Log::Info("XMX network's constants: {}", XmxUploads::Name(uploads));
 	}
 	if (settings.model == XeFGXmxModel || (settings.model == MfgKernels::Dp4aModel && XmxPasses::StandIn()))
-		newContext->passes = std::make_unique<XmxPasses::Context>(xmxPassesBefore);
+		newContext->passes = std::make_unique<XmxPasses::Context>(device.Get(), xmxPassesBefore);
 	newContext->shareFlowsGeneration = 1;
 	xefg_wmma::InvalidateShareFlows(newContext->handle);
 	if (settings.model == XeFGXmxModel || (newContext->activeModel != 0 && newContext->activeModel != settings.model))
@@ -4962,6 +4962,13 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		passesFrame = { context->passesPair, frameIndex, frameCount, customInterpTime ? interpolationTime : 0.0f,
 			wanted && context->frames[context->current].padSplat, wanted && XeFG::SupportsInterpolationTime(),
 			Plugin::options.shareFlows.load(std::memory_order_relaxed) };
+		// Sharper motion has no lines of XeFG's and composes no interface
+		passesFrame.sharp = wanted && Plugin::options.sharpMotion.load(std::memory_order_relaxed) && settings.uiMode == XEFGD_UI_MODE_AUTO &&
+			!Plugin::options.debugLines.load(std::memory_order_relaxed);
+		passesFrame.width = settings.width;
+		passesFrame.height = settings.height;
+		passesFrame.baseX = context->outputBases[frameIndex - 1].x;
+		passesFrame.baseY = context->outputBases[frameIndex - 1].y;
 	}
 
 	if (useIntelDirectBridge)

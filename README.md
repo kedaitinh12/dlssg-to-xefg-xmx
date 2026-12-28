@@ -328,18 +328,20 @@ them, as if they were wet. It can be on without the light, and costs less than t
 The standalone has both as well, before its super resolution, and can take an Unreal game's own normals and roughness for them: see
 [docs/STANDALONE.md](docs/STANDALONE.md).
 
-### Intel Arc: faster 3x and 4x on XMX (native)
+### Intel Arc: faster 3x and 4x, and Sharper motion, on XMX (native)
 
 **Faster 3x and 4x, cleaner edges (XMX native)** (`XmxPasses=1`, on) is for Intel cards on the network path XMX (native), DirectX 12. XeFG's own network
-stays, with two things done for it, both from FakeMichau's dlssg-to-xefg:
+stays, with these things done for it, all from FakeMichau's dlssg-to-xefg:
 
 - The networks that find the motion run once for two real frames. Each generated frame takes its share of that motion. XeFG runs them anew for each one.
   **Share flow nets between fake frames** (`ShareFlows=0`) turns only this part off.
 - Where the game gives motion vectors smaller than the output, the edges of what moves are padded, as on the other paths.
+- **Sharper motion** (`SharpMotion=1`, off at first) works here too, without *Warp colors in composition*. It costs time: FakeMichau measured 4.53 ms with
+  it and 4.09 without for the frames of 4x at 1440p on an Arc B580. It stays off while XeFG puts a game's separate interface in, and with the debug lines.
 
 The line below the box says what runs. Where XeFG does something that the mod doesn't know, XeFG's own passes run and the line says why. With OptiScaler's
-**FG Output** set to XeFG, nothing changes. `XEFG_XMX_PASSES=0` turns it all off without the menu. It hasn't been run on an Intel card with this mod yet: the
-tests let another network of XeFG's, with the same passes, stand in for it.
+**FG Output** set to XeFG, nothing changes. `XEFG_XMX_PASSES=0` turns it all off without the menu. It hasn't been run on an Intel card with this mod yet: in
+the tests something else records what XeFG's network records there.
 
 ### Lower latency with XeFG's output
 

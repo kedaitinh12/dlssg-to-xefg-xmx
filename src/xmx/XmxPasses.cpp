@@ -5,8 +5,12 @@
 #include "../VtableHooks.h"
 #include "../MfgPort/XeFGSplatPadded.h"
 #include "../MfgPort/XeFGSplatPaddedInverted.h"
+#include "SharpBlendCm.h"
 #include "XeFGFlowScale.h"
+#include "XeFGLastLayer.h"
+#include "XeFGMotionMap.h"
 #include "XeFGSplatPaddedCm.h"
+#include "XeFGStemMapCm.h"
 
 #include <Windows.h>
 
@@ -15,10 +19,12 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <format>
+#include <initializer_list>
 #include <map>
-#include <span>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -27,37 +33,45 @@ using namespace XmxPasses;
 
 namespace
 {
-	enum class Pass : uint32_t { None, Splat, Stem };
-
 	// The XMX network's passes in HLSL, by the size and FNV-1a 64 of the whole program (XeFG 1.3.4)
-	struct Known
+	struct Program
 	{
 		size_t size;
 		uint64_t hash;
-		Pass pass;
-		std::span<const uint8_t> padded = {}; // a splat's
-		bool standIn = false;                 // model 18's, see StandIn
+		Known known;
 	};
 
-	constexpr Known KnownPasses[] = {
-		{ 4016, 0x038bee45bfe0ecb3, Pass::Splat, XeFGSplatPadded17 },
-		{ 4020, 0xda46b1d8e75e9201, Pass::Splat, XeFGSplatPadded17Inverted }, // where depth 1 is near
-		// The stems for inputs of the output's size, and for smaller ones by the depth's direction. The larger of each is for 10-bit outputs
-		{ 38704, 0xe5cfb545ab35dd80, Pass::Stem },
-		{ 38884, 0x0d7fde1edd9732f1, Pass::Stem },
-		{ 41884, 0xc4b8a68d0f8a0cec, Pass::Stem },
-		{ 41884, 0xe839142b5f2bafeb, Pass::Stem },
-		{ 42068, 0xc13490f3679c79c9, Pass::Stem },
-		{ 42068, 0x05c7b908bda8f49d, Pass::Stem },
+	constexpr Known StemOf(bool standIn, bool low, bool inverted, bool separate) { return { Pass::Stem, {}, standIn, low, inverted, separate }; }
+	constexpr Program Programs[] = {
+		{ 4016, 0x038bee45bfe0ecb3, { Pass::Splat, XeFGSplatPadded17 } },
+		{ 4020, 0xda46b1d8e75e9201, { Pass::Splat, XeFGSplatPadded17Inverted, false, false, true } },
+		{ 38704, 0xe5cfb545ab35dd80, StemOf(false, false, false, false) },
+		{ 38884, 0x0d7fde1edd9732f1, StemOf(false, false, false, true) },
+		{ 41884, 0xc4b8a68d0f8a0cec, StemOf(false, true, false, false) },
+		{ 41884, 0xe839142b5f2bafeb, StemOf(false, true, true, false) },
+		{ 42068, 0xc13490f3679c79c9, StemOf(false, true, false, true) },
+		{ 42068, 0x05c7b908bda8f49d, StemOf(false, true, true, true) },
 		// Model 18's
-		{ 4000, 0xde5e3e4d72bb12dc, Pass::Splat, XeFGSplatPadded, true },
-		{ 4004, 0x93ba36c35641a467, Pass::Splat, XeFGSplatPaddedInverted, true },
-		{ 38704, 0x3a472f124f694e8a, Pass::Stem, {}, true },
-		{ 38888, 0x237a19e6b6f21bfc, Pass::Stem, {}, true },
-		{ 41888, 0x34de9edabd9d6241, Pass::Stem, {}, true },
-		{ 41888, 0x0e500914f10bb805, Pass::Stem, {}, true },
-		{ 42068, 0xeb22e9f2b50412ad, Pass::Stem, {}, true },
-		{ 42068, 0x650b97d5a03a5927, Pass::Stem, {}, true },
+		{ 4000, 0xde5e3e4d72bb12dc, { Pass::Splat, XeFGSplatPadded, true } },
+		{ 4004, 0x93ba36c35641a467, { Pass::Splat, XeFGSplatPaddedInverted, true, false, true } },
+		{ 38704, 0x3a472f124f694e8a, StemOf(true, false, false, false) },
+		{ 38888, 0x237a19e6b6f21bfc, StemOf(true, false, false, true) },
+		{ 41888, 0x34de9edabd9d6241, StemOf(true, true, false, false) },
+		{ 41888, 0x0e500914f10bb805, StemOf(true, true, true, false) },
+		{ 42068, 0xeb22e9f2b50412ad, StemOf(true, true, false, true) },
+		{ 42068, 0x650b97d5a03a5927, StemOf(true, true, true, true) },
+	};
+
+	// Where the root signature of XeFG's stem puts a register: root parameter and descriptor in its table
+	struct Place
+	{
+		int32_t parameter = -1;
+		uint32_t offset = 0;
+	};
+	struct StemLayout
+	{
+		Place srv[9], cbv[5], uav; // t0 to t8, b0 to b4, u0
+		uint32_t standIn = 0, low = 0, inverted = 0, separate = 0;
 	};
 
 	// Words of the root constants: the splat's have the scale of the vectors, the stem's that and the time, and the size of the flows
@@ -68,6 +82,7 @@ namespace
 	bool IsMiddle(float time) { return std::abs(time - Middle) < Near; }
 
 	// What hangs on XeFG's pipelines
+	constexpr GUID LayoutId{ 0x6d1f0a56, 0x3c1e, 0x4b57, { 0x9a, 0x0e, 0x51, 0x7c, 0x2d, 0x88, 0x41, 0x17 } };
 	constexpr GUID KindId{ 0x6d1f0a52, 0x3c1e, 0x4b57, { 0x9a, 0x0e, 0x51, 0x7c, 0x2d, 0x88, 0x41, 0x17 } };
 	constexpr GUID PaddedId{ 0x6d1f0a53, 0x3c1e, 0x4b57, { 0x9a, 0x0e, 0x51, 0x7c, 0x2d, 0x88, 0x41, 0x17 } };
 	constexpr GUID ScaleId{ 0x6d1f0a54, 0x3c1e, 0x4b57, { 0x9a, 0x0e, 0x51, 0x7c, 0x2d, 0x88, 0x41, 0x17 } };
@@ -112,11 +127,14 @@ namespace
 	using DispatchFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT);
 	using BarrierFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*);
 	using SetHeapsFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, ID3D12DescriptorHeap* const*);
+	using CreateSrvFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE);
 
 	// Of each command list class XeFG has recorded into. A method's slot is in Slots
 	enum Method : size_t { SetPipelineState, SetRootSignature, SetTable, SetConstant, SetConstants, SetCbv, SetSrv, SetUav, Dispatch, Barrier, SetHeaps, Methods };
 	constexpr size_t Slots[Methods]{ 25, 29, 31, 33, 35, 37, 39, 41, 14, 26, 28 };
 	VtableHooks::Classes<Methods> lists;
+	constexpr size_t SlotCreateSrv = 18;
+	VtableHooks::Classes<1> devices;
 
 	// Calls a list's original method, whichever class it is of
 	template <class F, Method M> struct Original;
@@ -185,9 +203,109 @@ namespace
 	}
 } // namespace
 
+// The mod's pipelines on one device. They are made on a thread of their own, a driver can take longer than a frame for one
+struct XmxPasses::Kernels
+{
+	struct Kernel
+	{
+		ComPtr<ID3D12RootSignature> rootSignature;
+		ComPtr<ID3D12PipelineState> pso;
+		bool done = false;
+	};
+
+	std::mutex lock;
+	std::map<const uint8_t*, Kernel> made; // by the program. Once done an entry doesn't change
+	std::deque<std::span<const uint8_t>> wanted;
+	bool running = false;
+	int half = -1; // whether the device has 16-bit floats, -1: not asked yet
+
+	static void Work(std::shared_ptr<Kernels> self, ComPtr<ID3D12Device> device)
+	{
+		for (;;)
+		{
+			std::span<const uint8_t> program;
+			{
+				std::scoped_lock guard(self->lock);
+				if (self->wanted.empty())
+				{
+					self->running = false;
+					return;
+				}
+				program = self->wanted.front();
+				self->wanted.pop_front();
+			}
+			Kernel kernel;
+			if (SUCCEEDED(device->CreateRootSignature(0, program.data(), program.size(), IID_PPV_ARGS(&kernel.rootSignature))))
+			{
+				D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+				desc.pRootSignature = kernel.rootSignature.Get();
+				desc.CS = { program.data(), program.size() };
+				if (const HRESULT hr = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&kernel.pso)); FAILED(hr))
+					Log::Error("XMX passes: a pipeline couldn't be created ({:08X}, {} bytes)", uint32_t(hr), program.size());
+			}
+			kernel.done = true;
+			std::scoped_lock guard(self->lock);
+			self->made[program.data()] = std::move(kernel);
+		}
+	}
+
+	enum class State { Later, Failed, Ready };
+
+	// Ready: all of programs have their pipelines. The ones that aren't there are asked for
+	static State Have(const std::shared_ptr<Kernels>& self, ID3D12Device* device, std::initializer_list<std::span<const uint8_t>> programs)
+	{
+		State state = State::Ready;
+		std::scoped_lock guard(self->lock);
+		for (const auto& program : programs)
+		{
+			const auto [it, added] = self->made.try_emplace(program.data());
+			if (added)
+				self->wanted.push_back(program);
+			if (it->second.done && !it->second.pso)
+				return State::Failed;
+			if (!it->second.done)
+				state = State::Later;
+		}
+		if (!self->wanted.empty() && !self->running)
+		{
+			try
+			{
+				std::thread(Work, self, ComPtr<ID3D12Device>(device)).detach();
+				self->running = true;
+				PinThisModule(); // the thread runs the dll's code
+			}
+			catch (const std::exception&)
+			{
+				return State::Failed;
+			}
+		}
+		return state;
+	}
+
+	const Kernel& Of(std::span<const uint8_t> program)
+	{
+		std::scoped_lock guard(lock);
+		return made.at(program.data());
+	}
+
+	bool Half(ID3D12Device* device)
+	{
+		if (half < 0)
+		{
+			D3D12_FEATURE_DATA_D3D12_OPTIONS4 options{};
+			half = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &options, sizeof(options))) && options.Native16BitShaderOpsSupported;
+		}
+		return half == 1;
+	}
+};
+
 // The Execute under way on this thread
 struct XmxPasses::Recording
 {
+	// What recording one of Sharper motion's passes gave. All but Done: nothing is recorded, XeFG's has to run. For Mismatch it isn't what the mod
+	// knows, so it does for good
+	enum class Result { Mismatch, Later, Refused, Done };
+
 	Context* context = nullptr;
 	ID3D12GraphicsCommandList* list = nullptr;
 	Frame frame;
@@ -212,6 +330,13 @@ struct XmxPasses::Recording
 	ComPtr<ID3D12PipelineState> paddedSplat, scale;
 	ComPtr<ID3D12RootSignature> scaleSignature;
 	std::vector<D3D12_RESOURCE_BARRIER> held;
+
+	bool sharp = false;   // the blend is the mod's
+	bool hasStem = false; // XeFG recorded its stem, or the mod its own
+	bool mapped = false;  // that went by the motion map and stored no warps
+	bool blended = false; // XeFG came to its blend
+	State stem;           // the sharper blend needs what the stem was bound to
+	StemLayout layout;
 
 	void Fail(std::string_view what)
 	{
@@ -352,7 +477,336 @@ struct XmxPasses::Recording
 		else if (pass == Pass::Splat && pad && paddedSplat)
 			ran |= RanSplat;
 
+		if (!sharp || !(pass == Pass::Stem ? Stem(x, y, z) : Blend()))
+			dispatch(list, x, y, z);
+	}
+
+	void SharpFail(std::string_view what)
+	{
+		context->sharpWhy = what;
+		if (!std::exchange(context->sharpOff, true))
+			Log::Error("XMX passes: Sharper motion: {}, XeFG's own stem and blend run from now on", what);
+	}
+
+	// XeFG's stem is set up. True: the mod's is recorded, with XeFG's state as it left it
+	bool Stem(UINT x, UINT y, UINT z)
+	{
+		UINT size = sizeof(layout);
+		if (hasStem || FAILED(now.pso->GetPrivateData(LayoutId, &size, &layout)) || size != sizeof(layout) || layout.standIn)
+			return false;
+		hasStem = true;
+		stem = now;
+		mapped = RecordStem(x, y, z) == Result::Done;
+		if (!mapped)
+			return false;
+		ran |= RanMap;
+		Apply(list, now);
+		return true;
+	}
+
+	bool Blend()
+	{
+		if (!hasStem || blended || !IsBlend())
+			return false;
+		blended = true;
+		const char* why = "";
+		const Result result = RecordBlend(why);
+		// Refused: only this pipeline is missing, the ones for the map may be there
+		context->blendedStem = result == Result::Done || result == Result::Refused ? stem.pso : nullptr;
+		if (result == Result::Mismatch)
+			SharpFail(why);
+		else
+			context->sharpWhy = result == Result::Refused ? "one of its pipelines couldn't be created" : "";
+		if (result != Result::Done)
+			return false;
+		ran |= RanSharp;
+		Apply(list, now);
+		return true;
+	}
+
+	// XeFG's blend is the last layer of its fusion network and the blend in one CM kernel, whose program isn't seen. It's the one pass after the stem
+	// with this many tables of one descriptor, the network's others have 8. By root parameter:
+	// 1 constants. 2 to 4 weights, scale and bias of the network's layer, 5 to 7 of the blend. 8 the network's output so far, 9 the stem's. 10 to 13
+	// the stem's warps. 14 the output. 15 to 17 HUD-less color, UI and back buffer. 18 and 19 the real frames
+	bool IsBlend() const
+	{
+		constexpr UINT BlendTables = 19;
+		for (UINT i = 1; i <= BlendTables; i++)
+			if (const auto arg = now.args.find(i); arg == now.args.end() || arg->second.type != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE)
+				return false;
+		return true;
+	}
+
+	D3D12_GPU_DESCRIPTOR_HANDLE Descriptor(const Place& place) const
+	{
+		const auto arg = place.parameter < 0 ? stem.args.end() : stem.args.find(UINT(place.parameter));
+		if (arg == stem.args.end() || arg->second.type != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE)
+			return { 0 };
+		const uint64_t step = context->device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+		return { arg->second.value + place.offset * step };
+	}
+
+	// A buffer of XeFG's by its descriptor, for shaders that take it by its address. Null: XeFG didn't write that descriptor for this pair
+	const Context::View* ViewOf(D3D12_GPU_DESCRIPTOR_HANDLE table) const
+	{
+		for (ID3D12DescriptorHeap* const heap : heaps)
+		{
+			const auto desc = heap->GetDesc();
+			if (desc.Type != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+				continue;
+			const uint64_t step = context->device->GetDescriptorHandleIncrementSize(desc.Type), from = heap->GetGPUDescriptorHandleForHeapStart().ptr;
+			if (table.ptr < from || table.ptr - from >= desc.NumDescriptors * step)
+				continue;
+			const SIZE_T descriptor = heap->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(table.ptr - from);
+			// The last one written there
+			const auto& views = context->views;
+			const auto view = std::find_if(views.rbegin(), views.rend(), [&](const Context::View& v) { return v.descriptor == descriptor; });
+			return view == views.rend() ? nullptr : &*view;
+		}
+		return nullptr;
+	}
+
+	void Use(std::span<const uint8_t> program)
+	{
+		const auto& kernel = context->kernels->Of(program);
+		setRootSignature(list, kernel.rootSignature.Get());
+		setPipelineState(list, kernel.pso.Get());
+	}
+
+	void UavBarrier()
+	{
+		D3D12_RESOURCE_BARRIER b{ D3D12_RESOURCE_BARRIER_TYPE_UAV };
+		barrier(list, 1, &b);
+	}
+
+	// Full video memory is a matter of moments: what needs a buffer goes without until the next try, not for good
+	bool Buffer(ComPtr<ID3D12Resource>& buffer, uint64_t size)
+	{
+		if (buffer && buffer->GetDesc().Width >= size)
+			return true;
+		if (GetTickCount64() < context->memoryAt)
+			return false;
+		const D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
+		const D3D12_RESOURCE_DESC desc{ D3D12_RESOURCE_DIMENSION_BUFFER, 0, size, 1, 1, 1, DXGI_FORMAT_UNKNOWN, { 1, 0 }, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+			D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS };
+		ComPtr<ID3D12Resource> made;
+		if (FAILED(context->device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&made))))
+		{
+			context->memoryAt = GetTickCount64() + 2000;
+			return false;
+		}
+		if (buffer) // the card may still read it
+			DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(buffer)));
+		buffer = std::move(made);
+		return true;
+	}
+
+	std::span<const uint8_t> SharpProgram(bool byMap, bool whole) const
+	{
+		const bool half = context->kernels->Half(context->device);
+		using Bytes = std::span<const uint8_t>;
+		if (!byMap)
+			return half ? Bytes(SharpBlend17Half) : Bytes(SharpBlend17);
+		if (whole)
+			return half ? Bytes(SharpBlend17MapWholeHalf) : Bytes(SharpBlend17MapWhole);
+		return half ? Bytes(SharpBlend17MapHalf) : Bytes(SharpBlend17Map);
+	}
+
+	// The two real frames are all of their textures, by the stem's constants
+	static bool WholeFrames(const uint32_t* s)
+	{
+		const auto whole = [s](size_t rect, size_t texel)
+			{
+				return !s[rect] && !s[rect + 1] && std::abs(std::bit_cast<float>(s[texel]) * float(s[rect + 2]) - 1.0f) < 1e-4f &&
+					std::abs(std::bit_cast<float>(s[texel + 1]) * float(s[rect + 3]) - 1.0f) < 1e-4f;
+			};
+		return whole(0, 42) && whole(4, 44);
+	}
+
+	static Result Of(Kernels::State state)
+	{
+		return state == Kernels::State::Ready ? Result::Done : state == Kernels::State::Failed ? Result::Refused : Result::Later;
+	}
+
+	// XeFG's stem by a motion map (shaders/XeFGMotionMap.hlsl), without the textures it stores its four warps in: the sharper blend samples the ones it
+	// reads itself. XeFG's own blend couldn't run after it, so only once the sharper one ran after this stem, which says that all it takes is there
+	Result RecordStem(UINT x, UINT y, UINT z)
+	{
+		const uint32_t* const s = Constants(stem, StemWords);
+		if (!s || !layout.low || context->blendedStem != stem.pso)
+			return Result::Mismatch;
+
+		const auto value = [s](size_t i) { return std::bit_cast<float>(s[i]); };
+		const uint32_t width = s[12], height = s[13];
+		// The splat has a cell for every motion vector, and the jitter takes no pixel past the map's border
+		if (!width || !height || s[16] != width || s[17] != height || !(std::abs(value(22)) < 1.0f) || !(std::abs(value(23)) < 1.0f) ||
+			!(value(StemTime) > 0.0f && value(StemTime) < 1.0f))
+			return Result::Mismatch;
+
+		const bool whole = WholeFrames(s);
+		const std::span<const uint8_t> map = layout.inverted ? std::span<const uint8_t>(XeFGMotionMapInverted) : std::span<const uint8_t>(XeFGMotionMap);
+		const std::span<const uint8_t> own = whole ? std::span<const uint8_t>(XeFGStemMap17Whole) : std::span<const uint8_t>(XeFGStemMap17);
+		if (const Result ready = Of(Kernels::Have(context->kernels, context->device, { map, own, SharpProgram(true, whole), XeFGLastLayer })); ready != Result::Done)
+			return ready;
+
+		const D3D12_GPU_DESCRIPTOR_HANDLE mapInputs[] = { Descriptor(layout.srv[4]), Descriptor(layout.srv[5]), Descriptor(layout.srv[8]) };
+		const D3D12_GPU_DESCRIPTOR_HANDLE inputs[] = { Descriptor(layout.srv[2]), Descriptor(layout.srv[3]), Descriptor(layout.srv[4]), Descriptor(layout.srv[6]),
+			Descriptor(layout.cbv[2]), Descriptor(layout.cbv[3]), Descriptor(layout.cbv[4]), Descriptor(layout.uav) };
+		const auto missing = [](const D3D12_GPU_DESCRIPTOR_HANDLE& d) { return !d.ptr; };
+		const Context::View* const flowsOf = ViewOf(Descriptor(layout.srv[0]));
+		if (std::ranges::any_of(mapInputs, missing) || std::ranges::any_of(inputs, missing) || !flowsOf)
+			return Result::Mismatch;
+
+		// Four words a cell, and one of border on each side
+		if (!Buffer(context->motionMap, uint64_t(width + 2) * (height + 2) * 16))
+			return Result::Later;
+
+		static std::atomic_bool logged = false;
+		if (!logged.exchange(true))
+			Log::Info("XMX passes: the stem goes by a motion map of {}x{}, the sharper blend warps the frames itself", width, height);
+
+		// The blend of the evaluation before read the map
+		UavBarrier();
+		Use(map);
+		setConstants(list, 0, UINT(StemWords), s, 0);
+		for (UINT i = 0; i < std::size(mapInputs); i++)
+			setTable(list, 1 + i, mapInputs[i]);
+		setUav(list, 1 + UINT(std::size(mapInputs)), context->motionMap->GetGPUVirtualAddress());
+		// Groups of 16x16 cells
+		dispatch(list, (width + 2 + 15) / 16, (height + 2 + 15) / 16, 1);
+		UavBarrier();
+
+		Use(own);
+		setConstants(list, 0, UINT(StemWords), s, 0);
+		setSrv(list, 1, flowsOf->address);
+		for (UINT i = 0; i < std::size(inputs); i++)
+			setTable(list, 2 + i, inputs[i]);
+		setUav(list, 2 + UINT(std::size(inputs)), context->motionMap->GetGPUVirtualAddress());
 		dispatch(list, x, y, z);
+		return Result::Done;
+	}
+
+	// XeFG's blend as two passes: the network's last layer into a buffer of the mod's, and the sharper blend, which takes that and the weights from
+	// buffers. why: what isn't as expected, for Mismatch
+	Result RecordBlend(const char*& why)
+	{
+		const uint32_t* const s = Constants(stem, StemWords);
+		why = "the stem isn't one that the mod knows";
+		if (!s)
+			return Result::Mismatch;
+
+		const auto table = [this](UINT i) { return D3D12_GPU_DESCRIPTOR_HANDLE{ now.args.at(i).value }; };
+		const Context::View* buffers[8]; // root parameters 2 to 9
+		for (UINT i = 0; i < std::size(buffers); i++)
+			if (buffers[i] = ViewOf(table(2 + i)); !buffers[i])
+			{
+				why = "a buffer of XeFG's blend wasn't found";
+				return Result::Mismatch;
+			}
+		const auto& [weights, scalesOf, biases, headWeights, headScales, headBiases, low, features] = buffers;
+		const Context::View* const flowsOf = ViewOf(Descriptor(layout.srv[0]));
+
+		// The stem's rows have a border of a pixel on both sides, and so have those of the network's output at half of the size in between
+		const uint32_t width = (frame.width + 1) / 2, height = (frame.height + 1) / 2, row = s[30], rows = s[31];
+		const uint32_t lowRow = row / 2 + 1, lowRows = rows / 2 + 1;
+		if (width < 1 || height < 1 || row < width + 2 || rows < height + 2 || row % 2 || rows % 2 || features->size != uint64_t(row) * rows * 16 ||
+			low->size != uint64_t(lowRow) * lowRows * 16)
+		{
+			why = "XeFG's tensors have another size than expected";
+			return Result::Mismatch;
+		}
+
+		// 20 outputs of the blend are 2 tiles of 16 or 3 of 8, 512 or 256 bytes each (shaders/XeFGCmWeights.hlsli)
+		const bool wide = headWeights->size == 1024;
+		if ((!wide && headWeights->size != 768) || weights->size != 9 * 512 || scalesOf->size < 64 || biases->size < 64 || headScales->size < 80 ||
+			headBiases->size < 80)
+		{
+			why = "XeFG's weights have another size than expected";
+			return Result::Mismatch;
+		}
+		const uint32_t tile[2] = { wide ? 32u : 256u, wide ? 64u : 32u };
+
+		std::vector<D3D12_GPU_DESCRIPTOR_HANDLE> tables{ Descriptor(layout.srv[2]), Descriptor(layout.srv[3]), Descriptor(layout.srv[4]), Descriptor(layout.srv[6]),
+			table(14) };
+		if (!mapped)
+			tables.insert(tables.end(), { Descriptor(layout.srv[8]), table(10), table(11), table(12), table(13) });
+		const float t = std::bit_cast<float>(s[StemTime]);
+		if (std::ranges::any_of(tables, [](const auto& d) { return !d.ptr; }) || (mapped && !flowsOf) || !(t > 0.0f && t < 1.0f))
+		{
+			why = "an input of the stem wasn't found";
+			return Result::Mismatch;
+		}
+
+		const std::span<const uint8_t> program = SharpProgram(mapped, mapped && WholeFrames(s));
+		if (const Result ready = Of(Kernels::Have(context->kernels, context->device, { XeFGLastLayer, program })); ready != Result::Done)
+			return ready;
+		if (!Buffer(context->lastLayer, uint64_t(width) * height * 16))
+			return Result::Later;
+
+		// shaders/SharpBlend.hlsl's. The picture is as large as the real frames', which can be a part of the output's size
+		std::vector<uint32_t> constants{
+			(std::min)(s[8], frame.width), (std::min)(s[9], frame.height), frame.baseX, frame.baseY, // the output's size and base
+			s[0], s[1], s[4], s[5],     // the two real frames' bases
+			s[2], s[3], s[6], s[7],     // and sizes
+			s[42], s[43], s[44], s[45], // 1 / their textures' sizes
+			s[12], s[13], s[32], s[33], // the motion vectors' size and base
+			s[16], s[17], s[20], s[21], // the splat's size, the vectors' scale to it
+			s[26], s[27], s[22], s[23], // a cell in output pixels, their offset
+			std::bit_cast<uint32_t>(t / (1.0f - t)), layout.low ? 0u : 1u,
+			tile[0], tile[1], width, 0u, // how the weights lie, the row of the last layer's buffer
+			0u, 0u, 0u };
+		if (mapped)
+			constants.insert(constants.end(), { s[StemFlowRow], s[36], s[37], s[38], s[39], // the flow's row, its size and the output's that belongs to it
+				s[10], s[11], s[47], s[StemTime] });                                         // 1 / the output's size, the flow's scale, the time
+		else
+			constants.push_back(layout.separate);
+
+		static std::atomic_bool logged = false;
+		if (!logged.exchange(true))
+			Log::Info("XMX passes: Sharper motion: {}x{}, motion vectors {}x{}, {} bit floats, the network's last layer in tiles of {}", constants[0], constants[1],
+				constants[16], constants[17], context->kernels->Half(context->device) ? 16 : 32, wide ? 16 : 8);
+
+		// The blend of the evaluation before read this buffer through a UAV
+		UavBarrier();
+		Use(XeFGLastLayer);
+		const uint32_t layer[] = { width, height, row, lowRow, tile[0], tile[1] };
+		setConstants(list, 0, UINT(std::size(layer)), layer, 0);
+		setSrv(list, 1, low->address);
+		setSrv(list, 2, features->address);
+		setSrv(list, 3, weights->address);
+		setSrv(list, 4, scalesOf->address);
+		setSrv(list, 5, biases->address);
+		setUav(list, 6, context->lastLayer->GetGPUVirtualAddress());
+		dispatch(list, (width + 7) / 8, (height + 7) / 8, 1);
+		UavBarrier();
+
+		Use(program);
+		setConstants(list, 0, UINT(constants.size()), constants.data(), 0);
+		setUav(list, 1, context->lastLayer->GetGPUVirtualAddress());
+		setSrv(list, 2, headWeights->address);
+		setSrv(list, 3, headScales->address);
+		setSrv(list, 4, headBiases->address);
+		for (UINT i = 0; i < tables.size(); i++)
+			setTable(list, 5 + i, tables[i]);
+		if (mapped)
+		{
+			setSrv(list, 10, flowsOf->address);
+			setUav(list, 11, context->motionMap->GetGPUVirtualAddress());
+		}
+		// 8x8 threads of 2x2 pixels
+		dispatch(list, (constants[0] + 15) / 16, (constants[1] + 15) / 16, 1);
+		return Result::Done;
+	}
+
+	ID3D12Device* Device() const { return context->device; }
+
+	void Viewed(ID3D12Resource* buffer, const D3D12_SHADER_RESOURCE_VIEW_DESC& desc, D3D12_CPU_DESCRIPTOR_HANDLE descriptor)
+	{
+		const auto& view = desc.Buffer;
+		const uint64_t element = view.StructureByteStride ? view.StructureByteStride : view.Flags & D3D12_BUFFER_SRV_FLAG_RAW ? 4 :
+			desc.Format == DXGI_FORMAT_R8_SINT || desc.Format == DXGI_FORMAT_R8_UINT || desc.Format == DXGI_FORMAT_R8_TYPELESS ? 1 : 0;
+		if (element)
+			context->views.push_back({ descriptor.ptr, buffer->GetGPUVirtualAddress() + view.FirstElement * element, view.NumElements * element });
 	}
 
 	void Barriers(UINT count, const D3D12_RESOURCE_BARRIER* barriers)
@@ -426,6 +880,11 @@ struct XmxPasses::Recording
 			Fail("XeFG's splat isn't the one that the mod knows");
 		if (left)
 			ran |= RanShared;
+		if (sharp && ok && hasStem && !blended)
+		{
+			context->blendedStem = nullptr;
+			SharpFail("XeFG's blend isn't the one that the mod knows");
+		}
 
 		if (!ok || !flows)
 			context->pair = 0;
@@ -449,67 +908,84 @@ namespace
 	// hooks behind them see their caller's return address and no frame of the dll's. The recording's work is in functions of its own, which keep
 	// the hooks free of anything needing a frame
 
-	__declspec(noinline) ID3D12PipelineState* PipelineSeen(Recording& r, ID3D12PipelineState* pso) { return r.Pipeline(pso); }
+	// While the splat waits nothing that XeFG sets up for the next pass is recorded: Resolve does it, once the splat's barriers are
+	__declspec(noinline) bool PipelineSeen(Recording& r, ID3D12PipelineState*& pso)
+	{
+		pso = r.Pipeline(pso);
+		return r.pending;
+	}
 
 	void STDMETHODCALLTYPE HookSetPipelineState(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pso)
 	{
-		if (auto r = On(list))
-			pso = PipelineSeen(*r, pso);
+		if (auto r = On(list); r && PipelineSeen(*r, pso))
+			return;
 		return setPipelineState(list, pso);
 	}
 
-	__declspec(noinline) void RootSignatureSeen(Recording& r, ID3D12RootSignature* rootSignature) { r.RootSignature(rootSignature); }
+	__declspec(noinline) bool RootSignatureSeen(Recording& r, ID3D12RootSignature* rootSignature)
+	{
+		r.RootSignature(rootSignature);
+		return r.pending;
+	}
 
 	void STDMETHODCALLTYPE HookSetRootSignature(ID3D12GraphicsCommandList* list, ID3D12RootSignature* rootSignature)
 	{
-		if (auto r = On(list))
-			RootSignatureSeen(*r, rootSignature);
+		if (auto r = On(list); r && RootSignatureSeen(*r, rootSignature))
+			return;
 		return setRootSignature(list, rootSignature);
 	}
 
-	__declspec(noinline) void ArgSeen(Recording& r, UINT i, D3D12_ROOT_PARAMETER_TYPE type, uint64_t value) { r.now.args[i] = { type, value, {} }; }
+	__declspec(noinline) bool ArgSeen(Recording& r, UINT i, D3D12_ROOT_PARAMETER_TYPE type, uint64_t value)
+	{
+		r.now.args[i] = { type, value, {} };
+		return r.pending;
+	}
 
 	void STDMETHODCALLTYPE HookSetTable(ID3D12GraphicsCommandList* list, UINT i, D3D12_GPU_DESCRIPTOR_HANDLE handle)
 	{
-		if (auto r = On(list))
-			ArgSeen(*r, i, D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, handle.ptr);
+		if (auto r = On(list); r && ArgSeen(*r, i, D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, handle.ptr))
+			return;
 		return setTable(list, i, handle);
 	}
 
-	__declspec(noinline) void ConstantsSeen(Recording& r, UINT i, UINT count, const void* values, UINT offset) { r.Constant(i, count, values, offset); }
+	__declspec(noinline) bool ConstantsSeen(Recording& r, UINT i, UINT count, const void* values, UINT offset)
+	{
+		r.Constant(i, count, values, offset);
+		return r.pending;
+	}
 
 	void STDMETHODCALLTYPE HookSetConstant(ID3D12GraphicsCommandList* list, UINT i, UINT value, UINT offset)
 	{
-		if (auto r = On(list))
-			ConstantsSeen(*r, i, 1, &value, offset);
+		if (auto r = On(list); r && ConstantsSeen(*r, i, 1, &value, offset))
+			return;
 		return setConstant(list, i, value, offset);
 	}
 
 	void STDMETHODCALLTYPE HookSetConstants(ID3D12GraphicsCommandList* list, UINT i, UINT count, const void* values, UINT offset)
 	{
-		if (auto r = On(list); r && values)
-			ConstantsSeen(*r, i, count, values, offset);
+		if (auto r = On(list); r && values && ConstantsSeen(*r, i, count, values, offset))
+			return;
 		return setConstants(list, i, count, values, offset);
 	}
 
 	void STDMETHODCALLTYPE HookSetCbv(ID3D12GraphicsCommandList* list, UINT i, D3D12_GPU_VIRTUAL_ADDRESS address)
 	{
-		if (auto r = On(list))
-			ArgSeen(*r, i, D3D12_ROOT_PARAMETER_TYPE_CBV, address);
+		if (auto r = On(list); r && ArgSeen(*r, i, D3D12_ROOT_PARAMETER_TYPE_CBV, address))
+			return;
 		return setCbv(list, i, address);
 	}
 
 	void STDMETHODCALLTYPE HookSetSrv(ID3D12GraphicsCommandList* list, UINT i, D3D12_GPU_VIRTUAL_ADDRESS address)
 	{
-		if (auto r = On(list))
-			ArgSeen(*r, i, D3D12_ROOT_PARAMETER_TYPE_SRV, address);
+		if (auto r = On(list); r && ArgSeen(*r, i, D3D12_ROOT_PARAMETER_TYPE_SRV, address))
+			return;
 		return setSrv(list, i, address);
 	}
 
 	void STDMETHODCALLTYPE HookSetUav(ID3D12GraphicsCommandList* list, UINT i, D3D12_GPU_VIRTUAL_ADDRESS address)
 	{
-		if (auto r = On(list))
-			ArgSeen(*r, i, D3D12_ROOT_PARAMETER_TYPE_UAV, address);
+		if (auto r = On(list); r && ArgSeen(*r, i, D3D12_ROOT_PARAMETER_TYPE_UAV, address))
+			return;
 		return setUav(list, i, address);
 	}
 
@@ -540,6 +1016,25 @@ namespace
 		return setHeaps(list, count, heaps);
 	}
 
+	__declspec(noinline) void ViewSeen(Recording& r, ID3D12Resource* buffer, const D3D12_SHADER_RESOURCE_VIEW_DESC& desc, D3D12_CPU_DESCRIPTOR_HANDLE descriptor)
+	{
+		r.Viewed(buffer, desc, descriptor);
+	}
+
+	void STDMETHODCALLTYPE HookCreateSrv(ID3D12Device* device, ID3D12Resource* resource, const D3D12_SHADER_RESOURCE_VIEW_DESC* desc,
+		D3D12_CPU_DESCRIPTOR_HANDLE descriptor)
+	{
+		if (recording && recording->sharp && recording->Device() == device && resource && desc && desc->ViewDimension == D3D12_SRV_DIMENSION_BUFFER)
+			ViewSeen(*recording, resource, *desc, descriptor);
+		return reinterpret_cast<CreateSrvFn>(devices.Original(device, 0))(device, resource, desc, descriptor);
+	}
+
+	bool HookDevice(ID3D12Device* device)
+	{
+		static const VtableHooks::Classes<1>::Hooks hooks{ { SlotCreateSrv, reinterpret_cast<void*>(&HookCreateSrv) } };
+		return devices.Hook(device, hooks);
+	}
+
 	bool HookList(ID3D12GraphicsCommandList* list)
 	{
 		static const VtableHooks::Classes<Methods>::Hooks hooks{
@@ -552,12 +1047,10 @@ namespace
 		return lists.Hook(list, hooks);
 	}
 
-	void Tell(uint32_t ran, const std::string& why)
+	void Tell(Status now)
 	{
 		std::scoped_lock guard(statusLock);
-		status.ran = ran;
-		if (status.why != why)
-			status.why = why;
+		status = std::move(now);
 	}
 } // namespace
 
@@ -574,14 +1067,63 @@ bool XmxPasses::StandIn() noexcept
 void XmxPasses::OnPipeline(ID3D12PipelineState* pso, ID3D12RootSignature* rootSignature, const void* blob, size_t size) noexcept
 try
 {
-	if (!pso || !blob || std::ranges::none_of(KnownPasses, [size](const Known& k) { return k.size == size; }))
+	if (!pso || !blob || std::ranges::none_of(Programs, [size](const Program& p) { return p.size == size; }))
 		return;
 	const uint64_t hash = Fnv(blob, size);
-	const auto known = std::ranges::find_if(KnownPasses, [&](const Known& k) { return k.size == size && k.hash == hash; });
-	if (known == std::end(KnownPasses) || (known->standIn && !StandIn()))
-		return;
+	const auto program = std::ranges::find_if(Programs, [&](const Program& p) { return p.size == size && p.hash == hash; });
+	if (program != std::end(Programs) && (!program->known.standIn || StandIn()))
+		Learn(pso, rootSignature, program->known, blob, size);
+}
+catch (...)
+{
+}
 
-	if (known->pass == Pass::Splat)
+namespace
+{
+	// Where signature puts the registers that the stem's place is taken with
+	StemLayout LayoutOf(const Known& known, const void* signature, size_t size)
+	{
+		StemLayout layout;
+		layout.standIn = known.standIn, layout.low = known.low, layout.inverted = known.inverted, layout.separate = known.separate;
+		ComPtr<ID3D12VersionedRootSignatureDeserializer> deserializer;
+		const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* desc = nullptr;
+		if (FAILED(D3D12CreateVersionedRootSignatureDeserializer(signature, size, IID_PPV_ARGS(&deserializer))) ||
+			FAILED(deserializer->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1, &desc)) || !desc)
+			return layout;
+
+		for (UINT i = 0; i < desc->Desc_1_1.NumParameters; i++)
+		{
+			const auto& parameter = desc->Desc_1_1.pParameters[i];
+			if (parameter.ParameterType != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE)
+				continue;
+			UINT offset = 0;
+			for (UINT k = 0; k < parameter.DescriptorTable.NumDescriptorRanges; k++)
+			{
+				const auto& range = parameter.DescriptorTable.pDescriptorRanges[k];
+				if (range.OffsetInDescriptorsFromTableStart != D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND)
+					offset = range.OffsetInDescriptorsFromTableStart;
+				const auto put = [&](Place* places, UINT count)
+					{
+						for (UINT r = 0; r < count; r++)
+							if (r >= range.BaseShaderRegister && r - range.BaseShaderRegister < range.NumDescriptors && places[r].parameter < 0)
+								places[r] = { int32_t(i), offset + r - range.BaseShaderRegister };
+					};
+				if (range.RegisterSpace == 0 && range.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_SRV)
+					put(layout.srv, UINT(std::size(layout.srv)));
+				else if (range.RegisterSpace == 0 && range.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_CBV)
+					put(layout.cbv, UINT(std::size(layout.cbv)));
+				else if (range.RegisterSpace == 0 && range.RangeType == D3D12_DESCRIPTOR_RANGE_TYPE_UAV)
+					put(&layout.uav, 1);
+				offset += range.NumDescriptors;
+			}
+		}
+		return layout;
+	}
+} // namespace
+
+void XmxPasses::Learn(ID3D12PipelineState* pso, ID3D12RootSignature* rootSignature, const Known& known, const void* programSignature, size_t size)
+{
+	if (known.pass == Pass::Splat)
 	{
 		ComPtr<ID3D12Device> device;
 		if (FAILED(pso->GetDevice(IID_PPV_ARGS(&device))))
@@ -591,7 +1133,7 @@ try
 		// ReShade addons like RenoDX add parameters to those created through ReShade's device
 		D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
 		desc.pRootSignature = rootSignature;
-		desc.CS = { known->padded.data(), known->padded.size() };
+		desc.CS = { known.padded.data(), known.padded.size() };
 		ComPtr<ID3D12PipelineState> pipeline;
 		if (rootSignature && SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pipeline))) &&
 			SUCCEEDED(pso->SetPrivateDataInterface(PaddedId, pipeline.Get())))
@@ -611,12 +1153,14 @@ try
 			Log::Warn("XMX passes: the flow scaling's pipeline couldn't be created, XeFG's flow nets get each frame's time");
 	}
 
-	const uint32_t kind = static_cast<uint32_t>(known->pass);
-	if (SUCCEEDED(pso->SetPrivateData(KindId, sizeof(kind), &kind)) && known->pass == Pass::Stem)
+	if (known.pass == Pass::Stem)
+	{
+		const StemLayout layout = LayoutOf(known, programSignature, size);
+		pso->SetPrivateData(LayoutId, sizeof(layout), &layout);
+	}
+	const uint32_t kind = static_cast<uint32_t>(known.pass);
+	if (SUCCEEDED(pso->SetPrivateData(KindId, sizeof(kind), &kind)) && known.pass == Pass::Stem)
 		stems++;
-}
-catch (...)
-{
 }
 
 Seen XmxPasses::Count() noexcept { return { padded.load(), scales.load(), stems.load() }; }
@@ -630,9 +1174,10 @@ Status XmxPasses::Last()
 void XmxPasses::ClearStatus() noexcept
 {
 	std::scoped_lock guard(statusLock);
-	status.ran = 0;
-	status.why.clear();
+	status = Status{};
 }
+
+Context::Context(ID3D12Device* device, const Seen& before) : device(device), before(before), kernels(std::make_shared<Kernels>()) {}
 
 void Context::Forget() noexcept
 {
@@ -652,10 +1197,19 @@ Scope::Scope(Context* owner, ID3D12GraphicsCommandList* list, const Frame& frame
 	// Without the two passes that need the time back XeFG keeps it. At 2X the only frame is the middle one, as XeFG runs it
 	const bool known = seen.scales > owner->before.scales && seen.stems > owner->before.stems;
 	const bool scaled = frame.scaleFlows && known && !owner->flowsOff && (frame.count > 1 || !IsMiddle(time));
-	if (!pad && !scaled)
+	const std::string unknown = "this version of XeFG isn't one that the mod knows";
+	const bool hasStem = seen.stems > owner->before.stems;
+	if (frame.index == 1)
+	{
+		owner->sharpPair = frame.sharp && hasStem && !owner->sharpOff && frame.width && frame.height && owner->device && HookDevice(owner->device) ? frame.pair : 0;
+		owner->views.clear();
+	}
+	const bool sharpened = owner->sharpPair && owner->sharpPair == frame.pair && !owner->sharpOff;
+	if (!pad && !scaled && !sharpened)
 	{
 		owner->pair = 0;
-		Tell(0, !owner->why.empty() ? owner->why : frame.scaleFlows && !known ? "this version of XeFG isn't one that the mod knows" : "");
+		Tell({ 0, !owner->why.empty() ? owner->why : frame.scaleFlows && !known ? unknown : "", frame.sharp,
+			!owner->sharpWhy.empty() ? owner->sharpWhy : frame.sharp && !hasStem ? unknown : "" });
 		return;
 	}
 	if (!HookList(list))
@@ -664,7 +1218,7 @@ Scope::Scope(Context* owner, ID3D12GraphicsCommandList* list, const Frame& frame
 		if (!logged.exchange(true))
 			Log::Warn("XMX passes: XeFG records into a command list class that can't be hooked, its own passes run");
 		owner->pair = 0;
-		Tell(0, "the command list can't be hooked");
+		Tell({ 0, "the command list can't be hooked", frame.sharp, "the command list can't be hooked" });
 		return;
 	}
 
@@ -677,6 +1231,7 @@ Scope::Scope(Context* owner, ID3D12GraphicsCommandList* list, const Frame& frame
 	current.time = time;
 	current.pad = pad;
 	current.flows = scaled;
+	current.sharp = sharpened;
 	current.reuse = scaled && frame.shareFlows && !owner->shareOff && frame.index > 1 && owner->pair && owner->pair == frame.pair;
 	recording = &current;
 }
@@ -689,7 +1244,7 @@ uint32_t Scope::Finish(bool ok)
 	recording = nullptr;
 	current.Finish(ok);
 	const uint32_t ran = current.ran;
-	Tell(ran, context->why);
+	Tell({ ran, context->why, current.frame.sharp, context->sharpWhy });
 	current = Recording{};
 	context = nullptr;
 	lock.unlock();

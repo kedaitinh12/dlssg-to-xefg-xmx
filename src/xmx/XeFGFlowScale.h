@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// From dlssg-to-xefg (src/shaders/XeFGFlowScale.h, commit 39dcd73, FakeMichau, GPL-3.0), see NOTICE.md. Built there from XeFGFlowScale.hlsl, don't edit
+// From dlssg-to-xefg (src/shaders/XeFGFlowScale.h, commit 39dcd73, FakeMichau, GPL-3.0), see NOTICE.md. Built there from shaders/XeFGFlowScale.hlsl, don't edit
 #pragma once
 #include <cstdint>
 

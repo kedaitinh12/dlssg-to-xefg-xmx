@@ -191,6 +191,10 @@
     <ClInclude Include="src\xmx\XmxPasses.h" />
     <ClInclude Include="src\xmx\XeFGFlowScale.h" />
     <ClInclude Include="src\xmx\XeFGSplatPaddedCm.h" />
+    <ClInclude Include="src\xmx\XeFGLastLayer.h" />
+    <ClInclude Include="src\xmx\XeFGMotionMap.h" />
+    <ClInclude Include="src\xmx\XeFGStemMapCm.h" />
+    <ClInclude Include="src\xmx\SharpBlendCm.h" />
     <ClInclude Include="src\CurvedFrames.h" />
     <ClInclude Include="src\StillShadows.h" />
     <ClInclude Include="src\FineFlow.h" />

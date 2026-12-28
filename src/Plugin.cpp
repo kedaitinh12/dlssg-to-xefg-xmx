@@ -2041,8 +2041,11 @@ namespace
 				}
 				const auto st12 = xefg_optical_d3d12::GetStatus();
 				const auto stVk = isVulkan ? VulkanRuntime::GetSharpUiStatus() : VulkanRuntime::SharpUiStatus{};
+				const auto stXmx = isVulkan ? XmxPasses::Status{} : XmxPasses::Last();
 				std::string sharpLabel;
-				if (isVulkan)
+				if (stXmx.sharp)
+					sharpLabel = stXmx.ran & XmxPasses::RanSharp ? "on" : stXmx.sharpWhy.empty() ? "waiting" : "off: " + stXmx.sharpWhy;
+				else if (isVulkan)
 					sharpLabel = stVk.sharpActive ? "on" : stVk.sharpUsable && stVk.sharpFrames == 0u ? "waiting" :
 						"off: " + (stVk.sharpReason.empty() ? std::string("off") : stVk.sharpReason);
 				else if (st12.sharpMotionActive && st12.sharpMotionColumns > 0)
@@ -2056,8 +2059,8 @@ namespace
 				api->SameLine();
 				api->Text(sharpLabel.c_str());
 				HelpMarker(envLocked
-					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\"."
-					: "Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\".");
+					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\", but not on XMX (native)."
+					: "Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\", but not on XMX (native).");
 			}
 
 			bool stillShadows = StillShadows::gOn.load(std::memory_order_relaxed);
