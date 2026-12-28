@@ -179,4 +179,36 @@ bool Bridge11::Fill(ID3D11Texture2D* to, ComPtr<ID3D11Texture2D>& upload, const 
 	return true;
 }
 
+void Bridge11::Look(ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t slot, uint64_t number) noexcept
+{
+	ID3D11Texture2D* const of[4] = { a, b, slots[slot].Get(), without[slot].Get() };
+	int says[4]{ -1, -1, -1, -1 };
+	for (int i = 0; i < 4; ++i)
+	{
+		if (!of[i])
+			continue;
+		D3D11_TEXTURE2D_DESC d{};
+		of[i]->GetDesc(&d);
+		const bool bgr = d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS || d.Format == DXGI_FORMAT_B8G8R8X8_UNORM;
+		d.Width = d.Height = 1u;
+		d.Usage = D3D11_USAGE_STAGING;
+		d.BindFlags = d.MiscFlags = 0u;
+		d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		ComPtr<ID3D11Texture2D> s;
+		if (FAILED(device->CreateTexture2D(&d, nullptr, &s)))
+			continue;
+		const D3D11_BOX box{ 5u, 5u, 0u, 6u, 6u, 1u };
+		context->CopySubresourceRegion(s.Get(), 0u, 0u, 0u, 0u, of[i], 0u, &box);
+		D3D11_MAPPED_SUBRESOURCE m{};
+		if (FAILED(context->Map(s.Get(), 0u, D3D11_MAP_READ, 0u, &m)))
+			continue;
+		const auto* const c = static_cast<const uint8_t*>(m.pData);
+		const auto bits = [](double v) { const int n = static_cast<int>((v / 0.75 - 16.0) / 32.0 + 0.5); return n < 0 ? 0 : n > 7 ? 7 : n; };
+		says[i] = bits(c[bgr ? 2 : 0] - 63.75) | bits(c[1]) << 3 | bits(c[bgr ? 0 : 2]) << 6;
+		context->Unmap(s.Get(), 0u);
+	}
+	if (says[0] != says[1] || says[2] != says[3] || says[0] != says[2])
+		FrontLog("race: picture %llu in slot %u: from the game %d and %d, in the slot %d and %d", static_cast<unsigned long long>(number), slot, says[0], says[1], says[2], says[3]);
+}
+
 } // namespace xemfg_standalone

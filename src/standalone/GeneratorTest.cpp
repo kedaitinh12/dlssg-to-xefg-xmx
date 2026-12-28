@@ -121,6 +121,22 @@ private:
 		if (turnNow == 4u && copied && SUCCEEDED(copied->Map(0, nullptr, &mapped))) // the graphics card is through with it: two pictures are on their way at most
 		{
 			const auto* const data = static_cast<const uint8_t*>(mapped);
+			if (probed == 4u)
+			{
+				int says[2]{};
+				for (uint32_t t = 0u; t < 2u; ++t)
+				{
+					const uint8_t* const c = data + places[2u + t].Offset + size_t{ 5u } * places[2u + t].Footprint.RowPitch + 5u * 4u;
+					const auto bits = [](double v) { const int n = static_cast<int>((v / 0.75 - 16.0) / 32.0 + 0.5); return n < 0 ? 0 : n > 7 ? 7 : n; };
+					says[t] = bits(c[0] - 63.75) | bits(c[1]) << 3 | bits(c[2]) << 6;
+				}
+				if (says[0] != says[1])
+					if (std::FILE* r = _wfopen(L"race.txt", L"a"))
+					{
+						std::fprintf(r, "the host has %d and %d\n", says[0], says[1]);
+						std::fclose(r);
+					}
+			}
 			std::FILE* f = nullptr;
 			if (_wfopen_s(&f, path, L"w") == 0 && f)
 				for (uint32_t i = 0; i < 16u * 9u; ++i)

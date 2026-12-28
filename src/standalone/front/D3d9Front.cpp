@@ -495,6 +495,8 @@ private:
 		if (!reads[job.i])
 		{
 			bridge.Copy(there[job.i].Get(), job.slot, job.number);
+			if (job.without && !readsWithout[job.i])
+				bridge.Look(there[job.i].Get(), thereWithout[job.kept].Get(), job.slot, job.number);
 			if (trial == 2)
 				bridge.Drawn(job.number, 1000u);
 			return true;

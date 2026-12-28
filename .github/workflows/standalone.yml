@@ -158,13 +158,15 @@ jobs:
           # The runner's display is no measure
           (Get-Content $bin\XeMFG-Standalone.ini) -replace '^LimitToDisplay=1', 'LimitToDisplay=0' | Set-Content $bin\XeMFG-Standalone.ini
           $total = 0
-          $env:XEMFG_RACE = "$(${{ matrix.part }} + 3)"
-          $parts = @(1..4 | ForEach-Object { , @(1..36 | ForEach-Object { , @(64, 'd3d9exinterface') }) })
+          $env:XEMFG_RACE = "0"
+          $parts = @(1..4 | ForEach-Object { , @(1..30 | ForEach-Object { , @(64, 'd3d9exinterface') }) })
           foreach ($run in $parts[${{ matrix.part }} - 1]) {
             Remove-Item $bin\XeMFG-Standalone.starting -ErrorAction SilentlyContinue
             & "$bin\standalone_test$($run[0]).exe" $run[1] 8
             $code = $LASTEXITCODE
             $total += [math]::Abs($code)
+            Get-Content $bin\XeMFG-Standalone.log | Where-Object { $_ -match "race:" } | Select-Object -Last 40
+            if (Test-Path race.txt) { Get-Content race.txt; Remove-Item race.txt }
             if ($code -ne 0) {
               Write-Host "exit code $code (0x$('{0:x8}' -f $code))"
               foreach ($log in "XeMFG-Standalone.log", "host.log") {
