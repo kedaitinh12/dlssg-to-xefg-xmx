@@ -183,8 +183,12 @@ inline void Run()
 	}
 	const bool gaveUp = xemfg_hold::Why() != nullptr;
 	gate->Signal(number);
+	// Against itself without the box: how fast this machine is at the time says nothing
 	const Played after = play(4.0, 10.0, 30);
-	Check("Low latency: a graphics card that stands still is waited for a while, and then not any more", waited && gaveUp && after.fps > 70.0, std::to_string(took) + " ms, " + std::to_string(after.fps) + " fps after");
+	xemfg_hold::Want(false);
+	const Played loose = play(4.0, 10.0, 30);
+	Check("Low latency: a graphics card that stands still is waited for a while, and then not any more", waited && gaveUp && after.fps > loose.fps * 0.6,
+		std::to_string(took) + " ms, " + (gaveUp ? "gave up, " : "didn't give up, ") + say(loose, after));
 	xemfg_hold::Detach(&chain);
 	Check("Low latency: nothing is left of it", !xemfg_hold::Why() && xemfg_hold::HeldMs() < 0.0 && seen->Present(0u, DXGI_PRESENT_TEST) == S_OK);
 	if (bench.fence && SUCCEEDED(bench.queue->Signal(bench.fence.Get(), ++bench.done)) && SUCCEEDED(bench.fence->SetEventOnCompletion(bench.done, bench.event)))
