@@ -24,7 +24,8 @@ float4 Between(uint2 id, float z)
         const uint2 one = uint2(clamp(int2(corner) + int2(i & 1, i >> 1), 0, int2(HalfSize()) - 1)), looked = Looks(one);
         const float there = Far.Load(int3(looked, 0));
         const float off = abs(dot(normal, Place(float2(looked) + 0.5, there) - here)) / (z * 0.01);
-        const float w = ((i & 1) != 0 ? part.x : 1.0 - part.x) * ((i >> 1) != 0 ? part.y : 1.0 - part.y) * exp2(-min(off, 30.0)) + 1e-6 / (1.0 + off);
+        const float turned = saturate(dot(normal, Unpack(Facing.Load(int3(looked, 0)).xyz)) * 4.0 - 3.0); // a floor's pixel beside a wall is near its plane
+        const float w = ((i & 1) != 0 ? part.x : 1.0 - part.x) * ((i >> 1) != 0 ? part.y : 1.0 - part.y) * exp2(-min(off, 30.0)) * turned + 1e-6 / (1.0 + off);
         sum += Found.Load(int3(one, 0)) * w;
         count += w;
     }
