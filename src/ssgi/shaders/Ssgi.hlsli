@@ -25,13 +25,17 @@ cbuffer Constants : register(b0)
     float2 motionTo;    // from a pixel to its motion vector, which may be there for more pixels
     float2 resized;     // the size of the picture before, in this one's
 };
-static const uint kReversed = 1, kLinear = 2, kRestart = 4;
+static const uint kReversed = 1, kLinear = 2, kRestart = 4, kHalf = 8; // kHalf: one pixel of every four looks for light, another one in each frame
 
 SamplerState Nearest : register(s0);
 SamplerState Smooth : register(s1);
 
 static const float kSky = 1e9; // z where there is nothing
 static const float kPi = 3.14159265;
+
+// With kHalf: how many look, and which one of the four it is
+uint2 HalfSize() { return (size + 1) >> 1; }
+uint2 Looks(uint2 of) { return min(of * 2 + uint2(((frame >> 1) ^ frame) & 1, frame & 1), size - 1); }
 
 float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 

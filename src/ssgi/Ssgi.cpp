@@ -192,6 +192,7 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 	width = in.width;
 	height = in.height;
 	const uint32_t now = turn & 1u, before = now ^ 1u, quality = (std::min)(settings.quality, 2u);
+	const bool half = quality == 0u; // one pixel of every four looks, each frame another one
 	static constexpr uint32_t kSlices[] = { 1u, 2u, 3u }, kSteps[] = { 6u, 8u, 12u };
 	Constants c{};
 	c.size[0] = width;
@@ -207,7 +208,7 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 	const float last = in.nearPlane > 0.0f && in.farPlane > in.nearPlane && std::isfinite(in.farPlane) ? in.nearPlane / in.farPlane : 0.0f;
 	c.depthTo[0] = in.inverted ? 1.0f - last : last - 1.0f;
 	c.depthTo[1] = in.inverted ? last : 1.0f;
-	c.flags = (in.inverted ? 1u : 0u) | (in.linear ? 2u : 0u) | (in.restart || !any ? 4u : 0u);
+	c.flags = (in.inverted ? 1u : 0u) | (in.linear ? 2u : 0u) | (in.restart || !any ? 4u : 0u) | (half ? 8u : 0u);
 	c.frame = turn;
 	c.radius = std::clamp(settings.radius, 0.02f, 1.0f);
 	c.thickness = std::clamp(settings.thickness, 0.001f, 1.0f);
@@ -250,7 +251,7 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 	b[2] = Turn(facing.Get(), kWrite, kRead);
 	b[3] = Turn(found.Get(), kRead, kWrite);
 	list->ResourceBarrier(4, b);
-	Pass(list, kGather, c, { z, n, l }, { { found.Get(), kSome } }, width, height);
+	Pass(list, kGather, c, { z, n, l }, { { found.Get(), kSome } }, half ? (width + 1u) / 2u : width, half ? (height + 1u) / 2u : height);
 
 	b[0] = Turn(found.Get(), kWrite, kRead);
 	b[1] = Turn(kept[now].Get(), kRead, kWrite);
@@ -259,7 +260,7 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 	list->ResourceBarrier(4, b);
 	const View far0{ distance.Get(), DXGI_FORMAT_R32_FLOAT };
 	Pass(list, kKeep, c, { { found.Get(), kSome }, far0, { in.motion, ViewAs(in.motion->GetDesc().Format) }, { kept[before].Get(), kSome }, { keptFar[before].Get(), DXGI_FORMAT_R32_FLOAT },
-		{ keptAge[before].Get(), DXGI_FORMAT_R16_FLOAT } }, { { kept[now].Get(), kSome }, { keptFar[now].Get(), DXGI_FORMAT_R32_FLOAT }, { keptAge[now].Get(), DXGI_FORMAT_R16_FLOAT } }, width, height);
+		{ keptAge[before].Get(), DXGI_FORMAT_R16_FLOAT }, n }, { { kept[now].Get(), kSome }, { keptFar[now].Get(), DXGI_FORMAT_R32_FLOAT }, { keptAge[now].Get(), DXGI_FORMAT_R16_FLOAT } }, width, height);
 	b[0] = Turn(kept[now].Get(), kWrite, kRead);
 	b[1] = Turn(keptFar[now].Get(), kWrite, kRead);
 	b[2] = Turn(keptAge[now].Get(), kWrite, kRead);

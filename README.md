@@ -283,7 +283,8 @@ tried with it: it was measured in a room whose light is known, on Windows' softw
 - Only what is on the screen gives light: nothing comes from behind the camera, nor from what something else hides. Fog and glass get the light of what
   is behind them.
 - `SsgiLight` (0 to 200) and `SsgiShade` (0 to 100) are how much of either. Games have a shade of their own, ambient occlusion: turn that off, or this one
-  down, if corners get too dark. `SsgiReach` (5 to 100) is how far it looks in hundredths of the picture's height, `SsgiQuality` (0 to 2) how much.
+  down, if corners get too dark. `SsgiReach` (5 to 100) is how far it looks in hundredths of the picture's height, `SsgiQuality` (0 to 2) how much:
+  at 0 one pixel of every four looks, another one in each frame.
   `SsgiShow` shows the shade (1) or the light (2) alone.
 - It needs about 75 bytes of video memory for each pixel that the game draws: 70 MB at 1280x720, 270 MB at 2560x1440.
 - `SsgiStates`: Unreal Engine leaves its textures in another state than others. An Unreal game is taken by its file's name (`-Win64-Shipping.exe`). If there

@@ -35,14 +35,16 @@ float Up(float angle, float n)
 }
 
 [numthreads(8, 8, 1)]
-void main(uint2 id : SV_DispatchThreadID)
+void main(uint2 into : SV_DispatchThreadID)
 {
-    if (any(id >= size))
+    const bool half_ = (flags & kHalf) != 0;
+    if (any(into >= (half_ ? HalfSize() : size)))
         return;
+    const uint2 id = half_ ? Looks(into) : into;
     const float z = Far.Load(int3(id, 0));
     if (z >= kSky)
     {
-        Found[id] = float4(0.0, 0.0, 0.0, 1.0);
+        Found[into] = float4(0.0, 0.0, 0.0, 1.0);
         return;
     }
     const float2 middle = float2(id) + 0.5;
@@ -148,5 +150,5 @@ void main(uint2 id : SV_DispatchThreadID)
         open += (1.0 - float(countbits(covered)) / 32.0) * weight * whole;
         all_ += weight * whole;
     }
-    Found[id] = all_ > 0.0 ? float4(light / all_, open / all_) : float4(0.0, 0.0, 0.0, 1.0);
+    Found[into] = all_ > 0.0 ? float4(light / all_, open / all_) : float4(0.0, 0.0, 0.0, 1.0);
 }

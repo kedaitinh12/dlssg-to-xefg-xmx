@@ -48,7 +48,7 @@ public:
 	static constexpr D3D12_RESOURCE_STATES kState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
 private:
-	static constexpr uint32_t kLevels = 5u, kSrvs = 6u, kUavs = 3u, kTable = kSrvs + kUavs, kPasses = 12u, kRing = 16u; // kRing: calls until a table is written again
+	static constexpr uint32_t kLevels = 5u, kSrvs = 7u, kUavs = 3u, kTable = kSrvs + kUavs, kPasses = 12u, kRing = 16u; // kRing: calls until a table is written again
 	struct View
 	{
 		ID3D12Resource* resource = nullptr;

@@ -377,6 +377,8 @@ int main(int argc, char** argv)
 	if (debug)
 	{
 		stand(s, 4, "with the debug layer");
+		s.quality = 0u;
+		stand(s, 4, "with it, low");
 		const size_t errors = g.Errors(true);
 		if (g.says)
 			Check("Direct3D is used as it has to be", errors == 0u, std::to_string(errors) + " errors");
@@ -387,11 +389,14 @@ int main(int argc, char** argv)
 	}
 	s.radius = 1.0f;
 	const Error all = stand(s, 32, "looks everywhere");
+	Error low;
 	for (uint32_t q = 0; q < 3; ++q)
 	{
 		s.quality = q;
 		const char* names[] = { "looks everywhere, low", "looks everywhere, middle", "looks everywhere, high" };
-		stand(s, 32, names[q]);
+		const Error e = stand(s, 32, names[q]);
+		if (q == 0u)
+			low = e;
 	}
 	for (const float t : { 0.01f, 0.02f, 0.1f, 0.2f, 0.5f })
 	{
@@ -425,6 +430,7 @@ int main(int argc, char** argv)
 	const auto near_ = [](double is, double most) { char t[60]; std::snprintf(t, sizeof(t), "%.4f, at most %.4f", is, most); return std::string(t); };
 	Check("the shade is what the rays say", all.shade < 0.08, near_(all.shade, 0.08));
 	Check("the light is what the rays say", all.light < 0.25 * all.lightIs, near_(all.light, 0.25 * all.lightIs));
+	Check("one pixel of four that looks is enough for the low quality", low.light < 0.32 * low.lightIs && low.shade < 0.1, near_(low.light, 0.32 * low.lightIs));
 	Check("it stays so while the camera moves", moving.light < 1.3 * all.light && moving.shade < 1.3 * all.shade, near_(moving.light, 1.3 * all.light));
 	Check("a shorter look has less of it, not more", usual.lightBias <= all.lightBias + 0.002, near_(usual.lightBias, all.lightBias + 0.002));
 

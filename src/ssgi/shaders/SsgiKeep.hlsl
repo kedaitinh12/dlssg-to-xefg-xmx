@@ -7,9 +7,29 @@ Texture2D<float2> Motion : register(t2);
 Texture2D<float4> Kept : register(t3);
 Texture2D<float> FarKept : register(t4);
 Texture2D<float> AgeKept : register(t5);
+Texture2D<float4> Facing : register(t6);
 RWTexture2D<float4> Now : register(u0);
 RWTexture2D<float> FarNow : register(u1);
 RWTexture2D<float> AgeNow : register(u2);
+
+// With kHalf, from those of the four around that looked and are on the plane that this pixel is on. Where none is, from the one that is the least away
+float4 Between(uint2 id, float z)
+{
+    const float3 here = Place(float2(id) + 0.5, z), normal = Unpack(Facing.Load(int3(id, 0)).xyz);
+    const float2 at = (float2(id) - float2(Looks(uint2(0, 0)))) * 0.5, corner = floor(at), part = at - corner;
+    float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+    float count = 0.0;
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        const uint2 one = uint2(clamp(int2(corner) + int2(i & 1, i >> 1), 0, int2(HalfSize()) - 1)), looked = Looks(one);
+        const float there = Far.Load(int3(looked, 0));
+        const float off = abs(dot(normal, Place(float2(looked) + 0.5, there) - here)) / (z * 0.01);
+        const float w = ((i & 1) != 0 ? part.x : 1.0 - part.x) * ((i >> 1) != 0 ? part.y : 1.0 - part.y) * exp2(-min(off, 30.0)) + 1e-6 / (1.0 + off);
+        sum += Found.Load(int3(one, 0)) * w;
+        count += w;
+    }
+    return sum / count;
+}
 
 [numthreads(8, 8, 1)]
 void main(uint2 id : SV_DispatchThreadID)
@@ -17,7 +37,12 @@ void main(uint2 id : SV_DispatchThreadID)
     if (any(id >= size))
         return;
     const float z = Far.Load(int3(id, 0));
-    const float4 found = Found.Load(int3(id, 0));
+    const bool half_ = (flags & kHalf) != 0;
+    float4 found;
+    [branch] if (half_ && z < kSky)
+        found = Between(id, z);
+    else
+        found = Found.Load(int3(half_ ? id >> 1 : id, 0));
     float4 kept = float4(0.0, 0.0, 0.0, 0.0);
     float age = 0.0, sum = 0.0;
     const float2 moved = Motion.Load(int3((float2(id) + 0.5) * motionTo, 0)) * motionScale;
@@ -53,9 +78,9 @@ void main(uint2 id : SV_DispatchThreadID)
             [unroll] for (int x = -2; x <= 2; ++x)
             {
                 const int2 at = clamp(int2(id) + int2(x, y) * 2, 0, int2(size) - 1);
-                if (abs(Far.Load(int3(at, 0)) - z) > 0.08 * z)
+                if (abs(Far.Load(int3(half_ ? int2(Looks(uint2(at) >> 1)) : at, 0)) - z) > 0.08 * z)
                     continue;
-                const float4 v = Found.Load(int3(at, 0));
+                const float4 v = Found.Load(int3(half_ ? at >> 1 : at, 0));
                 middle += v;
                 square += v * v;
                 count += 1.0;
