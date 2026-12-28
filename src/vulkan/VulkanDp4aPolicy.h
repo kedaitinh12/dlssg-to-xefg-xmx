@@ -632,6 +632,14 @@ struct UNetDotTableEntry
 	bool fused = false;
 };
 
+// A template of PortUNetProducts.comp: a layer with fewer products, whose kernels get XeFG's weights once it runs (UNetProducts.h)
+struct UNetProductsEntry
+{
+	std::string variant;
+	uint32_t layer = 0u;
+	uint32_t wide = 0u, tall = 0u; // of the output, what a group makes
+};
+
 // Dispatch tables indexed to match Dp4aNetworkPort directly:
 // - conv[waveIdx][convKind][sizeClass] where convKind: 0=Stride2In112, 1=In224, 2=Stride2In32, 3=In64
 // - unet[waveIdx][sizeClass][layerIdx] where layerIdx: 0..11
@@ -641,7 +649,11 @@ struct VulkanDotTables
 	std::array<std::array<std::array<ConvDotTableEntry, 3>, 4>, 2> conv{};
 	std::array<std::array<std::array<UNetDotTableEntry, 12>, 3>, 2> unet{};
 	std::string up; // the upsample between two buffers in 16-bit lanes, empty: the usual one. The fast table's alone
+	std::vector<UNetProductsEntry> products; // the fast table's alone, too
+	UNetProductsEntry productRows;           // the last layer's once more, for pictures up to kProductRowsWidth x kProductRowsHeight
 };
+// Valarck measured the last layer's rows in a loop as the faster one up to there
+constexpr uint32_t kProductRowsWidth = 1280u, kProductRowsHeight = 720u;
 
 struct Dp4aManifest
 {
@@ -1248,6 +1260,29 @@ inline bool ParseDp4aManifestJson(std::string_view jsonText, Dp4aManifest& out, 
 				fastOk = up->kind == json_detail::Value::Kind::String && knownVariants.count(up->str) != 0u;
 				if (fastOk)
 					fast.up = up->str;
+			}
+			if (const auto* products = fastOk ? fastTbl->Get("products") : nullptr)
+			{
+				const auto readEntry = [&](const json_detail::Value& item, UNetProductsEntry& e) {
+					const auto* vname = item.Get("variant");
+					if (!vname || vname->kind != json_detail::Value::Kind::String || !knownVariants.count(vname->str) || !readNonNegU32(item, "layer", e.layer) ||
+					    !readPosU32(item, "wide", e.wide) || !readPosU32(item, "tall", e.tall) || e.layer >= 12u)
+						return false;
+					e.variant = vname->str;
+					return true;
+				};
+				const auto* layers = products->Get("layers");
+				const auto* rows = products->Get("rows");
+				fastOk = layers && layers->kind == json_detail::Value::Kind::Array && !layers->arr.empty() && rows && readEntry(*rows, fast.productRows) &&
+				         fast.productRows.layer == 11u;
+				uint32_t seen = 0u;
+				for (size_t n = 0u; fastOk && n < layers->arr.size(); ++n)
+				{
+					UNetProductsEntry e{};
+					fastOk = readEntry(layers->arr[n], e) && (seen >> e.layer & 1u) == 0u;
+					seen |= 1u << e.layer;
+					fast.products.push_back(std::move(e));
+				}
 			}
 			if (fastOk)
 			{

@@ -2384,6 +2384,18 @@ void STDMETHODCALLTYPE CommandList::CopyBufferRegion(ID3D12Resource* dst, UINT64
     device_->vk().vkCmdCopyBuffer(buffer_, s->buffer(), d->buffer(), 1, &region);
 }
 
+// D3D12 has no state for it: the CPU sees what was copied to a readback buffer once the GPU is done, and Vulkan wants to be told
+void CommandList::PublishCopiesToHost()
+{
+    if (!recording_ || failed_) return;
+    VkMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    EmitBarrier(barrier, true, true);
+}
+
 void STDMETHODCALLTYPE CommandList::CopyResource(ID3D12Resource* dst, ID3D12Resource* src)
 {
     if (!recording_ || failed_) return;
@@ -2678,6 +2690,16 @@ void STDMETHODCALLTYPE DotPortResourceBarrier(ID3D12GraphicsCommandList* l, UINT
     own->ResourceBarrier(count, barriers);
 }
 
+void STDMETHODCALLTYPE DotPortCopyBuffer(ID3D12GraphicsCommandList* l, ID3D12Resource* to, UINT64 toOffset, ID3D12Resource* from, UINT64 fromOffset, UINT64 bytes)
+{
+    auto* own = Own<CommandList>(l);
+    if (!own) return;
+    ScopedDotPortCallback guard(own);
+    own->CopyBufferRegion(to, toOffset, from, fromOffset, bytes);
+    void* mapped = nullptr;
+    if (SUCCEEDED(to->Map(0, nullptr, &mapped)) && mapped) own->PublishCopiesToHost();
+}
+
 void VulkanDotPortLog(const char* stage, const std::string& fields) noexcept
 {
     try {
@@ -2729,6 +2751,7 @@ bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t mo
     orig.setRootUav = &DotPortSetRootUav;
     orig.dispatch = &DotPortDispatch;
     orig.resourceBarrier = &DotPortResourceBarrier;
+    orig.copyBuffer = &DotPortCopyBuffer;
 
     xefg_dp4a_port::RunConfig cfg{};
     cfg.backend = xefg_network_port::NetworkPortBackend::DotProduct;

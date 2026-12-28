@@ -54,6 +54,8 @@ struct CmdListOrig
 	void (STDMETHODCALLTYPE* setRootUav)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS) = nullptr;
 	void (STDMETHODCALLTYPE* dispatch)(ID3D12GraphicsCommandList*, UINT, UINT, UINT) = nullptr;
 	void (STDMETHODCALLTYPE* resourceBarrier)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*) = nullptr;
+	// To, its offset, from, its offset, bytes. What goes to a readback buffer can be read once the GPU is done. Only on Vulkan
+	void (STDMETHODCALLTYPE* copyBuffer)(ID3D12GraphicsCommandList*, ID3D12Resource*, UINT64, ID3D12Resource*, UINT64, UINT64) = nullptr;
 };
 
 void SetLog(LogFn fn) noexcept;

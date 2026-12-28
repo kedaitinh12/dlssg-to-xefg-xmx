@@ -786,6 +786,7 @@ public:
     bool failed() const { return failed_; }
     void SetFlowShare(FlowShareRecording* recording) noexcept { flowShare_ = recording; }
     void SetDotPortActive(bool active) noexcept { dotPortActive_ = active; }
+    void PublishCopiesToHost();
     void SetInDotPortCallback(bool inCb) noexcept { inDotPortCallback_ = inCb; }
     bool inDotPortCallback() const noexcept { return inDotPortCallback_; }
     Device* ownerDevice() const noexcept { return device_; }

@@ -11596,6 +11596,32 @@ int main()
 		CHECK(mUp.fastTables.valid && mUp.fastTables.up == "AcoDeep" && mUp.tables.up.empty());
 		CHECK(ParseDp4aManifestJson(makeJson(acoVars, upSec + "\"up\":\"AcoNone\"}"), mBadUp, err));
 		CHECK(mBadUp.tables.valid && !mBadUp.fastTables.valid);
+		// The layers with fewer products: each layer once, a second shape for the last one, and nothing of the fast table if one of them is wrong
+		CHECK(mUp.fastTables.products.empty() && mUp.fastTables.productRows.variant.empty());
+		const auto withProducts = [&](const std::string& layers, const std::string& rows) {
+			return makeJson(acoVars, upSec + "\"products\":{\"layers\":[" + layers + "],\"rows\":" + rows + "}}");
+		};
+		const auto product = [](const char* variant, int layer, int wide = 16, int tall = 4) {
+			return std::string("{\"variant\":\"") + variant + "\",\"layer\":" + std::to_string(layer) + ",\"wide\":" + std::to_string(wide) + ",\"tall\":" + std::to_string(tall) + "}";
+		};
+		Dp4aManifest mProducts{};
+		CHECK(ParseDp4aManifestJson(withProducts(product("AcoDeep", 0) + "," + product("AcoCoarse", 11, 32, 16), product("AcoDeep", 11, 32, 8)), mProducts, err));
+		CHECK(mProducts.fastTables.valid && mProducts.fastTables.products.size() == 2u && mProducts.tables.products.empty());
+		if (mProducts.fastTables.products.size() == 2u)
+		{
+			const auto& last = mProducts.fastTables.products[1];
+			CHECK(last.variant == "AcoCoarse" && last.layer == 11u && last.wide == 32u && last.tall == 16u && mProducts.fastTables.products[0].layer == 0u);
+			CHECK(mProducts.fastTables.productRows.variant == "AcoDeep" && mProducts.fastTables.productRows.tall == 8u);
+		}
+		for (const auto& [layers, rows] : { std::pair{ product("AcoNone", 0), product("AcoDeep", 11) }, // a name that isn't known
+			std::pair{ product("AcoDeep", 1) + "," + product("AcoDeep", 1), product("AcoDeep", 11) }, // a layer twice
+			std::pair{ product("AcoDeep", 12), product("AcoDeep", 11) }, std::pair{ product("AcoDeep", 1, 0), product("AcoDeep", 11) },
+			std::pair{ product("AcoDeep", 1), product("AcoDeep", 10) }, std::pair{ std::string{}, product("AcoDeep", 11) } })
+		{
+			Dp4aManifest bad{};
+			CHECK(ParseDp4aManifestJson(withProducts(layers, rows), bad, err));
+			CHECK(bad.tables.valid && !bad.fastTables.valid);
+		}
 		CHECK(IsFastVariant("DeltaRefineConv") && IsFastVariant("AcoCoarseSmall") && !IsFastVariant("PortConvDot32In224Small") && !IsFastVariant(""));
 
 		// Unknown variant in fast_table must discard entire fastTables while keeping base manifest valid
