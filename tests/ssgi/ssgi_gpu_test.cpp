@@ -87,10 +87,10 @@ Hit Trace(V3 o, V3 d)
 	const V3 middle{ -1.1f, 0.4f, 4.3f };
 	const float r = 0.6f;
 	const V3 to = o - middle;
-	const float b = Dot(to, d), c = Dot(to, to) - r * r, in = b * b - c;
+	const float a = Dot(d, d), b = Dot(to, d), c = Dot(to, to) - r * r, in = b * b - a * c; // d can have any length
 	if (in > 0.0f)
 	{
-		const float t = -b - std::sqrt(in);
+		const float t = (-b - std::sqrt(in)) / a;
 		if (t > 1e-4f && t < h.t)
 		{
 			const V3 p = o + d * t;

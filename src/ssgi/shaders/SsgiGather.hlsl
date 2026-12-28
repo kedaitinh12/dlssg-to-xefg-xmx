@@ -73,25 +73,60 @@ void main(uint2 id : SV_DispatchThreadID)
         float3 sum = float3(0.0, 0.0, 0.0);
         [unroll] for (int side = -1; side <= 1; side += 2)
         {
-            [loop] for (uint i = 0; i < steps; ++i)
+            // As far as the picture goes
+            const float2 onward = way * float(side);
+            const float2 border = float2(abs(onward.x) > 1e-4 ? (onward.x > 0.0 ? float(size.x) - middle.x : middle.x) / abs(onward.x) : 1e6,
+                abs(onward.y) > 1e-4 ? (onward.y > 0.0 ? float(size.y) - middle.y : middle.y) / abs(onward.y) : 1e6);
+            const float furthest = max(min(across, min(border.x, border.y) - 1.01), 0.0);
+            // The look before: at first the surface itself, at its horizon
+            float3 placeBefore = here, normalBefore = normal;
+            float angleBefore = n + float(side) * kPi * 0.5;
+            bool any_ = true;
+            [loop] for (uint i = 0; i <= steps; ++i)
             {
-                const float t = (float(i) + noise.y) / float(steps);
-                const float far = 1.0 + t * t * across; // most of them near by
-                const float2 at = middle + way * far * float(side);
-                if (any(at < 0.0) || any(at >= float2(size)))
-                    break;
-                const float level = clamp(log2(far) - 3.5, 0.0, 4.0);
-                const float there = Far.SampleLevel(Nearest, at / float2(size), floor(level + 0.5));
+                const float t = min((float(i) + noise.y) / float(steps), 1.0);
+                const float far = 1.0 + t * sqrt(t) * furthest; // more of them near by
+                const float2 at = clamp(middle + onward * far, 0.0, float2(size) - 0.01);
+                // The smaller pictures have every second pixel of the ones above, so where it is stays exact
+                const uint level = uint(clamp(log2(far) - 3.0, 0.0, 4.0));
+                const int2 pixel = int2(min(uint2(at) >> level, (size >> level) - 1));
+                const float there = Far.Load(int3(pixel, level));
                 if (there >= kSky)
+                {
+                    any_ = false;
                     continue;
-                const float2 exact = level < 0.5 ? floor(at) + 0.5 : at;
-                const float3 place = Place(exact, there);
+                }
+                const int2 whole_ = pixel << level;
+                const float3 theirs = Unpack(Facing.Load(int3(whole_, 0)).xyz);
+                const float3 place = Place(float2(whole_) + 0.5, there);
                 const float3 to = place - here, behind = to - view * thickness * there;
-                const float reach2 = dot(to, to);
-                const float3 toward = to * rsqrt(max(reach2, 1e-12));
-                // Which sectors it covers, from its front to its back
-                float2 angle = float(side) * float2(Acos(clamp(dot(toward, view), -1.0, 1.0)), Acos(clamp(dot(normalize(behind), view), -1.0, 1.0)));
-                angle = clamp(angle, n - kPi * 0.5, n + kPi * 0.5);
+                const float3 toward = to * rsqrt(max(dot(to, to), 1e-12));
+                const float faces = -dot(theirs, toward);
+                const float front = float(side) * Acos(clamp(dot(toward, view), -1.0, 1.0));
+                float from = front, until = float(side) * Acos(clamp(dot(normalize(behind), view), -1.0, 1.0));
+                if (any_)
+                {
+                    // Between two looks there is what both are on, if it is one surface or two that meet: each sees the other in front of itself, in
+                    // a corner, or behind, over an edge. Otherwise the second one begins somewhere between them
+                    const float3 step_ = place - placeBefore;
+                    const float little = length(step_) * 0.02;
+                    const float a = dot(normalBefore, step_), b = -dot(theirs, step_);
+                    const bool joined = (a > -little && b > -little) || (a < little && b < little);
+                    if (joined || faces > 0.05)
+                    {
+                        const float begins = joined ? angleBefore : lerp(front, angleBefore, 0.75);
+                        const float low = min(min(from, until), begins), high = max(max(from, until), begins);
+                        from = low;
+                        until = high;
+                    }
+                }
+                placeBefore = place;
+                normalBefore = theirs;
+                angleBefore = front;
+                any_ = true;
+
+                // Which sectors that covers
+                const float2 angle = clamp(float2(from, until), n - kPi * 0.5, n + kPi * 0.5);
                 float2 share = saturate((float2(Up(angle.x, n), Up(angle.y, n)) - first) / whole);
                 share = float2(min(share.x, share.y), max(share.x, share.y)) * 32.0;
                 const uint begin = uint(share.x + 0.5), end = uint(share.y + 0.5);
@@ -102,10 +137,9 @@ void main(uint2 id : SV_DispatchThreadID)
                 covered |= mask;
                 if (fresh == 0)
                     continue;
-                float3 comes = Light.SampleLevel(Smooth, at / float2(size), level).rgb;
+                float3 comes = Light.Load(int3(pixel, level)).rgb;
                 comes *= min(1.0, usual / max(Luma(comes), 1e-6));
-                const float3 theirs = Unpack(Facing.SampleLevel(Nearest, at / float2(size), 0.0).xyz);
-                sum += comes * (saturate(-dot(theirs, toward) * 8.0) * float(countbits(fresh)) / 32.0); // its back is dark
+                sum += comes * (saturate(faces * 8.0) * float(countbits(fresh)) / 32.0); // its back is dark
             }
         }
         light += sum * weight * whole;

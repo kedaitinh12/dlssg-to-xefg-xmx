@@ -236,7 +236,6 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 		b[0] = Turn(distance.Get(), kWrite, kRead, i - 1u);
 		b[1] = Turn(light.Get(), kWrite, kRead, i - 1u);
 		list->ResourceBarrier(2, b);
-		c.reach = i;
 		Pass(list, kShrink, c, { { distance.Get(), DXGI_FORMAT_R32_FLOAT, i - 1u }, { light.Get(), kSome, i - 1u } },
 			{ { distance.Get(), DXGI_FORMAT_R32_FLOAT, i }, { light.Get(), kSome, i } }, (std::max)(width >> i, 1u), (std::max)(height >> i, 1u));
 	}

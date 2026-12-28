@@ -14,9 +14,8 @@ void main(uint2 id : SV_DispatchThreadID)
     Far.GetDimensions(here.x, here.y);
     if (any(id >= here))
         return;
-    // One of the four, a different one from pixel to pixel: a distance between two things is a place where nothing is
-    const uint pick = (id.x + id.y * 2 + reach) & 3;
-    float z = FarAbove.Load(int3(min(id * 2 + uint2(pick & 1, pick >> 1), above - 1), 0));
+    // One of the four and always the same, so that it is known where it was. A distance between two things is a place where nothing is
+    const float z = FarAbove.Load(int3(id * 2, 0));
     float3 sum = float3(0.0, 0.0, 0.0);
     [unroll] for (uint i = 0; i < 4; ++i)
         sum += LightAbove.Load(int3(min(id * 2 + uint2(i & 1, i >> 1), above - 1), 0)).rgb;

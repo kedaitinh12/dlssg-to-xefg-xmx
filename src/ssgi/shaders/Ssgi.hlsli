@@ -18,7 +18,7 @@ cbuffer Constants : register(b0)
     float thickness;    // of what is seen, as a share of its distance
     float light, shade; // how much of either goes into the picture
     uint slices, steps; // directions of a pixel, and looks to either side of one
-    uint reach;         // SsgiSmooth: how far apart its nine looks are. SsgiShrink: the level that it makes
+    uint reach;         // SsgiSmooth: how far apart its nine looks are
     float most;         // SsgiKeep: this many frames are kept
     uint show;          // SsgiCompose: 0 the picture, 1 the shade, 2 the light
     uint unused;
