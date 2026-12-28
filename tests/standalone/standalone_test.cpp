@@ -750,37 +750,46 @@ void SceneChecks(const std::wstring& motion, const Find& find, const Play& play,
 		return;
 	int wall = 0, wallRight = 0, bar = 0, barRight = 0, panel = 0, panelRight = 0;
 	std::string wrong;
-	std::istringstream in(Text(motion));
-	std::string line;
-	while (std::getline(in, line))
+	// The places that are looked at are 50 pixels apart and the bar is 48 wide. Where it is between two of them, it is on one in the next picture that
+	// is written, eight pictures later
+	for (int again = 0; again < 3 && bar == 0; ++again)
 	{
-		float x = 0.0f, y = 0.0f, mx = 0.0f, my = 0.0f, depth = 0.0f;
-		if (sscanf_s(line.c_str(), "%f,%f,%f,%f,%f", &x, &y, &mx, &my, &depth) != 5)
-			continue;
-		const auto within = [&](float by) { return x > kPanel[0] - by && x < kPanel[2] + by && y > kPanel[1] - by && y < kPanel[3] + by; };
-		bool right = true;
-		if (within(-8.0f))
+		if (again != 0 && !play(8))
+			return;
+		wall = wallRight = panel = panelRight = 0;
+		wrong.clear();
+		std::istringstream in(Text(motion));
+		std::string line;
+		while (std::getline(in, line))
 		{
-			++panel;
-			right = std::fabs(mx) < 0.1f && std::fabs(my) < 0.1f && depth > 0.99f;
-			panelRight += right;
+			float x = 0.0f, y = 0.0f, mx = 0.0f, my = 0.0f, depth = 0.0f;
+			if (sscanf_s(line.c_str(), "%f,%f,%f,%f,%f", &x, &y, &mx, &my, &depth) != 5)
+				continue;
+			const auto within = [&](float by) { return x > kPanel[0] - by && x < kPanel[2] + by && y > kPanel[1] - by && y < kPanel[3] + by; };
+			bool right = true;
+			if (within(-8.0f))
+			{
+				++panel;
+				right = std::fabs(mx) < 0.1f && std::fabs(my) < 0.1f && depth > 0.99f;
+				panelRight += right;
+			}
+			else if (within(8.0f) || y > 290.0f) // the edge of the panel, and where the wall has no pattern
+				continue;
+			else if (std::fabs(depth - (1.0f - kBarDepth)) < 0.02f)
+			{
+				++bar;
+				right = std::fabs(my) < 0.3f && std::fabs(mx + static_cast<float>(kStep)) < 0.5f; // but for the picture where it starts again on the left
+				barRight += right;
+			}
+			else
+			{
+				++wall;
+				right = std::fabs(mx + static_cast<float>(kPan)) < 0.3f && std::fabs(my) < 0.3f && std::fabs(depth - (1.0f - kWallDepth)) < 0.02f;
+				wallRight += right;
+			}
+			if (!right && wrong.size() < 200u)
+				wrong += " " + line;
 		}
-		else if (within(8.0f) || y > 290.0f) // the edge of the panel, and where the wall has no pattern
-			continue;
-		else if (std::fabs(depth - (1.0f - kBarDepth)) < 0.02f)
-		{
-			++bar;
-			right = std::fabs(my) < 0.3f && std::fabs(mx + static_cast<float>(kStep)) < 0.5f; // but for the picture where it starts again on the left
-			barRight += right;
-		}
-		else
-		{
-			++wall;
-			right = std::fabs(mx + static_cast<float>(kPan)) < 0.3f && std::fabs(my) < 0.3f && std::fabs(depth - (1.0f - kWallDepth)) < 0.02f;
-			wallRight += right;
-		}
-		if (!right && wrong.size() < 200u)
-			wrong += " " + line;
 	}
 	const auto share = [](int right, int all) { return std::to_string(right) + " of " + std::to_string(all); };
 	Check("the wall has its motion and its depth", wall >= 30 && wallRight * 20 >= wall * 19, share(wallRight, wall) + wrong);
