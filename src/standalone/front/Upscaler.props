@@ -16,6 +16,7 @@
       <TreatWarningAsError>false</TreatWarningAsError>
     </FxCompile>
   </ItemDefinitionGroup>
+  <Import Project="$(MSBuildThisFileDirectory)..\..\ssgi\Ssgi.props" />
   <ItemGroup>
     <FxCompile Include="$(MSBuildThisFileDirectory)..\shaders\Ditto*.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)..\shaders\SrSharpen.hlsl" />

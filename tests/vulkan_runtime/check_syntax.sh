@@ -83,6 +83,7 @@ sources=(
 	src/XeFGLoaderPolicy.h
 	src/PluginStatusPolicy.h
 	src/Plugin.cpp
+	src/ssgi/SsgiRoute.cpp
 	src/loader/EarlyLoader.cpp
 	src/DlssgIdlePolicy.h
 	src/LogDirPolicy.h

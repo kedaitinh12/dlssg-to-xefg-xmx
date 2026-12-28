@@ -9,9 +9,8 @@ RWTexture2D<float4> Light : register(u1);
 [numthreads(8, 8, 1)]
 void main(uint2 id : SV_DispatchThreadID)
 {
-    uint2 above, here;
-    FarAbove.GetDimensions(above.x, above.y);
-    Far.GetDimensions(here.x, here.y);
+    // The textures may be larger than the picture
+    const uint2 above = max(size >> (reach - 1), 1), here = max(size >> reach, 1);
     if (any(id >= here))
         return;
     // One of the four and always the same, so that it is known where it was. A distance between two things is a place where nothing is

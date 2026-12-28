@@ -3,6 +3,7 @@
 //
 // XeMFG-Standalone.ini, next to the standalone dll. Every value is clamped where it is read: the file is edited by hand.
 
+#include "../ssgi/SsgiChoice.h"
 #include "../warp/WarpPolicy.h"
 
 #include <algorithm>
@@ -69,6 +70,7 @@ struct HostSettings
 	int srSharpness = 0;           // 0 to 100, behind super resolution, before the game goes on with the picture
 	bool srTrails = false;         // around it: less of a trail behind what moves fast (front/UpscalerSteady.cpp). The front reads these three
 	int srSteady = 0;              // 0 to 100: fewer dots that blink
+	xemfg_ssgi::Choice light;      // before super resolution: light and shade between what is on the screen. The front reads it
 	bool sharperTextures = false;  // while the game draws fewer pixels it takes its textures as sharp as for all of them
 	uint32_t superMode = 1u;       // kSuperModes: how much smaller the game draws
 	bool gameTaa = true;           // the game's temporal anti-aliasing stays. false: super resolution takes its place. GameTaa in [SceneFeed]
@@ -95,6 +97,7 @@ inline HostSettings Clamped(HostSettings s) noexcept
 	s.dlssPreset = ClampedPreset(s.dlssPreset);
 	s.srSharpness = std::clamp(s.srSharpness, 0, 100);
 	s.srSteady = std::clamp(s.srSteady, 0, 100);
+	s.light = s.light.Clamped();
 	s.superMode = (std::min)(s.superMode, 4u);
 	s.warpStrength = std::clamp(s.warpStrength, 10, 100);
 	s.warpNear = xemfg_warp::ClampedNear(s.warpNear);

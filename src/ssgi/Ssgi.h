@@ -46,12 +46,13 @@ struct Inputs
 class Ssgi
 {
 public:
-	// For pictures like these. nullptr, and why: not here
+	// For pictures like these and smaller ones in the same texture. nullptr, and why: not here
 	static std::unique_ptr<Ssgi> Make(ID3D12Device* device, const Inputs& first, std::string& why);
 	bool Fits(const Inputs& in) const noexcept;
 	// Onto the open list. The picture with the light, of the size and format that the game's has, in kState. It is written again by the next call.
 	// The caller lets go of this only when the graphics card is through with its lists
 	ID3D12Resource* Record(const Inputs& in, const Settings& settings) noexcept;
+	static constexpr uint32_t kLeast = 64u; // pixels, either way
 	static constexpr D3D12_RESOURCE_STATES kState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
 private:
@@ -71,16 +72,16 @@ private:
 		uint32_t slices, steps, reach;
 		float most;
 		uint32_t show, unused;
-		float motionTo[2];
+		float motionTo[2], resized[2];
 	};
-	static_assert(sizeof(Constants) == 22u * 4u);
+	static_assert(sizeof(Constants) == 24u * 4u);
 
 	bool Open(ID3D12Device* d, const Inputs& first, std::string& why);
 	void Pass(ID3D12GraphicsCommandList* list, uint32_t which, const Constants& c, std::initializer_list<View> read, std::initializer_list<View> write, uint32_t w, uint32_t h) noexcept;
 
 	Microsoft::WRL::ComPtr<ID3D12Device> device;
 	D3D12_RESOURCE_DESC made{};
-	uint32_t width = 0u, height = 0u;
+	uint32_t width = 0u, height = 0u; // of the last picture
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> programs[6];
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;

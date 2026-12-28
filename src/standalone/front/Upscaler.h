@@ -8,6 +8,7 @@
 // from OpenSR's.
 
 #include "../Dx12.h"
+#include "../../ssgi/SsgiChoice.h"
 
 #include "../../../third_party/scene_feed/optiscaler_plugin.h"
 
@@ -99,7 +100,8 @@ struct SrExtras
 {
 	bool trails = false; // less of a trail behind what moves fast
 	uint32_t steady = 0u; // 0 to 100: fewer dots that blink
-	bool Any() const noexcept { return trails || steady != 0u; }
+	xemfg_ssgi::Choice light; // before it: light and shade between what is on the screen
+	bool Any() const noexcept { return trails || steady != 0u; } // of UpscalerSteady.cpp's
 };
 class SrSteadier
 {
@@ -167,6 +169,7 @@ public:
 	{
 		trails.store(extras.trails, std::memory_order_relaxed);
 		steady.store(extras.steady, std::memory_order_relaxed);
+		light.store(extras.light.Pack(), std::memory_order_relaxed);
 		sharp.store(sharpness, std::memory_order_relaxed);
 		preset.store(dlssPreset, std::memory_order_relaxed);
 		asked.store(static_cast<uint32_t>(wanted), std::memory_order_relaxed);
@@ -181,13 +184,14 @@ private:
 	uint32_t Run(const OptiUpscale& u, std::string& why);
 	void Retire(std::shared_ptr<void> old) noexcept;
 	SrSteadier* Steadier(const OptiUpscale& u, const SrExtras& extras);
+	void Light(OptiUpscale& u);
 	void Sharpen(const OptiUpscale& u);
 
 	static constexpr uint32_t kFramesInFlight = 16u; // calls until the graphics card can't be at something any more
 	ID3D12Device* device = nullptr; // the feed's, which outlives this
 	std::wstring folder;
 	static constexpr uint64_t kPauseMs = 500u; // behind that much time without a picture the ones before have nothing to do with it
-	std::atomic<uint32_t> asked{ 0u }, preset{ 0u }, sharp{ 0u }, steady{ 0u };
+	std::atomic<uint32_t> asked{ 0u }, preset{ 0u }, sharp{ 0u }, steady{ 0u }, light{ 0u };
 	std::atomic<bool> trails{ false };
 	static inline thread_local bool running = false;
 	Sr made = Sr::Off;
@@ -197,6 +201,9 @@ private:
 	std::unique_ptr<SrBackend> backend;
 	std::unique_ptr<SrSharpener> sharpener;
 	std::unique_ptr<SrSteadier> steadier;
+	std::unique_ptr<xemfg_ssgi::Ssgi> lamp;
+	bool unlit = false;   // the picture before had no light of the lamp's
+	bool dark = false;    // no lamp here
 	bool dull = false;    // no sharpener here
 	bool shaky = false;   // no steadier here
 	uint32_t steadied = 0u, hasty = 0u; // calls since one was made, and how often in a row it didn't last for 30

@@ -38,6 +38,7 @@
 #include "Plugin.h"
 #include "RealVendor.h"
 #include "RealVendorPolicy.h"
+#include "ssgi/SsgiRoute.h"
 #include "Util.h"
 
 #include <DirectXMath.h>
@@ -4238,6 +4239,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			curFov = 0.0f;
 		if (curFov > 10.0f)
 			curFov *= std::numbers::pi_v<float> / 180.0f;
+		xemfg_ssgi::route::TellFov(curFov);
 
 		float distSq = 0.0f;
 		float fwdDot = 1.0f;

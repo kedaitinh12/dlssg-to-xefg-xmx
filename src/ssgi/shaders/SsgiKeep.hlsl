@@ -24,12 +24,13 @@ void main(uint2 id : SV_DispatchThreadID)
     if ((flags & kRestart) == 0 && z < kSky && all(isfinite(moved)))
     {
         // Each of the four pixels that it was between counts if the same thing was there: it may have come nearer, but not by much
-        const float2 was = float2(id) + moved;
+        const float2 was = (float2(id) + 0.5 + moved) * resized - 0.5;
+        const int2 sizeWas = int2(float2(size) * resized + 0.5);
         const float2 corner = floor(was), part = was - corner;
         [unroll] for (int i = 0; i < 4; ++i)
         {
             const int2 at = int2(corner) + int2(i & 1, i >> 1);
-            if (any(at < 0) || any(at >= int2(size)))
+            if (any(at < 0) || any(at >= sizeWas))
                 continue;
             const float before = FarKept.Load(int3(at, 0));
             if (abs(before - z) > 0.08 * z)

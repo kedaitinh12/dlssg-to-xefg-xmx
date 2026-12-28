@@ -52,7 +52,9 @@ void main(uint2 id : SV_DispatchThreadID)
     const float2 noise = Noise(id);
     const float across = radius * float(size.y);
     // One dot in the dark must not light the whole room
-    const float usual = Luma(Light.SampleLevel(Smooth, middle / float2(size), 4.0).rgb) * 16.0 + 1e-4;
+    float3 texels;
+    Light.GetDimensions(0, texels.x, texels.y, texels.z);
+    const float usual = Luma(Light.SampleLevel(Smooth, min(middle, float2(size) - 8.0) / texels.xy, 4.0).rgb) * 16.0 + 1e-4;
 
     float3 light = float3(0.0, 0.0, 0.0);
     float open = 0.0, all_ = 0.0;

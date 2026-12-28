@@ -18,11 +18,12 @@ cbuffer Constants : register(b0)
     float thickness;    // of what is seen, as a share of its distance
     float light, shade; // how much of either goes into the picture
     uint slices, steps; // directions of a pixel, and looks to either side of one
-    uint reach;         // SsgiSmooth: how far apart its nine looks are
+    uint reach;         // SsgiSmooth: how far apart its nine looks are. SsgiShrink: how many times smaller, as a power of two
     float most;         // SsgiKeep: this many frames are kept
     uint show;          // SsgiCompose: 0 the picture, 1 the shade, 2 the light
     uint unused;
     float2 motionTo;    // from a pixel to its motion vector, which may be there for more pixels
+    float2 resized;     // the size of the picture before, in this one's
 };
 static const uint kReversed = 1, kLinear = 2, kRestart = 4;
 

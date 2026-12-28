@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The light on the screen (Ssgi.h), for the mod's dll and for the standalone's. How a shader is compiled, and into which header, is up to who imports this -->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Ssgi*.hlsl">
+      <AdditionalOptions>/O3 %(AdditionalOptions)</AdditionalOptions>
+    </FxCompile>
+    <None Include="$(MSBuildThisFileDirectory)shaders\Ssgi.hlsli" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)Ssgi.cpp">
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\obj\generated\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <ClInclude Include="$(MSBuildThisFileDirectory)Ssgi.h" />
+    <ClInclude Include="$(MSBuildThisFileDirectory)SsgiChoice.h" />
+  </ItemGroup>
+</Project>

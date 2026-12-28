@@ -82,23 +82,21 @@ std::unique_ptr<Ssgi> Ssgi::Make(ID3D12Device* device, const Inputs& first, std:
 
 bool Ssgi::Fits(const Inputs& in) const noexcept
 {
-	if (!in.color || in.width != width || in.height != height)
+	if (!in.color || in.width < kLeast || in.height < kLeast)
 		return false;
 	const D3D12_RESOURCE_DESC d = in.color->GetDesc();
-	return d.Width == made.Width && d.Height == made.Height && d.Format == made.Format;
+	return d.Width == made.Width && d.Height == made.Height && d.Format == made.Format && in.width <= made.Width && in.height <= made.Height;
 }
 
 bool Ssgi::Open(ID3D12Device* d, const Inputs& first, std::string& why)
 {
-	if (first.width < 64u || first.height < 64u || !Usable(first.color, first.width, first.height))
+	if (first.width < kLeast || first.height < kLeast || !Usable(first.color, first.width, first.height))
 	{
 		why = "the picture isn't one that can be read";
 		return false;
 	}
 	device = d;
 	made = first.color->GetDesc();
-	width = first.width;
-	height = first.height;
 	const DXGI_FORMAT picture = ViewAs(made.Format);
 	D3D12_FEATURE_DATA_FORMAT_SUPPORT format{ picture, {}, {} };
 	if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &format, sizeof(format))) || !(format.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE))
@@ -147,13 +145,13 @@ bool Ssgi::Open(ID3D12Device* d, const Inputs& first, std::string& why)
 	h.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
 	if (SUCCEEDED(hr))
 		hr = device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&heap));
-	const auto texture = [&](UINT64 w, UINT tall, DXGI_FORMAT f, ComPtr<ID3D12Resource>& out, UINT16 levels = 1u, D3D12_RESOURCE_FLAGS more = D3D12_RESOURCE_FLAG_NONE) {
+	const auto texture = [&](const wchar_t* name, DXGI_FORMAT f, ComPtr<ID3D12Resource>& out, UINT16 levels = 1u, D3D12_RESOURCE_FLAGS more = D3D12_RESOURCE_FLAG_NONE) {
 		if (FAILED(hr))
 			return;
 		D3D12_RESOURCE_DESC t{};
 		t.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-		t.Width = w;
-		t.Height = tall;
+		t.Width = made.Width;
+		t.Height = made.Height;
 		t.DepthOrArraySize = 1;
 		t.MipLevels = levels;
 		t.Format = f;
@@ -162,19 +160,21 @@ bool Ssgi::Open(ID3D12Device* d, const Inputs& first, std::string& why)
 		D3D12_HEAP_PROPERTIES own{};
 		own.Type = D3D12_HEAP_TYPE_DEFAULT;
 		hr = device->CreateCommittedResource(&own, D3D12_HEAP_FLAG_NONE, &t, kRead, nullptr, IID_PPV_ARGS(&out));
+		if (out)
+			out->SetName(name); // for the debug layer
 	};
-	texture(width, height, DXGI_FORMAT_R32_FLOAT, distance, kLevels);
-	texture(width, height, kSome, light, kLevels);
-	texture(width, height, DXGI_FORMAT_R10G10B10A2_UNORM, facing);
-	texture(width, height, kSome, found);
-	texture(width, height, kSome, smooth);
+	texture(L"Ssgi distance", DXGI_FORMAT_R32_FLOAT, distance, kLevels);
+	texture(L"Ssgi light", kSome, light, kLevels);
+	texture(L"Ssgi facing", DXGI_FORMAT_R10G10B10A2_UNORM, facing);
+	texture(L"Ssgi found", kSome, found);
+	texture(L"Ssgi smooth", kSome, smooth);
 	// An upscaler may take it for one of the game's and turn it from a target, which it has to be able to be then
-	texture(made.Width, made.Height, picture, lit, 1u, (format.Support1 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET) ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET : D3D12_RESOURCE_FLAG_NONE);
+	texture(L"Ssgi lit", picture, lit, 1u, (format.Support1 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET) ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET : D3D12_RESOURCE_FLAG_NONE);
 	for (int i = 0; i < 2; ++i)
 	{
-		texture(width, height, kSome, kept[i]);
-		texture(width, height, DXGI_FORMAT_R32_FLOAT, keptFar[i]);
-		texture(width, height, DXGI_FORMAT_R16_FLOAT, keptAge[i]);
+		texture(L"Ssgi kept", kSome, kept[i]);
+		texture(L"Ssgi keptFar", DXGI_FORMAT_R32_FLOAT, keptFar[i]);
+		texture(L"Ssgi keptAge", DXGI_FORMAT_R16_FLOAT, keptAge[i]);
 	}
 	if (SUCCEEDED(hr))
 		return true;
@@ -186,8 +186,11 @@ bool Ssgi::Open(ID3D12Device* d, const Inputs& first, std::string& why)
 
 ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcept
 {
-	if (!Fits(in) || !Usable(in.depth, width, height) || !in.motion || in.motionWidth == 0u || in.motionHeight == 0u || !Usable(in.motion, in.motionWidth, in.motionHeight))
+	if (!Fits(in) || !Usable(in.color, in.width, in.height) || !Usable(in.depth, in.width, in.height) || !in.motion || in.motionWidth == 0u || in.motionHeight == 0u || !Usable(in.motion, in.motionWidth, in.motionHeight))
 		return nullptr;
+	const float resized[2] = { any ? static_cast<float>(width) / static_cast<float>(in.width) : 1.0f, any ? static_cast<float>(height) / static_cast<float>(in.height) : 1.0f };
+	width = in.width;
+	height = in.height;
 	const uint32_t now = turn & 1u, before = now ^ 1u, quality = (std::min)(settings.quality, 2u);
 	static constexpr uint32_t kSlices[] = { 1u, 2u, 3u }, kSteps[] = { 6u, 8u, 12u };
 	Constants c{};
@@ -214,6 +217,8 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 	c.steps = kSteps[quality];
 	c.most = 16.0f;
 	c.show = settings.show;
+	c.resized[0] = resized[0];
+	c.resized[1] = resized[1];
 
 	D3D12_RESOURCE_BARRIER theirs[3];
 	UINT count = 0u;
@@ -236,6 +241,7 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 		b[0] = Turn(distance.Get(), kWrite, kRead, i - 1u);
 		b[1] = Turn(light.Get(), kWrite, kRead, i - 1u);
 		list->ResourceBarrier(2, b);
+		c.reach = i;
 		Pass(list, kShrink, c, { { distance.Get(), DXGI_FORMAT_R32_FLOAT, i - 1u }, { light.Get(), kSome, i - 1u } },
 			{ { distance.Get(), DXGI_FORMAT_R32_FLOAT, i }, { light.Get(), kSome, i } }, (std::max)(width >> i, 1u), (std::max)(height >> i, 1u));
 	}
