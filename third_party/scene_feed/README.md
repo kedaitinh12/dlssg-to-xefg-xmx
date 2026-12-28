@@ -22,6 +22,10 @@ For 32-bit games: `engine_module.h`, `overlay_native.h`, `overlay_slots.h`, `gam
 fields and functions for either size of a pointer, and `scene_feed/creation_screen.cpp` and `scene_feed/ue3_screen.cpp`, which read 64-bit engine code, say
 that they have nothing for a 32-bit one.
 
+From MFG-Unlocker 1.8.2 (commit `e9ac94c`): the search for what moves by itself, `scene_feed/movers.h` and `scene_feed/shaders/movers.hlsl`, which
+`src/standalone/Movers.h` runs in the host. The shaders are as they are there. In `movers.h` the caller has the compiled programs (`Offer`) and says what
+format the brightness has.
+
 From **MFG Unlock** 2.1.1 (ImDreamt, Copyright (c) 2026 ImDreamt, MIT, see `LICENSE-MFG-Unlock`; commit `069406c`,
 `src/addons/mfgunlock/scene_feed/vendor`), which goes on from the same 1.8.1:
 

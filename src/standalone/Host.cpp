@@ -15,6 +15,7 @@
 #include "HostSettings.h"
 #include "Measure.h"
 #include "Menu.h"
+#include "Movers.h"
 #include "PacerPolicy.h"
 #include "PluginBridge.h"
 #include "Warp.h"
@@ -46,6 +47,16 @@
 #include "XemfgSame.h"
 #include "XemfgMotion.h"
 #include "XemfgSceneMotion.h"
+#include "XemfgMoverPrepareCS.h"
+#include "XemfgMoverJudgeCS.h"
+#include "XemfgMoverSeekCS.h"
+#include "XemfgMoverSpreadCS.h"
+#include "XemfgMoverSettleCS.h"
+#include "XemfgMoverTakeCS.h"
+#include "XemfgMoverFillCS.h"
+#include "XemfgMoverPickCS.h"
+#include "XemfgMoverTidyCS.h"
+#include "XemfgMoverApplyCS.h"
 #include "XemfgShowVs.h"
 #include "XemfgShowPs.h"
 #include "XemfgShowEasuPs.h"
@@ -149,6 +160,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.vsync = number(L"VSync", s.vsync) != 0;
 	s.sceneData = number(L"SceneData", s.sceneData) != 0;
 	s.findInterface = number(L"FindInterface", s.findInterface) != 0;
+	s.findMovers = number(L"FindMovers", s.findMovers) != 0;
 	s.superResolution = static_cast<uint32_t>((std::max)(number(L"SuperResolution", static_cast<int>(s.superResolution)), 0));
 	s.dlssPreset = static_cast<uint32_t>((std::max)(number(L"DlssPreset", static_cast<int>(s.dlssPreset)), 0));
 	s.srSharpness = number(L"SrSharpness", s.srSharpness);
@@ -188,7 +200,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
 		number(L"EvenPictures", s.evenPictures) && number(L"CopyAhead", s.copyAhead) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) &&
 		number(L"LowLatency", s.lowLatency) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
-		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
+		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"FindMovers", s.findMovers) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
 		number(L"SrSharpness", s.srSharpness) && number(L"SrTrails", s.srTrails) && number(L"SrSteady", s.srSteady) && number(L"SharperTextures", s.sharperTextures) &&
 		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE &&
 		WritePrivateProfileStringW(L"SceneFeed", L"GameTaa", s.gameTaa ? L"1" : L"0", ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpNear", s.warpNear) && number(L"WarpStrength", s.warpStrength);
@@ -555,6 +567,12 @@ private:
 		showList->Close();
 		if (!MakePipelines())
 			return false;
+#define XEMFG_PROGRAM(name) { g_Xemfg##name, sizeof(g_Xemfg##name) }
+		static const D3D12_SHADER_BYTECODE programs[] = { XEMFG_PROGRAM(MoverPrepareCS), XEMFG_PROGRAM(MoverJudgeCS), XEMFG_PROGRAM(MoverSeekCS), XEMFG_PROGRAM(MoverSpreadCS),
+			XEMFG_PROGRAM(MoverSettleCS), XEMFG_PROGRAM(MoverTakeCS), XEMFG_PROGRAM(MoverFillCS), XEMFG_PROGRAM(MoverPickCS), XEMFG_PROGRAM(MoverTidyCS), XEMFG_PROGRAM(MoverApplyCS) };
+#undef XEMFG_PROGRAM
+		static_assert(std::size(programs) == scene_feed::movers::Stage::kCodes); // in the order of its kEntries
+		movers.Offer(device.Get(), kGroups, programs); // they are made when a game first needs them
 		MakeTimers();
 		if (!flow.Init(device.Get()))
 		{
@@ -995,6 +1013,18 @@ private:
 		SceneFrame s = block.scene[slot];
 		if (s.flags != 0u && (multiplier == 1u || s.generation != sceneGeneration || !sceneFence || !Wait(sceneFence.Get(), number, slotEvent, 100u)))
 			s.flags = 0u;
+		// For a test (standalone_test.cpp): a game that has no motion vectors, but a camera, which goes sideways by so many pixels with every picture
+		static const int pan = [] {
+			wchar_t text[16]{};
+			return GetEnvironmentVariableW(L"XEMFG_STANDALONE_PAN", text, 16) != 0u ? _wtoi(text) : 0;
+		}();
+		if (pan != 0 && (s.flags & kSceneMotion) != 0u)
+		{
+			s.flags = (s.flags & ~kSceneMotion) | kSceneCamera;
+			for (int i = 0; i < 16; ++i)
+				s.clipToPrevClip[i] = i % 5 == 0 ? 1.0f : 0.0f;
+			s.clipToPrevClip[12] = -2.0f * static_cast<float>(pan) / static_cast<float>(width);
+		}
 		if (first || number != last + 1u)
 			s.flags &= ~(kSceneMotion | kSceneCamera);
 		const uint32_t kind = s.flags & (kSceneDepth | kSceneMotion);
@@ -1007,29 +1037,22 @@ private:
 		return s;
 	}
 
-	// flowed: the optical flow holds this picture's motion. first: there is no picture before it
-	// alone: the scene is there without the interface, too, so the generator doesn't have to be told where that is
-	void ScenePass(const SceneFrame& s, uint32_t slot, bool flowed, bool first, bool alone) noexcept
+	enum : uint32_t { kFlow = 1u, kDepth = 2u, kVectors = 4u, kReversed = 8u, kCamera = 16u, kBefore = 32u, kHalves = 64u }; // of SceneMotion.hlsl
+
+	// One run of SceneMotion.hlsl. from: the size of near and vectors. toPicture: from vectors to pixels of the picture. rest: how both that it writes
+	// are found, and left
+	void SceneShader(uint32_t flags, const SceneFrame& s, ID3D12Resource* nearness, ID3D12Resource* vectors, uint32_t fromWidth, uint32_t fromHeight, float toPictureX, float toPictureY,
+		ID3D12Resource* motionOut, ID3D12Resource* depthOut, D3D12_RESOURCE_STATES rest) noexcept
 	{
-		enum : uint32_t { kFlow = 1u, kDepth = 2u, kVectors = 4u, kReversed = 8u, kCamera = 16u, kBefore = 32u }; // of the shader
 		struct Constants
 		{
 			uint32_t size[2], sceneSize[2];
 			float toPicture[2];
 			uint32_t flags, unused;
 			float clipToPrevClip[16];
-		} c{ { motionWidth, motionHeight }, { sceneWidth, sceneHeight }, {}, 0u, 0u, {} };
+		} c{ { motionWidth, motionHeight }, { fromWidth, fromHeight }, { toPictureX, toPictureY }, flags, 0u, {} };
 		static_assert(sizeof(Constants) == 96u);
-		const bool here = (s.flags & kSceneDepth) != 0u;
-		if (here)
-		{
-			c.toPicture[0] = s.motionScale[0] * static_cast<float>(width) / static_cast<float>(sceneWidth);
-			c.toPicture[1] = s.motionScale[1] * static_cast<float>(height) / static_cast<float>(sceneHeight);
-			std::memcpy(c.clipToPrevClip, s.clipToPrevClip, sizeof(c.clipToPrevClip));
-		}
-		const auto flag = [&](uint32_t scene, uint32_t shader) { return here && (s.flags & scene) != 0u ? shader : 0u; };
-		c.flags = (flowed ? kFlow : 0u) | flag(kSceneDepth, kDepth) | flag(kSceneMotion, kVectors) | flag(kSceneReversed, kReversed) | flag(kSceneCamera, kCamera) |
-			(first || alone ? 0u : kBefore);
+		std::memcpy(c.clipToPrevClip, s.clipToPrevClip, sizeof(c.clipToPrevClip));
 
 		ID3D12DescriptorHeap* heaps[] = { workHeap.Get() };
 		workList->SetDescriptorHeaps(1, heaps);
@@ -1041,9 +1064,8 @@ private:
 		{
 			ID3D12Resource* resource;
 			DXGI_FORMAT format;
-		} const in[5] = { { flowed ? flow.Flow() : nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT }, { here ? sceneDepth[slot].Get() : nullptr, DXGI_FORMAT_R32_FLOAT },
-			{ here ? sceneMotion[slot].Get() : nullptr, DXGI_FORMAT_R16G16_FLOAT }, { flow.LumaOfLastFrame(), DXGI_FORMAT_R32_FLOAT },
-			{ flow.LumaOfFrameBefore(), DXGI_FORMAT_R32_FLOAT } };
+		} const in[5] = { { (flags & kFlow) != 0u ? flow.Flow() : nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT }, { nearness, DXGI_FORMAT_R32_FLOAT }, { vectors, DXGI_FORMAT_R16G16_FLOAT },
+			{ flow.LumaOfLastFrame(), DXGI_FORMAT_R32_FLOAT }, { flow.LumaOfFrameBefore(), DXGI_FORMAT_R32_FLOAT } };
 		for (uint32_t i = 0; i < 5u; ++i)
 		{
 			D3D12_SHADER_RESOURCE_VIEW_DESC v{};
@@ -1053,15 +1075,40 @@ private:
 			v.Texture2D.MipLevels = 1;
 			device->CreateShaderResourceView(in[i].resource, &v, WorkCpu(at + i));
 		}
-		device->CreateUnorderedAccessView(motion.Get(), nullptr, nullptr, WorkCpu(at + 5u));
-		device->CreateUnorderedAccessView(depth.Get(), nullptr, nullptr, WorkCpu(at + 6u));
+		device->CreateUnorderedAccessView(motionOut, nullptr, nullptr, WorkCpu(at + 5u));
+		device->CreateUnorderedAccessView(depthOut, nullptr, nullptr, WorkCpu(at + 6u));
 		workList->SetComputeRootDescriptorTable(1, WorkGpu(at));
-		D3D12_RESOURCE_BARRIER b[2] = { Transition(motion.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kWrite), Transition(depth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kWrite) };
+		D3D12_RESOURCE_BARRIER b[2] = { Transition(motionOut, rest, kWrite), Transition(depthOut, rest, kWrite) };
 		workList->ResourceBarrier(2, b);
 		workList->Dispatch((motionWidth + 7u) / 8u, (motionHeight + 7u) / 8u, 1);
-		b[0] = Transition(motion.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_DEST);
-		b[1] = Transition(depth.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_DEST);
+		b[0] = Transition(motionOut, kWrite, rest);
+		b[1] = Transition(depthOut, kWrite, rest);
 		workList->ResourceBarrier(2, b);
+	}
+
+	// flowed: the optical flow holds this picture's motion. first: there is no picture before it
+	// alone: the scene is there without the interface, too, so the generator doesn't have to be told where that is
+	// moversFind: the picture is for the search for what moves by itself (Movers.h). camera: it is searched for here, with this model of the camera.
+	// Without, the picture is only kept for the next one's search
+	void ScenePass(const SceneFrame& s, uint32_t slot, bool flowed, bool first, bool alone, bool moversFind, const float (*camera)[11], uint32_t group) noexcept
+	{
+		const bool here = (s.flags & kSceneDepth) != 0u;
+		const auto flag = [&](uint32_t scene, uint32_t shader) { return here && (s.flags & scene) != 0u ? shader : 0u; };
+		const uint32_t scene = flag(kSceneDepth, kDepth) | flag(kSceneReversed, kReversed), before = first || alone ? 0u : kBefore;
+		ID3D12Resource* const z = here ? sceneDepth[slot].Get() : nullptr;
+		if (moversFind)
+		{
+			// The camera's motion, and what the search writes over it
+			SceneShader(scene | kHalves | (camera ? kCamera : 0u), s, z, nullptr, sceneWidth, sceneHeight, 0.0f, 0.0f, movers.Motion(), movers.Near(), Movers::kRest);
+			movers.Record(workList.Get(), group, pictures + 1u, camera != nullptr, flow.LumaOfLastFrame(), camera);
+		}
+		if (camera)
+			SceneShader(kDepth | kReversed | kVectors | before, s, movers.Near(), movers.Motion(), motionWidth, motionHeight, 2.0f, 2.0f, motion.Get(), depth.Get(),
+				D3D12_RESOURCE_STATE_COPY_DEST);
+		else
+			SceneShader((flowed ? kFlow : 0u) | scene | flag(kSceneMotion, kVectors) | flag(kSceneCamera, kCamera) | before, s, z, here ? sceneMotion[slot].Get() : nullptr, sceneWidth,
+				sceneHeight, here ? s.motionScale[0] * static_cast<float>(width) / static_cast<float>(sceneWidth) : 0.0f,
+				here ? s.motionScale[1] * static_cast<float>(height) / static_cast<float>(sceneHeight) : 0.0f, motion.Get(), depth.Get(), D3D12_RESOURCE_STATE_COPY_DEST);
 		depthFlat = !here;
 	}
 
@@ -1403,15 +1450,34 @@ private:
 			s[1] = Transition(sceneMotion[slot].Get(), kCommon, kRead);
 			workList->ResourceBarrier(2, s);
 		}
-		flow.KeepOnly(vectors); // the game knows its motion better. The picture is kept for the one after a frame without
+		// What moves by itself, where the game has the rest. The search needs the picture before as it left it: behind a pause the flow has the word once more
+		const bool moversFind = sceneHere && !vectors && Settings().findMovers && movers.Ensure(motionWidth, motionHeight);
+		float model[11];
+		const bool searched = moversFind && !first && (scene.flags & kSceneCamera) != 0u && moversAt == pictures &&
+			CameraModel(scene.clipToPrevClip, (scene.flags & kSceneReversed) != 0u, model);
+		if (moversFind != moversOn)
+		{
+			moversOn = moversFind;
+			if (moversFind && ++moversTimes <= 5u)
+				Say("info", "host: what moves by itself is searched for in the pictures");
+		}
+		if (movers.Failed() && !moversFailed)
+		{
+			moversFailed = true;
+			Say("warn", "host: the search for what moves by itself can't be made here, the optical flow does it");
+		}
+		flow.KeepOnly(vectors || searched); // both are better than it. The picture is kept for the one after a frame without
 		const auto encoding = workFormat == DXGI_FORMAT_R16G16B16A16_FLOAT ? OpticalFlowDx12::Encoding::ScRgb :
 			colorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ? OpticalFlowDx12::Encoding::Pq : OpticalFlowDx12::Encoding::Srgb;
 		const bool dispatched = moves && flow.Dispatch(workList.Get(), g.picture.Get(), workFormat, sceneHere ? sceneDepth[slot].Get() : nullptr,
 			sceneHere ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_UNKNOWN, !sceneHere || (scene.flags & kSceneReversed) != 0u, encoding);
-		const bool flowed = dispatched && flow.FlowValid(), known = flowed || (dispatched && vectors), valid = finds || known;
+		const bool flowed = dispatched && flow.FlowValid(), known = flowed || (dispatched && (vectors || searched)), valid = finds || known;
 		D3D12_RESOURCE_BARRIER b{};
 		if ((sceneHere || !depthFlat) && dispatched)
-			ScenePass(scene, slot, flowed, first, without != nullptr);
+		{
+			ScenePass(scene, slot, flowed, first, without != nullptr, moversFind, searched ? &model : nullptr, static_cast<uint32_t>(&g - groups.data()));
+			moversAt = moversFind ? pictures + 1u : 0u;
+		}
 		else if (moves)
 		{
 			b = Transition(motion.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kWrite);
@@ -2118,6 +2184,7 @@ private:
 		const bool idle = WaitWork(workDone, kGpuTimeoutMs) && Idle();
 		if (generator)
 			generator->Destroy();
+		movers.Destroy();
 		warp.Stop();
 		measure.Stop();
 		menu.Stop();
@@ -2134,7 +2201,7 @@ private:
 		}
 	}
 
-	static constexpr uint32_t kWorkDescriptors = 256u; // a group takes under 16
+	static constexpr uint32_t kWorkDescriptors = 256u; // a group takes under 32
 	static constexpr uint32_t kShowDescriptors = 16u;
 
 	HostStart start;
@@ -2185,6 +2252,10 @@ private:
 	ComPtr<ID3D12Fence> sceneFence;
 	uint32_t sceneGeneration = 0u, sceneWidth = 0u, sceneHeight = 0u, sceneKind = 0u, sceneChanges = 0u;
 	OpticalFlowDx12 flow;
+	Movers movers;
+	uint64_t moversAt = 0u; // pictures, when the last one it has seen is the last one there was. 0: none
+	uint32_t moversTimes = 0u;
+	bool moversOn = false, moversFailed = false;
 	std::unique_ptr<Generator> generator;
 	MadeBy madeBy = MadeBy::XeFg, madeByAsked = MadeBy::XeFg;
 	bool blend = false, xefgBroke = false;

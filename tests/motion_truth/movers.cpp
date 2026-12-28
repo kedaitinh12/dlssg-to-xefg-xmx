@@ -165,7 +165,7 @@ struct SceneMotion
 // One way from the pictures to the motion: that shader alone, or with the search for what moves by itself (src/standalone/Movers.h) between its two runs
 struct Made
 {
-	const char* name; uint32_t start; bool search, camera; // start: the flags of its first run beside the depth's
+	const char* name; uint32_t start; bool search, camera, stands = false; // start: the flags of its first run beside the depth's. stands: a camera that says it stands still
 	ComPtr<ID3D12Resource> motion, near_, down; Field field = Field(W * H); xemfg_standalone::Movers movers; uint64_t last = 0;
 	void Start(Gpu& g, const D3D12_SHADER_BYTECODE* codes)
 	{
@@ -174,8 +174,10 @@ struct Made
 		down = g.Make(D3D12_HEAP_TYPE_READBACK, DXGI_FORMAT_UNKNOWN, W * 4 * H, 1, D3D12_RESOURCE_STATE_COPY_DEST);
 		if (search) movers.Offer(g.device.Get(), 1, codes);
 	}
-	void Record(Gpu& g, SceneMotion& shader, OpticalFlowDx12& flow, ID3D12Resource* depth, const float (&m)[16], uint64_t number)
+	void Record(Gpu& g, SceneMotion& shader, OpticalFlowDx12& flow, ID3D12Resource* depth, const float (&right)[16], uint64_t number)
 	{
+		constexpr float still[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+		const float (&m)[16] = stands ? still : right;
 		constexpr uint32_t scene = kDepth | kReversed;
 		if (!search)
 			shader.Record(g, flow, scene | kBefore | start, depth, nullptr, kWidth, kHeight, 0, m, motion.Get(), near_.Get());
@@ -219,7 +221,7 @@ int main()
 	truth::InRows(Stage::kCodes, [&](uint32_t i) { blobs[i] = Compile(L"third_party\\scene_feed\\scene_feed\\shaders\\movers.hlsl", Stage::kEntries[i], D3DCOMPILE_IEEE_STRICTNESS); });
 	for (uint32_t i = 0; i < Stage::kCodes; ++i) codes[i] = { blobs[i]->GetBufferPointer(), blobs[i]->GetBufferSize() };
 	Made made[] = { { "the shader", kFlow | kCamera, false, true }, { "search from the camera", kCamera, true, true }, { "search from the shader", kFlow | kCamera, true, true },
-		{ "search from flow alone", kFlow, true, false } };
+		{ "search from flow alone", kFlow, true, false }, { "the shader, a wrong camera", kFlow | kCamera, false, true, true }, { "search, a wrong camera", kCamera, true, true, true } };
 	for (Made& way : made) way.Start(g, codes);
 	const UINT pitch = (kWidth * 4 + 255) & ~255u, back = (W * 8 + 255) & ~255u;
 	const auto picture = g.Make(D3D12_HEAP_TYPE_DEFAULT, DXGI_FORMAT_R8G8B8A8_UNORM, kWidth, kHeight, kRead), depth = g.Make(D3D12_HEAP_TYPE_DEFAULT, DXGI_FORMAT_R32_FLOAT, kWidth, kHeight, kRead);

@@ -55,6 +55,48 @@
       <ShaderType>Pixel</ShaderType>
       <EntryPointName>PSMain</EntryPointName>
     </FxCompile>
+    <!-- One of movers.hlsl's programs each, the one with the file's name (Movers.h). MFG-Unlocker compiles them with these -->
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\MoverPrepareCS.hlsl">
+      <EntryPointName>MoverPrepareCS</EntryPointName>
+      <AdditionalOptions>/O3 /Gis %(AdditionalOptions)</AdditionalOptions>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\MoverJudgeCS.hlsl">
+      <EntryPointName>MoverJudgeCS</EntryPointName>
+      <AdditionalOptions>/O3 /Gis %(AdditionalOptions)</AdditionalOptions>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\MoverSeekCS.hlsl">
+      <EntryPointName>MoverSeekCS</EntryPointName>
+      <AdditionalOptions>/O3 /Gis %(AdditionalOptions)</AdditionalOptions>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\MoverSpreadCS.hlsl">
+      <EntryPointName>MoverSpreadCS</EntryPointName>
+      <AdditionalOptions>/O3 /Gis %(AdditionalOptions)</AdditionalOptions>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\MoverSettleCS.hlsl">
+      <EntryPointName>MoverSettleCS</EntryPointName>
+      <AdditionalOptions>/O3 /Gis %(AdditionalOptions)</AdditionalOptions>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\MoverTakeCS.hlsl">
+      <EntryPointName>MoverTakeCS</EntryPointName>
+      <AdditionalOptions>/O3 /Gis %(AdditionalOptions)</AdditionalOptions>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\MoverFillCS.hlsl">
+      <EntryPointName>MoverFillCS</EntryPointName>
+      <AdditionalOptions>/O3 /Gis %(AdditionalOptions)</AdditionalOptions>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\MoverPickCS.hlsl">
+      <EntryPointName>MoverPickCS</EntryPointName>
+      <AdditionalOptions>/O3 /Gis %(AdditionalOptions)</AdditionalOptions>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\MoverTidyCS.hlsl">
+      <EntryPointName>MoverTidyCS</EntryPointName>
+      <AdditionalOptions>/O3 /Gis %(AdditionalOptions)</AdditionalOptions>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\MoverApplyCS.hlsl">
+      <EntryPointName>MoverApplyCS</EntryPointName>
+      <AdditionalOptions>/O3 /Gis %(AdditionalOptions)</AdditionalOptions>
+    </FxCompile>
+    <None Include="$(MSBuildThisFileDirectory)..\..\third_party\scene_feed\scene_feed\shaders\movers.hlsl" />
     <None Include="$(MSBuildThisFileDirectory)shaders\Show.hlsl" />
     <None Include="$(MSBuildThisFileDirectory)shaders\Mako.hlsli" />
     <None Include="$(MSBuildThisFileDirectory)shaders\WarpTurn.hlsli" />

@@ -305,6 +305,11 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"Cleaner edges and less work for the graphics card where it finds them. Unity, Unreal and most other engines, and games that call an\n"
 		"upscaler. Direct3D 11, 12 and Vulkan, and older games on DXVK.\n\n"
 		"Takes effect when the game starts the next time. It hooks the game's drawing: turn it off if the game crashes or draws something wrong.");
+	ImGui::BeginDisabled(!s.sceneData);
+	ImGui::Checkbox("Search for what moves by itself", &s.findMovers);
+	Tip("For a game that has depth and a camera, but no motion vectors. The camera says how everything that stands still moves on the screen; people,\n"
+		"cars and other things that move by themselves are searched for in the two pictures. By MFG-Unlocker. Off: the optical flow finds them.");
+	ImGui::EndDisabled();
 	ImGui::EndDisabled();
 	const bool intoPicture = canHaveScene && block.api != Api::Vulkan; // nothing goes back into the game's picture there
 	ImGui::BeginDisabled(!intoPicture && (outside || block.api != Api::D3D9));
