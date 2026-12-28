@@ -309,6 +309,12 @@ Fork arithmetic modifications in W1c (only two locations):
   (GPL-3.0). `RayReconstruction.cpp` and `RrShaders.h` are GPL-3.0-only for that.
 - `third_party/ffx_api/denoisers`: `ffx_denoiser.h` of the **AMD FidelityFX SDK** (MIT). AMD's dlls aren't part of this.
 
+## Own ray reconstruction (a trial, not in the package)
+
+- `src/rr/KpuNet.hlsl` and `tests/own_rr/reference.py`: the integer network of **Open Image Denoise** 3.0's temporal viewport filter (Copyright 2026
+  Intel Corporation), after **vk_oidn**'s port and its reference (nvpro-samples/vk_oidn 0.3.0, Copyright 2026 NVIDIA Corporation), Apache-2.0,
+  `third_party/vk_oidn/LICENSE.txt` and `NOTICE.txt`. The kernels are this mod's: HLSL, by 4 x 8-bit dot products. The weights aren't in the repository.
+
 ## Standalone (frame generation without OptiScaler)
 - `third_party/optical_f5low`: **Optical F5Low**, motion estimated from the picture, by **janblade** (OptiScaler-F5-DLSSNR-Multipass, GPL-3.0,
   commit `f8d6cc3f`; whose ideas it uses is in that repository's `docs/CREDITS.md`). Changed here: no debug view, and no state that a
