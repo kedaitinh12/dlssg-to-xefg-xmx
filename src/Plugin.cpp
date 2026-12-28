@@ -1942,7 +1942,14 @@ namespace
 			{
 				const uint64_t frames = HudPanels::Frames();
 				api->SameLine();
-				api->TextDisabled(frames == 0u ? "[no panel slid yet]" : ("[panels slid in " + std::to_string(frames) + " frames]").c_str());
+				switch (HudPanels::Now())
+				{
+				case HudPanels::State::Waiting: api->TextDisabled("[waiting for the game's frames]"); break;
+				case HudPanels::State::NotHere: api->TextDisabled("[not needed or not possible here]"); break;
+				case HudPanels::State::Unreadable: api->TextDisabled("[off: the game's pictures have a format it can't read]"); break;
+				case HudPanels::State::Failed: api->TextDisabled("[off: it couldn't be created, the log says more]"); break;
+				default: api->TextDisabled(frames == 0u ? "[no panel slid yet]" : ("[panels slid in " + std::to_string(frames) + " frames]").c_str()); break;
+				}
 			}
 			HelpMarker("Off by default. For games that give no picture without their HUD: a panel of a menu that slides in is torn in\n"
 					   "generated frames otherwise, as the game's motion vectors know nothing of it. This finds solid panels that slide and\n"

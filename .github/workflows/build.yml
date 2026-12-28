@@ -1508,7 +1508,7 @@ jobs:
             & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
             $code = $LASTEXITCODE
             Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
-            Get-Content e2e\*.log | Where-Object { $_ -match "cleaner_ui_image|Cleaner UI" } | Select-Object -Last 6
+            Get-Content e2e\*.log | Where-Object { $_ -match "cleaner_ui_image|Cleaner UI|hud_panels" } | Select-Object -Last 6
             Get-Content e2e\*.log | Where-Object { $_ -match "splat_shader|splat_inputs|splat_pad|padded" } | Select-Object -First 8
             if ($code -eq 0) { return }
             $script:failed += $name

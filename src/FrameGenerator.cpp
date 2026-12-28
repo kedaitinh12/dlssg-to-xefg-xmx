@@ -4536,9 +4536,15 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		frame.hudlessWhole && sameColors && optStatus.cleanerUiCanFeed && hudTierPass.Available();
 	// Panels that slide, where XeFG has them in its picture
 	frame.panels = {};
-	if (Plugin::options.hudPanels.load(std::memory_order_relaxed) && context->pairValid && !vkd3dInterop && !wantShared && !cleanerUiFeeds &&
-		isWhole(kBackbufferSubrect, backbuffer) && frame.backbuffer && previous.backbuffer && frame.mvecs && frame.depth &&
-		data.depth.size.x == data.motionVectors.size.x && data.depth.size.y == data.motionVectors.size.y)
+	if (!Plugin::options.hudPanels.load(std::memory_order_relaxed) || !context->pairValid)
+	{
+	}
+	else if (vkd3dInterop || wantShared || cleanerUiFeeds || !isWhole(kBackbufferSubrect, backbuffer) || !frame.backbuffer || !previous.backbuffer || !frame.mvecs ||
+		!frame.depth || data.depth.size.x != data.motionVectors.size.x || data.depth.size.y != data.motionVectors.size.y)
+	{
+		HudPanels::NotHere();
+	}
+	else
 	{
 		HudPanels::Input in{};
 		in.shown = frame.backbuffer.Get();

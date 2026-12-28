@@ -35,7 +35,11 @@ public:
 	Output Record(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Input& in) noexcept;
 	void Reset() noexcept;
 
-	static uint64_t Frames() noexcept { return frames.load(std::memory_order_relaxed); } // real frames with a panel that slid, for the menu
+	// For the menu and the log
+	enum class State : uint32_t { Waiting, NotHere, Looking, Unreadable, Failed };
+	static State Now() noexcept { return state.load(std::memory_order_relaxed); }
+	static void NotHere() noexcept { state.store(State::NotHere, std::memory_order_relaxed); } // these frames can't have it
+	static uint64_t Frames() noexcept { return frames.load(std::memory_order_relaxed); } // real frames with a panel that slid
 
 private:
 	template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
@@ -49,11 +53,14 @@ private:
 	ComPtr<ID3D12RootSignature> root_;
 	ComPtr<ID3D12PipelineState> pipelines_[kPasses];
 	ComPtr<ID3D12DescriptorHeap> heap_;
-	uint32_t step_ = 0u, sets_ = 0u, width_ = 0u, height_ = 0u, made_ = 0u, told_ = 0u;
+	uint32_t step_ = 0u, sets_ = 0u, width_ = 0u, height_ = 0u, made_ = 0u, told_ = 0u, looked_ = 0u;
 	bool failed_ = false;
+	const char* badEntry_ = nullptr; // which pass there is none of, and why, for the log
+	HRESULT badResult_ = S_OK;
 	ComPtr<ID3D12Resource> words_, back_; // what the passes tell each other, and the ways that they found, for the CPU
 	const volatile uint32_t* found_ = nullptr; // back_, mapped
 	ComPtr<ID3D12Resource> vectors_[kMade], depths_[kMade];
 
 	static std::atomic<uint64_t> frames;
+	static std::atomic<State> state;
 };

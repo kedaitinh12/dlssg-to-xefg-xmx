@@ -34,7 +34,8 @@ RWTexture2D<float> depthsOut : register(u2);
 
 static const int Reach = 40, Side = 2 * Reach + 1; // how far something goes in a frame, at most
 static const uint Bins = uint(Side * Side), Kept = 8, Room = 128;
-static const uint Chosen = 2 * Bins, Found = Chosen + Kept; // in words: how many cells say each way, how surely, the ways that are taken, and the tiles
+// In words: how many cells say each way, how surely, the ways that are taken, two counts for the log and the same of the last frame, and the tiles
+static const uint Chosen = 2 * Bins, Counts = Chosen + Kept, Found = Counts + 4;
 static const uint Fewest = 4;  // cells of 16 x 16 pixels that go one way, for a panel
 static const int Far = 48;     // tiles that a plain part of a panel may be wide
 
@@ -80,6 +81,8 @@ void SlideSeekCS(uint3 id : SV_DispatchThreadID)
 	const int2 at = int2(id.xy) * 16;
 	if (any(at + 8 > size) || Look(at) != 2)
 		return;
+	uint was;
+	words.InterlockedAdd((Counts + 2) * 4, 1, was); // nothing explains it
 	// The two pixels that few others look like
 	int dark = 0, bright = 0, i;
 	float low = 1e9, high = -1e9;
@@ -111,11 +114,12 @@ void SlideSeekCS(uint3 id : SV_DispatchThreadID)
 		}
 	if (count == 0 || count > Room)
 		return;
+	words.InterlockedAdd((Counts + 3) * 4, 1, was); // and it was somewhere else
 	for (uint k = 0; k < count; k++)
 	{
 		// What else around has come that way tells it from the others: they put something of the scene in place of the panel's edge
 		const int2 way = Way(ways[k]);
-		uint more = 8, was;
+		uint more = 8;
 		for (i = 0; i < 64; i++)
 		{
 			const int2 p = clamp(at - 12 + int2(i & 7, i >> 3) * 4, 0, size - 1);
@@ -155,6 +159,11 @@ void SlidePickCS(uint3 id : SV_DispatchThreadID)
 	GroupMemoryBarrierWithGroupSync();
 	if (id.x != 0)
 		return;
+	for (k = 0; k < 2; k++)
+	{
+		words.Store((Counts + k) * 4, words.Load((Counts + 2 + k) * 4));
+		words.Store((Counts + 2 + k) * 4, 0);
+	}
 	for (k = 0; k < Kept; k++)
 	{
 		uint at = 0;
@@ -287,7 +296,7 @@ void SlideWriteCS(uint3 id : SV_DispatchThreadID)
 	};
 
 	constexpr D3D12_RESOURCE_STATES kInput = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-	constexpr uint32_t kReach = 40u, kSide = 2u * kReach + 1u, kChosen = 2u * kSide * kSide, kKept = 8u; // as the shader has them
+	constexpr uint32_t kReach = 40u, kSide = 2u * kReach + 1u, kChosen = 2u * kSide * kSide, kKept = 8u, kCounts = 4u; // as the shader has them
 
 	// As the shader takes them
 	struct Constants
@@ -360,6 +369,7 @@ void SlideWriteCS(uint3 id : SV_DispatchThreadID)
 } // namespace
 
 std::atomic<uint64_t> HudPanels::frames{ 0u };
+std::atomic<HudPanels::State> HudPanels::state{ HudPanels::State::Waiting };
 
 void HudPanels::Reset() noexcept
 {
@@ -422,8 +432,11 @@ bool HudPanels::EnsurePasses()
 				return false;
 			pd.CS = { code->GetBufferPointer(), code->GetBufferSize() };
 		}
-		if (FAILED(device_->CreateComputePipelineState(&pd, IID_PPV_ARGS(pipelines_[i].ReleaseAndGetAddressOf()))))
+		if (badResult_ = device_->CreateComputePipelineState(&pd, IID_PPV_ARGS(pipelines_[i].ReleaseAndGetAddressOf())); FAILED(badResult_))
+		{
+			badEntry_ = pass.entry;
 			return false;
+		}
 	}
 	D3D12_DESCRIPTOR_HEAP_DESC hd{};
 	hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
@@ -441,8 +454,8 @@ bool HudPanels::EnsureBuffers(uint32_t width, uint32_t height)
 	LetGo(back_);
 	found_ = nullptr;
 	const uint64_t tiles = uint64_t{ (width + 7u) / 8u } * ((height + 7u) / 8u);
-	words_ = MakeBuffer(device_.Get(), (kChosen + kKept + 2u * tiles) * 4u, false); // zeros
-	back_ = MakeBuffer(device_.Get(), kKept * 4u, true);
+	words_ = MakeBuffer(device_.Get(), (kChosen + kKept + kCounts + 2u * tiles) * 4u, false); // zeros
+	back_ = MakeBuffer(device_.Get(), (kKept + kCounts) * 4u, true);
 	void* mapped = nullptr;
 	if (!words_ || !back_ || FAILED(back_->Map(0u, nullptr, &mapped)))
 		return false;
@@ -489,17 +502,26 @@ HudPanels::Output HudPanels::Record(ID3D12Device* device, ID3D12GraphicsCommandL
 		const auto shownFormat = static_cast<DXGI_FORMAT>(OpticalD3d12Policy::HudPictureCopyFormat(static_cast<uint32_t>(in.shown->GetDesc().Format)));
 		const auto beforeFormat = static_cast<DXGI_FORMAT>(OpticalD3d12Policy::HudPictureCopyFormat(static_cast<uint32_t>(in.shownBefore->GetDesc().Format)));
 		const DXGI_FORMAT vectorFormat = VectorView(in.vectors->GetDesc().Format), depthFormat = HudTierPass::MvEdgeFixDepthSrvFormat(in.depth->GetDesc().Format);
-		if (failed_ || shownFormat == DXGI_FORMAT_UNKNOWN || beforeFormat != shownFormat || vectorFormat == DXGI_FORMAT_UNKNOWN || depthFormat == DXGI_FORMAT_UNKNOWN)
+		if (failed_)
 			return {};
+		if (shownFormat == DXGI_FORMAT_UNKNOWN || beforeFormat != shownFormat || vectorFormat == DXGI_FORMAT_UNKNOWN || depthFormat == DXGI_FORMAT_UNKNOWN)
+		{
+			if (state.exchange(State::Unreadable, std::memory_order_relaxed) != State::Unreadable)
+				Log::Info("hud_panels \"state\":\"unreadable\",\"picture\":{},\"before\":{},\"vectors\":{},\"depth\":{}", static_cast<uint32_t>(in.shown->GetDesc().Format),
+					static_cast<uint32_t>(in.shownBefore->GetDesc().Format), static_cast<uint32_t>(in.vectors->GetDesc().Format), static_cast<uint32_t>(in.depth->GetDesc().Format));
+			return {};
+		}
 		const DXGI_FORMAT madeFormat = vectorFormat == DXGI_FORMAT_R32G32_FLOAT || vectorFormat == DXGI_FORMAT_R32G32B32A32_FLOAT ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT;
 		auto& vectors = vectors_[made_ % kMade];
 		auto& depth = depths_[made_ % kMade];
 		++made_;
-		if (!EnsurePasses() || !EnsureBuffers(in.width, in.height) || !EnsureTexture(vectors, in.vectors, madeFormat) || !EnsureTexture(depth, in.depth, DXGI_FORMAT_R32_FLOAT))
+		if (const char* const what = !EnsurePasses() ? "passes" : !EnsureBuffers(in.width, in.height) ? "buffers" :
+			!EnsureTexture(vectors, in.vectors, madeFormat) ? "vectors" : !EnsureTexture(depth, in.depth, DXGI_FORMAT_R32_FLOAT) ? "depth" : nullptr)
 		{
 			LetGo(heap_);
 			failed_ = true;
-			Log::Warn("Sliding panels: what finds them couldn't be created, so it isn't used");
+			state.store(State::Failed, std::memory_order_relaxed);
+			Log::Warn("hud_panels \"state\":\"failed\",\"what\":\"{}\",\"entry\":\"{}\",\"hr\":\"{:08X}\"", what, badEntry_ ? badEntry_ : "", static_cast<uint32_t>(badResult_));
 			return {};
 		}
 
@@ -557,9 +579,14 @@ HudPanels::Output HudPanels::Record(ID3D12Device* device, ID3D12GraphicsCommandL
 		Transit(list, vectors.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kInput);
 		Transit(list, depth.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kInput);
 		Transit(list, words_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-		list->CopyBufferRegion(back_.Get(), 0u, words_.Get(), kChosen * 4ull, kKept * 4u);
+		list->CopyBufferRegion(back_.Get(), 0u, words_.Get(), kChosen * 4ull, (kKept + kCounts) * 4u);
 		Transit(list, words_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
 
+		if (state.exchange(State::Looking, std::memory_order_relaxed) != State::Looking)
+			Log::Info("hud_panels \"state\":\"looking\",\"size\":\"{}x{}\",\"vectors\":\"{}x{}\",\"scale\":\"{:.3f} {:.3f}\",\"inverted\":{}", in.width, in.height, in.vectorSize[0],
+				in.vectorSize[1], constants.vectorScale[0], constants.vectorScale[1], in.inverted);
+		if (++looked_ == 64u)
+			Log::Info("hud_panels \"cells\":{},\"alike\":{},\"way\":{}", static_cast<uint32_t>(found_[kKept]), static_cast<uint32_t>(found_[kKept + 1u]), static_cast<uint32_t>(found_[0]));
 		// Of a frame that the GPU has got to by now
 		if (const uint32_t way = found_[0]; way != 0u && way <= kSide * kSide)
 		{
@@ -576,6 +603,7 @@ HudPanels::Output HudPanels::Record(ID3D12Device* device, ID3D12GraphicsCommandL
 	catch (...) // out of memory
 	{
 		failed_ = true;
+		state.store(State::Failed, std::memory_order_relaxed);
 		return {};
 	}
 }
