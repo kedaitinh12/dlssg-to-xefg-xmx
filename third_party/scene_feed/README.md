@@ -15,6 +15,9 @@ The scene without the interface, for games that draw the interface into a textur
 `scene_feed/layer_policy.h` finds that pass, `live_d3d11.cpp` and `live_d3d12.cpp` do it once more with an empty interface into a texture of their own,
 and `opti::SeekInterface` and `opti::WithoutInterface` of `scene_feed/live.h` turn it on and hand it over.
 
+The game's own normals and roughness: `scene_feed/surfaces_hook.h` with `XEMFG_SURFACES` is new. `live_d3d11.cpp` and `live_d3d12.cpp` tell it what a
+game draws to and when it is done with that, and `src/standalone/front/Surfaces.cpp` copies them there.
+
 The texture bias (`scene_feed/mip_bias_policy.h`) is only for the feed's own DLSS in MFG-Unlocker, because OptiScaler has one itself. The standalone's
 super resolution comes in the way OptiScaler's does and has none: `opti::BiasTextures` lets it have the feed's.
 

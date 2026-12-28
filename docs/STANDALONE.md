@@ -158,8 +158,16 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     so it takes the size that the game draws, the interface isn't in it, and the upscaler evens out its noise. With `DlssMode=dlaa` the game draws all its
     pixels. Compute shaders do it, on every graphics card. Only what is on the screen gives light: nothing comes from behind the camera or from what
     something else hides. Fog and glass get the light of what is behind them. `SsgiLight` and `SsgiShade` are how much, `SsgiReach` how far it looks,
-    `SsgiQuality` how much, and `SsgiShow` shows the shade, the light or the reflections alone. In a room whose light was followed ray by ray, `tests/ssgi` says how far off
-    it is. No game has been tried with it.
+    `SsgiQuality` how much, and `SsgiShow` shows the shade, the light or the reflections alone, or which way the surfaces face. In a room whose light was followed ray by ray, `tests/ssgi`
+    says how far off it is. No game has been tried with it.
+  - `SsgiRelief` 0 to 100 (0: off) lets that light go by bricks, joints and grain as well. The depth has none of that, so it is guessed: what is darker
+    than what is around it lies deeper. In the test's room the light then changes the way it should where joints are dark (0.72 of 1), and not where only
+    the sun shows the relief (-0.17).
+  - `SsgiNormals` (0: off, the default, 1: Unreal games, by the name of their file, 2: any game) looks for the picture of its own normals and roughness that
+    an Unreal game draws on its way, and takes those instead of the guess. In the test's room the light goes with the rays by 0.93 of 1 then, and is
+    off by a sixth less. With them `Ssr` also knows how smooth a surface is: only what is smooth mirrors, walls too, and rough ground doesn't. How the
+    game's camera is turned is worked out from the depth, and where the normals don't agree with that they are left alone. The log says which
+    (*the game's own normals agree with the depth*). Only for games that draw them so (deferred shading), on Direct3D 11 and 12.
   - `Ssr=1` (in the menu: **Reflections on level ground**, off) has floors, streets and still water mirror what stands on them, as if they were wet. A game
     doesn't say how smooth its surfaces are, so whatever is flat and faces up does it, and walls, grass and rubble don't. It works in the same place as
     `Ssgi`, with or without it. `SsrStrength` 0 to 200 (100: as much as water does), `SsrBlur` 0 to 100. Only what is on the screen is mirrored. No game has

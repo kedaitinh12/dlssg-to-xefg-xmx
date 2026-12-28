@@ -235,6 +235,24 @@ Loaded by OptiScaler from `custom\<name>\dlssg`, the dll adds a **dlssg-to-xefg*
 and its settings, kept in `[Plugin.<name>]` of `OptiScaler.ini`. Its **Vulkan** block shows the runtime's state (idle, ready, active
 or unavailable and why), the hooks, and the Vulkan models found next to the dll.
 
+### Ray reconstruction by Open Image Denoise, for any newer graphics card
+
+In DX12 games with DLSS Ray Reconstruction, **Open Image Denoise (Experimental, DX12, any newer card)** under *Ray reconstruction* (`OwnRr=true`) takes
+the noise out of the ray tracing and upscales, with the network of Intel's [Open Image Denoise](https://www.openimagedenoise.org) 3.0. All that it needs is
+in the package. It is off until you turn it on, and it has never been run on a graphics card or in a game.
+
+- The kernels are this mod's own, for cards without matrix cores: they need Shader Model 6.4, which is a GTX 10, an RX 5000, an Arc or newer, and an
+  OptiScaler that takes ray reconstruction from plugins (plugin API 3).
+- Restart the game, pick **Open Image Denoise (dlssg-to-xefg)** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the
+  game. Until the driver is ready with the kernels, the picture is only made larger, and the tab says so.
+- **Nobody knows yet how fast it is.** Once it runs, the tab has the time that a picture takes on the graphics card. In its first pictures it tries the
+  kernels in waves of 32 and of 64, and keeps those that were faster. `own_rr.exe`, an artifact of the workflow *Own ray reconstruction*, measures the
+  usual sizes without a game.
+- It takes about 0.3 GB of video memory for an output of 1920x1080, 0.6 GB for 2560x1440 and 1.3 GB for 3840x2160. The network upscales by 3 at most.
+- What it was compared with is vk_oidn's reference, on Windows' software renderer: all of the network's numbers are the same, and the pictures of a short
+  sequence are off by 0.4 % or less, as much as the reference is when one of its inputs in 50000 is rounded the other way.
+- A game has to give its normals and albedos, as those with ray reconstruction do. Rays' lengths and the game's masks for rain and sparks aren't used.
+
 ### Ray reconstruction for Radeon
 
 In DX12 games with DLSS Ray Reconstruction, **FSR Ray Regeneration (Experimental, DX12, RX 9000)** under *Ray reconstruction*
@@ -287,7 +305,11 @@ tried with it: it was measured in a room whose light is known, on Windows' softw
 - `SsgiLight` (0 to 200) and `SsgiShade` (0 to 100) are how much of either. Games have a shade of their own, ambient occlusion: turn that off, or this one
   down, if corners get too dark. `SsgiReach` (5 to 100) is how far it looks in hundredths of the picture's height, `SsgiQuality` (0 to 2) how much:
   at 0 one pixel of every four looks, another one in each frame.
-  `SsgiShow` shows the shade (1), the light (2) or the reflections (3) alone.
+  `SsgiShow` shows the shade (1), the light (2) or the reflections (3) alone, or which way the surfaces face (4).
+- `SsgiRelief` (0 to 100, 0 by default; *Relief* in the menu) lets the light go by bricks, joints and grain, too. The depth has none of
+  that, the surfaces are flat there, so it is guessed: what is darker than what is around it lies deeper. In the room with a brick floor that the test
+  follows ray by ray, the light then changes the way it should where joints are dark (0.72 of 1), and not where only the sun shows the relief
+  (-0.17). A dark pattern on something flat gets relief as well, about half as much of it. It takes 40 more bytes of video memory for each pixel.
 - It needs about 75 bytes of video memory for each pixel that the game draws, 70 MB at 1280x720 and 270 MB at 2560x1440, and the reflections 8 more.
 - `SsgiStates`: Unreal Engine leaves its textures in another state than others. An Unreal game is taken by its file's name (`-Win64-Shipping.exe`). If there
   are blocks or wrong colors with the light on, try 1 (readable) or 2 (as Unreal does).
@@ -303,7 +325,8 @@ them, as if they were wet. It can be on without the light, and costs less than t
 - Only what is on the screen is mirrored, from the side that is seen, and the sky. Towards the picture's border it goes gradually. What moves in it can
   get softer than the ground itself, as the upscaler goes by the ground's motion.
 
-The standalone has both as well, before its super resolution: see [docs/STANDALONE.md](docs/STANDALONE.md).
+The standalone has both as well, before its super resolution, and can take an Unreal game's own normals and roughness for them: see
+[docs/STANDALONE.md](docs/STANDALONE.md).
 
 ### Frame Warp with XeFG's output
 
