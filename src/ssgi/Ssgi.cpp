@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <iterator>
 #include <utility>
 
@@ -211,6 +212,50 @@ bool Ssgi::Relief(bool bounce) noexcept
 	return !flat;
 }
 
+// turned, in kWrite, into the buffer that the processor reads. A slot's turn comes again when the graphics card is long through with it
+void Ssgi::Tell(ID3D12GraphicsCommandList* list) noexcept
+{
+	constexpr UINT kRow = 512u; // a copy begins at a multiple of that
+	if (!told)
+	{
+		D3D12_HEAP_PROPERTIES heap_{};
+		heap_.Type = D3D12_HEAP_TYPE_READBACK;
+		D3D12_RESOURCE_DESC b{};
+		b.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+		b.Width = kRow * kRing;
+		b.Height = 1u;
+		b.DepthOrArraySize = b.MipLevels = 1u;
+		b.SampleDesc.Count = 1u;
+		b.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		void* data = nullptr;
+		if (FAILED(device->CreateCommittedResource(&heap_, D3D12_HEAP_FLAG_NONE, &b, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&told))) || FAILED(told->Map(0, nullptr, &data)))
+			return;
+		tells = static_cast<const uint8_t*>(data);
+	}
+	if (!tells)
+		return;
+	const uint32_t slot = turn % kRing;
+	if (toldAt >> slot & 1u)
+	{
+		float is[4];
+		std::memcpy(is, tells + static_cast<size_t>(slot) * kRow + 3u * sizeof(is), sizeof(is));
+		agreed = { true, is[0], is[1], is[2] };
+	}
+	toldAt |= 1ull << slot;
+	auto b = Turn(turned.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	list->ResourceBarrier(1, &b);
+	D3D12_TEXTURE_COPY_LOCATION from{}, to{};
+	from.pResource = turned.Get();
+	from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+	to.pResource = told.Get();
+	to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+	to.PlacedFootprint.Offset = static_cast<UINT64>(slot) * kRow;
+	to.PlacedFootprint.Footprint = { kExact, 4u, 1u, 1u, kRow };
+	list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+	b = Turn(turned.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kWrite);
+	list->ResourceBarrier(1, &b);
+}
+
 ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcept
 {
 	if (!Fits(in) || !Usable(in.color, in.width, in.height) || !Usable(in.depth, in.width, in.height) || !in.motion || in.motionWidth == 0u || in.motionHeight == 0u || !Usable(in.motion, in.motionWidth, in.motionHeight))
@@ -299,6 +344,7 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 			b[0] = Turn(turned.Get(), kRead, kWrite);
 			list->ResourceBarrier(1, b);
 			Pass(list, kTurn, c, { far0, n, normals }, { { turned.Get(), kExact } }, 8u, 8u);
+			Tell(list);
 			b[0] = Turn(turned.Get(), kWrite, kRead);
 			list->ResourceBarrier(1, b);
 		}

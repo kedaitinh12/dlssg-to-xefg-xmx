@@ -48,6 +48,14 @@ public:
 	// Onto the open list. The picture with the light, of the size and format that the game's has, in kState. It is written again by the next call.
 	// The caller lets go of this only when the graphics card is through with its lists
 	ID3D12Resource* Record(const Inputs& in, const Settings& settings) noexcept;
+	// How the game's own normals went with the depth's, some pictures ago: agree is 1 where they are the same but for relief, sure from 0 to 1 whether
+	// the camera's turn is known, share how many places had both
+	struct Agreement
+	{
+		bool known = false;
+		float agree = 0.0f, sure = 0.0f, share = 0.0f;
+	};
+	Agreement Agreed() const noexcept { return agreed; }
 	static constexpr uint32_t kLeast = 64u; // pixels, either way
 	static constexpr D3D12_RESOURCE_STATES kState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
@@ -75,6 +83,7 @@ private:
 	bool Open(ID3D12Device* d, const Inputs& first, std::string& why);
 	HRESULT Texture(const wchar_t* name, DXGI_FORMAT f, Microsoft::WRL::ComPtr<ID3D12Resource>& out, UINT16 levels = 1u, D3D12_RESOURCE_FLAGS more = D3D12_RESOURCE_FLAG_NONE, UINT w = 0u, UINT h = 0u) noexcept;
 	bool Relief(bool bounce) noexcept; // its textures are there
+	void Tell(ID3D12GraphicsCommandList* list) noexcept;
 	void Pass(ID3D12GraphicsCommandList* list, uint32_t which, const Constants& c, std::initializer_list<View> read, std::initializer_list<View> write, uint32_t w, uint32_t h) noexcept;
 
 	Microsoft::WRL::ComPtr<ID3D12Device> device;
@@ -91,6 +100,10 @@ private:
 	// From the first time that there is relief: which way everything faces with it, how the camera is turned, and where the light comes from, as
 	// found, kept and evened out
 	Microsoft::WRL::ComPtr<ID3D12Resource> tilted, turned, whence, whenceKept[2], whenceSmooth;
+	Microsoft::WRL::ComPtr<ID3D12Resource> told; // kRing times what turned has, for Agreed
+	const uint8_t* tells = nullptr;
+	uint64_t toldAt = 0u; // the slots of it that were written, a bit each
+	Agreement agreed;
 	bool flat = false;   // they can't be made
 	bool turnedTo = false; // whenceKept has the picture before
 };

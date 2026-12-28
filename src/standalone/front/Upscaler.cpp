@@ -2,6 +2,7 @@
 #include "Upscaler.h"
 
 #include "Front.h"
+#include "Surfaces.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -114,6 +115,12 @@ void Upscaler::Light(OptiUpscale& u)
 	in.nearPlane = (std::min)(u.cameraNear, u.cameraFar);
 	in.farPlane = (std::max)(u.cameraNear, u.cameraFar);
 	in.verticalFov = u.cameraVerticalFov;
+	surfaces::Drawn drawn;
+	if (const auto take = surfaces::take.load(std::memory_order_acquire); take && choice.own)
+		drawn = take(device, u.renderWidth, u.renderHeight);
+	in.normals = drawn.normals.Get();
+	in.material = drawn.material.Get();
+	in.normalsState = in.materialState = drawn.state;
 	if (lamp && !lamp->Fits(in))
 		Retire(std::move(lamp));
 	std::string why;
@@ -127,6 +134,13 @@ void Upscaler::Light(OptiUpscale& u)
 	if (!lit)
 		return;
 	unlit = false;
+	// Once, and again when it has turned over
+	if (const auto agreed = lamp->Agreed(); choice.own && agreed.known && (!agrees || (agreed.agree > 0.6f) != *agrees))
+	{
+		agrees = agreed.agree > 0.6f;
+		FrontLog("super resolution: the game's own normals %s the depth: %.2f, the camera's turn by %.2f, in %.2f of the picture", *agrees ? "agree with" : "are left alone, they don't agree with",
+			agreed.agree, agreed.sure, agreed.share);
+	}
 	u.color.resource = lit;
 	u.color.state = static_cast<uint32_t>(xemfg_ssgi::Ssgi::kState);
 }

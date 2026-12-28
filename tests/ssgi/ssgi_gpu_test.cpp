@@ -324,6 +324,7 @@ struct Run
 	std::unique_ptr<xemfg_ssgi::Ssgi> stage[2]; // the shade, the light
 	double ms = 0.0;
 	std::vector<float> seen[2]; // rgba
+	xemfg_ssgi::Ssgi::Agreement agreed;
 	explicit Run(Gpu& gpu) : g(gpu)
 	{
 		color.Start(g, DXGI_FORMAT_R32G32B32A32_FLOAT, 16);
@@ -414,6 +415,7 @@ struct Run
 			}
 			else
 				ms = g.Run();
+			agreed = stage[i]->Agreed();
 		}
 	}
 	Error Against(const std::vector<Truth>& truth) const
@@ -769,6 +771,7 @@ int main(int argc, char** argv)
 		std::printf("the relief turns the surfaces by %.1f degrees in the middle\n", degrees(bumps.facing, picture.facing));
 
 		// The game's own
+		char told[96];
 		Run r(g);
 		r.Has(Gives(picture, bumps.facing, AllRough));
 		const double turned = degrees(Facing(r, picture, 0.0f, true), bumps.facing);
@@ -776,6 +779,8 @@ int main(int argc, char** argv)
 		const Lit real = Light(r, picture, bumps, truth, tilted, 0.0f, true, "the game's own");
 		Check("the light on the game's own relief goes as the rays say", real.same > 0.85 && real.strong > 0.7 && real.strong < 1.3, say(real.same, "at least", 0.85));
 		Check("and is nearer to it than without", real.with < real.without, say(real.with, "at most", real.without));
+		std::snprintf(told, sizeof(told), "%.3f, sure %.2f, of %.2f of the picture", r.agreed.agree, r.agreed.sure, r.agreed.share);
+		Check("the program is told how well they agree", r.agreed.known && r.agreed.agree > 0.9f && r.agreed.sure > 0.99f && r.agreed.share > 0.9f, told);
 
 		// A picture that is something else, and one way that everything faces, which doesn't tell how the camera is turned
 		{
@@ -830,7 +835,9 @@ int main(int argc, char** argv)
 			// The light in the room is another one then, but what the relief changes of it stays
 			guessed[kind] = Light(q, f, bumps, truth, tilted, 1.0f, false, names[kind]);
 		}
-		Check("guessed relief goes the way of the real one", guessed[0].same > 0.35 && guessed[1].same > 0.35 && guessed[2].same > 0.45, say((std::min)({ guessed[0].same, guessed[1].same, guessed[2].same }), "at least", 0.35));
+		Check("guessed relief goes the way of the real one where joints are dark", guessed[0].same > 0.5 && guessed[2].same > 0.5, say((std::min)(guessed[0].same, guessed[2].same), "at least", 0.5));
+		// What only the sun shows has as many bright sides as dark ones, and which of them is lower can't be told
+		Check("and does no harm where only the sun shows it", guessed[1].with < 1.03 * guessed[1].without, say(guessed[1].with, "at most", 1.03 * guessed[1].without));
 		Check("and is weaker than it, more so where it is only painted", guessed[2].change < 0.3 && guessed[3].change < 0.15, say(guessed[3].change, "at most", 0.15));
 
 		// How rough the surfaces are, from the game: the floor is smooth, a wall too, and the rest isn't

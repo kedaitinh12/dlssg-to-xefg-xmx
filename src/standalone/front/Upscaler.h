@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -205,6 +206,7 @@ private:
 	std::unique_ptr<xemfg_ssgi::Ssgi> lamp;
 	bool unlit = false;   // the picture before had no light of the lamp's
 	bool dark = false;    // no lamp here
+	std::optional<bool> agrees; // the game's own normals and the depth, as was last said
 	bool dull = false;    // no sharpener here
 	bool shaky = false;   // no steadier here
 	uint32_t steadied = 0u, hasty = 0u; // calls since one was made, and how often in a row it didn't last for 30

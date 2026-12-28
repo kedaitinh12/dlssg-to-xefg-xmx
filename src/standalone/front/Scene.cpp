@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Scene.h"
 #include "SceneParts.h"
+#include "Surfaces.h"
 #include "UnityBridge.h"
 
 #include "Front.h"
@@ -740,6 +741,7 @@ void StartScene() noexcept
 	}
 	gOn = true;
 	FrontLog("scene: the game's depth and motion vectors are looked for");
+	surfaces::Start(static_cast<int>(GetPrivateProfileIntW(L"Standalone", L"SsgiNormals", 0, (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str())));
 }
 
 CreateDeviceFn PlainCreateDevice() noexcept { return gCreateDevice; }

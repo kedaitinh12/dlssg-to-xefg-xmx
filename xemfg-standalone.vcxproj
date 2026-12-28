@@ -44,7 +44,7 @@
     <SceneFeedDir>$(MSBuildProjectDirectory)\third_party\scene_feed\</SceneFeedDir>
     <SceneFeedMade>$(MSBuildProjectDirectory)\obj\standalone\scene_feed\</SceneFeedMade>
     <SceneFeedIncludes>src\standalone\scene\shim;src\standalone\scene;third_party\scene_feed;third_party\minhook\include;$(SceneFeedMade)</SceneFeedIncludes>
-    <SceneFeedDefines>SCENEFEED_URP_PAYLOAD=1;MFG_UNLOCK_XESS=0;MFG_UNLOCK_SESSION_DIAGNOSTICS=0;XEMFG_KNOWN_TAA</SceneFeedDefines>
+    <SceneFeedDefines>SCENEFEED_URP_PAYLOAD=1;MFG_UNLOCK_XESS=0;MFG_UNLOCK_SESSION_DIAGNOSTICS=0;XEMFG_KNOWN_TAA;XEMFG_SURFACES</SceneFeedDefines>
     <PythonExe Condition="'$(PythonExe)' == ''">python</PythonExe>
   </PropertyGroup>
   <ItemDefinitionGroup>
@@ -92,7 +92,7 @@
   </ItemGroup>
   <!-- What the game draws its picture with (front\Scene.h): 64-bit only. The shim comes first, it stands in for the rest of MFG-Unlocker -->
   <ItemGroup>
-    <ClCompile Include="src\standalone\front\Scene.cpp;src\standalone\front\VulkanScene.cpp;src\standalone\scene\Stubs.cpp;third_party\scene_feed\scene_feed\*.cpp">
+    <ClCompile Include="src\standalone\front\Scene.cpp;src\standalone\front\Surfaces.cpp;src\standalone\front\VulkanScene.cpp;src\standalone\scene\Stubs.cpp;third_party\scene_feed\scene_feed\*.cpp">
       <AdditionalIncludeDirectories>$(SceneFeedIncludes);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>$(SceneFeedDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <SDLCheck>false</SDLCheck>
@@ -138,6 +138,7 @@
     <ClInclude Include="src\standalone\front\Hooks.h" />
     <ClInclude Include="src\standalone\front\Scene.h" />
     <ClInclude Include="src\standalone\front\SceneParts.h" />
+    <ClInclude Include="src\standalone\front\Surfaces.h" />
     <ClInclude Include="src\standalone\front\UnityBridge.h" />
     <ClInclude Include="src\standalone\front\VulkanScene.h" />
     <ClInclude Include="src\loader\EarlyLoaderCore.h" />

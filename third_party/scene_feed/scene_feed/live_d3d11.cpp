@@ -60,6 +60,9 @@
 #include "scene_feed/scene_graph.h"
 #include "scene_feed/layer_policy.h"
 #include "scene_feed/mip_bias_policy.h"
+#ifdef XEMFG_SURFACES
+#include "scene_feed/surfaces_hook.h"
+#endif
 #include "single_module.h"
 #include <d3d11_1.h>
 #include "scene_feed_dxbc/depth.h"
@@ -7935,10 +7938,22 @@ template<int Body> struct HookDispatchIndirect
         Original<DispatchIndirectFn, kDispatchIndirect, Body>()(c, arguments, offset);
     }
 };
+#ifdef XEMFG_SURFACES
+void TellTargets(C* c, UINT count, ID3D11RenderTargetView* const* views) noexcept
+{
+    const auto told = surfaces_hook::bound11.load(std::memory_order_relaxed);
+    if (!told || !Watching(c, gImmediate)) return;
+    Passing passing;
+    told(c, count, views);
+}
+#else
+void TellTargets(C*, UINT, ID3D11RenderTargetView* const*) noexcept {}
+#endif
 template<int Body> struct HookOMSetRenderTargets
 {
     static void STDMETHODCALLTYPE Run(C* c, UINT count, ID3D11RenderTargetView* const* views, ID3D11DepthStencilView* depth)
     {
+        TellTargets(c, count, views);
         ID3D11RenderTargetView* pass[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
         ID3D11DepthStencilView* passDepth = nullptr;
         Recorder* const recorder = DeferredRecorder(c);
@@ -7958,6 +7973,7 @@ template<int Body> struct HookOMSetRenderTargetsAndUnorderedAccessViews
         ID3D11RenderTargetView* pass[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
         ID3D11DepthStencilView* passDepth = nullptr;
         const bool targets = count != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL;
+        if (targets) TellTargets(c, count, views);
         Recorder* const recorder = targets ? DeferredRecorder(c) : nullptr;
         if (recorder) recorder->Bind(c, count, views, depth);
         const bool swapped = targets && !recorder && Watching(c, gImmediate) && OnTargets(count, views, depth, pass, passDepth);

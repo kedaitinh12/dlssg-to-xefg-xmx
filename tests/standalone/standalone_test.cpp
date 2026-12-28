@@ -1472,6 +1472,7 @@ int main(int argc, char** argv)
 	set(L"FindInterface", overlaid ? L"1" : L"0");
 	// Before a game's vectors are proven the search would take WARP so long that the time for that runs out
 	set(L"FindMovers", api == "d3d12camera" ? L"1" : L"0");
+	set(L"SsgiNormals", api == "d3d11scene" || api == "d3d12scene" ? L"2" : L"0"); // 2: whatever engine it is
 	set(L"FrameWarp", looking ? L"1" : L"0");
 	set(L"TargetFps", std::to_wstring(steady ? kSteadyFps : 0));
 	// This game is slow itself on a software renderer, under ten pictures a second, and has its frames all the same but where that is what is tested
@@ -1854,6 +1855,22 @@ int main(int argc, char** argv)
 		Check("super resolution gets the game's picture, depth and motion", goesOn && shown >= (quick ? 18u : 10u), detail);
 		if (!quick)
 			NotRun("with frames between them", "a picture takes the host too long here");
+		// From now on the game draws which way its surfaces face, and how rough they are, for the light before super resolution
+		{
+			auto* const eleven = dynamic_cast<SceneGame11*>(game.get());
+			bool& draws = eleven ? eleven->surfaces : dynamic_cast<SceneGame12&>(*game).surfaces;
+			draws = true;
+			set(L"Ssr", L"1");
+			const bool own = until(120000.0, [&] { return Count(Text(log), "the game's own normals agree with the depth: 0.9") == 1u; });
+			std::istringstream lines(Text(log));
+			std::string said;
+			for (std::string line; std::getline(lines, line);)
+				if (line.find("the game's own normals") != std::string::npos)
+					said += "\n  " + line.substr(0u, 200u);
+			Check("the game's own normals and roughness are found, and agree with the depth", own && Count(Text(log), "the game's own normals and roughness, 720x405") == 1u, own ? "" : said);
+			set(L"Ssr", L"0");
+			draws = false;
+		}
 		set(L"SuperResolution", L"0");
 		return finish();
 	}

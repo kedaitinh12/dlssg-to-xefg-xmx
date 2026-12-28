@@ -46,6 +46,9 @@
 #include "scene_feed/layer_policy.h"
 #include "scene_feed/frame_snapshot.h"
 #include "scene_feed/mip_bias_policy.h"
+#ifdef XEMFG_SURFACES
+#include "scene_feed/surfaces_hook.h"
+#endif
 #include "single_module.h"
 #if !defined(MFG_SCENEFEED_TESTING)
 #include "overlay_native.h"
@@ -2715,6 +2718,17 @@ try
     state->colours = {};
     if (gEffects.load(std::memory_order_relaxed))
         for (UINT slot = 0; slot < limit; ++slot) LookupBinding(next[slot],UINT(increment),state->colours[slot]);
+#ifdef XEMFG_SURFACES
+    if (limit >= 4) if (const auto told = surfaces_hook::bound12.load(std::memory_order_relaxed))
+    {
+        ID3D12Resource* targets[8]{};
+        BindingView colour;
+        for (UINT slot = 0; slot < limit; ++slot)
+            if (LookupBinding(next[slot],UINT(increment),colour) && colour.kind == Binding::eColour && colour.whole) targets[slot] = colour.resource;
+        InsideScope inside;
+        told(targets,limit);
+    }
+#endif
     state->boundOutput = nullptr;
     state->boundApart = limit == 1 && gSeekApart.load(std::memory_order_relaxed) ? state->aparts.Find(reinterpret_cast<uintptr_t>(state->colours[0].resource),kThisList) : nullptr;
     for (UINT slot = 0; slot < limit; ++slot) if (IsOutput(state->colours[slot].resource)) {
@@ -2753,6 +2767,13 @@ try
 {
     ListState* const state = FindList(list);
     if (!state || state->phase != Phase::eOpen || !barriers) return;
+#ifdef XEMFG_SURFACES
+    if (state->direct) if (const auto told = surfaces_hook::barriers12.load(std::memory_order_relaxed))
+    {
+        InsideScope inside;
+        told(list,count,barriers);
+    }
+#endif
     // Every texture's state as this list's own barriers leave it, while the feed watches the game's passes
     // (d3d12taa.1: the picture a left-out pass is copied from).
     const bool watching = gEffects.load(std::memory_order_relaxed) != 0;
@@ -2909,6 +2930,18 @@ try
             state->passDiscards[state->passDiscardCount++] = index;
     }
     state->boundGeneration = gViewGeneration.load(std::memory_order_acquire);
+#ifdef XEMFG_SURFACES
+    if (limit >= 4) if (const auto told = surfaces_hook::bound12.load(std::memory_order_relaxed))
+    {
+        ID3D12Resource* bound[8]{};
+        BindingView colour;
+        for (UINT slot = 0; slot < limit; ++slot)
+            if (LookupBinding(targets[slot].cpuDescriptor.ptr,gRtvIncrement.load(std::memory_order_relaxed),colour) && colour.kind == Binding::eColour && colour.whole)
+                bound[slot] = colour.resource;
+        InsideScope inside;
+        told(bound,limit);
+    }
+#endif
     if (!depth || !depth->cpuDescriptor.ptr) return;
     state->handles[8] = depth->cpuDescriptor.ptr;
     const D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE begins = depth->DepthBeginningAccess.Type;
