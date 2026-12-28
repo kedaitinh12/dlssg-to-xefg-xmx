@@ -160,6 +160,7 @@ public:
 	float Tried(uint32_t waves) const noexcept { return tried[waves]; }
 
 private:
+	friend struct Inside; // tests/own_rr looks at what is between
 	enum Texture : uint32_t { TakenColor, TakenDiffuse, TakenSpecular, TakenNormal, TakenDepth, TakenMotion, Bins, Exposure, Guide, DepthA, DepthB, Warped,
 		WarpedHidden, History, Hidden, Level0, Level1, Level2, Level3, Level4, Filtered1, Filtered2, Filtered3, Filtered4, kTextures };
 	struct View

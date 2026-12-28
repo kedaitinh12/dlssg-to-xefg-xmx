@@ -205,8 +205,8 @@ RWTexture2D<float4> WarpedHidden : register(u1);
 RWByteAddressBuffer codes : register(u8); // [4 blocks][H / 2 + 2][W / 2 + 2][32 channels], as KpuNet.hlsl has them
 cbuffer Weights : register(b2)
 {
-    float4 first[26][16]; // of each input, for the 64 between
-    float4 second[64][8]; // of each of those, for the 32 outputs
+    row_major float4x4 first[16][7];  // for 4 of the 64 between, of 4 inputs each. The last 2 inputs of 28 are always 0
+    row_major float4x4 second[16][8]; // for 4 of the 32 outputs, of 4 between
     float4 firstBias[16];
     float4 secondBias[8];
 };
@@ -230,10 +230,10 @@ float4 catmullRom(float t)
 }
 
 // The network's 26 inputs of a pixel of the output. None behind the picture's edges
-void inputs(int2 at, out float x[26])
+void inputs(int2 at, out float4 x[7])
 {
-    [unroll] for (int i = 0; i < 26; ++i)
-        x[i] = 0.0;
+    [unroll] for (int i = 0; i < 7; ++i)
+        x[i] = float4(0.0, 0.0, 0.0, 0.0);
     if (any(at >= outSize))
         return;
     precise float2 place = (float2(at) + 0.5) * inverse;
@@ -279,16 +279,13 @@ void inputs(int2 at, out float x[26])
     const float3 c = toHalf(encode(Color.Load(from).rgb)), before = toHalf(encode(min(max(sum[0], low[0]), high[0]).rgb));
     const float3 diffuse = toHalf(saturate(Diffuse.Load(from).rgb)), specular = toHalf(saturate(Specular.Load(from).rgb)), facing = toHalf(clamp(normal.xyz, -1.0, 1.0) * 0.5 + 0.5);
     const float2 part = toHalf(place - corner);
-    x[0] = c.x, x[1] = c.y, x[2] = c.z;
-    x[3] = diffuse.x, x[4] = diffuse.y, x[5] = diffuse.z;
-    x[6] = specular.x, x[7] = specular.y, x[8] = specular.z;
-    x[9] = facing.x, x[10] = facing.y, x[11] = facing.z;
-    x[12] = toHalf(saturate(normal.w));
-    x[13] = guide.z, x[14] = guide.w;
-    x[15] = part.x, x[16] = part.y;
-    x[17] = toHalf(saturate(speed)), x[18] = toHalf(saturate(speed * (1.0 / 64.0)));
-    x[19] = before.x, x[20] = before.y, x[21] = before.z;
-    x[22] = hidden.x, x[23] = hidden.y, x[24] = hidden.z, x[25] = hidden.w;
+    x[0] = float4(c, diffuse.x);
+    x[1] = float4(diffuse.yz, specular.xy);
+    x[2] = float4(specular.z, facing);
+    x[3] = float4(toHalf(saturate(normal.w)), guide.zw, part.x);
+    x[4] = float4(part.y, toHalf(saturate(speed)), toHalf(saturate(speed * (1.0 / 64.0))), before.x);
+    x[5] = float4(before.yz, hidden.xy);
+    x[6] = float4(hidden.zw, 0.0, 0.0);
 }
 
 [numthreads(8, 8, 1)]
@@ -301,25 +298,24 @@ void main(uint2 id : SV_DispatchThreadID)
     uint4 all_[8];
     [unroll] for (uint c = 0u; c < 8u; ++c)
         all_[c] = uint4(0u, 0u, 0u, 0u);
-    [unroll] for (uint s = 0u; s < 4u; ++s)
+    // Loops, and not all of it one after the other: a driver would take minutes with that
+    [loop] for (uint s = 0u; s < 4u; ++s)
     {
-        float x[26];
+        float4 x[7], sums[8];
         inputs(int2(id * 2u + uint2(s & 1u, s >> 1u)), x);
-        float4 between[16];
-        [unroll] for (uint o = 0u; o < 16u; ++o)
+        [unroll] for (uint c = 0u; c < 8u; ++c)
+            sums[c] = secondBias[c];
+        [loop] for (uint m = 0u; m < 16u; ++m)
         {
-            float4 sum = firstBias[o];
-            [unroll] for (uint i = 0u; i < 26u; ++i)
-                sum += x[i] * first[i][o];
-            between[o] = toHalf(max(sum, 0.0));
+            float4 between = firstBias[m];
+            [unroll] for (uint i = 0u; i < 7u; ++i)
+                between += mul(first[m][i], x[i]);
+            between = toHalf(max(between, 0.0));
+            [unroll] for (uint n = 0u; n < 8u; ++n)
+                sums[n] += mul(second[m][n], between);
         }
         [unroll] for (uint n = 0u; n < 8u; ++n)
-        {
-            float4 sum = secondBias[n];
-            [unroll] for (uint i = 0u; i < 64u; ++i)
-                sum += between[i >> 2u][i & 3u] * second[i][n];
-            all_[n] |= uint4(clamp(round(sum), 0.0, 255.0)) << (s * 8u);
-        }
+            all_[n] |= uint4(clamp(round(sums[n]), 0.0, 255.0)) << (s * 8u);
     }
     [unroll] for (uint b = 0u; b < 4u; ++b)
     {

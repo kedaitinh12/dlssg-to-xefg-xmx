@@ -79,7 +79,7 @@ kpu::Weights MadeUp()
 		}
 	}
 	std::fill(std::begin(w.residuals), std::end(w.residuals), 0.5f);
-	w.embed.assign(26 * 64 + 64 * 32 + 64 + 32, 0.01f);
+	w.embed.assign(28 * 64 + 64 * 32 + 64 + 32, 0.01f);
 	w.accumulate = 0.9f;
 	w.threshold = 0.1f;
 	return w;
@@ -354,12 +354,49 @@ Picture Upload(Device& d, uint32_t width, uint32_t height, uint32_t channels, co
 	d.Run();
 	return p;
 }
-std::vector<float> Download(Device& d, const Picture& p)
+float Real(uint16_t h)
+{
+	const int e = h >> 10 & 31, m = h & 1023;
+	const float v = e == 31 ? m ? std::nanf("") : HUGE_VALF : e ? std::ldexp(static_cast<float>(1024 + m), e - 25) : std::ldexp(static_cast<float>(m), -24);
+	return h & 0x8000 ? -v : v;
+}
+// A number that a half holds exactly
+uint16_t Half(float v)
+{
+	uint32_t u = 0;
+	std::memcpy(&u, &v, 4);
+	const uint32_t sign = u >> 16 & 0x8000u;
+	v = std::abs(v);
+	return static_cast<uint16_t>(sign | (v < 6.103515625e-05f ? static_cast<uint32_t>(v * 16777216.0f) : ((u & 0x7FFFFFFFu) >> 13) - (112u << 10)));
+}
+// Four halves for each pixel, into a texture that can be read by a shader
+void Put(Device& d, const Picture& p, const std::vector<float>& data)
+{
+	const auto upload = d.Buffer(p.whole, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+	uint8_t* to = nullptr;
+	const D3D12_RANGE none{};
+	Check(upload->Map(0, &none, reinterpret_cast<void**>(&to)), "Map");
+	for (uint32_t y = 0; y < p.height; ++y)
+		for (uint32_t x = 0; x < p.width * 4; ++x)
+			reinterpret_cast<uint16_t*>(to + size_t{ y } * p.foot.Footprint.RowPitch)[x] = Half(data[size_t{ y } * p.width * 4 + x]);
+	d.Open();
+	D3D12_RESOURCE_BARRIER r{};
+	r.Transition = { p.texture.Get(), 0, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST };
+	d.list->ResourceBarrier(1, &r);
+	D3D12_TEXTURE_COPY_LOCATION a{ p.texture.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, b{ upload.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+	b.PlacedFootprint = p.foot;
+	d.list->CopyTextureRegion(&a, 0, 0, 0, &b, nullptr);
+	std::swap(r.Transition.StateBefore, r.Transition.StateAfter);
+	d.list->ResourceBarrier(1, &r);
+	d.Run();
+}
+// Of floats, or of four halves for each pixel
+std::vector<float> Download(Device& d, const Picture& p, D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
 {
 	const auto back = d.Buffer(p.whole, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
 	d.Open();
 	D3D12_RESOURCE_BARRIER r{};
-	r.Transition = { p.texture.Get(), 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE };
+	r.Transition = { p.texture.Get(), 0, state, D3D12_RESOURCE_STATE_COPY_SOURCE };
 	d.list->ResourceBarrier(1, &r);
 	D3D12_TEXTURE_COPY_LOCATION a{ back.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT }, b{ p.texture.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
 	a.PlacedFootprint = p.foot;
@@ -369,6 +406,14 @@ std::vector<float> Download(Device& d, const Picture& p)
 	d.Run();
 	const uint8_t* from = nullptr;
 	Check(back->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&from))), "Map");
+	if (p.bytes == 8)
+	{
+		std::vector<float> v;
+		for (uint32_t row = 0; row < p.height; ++row)
+			for (uint32_t x = 0; x < p.width * 4; ++x)
+				v.push_back(Real(reinterpret_cast<const uint16_t*>(from + size_t{ row } * p.foot.Footprint.RowPitch)[x]));
+		return v;
+	}
 	std::vector<float> v(size_t{ p.width } * p.height * p.bytes / 4);
 	for (uint32_t row = 0; row < p.height; ++row)
 		std::memcpy(&v[size_t{ row } * p.width * p.bytes / 4], from + row * p.foot.Footprint.RowPitch, size_t{ p.width } * p.bytes);
@@ -412,6 +457,49 @@ Matrix Back(const Matrix& m)
 	return b;
 }
 
+} // namespace
+
+// What is between the filter's steps. Its textures are at rest between two pictures: they can be read by a shader
+namespace kpu
+{
+struct Inside
+{
+	static Picture Of(Filter& f, Filter::Texture t)
+	{
+		Picture p;
+		p.texture = f.texture[t];
+		const D3D12_RESOURCE_DESC d = p.texture->GetDesc();
+		p.width = static_cast<uint32_t>(d.Width);
+		p.height = d.Height;
+		p.bytes = d.Format == DXGI_FORMAT_R32_FLOAT ? 4 : 8;
+		f.device->GetCopyableFootprints(&d, 0, 1, 0, &p.foot, nullptr, nullptr, &p.whole);
+		return p;
+	}
+	static Picture Exposure(Filter& f) { return Of(f, Filter::Exposure); }
+	static Picture Guide(Filter& f) { return Of(f, Filter::Guide); }
+	static Picture Warped(Filter& f) { return Of(f, Filter::Warped); }
+	static Picture WarpedHidden(Filter& f) { return Of(f, Filter::WarpedHidden); }
+	static Picture History(Filter& f) { return Of(f, Filter::History); }
+	static Picture Hidden(Filter& f) { return Of(f, Filter::Hidden); }
+};
+} // namespace kpu
+
+namespace
+{
+// The most that n of a texture's numbers are off, as shares of what they should be and of `beside` more
+double Off(const std::vector<float>& is, uint32_t wide, uint32_t channels, const std::vector<float>& want, uint32_t width, uint32_t height, uint32_t n, double beside)
+{
+	double most = 0.0;
+	for (uint32_t y = 0; y < height; ++y)
+		for (uint32_t x = 0; x < width; ++x)
+			for (uint32_t c = 0; c < n; ++c)
+			{
+				const double a = is[(size_t{ y } * wide + x) * channels + c], b = want[(size_t{ y } * width + x) * n + c], off = std::abs(a - b) / (std::abs(b) + beside);
+				most = std::max(most, std::isfinite(off) ? off : 1e9);
+			}
+	return most;
+}
+
 // The pictures of the sequence, in one of two ways: from the filter's own inputs, and from what a game has
 int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights& w, Wanted& wanted)
 {
@@ -438,6 +526,8 @@ int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights
 		std::copy_n(matrices.begin() + 16, 16, clip.begin());
 		const auto color = wanted.Read<float>(in * 3), diffuse = wanted.Read<float>(in * 3), specular = wanted.Read<float>(in * 3), normal = wanted.Read<float>(in * 3), roughness = wanted.Read<float>(in),
 				   depth = wanted.Read<float>(in), motion = wanted.Read<float>(in * 3), want = wanted.Read<float>(out * 3), clean = wanted.Read<float>(out * 3);
+		const auto history = wanted.Read<float>(out * 3), hidden = wanted.Read<float>(out * 4), exposure = wanted.Read<float>(1), guide = wanted.Read<float>(in * 4), warped = wanted.Read<float>(out * 3),
+				   warpedHidden = wanted.Read<float>(out * 4), hiddenAfter = wanted.Read<float>(out * 4);
 		for (uint32_t way = 0; way < 2; ++way)
 		{
 			kpu::Filter& filter = filters[way];
@@ -472,6 +562,11 @@ int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights
 				own(taken.depth, 1, depth);
 				own(taken.motion, 4, Wide(motion, 3, 4));
 				f.taken = &taken;
+				if (i) // the picture before is the reference's
+				{
+					Put(d, kpu::Inside::History(filter), Wide(history, 3, 4));
+					Put(d, kpu::Inside::Hidden(filter), hidden);
+				}
 			}
 			else
 			{
@@ -553,11 +648,26 @@ int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights
 			const double rms = std::sqrt(sum / static_cast<double>(counted)), of99 = offs[offs.size() * 99 / 100];
 			from = std::sqrt(from / static_cast<double>(counted));
 			theirs = std::sqrt(theirs / static_cast<double>(counted));
-			// The reference rounds the same sums in 64 bits, so that a code now and then is another one by 1
-			const bool good = rms < (way ? 0.02 : 0.004) && of99 < (way ? 0.05 : 0.01) && std::abs(from - theirs) < 0.002 && !alpha && !outside;
+			// The reference rounds some of the same sums in 64 bits, so that a code now and then is another one by 1. In a network of whole numbers that goes on
+			// to others: 0.002 % of the inputs' codes are enough for 0.0035 (0.013 for 99 %) in the reference itself
+			const bool good = rms < (way ? 0.01 : 0.005) && of99 < (way ? 0.035 : 0.018) && std::abs(from - theirs) < 0.002 && !alpha && !outside;
 			failed += !good;
 			Say("%s, picture %u: off by %.5f, 99%% by at most %.5f, one by %.4f; %.4f from the clean one, the reference %.4f; %zu of the fourth numbers wrong, %zu written outside  %s\n",
 				way ? "as a game has it" : "its own inputs", i, rms, of99, most, from, theirs, alpha, outside, good ? "passed" : "FAILED");
+			if (way)
+				continue;
+			const auto look = [&](const Picture& p) { return Download(d, p, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); };
+			const double exposed = Off(look(kpu::Inside::Exposure(filter)), 1, 1, exposure, 1, 1, 1, 0.0), guided = Off(look(kpu::Inside::Guide(filter)), inW, 4, guide, inW, inH, 4, 0.1),
+						 before = Off(look(kpu::Inside::Warped(filter)), outW, 4, warped, outW, outH, 3, 0.05), memory = Off(look(kpu::Inside::WarpedHidden(filter)), outW, 4, warpedHidden, outW, outH, 4, 0.05);
+			const std::vector<float> kept = look(kpu::Inside::Hidden(filter));
+			double keeps = 0.0;
+			for (size_t p = 0; p < kept.size(); ++p)
+				keeps += (kept[p] - hiddenAfter[p]) * (kept[p] - hiddenAfter[p]);
+			keeps = std::sqrt(keeps / static_cast<double>(kept.size()));
+			const bool same = exposed < 1e-5 && guided < 0.003 && before < 0.003 && memory < 0.003 && keeps < 0.02;
+			failed += !same;
+			Say("  the exposure is off by %.6f, motion, slope and what is new by %.5f, the picture before by %.5f, the network's memory by %.5f, after it by %.5f  %s\n", exposed, guided, before, memory, keeps,
+				same ? "passed" : "FAILED");
 		}
 		viewBefore = view;
 		jitterBefore[0] = jitter[0];

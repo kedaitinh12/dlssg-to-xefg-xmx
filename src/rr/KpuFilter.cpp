@@ -183,12 +183,17 @@ bool Weights::Read(const Bytes& packed, std::string& why)
 	const uint8_t* const addedB = file.Get("embed.conv_b.bias", 2u, 2u * 256u * 4u);
 	if (!a || !b || !addedA || !addedB)
 		return none("embedding");
-	for (uint32_t i = 0; i < kInputs; ++i)
-		for (uint32_t o = 0; o < kBetween; ++o)
-			embed.push_back(HalfAt(a, ((i / 16u * 4u + o / 16u) * 16u + i % 16u) * 16u + o % 16u));
-	for (uint32_t i = 0; i < kBetween; ++i)
-		for (uint32_t o = 0; o < kCodes; ++o)
-			embed.push_back(HalfAt(b, ((i / 16u * 2u + o / 16u) * 16u + i % 16u) * 16u + o % 16u));
+	// In blocks of 4 outputs x 4 inputs
+	for (uint32_t m = 0; m < kBetween; m += 4u)
+		for (uint32_t k = 0; k < kInputs; k += 4u)
+			for (uint32_t o = m; o < m + 4u; ++o)
+				for (uint32_t i = k; i < k + 4u; ++i)
+					embed.push_back(i < kInputs ? HalfAt(a, ((i / 16u * 4u + o / 16u) * 16u + i % 16u) * 16u + o % 16u) : 0.0f);
+	for (uint32_t m = 0; m < kBetween; m += 4u)
+		for (uint32_t n = 0; n < kCodes; n += 4u)
+			for (uint32_t o = n; o < n + 4u; ++o)
+				for (uint32_t i = m; i < m + 4u; ++i)
+					embed.push_back(HalfAt(b, ((i / 16u * 2u + o / 16u) * 16u + i % 16u) * 16u + o % 16u));
 	for (uint32_t o = 0; o < kBetween; ++o)
 		embed.push_back(FloatAt(addedA, o / 16u * 256u + o % 16u));
 	for (uint32_t o = 0; o < kCodes; ++o)

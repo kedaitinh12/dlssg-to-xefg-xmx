@@ -79,7 +79,8 @@ def sequence(tensors, out):
   with tempfile.TemporaryDirectory() as folder:
     gen_sequence.generate(folder, *IN, OUT, FRAMES)
     for i, (frame, jitter, _, _, _) in enumerate(theirs.read_sequence(folder)):
-      image, _ = denoiser.denoise(frame, jitter)
+      history, hidden = denoiser.history, denoiser.hidden # of the picture before
+      image, between = denoiser.denoise(frame, jitter)
       clean = theirs.read_pfm('%s/%04d_clean.pfm' % (folder, i))
       camera = gen_sequence.Camera(min(i, FRAMES // 2) / 16., IN[0] / IN[1])
       view, clip = np.eye(4), np.zeros((4, 4)) # v' = v * M
@@ -91,6 +92,9 @@ def sequence(tensors, out):
         out.write(np.ascontiguousarray(frame[name].transpose(1, 2, 0)).astype('<f4').tobytes())
       out.write(np.ascontiguousarray(image.transpose(1, 2, 0)).astype('<f4').tobytes())
       out.write(np.ascontiguousarray(clean.transpose(1, 2, 0)).astype('<f4').tobytes())
+      # What is between, and the picture before that it comes of: so each picture is compared by itself
+      for part in (history, hidden, between['exposure'][None, None], between['guide'], between['warped'], between['warped_hidden'], between['hidden']):
+        out.write(np.ascontiguousarray(part.transpose(1, 2, 0)).astype('<f4').tobytes())
       noisy = frame['color'][:, np.arange(OUT[1]) * IN[1] // OUT[1]][:, :, np.arange(OUT[0]) * IN[0] // OUT[0]]
       off = lambda a: np.sqrt(np.mean((np.minimum(a, 4) - np.minimum(clean, 4)) ** 2))
       print('frame %d: %.4f off from the clean picture, the noisy one %.4f' % (i, off(image), off(noisy)))
