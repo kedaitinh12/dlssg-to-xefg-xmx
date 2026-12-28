@@ -4394,6 +4394,7 @@ extern "C" void* XeFgHost_PreSetLatencyReduction(
 		if (const auto it = s.contexts.find(hSwapChain); it != s.contexts.end())
 			it->second.latencyReduction = hXeLLContext;
 	}
+	xemfg_hold::Latency(hSwapChain, hXeLLContext);
 	return reinterpret_cast<void*>(api.SetLatencyReduction);
 }
 

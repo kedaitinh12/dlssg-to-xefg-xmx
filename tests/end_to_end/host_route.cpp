@@ -15,6 +15,7 @@
 // -save      the generated frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
 // -better    fails unless they are nearer to the real ones than this, in levels of 1023
 // -log       fails unless the mod's log has this
+// -nosleep   the game has XeLL turned off
 // -debug     Direct3D's debug layer listens, and fails for its errors
 
 #include "host.h"
@@ -243,7 +244,7 @@ int main(int argc, char** argv)
 	scene.W = 320;
 	scene.H = 180;
 	uint32_t games = 16u, frames = 1u, count = 0u;
-	bool integers = false, listen = false;
+	bool integers = false, listen = false, sleeps = true;
 	double atMostLevels = -1.0, atMostPercent = 0.0, better = -1.0;
 	gPlugin.settings = { { "overlap", "0" }, { "xefghostmode", "2" }, { "hudtiermodeversion", "2" }, { "vulkanhooks", "false" } };
 	for (int i = 1; i < argc; ++i)
@@ -268,6 +269,7 @@ int main(int argc, char** argv)
 		else if (a == "-better") better = std::atof(next());
 		else if (a == "-log") inTheLog.push_back(next());
 		else if (a == "-debug") listen = true;
+		else if (a == "-nosleep") sleeps = false;
 		else if (a[0] == '-') { std::printf("FAIL: %s?\n", a.c_str()); return 2; }
 		else dll = a;
 	}
@@ -333,7 +335,7 @@ int main(int argc, char** argv)
 	xefg("xefgSwapChainD3D12CreateContext", device.Get(), &chain);
 	xefg("xefgSwapChainSetLoggingCallback", chain, 0, &Say, static_cast<void*>(nullptr));
 	xell("xellD3D12CreateContext", device.Get(), &latency);
-	const struct { uint32_t us, on; } sleep{ 0u, 1u };
+	const struct { uint32_t us, on; } sleep{ 0u, sleeps ? 1u : 0u };
 	xell("xellSetSleepMode", latency, &sleep);
 	xefg("xefgSwapChainSetLatencyReduction", chain, latency);
 	const HWND window = Window(W, H);
