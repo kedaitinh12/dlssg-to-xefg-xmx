@@ -264,6 +264,8 @@ software renderer with a stand-in for OpenRR's dll.
   start makes the network ready for the graphics card, which can take a while: the picture is only upscaled until then, and the tab says so.
 - *OpenRR's kernels* (`OpenRrMode`: 0 New, 1 Fast, 2 Legacy) counts at once.
 - *The game's mask for rain and sparks* (`OpenRrMarked=true`, off by default as in OpenRR) lets the network hold on for a shorter time to what the game marks.
+- *The game's guide for skin* (`OpenRrSkin`: 0 as the game has it, 1 nothing under 0, 2 from 0 to 1) is for noise on glass and in reflections, as in
+  Resident Evil Requiem, whose guide has values under 0 there. 0 is what DLSS does, and the default. OpenNR-OptiScaler has the same as `ClampSssGuide`.
 - *Less slow flicker* (`OpenRrEven=true`, off by default) evens out path traced light that wanders over walls and floors for a few frames, before the
   network sees it. Light that really changes comes a frame later. What shines by itself and clear reflections are left as they are. The idea is from
   VIPT, the code is this mod's own.
