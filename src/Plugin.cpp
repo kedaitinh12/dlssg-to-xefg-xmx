@@ -39,6 +39,7 @@
 #include "loader/SessionMarkerWin.h"
 #include "optiscaler_plugin.h"
 #include "rr/OpenRr.h"
+#include "rr/OwnRr.h"
 #include "rr/RayReconstruction.h"
 #include "ssgi/SsgiRoute.h"
 #include "vulkan/VulkanPolicy.h"
@@ -244,6 +245,7 @@ namespace
 	bool unsavedSettings = false;
 	bool rayReconstructionOffered = false; // to this OptiScaler, since the game's start
 	bool openRrOffered = false;            // the same for OpenRR
+	bool ownRrOffered = false;             // and for the mod's own
 
 	// NVIDIA's DLSS by the settings. The first time it's on, loading libraries and NVIDIA's runtime are hooked
 	void ApplyNvDlss()
@@ -2173,8 +2175,34 @@ namespace
 					   "every frame because the game keeps sending false reset signals.");
 		}
 
-		if ((rayReconstructionOffered || openRrOffered || Plugin::gpuVendorId.load(std::memory_order_relaxed) == 0x1002u) && Group("rr", "Ray reconstruction", false))
+		if (Group("rr", "Ray reconstruction", false))
 		{
+			bool ownRr = api->GetBool(self, "OwnRr", false);
+			if (api->Checkbox("Open Image Denoise (Experimental, DX12, any newer card)", &ownRr))
+			{
+				api->SetBool(self, "OwnRr", ownRr);
+				NotifySettingChanged(NoticeKind::RestartGame, "Open Image Denoise");
+			}
+			HelpMarker("For games with DLSS Ray Reconstruction: the network of Intel's Open Image Denoise 3.0 takes the noise out and\n"
+					   "upscales, with kernels for any card that has Shader Model 6.4. All of it is in the package. Turn ray\n"
+					   "reconstruction on in the game, and pick Open Image Denoise (dlssg-to-xefg) in OptiScaler. It takes about\n"
+					   "0.3 GB of video memory at 1080p, 0.6 GB at 1440p and 1.3 GB at 4K, and nobody has measured how long a\n"
+					   "picture takes: the time is here once it runs. (new, never run on a graphics card)");
+			if (ownRrOffered)
+			{
+				const auto now = own_rr::GetStatus();
+				if (!now.why.empty())
+					Yellow(("Off: " + now.why).c_str());
+				else if (now.width == 0u)
+					api->Text("Waiting for a game with ray reconstruction");
+				else if (!now.ready)
+					Yellow("Only made larger so far: the driver is at the network's kernels");
+				else
+					api->Text(std::format("{}x{} to {}x{}: {:.2f} ms, {} MB{}{}", now.width, now.height, now.outWidth, now.outHeight, now.ms, now.megabytes, now.waves.empty() ? "" : ", ", now.waves).c_str());
+			}
+			else if (ownRr)
+				api->Text(OPTI_API_HAS(api, RegisterProvider) ? "Off: restart the game" : "Off: this OptiScaler doesn't take ray reconstruction from a plugin, it needs a newer one");
+
 			bool on = api->GetBool(self, "RayReconstruction", false);
 			if (api->Checkbox("FSR Ray Regeneration (Experimental, DX12, RX 9000)", &on))
 			{
@@ -3060,7 +3088,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
+				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
@@ -4046,6 +4074,12 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		open_rr::options.even = getBoolSetting("OpenRrEven", false);
 		openRrOffered = OPTI_API_HAS(api, RegisterProvider) && api->RegisterProvider(self, open_rr::kName, OptiProvider_Dlssd, &open_rr::GetProc, nullptr);
 		Log::Info("OpenRR: {}", openRrOffered ? "offered to OptiScaler" : "this OptiScaler doesn't take it from a plugin");
+	}
+
+	if (getBoolSetting("OwnRr", false))
+	{
+		ownRrOffered = OPTI_API_HAS(api, RegisterProvider) && api->RegisterProvider(self, own_rr::kName, OptiProvider_Dlssd, &own_rr::GetProc, nullptr);
+		Log::Info("Own ray reconstruction: {}", ownRrOffered ? "offered to OptiScaler" : "this OptiScaler doesn't take it from a plugin");
 	}
 
 	// Before the game makes its upscaler

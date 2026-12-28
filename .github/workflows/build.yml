@@ -229,6 +229,12 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Shaders and weights of the mod's own ray reconstruction
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: ./tools/BuildOwnRr.ps1 -Output bin\Release\xefg_mfg_programs\own_rr -Dxc $env:DXC110
+
       - name: Build D3D12 native WMMA test payload (AMD ext RDNA 4 + RDNA 3, LinAlg Wave64, LinAlg 16x32x8 NVIDIA)
         continue-on-error: true
         shell: pwsh
@@ -1628,6 +1634,9 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item e2e\dlssg_to_xefg_intel_is_better.dll e2e\rr
+          $own = (Get-ChildItem package -Recurse -Directory -Filter own_rr | Select-Object -First 1).FullName
+          New-Item -ItemType Directory -Force e2e\rr\xefg_mfg_programs | Out-Null
+          Copy-Item $own e2e\rr\xefg_mfg_programs\own_rr -Recurse
           Copy-Item e2e\rr\amd_fidelityfx_denoiser_dx12.dll e2e\rr\amd_fidelityfx_upscaler_dx12.dll
           foreach ($set in @(), @("set")) {
             & e2e\ray_reconstruction.exe e2e\rr\dlssg_to_xefg_intel_is_better.dll @set

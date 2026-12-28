@@ -79,5 +79,25 @@ inline DXGI_FORMAT ReadAs(DXGI_FORMAT f) noexcept
 	default: return f;
 	}
 }
+// A texture that depth is drawn to has the hardware's depth in it, whatever the game says
+inline bool HasHardwareDepth(ID3D12Resource* depth, int told) noexcept
+{
+	const D3D12_RESOURCE_DESC d = depth->GetDesc();
+	if (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
+		return true;
+	switch (d.Format)
+	{
+	case DXGI_FORMAT_R32G8X24_TYPELESS:
+	case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
+	case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+	case DXGI_FORMAT_D32_FLOAT:
+	case DXGI_FORMAT_R24G8_TYPELESS:
+	case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
+	case DXGI_FORMAT_D24_UNORM_S8_UINT:
+	case DXGI_FORMAT_D16_UNORM: return true;
+	default: break;
+	}
+	return told >= 0 ? told != 0 : !(d.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
+}
 inline float Finite(float v, float instead) noexcept { return std::isfinite(v) ? v : instead; }
 } // namespace rr

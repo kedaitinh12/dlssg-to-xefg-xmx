@@ -190,26 +190,6 @@ struct Feature final : NGXHandle
 	}
 };
 
-// A texture that depth is drawn to has the hardware's depth in it, whatever the game says
-bool Hardware(ID3D12Resource* depth, int told) noexcept
-{
-	const D3D12_RESOURCE_DESC d = depth->GetDesc();
-	if (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
-		return true;
-	switch (d.Format)
-	{
-	case DXGI_FORMAT_R32G8X24_TYPELESS:
-	case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
-	case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
-	case DXGI_FORMAT_D32_FLOAT:
-	case DXGI_FORMAT_R24G8_TYPELESS:
-	case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
-	case DXGI_FORMAT_D24_UNORM_S8_UINT:
-	case DXGI_FORMAT_D16_UNORM: return true;
-	default: break;
-	}
-	return told >= 0 ? told != 0 : !(d.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
-}
 void Camera(const NGXParameter& p, const char* name, float (&to)[16]) noexcept
 {
 	void* from = nullptr;
@@ -301,7 +281,7 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	if (packed < 0)
 		packed = f.roughness.resource ? 0 : 1;
 	f.flags = (anew ? uint32_t{ ONR_RR_FRAME_RESET } : 0u) |
-		(Hardware(static_cast<ID3D12Resource*>(f.depth.resource), p.GetOr<int>("DLSS.Use.HW.Depth", hardwareDepth)) ? uint32_t{ ONR_RR_FRAME_HW_DEPTH } : 0u) |
+		(rr::HasHardwareDepth(static_cast<ID3D12Resource*>(f.depth.resource), p.GetOr<int>("DLSS.Use.HW.Depth", hardwareDepth)) ? uint32_t{ ONR_RR_FRAME_HW_DEPTH } : 0u) |
 		(flags & 8u ? uint32_t{ ONR_RR_FRAME_DEPTH_INVERTED } : 0u) | (flags & 4u ? uint32_t{ ONR_RR_FRAME_MV_JITTERED } : 0u) |
 		(packed == 1 ? uint32_t{ ONR_RR_FRAME_ROUGHNESS_PACKED } : 0u);
 	if (const int skin = options.skin.load(std::memory_order_relaxed); skin != 0)

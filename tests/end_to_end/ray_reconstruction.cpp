@@ -858,13 +858,157 @@ bool OpenRr(Direct3D& gpu, bool set)
 	Expect(seen.made == made && seen.gone == made, "what the game let go isn't ended");
 	return true;
 }
+// The mod's own (src/rr/OwnRr.cpp), with the package's shaders and weights. A wall whose light is known, with noise in it that is another one in each
+// picture. Until the driver has the network's kernels, the picture is only made larger
+bool OwnRr(Direct3D& gpu)
+{
+	std::printf("The mod's own ray reconstruction\n");
+	const int before = failures;
+	const OptiGetProcFn get = gPlugin.named["Open Image Denoise (dlssg-to-xefg)"];
+	if (!get) return std::printf("FAIL: the mod doesn't offer its own\n"), false;
+	const auto start = reinterpret_cast<NGXResult (*)(unsigned long long, const wchar_t*, ID3D12Device*, uint32_t, const void*)>(get(nullptr, "NVSDK_NGX_D3D12_Init_Ext"));
+	const auto create = reinterpret_cast<Create>(get(nullptr, "NVSDK_NGX_D3D12_CreateFeature"));
+	const auto evaluate = reinterpret_cast<Evaluate>(get(nullptr, "NVSDK_NGX_D3D12_EvaluateFeature"));
+	const auto release = reinterpret_cast<Release>(get(nullptr, "NVSDK_NGX_D3D12_ReleaseFeature"));
+	if (!start || !create || !evaluate || !release) return std::printf("FAIL: a function of the mod's own is missing\n"), false;
+	if (const NGXResult r = start(0u, L".", gpu.Device(), 0x15u, nullptr); r != NGX_SUCCESS) return std::printf("FAIL: its Init 0x%08x\n", r), false;
+
+	constexpr uint32_t kOutW = kW * 2u, kOutH = kH * 2u, kShift = 9u, w = kW + kShift, h = kH + kShift;
+	constexpr float kExposure = 2.0f;
+	constexpr auto kNone = D3D12_RESOURCE_FLAG_NONE;
+	constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	const DXGI_FORMAT half4 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	const uint32_t color = gpu.Texture(w, h, half4, kNone, kRead), motion = gpu.Texture(w, h, DXGI_FORMAT_R16G16_FLOAT, kNone, kRead), normals = gpu.Texture(w, h, half4, kNone, kRead);
+	const uint32_t depth = gpu.Texture(w, h, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, kRead);
+	const uint32_t diffuse = gpu.Texture(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, kNone, kRead), specular = gpu.Texture(w, h, half4, kNone, kRead);
+	const uint32_t output = gpu.Texture(kOutW + kShift, kOutH + kShift, half4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	const size_t all = size_t(w) * h;
+	std::vector<uint16_t> col(all * 4), moved(all * 2, Half(0.0f)), direction(all * 4), gloss(all * 4, Half(0.04f));
+	std::vector<uint32_t> paint(all);
+	const std::vector<float> near_(all, 0.02f);
+	const auto share = [](uint32_t x, uint32_t y) { return (x / 24u + y / 18u) & 1u ? 51u : 153u; }; // of 255: what the wall gives back
+	const auto light = [](uint32_t x) { return 1.0 + 2.0 * x / kW; };
+	for (uint32_t y = 0; y < kH; ++y)
+		for (uint32_t x = 0; x < kW; ++x)
+			paint[size_t(y + kShift) * w + x + kShift] = share(x, y) * 0x010101u | 0xFF000000u;
+	for (size_t i = 0; i < all; ++i)
+	{
+		direction[i * 4 + 2] = Half(-1.0f);
+		direction[i * 4 + 3] = Half(0.8f); // how rough it is
+	}
+	Parameters p;
+	p.Set("Width", kW);
+	p.Set("Height", kH);
+	p.Set("OutWidth", kOutW);
+	p.Set("OutHeight", kOutH);
+	p.Set("DLSS.Feature.Create.Flags", 1 | 2 | 8 | 64);
+	p.Set("DLSS.Roughness.Mode", 1);
+	p.Set("DLSS.Pre.Exposure", kExposure);
+	const struct { const char *name, *corner; uint32_t texture; } kGiven[] = { { "Color", "DLSS.Input.Color", color }, { "Depth", "DLSS.Input.Depth", depth }, { "MotionVectors", "DLSS.Input.MV", motion },
+		{ "GBuffer.Normals", "DLSS.Input.Normals", normals }, { "DLSS.Input.DiffuseAlbedo", "DLSS.Input.DiffuseAlbedo", diffuse },
+		{ "DLSS.Input.SpecularAlbedo", "DLSS.Input.SpecularAlbedo", specular }, { "Output", "DLSS.Output", output } };
+	for (const auto& g : kGiven)
+	{
+		gpu.Give(p, g.name, g.texture);
+		for (const char* const xy : { ".Subrect.Base.X", ".Subrect.Base.Y" }) p.Set((std::string(g.corner) + xy).c_str(), kShift);
+	}
+	const Matrix view = View(0.3, 4.0, 1.5, -7.0), clip{ 1, 0, 0, 0, 0, 1.7f, 0, 0, 0, 0, 0, 1, 0, 0, 0.1f, 0 };
+	p.Set("WorldToViewMatrix", const_cast<void*>(static_cast<const void*>(view.data())));
+	p.Set("ViewToClipMatrix", const_cast<void*>(static_cast<const void*>(clip.data())));
+	ID3D12Resource* out = nullptr;
+	p.Get("Output", &out);
+	NGXHandle* feature = nullptr;
+	gpu.Begin();
+	const NGXResult made = create(gpu.List(), 13u, &p, &feature);
+	gpu.Upload(depth, near_.data());
+	gpu.Upload(motion, moved.data());
+	gpu.Upload(normals, direction.data());
+	gpu.Upload(diffuse, paint.data());
+	gpu.Upload(specular, gloss.data());
+	gpu.Run();
+	gpu.Wait();
+	Expect(made == NGX_SUCCESS && feature && out, "CreateFeature");
+	if (!feature || !out) return false;
+
+	Dice dice;
+	const uint64_t from = GetTickCount64();
+	int clean = 0, plain = 0;
+	double worst = 0.0;
+	for (int frame = 0; clean < 8 && GetTickCount64() - from < 180000u; ++frame)
+	{
+		for (uint32_t y = 0; y < kH; ++y)
+			for (uint32_t x = 0; x < kW; ++x)
+			{
+				const float v = static_cast<float>(share(x, y) / 255.0 * light(x) * kExposure * -std::log(1.0 - dice(0.0f, 0.999f))); // as one ray for each pixel makes it
+				for (size_t k = 0; k < 3; ++k) col[((size_t(y) + kShift) * w + x + kShift) * 4 + k] = Half(v);
+				col[((size_t(y) + kShift) * w + x + kShift) * 4 + 3] = Half(0.75f);
+			}
+		gpu.Begin();
+		gpu.Upload(color, col.data());
+		gpu.Run();
+		gpu.Wait();
+		p.Set("Reset", frame == 0 ? 1 : 0);
+		p.Set("Jitter.Offset.X", frame % 2 ? 0.25f : -0.25f);
+		p.Set("Jitter.Offset.Y", frame % 4 < 2 ? 0.25f : -0.25f);
+		gpu.Begin();
+		const NGXResult r = evaluate(gpu.List(), feature, &p, nullptr);
+		gpu.Run();
+		gpu.Wait();
+		if (r != NGX_SUCCESS) return Expect(false, "EvaluateFeature"), false;
+		const auto shown = gpu.Read<uint16_t>(out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		double in = 0.0, after = 0.0, bright = 0.0;
+		uint32_t counted = 0u, alpha = 0u, outside = 0u;
+		for (uint32_t y = 0; y < kOutH + kShift; ++y)
+			for (uint32_t x = 0; x < kOutW + kShift; ++x)
+			{
+				const uint16_t* const is = &shown[(size_t(y) * (kOutW + kShift) + x) * 4];
+				if (x < kShift || y < kShift)
+				{
+					outside += is[0] || is[3];
+					continue;
+				}
+				const uint32_t px = (x - kShift) / 2u, py = (y - kShift) / 2u;
+				alpha += std::abs(Real(is[3]) - 0.75) > 1e-3;
+				if (px % 24u < 4u || px % 24u >= 20u || py % 18u < 4u || py % 18u >= 14u) continue; // not beside an edge
+				const double right = share(px, py) / 255.0 * light(px) * kExposure;
+				in += std::pow(Real(col[((size_t(py) + kShift) * w + px + kShift) * 4]) / right - 1.0, 2.0);
+				after += std::pow(Real(is[1]) / right - 1.0, 2.0);
+				bright += Real(is[1]) / right;
+				++counted;
+			}
+		in = std::sqrt(in / counted);
+		after = std::sqrt(after / counted);
+		bright /= counted;
+		if (frame < 3 || (after < 0.35 * in && clean % 4 == 0)) std::printf("  picture %d after %llu ms: noise %.3f, and %.3f after it, %.3f times as bright\n", frame, static_cast<unsigned long long>(GetTickCount64() - from), in, after, bright);
+		if (alpha || outside) Expect(false, "the output's alpha, or what is beside it");
+		if (after < 0.35 * in)
+		{
+			++clean;
+			worst = std::max(worst, std::abs(bright - 1.0));
+		}
+		else if (clean) Expect(false, "the noise is back");
+		else ++plain, Sleep(50);
+	}
+	std::printf("  %d pictures without the network, then %d with it, whose light is off by %.1f %% at most\n", plain, clean, 100.0 * worst);
+	Expect(clean == 8, "the noise stays");
+	Expect(worst < 0.12, "the light isn't as bright as it was");
+	p.Set("DLSS.Input.DiffuseAlbedo", static_cast<ID3D12Resource*>(nullptr));
+	gpu.Begin();
+	const NGXResult without = evaluate(gpu.List(), feature, &p, nullptr);
+	gpu.Run();
+	gpu.Wait();
+	Expect(without == NGX_FAIL, "without an albedo");
+	Expect(release(feature) == NGX_SUCCESS, "ReleaseFeature");
+	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
+	return true;
+}
 } // namespace
 
 int main(int argc, char** argv)
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
 	if (argc != 2 && argc != 3) return 2;
-	gPlugin.settings = { { "rayreconstruction", "true" }, { "overlap", "0" }, { "xefghostmode", "1" }, { "vulkanhooks", "false" }, { "openrr", "true" } };
+	gPlugin.settings = { { "rayreconstruction", "true" }, { "overlap", "0" }, { "xefghostmode", "1" }, { "vulkanhooks", "false" }, { "openrr", "true" }, { "ownrr", "true" } };
 	if (argc == 3)
 	{
 		gPlugin.settings["openrrmode"] = "2";
@@ -930,6 +1074,7 @@ int main(int argc, char** argv)
 
 	stop();
 	if (!OpenRr(gpu, argc == 3)) ++failures;
+	if (argc == 2 && !OwnRr(gpu)) ++failures; // it has no settings
 	const uint64_t errors = gpu.Complaints();
 	std::printf("debug layer errors: %llu\n%s\n", static_cast<unsigned long long>(errors), errors == 0u && failures == 0 ? "OK" : "FAIL");
 	std::fflush(stdout);
