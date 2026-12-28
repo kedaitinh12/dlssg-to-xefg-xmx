@@ -92,7 +92,7 @@ void Upscaler::Light(OptiUpscale& u)
 {
 	const auto choice = xemfg_ssgi::Choice::Unpack(light.load(std::memory_order_relaxed));
 	const bool anew = std::exchange(unlit, true);
-	if (!choice.on || dark || u.renderWidth < xemfg_ssgi::Ssgi::kLeast || u.renderHeight < xemfg_ssgi::Ssgi::kLeast)
+	if (!choice.Any() || dark || u.renderWidth < xemfg_ssgi::Ssgi::kLeast || u.renderHeight < xemfg_ssgi::Ssgi::kLeast)
 		return;
 	const auto resource = [](const OptiFgTexture& t) { return static_cast<ID3D12Resource*>(t.resource); };
 	xemfg_ssgi::Inputs in;

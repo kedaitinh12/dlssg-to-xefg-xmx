@@ -48,7 +48,7 @@ public:
 	static constexpr D3D12_RESOURCE_STATES kState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
 private:
-	static constexpr uint32_t kLevels = 5u, kSrvs = 7u, kUavs = 3u, kTable = kSrvs + kUavs, kPasses = 12u, kRing = 16u; // kRing: calls until a table is written again
+	static constexpr uint32_t kLevels = 5u, kSrvs = 7u, kUavs = 3u, kTable = kSrvs + kUavs, kPasses = 13u, kRing = 16u; // kRing: calls until a table is written again
 	struct View
 	{
 		ID3D12Resource* resource = nullptr;
@@ -63,23 +63,26 @@ private:
 		float radius, thickness, light, shade;
 		uint32_t slices, steps, reach;
 		float most;
-		uint32_t show, unused;
-		float motionTo[2], resized[2];
+		uint32_t show;
+		float mirrors, motionTo[2], resized[2], blur;
 	};
-	static_assert(sizeof(Constants) == 24u * 4u);
+	static_assert(sizeof(Constants) == 25u * 4u);
 
 	bool Open(ID3D12Device* d, const Inputs& first, std::string& why);
+	HRESULT Texture(const wchar_t* name, DXGI_FORMAT f, Microsoft::WRL::ComPtr<ID3D12Resource>& out, UINT16 levels, D3D12_RESOURCE_FLAGS more) noexcept;
 	void Pass(ID3D12GraphicsCommandList* list, uint32_t which, const Constants& c, std::initializer_list<View> read, std::initializer_list<View> write, uint32_t w, uint32_t h) noexcept;
 
 	Microsoft::WRL::ComPtr<ID3D12Device> device;
 	D3D12_RESOURCE_DESC made{};
 	uint32_t width = 0u, height = 0u; // of the last picture
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> programs[6];
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> programs[7];
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;
 	Microsoft::WRL::ComPtr<ID3D12Resource> distance, light, facing, found, smooth, lit, kept[2], keptFar[2], keptAge[2];
 	uint32_t turn = 0u, pass = 0u;
-	bool any = false; // there is a picture before
+	Microsoft::WRL::ComPtr<ID3D12Resource> mirrored; // from the first time that it is asked for
+	bool any = false; // there is light of a picture before
+	bool dull = false; // mirrored can't be made
 };
 
 } // namespace xemfg_ssgi

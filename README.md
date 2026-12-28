@@ -270,9 +270,9 @@ software renderer with a stand-in for OpenRR's dll.
 - Where OpenRR would have to turn from Direct3D 12 to Vulkan, it doesn't run here, and the tab says why. OpenRR's own plugin for OptiScaler
   (`openrr-amd.asi`) can do that, and Vulkan games. The two have different names in OptiScaler's list.
 
-### Light from surface to surface (SSRTGI), for games without ray tracing
+### Light and reflections (SSRTGI, SSR), for games without ray tracing
 
-**Light from surface to surface (SSRTGI)** (`Ssgi=true`, Direct3D 12, any graphics card) follows light between what is on the screen: a lit red wall makes
+**Light and shade between what is on the screen**, under *Light and reflections (SSRTGI, SSR)* (`Ssgi=true`, Direct3D 12, any graphics card), follows light between what is on the screen: a lit red wall makes
 the floor beside it red, and corners get darker. It takes compute shaders and no ray tracing cores. It is off until you turn it on, and no game has been
 tried with it: it was measured in a room whose light is known, on Windows' software renderer.
 
@@ -285,14 +285,23 @@ tried with it: it was measured in a room whose light is known, on Windows' softw
 - `SsgiLight` (0 to 200) and `SsgiShade` (0 to 100) are how much of either. Games have a shade of their own, ambient occlusion: turn that off, or this one
   down, if corners get too dark. `SsgiReach` (5 to 100) is how far it looks in hundredths of the picture's height, `SsgiQuality` (0 to 2) how much:
   at 0 one pixel of every four looks, another one in each frame.
-  `SsgiShow` shows the shade (1) or the light (2) alone.
-- It needs about 75 bytes of video memory for each pixel that the game draws: 70 MB at 1280x720, 270 MB at 2560x1440.
+  `SsgiShow` shows the shade (1), the light (2) or the reflections (3) alone.
+- It needs about 75 bytes of video memory for each pixel that the game draws, 70 MB at 1280x720 and 270 MB at 2560x1440, and the reflections 8 more.
 - `SsgiStates`: Unreal Engine leaves its textures in another state than others. An Unreal game is taken by its file's name (`-Win64-Shipping.exe`). If there
   are blocks or wrong colors with the light on, try 1 (readable) or 2 (as Unreal does).
 - Where OptiScaler's `RestoreComputeSignature` is on, by its ini or for a game that needs it, leave this off: OptiScaler would put back this one's state
   instead of the game's.
 
-The standalone has it as well, before its super resolution: see [docs/STANDALONE.md](docs/STANDALONE.md).
+**Reflections on level ground (SSR)** (`Ssr=true`) in the same place is another box, off as well: floors, streets and still water mirror what stands on
+them, as if they were wet. It can be on without the light, and costs less than that.
+
+- A game doesn't say how smooth its surfaces are. So whatever is flat for some pixels around and faces up mirrors, dry stone as well as a puddle, and
+  walls, grass and rubble never do. Turn it off where the ground is meant to be dry.
+- `SsrStrength` (0 to 200, 100: as much as water does, which is little from above and a lot far away) and `SsrBlur` (0 to 100).
+- Only what is on the screen is mirrored, from the side that is seen, and the sky. Towards the picture's border it goes gradually. What moves in it can
+  get softer than the ground itself, as the upscaler goes by the ground's motion.
+
+The standalone has both as well, before its super resolution: see [docs/STANDALONE.md](docs/STANDALONE.md).
 
 ### Frame Warp with XeFG's output
 

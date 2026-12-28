@@ -48,5 +48,5 @@ void main(uint2 id : SV_DispatchThreadID)
         c = pow(c, 2.2);
     Far[id] = z;
     Facing[id] = float4(Pack(n), 0.0);
-    Light[id] = float4(z < kSky ? c : float3(0.0, 0.0, 0.0), 1.0); // the sky's light is in the game's own ambient light already
+    Light[id] = z < kSky ? float4(c, 1.0) : float4(0.0, 0.0, 0.0, 0.0); // the sky's light is in the game's own ambient light already
 }

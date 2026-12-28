@@ -15,9 +15,9 @@ void main(uint2 id : SV_DispatchThreadID)
         return;
     // One of the four and always the same, so that it is known where it was. A distance between two things is a place where nothing is
     const float z = FarAbove.Load(int3(id * 2, 0));
-    float3 sum = float3(0.0, 0.0, 0.0);
+    float4 sum = float4(0.0, 0.0, 0.0, 0.0);
     [unroll] for (uint i = 0; i < 4; ++i)
-        sum += LightAbove.Load(int3(min(id * 2 + uint2(i & 1, i >> 1), above - 1), 0)).rgb;
+        sum += LightAbove.Load(int3(min(id * 2 + uint2(i & 1, i >> 1), above - 1), 0));
     Far[id] = z;
-    Light[id] = float4(sum * 0.25, 1.0);
+    Light[id] = sum * 0.25;
 }

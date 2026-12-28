@@ -182,6 +182,17 @@ int main()
 		route::choice = c.Pack();
 		run(handle, p, 20);
 		lit("on, it gets the one with the light, and the game keeps its own", game, p);
+		xemfg_ssgi::Choice only;
+		only.mirrors = true;
+		route::choice = only.Pack();
+		run(handle, p, 2);
+		{
+			const Color ground = At(game.w / 2u, game.h / 2u + game.h / 4u + 4u), high = At(game.w / 2u, game.h / 2u);
+			char text[160];
+			std::snprintf(text, sizeof(text), "the floor before the wall is %.3f %.3f %.3f, the wall %.3f", ground.r, ground.g, ground.b, high.r);
+			Check("the reflections alone: the wall's red is on the floor", gCame.color != game.color.Get() && ground.r > ground.g + 0.02f && ground.g < 0.499f && high.r == 1.0f, text);
+		}
+		route::choice = c.Pack();
 		p.Set("DLSS.Render.Subrect.Dimensions.Width", 256u);
 		p.Set("DLSS.Render.Subrect.Dimensions.Height", 144u);
 		run(handle, p, 3);

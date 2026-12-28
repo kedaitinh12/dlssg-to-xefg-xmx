@@ -54,12 +54,15 @@ void Rectangle(Hit& h, V3 o, V3 d, int axis, float where, float a0, float a1, fl
 	if (a >= a0 && a <= a1 && b >= b0 && b <= b1)
 		h = { t, p, Dot(n, d) > 0.0f ? n * -1.0f : n, light };
 }
+bool gBack = true; // the wall behind is there. Else there is the sky
+constexpr V3 kSky{ 0.3f, 0.5f, 0.9f };
 Hit Trace(V3 o, V3 d)
 {
 	Hit h;
 	const float wave = 1.0f; // the colours are flat, so that the error is the method's and not of a texture's
 	Rectangle(h, o, d, 1, 1.0f, -3.0f, 3.0f, 0.0f, 7.0f, { 0, -1, 0 }, V3{ 0.25f, 0.25f, 0.25f } * wave); // the floor
-	Rectangle(h, o, d, 2, 7.0f, -3.0f, 3.0f, -2.0f, 1.0f, { 0, 0, -1 }, { 0.9f, 0.9f, 0.8f });           // the wall behind
+	if (gBack)
+		Rectangle(h, o, d, 2, 7.0f, -3.0f, 3.0f, -2.0f, 1.0f, { 0, 0, -1 }, { 0.9f, 0.9f, 0.8f });           // the wall behind
 	Rectangle(h, o, d, 0, -3.0f, -2.0f, 1.0f, 0.0f, 7.0f, { 1, 0, 0 }, { 1.2f, 0.1f, 0.1f });            // left, red
 	Rectangle(h, o, d, 0, 3.0f, -2.0f, 1.0f, 0.0f, 7.0f, { -1, 0, 0 }, { 0.1f, 0.6f, 0.1f });            // right, green
 	// A box on the floor
@@ -127,7 +130,8 @@ Frame Draw(const Camera& c)
 			const bool there = h.t < 1e29f;
 			f.z[i] = there ? h.t : 0.0f;
 			f.depth[i] = there ? kNear / h.t : 0.0f;
-			const float rgba[4] = { h.light.x, h.light.y, h.light.z, 1.0f };
+			const V3 light = there ? h.light : kSky; // which isn't to give light, a game has that already
+			const float rgba[4] = { light.x, light.y, light.z, 1.0f };
 			std::copy(rgba, rgba + 4, &f.color[i * 4]);
 			f.place[i] = h.at;
 			f.facing[i] = h.n;
@@ -256,6 +260,27 @@ struct Run
 		in.verticalFov = kFov;
 		return in;
 	}
+	// Runs the list, and what is in it then
+	std::vector<float> Read(ID3D12Resource* lit)
+	{
+		const UINT wide = (W * 16u + 255u) & ~255u;
+		D3D12_TEXTURE_COPY_LOCATION a{}, b{};
+		a.pResource = down.Get();
+		a.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+		a.PlacedFootprint.Footprint = { DXGI_FORMAT_R32G32B32A32_FLOAT, W, H, 1, wide };
+		b.pResource = lit;
+		g.Move(lit, kRead, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		g.list->CopyTextureRegion(&a, 0, 0, 0, &b, nullptr);
+		g.Move(lit, D3D12_RESOURCE_STATE_COPY_SOURCE, kRead);
+		ms = g.Run();
+		const uint8_t* data = nullptr;
+		OK(down->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&data))));
+		std::vector<float> pixels(size_t{ W } * H * 4);
+		for (UINT y = 0; y < H; ++y)
+			std::memcpy(&pixels[size_t{ y } * W * 4], data + size_t{ y } * wide, W * 16u);
+		down->Unmap(0, nullptr);
+		return pixels;
+	}
 	void Frame(const ::Frame& f, const std::vector<float>& moved, const xemfg_ssgi::Settings& asked, bool restart, bool read)
 	{
 		color.Write(g, f.color.data());
@@ -283,22 +308,7 @@ struct Run
 			}
 			if (read)
 			{
-				const UINT wide = (W * 16u + 255u) & ~255u;
-				D3D12_TEXTURE_COPY_LOCATION a{}, b{};
-				a.pResource = down.Get();
-				a.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-				a.PlacedFootprint.Footprint = { DXGI_FORMAT_R32G32B32A32_FLOAT, W, H, 1, wide };
-				b.pResource = lit;
-				g.Move(lit, kRead, D3D12_RESOURCE_STATE_COPY_SOURCE);
-				g.list->CopyTextureRegion(&a, 0, 0, 0, &b, nullptr);
-				g.Move(lit, D3D12_RESOURCE_STATE_COPY_SOURCE, kRead);
-				ms = g.Run();
-				const uint8_t* data = nullptr;
-				OK(down->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&data))));
-				seen[i].resize(size_t{ W } * H * 4);
-				for (UINT y = 0; y < H; ++y)
-					std::memcpy(&seen[i][size_t{ y } * W * 4], data + size_t{ y } * wide, W * 16u);
-				down->Unmap(0, nullptr);
+				seen[i] = Read(lit);
 			}
 			else
 				ms = g.Run();
@@ -330,6 +340,91 @@ struct Run
 		return e;
 	}
 };
+// What the floor mirrors, against the way that a ray takes from it
+struct Mirrors
+{
+	double found = 0, color = 0, strength = 0, wrong = 0, sky = 0; // shares of what is to be seen there, and how far off it is. wrong: of the floor
+	size_t elsewhere = 0, places = 0, skies = 0;
+};
+Mirrors Mirror(Gpu& g, const Camera& c, uint32_t quality, int frames)
+{
+	const Frame f = Draw(c);
+	Run r(g);
+	r.color.Write(g, f.color.data());
+	r.depth.Write(g, f.depth.data());
+	r.motion.Write(g, std::vector<float>(size_t{ W } * H * 2).data());
+	xemfg_ssgi::Settings s;
+	s.light = s.shade = s.blur = 0.0f;
+	s.mirrors = 1.0f;
+	s.quality = quality;
+	s.show = 3u;
+	std::string why;
+	const auto stage = xemfg_ssgi::Ssgi::Make(g.device.Get(), r.Inputs(), why);
+	ID3D12Resource* lit = nullptr;
+	for (int i = 0; i < frames && stage; ++i)
+	{
+		if (i != 0)
+			g.Run();
+		lit = stage->Record(r.Inputs(), s);
+	}
+	if (!lit)
+	{
+		std::printf("nothing is mirrored: %s\n", why.c_str());
+		std::fflush(stdout);
+		std::_Exit(2);
+	}
+	const std::vector<float> seen = r.Read(lit);
+	Mirrors m;
+	size_t floor = 0, wrong = 0, found = 0, inside = 0, sky = 0;
+	for (uint32_t y = 0; y < H; ++y)
+		for (uint32_t x = 0; x < W; ++x)
+		{
+			const size_t i = size_t{ y } * W + x;
+			const float* const is = &seen[i * 4];
+			const V3 n = f.facing[i];
+			if (f.z[i] <= 0.0f || n.y > -0.99f || f.place[i].y < 0.99f)
+			{
+				m.elsewhere += (f.z[i] <= 0.0f || n.y > -0.6f) && is[3] > 0.0f; // the walls, and not the ball's top nor the box's
+				continue;
+			}
+			++floor;
+			const V3 eye = Unit(f.place[i] - c.Eye()), way = eye - n * (2.0f * Dot(eye, n));
+			const Hit h = Trace(f.place[i] + n * 1e-3f, way);
+			float px = 0, py = 0;
+			const auto far_ = [&] { return c.Project(c.Eye() + way * 1e5f, px, py) && f.z[size_t(py) * W + size_t(px)] <= 0.0f; };
+			const bool there = h.t < 1e29f, visible = there ? c.Project(h.at, px, py) && std::fabs(f.z[size_t(py) * W + size_t(px)] - h.at.z) < 0.01f * h.at.z &&
+				Dot(f.facing[size_t(py) * W + size_t(px)], h.n) > 0.9f : far_();
+			if (!visible)
+			{
+				wrong += is[3] > 0.0f;
+				continue;
+			}
+			const V3 want = there ? h.light : kSky;
+			const double off = (std::fabs(is[0] - want.x) + std::fabs(is[1] - want.y) + std::fabs(is[2] - want.z)) / 3.0;
+			++m.places;
+			m.skies += !there;
+			if (is[3] <= 0.0f)
+				continue;
+			++found;
+			sky += !there && off < 0.02;
+			m.color += off;
+			if (px > 0.07f * W && px < 0.93f * W && py > 0.07f * H && py < 0.93f * H)
+			{
+				const double slanted = 1.0 + Dot(eye, n);
+				m.strength += std::fabs(is[3] - (0.02 + 0.98 * std::pow(slanted, 5.0)));
+				++inside;
+			}
+		}
+	m.found = static_cast<double>(found) / static_cast<double>(m.places);
+	m.wrong = static_cast<double>(wrong) / static_cast<double>(floor);
+	m.color /= static_cast<double>(found);
+	m.strength /= static_cast<double>(inside);
+	m.sky = m.skies ? static_cast<double>(sky) / static_cast<double>(m.skies) : 0.0;
+	std::printf("SCORE mirrors, quality %u%-12s found %.3f, color off by %.4f, strength by %.4f, not to be seen %.4f, sky %.3f of %zu, not on the floor %zu, %.0f ms\n", quality,
+		gBack ? "" : ", open", m.found, m.color, m.strength, m.wrong, m.sky, m.skies, m.elsewhere, r.ms);
+	return m;
+}
+
 std::string Say(const Error& e)
 {
 	char t[200];
@@ -387,6 +482,7 @@ int main(int argc, char** argv)
 			stand(s, 4, "with the debug layer");
 			s.quality = 0u;
 			stand(s, 4, "with it, low");
+			Mirror(g, still, 1u, 2);
 			errors = g.Errors(true);
 		}
 		if (g.says)
@@ -443,6 +539,18 @@ int main(int argc, char** argv)
 	Check("it stays so while the camera moves", moving.light < 1.3 * all.light && moving.shade < 1.3 * all.shade, near_(moving.light, 1.3 * all.light));
 	Check("a shorter look has less of it, not more", usual.lightBias <= all.lightBias + 0.002, near_(usual.lightBias, all.lightBias + 0.002));
 
+	const Mirrors usually = Mirror(g, still, 1u, 1), less = Mirror(g, still, 0u, 1), more = Mirror(g, still, 2u, 1);
+	gBack = false;
+	const Mirrors open = Mirror(g, still, 1u, 1);
+	gBack = true;
+	const auto share = [](double is, double limit, const char* how) { char t[60]; std::snprintf(t, sizeof(t), "%.4f, %s %.4f", is, how, limit); return std::string(t); };
+	Check("the floor mirrors what a ray from it meets on the screen", usually.found > 0.92 && more.found >= usually.found - 0.005 && less.found > 0.88, share(usually.found, 0.92, "at least"));
+	Check("with its color", usually.color < 0.015, share(usually.color, 0.015, "at most"));
+	Check("as much as water does", usually.strength < 0.01, share(usually.strength, 0.01, "at most"));
+	Check("and not what can't be seen", usually.wrong < 0.02 && open.wrong < 0.02, share((std::max)(usually.wrong, open.wrong), 0.02, "at most"));
+	Check("the walls mirror nothing", usually.elsewhere == 0u && open.elsewhere == 0u, std::to_string(usually.elsewhere + open.elsewhere) + " pixels");
+	Check("the sky is mirrored where nothing is in the way", open.skies > 1000u && open.sky > 0.9, share(open.sky, 0.9, "at least"));
+
 	// Nothing to do: the picture goes through as it is
 	{
 		Run p(g);
@@ -459,22 +567,10 @@ int main(int argc, char** argv)
 		double most = 1.0;
 		if (lit)
 		{
-			const UINT wide = (W * 16u + 255u) & ~255u;
-			D3D12_TEXTURE_COPY_LOCATION a{}, b{};
-			a.pResource = p.down.Get();
-			a.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-			a.PlacedFootprint.Footprint = { DXGI_FORMAT_R32G32B32A32_FLOAT, W, H, 1, wide };
-			b.pResource = lit;
-			g.Move(lit, kRead, D3D12_RESOURCE_STATE_COPY_SOURCE);
-			g.list->CopyTextureRegion(&a, 0, 0, 0, &b, nullptr);
-			g.Run();
-			const uint8_t* data = nullptr;
-			OK(p.down->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&data))));
+			const std::vector<float> is = p.Read(lit);
 			most = 0.0;
-			for (UINT y = 0; y < H; ++y)
-				for (UINT x = 0; x < W * 4; ++x)
-					most = (std::max)(most, static_cast<double>(std::fabs(reinterpret_cast<const float*>(data + size_t{ y } * wide)[x] - picture.color[(size_t{ y } * W * 4) + x])));
-			p.down->Unmap(0, nullptr);
+			for (size_t i = 0; i < is.size(); ++i)
+				most = (std::max)(most, static_cast<double>(std::fabs(is[i] - picture.color[i])));
 		}
 		Check("without light and shade it is the picture", most < 1e-6, std::to_string(most) + " at most");
 	}

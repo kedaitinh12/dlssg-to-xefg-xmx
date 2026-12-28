@@ -73,7 +73,7 @@ void Why(All& all, std::string why)
 		return;
 	all.said = all.state.why;
 	if (all.log && !all.said.empty())
-		all.log(true, "Light from surface to surface: " + all.said);
+		all.log(true, "Light and reflections: " + all.said);
 }
 
 bool IsUnreal() noexcept
@@ -191,7 +191,7 @@ ID3D12Resource* Light(All& all, ID3D12GraphicsCommandList* list, const NGXHandle
 			return nullptr;
 		}
 		if (all.log)
-			all.log(false, "Light from surface to surface: " + std::to_string(in.width) + "x" + std::to_string(in.height) + (in.linear ? ", HDR" : "") +
+			all.log(false, "Light and reflections: " + std::to_string(in.width) + "x" + std::to_string(in.height) + (in.linear ? ", HDR" : "") +
 				(unreal ? ", an Unreal game" : "") + (in.verticalFov > 0.0f ? "" : ", for a field of view of 60 degrees"));
 	}
 	ID3D12Resource* const lit = f.lamp->Record(in, c.AsSettings());
@@ -268,7 +268,7 @@ NGXResult __cdecl OnEvaluate(ID3D12GraphicsCommandList* list, const NGXHandle* h
 {
 	const Evaluate next = gEvaluate.load(std::memory_order_acquire);
 	const Choice c = Choice::Unpack(choice.load(std::memory_order_relaxed));
-	if (!c.on || tInside || !list || !handle || !p)
+	if (!c.Any() || tInside || !list || !handle || !p)
 		return next(list, handle, p, progress);
 	ID3D12Resource *lit = nullptr, *const given = Resource(*p, "Color");
 	D3D12_RESOURCE_STATES state = Ssgi::kState;
@@ -327,7 +327,7 @@ bool Start(const void* inOptiScaler, LogFn log) noexcept
 			if (!ok)
 				Why(all, "OptiScaler's calls can't be followed");
 			else if (log)
-				log(false, "Light from surface to surface: OptiScaler's calls are followed");
+				log(false, "Light and reflections: OptiScaler's calls are followed");
 		});
 		All& all = The();
 		const std::scoped_lock lock(all.mutex);

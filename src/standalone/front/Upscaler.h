@@ -191,7 +191,8 @@ private:
 	ID3D12Device* device = nullptr; // the feed's, which outlives this
 	std::wstring folder;
 	static constexpr uint64_t kPauseMs = 500u; // behind that much time without a picture the ones before have nothing to do with it
-	std::atomic<uint32_t> asked{ 0u }, preset{ 0u }, sharp{ 0u }, steady{ 0u }, light{ 0u };
+	std::atomic<uint32_t> asked{ 0u }, preset{ 0u }, sharp{ 0u }, steady{ 0u };
+	std::atomic<uint64_t> light{ 0u };
 	std::atomic<bool> trails{ false };
 	static inline thread_local bool running = false;
 	Sr made = Sr::Off;

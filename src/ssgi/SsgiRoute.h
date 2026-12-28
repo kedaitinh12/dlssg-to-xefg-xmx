@@ -14,7 +14,7 @@
 namespace xemfg_ssgi::route
 {
 
-inline std::atomic<uint32_t> choice{ Choice{}.Pack() }; // at once
+inline std::atomic<uint64_t> choice{ Choice{}.Pack() }; // at once
 // How the game leaves its textures. 0: by whether it is an Unreal game, 1: to be read by a shader, 2: as Unreal does
 inline std::atomic<int> states{ 0 };
 
