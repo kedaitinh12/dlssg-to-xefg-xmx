@@ -34,8 +34,8 @@ RWTexture2D<float> depthsOut : register(u2);
 
 static const int Reach = 40, Side = 2 * Reach + 1; // how far something goes in a frame, at most
 static const uint Bins = uint(Side * Side), Kept = 8, Room = 128;
-// In words: how many cells say each way, how surely, the ways that are taken, two counts for the log and the same of the last frame, and the tiles
-static const uint Chosen = 2 * Bins, Counts = Chosen + Kept, Found = Counts + 4;
+// In words: how many cells say each way, how surely, the ways that are taken, counts for the log, and the tiles
+static const uint Chosen = 2 * Bins, Counts = Chosen + Kept, Found = Counts + 5;
 static const uint Fewest = 4;  // cells of 16 x 16 pixels that go one way, for a panel
 static const int Far = 48;     // tiles that a plain part of a panel may be wide
 
@@ -94,84 +94,95 @@ void SlideSeekCS(uint3 id : SV_DispatchThreadID)
 	}
 	const int2 first = at + int2(dark & 7, dark >> 3), second = at + int2(bright & 7, bright >> 3);
 	const float3 one = Now(first), other = Now(second);
-	uint ways[Room], count = 0;
-	[loop] for (int y = max(-Reach, -at.y); y <= min(Reach, size.y - 8 - at.y); y++)
-		[loop] for (int x = max(-Reach, -at.x); x <= min(Reach, size.x - 8 - at.x); x++)
+	// Counted first, then said: how surely depends on how many there are
+	uint count = 0;
+	for (uint turn = 0; turn < 2; turn++)
+	{
+		if (turn == 1)
 		{
-			const int2 way = int2(x, y);
-			[branch] if (Same(one, Then(first + way)) && Same(other, Then(second + way)))
+			if (count == 0 || count > Room)
+				return;
+			words.InterlockedAdd((Counts + 3) * 4, 1, was); // and it was somewhere else
+		}
+		[loop] for (int y = max(-Reach, -at.y); y <= min(Reach, size.y - 8 - at.y); y++)
+			[loop] for (int x = max(-Reach, -at.x); x <= min(Reach, size.x - 8 - at.x); x++)
 			{
-				bool same = true;
-				[loop] for (i = 0; i < 64 && same; i++)
-					same = Same(Now(at + int2(i & 7, i >> 3)), Then(at + int2(i & 7, i >> 3) + way));
-				if (same)
+				const int2 way = int2(x, y);
+				[branch] if (Same(one, Then(first + way)) && Same(other, Then(second + way)))
 				{
-					if (count < Room)
-						ways[count] = uint((y + Reach) * Side + x + Reach);
-					count++;
+					bool same = true;
+					[loop] for (i = 0; i < 64 && same; i++)
+						same = Same(Now(at + int2(i & 7, i >> 3)), Then(at + int2(i & 7, i >> 3) + way));
+					[branch] if (same && turn == 0)
+						count++;
+					else if (same)
+					{
+						// What else around has come that way tells it from the others: they put something of the scene in place of the panel's edge
+						uint more = 8;
+						[loop] for (i = 0; i < 64; i++)
+						{
+							const int2 p = clamp(at - 12 + int2(i & 7, i >> 3) * 4, 0, size - 1);
+							more += Same(Now(p), Then(clamp(p + way, 0, size - 1))) ? 1 : 0;
+						}
+						const uint bin = uint((y + Reach) * Side + x + Reach);
+						words.InterlockedAdd(bin * 4, 1, was);
+						words.InterlockedAdd((Bins + bin) * 4, 16384 * more / (72 * count), was);
+					}
 				}
 			}
-		}
-	if (count == 0 || count > Room)
-		return;
-	words.InterlockedAdd((Counts + 3) * 4, 1, was); // and it was somewhere else
-	for (uint k = 0; k < count; k++)
-	{
-		// What else around has come that way tells it from the others: they put something of the scene in place of the panel's edge
-		const int2 way = Way(ways[k]);
-		uint more = 8;
-		for (i = 0; i < 64; i++)
-		{
-			const int2 p = clamp(at - 12 + int2(i & 7, i >> 3) * 4, 0, size - 1);
-			more += Same(Now(p), Then(clamp(p + way, 0, size - 1))) ? 1 : 0;
-		}
-		words.InterlockedAdd(ways[k] * 4, 1, was);
-		words.InterlockedAdd((Bins + ways[k]) * 4, 16384 * more / (72 * count), was);
 	}
 }
 
-// The ways that most is said for. Each thread has a row
-groupshared uint2 best[Side * 4];
-[numthreads(81, 1, 1)] // Side
+// The ways that most is said for, one after the other. Each thread has a row
+groupshared uint rowSure[81], rowBin[81]; // Side
+[numthreads(81, 1, 1)]
 void SlidePickCS(uint3 id : SV_DispatchThreadID)
 {
-	uint2 mine[4] = { uint2(0, 0), uint2(0, 0), uint2(0, 0), uint2(0, 0) }; // how surely, which
-	uint i, k;
-	for (i = 0; i < uint(Side); i++)
+	const uint row = id.x * uint(Side);
+	uint sure = 0xffffffff, taken = 0, i, k;
+	[unroll] for (k = 0; k < Kept; k++)
 	{
-		const uint bin = id.x * uint(Side) + i, cells = words.Load(bin * 4);
-		if (cells == 0)
-			continue;
-		uint2 now = uint2(words.Load((Bins + bin) * 4), bin);
-		words.Store(bin * 4, 0);
-		words.Store((Bins + bin) * 4, 0);
-		if (cells >= Fewest)
-			for (k = 0; k < 4; k++)
-				if (now.x > mine[k].x)
-				{
-					const uint2 less = mine[k];
-					mine[k] = now;
-					now = less;
-				}
+		// The first of what comes after the last one
+		uint most = 0, which = 0;
+		[loop] for (i = 0; i < uint(Side); i++)
+		{
+			const uint bin = row + i, is = words.Load((Bins + bin) * 4);
+			if (is > most && (is < sure || (is == sure && bin + 1 > taken)) && words.Load(bin * 4) >= Fewest)
+			{
+				most = is;
+				which = bin + 1;
+			}
+		}
+		rowSure[id.x] = most;
+		rowBin[id.x] = which;
+		GroupMemoryBarrierWithGroupSync();
+		most = 0;
+		which = 0;
+		[loop] for (i = 0; i < uint(Side); i++)
+			if (rowSure[i] > most)
+			{
+				most = rowSure[i];
+				which = rowBin[i];
+			}
+		sure = most;
+		taken = which;
+		if (id.x == 0)
+			words.Store((Chosen + k) * 4, which);
+		GroupMemoryBarrierWithGroupSync();
 	}
-	for (k = 0; k < 4; k++)
-		best[id.x * 4 + k] = mine[k];
-	GroupMemoryBarrierWithGroupSync();
-	if (id.x != 0)
-		return;
-	for (k = 0; k < 2; k++)
+	uint was;
+	[loop] for (i = 0; i < uint(Side); i++)
 	{
-		words.Store((Counts + k) * 4, words.Load((Counts + 2 + k) * 4));
-		words.Store((Counts + 2 + k) * 4, 0);
+		words.InterlockedMax((Counts + 4) * 4, words.Load((row + i) * 4), was);
+		words.Store((row + i) * 4, 0);
+		words.Store((Bins + row + i) * 4, 0);
 	}
-	for (k = 0; k < Kept; k++)
+	if (id.x == 0)
 	{
-		uint at = 0;
-		for (i = 1; i < uint(Side) * 4; i++)
-			if (best[i].x > best[at].x)
-				at = i;
-		words.Store((Chosen + k) * 4, best[at].x != 0 ? best[at].y + 1 : 0);
-		best[at] = uint2(0, 0);
+		words.Store(Counts * 4, words.Load((Counts + 2) * 4));
+		words.Store((Counts + 1) * 4, words.Load((Counts + 3) * 4));
+		words.Store((Counts + 2) * 4, 0);
+		words.Store((Counts + 3) * 4, 0);
 	}
 }
 
@@ -296,7 +307,7 @@ void SlideWriteCS(uint3 id : SV_DispatchThreadID)
 	};
 
 	constexpr D3D12_RESOURCE_STATES kInput = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-	constexpr uint32_t kReach = 40u, kSide = 2u * kReach + 1u, kChosen = 2u * kSide * kSide, kKept = 8u, kCounts = 4u; // as the shader has them
+	constexpr uint32_t kReach = 40u, kSide = 2u * kReach + 1u, kChosen = 2u * kSide * kSide, kKept = 8u, kCounts = 5u; // as the shader has them
 
 	// As the shader takes them
 	struct Constants
@@ -586,7 +597,8 @@ HudPanels::Output HudPanels::Record(ID3D12Device* device, ID3D12GraphicsCommandL
 			Log::Info("hud_panels \"state\":\"looking\",\"size\":\"{}x{}\",\"vectors\":\"{}x{}\",\"scale\":\"{:.3f} {:.3f}\",\"inverted\":{}", in.width, in.height, in.vectorSize[0],
 				in.vectorSize[1], constants.vectorScale[0], constants.vectorScale[1], in.inverted);
 		if (++looked_ == 64u)
-			Log::Info("hud_panels \"cells\":{},\"alike\":{},\"way\":{}", static_cast<uint32_t>(found_[kKept]), static_cast<uint32_t>(found_[kKept + 1u]), static_cast<uint32_t>(found_[0]));
+			Log::Info("hud_panels \"cells\":{},\"alike\":{},\"most\":{},\"way\":{}", static_cast<uint32_t>(found_[kKept]),
+				static_cast<uint32_t>(found_[kKept + 1u]), static_cast<uint32_t>(found_[kKept + 4u]), static_cast<uint32_t>(found_[0]));
 		// Of a frame that the GPU has got to by now
 		if (const uint32_t way = found_[0]; way != 0u && way <= kSide * kSide)
 		{
