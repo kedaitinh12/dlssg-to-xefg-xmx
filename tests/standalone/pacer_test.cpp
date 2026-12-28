@@ -953,6 +953,23 @@ int main(int argc, char**)
 		CHECK(h.Next(3u, later, later) == later && h.Seconds() == 0.0); // after a pause it is learned anew
 	}
 
+	// A key, looked at every 50 ms, or once a slow picture
+	{
+		const auto count = [](std::initializer_list<std::pair<bool, bool>> looks, double later) {
+			KeyWatch watch;
+			int n = 0;
+			for (const auto& [down, since] : looks)
+				n += watch.Pressed(down, since, later);
+			return n;
+		};
+		CHECK(count({ { false, false }, { true, true }, { true, false }, { false, false } }, 0.05) == 1);                  // pressed for a while
+		CHECK(count({ { false, false }, { false, true }, { false, false }, { false, true } }, 0.2) == 2);                  // two taps, neither seen
+		CHECK(count({ { false, false }, { true, true }, { false, true }, { false, false } }, 0.2) == 2);                   // the first was just seen
+		CHECK(count({ { true, true }, { true, false }, { true, false }, { true, false }, { true, false }, { true, false }, // held, and Windows repeats it
+			{ true, true }, { true, true }, { true, true }, { false, true }, { false, false } }, 0.05) == 1);
+		CHECK(count({ { true, true }, { true, true }, { false, true } }, 0.4) == 1); // the same with slow pictures
+	}
+
 	// How far ahead of its moment a frame is copied
 	{
 		CopyRoom room(kSecond);

@@ -85,6 +85,27 @@ struct HostSettings
 	uint32_t latencyKey = 0u;   // starts the latency test, as the button in the menu does
 };
 
+// When a key was pressed, from looks at it now and then. down: it is, at this look. since: it went down since the last one, which Windows says once.
+// A tap can be over before the next look, and a second one can follow while the first was only just seen. But a key that is held goes down again and
+// again by itself, a quarter of a second after it was pressed at the earliest. later: seconds since the last look
+class KeyWatch
+{
+public:
+	bool Pressed(bool down, bool since, double later) noexcept
+	{
+		held += later;
+		const bool pressed = wasDown ? since && held < 0.25 : down || since;
+		if (pressed)
+			held = 0.0;
+		wasDown = down;
+		return pressed;
+	}
+
+private:
+	bool wasDown = false;
+	double held = 0.0;
+};
+
 inline HostSettings Clamped(HostSettings s) noexcept
 {
 	s.multiplier = (std::min)(s.multiplier, kMaxMultiplier);

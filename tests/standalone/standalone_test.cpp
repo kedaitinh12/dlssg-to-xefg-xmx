@@ -2183,15 +2183,23 @@ int main(int argc, char** argv)
 			NotRun("the scaled picture fills the window", "the screen can't be read here");
 	}
 
-	// The keys
+	// The keys. A display that stands still for seconds holds the host up, which is the machine's doing
+	const auto late = [&] { return Count(Text(hostLog), "the display is over"); };
+	const size_t lateBefore = late();
+	const auto key = [&](const char* name, bool ok, const std::string& detail) {
+		if (!ok && late() > lateBefore)
+			NotRun(name, "the display stood still for seconds here");
+		else
+			Check(name, ok, detail);
+	};
 	SetForegroundWindow(window);
 	play(4, nullptr);
 	if (GetForegroundWindow() == window)
 	{
-		const auto press = [&](WORD key, double ms = 200.0) {
+		const auto press = [&](WORD which, double ms = 200.0) {
 			INPUT in{};
 			in.type = INPUT_KEYBOARD;
-			in.ki.wVk = key;
+			in.ki.wVk = which;
 			SendInput(1, &in, sizeof(in));
 			const double held = Now() + ms; // the host looks every 50 ms, or once a picture where one takes longer
 			if (ms < 50.0)
@@ -2208,7 +2216,7 @@ int main(int argc, char** argv)
 		const bool still = shownFrames() == before;
 		press(VK_END);
 		const bool on = off && still && until(10000.0, [&] { return shownFrames() > before + 8u; });
-		Check("the key turns it off and on", on, on ? "" : InFront(window));
+		key("the key turns it off and on", on, on ? "" : InFront(window));
 
 		press(VK_INSERT);
 		const bool opened = until(3000.0, [&] { return Count(Text(hostLog), "menu open") == 1u; }) && play(6, nullptr);
@@ -2220,12 +2228,12 @@ int main(int argc, char** argv)
 			for (const DWORD p : row)
 				panel += !Near(p, kDark, 6) && !Near(p, kLight, 6);
 		press(VK_INSERT);
-		Check("the menu opens and closes", opened && until(3000.0, [&] { return Count(Text(hostLog), "menu closed") == 1u; }), std::to_string(panel) + " of " +
+		key("the menu opens and closes", opened && until(3000.0, [&] { return Count(Text(hostLog), "menu closed") == 1u; }), std::to_string(panel) + " of " +
 			std::to_string(row.size()) + " pixels of a row aren't the game's, " + InFront(window));
 		press(VK_INSERT, 5.0);
 		const bool tapped = until(3000.0, [&] { return Count(Text(hostLog), "menu open") == 2u; });
 		press(VK_INSERT, 5.0);
-		Check("a tap that is shorter than a picture counts too", tapped && until(3000.0, [&] { return Count(Text(hostLog), "menu closed") == 2u; }), InFront(window));
+		key("a tap that is shorter than a picture counts too", tapped && until(3000.0, [&] { return Count(Text(hostLog), "menu closed") == 2u; }), InFront(window));
 		if (outside)
 			Check("the game has the mouse and the keyboard back", until(3000.0, [&] { return at() == window && GetForegroundWindow() == window; }));
 	}

@@ -404,18 +404,13 @@ private:
 		return settings;
 	}
 
-	bool Pressed(uint32_t key, bool& wasDown) const noexcept
+	// later: seconds since the last look
+	bool Pressed(uint32_t key, KeyWatch& watch, double later) const noexcept
 	{
 		if (key == 0u)
 			return false;
-		// The lowest bit: down since the last look, and up again. A look can be a slow picture later, and a tap is shorter than that
 		const SHORT state = GetAsyncKeyState(static_cast<int>(key));
-		const bool down = (state & 0x8000) != 0;
-		const bool pressed = !wasDown && (down || (state & 1) != 0);
-		wasDown = down;
-		if (!pressed)
-			return false;
-		return InFront(); // not what is typed into another window
+		return watch.Pressed((state & 0x8000) != 0, (state & 1) != 0, later) && InFront(); // not what is typed into another window
 	}
 
 	bool InFront() const noexcept
@@ -427,14 +422,17 @@ private:
 	void Keys() noexcept
 	{
 		const HostSettings s = Settings();
-		if (Pressed(s.toggleKey, toggleDown))
+		const int64_t look = Now();
+		const double later = keysAt != 0 ? static_cast<double>(look - keysAt) / static_cast<double>(TicksPerSecond()) : 0.0;
+		keysAt = look;
+		if (Pressed(s.toggleKey, toggleKey, later))
 			on = !on;
-		if (Pressed(s.latencyKey, latencyDown))
+		if (Pressed(s.latencyKey, latencyKey, later))
 			TestLatency();
 		const uint32_t times = block.menuAsked.load(std::memory_order_acquire);
 		const bool asked = times != menuAsked;
 		menuAsked = times;
-		if (!(Outside() ? asked : Pressed(s.menuKey, menuDown)))
+		if (!(Outside() ? asked : Pressed(s.menuKey, menuKey, later)))
 			return;
 		const bool open = !menuOpen;
 		menuOpen = open;
@@ -2237,7 +2235,9 @@ private:
 	mutable std::mutex settingsMutex;
 	HostSettings settings{}, saved{}; // the menu changes the first one, on the thread that shows
 	std::atomic<bool> on{ false }, menuOpen{ false }, failed{ false };
-	bool working = false, savedOn = false, limitStale = true, restart = true, toggleDown = false, menuDown = false, stopped = false;
+	bool working = false, savedOn = false, limitStale = true, restart = true, stopped = false;
+	KeyWatch toggleKey, latencyKey, menuKey;
+	int64_t keysAt = 0;
 	uint32_t menuAsked = 0u; // of the block's, answered
 	uint32_t multiplier = 0u; // of the next picture. 1: nothing is generated. 2 at a steady rate, where the number changes
 	uint32_t generation = 0u, failures = 0u;
@@ -2338,7 +2338,6 @@ private:
 	std::atomic<uint32_t> makeFrames{ 0u };
 	int64_t lastMoment = 0;
 	double unshown[2]{};
-	bool latencyDown = false;
 	std::atomic<bool> latencyOn{ false }, latencyQuit{ false };
 	std::atomic<int64_t> latencyUntil{ 0 };
 	std::thread latencyThread;
