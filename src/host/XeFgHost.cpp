@@ -850,7 +850,7 @@ struct HostPasses
 
 	std::mutex mutex; // an Execute at a time
 	ID3D12Device* device = nullptr; // that XeFG was given. Null: nothing is hooked
-	XmxPasses::Seen before;         // from before XeFG's last Init
+	XmxPasses::Seen before;         // from before XeFG made anything on it: a host can have the pipelines built ahead of Init
 	std::map<xefgd_handle_t, Network> networks;
 	bool logged = false;
 };
@@ -877,7 +877,6 @@ void RenewHostPasses(bool over) noexcept
 		if (network.passes)
 			DeferredDestroy::Add(std::shared_ptr<XmxPasses::Context>(std::move(network.passes)));
 	p.networks.clear();
-	p.before = XmxPasses::Count();
 	p.logged = false;
 	if (over && std::exchange(p.device, nullptr))
 		XmxPasses::ClearStatus();
@@ -952,6 +951,7 @@ void AttachHostPasses(ID3D12Device* device, HMODULE xefg, bool intel) noexcept
 	if (!XeFG::ExecuteAddress() || !ExecuteGuard::Install(XeFG::ExecuteAddress()) || (intel && !XmxPasses::Watch(device, xefg)))
 		return;
 	p.device = device;
+	p.before = XmxPasses::Count();
 	ExecuteGuard::SetHostAround(&ExecuteWithHostPasses);
 }
 
