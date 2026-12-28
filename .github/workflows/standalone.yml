@@ -90,7 +90,7 @@ jobs:
     name: Run on WARP ${{ matrix.part }}/4
     needs: windows
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -158,7 +158,8 @@ jobs:
           # The runner's display is no measure
           (Get-Content $bin\XeMFG-Standalone.ini) -replace '^LimitToDisplay=1', 'LimitToDisplay=0' | Set-Content $bin\XeMFG-Standalone.ini
           $total = 0
-          $parts = @(1..4 | ForEach-Object { , @(1..14 | ForEach-Object { , @(64, 'd3d9exinterface') }) })
+          $env:XEMFG_RACE = "$(${{ matrix.part }} - 1)"
+          $parts = @(1..4 | ForEach-Object { , @(1..36 | ForEach-Object { , @(64, 'd3d9exinterface') }) })
           foreach ($run in $parts[${{ matrix.part }} - 1]) {
             Remove-Item $bin\XeMFG-Standalone.starting -ErrorAction SilentlyContinue
             & "$bin\standalone_test$($run[0]).exe" $run[1] 8

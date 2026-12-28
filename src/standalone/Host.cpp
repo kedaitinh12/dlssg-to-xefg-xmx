@@ -1583,9 +1583,12 @@ private:
 			}
 			workList->Close();
 			const uint64_t done = ExecuteWork();
+			static const int trial = [] { wchar_t v[8]{}; GetEnvironmentVariableW(L"XEMFG_RACE", v, 8); return _wtoi(v); }();
 			if (i == 1u)
 			{
 				g.first = done;
+				if (trial == 3)
+					WaitWork(done, kGpuTimeoutMs);
 				workQueue->Signal(takenFence.Get(), number);
 			}
 			if (!ok)

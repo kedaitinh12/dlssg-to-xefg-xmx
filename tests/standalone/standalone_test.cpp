@@ -516,7 +516,9 @@ public:
 			device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
 			device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
 			device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
-			over(0.0f, 0.0f, 10.0f, 10.0f, 0xFF102030u, false); // the last thing of the scene
+			// The last thing of the scene: a corner whose color is the picture's number, 3 bits in each channel
+			const uint32_t n = drawn++;
+			over(0.0f, 0.0f, 14.0f, 14.0f, 0xFF101010u | (n & 7u) << 21 | (n >> 3 & 7u) << 13 | (n >> 6 & 7u) << 5, false);
 			over(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0x40FF0000u, true);
 			over(kInterface[0], kInterface[1], kInterface[2], kInterface[3], 0xC000FF00u, true);
 			device->EndScene();
@@ -550,6 +552,7 @@ private:
 		return p;
 	}
 	bool ex, overlay;
+	uint32_t drawn = 0u;
 	HWND window = nullptr;
 	ComPtr<IDirect3D9> parent;
 	ComPtr<IDirect3DDevice9> device;
@@ -1958,7 +1961,14 @@ int main(int argc, char** argv)
 				for (size_t p = 0; p < 16u; ++p)
 					for (size_t t = 0; t < 2u; ++t)
 						bar[t] += places[p][3u + t * 3u] > (kLight[1] + kDark[1]) / 2 ? '#' : '.';
-				std::printf("  the picture      %s\n  the other of it  %s, %d places differ\n", bar[0].c_str(), bar[1].c_str(), off);
+				// Its number, through the red tint of a quarter that lies over all of it
+				const auto number = [&](size_t t) {
+					const auto bits = [](double v) { return static_cast<int>(std::clamp(std::lround((v / 0.75 - 16.0) / 32.0), 0l, 7l)); };
+					return bits(places[0][2 + t] - 63.75) | bits(places[0][3 + t]) << 3 | bits(places[0][4 + t]) << 6;
+				};
+				const int apart = (number(3) - number(0) + 512) % 512;
+				std::printf("  the picture      %s\n  the other of it  %s, %d places differ. It is number %d, and the other %d: %d %s\n", bar[0].c_str(), bar[1].c_str(), off, number(0), number(3),
+					apart < 256 ? apart : 512 - apart, apart < 256 ? "later" : "earlier");
 			}
 			wrong += there != here || off != 0;
 		}

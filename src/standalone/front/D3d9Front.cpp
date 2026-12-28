@@ -455,6 +455,9 @@ private:
 			return false;
 		if (hr != S_OK)
 			return true;
+		static const int trial = [] { wchar_t v[8]{}; GetEnvironmentVariableW(L"XEMFG_RACE", v, 8); return _wtoi(v); }();
+		if (trial == 1)
+			Sleep(15);
 		if (job.without && !readsWithout[job.i])
 			bridge.CopyWithout(thereWithout[job.i].Get(), job.slot);
 		else if (D3DLOCKED_RECT r{}; job.without && SUCCEEDED(readsWithout[job.i]->LockRect(&r, nullptr, D3DLOCK_READONLY)))
@@ -465,6 +468,8 @@ private:
 		if (!reads[job.i])
 		{
 			bridge.Copy(there[job.i].Get(), job.slot, job.number);
+			if (trial == 2)
+				bridge.Drawn(job.number, 1000u);
 			return true;
 		}
 		D3DLOCKED_RECT r{};
