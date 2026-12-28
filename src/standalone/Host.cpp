@@ -985,7 +985,7 @@ private:
 	ID3D12Resource* TakeHudless(const SceneFrame& scene, uint32_t slot) noexcept
 	{
 		// The front of an API without a scene feed has it in a slot of its own
-		const bool beside = withouts[slot] && block.pictureWithout[slot].load(std::memory_order_relaxed) != 0u;
+		const bool beside = withoutThere;
 		ID3D12Resource* const from = beside ? withouts[slot].Get() : (scene.flags & kSceneHudless) != 0u ? sceneHudless[slot].Get() : nullptr;
 		const DXGI_FORMAT read = beside ? readFormat : hudlessRead;
 		if (!from || hudlessFailed || WorkFormat(read) != workFormat)
@@ -1285,6 +1285,9 @@ private:
 		const bool first = restart || pictures == 0u;
 		const double sinceLast = lastAt != 0 && at > lastAt ? static_cast<double>(at - lastAt) * 1000.0 / static_cast<double>(TicksPerSecond()) : 0.0;
 		const SceneFrame scene = SceneOf(number, slot, first);
+		// Asked once, while the slot is certainly this picture's: when nothing else is in it, Compare() gives it back, and what the front says of it then
+		// is about a picture of three later
+		withoutThere = withouts[slot] && block.pictureWithout[slot].load(std::memory_order_relaxed) != 0u;
 
 		// The picture out of its slot, which is free again when this is done
 		if (!Begin(g, 0u))
@@ -1307,7 +1310,7 @@ private:
 		{
 			bool same = false;
 			compared = repeats.Looks() && keptAt == pictures;
-			const bool more = scene.flags != 0u || block.pictureWithout[slot].load(std::memory_order_relaxed) != 0u;
+			const bool more = scene.flags != 0u || withoutThere;
 			if (compared && !Compare(g, number, more, same))
 				return;
 			// Frame Warp turns a view that stands still, too: only what the game shows more often than once all the time is left out with it
@@ -2271,7 +2274,7 @@ private:
 	bool depthFlat = true; // nothing but one value in it
 	ComPtr<ID3D12Resource> sceneDepth[kSlots], sceneMotion[kSlots], sceneHudless[kSlots], hudless;
 	DXGI_FORMAT hudlessRead = DXGI_FORMAT_UNKNOWN;
-	bool hudlessFailed = false, saidWithout = false;
+	bool hudlessFailed = false, saidWithout = false, withoutThere = false; // the last: with the picture that is worked on
 	ComPtr<ID3D12Fence> sceneFence;
 	uint32_t sceneGeneration = 0u, sceneWidth = 0u, sceneHeight = 0u, sceneKind = 0u, sceneChanges = 0u;
 	OpticalFlowDx12 flow;
