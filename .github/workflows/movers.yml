@@ -2,13 +2,13 @@
 name: Motion without vectors
 on:
   push:
-    branches: ["test/movers"]
+    branches: ["test/movers", "test/movers-unlocker"]
 permissions:
   contents: read
 jobs:
   ours:
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5

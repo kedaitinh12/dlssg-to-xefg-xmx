@@ -2,6 +2,7 @@
 // Motion vectors and depth for the generator, at half the picture's size, from the game's own textures (front/Scene.h). Where the game has no
 // motion vectors they are the camera's where that explains the picture, and the optical flow's where it doesn't, for what moves by itself. Without
 // the camera they are the flow's, as in Motion.hlsl. In the depth that goes out 1 is near.
+// With Movers.h it runs twice: it makes the motion that the search for what moves by itself starts from, and takes what that has found for the game's.
 Texture2D<float4> Flow : register(t0);
 Texture2D<float> Depth : register(t1);
 Texture2D<float2> Vectors : register(t2);
@@ -20,7 +21,7 @@ cbuffer Constants : register(b0)
     row_major float4x4 clipToPrevClip;
 };
 
-static const uint kFlow = 1, kDepth = 2, kVectors = 4, kReversed = 8, kCamera = 16, kBefore = 32;
+static const uint kFlow = 1, kDepth = 2, kVectors = 4, kReversed = 8, kCamera = 16, kBefore = 32, kHalves = 64;
 
 // How much a small window changes when the picture before is moved by v, in half pixels of the picture
 float Change(int2 id, float2 v)
@@ -96,7 +97,9 @@ void main(uint2 id : SV_DispatchThreadID)
             {
                 expected = (before.xy / before.w - clip) * float2(0.5, -0.5) * float2(size) * 2.0;
                 // The camera's is exact, and right for what was hidden a picture ago, too. The flow only has the word where it's clearly better
-                if ((flags & kFlow) != 0 && all(isfinite(expected)))
+                if ((flags & kFlow) == 0)
+                    v = expected;
+                else if (all(isfinite(expected)))
                 {
                     const float2 change = ChangeOfSurface(int2(id), expected * 0.5, v * 0.5);
                     if (change.x <= change.y * 1.25 + 0.5 / 255.0)
@@ -116,6 +119,8 @@ void main(uint2 id : SV_DispatchThreadID)
             }
         }
     }
+    if ((flags & kHalves) != 0) // in pixels of this size
+        v *= 0.5;
     Motion[id] = all(isfinite(v)) ? v : float2(0.0, 0.0);
     Near[id] = near;
 }

@@ -1,6 +1,7 @@
 // A measurement: the motion that the standalone gives a generator when a game has depth and a camera but no motion vectors, against a made scene whose
 // motion is known (MFG-Unlocker's tests/scene_feed/truth_scene.h, MIT)
 #include "../../third_party/optical_f5low/OpticalFlow_Dx12.h"
+#include "../../src/standalone/Movers.h"
 #include "truth_scene.h"
 #include <d3d12.h>
 #include <d3dcompiler.h>
@@ -81,7 +82,7 @@ float At(const std::vector<float>& t, float x, float y) // in texels, from the f
 	const int i = (std::min)(int(x), int(W) - 2), j = (std::min)(int(y), int(H) - 2); const float u = x - i, v = y - j; const float* p = &t[size_t(j) * W + i];
 	return (p[0] * (1 - u) + p[1] * u) * (1 - v) + (p[W] * (1 - u) + p[W + 1] * u) * v;
 }
-struct Pair { const Half2 *now, *before; const Field *flow, *camera, *made; const truth::Frame* f; };
+struct Pair { const Half2 *now, *before; const Field *flow, *camera; const truth::Frame* f; };
 // How much a window changes when the picture before is moved by v (pixels of the picture). own: only what is as near as the middle counts
 float Change(const Pair& p, int x, int y, V v, int r, bool own, bool light)
 {
@@ -117,49 +118,89 @@ LONG WINAPI Crashed(EXCEPTION_POINTERS* e)
 		static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(e->ExceptionRecord->ExceptionAddress) - reinterpret_cast<uintptr_t>(in)), gAt);
 	return EXCEPTION_EXECUTE_HANDLER;
 }
+ComPtr<ID3DBlob> Compile(const wchar_t* file, const char* entry, UINT flags)
+{
+	ComPtr<ID3DBlob> code, says;
+	if (FAILED(D3DCompileFromFile(file, nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3 | flags, 0, &code, &says)))
+	{
+		std::printf("%s: %s\n", entry, says ? static_cast<const char*>(says->GetBufferPointer()) : "no shader"); std::exit(1);
+	}
+	return code;
+}
+enum : uint32_t { kFlow = 1u, kDepth = 2u, kVectors = 4u, kReversed = 8u, kCamera = 16u, kBefore = 32u, kHalves = 64u }; // SceneMotion.hlsl's
 // src/standalone/shaders/SceneMotion.hlsl as the host runs it for a game with depth and a camera, but without motion vectors
 struct SceneMotion
 {
-	ComPtr<ID3D12RootSignature> root; ComPtr<ID3D12PipelineState> pso; ComPtr<ID3D12DescriptorHeap> heap; ComPtr<ID3D12Resource> motion, near_, down;
+	ComPtr<ID3D12RootSignature> root; ComPtr<ID3D12PipelineState> pso; ComPtr<ID3D12DescriptorHeap> heap; uint32_t run = 0;
 	void Start(Gpu& g, const wchar_t* file)
 	{
-		ComPtr<ID3DBlob> code, says, blob;
-		if (FAILED(D3DCompileFromFile(file, nullptr, nullptr, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &says))) { std::printf("%s\n", says ? static_cast<const char*>(says->GetBufferPointer()) : "no shader"); std::exit(1); }
-		D3D12_DESCRIPTOR_RANGE r[2] = { { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 5, 0, 0, 0 }, { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, 5 } };
-		D3D12_ROOT_PARAMETER p[2]{}; p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; p[0].Constants = { 0, 0, 24 };
-		p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; p[1].DescriptorTable = { 2, r };
-		D3D12_STATIC_SAMPLER_DESC s{}; s.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT; s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP; s.MaxLOD = 1000;
-		D3D12_ROOT_SIGNATURE_DESC d{ 2, p, 1, &s, D3D12_ROOT_SIGNATURE_FLAG_NONE };
-		OK(D3D12SerializeRootSignature(&d, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr)); OK(g.device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
+		const auto code = Compile(file, "main", 0);
+		OK(xemfg_standalone::MakeRootSignature(g.device.Get(), 24, 5, 2, root));
 		D3D12_COMPUTE_PIPELINE_STATE_DESC c{}; c.pRootSignature = root.Get(); c.CS = { code->GetBufferPointer(), code->GetBufferSize() }; OK(g.device->CreateComputePipelineState(&c, IID_PPV_ARGS(&pso)));
-		D3D12_DESCRIPTOR_HEAP_DESC h{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 7, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE }; OK(g.device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&heap)));
-		motion = g.Make(D3D12_HEAP_TYPE_DEFAULT, DXGI_FORMAT_R16G16_FLOAT, W, H, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-		near_ = g.Make(D3D12_HEAP_TYPE_DEFAULT, DXGI_FORMAT_R32_FLOAT, W, H, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-		down = g.Make(D3D12_HEAP_TYPE_READBACK, DXGI_FORMAT_UNKNOWN, W * 4 * H, 1, D3D12_RESOURCE_STATE_COPY_DEST);
+		D3D12_DESCRIPTOR_HEAP_DESC h{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 7 * 16, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE }; OK(g.device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&heap)));
 	}
-	void Record(Gpu& g, OpticalFlowDx12& flow, ID3D12Resource* depth, const float cam[11])
+	// Both outputs are written from kRead, and are there again after it
+	void Record(Gpu& g, OpticalFlowDx12& flow, uint32_t flags, ID3D12Resource* depth, ID3D12Resource* vectors, uint32_t sceneW, uint32_t sceneH, float toPicture, const float (&camera)[16],
+		ID3D12Resource* motion, ID3D12Resource* near_)
 	{
-		struct { uint32_t size[2], scene[2]; float toPicture[2]; uint32_t flags, unused; float m[16]; } c{ { W, H }, { kWidth, kHeight }, {}, 1u | 2u | 8u | 16u | 32u, 0u,
-			{ cam[0], cam[4], 0, cam[8], cam[1], cam[5], 0, cam[9], cam[2], cam[6], 0, cam[10], cam[3], cam[7], 0, 1 } };
-		ID3D12Resource* const in[5] = { flow.Flow(), depth, nullptr, flow.LumaOfLastFrame(), flow.LumaOfFrameBefore() };
+		struct { uint32_t size[2], scene[2]; float toPicture[2]; uint32_t flags, unused; float m[16]; } c{ { W, H }, { sceneW, sceneH }, { toPicture, toPicture }, flags, 0u, {} };
+		std::memcpy(c.m, camera, sizeof(c.m));
+		ID3D12Resource* const in[5] = { flow.Flow(), depth, vectors, flow.LumaOfLastFrame(), flow.LumaOfFrameBefore() };
 		const DXGI_FORMAT f[5] = { DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT };
-		auto at = heap->GetCPUDescriptorHandleForHeapStart(); const UINT step = g.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+		const UINT step = g.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV), first = run++ % 16 * 7 * step;
+		auto at = heap->GetCPUDescriptorHandleForHeapStart(); at.ptr += first;
 		for (int i = 0; i < 5; ++i, at.ptr += step)
 		{
 			D3D12_SHADER_RESOURCE_VIEW_DESC v{}; v.Format = f[i]; v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; v.Texture2D.MipLevels = 1;
 			g.device->CreateShaderResourceView(in[i], &v, at);
 		}
-		g.device->CreateUnorderedAccessView(motion.Get(), nullptr, nullptr, at); at.ptr += step; g.device->CreateUnorderedAccessView(near_.Get(), nullptr, nullptr, at);
+		g.device->CreateUnorderedAccessView(motion, nullptr, nullptr, at); at.ptr += step; g.device->CreateUnorderedAccessView(near_, nullptr, nullptr, at);
 		ID3D12DescriptorHeap* heaps[] = { heap.Get() }; g.list->SetDescriptorHeaps(1, heaps); g.list->SetComputeRootSignature(root.Get()); g.list->SetPipelineState(pso.Get());
-		g.list->SetComputeRoot32BitConstants(0, 24, &c, 0); g.list->SetComputeRootDescriptorTable(1, heap->GetGPUDescriptorHandleForHeapStart()); g.list->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
-		g.Move(motion.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-		const auto to = Buf(down.Get(), DXGI_FORMAT_R16G16_FLOAT, W, H, W * 4), from = Tex(motion.Get()); g.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-		g.Move(motion.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		auto table = heap->GetGPUDescriptorHandleForHeapStart(); table.ptr += first;
+		g.Move(motion, kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); g.Move(near_, kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		g.list->SetComputeRoot32BitConstants(0, 24, &c, 0); g.list->SetComputeRootDescriptorTable(1, table); g.list->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
+		g.Move(motion, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead); g.Move(near_, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead);
 	}
-	void Read(Field& out)
+};
+// One way from the pictures to the motion: that shader alone, or with the search for what moves by itself (src/standalone/Movers.h) between its two runs
+struct Made
+{
+	const char* name; uint32_t start; bool search, camera; // start: the flags of its first run beside the depth's
+	ComPtr<ID3D12Resource> motion, near_, down; Field field = Field(W * H); xemfg_standalone::Movers movers; uint64_t last = 0;
+	void Start(Gpu& g, const D3D12_SHADER_BYTECODE* codes)
+	{
+		motion = g.Make(D3D12_HEAP_TYPE_DEFAULT, DXGI_FORMAT_R16G16_FLOAT, W, H, kRead, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+		near_ = g.Make(D3D12_HEAP_TYPE_DEFAULT, DXGI_FORMAT_R32_FLOAT, W, H, kRead, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+		down = g.Make(D3D12_HEAP_TYPE_READBACK, DXGI_FORMAT_UNKNOWN, W * 4 * H, 1, D3D12_RESOURCE_STATE_COPY_DEST);
+		if (search) movers.Offer(g.device.Get(), 1, codes);
+	}
+	void Record(Gpu& g, SceneMotion& shader, OpticalFlowDx12& flow, ID3D12Resource* depth, const float (&m)[16], uint64_t number)
+	{
+		constexpr uint32_t scene = kDepth | kReversed;
+		if (!search)
+			shader.Record(g, flow, scene | kBefore | start, depth, nullptr, kWidth, kHeight, 0, m, motion.Get(), near_.Get());
+		else
+		{
+			while (!movers.Ensure(W, H))
+			{
+				if (movers.Failed()) { std::printf("%s: the search can't be made\n", name); std::exit(1); }
+				Sleep(20);
+			}
+			shader.Record(g, flow, scene | kHalves | start, depth, nullptr, kWidth, kHeight, 0, m, movers.Motion(), movers.Near());
+			float model[11];
+			if (!xemfg_standalone::CameraModel(m, true, model)) { std::printf("no camera\n"); std::exit(1); }
+			movers.Record(g.list.Get(), 0, number, last + 1 == number, flow.LumaOfLastFrame(), camera ? &model : nullptr);
+			last = number;
+			shader.Record(g, flow, scene | kBefore | kVectors, movers.Near(), movers.Motion(), W, H, 2, m, motion.Get(), near_.Get());
+		}
+		g.Move(motion.Get(), kRead, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		const auto to = Buf(down.Get(), DXGI_FORMAT_R16G16_FLOAT, W, H, W * 4), from = Tex(motion.Get()); g.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+		g.Move(motion.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kRead);
+	}
+	void Read()
 	{
 		const uint16_t* m = nullptr; OK(down->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint16_t**>(&m))));
-		for (size_t i = 0; i < out.size(); ++i) out[i] = { Half(m[i * 2]), Half(m[i * 2 + 1]) };
+		for (size_t i = 0; i < field.size(); ++i) field[i] = { Half(m[i * 2]), Half(m[i * 2 + 1]) };
 		down->Unmap(0, nullptr);
 	}
 };
@@ -172,6 +213,14 @@ int main()
 	OpticalFlowDx12 flow;
 	gAt = "the flow's start"; if (!flow.Init(g.device.Get())) { std::printf("flow: %s\n", flow.Error().c_str()); return 1; }
 	SceneMotion shader; shader.Start(g, L"src\\standalone\\shaders\\SceneMotion.hlsl");
+	gAt = "the search's shaders";
+	using scene_feed::movers::Stage;
+	ComPtr<ID3DBlob> blobs[Stage::kCodes]; D3D12_SHADER_BYTECODE codes[Stage::kCodes]{};
+	truth::InRows(Stage::kCodes, [&](uint32_t i) { blobs[i] = Compile(L"third_party\\scene_feed\\scene_feed\\shaders\\movers.hlsl", Stage::kEntries[i], D3DCOMPILE_IEEE_STRICTNESS); });
+	for (uint32_t i = 0; i < Stage::kCodes; ++i) codes[i] = { blobs[i]->GetBufferPointer(), blobs[i]->GetBufferSize() };
+	Made made[] = { { "the shader", kFlow | kCamera, false, true }, { "search from the camera", kCamera, true, true }, { "search from the shader", kFlow | kCamera, true, true },
+		{ "search from flow alone", kFlow, true, false } };
+	for (Made& way : made) way.Start(g, codes);
 	const UINT pitch = (kWidth * 4 + 255) & ~255u, back = (W * 8 + 255) & ~255u;
 	const auto picture = g.Make(D3D12_HEAP_TYPE_DEFAULT, DXGI_FORMAT_R8G8B8A8_UNORM, kWidth, kHeight, kRead), depth = g.Make(D3D12_HEAP_TYPE_DEFAULT, DXGI_FORMAT_R32_FLOAT, kWidth, kHeight, kRead);
 	const auto up = g.Make(D3D12_HEAP_TYPE_UPLOAD, DXGI_FORMAT_UNKNOWN, pitch * kHeight * 2, 1, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -181,7 +230,7 @@ int main()
 
 	struct Way { std::string name; std::function<V(const Pair&, int, int)> pick; Tallies t; };
 	std::vector<Way> ways;
-	ways.push_back({ "the shader", [](const Pair& p, int x, int y) { return (*p.made)[size_t(y) * W + x]; } });
+	for (const Made& way : made) ways.push_back({ way.name, [&way](const Pair&, int x, int y) { return way.field[size_t(y) * W + x]; } });
 	ways.push_back({ "flow", [](const Pair& p, int x, int y) { return (*p.flow)[size_t(y) * W + x]; } });
 	ways.push_back({ "camera", [](const Pair& p, int x, int y) { return (*p.camera)[size_t(y) * W + x]; } });
 	for (const int r : { 2 }) for (const bool own : { true }) for (const float more : { 0.5f })
@@ -197,7 +246,7 @@ int main()
 		const float tx = p.f->MotionX(at), ty = p.f->MotionY(at); return std::hypot(f.x - tx, f.y - ty) < std::hypot(c.x - tx, c.y - ty) ? f : c; } });
 
 	Half2 before;
-	Field found(W * H), camera(W * H), made(W * H);
+	Field found(W * H), camera(W * H);
 	for (uint32_t frame = 1; frame <= 88; ++frame)
 	{
 		const truth::Frame& now = scene.At(frame);
@@ -218,7 +267,9 @@ int main()
 			g.Move(flow.Flow(), kShown, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			to = Buf(down.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, W, H, back); from = Tex(flow.Flow()); g.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
 			g.Move(flow.Flow(), D3D12_RESOURCE_STATE_COPY_SOURCE, kShown);
-			shader.Record(g, flow, depth.Get(), now.camera);
+			const float* const k = now.camera;
+			const float m[16] = { k[0], k[4], 0, k[8], k[1], k[5], 0, k[9], k[2], k[6], 0, k[10], k[3], k[7], 0, 1 };
+			for (Made& way : made) way.Record(g, shader, flow, depth.Get(), m, frame);
 		}
 		gAt = "the GPU's work"; g.Run(); gAt = "the comparison";
 		Half2 half = Reduce(now);
@@ -234,8 +285,8 @@ int main()
 				camera[size_t(y) * W + x] = { float(cx), float(cy) };
 			}
 			down->Unmap(0, nullptr);
-			shader.Read(made);
-			const Pair pair{ &half, &before, &found, &camera, &made, &now };
+			for (Made& way : made) way.Read();
+			const Pair pair{ &half, &before, &found, &camera, &now };
 			for (Way& way : ways)
 			{
 				Field out(W * H);
