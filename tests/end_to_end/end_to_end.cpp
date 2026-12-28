@@ -3,7 +3,7 @@
 // This mod's dll with Intel's libxess_fg.dll, called as Streamline calls it, on a software renderer: Windows' for D3D12, Mesa's for Vulkan. The game
 // is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
-//   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-upscaled] [-frames 1]
+//   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
 //              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
 //              [-debug] [-gbv] [-turn 0,-6] [-shadow] [-addon] [-card] [-time 6]
 //
@@ -16,6 +16,7 @@
 // -save      the frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
 // -better    fails unless they are nearer to the real ones than this: everywhere, near the interface, around the disc
 // -uint      the depth is a texture of integers that are the bits of its floats. Direct3D
+// -typeless  the game's textures have formats without a type, which no view can have. Direct3D
 // -upscaled  the depth is of half the output's size whatever the motion vectors are, as with an upscaler and vectors of the output's size
 // -menu      all that the menu says
 // -alpha     how much of a pixel the interface covers is in the frame's alpha, as some engines leave it. Without, it's opaque
@@ -147,7 +148,7 @@ int main(int argc, char** argv)
 	std::string dll, save, against;
 	std::vector<std::string> statuses;
 	Scene scene;
-	bool full = false, eight = false, normal = false, integers = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
+	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
 	uint32_t frames = 1u, settle = 60u, before = 10u;
 	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[4] = { -1.0, -1.0, -1.0, -1.0 };
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
@@ -169,6 +170,7 @@ int main(int argc, char** argv)
 		else if (a == "-bits") eight = std::string(next()) == "8";
 		else if (a == "-depth") normal = std::string(next()) == "normal";
 		else if (a == "-uint") integers = true;
+		else if (a == "-typeless") typeless = true;
 		else if (a == "-upscaled") upscaled = true;
 		else if (a == "-frames") frames = static_cast<uint32_t>(std::clamp(std::atoi(next()), 1, 3));
 		else if (a == "-hudless") hudless = true;
@@ -206,7 +208,7 @@ int main(int argc, char** argv)
 #ifdef END_TO_END_VULKAN
 	if (vulkan) made = std::make_unique<Vulkan>(listen);
 #endif
-	if (!vulkan) made = std::make_unique<Direct3D>(listen, gpuBased, addon, card);
+	if (!vulkan) made = std::make_unique<Direct3D>(listen, gpuBased, addon, card, typeless);
 	if (!made) { std::printf("FAIL: built without Vulkan\n"); return 2; }
 	Gpu& gpu = *made;
 	const HMODULE mod = gpu.Start(dll.c_str(), [&](HMODULE module) {

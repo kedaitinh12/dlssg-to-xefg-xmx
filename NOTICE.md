@@ -183,6 +183,8 @@ Fork arithmetic modifications in W1c (only two locations):
   `tools/BuildXeFgDp4aVulkan.py`) are those of **Valarck's dlssg-to-xefg** (v19.1, commit `cab25e8`: `build_aco.py` and `build_aco_unet.py`, GPL-3.0).
 - `src/MfgPort/Dp4aShaders/src/PortUNetUp16.comp`, the U-Net's upsample in 16-bit lanes on Vulkan, is derived from `AcoUp.comp` of
   **Valarck's dlssg-to-xefg** (v20, GPL-3.0).
+- `StoredFormat` in `src/FrameGenerator.cpp` (a copy of a game's texture always has a format that a view can have) is from **dlssg-to-xefg** by
+  **FakeMichau** (commit `39dcd73`, GPL-3.0).
 
 ### The U-Net at a part of its size (Delta-FG)
 - `src/MfgPort/Dp4aShaders/src/PortUNetDown.hlsl` and `PortUNetUpscale.hlsl`, the order of the passes around them in

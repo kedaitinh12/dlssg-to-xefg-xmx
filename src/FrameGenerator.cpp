@@ -1091,6 +1091,21 @@ static ComPtr<ID3D12Resource> CreateTexture(ID3D12Device* device, D3D12_RESOURCE
 	return texture;
 }
 
+// The format of a color's or motion vectors' copy, which XeFG and the mod's own passes read through a view of its format (FakeMichau's dlssg-to-xefg):
+// - a view of a typeless one isn't valid, and Windows removes the device for that (887A0001);
+// - an sRGB one would give XeFG linear values, which it writes to its UNORM outputs as they are: darker generated frames.
+static DXGI_FORMAT StoredFormat(DXGI_FORMAT format) noexcept
+{
+	switch (format)
+	{
+	case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+	case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+		return DXGI_FORMAT_B8G8R8X8_UNORM;
+	default:
+		return TypedFormat(format);
+	}
+}
+
 // Depth copies become plain color textures where the format allows, anything can read those through SRVs
 static void MakeReadableDepth(D3D12_RESOURCE_DESC& desc)
 {
@@ -1352,6 +1367,8 @@ static bool PrepareCapture(ID3D12Device* device, ID3D12GraphicsCommandList* cmdL
 
 	if (isDepth)
 		MakeReadableDepth(desc);
+	else
+		desc.Format = StoredFormat(desc.Format);
 
 	if (copy)
 	{

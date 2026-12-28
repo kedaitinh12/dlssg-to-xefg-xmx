@@ -1527,6 +1527,7 @@ jobs:
             Run "XeFG alone, all three networks by the kernels of DP4A Performance" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-status", "Faster networks for the XMX model | on", "-against", "e2e\alone.bin", "-atmost", "0", "0")
             Remove-Item env:XEFG_NETWORK_PORT_BACKEND
             Run "XeFG alone, with a depth of integers" ("-set", "HudTierMode=5", "-uint", "-against", "e2e\alone.bin", "-atmost", "0", "0")
+            Run "XeFG alone, with textures without a type" ("-set", "HudTierMode=5", "-typeless", "-against", "e2e\alone.bin", "-atmost", "0", "0")
             Run "XeFG alone, with a ReShade add-on's constants behind each root signature" ("-set", "HudTierMode=5", "-addon", "-against", "e2e\alone.bin", "-atmost", "0", "0")
             Run "The depth of half the vectors' size" ("-set", "HudTierMode=5", "-motion", "full", "-upscaled", "-save", "e2e\half.bin")
             Run "The same with a depth of integers" ("-set", "HudTierMode=5", "-motion", "full", "-upscaled", "-uint", "-against", "e2e\half.bin", "-atmost", "0", "0")
