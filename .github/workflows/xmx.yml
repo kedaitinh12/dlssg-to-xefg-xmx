@@ -1,0 +1,41 @@
+# src/xmx on WARP. XeFG's XMX network needs an Intel card: something of the test's own records what XeFG records there (tests/xmx/xmx_passes_test.cpp)
+name: XMX passes
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - 'src/xmx/**'
+      - 'tests/xmx/**'
+      - 'src/VtableHooks.h'
+      - '.github/workflows/xmx.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: xmx-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  passes:
+    name: The passes on WARP
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: A newer WARP
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip -MaximumRetryCount 12 -RetryIntervalSec 15
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          New-Item -ItemType Directory -Force t | Out-Null
+          Copy-Item "$dir\build\native\bin\x64\d3d10warp.dll" t
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul
+          cl /nologo /std:c++20 /O2 /W3 /EHsc /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE /I src /Fo:t\ tests\xmx\xmx_passes_test.cpp src\xmx\XmxPasses.cpp /Fe:t\xmx.exe /link d3d12.lib dxgi.lib d3dcompiler.lib user32.lib || exit /b 1
+      - name: Run
+        shell: cmd
+        run: t\xmx.exe

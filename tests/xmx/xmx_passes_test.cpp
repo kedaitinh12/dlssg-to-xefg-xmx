@@ -3,8 +3,6 @@
 // src/xmx/XmxPasses.cpp by itself, on WARP with D3D12's debug layer. XeFG's XMX network needs an Intel card, so a stand-in records what XeFG records: the
 // passes of its flow nets, the splat, the stem and the blend, with the same constants, tables, views and barriers. The scene is one surface that moves by
 // the same way everywhere, so that every generated picture is known: the first real one, moved by the frame's part of the way.
-//
-//   xmx_passes_test.exe [folder of d3d10warp.dll]
 #include "../../src/xmx/XmxPasses.h"
 #include "../../src/xmx/XeFGSplatPaddedCm.h"
 #include "../../src/Log.h"
@@ -647,11 +645,9 @@ void Run(Bench& bench, const Setup& setup)
 }
 } // namespace
 
-int main(int argc, char** argv)
+int main()
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
-	if (argc > 1)
-		LoadLibraryA((std::string(argv[1]) + "\\d3d10warp.dll").c_str());
 	Bench bench;
 	bench.Open();
 	D3D12_FEATURE_DATA_D3D12_OPTIONS4 options{};
