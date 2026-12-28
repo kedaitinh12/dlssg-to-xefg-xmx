@@ -217,6 +217,11 @@ HRESULT Device::Init(const DeviceDesc& desc)
     properties_ = properties.properties;
     driverId_ = static_cast<uint32_t>(driverProps.driverID);
     dot4x8SignedAccel_ = (dotProps.integerDotProduct4x8BitPackedSignedAccelerated == VK_TRUE);
+    if (properties_.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+        wchar_t test[4]{};
+        if (GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS_TEST", test, 4u) == 1u && (test[0] == L'1' || test[0] == L'2'))
+            dotKernelTest_ = static_cast<uint32_t>(test[0] - L'0');
+    }
     subgroupSizeControlEnabled_ = desc.subgroupSizeControlEnabled;
     computeFullSubgroupsEnabled_ = desc.computeFullSubgroupsEnabled;
     shaderInt16Enabled_ = desc.shaderInt16Enabled;
@@ -2397,12 +2402,12 @@ void Device::InitDotSupportAndSelfTest(VkQueue selfTestQueue)
 {
     VulkanDp4aPolicy::VulkanDotSupportInput in{};
     in.hasDevice = true;
-    in.dot4x8SignedAccelerated = dot4x8SignedAccel_;
+    in.dot4x8SignedAccelerated = dot4x8SignedAccel_ || dotKernelTest_ != 0u;
     in.subgroupSizeControl = subgroupSizeControlEnabled_;
     in.computeFullSubgroups = computeFullSubgroupsEnabled_;
     in.requiredSubgroupComputeStage = (subgroupSizeProps_.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
     in.minSubgroupSize = subgroupSizeProps_.minSubgroupSize;
-    in.maxSubgroupSize = subgroupSizeProps_.maxSubgroupSize;
+    in.maxSubgroupSize = dotKernelTest_ != 0u ? (std::max)(subgroupSizeProps_.maxSubgroupSize, 32u) : subgroupSizeProps_.maxSubgroupSize;
     in.vendorId = properties_.vendorID;
     in.deviceId = properties_.deviceID;
     in.amdArch = VulkanPolicy::ClassifyAmdArch(properties_.vendorID, properties_.deviceID, properties_.deviceName, false);
@@ -3173,19 +3178,10 @@ FastNetworksStats Device::GetFastNetworksStats() const noexcept
     return { fastNetworksLastActive_, fastNetworksLastReason_ };
 }
 
+// The faster kernels run only after the usual ones gave the same bytes, so both are there then
 bool Device::AreFastNetworksReadyForMeasure() const noexcept
 {
-    if (!programs_.FastDotTables().valid || !programs_.DotTables().valid)
-        return false;
-    const auto& n = programs_.DotTables();
-    const auto& f = programs_.FastDotTables();
-    const char* names[12] = {
-        n.conv[0][0][1].variant.c_str(), n.conv[0][2][1].variant.c_str(), n.conv[0][3][1].variant.c_str(),
-        n.unet[0][1][7].variant.c_str(), n.unet[0][1][9].variant.c_str(), n.unet[0][1][11].variant.c_str(),
-        f.conv[0][0][1].variant.c_str(), f.conv[0][2][1].variant.c_str(), f.conv[0][3][1].variant.c_str(),
-        f.unet[0][1][7].variant.c_str(), f.unet[0][1][9].variant.c_str(), f.unet[0][1][11].variant.c_str(),
-    };
-    return xefg_dp4a_port::AreVulkanVariantsReady(names, 12u);
+    return programs_.FastDotTables().valid && programs_.DotTables().valid && xefg_dp4a_port::GetVulkanFastKernels() != xefg_dp4a_port::VulkanFastKernels::Compared;
 }
 
 void SetFastNetworksEnabled(ID3D12Device* device, bool on) noexcept

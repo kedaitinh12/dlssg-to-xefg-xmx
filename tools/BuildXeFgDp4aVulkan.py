@@ -123,6 +123,20 @@ ACO_UNET = {
 # The upsample between two buffers, two bytes at a time (Valarck's v20)
 ACO_UP = "AcoUNetUp"
 UP_RS = "RootConstants(num32BitConstants=12, b0), UAV(u1), UAV(u2), UAV(u0)"
+# What a layer wrote, summed up: the faster kernels are compared with the usual ones as they run (PortTensorSums.comp)
+ACO_SUMS = (("AcoTensorSums", 0, "RootConstants(num32BitConstants=12, b0), UAV(u1), UAV(u0)"),
+            ("AcoTextureSums", 1, "RootConstants(num32BitConstants=12, b0), UAV(u0), DescriptorTable(UAV(u3))"))
+# The layers with fewer products (PortUNetProducts.comp), in the shapes that Valarck's build_aco_unet.py (v20.1) has for RADV on RDNA 2:
+# name, layer, threads, pixels tall per thread, and what the driver does with a thread's rows. The last layer has a second one, for small
+# pictures: its rows in a loop take fewer registers. src/MfgPort/UNetProducts.h puts XeFG's weights in once it runs
+PRODUCT_MARK, PRODUCT_ZERO = 0x5E000000, 0x5D000000  # its kMark and kZero
+UNROLL, LOOP = 1, 2  # OpLoopMerge's
+ACO_PRODUCTS = (
+    ("AcoProducts0", 0, 32, 1, UNROLL), ("AcoProducts1", 1, 32, 1, UNROLL), ("AcoProducts2", 2, 32, 1, LOOP),
+    ("AcoProducts7", 7, 128, 1, UNROLL), ("AcoProducts9", 9, 64, 2, LOOP), ("AcoProducts10", 10, 64, 2, UNROLL),
+    ("AcoProducts11", 11, 128, 2, UNROLL),
+)
+ACO_PRODUCT_ROWS = ("AcoProductsRows11", 11, 128, 2, LOOP)
 
 
 def aco_conv_source(text: str, channels: int, channels_first: bool) -> str:
@@ -164,7 +178,60 @@ def aco_variants() -> tuple[list[dict[str, object]], list[dict[str, object]]]:
             unet.append({"variant": name, "layer": layer_idx, **meta})
         sizes.append({"size": size_name, "conv": conv, "unet": unet})
     jobs[ACO_UP] = {"name": ACO_UP, "source": "PortUNetUp16.comp", "defines": [], "lanes": 32, "root_signature": UP_RS}
+    for name, texture, root_signature in ACO_SUMS:
+        jobs[name] = {"name": name, "source": "PortTensorSums.comp", "defines": [f"-DTEX={texture}"], "lanes": 32, "root_signature": root_signature}
     return list(jobs.values()), sizes
+
+
+def product_shape(layer: int, threads: int, tall: int) -> dict[str, int]:
+    """The defines of PortUNetProducts.comp, and what of the output a group makes."""
+    cin, cout, kind, lo = UNET_LAYERS[layer]
+    up = kind == "up"
+    defines = {"CIN": cin, "POOL": int(kind == "pool"), "UP": int(up), "IN_TEX": int(layer == 0), "OUT_TEX": int(layer == 11), "LO": lo,
+               "PH": tall, "THREADS": threads}
+    return {"defines": defines, "wide": 32 if up else 8 if kind == "pool" else 16, "tall": threads // (16 if up else 8) * tall,
+            "slices": cout // 16, "products": cin // 16 * 3 * 4 * 4 * 16}
+
+
+def product_lines(cin: int) -> str:
+    """What goes at //PRODUCTS: input block, row, sum, dword of the block, output, each with a weight of its own."""
+    sums = ("LESS(a0[{w}], a2[{w}])", "LESS(a1[{w}], a3[{w}])", "PLUS(a1[{w}], a2[{w}])", "LESS(a2[{w}], a1[{w}])")
+    lines, mark = [], PRODUCT_MARK
+    for block in range(cin // 16):
+        for row in range(3):
+            lines.append(f"{{ ROW_AT(row + {row})")
+            lines += [f"INPUT({k}, {row}, {block})" for k in range(4)]
+            for m, text in enumerate(sums):
+                for w in range(4):
+                    adds = "".join(f" ADD({m}, {j}, {mark + j})" for j in range(16))
+                    lines.append(f"{{ const int x = {text.format(w=w)};{adds} }}")
+                    mark += 16
+            lines.append("}")
+    return "\n".join(lines)
+
+
+def finish_product_template(data: bytes, loop: int, products: int, name: str) -> bytes:
+    """Says what the driver does with the loop that stayed, and checks that Fill will find each product and what it's added to."""
+    words = list(struct.unpack(f"<{len(data) // 4}I", data))
+    loops, zeros, marks, dots, summed, i = 0, 0, {}, {}, set(), 5
+    while i < len(words):
+        op, count = words[i] & 0xFFFF, words[i] >> 16
+        if op == 246 and words[i + 3] == LOOP:  # OpLoopMerge
+            words[i + 3] = loop
+            loops += 1
+        elif op == 43 and count == 4:  # OpConstant
+            if words[i + 3] == PRODUCT_ZERO:
+                zeros += 1
+            elif PRODUCT_MARK <= words[i + 3] < PRODUCT_MARK + products:
+                marks[words[i + 2]] = words[i + 3] - PRODUCT_MARK
+        elif op == 4450 and words[i + 4] in marks:  # OpSDot
+            dots[words[i + 2]] = marks[words[i + 4]]
+        elif op == 128 and words[i + 4] in dots:  # OpIAdd
+            summed.add(dots.pop(words[i + 4]))
+        i += count
+    if loops != 1 or zeros != 1 or len(marks) != products or summed != set(range(products)) or dots:
+        raise RuntimeError(f"{name}: {loops} loops, {zeros} zeros, {len(marks)} weights and {len(summed)} sums of {products}, {len(dots)} products left")
+    return struct.pack(f"<{len(words)}I", *words)
 
 
 def unet_rs(d: dict[str, int]) -> str:
@@ -492,7 +559,38 @@ def build_all(args: argparse.Namespace) -> None:
                 "rs_file": rs_file,
             }
             variant_to_spv[name] = {"file": f"{name}.spv", "rs_file": rs_file, "lanes": 32, "aliased": False}
-        fast_table = {"lanes": 32, "size": "Medium", "conv": fast_conv_specs, "unet": fast_unet_specs, "sizes": aco_sizes, "up": ACO_UP}
+        # 1d. The templates of the layers with fewer products
+        product_layers = []
+        for name, layer, threads, tall, loop in (*ACO_PRODUCTS, ACO_PRODUCT_ROWS):
+            shape = product_shape(layer, threads, tall)
+            source = tmp / f"{name}.comp"
+            text = (src_dir / "PortUNetProducts.comp").read_text(encoding="utf-8")
+            if text.count("//PRODUCTS") != 1:
+                raise RuntimeError("PortUNetProducts.comp needs one //PRODUCTS")
+            source.write_text(text.replace("//PRODUCTS", product_lines(UNET_LAYERS[layer][0])), encoding="utf-8")
+            spv_out = out_dir / f"{name}.spv"
+            run_cmd([args.glslang, "-V", "--quiet", "--target-env", "vulkan1.3", "-g0",
+                     *(f"-D{k}={v}" for k, v in shape["defines"].items()), "-o", str(spv_out), str(source)], f"glslang {name}")
+            # Every sum becomes one instruction after another, a third of the size. The rows' loop stays
+            run_cmd([args.spirv_opt, "--target-env=vulkan1.3", "--strip-debug", "--inline-entry-points-exhaustive", "--loop-unroll",
+                     "--scalar-replacement=0", "--ssa-rewrite", "-O", str(spv_out), "-o", str(spv_out)], f"spirv-opt {name}")
+            data = finish_product_template(spv_out.read_bytes(), loop, int(shape["products"]), name)
+            spv_out.write_bytes(data)
+            run_cmd([args.spirv_val, "--target-env", "vulkan1.3", str(spv_out)], f"spirv-val {name}")
+            rs_file = ensure_rs(unet_rs({"IN_TEX": int(layer == 0), "SKIP_TEX": int(layer == 11), "UP": shape["defines"]["UP"],
+                                         "OUT_TEX": int(layer == 11)}))
+            spv_files[f"{name}.spv"] = {
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "lanes": 32,
+                "source": "PortUNetProducts.comp",
+                "optimized": True,
+                "rs_file": rs_file,
+            }
+            variant_to_spv[name] = {"file": f"{name}.spv", "rs_file": rs_file, "lanes": 32, "aliased": False}
+            product_layers.append({"variant": name, "layer": layer, "wide": shape["wide"], "tall": shape["tall"]})
+        fast_table = {"lanes": 32, "size": "Medium", "conv": fast_conv_specs, "unet": fast_unet_specs, "sizes": aco_sizes, "up": ACO_UP,
+                      "products": {"layers": product_layers[:-1], "rows": product_layers[-1]}}
 
         # 2. Compile 16 non-conv HLSL kernels via dxc -spirv
         non_conv_manifest = []

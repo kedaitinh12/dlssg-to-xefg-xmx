@@ -39,6 +39,9 @@ struct RunConfig
 	bool vulkan = false;
 	bool shaderInt16 = false; // the Vulkan device's feature
 	const VulkanDp4aPolicy::VulkanDotTables* vulkanTables = nullptr;
+	const VulkanDp4aPolicy::VulkanDotTables* vulkanUsualTables = nullptr; // with faster kernels in vulkanTables: the ones they have to give the bytes of
+	uint32_t vulkanWait = 60u;     // recordings after which the GPU has long run one and what it copied can be read
+	bool vulkanTrialFails = false; // XEFG_FAST_NETWORKS_TEST=2
 	VulkanVariantReaderFn readVulkanVariant = nullptr;
 };
 
@@ -54,6 +57,8 @@ struct CmdListOrig
 	void (STDMETHODCALLTYPE* setRootUav)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS) = nullptr;
 	void (STDMETHODCALLTYPE* dispatch)(ID3D12GraphicsCommandList*, UINT, UINT, UINT) = nullptr;
 	void (STDMETHODCALLTYPE* resourceBarrier)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*) = nullptr;
+	// To, its offset, from, its offset, bytes. What goes to a readback buffer can be read once the GPU is done. Only on Vulkan
+	void (STDMETHODCALLTYPE* copyBuffer)(ID3D12GraphicsCommandList*, ID3D12Resource*, UINT64, ID3D12Resource*, UINT64, UINT64) = nullptr;
 };
 
 void SetLog(LogFn fn) noexcept;
@@ -123,7 +128,9 @@ struct FastNetworksStatus
 };
 FastNetworksStatus GetFastNetworksStatus() noexcept;
 bool HasFailedVulkanFastVariant() noexcept;
-bool AreVulkanVariantsReady(const char* const* names, size_t count) noexcept;
+// Vulkan's faster kernels: in use once every one of them gave the bytes of the usual one, which is there then, too
+enum class VulkanFastKernels : uint8_t { Compared, InUse, InUseWithFewerProducts };
+VulkanFastKernels GetVulkanFastKernels() noexcept;
 
 // Drops device-bound kernels/tensors/shaders and waits for the background compiler thread to go idle.
 void Release(ID3D12Device* device) noexcept;

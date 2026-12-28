@@ -751,6 +751,8 @@ void Log::WarnForeignFgMods(bool isVulkan, bool usingExternalVulkanProvider, uin
 					Warn("overlay_warning: {} detected on AMD GPU (vendor=0x{:04X}) — RTSS overlay hooks can cause XeFG crashes in some titles (e.g. Crimson Desert); disable RTSS overlay for this game if unstable",
 						displayName, resolvedVendor);
 				}
+				else
+					Warn("overlay_warning: {} is in the game: RTSS can hold generated frames back (stutter, fewer real frames)", displayName);
 				continue;
 			}
 

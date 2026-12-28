@@ -786,6 +786,7 @@ public:
     bool failed() const { return failed_; }
     void SetFlowShare(FlowShareRecording* recording) noexcept { flowShare_ = recording; }
     void SetDotPortActive(bool active) noexcept { dotPortActive_ = active; }
+    void PublishCopiesToHost();
     void SetInDotPortCallback(bool inCb) noexcept { inDotPortCallback_ = inCb; }
     bool inDotPortCallback() const noexcept { return inDotPortCallback_; }
     Device* ownerDevice() const noexcept { return device_; }
@@ -1139,6 +1140,9 @@ public:
     ProgramSet& programs() noexcept { return programs_; }
     const ProgramSet& programs() const noexcept { return programs_; }
     bool HasDotPayload() const noexcept { return programs_.Dp4aPayloadReady() && programs_.DotTables().valid; }
+    // XEFG_FAST_NETWORKS_TEST, only on a device that is the CPU: it takes the kernels for 32 lanes and RDNA 2, whatever its subgroups are (their code
+    // gives the same numbers with any size that divides 32). 2: one of the comparisons of the faster kernels has to fail
+    uint32_t DotKernelTest() const noexcept { return dotKernelTest_; }
     bool IsRdna2() const noexcept { return VulkanPolicy::ClassifyAmdArch(properties_.vendorID, properties_.deviceID, properties_.deviceName, false) == VulkanPolicy::AmdArch::Rdna2; }
     bool InstallTensor(std::span<const unsigned char> fatbin, const TensorOptions& options, std::string& reason) noexcept
     { return tensor_.Install(tensorDesc_, fatbin, options, reason); }
@@ -1361,6 +1365,7 @@ private:
     std::atomic<bool> flowUpReady_{false};
     std::atomic<bool> flowUpFailed_{false};
     bool dot4x8SignedAccel_ = false;
+    uint32_t dotKernelTest_ = 0u;
     bool subgroupSizeControlEnabled_ = false;
     bool computeFullSubgroupsEnabled_ = false;
     bool shaderInt16Enabled_ = false;

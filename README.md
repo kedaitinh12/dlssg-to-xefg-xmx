@@ -300,6 +300,13 @@ needs longer for the first frame than one of these steps makes the whole game sl
 under *Pacing & latency* (`HostPacingYields=1`) makes the steps a little shorter while that happens: the game keeps more of its rate, and one gap
 in each group is a little longer than the others. It is off until you turn it on. Compare the game's own frame rate with and without it.
 
+### Long stops at 4x and more
+
+- **Radeon cards**: Anti-Lag, the driver's own or Anti-Lag 2, can wait inside a frame's present for 100 to 200 ms once four or more frames are shown for each
+  real one. The authors of OpenNR measured that on an RX 9070 XT. If your game stops for a moment again and again at 4x, turn Anti-Lag off in
+  the game, in OptiScaler and in AMD's driver, or use 3x.
+- **RivaTuner (RTSS, which comes with MSI Afterburner)** can hold generated frames back when its overlay is in the game. The mod's menu says when it is.
+
 ### NVIDIA DLSS: dll and presets
 
 On NVIDIA cards, in games that have DLSS Super Resolution or Ray Reconstruction, **Change the game's DLSS (experimental)** under *NVIDIA DLSS: dll
@@ -334,7 +341,10 @@ once the next setting is on.
 RTX and others) take the kernels of DP4A Performance for its U-Net and its two motion networks, too. The U-Net is the same network there with other
 weights, the motion networks have two layers more and a last layer of their own. The picture stays the same. On RX 6000 cards
 **Faster networks (DX12, RDNA 2)** and **(Vulkan, RDNA 2)** then count for this model, too. They are on by default and only count on RX 6000 cards:
-the same picture, with kernels in the shapes that Valarck found to be the fastest there. Nobody has measured this build on such a card yet.
+the same picture, with kernels in the shapes that Valarck found to be the fastest there. On Vulkan, seven of the U-Net's twelve layers also need a third fewer
+products: their kernels are made while the game runs, from the weights in your own `libxess_fg.dll`, and the usual ones run until they are there. FakeMichau
+measured about 6 % less GPU time for these on an RX 6700M in his mod. Nobody has measured this build on such a card yet. On Vulkan the mod runs both kinds side by
+side for three frames first and compares what they wrote. If anything differs, the usual kernels go on and the log says which one it was.
 RX 7000 and 9000 have a version of their own already, and on Vulkan it is only for cards without matrix cores. It is off by default until somebody has measured it: write `model16_unet` into
 `dlssg_to_xefg_measure.txt`.
 

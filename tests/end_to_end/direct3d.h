@@ -71,9 +71,9 @@ class Direct3D final : public Gpu
 	template <class T> using Ptr = Microsoft::WRL::ComPtr<T>;
 
 public:
-	// onCard: on the machine's graphics card in place of WARP, if it has one
-	Direct3D(bool listening, bool gpuBasedChecks, bool longerRoots = false, bool onCard = false) :
-		listen(listening || gpuBasedChecks), gpuBased(gpuBasedChecks), longer(longerRoots), card(onCard) {}
+	// onCard: on the machine's graphics card in place of WARP, if it has one. withoutTypes: the game's inputs are typeless
+	Direct3D(bool listening, bool gpuBasedChecks, bool longerRoots = false, bool onCard = false, bool withoutTypes = false) :
+		listen(listening || gpuBasedChecks), gpuBased(gpuBasedChecks), longer(longerRoots), card(onCard), typeless(withoutTypes) {}
 
 	HMODULE Start(const char* dll, const std::function<bool(HMODULE)>& init) override
 	{
@@ -118,6 +118,7 @@ public:
 	{
 		// In the states that DLSS-G has them in
 		return Texture(w, h,
+			typeless && kind != Kind::Output ? (kind == Kind::Motion ? DXGI_FORMAT_R16G16_TYPELESS : kind == Kind::Depth || kind == Kind::DepthBits ? DXGI_FORMAT_R32_TYPELESS : eight ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_R10G10B10A2_TYPELESS) :
 			kind == Kind::Motion ? DXGI_FORMAT_R16G16_FLOAT : kind == Kind::Depth ? DXGI_FORMAT_R32_FLOAT : kind == Kind::DepthBits ? DXGI_FORMAT_R32_UINT : eight ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R10G10B10A2_UNORM,
 			kind == Kind::Picture || kind == Kind::Hudless ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET : kind == Kind::Output ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE,
 			kind == Kind::Output ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : kind == Kind::Picture ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COPY_DEST);
@@ -334,7 +335,7 @@ private:
 	}
 
 	static constexpr uint32_t kStamps = 512u;
-	bool listen, gpuBased, longer, card;
+	bool listen, gpuBased, longer, card, typeless;
 	Ptr<ID3D12QueryHeap> stampHeap;
 	Ptr<ID3D12Resource> stampBack;
 	uint32_t stamps = 0u;

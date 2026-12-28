@@ -154,7 +154,7 @@ def check_static_parity() -> int:
     # The shapes for RADV: every edit still finds its place in the shader, and each layer of each size has one
     conv_text = (src_dir / "PortConvDot.comp").read_text(encoding="utf-8")
     aco_jobs, aco_sizes = builder.aco_variants()
-    assert len({j["name"] for j in aco_jobs}) == len(aco_jobs) == 17
+    assert len({j["name"] for j in aco_jobs}) == len(aco_jobs) == 19
     for job in aco_jobs:
         if job["source"] == "PortConvDot.comp":
             assert builder.aco_conv_source(conv_text, job["channels"], job["channels_first"]) != conv_text
@@ -178,7 +178,22 @@ def check_static_parity() -> int:
         checks += 1
     assert f'#define RS "{builder.UP_RS}"' in (src_dir / "PortUNetUp.hlsl").read_text(encoding="utf-8")
     assert [j["name"] for j in aco_jobs if j["source"] == "PortUNetUp16.comp"] == [builder.ACO_UP]
+    port = (src_dir.parents[1] / "Dp4aNetworkPort.cpp").read_text(encoding="utf-8")
+    assert re.findall(r'kT\w+Sums = "(\w+)"', port) == [name for name, _, _ in builder.ACO_SUMS]
     checks += 2
+
+    # The layers with fewer products: each has its place in the U-Net, and a group's part of the output is what the shader's groups make
+    products = (*builder.ACO_PRODUCTS, builder.ACO_PRODUCT_ROWS)
+    assert [p[1] for p in products] == [0, 1, 2, 7, 9, 10, 11, 11] and len({p[0] for p in products}) == len(products)
+    assert set(p[1] for p in products).isdisjoint(builder.ACO_UNET) and all(p[0].startswith("AcoProducts") for p in products)
+    text = (src_dir / "PortUNetProducts.comp").read_text(encoding="utf-8")
+    assert text.count("//PRODUCTS") == 1
+    for name, layer, threads, tall, loop in products:
+        shape, cin = builder.product_shape(layer, threads, tall), builder.UNET_LAYERS[layer][0]
+        assert shape["tall"] % tall == 0 and loop in (builder.UNROLL, builder.LOOP), name
+        marks = [int(m) for m in re.findall(r"ADD\(\d+, \d+, (\d+)\)", builder.product_lines(cin))]
+        assert marks == list(range(builder.PRODUCT_MARK, builder.PRODUCT_MARK + shape["products"])), f"{name}: {len(marks)} weights of {shape['products']}"
+        checks += 1
 
     # 6. Verify NOTICE.md records upstream archive SHA-256
     notice = (REPO_ROOT / "NOTICE.md").read_text(encoding="utf-8")
@@ -242,7 +257,18 @@ def check_built_output(out_dir: Path) -> int:
     aco_jobs, aco_sizes = builder.aco_variants()
     assert ft["sizes"] == aco_sizes, "fast_table sizes mismatch"
     assert ft["up"] == builder.ACO_UP, "fast_table's upsample"
-    expected_variants = {j["name"] for j in spec["conv_jobs"] + spec["unet_jobs"] + aco_jobs} | set(expected_fast_conv) | set(expected_fast_unet)
+    products = (*builder.ACO_PRODUCTS, builder.ACO_PRODUCT_ROWS)
+    rows = [*ft["products"]["layers"], ft["products"]["rows"]]
+    assert len(rows) == len(products), "fast_table's layers with fewer products"
+    for row, (name, layer, threads, tall, _) in zip(rows, products):
+        shape = builder.product_shape(layer, threads, tall)
+        assert row == {"variant": name, "layer": layer, "wide": shape["wide"], "tall": shape["tall"]}, f"fast_table's layers with fewer products: {row}"
+        # What UNetProducts.h looks for in it: each weight once, and one zero
+        words = struct.unpack(f"<{(out_dir / f'{name}.spv').stat().st_size // 4}I", (out_dir / f"{name}.spv").read_bytes())
+        marks = [w for w in words if builder.PRODUCT_MARK <= w < builder.PRODUCT_MARK + shape["products"]]
+        assert len(marks) == len(set(marks)) == shape["products"] and words.count(builder.PRODUCT_ZERO) == 1, name
+        checks += 1
+    expected_variants = {j["name"] for j in spec["conv_jobs"] + spec["unet_jobs"] + aco_jobs} | set(expected_fast_conv) | set(expected_fast_unet) | {p[0] for p in products}
     assert set(m["variants"].keys()) == expected_variants, (
         f"Variant set mismatch: missing={expected_variants - set(m['variants'])}, "
         f"extra={set(m['variants']) - expected_variants}"

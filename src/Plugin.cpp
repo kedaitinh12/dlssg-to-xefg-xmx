@@ -1730,7 +1730,11 @@ namespace
 				{
 					const auto fnSt = VulkanRuntime::GetFastNetworksStatus();
 					if (fnSt.active)
-						api->Text("on");
+					{
+						const auto kernels = xefg_dp4a_port::GetVulkanFastKernels();
+						api->Text(kernels == xefg_dp4a_port::VulkanFastKernels::Compared ? "on, being compared with the usual shaders"
+							: kernels == xefg_dp4a_port::VulkanFastKernels::InUse ? "on, same image" : "on, same image, fewer products in the U-Net");
+					}
 					else if (fnOn && fnSt.reason == "off_in_menu") // nothing has asked for the kernels yet
 						api->Text("off: needs_dp4a_performance");
 					else
@@ -1738,7 +1742,8 @@ namespace
 				}
 				HelpMarker(envLocked
 					? "Overridden by XEFG_FAST_NETWORKS environment variable. (new, untested) Applies immediately."
-					: "RDNA 2 on Linux (RADV): the networks' shaders in the shapes that Valarck measured as the fastest there. The frames stay the same.\n(new, untested) Applies immediately.");
+					: "RDNA 2 on Linux (RADV): the networks' shaders in the shapes that Valarck measured as the fastest there. The frames stay the same: the mod compares\n"
+						"what each shader writes with what the usual one writes, before it uses it.\n(new, untested) Applies immediately.");
 			}
 		}
 
@@ -2455,6 +2460,8 @@ namespace
 					Yellow(pLine.c_str());
 				}
 			}
+			if (GetModuleHandleW(L"RTSSHooks64.dll"))
+				api->TextDisabled("RivaTuner (RTSS) is in this game. It can hold generated frames back: close it if they come unevenly");
 
 			if (uiVis.showVulkanPacing)
 			{

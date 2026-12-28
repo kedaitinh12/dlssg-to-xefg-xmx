@@ -17,6 +17,7 @@
 #include "Dp4aFastKernels.h"
 #include "Dp4aPerformancePolicy.h"
 #include "KernelCreate.h"
+#include "UNetProducts.h"
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include "Dp4aShaders/PortDot.h"
@@ -116,8 +117,10 @@ inline constexpr PortUNetVariant PortUNetLinAlgK32EmuRtx50Layers[3][12]{};
 #include <cstring>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -267,6 +270,7 @@ struct Recording
 	std::vector<Capture> captured;
 	const xefg_dp4a_fast::Kernels* fast = nullptr; // null: only upstream's kernels
 	bool suspended = false; // gModel16Suspended as it began: it may change on another thread halfway
+	bool trial = false; // the part that was just recorded ran faster kernels that have yet to be compared
 };
 
 struct Kernel
@@ -292,6 +296,45 @@ struct Part
 	bool k32 = false;
 	bool logged = false;
 	int32_t model = 0; // whose weights these are
+};
+
+// A layer of the U-Net with fewer products (UNetProducts.h), by the weights of one model
+struct ProductsLayer
+{
+	VulkanDp4aPolicy::UNetProductsEntry entry;
+	uint32_t cin = 0u, cout = 0u;
+	bool rows = false;            // the last layer's second one, for small pictures
+	std::vector<int8_t> weights;  // the port's, from the GPU
+	std::vector<float> scales;    // the scale of each output, then the bias of each
+	std::vector<uint32_t> params; // what its kernels read of them
+	uint64_t paramsAt = 0u;       // where that is in Products::params
+	std::vector<Kernel> kernels;  // one for each 16 outputs
+};
+
+// The kernels have the weights in them, and those only the GPU has. They're copied once to where the CPU reads them, some recordings later the worker makes the
+// kernels, and those run once all of them are there. Nothing waits for it: until then, and if anything of it fails, the kernels that read the weights run,
+// which write the same bytes
+struct Products
+{
+	enum class State : uint8_t { Idle, Reading, Starved, Making, Made, Ready, Failed } state = State::Idle;
+	std::shared_ptr<std::vector<ProductsLayer>> layers; // the worker's while they're made
+	ComPtr<ID3D12Resource> weights, params, upload;
+	uint32_t recordings = 0u; // since the weights were copied
+	uint32_t starved = 0u;    // how often there was no memory for the kernels
+};
+
+// The faster kernels of a part on Vulkan, before they run alone. In a few recordings they run first and the usual ones after them, for the same inputs, so the
+// frame is made of what the usual ones wrote. What each layer wrote is summed up on the GPU, and some recordings later the CPU compares the sums. A kernel that
+// gave other bytes, by a mistake of the driver's compiler or of ours, never makes a frame. After FakeMichau's dlssg-to-xefg (39dcd73)
+struct Trial
+{
+	static constexpr uint32_t kRecordings = 3u, kWords = 4u; // two sums and how many pixels were summed up
+	enum class State : uint8_t { Recording, Waiting } state = State::Recording;
+	std::vector<std::string> kernels;                   // the faster one of each layer, empty where there is none
+	std::vector<uint32_t> pixels;                       // what each layer's third number has to be, 0 where nothing was summed up
+	ComPtr<ID3D12Resource> sums, read, zeros;
+	uint32_t recorded = 0u, waited = 0u, lost = 0u;     // recordings with both, those since the last of them, and how often nothing came
+	bool proven = false, fewer = false;                 // what it runs now, and whether that has layers with fewer products
 };
 
 struct Blob
@@ -332,6 +375,9 @@ struct Port
 	bool lacksMemory = false; // what is being recorded got no buffer for want of memory
 	std::unordered_map<const uint8_t*, uint32_t> starved;            // how often a kernel had no memory
 	std::unordered_map<std::string, uint32_t> starvedVariants;
+	std::unordered_map<int32_t, Products> products; // by the model
+	Trial trials[kParts];
+	std::unordered_set<std::string> proven; // faster kernels of Vulkan that gave the usual ones' bytes
 };
 
 struct Job
@@ -342,6 +388,8 @@ struct Job
 	uint8_t partMask = 0u;
 	std::string variant;
 	RunConfig::VulkanVariantReaderFn readVulkanVariant = nullptr;
+	std::shared_ptr<std::vector<ProductsLayer>> products; // to make these kernels, and nothing of the above but the device
+	int32_t model = 0;                                    // whose they are
 };
 
 struct Queue
@@ -442,7 +490,7 @@ void HasMemory() noexcept
 }
 
 // With gLock held, as everything of gPort
-ComPtr<ID3D12Resource> CreateBuffer(uint64_t size) noexcept
+ComPtr<ID3D12Resource> CreateBuffer(uint64_t size, D3D12_HEAP_TYPE type = D3D12_HEAP_TYPE_DEFAULT) noexcept
 {
 	if (gPort.memory.Waits(GetTickCount64()))
 	{
@@ -450,7 +498,7 @@ ComPtr<ID3D12Resource> CreateBuffer(uint64_t size) noexcept
 		return {};
 	}
 	D3D12_HEAP_PROPERTIES heap{};
-	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+	heap.Type = type;
 	D3D12_RESOURCE_DESC desc{};
 	desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
 	desc.Width = size;
@@ -460,10 +508,12 @@ ComPtr<ID3D12Resource> CreateBuffer(uint64_t size) noexcept
 	desc.Format = DXGI_FORMAT_UNKNOWN;
 	desc.SampleDesc = { 1, 0 };
 	desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-	desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+	desc.Flags = type == D3D12_HEAP_TYPE_DEFAULT ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
+	const D3D12_RESOURCE_STATES state = type == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ :
+		type == D3D12_HEAP_TYPE_READBACK ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COMMON;
 	ComPtr<ID3D12Resource> resource;
 	const HRESULT hr = gPort.device ? gPort.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
-		D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource)) : E_FAIL;
+		state, nullptr, IID_PPV_ARGS(&resource)) : E_FAIL;
 	if (FAILED(hr))
 	{
 		if (hr == E_OUTOFMEMORY)
@@ -552,6 +602,101 @@ KernelCreateResult CreateKernel(const Job& job, Kernel& kernel) noexcept
 	return { true, "", S_OK };
 }
 
+void ProductsFailed(int32_t model, const char* reason, const char* variant, HRESULT hr) noexcept
+{
+	try
+	{
+		EmitLog("dp4a_port_fewer_products", "\"state\":\"off\",\"model\":" + std::to_string(model) + ",\"reason\":\"" + reason + "\",\"kernel\":\"" + variant +
+			"\",\"hr\":\"" + HexHr(hr) + "\",\"instead\":\"kernels_that_read_the_weights\"");
+	}
+	catch (...)
+	{
+	}
+}
+
+// On the worker's thread: the kernels of every layer with fewer products
+void MakeProducts(const Job& job) noexcept
+{
+	const auto began = std::chrono::steady_clock::now();
+	const char* reason = nullptr;
+	const char* variant = "";
+	HRESULT hr = S_OK;
+	uint32_t made = 0u;
+	try
+	{
+		for (ProductsLayer& layer : *job.products)
+		{
+			variant = layer.entry.variant.c_str();
+			layer.kernels.clear();
+			std::vector<uint32_t> spv;
+			std::vector<uint8_t> rs;
+			uint32_t lanes = 0u;
+			if (!job.readVulkanVariant || !job.readVulkanVariant(job.device.Get(), variant, spv, rs, lanes) || spv.empty() || rs.empty())
+			{
+				reason = "vulkan_variant_read";
+				break;
+			}
+			const auto lists = xefg_unet_products::MakeLists(layer.weights, layer.cin, layer.cout, layer.entry.layer == 0u);
+			if (lists.products.empty())
+			{
+				reason = "weights";
+				break;
+			}
+			layer.params = xefg_unet_products::MakeParams(layer.scales, lists);
+			const size_t count = xefg_unet_products::ProductsPerSlice(layer.cin);
+			for (uint32_t slice = 0u; slice < layer.cout / 16u && !reason; ++slice)
+			{
+				if (job.generation != gGeneration.load(std::memory_order_acquire))
+					return;
+				const auto code = xefg_unet_products::Fill(spv, slice, std::span(lists.products).subspan(slice * count, count));
+				Job named = job; // the name is for the log
+				named.variant = layer.entry.variant;
+				Kernel kernel;
+				if (code.empty())
+					reason = "template";
+				else if (hr = CreateRootSignature(named, rs.data(), rs.size(), kernel); FAILED(hr) || !kernel.rootSignature)
+					reason = "root_signature";
+				else if (hr = CreatePipeline(named, code.data(), code.size() * sizeof(uint32_t), kernel); FAILED(hr) || !kernel.pso)
+					reason = "pso";
+				else
+				{
+					layer.kernels.push_back(std::move(kernel));
+					++made;
+				}
+			}
+			if (reason)
+				break;
+		}
+	}
+	catch (...)
+	{
+		reason = "exception";
+	}
+
+	{
+		std::scoped_lock guard(gLock);
+		const auto it = gPort.products.find(job.model);
+		if (job.generation != gGeneration.load(std::memory_order_acquire) || it == gPort.products.end() || it->second.layers != job.products)
+			return;
+		if (reason && hr == E_OUTOFMEMORY && ++it->second.starved < xefg_dp4a_perf::MemoryRetry::kMostTries)
+		{
+			NoMemory("a kernel", 0u);
+			it->second.state = Products::State::Starved;
+			return;
+		}
+		it->second.state = reason ? Products::State::Failed : Products::State::Made;
+	}
+	if (reason)
+		ProductsFailed(job.model, reason, variant, hr);
+	else
+	{
+		char buf[128]{};
+		std::snprintf(buf, sizeof(buf), "\"state\":\"made\",\"model\":%d,\"kernels\":%u,\"ms\":%.0f", job.model, made,
+			std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count());
+		EmitLog("dp4a_port_fewer_products", buf);
+	}
+}
+
 void Work() noexcept
 {
 	std::chrono::steady_clock::time_point started;
@@ -566,6 +711,18 @@ void Work() noexcept
 			job = std::move(gQueue.jobs.front());
 			gQueue.jobs.pop_front();
 			gQueue.busy = true;
+		}
+
+		if (job.products)
+		{
+			MakeProducts(job);
+			job = {};
+			{
+				std::scoped_lock guard(gQueue.mutex);
+				gQueue.busy = false;
+			}
+			gQueue.idle.notify_all();
+			continue;
 		}
 
 		const bool stale = job.generation != gGeneration.load(std::memory_order_acquire);
@@ -691,6 +848,23 @@ void Work() noexcept
 	}
 }
 
+// With the queue's mutex held
+bool StartWorker() noexcept
+{
+	if (gQueue.started)
+		return true;
+	try
+	{
+		std::thread(Work).detach();
+	}
+	catch (...)
+	{
+		return false;
+	}
+	gQueue.started = true;
+	return true;
+}
+
 bool Enqueue(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t part,
 	RunConfig::VulkanVariantReaderFn vkReader = nullptr) noexcept
 {
@@ -698,18 +872,8 @@ bool Enqueue(ID3D12Device* device, const std::vector<Blob>& blobs, uint32_t part
 	if (gPort.memory.Waits(GetTickCount64()))
 		return true; // they stay missing, so they come again
 	std::scoped_lock guard(gQueue.mutex);
-	if (!gQueue.started)
-	{
-		try
-		{
-			std::thread(Work).detach();
-		}
-		catch (...)
-		{
-			return false;
-		}
-		gQueue.started = true;
-	}
+	if (!StartWorker())
+		return false;
 	const uint64_t gen = gGeneration.load(std::memory_order_acquire);
 	bool added = false;
 	for (const auto& blob : blobs)
@@ -1220,6 +1384,218 @@ void RecordConv(const Recording& r, const Kernel& kernel, ConvKind kind, int siz
 
 enum class Result : uint8_t { Failed, NotReady, Done };
 
+constexpr const char* kTensorSums = "AcoTensorSums"; // PortTensorSums.comp
+constexpr const char* kTextureSums = "AcoTextureSums";
+constexpr uint32_t kMostWaits = 10u; // times RunConfig::vulkanWait, for what a list copies that may never be run
+
+Blob VulkanBlob(const char* variant) noexcept
+{
+	return Blob{ nullptr, 0u, variant };
+}
+
+// A layer with fewer products has the weights of one model in its kernels
+std::string ProductsName(const ProductsLayer& layer, int32_t model)
+{
+	return layer.entry.variant + "/" + std::to_string(model);
+}
+
+// Before a part records its layers: whether its faster kernels were compared, or may be in this recording, for which it takes the usual ones
+Result Prove(Recording& r, ID3D12Device* device, uint32_t part, std::vector<std::string> kernels, std::vector<Blob> usual)
+{
+	Trial& trial = gPort.trials[part];
+	trial.proven = std::all_of(kernels.begin(), kernels.end(), [](const std::string& k) { return k.empty() || gPort.proven.contains(k); });
+	trial.fewer = std::any_of(kernels.begin(), kernels.end(), [](const std::string& k) { return k.find('/') != std::string::npos; });
+	if (trial.proven)
+		return Result::Done;
+	usual.push_back(VulkanBlob(kTensorSums));
+	if (part == xefg_dp4a_perf::kDotPortPartUNet)
+		usual.push_back(VulkanBlob(kTextureSums));
+	if (const ReadyState state = Ready(device, usual, part, r.cfg.readVulkanVariant); state != ReadyState::Ready)
+		return state == ReadyState::NotReady ? Result::NotReady : Result::Failed;
+	if (trial.kernels != kernels) // new, or another size of the picture
+	{
+		for (ComPtr<ID3D12Resource>* buffer : { std::addressof(trial.sums), std::addressof(trial.read), std::addressof(trial.zeros) })
+			if (*buffer)
+				gPort.retired.push_back(std::move(*buffer));
+		trial = {};
+		trial.kernels = std::move(kernels);
+	}
+	r.trial = true;
+	return Result::Done;
+}
+
+// The same for a flow net: one kernel for the layer that halves the picture and one for all after it, between the first layer and the head
+Result ProveConvs(Recording& r, ID3D12Device* device, uint32_t part, uint32_t head, const Blob& down, const Blob& conv, ConvKind downKind, ConvKind convKind, int sizeClass)
+{
+	std::vector<std::string> kernels(head);
+	for (uint32_t i = 1u; i < head; ++i)
+		if (const std::string name = (i == 1u ? down : conv).variant; VulkanDp4aPolicy::IsFastVariant(name))
+			kernels[i] = name;
+	const auto& usual = r.cfg.vulkanUsualTables->conv[gPort.dotTable];
+	return Prove(r, device, part, std::move(kernels), { VulkanBlob(usual[static_cast<size_t>(downKind)][sizeClass].variant.c_str()),
+		VulkanBlob(usual[static_cast<size_t>(convKind)][sizeClass].variant.c_str()) });
+}
+
+constexpr uint64_t kTrialRecordingBytes = uint64_t{ 2u } * kUNetLayers * Trial::kWords * sizeof(uint32_t), kTrialBytes = kTrialRecordingBytes * Trial::kRecordings;
+
+// The sums of this recording start at 0
+bool StartSums(const Recording& r, Trial& trial)
+{
+	for (ComPtr<ID3D12Resource>* const buffer : { std::addressof(trial.zeros), std::addressof(trial.read) })
+	{
+		if (*buffer)
+			continue;
+		ComPtr<ID3D12Resource> made = CreateBuffer(kTrialBytes, buffer == std::addressof(trial.zeros) ? D3D12_HEAP_TYPE_UPLOAD : D3D12_HEAP_TYPE_READBACK);
+		void* data = nullptr;
+		if (!made || FAILED(made->Map(0, nullptr, &data)) || !data)
+			return false;
+		std::memset(data, 0, kTrialBytes);
+		made->Unmap(0, nullptr);
+		*buffer = std::move(made);
+	}
+	if (!trial.sums && !(trial.sums = CreateBuffer(kTrialBytes)))
+		return false;
+	trial.pixels.resize(trial.kernels.size());
+	UavBarrier(r);
+	r.orig.copyBuffer(r.list, trial.sums.Get(), trial.recorded * kTrialRecordingBytes, trial.zeros.Get(), 0u, kTrialRecordingBytes);
+	return true;
+}
+
+// Sums up what every layer with a faster kernel has written. usual: by the usual kernels, after the faster ones
+void SumUp(const Recording& r, uint32_t part, bool usual)
+{
+	Trial& trial = gPort.trials[part];
+	const Part& p = part == xefg_dp4a_perf::kDotPortPartCoarse ? gPort.coarse : part == xefg_dp4a_perf::kDotPortPartRefine ? gPort.refine : gPort.unet;
+	UavBarrier(r);
+	for (uint32_t i = 0u; i < trial.kernels.size(); ++i)
+	{
+		if (trial.kernels[i].empty())
+			continue;
+		const uint32_t at = ((trial.recorded * 2u + (usual ? 1u : 0u)) * kUNetLayers + i) * Trial::kWords;
+		if (part == xefg_dp4a_perf::kDotPortPartUNet && i == kUNetLayers - 1u) // XeFG's texture
+		{
+			const auto& size = *Constants(r.captured[i]);
+			Use(r, K(VulkanBlob(kTextureSums)));
+			const uint32_t k[12] = { size[0], size[1], 0u, 0u, at };
+			r.orig.setConstants(r.list, 0, 12, k, 0);
+			r.orig.setRootUav(r.list, 1, trial.sums->GetGPUVirtualAddress());
+			r.orig.setRootTable(r.list, 2, Descriptor(r.captured[i], kUav, 0));
+			r.orig.dispatch(r.list, (size[0] * size[1] + 63u) / 64u, 1, 1);
+			trial.pixels[i] = size[0] * size[1];
+			continue;
+		}
+		const Tensor& t = p.tensors[i];
+		Use(r, K(VulkanBlob(kTensorSums)));
+		const uint32_t wrong = r.cfg.vulkanTrialFails && !usual ? 1u : 0u; // the workflow's: it reads other pixels
+		const uint32_t k[12] = { t.width, t.height, t.padded - wrong, t.rows, at, usual ? 1u : 0u };
+		r.orig.setConstants(r.list, 0, 12, k, 0);
+		r.orig.setRootUav(r.list, 1, t.buffer->GetGPUVirtualAddress());
+		r.orig.setRootUav(r.list, 2, trial.sums->GetGPUVirtualAddress());
+		r.orig.dispatch(r.list, (t.width * t.height + 63u) / 64u, t.channels / 16u, 1);
+		trial.pixels[i] = t.width * t.height * (t.channels / 16u);
+	}
+	UavBarrier(r);
+}
+
+// Once the GPU is long done: which kernels have proven themselves. False while there is nothing to read
+bool Judge(Recording& r, uint32_t part)
+{
+	constexpr uint32_t kLost = 3u;
+	Trial& trial = gPort.trials[part];
+	if (++trial.waited % r.cfg.vulkanWait != 0u)
+		return false;
+	const uint32_t* words = nullptr;
+	if (FAILED(trial.read->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint32_t**>(&words)))) || !words)
+		return false;
+	uint32_t other = kUNetLayers;
+	bool all = true;
+	for (uint32_t recording = 0u; recording < Trial::kRecordings; ++recording)
+		for (uint32_t i = 0u; i < trial.kernels.size(); ++i)
+		{
+			const uint32_t* const faster = words + (recording * 2u * kUNetLayers + i) * Trial::kWords;
+			const uint32_t* const usual = faster + kUNetLayers * Trial::kWords;
+			if (trial.kernels[i].empty())
+				continue;
+			if (faster[2] != trial.pixels[i] || usual[2] != trial.pixels[i])
+				all = false; // the GPU never ran that list
+			else if (std::memcmp(faster, usual, 2u * sizeof(uint32_t)) != 0)
+				other = (std::min)(other, i); // the layers after it read what it wrote
+		}
+	trial.read->Unmap(0, nullptr);
+	const char* reason = "other_bytes";
+	if (!all && other == kUNetLayers)
+	{
+		if (trial.waited < r.cfg.vulkanWait * kMostWaits)
+			return false;
+		if (++trial.lost < kLost)
+		{
+			trial.state = Trial::State::Recording;
+			trial.recorded = trial.waited = 0u;
+			return true;
+		}
+		reason = "nothing_to_compare";
+		other = static_cast<uint32_t>(std::find_if(trial.kernels.begin(), trial.kernels.end(), [](const std::string& k) { return !k.empty(); }) - trial.kernels.begin());
+	}
+
+	const std::string where = std::string("\"api\":\"vulkan\",\"part\":\"") + xefg_dp4a_perf::DotPortPartName(part) + "\"";
+	if (other == kUNetLayers)
+	{
+		for (const std::string& kernel : trial.kernels)
+			if (!kernel.empty())
+				gPort.proven.insert(kernel);
+		EmitLog("dp4a_fast_networks", where + ",\"state\":\"proven\",\"recordings\":" + std::to_string(Trial::kRecordings));
+	}
+	else
+	{
+		const std::string kernel = trial.kernels[other];
+		EmitLog("dp4a_fast_networks", where + ",\"state\":\"off\",\"reason\":\"" + reason + "\",\"layer\":" + std::to_string(other) + ",\"kernel\":\"" + kernel + "\"");
+		if (const auto slash = kernel.find('/'); slash != std::string::npos) // of the layers with fewer products, which the others can do without
+		{
+			const int32_t model = std::atoi(kernel.c_str() + slash + 1u);
+			gPort.products[model].state = Products::State::Failed;
+			ProductsFailed(model, reason, kernel.substr(0u, slash).c_str(), S_OK);
+		}
+		else
+			gPort.vkFailedVariants.insert(kernel); // the usual tables from the next recording on, as if the driver had refused it
+	}
+	for (ComPtr<ID3D12Resource>* buffer : { std::addressof(trial.sums), std::addressof(trial.read), std::addressof(trial.zeros) })
+		if (*buffer)
+			gPort.retired.push_back(std::move(*buffer));
+	trial = {};
+	return true;
+}
+
+// Records a part, with its faster kernels of Vulkan only once they are proven
+Result RecordPart(Recording& r, uint32_t part, Result (*record)(Recording&))
+{
+	if (!r.cfg.vulkanUsualTables)
+		return record(r);
+	Trial& trial = gPort.trials[part];
+	Recording usual = r;
+	usual.cfg.vulkanTables = r.cfg.vulkanUsualTables;
+	usual.cfg.vulkanUsualTables = nullptr;
+	if (trial.state == Trial::State::Waiting && !Judge(r, part))
+		return record(usual);
+	r.trial = false;
+	const Result faster = record(r); // sets r.trial, and may start another trial
+	if (faster != Result::Done || !r.trial)
+		return faster;
+	if (!StartSums(r, trial))
+		return record(usual); // another time
+	SumUp(r, part, false);
+	if (const Result last = record(usual); last != Result::Done)
+		return last;
+	SumUp(r, part, true);
+	if (++trial.recorded == Trial::kRecordings)
+	{
+		r.orig.copyBuffer(r.list, trial.read.Get(), 0u, trial.sums.Get(), 0u, kTrialBytes);
+		UavBarrier(r);
+		trial.state = Trial::State::Waiting;
+		trial.waited = 0u;
+	}
+	return Result::Done;
+}
+
 // Model 16's heads, twelve outputs of the last layer alone (PortCoarse.hlsl, KIND 4). blocks: that one's channels / 16
 constexpr uint32_t kHead16Outputs = 12u;
 
@@ -1334,6 +1710,10 @@ Result RecordCoarse(Recording& r)
 		return Result::NotReady;
 	if (readyState == ReadyState::Failed)
 		return Result::Failed;
+	if (r.cfg.vulkanUsualTables)
+		if (const Result proof = ProveConvs(r, device.Get(), xefg_dp4a_perf::kDotPortPartCoarse, head, convDown, conv, ConvKind::Stride2In112, ConvKind::In224, sizeClass);
+			proof != Result::Done)
+			return proof;
 
 	const bool fast = FastReady(device.Get(), r, xefg_dp4a_perf::kDotPortPartCoarse);
 	if (fast)
@@ -1497,6 +1877,10 @@ Result RecordRefine(Recording& r)
 		return Result::NotReady;
 	if (readyState == ReadyState::Failed)
 		return Result::Failed;
+	if (r.cfg.vulkanUsualTables)
+		if (const Result proof = ProveConvs(r, device.Get(), xefg_dp4a_perf::kDotPortPartRefine, head, convDown, conv, ConvKind::Stride2In32, ConvKind::In64, sizeClass);
+			proof != Result::Done)
+			return proof;
 
 	const bool fast = FastReady(device.Get(), r, xefg_dp4a_perf::kDotPortPartRefine);
 	if (fast)
@@ -1630,6 +2014,127 @@ bool RepackUNet(const Recording& r, const std::vector<Capture>& c, bool k32)
 	return true;
 }
 
+// The U-Net's layers with fewer products that this recording can run, null: none (yet). Before anything of the U-Net is recorded: it copies
+const Products* ReadyProducts(const Recording& r, ID3D12Device* device, const Part& part)
+{
+	using State = Products::State;
+	const auto* const tables = r.cfg.vulkan ? r.cfg.vulkanTables : nullptr;
+	if (!tables || tables->products.empty() || !r.cfg.shaderInt16 || !r.orig.copyBuffer)
+		return nullptr;
+	Products& p = gPort.products[r.cfg.model];
+	const auto fail = [&](const char* reason) -> const Products* {
+		p.state = State::Failed;
+		ProductsFailed(r.cfg.model, reason, "", S_OK);
+		return nullptr;
+	};
+
+	if (p.state == State::Idle)
+	{
+		if (!Repacked(part, false)) // by a recording before this one
+			return nullptr;
+		auto layers = std::make_shared<std::vector<ProductsLayer>>();
+		uint64_t bytes = 0u;
+		for (const auto& entry : tables->products)
+		{
+			ProductsLayer& layer = layers->emplace_back();
+			layer.entry = entry;
+			layer.cin = kUNetDefs[entry.layer].cin;
+			layer.cout = kUNetDefs[entry.layer].cout;
+			layer.weights.resize(xefg_unet_products::WeightBytes(layer.cin, layer.cout));
+			layer.scales.resize(size_t{ layer.cout } * 2u);
+			bytes += layer.weights.size() + layer.scales.size() * sizeof(float);
+		}
+		p.weights = CreateBuffer(bytes, D3D12_HEAP_TYPE_READBACK);
+		if (!p.weights)
+			return nullptr; // another time
+		UavBarrier(r);
+		uint64_t at = 0u;
+		for (const ProductsLayer& layer : *layers)
+			for (const auto& [from, size] : { std::pair{ part.weights[layer.entry.layer].Get(), uint64_t{ layer.weights.size() } },
+				std::pair{ part.params[layer.entry.layer].Get(), uint64_t{ layer.scales.size() * sizeof(float) } } })
+			{
+				r.orig.copyBuffer(r.list, p.weights.Get(), at, from, 0u, size);
+				at += size;
+			}
+		p.layers = std::move(layers);
+		p.recordings = 0u;
+		p.state = State::Reading;
+	}
+	else if (p.state == State::Reading)
+	{
+		if (++p.recordings % r.cfg.vulkanWait != 0u)
+			return nullptr;
+		const uint8_t* data = nullptr;
+		if (FAILED(p.weights->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&data)))) || !data)
+			return fail("reading_the_weights");
+		bool all = true;
+		for (ProductsLayer& layer : *p.layers)
+		{
+			std::memcpy(layer.weights.data(), data, layer.weights.size());
+			data += layer.weights.size();
+			std::memcpy(layer.scales.data(), data, layer.scales.size() * sizeof(float));
+			data += layer.scales.size() * sizeof(float);
+			all = all && std::any_of(layer.weights.begin(), layer.weights.end(), [](int8_t w) { return w != 0; });
+		}
+		p.weights->Unmap(0, nullptr);
+		if (!all) // a list that was never run leaves them 0
+			return p.recordings >= r.cfg.vulkanWait * kMostWaits ? fail("the_weights_never_came") : nullptr;
+		gPort.retired.push_back(std::move(p.weights));
+		if (!tables->productRows.variant.empty())
+			for (size_t i = 0u, n = p.layers->size(); i < n; ++i)
+				if ((*p.layers)[i].entry.layer == tables->productRows.layer)
+				{
+					ProductsLayer rows = (*p.layers)[i];
+					rows.entry = tables->productRows;
+					rows.rows = true;
+					p.layers->push_back(std::move(rows));
+				}
+		p.state = State::Starved;
+	}
+	else if (p.state == State::Made)
+	{
+		uint64_t bytes = 0u;
+		for (ProductsLayer& layer : *p.layers)
+		{
+			layer.paramsAt = bytes;
+			bytes += (layer.params.size() * sizeof(uint32_t) + 255u) / 256u * 256u;
+		}
+		if (!p.params)
+			p.params = CreateBuffer(bytes);
+		if (!p.upload)
+			p.upload = CreateBuffer(bytes, D3D12_HEAP_TYPE_UPLOAD);
+		uint8_t* data = nullptr;
+		if (!p.params || !p.upload)
+			return nullptr; // another time
+		if (FAILED(p.upload->Map(0, nullptr, reinterpret_cast<void**>(&data))) || !data)
+			return fail("writing_the_parameters");
+		for (const ProductsLayer& layer : *p.layers)
+			std::memcpy(data + layer.paramsAt, layer.params.data(), layer.params.size() * sizeof(uint32_t));
+		p.upload->Unmap(0, nullptr);
+		r.orig.copyBuffer(r.list, p.params.Get(), 0u, p.upload.Get(), 0u, bytes);
+		UavBarrier(r);
+		p.state = State::Ready;
+		EmitLog("dp4a_port_fewer_products", "\"state\":\"on\",\"model\":" + std::to_string(r.cfg.model));
+	}
+
+	if (p.state == State::Starved && !gPort.memory.Waits(GetTickCount64()))
+	{
+		Job job{};
+		job.generation = gGeneration.load(std::memory_order_acquire);
+		job.device = device;
+		job.readVulkanVariant = r.cfg.readVulkanVariant;
+		job.products = p.layers;
+		job.model = r.cfg.model;
+		std::scoped_lock guard(gQueue.mutex);
+		if (!StartWorker())
+			return fail("worker_thread");
+		gQueue.jobs.push_back(std::move(job));
+		gQueue.wake.notify_one();
+		p.state = State::Making;
+	}
+	return p.state == State::Ready ? &p : nullptr;
+}
+
 Result RecordUNet(Recording& r)
 {
 	ComPtr<ID3D12Device> device;
@@ -1685,7 +2190,18 @@ Result RecordUNet(Recording& r)
 			return Blob{ laVariants[i].blob, laVariants[i].size };
 		return Blob{ dotOf(i).blob, dotOf(i).size, nullptr, false, scaled && (i == 0u || i == kUNetLayers - 1u) };
 	};
+	const Products* fewer = nullptr; // settled once the usual kernels are there, too
+	const auto productsOf = [&](uint32_t i) noexcept -> const ProductsLayer* {
+		const ProductsLayer* found = nullptr;
+		if (fewer)
+			for (const ProductsLayer& layer : *fewer->layers) // the one by rows is after the other one
+				if (layer.entry.layer == i && (!layer.rows || (W <= VulkanDp4aPolicy::kProductRowsWidth && H <= VulkanDp4aPolicy::kProductRowsHeight)))
+					found = &layer;
+		return found;
+	};
 	const auto isFusedLayer = [&](uint32_t i) noexcept -> bool {
+		if (productsOf(i))
+			return kUNetDefs[i].kind == UNetKind::Up;
 		if (vkDots)
 			return (*vkDots)[i].fused;
 		return linAlg ? laVariants[i].fused : dotOf(i).fused;
@@ -1748,6 +2264,24 @@ Result RecordUNet(Recording& r)
 		return Result::Failed;
 
 	fast = FastReady(device.Get(), r, xefg_dp4a_perf::kDotPortPartUNet);
+	fewer = ReadyProducts(r, device.Get(), part);
+	if (r.cfg.vulkanUsualTables)
+	{
+		std::vector<std::string> kernels(kUNetLayers);
+		std::vector<Blob> usual{ B(PortUNetUp) };
+		for (uint32_t i = 0u; i < kUNetLayers; ++i)
+		{
+			if (const ProductsLayer* const products = productsOf(i))
+				kernels[i] = ProductsName(*products, r.cfg.model);
+			else if (VulkanDp4aPolicy::IsFastVariant((*vkDots)[i].variant))
+				kernels[i] = (*vkDots)[i].variant;
+			else if (kUNetDefs[i].kind == UNetKind::Up && kUNetDefs[i].skip >= 0 && !isFusedLayer(i) && upsample.IsVulkanVariant())
+				kernels[i] = upsample.variant;
+			usual.push_back(VulkanBlob(r.cfg.vulkanUsualTables->unet[gPort.dotTable][sizeClass][i].variant.c_str()));
+		}
+		if (const Result proof = Prove(r, device.Get(), xefg_dp4a_perf::kDotPortPartUNet, std::move(kernels), std::move(usual)); proof != Result::Done)
+			return proof;
+	}
 
 	for (uint32_t i = 0; i < kUNetLayers; ++i)
 	{
@@ -1853,21 +2387,34 @@ Result RecordUNet(Recording& r)
 			in ? in->rows : 0u, in ? in->padded : 0u,
 			outW, outH, out ? out->rows : 0u, unitsY,
 			skip ? skip->padded : 0u, skip ? skip->rows : 0u };
-		const auto params = part.params[i]->GetGPUVirtualAddress();
-		Use(r, K(blobOf(i)));
-		r.orig.setConstants(r.list, 0, 12, kc, 0);
-		r.orig.setRootUav(r.list, 1, (in ? in->buffer : gPort.magic)->GetGPUVirtualAddress());
-		r.orig.setRootSrv(r.list, 2, part.weights[i]->GetGPUVirtualAddress());
-		r.orig.setRootSrv(r.list, 3, params);
-		r.orig.setRootSrv(r.list, 4, params + static_cast<uint64_t>(d.cout) * 4u);
-		r.orig.setRootUav(r.list, 5, (out ? out->buffer : gPort.magic)->GetGPUVirtualAddress());
-		UINT slot = 6;
-		if ((i == 0u && !scaled) || (isFused && !skip))
-			r.orig.setRootTable(r.list, slot++, input);
-		else if (isFused)
-			r.orig.setRootUav(r.list, slot++, skip->buffer->GetGPUVirtualAddress());
-		if (!out)
-			r.orig.setRootTable(r.list, slot++, output);
+		const auto bind = [&](const Kernel& kernel, D3D12_GPU_VIRTUAL_ADDRESS params, uint64_t second) {
+			Use(r, kernel);
+			r.orig.setConstants(r.list, 0, 12, kc, 0);
+			r.orig.setRootUav(r.list, 1, (in ? in->buffer : gPort.magic)->GetGPUVirtualAddress());
+			r.orig.setRootSrv(r.list, 2, part.weights[i]->GetGPUVirtualAddress());
+			r.orig.setRootSrv(r.list, 3, params);
+			r.orig.setRootSrv(r.list, 4, params + second);
+			r.orig.setRootUav(r.list, 5, (out ? out->buffer : gPort.magic)->GetGPUVirtualAddress());
+			UINT slot = 6;
+			if ((i == 0u && !scaled) || (isFused && !skip))
+				r.orig.setRootTable(r.list, slot++, input);
+			else if (isFused)
+				r.orig.setRootUav(r.list, slot++, skip->buffer->GetGPUVirtualAddress());
+			if (!out)
+				r.orig.setRootTable(r.list, slot++, output);
+		};
+		if (const ProductsLayer* const products = productsOf(i))
+		{
+			// The kernels write next to each other, so nothing has to wait between them
+			for (const Kernel& kernel : products->kernels)
+			{
+				bind(kernel, fewer->params->GetGPUVirtualAddress() + products->paramsAt, uint64_t{ d.cout } * 8u);
+				r.orig.dispatch(r.list, (outW + products->entry.wide - 1u) / products->entry.wide, (outH + products->entry.tall - 1u) / products->entry.tall, 1);
+			}
+			UavBarrier(r);
+			continue;
+		}
+		bind(K(blobOf(i)), part.params[i]->GetGPUVirtualAddress(), uint64_t{ d.cout } * 4u);
 		if (vkDots)
 		{
 			const auto groups = xefg_network_port::UNetDotGroups((*vkDots)[i], outW, outH, d.cout);
@@ -2514,11 +3061,11 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 			if (!gPort.bufferFailed)
 			{
 				if (layer == Layer::CoarseHead)
-					res = IsPart(r->captured, Layer::CoarseIn, r->cfg.model) ? RecordCoarse(*r) : Result::Failed;
+					res = IsPart(r->captured, Layer::CoarseIn, r->cfg.model) ? RecordPart(*r, part, RecordCoarse) : Result::Failed;
 				else if (layer == Layer::RefineHead)
-					res = IsPart(r->captured, Layer::RefineIn, r->cfg.model) ? RecordRefine(*r) : Result::Failed;
+					res = IsPart(r->captured, Layer::RefineIn, r->cfg.model) ? RecordPart(*r, part, RecordRefine) : Result::Failed;
 				else
-					res = IsUNet(r->captured) ? RecordUNet(*r) : Result::Failed;
+					res = IsUNet(r->captured) ? RecordPart(*r, part, RecordUNet) : Result::Failed;
 				if (res == Result::Failed && gPort.lacksMemory)
 					res = Result::NotReady; // for this frame alone: what was recorded so far only wrote to the port's own buffers
 			}
@@ -2559,16 +3106,12 @@ bool HasFailedVulkanFastVariant() noexcept
 	return false;
 }
 
-bool AreVulkanVariantsReady(const char* const* names, size_t count) noexcept
+VulkanFastKernels GetVulkanFastKernels() noexcept
 {
-	if (!names || count == 0u) return false;
 	std::scoped_lock lock(gLock);
-	for (size_t i = 0u; i < count; ++i)
-	{
-		if (!names[i] || !*names[i]) return false;
-		if (!gPort.vkKernels.contains(names[i])) return false;
-	}
-	return true;
+	if (!std::all_of(std::begin(gPort.trials), std::end(gPort.trials), [](const Trial& t) { return t.proven; }))
+		return VulkanFastKernels::Compared;
+	return gPort.trials[xefg_dp4a_perf::kDotPortPartUNet].fewer ? VulkanFastKernels::InUseWithFewerProducts : VulkanFastKernels::InUse;
 }
 
 uint32_t PortedParts() noexcept
