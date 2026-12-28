@@ -4,7 +4,7 @@
 // is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
-//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
+//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
 //              [-debug] [-gbv] [-turn 0,-6] [-shadow] [-addon] [-card] [-time 6]
 //
 // It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
@@ -24,6 +24,7 @@
 // -names     and names over things of the scene, which go where it goes
 // -pan       how far the scene goes with each frame of the game's, in pixels: two even numbers
 // -slide     how far the two panels go by themselves with each frame of the game's, in pixels: even numbers. After twelve frames they come back
+// -told      the motion vectors and the depth have the panels, too, as if something had found out how they go
 // -parts     how far each part of the interface and what is beside it are from the real picture, and from what else could be there
 // -turn      degrees that the camera turns in a frame, down and to the right, in place of the scene going by in a straight line. The disc and the
 //            interface stay as they are
@@ -181,6 +182,7 @@ int main(int argc, char** argv)
 		else if (a == "-shadow") scene.shadow = true;
 		else if (a == "-pan") { if (std::sscanf(next(), "%lf,%lf", &scene.pan[0], &scene.pan[1]) != 2) return 2; }
 		else if (a == "-slide") { if (std::sscanf(next(), "%lf,%lf", &scene.slide[0], &scene.slide[1]) != 2) return 2; }
+		else if (a == "-told") scene.told = true;
 		else if (a == "-settle") settle = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-before") before = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-save") save = next();
@@ -298,11 +300,19 @@ int main(int argc, char** argv)
 				const bool own = scene.InDisc(px, py, t);
 				double by[2];
 				scene.Motion(px, py, by);
-				for (int k = 0; k < 2; ++k) motion[i * 2u + k] = half(static_cast<float>(-(own ? scene.disc : by)[k]));
+				if (const int part = scene.told ? scene.Part(static_cast<int>(px), static_cast<int>(py), t) : 0; part == 1 || part == 2)
+					for (int k = 0; k < 2; ++k) by[k] = (part == 1 ? 1.0 : -1.0) * scene.slide[k] * (Scene::Away(t) - Scene::Away(t - 1.0));
+				else if (own)
+					for (int k = 0; k < 2; ++k) by[k] = scene.disc[k];
+				for (int k = 0; k < 2; ++k) motion[i * 2u + k] = half(static_cast<float>(-by[k]));
 			}
 		for (uint32_t y = 0; y < dH; ++y)
 			for (uint32_t x = 0; x < dW; ++x)
-				depth[size_t(y) * dW + x] = scene.InDisc((x + 0.5) * W / dW, (y + 0.5) * H / dH, t) != normal ? 0.6f : 0.2f;
+			{
+				const double px = (x + 0.5) * W / dW, py = (y + 0.5) * H / dH;
+				const int part = scene.told ? scene.Part(static_cast<int>(px), static_cast<int>(py), t) : 0;
+				depth[size_t(y) * dW + x] = part == 1 || part == 2 ? (normal ? 0.1f : 0.9f) : scene.InDisc(px, py, t) != normal ? 0.6f : 0.2f;
+			}
 		gpu.Upload(f.motion, motion.data());
 		gpu.Upload(f.depth, depth.data());
 		gpu.Run();

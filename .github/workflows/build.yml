@@ -1569,6 +1569,9 @@ jobs:
             # game's picture (runs of 9c16567): what stands still is all it knows then
             Run "Panels slide by 8,4, by the game's picture" ($byPicture + ("-before", "30", "-slide", "8,4", "-parts", "-better", "1.5,5.0,27.4"))
             Run "Panels slide by 24,8, by the game's picture" ($byPicture + ("-before", "30", "-slide", "24,8", "-parts", "-better", "1.8,7.5,27.4"))
+            # How near XeFG alone would come if something found out how the panels go, and told it
+            Run "Panels slide by 8,4, XeFG told how" ("-set", "HudTierMode=5", "-before", "30", "-slide", "8,4", "-told", "-parts")
+            Run "Panels slide by 24,8, XeFG told how" ("-set", "HudTierMode=5", "-before", "30", "-slide", "24,8", "-told", "-parts")
             # What the scene uncovers beside a panel was left to XeFG, as a hole: 20.9 near the interface
             Run "Cleaner UI over a scene that goes fast" ($cleaner + ("-before", "30", "-pan", "16,5", "-parts", "-better", "4.1,16.3,25.0"))
             Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.0,0.6,21.8"))

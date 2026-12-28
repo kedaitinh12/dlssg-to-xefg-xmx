@@ -16,6 +16,7 @@ struct Scene
 	int W = 640, H = 360;
 	double pan[2] = { 12.0, 4.0 }, disc[2] = { -16.0, 4.0 };
 	double slide[2] = { 0.0, 0.0 }; // how far the two panels go with each frame of the game's, for twelve of them, and then back again
+	bool told = false; // the motion vectors and the depth know of the panels
 	bool names = false, colors = false, alpha = false, shadow = false;
 	double turn[2] = {}; // radians in a frame around the camera's axes to the right and down
 	static constexpr double kFov = 1.0; // from the top to the bottom
@@ -88,10 +89,11 @@ struct Scene
 		const uint32_t letter = static_cast<uint32_t>(nx / 8 + 1) * 2654435761u + static_cast<uint32_t>(std::floor(u / 352.0) * 31.0 + std::floor(v / 176.0) * 17.0) * 40503u;
 		return ((letter >> 9u) >> (nx % 8 / 2 + ny / 2 * 3)) & 1u;
 	}
+	static double Away(double t) { const double in = t - 24.0 * std::floor(t / 24.0); return in < 12.0 ? in : 24.0 - in; }
 	// From where a pixel is to where it would be if the panel stood still. way: -1 for the translucent one, which goes the other way
 	void Slid(int& x, int& y, double t, double way = 1.0) const
 	{
-		const double in = t - 24.0 * std::floor(t / 24.0), away = in < 12.0 ? in : 24.0 - in;
+		const double away = Away(t);
 		x -= static_cast<int>(std::lround(way * slide[0] * away));
 		y -= static_cast<int>(std::lround(way * slide[1] * away));
 	}
