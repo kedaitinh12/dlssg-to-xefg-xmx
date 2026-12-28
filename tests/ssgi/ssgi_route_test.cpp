@@ -2,9 +2,9 @@
 //
 // src/ssgi/SsgiRoute.cpp with this program as OptiScaler and as the game: its three functions are exported and followed as OptiScaler's are, and what
 // comes to them has to be the picture with the light, in the state that the game left its own in. On WARP with the debug layer, whose errors count.
+#include "gpu.h"
 #include "../../src/ssgi/SsgiRoute.h"
 #include "../end_to_end/host.h"
-#include "gpu.h"
 
 #include <algorithm>
 #include <cmath>

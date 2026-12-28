@@ -8,7 +8,7 @@
 // from OpenSR's.
 
 #include "../Dx12.h"
-#include "../../ssgi/SsgiChoice.h"
+#include "../../ssgi/Ssgi.h"
 
 #include "../../../third_party/scene_feed/optiscaler_plugin.h"
 

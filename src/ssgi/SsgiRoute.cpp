@@ -2,6 +2,7 @@
 #include "SsgiRoute.h"
 
 #include "../NGX.h"
+#include "Ssgi.h"
 
 #include <Windows.h>
 

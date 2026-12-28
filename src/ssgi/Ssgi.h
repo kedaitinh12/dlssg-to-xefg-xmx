@@ -7,6 +7,8 @@
 //
 // The search is after two papers, see SsgiGather.hlsl.
 
+#include "SsgiChoice.h"
+
 #include <d3d12.h>
 #include <wrl/client.h>
 
@@ -17,16 +19,6 @@
 
 namespace xemfg_ssgi
 {
-
-struct Settings
-{
-	float light = 1.0f;      // how much of the light that comes from other surfaces is added. 1: as much as would
-	float shade = 0.6f;      // how much of the shade
-	float radius = 0.35f;    // how far is looked, in heights of the picture
-	float thickness = 0.05f; // of what is seen, as a share of its distance
-	uint32_t quality = 1u;   // 0 to 2
-	uint32_t show = 0u;      // 1: only the shade, 2: only the light
-};
 
 struct Inputs
 {

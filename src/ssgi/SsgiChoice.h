@@ -1,15 +1,24 @@
 #pragma once
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// What the player picks of the light on the screen (Ssgi.h), in one number, so that a menu can hand it to another thread at once.
-
-#include "Ssgi.h"
+// What can be set of the light on the screen (Ssgi.h), and what the player picks of it, in one number, so that a menu can hand it to another thread
+// at once. Without Direct3D
 
 #include <algorithm>
 #include <cstdint>
 
 namespace xemfg_ssgi
 {
+
+struct Settings
+{
+	float light = 1.0f;      // how much of the light that comes from other surfaces is added. 1: as much as would
+	float shade = 0.6f;      // how much of the shade
+	float radius = 0.35f;    // how far is looked, in heights of the picture
+	float thickness = 0.05f; // of what is seen, as a share of its distance
+	uint32_t quality = 1u;   // 0 to 2
+	uint32_t show = 0u;      // 1: only the shade, 2: only the light
+};
 
 struct Choice
 {
