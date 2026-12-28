@@ -1427,6 +1427,7 @@ int Another(const wchar_t* api, double seconds, const wchar_t* name = nullptr)
 #include "frayxel_checks.h"
 #include "warp_checks.h"
 #include "hold_checks.h"
+#include "trial_checks.h"
 #endif
 
 int main(int argc, char** argv)
@@ -1539,6 +1540,7 @@ int main(int argc, char** argv)
 		frayxel_checks::Run();
 		warp_checks::Run();
 		hold_checks::Run();
+		trial_checks::Run();
 	}
 #endif
 
