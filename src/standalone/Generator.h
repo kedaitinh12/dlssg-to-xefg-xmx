@@ -21,6 +21,7 @@ struct GeneratorInputs
 	uint32_t width = 0u, height = 0u;
 	uint32_t motionWidth = 0u, motionHeight = 0u;
 	bool restart = false; // the older picture has nothing to do with this one
+	uint64_t number = 0u; // trial
 	bool pq = false;      // the picture is HDR10's. One in half floats is scRGB
 	float nearPlane = 0.1f, farPlane = 1000.0f, verticalFov = 1.0f; // of the depth, in which 1 is near
 };

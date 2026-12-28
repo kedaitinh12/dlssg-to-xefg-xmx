@@ -114,6 +114,48 @@ private:
 	void Probe(ID3D12GraphicsCommandList* list, const GeneratorInputs& in) noexcept
 	{
 		wchar_t path[MAX_PATH]{};
+		if (in.hudless && in.picture->GetDesc().Format == DXGI_FORMAT_R8G8B8A8_UNORM)
+		{
+			Small& old = small[(probes + 56u) % 64u];
+			const uint8_t* m = nullptr;
+			if (old.of && SUCCEEDED(old.of->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&m)))))
+			{
+				int says[2]{};
+				const auto bits = [](double v) { const int n = static_cast<int>((v / 0.75 - 16.0) / 32.0 + 0.5); return n < 0 ? 0 : n > 7 ? 7 : n; };
+				for (int t = 0; t < 2; ++t)
+					says[t] = bits(m[t * 512] - 63.75) | bits(m[t * 512 + 1]) << 3 | bits(m[t * 512 + 2]) << 6;
+				old.of->Unmap(0, nullptr);
+				if (std::FILE* r = nullptr; _wfopen_s(&r, L"race_host.txt", L"a") == 0 && r)
+				{
+					std::fprintf(r, "host %llu: %d %d%s\n", static_cast<unsigned long long>(old.number), says[0], says[1], says[0] != says[1] ? "  <--" : "");
+					std::fclose(r);
+				}
+				old.of.Reset();
+			}
+			Small& now = small[probes % 64u];
+			D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+			D3D12_RESOURCE_DESC b{ D3D12_RESOURCE_DIMENSION_BUFFER, 0, 1024u, 1, 1, 1, DXGI_FORMAT_UNKNOWN, { 1, 0 }, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE };
+			if (SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &b, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(now.of.ReleaseAndGetAddressOf()))))
+			{
+				now.number = in.number;
+				ID3D12Resource* const both[2] = { in.picture, in.hudless };
+				for (uint32_t t = 0u; t < 2u; ++t)
+				{
+					const D3D12_RESOURCE_STATES is = t == 0u ? kRead : D3D12_RESOURCE_STATE_COPY_DEST;
+					auto x = Barrier(both[t], is, D3D12_RESOURCE_STATE_COPY_SOURCE);
+					list->ResourceBarrier(1, &x);
+					D3D12_TEXTURE_COPY_LOCATION to{}, source{};
+					to.pResource = now.of.Get();
+					to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+					to.PlacedFootprint = { t * 512u, { DXGI_FORMAT_R8G8B8A8_UNORM, 1u, 1u, 1u, 256u } };
+					source.pResource = both[t];
+					const D3D12_BOX box{ 5u, 5u, 0u, 6u, 6u, 1u };
+					list->CopyTextureRegion(&to, 0, 0, 0, &source, &box);
+					x = Barrier(both[t], D3D12_RESOURCE_STATE_COPY_SOURCE, is);
+					list->ResourceBarrier(1, &x);
+				}
+			}
+		}
 		const uint32_t turnNow = probes++ % 8u;
 		if (GetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", path, MAX_PATH) == 0u)
 			return;
@@ -213,6 +255,11 @@ private:
 	ComPtr<ID3D12PipelineState> pso;
 	ComPtr<ID3D12DescriptorHeap> heap;
 	ComPtr<ID3D12Resource> before, copied;
+	struct Small
+	{
+		ComPtr<ID3D12Resource> of;
+		uint64_t number = 0u;
+	} small[64];
 	D3D12_PLACED_SUBRESOURCE_FOOTPRINT places[4]{};
 	uint32_t size = 0u, turn = 0u, probes = 0u, probed = 2u;
 };

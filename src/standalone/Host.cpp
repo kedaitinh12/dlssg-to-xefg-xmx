@@ -1540,6 +1540,7 @@ private:
 		in.motion = motion.Get();
 		in.depth = depth.Get();
 		in.hudless = without;
+		in.number = number;
 		in.width = width;
 		in.height = height;
 		in.motionWidth = motionWidth;

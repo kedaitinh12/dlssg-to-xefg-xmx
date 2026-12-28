@@ -166,7 +166,20 @@ jobs:
             $code = $LASTEXITCODE
             $total += [math]::Abs($code)
             Get-Content $bin\XeMFG-Standalone.log | Where-Object { $_ -match "race:" } | Select-Object -Last 40
-            if (Test-Path race.txt) { Get-Content race.txt; Remove-Item race.txt }
+            $host_ = Get-ChildItem . -Recurse -Filter race_host.txt | Select-Object -First 1
+            $front = Get-ChildItem . -Recurse -Filter race_front.txt | Select-Object -First 1
+            if ($host_ -and $front) {
+              $h = @(Get-Content $host_.FullName); $f = @(Get-Content $front.FullName)
+              $bad = @($h | Where-Object { $_ -match "<--" })
+              Write-Host "pictures: $($h.Count) at the host, $($f.Count) from the front, $($bad.Count) don't belong together"
+              foreach ($b in $bad | Select-Object -First 4) {
+                $n = [int]([regex]::Match($b, "host (\d+)").Groups[1].Value)
+                $h | Where-Object { $k = [int]([regex]::Match($_, "host (\d+)").Groups[1].Value); $k -ge $n - 5 -and $k -le $n + 4 }
+                $f | Where-Object { $k = [int]([regex]::Match($_, "front (\d+)").Groups[1].Value); $k -ge $n - 5 -and $k -le $n + 4 }
+                Write-Host "--"
+              }
+              Remove-Item $host_.FullName, $front.FullName
+            } else { Write-Host "no race files" }
             if ($code -ne 0) {
               Write-Host "exit code $code (0x$('{0:x8}' -f $code))"
               foreach ($log in "XeMFG-Standalone.log", "host.log") {

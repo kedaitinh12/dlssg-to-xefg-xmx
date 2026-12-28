@@ -207,6 +207,11 @@ void Bridge11::Look(ID3D11Texture2D* a, ID3D11Texture2D* b, uint32_t slot, uint6
 		says[i] = bits(c[bgr ? 2 : 0] - 63.75) | bits(c[1]) << 3 | bits(c[bgr ? 0 : 2]) << 6;
 		context->Unmap(s.Get(), 0u);
 	}
+	if (std::FILE* r = nullptr; _wfopen_s(&r, L"race_front.txt", L"a") == 0 && r)
+	{
+		std::fprintf(r, "front %llu in %u: %d %d, %d %d, taken %llu\n", static_cast<unsigned long long>(number), slot, says[0], says[1], says[2], says[3], static_cast<unsigned long long>(Taken()));
+		std::fclose(r);
+	}
 	if (says[0] != says[1] || says[2] != says[3] || says[0] != says[2])
 		FrontLog("race: picture %llu in slot %u: from the game %d and %d, in the slot %d and %d", static_cast<unsigned long long>(number), slot, says[0], says[1], says[2], says[3]);
 }
