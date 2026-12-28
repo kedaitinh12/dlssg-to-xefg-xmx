@@ -300,6 +300,13 @@ needs longer for the first frame than one of these steps makes the whole game sl
 under *Pacing & latency* (`HostPacingYields=1`) makes the steps a little shorter while that happens: the game keeps more of its rate, and one gap
 in each group is a little longer than the others. It is off until you turn it on. Compare the game's own frame rate with and without it.
 
+### Long stops at 4x and more
+
+- **Radeon cards**: Anti-Lag, the driver's own or Anti-Lag 2, can wait inside a frame's present for 100 to 200 ms once four or more frames are shown for each
+  real one. The authors of OpenNR measured that on an RX 9070 XT. If your game stops for a moment again and again at 4x, turn Anti-Lag off in
+  the game, in OptiScaler and in AMD's driver, or use 3x.
+- **RivaTuner (RTSS, which comes with MSI Afterburner)** can hold generated frames back when its overlay is in the game. The mod's menu says when it is.
+
 ### NVIDIA DLSS: dll and presets
 
 On NVIDIA cards, in games that have DLSS Super Resolution or Ray Reconstruction, **Change the game's DLSS (experimental)** under *NVIDIA DLSS: dll

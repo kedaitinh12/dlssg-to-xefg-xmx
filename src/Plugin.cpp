@@ -2455,6 +2455,8 @@ namespace
 					Yellow(pLine.c_str());
 				}
 			}
+			if (GetModuleHandleW(L"RTSSHooks64.dll"))
+				api->TextDisabled("RivaTuner (RTSS) is in this game. It can hold generated frames back: close it if they come unevenly");
 
 			if (uiVis.showVulkanPacing)
 			{
