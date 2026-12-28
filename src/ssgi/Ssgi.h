@@ -1,0 +1,92 @@
+#pragma once
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Light that bounces from one surface to another, and the shade where they hide each other, for games that have neither: from the picture and its
+// depth, before the game's upscaler gets them. The upscaler then evens out what is left of the noise, and the interface isn't in the picture yet.
+// Only what is on the screen gives light and shade. It takes compute shaders and nothing else, so it runs on every Direct3D 12 graphics card.
+//
+// That it goes before the upscaler is DLSS Enabler's idea (its author's article on SSRTGI). The search is after two papers, see SsgiGather.hlsl.
+
+#include <d3d12.h>
+#include <wrl/client.h>
+
+#include <cstdint>
+#include <initializer_list>
+#include <memory>
+#include <string>
+
+namespace xemfg_ssgi
+{
+
+struct Settings
+{
+	float light = 1.0f;      // how much of the light that comes from other surfaces is added. 1: as much as would
+	float shade = 0.6f;      // how much of the shade
+	float radius = 0.35f;    // how far is looked, in heights of the picture
+	float thickness = 0.05f; // of what is seen, as a share of its distance
+	uint32_t quality = 1u;   // 0 to 2
+	uint32_t show = 0u;      // 1: only the shade, 2: only the light
+};
+
+struct Inputs
+{
+	ID3D12GraphicsCommandList* list = nullptr;
+	ID3D12Resource *color = nullptr, *depth = nullptr, *motion = nullptr;
+	D3D12_RESOURCE_STATES colorState{}, depthState{}, motionState{}; // they're left in them
+	uint32_t width = 0u, height = 0u;             // the part from the top left that the game draws
+	uint32_t motionWidth = 0u, motionHeight = 0u; // the same for the motion vectors
+	float motionScaleX = 1.0f, motionScaleY = 1.0f; // to pixels of width and height, from this picture to the one before
+	bool inverted = false; // 1 is near
+	bool linear = true;    // the picture's numbers are light. Otherwise they're what a display gets
+	bool restart = false;  // the picture before was of something else
+	float nearPlane = 0.0f, farPlane = 0.0f; // 0: not known
+	float verticalFov = 0.0f;                // in radians. 0: not known
+};
+
+class Ssgi
+{
+public:
+	// For pictures like these. nullptr, and why: not here
+	static std::unique_ptr<Ssgi> Make(ID3D12Device* device, const Inputs& first, std::string& why);
+	bool Fits(const Inputs& in) const noexcept;
+	// Onto the open list. The picture with the light, of the size and format that the game's has, in kState. It is written again by the next call.
+	// The caller lets go of this only when the graphics card is through with its lists
+	ID3D12Resource* Record(const Inputs& in, const Settings& settings) noexcept;
+	static constexpr D3D12_RESOURCE_STATES kState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+private:
+	static constexpr uint32_t kLevels = 5u, kSrvs = 6u, kUavs = 3u, kTable = kSrvs + kUavs, kPasses = 12u, kRing = 16u; // kRing: calls until a table is written again
+	struct View
+	{
+		ID3D12Resource* resource = nullptr;
+		DXGI_FORMAT format{};
+		uint32_t level = 0u, levels = 1u;
+	};
+	struct Constants
+	{
+		uint32_t size[2];
+		float tangent[2], motionScale[2], depthTo[2];
+		uint32_t flags, frame;
+		float radius, thickness, light, shade;
+		uint32_t slices, steps, reach;
+		float most;
+		uint32_t show, unused;
+		float motionTo[2];
+	};
+	static_assert(sizeof(Constants) == 22u * 4u);
+
+	bool Open(ID3D12Device* d, const Inputs& first, std::string& why);
+	void Pass(ID3D12GraphicsCommandList* list, uint32_t which, const Constants& c, std::initializer_list<View> read, std::initializer_list<View> write, uint32_t w, uint32_t h) noexcept;
+
+	Microsoft::WRL::ComPtr<ID3D12Device> device;
+	D3D12_RESOURCE_DESC made{};
+	uint32_t width = 0u, height = 0u;
+	Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> programs[6];
+	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;
+	Microsoft::WRL::ComPtr<ID3D12Resource> distance, light, facing, found, smooth, lit, kept[2], keptFar[2], keptAge[2];
+	uint32_t turn = 0u, pass = 0u;
+	bool any = false; // there is a picture before
+};
+
+} // namespace xemfg_ssgi

@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Last of the passes: the picture with the light and the shade
+#include "Ssgi.hlsli"
+Texture2D<float4> Color : register(t0);
+Texture2D<float4> Found : register(t1);
+Texture2D<float> Far : register(t2);
+RWTexture2D<float4> Out : register(u0);
+
+[numthreads(8, 8, 1)]
+void main(uint2 id : SV_DispatchThreadID)
+{
+    if (any(id >= size))
+        return;
+    const float4 is = Color.Load(int3(id, 0));
+    const float4 found = Found.Load(int3(id, 0));
+    const bool sky = Far.Load(int3(id, 0)) >= kSky;
+    float3 c = is.rgb;
+    if ((flags & kLinear) == 0)
+        c = pow(max(c, 0.0), 2.2);
+    if (show == 1)
+        c = found.aaa;
+    else if (show == 2)
+        c = found.rgb;
+    else if (!sky)
+    {
+        // What the surface sends back of the light isn't known. Its hue is the picture's
+        const float strongest = max(max(c.r, c.g), c.b);
+        const float3 surface = strongest > 1e-5 ? lerp(float3(1.0, 1.0, 1.0), max(c, 0.0) / strongest, 0.7) * 0.5 : float3(0.5, 0.5, 0.5);
+        c = c * lerp(1.0, found.a, shade) + surface * found.rgb * light;
+    }
+    if ((flags & kLinear) == 0)
+        c = pow(max(c, 0.0), 1.0 / 2.2);
+    Out[id] = float4(all(isfinite(c)) ? c : is.rgb, is.a);
+}

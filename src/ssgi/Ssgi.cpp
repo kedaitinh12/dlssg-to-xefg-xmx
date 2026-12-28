@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "Ssgi.h"
+
+#include "XemfgSsgiCompose.h"
+#include "XemfgSsgiGather.h"
+#include "XemfgSsgiKeep.h"
+#include "XemfgSsgiPrepare.h"
+#include "XemfgSsgiShrink.h"
+#include "XemfgSsgiSmooth.h"
+
+#include <Windows.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <iterator>
+#include <utility>
+
+using Microsoft::WRL::ComPtr;
+
+namespace xemfg_ssgi
+{
+namespace
+{
+constexpr auto kRead = Ssgi::kState;
+constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+constexpr auto kSome = DXGI_FORMAT_R16G16B16A16_FLOAT;
+enum Program : uint32_t { kPrepare, kShrink, kGather, kKeep, kSmooth, kCompose };
+
+D3D12_RESOURCE_BARRIER Turn(ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to, UINT part = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES) noexcept
+{
+	D3D12_RESOURCE_BARRIER b{};
+	b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	b.Transition.pResource = r;
+	b.Transition.Subresource = part;
+	b.Transition.StateBefore = from;
+	b.Transition.StateAfter = to;
+	return b;
+}
+
+// What a shader reads and writes a texture as. A display's curve isn't undone: the numbers are taken as they are
+DXGI_FORMAT ViewAs(DXGI_FORMAT f) noexcept
+{
+	switch (f)
+	{
+	case DXGI_FORMAT_R32G8X24_TYPELESS:
+	case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+	case DXGI_FORMAT_R24G8_TYPELESS:
+	case DXGI_FORMAT_D24_UNORM_S8_UINT: return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+	case DXGI_FORMAT_R32_TYPELESS:
+	case DXGI_FORMAT_D32_FLOAT: return DXGI_FORMAT_R32_FLOAT;
+	case DXGI_FORMAT_R16_TYPELESS:
+	case DXGI_FORMAT_D16_UNORM: return DXGI_FORMAT_R16_UNORM;
+	case DXGI_FORMAT_R16G16_TYPELESS: return DXGI_FORMAT_R16G16_FLOAT;
+	case DXGI_FORMAT_R32G32_TYPELESS: return DXGI_FORMAT_R32G32_FLOAT;
+	case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+	case DXGI_FORMAT_R32G32B32A32_TYPELESS: return DXGI_FORMAT_R32G32B32A32_FLOAT;
+	case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
+	case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+	case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return DXGI_FORMAT_R8G8B8A8_UNORM;
+	case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+	case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return DXGI_FORMAT_B8G8R8A8_UNORM;
+	default: return f;
+	}
+}
+
+bool Usable(ID3D12Resource* r, uint32_t w, uint32_t h) noexcept
+{
+	if (!r)
+		return false;
+	const D3D12_RESOURCE_DESC d = r->GetDesc();
+	return d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.DepthOrArraySize == 1u && d.SampleDesc.Count == 1u && d.Width >= w && d.Height >= h &&
+		!(d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE);
+}
+} // namespace
+
+std::unique_ptr<Ssgi> Ssgi::Make(ID3D12Device* device, const Inputs& first, std::string& why)
+{
+	auto s = std::make_unique<Ssgi>();
+	return s->Open(device, first, why) ? std::move(s) : nullptr;
+}
+
+bool Ssgi::Fits(const Inputs& in) const noexcept
+{
+	if (!in.color || in.width != width || in.height != height)
+		return false;
+	const D3D12_RESOURCE_DESC d = in.color->GetDesc();
+	return d.Width == made.Width && d.Height == made.Height && d.Format == made.Format;
+}
+
+bool Ssgi::Open(ID3D12Device* d, const Inputs& first, std::string& why)
+{
+	if (first.width < 64u || first.height < 64u || !Usable(first.color, first.width, first.height))
+	{
+		why = "the picture isn't one that can be read";
+		return false;
+	}
+	device = d;
+	made = first.color->GetDesc();
+	width = first.width;
+	height = first.height;
+	const DXGI_FORMAT picture = ViewAs(made.Format);
+	D3D12_FEATURE_DATA_FORMAT_SUPPORT format{ picture, {}, {} };
+	if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &format, sizeof(format))) || !(format.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE))
+	{
+		char text[64];
+		std::snprintf(text, sizeof(text), "a picture in format %u can't be written", static_cast<unsigned>(made.Format));
+		why = text;
+		return false;
+	}
+
+	const HMODULE runtime = GetModuleHandleW(L"d3d12.dll");
+	const auto serialize = runtime ? reinterpret_cast<decltype(&D3D12SerializeRootSignature)>(GetProcAddress(runtime, "D3D12SerializeRootSignature")) : nullptr;
+	const D3D12_DESCRIPTOR_RANGE ranges[2]{ { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvs, 0, 0, 0 }, { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavs, 0, 0, kSrvs } };
+	D3D12_ROOT_PARAMETER params[2]{};
+	params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+	params[0].Constants = { 0, 0, sizeof(Constants) / 4u };
+	params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+	params[1].DescriptorTable = { 2u, ranges };
+	D3D12_STATIC_SAMPLER_DESC samplers[2]{};
+	for (UINT i = 0u; i < 2u; ++i)
+	{
+		samplers[i].Filter = i == 0u ? D3D12_FILTER_MIN_MAG_MIP_POINT : D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+		samplers[i].AddressU = samplers[i].AddressV = samplers[i].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+		samplers[i].MaxLOD = D3D12_FLOAT32_MAX;
+		samplers[i].ShaderRegister = i;
+	}
+	const D3D12_ROOT_SIGNATURE_DESC desc{ 2, params, 2, samplers, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+	ComPtr<ID3DBlob> blob, error;
+	HRESULT hr = serialize ? serialize(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error) : E_NOINTERFACE;
+	if (SUCCEEDED(hr))
+		hr = device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root));
+	const D3D12_SHADER_BYTECODE code[] = { { g_XemfgSsgiPrepare, sizeof(g_XemfgSsgiPrepare) }, { g_XemfgSsgiShrink, sizeof(g_XemfgSsgiShrink) },
+		{ g_XemfgSsgiGather, sizeof(g_XemfgSsgiGather) }, { g_XemfgSsgiKeep, sizeof(g_XemfgSsgiKeep) }, { g_XemfgSsgiSmooth, sizeof(g_XemfgSsgiSmooth) },
+		{ g_XemfgSsgiCompose, sizeof(g_XemfgSsgiCompose) } };
+	static_assert(std::size(code) == std::extent_v<decltype(programs)>);
+	for (size_t i = 0; i < std::size(code) && SUCCEEDED(hr); ++i)
+	{
+		D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
+		p.pRootSignature = root.Get();
+		p.CS = code[i];
+		hr = device->CreateComputePipelineState(&p, IID_PPV_ARGS(&programs[i]));
+	}
+	D3D12_DESCRIPTOR_HEAP_DESC h{};
+	h.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+	h.NumDescriptors = kTable * kPasses * kRing;
+	h.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+	if (SUCCEEDED(hr))
+		hr = device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&heap));
+	const auto texture = [&](UINT64 w, UINT tall, DXGI_FORMAT f, ComPtr<ID3D12Resource>& out, UINT16 levels = 1u, D3D12_RESOURCE_FLAGS more = D3D12_RESOURCE_FLAG_NONE) {
+		if (FAILED(hr))
+			return;
+		D3D12_RESOURCE_DESC t{};
+		t.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		t.Width = w;
+		t.Height = tall;
+		t.DepthOrArraySize = 1;
+		t.MipLevels = levels;
+		t.Format = f;
+		t.SampleDesc.Count = 1;
+		t.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | more;
+		D3D12_HEAP_PROPERTIES own{};
+		own.Type = D3D12_HEAP_TYPE_DEFAULT;
+		hr = device->CreateCommittedResource(&own, D3D12_HEAP_FLAG_NONE, &t, kRead, nullptr, IID_PPV_ARGS(&out));
+	};
+	texture(width, height, DXGI_FORMAT_R32_FLOAT, distance, kLevels);
+	texture(width, height, kSome, light, kLevels);
+	texture(width, height, DXGI_FORMAT_R10G10B10A2_UNORM, facing);
+	texture(width, height, kSome, found);
+	texture(width, height, kSome, smooth);
+	// An upscaler may take it for one of the game's and turn it from a target, which it has to be able to be then
+	texture(made.Width, made.Height, picture, lit, 1u, (format.Support1 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET) ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET : D3D12_RESOURCE_FLAG_NONE);
+	for (int i = 0; i < 2; ++i)
+	{
+		texture(width, height, kSome, kept[i]);
+		texture(width, height, DXGI_FORMAT_R32_FLOAT, keptFar[i]);
+		texture(width, height, DXGI_FORMAT_R16_FLOAT, keptAge[i]);
+	}
+	if (SUCCEEDED(hr))
+		return true;
+	char text[96];
+	std::snprintf(text, sizeof(text), "what it needs couldn't be made (0x%08lx)", static_cast<unsigned long>(hr));
+	why = text;
+	return false;
+}
+
+ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcept
+{
+	if (!Fits(in) || !Usable(in.depth, width, height) || !in.motion || in.motionWidth == 0u || in.motionHeight == 0u || !Usable(in.motion, in.motionWidth, in.motionHeight))
+		return nullptr;
+	const uint32_t now = turn & 1u, before = now ^ 1u, quality = (std::min)(settings.quality, 2u);
+	static constexpr uint32_t kSlices[] = { 1u, 2u, 3u }, kSteps[] = { 6u, 8u, 12u };
+	Constants c{};
+	c.size[0] = width;
+	c.size[1] = height;
+	const float fov = in.verticalFov > 0.1f && in.verticalFov < 3.0f ? in.verticalFov : 1.0471976f; // 60 degrees
+	c.tangent[1] = std::tan(fov * 0.5f);
+	c.tangent[0] = c.tangent[1] * static_cast<float>(width) / static_cast<float>(height);
+	c.motionScale[0] = in.motionScaleX;
+	c.motionScale[1] = in.motionScaleY;
+	c.motionTo[0] = static_cast<float>(in.motionWidth) / static_cast<float>(width);
+	c.motionTo[1] = static_cast<float>(in.motionHeight) / static_cast<float>(height);
+	// In units of the near plane, 1 / z is even in the depth: from 1 at the near plane to nearPlane / farPlane
+	const float last = in.nearPlane > 0.0f && in.farPlane > in.nearPlane && std::isfinite(in.farPlane) ? in.nearPlane / in.farPlane : 0.0f;
+	c.depthTo[0] = in.inverted ? 1.0f - last : last - 1.0f;
+	c.depthTo[1] = in.inverted ? last : 1.0f;
+	c.flags = (in.inverted ? 1u : 0u) | (in.linear ? 2u : 0u) | (in.restart || !any ? 4u : 0u);
+	c.frame = turn;
+	c.radius = std::clamp(settings.radius, 0.02f, 1.0f);
+	c.thickness = std::clamp(settings.thickness, 0.001f, 1.0f);
+	c.light = std::clamp(settings.light, 0.0f, 4.0f);
+	c.shade = std::clamp(settings.shade, 0.0f, 1.0f);
+	c.slices = kSlices[quality];
+	c.steps = kSteps[quality];
+	c.most = 16.0f;
+	c.show = settings.show;
+
+	D3D12_RESOURCE_BARRIER theirs[3];
+	UINT count = 0u;
+	const std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES> given[] = { { in.color, in.colorState }, { in.depth, in.depthState }, { in.motion, in.motionState } };
+	for (const auto& [resource, state] : given)
+		if ((state & kRead) != kRead)
+			theirs[count++] = Turn(resource, state, kRead);
+	if (count != 0u)
+		in.list->ResourceBarrier(count, theirs);
+
+	pass = 0u;
+	ID3D12GraphicsCommandList* const list = in.list;
+	const View z{ distance.Get(), DXGI_FORMAT_R32_FLOAT, 0u, kLevels }, l{ light.Get(), kSome, 0u, kLevels }, n{ facing.Get(), DXGI_FORMAT_R10G10B10A2_UNORM };
+	D3D12_RESOURCE_BARRIER b[4]{ Turn(distance.Get(), kRead, kWrite), Turn(light.Get(), kRead, kWrite), Turn(facing.Get(), kRead, kWrite), {} };
+	list->ResourceBarrier(3, b);
+	const View color{ in.color, ViewAs(made.Format) };
+	Pass(list, kPrepare, c, { { in.depth, ViewAs(in.depth->GetDesc().Format) }, color }, { { distance.Get(), DXGI_FORMAT_R32_FLOAT }, { light.Get(), kSome }, n }, width, height);
+	for (uint32_t i = 1u; i < kLevels; ++i)
+	{
+		b[0] = Turn(distance.Get(), kWrite, kRead, i - 1u);
+		b[1] = Turn(light.Get(), kWrite, kRead, i - 1u);
+		list->ResourceBarrier(2, b);
+		c.reach = i;
+		Pass(list, kShrink, c, { { distance.Get(), DXGI_FORMAT_R32_FLOAT, i - 1u }, { light.Get(), kSome, i - 1u } },
+			{ { distance.Get(), DXGI_FORMAT_R32_FLOAT, i }, { light.Get(), kSome, i } }, (std::max)(width >> i, 1u), (std::max)(height >> i, 1u));
+	}
+	b[0] = Turn(distance.Get(), kWrite, kRead, kLevels - 1u);
+	b[1] = Turn(light.Get(), kWrite, kRead, kLevels - 1u);
+	b[2] = Turn(facing.Get(), kWrite, kRead);
+	b[3] = Turn(found.Get(), kRead, kWrite);
+	list->ResourceBarrier(4, b);
+	Pass(list, kGather, c, { z, n, l }, { { found.Get(), kSome } }, width, height);
+
+	b[0] = Turn(found.Get(), kWrite, kRead);
+	b[1] = Turn(kept[now].Get(), kRead, kWrite);
+	b[2] = Turn(keptFar[now].Get(), kRead, kWrite);
+	b[3] = Turn(keptAge[now].Get(), kRead, kWrite);
+	list->ResourceBarrier(4, b);
+	const View far0{ distance.Get(), DXGI_FORMAT_R32_FLOAT };
+	Pass(list, kKeep, c, { { found.Get(), kSome }, far0, { in.motion, ViewAs(in.motion->GetDesc().Format) }, { kept[before].Get(), kSome }, { keptFar[before].Get(), DXGI_FORMAT_R32_FLOAT },
+		{ keptAge[before].Get(), DXGI_FORMAT_R16_FLOAT } }, { { kept[now].Get(), kSome }, { keptFar[now].Get(), DXGI_FORMAT_R32_FLOAT }, { keptAge[now].Get(), DXGI_FORMAT_R16_FLOAT } }, width, height);
+	b[0] = Turn(kept[now].Get(), kWrite, kRead);
+	b[1] = Turn(keptFar[now].Get(), kWrite, kRead);
+	b[2] = Turn(keptAge[now].Get(), kWrite, kRead);
+	list->ResourceBarrier(3, b);
+
+	// What is kept goes on as it is, or it would get more blurred with every frame
+	ID3D12Resource *from = kept[now].Get(), *to = smooth.Get();
+	for (uint32_t reach = 1u; reach <= 4u; reach *= 2u)
+	{
+		b[0] = Turn(to, kRead, kWrite);
+		list->ResourceBarrier(1, b);
+		c.reach = reach;
+		Pass(list, kSmooth, c, { { from, kSome }, far0, n }, { { to, kSome } }, width, height);
+		b[0] = Turn(to, kWrite, kRead);
+		list->ResourceBarrier(1, b);
+		from = to;
+		to = to == smooth.Get() ? found.Get() : smooth.Get();
+	}
+	b[0] = Turn(lit.Get(), kRead, kWrite);
+	list->ResourceBarrier(1, b);
+	Pass(list, kCompose, c, { color, { from, kSome }, far0 }, { { lit.Get(), ViewAs(made.Format) } }, width, height);
+	b[0] = Turn(lit.Get(), kWrite, kRead);
+	list->ResourceBarrier(1, b);
+
+	for (UINT i = 0u; i < count; ++i)
+		std::swap(theirs[i].Transition.StateBefore, theirs[i].Transition.StateAfter);
+	if (count != 0u)
+		list->ResourceBarrier(count, theirs);
+	++turn;
+	any = true;
+	return lit.Get();
+}
+
+void Ssgi::Pass(ID3D12GraphicsCommandList* list, uint32_t which, const Constants& c, std::initializer_list<View> read, std::initializer_list<View> write, uint32_t w, uint32_t h) noexcept
+{
+	const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV), first = (turn % kRing * kPasses + pass++) * kTable;
+	D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
+	D3D12_GPU_DESCRIPTOR_HANDLE gpu = heap->GetGPUDescriptorHandleForHeapStart();
+	cpu.ptr += static_cast<SIZE_T>(first) * step;
+	gpu.ptr += static_cast<UINT64>(first) * step;
+	for (UINT i = 0u; i < kSrvs; ++i, cpu.ptr += step)
+	{
+		const View v = i < read.size() ? read.begin()[i] : View{ nullptr, DXGI_FORMAT_R8G8B8A8_UNORM };
+		D3D12_SHADER_RESOURCE_VIEW_DESC s{};
+		s.Format = v.format;
+		s.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+		s.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		s.Texture2D.MostDetailedMip = v.level;
+		s.Texture2D.MipLevels = v.levels;
+		device->CreateShaderResourceView(v.resource, &s, cpu);
+	}
+	for (UINT i = 0u; i < kUavs; ++i, cpu.ptr += step)
+	{
+		const View v = i < write.size() ? write.begin()[i] : View{ nullptr, DXGI_FORMAT_R8G8B8A8_UNORM };
+		D3D12_UNORDERED_ACCESS_VIEW_DESC s{};
+		s.Format = v.format;
+		s.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+		s.Texture2D.MipSlice = v.level;
+		device->CreateUnorderedAccessView(v.resource, nullptr, &s, cpu);
+	}
+	ID3D12DescriptorHeap* heaps[] = { heap.Get() };
+	list->SetDescriptorHeaps(1, heaps);
+	list->SetComputeRootSignature(root.Get());
+	list->SetPipelineState(programs[which].Get());
+	list->SetComputeRoot32BitConstants(0, sizeof(c) / 4u, &c, 0);
+	list->SetComputeRootDescriptorTable(1, gpu);
+	list->Dispatch((w + 7u) / 8u, (h + 7u) / 8u, 1u);
+}
+
+} // namespace xemfg_ssgi

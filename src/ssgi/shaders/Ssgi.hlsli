@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Light that bounces between the surfaces on the screen, and the shade between them (../Ssgi.h). What the passes share.
+//
+// Lengths are in units of the camera's near plane, and what they are compared with grows with the distance. So nothing has to be known of the game's
+// own units, nor its planes: they only change how far away the far things are.
+// The camera looks along z. x is to the right and y down, as in the picture.
+
+cbuffer Constants : register(b0)
+{
+    uint2 size;
+    float2 tangent;     // of half the field of view, across and down
+    float2 motionScale; // from the game's motion vectors to pixels
+    float2 depthTo;     // 1 / z = depth * x + y
+    uint flags;
+    uint frame;
+    float radius;       // how far is looked for light, in heights of the picture
+    float thickness;    // of what is seen, as a share of its distance
+    float light, shade; // how much of either goes into the picture
+    uint slices, steps; // directions of a pixel, and looks to either side of one
+    uint reach;         // SsgiSmooth: how far apart its nine looks are. SsgiShrink: the level that it makes
+    float most;         // SsgiKeep: this many frames are kept
+    uint show;          // SsgiCompose: 0 the picture, 1 the shade, 2 the light
+    uint unused;
+    float2 motionTo;    // from a pixel to its motion vector, which may be there for more pixels
+};
+static const uint kReversed = 1, kLinear = 2, kRestart = 4;
+
+SamplerState Nearest : register(s0);
+SamplerState Smooth : register(s1);
+
+static const float kSky = 1e9; // z where there is nothing
+static const float kPi = 3.14159265;
+
+float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+// What a pixel's middle is, z away
+float3 Place(float2 pixel, float z)
+{
+    return float3((pixel / float2(size) * 2.0 - 1.0) * tangent * z, z);
+}
+
+float3 Pack(float3 n) { return n * 0.5 + 0.5; }
+float3 Unpack(float3 n) { return normalize(n * 2.0 - 1.0); }

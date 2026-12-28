@@ -1,0 +1,40 @@
+# src/ssgi on WARP, against a room whose light is followed ray by ray (tests/ssgi/ssgi_gpu_test.cpp)
+name: Screen-space light
+on:
+  push:
+    branches: ["test/ssgi"]
+permissions:
+  contents: read
+concurrency:
+  group: ssgi-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  room:
+    name: A room on WARP
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: A newer WARP
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip -MaximumRetryCount 12 -RetryIntervalSec 15
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          New-Item -ItemType Directory -Force t | Out-Null
+          Copy-Item "$dir\build\native\bin\x64\d3d10warp.dll" t
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul
+          for %%f in (Prepare Shrink Gather Keep Smooth Compose) do fxc /nologo /T cs_5_0 /E main /O3 /Vn g_XemfgSsgi%%f /Fh t\XemfgSsgi%%f.h src\ssgi\shaders\Ssgi%%f.hlsl || exit /b 1
+          cl /nologo /std:c++20 /O2 /W4 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DUNICODE /D_UNICODE /I t /Fo:t\ tests\ssgi\ssgi_gpu_test.cpp src\ssgi\Ssgi.cpp /Fe:t\ssgi.exe /link d3d12.lib dxgi.lib || exit /b 1
+      - name: Run
+        shell: cmd
+        run: t\ssgi.exe
+      - name: Run with the debug layer
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: t\ssgi.exe debug
