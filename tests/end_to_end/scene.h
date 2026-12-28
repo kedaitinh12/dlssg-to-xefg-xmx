@@ -15,6 +15,7 @@ struct Scene
 {
 	int W = 640, H = 360;
 	double pan[2] = { 12.0, 4.0 }, disc[2] = { -16.0, 4.0 };
+	double slide[2] = { 0.0, 0.0 }; // how far the two panels go with each frame of the game's, for twelve of them, and then back again
 	bool names = false, colors = false, alpha = false, shadow = false;
 	double turn[2] = {}; // radians in a frame around the camera's axes to the right and down
 	static constexpr double kFov = 1.0; // from the top to the bottom
@@ -87,11 +88,25 @@ struct Scene
 		const uint32_t letter = static_cast<uint32_t>(nx / 8 + 1) * 2654435761u + static_cast<uint32_t>(std::floor(u / 352.0) * 31.0 + std::floor(v / 176.0) * 17.0) * 40503u;
 		return ((letter >> 9u) >> (nx % 8 / 2 + ny / 2 * 3)) & 1u;
 	}
+	// From where a pixel is to where it would be if the panel stood still. way: -1 for the translucent one, which goes the other way
+	void Slid(int& x, int& y, double t, double way = 1.0) const
+	{
+		const double in = t - 24.0 * std::floor(t / 24.0), away = in < 12.0 ? in : 24.0 - in;
+		x -= static_cast<int>(std::lround(way * slide[0] * away));
+		y -= static_cast<int>(std::lround(way * slide[1] * away));
+	}
 	// A panel with lines 1, a translucent one 2, a cross 3, a name of the scene's 4, nothing 0
 	int Part(int x, int y, double t) const
 	{
+		const int still[2] = { x, y };
+		Slid(x, y, t);
 		if (x >= 24 && x < 24 + W / 5 && y >= 24 && y < 64) return 1;
+		x = still[0];
+		y = still[1];
+		Slid(x, y, t, -1.0);
 		if (x >= W - 24 - W / 5 && x < W - 24 && y >= H - 72 && y < H - 24) return 2;
+		x = still[0];
+		y = still[1];
 		if ((x == W / 2 && std::abs(y - H / 2) < 12) || (y == H / 2 && std::abs(x - W / 2) < 12)) return 3;
 		return Name(x, y, t) ? 4 : 0;
 	}
@@ -100,7 +115,9 @@ struct Scene
 	{
 		switch (Part(x, y, t))
 		{
-		case 1: rgb[0] = rgb[1] = rgb[2] = y / 3 % 2 && x / 5 % 3 ? 0.95f : 0.05f; return 1.0f;
+		case 1:
+			Slid(x, y, t);
+			rgb[0] = rgb[1] = rgb[2] = y / 3 % 2 && x / 5 % 3 ? 0.95f : 0.05f; return 1.0f;
 		case 2: rgb[0] = 0.1f; rgb[1] = 0.15f; rgb[2] = 0.2f; return 0.6f;
 		case 3: rgb[0] = rgb[1] = rgb[2] = 1.0f; return 0.9f;
 		case 4: rgb[0] = 0.98f; rgb[1] = 0.95f; rgb[2] = 0.8f; return 1.0f;

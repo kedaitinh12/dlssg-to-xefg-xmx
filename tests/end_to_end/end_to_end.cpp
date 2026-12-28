@@ -4,7 +4,7 @@
 // is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
-//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
+//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
 //              [-debug] [-gbv] [-turn 0,-6] [-shadow] [-addon] [-card] [-time 6]
 //
 // It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
@@ -23,6 +23,7 @@
 // -colors    something changes the colors of the frame after the picture without interface, as ReShade's effects do
 // -names     and names over things of the scene, which go where it goes
 // -pan       how far the scene goes with each frame of the game's, in pixels: two even numbers
+// -slide     how far the two panels go by themselves with each frame of the game's, in pixels: even numbers. After twelve frames they come back
 // -parts     how far each part of the interface and what is beside it are from the real picture, and from what else could be there
 // -turn      degrees that the camera turns in a frame, down and to the right, in place of the scene going by in a straight line. The disc and the
 //            interface stay as they are
@@ -179,6 +180,7 @@ int main(int argc, char** argv)
 		else if (a == "-names") scene.names = true;
 		else if (a == "-shadow") scene.shadow = true;
 		else if (a == "-pan") { if (std::sscanf(next(), "%lf,%lf", &scene.pan[0], &scene.pan[1]) != 2) return 2; }
+		else if (a == "-slide") { if (std::sscanf(next(), "%lf,%lf", &scene.slide[0], &scene.slide[1]) != 2) return 2; }
 		else if (a == "-settle") settle = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-before") before = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-save") save = next();
