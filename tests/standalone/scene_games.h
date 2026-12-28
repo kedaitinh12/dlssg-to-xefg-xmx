@@ -7,7 +7,7 @@
 
 struct SceneConstants
 {
-	float width, height, pan, unused;
+	float width, height, pan, marked; // marked: the bar has a pattern of its own, above the place where Look sees it
 	float moveX, moveY;
 	uint32_t what; // 0 the wall, 1 the bar, 2 the panel
 	float z;
@@ -21,7 +21,7 @@ constexpr float kWallDepth = 0.9f, kBarDepth = 0.3f; // 0 is near
 constexpr float kPanel[4] = { 24.0f, 24.0f, 160.0f, 136.0f };
 
 inline constexpr char kSceneShader[] = R"(
-cbuffer C : register(b0) { float2 size; float pan; float unused; float2 move; uint what; float z; float4 box; float4 jitter; };
+cbuffer C : register(b0) { float2 size; float pan; float marked; float2 move; uint what; float z; float4 box; float4 jitter; };
 float4 Vs(uint id : SV_VertexID) : SV_Position
 {
 	const float2 p = lerp(box.xy, box.zw, float2(id & 1, id >> 1)) + jitter.xy;
@@ -31,11 +31,11 @@ float Hash(uint2 p) { uint h = p.x * 374761393u + p.y * 668265263u; h = (h ^ (h 
 float3 Color(float2 at)
 {
 	const float3 dark = float3(16, 32, 64) / 255.0, light = float3(240, 224, 192) / 255.0;
-	if (what == 1)
+	if (what == 1 && (marked == 0.0 || at.y > size.y * 0.7))
 		return light;
 	if (what == 0 && at.y > size.y * 0.7)
 		return dark;
-	const float2 w = (what == 2 ? at : float2(at.x - pan + 16384.0, at.y)) / (what == 2 ? 3.0 : 6.0);
+	const float2 w = (what == 2 ? at : what == 1 ? at - box.xy : float2(at.x - pan + 16384.0, at.y)) / (what == 2 ? 3.0 : 6.0);
 	const uint2 c = uint2(w);
 	const float2 f = smoothstep(0.0, 1.0, frac(w));
 	return lerp(dark, light, lerp(lerp(Hash(c), Hash(c + uint2(1, 0)), f.x), lerp(Hash(c + uint2(0, 1)), Hash(c + uint2(1, 1)), f.x), f.y));
@@ -343,7 +343,8 @@ class SceneGame12 final : public Game, public DebugMessages
 {
 public:
 	// read: another queue reads the depth and the motion vectors while the picture is shown, as an engine's ambient light for the next picture does
-	explicit SceneGame12(bool read = false) : elsewhere(read) {}
+	// pattern: the bar has one, so that its motion can be seen in the picture
+	explicit SceneGame12(bool read = false, bool pattern = false) : elsewhere(read), marked(pattern) {}
 	~SceneGame12() override
 	{
 		Wait(done);
@@ -452,8 +453,11 @@ public:
 			list->SetGraphicsRoot32BitConstants(0, sizeof(c) / 4u, &c, 0);
 			list->DrawInstanced(4, 1, 0, 0);
 		};
-		for (const auto& c : SceneDraws(width, height, pan, x, x - before))
+		for (auto& c : SceneDraws(width, height, pan, x, x - before))
+		{
+			c.marked = marked ? 1.0f : 0.0f;
 			draw(c);
+		}
 		before = x;
 		if (apart)
 		{
@@ -690,6 +694,7 @@ Texture2D<float> depth : register(t0); Texture2D<float2> velocity : register(t1)
 	ComPtr<ID3D12Resource> buffers[3], velocity, depth, own, layer;
 	ComPtr<IDXGISwapChain3> chain;
 	const bool elsewhere;
+	const bool marked;
 	ComPtr<ID3D12CommandQueue> other;
 	ComPtr<ID3D12CommandAllocator> otherAllocators[3];
 	ComPtr<ID3D12GraphicsCommandList> otherList;

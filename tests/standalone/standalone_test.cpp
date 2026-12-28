@@ -1571,7 +1571,7 @@ int main(int argc, char** argv)
 	}
 	else if (api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera")
 	{
-		auto g = std::make_unique<SceneGame12>(api == "d3d12queues");
+		auto g = std::make_unique<SceneGame12>(api == "d3d12queues", camera);
 		twelve = g.get();
 		game = std::move(g);
 	}
