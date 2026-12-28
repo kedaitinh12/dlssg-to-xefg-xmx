@@ -15,7 +15,7 @@
 // -save      the generated frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
 // -better    fails unless they are nearer to the real ones than this, in levels of 1023
 // -log       fails unless the mod's log has this
-// -nosleep   the game has XeLL turned off
+// -nosleep   XeLL is on, as XeFG wants it, but the game never sleeps with it
 // -debug     Direct3D's debug layer listens, and fails for its errors
 
 #include "host.h"
@@ -335,7 +335,7 @@ int main(int argc, char** argv)
 	xefg("xefgSwapChainD3D12CreateContext", device.Get(), &chain);
 	xefg("xefgSwapChainSetLoggingCallback", chain, 0, &Say, static_cast<void*>(nullptr));
 	xell("xellD3D12CreateContext", device.Get(), &latency);
-	const struct { uint32_t us, on; } sleep{ 0u, sleeps ? 1u : 0u };
+	const struct { uint32_t us, on; } sleep{ 0u, 1u };
 	xell("xellSetSleepMode", latency, &sleep);
 	xefg("xefgSwapChainSetLatencyReduction", chain, latency);
 	const HWND window = Window(W, H);
@@ -420,7 +420,7 @@ int main(int argc, char** argv)
 	for (uint32_t k = 0; k < games; ++k)
 	{
 		const uint32_t id = k + 1u;
-		xell("xellSleep", latency, id);
+		if (sleeps) xell("xellSleep", latency, id);
 		for (int marker = 0; marker < 3; ++marker) xell("xellAddMarkerData", latency, id, marker);
 		Kept& now = kept[k % 3u];
 		wait(now.done);

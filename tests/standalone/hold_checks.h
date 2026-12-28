@@ -128,12 +128,19 @@ inline int32_t __cdecl XeLLMode(void* context, uint32_t* mode)
 	mode[1] = gXeLL ? 1u : 0u;
 	return context == &gContext ? 0 : -1;
 }
+__declspec(noinline) inline int32_t __cdecl XeLLSleep(void* context, uint32_t)
+{
+	if (context == &gContext && gXeLL)
+		Until(Ms() + 1.0);
+	return context == &gContext ? 0 : -1;
+}
 inline void* Drivers(const wchar_t* module, const char* name) noexcept
 {
 	const std::wstring at = module;
 	const std::string is = name;
 	return is == "nvapi_QueryInterface" && at.starts_with(L"nvapi") ? reinterpret_cast<void*>(&QueryNvapi) :
 		is == "xellGetSleepMode" && at == L"libxell.dll" ? reinterpret_cast<void*>(&XeLLMode) :
+		is == "xellSleep" && at == L"libxell.dll" ? reinterpret_cast<void*>(&XeLLSleep) :
 		is == "AmdExtD3DCreateInterface" && at.starts_with(L"amdxc") ? reinterpret_cast<void*>(&MakeAntiLag) : nullptr;
 }
 
@@ -266,7 +273,6 @@ inline void Run()
 	};
 	turn(1u); // before anything listens
 	xemfg_hold::Want(true);
-	xemfg_hold::Latency(&chain, &gContext);
 	xemfg_hold::Attach(&chain, &chain, bench.queue.Get(), nullptr, nullptr, &Drivers);
 	const bool before = rests("Anti-Lag 2", update);
 	turn(2u);
@@ -285,10 +291,16 @@ inline void Run()
 	const bool reflexOff = holds(nullptr);
 	Check("Low latency: it rests while the game's Reflex is on", driver && reflex && reflexOff, std::to_string(driver) + std::to_string(reflex) + std::to_string(reflexOff));
 	gXeLL = true;
-	const bool xell = rests("XeLL", nullptr);
-	xemfg_hold::Latency(&chain, nullptr); // XeFG was given none
-	const bool xellOff = holds(nullptr);
-	Check("Low latency: it rests while the game's XeLL is on", xell && xellOff, std::to_string(xell) + std::to_string(xellOff));
+	const auto sleep = +[] {
+		static int32_t(__cdecl* volatile const call)(void*, uint32_t) = &XeLLSleep;
+		call(&gContext, 0u);
+	};
+	const bool xellForXeFg = holds(nullptr); // XeFG wants it on. The game doesn't sleep
+	const bool xell = rests("XeLL", sleep);
+	gXeLL = false;
+	Sleep(1100u);
+	const bool xellOff = holds(sleep);
+	Check("Low latency: it rests while the game's XeLL is on", xellForXeFg && xell && xellOff, std::to_string(xellForXeFg) + std::to_string(xell) + std::to_string(xellOff));
 	xemfg_hold::Want(false);
 	xemfg_hold::Detach(&chain);
 	Check("Low latency: nothing is left of it", !xemfg_hold::Why() && xemfg_hold::HeldMs() < 0.0 && seen->Present(0u, DXGI_PRESENT_TEST) == S_OK);

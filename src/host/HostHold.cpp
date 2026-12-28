@@ -3,6 +3,7 @@
 
 #include "../standalone/PacerPolicy.h"
 
+#include <MinHook.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -181,23 +182,57 @@ bool ReflexOn(ID3D12Device* device, FindFn find) noexcept
 	return get && get(device, &status) == 0 && status.lowLatency && status.gameSleeps;
 }
 
-bool XeLLOn(void* context, FindFn find) noexcept
+namespace xell
 {
-	struct Mode // xell_sleep_params_t
-	{
-		uint32_t intervalUs, flags;
-	};
-	using Get = int32_t(__cdecl*)(void*, Mode*);
-	const auto get = context ? reinterpret_cast<Get>(find(L"libxell.dll", "xellGetSleepMode")) : nullptr;
+using SleepFn = int32_t(__cdecl*)(void*, uint32_t);
+struct Mode // xell_sleep_params_t
+{
+	uint32_t intervalUs, flags;
+};
+using ModeFn = int32_t(__cdecl*)(void*, Mode*);
+
+constexpr uint32_t kTries = 3u;
+std::atomic<SleepFn> gSleep = nullptr;
+std::atomic<ModeFn> gMode = nullptr;
+std::atomic<bool> gListens = false;
+std::atomic<uint32_t> gTried = 0u;
+std::atomic<int64_t> gSlept = 0; // with it on
+
+int32_t __cdecl Hook(void* context, uint32_t picture) noexcept
+{
+	const int32_t result = gSleep.load(std::memory_order_acquire)(context, picture);
 	Mode mode{};
-	return get && get(context, &mode) == 0 && (mode.flags & 1u) != 0u;
+	if (result == 0 && gMode.load(std::memory_order_relaxed)(context, &mode) == 0 && (mode.flags & 1u) != 0u)
+		gSlept.store(Now(), std::memory_order_relaxed);
+	return result;
 }
 
-struct Latest
+// Once in a process, as the dll has one function for all contexts
+void Listen(FindFn find) noexcept
 {
-	std::atomic<const void*> key = nullptr;
-	std::atomic<void*> context = nullptr;
-} gXeLL;
+	if (gListens.load(std::memory_order_acquire))
+		return;
+	void* const sleep = find(L"libxell.dll", "xellSleep");
+	const auto mode = reinterpret_cast<ModeFn>(find(L"libxell.dll", "xellGetSleepMode"));
+	if (!sleep || !mode || gTried.fetch_add(1u, std::memory_order_relaxed) >= kTries)
+		return;
+	void* was = nullptr;
+	if (const MH_STATUS begun = MH_Initialize(); (begun != MH_OK && begun != MH_ERROR_ALREADY_INITIALIZED) || MH_CreateHook(sleep, reinterpret_cast<void*>(&Hook), &was) != MH_OK)
+		return;
+	gMode.store(mode, std::memory_order_relaxed);
+	gSleep.store(reinterpret_cast<SleepFn>(was), std::memory_order_release); // before the first call can come
+	if (MH_EnableHook(sleep) == MH_OK)
+		gListens.store(true, std::memory_order_release);
+	else
+		MH_RemoveHook(sleep);
+}
+
+bool On(int64_t now) noexcept
+{
+	const int64_t slept = gSlept.load(std::memory_order_relaxed);
+	return slept != 0 && now - slept <= Second();
+}
+} // namespace xell
 
 // What a swap chain of the game's is held by. The hook and the thread below each keep it alive while they use it
 class Hold
@@ -210,6 +245,7 @@ public:
 		if (!queue || !ahead.handle || FAILED(queue->GetDevice(IID_PPV_ARGS(&device))) || FAILED(device->CreateFence(0u, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
 			return false;
 		lag::Listen(device.Get(), find);
+		xell::Listen(find);
 		return true;
 	}
 
@@ -305,9 +341,10 @@ private:
 		if (asked != 0 && static_cast<double>(now - asked) < kAskSeconds * static_cast<double>(Second()))
 			return was != nullptr;
 		asked = now;
-		lag::Listen(device.Get(), find); // the driver's dll can come late
+		lag::Listen(device.Get(), find); // the dlls can come late
+		xell::Listen(find);
 		const char* const is = ReflexOn(device.Get(), find) ? "the game's Reflex is on" :
-			XeLLOn(gXeLL.key.load(std::memory_order_acquire) == key ? gXeLL.context.load(std::memory_order_acquire) : nullptr, find) ? "the game's XeLL is on" :
+			xell::On(now) ? "the game's XeLL is on" :
 			lag::On(now) ? "the game's Anti-Lag 2 is on" : nullptr;
 		if (is != was)
 		{
@@ -517,17 +554,8 @@ void Attach(const void* key, IDXGISwapChain* shown, ID3D12CommandQueue* queue, H
 		Take();
 }
 
-void Latency(const void* key, void* xell) noexcept
-{
-	gXeLL.context.store(nullptr, std::memory_order_release); // never the new key with the old context
-	gXeLL.key.store(key, std::memory_order_release);
-	gXeLL.context.store(xell, std::memory_order_release);
-}
-
 void Detach(const void* key) noexcept
 {
-	if (gXeLL.key.load(std::memory_order_acquire) == key)
-		Latency(nullptr, nullptr);
 	std::scoped_lock guard(gMutex);
 	if (gAttached.key != key)
 		return;

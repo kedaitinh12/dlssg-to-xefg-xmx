@@ -69,7 +69,13 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup Condition="'$(Platform)'=='x64'">
-    <ClCompile Include="..\..\src\host\HostHold.cpp" />
+    <ClCompile Include="..\..\src\host\HostHold.cpp">
+      <AdditionalIncludeDirectories>..\..\third_party\minhook\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <ClCompile Include="..\..\third_party\minhook\src\buffer.c" />
+    <ClCompile Include="..\..\third_party\minhook\src\hook.c" />
+    <ClCompile Include="..\..\third_party\minhook\src\trampoline.c" />
+    <ClCompile Include="..\..\third_party\minhook\src\hde\hde64.c" />
   </ItemGroup>
   <Import Project="..\..\src\standalone\front\Upscaler.props" Condition="'$(Platform)'=='x64'" />
   <ItemGroup Condition="'$(Platform)'=='x64'">
