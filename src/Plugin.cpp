@@ -40,6 +40,7 @@
 #include "optiscaler_plugin.h"
 #include "rr/OpenRr.h"
 #include "rr/RayReconstruction.h"
+#include "ssgi/SsgiRoute.h"
 #include "vulkan/VulkanPolicy.h"
 #include "warp/HostWarp.h"
 
@@ -2301,6 +2302,100 @@ namespace
 				api->Text(OPTI_API_HAS(api, RegisterProvider) ? "Off: restart the game" : "Off: this OptiScaler doesn't take ray reconstruction from a plugin, it needs a newer one");
 		}
 
+		if (Group("ssgi", "Light and reflections (SSRTGI, SSR)", false))
+		{
+			auto light = xemfg_ssgi::Choice::Unpack(xemfg_ssgi::route::choice.load(std::memory_order_relaxed));
+			const auto now = xemfg_ssgi::route::Read();
+			const auto keep = [&] { xemfg_ssgi::route::choice.store(light.Pack(), std::memory_order_relaxed); };
+			if (api->Checkbox("Light and shade between what is on the screen (Experimental, DX12)", &light.on))
+			{
+				keep();
+				api->SetBool(self, "Ssgi", light.on);
+				NotifySettingChanged(now.followed ? NoticeKind::LiveSaved : NoticeKind::RestartGame, "Light from surface to surface");
+			}
+			HelpMarker("For games without ray tracing: a lit red wall makes the floor beside it red, and corners get darker. It is found in the picture\n"
+					   "and its depth, right before the game's DLSS, FSR or XeSS gets them, on any graphics card. Only what is on the screen gives\n"
+					   "light. Fog and glass get the light of what is behind them. It takes the graphics card's time for every pixel that the game draws.\n"
+					   "Turn ambient occlusion off in the game, or the shade down here, if corners get too dark. (new, no game has been tried with it)");
+			if (api->Checkbox("Reflections on level ground (SSR, experimental, DX12)", &light.mirrors))
+			{
+				keep();
+				api->SetBool(self, "Ssr", light.mirrors);
+				NotifySettingChanged(now.followed ? NoticeKind::LiveSaved : NoticeKind::RestartGame, "Reflections on level ground");
+			}
+			HelpMarker("Floors, streets and still water mirror what stands on them, as if they were wet. A game doesn't say how smooth its surfaces are,\n"
+					   "so whatever is flat and faces up does it. Only what is on the screen is mirrored. Turn it off where the ground is meant to be dry.\n"
+					   "(new, no game has been tried with it)");
+			if (light.Any() && !now.followed)
+				api->Text(now.why.empty() ? "Off: restart the game" : ("Off: " + now.why).c_str());
+			else if (light.Any())
+			{
+				if (!now.why.empty())
+					Yellow(("Without it: " + now.why).c_str());
+				else if (now.width == 0u)
+					api->Text("Waiting for a Direct3D 12 game's DLSS, FSR or XeSS");
+				else
+					api->Text(std::format("{}x{}{}", now.width, now.height, now.unreal ? ", an Unreal game" : "").c_str());
+				// Both true when there is something to save
+				const auto slider = [&](const char* name, int& value, int least, int most, const char* help) {
+					int32_t v = value;
+					if (api->SliderInt(name, &v, least, most, "%d %%"))
+					{
+						value = std::clamp(v, least, most);
+						keep();
+					}
+					const bool done = api->ItemDeactivatedAfterEdit();
+					if (done)
+						NotifySettingChanged(NoticeKind::LiveSaved, name);
+					HelpMarker(help);
+					return done;
+				};
+				const auto combo = [&](const char* name, int& value, const char* const* names, int count, const char* help) {
+					int32_t v = value;
+					const bool done = api->Combo(name, &v, names, count, nullptr);
+					if (done)
+					{
+						value = std::clamp(v, 0, count - 1);
+						keep();
+						NotifySettingChanged(NoticeKind::LiveSaved, name);
+					}
+					HelpMarker(help);
+					return done;
+				};
+				static const char* const Much[] = { "Little (fast)", "Usual", "Much (slow)" };
+				static const char* const Shown[] = { "The picture", "Only the shade", "Only the light", "Only the reflections" };
+				static const char* const States[] = { "Auto", "Readable", "As Unreal does" };
+				if (light.on)
+				{
+					if (slider("Light", light.light, 0, 200, "How much of the light that comes from other surfaces is added. 100 %: as much as would come."))
+						api->SetInt(self, "SsgiLight", light.light);
+					if (slider("Shade", light.shade, 0, 100, "How dark corners get."))
+						api->SetInt(self, "SsgiShade", light.shade);
+					if (slider("How far it looks", light.reach, 5, 100, "In parts of the picture's height."))
+						api->SetInt(self, "SsgiReach", light.reach);
+				}
+				if (light.mirrors)
+				{
+					if (slider("How strong the reflections are", light.strength, 0, 200, "100 %: as much as water does, which is little from above and a lot far away."))
+						api->SetInt(self, "SsrStrength", light.strength);
+					if (slider("How blurred the reflections are", light.blur, 0, 100, "0 %: as a mirror."))
+						api->SetInt(self, "SsrBlur", light.blur);
+				}
+				if (combo("How much it looks", light.quality, Much, 3, "More has less noise."))
+					api->SetInt(self, "SsgiQuality", light.quality);
+				if (combo("Show", light.show, Shown, 4, "To see what it does by itself."))
+					api->SetInt(self, "SsgiShow", light.show);
+				int states = std::clamp(xemfg_ssgi::route::states.load(std::memory_order_relaxed), 0, 2);
+				if (combo("How the game leaves its textures", states, States, 3,
+						"Leave it on Auto unless blocks or wrong colors show up with the light on: then try the others. Auto takes an Unreal game by its\n"
+						"file's name."))
+				{
+					xemfg_ssgi::route::states.store(states, std::memory_order_relaxed);
+					api->SetInt(self, "SsgiStates", states);
+				}
+			}
+		}
+
 		if (Group("pacing", "Pacing & latency", false))
 		{
 			// Stored values: 0 = Auto, 1 = Off (as before v17r75), 2 = On.
@@ -2961,7 +3056,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
+				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
@@ -3060,6 +3155,8 @@ namespace
 			rr::options.detail = 0;
 			rr::options.marked = 0;
 			open_rr::options.mode = 0;
+			xemfg_ssgi::route::choice.store(xemfg_ssgi::Choice{}.Pack(), std::memory_order_relaxed);
+			xemfg_ssgi::route::states.store(0, std::memory_order_relaxed);
 			open_rr::options.marked = false;
 			open_rr::options.even = false;
 			api->SaveSettings(self);
@@ -3945,6 +4042,20 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		open_rr::options.even = getBoolSetting("OpenRrEven", false);
 		openRrOffered = OPTI_API_HAS(api, RegisterProvider) && api->RegisterProvider(self, open_rr::kName, OptiProvider_Dlssd, &open_rr::GetProc, nullptr);
 		Log::Info("OpenRR: {}", openRrOffered ? "offered to OptiScaler" : "this OptiScaler doesn't take it from a plugin");
+	}
+
+	// Before the game makes its upscaler
+	{
+		const xemfg_ssgi::Choice usual;
+		const xemfg_ssgi::Choice light{ getBoolSetting("Ssgi", false), api->GetInt(self, "SsgiLight", usual.light), api->GetInt(self, "SsgiShade", usual.shade),
+			api->GetInt(self, "SsgiReach", usual.reach), api->GetInt(self, "SsgiQuality", usual.quality), api->GetInt(self, "SsgiShow", usual.show),
+			getBoolSetting("Ssr", false), api->GetInt(self, "SsrStrength", usual.strength), api->GetInt(self, "SsrBlur", usual.blur) };
+		xemfg_ssgi::route::choice.store(light.Pack(), std::memory_order_relaxed);
+		xemfg_ssgi::route::states.store(std::clamp(api->GetInt(self, "SsgiStates", 0), 0, 2), std::memory_order_relaxed);
+		if (light.Any())
+			xemfg_ssgi::route::Start(reinterpret_cast<const void*>(api->GetInt), [](bool warning, const std::string& text) {
+				warning ? Log::Warn("{}", text) : Log::Info("{}", text);
+			});
 	}
 
 	// Off in OptiScaler.ini, the Vulkan hooks aren't installed. Said before they are, and a copy started by

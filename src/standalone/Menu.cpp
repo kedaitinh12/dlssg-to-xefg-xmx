@@ -363,6 +363,32 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		Tip("A game that draws fewer pixels takes smaller versions of its textures. This has it take those for the whole size, as an engine with an upscaler\n"
 			"of its own does. For textures that repeat, on top of what the game sets. Not in Unreal, which does it itself.");
 		ImGui::EndDisabled();
+		ImGui::Checkbox("Light from surface to surface (SSRTGI, experimental)", &s.light.on);
+		Tip("A lit red wall makes the floor beside it red, and corners get darker. For games that have no ray tracing. It is found in the picture and its\n"
+			"depth, before super resolution, so only what is on the screen gives light, and no graphics card needs ray tracing for it. It costs the graphics\n"
+			"card time for every pixel the game draws. Fog and glass get the light of what is behind them.");
+		if (s.light.on)
+		{
+			ImGui::SliderInt("Light", &s.light.light, 0, 200, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::SliderInt("Shade", &s.light.shade, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+			Tip("How dark corners get. The game may have some of its own: ambient occlusion in its settings. Turn that off or this down if it's too much.");
+			ImGui::SliderInt("How far it looks", &s.light.reach, 5, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+			Tip("In parts of the picture's height.");
+		}
+		ImGui::Checkbox("Reflections on level ground (SSR, experimental)", &s.light.mirrors);
+		Tip("Floors, streets and still water mirror what stands on them, as if they were wet. A game doesn't say how smooth its surfaces are, so whatever is\n"
+			"flat and faces up does it. Only what is on the screen is mirrored. Turn it off where the ground is meant to be dry.");
+		if (s.light.mirrors)
+		{
+			ImGui::SliderInt("How strong", &s.light.strength, 0, 200, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+			Tip("100 %: as much as water does, which is little from above and a lot far away.");
+			ImGui::SliderInt("How blurred", &s.light.blur, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+		}
+		if (s.light.Any())
+		{
+			ImGui::Combo("How much it looks", &s.light.quality, "Little (fast)\0Usual\0Much (slow)\0");
+			ImGui::Combo("Show", &s.light.show, "The picture\0Only the shade\0Only the light\0Only the reflections\0");
+		}
 	}
 	if (s.superResolution == 4u)
 	{

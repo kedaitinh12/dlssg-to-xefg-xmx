@@ -153,6 +153,17 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     little softer. Both run behind whichever upscaler is chosen, before `SrSharpness`, and are off by default: no game has been tried with them.
   - `SharperTextures=1` (in the menu: **Sharper textures**), while the game draws fewer pixels: its samplers take the versions of the textures that fit
     the whole size, as an engine with an upscaler of its own does. It adds to what the game sets itself. Not in Unreal, which does it by itself.
+  - `Ssgi=1` (in the menu: **Light from surface to surface**, off) is SSRTGI, global illumination with rays on the screen, for games that have no ray
+    tracing: a lit red wall makes the floor beside it red, and corners get darker. It works on the picture and its depth before super resolution gets them,
+    so it takes the size that the game draws, the interface isn't in it, and the upscaler evens out its noise. With `DlssMode=dlaa` the game draws all its
+    pixels. Compute shaders do it, on every graphics card. Only what is on the screen gives light: nothing comes from behind the camera or from what
+    something else hides. Fog and glass get the light of what is behind them. `SsgiLight` and `SsgiShade` are how much, `SsgiReach` how far it looks,
+    `SsgiQuality` how much, and `SsgiShow` shows the shade, the light or the reflections alone. In a room whose light was followed ray by ray, `tests/ssgi` says how far off
+    it is. No game has been tried with it.
+  - `Ssr=1` (in the menu: **Reflections on level ground**, off) has floors, streets and still water mirror what stands on them, as if they were wet. A game
+    doesn't say how smooth its surfaces are, so whatever is flat and faces up does it, and walls, grass and rubble don't. It works in the same place as
+    `Ssgi`, with or without it. `SsrStrength` 0 to 200 (100: as much as water does), `SsrBlur` 0 to 100. Only what is on the screen is mirrored. No game has
+    been tried with it.
   - **In place of the game's own anti-aliasing (TAA)** (`GameTaa=0` in the ini's section `[SceneFeed]`) puts it where the game's temporal anti-aliasing
     is, before the interface is drawn, and leaves the game's out. Leave the game's on in its settings: its pass is what is looked for, and until it is
     found with the camera's offset the game's stays. That works by what a pass reads and writes, so in Unity, Unreal and other engines with a plain

@@ -353,3 +353,7 @@ Fork arithmetic modifications in W1c (only two locations):
   **Tequila** (`crates/larp-gpu/src/pacing.rs`, GPL-3.0). No code of it is used.
 - The names that the anti-cheat check looks for are from **MFG-Unlocker** (`census_policy.h`, dashdogy, MIT). The start guard follows the
   idea of **MFG Unlock**'s `start_guard.hpp` (ImDreamt, MIT).
+- `src/ssgi/`, the light and shade between what is on the screen, is this mod's own code after two papers: Olivier Therrien, Yannick Levesque and
+  Guillaume Gilet, "Screen Space Indirect Lighting with Visibility Bitmask" (2023), and Jorge Jimenez, Xian-Chun Wu, Angelo Pesce and Adrian Jarabo,
+  "Practical Realtime Strategies for Accurate Indirect Occlusion" (2016). Its noise is "interleaved gradient noise" from Jimenez's "Next Generation Post
+  Processing in Call of Duty: Advanced Warfare" (2014).

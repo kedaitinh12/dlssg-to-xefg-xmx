@@ -2,7 +2,15 @@
 name: Motion without vectors
 on:
   push:
-    branches: ["test/movers", "test/movers-unlocker"]
+    branches: ["**"]
+    paths:
+      - 'src/standalone/Movers.h'
+      - 'src/standalone/shaders/Mover*'
+      - 'src/standalone/shaders/SceneMotion.hlsl'
+      - 'third_party/scene_feed/scene_feed/**'
+      - 'tests/motion_truth/**'
+      - '.github/workflows/movers.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

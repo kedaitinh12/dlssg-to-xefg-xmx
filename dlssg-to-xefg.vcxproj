@@ -80,6 +80,7 @@
   </ItemDefinitionGroup>
   <!-- Frame generation without OptiScaler: the host's half -->
   <Import Project="src\standalone\Host.props" />
+  <Import Project="src\ssgi\Ssgi.props" />
   <ItemGroup>
     <ClCompile Include="src\AmdLinAlgUnlock.cpp" />
     <ClCompile Include="src\WarpProbe.cpp" />
@@ -108,6 +109,7 @@
     <ClCompile Include="src\RealVendor.cpp" />
     <ClCompile Include="src\rr\OpenRr.cpp" />
     <ClCompile Include="src\rr\RayReconstruction.cpp" />
+    <ClCompile Include="src\ssgi\SsgiRoute.cpp" />
     <ClCompile Include="src\standalone\front\UpscalerFsr.cpp" />
     <ClCompile Include="src\XmxUploads.cpp" />
     <ClCompile Include="src\Hdr16.cpp" />

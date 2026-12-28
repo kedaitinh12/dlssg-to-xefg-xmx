@@ -118,6 +118,7 @@ struct Which
 	std::wstring folder;
 	uint32_t sharpness = 0u;
 	DWORD pause = 0u; // ms before the last frame
+	xemfg_standalone::SrExtras extras{};
 };
 
 // frames of the scene, which moves by `speed` of the output's pixels a frame. sign: of the jitter that the upscaler is told. changing: every
@@ -140,7 +141,7 @@ Result Upscaled(Bench& bench, UINT fullW, UINT fullH, UINT ow, UINT oh, int fram
 	const UINT full = rh;
 	const int before = xemfg_standalone::gMade;
 	xemfg_standalone::Upscaler upscaler;
-	upscaler.Open(bench.device.Get(), which.folder, which.sr, 0u, which.sharpness);
+	upscaler.Open(bench.device.Get(), which.folder, which.sr, 0u, which.sharpness, which.extras);
 
 	const auto halton = [](int i, int base) {
 		double f = 1.0, r = 0.0;
@@ -713,6 +714,20 @@ void Run()
 	const Result sharp = Upscaled(bench, 192u, 108u, 384u, 216u, 48, 0.0, 1.0, { xemfg_standalone::Sr::Ditto, {}, 60u });
 	std::snprintf(text, sizeof(text), "edges %.4f, and %.4f without. %.1f dB and %.1f", sharp.edges, still.edges, sharp.upscaled, still.upscaled);
 	Check("super resolution: what it makes is sharpened", sharp.ran && sharp.edges > still.edges * 1.03 && sharp.upscaled > still.plain, text);
+	// The scene is one flat wall, on which there is no light from anywhere else, and no shade
+	xemfg_standalone::SrExtras extras;
+	extras.light.on = true;
+	extras.light.light = 200;
+	const Result lit = Upscaled(bench, 192u, 108u, 384u, 216u, 48, 0.0, 1.0, { xemfg_standalone::Sr::Ditto, {}, 0u, 0u, extras });
+	std::snprintf(text, sizeof(text), "%.1f dB, and %.1f without", lit.upscaled, still.upscaled);
+	Check("super resolution: with light from surface to surface, a flat wall stays as it is", lit.ran && std::fabs(lit.upscaled - still.upscaled) < 1.0, text);
+	extras.light.show = 1;
+	const Result shade = Upscaled(bench, 192u, 108u, 384u, 216u, 24, 0.0, 1.0, { xemfg_standalone::Sr::Ditto, {}, 0u, 0u, extras });
+	std::snprintf(text, sizeof(text), "edges %.4f, and %.4f in the picture", shade.edges, still.edges);
+	Check("super resolution: only its shade is shown, and the wall has none", shade.ran && shade.edges < still.edges * 0.2, text);
+	extras.light.show = 0;
+	const Result sizes = Upscaled(bench, 192u, 108u, 384u, 216u, 40, 0.0, 1.0, { xemfg_standalone::Sr::Ditto, {}, 0u, 0u, extras }, true);
+	Check("super resolution: with it, the size changes while it runs", sizes.ran && std::fabs(sizes.upscaled - changing.upscaled) < 1.0, Say(sizes) + ", and " + Say(changing) + " without");
 	Dlss(bench);
 	OpenSr(bench);
 	Xess11();

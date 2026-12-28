@@ -168,6 +168,9 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.dlssPreset = static_cast<uint32_t>((std::max)(number(L"DlssPreset", static_cast<int>(s.dlssPreset)), 0));
 	s.srSharpness = number(L"SrSharpness", s.srSharpness);
 	s.srTrails = number(L"SrTrails", s.srTrails) != 0;
+	s.light = { number(L"Ssgi", s.light.on) != 0, number(L"SsgiLight", s.light.light), number(L"SsgiShade", s.light.shade),
+		number(L"SsgiReach", s.light.reach), number(L"SsgiQuality", s.light.quality), number(L"SsgiShow", s.light.show),
+		number(L"Ssr", s.light.mirrors) != 0, number(L"SsrStrength", s.light.strength), number(L"SsrBlur", s.light.blur) };
 	s.srSteady = number(L"SrSteady", s.srSteady);
 	s.sharperTextures = number(L"SharperTextures", s.sharperTextures) != 0;
 	wchar_t mode[24]{};
@@ -205,6 +208,9 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		number(L"LowLatency", s.lowLatency) && number(L"AntiLagNotice", s.antiLagNotice) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
 		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"FindMovers", s.findMovers) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
 		number(L"SrSharpness", s.srSharpness) && number(L"SrTrails", s.srTrails) && number(L"SrSteady", s.srSteady) && number(L"SharperTextures", s.sharperTextures) &&
+		number(L"Ssgi", s.light.on) && number(L"SsgiLight", s.light.light) && number(L"SsgiShade", s.light.shade) && number(L"SsgiReach", s.light.reach) &&
+		number(L"SsgiQuality", s.light.quality) && number(L"SsgiShow", s.light.show) && number(L"Ssr", s.light.mirrors) && number(L"SsrStrength", s.light.strength) &&
+		number(L"SsrBlur", s.light.blur) &&
 		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE &&
 		WritePrivateProfileStringW(L"SceneFeed", L"GameTaa", s.gameTaa ? L"1" : L"0", ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpNear", s.warpNear) && number(L"WarpStrength", s.warpStrength);
 }

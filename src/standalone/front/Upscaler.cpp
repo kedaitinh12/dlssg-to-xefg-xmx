@@ -23,7 +23,9 @@ void Upscaler::Close() noexcept
 	backend.reset();
 	sharpener.reset();
 	steadier.reset();
-	dull = shaky = false;
+	lamp.reset();
+	dull = shaky = dark = false;
+	unlit = true;
 	steadied = hasty = 0u;
 	last = 0u;
 	retired.clear();
@@ -83,6 +85,50 @@ SrSteadier* Upscaler::Steadier(const OptiUpscale& u, const SrExtras& extras)
 		FrontLog("super resolution: its trails and blinking dots stay, %s", why.c_str());
 	}
 	return steadier.get();
+}
+
+// The light and the shade between what is on the screen, where they are asked for: u has the picture with them then
+void Upscaler::Light(OptiUpscale& u)
+{
+	const auto choice = xemfg_ssgi::Choice::Unpack(light.load(std::memory_order_relaxed));
+	const bool anew = std::exchange(unlit, true);
+	if (!choice.Any() || dark || u.renderWidth < xemfg_ssgi::Ssgi::kLeast || u.renderHeight < xemfg_ssgi::Ssgi::kLeast)
+		return;
+	const auto resource = [](const OptiFgTexture& t) { return static_cast<ID3D12Resource*>(t.resource); };
+	xemfg_ssgi::Inputs in;
+	in.list = static_cast<ID3D12GraphicsCommandList*>(u.commandList);
+	in.color = resource(u.color);
+	in.depth = resource(u.depth);
+	in.motion = resource(u.motion);
+	in.colorState = static_cast<D3D12_RESOURCE_STATES>(u.color.state);
+	in.depthState = static_cast<D3D12_RESOURCE_STATES>(u.depth.state);
+	in.motionState = static_cast<D3D12_RESOURCE_STATES>(u.motion.state);
+	in.width = in.motionWidth = u.renderWidth;
+	in.height = in.motionHeight = u.renderHeight;
+	in.motionScaleX = u.motionScaleX;
+	in.motionScaleY = u.motionScaleY;
+	in.inverted = (u.flags & OptiUpscale_InvertedDepth) != 0u;
+	in.linear = (u.flags & OptiUpscale_Hdr) != 0u || Float(ViewFormat(in.color->GetDesc().Format));
+	in.restart = anew || (u.flags & OptiUpscale_Reset) != 0u;
+	// Where 1 is near the scene feed has the two planes the other way round
+	in.nearPlane = (std::min)(u.cameraNear, u.cameraFar);
+	in.farPlane = (std::max)(u.cameraNear, u.cameraFar);
+	in.verticalFov = u.cameraVerticalFov;
+	if (lamp && !lamp->Fits(in))
+		Retire(std::move(lamp));
+	std::string why;
+	if (!lamp && !(lamp = xemfg_ssgi::Ssgi::Make(device, in, why)))
+	{
+		dark = true;
+		FrontLog("super resolution: without light from what is on the screen, %s", why.c_str());
+		return;
+	}
+	ID3D12Resource* const lit = lamp->Record(in, choice.AsSettings());
+	if (!lit)
+		return;
+	unlit = false;
+	u.color.resource = lit;
+	u.color.state = static_cast<uint32_t>(xemfg_ssgi::Ssgi::kState);
 }
 
 uint32_t Upscaler::Run(const OptiUpscale& asIs, std::string& why)
@@ -150,7 +196,8 @@ uint32_t Upscaler::Run(const OptiUpscale& asIs, std::string& why)
 		std::fprintf(f, "%.4f,%.4f\n", u.jitterX, u.jitterY);
 		std::fclose(f);
 	}
-	const SrExtras extras{ trails.load(std::memory_order_relaxed), (std::min)(steady.load(std::memory_order_relaxed), 100u) };
+	Light(u);
+	const SrExtras extras{ trails.load(std::memory_order_relaxed), (std::min)(steady.load(std::memory_order_relaxed), 100u), {} };
 	SrSteadier* const around = Steadier(u, extras);
 	OptiUpscale given = u;
 	if (around && extras.trails)

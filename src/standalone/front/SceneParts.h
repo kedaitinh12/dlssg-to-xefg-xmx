@@ -77,7 +77,11 @@ inline bool WantedInterface() noexcept
 inline SrExtras WantedExtras() noexcept
 {
 	const std::wstring ini = Front::Get().Folder() + L"XeMFG-Standalone.ini";
-	return { GetPrivateProfileIntW(L"Standalone", L"SrTrails", 0, ini.c_str()) != 0, (std::min)(GetPrivateProfileIntW(L"Standalone", L"SrSteady", 0, ini.c_str()), 100u) };
+	const auto number = [&](const wchar_t* key, int value) { return static_cast<int>(GetPrivateProfileIntW(L"Standalone", key, value, ini.c_str())); };
+	const xemfg_ssgi::Choice usual;
+	const xemfg_ssgi::Choice light{ number(L"Ssgi", 0) != 0, number(L"SsgiLight", usual.light), number(L"SsgiShade", usual.shade), number(L"SsgiReach", usual.reach),
+		number(L"SsgiQuality", usual.quality), number(L"SsgiShow", 0), number(L"Ssr", 0) != 0, number(L"SsrStrength", usual.strength), number(L"SsrBlur", usual.blur) };
+	return { number(L"SrTrails", 0) != 0, (std::min)(static_cast<uint32_t>(number(L"SrSteady", 0)), 100u), light.Clamped() };
 }
 inline bool WantedTextures() noexcept
 {
