@@ -1953,7 +1953,8 @@ namespace
 			}
 			HelpMarker("Off by default. For games that give no picture without their HUD: a panel of a menu that slides in is torn in\n"
 					   "generated frames otherwise, as the game's motion vectors know nothing of it. This finds solid panels that slide and\n"
-					   "moves them as a whole. Panels that the scene shows through, or that fade or grow, stay as they are without it.\n"
+					   "moves them as a whole, if they go by whole pixels, up to 40 in a frame. Panels that the scene shows through, or\n"
+					   "that fade or grow, stay as they are without it. A thin crosshair can come out worse while a panel slides fast.\n"
 					   "Not needed, and not used, where Cleaner UI goes by the game's picture without HUD: that moves them already.\n"
 					   "It costs GPU time per real frame, more in fast scenes. How much wasn't measured on a graphics card yet.");
 

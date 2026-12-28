@@ -1572,8 +1572,8 @@ jobs:
             # The mod finds the solid one of them by itself (src/HudPanels.h). XeFG told of both is at 31.7 and 30.6 near the interface (run of 6241312):
             # with that the solid one goes from 269.2 and 417.1 to 11.9 and 3.9, the other from 11.9 and 17.9 to 49.3 and 42.8
             $panels = "-set", "HudPanels=1", "-parts"
-            Run "Panels slide by 8,4, found" ($panels + ("-set", "HudTierMode=5", "-before", "30", "-slide", "8,4", "-status", "panels slid in", "-better", "6.0,60.0,27.4"))
-            Run "Panels slide by 24,8, found, Cleaner UI" ($panels + $cleaner + ("-before", "30", "-slide", "24,8", "-status", "panels slid in", "-better", "6.0,60.0,27.4"))
+            Run "Panels slide by 8,4, found" ($panels + ("-set", "HudTierMode=5", "-before", "30", "-slide", "8,4", "-status", "panels slid in", "-better", "3.6,20.0,27.4"))
+            Run "Panels slide by 24,8, found, Cleaner UI" ($panels + $cleaner + ("-before", "30", "-slide", "24,8", "-status", "panels slid in", "-better", "4.5,25.0,27.4"))
             Run "No panel slides" ($panels + ("-status", "no panel slid yet", "-better", "4.4,9.0,28.3"))
             # What the scene uncovers beside a panel was left to XeFG, as a hole: 20.9 near the interface
             Run "Cleaner UI over a scene that goes fast" ($cleaner + ("-before", "30", "-pan", "16,5", "-parts", "-better", "4.1,16.3,25.0"))
