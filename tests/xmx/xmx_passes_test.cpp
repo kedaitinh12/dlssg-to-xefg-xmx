@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <string>
 #include <utility>
 #include <vector>
@@ -255,8 +256,9 @@ RWTexture2D<float4> output : register(u0);
 
 enum Table : uint32_t
 {
-	TFlowsSrv, TPrevious, TNext, TVectors, TDepth, TDither, TSplatSrv, TCbv2, TCbv3, TCbv4, TFeaturesUav, TWarpUavs, // 4
-	TSplatUav = TWarpUavs + 4, TWeights, TScales, TBiases, THeadWeights, THeadScales, THeadBiases, TLow, TFeaturesSrv, TWarpSrvs, // 4
+	// The stem's first table and its sixth, as XeFG lays them out (the root signatures in libxess_fg.dll 1.3.1 and 1.3.4)
+	TFlowsSrv, TSplatSrv, TFeaturesUav, TWarpUavs, TCbv1 = TWarpUavs + 4, TCbv2, TCbv3, TCbv4, TDither,
+	TPrevious, TNext, TVectors, TDepth, TSplatUav, TWeights, TScales, TBiases, THeadWeights, THeadScales, THeadBiases, TLow, TFeaturesSrv, TWarpSrvs, // 4
 	TOutput = TWarpSrvs + 4, TBlendCbv, Tables
 };
 
@@ -323,6 +325,8 @@ public:
 		{
 			const D3D12_CONSTANT_BUFFER_VIEW_DESC view{ stemBuffer->GetGPUVirtualAddress() + i * 1280, 1280 };
 			b.device->CreateConstantBufferView(&view, Cpu(TCbv2 + i));
+			if (i == 0)
+				b.device->CreateConstantBufferView(&view, Cpu(TCbv1));
 		}
 		const D3D12_CONSTANT_BUFFER_VIEW_DESC view{ stemBuffer->GetGPUVirtualAddress(), 256 };
 		b.device->CreateConstantBufferView(&view, Cpu(TBlendCbv));
@@ -331,23 +335,27 @@ public:
 		const auto view1 = [](D3D12_ROOT_PARAMETER_TYPE type, UINT reg) { D3D12_ROOT_PARAMETER1 p{ type }; p.Descriptor = { reg, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE }; return p; };
 		std::vector<D3D12_DESCRIPTOR_RANGE1> ranges;
 		ranges.reserve(64);
-		const auto table = [&](D3D12_DESCRIPTOR_RANGE_TYPE type, UINT reg, UINT count = 1)
+		const auto tableOf = [&](std::initializer_list<D3D12_DESCRIPTOR_RANGE1> of)
 			{
-				ranges.push_back({ type, count, reg, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND });
+				const size_t first = ranges.size();
+				ranges.insert(ranges.end(), of);
 				D3D12_ROOT_PARAMETER1 p{ D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE };
-				p.DescriptorTable = { 1, &ranges.back() };
+				p.DescriptorTable = { UINT(of.size()), &ranges[first] };
 				return p;
 			};
+		const auto range = [](D3D12_DESCRIPTOR_RANGE_TYPE type, UINT reg, UINT count = 1)
+			{ return D3D12_DESCRIPTOR_RANGE1{ type, count, reg, 0, D3D12_DESCRIPTOR_RANGE_FLAG_NONE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND }; };
+		const auto table = [&](D3D12_DESCRIPTOR_RANGE_TYPE type, UINT reg) { return tableOf({ range(type, reg) }); };
 		constexpr auto Srv = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		constexpr auto Uav = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
 		constexpr auto Cbv = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
 		b.Signature({ constants(0, 9), view1(D3D12_ROOT_PARAMETER_TYPE_UAV, 0), view1(D3D12_ROOT_PARAMETER_TYPE_UAV, 1) }, netSignature);
 		for (auto& net : nets)
 			net = b.Compiled(netSignature.Get(), NetCode);
-		b.Signature({ constants(5, 10), table(Srv, 0), table(Srv, 1), table(Uav, 8) }, splatSignature);
+		b.Signature({ table(Srv, 0), table(Srv, 1), table(Uav, 8), constants(5, 10) }, splatSignature);
 		splatPipeline = b.Pipeline(splatSignature.Get(), XeFGSplatPadded17, sizeof(XeFGSplatPadded17));
-		const auto stemBlob = b.Signature({ table(Srv, 0), table(Srv, 2, 2), table(Srv, 4), constants(6, 51), table(Srv, 5, 2), table(Srv, 8), table(Cbv, 2, 3), table(Uav, 0, 5) },
-			stemSignature);
+		const auto stemBlob = b.Signature({ tableOf({ range(Srv, 0), range(Srv, 8), range(Uav, 0, 5) }), table(Srv, 2), table(Srv, 3), table(Srv, 4), table(Srv, 5),
+			tableOf({ range(Cbv, 1, 4), range(Srv, 6) }), constants(6, 51) }, stemSignature);
 		stemPipeline = b.Compiled(stemSignature.Get(), StemCode);
 		std::vector<D3D12_ROOT_PARAMETER1> blend{ constants(0, 4), table(Cbv, 1) };
 		for (UINT i = 2; i < 14; i++)
@@ -408,10 +416,10 @@ public:
 		list->SetComputeRootSignature(splatSignature.Get());
 		const float scaleX = (1.0f - time) * Cw / W, scaleY = (1.0f - time) * Ch / H;
 		const uint32_t splatWords[10] = { Cw, Ch, Cw, Ch, U(scaleX), U(scaleY) };
-		list->SetComputeRoot32BitConstants(0, 10, splatWords, 0);
-		list->SetComputeRootDescriptorTable(1, Gpu(TVectors));
-		list->SetComputeRootDescriptorTable(2, Gpu(TDepth));
-		list->SetComputeRootDescriptorTable(3, Gpu(TSplatUav));
+		list->SetComputeRootDescriptorTable(0, Gpu(TVectors));
+		list->SetComputeRootDescriptorTable(1, Gpu(TDepth));
+		list->SetComputeRootDescriptorTable(2, Gpu(TSplatUav));
+		list->SetComputeRoot32BitConstants(3, 10, splatWords, 0);
 		list->Dispatch((Cw + 7) / 8, (Ch + 15) / 16, 1);
 		b.Barrier(splat.Get(), Write, Read);
 
@@ -425,12 +433,10 @@ public:
 			b.Barrier(warp.Get(), Read, Write);
 		list->SetPipelineState(stemPipeline.Get());
 		list->SetComputeRootSignature(stemSignature.Get());
-		const uint32_t stemTables[] = { TFlowsSrv, TPrevious, TVectors, 0, TDepth, TSplatSrv, TCbv2, TFeaturesUav };
+		const uint32_t stemTables[] = { TFlowsSrv, TPrevious, TNext, TVectors, TDepth, TCbv1 };
 		for (uint32_t i = 0; i < std::size(stemTables); i++)
-			if (i == 3)
-				list->SetComputeRoot32BitConstants(3, 51, s, 0);
-			else
-				list->SetComputeRootDescriptorTable(i, Gpu(stemTables[i]));
+			list->SetComputeRootDescriptorTable(i, Gpu(stemTables[i]));
+		list->SetComputeRoot32BitConstants(6, 51, s, 0);
 		list->Dispatch((Row + 7) / 8, (Rows + 15) / 16, 1);
 		b.Barrier(features.Get(), Write, Read);
 		for (auto& warp : warps)

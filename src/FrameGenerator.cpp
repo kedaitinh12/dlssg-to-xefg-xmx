@@ -2564,6 +2564,8 @@ bool FrameGenerator::CreateContext()
 	}
 	if (settings.model == XeFGXmxModel || (settings.model == MfgKernels::Dp4aModel && XmxPasses::StandIn()))
 		newContext->passes = std::make_unique<XmxPasses::Context>(device.Get(), xmxPassesBefore);
+	else
+		XmxPasses::ClearStatus(); // the menu would go on saying what the last one had
 	newContext->shareFlowsGeneration = 1;
 	xefg_wmma::InvalidateShareFlows(newContext->handle);
 	if (settings.model == XeFGXmxModel || (newContext->activeModel != 0 && newContext->activeModel != settings.model))

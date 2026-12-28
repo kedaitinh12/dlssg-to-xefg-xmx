@@ -72,6 +72,10 @@ check(tool.PORTED_FLOW_PROGRAMS <= programs, "cuda_layers.h: the ported flow pro
 check(len(intel) == 13, f"cuda_layers.h: {len(intel)} Intel programs (13 expected)")
 check(all(len(row[1]) == 64 and set(row[1]) <= set("0123456789abcdef") for row in rows), "cuda_layers.h: a SHA-256 for each")
 
+passes = read("src/xmx/XmxPasses.cpp", tool.xmx_passes, ROOT) or []
+check(len(passes) == 16 and len(set(passes)) == 16, f"src/xmx/XmxPasses.cpp: {len(passes)} passes (16 expected)")
+check(tool.fnv1a64(b"") == 0xCBF29CE484222325 and tool.fnv1a64(b"foobar") == 0x85944171F73967E8, "FNV-1a 64 gives the known answers")
+
 
 class Nothing:
     """A file image with nothing in it: every witness of the layout families is searched for and none is found."""

@@ -12,6 +12,7 @@ It reads the file only, no GPU and no Windows needed, and checks what depends on
     DXBC container XeFG hands to `CreateComputePipelineState` is `DXBC` followed by the decoded bytes. The tool decodes
     them all and hashes the containers, the way the tensor-core route and the Vulkan runtime recognize a program.
  3. The tensor-core route's layer table (`src/MfgPort/Cuda/cuda_layers.h`): which of its Intel programs this build has.
+    And the passes that `src/xmx/XmxPasses.cpp` knows in XeFG's XMX network and in the one that stands in for it in the tests.
  4. With `--vulkan-programs`, the Intel programs of the Vulkan models (`xefg_mfg_programs/vulkan/programs.tsv`).
  5. The layout family of MFG-Unlocker's port (`src/MfgPort/RuntimeLayout.h`, `Discover`) and the identity checks of
     `ShaderPort` and `ModelPort`, which decide whether the XMX Port, CUDA and XMX (native) paths can be installed.
@@ -501,6 +502,22 @@ def layer_table(repo):
     return rows
 
 
+def xmx_passes(repo):
+    """[(size, FNV-1a 64)] of the programs that src/xmx/XmxPasses.cpp knows."""
+    text = (repo / "src/xmx/XmxPasses.cpp").read_text(encoding="utf-8")
+    text = table(text, r"constexpr Program Programs\[\] = \{(.*?)\n\t\};", "the table Programs of src/xmx/XmxPasses.cpp")
+    return [(int(size), int(value, 16)) for size, value in re.findall(r"\{ (\d+), (0x[0-9a-f]{16}), ", text)]
+
+
+def fnv1a64(data):
+    value = 0xCBF29CE484222325
+
+    for byte in data:
+        value = (value ^ byte) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
+
+    return value
+
+
 def vulkan_intel_programs(directory):
     rows = []
 
@@ -794,6 +811,11 @@ def main():
     check(len(present) == len(intel),
           f"{len(present)} of the table's {len(intel)} Intel programs are in this build, byte for byte "
           f"({len(rows) - len(intel)} more are the ported flow programs of this repository's own set)")
+
+    known = xmx_passes(repo)
+    sizes = {size for size, _ in known}
+    here = {(len(c), fnv1a64(c)) for c in programs.values() if len(c) in sizes}
+    check(set(known) <= here, f"{len(set(known) & here)} of the {len(known)} passes of src/xmx/XmxPasses.cpp are in this build")
 
     # 4. Vulkan models
     if args.vulkan_programs:
