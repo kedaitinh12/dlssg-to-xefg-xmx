@@ -9,6 +9,7 @@ on:
     paths:
       - 'src/standalone/**'
       - 'src/warp/**'
+      - 'src/ssgi/**'
       - 'src/WarpProbePolicy.h'
       - 'tests/standalone/**'
       - 'third_party/optical_f5low/**'

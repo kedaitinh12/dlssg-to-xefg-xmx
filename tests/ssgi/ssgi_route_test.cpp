@@ -163,11 +163,11 @@ int main()
 	const auto mine = [](const Parameters& p) { ID3D12Resource* r = nullptr; p.Get("Color", &r); return r; };
 	const auto lit = [&](const char* what, const Game& game, const Parameters& p) {
 		const D3D12_RESOURCE_DESC is = game.color->GetDesc();
-		const Color near = At(game.w / 2u, game.h / 2u + game.h / 3u), sky = At(game.w / 2u, 1u);
+		const Color ground = At(game.w / 2u, game.h / 2u + game.h / 3u), sky = At(game.w / 2u, 1u);
 		char text[160];
-		std::snprintf(text, sizeof(text), "the floor before the wall is %.3f %.3f %.3f, the sky %.3f", near.r, near.g, near.b, sky.r);
+		std::snprintf(text, sizeof(text), "the floor before the wall is %.3f %.3f %.3f, the sky %.3f", ground.r, ground.g, ground.b, sky.r);
 		Check(what, gCame.color != game.color.Get() && gCame.desc.Width == is.Width && gCame.desc.Height == is.Height && gCame.desc.Format == is.Format &&
-			mine(p) == game.color.Get() && near.r > near.g * 1.02f && near.g < 0.5f && near.g > 0.2f && sky.r == 0.0f && route::Read().why.empty(), text);
+			mine(p) == game.color.Get() && ground.r > ground.g * 1.02f && ground.g < 0.5f && ground.g > 0.2f && sky.r == 0.0f && route::Read().why.empty(), text);
 	};
 	const auto own = [&](const char* what, const Game& game) { Check(what, gCame.color == game.color.Get(), route::Read().why); };
 
