@@ -101,7 +101,8 @@ class BeforeInterface
 {
 public:
 	BeforeInterface() noexcept { Fresh(); }
-	HRESULT Open(IDirect3DDevice9* d, uint32_t w, uint32_t h, DWORD behavior) noexcept
+	// shared: where the first one goes. Null: into a surface of its own
+	HRESULT Open(IDirect3DDevice9* d, uint32_t w, uint32_t h, DWORD behavior, IDirect3DSurface9* shared) noexcept
 	{
 		rule = {};
 		said = Said::Nothing;
@@ -113,7 +114,10 @@ public:
 			hr = back->GetDesc(&b);
 		if (FAILED(hr) || b.Width != w || b.Height != h) // the game shows a part of it
 			return hr;
-		hr = d->CreateRenderTarget(w, h, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0u, FALSE, &kept, nullptr);
+		if (shared)
+			kept = shared;
+		else
+			hr = d->CreateRenderTarget(w, h, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0u, FALSE, &kept, nullptr);
 		for (auto& l : looks)
 			for (int i = 0; i < 2 && SUCCEEDED(hr); ++i)
 			{
@@ -137,6 +141,8 @@ public:
 		for (auto& l : looks)
 			l = {};
 	}
+
+	void Into(IDirect3DSurface9* next) noexcept { kept = next; } // from the next picture on
 
 	void Target(IDirect3DDevice9* d, DWORD index, IDirect3DSurface9* target) noexcept
 	{
@@ -331,21 +337,22 @@ public:
 			}
 			if (SUCCEEDED(hr))
 				hr = d->CreateQuery(D3DQUERYTYPE_EVENT, &queries[i]);
-			if (SUCCEEDED(hr) && s.without[i] && share)
-			{
-				HANDLE handle = nullptr;
-				hr = d->CreateTexture(w, h, 1u, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &texturesWithout[i], &handle);
-				if (SUCCEEDED(hr))
-					hr = bridge.Device()->OpenSharedResource(handle, IID_PPV_ARGS(&thereWithout[i]));
-				if (SUCCEEDED(hr))
-					hr = texturesWithout[i]->GetSurfaceLevel(0u, &targetsWithout[i]);
-			}
-			else if (SUCCEEDED(hr) && s.without[i])
+			if (SUCCEEDED(hr) && s.without[i] && !share)
 				hr = d->CreateOffscreenPlainSurface(w, h, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &readsWithout[i], nullptr);
+		}
+		with = 0u;
+		for (uint32_t i = 0; SUCCEEDED(hr) && s.without[0] && share && i < kWithouts; ++i)
+		{
+			HANDLE handle = nullptr;
+			hr = d->CreateTexture(w, h, 1u, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &texturesWithout[i], &handle);
+			if (SUCCEEDED(hr))
+				hr = bridge.Device()->OpenSharedResource(handle, IID_PPV_ARGS(&thereWithout[i]));
+			if (SUCCEEDED(hr))
+				hr = texturesWithout[i]->GetSurfaceLevel(0u, &targetsWithout[i]);
 		}
 		D3DDEVICE_CREATION_PARAMETERS c{};
 		if (SUCCEEDED(hr) && s.without[0] && SUCCEEDED(hr = d->GetCreationParameters(&c)))
-			hr = gBefore.Open(d, w, h, c.BehaviorFlags);
+			hr = gBefore.Open(d, w, h, c.BehaviorFlags, targetsWithout[0].Get());
 		if (SUCCEEDED(hr))
 			hr = d->CreateQuery(D3DQUERYTYPE_EVENT, &flush);
 		refs = Count(d) - before;
@@ -377,14 +384,22 @@ public:
 		if (reads[i] && FAILED(d->GetRenderTargetData(targets[i].Get(), reads[i].Get())))
 			return false;
 		IDirect3DSurface9* const before = gBefore.Shown(d, targets[i].Get());
-		without = before && SUCCEEDED(readsWithout[i] ? d->GetRenderTargetData(before, readsWithout[i].Get()) :
-			targetsWithout[i] ? d->StretchRect(before, nullptr, targetsWithout[i].Get(), nullptr, D3DTEXF_NONE) : E_FAIL);
+		const uint32_t kept = with;
+		if (before && targetsWithout[with])
+		{
+			// It is in a shared texture already. The next one goes into another, which none of the pictures on their way is in
+			without = true;
+			with = (with + 1u) % kWithouts;
+			gBefore.Into(targetsWithout[with].Get());
+		}
+		else
+			without = before && readsWithout[i] && SUCCEEDED(d->GetRenderTargetData(before, readsWithout[i].Get()));
 		if (FAILED(queries[i]->Issue(D3DISSUE_END)))
 			return false;
 		queries[i]->GetData(nullptr, 0u, D3DGETDATA_FLUSH); // on its way to the GPU
 		{
 			std::scoped_lock lock(jobMutex);
-			jobs.push_back({ i, slot, number, Now(), without });
+			jobs.push_back({ i, slot, number, Now(), without, kept });
 		}
 		if (threaded)
 			jobChanged.notify_all();
@@ -408,12 +423,16 @@ public:
 			jobChanged.wait_for(lock, std::chrono::seconds(5), [&] { return jobs.empty(); });
 		}
 		device.store(nullptr, std::memory_order_release);
-		for (uint32_t i = 0; i < kSlots; ++i)
+		gBefore.Drop();
+		for (uint32_t i = 0; i < kWithouts; ++i)
 		{
-			readsWithout[i].Reset();
 			targetsWithout[i].Reset();
 			thereWithout[i].Reset();
 			texturesWithout[i].Reset();
+		}
+		for (uint32_t i = 0; i < kSlots; ++i)
+		{
+			readsWithout[i].Reset();
 			queries[i].Reset();
 			reads[i].Reset();
 			targets[i].Reset();
@@ -421,7 +440,6 @@ public:
 			textures[i].Reset();
 		}
 		flush.Reset();
-		gBefore.Drop();
 		bridge.Close();
 		refs = 0u;
 		std::scoped_lock lock(jobMutex);
@@ -437,7 +455,9 @@ private:
 		uint64_t number;
 		int64_t since;
 		bool without;
+		uint32_t kept; // which of the textures without the interface, where they are shared
 	};
+	static constexpr uint32_t kWithouts = kSlots + 1u; // of those on their way to the host, and the one that the game is drawing
 
 	static ULONG Count(IDirect3DDevice9* d) noexcept
 	{
@@ -459,7 +479,7 @@ private:
 		if (trial == 1)
 			Sleep(15);
 		if (job.without && !readsWithout[job.i])
-			bridge.CopyWithout(thereWithout[job.i].Get(), job.slot);
+			bridge.CopyWithout(thereWithout[job.kept].Get(), job.slot);
 		else if (D3DLOCKED_RECT r{}; job.without && SUCCEEDED(readsWithout[job.i]->LockRect(&r, nullptr, D3DLOCK_READONLY)))
 		{
 			bridge.WriteWithout(r.pBits, static_cast<uint32_t>(r.Pitch), job.slot);
@@ -515,11 +535,11 @@ private:
 	IDirect3DDevice9* prepared = nullptr; // only compared
 	std::atomic<ULONG> refs{ 0u }; // of the device, that what is below holds
 	bool shares = false, threaded = false;
-	uint32_t turn = 0u;
-	ComPtr<IDirect3DTexture9> textures[kSlots], texturesWithout[kSlots];
-	ComPtr<IDirect3DSurface9> targets[kSlots], reads[kSlots], targetsWithout[kSlots], readsWithout[kSlots];
+	uint32_t turn = 0u, with = 0u;
+	ComPtr<IDirect3DTexture9> textures[kSlots], texturesWithout[kWithouts];
+	ComPtr<IDirect3DSurface9> targets[kSlots], reads[kSlots], targetsWithout[kWithouts], readsWithout[kSlots];
 	ComPtr<IDirect3DQuery9> queries[kSlots], flush; // flush: only there to send on what the game has drawn
-	ComPtr<ID3D11Texture2D> there[kSlots], thereWithout[kSlots];
+	ComPtr<ID3D11Texture2D> there[kSlots], thereWithout[kWithouts];
 	Bridge11 bridge;
 
 	std::mutex jobMutex;
