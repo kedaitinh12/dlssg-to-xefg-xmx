@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Motion vectors and depth for the generator, at half the picture's size, from the game's own textures (front/Scene.h). Where the game has no
-// motion vectors they are the optical flow's, as in Motion.hlsl. In the depth that goes out 1 is near.
+// motion vectors they are the camera's where that explains the picture, and the optical flow's where it doesn't, for what moves by itself. Without
+// the camera they are the flow's, as in Motion.hlsl. In the depth that goes out 1 is near.
 Texture2D<float4> Flow : register(t0);
 Texture2D<float> Depth : register(t1);
 Texture2D<float2> Vectors : register(t2);
@@ -31,6 +32,32 @@ float Change(int2 id, float2 v)
         sum += abs(Now[at] - Before.SampleLevel(Smooth, (float2(at) + 0.5 + v) / float2(size), 0));
     }
     return sum / 9.0;
+}
+
+float Nearness(int2 at)
+{
+    const float z = Depth.Load(int3(at, 0));
+    return (flags & kReversed) != 0 ? z : 1.0 - z;
+}
+
+// How much the surface that the pixel is on changes around it with the motion a (x), and with b (y). Both are in half pixels of the picture
+float2 ChangeOfSurface(int2 id, float2 a, float2 b)
+{
+    const float2 toScene = float2(sceneSize) / float2(size);
+    const float here = Nearness(min(int2((float2(id) + 0.5) * toScene), int2(sceneSize) - 1));
+    float2 sum = float2(0.0, 0.0);
+    float count = 0.0;
+    [loop] for (int i = 0; i < 25; ++i)
+    {
+        const int2 at = clamp(id + int2(i % 5, i / 5) - 2, 0, int2(size) - 1);
+        if (abs(Nearness(min(int2((float2(at) + 0.5) * toScene), int2(sceneSize) - 1)) - here) > 0.06 * here + 1e-6)
+            continue;
+        const float2 middle = float2(at) + 0.5;
+        const float2 was = float2(Before.SampleLevel(Smooth, (middle + a) / float2(size), 0), Before.SampleLevel(Smooth, (middle + b) / float2(size), 0));
+        sum += min(abs(Now[at] - was), 12.0 / 255.0); // what was hidden has nothing to be compared with
+        count += 1.0;
+    }
+    return sum / max(count, 1.0);
 }
 
 [numthreads(8, 8, 1)]
@@ -66,7 +93,16 @@ void main(uint2 id : SV_DispatchThreadID)
             const float2 clip = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
             const float4 before = mul(float4(clip, (flags & kReversed) != 0 ? near : 1.0 - near, 1.0), clipToPrevClip);
             if (before.w > 1e-6)
+            {
                 expected = (before.xy / before.w - clip) * float2(0.5, -0.5) * float2(size) * 2.0;
+                // The camera's is exact, and right for what was hidden a picture ago, too. The flow only has the word where it's clearly better
+                if ((flags & kFlow) != 0 && all(isfinite(expected)))
+                {
+                    const float2 change = ChangeOfSurface(int2(id), expected * 0.5, v * 0.5);
+                    if (change.x <= change.y * 1.25 + 0.5 / 255.0)
+                        v = expected;
+                }
+            }
         }
         // The interface is in the picture, but the depth and the vectors don't know of it: it stands still on the screen while the scene behind
         // it moves. It is in front of everything
