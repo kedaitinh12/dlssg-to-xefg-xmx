@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What level ground mirrors of the picture. A game doesn't say how smooth its surfaces are, so only what is flat for some pixels around and faces up
-// does it, as if it were wet: a floor, a street, still water. Not grass or rubble, which face everywhere, nor walls.
+// does it, as if it were wet: a floor, a street, still water. Not grass or rubble, which face everywhere, nor walls. Where the game's own roughness was
+// found (SsgiRelief.hlsl) that says it instead, for walls, too.
 // One way for each pixel and not a random one, so nothing has to be collected over frames, where it would move with the ground and not with what is
 // mirrored.
 #include "Ssgi.hlsli"
@@ -8,6 +9,7 @@ Texture2D<float> Far : register(t0);
 Texture2D<float4> Facing : register(t1);
 Texture2D<float4> Light : register(t2);
 Texture2D<float4> Color : register(t3);
+Texture2D<float4> Tilted : register(t4); // with kRelief: SsgiRelief's
 RWTexture2D<float4> Mirrored : register(u0); // and how much of it is seen
 
 float2 Pixel(float3 place) { return (place.xy / (place.z * tangent) * 0.5 + 0.5) * float2(size); }
@@ -22,7 +24,11 @@ void main(uint2 id : SV_DispatchThreadID)
     if (z >= kSky)
         return;
     const float3 facing = Unpack(Facing.Load(int3(id, 0)).xyz);
-    const float up = smoothstep(0.7, 0.85, -facing.y); // of a camera that looks up or down by less than 45 degrees
+    float4 tilted = float4(facing, -1.0);
+    [branch] if ((flags & kRelief) != 0)
+        tilted = Tilted.Load(int3(id, 0));
+    const bool known = tilted.w >= 0.0; // how rough it is
+    const float up = known ? smoothstep(0.45, 0.25, tilted.w) : smoothstep(0.7, 0.85, -facing.y); // of a camera that looks up or down by less than 45 degrees
     if (up <= 0.0)
         return;
 
@@ -42,15 +48,19 @@ void main(uint2 id : SV_DispatchThreadID)
             same += 1.0 / 16.0;
         }
     }
-    const float flat_ = saturate((same - 0.2) / 0.15);
+    const float flat_ = known ? 1.0 : saturate((same - 0.2) / 0.15);
     if (flat_ <= 0.0)
         return;
-    normal = normalize(normal);
+    // Relief that is only guessed shall not tear apart what is mirrored
+    normal = known ? tilted.xyz : normalize(normalize(normal) + (tilted.xyz - facing) * (tilted.w < -1.5 ? 1.0 : 0.35));
+    const float blurred = known ? min(tilted.w * tilted.w * 10.0, 1.0) : blur;
 
     const float2 middle = float2(id) + 0.5;
     const float3 here = Place(middle, z), view = -normalize(here);
     const float facesEye = saturate(dot(normal, view));
     const float3 away = 2.0 * facesEye * normal - view;
+    if (dot(away, facing) < 1e-3) // into the surface itself
+        return;
 
     // The way of the light is a line on the screen, too, and along it 1 / z grows evenly. To the picture's border, or to where it goes in the end
     const float3 end = here + away * (away.z < 0.0 ? min(z * 0.9 / -away.z, z * 1000.0) : z * 1000.0);
@@ -123,7 +133,7 @@ void main(uint2 id : SV_DispatchThreadID)
         if (dot(Unpack(Facing.Load(int3(at, 0)).xyz), away) > -0.02) // its back, which isn't in the picture
             return;
         // The farther what is mirrored is, the more a surface that isn't quite smooth blurs it
-        const float wide = 1.0 + length(at - middle) * blur * 0.2;
+        const float wide = 1.0 + length(at - middle) * blurred * 0.2;
         const float level = clamp(log2(wide) - 1.0, 0.0, 4.0);
         float3 texels;
         Light.GetDimensions(0, texels.x, texels.y, texels.z);

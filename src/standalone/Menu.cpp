@@ -387,7 +387,13 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		if (s.light.Any())
 		{
 			ImGui::Combo("How much it looks", &s.light.quality, "Little (fast)\0Usual\0Much (slow)\0");
-			ImGui::Combo("Show", &s.light.show, "The picture\0Only the shade\0Only the light\0Only the reflections\0");
+			ImGui::SliderInt("Relief", &s.light.relief, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+			Tip("Joints between bricks, grain and folds, which the depth doesn't have: light and reflections go by them, too. It is guessed from the picture, where\n"
+				"darker counts as deeper, so painted patterns get a little of it as well. 0 %: off.");
+			ImGui::Checkbox("The game's own relief (Unreal Engine)", &s.light.own);
+			Tip("An Unreal game draws which way its surfaces face, with their relief, and how rough they are. Where that is found and agrees with the depth, it goes\n"
+				"before what is guessed, and reflections are on whatever is smooth, walls too, instead of on all level ground. After a restart of the game.");
+			ImGui::Combo("Show", &s.light.show, "The picture\0Only the shade\0Only the light\0Only the reflections\0Which way everything faces\0");
 		}
 	}
 	if (s.superResolution == 4u)

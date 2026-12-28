@@ -139,6 +139,86 @@ Frame Draw(const Camera& c)
 	return f;
 }
 
+// ---- Relief: bricks with joints and grain, on the floor and the walls. A game has it in a picture of normals, and the depth doesn't have it
+float Any(int i, int j)
+{
+	uint32_t h = static_cast<uint32_t>(i) * 374761393u + static_cast<uint32_t>(j) * 668265263u;
+	h = (h ^ (h >> 13)) * 1274126177u;
+	return static_cast<float>((h ^ (h >> 16)) & 0xFFFFu) / 65535.0f;
+}
+float Grain(float u, float v)
+{
+	const int i = static_cast<int>(std::floor(u)), j = static_cast<int>(std::floor(v));
+	float a = u - i, b = v - j;
+	a = a * a * (3 - 2 * a);
+	b = b * b * (3 - 2 * b);
+	return (Any(i, j) * (1 - a) + Any(i + 1, j) * a) * (1 - b) + (Any(i, j + 1) * (1 - a) + Any(i + 1, j + 1) * a) * b;
+}
+constexpr float kBrick = 0.02f, kGrain = 0.006f;
+float Height(float u, float v)
+{
+	const float y = v / 0.25f, row = std::floor(y), x = u / 0.5f + (static_cast<int>(row) & 1) * 0.5f, a = x - std::floor(x), b = y - row;
+	const float g = (std::min)((std::min)((std::min)(a, 1 - a) * 0.5f, (std::min)(b, 1 - b) * 0.25f) / 0.03f, 1.0f);
+	return kBrick * g * g * (3 - 2 * g) + kGrain * Grain(u * 14, v * 14);
+}
+struct Bumps
+{
+	std::vector<V3> facing;
+	std::vector<float> high; // less than 0: a place without relief
+};
+Bumps Relief(const Frame& f)
+{
+	Bumps r{ f.facing, std::vector<float>(f.z.size(), -1.0f) };
+	for (size_t i = 0; i < f.z.size(); ++i)
+	{
+		const V3 p = f.place[i], n = f.facing[i];
+		V3 t, b;
+		float u = 0, v = 0;
+		if (f.z[i] <= 0.0f)
+			continue;
+		if (std::fabs(n.y) > 0.9f && p.y > 0.99f)
+			t = { 1, 0, 0 }, b = { 0, 0, 1 }, u = p.x, v = p.z;
+		else if (std::fabs(n.x) > 0.9f && std::fabs(p.x) > 2.9f)
+			t = { 0, 0, 1 }, b = { 0, 1, 0 }, u = p.z, v = p.y;
+		else if (std::fabs(n.z) > 0.9f && p.z > 6.9f)
+			t = { 1, 0, 0 }, b = { 0, 1, 0 }, u = p.x, v = p.y;
+		else
+			continue;
+		const float e = 0.002f;
+		r.high[i] = Height(u, v);
+		r.facing[i] = Unit(n - t * ((Height(u + e, v) - Height(u - e, v)) / (2 * e)) - b * ((Height(u, v + e) - Height(u, v - e)) / (2 * e)));
+	}
+	return r;
+}
+// What an Unreal game has of that: the normals in its world, which is this camera's x right, y down and z forward turned, and turned over. And how
+// rough it is
+struct Game
+{
+	std::vector<uint32_t> normals, material; // R10G10B10A2, and B8G8R8A8: blue the roughness, green how much it mirrors, red the metal
+};
+V3 ToWorld(V3 n)
+{
+	const V3 unreal{ n.z, n.x, -n.y }; // forward, right, up
+	const float a = 0.65f, b = -0.35f; // and looked at from anywhere
+	const V3 p{ unreal.x * std::cos(b) - unreal.z * std::sin(b), unreal.y, unreal.x * std::sin(b) + unreal.z * std::cos(b) };
+	return { p.x * std::cos(a) - p.y * std::sin(a), p.x * std::sin(a) + p.y * std::cos(a), p.z };
+}
+Game Gives(const Frame& f, const std::vector<V3>& facing, float (*rough)(V3 place, V3 n))
+{
+	Game g{ std::vector<uint32_t>(f.z.size()), std::vector<uint32_t>(f.z.size()) };
+	for (size_t i = 0; i < f.z.size(); ++i)
+	{
+		if (f.z[i] <= 0.0f)
+			continue; // 0 where nothing was drawn
+		const V3 n = ToWorld(facing[i]);
+		const auto bits = [](float v) { return static_cast<uint32_t>((std::clamp(v, -1.0f, 1.0f) * 0.5f + 0.5f) * 1023.0f + 0.5f); };
+		g.normals[i] = bits(n.x) | bits(n.y) << 10 | bits(n.z) << 20;
+		g.material[i] = static_cast<uint32_t>(rough(f.place[i], f.facing[i]) * 255.0f + 0.5f) | 128u << 8 | 1u << 24;
+	}
+	return g;
+}
+float AllRough(V3, V3) { return 0.8f; }
+
 struct Truth
 {
 	V3 light;
@@ -146,8 +226,9 @@ struct Truth
 	bool known = false;
 };
 constexpr uint32_t kEvery = 5u;
-// What of the half sphere above a place gives light, and how much of it is free. Only things that are on the screen count
-std::vector<Truth> Find(const Camera& c, const Frame& f, uint32_t rays)
+// What of the half sphere above a place gives light, and how much of it is free. Only things that are on the screen count. relief: other normals to
+// find it around, of the same surfaces, which hide what is below them
+std::vector<Truth> Find(const Camera& c, const Frame& f, uint32_t rays, const std::vector<V3>* relief = nullptr)
 {
 	std::vector<Truth> all(size_t{ W } * H);
 	std::vector<std::thread> pool;
@@ -162,13 +243,16 @@ std::vector<Truth> Find(const Camera& c, const Frame& f, uint32_t rays)
 					const size_t i = size_t{ y } * W + x;
 					if (f.z[i] <= 0.0f)
 						continue;
-					const V3 n = f.facing[i], a = Unit(std::fabs(n.x) > 0.5f ? Cross(n, { 0, 1, 0 }) : Cross(n, { 1, 0, 0 })), b = Cross(n, a);
+					const V3 level = f.facing[i], n = relief ? (*relief)[i] : level, a = Unit(std::fabs(n.x) > 0.5f ? Cross(n, { 0, 1, 0 }) : Cross(n, { 1, 0, 0 })), b = Cross(n, a);
 					V3 sum;
 					uint32_t open = 0;
 					for (uint32_t r = 0; r < rays; ++r)
 					{
 						const float u = any(random), v = any(random) * 6.2831853f, s = std::sqrt(u);
-						const Hit h = Trace(f.place[i] + n * 1e-3f, a * (s * std::cos(v)) + b * (s * std::sin(v)) + n * std::sqrt(1 - u));
+						const V3 way = a * (s * std::cos(v)) + b * (s * std::sin(v)) + n * std::sqrt(1 - u);
+						if (relief && Dot(way, level) <= 0.0f)
+							continue;
+						const Hit h = Trace(f.place[i] + level * 1e-3f, way);
 						float px, py;
 						const bool seen = h.t < 1e29f && c.Project(h.at, px, py) && std::fabs(f.z[size_t(py) * W + size_t(px)] - (h.at.z - c.Eye().z)) < 0.03f * h.at.z;
 						if (seen)
@@ -233,7 +317,8 @@ struct Error
 struct Run
 {
 	Gpu& g;
-	Texture color, depth, motion;
+	Texture color, depth, motion, normals, material;
+	bool own = false; // normals and material are there
 	ComPtr<ID3D12Resource> down;
 	UINT pitch = (W * 8u + 255u) & ~255u;
 	std::unique_ptr<xemfg_ssgi::Ssgi> stage[2]; // the shade, the light
@@ -246,9 +331,26 @@ struct Run
 		motion.Start(g, DXGI_FORMAT_R32G32_FLOAT, 8);
 		down = g.Make(D3D12_HEAP_TYPE_READBACK, DXGI_FORMAT_UNKNOWN, ((W * 16u + 255u) & ~255u) * H, 1, D3D12_RESOURCE_STATE_COPY_DEST);
 	}
+	void Has(const Game& game)
+	{
+		if (!own)
+		{
+			normals.Start(g, DXGI_FORMAT_R10G10B10A2_UNORM, 4);
+			material.Start(g, DXGI_FORMAT_B8G8R8A8_UNORM, 4);
+		}
+		own = true;
+		normals.Write(g, game.normals.data());
+		material.Write(g, game.material.data());
+	}
 	xemfg_ssgi::Inputs Inputs() const
 	{
 		xemfg_ssgi::Inputs in;
+		if (own)
+		{
+			in.normals = normals.on.Get();
+			in.material = material.on.Get();
+			in.normalsState = in.materialState = kRead;
+		}
 		in.list = g.list.Get();
 		in.color = color.on.Get();
 		in.depth = depth.on.Get();
@@ -340,6 +442,93 @@ struct Run
 		return e;
 	}
 };
+// How the surfaces face, as the stage has it
+std::vector<V3> Facing(Run& r, const Frame& f, float relief, bool own)
+{
+	r.color.Write(r.g, f.color.data());
+	r.depth.Write(r.g, f.depth.data());
+	r.motion.Write(r.g, std::vector<float>(size_t{ W } * H * 2).data());
+	xemfg_ssgi::Settings s;
+	s.show = 4u;
+	s.relief = relief;
+	s.own = own;
+	std::string why;
+	xemfg_ssgi::Inputs in = r.Inputs();
+	in.restart = true;
+	const auto stage = xemfg_ssgi::Ssgi::Make(r.g.device.Get(), in, why);
+	ID3D12Resource* const lit = stage ? stage->Record(in, s) : nullptr;
+	if (!lit)
+	{
+		std::printf("no relief: %s\n", why.c_str());
+		std::fflush(stdout);
+		std::_Exit(2);
+	}
+	const std::vector<float> is = r.Read(lit);
+	std::vector<V3> all(f.z.size());
+	for (size_t i = 0; i < all.size(); ++i)
+		if (f.z[i] > 0.0f)
+			all[i] = Unit(V3{ is[i * 4], is[i * 4 + 1], is[i * 4 + 2] } * 2.0f - V3{ 1, 1, 1 });
+	return all;
+}
+double Apart(V3 a, V3 b) { return std::acos(std::clamp(Dot(a, b), -1.0f, 1.0f)) * 57.29578; }
+double Middle(std::vector<double> all)
+{
+	if (all.empty())
+		return 0.0;
+	std::nth_element(all.begin(), all.begin() + static_cast<ptrdiff_t>(all.size() / 2), all.end());
+	return all[all.size() / 2];
+}
+
+// What relief does to the light, against what the rays say that it does: how much of it goes the same way, how strong it is, how far off the light is
+// without it and with it
+struct Lit
+{
+	double same = 0, strong = 0, without = 0, with = 0, change = 0;
+};
+Lit Light(Run& r, const Frame& f, const Bumps& b, const std::vector<Truth>& level, const std::vector<Truth>& truth, float relief, bool own, const char* name)
+{
+	std::vector<float> is[2];
+	for (int k = 0; k < 2; ++k)
+	{
+		xemfg_ssgi::Settings s;
+		s.radius = 1.0f;
+		s.relief = k ? relief : 0.0f;
+		s.own = k && own;
+		r.stage[0].reset();
+		r.stage[1].reset();
+		const std::vector<float> none(size_t{ W } * H * 2);
+		for (int i = 0; i < 32; ++i)
+			r.Frame(f, none, s, i == 0, i == 31);
+		is[k] = r.seen[1];
+	}
+	Lit l;
+	double ab = 0, aa = 0, bb = 0;
+	size_t n = 0;
+	const auto luma = [](float x, float y, float z) { return 0.2126 * x + 0.7152 * y + 0.0722 * z; };
+	for (size_t i = 0; i < truth.size(); ++i)
+	{
+		if (!truth[i].known || b.high[i] < 0.0f)
+			continue;
+		const V3 want = truth[i].light, flat = level[i].light;
+		const double t = luma(want.x, want.y, want.z) / (std::max)(luma(flat.x, flat.y, flat.z), 1e-4) - 1.0;
+		const double m = luma(is[1][i * 4], is[1][i * 4 + 1], is[1][i * 4 + 2]) / (std::max)(luma(is[0][i * 4], is[0][i * 4 + 1], is[0][i * 4 + 2]), 1e-4) - 1.0;
+		ab += t * m;
+		aa += t * t;
+		bb += m * m;
+		for (int k = 0; k < 2; ++k)
+			(k ? l.with : l.without) += (std::fabs(is[k][i * 4] - want.x) + std::fabs(is[k][i * 4 + 1] - want.y) + std::fabs(is[k][i * 4 + 2] - want.z)) / 3.0;
+		++n;
+	}
+	l.same = ab / std::sqrt((std::max)(aa * bb, 1e-12));
+	l.strong = ab / aa;
+	l.change = std::sqrt(bb / static_cast<double>(n));
+	l.without /= static_cast<double>(n);
+	l.with /= static_cast<double>(n);
+	std::printf("SCORE relief, %-32s goes with the rays' %.3f, strength %.3f, changes the light by %.3f (the rays' %.3f), light off by %.4f without it, %.4f with it, %.0f ms\n", name, l.same,
+		l.strong, l.change, std::sqrt(aa / static_cast<double>(n)), l.without, l.with, r.ms);
+	return l;
+}
+
 // What the floor mirrors, against the way that a ray takes from it
 struct Mirrors
 {
@@ -483,6 +672,20 @@ int main(int argc, char** argv)
 			s.quality = 0u;
 			stand(s, 4, "with it, low");
 			Mirror(g, still, 1u, 2);
+			{
+				Run r(g);
+				r.Has(Gives(picture, picture.facing, AllRough));
+				xemfg_ssgi::Settings t;
+				t.relief = 1.0f;
+				t.mirrors = 1.0f;
+				for (int k = 0; k < 6; ++k)
+				{
+					t.own = k >= 2;
+					t.quality = k < 4 ? 1u : 0u;
+					r.Frame(picture, none, t, k == 0, k == 5);
+				}
+				Facing(r, picture, 1.0f, true);
+			}
 			errors = g.Errors(true);
 		}
 		if (g.says)
@@ -550,6 +753,119 @@ int main(int argc, char** argv)
 	Check("and not what can't be seen", usually.wrong < 0.02 && open.wrong < 0.02, share((std::max)(usually.wrong, open.wrong), 0.02, "at most"));
 	Check("the walls mirror nothing", usually.elsewhere == 0u && open.elsewhere == 0u, std::to_string(usually.elsewhere + open.elsewhere) + " pixels");
 	Check("the sky is mirrored where nothing is in the way", open.skies > 1000u && open.sky > 0.9, share(open.sky, 0.9, "at least"));
+
+	// Relief that the depth doesn't have
+	{
+		const Bumps bumps = Relief(picture);
+		const std::vector<Truth> tilted = Find(still, picture, 1024u, &bumps.facing);
+		const auto degrees = [&](const std::vector<V3>& is, const std::vector<V3>& want) {
+			std::vector<double> all;
+			for (size_t i = 0; i < is.size(); ++i)
+				if (bumps.high[i] >= 0.0f)
+					all.push_back(Apart(is[i], want[i]));
+			return Middle(std::move(all));
+		};
+		const auto say = [](double is, const char* how, double limit) { char t[80]; std::snprintf(t, sizeof(t), "%.3f, %s %.3f", is, how, limit); return std::string(t); };
+		std::printf("the relief turns the surfaces by %.1f degrees in the middle\n", degrees(bumps.facing, picture.facing));
+
+		// The game's own
+		Run r(g);
+		r.Has(Gives(picture, bumps.facing, AllRough));
+		const double turned = degrees(Facing(r, picture, 0.0f, true), bumps.facing);
+		Check("the game's own normals are turned to the camera", turned < 0.5, say(turned, "degrees, at most", 0.5));
+		const Lit real = Light(r, picture, bumps, truth, tilted, 0.0f, true, "the game's own");
+		Check("the light on the game's own relief goes as the rays say", real.same > 0.85 && real.strong > 0.7 && real.strong < 1.3, say(real.same, "at least", 0.85));
+		Check("and is nearer to it than without", real.with < real.without, say(real.with, "at most", real.without));
+
+		// A picture that is something else, and one way that everything faces, which doesn't tell how the camera is turned
+		{
+			Game no = Gives(picture, bumps.facing, AllRough);
+			for (size_t i = 0; i < no.normals.size(); ++i)
+			{
+				const uint32_t x = static_cast<uint32_t>(i % W) / 24u, y = static_cast<uint32_t>(i / W) / 24u;
+				const V3 n = Unit(V3{ Any(static_cast<int>(x), static_cast<int>(y)), Any(static_cast<int>(x) + 99, static_cast<int>(y)), Any(static_cast<int>(x), static_cast<int>(y) + 99) } * 2.0f - V3{ 1, 1, 1 });
+				const auto bits = [](float v) { return static_cast<uint32_t>((v * 0.5f + 0.5f) * 1023.0f + 0.5f); };
+				no.normals[i] = bits(n.x) | bits(n.y) << 10 | bits(n.z) << 20;
+			}
+			Run q(g);
+			q.Has(no);
+			const double off = degrees(Facing(q, picture, 0.0f, true), picture.facing);
+			Check("normals of something else are left alone", off < 0.5, say(off, "degrees, at most", 0.5));
+
+			Frame floor = picture;
+			std::vector<V3> flat = bumps.facing;
+			for (size_t i = 0; i < floor.z.size(); ++i)
+				if (floor.z[i] > 0.0f && (floor.facing[i].y > -0.99f || floor.place[i].y < 0.99f))
+					floor.z[i] = floor.depth[i] = 0.0f;
+			q.Has(Gives(floor, flat, AllRough));
+			const std::vector<V3> is = Facing(q, floor, 0.0f, true);
+			std::vector<double> all;
+			for (size_t i = 0; i < is.size(); ++i)
+				if (floor.z[i] > 0.0f)
+					all.push_back(Apart(is[i], floor.facing[i]));
+			const double alone = Middle(std::move(all));
+			Check("where all faces one way the turn isn't guessed", alone < 1.0, say(alone, "degrees, at most", 1.0));
+		}
+
+		// Guessed from the picture: joints that are dark, the sun on it, both, and joints that are only painted
+		const V3 sun = Unit({ -0.5f, -0.8f, -0.45f });
+		Lit guessed[4];
+		const char* const names[] = { "guessed, dark joints", "guessed, lit by the sun", "guessed, both", "guessed, only painted" };
+		for (int kind = 0; kind < 4; ++kind)
+		{
+			Frame f = picture;
+			for (size_t i = 0; i < f.z.size(); ++i)
+			{
+				if (bumps.high[i] < 0.0f)
+					continue;
+				float k = kind == 1 ? 1.0f : 0.45f + 0.55f * (std::min)(bumps.high[i] / (kBrick + kGrain), 1.0f);
+				if (kind == 3)
+					k = bumps.high[i] > 0.9f * kBrick ? 1.0f : 0.3f;
+				if (kind == 1 || kind == 2)
+					k *= 0.45f + 0.8f * (std::max)(Dot(bumps.facing[i], sun), 0.0f);
+				for (int c = 0; c < 3; ++c)
+					f.color[i * 4 + c] *= k;
+			}
+			Run q(g);
+			// The light in the room is another one then, but what the relief changes of it stays
+			guessed[kind] = Light(q, f, bumps, truth, tilted, 1.0f, false, names[kind]);
+		}
+		Check("guessed relief goes the way of the real one", guessed[0].same > 0.35 && guessed[1].same > 0.35 && guessed[2].same > 0.45, say((std::min)({ guessed[0].same, guessed[1].same, guessed[2].same }), "at least", 0.35));
+		Check("and is weaker than it, more so where it is only painted", guessed[2].change < 0.3 && guessed[3].change < 0.15, say(guessed[3].change, "at most", 0.15));
+
+		// How rough the surfaces are, from the game: the floor is smooth, a wall too, and the rest isn't
+		{
+			Run q(g);
+			q.Has(Gives(picture, picture.facing, [](V3 p, V3 n) { return (n.y < -0.9f && p.y > 0.99f) || p.x > 2.99f ? 0.1f : 0.7f; }));
+			q.color.Write(g, picture.color.data());
+			q.depth.Write(g, picture.depth.data());
+			q.motion.Write(g, none.data());
+			xemfg_ssgi::Settings m;
+			m.light = m.shade = 0.0f;
+			m.mirrors = 1.0f;
+			m.show = 3u;
+			m.own = true;
+			std::string why;
+			const auto stage = xemfg_ssgi::Ssgi::Make(g.device.Get(), q.Inputs(), why);
+			ID3D12Resource* const lit = stage ? stage->Record(q.Inputs(), m) : nullptr;
+			size_t smooth[2]{}, there[2]{}, rough = 0;
+			if (lit)
+			{
+				const std::vector<float> is = q.Read(lit);
+				for (size_t i = 0; i < picture.z.size(); ++i)
+				{
+					const bool floor = picture.facing[i].y < -0.9f && picture.place[i].y > 0.99f, wall = picture.place[i].x > 2.99f;
+					if (floor || wall)
+						++there[wall], smooth[wall] += is[i * 4 + 3] > 0.0f;
+					else
+						rough += is[i * 4 + 3] > 0.0f;
+				}
+			}
+			char t[96];
+			std::snprintf(t, sizeof(t), "%zu of %zu of the floor, %zu of %zu of the wall, %zu of the rest", smooth[0], there[0], smooth[1], there[1], rough);
+			Check("what the game says is smooth mirrors, and nothing else", smooth[0] * 2 > there[0] && smooth[1] * 5 > there[1] && rough == 0u, t);
+		}
+	}
 
 	// Nothing to do: the picture goes through as it is
 	{

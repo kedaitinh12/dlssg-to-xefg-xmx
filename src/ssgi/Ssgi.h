@@ -33,6 +33,10 @@ struct Inputs
 	bool restart = false;  // the picture before was of something else
 	float nearPlane = 0.0f, farPlane = 0.0f; // 0: not known
 	float verticalFov = 0.0f;                // in radians. 0: not known
+	// Of an Unreal game that draws this picture, both of its size, or nullptr. The normals in the world, 0 to 1 for -1 to 1. Metallic, specular,
+	// roughness. They're taken only if they agree with the depth
+	ID3D12Resource *normals = nullptr, *material = nullptr;
+	D3D12_RESOURCE_STATES normalsState{}, materialState{};
 };
 
 class Ssgi
@@ -48,7 +52,7 @@ public:
 	static constexpr D3D12_RESOURCE_STATES kState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
 private:
-	static constexpr uint32_t kLevels = 5u, kSrvs = 7u, kUavs = 3u, kTable = kSrvs + kUavs, kPasses = 13u, kRing = 16u; // kRing: calls until a table is written again
+	static constexpr uint32_t kLevels = 5u, kSrvs = 9u, kUavs = 4u, kTable = kSrvs + kUavs, kPasses = 15u, kRing = 16u; // kRing: calls until a table is written again
 	struct View
 	{
 		ID3D12Resource* resource = nullptr;
@@ -64,25 +68,31 @@ private:
 		uint32_t slices, steps, reach;
 		float most;
 		uint32_t show;
-		float mirrors, motionTo[2], resized[2], blur;
+		float mirrors, motionTo[2], resized[2], blur, relief;
 	};
-	static_assert(sizeof(Constants) == 25u * 4u);
+	static_assert(sizeof(Constants) == 26u * 4u);
 
 	bool Open(ID3D12Device* d, const Inputs& first, std::string& why);
-	HRESULT Texture(const wchar_t* name, DXGI_FORMAT f, Microsoft::WRL::ComPtr<ID3D12Resource>& out, UINT16 levels, D3D12_RESOURCE_FLAGS more) noexcept;
+	HRESULT Texture(const wchar_t* name, DXGI_FORMAT f, Microsoft::WRL::ComPtr<ID3D12Resource>& out, UINT16 levels = 1u, D3D12_RESOURCE_FLAGS more = D3D12_RESOURCE_FLAG_NONE, UINT w = 0u, UINT h = 0u) noexcept;
+	bool Relief(bool bounce) noexcept; // its textures are there
 	void Pass(ID3D12GraphicsCommandList* list, uint32_t which, const Constants& c, std::initializer_list<View> read, std::initializer_list<View> write, uint32_t w, uint32_t h) noexcept;
 
 	Microsoft::WRL::ComPtr<ID3D12Device> device;
 	D3D12_RESOURCE_DESC made{};
 	uint32_t width = 0u, height = 0u; // of the last picture
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> programs[7];
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> programs[9];
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;
 	Microsoft::WRL::ComPtr<ID3D12Resource> distance, light, facing, found, smooth, lit, kept[2], keptFar[2], keptAge[2];
 	uint32_t turn = 0u, pass = 0u;
 	Microsoft::WRL::ComPtr<ID3D12Resource> mirrored; // from the first time that it is asked for
 	bool any = false; // there is light of a picture before
 	bool dull = false; // mirrored can't be made
+	// From the first time that there is relief: which way everything faces with it, how the camera is turned, and where the light comes from, as
+	// found, kept and evened out
+	Microsoft::WRL::ComPtr<ID3D12Resource> tilted, turned, whence, whenceKept[2], whenceSmooth;
+	bool flat = false;   // they can't be made
+	bool turnedTo = false; // whenceKept has the picture before
 };
 
 } // namespace xemfg_ssgi

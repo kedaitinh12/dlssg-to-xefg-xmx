@@ -2363,7 +2363,7 @@ namespace
 					return done;
 				};
 				static const char* const Much[] = { "Little (fast)", "Usual", "Much (slow)" };
-				static const char* const Shown[] = { "The picture", "Only the shade", "Only the light", "Only the reflections" };
+				static const char* const Shown[] = { "The picture", "Only the shade", "Only the light", "Only the reflections", "Which way everything faces" };
 				static const char* const States[] = { "Auto", "Readable", "As Unreal does" };
 				if (light.on)
 				{
@@ -2383,7 +2383,11 @@ namespace
 				}
 				if (combo("How much it looks", light.quality, Much, 3, "More has less noise."))
 					api->SetInt(self, "SsgiQuality", light.quality);
-				if (combo("Show", light.show, Shown, 4, "To see what it does by itself."))
+				if (slider("Relief", light.relief, 0, 100,
+						"Joints between bricks, grain and folds, which the depth doesn't have: light and reflections go by them, too. It is guessed from the\n"
+						"picture, where darker counts as deeper, so painted patterns get a little of it as well. 0 %: off."))
+					api->SetInt(self, "SsgiRelief", light.relief);
+				if (combo("Show", light.show, Shown, 5, "To see what it does by itself."))
 					api->SetInt(self, "SsgiShow", light.show);
 				int states = std::clamp(xemfg_ssgi::route::states.load(std::memory_order_relaxed), 0, 2);
 				if (combo("How the game leaves its textures", states, States, 3,
@@ -3056,7 +3060,7 @@ namespace
 				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
+				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
@@ -4049,7 +4053,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		const xemfg_ssgi::Choice usual;
 		const xemfg_ssgi::Choice light{ getBoolSetting("Ssgi", false), api->GetInt(self, "SsgiLight", usual.light), api->GetInt(self, "SsgiShade", usual.shade),
 			api->GetInt(self, "SsgiReach", usual.reach), api->GetInt(self, "SsgiQuality", usual.quality), api->GetInt(self, "SsgiShow", usual.show),
-			getBoolSetting("Ssr", false), api->GetInt(self, "SsrStrength", usual.strength), api->GetInt(self, "SsrBlur", usual.blur) };
+			getBoolSetting("Ssr", false), api->GetInt(self, "SsrStrength", usual.strength), api->GetInt(self, "SsrBlur", usual.blur),
+			api->GetInt(self, "SsgiRelief", usual.relief), false };
 		xemfg_ssgi::route::choice.store(light.Pack(), std::memory_order_relaxed);
 		xemfg_ssgi::route::states.store(std::clamp(api->GetInt(self, "SsgiStates", 0), 0, 2), std::memory_order_relaxed);
 		if (light.Any())

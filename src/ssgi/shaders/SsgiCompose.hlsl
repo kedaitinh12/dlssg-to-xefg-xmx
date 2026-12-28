@@ -5,6 +5,9 @@ Texture2D<float4> Color : register(t0);
 Texture2D<float4> Found : register(t1);
 Texture2D<float> Far : register(t2);
 Texture2D<float4> Mirrored : register(t3);
+Texture2D<float4> Facing : register(t4);
+Texture2D<float4> Tilted : register(t5); // with kRelief: SsgiRelief's
+Texture2D<float4> Toward : register(t6);
 RWTexture2D<float4> Out : register(u0);
 
 [numthreads(8, 8, 1)]
@@ -16,6 +19,16 @@ void main(uint2 id : SV_DispatchThreadID)
     float4 found = float4(0.0, 0.0, 0.0, 1.0), mirrored = float4(0.0, 0.0, 0.0, 0.0);
     if ((flags & kBounce) != 0)
         found = Found.Load(int3(id, 0));
+    // The light was looked for and evened out along the surface without its relief, which would be lost in that. Of what comes from each way, though, a
+    // surface gets as much more as it is turned to it: Toward is the sum of the ways, each times the light from there, so that its share along a
+    // normal is the light that comes to it. What would come from below the surface's own horizon then isn't counted out, hence the 0.85
+    [branch] if ((flags & kBounce) != 0 && (flags & kRelief) != 0)
+    {
+        const float3 toward = Toward.Load(int3(id, 0)).xyz;
+        const float level = dot(toward, Unpack(Facing.Load(int3(id, 0)).xyz)), tilted = dot(toward, Tilted.Load(int3(id, 0)).xyz);
+        if (level > 1e-6)
+            found.rgb *= lerp(1.0, clamp(tilted / level, 0.0, 3.0), 0.85);
+    }
     if ((flags & kMirrors) != 0)
         mirrored = Mirrored.Load(int3(id, 0));
     const bool sky = Far.Load(int3(id, 0)) >= kSky;
@@ -28,6 +41,8 @@ void main(uint2 id : SV_DispatchThreadID)
         c = found.rgb;
     else if (show == 3)
         c = mirrored.a > 0.0 ? mirrored.rgb : float3(0.0, 0.0, 0.0);
+    else if (show == 4)
+        c = sky ? float3(0.0, 0.0, 0.0) : Pack((flags & kRelief) != 0 ? Tilted.Load(int3(id, 0)).xyz : Unpack(Facing.Load(int3(id, 0)).xyz));
     else if (!sky)
     {
         // What the surface sends back of the light isn't known. Its hue is the picture's

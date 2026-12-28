@@ -6,8 +6,10 @@
 #include "XemfgSsgiKeep.h"
 #include "XemfgSsgiMirror.h"
 #include "XemfgSsgiPrepare.h"
+#include "XemfgSsgiRelief.h"
 #include "XemfgSsgiShrink.h"
 #include "XemfgSsgiSmooth.h"
+#include "XemfgSsgiTurn.h"
 
 #include <Windows.h>
 
@@ -26,7 +28,8 @@ namespace
 constexpr auto kRead = Ssgi::kState;
 constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr auto kSome = DXGI_FORMAT_R16G16B16A16_FLOAT;
-enum Program : uint32_t { kPrepare, kShrink, kGather, kKeep, kSmooth, kCompose, kMirror };
+enum Program : uint32_t { kPrepare, kShrink, kGather, kKeep, kSmooth, kCompose, kMirror, kTurn, kRelief };
+constexpr auto kExact = DXGI_FORMAT_R32G32B32A32_FLOAT;
 
 D3D12_RESOURCE_BARRIER Turn(ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to, UINT part = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES) noexcept
 {
@@ -131,7 +134,8 @@ bool Ssgi::Open(ID3D12Device* d, const Inputs& first, std::string& why)
 		hr = device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root));
 	const D3D12_SHADER_BYTECODE code[] = { { g_XemfgSsgiPrepare, sizeof(g_XemfgSsgiPrepare) }, { g_XemfgSsgiShrink, sizeof(g_XemfgSsgiShrink) },
 		{ g_XemfgSsgiGather, sizeof(g_XemfgSsgiGather) }, { g_XemfgSsgiKeep, sizeof(g_XemfgSsgiKeep) }, { g_XemfgSsgiSmooth, sizeof(g_XemfgSsgiSmooth) },
-		{ g_XemfgSsgiCompose, sizeof(g_XemfgSsgiCompose) }, { g_XemfgSsgiMirror, sizeof(g_XemfgSsgiMirror) } };
+		{ g_XemfgSsgiCompose, sizeof(g_XemfgSsgiCompose) }, { g_XemfgSsgiMirror, sizeof(g_XemfgSsgiMirror) },
+		{ g_XemfgSsgiTurn, sizeof(g_XemfgSsgiTurn) }, { g_XemfgSsgiRelief, sizeof(g_XemfgSsgiRelief) } };
 	static_assert(std::size(code) == std::extent_v<decltype(programs)>);
 	for (size_t i = 0; i < std::size(code) && SUCCEEDED(hr); ++i)
 	{
@@ -171,12 +175,12 @@ bool Ssgi::Open(ID3D12Device* d, const Inputs& first, std::string& why)
 	return false;
 }
 
-HRESULT Ssgi::Texture(const wchar_t* name, DXGI_FORMAT f, ComPtr<ID3D12Resource>& out, UINT16 levels, D3D12_RESOURCE_FLAGS more) noexcept
+HRESULT Ssgi::Texture(const wchar_t* name, DXGI_FORMAT f, ComPtr<ID3D12Resource>& out, UINT16 levels, D3D12_RESOURCE_FLAGS more, UINT w, UINT h) noexcept
 {
 	D3D12_RESOURCE_DESC t{};
 	t.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-	t.Width = made.Width;
-	t.Height = made.Height;
+	t.Width = w != 0u ? w : made.Width;
+	t.Height = h != 0u ? h : made.Height;
 	t.DepthOrArraySize = 1;
 	t.MipLevels = levels;
 	t.Format = f;
@@ -188,6 +192,23 @@ HRESULT Ssgi::Texture(const wchar_t* name, DXGI_FORMAT f, ComPtr<ID3D12Resource>
 	if (out)
 		out->SetName(name); // for the debug layer
 	return hr;
+}
+
+bool Ssgi::Relief(bool bounce) noexcept
+{
+	const auto there = [&](const wchar_t* name, DXGI_FORMAT f, ComPtr<ID3D12Resource>& out, UINT w = 0u, UINT h = 0u) {
+		flat = flat || (!out && FAILED(Texture(name, f, out, 1u, D3D12_RESOURCE_FLAG_NONE, w, h)));
+	};
+	there(L"Ssgi tilted", kSome, tilted);
+	there(L"Ssgi turned", kExact, turned, 4u, 1u);
+	if (bounce)
+	{
+		there(L"Ssgi whence", kSome, whence);
+		there(L"Ssgi whenceKept", kSome, whenceKept[0]);
+		there(L"Ssgi whenceKept", kSome, whenceKept[1]);
+		there(L"Ssgi whenceSmooth", kSome, whenceSmooth);
+	}
+	return !flat;
 }
 
 ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcept
@@ -202,7 +223,9 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 	if (mirror && !mirrored && !dull)
 		dull = FAILED(Texture(L"Ssgi mirrored", kSome, mirrored, 1u, D3D12_RESOURCE_FLAG_NONE));
 	mirror = mirror && !dull;
-	any = any && bounce;
+	const bool own = settings.own && Usable(in.normals, in.width, in.height), rough = own && Usable(in.material, in.width, in.height);
+	const bool relief = (own || settings.relief > 0.0f) && (bounce || mirror || settings.show == 4u) && Relief(bounce);
+	any = any && bounce && (!relief || turnedTo); // or there is light of before, but not where it came from
 	const uint32_t now = turn & 1u, before = now ^ 1u, quality = (std::min)(settings.quality, 2u);
 	const bool half = quality == 0u; // one pixel of every four looks, each frame another one
 	static constexpr uint32_t kSlices[] = { 1u, 2u, 3u }, kSteps[] = { 6u, 8u, 12u };
@@ -220,7 +243,8 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 	const float last = in.nearPlane > 0.0f && in.farPlane > in.nearPlane && std::isfinite(in.farPlane) ? in.nearPlane / in.farPlane : 0.0f;
 	c.depthTo[0] = in.inverted ? 1.0f - last : last - 1.0f;
 	c.depthTo[1] = in.inverted ? last : 1.0f;
-	c.flags = (in.inverted ? 1u : 0u) | (in.linear ? 2u : 0u) | (in.restart || !any ? 4u : 0u) | (half ? 8u : 0u) | (bounce ? 16u : 0u) | (mirror ? 32u : 0u);
+	c.flags = (in.inverted ? 1u : 0u) | (in.linear ? 2u : 0u) | (in.restart || !any ? 4u : 0u) | (half ? 8u : 0u) | (bounce ? 16u : 0u) | (mirror ? 32u : 0u) |
+		(relief ? 64u : 0u) | (relief && own ? 128u : 0u) | (relief && rough ? 256u : 0u);
 	c.frame = turn;
 	c.radius = std::clamp(settings.radius, 0.02f, 1.0f);
 	c.thickness = std::clamp(settings.thickness, 0.001f, 1.0f);
@@ -234,12 +258,14 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 	c.resized[1] = resized[1];
 	c.mirrors = std::clamp(settings.mirrors, 0.0f, 4.0f);
 	c.blur = std::clamp(settings.blur, 0.0f, 1.0f);
+	c.relief = std::clamp(settings.relief, 0.0f, 1.0f);
 
-	D3D12_RESOURCE_BARRIER theirs[3];
+	D3D12_RESOURCE_BARRIER theirs[5];
 	UINT count = 0u;
-	const std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES> given[] = { { in.color, in.colorState }, { in.depth, in.depthState }, { in.motion, in.motionState } };
+	const std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES> given[] = { { in.color, in.colorState }, { in.depth, in.depthState }, { in.motion, in.motionState },
+		{ relief && own ? in.normals : nullptr, in.normalsState }, { relief && rough ? in.material : nullptr, in.materialState } };
 	for (const auto& [resource, state] : given)
-		if ((state & kRead) != kRead)
+		if (resource && (state & kRead) != kRead)
 			theirs[count++] = Turn(resource, state, kRead);
 	if (count != 0u)
 		in.list->ResourceBarrier(count, theirs);
@@ -247,7 +273,7 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 	pass = 0u;
 	ID3D12GraphicsCommandList* const list = in.list;
 	const View z{ distance.Get(), DXGI_FORMAT_R32_FLOAT, 0u, kLevels }, l{ light.Get(), kSome, 0u, kLevels }, n{ facing.Get(), DXGI_FORMAT_R10G10B10A2_UNORM };
-	D3D12_RESOURCE_BARRIER b[4]{ Turn(distance.Get(), kRead, kWrite), Turn(light.Get(), kRead, kWrite), Turn(facing.Get(), kRead, kWrite), {} };
+	D3D12_RESOURCE_BARRIER b[5]{ Turn(distance.Get(), kRead, kWrite), Turn(light.Get(), kRead, kWrite), Turn(facing.Get(), kRead, kWrite), {}, {} };
 	list->ResourceBarrier(3, b);
 	const View color{ in.color, ViewAs(made.Format) };
 	Pass(list, kPrepare, c, { { in.depth, ViewAs(in.depth->GetDesc().Format) }, color }, { { distance.Get(), DXGI_FORMAT_R32_FLOAT }, n, { light.Get(), kSome } }, width, height);
@@ -264,39 +290,73 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 	b[1] = Turn(light.Get(), kWrite, kRead, kLevels - 1u);
 	b[2] = Turn(facing.Get(), kWrite, kRead);
 	list->ResourceBarrier(3, b);
-	const View far0{ distance.Get(), DXGI_FORMAT_R32_FLOAT };
-	ID3D12Resource* from = kept[now].Get();
+	const View far0{ distance.Get(), DXGI_FORMAT_R32_FLOAT }, nothing{ nullptr, DXGI_FORMAT_R8G8B8A8_UNORM };
+	if (relief)
+	{
+		const View normals = own ? View{ in.normals, ViewAs(in.normals->GetDesc().Format) } : nothing, material = rough ? View{ in.material, ViewAs(in.material->GetDesc().Format) } : nothing;
+		if (own)
+		{
+			b[0] = Turn(turned.Get(), kRead, kWrite);
+			list->ResourceBarrier(1, b);
+			Pass(list, kTurn, c, { far0, n, normals }, { { turned.Get(), kExact } }, 8u, 8u);
+			b[0] = Turn(turned.Get(), kWrite, kRead);
+			list->ResourceBarrier(1, b);
+		}
+		b[0] = Turn(tilted.Get(), kRead, kWrite);
+		list->ResourceBarrier(1, b);
+		Pass(list, kRelief, c, { far0, n, l, normals, material, { turned.Get(), kExact } }, { { tilted.Get(), kSome } }, width, height);
+		b[0] = Turn(tilted.Get(), kWrite, kRead);
+		list->ResourceBarrier(1, b);
+	}
+	const View slanted = relief ? View{ tilted.Get(), kSome } : nothing;
+	// Beside what is found, kept and evened out: where it comes from
+	const bool ways = relief && bounce;
+	const auto way = [&](ID3D12Resource* r) { return ways ? View{ r, kSome } : nothing; };
+	ID3D12Resource *from = kept[now].Get(), *wayFrom = whenceKept[now].Get();
 	if (bounce)
 	{
 		b[0] = Turn(found.Get(), kRead, kWrite);
-		list->ResourceBarrier(1, b);
-		Pass(list, kGather, c, { z, n, l }, { { found.Get(), kSome } }, half ? (width + 1u) / 2u : width, half ? (height + 1u) / 2u : height);
+		b[1] = Turn(whence.Get(), kRead, kWrite);
+		list->ResourceBarrier(ways ? 2u : 1u, b);
+		Pass(list, kGather, c, { z, n, l }, { { found.Get(), kSome }, way(whence.Get()) }, half ? (width + 1u) / 2u : width, half ? (height + 1u) / 2u : height);
 
 		b[0] = Turn(found.Get(), kWrite, kRead);
 		b[1] = Turn(kept[now].Get(), kRead, kWrite);
 		b[2] = Turn(keptFar[now].Get(), kRead, kWrite);
 		b[3] = Turn(keptAge[now].Get(), kRead, kWrite);
 		list->ResourceBarrier(4, b);
+		if (ways)
+		{
+			b[0] = Turn(whence.Get(), kWrite, kRead);
+			b[1] = Turn(whenceKept[now].Get(), kRead, kWrite);
+			list->ResourceBarrier(2, b);
+		}
 		Pass(list, kKeep, c, { { found.Get(), kSome }, far0, { in.motion, ViewAs(in.motion->GetDesc().Format) }, { kept[before].Get(), kSome }, { keptFar[before].Get(), DXGI_FORMAT_R32_FLOAT },
-			{ keptAge[before].Get(), DXGI_FORMAT_R16_FLOAT }, n }, { { kept[now].Get(), kSome }, { keptFar[now].Get(), DXGI_FORMAT_R32_FLOAT }, { keptAge[now].Get(), DXGI_FORMAT_R16_FLOAT } }, width, height);
+			{ keptAge[before].Get(), DXGI_FORMAT_R16_FLOAT }, n, way(whence.Get()), way(whenceKept[before].Get()) },
+			{ { kept[now].Get(), kSome }, { keptFar[now].Get(), DXGI_FORMAT_R32_FLOAT }, { keptAge[now].Get(), DXGI_FORMAT_R16_FLOAT }, way(whenceKept[now].Get()) }, width, height);
 		b[0] = Turn(kept[now].Get(), kWrite, kRead);
 		b[1] = Turn(keptFar[now].Get(), kWrite, kRead);
 		b[2] = Turn(keptAge[now].Get(), kWrite, kRead);
-		list->ResourceBarrier(3, b);
+		b[3] = Turn(whenceKept[now].Get(), kWrite, kRead);
+		list->ResourceBarrier(ways ? 4u : 3u, b);
 
 		// What is kept goes on as it is, or it would get more blurred with every frame
 		from = kept[now].Get();
-		ID3D12Resource* to = smooth.Get();
+		ID3D12Resource *to = smooth.Get(), *wayTo = whenceSmooth.Get();
 		for (uint32_t reach = 1u; reach <= 4u; reach *= 2u)
 		{
 			b[0] = Turn(to, kRead, kWrite);
-			list->ResourceBarrier(1, b);
+			b[1] = Turn(wayTo, kRead, kWrite);
+			list->ResourceBarrier(ways ? 2u : 1u, b);
 			c.reach = reach;
-			Pass(list, kSmooth, c, { { from, kSome }, far0, n }, { { to, kSome } }, width, height);
+			Pass(list, kSmooth, c, { { from, kSome }, far0, n, way(wayFrom) }, { { to, kSome }, way(wayTo) }, width, height);
 			b[0] = Turn(to, kWrite, kRead);
-			list->ResourceBarrier(1, b);
+			b[1] = Turn(wayTo, kWrite, kRead);
+			list->ResourceBarrier(ways ? 2u : 1u, b);
 			from = to;
+			wayFrom = wayTo;
 			to = to == smooth.Get() ? found.Get() : smooth.Get();
+			wayTo = wayTo == whenceSmooth.Get() ? whence.Get() : whenceSmooth.Get();
 		}
 	}
 	if (mirror)
@@ -305,13 +365,13 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 		b[0] = Turn(mirrored.Get(), kRead, kWrite);
 		list->ResourceBarrier(1, b);
 		c.steps = kLooks[quality];
-		Pass(list, kMirror, c, { far0, n, l, color }, { { mirrored.Get(), kSome } }, width, height);
+		Pass(list, kMirror, c, { far0, n, l, color, slanted }, { { mirrored.Get(), kSome } }, width, height);
 		b[0] = Turn(mirrored.Get(), kWrite, kRead);
 		list->ResourceBarrier(1, b);
 	}
 	b[0] = Turn(lit.Get(), kRead, kWrite);
 	list->ResourceBarrier(1, b);
-	Pass(list, kCompose, c, { color, { from, kSome }, far0, mirror ? View{ mirrored.Get(), kSome } : View{ nullptr, DXGI_FORMAT_R8G8B8A8_UNORM } }, { { lit.Get(), ViewAs(made.Format) } }, width, height);
+	Pass(list, kCompose, c, { color, { from, kSome }, far0, mirror ? View{ mirrored.Get(), kSome } : nothing, n, slanted, way(wayFrom) }, { { lit.Get(), ViewAs(made.Format) } }, width, height);
 	b[0] = Turn(lit.Get(), kWrite, kRead);
 	list->ResourceBarrier(1, b);
 
@@ -321,6 +381,7 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 		list->ResourceBarrier(count, theirs);
 	++turn;
 	any = bounce;
+	turnedTo = ways;
 	return lit.Get();
 }
 

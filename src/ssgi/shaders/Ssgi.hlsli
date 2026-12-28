@@ -20,14 +20,17 @@ cbuffer Constants : register(b0)
     uint slices, steps; // directions of a pixel, and looks to either side of one. SsgiMirror: looks
     uint reach;         // SsgiSmooth: how far apart its nine looks are. SsgiShrink: how many times smaller, as a power of two
     float most;         // SsgiKeep: this many frames are kept
-    uint show;          // SsgiCompose: 0 the picture, 1 the shade, 2 the light, 3 what is mirrored
+    uint show;          // SsgiCompose: 0 the picture, 1 the shade, 2 the light, 3 what is mirrored, 4 which way everything faces
     float mirrors;      // SsgiCompose: how much of what level ground mirrors
     float2 motionTo;    // from a pixel to its motion vector, which may be there for more pixels
     float2 resized;     // the size of the picture before, in this one's
     float blur;         // SsgiMirror: 0 a mirror, 1 a tenth of the way to what is mirrored to either side
+    float relief;       // SsgiRelief: how much of it is guessed from the picture where the game's own isn't there
 };
-static const uint kReversed = 1, kLinear = 2, kRestart = 4, kHalf = 8, kBounce = 16, kMirrors = 32;
+static const uint kReversed = 1, kLinear = 2, kRestart = 4, kHalf = 8, kBounce = 16, kMirrors = 32, kRelief = 64, kOwn = 128, kRough = 256;
 // kHalf: one pixel of every four looks for light, another one in each frame. kBounce: there is light and shade between surfaces, kMirrors: and mirrors
+// kRelief: there is SsgiRelief's picture of which way the surfaces face with their relief. kOwn: the game's own normals are there, kRough: and how rough
+// its surfaces are
 
 SamplerState Nearest : register(s0);
 SamplerState Smooth : register(s1);

@@ -10,6 +10,7 @@ Texture2D<float> Far : register(t0);
 Texture2D<float4> Facing : register(t1);
 Texture2D<float4> Light : register(t2);
 RWTexture2D<float4> Found : register(u0); // the light, and what is seen of the sky
+RWTexture2D<float4> Toward : register(u1); // with kRelief: where the light comes from, see SsgiCompose.hlsl
 
 // Evenly spread over neighbours, and over frames
 float2 Noise(uint2 id)
@@ -45,6 +46,8 @@ void main(uint2 into : SV_DispatchThreadID)
     if (z >= kSky)
     {
         Found[into] = float4(0.0, 0.0, 0.0, 1.0);
+        [branch] if ((flags & kRelief) != 0)
+            Toward[into] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
     const float2 middle = float2(id) + 0.5;
@@ -58,7 +61,7 @@ void main(uint2 into : SV_DispatchThreadID)
     Light.GetDimensions(0, texels.x, texels.y, texels.z);
     const float usual = Luma(Light.SampleLevel(Smooth, min(middle, float2(size) - 8.0) / texels.xy, 4.0).rgb) * 16.0 + 1e-4;
 
-    float3 light = float3(0.0, 0.0, 0.0);
+    float3 light = float3(0.0, 0.0, 0.0), whence = float3(0.0, 0.0, 0.0);
     float open = 0.0, all_ = 0.0;
     [loop] for (uint s = 0; s < slices; ++s)
     {
@@ -66,7 +69,7 @@ void main(uint2 into : SV_DispatchThreadID)
         const float2 way = float2(cos(turn), sin(turn));
         // The plane through the eye that this line on the screen is in
         const float3 along = float3(way, 0.0) - dot(float3(way, 0.0), view) * view;
-        const float3 axis = normalize(cross(along, view));
+        const float3 axis = normalize(cross(along, view)), onward3 = normalize(along);
         const float3 flat = normal - axis * dot(normal, axis);
         const float weight = length(flat);
         if (weight < 1e-3)
@@ -143,7 +146,11 @@ void main(uint2 into : SV_DispatchThreadID)
                     continue;
                 float3 comes = Light.Load(int3(pixel, level)).rgb;
                 comes *= min(1.0, usual / max(Luma(comes), 1e-6));
-                sum += comes * (saturate(faces * 8.0) * float(countbits(fresh)) / 32.0); // its back is dark
+                comes *= saturate(faces * 8.0) * float(countbits(fresh)) / 32.0; // its back is dark
+                sum += comes;
+                const float middle_ = 0.5 * (angle.x + angle.y);
+                const float3 from_ = view * cos(middle_) + onward3 * sin(middle_);
+                whence += from_ * (Luma(comes) * weight * whole / max(dot(normal, from_), 0.3));
             }
         }
         light += sum * weight * whole;
@@ -151,4 +158,6 @@ void main(uint2 into : SV_DispatchThreadID)
         all_ += weight * whole;
     }
     Found[into] = all_ > 0.0 ? float4(light / all_, open / all_) : float4(0.0, 0.0, 0.0, 1.0);
+    [branch] if ((flags & kRelief) != 0)
+        Toward[into] = all_ > 0.0 ? float4(whence / all_, 0.0) : float4(0.0, 0.0, 0.0, 0.0);
 }
