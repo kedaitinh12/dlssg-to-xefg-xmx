@@ -1783,8 +1783,8 @@ int main(int argc, char** argv)
 		// The game's vectors are from one picture to the next, so the host has to get them all
 		period = std::clamp(1.35 * median, 33.0, 2000.0);
 		std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", median, period);
-		const char* const says = camera ? "what moves by itself is searched for" : "motion is the game's";
-		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), says) >= 1u; }) && anew(); }, [&](int pictures) { return play(pictures, nullptr); }, camera);
+		const char* const kind = camera ? "what moves by itself is searched for" : "motion is the game's";
+		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), kind) >= 1u; }) && anew(); }, [&](int pictures) { return play(pictures, nullptr); }, camera);
 		if (api == "d3d12queues" || camera)
 			return finish();
 #ifdef VULKAN_GAME
