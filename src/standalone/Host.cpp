@@ -9,6 +9,7 @@
 
 #include "Host.h"
 
+#include "AntiLag.h"
 #include "Dx12.h"
 #include "Edges.h"
 #include "Generator.h"
@@ -18,6 +19,7 @@
 #include "PacerPolicy.h"
 #include "PluginBridge.h"
 #include "Warp.h"
+#include "../WineCompat.h"
 #include "../warp/QueueWait.h"
 #include "../../third_party/optical_f5low/OpticalFlow_Dx12.h"
 
@@ -143,6 +145,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.mendEdges = number(L"MendEdges", s.mendEdges) != 0;
 	s.madeBy = static_cast<MadeBy>((std::max)(number(L"Generator", 0), 0));
 	s.lowLatency = number(L"LowLatency", s.lowLatency) != 0;
+	s.antiLagNotice = number(L"AntiLagNotice", s.antiLagNotice) != 0;
 	s.upscale = number(L"Upscale", s.upscale) != 0;
 	s.scaler = static_cast<Scaler>((std::max)(number(L"Scaler", 0), 0));
 	s.sharpness = number(L"Sharpness", s.sharpness);
@@ -187,7 +190,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 	return number(L"Measurements", s.measure) && number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) && number(L"LeastFps", static_cast<int>(s.leastFps)) &&
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
 		number(L"EvenPictures", s.evenPictures) && number(L"CopyAhead", s.copyAhead) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) &&
-		number(L"LowLatency", s.lowLatency) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
+		number(L"LowLatency", s.lowLatency) && number(L"AntiLagNotice", s.antiLagNotice) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
 		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
 		number(L"SrSharpness", s.srSharpness) && number(L"SrTrails", s.srTrails) && number(L"SrSteady", s.srSteady) && number(L"SharperTextures", s.sharperTextures) &&
 		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE &&
@@ -562,6 +565,7 @@ private:
 			return Fail(Reason::NoDevice, E_FAIL, "the optical flow");
 		}
 
+		radeon = ad.VendorId == 0x1002u && !WineCompat::IsWineOrProton(); // Wine's driver has no Anti-Lag of its own
 		Say("info", "host: on %ls (0x%04x:0x%04x), %s process", ad.Description, ad.VendorId, ad.DeviceId, OwnProcess() ? "own" : "the game's");
 		return true;
 	}
@@ -1750,6 +1754,8 @@ private:
 						room.Took(Now() - began, copyFence->GetCompletedValue() >= copies);
 						clock.Until(due);
 					}
+					if (now.antiLagNotice && radeon)
+						TellAntiLag(g->frames);
 					if (!HandOver())
 						break;
 					const int64_t shown = Now();
@@ -2005,6 +2011,15 @@ private:
 		return true;
 	}
 
+	void TellAntiLag(uint32_t frames) noexcept
+	{
+		const bool refused = antiLag.Refused();
+		if (antiLag.Tell(device.Get(), frames))
+			Say("info", "host: the driver's Anti-Lag is told of the generated frames");
+		else if (!refused && antiLag.Refused())
+			Say("info", "host: the driver has no Anti-Lag to tell of the generated frames");
+	}
+
 	bool HandOver() noexcept
 	{
 		const HRESULT hr = surface->Present(Settings().vsync ? 1u : 0u, 0u);
@@ -2044,6 +2059,7 @@ private:
 			news.latency = latencySays[0] ? latencySays : nullptr;
 		}
 		news.testing = latencyOn;
+		news.radeon = radeon;
 		menu.Draw(device.Get(), showQueue.Get(), showList.Get(), rtv, workFormat, surfaceWidth, surfaceHeight, colors, block, s, generated, news);
 		if (generated != before)
 			on = generated;
@@ -2207,6 +2223,8 @@ private:
 	bool warpFailed = false;
 	bool wasInFront = true;
 	Hitch hitch;
+	AntiLagNotice antiLag; // for the thread that shows
+	bool radeon = false;
 	Crawl crawl;
 	AutoMultiplier automatic;
 	Overload overload;
