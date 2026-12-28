@@ -115,6 +115,7 @@
     <ClCompile Include="src\ssgi\SsgiRoute.cpp" />
     <ClCompile Include="src\standalone\front\UpscalerFsr.cpp" />
     <ClCompile Include="src\XmxUploads.cpp" />
+    <ClCompile Include="src\xmx\XmxPasses.cpp" />
     <ClCompile Include="src\Hdr16.cpp" />
     <ClCompile Include="src\Timing\FeatureMeasure.cpp" />
     <ClCompile Include="src\Timing\GpuProfiler.cpp" />
@@ -187,6 +188,9 @@
     <ClInclude Include="src\MvEdgeFixPolicy.h" />
     <ClInclude Include="src\VtableHooks.h" />
     <ClInclude Include="src\XmxUploads.h" />
+    <ClInclude Include="src\xmx\XmxPasses.h" />
+    <ClInclude Include="src\xmx\XeFGFlowScale.h" />
+    <ClInclude Include="src\xmx\XeFGSplatPaddedCm.h" />
     <ClInclude Include="src\CurvedFrames.h" />
     <ClInclude Include="src\StillShadows.h" />
     <ClInclude Include="src\FineFlow.h" />

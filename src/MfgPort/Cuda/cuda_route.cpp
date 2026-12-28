@@ -18,6 +18,7 @@
 #include "../SplatPaddedPolicy.h"
 #include "OverlayNative.h"
 #include "../../vulkan/VulkanPolicy.h"
+#include "../../xmx/XmxPasses.h"
 #include "../../VulkanRuntime.h"
 #include <dxgi1_4.h>
 #include <intrin.h>
@@ -2807,6 +2808,7 @@ HRESULT HandleComputePipelineStateCreation(
                 {
                     xefg_dp4a_port::OnPipeline(dp4aPso.Get(), desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
                     xefg_optical_d3d12::TagProviderComputePso(dp4aPso.Get(), desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+                    XmxPasses::OnPipeline(dp4aPso.Get(), desc->pRootSignature, desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
                 }
             }
         }

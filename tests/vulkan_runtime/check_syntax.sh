@@ -98,6 +98,7 @@ sources=(
 	src/RealVendor.cpp
 	src/VtableHooks.h
 	src/XmxUploads.cpp
+	src/xmx/XmxPasses.cpp
 	src/Hdr16.cpp
 	src/vulkan/D3D12VulkanWmma.cpp
 	src/Timing/CadencePolicy.h

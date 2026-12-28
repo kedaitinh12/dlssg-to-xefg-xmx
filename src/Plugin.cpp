@@ -45,6 +45,7 @@
 #include "vulkan/VulkanPolicy.h"
 #include "host/HostHold.h"
 #include "warp/HostWarp.h"
+#include "xmx/XmxPasses.h"
 
 #include <algorithm>
 #include <array>
@@ -1761,7 +1762,31 @@ namespace
 			}
 			HelpMarker("On DX12 Fallback (model 18) at 3x+ frame generation, runs the optical flow\n"
 					   "networks once at t=0.5 on generated frame 1 and reuses the scaled flows for\n"
-					   "frames 2..N instead of recomputing them. Boosts 3x/4x FPS; no effect on 2x.");
+					   "frames 2..N instead of recomputing them. Boosts 3x/4x FPS; no effect on 2x.\n"
+					   "XMX (native) goes by it too, with the box below on.");
+
+			if (Plugin::xmxSupport.load() == Plugin::XmxSupport::Supported || XmxPasses::StandIn())
+			{
+				bool xmxPasses = Plugin::options.xmxPasses.load(std::memory_order_relaxed);
+				if (api->Checkbox("Faster 3x and 4x, cleaner edges (XMX native)", &xmxPasses))
+				{
+					Plugin::options.xmxPasses.store(xmxPasses, std::memory_order_relaxed);
+					api->SetBool(self, "XmxPasses", xmxPasses);
+					NotifySettingChanged(NoticeKind::LiveSaved, "XMX passes");
+				}
+				HelpMarker("Intel Arc cards on the network path XMX (native), DirectX 12. XeFG's motion networks run once for two real frames, and each generated\n"
+						   "frame takes its share of the motion they found. Where the game renders below the output's size, the edges of what moves are padded.\n"
+						   "Where XeFG does something that the mod doesn't know, XeFG's own passes run. Turn it off if the picture or the driver misbehaves.");
+				if (xmxPasses)
+				{
+					const auto passes = XmxPasses::Last();
+					const std::string runs = std::format("{}{}{}", passes.ran & XmxPasses::RanScaled ? passes.ran & XmxPasses::RanShared
+						? "motion once for a pair" : "motion scaled to each frame" : "", passes.ran & XmxPasses::RanScaled && passes.ran & XmxPasses::RanSplat ? ", " : "",
+						passes.ran & XmxPasses::RanSplat ? "edges padded" : "");
+					if (!runs.empty() || !passes.why.empty())
+						api->TextDisabled(std::format("XMX native: {}{}{}", runs, !runs.empty() && !passes.why.empty() ? "; " : "", passes.why).c_str());
+				}
+			}
 
 			bool halfInputs = Plugin::options.halfInputs;
 			if (api->Checkbox("Half-res MVs and depth", &halfInputs))
@@ -3117,7 +3142,7 @@ namespace
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -3153,6 +3178,7 @@ namespace
 			Plugin::options.opticalCompose = false;
 			Plugin::options.opticalComposeD3d12 = false;
 			Plugin::options.hostLowLatency = false;
+			Plugin::options.xmxPasses = true;
 			Plugin::options.hostFrameWarp = false;
 			Plugin::options.hostWarpMost = xemfg_warp::kUsualTurn;
 			Plugin::options.hostWarpNear = 0;
@@ -4032,6 +4058,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.depthInvertedOverride = std::clamp(getIntSetting("DepthInvertedOverride", 0), 0, 2);
 	Plugin::options.jitteredMvOverride = std::clamp(getIntSetting("JitteredMvOverride", 0), 0, 2);
 	Plugin::options.xmxUploads = std::clamp(getIntSetting("XmxUploads", 2), 0, 3);
+	Plugin::options.xmxPasses = getBoolSetting("XmxPasses", true);
 	Plugin::options.mvEdgeFixMode = std::clamp(getIntSetting("MvEdgeFixMode", 0), 0, 2);
 	Plugin::options.uiAlphaMode = std::clamp(getIntSetting("UiAlphaMode", 0), 0, 2);
 	{

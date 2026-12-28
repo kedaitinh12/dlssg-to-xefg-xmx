@@ -23,6 +23,7 @@
 #include "MfgPort/OpticalD3d12Policy.h"
 #include "MfgPort/WaveMatrix.h"
 #include "XmxUploads.h"
+#include "xmx/XmxPasses.h"
 #include "Hdr16.h"
 
 #include <dxgi1_4.h>
@@ -126,6 +127,9 @@ private:
 
 		// XeFG's own XMX network only: its constants' way to the GPU
 		std::unique_ptr<XmxUploads::Context> uploads;
+		// The same network: the mod's passes in it, and the number of the pair at hand for them
+		std::unique_ptr<XmxPasses::Context> passes;
+		uint64_t passesPair = 0;
 
 		// The previous and the current real frame can be interpolated
 		bool pairValid = false;

@@ -133,6 +133,18 @@ constexpr auto XeFGInputState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 // XeFG's own XMX network, shipped in libxess_fg.dll. XeFG only picks it on Intel GPUs whose driver reports XMX
 constexpr int32_t XeFGXmxModel = 17;
 
+// The mod's passes in XeFG's XMX network (src/xmx/XmxPasses.h): the setting, or XEFG_XMX_PASSES where that is 0 or 1
+static bool XmxPassesWanted() noexcept
+{
+	static const int environment = []
+		{
+			char value[4]{};
+			return XmxPasses::StandIn() ? 1 : GetEnvironmentVariableA("XEFG_XMX_PASSES", value, sizeof(value)) == 1 &&
+				(value[0] == '0' || value[0] == '1') ? value[0] - '0' : -1;
+		}();
+	return environment >= 0 ? environment == 1 : Plugin::options.xmxPasses.load(std::memory_order_relaxed);
+}
+
 // The raw DXGI_FORMAT number says nothing in a log, the games' formats are worth naming
 static const char* FormatName(DXGI_FORMAT format)
 {
@@ -229,6 +241,8 @@ namespace IntelDirectBridge
 		uint32_t initMaxFrames = 0;
 		uint32_t outputFlags = 0;
 		XmxUploads::Context* uploads = nullptr; // the context's
+		XmxPasses::Context* passes = nullptr;   // the same
+		XmxPasses::Frame passesFrame;
 	};
 
 	struct BridgeState
@@ -351,7 +365,9 @@ namespace IntelDirectBridge
 		{
 			Log::ScopedDredEvent dredEvent(list, L"dlssg-to-xefg: intel-direct-execute");
 			const XmxUploads::Scope uploads(job.uploads, list, job.params);
-			execRes = XeFG::Execute(job.handle, list, job.params, job.interpolationTime);
+			XmxPasses::Scope passes(job.passes, list, job.passesFrame);
+			execRes = XeFG::Execute(job.handle, list, job.params, passes.Time(job.interpolationTime));
+			passes.Finish(execRes == XEFGD_RESULT_SUCCESS);
 			if (execRes == XEFGD_RESULT_SUCCESS)
 				xefg_cuda::NoteDeltaWarpD3d12Execute();
 		}
@@ -365,7 +381,11 @@ namespace IntelDirectBridge
 		}
 
 		if (FAILED(list->Close()))
+		{
+			if (job.passes)
+				job.passes->Forget();
 			return;
+		}
 		if (BridgeFaultTest::ShouldInjectCloseFail())
 		{
 			Log::Warn("WARNING: Intel DIRECT queue bridge: TestCloseFail (skipping ExecuteCommandLists)");
@@ -576,7 +596,8 @@ namespace IntelDirectBridge
 		const xefgd_exec_params_t& params, uint32_t outputCount, float interpolationTime,
 		ID3D12Resource* srcOutput, ID3D12Resource* dstOutput, D3D12_RESOURCE_STATES outputState,
 		bool logFirst, int32_t model, int32_t activeModel, uint32_t frameCount,
-		uint32_t initMaxFrames, uint32_t outputFlags, XmxUploads::Context* uploads) noexcept
+		uint32_t initMaxFrames, uint32_t outputFlags, XmxUploads::Context* uploads, XmxPasses::Context* passes,
+		const XmxPasses::Frame& passesFrame) noexcept
 	{
 		if (gBridge.disabledByWatchdog.load(std::memory_order_acquire))
 			return false;
@@ -589,6 +610,8 @@ namespace IntelDirectBridge
 		job.contextKeepAlive = std::move(contextKeepAlive);
 		job.handle = handle;
 		job.uploads = uploads;
+		job.passes = passes;
+		job.passesFrame = passesFrame;
 		job.params = params;
 		job.ownsOutputArrays = (outputCount <= 1u);
 		const uint32_t copyCount = std::min(outputCount, FrameGenerator::MaxFrames);
@@ -2452,6 +2475,7 @@ bool FrameGenerator::CreateContext()
 	xefg_cuda::ResetPsoHookStats();
 	xefg_cuda::ResetResidencyPriorityStats();
 	xefg_dp4a_port::ResetPipelineStats();
+	const auto xmxPassesBefore = XmxPasses::Count();
 	const auto vendorIds = ResolveRealVendorIds(device.Get());
 	const bool showRealVendor = RealVendorPolicy::ShouldShowRealVendorToXeFG(
 		settings.model, vendorIds.realVendorId, vendorIds.dxgiVendorId, RealVendor::IsDisabledByEnv());
@@ -2538,6 +2562,8 @@ bool FrameGenerator::CreateContext()
 		newContext->uploads = std::make_unique<XmxUploads::Context>(device.Get(), uploads);
 		Log::Info("XMX network's constants: {}", XmxUploads::Name(uploads));
 	}
+	if (settings.model == XeFGXmxModel || (settings.model == MfgKernels::Dp4aModel && XmxPasses::StandIn()))
+		newContext->passes = std::make_unique<XmxPasses::Context>(xmxPassesBefore);
 	newContext->shareFlowsGeneration = 1;
 	xefg_wmma::InvalidateShareFlows(newContext->handle);
 	if (settings.model == XeFGXmxModel || (newContext->activeModel != 0 && newContext->activeModel != settings.model))
@@ -3878,7 +3904,8 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const xefgd_resource_t preDepthSub = Subrect(params, kDepthSubrect, depth);
 	const xefgd_resource_t preMvSub = Subrect(params, kMVecsSubrect, mvecs);
 	const bool isCudaRoute = UseCuda(settings.model);
-	const bool paddedSplatOnRoute = !wantShared && xefg_wmma::PaddedSplatReadyFor(settings.model);
+	const bool paddedSplatOnRoute = !wantShared && (context->passes ? XmxPassesWanted() && context->passes->CanPad()
+		: xefg_wmma::PaddedSplatReadyFor(settings.model));
 	const auto rawSplatPadOverride = ReadSplatPadEnvOverride();
 	auto splatPadOverride = rawSplatPadOverride;
 	if (settings.model == MfgKernels::Dp4aModel)
@@ -4925,6 +4952,18 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		context->mfgDirectReason = "not_mfg_first";
 	}
 
+	// XeFG's XMX network: what of the mod's passes this frame gets
+	XmxPasses::Frame passesFrame;
+	if (context->passes)
+	{
+		if (frameIndex == 1 || context->passesPair == 0)
+			++context->passesPair;
+		const bool wanted = XmxPassesWanted();
+		passesFrame = { context->passesPair, frameIndex, frameCount, customInterpTime ? interpolationTime : 0.0f,
+			wanted && context->frames[context->current].padSplat, wanted && XeFG::SupportsInterpolationTime(),
+			Plugin::options.shareFlows.load(std::memory_order_relaxed) };
+	}
+
 	if (useIntelDirectBridge)
 	{
 		const bool logFirst = !context->loggedFirstExecute;
@@ -4933,7 +4972,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 				device.Get(), cmdList, unwrappedCmdList.Get(), context, context->handle,
 				params, canWriteDirect ? 1u : frameCount, interpolationTime,
 				srcOut, output, OutputState, logFirst, settings.model, context->activeModel,
-				frameCount, context->maxInterpolatedFrames, static_cast<uint32_t>(rawOutputDesc.Flags), context->uploads.get()))
+				frameCount, context->maxInterpolatedFrames, static_cast<uint32_t>(rawOutputDesc.Flags), context->uploads.get(),
+				context->passes.get(), passesFrame))
 		{
 			if (logFirst)
 				context->loggedFirstExecute = true;
@@ -5196,8 +5236,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
 		static_cast<int8_t>(execSplatOverride)
 	});
-	const bool useShareFlowsForDp4a = (settings.model == MfgKernels::Dp4aModel) && dp4aFeat.wantShareFlows;
-	const bool wantDp4aFlowUp = (settings.model == MfgKernels::Dp4aModel) && dp4aFeat.wantFlowUp;
+	const bool useShareFlowsForDp4a = (settings.model == MfgKernels::Dp4aModel) && dp4aFeat.wantShareFlows && !context->passes;
+	const bool wantDp4aFlowUp = (settings.model == MfgKernels::Dp4aModel) && dp4aFeat.wantFlowUp && !context->passes;
 	if (!dp4aDotProbed)
 	{
 		dp4aDotProbed = true;
@@ -5268,7 +5308,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.flowTime = tryDot4 ? model16FlowTime : fallbackFlowTime;
 		guardCtx.adoptCuda = !vkd3dInterop && (currentExecRoute == ActiveExecRoute::Cuda);
 		guardCtx.tryDot4 = tryDot4;
-		guardCtx.padSplat = context->frames[context->current].padSplat;
+		guardCtx.padSplat = !context->passes && context->frames[context->current].padSplat;
 		const bool dp4aDotPortActive = (netPortDecision.backend != xefg_network_port::NetworkPortBackend::None);
 		guardCtx.dp4aDotPort = dp4aDotPortActive;
 		guardCtx.dp4aDotWaveSize = netPortDecision.dotWaveSize;
@@ -5309,7 +5349,10 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		const auto res = [&]
 			{
 				const XmxUploads::Scope uploads(context->uploads.get(), execCmdList, params);
-				return XeFG::Execute(context->handle, execCmdList, params, interpolationTime);
+				XmxPasses::Scope passes(context->passes.get(), execCmdList, passesFrame);
+				const auto executed = XeFG::Execute(context->handle, execCmdList, params, passes.Time(interpolationTime));
+				passes.Finish(executed == XEFGD_RESULT_SUCCESS);
+				return executed;
 			}();
 		if (res == XEFGD_RESULT_SUCCESS)
 			xefg_cuda::NoteDeltaWarpD3d12Execute();

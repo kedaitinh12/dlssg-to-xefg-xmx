@@ -1552,6 +1552,14 @@ jobs:
             Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "11.9,30.0,15.4"))
             # Cleaner UI takes only what is an interface for sure since v17, and in a scene that goes this fast little of it is: without CurvedFrames, too
             Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.2,32.2,22.6"))
+            # XeFG's XMX network needs an Intel card. The DP4A one has the same passes in the same order and stands in for it (src/xmx/XmxPasses.h)
+            $four = "-set", "HudTierMode=5", "-set", "NetworkPath=2", "-frames", "3"
+            $env:XEFG_SPLAT_PAD = "on"
+            Run "DP4A, 4x, the motion once for two frames" ($four + ("-set", "ShareFlows=1", "-save", "e2e\once.bin"))
+            $env:XEFG_XMX_PASSES = "18"
+            Run "The same by the passes for the XMX network" ($four + ("-set", "ShareFlows=1", "-status", "XMX native: motion once for a pair, edges padded", "-against", "e2e\once.bin", "-atmost", "64", "1"))
+            Run "And with the motion anew for each frame" ($four + ("-set", "ShareFlows=0", "-status", "XMX native: motion scaled to each frame, edges padded", "-against", "e2e\once.bin", "-atmost", "64", "1"))
+            Remove-Item env:XEFG_XMX_PASSES, env:XEFG_SPLAT_PAD
           }
           Part 3 {
             Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.4,9.0,28.3")

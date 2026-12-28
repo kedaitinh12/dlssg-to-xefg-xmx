@@ -294,6 +294,9 @@ Fork arithmetic modifications in W1c (only two locations):
 ### Intel XMX (upstream dlssg-to-xefg after build 25)
 - `src/XmxUploads.{h,cpp}` (the XMX networks' constants read from the upload buffer), `src/VtableHooks.h` and the Intel side of
   `src/RealVendor.cpp` are ported from **dlssg-to-xefg** by **FakeMichau** (commit `ba2f839`, GPL-3.0).
+- `src/xmx/XmxPasses.{h,cpp}` (flows once for a pair in the XMX network, and the padded splat there) is `BeginCm` and what goes with it in `src/NetworkPort.cpp` of
+  **dlssg-to-xefg** by **FakeMichau** (commit `39dcd73`, GPL-3.0). `src/xmx/XeFGFlowScale.{hlsl,h}` and `src/xmx/XeFGSplatPaddedCm.h` are from the same commit.
+  That a pair has a number, what may pass the splat that waits, and that the mod's pipelines hang on XeFG's are this mod's.
 
 ### The U-Net in one chain on tensor cores (upstream dlssg-to-xefg after build 25)
 - `src/MfgPort/Cuda/xefg_cuda_chain.cu` (the kernels, how weights and tensors lie in memory), `xefg_cuda_chain_variants.inc` and
