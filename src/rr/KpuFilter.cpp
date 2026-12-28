@@ -472,6 +472,14 @@ ComPtr<ID3D12Resource> Buffer(ID3D12Device* device, uint64_t bytes, D3D12_HEAP_T
 	ComPtr<ID3D12Resource> r;
 	return SUCCEEDED(device->CreateCommittedResource(&h, D3D12_HEAP_FLAG_NONE, &d, state, nullptr, IID_PPV_ARGS(&r))) ? r : nullptr;
 }
+// The game's output may be written once more, or read as it is
+void Written(ID3D12GraphicsCommandList* list, ID3D12Resource* out)
+{
+	D3D12_RESOURCE_BARRIER b{};
+	b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+	b.UAV.pResource = out;
+	list->ResourceBarrier(1u, &b);
+}
 // The transfer function that the network sees light through (Open Image Denoise's core/color.h), for what is bright
 double Transfer(double y) noexcept { return 1.92653254e-01 * std::log(y + 6.26026094e-03) + 9.98620152e-01; }
 } // namespace
@@ -703,6 +711,7 @@ void Filter::Plain(ID3D12GraphicsCommandList* list, const Pipelines& pipelines, 
 	const Shared c = Start(f);
 	Begin(list, pipelines, &c, sizeof(c));
 	Go(list, pipelines, kPlain, { f.taken ? View{ f.taken->color } : Own(TakenColor) }, { { f.out.of, f.out.as } }, outWidth, outHeight);
+	Written(list, f.out.of);
 	started = false;
 }
 
@@ -823,6 +832,7 @@ void Filter::Run(ID3D12GraphicsCommandList* list, const Pipelines& pipelines, co
 	To(list, { History }, kWrite);
 	Go(list, pipelines, kOutput, { Own(Level0), Own(Filtered1), { t.color } }, { Own(History), { f.out.of, f.out.as } }, outWidth, outHeight, features(0u), pass(0u, 1u, 0u));
 	Rest(list);
+	Written(list, f.out.of);
 
 	list->EndQuery(times.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 2u + 1u);
 	list->ResolveQueryData(times.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 2u, 2u, counted.Get(), slot * 2u * sizeof(uint64_t));
