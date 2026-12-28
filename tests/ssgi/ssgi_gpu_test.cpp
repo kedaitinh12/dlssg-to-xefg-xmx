@@ -544,8 +544,8 @@ int main(int argc, char** argv)
 	const Mirrors open = Mirror(g, still, 1u, 1);
 	gBack = true;
 	const auto share = [](double is, double limit, const char* how) { char t[60]; std::snprintf(t, sizeof(t), "%.4f, %s %.4f", is, how, limit); return std::string(t); };
-	Check("the floor mirrors what a ray from it meets on the screen", usually.found > 0.92 && more.found >= usually.found - 0.005 && less.found > 0.88, share(usually.found, 0.92, "at least"));
-	Check("with its color", usually.color < 0.015, share(usually.color, 0.015, "at most"));
+	Check("the floor mirrors what a ray from it meets on the screen", usually.found > 0.92 && more.found >= usually.found - 0.005 && less.found > 0.92, share(usually.found, 0.92, "at least"));
+	Check("with its color", usually.color < 0.01, share(usually.color, 0.01, "at most"));
 	Check("as much as water does", usually.strength < 0.01, share(usually.strength, 0.01, "at most"));
 	Check("and not what can't be seen", usually.wrong < 0.02 && open.wrong < 0.02, share((std::max)(usually.wrong, open.wrong), 0.02, "at most"));
 	Check("the walls mirror nothing", usually.elsewhere == 0u && open.elsewhere == 0u, std::to_string(usually.elsewhere + open.elsewhere) + " pixels");

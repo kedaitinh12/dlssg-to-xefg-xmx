@@ -64,7 +64,7 @@ void main(uint2 id : SV_DispatchThreadID)
 
     const float2 p = float2(id) + 5.588238 * float(frame & 63);
     const float noise = frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
-    float before = 0.0, zBefore = z, hit = -1.0;
+    float before = 0.0, zBefore = z, thereBefore = kSky, hit = -1.0;
     [loop] for (uint s = 0; s <= steps; ++s)
     {
         const float t = max(min((float(s) + noise) / float(steps), 1.0) * most_, 2.0 * most_ / pixels);
@@ -88,8 +88,21 @@ void main(uint2 id : SV_DispatchThreadID)
                 break;
             }
         }
+        // Or it went through what was there a look ago and is past its border now: below the upper edge of a wall, with the sky behind that
+        [branch] if (thereBefore < kSky && zBefore < thereBefore && is > thereBefore)
+        {
+            const float through = (1.0 / thereBefore - nearness) / farthest;
+            const int3 where_ = int3(middle + way * through, 0);
+            const float surface = Far.Load(where_);
+            if (surface < kSky && abs(thereBefore - surface) < thickness * surface && dot(Unpack(Facing.Load(where_).xyz), away) < -0.02)
+            {
+                hit = through;
+                break;
+            }
+        }
         before = t;
         zBefore = is;
+        thereBefore = there;
     }
 
     float3 color;

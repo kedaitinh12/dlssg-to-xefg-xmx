@@ -301,7 +301,7 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 	}
 	if (mirror)
 	{
-		static constexpr uint32_t kLooks[] = { 16u, 24u, 40u };
+		static constexpr uint32_t kLooks[] = { 12u, 20u, 32u };
 		b[0] = Turn(mirrored.Get(), kRead, kWrite);
 		list->ResourceBarrier(1, b);
 		c.steps = kLooks[quality];
