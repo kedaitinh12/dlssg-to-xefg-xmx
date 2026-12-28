@@ -1952,6 +1952,14 @@ int main(int argc, char** argv)
 			of = static_cast<int>(places.size());
 			fewest = (std::min)(fewest, there);
 			others = (std::max)(others, off);
+			if (off != 0) // which of the two is late, and by how much: the bar along the topmost row of places, 20 pixels from one to the next
+			{
+				std::string bar[2];
+				for (size_t p = 0; p < 16u; ++p)
+					for (size_t t = 0; t < 2u; ++t)
+						bar[t] += places[p][3u + t * 3u] > (kLight[1] + kDark[1]) / 2 ? '#' : '.';
+				std::printf("  the picture      %s\n  the other of it  %s, %d places differ\n", bar[0].c_str(), bar[1].c_str(), off);
+			}
 			wrong += there != here || off != 0;
 		}
 		period = usual;
