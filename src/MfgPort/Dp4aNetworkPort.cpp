@@ -1414,7 +1414,7 @@ Result Prove(Recording& r, ID3D12Device* device, uint32_t part, std::vector<std:
 		return state == ReadyState::NotReady ? Result::NotReady : Result::Failed;
 	if (trial.kernels != kernels) // new, or another size of the picture
 	{
-		for (ComPtr<ID3D12Resource>* buffer : { &trial.sums, &trial.read, &trial.zeros })
+		for (ComPtr<ID3D12Resource>* buffer : { std::addressof(trial.sums), std::addressof(trial.read), std::addressof(trial.zeros) })
 			if (*buffer)
 				gPort.retired.push_back(std::move(*buffer));
 		trial = {};
@@ -1441,11 +1441,11 @@ constexpr uint64_t kTrialRecordingBytes = uint64_t{ 2u } * kUNetLayers * Trial::
 // The sums of this recording start at 0
 bool StartSums(const Recording& r, Trial& trial)
 {
-	for (ComPtr<ID3D12Resource>* const buffer : { &trial.zeros, &trial.read })
+	for (ComPtr<ID3D12Resource>* const buffer : { std::addressof(trial.zeros), std::addressof(trial.read) })
 	{
 		if (*buffer)
 			continue;
-		ComPtr<ID3D12Resource> made = CreateBuffer(kTrialBytes, buffer == &trial.zeros ? D3D12_HEAP_TYPE_UPLOAD : D3D12_HEAP_TYPE_READBACK);
+		ComPtr<ID3D12Resource> made = CreateBuffer(kTrialBytes, buffer == std::addressof(trial.zeros) ? D3D12_HEAP_TYPE_UPLOAD : D3D12_HEAP_TYPE_READBACK);
 		void* data = nullptr;
 		if (!made || FAILED(made->Map(0, nullptr, &data)) || !data)
 			return false;
@@ -1558,7 +1558,7 @@ bool Judge(Recording& r, uint32_t part)
 		else
 			gPort.vkFailedVariants.insert(kernel); // the usual tables from the next recording on, as if the driver had refused it
 	}
-	for (ComPtr<ID3D12Resource>* buffer : { &trial.sums, &trial.read, &trial.zeros })
+	for (ComPtr<ID3D12Resource>* buffer : { std::addressof(trial.sums), std::addressof(trial.read), std::addressof(trial.zeros) })
 		if (*buffer)
 			gPort.retired.push_back(std::move(*buffer));
 	trial = {};

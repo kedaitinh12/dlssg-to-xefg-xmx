@@ -14,9 +14,10 @@ namespace Microsoft::WRL
 		{
 		public:
 			explicit ComPtrRef(ComPtr<T>* ptr) : ptr_(ptr) {}
-			operator T**() const { return ptr_->ReleaseAndGetAddressOf(); }
+			// Not const, as in the real header: the entries of { &one, &other } can't become pointers to a ComPtr there
+			operator T**() { return ptr_->ReleaseAndGetAddressOf(); }
 			operator void**() const { return reinterpret_cast<void**>(ptr_->ReleaseAndGetAddressOf()); }
-			operator ComPtr<T>*() const { return ptr_; }
+			operator ComPtr<T>*() { ptr_->Reset(); return ptr_; }
 			T** GetAddressOf() const { return ptr_->GetAddressOf(); }
 			T** ReleaseAndGetAddressOf() const { return ptr_->ReleaseAndGetAddressOf(); }
 		private:
