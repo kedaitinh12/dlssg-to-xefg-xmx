@@ -162,25 +162,18 @@ inline void Run()
 	// A graphics card that doesn't go on
 	xemfg_hold::Want(true);
 	play(1.0, 2.0, 6);
+	const uint64_t still = number;
 	const double began = Ms();
 	for (int i = 0; i < 4; ++i)
 	{
 		bench.queue->Wait(gate.Get(), ++number);
 		bench.queue->Signal(drawn.Get(), number);
-		if (i < 3)
-			seen->Present(0u, 0u); // the fourth would wait for its own three
-		else
-			++chain.shown;
-	}
-	const double took = Ms() - began;
-	const bool waited = took < 700.0;
-	gate->Signal(number);
-	for (int i = 0; i < 3 && !xemfg_hold::Why(); ++i)
-	{
-		bench.queue->Wait(gate.Get(), ++number);
-		bench.queue->Signal(drawn.Get(), number);
+		if (i == 3)
+			gate->Signal(still + 1u); // the swap chain lets three wait, so the first of them goes. The one before the last is still not drawn
 		seen->Present(0u, 0u);
 	}
+	const double took = Ms() - began;
+	const bool waited = took > 250.0 && took < 900.0;
 	const bool gaveUp = xemfg_hold::Why() != nullptr;
 	gate->Signal(number);
 	// Against itself without the box: how fast this machine is at the time says nothing
