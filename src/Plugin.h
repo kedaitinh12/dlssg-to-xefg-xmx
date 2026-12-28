@@ -174,6 +174,7 @@ namespace Plugin
 		// Intel's swap chain is told the game's time for a picture without its hitches (src/host/HostFrameTime.h)
 		std::atomic_bool hostSteadyFrameTime = false;
 		// Frame Warp on the host route (src/warp/HostWarp.h): each frame is turned to where the mouse points right before XeFG shows it
+		std::atomic_bool hostLowLatency = false; // HostLowLatency, src/host/HostHold.h
 		std::atomic_bool hostFrameWarp = false;
 		std::atomic_int hostWarpMost = 7; // HostWarpMost, degrees: kUsualTurn in src/warp/WarpPolicy.h
 		std::atomic_int hostWarpNear = 0; // HostWarpNear, kNearLimits in src/warp/WarpPolicy.h

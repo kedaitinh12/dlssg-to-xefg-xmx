@@ -328,6 +328,18 @@ them, as if they were wet. It can be on without the light, and costs less than t
 The standalone has both as well, before its super resolution, and can take an Unreal game's own normals and roughness for them: see
 [docs/STANDALONE.md](docs/STANDALONE.md).
 
+### Lower latency with XeFG's output
+
+**Keep the game from working ahead** under *Pacing & latency* (`HostLowLatency=1`, off at first) is for DirectX 12 games without Reflex, XeLL or
+Anti-Lag 2, with OptiScaler's **FG Output** set to XeFG. Where the graphics card is the slow part, a game works up to three pictures ahead of it, and what
+you did waits in between. With this the game is held where its call to show a picture comes back, until its next picture is about to be needed.
+
+- It takes effect at once. The line below the box says for how long the game was held.
+- The frame rate can drop a little, by about 1 % in the tests. Where the game itself is the slow part, nothing is held.
+- Next to Reflex, XeLL or Anti-Lag 2 it finds nothing left to do.
+- Where the graphics card takes longer than 100 ms three times in a row, it stays off until the game's swap chain is made anew. The line says so.
+- Untried in games so far. The standalone has the same as `LowLatency=1`.
+
 ### Frame Warp with XeFG's output
 
 With **FG Output** set to XeFG, **Turn the frames with the mouse (Frame Warp, experimental)** under *Pacing & latency* (`HostFrameWarp=1`)

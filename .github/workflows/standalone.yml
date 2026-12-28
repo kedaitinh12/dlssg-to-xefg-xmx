@@ -10,6 +10,7 @@ on:
       - 'src/standalone/**'
       - 'src/warp/**'
       - 'src/ssgi/**'
+      - 'src/host/HostHold*'
       - 'src/WarpProbePolicy.h'
       - 'tests/standalone/**'
       - 'third_party/optical_f5low/**'

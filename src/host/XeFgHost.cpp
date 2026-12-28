@@ -1,5 +1,6 @@
 #include "XeFgHost.h"
 #include "HostFrameTime.h"
+#include "HostHold.h"
 #include "HostReadsDonePolicy.h"
 #include "XeFgHostPolicy.h"
 #include "XeFgPatchTransaction.h"
@@ -2671,6 +2672,25 @@ void AskForCountOfInit(
 	Log::Info("xefg_host_init \"count\":{},\"set\":{}", count, static_cast<int32_t>(res));
 }
 
+// HostHold.h: the swap chain that the application gets, on this route
+void AttachHold(const RealXeFgApi& api, xefg_swapchain_handle_t hSwapChain, ID3D12CommandQueue* queue) noexcept
+{
+	HMODULE module = nullptr;
+	{
+		auto& s = State();
+		std::lock_guard lock(s.mutex);
+		const auto it = s.contexts.find(hSwapChain);
+		if (it == s.contexts.end() || !it->second.hostActive || !IsHostRouteActiveState(s.routeState) || s.poisoned)
+			return;
+		module = s.fgModule;
+	}
+	Microsoft::WRL::ComPtr<IDXGISwapChain> shown;
+	if (!queue || !api.D3D12GetSwapChainPtr || api.D3D12GetSwapChainPtr(hSwapChain, IID_PPV_ARGS(&shown)) != XEFG_SWAPCHAIN_RESULT_SUCCESS || !shown)
+		return;
+	xemfg_hold::Want(Plugin::options.hostLowLatency.load(std::memory_order_relaxed));
+	xemfg_hold::Attach(hSwapChain, shown.Get(), queue, module, [](const char* line) noexcept { Log::Info("{}", line); });
+}
+
 xefg_swapchain_result_t Impl_D3D12InitFromSwapChainDesc(
 	const RealXeFgApi& api,
 	xefg_swapchain_handle_t hSwapChain,
@@ -2707,6 +2727,7 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChainDesc(
 	{
 		AskForCountOfInit(api, hSwapChain, pInitParams);
 		PostHostInitSuccess(hSwapChain, pApplicationSwapChainCommandQueue);
+		AttachHold(api, hSwapChain, pApplicationSwapChainCommandQueue);
 	}
 	else
 		PostHostInitFailure();
@@ -2757,6 +2778,7 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChain(
 	{
 		AskForCountOfInit(api, hSwapChain, pInitParams);
 		PostHostInitSuccess(hSwapChain, pApplicationSwapChainCommandQueue);
+		AttachHold(api, hSwapChain, pApplicationSwapChainCommandQueue);
 	}
 	else
 		PostHostInitFailure();
@@ -2970,6 +2992,7 @@ xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_hand
 	if (!api.Destroy)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 
+	xemfg_hold::Detach(hSwapChain);
 	const xefg_swapchain_result_t res = api.Destroy(hSwapChain);
 	xemfg_warp::host::Detach(hSwapChain);
 	bool noMoreContexts = false;
@@ -3298,6 +3321,7 @@ xefg_swapchain_result_t Detour_TagFrameConstants(
 	CallbackScope cb;
 	if (pConstants && warp_probe::IsEnabled())
 		warp_probe::ObserveFrame(pConstants->viewMatrix, pConstants->resetHistory != 0u, GetTickCount64());
+	xemfg_hold::Want(Plugin::options.hostLowLatency.load(std::memory_order_relaxed)); // turned on or off in the game
 	xefg_swapchain_frame_constant_data_t steady;
 	return gEatRealApi.TagFrameConstants ? gEatRealApi.TagFrameConstants(hSwapChain, frameId, SteadyConstants(pConstants, steady)) : XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 }

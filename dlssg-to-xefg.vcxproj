@@ -85,6 +85,7 @@
     <ClCompile Include="src\AmdLinAlgUnlock.cpp" />
     <ClCompile Include="src\WarpProbe.cpp" />
     <ClCompile Include="src\warp\HostWarp.cpp" />
+    <ClCompile Include="src\host\HostHold.cpp" />
     <ClCompile Include="src\QueueHooks.cpp" />
     <ClCompile Include="src\Exports.cpp" />
     <ClCompile Include="src\ExportsVulkan.cpp" />
@@ -196,6 +197,7 @@
     <ClInclude Include="src\AmdLinAlgUnlockPolicy.h" />
     <ClInclude Include="src\WarpProbe.h" />
     <ClInclude Include="src\warp\HostWarp.h" />
+    <ClInclude Include="src\host\HostHold.h" />
     <ClInclude Include="src\ngx\dlss_sr.h" />
     <ClInclude Include="src\ngx\dlss_sr_policy.h" />
     <ClInclude Include="src\ngx\nv_dlss.h" />

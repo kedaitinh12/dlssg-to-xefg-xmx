@@ -43,6 +43,7 @@
 #include "rr/RayReconstruction.h"
 #include "ssgi/SsgiRoute.h"
 #include "vulkan/VulkanPolicy.h"
+#include "host/HostHold.h"
 #include "warp/HostWarp.h"
 
 #include <algorithm>
@@ -2534,6 +2535,23 @@ namespace
 				HelpMarker("Where XeFG spaces the frames itself (2x, or \"XeFG Native\"), it goes by the time that the game took for its last picture on cards\n"
 						   "that aren't Intel's, so one hitch puts the frames after it out of step. With this it's told that time without the hitches.\n"
 						   "It does nothing while the host pacing above spaces the frames, or where OptiScaler is set to say no frame time.");
+				bool lowLatency = Plugin::options.hostLowLatency.load(std::memory_order_relaxed);
+				if (api->Checkbox("Keep the game from working ahead (experimental)", &lowLatency))
+				{
+					Plugin::options.hostLowLatency.store(lowLatency, std::memory_order_relaxed);
+					api->SetBool(self, "HostLowLatency", lowLatency);
+					NotifySettingChanged(NoticeKind::LiveSaved, "Low latency");
+				}
+				HelpMarker("Where the graphics card is the slow part, a game works up to three pictures ahead of it, and what you did waits in between. With this\n"
+						   "the game begins its next picture only when that picture is about to be needed. It helps games without Reflex, XeLL or Anti-Lag 2;\n"
+						   "next to one of those there's nothing left for it to do. DirectX 12, with OptiScaler's FGOutput = XeFG. The frame rate can drop a little.");
+				if (lowLatency && hs.attached)
+				{
+					const double held = xemfg_hold::HeldMs();
+					const char* const why = xemfg_hold::Why();
+					api->TextDisabled(why ? std::format("Low latency: off, {}", why).c_str() : held < 0.0 ? "Low latency: waits for the game's next picture" :
+						std::format("Low latency: the game was held for {:.1f} ms", held).c_str());
+				}
 				bool hostWarp = Plugin::options.hostFrameWarp.load(std::memory_order_relaxed);
 				if (api->Checkbox("Turn the frames with the mouse (Frame Warp, experimental)", &hostWarp))
 				{
@@ -3099,7 +3117,7 @@ namespace
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -3134,6 +3152,7 @@ namespace
 			Plugin::options.rewrittenWarpAll = false;
 			Plugin::options.opticalCompose = false;
 			Plugin::options.opticalComposeD3d12 = false;
+			Plugin::options.hostLowLatency = false;
 			Plugin::options.hostFrameWarp = false;
 			Plugin::options.hostWarpMost = xemfg_warp::kUsualTurn;
 			Plugin::options.hostWarpNear = 0;
@@ -3985,6 +4004,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	}
 	Plugin::options.hostPacingMode.store(std::clamp(getIntSetting("HostPacingMode", 0), 0, 1), std::memory_order_relaxed);
 	Plugin::options.nvFlipMeteringMode.store(std::clamp(getIntSetting("HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
+	Plugin::options.hostLowLatency = getBoolSetting("HostLowLatency", false);
 	Plugin::options.hostFrameWarp = getBoolSetting("HostFrameWarp", false);
 	Plugin::options.hostWarpMost = xemfg_warp::ClampedTurn(getIntSetting("HostWarpMost", xemfg_warp::kUsualTurn));
 	Plugin::options.hostWarpNear = xemfg_warp::ClampedNear(getIntSetting("HostWarpNear", 0));

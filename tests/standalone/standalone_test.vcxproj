@@ -68,6 +68,9 @@
       <AdditionalIncludeDirectories Condition="'$(Platform)'=='x64'">$(XemfgSrGenerated);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
   </ItemGroup>
+  <ItemGroup Condition="'$(Platform)'=='x64'">
+    <ClCompile Include="..\..\src\host\HostHold.cpp" />
+  </ItemGroup>
   <Import Project="..\..\src\standalone\front\Upscaler.props" Condition="'$(Platform)'=='x64'" />
   <ItemGroup Condition="'$(Platform)'=='x64'">
     <FxCompile Include="..\..\src\standalone\shaders\Edge.hlsl" />
