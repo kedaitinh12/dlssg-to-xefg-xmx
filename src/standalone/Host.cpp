@@ -19,6 +19,7 @@
 #include "Movers.h"
 #include "PacerPolicy.h"
 #include "PluginBridge.h"
+#include "SceneTally.h"
 #include "Warp.h"
 #include "../WineCompat.h"
 #include "../warp/QueueWait.h"
@@ -1021,6 +1022,7 @@ private:
 	{
 		OpenScene();
 		SceneFrame s = block.scene[slot];
+		const bool given = s.flags != 0u;
 		if (s.flags != 0u && (multiplier == 1u || s.generation != sceneGeneration || !sceneFence || !Wait(sceneFence.Get(), number, slotEvent, 100u)))
 			s.flags = 0u;
 		// For a test (standalone_test.cpp): a game that has no motion vectors, but a camera, which goes sideways by so many pixels with every picture
@@ -1034,6 +1036,15 @@ private:
 			for (int i = 0; i < 16; ++i)
 				s.clipToPrevClip[i] = i % 5 == 0 ? 1.0f : 0.0f;
 			s.clipToPrevClip[12] = -2.0f * static_cast<float>(pan) / static_cast<float>(width);
+		}
+		const bool leftOut = !first && number != last + 1u;
+		if (multiplier != 1u && !first)
+		{
+			const uint32_t f = leftOut ? s.flags & ~(kSceneMotion | kSceneCamera) : s.flags;
+			sceneTally.Count((f & kSceneMotion) != 0u ? SceneTally::kVectors : (f & kSceneCamera) != 0u ? SceneTally::kCamera : (f & kSceneDepth) != 0u ? SceneTally::kDepth : SceneTally::kNothing,
+				given && s.flags == 0u, leftOut && f != s.flags);
+			if (const char* const line = sceneTally.Line(static_cast<double>(Now()) / static_cast<double>(TicksPerSecond())); *line)
+				Say("info", "host: %s", line);
 		}
 		if (first || number != last + 1u)
 			s.flags &= ~(kSceneMotion | kSceneCamera);
@@ -2278,6 +2289,7 @@ private:
 	bool hudlessFailed = false, saidWithout = false, withoutThere = false; // the last: with the picture that is worked on
 	ComPtr<ID3D12Fence> sceneFence;
 	uint32_t sceneGeneration = 0u, sceneWidth = 0u, sceneHeight = 0u, sceneKind = 0u, sceneChanges = 0u;
+	SceneTally sceneTally;
 	OpticalFlowDx12 flow;
 	Movers movers;
 	uint64_t moversAt = 0u; // pictures, when the last one it has seen is the last one there was. 0: none

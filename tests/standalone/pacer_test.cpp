@@ -6,6 +6,7 @@
 #include "standalone/InterfacePolicy.h"
 #include "standalone/MeasurePolicy.h"
 #include "standalone/PacerPolicy.h"
+#include "standalone/SceneTally.h"
 #include "standalone/outside/OutsidePolicy.h"
 #include "standalone/scene/KnownTaa.h"
 
@@ -189,6 +190,38 @@ int main(int argc, char**)
 				std::printf("after a lone picture: %.0f fps, %.0f ms, %u frames: %.2f of the unevenness is left\n", fps, gpu, frames, left);
 			CHECK(left < 0.9); // 0.95 to 1.17 where the lead has to climb from what the lone picture needed
 		}
+	// Which pictures had the game's own motion vectors and depth: a line at first, and then only for a change
+	{
+		SceneTally tally;
+		std::vector<std::string> lines;
+		double at = 100.0;
+		const auto play = [&](double seconds, auto&& what) {
+			for (int i = 0; i < static_cast<int>(seconds * 60.0); ++i, at += 1.0 / 60.0)
+			{
+				const SceneTally::What w = what(i);
+				tally.Count(w, w == SceneTally::kNothing && i % 40 == 0, w == SceneTally::kDepth);
+				if (const char* const line = tally.Line(at); *line)
+					lines.push_back(line);
+			}
+		};
+		play(20.0, [](int) { return SceneTally::kNothing; });
+		CHECK(lines.empty());
+		play(60.0, [](int) { return SceneTally::kVectors; });
+		CHECK(lines.size() == 1u || lines.size() == 2u); // the first can have some of both
+		CHECK(!lines.empty() && lines.back().find("0 nothing") != std::string::npos && lines.back().find("weren't") == std::string::npos);
+		lines.clear();
+		play(60.0, [](int i) { return i % 50 == 0 ? SceneTally::kDepth : SceneTally::kVectors; }); // one in fifty isn't worth a line
+		CHECK(lines.empty());
+		play(60.0, [](int i) { return i % 4 == 0 ? SceneTally::kNothing : i % 4 == 1 ? SceneTally::kDepth : SceneTally::kVectors; });
+		CHECK(lines.size() == 1u || lines.size() == 2u);
+		CHECK(!lines.empty() && lines.back().find("weren't drawn in time") != std::string::npos && lines.back().find("wasn't taken") != std::string::npos);
+		if (print)
+			std::printf("%s\n", lines.empty() ? "" : lines.back().c_str());
+		lines.clear();
+		play(60.0, [](int i) { return i / 60 % 2 != 0 ? SceneTally::kCamera : SceneTally::kVectors; }); // to and fro: never more often than the seconds allow
+		CHECK(!lines.empty() && lines.size() <= 12u);
+	}
+
 	struct Case { double fps, jitter, gpuMs, gpuSpreadMs; uint32_t frames; };
 	const Case cases[] = {
 		{ 60, 0.00, 3.0, 0.0, 2 }, { 60, 0.03, 3.0, 0.3, 2 }, { 60, 0.08, 4.0, 0.5, 4 }, { 45, 0.10, 5.0, 0.8, 4 },
