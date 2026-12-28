@@ -892,6 +892,82 @@ float fixedEdgeWeight(int2 p, float delta) {
 }
 #endif
 
+#if defined(FX_STANDARD_FLOW) && defined(FX_FLOW_ONLY) && !defined(FX_HDR)
+#define FX_EDGE_VISIBILITY
+// A pan can move one source outside the image. Infer the visible side from
+// a three-point median in a strip that still has local motion support.
+float3 resolveBorder(float2 p, float3 base, float delta, float warped) {
+    float2 dist = min(p, float2(size)-1-p);
+    float d = min(dist.x,dist.y);
+    float2 axis = dist.x <= dist.y ? float2(p.x * 2 < size.x ? 1 : -1,0) :
+                                    float2(0,p.y * 2 < size.y ? 1 : -1);
+    float2 anchor = p + axis * max(0,40-d);
+    float2 side = axis.yx * 48;
+    float4 mid = atGrid(anchor);
+    float4 lo = atGrid(anchor-side), hi = atGrid(anchor+side);
+    float4 v = clamp(mid, min(lo,hi), max(lo,hi));
+    float2 speed = float2(dot(v.xy,axis),dot(v.zw,axis));
+    bool useB = speed.x > speed.y;
+    float2 inward = useB ? v.xy : v.zw;
+    float phase = useB ? PHASE.x : PHASE.y;
+    float inv = useB ? PHASE.y : PHASE.x;
+    float depth = max(speed.x,speed.y)*phase - d;
+    float strength = saturate(1 + depth * 0.20) * saturate((80 - d) / 24)
+                   * saturate((abs(speed.x-speed.y)-1) * 0.25);
+#ifdef FX_CUSTOM_PHASES
+    strength *= saturate(6 * min(phase,inv));
+#endif
+    // Motion parallel to this edge does not expose a fresh strip.
+    float normal = max(0, max(speed.x,speed.y));
+    float tangent = abs(dot(inward,axis.yx));
+    float aligned = saturate((normal - 1.6*tangent) / (0.4*normal+0.001));
+    strength *= aligned * saturate((normal - 2)*0.20);
+    // Farther extrapolation is less reliable, especially away from t=0.5.
+    float len = length(inward);
+    float flight = len * inv;
+    float off = saturate(abs(phase - 0.5) * 4);
+    strength *= 1 - off * saturate((flight - 68) / 48);
+    strength *= saturate(2.30 - flight / 57);
+    float2 src = p + inward * inv;
+    [branch] if (strength <= 0 || outside(src) || outside(anchor+inward)) return base;
+    float2 back = motion(anchor+inward,useB);
+    float consistent = saturate(1.45-length(inward+back)/(4+0.43*len));
+    // Avoid propagating an unrelated layer across a motion boundary.
+    float2 spread = useB ? (lo.xy-hi.xy) : (lo.zw-hi.zw);
+    float stable = saturate(1.8-length(spread)/(4+0.28*len));
+    float2 f = frac(src);
+    src += 0.6 * saturate(0.25 * flight) * f * (1-f) * (2*f-1);
+    float3 donor = colorAt(src,useB);
+    // Inward and return motion can agree even when the donor belongs to
+    // another object. Reject large chroma changes and transfer only light.
+    float3 deltaRGB = donor - base;
+    float low = min(deltaRGB.r, min(deltaRGB.g, deltaRGB.b));
+    float high = max(deltaRGB.r, max(deltaRGB.g, deltaRGB.b));
+    float chroma = high - low;
+    float light = dot(deltaRGB, float3(0.25,0.5,0.25));
+    float cap = min(0.028 + 0.14 * consistent, 0.016 + 2.0 * delta + 0.06 * consistent);
+    strength *= 0.48+0.52*stable;
+    strength *= saturate((0.22-chroma)*8.0);
+    strength *= 0.35 + 0.65 * consistent;
+    // A wrong phase becomes more costly as the two endpoints move apart.
+    // On a continuous surface the inward flow should be nearly affine over
+    // the strip, and the correction should leave chroma almost unchanged.
+    float2 bend = useB ? mid.xy-0.5*(lo.xy+hi.xy) : mid.zw-0.5*(lo.zw+hi.zw);
+    float surface = saturate(1.65 - 0.35*inv*length(bend) - 0.10*inv*length(inward+back) - 16*chroma);
+    // Else require evidence of a bad initial warp and a plausible replacement.
+    float split = saturate(warped*9);
+    float nearBase = saturate(1.50-7*abs(light));
+    float support = max(surface, (0.12+0.88*split)*(0.12+0.88*nearBase));
+    float risk = saturate((len-20)/56) * saturate(5*phase*inv);
+    strength *= lerp(1.0, support, risk);
+
+    // Keep channel differences intact by sharing the available headroom.
+    float lower = -min(base.r,min(base.g,base.b));
+    float upper = 1-max(base.r,max(base.g,base.b));
+    return base + clamp(clamp(light,-cap,cap)*strength,lower,upper);
+}
+#endif
+
 float2 candidates(uint2 p, out Candidate a, out Candidate b, out float3 raw) {
     a = warp(p, false);
     b = warp(p, true);
@@ -1037,6 +1113,14 @@ void compose(uint2 id : SV_DispatchThreadID) {
         float trust = saturate((min(fa, fb) - 0.030 - delta) * 20);
         [branch] if (trust > 0)
             rgb = lerp(rgb, raw, trust * fixedEdgeWeight(int2(id), delta));
+    }
+#endif
+#ifdef FX_EDGE_VISIBILITY
+    // Work after fixed-edge restoration, relative to the final standard RGB.
+    // Respect protected strokes and the stationary shortcut.
+    [branch] if (any(min(id, size-1-id) < 80) && all(size >= 192)) {
+        [branch] if (any(a.rgb != raw) || any(b.rgb != raw))
+            rgb = resolveBorder(id, rgb, a.f1.z, a.f1.y);
     }
 #endif
 #else
