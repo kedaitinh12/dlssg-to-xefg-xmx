@@ -377,7 +377,7 @@ int main(int argc, char** argv)
 	if (debug)
 	{
 		// GPU-based validation sometimes takes the very first pass of a new stage for one that writes a texture in the state it was made in, though the
-		// list has turned it right before (in three of five runs of the same shaders and calls not). What is really wrong is so every time
+		// list has turned it right before (in two of five runs of the same calls). What is really wrong is so every time
 		size_t errors = 0;
 		for (int i = 0; i < 3 && (i == 0 || errors != 0); ++i)
 		{

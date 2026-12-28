@@ -2310,42 +2310,53 @@ namespace
 					api->Text("Waiting for a Direct3D 12 game's DLSS, FSR or XeSS");
 				else
 					api->Text(std::format("{}x{}{}", now.width, now.height, now.unreal ? ", an Unreal game" : "").c_str());
-				const auto slider = [&](const char* name, const char* key, int& value, int least, int most, const char* help) {
+				// Both true when there is something to save
+				const auto slider = [&](const char* name, int& value, int least, int most, const char* help) {
 					int32_t v = value;
 					if (api->SliderInt(name, &v, least, most, "%d %%"))
 					{
 						value = std::clamp(v, least, most);
 						keep();
 					}
-					if (api->ItemDeactivatedAfterEdit())
-					{
-						api->SetInt(self, key, value);
+					const bool done = api->ItemDeactivatedAfterEdit();
+					if (done)
 						NotifySettingChanged(NoticeKind::LiveSaved, name);
-					}
 					HelpMarker(help);
+					return done;
 				};
-				slider("Light", "SsgiLight", light.light, 0, 200, "How much of the light that comes from other surfaces is added. 100 %: as much as would come.");
-				slider("Shade", "SsgiShade", light.shade, 0, 100, "How dark corners get.");
-				slider("How far it looks", "SsgiReach", light.reach, 5, 100, "In parts of the picture's height.");
-				const auto combo = [&](const char* name, const char* key, int32_t value, const char* const* names, int count, auto&& take, const char* help) {
-					if (api->Combo(name, &value, names, count, nullptr))
+				const auto combo = [&](const char* name, int& value, const char* const* names, int count, const char* help) {
+					int32_t v = value;
+					const bool done = api->Combo(name, &v, names, count, nullptr);
+					if (done)
 					{
-						take(std::clamp(value, 0, count - 1));
+						value = std::clamp(v, 0, count - 1);
 						keep();
-						api->SetInt(self, key, std::clamp(value, 0, count - 1));
 						NotifySettingChanged(NoticeKind::LiveSaved, name);
 					}
 					HelpMarker(help);
+					return done;
 				};
 				static const char* const Much[] = { "Little (fast)", "Usual", "Much (slow)" };
 				static const char* const Shown[] = { "The picture", "Only the shade", "Only the light" };
 				static const char* const States[] = { "Auto", "Readable", "As Unreal does" };
-				combo("How much it looks", "SsgiQuality", light.quality, Much, 3, [&](int v) { light.quality = v; }, "More has less noise.");
-				combo("Show", "SsgiShow", light.show, Shown, 3, [&](int v) { light.show = v; }, "To see what it does by itself.");
-				combo("How the game leaves its textures", "SsgiStates", std::clamp(xemfg_ssgi::route::states.load(std::memory_order_relaxed), 0, 2), States, 3,
-					[&](int v) { xemfg_ssgi::route::states.store(v, std::memory_order_relaxed); },
-					"Leave it on Auto unless blocks or wrong colors show up with the light on: then try the others. Auto takes an Unreal game by its\n"
-					"file's name.");
+				if (slider("Light", light.light, 0, 200, "How much of the light that comes from other surfaces is added. 100 %: as much as would come."))
+					api->SetInt(self, "SsgiLight", light.light);
+				if (slider("Shade", light.shade, 0, 100, "How dark corners get."))
+					api->SetInt(self, "SsgiShade", light.shade);
+				if (slider("How far it looks", light.reach, 5, 100, "In parts of the picture's height."))
+					api->SetInt(self, "SsgiReach", light.reach);
+				if (combo("How much it looks", light.quality, Much, 3, "More has less noise."))
+					api->SetInt(self, "SsgiQuality", light.quality);
+				if (combo("Show", light.show, Shown, 3, "To see what it does by itself."))
+					api->SetInt(self, "SsgiShow", light.show);
+				int states = std::clamp(xemfg_ssgi::route::states.load(std::memory_order_relaxed), 0, 2);
+				if (combo("How the game leaves its textures", states, States, 3,
+						"Leave it on Auto unless blocks or wrong colors show up with the light on: then try the others. Auto takes an Unreal game by its\n"
+						"file's name."))
+				{
+					xemfg_ssgi::route::states.store(states, std::memory_order_relaxed);
+					api->SetInt(self, "SsgiStates", states);
+				}
 			}
 		}
 
