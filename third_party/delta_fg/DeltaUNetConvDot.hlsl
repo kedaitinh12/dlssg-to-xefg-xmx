@@ -163,7 +163,8 @@ uint4 InAt(uint pixel) { return In.Load4(pixel * 16); }
 
 uint Requant(int s, uint oc)
 {
-	const float f = clamp(float(s) * asfloat(Scale.Load(oc * 4)) + asfloat(Bias.Load(oc * 4)), float(LO), 127.0);
+	// XeFG's own is a mad, as in PortUNetConvDot.hlsl: with the two apart one output in some millions came out one lower
+	const float f = clamp(mad(float(s), asfloat(Scale.Load(oc * 4)), asfloat(Bias.Load(oc * 4))), float(LO), 127.0);
 #if LO < 0
 	return uint(int(f)) & 0xFF;
 #else
