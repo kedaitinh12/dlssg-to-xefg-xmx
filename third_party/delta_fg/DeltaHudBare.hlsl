@@ -65,21 +65,18 @@ groupshared uint redGreen; // of the scene, for its mean
 groupshared uint blue;
 
 // Whether the tile's interface lets through the scene but not its detail, by all the pairs that it has been there, and by the tiles around
-// too, since a single one's may be by chance. Where there's no more detail to go by, as it was. A mark that goes with the scene changes along
-// with it, and is over a tile for a few pairs only: a panel, that stays, is there for more. both: both frames have it
+// too, since a single one's may be by chance. Where there's no more detail to go by, as it was. both: both frames have it
 bool blursIt(int2 tile, bool follows, bool both)
 {
     const uint turn = bare.x / 2u;
     Through sum;
     sum.detail = float2(0.0f, 0.0f);
     sum.coarse = float3(0.0f, 0.0f, 0.0f);
-    sum.pairs = 0.0f;
     Through around = sum;
     [branch] if (both && follows)
     {
         sum.detail = float2(int2(detail, detailShows)) / 65536.0f;
         sum.coarse = float3(int3(coarse, coarseShows, coarseShown)) / 65536.0f;
-        sum.pairs = coarse > 655 ? 1.0f : 0.0f;
         around = sum;
         const float keep = sum.detail.x > 0.01f ? 0.875f : 1.0f;
         [unroll] for (int i = 0; i < 9; ++i)
@@ -91,13 +88,12 @@ bool blursIt(int2 tile, bool follows, bool both)
             {
                 sum.detail += keep * was.detail;
                 sum.coarse += keep * was.coarse;
-                sum.pairs = min(sum.pairs + was.pairs, 100.0f);
             }
         }
     }
     listsWrite.Store3(throughAt(turn, tile) * 4u, packThrough(sum));
     const float3 c = around.coarse;
-    return sum.pairs > 4.0f && around.detail.x > 0.01f && c.x > 0.05f && c.y > 0.1f * c.x && c.y * c.y > 0.35f * c.x * c.z &&
+    return around.detail.x > 0.01f && c.x > 0.05f && c.y > 0.1f * c.x && c.y * c.y > 0.35f * c.x * c.z &&
         around.detail.y * c.x < 0.4f * c.y * around.detail.x;
 }
 

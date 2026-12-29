@@ -25,6 +25,7 @@
 // -pan       how far the scene goes with each frame of the game's, in pixels: two even numbers
 // -disc      how far the disc goes, in place of -16,4. 0,0 is a car that the camera follows, with the road going by behind it: how far the scene that
 //            it hides and lets go of is from the real one is told, too, up to 16 pixels more than the scene goes in a frame. It's -better's fifth
+// -untold    the motion vectors have the scene's where the disc is, as in a game that writes none for it. The depth has it
 // -slide     how far the two panels go by themselves with each frame of the game's, in pixels: even numbers. After twelve frames they come back
 // -told      the motion vectors and the depth have the panels, too, as if something had found out how they go
 // -parts     how far each part of the interface and what is beside it are from the real picture, and from what else could be there
@@ -187,6 +188,7 @@ int main(int argc, char** argv)
 		else if (a == "-disc") { own = true; if (std::sscanf(next(), "%lf,%lf", &scene.disc[0], &scene.disc[1]) != 2) return 2; }
 		else if (a == "-slide") { if (std::sscanf(next(), "%lf,%lf", &scene.slide[0], &scene.slide[1]) != 2) return 2; }
 		else if (a == "-told") scene.told = true;
+		else if (a == "-untold") scene.untold = true;
 		else if (a == "-settle") settle = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-before") before = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-save") save = next();
@@ -301,7 +303,7 @@ int main(int argc, char** argv)
 			{
 				const size_t i = size_t(y) * mW + x;
 				const double px = (x + 0.5) * W / mW, py = (y + 0.5) * H / mH;
-				const bool own = scene.InDisc(px, py, t);
+				const bool own = scene.InDisc(px, py, t) && !scene.untold;
 				double by[2];
 				scene.Motion(px, py, by);
 				if (const int part = scene.told ? scene.Part(static_cast<int>(px), static_cast<int>(py), t) : 0; part == 1 || part == 2)

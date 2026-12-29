@@ -1,0 +1,46 @@
+name: SPIR-V once
+# Builds the six shaders that DeltaHudBare.* is in with the runner's glslang. Not to stay: gone with the next commit
+on:
+  push:
+    branches: [test/upstream-29]
+    paths: ['.github/workflows/spv-once.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends glslang-tools spirv-tools >/dev/null
+          glslangValidator --version | head -2
+          python3 - <<'PY'
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, "tools")
+          import BuildDeltaWarp as b
+          d = Path("third_party/delta_fg")
+          m = json.loads((d / "manifest.json").read_text())
+          which = {"DeltaHudBare", "DeltaHudBareMade", "DeltaQuadsSway", "DeltaQuadsSwayTurn", "DeltaQuads16Sway", "DeltaQuads16SwayTurn"}
+          for spec in b.OPTICAL_SHADERS:
+              if spec["name"] not in which and not spec["name"].endswith(("Made", "Bare", "MadeTurn")):
+                  continue
+              data, fma = b.compile_optical_spv(d, spec)
+              e = m["optical_shaders"][spec["name"]]
+              same = b.sha256_hex(data) == e["spv_sha256"]
+              print(spec["name"], len(data), "the same" if same else "another")
+              if spec["name"] in which:
+                  (d / spec["spv_file"]).write_bytes(data)
+                  e["spv_sha256"], e["bytes"], e["fma_no_contraction_count"] = b.sha256_hex(data), len(data), fma
+          (d / "manifest.json").write_text(json.dumps(m, indent=2) + "\n")
+          PY
+          python3 tools/BuildDeltaWarp.py --check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spv
+          path: |
+            third_party/delta_fg/manifest.json
+            third_party/delta_fg/DeltaHudBare*.spv
+            third_party/delta_fg/DeltaQuads*Sway*.spv

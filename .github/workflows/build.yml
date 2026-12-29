@@ -1565,6 +1565,8 @@ jobs:
             Run "As it comes, with a picture without the interface" ($byPicture + ("-parts", "-better", "3.9,0.8,29.7"))
             Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-parts", "-better", "3.9,0.8,33.0"))
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.6,19.6,35.9"))
+            Run "Names over a scene" ($byPicture + ("-names", "-pan", "16,4", "-parts"))
+            Run "Names over a scene, 4x" ($byPicture + ("-names", "-pan", "40,10", "-frames", "3", "-parts"))
             # Panels that slide by themselves, as in a menu. Near the interface XeFG alone is at 110.4 and 172.3, and so is Cleaner UI without the
             # game's picture (runs of 9c16567): what stands still is all it knows then
             Run "Panels slide by 8,4, by the game's picture" ($byPicture + ("-before", "30", "-slide", "8,4", "-parts", "-better", "1.5,5.0,27.4"))
@@ -1589,6 +1591,8 @@ jobs:
             # A car that the camera follows, and the road beside it
             Run "The camera follows a car" ("-set", "HudTierMode=5", "-disc", "0,0", "-pan", "40,0", "-before", "20")
             Run "It follows a car, Sharper motion" ($sharp + ("-set", "HudTierMode=5", "-disc", "0,0", "-pan", "40,0", "-before", "20"))
+            Run "It follows a car that the vectors don't have" ("-set", "HudTierMode=5", "-disc", "0,0", "-untold", "-pan", "40,0", "-before", "20")
+            Run "The same with Sharper motion" ($sharp + ("-set", "HudTierMode=5", "-disc", "0,0", "-untold", "-pan", "40,0", "-before", "20"))
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 

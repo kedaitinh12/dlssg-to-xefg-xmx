@@ -216,13 +216,14 @@ bool stuck(vec3 went, vec3 behind, texture2D shown, texture2D bare, texture2D wh
     return apart(there, scene) && most(abs(went - there)) < 0.1 + min(most(abs(behind - scene)), 0.2) &&
         (most(abs(there - came)) > 0.1 || way != clamp(way, 0.0, 1.0) || !apart(came, under));
 }
-// How far a color is from the ones that the interface has around a place, 1 without any there. By its edges too, that aren't found to the pixel
+// How far a color is from the ones that the interface has around a place, 1 without any there. By its edges too, that aren't found to the pixel.
+// The place itself is this mod's: a line of one pixel is in none of the four beside it, and was taken for what stays
 float unlike(vec3 color, texture2D shown, texture2D bare, vec2 at, vec2 pixel)
 {
     vec3 lo = vec3(1.0), hi = vec3(0.0); bool has = false;
-    [[unroll]] for (int i = 0; i < 4; i++)
+    [[unroll]] for (int i = 0; i < 5; i++)
     {
-        const vec2 q = at + (vec2(i & 1, i >> 1) * 1.5 - 0.75) * pixel;
+        const vec2 q = i < 4 ? at + (vec2(i & 1, i >> 1) * 1.5 - 0.75) * pixel : at;
         const vec3 there = textureLod(sampler2D(shown, bilinear), q, 0.0).xyz;
         const bool is = apart(there, textureLod(sampler2D(bare, bilinear), q, 0.0).xyz); // the scene next to it says nothing of its colors
         has = has || is; lo = is ? min(lo, there) : lo; hi = is ? max(hi, there) : hi;

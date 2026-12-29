@@ -327,39 +327,12 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
 #endif
 }
 #else
-// Whether interface is in the same place in the other frame too, over the scene that this one has there. Not if the other frame's came from
-// where the one that goes would have, way, as another part of the same mark, of the same color
-bool stuck(float3 went, float3 behind, Texture2D<float4> shown, RWByteAddressBuffer bare, Texture2D<float4> whence, RWByteAddressBuffer whenceBare,
-           float2 uv, float2 way)
+// Whether interface is in the same place in the other frame too, over the scene that this one has there
+bool stuck(float3 went, float3 behind, Texture2D<float4> shown, RWByteAddressBuffer bare, float2 uv)
 {
     const float3 there = shown.SampleLevel(bilinear, uv, 0.0f).xyz;
     const float3 scene = bareSampled(bare, uv);
-    // The scene that is seen there may be of its color, and out of the screen there is none
-    const float3 came = whence.SampleLevel(bilinear, way, 0.0f).xyz;
-    const float3 under = bareSampled(whenceBare, way);
-    return apart(there, scene) && most(abs(went - there)) < 0.1f + min(most(abs(behind - scene)), 0.2f) &&
-        (most(abs(there - came)) > 0.1f || any(way != saturate(way)) || !apart(came, under));
-}
-
-// How far a color is from the ones that the interface has around a place, 1 without any there. By its edges too, that aren't found to the pixel
-float unlike(float3 color, Texture2D<float4> shown, RWByteAddressBuffer bare, float2 uv, float2 pixel)
-{
-    float3 lo = float3(1.0f, 1.0f, 1.0f);
-    float3 hi = float3(0.0f, 0.0f, 0.0f);
-    bool has = false;
-    [unroll] for (int i = 0; i < 4; ++i)
-    {
-        const float2 beside = uv + (float2(i & 1, i >> 1) * 1.5f - 0.75f) * pixel;
-        const float3 there = shown.SampleLevel(bilinear, beside, 0.0f).xyz;
-        const bool so = apart(there, bareSampled(bare, beside)); // the scene next to it says nothing of its colors
-        has = has || so;
-        if (so)
-        {
-            lo = min(lo, there);
-            hi = max(hi, there);
-        }
-    }
-    return has ? max(most(max(lo - color, color - hi)), 0.0f) : 1.0f;
+    return apart(there, scene) && most(abs(went - there)) < 0.1f + min(most(abs(behind - scene)), 0.2f);
 }
 
 // As strays, by two places. both: whether the second one counts
@@ -398,7 +371,6 @@ float3 hudSway(Quad q, float2 at, float4 moved, float4 flow, float3 hereA, float
     const bool swayed = dot(d, d) > 0.0f;
     const bool far = dot(d, d) > 1024.0f; // so that it isn't alike in its old place, nor what turns next to a rim
     const float4 from = float4(at - t * d, at + (1.0f - t) * d) * inverse; // where it is in each frame
-    const float4 way = from + float4(-d, d) * inverse;
     const float3 wentA = warpA.SampleLevel(bilinear, from.xy, 0.0f).xyz;
     const float3 wentB = warpB.SampleLevel(bilinear, from.zw, 0.0f).xyz;
     const float3 behindA = bareSampled(bareA, from.xy);
@@ -425,13 +397,13 @@ float3 hudSway(Quad q, float2 at, float4 moved, float4 flow, float3 hereA, float
     [branch] if (swayed && hasA && hasB && !panel && most(abs(stillA - stillB)) < most(abs(hereA - hereB)) + 0.03f)
     {
         const float4 ways = float4(at - d, at + d) * inverse;
-        if (max(unlike(stillB, warpA, bareA, ways.xy, inverse.xy), unlike(stillA, warpB, bareB, ways.zw, inverse.zw)) > 0.25f)
+        const float3 cameA = warpA.SampleLevel(bilinear, ways.xy, 0.0f).xyz;
+        const float3 goesB = warpB.SampleLevel(bilinear, ways.zw, 0.0f).xyz;
+        const float came = apart(cameA, bareSampled(bareA, ways.xy)) ? most(abs(cameA - stillB)) : 1.0f;
+        const float left = apart(goesB, bareSampled(bareB, ways.zw)) ? most(abs(goesB - stillA)) : 1.0f;
+        if (max(came, left) > 0.3f)
             return overScene(q, q.fine, stillA, hereA, stillB, hereB, scene, t).color;
     }
-    // How far from where the scene goes, in pixels: all the way between the real frames, the same for each generated one, in the middle of what
-    // it is off in the farther of them
-    const float4 away = (from - moved) / inverse;
-    const float off = 0.667f * length(away.zw - away.xy);
     float3 color = scene;
     float found = 0.0f;
     [branch] if (goneA && goneB)
@@ -445,13 +417,10 @@ float3 hudSway(Quad q, float2 at, float4 moved, float4 flow, float3 hereA, float
         found = max(gone.same, BARE_LINEAR(0.25f, 0.1f, gone.differ));
         color = lerp(gone.color, still.color, still.same * (1.0f - found));
         // One of them may be what stays there, over the one that goes
-        const bool other = far && found < 0.5f;
-        // XeFG makes what goes right with the scene better, but for what is alike to the last: its edges by one frame alone are rough
-        found = lerp(gone.same, found, BARE_LINEAR(0.5f, 1.5f, off));
-        [branch] if (other)
+        [branch] if (far && found < 0.5f)
         {
-            const bool stuckA = stuck(wentA, behindA, warpB, bareB, warpA, bareA, from.xy, way.xy);
-            const bool stuckB = stuck(wentB, behindB, warpA, bareA, warpB, bareB, from.zw, way.zw);
+            const bool stuckA = stuck(wentA, behindA, warpB, bareB, from.xy);
+            const bool stuckB = stuck(wentB, behindB, warpA, bareA, from.zw);
             if (stuckA != stuckB)
                 color = overOne(q, stuckA ? wentB : wentA, stuckA ? behindB : behindA, float2(0.0f, 0.0f), scene, 1.0f);
             else if (stuckA)
@@ -464,8 +433,7 @@ float3 hudSway(Quad q, float2 at, float4 moved, float4 flow, float3 hereA, float
     {
         // Its edge, or what is there in one frame alone. Not where neither of them has any: what goes past there, both have.
         // Not what stays in the place that it would come from
-        [branch] if (far && (goneA ? stuck(wentA, behindA, warpB, bareB, warpA, bareA, from.xy, way.xy)
-                                   : stuck(wentB, behindB, warpA, bareA, warpB, bareB, from.zw, way.zw)))
+        [branch] if (far && (goneA ? stuck(wentA, behindA, warpB, bareB, from.xy) : stuck(wentB, behindB, warpA, bareA, from.zw)))
             found = 1.0f;
         else
             color = overOne(q, goneA ? wentA : wentB, goneA ? behindA : behindB, float2(0.0f, 0.0f), scene, goneA ? 1.0f - t : t);
@@ -482,7 +450,8 @@ float3 hudSway(Quad q, float2 at, float4 moved, float4 flow, float3 hereA, float
     else
         return stillOver(q, stillA, hereA, hasA, stillB, hereB, hasB, scene, own);
     // What goes with the scene, as names and marks over it or an effect that isn't in the pictures without interface, is XeFG's to make
-    color = lerp(color, own, (1.0f - found) * BARE_LINEAR(4.0f, 2.0f, off));
+    const float4 away = (from - moved) / inverse;
+    color = lerp(color, own, (1.0f - found) * BARE_LINEAR(4.0f, 2.0f, sqrt(max(dot(away.xy, away.xy), dot(away.zw, away.zw)))));
     return panel ? lerp(color, still.color, still.same) : color;
 }
 #endif // SWAY
