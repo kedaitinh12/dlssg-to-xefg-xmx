@@ -247,6 +247,7 @@ extern "C++"
 	DWORD GetCurrentThreadId();
 	HANDLE GetCurrentThread();
 	HANDLE GetCurrentProcess();
+	BOOL TerminateProcess(HANDLE, UINT);
 	#define MEM_COMMIT 0x00001000u
 	#define MEM_PRIVATE 0x00020000u
 	#define MEM_MAPPED 0x00040000u

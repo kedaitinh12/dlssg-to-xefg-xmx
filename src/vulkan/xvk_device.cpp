@@ -219,7 +219,7 @@ HRESULT Device::Init(const DeviceDesc& desc)
     dot4x8SignedAccel_ = (dotProps.integerDotProduct4x8BitPackedSignedAccelerated == VK_TRUE);
     if (properties_.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
         wchar_t test[4]{};
-        if (GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS_TEST", test, 4u) == 1u && (test[0] == L'1' || test[0] == L'2'))
+        if (GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS_TEST", test, 4u) == 1u && test[0] >= L'1' && test[0] <= L'3')
             dotKernelTest_ = static_cast<uint32_t>(test[0] - L'0');
     }
     subgroupSizeControlEnabled_ = desc.subgroupSizeControlEnabled;

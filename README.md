@@ -439,8 +439,14 @@ the same picture, with kernels in the shapes that Valarck found to be the fastes
 products: their kernels are made while the game runs, from the weights in your own `libxess_fg.dll`, and the usual ones run until they are there. FakeMichau
 measured about 6 % less GPU time for these on an RX 6700M in his mod. Nobody has measured this build on such a card yet. On Vulkan the mod runs both kinds side by
 side for three frames first and compares what they wrote. If anything differs, the usual kernels go on and the log says which one it was.
+On both, the mod then times them in your game: they and the usual ones take turns for some seconds, and each of the three networks keeps the ones that take
+less time on your card. The line beside the setting says what came of it, and the log has the numbers (`dp4a_fast_networks`, `"state":"timed"`).
 RX 7000 and 9000 have a version of their own already, and on Vulkan it is only for cards without matrix cores. It is off by default until somebody has measured it: write `model16_unet` into
 `dlssg_to_xefg_measure.txt`.
+
+If the graphics card's driver crashes while it makes or first runs one of the shaders of these networks, only that one is left out at the next start, and not
+all of DP4A Performance. The menu names it under the network path. After two starts without it the mod tries it once more, or at the next
+start with the button there.
 
 ## Build
 

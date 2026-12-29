@@ -232,6 +232,8 @@ Fork arithmetic modifications in W1c (only two locations):
   dot where tiles meet, GPL-3.0), as are the numbers of the pairs in `src/MfgPort/OpticalD3d12Policy.h`.
 - `src/MfgPort/KernelCreate.h` (a kernel that the driver refuses is tried a second time, and the module that took the call goes to the log) is written after
   `xefg/src/NetworkPort.cpp` of **Valarck82/Delta-FG** (Build 78, GPL-3.0).
+- That a faster kernel and the ordinary one take turns in the game and the quicker one stays (`src/MfgPort/KernelTrialPolicy.h`, `KernelTimes.h`) is an idea of
+  **Valarck82/Delta-FG** (v21, `src/aco/Trial.h`, GPL-3.0). The code is this mod's.
 - `src/DriverOptimize.h` (NVIDIA's driver is asked to finish the optimization of the generator's shaders) is written after `DriverOptimizes` in
   `src/FrameGenerator.cpp` of **Valarck's dlssg-to-xefg** (build 98, v18.1, GPL-3.0).
 - The compositions in waves of 32 (`COMPOSE_WAVE` in `DeltaSharpQuads.hlsl` and `DeltaCompositionQuads.hlsl`) follow **Valarck82/Delta-FG** after Build 71 (GPL-3.0).

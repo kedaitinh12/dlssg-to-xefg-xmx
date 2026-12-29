@@ -1394,6 +1394,8 @@ namespace
 			getProps2(d.physical, &p2);
 			d.timestampPeriodNs = p2.properties.limits.timestampPeriod;
 			dp4aDeviceId = p2.properties.deviceID;
+			if (dp4aDeviceId == 0u && p2.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+				dp4aDeviceId = 1u; // Mesa's software one has no number, and without one there's no crash latch
 			vkDriverVersion = p2.properties.driverVersion;
 			d.gpuName = p2.properties.deviceName;
 			d.driverVersion = p2.properties.driverVersion;

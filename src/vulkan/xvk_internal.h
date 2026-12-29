@@ -1141,7 +1141,7 @@ public:
     const ProgramSet& programs() const noexcept { return programs_; }
     bool HasDotPayload() const noexcept { return programs_.Dp4aPayloadReady() && programs_.DotTables().valid; }
     // XEFG_FAST_NETWORKS_TEST, only on a device that is the CPU: it takes the kernels for 32 lanes and RDNA 2, whatever its subgroups are (their code
-    // gives the same numbers with any size that divides 32). 2: one of the comparisons of the faster kernels has to fail
+    // gives the same numbers with any size that divides 32). 2: one of the comparisons of the faster kernels has to fail. 3: they are taken for the slower ones
     uint32_t DotKernelTest() const noexcept { return dotKernelTest_; }
     bool IsRdna2() const noexcept { return VulkanPolicy::ClassifyAmdArch(properties_.vendorID, properties_.deviceID, properties_.deviceName, false) == VulkanPolicy::AmdArch::Rdna2; }
     bool InstallTensor(std::span<const unsigned char> fatbin, const TensorOptions& options, std::string& reason) noexcept

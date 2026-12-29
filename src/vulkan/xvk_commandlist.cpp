@@ -2592,6 +2592,8 @@ void STDMETHODCALLTYPE CommandList::ResolveQueryData(ID3D12QueryHeap* heap, D3D1
     if (type != D3D12_QUERY_TYPE_TIMESTAMP) { Unimplemented("ResolveQueryData(non-timestamp)"); return; }
     device_->vk().vkCmdCopyQueryPoolResults(buffer_, Own<QueryHeap>(heap)->pool(), start, count, Own<Resource>(dst)->buffer(), offset, 8,
                                             VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    void* mapped = nullptr;
+    if (SUCCEEDED(dst->Map(0, nullptr, &mapped)) && mapped) PublishCopiesToHost();
 }
 
 namespace {
@@ -2776,6 +2778,7 @@ bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t mo
     if (dev->DotKernelTest() != 0u) {
         cfg.vulkanWait = 6u;
         cfg.vulkanTrialFails = dev->DotKernelTest() == 2u;
+        cfg.fasterTakes = dev->DotKernelTest() == 3u ? 2.0 : 0.5;
     }
     cfg.readVulkanVariant = &ReadVulkanDotVariant;
     cfg.shaderInt16 = dev->shaderInt16Enabled();

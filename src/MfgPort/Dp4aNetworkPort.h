@@ -42,6 +42,7 @@ struct RunConfig
 	const VulkanDp4aPolicy::VulkanDotTables* vulkanUsualTables = nullptr; // with faster kernels in vulkanTables: the ones they have to give the bytes of
 	uint32_t vulkanWait = 60u;     // recordings after which the GPU has long run one and what it copied can be read
 	bool vulkanTrialFails = false; // XEFG_FAST_NETWORKS_TEST=2
+	double fasterTakes = 1.0;      // XEFG_FAST_NETWORKS_TEST: the faster kernels' times are taken for this many times what they were, so that it's known who wins
 	VulkanVariantReaderFn readVulkanVariant = nullptr;
 };
 
@@ -131,6 +132,8 @@ bool HasFailedVulkanFastVariant() noexcept;
 // Vulkan's faster kernels: in use once every one of them gave the bytes of the usual one, which is there then, too
 enum class VulkanFastKernels : uint8_t { Compared, InUse, InUseWithFewerProducts };
 VulkanFastKernels GetVulkanFastKernels() noexcept;
+// What the clock says of them on this card, DX12's too, to go behind "on" in the menu. Empty: nothing yet
+std::string GetFastNetworksSpeed() noexcept;
 
 // Drops device-bound kernels/tensors/shaders and waits for the background compiler thread to go idle.
 void Release(ID3D12Device* device) noexcept;

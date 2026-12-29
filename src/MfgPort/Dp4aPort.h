@@ -48,4 +48,14 @@ void RecordFallbackRuntime(bool shareFlows, bool flowUp, bool paddedSplat, bool 
 RuntimeStatus GetRuntimeStatus() noexcept;
 std::string GetMenuHint() noexcept;
 
+// Which of the mod's kernels the driver crashed in (KernelLatchSession in CrashLatchPolicy.h), so that the next session does without that one and the
+// path stays on. Its file is beside the path's. Any thread.
+// Asked where the kernel would be made or run, since it counts the session. False: it's left out
+bool KernelAllowed(const std::string& name) noexcept;
+// Around what the driver could crash in: making a pipeline, and the first recordings that run it
+void KernelEnter(const std::string& name) noexcept;
+void KernelLeave(const std::string& name) noexcept;
+std::string KernelsLeftOut() noexcept; // for the menu, empty: none
+void RetryKernels() noexcept;          // all of them are allowed again, from the next start on
+
 } // namespace xefg_dp4a_perf

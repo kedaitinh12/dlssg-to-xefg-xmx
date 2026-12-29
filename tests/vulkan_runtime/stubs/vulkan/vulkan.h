@@ -324,6 +324,7 @@ typedef enum VkSubgroupFeatureFlagBits
 typedef enum VkPhysicalDeviceType
 {
 	VK_PHYSICAL_DEVICE_TYPE_OTHER = 0,
+	VK_PHYSICAL_DEVICE_TYPE_CPU = 4,
 } VkPhysicalDeviceType;
 
 typedef enum VkPointClippingBehavior

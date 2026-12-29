@@ -1737,15 +1737,17 @@ jobs:
         shell: pwsh
         run: |
           $failed = @()
-          function Run([string]$name, [string[]]$arguments) {
+          $keepLatches = $false
+          function Run([string]$name, [string[]]$arguments, [int]$expected = 0) {
             Write-Host "=== $name"
-            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            if (-not $keepLatches) { Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue }
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
             $clock = [Diagnostics.Stopwatch]::StartNew()
             & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug @arguments
             $code = $LASTEXITCODE
             Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
-            if ($code -eq 0) { return }
+            Get-Content e2e\*.log | Where-Object { $_ -match "dp4a_kernel_latch|dp4a_fast_networks" } | Select-Object -First 12
+            if ($code -eq $expected) { return }
             $script:failed += $name
             Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
             Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 220
@@ -1767,6 +1769,19 @@ jobs:
           Part 2 {
             Run "As it comes" ("-better", "5.0,13.4,31.9")
             Run "As it comes, with a picture without the interface" ("-hudless", "-better", "5.1,24.3,30.4")
+            # The kernels for an RX 6000, as in part 9. The driver crashes in one of them, for which the process ends there, and at the next start only that one is missing
+            $fast = "-set", "HudTierMode=5", "-set", "NetworkPath=5", "-set", "FastNetworks=1", "-size", "192x108"
+            $env:XEFG_FAST_NETWORKS_TEST = "1"
+            $env:XEFG_KERNEL_CRASH_TEST = "AcoCoarseSmall"
+            Run "The driver crashes in a kernel" $fast 3
+            Remove-Item env:XEFG_KERNEL_CRASH_TEST
+            $keepLatches = $true
+            Run "The next start" ($fast + ("-settle", "600", "-status", "so they are left out: AcoCoarseSmall", "-status", "Faster networks (Vulkan, RDNA 2) | on, same image, fewer products in the U-Net"))
+            $keepLatches = $false
+            # Timed in the game, with times that say that they are the slower ones
+            $env:XEFG_FAST_NETWORKS_TEST = "3"
+            Run "The usual kernels are faster" ($fast + ("-settle", "600", "-status", "fewer products in the U-Net, but not faster on this card: the usual shaders run"))
+            Remove-Item env:XEFG_FAST_NETWORKS_TEST
           }
           Part 3 {
             # By a picture made here, only what is an interface for sure is taken for one (v17)

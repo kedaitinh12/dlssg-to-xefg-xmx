@@ -1171,6 +1171,14 @@ namespace
 							   "If the game crashes again within the first ~120 frames, it will pause again.");
 				}
 			}
+			if (const std::string leftOut = xefg_dp4a_perf::KernelsLeftOut(); !leftOut.empty())
+			{
+				Yellow(std::format("The game closed while the driver was at these shaders, so they are left out: {}", leftOut).c_str());
+				if (api->Button("Try them again at the next start##Dp4aKernels"))
+					xefg_dp4a_perf::RetryKernels();
+				HelpMarker("The rest of DP4A Performance runs. For what is left out, the usual shaders or XeFG's own do the work, with the same picture and a little slower.\n"
+						   "After two starts without them the mod tries them again by itself, one at each start.");
+			}
 			if (!wmmaDisabled && isD3D12)
 			{
 				const auto wmmaBackend = VulkanPolicy::ResolveWmmaD3D12Backend(
@@ -1590,7 +1598,7 @@ namespace
 					}
 				}
 				const auto fnSt = xefg_dp4a_port::GetFastNetworksStatus();
-				std::string fnLabel = "on";
+				std::string fnLabel = "on" + xefg_dp4a_port::GetFastNetworksSpeed();
 				if (!fnSt.usable)
 				{
 					const bool notAsked = fnSt.reason == "off_in_menu"; // no DP4A Performance frame since the switch
@@ -1599,8 +1607,8 @@ namespace
 				api->SameLine();
 				api->Text(fnLabel.c_str());
 				HelpMarker(envLocked
-					? "Overridden by XEFG_FAST_NETWORKS_D3D12 environment variable. Same image. For DP4A Performance, and for the XMX model with the setting below. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies immediately."
-					: "Same image. For DP4A Performance, and for the XMX model with the setting below. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies immediately.");
+					? "Overridden by XEFG_FAST_NETWORKS_D3D12 environment variable. Same image. For DP4A Performance, and for the XMX model with the setting below. The mod times them against the usual shaders in the game and keeps the quicker ones. Applies immediately."
+					: "Same image. For DP4A Performance, and for the XMX model with the setting below. The mod times them against the usual shaders in the game and keeps the quicker ones. Applies immediately.");
 			}
 
 			// 3f. Model 16's networks by DP4A Performance's kernels
@@ -1754,7 +1762,7 @@ namespace
 					{
 						const auto kernels = xefg_dp4a_port::GetVulkanFastKernels();
 						api->Text(kernels == xefg_dp4a_port::VulkanFastKernels::Compared ? "on, being compared with the usual shaders"
-							: kernels == xefg_dp4a_port::VulkanFastKernels::InUse ? "on, same image" : "on, same image, fewer products in the U-Net");
+							: ((kernels == xefg_dp4a_port::VulkanFastKernels::InUse ? "on, same image" : "on, same image, fewer products in the U-Net") + xefg_dp4a_port::GetFastNetworksSpeed()).c_str());
 					}
 					else if (fnOn && fnSt.reason == "off_in_menu") // nothing has asked for the kernels yet
 						api->Text("off: needs_dp4a_performance");
@@ -1764,7 +1772,7 @@ namespace
 				HelpMarker(envLocked
 					? "Overridden by XEFG_FAST_NETWORKS environment variable. (new, untested) Applies immediately."
 					: "RDNA 2 on Linux (RADV): the networks' shaders in the shapes that Valarck measured as the fastest there. The frames stay the same: the mod compares\n"
-						"what each shader writes with what the usual one writes, before it uses it.\n(new, untested) Applies immediately.");
+						"what each shader writes with what the usual one writes, before it uses it. Then it times both in the game and keeps the quicker ones.\n(new, untested) Applies immediately.");
 			}
 		}
 

@@ -42,6 +42,10 @@ namespace
 	uint32_t gConsecutiveFailures = 0u;   // guarded by gLatchMutex
 	constexpr uint32_t kExecuteFailStreak = 3u;
 
+	std::mutex gKernelMutex; // the two below and their file. Taken after gLatchMutex
+	xefg_crash_latch::KernelLatchSession gKernels{};
+	bool gKernelsRetried = false; // from the menu: what is left out in this session stays so
+
 	void EmitLog(const char* stage, const std::string& fields) noexcept
 	{
 		if (const auto fn = gLog.load(std::memory_order_acquire))
@@ -63,7 +67,7 @@ namespace
 		return (end == start + 1u && buf[start] == L'0');
 	}
 
-	std::filesystem::path CrashLatchPath() noexcept
+	std::filesystem::path CrashLatchPath(const wchar_t* name = L"dp4a_perf_crash_latch.txt") noexcept
 	{
 		try
 		{
@@ -74,7 +78,7 @@ namespace
 			std::filesystem::path dir = std::filesystem::path(localAppData) / L"dlssg-to-xefg";
 			std::error_code ec;
 			std::filesystem::create_directories(dir, ec);
-			return dir / L"dp4a_perf_crash_latch.txt";
+			return dir / name;
 		}
 		catch (...)
 		{
@@ -135,6 +139,40 @@ namespace
 		{
 		}
 	}
+
+	std::string ReadLatchFile(const std::filesystem::path& path)
+	{
+		std::ifstream in;
+		if (!path.empty())
+			in.open(path);
+		return in.is_open() ? std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()) : std::string{};
+	}
+
+	// With gKernelMutex held, after anything that may have changed the kernels' record
+	void SaveKernels()
+	{
+		if (!gKernels.Changed())
+			return;
+		const auto path = CrashLatchPath(L"dp4a_kernel_crash_latch.txt");
+		if (path.empty())
+			return;
+		const std::string text = gKernels.Text();
+		if (text.empty())
+			DeleteFileW(path.c_str());
+		else
+			std::ofstream(path, std::ios::trunc) << text;
+	}
+
+	// True: the last session ended while the driver was at one of the kernels, so that one is left out now and nothing is wrong with the path
+	bool BeginKernels(const xefg_crash_latch::CrashLatchKey& key, bool forceOverride)
+	{
+		std::scoped_lock lock(gKernelMutex);
+		const uint32_t crashed = gKernels.Begin(xefg_crash_latch::ParseKernelLatchRecord(ReadLatchFile(CrashLatchPath(L"dp4a_kernel_crash_latch.txt"))), key, forceOverride);
+		SaveKernels();
+		if (const std::string names = gKernels.LeftOut(); !names.empty())
+			EmitLog("dp4a_kernel_latch", "\"state\":\"left_out\",\"crashed_last_time\":" + std::to_string(crashed) + ",\"kernels\":\"" + names + "\"");
+		return crashed != 0u;
+	}
 } // namespace
 
 void SetLogFunction(LogFn fn) noexcept
@@ -174,16 +212,11 @@ void InitCrashLatch(const LUID& adapterLuid, uint32_t deviceId) noexcept
 		const bool forceOverride = (forceLen > 0 && forceLen < std::size(forceBuf)) &&
 			xefg_crash_latch::IsForceOverrideEnvValue(std::wstring_view(forceBuf, forceLen));
 
-		xefg_crash_latch::CrashLatchRecord stored{};
-		const auto latchPath = CrashLatchPath();
-		if (!latchPath.empty())
+		xefg_crash_latch::CrashLatchRecord stored = xefg_crash_latch::ParseCrashLatchRecord(ReadLatchFile(CrashLatchPath()));
+		if (BeginKernels(curKey, forceOverride))
 		{
-			std::ifstream in(latchPath);
-			if (in.is_open())
-			{
-				std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-				stored = xefg_crash_latch::ParseCrashLatchRecord(content);
-			}
+			stored = {};
+			DeleteCrashLatchFile();
 		}
 
 		const auto decision = gLatchSession.Begin(stored, curKey, forceOverride);
@@ -311,8 +344,78 @@ void NoteExecuteOutcome(bool dp4aPerfActive, bool anyFeatureActive, bool execute
 	}
 }
 
+bool KernelAllowed(const std::string& name) noexcept
+try
+{
+	std::scoped_lock lock(gKernelMutex);
+	const bool allowed = gKernels.Allowed(name);
+	SaveKernels();
+	return allowed;
+}
+catch (...)
+{
+	return true;
+}
+
+void KernelEnter(const std::string& name) noexcept
+try
+{
+	std::scoped_lock lock(gKernelMutex);
+	gKernels.Enter(name);
+	SaveKernels();
+}
+catch (...)
+{
+}
+
+void KernelLeave(const std::string& name) noexcept
+try
+{
+	std::scoped_lock lock(gKernelMutex);
+	gKernels.Leave(name);
+	SaveKernels();
+}
+catch (...)
+{
+}
+
+std::string KernelsLeftOut() noexcept
+try
+{
+	std::scoped_lock lock(gKernelMutex);
+	return gKernelsRetried ? std::string{} : gKernels.LeftOut();
+}
+catch (...)
+{
+	return {};
+}
+
+void RetryKernels() noexcept
+try
+{
+	std::scoped_lock lock(gKernelMutex);
+	gKernelsRetried = true;
+	gKernels.Reset();
+	SaveKernels();
+}
+catch (...)
+{
+}
+
 void NotifyCleanExit() noexcept
 {
+	// The process may be ending, with a thread that was in there gone
+	if (std::unique_lock kernels(gKernelMutex, std::try_to_lock); kernels)
+	{
+		try
+		{
+			gKernels.CleanExit();
+			SaveKernels();
+		}
+		catch (...)
+		{
+		}
+	}
 	std::scoped_lock lock(gLatchMutex);
 	if (gLatchTracker.OnCleanExit() == LatchAction::Disarm)
 	{
