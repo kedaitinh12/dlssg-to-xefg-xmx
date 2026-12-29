@@ -196,6 +196,35 @@ bool IsHdr(HWND window) noexcept
 	return false;
 }
 
+// Windows shares the graphics card out by the programs' priority. A game that fills the card is before this program with its frames, and they come
+// late. The high class goes before the game's normal one, but not before the desktop's. Only an administrator's program can have it: it is asked for
+// once and nothing else changes when it isn't given
+void AskForTheCard() noexcept
+{
+	HANDLE token = nullptr;
+	if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
+	{
+		TOKEN_PRIVILEGES p{};
+		p.PrivilegeCount = 1u;
+		p.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+		if (LookupPrivilegeValueW(nullptr, L"SeIncreaseBasePriorityPrivilege", &p.Privileges[0].Luid))
+			AdjustTokenPrivileges(token, FALSE, &p, 0u, nullptr, nullptr);
+		CloseHandle(token);
+	}
+	constexpr int kHigh = 4; // D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH, of d3dkmthk.h
+	const HMODULE gdi = GetModuleHandleW(L"gdi32.dll");
+	const auto set = gdi ? reinterpret_cast<LONG(WINAPI*)(HANDLE, int)>(reinterpret_cast<void*>(GetProcAddress(gdi, "D3DKMTSetProcessSchedulingPriorityClass"))) : nullptr;
+	const auto get = gdi ? reinterpret_cast<LONG(WINAPI*)(HANDLE, int*)>(reinterpret_cast<void*>(GetProcAddress(gdi, "D3DKMTGetProcessSchedulingPriorityClass"))) : nullptr;
+	const LONG status = set ? set(GetCurrentProcess(), kHigh) : static_cast<LONG>(0xC0000139L); // STATUS_ENTRYPOINT_NOT_FOUND
+	int has = -1;
+	if (get)
+		(void)get(GetCurrentProcess(), &has);
+	if (status == 0 && has == kHigh)
+		FrontLog("the graphics card's priority: high");
+	else
+		FrontLog("the graphics card's priority: as it was (0x%08lx, class %d). XeMFG-Host.exe has to be started as an administrator", static_cast<unsigned long>(status), has);
+}
+
 class Outside
 {
 public:
@@ -215,6 +244,8 @@ public:
 		if (!front.Start(nullptr, true) || !MakeWindow())
 			return 1;
 		const std::wstring ini = front.Folder() + L"XeMFG-Standalone.ini";
+		if (GetPrivateProfileIntW(L"Standalone", L"OutsideGpuPriority", 0, ini.c_str()) != 0)
+			AskForTheCard();
 		start = ReadHotKey(GetPrivateProfileIntW(L"Standalone", L"OutsideKey", 1607, ini.c_str()));
 		menuKey = GetPrivateProfileIntW(L"Standalone", L"MenuKey", 45, ini.c_str());
 		const std::wstring key = KeyName();

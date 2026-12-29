@@ -2102,7 +2102,7 @@ namespace
 				if (stXmx.sharp)
 					sharpLabel = stXmx.ran & XmxPasses::RanSharp ? "on" : stXmx.sharpWhy.empty() ? "waiting" : "off: " + stXmx.sharpWhy;
 				else if (isVulkan)
-					sharpLabel = stVk.sharpActive ? "on" : stVk.sharpUsable && stVk.sharpFrames == 0u ? "waiting" :
+					sharpLabel = stVk.sharpActive ? stVk.sharpStraight ? "on, in the form for AMD's Windows driver" : "on" : stVk.sharpUsable && stVk.sharpFrames == 0u ? "waiting" :
 						"off: " + (stVk.sharpReason.empty() ? std::string("off") : stVk.sharpReason);
 				else if (st12.sharpMotionActive && st12.sharpMotionColumns > 0)
 					sharpLabel = "on";
@@ -2117,6 +2117,20 @@ namespace
 				HelpMarker(envLocked
 					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\", but not on XMX (native). In Vulkan games it stays off with AMD's Windows driver, which leaves columns of black pixels with it (amd_driver)."
 					: "Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\", but not on XMX (native). In Vulkan games it stays off with AMD's Windows driver, which leaves columns of black pixels with it (amd_driver).");
+			}
+
+			// Only where it matters: Vulkan and AMD's Windows driver
+			bool sharpOnAmd = Plugin::options.sharpMotionOnAmd.load(std::memory_order_relaxed);
+			if (isVulkan && (sharpOnAmd || VulkanRuntime::GetSharpUiStatus().sharpReason == "amd_driver"))
+			{
+				if (api->Checkbox("Sharper motion with AMD's Windows driver (experimental)", &sharpOnAmd))
+				{
+					Plugin::options.sharpMotionOnAmd.store(sharpOnAmd, std::memory_order_relaxed);
+					api->SetBool(self, "SharpMotionOnAmd", sharpOnAmd);
+					NotifySettingChanged(NoticeKind::LiveSaved, "Sharper motion with AMD's Windows driver");
+				}
+				HelpMarker("Sharper motion's shaders in another form, after FakeMichau's own pass, because the usual one leaves columns of black pixels with this "
+					"driver. Not seen in a game yet: turn it off if there are black pixels where something moves.");
 			}
 
 			bool sharperEdge = SharperEdge::gOn.load(std::memory_order_relaxed);
@@ -3238,7 +3252,7 @@ namespace
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -3295,6 +3309,7 @@ namespace
 			xefg_dp4a_port::ConfigureFastNetworks(true, {});
 			Plugin::options.cudaChain = false;
 			Plugin::options.sharpMotion = false;
+			Plugin::options.sharpMotionOnAmd = false;
 			Plugin::options.fineFlow = false;
 			CurvedFrames::gOn = false;
 			StillShadows::gOn = false;
@@ -4099,6 +4114,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.fastNetworksD3d12 = getBoolSetting("FastNetworksD3D12", Plugin::options.fastNetworksD3d12);
 	Plugin::options.cudaChain = getBoolSetting("CudaChain", Plugin::options.cudaChain);
 	Plugin::options.sharpMotion = getBoolSetting("SharpMotion", Plugin::options.sharpMotion);
+	Plugin::options.sharpMotionOnAmd = getBoolSetting("SharpMotionOnAmd", Plugin::options.sharpMotionOnAmd);
 	Plugin::options.fineFlow = getBoolSetting("FineFlow", Plugin::options.fineFlow);
 	CurvedFrames::gOn = getBoolSetting("CurvedFrames", CurvedFrames::gOn);
 	StillShadows::gOn = getBoolSetting("StillShadows", StillShadows::gOn);

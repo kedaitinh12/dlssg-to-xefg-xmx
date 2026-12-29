@@ -394,17 +394,26 @@ int main(int argc, char** argv)
 	std::vector<std::array<double, kMoments>> moments(frames);
 	// Two cuts in that part, and a flash of light before it, which is none
 	const auto look = [&](uint32_t k) { return !cuts || k < before + 3u ? 0 : k < before + 6u ? 1 : 2; };
+	const auto lit = [&](uint32_t k) { return cuts && k + 4u == before ? 1.6f : 1.0f; };
+	// All of them first, and what they are like after that: that takes seconds for each on a slow machine, and more than three of them between two frames
+	// are half a second of the game's time (GameTime), a pause after which the mod forgets the frames before
+	std::vector<std::vector<uint32_t>> taken;
 	for (uint32_t k = 0; k <= before + kPairs; ++k)
 	{
-		scene.light = cuts && k + 4u == before ? 1.6f : 1.0f;
+		scene.light = lit(k);
 		scene.look = look(k);
 		show(k, k == 0u);
-		if (k <= before) continue;
+		for (uint32_t i = 0; k > before && i < frames; ++i) taken.push_back(gpu.Read(outputs[i]));
+	}
+	for (uint32_t k = before + 1u; k <= before + kPairs; ++k)
+	{
+		scene.light = lit(k);
+		scene.look = look(k);
 		const bool cut = look(k) != look(k - 1u);
 		for (uint32_t i = 0; i < frames; ++i)
 		{
 			const double t = cut ? k : k - 1.0 + (i + 1.0) / (frames + 1.0); // there's nothing between two scenes
-			const auto got = gpu.Read(outputs[i]);
+			const auto& got = taken[size_t(k - before - 1u) * frames + i];
 			const auto real = Picture(scene, t, eight, true);
 			std::vector<uint32_t> bare, next, bareNext;
 			if (parts)

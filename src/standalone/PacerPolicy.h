@@ -647,6 +647,63 @@ private:
 	int64_t due = 0;
 };
 
+// The same limit, waited for at the start of a picture. Limiter waits with a picture that is finished, and what the player did lies in it for as long.
+// Here the game goes on just so long before the next picture is due as it needs for one, and what is left before that is due is kept small: `lead`
+// comes down a little at a time while every one of the last pictures had more than that left, and goes up at once when one comes too late. The
+// distance of the pictures stays Limiter's. A game that needs all of its time is never held here.
+// After xiaohu-launcher's reflex/start.rs (larpxiaohu, GPL-3.0), which keeps a game's tick in step with the flip its frame will take
+class LimitStart
+{
+public:
+	explicit LimitStart(int64_t ticksPerSecond) noexcept : second(ticksPerSecond > 0 ? ticksPerSecond : 1) {}
+
+	// A picture is finished at `now`. When it may be shown
+	int64_t Shown(int64_t now, int64_t minimum) noexcept
+	{
+		const int64_t early = due - now; // below 0: too late
+		if (minimum <= 0 || due == 0 || early > minimum || -early > second / 4 || minimum > interval + interval / 8 || minimum < interval - interval / 8)
+		{
+			due = minimum > 0 ? now + minimum : 0;
+			interval = lead = (std::max)(minimum, int64_t{ 0 });
+			count = 0u;
+			return now;
+		}
+		interval = minimum;
+		if (early < 0)
+		{
+			lead += std::clamp(second / kGoal - early, second / kUpLeast, second / kUpMost);
+			count = 0u; // what was left before says nothing for the new lead
+		}
+		else
+		{
+			left[count++ % kPictures] = early;
+			if (count >= kPictures)
+			{
+				const int64_t more = *std::min_element(left.begin(), left.end()) - second / kGoal;
+				const int64_t down = more > second / kRoom ? (std::min)(more / 8, second / kDownMost) : 0;
+				lead -= down;
+				for (int64_t& l : left)
+					l -= down;
+			}
+		}
+		lead = std::clamp(lead, int64_t{ 0 }, minimum);
+		const int64_t at = (std::max)(now, due);
+		due = (std::max)(due, now - minimum / 8) + minimum; // late pictures don't earn a burst, as with Limiter
+		return at;
+	}
+	// When the game may go on with its next picture
+	int64_t GoesOn(int64_t now) const noexcept { return due == 0 ? now : (std::max)(now, due - lead); }
+	double Lead() const noexcept { return static_cast<double>(lead) / static_cast<double>(second); }
+
+private:
+	// Parts of a second: 1.5 ms are to be left, more than 0.5 on top of that is taken away, up to 1 ms a picture. A late one adds 1 to 4 ms
+	static constexpr int64_t kGoal = 667, kRoom = 2000, kDownMost = 1000, kUpLeast = 1000, kUpMost = 250;
+	static constexpr size_t kPictures = 32u;
+	std::array<int64_t, kPictures> left{};
+	int64_t second, due = 0, interval = 0, lead = 0;
+	size_t count = 0u;
+};
+
 // The game's side as well: a game whose pictures take short and long in turn, as with a shadow map in every second one, is shown evenly but moves
 // unevenly, as far in the short time as in the long one. Its short pictures are held back a little then: by a part of what they are short of, so
 // that it costs two in a hundred pictures at most. Other games aren't touched. As the source pacing for Vulkan (src/vulkan/VulkanPolicy.h)

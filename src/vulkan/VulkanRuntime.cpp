@@ -82,6 +82,8 @@ namespace
 		static const int env = PerfEnvSwitch(L"XEFG_SHARP_MOTION");
 		return env;
 	}
+	// With the driver that gets the usual compositions wrong as well
+	bool SharpMotionForced() noexcept { return SharpMotionEnv() == 1 || Plugin::options.sharpMotionOnAmd.load(std::memory_order_relaxed); }
 	bool SharpMotionAsked() noexcept
 	{
 		const int env = SharpMotionEnv();
@@ -90,7 +92,7 @@ namespace
 	// Without Sharper motion where the driver gets it wrong: nothing waits for frames of it then
 	uint32_t WantedSharpUi(ID3D12Device* device) noexcept
 	{
-		const bool sharp = SharpMotionAsked() && xvk::SharperMotionIsRight(device, SharpMotionEnv() == 1);
+		const bool sharp = SharpMotionAsked() && xvk::SharperMotionIsRight(device, SharpMotionForced());
 		return (sharp ? kWantsSharpMotion : 0u) | (Plugin::CleanerUiMayRun() ? kWantsCleanerUi : 0u);
 	}
 
@@ -102,7 +104,7 @@ namespace
 		xvk::SetFastNetworksEnabled(device, Plugin::options.fastNetworks.load(std::memory_order_relaxed));
 		static const int colEnv = PerfEnvSwitch(L"XEFG_COLUMN_SPLAT");
 		xvk::SetColumnSplatEnabled(device, colEnv >= 0 ? colEnv == 1 : Plugin::options.columnSplat.load(std::memory_order_relaxed));
-		xvk::SetSharperMotionEnabled(device, SharpMotionAsked(), SharpMotionEnv() == 1);
+		xvk::SetSharperMotionEnabled(device, SharpMotionAsked(), SharpMotionForced());
 		xvk::SetCleanerUiWanted(device, (WantedSharpUi(device) & kWantsCleanerUi) != 0u);
 	}
 
@@ -4840,6 +4842,7 @@ VulkanRuntime::SharpUiStatus VulkanRuntime::GetSharpUiStatus()
 	out.evaluated = true;
 	out.sharpUsable = st.sharpReady && (wanted & kWantsSharpMotion) != 0u;
 	out.sharpActive = st.sharpActive;
+	out.sharpStraight = st.sharpStraight;
 	out.sharpReason = st.sharpReason;
 	out.sharpFrames = st.sharpFrames;
 	out.cleanerUiUsable = st.cleanerUiReady && (wanted & kWantsCleanerUi) != 0u;

@@ -1501,6 +1501,7 @@ int main(int argc, char** argv)
 			FindClose(find);
 	}
 	set(L"Notices", L"0"); // the pictures are looked at
+	set(L"OutsideGpuPriority", outside ? L"1" : L"0");
 	const std::wstring motion = folder + L"motion.csv";
 	DeleteFileW(motion.c_str());
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", scene || unity || within || overlaid ? motion.c_str() : nullptr);
@@ -1789,6 +1790,10 @@ int main(int argc, char** argv)
 			return finish();
 		}
 		Check("Windows gives the window's picture", Count(Text(log), "the window's picture") == 1u);
+		const std::string priority = Text(log);
+		const size_t said = priority.find("the graphics card's priority: ");
+		Check("a high priority on the graphics card is asked for once, whether it's given or not", Count(priority, "the graphics card's priority: ") == 1u,
+			said == std::string::npos ? "" : priority.substr(said, priority.find('\n', said) - said));
 	}
 	const bool started = until(scene || taa || unity || within ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene || taa || unity || within ? 12u : 24u); });
 	Check("the host shows its frames", started && Count(Text(log), "host: showing") >= 1u && Count(Text(hostLog), "host: showing") >= 1u, std::to_string(shownFrames()) + " frames, " +

@@ -103,6 +103,12 @@ The opt-in motion-vector edge pre-pass (`kMvEdgeFixHlsl` in `src/HudTierPass.cpp
 `src/MvEdgeFixPolicy.h`) adapts pass 1 from `crates/larp-gpu/src/mvfg.hlsl` in `larp` (DropItLikeItsHot, by CNF,
 based on VIctory by Marvisak and its contributors; GNU General Public License v3, GPL-3.0-or-later).
 
+## xiaohu-launcher
+
+`LimitStart` in `src/standalone/PacerPolicy.h` (a game's limit is waited for at the start of a picture, in step with when that is
+due, by a lead that goes up at once and comes down slowly) follows `crates/xiaohu-gpu/src/reflex/start.rs` of
+[xiaohu-launcher](https://github.com/larpxiaohu/xiaohu-launcher) (`@3e0a7d7`, GPL-3.0-or-later), in code of its own.
+
 ## MFG Unlocker
 
 The MinHook inline-hook host attach pattern, `PreferHostCopy` (`SelectPreferredHostModule`) module selection,
@@ -237,6 +243,9 @@ Fork arithmetic modifications in W1c (only two locations):
 - `src/DriverOptimize.h` (NVIDIA's driver is asked to finish the optimization of the generator's shaders) is written after `DriverOptimizes` in
   `src/FrameGenerator.cpp` of **Valarck's dlssg-to-xefg** (build 98, v18.1, GPL-3.0). That it stays asked for while a rewritten warp runs, until no frames are
   generated, is as in its v22.
+- The form of Sharper motion's compositions for AMD's Windows driver (`STRAIGHT` in `third_party/delta_fg/build80/DeltaSharpQuads.comp`, the
+  `DeltaSharp*Straight.spv`) is after `SharpBlend.hlsl` of **FakeMichau** (dlssg-to-xefg, GPL-3.0). That his pass is clean where the usual one leaves columns
+  of black pixels is from **Valarck's dlssg-to-xefg** (build 117, v22, GPL-3.0), which goes back to his pass there.
 - The compositions in waves of 32 (`COMPOSE_WAVE` in `DeltaSharpQuads.hlsl` and `DeltaCompositionQuads.hlsl`) follow **Valarck82/Delta-FG** after Build 71 (GPL-3.0).
 - `third_party/delta_fg/DeltaHudless.hlsli` (Sharper motion where XeFG adds the game's interface) is ported from **Valarck82/Delta-FG** (Build 75, GPL-3.0).
 - `FULL` in `third_party/delta_fg/DeltaSharpQuads.hlsl` (motion vectors of the output's size) is ported from **Valarck82/Delta-FG** (Build 80, GPL-3.0).

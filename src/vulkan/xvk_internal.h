@@ -238,6 +238,7 @@ struct Program
     uint32_t pushConstantBytes = 0;
     bool isDeltaWarp = false;
     std::shared_ptr<const Program> turned; // the same along the camera's turn (VulkanPolicy::kTurnShaderNames)
+    std::shared_ptr<const Program> straight; // the same for AMD's Windows driver, the camera's turn included (VulkanPolicy::kStraightShaderNames)
 };
 // The embedded set (RCDATA): a program's SPIR-V is read and its SHA-256 verified on first use.
 class ProgramSet
@@ -1086,6 +1087,7 @@ public:
         sharperMotion_.store(on && right, std::memory_order_release);
     }
     bool SharperMotionIsRight(bool forced) const noexcept { return VulkanPolicy::SharperMotionIsRight(driverId_, forced); }
+    bool SharperMotionStraight() const noexcept; // its compositions are the ones for AMD's Windows driver
     bool IsSharperMotionOn() const noexcept
     {
         return sharperMotion_.load(std::memory_order_acquire) && !sharpSuspended_.load(std::memory_order_acquire) &&
@@ -1438,7 +1440,7 @@ private:
     std::atomic<bool> sharpReady_{false};
     std::atomic<bool> cleanerUiReady_{false};
     std::atomic<bool> lastByQuads_{true}; // the last composition, or none yet, or it would be without XeFG's interface: Cleaner UI goes in no other kind
-    std::atomic<bool> sharpActive_{false};
+    std::atomic<bool> sharpActive_{false}, sharpStraight_{false};
     std::atomic<bool> cleanerUiActive_{false};
     std::atomic<uint32_t> cleanerUiMissed_{0}; // compositions in a row without it
     std::atomic<HudTier::CleanerUiBy> cleanerUiBy_{HudTier::CleanerUiBy::Itself};

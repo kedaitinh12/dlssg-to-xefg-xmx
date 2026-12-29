@@ -9,6 +9,7 @@
 #include <d3d11_4.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cwchar>
 #include <iterator>
@@ -63,7 +64,8 @@ struct Copy
 	bool fresh = false;
 	bool Is(uint64_t w, uint32_t h, DXGI_FORMAT f) const noexcept { return texture && width == w && height == h && format == f; }
 };
-std::vector<std::pair<ComPtr<IUnknown>, uint64_t>> gParked; // the graphics card may still be at them
+// This and all below that has something of Direct3D is never let go of when the process ends (see gCopier11 in DxgiFront.cpp)
+auto& gParked = *new std::vector<std::pair<ComPtr<IUnknown>, uint64_t>>; // the graphics card may still be at them
 void Park(ComPtr<IUnknown> old) noexcept
 {
 	const uint64_t now = GetTickCount64();
@@ -79,7 +81,7 @@ struct Pair
 	uint64_t at = 0u;
 };
 Pair gPairs[6];
-Copy gCopies[2]; // the normals, the material
+auto& gCopies = *new std::array<Copy, 2>; // the normals, the material
 constexpr auto kRests = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
 void Bound12(ID3D12Resource* const* targets, uint32_t count) noexcept
@@ -177,11 +179,11 @@ struct Shared
 	Copy twelve;
 	ComPtr<ID3D11Texture2D> eleven;
 };
-Shared gShared[2][kTurnsHere];
+auto& gShared = *new std::array<std::array<Shared, kTurnsHere>, 2>;
 uint32_t gTurn = 0u;                 // what is copied into
-ComPtr<ID3D11Texture2D> gOpen[2];    // the game's, while it draws into them
+auto& gOpen = *new std::array<ComPtr<ID3D11Texture2D>, 2>; // the game's, while it draws into them
 D3D11_TEXTURE2D_DESC gSeen[2]{};     // what they're like, for the ones to copy into
-ComPtr<ID3D11Device> gDevice11;
+auto& gDevice11 = *new ComPtr<ID3D11Device>;
 
 void Copy11(ID3D11DeviceContext* context) noexcept
 {

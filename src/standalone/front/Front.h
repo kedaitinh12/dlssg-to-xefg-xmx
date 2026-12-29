@@ -156,6 +156,8 @@ private:
 	bool guarded = false;
 	uint32_t pictures = 0u;
 	Limiter limiter;
+	std::optional<LimitStart> limitStart; // in the limiter's place, with limitAtStart
+	int64_t startHeld = 0;                // how long the game was held at the start of this picture
 	std::optional<Evener> evener; // with the first picture that is to be evened out
 	Thinner thinner;
 	uint64_t lastBeat = 0u;

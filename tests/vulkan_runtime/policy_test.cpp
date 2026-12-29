@@ -1168,6 +1168,22 @@ int main()
 		CHECK(!IsRealFramePresentForAntiLag(true, 3u, 3u));  // 4x MFG: interp 3 -> skip
 		CHECK(IsRealFramePresentForAntiLag(true, 3u, 4u));   // 4x MFG: real frame 4 -> fire once
 		CHECK(!IsRealFramePresentForAntiLag(true, 3u, 5u));  // 4x MFG: extra present before next batch -> skip
+		// OptiScaler's menu is open: DLSS-G is off, the network isn't called and nothing says that it paused. 100 presents come after a
+		// batch, and before this every one of them went by as a generated frame, so Anti-Lag 2 had no marker until the menu closed
+		for (const uint32_t generated : { 1u, 2u, 3u, 5u })
+		{
+			uint32_t inBatch = 0u, after = 0u, first = 0u;
+			for (uint32_t present = 1u; present <= generated + 1u + 100u; ++present)
+				if (IsRealFramePresentForAntiLag(true, generated, present))
+				{
+					++(present <= generated + 1u ? inBatch : after);
+					if (present > generated + 1u && first == 0u)
+						first = present;
+				}
+			CHECK(inBatch == 1u);
+			CHECK(first == 2u * (generated + 1u) + 1u); // a whole batch's worth of presents without a batch
+			CHECK(after == 100u - (generated + 1u));    // and from there on every one
+		}
 
 		// D3D12->Vulkan WMMA context-init failure backoff & ResetContext preservation (FH6 menu toggle storm)
 		CHECK(!CanRetryFailedWmmaContext(1u, 0ull, true));       // same settings, <10s cooldown -> skip
@@ -12260,6 +12276,28 @@ int main()
 			for (const char* name : VulkanPolicy::kModeShaderNames) of += VulkanPolicy::TurnsFor(turned, name);
 			for (const char* name : VulkanPolicy::kModel16ShaderNames) of += VulkanPolicy::TurnsFor(turned, name);
 			CHECK(of == 1);
+		}
+		// Sharper motion's for AMD's Windows driver: one for each of its compositions and for nothing else, by columns or not
+		{
+			std::array<int, VulkanPolicy::kStraightShaders> uses{};
+			const auto look = [&](const char* const* names, uint32_t count) {
+				for (uint32_t i = 0; i < count; ++i)
+				{
+					const std::string_view name = names[i];
+					const uint32_t k = VulkanPolicy::StraightFor(name);
+					CHECK((k < VulkanPolicy::kStraightShaders) == (name.substr(0u, 10u) == "DeltaSharp"));
+					if (k < VulkanPolicy::kStraightShaders)
+						++uses[k];
+				}
+			};
+			look(VulkanPolicy::kOpticalShaderNames, 8u);
+			look(VulkanPolicy::kSharpHudShaderNames, VulkanPolicy::kSharpHudShaders);
+			look(VulkanPolicy::kModeShaderNames, VulkanPolicy::kModeShaders);
+			look(VulkanPolicy::kModel16ShaderNames, VulkanPolicy::kModel16Shaders);
+			for (uint32_t k = 0u; k < VulkanPolicy::kStraightShaders; ++k)
+				CHECK(uses[k] == (k < 4u ? 2 : 1));
+			const auto is = [](const char* name) { return std::string_view(VulkanPolicy::kStraightShaderNames[VulkanPolicy::StraightFor(name)]); };
+			CHECK(is("DeltaSharpColumnsHud") == "DeltaSharpQuadsHudStraight" && is("DeltaSharpFull") == "DeltaSharpFullStraight" && is("DeltaSharpQuads16List") == "DeltaSharpQuads16ListStraight");
 		}
 		// And what Cleaner UI's tiles are composed with has one, with a picture of its own as well: beside the warp they'd be off by the turn
 		for (const char* name : { "DeltaQuadsList", "DeltaQuadsMade", "DeltaQuads16List", "DeltaQuads16Made", "DeltaComposeQuads", "DeltaQuads16",

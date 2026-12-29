@@ -54,7 +54,7 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - There is more delay than with the dll in the game: the picture comes when Windows has composed it.
 - The game can't be slowed down from there. Limit it in the game to half the display's rate for 2x, a third for 3x. When it shows much more than the
   display has room for, only every second or third picture is taken.
-- `SceneData`, `SuperResolution`, `LowLatency`, `EaseOff` and `EvenPictures` need the dll in the game. HDR works when it is on in Windows.
+- `SceneData`, `SuperResolution`, `LowLatency`, `EaseOff`, `LimitAtStart` and `EvenPictures` need the dll in the game. HDR works when it is on in Windows.
 - It works for 32 and 64-bit games of any API. A game that runs as administrator needs `XeMFG-Host.exe` started as administrator, too.
 - Whether an online game's anti-cheat minds a window over it is up to that game. Nobody has asked them: don't use it there.
 
@@ -95,6 +95,17 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   that brought the stutter back. A full card alone changes nothing, and if two steps don't help, the game has all of its pictures again. In made-up
   games with a picture in 15 that takes 60 % longer, late pictures went from 6.6 to 0.6 in 100 for 5 % fewer pictures; a game that waits for every
   single picture has nothing from it. Off by default, untried in a game, and not from outside the game.
+- `LimitAtStart=1` (in the menu: **Slow the game down before a picture, not after it**) is about where a game that is slowed down for
+  `LimitToDisplay` or `EaseOff` waits. Without it it waits with a finished picture, and what the player did waits in it. With it the game begins
+  each picture just so long before it is due as it needs for one, and 1.5 ms are left. In made-up games, from the input to the picture: 25 ms
+  became 11 with a limit of 40 for a game that needs 8 ms and the graphics card another 8, 50 became 35 where the game thinks and draws on two
+  threads, 33 became 16 with a limit of 30. The pictures come as evenly as before. A single picture that takes 30 ms longer is 15 ms later than it
+  was, as nothing is left to hide it. Off by default, untried in a game, and not from outside the game. After xiaohu-launcher's `reflex/start.rs`
+  (GPL-3.0).
+- `OutsideGpuPriority=1` is only for `XeMFG-Host.exe` started by itself: it asks Windows for the high priority class on the graphics card, so that
+  its frames are ready in time when the game fills the card. The game loses a little for it. Windows gives it only to a program started as an
+  administrator; else nothing changes, and `XeMFG-Outside.log` says so. Off by default. What it does for the frames isn't measured yet: a software
+  renderer has no such scheduler, so that takes a real card.
 - `CopyAhead=1` (in the menu: **Get every frame ready before its moment**) copies a frame into the display's buffer 1 to 6 ms before its moment,
   by how long that took lately, and only hands it over at it. The frames come more evenly then. With Frame Warp a frame is turned by the mouse at
   the last moment, so it isn't done there.
