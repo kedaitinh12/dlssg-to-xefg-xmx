@@ -33,6 +33,9 @@ public:
 	};
 	// The list has other descriptor heaps afterwards
 	Output Record(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Input& in) noexcept;
+	// Into each frame that is generated between the last two, while a panel slides: a thin mark that stays where it is, a crosshair above all, is in both of
+	// them, and XeFG tears it then. frame: in UNORDERED_ACCESS before and after, time: where it is between them. The list has other descriptor heaps afterwards
+	void Stamp(ID3D12GraphicsCommandList* list, ID3D12Resource* frame, float time) noexcept;
 	void Reset() noexcept;
 
 	// For the menu and the log
@@ -43,10 +46,12 @@ public:
 
 private:
 	template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
-	static constexpr uint32_t kPasses = 5u, kSets = 16u, kViews = 6u, kMade = 4u; // made for two pairs, which the GPU may still be reading
+	static constexpr uint32_t kPasses = 6u, kSets = 32u, kViews = 7u, kMade = 4u; // made for two pairs, which the GPU may still be reading
 
 	bool EnsurePasses();
 	bool EnsureBuffers(uint32_t width, uint32_t height);
+	D3D12_GPU_DESCRIPTOR_HANDLE Views(const Input& in, DXGI_FORMAT shown, DXGI_FORMAT vectors, DXGI_FORMAT depth, ID3D12Resource* madeVectors, DXGI_FORMAT madeFormat,
+		ID3D12Resource* madeDepth, ID3D12Resource* frame) noexcept;
 	bool EnsureTexture(ComPtr<ID3D12Resource>& texture, ID3D12Resource* like, DXGI_FORMAT format);
 
 	ComPtr<ID3D12Device> device_;
@@ -59,6 +64,8 @@ private:
 	HRESULT badResult_ = S_OK;
 	ComPtr<ID3D12Resource> words_, back_; // what the passes tell each other, and the ways that they found, for the CPU
 	const volatile uint32_t* found_ = nullptr; // back_, mapped
+	Input last_;                               // what Record was given, for Stamp
+	DXGI_FORMAT lastViews_[3]{};               // and how the passes see it: the frames, the vectors, the depth
 	ComPtr<ID3D12Resource> vectors_[kMade], depths_[kMade];
 
 	static std::atomic<uint64_t> frames;

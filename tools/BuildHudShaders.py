@@ -77,6 +77,7 @@ SHADER_TABLE: tuple[ShaderSpec, ...] = (
     ShaderSpec("src/HudPanels.cpp", "kHudPanelsHlsl", "SlideMatchCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     ShaderSpec("src/HudPanels.cpp", "kHudPanelsHlsl", "SlideJoinCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     ShaderSpec("src/HudPanels.cpp", "kHudPanelsHlsl", "SlideWriteCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
+    ShaderSpec("src/HudPanels.cpp", "kHudPanelsHlsl", "SlideStampCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     # src/rr/RrShaders.h, used by src/rr/RayReconstruction.cpp
     ShaderSpec("src/rr/RrShaders.h", "kRrPrepareHlsl", "PrepareCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     ShaderSpec("src/rr/RrShaders.h", "kRrComposeHlsl", "ComposeCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
