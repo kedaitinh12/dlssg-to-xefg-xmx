@@ -11,6 +11,7 @@ on:
       - 'src/warp/**'
       - 'src/ssgi/**'
       - 'src/host/HostHold*'
+      - 'src/MfgPort/Kernel*'
       - 'src/WarpProbePolicy.h'
       - 'tests/standalone/**'
       - 'third_party/optical_f5low/**'
