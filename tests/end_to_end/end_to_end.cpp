@@ -189,6 +189,7 @@ int main(int argc, char** argv)
 		else if (a == "-names") scene.names = true;
 		else if (a == "-shadow") scene.shadow = true;
 		else if (a == "-scope") scene.scope = true;
+		else if (a == "-icons") scene.scope = scene.icons = true;
 		else if (a == "-pan") { if (std::sscanf(next(), "%lf,%lf", &scene.pan[0], &scene.pan[1]) != 2) return 2; }
 		else if (a == "-disc") { own = true; if (std::sscanf(next(), "%lf,%lf", &scene.disc[0], &scene.disc[1]) != 2) return 2; }
 		else if (a == "-slide") { if (std::sscanf(next(), "%lf,%lf", &scene.slide[0], &scene.slide[1]) != 2) return 2; }

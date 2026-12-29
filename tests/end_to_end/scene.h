@@ -18,7 +18,7 @@ struct Scene
 	double slide[2] = { 0.0, 0.0 }; // how far the two panels go with each frame of the game's, for twelve of them, and then back again
 	bool told = false; // the motion vectors and the depth know of the panels
 	bool untold = false; // the motion vectors have the scene's where the disc is
-	bool names = false, colors = false, alpha = false, shadow = false, scope = false;
+	bool names = false, colors = false, alpha = false, shadow = false, scope = false, icons = false;
 	double turn[2] = {}; // radians in a frame around the camera's axes to the right and down
 	float light = 1.0f;  // on the whole scene
 	int look = 0;        // which scene it is, for a cut from one to another
@@ -106,10 +106,12 @@ struct Scene
 		return ((letter >> 9u) >> (nx % 8 / 2 + ny / 2 * 3)) & 1u;
 	}
 	static double Away(double t) { const double in = t - 24.0 * std::floor(t / 24.0); return in < 12.0 ? in : 24.0 - in; }
-	// The lines of a scope, which a game draws in its picture without the interface as well: a ring, and two lines through it
+	// The lines of a scope, which a game draws in its picture without the interface as well: a ring, and two lines through it. Or icons there, which are wide
 	bool Scope(double x, double y) const
 	{
 		const double dx = x - W * 0.5, dy = y - H * 0.5, r = std::hypot(dx, dy), all = H * 0.4;
+		if (icons)
+			return std::hypot(x - W * 0.35, y - H * 0.38) < 16.0 || (std::abs(x - W * 0.6) < 15.0 && std::abs(y - H * 0.3) < 15.0) || (std::abs(x - W * 0.55) < 35.0 && std::abs(y - H * 0.62) < 4.5);
 		return scope && r < all + 1.5 && (r >= all - 1.5 || std::abs(dx) < 1.0 || std::abs(dy) < 1.0);
 	}
 	// From where a pixel is to where it would be if the panel stood still. way: -1 for the translucent one, which goes the other way

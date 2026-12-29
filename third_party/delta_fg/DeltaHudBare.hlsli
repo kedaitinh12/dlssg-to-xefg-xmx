@@ -304,7 +304,7 @@ float knownOf(uint warp, float2 at, float3 seen, PICTURE other, float3 scene)
 }
 
 // Whether there's more of it around a place, as of something wide, an icon
-bool isWide(float2 at)
+uint wideAt(float2 at)
 {
     uint wide = 0u;
     [unroll] for (int i = 0; i < 4; ++i)
@@ -313,7 +313,7 @@ bool isWide(float2 at)
         const uint have = listsRead.Load(drawnAt(p >> 4) * 4u);
         wide += ((have & squareBit(p.x, p.y)) != 0u && isDrawn(have)) ? 1u : 0u;
     }
-    return wide >= 2u;
+    return wide;
 }
 
 // What is next to a place in one of the pictures, for a line: without the farthest ones, as the line itself
@@ -439,12 +439,14 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
     {
         float unknown = BARE_LINEAR(0.1f, 0.05f, left);
         float3 fill = own; // what is next to it where XeFG's warp of the most weight found it
+        bool wide = false;
         [branch] if (some)
         {
             const bool first = max(share.x, share.z) > max(share.y, share.w);
             const float2 at = first ? (share.x > share.z ? moved.xy : flow.xy) : (share.y > share.w ? moved.zw : flow.zw);
             // Next to something wide there's only more of it: then it's as XeFG makes it
-            [branch] if ((TRIAL & 2) != 0 || !isWide(at))
+            wide = (TRIAL & 2) != 0 ? false : wideAt(at) >= ((TRIAL & 16) != 0 ? 3u : (TRIAL & 64) != 0 ? 4u : 2u);
+            [branch] if (!wide)
             {
                 [branch] if (first)
                     fill = besideOf(PICTURE_A, at);
@@ -457,7 +459,7 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
         if (some)
             unknown = max(unknown, BARE_LINEAR(1.5f, 2.0f, most(abs(scene - fill)) / (most(abs(own - fill)) + 0.02f)));
         scene = lerp(scene, fill, unknown);
-        if (!here && (TRIAL & 4) == 0)
+        if (!here && (TRIAL & 4) == 0 && ((TRIAL & 32) == 0 || wide))
             scene = lerp(scene, BLEND(hereA, hereB, w[3]), unmovedOf(hereA, hereB, sceneA, sceneB, w));
     }
     else

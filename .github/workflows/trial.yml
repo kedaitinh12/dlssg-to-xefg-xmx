@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        trial: [1, 2, 4, 9, 3, 5, 7]
+        trial: [0, 6, 20, 48, 16, 32, 68, 7]
     steps:
       - uses: actions/checkout@v5
       - name: The variant
@@ -69,5 +69,8 @@ jobs:
             Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-parts"))
             Run "A scope, a fast turn" ($byPicture + ("-scope", "-pan", "40,10", "-before", "30", "-parts"))
             Run "A scope, Sharper motion, 4x" ($byPicture + $sharp + ("-scope", "-pan", "24,-6", "-before", "30", "-frames", "3", "-parts"))
+            Run "Icons" ($byPicture + ("-scope", "-icons", "-pan", "16,4", "-before", "30", "-parts"))
+            Run "Icons, a fast turn" ($byPicture + ("-scope", "-icons", "-pan", "40,10", "-before", "30", "-parts"))
+            Run "Icons, Sharper motion, 4x" ($byPicture + $sharp + ("-scope", "-icons", "-pan", "24,-6", "-before", "30", "-frames", "3", "-parts"))
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts"))
           exit 0
