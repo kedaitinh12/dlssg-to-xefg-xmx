@@ -2657,6 +2657,16 @@ static const Program& OfTurns(const Program& program, bool turns) noexcept
     return turns && program.turned ? *program.turned : program;
 }
 
+// XEFG_SHARP_STRAIGHT=1 has them with every driver, for the tests, and 0 has none, to compare
+bool Device::SharperMotionStraight() const noexcept
+{
+    static const int env = [] {
+        wchar_t text[4]{};
+        return GetEnvironmentVariableW(L"XEFG_SHARP_STRAIGHT", text, 4u) == 1u && (text[0] == L'0' || text[0] == L'1') ? text[0] - L'0' : -1;
+    }();
+    return env >= 0 ? env == 1 : driverId_ == VulkanPolicy::kDriverAmdProprietary;
+}
+
 // What goes in place of one of XeFG's warps. Every mode has the motion map, the same warp by it and the splat by columns; only the first
 // one also goes without the map. Model 16's have a warp of their own, which goes by a map of the optical flow as well, and no columns
 void Device::CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSignature, const VulkanPolicy::OpticalMode& mode)
@@ -2772,13 +2782,15 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
     size_t most = 0;
     for (const auto& prog : optSet.sharpHudShaders) most = std::max(most, prog.bindings.size());
     if (maxPushDescriptors_ < most) return off("push_descriptors");
-    const bool model16 = variants.mode.model16;
+    const bool model16 = variants.mode.model16, straight = SharperMotionStraight();
     bool byImage = wantHud;
     const auto create = [&](uint32_t i) {
         const uint32_t own = model16 ? VulkanPolicy::Model16ShaderFor(i) : VulkanPolicy::kModel16Shaders;
         const Program& program = own < VulkanPolicy::kModel16Shaders ? optSet.model16Shaders[own] : optSet.sharpHudShaders[i];
         // Cleaner UI's passes write images of their own, which aren't of 10 bits: for them it's the same shader
-        if (CreateOpticalPipeline(OfTurns(program, variants.turns), variants.sharpHud[i], {}, variants.mode.packed && i <= VulkanPolicy::kQuadsReadsMade)) return true;
+        if (straight && program.straight
+                ? CreateOpticalPipeline(*program.straight, variants.sharpHud[i], {VulkanPolicy::ReadsColumns(i) ? 1u : 0u, variants.turns ? 1u : 0u}, variants.mode.packed)
+                : CreateOpticalPipeline(OfTurns(program, variants.turns), variants.sharpHud[i], {}, variants.mode.packed && i <= VulkanPolicy::kQuadsReadsMade)) return true;
         Log("sharp_hud: the driver refused %s", VulkanPolicy::kSharpHudShaderNames[i]);
         return false;
     };
@@ -2807,7 +2819,9 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
         for (uint32_t columns = 0; full && columns < 2u; ++columns)
             if (VulkanPolicy::NeedsModeShader(i, wantSharp, wantHud) && !(made && i == VulkanPolicy::kModeSharpFullHud))
                 full = maxPushDescriptors_ >= optSet.modeShaders[i].bindings.size() &&
-                    CreateOpticalPipeline(OfTurns(optSet.modeShaders[i], variants.turns), variants.sharpFull[i][columns], {columns}, variants.mode.packed);
+                    (straight && optSet.modeShaders[i].straight
+                        ? CreateOpticalPipeline(*optSet.modeShaders[i].straight, variants.sharpFull[i][columns], {columns, variants.turns ? 1u : 0u}, variants.mode.packed)
+                        : CreateOpticalPipeline(OfTurns(optSet.modeShaders[i], variants.turns), variants.sharpFull[i][columns], {columns}, variants.mode.packed));
     if (wantSharp && !full && !model16) Log("sharp_hud: none for motion vectors of the output's size");
     variants.sharpFullReady = full;
     variants.sharpReady = wantSharp;

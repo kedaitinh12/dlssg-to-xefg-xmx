@@ -482,6 +482,7 @@ jobs:
               Copy-Item (Join-Path $deltaSrc $optSpv) $deltaDst -Force
             }
             Copy-Item (Join-Path $deltaSrc "*Turn.spv") $deltaDst -Force
+            Copy-Item (Join-Path $deltaSrc "*Straight.spv") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "DeltaWarp4d0dee8a.dxil") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "manifest.json") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "LICENSE") $deltaDst -Force
@@ -1966,7 +1967,11 @@ jobs:
           }
           Part 4 {
             Run "Cleaner UI, long after a cut" ($quads + $cleaner + ("-before", "30", "-parts", "-better", "2.1,8.2,29.7"))
-            Run "Cleaner UI and Sharper motion" ($sharp + $cleaner + ("-better", "3.7,8.2,31.4"))
+            Run "Cleaner UI and Sharper motion" ($sharp + $cleaner + ("-save", "e2e\sharp.bin", "-better", "3.7,8.2,31.4"))
+            # The form for AMD's Windows driver makes the same picture
+            $env:XEFG_SHARP_STRAIGHT = "1"
+            Run "The same in the other form" ($sharp + $cleaner + ("-against", "e2e\sharp.bin", "-atmost", "1", "0.01"))
+            Remove-Item env:XEFG_SHARP_STRAIGHT
           }
           Part 5 {
             Run "Cleaner UI by a picture without the interface" ($byPicture + ("-better", "3.7,0.7,30.5"))
@@ -1983,7 +1988,11 @@ jobs:
             Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.2,1.2,25.3"))
             Run "DP4A" ($quads + ("-set", "NetworkPath=2", "-better", "4.6,9.6,34.9"))
             # A shadow that stands still: the fourth number is its edge
-            Run "A shadow that stands still" ($sharp + ("-set", "HudTierMode=5", "-set", "StillShadows=1", "-shadow", "-pan", "40,0", "-better", "7.4,22.5,24.0,23.5"))
+            $shadow = $sharp + ("-set", "HudTierMode=5", "-set", "StillShadows=1", "-shadow", "-pan", "40,0", "-better", "7.4,22.5,24.0,23.5")
+            Run "A shadow that stands still" ($shadow + ("-save", "e2e\shadow.bin"))
+            $env:XEFG_SHARP_STRAIGHT = "1"
+            Run "The same in the form for AMD's Windows driver" ($shadow + ("-against", "e2e\shadow.bin", "-atmost", "1", "0.01"))
+            Remove-Item env:XEFG_SHARP_STRAIGHT
           }
           Part 8 {
             Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "12.3,30.3,16.8"))

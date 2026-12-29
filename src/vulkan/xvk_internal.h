@@ -238,6 +238,7 @@ struct Program
     uint32_t pushConstantBytes = 0;
     bool isDeltaWarp = false;
     std::shared_ptr<const Program> turned; // the same along the camera's turn (VulkanPolicy::kTurnShaderNames)
+    std::shared_ptr<const Program> straight; // the same for AMD's Windows driver, the camera's turn included (VulkanPolicy::kStraightShaderNames)
 };
 // The embedded set (RCDATA): a program's SPIR-V is read and its SHA-256 verified on first use.
 class ProgramSet
@@ -1073,6 +1074,7 @@ public:
         sharperMotion_.store(on && right, std::memory_order_release);
     }
     bool SharperMotionIsRight(bool forced) const noexcept { return VulkanPolicy::SharperMotionIsRight(driverId_, forced); }
+    bool SharperMotionStraight() const noexcept; // its compositions are the ones for AMD's Windows driver
     bool IsSharperMotionOn() const noexcept
     {
         return sharperMotion_.load(std::memory_order_acquire) && !sharpSuspended_.load(std::memory_order_acquire) &&

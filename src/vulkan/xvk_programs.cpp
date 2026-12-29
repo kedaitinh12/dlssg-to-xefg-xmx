@@ -710,6 +710,17 @@ bool ProgramSet::LoadOpticalFromDisk(std::string& outReason)
             give(loadedSet.model16Shaders, VulkanPolicy::kModel16ShaderNames, VulkanPolicy::kModel16Shaders);
             loadedSet.turnsLoaded = true;
         }
+        std::array<Program, VulkanPolicy::kStraightShaders> straight{};
+        if (manifest.hasStraightShaders && optional(manifest.straightShaders, VulkanPolicy::kStraightShaders, straight.data())) {
+            const auto give = [&](Program* programs, const char* const* names, uint32_t count) {
+                for (uint32_t i = 0; i < count; ++i)
+                    if (const uint32_t k = VulkanPolicy::StraightFor(names[i]); k < VulkanPolicy::kStraightShaders)
+                        programs[i].straight = std::make_shared<const Program>(straight[k]);
+            };
+            give(loadedSet.sharpHudShaders, VulkanPolicy::kSharpHudShaderNames, VulkanPolicy::kSharpHudShaders);
+            give(loadedSet.modeShaders, VulkanPolicy::kModeShaderNames, VulkanPolicy::kModeShaders);
+            give(loadedSet.model16Shaders, VulkanPolicy::kModel16ShaderNames, VulkanPolicy::kModel16Shaders);
+        }
 
         loadedSet.loaded = true;
         {

@@ -12255,6 +12255,28 @@ int main()
 			for (const char* name : VulkanPolicy::kModel16ShaderNames) of += VulkanPolicy::TurnsFor(turned, name);
 			CHECK(of == 1);
 		}
+		// Sharper motion's for AMD's Windows driver: one for each of its compositions and for nothing else, by columns or not
+		{
+			std::array<int, VulkanPolicy::kStraightShaders> uses{};
+			const auto look = [&](const char* const* names, uint32_t count) {
+				for (uint32_t i = 0; i < count; ++i)
+				{
+					const std::string_view name = names[i];
+					const uint32_t k = VulkanPolicy::StraightFor(name);
+					CHECK((k < VulkanPolicy::kStraightShaders) == (name.substr(0u, 10u) == "DeltaSharp"));
+					if (k < VulkanPolicy::kStraightShaders)
+						++uses[k];
+				}
+			};
+			look(VulkanPolicy::kOpticalShaderNames, 8u);
+			look(VulkanPolicy::kSharpHudShaderNames, VulkanPolicy::kSharpHudShaders);
+			look(VulkanPolicy::kModeShaderNames, VulkanPolicy::kModeShaders);
+			look(VulkanPolicy::kModel16ShaderNames, VulkanPolicy::kModel16Shaders);
+			for (uint32_t k = 0u; k < VulkanPolicy::kStraightShaders; ++k)
+				CHECK(uses[k] == (k < 4u ? 2 : 1));
+			const auto is = [](const char* name) { return std::string_view(VulkanPolicy::kStraightShaderNames[VulkanPolicy::StraightFor(name)]); };
+			CHECK(is("DeltaSharpColumnsHud") == "DeltaSharpQuadsHudStraight" && is("DeltaSharpFull") == "DeltaSharpFullStraight" && is("DeltaSharpQuads16List") == "DeltaSharpQuads16ListStraight");
+		}
 		// And what Cleaner UI's tiles are composed with has one, with a picture of its own as well: beside the warp they'd be off by the turn
 		for (const char* name : { "DeltaQuadsList", "DeltaQuadsMade", "DeltaQuads16List", "DeltaQuads16Made", "DeltaComposeQuads", "DeltaQuads16",
 				"DeltaQuadsDrawn", "DeltaQuadsMarks", "DeltaQuads16Drawn", "DeltaQuads16Marks",
