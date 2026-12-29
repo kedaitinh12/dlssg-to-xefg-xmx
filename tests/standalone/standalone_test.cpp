@@ -1799,6 +1799,8 @@ int main(int argc, char** argv)
 		std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", median, period);
 		const char* const kind = camera ? "what moves by itself is searched for" : "motion is the game's";
 		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), kind) >= 1u; }) && anew(); }, [&](int pictures) { return play(pictures, nullptr); }, camera);
+		if (!camera)
+			Check("the log says how many pictures had the game's motion vectors", until(60000.0, [&] { return Count(Text(hostLog), "had the game's motion vectors and depth") >= 1u; }));
 		if (api == "d3d12queues" || camera)
 			return finish();
 #ifdef VULKAN_GAME
