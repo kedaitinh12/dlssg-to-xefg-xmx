@@ -99,7 +99,8 @@ static const uint LayerTiles = 2u;
 static const uint TrialTiles = 3u;
 static const uint DrawnTiles = 4u; // with what the game draws in both pictures (DeltaHudDrawn.hlsl), next to interface
 static const uint MarkTiles  = 5u; // and without any
-static const uint HudListsAll   = 6u;
+static const uint ReadTiles  = 6u; // without interface, but reading from ones with it: takes about half of what the ones with it do
+static const uint HudListsAll   = 7u;
 static const uint HudListRow    = 64u;
 static const uint HudListHeader = 4u * HudListsAll;
 // With a tile's stamp: interface over what moves, and remembered over what doesn't
@@ -108,7 +109,7 @@ static const uint HudHeld = 256u;
 // With a tile. HudHold: in TrialTiles, that nothing of it changes, and in LayerTiles, that a light goes over it. HudMoves: that the
 // interface itself moves there, as a map that scrolls
 // In the compositions with BARE, HudHold: that only one of the two frames has interface there, and HudMoves: that what changes stays where
-// it is, and doesn't go with the scene. HudBlurs: that the interface doesn't let through any of the scene's detail (DeltaHudBare.hlsl)
+// it is, and doesn't go with the scene. In ReadTiles, HudHold: that not all of the tile was looked at. HudBlurs: that the interface doesn't let through any of the scene's detail (DeltaHudBare.hlsl)
 static const uint HudHold = 0x80000000u;
 static const uint HudMoves = 0x8000u;
 static const uint HudBlurs = 0x4000u;

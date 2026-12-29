@@ -3580,7 +3580,7 @@
       "dxil_file": "D12HudResetLists.dxil",
       "dxil_sha256": "",
       "bytes": 0,
-      "local_size": "24x1x1",
+      "local_size": "28x1x1",
       "layout": "hud_reset",
       "source": "DeltaHudResetLists.hlsl",
       "source_commit": "build71",
@@ -3874,6 +3874,21 @@
       ],
       "dxc_version": "v1.10.2611"
     },
+    "D12ComposeQuadsReads": {
+      "dxil_file": "D12ComposeQuadsReads.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose",
+      "source": "DeltaCompositionQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "BARE",
+        "READS",
+        "LIST=6"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
     "D12HudDrawn": {
       "dxil_file": "D12HudDrawn.dxil",
       "dxil_sha256": "",
@@ -3954,6 +3969,22 @@
         "BARE",
         "MADE",
         "LIST=2"
+      ],
+      "dxc_version": "v1.10.2611"
+    },
+    "D12ComposeQuadsReadsMade": {
+      "dxil_file": "D12ComposeQuadsReadsMade.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "8x8x1",
+      "layout": "hud_compose",
+      "source": "DeltaCompositionQuads.hlsl",
+      "source_commit": "build80",
+      "defines": [
+        "BARE",
+        "MADE",
+        "READS",
+        "LIST=6"
       ],
       "dxc_version": "v1.10.2611"
     },

@@ -182,6 +182,7 @@ namespace
 		std::vector<uint8_t> composeQuadsSway;
 		std::vector<uint8_t> composeQuadsDrawn;
 		std::vector<uint8_t> composeQuadsMarks;
+		std::vector<uint8_t> composeQuadsReads;
 		bool tier4BareValid = false;
 
 		// By pictures without interface that are made here, where the game gives none. Without them, by the copies of the interface
@@ -190,6 +191,7 @@ namespace
 		std::vector<uint8_t> hudMadeOlder;
 		std::vector<uint8_t> hudBareMade;
 		std::vector<uint8_t> composeQuadsMade;
+		std::vector<uint8_t> composeQuadsReadsMade;
 		bool tier4MadeValid = false;
 
 		// DX-W: four of the compositions in waves of 32 (each one optional, empty if it's missing)
@@ -287,9 +289,9 @@ namespace
 		ComPtr<ID3D12PipelineState> psoComposeQuadsLayer;
 		ComPtr<ID3D12PipelineState> psoSharpQuadsList;
 		ComPtr<ID3D12PipelineState> psoSharpQuadsHud;
-		struct BarePsos { ComPtr<ID3D12PipelineState> bare, drawn, coarse, fine, spread, tiles, compose, composeSway, composeDrawn, composeMarks; } psoBare;
+		struct BarePsos { ComPtr<ID3D12PipelineState> bare, drawn, coarse, fine, spread, tiles, compose, composeSway, composeDrawn, composeMarks, composeReads; } psoBare;
 		std::atomic<bool> tier4BarePsosReady{false};
-		struct MadePsos { ComPtr<ID3D12PipelineState> raw, made, older, bare, compose; } psoMade; // with psoBare's tiles
+		struct MadePsos { ComPtr<ID3D12PipelineState> raw, made, older, bare, compose, composeReads; } psoMade; // with psoBare's tiles
 		std::atomic<bool> tier4MadePsosReady{false};
 		std::atomic<bool> tier4F1PsosReady{false};
 		std::atomic<bool> tier4F2PsosReady{false};
@@ -772,16 +774,18 @@ namespace
 		const bool b7 = loadOne("D12HudDrawn", "D12HudDrawn.dxil", out.hudDrawn);
 		const bool b8 = loadOne("D12ComposeQuadsDrawn", "D12ComposeQuadsDrawn.dxil", out.composeQuadsDrawn);
 		const bool b9 = loadOne("D12ComposeQuadsMarks", "D12ComposeQuadsMarks.dxil", out.composeQuadsMarks);
+		const bool b10 = loadOne("D12ComposeQuadsReads", "D12ComposeQuadsReads.dxil", out.composeQuadsReads);
 		const bool m0 = loadOne("D12HudMadeRaw", "D12HudMadeRaw.dxil", out.hudMadeRaw);
 		const bool m1 = loadOne("D12HudMade", "D12HudMade.dxil", out.hudMade);
 		const bool m2 = loadOne("D12HudMadeOlder", "D12HudMadeOlder.dxil", out.hudMadeOlder);
 		const bool m3 = loadOne("D12HudBareMade", "D12HudBareMade.dxil", out.hudBareMade);
 		const bool m4 = loadOne("D12ComposeQuadsMade", "D12ComposeQuadsMade.dxil", out.composeQuadsMade);
+		const bool m5 = loadOne("D12ComposeQuadsReadsMade", "D12ComposeQuadsReadsMade.dxil", out.composeQuadsReadsMade);
 		out.tier4F1Valid = t0 && t1 && t2 && t3 && t4 && t5;
 		out.tier4SharpValid = out.tier4F1Valid && t6 && t7;
 		out.tier4F2Valid = out.tier4F1Valid && f2a && f2b && f2c && f2d;
-		out.tier4BareValid = out.tier4F1Valid && b0 && b1 && b2 && b3 && b4 && b5 && b6 && b7 && b8 && b9;
-		out.tier4MadeValid = out.tier4F2Valid && out.tier4BareValid && m0 && m1 && m2 && m3 && m4;
+		out.tier4BareValid = out.tier4F1Valid && b0 && b1 && b2 && b3 && b4 && b5 && b6 && b7 && b8 && b9 && b10;
+		out.tier4MadeValid = out.tier4F2Valid && out.tier4BareValid && m0 && m1 && m2 && m3 && m4 && m5;
 
 		// DX-W, read when they are wanted
 		if (wave32)
@@ -1205,7 +1209,8 @@ namespace
 			         createPso("D12ComposeQuadsSway", gRt.blobs.composeQuadsSway, pBare.composeSway) &&
 			         createPso("D12HudDrawn", gRt.blobs.hudDrawn, pBare.drawn) &&
 			         createPso("D12ComposeQuadsDrawn", gRt.blobs.composeQuadsDrawn, pBare.composeDrawn) &&
-			         createPso("D12ComposeQuadsMarks", gRt.blobs.composeQuadsMarks, pBare.composeMarks);
+			         createPso("D12ComposeQuadsMarks", gRt.blobs.composeQuadsMarks, pBare.composeMarks) &&
+			         createPso("D12ComposeQuadsReads", gRt.blobs.composeQuadsReads, pBare.composeReads);
 		}
 		if (f2Ok && bareOk && gRt.blobs.tier4MadeValid)
 		{
@@ -1213,7 +1218,8 @@ namespace
 			         createPso("D12HudMade", gRt.blobs.hudMade, pMade.made) &&
 			         createPso("D12HudMadeOlder", gRt.blobs.hudMadeOlder, pMade.older) &&
 			         createPso("D12HudBareMade", gRt.blobs.hudBareMade, pMade.bare) &&
-			         createPso("D12ComposeQuadsMade", gRt.blobs.composeQuadsMade, pMade.compose);
+			         createPso("D12ComposeQuadsMade", gRt.blobs.composeQuadsMade, pMade.compose) &&
+			         createPso("D12ComposeQuadsReadsMade", gRt.blobs.composeQuadsReadsMade, pMade.composeReads);
 		}
 		// DX-W, after the ones they stand in for: one that can't be made changes nothing else
 		if (gRt.composeWave32 && sharpOk && !gRt.blobs.sharpQuadsListW32.empty() && !gRt.blobs.sharpQuadsHudW32.empty())
@@ -3862,6 +3868,9 @@ bool OnDispatch(
 				const bool tells = byMade || (gRt.armedAlpha && gRt.tier4MadePsosReady.load(std::memory_order_acquire));
 				cb.setPso(list, tells ? gRt.psoMade.compose.Get() : gRt.psoBare.compose.Get());
 				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, lists, 32u, nullptr, 0u);
+				// The ones without interface that read from those
+				cb.setPso(list, tells ? gRt.psoMade.composeReads.Get() : gRt.psoBare.composeReads.Get());
+				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, lists, VulkanPolicy::DeltaHudListAt(VulkanPolicy::kHudListReads), nullptr, 0u);
 				if (byPicture && !gRt.armedAlpha)
 				{
 					// The ones with what the game draws in both of its pictures, next to interface and without any

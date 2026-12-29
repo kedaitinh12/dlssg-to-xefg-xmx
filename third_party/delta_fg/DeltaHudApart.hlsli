@@ -300,5 +300,7 @@ bool drawnIn(float2 from, float2 to)
 
 // In the tiles' picture, for one with some of it and without interface
 static const float HudDrawn = 0.3f;
+// And without anything in the part of it that was looked at
+static const float HudUnlooked = 0.02f;
 
 #endif // DELTA_HUD_APART_HLSLI

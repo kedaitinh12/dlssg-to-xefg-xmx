@@ -11381,7 +11381,7 @@ int main()
 				name.erase(name.find("16"), 2u);
 				CHECK(name == kSharpHudShaderNames[i]);
 			}
-			CHECK(ofModel16 == 14u);
+			CHECK(ofModel16 == 16u);
 		}
 
 		// 6c. Which of XeFG's programs each mode is, and which of them a context asks for
@@ -11514,11 +11514,11 @@ int main()
 					};
 					// The splat is a buffer that only Sharper motion's read; the output is an image; the lists are a buffer
 					CHECK(has(18u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i <= kSharpColumnsHud));
-					if (i <= kQuadsMade)
+					if (i <= kQuadsReadsMade)
 						CHECK(has(64u, VulkanDp4aPolicy::DescriptorType::StorageImage) && has(192u, VulkanDp4aPolicy::DescriptorType::Sampler));
 					CHECK(has(32u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i >= kSharpQuadsList && i != kHudMadeRaw)); // which only copies
 					// The compositions by the game's pictures without interface read both of them, and the one for an interface that moves how far it went
-					if (i == kQuadsBare || i == kQuadsSway || i == kQuadsDrawn || i == kHudBare || i == kSwayFine || i == kQuadsMade || i == kHudBareMade)
+					if (i == kQuadsBare || i == kQuadsReads || i == kQuadsReadsMade || i == kQuadsSway || i == kQuadsDrawn || i == kHudBare || i == kSwayFine || i == kQuadsMade || i == kHudBareMade)
 						CHECK(has(3u, VulkanDp4aPolicy::DescriptorType::SampledImage) && has(4u, VulkanDp4aPolicy::DescriptorType::SampledImage));
 					// Without interface they're as the shown ones, and what the game draws in both is looked for in the newer one alone
 					CHECK((i != kQuadsMarks && i != kHudDrawn) || (!has(3u, VulkanDp4aPolicy::DescriptorType::SampledImage) &&
@@ -11614,15 +11614,15 @@ int main()
 				CHECK(stamp != DeltaHudStamp(pair + 1u, false));
 			}
 
-			// The lists: six starts of 16 bytes, six lists of a tile each, a stamp for each tile
-			CHECK(DeltaHudListAt(kHudListPlain) == 0u && DeltaHudListAt(kHudListTrial) == 48u && DeltaHudListAt(kHudListMarks) == 80u);
+			// The lists: seven starts of 16 bytes, seven lists of a tile each, a stamp for each tile
+			CHECK(DeltaHudListAt(kHudListPlain) == 0u && DeltaHudListAt(kHudListTrial) == 48u && DeltaHudListAt(kHudListMarks) == 80u && DeltaHudListAt(kHudListReads) == 96u);
 			CHECK(kHudListStart[0] == 64u && kHudListStart[1] == 0u && kHudListStart[2] == 1u && kHudListStart[3] == 0u);
 			CHECK(DeltaHudGroups(2560u, 16u) == 160u && DeltaHudGroups(1080u, 16u) == 68u);
-			CHECK(DeltaHudListsBytes(2560u, 1440u) >= 96u + (160u * 90u * 6u + 160u * 90u) * 4u);
+			CHECK(DeltaHudListsBytes(2560u, 1440u) >= 112u + (160u * 90u * 7u + 160u * 90u) * 4u);
 			CHECK(DeltaHudListsBytes(1920u, 1080u) % 4u == 0u && DeltaHudListsBytes(1920u, 1080u) < 1u << 20u);
 			CHECK(OpticalComposeOwnInterface(4u) && !OpticalComposeOwnInterface(0u) && !OpticalComposeOwnInterface(1u) && !OpticalComposeOwnInterface(6u));
 			// What is counted about the game's picture without interface, where DeltaHudLists.glsl has it: tileAt(ListsAll + 1, 2 * tilesOf().x)
-			CHECK(DeltaHudCountsAt(2560u, 1440u) == (24u + 160u * 90u * 7u + 2u * 160u) * 4u);
+			CHECK(DeltaHudCountsAt(2560u, 1440u) == (28u + 160u * 90u * 8u + 2u * 160u) * 4u);
 			// And a word, three colors and six numbers for each tile (meanAt and throughAt there), the stamps of what is interface for sure,
 			// and for each tile what the game draws in both of its pictures, with two counts of them (drawnAt and drawnCountAt)
 			CHECK(DeltaHudListsBytes(2560u, 1440u) == DeltaHudCountsAt(2560u, 1440u) + (13u + 2u + 160u * 90u * 10u + 40u * 23u + 2u) * 4u);
@@ -11635,9 +11635,9 @@ int main()
 				instead += InsteadOfMade(i) ? 1u : 0u;
 				CHECK(IsMadeShader(i) == (name.find("Made") != name.npos) && !(IsMadeShader(i) && (IsBareShader(i) || InsteadOfMade(i))));
 				CHECK(IsBareShader(i) == (!IsMadeShader(i) && (name.find("Bare") != name.npos || name.find("Sway") != name.npos ||
-					name.find("Drawn") != name.npos || name.find("Marks") != name.npos)));
+					name.find("Drawn") != name.npos || name.find("Marks") != name.npos || name.find("Reads") != name.npos)));
 			}
-			CHECK(bare == 10u && made == 5u && instead == 5u);
+			CHECK(bare == 11u && made == 6u && instead == 5u);
 		}
 
 		// 10. UI label
@@ -12257,7 +12257,8 @@ int main()
 		}
 		// And what Cleaner UI's tiles are composed with has one, with a picture of its own as well: beside the warp they'd be off by the turn
 		for (const char* name : { "DeltaQuadsList", "DeltaQuadsMade", "DeltaQuads16List", "DeltaQuads16Made", "DeltaComposeQuads", "DeltaQuads16",
-				"DeltaQuadsDrawn", "DeltaQuadsMarks", "DeltaQuads16Drawn", "DeltaQuads16Marks" })
+				"DeltaQuadsDrawn", "DeltaQuadsMarks", "DeltaQuads16Drawn", "DeltaQuads16Marks",
+				"DeltaQuadsReads", "DeltaQuadsReadsMade", "DeltaQuads16Reads", "DeltaQuads16ReadsMade" })
 			CHECK(std::any_of(std::begin(VulkanPolicy::kTurnShaderNames), std::end(VulkanPolicy::kTurnShaderNames), [&](const char* turned) { return VulkanPolicy::TurnsFor(turned, name); }));
 		CHECK(!VulkanPolicy::TurnsFor("DeltaWarpMapHdrTurn", "DeltaWarpMap") && !VulkanPolicy::TurnsFor("DeltaWarpMap", "DeltaWarpMap"));
 	}

@@ -1719,14 +1719,16 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
             !addImage(pool, 4, hud_.layers[now], kLayer, false) || !addImage(pool, 13, hud_.masks[now], kTwo, false) || !addLists(pool, false))
             return false;
     }
-    // By the game's pictures, the mask's list are the tiles that interface goes through on its way, and the layer's the ones where it stays. The
-    // last two are the ones with what the game draws in both of its pictures
+    // By the game's pictures, the mask's list are the tiles that interface goes through on its way, and the layer's the ones where it stays, and
+    // the ones without any that read from those are apart. The last two are the ones with what the game draws in both of its pictures
     for (const auto [pipe, list] : {std::pair{&plain, uint32_t(kHudListPlain)},
                                     std::pair{hud_.byImage ? &variants.sharpHud[kQuadsSway] : &masked, uint32_t(kHudListMask)},
                                     std::pair{&variants.sharpHud[hud_.byImage ? kQuadsBare : byMade ? kQuadsMade : kQuadsLayer], uint32_t(kHudListLayer)},
+                                    std::pair{&variants.sharpHud[hud_.byImage ? kQuadsReads : kQuadsReadsMade], uint32_t(kHudListReads)},
                                     std::pair{&variants.sharpHud[kQuadsDrawn], uint32_t(kHudListDrawn)},
                                     std::pair{&variants.sharpHud[kQuadsMarks], uint32_t(kHudListMarks)}}) {
-        if ((byMade && list == kHudListMask) || (!hud_.byImage && list >= kHudListDrawn)) continue;
+        if (byMade && list == kHudListMask) continue;
+        if (!hud_.byImage && (list == kHudListReads ? !byMade : list >= kHudListDrawn)) continue;
         auto& c = passes.compositions[passes.composeCount++];
         if (!FillFrom(c, *pipe, pool)) return false;
         memcpy(c.push.data(), composition.push.data(), c.pushBytes);

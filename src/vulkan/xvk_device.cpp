@@ -2778,7 +2778,7 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
         const uint32_t own = model16 ? VulkanPolicy::Model16ShaderFor(i) : VulkanPolicy::kModel16Shaders;
         const Program& program = own < VulkanPolicy::kModel16Shaders ? optSet.model16Shaders[own] : optSet.sharpHudShaders[i];
         // Cleaner UI's passes write images of their own, which aren't of 10 bits: for them it's the same shader
-        if (CreateOpticalPipeline(OfTurns(program, variants.turns), variants.sharpHud[i], {}, variants.mode.packed && i <= VulkanPolicy::kQuadsMade)) return true;
+        if (CreateOpticalPipeline(OfTurns(program, variants.turns), variants.sharpHud[i], {}, variants.mode.packed && i <= VulkanPolicy::kQuadsReadsMade)) return true;
         Log("sharp_hud: the driver refused %s", VulkanPolicy::kSharpHudShaderNames[i]);
         return false;
     };

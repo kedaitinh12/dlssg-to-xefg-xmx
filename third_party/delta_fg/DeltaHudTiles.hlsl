@@ -279,8 +279,9 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
     // While it isn't known whether the picture is of use, nothing goes by it
     const bool cleaned = (some > 0.5f || swayed || drawn) && moves && byBare && (bare.y & 4u) != 0u && (!lost || stays);
-    addTile(listsWrite, limit.xy, cleaned ? (swayed ? MaskTiles : !drawn ? LayerTiles : some > 0.5f ? DrawnTiles : MarkTiles) : PlainTiles, tid.xy,
-        (stays ? HudMoves : 0u) | (has.x < 0.9f && has.y < 0.9f ? HudHold : 0u) | (blurs ? HudBlurs : 0u));
+    const uint list = !cleaned ? PlainTiles : swayed ? MaskTiles : drawn ? (some > 0.5f ? DrawnTiles : MarkTiles) : has.x > 0.5f ? LayerTiles : ReadTiles;
+    const bool hold = list == ReadTiles ? abs(has.x - HudUnlooked) < 0.01f : (has.x < 0.9f && has.y < 0.9f);
+    addTile(listsWrite, limit.xy, list, tid.xy, (stays ? HudMoves : 0u) | (hold ? HudHold : 0u) | (blurs ? HudBlurs : 0u));
 #else
     bool marked[2] = { false, false }; // [0]: by the tile's own place, [1]: by where it moves to
     [unroll] for (int i = 0; i < 22; ++i)

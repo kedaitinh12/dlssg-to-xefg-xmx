@@ -12,12 +12,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 3
       - run: |
           set -e
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends glslang-tools spirv-tools >/dev/null
-          git worktree add -q ../before HEAD~1
+          git worktree add -q ../before HEAD~2
           python3 - <<'PY'
           import json, sys
           from concurrent.futures import ThreadPoolExecutor

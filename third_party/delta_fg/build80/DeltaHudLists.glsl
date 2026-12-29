@@ -1,6 +1,7 @@
 // "Cleaner UI": the tiles of 16 x 16 pixels that each pass goes through, so that none does anything where there's nothing for it. A list
 // for each: the compositions of a generated frame, without interface, by the mask, by the layer, and with what the game
-// draws in both images, next to interface or without any (DeltaHudTiles.comp), and DeltaHudLayer.comp, once per pair (DeltaHudNear.comp). The includer declares pc with limit, the output's size, and Lists: a buffer of
+// draws in both images, next to interface or without any, and for the tiles without interface that read from ones with it, which takes
+// about half of what the ones with it do (DeltaHudTiles.comp), and DeltaHudLayer.comp, once per pair (DeltaHudNear.comp). The includer declares pc with limit, the output's size, and Lists: a buffer of
 // uints with, for each list, what an indirect dispatch takes, as rows of groups since there can be more than 65535 tiles, and how many
 // tiles it has. The dll leaves them at Row, 0, 1, 0 before they are written. Then the tiles of each list in turn, x | y << 16, and last a
 // uint for every tile: the stamp of the last pair whose mask (DeltaHud.comp) had anything in it, and two rows more that nobody writes. Then
@@ -13,12 +14,13 @@
 // be in between of them (DeltaHudTiles.comp). Then how much of the scene shows through, three uints for each tile,
 // twice. And last the stamp of the last pair that had something that only an interface can be (DeltaHud.comp), or 0: anywhere, and near each
 // square of 4 x 4 tiles
-const uint PlainTiles = 0u, MaskTiles = 1u, LayerTiles = 2u, TrialTiles = 3u, DrawnTiles = 4u, MarkTiles = 5u, ListsAll = 6u;
+const uint PlainTiles = 0u, MaskTiles = 1u, LayerTiles = 2u, TrialTiles = 3u, DrawnTiles = 4u, MarkTiles = 5u, ReadTiles = 6u, ListsAll = 7u;
 const uint Row = 64u, Header = 4u * ListsAll;
 const uint Seen = 512u, Held = 256u; // with a tile's stamp: interface over what moves, and remembered over what doesn't
 // With a tile. Hold: in TrialTiles, that nothing of it changes, and in LayerTiles, that a light goes over it. Moves: that the interface
 // itself moves there, as a map that scrolls. In the composition with BARE, Hold: that only one of the two frames has interface
 // there, and Moves: that what changes stays where it is, and doesn't go with the scene (DeltaHudTiles.comp).
+// In ReadTiles, Hold: that not all of the tile was looked at.
 // Blurs: that the interface doesn't let through any of the scene's detail (DeltaHudBare.comp)
 const uint Hold = 0x80000000u, Moves = 0x8000u, Blurs = 0x4000u;
 #define BarePair (pc.unused[0].x) // 0 or 2
@@ -31,6 +33,7 @@ const uint Hold = 0x80000000u, Moves = 0x8000u, Blurs = 0x4000u;
 #define BareFits(pair) (lists[pair] * 10u <= lists[(pair) + 1u] * 6u) // most of what moved in a pair is as in its image, by its two counts
 uvec2 tilesOf() { return (pc.limit.xy + 15u) / 16u; }
 const float Drawn = 0.3; // in the tiles' image, for one with some of what the game draws in both
+const float Unlooked = 0.02; // and without anything in the part of it that was looked at
 uint tileAt(uint list, uint place) { const uvec2 all = tilesOf(); return Header + all.x * all.y * list + place; }
 uint meanAt(uint which, ivec2 tile) { const ivec2 all = ivec2(tilesOf()); tile = clamp(tile, ivec2(0), all - 1); return BareTurn + 1u + uint((int(which) * all.y + tile.y) * all.x + tile.x); }
 // How much of what changes in the scene shows through the interface of each tile, for the two pairs by turns (DeltaHudBare.comp). Of its

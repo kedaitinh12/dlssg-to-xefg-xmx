@@ -11,7 +11,8 @@
 // alphas.
 //
 // DRAWN (v23, commit b10bec5): of the tiles that have what the game draws in both pictures over the scene, as the lines of a scope, or read
-// from ones with it (DeltaHudDrawn.hlsl). MARKS, with DRAWN: and have no interface.
+// from ones with it (DeltaHudDrawn.hlsl). MARKS, with DRAWN: and have no interface. READS (commit 5306bf9): of the ones without interface that read
+// from others with it.
 #ifndef DELTA_HUD_BARE_HLSLI
 #define DELTA_HUD_BARE_HLSLI
 
@@ -234,6 +235,9 @@ float3 sceneOf(float3 hereA, float3 hereB, float3 sceneA, float3 sceneB, float3 
     return lerp(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]), unmoved);
 }
 
+#ifdef READS
+static bool comes = false; // of the pixel, whether interface has come up in it since all of the tile was last looked at (DeltaHudBare.hlsl)
+#endif
 #ifdef DRAWN
 // Of what the game draws in both pictures and stays in its place, instead of the scene: the other frame has the same there
 #ifdef MARKS // where there's no interface both pictures are the same, and the shown ones have a sampler
@@ -381,7 +385,11 @@ float3 hudBare(Quad q, float2 place, float4 moved, float4 flow, float3 hereA, fl
     const float3 otherA = bareSampled(bareA, flow.xy);
     const float3 otherB = bareSampled(bareB, flow.zw);
 #endif
-#ifdef MARKS
+#ifdef READS
+    if (comes) // it's XeFG's to make until then
+        return own;
+#endif
+#if defined(MARKS) || defined(READS)
     const bool hasA = false;
     const bool hasB = false;
 #else

@@ -6,6 +6,7 @@
 // MADE, with BARE: where that picture is one of DeltaHudMade.hlsl's (v17) -> D12ComposeQuadsMade.dxil.
 // DRAWN, with BARE: of the ones that have what the game draws in both pictures over the scene, or read from ones with it (DeltaHudDrawn.hlsl,
 // v23) -> D12ComposeQuadsDrawn.dxil. MARKS, with DRAWN: of the ones with that and no interface -> D12ComposeQuadsMarks.dxil.
+// READS, with BARE: of the ones without interface that read from ones with it -> D12ComposeQuadsReads.dxil, and with MADE D12ComposeQuadsReadsMade.dxil.
 
 cbuffer ComposeQuadsParams : register(b0)
 {
@@ -174,6 +175,20 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     }
     EACH sA[i] = stillA.Load(int3(int2(PIXEL2_U(q, i) + source.zw), 0)).xyz;
     EACH sB[i] = stillB.Load(int3(int2(PIXEL2_U(q, i) + source.zw), 0)).xyz;
+#ifdef READS
+    uint come = 0u; // the pixels
+#ifndef MADE
+    [branch] if (light)
+    {
+        EACH
+        {
+            const int2 p = int2(PIXEL2_U(q, i) + source.zw);
+            if (apart(sA[i], bareAt(bareA, p)) || apart(sB[i], bareAt(bareB, p)))
+                come |= 1u << i;
+        }
+    }
+#endif
+#endif
     [branch]
     if (FLOW_MOVED)
     {
@@ -427,7 +442,10 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #else
 #ifdef BARE
     float3 hA[4], hB[4]; // the pictures without interface, unmoved
-#ifdef MADE
+#if defined(MARKS) || defined(READS) // as the shown ones
+    hA = sA;
+    hB = sB;
+#elif defined(MADE)
     float has[4];
     EACH
     {
@@ -437,14 +455,11 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         hB[i] = b.xyz;
         has[i] = min(a.w, b.w);
     }
-#elif defined(MARKS)
-    hA = sA;
-    hB = sB;
 #else
     EACH hA[i] = bareAt(bareA, int2(PIXEL2_U(q, i) + source.zw));
     EACH hB[i] = bareAt(bareB, int2(PIXEL2_U(q, i) + source.zw));
 #endif
-#ifdef MARKS
+#if defined(MARKS) || defined(READS)
     Quad quad = (Quad)0;
     quad.later = flowStep.w;
 #else
@@ -483,7 +498,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         const float2 p = PIXEL2_F(here, i);
         const float4 moved = float4(turned[i] + (flowStep.w / (1.0f - flowStep.w)) * v[i] * MOVE, turned[i] - MOVE * v[i]) * inverse;
         const float weights[5] = { w[0][i], w[1][i], w[2][i], w[3][i], w[4][i] };
-#ifdef MADE
+#ifdef READS
+        comes = ((come >> i) & 1u) != 0u;
+#elif defined(MADE)
         behindHas = has[i];
 #endif
 #ifdef SWAY

@@ -46,7 +46,7 @@ RWByteAddressBuffer tilesPrev  : register(u20); // of the pair before
 RWByteAddressBuffer tilesCurr  : register(u21); // x: with interface in either of the real frames, 0.8 in the newer one alone and 0.6 in the
                                                 // older one, y: in the newer one, 0.75 if it isn't as it was in the older one, 0.92 if a part
                                                 // shows in one alone, over a scene of its color in the other. x is 0.04 less for a panel that
-                                                // blurs the scene behind
+                                                // blurs the scene behind, and HudUnlooked without any, if not all of the tile was looked at
 RWByteAddressBuffer bareOlder  : register(u22); // the pictures without interface
 RWByteAddressBuffer bareNewer  : register(u23);
 
@@ -295,9 +295,11 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : 
     bool moves = follows && (bare.y & 1u) != 0u && now && (seen & 8u) != 0u;
 #ifdef MADE
     const float parts = 65472.0f;
+    const bool looked = true;
     const bool draws = false;
 #else
-    const float parts = full != 0u ? 65472.0f : 32736.0f;
+    const bool looked = full != 0u;
+    const float parts = looked ? 65472.0f : 32736.0f;
     if (!follows || (bare.y & 1u) == 0u)
         listsWrite.Store(drawnAt(tile) * 4u, 0u); // DeltaHudDrawn.hlsl goes after it with DeltaHudSway.hlsl
     // What the game draws in both pictures was found to stay there, whatever is taken for it in each frame
@@ -306,7 +308,7 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : 
 #endif
     listsWrite.Store(meanAt(bare.x / 2u, tile) * 4u, packMean(float3(uint3(redGreen & 0xFFFFu, redGreen >> 16u, blue)) / parts));
     const bool blurs = blursIt(tile, follows, now && last);
-    const float either = (now && last) ? 1.0f : now ? 0.8f : last ? 0.6f : draws ? HudDrawn : 0.0f;
+    const float either = (now && last) ? 1.0f : now ? 0.8f : last ? 0.6f : draws ? HudDrawn : looked ? 0.0f : HudUnlooked;
     const float newer = moves ? 0.75f : (follows && (seen & 264u) == 256u) ? 0.92f : now ? 1.0f : 0.0f;
     tilesCurr.Store((gid.y * tileDims.x + gid.x) * 4u, packUnorm2x8(float2(either - (blurs ? 0.04f : 0.0f), newer)));
 #ifdef MADE

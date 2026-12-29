@@ -4,6 +4,7 @@
 // XeFG, and so is the one that moves but with SWAY, which puts it where it is in between, for it to go at the rate of the generated
 // frames. The includer declares what DeltaCompositionQuads.comp does
 // MADE: by the images that DeltaHudMade.comp makes where the game gives none. How much is known of the scene is in their alphas
+// READS: of the tiles that have no interface, but read from others with it
 // DRAWN: with what the game draws in both images (DeltaHudDrawn.comp). MARKS: with only that and no interface, where both images are the same
 #ifdef MARKS
 #define bareA warpA
@@ -13,6 +14,9 @@ layout(set = 0, binding = 3) uniform texture2D bareA;
 layout(set = 0, binding = 4) uniform texture2D bareB;
 #endif
 #include "DeltaHudApart.glsl"
+#ifdef READS
+bool comes; // of the pixel, whether interface has come up in it since all of the tile was last looked at (DeltaHudBare.comp)
+#endif
 #define LINEAR(from, to, x) clamp(((x) - (from)) * (1.0 / ((to) - (from))), 0.0, 1.0)
 float most(vec3 v) { return max(max(v.x, v.y), v.z); }
 float least(vec3 v) { return min(min(v.x, v.y), v.z); }
@@ -220,10 +224,13 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     const vec4 share = vec4(w[1] * w[0], w[1] * (1.0 - w[0]), (1.0 - w[1]) * w[2], (1.0 - w[1]) * (1.0 - w[2])), used = share * clamp((known - 0.5) * 2.0, 0.0, 1.0);
     const float left = dot(used, vec4(1.0)); float unknown = LINEAR(0.1, 0.05, left);
 #endif
-#ifdef MARKS
+#if defined(MARKS) || defined(READS)
     const bool hasA = false, hasB = false;
 #else
     const bool hasA = apart(stillA, hereA), hasB = apart(stillB, hereB);
+#endif
+#ifdef READS
+    if (comes) return own; // it's XeFG's to make until then
 #endif
     if (!(
 #ifdef DRAWN

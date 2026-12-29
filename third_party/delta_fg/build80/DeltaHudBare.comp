@@ -21,7 +21,8 @@ layout(set = 0, binding = 14, rg8) uniform writeonly image2D tiles; // x: with i
                                                                     // newer one alone and 0.6 in the older one, y: in the newer one,
                                                                     // 0.75 if it isn't as it was in the older one, 0.92 if a part shows
                                                                     // in one alone, over a scene of its color in the other.
-                                                                    // x is 0.04 less for a panel that blurs the scene behind
+                                                                    // x is 0.04 less for a panel that blurs the scene behind, and
+                                                                    // Unlooked without any, if not all of the tile was looked at
 layout(set = 0, binding = 16, r8) uniform writeonly image2D small; // for each 4 x 4 pixels, how many are interface, and its light
 layout(set = 0, binding = 20) uniform texture2D older; // the shown images, of both real frames
 layout(set = 0, binding = 21) uniform texture2D shown;
@@ -37,7 +38,9 @@ shared uint found;
 shared uint full; // whether all of the tile is looked at
 #ifdef MADE
 #define Whole 65472.0
+#define LOOKED true
 #else
+#define LOOKED (full != 0u)
 #define Whole (full != 0u ? 65472.0 : 32736.0)
 #endif
 shared int detail, detailShows, coarse, coarseShows, coarseShown;
@@ -212,7 +215,7 @@ void main()
     const bool draws = manyDrawn() && isDrawn(lists[drawnAt(ivec2(gl_WorkGroupID.xy))]);
 #endif
     const bool blurs = blursIt(follows, now && last);
-    imageStore(tiles, ivec2(gl_WorkGroupID.xy), vec4((now && last ? 1.0 : now ? 0.8 : last ? 0.6 : draws ? Drawn : 0.0) - (blurs ? 0.04 : 0.0),
+    imageStore(tiles, ivec2(gl_WorkGroupID.xy), vec4((now && last ? 1.0 : now ? 0.8 : last ? 0.6 : draws ? Drawn : LOOKED ? 0.0 : Unlooked) - (blurs ? 0.04 : 0.0),
         moves ? 0.75 : follows && (found & 264u) == 256u ? 0.92 : float(now), 0.0, 0.0));
 #ifdef MADE
     turn();

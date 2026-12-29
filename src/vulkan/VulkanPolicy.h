@@ -5781,9 +5781,9 @@ namespace VulkanPolicy
 	}
 
 	// Cleaner UI's lists of tiles of 16 x 16 pixels (build80/DeltaHudLists.glsl): the compositions' without interface, by the mask and by the
-	// layer, DeltaHudLayer's, and the compositions' with what the game draws in both pictures, next to interface or without any. The buffer has
-	// what an indirect dispatch takes for each, with the count after it, the tiles, and a stamp for every tile
-	enum DeltaHudList : uint32_t { kHudListPlain, kHudListMask, kHudListLayer, kHudListTrial, kHudListDrawn, kHudListMarks, kHudLists };
+	// layer, DeltaHudLayer's, and the compositions' with what the game draws in both pictures, next to interface or without any, and of the tiles
+	// without interface that read from ones with it. The buffer has what an indirect dispatch takes for each, with the count after it, the tiles, and a stamp for every tile
+	enum DeltaHudList : uint32_t { kHudListPlain, kHudListMask, kHudListLayer, kHudListTrial, kHudListDrawn, kHudListMarks, kHudListReads, kHudLists };
 	inline constexpr uint32_t kHudListStart[4] = { 64u, 0u, 1u, 0u };
 
 	inline constexpr uint32_t DeltaHudGroups(uint32_t n, uint32_t size) noexcept
@@ -5938,13 +5938,13 @@ namespace VulkanPolicy
 		OpticalShaderManifestEntry shaders[8]{};
 		OpticalShaderManifestEntry columnShaders[3]{};
 		bool hasColumnShaders = false;
-		OpticalShaderManifestEntry sharpHudShaders[31]{};
+		OpticalShaderManifestEntry sharpHudShaders[33]{};
 		bool hasSharpHudShaders = false;
 		OpticalShaderManifestEntry modeShaders[5]{};
 		bool hasModeShaders = false;
-		OpticalShaderManifestEntry model16Shaders[19]{};
+		OpticalShaderManifestEntry model16Shaders[21]{};
 		bool hasModel16Shaders = false;
-		OpticalShaderManifestEntry turnShaders[40]{};
+		OpticalShaderManifestEntry turnShaders[44]{};
 		bool hasTurnShaders = false;
 	};
 
@@ -5970,9 +5970,9 @@ namespace VulkanPolicy
 	{
 		kSharpQuads, kSharpColumns, kSharpQuadsHudless, kSharpColumnsHudless,
 		kSharpQuadsList, kSharpColumnsList, kSharpQuadsHud, kSharpColumnsHud,
-		kQuadsList, kQuadsHud, kQuadsLayer, kQuadsBare, kQuadsSway, kQuadsDrawn, kQuadsMarks, kQuadsMade,
+		kQuadsList, kQuadsHud, kQuadsLayer, kQuadsBare, kQuadsReads, kQuadsSway, kQuadsDrawn, kQuadsMarks, kQuadsMade, kQuadsReadsMade,
 		kHudMask, kHudGrow, kHudNear, kHudLayer, kHudTiles,
-		kHudBare, kHudDrawn, kSwayCoarse, kSwayFine, kSwaySpread, kHudTilesBare, // by the game's picture without interface, as four of the ones above
+		kHudBare, kHudDrawn, kSwayCoarse, kSwayFine, kSwaySpread, kHudTilesBare, // by the game's picture without interface, as five of the ones above
 		kHudMadeRaw, kHudMade, kHudMadeOlder, kHudBareMade, // and by one that is made here, as the last of them
 		kSharpHudShaders
 	};
@@ -5980,7 +5980,8 @@ namespace VulkanPolicy
 	inline constexpr const char* kSharpHudShaderNames[kSharpHudShaders] = {
 		"DeltaSharpQuads", "DeltaSharpColumns", "DeltaSharpQuadsHudless", "DeltaSharpColumnsHudless",
 		"DeltaSharpQuadsList", "DeltaSharpColumnsList", "DeltaSharpQuadsHud", "DeltaSharpColumnsHud",
-		"DeltaQuadsList", "DeltaQuadsHud", "DeltaQuadsLayer", "DeltaQuadsBare", "DeltaQuadsSway", "DeltaQuadsDrawn", "DeltaQuadsMarks", "DeltaQuadsMade",
+		"DeltaQuadsList", "DeltaQuadsHud", "DeltaQuadsLayer", "DeltaQuadsBare", "DeltaQuadsReads", "DeltaQuadsSway", "DeltaQuadsDrawn", "DeltaQuadsMarks", "DeltaQuadsMade",
+		"DeltaQuadsReadsMade",
 		"DeltaHudMask", "DeltaHudGrow", "DeltaHudNear", "DeltaHudLayer", "DeltaHudTiles",
 		"DeltaHudBare", "DeltaHudDrawn", "DeltaHudSwayCoarse", "DeltaHudSwayFine", "DeltaHudSwaySpread", "DeltaHudTilesBare",
 		"DeltaHudMadeRaw", "DeltaHudMade", "DeltaHudMadeOlder", "DeltaHudBareMade",
@@ -6000,6 +6001,7 @@ namespace VulkanPolicy
 		kM16SharpQuads, kM16SharpQuadsHudless, kM16SharpQuadsList, kM16SharpQuadsHud,
 		kM16QuadsList, kM16QuadsHud, kM16QuadsLayer, kM16HudTiles,
 		kM16QuadsBare, kM16QuadsSway, kM16HudTilesBare, kM16QuadsMade, kM16QuadsDrawn, kM16QuadsMarks,
+		kM16QuadsReads, kM16QuadsReadsMade,
 		kModel16Shaders
 	};
 	inline constexpr const char* kModel16ShaderNames[kModel16Shaders] = {
@@ -6007,11 +6009,12 @@ namespace VulkanPolicy
 		"DeltaSharpQuads16", "DeltaSharpQuads16Hudless", "DeltaSharpQuads16List", "DeltaSharpQuads16Hud",
 		"DeltaQuads16List", "DeltaQuads16Hud", "DeltaQuads16Layer", "DeltaHudTiles16",
 		"DeltaQuads16Bare", "DeltaQuads16Sway", "DeltaHudTiles16Bare", "DeltaQuads16Made", "DeltaQuads16Drawn", "DeltaQuads16Marks",
+		"DeltaQuads16Reads", "DeltaQuads16ReadsMade",
 	};
 
 	// The warps by the motion map and the compositions that read it, once more along the camera's turn (DeltaTurn.glsl). Each one goes in place of
 	// the one with its name but for the Turn, with the same bindings and constants, while the option is on
-	inline constexpr uint32_t kTurnShaders = 40u;
+	inline constexpr uint32_t kTurnShaders = 44u;
 	inline constexpr const char* kTurnShaderNames[kTurnShaders] = {
 		"DeltaWarpMapTurn", "DeltaWarpMapHdrTurn", "DeltaComposeMapTurn", "DeltaComposeQuadsTurn",
 		"DeltaSharpQuadsTurn", "DeltaSharpColumnsTurn", "DeltaSharpQuadsHudlessTurn", "DeltaSharpColumnsHudlessTurn",
@@ -6023,6 +6026,7 @@ namespace VulkanPolicy
 		"DeltaQuads16ListTurn", "DeltaQuads16HudTurn", "DeltaQuads16LayerTurn", "DeltaQuads16BareTurn", "DeltaQuads16SwayTurn",
 		"DeltaQuadsMadeTurn", "DeltaQuads16MadeTurn",
 		"DeltaQuadsDrawnTurn", "DeltaQuadsMarksTurn", "DeltaQuads16DrawnTurn", "DeltaQuads16MarksTurn",
+		"DeltaQuadsReadsTurn", "DeltaQuadsReadsMadeTurn", "DeltaQuads16ReadsTurn", "DeltaQuads16ReadsMadeTurn",
 	};
 
 	// Whether turned is what goes in place of name
@@ -6050,6 +6054,8 @@ namespace VulkanPolicy
 		case kQuadsMade: return kM16QuadsMade;
 		case kQuadsDrawn: return kM16QuadsDrawn;
 		case kQuadsMarks: return kM16QuadsMarks;
+		case kQuadsReads: return kM16QuadsReads;
+		case kQuadsReadsMade: return kM16QuadsReadsMade;
 		default: return kModel16Shaders;
 		}
 	}
@@ -6064,7 +6070,7 @@ namespace VulkanPolicy
 	// copies of the interface have nothing to do. Without them it's by those
 	inline constexpr bool IsMadeShader(uint32_t sharpHudShader) noexcept
 	{
-		return sharpHudShader == kQuadsMade || (sharpHudShader >= kHudMadeRaw && sharpHudShader <= kHudBareMade);
+		return sharpHudShader == kQuadsMade || sharpHudShader == kQuadsReadsMade || (sharpHudShader >= kHudMadeRaw && sharpHudShader <= kHudBareMade);
 	}
 	inline constexpr bool InsteadOfMade(uint32_t sharpHudShader) noexcept
 	{

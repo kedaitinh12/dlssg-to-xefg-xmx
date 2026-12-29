@@ -1671,9 +1671,10 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
                 const uint32_t columns = hc.columns ? 1u : 0u;
                 for (const auto& [shader, list] : {std::pair{hc.sharp ? &sh.Sharp(kSharpQuadsList, kModeSharpFullList, full, columns) : &sh.all[kQuadsList], uint32_t(kHudListPlain)},
                          std::pair{hc.sharp ? &sh.Sharp(kSharpQuadsHud, kModeSharpFullHud, full, columns) : &sh.all[kQuadsHud], uint32_t(kHudListMask)},
-                         std::pair{&sh.all[hc.made ? kQuadsMade : kQuadsLayer], uint32_t(kHudListLayer)}})
+                         std::pair{&sh.all[hc.made ? kQuadsMade : kQuadsLayer], uint32_t(kHudListLayer)},
+                         std::pair{&sh.all[kQuadsReadsMade], uint32_t(kHudListReads)}})
                 {
-                    if (hc.made && list == kHudListMask) continue; // none of it sways
+                    if (hc.made ? list == kHudListMask : list == kHudListReads) continue; // none of it sways, and the others have none that only read
                     Bind(cmd, shader->p, BindFrom(ctx, *shader, pool), push, 192);
                     vkCmdDispatchIndirect(cmd, (hc.made ? madeLists : lists).buf, DeltaHudListAt(list));
                 }
@@ -1789,7 +1790,7 @@ static int RunSharpHudHarness(const VkCtx& ctx, const std::string& stockDir, con
         for (uint32_t i = 0; i < kSharpHudShaders; ++i)
         {
             const uint32_t own = model16 ? Model16ShaderFor(i) : kModel16Shaders;
-            sh.all[i] = LoadShader(ctx, deltaDir + "/" + (own < kModel16Shaders ? kModel16ShaderNames[own] : kSharpHudShaderNames[i]) + ".spv", {}, packed && i <= kQuadsMade);
+            sh.all[i] = LoadShader(ctx, deltaDir + "/" + (own < kModel16Shaders ? kModel16ShaderNames[own] : kSharpHudShaderNames[i]) + ".spv", {}, packed && i <= kQuadsReadsMade);
         }
         sh.quads = LoadShader(ctx, deltaDir + "/" + (model16 ? kModel16ShaderNames[kM16Quads] : "DeltaComposeQuads") + ".spv", {}, packed);
         sh.flowMap = LoadShader(ctx, deltaDir + "/" + kModel16ShaderNames[kM16FlowMap] + ".spv", {}, false, kFlowMapWords * 4u);

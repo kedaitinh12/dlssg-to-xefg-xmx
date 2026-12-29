@@ -465,6 +465,10 @@ jobs:
               "DeltaQuadsMarks.spv",
               "DeltaQuads16Drawn.spv",
               "DeltaQuads16Marks.spv",
+              "DeltaQuadsReads.spv",
+              "DeltaQuadsReadsMade.spv",
+              "DeltaQuads16Reads.spv",
+              "DeltaQuads16ReadsMade.spv",
               "DeltaHudTiles16Bare.spv",
               "DeltaQuads16Bare.spv",
               "DeltaQuads16Sway.spv",
@@ -559,6 +563,8 @@ jobs:
               "D12HudDrawn.dxil",
               "D12ComposeQuadsDrawn.dxil",
               "D12ComposeQuadsMarks.dxil",
+              "D12ComposeQuadsReads.dxil",
+              "D12ComposeQuadsReadsMade.dxil",
               "D12HudMadeRaw.dxil",
               "D12HudMade.dxil",
               "D12HudMadeOlder.dxil",
@@ -1286,6 +1292,8 @@ jobs:
             @{ Out = "D12HudTilesBare.dxil";      Src = "DeltaHudTiles.hlsl";         Def = @("-DBARE") },
             @{ Out = "D12ComposeQuadsBare.dxil";  Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DLIST=2") },
             @{ Out = "D12ComposeQuadsSway.dxil";  Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DSWAY", "-DLIST=1") },
+            @{ Out = "D12ComposeQuadsReads.dxil"; Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DREADS", "-DLIST=6") },
+            @{ Out = "D12ComposeQuadsReadsMade.dxil"; Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DMADE", "-DREADS", "-DLIST=6") },
             @{ Out = "D12HudDrawn.dxil";          Src = "DeltaHudDrawn.hlsl";         Def = @() },
             @{ Out = "D12ComposeQuadsDrawn.dxil"; Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DDRAWN", "-DLIST=4") },
             @{ Out = "D12ComposeQuadsMarks.dxil"; Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DDRAWN", "-DMARKS", "-DLIST=5") },
@@ -2243,6 +2251,8 @@ jobs:
           dis D12HudTilesBare -DBARE DeltaHudTiles.hlsl
           dis D12ComposeQuadsBare -DBARE -DLIST=2 DeltaCompositionQuads.hlsl
           dis D12ComposeQuadsSway -DBARE -DSWAY -DLIST=1 DeltaCompositionQuads.hlsl
+          dis D12ComposeQuadsReads -DBARE -DREADS -DLIST=6 DeltaCompositionQuads.hlsl
+          dis D12ComposeQuadsReadsMade -DBARE -DMADE -DREADS -DLIST=6 DeltaCompositionQuads.hlsl
           dis D12HudDrawn DeltaHudDrawn.hlsl
           dis D12ComposeQuadsDrawn -DBARE -DDRAWN -DLIST=4 DeltaCompositionQuads.hlsl
           dis D12ComposeQuadsMarks -DBARE -DDRAWN -DMARKS -DLIST=5 DeltaCompositionQuads.hlsl
@@ -2259,7 +2269,7 @@ jobs:
           python3 ../../tools/CheckDxilOrder.py /tmp/DeltaWarp.txt /tmp/DeltaWarp16.txt /tmp/DeltaWarp16Packed.txt /tmp/D12WarpMap.txt /tmp/D12WarpMapHdr.txt /tmp/D12WarpMap16.txt /tmp/D12WarpMap16Hdr.txt /tmp/D12ComposeMap.txt /tmp/D12ComposeQuads.txt /tmp/D12SharpQuads.txt /tmp/D12ComposeQuadsList.txt /tmp/D12ComposeQuadsHud.txt /tmp/D12ComposeQuadsLayer.txt /tmp/D12SharpQuadsList.txt /tmp/D12SharpQuadsHud.txt \
             /tmp/D12SharpQuadsHudless.txt /tmp/D12SharpQuadsHudlessW32.txt /tmp/D12SharpQuadsW32.txt /tmp/D12SharpQuadsListW32.txt /tmp/D12SharpQuadsHudW32.txt /tmp/D12ComposeQuadsLayerW32.txt \
             /tmp/D12SharpXefg.txt /tmp/D12SharpXefgHudless.txt /tmp/D12SharpXefgList.txt /tmp/D12SharpXefgHud.txt /tmp/D12SharpFull.txt /tmp/D12SharpFullHudless.txt /tmp/D12SharpFullList.txt /tmp/D12SharpFullHud.txt \
-            /tmp/D12ComposeQuadsBare.txt /tmp/D12ComposeQuadsSway.txt /tmp/D12ComposeQuadsMade.txt /tmp/D12ComposeQuadsDrawn.txt /tmp/D12ComposeQuadsMarks.txt
+            /tmp/D12ComposeQuadsBare.txt /tmp/D12ComposeQuadsSway.txt /tmp/D12ComposeQuadsMade.txt /tmp/D12ComposeQuadsDrawn.txt /tmp/D12ComposeQuadsMarks.txt /tmp/D12ComposeQuadsReads.txt /tmp/D12ComposeQuadsReadsMade.txt
 
       - name: Tools
         run: python3 -m py_compile tools/*.py tests/vulkan_runtime/check_reasons.py tests/vulkan_runtime/check_layer_tables.py tests/xefg_build/check_tool.py

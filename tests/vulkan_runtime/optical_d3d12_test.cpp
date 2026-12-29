@@ -757,10 +757,10 @@ namespace
 		CHECK(SlotTripletByteOffset(SlotTriplet::Near) == 8u * 12u);
 		CHECK(SlotTripletByteOffset(SlotTriplet::Tiles) == 9u * 12u);
 
-		// 2. Buffer sizing (the lists, 96 + (tx*ty*7 + tx*2)*4, and what DeltaHudBare.hlsl has after them, as the last of DeltaHudApart.hlsli's goes)
+		// 2. Buffer sizing (the lists, 112 + (tx*ty*8 + tx*2)*4, and what DeltaHudBare.hlsl has after them, as the last of DeltaHudApart.hlsli's goes)
 		const uint32_t tx = (1920u + 15u) / 16u; // 120
 		const uint32_t ty = (1080u + 15u) / 16u; // 68
-		CHECK(HudCountsAt(tx, ty) == 96ull + (uint64_t(tx) * ty * 7ull + uint64_t(tx) * 2ull) * 4ull);
+		CHECK(HudCountsAt(tx, ty) == 112ull + (uint64_t(tx) * ty * 8ull + uint64_t(tx) * 2ull) * 4ull);
 		CHECK(HudListsBytes(tx, ty) == HudCountsAt(tx, ty) + (13ull + 2ull + uint64_t(tx) * ty * 10ull + 30ull * 17ull + 2ull) * 4ull); // squares of 4 x 4 tiles
 		CHECK(HudListsBytes(tx, ty) == VulkanPolicy::DeltaHudListsBytes(1920u, 1080u) && HudCountsAt(tx, ty) == VulkanPolicy::DeltaHudCountsAt(1920u, 1080u));
 		CHECK(HudSmallBytes(tx, ty) == uint64_t(tx) * ty * 16ull); // 4 x 4 of a byte each
