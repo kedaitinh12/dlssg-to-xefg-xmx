@@ -17,6 +17,7 @@
 #include "Timing/MfgCopiesPolicy.h"
 #include "HudTierPass.h"
 #include "HudByAlpha.h"
+#include "HudPanels.h"
 #include "HudlessMatch.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
@@ -108,6 +109,7 @@ private:
 		bool hudlessWhole = false; // Cleaner UI can go by it
 		ComPtr<ID3D12Resource> alphaHudless; // the game gives none, and this one is made of the shown picture's alpha (HudByAlpha)
 		ComPtr<ID3D12Resource> adaptedHudless; // and it has other colors than the shown one: this one goes in its place (HudlessMatch)
+		HudPanels::Output panels; // vectors and depth with the panels that slide (HudPanels)
 		bool valid = false;
 	};
 
@@ -320,6 +322,7 @@ private:
 	OpticalD3d12Policy::HudBareWait cleanerUiWait;
 	HudlessMatch hudlessMatch;
 	HudByAlpha hudByAlpha;
+	HudPanels hudPanels;
 	bool cleanerUiFeeds = false;   // XeFG has the pictures without interface in place of the shown ones in this pair
 	bool interfaceMissing = false; // in what the last Execute made
 	bool cleanerUiWaits = false; // for the other picture without interface of the pair
