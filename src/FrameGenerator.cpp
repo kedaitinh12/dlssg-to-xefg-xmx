@@ -6961,6 +6961,11 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				}
 			}
 
+			// A crosshair, which XeFG tears while a panel slides. The Vulkan bridge, which writes its frames later than this, has no panels
+			if (context->frames[context->current].panels.vectors)
+				hudPanels.Stamp(cmdList, context->directOutput || !context->outputs[frameIndex - 1] ? output : context->outputs[frameIndex - 1].Get(),
+					interpolationTime > 0.0f && interpolationTime < 1.0f ? interpolationTime : static_cast<float>(frameIndex) / static_cast<float>(effectiveCount + 1u));
+
 			// Tier 2 (HUD-Diff Composite) or Tier 3 (Temporal Static-HUD Mask) post-interpolation composite pass.
 			const bool runTier2 = hudTierPass.Available() && (hudDecision.runHudDiffComposite || interfaceMissing);
 			const bool runTier3 = hudTierPass.Available() && hudDecision.runStaticHudComposite;

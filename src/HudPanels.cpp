@@ -25,13 +25,14 @@ cbuffer Constants : register(b0)
 	int2 size, vectorBase, vectorSize, depthBase;
 	float2 vectorScale; // of a vector, in pixels of the picture
 	float nearest;      // the depth of what is in front of everything
-	int grow;           // for a trial: 0 marks, 1 without their depth, 2 without their depth and where more than half of the vector's pixels are one's, none below 0
+	float time;         // of a generated frame between the two
 };
 Texture2D<float4> shown : register(t0), before : register(t1), vectors : register(t2);
 Texture2D<float> depths : register(t3);
 RWByteAddressBuffer words : register(u0);
 RWTexture2D<float2> vectorsOut : register(u1);
 RWTexture2D<float> depthsOut : register(u2);
+RWTexture2D<float4> made : register(u3); // a generated frame
 
 static const int Reach = 40, Side = 2 * Reach + 1; // how far something goes in a frame, at most
 static const uint Bins = uint(Side * Side), Kept = 8, Room = 128;
@@ -189,7 +190,7 @@ void SlidePickCS(uint3 id : SV_DispatchThreadID)
 	}
 }
 
-// A mark that stays where it is while the scene behind it goes on: too thin for a tile. XeFG keeps it by itself, but not while a panel slides
+// A mark that stays where it is while the scene behind it goes on: too thin for a tile. XeFG mostly keeps it by itself, but not while a panel slides
 bool Stays(int2 p)
 {
 	const int2 way = int2(round(clamp(Told(p), -4096.0, 4096.0)));
@@ -322,26 +323,6 @@ void SlideWriteCS(uint3 id : SV_DispatchThreadID)
 			}
 		}
 	}
-	bool stays = false;
-	[branch] if (is == 0 && grow >= 0)
-	{
-		uint around = 0;
-		for (int i = 0; i < 9; i++)
-			around += Tile(tile + int2(i % 3, i / 3) - 1) >> 16;
-		[branch] if (around >= Marks)
-		{
-			const int2 from = at * size / vectorSize, to = max((at + 1) * size / vectorSize, from + 1);
-			[loop] for (int y = from.y; y < to.y && !stays; y++)
-				[loop] for (int x = from.x; x < to.x && !stays; x++)
-					stays = Stays(min(int2(x, y), size - 1));
-		}
-	}
-	if (stays)
-	{
-		vec = 0.0;
-		if (grow == 0)
-			depth = nearest;
-	}
 	if (is != 0)
 	{
 		vec = float2(Way(words.Load((Chosen + is - 1) * 4) - 1)) / vectorScale;
@@ -350,9 +331,23 @@ void SlideWriteCS(uint3 id : SV_DispatchThreadID)
 	vectorsOut[vectorBase + at] = vec;
 	depthsOut[depthBase + at] = depth;
 }
+
+// Into each generated frame, where XeFG tore it: what stays there is in both real ones. To tell XeFG that it stays took what is around it along
+[numthreads(8, 8, 1)]
+void SlideStampCS(uint3 id : SV_DispatchThreadID)
+{
+	const int2 at = int2(id.xy);
+	if (any(at >= size) || words.Load(Chosen * 4) == 0)
+		return;
+	uint around = 0;
+	for (int i = 0; i < 9; i++)
+		around += Tile(at / 8 + int2(i % 3, i / 3) - 1) >> 16;
+	[branch] if (around >= Marks && Stays(at))
+		made[at] = lerp(before.Load(int3(at, 0)), shown.Load(int3(at, 0)), time);
+}
 )";
 
-	enum Pass : uint32_t { kSeek, kPick, kMatch, kJoin, kWrite };
+	enum Pass : uint32_t { kSeek, kPick, kMatch, kJoin, kWrite, kStamp };
 	struct Source { const char* text; size_t length; const char* entry; };
 	constexpr Source kSources[] = {
 		{ kHudPanelsHlsl, sizeof(kHudPanelsHlsl) - 1, "SlideSeekCS" },
@@ -360,6 +355,7 @@ void SlideWriteCS(uint3 id : SV_DispatchThreadID)
 		{ kHudPanelsHlsl, sizeof(kHudPanelsHlsl) - 1, "SlideMatchCS" },
 		{ kHudPanelsHlsl, sizeof(kHudPanelsHlsl) - 1, "SlideJoinCS" },
 		{ kHudPanelsHlsl, sizeof(kHudPanelsHlsl) - 1, "SlideWriteCS" },
+		{ kHudPanelsHlsl, sizeof(kHudPanelsHlsl) - 1, "SlideStampCS" },
 	};
 
 	constexpr D3D12_RESOURCE_STATES kInput = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -371,7 +367,7 @@ void SlideWriteCS(uint3 id : SV_DispatchThreadID)
 		uint32_t size[2], vectorBase[2], vectorSize[2], depthBase[2];
 		float vectorScale[2];
 		float nearest;
-		int32_t grow;
+		float time;
 	};
 	constexpr uint32_t kConstants = sizeof(Constants) / 4u;
 	static_assert(kConstants == 12u);
@@ -390,6 +386,14 @@ void SlideWriteCS(uint3 id : SV_DispatchThreadID)
 		case DXGI_FORMAT_R32G32B32A32_FLOAT: return DXGI_FORMAT_R32G32B32A32_FLOAT;
 		default: return DXGI_FORMAT_UNKNOWN;
 		}
+	}
+
+	Constants ConstantsOf(const HudPanels::Input& in, float time) noexcept
+	{
+		return { { in.width, in.height }, { in.vectorBase[0], in.vectorBase[1] }, { in.vectorSize[0], in.vectorSize[1] }, { in.depthBase[0], in.depthBase[1] },
+			{ in.vectorScale[0] * static_cast<float>(in.width) / static_cast<float>(in.vectorSize[0]),
+			  in.vectorScale[1] * static_cast<float>(in.height) / static_cast<float>(in.vectorSize[1]) },
+			in.inverted ? 0.98f : 0.02f, time };
 	}
 
 	void Transit(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) noexcept
@@ -457,6 +461,7 @@ void HudPanels::Reset() noexcept
 	{
 	}
 	device_.Reset();
+	last_ = {};
 	found_ = nullptr;
 	width_ = height_ = 0u;
 	failed_ = false;
@@ -468,7 +473,7 @@ bool HudPanels::EnsurePasses()
 		return true;
 	D3D12_DESCRIPTOR_RANGE ranges[2]{};
 	ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4u, 0u, 0u, 0u };
-	ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2u, 1u, 0u, 4u };
+	ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 3u, 1u, 0u, 4u };
 	D3D12_ROOT_PARAMETER p[3]{};
 	p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 	p[0].Constants = { 0u, 0u, kConstants };
@@ -557,6 +562,38 @@ bool HudPanels::EnsureTexture(ComPtr<ID3D12Resource>& texture, ID3D12Resource* l
 	return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, kInput, nullptr, IID_PPV_ARGS(&texture)));
 }
 
+// A set of the descriptors that the passes have, the last ones written: vectors, a depth and a generated frame, or none
+D3D12_GPU_DESCRIPTOR_HANDLE HudPanels::Views(const Input& in, DXGI_FORMAT shown, DXGI_FORMAT vectors, DXGI_FORMAT depth, ID3D12Resource* madeVectors, DXGI_FORMAT madeFormat,
+	ID3D12Resource* madeDepth, ID3D12Resource* frame) noexcept
+{
+	auto cpu = heap_->GetCPUDescriptorHandleForHeapStart();
+	auto gpu = heap_->GetGPUDescriptorHandleForHeapStart();
+	const uint32_t at = (sets_++ % kSets) * kViews;
+	cpu.ptr += static_cast<SIZE_T>(at) * step_;
+	gpu.ptr += static_cast<UINT64>(at) * step_;
+	const std::pair<ID3D12Resource*, DXGI_FORMAT> read[] = { { in.shown, shown }, { in.shownBefore, shown }, { in.vectors, vectors }, { in.depth, depth } };
+	for (const auto& [resource, format] : read)
+	{
+		D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+		view.Format = format;
+		view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+		view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		view.Texture2D.MipLevels = 1u;
+		device_->CreateShaderResourceView(resource, &view, cpu);
+		cpu.ptr += step_;
+	}
+	const std::pair<ID3D12Resource*, DXGI_FORMAT> written[] = { { madeVectors, madeFormat }, { madeDepth, DXGI_FORMAT_R32_FLOAT }, { frame, frame ? shown : DXGI_FORMAT_R32_FLOAT } };
+	for (const auto& [resource, format] : written)
+	{
+		D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
+		view.Format = format;
+		view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+		device_->CreateUnorderedAccessView(resource, nullptr, &view, cpu);
+		cpu.ptr += step_;
+	}
+	return gpu;
+}
+
 HudPanels::Output HudPanels::Record(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Input& in) noexcept
 {
 	try
@@ -593,36 +630,8 @@ HudPanels::Output HudPanels::Record(ID3D12Device* device, ID3D12GraphicsCommandL
 			return {};
 		}
 
-		static const int32_t grow = [] { wchar_t v[8]{}; return GetEnvironmentVariableW(L"XEFG_HUD_MARKS", v, 8u) ? (v[0] == L'-' ? -1 : v[0] - L'0') : 0; }();
-		const Constants constants{ { in.width, in.height }, { in.vectorBase[0], in.vectorBase[1] }, { in.vectorSize[0], in.vectorSize[1] }, { in.depthBase[0], in.depthBase[1] },
-			{ in.vectorScale[0] * static_cast<float>(in.width) / static_cast<float>(in.vectorSize[0]),
-			  in.vectorScale[1] * static_cast<float>(in.height) / static_cast<float>(in.vectorSize[1]) },
-			in.inverted ? 0.98f : 0.02f, grow };
-		auto cpu = heap_->GetCPUDescriptorHandleForHeapStart();
-		auto gpu = heap_->GetGPUDescriptorHandleForHeapStart();
-		const uint32_t at = (sets_++ % kSets) * kViews;
-		cpu.ptr += static_cast<SIZE_T>(at) * step_;
-		gpu.ptr += static_cast<UINT64>(at) * step_;
-		const std::pair<ID3D12Resource*, DXGI_FORMAT> read[] = { { in.shown, shownFormat }, { in.shownBefore, shownFormat }, { in.vectors, vectorFormat }, { in.depth, depthFormat } };
-		for (const auto& [resource, format] : read)
-		{
-			D3D12_SHADER_RESOURCE_VIEW_DESC view{};
-			view.Format = format;
-			view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-			view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-			view.Texture2D.MipLevels = 1u;
-			device_->CreateShaderResourceView(resource, &view, cpu);
-			cpu.ptr += step_;
-		}
-		const std::pair<ID3D12Resource*, DXGI_FORMAT> written[] = { { vectors.Get(), madeFormat }, { depth.Get(), DXGI_FORMAT_R32_FLOAT } };
-		for (const auto& [resource, format] : written)
-		{
-			D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
-			view.Format = format;
-			view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-			device_->CreateUnorderedAccessView(resource, nullptr, &view, cpu);
-			cpu.ptr += step_;
-		}
+		const Constants constants = ConstantsOf(in, 0.0f);
+		const auto gpu = Views(in, shownFormat, vectorFormat, depthFormat, vectors.Get(), madeFormat, depth.Get(), nullptr);
 
 		Transit(list, vectors.Get(), kInput, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		Transit(list, depth.Get(), kInput, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -651,6 +660,10 @@ HudPanels::Output HudPanels::Record(ID3D12Device* device, ID3D12GraphicsCommandL
 		list->CopyBufferRegion(back_.Get(), 0u, words_.Get(), kChosen * 4ull, (kKept + kCounts) * 4u);
 		Transit(list, words_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
 
+		last_ = in;
+		lastViews_[0] = shownFormat;
+		lastViews_[1] = vectorFormat;
+		lastViews_[2] = depthFormat;
 		if (state.exchange(State::Looking, std::memory_order_relaxed) != State::Looking)
 			Log::Info("hud_panels \"state\":\"looking\",\"size\":\"{}x{}\",\"vectors\":\"{}x{}\",\"scale\":\"{:.3f} {:.3f}\",\"inverted\":{}", in.width, in.height, in.vectorSize[0],
 				in.vectorSize[1], constants.vectorScale[0], constants.vectorScale[1], in.inverted);
@@ -676,4 +689,28 @@ HudPanels::Output HudPanels::Record(ID3D12Device* device, ID3D12GraphicsCommandL
 		state.store(State::Failed, std::memory_order_relaxed);
 		return {};
 	}
+}
+
+void HudPanels::Stamp(ID3D12GraphicsCommandList* list, ID3D12Resource* frame, float time) noexcept
+{
+	if (failed_ || !heap_ || !words_ || !list || !frame || !last_.shown || !(time > 0.0f) || !(time < 1.0f))
+		return;
+	const auto desc = frame->GetDesc();
+	if (desc.Width != last_.width || desc.Height != last_.height || !(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) ||
+		static_cast<DXGI_FORMAT>(OpticalD3d12Policy::HudPictureCopyFormat(static_cast<uint32_t>(desc.Format))) != lastViews_[0] || !HudTierPass::IsUavCompatibleFormat(lastViews_[0]))
+		return;
+	const Constants constants = ConstantsOf(last_, time);
+	const auto gpu = Views(last_, lastViews_[0], lastViews_[1], lastViews_[2], nullptr, DXGI_FORMAT_R16G16_FLOAT, nullptr, frame);
+	Written(list, frame);
+	Transit(list, words_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	ID3D12DescriptorHeap* heaps[] = { heap_.Get() };
+	list->SetDescriptorHeaps(1u, heaps);
+	list->SetComputeRootSignature(root_.Get());
+	list->SetComputeRoot32BitConstants(0u, kConstants, &constants, 0u);
+	list->SetComputeRootDescriptorTable(1u, gpu);
+	list->SetComputeRootUnorderedAccessView(2u, words_->GetGPUVirtualAddress());
+	list->SetPipelineState(pipelines_[kStamp].Get());
+	list->Dispatch((last_.width + 7u) / 8u, (last_.height + 7u) / 8u, 1u);
+	Transit(list, words_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+	Written(list, frame);
 }

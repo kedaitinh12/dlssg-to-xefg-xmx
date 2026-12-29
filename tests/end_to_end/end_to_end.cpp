@@ -372,7 +372,6 @@ int main(int argc, char** argv)
 	constexpr int kPatch = 8;     // pixels across
 	double blinks = 0.0, patches = 0.0, blinkMost = 0.0;
 	uint32_t blinking = 0u;       // patches that are a hundredth of the whole range off
-	std::vector<std::array<double, 2>> crossBy; // for a trial
 	double part[5][2][5]{};       // [a part of the interface][in it, beside it][the count, from the real picture, from the others below]
 	// How far the frame is from the scene's other moments, by some of its pixels: the nearest one says which moment it shows
 	constexpr int kMoments = 25;
@@ -394,7 +393,6 @@ int main(int argc, char** argv)
 				bareNext = Picture(scene, k, eight, false);
 			}
 			all.insert(all.end(), got.begin(), got.end());
-			crossBy.push_back({ -part[3][0][1], -part[3][1][1] });
 			for (int m = 0; m < kMoments; ++m)
 				for (int y = 3; y < scene.H; y += 11)
 					for (int x = 5; x < scene.W; x += 13)
@@ -465,8 +463,6 @@ int main(int argc, char** argv)
 					to[1] += d;
 					for (int i2 = 0; i2 < 3; ++i2) to[2 + i2] += from[i2];
 				}
-			crossBy.back()[0] += part[3][0][1];
-			crossBy.back()[1] += part[3][1][1];
 		}
 	}
 	for (int i = 0; i < 4; ++i) away[i] /= (std::max)(count[i], 1.0);
@@ -476,12 +472,6 @@ int main(int argc, char** argv)
 	std::printf("light and dark in turn: %.2f of 1023 on average over patches of %dx%d pixels, %.1f at most, %.2f %% of them by more than a hundredth\n",
 		blinks / (std::max)(patches, 1.0), kPatch, kPatch, blinkMost, 100.0 * blinking / (std::max)(patches, 1.0));
 
-	if (parts)
-	{
-		std::printf("  the cross, frame by frame:");
-		for (const auto& c : crossBy) std::printf(" %.0f/%.0f", c[0] / (part[3][0][0] / crossBy.size()), c[1] / (part[3][1][0] / crossBy.size()));
-		std::printf("\n");
-	}
 	if (parts)
 		for (int of = 1; of < (scene.names ? 5 : 4); ++of)
 			for (int beside = 0; beside < 2; ++beside)
