@@ -18,8 +18,10 @@ struct Scene
 	double slide[2] = { 0.0, 0.0 }; // how far the two panels go with each frame of the game's, for twelve of them, and then back again
 	bool told = false; // the motion vectors and the depth know of the panels
 	bool untold = false; // the motion vectors have the scene's where the disc is
-	bool names = false, colors = false, alpha = false, shadow = false, scope = false;
+	bool names = false, colors = false, alpha = false, shadow = false, scope = false, icons = false;
 	double turn[2] = {}; // radians in a frame around the camera's axes to the right and down
+	float light = 1.0f;  // on the whole scene
+	int look = 0;        // which scene it is, for a cut from one to another
 	static constexpr double kFov = 1.0; // from the top to the bottom
 
 	using Axes = std::array<std::array<double, 3>, 3>; // to the right, down and ahead
@@ -79,12 +81,19 @@ struct Scene
 			u = f * std::atan2(d[0], d[2]);
 			v = f * std::atan2(d[1], std::sqrt(d[0] * d[0] + d[2] * d[2]));
 		}
+		if (look != 0) // with nothing in common: painted in another direction and larger
+		{
+			const double c = std::cos(0.9 * look), s = std::sin(0.9 * look), by = 1.0 - 0.17 * look, x0 = u;
+			u = by * (c * u - s * v) + 71.0 * look;
+			v = by * (s * x0 + c * v) - 43.0 * look;
+		}
 		const double base = own ? 0.5 : 0.42;
 		rgb[0] = static_cast<float>(base + 0.17 * std::sin(u * 0.31 + 0.9 * std::sin(v * 0.11)) + 0.14 * std::sin(u * 0.047 + v * 0.13));
 		rgb[1] = static_cast<float>(base + 0.16 * std::sin(u * 0.23 + v * 0.17) + 0.14 * std::cos(u * 0.061 - v * 0.09) + (own ? 0.12 : 0.0));
 		rgb[2] = static_cast<float>(base + 0.16 * std::cos(u * 0.19 - v * 0.27) + 0.14 * std::sin(u * 0.071 + v * 0.053) - (own ? 0.12 : 0.0));
 		if (shadow && !own && Shadow(x, y) < 1.0)
 			for (int i = 0; i < 3; ++i) rgb[i] *= 0.4f;
+		for (int i = 0; i < 3; ++i) rgb[i] *= light;
 	}
 	// Letters of 6 x 10 pixels, twelve in each name, all over the scene
 	bool Name(double x, double y, double t) const
@@ -97,10 +106,12 @@ struct Scene
 		return ((letter >> 9u) >> (nx % 8 / 2 + ny / 2 * 3)) & 1u;
 	}
 	static double Away(double t) { const double in = t - 24.0 * std::floor(t / 24.0); return in < 12.0 ? in : 24.0 - in; }
-	// The lines of a scope, which a game draws in its picture without the interface as well: a ring, and two lines through it
+	// The lines of a scope, which a game draws in its picture without the interface as well: a ring, and two lines through it. Or icons there, which are wide
 	bool Scope(double x, double y) const
 	{
 		const double dx = x - W * 0.5, dy = y - H * 0.5, r = std::hypot(dx, dy), all = H * 0.4;
+		if (icons)
+			return std::hypot(x - W * 0.35, y - H * 0.38) < 16.0 || (std::abs(x - W * 0.6) < 15.0 && std::abs(y - H * 0.3) < 15.0) || (std::abs(x - W * 0.55) < 35.0 && std::abs(y - H * 0.62) < 4.5);
 		return scope && r < all + 1.5 && (r >= all - 1.5 || std::abs(dx) < 1.0 || std::abs(dy) < 1.0);
 	}
 	// From where a pixel is to where it would be if the panel stood still. way: -1 for the translucent one, which goes the other way

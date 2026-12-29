@@ -20,6 +20,7 @@
 #include "HudTierPolicy.h"
 #include "HudByAlpha.h"
 #include "HudPanels.h"
+#include "SceneCut.h"
 #include "HudlessMatch.h"
 #include "MvEdgeFixPolicy.h"
 #include "AmdFlipMeterReg.h"
@@ -2221,8 +2222,19 @@ namespace
 				api->SetBool(self, "CameraCutDetection", cameraCut);
 				NotifySettingChanged(NoticeKind::LiveSaved, "Camera cut detection");
 			}
+			if (cameraCut && !isVulkan)
+			{
+				const uint64_t cuts = SceneCut::Cuts();
+				switch (SceneCut::Now())
+				{
+				case SceneCut::State::CameraTells: api->SameLine(); api->TextDisabled("[by the game's camera]"); break;
+				case SceneCut::State::Looking: api->SameLine(); api->TextDisabled(("[by the picture, cuts so far: " + std::to_string(cuts) + "]").c_str()); break;
+				default: break;
+				}
+			}
 			HelpMarker("Stops brief image smearing or warping when a cutscene switches\n"
-					   "camera angles or when your character teleports.");
+					   "camera angles or when your character teleports.\n"
+					   "With DirectX 12, cuts are seen in the picture in games that don't tell where their camera is.");
 
 			int32_t depthOv = Plugin::options.depthInvertedOverride.load();
 			if (api->Combo("Depth inverted", &depthOv, TriStateNames, 3, nullptr))

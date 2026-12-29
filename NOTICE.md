@@ -271,7 +271,7 @@ Fork arithmetic modifications in W1c (only two locations):
 - That marks which move with the scene stay whole (`stuck`, `unlike` and `hudSway` in `DeltaHudBare.glsl` and `DeltaHudBare.hlsli`, `pairs` of `Through`) is of its v22.
 - What finds the lines that a game draws in that picture too, as the ones of a scope (`DeltaHudDrawn.comp` and what is compiled of it, `DRAWN`, `MARKS` and `drawnAt` in
   `DeltaHudBare.glsl`, `DeltaCompositionQuads.comp` and `DeltaHudLists.glsl`), the tiles that only read from interface (`READS`), the tiles that are looked at by halves in
-  `DeltaHudBare.comp` and the five places at a time in `DeltaHudSway.comp` are of its v23 (commits `b10bec5` and `5306bf9`, GPL-3.0). `DeltaHudDrawn.hlsl` and the same
+  `DeltaHudBare.comp` and the five places at a time in `DeltaHudSway.comp` are of its v23 (commits `b10bec5`, `5306bf9` and `d8fbbb5`, GPL-3.0). `DeltaHudDrawn.hlsl` and the same
   parts of the other files in HLSL are ports of them.
 - That Sharper motion stays off with AMD's Windows driver in Vulkan games (`SharperMotionIsRight` in `src/vulkan/VulkanPolicy.h`) goes by what its v22 found.
 
@@ -281,7 +281,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - `third_party/delta_fg/build80/DeltaHudMade.comp`, `MADE` in `DeltaHudBare.comp`, `DeltaHudBare.glsl` and `DeltaCompositionQuads.comp`, what tells
   interface for sure in `DeltaHud.comp`, `DeltaHudGrow.comp`, `DeltaHudNear.comp`, `DeltaHudLayer.comp` and `DeltaHudLists.glsl`, and the `.spv` made of them are
   **Valarck82/xefg-FakeMichau-tuned-by-Valarck**'s (`Tuned*` there, v17, commit `2de78a5`, GPL-3.0). `DeltaHudMade.hlsl` and the same parts of the other
-  `DeltaHud*.hlsl` and of `DeltaCompositionQuads.hlsl` are ports of them. `follows`, in `DeltaHudBare.glsl` and `DeltaHudBare.hlsli`, is this mod's.
+  `DeltaHud*.hlsl` and of `DeltaCompositionQuads.hlsl` are ports of them. `follows`, in `DeltaHudBare.glsl` and `DeltaHudBare.hlsli`, is this mod's, and so is that what is the
+  very same in both frames stays under `DRAWN`.
 - The order of the passes (`src/MfgPort/OpticalD3d12.cpp`, `src/vulkan/xvk_commandlist.cpp`), a picture that is the only way (`HudBareWatch`, `HudColorsLink::Alone`,
   `EarlyLoader::HudlessFromNvngx`) and when changed colors are learnt again (`src/HudlessMatch.cpp`) follow its `TunedNative.inl`, `TunedOptical.inl`, `TunedMap.h`,
   `FrameGenerator.cpp`, `Plugin.cpp` and `TunedMatch.inl` of the same version.
@@ -351,6 +352,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - `third_party/optical_f5low`: **Optical F5Low**, motion estimated from the picture, by **janblade** (OptiScaler-F5-DLSSNR-Multipass, GPL-3.0,
   commit `f8d6cc3f`; whose ideas it uses is in that repository's `docs/CREDITS.md`). Changed here: no debug view, and no state that a
   compute queue can't use.
+- `src/SceneCut.cpp`: the grid of cells, the share of them that changes in a cut and by how much are from a scene cut policy that is used with its author's
+  permission.
 - `third_party/frayxel`: **Frayxel**'s shader (shiquc, 0.9.1, commit `5845ea0`, MIT, Copyright (c) 2026 shiquc), unchanged. `src/standalone/Frayxel.cpp`
   runs it, in the order and with the sizes and constants of Frayxel's `native/dispatch_graph.h`.
 - `third_party/scene_feed`: **MFG-Unlocker**'s scene feed 1.8.1, and the search for what moves by itself of 1.8.2 (commit `e9ac94c`, run by

@@ -93,6 +93,7 @@
     <ClCompile Include="src\HudTierPass.cpp" />
     <ClCompile Include="src\HudByAlpha.cpp" />
     <ClCompile Include="src\HudPanels.cpp" />
+    <ClCompile Include="src\SceneCut.cpp" />
     <ClCompile Include="src\HudlessMatch.cpp" />
     <ClCompile Include="src\Log.cpp" />
     <ClCompile Include="src\MfgKernels.cpp" />
@@ -175,6 +176,7 @@
     <ClInclude Include="src\HudlessColors.h" />
     <ClInclude Include="src\HudByAlpha.h" />
     <ClInclude Include="src\HudPanels.h" />
+    <ClInclude Include="src\SceneCut.h" />
     <ClInclude Include="src\HudByAlphaPolicy.h" />
     <ClInclude Include="src\HudlessMatch.h" />
     <ClInclude Include="src\rr\KpuFilter.h" />

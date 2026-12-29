@@ -78,6 +78,10 @@ SHADER_TABLE: tuple[ShaderSpec, ...] = (
     ShaderSpec("src/HudPanels.cpp", "kHudPanelsHlsl", "SlideJoinCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     ShaderSpec("src/HudPanels.cpp", "kHudPanelsHlsl", "SlideWriteCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     ShaderSpec("src/HudPanels.cpp", "kHudPanelsHlsl", "SlideStampCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
+    # src/SceneCut.cpp: cuts that only the picture tells of
+    ShaderSpec("src/SceneCut.cpp", "kSceneCutHlsl", "SceneCutCellsCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
+    ShaderSpec("src/SceneCut.cpp", "kSceneCutHlsl", "SceneCutJudgeCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
+    ShaderSpec("src/SceneCut.cpp", "kSceneCutHlsl", "SceneCutStampCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     # src/rr/RrShaders.h, used by src/rr/RayReconstruction.cpp
     ShaderSpec("src/rr/RrShaders.h", "kRrPrepareHlsl", "PrepareCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     ShaderSpec("src/rr/RrShaders.h", "kRrComposeHlsl", "ComposeCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
@@ -215,10 +219,10 @@ def discover_source_shader_calls(repo_root: Path) -> set[tuple[str, str, str, st
     for m in re.finditer(r'\{\s*(kRr\w+Hlsl)\s*,\s*sizeof\(\1\)\s*-\s*1\s*,\s*"([^"]+)"', rr_cpp):
         found.add(("src/rr/RrShaders.h", m.group(1), m.group(2), "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3))
 
-    # 8. HudlessMatch.cpp's, HudByAlpha.cpp's and HudPanels.cpp's, the same
-    for rel_path in ("src/HudlessMatch.cpp", "src/HudByAlpha.cpp", "src/HudPanels.cpp"):
+    # 8. HudlessMatch.cpp's, HudByAlpha.cpp's, HudPanels.cpp's and SceneCut.cpp's, the same
+    for rel_path in ("src/HudlessMatch.cpp", "src/HudByAlpha.cpp", "src/HudPanels.cpp", "src/SceneCut.cpp"):
         text = (repo_root / rel_path).read_text(encoding="utf-8")
-        for m in re.finditer(r'\{\s*(kHud\w+Hlsl)\s*,\s*sizeof\(\1\)\s*-\s*1\s*,\s*"([^"]+)"', text):
+        for m in re.finditer(r'\{\s*(k(?:Hud|SceneCut)\w*Hlsl)\s*,\s*sizeof\(\1\)\s*-\s*1\s*,\s*"([^"]+)"', text):
             found.add((rel_path, m.group(1), m.group(2), "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3))
 
     return found

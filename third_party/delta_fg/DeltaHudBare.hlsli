@@ -253,7 +253,7 @@ float3 bareSampled(Texture2D<float4> picture, float2 uv)
 #define PICTURE_A bareA
 #define PICTURE_B bareB
 #endif
-static uint marks = 0u; // where the four pixels of a group have some or are next to it, as the rim of a line may be in the next square: a
+static uint marks = 0u; // whether the four pixels of a group have some or are next to it, as the rim of a line may be in the next square: a
                         // bit for each warp, and here
 
 uint squareBit(int x, int y)
@@ -266,8 +266,8 @@ uint squareBit(int x, int y)
 bool drawnAround(float2 first, float2 last)
 {
     const int2 end = int2(limit.xy) - 1;
-    const int2 a = clamp(int2(first - 1.0f), int2(0, 0), end);
-    const int2 b = clamp(int2(last + 1.0f), int2(0, 0), end);
+    const int2 a = clamp(int2(first - 0.75f), int2(0, 0), end);
+    const int2 b = clamp(int2(last + 0.75f), int2(0, 0), end);
     const uint from = listsRead.Load(drawnAt(a >> 4) * 4u);
     const uint to = listsRead.Load(drawnAt(b >> 4) * 4u);
     const uint aside = squareBit(b.x, a.y);
@@ -284,16 +284,13 @@ float knownOf(uint warp, float2 at, float3 seen, PICTURE other, float3 scene)
 {
     if (((marks >> warp) & 1u) == 0u)
         return 1.0f;
-    const float2 p = at * float2(limit.xy);
-    if (!drawnAround(p, p))
-        return 1.0f;
     const float moved = most(abs(seen - scene));
     if (moved < 0.01f)
         return 1.0f;
     return 0.5f + 0.5f * BARE_LINEAR(0.3f, 0.8f, most(abs(seen - bareSampled(other, at))) / moved);
 }
 
-// What is next to a place in one of the pictures, for a thin line: without the farthest ones, as the line itself
+// What is next to a place in one of the pictures, for a line: without the farthest ones, as the line itself
 float3 besideOf(PICTURE picture, float2 at)
 {
     float3 lo = float3(1e9f, 1e9f, 1e9f);
@@ -360,8 +357,7 @@ float follows(float3 stillA, float3 stillB, float4 moved, float later)
 #ifndef SWAY
 // A pixel. moved: where the warps by the motion vectors read, and flow: by the optical flow, in their pictures' coordinates. hereA and hereB:
 // the pictures without interface, unmoved. What each of the warps found in the shown pictures, XeFG's weights, and the color that they make.
-// place: the pixel's, with DRAWN
-float3 hudBare(Quad q, float2 place, float4 moved, float4 flow, float3 hereA, float3 hereB, float3 stillA, float3 stillB, float3 seenA, float3 seenB,
+float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, float3 stillA, float3 stillB, float3 seenA, float3 seenB,
                float3 flowA, float3 flowB, float w[5], float3 own)
 {
 #ifdef MADE
@@ -401,7 +397,7 @@ float3 hudBare(Quad q, float2 place, float4 moved, float4 flow, float3 hereA, fl
     const float4 known = float4(knownOf(0u, moved.xy, sceneA, PICTURE_B, sceneB), knownOf(1u, moved.zw, sceneB, PICTURE_A, sceneA),
                                 knownOf(2u, flow.xy, otherA, PICTURE_B, otherB), knownOf(3u, flow.zw, otherB, PICTURE_A, otherA));
     const bool some = any(known < 0.99f);
-    const bool here = (marks & 16u) != 0u && drawnAround(place, place);
+    const bool here = (marks & 16u) != 0u;
     // XeFG's weights without them. The other ones may be of something else that is in the way, which XeFG knows: then it's left as it is
     const float4 share = float4(w[1] * w[0], w[1] * (1.0f - w[0]), (1.0f - w[1]) * w[2], (1.0f - w[1]) * (1.0f - w[2]));
     const float4 used = share * saturate((known - 0.5f) * 2.0f);
@@ -425,6 +421,10 @@ float3 hudBare(Quad q, float2 place, float4 moved, float4 flow, float3 hereA, fl
         if (some)
             unknown = max(unknown, BARE_LINEAR(1.5f, 2.0f, most(abs(scene - fill)) / (most(abs(own - fill)) + 0.02f)));
         scene = lerp(scene, fill, unknown);
+        // What is the very same in both frames is there in between, whatever the warps found: the inside of an icon, and the end of a line. This
+        // mod's own, for the share that the unmoved frames have there in v23, which takes more of them beside a thin line as well
+        if (!here)
+            scene = lerp(scene, BLEND(hereA, hereB, w[3]), BARE_LINEAR(0.02f, 0.005f, most(abs(hereA - hereB))));
     }
     else
         scene = sceneOf(hereA, hereB, sceneA, sceneB, otherA, otherB, w);

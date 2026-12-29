@@ -4375,6 +4375,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 				};
 				sustainedTurn = context->cameraTurnGuard.ObserveAndCheckSustainedTurn(curFwdArr, prevFwdArr, fwdDot);
 			}
+			context->cameraMoved = context->cameraMoved || distSq > 0.0f || fwdDot < 0.999999f;
 			const float cutThresholdSq = context->cameraMotionScale.CutThresholdSq();
 			const float hardTeleportSq = context->cameraMotionScale.HardTeleportThresholdSq();
 			// GhostBuster already checks sharper rotation snaps (fwdDot < 0.707); only check 120-deg flip when GhostBuster is off.
@@ -4622,6 +4623,32 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		in.width = settings.width;
 		in.height = settings.height;
 		frame.panels = hudPanels.Record(device.Get(), cmdList, in);
+	}
+	// A cut that neither the game nor its camera tells of is seen in the pictures
+	frame.cutLooked = false;
+	if (!camCutOn || !context->pairValid)
+	{
+	}
+	else if (vkd3dInterop || wantShared || !isWhole(kBackbufferSubrect, backbuffer) || !frame.backbuffer || !previous.backbuffer || !frame.mvecs ||
+		params.GetOr<uint32_t>("DLSSG.CameraMotionIncluded", 1) == 0u)
+		SceneCut::Say(SceneCut::State::NotHere);
+	else if (context->cameraMoved)
+		SceneCut::Say(SceneCut::State::CameraTells);
+	else
+	{
+		SceneCut::Input in{};
+		in.shown = frame.backbuffer.Get();
+		in.shownBefore = previous.backbuffer.Get();
+		in.vectors = frame.mvecs.Get();
+		in.vectorBase[0] = data.motionVectors.base.x;
+		in.vectorBase[1] = data.motionVectors.base.y;
+		in.vectorSize[0] = data.motionVectors.size.x;
+		in.vectorSize[1] = data.motionVectors.size.y;
+		in.vectorScale[0] = data.motionVectorScale[0];
+		in.vectorScale[1] = data.motionVectorScale[1];
+		in.width = settings.width;
+		in.height = settings.height;
+		frame.cutLooked = sceneCut.Record(device.Get(), cmdList, in);
 	}
 	if (!context->pairValid)
 		context->ClearMfgDirectPair();
@@ -7075,6 +7102,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 						context->directOutput = false;
 				}
 			}
+
+			// Nothing that XeFG and what follows it make of two scenes is of any use: the new one's real frame
+			if (context->frames[context->current].cutLooked)
+				sceneCut.Stamp(cmdList, context->directOutput || !context->outputs[frameIndex - 1] ? output : context->outputs[frameIndex - 1].Get());
 
 			// Opt-in split-screen debug comparison (0% overhead when disabled)
 			if (Plugin::options.hudSplitCompare.load(std::memory_order_relaxed) && hudTierPass.Available() && context)

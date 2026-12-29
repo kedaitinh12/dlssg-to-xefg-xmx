@@ -1650,7 +1650,7 @@ jobs:
             & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
             $code = $LASTEXITCODE
             Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
-            Get-Content e2e\*.log | Where-Object { $_ -match "cleaner_ui_image|Cleaner UI|hud_panels" } | Select-Object -Last 6
+            Get-Content e2e\*.log | Where-Object { $_ -match "cleaner_ui_image|Cleaner UI|hud_panels|scene_cut" } | Select-Object -Last 6
             Get-Content e2e\*.log | Where-Object { $_ -match "splat_shader|splat_inputs|splat_pad|padded" } | Select-Object -First 8
             if ($code -eq 0) { return }
             $script:failed += $name
@@ -1709,9 +1709,11 @@ jobs:
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.6,19.6,35.9"))
             # The lines of a scope, which that picture has as well: the sixth number. XeFG alone and Cleaner UI without DeltaHudDrawn.hlsl are at 66.1 and 66.2
             # there, the next ones at 66.3 and 74.8 (run of 922b123)
-            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-parts", "-better", "6.5,1.5,30.0,1023,1023,30.0"))
-            Run "A scope, a fast turn" ($byPicture + ("-scope", "-pan", "40,10", "-before", "30", "-parts", "-better", "15.8,3.0,30.0,1023,1023,55.0"))
-            Run "A scope, Sharper motion, 4x" ($byPicture + $sharp + ("-scope", "-pan", "24,-6", "-before", "30", "-frames", "3", "-parts", "-better", "13.0,2.5,30.0,1023,1023,60.0"))
+            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-parts", "-better", "5.4,1.3,24.5,1023,1023,22.3"))
+            Run "A scope, a fast turn" ($byPicture + ("-scope", "-pan", "40,10", "-before", "30", "-parts", "-better", "10.3,2.5,25.5,1023,1023,29.8"))
+            Run "A scope, Sharper motion, 4x" ($byPicture + $sharp + ("-scope", "-pan", "24,-6", "-before", "30", "-frames", "3", "-parts", "-better", "8.2,1.8,24.5,1023,1023,34.3"))
+            # And icons, which are wide. They were at 39.3, and at 8.4 inside, as v23 had it first; at 43.7 with its next version (runs 52531665789 and 52533708508)
+            Run "Icons, a fast turn" ($byPicture + ("-icons", "-pan", "40,10", "-before", "30", "-parts", "-better", "7.4,1.9,26.5,1023,1023,38.5"))
             Run "Names over a scene" ($byPicture + ("-names", "-pan", "16,4", "-parts", "-better", "4.1,1.9,27.0"))
             Run "Names over a scene, 4x" ($byPicture + ("-names", "-pan", "40,10", "-frames", "3", "-parts", "-better", "9.8,14.3,28.0"))
             # Panels that slide by themselves, as in a menu. Near the interface XeFG alone is at 110.4 and 172.3, and so is Cleaner UI without the
@@ -1740,6 +1742,11 @@ jobs:
             Run "It follows a car, Sharper motion" ($sharp + ("-set", "HudTierMode=5", "-disc", "0,0", "-pan", "40,0", "-before", "20", "-better", "5.4,24.8,1.3,1023,14.9"))
             Run "It follows a car that the vectors don't have" ("-set", "HudTierMode=5", "-disc", "0,0", "-untold", "-pan", "40,0", "-before", "20", "-better", "8.3,25.3,2.2,1023,20.3")
             Run "The same with Sharper motion" ($sharp + ("-set", "HudTierMode=5", "-disc", "0,0", "-untold", "-pan", "40,0", "-before", "20", "-better", "5.6,24.8,2.2,1023,16.1"))
+            # Two cuts that the game doesn't tell of, and a flash of light, which is none (src/SceneCut.h). The first run is without it
+            Run "Cuts, unseen" ("-set", "CameraCutDetection=0", "-cuts", "-frames", "3")
+            Run "Cuts, seen" ("-cuts", "-frames", "3", "-status", "[by the picture, cuts so far: 2]", "-better", "4.0,12.0,35.0")
+            Run "Cuts, 8 bits, by the game's picture" ($byPicture + ("-cuts", "-bits", "8", "-status", "[by the picture, cuts so far: 2]", "-better", "4.0,2.0,35.0"))
+            Run "Cuts, seen, a scene that goes fast" ("-cuts", "-pan", "88,14", "-frames", "3", "-status", "[by the picture, cuts so far: 2]", "-better", "15.0,40.0,45.0")
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
@@ -1965,7 +1972,7 @@ jobs:
             Run "Cleaner UI by a picture without the interface" ($byPicture + ("-better", "3.7,0.7,30.5"))
             Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-better", "3.7,0.7,32.2"))
             # The lines of a scope, which that picture has as well: the sixth number
-            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-better", "6.1,1.3,29.0,1023,1023,26.5"))
+            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-better", "5.4,1.3,29.0,1023,1023,22.3"))
           }
           Part 6 {
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.9,17.8,40.9"))

@@ -94,6 +94,7 @@ sources=(
 	src/HudTierPass.cpp
 	src/HudByAlpha.cpp
 	src/HudPanels.cpp
+	src/SceneCut.cpp
 	src/HudlessMatch.cpp
 	src/FrameGenerator.cpp
 	src/RealVendor.cpp

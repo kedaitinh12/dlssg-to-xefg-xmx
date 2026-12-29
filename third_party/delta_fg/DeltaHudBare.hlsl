@@ -173,7 +173,10 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : 
 #else
     const uint2 square = (tid.xy & 7u) >> 2u;
     const bool mine = ((square.x + square.y + flowLast.w) & 1u) == 0u;
-    const bool counts = mine; // these are enough to count the tiles by
+    // These are enough to count the tiles by, which tell whether the picture is of use, and once it's known to be, one of each four tiles is enough
+    // to see that it still is: the older frame is read for nothing else where there's no interface
+    const bool known = (bare.y & 4u) != 0u;
+    const bool counts = mine && (!known || ((gid.x + 2u * gid.y + flowLast.w) & 3u) == 0u);
     if (index < 9u)
     {
         const int2 beside = int2(gid.xy) + int2(index % 3u, index / 3u) - 1;
@@ -324,15 +327,16 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : 
     // pair, which DeltaHudTiles.hlsl goes by, and since ever, for the dll (OpticalD3d12Policy::HudBareWatch), with the pairs
     const uint since = BARE_COUNTS_AT;
     const uint pair = BARE_PAIR_AT;
+    const uint many = known ? 4u : 1u; // that it stands for
     if ((seen & 2u) != 0u)
     {
-        addCount(listsWrite, since + 2u, 1u);
-        addCount(listsWrite, pair + 1u, 1u);
+        addCount(listsWrite, since + 2u, many);
+        addCount(listsWrite, pair + 1u, many);
     }
     if ((seen & 4u) != 0u)
     {
-        addCount(listsWrite, since, 1u);
-        addCount(listsWrite, pair, 1u);
+        addCount(listsWrite, since, many);
+        addCount(listsWrite, pair, many);
     }
     if ((seen & 48u) == 16u)
         addCount(listsWrite, since + 10u, 1u);

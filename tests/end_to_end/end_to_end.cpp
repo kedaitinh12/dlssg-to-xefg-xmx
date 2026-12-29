@@ -4,8 +4,8 @@
 // is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
-//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
-//              [-debug] [-gbv] [-turn 0,-6] [-shadow] [-scope] [-addon] [-card] [-time 6]
+//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
+//              [-debug] [-gbv] [-turn 0,-6] [-shadow] [-scope] [-icons] [-addon] [-card] [-time 6]
 //
 // It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
 // dark in turn, as the game's own frames around it are right. A detail that is a pixel off isn't seen like that, and the patch's average leaves it out.
@@ -28,6 +28,8 @@
 // -untold    the motion vectors have the scene's where the disc is, as in a game that writes none for it. The depth has it
 // -slide     how far the two panels go by themselves with each frame of the game's, in pixels: even numbers. After twelve frames they come back
 // -told      the motion vectors and the depth have the panels, too, as if something had found out how they go
+// -icons     as -scope, with something wide in the place of its lines
+// -cuts      two cuts in the part that is looked at, where only the new scene's real frame is right, and a flash of light before. The camera isn't given
 // -parts     how far each part of the interface and what is beside it are from the real picture, and from what else could be there
 // -turn      degrees that the camera turns in a frame, down and to the right, in place of the scene going by in a straight line. The disc and the
 //            interface stay as they are
@@ -159,6 +161,7 @@ int main(int argc, char** argv)
 	uint32_t frames = 1u, settle = 60u, before = 10u;
 	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[6] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
+	bool cuts = false; // to other scenes, of which the game tells neither by a reset nor by its camera
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
 	gPlugin.settings = { { "overlap", "0" }, { "xefghostmode", "1" }, { "hudtiermodeversion", "2" } };
 	for (int i = 1; i < argc; ++i)
@@ -187,10 +190,12 @@ int main(int argc, char** argv)
 		else if (a == "-names") scene.names = true;
 		else if (a == "-shadow") scene.shadow = true;
 		else if (a == "-scope") scene.scope = true;
+		else if (a == "-icons") scene.scope = scene.icons = true;
 		else if (a == "-pan") { if (std::sscanf(next(), "%lf,%lf", &scene.pan[0], &scene.pan[1]) != 2) return 2; }
 		else if (a == "-disc") { own = true; if (std::sscanf(next(), "%lf,%lf", &scene.disc[0], &scene.disc[1]) != 2) return 2; }
 		else if (a == "-slide") { if (std::sscanf(next(), "%lf,%lf", &scene.slide[0], &scene.slide[1]) != 2) return 2; }
 		else if (a == "-told") scene.told = true;
+		else if (a == "-cuts") cuts = true;
 		else if (a == "-untold") scene.untold = true;
 		else if (a == "-settle") settle = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-before") before = static_cast<uint32_t>(std::atoi(next()));
@@ -280,7 +285,7 @@ int main(int argc, char** argv)
 		const double vectors[4][3] = { { 0, 0, 0 }, { -m[1][0], m[1][1], -m[1][2] }, { m[0][0], -m[0][1], m[0][2] }, { m[2][0], -m[2][1], m[2][2] } };
 		for (int a = 0; a < 4; ++a)
 			for (int c = 0; c < 3; ++c)
-				params.Set((std::string("DLSSG.Camera") + axes[a] + "XYZ"[c]).c_str(), static_cast<float>(vectors[a][c]));
+				params.Set((std::string("DLSSG.Camera") + axes[a] + "XYZ"[c]).c_str(), cuts ? 0.0f : static_cast<float>(vectors[a][c]));
 		for (uint32_t i = 1u; i <= frames; ++i)
 		{
 			params.Set("DLSSG.MultiFrameIndex", i);
@@ -386,13 +391,18 @@ int main(int argc, char** argv)
 	// How far the frame is from the scene's other moments, by some of its pixels: the nearest one says which moment it shows
 	constexpr int kMoments = 25;
 	std::vector<std::array<double, kMoments>> moments(frames);
+	// Two cuts in that part, and a flash of light before it, which is none
+	const auto look = [&](uint32_t k) { return !cuts || k < before + 3u ? 0 : k < before + 6u ? 1 : 2; };
 	for (uint32_t k = 0; k <= before + kPairs; ++k)
 	{
+		scene.light = cuts && k + 4u == before ? 1.6f : 1.0f;
+		scene.look = look(k);
 		show(k, k == 0u);
 		if (k <= before) continue;
+		const bool cut = look(k) != look(k - 1u);
 		for (uint32_t i = 0; i < frames; ++i)
 		{
-			const double t = k - 1.0 + (i + 1.0) / (frames + 1.0);
+			const double t = cut ? k : k - 1.0 + (i + 1.0) / (frames + 1.0); // there's nothing between two scenes
 			const auto got = gpu.Read(outputs[i]);
 			const auto real = Picture(scene, t, eight, true);
 			std::vector<uint32_t> bare, next, bareNext;
