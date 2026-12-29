@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        trial: [0, 6, 20, 48, 16, 32, 68, 7]
+        trial: [0, 6, 130, 144, 258, 272]
     steps:
       - uses: actions/checkout@v5
       - name: The variant
@@ -61,7 +61,7 @@ jobs:
             Write-Host "=== $name"
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
             & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll @arguments
-            Get-Content e2e\*.log | Where-Object { $_ -match "payload|manifest|hash" } | Select-Object -First 4
+            Get-Content e2e\*.log | Where-Object { $_ -match "scene_cut|fg_reset|stall|cooldown|latch|failed" } | Select-Object -Last 12
           }
           $quads = "-set", "OpticalComposeD3D12=1", "-status", "Warp colors in composition (DX12) | on"
           $sharp = $quads + ("-set", "SharpMotion=1", "-status", "Sharper motion | on")
@@ -72,5 +72,7 @@ jobs:
             Run "Icons" ($byPicture + ("-scope", "-icons", "-pan", "16,4", "-before", "30", "-parts"))
             Run "Icons, a fast turn" ($byPicture + ("-scope", "-icons", "-pan", "40,10", "-before", "30", "-parts"))
             Run "Icons, Sharper motion, 4x" ($byPicture + $sharp + ("-scope", "-icons", "-pan", "24,-6", "-before", "30", "-frames", "3", "-parts"))
+            Run "Icons, Sharper motion, 4x, again" ($byPicture + $sharp + ("-scope", "-icons", "-pan", "24,-6", "-before", "30", "-frames", "3", "-parts"))
+            Run "Icons, Sharper motion, 4x, a third time" ($byPicture + $sharp + ("-scope", "-icons", "-pan", "24,-6", "-before", "30", "-frames", "3", "-parts"))
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts"))
           exit 0

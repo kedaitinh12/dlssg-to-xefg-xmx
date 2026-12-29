@@ -459,7 +459,12 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
         if (some)
             unknown = max(unknown, BARE_LINEAR(1.5f, 2.0f, most(abs(scene - fill)) / (most(abs(own - fill)) + 0.02f)));
         scene = lerp(scene, fill, unknown);
-        if (!here && (TRIAL & 4) == 0 && ((TRIAL & 32) == 0 || wide))
+#if TRIAL & 384
+        // What is the very same in both is there, whatever the warps found
+        if (!here)
+            scene = lerp(scene, BLEND(hereA, hereB, w[3]), ((TRIAL & 256) != 0 ? 1.0f : 1.0f - w[4]) * BARE_LINEAR(0.02f, 0.005f, most(abs(hereA - hereB))));
+#endif
+        if (!here && (TRIAL & 388) == 0 && ((TRIAL & 32) == 0 || wide))
             scene = lerp(scene, BLEND(hereA, hereB, w[3]), unmovedOf(hereA, hereB, sceneA, sceneB, w));
     }
     else
