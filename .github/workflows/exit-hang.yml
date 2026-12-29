@@ -1,0 +1,121 @@
+# A trial, not for the main branch: a game that leaves while the host in it still works, again and again, until one doesn't end
+# (Standalone 198, run 52511685503). Then every thread's stack.
+name: Exit hang
+
+on:
+  push:
+    branches: ["trial/exit-hang"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exit-hang
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: microsoft/setup-msbuild@v3
+
+      - name: Vulkan headers
+        id: vulkan
+        uses: ./.github/actions/vulkan-headers
+
+      - name: Build
+        shell: pwsh
+        run: |
+          foreach ($build in @(
+              @('xemfg-standalone.vcxproj', 'x64'), @('xemfg-host.vcxproj', 'x64'),
+              @('tests\standalone\host.vcxproj', 'x64'),
+              @('tests\standalone\standalone_test.vcxproj', 'x64'))) {
+            Write-Host "=== $($build[0]) $($build[1])"
+            msbuild $build[0] -p:Configuration=Release "-p:Platform=$($build[1])" "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" -m -nologo -v:minimal '-clp:NoSummary;ForceNoAlign'
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { throw "A build failed" }
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: exit-hang-programs
+          path: |
+            bin/Release/XeMFG-*
+            tests/standalone/bin/**
+          retention-days: 1
+
+  run:
+    name: Leave ${{ matrix.part }}
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: exit-hang-programs
+
+      # Windows' own crashes in its shader compiler at the optical flow's first match
+      - name: A newer WARP
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip -MaximumRetryCount 12 -RetryIntervalSec 15
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          foreach ($arch in @("x64")) {
+            Copy-Item "$dir\build\native\bin\$arch\d3d10warp.dll" -Destination (New-Item -ItemType Directory -Force "tests\standalone\bin\warp\$arch").FullName
+          }
+
+      - name: Leave
+        shell: pwsh
+        run: |
+          $bin = "tests\standalone\bin"
+          Copy-Item bin\Release\XeMFG-Standalone64.asi, bin\Release\XeMFG-Host.exe, src\standalone\XeMFG-Standalone.ini $bin
+          (Get-Content $bin\XeMFG-Standalone.ini) -replace '^LimitToDisplay=1', 'LimitToDisplay=0' | Set-Content $bin\XeMFG-Standalone.ini
+          $cdb = @(Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue)[0]
+          Write-Host "cdb: $cdb"
+          $env:_NT_SYMBOL_PATH = "srv*C:\sym*https://msdl.microsoft.com/download/symbols"
+          $env:XEMFG_TRIAL_LEAVE = "1"
+          $busy = @()
+          for ($i = 0; $i -lt (${{ matrix.part }} % 4) * 2; ++$i) { $busy += Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'while (1) {}' -PassThru }
+          $end = (Get-Date).AddMinutes(17)
+          $n = 0; $hung = 0; $bad = 0; $left = 0; $least = 1e9; $most = 0
+          while ((Get-Date) -lt $end -and $hung -lt 2) {
+            ++$n
+            Remove-Item $bin\XeMFG-Standalone.starting -ErrorAction SilentlyContinue
+            $p = Start-Process "$bin\standalone_test64.exe" -ArgumentList 'd3d11look', '8' -PassThru -NoNewWindow -RedirectStandardOutput out.txt
+            $null = $p.Handle
+            if (-not $p.WaitForExit(90000)) {
+              ++$hung
+              Write-Host "=== run $n doesn't end"
+              Get-Content out.txt | Select-Object -Last 8
+              Get-Content "$bin\host.log" | Select-Object -Last 6
+              Get-CimInstance Win32_Process -Filter "Name like 'XeMFG%' or Name like 'standalone%'" | ForEach-Object { Write-Host "$($_.ProcessId) of $($_.ParentProcessId): $($_.CommandLine), threads $($_.ThreadCount)" }
+              if ($cdb) {
+                & $cdb -pv -p $p.Id -c ".symopt+0x40; .reload; ~*kn 40; !locks; lm1m; q" | Select-Object -First 700
+                foreach ($h in @(Get-Process XeMFG-Host -ErrorAction SilentlyContinue)) { & $cdb -pv -p $h.Id -c ".reload; ~*kn 30; q" | Select-Object -Last 120 }
+              }
+              else { $p.Threads | ForEach-Object { Write-Host "$($_.Id) $($_.ThreadState) $($_.WaitReason)" } }
+              $p.Kill()
+              Start-Sleep 3
+            }
+            else {
+              if ($p.ExitCode -ne 0) { ++$bad; Write-Host "run ${n}: exit code $($p.ExitCode)"; Get-Content out.txt | Select-Object -Last 5 }
+              $t = Select-String -Path out.txt -Pattern 'takes the host (\d+) ms' | Select-Object -First 1
+              if ($t) { $ms = [int]$t.Matches[0].Groups[1].Value; $least = [math]::Min($least, $ms); $most = [math]::Max($most, $ms) }
+              Start-Sleep -Milliseconds 300
+              if (Get-Process XeMFG-Host -ErrorAction SilentlyContinue) { ++$left; Start-Sleep 2; if (Get-Process XeMFG-Host -ErrorAction SilentlyContinue) { Write-Host "run ${n}: XeMFG-Host is still there" } }
+            }
+          }
+          $busy | ForEach-Object { $_.Kill() }
+          Write-Host "$n runs, $hung didn't end, $bad with another exit code, $left times XeMFG-Host was still there after 300 ms, a picture took the host $least to $most ms"
+          exit $hung
