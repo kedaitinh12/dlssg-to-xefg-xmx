@@ -3,6 +3,7 @@
 // reads, and what each reason code means. The values it expects are written out here from MFG-Unlocker's own policy
 // (xess/ngx_provider_policy.h and xess/standalone_policy.h) and from the formats' registry values, not computed from the
 // header's code.
+#include <algorithm>
 #include "DriverOptimize.h"
 #include "vulkan/VulkanPolicy.h"
 #include "MfgPort/OpticalD3d12Policy.h"
@@ -5271,6 +5272,149 @@ int main()
 			CHECK(retry.decision == Decision::Proceed && retry.record.retries == 0 && !retry.record.armed);
 
 			CHECK(IsForceOverrideEnvValue(L"1") && IsForceOverrideEnvValue(L"true") && !IsForceOverrideEnvValue(L"0"));
+		}
+
+		// A kernel that crashes the driver is the only one that is left out in the next sessions. Sessions that end inside of a kernel
+		// are played through with nothing but the file between them
+		{
+			using namespace xefg_crash_latch;
+			const CrashLatchKey card{ "Dec 29 2026 04:00:00", 0x73DFu, "32.0.12033.1030" };
+			const std::vector<std::string> all{ "D12NetCoarseDown", "D12NetRefineConv", "D12NetUNet7", "D12NetUNet9" };
+			std::string disk;
+			struct Result { std::vector<std::string> ran; uint32_t named = 0; bool crashed = false; std::string leftOut; };
+			const auto play = [&](const std::vector<std::string>& bad, const CrashLatchKey& key, bool force = false) {
+				Result r{};
+				KernelLatchSession latch{};
+				const auto save = [&] { if (latch.Changed()) disk = latch.Text(); };
+				r.named = latch.Begin(ParseKernelLatchRecord(disk), key, force);
+				save();
+				r.leftOut = latch.LeftOut();
+				for (const auto& name : all)
+				{
+					const bool allowed = latch.Allowed(name);
+					save();
+					if (!allowed)
+						continue;
+					latch.Enter(name);
+					save();
+					if (std::find(bad.begin(), bad.end(), name) != bad.end())
+					{
+						r.crashed = true;
+						return r; // nothing after this runs
+					}
+					latch.Leave(name);
+					save();
+					r.ran.push_back(name);
+				}
+				latch.CleanExit();
+				save();
+				return r;
+			};
+			const std::vector<std::string> bad{ "D12NetUNet7" }, rest{ all[0], all[1], all[3] };
+
+			// Nothing crashes, nothing is left behind
+			auto r = play({}, card);
+			CHECK(r.ran == all && !r.named && disk.empty());
+			// One crashes: twice without it and with all the others, then its one retry
+			CHECK(play(bad, card).crashed && disk.find("kernel=D12NetUNet7 open 0 0\n") != std::string::npos);
+			r = play(bad, card);
+			CHECK(!r.crashed && r.named == 1u && r.ran == rest && r.leftOut == "D12NetUNet7");
+			r = play(bad, card);
+			CHECK(!r.crashed && r.named == 0u && r.ran == rest);
+			CHECK(play(bad, card).crashed);
+			// That was the last one: from here on it stays out
+			for (int i = 0; i < 6; ++i)
+			{
+				r = play(bad, card);
+				CHECK(!r.crashed && r.ran == rest && r.named == (i ? 0u : 1u));
+			}
+			CHECK(disk.find("kernel=D12NetUNet7 off 0 1\n") != std::string::npos);
+			// Unless it's asked for by force, or the driver, the card or the mod is another
+			const std::string kept = disk;
+			CHECK(play(bad, card, true).crashed);
+			disk = kept;
+			for (int i = 0; i < 3; ++i)
+			{
+				CrashLatchKey other = card;
+				(i == 0 ? other.driverVersion : other.build) = "other";
+				if (i == 2)
+					other = { card.build, 0x73BFu, card.driverVersion };
+				disk = kept;
+				r = play({}, other);
+				CHECK(r.ran == all && r.leftOut.empty() && !r.named && disk.empty());
+			}
+			// A retry that goes well clears it
+			disk.clear();
+			CHECK(play(bad, card).crashed);
+			play(bad, card);
+			play(bad, card);
+			CHECK(play({}, card).ran == all && disk.empty());
+
+			// Two are open when it crashes, one of them is to blame. Both are out, are retried in sessions of their own, and only the bad one stays out
+			{
+				KernelLatchSession two{};
+				two.Begin({}, card, false);
+				two.Enter(all[0]);
+				two.Enter(all[2]);
+				disk = two.Text();
+			}
+			r = play(bad, card);
+			CHECK(!r.crashed && r.named == 2u && r.ran == (std::vector<std::string>{ all[1], all[3] }));
+			CHECK(!play(bad, card).crashed);
+			r = play(bad, card);
+			CHECK(!r.crashed && r.ran == rest);
+			CHECK(play(bad, card).crashed);
+			r = play(bad, card);
+			CHECK(!r.crashed && r.ran == rest && r.leftOut == "D12NetUNet7");
+
+			// The game closes while the driver compiles: no crash, and a retry that was cut short isn't used up
+			KernelLatchSession latch{};
+			latch.Begin({}, card, false);
+			latch.Enter(all[0]);
+			latch.CleanExit();
+			CHECK(latch.Changed() && latch.Text().empty());
+			latch.Begin({ card, { { all[2], false, 2u, 0u } } }, card, false);
+			CHECK(latch.Allowed(all[2]) && latch.LeftOut().empty());
+			latch.Enter(all[2]);
+			CHECK(latch.Text().find(" open 2 1\n") != std::string::npos);
+			latch.CleanExit();
+			CHECK(latch.Text().find(" off 2 0\n") != std::string::npos);
+			// Two contexts at the same kernel: it's done when both are
+			latch.Begin({}, card, false);
+			latch.Enter(all[0]);
+			latch.Enter(all[0]);
+			latch.Leave(all[0]);
+			CHECK(latch.Text().find(" open ") != std::string::npos);
+			latch.Leave(all[0]);
+			latch.Leave(all[0]);
+			CHECK(latch.Text().empty());
+			// The menu's Retry
+			latch.Begin({ card, { { all[1], false, 0u, 1u } } }, card, false);
+			CHECK(!latch.Allowed(all[1]) && !latch.Changed());
+			latch.Reset();
+			CHECK(latch.Allowed(all[1]) && latch.Changed() && latch.Text().empty());
+			// Without a card that is known nothing is written, and names that wouldn't come back aren't either
+			latch.Begin({}, {}, false);
+			latch.Enter(all[0]);
+			CHECK(latch.Text().empty());
+			latch.Begin({}, card, false);
+			latch.Enter("a b");
+			latch.Enter("a\nkernel=b");
+			latch.Enter("");
+			CHECK(latch.Text().empty() && !latch.Changed());
+			// A file that was cut off or changed by hand names its kernels, without a retry
+			const std::string head = FormatKernelLatchRecord({ card, {} });
+			for (const char* line : { "kernel=K", "kernel=K off", "kernel=K off 2", "kernel=K off 2 -1", "kernel=K off x 0", "kernel=K maybe 2 0", "kernel=K off 2 0 1" })
+			{
+				const auto rec = ParseKernelLatchRecord(head + line);
+				CHECK(rec.key == card && rec.kernels.size() == 1u && rec.kernels[0].name == "K" && rec.kernels[0].retries == kMaxAutoRetries);
+				latch.Begin(rec, card, false);
+				CHECK(!latch.Allowed("K"));
+			}
+			CHECK(ParseKernelLatchRecord(head + "kernel=\nkernel= off 2 0\nother=1\n").kernels.empty());
+			// The path's own parser takes nothing from it but the key, and the other way round
+			CHECK(ParseCrashLatchRecord(FormatKernelLatchRecord({ card, { { "K", true } } })).key == card);
+			CHECK(ParseKernelLatchRecord(FormatCrashLatchRecord({ true, card })).kernels.empty());
 		}
 
 		// v17r67: LatchTracker lifecycle — arm on 1st active Execute, disarm on 120th, disarm on fallback/clean exit

@@ -7,11 +7,13 @@
 // share one canonical implementation.
 
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace xefg_crash_latch
 {
@@ -233,6 +235,236 @@ namespace xefg_crash_latch
 		{
 			return ",\"latched_sessions\":" + std::to_string(record.latchedSessions) +
 				",\"retries\":" + std::to_string(record.retries) + ",\"hard\":" + (Hard() ? "true" : "false");
+		}
+	};
+	// Which kernel crashed the driver, so that only that one is left out in the next sessions and not the whole path. Its record is
+	// a file of its own, beside the path's. The file names a kernel for as long as the driver works on it: a session that ends in there
+	// leaves the name behind.
+	struct KernelLatch
+	{
+		std::string name;
+		bool open = false;            // the driver was working on it when the file was written
+		uint32_t latchedSessions = 0; // since the crash, those that wanted it and did without
+		uint32_t retries = 0;
+	};
+
+	struct KernelLatchRecord
+	{
+		CrashLatchKey key;
+		std::vector<KernelLatch> kernels;
+	};
+
+	// Letters, digits, '_', '-' and '.', as shader files are called. Others would not come back from the file as they went in
+	inline bool ValidKernelName(std::string_view name) noexcept
+	{
+		for (const char c : name)
+			if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'))
+				return false;
+		return !name.empty() && name.size() <= 128u;
+	}
+
+	inline std::string FormatKernelLatchRecord(const KernelLatchRecord& rec)
+	{
+		// The key's lines are the path's own, up to its counters
+		std::string out = FormatCrashLatchRecord({ !rec.kernels.empty(), rec.key });
+		out.resize(out.find("latched_sessions="));
+		for (const auto& k : rec.kernels)
+			out += "kernel=" + k.name + (k.open ? " open " : " off ") + std::to_string(k.latchedSessions) + " " + std::to_string(k.retries) + "\n";
+		return out;
+	}
+
+	inline KernelLatchRecord ParseKernelLatchRecord(std::string_view text)
+	{
+		KernelLatchRecord rec{ ParseCrashLatchRecord(text).key, {} };
+		while (!text.empty())
+		{
+			const size_t nl = text.find('\n');
+			const std::string line = TrimAscii(text.substr(0, nl));
+			text = nl == std::string_view::npos ? std::string_view{} : text.substr(nl + 1);
+			if (line.compare(0, 7, "kernel=") != 0)
+				continue;
+			std::string word[4];
+			size_t n = 0;
+			for (const char c : line.substr(7))
+			{
+				if (c != ' ')
+					word[n] += c;
+				else if (++n == 4)
+					break;
+			}
+			if (!ValidKernelName(word[0]))
+				continue;
+			// A line that was cut off or changed by hand still names a kernel that crashed. It must not grant a retry
+			KernelLatch k{ word[0], word[1] == "open" };
+			const auto number = [](const std::string& w, uint32_t& value) {
+				const auto parsed = std::from_chars(w.data(), w.data() + w.size(), value);
+				return !w.empty() && parsed.ec == std::errc{} && parsed.ptr == w.data() + w.size();
+			};
+			if (n != 3 || (word[1] != "open" && word[1] != "off") || !number(word[2], k.latchedSessions) || !number(word[3], k.retries))
+				k.retries = kMaxAutoRetries;
+			rec.kernels.push_back(std::move(k));
+		}
+		return rec;
+	}
+
+	// One instance per route per process, and the caller serializes access:
+	//
+	//   if (!latch.Allowed(name)) use the ordinary kernel;
+	//   latch.Enter(name); write the file; CreateComputePipelineState, or the first dispatches; latch.Leave(name); write the file
+	//
+	// The file is written when Changed() says so, and deleted when Text() is empty. More than one kernel can be open at a time, from
+	// several threads. A crash then leaves out all of them, and later sessions try them again one at a time, which tells them apart.
+	struct KernelLatchSession
+	{
+		struct Kernel : KernelLatch
+		{
+			uint32_t inside = 0;  // how many are at it now
+			bool off = false;     // crashed in an earlier session
+			bool trying = false;  // and gets its retry in this one
+			bool counted = false;
+		};
+		CrashLatchKey key;
+		std::vector<Kernel> kernels;
+		bool force = false;
+		bool changed = false;
+
+		// How many kernels the last session was in when it ended. The crash is theirs, so the path's own latch may let go of it
+		uint32_t Begin(const KernelLatchRecord& stored, const CrashLatchKey& current, bool forceOverride)
+		{
+			key = current;
+			force = forceOverride;
+			kernels.clear();
+			changed = false;
+			if (!stored.key.Valid() || !(stored.key == current))
+				return 0;
+			uint32_t crashed = 0;
+			bool retry = false;
+			for (const auto& k : stored.kernels)
+			{
+				if (Find(k.name))
+					continue;
+				Kernel now{ k };
+				now.off = true;
+				if (k.open)
+				{
+					++crashed;
+					now.open = false;
+					now.latchedSessions = 0;
+					changed = true;
+				}
+				else if (!retry && k.retries < kMaxAutoRetries && k.latchedSessions >= kAutoRetryAfterLatchedSessions)
+					retry = now.trying = true;
+				kernels.push_back(std::move(now));
+			}
+			return crashed;
+		}
+
+		// Also counts the session, so it's asked where the kernel would be used and not by a menu
+		bool Allowed(std::string_view name)
+		{
+			Kernel* const k = Find(name);
+			if (!k || !k->off || k->trying || force)
+				return true;
+			if (!k->counted && k->retries < kMaxAutoRetries)
+			{
+				k->counted = true;
+				++k->latchedSessions;
+				changed = true;
+			}
+			return false;
+		}
+
+		void Enter(std::string_view name)
+		{
+			if (!key.Valid() || !ValidKernelName(name))
+				return;
+			Kernel* k = Find(name);
+			if (!k)
+			{
+				kernels.push_back({});
+				k = &kernels.back();
+				k->name = name;
+			}
+			if (k->inside++)
+				return;
+			k->open = changed = true;
+			if (k->trying)
+				k->retries = kMaxAutoRetries; // a crash in here is its last one
+		}
+
+		// It got through, which also clears a crash of an earlier session
+		void Leave(std::string_view name)
+		{
+			for (size_t i = 0; i < kernels.size(); ++i)
+			{
+				if (kernels[i].name != name || !kernels[i].inside || --kernels[i].inside)
+					continue;
+				kernels.erase(kernels.begin() + static_cast<std::ptrdiff_t>(i));
+				changed = true;
+				return;
+			}
+		}
+
+		// The game closes in the middle of it, which is no crash
+		void CleanExit()
+		{
+			for (size_t i = kernels.size(); i--;)
+			{
+				Kernel& k = kernels[i];
+				if (!k.open)
+					continue;
+				changed = true;
+				k.open = false;
+				k.inside = 0;
+				if (k.trying)
+					k.retries = 0;
+				if (!k.off)
+					kernels.erase(kernels.begin() + static_cast<std::ptrdiff_t>(i));
+			}
+		}
+
+		// The menu's Retry
+		void Reset()
+		{
+			for (size_t i = kernels.size(); i--;)
+			{
+				if (kernels[i].inside)
+					kernels[i].off = kernels[i].trying = false;
+				else
+					kernels.erase(kernels.begin() + static_cast<std::ptrdiff_t>(i));
+			}
+			changed = true;
+		}
+
+		bool Changed() noexcept
+		{
+			const bool was = changed;
+			changed = false;
+			return was;
+		}
+
+		std::string Text() const
+		{
+			return kernels.empty() ? std::string{} : FormatKernelLatchRecord({ key, { kernels.begin(), kernels.end() } });
+		}
+
+		// The names of those that are left out, for the menu and the log
+		std::string LeftOut() const
+		{
+			std::string out;
+			for (const auto& k : kernels)
+				if (k.off && !k.trying && !force)
+					out += (out.empty() ? "" : ", ") + k.name;
+			return out;
+		}
+
+	private:
+		Kernel* Find(std::string_view name) noexcept
+		{
+			for (auto& k : kernels)
+				if (k.name == name)
+					return &k;
+			return nullptr;
 		}
 	};
 } // namespace xefg_crash_latch
