@@ -214,7 +214,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - `FrameWarp=1` (in the menu: **Turn the frames with the mouse**) turns every frame, the game's own and the generated ones, to where the mouse
   points right before it is shown. Looking around has next to none of the game's and of frame generation's delay then. Only turning gets
   quicker, not walking or shooting. It needs a few seconds of looking around in the game to find out how the view follows the mouse, and the
-  menu says when it knows. A camera that glides on after the hand is found out about as well. What stands still on the screen (the interface, a weapon, the inside of a car) stays in place once it has been
+  menu says when it knows. A camera that glides on after the hand is found out about as well. So is how wide the
+  game's view is and how far down its camera looks: until then the view is taken for 90 degrees from left to right at 16:9. What stands still on the screen (the interface, a weapon, the inside of a car) stays in place once it has been
   seen standing still while the view turned. A hero seen from behind is held as a whole or turned as a whole,
   and a weapon that sways after the view stays held by its own movement, with the scene close beside it turned like the rest.
   With `WarpNear` (in the menu: **What is nearer stays still**) and `SceneData=1`, what is nearer than that stays in place as well, for a weapon that

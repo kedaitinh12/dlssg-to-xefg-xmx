@@ -369,6 +369,8 @@ has next to none of the game's and of frame generation's delay then. It is off u
 - It works from the game's next start on, as XeFG's swap chain has to be seen while it is made. After that the box turns it off and on at once.
 - `XeMFG-Host.exe` from the package's `standalone` folder follows the mouse. It has to be beside the dll, in a folder `standalone` beside it, or in
   up to three folders above it.
+- How wide the game's view is and how far down its camera looks is seen while the view turns, where the game doesn't say. Until then it is taken for
+  90 degrees from left to right at 16:9.
 - It needs a few seconds of looking around in the game to find out how the view follows the mouse. The tab says when it knows. A camera that glides
   on after the hand is found out about as well.
 - A gamepad's right stick works as well, if Windows has it as an Xbox controller (XInput). The one of the two that moved last counts. Untried so far.
@@ -383,6 +385,7 @@ has next to none of the game's and of frame generation's delay then. It is off u
   begins, or that the game doesn't say how far away things are.
 - **A frame is turned by at most** (`HostWarpMost`, 3 to 25 degrees, 7 at first) is for quick turns. With more the view follows a flick closer, and
   more of the edge that it goes to is stretched, as the game hasn't drawn that yet. Slow turns are the same with every one. Untried in games so far.
+- Where a game darkens the rim of its picture, that rim stays where it is and doesn't go along with the view. How dark it is is seen while the view turns.
 - It pauses while there is a cursor. In a quick turn, what comes into the view at an edge is taken from the game's own
   pictures before and behind the frame. Only what neither has is stretched, and what is missing of the turn beyond that is made up for less and less
   instead of stopping at once.

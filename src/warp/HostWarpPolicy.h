@@ -139,16 +139,19 @@ private:
 // where the game's camera is known to it, and otherwise all zeros
 inline Turn TurnOf(const float before[16], const float now[16]) noexcept
 {
-	const auto along = [&](int axis) { // of the camera before: where the one now looks
-		double sum = 0.0;
-		for (int i = 0; i < 3; ++i)
-			sum += static_cast<double>(before[i * 4 + axis]) * now[i * 4 + 2];
-		return sum;
-	};
-	const double x = along(0), y = along(1), z = along(2), all = x * x + y * y + z * z;
-	if (!(all > 0.98 && all < 1.02) || z <= 0.0)
+	double m[3][3]; // to the right, down and ahead, of the camera before: how the one now has them
+	for (int r = 0; r < 3; ++r)
+		for (int c = 0; c < 3; ++c)
+		{
+			double sum = 0.0;
+			for (int i = 0; i < 3; ++i)
+				sum += static_cast<double>(before[i * 4 + r]) * now[i * 4 + c];
+			m[r][c] = (r == 1) != (c == 1) ? -sum : sum;
+		}
+	const double all = m[0][2] * m[0][2] + m[1][2] * m[1][2] + m[2][2] * m[2][2];
+	if (!(all > 0.98 && all < 1.02) || m[2][2] <= 0.0)
 		return {};
-	return { std::atan2(x, z), -std::asin(std::clamp(y, -1.0, 1.0)), true };
+	return Lens::OfMatrix(m, true);
 }
 
 // A camera is there at once, and the motion between the pictures only when the graphics card is through with it. But it can be another one than the
