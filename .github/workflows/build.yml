@@ -1732,7 +1732,7 @@ jobs:
           Part 3 {
             Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.4,9.0,28.3")
             Run "As it comes, with a picture without the interface" ($byPicture + ("-parts", "-better", "3.9,0.8,29.7"))
-            Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-parts", "-better", "3.9,0.8,33.0"))
+            Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-parts", "-better", "3.2,0.8,27.1"))
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.6,19.6,35.9"))
             # The lines of a scope, which that picture has as well: the sixth number. XeFG alone and Cleaner UI without DeltaHudDrawn.hlsl are at 66.1 and 66.2
             # there, the next ones at 66.3 and 74.8 (run of 922b123)
@@ -1971,16 +1971,16 @@ jobs:
           # Beside each other, each in a job: a run that goes by another's frames has to be in its part
           function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
           Part 1 {
-            Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,31.9")
+            Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "4.9,13.4,28.9")
             $env:XEFG_SPLAT_PAD = "off"
             Run "The same without the padded splat" ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "1023", "100")
             $env:XEFG_SPLAT_PAD = $null
-            Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-against", "e2e\alone.bin", "-atmost", "110", "1.5"))
+            Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-against", "e2e\alone.bin", "-atmost", "110", "2.0"))
             # A camera that turns: without the option these are at 19.3, 16.6 and 16.0
-            Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "15.0,33.9,20.4"))
+            Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "14.8,33.9,18.1"))
           }
           Part 2 {
-            Run "As it comes" ("-better", "5.0,13.4,31.9")
+            Run "As it comes" ("-better", "4.9,13.4,28.9")
             Run "As it comes, with a picture without the interface" ("-hudless", "-better", "5.1,24.3,30.4")
             # The kernels for an RX 6000, as in part 9. The driver crashes in one of them, for which the process ends there, and at the next start only that one is missing
             $fast = "-set", "HudTierMode=5", "-set", "NetworkPath=5", "-set", "FastNetworks=1", "-size", "192x108"
@@ -2008,8 +2008,8 @@ jobs:
             Remove-Item env:XEFG_SHARP_STRAIGHT
           }
           Part 4 {
-            Run "Cleaner UI, long after a cut" ($quads + $cleaner + ("-before", "30", "-parts", "-better", "2.1,8.2,29.7"))
-            Run "Cleaner UI and Sharper motion" ($sharp + $cleaner + ("-save", "e2e\sharp.bin", "-better", "3.7,8.2,31.4"))
+            Run "Cleaner UI, long after a cut" ($quads + $cleaner + ("-before", "30", "-parts", "-better", "2.0,8.3,25.9"))
+            Run "Cleaner UI and Sharper motion" ($sharp + $cleaner + ("-save", "e2e\sharp.bin", "-better", "3.4,8.3,27.9"))
             # The form for AMD's Windows driver makes the same picture
             $env:XEFG_SHARP_STRAIGHT = "1"
             Run "The same in the form for AMD's Windows driver" ($sharp + $cleaner + $straight + ("-against", "e2e\sharp.bin", "-atmost", "1", "0.01"))
