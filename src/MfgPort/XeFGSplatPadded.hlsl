@@ -22,7 +22,7 @@
 // Same bindings, constants and buffer layout as XeFG's shader, used with its root signature. Its networks have different
 // ones, and each has a second one for inverted depth:
 // CONSTANTS, SPLAT: the registers, b0 and u0 by default
-// ROWS: the thread group's height, 8 by default. XeFG's dispatch goes by its own shader's
+// ROWS: the thread group's height, 8 by default. XeFG's dispatch goes by its own shader's, which is 16 in model 16
 // INVERTED 1: depth 1 is near
 
 #ifndef CONSTANTS
@@ -36,6 +36,23 @@
 #define INVERTED 0
 #endif
 
+#ifdef __spirv__
+// Vulkan (xvk): push constants, which DXC only takes on a global struct variable
+struct Constants
+{
+	uint2 inSize;
+	uint2 outSize;
+	float2 scale;
+	int2 vectorBase;
+	int2 depthBase;
+};
+[[vk::push_constant]] Constants constants;
+#define inSize constants.inSize
+#define outSize constants.outSize
+#define scale constants.scale
+#define vectorBase constants.vectorBase
+#define depthBase constants.depthBase
+#else
 cbuffer Constants : register(CONSTANTS)
 {
 	uint2 inSize;
@@ -44,6 +61,7 @@ cbuffer Constants : register(CONSTANTS)
 	int2 vectorBase;
 	int2 depthBase;
 };
+#endif
 
 Texture2D<float2> vectors : register(t0);
 Texture2D<float> depths : register(t1);

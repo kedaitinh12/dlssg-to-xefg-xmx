@@ -231,6 +231,51 @@ bool ParseRootSignature(const void* blob, size_t size, RootLayout& out, std::str
     return true;
 }
 
+namespace {
+// The hashes of XeFG's motion vector splat in model 16, and for inverted depth
+constexpr const char* kSplat16Sha256 = "3f3f91d2ecd4345042f0519f7455776314be9e7730453a3fcb42c57f0acb49b5";
+constexpr const char* kSplat16InvertedSha256 = "c3649191906bdd300462dbafe6add8f82b09e8e10c41e92784a209d99513224b";
+struct SplatSpvSpec { const char* file; const char* nativeHash; };
+
+// Empty if there is no such file or it isn't SPIR-V
+std::vector<uint32_t> ReadSpirvFile(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) return {};
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    const auto endPos = in ? in.tellg() : std::ifstream::pos_type(-1);
+    if (endPos < 20 || endPos > 1024 * 1024) return {};
+    const size_t bytes = static_cast<size_t>(endPos);
+    if ((bytes % 4u) != 0u) return {};
+    std::vector<uint32_t> words(bytes / 4u);
+    in.seekg(0, std::ios::beg);
+    if (!in.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(bytes)) || !VulkanPolicy::IsValidSpirvBlob(bytes, words[0]))
+        return {};
+    return words;
+}
+
+// One with the bindings of XeFG's motion vector splat
+std::unique_ptr<Program> SplatProgram(const char* name, std::vector<uint32_t> spirv)
+{
+    auto prog = std::make_unique<Program>();
+    prog->sha256 = name;
+    prog->spirv = std::move(spirv);
+    prog->pushConstantBytes = 40u;
+    prog->bindings = {
+        { kSrvBase + 0u, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE },
+        { kSrvBase + 1u, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE },
+        { kUavBase + 0u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER },
+    };
+    return prog;
+}
+} // namespace
+
+const Program* ProgramSet::PaddedSplat(const std::string& requested) const
+{
+    const auto padded = paddedSplats_.find(ResolveProgramHash(paddedSplats_, requested, dynamicAliases_));
+    return padded == paddedSplats_.end() ? nullptr : padded->second.get();
+}
+
 void ProgramSet::Load(HMODULE module)
 {
     // dlssg-to-xefg: the program set is the one in xefg_mfg_programs\vulkan (src/VulkanPrograms.h), read and verified once.
@@ -251,70 +296,49 @@ void ProgramSet::Load(HMODULE module)
     }
     overridePrograms_.clear();
     try {
-        struct SplatSpvSpec { const char* file; const char* nativeHash; };
         static constexpr SplatSpvSpec kSplatSpv[] = {
-            { "splat_motion_aware.spv",          "3f3f91d2ecd4345042f0519f7455776314be9e7730453a3fcb42c57f0acb49b5" },
-            { "splat_motion_aware_inverted.spv", "c3649191906bdd300462dbafe6add8f82b09e8e10c41e92784a209d99513224b" },
+            { "splat_motion_aware.spv",          kSplat16Sha256 },
+            { "splat_motion_aware_inverted.spv", kSplat16InvertedSha256 },
         };
         const auto replDir = MfgKernels::ProgramsDirectory() / "replacements";
-        std::error_code ec;
         for (const auto& spec : kSplatSpv) {
-            const auto spvPath = replDir / spec.file;
-            if (!std::filesystem::is_regular_file(spvPath, ec)) continue;
-            std::ifstream in(spvPath, std::ios::binary | std::ios::ate);
-            if (!in) continue;
-            const auto endPos = in.tellg();
-            if (endPos < 20 || endPos > 1024 * 1024) continue;
-            const size_t sz = static_cast<size_t>(endPos);
-            if ((sz % 4u) != 0u) continue;
-            std::vector<uint32_t> words(sz / 4u);
-            in.seekg(0, std::ios::beg);
-            if (!in.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(sz))) continue;
-            if (!VulkanPolicy::IsValidSpirvBlob(sz, words[0])) continue;
-            auto prog = std::make_unique<Program>();
-            prog->sha256 = spec.nativeHash;
-            prog->spirv = std::move(words);
-            prog->pushConstantBytes = 40u;
-            prog->bindings = {
-                { kSrvBase + 0u, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE },
-                { kSrvBase + 1u, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE },
-                { kUavBase + 0u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER },
-            };
-            overridePrograms_.emplace(spec.nativeHash, std::move(prog));
+            if (std::vector<uint32_t> words = ReadSpirvFile(replDir / spec.file); !words.empty())
+                overridePrograms_.emplace(spec.nativeHash, SplatProgram(spec.nativeHash, std::move(words)));
         }
     } catch (...) {
         // Strictly optional: SPIR-V splat overrides must never block Vulkan program set loading.
     }
     flowUpProgram_.reset();
+    paddedSplats_.clear();
     try {
-        const auto flowUpPath = MfgKernels::ProgramsDirectory() / "vulkan" / "XeFGFlowUp.spv";
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(flowUpPath, ec)) {
-            std::ifstream in(flowUpPath, std::ios::binary | std::ios::ate);
-            const auto endPos = in ? in.tellg() : std::ifstream::pos_type(-1);
-            if (endPos >= 20 && endPos <= 1024 * 1024) {
-                const size_t sz = static_cast<size_t>(endPos);
-                if ((sz % 4u) == 0u) {
-                    std::vector<uint32_t> words(sz / 4u);
-                    in.seekg(0, std::ios::beg);
-                    if (in.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(sz)) &&
-                        VulkanPolicy::IsValidSpirvBlob(sz, words[0])) {
-                        auto prog = std::make_unique<Program>();
-                        prog->sha256 = "xefg_flow_up";
-                        prog->spirv = std::move(words);
-                        prog->pushConstantBytes = FallbackFlowScale::kFlowUpRootConstantsDwords * 4u;
-                        prog->bindings = {
-                            { kSrvBase + 0u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER },
-                            { kSrvBase + 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER },
-                            { kUavBase + 0u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER },
-                        };
-                        flowUpProgram_ = std::move(prog);
-                    }
-                }
-            }
+        const auto dir = MfgKernels::ProgramsDirectory() / "vulkan";
+        if (std::vector<uint32_t> words = ReadSpirvFile(dir / "XeFGFlowUp.spv"); !words.empty()) {
+            auto prog = std::make_unique<Program>();
+            prog->sha256 = "xefg_flow_up";
+            prog->spirv = std::move(words);
+            prog->pushConstantBytes = FallbackFlowScale::kFlowUpRootConstantsDwords * 4u;
+            prog->bindings = {
+                { kSrvBase + 0u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER },
+                { kSrvBase + 1u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER },
+                { kUavBase + 0u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER },
+            };
+            flowUpProgram_ = std::move(prog);
+        }
+        // Model 18's and model 16's, and each for inverted depth
+        static constexpr SplatSpvSpec kPadded[] = {
+            { "XeFGSplatPadded.spv",           VulkanPolicy::kColumnSplat4000DxilSha256 },
+            { "XeFGSplatPaddedInverted.spv",   VulkanPolicy::kColumnSplat4004DxilSha256 },
+            { "XeFGSplatPadded16.spv",         kSplat16Sha256 },
+            { "XeFGSplatPadded16Inverted.spv", kSplat16InvertedSha256 },
+        };
+        for (const auto& spec : kPadded) {
+            if (std::vector<uint32_t> words = ReadSpirvFile(dir / spec.file); !words.empty())
+                paddedSplats_.emplace(spec.nativeHash, SplatProgram(spec.file, std::move(words)));
         }
     } catch (...) {
+        // Without them XeFG's own run
         flowUpProgram_.reset();
+        paddedSplats_.clear();
     }
     LoadDp4aManifest();
     Log("program set: %zu programs from xefg_mfg_programs\\vulkan, manifest %.16s (%zu replacement aliases, %zu SPIR-V overrides, dp4a=%s)",

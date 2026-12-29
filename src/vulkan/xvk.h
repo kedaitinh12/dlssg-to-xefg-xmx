@@ -354,6 +354,9 @@ struct ColumnSplatStats
     uint64_t undone = 0;
     std::string lastUndo;
 };
+// Pads the edges of what moves, in place of XeFG's own motion vector splat. IsSplatPadded: and there is a shader for that
+void SetSplatPadded(ID3D12Device* device, bool on) noexcept;
+bool IsSplatPadded(ID3D12Device* device) noexcept;
 void SetColumnSplatEnabled(ID3D12Device* device, bool on) noexcept;
 void SetColumnSplatMeasureSuspended(ID3D12Device* device, bool off) noexcept;
 ColumnSplatStats GetColumnSplatStats(ID3D12Device* device);

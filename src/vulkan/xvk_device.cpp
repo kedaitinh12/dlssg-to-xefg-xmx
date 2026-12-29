@@ -1085,6 +1085,17 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
         }
     }
     if (SUCCEEDED(hr)) {
+        if (const Program* paddedProgram = programs_.PaddedSplat(sha)) {
+            auto padded = std::make_unique<PipelineState>(this);
+            const bool made = SUCCEEDED(padded->Init(rootSignature, *paddedProgram));
+            Log("splat_padded \"state\":\"%s\",\"shader\":\"%s\"", made ? "ready" : "failed", paddedProgram->sha256.c_str());
+            if (made) {
+                pso->SetPaddedSplat(std::move(padded));
+                hasPaddedSplat_.store(true, std::memory_order_release);
+            }
+        }
+    }
+    if (SUCCEEDED(hr)) {
         const bool isWarp7423 = (sha == VulkanPolicy::kDeltaWarpDxilSha256);
         const auto* opticalMode = VulkanPolicy::FindOpticalMode(sha);
         const bool isSplat4004 = (sha == VulkanPolicy::kColumnSplat4004DxilSha256);
@@ -3408,6 +3419,18 @@ ColumnSplatStats Device::GetColumnSplatStats() const
         st.active = (st.splats > 0u && st.reason == "ok");
     }
     return st;
+}
+
+void SetSplatPadded(ID3D12Device* device, bool on) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetSplatPadded(on);
+}
+
+bool IsSplatPadded(ID3D12Device* device) noexcept
+{
+    const auto* own = Own<Device>(device);
+    return own && own->IsSplatPadded() && own->hasPaddedSplat();
 }
 
 void SetColumnSplatEnabled(ID3D12Device* device, bool on) noexcept

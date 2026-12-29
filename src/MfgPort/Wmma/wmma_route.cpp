@@ -4083,3 +4083,15 @@ Status Snapshot() noexcept
     return s;
 }
 } // namespace xefg_wmma
+
+xefg_splat_policy::SplatPadOverride xefg_splat_policy::ReadSplatPadOverride() noexcept
+{
+    static const SplatPadOverride sOverride = []() noexcept {
+        char buf[16]{};
+        DWORD len = GetEnvironmentVariableA("XEFG_SPLAT_PAD", buf, static_cast<DWORD>(sizeof(buf)));
+        if (len == 0 || len >= sizeof(buf))
+            len = GetEnvironmentVariableA("DLSSG_TO_XEFG_PADDED_SPLAT", buf, static_cast<DWORD>(sizeof(buf)));
+        return len > 0 && len < sizeof(buf) ? ParseSplatPadOverride(std::string_view(buf, len)) : SplatPadOverride::Auto;
+    }();
+    return sOverride;
+}

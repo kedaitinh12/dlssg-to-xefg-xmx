@@ -135,6 +135,9 @@ namespace xefg_splat_policy
 		return SplatPadOverride::Auto;
 	}
 
+	// XEFG_SPLAT_PAD, read once (Wmma/wmma_route.cpp)
+	SplatPadOverride ReadSplatPadOverride() noexcept;
+
 	struct HalfInputsDecision
 	{
 		bool smallInputs{ false };         // MVs already smaller than output (e.g. upscaler)

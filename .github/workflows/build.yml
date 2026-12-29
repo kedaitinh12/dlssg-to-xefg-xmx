@@ -647,17 +647,28 @@ jobs:
                 Where-Object { $_.FullName -match "\\x64\\dxc\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
             }
           }
-          if (-not $dxc) { throw "dxc.exe not found for XeFGFlowUp.spv build" }
-          $outSpv = "bin\Release\xefg_mfg_programs\vulkan\XeFGFlowUp.spv"
-          New-Item -ItemType Directory -Path (Split-Path $outSpv -Parent) -Force | Out-Null
-          & $dxc -spirv -T cs_6_2 -E main -fvk-t-shift 0 0 -fvk-u-shift 64 0 -fvk-use-dx-layout -Fo $outSpv "src\MfgPort\XeFGFlowUp.hlsl"
-          if ($LASTEXITCODE -ne 0) { throw "dxc.exe -spirv failed compiling XeFGFlowUp.hlsl (exit code $LASTEXITCODE)" }
-          if (-not (Test-Path -LiteralPath $outSpv -PathType Leaf)) { throw "Missing $outSpv after dxc build" }
-          $bytes = [System.IO.File]::ReadAllBytes($outSpv)
-          if ($bytes.Length -lt 20 -or ($bytes.Length % 4) -ne 0) { throw "Invalid $outSpv size: $($bytes.Length)" }
-          $magic = [BitConverter]::ToUInt32($bytes, 0)
-          if ($magic -ne 0x07230203) { throw ("Invalid SPIR-V magic in " + $outSpv + ": 0x" + $magic.ToString("X8")) }
-          Write-Host "Built $outSpv ($($bytes.Length) bytes)"
+          if (-not $dxc) { throw "dxc.exe not found for the SPIR-V of XeFGFlowUp.hlsl and XeFGSplatPadded.hlsl" }
+          $dir = "bin\Release\xefg_mfg_programs\vulkan"
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          # XeFG's splat of model 16 has groups of 8 x 16
+          $shaders = @(
+            @{ Out = "XeFGFlowUp"; Source = "XeFGFlowUp"; Defines = @() }
+            @{ Out = "XeFGSplatPadded"; Source = "XeFGSplatPadded"; Defines = @() }
+            @{ Out = "XeFGSplatPaddedInverted"; Source = "XeFGSplatPadded"; Defines = @("-DINVERTED=1") }
+            @{ Out = "XeFGSplatPadded16"; Source = "XeFGSplatPadded"; Defines = @("-DROWS=16") }
+            @{ Out = "XeFGSplatPadded16Inverted"; Source = "XeFGSplatPadded"; Defines = @("-DROWS=16", "-DINVERTED=1") })
+          foreach ($shader in $shaders) {
+            $outSpv = "$dir\$($shader.Out).spv"
+            $defines = $shader.Defines
+            & $dxc -spirv -T cs_6_2 -E main -fvk-t-shift 0 0 -fvk-u-shift 64 0 -fvk-use-dx-layout @defines -Fo $outSpv "src\MfgPort\$($shader.Source).hlsl"
+            if ($LASTEXITCODE -ne 0) { throw "dxc.exe -spirv failed compiling $($shader.Source).hlsl (exit code $LASTEXITCODE)" }
+            if (-not (Test-Path -LiteralPath $outSpv -PathType Leaf)) { throw "Missing $outSpv after dxc build" }
+            $bytes = [System.IO.File]::ReadAllBytes($outSpv)
+            if ($bytes.Length -lt 20 -or ($bytes.Length % 4) -ne 0) { throw "Invalid $outSpv size: $($bytes.Length)" }
+            $magic = [BitConverter]::ToUInt32($bytes, 0)
+            if ($magic -ne 0x07230203) { throw ("Invalid SPIR-V magic in " + $outSpv + ": 0x" + $magic.ToString("X8")) }
+            Write-Host "Built $outSpv ($($bytes.Length) bytes)"
+          }
 
       - name: Cache SPIRV-Tools (spirv-opt + spirv-val)
         id: spirv_tools_cache
@@ -1953,6 +1964,9 @@ jobs:
           function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
           Part 1 {
             Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,31.9")
+            $env:XEFG_SPLAT_PAD = "off"
+            Run "The same without the padded splat" ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "1023", "100")
+            $env:XEFG_SPLAT_PAD = $null
             Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "110", "1.5"))
             # A camera that turns: without the option these are at 19.3, 16.6 and 16.0
             Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "15.0,33.9,20.4"))

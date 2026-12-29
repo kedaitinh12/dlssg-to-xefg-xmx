@@ -2224,6 +2224,10 @@ void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
     }
     ResolvedDispatch rd;
     if (!ResolveDispatch(x, y, z, rd)) return;
+    if (const PipelineState* padded = pso_->paddedSplat(); padded && device_->IsSplatPadded()) {
+        rd.pipeline = padded->pipeline();
+        rd.layout = padded->layout();
+    }
 
     const auto role = pso_->opticalRole();
     if (role == PipelineState::OpticalRole::Splat4004 || role == PipelineState::OpticalRole::Splat4000) {

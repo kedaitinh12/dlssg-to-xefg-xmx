@@ -2941,20 +2941,6 @@ static bool EnsureHalfTexture(ID3D12Device* dev, ComPtr<ID3D12Resource>& target,
 	return true;
 }
 
-static xefg_splat_policy::SplatPadOverride ReadSplatPadEnvOverride() noexcept
-{
-	static const xefg_splat_policy::SplatPadOverride sOverride = []() noexcept {
-		char buf[16]{};
-		DWORD len = GetEnvironmentVariableA("XEFG_SPLAT_PAD", buf, static_cast<DWORD>(sizeof(buf)));
-		if (len == 0 || len >= sizeof(buf))
-			len = GetEnvironmentVariableA("DLSSG_TO_XEFG_PADDED_SPLAT", buf, static_cast<DWORD>(sizeof(buf)));
-		if (len > 0 && len < sizeof(buf))
-			return xefg_splat_policy::ParseSplatPadOverride(std::string_view(buf, len));
-		return xefg_splat_policy::SplatPadOverride::Auto;
-	}();
-	return sOverride;
-}
-
 static MvEdgeFixPolicy::Mode ReadMvEdgeFixMode() noexcept
 {
 	return static_cast<MvEdgeFixPolicy::Mode>(
@@ -3965,7 +3951,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const bool isCudaRoute = UseCuda(settings.model);
 	const bool paddedSplatOnRoute = !wantShared && (context->passes ? XmxPassesWanted() && context->passes->CanPad()
 		: xefg_wmma::PaddedSplatReadyFor(settings.model));
-	const auto rawSplatPadOverride = ReadSplatPadEnvOverride();
+	const auto rawSplatPadOverride = xefg_splat_policy::ReadSplatPadOverride();
 	auto splatPadOverride = rawSplatPadOverride;
 	if (settings.model == MfgKernels::Dp4aModel)
 	{
@@ -5363,7 +5349,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const auto execEffPath = EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported);
 	const bool dp4aPerfDegraded = (execEffPath == Plugin::Path::Dp4aPerformance) && xefg_dp4a_perf::IsDegradedToFallback();
 	const auto execRuntimePath = dp4aPerfDegraded ? Plugin::Path::Fallback : execEffPath;
-	const auto execSplatOverride = ReadSplatPadEnvOverride();
+	const auto execSplatOverride = xefg_splat_policy::ReadSplatPadOverride();
 	const auto dp4aFeat = xefg_dp4a_perf::ResolveDp4aFeatures({
 		static_cast<int32_t>(execRuntimePath),
 		Plugin::options.shareFlows.load(std::memory_order_relaxed),

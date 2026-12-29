@@ -824,20 +824,6 @@ XeFgHost::HostPathPreference ToHostPathPreference(Plugin::Path path) noexcept
 	}
 }
 
-xefg_splat_policy::SplatPadOverride ReadHostSplatPadEnvOverride() noexcept
-{
-	static const xefg_splat_policy::SplatPadOverride sOverride = []() noexcept {
-		char buf[16]{};
-		DWORD len = GetEnvironmentVariableA("XEFG_SPLAT_PAD", buf, static_cast<DWORD>(sizeof(buf)));
-		if (len == 0 || len >= sizeof(buf))
-			len = GetEnvironmentVariableA("DLSSG_TO_XEFG_PADDED_SPLAT", buf, static_cast<DWORD>(sizeof(buf)));
-		if (len > 0 && len < sizeof(buf))
-			return xefg_splat_policy::ParseSplatPadOverride(std::string_view(buf, len));
-		return xefg_splat_policy::SplatPadOverride::Auto;
-	}();
-	return sOverride;
-}
-
 // The mod's passes in the XMX network (src/xmx/XmxPasses.h) for the frames of XeFG's own swap chain, HostXmxPasses. Upstream has them for games with
 // DLSS-G only. The swap chain calls Execute for each generated frame, as FrameGenerator does. Where one call makes them all, only the splat is the mod's
 struct HostPasses
@@ -908,7 +894,7 @@ xefgd_result_t ExecuteWithHostPasses(xefgd_handle_t context, ID3D12GraphicsComma
 
 	XmxPasses::Frame frame{ network.pair, one ? params->firstFrameIndex + 1u : 1u, total };
 	frame.padSplat = wanted && xefg_splat_policy::ResolveHalfInputsAndPadSplat(output.width, output.height, params->next.depth.size.x, params->next.depth.size.y,
-		params->next.motionVectors.size.x, params->next.motionVectors.size.y, /*halfInputsRequested=*/false, network.passes->CanPad(), ReadHostSplatPadEnvOverride()).padSplat;
+		params->next.motionVectors.size.x, params->next.motionVectors.size.y, /*halfInputsRequested=*/false, network.passes->CanPad(), xefg_splat_policy::ReadSplatPadOverride()).padSplat;
 	frame.scaleFlows = wanted && one && XeFG::SupportsInterpolationTime();
 	frame.shareFlows = Plugin::options.shareFlows.load(std::memory_order_relaxed);
 	// Sharper motion composes no interface
@@ -1710,7 +1696,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	const uint32_t mvW = params->next.motionVectors.size.x;
 	const uint32_t mvH = params->next.motionVectors.size.y;
 	const bool paddedReady = xefg_wmma::PaddedSplatReadyFor(model);
-	const auto splatOverride = ReadHostSplatPadEnvOverride();
+	const auto splatOverride = xefg_splat_policy::ReadSplatPadOverride();
 	const auto splatDecision = xefg_splat_policy::ResolveHalfInputsAndPadSplat(
 		outDims.width, outDims.height, depthW, depthH, mvW, mvH,
 		/*halfInputsRequested=*/false, paddedReady, splatOverride);

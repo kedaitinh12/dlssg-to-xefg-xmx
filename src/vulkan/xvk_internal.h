@@ -250,6 +250,8 @@ public:
     const Program* FindForRoot(const std::string& sha256, const RootLayout& root);
     const Program* FindStockForRoot(const std::string& sha256, const RootLayout& root);
     const Program* FlowUpProgram() const noexcept { return flowUpProgram_.get(); }
+    // XeFG's motion vector splat with padded edges (src/MfgPort/XeFGSplatPadded.hlsl), in place of the one by that hash. None if it isn't one
+    const Program* PaddedSplat(const std::string& sha256) const;
     bool Dp4aPayloadReady() const noexcept { return dp4aPayloadReady_; }
     const std::string& Dp4aPayloadReason() const noexcept { return dp4aPayloadReason_; }
     const VulkanDp4aPolicy::VulkanDotTables& DotTables() const noexcept { return dotTables_; }
@@ -306,6 +308,7 @@ private:
     std::vector<std::unique_ptr<Program>> retiredOverrides_; // keeps removed overrides alive until ~ProgramSet
     std::unordered_map<std::string, std::unique_ptr<Program>> loaded_;
     std::unique_ptr<Program> flowUpProgram_;
+    std::unordered_map<std::string, std::unique_ptr<Program>> paddedSplats_; // by XeFG's
     bool dp4aPayloadReady_ = false;
     std::string dp4aPayloadReason_ = "not_loaded";
     std::filesystem::path dp4aDir_;
@@ -519,6 +522,8 @@ public:
     FallbackFlowScale::ShaderKind flowKind() const noexcept { return flowKind_; }
     void SetFlowUpReplacement(std::unique_ptr<PipelineState> rep) noexcept { flowUpReplacement_ = std::move(rep); }
     PipelineState* flowUpReplacement() const noexcept { return flowUpReplacement_.get(); }
+    void SetPaddedSplat(std::unique_ptr<PipelineState> padded) noexcept { paddedSplat_ = std::move(padded); }
+    const PipelineState* paddedSplat() const noexcept { return paddedSplat_.get(); }
     void SetStockWarpFallback(std::unique_ptr<PipelineState> rep) noexcept { stockWarpFallback_ = std::move(rep); }
     PipelineState* stockWarpFallback() const noexcept { return stockWarpFallback_.get(); }
 
@@ -572,6 +577,7 @@ private:
     uint8_t tensorLayer_{};
     FallbackFlowScale::ShaderKind flowKind_{FallbackFlowScale::ShaderKind::None};
     std::unique_ptr<PipelineState> flowUpReplacement_;
+    std::unique_ptr<PipelineState> paddedSplat_;
     std::unique_ptr<PipelineState> stockWarpFallback_;
     OpticalRole opticalRole_{OpticalRole::None};
     std::unique_ptr<OpticalVariants> opticalVariants_;
@@ -1007,6 +1013,10 @@ public:
     bool flowUpReady() const noexcept { return flowUpReady_.load(std::memory_order_acquire); }
     bool hasFlowUpProgram() const noexcept { return programs_.FlowUpProgram() != nullptr; }
     bool flowUpFailed() const noexcept { return flowUpFailed_.load(std::memory_order_acquire); }
+    // Asked for with each generation: where the motion vectors are smaller than the output
+    void SetSplatPadded(bool on) noexcept { splatPadded_.store(on, std::memory_order_release); }
+    bool IsSplatPadded() const noexcept { return splatPadded_.load(std::memory_order_acquire); }
+    bool hasPaddedSplat() const noexcept { return hasPaddedSplat_.load(std::memory_order_acquire); }
     bool subgroupSizeControlEnabled() const noexcept { return subgroupSizeControlEnabled_; }
     bool computeFullSubgroupsEnabled() const noexcept { return computeFullSubgroupsEnabled_; }
     bool shaderInt16Enabled() const noexcept { return shaderInt16Enabled_; }
@@ -1371,6 +1381,8 @@ private:
     std::atomic<bool> abandoned_{false};
     std::atomic<bool> flowUpReady_{false};
     std::atomic<bool> flowUpFailed_{false};
+    std::atomic<bool> splatPadded_{false};
+    std::atomic<bool> hasPaddedSplat_{false};
     bool dot4x8SignedAccel_ = false;
     uint32_t dotKernelTest_ = 0u;
     bool subgroupSizeControlEnabled_ = false;

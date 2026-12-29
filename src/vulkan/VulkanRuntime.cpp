@@ -27,6 +27,7 @@
 #include "../MfgPort/CrashLatchPolicy.h"
 #include "../MfgPort/ExecuteGuard.h"
 #include "../MfgPort/OpticalD3d12Policy.h"
+#include "../MfgPort/SplatPaddedPolicy.h"
 #include "../NGX.h"
 #include "../Plugin.h"
 #include "../XeFgEnabler.h"
@@ -2708,8 +2709,19 @@ namespace
 			static_cast<int32_t>(vkEffPath),
 			Plugin::options.shareFlows.load(std::memory_order_relaxed),
 			Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
-			/*splatPadOverride=*/0
+			static_cast<int8_t>(xefg_splat_policy::ReadSplatPadOverride()),
+			vkLatchedFallback
 		});
+		bool paddedSplat = false;
+		if (d.d3d)
+		{
+			const auto& given = f.exec.next;
+			xvk::SetSplatPadded(d.d3d.Get(), (f.model != MfgKernels::Dp4aModel || dp4aFeat.allowPaddedSplat) &&
+				xefg_splat_policy::ResolveHalfInputsAndPadSplat(given.backBuffer.size.x, given.backBuffer.size.y, given.depth.size.x, given.depth.size.y,
+					given.motionVectors.size.x, given.motionVectors.size.y, /*halfInputsRequested=*/false, /*paddedSplatReady=*/true,
+					xefg_splat_policy::ReadSplatPadOverride()).padSplat);
+			paddedSplat = xvk::IsSplatPadded(d.d3d.Get());
+		}
 		const bool vkFlowUpReady = d.d3d && xvk::IsFlowUpReady(d.d3d.Get());
 		uint32_t vkDotWave = 0u;
 		const auto vkDotSupport = d.d3d ? xvk::DotSupport(d.d3d.Get(), &vkDotWave) : xefg_dp4a_perf::DotSupportLevel::None;
@@ -2744,13 +2756,13 @@ namespace
 				if (vkDotGate.active)
 					f.dp4aDotPortLoggedParts = parts;
 				Log::Info("dp4a_performance {},\"api\":\"vulkan\"",
-					xefg_dp4a_perf::FormatDp4aPerfLogFields(dp4aFeat.wantShareFlows, flowUpActive, /*paddedSplat=*/false,
+					xefg_dp4a_perf::FormatDp4aPerfLogFields(dp4aFeat.wantShareFlows, flowUpActive, paddedSplat,
 						vkDotGate.active, parts));
 			}
 			else
 			{
 				Log::Info("fallback {},\"api\":\"vulkan\"",
-					xefg_dp4a_perf::FormatFallbackLogFields(dp4aFeat.wantShareFlows, flowUpActive, /*paddedSplat=*/false, dp4aFeat.conservativeFallback));
+					xefg_dp4a_perf::FormatFallbackLogFields(dp4aFeat.wantShareFlows, flowUpActive, paddedSplat, dp4aFeat.conservativeFallback));
 			}
 		}
 		if (f.model == MfgKernels::Dp4aModel && vkEffPath == Plugin::Path::Dp4aPerformance && !vkDotGate.active)
@@ -2866,7 +2878,7 @@ namespace
 			const bool anyFeatureActive = actualShareFlows || actualFlowUp || dotPortBegan;
 			xefg_dp4a_perf::NoteExecuteOutcome(true, anyFeatureActive,
 				result != XEFGD_RESULT_SUCCESS, result == XeFGThrew);
-			xefg_dp4a_perf::UpdateRuntimeStatus(actualShareFlows, actualFlowUp, /*paddedSplat=*/false,
+			xefg_dp4a_perf::UpdateRuntimeStatus(actualShareFlows, actualFlowUp, paddedSplat,
 				dotPortBegan, dotPartsNow);
 		}
 		else if (f.model == MfgKernels::Dp4aModel && vkLatchedFallback)
