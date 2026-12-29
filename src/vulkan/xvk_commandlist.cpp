@@ -2786,8 +2786,8 @@ bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t mo
     cfg.vulkanTables = useFast ? &dev->programs().FastDotTables() : &dev->programs().DotTables();
     cfg.vulkanUsualTables = useFast ? &dev->programs().DotTables() : nullptr;
     if (dev->DotKernelTest() != 0u) {
-        cfg.vulkanWait = 6u;
-        cfg.vulkanTrialFails = dev->DotKernelTest() == 2u;
+        cfg.trialWait = 6u;
+        cfg.trialFails = dev->DotKernelTest() == 2u;
         cfg.fasterTakes = dev->DotKernelTest() == 3u ? 2.0 : 0.5;
     }
     cfg.readVulkanVariant = &ReadVulkanDotVariant;

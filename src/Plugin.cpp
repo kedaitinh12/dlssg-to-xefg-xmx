@@ -1584,7 +1584,7 @@ namespace
 			}
 
 			// 3e. Faster networks (DX12, RDNA 2)
-			if (isD3D12 && xefg_wmma::IsRdna2())
+			if (isD3D12 && (xefg_wmma::IsRdna2() || xefg_dp4a_port::IsTestingFastNetworks()))
 			{
 				int envFn = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_FAST_NETWORKS_D3D12", envFn);
@@ -1600,8 +1600,10 @@ namespace
 					}
 				}
 				const auto fnSt = xefg_dp4a_port::GetFastNetworksStatus();
-				std::string fnLabel = "on" + xefg_dp4a_port::GetFastNetworksSpeed();
-				if (!fnSt.usable)
+				std::string fnLabel = "on, same image" + xefg_dp4a_port::GetFastNetworksSpeed();
+				if (fnSt.reason == "comparing_with_the_usual_shaders")
+					fnLabel = "on, being compared with the usual shaders";
+				else if (!fnSt.usable)
 				{
 					const bool notAsked = fnSt.reason == "off_in_menu"; // no DP4A Performance frame since the switch
 					fnLabel = !notAsked ? "off: " + fnSt.reason : fnOn ? "off: needs_dp4a_performance" : "off";
@@ -1609,8 +1611,9 @@ namespace
 				api->SameLine();
 				api->Text(fnLabel.c_str());
 				HelpMarker(envLocked
-					? "Overridden by XEFG_FAST_NETWORKS_D3D12 environment variable. Same image. For DP4A Performance, and for the XMX model with the setting below. The mod times them against the usual shaders in the game and keeps the quicker ones. Applies immediately."
-					: "Same image. For DP4A Performance, and for the XMX model with the setting below. The mod times them against the usual shaders in the game and keeps the quicker ones. Applies immediately.");
+					? "Overridden by XEFG_FAST_NETWORKS_D3D12 environment variable. Same image. Applies immediately."
+					: "For DP4A Performance, and for the XMX model with the setting below. The frames stay the same: the mod compares what each shader writes with\n"
+					  "what the usual one writes, before it uses it. Then it times both in the game and keeps the quicker ones. Applies immediately.");
 			}
 
 			// 3f. Model 16's networks by DP4A Performance's kernels
