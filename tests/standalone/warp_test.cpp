@@ -416,8 +416,8 @@ int main(int argc, char**)
 			{
 				const double x = (static_cast<double>(i % 32u) + 0.5) * 60.0 - 960.0, y = (static_cast<double>(i / 32u) + 0.5) * 60.0 - 540.0;
 				const Axis way = yawed(pitched({ x, y, focal }, downNow), yawNow);
-				const double all = std::sqrt(way.x * way.x + way.y * way.y + way.z * way.z), far = 8.0 + static_cast<double>(i * 7919u % 37u);
-				const double to = way.y > 0.0 ? (std::min)(far, 1.7 * all / way.y) / all : far / all;
+				const double all = std::sqrt(way.x * way.x + way.y * way.y + way.z * way.z), away = 8.0 + static_cast<double>(i * 7919u % 37u);
+				const double to = way.y > 0.0 ? (std::min)(away, 1.7 * all / way.y) / all : away / all;
 				const Axis was = pitched(yawed({ way.x * to + where.x, way.y * to + where.y, way.z * to + where.z }, -yaw), -down);
 				const bool stands = i % 97u < 19u, own = i % 11u == 5u;
 				s[i] = { static_cast<float>(x), static_cast<float>(y), stands ? 0.0f : static_cast<float>(was.x / was.z * focal - x) + noise(rng) + (own ? 40.0f : 0.0f),
