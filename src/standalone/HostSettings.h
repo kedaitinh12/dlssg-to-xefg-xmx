@@ -56,6 +56,7 @@ struct HostSettings
 	MadeBy madeBy = MadeBy::XeFg; // the frames
 	bool copyAhead = true;      // a frame is copied into the display's buffer before its moment, not at it (CopyRoom)
 	bool evenPictures = false;  // a game whose pictures take short and long in turn is held back a little after the short ones (Evener)
+	bool easeOff = false;       // a graphics card that is full gets a little room when the game stutters (EaseOff)
 	bool lowLatency = false;    // the game doesn't work ahead of the graphics card by more than a picture
 	bool antiLagNotice = false; // a Radeon's driver is told that frames are generated (AntiLag.h)
 	bool measure = false;       // a table on the screen (Measure.h)

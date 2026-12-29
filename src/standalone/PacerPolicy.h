@@ -16,6 +16,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 namespace xemfg_standalone
 {
@@ -690,6 +691,120 @@ private:
 	int64_t last = 0;
 	int side = 0;
 	uint32_t turns = 0u;
+};
+
+// Room for a graphics card that is full. A picture that takes it longer than the others is late then, as nothing is left to make up for it, and the game
+// stutters. A little slower and the pictures wait in its queue instead of the game for them. So the game is held to five in a hundred pictures
+// less, again and again while it goes on, and gets them back one step after the other once it is calm. Two things have to come together: a card
+// that works all the time, and pictures that come late. A full card alone is what a game without a limit looks like, and to hold it back would
+// only cost pictures. Both are HSF's experience, as is the size of a step. Whether it helps is found out by trying: after two steps that didn't,
+// the game has everything back and is left alone for a while
+class EaseOff
+{
+public:
+	// intervalMs: between two pictures of the game, 0: this one doesn't count. busy: the share of its time that the graphics card works, below 0
+	// when it isn't known. How far the pictures are to be apart, in ms. 0: as the game likes
+	double Next(double intervalMs, double busy) noexcept
+	{
+		if (!(intervalMs > 0.0) || intervalMs > kPauseMs)
+		{
+			if (intervalMs > kPauseMs) // a menu, or it loads
+				window = {};
+			return limit;
+		}
+		window.late += usual > 0.0 && intervalMs > usual * kLate && intervalMs > usual + kLateMs ? 1u : 0u;
+		usual = usual == 0.0 ? intervalMs : usual + ((std::min)(intervalMs, usual * kLate) - usual) * kGain;
+		++window.pictures;
+		window.ms += intervalMs;
+		window.busy += busy;
+		window.known &= busy >= 0.0;
+		if (window.ms >= kWindowMs && window.pictures >= kFewest)
+			Judge(std::exchange(window, {}));
+		return limit;
+	}
+	void Reset() noexcept { *this = {}; }
+
+private:
+	struct Window
+	{
+		double ms = 0.0, busy = 0.0;
+		uint32_t pictures = 0u, late = 0u;
+		bool known = true;
+	};
+
+	void Judge(const Window& w) noexcept
+	{
+		const double mean = w.ms / w.pictures, share = static_cast<double>(w.late) / w.pictures;
+		const bool uneven = w.late >= kLateLeast && share >= kUneven;
+		const bool full = w.known && w.busy / w.pictures >= (limit > 0.0 ? kStillFull : kFull);
+		sinceUp += w.ms;
+		if (limit == 0.0)
+		{
+			rest -= w.ms;
+			bad = uneven && full && rest <= 0.0 ? bad + 1u : 0u;
+			if (bad >= kInARow)
+			{
+				if (sinceUp > kLongAgoMs)
+					patience = kPatienceMs;
+				else
+					patience = (std::min)(patience * 2.0, kPatienceMostMs);
+				before = share;
+				Down(mean);
+			}
+			return;
+		}
+		if (mean < limit * 0.97) // nobody holds the game: not from outside of it
+		{
+			GiveBack();
+			rest = 1e300;
+			return;
+		}
+		if (uneven)
+		{
+			calm = 0.0;
+			if (++bad < kInARow)
+				return;
+			if (full && steps < kMostSteps && (steps < 2u || share < before * kHelps))
+				Down((std::max)(mean, limit));
+			else
+				GiveBack();
+			return;
+		}
+		bad = 0u;
+		calm += w.ms;
+		if (steps == 0u || calm < patience)
+			return;
+		calm = sinceUp = 0.0;
+		--steps;
+		limit = steps == 0u ? 0.0 : limit * kStep;
+	}
+	void Down(double ms) noexcept
+	{
+		limit = ms / kStep;
+		++steps;
+		bad = 0u;
+		calm = 0.0;
+	}
+	void GiveBack() noexcept
+	{
+		limit = calm = 0.0;
+		steps = bad = 0u;
+		rest = restNext;
+		restNext = (std::min)(restNext * 2.0, kRestMostMs);
+	}
+
+	static constexpr double kPauseMs = 250.0;
+	static constexpr double kLate = 1.25, kLateMs = 2.0, kGain = 0.1; // a picture is late: against the usual time
+	static constexpr double kWindowMs = 2500.0;                       // the card's load is known once a second, and for the second before
+	static constexpr uint32_t kFewest = 40u, kLateLeast = 3u, kInARow = 2u, kMostSteps = 3u;
+	static constexpr double kUneven = 0.04;                 // of the pictures are late
+	static constexpr double kFull = 0.95, kStillFull = 0.85; // a game that is held already has some room
+	static constexpr double kStep = 0.95, kHelps = 0.7;
+	static constexpr double kPatienceMs = 10'000.0, kPatienceMostMs = 160'000.0, kLongAgoMs = 60'000.0; // before a step is taken back
+	static constexpr double kRestMs = 60'000.0, kRestMostMs = 960'000.0;                               // after steps that didn't help
+	Window window;
+	double limit = 0.0, usual = 0.0, before = 0.0, calm = 0.0, sinceUp = 1e300, patience = kPatienceMs, rest = 0.0, restNext = kRestMs;
+	uint32_t steps = 0u, bad = 0u;
 };
 
 // The game's side with LowLatency. Where the graphics card is what holds a game up, the game works ahead of it: what the player did waits in the

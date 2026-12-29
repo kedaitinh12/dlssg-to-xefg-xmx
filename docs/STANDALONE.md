@@ -54,7 +54,7 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - There is more delay than with the dll in the game: the picture comes when Windows has composed it.
 - The game can't be slowed down from there. Limit it in the game to half the display's rate for 2x, a third for 3x. When it shows much more than the
   display has room for, only every second or third picture is taken.
-- `SceneData`, `SuperResolution`, `LowLatency` and `EvenPictures` need the dll in the game. HDR works when it is on in Windows.
+- `SceneData`, `SuperResolution`, `LowLatency`, `EaseOff` and `EvenPictures` need the dll in the game. HDR works when it is on in Windows.
 - It works for 32 and 64-bit games of any API. A game that runs as administrator needs `XeMFG-Host.exe` started as administrator, too.
 - Whether an online game's anti-cheat minds a window over it is up to that game. Nobody has asked them: don't use it there.
 
@@ -89,6 +89,12 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - `EvenPictures=1` (in the menu: **Even out the game's pictures**) is for games that need short and long for a picture in turn, as with a shadow
   that is drawn in every second one. They move unevenly although the frames come evenly. The short pictures are held back a little, by 4 % of the
   time between two pictures and 2.5 ms at most. Games that don't do that aren't touched. Not from outside the game.
+- `EaseOff=1` (in the menu: **Give a full graphics card some room**) is for games that stutter because the graphics card works all the time: a
+  picture that takes it longer is late then, as nothing is left to make up for it. When the card is full and at least 4 in 100 pictures come late, for
+  five seconds, the game is held to 5 % fewer pictures, up to three times. Once it has run smoothly for ten seconds it gets a step back, later if
+  that brought the stutter back. A full card alone changes nothing, and if two steps don't help, the game has all of its pictures again. In made-up
+  games with a picture in 15 that takes 60 % longer, late pictures went from 6.6 to 0.6 in 100 for 5 % fewer pictures; a game that waits for every
+  single picture has nothing from it. Off by default, untried in a game, and not from outside the game.
 - `CopyAhead=1` (in the menu: **Get every frame ready before its moment**) copies a frame into the display's buffer 1 to 6 ms before its moment,
   by how long that took lately, and only hands it over at it. The frames come more evenly then. With Frame Warp a frame is turned by the mouse at
   the last moment, so it isn't done there.

@@ -460,6 +460,81 @@ int main(int argc, char**)
 		CHECK(last > 1.5);
 	}
 
+	// Room for a full graphics card. gpu: how long picture i takes it. ahead: how many pictures wait in its queue at most before the game does
+	{
+		struct Went { double fps = 0.0, late = 0.0; int held = 0; }; // late: of a hundred pictures. held: how often the limit changed
+		const auto run = [](auto gpu, double cpu, int ahead, bool eased, double told = -1.0) {
+			std::mt19937 rng(7);
+			EaseOff e;
+			Limiter limiter;
+			std::vector<double> done;
+			double limit = 0.0, shown = 0.0, usual = 0.0, load = -1.0, asked = 0.0, ran = 0.0, late = 0.0;
+			int counted = 0;
+			Went w;
+			for (int i = 0; shown < 150'000.0; ++i)
+			{
+				double ready = shown + cpu;
+				if (i >= ahead) ready = std::max(ready, done[static_cast<size_t>(i - ahead)]);
+				const double at = static_cast<double>(limiter.Next(static_cast<int64_t>((ready + 1000.0) * 1e4), static_cast<int64_t>(limit * 1e4))) / 1e4 - 1000.0;
+				const double begins = std::max(at, i ? done.back() : 0.0), takes = gpu(i, rng), interval = at - shown;
+				done.push_back(begins + takes);
+				ran += takes;
+				shown = at;
+				if (shown - asked >= 1000.0) // what ran, as Windows counts it
+				{
+					load = told >= -0.5 ? told : std::min(1.0, ran / (shown - asked));
+					ran = 0.0;
+					asked = shown;
+				}
+				const double next = eased ? e.Next(interval, load) : 0.0;
+				w.held += next != limit;
+				limit = next;
+				if (shown > 30'000.0)
+				{
+					late += interval > usual * 1.25 && interval > usual + 2.0;
+					++counted;
+				}
+				usual = usual == 0.0 ? interval : usual + (std::min(interval, usual * 1.25) - usual) * 0.1;
+			}
+			w.fps = counted / 120.0;
+			w.late = 100.0 * late / counted;
+			return w;
+		};
+		const auto noise = [](std::mt19937& rng, double by) { std::normal_distribution<double> n(0.0, by); return std::clamp(n(rng), -3.0 * by, 3.0 * by); };
+		const auto smooth = [&](int, std::mt19937& rng) { return 16.0 * (1.0 + noise(rng, 0.03)); };
+		const auto rough = [&](int, std::mt19937& rng) { return 16.0 * (1.0 + noise(rng, 0.04) + (rng() % 15u == 0u ? 0.6 : 0.0)); };
+		const auto light = [](int, std::mt19937&) { return 6.0; };
+		// Full and smooth: a game without a limit loses nothing
+		CHECK(run(smooth, 6.0, 2, true).held == 0);
+		// Full, and it stutters
+		const Went as = run(rough, 6.0, 3, false), with = run(rough, 6.0, 3, true);
+		CHECK(as.late > 5.0 && with.late < 1.0 && with.fps > as.fps * 0.94 && with.held >= 1);
+		CHECK(run(rough, 6.0, 2, true).late < 1.5);
+		// It stutters and the card isn't full, or nobody knows
+		const auto processor = [&](double told) { return run([&](int, std::mt19937& rng) { return 9.0 + noise(rng, 0.01) + (rng() % 15u == 0u ? 14.0 : 0.0); }, 4.0, 1, true, told).held; };
+		CHECK(processor(0.6) == 0 && processor(-0.4) == 0 && processor(1.0) > 0);
+		CHECK(run(light, 16.0, 2, true).held == 0);
+		// The game waits for every picture: room doesn't help, so it has nearly all of its pictures
+		const Went alone = run(rough, 6.0, 1, false), tried = run(rough, 6.0, 1, true);
+		CHECK(tried.fps > alone.fps * 0.975 && tried.held >= 3);
+		// The rough part is over: all of its pictures again
+		const Went over = run([&](int i, std::mt19937& rng) { return i < 1800 ? rough(i, rng) : smooth(i, rng); }, 6.0, 3, true);
+		CHECK(over.fps > 61.5 && over.late < 0.5);
+		// Nobody holds the game: it isn't tried twice
+		EaseOff e;
+		int asks = 0;
+		double before = 0.0;
+		for (int i = 0; i < 60'000; ++i)
+		{
+			const double next = e.Next(i % 12 ? 16.0 : 26.0, 1.0);
+			asks += next > 0.0 && before == 0.0;
+			before = next;
+		}
+		CHECK(asks == 1 && before == 0.0);
+		// A menu in between, and a picture that doesn't count
+		CHECK(e.Next(0.0, 1.0) == 0.0 && e.Next(4000.0, 1.0) == 0.0);
+	}
+
 	// The automatic multiplier. ms: what the game needs for a picture; each frame made costs `cost` ms of the graphics card
 	{
 		const auto run = [](AutoMultiplier& a, double seconds, double ms, double cost, double hz, bool limit, int* changes = nullptr) {

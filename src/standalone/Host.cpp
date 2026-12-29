@@ -154,6 +154,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.limitToDisplay = number(L"LimitToDisplay", s.limitToDisplay) != 0;
 	s.copyAhead = number(L"CopyAhead", s.copyAhead) != 0;
 	s.evenPictures = number(L"EvenPictures", s.evenPictures) != 0;
+	s.easeOff = number(L"EaseOff", s.easeOff) != 0;
 	s.mendEdges = number(L"MendEdges", s.mendEdges) != 0;
 	s.madeBy = static_cast<MadeBy>((std::max)(number(L"Generator", 0), 0));
 	s.lowLatency = number(L"LowLatency", s.lowLatency) != 0;
@@ -207,7 +208,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 	};
 	return number(L"Measurements", s.measure) && number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) && number(L"LeastFps", static_cast<int>(s.leastFps)) &&
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
-		number(L"EvenPictures", s.evenPictures) && number(L"CopyAhead", s.copyAhead) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) &&
+		number(L"EvenPictures", s.evenPictures) && number(L"EaseOff", s.easeOff) && number(L"CopyAhead", s.copyAhead) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) &&
 		number(L"LowLatency", s.lowLatency) && number(L"AntiLagNotice", s.antiLagNotice) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
 		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"FindMovers", s.findMovers) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
 		number(L"SrSharpness", s.srSharpness) && number(L"SrTrails", s.srTrails) && number(L"SrSteady", s.srSteady) && number(L"SharperTextures", s.sharperTextures) &&
@@ -1452,6 +1453,20 @@ private:
 			waiting.push_back(&g);
 		}
 		groupReady.notify_one();
+		// Room for a graphics card that is full
+		double wide = 0.0;
+		if (now.easeOff && multiplier > 1u && wasInFront && !Outside())
+			wide = easeOff.Next(usual, cardLoad.Next(LUID{ block.request.luidLow, block.request.luidHigh }, Now()));
+		else
+			easeOff.Reset();
+		if (wide != easedMs)
+		{
+			Say("info", wide > 0.0 ? "host: the graphics card is full or was: the game is held to %.1f pictures a second" : "host: the game has all of its pictures again",
+				1000.0 / (std::max)(wide, 0.001));
+			easedMs = wide;
+			eased.store(wide > 0.0 ? static_cast<float>(1000.0 / wide) : 0.0f, std::memory_order_relaxed);
+			limitStale = true;
+		}
 		Measure(usual);
 		lastAt = at;
 	}
@@ -1654,6 +1669,7 @@ private:
 		if (Settings().limitToDisplay && multiplier > 1u)
 			least = !steady ? MinimumInterval(refreshHz, multiplier, TicksPerSecond()) :
 				step > 0.0 ? static_cast<int64_t>(SteadyInterval(step, ownMs * static_cast<double>(TicksPerSecond()) / 1000.0)) : 0;
+		least = (std::max)(least, static_cast<int64_t>(easedMs * static_cast<double>(TicksPerSecond()) / 1000.0));
 		block.minimumInterval.store(least / static_cast<int64_t>(repeatTimes), std::memory_order_release);
 	}
 
@@ -2132,6 +2148,7 @@ private:
 		news.open = menuOpen;
 		news.warp = warp.State();
 		news.tooMuch = tooMuch;
+		news.easedTo = eased.load(std::memory_order_relaxed);
 		news.evenSteps = evenSteps;
 		news.standsIn = standsIn;
 		news.repeated = repeated.load(std::memory_order_relaxed);
@@ -2317,6 +2334,9 @@ private:
 	bool warpFailed = false;
 	bool wasInFront = true;
 	Hitch hitch;
+	EaseOff easeOff;
+	CardLoad cardLoad;    // for it
+	double easedMs = 0.0; // what it asks for
 	AntiLagNotice antiLag; // for the thread that shows
 	bool radeon = false;
 	Crawl crawl;
@@ -2347,6 +2367,7 @@ private:
 	double gameMs = 0.0, shownMs = 0.0, uneven = 0.0;
 	Meter measure;
 	std::atomic<float> makeMs{ 0.0f };
+	std::atomic<float> eased{ 0.0f }; // pictures a second, for the menu
 	std::atomic<uint32_t> makeFrames{ 0u };
 	int64_t lastMoment = 0;
 	double unshown[2]{};

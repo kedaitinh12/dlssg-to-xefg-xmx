@@ -264,7 +264,7 @@ const char* Meter::Text(double makeMs, uint32_t frames, double waitsMs, double w
 			line("Game  %.1f FPS, 1 %% low %.1f\n", fps(t.gameMs), fps(t.slowMs));
 			line("   processor %.1f ms, in the call that shows it %.1f ms\n", t.busyMs, t.waitMs);
 			if (held != HeldBy::Unknown)
-				line("   held up by the %s\n", held == HeldBy::Display ? "display (Keep to what the display can show)" : held == HeldBy::GraphicsCard ? "graphics card" : "processor or a limit");
+				line("   held up by the %s\n", held == HeldBy::Display ? "limit set here (for the display, or room for the graphics card)" : held == HeldBy::GraphicsCard ? "graphics card" : "processor or a limit");
 		}
 		if (t.drawnMs > 0.0)
 			line("   drawn %.1f ms after that call\n", t.drawnMs);
