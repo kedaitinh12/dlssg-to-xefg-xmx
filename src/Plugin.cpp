@@ -2098,7 +2098,7 @@ namespace
 				if (stXmx.sharp)
 					sharpLabel = stXmx.ran & XmxPasses::RanSharp ? "on" : stXmx.sharpWhy.empty() ? "waiting" : "off: " + stXmx.sharpWhy;
 				else if (isVulkan)
-					sharpLabel = stVk.sharpActive ? "on" : stVk.sharpUsable && stVk.sharpFrames == 0u ? "waiting" :
+					sharpLabel = stVk.sharpActive ? stVk.sharpStraight ? "on, in the form for AMD's Windows driver" : "on" : stVk.sharpUsable && stVk.sharpFrames == 0u ? "waiting" :
 						"off: " + (stVk.sharpReason.empty() ? std::string("off") : stVk.sharpReason);
 				else if (st12.sharpMotionActive && st12.sharpMotionColumns > 0)
 					sharpLabel = "on";

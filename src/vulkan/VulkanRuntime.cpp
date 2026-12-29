@@ -4830,6 +4830,7 @@ VulkanRuntime::SharpUiStatus VulkanRuntime::GetSharpUiStatus()
 	out.evaluated = true;
 	out.sharpUsable = st.sharpReady && (wanted & kWantsSharpMotion) != 0u;
 	out.sharpActive = st.sharpActive;
+	out.sharpStraight = st.sharpStraight;
 	out.sharpReason = st.sharpReason;
 	out.sharpFrames = st.sharpFrames;
 	out.cleanerUiUsable = st.cleanerUiReady && (wanted & kWantsCleanerUi) != 0u;

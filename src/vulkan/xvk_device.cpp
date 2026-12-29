@@ -2828,14 +2828,16 @@ void Device::CreateSharpHudPipelines(PipelineState::OpticalVariants& variants)
     variants.cleanerUiReady = wantHud;
     variants.cleanerUiByImage = byImage;
     variants.cleanerUiMade = made;
+    const bool isStraight = wantSharp && straight && (model16 ? optSet.model16Shaders[VulkanPolicy::kM16SharpQuads] : optSet.sharpHudShaders[VulkanPolicy::kSharpQuads]).straight;
+    sharpStraight_.store(isStraight, std::memory_order_release);
     sharpReady_.store(wantSharp, std::memory_order_release);
     cleanerUiReady_.store(wantHud, std::memory_order_release);
     cleanerUiByImage_.store(byImage, std::memory_order_release);
     cleanerUiMade_.store(made, std::memory_order_release);
     if (wantSharp) sharpReason_.store("waiting", std::memory_order_release);
     if (wantHud) cleanerUiReason_.store("waiting", std::memory_order_release);
-    Log("sharp_hud {\"state\":\"ready\",\"sharper_motion\":%d,\"cleaner_ui\":%d,\"by_hudless\":%d,\"makes_hudless\":%d}", wantSharp ? 1 : 0, wantHud ? 1 : 0,
-        byImage ? 1 : 0, made ? 1 : 0);
+    Log("sharp_hud {\"state\":\"ready\",\"sharper_motion\":%d,\"cleaner_ui\":%d,\"by_hudless\":%d,\"makes_hudless\":%d,\"straight\":%d}", wantSharp ? 1 : 0, wantHud ? 1 : 0,
+        byImage ? 1 : 0, made ? 1 : 0, isStraight ? 1 : 0);
 }
 
 // The menu isn't to say that it's off for a frame or two without it (as Plugin::CleanUiRuns of xefg-FakeMichau-tuned-by-Valarck, v15, GPL-3.0)
@@ -2870,6 +2872,7 @@ SharpHudStats Device::GetSharpHudStats() const
     st.cleanerUiByImage = st.cleanerUiReady && cleanerUiByImage_.load(std::memory_order_acquire);
     st.cleanerUiBy = cleanerUiBy_.load(std::memory_order_acquire);
     st.sharpActive = st.sharpReady && wantSharp && sharpActive_.load(std::memory_order_acquire);
+    st.sharpStraight = st.sharpActive && sharpStraight_.load(std::memory_order_acquire);
     st.cleanerUiActive = st.cleanerUiReady && wantHud && cleanerUiActive_.load(std::memory_order_acquire);
     st.cleanerUiRuns = st.cleanerUiReady && wantHud && cleanerUiCommitted_.load(std::memory_order_relaxed) != 0u &&
         cleanerUiMissed_.load(std::memory_order_acquire) < kCleanerUiHeld;

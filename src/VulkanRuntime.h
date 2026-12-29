@@ -164,6 +164,7 @@ namespace VulkanRuntime
 		bool evaluated = false;
 		bool sharpUsable = false;
 		bool sharpActive = false;
+		bool sharpStraight = false; // in the form for AMD's Windows driver
 		std::string sharpReason;
 		uint64_t sharpFrames = 0;
 		bool cleanerUiUsable = false;
