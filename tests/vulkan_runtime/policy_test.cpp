@@ -1168,6 +1168,22 @@ int main()
 		CHECK(!IsRealFramePresentForAntiLag(true, 3u, 3u));  // 4x MFG: interp 3 -> skip
 		CHECK(IsRealFramePresentForAntiLag(true, 3u, 4u));   // 4x MFG: real frame 4 -> fire once
 		CHECK(!IsRealFramePresentForAntiLag(true, 3u, 5u));  // 4x MFG: extra present before next batch -> skip
+		// OptiScaler's menu is open: DLSS-G is off, the network isn't called and nothing says that it paused. 100 presents come after a
+		// batch, and before this every one of them went by as a generated frame, so Anti-Lag 2 had no marker until the menu closed
+		for (const uint32_t generated : { 1u, 2u, 3u, 5u })
+		{
+			uint32_t inBatch = 0u, after = 0u, first = 0u;
+			for (uint32_t present = 1u; present <= generated + 1u + 100u; ++present)
+				if (IsRealFramePresentForAntiLag(true, generated, present))
+				{
+					++(present <= generated + 1u ? inBatch : after);
+					if (present > generated + 1u && first == 0u)
+						first = present;
+				}
+			CHECK(inBatch == 1u);
+			CHECK(first == 2u * (generated + 1u) + 1u); // a whole batch's worth of presents without a batch
+			CHECK(after == 100u - (generated + 1u));    // and from there on every one
+		}
 
 		// D3D12->Vulkan WMMA context-init failure backoff & ResetContext preservation (FH6 menu toggle storm)
 		CHECK(!CanRetryFailedWmmaContext(1u, 0ull, true));       // same settings, <10s cooldown -> skip

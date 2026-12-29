@@ -348,6 +348,9 @@ namespace VulkanPolicy
 	// Gates VK_AMD_anti_lag Present/Input markers to registered swapchains owned by the Anti-Lag device
 	// and strictly once to the real-frame present of an active MFG batch (skipping interpolated presents
 	// and any extra presents arriving before the next batch begins).
+	// Not every pause is told: OptiScaler turns DLSS-G off in Streamline when the game sends no new frame's data, as with a menu
+	// open, and the network simply isn't called any more. The count of generated frames is the last batch's then. After as many
+	// presents as another whole batch has, without a batch, nothing is generated, and each present is a real frame.
 	inline bool IsRealFramePresentForAntiLag(
 		bool swapchainMatchesDevice, uint32_t generatedCount, uint32_t presentsInBatchAfter) noexcept
 	{
@@ -355,7 +358,8 @@ namespace VulkanPolicy
 			return false;
 		if (generatedCount == 0u)
 			return true;
-		return presentsInBatchAfter == generatedCount + 1u;
+		const uint32_t batch = generatedCount + 1u;
+		return presentsInBatchAfter == batch || presentsInBatchAfter > 2u * batch;
 	}
 
 	// Combined depth/stencil image views cannot be sampled by our float sampler.
