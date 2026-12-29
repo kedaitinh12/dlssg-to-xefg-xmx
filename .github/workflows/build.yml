@@ -1632,6 +1632,11 @@ jobs:
           Run "A game that asks for three" ($host_ + ("-frames", "3", "-games", "8"))
           Run "OptiScaler at 2x" ($host_ + ("-frames", "5", "-count", "1", "-games", "8"))
           Run "OptiScaler at 4x" ($host_ + ("-frames", "5", "-count", "3", "-games", "8"))
+          # Keep the game from working ahead (src/host/HostHold.h): it leaves a game alone that sleeps with XeLL, here Intel's own
+          $hold = $host_ + ("-frames", "5", "-count", "3", "-games", "8", "-set", "HostLowLatency=1")
+          Run "Low latency next to XeLL" ($hold + ("-log", "the game's XeLL is on"))
+          Run "Low latency by the mod" ($hold + ("-nosleep", "-log", "host_hold `"state`":`"on`""))
+          Run "The same with Frame Warp" ($hold + ("-nosleep", "-set", "HostFrameWarp=1", "-log", "host_hold `"state`":`"on`"", "-log", "frame_warp `"state`":`"ready`""))
           # The mod's passes for Intel's XMX network (src/xmx/XmxPasses.h), which WARP doesn't have: model 18 stands in for it
           $four = $host_ + ("-frames", "5", "-count", "3", "-games", "8", "-set", "NetworkPath=2")
           Run "The same with DP4A" ($four + ("-better", "6"))

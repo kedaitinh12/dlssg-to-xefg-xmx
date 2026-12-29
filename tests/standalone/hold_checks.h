@@ -79,12 +79,77 @@ private:
 	HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 };
 
+// The drivers' and Intel's side of what a game can sleep by itself with
+struct DECLSPEC_UUID("44085fbe-e839-40c5-bf38-0ebc5ab4d0a6") AntiLag : public IUnknown
+{
+	virtual HRESULT STDMETHODCALLTYPE UpdateAntiLagState(void* data) = 0;
+};
+struct AntiLagMode
+{
+	uint32_t size = sizeof(AntiLagMode), version = 1u, mode = 0u;
+	const char* control = nullptr;
+	uint32_t controlLength = 0u, mostFps = 0u;
+};
+class Radeon final : public AntiLag
+{
+public:
+	uint32_t mode = 2u, waits = 0u;
+	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
+	ULONG STDMETHODCALLTYPE AddRef() override { return 1u; }
+	ULONG STDMETHODCALLTYPE Release() override { return 1u; }
+	HRESULT STDMETHODCALLTYPE UpdateAntiLagState(void* data) override
+	{
+		if (data)
+			mode = static_cast<const AntiLagMode*>(data)->mode;
+		else if (++waits; mode == 1u)
+			Until(Ms() + 1.0);
+		return S_OK;
+	}
+};
+inline Radeon gRadeon;
+inline std::atomic_bool gReflex = false, gGameSleeps = false, gXeLL = false;
+inline int gContext; // XeLL's
+inline HRESULT __cdecl MakeAntiLag(IUnknown* device, REFIID id, void** out)
+{
+	*out = device && id == __uuidof(AntiLag) ? static_cast<AntiLag*>(&gRadeon) : nullptr;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+inline int32_t __cdecl SleepStatus(IUnknown*, uint32_t* status) // NV_GET_SLEEP_STATUS_PARAMS_V1
+{
+	if (status[0] != (140u | 1u << 16u))
+		return -9; // NVAPI_INCOMPATIBLE_STRUCT_VERSION
+	reinterpret_cast<uint8_t*>(status)[4] = gReflex;
+	reinterpret_cast<uint8_t*>(status)[12] = gGameSleeps;
+	return 0;
+}
+inline void* __cdecl QueryNvapi(uint32_t id) { return id == 0xaef96ca1u ? reinterpret_cast<void*>(&SleepStatus) : nullptr; }
+inline int32_t __cdecl XeLLMode(void* context, uint32_t* mode)
+{
+	mode[1] = gXeLL ? 1u : 0u;
+	return context == &gContext ? 0 : -1;
+}
+__declspec(noinline) inline int32_t __cdecl XeLLSleep(void* context, uint32_t)
+{
+	if (context == &gContext && gXeLL)
+		Until(Ms() + 1.0);
+	return context == &gContext ? 0 : -1;
+}
+inline void* Drivers(const wchar_t* module, const char* name) noexcept
+{
+	const std::wstring at = module;
+	const std::string is = name;
+	return is == "nvapi_QueryInterface" && at.starts_with(L"nvapi") ? reinterpret_cast<void*>(&QueryNvapi) :
+		is == "xellGetSleepMode" && at == L"libxell.dll" ? reinterpret_cast<void*>(&XeLLMode) :
+		is == "xellSleep" && at == L"libxell.dll" ? reinterpret_cast<void*>(&XeLLSleep) :
+		is == "AmdExtD3DCreateInterface" && at.starts_with(L"amdxc") ? reinterpret_cast<void*>(&MakeAntiLag) : nullptr;
+}
+
 struct Played
 {
 	double fps = 0.0, delay = 0.0;
 };
 // thinks: the game's own time for a picture. draws: the graphics card's
-inline Played Play(Bench& bench, IDXGISwapChain1& chain, ID3D12Fence* gate, ID3D12Fence* drawn, uint64_t& number, double thinks, double draws, int pictures)
+inline Played Play(Bench& bench, IDXGISwapChain1& chain, ID3D12Fence* gate, ID3D12Fence* drawn, uint64_t& number, double thinks, double draws, int pictures, void (*reads)() = nullptr)
 {
 	const uint64_t first = number;
 	std::vector<double> read(static_cast<size_t>(pictures), 0.0), through(read);
@@ -102,6 +167,8 @@ inline Played Play(Bench& bench, IDXGISwapChain1& chain, ID3D12Fence* gate, ID3D
 	});
 	for (int i = 0; i < pictures; ++i)
 	{
+		if (reads) // what a game does just before
+			reads();
 		read[static_cast<size_t>(i)] = Ms();
 		Until(Ms() + thinks);
 		++number;
@@ -182,6 +249,59 @@ inline void Run()
 	const Played loose = play(4.0, 10.0, 30);
 	Check("Low latency: a graphics card that stands still is waited for a while, and then not any more", waited && gaveUp && after.fps > loose.fps * 0.6,
 		std::to_string(took) + " ms, " + (gaveUp ? "gave up, " : "didn't give up, ") + say(loose, after));
+	xemfg_hold::Detach(&chain);
+
+	// A game that sleeps by itself, with each of the three. They're asked every half second, which is 25 pictures here
+	const auto update = +[] {
+		AntiLag* volatile const driver = &gRadeon;
+		driver->UpdateAntiLagState(nullptr);
+	};
+	const auto turn = [](uint32_t mode) {
+		AntiLag* volatile const driver = &gRadeon;
+		AntiLagMode data;
+		data.mode = mode;
+		driver->UpdateAntiLagState(&data);
+	};
+	const auto rests = [&](const char* with, void (*reads)()) {
+		Play(bench, *seen, gate.Get(), drawn.Get(), number, 4.0, 20.0, 45, reads);
+		const char* const why = xemfg_hold::Why();
+		return why && std::string(why).find(with) != std::string::npos && xemfg_hold::HeldMs() == 0.0;
+	};
+	const auto holds = [&](void (*reads)()) {
+		Play(bench, *seen, gate.Get(), drawn.Get(), number, 4.0, 20.0, 60, reads);
+		return !xemfg_hold::Why() && xemfg_hold::HeldMs() > 5.0;
+	};
+	turn(1u); // before anything listens
+	xemfg_hold::Want(true);
+	xemfg_hold::Attach(&chain, &chain, bench.queue.Get(), nullptr, nullptr, &Drivers);
+	const bool before = rests("Anti-Lag 2", update);
+	turn(2u);
+	const bool without = holds(update);
+	turn(1u);
+	const bool with = rests("Anti-Lag 2", update);
+	Sleep(1100u); // the game doesn't call it any more, as in a menu
+	const bool stopped = holds(nullptr);
+	Check("Low latency: it rests while the game's Anti-Lag 2 is on", before && without && with && stopped && gRadeon.waits >= 150u,
+		std::to_string(before) + std::to_string(without) + std::to_string(with) + std::to_string(stopped));
+	gReflex = true; // by the driver's own setting: the game doesn't sleep
+	const bool driver = holds(nullptr);
+	gGameSleeps = true;
+	const bool reflex = rests("Reflex", nullptr);
+	gReflex = false;
+	const bool reflexOff = holds(nullptr);
+	Check("Low latency: it rests while the game's Reflex is on", driver && reflex && reflexOff, std::to_string(driver) + std::to_string(reflex) + std::to_string(reflexOff));
+	gXeLL = true;
+	const auto sleep = +[] {
+		static int32_t(__cdecl* volatile const call)(void*, uint32_t) = &XeLLSleep;
+		call(&gContext, 0u);
+	};
+	const bool xellForXeFg = holds(nullptr); // XeFG wants it on. The game doesn't sleep
+	const bool xell = rests("XeLL", sleep);
+	gXeLL = false;
+	Sleep(1100u);
+	const bool xellOff = holds(sleep);
+	Check("Low latency: it rests while the game's XeLL is on", xellForXeFg && xell && xellOff, std::to_string(xellForXeFg) + std::to_string(xell) + std::to_string(xellOff));
+	xemfg_hold::Want(false);
 	xemfg_hold::Detach(&chain);
 	Check("Low latency: nothing is left of it", !xemfg_hold::Why() && xemfg_hold::HeldMs() < 0.0 && seen->Present(0u, DXGI_PRESENT_TEST) == S_OK);
 	if (bench.fence && SUCCEEDED(bench.queue->Signal(bench.fence.Get(), ++bench.done)) && SUCCEEDED(bench.fence->SetEventOnCompletion(bench.done, bench.event)))
