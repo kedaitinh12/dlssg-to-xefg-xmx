@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "SsgiRoute.h"
 
+#include "UnrealStatePolicy.h"
+
 #include "../NGX.h"
 #include "Ssgi.h"
 
@@ -76,14 +78,12 @@ void Why(All& all, std::string why)
 		all.log(true, "Light and reflections: " + all.said);
 }
 
-bool IsUnreal() noexcept
+// The game's own program, empty where Windows doesn't say
+std::wstring_view Program() noexcept
 {
-	static const bool is = [] {
-		wchar_t path[1024]{};
-		const DWORD length = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
-		return length != 0u && length < std::size(path) && (std::wcsstr(path, L"-Win64-Shipping.exe") || std::wcsstr(path, L"-WinGDK-Shipping.exe"));
-	}();
-	return is;
+	static wchar_t path[1024]{};
+	static const DWORD length = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
+	return length < std::size(path) ? std::wstring_view(path, length) : std::wstring_view();
 }
 
 ID3D12Resource* Resource(const NGXParameter& p, const char* name) noexcept
@@ -162,11 +162,17 @@ ID3D12Resource* Light(All& all, ID3D12GraphicsCommandList* list, const NGXHandle
 	const float fov = Number(p, "FSR.cameraFovAngleVertical", 0.0f);
 	in.verticalFov = fov > 0.0f ? fov : gFov.load(std::memory_order_relaxed);
 
-	// Unreal's plugins leave the picture as a target and the motion vectors as something that is written, which OptiScaler goes by as well
+	// Unreal's plugins leave the picture as a target and the motion vectors as something that is written, but for a few games, which OptiScaler
+	// goes by as well. Asked for in the menu, it's so in any game
 	const int as = states.load(std::memory_order_relaxed);
-	const bool unreal = as == 2 || (as == 0 && IsUnreal());
-	in.colorState = unreal && (in.color->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) ? D3D12_RESOURCE_STATE_RENDER_TARGET : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-	in.motionState = unreal && (in.motion->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	const std::wstring_view program = as == 0 ? Program() : std::wstring_view();
+	const bool unreal = as == 2 || (as == 0 && UnrealStatePolicy::IsUnrealExecutable(program));
+	const auto stateOf = [&](ID3D12Resource* of, bool isMotion) {
+		return unreal ? static_cast<D3D12_RESOURCE_STATES>(UnrealStatePolicy::InferInputState(program, static_cast<uint32_t>(of->GetDesc().Flags), isMotion)) :
+			D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	};
+	in.colorState = stateOf(in.color, false);
+	in.motionState = stateOf(in.motion, true);
 	in.depthState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 	all.state.unreal = unreal;
 

@@ -4,6 +4,7 @@
 // comes to them has to be the picture with the light, in the state that the game left its own in. On WARP with the debug layer, whose errors count.
 #include "gpu.h"
 #include "../../src/ssgi/SsgiRoute.h"
+#include "../../src/ssgi/UnrealStatePolicy.h"
 #include "../end_to_end/host.h"
 
 #include <algorithm>
@@ -12,6 +13,21 @@
 namespace
 {
 constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+// Which games are Unreal's, and in which state each leaves its picture and its motion vectors
+using namespace UnrealStatePolicy;
+static_assert(kStateRenderTarget == D3D12_RESOURCE_STATE_RENDER_TARGET && kStateUnorderedAccess == D3D12_RESOURCE_STATE_UNORDERED_ACCESS &&
+	kStateNonPixelShaderResource == kRead && kFlagAllowRenderTarget == D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET &&
+	kFlagAllowUnorderedAccess == D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+static_assert(IsUnrealExecutable(L"C:\\Games\\Game\\Binaries\\Win64\\MyGame-Win64-Shipping.exe") && IsUnrealExecutable(L"D:/Game/MyGame-WinGDK-Shipping.exe") &&
+	IsUnrealExecutable(L"FF7Rebirth_.exe") && !IsUnrealExecutable(L"-Win64-Shipping.exe") && !IsUnrealExecutable(L"Cyberpunk2077.exe") && !IsUnrealExecutable(L""));
+constexpr uint32_t kBoth = kFlagAllowRenderTarget | kFlagAllowUnorderedAccess;
+static_assert(InferInputState(L"MyGame-Win64-Shipping.exe", kBoth, false) == kStateRenderTarget && InferInputState(L"MyGame-Win64-Shipping.exe", kBoth, true) == kStateUnorderedAccess);
+static_assert(InferInputState(L"MyGame-Win64-Shipping.exe", kFlagAllowUnorderedAccess, false) == kStateNonPixelShaderResource &&
+	InferInputState(L"MyGame-Win64-Shipping.exe", kFlagAllowRenderTarget, true) == kStateNonPixelShaderResource);
+static_assert(InferInputState(L"Avowed-Win64-Shipping.exe", kBoth, false) == kStateNonPixelShaderResource && InferInputState(L"Avowed-Win64-Shipping.exe", kBoth, true) == kStateUnorderedAccess);
+static_assert(InferInputState(L"C:\\Games\\Returnal-Win64-Shipping.exe", kBoth, false) == kStateNonPixelShaderResource && InferInputState(L"ObserverSystemRedux.exe", kBoth, true) == kStateNonPixelShaderResource);
+static_assert(InferInputState(L"", kBoth, false) == kStateRenderTarget); // asked for in the menu
 constexpr float kNear = 0.1f;
 
 Gpu g;
