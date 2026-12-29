@@ -226,18 +226,13 @@ float3 stillOver(Quad q, float3 stillA, float3 hereA, bool hasA, float3 stillB, 
     return lerp(q.stays ? changes : own, still.color, (q.alone && !both) ? 0.0f : still.same);
 }
 
-// The unmoved frames have a large share under the interface and next to it, because it doesn't move: here only if the scene doesn't either
-float unmovedOf(float3 hereA, float3 hereB, float3 sceneA, float3 sceneB, float w[5])
-{
-    return (1.0f - w[4]) * BARE_LINEAR(1.0f, 0.5f, (most(abs(hereA - hereB)) + 0.004f) / (most(abs(sceneA - sceneB)) + 0.004f));
-}
-
 // The scene of the generated frame at a pixel, by the pictures without interface: hereA and hereB, unmoved, what the motion vectors' warps
 // find there, and the optical flow's. w: XeFG's weights
 float3 sceneOf(float3 hereA, float3 hereB, float3 sceneA, float3 sceneB, float3 otherA, float3 otherB, float w[5])
 {
-    return lerp(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]),
-                unmovedOf(hereA, hereB, sceneA, sceneB, w));
+    // The unmoved frames have a large share under the interface and next to it, because it doesn't move: here only if the scene doesn't either
+    const float unmoved = (1.0f - w[4]) * BARE_LINEAR(1.0f, 0.5f, (most(abs(hereA - hereB)) + 0.004f) / (most(abs(sceneA - sceneB)) + 0.004f));
+    return lerp(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]), unmoved);
 }
 
 #ifdef READS
@@ -293,19 +288,6 @@ float knownOf(uint warp, float2 at, float3 seen, PICTURE other, float3 scene)
     if (moved < 0.01f)
         return 1.0f;
     return 0.5f + 0.5f * BARE_LINEAR(0.3f, 0.8f, most(abs(seen - bareSampled(other, at))) / moved);
-}
-
-// Whether there's more of it around a place, as of something wide, an icon
-bool isWide(float2 at)
-{
-    uint wide = 0u;
-    [unroll] for (int i = 0; i < 4; ++i)
-    {
-        const int2 p = clamp(int2(at * float2(limit.xy) + float2(int2(i & 1, i >> 1)) * 12.0f - 6.0f), int2(0, 0), int2(limit.xy) - 1);
-        const uint have = listsRead.Load(drawnAt(p >> 4) * 4u);
-        wide += ((have & squareBit(p.x, p.y)) != 0u && isDrawn(have)) ? 1u : 0u;
-    }
-    return wide >= 2u;
 }
 
 // What is next to a place in one of the pictures, for a line: without the farthest ones, as the line itself
@@ -429,24 +411,20 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
         float3 fill = own; // what is next to it where XeFG's warp of the most weight found it
         [branch] if (some)
         {
-            const bool first = max(share.x, share.z) > max(share.y, share.w);
-            const float2 at = first ? (share.x > share.z ? moved.xy : flow.xy) : (share.y > share.w ? moved.zw : flow.zw);
-            // Next to something wide there's only more of it: then it's as XeFG makes it
-            [branch] if (!isWide(at))
-            {
-                [branch] if (first)
-                    fill = besideOf(PICTURE_A, at);
-                else
-                    fill = besideOf(PICTURE_B, at);
-            }
+            [branch] if (max(share.x, share.z) > max(share.y, share.w))
+                fill = besideOf(PICTURE_A, share.x > share.z ? moved.xy : flow.xy);
+            else
+                fill = besideOf(PICTURE_B, share.y > share.w ? moved.zw : flow.zw);
         }
         scene = (used.x * sceneA + used.y * sceneB + used.z * otherA + used.w * otherB) / max(left, 0.001f);
         // The other warps found something else, farther from what is next to it than what is taken out
         if (some)
             unknown = max(unknown, BARE_LINEAR(1.5f, 2.0f, most(abs(scene - fill)) / (most(abs(own - fill)) + 0.02f)));
         scene = lerp(scene, fill, unknown);
+        // What is the very same in both frames is there in between, whatever the warps found: the inside of an icon, and the end of a line. This
+        // mod's own, for the share that the unmoved frames have there in v23, which takes more of them beside a thin line as well
         if (!here)
-            scene = lerp(scene, BLEND(hereA, hereB, w[3]), unmovedOf(hereA, hereB, sceneA, sceneB, w));
+            scene = lerp(scene, BLEND(hereA, hereB, w[3]), BARE_LINEAR(0.02f, 0.005f, most(abs(hereA - hereB))));
     }
     else
         scene = sceneOf(hereA, hereB, sceneA, sceneB, otherA, otherB, w);

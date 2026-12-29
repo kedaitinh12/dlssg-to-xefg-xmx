@@ -238,7 +238,7 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     // The unmoved frames have a large share under the interface and next to it, because it doesn't move: here only if the scene doesn't either
     const float unmoved =
 #ifdef DRAWN
-        here ? 0.0 :
+        some || here ? 0.0 :
 #endif
         (1.0 - w[4]) * LINEAR(1.0, 0.5, (most(abs(hereA - hereB)) + 0.004) / (most(abs(sceneA - sceneB)) + 0.004));
     vec3 scene = mix(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]), unmoved);
@@ -248,31 +248,22 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     {
         const bool first = max(share.x, share.z) > max(share.y, share.w);
         const vec2 at = first ? (share.x > share.z ? moved.xy : flow.xy) : (share.y > share.w ? moved.zw : flow.zw);
-        // Next to something wide, as an icon, there's only more of it: then it's as XeFG makes it
-        uint wide = 0u;
+        vec3 lo = vec3(1e9), hi = vec3(-1e9), sum = vec3(0.0);
         [[unroll]] for (int i = 0; i < 4; i++)
         {
-            const ivec2 p = clamp(ivec2(at * vec2(pc.limit.xy) + vec2(i & 1, i >> 1) * 12.0 - 6.0), ivec2(0), ivec2(pc.limit.xy) - 1);
-            const uint have = lists[drawnAt(p >> 4)];
-            if ((have & SQUARE(p.x, p.y)) != 0u && isDrawn(have)) wide++;
+            const vec2 beside = at + (vec2(i & 1, i >> 1) * 6.0 - 3.0) * pc.size.zw;
+            const vec3 color = first ? textureLod(sampler2D(bareA, bilinear), beside, 0.0).xyz : textureLod(sampler2D(bareB, bilinear), beside, 0.0).xyz;
+            sum += color; lo = min(lo, color); hi = max(hi, color);
         }
-        [[branch]] if (wide < 2u)
-        {
-            vec3 lo = vec3(1e9), hi = vec3(-1e9), sum = vec3(0.0);
-            [[unroll]] for (int i = 0; i < 4; i++)
-            {
-                const vec2 beside = at + (vec2(i & 1, i >> 1) * 6.0 - 3.0) * pc.size.zw;
-                const vec3 color = first ? textureLod(sampler2D(bareA, bilinear), beside, 0.0).xyz : textureLod(sampler2D(bareB, bilinear), beside, 0.0).xyz;
-                sum += color; lo = min(lo, color); hi = max(hi, color);
-            }
-            fill = 0.5 * (sum - lo - hi); // without the farthest ones, as the line itself
-        }
+        fill = 0.5 * (sum - lo - hi); // without the farthest ones, as the line itself
     }
     if (some || here) scene = (used.x * sceneA + used.y * sceneB + used.z * otherA + used.w * otherB) / max(left, 0.001);
     // The other warps found something else, farther from what is next to it than what is taken out
     if (some) unknown = max(unknown, LINEAR(1.5, 2.0, most(abs(scene - fill)) / (most(abs(own - fill)) + 0.02)));
     scene = mix(scene, fill, unknown);
-    if (some) scene = mix(scene, BLEND(hereA, hereB, w[3]), unmoved);
+    // What is the very same in both frames is there in between, whatever the warps found: the inside of an icon, and the end of a line. This
+    // mod's own, for the share that the unmoved frames have there in v23, which takes more of them beside a thin line as well
+    if (some && !here) scene = mix(scene, BLEND(hereA, hereB, w[3]), LINEAR(0.02, 0.005, most(abs(hereA - hereB))));
 #endif
     // Names and marks over what is in the scene, or an effect that isn't in the images without interface, are XeFG's to make
 #ifdef MARKS

@@ -1709,9 +1709,11 @@ jobs:
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.6,19.6,35.9"))
             # The lines of a scope, which that picture has as well: the sixth number. XeFG alone and Cleaner UI without DeltaHudDrawn.hlsl are at 66.1 and 66.2
             # there, the next ones at 66.3 and 74.8 (run of 922b123)
-            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-parts", "-better", "6.2,1.4,24.5,1023,1023,27.5"))
-            Run "A scope, a fast turn" ($byPicture + ("-scope", "-pan", "40,10", "-before", "30", "-parts", "-better", "11.0,2.8,25.5,1023,1023,33.5"))
-            Run "A scope, Sharper motion, 4x" ($byPicture + $sharp + ("-scope", "-pan", "24,-6", "-before", "30", "-frames", "3", "-parts", "-better", "9.0,2.0,24.5,1023,1023,39.0"))
+            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-parts", "-better", "5.4,1.3,24.5,1023,1023,22.3"))
+            Run "A scope, a fast turn" ($byPicture + ("-scope", "-pan", "40,10", "-before", "30", "-parts", "-better", "10.3,2.5,25.5,1023,1023,29.8"))
+            Run "A scope, Sharper motion, 4x" ($byPicture + $sharp + ("-scope", "-pan", "24,-6", "-before", "30", "-frames", "3", "-parts", "-better", "8.2,1.8,24.5,1023,1023,34.3"))
+            # And icons, which are wide. They were at 39.3, and at 8.4 inside, as v23 had it first; at 43.7 with its next version (runs 52531665789 and 52533708508)
+            Run "Icons, a fast turn" ($byPicture + ("-icons", "-pan", "40,10", "-before", "30", "-parts", "-better", "7.4,1.9,26.5,1023,1023,38.5"))
             Run "Names over a scene" ($byPicture + ("-names", "-pan", "16,4", "-parts", "-better", "4.1,1.9,27.0"))
             Run "Names over a scene, 4x" ($byPicture + ("-names", "-pan", "40,10", "-frames", "3", "-parts", "-better", "9.8,14.3,28.0"))
             # Panels that slide by themselves, as in a menu. Near the interface XeFG alone is at 110.4 and 172.3, and so is Cleaner UI without the
@@ -1970,7 +1972,7 @@ jobs:
             Run "Cleaner UI by a picture without the interface" ($byPicture + ("-better", "3.7,0.7,30.5"))
             Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-better", "3.7,0.7,32.2"))
             # The lines of a scope, which that picture has as well: the sixth number
-            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-better", "6.1,1.3,29.0,1023,1023,26.5"))
+            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-better", "5.4,1.3,29.0,1023,1023,22.3"))
           }
           Part 6 {
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.9,17.8,40.9"))
