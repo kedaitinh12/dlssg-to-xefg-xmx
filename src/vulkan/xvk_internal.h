@@ -884,6 +884,7 @@ private:
     void CheckAndUpdateStaleOnDispatch(const ResolvedDispatch& rd);
     bool EnsureOpticalMapImages(uint32_t mW, uint32_t mH, Resource*& outMap0, Resource*& outMap1);
     void ReleaseOpticalMapImages() noexcept;
+    Resource* EdgeSteps();
     bool EnsureFlowMap(uint64_t bytes);
     Resource* MakeStorageImage(uint32_t w, uint32_t h, DXGI_FORMAT format);
     Resource* MakeStorageBuffer(uint64_t bytes, bool indirect = false);
@@ -921,6 +922,7 @@ private:
     uint32_t opticalMapW_ = 0;
     uint32_t opticalMapH_ = 0;
     Resource* flowMap_ = nullptr; // and model 16's flow, a buffer
+    Resource* edgeSteps_ = nullptr; // in the threshold texture's place (SharperEdge.h)
 
     using OpticalWindow = DeferredWindow<ResolvedDispatch, DeferredBarrier>;
 
@@ -995,6 +997,7 @@ private:
         VkDescriptorImageInfo map1Srv{};
         VkDescriptorImageInfo map0Uav{};
         VkDescriptorImageInfo map1Uav{};
+        VkDescriptorImageInfo stepsSrv{}; // no view: XeFG's thresholds
         uint32_t warpW = 0, warpH = 0;
         VulkanPolicy::OpticalMode mode{};
         std::vector<VkImage> writtenImages;
@@ -1244,8 +1247,9 @@ public:
     void FreeVa(D3D12_GPU_VIRTUAL_ADDRESS va);
     Resource* ResolveVa(D3D12_GPU_VIRTUAL_ADDRESS va, uint64_t& offset);
     // New images move from UNDEFINED to GENERAL and new resources are zeroed (as D3D12 does) on the
-    // init queue; every user submission waits for the last initialization.
-    void InitializeResource(VkImage image, VkImageAspectFlags aspect, VkBuffer buffer);
+    // init queue; every user submission waits for the last initialization. first: the first channel of an image of floats, and all of its channels
+    // are 0 otherwise
+    void InitializeResource(VkImage image, VkImageAspectFlags aspect, VkBuffer buffer, float first = 0.0f);
     // Every user submission waits for the last image initialization.
     void InitWait(VkSemaphore& semaphore, uint64_t& value);
     void Fault(const char* what);   // device-removed style failure

@@ -20,7 +20,7 @@
 // variant (SHA-256 c3649191..., the one OptiScaler's XeFG uses).
 //
 // SPLAT_PADDED=1 (v17r61): optional edge-padded variant adapted from upstream dlssg-to-xefg
-// (https://github.com/Michau/dlssg-to-xefg, src/shaders/XeFGSplatPadded.hlsl, GPL-3.0; see NOTICE.md).
+// (https://github.com/FakeMichau/dlssg-to-xefg, src/shaders/XeFGSplatPadded.hlsl, GPL-3.0; see NOTICE.md).
 // Used ONLY when padSplat is active (half-res or upscaler-smaller MVs): writes 1 cell at full
 // depth priority, and the cells between it and the next pixel of the same surface where that lands
 // further off, so nothing behind shows through a surface that comes nearer. Next to something else

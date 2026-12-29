@@ -91,7 +91,7 @@ DXIL shader headers (`src/MfgPort/Dp4aShaders/PortDot.h`, `PortDotDxil.h`, `Port
 `PortRefineDot.h`, and `PortUNetUp.h`), and the SPIR-V dot-product accumulate fusion pass (`FuseDotAccumulate` in
 `src/vulkan/SpirvDotFuse.h`, ported from upstream `src/D3D12OnVk.cpp:1248`, archive SHA-256 `3328e2406d6a`, 2026-12-13)
 are ported or adapted from upstream
-[dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GPL-3.0-or-later).
+[dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg) (GPL-3.0-or-later).
 
 ## larp-dilih (DropItLikeItsHot)
 
@@ -114,13 +114,13 @@ and `HostRedirectedEntry` (`DecodeEntryJump` / `IsHostRedirectedEntry`) jump-red
 
 The 16x32x8 layout of `src/MfgPort/Wmma/xefg_linalg_layers.hlsl` (`LINALG_K32`: two adjacent taps as one 32-byte K
 from overlapping 16-byte window rows, the third tap against zero weights, two 8-column accumulator halves) follows
-`src/shaders/PortLinAlg.hlsli` (LINALG 2) of upstream [dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg)
+`src/shaders/PortLinAlg.hlsli` (LINALG 2) of upstream [dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg)
 (GNU General Public License v3).
 
 ## AMD LinAlg unlock for RDNA 3 (v17r90)
 
 `src/AmdLinAlgUnlock.cpp` is a port of `AmdLinAlgUnlock.cpp`, shipped with upstream
-[dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GNU General Public License v3): redirect of the DriverStore
+[dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg) (GNU General Public License v3): redirect of the DriverStore
 `amdxc64.dll` to a user-supplied newer AMD user-mode driver, and the GetCaps LinearAlgebraTier (1110) 0 -> 1.0 override
 behind `OpenAdapter12`. No AMD driver file is distributed with this mod.
 
@@ -128,7 +128,7 @@ behind `OpenAdapter12`. No AMD driver file is distributed with this mod.
 
 The Vulkan DP4A Performance shader sources in `src/MfgPort/Dp4aShaders/src/` (`PortConvDot.comp`,
 `PortUNetConvDot.comp`, `PortUNetUp.comp`, `PortCoarse.hlsl`, `PortRefine.hlsl`, and `PortUNetUp.hlsl`) are
-copied verbatim from upstream [dlssg-to-xefg](https://github.com/Michau/dlssg-to-xefg) (GNU General Public
+copied verbatim from upstream [dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg) (GNU General Public
 License v3, archive `dlssg-to-xefg-master (12).zip`, SHA-256
 `542e344197cfde79341b2ec11766135297eff698ece52352221cbecbeed92724`).
 
@@ -240,6 +240,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - The compositions in waves of 32 (`COMPOSE_WAVE` in `DeltaSharpQuads.hlsl` and `DeltaCompositionQuads.hlsl`) follow **Valarck82/Delta-FG** after Build 71 (GPL-3.0).
 - `third_party/delta_fg/DeltaHudless.hlsli` (Sharper motion where XeFG adds the game's interface) is ported from **Valarck82/Delta-FG** (Build 75, GPL-3.0).
 - `FULL` in `third_party/delta_fg/DeltaSharpQuads.hlsl` (motion vectors of the output's size) is ported from **Valarck82/Delta-FG** (Build 80, GPL-3.0).
+- *Sharper edge* (`src/SharperEdge.h`, `edgeStep` in `DeltaMotionMap.hlsli`): that only a vector that points past the picture's edge is dropped is
+  **FakeMichau**'s (dlssg-to-xefg build 35, commit `879481c`, GPL-3.0). That it is done by the steps of XeFG's pattern instead of by the passes is this mod's.
 
 ### Vulkan Sharper motion, Cleaner UI and warp colors for every output (Delta-FG Build 80 to 82)
 - `third_party/delta_fg/build80/` and what is compiled of it (`DeltaSharp*.spv`, `DeltaQuads*.spv`, `DeltaHud*.spv` and `DeltaMotionMapOthers.spv`, taken from its headers

@@ -399,7 +399,7 @@ Resource* Device::ResolveVa(D3D12_GPU_VIRTUAL_ADDRESS va, uint64_t& offset)
 namespace
 {
 // A new image moves from UNDEFINED to GENERAL and is cleared, a new buffer is zeroed, then one full barrier.
-void RecordInitialization(const VkFns& vk, VkCommandBuffer command, VkImage image, VkImageAspectFlags aspect, VkBuffer buffer, bool allowDepthClear)
+void RecordInitialization(const VkFns& vk, VkCommandBuffer command, VkImage image, VkImageAspectFlags aspect, VkBuffer buffer, bool allowDepthClear, float first)
 {
     VkMemoryBarrier2 memory{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     memory.srcStageMask = memory.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -420,8 +420,8 @@ void RecordInitialization(const VkFns& vk, VkCommandBuffer command, VkImage imag
         vk.vkCmdPipelineBarrier2(command, &dependency);
         const VkImageSubresourceRange range{aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
         if (aspect & VK_IMAGE_ASPECT_COLOR_BIT) {
-            VkClearColorValue zero{};
-            vk.vkCmdClearColorImage(command, image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
+            const VkClearColorValue value{{first}};
+            vk.vkCmdClearColorImage(command, image, VK_IMAGE_LAYOUT_GENERAL, &value, 1, &range);
         } else if (allowDepthClear) {
             VkClearDepthStencilValue zero{};
             vk.vkCmdClearDepthStencilImage(command, image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
@@ -435,7 +435,7 @@ void RecordInitialization(const VkFns& vk, VkCommandBuffer command, VkImage imag
 }
 }
 
-void Device::InitializeResource(VkImage image, VkImageAspectFlags aspect, VkBuffer buffer)
+void Device::InitializeResource(VkImage image, VkImageAspectFlags aspect, VkBuffer buffer, float first)
 {
     if (recorded_) {
         CommandList* toFlush = nullptr;
@@ -459,9 +459,9 @@ void Device::InitializeResource(VkImage image, VkImageAspectFlags aspect, VkBuff
         // vkprov.1: into the open recording, ahead of any use (lists record into the same command buffer after this);
         // before the first recording, at its start.
         std::lock_guard lock(recordMutex_);
-        if (recording_) RecordInitialization(vk_, recording_, image, aspect, buffer, queueHasGraphics_);
-        else pendingInit_.push_back([this, image, aspect, buffer](VkCommandBuffer command) {
-            RecordInitialization(vk_, command, image, aspect, buffer, queueHasGraphics_);
+        if (recording_) RecordInitialization(vk_, recording_, image, aspect, buffer, queueHasGraphics_, first);
+        else pendingInit_.push_back([this, image, aspect, buffer, first](VkCommandBuffer command) {
+            RecordInitialization(vk_, command, image, aspect, buffer, queueHasGraphics_, first);
         });
         return;
     }
@@ -477,7 +477,7 @@ void Device::InitializeResource(VkImage image, VkImageAspectFlags aspect, VkBuff
     }
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     if (vk_.vkBeginCommandBuffer(command, &begin) != VK_SUCCESS) { Fault("init begin"); return; }
-    RecordInitialization(vk_, command, image, aspect, buffer, queueHasGraphics_);
+    RecordInitialization(vk_, command, image, aspect, buffer, queueHasGraphics_, first);
     if (vk_.vkEndCommandBuffer(command) != VK_SUCCESS) { Fault("init end"); return; }
     const uint64_t value = initValue_ + 1;
     VkCommandBufferSubmitInfo commandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, nullptr, command};

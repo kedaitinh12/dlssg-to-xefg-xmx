@@ -1709,7 +1709,8 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 			Plugin::options.shareFlows.load(std::memory_order_relaxed),
 			Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
 			static_cast<int8_t>(splatOverride),
-			hostDp4aDegraded
+			hostDp4aDegraded,
+			xefg_optical_d3d12::WantsColumnSplat()
 		});
 		if (!padFeat.allowPaddedSplat)
 			policyPadSplat = false;

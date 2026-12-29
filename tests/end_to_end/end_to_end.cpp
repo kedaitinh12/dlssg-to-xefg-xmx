@@ -159,7 +159,7 @@ int main(int argc, char** argv)
 	Scene scene;
 	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
 	uint32_t frames = 1u, settle = 60u, before = 10u;
-	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[6] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
+	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
 	bool cuts = false; // to other scenes, of which the game tells neither by a reset nor by its camera
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
@@ -202,7 +202,7 @@ int main(int argc, char** argv)
 		else if (a == "-save") save = next();
 		else if (a == "-against") against = next();
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
-		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3], &better[4], &better[5]);
+		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3], &better[4], &better[5], &better[6]);
 		else if (a == "-status") statuses.push_back(next());
 		else if (a == "-menu") menu = true;
 		else if (a == "-parts") parts = true;
@@ -382,7 +382,8 @@ int main(int argc, char** argv)
 	// The part that is looked at
 	constexpr uint32_t kPairs = 8u;
 	std::vector<uint32_t> all;
-	double away[6]{}, count[6]{}; // everywhere, near the interface, around the disc, around the shadow, the scene beside the disc, around the scope
+	// Everywhere, near the interface, around the disc, around the shadow, the scene beside the disc, around the scope, along the picture's edge
+	double away[7]{}, count[7]{};
 	double lines[2]{}, ofLines[2]{}; // on the scope's lines, beside them
 	constexpr int kPatch = 8;     // pixels across
 	double blinks = 0.0, patches = 0.0, blinkMost = 0.0;
@@ -458,6 +459,7 @@ int main(int argc, char** argv)
 					if (nearUi) { away[1] += d; count[1] += 1.0; }
 					if (around && !nearUi) { away[2] += d; count[2] += 1.0; }
 					if (own && !nearUi && scene.BesideDisc(x, y, t)) { away[4] += d; count[4] += 1.0; }
+					if (!nearUi && !around && (std::max)(std::abs((x + 0.5) * 2.0 / scene.W - 1.0), std::abs((y + 0.5) * 2.0 / scene.H - 1.0)) > 0.85) { away[6] += d; count[6] += 1.0; }
 					if (scene.shadow && !nearUi && !around)
 					{
 						bool in = false, out = false;
@@ -493,9 +495,10 @@ int main(int argc, char** argv)
 				}
 		}
 	}
-	for (int i = 0; i < 6; ++i) away[i] /= (std::max)(count[i], 1.0);
+	for (int i = 0; i < 7; ++i) away[i] /= (std::max)(count[i], 1.0);
 	bool ok = failures == 0u;
 	std::printf("from the real picture: %.2f of 1023 everywhere, %.2f near the interface, %.2f around the disc (%u game frames to settle)\n", away[0], away[1], away[2], shown);
+	std::printf("along the picture's edge: %.2f\n", away[6]);
 	if (scene.shadow) std::printf("around the shadow: %.2f\n", away[3]);
 	if (own) std::printf("the scene beside the disc: %.2f\n", away[4]);
 	if (scene.scope) std::printf("around the scope: %.2f, on its lines %.2f, beside them %.2f\n", away[5], lines[0] / (std::max)(ofLines[0], 1.0), lines[1] / (std::max)(ofLines[1], 1.0));
@@ -557,10 +560,10 @@ int main(int argc, char** argv)
 		}
 		if (f) std::fclose(f);
 	}
-	for (int i = 0; i < 6; ++i)
+	for (int i = 0; i < 7; ++i)
 		if (better[i] >= 0.0 && away[i] > better[i])
 		{
-			std::printf("FAIL: %.2f away %s, more than %.2f\n", away[i], i == 0 ? "everywhere" : i == 1 ? "near the interface" : i == 2 ? "around the disc" : i == 3 ? "around the shadow" : i == 4 ? "beside the disc" : "around the scope", better[i]);
+			std::printf("FAIL: %.2f away %s, more than %.2f\n", away[i], i == 0 ? "everywhere" : i == 1 ? "near the interface" : i == 2 ? "around the disc" : i == 3 ? "around the shadow" : i == 4 ? "beside the disc" : i == 5 ? "around the scope" : "along the picture's edge", better[i]);
 			ok = false;
 		}
 

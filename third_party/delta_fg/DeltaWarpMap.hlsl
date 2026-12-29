@@ -17,7 +17,9 @@ cbuffer WarpMapParams : register(b6)
     int4 motionOrigin; // b6[8].xy, cells again
     uint4 pad0[6];     // never a scalar array here: each element takes 16 bytes
     uint turn;         // word 56, DeltaTurn.hlsli
-    uint3 pad2;
+    uint pad2;
+    uint edge;         // word 58, SHARP_EDGE
+    uint pad3;
     uint mapStride;    // word 60
     uint mapRows;      // word 61
     uint2 pad1;
@@ -60,6 +62,7 @@ SamplerState smp : register(s0);
 #define MAP_STRIDE mapStride
 #define MAP_ROWS mapRows
 #define DELTA_MOTION_MAP_READER
+#define SHARP_EDGE edge
 #include "DeltaMotionMap.hlsli"
 #define TURN turn
 #define TURN_TIME (flowStep.w / (1.0f - flowStep.w))

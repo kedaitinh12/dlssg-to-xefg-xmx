@@ -1682,7 +1682,7 @@ jobs:
             $env:XEFG_SPLAT_PAD = "off"
             Run "The same without the padded splat" ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "1023", "100")
             $env:XEFG_SPLAT_PAD = $null
-            Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
+            Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
             $env:XEFG_NETWORK_PORT_BACKEND = "dot" # on its own it takes a graphics card with fast dot products
             Run "XeFG alone, all three networks by the kernels of DP4A Performance" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-status", "Faster networks for the XMX model | on", "-against", "e2e\alone.bin", "-atmost", "0", "0")
             $env:XEFG_FAST_NETWORKS_TEST = "1"
@@ -1708,7 +1708,7 @@ jobs:
             Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "14.7,34.0,18.0"))
             Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "11.9,30.0,15.4"))
             # Cleaner UI takes only what is an interface for sure since v17, and in a scene that goes this fast little of it is: without CurvedFrames, too
-            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.2,32.2,22.6"))
+            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.0,32.2,20.7"))
             # XeFG's XMX network needs an Intel card. The DP4A one has the same passes in the same order and stands in for it (src/xmx/XmxPasses.h)
             $four = "-set", "HudTierMode=5", "-set", "NetworkPath=2", "-frames", "3"
             $env:XEFG_SPLAT_PAD = "on"
@@ -1754,6 +1754,11 @@ jobs:
             Run "No panel slides" ($panels + ("-status", "no panel slid yet", "-better", "4.4,9.0,28.3"))
             # What the scene uncovers beside a panel was left to XeFG, as a hole: 20.9 near the interface
             Run "Cleaner UI over a scene that goes fast" ($cleaner + ("-before", "30", "-pan", "16,5", "-parts", "-better", "4.1,16.3,25.0"))
+            # Sharper edge
+            Run "The picture's edge, as XeFG has it" ($quads + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-pan", "40,10", "-before", "20"))
+            Run "The picture's edge" ($quads + ("-set", "HudTierMode=5", "-pan", "40,10", "-before", "20"))
+            Run "The same as XeFG has it, Sharper motion" ($sharp + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-pan", "40,10", "-before", "20"))
+            Run "The picture's edge, Sharper motion" ($sharp + ("-set", "HudTierMode=5", "-pan", "40,10", "-before", "20"))
             Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.0,0.6,21.8"))
           }
           Part 4 {
@@ -1954,6 +1959,7 @@ jobs:
             Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
             Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 220
           }
+          Write-Host "on: $((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)" # lavapipe makes code for the very processor
           $quads = "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-status", "Warp colors in composition (Vulkan) | on"
           $sharp = $quads + ("-set", "SharpMotion=1", "-status", "Sharper motion | on")
           $alpha = "-hudless", "-set", "HudAlphaComposite=1", "-status", "HUD alpha blending (experimental) | on"
@@ -1967,7 +1973,7 @@ jobs:
             $env:XEFG_SPLAT_PAD = "off"
             Run "The same without the padded splat" ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "1023", "100")
             $env:XEFG_SPLAT_PAD = $null
-            Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "110", "1.5"))
+            Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-against", "e2e\alone.bin", "-atmost", "110", "1.5"))
             # A camera that turns: without the option these are at 19.3, 16.6 and 16.0
             Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "15.0,33.9,20.4"))
           }
@@ -1990,34 +1996,39 @@ jobs:
           }
           Part 3 {
             # By a picture made here, only what is an interface for sure is taken for one (v17)
-            Run "Cleaner UI" ($quads + $cleaner + ("-better", "4.7,8.9,31.9"))
-            Run "XeFG alone, long after a cut" ("-set", "HudTierMode=5", "-before", "30", "-parts", "-better", "2.6,11.6,30.1")
+            Run "Cleaner UI" ($quads + $cleaner + ("-better", "4.4,9.0,28.4"))
+            Run "XeFG alone, long after a cut" ("-set", "HudTierMode=5", "-before", "30", "-parts", "-better", "2.5,11.7,26.0")
           }
           Part 4 {
             Run "Cleaner UI, long after a cut" ($quads + $cleaner + ("-before", "30", "-parts", "-better", "2.1,8.2,29.7"))
             Run "Cleaner UI and Sharper motion" ($sharp + $cleaner + ("-better", "3.7,8.2,31.4"))
           }
           Part 5 {
-            Run "Cleaner UI by a picture without the interface" ($byPicture + ("-better", "3.7,0.7,30.5"))
-            Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-better", "3.7,0.7,32.2"))
+            Run "Cleaner UI by a picture without the interface" ($byPicture + ("-better", "3.4,0.7,27.2"))
+            Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-better", "3.2,0.7,27.1"))
             # The lines of a scope, which that picture has as well: the sixth number
-            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-better", "5.4,1.3,29.0,1023,1023,22.3"))
+            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-better", "5.2,1.3,24.5,1023,1023,22.3"))
           }
           Part 6 {
-            Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.9,17.8,40.9"))
-            Run "Cleaner UI over a scene that goes fast" ($quads + $cleaner + ("-before", "30", "-pan", "16,5", "-parts", "-better", "4.1,15.4,28.7"))
-            Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.2,0.7,23.9"))
+            Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.5,17.8,35.5"))
+            Run "Cleaner UI over a scene that goes fast" ($quads + $cleaner + ("-before", "30", "-pan", "16,5", "-parts", "-better", "4.2,16.9,25.0"))
+            Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.0,0.6,21.5"))
           }
           Part 7 {
             Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.2,1.2,25.3"))
-            Run "DP4A" ($quads + ("-set", "NetworkPath=2", "-better", "4.6,9.6,34.9"))
+            # Sharper edge
+            Run "The picture's edge, as XeFG has it" ($quads + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-pan", "40,10", "-before", "20"))
+            Run "The picture's edge" ($quads + ("-set", "HudTierMode=5", "-pan", "40,10", "-before", "20"))
+            Run "The same as XeFG has it, Sharper motion" ($sharp + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-pan", "40,10", "-before", "20"))
+            Run "The picture's edge, Sharper motion" ($sharp + ("-set", "HudTierMode=5", "-pan", "40,10", "-before", "20"))
+            Run "DP4A" ($quads + ("-set", "NetworkPath=2", "-better", "4.1,9.6,29.5"))
             # A shadow that stands still: the fourth number is its edge
-            Run "A shadow that stands still" ($sharp + ("-set", "HudTierMode=5", "-set", "StillShadows=1", "-shadow", "-pan", "40,0", "-better", "7.4,22.5,24.0,23.5"))
+            Run "A shadow that stands still" ($sharp + ("-set", "HudTierMode=5", "-set", "StillShadows=1", "-shadow", "-pan", "40,0", "-better", "7.2,22.5,22.9,23.0"))
           }
           Part 8 {
-            Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "12.3,30.3,16.8"))
+            Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "12.0,30.4,15.4"))
             # Cleaner UI takes only what is an interface for sure since v17, and in a scene that goes this fast little of it is: without CurvedFrames, too
-            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.3,32.3,22.6"))
+            Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.0,32.3,20.7"))
           }
           # The kernels for an RX 6000. lavapipe has neither its lanes nor its products: XEFG_FAST_NETWORKS_TEST lets a device that is the CPU take them
           Part 9 {

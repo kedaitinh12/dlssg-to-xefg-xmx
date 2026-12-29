@@ -5159,6 +5159,10 @@ int main()
 		CHECK(!ResolveDp4aFeatures({ kPathFallback, true, false, 0 }).allowPaddedSplat);
 		CHECK(!ResolveDp4aFeatures({ kPathFallback, true, false, -1, true }).allowPaddedSplat);
 		CHECK(ResolveDp4aFeatures({ kPathFallback, true, false, 1, true }).allowPaddedSplat);
+		// Nor with DirectX 12's Faster motion splat, which wouldn't run with it
+		CHECK(!ResolveDp4aFeatures({ kPathFallback, true, false, -1, false, true }).allowPaddedSplat);
+		CHECK(!ResolveDp4aFeatures({ kPathDp4aPerformance, true, false, -1, false, true }).allowPaddedSplat);
+		CHECK(ResolveDp4aFeatures({ kPathDp4aPerformance, true, false, 1, false, true }).allowPaddedSplat);
 
 		const auto perfDefault = ResolveDp4aFeatures({ kPathDp4aPerformance, true, false, -1 });
 		CHECK(perfDefault.wantShareFlows && perfDefault.wantFlowUp && perfDefault.allowPaddedSplat && !perfDefault.conservativeFallback);

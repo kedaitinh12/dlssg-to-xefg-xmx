@@ -7,6 +7,7 @@
 #include "DeltaFgPayload.h"
 #include "KernelCreate.h"
 #include "../CurvedFrames.h"
+#include "../SharperEdge.h"
 #include "../StillShadows.h"
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
@@ -2012,6 +2013,16 @@ bool NeedsColumnSplat() noexcept
 #endif
 }
 
+bool WantsColumnSplat() noexcept
+{
+#if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
+	std::lock_guard lock(gRt.mutex);
+	return gRt.deviceInitialized ? gRt.enabled && gRt.columnSplatEnabled && !gRt.colTracker.IsSessionDisabled() : Requested() && RequestedColumnSplat();
+#else
+	return false;
+#endif
+}
+
 void SetMeasureSuspended(bool suspended) noexcept
 {
 	gMeasureSuspended.store(suspended, std::memory_order_release);
@@ -3104,6 +3115,7 @@ bool OnDispatch(
 		OpticalD3d12Policy::PackD3d12MotionMapCbv(w, cbMotion);
 		OpticalD3d12Policy::PackD3d12WarpMapCbv(w, cbWarp, kind.model16);
 		cbWarp[OpticalD3d12Policy::kTurnAt] = CurvedFrames::Word();
+		cbWarp[OpticalD3d12Policy::kSharperEdgeAt] = SharperEdge::Word();
 		std::memcpy(slotBase + kOffCbvWarp, cbMotion, sizeof(cbMotion));
 		std::memcpy(slotBase + kOffCbvWarpMap, cbWarp, sizeof(cbWarp));
 
@@ -3752,6 +3764,7 @@ bool OnDispatch(
 		OpticalD3d12Policy::PackD3d12ComposeMapCbv(c, gRt.armedWarpWords, cbComp, model16);
 		cbComp[OpticalD3d12Policy::kTurnAt] = CurvedFrames::Word();
 		cbComp[OpticalD3d12Policy::kStillShadowsAt] = StillShadows::Word();
+		cbComp[OpticalD3d12Policy::kSharperEdgeAt] = SharperEdge::Word();
 		CurvedFrames::Count();
 
 		// Sharper motion goes by the columns of this mod's splat, or by the one that XeFG's warp has read: with the padded splat, model 16 or

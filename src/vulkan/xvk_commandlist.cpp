@@ -4,6 +4,7 @@
 #include "../MfgPort/OpticalD3d12Policy.h"
 #include "../MfgPort/Cuda/cuda_route.h"
 #include "../CurvedFrames.h"
+#include "../SharperEdge.h"
 #include "../StillShadows.h"
 #include <bit>
 
@@ -76,6 +77,7 @@ CommandList::~CommandList()
     colTracker_.Reset();
     ReleaseWindowRefs();
     ReleaseOpticalMapImages();
+    if (edgeSteps_) edgeSteps_->Release();
     ReleaseHudImages();
     if (device_) {
         device_->ClearRecordingList(this);
@@ -826,6 +828,14 @@ Resource* CommandList::MakeStorageImage(uint32_t w, uint32_t h, DXGI_FORMAT form
     return Own<Resource>(raw);
 }
 
+// For SharperEdge.h: a texture like the one of XeFG's thresholds, with the lowest one everywhere
+Resource* CommandList::EdgeSteps()
+{
+    if (!edgeSteps_ && (edgeSteps_ = MakeStorageImage(32u, 32u, DXGI_FORMAT_R32_FLOAT)) != nullptr)
+        device_->InitializeResource(edgeSteps_->image(), VK_IMAGE_ASPECT_COLOR_BIT, VK_NULL_HANDLE, SharperEdge::kLeast);
+    return edgeSteps_;
+}
+
 // For what the GPU tells the CPU. It stays mapped
 Resource* CommandList::MakeReadbackBuffer(uint64_t bytes)
 {
@@ -1089,7 +1099,7 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
     bool useMap = false;
     Resource* map0 = nullptr;
     Resource* map1 = nullptr;
-    VkDescriptorImageInfo map0Srv{}, map1Srv{}, map0Uav{}, map1Uav{};
+    VkDescriptorImageInfo map0Srv{}, map1Srv{}, map0Uav{}, map1Uav{}, stepsSrv{};
     const bool mapPipelinesReady = device_->IsOpticalMapEnabled() &&
         variants->motionMap.valid() && variants->mapWarp.valid() &&
         variants->mapWarpHdr.valid() && variants->mapClampSampler != VK_NULL_HANDLE;
@@ -1120,6 +1130,8 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
                 map1Srv = {VK_NULL_HANDLE, m1s, VK_IMAGE_LAYOUT_GENERAL};
                 map1Uav = {VK_NULL_HANDLE, m1u, VK_IMAGE_LAYOUT_GENERAL};
                 useMap = true;
+                if (Resource* steps = SharperEdge::Word() != 0u ? EdgeSteps() : nullptr)
+                    stepsSrv = {VK_NULL_HANDLE, steps->View(VK_FORMAT_R32_SFLOAT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, VK_IMAGE_USAGE_SAMPLED_BIT), VK_IMAGE_LAYOUT_GENERAL};
             } else {
                 device_->MarkOpticalMapFailed();
                 device_->LogOpticalSkipOnce("map", "map_view_failed");
@@ -1181,6 +1193,7 @@ bool CommandList::TryOpenOpticalWindow(const ResolvedDispatch& rd)
         optWin_.map1Srv = map1Srv;
         optWin_.map0Uav = map0Uav;
         optWin_.map1Uav = map1Uav;
+        optWin_.stepsSrv = stepsSrv;
     }
     optWin_.writtenImages.clear();
     if (const int iSplat = FindBindingIndex(rd, 8); useMap && iSplat >= 0 && rd.resources[iSplat]) {
@@ -1872,6 +1885,12 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         dst.resources[dst.bindingCount] = res;
         ++dst.bindingCount;
     };
+    // From which step on a pixel near the picture's edge drops its vector: XeFG's thresholds, or the same one for all
+    auto addSteps = [&](ResolvedDispatch& dst, uint32_t bind) -> bool {
+        if (!optWin_.stepsSrv.imageView) return copyFrom(dst, origWarp, OpticalNoiseBinding(mode), bind);
+        addImg(dst, bind, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, false, optWin_.stepsSrv, edgeSteps_);
+        return true;
+    };
     // The optical flow, for a pass that reads it: XeFG's own, or what DeltaFlowMap made of model 16's
     auto addFlow = [&](ResolvedDispatch& dst, uint32_t bind, bool write = false) -> bool {
         if (!mode.model16) return copyFrom(dst, origWarp, 0, bind);
@@ -1996,7 +2015,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         for (uint32_t b : {2u, 3u, 4u, 64u, 130u, 131u, 132u}) {
             if (!copyFrom(rep.warp, origWarp, b, b)) return false;
         }
-        if (!addFlow(rep.warp, 0) || !copyFrom(rep.warp, origWarp, OpticalNoiseBinding(mode), 6)) return false;
+        if (!addFlow(rep.warp, 0) || !addSteps(rep.warp, 6)) return false;
         addImg(rep.warp, 27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, false, optWin_.map0Srv, optWin_.map0);
         addImg(rep.warp, 28, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, false, optWin_.map1Srv, optWin_.map1);
         addImg(rep.warp, 192, VK_DESCRIPTOR_TYPE_SAMPLER, false, {warpVar->mapClampSampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED}, nullptr);
@@ -2063,7 +2082,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
             !copyFrom(rep.compose, origWarp, 2, 20) ||
             !copyFrom(rep.compose, origWarp, 3, 21) ||
             !copyFrom(rep.compose, origWarp, 4, 29) ||
-            !copyFrom(rep.compose, origWarp, OpticalNoiseBinding(mode), 31) || !showInstead(rep.compose)) {
+            !addSteps(rep.compose, 31) || !showInstead(rep.compose)) {
             return false;
         }
         addImg(rep.compose, 27, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, false, optWin_.map0Srv, optWin_.map0);

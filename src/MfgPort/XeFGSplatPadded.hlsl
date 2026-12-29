@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Ported from upstream dlssg-to-xefg (https://github.com/Michau/dlssg-to-xefg, GPL-3.0), see NOTICE.md.
+// Ported from upstream dlssg-to-xefg (https://github.com/FakeMichau/dlssg-to-xefg, GPL-3.0), see NOTICE.md.
 // XeFG's motion vector splat (its 4000 byte shader) for depth and motion vectors smaller than the output, an
 // upscaler's or the dll's half-size ones, with the edges of what it splats padded into the holes around them.
 //

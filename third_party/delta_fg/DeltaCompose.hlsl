@@ -15,7 +15,9 @@ cbuffer ComposeMapParams : register(b0)
     float4 flowFrame; // DeltaFlow.hlsli
     uint4 pad0;
     uint turn;      // word 56, DeltaTurn.hlsli
-    uint3 pad2;
+    uint pad2;
+    uint edge;      // word 58, SHARP_EDGE
+    uint pad3;
     uint mapStride; // word 60
     uint mapRows;   // word 61
     uint2 pad1;
@@ -56,6 +58,7 @@ SamplerState bilinear : register(s0);
 #define MAP_STRIDE mapStride
 #define MAP_ROWS mapRows
 #define DELTA_MOTION_MAP_READER
+#define SHARP_EDGE edge
 #include "DeltaMotionMap.hlsli"
 #include "DeltaFlow.hlsli"
 #define TURN turn

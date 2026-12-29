@@ -6,7 +6,7 @@
 //   RWByteAddressBuffer map1 : register(u11);
 //   Texture2D<float2> motion;
 //   Texture2D<float> noise;
-// and define INVERSE_SIZE, CELLS, MOTION_SCALE, MOTION_ORIGIN, MOVE, MAP_STRIDE, MAP_ROWS.
+// and define INVERSE_SIZE, CELLS, MOTION_SCALE, MOTION_ORIGIN, MOVE, MAP_STRIDE, MAP_ROWS, SHARP_EDGE.
 #ifndef DELTA_MOTION_MAP_HLSLI
 #define DELTA_MOTION_MAP_HLSLI
 
@@ -192,6 +192,13 @@ uint2 LoadMap1(int2 cell)
     return map1.Load2(MapIndexClamped(cell, MAP_STRIDE, MAP_ROWS) * 8u);
 }
 
+// From which step on a pixel near the picture's edge drops its vector. SHARP_EDGE, the includer's: not 0 where only the ones that point past the edge
+// are dropped (src/SharperEdge.h)
+float edgeStep(int2 at)
+{
+    return SHARP_EDGE != 0u ? 1.0f / 255.0f : noise.Load(int3(at, 0));
+}
+
 float closerVector(uint near, uint2 more, int2 cell, uint2 q, float2 here, out float2 v)
 {
     v = asfloat(more);
@@ -207,7 +214,7 @@ float closerVector(uint near, uint2 more, int2 cell, uint2 q, float2 here, out f
         {
             const float2 e0 = abs(here * 2.0f * INVERSE_SIZE - 1.0f);
             const float e = clamp((max(e0.x, e0.y) - 0.800000011920928955078125f) * 5.000000476837158203125f + 0.25f, 0.0f, 1.0f) * 0.099000036716461181640625f;
-            if (!(1.0f - clamp(((-0.89999997615814208984375f - e) + m1) / (0.10000002384185791015625f - e), 0.0f, 1.0f) >= noise.Load(int3(int2(q & 31u), 0))))
+            if (!(1.0f - clamp(((-0.89999997615814208984375f - e) + m1) / (0.10000002384185791015625f - e), 0.0f, 1.0f) >= edgeStep(int2(q & 31u))))
                 mask = 0.0f;
         }
         [branch]

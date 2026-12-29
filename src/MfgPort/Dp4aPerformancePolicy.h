@@ -113,6 +113,7 @@ struct Dp4aFeatureInput
 	bool shareFlowsExplicit = false;
 	int8_t splatPadOverride = -1; // -1 = Auto, 0 = ForceOff, 1 = ForceOn
 	bool degraded = false; // DP4A Performance was asked for and fell back
+	bool columns = false;  // DirectX 12's Faster motion splat is on (off by default): it writes no padding, and is asked for to be quick
 };
 
 struct Dp4aFeatureDecision
@@ -130,14 +131,14 @@ inline constexpr Dp4aFeatureDecision ResolveDp4aFeatures(const Dp4aFeatureInput&
 	{
 		out.wantShareFlows = in.shareFlowsExplicit ? in.shareFlowsOption : false;
 		out.wantFlowUp = out.wantShareFlows;
-		out.allowPaddedSplat = in.degraded ? in.splatPadOverride == 1 : in.splatPadOverride != 0;
+		out.allowPaddedSplat = in.degraded || in.columns ? in.splatPadOverride == 1 : in.splatPadOverride != 0;
 		out.conservativeFallback = !out.wantShareFlows && !out.wantFlowUp;
 		return out;
 	}
 
 	out.wantShareFlows = in.shareFlowsExplicit ? in.shareFlowsOption : true;
 	out.wantFlowUp = true;
-	out.allowPaddedSplat = (in.splatPadOverride != 0);
+	out.allowPaddedSplat = in.columns ? in.splatPadOverride == 1 : in.splatPadOverride != 0;
 	out.conservativeFallback = false;
 	return out;
 }

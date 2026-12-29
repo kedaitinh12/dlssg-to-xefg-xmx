@@ -3964,7 +3964,8 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			Plugin::options.shareFlows.load(std::memory_order_relaxed),
 			Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
 			static_cast<int8_t>(rawSplatPadOverride),
-			capRuntimePath != capEffPath
+			capRuntimePath != capEffPath,
+			xefg_optical_d3d12::WantsColumnSplat()
 		});
 		if (!capFeat.allowPaddedSplat)
 			splatPadOverride = xefg_splat_policy::SplatPadOverride::ForceOff;
@@ -5355,7 +5356,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		Plugin::options.shareFlows.load(std::memory_order_relaxed),
 		Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
 		static_cast<int8_t>(execSplatOverride),
-		dp4aPerfDegraded
+		dp4aPerfDegraded,
+		xefg_optical_d3d12::WantsColumnSplat()
 	});
 	const bool useShareFlowsForDp4a = (settings.model == MfgKernels::Dp4aModel) && dp4aFeat.wantShareFlows && !context->passes;
 	const bool wantDp4aFlowUp = (settings.model == MfgKernels::Dp4aModel) && dp4aFeat.wantFlowUp && !context->passes;

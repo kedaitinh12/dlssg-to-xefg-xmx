@@ -106,6 +106,7 @@ namespace xefg_optical_d3d12
 	Status GetStatus() noexcept;
 	bool IsEnabledOrProbe() noexcept;
 	bool NeedsColumnSplat() noexcept;
+	bool WantsColumnSplat() noexcept; // Faster motion splat by itself, not for Sharper motion
 
 	// M1 per-feature measurement suspend toggles (latched at BeginExecute on real-frame boundaries only).
 	void SetMeasureSuspended(bool suspended) noexcept;

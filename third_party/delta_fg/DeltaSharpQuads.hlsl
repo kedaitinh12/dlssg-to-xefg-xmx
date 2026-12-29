@@ -29,7 +29,8 @@ cbuffer SharpQuadsParams : register(b0)
     uint4 pad0;
     uint turn;          // word 56, DeltaTurn.hlsli
     uint stills;        // word 57: not 0 for what stands still on the screen (StillShadows)
-    uint2 pad1;
+    uint edge;          // word 58, SHARP_EDGE
+    uint pad1;
     uint mapStride;     // word 60
     uint mapRows;       // word 61
     uint tilesX;        // word 62
@@ -78,6 +79,7 @@ SamplerState bilinear : register(s0);
 #define MAP_ROWS mapRows
 #define TIME_RATIO (flowStep.w / (1.0f - flowStep.w))
 #define DELTA_MOTION_MAP_READER
+#define SHARP_EDGE edge
 #include "DeltaMotionMap.hlsli"
 #include "DeltaFlow.hlsli"
 #define TURN turn
@@ -203,7 +205,7 @@ float2 quadMotion(int2 corner, out bool edge)
     {
         const float2 own = abs(middle * 2.0f * INVERSE_SIZE - 1.0f);
         const float fade = clamp((max(own.x, own.y) - 0.8f) * 5.0f + 0.25f, 0.0f, 1.0f) * 0.099f;
-        hole = (1.0f - clamp((border - 0.9f - fade) / (0.1f - fade), 0.0f, 1.0f)) < noise.Load(int3(corner & 30, 0));
+        hole = (1.0f - clamp((border - 0.9f - fade) / (0.1f - fade), 0.0f, 1.0f)) < edgeStep(corner & 30);
     }
     [branch]
     if (hole)

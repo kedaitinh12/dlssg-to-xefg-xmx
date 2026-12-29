@@ -1,5 +1,6 @@
 #include "Plugin.h"
 #include "CurvedFrames.h"
+#include "SharperEdge.h"
 #include "StillShadows.h"
 #include "FineFlow.h"
 #include "PerfOptions.h"
@@ -1532,8 +1533,8 @@ namespace
 				api->SameLine();
 				api->Text(col12Label.c_str());
 				HelpMarker(envLocked
-					? "Overridden by XEFG_COLUMN_SPLAT_D3D12 environment variable. Writes half as many motion cells. Same image. Needs \"Warp colors in composition (DX12)\" and DP4A models. New, untested. Applies after game restart."
-					: "Writes half as many motion cells. Same image. Needs \"Warp colors in composition (DX12)\" and DP4A models. New, untested. Applies after game restart.");
+					? "Overridden by XEFG_COLUMN_SPLAT_D3D12 environment variable. Writes half as many motion cells. Quicker, but the edges of what moves are less clean: they get no padding. Needs \"Warp colors in composition (DX12)\" and DP4A models. New, untested. Applies after game restart."
+					: "Writes half as many motion cells. Quicker, but the edges of what moves are less clean: they get no padding. Needs \"Warp colors in composition (DX12)\" and DP4A models. New, untested. Applies after game restart.");
 			}
 
 			// 3d. Composition in waves of 32 (DX12, RDNA 2) (DX-W)
@@ -1713,8 +1714,8 @@ namespace
 						api->Text(std::format("off: {}", cs.reason.empty() ? "off" : cs.reason).c_str());
 				}
 				HelpMarker(envLocked
-					? "Overridden by XEFG_COLUMN_SPLAT environment variable. Moves the game's motion vectors with half the writes. Same image. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\"."
-					: "Moves the game's motion vectors with half the writes. Same image. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\".");
+					? "Overridden by XEFG_COLUMN_SPLAT environment variable. Moves the game's motion vectors with half the writes. Quicker, but the edges of what moves are less clean: they get no padding. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\"."
+					: "Moves the game's motion vectors with half the writes. Quicker, but the edges of what moves are less clean: they get no padding. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\".");
 			}
 
 			// 5. Skip unneeded waits (Vulkan)
@@ -2117,6 +2118,17 @@ namespace
 					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\", but not on XMX (native). In Vulkan games it stays off with AMD's Windows driver, which leaves columns of black pixels with it (amd_driver)."
 					: "Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\", but not on XMX (native). In Vulkan games it stays off with AMD's Windows driver, which leaves columns of black pixels with it (amd_driver).");
 			}
+
+			bool sharperEdge = SharperEdge::gOn.load(std::memory_order_relaxed);
+			if (api->Checkbox("Sharper edge", &sharperEdge))
+			{
+				SharperEdge::gOn.store(sharperEdge, std::memory_order_relaxed);
+				api->SetBool(self, "SharperEdge", sharperEdge);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Sharper edge");
+			}
+			HelpMarker("Where the scene goes fast, the generated frames are softer and full of specks near the edges of the screen. This keeps them clear\n"
+					   "there. The line where the picture ends can be easier to see then. Only with \"Warp colors in composition\", for all models but\n"
+					   "XMX (native). Costs nothing. Not tried in a game yet.");
 
 			bool stillShadows = StillShadows::gOn.load(std::memory_order_relaxed);
 			if (api->Checkbox("Shadows that stand still (Sharper motion, experimental)", &stillShadows))
@@ -3226,7 +3238,7 @@ namespace
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -3286,6 +3298,7 @@ namespace
 			Plugin::options.fineFlow = false;
 			CurvedFrames::gOn = false;
 			StillShadows::gOn = false;
+			SharperEdge::gOn = true;
 			Plugin::options.skipWaits = false;
 			Plugin::options.fastNetworks = true;
 			Plugin::options.columnSplat = false;
@@ -4089,6 +4102,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.fineFlow = getBoolSetting("FineFlow", Plugin::options.fineFlow);
 	CurvedFrames::gOn = getBoolSetting("CurvedFrames", CurvedFrames::gOn);
 	StillShadows::gOn = getBoolSetting("StillShadows", StillShadows::gOn);
+	SharperEdge::gOn = getBoolSetting("SharperEdge", SharperEdge::gOn);
 	if (wchar_t flowEnv[8]{}; GetEnvironmentVariableW(L"XEFG_FINE_FLOW", flowEnv, 8) == 1 && (flowEnv[0] == L'0' || flowEnv[0] == L'1'))
 		Plugin::options.fineFlow = flowEnv[0] == L'1';
 	Plugin::options.skipWaits = getBoolSetting("SkipWaits", Plugin::options.skipWaits);
