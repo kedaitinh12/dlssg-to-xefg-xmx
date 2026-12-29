@@ -1,0 +1,31 @@
+name: Sums once
+on:
+  push:
+    branches: [test/dx12-trial]
+permissions:
+  contents: read
+jobs:
+  sums:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - id: dxc
+        uses: ./.github/actions/delta-fg-dxil
+      - shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc.outputs.exe }}
+        run: |
+          python tools/BuildUNetScale.py $env:DXC110
+          if ($LASTEXITCODE -ne 0) { throw "BuildUNetScale.py failed" }
+          git status --porcelain
+          git diff --stat -- src
+      - uses: actions/upload-artifact@v6
+        with:
+          name: sums
+          path: |
+            src/MfgPort/Dp4aShaders/PortSums.h
+            src/MfgPort/Dp4aShaders/PortHead16.h
+            src/MfgPort/Dp4aShaders/PortUNetScale.h
+            src/MfgPort/Dp4aShaders/PortDotDxil.h
+          if-no-files-found: error

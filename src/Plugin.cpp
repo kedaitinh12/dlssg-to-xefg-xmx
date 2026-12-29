@@ -1584,7 +1584,7 @@ namespace
 			}
 
 			// 3e. Faster networks (DX12, RDNA 2)
-			if (isD3D12 && xefg_wmma::IsRdna2())
+			if (isD3D12 && (xefg_wmma::IsRdna2() || xefg_dp4a_port::IsTestingFastNetworks()))
 			{
 				int envFn = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_FAST_NETWORKS_D3D12", envFn);

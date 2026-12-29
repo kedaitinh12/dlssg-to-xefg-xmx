@@ -40,9 +40,9 @@ struct RunConfig
 	bool shaderInt16 = false; // the Vulkan device's feature
 	const VulkanDp4aPolicy::VulkanDotTables* vulkanTables = nullptr;
 	const VulkanDp4aPolicy::VulkanDotTables* vulkanUsualTables = nullptr; // with faster kernels in vulkanTables: the ones they have to give the bytes of
-	uint32_t vulkanWait = 60u;     // recordings after which the GPU has long run one and what it copied can be read
-	bool vulkanTrialFails = false; // XEFG_FAST_NETWORKS_TEST=2
-	double fasterTakes = 1.0;      // XEFG_FAST_NETWORKS_TEST: the faster kernels' times are taken for this many times what they were, so that it's known who wins
+	uint32_t trialWait = 60u; // recordings after which the GPU has long run one and what it copied can be read
+	bool trialFails = false;  // XEFG_FAST_NETWORKS_TEST=2
+	double fasterTakes = 1.0; // XEFG_FAST_NETWORKS_TEST: the faster kernels' times are taken for this many times what they were, so that it's known who wins
 	VulkanVariantReaderFn readVulkanVariant = nullptr;
 };
 
@@ -130,6 +130,9 @@ struct FastNetworksStatus
 	std::string reason = "off_in_menu";
 };
 FastNetworksStatus GetFastNetworksStatus() noexcept;
+
+// On the software renderer, by XEFG_FAST_NETWORKS_TEST
+bool IsTestingFastNetworks() noexcept;
 bool HasFailedVulkanFastVariant() noexcept;
 // Vulkan's faster kernels: in use once every one of them gave the bytes of the usual one, which is there then, too
 enum class VulkanFastKernels : uint8_t { Compared, InUse, InUseWithFewerProducts };
