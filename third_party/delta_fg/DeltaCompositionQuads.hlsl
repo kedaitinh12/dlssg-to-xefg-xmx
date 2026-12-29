@@ -506,6 +506,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #ifdef SWAY
         const float3 shown = hudSway(quad, p + float2(source.zw), moved, op[i], hA[i], hB[i],
 #else
+#ifdef DRAWN
+        drawnPlace = p + float2(source.zw);
+#endif
         const float3 shown = hudBare(quad, moved, op[i], hA[i], hB[i],
 #endif
             sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], weights, BLEND(c, s[i], w[4][i]));
