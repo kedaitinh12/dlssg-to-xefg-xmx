@@ -460,6 +460,15 @@ jobs:
               "DeltaHudTilesBare.spv",
               "DeltaQuadsBare.spv",
               "DeltaQuadsSway.spv",
+              "DeltaHudDrawn.spv",
+              "DeltaQuadsDrawn.spv",
+              "DeltaQuadsMarks.spv",
+              "DeltaQuads16Drawn.spv",
+              "DeltaQuads16Marks.spv",
+              "DeltaQuadsReads.spv",
+              "DeltaQuadsReadsMade.spv",
+              "DeltaQuads16Reads.spv",
+              "DeltaQuads16ReadsMade.spv",
               "DeltaHudTiles16Bare.spv",
               "DeltaQuads16Bare.spv",
               "DeltaQuads16Sway.spv",
@@ -551,6 +560,11 @@ jobs:
               "D12HudTilesBare.dxil",
               "D12ComposeQuadsBare.dxil",
               "D12ComposeQuadsSway.dxil",
+              "D12HudDrawn.dxil",
+              "D12ComposeQuadsDrawn.dxil",
+              "D12ComposeQuadsMarks.dxil",
+              "D12ComposeQuadsReads.dxil",
+              "D12ComposeQuadsReadsMade.dxil",
               "D12HudMadeRaw.dxil",
               "D12HudMade.dxil",
               "D12HudMadeOlder.dxil",
@@ -1366,6 +1380,11 @@ jobs:
             @{ Out = "D12HudTilesBare.dxil";      Src = "DeltaHudTiles.hlsl";         Def = @("-DBARE") },
             @{ Out = "D12ComposeQuadsBare.dxil";  Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DLIST=2") },
             @{ Out = "D12ComposeQuadsSway.dxil";  Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DSWAY", "-DLIST=1") },
+            @{ Out = "D12ComposeQuadsReads.dxil"; Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DREADS", "-DLIST=6") },
+            @{ Out = "D12ComposeQuadsReadsMade.dxil"; Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DMADE", "-DREADS", "-DLIST=6") },
+            @{ Out = "D12HudDrawn.dxil";          Src = "DeltaHudDrawn.hlsl";         Def = @() },
+            @{ Out = "D12ComposeQuadsDrawn.dxil"; Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DDRAWN", "-DLIST=4") },
+            @{ Out = "D12ComposeQuadsMarks.dxil"; Src = "DeltaCompositionQuads.hlsl"; Def = @("-DBARE", "-DDRAWN", "-DMARKS", "-DLIST=5") },
             @{ Out = "D12HudMadeRaw.dxil";        Src = "DeltaHudMade.hlsl";          Def = @("-DRAW") },
             @{ Out = "D12HudMade.dxil";           Src = "DeltaHudMade.hlsl";          Def = @() },
             @{ Out = "D12HudMadeOlder.dxil";      Src = "DeltaHudMade.hlsl";          Def = @("-DFIX") },
@@ -1688,6 +1707,11 @@ jobs:
             Run "As it comes, with a picture without the interface" ($byPicture + ("-parts", "-better", "3.9,0.8,29.7"))
             Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-parts", "-better", "3.9,0.8,33.0"))
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.6,19.6,35.9"))
+            # The lines of a scope, which that picture has as well: the sixth number. XeFG alone and Cleaner UI without DeltaHudDrawn.hlsl are at 66.1 and 66.2
+            # there, the next ones at 66.3 and 74.8 (run of 922b123)
+            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-parts", "-better", "6.5,1.5,30.0,1023,1023,30.0"))
+            Run "A scope, a fast turn" ($byPicture + ("-scope", "-pan", "40,10", "-before", "30", "-parts", "-better", "15.8,3.0,30.0,1023,1023,55.0"))
+            Run "A scope, Sharper motion, 4x" ($byPicture + $sharp + ("-scope", "-pan", "24,-6", "-before", "30", "-frames", "3", "-parts", "-better", "13.0,2.5,30.0,1023,1023,60.0"))
             Run "Names over a scene" ($byPicture + ("-names", "-pan", "16,4", "-parts", "-better", "4.1,1.9,27.0"))
             Run "Names over a scene, 4x" ($byPicture + ("-names", "-pan", "40,10", "-frames", "3", "-parts", "-better", "9.8,14.3,28.0"))
             # Panels that slide by themselves, as in a menu. Near the interface XeFG alone is at 110.4 and 172.3, and so is Cleaner UI without the
@@ -1940,6 +1964,8 @@ jobs:
           Part 5 {
             Run "Cleaner UI by a picture without the interface" ($byPicture + ("-better", "3.7,0.7,30.5"))
             Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-better", "3.7,0.7,32.2"))
+            # The lines of a scope, which that picture has as well: the sixth number
+            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-better", "6.1,1.3,29.0,1023,1023,26.5"))
           }
           Part 6 {
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.9,17.8,40.9"))
@@ -2320,6 +2346,11 @@ jobs:
           dis D12HudTilesBare -DBARE DeltaHudTiles.hlsl
           dis D12ComposeQuadsBare -DBARE -DLIST=2 DeltaCompositionQuads.hlsl
           dis D12ComposeQuadsSway -DBARE -DSWAY -DLIST=1 DeltaCompositionQuads.hlsl
+          dis D12ComposeQuadsReads -DBARE -DREADS -DLIST=6 DeltaCompositionQuads.hlsl
+          dis D12ComposeQuadsReadsMade -DBARE -DMADE -DREADS -DLIST=6 DeltaCompositionQuads.hlsl
+          dis D12HudDrawn DeltaHudDrawn.hlsl
+          dis D12ComposeQuadsDrawn -DBARE -DDRAWN -DLIST=4 DeltaCompositionQuads.hlsl
+          dis D12ComposeQuadsMarks -DBARE -DDRAWN -DMARKS -DLIST=5 DeltaCompositionQuads.hlsl
           dis D12HudMadeRaw -DRAW DeltaHudMade.hlsl
           dis D12HudMade DeltaHudMade.hlsl
           dis D12HudMadeOlder -DFIX DeltaHudMade.hlsl
@@ -2333,7 +2364,7 @@ jobs:
           python3 ../../tools/CheckDxilOrder.py /tmp/DeltaWarp.txt /tmp/DeltaWarp16.txt /tmp/DeltaWarp16Packed.txt /tmp/D12WarpMap.txt /tmp/D12WarpMapHdr.txt /tmp/D12WarpMap16.txt /tmp/D12WarpMap16Hdr.txt /tmp/D12ComposeMap.txt /tmp/D12ComposeQuads.txt /tmp/D12SharpQuads.txt /tmp/D12ComposeQuadsList.txt /tmp/D12ComposeQuadsHud.txt /tmp/D12ComposeQuadsLayer.txt /tmp/D12SharpQuadsList.txt /tmp/D12SharpQuadsHud.txt \
             /tmp/D12SharpQuadsHudless.txt /tmp/D12SharpQuadsHudlessW32.txt /tmp/D12SharpQuadsW32.txt /tmp/D12SharpQuadsListW32.txt /tmp/D12SharpQuadsHudW32.txt /tmp/D12ComposeQuadsLayerW32.txt \
             /tmp/D12SharpXefg.txt /tmp/D12SharpXefgHudless.txt /tmp/D12SharpXefgList.txt /tmp/D12SharpXefgHud.txt /tmp/D12SharpFull.txt /tmp/D12SharpFullHudless.txt /tmp/D12SharpFullList.txt /tmp/D12SharpFullHud.txt \
-            /tmp/D12ComposeQuadsBare.txt /tmp/D12ComposeQuadsSway.txt /tmp/D12ComposeQuadsMade.txt
+            /tmp/D12ComposeQuadsBare.txt /tmp/D12ComposeQuadsSway.txt /tmp/D12ComposeQuadsMade.txt /tmp/D12ComposeQuadsDrawn.txt /tmp/D12ComposeQuadsMarks.txt /tmp/D12ComposeQuadsReads.txt /tmp/D12ComposeQuadsReadsMade.txt
 
       - name: Tools
         run: python3 -m py_compile tools/*.py tests/vulkan_runtime/check_reasons.py tests/vulkan_runtime/check_layer_tables.py tests/xefg_build/check_tool.py

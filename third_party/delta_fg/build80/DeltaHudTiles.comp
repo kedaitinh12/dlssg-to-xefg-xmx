@@ -120,10 +120,27 @@ void main()
 #ifdef BARE
     // Most of what moves isn't as in the image, of either frame: it isn't that frame's without interface, and nothing goes by it, nor says
     // anything of the ones that are (DeltaHudBare.comp)
-    const uint pair = tileAt(5u, 2u * tilesOf().x) + 4u + BarePair;
+    const uint pair = tileAt(ListsAll + 1u, 2u * tilesOf().x) + 4u + BarePair;
     const bool byBare = BareFits(pair) && lists[BareWasOff] == 0u;
     float some = 0.0;
     [[unroll]] for (int i = 0; i < 22; i++) some = max(some, max(max(found[i].x, found[i].y), max(found[i].z, found[i].w)));
+    // And whether any has what the game draws in both images, or this one, with interface too
+    bool drawn = false;
+    [[branch]] if (manyDrawn())
+    {
+        uint where = isDrawn(lists[drawnAt(ivec2(gl_GlobalInvocationID.xy))]) ? 1u : 0u;
+        [[unroll]] for (int i = 0; i < 22; i++) if (any(lessThan(abs(found[i] - Drawn), vec4(0.05)))) where |= i < 2 ? 1u : 1u << i;
+        // By the squares then: a line takes a small part of its tiles, and the composition with it costs more than the one without. In an array
+        // of its own: one that is read by a number goes to memory, which for the other one would be for every tile, also without any of this
+        vec2 at[22] = to;
+        at[0] = p;
+        while (where != 0u && !drawn)
+        {
+            const vec2 q = at[findLSB(where)];
+            where &= where - 1u;
+            drawn = drawnIn(q - 9.0, q + 9.0);
+        }
+    }
     // Interface that goes from one place to another is in between, where neither of the frames may have any
     const vec2 has = texelFetch(tiles, ivec2(gl_GlobalInvocationID.xy), 0).xy;
     bool sways = false, lost = false;
@@ -193,8 +210,9 @@ void main()
         lists[meanAt(2u, ivec2(gl_GlobalInvocationID.xy))] = packMean(sum.xyz / sum.w);
     }
     // While it isn't known whether the image is of use, nothing goes by it
-    addTile((some > 0.5 || sways) && moves && byBare && BareKnown && !(lost && !stays) ? (sways ? MaskTiles : LayerTiles) : PlainTiles, gl_GlobalInvocationID.xy,
-        (stays ? Moves : 0u) | (has.x < 0.9 && has.y < 0.9 ? Hold : 0u) | (blurs ? Blurs : 0u));
+    const bool over = (some > 0.5 || sways || drawn) && moves && byBare && BareKnown && !(lost && !stays);
+    const uint list = !over ? PlainTiles : sways ? MaskTiles : drawn ? (some > 0.5 ? DrawnTiles : MarkTiles) : has.x > 0.5 ? LayerTiles : ReadTiles;
+    addTile(list, gl_GlobalInvocationID.xy, (stays ? Moves : 0u) | ((list == ReadTiles ? abs(has.x - Unlooked) < 0.01 : has.x < 0.9 && has.y < 0.9) ? Hold : 0u) | (blurs ? Blurs : 0u));
 #else
     const float stamp = float(pc.flowLast.w & 255u) / 255.0;
     float off = 1.0;

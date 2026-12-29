@@ -36,8 +36,8 @@ layout(set = 0, binding = 27) uniform utexture2D map0; // the motion map's, for 
 layout(set = 0, binding = 28) uniform utexture2D map1;
 #define HOLE 0x7FFE7FFFu // as DeltaMotionMap.comp's
 #define BORDER 0x7FFF7FFFu
-const int Range = 14, Window = 12, Before = 4, Region = Window + 2 * Range, Side = 2 * Range + 1;
-shared float here[Window * Window], there[Region * Region], costs[Side * Side], leasts[64];
+const int Range = 14, Window = 12, Before = 4, Region = Window + 2 * Range, Side = 2 * Range + 1, Run = 5, Runs = (Side + Run - 1) / Run;
+shared float here[Window * Window], there[Region * Region + Run], costs[Side * Side], leasts[64];
 shared vec2 places[64], scenes[64], nearAt;
 shared float whole, nearLeast, nearNext; shared bool again;
 
@@ -82,15 +82,28 @@ void main()
         barrier();
         // Every other texel, as on a chessboard. The nearest of those that are as good
         least = 1e9; at = vec2(0.0);
-        for (int c = id; c < Side * Side; c += 64)
+        // Run of them next to each other at a time: they share most of what they read, which is what this takes the longest for
+        for (int c = id; c < Runs * Side; c += 64)
         {
-            const ivec2 d = ivec2(c % Side, c / Side); // where it was
-            const vec2 went = vec2(Range - d);
-            float sum = 0.003 * (abs(went.x) + abs(went.y));
-            for (int y = 0; y < Window; y++) for (int x = y & 1; x < Window; x += 2)
-                sum += abs(here[y * Window + x] - there[(y + d.y) * Region + x + d.x]);
-            costs[c] = sum;
-            if (sum < least) { least = sum; at = went; }
+            const ivec2 d = ivec2(c % Runs * Run, c / Runs); // where it was, for the first
+            float sums[Run];
+            [[unroll]] for (int i = 0; i < Run; i++) sums[i] = 0.003 * (abs(float(Range - d.x - i)) + abs(float(Range - d.y)));
+            for (int y = 0; y < Window; y++)
+            {
+                const int odd = y & 1, mine = y * Window + odd, from = (y + d.y) * Region + d.x + odd;
+                float row[Window - 2 + Run];
+                [[unroll]] for (int x = 0; x < Window - 2 + Run; x++) row[x] = there[from + x];
+                [[unroll]] for (int x = 0; x < Window; x += 2)
+                {
+                    const float one = here[mine + x];
+                    [[unroll]] for (int i = 0; i < Run; i++) sums[i] += abs(one - row[x + i]);
+                }
+            }
+            [[unroll]] for (int i = 0; i < Run; i++) if (d.x + i < Side)
+            {
+                costs[d.y * Side + d.x + i] = sums[i];
+                if (sums[i] < least) { least = sums[i]; at = vec2(Range - d.x - i, Range - d.y); }
+            }
         }
         leasts[id] = least; places[id] = at;
         barrier();

@@ -76,8 +76,10 @@ static const int Window = 12;
 static const int Before = 4;
 static const int Region = Window + 2 * Range;
 static const int Side = 2 * Range + 1;
+static const int Run = 5;                     // places next to each other that are tried at a time (v23, commit b10bec5)
+static const int Runs = (Side + Run - 1) / Run;
 groupshared float here[Window * Window];
-groupshared float there[Region * Region];
+groupshared float there[Region * Region + Run];
 groupshared float costs[Side * Side];
 groupshared float leasts[64];
 groupshared float2 places[64];
@@ -172,19 +174,39 @@ void main(uint3 gid : SV_GroupID, uint index : SV_GroupIndex)
         // Every other texel, as on a chessboard. The nearest of those that are as good
         least = 1e9f;
         at = float2(0.0f, 0.0f);
-        for (int c = id; c < Side * Side; c += 64)
+        // Run of them next to each other at a time: they share most of what they read, which is what this takes the longest for
+        for (int c = id; c < Runs * Side; c += 64)
         {
-            const int2 d = int2(c % Side, c / Side); // where it was
-            const float2 went = float2(Range - d);
-            float sum = 0.003f * (abs(went.x) + abs(went.y));
+            const int2 d = int2(c % Runs * Run, c / Runs); // where it was, for the first
+            float sums[Run];
+            [unroll] for (int i = 0; i < Run; ++i)
+                sums[i] = 0.003f * (abs(float(Range - d.x - i)) + abs(float(Range - d.y)));
             for (int y = 0; y < Window; ++y)
-                for (int x = y & 1; x < Window; x += 2)
-                    sum += abs(here[y * Window + x] - there[(y + d.y) * Region + x + d.x]);
-            costs[c] = sum;
-            if (sum < least)
             {
-                least = sum;
-                at = went;
+                const int odd = y & 1;
+                const int mine = y * Window + odd;
+                const int first = (y + d.y) * Region + d.x + odd;
+                float row[Window - 2 + Run];
+                [unroll] for (int x = 0; x < Window - 2 + Run; ++x)
+                    row[x] = there[first + x];
+                [unroll] for (int x = 0; x < Window; x += 2)
+                {
+                    const float one = here[mine + x];
+                    [unroll] for (int i = 0; i < Run; ++i)
+                        sums[i] += abs(one - row[x + i]);
+                }
+            }
+            [unroll] for (int i = 0; i < Run; ++i)
+            {
+                if (d.x + i < Side)
+                {
+                    costs[d.y * Side + d.x + i] = sums[i];
+                    if (sums[i] < least)
+                    {
+                        least = sums[i];
+                        at = float2(float(Range - d.x - i), float(Range - d.y));
+                    }
+                }
             }
         }
         leasts[id] = least;

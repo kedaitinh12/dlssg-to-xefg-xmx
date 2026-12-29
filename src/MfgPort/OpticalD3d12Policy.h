@@ -258,7 +258,8 @@ namespace OpticalD3d12Policy
 	// interface (HudBareWatch)
 	inline constexpr uint64_t HudCountsAt(uint32_t tilesX, uint32_t tilesY) noexcept
 	{
-		return 64ull + (static_cast<uint64_t>(tilesX) * static_cast<uint64_t>(tilesY) * 5ull + static_cast<uint64_t>(tilesX) * 2ull) * 4ull;
+		return VulkanPolicy::DeltaHudListAt(VulkanPolicy::kHudLists) +
+			(static_cast<uint64_t>(tilesX) * static_cast<uint64_t>(tilesY) * (VulkanPolicy::kHudLists + 1ull) + static_cast<uint64_t>(tilesX) * 2ull) * 4ull;
 	}
 
 	inline constexpr uint64_t HudListsBytes(uint32_t tilesX, uint32_t tilesY) noexcept

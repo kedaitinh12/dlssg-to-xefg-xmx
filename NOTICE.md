@@ -263,6 +263,10 @@ Fork arithmetic modifications in W1c (only two locations):
   `src/vulkan/xvk_commandlist.cpp` and `src/MfgPort/OpticalD3d12.cpp` follow its `TunedMap.h`, `TunedOptical.inl` and `FrameGenerator.cpp`. How soon the
   watch looks again at a picture that is the only way is that of its v20.1 (commit `4c0aca3`).
 - That marks which move with the scene stay whole (`stuck`, `unlike` and `hudSway` in `DeltaHudBare.glsl` and `DeltaHudBare.hlsli`, `pairs` of `Through`) is of its v22.
+- What finds the lines that a game draws in that picture too, as the ones of a scope (`DeltaHudDrawn.comp` and what is compiled of it, `DRAWN`, `MARKS` and `drawnAt` in
+  `DeltaHudBare.glsl`, `DeltaCompositionQuads.comp` and `DeltaHudLists.glsl`), the tiles that only read from interface (`READS`), the tiles that are looked at by halves in
+  `DeltaHudBare.comp` and the five places at a time in `DeltaHudSway.comp` are of its v23 (commits `b10bec5` and `5306bf9`, GPL-3.0). `DeltaHudDrawn.hlsl` and the same
+  parts of the other files in HLSL are ports of them.
 - That Sharper motion stays off with AMD's Windows driver in Vulkan games (`SharperMotionIsRight` in `src/vulkan/VulkanPolicy.h`) goes by what its v22 found.
 
 

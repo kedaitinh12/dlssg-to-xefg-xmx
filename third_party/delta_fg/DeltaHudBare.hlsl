@@ -5,6 +5,7 @@
 // "Cleaner UI" where the game gives a picture without the interface: the tiles of 16 x 16 pixels where it isn't as the shown one, which is
 // all that has to be found. In place of DeltaHudMask.hlsl, DeltaHudGrow.hlsl, DeltaHudNear.hlsl and DeltaHudLayer.hlsl. A group per tile,
 // once per pair of real frames.
+// Most of what it takes is reading the pictures, and most tiles have no interface: those are looked at by halves (v23, commit b10bec5).
 // MADE (v17, commit 2de78a5): of the pictures that DeltaHudMade.hlsl makes, after those four. They are only different in the tiles of
 // DeltaHudLayer.hlsl, and there is nothing to count of whether they are of use -> D12HudBareMade.dxil.
 
@@ -45,7 +46,7 @@ RWByteAddressBuffer tilesPrev  : register(u20); // of the pair before
 RWByteAddressBuffer tilesCurr  : register(u21); // x: with interface in either of the real frames, 0.8 in the newer one alone and 0.6 in the
                                                 // older one, y: in the newer one, 0.75 if it isn't as it was in the older one, 0.92 if a part
                                                 // shows in one alone, over a scene of its color in the other. x is 0.04 less for a panel that
-                                                // blurs the scene behind
+                                                // blurs the scene behind, and HudUnlooked without any, if not all of the tile was looked at
 RWByteAddressBuffer bareOlder  : register(u22); // the pictures without interface
 RWByteAddressBuffer bareNewer  : register(u23);
 
@@ -55,6 +56,7 @@ RWByteAddressBuffer bareNewer  : register(u23);
 #include "DeltaHudApart.hlsli"
 
 groupshared uint found;
+groupshared uint full; // whether all of the tile is looked at
 groupshared int detail;
 groupshared int detailShows;
 groupshared int coarse;
@@ -108,6 +110,7 @@ void turnOf(uint2 group)
         return;
     listsWrite.Store(BARE_TURN_AT * 4u, bare.x);
     listsWrite.Store(BARE_WAS_OFF_AT * 4u, 0u);
+    listsWrite.Store2(drawnCountAt(0u) * 4u, uint2(0u, 0u)); // DeltaHudDrawn.hlsl isn't one of these passes
 }
 #endif
 
@@ -118,6 +121,7 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : 
     if (index == 0u)
     {
         found = 0u;
+        full = 0u;
         detail = 0;
         detailShows = 0;
         coarse = 0;
@@ -148,33 +152,77 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : 
 
     int2 at[4];
     float3 a[4], b[4], c[4];
-    [unroll] for (uint i = 0u; i < 4u; ++i)
-        at[i] = int2(min(tid.xy * 2u + uint2(i & 1u, i >> 1u), limit.xy - 1u));
-    [unroll] for (uint i = 0u; i < 4u; ++i)
-        a[i] = shown.Load(int3(at[i], 0)).xyz;
-    [unroll] for (uint i = 0u; i < 4u; ++i)
-        b[i] = bareAt(bareNewer, at[i]);
-    [unroll] for (uint i = 0u; i < 4u; ++i)
-        c[i] = older.Load(int3(at[i], 0)).xyz;
-    const uint3 mean = uint3(saturate(0.25f * (b[0] + b[1] + b[2] + b[3])) * 1023.0f + 0.5f); // 64 of them fit in 16 bits
-    InterlockedAdd(redGreen, mean.x | (mean.y << 16u));
-    InterlockedAdd(blue, mean.z);
-
-    // What isn't in the picture, what isn't as it was in the older frame, and what is both
     uint here = 0u;
     [unroll] for (uint i = 0u; i < 4u; ++i)
     {
-        const bool other = apart(a[i], b[i]);
-        const bool changed = apart(a[i], c[i]);
-        here |= (other ? 1u : 0u) | (changed ? 2u : 0u) | ((other && changed) ? 4u : 0u);
+        at[i] = int2(min(tid.xy * 2u + uint2(i & 1u, i >> 1u), limit.xy - 1u));
+        a[i] = float3(0.0f, 0.0f, 0.0f);
+        b[i] = float3(0.0f, 0.0f, 0.0f);
+        c[i] = float3(0.0f, 0.0f, 0.0f);
     }
     // Without the pair before, nothing tells what only the older frame had: where it was is left to XeFG, for that one pair
     const uint2 tileDims = tilesOf(limit.xy);
     const bool follows = flowLast.w > 255u;
+    // Interface is mostly where it was. Where there was some and next to it all of the pixels are looked at. In the other tiles two of the
+    // squares of 8 x 8, across from each other so that no line goes through a tile unseen, each time the other two, and all of the tile once
+    // there's some in them
+#ifdef MADE
+    const bool looks = true;
+    const bool counts = false; // the picture is known to be of use
+    {
+#else
+    const uint2 square = (tid.xy & 7u) >> 2u;
+    const bool mine = ((square.x + square.y + flowLast.w) & 1u) == 0u;
+    const bool counts = mine; // these are enough to count the tiles by
+    if (index < 9u)
+    {
+        const int2 beside = int2(gid.xy) + int2(index % 3u, index / 3u) - 1;
+        if (!follows || loadUnorm2(tilesPrev, beside, int2(tileDims)).x > 0.5f)
+            InterlockedOr(full, 1u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    const bool wholeTile = full != 0u;
+    bool looks = wholeTile || mine;
+    [unroll] for (int turn = 0; turn < 2; ++turn)
+    {
+        if (turn == 1)
+            GroupMemoryBarrierWithGroupSync();
+        [branch] if (turn == 0 ? looks : (!looks && full != 0u))
+#endif
+        {
+            [unroll] for (uint i = 0u; i < 4u; ++i)
+                a[i] = shown.Load(int3(at[i], 0)).xyz;
+            [unroll] for (uint i = 0u; i < 4u; ++i)
+                b[i] = bareAt(bareNewer, at[i]);
+            const uint3 mean = uint3(saturate(0.25f * (b[0] + b[1] + b[2] + b[3])) * 1023.0f + 0.5f); // 64 of them fit in 16 bits
+            InterlockedAdd(redGreen, mean.x | (mean.y << 16u));
+            InterlockedAdd(blue, mean.z);
+            [unroll] for (uint i = 0u; i < 4u; ++i)
+                here |= apart(a[i], b[i]) ? 1u : 0u; // what isn't in the picture
+#ifndef MADE
+            if (!wholeTile && here != 0u)
+                InterlockedOr(full, 1u);
+#endif
+        }
+    }
+#ifndef MADE
+    looks = looks || full != 0u;
+#endif
     const bool last = follows && loadUnorm2(tilesPrev, int2(gid.xy), int2(tileDims)).y > 0.0f;
+    // What isn't as it was in the older frame, and of it what isn't in the picture either. The older frame says nothing else without interface
+    [branch] if (looks && (counts || last || (here & 1u) != 0u))
+    {
+        [unroll] for (uint i = 0u; i < 4u; ++i)
+            c[i] = older.Load(int3(at[i], 0)).xyz;
+        if (counts)
+        {
+            [unroll] for (uint i = 0u; i < 4u; ++i)
+                here |= apart(a[i], c[i]) ? (apart(a[i], b[i]) ? 6u : 2u) : 0u;
+        }
+    }
     // Interface that isn't as in the older frame, and not because of the scene that shows through: it moves or changes (DeltaHudSway.hlsl)
     float sum = 0.0f;
-    [branch] if (last || (here & 1u) != 0u)
+    [branch] if (looks && (last || (here & 1u) != 0u))
     {
         float3 d[4];
         [unroll] for (uint i = 0u; i < 4u; ++i)
@@ -243,11 +291,24 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : 
 
     const uint seen = found;
     const int2 tile = int2(gid.xy);
-    listsWrite.Store(meanAt(bare.x / 2u, tile) * 4u, packMean(float3(uint3(redGreen & 0xFFFFu, redGreen >> 16u, blue)) / 65472.0f));
     const bool now = (seen & 1u) != 0u;
-    const bool moves = follows && (bare.y & 1u) != 0u && now && (seen & 8u) != 0u;
+    bool moves = follows && (bare.y & 1u) != 0u && now && (seen & 8u) != 0u;
+#ifdef MADE
+    const float parts = 65472.0f;
+    const bool looked = true;
+    const bool draws = false;
+#else
+    const bool looked = full != 0u;
+    const float parts = looked ? 65472.0f : 32736.0f;
+    if (!follows || (bare.y & 1u) == 0u)
+        listsWrite.Store(drawnAt(tile) * 4u, 0u); // DeltaHudDrawn.hlsl goes after it with DeltaHudSway.hlsl
+    // What the game draws in both pictures was found to stay there, whatever is taken for it in each frame
+    const bool draws = manyDrawn() && isDrawn(listsWrite.Load(drawnAt(tile) * 4u));
+    moves = moves && !draws;
+#endif
+    listsWrite.Store(meanAt(bare.x / 2u, tile) * 4u, packMean(float3(uint3(redGreen & 0xFFFFu, redGreen >> 16u, blue)) / parts));
     const bool blurs = blursIt(tile, follows, now && last);
-    const float either = (now && last) ? 1.0f : now ? 0.8f : last ? 0.6f : 0.0f;
+    const float either = (now && last) ? 1.0f : now ? 0.8f : last ? 0.6f : draws ? HudDrawn : looked ? 0.0f : HudUnlooked;
     const float newer = moves ? 0.75f : (follows && (seen & 264u) == 256u) ? 0.92f : now ? 1.0f : 0.0f;
     tilesCurr.Store((gid.y * tileDims.x + gid.x) * 4u, packUnorm2x8(float2(either - (blurs ? 0.04f : 0.0f), newer)));
 #ifdef MADE
@@ -261,31 +322,34 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : 
     // Whether the picture is of any use: another frame's differs wherever anything moves, and so does one from before the last effects. While
     // nothing moves, any picture looks right, so only the tiles that change count, and of them the ones that differ where they do. For this
     // pair, which DeltaHudTiles.hlsl goes by, and since ever, for the dll (OpticalD3d12Policy::HudBareWatch), with the pairs
-    const uint counts = BARE_COUNTS_AT;
+    const uint since = BARE_COUNTS_AT;
     const uint pair = BARE_PAIR_AT;
     if ((seen & 2u) != 0u)
     {
-        addCount(listsWrite, counts + 2u, 1u);
+        addCount(listsWrite, since + 2u, 1u);
         addCount(listsWrite, pair + 1u, 1u);
     }
     if ((seen & 4u) != 0u)
     {
-        addCount(listsWrite, counts, 1u);
+        addCount(listsWrite, since, 1u);
         addCount(listsWrite, pair, 1u);
     }
     if ((seen & 48u) == 16u)
-        addCount(listsWrite, counts + 10u, 1u);
+        addCount(listsWrite, since + 10u, 1u);
     if ((seen & 192u) == 64u)
-        addCount(listsWrite, counts + 11u, 1u);
+        addCount(listsWrite, since + 11u, 1u);
     if (gid.x == 0u && gid.y == 0u)
     {
-        addCount(listsWrite, counts + 1u, 1u);
+        addCount(listsWrite, since + 1u, 1u);
         listsWrite.Store(BARE_TURN_AT * 4u, bare.x);
-        const uint next = counts + 4u + (2u - bare.x);
+        const uint next = since + 4u + (2u - bare.x);
         const bool off = follows && !bareFits(next); // still the pair before's
         listsWrite.Store(BARE_WAS_OFF_AT * 4u, off ? 1u : 0u);
         listsWrite.Store2(next * 4u, uint2(0u, 0u));
-        listsWrite.Store((counts + 9u - bare.x / 2u) * 4u, 0u);
+        listsWrite.Store((since + 9u - bare.x / 2u) * 4u, 0u);
+        listsWrite.Store(drawnCountAt(bare.x / 2u) * 4u, 0u); // DeltaHudDrawn.hlsl's, for this pair
+        if (!follows)
+            listsWrite.Store(drawnCountAt(1u - bare.x / 2u) * 4u, 0u);
     }
 #endif
 }
