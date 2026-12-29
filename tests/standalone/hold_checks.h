@@ -19,10 +19,27 @@ inline double Ms()
 	QueryPerformanceFrequency(&f);
 	return static_cast<double>(t.QuadPart) * 1000.0 / static_cast<double>(f.QuadPart);
 }
+// Not by Sleep(1): that is a whole tick of Windows' clock, 15.6 ms, where nobody has asked for a shorter one. The game's 12 ms were 15.6 then and the
+// card's 20 were 29 or 31, by where in a tick they began, and the frame rates said more about that than about the hold
 inline void Until(double at)
 {
-	while (at - Ms() > 2.0)
-		Sleep(1);
+	struct Timer
+	{
+		HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+		~Timer()
+		{
+			if (handle)
+				CloseHandle(handle);
+		}
+	};
+	thread_local const Timer timer;
+	for (double left = at - Ms(); left > 1.0; left = at - Ms())
+	{
+		LARGE_INTEGER due{};
+		due.QuadPart = -static_cast<LONGLONG>((left - 0.7) * 10'000.0); // of 100 ns
+		if (!timer.handle || !SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE) || WaitForSingleObject(timer.handle, 1000u) != WAIT_OBJECT_0)
+			Sleep(1);
+	}
 	while (Ms() < at)
 		YieldProcessor();
 }
