@@ -199,6 +199,9 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     `FSR 4.1.2-exact`. Tested with the archive for graphics built into the processor (2026-11-22), on Windows' software renderer: it is loaded, and its
     picture was 31.2 dB from the scene drawn at the full size, FSR 3.1's 25.1. The two archives for the RX 6000 and RX 7000 are untried here. Its author says:
     only in single-player games, anti-cheat software can take a changed dll for tampering.
+  - Older cards, as the RX 5000 and the GTX 10 and 16: [HelixSR](https://github.com/lonewolf0622/HelixSR)'s `amd_fidelityfx_dx12.dll`, with the files that its
+    setup puts beside it, in place of AMD's two dlls, and `SuperResolution=3`. It answers as AMD's SDK 1 does, with its own upscaler as the first one.
+    Untried here, by its texts and by how the standalone calls it only.
   - DLSS on an RTX graphics card: `nvngx_dlss.dll` in the same folder, from NVIDIA's DLSS SDK or from a game. NVIDIA's driver has the rest.
     `DlssPreset` (in the menu: **DLSS preset**) picks the network.
   - DLSS on a Radeon RX 9000: [OpenSR](https://github.com/OpenNeuralRendering/OpenSR), which has kernels of its own for DLSS's networks K, L and M. Put its
