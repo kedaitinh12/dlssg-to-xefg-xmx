@@ -7,6 +7,7 @@
 
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <cstring>
@@ -20,6 +21,51 @@
 	X(vkResetFences) X(vkWaitForFences) X(vkQueueSubmit) X(vkCreateImage) X(vkGetImageMemoryRequirements) X(vkBindImageMemory) X(vkCreateImageView)     \
 	X(vkCreateBuffer) X(vkGetBufferMemoryRequirements) X(vkBindBufferMemory) X(vkDestroyBuffer) X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory)      \
 	X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer)
+
+// A software renderer that doesn't get done is making a shader (its own code, or LLVM's in it) or is in one (code that no module has). Which threads
+// use the processor during a second, and where each of them is at five moments of it
+inline void SayWhatRuns()
+{
+	const auto used = [](HANDLE thread) {
+		FILETIME made{}, ended{}, kernel{}, user{};
+		GetThreadTimes(thread, &made, &ended, &kernel, &user);
+		return (static_cast<uint64_t>(user.dwHighDateTime) << 32 | user.dwLowDateTime) / 10000u; // ms
+	};
+	struct Thread { HANDLE handle; DWORD id; uint64_t before; };
+	std::vector<Thread> threads;
+	const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0u);
+	THREADENTRY32 e{ sizeof(e) };
+	for (BOOL more = Thread32First(all, &e); more; more = Thread32Next(all, &e))
+		if (e.th32OwnerProcessID == GetCurrentProcessId() && e.th32ThreadID != GetCurrentThreadId())
+			if (const HANDLE h = OpenThread(THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION, FALSE, e.th32ThreadID)) threads.push_back({ h, e.th32ThreadID, used(h) });
+	CloseHandle(all);
+	Sleep(1000u);
+	for (const Thread& t : threads)
+	{
+		const uint64_t ms = used(t.handle) - t.before;
+		if (ms >= 100u)
+		{
+			std::printf("thread %lu used %llu ms of a second, %llu s in all:", t.id, static_cast<unsigned long long>(ms), static_cast<unsigned long long>(used(t.handle) / 1000u));
+			for (int i = 0; i < 5; ++i, Sleep(20u))
+			{
+				alignas(16) CONTEXT c{};
+				c.ContextFlags = CONTEXT_CONTROL;
+				SuspendThread(t.handle);
+				const BOOL known = GetThreadContext(t.handle, &c);
+				ResumeThread(t.handle);
+				HMODULE module = nullptr;
+				char name[MAX_PATH] = "code of no module";
+				if (known && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<const char*>(c.Rip), &module))
+					GetModuleFileNameA(module, name, MAX_PATH);
+				const char* last = std::strrchr(name, '\\');
+				std::printf(" %s+%llx", last ? last + 1 : name, static_cast<unsigned long long>(c.Rip - reinterpret_cast<uint64_t>(module)));
+			}
+			std::printf("\n");
+		}
+		CloseHandle(t.handle);
+	}
+	std::fflush(stdout);
+}
 
 class Vulkan final : public Gpu
 {
@@ -195,7 +241,9 @@ public:
 	void Wait() override
 	{
 		Check(vkQueueSubmit(queue, 0u, nullptr, fence), "vkQueueSubmit");
-		Check(vkWaitForFences(device, 1u, &fence, VK_TRUE, 300ull * 1000ull * 1000ull * 1000ull), "the queue doesn't get done");
+		const VkResult done = vkWaitForFences(device, 1u, &fence, VK_TRUE, 300ull * 1000ull * 1000ull * 1000ull);
+		if (done == VK_TIMEOUT) SayWhatRuns();
+		Check(done, "the queue doesn't get done");
 		Check(vkResetFences(device, 1u, &fence), "vkResetFences");
 		used = 0u;
 		for (const Room& r : kept) Free(r);
