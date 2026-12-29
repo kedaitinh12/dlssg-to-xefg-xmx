@@ -55,7 +55,7 @@ struct Noted
 	bool pretends = false; // the game believes in exclusive fullscreen
 	enum class Ten : uint8_t { Unknown, No, Yes } ten = Ten::Unknown; // made with Direct3D 10
 };
-std::unordered_map<IDXGISwapChain*, Noted> gNoted;
+auto& gNoted = *new std::unordered_map<IDXGISwapChain*, Noted>; // never let go of, as the copiers below
 
 // What the slots are to the game's device
 struct Copier11
@@ -225,8 +225,10 @@ struct Copier12
 	}
 };
 
-Copier11 gCopier11;
-Copier12 gCopier12;
+// Not let go of when the process ends. Its other threads are gone by then, the graphics driver's and WARP's as well, and a driver that is still at
+// something waits for them when it is to let go of it: the game's window is gone, and its process never ends (d3d10warp!ThreadPool::WaitWhileBusy)
+Copier11& gCopier11 = *new Copier11;
+Copier12& gCopier12 = *new Copier12;
 
 bool FormatTaken(DXGI_FORMAT f) noexcept
 {

@@ -220,7 +220,7 @@ struct Parked
 	uint64_t value;
 	std::vector<ComPtr<IUnknown>> objects;
 };
-std::vector<Parked> gParked; // under gMutex
+auto& gParked = *new std::vector<Parked>; // under gMutex. The process may end in a Present
 
 template <class... Objects>
 void Park(const ComPtr<ID3D12Fence>& fence, uint64_t value, const Objects&... objects)
