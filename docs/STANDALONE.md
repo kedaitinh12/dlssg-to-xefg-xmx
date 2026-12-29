@@ -102,6 +102,10 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   threads, 33 became 16 with a limit of 30. The pictures come as evenly as before. A single picture that takes 30 ms longer is 15 ms later than it
   was, as nothing is left to hide it. Off by default, untried in a game, and not from outside the game. After xiaohu-launcher's `reflex/start.rs`
   (GPL-3.0).
+- `OutsideGpuPriority=1` is only for `XeMFG-Host.exe` started by itself: it asks Windows for the high priority class on the graphics card, so that
+  its frames are ready in time when the game fills the card. The game loses a little for it. Windows gives it only to a program started as an
+  administrator; else nothing changes, and `XeMFG-Outside.log` says so. Off by default. What it does for the frames isn't measured yet: a software
+  renderer has no such scheduler, so that takes a real card.
 - `CopyAhead=1` (in the menu: **Get every frame ready before its moment**) copies a frame into the display's buffer 1 to 6 ms before its moment,
   by how long that took lately, and only hands it over at it. The frames come more evenly then. With Frame Warp a frame is turned by the mouse at
   the last moment, so it isn't done there.
