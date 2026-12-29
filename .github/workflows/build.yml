@@ -1875,6 +1875,12 @@ jobs:
             -I ../../src optical_d3d12_test.cpp -o optical_d3d12_test
           ./optical_d3d12_test
 
+      - name: Kernel trial test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I ../../src kernel_trial_test.cpp -o kernel_trial_test
+          ./kernel_trial_test
+
       - name: D3D12 ColumnSplat policy test
         working-directory: tests/vulkan_runtime
         run: |
