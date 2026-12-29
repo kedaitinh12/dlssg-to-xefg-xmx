@@ -1586,6 +1586,9 @@ jobs:
             Run "An odd size" ($alpha + ("-size", "641x361", "-better", "4.2,1.2,26.4"))
             # A shadow that stands still: without the option its edge is at 28.2, the fourth number
             Run "A shadow that stands still" ($sharp + ("-set", "HudTierMode=5", "-set", "StillShadows=1", "-shadow", "-pan", "40,0", "-better", "7.1,21.7,22.4,22.2"))
+            # A car that the camera follows, and the road beside it
+            Run "The camera follows a car" ("-set", "HudTierMode=5", "-disc", "0,0", "-pan", "40,0", "-before", "20")
+            Run "It follows a car, Sharper motion" ($sharp + ("-set", "HudTierMode=5", "-disc", "0,0", "-pan", "40,0", "-before", "20"))
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
