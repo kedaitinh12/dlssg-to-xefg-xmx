@@ -18,6 +18,7 @@
 #include "HudTierPass.h"
 #include "HudByAlpha.h"
 #include "HudPanels.h"
+#include "SceneCut.h"
 #include "HudlessMatch.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
@@ -110,6 +111,7 @@ private:
 		ComPtr<ID3D12Resource> alphaHudless; // the game gives none, and this one is made of the shown picture's alpha (HudByAlpha)
 		ComPtr<ID3D12Resource> adaptedHudless; // and it has other colors than the shown one: this one goes in its place (HudlessMatch)
 		HudPanels::Output panels; // vectors and depth with the panels that slide (HudPanels)
+		bool cutLooked = false;   // for a cut between this one and the one before (SceneCut)
 		bool valid = false;
 	};
 
@@ -175,6 +177,7 @@ private:
 		float prevCameraFwd[3]{};
 		float prevCameraFov = 0.0f;
 		bool hasPrevCamera = false;
+		bool cameraMoved = false; // ever: some games give one that never does
 		bool hasPrevFov = false;
 		// Cooldown window (kQuiet) preventing back-to-back synthetic CameraCut/GhostBuster resets on flashes/shake
 		uint32_t syntheticResetQuietFrames = 0;
@@ -323,6 +326,7 @@ private:
 	HudlessMatch hudlessMatch;
 	HudByAlpha hudByAlpha;
 	HudPanels hudPanels;
+	SceneCut sceneCut;
 	bool cleanerUiFeeds = false;   // XeFG has the pictures without interface in place of the shown ones in this pair
 	bool interfaceMissing = false; // in what the last Execute made
 	bool cleanerUiWaits = false; // for the other picture without interface of the pair

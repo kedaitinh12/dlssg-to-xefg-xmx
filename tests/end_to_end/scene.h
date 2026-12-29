@@ -20,6 +20,7 @@ struct Scene
 	bool untold = false; // the motion vectors have the scene's where the disc is
 	bool names = false, colors = false, alpha = false, shadow = false, scope = false;
 	double turn[2] = {}; // radians in a frame around the camera's axes to the right and down
+	float light = 1.0f;  // on the whole scene
 	static constexpr double kFov = 1.0; // from the top to the bottom
 
 	using Axes = std::array<std::array<double, 3>, 3>; // to the right, down and ahead
@@ -85,6 +86,7 @@ struct Scene
 		rgb[2] = static_cast<float>(base + 0.16 * std::cos(u * 0.19 - v * 0.27) + 0.14 * std::sin(u * 0.071 + v * 0.053) - (own ? 0.12 : 0.0));
 		if (shadow && !own && Shadow(x, y) < 1.0)
 			for (int i = 0; i < 3; ++i) rgb[i] *= 0.4f;
+		for (int i = 0; i < 3; ++i) rgb[i] *= light;
 	}
 	// Letters of 6 x 10 pixels, twelve in each name, all over the scene
 	bool Name(double x, double y, double t) const
