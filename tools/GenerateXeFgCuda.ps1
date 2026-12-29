@@ -63,7 +63,7 @@ foreach ($line in Get-Content -LiteralPath (Join-Path $Source 'xefg_cuda_chain_v
     if ($line -match '^#ifdef XEFG_CHAIN_(\w+)') { $family = $Matches[1]; $ChainKernels[$family] = @() }
     elseif ($line -match '^VARIANT\((\w+),') { $ChainKernels[$family] += $Matches[1] }
 }
-$chainCommon = @('chain_up', 'chain_up_texture', 'chain_in', 'chain_out', 'chain_check', 'chain_check_start',
+$chainCommon = @('chain_up', 'chain_up_texture', 'chain_in', 'chain_out', 'chain_in_part', 'chain_out_part', 'chain_check', 'chain_check_start',
     'chain_repack_w', 'chain_repack_p', 'chain_selftest_fill', 'chain_selftest', 'chain_down112', 'chain_down32')
 
 # Register spills ptxas reports per "<sm> <kernel>" as (stack frame, spill stores, spill loads) in bytes. A kernel that

@@ -5,11 +5,15 @@
 # using dxc.exe into <Output>\unet_chain\:
 #   - Shared helpers: PortRepackUNet.dxil, PortRepackUNetParams.dxil, PortUNetUp.dxil,
 #                     PortUNetUpTex.dxil, the QUAD ones of these two (RDNA 4),
+#                     PortUNetDown.dxil, PortUNetUpscale.dxil (the U-Net at a part of its size, as DP4A Performance's),
 #                     WaveMatrixSelfTest_rdna4.dxil, WaveMatrixSelfTest_rdna3.dxil
 #   - Per-backend U-Net conv kernels (3 size classes x 12 layers, deduplicated) + unet_chain.tsv:
 #       amd_ext         (RDNA 4, cs_6_6)
+#       amd_ext_early   (RDNA 4, a second set whose waves wait less for memory, the same tiles)
+#       amd_ext_emu, amd_ext_early_emu (these two with the matrix intrinsics emulated, for the check on WARP)
 #       amd_ext_rdna3   (RDNA 3, cs_6_6 -DRDNA3=1)
 #       amd_ext_rdna3_emu (optional emulated RDNA 3, cs_6_6 -DRDNA3=1 -DEMULATE_RDNA3=1)
+#     and in each of these unet_first.dxil, step 0 on a tensor instead of XeFG's texture, for a part of the size
 #       linalg          (SM 6.10 dx::linalg, cs_6_10 -DLINALG=1, requires DXC 1.10.2611+)
 
 param(
@@ -21,7 +25,7 @@ param(
 
     [string]$HlslIncludeDir = "",
 
-    [ValidateSet("amd_ext", "amd_ext_rdna4", "amd_ext_rdna3", "amd_ext_rdna3_emu", "linalg", "both")]
+    [ValidateSet("amd_ext", "amd_ext_rdna4", "amd_ext_rdna4_emu", "amd_ext_rdna3", "amd_ext_rdna3_emu", "linalg", "both")]
     [string]$Backend = "amd_ext",
 
     [switch]$IncludeRdna3Emu
@@ -35,8 +39,11 @@ $convSrc    = Join-Path $srcDir "PortUNetConv.hlsl"
 $upSrc      = Join-Path $srcDir "PortUNetUp.hlsl"
 $coarseSrc  = Join-Path $srcDir "PortCoarse.hlsl"
 $selfSrc    = Join-Path $srcDir "WaveMatrixSelfTest.hlsl"
+$scaleDir   = Join-Path $PSScriptRoot "..\src\MfgPort\Dp4aShaders\src"
+$downSrc    = Join-Path $scaleDir "PortUNetDown.hlsl"
+$upscaleSrc = Join-Path $scaleDir "PortUNetUpscale.hlsl"
 
-foreach ($f in @($convSrc, $upSrc, $coarseSrc, $selfSrc)) {
+foreach ($f in @($convSrc, $upSrc, $coarseSrc, $selfSrc, $downSrc, $upscaleSrc)) {
     if (-not (Test-Path $f)) { throw "Missing U-Net chain HLSL source: $f" }
 }
 
@@ -61,6 +68,8 @@ $helpers = @(
     @{ Name="PortUNetUpTex.dxil";            Src=$upSrc;     Args=@("-DSKIP_TEX=1", "-DQUAD=0") },
     @{ Name="PortUNetUpQuad.dxil";           Src=$upSrc;     Args=@("-DSKIP_TEX=0", "-DQUAD=1") },
     @{ Name="PortUNetUpTexQuad.dxil";        Src=$upSrc;     Args=@("-DSKIP_TEX=1", "-DQUAD=1") },
+    @{ Name="PortUNetDown.dxil";             Src=$downSrc;    Args=@() },
+    @{ Name="PortUNetUpscale.dxil";          Src=$upscaleSrc; Args=@() },
     @{ Name="WaveMatrixSelfTest_rdna4.dxil"; Src=$selfSrc;   Args=@() },
     @{ Name="WaveMatrixSelfTest_rdna3.dxil"; Src=$selfSrc;   Args=@("-DRDNA3=1") },
     @{ Name="PortVerifySnapUNet.dxil";       Src=$coarseSrc; Args=@("-DKIND=18") },
@@ -94,6 +103,19 @@ $agsConfigs = @(
     "2/1/2/1 2/2/4/1 2/2/2/2 2/1/4/3 2/1/2/3 4/4/2/2 4/2/2/2 4/2/4/1 2/1/8/3 4/1/2/3 4/1/4/3 F12/1/2/3"
 )
 
+# FakeMichau's second set (build 33): the MT/NT/WAVES of $agsConfigs, so either set's kernel can stand in for the other's, with
+# other BATCHes, BLOCKS in every layer, and per layer 4: LOAD4, r: POOL_REGS, w: WT_BASE, x: LANE_XOR (see PortUNetConv.hlsl)
+$agsEarlyConfigs = @(
+    "2/1/2/1 2/2/4/3 2/1/2/3 2/1/2/3 1/1/2/3 2/2/2/3 2/1/2/3 4/1/2/1 1/1/2/3 2/1/8/3 2/1/2/3 4/1/8/3",
+    "2/1/2/1 2/2/2/3 2/1/2/3 2/1/4/3 1/1/2/3 2/2/2/3 2/1/2/3 4/2/4/1 4/1/2/1 4/1/4/3 2/1/2/3 4/1/4/3",
+    "2/1/2/1 2/2/4/3 2/2/2/1 2/1/4/3 2/1/2/3 4/4/2/1 4/2/2/1 4/2/4/1 2/1/8/3 4/1/2/3 4/1/4/3 F12/1/2/3"
+)
+$agsEarlyFlags = @(
+    "4rw 4r - - 4 4 - - 4 - - 4x",
+    "4rw 4r - - 4 4 - 4 - 4 - 4x",
+    "4rw 4r - - - 4 4 4 - 4 4 4xw"
+)
+
 $linAlgConfigs = @(
     "2/1/2/3 2/1/2/3 2/2/2/1 2/1/2/3 1/1/2/3 2/2/2/2 2/1/2/3 1/2/4/3 1/1/2/1 2/1/2/3 2/1/2/3 1/1/2/3",
     "2/1/2/3 2/1/2/3 2/2/2/2 2/1/2/2 1/1/8/3 2/2/2/3 1/2/2/3 2/1/2/3 2/1/2/3 2/1/2/3 2/1/2/1 1/1/2/1",
@@ -107,7 +129,8 @@ function Build-UNetBackend {
         [string]$Profile,
         [int]$LinAlgFlag,
         [string[]]$Configs,
-        [string[]]$ExtraArgs
+        [string[]]$ExtraArgs,
+        [string[]]$Early = @()
     )
     $outDir = Join-Path $unetRoot $SubDir
     New-Item -ItemType Directory -Path $outDir -Force | Out-Null
@@ -119,6 +142,8 @@ function Build-UNetBackend {
     for ($sc = 0; $sc -lt 3; $sc++) {
         $tokens = $Configs[$sc].Split(" ", [System.StringSplitOptions]::RemoveEmptyEntries)
         if ($tokens.Count -ne 12) { throw "Expected 12 layer configs for size class $sc" }
+        $layerFlags = if ($Early.Count) { $Early[$sc].Split(" ") } else { @() }
+        if ($Early.Count -and $layerFlags.Count -ne 12) { throw "Expected 12 layers' flags for size class $sc" }
         for ($i = 0; $i -lt 12; $i++) {
             $tok = $tokens[$i]
             $fused = $tok.StartsWith("F")
@@ -137,6 +162,17 @@ function Build-UNetBackend {
                 "-DLO=$($l.Lo)", "-DLINALG=$LinAlgFlag",
                 "-DMT=$mt", "-DNT=$nt", "-DWAVES=$waves", "-DKSPLIT=1", "-DBATCH=$batch"
             ) + $ExtraArgs
+            if ($layerFlags.Count) {
+                $defArgs += "-DBLOCKS=1"
+                foreach ($c in $layerFlags[$i].ToCharArray()) {
+                    switch ([string]$c) {
+                        "4" { $defArgs += "-DLOAD4=1" }
+                        "r" { $defArgs += "-DPOOL_REGS=1" }
+                        "w" { $defArgs += "-DWT_BASE=1" }
+                        "x" { $defArgs += "-DLANE_XOR=1" }
+                    }
+                }
+            }
             $key = $defArgs -join " "
 
             if (-not $compiled.ContainsKey($key)) {
@@ -155,11 +191,29 @@ function Build-UNetBackend {
     }
 
     Set-Content -Path (Join-Path $outDir "unet_chain.tsv") -Value ($tsvLines -join "`n") -Encoding UTF8
+
+    # The tiles are UNetFirstTiles' (MfgUNetChainPolicy.h), one kernel for all size classes, after Valarck's TunedUNetFirst (v22.1).
+    # Whole tap rows, as the other pooled layers that load from a buffer. LinAlg has none: its chain only runs whole
+    if ($LinAlgFlag -eq 0) {
+        $firstArgs = @(
+            "-DCIN=16", "-DCOUT=16", "-DPOOL=1", "-DIN_TEX=0", "-DOUT_TEX=0", "-DUP=0", "-DSKIP_TEX=0", "-DLO=0", "-DLINALG=0",
+            "-DMT=2", "-DNT=1", "-DWAVES=2", "-DKSPLIT=1", "-DBATCH=3"
+        ) + $ExtraArgs
+        if ($Early.Count) { $firstArgs += @("-DBLOCKS=1", "-DLOAD4=1", "-DPOOL_REGS=1") }
+        Invoke-Dxc -Profile $Profile -ExtraArgs $firstArgs -OutFile (Join-Path $outDir "unet_first.dxil") -InFile $convSrc
+    }
     Write-Host "Built $uniqueIdx unique U-Net chain shaders (3x12 manifest) [$Label] into $outDir"
 }
 
 if ($Backend -eq "amd_ext" -or $Backend -eq "amd_ext_rdna4" -or $Backend -eq "both") {
     Build-UNetBackend -SubDir "amd_ext" -Label "unet-amd-ext-rdna4" -Profile "cs_6_6" -LinAlgFlag 0 -Configs $agsConfigs -ExtraArgs @()
+    Build-UNetBackend -SubDir "amd_ext_early" -Label "unet-amd-ext-rdna4-early" -Profile "cs_6_6" -LinAlgFlag 0 -Configs $agsEarlyConfigs -ExtraArgs @() -Early $agsEarlyFlags
+}
+
+if ($Backend -eq "amd_ext_rdna4_emu") {
+    $emu = @("-DEMULATE_RDNA4=1")
+    Build-UNetBackend -SubDir "amd_ext_emu" -Label "unet-amd-ext-rdna4-emu" -Profile "cs_6_6" -LinAlgFlag 0 -Configs $agsConfigs -ExtraArgs $emu
+    Build-UNetBackend -SubDir "amd_ext_early_emu" -Label "unet-amd-ext-rdna4-early-emu" -Profile "cs_6_6" -LinAlgFlag 0 -Configs $agsEarlyConfigs -ExtraArgs $emu -Early $agsEarlyFlags
 }
 
 if ($Backend -eq "amd_ext" -or $Backend -eq "amd_ext_rdna3" -or $Backend -eq "both") {

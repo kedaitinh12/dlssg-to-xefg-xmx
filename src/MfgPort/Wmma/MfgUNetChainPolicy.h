@@ -51,6 +51,13 @@ inline constexpr UNetLayerDef kUNetDefs[kUNetSteps] = {
     {  9, "3ed03daf",  16,  16, UNetKind::Up,   -1,    0, 1, 16, 16, 1 },
 };
 
+// Step 0 on the port's tensor instead of XeFG's input texture (unet_first.dxil), for a U-Net at a part of its size: the tiles it is
+// built with, at every size class. Step 11 has the shape of step 9 and runs its kernel then, with its own weights
+struct UNetFirstTiles
+{
+    static constexpr uint32_t mt = 2u, nt = 1u, waves = 2u;
+};
+
 // Resolution class (0 = 1080p, 1 = 1440p, 2 = 4K) by half-res U-Net input pixels.
 inline constexpr int UNetSizeClass(uint32_t width, uint32_t height) noexcept
 {
@@ -356,6 +363,14 @@ inline constexpr bool ShouldEnableUNetChain(UNetArch gpuArch,
 inline constexpr bool UseQuadUps(UNetArch gpuArch, int env) noexcept
 {
     return env >= 0 ? env != 0 : gpuArch == UNetArch::Rdna4;
+}
+
+// FakeMichau's second set of RDNA 4's kernels (build 33, amd_ext_early), whose waves wait less for memory. The same bytes, tiles
+// and dispatches as the first set's. With model 18 a tester of his measured 2.5 to 2.8 % less GPU time on an RX 9070 XT, model 16
+// hasn't been measured. env: XEFG_UNET_EARLY_LOADS, -1 when it isn't set
+inline constexpr bool UseEarlyLoads(UNetArch layout, int env) noexcept
+{
+    return layout == UNetArch::Rdna4 && env != 0;
 }
 
 // Groups along x of an up pass (64 threads each), for an output of w x h

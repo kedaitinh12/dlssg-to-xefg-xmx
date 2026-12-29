@@ -1192,7 +1192,8 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
                 chainConsumed = gUNetChain.OnPreDispatch(recording->context, recording->model, list, recording->layer,
                                                          recording->param2ConstW, recording->param2ConstH,
                                                          recording->param0TablePtr, recording->param1TablePtr,
-                                                         recording->hostRootState, recording->stock.Get(), recording->unetCap);
+                                                         recording->hostRootState, recording->stock.Get(),
+                                                         xefg_dp4a_port::WantedUNetScale(), recording->unetCap);
             }
             if (dumpIdx != UINT32_MAX)
                 gDispatchDump.AfterDispatch(list, dumpIdx);
@@ -2361,6 +2362,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             xefg_unet_chain::RuntimeCallbacks chainCb{};
             chainCb.log = &Log;
             chainCb.retireResource = &RetireUNetResource;
+            chainCb.ranAt = &xefg_dp4a_port::ReportUNetSizes;
             chainCb.setRootSig = &ForwardChain<&ListVtableOrig::setRootSig>;
             chainCb.setPso = &ForwardChain<&ListVtableOrig::bind>;
             chainCb.setRootTable = &ForwardChain<&ListVtableOrig::setRootTable>;
@@ -2382,7 +2384,8 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
                                                                  : xefg_unet_chain::UNetChainEnvMode::Default;
             (void)gUNetChain.Install(device, wmmaDir, chainGpuArch, isNativeAmdExt, chainLayout,
                                      chainEnv, IsEnvOn(L"XEFG_NATIVE_CHAIN_VERIFY"),
-                                     IsEnvOff(L"XEFG_UNET_QUAD_UPS") ? 0 : IsEnvOn(L"XEFG_UNET_QUAD_UPS") ? 1 : -1, chainCb);
+                                     IsEnvOff(L"XEFG_UNET_QUAD_UPS") ? 0 : IsEnvOn(L"XEFG_UNET_QUAD_UPS") ? 1 : -1,
+                                     IsEnvOff(L"XEFG_UNET_EARLY_LOADS") ? 0 : IsEnvOn(L"XEFG_UNET_EARLY_LOADS") ? 1 : -1, chainCb);
         }
         const char* dumpArchTag = arch == Arch::Rdna4 ? "rdna4"
                                 : arch == Arch::Rdna3 ? "rdna3"

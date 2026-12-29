@@ -8,7 +8,7 @@
 // with GPU weight repacking and private halo-padded RWByteAddressBuffer tensors eliding all 11 intermediates).
 //
 // Usage:
-//   xefg_unet_chain_verify.exe --verify-chain unet [--backend auto|amd_ext|amd_ext_rdna3|amd_ext_rdna3_emu|linalg]
+//   xefg_unet_chain_verify.exe --verify-chain unet [--backend auto|amd_ext|amd_ext_early|amd_ext_rdna3|linalg|<one>_emu] [--class 0..2] [--cpu-reference] [--through-buffers]
 //                              [--res all|1080p|1440p|4k|WxH] [--wmma-dir <dir>] [--dump-step 0..11|all] [--bench]
 //
 // Build (Windows MSVC x64):
@@ -30,6 +30,7 @@
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -64,6 +65,10 @@ IAmdExtD3DShaderIntrinsics : public IUnknown
 };
 
 constexpr int32_t kIntrinsicsWaveMatrix = 0x1F;
+
+int gSizeClass = -1;       // --class: the kernels of this class at any resolution
+bool gThroughBuffers = false; // --through-buffers: what a U-Net at a part of its size runs, at the whole size: the same bytes then
+bool gCpuReference = false; // --cpu-reference: ReferenceStep instead of the dot4 layers, which need waves of 32 (WARP has none)
 
 struct Kernel
 {
@@ -323,6 +328,82 @@ bool LoadUNetManifest(const std::filesystem::path& tsvPath, UNetManifestRow rows
     return count == 36;
 }
 
+// A layer of XeFG's U-Net as plain sums. Tensors are int8 [y][x][channel]. in: the layer's input, for an up layer the low
+// resolution one, whose skip has the output's channels. bias0: XeFG's first layer adds 0x80808080 to its texels' dwords, also to the
+// zeros outside. weights in XeFG's order (see PortCoarse.hlsl, KIND 16)
+std::vector<int8_t> ReferenceStep(const UNetLayerDef& d, const std::vector<int8_t>& in, uint32_t inW, uint32_t inH, const std::vector<int8_t>* skip,
+                                  uint32_t skipW, uint32_t w, uint32_t h, const uint8_t* weights, const float* scale, const float* bias, bool bias0)
+{
+    const uint32_t cin = d.cin, cout = d.cout;
+    const bool pool = d.kind == UNetKind::Pool;
+    const uint32_t convW = pool ? 2 * w : w, convH = pool ? 2 * h : h;
+    // The convolution's input with one more pixel on each side
+    const uint32_t pw = convW + 2, ph = convH + 2;
+    std::vector<int8_t> padded(size_t(pw) * ph * cin, bias0 ? int8_t(-128) : int8_t(0));
+    const auto low = [&](int x, int y, uint32_t c) -> int {
+        return x < 0 || y < 0 || x >= int(inW) || y >= int(inH) ? 0 : in[(size_t(y) * inW + x) * cin + c];
+    };
+    for (uint32_t y = 0; y < convH; ++y)
+    {
+        for (uint32_t x = 0; x < convW; ++x)
+        {
+            int8_t* const p = &padded[(size_t(y + 1) * pw + x + 1) * cin];
+            if (d.kind == UNetKind::Up)
+            {
+                const int nx = int(x / 2), ny = int(y / 2), fx = x & 1 ? nx + 1 : nx - 1, fy = y & 1 ? ny + 1 : ny - 1;
+                for (uint32_t c = 0; c < cin; ++c)
+                {
+                    const int up = (9 * low(nx, ny, c) + low(fx, fy, c) + 3 * (low(nx, fy, c) + low(fx, ny, c))) / 16;
+                    p[c] = int8_t(std::clamp((*skip)[(size_t(y) * skipW + x) * cin + c] + up, 0, 127));
+                }
+            }
+            else if (x < inW && y < inH)
+            {
+                std::memcpy(p, &in[(size_t(y) * inW + x) * cin], cin);
+                for (uint32_t c = 0; bias0 && c < cin; c += 4)
+                {
+                    uint32_t word;
+                    std::memcpy(&word, p + c, 4);
+                    word += 0x80808080u;
+                    std::memcpy(p + c, &word, 4);
+                }
+            }
+        }
+    }
+    std::vector<int8_t> byChannel(size_t(cout) * 9 * cin);
+    for (uint32_t oc = 0; oc < cout; ++oc)
+        for (uint32_t tap = 0; tap < 9; ++tap)
+            for (uint32_t ic = 0; ic < cin; ++ic)
+                byChannel[(size_t(oc) * 9 + tap) * cin + ic] = int8_t(weights[(((oc / 16 * (cin / 16) + ic / 16) * 9 + tap) * 16 + ic % 16 / 4 * 4 + oc % 16 / 4) * 16 + oc % 4 * 4 + ic % 4]);
+
+    std::vector<int8_t> out(size_t(w) * h * cout);
+    for (uint32_t y = 0; y < h; ++y)
+    {
+        for (uint32_t x = 0; x < w; ++x)
+        {
+            for (uint32_t oc = 0; oc < cout; ++oc)
+            {
+                int best = INT32_MIN;
+                for (uint32_t part = 0; part < (pool ? 4u : 1u); ++part)
+                {
+                    const uint32_t cx = pool ? 2 * x + part % 2 : x, cy = pool ? 2 * y + part / 2 : y;
+                    int sum = 0;
+                    for (uint32_t row = 0; row < 3; ++row)
+                    {
+                        const int8_t* const a = &padded[(size_t(cy + row) * pw + cx) * cin];
+                        const int8_t* const b = &byChannel[(size_t(oc) * 9 + row * 3) * cin];
+                        for (uint32_t k = 0; k < 3 * cin; ++k)
+                            sum += int(a[k]) * int(b[k]);
+                    }
+                    best = std::max(best, sum);
+                }
+                out[(size_t(y) * w + x) * cout + oc] = int8_t(std::clamp(int(float(best) * scale[oc] + bias[oc]), int(d.lo), 127));
+            }
+        }
+    }
+    return out;
+}
+
 struct PrivateTensor
 {
     ComPtr<ID3D12Resource> buf;
@@ -349,7 +430,7 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
     const uint32_t W = rc.w, H = rc.h;
     uint32_t outW[kUNetSteps]{}, outH[kUNetSteps]{};
     if (!ComputeUNetDims(W, H, outW, outH)) return false;
-    const int sc = UNetSizeClass(W, H);
+    const int sc = gSizeClass >= 0 ? gSizeClass : UNetSizeClass(W, H); // the kernels run at any size, the classes only pick the faster ones
     const bool isLinAlg = (backend == "linalg");
 
     // 1. Load dot4 reference pipelines + U-Net chain candidate pipelines
@@ -361,7 +442,7 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
     }
 
     ComPtr<ID3D12PipelineState> dot4Psos[kUNetSteps];
-    for (uint32_t i = 0; i < kUNetSteps; ++i)
+    for (uint32_t i = 0; i < kUNetSteps && !gCpuReference; ++i)
     {
         std::vector<uint8_t> blob;
         const auto p = wmmaDir / (std::string(kUNetDefs[i].program) + ".dxbc");
@@ -395,6 +476,18 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
         !CreateEmbeddedKernel(dev, chainRoot / (quadUps ? "PortUNetUpQuad.dxil" : "PortUNetUp.dxil"), kUp) ||
         !CreateEmbeddedKernel(dev, chainRoot / (quadUps ? "PortUNetUpTexQuad.dxil" : "PortUNetUpTex.dxil"), kUpTex))
         return false;
+
+    Kernel kDown, kFirst, kUpscale;
+    if (gThroughBuffers && (!CreateEmbeddedKernel(dev, chainRoot / "PortUNetDown.dxil", kDown) ||
+                            !CreateEmbeddedKernel(dev, backendDir / "unet_first.dxil", kFirst) ||
+                            !CreateEmbeddedKernel(dev, chainRoot / "PortUNetUpscale.dxil", kUpscale)))
+        return false;
+    // Step 11 has a tensor for its output then, as step 9 has, and runs its kernel
+    UNetManifestRow tiles[kUNetSteps];
+    for (uint32_t i = 0; i < kUNetSteps; ++i)
+        tiles[i] = manifest[sc][gThroughBuffers && i == kUNetSteps - 1u ? kUNetSteps - 3u : i];
+    if (gThroughBuffers)
+        tiles[0] = { "", UNetFirstTiles::mt, UNetFirstTiles::nt, UNetFirstTiles::waves, 3u, false };
 
     std::map<std::string, Kernel> unetKernels;
     for (uint32_t i = 0; i < kUNetSteps; ++i)
@@ -535,6 +628,10 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
         {
             sp[oc] = baseScale * (0.5f + float(nextRng() & 255u) / 255.0f);
             bp[oc] = float(int(nextRng() & 63u) - 32) * (smallDataset ? 0.125f : 0.25f);
+            // A power of two: the CPU and the GPU then agree on the float whether the driver makes a fused multiply-add of it or not. And
+            // 16 times as large, for outputs over the whole range at a size where few pixels are looked at
+            if (gCpuReference)
+                sp[oc] = 16.0f * std::exp2(std::floor(std::log2(sp[oc])));
         }
         sUp[i]->Unmap(0, nullptr);
         bUp[i]->Unmap(0, nullptr);
@@ -548,8 +645,14 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
         const auto& d = kUNetDefs[i];
         if (i + 1 < kUNetSteps && !AllocPrivateTensor(dev, outW[i], outH[i], d.cout, privT[i]))
             return false;
-        if (d.kind == UNetKind::Up && !manifest[sc][i].fused &&
+        if (d.kind == UNetKind::Up && !tiles[i].fused &&
             !AllocPrivateTensor(dev, outW[i], outH[i], d.cin, privUp[i]))
+            return false;
+    }
+    PrivateTensor reduced[3]; // step 0's input, step 11's skip and its output
+    for (auto& r : reduced)
+    {
+        if (gThroughBuffers && !AllocPrivateTensor(dev, W, H, 16u, r))
             return false;
     }
 
@@ -722,12 +825,26 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
     };
 
     auto recordCandChain = [&](ID3D12GraphicsCommandList* cl) {
+        if (gThroughBuffers)
+        {
+            const PrivateTensor& in = reduced[0];
+            cl->SetComputeRootSignature(kDown.rs.Get());
+            cl->SetPipelineState(kDown.pso.Get());
+            const uint32_t kd[12] = { W, H, W, H, in.padded, in.rows };
+            cl->SetComputeRoot32BitConstants(0, 12, kd, 0);
+            cl->SetComputeRootUnorderedAccessView(1, in.buf->GetGPUVirtualAddress());
+            cl->SetComputeRootUnorderedAccessView(2, reduced[1].buf->GetGPUVirtualAddress());
+            cl->SetComputeRootUnorderedAccessView(3, magicBuf->GetGPUVirtualAddress());
+            cl->SetComputeRootDescriptorTable(4, gpuH(80));
+            cl->Dispatch((in.padded + 7u) / 8u, (in.rows + 7u) / 8u, 1);
+            UavBarrier(cl);
+        }
         for (uint32_t i = 0; i < kUNetSteps; ++i)
         {
             const auto& d = kUNetDefs[i];
-            const auto& v = manifest[sc][i];
-            const PrivateTensor* in = (i > 0) ? &privT[i - 1] : nullptr;
-            const PrivateTensor* skip = (d.kind == UNetKind::Up && d.skip >= 0) ? &privT[d.skip] : nullptr;
+            const auto& v = tiles[i];
+            const PrivateTensor* in = i > 0 ? &privT[i - 1] : gThroughBuffers ? &reduced[0] : nullptr;
+            const PrivateTensor* skip = d.kind != UNetKind::Up ? nullptr : d.skip >= 0 ? &privT[d.skip] : gThroughBuffers ? &reduced[1] : nullptr;
 
             if (d.kind == UNetKind::Up && !v.fused)
             {
@@ -759,14 +876,14 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
             const uint32_t tilesX = (convW + 15u) / 16u;
             const uint32_t unitsX = vertical ? tilesX : (tilesX + v.mt - 1u) / v.mt;
             const uint32_t unitsY = pool ? outH[i] : (vertical ? (convH + v.mt - 1u) / v.mt : convH);
-            const PrivateTensor* out = (i + 1 < kUNetSteps) ? &privT[i] : nullptr;
+            const PrivateTensor* out = i + 1 < kUNetSteps ? &privT[i] : gThroughBuffers ? &reduced[2] : nullptr;
             const uint32_t kc[12] = {
                 convW, convH, out ? out->padded : 0u, unitsX,
                 in ? in->rows : 0u, in ? in->padded : 0u,
                 outW[i], outH[i], out ? out->rows : 0u, unitsY,
                 skip ? skip->padded : 0u, skip ? skip->rows : 0u
             };
-            const Kernel& k = unetKernels.at(v.file);
+            const Kernel& k = i == 0 && gThroughBuffers ? kFirst : unetKernels.at(v.file);
             cl->SetComputeRootSignature(k.rs.Get());
             cl->SetPipelineState(k.pso.Get());
             cl->SetComputeRoot32BitConstants(0, 12, kc, 0);
@@ -777,7 +894,7 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
             cl->SetComputeRootUnorderedAccessView(5, (out ? out->buf : magicBuf)->GetGPUVirtualAddress());
 
             UINT slot = 6;
-            if (i == 0 || (v.fused && !skip))
+            if ((i == 0 && !gThroughBuffers) || (v.fused && !skip))
                 cl->SetComputeRootDescriptorTable(slot++, gpuH(80));
             else if (v.fused)
                 cl->SetComputeRootUnorderedAccessView(slot++, skip->buf->GetGPUVirtualAddress());
@@ -789,13 +906,88 @@ bool VerifyResolution(ID3D12Device* dev, ID3D12CommandQueue* queue, ID3D12Comman
             cl->Dispatch((unitsX * unitsY + v.waves - 1u) / v.waves, uint32_t(d.cout) / 16u / v.nt, 1);
             UavBarrier(cl);
         }
+        if (gThroughBuffers)
+        {
+            const PrivateTensor& made = reduced[2];
+            const auto params = repackedP[kUNetSteps - 1]->GetGPUVirtualAddress();
+            cl->SetComputeRootSignature(kUpscale.rs.Get());
+            cl->SetPipelineState(kUpscale.pso.Get());
+            const uint32_t ku[12] = { W, H, made.w, made.h, made.padded, made.rows, std::bit_cast<uint32_t>(1.0f), std::bit_cast<uint32_t>(1.0f) };
+            cl->SetComputeRoot32BitConstants(0, 12, ku, 0);
+            cl->SetComputeRootUnorderedAccessView(1, made.buf->GetGPUVirtualAddress());
+            cl->SetComputeRootShaderResourceView(2, repackedW[kUNetSteps - 1]->GetGPUVirtualAddress());
+            cl->SetComputeRootShaderResourceView(3, params);
+            cl->SetComputeRootShaderResourceView(4, params);
+            cl->SetComputeRootUnorderedAccessView(5, magicBuf->GetGPUVirtualAddress());
+            cl->SetComputeRootDescriptorTable(6, gpuH(81));
+            cl->Dispatch((W + 7u) / 8u, (H + 7u) / 8u, 1);
+            UavBarrier(cl);
+        }
+    };
+
+    // --cpu-reference: the layers' outputs from ReferenceStep in the textures the dot4 layers would have written
+    ComPtr<ID3D12Resource> cpuUpload[kUNetSteps];
+    auto recordCpuReference = [&](ID3D12GraphicsCommandList* cl) -> bool {
+        std::vector<int8_t> image(size_t(W) * H * 16), steps[kUNetSteps];
+        uint8_t* src = nullptr;
+        inUpload->Map(0, nullptr, reinterpret_cast<void**>(&src));
+        for (uint32_t y = 0; y < H; ++y)
+            std::memcpy(&image[size_t(y) * W * 16], src + inFp.Offset + size_t(y) * inFp.Footprint.RowPitch, size_t(W) * 16);
+        inUpload->Unmap(0, nullptr);
+        for (uint32_t i = 0; i < kUNetSteps; ++i)
+        {
+            const auto& d = kUNetDefs[i];
+            uint8_t *w = nullptr, *s = nullptr, *b = nullptr;
+            wUp[i]->Map(0, nullptr, reinterpret_cast<void**>(&w));
+            sUp[i]->Map(0, nullptr, reinterpret_cast<void**>(&s));
+            bUp[i]->Map(0, nullptr, reinterpret_cast<void**>(&b));
+            const bool up = d.kind == UNetKind::Up;
+            steps[i] = ReferenceStep(d, i ? steps[i - 1] : image, i ? outW[i - 1] : W, i ? outH[i - 1] : H,
+                                     !up ? nullptr : d.skip < 0 ? &image : &steps[d.skip], !up || d.skip < 0 ? W : outW[d.skip],
+                                     outW[i], outH[i], w, reinterpret_cast<const float*>(s), reinterpret_cast<const float*>(b), i == 0);
+            wUp[i]->Unmap(0, nullptr);
+            sUp[i]->Unmap(0, nullptr);
+            bUp[i]->Unmap(0, nullptr);
+
+            const bool last = i + 1 == kUNetSteps;
+            ID3D12Resource* const to = last ? refOutTex.Get() : refMid[i].Get();
+            const auto desc = to->GetDesc();
+            const uint32_t slices = d.cout / 16u;
+            std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> fps(slices);
+            UINT64 total = 0;
+            dev->GetCopyableFootprints(&desc, 0, slices, 0, fps.data(), nullptr, nullptr, &total);
+            if (!CreateBuffer(dev, total, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, cpuUpload[i]))
+                return false;
+            uint8_t* dst = nullptr;
+            cpuUpload[i]->Map(0, nullptr, reinterpret_cast<void**>(&dst));
+            for (uint32_t sl = 0; sl < slices; ++sl)
+                for (uint32_t y = 0; y < outH[i]; ++y)
+                    for (uint32_t x = 0; x < outW[i]; ++x)
+                        std::memcpy(dst + fps[sl].Offset + size_t(y) * fps[sl].Footprint.RowPitch + size_t(x) * 16,
+                                    &steps[i][(size_t(y) * outW[i] + x) * d.cout + sl * 16], 16);
+            cpuUpload[i]->Unmap(0, nullptr);
+            Transition(cl, to, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+            for (uint32_t sl = 0; sl < slices; ++sl)
+            {
+                D3D12_TEXTURE_COPY_LOCATION from{ cpuUpload[i].Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+                from.PlacedFootprint = fps[sl];
+                D3D12_TEXTURE_COPY_LOCATION at{ to, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+                at.SubresourceIndex = sl;
+                cl->CopyTextureRegion(&at, 0, 0, 0, &from, nullptr);
+            }
+            Transition(cl, to, D3D12_RESOURCE_STATE_COPY_DEST, last ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
+        return true;
     };
 
     // 6. Execute Reference Chain + Candidate Chain and read back outputs
     alloc->Reset();
     list->Reset(alloc, nullptr);
     list->SetDescriptorHeaps(1, heaps);
-    recordRefChain(list);
+    if (!gCpuReference)
+        recordRefChain(list);
+    else if (!recordCpuReference(list))
+        return false;
 
     // v17r54 negative control: perturb step 0 center tap (tap 4 of 3x3 conv) int8 weights by +16
     // for the candidate chain only (reference already ran on clean weights), then re-repack layer 0.
@@ -1143,6 +1335,18 @@ int main(int argc, char** argv)
         else if (a == "--res" && i + 1 < argc) resArg = argv[++i];
         else if (a == "--wmma-dir" && i + 1 < argc) wmmaDir = argv[++i];
         else if (a == "--bench") runBench = true;
+        else if (a == "--cpu-reference") gCpuReference = true;
+        else if (a == "--through-buffers") gThroughBuffers = true;
+        else if (a == "--class" && i + 1 < argc)
+        {
+            const std::string cs = argv[++i];
+            if (cs != "0" && cs != "1" && cs != "2")
+            {
+                std::fprintf(stderr, "ERROR: invalid --class '%s' (expected 0..2)\n", cs.c_str());
+                return 2;
+            }
+            gSizeClass = cs[0] - '0';
+        }
         else if (a == "--dump-step" && i + 1 < argc)
         {
             std::string ds = argv[++i];
@@ -1164,7 +1368,7 @@ int main(int argc, char** argv)
         }
         else if (a == "--help" || a == "-h")
         {
-            std::printf("Usage: xefg_unet_chain_verify --verify-chain unet [--backend auto|amd_ext|amd_ext_rdna3|amd_ext_rdna3_emu|linalg] [--res all|1080p|1440p|4k|WxH] [--wmma-dir <dir>] [--dump-step 0..11|all] [--bench]\n");
+            std::printf("Usage: xefg_unet_chain_verify --verify-chain unet [--backend auto|amd_ext|amd_ext_early|amd_ext_rdna3|linalg|<one>_emu] [--res all|1080p|1440p|4k|WxH] [--class 0..2] [--cpu-reference] [--through-buffers] [--wmma-dir <dir>] [--dump-step 0..11|all] [--bench]\n");
             return 0;
         }
     }
@@ -1207,7 +1411,7 @@ int main(int argc, char** argv)
     queue->GetTimestampFrequency(&freq);
     const double tickToMs = (freq > 0) ? (1000.0 / double(freq)) : 0.0;
 
-    if (backend != "linalg" && backend != "amd_ext_rdna3_emu")
+    if (backend != "linalg" && !backend.ends_with("_emu"))
     {
         if (!EnableAmdIntrinsics(dev.Get()))
         {
@@ -1216,7 +1420,14 @@ int main(int argc, char** argv)
         }
     }
 
-    if (backend == "auto")
+    if (gThroughBuffers && backend == "linalg")
+    {
+        std::fprintf(stderr, "ERROR: --through-buffers isn't there for linalg\n");
+        return 2;
+    }
+
+    const bool autoBackend = backend == "auto";
+    if (autoBackend)
     {
         const auto chainRoot = wmmaDir / "unet_chain";
         const int m4 = RunSelfTest(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
@@ -1231,6 +1442,12 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "ERROR: neither RDNA4 nor RDNA3 WaveMatrix self-test passed 256/256.\n");
             return 1;
         }
+    }
+
+    if (gCpuReference && runBench)
+    {
+        std::fprintf(stderr, "ERROR: --bench times the dot4 layers, which --cpu-reference leaves out\n");
+        return 2;
     }
 
     std::vector<ResCase> cases;
@@ -1260,10 +1477,16 @@ int main(int argc, char** argv)
         }
     }
 
+    // RDNA 4 has two sets of the same kernels: both are checked, and timed in the order A B B A
+    const bool both = autoBackend && backend == "amd_ext" && std::filesystem::exists(wmmaDir / "unet_chain" / "amd_ext_early" / "unet_chain.tsv");
+    const std::vector<std::string> sets = both ? std::vector<std::string>{ "amd_ext", "amd_ext_early" } : std::vector<std::string>{ backend };
+
     bool allExact = true;
-    for (size_t ci = 0; ci < cases.size(); ++ci)
+    for (size_t run = 0; run < cases.size() * sets.size(); ++run)
     {
+        const size_t ci = run / sets.size();
         const auto& rc = cases[ci];
+        const std::string& backend = sets[run % sets.size()];
         if (!VerifyResolution(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
                               wmmaDir, backend, rc, runBench, dumpStep, tickToMs, /*smallDataset=*/false, /*negativeControl=*/false))
             allExact = false;
@@ -1273,6 +1496,15 @@ int main(int argc, char** argv)
         if (!VerifyResolution(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
                               wmmaDir, backend, rc, runBench, -1, tickToMs, /*smallDataset=*/false, /*negativeControl=*/false, /*quadUps=*/true))
             allExact = false;
+        if (both && runBench && run % sets.size() == 1)
+        {
+            for (const char* again : { "amd_ext_early", "amd_ext" })
+            {
+                if (!VerifyResolution(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,
+                                      wmmaDir, again, rc, runBench, -1, tickToMs, /*smallDataset=*/false, /*negativeControl=*/false, /*quadUps=*/true))
+                    allExact = false;
+            }
+        }
         if (ci == 0)
         {
             if (!VerifyResolution(dev.Get(), queue.Get(), alloc.Get(), list.Get(), fence.Get(), ev, fenceVal,

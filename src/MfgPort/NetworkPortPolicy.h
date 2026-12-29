@@ -440,6 +440,12 @@ constexpr uint32_t ScaledUNetSize(uint32_t whole, int32_t scale) noexcept
 	return part < 2u ? whole : part;
 }
 
+// The picture's side in it. Model 16 pads its input (512 x 192 for 320 x 180), and only the input is ScaledUNetSize's
+constexpr uint32_t ScaledUNetPicture(uint32_t picture, uint32_t whole, uint32_t part) noexcept
+{
+	return static_cast<uint32_t>((uint64_t{ picture } * part + whole - 1u) / whole);
+}
+
 // PortUNetConvDot, for outW x outH output pixels (its header comment)
 template <typename ConfigT>
 constexpr DotGroups UNetDotGroups(const ConfigT& v, uint32_t outW, uint32_t outH, uint32_t channels) noexcept

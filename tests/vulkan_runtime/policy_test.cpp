@@ -2989,6 +2989,9 @@ int main()
 		// The up passes: QUAD ones on RDNA 4 only, a setting decides for any GPU
 		CHECK(UseQuadUps(UNetArch::Rdna4, -1) && !UseQuadUps(UNetArch::Rdna3, -1) && !UseQuadUps(UNetArch::None, -1));
 		CHECK(!UseQuadUps(UNetArch::Rdna4, 0) && UseQuadUps(UNetArch::Rdna3, 1));
+		// The second set of kernels, which waits less for memory: RDNA 4's layout has one, and it is used unless the setting says no
+		CHECK(UseEarlyLoads(UNetArch::Rdna4, -1) && UseEarlyLoads(UNetArch::Rdna4, 1) && !UseEarlyLoads(UNetArch::Rdna4, 0));
+		CHECK(!UseEarlyLoads(UNetArch::Rdna3, -1) && !UseEarlyLoads(UNetArch::Rdna3, 1) && !UseEarlyLoads(UNetArch::None, 1));
 		CHECK(UpPassGroups(960u, 540u, false) == 8100u && UpPassGroups(960u, 540u, true) == 2025u);
 		CHECK(UpPassGroups(121u, 69u, false) == 131u && UpPassGroups(121u, 69u, true) == 34u); // 61 x 35 threads
 		CHECK(UpPassGroups(1u, 1u, true) == 1u);
@@ -7106,6 +7109,19 @@ int main()
 					CHECK(smaller);
 					CHECK(ScaledUNetSize(960u, 1) == 720u && ScaledUNetSize(540u, 1) == 406u && ScaledUNetSize(960u, 2) == 480u && ScaledUNetSize(540u, 2) == 270u);
 					CHECK(ScaledUNetSize(541u, 0) == 541u && ScaledUNetSize(541u, 3) == 541u && ScaledUNetSize(1u, 2) == 1u);
+					// The picture in it, and that model 16's chains get sizes that fit: XeFG pads their input to 256 x 32
+					CHECK(ScaledUNetPicture(320u, 512u, 256u) == 160u && ScaledUNetPicture(180u, 192u, 96u) == 90u && ScaledUNetPicture(181u, 192u, 144u) == 136u);
+					bool fits = true;
+					for (uint32_t pictureW = 1u; pictureW <= 2560u; pictureW += 37u)
+						for (uint32_t pictureH = 1u; pictureH <= 1440u; pictureH += 41u)
+							for (const int32_t s : { 0, 1, 2 })
+							{
+								const uint32_t w = (pictureW + 255u) / 256u * 256u, h = (pictureH + 31u) / 32u * 32u;
+								const uint32_t partW = ScaledUNetSize(w, s), partH = ScaledUNetSize(h, s);
+								uint32_t outW[xefg_unet_chain::kUNetSteps], outH[xefg_unet_chain::kUNetSteps];
+								fits = fits && xefg_unet_chain::ComputeUNetDims(partW, partH, ScaledUNetPicture(pictureW, w, partW), ScaledUNetPicture(pictureH, h, partH), outW, outH);
+							}
+					CHECK(fits);
 					const uint8_t blob[4]{};
 					uint32_t filled = 0u;
 					for (uint32_t i = 0u; i < xefg_dp4a_fast::kItemCount; ++i)

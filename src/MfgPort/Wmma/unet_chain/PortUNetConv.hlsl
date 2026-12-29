@@ -74,9 +74,49 @@
 #ifndef SKIP_TEX
 #define SKIP_TEX 0
 #endif
+// What follows is FakeMichau's second set of RDNA 4's kernels (build 33, "early loads"), whose waves wait less for memory. They
+// make the same bytes. Without these the kernels are the first set's
+// BLOCKS: the K loop goes over the channel blocks with the 9 taps unrolled, so an offset is a few constants added to the
+// unit's first one. A loop over single steps divides for each. Only where the layer reads and writes buffers
+#ifndef BLOCKS
+#define BLOCKS 0
+#endif
+// POOL_REGS: the 2x2 max in registers, lane l ^ 1 has the pixel next to lane l's. Without: through LDS
+#ifndef POOL_REGS
+#define POOL_REGS 0
+#endif
+// WT_BASE: a staged layer's weights at a base per tile and a constant per step, which AMD's compiler reads all at once
+#ifndef WT_BASE
+#define WT_BASE 0
+#endif
+// LOAD4: scales and biases four at a time. One at a time AMD's compiler reads them in groups that wait for each other
+#ifndef LOAD4
+#define LOAD4 0
+#endif
+// LANE_XOR: OUT_TEX's exchange by the wave's own lane index. AMD's compiler makes a trip through LDS of tid's
+#ifndef LANE_XOR
+#define LANE_XOR 0
+#endif
+#if (BLOCKS || POOL_REGS || WT_BASE || LOAD4 || LANE_XOR) && (LINALG || RDNA3 || KSPLIT > 1)
+#error The second set is for RDNA 4's layout, and KSPLIT 1
+#endif
+#if POOL_REGS && !(POOL && LOAD4)
+#error POOL_REGS needs POOL and LOAD4
+#endif
+#if LOAD4 && POOL && !POOL_REGS
+#error LOAD4 needs POOL_REGS with POOL
+#endif
+// EMULATE_RDNA4: RDNA 4's matrix intrinsics through groupshared memory and no waves of 32, for the check on WARP
+#ifndef EMULATE_RDNA4
+#define EMULATE_RDNA4 0
+#endif
 #define VERT (POOL || UP)
 #define STAGE (IN_TEX || UP)
-#define USE_LDS (KSPLIT > 1 || LINALG || POOL)
+#define USE_LDS (KSPLIT > 1 || LINALG || (POOL && !POOL_REGS))
+#define BY_BLOCK (BLOCKS && !STAGE && !OUT_TEX && TAPS % BATCH == 0)
+#if WT_BASE && BY_BLOCK
+#error WT_BASE is for the layers without BLOCKS
+#endif
 
 #define RS_BASE "RootConstants(num32BitConstants=12, b0), UAV(u1), SRV(t1), SRV(t2), SRV(t3), UAV(u0)"
 #if IN_TEX || SKIP_TEX
@@ -121,6 +161,19 @@ uint Requant(int s, uint oc)
 	return uint(clamp(int(f), LO, 127)) & 0xFF;
 }
 
+#if LOAD4
+// Output channels oc .. + 7 packed in two dwords, from their sums
+uint Requant4(int4 s, uint oc)
+{
+	const int4 v = clamp(int4(float4(s) * asfloat(Scale.Load4(oc * 4)) + asfloat(Bias.Load4(oc * 4))), LO, 127) & 0xFF;
+	return v.x | (v.y << 8) | (v.z << 16) | (v.w << 24);
+}
+uint2 Requant8(uint s[8], uint oc)
+{
+	return uint2(Requant4(int4(s[0], s[1], s[2], s[3]), oc), Requant4(int4(s[4], s[5], s[6], s[7]), oc + 4));
+}
+#endif
+
 uint OutOffset(uint cb, uint x, uint y) { return ((cb * outHB + y + 1) * WP + x + 1) * 16; }
 uint InOffset(uint cb, uint bx, uint by) { return ((cb * inHB + by) * inWP + bx) * 16; }
 
@@ -132,6 +185,31 @@ typedef Matrix<ComponentType::I8, 16, 16, MatrixUse::B, MatrixScope::Wave> MatB;
 typedef Matrix<ComponentType::I32, 16, 16, MatrixUse::Accumulator, MatrixScope::Wave> MatC;
 #elif RDNA3
 #include "AmdRdna3.hlsli"
+#elif EMULATE_RDNA4
+// The operands as the lanes hold them on RDNA 4: lane l has row (A) or column (B) l % 16, K bytes (l / 16) * 8 .. + 7
+groupshared uint EMU[WAVES * 32 * 4];
+static uint emuTid;
+
+void MatMulAccI8(uint2 a, uint2 b, inout uint c[8])
+{
+	const uint wave0 = emuTid / 32 * 32, lane = emuTid % 32, column = wave0 + lane % 16;
+	EMU[emuTid * 4] = a.x;
+	EMU[emuTid * 4 + 1] = a.y;
+	EMU[emuTid * 4 + 2] = b.x;
+	EMU[emuTid * 4 + 3] = b.y;
+	GroupMemoryBarrierWithGroupSync();
+	[unroll] for (uint r = 0; r < 8; r++)
+	{
+		const uint row = wave0 + (lane / 16) * 8 + r;
+		int sum = int(c[r]);
+		sum = dot4add_i8packed(EMU[row * 4], EMU[column * 4 + 2], sum);
+		sum = dot4add_i8packed(EMU[row * 4 + 1], EMU[column * 4 + 3], sum);
+		sum = dot4add_i8packed(EMU[(row + 16) * 4], EMU[(column + 16) * 4 + 2], sum);
+		sum = dot4add_i8packed(EMU[(row + 16) * 4 + 1], EMU[(column + 16) * 4 + 3], sum);
+		c[r] = uint(sum);
+	}
+	GroupMemoryBarrierWithGroupSync();
+}
 #else
 RWByteAddressBuffer AmdExtD3DShaderIntrinsicsUAV : register(u0, space2147420894);
 
@@ -254,9 +332,26 @@ uint4 Input(uint cb, int x, int y)
 #else
 #define LOADX(s_, m_) In.Load2(A_OFF(s_, m_) + loX)
 #endif
+#if BY_BLOCK
+// Taps s_ .. of channel block `block`, from the unit's first offsets
+#if VERT
+#define TILE_OFF(m) ((m) * pitch)
+#else
+#define TILE_OFF(m) ((m) * 256)
+#endif
+#define LOAD(dst, s_) [unroll] for (uint u_ = 0; u_ < BATCH; u_++) { \
+	[unroll] for (uint n_ = 0; n_ < NT; n_++) dst##W[u_][n_] = Wt.Load2(wtBase + block * 256 + (n_ * TAPS + (s_) + u_) * (CB * 256)); \
+	[unroll] for (uint m_ = 0; m_ < MT; m_++) dst##X[u_][m_] = In.Load2(inBase + block * plane + (((s_) + u_) / KS) * pitch + \
+		(((s_) + u_) % KS) * 16 + TILE_OFF(m_)); }
+#elif WT_BASE
+#define LOAD(dst, s_) [unroll] for (uint u_ = 0; u_ < BATCH; u_++) { \
+	[unroll] for (uint n_ = 0; n_ < NT; n_++) dst##W[u_][n_] = Wt.Load2(wtBase[n_] + STEP(s_, u_) * 256); \
+	[unroll] for (uint m_ = 0; m_ < MT; m_++) dst##X[u_][m_] = LOADX(STEP(s_, u_), m_); }
+#else
 #define LOAD(dst, s_) [unroll] for (uint u_ = 0; u_ < BATCH; u_++) { \
 	[unroll] for (uint n_ = 0; n_ < NT; n_++) dst##W[u_][n_] = Wt.Load2(W_OFF(STEP(s_, u_), n_) + lo); \
 	[unroll] for (uint m_ = 0; m_ < MT; m_++) dst##X[u_][m_] = LOADX(STEP(s_, u_), m_); }
+#endif
 #define DECL(name) uint2 name##W[BATCH][NT]; uint2 name##X[BATCH][MT];
 #endif
 #define MMA(src) [unroll] for (uint u_ = 0; u_ < BATCH; u_++) [unroll] for (uint m_ = 0; m_ < MT; m_++) \
@@ -268,9 +363,14 @@ struct Acc { uint v[8]; };
 
 [RootSignature(RS)]
 [numthreads(32 * WAVES, 1, 1)]
+#if !EMULATE_RDNA4
 [WaveSize(32)]
+#endif
 void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 {
+#if EMULATE_RDNA4
+	emuTid = tid;
+#endif
 	const uint wave = tid / 32, lane = tid % 32;
 	const uint part = wave % KSPLIT, slot = wave / KSPLIT;
 	const uint ng = gid.y;
@@ -312,6 +412,37 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 
 	const uint k0 = part * KPART, k1 = k0 + KPART;
 	DECL(b0) DECL(b1)
+#if BY_BLOCK
+	const uint plane = inHB * inWP * 16, pitch = inWP * 16;
+	const uint wtBase = ng * NT * KSTEPS * 256 + lo, inBase = TILE_Y(0) * pitch + TILE_X(0) * 16 + loX;
+	// Always CB: a tensor is 34 pixels wide or more (allocTensor in MfgUNetChainRuntime.h). AMD's D3D12 compiler unrolls a
+	// loop whose trip count it sees and moves the loads down to their multiplies: load, wait, multiply. It keeps this one,
+	// and the next batch's loads in front of the multiplies. One block stays unrolled
+	const uint blocks = CB > 1 ? min(CB, inWP) : 1;
+	uint block = 0;
+	LOAD(b0, 0)
+	[loop] for (uint next = 1; next <= blocks; next++)
+	{
+		[unroll] for (uint t = 0; t + 2 * BATCH <= TAPS; t += 2 * BATCH)
+		{
+			LOAD(b1, t + BATCH)
+			MMA(b0)
+			LOAD(b0, t + 2 * BATCH)
+			MMA(b1)
+		}
+		// The block's last batch, after the loads of the next one's first
+		block = min(next, blocks - 1);
+		LOAD(b1, 0)
+		MMA(b0)
+		b0W = b1W;
+		b0X = b1X;
+	}
+#else
+#if WT_BASE
+	uint wtBase[NT];
+	[unroll] for (uint bn = 0; bn < NT; bn++)
+		wtBase[bn] = (ng * NT + bn) * (KSTEPS * 256) + lo;
+#endif
 	LOAD(b0, k0)
 	uint s = k0;
 	[loop] for (; s + 2 * BATCH <= k1; s += 2 * BATCH)
@@ -325,6 +456,7 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 	{
 		MMA(b0)
 	}
+#endif
 
 #if USE_LDS
 	// All tiles to LDS, column major (word pixel * 16 + channel)
@@ -349,7 +481,24 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 #endif
 	const bool unitInside = unitAll < unitsX * rows;
 
-#if POOL
+#if POOL && POOL_REGS
+	// Lanes l and l ^ 1 have the 8 channels of two neighbouring conv pixels and after the max the same 8 sums: each stores
+	// 4 of them. No branch around the store, for the reason below
+	[unroll] for (uint n = 0; n < NT; n++)
+	{
+		const uint oc4 = (lane / 16) * 8 + (lane & 1) * 4, x = ux * 8 + (lane % 16) / 2;
+		int4 s;
+		[unroll] for (uint r = 0; r < 4; r++)
+		{
+			const int low = max(int(c[0][n].v[r]), int(c[1][n].v[r])), high = max(int(c[0][n].v[r + 4]), int(c[1][n].v[r + 4]));
+			const int lowMax = max(low, QuadReadAcrossX(low)), highMax = max(high, QuadReadAcrossX(high));
+			s[r] = lane & 1 ? highMax : lowMax;
+		}
+		const uint o = Requant4(s, (ng * NT + n) * 16 + oc4);
+		const bool inside = unitInside && x < outW && row < outH;
+		Out.Store(inside ? OutOffset(ng * NT + n, x, row) + oc4 : NB * outHB * WP * 16 + lane * 4, o);
+	}
+#elif POOL
 	// Lane: pooled pixel q = lane % 8 of the unit, channels (lane / 8) * 4 .. + 3 of oc tile n
 	[unroll] for (uint t = 0; t < (NT + KSPLIT - 1) / KSPLIT; t++)
 	{
@@ -379,13 +528,27 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 		int s8[8];
 		Channels8(c[m][0].v, s8);
 #endif
+#if LOAD4
+		o = Requant8(c[m][0].v, (lane / 16) * 8);
+#else
 		[unroll] for (uint r = 0; r < 8; r++)
 #if RDNA3
 			o[r / 4] |= Requant(s8[r], (lane / 16) * 8 + r) << (8 * (r % 4));
 #else
 			o[r / 4] |= Requant(int(c[m][0].v[r]), (lane / 16) * 8 + r) << (8 * (r % 4));
 #endif
+#endif
+#if EMULATE_RDNA4
+		EMU[tid * 4] = o.x;
+		EMU[tid * 4 + 1] = o.y;
+		GroupMemoryBarrierWithGroupSync();
+		const uint2 p = uint2(EMU[(tid ^ 16) * 4], EMU[(tid ^ 16) * 4 + 1]);
+		GroupMemoryBarrierWithGroupSync();
+#elif LANE_XOR
+		const uint2 p = WaveReadLaneAt(o, WaveGetLaneIndex() ^ 16);
+#else
 		const uint2 p = WaveReadLaneAt(o, lane ^ 16);
+#endif
 		const uint x = TILE_X(m) + lane % 16, y = TILE_Y(m);
 		if (unitInside && x < outW && y < outH)
 			OutTex[uint2(x, y)] = lane < 16 ? uint4(o, p) : uint4(p, o);
@@ -425,8 +588,12 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 		const uint x = TILE_X(m) + lane % 16, y = TILE_Y(m);
 		const uint oc0 = (ng * NT + n) * 16 + (lane / 16) * 8;
 		uint2 o = 0;
+#if LOAD4
+		o = Requant8(c[m][n].v, oc0);
+#else
 		[unroll] for (uint r = 0; r < 8; r++)
 			o[r / 4] |= Requant(s8[r], oc0 + r) << (8 * (r % 4));
+#endif
 		// Every lane stores, the ones outside to scratch bytes after the tensor (a divergent store branch lets the
 		// compiler sink the AGS intrinsics' result reads into it)
 		const bool inside = unitInside && x < outW && y < outH && tile < MT * NT;

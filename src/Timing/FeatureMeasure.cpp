@@ -421,7 +421,7 @@ bool UNetScaleAvailable(std::string& reason)
 {
 	const bool on = Plugin::options.unetScale.load(std::memory_order_relaxed) != 0;
 	reason = on ? "not_run" : "off_in_menu";
-	return on && xefg_dp4a_port::GetUNetModel() != 0;
+	return on && (xefg_dp4a_port::GetUNetModel() != 0 || xefg_dp4a_port::GetUNetSizes().width != 0u); // the port's, or AMD's chain
 }
 
 void UNetScaleSuspend(bool off)

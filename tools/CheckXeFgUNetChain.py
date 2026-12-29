@@ -12,6 +12,8 @@ REQUIRED_HELPERS = (
     "PortUNetUpTex.dxil",
     "PortUNetUpQuad.dxil",
     "PortUNetUpTexQuad.dxil",
+    "PortUNetDown.dxil",
+    "PortUNetUpscale.dxil",
     "WaveMatrixSelfTest_rdna4.dxil",
     "WaveMatrixSelfTest_rdna3.dxil",
     "PortVerifySnapUNet.dxil",
@@ -47,6 +49,8 @@ def check_backend(backend_dir: Path) -> int:
     expected = {(sc, step) for sc in range(3) for step in range(12)}
     if seen != expected:
         raise ValueError(f"Incomplete manifest {manifest}: got {len(seen)}/36 entries")
+    if backend_dir.name != "linalg":
+        check_dxbc(backend_dir / "unet_first.dxil")
     return len(unique_files)
 
 

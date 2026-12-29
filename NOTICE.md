@@ -305,11 +305,18 @@ Fork arithmetic modifications in W1c (only two locations):
   That a pair has a number, what may pass the splat that waits, how XeFG's buffers are found, that the mod's pipelines hang on XeFG's, and all of it for the
   frames of XeFG's own swap chain are this mod's.
 
+### The U-Net in one chain on AMD's matrix cores (upstream dlssg-to-xefg)
+- `src/MfgPort/Wmma/unet_chain` is `PortUNetConv.hlsl`, `PortUNetUp.hlsl` and `PortCoarse.hlsl` of **dlssg-to-xefg** by **FakeMichau** (GPL-3.0), whose
+  kernels run model 18. RDNA 4's second set (`amd_ext_early`: `BLOCKS`, `LOAD4`, `POOL_REGS`, `WT_BASE`, `LANE_XOR` and which layer has which) is that of
+  build 33. How that chain runs at a part of its size (step 0 on a tensor, step 11 by step 9's kernel) is after **Valarck**'s v22.1
+  (`build_unet_wmma.py`, GPL-3.0), with the two passes named under *The U-Net at a part of its size*. The emulation for WARP and the check against plain sums (`tools/VerifyXeFgUNetChain.cpp`) are this mod's.
+
 ### The U-Net in one chain on tensor cores (upstream dlssg-to-xefg after build 25)
 - `src/MfgPort/Cuda/xefg_cuda_chain.cu` (the kernels, how weights and tensors lie in memory), `xefg_cuda_chain_variants.inc` and
   `xefg_cuda_chain_picks.inc` (which kernel at which resolution on which cards) are ported from `src/shaders/PortCuda.cu`,
   `PortCudaLayout.h`, `PortCudaVariants.inc` and `PortCudaTuning.inc` of **dlssg-to-xefg** by **FakeMichau** (commit `ba2f839`,
-  GPL-3.0), whose kernels run model 18. Its compiled kernels aren't used: the build compiles these.
+  GPL-3.0), whose kernels run model 18. Its compiled kernels aren't used: the build compiles these. That it can run at a part of its size is after
+  **Valarck**'s v22 (`PortCudaCopy.hlsl` with `HALF`, GPL-3.0); `chain_in_part` and `chain_out_part` are this mod's.
 - `src/MfgPort/Cuda/xefg_cuda_device.h` and `xefg_cuda_flow.h` are parts of MFG-Unlocker's `xefg_cuda_layers.cu` (MIT, above).
 
 ## Ray reconstruction for Radeon

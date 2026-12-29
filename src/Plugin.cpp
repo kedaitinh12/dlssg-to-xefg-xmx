@@ -1628,7 +1628,7 @@ namespace
 						   "and 9000 have their own, and so has every card with matrix cores on Vulkan. Nobody has measured yet how much faster it is: dlssg_to_xefg_measure.txt with model16_unet does. Applies at once.");
 			}
 
-			// 3g. The U-Net at a part of its size (DX12, dot product kernels)
+			// 3g. The U-Net at a part of its size (DX12: dot product kernels, and AMD's chain for model 16)
 			if (isD3D12)
 			{
 				static const char* const ScaleNames[] = { "Whole", "3/4", "1/2" };
@@ -1646,7 +1646,7 @@ namespace
 					api->Text(ran.width == 0u ? "off: needs_dp4a_performance_or_the_one_above" : ran.width == ran.fullWidth && ran.height == ran.fullHeight ? "off: whole on this path"
 						: std::format("on: {}x{} of {}x{}", ran.width, ran.height, ran.fullWidth, ran.fullHeight).c_str());
 				}
-				HelpMarker("For DP4A Performance, and for the XMX model with the setting above. The largest part of the network, which puts the two moved pictures together, runs on a\n"
+				HelpMarker("For DP4A Performance, and for the XMX model: on RX 7000 and 9000, on RTX with Network in one chain, and on other cards with the setting above. The largest part of the network, which puts the two moved pictures together, runs on a\n"
 						   "smaller picture: at 3/4 it has about half the pixels, at 1/2 a quarter. For slow graphics cards, in\n"
 						   "games that give a picture without their interface (Cleaner UI's line says so): the frames stay as good at 3/4 there.\n"
 						   "In others thin lines and letters of the interface waver. Applies at once.");

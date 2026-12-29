@@ -4,6 +4,7 @@
 // where its tensors and weights lie in the chain's two buffers, and the launches that make the picture. The layout and
 // the launch arguments are those of src/shaders/PortCudaLayout.h of dlssg-to-xefg by FakeMichau (GPL-3.0, commit
 // ba2f839c). tests/cuda_chain runs these launches on the kernels themselves, compiled for the CPU.
+#include "../NetworkPortPolicy.h"
 #include "../Wmma/MfgUNetChainPolicy.h"
 #include "xefg_cuda_params.h"
 
@@ -165,6 +166,10 @@ struct Plan
     Tensor copy;                       // of the input texture, with a halo of what is around the image there
     Tensor out[kUNetSteps], up[kUNetSteps];
     uint64_t bytes = 0;
+    // PartPlanOf's: what it is a part of, 0 in a plan of the whole size
+    uint32_t wholeW = 0, wholeH = 0;
+    uint32_t pictureW = 0, pictureH = 0;
+    Tensor skip;                       // the smaller input again, for the last up step
 };
 // From a validated chain's sizes (ValidateUNetChainDetailed) and its last Dispatch's footprint
 inline Plan PlanOf(uint32_t w, uint32_t h, const uint32_t (&outW)[kUNetSteps], const uint32_t (&outH)[kUNetSteps],
@@ -191,6 +196,23 @@ inline Plan PlanOf(uint32_t w, uint32_t h, const uint32_t (&outW)[kUNetSteps], c
         p.out[i] = tensor(roomW, roomH, kUNetDefs[i].cout, roomW, roomH);
     }
     return p;
+}
+
+// The same U-Net on a picture of 3/4 or 1/2 of the size (xefg_network_port::ScaledUNetSize). False: it has no such size
+inline bool PartPlanOf(const Plan& whole, int32_t scale, Plan& part) noexcept
+{
+    const uint32_t w = xefg_network_port::ScaledUNetSize(whole.w, scale), h = xefg_network_port::ScaledUNetSize(whole.h, scale);
+    uint32_t outW[kUNetSteps], outH[kUNetSteps];
+    if (!xefg_unet_chain::ComputeUNetDims(w, h, xefg_network_port::ScaledUNetPicture(whole.lastW, whole.w, w),
+            xefg_network_port::ScaledUNetPicture(whole.lastH, whole.h, h), outW, outH))
+        return false;
+    part = PlanOf(w, h, outW, outH, 0, 0);
+    part.wholeW = whole.w; part.wholeH = whole.h;
+    part.pictureW = whole.lastW; part.pictureH = whole.lastH;
+    part.skip = part.copy;
+    part.skip.offset = part.bytes;
+    part.bytes = Aligned(part.bytes + uint64_t(part.skip.padded) * part.skip.rows * 16 + kTail);
+    return true;
 }
 
 // ---- Launches ----------------------------------------------------------------------------------------------------
@@ -255,6 +277,8 @@ inline constexpr const char* kUp = "chain_up";
 inline constexpr const char* kUpTexture = "chain_up_texture";
 inline constexpr const char* kIn = "chain_in";
 inline constexpr const char* kOut = "chain_out";
+inline constexpr const char* kInPart = "chain_in_part";
+inline constexpr const char* kOutPart = "chain_out_part";
 inline constexpr const char* kCheck = "chain_check";
 inline constexpr const char* kCheckStart = "chain_check_start";
 inline constexpr const char* kRepackW = "chain_repack_w";
@@ -266,18 +290,23 @@ inline constexpr uint32_t kCheckWords = 4;
 
 constexpr Launch InLaunch(const Plan& p, uint64_t tensors, uint64_t inputTexture)
 {
+    if (p.wholeW)
+        return {kInPart, kHelperWarps, Grid(p.w + 3, kHelperWarps), p.h + 4, 6,
+            {inputTexture, tensors + p.copy.offset, tensors + p.skip.offset, Pair(p.w, p.wholeW), Pair(p.h, p.wholeH), p.copy.padded}};
     return {kIn, kHelperWarps, Grid(p.w + 3, kHelperWarps), p.h + 4, 4,
         {inputTexture, tensors + p.copy.offset, Pair(p.w, p.h), p.copy.padded}};
 }
-// The input of up step i; skipTexture: the last one's skip, the U-Net's input texture as that step's own Dispatch binds it
+// The input of up step i; skipTexture: the last one's skip, the U-Net's input texture as that step's own Dispatch binds it. At a part
+// of the size it is a tensor as the others' are
 constexpr Launch UpLaunch(const Plan& p, uint32_t i, uint64_t tensors, uint64_t skipTexture)
 {
     const Tensor& low = p.out[i - 1];
     const Tensor& up = p.up[i];
-    const int skip = kUNetDefs[i].skip;
-    const uint32_t skipPadded = skip < 0 ? 0 : p.out[skip].padded;
-    return {skip < 0 ? kUpTexture : kUp, kHelperWarps, Grid((up.w + 1) / 2 * (up.channels / 4), kHelperWarps), (up.h + 1) / 2, 6,
-        {tensors + low.offset, skip < 0 ? skipTexture : tensors + p.out[skip].offset, tensors + up.offset,
+    const bool texture = kUNetDefs[i].skip < 0 && !p.wholeW;
+    const Tensor& skip = kUNetDefs[i].skip < 0 ? p.skip : p.out[kUNetDefs[i].skip];
+    const uint32_t skipPadded = texture ? 0 : skip.padded;
+    return {texture ? kUpTexture : kUp, kHelperWarps, Grid((up.w + 1) / 2 * (up.channels / 4), kHelperWarps), (up.h + 1) / 2, 6,
+        {tensors + low.offset, texture ? skipTexture : tensors + skip.offset, tensors + up.offset,
             Pair(up.w, up.h), Pair(low.padded, up.padded), Pair(up.channels, skipPadded)}};
 }
 constexpr Launch ConvLaunch(const Plan& p, uint32_t i, Family family, const Weights& at, uint64_t tensors, uint64_t weights)
@@ -298,6 +327,9 @@ constexpr Launch ConvLaunch(const Plan& p, uint32_t i, Family family, const Weig
 constexpr Launch OutLaunch(const Plan& p, uint64_t tensors, uint64_t outputTexture)
 {
     const Tensor& last = p.out[kUNetSteps - 1];
+    if (p.wholeW)
+        return {kOutPart, kHelperWarps, Grid(p.pictureW, kHelperWarps), p.pictureH, 7,
+            {tensors + last.offset, outputTexture, Pair(p.pictureW, p.pictureH), Pair(p.lastW, p.lastH), Pair(p.w, p.wholeW), Pair(p.h, p.wholeH), last.padded}};
     return {kOut, kHelperWarps, Grid(p.storeW, kHelperWarps), p.storeH, 4,
         {tensors + last.offset, outputTexture, Pair(p.storeW, p.storeH), last.padded}};
 }
