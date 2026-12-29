@@ -14,7 +14,7 @@ SamplerState Linear : register(s0);
 // Motion in pixels of the picture; how much stands still, -1: can't be told; 0: that is certain, -1: it is near, 0.25: certain, and it went as the motion
 // has it. For WarpHold.hlsl
 RWTexture2D<float4> Kept : register(u0);
-RWBuffer<float4> Places : register(u1);  // the same at 32 x 18 places
+RWBuffer<float4> Places : register(u1);  // the same at 32 x 18 places. Behind them how light each is, and where its motion goes to: Rim in WarpPolicy.h
 cbuffer Constants : register(b0)
 {
     uint2 size; // of Kept
@@ -87,5 +87,16 @@ void main(uint2 id : SV_DispatchThreadID)
     Kept[id] = kept;
     const uint2 g = id * grid / size;
     if (all((g * 2 + 1) * size / (grid * 2) == id))
-        Places[g.y * grid.x + g.x] = kept;
+    {
+        const uint place = g.y * grid.x + g.x;
+        Places[place] = kept;
+        float2 light = 0.0;
+        if (hasBefore != 0 && all(isfinite(v)))
+            [unroll] for (i = 0; i < 4; ++i)
+            {
+                const float2 p = float2(corner) + 1.0 + float2(i & 1 ? 3.0 : -3.0, i >> 1 ? 3.0 : -3.0);
+                light += float2(dot(Now.SampleLevel(Linear, p / float2(picture), 0), 0.25), dot(Before.SampleLevel(Linear, (p + v) / float2(picture), 0), 0.25));
+            }
+        Places[grid.x * grid.y + place] = float4(light, 0.0, 0.0);
+    }
 }

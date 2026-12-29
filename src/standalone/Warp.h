@@ -69,7 +69,7 @@ private:
 		Microsoft::WRL::ComPtr<ID3D12Resource> motion, places; // places: to be read by the processor
 		Microsoft::WRL::ComPtr<ID3D12Resource> depth;          // made once something is to be held for being near
 		xemfg_warp::Nearer nearer;
-		double fov = 0.0;
+		double fov = 0.0;      // as the game says, 0 where it doesn't
 		uint64_t picture = 0u; // of the copies
 		bool there = false, older = false; // older: the one before it is there as well
 	};
@@ -91,6 +91,7 @@ private:
 	xemfg_warp::Fade fade;
 	xemfg_warp::Figure figure;
 	xemfg_warp::Turn seen, last; // seen: how the view turned to the picture that is shown now
+	xemfg_warp::Lens lens;
 	double focal = 0.0;
 	uint32_t group = 0u, turns = 0u;
 	std::atomic<bool> ready{ false }, listens{ false };

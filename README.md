@@ -261,7 +261,8 @@ It has only been run on Windows' software renderer with stand-ins for AMD's dlls
 
 - It needs an RX 9000, a driver that has FSR Ray Regeneration, and an OptiScaler that takes ray reconstruction from plugins (plugin API 3). The tab says
   what is missing.
-- `amd_fidelityfx_denoiser_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` are AMD's and not in the package. Take them from the
+- `amd_fidelityfx_denoiser_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` are AMD's. The package `dlssg-to-xefg-<number>-full` has them
+  ([what is in it](docs/FULL_PACKAGE.md)). Otherwise take them from the
   [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and put them beside this mod's dll or beside OptiScaler's. The mod copies
   the second one to `amd_fidelityfx_upscaler_dx12_rr.dll`, as OptiScaler would take the first name for its own.
 - Restart the game, pick **FSR Ray Regeneration** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the game.
@@ -275,7 +276,8 @@ It has only been run on Windows' software renderer with stand-ins for AMD's dlls
 software renderer with a stand-in for OpenRR's dll.
 
 - It needs an RX 9000; an RX 7000 is an experiment of OpenRR's own. The OptiScaler has to take ray reconstruction from plugins, as above.
-- From OpenRR's release, `OpenNrRrRuntime.dll` and its folder `opennr-rr` go beside this mod's dll or beside OptiScaler's. They aren't in the package.
+- From OpenRR's release, `OpenNrRrRuntime.dll` and its folder `opennr-rr` go beside this mod's dll or beside OptiScaler's. The full
+  package has them.
 - The network is read from an `nvngx_dlssd.dll` 310.7.128, 310.9.0, 310.9.1 or 310.9.16. The mod looks for it beside itself and in the game's folders; when
   the game has another version, put one of these beside the mod.
 - Restart the game, pick **OpenRR (dlssg-to-xefg)** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the game. The first
@@ -369,6 +371,8 @@ has next to none of the game's and of frame generation's delay then. It is off u
 - It works from the game's next start on, as XeFG's swap chain has to be seen while it is made. After that the box turns it off and on at once.
 - `XeMFG-Host.exe` from the package's `standalone` folder follows the mouse. It has to be beside the dll, in a folder `standalone` beside it, or in
   up to three folders above it.
+- How wide the game's view is and how far down its camera looks is seen while the view turns, where the game doesn't say. Until then it is taken for
+  90 degrees from left to right at 16:9.
 - It needs a few seconds of looking around in the game to find out how the view follows the mouse. The tab says when it knows. A camera that glides
   on after the hand is found out about as well.
 - A gamepad's right stick works as well, if Windows has it as an Xbox controller (XInput). The one of the two that moved last counts. Untried so far.
@@ -383,6 +387,7 @@ has next to none of the game's and of frame generation's delay then. It is off u
   begins, or that the game doesn't say how far away things are.
 - **A frame is turned by at most** (`HostWarpMost`, 3 to 25 degrees, 7 at first) is for quick turns. With more the view follows a flick closer, and
   more of the edge that it goes to is stretched, as the game hasn't drawn that yet. Slow turns are the same with every one. Untried in games so far.
+- Where a game darkens the rim of its picture, that rim stays where it is and doesn't go along with the view. How dark it is is seen while the view turns.
 - It pauses while there is a cursor. In a quick turn, what comes into the view at an edge is taken from the game's own
   pictures before and behind the frame. Only what neither has is stretched, and what is missing of the turn beyond that is made up for less and less
   instead of stopping at once.

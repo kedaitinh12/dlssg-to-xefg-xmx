@@ -401,6 +401,190 @@ int main(int argc, char**)
 		CHECK(!TurnOf(s, s.size(), focal).known); // everything goes its own way
 	}
 
+	// How wide the view is and how far down the camera looks, by the motion while it turns. The motion is that of a scene in space: what is on the
+	// ground is near, the rest 8 to 45 m away, a fifth stands still on the screen and a tenth goes its own way
+	{
+		struct Axis { double x, y, z; }; // to the right, down, ahead
+		const auto pitched = [](Axis v, double a) { return Axis{ v.x, std::cos(a) * v.y + std::sin(a) * v.z, std::cos(a) * v.z - std::sin(a) * v.y }; };
+		const auto yawed = [](Axis v, double a) { return Axis{ std::cos(a) * v.x + std::sin(a) * v.z, v.y, std::cos(a) * v.z - std::sin(a) * v.x }; };
+		std::mt19937 rng(11);
+		std::normal_distribution<float> noise(0.0f, 0.3f);
+		// where: how far the camera went between the two pictures
+		const auto picture = [&](double focal, double yaw, double down, double yawNow, double downNow, Axis where) {
+			std::array<MotionSample, 576> s{};
+			for (size_t i = 0u; i < s.size(); ++i)
+			{
+				const double x = (static_cast<double>(i % 32u) + 0.5) * 60.0 - 960.0, y = (static_cast<double>(i / 32u) + 0.5) * 60.0 - 540.0;
+				const Axis way = yawed(pitched({ x, y, focal }, downNow), yawNow);
+				const double all = std::sqrt(way.x * way.x + way.y * way.y + way.z * way.z), away = 8.0 + static_cast<double>(i * 7919u % 37u);
+				const double to = way.y > 0.0 ? (std::min)(away, 1.7 * all / way.y) / all : away / all;
+				const Axis was = pitched(yawed({ way.x * to + where.x, way.y * to + where.y, way.z * to + where.z }, -yaw), -down);
+				const bool stands = i % 97u < 19u, own = i % 11u == 5u;
+				s[i] = { static_cast<float>(x), static_cast<float>(y), stands ? 0.0f : static_cast<float>(was.x / was.z * focal - x) + noise(rng) + (own ? 40.0f : 0.0f),
+					stands ? 0.0f : static_cast<float>(was.y / was.z * focal - y) + noise(rng) };
+			}
+			return s;
+		};
+		const auto across = [](double fov) { return 2.0 * std::atan(std::tan(fov * 0.5) * 16.0 / 9.0) * 57.29578; };
+		// How far off a frame's outer part is that is turned by half of what the view turned: against where the scene is seen from there. In the middle half
+		// of the width it isn't looked at
+		const auto off = [&](const Turn& by, double focal, double yaw, double down, double yawTo, double downTo, double real) {
+			double sum = 0.0;
+			int n = 0;
+			for (double y = -500.0; y <= 500.0; y += 100.0)
+				for (double x = -940.0; x <= 940.0; x += 94.0)
+				{
+					if (std::fabs(x) < 480.0)
+						continue;
+					const Axis to = pitched(yawed(yawed(pitched({ x, y, real }, downTo), yawTo), -yaw), -down);
+					const Place is = Turned({ x, y }, by, focal);
+					sum += std::hypot(is.x - to.x / to.z * real, is.y - to.y / to.z * real);
+					++n;
+				}
+			return sum / n;
+		};
+		for (const double wide : { 60.0, 75.0, 90.0, 105.0, 120.0 })
+			for (const double degrees : { 0.0, 10.0, 25.0, 45.0, 60.0, -30.0 })
+			{
+				const double focal = 960.0 / std::tan(wide * 0.5 / 57.29578);
+				Lens lens;
+				double yaw = 0.0, down = degrees / 57.29578, worst = 0.0;
+				int found = 0, before = 0, late = 0;
+				for (int n = 0; n < 60; ++n)
+				{
+					const double by = 0.012 * (1.0 + n % 7 / 3.0) * (n / 20 % 2 ? -1.0 : 1.0), dips = 0.002 * std::sin(n * 0.3);
+					const auto s = picture(focal, yaw, down, yaw + by, down + dips, {});
+					const Turn t = lens.Observe(s, s.size(), 1080.0, 0.0);
+					before += TurnOf(s, s.size(), Focal(1080.0, kUsualFov)).right != 0.0;
+					yaw += by;
+					down += dips;
+					late += !lens.Known();
+					if (n < 30)
+						continue;
+					found += t.known;
+					worst = (std::max)(worst, std::fabs(lens.OfHand(t).right / by - 1.0));
+				}
+				CHECK(found == 30 && late <= 20 && worst < 0.02);
+				CHECK(std::fabs(across(lens.Fov()) - wide) < 1.0 && std::fabs(lens.Down() - down) < 0.01 && lens.Leans() && lens.Settled());
+				// A frame that is turned by the hand: as the view would
+				const Turn hand{ 0.05, 0.01, true }, usual = hand;
+				const double is = off(lens.OfView(hand, {}, 1.0), lens.Away(1080.0), yaw, down, yaw + hand.right, down + hand.down, focal),
+					was = off(usual, Focal(1080.0, kUsualFov), yaw, down, yaw + hand.right, down + hand.down, focal);
+				CHECK(is < 1.5);
+				if (print)
+					std::printf("%3.0f degrees across, looks down %3.0f: seen as %5.1f and %5.1f after %2d pictures, a turn is found in %2d of 30, by the usual view in %2d of 60, a frame's outer part is %4.1f pixels off, by the usual view %5.1f\n",
+						wide, down * 57.29578, across(lens.Fov()), lens.Down() * 57.29578, late, found, before, is, was);
+			}
+		// Turned by nothing it stays, and what the camera's axes do is taken apart as it was put together
+		const Turn put = Lens::About(0.7, { 0.1, -0.03, true });
+		CHECK(std::fabs(Lens::About(0.7, { 0.0, 0.0, true }).right) + std::fabs(Lens::About(0.7, { 0.0, 0.0, true }).over) < 1e-12 && std::fabs(Lens::About(0.0, { 0.1, -0.03, true }).down + 0.03) < 1e-12);
+		CHECK(put.over > 0.05 && put.right > 0.07 && put.right < 0.08);
+
+		// The game says how wide it is. That is taken where it is seen as well, and not where it's plainly another one
+		for (const double says : { 1.0, 1.7 })
+		{
+			const double focal = Focal(1080.0, 1.0);
+			Lens lens;
+			double yaw = 0.0;
+			for (int n = 0; n < 40; ++n)
+			{
+				const auto s = picture(focal, yaw, 0.2, yaw + 0.02, 0.2, {});
+				lens.Observe(s, s.size(), 1080.0, says);
+				CHECK(lens.Settled());
+				yaw += 0.02;
+			}
+			CHECK(says == 1.0 ? lens.Fov() == 1.0 || std::fabs(lens.Fov() - 1.0) < 1e-9 : std::fabs(lens.Fov() - 1.0) < 0.02);
+		}
+		// Aiming down the sights and back. And the hero runs, 5 m a second: what is near goes past, and a turn is still seen
+		{
+			Lens lens;
+			double yaw = 0.0;
+			for (int n = 0; n < 160; ++n)
+			{
+				const double fov = n < 40 || n >= 100 ? 1.03 : 0.5, by = fov * 0.02;
+				const auto s = picture(Focal(1080.0, fov), yaw, 0.1, yaw + by, 0.1, {});
+				lens.Observe(s, s.size(), 1080.0, 0.0);
+				yaw += by;
+				if ((n > 60 && n < 100) || n > 120)
+					CHECK(std::fabs(lens.Fov() / fov - 1.0) < 0.03);
+			}
+			int found = 0, before = 0;
+			double wrong = 0.0;
+			for (int n = 0; n < 60; ++n)
+			{
+				const auto s = picture(Focal(1080.0, 1.03), yaw, 0.0, yaw + 0.02, 0.0, { std::sin(yaw) * 0.083, 0.0, std::cos(yaw) * 0.083 });
+				const Turn t = lens.Observe(s, s.size(), 1080.0, 0.0);
+				yaw += 0.02;
+				found += t.right != 0.0;
+				wrong += t.right != 0.0 ? std::fabs(lens.OfHand(t).right / 0.02 - 1.0) : 0.0;
+				before += TurnOf(s, s.size(), Focal(1080.0, 1.03)).right != 0.0;
+			}
+			if (print)
+				std::printf("a hero who runs: a turn is found in %d of 60 pictures, %.1f %% off, without the second look in %d\n", found, wrong / (std::max)(found, 1) * 100.0, before);
+			CHECK(found >= 30 && wrong / (std::max)(found, 1) < 0.06 && std::fabs(lens.Fov() / 1.03 - 1.0) < 0.05);
+			// Who runs and doesn't turn doesn't turn
+			for (const Axis where : { Axis{ 0.0, 0.0, 0.083 }, Axis{ 0.083, 0.0, 0.0 } })
+			{
+				const auto s = picture(Focal(1080.0, 1.03), 0.0, 0.0, 0.0, 0.0, where);
+				CHECK(!lens.Observe(s, s.size(), 1080.0, 0.0).known);
+			}
+		}
+	}
+
+	// The dark rim of a picture is the picture's and not the scene's: how dark it is, by what places lose on their way outwards. The scene's light differs from
+	// place to place, and each reading is some percent off. A quarter of the picture stands still
+	{
+		const double focal = Focal(1080.0, 1.03);
+		const auto rim = [](int kind, double x, double y) {
+			const double r = (x * x + y * y) / (960.0 * 960.0 + 540.0 * 540.0), e = std::clamp((std::sqrt(r) - 0.45) / 0.65, 0.0, 1.0);
+			return kind == 0 ? 1.0 : kind == 1 ? 1.0 - 0.35 * r : 1.0 - 0.7 * e * e * (3.0 - 2.0 * e);
+		};
+		for (const int kind : { 0, 1, 2 })
+			for (const bool brightens : { false, true }) // and the game's exposure with it
+			{
+				std::mt19937 rng(17);
+				std::normal_distribution<double> noise(0.0, 0.06);
+				Rim found;
+				double yaw = 0.0;
+				int after = 0;
+				for (int n = 0; n < 400; ++n)
+				{
+					const double by = 0.02 * std::sin(n * 0.05) + 0.004;
+					const Turn turn = Lens::About(0.2, { by, 0.003 * std::sin(n * 0.11), true });
+					std::array<MotionSample, 576> s{};
+					std::array<Light, 576> light{};
+					for (size_t i = 0u; i < s.size(); ++i)
+					{
+						const double x = (static_cast<double>(i % 32u) + 0.5) * 60.0 - 960.0, y = (static_cast<double>(i / 32u) + 0.5) * 60.0 - 540.0;
+						const Place was = Turned({ x, y }, turn, focal);
+						const bool stands = i % 4u == 1u;
+						s[i] = { static_cast<float>(x), static_cast<float>(y), stands ? 0.0f : static_cast<float>(was.x - x), stands ? 0.0f : static_cast<float>(was.y - y) };
+						const double scene = 0.3 + 0.2 * std::sin((std::atan(x / focal) + yaw) * 9.0) + 0.05 * std::sin(y / 70.0);
+						light[i] = { static_cast<float>(scene * rim(kind, x, y) * std::exp(noise(rng)) * (brightens ? 1.03 : 1.0)), static_cast<float>(scene * (stands ? rim(kind, x, y) : rim(kind, was.x, was.y)) * std::exp(noise(rng))) };
+					}
+					yaw += by;
+					found.Observe(s, light, turn, 1920.0, 1080.0, focal);
+					after += found.First() == 0.0 && found.Second() == 0.0;
+				}
+				// A frame that is turned by 40 pixels, in the outer third of its width
+				double before = 0.0, left = 0.0;
+				int places = 0;
+				for (double y = -480.0; y <= 480.0; y += 80.0)
+					for (double x = 640.0; x <= 900.0; x += 20.0)
+					{
+						const auto took = [&](double px) { const double r = (px * px + y * y) / (960.0 * 960.0 + 540.0 * 540.0); return (found.First() + found.Second() * r) * r; };
+						const double is = rim(kind, x + 40.0, y) / rim(kind, x, y);
+						before += std::fabs(is - 1.0);
+						left += std::fabs(is * std::exp(took(x + 40.0) - took(x)) - 1.0);
+						++places;
+					}
+				if (print)
+					std::printf("a dark rim, kind %d%s: seen after %3d pictures, %.0f %% in the corners. A frame turned by 40 pixels has %.1f %% too little light at its side, %.1f %% with it\n", kind, brightens ? ", brightens" : "",
+						after, found.Corner() * 100.0, before / places * 100.0, left / places * 100.0);
+				CHECK(kind == 0 ? after == 400 : after < 200 && left < before * 0.4);
+			}
+	}
+
 	// What the pictures before and behind a frame have beyond its edges
 	{
 		const double focal = Focal(1080.0, 1.03);
@@ -729,7 +913,7 @@ int main(int argc, char**)
 				// Where the camera before saw what the one now has in its middle: that place of its picture is what a frame's middle is taken from
 				const double ahead[3] = { b[2], b[6], b[10] };
 				const auto along = [&](int axis) { return ahead[0] * a[axis] + ahead[1] * a[4 + axis] + ahead[2] * a[8 + axis]; };
-				const Place from = Turned({ 0.0, 0.0 }, t.right, t.down, 900.0);
+				const Place from = Turned({ 0.0, 0.0 }, t, 900.0); // t.over is part of it: a camera that looks up or down goes over as it turns
 				CHECK(t.known && std::fabs(from.x - along(0) / along(2) * 900.0) < 0.01 && std::fabs(from.y + along(1) / along(2) * 900.0) < 0.01);
 				CHECK(std::fabs(t.right - by) < 0.002 && std::fabs(t.down - by * 0.5) < 0.002);
 			}

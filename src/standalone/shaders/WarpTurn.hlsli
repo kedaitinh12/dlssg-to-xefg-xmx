@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Where the place p of a picture, from its middle, is for a view that is turned: Turned() in src/warp/WarpPolicy.h.
-// turn: the sine and cosine to the right, then down
+// turn: the sines to the right, down and over. None of them goes as far as a quarter of a circle
 float2 Turned(float2 p, float4 turn, float focal)
 {
-    const float z = turn.w * focal - turn.z * p.y, y = turn.z * focal + turn.w * p.y;
-    const float x = turn.y * p.x + turn.x * z, ahead = turn.y * z - turn.x * p.x;
-    return ahead > focal * 0.05 ? float2(x, y) * (focal / ahead) : p;
+    const float3 c = sqrt(saturate(1.0 - turn.xyz * turn.xyz));
+    const float z = c.y * focal - turn.y * p.y, y = turn.y * focal + c.y * p.y;
+    const float x = c.x * p.x + turn.x * z, ahead = c.x * z - turn.x * p.x;
+    return ahead > focal * 0.05 ? float2(c.z * x - turn.z * y, turn.z * x + c.z * y) * (focal / ahead) : p;
 }
 
 // How much of what is at a depth is held for being near: half of it at the limit, none 15 % behind it. nearer: Nearer in src/warp/WarpPolicy.h

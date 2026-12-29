@@ -48,7 +48,6 @@ constexpr uint32_t kLists = 8u;
 constexpr uint32_t kCopyViews = 5u, kTakeViews = 9u + kCopyViews, kHoldViews = 5u, kDrawViews = 5u;
 constexpr uint32_t kListViews = 2u * kHoldViews + kDrawViews;
 constexpr uint32_t kViews = Pairs::kKept * kTakeViews + kLists * kListViews;
-constexpr double kUsualFov = 1.03; // as in src/standalone/Warp.cpp
 
 int64_t Now() noexcept
 {
@@ -72,14 +71,6 @@ const char* Resting(HWND window) noexcept
 		return "Paused while there is a cursor";
 	const HWND front = GetForegroundWindow();
 	return front != nullptr && GetAncestor(front, GA_ROOT) == GetAncestor(window, GA_ROOT) ? nullptr : "Paused, another window has the mouse";
-}
-
-void Turning(const Turn& t, float out[4]) noexcept
-{
-	out[0] = static_cast<float>(std::sin(t.right));
-	out[1] = static_cast<float>(std::cos(t.right));
-	out[2] = static_cast<float>(std::sin(t.down));
-	out[3] = static_cast<float>(std::cos(t.down));
 }
 
 // A texture that is sRGB can't be seen in another way
@@ -141,7 +132,7 @@ std::filesystem::path Listener()
 double VerticalFov(const float projection[16]) noexcept
 {
 	const float m = projection[5];
-	return projection[15] == 0.0f && std::isfinite(m) && std::fabs(m) > 0.2f && std::fabs(m) < 12.0f ? 2.0 * std::atan(1.0 / std::fabs(m)) : kUsualFov;
+	return projection[15] == 0.0f && std::isfinite(m) && std::fabs(m) > 0.2f && std::fabs(m) < 12.0f ? 2.0 * std::atan(1.0 / std::fabs(m)) : 0.0; // it doesn't say
 }
 
 class HostWarp
@@ -218,6 +209,8 @@ private:
 	Fade fade;
 	Figure figure;
 	Turn last;
+	Lens lens;
+	Rim rim;
 	double focal = 0.0;
 	uint64_t observed = 0u, certain = 0u; // the newest pair that look has, and the one whose interface is in `wide`
 	uint32_t doubt = 0u;                  // pictures for which what the game says of its interface isn't believed
@@ -389,7 +382,7 @@ bool HostWarp::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT f) n
 		if (SUCCEEDED(hr))
 			hr = MakeResource(d, xemfg_standalone::TextureDesc(tw, th, tf, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_NONE, at, out);
 	};
-	constexpr uint64_t bytes = kPlaces * 4u * sizeof(float);
+	constexpr uint64_t bytes = kPlaces * 2u * 4u * sizeof(float);
 	for (Kept& k : kept)
 	{
 		texture(mapWidth, mapHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, kRead, k.motion);
@@ -512,7 +505,7 @@ bool HostWarp::Take(ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& 
 	D3D12_UNORDERED_ACCESS_VIEW_DESC u{};
 	u.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
 	u.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-	u.Buffer.NumElements = kPlaces;
+	u.Buffer.NumElements = kPlaces * 2u;
 	device->CreateUnorderedAccessView(k.grid.Get(), nullptr, &u, Cpu(views + 8u));
 
 	struct Constants
@@ -541,7 +534,7 @@ bool HostWarp::Take(ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& 
 	b[0] = Transition(k.motion.Get(), kWrite, kRead);
 	b[1] = Transition(k.grid.Get(), kWrite, kFrom);
 	list->ResourceBarrier(2u, b);
-	list->CopyBufferRegion(k.places.Get(), 0u, k.grid.Get(), 0u, kPlaces * 4u * sizeof(float));
+	list->CopyBufferRegion(k.places.Get(), 0u, k.grid.Get(), 0u, kPlaces * 2u * 4u * sizeof(float));
 	b[0] = Transition(k.grid.Get(), kFrom, kCommon);
 	list->ResourceBarrier(1u, b);
 
@@ -578,8 +571,8 @@ void HostWarp::Observe(const Pair& p, const Turn& turn) noexcept
 	observed = p.id;
 	if (p.before == 0 || p.before >= p.at)
 		look.Break();
-	else
-		look.Observe(p.before, p.at, turn);
+	else if (lens.Settled())
+		look.Observe(p.before, p.at, lens.OfHand(turn));
 }
 
 // How the view turned, from the motion that the graphics card is through with
@@ -588,11 +581,12 @@ void HostWarp::Read(Pair& p) noexcept
 	p.read = true;
 	Kept& k = kept[pairs.Slot(p)];
 	const float* data = nullptr;
-	const D3D12_RANGE all{ 0u, kPlaces * 4u * sizeof(float) }, nothing{};
+	const D3D12_RANGE all{ 0u, kPlaces * 2u * 4u * sizeof(float) }, nothing{};
 	if (FAILED(k.places->Map(0u, &all, reinterpret_cast<void**>(const_cast<float**>(&data)))) || !data)
 		return;
 	std::array<MotionSample, kPlaces> samples{};
 	std::array<float, kPlaces> stands{};
+	std::array<Light, kPlaces> light{};
 	uint32_t covered = 0u;
 	for (uint32_t i = 0u; i < kPlaces; ++i)
 	{
@@ -602,17 +596,20 @@ void HostWarp::Read(Pair& p) noexcept
 			(static_cast<float>(y) + 0.5f) / static_cast<float>(mapHeight) * static_cast<float>(height) - static_cast<float>(height) * 0.5f, data[i * 4u], data[i * 4u + 1u] };
 		covered += data[i * 4u + 2u] > 0.5f && data[i * 4u + 3u] >= 0.0f;
 		stands[i] = data[i * 4u + 3u] > 0.0f ? data[i * 4u + 2u] : -1.0f; // the interface and what is near are known by themselves
+		if (data[i * 4u + 3u] >= 0.0f && (!p.sure || data[i * 4u + 2u] < 0.5f))
+			light[i] = { data[(kPlaces + i) * 4u], data[(kPlaces + i) * 4u + 1u] };
 	}
 	k.places->Unmap(0u, &nothing);
 	if (p.sure && covered * 2u > kPlaces)
 		doubt = 600u; // an interface over more than half of the picture: a menu, or the picture without it has other colors
-	const Turn turn = p.before != 0 ? TurnOf(samples, kPlaces, Focal(height, p.fov)) : Turn{};
+	const Turn turn = p.before != 0 ? lens.Observe(samples, kPlaces, height, p.fov) : Turn{};
 	const bool trusted = p.turn.known && camera.Trusted();
 	camera.Compare(p.turn, turn);
 	if (!trusted)
 		p.turn = turn;
 	Observe(p, p.turn);
-	figure.Learn(samples, stands.data(), p.turn, Focal(height, p.fov));
+	rim.Observe(samples, light, p.turn, width, height, lens.Away(height));
+	figure.Learn(samples, stands.data(), p.turn, lens.Away(height));
 }
 
 // What stands still on the screen. learn: how the view turned to the pair's newer picture is known
@@ -628,7 +625,7 @@ void HostWarp::Hold(ID3D12GraphicsCommandList* list, uint32_t at, Pair& p, bool 
 		std::array<uint32_t, 36u> cells;
 		Nearer nearer; // of a depth beside the motion, which is the standalone's way
 		float sway[2];
-	} c{ { mapWidth, mapHeight }, { static_cast<float>(width), static_cast<float>(height) }, {}, static_cast<float>(Focal(height, p.fov)), learn ? 1u : 0u, fresh ? 1u : 0u, p.nearby ? 1u : 0u, figure.Packed(), {},
+	} c{ { mapWidth, mapHeight }, { static_cast<float>(width), static_cast<float>(height) }, {}, static_cast<float>(lens.Away(height)), learn ? 1u : 0u, fresh ? 1u : 0u, p.nearby ? 1u : 0u, figure.Packed(), {},
 		{ static_cast<float>(figure.Sway().x), static_cast<float>(figure.Sway().y) } };
 	static_assert(sizeof(Constants) == 208u);
 	Turning(learn ? p.turn : Turn{}, c.turn);
@@ -657,7 +654,9 @@ void HostWarp::Hold(ID3D12GraphicsCommandList* list, uint32_t at, Pair& p, bool 
 void HostWarp::Draw(ID3D12GraphicsCommandList* list, uint32_t at, ID3D12Resource* buffer, const Pair& p, const Pair* older, double share) noexcept
 {
 	const auto has = [&](const Pair& pair) { return kept[pairs.Slot(pair)].bare ? 2 : 1; };
-	const PictureConstants c = ConstantsOf(width, height, focal, last, p.turn, share, has(p), older ? has(*older) : 0);
+	PictureConstants c = ConstantsOf(width, height, focal, last, p.turn, share, has(p), older ? has(*older) : 0);
+	c.rim[0] = static_cast<float>(rim.First());
+	c.rim[1] = static_cast<float>(rim.Second());
 	Picture(buffer, at);
 	device->CreateShaderResourceView(wide.Get(), nullptr, Cpu(at + 1u));
 	Picture(kept[pairs.Slot(p)].picture.Get(), at + 2u);
@@ -731,20 +730,21 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 	if (part > 0.0 && frame.pair)
 	{
 		const Pair& p = *frame.pair;
-		focal = Focal(height, p.fov);
+		focal = lens.Away(height);
 		WarpLimits limits;
 		limits.strength = part;
 		const Turn missing = observed == p.id ? look.Missing(frame.share, now) : look.Ahead(p.before, p.at, frame.share, now);
 		limits.most = MostOf(missing, Plugin::options.hostWarpMost.load(std::memory_order_relaxed), width, height, focal);
-		last = Limited(missing, limits);
+		last = lens.OfView(Limited(missing, limits), p.turn, frame.share);
 	}
 	state.store(heard ? (!known ? "Move the mouse or the right stick in the game: it is being found out how the view follows it" : resting ? resting : look.ByStick() ? "The frames are turned with the right stick" : "The frames are turned with the mouse") :
 		deaf.load(std::memory_order_acquire) || (hears && mouse.Error() != 0u) ? "The mouse can't be followed: XeMFG-Host.exe has to be beside this dll or in the folder \"standalone\"" : "Starting", std::memory_order_release);
 	if (known && !told)
 	{
 		told = true;
-		Log::Info("frame_warp \"state\":\"knows\",\"by\":\"{}\",\"mouse_age_ms\":{:.1f},\"glide_ms\":{:.0f},\"per_count\":{:.6f},\"camera\":{},\"every_report\":{}", look.ByStick() ? "stick" : "mouse",
-			look.AgeSeconds() * 1000.0, look.GlideSeconds() * 1000.0, look.PerCount(), camera.Trusted(), !mouse.InSums());
+		Log::Info("frame_warp \"state\":\"knows\",\"by\":\"{}\",\"mouse_age_ms\":{:.1f},\"glide_ms\":{:.0f},\"per_count\":{:.6f},\"camera\":{},\"every_report\":{},\"fov\":{:.1f},\"told\":{},\"seen\":{},\"down\":{:.0f}", look.ByStick() ? "stick" : "mouse",
+			look.AgeSeconds() * 1000.0, look.GlideSeconds() * 1000.0, look.PerCount(), camera.Trusted(), !mouse.InSums(),
+			lens.Fov() * 180.0 / 3.14159265, frame.pair && frame.pair->fov > 0.0, lens.Known(), lens.Down() * 180.0 / 3.14159265);
 	}
 
 	const bool draws = last.known && std::hypot(last.right, last.down) * focal >= 0.02;

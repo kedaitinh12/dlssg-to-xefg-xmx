@@ -1962,7 +1962,7 @@ namespace
 			HelpMarker("Off by default. For games that give no picture without their HUD: a panel of a menu that slides in is torn in\n"
 					   "generated frames otherwise, as the game's motion vectors know nothing of it. This finds solid panels that slide and\n"
 					   "moves them as a whole, if they go by whole pixels, up to 40 in a frame. Panels that the scene shows through, or\n"
-					   "that fade or grow, stay as they are without it. A thin crosshair can come out worse while a panel slides fast.\n"
+					   "that fade or grow, stay as they are without it. A thin crosshair that stays meanwhile is drawn from the real frames.\n"
 					   "Not needed, and not used, where Cleaner UI goes by the game's picture without HUD: that moves them already.\n"
 					   "It costs GPU time per real frame, more in fast scenes. How much wasn't measured on a graphics card yet.");
 
@@ -2291,7 +2291,7 @@ namespace
 			}
 			HelpMarker("For games with DLSS Ray Reconstruction: AMD's FSR Ray Regeneration takes the noise out, then FSR upscales.\n"
 					   "Needs amd_fidelityfx_denoiser_dx12.dll and amd_fidelityfx_upscaler_dx12.dll from AMD's FidelityFX SDK, beside\n"
-					   "this mod or OptiScaler. They aren't in the package. AMD offers the denoiser for the RX 9000 series only.\n"
+					   "this mod or OptiScaler. The full package has them. AMD offers the denoiser for the RX 9000 series only.\n"
 					   "Turn ray reconstruction on in the game as well. (new, never run on such a card)");
 			if (rayReconstructionOffered)
 			{
@@ -2351,7 +2351,7 @@ namespace
 			HelpMarker("For games with DLSS Ray Reconstruction: OpenRR runs NVIDIA's own network on the Radeon. It does the upscaling too.\n"
 					   "Needs OpenNrRrRuntime.dll and the folder opennr-rr from OpenRR's release, beside this mod or OptiScaler, and an\n"
 					   "nvngx_dlssd.dll that it takes (310.7.128, 310.9.0, 310.9.1 or 310.9.16), the game's own or one beside the mod.\n"
-					   "They aren't in the package. The first start makes the network ready for the graphics card, which can take a while.\n"
+					   "The full package has the first two. The first start makes the network ready for the graphics card, which can take a while.\n"
 					   "Then pick OpenRR (dlssg-to-xefg) in OptiScaler. (new, never run on such a card)");
 			if (openRrOffered)
 			{
