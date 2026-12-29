@@ -390,24 +390,25 @@ int main(int argc, char** argv)
 	constexpr int kMoments = 25;
 	std::vector<std::array<double, kMoments>> moments(frames);
 	// Two cuts in that part, and a flash of light before it, which is none
-	const auto moment = [&](uint32_t k) { return k + (!cuts || k < before + 3u ? 0.0 : k < before + 6u ? 500.0 : 1050.0); };
+	const auto look = [&](uint32_t k) { return !cuts || k < before + 3u ? 0 : k < before + 6u ? 1 : 2; };
 	for (uint32_t k = 0; k <= before + kPairs; ++k)
 	{
 		scene.light = cuts && k + 4u == before ? 1.6f : 1.0f;
-		show(moment(k), k == 0u);
+		scene.look = look(k);
+		show(k, k == 0u);
 		if (k <= before) continue;
-		const bool cut = moment(k) != moment(k - 1u) + 1.0;
+		const bool cut = look(k) != look(k - 1u);
 		for (uint32_t i = 0; i < frames; ++i)
 		{
-			const double t = cut ? moment(k) : moment(k - 1u) + (i + 1.0) / (frames + 1.0); // there's nothing between two scenes
+			const double t = cut ? k : k - 1.0 + (i + 1.0) / (frames + 1.0); // there's nothing between two scenes
 			const auto got = gpu.Read(outputs[i]);
 			const auto real = Picture(scene, t, eight, true);
 			std::vector<uint32_t> bare, next, bareNext;
 			if (parts)
 			{
 				bare = Picture(scene, t, eight, false);
-				next = Picture(scene, moment(k), eight, true);
-				bareNext = Picture(scene, moment(k), eight, false);
+				next = Picture(scene, k, eight, true);
+				bareNext = Picture(scene, k, eight, false);
 			}
 			all.insert(all.end(), got.begin(), got.end());
 			for (int m = 0; m < kMoments; ++m)
