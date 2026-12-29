@@ -1,0 +1,27 @@
+name: Half once
+on:
+  push:
+    branches: [trial/half-inputs]
+permissions:
+  contents: read
+jobs:
+  half:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        run: |
+          $dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter dxc.exe | Where-Object FullName -match "\\x64\\" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          & $dxc --version
+          New-Item -ItemType Directory out | Out-Null
+          & $dxc -T cs_6_0 -E main -O3 -Qstrip_debug -Fo out\HalfInputs.dxil src\MfgPort\HalfInputs.hlsl
+          if ($LASTEXITCODE) { throw "HalfInputs" }
+          & $dxc -T cs_6_0 -E main -O3 -Qstrip_debug -DUINT=1 -Fo out\HalfInputsUint.dxil src\MfgPort\HalfInputs.hlsl
+          if ($LASTEXITCODE) { throw "HalfInputsUint" }
+          & $dxc -dumpbin out\HalfInputs.dxil | Select-Object -First 60
+      - uses: actions/upload-artifact@v6
+        with:
+          name: half
+          path: out
+          if-no-files-found: error

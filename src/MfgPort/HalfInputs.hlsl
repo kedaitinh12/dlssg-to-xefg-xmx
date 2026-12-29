@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Ported from upstream dlssg-to-xefg (https://github.com/Michau/dlssg-to-xefg, GPL-3.0), see NOTICE.md.
+// Ported from upstream dlssg-to-xefg (https://github.com/FakeMichau/dlssg-to-xefg, GPL-3.0), see NOTICE.md.
 // Depth and motion vectors at half the output's size per axis, from ones between that and the output's size, the way a
 // game with an upscaler hands them to XeFG: one pixel of each block, with its motion vector, never a mix of two.
 //
@@ -65,10 +65,38 @@ float Distance(uint2 pixel)
 	return inverted ? -depth : depth;
 }
 
+// The farthest pixel of the group's blocks and of the ones next to them: each depth is read about 6 times instead of 36, and the result is the same
+// (xefg-FakeMichau-tuned-by-Valarck, v21)
+static const int Side = 10;
+groupshared float fars[Side * Side];
+
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID)
+void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index : SV_GroupIndex)
 {
+	[unroll] for (uint i = 0; i < 2; i++)
+	{
+		const uint at = index + 64 * i;
+
+		[branch] if (at < uint(Side * Side))
+		{
+			const int2 block = int2(group.xy) * 8 - 1 + int2(at % Side, at / Side);
+			float blockFar = 3.4e38; // none there
+
+			[branch] if (all(block >= 0) && all(uint2(block) < blocks))
+			{
+				blockFar = Distance(Pixel(block, 0));
+
+				[unroll] for (uint j = 1; j < 4; j++)
+					blockFar = max(blockFar, Distance(Pixel(block, j)));
+			}
+
+			fars[at] = blockFar;
+		}
+	}
+
+	GroupMemoryBarrierWithGroupSync();
+
 	if (any(id.xy >= blocks))
 		return;
 
@@ -99,21 +127,12 @@ void main(uint3 id : SV_DispatchThreadID)
 	{
 		const float middle = (near + far) * 0.5;
 
-		for (uint n = 0; n < 9 && all(pick == nearest); n++)
-		{
-			const int2 block = int2(id.xy) + int2(n % 3, n / 3) - 1;
+		const uint at = Side * (local.y + 1) + local.x + 1;
+		const float least = min(min(min(fars[at - Side - 1], fars[at - Side]), min(fars[at - Side + 1], fars[at - 1])),
+			min(min(fars[at + 1], fars[at + Side - 1]), min(fars[at + Side], fars[at + Side + 1])));
 
-			if (n == 4 || block.x < 0 || block.y < 0 || uint(block.x) >= blocks.x || uint(block.y) >= blocks.y)
-				continue;
-
-			float blockFar = Distance(Pixel(block, 0));
-
-			for (uint j = 1; j < 4; j++)
-				blockFar = max(blockFar, Distance(Pixel(block, j)));
-
-			if (blockFar < middle)
-				pick = farthest;
-		}
+		if (least < middle)
+			pick = farthest;
 	}
 
 	halfDepths[id.xy] = Depth(pick + depthBase);
