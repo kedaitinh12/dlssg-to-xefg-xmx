@@ -49,7 +49,7 @@ public:
         uint32_t passCount = 0;
         std::array<DispatchT, 7> passes{};
         uint32_t composeCount = 0;
-        std::array<DispatchT, 3> compositions{};
+        std::array<DispatchT, 5> compositions{};
         BarrierT between{}; // before each pass after the first, and before the compositions
     };
 

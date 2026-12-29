@@ -1,6 +1,6 @@
 // "Cleaner UI": the tiles of 16 x 16 pixels that each pass goes through, so that none does anything where there's nothing for it. A list
-// for each: the compositions of a generated frame, without interface, by the mask and by the layer (DeltaHudTiles.comp), and
-// DeltaHudLayer.comp, once per pair (DeltaHudNear.comp). The includer declares pc with limit, the output's size, and Lists: a buffer of
+// for each: the compositions of a generated frame, without interface, by the mask, by the layer, and with what the game
+// draws in both images, next to interface or without any (DeltaHudTiles.comp), and DeltaHudLayer.comp, once per pair (DeltaHudNear.comp). The includer declares pc with limit, the output's size, and Lists: a buffer of
 // uints with, for each list, what an indirect dispatch takes, as rows of groups since there can be more than 65535 tiles, and how many
 // tiles it has. The dll leaves them at Row, 0, 1, 0 before they are written. Then the tiles of each list in turn, x | y << 16, and last a
 // uint for every tile: the stamp of the last pair whose mask (DeltaHud.comp) had anything in it, and two rows more that nobody writes. Then
@@ -13,8 +13,8 @@
 // be in between of them (DeltaHudTiles.comp). Then how much of the scene shows through, three uints for each tile,
 // twice. And last the stamp of the last pair that had something that only an interface can be (DeltaHud.comp), or 0: anywhere, and near each
 // square of 4 x 4 tiles
-const uint PlainTiles = 0u, MaskTiles = 1u, LayerTiles = 2u, TrialTiles = 3u;
-const uint Row = 64u, Header = 16u;
+const uint PlainTiles = 0u, MaskTiles = 1u, LayerTiles = 2u, TrialTiles = 3u, DrawnTiles = 4u, MarkTiles = 5u, ListsAll = 6u;
+const uint Row = 64u, Header = 4u * ListsAll;
 const uint Seen = 512u, Held = 256u; // with a tile's stamp: interface over what moves, and remembered over what doesn't
 // With a tile. Hold: in TrialTiles, that nothing of it changes, and in LayerTiles, that a light goes over it. Moves: that the interface
 // itself moves there, as a map that scrolls. In the composition with BARE, Hold: that only one of the two frames has interface
@@ -25,11 +25,12 @@ const uint Hold = 0x80000000u, Moves = 0x8000u, Blurs = 0x4000u;
 #define BareSways ((pc.unused[0].y & 1u) != 0u) // whether DeltaHudSway.comp goes after DeltaHudBare.comp: TrialTiles are for it
 #define BareCounts ((pc.unused[0].y & 2u) != 0u) // the first generated frame of the pair: DeltaHudTiles.comp counts what goes with the scene
 #define BareKnown ((pc.unused[0].y & 4u) != 0u) // the image is known to be of use (DeltaMap::BareWatch)
-#define SwayingAt (tileAt(5u, 2u * tilesOf().x) + 8u + BarePair / 2u)
-#define BareWasOff (tileAt(5u, 2u * tilesOf().x) + 12u)
-#define BareTurn (tileAt(5u, 2u * tilesOf().x) + 13u)
+#define SwayingAt (tileAt(ListsAll + 1u, 2u * tilesOf().x) + 8u + BarePair / 2u)
+#define BareWasOff (tileAt(ListsAll + 1u, 2u * tilesOf().x) + 12u)
+#define BareTurn (tileAt(ListsAll + 1u, 2u * tilesOf().x) + 13u)
 #define BareFits(pair) (lists[pair] * 10u <= lists[(pair) + 1u] * 6u) // most of what moved in a pair is as in its image, by its two counts
 uvec2 tilesOf() { return (pc.limit.xy + 15u) / 16u; }
+const float Drawn = 0.3; // in the tiles' image, for one with some of what the game draws in both
 uint tileAt(uint list, uint place) { const uvec2 all = tilesOf(); return Header + all.x * all.y * list + place; }
 uint meanAt(uint which, ivec2 tile) { const ivec2 all = ivec2(tilesOf()); tile = clamp(tile, ivec2(0), all - 1); return BareTurn + 1u + uint((int(which) * all.y + tile.y) * all.x + tile.x); }
 // How much of what changes in the scene shows through the interface of each tile, for the two pairs by turns (DeltaHudBare.comp). Of its
@@ -42,6 +43,26 @@ Through throughOf(uvec3 t) { const vec2 last = unpackHalf2x16(t.z); return Throu
 ivec2 squaresOf() { return ivec2((tilesOf() + 3u) / 4u); }
 #define ProvenAny throughAt(2u, ivec2(0))
 uint provenAt(ivec2 square) { const ivec2 all = squaresOf(); square = clamp(square, ivec2(0), all - 1); return ProvenAny + 1u + uint(square.y * all.x + square.x); }
+// What the game draws in both images and stays where it is while the scene moves, as the lines of a scope: neither tells it from the scene. How
+// sure it is in each of the 16 squares of 4 x 4 pixels of a tile, two bits for each, and at 3 it is (DeltaHudDrawn.comp)
+uint drawnAt(ivec2 tile) { const ivec2 all = squaresOf(); return ProvenAny + 1u + uint(all.x * all.y + tile.y * int(tilesOf().x) + tile.x); }
+// In how many tiles it was, for the last two pairs by turns, after all of those. In a few it's by chance, and nothing goes by it. While one of
+// them is counted there's the other's, and what goes by them takes the most
+uint drawnCountAt(uint which) { return drawnAt(ivec2(0, int(tilesOf().y))) + which; }
+#define manyDrawn() (max(lists[drawnCountAt(0u)], lists[drawnCountAt(1u)]) * 300u >= tilesOf().x * tilesOf().y)
+bool isDrawn(uint squares) { return (squares & squares >> 1u & 0x55555555u) != 0u; } // any of them at 3
+// Whether any square has some from one place to another, in pixels: it's sure there, or almost, next to a sure one of its tile
+bool drawnIn(vec2 from, vec2 to)
+{
+    const ivec2 all = ivec2(pc.limit.xy) - 1, lo = clamp(ivec2(floor(from)), ivec2(0), all) >> 2, hi = clamp(ivec2(floor(to)), ivec2(0), all) >> 2;
+    for (int y = lo.y >> 2; y <= hi.y >> 2; y++) for (int x = lo.x >> 2; x <= hi.x >> 2; x++)
+    {
+        const uvec2 a = uvec2(max(lo - ivec2(x, y) * 4, ivec2(0))), b = uvec2(3 - min(hi - ivec2(x, y) * 4, ivec2(3)));
+        const uint squares = lists[drawnAt(ivec2(x, y))], row = 0xAAu >> b.x * 2u & 0xAAu << a.x * 2u; // of each square, the bit of 2 and of 3
+        if ((squares & row * 0x01010101u & 0xFFFFFFFFu >> b.y * 8u & 0xFFFFFFFFu << a.y * 8u) != 0u && isDrawn(squares)) return true;
+    }
+    return false;
+}
 // Whether one of those is recent. known: there was a pair before
 const uint Proven = 120u;
 bool isProven(uint had, uint stamp, bool known) { return had != 0u && had < 256u && (had == stamp || known && (stamp + 255u - had) % 255u < Proven); }
@@ -55,7 +76,7 @@ vec3 meanOf(uint mean) { return vec3(mean & 0x3FFu, mean >> 10u & 0x3FFu, mean >
     const uint a = lists[meanAt(which, tile)], b = lists[meanAt(which, tile + ivec2(1, 0))], c = lists[meanAt(which, tile + ivec2(0, 1))], d = lists[meanAt(which, tile + 1)]; \
     return mix(mix(meanOf(a), meanOf(b), f.x), mix(meanOf(c), meanOf(d), f.x), f.y); \
 }
-uint stampAt(ivec2 tile) { return uint(int(tileAt(4u, 0u)) + tile.y * int(tilesOf().x) + tile.x); }
+uint stampAt(ivec2 tile) { return uint(int(tileAt(ListsAll, 0u)) + tile.y * int(tilesOf().x) + tile.x); }
 #ifdef WRITES
 void addTile(uint list, uvec2 tile, uint flags)
 {

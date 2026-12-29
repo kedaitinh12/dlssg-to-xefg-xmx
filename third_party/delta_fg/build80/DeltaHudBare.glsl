@@ -4,8 +4,14 @@
 // XeFG, and so is the one that moves but with SWAY, which puts it where it is in between, for it to go at the rate of the generated
 // frames. The includer declares what DeltaCompositionQuads.comp does
 // MADE: by the images that DeltaHudMade.comp makes where the game gives none. How much is known of the scene is in their alphas
+// DRAWN: with what the game draws in both images (DeltaHudDrawn.comp). MARKS: with only that and no interface, where both images are the same
+#ifdef MARKS
+#define bareA warpA
+#define bareB warpB
+#else
 layout(set = 0, binding = 3) uniform texture2D bareA;
 layout(set = 0, binding = 4) uniform texture2D bareB;
+#endif
 #include "DeltaHudApart.glsl"
 #define LINEAR(from, to, x) clamp(((x) - (from)) * (1.0 / ((to) - (from))), 0.0, 1.0)
 float most(vec3 v) { return max(max(v.x, v.y), v.z); }
@@ -129,6 +135,32 @@ vec3 stillOver(vec3 stillA, vec3 hereA, bool hasA, vec3 stillB, vec3 hereB, bool
     return mix(stays ? changes : own, still, alone && !(hasA && hasB) ? 0.0 : same);
 }
 
+#ifdef DRAWN
+// Of what the game draws in both images and stays in its place, instead of the scene: the other frame has the same there
+vec2 place; // the pixel's
+uint marks = 0u; // where the four pixels of a group have some or are next to it, as the rim of a line may be in the next square: a bit for each warp, and here
+// Whether there's any in a square of 4 x 4 pixels around some places. In two reads, as they are close to each other: at their first and last
+// corners, whose tiles have the other two but where four tiles meet
+bool drawnAround(vec2 first, vec2 last)
+{
+    const ivec2 most = ivec2(pc.limit.xy) - 1, a = clamp(ivec2(first - 1.0), ivec2(0), most), b = clamp(ivec2(last + 1.0), ivec2(0), most);
+    const uint from = lists[drawnAt(a >> 4)], to = lists[drawnAt(b >> 4)];
+#define SQUARE(x, y) (2u << uint(((y) >> 2 & 3) * 8 + ((x) >> 2 & 3) * 2))
+    const uint others = SQUARE(b.x, a.y) | SQUARE(a.x, b.y);
+    const bvec2 same = equal(a >> 4, b >> 4);
+    const uint one = SQUARE(a.x, a.y) | (all(same) ? others : same.x ? SQUARE(b.x, a.y) : same.y ? SQUARE(a.x, b.y) : 0u);
+    const uint other = SQUARE(b.x, b.y) | (all(same) ? 0u : same.x ? SQUARE(a.x, b.y) : same.y ? SQUARE(b.x, a.y) : 0u);
+    return (from & one) != 0u && isDrawn(from) || (to & other) != 0u && isDrawn(to);
+}
+// How much of what a warp found is the scene. scene: what the other warp found
+float knownOf(uint warp, vec2 at, vec3 seen, texture2D other, vec3 scene)
+{
+    const vec2 p = at * vec2(pc.limit.xy);
+    if ((marks >> warp & 1u) == 0u || !drawnAround(p, p)) return 1.0;
+    const float moved = most(abs(seen - scene));
+    return moved < 0.01 ? 1.0 : 0.5 + 0.5 * LINEAR(0.3, 0.8, most(abs(seen - textureLod(sampler2D(other, bilinear), at, 0.0).xyz)) / moved);
+}
+#endif
 #ifdef MADE
 // XeFG's weights by whether the scene is known where each warp reads, and how much of the pixel's isn't
 float byKnown(inout float w[5], vec4 has)
@@ -174,23 +206,76 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     const vec4 othersA = textureLod(sampler2D(bareA, bilinear), flow.xy, 0.0), othersB = textureLod(sampler2D(bareB, bilinear), flow.zw, 0.0);
     const vec3 sceneA = scenesA.xyz, sceneB = scenesB.xyz, otherA = othersA.xyz, otherB = othersB.xyz;
     const float unknown = byKnown(w, vec4(scenesA.w, scenesB.w, othersA.w, othersB.w));
+#elif defined(MARKS)
+    const vec3 sceneA = seenA, sceneB = seenB, otherA = flowA, otherB = flowB;
 #else
     const vec3 sceneA = textureLod(sampler2D(bareA, bilinear), moved.xy, 0.0).xyz, sceneB = textureLod(sampler2D(bareB, bilinear), moved.zw, 0.0).xyz;
     const vec3 otherA = textureLod(sampler2D(bareA, bilinear), flow.xy, 0.0).xyz, otherB = textureLod(sampler2D(bareB, bilinear), flow.zw, 0.0).xyz;
 #endif
+#ifdef DRAWN
+    // Where one of the warps found some, by the other ones
+    const vec4 known = vec4(knownOf(0u, moved.xy, sceneA, bareB, sceneB), knownOf(1u, moved.zw, sceneB, bareA, sceneA), knownOf(2u, flow.xy, otherA, bareB, otherB), knownOf(3u, flow.zw, otherB, bareA, otherA));
+    const bool some = any(lessThan(known, vec4(0.99))), here = (marks & 16u) != 0u && drawnAround(place, place);
+    // XeFG's weights without them. The other ones may be of something else that is in the way, which XeFG knows: then it's left as it is
+    const vec4 share = vec4(w[1] * w[0], w[1] * (1.0 - w[0]), (1.0 - w[1]) * w[2], (1.0 - w[1]) * (1.0 - w[2])), used = share * clamp((known - 0.5) * 2.0, 0.0, 1.0);
+    const float left = dot(used, vec4(1.0)); float unknown = LINEAR(0.1, 0.05, left);
+#endif
+#ifdef MARKS
+    const bool hasA = false, hasB = false;
+#else
     const bool hasA = apart(stillA, hereA), hasB = apart(stillB, hereB);
-    if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB))) return own;
+#endif
+    if (!(
+#ifdef DRAWN
+        some || here ||
+#endif
+        hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB))) return own;
     // The unmoved frames have a large share under the interface and next to it, because it doesn't move: here only if the scene doesn't either
-    const float unmoved = (1.0 - w[4]) * LINEAR(1.0, 0.5, (most(abs(hereA - hereB)) + 0.004) / (most(abs(sceneA - sceneB)) + 0.004));
-    const vec3 scene = mix(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]), unmoved);
+    const float unmoved =
+#ifdef DRAWN
+        some || here ? 0.0 :
+#endif
+        (1.0 - w[4]) * LINEAR(1.0, 0.5, (most(abs(hereA - hereB)) + 0.004) / (most(abs(sceneA - sceneB)) + 0.004));
+    vec3 scene = mix(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]), unmoved);
+#ifdef DRAWN
+    vec3 fill = own; // what is next to it where XeFG's warp of the most weight found it, for a thin line
+    [[branch]] if (some)
+    {
+        const bool first = max(share.x, share.z) > max(share.y, share.w);
+        const vec2 at = first ? (share.x > share.z ? moved.xy : flow.xy) : (share.y > share.w ? moved.zw : flow.zw);
+        vec3 lo = vec3(1e9), hi = vec3(-1e9), sum = vec3(0.0);
+        [[unroll]] for (int i = 0; i < 4; i++)
+        {
+            const vec2 beside = at + (vec2(i & 1, i >> 1) * 6.0 - 3.0) * pc.size.zw;
+            const vec3 color = first ? textureLod(sampler2D(bareA, bilinear), beside, 0.0).xyz : textureLod(sampler2D(bareB, bilinear), beside, 0.0).xyz;
+            sum += color; lo = min(lo, color); hi = max(hi, color);
+        }
+        fill = 0.5 * (sum - lo - hi); // without the farthest ones, as the line itself
+    }
+    if (some || here) scene = (used.x * sceneA + used.y * sceneB + used.z * otherA + used.w * otherB) / max(left, 0.001);
+    // The other warps found something else, farther from what is next to it than what is taken out
+    if (some) unknown = max(unknown, LINEAR(1.5, 2.0, most(abs(scene - fill)) / (most(abs(own - fill)) + 0.02)));
+    scene = mix(scene, fill, unknown);
+#endif
     // Names and marks over what is in the scene, or an effect that isn't in the images without interface, are XeFG's to make
+#ifdef MARKS
+    const float along = 0.0;
+#else
     const float along = mix(strays(seenA, sceneA, seenB, sceneB, moved), strays(flowA, otherA, flowB, otherB, flow), w[1]);
+#endif
 #ifdef MADE
     if (!(hasA || hasB))
     {
         float gap = hole(scene, own, stillA, stillB);
         if (gap > 0.0) gap *= 1.0 - follows(stillA, stillB, moved, pc.flowStep.w / (1.0 + pc.flowStep.w));
         return mix(scene, own, max(along, max(LINEAR(0.8, 1.0, unknown), gap)));
+    }
+#elif defined(DRAWN)
+    // And here, as it's seen in both frames
+    if (!(hasA || hasB))
+    {
+        const vec3 still = mix(stillA, stillB, pc.flowStep.w / (1.0 + pc.flowStep.w)), made = mix(scene, own, some ? 0.0 : along);
+        return here ? mix(made, still, LINEAR(0.6, 0.3, most(abs(stillA - stillB)) / (most(abs(still - made)) + 0.01))) : made;
     }
 #else
     if (!(hasA || hasB)) return mix(scene, own, along);

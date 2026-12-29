@@ -34,6 +34,12 @@ layout(set = 0, binding = 32) buffer Lists { uint lists[]; };
 #include "DeltaHudLists.glsl"
 #include "DeltaHudApart.glsl"
 shared uint found;
+shared uint full; // whether all of the tile is looked at
+#ifdef MADE
+#define Whole 65472.0
+#else
+#define Whole (full != 0u ? 65472.0 : 32736.0)
+#endif
 shared int detail, detailShows, coarse, coarseShows, coarseShown;
 shared float sums[64];
 shared uint redGreen, blue; // of the scene, for its mean
@@ -69,12 +75,13 @@ void turn()
     if (gl_WorkGroupID.x != 0u || gl_WorkGroupID.y != 0u) return;
     lists[BareTurn] = BarePair;
     lists[BareWasOff] = 0u;
+    lists[drawnCountAt(0u)] = 0u; lists[drawnCountAt(1u)] = 0u; // DeltaHudDrawn.comp isn't one of these passes
 }
 #endif
 
 void main()
 {
-    if (gl_LocalInvocationIndex == 0u) { found = 0u; detail = 0; detailShows = 0; coarse = 0; coarseShows = 0; coarseShown = 0; redGreen = 0u; blue = 0u; }
+    if (gl_LocalInvocationIndex == 0u) { found = 0u; full = 0u; detail = 0; detailShows = 0; coarse = 0; coarseShows = 0; coarseShown = 0; redGreen = 0u; blue = 0u; }
     barrier();
 #ifdef MADE
     [[branch]] if (texelFetch(ways, ivec2(gl_WorkGroupID.xy), 0).y == 0.0)
@@ -96,23 +103,63 @@ void main()
 #endif
     const uvec2 q = gl_GlobalInvocationID.xy * 2u;
     vec3 a[4], b[4], c[4];
-    [[unroll]] for (uint i = 0u; i < 4u; i++) a[i] = texelFetch(shown, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
-    [[unroll]] for (uint i = 0u; i < 4u; i++) b[i] = texelFetch(bare, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
-    [[unroll]] for (uint i = 0u; i < 4u; i++) c[i] = texelFetch(older, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
-    const uvec3 mean = uvec3(clamp(0.25 * (b[0] + b[1] + b[2] + b[3]), 0.0, 1.0) * 1023.0 + 0.5); // 64 of them fit in 16 bits
-    atomicAdd(redGreen, mean.x | mean.y << 16u); atomicAdd(blue, mean.z);
-    // What isn't in the image, what isn't as it was in the older frame, and what is both
     uint here = 0u;
-    [[unroll]] for (uint i = 0u; i < 4u; i++)
-    {
-        const bool other = apart(a[i], b[i]), changed = apart(a[i], c[i]);
-        here |= (other ? 1u : 0u) | (changed ? 2u : 0u) | (other && changed ? 4u : 0u);
-    }
     // Without the pair before, nothing tells what only the older frame had: where it was is left to XeFG, for that one pair
-    const bool follows = pc.flowLast.w > 255u, last = follows && texelFetch(before, ivec2(gl_WorkGroupID.xy), 0).y > 0.0;
+    const bool follows = pc.flowLast.w > 255u;
+    // Most of what this pass takes is reading the frames, and most of them has no interface, which is mostly where it was. Where there was some
+    // and next to it all of the pixels are looked at. In the other tiles two of the squares of 8 x 8, across from each other so that no line
+    // goes through a tile unseen, each time the other two, and all of the tile once there's some in them
+    const bool mine = ((gl_LocalInvocationID.x >> 2u) + (gl_LocalInvocationID.y >> 2u) + pc.flowLast.w & 1u) == 0u;
+#ifdef MADE
+    const bool all = true, looks = true;
+#else
+    if (gl_LocalInvocationIndex < 9u)
+    {
+        const ivec2 beside = ivec2(gl_WorkGroupID.xy) + ivec2(gl_LocalInvocationIndex % 3u, gl_LocalInvocationIndex / 3u) - 1;
+        if (!follows || texelFetch(before, clamp(beside, ivec2(0), textureSize(before, 0) - 1), 0).x > 0.5) atomicOr(full, 1u);
+    }
+    barrier();
+    const bool all = full != 0u;
+    bool looks = all || mine;
+#endif
+    [[unroll]] for (int turn = 0; turn < 2; turn++)
+    {
+        [[branch]] if (turn == 0 ? looks : !looks && full != 0u)
+        {
+            [[unroll]] for (uint i = 0u; i < 4u; i++) a[i] = texelFetch(shown, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
+            [[unroll]] for (uint i = 0u; i < 4u; i++) b[i] = texelFetch(bare, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
+            const uvec3 mean = uvec3(clamp(0.25 * (b[0] + b[1] + b[2] + b[3]), 0.0, 1.0) * 1023.0 + 0.5); // 64 of them fit in 16 bits
+            atomicAdd(redGreen, mean.x | mean.y << 16u); atomicAdd(blue, mean.z);
+            [[unroll]] for (uint i = 0u; i < 4u; i++) if (apart(a[i], b[i])) here |= 1u; // what isn't in the image
+#ifndef MADE
+            if (!all && here != 0u) atomicOr(full, 1u);
+#endif
+        }
+#ifdef MADE
+        break;
+#else
+        if (turn == 0) barrier();
+#endif
+    }
+#ifndef MADE
+    looks = looks || full != 0u;
+#endif
+    const bool last = follows && texelFetch(before, ivec2(gl_WorkGroupID.xy), 0).y > 0.0;
+    // What isn't as it was in the older frame, and of it what isn't in the image either. Those of the
+    // pixels that are always looked at are enough to count the tiles by, and the older frame says nothing else without interface
+#ifdef MADE
+    const bool counts = false; // the image is known to be of use
+#else
+    const bool counts = mine;
+#endif
+    [[branch]] if (looks && (counts || last || (here & 1u) != 0u))
+    {
+        [[unroll]] for (uint i = 0u; i < 4u; i++) c[i] = texelFetch(older, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
+        if (counts) [[unroll]] for (uint i = 0u; i < 4u; i++) if (apart(a[i], c[i])) here |= apart(a[i], b[i]) ? 6u : 2u;
+    }
     // Interface that isn't as in the older frame, and not because of the scene that shows through: it moves or changes (DeltaHudSway.comp)
     float sum = 0.0;
-    [[branch]] if (last || (here & 1u) != 0u)
+    [[branch]] if (looks && (last || (here & 1u) != 0u))
     {
         vec3 d[4];
         [[unroll]] for (uint i = 0u; i < 4u; i++) d[i] = texelFetch(bareOlder, ivec2(min(q + uvec2(i & 1u, i >> 1u), pc.limit.xy - 1u)), 0).xyz;
@@ -150,10 +197,22 @@ void main()
         imageStore(small, ivec2(gl_WorkGroupID.xy * 4u + o), vec4((sums[i] + sums[i + 1u] + sums[i + 8u] + sums[i + 9u]) / 32.0));
     }
     if (gl_LocalInvocationIndex != 0u) return;
-    lists[meanAt(BarePair / 2u, ivec2(gl_WorkGroupID.xy))] = packMean(vec3(redGreen & 0xFFFFu, redGreen >> 16u, blue) / 65472.0);
-    const bool now = (found & 1u) != 0u, moves = follows && BareSways && now && (found & 8u) != 0u;
+    lists[meanAt(BarePair / 2u, ivec2(gl_WorkGroupID.xy))] = packMean(vec3(redGreen & 0xFFFFu, redGreen >> 16u, blue) / Whole);
+#ifndef MADE
+    if (!follows || !BareSways) lists[drawnAt(ivec2(gl_WorkGroupID.xy))] = 0u; // DeltaHudDrawn.comp goes after it with DeltaHudSway.comp
+#endif
+    const bool now = (found & 1u) != 0u; bool moves = follows && BareSways && now && (found & 8u) != 0u;
+#ifndef MADE
+    // What the game draws in both images was found to stay there, whatever is taken for it in each frame
+    if (moves && manyDrawn() && isDrawn(lists[drawnAt(ivec2(gl_WorkGroupID.xy))])) moves = false;
+#endif
+#ifdef MADE
+    const bool draws = false;
+#else
+    const bool draws = manyDrawn() && isDrawn(lists[drawnAt(ivec2(gl_WorkGroupID.xy))]);
+#endif
     const bool blurs = blursIt(follows, now && last);
-    imageStore(tiles, ivec2(gl_WorkGroupID.xy), vec4((now && last ? 1.0 : now ? 0.8 : last ? 0.6 : 0.0) - (blurs ? 0.04 : 0.0),
+    imageStore(tiles, ivec2(gl_WorkGroupID.xy), vec4((now && last ? 1.0 : now ? 0.8 : last ? 0.6 : draws ? Drawn : 0.0) - (blurs ? 0.04 : 0.0),
         moves ? 0.75 : follows && (found & 264u) == 256u ? 0.92 : float(now), 0.0, 0.0));
 #ifdef MADE
     turn();
@@ -162,7 +221,7 @@ void main()
     // Whether the image is of any use: another frame's differs wherever anything moves, and so does one from before the last effects. While
     // nothing moves, any image looks right, so only the tiles that change count, and of them the ones that differ where they do. For this
     // pair, which DeltaHudTiles.comp goes by, and since ever, for the dll (DeltaMap::BareWatch), with the pairs
-    const uint seen = tileAt(5u, 2u * tilesOf().x), pair = seen + 4u + BarePair;
+    const uint seen = tileAt(ListsAll + 1u, 2u * tilesOf().x), pair = seen + 4u + BarePair;
     if ((found & 2u) != 0u) { atomicAdd(lists[seen + 2u], 1u); atomicAdd(lists[pair + 1u], 1u); }
     if ((found & 4u) != 0u) { atomicAdd(lists[seen], 1u); atomicAdd(lists[pair], 1u); }
     if ((found & 48u) == 16u) atomicAdd(lists[seen + 10u], 1u);
@@ -170,6 +229,8 @@ void main()
     if (gl_WorkGroupID.x == 0u && gl_WorkGroupID.y == 0u)
     {
         atomicAdd(lists[seen + 1u], 1u);
+        lists[drawnCountAt(BarePair / 2u)] = 0u; // DeltaHudDrawn.comp's, for this pair
+        if (!follows) lists[drawnCountAt(1u - BarePair / 2u)] = 0u;
         lists[BareTurn] = BarePair;
         const uint next = seen + 4u + (2u - BarePair);
         lists[BareWasOff] = follows && !BareFits(next) ? 1u : 0u; // still the pair before's

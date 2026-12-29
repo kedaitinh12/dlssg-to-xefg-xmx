@@ -4,6 +4,8 @@
 // BARE: of the tiles with interface where the game gives a picture without it (DeltaHudBare.hlsli). SWAY, with BARE: of the ones where it
 // goes from one place to another (xefg-FakeMichau-tuned-by-Valarck, v13, commit 424b3f3) -> D12ComposeQuadsBare.dxil, D12ComposeQuadsSway.dxil.
 // MADE, with BARE: where that picture is one of DeltaHudMade.hlsl's (v17) -> D12ComposeQuadsMade.dxil.
+// DRAWN, with BARE: of the ones that have what the game draws in both pictures over the scene, or read from ones with it (DeltaHudDrawn.hlsl,
+// v23) -> D12ComposeQuadsDrawn.dxil. MARKS, with DRAWN: of the ones with that and no interface -> D12ComposeQuadsMarks.dxil.
 
 cbuffer ComposeQuadsParams : register(b0)
 {
@@ -435,11 +437,42 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
         hB[i] = b.xyz;
         has[i] = min(a.w, b.w);
     }
+#elif defined(MARKS)
+    hA = sA;
+    hB = sB;
 #else
     EACH hA[i] = bareAt(bareA, int2(PIXEL2_U(q, i) + source.zw));
     EACH hB[i] = bareAt(bareB, int2(PIXEL2_U(q, i) + source.zw));
 #endif
+#ifdef MARKS
+    Quad quad = (Quad)0;
+    quad.later = flowStep.w;
+#else
     const Quad quad = quadOf(float2(q.xy) + 1.0f, blurred, moves, light, sA, sB, hA, hB);
+#endif
+#ifdef DRAWN
+    {
+        // Where the pixels read from, for the four at once
+        float4 first = float4(1e9f, 1e9f, 1e9f, 1e9f);
+        float4 last = -first;
+        float4 firstFlow = first;
+        float4 lastFlow = last;
+        EACH
+        {
+            const float4 from = float4(turned[i] + (flowStep.w / (1.0f - flowStep.w)) * v[i] * MOVE, turned[i] - MOVE * v[i]);
+            const float4 way = op[i] * float4(limit.xyxy);
+            first = min(first, from);
+            last = max(last, from);
+            firstFlow = min(firstFlow, way);
+            lastFlow = max(lastFlow, way);
+        }
+        const float2 begin = PIXEL2_F(here, 0) + float2(source.zw);
+        const float2 end = PIXEL2_F(here, 3) + float2(source.zw);
+        marks = (drawnAround(first.xy, last.xy) ? 1u : 0u) | (drawnAround(first.zw, last.zw) ? 2u : 0u) |
+            (drawnAround(firstFlow.xy, lastFlow.xy) ? 4u : 0u) | (drawnAround(firstFlow.zw, lastFlow.zw) ? 8u : 0u) |
+            (drawnAround(begin, end) ? 16u : 0u);
+    }
+#endif
 #endif
     EACH
     {
@@ -456,7 +489,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #ifdef SWAY
         const float3 shown = hudSway(quad, p + float2(source.zw), moved, op[i], hA[i], hB[i],
 #else
-        const float3 shown = hudBare(quad, moved, op[i], hA[i], hB[i],
+        const float3 shown = hudBare(quad, p + float2(source.zw), moved, op[i], hA[i], hB[i],
 #endif
             sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], weights, BLEND(c, s[i], w[4][i]));
         image[origin.xy + PIXEL2_U(q, i)] = float4(shown, 1.0f);

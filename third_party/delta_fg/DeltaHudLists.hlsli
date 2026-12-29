@@ -97,8 +97,11 @@ static const uint PlainTiles = 0u;
 static const uint MaskTiles  = 1u;
 static const uint LayerTiles = 2u;
 static const uint TrialTiles = 3u;
+static const uint DrawnTiles = 4u; // with what the game draws in both pictures (DeltaHudDrawn.hlsl), next to interface
+static const uint MarkTiles  = 5u; // and without any
+static const uint HudListsAll   = 6u;
 static const uint HudListRow    = 64u;
-static const uint HudListHeader = 16u;
+static const uint HudListHeader = 4u * HudListsAll;
 // With a tile's stamp: interface over what moves, and remembered over what doesn't
 static const uint HudSeen = 512u;
 static const uint HudHeld = 256u;
@@ -126,7 +129,7 @@ uint tileAt(uint2 limitXy, uint list, uint place)
 uint stampAt(uint2 limitXy, int2 tile)
 {
     const uint2 all = tilesOf(limitXy);
-    const int base = int(tileAt(limitXy, 4u, 0u));
+    const int base = int(tileAt(limitXy, HudListsAll, 0u));
     const int idx = base + tile.y * int(all.x) + tile.x;
     const int maxIdx = base + int(all.x * (all.y + 2u)) - 1;
     return uint(clamp(idx, base, maxIdx));
@@ -137,7 +140,7 @@ uint stampAt(uint2 limitXy, int2 tile)
 uint provenAnyAt(uint2 limitXy)
 {
     const uint2 all = tilesOf(limitXy);
-    return tileAt(limitXy, 5u, 2u * all.x) + 14u + 9u * all.x * all.y;
+    return tileAt(limitXy, HudListsAll + 1u, 2u * all.x) + 14u + 9u * all.x * all.y;
 }
 
 uint provenAt(uint2 limitXy, int2 square)

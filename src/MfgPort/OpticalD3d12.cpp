@@ -173,12 +173,15 @@ namespace
 
 		// By the game's pictures without interface. If one is missing, Cleaner UI finds the interface by itself
 		std::vector<uint8_t> hudBare;
+		std::vector<uint8_t> hudDrawn;
 		std::vector<uint8_t> hudSwayCoarse;
 		std::vector<uint8_t> hudSwayFine;
 		std::vector<uint8_t> hudSwaySpread;
 		std::vector<uint8_t> hudTilesBare;
 		std::vector<uint8_t> composeQuadsBare;
 		std::vector<uint8_t> composeQuadsSway;
+		std::vector<uint8_t> composeQuadsDrawn;
+		std::vector<uint8_t> composeQuadsMarks;
 		bool tier4BareValid = false;
 
 		// By pictures without interface that are made here, where the game gives none. Without them, by the copies of the interface
@@ -284,7 +287,7 @@ namespace
 		ComPtr<ID3D12PipelineState> psoComposeQuadsLayer;
 		ComPtr<ID3D12PipelineState> psoSharpQuadsList;
 		ComPtr<ID3D12PipelineState> psoSharpQuadsHud;
-		struct BarePsos { ComPtr<ID3D12PipelineState> bare, coarse, fine, spread, tiles, compose, composeSway; } psoBare;
+		struct BarePsos { ComPtr<ID3D12PipelineState> bare, drawn, coarse, fine, spread, tiles, compose, composeSway, composeDrawn, composeMarks; } psoBare;
 		std::atomic<bool> tier4BarePsosReady{false};
 		struct MadePsos { ComPtr<ID3D12PipelineState> raw, made, older, bare, compose; } psoMade; // with psoBare's tiles
 		std::atomic<bool> tier4MadePsosReady{false};
@@ -766,6 +769,9 @@ namespace
 		const bool b4 = loadOne("D12HudTilesBare", "D12HudTilesBare.dxil", out.hudTilesBare);
 		const bool b5 = loadOne("D12ComposeQuadsBare", "D12ComposeQuadsBare.dxil", out.composeQuadsBare);
 		const bool b6 = loadOne("D12ComposeQuadsSway", "D12ComposeQuadsSway.dxil", out.composeQuadsSway);
+		const bool b7 = loadOne("D12HudDrawn", "D12HudDrawn.dxil", out.hudDrawn);
+		const bool b8 = loadOne("D12ComposeQuadsDrawn", "D12ComposeQuadsDrawn.dxil", out.composeQuadsDrawn);
+		const bool b9 = loadOne("D12ComposeQuadsMarks", "D12ComposeQuadsMarks.dxil", out.composeQuadsMarks);
 		const bool m0 = loadOne("D12HudMadeRaw", "D12HudMadeRaw.dxil", out.hudMadeRaw);
 		const bool m1 = loadOne("D12HudMade", "D12HudMade.dxil", out.hudMade);
 		const bool m2 = loadOne("D12HudMadeOlder", "D12HudMadeOlder.dxil", out.hudMadeOlder);
@@ -774,7 +780,7 @@ namespace
 		out.tier4F1Valid = t0 && t1 && t2 && t3 && t4 && t5;
 		out.tier4SharpValid = out.tier4F1Valid && t6 && t7;
 		out.tier4F2Valid = out.tier4F1Valid && f2a && f2b && f2c && f2d;
-		out.tier4BareValid = out.tier4F1Valid && b0 && b1 && b2 && b3 && b4 && b5 && b6;
+		out.tier4BareValid = out.tier4F1Valid && b0 && b1 && b2 && b3 && b4 && b5 && b6 && b7 && b8 && b9;
 		out.tier4MadeValid = out.tier4F2Valid && out.tier4BareValid && m0 && m1 && m2 && m3 && m4;
 
 		// DX-W, read when they are wanted
@@ -1196,7 +1202,10 @@ namespace
 			         createPso("D12HudSwaySpread", gRt.blobs.hudSwaySpread, pBare.spread) &&
 			         createPso("D12HudTilesBare", gRt.blobs.hudTilesBare, pBare.tiles) &&
 			         createPso("D12ComposeQuadsBare", gRt.blobs.composeQuadsBare, pBare.compose) &&
-			         createPso("D12ComposeQuadsSway", gRt.blobs.composeQuadsSway, pBare.composeSway);
+			         createPso("D12ComposeQuadsSway", gRt.blobs.composeQuadsSway, pBare.composeSway) &&
+			         createPso("D12HudDrawn", gRt.blobs.hudDrawn, pBare.drawn) &&
+			         createPso("D12ComposeQuadsDrawn", gRt.blobs.composeQuadsDrawn, pBare.composeDrawn) &&
+			         createPso("D12ComposeQuadsMarks", gRt.blobs.composeQuadsMarks, pBare.composeMarks);
 		}
 		if (f2Ok && bareOk && gRt.blobs.tier4MadeValid)
 		{
@@ -3228,7 +3237,9 @@ bool OnDispatch(
 					VulkanPolicy::DeltaHudStamp(gRt.execRealPair, follows), cbBare);
 				std::memcpy(slotBase + kOffCbvBare, cbBare, sizeof(cbBare));
 				gRt.armedHudMaskArgs = bareFirst ? OpticalD3d12Policy::DispatchArgs{ hudTilesX, hudTilesY, 1u } : OpticalD3d12Policy::DispatchArgs{};
-				gRt.armedHudGrowArgs = {};
+				// D12HudDrawn's, since there's nothing to grow here. The pictures by the alpha have none: that one tells all of the interface
+				gRt.armedHudGrowArgs = bareFirst && byPicture && !gRt.armedAlpha ? OpticalD3d12Policy::DispatchArgs{ hudTilesX, (hudTilesY + 3u) / 4u, 1u }
+				                                                                 : OpticalD3d12Policy::DispatchArgs{};
 				gRt.armedHudTilesArgs = OpticalD3d12Policy::DispatchArgs{ (hudTilesX + 7u) / 8u, (hudTilesY + 7u) / 8u, 1u };
 				gRt.armedHudNearArgs = bareFirst ? gRt.armedHudTilesArgs : OpticalD3d12Policy::DispatchArgs{};
 				gRt.armedHudActive = true;
@@ -3394,6 +3405,12 @@ bool OnDispatch(
 				run(gRt.psoBare.bare, OpticalD3d12Policy::SlotTriplet::Mask);
 				EmitSingleUavBarrier(list, cb, gRt.bareTiles[now].Get());
 				EmitSingleUavBarrier(list, cb, gRt.bareSmall[now].Get());
+			}
+			if (bareFirst && gRt.armedBare && !gRt.armedAlpha)
+			{
+				// What the game draws in its picture too, as the lines of a scope
+				EmitSingleUavBarrier(list, cb, gRt.hudLists.Get());
+				run(gRt.psoBare.drawn, OpticalD3d12Policy::SlotTriplet::Grow);
 			}
 			if (bareFirst && gRt.armedBare)
 			{
@@ -3845,6 +3862,14 @@ bool OnDispatch(
 				const bool tells = byMade || (gRt.armedAlpha && gRt.tier4MadePsosReady.load(std::memory_order_acquire));
 				cb.setPso(list, tells ? gRt.psoMade.compose.Get() : gRt.psoBare.compose.Get());
 				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, lists, 32u, nullptr, 0u);
+				if (byPicture && !gRt.armedAlpha)
+				{
+					// The ones with what the game draws in both of its pictures, next to interface and without any
+					cb.setPso(list, gRt.psoBare.composeDrawn.Get());
+					cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, lists, VulkanPolicy::DeltaHudListAt(VulkanPolicy::kHudListDrawn), nullptr, 0u);
+					cb.setPso(list, gRt.psoBare.composeMarks.Get());
+					cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, lists, VulkanPolicy::DeltaHudListAt(VulkanPolicy::kHudListMarks), nullptr, 0u);
+				}
 			}
 			else if (gRt.armedHudUseLayer && gRt.psoComposeQuadsLayer)
 			{

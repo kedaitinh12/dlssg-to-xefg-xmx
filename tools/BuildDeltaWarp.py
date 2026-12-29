@@ -712,6 +712,10 @@ SHARP_HUD_SHADERS += [
     _sharp_hud("DeltaHudTilesBare", "DeltaHudTiles", "HudTilesBare", [8, 9, 13, 15, 17, 19, 27, 28, 32], ["BARE"]),
     _sharp_hud("DeltaQuadsBare", "DeltaCompositionQuads", "QuadCompositionBare", _QUADS + [3, 4, 32], ["BARE", "LIST=LayerTiles"]),
     _sharp_hud("DeltaQuadsSway", "DeltaCompositionQuads", "QuadCompositionSway", _QUADS + [3, 4, 13, 32], ["BARE", "SWAY", "LIST=MaskTiles"]),
+    # What it draws in that one too, as the lines of a scope
+    _sharp_hud("DeltaHudDrawn", "DeltaHudDrawn", "HudDrawn", [4, 19, 20, 21, 27, 28, 32]),
+    _sharp_hud("DeltaQuadsDrawn", "DeltaCompositionQuads", "QuadCompositionDrawn", _QUADS + [3, 4, 32], ["BARE", "DRAWN", "LIST=DrawnTiles"]),
+    _sharp_hud("DeltaQuadsMarks", "DeltaCompositionQuads", "QuadCompositionMarks", _QUADS + [32], ["BARE", "DRAWN", "MARKS", "LIST=MarkTiles"]),
 ]
 # And by the ones that are made here where the game gives none, from what the layer has learnt
 SHARP_HUD_SHADERS += [
@@ -741,6 +745,8 @@ MODEL16_VARIANTS: dict[str, str] = {
     "DeltaQuads16Bare": "DeltaQuadsBare",
     "DeltaQuads16Sway": "DeltaQuadsSway",
     "DeltaQuads16Made": "DeltaQuadsMade",
+    "DeltaQuads16Drawn": "DeltaQuadsDrawn",
+    "DeltaQuads16Marks": "DeltaQuadsMarks",
 }
 _model18 = {spec["name"]: spec for spec in OPTICAL_SHADERS}
 MODEL16_SHADERS: list[dict] = [
@@ -1167,8 +1173,8 @@ D3D12_TIER4_SHADERS: list[dict] = [
         "dxil_file": "D12HudResetLists.dxil",
         "source": "DeltaHudResetLists.hlsl",
         "defines": [],
-        "local_size": "16x1x1",
-        "numthreads": (16, 1, 1),
+        "local_size": "24x1x1",
+        "numthreads": (24, 1, 1),
         "layout": "hud_reset",
     },
     {
@@ -1326,6 +1332,9 @@ D3D12_TIER4_SHADERS += [
         ("D12HudTilesBare", "DeltaHudTiles.hlsl", "BARE", "hud_warp"),
         ("D12ComposeQuadsBare", "DeltaCompositionQuads.hlsl", "BARE LIST=2", "hud_compose"),
         ("D12ComposeQuadsSway", "DeltaCompositionQuads.hlsl", "BARE SWAY LIST=1", "hud_compose"),
+        ("D12HudDrawn", "DeltaHudDrawn.hlsl", "", "hud_warp"),
+        ("D12ComposeQuadsDrawn", "DeltaCompositionQuads.hlsl", "BARE DRAWN LIST=4", "hud_compose"),
+        ("D12ComposeQuadsMarks", "DeltaCompositionQuads.hlsl", "BARE DRAWN MARKS LIST=5", "hud_compose"),
         # And by pictures that are made here, for a game that gives none
         ("D12HudMadeRaw", "DeltaHudMade.hlsl", "RAW", "hud_warp"),
         ("D12HudBareMade", "DeltaHudBare.hlsl", "MADE", "hud_warp"),

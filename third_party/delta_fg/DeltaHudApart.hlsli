@@ -147,7 +147,7 @@ float smallAt(RWByteAddressBuffer small, int2 at)
 // bare.x: which of the two pairs this one is, 0 or 2. bare.y: 1 if DeltaHudSway.hlsl goes after DeltaHudBare.hlsl, for which TrialTiles are,
 // 2 for the first generated frame of the pair, where DeltaHudTiles.hlsl counts what goes with the scene, and 4 if the picture is known to be of
 // use (OpticalD3d12Policy::HudBareWatch)
-#define BARE_COUNTS_AT tileAt(limit.xy, 5u, 2u * tilesOf(limit.xy).x)
+#define BARE_COUNTS_AT tileAt(limit.xy, HudListsAll + 1u, 2u * tilesOf(limit.xy).x)
 #define BARE_PAIR_AT (BARE_COUNTS_AT + 4u + bare.x)
 #define BARE_SWAYING_AT (BARE_COUNTS_AT + 8u + bare.x / 2u)
 #define BARE_WAS_OFF_AT (BARE_COUNTS_AT + 12u)
@@ -247,5 +247,58 @@ Through throughOf(uint which, int2 tile)
     t.pairs = last.y;
     return t;
 }
+
+// What the game draws in both pictures and stays where it is while the scene moves, as the lines of a scope: neither tells it from the scene
+// (v23, 1a10d1a: TunedHudLists.glsl). How sure it is in each of the 16 squares of 4 x 4 pixels of a tile, two bits for each, and at 3 it is
+// (DeltaHudDrawn.hlsl). After the squares of DeltaHudLists.hlsli's provenAt
+uint drawnAt(int2 tile)
+{
+    const uint2 squares = (tilesOf(limit.xy) + 3u) / 4u;
+    return provenAnyAt(limit.xy) + 1u + squares.x * squares.y + tileOf(tile);
+}
+
+// In how many tiles it was, for the last two pairs by turns, after all of those. In a few it's by chance, and nothing goes by it. While one of
+// them is counted there's the other's, and what goes by them takes the most
+uint drawnCountAt(uint which)
+{
+    const uint2 squares = (tilesOf(limit.xy) + 3u) / 4u;
+    return provenAnyAt(limit.xy) + 1u + squares.x * squares.y + tilesInAll() + which;
+}
+
+bool manyDrawn()
+{
+    const uint2 counts = BARE_LISTS.Load2(drawnCountAt(0u) * 4u);
+    return max(counts.x, counts.y) * 300u >= tilesInAll();
+}
+
+// Any of them at 3
+bool isDrawn(uint squares)
+{
+    return (squares & (squares >> 1u) & 0x55555555u) != 0u;
+}
+
+// Whether any square has some from one place to another, in pixels: it's sure there, or almost, next to a sure one of its tile
+bool drawnIn(float2 from, float2 to)
+{
+    const int2 end = int2(limit.xy) - 1;
+    const int2 lo = clamp(int2(floor(from)), int2(0, 0), end) >> 2;
+    const int2 hi = clamp(int2(floor(to)), int2(0, 0), end) >> 2;
+    [loop] for (int y = lo.y >> 2; y <= (hi.y >> 2); ++y)
+    {
+        [loop] for (int x = lo.x >> 2; x <= (hi.x >> 2); ++x)
+        {
+            const uint2 a = uint2(max(lo - int2(x, y) * 4, int2(0, 0)));
+            const uint2 b = uint2(3 - min(hi - int2(x, y) * 4, int2(3, 3)));
+            const uint squares = BARE_LISTS.Load(drawnAt(int2(x, y)) * 4u);
+            const uint row = (0xAAu >> (b.x * 2u)) & (0xAAu << (a.x * 2u)); // of each square, the bit of 2 and of 3
+            if ((squares & (row * 0x01010101u) & (0xFFFFFFFFu >> (b.y * 8u)) & (0xFFFFFFFFu << (a.y * 8u))) != 0u && isDrawn(squares))
+                return true;
+        }
+    }
+    return false;
+}
+
+// In the tiles' picture, for one with some of it and without interface
+static const float HudDrawn = 0.3f;
 
 #endif // DELTA_HUD_APART_HLSLI

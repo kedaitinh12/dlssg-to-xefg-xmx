@@ -1603,6 +1603,11 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
         passes.hasBare = true;
     }
     if (firstByImage && hud_.byImage) {
+        // What the game draws in its picture too, as the lines of a scope
+        Resource* newer = device_->CleanerUiImage(1u);
+        if (!share(use, {20u, 21u, 27u, 28u, 192u}) || !addImage(use, 4, newer, newer->imageFormat(), false) || !addLists(use, true) ||
+            !finishByImage(passes.passes[passes.passCount++], kHudDrawn, tilesX, DeltaHudGroups(tilesY, 4u)))
+            return false;
         // How far the interface that moves went: roughly, to a part of a pixel, and by the tiles around
         auto& coarse = passes.passes[passes.passCount++];
         if (!share(use, {27u, 28u}) || !addLists(use, false) || !addImage(use, 8, hud_.smalls[bareBefore], kTile, false) ||
@@ -1714,11 +1719,14 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
             !addImage(pool, 4, hud_.layers[now], kLayer, false) || !addImage(pool, 13, hud_.masks[now], kTwo, false) || !addLists(pool, false))
             return false;
     }
-    // By the game's pictures, the mask's list are the tiles that interface goes through on its way, and the layer's the ones where it stays
+    // By the game's pictures, the mask's list are the tiles that interface goes through on its way, and the layer's the ones where it stays. The
+    // last two are the ones with what the game draws in both of its pictures
     for (const auto [pipe, list] : {std::pair{&plain, uint32_t(kHudListPlain)},
                                     std::pair{hud_.byImage ? &variants.sharpHud[kQuadsSway] : &masked, uint32_t(kHudListMask)},
-                                    std::pair{&variants.sharpHud[hud_.byImage ? kQuadsBare : byMade ? kQuadsMade : kQuadsLayer], uint32_t(kHudListLayer)}}) {
-        if (byMade && list == kHudListMask) continue;
+                                    std::pair{&variants.sharpHud[hud_.byImage ? kQuadsBare : byMade ? kQuadsMade : kQuadsLayer], uint32_t(kHudListLayer)},
+                                    std::pair{&variants.sharpHud[kQuadsDrawn], uint32_t(kHudListDrawn)},
+                                    std::pair{&variants.sharpHud[kQuadsMarks], uint32_t(kHudListMarks)}}) {
+        if ((byMade && list == kHudListMask) || (!hud_.byImage && list >= kHudListDrawn)) continue;
         auto& c = passes.compositions[passes.composeCount++];
         if (!FillFrom(c, *pipe, pool)) return false;
         memcpy(c.push.data(), composition.push.data(), c.pushBytes);

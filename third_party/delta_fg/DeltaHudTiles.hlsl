@@ -176,6 +176,27 @@ void main(uint3 tid : SV_DispatchThreadID)
     // Most of what moves isn't as in the picture, of either frame: it isn't that frame's without interface, and nothing goes by it, nor says
     // anything of the ones that are (DeltaHudBare.hlsl)
     const bool byBare = bareFits(BARE_PAIR_AT) && listsWrite.Load(BARE_WAS_OFF_AT * 4u) == 0u;
+    // And whether any has what the game draws in both pictures, or this one, with interface too (v23, commit b10bec5)
+    bool drawn = false;
+    [branch] if (manyDrawn())
+    {
+        uint which = isDrawn(listsWrite.Load(drawnAt(int2(tid.xy)) * 4u)) ? 1u : 0u;
+        [unroll] for (int i = 0; i < 22; ++i)
+        {
+            const float4 had = gatherUnorm2X(tilesNow, to[i] / whole, iTileDims);
+            if (any(abs(had - HudDrawn) < 0.05f))
+                which |= i < 2 ? 1u : 1u << uint(i);
+        }
+        // By the squares then: a line takes a small part of its tiles, and the composition with it costs more than the one without
+        float2 at[22] = to;
+        at[0] = p;
+        [loop] while (which != 0u && !drawn)
+        {
+            const float2 q = at[firstbitlow(which)];
+            which &= which - 1u;
+            drawn = drawnIn(q - 9.0f, q + 9.0f);
+        }
+    }
     // Interface that goes from one place to another is in between, where neither of the frames may have any
     const float2 has = loadUnorm2(tilesNow, int2(tid.xy), iTileDims);
     const bool swaying = listsWrite.Load(BARE_SWAYING_AT * 4u) != 0u;
@@ -257,8 +278,8 @@ void main(uint3 tid : SV_DispatchThreadID)
         listsWrite.Store(meanAt(2u, int2(tid.xy)) * 4u, packMean(sum.xyz / sum.w));
     }
     // While it isn't known whether the picture is of use, nothing goes by it
-    const bool cleaned = (some > 0.5f || swayed) && moves && byBare && (bare.y & 4u) != 0u && (!lost || stays);
-    addTile(listsWrite, limit.xy, cleaned ? (swayed ? MaskTiles : LayerTiles) : PlainTiles, tid.xy,
+    const bool cleaned = (some > 0.5f || swayed || drawn) && moves && byBare && (bare.y & 4u) != 0u && (!lost || stays);
+    addTile(listsWrite, limit.xy, cleaned ? (swayed ? MaskTiles : !drawn ? LayerTiles : some > 0.5f ? DrawnTiles : MarkTiles) : PlainTiles, tid.xy,
         (stays ? HudMoves : 0u) | (has.x < 0.9f && has.y < 0.9f ? HudHold : 0u) | (blurs ? HudBlurs : 0u));
 #else
     bool marked[2] = { false, false }; // [0]: by the tile's own place, [1]: by where it moves to

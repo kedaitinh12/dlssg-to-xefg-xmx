@@ -242,7 +242,7 @@ void TestCommitWithCleanerUi()
         CHECK(left == steps);
     };
     for (uint32_t passes = 0; passes <= 7; ++passes)
-        for (uint32_t compositions = 1; compositions <= 3; ++compositions)
+        for (uint32_t compositions = 1; compositions <= 5; ++compositions)
             for (const int beside : {0, 1, 2, 3}) {
                 const bool mask = (beside & 1) != 0, bare = (beside & 2) != 0;
                 run({}, passes, compositions, mask, bare);
