@@ -5150,13 +5150,15 @@ int main()
 
 		// v17r66: Fallback (conservative) vs DP4A Performance (optimized) + explicit user/env override precedence
 		const auto fbDefault = ResolveDp4aFeatures({ kPathFallback, true, false, -1 });
-		CHECK(!fbDefault.wantShareFlows && !fbDefault.wantFlowUp && !fbDefault.allowPaddedSplat && fbDefault.conservativeFallback);
+		CHECK(!fbDefault.wantShareFlows && !fbDefault.wantFlowUp && fbDefault.allowPaddedSplat && fbDefault.conservativeFallback);
 
 		const auto fbShareOn = ResolveDp4aFeatures({ kPathFallback, true, true, -1 });
-		CHECK(fbShareOn.wantShareFlows && fbShareOn.wantFlowUp && !fbShareOn.allowPaddedSplat && !fbShareOn.conservativeFallback);
+		CHECK(fbShareOn.wantShareFlows && fbShareOn.wantFlowUp && fbShareOn.allowPaddedSplat && !fbShareOn.conservativeFallback);
 
-		const auto fbPadOn = ResolveDp4aFeatures({ kPathFallback, true, false, 1 });
-		CHECK(!fbPadOn.wantShareFlows && !fbPadOn.wantFlowUp && fbPadOn.allowPaddedSplat && !fbPadOn.conservativeFallback);
+		// The padded edges: not with XEFG_SPLAT_PAD=0, nor by themselves where DP4A Performance fell back
+		CHECK(!ResolveDp4aFeatures({ kPathFallback, true, false, 0 }).allowPaddedSplat);
+		CHECK(!ResolveDp4aFeatures({ kPathFallback, true, false, -1, true }).allowPaddedSplat);
+		CHECK(ResolveDp4aFeatures({ kPathFallback, true, false, 1, true }).allowPaddedSplat);
 
 		const auto perfDefault = ResolveDp4aFeatures({ kPathDp4aPerformance, true, false, -1 });
 		CHECK(perfDefault.wantShareFlows && perfDefault.wantFlowUp && perfDefault.allowPaddedSplat && !perfDefault.conservativeFallback);

@@ -1714,8 +1714,7 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	const auto splatDecision = xefg_splat_policy::ResolveHalfInputsAndPadSplat(
 		outDims.width, outDims.height, depthW, depthH, mvW, mvH,
 		/*halfInputsRequested=*/false, paddedReady, splatOverride);
-	// Model 18 follows the DLSSG path's DP4A gate: Fallback stays conservative (pads only with an explicit
-	// XEFG_SPLAT_PAD=1), DP4A Performance pads unless XEFG_SPLAT_PAD=0.
+	// Model 18 follows the DLSSG path's DP4A gate: it pads unless XEFG_SPLAT_PAD=0, and not where DP4A Performance fell back
 	bool policyPadSplat = splatDecision.padSplat;
 	if (model == MfgKernels::Dp4aModel)
 	{
@@ -1723,7 +1722,8 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 			static_cast<int32_t>(hostRuntimePath),
 			Plugin::options.shareFlows.load(std::memory_order_relaxed),
 			Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
-			static_cast<int8_t>(splatOverride)
+			static_cast<int8_t>(splatOverride),
+			hostDp4aDegraded
 		});
 		if (!padFeat.allowPaddedSplat)
 			policyPadSplat = false;

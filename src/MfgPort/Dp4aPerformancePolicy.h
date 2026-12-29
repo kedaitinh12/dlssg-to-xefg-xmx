@@ -102,7 +102,8 @@ inline constexpr bool ShouldAutoSelectDp4aPerformance(
 }
 
 // Feature-flag resolution for Model-18 paths (Fallback vs DP4A Performance):
-// - Fallback (DP4a): conservative safe mode (ShareFlows=OFF, FlowUp=OFF, PaddedSplat=OFF by default).
+// - Fallback (DP4a): conservative safe mode (ShareFlows=OFF, FlowUp=OFF by default). It pads the splat as every other path does: without, the edges of
+//   what moves are a fifth farther from the real picture (tests/end_to_end). Not where DP4A Performance fell back to it after an error.
 // - DP4A Performance: upstream non-matrix optimization stack (ShareFlows=ON, FlowUp=ON, PaddedSplat=Auto).
 // - Explicit user INI / environment overrides (ShareFlows / XEFG_SHARE_FLOWS, XEFG_SPLAT_PAD) always win.
 struct Dp4aFeatureInput
@@ -111,6 +112,7 @@ struct Dp4aFeatureInput
 	bool shareFlowsOption = true;
 	bool shareFlowsExplicit = false;
 	int8_t splatPadOverride = -1; // -1 = Auto, 0 = ForceOff, 1 = ForceOn
+	bool degraded = false; // DP4A Performance was asked for and fell back
 };
 
 struct Dp4aFeatureDecision
@@ -128,8 +130,8 @@ inline constexpr Dp4aFeatureDecision ResolveDp4aFeatures(const Dp4aFeatureInput&
 	{
 		out.wantShareFlows = in.shareFlowsExplicit ? in.shareFlowsOption : false;
 		out.wantFlowUp = out.wantShareFlows;
-		out.allowPaddedSplat = (in.splatPadOverride == 1);
-		out.conservativeFallback = !out.wantShareFlows && !out.wantFlowUp && !out.allowPaddedSplat;
+		out.allowPaddedSplat = in.degraded ? in.splatPadOverride == 1 : in.splatPadOverride != 0;
+		out.conservativeFallback = !out.wantShareFlows && !out.wantFlowUp;
 		return out;
 	}
 
