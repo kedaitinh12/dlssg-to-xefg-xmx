@@ -358,6 +358,14 @@ inline constexpr bool UseQuadUps(UNetArch gpuArch, int env) noexcept
     return env >= 0 ? env != 0 : gpuArch == UNetArch::Rdna4;
 }
 
+// FakeMichau's second set of RDNA 4's kernels (build 33, amd_ext_early), whose waves wait less for memory. The same bytes, tiles
+// and dispatches as the first set's. With model 18 a tester of his measured 2.5 to 2.8 % less GPU time on an RX 9070 XT, model 16
+// hasn't been measured. env: XEFG_UNET_EARLY_LOADS, -1 when it isn't set
+inline constexpr bool UseEarlyLoads(UNetArch layout, int env) noexcept
+{
+    return layout == UNetArch::Rdna4 && env != 0;
+}
+
 // Groups along x of an up pass (64 threads each), for an output of w x h
 inline constexpr uint32_t UpPassGroups(uint32_t w, uint32_t h, bool quad) noexcept
 {

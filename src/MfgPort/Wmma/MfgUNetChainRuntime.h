@@ -236,6 +236,7 @@ struct ManifestEntry
     uint32_t batch = 1;
     bool fused = false;
 };
+using Manifest = std::array<std::array<ManifestEntry, kUNetSteps>, 3>; // [size class][step]
 
 struct Kernel
 {
@@ -324,6 +325,7 @@ struct CompileItem
     CompileItemKind kind{CompileItemKind::ChainKernel};
     std::filesystem::path dxilPath;
     std::string kernelKey;
+    std::filesystem::path standIn; // the first set's kernel for the same layer, when dxilPath is the second set's
 };
 
 struct RuntimeLifetimeGate
@@ -350,7 +352,7 @@ public:
 
     bool Install(ID3D12Device* device, const std::filesystem::path& wmmaDir,
                  UNetArch gpuArch, bool isNativeAmdExt, UNetArch amdExtLayout,
-                 UNetChainEnvMode envMode, bool envVerify, int envQuadUps,
+                 UNetChainEnvMode envMode, bool envVerify, int envQuadUps, int envEarlyLoads,
                  const RuntimeCallbacks& cbs,
                  uint32_t preferredWidth = 0, uint32_t preferredHeight = 0) noexcept
     {
@@ -402,15 +404,20 @@ public:
 
             // v17r54: RDNA 3 builds the full chain by default (XEFG_NATIVE_CHAIN=0 turns it off above).
             optInProbeOnly_ = false;
+            const auto earlyDir = chainRoot / L"amd_ext_early";
+            Manifest early{};
+            earlyLoads_ = false;
             if (!optInProbeOnly_)
             {
-                if (!LoadManifest(backendDir / L"unet_chain.tsv"))
+                if (!LoadManifest(backendDir / L"unet_chain.tsv", manifest_))
                 {
                     installState_.store(ChainInstallState::Unavailable, std::memory_order_release);
                     LogMsg(std::string("\"state\":\"unavailable\",\"arch\":\"") + archTag +
                            "\",\"reason\":\"manifest_load_failed\"");
                     return false;
                 }
+                earlyLoads_ = UseEarlyLoads(amdExtLayout, envEarlyLoads) && LoadManifest(earlyDir / L"unet_chain.tsv", early) &&
+                              SameTiles(early, manifest_);
             }
 
             device_ = device;
@@ -453,11 +460,17 @@ public:
                 {
                     for (uint32_t i = 0; i < kUNetSteps; ++i)
                     {
-                        const std::string& fn = manifest_[sc][i].file;
-                        if (!fn.empty() && seen.insert(fn).second)
+                        const std::string& fn = (earlyLoads_ ? early : manifest_)[sc][i].file;
+                        if (fn.empty() || !seen.insert(fn).second)
+                            continue;
+                        if (earlyLoads_)
+                            job.items.push_back({ CompileItemKind::ChainKernel, earlyDir / fn, fn, backendDir / manifest_[sc][i].file });
+                        else
                             job.items.push_back({ CompileItemKind::ChainKernel, backendDir / fn, fn });
                     }
                 }
+                if (earlyLoads_)
+                    manifest_ = std::move(early);
             }
 
             const uint32_t total = static_cast<uint32_t>(job.items.size());
@@ -472,7 +485,8 @@ public:
             if (!optInProbeOnly_)
             {
                 LogMsg(std::string("\"state\":\"compiling\",\"arch\":\"") + archTag +
-                       "\",\"done\":0,\"total\":" + std::to_string(total) + ",\"quad_ups\":" + (quadUps_ ? "1" : "0"));
+                       "\",\"done\":0,\"total\":" + std::to_string(total) + ",\"quad_ups\":" + (quadUps_ ? "1" : "0") +
+                       ",\"early_loads\":" + (earlyLoads_ ? "1" : "0"));
             }
             shouldEnqueue = true;
         }
@@ -1080,7 +1094,21 @@ private:
         return true;
     }
 
-    bool LoadManifest(const std::filesystem::path& tsvPath) noexcept
+    static bool SameTiles(const Manifest& a, const Manifest& b) noexcept
+    {
+        for (size_t sc = 0; sc < a.size(); ++sc)
+        {
+            for (uint32_t i = 0; i < kUNetSteps; ++i)
+            {
+                const auto &x = a[sc][i], &y = b[sc][i];
+                if (x.mt != y.mt || x.nt != y.nt || x.waves != y.waves || x.fused != y.fused)
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    static bool LoadManifest(const std::filesystem::path& tsvPath, Manifest& manifest) noexcept
     {
         try
         {
@@ -1106,7 +1134,7 @@ private:
                 const int step = std::stoi(tok[1]);
                 if (sc < 0 || sc >= 3 || step < 0 || step >= int(kUNetSteps))
                     return false;
-                manifest_[sc][step] = {
+                manifest[sc][step] = {
                     tok[2],
                     static_cast<uint32_t>(std::stoul(tok[3])),
                     static_cast<uint32_t>(std::stoul(tok[4])),
@@ -1186,12 +1214,15 @@ private:
                     }
 
                     Kernel k{};
-                    const bool ok = CreateEmbeddedKernel(job.device.Get(), item.dxilPath, k);
+                    bool ok = CreateEmbeddedKernel(job.device.Get(), item.dxilPath, k);
+                    const bool stoodIn = !ok && !item.standIn.empty();
+                    if (stoodIn)
+                        ok = CreateEmbeddedKernel(job.device.Get(), item.standIn, k);
 
                     std::lock_guard gateLock(job.gate->mutex);
                     if (!job.gate->alive.load(std::memory_order_acquire))
                         break;
-                    if (!job.runtime->OnWorkerKernelCompiled(job.gen, item, ok, std::move(k)))
+                    if (!job.runtime->OnWorkerKernelCompiled(job.gen, item, ok, std::move(k), stoodIn))
                         break;
                 }
             }
@@ -1199,14 +1230,16 @@ private:
     };
 
     const char* ArchTag() const noexcept { return activeArch_ == UNetArch::Rdna3 ? "rdna3" : "rdna4"; }
-    const char* BackendTag() const noexcept { return activeArch_ == UNetArch::Rdna3 ? "amd_ext_rdna3" : "amd_ext"; }
+    const char* BackendTag() const noexcept { return activeArch_ == UNetArch::Rdna3 ? "amd_ext_rdna3" : earlyLoads_ ? "amd_ext_early" : "amd_ext"; }
     const char* MatchKey() const noexcept { return activeArch_ == UNetArch::Rdna3 ? "rdna3_matches" : "rdna4_matches"; }
 
-    bool OnWorkerKernelCompiled(uint64_t jobGen, const CompileItem& item, bool ok, Kernel&& k) noexcept
+    bool OnWorkerKernelCompiled(uint64_t jobGen, const CompileItem& item, bool ok, Kernel&& k, bool stoodIn = false) noexcept
     {
         std::lock_guard lock(mutex_);
         if (!IsChainGenerationCurrent(jobGen, installGen_.load(std::memory_order_acquire)))
             return false;
+        if (stoodIn && ok)
+            LogMsg("\"state\":\"early_loads_stand_in\",\"file\":\"" + item.kernelKey + "\"");
 
         if (!ok)
         {
@@ -1790,7 +1823,7 @@ private:
     std::atomic<bool> optInAvailable_{false};
     UNetArch activeArch_{UNetArch::None};
     UNetChainEnvMode envMode_{UNetChainEnvMode::Default};
-    ManifestEntry manifest_[3][kUNetSteps]{};
+    Manifest manifest_{};
     int32_t selfTestExpected_[256]{};
     ComPtr<ID3D12Resource> selfTestIn_;
     ComPtr<ID3D12Resource> selfTestOut_;
@@ -1801,6 +1834,7 @@ private:
     Kernel kRepackW_{};
     Kernel kRepackP_{};
     bool quadUps_ = false;
+    bool earlyLoads_ = false; // manifest_ is the second set's
     Kernel kUp_{}; // the QUAD ones of these two with quadUps_
     Kernel kUpTex_{};
     Kernel kVerifySnap_{};

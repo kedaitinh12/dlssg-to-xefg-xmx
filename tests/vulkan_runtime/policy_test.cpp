@@ -2989,6 +2989,9 @@ int main()
 		// The up passes: QUAD ones on RDNA 4 only, a setting decides for any GPU
 		CHECK(UseQuadUps(UNetArch::Rdna4, -1) && !UseQuadUps(UNetArch::Rdna3, -1) && !UseQuadUps(UNetArch::None, -1));
 		CHECK(!UseQuadUps(UNetArch::Rdna4, 0) && UseQuadUps(UNetArch::Rdna3, 1));
+		// The second set of kernels, which waits less for memory: RDNA 4's layout has one, and it is used unless the setting says no
+		CHECK(UseEarlyLoads(UNetArch::Rdna4, -1) && UseEarlyLoads(UNetArch::Rdna4, 1) && !UseEarlyLoads(UNetArch::Rdna4, 0));
+		CHECK(!UseEarlyLoads(UNetArch::Rdna3, -1) && !UseEarlyLoads(UNetArch::Rdna3, 1) && !UseEarlyLoads(UNetArch::None, 1));
 		CHECK(UpPassGroups(960u, 540u, false) == 8100u && UpPassGroups(960u, 540u, true) == 2025u);
 		CHECK(UpPassGroups(121u, 69u, false) == 131u && UpPassGroups(121u, 69u, true) == 34u); // 61 x 35 threads
 		CHECK(UpPassGroups(1u, 1u, true) == 1u);

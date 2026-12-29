@@ -306,7 +306,7 @@ jobs:
           if ("${{ steps.unet_cache.outputs.cache-hit }}" -eq "true" -and (Test-Path $unetCacheDir)) {
             Write-Host "Restored cached U-Net chain shaders."
             Copy-Item $unetCacheDir $wmma -Recurse -Force
-            $backends = @("amd_ext", "amd_ext_rdna3")
+            $backends = @("amd_ext", "amd_ext_early", "amd_ext_rdna3")
             if (Test-Path (Join-Path $wmma "unet_chain\linalg")) { $backends += "linalg" }
           } else {
             $dxc = $env:DXC110
@@ -321,7 +321,7 @@ jobs:
 
             ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $dxc -Backend amd_ext_rdna4
             ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $dxc -Backend amd_ext_rdna3
-            $backends = @("amd_ext", "amd_ext_rdna3")
+            $backends = @("amd_ext", "amd_ext_early", "amd_ext_rdna3")
             if ($env:DXC110) {
               try {
                 ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $env:DXC110 -HlslIncludeDir $PWD -Backend linalg
@@ -339,14 +339,16 @@ jobs:
           python tools/CheckXeFgUNetChain.py (Join-Path $wmma "unet_chain") --backends $backends
           if ($LASTEXITCODE -ne 0) { throw "U-Net chain shader validation failed" }
 
-          # Stage verified RDNA 4 + RDNA 3 U-Net chain shaders (helpers + amd_ext + amd_ext_rdna3) into the release DLL payload (v17r48).
+          # Stage verified RDNA 4 + RDNA 3 U-Net chain shaders (helpers + amd_ext + amd_ext_early + amd_ext_rdna3) into the release DLL payload (v17r48).
           $relUnet = "bin\Release\xefg_mfg_programs\wmma\unet_chain"
           New-Item -ItemType Directory -Force -Path (Join-Path $relUnet "amd_ext") | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $relUnet "amd_ext_early") | Out-Null
           New-Item -ItemType Directory -Force -Path (Join-Path $relUnet "amd_ext_rdna3") | Out-Null
           Copy-Item (Join-Path $wmma "unet_chain\*.dxil") $relUnet -Force
           Copy-Item (Join-Path $wmma "unet_chain\amd_ext\*") (Join-Path $relUnet "amd_ext") -Force
+          Copy-Item (Join-Path $wmma "unet_chain\amd_ext_early\*") (Join-Path $relUnet "amd_ext_early") -Force
           Copy-Item (Join-Path $wmma "unet_chain\amd_ext_rdna3\*") (Join-Path $relUnet "amd_ext_rdna3") -Force
-          python tools/CheckXeFgUNetChain.py $relUnet --backends amd_ext amd_ext_rdna3
+          python tools/CheckXeFgUNetChain.py $relUnet --backends amd_ext amd_ext_early amd_ext_rdna3
           if ($LASTEXITCODE -ne 0) { throw "Staged release U-Net chain payload validation failed" }
 
           # Compile standalone --verify-chain unet harness with MSVC x64
@@ -1406,6 +1408,36 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "D3D12ComposeCompare network checks failed" }
 
           if ($other.Count) { throw "The package has other files than the ones tested here: $($other -join ', ')" }
+
+      # Both sets of RDNA 4's kernels for model 16's U-Net against its layers as plain sums, byte for byte, with each size class's kernels.
+      # WARP has neither AMD's matrix intrinsics nor waves of 32, so groupshared memory stands in for them: this checks what the
+      # kernels add up and where they write it, not how AMD's driver compiles them
+      - name: Verify model 16's U-Net kernels for RDNA 4 (emulated, WARP)
+        if: ${{ !cancelled() && steps.dxc110.outputs.exe != '' }}
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $wmma = "obj\unet_emu\wmma"
+          ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $env:DXC110 -Backend amd_ext_rdna4_emu
+          python tools/CheckXeFgUNetChain.py (Join-Path $wmma "unet_chain") --backends amd_ext_emu amd_ext_early_emu
+          if ($LASTEXITCODE -ne 0) { throw "The emulated U-Net kernels are not complete" }
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ x64 toolset not found" }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "call `"$vcvars`" >nul && cl /nologo /O2 /EHsc /std:c++20 /W3 /I src tools\VerifyXeFgUNetChain.cpp d3d12.lib dxgi.lib /Foobj\unet_emu\ /Fe:obj\unet_emu\verify.exe"
+          if ($LASTEXITCODE -ne 0) { throw "tools/VerifyXeFgUNetChain.cpp doesn't compile" }
+          foreach ($set in "amd_ext_emu", "amd_ext_early_emu") {
+            foreach ($class in 0..2) {
+              foreach ($res in "192x104", "187x107") {
+                & obj\unet_emu\verify.exe --verify-chain unet --backend $set --class $class --res $res --cpu-reference --dump-step all --wmma-dir $wmma
+                if ($LASTEXITCODE -ne 0) { throw "$set, class $class at $res makes other bytes" }
+              }
+            }
+          }
 
   # Beside the build, which it doesn't need
   ngx:
