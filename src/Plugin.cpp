@@ -2110,8 +2110,8 @@ namespace
 				api->SameLine();
 				api->Text(sharpLabel.c_str());
 				HelpMarker(envLocked
-					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\", but not on XMX (native)."
-					: "Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\", but not on XMX (native).");
+					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\", but not on XMX (native). In Vulkan games it stays off with AMD's Windows driver, which leaves columns of black pixels with it (amd_driver)."
+					: "Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\", but not on XMX (native). In Vulkan games it stays off with AMD's Windows driver, which leaves columns of black pixels with it (amd_driver).");
 			}
 
 			bool stillShadows = StillShadows::gOn.load(std::memory_order_relaxed);

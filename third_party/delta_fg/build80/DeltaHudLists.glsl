@@ -33,11 +33,12 @@ uvec2 tilesOf() { return (pc.limit.xy + 15u) / 16u; }
 uint tileAt(uint list, uint place) { const uvec2 all = tilesOf(); return Header + all.x * all.y * list + place; }
 uint meanAt(uint which, ivec2 tile) { const ivec2 all = ivec2(tilesOf()); tile = clamp(tile, ivec2(0), all - 1); return BareTurn + 1u + uint((int(which) * all.y + tile.y) * all.x + tile.x); }
 // How much of what changes in the scene shows through the interface of each tile, for the two pairs by turns (DeltaHudBare.comp). Of its
-// detail: how much changes, and how much of that does so in the shown image. And of the rest, with how much changes in the shown image
-struct Through { vec2 detail; vec3 coarse; };
+// detail: how much changes, and how much of that does so in the shown image. And of the rest, with how much changes in the shown image.
+// pairs: in how many of them it did
+struct Through { vec2 detail; vec3 coarse; float pairs; };
 uint throughAt(uint which, ivec2 tile) { const ivec2 all = ivec2(tilesOf()); tile = clamp(tile, ivec2(0), all - 1); return BareTurn + 1u + uint(((3 + 3 * int(which)) * all.y + 3 * tile.y) * all.x + 3 * tile.x); }
-uvec3 packThrough(Through t) { return uvec3(packHalf2x16(t.detail), packHalf2x16(t.coarse.xy), packHalf2x16(vec2(t.coarse.z, 0.0))); }
-Through throughOf(uvec3 t) { return Through(unpackHalf2x16(t.x), vec3(unpackHalf2x16(t.y), unpackHalf2x16(t.z).x)); }
+uvec3 packThrough(Through t) { return uvec3(packHalf2x16(t.detail), packHalf2x16(t.coarse.xy), packHalf2x16(vec2(t.coarse.z, t.pairs))); }
+Through throughOf(uvec3 t) { const vec2 last = unpackHalf2x16(t.z); return Through(unpackHalf2x16(t.x), vec3(unpackHalf2x16(t.y), last.x), last.y); }
 ivec2 squaresOf() { return ivec2((tilesOf() + 3u) / 4u); }
 #define ProvenAny throughAt(2u, ivec2(0))
 uint provenAt(ivec2 square) { const ivec2 all = squaresOf(); square = clamp(square, ivec2(0), all - 1); return ProvenAny + 1u + uint(square.y * all.x + square.x); }

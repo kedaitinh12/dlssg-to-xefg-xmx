@@ -11092,6 +11092,8 @@ int main()
 			CHECK(!OpticalComposeQuadAllowed(0u, 0u, 1921u, 1080u));
 			// Mode 4 isn't one for the quads, only for Sharper motion's version that adds the interface
 			CHECK(!OpticalComposeQuadAllowed(4u, 0u, 2560u, 1440u) && OpticalComposeAddsInterface(4u, 0u, 2560u, 1440u));
+			// Sharper motion: not with AMD's Windows driver (1) unless it's to be looked at. RADV (3), NVIDIA (4) and the tests' (13) have it
+			CHECK(!SharperMotionIsRight(1u, false) && SharperMotionIsRight(1u, true) && SharperMotionIsRight(3u, false) && SharperMotionIsRight(4u, false) && SharperMotionIsRight(13u, false));
 			CHECK(!OpticalComposeAddsInterface(0u, 0u, 2560u, 1440u) && !OpticalComposeAddsInterface(5u, 0u, 2560u, 1440u));
 			CHECK(!OpticalComposeAddsInterface(4u, 1u, 2560u, 1440u) && !OpticalComposeAddsInterface(4u, 0u, 2560u, 1441u));
 		}
@@ -12281,6 +12283,25 @@ int main()
 		CHECK(news.Next(0u, true, 1u) == Call::Ask && news.Answer(0u, Call::Ask, true, true));
 		CHECK(news.Next(999u, true, 1u) == Call::None && news.Next(1000u, true, 1u) == Call::Ask && !news.Answer(1000u, Call::Ask, true, true));
 		CHECK(news.Next(2000u, true, 1u) == Call::Ask && news.Answer(2000u, Call::Ask, true, false));
+
+		// Where a rewritten warp runs it stays asked for, without the generator's time in the log all along, until the frames stop
+		DriverOptimize held;
+		uint64_t now = 1000u;
+		uint32_t calls = 0u, left = 0u;
+		for (; now < 601000u; now += 16u)
+			if (const Call call = held.Next(now, true, 1u, true); call != Call::None)
+			{
+				++calls;
+				left += call == Call::Leave;
+				held.Answer(now, call, true, now < 6000u);
+			}
+		CHECK(held.On() && left == 0u && calls > 580u && calls < 602u && !held.Watches(now) && !held.Idle(now));
+		CHECK(!held.Idle(now + 9000u) && held.Idle(now + 11000u));
+		CHECK(held.Answer(now + 11000u, Call::Leave, true, false) && !held.On() && !held.Idle(now + 30000u));
+		CHECK(held.Next(now + 40000u, true, 1u, true) == Call::Ask && held.Answer(now + 40000u, Call::Ask, true, false) && held.Watches(now + 41000u));
+		// The warp is turned off, or the whole of it: back to the driver, once
+		CHECK(held.Next(now + 40016u, true, 1u, false) == Call::Leave && held.Answer(now + 40016u, Call::Leave, true, false) && held.Next(now + 40032u, true, 1u, false) == Call::None);
+		CHECK(held.Next(now + 41000u, true, 1u, true) == Call::Ask && held.Answer(now + 41000u, Call::Ask, true, false) && held.Next(now + 41016u, false, 1u, true) == Call::Leave);
 
 		TimeChange t;
 		const auto frames = [&](double ms) { double told = 0.0; for (uint32_t i = 0u; i < TimeChange::kFrames; ++i) told += t.Add(ms); return told; };

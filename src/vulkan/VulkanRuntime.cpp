@@ -76,10 +76,20 @@ namespace
 	// Sharper motion and Cleaner UI, as the menu, the ini or the environment have them. XeFG's context is made again for one that it was
 	// made without: their pipelines come with its composition's
 	constexpr uint32_t kWantsSharpMotion = 1u, kWantsCleanerUi = 2u;
-	uint32_t WantedSharpUi() noexcept
+	int SharpMotionEnv() noexcept
 	{
-		static const int sharpEnv = PerfEnvSwitch(L"XEFG_SHARP_MOTION");
-		const bool sharp = sharpEnv >= 0 ? sharpEnv == 1 : Plugin::options.sharpMotion.load(std::memory_order_relaxed);
+		static const int env = PerfEnvSwitch(L"XEFG_SHARP_MOTION");
+		return env;
+	}
+	bool SharpMotionAsked() noexcept
+	{
+		const int env = SharpMotionEnv();
+		return env >= 0 ? env == 1 : Plugin::options.sharpMotion.load(std::memory_order_relaxed);
+	}
+	// Without Sharper motion where the driver gets it wrong: nothing waits for frames of it then
+	uint32_t WantedSharpUi(ID3D12Device* device) noexcept
+	{
+		const bool sharp = SharpMotionAsked() && xvk::SharperMotionIsRight(device, SharpMotionEnv() == 1);
 		return (sharp ? kWantsSharpMotion : 0u) | (Plugin::CleanerUiMayRun() ? kWantsCleanerUi : 0u);
 	}
 
@@ -91,9 +101,8 @@ namespace
 		xvk::SetFastNetworksEnabled(device, Plugin::options.fastNetworks.load(std::memory_order_relaxed));
 		static const int colEnv = PerfEnvSwitch(L"XEFG_COLUMN_SPLAT");
 		xvk::SetColumnSplatEnabled(device, colEnv >= 0 ? colEnv == 1 : Plugin::options.columnSplat.load(std::memory_order_relaxed));
-		const uint32_t sharpUi = WantedSharpUi();
-		xvk::SetSharperMotionEnabled(device, (sharpUi & kWantsSharpMotion) != 0u);
-		xvk::SetCleanerUiWanted(device, (sharpUi & kWantsCleanerUi) != 0u);
+		xvk::SetSharperMotionEnabled(device, SharpMotionAsked(), SharpMotionEnv() == 1);
+		xvk::SetCleanerUiWanted(device, (WantedSharpUi(device) & kWantsCleanerUi) != 0u);
 	}
 
 	using Microsoft::WRL::ComPtr;
@@ -1769,7 +1778,7 @@ namespace
 		}
 		const int32_t model = WantedModel(d);
 		const uint32_t sharpUi = d.d3d && xvk::IsOpticalComposeActive(d.d3d.Get()) &&
-			d.sharpUiLatch.decision != xefg_crash_latch::CrashLatchDecision::LatchedOff ? WantedSharpUi() : 0u;
+			d.sharpUiLatch.decision != xefg_crash_latch::CrashLatchDecision::LatchedOff ? WantedSharpUi(d.d3d.Get()) : 0u;
 
 		const bool curved = CurvedFrames::gOn.load(std::memory_order_relaxed) || StillShadows::gOn.load(std::memory_order_relaxed);
 
@@ -1967,7 +1976,7 @@ namespace
 		xefgd_handle_t context = nullptr;
 		// Before XeFG builds its pipelines: a driver that crashes compiling one of the rewritten shaders must be latched too
 		const bool latchArmedHere = ArmWarpLatch(gDevice);
-		const bool sharpUiArmedHere = ArmSharpUiLatch(gDevice, WantedSharpUi());
+		const bool sharpUiArmedHere = ArmSharpUiLatch(gDevice, WantedSharpUi(gDevice.d3d.Get()));
 		const auto dropLatch = [&] {
 			if (sharpUiArmedHere)
 			{
@@ -2787,7 +2796,7 @@ namespace
 		// After a cut the newer frame stands in for the older one, too. All of it stays in its place then, whatever the motion vectors say, and would
 		// pass for something that only an interface can be, for two seconds. DirectX 12 has no such pair. The game's own pictures tell it anyway
 		const bool cleanerUiPair = cleanerUi && (f.exec.next.resetHistory == 0u || f.cleanerUiImages[0]);
-		const uint32_t sharpUi = (WantedSharpUi() & kWantsSharpMotion) | (cleanerUi ? kWantsCleanerUi : 0u);
+		const uint32_t sharpUi = (WantedSharpUi(d.d3d.Get()) & kWantsSharpMotion) | (cleanerUi ? kWantsCleanerUi : 0u);
 		ArmSharpUiLatch(d, sharpUi);
 		IdleSharpUiLatch(d, sharpUi);
 		uint64_t cleanerUiFrames = 0u, composed = 0u;
@@ -4814,7 +4823,7 @@ VulkanRuntime::SharpUiStatus VulkanRuntime::GetSharpUiStatus()
 	}
 	if (!dev) return {};
 	const auto st = xvk::GetSharpHudStats(dev.Get());
-	const uint32_t wanted = WantedSharpUi();
+	const uint32_t wanted = WantedSharpUi(dev.Get());
 	SharpUiStatus out{};
 	out.evaluated = true;
 	out.sharpUsable = st.sharpReady && (wanted & kWantsSharpMotion) != 0u;

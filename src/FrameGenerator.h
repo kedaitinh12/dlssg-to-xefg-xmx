@@ -400,11 +400,9 @@ private:
 	};
 	HudPassProfiler hudPassProfiler;
 
-	// Lets NVIDIA's driver finish the optimization of the generator's shaders (DriverOptimize.h)
-	void DriverOptimizes() noexcept;
-	DriverOptimize driverOptimize;
+	// Lets NVIDIA's driver finish the optimization of the generator's shaders (DriverOptimize.h). Whether the time they take is to be told in the log
+	bool DriverOptimizes() noexcept;
 	TimeChange driverOptimizeTime;
-	uint32_t driverOptimizeLines = 0;
 
 	// v17r38: wmma_gpu_bench for the D3D12 route (native WMMA / dot4 / DP4a), so native batch time can be compared
 	// with the Vulkan bridge's wmma_gpu_bench. Times each XeFG::Execute on the command list it runs on; allocated only

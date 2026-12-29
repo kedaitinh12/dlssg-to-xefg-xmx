@@ -5694,6 +5694,11 @@ namespace VulkanPolicy
 		out[27] = OpticalFloatToUintBits(t / (1.0f - t));
 	}
 
+	// With AMD's Windows driver Sharper motion's compositions leave columns of black pixels where something moves (Valarck, v22: Indiana Jones
+	// on an RX 6600, and reported in DOOM: The Dark Ages). RADV makes the right thing of the same SPIR-V. forced: XEFG_SHARP_MOTION=1, to look
+	inline constexpr uint32_t kDriverAmdProprietary = 1u; // VK_DRIVER_ID_AMD_PROPRIETARY
+	inline constexpr bool SharperMotionIsRight(uint32_t driverId, bool forced) noexcept { return forced || driverId != kDriverAmdProprietary; }
+
 	// The projected motion vectors, for Sharper motion: a row's cells, one more where ColumnSplat wrote them, and how many rows
 	inline constexpr void SetSharpSplat(const uint32_t w[51], bool columns, uint32_t out[48]) noexcept
 	{

@@ -799,37 +799,96 @@ void FrameGenerator::LogPendingHudOverlayExit() noexcept
 			exitInfo.frames, exitInfo.durationMs, hudlessSrc);
 }
 
-// See DriverOptimize.h
-void FrameGenerator::DriverOptimizes() noexcept
+// See DriverOptimize.h. One for all generators, as it holds for a whole device
+struct DriverRequest
 {
-	constexpr uint32_t kLines = 40;
+	std::mutex mutex;
+	DriverOptimize policy;
+	ID3D12Device* device = nullptr; // only to be compared, it may be gone
+	ComPtr<ID3D12Device6> asked;    // the one it's asked of, for as long as it is
+	uint32_t lines = 0u;
+
+	// With mutex held. why: what the driver gets it back for
+	void Do(DriverOptimize::Call call, ID3D12Device6* device6, uint64_t now, const char* why) noexcept
+	{
+		constexpr uint32_t kLines = 40u;
+		const bool was = policy.On(), ask = call == DriverOptimize::Call::Ask;
+		BOOL more = FALSE;
+		const HRESULT hr = device6 ? device6->SetBackgroundProcessingMode(ask ? D3D12_BACKGROUND_PROCESSING_MODE_ALLOW_INTRUSIVE_MEASUREMENTS
+			: D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED, D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, &more) : E_NOINTERFACE;
+		const bool news = policy.Answer(now, call, SUCCEEDED(hr), more != FALSE);
+		if (!policy.On())
+			asked = nullptr;
+		else if (asked.Get() != device6)
+			asked = device6;
+		if (!news || lines++ >= kLines)
+			return;
+		if (FAILED(hr))
+			Log::Warn("Driver optimization: it can't be {} ({:#010x})", ask ? "asked for" : "left to the driver again", static_cast<uint32_t>(hr));
+		else if (!ask)
+			Log::Info("Driver optimization: up to the driver again, {}", why);
+		else
+			Log::Info("Driver optimization: {}, the driver {}", was ? "goes on" : "asked for", more ? "wants to see more frames" : "needs no more frames");
+	}
+
+	// Of another thread, for games that stop generating frames without a word (StallWatchdog.h)
+	static void Poll() noexcept
+	{
+		auto& r = Get();
+		std::scoped_lock guard(r.mutex);
+		if (const uint64_t now = GetTickCount64(); r.asked && r.policy.Idle(now))
+			r.Do(DriverOptimize::Call::Leave, r.asked.Get(), now, "no frames are generated");
+	}
+
+	// Never destroyed: when the process ends the device may be gone before
+	static DriverRequest& Get() noexcept
+	{
+		static DriverRequest* const one = new DriverRequest;
+		return *one;
+	}
+};
+
+bool FrameGenerator::DriverOptimizes() noexcept
+{
+	auto& r = DriverRequest::Get();
 	const uint64_t now = GetTickCount64();
-	if (vkd3dInterop || VulkanRuntime::IsXvkDevice(device.Get()) || ResolveRealVendorIds(device.Get()).realVendorId != 0x10DEu)
-		driverOptimize.Never();
-	const auto call = driverOptimize.Next(now, Plugin::options.driverOptimizes.load(std::memory_order_relaxed), xefg_pipelines_created.load(std::memory_order_relaxed));
-	if (call == DriverOptimize::Call::None)
-		return;
-	const bool was = driverOptimize.On(), ask = call == DriverOptimize::Call::Ask;
-	BOOL more = FALSE;
-	ComPtr<ID3D12Device6> device6;
-	HRESULT hr = device.As(&device6);
-	if (SUCCEEDED(hr))
-		hr = device6->SetBackgroundProcessingMode(ask ? D3D12_BACKGROUND_PROCESSING_MODE_ALLOW_INTRUSIVE_MEASUREMENTS : D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED,
-			D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, &more);
-	if (!driverOptimize.Answer(now, call, SUCCEEDED(hr), more != FALSE) || driverOptimizeLines++ >= kLines)
-		return;
-	if (FAILED(hr))
-		Log::Warn("Driver optimization: it can't be {} ({:#010x})", ask ? "asked for" : "left to the driver again", static_cast<uint32_t>(hr));
-	else if (!ask)
-		Log::Info("Driver optimization: up to the driver again");
-	else
-		Log::Info("Driver optimization: {}, the driver {}", was ? "goes on" : "asked for", more ? "wants to see more frames" : "needs no more frames");
+	std::scoped_lock guard(r.mutex);
+	if (r.device != device.Get())
+	{
+		if (r.asked)
+			r.Do(DriverOptimize::Call::Leave, r.asked.Get(), now, "another device generates the frames");
+		r.device = device.Get();
+		r.policy = {};
+		if (vkd3dInterop || VulkanRuntime::IsXvkDevice(device.Get()) || ResolveRealVendorIds(device.Get()).realVendorId != 0x10DEu)
+			r.policy.Never();
+	}
+	const auto& o = Plugin::options;
+	const bool warps = o.rewrittenWarpD3d12.load(std::memory_order_relaxed) || o.opticalComposeD3d12.load(std::memory_order_relaxed);
+	const auto call = r.policy.Next(now, o.driverOptimizes.load(std::memory_order_relaxed), xefg_pipelines_created.load(std::memory_order_relaxed), warps);
+	if (call != DriverOptimize::Call::None)
+	{
+		ComPtr<ID3D12Device6> device6 = r.asked;
+		if (!device6)
+			device.As(&device6);
+		r.Do(call, device6.Get(), now, "it isn't needed");
+		if (r.policy.On())
+			StallWatchdog::SetPollCallback(&DriverRequest::Poll);
+	}
+	return r.policy.Watches(now);
 }
 
 FrameGenerator::~FrameGenerator()
 {
-	if (ComPtr<ID3D12Device6> device6; driverOptimize.On() && SUCCEEDED(device.As(&device6)))
-		device6->SetBackgroundProcessingMode(D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED, D3D12_MEASUREMENTS_ACTION_KEEP_ALL, nullptr, nullptr);
+	{
+		auto& r = DriverRequest::Get();
+		std::scoped_lock guard(r.mutex);
+		if (r.device == device.Get())
+		{
+			if (r.asked && !Log::IsProcessShuttingDown())
+				r.Do(DriverOptimize::Call::Leave, r.asked.Get(), GetTickCount64(), "frame generation is off");
+			r.device = nullptr;
+		}
+	}
 	if (!vkd3dInterop)
 	{
 		QueueHooks::NotifyOverlapDisarm("destroy");
@@ -6424,9 +6483,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 
 	const bool hudTimingWanted = Plugin::HudTimingWanted() ||
 		Plugin::options.frameTimingLog.load(std::memory_order_relaxed);
-	if (frameIndex == 1)
-		DriverOptimizes();
-	const bool driverWatched = driverOptimize.Watches(GetTickCount64());
+	const bool driverWatched = frameIndex == 1 && DriverOptimizes();
 	const bool profileThisFrame = (frameIndex == 1) && (driverWatched || (hudTimingWanted &&
 		Plugin::options.gpuProfiler.load(std::memory_order_relaxed))) && hudPassProfiler.EnsureReady(device.Get());
 	if (profileThisFrame)

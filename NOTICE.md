@@ -235,7 +235,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - That a faster kernel and the ordinary one take turns in the game and the quicker one stays (`src/MfgPort/KernelTrialPolicy.h`, `KernelTimes.h`) is an idea of
   **Valarck82/Delta-FG** (v21, `src/aco/Trial.h`, GPL-3.0). The code is this mod's.
 - `src/DriverOptimize.h` (NVIDIA's driver is asked to finish the optimization of the generator's shaders) is written after `DriverOptimizes` in
-  `src/FrameGenerator.cpp` of **Valarck's dlssg-to-xefg** (build 98, v18.1, GPL-3.0).
+  `src/FrameGenerator.cpp` of **Valarck's dlssg-to-xefg** (build 98, v18.1, GPL-3.0). That it stays asked for while a rewritten warp runs, until no frames are
+  generated, is as in its v22.
 - The compositions in waves of 32 (`COMPOSE_WAVE` in `DeltaSharpQuads.hlsl` and `DeltaCompositionQuads.hlsl`) follow **Valarck82/Delta-FG** after Build 71 (GPL-3.0).
 - `third_party/delta_fg/DeltaHudless.hlsli` (Sharper motion where XeFG adds the game's interface) is ported from **Valarck82/Delta-FG** (Build 75, GPL-3.0).
 - `FULL` in `third_party/delta_fg/DeltaSharpQuads.hlsl` (motion vectors of the output's size) is ported from **Valarck82/Delta-FG** (Build 80, GPL-3.0).
@@ -261,6 +262,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - `HudBareWatch` and `HudBareWait` in `src/MfgPort/OpticalD3d12Policy.h`, which say whether that picture is of use, and the order, images and constants of these passes in
   `src/vulkan/xvk_commandlist.cpp` and `src/MfgPort/OpticalD3d12.cpp` follow its `TunedMap.h`, `TunedOptical.inl` and `FrameGenerator.cpp`. How soon the
   watch looks again at a picture that is the only way is that of its v20.1 (commit `4c0aca3`).
+- That marks which move with the scene stay whole (`stuck`, `unlike` and `hudSway` in `DeltaHudBare.glsl` and `DeltaHudBare.hlsli`, `pairs` of `Through`) is of its v22.
+- That Sharper motion stays off with AMD's Windows driver in Vulkan games (`SharperMotionIsRight` in `src/vulkan/VulkanPolicy.h`) goes by what its v22 found.
 
 
 ### Cleaner UI by pictures without interface that are made here (xefg-FakeMichau-tuned-by-Valarck, v16 to v17)

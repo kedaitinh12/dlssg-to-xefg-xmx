@@ -218,11 +218,13 @@ float3 blurredOf(uint which, float2 at)
 }
 
 // How much of what changes in the scene shows through the interface of a tile, for the two pairs by turns (DeltaHudBare.hlsl). Of its detail:
-// how much changes, and how much of that does so in the shown picture. And of the rest, with how much changes in the shown picture
+// how much changes, and how much of that does so in the shown picture. And of the rest, with how much changes in the shown picture.
+// pairs: in how many of them it did
 struct Through
 {
     float2 detail;
     float3 coarse;
+    float pairs;
 };
 
 uint throughAt(uint which, int2 tile)
@@ -232,7 +234,7 @@ uint throughAt(uint which, int2 tile)
 
 uint3 packThrough(Through t)
 {
-    return uint3(halves(t.detail), halves(t.coarse.xy), f32tof16(t.coarse.z));
+    return uint3(halves(t.detail), halves(t.coarse.xy), halves(float2(t.coarse.z, t.pairs)));
 }
 
 Through throughOf(uint which, int2 tile)
@@ -240,7 +242,9 @@ Through throughOf(uint which, int2 tile)
     const uint3 v = BARE_LISTS.Load3(throughAt(which, tile) * 4u);
     Through t;
     t.detail = ofHalves(v.x);
-    t.coarse = float3(ofHalves(v.y), f16tof32(v.z & 0xFFFFu));
+    const float2 last = ofHalves(v.z);
+    t.coarse = float3(ofHalves(v.y), last.x);
+    t.pairs = last.y;
     return t;
 }
 

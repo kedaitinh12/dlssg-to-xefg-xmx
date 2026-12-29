@@ -17,6 +17,7 @@ struct Scene
 	double pan[2] = { 12.0, 4.0 }, disc[2] = { -16.0, 4.0 };
 	double slide[2] = { 0.0, 0.0 }; // how far the two panels go with each frame of the game's, for twelve of them, and then back again
 	bool told = false; // the motion vectors and the depth know of the panels
+	bool untold = false; // the motion vectors have the scene's where the disc is
 	bool names = false, colors = false, alpha = false, shadow = false;
 	double turn[2] = {}; // radians in a frame around the camera's axes to the right and down
 	static constexpr double kFov = 1.0; // from the top to the bottom
@@ -56,6 +57,12 @@ struct Scene
 	{
 		const double cx = W * 0.82 + disc[0] * t, cy = H * 0.42 + disc[1] * t;
 		return (x - cx) * (x - cx) + (y - cy) * (y - cy) < Radius() * Radius();
+	}
+	// The scene that the disc has just let go of or is about to hide, and a little more
+	bool BesideDisc(double x, double y, double t) const
+	{
+		const double cx = W * 0.82 + disc[0] * t, cy = H * 0.42 + disc[1] * t, r = std::hypot(x - cx, y - cy);
+		return r >= Radius() && r < Radius() + 16.0 + std::hypot(pan[0] - disc[0], pan[1] - disc[1]);
 	}
 	// How far from the middle of the shadow, 1 at its edge
 	double Shadow(double x, double y) const { return std::hypot((x - W * 0.36) / (W * 0.17), (y - H * 0.68) / (H * 0.14)); }

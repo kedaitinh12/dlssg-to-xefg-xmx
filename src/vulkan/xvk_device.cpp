@@ -2868,7 +2868,7 @@ SharpHudStats Device::GetSharpHudStats() const
         const char* r = reason.load(std::memory_order_acquire);
         return !ready && std::string_view(r) == "off" ? "restart_needed" : r;
     };
-    st.sharpReason = why(wantSharp, st.sharpReady, sharpReason_);
+    st.sharpReason = sharperMotionWrong_.load(std::memory_order_acquire) ? "amd_driver" : why(wantSharp, st.sharpReady, sharpReason_);
     st.cleanerUiReason = wantHud && hudReady && !quads ? "not_quads" : why(wantHud, st.cleanerUiReady, cleanerUiReason_);
     return st;
 }
@@ -3031,10 +3031,16 @@ void SetOpticalComposeMeasureSuspended(ID3D12Device* device, bool off) noexcept
         own->SetOpticalComposeSuspended(off);
 }
 
-void SetSharperMotionEnabled(ID3D12Device* device, bool on) noexcept
+void SetSharperMotionEnabled(ID3D12Device* device, bool on, bool forced) noexcept
 {
     if (auto* own = Own<Device>(device))
-        own->SetSharperMotionEnabled(on);
+        own->SetSharperMotionEnabled(on, forced);
+}
+
+bool SharperMotionIsRight(ID3D12Device* device, bool forced) noexcept
+{
+    const auto* own = Own<Device>(device);
+    return !own || own->SharperMotionIsRight(forced);
 }
 
 void SetCleanerUiWanted(ID3D12Device* device, bool on) noexcept
