@@ -25,6 +25,7 @@ cbuffer Constants : register(b0)
 	int2 size, vectorBase, vectorSize, depthBase;
 	float2 vectorScale; // of a vector, in pixels of the picture
 	float nearest;      // the depth of what is in front of everything
+	int grow;           // for a trial: how many vectors around a mark it takes along, none below 0
 };
 Texture2D<float4> shown : register(t0), before : register(t1), vectors : register(t2);
 Texture2D<float> depths : register(t3);
@@ -35,9 +36,10 @@ RWTexture2D<float> depthsOut : register(u2);
 static const int Reach = 40, Side = 2 * Reach + 1; // how far something goes in a frame, at most
 static const uint Bins = uint(Side * Side), Kept = 8, Room = 128;
 // In words: how many cells say each way, how surely, the ways that are taken, counts for the log, and the tiles
-static const uint Chosen = 2 * Bins, Counts = Chosen + Kept, Found = Counts + 5;
+static const uint Chosen = 2 * Bins, Counts = Chosen + Kept, Found = Counts + 6;
 static const uint Fewest = 4;  // cells of 16 x 16 pixels that go one way, for a panel
 static const int Far = 48;     // tiles that a plain part of a panel may be wide
+static const uint Marks = 6;   // pixels that stay, in 3 x 3 tiles, for a mark
 
 float3 Now(int2 p) { return shown.Load(int3(p, 0)).rgb; }
 float3 Then(int2 p) { return before.Load(int3(p, 0)).rgb; }
@@ -183,10 +185,33 @@ void SlidePickCS(uint3 id : SV_DispatchThreadID)
 		words.Store((Counts + 1) * 4, words.Load((Counts + 3) * 4));
 		words.Store((Counts + 2) * 4, 0);
 		words.Store((Counts + 3) * 4, 0);
+		words.Store((Counts + 5) * 4, 0);
 	}
 }
 
-// For each tile the ways that it may have come, in the upper bits, and one of them if nothing else can be
+// A mark that stays where it is while the scene behind it goes on: too thin for a tile. XeFG keeps it by itself, but not while a panel slides
+bool Stays(int2 p)
+{
+	const int2 way = int2(round(clamp(Told(p), -4096.0, 4096.0)));
+	if (all(abs(way) < 2))
+		return false;
+	const float3 here = Now(p);
+	float off = 1e9;
+	for (int i = 0; i < 9; i++)
+		off = min(off, Sum(abs(here - Then(clamp(p + way + int2(i % 3, i / 3) - 1, 0, size - 1)))));
+	if (off < 0.4 * max(1.0, Sum(here) / 3.0) || Sum(abs(here - Then(p))) > 0.1 * off)
+		return false;
+	// A pattern that slides is the same here and there, too
+	bool slides = false;
+	for (uint k = 0; k < Kept && !slides; k++)
+	{
+		const uint bin = words.Load((Chosen + k) * 4);
+		slides = bin != 0 && Same(here, Then(clamp(p + Way(bin - 1), 0, size - 1)));
+	}
+	return !slides;
+}
+
+// For each tile the ways that it may have come, from the ninth bit on, one of them if nothing else can be, and above both how many pixels stay
 [numthreads(8, 8, 1)]
 void SlideMatchCS(uint3 id : SV_DispatchThreadID)
 {
@@ -213,6 +238,17 @@ void SlideMatchCS(uint3 id : SV_DispatchThreadID)
 		}
 	[branch] if (can != 0 && Look(at) == 2)
 		can |= first;
+	uint stay = 0;
+	[branch] if (can == 0 && words.Load(Chosen * 4) != 0)
+		[loop] for (int j = 0; j < 64; j++)
+		{
+			const int2 p = at + int2(j & 7, j >> 3);
+			stay += all(p < size) && Stays(p) ? 1 : 0;
+		}
+	uint was;
+	if (stay != 0)
+		words.InterlockedAdd((Counts + 5) * 4, stay, was);
+	can |= stay << 16;
 	words.Store((Found + id.y * uint(tiles.x) + id.x) * 4, can);
 }
 
@@ -286,6 +322,25 @@ void SlideWriteCS(uint3 id : SV_DispatchThreadID)
 			}
 		}
 	}
+	bool stays = false;
+	[branch] if (is == 0 && grow >= 0)
+	{
+		uint around = 0;
+		for (int i = 0; i < 9; i++)
+			around += Tile(tile + int2(i % 3, i / 3) - 1) >> 16;
+		[branch] if (around >= Marks)
+		{
+			const int2 from = max((at - grow) * size / vectorSize, 0), to = max((at + 1 + grow) * size / vectorSize, from + 1);
+			[loop] for (int y = from.y; y < to.y && !stays; y++)
+				[loop] for (int x = from.x; x < to.x && !stays; x++)
+					stays = Stays(min(int2(x, y), size - 1));
+		}
+	}
+	if (stays)
+	{
+		vec = 0.0;
+		depth = nearest;
+	}
 	if (is != 0)
 	{
 		vec = float2(Way(words.Load((Chosen + is - 1) * 4) - 1)) / vectorScale;
@@ -307,7 +362,7 @@ void SlideWriteCS(uint3 id : SV_DispatchThreadID)
 	};
 
 	constexpr D3D12_RESOURCE_STATES kInput = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-	constexpr uint32_t kReach = 40u, kSide = 2u * kReach + 1u, kChosen = 2u * kSide * kSide, kKept = 8u, kCounts = 5u; // as the shader has them
+	constexpr uint32_t kReach = 40u, kSide = 2u * kReach + 1u, kChosen = 2u * kSide * kSide, kKept = 8u, kCounts = 6u; // as the shader has them
 
 	// As the shader takes them
 	struct Constants
@@ -315,9 +370,10 @@ void SlideWriteCS(uint3 id : SV_DispatchThreadID)
 		uint32_t size[2], vectorBase[2], vectorSize[2], depthBase[2];
 		float vectorScale[2];
 		float nearest;
+		int32_t grow;
 	};
 	constexpr uint32_t kConstants = sizeof(Constants) / 4u;
-	static_assert(kConstants == 11u);
+	static_assert(kConstants == 12u);
 
 	DXGI_FORMAT VectorView(DXGI_FORMAT format) noexcept
 	{
@@ -536,10 +592,11 @@ HudPanels::Output HudPanels::Record(ID3D12Device* device, ID3D12GraphicsCommandL
 			return {};
 		}
 
+		static const int32_t grow = [] { wchar_t v[8]{}; return GetEnvironmentVariableW(L"XEFG_HUD_MARKS", v, 8u) ? _wtoi(v) : 0; }();
 		const Constants constants{ { in.width, in.height }, { in.vectorBase[0], in.vectorBase[1] }, { in.vectorSize[0], in.vectorSize[1] }, { in.depthBase[0], in.depthBase[1] },
 			{ in.vectorScale[0] * static_cast<float>(in.width) / static_cast<float>(in.vectorSize[0]),
 			  in.vectorScale[1] * static_cast<float>(in.height) / static_cast<float>(in.vectorSize[1]) },
-			in.inverted ? 0.98f : 0.02f };
+			in.inverted ? 0.98f : 0.02f, grow };
 		auto cpu = heap_->GetCPUDescriptorHandleForHeapStart();
 		auto gpu = heap_->GetGPUDescriptorHandleForHeapStart();
 		const uint32_t at = (sets_++ % kSets) * kViews;
@@ -597,8 +654,8 @@ HudPanels::Output HudPanels::Record(ID3D12Device* device, ID3D12GraphicsCommandL
 			Log::Info("hud_panels \"state\":\"looking\",\"size\":\"{}x{}\",\"vectors\":\"{}x{}\",\"scale\":\"{:.3f} {:.3f}\",\"inverted\":{}", in.width, in.height, in.vectorSize[0],
 				in.vectorSize[1], constants.vectorScale[0], constants.vectorScale[1], in.inverted);
 		if (++looked_ == 64u)
-			Log::Info("hud_panels \"cells\":{},\"alike\":{},\"most\":{},\"way\":{}", static_cast<uint32_t>(found_[kKept]),
-				static_cast<uint32_t>(found_[kKept + 1u]), static_cast<uint32_t>(found_[kKept + 4u]), static_cast<uint32_t>(found_[0]));
+			Log::Info("hud_panels \"cells\":{},\"alike\":{},\"most\":{},\"way\":{},\"stay\":{}", static_cast<uint32_t>(found_[kKept]),
+				static_cast<uint32_t>(found_[kKept + 1u]), static_cast<uint32_t>(found_[kKept + 4u]), static_cast<uint32_t>(found_[0]), static_cast<uint32_t>(found_[kKept + 5u]));
 		// Of a frame that the GPU has got to by now
 		if (const uint32_t way = found_[0]; way != 0u && way <= kSide * kSide)
 		{

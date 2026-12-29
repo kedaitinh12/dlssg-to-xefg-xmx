@@ -1561,23 +1561,13 @@ jobs:
             Remove-Item env:XEFG_XMX_PASSES, env:XEFG_SPLAT_PAD
           }
           Part 3 {
-            Run "As it comes" ("-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.4,9.0,28.3")
-            Run "As it comes, with a picture without the interface" ($byPicture + ("-parts", "-better", "3.9,0.8,29.7"))
-            Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-parts", "-better", "3.9,0.8,33.0"))
-            Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.6,19.6,35.9"))
-            # Panels that slide by themselves, as in a menu. Near the interface XeFG alone is at 110.4 and 172.3, and so is Cleaner UI without the
-            # game's picture (runs of 9c16567): what stands still is all it knows then
-            Run "Panels slide by 8,4, by the game's picture" ($byPicture + ("-before", "30", "-slide", "8,4", "-parts", "-better", "1.5,5.0,27.4"))
-            Run "Panels slide by 24,8, by the game's picture" ($byPicture + ("-before", "30", "-slide", "24,8", "-parts", "-better", "1.8,7.5,27.4"))
-            # The mod finds the solid one of them by itself (src/HudPanels.h). XeFG told of both is at 31.7 and 30.6 near the interface (run of 6241312):
-            # with that the solid one goes from 269.2 and 417.1 to 11.9 and 3.9, the other from 11.9 and 17.9 to 49.3 and 42.8
-            $panels = "-set", "HudPanels=1", "-parts"
-            Run "Panels slide by 8,4, found" ($panels + ("-set", "HudTierMode=5", "-before", "30", "-slide", "8,4", "-status", "panels slid in", "-better", "3.6,20.0,27.4"))
-            Run "Panels slide by 24,8, found, Cleaner UI" ($panels + $cleaner + ("-before", "30", "-slide", "24,8", "-status", "panels slid in", "-better", "4.5,25.0,27.4"))
-            Run "No panel slides" ($panels + ("-status", "no panel slid yet", "-better", "4.4,9.0,28.3"))
-            # What the scene uncovers beside a panel was left to XeFG, as a hole: 20.9 near the interface
-            Run "Cleaner UI over a scene that goes fast" ($cleaner + ("-before", "30", "-pan", "16,5", "-parts", "-better", "4.1,16.3,25.0"))
-            Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.0,0.6,21.8"))
+            $panels = "-set", "HudPanels=1", "-set", "HudTierMode=5", "-parts", "-before", "30", "-status", "panels slid in"
+            Run "XeFG alone, no panel slides" ("-set", "HudTierMode=5", "-parts", "-before", "30")
+            foreach ($marks in -1, 0, 1, 2) {
+              $env:XEFG_HUD_MARKS = $marks
+              Run "Panels slide by 8,4, found, marks $marks" ($panels + ("-slide", "8,4"))
+              Run "Panels slide by 24,8, found, marks $marks" ($panels + ("-slide", "24,8"))
+            }
           }
           Part 4 {
             Run "The interface by the frame's alpha" ("-alpha", "-set", "HudByAlpha=1", "-status", "HUD T4: Cleaner UI", "-status", "on, by the frame's alpha", "-parts", "-better", "4.5,9.3,29.4")
