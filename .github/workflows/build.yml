@@ -1709,9 +1709,9 @@ jobs:
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.6,19.6,35.9"))
             # The lines of a scope, which that picture has as well: the sixth number. XeFG alone and Cleaner UI without DeltaHudDrawn.hlsl are at 66.1 and 66.2
             # there, the next ones at 66.3 and 74.8 (run of 922b123)
-            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-parts", "-better", "6.5,1.5,30.0,1023,1023,30.0"))
-            Run "A scope, a fast turn" ($byPicture + ("-scope", "-pan", "40,10", "-before", "30", "-parts", "-better", "15.8,3.0,30.0,1023,1023,55.0"))
-            Run "A scope, Sharper motion, 4x" ($byPicture + $sharp + ("-scope", "-pan", "24,-6", "-before", "30", "-frames", "3", "-parts", "-better", "13.0,2.5,30.0,1023,1023,60.0"))
+            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-parts", "-better", "6.2,1.4,24.5,1023,1023,27.5"))
+            Run "A scope, a fast turn" ($byPicture + ("-scope", "-pan", "40,10", "-before", "30", "-parts", "-better", "11.0,2.8,25.5,1023,1023,33.5"))
+            Run "A scope, Sharper motion, 4x" ($byPicture + $sharp + ("-scope", "-pan", "24,-6", "-before", "30", "-frames", "3", "-parts", "-better", "9.0,2.0,24.5,1023,1023,39.0"))
             Run "Names over a scene" ($byPicture + ("-names", "-pan", "16,4", "-parts", "-better", "4.1,1.9,27.0"))
             Run "Names over a scene, 4x" ($byPicture + ("-names", "-pan", "40,10", "-frames", "3", "-parts", "-better", "9.8,14.3,28.0"))
             # Panels that slide by themselves, as in a menu. Near the interface XeFG alone is at 110.4 and 172.3, and so is Cleaner UI without the
