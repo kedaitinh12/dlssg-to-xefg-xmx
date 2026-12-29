@@ -531,6 +531,60 @@ int main(int argc, char**)
 		}
 	}
 
+	// The dark rim of a picture is the picture's and not the scene's: how dark it is, by what places lose on their way outwards. The scene's light differs from
+	// place to place, and each reading is some percent off. A quarter of the picture stands still
+	{
+		const double focal = Focal(1080.0, 1.03);
+		const auto rim = [](int kind, double x, double y) {
+			const double r = (x * x + y * y) / (960.0 * 960.0 + 540.0 * 540.0), e = std::clamp((std::sqrt(r) - 0.45) / 0.65, 0.0, 1.0);
+			return kind == 0 ? 1.0 : kind == 1 ? 1.0 - 0.35 * r : 1.0 - 0.7 * e * e * (3.0 - 2.0 * e);
+		};
+		for (const int kind : { 0, 1, 2 })
+			for (const bool brightens : { false, true }) // and the game's exposure with it
+			{
+				std::mt19937 rng(17);
+				std::normal_distribution<double> noise(0.0, 0.06);
+				Rim found;
+				double yaw = 0.0;
+				int after = 0;
+				for (int n = 0; n < 400; ++n)
+				{
+					const double by = 0.02 * std::sin(n * 0.05) + 0.004;
+					const Turn turn = Lens::About(0.2, { by, 0.003 * std::sin(n * 0.11), true });
+					std::array<MotionSample, 576> s{};
+					std::array<Light, 576> light{};
+					for (size_t i = 0u; i < s.size(); ++i)
+					{
+						const double x = (static_cast<double>(i % 32u) + 0.5) * 60.0 - 960.0, y = (static_cast<double>(i / 32u) + 0.5) * 60.0 - 540.0;
+						const Place was = Turned({ x, y }, turn, focal);
+						const bool stands = i % 4u == 1u;
+						s[i] = { static_cast<float>(x), static_cast<float>(y), stands ? 0.0f : static_cast<float>(was.x - x), stands ? 0.0f : static_cast<float>(was.y - y) };
+						const double scene = 0.3 + 0.2 * std::sin((std::atan(x / focal) + yaw) * 9.0) + 0.05 * std::sin(y / 70.0);
+						light[i] = { static_cast<float>(scene * rim(kind, x, y) * std::exp(noise(rng)) * (brightens ? 1.03 : 1.0)), static_cast<float>(scene * (stands ? rim(kind, x, y) : rim(kind, was.x, was.y)) * std::exp(noise(rng))) };
+					}
+					yaw += by;
+					found.Observe(s, light, turn, 1920.0, 1080.0, focal);
+					after += found.First() == 0.0 && found.Second() == 0.0;
+				}
+				// A frame that is turned by 40 pixels, in the outer third of its width
+				double before = 0.0, left = 0.0;
+				int places = 0;
+				for (double y = -480.0; y <= 480.0; y += 80.0)
+					for (double x = 640.0; x <= 900.0; x += 20.0)
+					{
+						const auto took = [&](double px) { const double r = (px * px + y * y) / (960.0 * 960.0 + 540.0 * 540.0); return (found.First() + found.Second() * r) * r; };
+						const double is = rim(kind, x + 40.0, y) / rim(kind, x, y);
+						before += std::fabs(is - 1.0);
+						left += std::fabs(is * std::exp(took(x + 40.0) - took(x)) - 1.0);
+						++places;
+					}
+				if (print)
+					std::printf("a dark rim, kind %d%s: seen after %3d pictures, %.0f %% in the corners. A frame turned by 40 pixels has %.1f %% too little light at its side, %.1f %% with it\n", kind, brightens ? ", brightens" : "",
+						after, found.Corner() * 100.0, before / places * 100.0, left / places * 100.0);
+				CHECK(kind == 0 ? after == 400 : after < 200 && left < before * 0.4);
+			}
+	}
+
 	// What the pictures before and behind a frame have beyond its edges
 	{
 		const double focal = Focal(1080.0, 1.03);

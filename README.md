@@ -385,6 +385,7 @@ has next to none of the game's and of frame generation's delay then. It is off u
   begins, or that the game doesn't say how far away things are.
 - **A frame is turned by at most** (`HostWarpMost`, 3 to 25 degrees, 7 at first) is for quick turns. With more the view follows a flick closer, and
   more of the edge that it goes to is stretched, as the game hasn't drawn that yet. Slow turns are the same with every one. Untried in games so far.
+- Where a game darkens the rim of its picture, that rim stays where it is and doesn't go along with the view. How dark it is is seen while the view turns.
 - It pauses while there is a cursor. In a quick turn, what comes into the view at an edge is taken from the game's own
   pictures before and behind the frame. Only what neither has is stretched, and what is missing of the turn beyond that is made up for less and less
   instead of stopping at once.

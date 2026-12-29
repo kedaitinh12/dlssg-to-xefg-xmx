@@ -664,7 +664,7 @@ struct PictureConstants
 {
 	float size[2], real[2];
 	float turn[4];
-	float focal, unused[3];
+	float focal, rim[2], unused;
 	float toNewer[4], toOlder[4], beyond[4];
 };
 static_assert(sizeof(PictureConstants) == 96u);
@@ -698,6 +698,79 @@ inline PictureConstants ConstantsOf(uint32_t width, uint32_t height, double foca
 	c.beyond[3] = static_cast<float>(past.bottom);
 	return c;
 }
+
+// ---- The picture's dark rim -----------------------------------------------------------------------------------------------------------------
+
+// How light a place of the picture is, and the place that its motion goes to in the picture before
+struct Light
+{
+	float now = 0.0f, before = 0.0f;
+};
+
+// Many games darken their picture towards the corners. That is done to the picture and not to the scene, so it stays where it is while the view turns,
+// and a frame that is turned would take it along. What a place of the scene loses on its way outwards says how much it is: the logarithm of the light
+// falls by first * r + second * r * r, where r is the square of how far from the middle it is, 1 in the corners
+class Rim
+{
+public:
+	template <size_t N>
+	void Observe(const std::array<MotionSample, N>& samples, const std::array<Light, N>& light, const Turn& turn, double width, double height, double focal) noexcept
+	{
+		if (!turn.known || !(std::hypot(turn.right, turn.down) * focal > 3.0))
+			return;
+		const double all = 4.0 / (width * width + height * height);
+		struct Fall { double first, second, by; };
+		std::array<Fall, N> falls;
+		size_t n = 0u;
+		Fall mean{};
+		const Axes axes(turn);
+		for (size_t i = 0u; i < N; ++i)
+		{
+			const MotionSample& s = samples[i];
+			const double x = s.x + static_cast<double>(s.vx), y = s.y + static_cast<double>(s.vy);
+			if (!(light[i].now > 0.02f) || !(light[i].before > 0.02f) || !std::isfinite(x) || !std::isfinite(y) || std::fabs(x) > width * 0.5 - 8.0 || std::fabs(y) > height * 0.5 - 8.0)
+				continue;
+			const Place was = axes.Of({ s.x, s.y }, focal);
+			if (std::hypot(was.x - x, was.y - y) > 1.0 + 0.1 * std::hypot(s.vx, s.vy))
+				continue; // it stands still, or goes its own way
+			const double r = (s.x * static_cast<double>(s.x) + s.y * static_cast<double>(s.y)) * all, before = (x * x + y * y) * all;
+			const Fall f{ r - before, r * r - before * before, std::log(static_cast<double>(light[i].before) / light[i].now) };
+			if (std::fabs(f.by) > 0.4)
+				continue;
+			falls[n++] = f;
+			mean = { mean.first + f.first, mean.second + f.second, mean.by + f.by };
+		}
+		if (n < 96u)
+			return;
+		const double share = 1.0 / static_cast<double>(n);
+		mean = { mean.first * share, mean.second * share, mean.by * share }; // the whole picture may get lighter
+		for (double* const sum : { &aa, &ab, &bb, &ac, &bc, &cc, &many })
+			*sum *= kKept;
+		for (size_t i = 0u; i < n; ++i)
+		{
+			const double a = falls[i].first - mean.first, b = falls[i].second - mean.second, c = falls[i].by - mean.by;
+			aa += a * a, ab += a * b, bb += b * b, ac += a * c, bc += b * c, cc += c * c;
+		}
+		many += static_cast<double>(n);
+		const double det = aa * bb - ab * ab;
+		if (!(det > 1e-12 * aa * bb) || many < 2000.0)
+			return;
+		const double one = (ac * bb - bc * ab) / det, two = (bc * aa - ac * ab) / det;
+		const double rest = (std::max)(cc - one * ac - two * bc, 0.0) / many, off = std::sqrt((std::max)(rest * (aa + bb - 2.0 * ab) / det, 0.0));
+		const double corner = one + two;
+		// In the corners it has to be plain, and nowhere may it get lighter outwards by much
+		const bool is = off < 0.05 && corner > (std::max)(0.05, 4.0 * off) && corner < 4.0 && one > -0.3 * corner;
+		first += ((is ? one : 0.0) - first) * 0.1;
+		second += ((is ? two : 0.0) - second) * 0.1;
+	}
+	double First() const noexcept { return std::fabs(first + second) < 0.01 ? 0.0 : first; }
+	double Second() const noexcept { return std::fabs(first + second) < 0.01 ? 0.0 : second; }
+	double Corner() const noexcept { return 1.0 - std::exp(-First() - Second()); } // how much of the light is gone there
+
+private:
+	static constexpr double kKept = 0.99; // of what the pictures before said
+	double aa = 0.0, ab = 0.0, bb = 0.0, ac = 0.0, bc = 0.0, cc = 0.0, many = 0.0, first = 0.0, second = 0.0;
+};
 
 // ---- The hero seen from behind --------------------------------------------------------------------------------------------------------------
 

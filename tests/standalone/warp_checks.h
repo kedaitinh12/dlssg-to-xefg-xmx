@@ -159,14 +159,27 @@ struct Shown
 };
 
 // The frame lies at `share` between two pictures, whose views are `seen` apart, and is turned by `turn` more. newer, older: ConstantsOf()
-inline Shown Turn2(Bench& bench, const Turn& seen, double share, const Turn& turn, int newer, int older, bool sign)
+// dark: how much the logarithm of the light falls to the corners of each picture, told: and whether that is known
+inline Shown Turn2(Bench& bench, const Turn& seen, double share, const Turn& turn, int newer, int older, bool sign, double dark = 0.0, bool told = true)
 {
-	const Image frame = Look({}, sign), after = Look(ToNewer(seen, share), sign && newer != 2), before = Look(ToOlder(seen, share), sign && older != 2), wanted = Look(turn, sign);
+	const auto look = [&](const Turn& view, bool with) {
+		Image all = Look(view, with);
+		for (int y = 0; dark != 0.0 && y < static_cast<int>(kHeight); ++y)
+			for (int x = 0; x < static_cast<int>(kWidth); ++x)
+			{
+				const double px = x + 0.5 - kWidth * 0.5, py = y + 0.5 - kHeight * 0.5;
+				BYTE& is = all[static_cast<size_t>(y) * kWidth + x];
+				is = static_cast<BYTE>(std::lround(is * std::exp(-dark * 4.0 * (px * px + py * py) / (static_cast<double>(kWidth) * kWidth + static_cast<double>(kHeight) * kHeight))));
+			}
+		return all;
+	};
+	const Image frame = look({}, sign), after = look(ToNewer(seen, share), sign && newer != 2), before = look(ToOlder(seen, share), sign && older != 2), wanted = look(turn, sign);
 	Image wide(size_t{ kMapWidth } * kMapHeight), got;
 	for (int y = 0; sign && y < static_cast<int>(kMapHeight); ++y)
 		for (int x = 0; x < static_cast<int>(kMapWidth); ++x)
 			wide[static_cast<size_t>(y) * kMapWidth + x] = Sign(x * 2 - 2, y * 2 - 2) || Sign(x * 2 + 2, y * 2 + 2) ? 255 : 0;
-	const PictureConstants c = ConstantsOf(kWidth, kHeight, Focal360(), turn, seen, share, newer, older);
+	PictureConstants c = ConstantsOf(kWidth, kHeight, Focal360(), turn, seen, share, newer, older);
+	c.rim[0] = told ? static_cast<float>(dark) : 0.0f;
 	Shown s;
 	s.ran = Pass(bench, g_XemfgHostWarpDraw, sizeof(g_XemfgHostWarpDraw), &c, sizeof(c) / 4u, { { &frame, kWidth, kHeight, false }, { &wide, kMapWidth, kMapHeight, true },
 		{ &after, kWidth, kHeight, false }, { &before, kWidth, kHeight, false } }, 1u, false, nullptr, got);
@@ -650,6 +663,9 @@ inline void Run()
 		bare = Turn2(bench, seen, 0.25, turn, 2, 2, true), own = Turn2(bench, seen, 0.25, turn, 0, 0, true); // own: what the frame's own interface leaves beside it
 	Check("Frame Warp: what comes in at the edge is the game's own picture", none.ran && real.ran && real.strip < 2.0 && real.worst < 12 && none.strip > real.strip * 8.0, real.Say() + "; stretched " + none.Say());
 	Check("Frame Warp: the interface of that picture isn't taken along", sign.ran && bare.ran && sign.signs <= own.signs && bare.signs <= own.signs && own.signs < 30 && sign.strip < 2.0 && bare.strip < 2.0, sign.Say() + "; without one " + bare.Say() + "; without them " + own.Say());
+	// A dark rim stays the picture's own, also in what comes from the game's pictures at the edge
+	const Shown rim = Turn2(bench, seen, 0.25, turn, 1, 1, false, 0.7), along = Turn2(bench, seen, 0.25, turn, 1, 1, false, 0.7, false);
+	Check("Frame Warp: the picture's dark rim stays where it is", rim.ran && along.ran && rim.rest < 1.5 && rim.strip < 2.0 && along.rest > rim.rest * 1.5, rim.Say() + "; taken along " + along.Say());
 	// A camera that looks 34 degrees down goes over as it turns
 	const Shown above = Turn2(bench, Lens::About(0.6, seen), 0.25, Lens::About(0.6, turn), 1, 1, false), level = Turn2(bench, seen, 0.25, turn, 1, 1, false);
 	Check("Frame Warp: a camera that looks down turns about the upright axis", above.ran && above.rest < level.rest + 1.0 && above.strip < none.strip * 0.5, above.Say());

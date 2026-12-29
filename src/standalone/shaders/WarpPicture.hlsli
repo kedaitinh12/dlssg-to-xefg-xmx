@@ -12,11 +12,17 @@ cbuffer Constants : register(b0)
     float2 real;    // whether there are those two. 2: without the interface
     float4 turn;
     float focal;
-    float3 unused;
+    float2 rim;     // how the picture gets darker towards its corners: Rim in src/warp/WarpPolicy.h
+    float unused;
     float4 toNewer; // from the frame's view to theirs, for Turned()
     float4 toOlder;
     float4 beyond;  // the pixels that they have past the frame's edges: to the left, above, to the right, below
 };
+
+// The logarithm of what a game that darkens the rim of its picture took from a place
+float Taken(float2 at) { const float2 p = at - size * 0.5; const float r = min(dot(p, p) * 4.0 / dot(size, size), 1.2); return (rim.x + rim.y * r) * r; }
+// For what is seen at one place and shown at another
+float Back(float2 seen, float2 shown) { return any(rim != 0.0) ? exp(clamp(Taken(seen) - Taken(shown), -1.0, 1.0)) : 1.0; }
 
 bool Inside(float2 at) { return all(at >= 0.5) && all(at <= size - 0.5); }
 float Held(float2 at) { return all(at >= 0.0) && all(at <= size) ? smoothstep(0.35, 0.65, Wide.SampleLevel(Linear, at / size, 0)) : 0.0; }
@@ -28,9 +34,9 @@ float4 Real(float2 at, bool hidden)
     const float2 p = at - size * 0.5;
     const float2 a = Turned(p, toNewer, focal) + size * 0.5, b = Turned(p, toOlder, focal) + size * 0.5;
     if (real.x != 0.0 && Inside(a) && ((real.x > 1.5 && !hidden) || Held(a) < 0.5))
-        return float4(Newer.SampleLevel(Linear, a / size, 0).rgb, 1.0);
+        return float4(Newer.SampleLevel(Linear, a / size, 0).rgb * Back(a, at), 1.0);
     if (real.y != 0.0 && Inside(b) && ((real.y > 1.5 && !hidden) || Held(b) < 0.5))
-        return float4(Older.SampleLevel(Linear, b / size, 0).rgb, 1.0);
+        return float4(Older.SampleLevel(Linear, b / size, 0).rgb * Back(b, at), 1.0);
     return 0.0;
 }
 
@@ -69,7 +75,7 @@ float4 Picture(float2 at)
     if (dot(s, s) < 1e-4)
         color = Frame.Load(int3(at, 0));
     else if (behind.a > 0.5)
-        color = behind;
+        color = float4(behind.rgb * Back(at + s, at), 1.0);
     else
     {
         float share = 1.0;
@@ -84,6 +90,7 @@ float4 Picture(float2 at)
             const float4 other = Real(from, false);
             color.rgb = lerp(color.rgb, other.rgb, other.a * saturate(1.0 - within / 4.0));
         }
+        color.rgb *= Back(from, at);
     }
     return color;
 }

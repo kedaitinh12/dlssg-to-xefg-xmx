@@ -210,6 +210,7 @@ private:
 	Figure figure;
 	Turn last;
 	Lens lens;
+	Rim rim;
 	double focal = 0.0;
 	uint64_t observed = 0u, certain = 0u; // the newest pair that look has, and the one whose interface is in `wide`
 	uint32_t doubt = 0u;                  // pictures for which what the game says of its interface isn't believed
@@ -381,7 +382,7 @@ bool HostWarp::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT f) n
 		if (SUCCEEDED(hr))
 			hr = MakeResource(d, xemfg_standalone::TextureDesc(tw, th, tf, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_NONE, at, out);
 	};
-	constexpr uint64_t bytes = kPlaces * 4u * sizeof(float);
+	constexpr uint64_t bytes = kPlaces * 2u * 4u * sizeof(float);
 	for (Kept& k : kept)
 	{
 		texture(mapWidth, mapHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, kRead, k.motion);
@@ -504,7 +505,7 @@ bool HostWarp::Take(ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& 
 	D3D12_UNORDERED_ACCESS_VIEW_DESC u{};
 	u.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
 	u.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-	u.Buffer.NumElements = kPlaces;
+	u.Buffer.NumElements = kPlaces * 2u;
 	device->CreateUnorderedAccessView(k.grid.Get(), nullptr, &u, Cpu(views + 8u));
 
 	struct Constants
@@ -533,7 +534,7 @@ bool HostWarp::Take(ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& 
 	b[0] = Transition(k.motion.Get(), kWrite, kRead);
 	b[1] = Transition(k.grid.Get(), kWrite, kFrom);
 	list->ResourceBarrier(2u, b);
-	list->CopyBufferRegion(k.places.Get(), 0u, k.grid.Get(), 0u, kPlaces * 4u * sizeof(float));
+	list->CopyBufferRegion(k.places.Get(), 0u, k.grid.Get(), 0u, kPlaces * 2u * 4u * sizeof(float));
 	b[0] = Transition(k.grid.Get(), kFrom, kCommon);
 	list->ResourceBarrier(1u, b);
 
@@ -580,11 +581,12 @@ void HostWarp::Read(Pair& p) noexcept
 	p.read = true;
 	Kept& k = kept[pairs.Slot(p)];
 	const float* data = nullptr;
-	const D3D12_RANGE all{ 0u, kPlaces * 4u * sizeof(float) }, nothing{};
+	const D3D12_RANGE all{ 0u, kPlaces * 2u * 4u * sizeof(float) }, nothing{};
 	if (FAILED(k.places->Map(0u, &all, reinterpret_cast<void**>(const_cast<float**>(&data)))) || !data)
 		return;
 	std::array<MotionSample, kPlaces> samples{};
 	std::array<float, kPlaces> stands{};
+	std::array<Light, kPlaces> light{};
 	uint32_t covered = 0u;
 	for (uint32_t i = 0u; i < kPlaces; ++i)
 	{
@@ -594,6 +596,8 @@ void HostWarp::Read(Pair& p) noexcept
 			(static_cast<float>(y) + 0.5f) / static_cast<float>(mapHeight) * static_cast<float>(height) - static_cast<float>(height) * 0.5f, data[i * 4u], data[i * 4u + 1u] };
 		covered += data[i * 4u + 2u] > 0.5f && data[i * 4u + 3u] >= 0.0f;
 		stands[i] = data[i * 4u + 3u] > 0.0f ? data[i * 4u + 2u] : -1.0f; // the interface and what is near are known by themselves
+		if (data[i * 4u + 3u] >= 0.0f && (!p.sure || data[i * 4u + 2u] < 0.5f))
+			light[i] = { data[(kPlaces + i) * 4u], data[(kPlaces + i) * 4u + 1u] };
 	}
 	k.places->Unmap(0u, &nothing);
 	if (p.sure && covered * 2u > kPlaces)
@@ -604,6 +608,7 @@ void HostWarp::Read(Pair& p) noexcept
 	if (!trusted)
 		p.turn = turn;
 	Observe(p, p.turn);
+	rim.Observe(samples, light, p.turn, width, height, lens.Away(height));
 	figure.Learn(samples, stands.data(), p.turn, lens.Away(height));
 }
 
@@ -649,7 +654,9 @@ void HostWarp::Hold(ID3D12GraphicsCommandList* list, uint32_t at, Pair& p, bool 
 void HostWarp::Draw(ID3D12GraphicsCommandList* list, uint32_t at, ID3D12Resource* buffer, const Pair& p, const Pair* older, double share) noexcept
 {
 	const auto has = [&](const Pair& pair) { return kept[pairs.Slot(pair)].bare ? 2 : 1; };
-	const PictureConstants c = ConstantsOf(width, height, focal, last, p.turn, share, has(p), older ? has(*older) : 0);
+	PictureConstants c = ConstantsOf(width, height, focal, last, p.turn, share, has(p), older ? has(*older) : 0);
+	c.rim[0] = static_cast<float>(rim.First());
+	c.rim[1] = static_cast<float>(rim.Second());
 	Picture(buffer, at);
 	device->CreateShaderResourceView(wide.Get(), nullptr, Cpu(at + 1u));
 	Picture(kept[pairs.Slot(p)].picture.Get(), at + 2u);
