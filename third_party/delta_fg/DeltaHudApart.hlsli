@@ -268,7 +268,7 @@ uint drawnCountAt(uint which)
 bool manyDrawn()
 {
     const uint2 counts = BARE_LISTS.Load2(drawnCountAt(0u) * 4u);
-    return false && max(counts.x, counts.y) * 300u >= tilesInAll(); // for one run
+    return max(counts.x, counts.y) * 300u >= tilesInAll();
 }
 
 // Any of them at 3
