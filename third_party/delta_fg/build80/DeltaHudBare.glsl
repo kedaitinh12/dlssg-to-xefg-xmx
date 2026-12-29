@@ -141,13 +141,12 @@ vec3 stillOver(vec3 stillA, vec3 hereA, bool hasA, vec3 stillB, vec3 hereB, bool
 
 #ifdef DRAWN
 // Of what the game draws in both images and stays in its place, instead of the scene: the other frame has the same there
-vec2 place; // the pixel's
-uint marks = 0u; // where the four pixels of a group have some or are next to it, as the rim of a line may be in the next square: a bit for each warp, and here
+uint marks = 0u; // whether the four pixels of a group have some or are next to it, as the rim of a line may be in the next square: a bit for each warp, and here
 // Whether there's any in a square of 4 x 4 pixels around some places. In two reads, as they are close to each other: at their first and last
 // corners, whose tiles have the other two but where four tiles meet
 bool drawnAround(vec2 first, vec2 last)
 {
-    const ivec2 most = ivec2(pc.limit.xy) - 1, a = clamp(ivec2(first - 1.0), ivec2(0), most), b = clamp(ivec2(last + 1.0), ivec2(0), most);
+    const ivec2 most = ivec2(pc.limit.xy) - 1, a = clamp(ivec2(first - 0.75), ivec2(0), most), b = clamp(ivec2(last + 0.75), ivec2(0), most);
     const uint from = lists[drawnAt(a >> 4)], to = lists[drawnAt(b >> 4)];
 #define SQUARE(x, y) (2u << uint(((y) >> 2 & 3) * 8 + ((x) >> 2 & 3) * 2))
     const uint others = SQUARE(b.x, a.y) | SQUARE(a.x, b.y);
@@ -159,8 +158,7 @@ bool drawnAround(vec2 first, vec2 last)
 // How much of what a warp found is the scene. scene: what the other warp found
 float knownOf(uint warp, vec2 at, vec3 seen, texture2D other, vec3 scene)
 {
-    const vec2 p = at * vec2(pc.limit.xy);
-    if ((marks >> warp & 1u) == 0u || !drawnAround(p, p)) return 1.0;
+    if ((marks >> warp & 1u) == 0u) return 1.0;
     const float moved = most(abs(seen - scene));
     return moved < 0.01 ? 1.0 : 0.5 + 0.5 * LINEAR(0.3, 0.8, most(abs(seen - textureLod(sampler2D(other, bilinear), at, 0.0).xyz)) / moved);
 }
@@ -219,7 +217,7 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
 #ifdef DRAWN
     // Where one of the warps found some, by the other ones
     const vec4 known = vec4(knownOf(0u, moved.xy, sceneA, bareB, sceneB), knownOf(1u, moved.zw, sceneB, bareA, sceneA), knownOf(2u, flow.xy, otherA, bareB, otherB), knownOf(3u, flow.zw, otherB, bareA, otherA));
-    const bool some = any(lessThan(known, vec4(0.99))), here = (marks & 16u) != 0u && drawnAround(place, place);
+    const bool some = any(lessThan(known, vec4(0.99))), here = (marks & 16u) != 0u;
     // XeFG's weights without them. The other ones may be of something else that is in the way, which XeFG knows: then it's left as it is
     const vec4 share = vec4(w[1] * w[0], w[1] * (1.0 - w[0]), (1.0 - w[1]) * w[2], (1.0 - w[1]) * (1.0 - w[2])), used = share * clamp((known - 0.5) * 2.0, 0.0, 1.0);
     const float left = dot(used, vec4(1.0)); float unknown = LINEAR(0.1, 0.05, left);
@@ -240,29 +238,41 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     // The unmoved frames have a large share under the interface and next to it, because it doesn't move: here only if the scene doesn't either
     const float unmoved =
 #ifdef DRAWN
-        some || here ? 0.0 :
+        here ? 0.0 :
 #endif
         (1.0 - w[4]) * LINEAR(1.0, 0.5, (most(abs(hereA - hereB)) + 0.004) / (most(abs(sceneA - sceneB)) + 0.004));
     vec3 scene = mix(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]), unmoved);
 #ifdef DRAWN
-    vec3 fill = own; // what is next to it where XeFG's warp of the most weight found it, for a thin line
+    vec3 fill = own; // what is next to it where XeFG's warp of the most weight found it, for a line
     [[branch]] if (some)
     {
         const bool first = max(share.x, share.z) > max(share.y, share.w);
         const vec2 at = first ? (share.x > share.z ? moved.xy : flow.xy) : (share.y > share.w ? moved.zw : flow.zw);
-        vec3 lo = vec3(1e9), hi = vec3(-1e9), sum = vec3(0.0);
+        // Next to something wide, as an icon, there's only more of it: then it's as XeFG makes it
+        uint wide = 0u;
         [[unroll]] for (int i = 0; i < 4; i++)
         {
-            const vec2 beside = at + (vec2(i & 1, i >> 1) * 6.0 - 3.0) * pc.size.zw;
-            const vec3 color = first ? textureLod(sampler2D(bareA, bilinear), beside, 0.0).xyz : textureLod(sampler2D(bareB, bilinear), beside, 0.0).xyz;
-            sum += color; lo = min(lo, color); hi = max(hi, color);
+            const ivec2 p = clamp(ivec2(at * vec2(pc.limit.xy) + vec2(i & 1, i >> 1) * 12.0 - 6.0), ivec2(0), ivec2(pc.limit.xy) - 1);
+            const uint have = lists[drawnAt(p >> 4)];
+            if ((have & SQUARE(p.x, p.y)) != 0u && isDrawn(have)) wide++;
         }
-        fill = 0.5 * (sum - lo - hi); // without the farthest ones, as the line itself
+        [[branch]] if (wide < 2u)
+        {
+            vec3 lo = vec3(1e9), hi = vec3(-1e9), sum = vec3(0.0);
+            [[unroll]] for (int i = 0; i < 4; i++)
+            {
+                const vec2 beside = at + (vec2(i & 1, i >> 1) * 6.0 - 3.0) * pc.size.zw;
+                const vec3 color = first ? textureLod(sampler2D(bareA, bilinear), beside, 0.0).xyz : textureLod(sampler2D(bareB, bilinear), beside, 0.0).xyz;
+                sum += color; lo = min(lo, color); hi = max(hi, color);
+            }
+            fill = 0.5 * (sum - lo - hi); // without the farthest ones, as the line itself
+        }
     }
     if (some || here) scene = (used.x * sceneA + used.y * sceneB + used.z * otherA + used.w * otherB) / max(left, 0.001);
     // The other warps found something else, farther from what is next to it than what is taken out
     if (some) unknown = max(unknown, LINEAR(1.5, 2.0, most(abs(scene - fill)) / (most(abs(own - fill)) + 0.02)));
     scene = mix(scene, fill, unknown);
+    if (some) scene = mix(scene, BLEND(hereA, hereB, w[3]), unmoved);
 #endif
     // Names and marks over what is in the scene, or an effect that isn't in the images without interface, are XeFG's to make
 #ifdef MARKS

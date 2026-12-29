@@ -364,9 +364,6 @@ void main()
 #elif defined(MADE)
         behindHas = has[i];
 #endif
-#ifdef DRAWN
-        place = at + vec2(pc.source.zw);
-#endif
 #ifdef SWAY
         const vec3 shown = hudSway(at + vec2(pc.source.zw), moved, op[i], hA[i], hB[i], fine, detail,
 #elif defined(MARKS)

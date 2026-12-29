@@ -770,6 +770,9 @@ void main(uint3 tid : SV_DispatchThreadID)
                     mean = centre.xy - turnedBy(turn, centre.zw);
                 }
             }
+            // One that wasn't found says less than one that goes another way: it's how the end of a bar is, plain along it. Not from far away,
+            // where what is found may be another one alike
+            const float unfound = most(abs(mean)) < 100.0f ? 0.5f : 1.0f;
             float with = 0.0f;
             float others = 0.0f;
             int many = 0;
@@ -777,7 +780,7 @@ void main(uint3 tid : SV_DispatchThreadID)
             {
                 if (i != 12 && beside[i] > 0.0f)
                 {
-                    others += beside[i];
+                    others += of[i].x == Nowhere ? unfound * beside[i] : beside[i];
                     if (most(abs(of[i].xy - mean - turnedBy(turn, float2(int2(i % 5, i / 5) - 2)))) < 3.0f)
                     {
                         with += beside[i];

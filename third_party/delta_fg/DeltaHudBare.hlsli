@@ -226,13 +226,18 @@ float3 stillOver(Quad q, float3 stillA, float3 hereA, bool hasA, float3 stillB, 
     return lerp(q.stays ? changes : own, still.color, (q.alone && !both) ? 0.0f : still.same);
 }
 
+// The unmoved frames have a large share under the interface and next to it, because it doesn't move: here only if the scene doesn't either
+float unmovedOf(float3 hereA, float3 hereB, float3 sceneA, float3 sceneB, float w[5])
+{
+    return (1.0f - w[4]) * BARE_LINEAR(1.0f, 0.5f, (most(abs(hereA - hereB)) + 0.004f) / (most(abs(sceneA - sceneB)) + 0.004f));
+}
+
 // The scene of the generated frame at a pixel, by the pictures without interface: hereA and hereB, unmoved, what the motion vectors' warps
 // find there, and the optical flow's. w: XeFG's weights
 float3 sceneOf(float3 hereA, float3 hereB, float3 sceneA, float3 sceneB, float3 otherA, float3 otherB, float w[5])
 {
-    // The unmoved frames have a large share under the interface and next to it, because it doesn't move: here only if the scene doesn't either
-    const float unmoved = (1.0f - w[4]) * BARE_LINEAR(1.0f, 0.5f, (most(abs(hereA - hereB)) + 0.004f) / (most(abs(sceneA - sceneB)) + 0.004f));
-    return lerp(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]), unmoved);
+    return lerp(BLEND(BLEND(sceneA, sceneB, w[0]), BLEND(otherA, otherB, w[2]), w[1]), BLEND(hereA, hereB, w[3]),
+                unmovedOf(hereA, hereB, sceneA, sceneB, w));
 }
 
 #ifdef READS
@@ -253,7 +258,7 @@ float3 bareSampled(Texture2D<float4> picture, float2 uv)
 #define PICTURE_A bareA
 #define PICTURE_B bareB
 #endif
-static uint marks = 0u; // where the four pixels of a group have some or are next to it, as the rim of a line may be in the next square: a
+static uint marks = 0u; // whether the four pixels of a group have some or are next to it, as the rim of a line may be in the next square: a
                         // bit for each warp, and here
 
 uint squareBit(int x, int y)
@@ -266,8 +271,8 @@ uint squareBit(int x, int y)
 bool drawnAround(float2 first, float2 last)
 {
     const int2 end = int2(limit.xy) - 1;
-    const int2 a = clamp(int2(first - 1.0f), int2(0, 0), end);
-    const int2 b = clamp(int2(last + 1.0f), int2(0, 0), end);
+    const int2 a = clamp(int2(first - 0.75f), int2(0, 0), end);
+    const int2 b = clamp(int2(last + 0.75f), int2(0, 0), end);
     const uint from = listsRead.Load(drawnAt(a >> 4) * 4u);
     const uint to = listsRead.Load(drawnAt(b >> 4) * 4u);
     const uint aside = squareBit(b.x, a.y);
@@ -284,16 +289,26 @@ float knownOf(uint warp, float2 at, float3 seen, PICTURE other, float3 scene)
 {
     if (((marks >> warp) & 1u) == 0u)
         return 1.0f;
-    const float2 p = at * float2(limit.xy);
-    if (!drawnAround(p, p))
-        return 1.0f;
     const float moved = most(abs(seen - scene));
     if (moved < 0.01f)
         return 1.0f;
     return 0.5f + 0.5f * BARE_LINEAR(0.3f, 0.8f, most(abs(seen - bareSampled(other, at))) / moved);
 }
 
-// What is next to a place in one of the pictures, for a thin line: without the farthest ones, as the line itself
+// Whether there's more of it around a place, as of something wide, an icon
+bool isWide(float2 at)
+{
+    uint wide = 0u;
+    [unroll] for (int i = 0; i < 4; ++i)
+    {
+        const int2 p = clamp(int2(at * float2(limit.xy) + float2(int2(i & 1, i >> 1)) * 12.0f - 6.0f), int2(0, 0), int2(limit.xy) - 1);
+        const uint have = listsRead.Load(drawnAt(p >> 4) * 4u);
+        wide += ((have & squareBit(p.x, p.y)) != 0u && isDrawn(have)) ? 1u : 0u;
+    }
+    return wide >= 2u;
+}
+
+// What is next to a place in one of the pictures, for a line: without the farthest ones, as the line itself
 float3 besideOf(PICTURE picture, float2 at)
 {
     float3 lo = float3(1e9f, 1e9f, 1e9f);
@@ -360,8 +375,7 @@ float follows(float3 stillA, float3 stillB, float4 moved, float later)
 #ifndef SWAY
 // A pixel. moved: where the warps by the motion vectors read, and flow: by the optical flow, in their pictures' coordinates. hereA and hereB:
 // the pictures without interface, unmoved. What each of the warps found in the shown pictures, XeFG's weights, and the color that they make.
-// place: the pixel's, with DRAWN
-float3 hudBare(Quad q, float2 place, float4 moved, float4 flow, float3 hereA, float3 hereB, float3 stillA, float3 stillB, float3 seenA, float3 seenB,
+float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, float3 stillA, float3 stillB, float3 seenA, float3 seenB,
                float3 flowA, float3 flowB, float w[5], float3 own)
 {
 #ifdef MADE
@@ -401,7 +415,7 @@ float3 hudBare(Quad q, float2 place, float4 moved, float4 flow, float3 hereA, fl
     const float4 known = float4(knownOf(0u, moved.xy, sceneA, PICTURE_B, sceneB), knownOf(1u, moved.zw, sceneB, PICTURE_A, sceneA),
                                 knownOf(2u, flow.xy, otherA, PICTURE_B, otherB), knownOf(3u, flow.zw, otherB, PICTURE_A, otherA));
     const bool some = any(known < 0.99f);
-    const bool here = (marks & 16u) != 0u && drawnAround(place, place);
+    const bool here = (marks & 16u) != 0u;
     // XeFG's weights without them. The other ones may be of something else that is in the way, which XeFG knows: then it's left as it is
     const float4 share = float4(w[1] * w[0], w[1] * (1.0f - w[0]), (1.0f - w[1]) * w[2], (1.0f - w[1]) * (1.0f - w[2]));
     const float4 used = share * saturate((known - 0.5f) * 2.0f);
@@ -415,16 +429,24 @@ float3 hudBare(Quad q, float2 place, float4 moved, float4 flow, float3 hereA, fl
         float3 fill = own; // what is next to it where XeFG's warp of the most weight found it
         [branch] if (some)
         {
-            [branch] if (max(share.x, share.z) > max(share.y, share.w))
-                fill = besideOf(PICTURE_A, share.x > share.z ? moved.xy : flow.xy);
-            else
-                fill = besideOf(PICTURE_B, share.y > share.w ? moved.zw : flow.zw);
+            const bool first = max(share.x, share.z) > max(share.y, share.w);
+            const float2 at = first ? (share.x > share.z ? moved.xy : flow.xy) : (share.y > share.w ? moved.zw : flow.zw);
+            // Next to something wide there's only more of it: then it's as XeFG makes it
+            [branch] if (!isWide(at))
+            {
+                [branch] if (first)
+                    fill = besideOf(PICTURE_A, at);
+                else
+                    fill = besideOf(PICTURE_B, at);
+            }
         }
         scene = (used.x * sceneA + used.y * sceneB + used.z * otherA + used.w * otherB) / max(left, 0.001f);
         // The other warps found something else, farther from what is next to it than what is taken out
         if (some)
             unknown = max(unknown, BARE_LINEAR(1.5f, 2.0f, most(abs(scene - fill)) / (most(abs(own - fill)) + 0.02f)));
         scene = lerp(scene, fill, unknown);
+        if (!here)
+            scene = lerp(scene, BLEND(hereA, hereB, w[3]), unmovedOf(hereA, hereB, sceneA, sceneB, w));
     }
     else
         scene = sceneOf(hereA, hereB, sceneA, sceneB, otherA, otherB, w);

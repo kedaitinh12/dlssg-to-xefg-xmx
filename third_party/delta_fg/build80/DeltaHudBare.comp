@@ -41,6 +41,9 @@ shared uint full; // whether all of the tile is looked at
 #define LOOKED true
 #else
 #define LOOKED (full != 0u)
+// Whether the image is of use is told by the tiles that change, and once it's known to be, one of each four is enough to see that it still is:
+// the older frame is read for nothing else where there's no interface
+#define COUNTED (!BareKnown || (gl_WorkGroupID.x + 2u * gl_WorkGroupID.y + pc.flowLast.w & 3u) == 0u)
 #define Whole (full != 0u ? 65472.0 : 32736.0)
 #endif
 shared int detail, detailShows, coarse, coarseShows, coarseShown;
@@ -153,7 +156,7 @@ void main()
 #ifdef MADE
     const bool counts = false; // the image is known to be of use
 #else
-    const bool counts = mine;
+    const bool counts = mine && COUNTED;
 #endif
     [[branch]] if (looks && (counts || last || (here & 1u) != 0u))
     {
@@ -225,8 +228,9 @@ void main()
     // nothing moves, any image looks right, so only the tiles that change count, and of them the ones that differ where they do. For this
     // pair, which DeltaHudTiles.comp goes by, and since ever, for the dll (DeltaMap::BareWatch), with the pairs
     const uint seen = tileAt(ListsAll + 1u, 2u * tilesOf().x), pair = seen + 4u + BarePair;
-    if ((found & 2u) != 0u) { atomicAdd(lists[seen + 2u], 1u); atomicAdd(lists[pair + 1u], 1u); }
-    if ((found & 4u) != 0u) { atomicAdd(lists[seen], 1u); atomicAdd(lists[pair], 1u); }
+    const uint many = BareKnown ? 4u : 1u; // that it stands for
+    if ((found & 2u) != 0u) { atomicAdd(lists[seen + 2u], many); atomicAdd(lists[pair + 1u], many); }
+    if ((found & 4u) != 0u) { atomicAdd(lists[seen], many); atomicAdd(lists[pair], many); }
     if ((found & 48u) == 16u) atomicAdd(lists[seen + 10u], 1u);
     if ((found & 192u) == 64u) atomicAdd(lists[seen + 11u], 1u);
     if (gl_WorkGroupID.x == 0u && gl_WorkGroupID.y == 0u)

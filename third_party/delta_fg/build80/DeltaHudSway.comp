@@ -428,8 +428,10 @@ void main()
                 }
                 if (all > 1e-8) { turn = slope.xy / slope.z; mean = centre.xy - turned(turn, centre.zw); }
             }
+            // One that wasn't found says less than one that goes another way: it's how the end of a bar is, plain along it. Not from far away,
+            // where what is found may be another one alike
             float with = 0.0, others = 0.0; int many = 0;
-            for (int i = 0; i < 25; i++) if (i != 12 && near[i] > 0.0) { others += near[i]; if (most(abs(of[i].xy - mean - turned(turn, vec2(i % 5 - 2, i / 5 - 2)))) < 3.0) { with += near[i]; many++; } }
+            for (int i = 0; i < 25; i++) if (i != 12 && near[i] > 0.0) { others += of[i].x == Nowhere && most(abs(mean)) < 100.0 ? 0.5 * near[i] : near[i]; if (most(abs(of[i].xy - mean - turned(turn, vec2(i % 5 - 2, i / 5 - 2)))) < 3.0) { with += near[i]; many++; } }
             if (most(abs(mean)) < 0.35) v = vec2(0.0);
             else if (mean.x < 0.5 * Nowhere && many > 1 && with >= 0.45 * others) v = mean;
         }
