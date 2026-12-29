@@ -24,7 +24,6 @@ constexpr auto kCommon = D3D12_RESOURCE_STATE_COMMON;
 constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr auto kSample = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-constexpr double kUsualFov = 1.03; // radians from top to bottom, 59 degrees: 90 from left to right at 16:9
 
 int64_t Now() noexcept
 {
@@ -47,14 +46,6 @@ const char* Pause(HWND window) noexcept
 		return "pauses, there is a cursor";
 	const HWND front = GetForegroundWindow();
 	return front != nullptr && GetAncestor(front, GA_ROOT) == GetAncestor(window, GA_ROOT) ? nullptr : "pauses, another window has the mouse";
-}
-
-void Turning(const xemfg_warp::Turn& t, float out[4]) noexcept
-{
-	out[0] = static_cast<float>(std::sin(t.right));
-	out[1] = static_cast<float>(std::cos(t.right));
-	out[2] = static_cast<float>(std::sin(t.down));
-	out[3] = static_cast<float>(std::cos(t.down));
 }
 } // namespace
 
@@ -176,7 +167,7 @@ void Warp::Keep(ID3D12GraphicsCommandList* list, uint32_t g, ID3D12Resource* mot
 	k.there = true;
 	k.picture = copied;
 	k.older = twice;
-	k.fov = verticalFov > 0.1f && verticalFov < 2.8f ? verticalFov : kUsualFov;
+	k.fov = verticalFov;
 	constexpr auto both = D3D12_RESOURCE_STATE_COPY_SOURCE | kRead;
 	D3D12_RESOURCE_BARRIER b[3] = { Transition(motion, D3D12_RESOURCE_STATE_COPY_DEST, both), Transition(k.motion.Get(), kCommon, D3D12_RESOURCE_STATE_COPY_DEST),
 		Transition(grid.Get(), kCommon, kWrite) };
@@ -235,7 +226,6 @@ void Warp::Next(uint32_t g, int64_t before, int64_t at) noexcept
 		return;
 	}
 	mouse.Read(look.mouse, look.stick);
-	focal = xemfg_warp::Focal(height, k.fov);
 	std::array<xemfg_warp::MotionSample, kPlaces> samples{};
 	const float* data = nullptr;
 	const D3D12_RANGE all{ 0, kPlaces * 2u * sizeof(float) }, nothing{};
@@ -249,8 +239,10 @@ void Warp::Next(uint32_t g, int64_t before, int64_t at) noexcept
 			(static_cast<float>(y) + 0.5f) / static_cast<float>(motionHeight) * static_cast<float>(height) - static_cast<float>(height) * 0.5f, data[i * 2u], data[i * 2u + 1u] };
 	}
 	k.places->Unmap(0, &nothing);
-	seen = xemfg_warp::TurnOf(samples, kPlaces, focal);
-	look.Observe(before, at, seen);
+	seen = lens.Observe(samples, kPlaces, height, k.fov);
+	focal = lens.Away(height);
+	if (lens.Settled())
+		look.Observe(before, at, lens.OfHand(seen));
 	figure.Learn(samples, nullptr, seen, focal);
 	learn = seen.known;
 }
@@ -271,7 +263,7 @@ void Warp::Learn(ID3D12GraphicsCommandList* list, uint32_t slot) noexcept
 	} c{ { motionWidth, motionHeight }, { static_cast<float>(width), static_cast<float>(height) }, {}, static_cast<float>(focal), learn ? 1u : 0u, fresh ? 1u : 0u, 0u, figure.Packed(), {},
 		{ static_cast<float>(figure.Sway().x), static_cast<float>(figure.Sway().y) } };
 	static_assert(sizeof(Constants) == 208u);
-	Turning(seen, c.turn);
+	xemfg_warp::Turning(seen, c.turn);
 	ID3D12Resource* const before = held[turns % 2u].Get();
 	ID3D12Resource* const now = held[++turns % 2u].Get();
 	Kept& k = kept[group];
@@ -335,7 +327,7 @@ ID3D12Resource* Warp::Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D1
 		limits.strength = part * strength / 100.0;
 		const xemfg_warp::Turn missing = look.Missing(share, now);
 		limits.most = xemfg_warp::MostOf(missing, most, width, height, focal);
-		last = xemfg_warp::Limited(missing, limits);
+		last = lens.OfView(xemfg_warp::Limited(missing, limits), seen, share);
 	}
 	std::snprintf(state, sizeof(state), "%s", !mouse.Listening() ? (mouse.Error() ? "The mouse can't be followed: XeMFG-Host.exe has to be beside the standalone" : "Starting") :
 		!known ? "Move the mouse or the right stick in the game: it is being found out how the view follows it" : !looks ? "Paused while there is a cursor" : "");

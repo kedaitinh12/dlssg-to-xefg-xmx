@@ -173,10 +173,13 @@ private:
 
 // ---- How the view turned from one picture to the next --------------------------------------------------------------------------------------
 
+// Of the camera about its own axes: down about the one across, then to the right about the upright one, then over about the one that it looks along,
+// from upright to the right. A camera that looks down on its hero and turns about the world's upright axis goes over as well
 struct Turn
 {
 	double right = 0.0, down = 0.0;
 	bool known = false;
+	double over = 0.0;
 };
 
 // Where the place p of a picture, from its middle, is for a view that is turned by t. focal: the distance of the picture's plane, in the
@@ -185,13 +188,20 @@ struct Place
 {
 	double x, y;
 };
-inline Place Turned(Place p, double right, double down, double focal) noexcept
+struct Axes
 {
-	const double cr = std::cos(right), sr = std::sin(right), cd = std::cos(down), sd = std::sin(down);
-	const double z = cd * focal - sd * p.y, y = sd * focal + cd * p.y; // down first, about the axis across
-	const double x = cr * p.x + sr * z, ahead = cr * z - sr * p.x;     // then right, about the upright one
-	return ahead > focal * 0.05 ? Place{ x * focal / ahead, y * focal / ahead } : p;
-}
+	double cr, sr, cd, sd, co, so;
+	explicit Axes(const Turn& t) noexcept : cr(std::cos(t.right)), sr(std::sin(t.right)), cd(std::cos(t.down)), sd(std::sin(t.down)), co(std::cos(t.over)), so(std::sin(t.over)) {}
+	Place Of(Place p, double focal) const noexcept
+	{
+		const double z = cd * focal - sd * p.y, y = sd * focal + cd * p.y; // down first, about the axis across
+		const double x = cr * p.x + sr * z, ahead = cr * z - sr * p.x;     // then right, about the upright one
+		return ahead > focal * 0.05 ? Place{ (co * x - so * y) * focal / ahead, (so * x + co * y) * focal / ahead } : p;
+	}
+};
+inline Place Turned(Place p, const Turn& t, double focal) noexcept { return Axes(t).Of(p, focal); }
+inline Place Turned(Place p, double right, double down, double focal) noexcept { return Turned(p, Turn{ right, down, true }, focal); }
+inline Turn Back(const Turn& t, double share) noexcept { return { -t.right * share, -t.down * share, t.known, -t.over * share }; }
 
 // The motion at a place of the picture: both from its middle, in pixels. The motion is to where it was in the picture before
 struct MotionSample
@@ -199,93 +209,411 @@ struct MotionSample
 	float x, y, vx, vy;
 };
 
-// Most of a picture turns with the view, some of it stands still on the screen (the interface, a weapon, the car around the driver, the hero
-// seen from behind) and some goes its own way. So it is what the largest part that moves agrees on
+// Three unknowns, or fewer where they can't be told apart. a: the upper half of each row and what it equals. False: nothing is known
 template <size_t N>
-Turn TurnOf(const std::array<MotionSample, N>& samples, size_t count, double focal) noexcept
+bool Solve(std::array<std::array<double, N + 1u>, N>& a) noexcept
 {
+	for (size_t i = 0u; i < N; ++i)
+		for (size_t j = 0u; j < i; ++j)
+			a[i][j] = a[j][i];
+	for (size_t i = 0u; i < N; ++i)
+	{
+		size_t most = i;
+		for (size_t j = i + 1u; j < N; ++j)
+			if (std::fabs(a[j][i]) > std::fabs(a[most][i]))
+				most = j;
+		std::swap(a[i], a[most]);
+		if (!(std::fabs(a[i][i]) > 1e-12))
+			return false;
+		for (size_t j = 0u; j < N; ++j)
+			if (j != i)
+				for (size_t k = N + 1u; k-- > i;)
+					a[j][k] -= a[j][i] / a[i][i] * a[i][k];
+	}
+	for (size_t i = 0u; i < N; ++i)
+		a[i][N] /= a[i][i];
+	return true;
+}
+
+// What a turn of 1 does at a place: to the right, down and over, for x and for y
+struct Moves
+{
+	double x[3], y[3];
+	Moves(double px, double py, double focal) noexcept : x{ focal + px * px / focal, px * py / focal, -py }, y{ px * py / focal, focal + py * py / focal, px } {}
+};
+
+struct Agreed
+{
+	Turn turn;
+	size_t agree = 0u, moving = 0u, resting = 0u;
+	bool roughly = false;
+	double Share() const noexcept { return moving != 0u ? static_cast<double>(agree) / static_cast<double>(moving) : 0.0; } // of what moves
+};
+
+// Most of a picture turns with the view, some of it stands still on the screen (the interface, a weapon, the car around the driver, the hero
+// seen from behind) and some goes its own way. So it is what the largest part that moves agrees on. focals: how far away the picture's plane may be.
+// The first of them is what it is taken for, and it's the one that fits best where that one doesn't fit. rough: from how many pixels in the middle on
+// it's enough that they agree more or less, 0: never. A hero who walks brings what is near past the camera
+template <size_t N, size_t M>
+Agreed AgreedOf(const std::array<MotionSample, N>& samples, size_t count, const std::array<double, M>& focals, size_t tries, double rough, double& focal) noexcept
+{
+	Agreed found;
+	focal = focals[0];
 	count = (std::min)(count, N);
-	size_t n = 0u, resting = 0u;
 	std::array<uint16_t, N> moving{};
 	static_assert(N < 65536u);
+	size_t n = 0u;
 	for (size_t i = 0u; i < count; ++i)
 	{
 		const MotionSample& s = samples[i];
 		if (!std::isfinite(s.vx) || !std::isfinite(s.vy))
 			continue;
 		if (std::fabs(s.vx) + std::fabs(s.vy) < 0.5f)
-			++resting;
+			++found.resting;
 		else
 			moving[n++] = static_cast<uint16_t>(i);
 	}
-	if (n + resting < 24u)
-		return {};
-	const auto off = [&](const MotionSample& s, double right, double down) {
-		const Place at = Turned({ s.x, s.y }, right, down, focal);
+	found.moving = n;
+	if (n + found.resting < 24u)
+		return found;
+	const auto off = [](const MotionSample& s, const Axes& t, double f) {
+		const Place at = t.Of({ s.x, s.y }, f);
 		return Place{ s.x + static_cast<double>(s.vx) - at.x, s.y + static_cast<double>(s.vy) - at.y };
 	};
-	const auto agrees = [&](const MotionSample& s, double right, double down, double within) {
-		const Place d = off(s, right, down);
-		return d.x * d.x + d.y * d.y <= within * within;
+	double loose = 1.0;
+	const auto within = [&](const Turn& t, double f) { return (std::max)(1.0, 0.06 * loose * f * std::hypot(t.right, t.down)); };
+	const auto agrees = [&](const MotionSample& s, const Axes& t, double f, double reach) {
+		const Place d = off(s, t, f);
+		return d.x * d.x + d.y * d.y <= reach * reach;
 	};
-	const auto within = [&](double right, double down) { return (std::max)(1.0, 0.06 * focal * std::hypot(right, down)); };
 
-	// What one place says, tried on the others
-	double right = 0.0, down = 0.0;
+	// What two places say that are far from each other, tried on the others
+	Turn best;
 	size_t most = 0u;
-	const size_t step = (std::max)(n / 48u, size_t{ 1u }), check = (std::max)(n / 192u, size_t{ 1u });
-	for (size_t c = 0u; c < n; c += step)
-	{
-		const MotionSample& s = samples[moving[c]];
-		const double r = std::atan2(static_cast<double>(s.x) + s.vx, focal) - std::atan2(static_cast<double>(s.x), focal);
-		const double d = std::atan2(static_cast<double>(s.y) + s.vy, focal) - std::atan2(static_cast<double>(s.y), focal);
-		size_t agree = 0u;
-		for (size_t i = 0u; i < n; i += check)
-			agree += agrees(samples[moving[i]], r, d, within(r, d) * 1.5);
-		if (agree > most)
+	const auto look = [&](size_t planes) {
+		best = {};
+		most = 0u;
+		focal = focals[0];
+		const size_t step = (std::max)(n / 48u, size_t{ 1u }), check = (std::max)(n / 192u, size_t{ 1u });
+		const auto tryAll = [&](double f) {
+			for (size_t c = 0u; c < n; c += step)
+			{
+				std::array<std::array<double, 4u>, 3u> a{};
+				for (const size_t i : { c, (c + n / 2u + step * (c / step % 5u)) % n })
+				{
+					// In the middle of its way, where it goes as far as a small turn takes it
+					const MotionSample& s = samples[moving[i]];
+					const Moves m(s.x + s.vx * 0.5, s.y + s.vy * 0.5, f);
+					for (size_t r = 0u; r < 3u; ++r)
+					{
+						for (size_t k = r; k < 3u; ++k)
+							a[r][k] += m.x[r] * m.x[k] + m.y[r] * m.y[k];
+						a[r][3] += m.x[r] * static_cast<double>(s.vx) + m.y[r] * static_cast<double>(s.vy);
+					}
+				}
+				if (!Solve(a))
+					continue;
+				const Turn t{ a[0][3], a[1][3], true, a[2][3] };
+				if (!(std::fabs(t.right) < 1.0 && std::fabs(t.down) < 1.0 && std::fabs(t.over) < 1.0))
+					continue;
+				size_t agree = 0u;
+				const double reach = within(t, f) * 1.5;
+				const Axes axes(t);
+				for (size_t i = 0u; i < n; i += check)
+					agree += agrees(samples[moving[i]], axes, f, reach);
+				if (agree > most)
+				{
+					most = agree;
+					best = t;
+					focal = f;
+				}
+			}
+		};
+		tryAll(focals[0]);
+		for (size_t i = 1u; i < (std::min)(planes, M); ++i)
+			if (most * check * 10u < n * 7u)
+				tryAll(focals[i]);
+		// Then all that agree together, some times
+		for (int round = 0; most != 0u && round < 3; ++round)
 		{
-			most = agree;
-			right = r;
-			down = d;
+			std::array<std::array<double, 4u>, 3u> a{};
+			const double reach = within(best, focal) * (round == 0 ? 1.5 : 1.0);
+			const Axes axes(best);
+			size_t agree = 0u;
+			for (size_t i = 0u; i < n; ++i)
+			{
+				const MotionSample& s = samples[moving[i]];
+				if (!agrees(s, axes, focal, reach))
+					continue;
+				++agree;
+				const Place d = off(s, axes, focal);
+				const Moves m(s.x + s.vx, s.y + s.vy, focal);
+				for (size_t r = 0u; r < 3u; ++r)
+				{
+					for (size_t k = r; k < 3u; ++k)
+						a[r][k] += m.x[r] * m.x[k] + m.y[r] * m.y[k];
+					a[r][3] += m.x[r] * d.x + m.y[r] * d.y;
+				}
+			}
+			found.agree = agree;
+			if (agree < 8u || !Solve(a))
+				break;
+			best.right += a[0][3];
+			best.down += a[1][3];
+			best.over += a[2][3];
 		}
-	}
-	// Then all that agree together, twice
-	size_t agree = 0u;
-	for (int round = 0; most != 0u && round < 3; ++round)
+		return found.agree >= 8u && found.agree * 10u >= (n + found.resting) * 3u;
+	};
+	bool agreed = look(tries);
+	if (!agreed && rough > 0.0)
 	{
-		double xx = 0.0, xy = 0.0, yy = 0.0, x = 0.0, y = 0.0;
-		const double reach = within(right, down) * (round == 0 ? 1.5 : 1.0);
-		agree = 0u;
-		for (size_t i = 0u; i < n; ++i)
-		{
-			const MotionSample& s = samples[moving[i]];
-			if (!agrees(s, right, down, reach))
-				continue;
-			++agree;
-			const Place d = off(s, right, down);
-			const double ax = focal + s.x * static_cast<double>(s.x) / focal, both = s.x * static_cast<double>(s.y) / focal,
-				ay = focal + s.y * static_cast<double>(s.y) / focal;
-			xx += ax * ax + both * both;
-			xy += ax * both + both * ay;
-			yy += both * both + ay * ay;
-			x += ax * d.x + both * d.y;
-			y += both * d.x + ay * d.y;
-		}
-		const double det = xx * yy - xy * xy;
-		if (agree < 8u || !(det > 0.0))
-			break;
-		right += (x * yy - y * xy) / det;
-		down += (y * xx - x * xy) / det;
+		loose = 3.0;
+		found.roughly = agreed = look(1u) && std::hypot(best.right, best.down) * focal > rough;
 	}
-	if (agree >= 8u && agree * 10u >= (n + resting) * 3u)
-		return { right, down, true };
-	return { 0.0, 0.0, resting * 2u > n + resting }; // nothing agrees: known only if that is because everything stands still
+	if (agreed)
+		found.turn = { best.right, best.down, true, best.over };
+	else
+	{
+		found.agree = 0u;
+		found.turn.known = found.resting * 2u > n + found.resting; // nothing agrees: known only if that is because everything stands still
+	}
+	return found;
 }
+
+template <size_t N>
+Turn TurnOf(const std::array<MotionSample, N>& samples, size_t count, double focal) noexcept
+{
+	double same = 0.0;
+	return AgreedOf(samples, count, std::array<double, 1u>{ focal }, 1u, 0.0, same).turn;
+}
+
 
 inline double Focal(double height, double verticalFov) noexcept
 {
 	return height * 0.5 / std::tan(std::clamp(verticalFov, 0.2, 2.6) * 0.5);
 }
+
+// ---- How wide the view is, and how far down the camera looks ---------------------------------------------------------------------------------
+
+// The angle from top to bottom that a game most likely has, in radians: 59 degrees, 90 from left to right at 16:9
+inline constexpr double kUsualFov = 1.03;
+
+// Both are seen in the motion between the pictures while the view turns. A wide view goes much further at its edges than in the middle, and one that
+// looks down goes over as it turns, for a player turns about the world's upright axis and not the camera's. Without the first a wide view is turned too
+// little at its edges, or no turn is found that fits, and without the second none is found from some ten degrees down on. That it can be seen is an idea
+// of ReflexWarp and HSF; the way is this mod's own
+class Lens
+{
+public:
+	// How the view turned, about the camera's own axes. told: the angle from top to bottom that the game says, 0 where it doesn't
+	template <size_t N>
+	Turn Observe(const std::array<MotionSample, N>& samples, size_t count, double height, double told) noexcept
+	{
+		says = told > 0.1 && told < 2.8 ? Focal(1.0, told) : 0.0;
+		Choose();
+		std::array<double, 8u> focals{ used * height, other * height, 0.89 * height, 0.68 * height, 1.16 * height, 0.51 * height, 1.54 * height, 2.15 * height };
+		double focal = 0.0;
+		const double rough = 0.006 * height;
+		const Agreed is = AgreedOf(samples, count, focals, (known ? lost % 8u == 4u : lost % 4u == 0u) ? focals.size() : lost != 0u ? 2u : 1u, rough, focal);
+		lost = is.turn.known && !is.roughly && focal == focals[0] ? 0u : lost + 1u;
+		if (!is.turn.known)
+			return {};
+		if (focal != used * height)
+			other = focal / height; // it's probably that one in the next picture, too
+		const double moves = std::hypot(is.turn.right, is.turn.down) * focal;
+		if (moves > 2.0)
+			++turned;
+		if (!is.roughly && moves > 0.005 * height && is.agree >= 64u && is.Share() > 0.6)
+			Measure(samples, count, height, focal, is.turn);
+		Lean(is.turn, focal, is.roughly);
+		// By the plane that everything else goes by, too
+		if (focal == used * height)
+			return is.turn;
+		return AgreedOf(samples, count, std::array<double, 1u>{ used * height }, 1u, rough, focal).turn;
+	}
+
+	double Away(double height) const noexcept { return used * height; }
+	double Fov() const noexcept { return 2.0 * std::atan(0.5 / used); }
+	bool Known() const noexcept { return known; }
+	// How wide it is isn't about to be found out: what a turn is worth stays as it is
+	bool Settled() const noexcept { return known || says > 0.0 || turned >= kEnough; }
+	bool Leans() const noexcept { return unsure < kSure * kSure; }
+	double Down() const noexcept { return Leans() ? down : 0.0; } // radians, 0 while it isn't known
+
+	// What the hand did, from what the view did: about the world's upright axis
+	Turn OfHand(const Turn& t) const noexcept { return { t.right / (std::max)(std::cos(Down()), 0.2), t.down, t.known }; }
+	// And back. share: where the frame is between the last two pictures, between: how the view turned from one to the other
+	Turn OfView(const Turn& hand, const Turn& between, double share) const noexcept
+	{
+		const double from = Down() - (Leans() ? between.down * (1.0 - share) : 0.0);
+		return from == 0.0 ? hand : About(from, hand);
+	}
+	static Turn About(double from, const Turn& hand) noexcept
+	{
+		const double cr = std::cos(hand.right), sr = std::sin(hand.right), cb = std::cos(from), sb = std::sin(from), ca = std::cos(from + hand.down), sa = std::sin(from + hand.down);
+		// Rows and columns: to the right, down, ahead
+		const double m[3][3] = { { cr, -sr * sa, sr * ca }, { sr * sb, cb * ca + sb * cr * sa, cb * sa - sb * cr * ca }, { -sr * cb, sb * ca - cb * cr * sa, sb * sa + cb * cr * ca } };
+		return OfMatrix(m, hand.known);
+	}
+	// From how the axes of the newer view lie in the older one
+	static Turn OfMatrix(const double (&m)[3][3], bool isKnown) noexcept
+	{
+		return { std::asin(std::clamp(-m[2][0], -1.0, 1.0)), std::atan2(-m[2][1], m[2][2]), isKnown, std::atan2(m[1][0], m[0][0]) };
+	}
+
+private:
+	static constexpr size_t kKept = 24u, kLeast = 8u, kChanged = 6u;
+	static constexpr uint32_t kEnough = 40u;      // pictures of a view that turns
+	static constexpr double kApart = 0.06, kOther = 0.1; // of the logarithm
+	static constexpr double kSure = 0.12;         // radians
+
+	// Where the picture's plane is, by how much further its edges go than its middle: x = a + p x^2 + q x y - c y and y = b + q y^2 + p x y + c x, where
+	// p = a / focal^2 and q = b / focal^2. In heights of the picture
+	template <size_t N>
+	void Measure(const std::array<MotionSample, N>& samples, size_t count, double height, double focal, const Turn& turn) noexcept
+	{
+		using Five = std::array<std::array<double, 6u>, 5u>;
+		std::array<double, 5u> is{};
+		Five sums{};
+		double rest = 0.0;
+		size_t n = 0u;
+		const double reach = (std::max)(1.0, 0.06 * focal * std::hypot(turn.right, turn.down));
+		for (int round = 0; round < 4; ++round)
+		{
+			sums = {};
+			rest = 0.0;
+			n = 0u;
+			for (size_t i = 0u; i < (std::min)(count, N); ++i)
+			{
+				const MotionSample& s = samples[i];
+				if (!std::isfinite(s.vx) || !std::isfinite(s.vy) || std::fabs(s.vx) + std::fabs(s.vy) < 0.5f)
+					continue;
+				const double x = (s.x + s.vx * 0.5) / height, y = (s.y + s.vy * 0.5) / height;
+				const double rows[2][5] = { { 1.0, 0.0, x * x, x * y, -y }, { 0.0, 1.0, x * y, y * y, x } };
+				double dx = s.vx, dy = s.vy;
+				if (round == 0)
+				{
+					const Place at = Turned({ s.x, s.y }, turn, focal);
+					dx = s.x + dx - at.x;
+					dy = s.y + dy - at.y;
+				}
+				else
+					for (size_t k = 0u; k < 5u; ++k)
+					{
+						dx -= rows[0][k] * is[k];
+						dy -= rows[1][k] * is[k];
+					}
+				if (dx * dx + dy * dy > reach * reach * (round < 2 ? 2.25 : 1.0))
+					continue;
+				++n;
+				rest += dx * dx + dy * dy;
+				for (int r = 0; r < 2; ++r)
+					for (size_t j = 0u; j < 5u; ++j)
+					{
+						for (size_t k = j; k < 5u; ++k)
+							sums[j][k] += rows[r][j] * rows[r][k];
+						sums[j][5] += rows[r][j] * static_cast<double>(r == 0 ? s.vx : s.vy);
+					}
+			}
+			Five a = sums;
+			if (n < 48u || !Solve(a))
+				return;
+			for (size_t k = 0u; k < 5u; ++k)
+				is[k] = a[k][5];
+		}
+		const double all = is[0] * is[0] + is[1] * is[1];
+		if (!(all > 0.0))
+			return;
+		const double k = (is[0] * is[2] + is[1] * is[3]) / all;
+		if (!(k > 0.1 && k < 6.0))
+			return;
+		// How far off that may be
+		const std::array<double, 5u> by{ (is[2] - 2.0 * is[0] * k) / all, (is[3] - 2.0 * is[1] * k) / all, is[0] / all, is[1] / all, 0.0 };
+		for (size_t j = 0u; j < 5u; ++j)
+			sums[j][5] = by[j];
+		if (!Solve(sums))
+			return;
+		double off = 0.0;
+		for (size_t j = 0u; j < 5u; ++j)
+			off += by[j] * sums[j][5];
+		off = std::sqrt((std::max)(off * (std::max)(rest / static_cast<double>(2u * n - 5u), 0.0025), 0.0)) * 0.5 / k;
+		if (!(off < 0.05))
+			return;
+		last[seen++ % kKept] = -0.5 * std::log(k);
+		Judge();
+	}
+
+	void Judge() noexcept
+	{
+		size_t n = (std::min)(seen, kKept);
+		if (known && n >= kChanged)
+		{
+			// Aiming down the sights, or a cutscene is over
+			bool wider = true, narrower = true;
+			std::array<double, kKept> newest{};
+			for (size_t i = 0u; i < kChanged; ++i)
+			{
+				newest[i] = last[(seen - 1u - i) % kKept];
+				wider = wider && newest[i] < middle - kOther;
+				narrower = narrower && newest[i] > middle + kOther;
+			}
+			if (wider || narrower)
+			{
+				last = newest;
+				seen = n = kChanged;
+			}
+		}
+		if (n < (known ? kChanged : kLeast))
+			return;
+		const auto middleOf = [n](std::array<double, kKept> of) {
+			std::nth_element(of.begin(), of.begin() + static_cast<ptrdiff_t>(n / 2u), of.begin() + static_cast<ptrdiff_t>(n));
+			return of[n / 2u];
+		};
+		const double is = middleOf(last);
+		std::array<double, kKept> apart{};
+		for (size_t i = 0u; i < n; ++i)
+			apart[i] = std::fabs(last[i] - is);
+		if (middleOf(apart) > kApart)
+			return;
+		middle = !known || std::fabs(is - middle) > kOther * 0.5 ? is : middle + (is - middle) * 0.1; // no shiver
+		known = true;
+	}
+
+	void Choose() noexcept
+	{
+		static const double usual = Focal(1.0, kUsualFov);
+		used = !known ? (says > 0.0 ? says : usual) : says > 0.0 && std::fabs(std::log(says) - middle) < kOther ? says : std::exp(middle);
+	}
+
+	// Over against right is how far down it looks. In between it goes on by how far it turned down
+	void Lean(const Turn& t, double focal, bool roughly) noexcept
+	{
+		down += t.down;
+		unsure = (std::min)(unsure + 4e-6 + t.down * t.down * 4e-4, 1.0);
+		const double by = std::hypot(t.right, t.over);
+		if (by * focal > 3.0)
+		{
+			const double is = std::atan2(t.right < 0.0 ? -t.over : t.over, std::fabs(t.right)), noise = (roughly ? 1e-5 : 2.5e-7) / (by * by) + 4e-4, all = unsure + noise;
+			if (std::fabs(is - down) > 3.0 * std::sqrt(all) + 0.1 && ++missed < 4u)
+				return;
+			if (missed >= 4u)
+				unsure = 1.0;
+			missed = 0u;
+			const double share = unsure / (unsure + noise);
+			down += (is - down) * share;
+			unsure *= 1.0 - share;
+		}
+		down = std::clamp(down, -1.5, 1.5);
+	}
+
+	std::array<double, kKept> last{}; // logarithms of how far away the plane is, in heights of the picture
+	size_t seen = 0u;
+	double middle = 0.0, used = Focal(1.0, kUsualFov), other = 1.16, says = 0.0;
+	uint32_t turned = 0u, lost = 0u, missed = 0u;
+	bool known = false;
+	double down = 0.0, unsure = 1.0; // radians, and their square
+};
+
 
 // ---- What the game's own pictures have beyond a frame's edges -------------------------------------------------------------------------------
 
@@ -303,10 +631,10 @@ inline Beyond BeyondOf(double width, double height, const Turn& by, double focal
 	Beyond b{ 1e9, 1e9, 1e9, 1e9 };
 	for (const double along : { -1.0, 0.0, 1.0 })
 	{
-		b.left = (std::min)(b.left, -x - Turned({ -x, y * along }, by.right, by.down, focal).x);
-		b.right = (std::min)(b.right, Turned({ x, y * along }, by.right, by.down, focal).x - x);
-		b.top = (std::min)(b.top, -y - Turned({ x * along, -y }, by.right, by.down, focal).y);
-		b.bottom = (std::min)(b.bottom, Turned({ x * along, y }, by.right, by.down, focal).y - y);
+		b.left = (std::min)(b.left, -x - Turned({ -x, y * along }, by, focal).x);
+		b.right = (std::min)(b.right, Turned({ x, y * along }, by, focal).x - x);
+		b.top = (std::min)(b.top, -y - Turned({ x * along, -y }, by, focal).y);
+		b.bottom = (std::min)(b.bottom, Turned({ x * along, y }, by, focal).y - y);
 	}
 	for (double* side : { &b.left, &b.top, &b.right, &b.bottom })
 		*side = (std::max)(*side - 1.0, 0.0); // the last pixel has no neighbour to be sampled with
@@ -319,8 +647,17 @@ inline Beyond Most(const Beyond& a, const Beyond& b) noexcept
 }
 
 // How the views of the two pictures are turned from that of a frame between them. seen: from the older one to the newer, share: where the frame is
-inline Turn ToNewer(const Turn& seen, double share) noexcept { return { seen.right * (1.0 - share), seen.down * (1.0 - share), seen.known }; }
-inline Turn ToOlder(const Turn& seen, double share) noexcept { return { -seen.right * share, -seen.down * share, seen.known }; }
+inline Turn ToNewer(const Turn& seen, double share) noexcept { return Back(seen, share - 1.0); }
+inline Turn ToOlder(const Turn& seen, double share) noexcept { return Back(seen, share); }
+
+// As the shaders take it, WarpTurn.hlsli: the sines
+inline void Turning(const Turn& t, float (&out)[4]) noexcept
+{
+	out[0] = static_cast<float>(std::sin(t.right));
+	out[1] = static_cast<float>(std::sin(t.down));
+	out[2] = static_cast<float>(std::sin(t.over));
+	out[3] = 0.0f;
+}
 
 // What src/standalone/shaders/WarpPicture.hlsli goes by
 struct PictureConstants
@@ -336,20 +673,14 @@ static_assert(sizeof(PictureConstants) == 96u);
 inline PictureConstants ConstantsOf(uint32_t width, uint32_t height, double focal, const Turn& turn, const Turn& seen, double share, int newer, int older) noexcept
 {
 	PictureConstants c{};
-	const auto way = [](double right, double down, float (&out)[4]) {
-		out[0] = static_cast<float>(std::sin(right));
-		out[1] = static_cast<float>(std::cos(right));
-		out[2] = static_cast<float>(std::sin(down));
-		out[3] = static_cast<float>(std::cos(down));
-	};
 	c.size[0] = static_cast<float>(width);
 	c.size[1] = static_cast<float>(height);
 	c.focal = static_cast<float>(focal);
-	way(turn.right, turn.down, c.turn);
+	Turning(turn, c.turn);
 	// A place of the frame is found in one of the pictures by the turn from that picture's view to the frame's
 	const Turn toNewer = ToNewer(seen, share), toOlder = ToOlder(seen, share);
-	way(-toNewer.right, -toNewer.down, c.toNewer);
-	way(-toOlder.right, -toOlder.down, c.toOlder);
+	Turning(Back(toNewer, 1.0), c.toNewer);
+	Turning(Back(toOlder, 1.0), c.toOlder);
 	Beyond past;
 	if (seen.known && newer != 0)
 	{
@@ -395,7 +726,7 @@ public:
 		for (uint32_t i = 0u; i < kCells; ++i)
 		{
 			const MotionSample& s = samples[i];
-			const Place at = Turned({ s.x, s.y }, turn.right, turn.down, focal);
+			const Place at = Turned({ s.x, s.y }, turn, focal);
 			const double moves = std::hypot(at.x - s.x, at.y - s.y); // if it turned with the view
 			if (!(moves > 1.5) || !std::isfinite(s.vx) || !std::isfinite(s.vy))
 				continue;
@@ -452,7 +783,7 @@ private:
 			return of[n / 2u];
 		};
 		const Place by = on * 3u >= n ? Place{ goesOn.x / static_cast<double>(on), goesOn.y / static_cast<double>(on) } : Place{ middle(x), middle(y) };
-		const Place view = Turned({ 0.0, 0.0 }, turn.right, turn.down, focal);
+		const Place view = Turned({ 0.0, 0.0 }, turn, focal);
 		const double moves = std::hypot(view.x, view.y);
 		if (std::hypot(by.x - view.x, by.y - view.y) > moves * 0.35)
 		{
