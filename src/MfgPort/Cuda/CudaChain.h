@@ -12,6 +12,9 @@
 //  4. From then on the first eleven Dispatches of an Execute are left out and the twelfth is the chain.
 // Another size, or another XeFG context, goes through 3 again. Every reason to stay off is in the log.
 //
+// With the U-Net at a part of its size (Begin's scale) 3 is still about the whole one, since nothing of XeFG's is there to compare the
+// smaller one with. Its kernels are made after that, one an Execute, while the whole one runs.
+//
 // The first layer of the two flow nets (kFirstLayers), which no kernel did so far, is done the same way beside it: its
 // kernel first compares what it makes with what XeFG's own program made, then takes its place.
 #include "CudaChainPlan.h"
@@ -46,6 +49,8 @@ struct Pass
     uint32_t next = 0;                 // step
     uintptr_t context = 0;
     uint64_t input = 0;
+    int32_t sizeScale = 0;             // xefg_network_port::ScaledUNetSize
+    bool part = false;                 // this Execute's U-Net runs at it
     Step steps[kUNetSteps];
     uint64_t weights[kUNetSteps]{}, scale[kUNetSteps]{}, bias[kUNetSteps]{};
 };
@@ -61,10 +66,11 @@ class Chain
 public:
     explicit Chain(Gpu& gpu) : gpu_(gpu) {}
 
-    void Begin(Pass& pass, uintptr_t context, bool asked)
+    void Begin(Pass& pass, uintptr_t context, bool asked, int32_t scale = 0)
     {
         pass = {};
         pass.context = context;
+        pass.sizeScale = scale;
         pass.wanted = pass.asked = asked && context && stage_ != Stage::Off;
         if (!asked && (!contexts_.empty() || !firsts_.empty())) Forget();
     }
@@ -85,6 +91,7 @@ public:
             if (same && c.state == Context::State::Checking) { pass.asked = false; return false; }
             if (same && resolve(Bound::Input, pass.input))
             {
+                pass.part = pass.sizeScale && PartReady(c, pass.sizeScale);
                 pass.mode = Pass::Mode::Replacing;
                 pass.next = 1;
                 return true;
@@ -186,6 +193,7 @@ public:
         for (auto& [context, c] : contexts_)
         {
             gpu_.Retire(std::move(c.tensors));
+            gpu_.Retire(std::move(c.partTensors));
             gpu_.Retire(std::move(c.weights));
             c.answer.Retire(gpu_);
         }
@@ -208,6 +216,12 @@ public:
         return checking ? "checking" : "starting";
     }
     uint64_t Pictures() const { return pictures_; }
+    // The last one's: XeFG's picture and the one the U-Net made. False: none yet
+    bool Sizes(uint32_t& wholeW, uint32_t& wholeH, uint32_t& w, uint32_t& h) const
+    {
+        wholeW = sizes_[0]; wholeH = sizes_[1]; w = sizes_[2]; h = sizes_[3];
+        return w != 0;
+    }
 
 private:
     enum class Stage : uint8_t { New, Testing, Tested, Off };
@@ -263,6 +277,10 @@ private:
         typename Gpu::Buffer tensors, weights;
         bool packed = false;
         Answer answer;
+        // At a part of the size, once that was asked for: tensors stay, for the way back
+        Plan part;
+        int32_t partScale = 0;
+        typename Gpu::Buffer partTensors;
     };
 
     struct First                       // a flow net's first layer, in one of XeFG's contexts
@@ -378,9 +396,59 @@ private:
         return true;
     }
 
+    // Whether the U-Net can run at a part of the size in this Execute. Makes what is missing, one kernel an Execute; what can't be had
+    // leaves it whole for the session
+    bool PartReady(Context& c, int32_t scale)
+    {
+        if (partOff_) return false;
+        const auto off = [this](const std::string& why)
+        {
+            partOff_ = true;
+            gpu_.Log("\"state\":\"whole\",\"reason\":\"" + why + "\"");
+            for (auto& [context, other] : contexts_)
+            {
+                gpu_.Retire(std::move(other.partTensors));
+                other.partTensors = {};
+                other.partScale = 0;
+            }
+            return false;
+        };
+        if (c.partScale != scale)
+        {
+            gpu_.Retire(std::move(c.partTensors));
+            c.partTensors = {};
+            c.partScale = 0;
+            if (!PartPlanOf(c.plan, scale, c.part)) return off("this size has no part of it");
+        }
+        std::pair<const char*, uint32_t> needed[2 + kUNetSteps] = {{kInPart, kHelperWarps}, {kOutPart, kHelperWarps}};
+        for (uint32_t i = 0; i < kUNetSteps; ++i)
+        {
+            const Pick pick = PickOf(FamilyOf(sm_), i, c.part.sizeClass);
+            needed[2 + i] = {kVariants[pick.variant].kernel, pick.warps};
+        }
+        for (const auto& [name, warps] : needed)
+        {
+            if (KernelOf(name, warps)) continue;
+            void* const kernel = gpu_.Kernel(name, warps * 32);
+            if (!kernel) return off(std::string(name) + ": " + gpu_.Why());
+            kernels_[{name, warps}] = kernel;
+            return false;
+        }
+        if (!c.partTensors)
+        {
+            if (!gpu_.Create(c.part.bytes, false, c.partTensors)) return off("no memory for it, " + std::to_string(c.part.bytes >> 20) + " MB");
+            c.partScale = scale;
+            gpu_.Log("\"state\":\"part\",\"size\":\"" + SizeOf(c.part) + "\",\"of\":\"" + SizeOf(c.plan) + "\",\"mb\":" + std::to_string(c.part.bytes >> 20));
+        }
+        return true;
+    }
+
     // Tensors for the plan and, the first time, the weights
     bool Room(Context& c, const Plan& plan)
     {
+        gpu_.Retire(std::move(c.partTensors));
+        c.partTensors = {};
+        c.partScale = 0;
         // The halos have to be 0, so another layout starts in new memory
         gpu_.Retire(std::move(c.tensors));
         c.tensors = {};
@@ -450,14 +518,17 @@ private:
         if (pass.next < kUNetSteps) return true;
         const Context& c = found->second;
         uint64_t skip = 0, output = 0;
-        const uint64_t tensors = gpu_.Address(c.tensors);
+        const Plan& plan = pass.part ? c.part : c.plan;
+        const uint64_t tensors = gpu_.Address(pass.part ? c.partTensors : c.tensors);
         gpu_.Barrier();
         const bool ok = resolve(Bound::Skip, skip) && resolve(Bound::Output, output) &&
-            RunChain(c.plan, sm_, WeightsOf(sm_), tensors, gpu_.Address(c.weights), pass.input, skip, [this](const Launch& launch) { return Run(launch); }) &&
-            Run(OutLaunch(c.plan, tensors, output));
+            RunChain(plan, sm_, WeightsOf(sm_), tensors, gpu_.Address(c.weights), pass.input, skip, [this](const Launch& launch) { return Run(launch); }) &&
+            Run(OutLaunch(plan, tensors, output));
+        const uint32_t sizes[4] = {c.plan.lastW, c.plan.lastH, plan.lastW, plan.lastH};
         pass = {};
         if (!ok) { Off("a launch or a descriptor failed"); return false; }
         ++pictures_;
+        std::copy(std::begin(sizes), std::end(sizes), std::begin(sizes_));
         return true;
     }
 
@@ -467,6 +538,8 @@ private:
     uint32_t sm_ = 0;
     uint32_t noted_ = 0;
     uint64_t pictures_ = 0;
+    uint32_t sizes_[4]{};
+    bool partOff_ = false;
     std::map<std::pair<std::string, uint32_t>, void*> kernels_;
     std::map<uintptr_t, Context> contexts_;
     std::map<std::pair<uintptr_t, uint8_t>, First> firsts_;

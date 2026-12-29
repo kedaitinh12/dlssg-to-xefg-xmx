@@ -303,6 +303,76 @@ void Picture(const EmuKernels& kernels, uint32_t sm, const Size& s, uint32_t see
         layers.back().At(x, y, 0)[2] ^= 0x100;
         Check(ran && a[0] == plan.storeW * plan.storeH && a[1] == 1 && a[2] == uint32_t(y << 16 | x), which + ": the check finds one byte");
     }
+
+    // What a U-Net at a part of its size runs, at the whole size: the same picture, but nothing past it
+    const auto run = [&](const Launch& launch) { return Launched(kernels, launch); };
+    Plan same;
+    Check(PartPlanOf(plan, 0, same) && same.wholeW == plan.w && same.w == plan.w && same.lastW == plan.lastW, name + ": a part that is all of it");
+    {
+        Block tensors(same.bytes);
+        Texture chain(s.outputW, s.outputH, 1);
+        ran = RunChain(same, sm, at, tensors.Address(), weights.Address(), input.Handle(), 0, run) && run(OutLaunch(same, tensors.Address(), chain.Handle()));
+        uint64_t different = 0, outside = 0;
+        for (int y = 0; y < chain.h; ++y)
+            for (int x = 0; x < chain.w; ++x)
+                for (int c = 0; c < 4; ++c)
+                {
+                    const bool inside = x < int(s.lastW) && y < int(s.lastH);
+                    different += inside && chain.At(x, y, 0)[c] != layers.back().At(x, y, 0)[c];
+                    outside += !inside && chain.At(x, y, 0)[c] != 0;
+                }
+        Check(ran && different == 0 && outside == 0, name + ": through the resampling kernels at the whole size, byte for byte");
+    }
+    // And at 3/4 and 1/2, against the same written out: the averages of the input, the U-Net at that size, and what lies between its texels.
+    // A tie between two bytes may go either way in floats, so the U-Net is written out for the input that the kernel made
+    for (const int32_t scale : {1, 2})
+    {
+        Plan part;
+        const std::string which = name + (scale == 1 ? ", at 3/4" : ", at 1/2");
+        if (!PartPlanOf(plan, scale, part)) { Check(false, which + ": a size the U-Net can have"); continue; }
+        uint32_t partW[kUNetSteps], partH[kUNetSteps];
+        xefg_unet_chain::ComputeUNetDims(part.w, part.h, part.lastW, part.lastH, partW, partH);
+        const auto byteOf = [](const Texture& t, int x, int y, int c) { return int(t.data[(size_t(y) * t.w + x) * 4 + c / 4] >> (8 * (c % 4)) & 255); };
+        Block tensors(part.bytes);
+        Texture chain(s.outputW, s.outputH, 1), small(int(part.w), int(part.h), 1);
+        ran = RunChain(part, sm, at, tensors.Address(), weights.Address(), input.Handle(), 0, run) && run(OutLaunch(part, tensors.Address(), chain.Handle()));
+        uint64_t wrongAverages = 0;
+        for (int y = 0; y < small.h; ++y)
+            for (int x = 0; x < small.w; ++x)
+                for (int c = 0; c < 16; ++c)
+                {
+                    // In texels of part.w * part.h parts each, so that every weight is a whole number
+                    const int64_t left = int64_t(x) * plan.w, right = left + plan.w, top = int64_t(y) * plan.h, bottom = top + plan.h;
+                    int64_t sum = 0;
+                    for (int64_t v = top / part.h; v * part.h < bottom; ++v)
+                        for (int64_t u = left / part.w; u * part.w < right; ++u)
+                            sum += (std::min(right, (u + 1) * part.w) - std::max(left, u * part.w)) * (std::min(bottom, (v + 1) * part.h) - std::max(top, v * part.h)) *
+                                byteOf(input, int(u), int(v), c);
+                    const int64_t all = int64_t(plan.w) * plan.h;
+                    const uint32_t* const made = tensors.Words() + (part.copy.offset + (uint64_t(y + 1) * part.copy.padded + x + 1) * 16) / 4;
+                    small.At(x, y, 0)[c / 4] = made[c / 4] - 0x80808080u;
+                    const int64_t twice = 2 * all * byteOf(small, x, y, c) - 2 * sum;   // how far it is from the average
+                    wrongAverages += twice > all || twice < -all;
+                }
+        Check(ran && part.w < plan.w && wrongAverages == 0, which + ": the input's averages");
+        const Size of{part.w, part.h, part.lastW, part.lastH, part.lastW, part.lastH};
+        auto written = Textures(of, partW, partH);
+        Plain(net, small, written, partW, partH, part.lastW, part.lastH);
+        double most = 0;
+        for (int y = 0; y < int(plan.lastH); ++y)
+            for (int x = 0; x < int(plan.lastW); ++x)
+                for (int c = 0; c < 16; ++c)
+                {
+                    const double fx = (x + 0.5) * part.w / plan.w - 0.5, fy = (y + 0.5) * part.h / plan.h - 0.5;
+                    const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy));
+                    const double tx = fx - x0, ty = fy - y0;
+                    double sum = 0;
+                    for (int i = 0; i < 4; ++i)
+                        sum += (i & 1 ? tx : 1 - tx) * (i & 2 ? ty : 1 - ty) * byteOf(written.back(), std::clamp(x0 + (i & 1), 0, int(part.lastW) - 1), std::clamp(y0 + i / 2, 0, int(part.lastH) - 1), c);
+                    most = std::max(most, std::abs(byteOf(chain, x, y, c) - sum));
+                }
+        Check(ran && most < 0.501, which + ": the U-Net at that size, enlarged, " + std::to_string(most) + " off at most");
+    }
 }
 }
 
@@ -482,11 +552,11 @@ struct Game
         textures = Textures(s, outW, outH);
     }
     // skipStep, twice: XeFG leaves a step out, or does one again. True: the picture is right
-    bool Execute(Chain<Card>& chain, Card& card, uintptr_t context, bool asked = true, int skipStep = -1, int stopAt = -1)
+    bool Execute(Chain<Card>& chain, Card& card, uintptr_t context, bool asked = true, int skipStep = -1, int stopAt = -1, int32_t scale = 0)
     {
         for (auto& v : textures.back().data) v = 0xDEADBEEF;
         Pass pass;
-        chain.Begin(pass, context, asked);
+        chain.Begin(pass, context, asked, scale);
         for (size_t i = 0; i < nets.size(); ++i)
         {
             FlowNet& n = nets[i];
@@ -610,6 +680,34 @@ void Runtime(const EmuKernels& kernels)
         Check(right && d.flowsRight && d.firsts[0] > 0 && d.firsts[1] == 0 && Starts(second.Status(), "on") &&
             other.log.find("\"kernel\":\"chain_down32\",\"reason\":\"its layer isn't XeFG's, 1 of ") != std::string::npos,
             "one that isn't XeFG's stays with XeFG, the rest goes on");
+    }
+    {
+        // The U-Net at a part of its size: only once the whole one is checked, and back
+        const auto at = [&](Chain<Card>& chain) { uint32_t s[4]{}; return chain.Sizes(s[0], s[1], s[2], s[3]) ? std::to_string(s[2]) + "x" + std::to_string(s[3]) + " of " + std::to_string(s[0]) + "x" + std::to_string(s[1]) : ""; };
+        Card card(kernels);
+        Chain<Card> chain(card);
+        bool right = true;
+        int executes = 0;
+        for (; executes < 80 && !Starts(chain.Status(), "on"); ++executes) right = a.Execute(chain, card, 1, true, -1, -1, 2) && right;
+        for (int i = 0; i < 40 && at(chain) != "30x16 of 60x32"; ++i) a.Execute(chain, card, 1, true, -1, -1, 2);
+        Check(right && at(chain) == "30x16 of 60x32" && card.mostMade <= 2 && !card.unordered, "at 1/2 the whole one is checked first, then it runs at " + at(chain));
+        const uint32_t before = card.launches;
+        const Texture first = a.textures.back();
+        a.Execute(chain, card, 1, true, -1, -1, 2);
+        bool same = Different(first, a.textures.back()) == 0;
+        Check(same && card.launches == before + 18, "in 18 launches as well");
+        right = a.Execute(chain, card, 1);
+        Check(right && at(chain) == "60x32 of 60x32", "switched back, the next picture is the whole one's");
+        a.Execute(chain, card, 1, true, -1, -1, 1);
+        Check(at(chain) == "46x24 of 60x32" || at(chain) == "45x24 of 60x32", "3/4 without a check of its own: " + at(chain));
+        chain.Forget();
+        Check(card.alive == 0, "its memory goes with the rest");
+        Card other(kernels);
+        other.missing = "chain_in_part";
+        Chain<Card> second(other);
+        for (int i = 0; i < 60; ++i) right = a.Execute(second, other, 1, true, -1, -1, 2) && right;
+        Check(right && Starts(second.Status(), "on") && at(second) == "60x32 of 60x32" && other.log.find("\"state\":\"whole\"") != std::string::npos,
+            "without one of its kernels the U-Net stays whole");
     }
     const struct { const char* what; const char* expected; std::function<void(Card&)> set; int skipStep; } cases[] = {
         {"a self-test that does nothing", "off: the self-test never answered", [](Card& c) { c.broken = "chain_selftest"; }, -1},

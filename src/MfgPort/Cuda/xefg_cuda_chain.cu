@@ -409,6 +409,88 @@ XEFG_CUDA_KERNEL void chain_out(RPtr in, uint64_t output, uint64_t size, uint64_
     StoreTexel(output, int(x), int(y), 0, v.x, v.y, v.z, v.w);
 }
 
+// Both for a U-Net at a part of its size, after Valarck's (build_unet_scale_dxil.py and what PortUNetDown.hlsl and PortUNetUpscale.hlsl
+// do on DirectX 12, GPL-3.0); at the whole size they are chain_in and chain_out.
+// chain_in_part: every texel of the smaller image is the average of what it covers of XeFG's, at most 3 x 3 texels. out as chain_in
+// makes it, but -128 all around, and skip, the last up layer's, as a conv's output lies. across and down: the smaller image's side |
+// XeFG's << 32
+XEFG_CUDA_KERNEL void chain_in_part(uint64_t input, WPtr out, WPtr skip, uint64_t across, uint64_t down, uint64_t wp)
+{
+    const uint32_t w = uint32_t(across), h = uint32_t(down), x = Thread(), y = blockIdx.y;
+    if (x >= w + 3 || y >= h + 4)
+        return;
+    const uint64_t at = (uint64_t(y) * uint32_t(wp) + x) * 16;
+    uint32_t texel[4] = {0, 0, 0, 0};
+    if (x >= 1 && y >= 1 && x <= w && y <= h)
+    {
+        const int wholeW = int(across >> 32), wholeH = int(down >> 32);
+        const float stepX = float(wholeW) / float(w), stepY = float(wholeH) / float(h);
+        const float left = float(x - 1) * stepX, top = float(y - 1) * stepY;
+        const int firstX = int(left), firstY = int(top);
+        float sums[16], total = 0.0f;
+#pragma unroll
+        for (int c = 0; c < 16; c++)
+            sums[c] = 0.0f;
+        for (int dy = 0; dy < 3; dy++)
+            for (int dx = 0; dx < 3; dx++)
+            {
+                const float wide = fminf(left + stepX, float(firstX + dx + 1)) - fmaxf(left, float(firstX + dx));
+                const float tall = fminf(top + stepY, float(firstY + dy + 1)) - fmaxf(top, float(firstY + dy));
+                if (wide <= 0.0f || tall <= 0.0f)
+                    continue;
+                const uint4 v = Fetch2D(input, min(firstX + dx, wholeW - 1), min(firstY + dy, wholeH - 1), 0);
+#pragma unroll
+                for (int c = 0; c < 16; c++)
+                    sums[c] += wide * tall * float((Component(v, c / 4) >> (8 * (c & 3))) & 0xFF);
+                total += wide * tall;
+            }
+#pragma unroll
+        for (int c = 0; c < 16; c++)
+            texel[c / 4] |= min(uint32_t(sums[c] / total + 0.5f), 255u) << (8 * (c & 3));
+        uint32_t stored[4];
+#pragma unroll
+        for (int i = 0; i < 4; i++)
+        {
+            // Stored bytes 4i .. 4i + 3 are channels 2i, 2i + 8, 2i + 1, 2i + 9
+            const uint32_t a = texel[i / 2] >> (i & 1) * 16, b = texel[i / 2 + 2] >> (i & 1) * 16;
+            stored[i] = (a & 0xFF) | (b & 0xFF) << 8 | ((a >> 8) & 0xFF) << 16 | ((b >> 8) & 0xFF) << 24;
+        }
+        St128(skip + at, make_uint4(stored[0], stored[1], stored[2], stored[3]));
+    }
+    St128(out + at, make_uint4(texel[0] + 0x80808080u, texel[1] + 0x80808080u, texel[2] + 0x80808080u, texel[3] + 0x80808080u));
+}
+
+// The smaller picture -> XeFG's output texture, bilinear, its edges held. picture: w | h << 32 of XeFG's, part: of the smaller one.
+// across and down as above: the U-Net's sides, which model 16 pads, so that the two pictures lie on each other
+XEFG_CUDA_KERNEL void chain_out_part(RPtr in, uint64_t output, uint64_t picture, uint64_t part, uint64_t across, uint64_t down, uint64_t wp)
+{
+    const uint32_t x = Thread(), y = blockIdx.y;
+    if (x >= uint32_t(picture) || y >= uint32_t(picture >> 32))
+        return;
+    const float fx = (float(x) + 0.5f) * (float(uint32_t(across)) / float(uint32_t(across >> 32))) - 0.5f;
+    const float fy = (float(y) + 0.5f) * (float(uint32_t(down)) / float(uint32_t(down >> 32))) - 0.5f;
+    const int x0 = int(fx + 1.0f) - 1, y0 = int(fy + 1.0f) - 1, lastX = int(uint32_t(part)) - 1, lastY = int(uint32_t(part >> 32)) - 1;
+    const float tx = fx - float(x0), ty = fy - float(y0);
+    float sums[16];
+#pragma unroll
+    for (int c = 0; c < 16; c++)
+        sums[c] = 0.5f;
+#pragma unroll
+    for (int i = 0; i < 4; i++)
+    {
+        const uint4 v = LastTexel(in, uint32_t(wp), uint32_t(min(max(x0 + (i & 1), 0), lastX)), uint32_t(min(max(y0 + (i >> 1), 0), lastY)));
+        const float weight = (i & 1 ? tx : 1.0f - tx) * (i >> 1 ? ty : 1.0f - ty);
+#pragma unroll
+        for (int c = 0; c < 16; c++)
+            sums[c] += weight * float((Component(v, c / 4) >> (8 * (c & 3))) & 0xFF);
+    }
+    uint32_t texel[4] = {0, 0, 0, 0};
+#pragma unroll
+    for (int c = 0; c < 16; c++)
+        texel[c / 4] |= min(uint32_t(sums[c]), 255u) << (8 * (c & 3));
+    StoreTexel(output, int(x), int(y), 0, texel[0], texel[1], texel[2], texel[3]);
+}
+
 // The same texels against the ones the layers' own programs left in XeFG's output texture. answer: { texels compared,
 // texels that differ, the first of them as y << 16 | x }. image: w | h << 32; a texel past it that reads as 0 is taken
 // for one outside the texture

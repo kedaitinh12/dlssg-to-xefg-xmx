@@ -315,7 +315,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - `src/MfgPort/Cuda/xefg_cuda_chain.cu` (the kernels, how weights and tensors lie in memory), `xefg_cuda_chain_variants.inc` and
   `xefg_cuda_chain_picks.inc` (which kernel at which resolution on which cards) are ported from `src/shaders/PortCuda.cu`,
   `PortCudaLayout.h`, `PortCudaVariants.inc` and `PortCudaTuning.inc` of **dlssg-to-xefg** by **FakeMichau** (commit `ba2f839`,
-  GPL-3.0), whose kernels run model 18. Its compiled kernels aren't used: the build compiles these.
+  GPL-3.0), whose kernels run model 18. Its compiled kernels aren't used: the build compiles these. That it can run at a part of its size is after
+  **Valarck**'s v22 (`PortCudaCopy.hlsl` with `HALF`, GPL-3.0); `chain_in_part` and `chain_out_part` are this mod's.
 - `src/MfgPort/Cuda/xefg_cuda_device.h` and `xefg_cuda_flow.h` are parts of MFG-Unlocker's `xefg_cuda_layers.cu` (MIT, above).
 
 ## Ray reconstruction for Radeon

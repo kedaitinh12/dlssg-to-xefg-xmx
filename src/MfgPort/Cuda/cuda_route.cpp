@@ -3601,7 +3601,9 @@ void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat, const void* conte
         {
             std::lock_guard lock(gChainMutex);
             gChain.Begin(tChainPass, reinterpret_cast<uintptr_t>(context),
-                ChainAsked() && !gCudaLayerOffMask.load(std::memory_order_relaxed));
+                ChainAsked() && !gCudaLayerOffMask.load(std::memory_order_relaxed), xefg_dp4a_port::WantedUNetScale());
+            if (uint32_t wholeW, wholeH, w, h; gChain.Sizes(wholeW, wholeH, w, h))
+                xefg_dp4a_port::ReportUNetSizes(wholeW, wholeH, w, h);
         }
         catch (...) { tChainPass = {}; }
     tEvalEpoch = gEvalEpoch.fetch_add(1, std::memory_order_relaxed) + 1u;

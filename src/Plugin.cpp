@@ -1646,7 +1646,7 @@ namespace
 					api->Text(ran.width == 0u ? "off: needs_dp4a_performance_or_the_one_above" : ran.width == ran.fullWidth && ran.height == ran.fullHeight ? "off: whole on this path"
 						: std::format("on: {}x{} of {}x{}", ran.width, ran.height, ran.fullWidth, ran.fullHeight).c_str());
 				}
-				HelpMarker("For DP4A Performance, for the XMX model on RX 7000 and 9000, and for it on other cards with the setting above. The largest part of the network, which puts the two moved pictures together, runs on a\n"
+				HelpMarker("For DP4A Performance, and for the XMX model: on RX 7000 and 9000, on RTX with Network in one chain, and on other cards with the setting above. The largest part of the network, which puts the two moved pictures together, runs on a\n"
 						   "smaller picture: at 3/4 it has about half the pixels, at 1/2 a quarter. For slow graphics cards, in\n"
 						   "games that give a picture without their interface (Cleaner UI's line says so): the frames stay as good at 3/4 there.\n"
 						   "In others thin lines and letters of the interface waver. Applies at once.");

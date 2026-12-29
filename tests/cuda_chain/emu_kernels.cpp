@@ -45,6 +45,7 @@ const EmuKernels& JOIN(Kernels, EMU_SM)()
 #undef LAYER
 #define HELPER(name) {#name, Of(&name)},
         HELPER(chain_up) HELPER(chain_up_texture) HELPER(chain_in) HELPER(chain_out) HELPER(chain_check)
+        HELPER(chain_in_part) HELPER(chain_out_part)
         HELPER(chain_check_start) HELPER(chain_repack_w) HELPER(chain_repack_p) HELPER(chain_selftest_fill)
         HELPER(chain_selftest)
 #undef HELPER

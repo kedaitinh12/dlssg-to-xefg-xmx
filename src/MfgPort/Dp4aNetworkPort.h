@@ -110,7 +110,7 @@ uint32_t PortedParts() noexcept;
 void ConfigureFastNetworks(bool enabled, const std::filesystem::path& dir) noexcept;
 void SetFastNetworksMeasureSuspended(bool suspended) noexcept;
 
-// The fusion U-Net at a part of its size, on DX12 with the dot product kernels and in AMD's chain for model 16: 0 whole, 1 three quarters, 2 half
+// The fusion U-Net at a part of its size, on DX12 with the dot product kernels and in AMD's and CUDA's chains for model 16: 0 whole, 1 three quarters, 2 half
 // (xefg_network_port::ScaledUNetSize). Works while the game runs.
 void SetUNetScale(int32_t scale) noexcept;
 int32_t WantedUNetScale() noexcept; // 0 while M1 compares without

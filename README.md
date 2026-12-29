@@ -429,8 +429,8 @@ picture of 3/4 or 1/2 of the size and enlarges what comes out. Use it where the 
 in the end-to-end test the frames are then as near to the real ones as with the whole size (3.0 of 1023 levels off for both, 3.6 at 1/2). Without such
 a picture the network needs its full size to hold thin lines and letters, and they waver (next to the interface 29 to 156 levels off instead of 7 to 12).
 So it is off (`0`, *Whole*) until you pick another. The line beside it says at which size it runs. It works with DP4A Performance, with the
-XMX model on RX 7000 and 9000, whose own matrix chain then runs it, and with the XMX model on other cards once the next setting is on. How much time it
-saves there hasn't been measured.
+XMX model on RX 7000 and 9000, whose own matrix chain then runs it, on RTX cards with *Network in one chain* (below), and with the XMX model on other
+cards once the next setting is on. How much time it saves with the XMX model hasn't been measured.
 
 **Faster networks for the XMX model** (`Model16UNet=1`, DX12 and Vulkan): the paths that run XeFG's XMX model on graphics cards without Intel's matrix cores (RX 6000,
 RTX and others) take the kernels of DP4A Performance for its U-Net and its two motion networks, too. The U-Net is the same network there with other
