@@ -1037,6 +1037,94 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The same package with the files of others that some features need, for who doesn't want to look for them: docs/FULL_PACKAGE.md says which, whose and
+  # under what license. They come from their makers' own pages and are checked by their hash. libxess_fg.dll and NVIDIA's dlls may not be in it. The
+  # package without them stays, and the tests go by that one
+  full-package:
+    name: Package with AMD's, Intel's and OpenRR's files
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: docs
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: dlssg-to-xefg-${{ github.run_number }}
+          path: full
+
+      - name: Cache the files of others
+        uses: actions/cache@v5
+        with:
+          path: others
+          key: others-fsr2.4.0-xess-8fe81bd-openrr0.2.4
+
+      - name: The files of others
+        run: |
+          set -euo pipefail
+          amd=https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7
+          intel=https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0
+          openrr=https://github.com/OpenNeuralRendering/OpenRR
+          mkdir -p others
+          while read -r hash file url; do
+            if echo "$hash  others/$file" | sha256sum -c --status 2>/dev/null; then echo "cached: $file"; continue; fi
+            curl -fsSL --retry 12 --retry-delay 15 --retry-all-errors -o "others/$file" "$url"
+            echo "$hash  others/$file" | sha256sum -c -
+          done <<EOF
+          4ca5182d5c8a855441e0c82673716e4776f9afcfadfdb4225d2fc6113b0f853c denoiser.dll $amd/Kits/FidelityFX/signedbin/amd_fidelityfx_denoiser_dx12.dll
+          aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace upscaler.dll $amd/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll
+          e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb loader.dll $amd/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll
+          410f9c138e766e846acf2dc93db768198def0293a017d7e3296815b451688dbe amd-license.md $amd/docs/license.md
+          3b69b1a1011622557a81b55a9a211dd797d01b8160924a5ec51b4c3432d33a4f amd-others.md $amd/3rdpartynotice.md
+          251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7 libxess.dll $intel/bin/libxess.dll
+          784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df xess-license.txt $intel/LICENSE.txt
+          e8d8899dbfc4de0e8ca25560be9358e03c1405d7c956d20a1838c3c709b9b51c xess-others.txt $intel/third-party-programs.txt
+          fe8ea21b5c9f8db41d4fbd647ba690733a0ad4c1a724704bef1f9445962a27f7 openrr.zip $openrr/releases/download/v0.2.4/openrr-0.2.4.zip
+          6bc751885fddbd981f4cdc244798f6651814123f6dad308c748ac25893fb8ef6 openrr-gfx11.zip $openrr/releases/download/v0.2.4/openrr-gfx11-0.2.4.zip
+          EOF
+          # The GPL asks for the source with it, and the project has ended
+          if [ ! -f others/openrr-source.zip ]; then
+            git clone -q --depth 1 --branch v0.2.4 "$openrr" openrr
+            [ "$(git -C openrr rev-parse HEAD)" = 73dcf0af9f04c38c8558870694c48c0499cd78fb ]
+            git -C openrr archive --format=zip --prefix=OpenRR-0.2.4/ -o "$PWD/others/openrr-source.zip" HEAD
+          fi
+
+      - name: Put them where the mod looks
+        run: |
+          set -euo pipefail
+          mod="full/custom/XeMFG XMX/dlssg"
+          alone=full/standalone
+          test -f "$mod/dlssg_to_xefg_intel_is_better.dll" && test -f "$alone/XeMFG-Host.exe"
+          mkdir -p "$alone/XeMFG-SR" full/licenses/OpenRR
+          cp others/denoiser.dll "$mod/amd_fidelityfx_denoiser_dx12.dll"
+          cp others/upscaler.dll "$mod/amd_fidelityfx_upscaler_dx12_rr.dll" # the name that the mod loads: src/rr/RayReconstruction.cpp
+          cp others/loader.dll "$alone/XeMFG-SR/amd_fidelityfx_loader_dx12.dll"
+          cp others/upscaler.dll "$alone/XeMFG-SR/amd_fidelityfx_upscaler_dx12.dll"
+          cp others/libxess.dll "$alone/XeMFG-SR/libxess.dll"
+          unzip -q others/openrr.zip OpenNrRrRuntime.dll "opennr-rr/*" -d "$mod"
+          unzip -q others/openrr-gfx11.zip "opennr-rr/*" -d "$mod"
+          unzip -q others/openrr.zip LICENSE "*.md" -x "opennr-rr/*" -d full/licenses/OpenRR
+          cp others/openrr-source.zip full/licenses/OpenRR/openrr-0.2.4-source.zip
+          cp others/amd-license.md full/licenses/AMD-FSR-SDK.md
+          cp others/amd-others.md full/licenses/AMD-FSR-SDK-third-party.md
+          cp others/xess-license.txt full/licenses/Intel-XeSS.txt
+          cp others/xess-others.txt full/licenses/Intel-XeSS-third-party.txt
+          cp docs/FULL_PACKAGE.md full/
+          for kernels in shaders shaders-aco shaders-gfx11 aco; do test -d "$mod/opennr-rr/$kernels"; done
+          # What may not be handed on: NVIDIA's, and XeFG
+          if find full -iname "nvngx_dlss*.dll" -o -iname "libxess_fg.dll" | grep .; then echo "These may not be in the package"; exit 1; fi
+          du -sh full && find full -maxdepth 4 -not -path "*/xefg_mfg_programs/*" | sort | head -80
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dlssg-to-xefg-${{ github.run_number }}-full
+          path: full
+          if-no-files-found: error
+          retention-days: 30
+
   # What DXC makes of Delta-FG's HLSL, and the same shaders against XeFG's and upstream's on WARP
   dxil:
     name: DXIL of Delta-FG's shaders

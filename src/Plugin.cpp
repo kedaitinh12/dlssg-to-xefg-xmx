@@ -2291,7 +2291,7 @@ namespace
 			}
 			HelpMarker("For games with DLSS Ray Reconstruction: AMD's FSR Ray Regeneration takes the noise out, then FSR upscales.\n"
 					   "Needs amd_fidelityfx_denoiser_dx12.dll and amd_fidelityfx_upscaler_dx12.dll from AMD's FidelityFX SDK, beside\n"
-					   "this mod or OptiScaler. They aren't in the package. AMD offers the denoiser for the RX 9000 series only.\n"
+					   "this mod or OptiScaler. The full package has them. AMD offers the denoiser for the RX 9000 series only.\n"
 					   "Turn ray reconstruction on in the game as well. (new, never run on such a card)");
 			if (rayReconstructionOffered)
 			{
@@ -2351,7 +2351,7 @@ namespace
 			HelpMarker("For games with DLSS Ray Reconstruction: OpenRR runs NVIDIA's own network on the Radeon. It does the upscaling too.\n"
 					   "Needs OpenNrRrRuntime.dll and the folder opennr-rr from OpenRR's release, beside this mod or OptiScaler, and an\n"
 					   "nvngx_dlssd.dll that it takes (310.7.128, 310.9.0, 310.9.1 or 310.9.16), the game's own or one beside the mod.\n"
-					   "They aren't in the package. The first start makes the network ready for the graphics card, which can take a while.\n"
+					   "The full package has the first two. The first start makes the network ready for the graphics card, which can take a while.\n"
 					   "Then pick OpenRR (dlssg-to-xefg) in OptiScaler. (new, never run on such a card)");
 			if (openRrOffered)
 			{

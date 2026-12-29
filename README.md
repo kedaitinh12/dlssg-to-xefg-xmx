@@ -261,7 +261,8 @@ It has only been run on Windows' software renderer with stand-ins for AMD's dlls
 
 - It needs an RX 9000, a driver that has FSR Ray Regeneration, and an OptiScaler that takes ray reconstruction from plugins (plugin API 3). The tab says
   what is missing.
-- `amd_fidelityfx_denoiser_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` are AMD's and not in the package. Take them from the
+- `amd_fidelityfx_denoiser_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` are AMD's. The package `dlssg-to-xefg-<number>-full` has them
+  ([what is in it](docs/FULL_PACKAGE.md)). Otherwise take them from the
   [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and put them beside this mod's dll or beside OptiScaler's. The mod copies
   the second one to `amd_fidelityfx_upscaler_dx12_rr.dll`, as OptiScaler would take the first name for its own.
 - Restart the game, pick **FSR Ray Regeneration** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the game.
@@ -275,7 +276,8 @@ It has only been run on Windows' software renderer with stand-ins for AMD's dlls
 software renderer with a stand-in for OpenRR's dll.
 
 - It needs an RX 9000; an RX 7000 is an experiment of OpenRR's own. The OptiScaler has to take ray reconstruction from plugins, as above.
-- From OpenRR's release, `OpenNrRrRuntime.dll` and its folder `opennr-rr` go beside this mod's dll or beside OptiScaler's. They aren't in the package.
+- From OpenRR's release, `OpenNrRrRuntime.dll` and its folder `opennr-rr` go beside this mod's dll or beside OptiScaler's. The full
+  package has them.
 - The network is read from an `nvngx_dlssd.dll` 310.7.128, 310.9.0, 310.9.1 or 310.9.16. The mod looks for it beside itself and in the game's folders; when
   the game has another version, put one of these beside the mod.
 - Restart the game, pick **OpenRR (dlssg-to-xefg)** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the game. The first
