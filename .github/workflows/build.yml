@@ -1508,7 +1508,7 @@ jobs:
             & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
             $code = $LASTEXITCODE
             Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
-            Get-Content e2e\*.log | Where-Object { $_ -match "cleaner_ui_image|Cleaner UI" } | Select-Object -Last 6
+            Get-Content e2e\*.log | Where-Object { $_ -match "cleaner_ui_image|Cleaner UI|hud_panels" } | Select-Object -Last 6
             Get-Content e2e\*.log | Where-Object { $_ -match "splat_shader|splat_inputs|splat_pad|padded" } | Select-Object -First 8
             if ($code -eq 0) { return }
             $script:failed += $name
@@ -1565,6 +1565,16 @@ jobs:
             Run "As it comes, with a picture without the interface" ($byPicture + ("-parts", "-better", "3.9,0.8,29.7"))
             Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-parts", "-better", "3.9,0.8,33.0"))
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.6,19.6,35.9"))
+            # Panels that slide by themselves, as in a menu. Near the interface XeFG alone is at 110.4 and 172.3, and so is Cleaner UI without the
+            # game's picture (runs of 9c16567): what stands still is all it knows then
+            Run "Panels slide by 8,4, by the game's picture" ($byPicture + ("-before", "30", "-slide", "8,4", "-parts", "-better", "1.5,5.0,27.4"))
+            Run "Panels slide by 24,8, by the game's picture" ($byPicture + ("-before", "30", "-slide", "24,8", "-parts", "-better", "1.8,7.5,27.4"))
+            # The mod finds the solid one of them by itself (src/HudPanels.h). XeFG told of both is at 31.7 and 30.6 near the interface (run of 6241312):
+            # with that the solid one goes from 269.2 and 417.1 to 11.9 and 3.9, the other from 11.9 and 17.9 to 49.3 and 42.8
+            $panels = "-set", "HudPanels=1", "-parts"
+            Run "Panels slide by 8,4, found" ($panels + ("-set", "HudTierMode=5", "-before", "30", "-slide", "8,4", "-status", "panels slid in", "-better", "3.6,20.0,27.4"))
+            Run "Panels slide by 24,8, found, Cleaner UI" ($panels + $cleaner + ("-before", "30", "-slide", "24,8", "-status", "panels slid in", "-better", "4.5,25.0,27.4"))
+            Run "No panel slides" ($panels + ("-status", "no panel slid yet", "-better", "4.4,9.0,28.3"))
             # What the scene uncovers beside a panel was left to XeFG, as a hole: 20.9 near the interface
             Run "Cleaner UI over a scene that goes fast" ($cleaner + ("-before", "30", "-pan", "16,5", "-parts", "-better", "4.1,16.3,25.0"))
             Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.0,0.6,21.8"))
@@ -1632,6 +1642,11 @@ jobs:
           Run "A game that asks for three" ($host_ + ("-frames", "3", "-games", "8"))
           Run "OptiScaler at 2x" ($host_ + ("-frames", "5", "-count", "1", "-games", "8"))
           Run "OptiScaler at 4x" ($host_ + ("-frames", "5", "-count", "3", "-games", "8"))
+          # Keep the game from working ahead (src/host/HostHold.h): it leaves a game alone that sleeps with XeLL, here Intel's own
+          $hold = $host_ + ("-frames", "5", "-count", "3", "-games", "8", "-set", "HostLowLatency=1")
+          Run "Low latency next to XeLL" ($hold + ("-log", "the game's XeLL is on"))
+          Run "Low latency by the mod" ($hold + ("-nosleep", "-log", "host_hold `"state`":`"on`""))
+          Run "The same with Frame Warp" ($hold + ("-nosleep", "-set", "HostFrameWarp=1", "-log", "host_hold `"state`":`"on`"", "-log", "frame_warp `"state`":`"ready`""))
           # The mod's passes for Intel's XMX network (src/xmx/XmxPasses.h), which WARP doesn't have: model 18 stands in for it
           $four = $host_ + ("-frames", "5", "-count", "3", "-games", "8", "-set", "NetworkPath=2")
           Run "The same with DP4A" ($four + ("-better", "6"))

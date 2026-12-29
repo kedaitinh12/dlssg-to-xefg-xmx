@@ -4534,6 +4534,36 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	// puts the motion that they find beside it off, most of all beside something thin, as a crosshair
 	cleanerUiFeeds = context->pairValid && hudDecision.runCleanerUi && hudDecision.cleanerUiByImage && !cleanerUiWaits && previous.hudlessWhole &&
 		frame.hudlessWhole && sameColors && optStatus.cleanerUiCanFeed && hudTierPass.Available();
+	// Panels that slide, where XeFG has them in its picture
+	frame.panels = {};
+	if (!Plugin::options.hudPanels.load(std::memory_order_relaxed) || !context->pairValid)
+	{
+	}
+	else if (vkd3dInterop || wantShared || cleanerUiFeeds || !isWhole(kBackbufferSubrect, backbuffer) || !frame.backbuffer || !previous.backbuffer || !frame.mvecs ||
+		!frame.depth || data.depth.size.x != data.motionVectors.size.x || data.depth.size.y != data.motionVectors.size.y)
+	{
+		HudPanels::NotHere();
+	}
+	else
+	{
+		HudPanels::Input in{};
+		in.shown = frame.backbuffer.Get();
+		in.shownBefore = previous.backbuffer.Get();
+		in.vectors = frame.mvecs.Get();
+		in.depth = frame.depth.Get();
+		in.vectorBase[0] = data.motionVectors.base.x;
+		in.vectorBase[1] = data.motionVectors.base.y;
+		in.vectorSize[0] = data.motionVectors.size.x;
+		in.vectorSize[1] = data.motionVectors.size.y;
+		in.depthBase[0] = data.depth.base.x;
+		in.depthBase[1] = data.depth.base.y;
+		in.vectorScale[0] = data.motionVectorScale[0];
+		in.vectorScale[1] = data.motionVectorScale[1];
+		in.inverted = depthInverted;
+		in.width = settings.width;
+		in.height = settings.height;
+		frame.panels = hudPanels.Record(device.Get(), cmdList, in);
+	}
 	if (!context->pairValid)
 		context->ClearMfgDirectPair();
 	if (captured && previous.valid && context->resetLogTracker.Observe(context->pairValid, resetMask))
@@ -4711,6 +4741,16 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	xefgd_exec_params_t params{};
 	fill(context->frames[context->PrevIndex()], params.prev);
 	fill(context->frames[context->current], params.next);
+	if (const auto &older = context->frames[context->PrevIndex()].panels, &newer = context->frames[context->current].panels; newer.vectors && newer.depth)
+	{
+		params.next.motionVectors.pResource = newer.vectors.Get();
+		params.next.depth.pResource = newer.depth.Get();
+		if (older.vectors && older.depth)
+		{
+			params.prev.motionVectors.pResource = older.vectors.Get();
+			params.prev.depth.pResource = older.depth.Get();
+		}
+	}
 	auto depthMvMatched = [](const xefgd_frame_t& f) noexcept -> bool {
 		if (!f.depth.pResource || !f.motionVectors.pResource)
 			return true;
