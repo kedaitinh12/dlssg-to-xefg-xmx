@@ -1,0 +1,102 @@
+name: Interface once
+on:
+  push:
+    branches: [trial/michau-ui]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  # The Windows job's package with Intel's public libxess_fg.dll on WARP, Windows' software renderer. A scene that is known at every moment goes in
+  # as Streamline would give it, and the generated frames are compared with it: tests/end_to_end.
+  end-to-end:
+    name: Part ${{ matrix.part }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: dlssg-to-xefg-954
+          run-id: 52560199314
+          github-token: ${{ github.token }}
+          path: package
+
+      - name: Build the test
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force e2e\rr | Out-Null
+          $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\"
+          cmd /c "call `"$vcvars`" && $cl tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\ray_reconstruction.cpp /Fe:e2e\ray_reconstruction.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\host_route.cpp /Fe:e2e\host_route.exe d3d12.lib dxgi.lib user32.lib && $cl /LD tests\end_to_end\amd.cpp /Fe:e2e\rr\amd_fidelityfx_denoiser_dx12.dll"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
+
+      - name: WARP and XeFG
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          Copy-Item "$dir\build\native\bin\x64\d3d10warp.dll" e2e
+          $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+          Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
+          if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
+
+      - name: FakeMichau's dll
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list -R FakeMichau/dlssg-to-xefg -L 8
+          New-Item -ItemType Directory -Force fm | Out-Null
+          gh release download build-33 -R FakeMichau/dlssg-to-xefg -p "*.zip" -D fm
+          if ($LASTEXITCODE -ne 0) { throw "no build-33" }
+          Get-ChildItem fm -Filter *.zip | ForEach-Object { Write-Host $_.Name $_.Length; Expand-Archive $_.FullName fm\x -Force }
+          New-Item -ItemType Directory -Force his | Out-Null
+          Copy-Item (Get-ChildItem fm\x -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1).FullName his
+          Copy-Item e2e\libxess_fg.dll, e2e\d3d10warp.dll, e2e\end_to_end.exe his
+          Get-FileHash his\*.dll | Format-List Path, Hash
+
+      - name: Both
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          function One([string]$who, [string]$folder, [string[]]$settings, [string]$scene, [string[]]$arguments) {
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem $folder -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            Write-Host "=== $scene / $who"
+            & "$folder\end_to_end.exe" "$folder\dlssg_to_xefg_intel_is_better.dll" @settings @arguments 2>&1 | ForEach-Object { Write-Host "$_" }
+            Write-Host "exit $LASTEXITCODE"
+            if ($LASTEXITCODE -ne 0) { Get-Content "$folder\*.log" -ErrorAction SilentlyContinue | Select-Object -Last 40 }
+          }
+          $scenes = @(
+            @{ Part = 1; Name = "as it comes"; Arguments = "-before", "30", "-parts" }
+            @{ Part = 1; Name = "12 frames after a cut"; Arguments = , "-parts" }
+            @{ Part = 1; Name = "4x"; Arguments = "-before", "30", "-frames", "3", "-parts" }
+            @{ Part = 1; Name = "8 bits"; Arguments = "-before", "30", "-bits", "8", "-parts" }
+            @{ Part = 2; Name = "fast"; Arguments = "-before", "30", "-pan", "16,5", "-parts" }
+            @{ Part = 2; Name = "very fast, names"; Arguments = "-before", "30", "-names", "-pan", "88,14", "-parts" }
+            @{ Part = 2; Name = "slow"; Arguments = "-before", "30", "-pan", "4,2", "-parts" }
+            @{ Part = 2; Name = "turns"; Arguments = "-before", "30", "-turn", "0,-6", "-parts" }
+            @{ Part = 3; Name = "scope"; Arguments = "-scope", "-pan", "16,4", "-before", "30", "-parts" }
+            @{ Part = 3; Name = "icons"; Arguments = "-icons", "-pan", "16,4", "-before", "30", "-parts" }
+            @{ Part = 3; Name = "panels slide"; Arguments = "-slide", "8,4", "-before", "30", "-parts" }
+            @{ Part = 3; Name = "a car"; Arguments = "-disc", "0,0", "-pan", "40,0", "-before", "20", "-parts" })
+          foreach ($s in $scenes | Where-Object Part -eq ${{ matrix.part }}) {
+            One "his, without" his ("-set", "Model=18", "-set", "CleanUiStrength=0") $s.Name $s.Arguments
+            One "his" his ("-set", "Model=18", "-set", "CleanUiStrength=100") $s.Name $s.Arguments
+            One "ours, without" e2e ("-set", "NetworkPath=2", "-set", "HudTierMode=5") $s.Name $s.Arguments
+            One "ours" e2e ("-set", "NetworkPath=2", "-set", "HudTierMode=4") $s.Name $s.Arguments
+            One "ours, sharper motion" e2e ("-set", "NetworkPath=2", "-set", "HudTierMode=4", "-set", "OpticalComposeD3D12=1", "-set", "SharpMotion=1") $s.Name $s.Arguments
+          }
+          exit 0
