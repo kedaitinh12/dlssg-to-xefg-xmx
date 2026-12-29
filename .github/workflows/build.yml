@@ -1563,7 +1563,8 @@ jobs:
           Part 3 {
             $panels = "-set", "HudPanels=1", "-set", "HudTierMode=5", "-parts", "-before", "30", "-status", "panels slid in"
             Run "XeFG alone, no panel slides" ("-set", "HudTierMode=5", "-parts", "-before", "30")
-            foreach ($marks in -1, 0, 1, 2) {
+            Run "XeFG alone, panels slide by 24,8" ("-set", "HudTierMode=5", "-parts", "-before", "30", "-slide", "24,8")
+            foreach ($marks in -1, 0, 1) {
               $env:XEFG_HUD_MARKS = $marks
               Run "Panels slide by 8,4, found, marks $marks" ($panels + ("-slide", "8,4"))
               Run "Panels slide by 24,8, found, marks $marks" ($panels + ("-slide", "24,8"))

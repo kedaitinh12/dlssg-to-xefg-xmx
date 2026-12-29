@@ -25,7 +25,7 @@ cbuffer Constants : register(b0)
 	int2 size, vectorBase, vectorSize, depthBase;
 	float2 vectorScale; // of a vector, in pixels of the picture
 	float nearest;      // the depth of what is in front of everything
-	int grow;           // for a trial: how many vectors around a mark it takes along, none below 0
+	int grow;           // for a trial: 0 marks, 1 without their depth, 2 without their depth and where more than half of the vector's pixels are one's, none below 0
 };
 Texture2D<float4> shown : register(t0), before : register(t1), vectors : register(t2);
 Texture2D<float> depths : register(t3);
@@ -330,7 +330,7 @@ void SlideWriteCS(uint3 id : SV_DispatchThreadID)
 			around += Tile(tile + int2(i % 3, i / 3) - 1) >> 16;
 		[branch] if (around >= Marks)
 		{
-			const int2 from = max((at - grow) * size / vectorSize, 0), to = max((at + 1 + grow) * size / vectorSize, from + 1);
+			const int2 from = at * size / vectorSize, to = max((at + 1) * size / vectorSize, from + 1);
 			[loop] for (int y = from.y; y < to.y && !stays; y++)
 				[loop] for (int x = from.x; x < to.x && !stays; x++)
 					stays = Stays(min(int2(x, y), size - 1));
@@ -339,7 +339,8 @@ void SlideWriteCS(uint3 id : SV_DispatchThreadID)
 	if (stays)
 	{
 		vec = 0.0;
-		depth = nearest;
+		if (grow == 0)
+			depth = nearest;
 	}
 	if (is != 0)
 	{
@@ -592,7 +593,7 @@ HudPanels::Output HudPanels::Record(ID3D12Device* device, ID3D12GraphicsCommandL
 			return {};
 		}
 
-		static const int32_t grow = [] { wchar_t v[8]{}; return GetEnvironmentVariableW(L"XEFG_HUD_MARKS", v, 8u) ? _wtoi(v) : 0; }();
+		static const int32_t grow = [] { wchar_t v[8]{}; return GetEnvironmentVariableW(L"XEFG_HUD_MARKS", v, 8u) ? (v[0] == L'-' ? -1 : v[0] - L'0') : 0; }();
 		const Constants constants{ { in.width, in.height }, { in.vectorBase[0], in.vectorBase[1] }, { in.vectorSize[0], in.vectorSize[1] }, { in.depthBase[0], in.depthBase[1] },
 			{ in.vectorScale[0] * static_cast<float>(in.width) / static_cast<float>(in.vectorSize[0]),
 			  in.vectorScale[1] * static_cast<float>(in.height) / static_cast<float>(in.vectorSize[1]) },
