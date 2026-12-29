@@ -51,6 +51,13 @@ inline constexpr UNetLayerDef kUNetDefs[kUNetSteps] = {
     {  9, "3ed03daf",  16,  16, UNetKind::Up,   -1,    0, 1, 16, 16, 1 },
 };
 
+// Step 0 on the port's tensor instead of XeFG's input texture (unet_first.dxil), for a U-Net at a part of its size: the tiles it is
+// built with, at every size class. Step 11 has the shape of step 9 and runs its kernel then, with its own weights
+struct UNetFirstTiles
+{
+    static constexpr uint32_t mt = 2u, nt = 1u, waves = 2u;
+};
+
 // Resolution class (0 = 1080p, 1 = 1440p, 2 = 4K) by half-res U-Net input pixels.
 inline constexpr int UNetSizeClass(uint32_t width, uint32_t height) noexcept
 {

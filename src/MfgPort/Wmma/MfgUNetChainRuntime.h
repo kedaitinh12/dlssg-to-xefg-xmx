@@ -10,6 +10,7 @@
 
 #include "MfgUNetChainPolicy.h"
 #include "../AdapterIdentity.h"
+#include "../NetworkPortPolicy.h"
 #include "../../DriverOptimize.h"
 #include "../../XeFG.h"
 
@@ -18,6 +19,7 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -43,6 +45,7 @@ struct RuntimeCallbacks
 {
     void (*log)(const char* stage, const std::string& fields) noexcept = nullptr;
     void (*retireResource)(ComPtr<ID3D12Resource>&& res) noexcept = nullptr;
+    void (*ranAt)(uint32_t fullWidth, uint32_t fullHeight, uint32_t width, uint32_t height) noexcept = nullptr; // the picture's sizes
     // Direct unhooked command-list vtable dispatchers so our internal chain commands never recurse into hooks.
     void (STDMETHODCALLTYPE* setRootSig)(ID3D12GraphicsCommandList*, ID3D12RootSignature*) = nullptr;
     void (STDMETHODCALLTYPE* setPso)(ID3D12GraphicsCommandList*, ID3D12PipelineState*) = nullptr;
@@ -267,22 +270,36 @@ struct VerifyState
     const uint32_t* rbMapped = nullptr;
 };
 
-struct ContextChain
+// What the chain works on at one size
+struct ChainTensors
 {
-    uint32_t baseW = 0;
+    bool allocated = false;
+    uint32_t baseW = 0; // XeFG's
     uint32_t baseH = 0;
+    uint32_t pictureW = 0;
+    uint32_t pictureH = 0;
+    int32_t scale = 0; // xefg_network_port::ScaledUNetSize
+    uint32_t inW = 0;  // the size it runs at, XeFG's when scale is 0
+    uint32_t inH = 0;
     int sizeClass = -1;
     uint32_t outW[kUNetSteps]{};
     uint32_t outH[kUNetSteps]{};
+    PrivateTensor privT[kUNetSteps - 1];
+    PrivateTensor privUp[kUNetSteps];
+    PrivateTensor reduced[3]; // with a scale: step 0's input, step 11's skip and its output
+};
+
+struct ContextChain
+{
+    ChainTensors whole;
+    ChainTensors part; // at a part of the size, once that was asked for. whole stays then, for the way back
+    ChainTensors& At(int32_t scale) noexcept { return scale ? part : whole; }
     bool repacked = false;
-    bool resAllocated = false;
     bool weightTableMovedLogged = false;
     UNetWeightKey packedKey{};
     uint64_t weightTables[kUNetSteps]{};
     ComPtr<ID3D12Resource> repackedW[kUNetSteps];
     ComPtr<ID3D12Resource> repackedP[kUNetSteps];
-    PrivateTensor privT[kUNetSteps - 1];
-    PrivateTensor privUp[kUNetSteps];
     ComPtr<ID3D12Resource> magicBuf;
     VerifyState verify;
 };
@@ -292,6 +309,7 @@ struct FrameCapture
     uint32_t step = 0;
     bool skipping = false;
     bool capturing = false;
+    int32_t scale = 0; // that step 0 found
     uint64_t inTexTablePtr = 0;
     uint8_t layerIdx[kUNetSteps]{};
     uint32_t constW[kUNetSteps]{};
@@ -304,6 +322,7 @@ struct FrameCapture
         step = 0;
         skipping = false;
         capturing = false;
+        scale = 0;
         inTexTablePtr = 0;
     }
 };
@@ -315,6 +334,9 @@ enum class CompileItemKind : uint8_t
     HelperRepackP,
     HelperUp,
     HelperUpTex,
+    ScaleDown, // these three are for a U-Net at a part of its size: without them it runs whole
+    ScaleFirst,
+    ScaleUp,
     VerifySnap,
     VerifyCmp,
     ChainKernel,
@@ -445,6 +467,16 @@ public:
                 quadUps_ = UseQuadUps(gpuArch, envQuadUps) && std::filesystem::exists(quadUp, ec) && std::filesystem::exists(quadUpTex, ec);
                 job.items.push_back({ CompileItemKind::HelperUp, quadUps_ ? quadUp : chainRoot / L"PortUNetUp.dxil", {} });
                 job.items.push_back({ CompileItemKind::HelperUpTex, quadUps_ ? quadUpTex : chainRoot / L"PortUNetUpTex.dxil", {} });
+                const auto down = chainRoot / L"PortUNetDown.dxil", up = chainRoot / L"PortUNetUpscale.dxil", first = backendDir / L"unet_first.dxil";
+                if (std::filesystem::exists(down, ec) && std::filesystem::exists(up, ec) && std::filesystem::exists(first, ec))
+                {
+                    job.items.push_back({ CompileItemKind::ScaleDown, down, {} });
+                    if (const auto own = earlyDir / L"unet_first.dxil"; earlyLoads_ && std::filesystem::exists(own, ec))
+                        job.items.push_back({ CompileItemKind::ScaleFirst, own, "unet_first", first });
+                    else
+                        job.items.push_back({ CompileItemKind::ScaleFirst, first, "unet_first" });
+                    job.items.push_back({ CompileItemKind::ScaleUp, up, {} });
+                }
                 if (verifyRequested_)
                 {
                     job.items.push_back({ CompileItemKind::VerifySnap, chainRoot / L"PortVerifySnapUNet.dxil", {} });
@@ -682,7 +714,7 @@ public:
                        uint8_t layerIdx, uint32_t constW, uint32_t constH,
                        uint64_t param0TablePtr, uint64_t param1TablePtr,
                        const ComputeRootState& hostRootState, ID3D12PipelineState* stockPso,
-                       FrameCapture& cap) noexcept
+                       int32_t wantedScale, FrameCapture& cap) noexcept
     {
         // Without the host root signature RestoreHostState cannot rebind it after the chain's own
         // root signatures, so XeFG's next dispatch would run with a mismatched signature: stay per-layer.
@@ -732,7 +764,7 @@ public:
 
         const UNetWeightKey curKey{ reinterpret_cast<uintptr_t>(context), model };
         const bool keyMatches = !ShouldRepackUNetWeights(ctx.repacked, ctx.packedKey, curKey);
-        const bool canExecuteChain = ctx.repacked && ctx.resAllocated && keyMatches &&
+        const bool canExecuteChain = ctx.repacked && keyMatches &&
             (!verifyRequested_ || ctx.verify.outcome == UNetVerifyOutcome::Exact);
 
         // Step 0 check: decide whether this 12-dispatch U-Net invocation skips into chain mode or captures/warms up.
@@ -747,7 +779,11 @@ public:
                 LogMsg("\"state\":\"weight_table_moved\",\"step\":0");
             }
 
-            if (canExecuteChain && constW == ctx.baseW && constH == ctx.baseH)
+            // The in-game check compares with XeFG's own layers, which only the whole one can equal
+            cap.scale = !verifyRequested_ && kScaleDown_.pso && kScaleFirst_.pso && kScaleUp_.pso &&
+                        xefg_network_port::ScaledUNetSize(constW, wantedScale) != constW ? wantedScale : 0;
+            const ChainTensors& at = ctx.At(cap.scale);
+            if (canExecuteChain && at.allocated && at.scale == cap.scale && constW == at.baseW && constH == at.baseH)
             {
                 cap.skipping = true;
                 cap.capturing = false;
@@ -758,10 +794,10 @@ public:
             if (ctx.repacked && diag_.ShouldLogReject(UNetDiagReject::SkipMismatch))
             {
                 LogMsg(std::string("\"state\":\"diag\",\"reason\":\"skip_mismatch\",\"res_allocated\":") +
-                       (ctx.resAllocated ? "true" : "false") +
+                       (at.allocated ? "true" : "false") +
                        ",\"verify_ok\":" + ((!verifyRequested_ || ctx.verify.outcome == UNetVerifyOutcome::Exact) ? "true" : "false") +
                        ",\"got\":\"" + std::to_string(constW) + "x" + std::to_string(constH) +
-                       "\",\"base\":\"" + std::to_string(ctx.baseW) + "x" + std::to_string(ctx.baseH) +
+                       "\",\"base\":\"" + std::to_string(at.baseW) + "x" + std::to_string(at.baseH) +
                        "\",\"weight_table_same\":" + (param1TablePtr == ctx.weightTables[0] ? "true" : "false"));
             }
 
@@ -808,15 +844,18 @@ public:
             const D3D12_GPU_DESCRIPTOR_HANDLE skipTexH{ param0TablePtr + uint64_t(descInc_) };
             const D3D12_GPU_DESCRIPTOR_HANDLE outTexH{ param0TablePtr + uint64_t(descInc_) * 2ull };
 
-            RecordUNetChainUnlocked(list, ctx, inTexH, skipTexH, outTexH);
+            const ChainTensors& at = ctx.At(cap.scale);
+            RecordUNetChainUnlocked(list, ctx, at, inTexH, skipTexH, outTexH);
             RestoreHostState(list, hostRootState, stockPso);
+            if (cb_.ranAt)
+                cb_.ranAt(at.pictureW, at.pictureH, at.outW[kUNetSteps - 1u], at.outH[kUNetSteps - 1u]);
 
             if (!active_.exchange(true, std::memory_order_acq_rel))
             {
                 const char* archLabel = (activeArch_ == UNetArch::Rdna3) ? "RDNA 3" : "RDNA 4";
                 LogMsg(std::string("\"state\":\"active\",\"route\":\"D3D12 amd_ext + U-Net chain (") +
                        archLabel + ")\",\"res\":\"" +
-                       std::to_string(ctx.baseW) + "x" + std::to_string(ctx.baseH) + "\"");
+                       std::to_string(at.baseW) + "x" + std::to_string(at.baseH) + "\"");
             }
             cap.Reset();
             return true;
@@ -887,15 +926,13 @@ public:
         ContextChain& ctx = contexts_[context];
         const uint32_t newW = cap.constW[0];
         const uint32_t newH = cap.constH[0];
-        const int newSc = UNetSizeClass(newW, newH);
 
         // Allocate or reallocate resolution-dependent halo-padded intermediates.
-        if (!ctx.resAllocated || ctx.baseW != newW || ctx.baseH != newH ||
-            ctx.outW[kUNetSteps - 1u] != outW[kUNetSteps - 1u] ||
-            ctx.outH[kUNetSteps - 1u] != outH[kUNetSteps - 1u] ||
-            ctx.sizeClass != newSc)
+        ChainTensors& at = ctx.At(cap.scale);
+        if (!at.allocated || at.scale != cap.scale || at.baseW != newW || at.baseH != newH ||
+            at.pictureW != outW[kUNetSteps - 1u] || at.pictureH != outH[kUNetSteps - 1u])
         {
-            if (!AllocateResolutionBuffersUnlocked(ctx, newW, newH, newSc, outW, outH))
+            if (!AllocateResolutionBuffersUnlocked(ctx, at, newW, newH, cap.scale, outW, outH))
             {
                 failed_.store(true, std::memory_order_release);
                 active_.store(false, std::memory_order_release);
@@ -1251,6 +1288,10 @@ private:
                     verifyRequested_ = false;
                 }
             }
+            else if (item.kind == CompileItemKind::ScaleDown || item.kind == CompileItemKind::ScaleFirst || item.kind == CompileItemKind::ScaleUp)
+            {
+                LogMsg("\"state\":\"scale_unavailable\",\"reason\":\"scale_pso_failed\""); // the U-Net runs whole
+            }
             else
             {
                 installGen_.fetch_add(1u, std::memory_order_acq_rel);
@@ -1284,6 +1325,9 @@ private:
             case CompileItemKind::HelperRepackP: kRepackP_ = std::move(k); break;
             case CompileItemKind::HelperUp:      kUp_ = std::move(k); break;
             case CompileItemKind::HelperUpTex:   kUpTex_ = std::move(k); break;
+            case CompileItemKind::ScaleDown:     kScaleDown_ = std::move(k); break;
+            case CompileItemKind::ScaleFirst:    kScaleFirst_ = std::move(k); break;
+            case CompileItemKind::ScaleUp:       kScaleUp_ = std::move(k); break;
             case CompileItemKind::VerifySnap:    kVerifySnap_ = std::move(k); break;
             case CompileItemKind::VerifyCmp:     kVerifyCmp_ = std::move(k); break;
             case CompileItemKind::ChainKernel:   kernels_[item.kernelKey] = std::move(k); break;
@@ -1418,15 +1462,36 @@ private:
         Retire(selfTestRb_);
     }
 
-    bool AllocateResolutionBuffersUnlocked(ContextChain& ctx, uint32_t baseW, uint32_t baseH, int sc,
-                                           const uint32_t outW[kUNetSteps], const uint32_t outH[kUNetSteps]) noexcept
+    void RetireTensorsUnlocked(ChainTensors& at) const noexcept
+    {
+        for (auto& t : at.privT)
+            Retire(t.buf);
+        for (auto& u : at.privUp)
+            Retire(u.buf);
+        for (auto& r : at.reduced)
+            Retire(r.buf);
+        at.allocated = false;
+    }
+
+    // baseW x baseH and wholeW, wholeH: XeFG's sizes
+    bool AllocateResolutionBuffersUnlocked(ContextChain& ctx, ChainTensors& at, uint32_t baseW, uint32_t baseH, int32_t scale,
+                                           const uint32_t wholeW[kUNetSteps], const uint32_t wholeH[kUNetSteps]) noexcept
     {
         // Retire previous resolution buffers safely via DeferredDestroy.
-        for (auto& t : ctx.privT)
-            Retire(t.buf);
-        for (auto& u : ctx.privUp)
-            Retire(u.buf);
-        ctx.resAllocated = false;
+        RetireTensorsUnlocked(at);
+
+        at.baseW = baseW;
+        at.baseH = baseH;
+        at.pictureW = wholeW[kUNetSteps - 1u];
+        at.pictureH = wholeH[kUNetSteps - 1u];
+        at.scale = scale;
+        at.inW = xefg_network_port::ScaledUNetSize(baseW, scale);
+        at.inH = xefg_network_port::ScaledUNetSize(baseH, scale);
+        at.sizeClass = UNetSizeClass(at.inW, at.inH);
+        if (!ComputeUNetDims(at.inW, at.inH, xefg_network_port::ScaledUNetPicture(at.pictureW, baseW, at.inW),
+                             xefg_network_port::ScaledUNetPicture(at.pictureH, baseH, at.inH), at.outW, at.outH))
+            return false;
+        const uint32_t *const outW = at.outW, *const outH = at.outH;
 
         if (!ctx.magicBuf && !CreateBuffer(4096, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                            D3D12_RESOURCE_STATE_COMMON, "xefg_unet_magic", 0, ctx.magicBuf))
@@ -1447,19 +1512,20 @@ private:
         for (uint32_t i = 0; i < kUNetSteps; ++i)
         {
             const auto& d = kUNetDefs[i];
-            if (i + 1u < kUNetSteps && !allocTensor(outW[i], outH[i], d.cout, "xefg_unet_priv_t", i, ctx.privT[i]))
+            if (i + 1u < kUNetSteps && !allocTensor(outW[i], outH[i], d.cout, "xefg_unet_priv_t", i, at.privT[i]))
                 return false;
-            if (d.kind == UNetKind::Up && !manifest_[sc][i].fused &&
-                !allocTensor(outW[i], outH[i], d.cin, "xefg_unet_priv_up", i, ctx.privUp[i]))
+            if (d.kind == UNetKind::Up && !TilesOf(at, i).fused &&
+                !allocTensor(outW[i], outH[i], d.cin, "xefg_unet_priv_up", i, at.privUp[i]))
+                return false;
+        }
+        for (uint32_t i = 0; scale && i < 3u; ++i)
+        {
+            const bool made = i == 2u;
+            if (!allocTensor(made ? outW[kUNetSteps - 1u] : at.inW, made ? outH[kUNetSteps - 1u] : at.inH, 16u, "xefg_unet_reduced", i, at.reduced[i]))
                 return false;
         }
 
-        ctx.baseW = baseW;
-        ctx.baseH = baseH;
-        ctx.sizeClass = sc;
-        std::memcpy(ctx.outW, outW, sizeof(ctx.outW));
-        std::memcpy(ctx.outH, outH, sizeof(ctx.outH));
-        ctx.resAllocated = true;
+        at.allocated = true;
         return true;
     }
 
@@ -1517,22 +1583,48 @@ private:
         return true;
     }
 
-    void RecordUNetChainUnlocked(ID3D12GraphicsCommandList* list, const ContextChain& ctx,
+    // How step i's kernel is built. At a part of the size step 11 writes a tensor, as step 9 does, and runs its kernel
+    const ManifestEntry& TilesOf(const ChainTensors& at, uint32_t i) const noexcept
+    {
+        return manifest_[at.sizeClass][at.scale && i == kUNetSteps - 1u ? kUNetSteps - 3u : i];
+    }
+
+    void RecordUNetChainUnlocked(ID3D12GraphicsCommandList* list, const ContextChain& ctx, const ChainTensors& at,
                                  D3D12_GPU_DESCRIPTOR_HANDLE inTexH,
                                  D3D12_GPU_DESCRIPTOR_HANDLE skipTexH,
                                  D3D12_GPU_DESCRIPTOR_HANDLE outTexH) const noexcept
     {
-        const int sc = ctx.sizeClass;
+        const bool scaled = at.scale != 0;
+        if (scaled)
+        {
+            // XeFG's input -> what step 0 and step 11's skip read
+            const PrivateTensor& in = at.reduced[0];
+            cb_.setRootSig(list, kScaleDown_.rs.Get());
+            cb_.setPso(list, kScaleDown_.pso.Get());
+            const uint32_t kd[12] = { at.baseW, at.baseH, at.inW, at.inH, in.padded, in.rows };
+            cb_.setRootConsts(list, 0, 12, kd, 0);
+            cb_.setRootUav(list, 1, in.buf->GetGPUVirtualAddress());
+            cb_.setRootUav(list, 2, at.reduced[1].buf->GetGPUVirtualAddress());
+            cb_.setRootUav(list, 3, ctx.magicBuf->GetGPUVirtualAddress()); // not used
+            cb_.setRootTable(list, 4, inTexH);
+            cb_.dispatch(list, (in.padded + 7u) / 8u, (in.rows + 7u) / 8u, 1u);
+            UavBarrier(list);
+        }
+
+        ManifestEntry first{};
+        first.mt = UNetFirstTiles::mt;
+        first.nt = UNetFirstTiles::nt;
+        first.waves = UNetFirstTiles::waves;
         for (uint32_t i = 0; i < kUNetSteps; ++i)
         {
             const auto& d = kUNetDefs[i];
-            const auto& v = manifest_[sc][i];
-            const PrivateTensor* in = (i > 0u) ? &ctx.privT[i - 1u] : nullptr;
-            const PrivateTensor* skip = (d.kind == UNetKind::Up && d.skip >= 0) ? &ctx.privT[d.skip] : nullptr;
+            const auto& v = scaled && i == 0u ? first : TilesOf(at, i);
+            const PrivateTensor* in = i > 0u ? &at.privT[i - 1u] : scaled ? &at.reduced[0] : nullptr;
+            const PrivateTensor* skip = d.kind != UNetKind::Up ? nullptr : d.skip >= 0 ? &at.privT[d.skip] : scaled ? &at.reduced[1] : nullptr;
 
             if (d.kind == UNetKind::Up && !v.fused)
             {
-                const PrivateTensor& up = ctx.privUp[i];
+                const PrivateTensor& up = at.privUp[i];
                 const Kernel& ku = skip ? kUp_ : kUpTex_;
                 cb_.setRootSig(list, ku.rs.Get());
                 cb_.setPso(list, ku.pso.Get());
@@ -1555,19 +1647,19 @@ private:
 
             const bool pool = (d.kind == UNetKind::Pool);
             const bool vertical = pool || v.fused;
-            const uint32_t convW = pool ? 2u * ctx.outW[i] : ctx.outW[i];
-            const uint32_t convH = pool ? 2u * ctx.outH[i] : ctx.outH[i];
+            const uint32_t convW = pool ? 2u * at.outW[i] : at.outW[i];
+            const uint32_t convH = pool ? 2u * at.outH[i] : at.outH[i];
             const uint32_t tilesX = (convW + 15u) / 16u;
             const uint32_t unitsX = vertical ? tilesX : (tilesX + v.mt - 1u) / v.mt;
-            const uint32_t unitsY = pool ? ctx.outH[i] : (vertical ? (convH + v.mt - 1u) / v.mt : convH);
-            const PrivateTensor* out = (i + 1u < kUNetSteps) ? &ctx.privT[i] : nullptr;
+            const uint32_t unitsY = pool ? at.outH[i] : (vertical ? (convH + v.mt - 1u) / v.mt : convH);
+            const PrivateTensor* out = i + 1u < kUNetSteps ? &at.privT[i] : scaled ? &at.reduced[2] : nullptr;
             const uint32_t kc[12] = {
                 convW, convH, out ? out->padded : 0u, unitsX,
                 in ? in->rows : 0u, in ? in->padded : 0u,
-                ctx.outW[i], ctx.outH[i], out ? out->rows : 0u, unitsY,
+                at.outW[i], at.outH[i], out ? out->rows : 0u, unitsY,
                 skip ? skip->padded : 0u, skip ? skip->rows : 0u
             };
-            const Kernel& k = kernels_.at(v.file);
+            const Kernel& k = scaled && i == 0u ? kScaleFirst_ : kernels_.at(v.file);
             cb_.setRootSig(list, k.rs.Get());
             cb_.setPso(list, k.pso.Get());
             cb_.setRootConsts(list, 0, 12, kc, 0);
@@ -1578,7 +1670,7 @@ private:
             cb_.setRootUav(list, 5, (out ? out->buf : ctx.magicBuf)->GetGPUVirtualAddress());
 
             UINT slot = 6;
-            if (i == 0u)
+            if (i == 0u && !scaled)
                 cb_.setRootTable(list, slot++, inTexH);
             else if (v.fused && !skip)
                 cb_.setRootTable(list, slot++, skipTexH);
@@ -1589,6 +1681,28 @@ private:
             cb_.setRootUav(list, slot++, ctx.magicBuf->GetGPUVirtualAddress());
 
             cb_.dispatch(list, (unitsX * unitsY + v.waves - 1u) / v.waves, uint32_t(d.cout) / 16u / v.nt, 1u);
+            UavBarrier(list);
+        }
+
+        if (scaled)
+        {
+            // Step 11's output -> XeFG's texture
+            const PrivateTensor& made = at.reduced[2];
+            const auto params = ctx.repackedP[kUNetSteps - 1u]->GetGPUVirtualAddress();
+            cb_.setRootSig(list, kScaleUp_.rs.Get());
+            cb_.setPso(list, kScaleUp_.pso.Get());
+            const uint32_t ku[12] = {
+                at.pictureW, at.pictureH, made.w, made.h, made.padded, made.rows,
+                std::bit_cast<uint32_t>(float(at.inW) / float(at.baseW)), std::bit_cast<uint32_t>(float(at.inH) / float(at.baseH))
+            };
+            cb_.setRootConsts(list, 0, 12, ku, 0);
+            cb_.setRootUav(list, 1, made.buf->GetGPUVirtualAddress());
+            cb_.setRootSrv(list, 2, ctx.repackedW[kUNetSteps - 1u]->GetGPUVirtualAddress()); // these four aren't used
+            cb_.setRootSrv(list, 3, params);
+            cb_.setRootSrv(list, 4, params);
+            cb_.setRootUav(list, 5, ctx.magicBuf->GetGPUVirtualAddress());
+            cb_.setRootTable(list, 6, outTexH);
+            cb_.dispatch(list, (at.pictureW + 7u) / 8u, (at.pictureH + 7u) / 8u, 1u);
             UavBarrier(list);
         }
     }
@@ -1607,8 +1721,8 @@ private:
             ctx.verify.outcome = UNetVerifyOutcome::Error;
             return;
         }
-        const uint32_t W = ctx.outW[kUNetSteps - 1u];
-        const uint32_t H = ctx.outH[kUNetSteps - 1u];
+        const uint32_t W = ctx.whole.pictureW;
+        const uint32_t H = ctx.whole.pictureH;
         const uint64_t snapBytes = uint64_t(W) * uint64_t(H) * 16ull;
 
         RetireVerifyUnlocked(ctx.verify);
@@ -1660,7 +1774,7 @@ private:
         UavBarrier(list);
 
         // 2. Execute 12-step U-Net chain on same InTex -> OutTex
-        RecordUNetChainUnlocked(list, ctx, inTexH, skipTexH, outTexH);
+        RecordUNetChainUnlocked(list, ctx, ctx.whole, inTexH, skipTexH, outTexH);
 
         // 3. Zero resBuf and run byte-for-byte comparison OutTex vs snapBuf
         list->CopyResource(ctx.verify.resBuf.Get(), ctx.verify.zeroUpBuf.Get());
@@ -1752,13 +1866,10 @@ private:
             Retire(w);
         for (auto& p : ctx.repackedP)
             Retire(p);
-        for (auto& t : ctx.privT)
-            Retire(t.buf);
-        for (auto& u : ctx.privUp)
-            Retire(u.buf);
+        RetireTensorsUnlocked(ctx.whole);
+        RetireTensorsUnlocked(ctx.part);
         Retire(ctx.magicBuf);
         ctx.repacked = false;
-        ctx.resAllocated = false;
     }
 
     void ResetUnlocked() noexcept
@@ -1774,6 +1885,9 @@ private:
         kRepackP_ = {};
         kUp_ = {};
         kUpTex_ = {};
+        kScaleDown_ = {};
+        kScaleFirst_ = {};
+        kScaleUp_ = {};
         kVerifySnap_ = {};
         kVerifyCmp_ = {};
         device_ = nullptr;
@@ -1837,6 +1951,9 @@ private:
     bool earlyLoads_ = false; // manifest_ is the second set's
     Kernel kUp_{}; // the QUAD ones of these two with quadUps_
     Kernel kUpTex_{};
+    Kernel kScaleDown_{};
+    Kernel kScaleFirst_{};
+    Kernel kScaleUp_{};
     Kernel kVerifySnap_{};
     Kernel kVerifyCmp_{};
     std::map<std::string, Kernel> kernels_;

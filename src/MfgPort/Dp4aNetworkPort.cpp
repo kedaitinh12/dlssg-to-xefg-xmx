@@ -2458,7 +2458,7 @@ Result RecordUNet(Recording& r)
 	const bool k32 = !r.cfg.vulkan && IsK32(r.cfg);
 	// Delta-FG's smaller U-Net, for the dot product kernels: XeFG's input is made smaller, every layer runs at that size, and the last one's output
 	// becomes XeFG's size again
-	int32_t scale = linAlg || r.cfg.vulkan || gUNetScaleSuspended.load(std::memory_order_acquire) ? 0 : gUNetScale.load(std::memory_order_acquire);
+	int32_t scale = linAlg || r.cfg.vulkan ? 0 : WantedUNetScale();
 	if (scale != 0)
 	{
 		const auto& own = PortUNetScaleDxilLayers[gPort.dotTable][UNetSizeClass(xefg_network_port::ScaledUNetSize(fullW, scale), xefg_network_port::ScaledUNetSize(fullH, scale))];
@@ -2469,7 +2469,7 @@ Result RecordUNet(Recording& r)
 	const uint32_t W = xefg_network_port::ScaledUNetSize(fullW, scale), H = xefg_network_port::ScaledUNetSize(fullH, scale);
 	const bool scaled = W != fullW || H != fullH;
 	const uint32_t pictureW = (*k[kUNetLayers - 1u])[0], pictureH = (*k[kUNetLayers - 1u])[1]; // the picture, without what its input is padded by
-	const uint32_t scaledPictureW = static_cast<uint32_t>((uint64_t{ pictureW } * W + fullW - 1u) / fullW), scaledPictureH = static_cast<uint32_t>((uint64_t{ pictureH } * H + fullH - 1u) / fullH);
+	const uint32_t scaledPictureW = xefg_network_port::ScaledUNetPicture(pictureW, fullW, W), scaledPictureH = xefg_network_port::ScaledUNetPicture(pictureH, fullH, H);
 	const int sizeClass = UNetSizeClass(W, H);
 	if (r.cfg.vulkan && (!r.cfg.vulkanTables || !r.cfg.vulkanTables->valid || !r.cfg.readVulkanVariant))
 		return Result::Failed;
@@ -2623,13 +2623,7 @@ Result RecordUNet(Recording& r)
 		}
 		EmitLog("dp4a_port_active", buf);
 	}
-	const uint64_t sizes = uint64_t{ pictureW } << 48u | uint64_t{ pictureH & 0xFFFFu } << 32u | uint64_t{ scaledPictureW & 0xFFFFu } << 16u | (scaledPictureH & 0xFFFFu);
-	if (const uint64_t before = gUNetSizes.exchange(sizes, std::memory_order_acq_rel); before != sizes && (scaled || (before != 0u && uint32_t(before) != uint32_t(before >> 32u))))
-	{
-		char buf[96]{};
-		std::snprintf(buf, sizeof(buf), "\"size\":\"%ux%u\",\"of\":\"%ux%u\"", scaledPictureW, scaledPictureH, pictureW, pictureH);
-		EmitLog("dp4a_port_unet_scale", buf);
-	}
+	ReportUNetSizes(pictureW, pictureH, scaledPictureW, scaledPictureH);
 
 	gUNetModel.store(r.cfg.model, std::memory_order_release);
 
@@ -3143,6 +3137,23 @@ void ConfigureFastNetworks(bool enabled, const std::filesystem::path& dir) noexc
 void SetUNetScale(int32_t scale) noexcept
 {
 	gUNetScale.store(scale == 1 || scale == 2 ? scale : 0, std::memory_order_release);
+}
+
+int32_t WantedUNetScale() noexcept
+{
+	return gUNetScaleSuspended.load(std::memory_order_acquire) ? 0 : gUNetScale.load(std::memory_order_acquire);
+}
+
+void ReportUNetSizes(uint32_t fullWidth, uint32_t fullHeight, uint32_t width, uint32_t height) noexcept
+{
+	const uint64_t sizes = uint64_t{ fullWidth } << 48u | uint64_t{ fullHeight & 0xFFFFu } << 32u | uint64_t{ width & 0xFFFFu } << 16u | (height & 0xFFFFu);
+	const uint64_t before = gUNetSizes.exchange(sizes, std::memory_order_acq_rel);
+	const auto isPart = [](uint64_t s) noexcept { return uint32_t(s) != uint32_t(s >> 32u); };
+	if (before == sizes || (!isPart(sizes) && !isPart(before)))
+		return;
+	char buf[96]{};
+	std::snprintf(buf, sizeof(buf), "\"size\":\"%ux%u\",\"of\":\"%ux%u\"", width, height, fullWidth, fullHeight);
+	EmitLog("dp4a_port_unet_scale", buf);
 }
 
 int32_t GetUNetModel() noexcept

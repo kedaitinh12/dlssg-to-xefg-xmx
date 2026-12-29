@@ -286,7 +286,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: obj/Release/unet_chain_cache
-          key: unet-chain-dxc110-${{ hashFiles('src/MfgPort/Wmma/unet_chain/**', 'src/MfgPort/Wmma/xefg_amd_ext_*', 'src/MfgPort/Wmma/xefg_linalg_*', 'tools/GenerateXeFgUNetChain.ps1') }}
+          key: unet-chain-dxc110-${{ hashFiles('src/MfgPort/Wmma/unet_chain/**', 'src/MfgPort/Dp4aShaders/src/PortUNetDown.hlsl', 'src/MfgPort/Dp4aShaders/src/PortUNetUpscale.hlsl', 'src/MfgPort/Wmma/xefg_amd_ext_*', 'src/MfgPort/Wmma/xefg_linalg_*', 'tools/GenerateXeFgUNetChain.ps1') }}
 
       - name: Build Fusion U-Net chain shaders from HLSL source & verification harness
         id: unet_chain
@@ -1435,6 +1435,9 @@ jobs:
               foreach ($res in "192x104", "187x107") {
                 & obj\unet_emu\verify.exe --verify-chain unet --backend $set --class $class --res $res --cpu-reference --dump-step all --wmma-dir $wmma
                 if ($LASTEXITCODE -ne 0) { throw "$set, class $class at $res makes other bytes" }
+                # What a U-Net at a part of its size has beside the others' kernels, at the whole size, where it has to make the same bytes
+                & obj\unet_emu\verify.exe --verify-chain unet --backend $set --class $class --res $res --cpu-reference --through-buffers --wmma-dir $wmma
+                if ($LASTEXITCODE -ne 0) { throw "$set, class $class at $res makes other bytes through buffers" }
               }
             }
           }

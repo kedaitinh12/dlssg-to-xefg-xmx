@@ -110,9 +110,10 @@ uint32_t PortedParts() noexcept;
 void ConfigureFastNetworks(bool enabled, const std::filesystem::path& dir) noexcept;
 void SetFastNetworksMeasureSuspended(bool suspended) noexcept;
 
-// The fusion U-Net at a part of its size, on DX12 with the dot product kernels: 0 whole, 1 three quarters, 2 half (xefg_network_port::ScaledUNetSize). Works while
-// the game runs.
+// The fusion U-Net at a part of its size, on DX12 with the dot product kernels and in AMD's chain for model 16: 0 whole, 1 three quarters, 2 half
+// (xefg_network_port::ScaledUNetSize). Works while the game runs.
 void SetUNetScale(int32_t scale) noexcept;
+int32_t WantedUNetScale() noexcept; // 0 while M1 compares without
 int32_t GetUNetModel() noexcept; // whose U-Net it has run last, 0: none yet
 // M1: as if the setting was off for the moment
 void SetUNetScaleMeasureSuspended(bool suspended) noexcept;
@@ -122,6 +123,7 @@ struct UNetSizes
 	uint32_t fullWidth, fullHeight, width, height; // XeFG's and what the last one ran at; all 0 before the first
 };
 UNetSizes GetUNetSizes() noexcept;
+void ReportUNetSizes(uint32_t fullWidth, uint32_t fullHeight, uint32_t width, uint32_t height) noexcept; // by whichever runs it
 struct FastNetworksStatus
 {
 	bool usable = false; // every part has its faster kernels compiled, whether or not M1 is holding them back
