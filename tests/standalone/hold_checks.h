@@ -230,8 +230,8 @@ inline void Run()
 	const Played quickAgain = play(12.0, 4.0, 90);
 	xemfg_hold::Want(false);
 	const auto both = [](const Played& a, const Played& b) { Played p; p.fps = (a.fps + b.fps) / 2.0; p.delay = (a.delay + b.delay) / 2.0; return p; };
-	const Played with = both(quick, quickAgain), without = both(own, ownAgain);
-	Check("Low latency: it does nothing where the game itself is the slow one", with.fps > without.fps * 0.95 && with.delay < without.delay + 1.5, say(without, with));
+	const Played wanted = both(quick, quickAgain), plain = both(own, ownAgain);
+	Check("Low latency: it does nothing where the game itself is the slow one", wanted.fps > plain.fps * 0.95 && wanted.delay < plain.delay + 1.5, say(plain, wanted));
 
 	// A graphics card that doesn't go on
 	xemfg_hold::Want(true);
