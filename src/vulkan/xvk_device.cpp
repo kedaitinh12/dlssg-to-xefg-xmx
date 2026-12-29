@@ -3444,6 +3444,12 @@ void SetSplatPadded(ID3D12Device* device, bool on) noexcept
         own->SetSplatPadded(on);
 }
 
+bool HasPaddedSplat(ID3D12Device* device) noexcept
+{
+    const auto* own = Own<Device>(device);
+    return own && own->hasPaddedSplat();
+}
+
 bool IsSplatPadded(ID3D12Device* device) noexcept
 {
     const auto* own = Own<Device>(device);

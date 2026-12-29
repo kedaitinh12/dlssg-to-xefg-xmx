@@ -145,6 +145,16 @@ bool IsDisabledByEnv() noexcept
 		EnvIndicatesDisabled(L"DLSSG_TO_XEFG_VKD3D_INTEROP"));
 }
 
+bool CanPadSplat(ID3D12Device* xvkDevice) noexcept
+{
+	return xvk::HasPaddedSplat(xvkDevice);
+}
+
+void PadSplat(ID3D12Device* xvkDevice, bool on) noexcept
+{
+	xvk::SetSplatPadded(xvkDevice, on);
+}
+
 ProbeResult ProbeDevice(ID3D12Device* d3dDevice, int32_t effectivePath, int32_t model) noexcept
 {
 	ProbeResult out{};

@@ -96,6 +96,10 @@ namespace Vkd3dInterop
 
 	bool IsDisabledByEnv() noexcept;
 
+	// XeFG's motion vector splat with padded edges, on the generator's own device: whether there is a shader for it, and for the frames that come next
+	bool CanPadSplat(ID3D12Device* xvkDevice) noexcept;
+	void PadSplat(ID3D12Device* xvkDevice, bool on) noexcept;
+
 	// Probes whether `d3dDevice` is a vkd3d-proton device that satisfies the v17r68 Model-16 coopmat gate.
 	// Emits a one-shot diagnostic log when falling back to the legacy bridge or enabling via RADV override.
 	ProbeResult ProbeDevice(ID3D12Device* d3dDevice, int32_t effectivePath, int32_t model) noexcept;

@@ -3949,7 +3949,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const xefgd_resource_t preDepthSub = Subrect(params, kDepthSubrect, depth);
 	const xefgd_resource_t preMvSub = Subrect(params, kMVecsSubrect, mvecs);
 	const bool isCudaRoute = UseCuda(settings.model);
-	const bool paddedSplatOnRoute = !wantShared && (context->passes ? XmxPassesWanted() && context->passes->CanPad()
+	const bool paddedSplatOnRoute = vkd3dInterop ? Vkd3dInterop::CanPadSplat(device.Get()) : !wantShared && (context->passes ? XmxPassesWanted() && context->passes->CanPad()
 		: xefg_wmma::PaddedSplatReadyFor(settings.model));
 	const auto rawSplatPadOverride = xefg_splat_policy::ReadSplatPadOverride();
 	auto splatPadOverride = rawSplatPadOverride;
@@ -3974,7 +3974,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		preBbSub.size.x, preBbSub.size.y,
 		preDepthSub.size.x, preDepthSub.size.y,
 		preMvSub.size.x, preMvSub.size.y,
-		Plugin::options.halfInputs.load(std::memory_order_relaxed), paddedSplatOnRoute, splatPadOverride);
+		Plugin::options.halfInputs.load(std::memory_order_relaxed) && !vkd3dInterop, paddedSplatOnRoute, splatPadOverride);
 	if (halfDecision.deniedNoPaddedSplat)
 	{
 		// Keep the user's choice: the padded splat PSO can become ready a few frames after the first capture
@@ -3986,7 +3986,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const bool needMvecsUav = settings.softwareUnjitterMvecs || settings.mvEdgeFixActive;
 	const bool canCaptureHalf = halfDecision.runHalfInputs && !wantShared && !needMvecsUav &&
 		HalfUsable(depth, mvecs, preBbSub, preDepthSub, preMvSub);
-	Plugin::halfInputsUsable.store(halfDecision.halfUsable && paddedSplatOnRoute && !wantShared && !needMvecsUav,
+	Plugin::halfInputsUsable.store(halfDecision.halfUsable && paddedSplatOnRoute && !wantShared && !needMvecsUav && !vkd3dInterop,
 		std::memory_order_relaxed);
 
 	// Depth and motion vectors of different sizes, as an upscaler's depth with motion vectors of the output's size, which XeFG turns down:
@@ -5432,6 +5432,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.adoptCuda = !vkd3dInterop && (currentExecRoute == ActiveExecRoute::Cuda);
 		guardCtx.tryDot4 = tryDot4;
 		guardCtx.padSplat = !context->passes && context->frames[context->current].padSplat;
+		if (vkd3dInterop)
+			Vkd3dInterop::PadSplat(device.Get(), guardCtx.padSplat);
 		const bool dp4aDotPortActive = (netPortDecision.backend != xefg_network_port::NetworkPortBackend::None);
 		guardCtx.dp4aDotPort = dp4aDotPortActive;
 		guardCtx.dp4aDotWaveSize = netPortDecision.dotWaveSize;
