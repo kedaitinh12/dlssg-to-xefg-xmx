@@ -39,28 +39,29 @@ shared float sums[64];
 shared uint redGreen, blue; // of the scene, for its mean
 
 // Whether the tile's interface lets through the scene but not its detail, by all the pairs that it has been there, and by the tiles around too,
-// since a single one's may be by chance. Where there's no more detail to go by, as it was
+// since a single one's may be by chance. Where there's no more detail to go by, as it was. A mark that goes with the scene changes along with
+// it, and is over a tile for a few pairs only: a panel, that stays, is there for more
 Through throughWas(uint which, ivec2 tile) { const uint at = throughAt(which, tile); return throughOf(uvec3(lists[at], lists[at + 1u], lists[at + 2u])); }
 bool blursIt(bool follows, bool both)
 {
     const uint turn = BarePair / 2u, at = throughAt(turn, ivec2(gl_WorkGroupID.xy));
-    Through sum = Through(vec2(0.0), vec3(0.0)), around = sum;
+    Through sum = Through(vec2(0.0), vec3(0.0), 0.0), around = sum;
     if (both && follows)
     {
-        sum = Through(vec2(detail, detailShows) / 65536.0, vec3(coarse, coarseShows, coarseShown) / 65536.0);
+        sum = Through(vec2(detail, detailShows) / 65536.0, vec3(coarse, coarseShows, coarseShown) / 65536.0, coarse > 655 ? 1.0 : 0.0);
         around = sum;
         const float keep = sum.detail.x > 0.01 ? 0.875 : 1.0;
         [[unroll]] for (int i = 0; i < 9; i++)
         {
             const Through was = throughWas(1u - turn, ivec2(gl_WorkGroupID.xy) + ivec2(i % 3, i / 3) - 1);
             around.detail += keep * was.detail; around.coarse += keep * was.coarse;
-            if (i == 4) { sum.detail += keep * was.detail; sum.coarse += keep * was.coarse; }
+            if (i == 4) { sum.detail += keep * was.detail; sum.coarse += keep * was.coarse; sum.pairs = min(sum.pairs + was.pairs, 100.0); }
         }
     }
     const uvec3 packed = packThrough(sum);
     lists[at] = packed.x; lists[at + 1u] = packed.y; lists[at + 2u] = packed.z;
     const vec3 c = around.coarse;
-    return around.detail.x > 0.01 && c.x > 0.05 && c.y > 0.1 * c.x && c.y * c.y > 0.35 * c.x * c.z && around.detail.y * c.x < 0.4 * c.y * around.detail.x;
+    return sum.pairs > 4.0 && around.detail.x > 0.01 && c.x > 0.05 && c.y > 0.1 * c.x && c.y * c.y > 0.35 * c.x * c.z && around.detail.y * c.x < 0.4 * c.y * around.detail.x;
 }
 #ifdef MADE
 void turn()
