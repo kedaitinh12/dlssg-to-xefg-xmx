@@ -16,6 +16,7 @@
 #include <cstring>
 #include <iterator>
 #include <random>
+#include <tuple>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -1152,6 +1153,96 @@ int main(int argc, char**)
 			InterfaceRule rule; // a scene that goes on behind some of the interface: the last run counts
 			CHECK(rule.Draw(true) && !rule.Draw(true) && !rule.Draw(false) && rule.Draw(true) && rule.Shown() && !rule.Shown());
 		}
+	}
+
+	// LimitAtStart: a game that is slowed down waits before a picture (LimitStart) instead of with a finished one (Limiter). The same games with both
+	{
+		struct Game
+		{
+			double thinks, sends, draws; // ms. The graphics card begins once the game sends
+			double limit;
+			double uneven = 0.05, hitch = 0.0; // every 200th picture takes so much longer
+			bool threads = false;              // it thinks on another thread, one picture ahead
+		};
+		struct Played
+		{
+			double fps = 0.0, delay = 0.0, off = 0.0, latest = 0.0; // from the input to the picture; how far from the limit's distance, usually and at most
+		};
+		const auto play = [](const Game& g, bool atStart) {
+			std::mt19937 rng(9);
+			std::normal_distribution<double> noise(0.0, 1.0);
+			Limiter atEnd;
+			LimitStart start(kSecond);
+			const auto ticks = [](double ms) { return static_cast<int64_t>(ms * kSecond / 1000.0); };
+			const auto ms = [](int64_t t) { return static_cast<double>(t) * 1000.0 / kSecond; };
+			const int64_t minimum = ticks(g.limit);
+			constexpr int kPictures = 6000;
+			double goes = 1000.0, thinksFrom = 1000.0, card = 0.0, last = 0.0, from = 0.0;
+			int counted = 0;
+			Played p;
+			for (int n = 1; n <= kPictures; ++n)
+			{
+				const auto about = [&](double t) { return t * (std::max)(1.0 + g.uneven * noise(rng), 0.3); };
+				const double read = g.threads ? thinksFrom : goes, thought = read + about(g.thinks);
+				const double sends = g.threads ? thinksFrom = (std::max)(thought, goes) : thought;
+				const double called = sends + about(g.sends) + (n % 200 == 0 ? g.hitch : 0.0);
+				card = (std::max)(card, sends) + about(g.draws);
+				const int64_t at = atStart ? start.Shown(ticks(called), minimum) : atEnd.Next(ticks(called), minimum);
+				const double shown = (std::max)(ms(at), called);
+				goes = atStart ? (std::max)(ms(start.GoesOn(ticks(shown))), shown) : shown;
+				if (n > kPictures / 4)
+				{
+					if (counted++ == 0)
+						from = shown;
+					else
+					{
+						const double off = shown - last - g.limit;
+						p.off += off * off;
+						p.latest = (std::max)(p.latest, off);
+					}
+					p.delay += (std::max)(shown, card) - read;
+				}
+				last = shown;
+			}
+			p.fps = (counted - 1) * 1000.0 / (last - from);
+			p.delay /= counted;
+			p.off = std::sqrt(p.off / counted);
+			return p;
+		};
+		const auto both = [&](const char* name, const Game& g) {
+			const Played end = play(g, false), start = play(g, true);
+			if (print)
+				std::printf("limit, %-28s at the end %.2f fps %.1f ms, off by %.2f and %.1f at most, at the start %.2f fps %.1f ms, %.2f and %.1f\n", name, end.fps, end.delay, end.off,
+					end.latest, start.fps, start.delay, start.off, start.latest);
+			return std::pair{ end, start };
+		};
+		for (const auto& [name, g, less] : { std::tuple{ "40, 8 ms and the card 8", Game{ 3.0, 5.0, 8.0, 25.0 }, 0.5 }, std::tuple{ "40, uneven", Game{ 3.0, 5.0, 8.0, 25.0, 0.15 }, 0.5 },
+				 std::tuple{ "40, two threads", Game{ 8.0, 8.0, 8.0, 25.0, 0.05, 0.0, true }, 0.75 }, std::tuple{ "60, 6 ms and the card 5", Game{ 2.0, 4.0, 5.0, 1000.0 / 60.0 }, 0.55 },
+				 std::tuple{ "30, 10 ms and the card 12", Game{ 4.0, 6.0, 12.0, 1000.0 / 30.0 }, 0.55 } })
+		{
+			const auto [end, start] = both(name, g);
+			CHECK(start.fps > end.fps * 0.999 && start.fps < end.fps * 1.001 && start.delay < end.delay * less);
+			CHECK(start.off < 0.1); // ms: as even as before
+		}
+		for (const auto& [name, g] : { std::pair{ "60, the processor needs 14", Game{ 6.0, 8.0, 5.0, 1000.0 / 60.0 } }, std::pair{ "60, it can't", Game{ 9.0, 9.0, 5.0, 1000.0 / 60.0 } },
+				 std::pair{ "60, the card needs 15.5", Game{ 2.0, 4.0, 15.5, 1000.0 / 60.0 } } })
+		{
+			const auto [end, start] = both(name, g);
+			CHECK(start.fps > end.fps * 0.998 && start.delay < end.delay + 0.1 && start.off < end.off + 0.1); // nothing to gain, and nothing lost
+		}
+		{
+			const auto [end, start] = both("40, one in 200 takes 30 more", Game{ 3.0, 5.0, 8.0, 25.0, 0.05, 30.0 });
+			CHECK(start.fps > end.fps * 0.995 && start.delay < end.delay * 0.5);
+			CHECK(start.latest < 30.0); // it is seen whole now, but no more than that
+		}
+		LimitStart l(kSecond);
+		constexpr int64_t kMs = kSecond / 1000;
+		CHECK(l.GoesOn(5) == 5 && l.Shown(1000 * kMs, 0) == 1000 * kMs && l.GoesOn(1000 * kMs) == 1000 * kMs); // no limit
+		CHECK(l.Shown(1010 * kMs, 25 * kMs) == 1010 * kMs && l.GoesOn(1010 * kMs) == 1010 * kMs);              // the first picture: nothing is known
+		CHECK(l.Shown(1020 * kMs, 25 * kMs) == 1035 * kMs);
+		CHECK(l.Shown(9000 * kMs, 25 * kMs) == 9000 * kMs && l.GoesOn(9000 * kMs) == 9000 * kMs); // a pause
+		CHECK(l.Shown(9010 * kMs, 10 * kMs) == 9010 * kMs);                                       // another limit
+		CHECK(l.Shown(1000 * kMs, 10 * kMs) == 1000 * kMs);                                       // the clock jumped
 	}
 
 	std::printf("pacer_test: %d checks, %d failed\n", gChecks, gFailed);

@@ -103,6 +103,12 @@ The opt-in motion-vector edge pre-pass (`kMvEdgeFixHlsl` in `src/HudTierPass.cpp
 `src/MvEdgeFixPolicy.h`) adapts pass 1 from `crates/larp-gpu/src/mvfg.hlsl` in `larp` (DropItLikeItsHot, by CNF,
 based on VIctory by Marvisak and its contributors; GNU General Public License v3, GPL-3.0-or-later).
 
+## xiaohu-launcher
+
+`LimitStart` in `src/standalone/PacerPolicy.h` (a game's limit is waited for at the start of a picture, in step with when that is
+due, by a lead that goes up at once and comes down slowly) follows `crates/xiaohu-gpu/src/reflex/start.rs` of
+[xiaohu-launcher](https://github.com/larpxiaohu/xiaohu-launcher) (`@3e0a7d7`, GPL-3.0-or-later), in code of its own.
+
 ## MFG Unlocker
 
 The MinHook inline-hook host attach pattern, `PreferHostCopy` (`SelectPreferredHostModule`) module selection,

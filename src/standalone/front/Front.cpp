@@ -465,7 +465,12 @@ Step Front::Next(const Picture& picture, uint64_t taken, void (*drawn)(uint64_t 
 	int64_t held = 0;
 	if (covered && !outside)
 	{
-		int64_t at = limiter.Next(Now(), block->minimumInterval.load(std::memory_order_acquire));
+		const int64_t minimum = block->minimumInterval.load(std::memory_order_acquire);
+		if (block->limitAtStart.load(std::memory_order_relaxed) == 0u)
+			limitStart.reset();
+		else if (!limitStart)
+			limitStart.emplace(TicksPerSecond());
+		int64_t at = limitStart ? limitStart->Shown(Now(), minimum) : limiter.Next(Now(), minimum);
 		if (block->even.load(std::memory_order_relaxed) != 0u)
 		{
 			if (!evener)
@@ -478,7 +483,10 @@ Step Front::Next(const Picture& picture, uint64_t taken, void (*drawn)(uint64_t 
 		if (held > 0)
 			WaitUntil(at);
 	}
-	block->held.store(held, std::memory_order_relaxed);
+	else
+		limitStart.reset();
+	block->held.store(held + startHeld, std::memory_order_relaxed);
+	startHeld = 0;
 
 	// The slot is written again only when the host is done with what was in it
 	const uint64_t next = last + 1u;
@@ -536,14 +544,18 @@ void Front::CallIsOver() noexcept
 int64_t Front::GoesOn() noexcept
 {
 	std::scoped_lock lock(mutex);
-	if (!holder || !handed)
+	if (!handed)
 		return 0;
 	handed = false;
+	const int64_t now = Now(), start = limitStart ? limitStart->GoesOn(now) : now;
+	startHeld = start - now;
+	if (!holder)
+		return start > now ? start : 0;
 	const uint64_t newest = block->through.load(std::memory_order_acquire);
 	for (through = (std::max)(through + 1u, newest >= kSlots ? newest - kSlots + 1u : 0u); through <= newest; ++through)
 		holder->Through(through, block->throughAt[through % kSlots].load(std::memory_order_relaxed));
 	through = newest;
-	const int64_t now = Now(), at = holder->Next(number, called, now);
+	const int64_t at = holder->Next(number, called, start);
 	return at > now ? at : 0;
 }
 

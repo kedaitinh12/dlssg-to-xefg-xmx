@@ -145,7 +145,7 @@ struct Block
 	std::atomic<float> gameMs, shownMs, gpuMs, unevenPercent;
 
 	// Front to host
-	std::atomic<int64_t> held; // how long the last picture was held back for minimumInterval and `even`, in ticks
+	std::atomic<int64_t> held; // how long the last picture was held back for minimumInterval and `even`, at its start and its end, in ticks
 	SceneTextures sceneTextures;
 	SceneFrame scene[kSlots]; // of the picture in the slot, written before it is handed over
 	char sceneText[160];      // for the menu: what was found, or why nothing was
@@ -167,6 +167,8 @@ struct Block
 	// kRequestWithout
 	uint64_t slotWithout[kSlots];                 // host to front, with the reply: as Reply::slot, for the picture without the game's interface
 	std::atomic<uint32_t> pictureWithout[kSlots]; // front to host: 1: there is one for the picture in the slot. Written before that is handed over
+
+	std::atomic<uint32_t> limitAtStart; // host to front. Not 0: minimumInterval is waited for at the start of a picture (LimitStart)
 };
 
 static_assert(std::atomic<uint64_t>::is_always_lock_free && std::atomic<int64_t>::is_always_lock_free && std::atomic<float>::is_always_lock_free);
@@ -181,7 +183,7 @@ static_assert(offsetof(Block, gameMs) == 1048u && offsetof(Block, held) == 1064u
 static_assert(sizeof(SceneFrame) == 96u && sizeof(SceneTextures) == 104u);
 static_assert(offsetof(Block, sceneTextures) == 1072u && offsetof(Block, scene) == 1176u && offsetof(Block, sceneText) == 1464u && offsetof(Block, oneAhead) == 1624u);
 static_assert(offsetof(Block, pictureBegan) == 1632u && offsetof(Block, pictureCalls) == 1680u && offsetof(Block, through) == 1696u);
-static_assert(offsetof(Block, slotWithout) == 1728u && offsetof(Block, pictureWithout) == 1752u && sizeof(Block) == 1768u);
+static_assert(offsetof(Block, slotWithout) == 1728u && offsetof(Block, pictureWithout) == 1752u && offsetof(Block, limitAtStart) == 1764u && sizeof(Block) == 1768u);
 
 // The words for hostReason
 enum class Reason : uint32_t
