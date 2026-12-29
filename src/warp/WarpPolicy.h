@@ -311,7 +311,7 @@ Agreed AgreedOf(const std::array<MotionSample, N>& samples, size_t count, const 
 						a[r][3] += m.x[r] * static_cast<double>(s.vx) + m.y[r] * static_cast<double>(s.vy);
 					}
 				}
-				if (!Solve(a))
+				if (!Solve<3u>(a))
 					continue;
 				const Turn t{ a[0][3], a[1][3], true, a[2][3] };
 				if (!(std::fabs(t.right) < 1.0 && std::fabs(t.down) < 1.0 && std::fabs(t.over) < 1.0))
@@ -356,7 +356,7 @@ Agreed AgreedOf(const std::array<MotionSample, N>& samples, size_t count, const 
 				}
 			}
 			found.agree = agree;
-			if (agree < 8u || !Solve(a))
+			if (agree < 8u || !Solve<3u>(a))
 				break;
 			best.right += a[0][3];
 			best.down += a[1][3];
@@ -516,7 +516,7 @@ private:
 					}
 			}
 			Five a = sums;
-			if (n < 48u || !Solve(a))
+			if (n < 48u || !Solve<5u>(a))
 				return;
 			for (size_t k = 0u; k < 5u; ++k)
 				is[k] = a[k][5];
@@ -531,7 +531,7 @@ private:
 		const std::array<double, 5u> by{ (is[2] - 2.0 * is[0] * k) / all, (is[3] - 2.0 * is[1] * k) / all, is[0] / all, is[1] / all, 0.0 };
 		for (size_t j = 0u; j < 5u; ++j)
 			sums[j][5] = by[j];
-		if (!Solve(sums))
+		if (!Solve<5u>(sums))
 			return;
 		double off = 0.0;
 		for (size_t j = 0u; j < 5u; ++j)
