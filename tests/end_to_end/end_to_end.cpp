@@ -28,8 +28,7 @@
 // -untold    the motion vectors have the scene's where the disc is, as in a game that writes none for it. The depth has it
 // -slide     how far the two panels go by themselves with each frame of the game's, in pixels: even numbers. After twelve frames they come back
 // -told      the motion vectors and the depth have the panels, too, as if something had found out how they go
-// -scope     the lines of a scope, which are in the picture without the interface as well. How far what is around them is from the real one is -better's
-//            sixth. -icons: something wide in their place
+// -icons     as -scope, with something wide in the place of its lines
 // -cuts      two cuts in the part that is looked at, where only the new scene's real frame is right, and a flash of light before. The camera isn't given
 // -parts     how far each part of the interface and what is beside it are from the real picture, and from what else could be there
 // -turn      degrees that the camera turns in a frame, down and to the right, in place of the scene going by in a straight line. The disc and the
