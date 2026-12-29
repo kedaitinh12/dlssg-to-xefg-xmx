@@ -292,6 +292,10 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"the game is left alone. Not from outside the game.");
 	if (s.easeOff && news.easedTo > 0.0f)
 		ImGui::TextDisabled("Held to %.0f pictures a second", static_cast<double>(news.easedTo));
+	ImGui::Checkbox("Slow the game down before a picture, not after it", &s.limitAtStart);
+	Tip("A game that is slowed down for the display or for some room waits with a picture that is finished, and what you did waits in it. With this it\n"
+		"begins each picture later instead, so late that it is only just finished in time: less delay for the same frames a second. A picture that\n"
+		"takes much longer than the others is seen a little more. Does nothing for a game that isn't slowed down. Not from outside the game.");
 	ImGui::Checkbox("Keep the game from working ahead", &s.lowLatency);
 	Tip("Where the graphics card is what holds the game up, its pictures wait for it, and with them what you did. The game goes on to its next picture\n"
 		"later then. Less delay, and hardly any frames a second for it. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside\n"
