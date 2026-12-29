@@ -286,6 +286,12 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	Tip("Some games need short and long for a picture in turn, for example with a shadow drawn in every second one, and then move unevenly although the\n"
 		"frames come evenly. The short ones are held back a little, which costs up to two in a hundred pictures. Other games aren't touched. Not from\n"
 		"outside the game.");
+	ImGui::Checkbox("Give a full graphics card some room", &s.easeOff);
+	Tip("When the graphics card works all the time, a picture that takes it longer comes late, and the game stutters. When both happen, the game is slowed\n"
+		"down by 5 in 100, up to three times, until it runs smoothly, and gets them back bit by bit. A full card alone changes nothing. If it doesn't help,\n"
+		"the game is left alone. Not from outside the game.");
+	if (s.easeOff && news.easedTo > 0.0f)
+		ImGui::TextDisabled("Held to %.0f pictures a second", static_cast<double>(news.easedTo));
 	ImGui::Checkbox("Keep the game from working ahead", &s.lowLatency);
 	Tip("Where the graphics card is what holds the game up, its pictures wait for it, and with them what you did. The game goes on to its next picture\n"
 		"later then. Less delay, and hardly any frames a second for it. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside\n"

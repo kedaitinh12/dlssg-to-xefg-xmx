@@ -32,6 +32,7 @@ struct MenuNews
 	const char* notice = nullptr; // a line on the screen
 	const char* warp = nullptr;   // Frame Warp's state
 	bool tooMuch = false;         // the graphics card can't keep up
+	float easedTo = 0.0f;         // pictures a second that the game is held to, to give it room. 0: it isn't
 	const char* evenSteps = nullptr; // why a steady rate isn't possible
 	bool standsIn = false;           // Frayxel makes the frames because XeFG can't
 	uint64_t repeated = 0u;       // pictures that were left out
