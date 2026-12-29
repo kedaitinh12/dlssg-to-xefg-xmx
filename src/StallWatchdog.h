@@ -248,6 +248,7 @@ namespace StallWatchdog
 			RouteFn routeFn = nullptr;
 			WrappedFn wrappedFn = nullptr;
 			std::atomic<StallNotifyFn> stallNotifyFn{ nullptr };
+			std::atomic<StallNotifyFn> pollFn{ nullptr };
 
 			std::mutex threadMutex;
 			std::condition_variable cv;
@@ -338,6 +339,8 @@ namespace StallWatchdog
 					std::unique_lock lock(s.threadMutex);
 					s.cv.wait_for(lock, std::chrono::milliseconds(kPollIntervalMs));
 				}
+				if (const auto pollFn = s.pollFn.load(std::memory_order_acquire))
+					pollFn();
 
 				const Stage activeStageNow = static_cast<Stage>(s.activeStage.load(std::memory_order_acquire));
 				if (!s.contextActive.load(std::memory_order_acquire) && activeStageNow != Stage::QueueProbeInstall)
@@ -403,6 +406,12 @@ namespace StallWatchdog
 	inline void SetStallNotifyCallback(StallNotifyFn fn) noexcept
 	{
 		detail::State().stallNotifyFn.store(fn, std::memory_order_release);
+	}
+
+	// Called each time the watchdog looks, also while there is no context: for what has to end when no frames come any more
+	inline void SetPollCallback(StallNotifyFn fn) noexcept
+	{
+		detail::State().pollFn.store(fn, std::memory_order_release);
 	}
 
 	inline void OnContextReady(LogFn logFn, RouteFn routeFn, WrappedFn wrappedFn) noexcept

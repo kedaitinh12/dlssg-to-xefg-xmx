@@ -3,8 +3,10 @@
 //
 // NVIDIA's driver watches new shaders run and compiles them again in the background with what it saw, but gives up while it thinks that the CPU
 // has no time for it. The same shaders then stay slow for as long as the game runs, a rewritten warp above all. Asked for measurements at any
-// cost it doesn't give up. That holds for the whole device, the game's shaders too, so only until the driver has had no more to see for a while.
-// After Valarck82/Delta-FG (Build 98, GPL-3.0), see NOTICE.md. No Windows headers: tests/vulkan_runtime/policy_test.cpp has it too.
+// cost it doesn't give up. That holds for the whole device, the game's shaders too, so only until the driver has had no more to see for a while,
+// or, where a rewritten warp runs, for as long as frames are generated: left to the driver again an RTX card took 0.95 ms for what had been
+// 0.66 ms within four seconds, and it never came down (Valarck's log of such a card).
+// After Valarck82/Delta-FG (Build 98 and v22, GPL-3.0), see NOTICE.md. No Windows headers: tests/vulkan_runtime/policy_test.cpp has it too.
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +23,7 @@ public:
 	static constexpr uint64_t kQuietMs = 30000u;    // until it wanted no more frames for this long
 	static constexpr uint64_t kLongestMs = 120000u; // or this has gone by
 	static constexpr uint64_t kWatchMs = 60000u;    // and the generator's time is in the log for this long after
+	static constexpr uint64_t kIdleMs = 10000u;     // no frame for this long: a game may stop generating them without a word
 
 	enum class Call : uint8_t
 	{
@@ -29,11 +32,15 @@ public:
 		Leave  // it to the driver again
 	};
 
-	// created: xefg_pipelines_created. A new one starts it again
-	Call Next(uint64_t now, bool enabled, uint32_t created) noexcept
+	// For a frame. created: xefg_pipelines_created, a new one starts it again. hold: a rewritten warp runs, and it goes on for as long as that is so
+	Call Next(uint64_t now, bool enabled, uint32_t created, bool hold = false) noexcept
 	{
 		if (!usable)
 			return Call::None;
+		if (holds && !hold) // from here on as without one
+			wanted = false;
+		holds = hold;
+		lastFrame = now;
 		if (!begun || seen != created || !enabled)
 		{
 			begun = true;
@@ -41,7 +48,7 @@ public:
 			wanted = true;
 			since = moreAt = now;
 		}
-		if (enabled && wanted)
+		if (enabled && (wanted || hold))
 			return on && now - at < kIntervalMs ? Call::None : Call::Ask;
 		return on ? Call::Leave : Call::None;
 	}
@@ -57,7 +64,8 @@ public:
 		at = now;
 		if (!on)
 			return news;
-		watchUntil = now + kWatchMs;
+		if (news || wanted) // not for as long as it's held: that has the graphics card timed all along
+			watchUntil = now + kWatchMs;
 		if (more)
 			moreAt = now;
 		if (now - moreAt >= kQuietMs || now - since >= kLongestMs)
@@ -67,13 +75,15 @@ public:
 
 	// It isn't this device's or driver's to give
 	void Never() noexcept { usable = false; }
+	// The frames have stopped: it's the driver's again until the next one
+	bool Idle(uint64_t now) const noexcept { return on && now > lastFrame && now - lastFrame >= kIdleMs; }
 	bool On() const noexcept { return on; }
 	bool Watches(uint64_t now) const noexcept { return now < watchUntil; }
 
 private:
-	bool usable = true, begun = false, on = false, wanted = false, wantsMore = false;
+	bool usable = true, begun = false, on = false, wanted = false, wantsMore = false, holds = false;
 	uint32_t seen = 0u;
-	uint64_t at = 0u, since = 0u, moreAt = 0u, watchUntil = 0u;
+	uint64_t at = 0u, since = 0u, moreAt = 0u, watchUntil = 0u, lastFrame = 0u;
 };
 
 // The graphics card's time for a generated frame, told when it isn't what it was any more
