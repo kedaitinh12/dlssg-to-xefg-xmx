@@ -1705,8 +1705,8 @@ jobs:
           Part 2 {
             Run "Colors that are changed after the picture without the interface" ("-hudless", "-colors", "-settle", "300", "-status", "on, by the game's picture without HUD, its colors adapted to the frame's", "-parts", "-better", "4.4,1.6,31.4")
             Run "DP4A Performance, everything" ($sharp + $alpha + ("-set", "NetworkPath=5", "-set", "FineFlow=1", "-better", "2.4,0.6,28.5"))
-            # A camera that turns: without the option these are at 19.2, 16.4 and 16.0
-            Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "14.7,34.0,18.0"))
+            # A camera that turns: without the option these are at 19.2, 16.4 and 16.0. The first one is at 14.12 without Sharper edge
+            Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "14.0,34.0,18.0"))
             Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "11.9,30.0,15.4"))
             # Cleaner UI takes only what is an interface for sure since v17, and in a scene that goes this fast little of it is: without CurvedFrames, too
             Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.0,32.2,20.7"))
@@ -1755,11 +1755,8 @@ jobs:
             Run "No panel slides" ($panels + ("-status", "no panel slid yet", "-better", "4.4,9.0,28.3"))
             # What the scene uncovers beside a panel was left to XeFG, as a hole: 20.9 near the interface
             Run "Cleaner UI over a scene that goes fast" ($cleaner + ("-before", "30", "-pan", "16,5", "-parts", "-better", "4.1,16.3,25.0"))
-            # Sharper edge
-            Run "The picture's edge, as XeFG has it" ($quads + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-pan", "40,10", "-before", "20"))
-            Run "The picture's edge" ($quads + ("-set", "HudTierMode=5", "-pan", "40,10", "-before", "20"))
-            Run "The same as XeFG has it, Sharper motion" ($sharp + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-pan", "40,10", "-before", "20"))
-            Run "The picture's edge, Sharper motion" ($sharp + ("-set", "HudTierMode=5", "-pan", "40,10", "-before", "20"))
+            # The seventh number is along the picture's edge
+            Run "A scene that goes fast, Sharper motion" ($sharp + ("-set", "HudTierMode=5", "-pan", "40,10", "-before", "20", "-better", "7.1,24.8,24.7,1023,1023,1023,10.7"))
             Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.0,0.6,21.8"))
           }
           Part 4 {
@@ -1977,7 +1974,7 @@ jobs:
             $env:XEFG_SPLAT_PAD = $null
             Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-against", "e2e\alone.bin", "-atmost", "110", "2.0"))
             # A camera that turns: without the option these are at 19.3, 16.6 and 16.0
-            Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "14.8,33.9,18.1"))
+            Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "14.05,33.9,18.1"))
           }
           Part 2 {
             Run "As it comes" ("-better", "4.9,13.4,28.9")
@@ -2040,9 +2037,6 @@ jobs:
             Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "12.0,30.4,15.4"))
             # Cleaner UI takes only what is an interface for sure since v17, and in a scene that goes this fast little of it is: without CurvedFrames, too
             Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.0,32.3,20.7"))
-            # Sharper edge
-            Run "The picture's edge as XeFG has it, Sharper motion" ($sharp + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-pan", "40,10", "-before", "20"))
-            Run "The picture's edge, Sharper motion" ($sharp + ("-set", "HudTierMode=5", "-pan", "40,10", "-before", "20"))
           }
           # The kernels for an RX 6000. lavapipe has neither its lanes nor its products: XEFG_FAST_NETWORKS_TEST lets a device that is the CPU take them
           Part 9 {
