@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2]
 
     steps:
       - uses: actions/checkout@v5
@@ -59,44 +59,62 @@ jobs:
         run: |
           gh release list -R FakeMichau/dlssg-to-xefg -L 8
           New-Item -ItemType Directory -Force fm | Out-Null
-          gh release download build-33 -R FakeMichau/dlssg-to-xefg -p "*.zip" -D fm
-          if ($LASTEXITCODE -ne 0) { throw "no build-33" }
+          gh release download build-35 -R FakeMichau/dlssg-to-xefg -p "*.zip" -D fm
+          if ($LASTEXITCODE -ne 0) { throw "no build-35" }
           Get-ChildItem fm -Filter *.zip | ForEach-Object { Write-Host $_.Name $_.Length; Expand-Archive $_.FullName fm\x -Force }
           New-Item -ItemType Directory -Force his | Out-Null
           Copy-Item (Get-ChildItem fm\x -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1).FullName his
           Copy-Item e2e\libxess_fg.dll, e2e\d3d10warp.dll, e2e\end_to_end.exe his
           Get-FileHash his\*.dll | Format-List Path, Hash
 
+      - name: Valarck's dll
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list -R Valarck82/xefg-FakeMichau-tuned-by-Valarck -L 6
+          New-Item -ItemType Directory -Force va, val | Out-Null
+          gh release download -R Valarck82/xefg-FakeMichau-tuned-by-Valarck -p "*.zip" -D va
+          Get-ChildItem va -Filter *.zip | ForEach-Object { Write-Host $_.Name $_.Length; Expand-Archive $_.FullName va\x -Force }
+          $dll = Get-ChildItem va\x -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+          if ($dll) { Copy-Item "$($dll.DirectoryName)\*" val -Recurse -Force; Copy-Item e2e\libxess_fg.dll, e2e\d3d10warp.dll, e2e\end_to_end.exe val -Force }
+          exit 0
+
       - name: Both
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
-          function One([string]$who, [string]$folder, [string[]]$settings, [string]$scene, [string[]]$arguments) {
+          function One([string]$who, [string]$folder, [string[]]$settings, [hashtable]$variables, [string]$scene, [string[]]$arguments) {
             Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
             Get-ChildItem $folder -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
             Write-Host "=== $scene / $who"
+            foreach ($k in $variables.Keys) { Set-Item "env:$k" $variables[$k] }
             & "$folder\end_to_end.exe" "$folder\dlssg_to_xefg_intel_is_better.dll" @settings @arguments 2>&1 | ForEach-Object { Write-Host "$_" }
             Write-Host "exit $LASTEXITCODE"
+            foreach ($k in $variables.Keys) { Remove-Item "env:$k" }
             if ($LASTEXITCODE -ne 0) { Get-Content "$folder\*.log" -ErrorAction SilentlyContinue | Select-Object -Last 40 }
           }
           $scenes = @(
             @{ Part = 1; Name = "as it comes"; Arguments = "-before", "30", "-parts" }
-            @{ Part = 1; Name = "12 frames after a cut"; Arguments = , "-parts" }
-            @{ Part = 1; Name = "4x"; Arguments = "-before", "30", "-frames", "3", "-parts" }
-            @{ Part = 1; Name = "8 bits"; Arguments = "-before", "30", "-bits", "8", "-parts" }
+            @{ Part = 1; Name = "full vectors, half depth"; Arguments = "-before", "30", "-motion", "full", "-upscaled", "-parts" }
             @{ Part = 2; Name = "fast"; Arguments = "-before", "30", "-pan", "16,5", "-parts" }
-            @{ Part = 2; Name = "very fast, names"; Arguments = "-before", "30", "-names", "-pan", "88,14", "-parts" }
-            @{ Part = 2; Name = "slow"; Arguments = "-before", "30", "-pan", "4,2", "-parts" }
-            @{ Part = 2; Name = "turns"; Arguments = "-before", "30", "-turn", "0,-6", "-parts" }
-            @{ Part = 3; Name = "scope"; Arguments = "-scope", "-pan", "16,4", "-before", "30", "-parts" }
-            @{ Part = 3; Name = "icons"; Arguments = "-icons", "-pan", "16,4", "-before", "30", "-parts" }
-            @{ Part = 3; Name = "panels slide"; Arguments = "-slide", "8,4", "-before", "30", "-parts" }
-            @{ Part = 3; Name = "a car"; Arguments = "-disc", "0,0", "-pan", "40,0", "-before", "20", "-parts" })
+            @{ Part = 2; Name = "a car"; Arguments = "-disc", "0,0", "-pan", "40,0", "-before", "20", "-parts" })
+          $his = "-set", "Model=18"
+          $our = "-set", "NetworkPath=2", "-set", "HudTierMode=5"
           foreach ($s in $scenes | Where-Object Part -eq ${{ matrix.part }}) {
-            One "his, without" his ("-set", "Model=18", "-set", "CleanUiStrength=0") $s.Name $s.Arguments
-            One "his" his ("-set", "Model=18", "-set", "CleanUiStrength=100") $s.Name $s.Arguments
-            One "ours, without" e2e ("-set", "NetworkPath=2", "-set", "HudTierMode=5") $s.Name $s.Arguments
-            One "ours" e2e ("-set", "NetworkPath=2", "-set", "HudTierMode=4") $s.Name $s.Arguments
-            One "ours, sharper motion" e2e ("-set", "NetworkPath=2", "-set", "HudTierMode=4", "-set", "OpticalComposeD3D12=1", "-set", "SharpMotion=1") $s.Name $s.Arguments
+            One "his, stock" his $his @{ DLSSG_TO_XEFG_STOCK = "1" } $s.Name $s.Arguments
+            One "his, no sharp, map, ui" his $his @{ DLSSG_TO_XEFG_SHARP = "0"; DLSSG_TO_XEFG_MOTION_MAP = "0"; DLSSG_TO_XEFG_CLEAN_UI = "0" } $s.Name $s.Arguments
+            One "his, sharp alone" his $his @{ DLSSG_TO_XEFG_MOTION_MAP = "0"; DLSSG_TO_XEFG_CLEAN_UI = "0" } $s.Name $s.Arguments
+            One "his, sharp and map" his $his @{ DLSSG_TO_XEFG_CLEAN_UI = "0" } $s.Name $s.Arguments
+            One "his" his $his @{} $s.Name $s.Arguments
+            if (Test-Path val\end_to_end.exe) {
+              One "Valarck's" val @("-set", "Model=18") @{} $s.Name $s.Arguments
+            }
+            One "ours, plain" e2e $our @{} $s.Name $s.Arguments
+            One "ours, edge fix 1" e2e ($our + ("-set", "MvEdgeFixMode=1")) @{} $s.Name $s.Arguments
+            One "ours, edge fix 2" e2e ($our + ("-set", "MvEdgeFixMode=2")) @{} $s.Name $s.Arguments
+            One "ours, rewritten warp" e2e ($our + ("-set", "RewrittenWarpD3D12=1", "-set", "RewrittenWarpAll=1")) @{} $s.Name $s.Arguments
+            One "ours, sharp" e2e ($our + ("-set", "OpticalComposeD3D12=1", "-set", "SharpMotion=1")) @{} $s.Name $s.Arguments
+            One "ours, sharp, unpadded" e2e ($our + ("-set", "OpticalComposeD3D12=1", "-set", "SharpMotion=1")) @{ XEFG_SPLAT_PAD = "off" } $s.Name $s.Arguments
           }
           exit 0
