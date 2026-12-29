@@ -1065,7 +1065,14 @@ public:
     void OnImageDestroyed(VkImage image) noexcept;
     void OnBufferDestroyed(VkBuffer buffer) noexcept;
     // Sharper motion and Cleaner UI. Their pipelines are only made with what is on when XeFG's are, so turning one on takes a new context
-    void SetSharperMotionEnabled(bool on) noexcept { sharperMotion_.store(on, std::memory_order_release); }
+    // forced: also with the driver that gets them wrong
+    void SetSharperMotionEnabled(bool on, bool forced) noexcept
+    {
+        const bool right = SharperMotionIsRight(forced);
+        sharperMotionWrong_.store(on && !right, std::memory_order_release);
+        sharperMotion_.store(on && right, std::memory_order_release);
+    }
+    bool SharperMotionIsRight(bool forced) const noexcept { return VulkanPolicy::SharperMotionIsRight(driverId_, forced); }
     bool IsSharperMotionOn() const noexcept
     {
         return sharperMotion_.load(std::memory_order_acquire) && !sharpSuspended_.load(std::memory_order_acquire) &&
@@ -1400,6 +1407,7 @@ private:
     std::string opticalPath_;
     std::string opticalComposeMode_;
     std::atomic<bool> sharperMotion_{false};
+    std::atomic<bool> sharperMotionWrong_{false}; // asked for, but the driver gets it wrong
     std::atomic<bool> cleanerUiWanted_{false};
     std::atomic<uint32_t> cleanerUiPair_{0u};
     std::atomic<Resource*> cleanerUiImages_[2]{}; // its two frames without interface, the older one first
