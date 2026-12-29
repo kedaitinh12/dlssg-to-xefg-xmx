@@ -1700,29 +1700,30 @@ static bool RunCleanerUiCase(const VkCtx& ctx, const SharpHudShaders& sh, const 
             L = std::move(own);
         }
         std::vector<uint8_t> seen(tiles);
-        for (uint32_t l = 0; l < 3u; ++l)
+        for (const uint32_t l : {uint32_t(kHudListPlain), uint32_t(kHudListMask), uint32_t(kHudListLayer), uint32_t(kHudListReads)}) // none is drawn in both here
             for (uint32_t i = 0; i < std::min(L[l * 4u + 3u], tiles); ++i)
             {
                 // The bits that aren't the tile's are for the ones by the layer: over a light, and with interface that moves. By the frames without
                 // it they say other things, and one more does, and the plain ones have them too
-                const uint32_t t = L[16u + l * tiles + i], x = t & (hc.made ? 0x3FFFu : 0x7FFFu), y = t >> 16u & 0x7FFFu;
+                const uint32_t t = L[DeltaHudListAt(kHudLists) / 4u + l * tiles + i], x = t & (hc.made ? 0x3FFFu : 0x7FFFu), y = t >> 16u & 0x7FFFu;
                 if (x < tx && y < ty && (l == 2u || hc.made || !(t & 0x80008000u))) ++seen[size_t(y) * tx + x]; else ++badTiles;
                 if (l == 2u && !hc.made) { lit += t >> 31u; shifting += t >> 15u & 1u; }
-                byLayer += l == 2u;
+                byLayer += l >= 2u;
             }
         for (const uint8_t n : seen) badTiles += n != 1u;
-        for (uint32_t l = 0; l < 4u; ++l) headers += L[l * 4u] != 64u || L[l * 4u + 1u] != (L[l * 4u + 3u] + 63u) / 64u || L[l * 4u + 2u] != 1u;
+        for (uint32_t l = 0; l < kHudLists; ++l) headers += L[l * 4u] != 64u || L[l * 4u + 1u] != (L[l * 4u + 3u] + 63u) / 64u || L[l * 4u + 2u] != 1u;
         for (uint32_t i = 0; i < Guard; ++i) past += L[listWords + i] != GuardValue;
+        const uint32_t told = L[kHudListLayer * 4u + 3u] + L[kHudListReads * 4u + 3u];
         if (hc.frames == 1u)
         {
             // Nothing known: the layer starts everywhere, and no composition goes by it
-            if (p == 0u) firstAll = L[15] == tiles && L[11] == 0u;
+            if (p == 0u) firstAll = L[15] == tiles && told == 0u;
             if (p == hc.reset) forgot = L[15] == tiles;
         }
         if (moves)
         {
-            most[0] = std::max(most[0], 100.0 * L[hc.made ? 11 : 7] / tiles);
-            most[1] = std::max(most[1], 100.0 * L[11] / tiles);
+            most[0] = std::max(most[0], 100.0 * (hc.made ? told : L[7]) / tiles);
+            most[1] = std::max(most[1], 100.0 * told / tiles);
             if (p > 1u && p != hc.reset) most[2] = std::max(most[2], 100.0 * L[15] / tiles);
         }
         // It takes some pairs to find it

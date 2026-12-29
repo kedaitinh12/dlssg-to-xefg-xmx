@@ -5,7 +5,7 @@
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
 //              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
-//              [-debug] [-gbv] [-turn 0,-6] [-shadow] [-addon] [-card] [-time 6]
+//              [-debug] [-gbv] [-turn 0,-6] [-shadow] [-scope] [-addon] [-card] [-time 6]
 //
 // It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
 // dark in turn, as the game's own frames around it are right. A detail that is a pixel off isn't seen like that, and the patch's average leaves it out.
@@ -33,6 +33,8 @@
 //            interface stay as they are
 // -shadow    a shadow that stands still on the screen while the ground goes through under it, as the one of a car that the camera follows. The motion
 //            vectors are the ground's. How far the frames are from the real ones within 24 pixels of its edge is told, too, and is -better's fourth
+// -scope     the lines of a scope, a ring and a cross through it, which the picture without interface has as well. How far the frames are from the
+//            real ones within 12 pixels of them, but for the interface, is told, too: on the lines, beside them, and all of it, -better's sixth
 // -addon     every root signature has 13 constants more behind its end, as with a ReShade add-on like RenoDX. Direct3D
 // -card      on the machine's graphics card in place of WARP. Direct3D
 // -time      for so many seconds the same pictures over and over, how long the generated frames take the GPU, and all that the menu says. Nothing is
@@ -155,7 +157,7 @@ int main(int argc, char** argv)
 	Scene scene;
 	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
 	uint32_t frames = 1u, settle = 60u, before = 10u;
-	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[5] = { -1.0, -1.0, -1.0, -1.0, -1.0 };
+	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[6] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
 	gPlugin.settings = { { "overlap", "0" }, { "xefghostmode", "1" }, { "hudtiermodeversion", "2" } };
@@ -184,6 +186,7 @@ int main(int argc, char** argv)
 		else if (a == "-colors") scene.colors = true;
 		else if (a == "-names") scene.names = true;
 		else if (a == "-shadow") scene.shadow = true;
+		else if (a == "-scope") scene.scope = true;
 		else if (a == "-pan") { if (std::sscanf(next(), "%lf,%lf", &scene.pan[0], &scene.pan[1]) != 2) return 2; }
 		else if (a == "-disc") { own = true; if (std::sscanf(next(), "%lf,%lf", &scene.disc[0], &scene.disc[1]) != 2) return 2; }
 		else if (a == "-slide") { if (std::sscanf(next(), "%lf,%lf", &scene.slide[0], &scene.slide[1]) != 2) return 2; }
@@ -194,7 +197,7 @@ int main(int argc, char** argv)
 		else if (a == "-save") save = next();
 		else if (a == "-against") against = next();
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
-		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3], &better[4]);
+		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3], &better[4], &better[5]);
 		else if (a == "-status") statuses.push_back(next());
 		else if (a == "-menu") menu = true;
 		else if (a == "-parts") parts = true;
@@ -374,7 +377,8 @@ int main(int argc, char** argv)
 	// The part that is looked at
 	constexpr uint32_t kPairs = 8u;
 	std::vector<uint32_t> all;
-	double away[5]{}, count[5]{}; // everywhere, near the interface, around the disc, around the shadow, the scene beside the disc
+	double away[6]{}, count[6]{}; // everywhere, near the interface, around the disc, around the shadow, the scene beside the disc, around the scope
+	double lines[2]{}, ofLines[2]{}; // on the scope's lines, beside them
 	constexpr int kPatch = 8;     // pixels across
 	double blinks = 0.0, patches = 0.0, blinkMost = 0.0;
 	uint32_t blinking = 0u;       // patches that are a hundredth of the whole range off
@@ -404,7 +408,7 @@ int main(int argc, char** argv)
 					for (int x = 5; x < scene.W; x += 13)
 					{
 						float c[3], ignored[3];
-						if (scene.Interface(x, y, t, ignored) > 0.0f) continue;
+						if (scene.Interface(x, y, t, ignored) > 0.0f || scene.Scope(x + 0.5, y + 0.5)) continue;
 						scene.Color(x + 0.5, y + 0.5, t + (m - kMoments / 2) / 8.0, c);
 						scene.Shown(c);
 						const uint32_t there = Pack(c, eight);
@@ -450,6 +454,13 @@ int main(int argc, char** argv)
 						for (const auto& [ox, oy] : { std::pair{ 0, 0 }, { -24, 0 }, { 24, 0 }, { 0, -24 }, { 0, 24 } }) (scene.Shadow(x + ox, y + oy) < 1.0 ? in : out) = true;
 						if (in && out) { away[3] += d; count[3] += 1.0; }
 					}
+					if (scene.scope && !nearUi)
+					{
+						const bool on = scene.Scope(x + 0.5, y + 0.5);
+						bool by = on;
+						for (int o = -12; o <= 12 && !by; o += 2) by = scene.Scope(x + 0.5 + o, y + 0.5) || scene.Scope(x + 0.5, y + 0.5 + o);
+						if (by) { away[5] += d; count[5] += 1.0; lines[!on] += d; ofLines[!on] += 1.0; }
+					}
 					if (!parts) continue;
 					int of = scene.Part(x, y, t);
 					const bool beside = of == 0;
@@ -472,11 +483,12 @@ int main(int argc, char** argv)
 				}
 		}
 	}
-	for (int i = 0; i < 5; ++i) away[i] /= (std::max)(count[i], 1.0);
+	for (int i = 0; i < 6; ++i) away[i] /= (std::max)(count[i], 1.0);
 	bool ok = failures == 0u;
 	std::printf("from the real picture: %.2f of 1023 everywhere, %.2f near the interface, %.2f around the disc (%u game frames to settle)\n", away[0], away[1], away[2], shown);
 	if (scene.shadow) std::printf("around the shadow: %.2f\n", away[3]);
 	if (own) std::printf("the scene beside the disc: %.2f\n", away[4]);
+	if (scene.scope) std::printf("around the scope: %.2f, on its lines %.2f, beside them %.2f\n", away[5], lines[0] / (std::max)(ofLines[0], 1.0), lines[1] / (std::max)(ofLines[1], 1.0));
 	std::printf("light and dark in turn: %.2f of 1023 on average over patches of %dx%d pixels, %.1f at most, %.2f %% of them by more than a hundredth\n",
 		blinks / (std::max)(patches, 1.0), kPatch, kPatch, blinkMost, 100.0 * blinking / (std::max)(patches, 1.0));
 
@@ -535,10 +547,10 @@ int main(int argc, char** argv)
 		}
 		if (f) std::fclose(f);
 	}
-	for (int i = 0; i < 5; ++i)
+	for (int i = 0; i < 6; ++i)
 		if (better[i] >= 0.0 && away[i] > better[i])
 		{
-			std::printf("FAIL: %.2f away %s, more than %.2f\n", away[i], i == 0 ? "everywhere" : i == 1 ? "near the interface" : i == 2 ? "around the disc" : i == 3 ? "around the shadow" : "beside the disc", better[i]);
+			std::printf("FAIL: %.2f away %s, more than %.2f\n", away[i], i == 0 ? "everywhere" : i == 1 ? "near the interface" : i == 2 ? "around the disc" : i == 3 ? "around the shadow" : i == 4 ? "beside the disc" : "around the scope", better[i]);
 			ok = false;
 		}
 

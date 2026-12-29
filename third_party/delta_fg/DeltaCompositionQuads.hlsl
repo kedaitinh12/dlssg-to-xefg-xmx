@@ -481,8 +481,8 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             firstFlow = min(firstFlow, way);
             lastFlow = max(lastFlow, way);
         }
-        const float2 begin = PIXEL2_F(here, 0) + float2(source.zw);
-        const float2 end = PIXEL2_F(here, 3) + float2(source.zw);
+        const float2 begin = PIXEL2_F(here, 0u) + float2(source.zw);
+        const float2 end = PIXEL2_F(here, 3u) + float2(source.zw);
         marks = (drawnAround(first.xy, last.xy) ? 1u : 0u) | (drawnAround(first.zw, last.zw) ? 2u : 0u) |
             (drawnAround(firstFlow.xy, lastFlow.xy) ? 4u : 0u) | (drawnAround(firstFlow.zw, lastFlow.zw) ? 8u : 0u) |
             (drawnAround(begin, end) ? 16u : 0u);

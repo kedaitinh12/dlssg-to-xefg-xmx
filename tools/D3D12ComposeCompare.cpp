@@ -1920,6 +1920,8 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
     // has written it isn't left at that
     struct Kept { ComPtr<ID3D12Resource> lists, asMask, stamps, stats, mask[2], wide[2], ways[2], layer[2], scenes, out; } kept[2];
     const uint64_t listsBytes = OpticalD3d12Policy::HudListsBytes(tx, ty);
+    // Where the tiles of a list are, in words, and behind the last list the stamps (DeltaHudLists.hlsli)
+    const auto tilesAt = [&](uint32_t which) { return static_cast<uint32_t>(VulkanPolicy::DeltaHudListAt(VulkanPolicy::kHudLists) / 4u) + which * tiles; };
     for (auto& k : kept)
     {
         k.lists = guarded(listsBytes, 0u);
@@ -2088,7 +2090,7 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
                     for (int32_t n = 0; n < 9; ++n)
                     {
                         const int32_t x = std::clamp(int32_t(i % tx) + n % 3 - 1, 0, int32_t(tx) - 1), y = std::clamp(int32_t(i / tx) + n / 3 - 1, 0, int32_t(ty) - 1);
-                        const uint32_t had = l[16u + 4u * tiles + uint32_t(y) * tx + uint32_t(x)];
+                        const uint32_t had = l[tilesAt(VulkanPolicy::kHudLists) + uint32_t(y) * tx + uint32_t(x)];
                         if ((had & 255u) == (cbHud[31] & 255u)) marks |= had;
                         has = std::max(has, w0[size_t(y) * tx + size_t(x)] & 255u);
                     }
@@ -2105,7 +2107,7 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
             }
             to(k.lists.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_DEST);
             list->CopyBufferRegion(k.lists.Get(), 48, every, 0, 16);
-            list->CopyBufferRegion(k.lists.Get(), 64u + UINT64(tiles) * 12u, every, 16, UINT64(tiles) * 4u);
+            list->CopyBufferRegion(k.lists.Get(), UINT64(tilesAt(VulkanPolicy::kHudListTrial)) * 4u, every, 16, UINT64(tiles) * 4u);
             readLists(D3D12_RESOURCE_STATE_COPY_DEST);
         }
         else
@@ -2125,7 +2127,7 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
             to(k.lists.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_SOURCE);
             to(k.asMask.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
             list->CopyBufferRegion(k.asMask.Get(), 16, k.lists.Get(), 0, 16);
-            list->CopyBufferRegion(k.asMask.Get(), 64u + UINT64(tiles) * 4u, k.lists.Get(), 64, UINT64(tiles) * 4u);
+            list->CopyBufferRegion(k.asMask.Get(), UINT64(tilesAt(VulkanPolicy::kHudListMask)) * 4u, k.lists.Get(), UINT64(tilesAt(VulkanPolicy::kHudListPlain)) * 4u, UINT64(tiles) * 4u);
             to(k.asMask.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kArgs);
             to(k.lists.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kArgs);
         }
@@ -2227,12 +2229,12 @@ bool RunCleanerUiCase(DeviceCtx& ctx, const W1dPsos& w1d, const ColSharpPsos& cs
             for (uint32_t i = 0; i < std::min(L[l * 4u + 3u], tiles); ++i)
             {
                 // The bits that aren't the tile's are for the ones by the layer: over a light, and with interface that moves
-                const uint32_t t = L[16u + l * tiles + i], x = t & 0x7FFFu, y = t >> 16u & 0x7FFFu;
+                const uint32_t t = L[tilesAt(l) + i], x = t & 0x7FFFu, y = t >> 16u & 0x7FFFu;
                 if (x < tx && y < ty && (l == 2u || !(t & 0x80008000u))) ++seen[size_t(y) * tx + x]; else ++badTiles;
                 lit += t >> 31u; shifting += t >> 15u & 1u; byLayer += l == 2u;
             }
         for (const uint8_t n : seen) badTiles += n != 1u;
-        for (uint32_t l = 0; l < 4u; ++l) lists2 += L[l * 4u] != 64u || L[l * 4u + 1u] != (L[l * 4u + 3u] + 63u) / 64u || L[l * 4u + 2u] != 1u;
+        for (uint32_t l = 0; l < VulkanPolicy::kHudLists; ++l) lists2 += L[l * 4u] != 64u || L[l * 4u + 1u] != (L[l * 4u + 3u] + 63u) / 64u || L[l * 4u + 2u] != 1u;
         lists2 += S[2] != tiles || S[4] != L[11] || S[0] + S[1] != L[7] + L[11];
         if (p == 0u) firstAll = L[15] == tiles;
         const auto w0 = AsWords(ctx.ReadbackBuffer(kept[0].ways[now].Get(), size_t(tiles) * 4u, kWrite)), w1 = AsWords(ctx.ReadbackBuffer(kept[1].ways[now].Get(), size_t(tiles) * 4u, kWrite));
