@@ -16,6 +16,9 @@ layout(local_size_x = 8, local_size_y = 8) in;
 // HUD: without the copies of the interface (DeltaHud.glsl).
 // HUDLESS: with the game's interface added afterwards (DeltaHudless.glsl).
 // FULL: for motion vectors of the output's size, whose splat has a cell for every pixel.
+// STRAIGHT, a change of this mod: the same sums in the form of Michau's own pass. Every color has a value from the start, a branch does no more than
+// read, and what the network leaves out counts nothing in the one blend at the end. For AMD's Windows driver, where the form below left columns of
+// black pixels while his is reported clean (Valarck, v22)
 layout(push_constant) uniform Params
 {
     uvec4 shown;        // origin of the newer frame with its interface in xy, for HUDLESS
@@ -50,8 +53,15 @@ layout(set = 0, binding = 31) uniform texture2D noise;
 #include "../DeltaFlow.glsl"
 #endif
 #ifdef TURNS // a change of this mod: the frames go along the camera's turn, by the word that is 0 in the ones without this
+#ifdef STRAIGHT // one file for both
+layout(constant_id = 1) const bool TURNED = false;
+#define TURN (TURNED ? pc.flowLast.w : 0u)
+#define STILLS (TURNED ? pc.shown.z : 0u)
+#else
 #define TURN pc.flowLast.w
-#define STILLS pc.shown.z // and by this one what stands still on the screen keeps its edge (src/StillShadows.h), as in DeltaSharpQuads.hlsl
+#define STILLS pc.shown.z
+#endif
+// and by this one what stands still on the screen keeps its edge (src/StillShadows.h), as in DeltaSharpQuads.hlsl
 #define TURN_TIME pc.flowStep.w
 #include "../DeltaTurn.glsl"
 #define HERE(i) turned[i]
@@ -81,6 +91,13 @@ float preference(uvec4 n, uint quad, uint k)
 }
 float weight(float preferred) { return 1.0 / (exp2(preferred * (-1.44269502162933349609375)) + 1.0); }
 #define BLEND(a, b, w) (((a) - (b)) * (w) + (b))
+#ifdef STRAIGHT
+#define MAYBE(is) [[flatten]] if (is)
+#define UNLESS(used, a, is) mix(a, is, bvec3(used))
+#else
+#define MAYBE(is) [[branch]] if (is)
+#define UNLESS(used, a, is) is
+#endif
 
 const float Sharpness = 1.5;            // times f(1 - f), 1 is Catmull-Rom
 const float Still = 0.25;               // output pixels between the real frames up to which nothing moves
@@ -98,13 +115,13 @@ const vec3 Luma = vec3(0.299, 0.587, 0.114);
 // The one place that knows the splat's layout: x (plane 0) or y (1) of the vector that landed on a cell, 0 if none did.
 // COLUMNS: DeltaSplat.comp's, where a vector writes a column of 2 cells instead of 2 x 2. Its rows are a cell longer, and XeFG's cell is
 // the larger of one and the next
-#ifdef FULL
+#if defined(FULL) || defined(STRAIGHT)
 layout(constant_id = 0) const bool COLUMNS = false;
 #endif
 uint landed(ivec2 cell, uint plane)
 {
     const uint i = pc.splat.z * uint(cell.y) + uint(cell.x) + plane;
-#ifdef FULL
+#if defined(FULL) || defined(STRAIGHT)
     return COLUMNS ? max(sd[i], sd[i + 1u]) : sd[i];
 #elif defined(COLUMNS)
     return max(sd[i], sd[i + 1u]);
@@ -344,6 +361,15 @@ void main()
 #ifdef HUD
     const vec3 now[4] = result; // the scene, for the unmoved frames
 #endif
+#ifdef STRAIGHT
+    vec3 oA[4], oB[4], sA[4], sB[4];
+    EACH { oA[i] = vec3(0.0); oB[i] = vec3(0.0); sA[i] = vec3(0.0); sB[i] = vec3(0.0); }
+#ifdef HUD
+    vec3 cleanFlow = vec3(0.0);
+    float wo[4];
+    EACH wo[i] = weight(preference(n, i, 2u));
+#endif
+#endif
     // Then the flow's. Most of what moves needs neither these nor the unmoved: the network leaves it all to the vectors
     [[branch]] if (flowUsed)
     {
@@ -378,18 +404,29 @@ void main()
 #ifdef TURNS
         [[branch]] if (TURN != 0u) EACH op[i] += pc.inverse * turnedBy(vec2(PIXEL(here, i)), op[i].zw / pc.inverse.zw - op[i].xy / pc.inverse.xy).xyxy;
 #endif
-        vec3 oA[4], oB[4], o[4];
+#ifndef STRAIGHT
+        vec3 oA[4], oB[4];
+#endif
         EACH oA[i] = textureLod(sampler2D(warpA, bilinear), op[i].xy, 0.0).xyz;
         EACH oB[i] = textureLod(sampler2D(warpB, bilinear), op[i].zw, 0.0).xyz;
-        float toVectors = 0.0;
 #ifdef HUD
+#ifndef STRAIGHT
         vec3 cleanFlow = vec3(0.0);
         float wo[4];
         EACH wo[i] = weight(preference(n, i, 2u));
+#endif
         {
             const vec2 middle = here.xy + 0.5, older = op[0].xy / pc.inverse.xy - here.xy, newer = op[0].zw / pc.inverse.zw - here.xy;
             cleanFlow = hudChecked(cleaner(middle, older, newer), middle, older, newer, MEAN(wo));
         }
+#endif
+#ifdef STRAIGHT
+    }
+    {
+#endif
+        vec3 o[4];
+        float toVectors = 0.0;
+#ifdef HUD
         const float clean = unpackUnorm4x8(cleaning).z, onlyFlow = clean * (1.0 - cleanFlow.z), onlyVectors = cleanFlow.z * (1.0 - clean);
 #endif
         EACH
@@ -401,7 +438,7 @@ void main()
             o[i] = apart * weight(preference(n, i, 2u)) + oB[i];
 #endif
         }
-        [[branch]] if (moves)
+        MAYBE (moves)
         {
             float flowError = 0.0;
             vec3 flowMean = vec3(0.0);
@@ -420,17 +457,23 @@ void main()
         {
             const float w = weight(prefersMoved[i]);
 #ifdef HUD
-            result[i] = BLEND(result[i], o[i], mix(mix(mix(w, 1.0, toVectors * smoothstep(REFUSED, w)), 0.0, onlyFlow), 1.0, onlyVectors));
+            result[i] = UNLESS(flowUsed, result[i], BLEND(result[i], o[i], mix(mix(mix(w, 1.0, toVectors * smoothstep(REFUSED, w)), 0.0, onlyFlow), 1.0, onlyVectors)));
 #else
-            result[i] = BLEND(result[i], o[i], mix(w, 1.0, toVectors * smoothstep(REFUSED, w)));
+            result[i] = UNLESS(flowUsed, result[i], BLEND(result[i], o[i], mix(w, 1.0, toVectors * smoothstep(REFUSED, w))));
 #endif
         }
     }
     [[branch]] if (stillUsed)
     {
+#ifndef STRAIGHT
         vec3 sA[4], sB[4];
+#endif
         EACH sA[i] = texelFetch(stillA, ivec2(uvec2(PIXEL(q, i)) + pc.source.zw), 0).xyz;
         EACH sB[i] = texelFetch(stillB, ivec2(uvec2(PIXEL(q, i)) + pc.source.zw), 0).xyz;
+#ifdef STRAIGHT
+    }
+    {
+#endif
 #ifdef HUD
         vec4 shown = vec4(0.0);
         [[branch]] if (cleaning >> 24u != 0u)
@@ -440,7 +483,7 @@ void main()
         }
 #endif
         float toWarps = 0.0;
-        [[branch]] if (moves)
+        MAYBE (moves)
         {
             float stillError = 0.0;
             EACH { const vec3 apart = sA[i] - sB[i]; stillError += dot(apart, apart) * 0.25; }
@@ -451,9 +494,9 @@ void main()
             const float w = weight(prefersWarps[i]);
             const vec3 s = BLEND(sA[i], sB[i], weight(preference(n, i, 3u)));
 #ifdef HUD
-            result[i] = BLEND(result[i], s, mix(w, 1.0, toWarps * smoothstep(0.3, 0.7, w)) * (1.0 - shown[i]));
+            result[i] = UNLESS(stillUsed, result[i], BLEND(result[i], s, mix(w, 1.0, toWarps * smoothstep(0.3, 0.7, w)) * (1.0 - shown[i])));
 #else
-            result[i] = BLEND(result[i], s, mix(w, 1.0, toWarps * smoothstep(0.3, 0.7, w)));
+            result[i] = UNLESS(stillUsed, result[i], BLEND(result[i], s, mix(w, 1.0, toWarps * smoothstep(0.3, 0.7, w))));
 #endif
         }
     }

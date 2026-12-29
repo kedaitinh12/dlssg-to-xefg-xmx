@@ -298,6 +298,7 @@ struct SharpHudStats
 {
     bool sharpReady = false; // its pipelines are there
     bool sharpActive = false; // in the last composition
+    bool sharpStraight = false; // in the form for AMD's Windows driver
     std::string sharpReason = "off";
     uint64_t sharpFrames = 0;
     bool cleanerUiReady = false;

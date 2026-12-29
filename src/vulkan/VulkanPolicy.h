@@ -5699,7 +5699,8 @@ namespace VulkanPolicy
 	}
 
 	// With AMD's Windows driver Sharper motion's compositions leave columns of black pixels where something moves (Valarck, v22: Indiana Jones
-	// on an RX 6600, and reported in DOOM: The Dark Ages). RADV makes the right thing of the same SPIR-V. forced: XEFG_SHARP_MOTION=1, to look
+	// on an RX 6600, and reported in DOOM: The Dark Ages). RADV makes the right thing of the same SPIR-V. forced: XEFG_SHARP_MOTION=1 or
+	// SharpMotionOnAmd of the ini, to look. The compositions have another form there then (kStraightShaderNames), not seen in a game yet
 	inline constexpr uint32_t kDriverAmdProprietary = 1u; // VK_DRIVER_ID_AMD_PROPRIETARY
 	inline constexpr bool SharperMotionIsRight(uint32_t driverId, bool forced) noexcept { return forced || driverId != kDriverAmdProprietary; }
 
@@ -5950,6 +5951,8 @@ namespace VulkanPolicy
 		bool hasModel16Shaders = false;
 		OpticalShaderManifestEntry turnShaders[44]{};
 		bool hasTurnShaders = false;
+		OpticalShaderManifestEntry straightShaders[12]{};
+		bool hasStraightShaders = false;
 	};
 
 	inline constexpr const char* kOpticalShaderNames[8] = {
@@ -6037,6 +6040,31 @@ namespace VulkanPolicy
 	inline constexpr bool TurnsFor(std::string_view turned, std::string_view name) noexcept
 	{
 		return turned.size() == name.size() + 4u && turned.substr(0u, name.size()) == name && turned.substr(name.size()) == "Turn";
+	}
+
+	// Sharper motion's compositions for AMD's Windows driver: the same sums in the form of FakeMichau's own pass, which is reported clean there. Each one
+	// goes in place of the one with its name but for the Straight, and for the Columns too: its specialization constants say whether the splat has
+	// columns and whether the frames go along the camera's turn
+	inline constexpr uint32_t kStraightShaders = 12u;
+	inline constexpr const char* kStraightShaderNames[kStraightShaders] = {
+		"DeltaSharpQuadsStraight", "DeltaSharpQuadsHudlessStraight", "DeltaSharpQuadsListStraight", "DeltaSharpQuadsHudStraight",
+		"DeltaSharpFullStraight", "DeltaSharpFullHudlessStraight", "DeltaSharpFullListStraight", "DeltaSharpFullHudStraight",
+		"DeltaSharpQuads16Straight", "DeltaSharpQuads16HudlessStraight", "DeltaSharpQuads16ListStraight", "DeltaSharpQuads16HudStraight",
+	};
+	// The one for name, kStraightShaders: there is none
+	inline constexpr uint32_t StraightFor(std::string_view name) noexcept
+	{
+		constexpr std::string_view kColumns = "DeltaSharpColumns", kQuads = "DeltaSharpQuads", kIs = "Straight";
+		const bool columns = name.substr(0u, kColumns.size()) == kColumns;
+		const std::string_view stem = columns ? kQuads : name.substr(0u, (std::min)(name.size(), kQuads.size())),
+			rest = name.substr(columns ? kColumns.size() : stem.size());
+		for (uint32_t k = 0u; k < kStraightShaders; ++k)
+		{
+			const std::string_view is = kStraightShaderNames[k];
+			if (is.size() == stem.size() + rest.size() + kIs.size() && is.substr(0u, stem.size()) == stem && is.substr(stem.size(), rest.size()) == rest)
+				return k;
+		}
+		return kStraightShaders;
 	}
 
 	// Which of model 16's goes in place of one of Sharper motion's or Cleaner UI's, kModel16Shaders: none, it's the same one or isn't used
@@ -6231,6 +6259,7 @@ namespace VulkanPolicy
 		out.hasModeShaders = optional(kModeShaderNames, kModeShaders, out.modeShaders);
 		out.hasModel16Shaders = optional(kModel16ShaderNames, kModel16Shaders, out.model16Shaders);
 		out.hasTurnShaders = optional(kTurnShaderNames, kTurnShaders, out.turnShaders);
+		out.hasStraightShaders = optional(kStraightShaderNames, kStraightShaders, out.straightShaders);
 		return true;
 	}
 

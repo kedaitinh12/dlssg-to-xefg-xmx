@@ -482,6 +482,7 @@ jobs:
               Copy-Item (Join-Path $deltaSrc $optSpv) $deltaDst -Force
             }
             Copy-Item (Join-Path $deltaSrc "*Turn.spv") $deltaDst -Force
+            Copy-Item (Join-Path $deltaSrc "*Straight.spv") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "DeltaWarp4d0dee8a.dxil") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "manifest.json") $deltaDst -Force
             Copy-Item (Join-Path $deltaSrc "LICENSE") $deltaDst -Force
@@ -1934,6 +1935,7 @@ jobs:
           $cleaner = "-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"
           $byPicture = $quads + ("-hudless", "-status", "on, by the game's picture without HUD")
           $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
+          $straight = "-status", "Sharper motion | on, in the form for AMD's Windows driver"
           # Beside each other, each in a job: a run that goes by another's frames has to be in its part
           function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
           Part 1 {
@@ -1963,10 +1965,20 @@ jobs:
             # By a picture made here, only what is an interface for sure is taken for one (v17)
             Run "Cleaner UI" ($quads + $cleaner + ("-better", "4.7,8.9,31.9"))
             Run "XeFG alone, long after a cut" ("-set", "HudTierMode=5", "-before", "30", "-parts", "-better", "2.6,11.6,30.1")
+            # Sharper motion's two forms with motion vectors of the output's size
+            $full = $sharp + $alpha + ("-bits", "8", "-motion", "full", "-depth", "normal")
+            Run "Sharper motion, 8 bits, large motion vectors, normal depth" ($full + ("-save", "e2e\full.bin"))
+            $env:XEFG_SHARP_STRAIGHT = "1"
+            Run "The same in the form for AMD's Windows driver" ($full + $straight + ("-against", "e2e\full.bin", "-atmost", "1", "0.01"))
+            Remove-Item env:XEFG_SHARP_STRAIGHT
           }
           Part 4 {
             Run "Cleaner UI, long after a cut" ($quads + $cleaner + ("-before", "30", "-parts", "-better", "2.1,8.2,29.7"))
-            Run "Cleaner UI and Sharper motion" ($sharp + $cleaner + ("-better", "3.7,8.2,31.4"))
+            Run "Cleaner UI and Sharper motion" ($sharp + $cleaner + ("-save", "e2e\sharp.bin", "-better", "3.7,8.2,31.4"))
+            # The form for AMD's Windows driver makes the same picture
+            $env:XEFG_SHARP_STRAIGHT = "1"
+            Run "The same in the form for AMD's Windows driver" ($sharp + $cleaner + $straight + ("-against", "e2e\sharp.bin", "-atmost", "1", "0.01"))
+            Remove-Item env:XEFG_SHARP_STRAIGHT
           }
           Part 5 {
             Run "Cleaner UI by a picture without the interface" ($byPicture + ("-better", "3.7,0.7,30.5"))
@@ -1983,7 +1995,11 @@ jobs:
             Run "8 bits, large motion vectors, normal depth" ($alpha + ("-bits", "8", "-motion", "full", "-depth", "normal", "-better", "3.2,1.2,25.3"))
             Run "DP4A" ($quads + ("-set", "NetworkPath=2", "-better", "4.6,9.6,34.9"))
             # A shadow that stands still: the fourth number is its edge
-            Run "A shadow that stands still" ($sharp + ("-set", "HudTierMode=5", "-set", "StillShadows=1", "-shadow", "-pan", "40,0", "-better", "7.4,22.5,24.0,23.5"))
+            $shadow = $sharp + ("-set", "HudTierMode=5", "-set", "StillShadows=1", "-shadow", "-pan", "40,0", "-better", "7.4,22.5,24.0,23.5")
+            Run "A shadow that stands still" ($shadow + ("-save", "e2e\shadow.bin"))
+            $env:XEFG_SHARP_STRAIGHT = "1"
+            Run "The same in the form for AMD's Windows driver" ($shadow + $straight + ("-against", "e2e\shadow.bin", "-atmost", "1", "0.01"))
+            Remove-Item env:XEFG_SHARP_STRAIGHT
           }
           Part 8 {
             Run "It turns down too, 4x, Sharper motion, Cleaner UI" ($sharp + $cleaner + $curved + ("-turn", "3,-5", "-frames", "3", "-better", "12.3,30.3,16.8"))
