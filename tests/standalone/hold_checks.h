@@ -223,8 +223,15 @@ inline void Run()
 	xemfg_hold::Want(false);
 	const uint32_t calls = chain.calls1;
 	const Played own = play(12.0, 4.0, 60);
-	Check("Low latency: it does nothing where the game itself is the slow one", quick.fps > own.fps * 0.95 && quick.delay < own.delay + 1.5, say(own, quick));
 	Check("Low latency: off, the game's calls go through as they were", xemfg_hold::HeldMs() < 0.0 && chain.calls1 == calls + 30u && chain.shown == number);
+	// Each twice, with, without, without, with: without it the delay was between 25.2 and 30.5 ms in twelve runs, so one time alone says little
+	const Played ownAgain = play(12.0, 4.0, 60);
+	xemfg_hold::Want(true);
+	const Played quickAgain = play(12.0, 4.0, 90);
+	xemfg_hold::Want(false);
+	const auto both = [](const Played& a, const Played& b) { Played p; p.fps = (a.fps + b.fps) / 2.0; p.delay = (a.delay + b.delay) / 2.0; return p; };
+	const Played with = both(quick, quickAgain), without = both(own, ownAgain);
+	Check("Low latency: it does nothing where the game itself is the slow one", with.fps > without.fps * 0.95 && with.delay < without.delay + 1.5, say(without, with));
 
 	// A graphics card that doesn't go on
 	xemfg_hold::Want(true);
