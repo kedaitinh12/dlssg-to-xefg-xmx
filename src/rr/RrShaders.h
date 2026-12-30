@@ -448,7 +448,7 @@ void HoldCS(uint3 id : SV_DispatchThreadID)
 			frames = min(count / weights, lerp(kFrames, 4.0, saturate(4.0 * max(between.x, between.y))) - 1.0);
 			// Noise is as often above as below, and is less in 25 cells. Light that has changed is not
 			const int2 shift = int2(round(moved));
-			float now = 0.0, was = 0.0, off = 0.0;
+			float now = 0.0, was = 0.0, off = 0.0, change = 0.0, apart = 0.0, counted = 0.0;
 			[loop] for (int k = 0; k < 25; ++k)
 			{
 				const int2 p = cell + int2(k % 5, k / 5) - 2;
@@ -463,8 +463,15 @@ void HoldCS(uint3 id : SV_DispatchThreadID)
 				now += asfloat(a.x);
 				was += asfloat(b.x);
 				off += asfloat(a.y) * asfloat(a.y);
+				const float by = asfloat(a.x) / max(asfloat(b.x), 1e-6) - 1.0;
+				change += by;
+				apart += by * by;
+				counted += 1.0;
 			}
-			if (abs(now - was) > 3.0 * sqrt(off) + 0.25 * was)
+			// A shadow that isn't deep stays below a quarter, and would be left behind on the ground for as long as the light is held. So less is enough
+			// where the cells agree with each other: noise puts them apart
+			if (abs(now - was) > 3.0 * sqrt(off) + 0.25 * was ||
+				(counted >= 9.0 && abs(change) > 2.5 * sqrt(max(apart - change * change / counted, 0.0)) + 0.05 * counted))
 				turned = now > was ? 1 : 2;
 			const int2 nearest = cell + shift;
 			if (turned && Inside(nearest, cells) && Before.Load(int3(nearest, 0)).w >> 30 == turned)
