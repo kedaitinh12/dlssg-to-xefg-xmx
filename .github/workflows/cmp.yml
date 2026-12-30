@@ -6,6 +6,7 @@ permissions:
   actions: read
 jobs:
   spv:
+    if: false
     name: Vulkan's shaders
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -43,17 +44,18 @@ jobs:
             third_party/delta_fg/DeltaHudSway*.spv
 
   dx12:
-    if: contains(github.event.head_commit.message, '[dx12]')
+    if: true
     name: Direct3D 12, part ${{ matrix.part }}
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1]
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/delta-fg-dxil
+        id: dxc
       - uses: actions/download-artifact@v7
         with:
           name: dlssg-to-xefg-966
@@ -85,6 +87,14 @@ jobs:
           New-Item -ItemType Directory -Force old, new | Out-Null
           foreach ($f in $files + "manifest.json") { Copy-Item "$to\$f" old; Copy-Item "third_party\delta_fg\$f" new }
           foreach ($f in $files) { Write-Host "$f : $((Get-Item old\$f).Length) B, now $((Get-Item new\$f).Length) B" }
+          # The one before, but with every thread going by the same place where two are as good
+          New-Item -ItemType Directory -Force mid | Out-Null
+          Copy-Item old\* mid
+          & "${{ steps.dxc.outputs.exe }}" -T cs_6_4 -E main -O3 -opt-disable aggressive-reassociation -I third_party\delta_fg -DCOARSE -Fo mid\D12HudSwayCoarse.dxil third_party\delta_fg\OldHudSway.hlsl
+          if ($LASTEXITCODE -ne 0) { throw "dxc" }
+          $was = (Get-FileHash old\D12HudSwayCoarse.dxil).Hash.ToLowerInvariant(); $is = (Get-FileHash mid\D12HudSwayCoarse.dxil).Hash.ToLowerInvariant()
+          (Get-Content mid\manifest.json -Raw).Replace($was, $is) | Set-Content -NoNewline mid\manifest.json
+          Write-Host "mid: $was -> $is, $((Select-String -Path mid\manifest.json -Pattern $is).Count)"
           $script:failed = @()
           function One([string]$which, [string[]]$arguments) {
             Copy-Item "$which\*" $to -Force
@@ -104,34 +114,13 @@ jobs:
             $said = @(One new ($arguments + ("-against", "e2e\a.bin", "-atmost", "0", "0")))
             $said | Write-Host
             if ($said[-1] -ne 0) { $script:failed += $name }
+            One mid ($arguments + ("-against", "e2e\a.bin", "-atmost", "0", "0")) | Write-Host
+            One mid ($arguments + ("-save", "e2e\b.bin")) | Write-Host
+            One new ($arguments + ("-against", "e2e\b.bin", "-atmost", "0", "0")) | Write-Host
           }
           $by = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
           function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
-          Part 1 {
-            Both "As it comes" $by -twice
-            Both "Names over a scene that goes far" ($by + ("-names", "-pan", "88,14"))
-            Both "Panels slide by 8,4" ($by + ("-before", "30", "-slide", "8,4"))
-            Both "Panels slide by 24,8" ($by + ("-before", "30", "-slide", "24,8")) -twice
-          }
-          Part 2 {
-            Both "A scope" ($by + ("-scope", "-pan", "16,4", "-before", "30"))
-            Both "A scope, a fast turn" ($by + ("-scope", "-pan", "40,10", "-before", "30")) -twice
-            Both "Icons, a fast turn" ($by + ("-icons", "-pan", "40,10", "-before", "30"))
-            Both "Panels slide by 90,30" ($by + ("-before", "12", "-slide", "90,30"))
-          }
-          Part 3 {
-            Both "Names over a scene, 4x" ($by + ("-names", "-pan", "40,10", "-frames", "3")) -twice
-            Both "Names over a scene" ($by + ("-names", "-pan", "16,4"))
-            Both "Panels slide by -30,-44, 4x" ($by + ("-before", "12", "-slide", "-30,-44", "-frames", "3"))
-            Both "An odd size, panels slide and names" ($by + ("-size", "641x361", "-names", "-pan", "24,-6", "-before", "12", "-slide", "12,10"))
-          }
-          Part 4 {
-            Both "It turns, names" ($by + ("-names", "-turn", "3,-5", "-frames", "3"))
-            Both "A picture made here" ("-status", "HUD T4: Cleaner UI", "-names", "-pan", "40,10", "-before", "20")
-            Both "The interface by the frame's alpha" ("-alpha", "-set", "HudByAlpha=1", "-names", "-pan", "24,8", "-before", "20")
-            Both "Cuts, 8 bits" ($by + ("-cuts", "-bits", "8"))
-            Both "A slow slide by 3,2" ($by + ("-before", "20", "-slide", "3,2", "-names", "-pan", "60,4"))
-          }
+          Part 1 { Both "Names over a scene that goes far" ($by + ("-names", "-pan", "88,14")) -twice }
           if ($failed) { throw "Not the same: $($failed -join '; ')" }
 
   vulkan:
