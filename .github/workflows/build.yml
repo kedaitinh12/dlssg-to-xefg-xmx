@@ -1809,6 +1809,8 @@ jobs:
             Run "Quality" ("-press", "Quality", "-turn", "0,-6", "-status", "Sharper motion | on", "-status", "Generated frames along the camera's turn (experimental) | on",
               "-status", "Cleaner trails (experimental) | [on]", "-status", "HUD T4: Cleaner UI", "-status", "MV edge fix: 1 (Edge-only)", "-parts", "-better", "7.3,28.1,10.2")
             Run "Max Performance" ("-press", "Max Performance", "-set", "NetworkPath=2", "-status", "Faster motion splat (DX12, DP4A models) | on", "-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.6,8.0,35.6")
+            # Half inputs and Faster motion splat are both on: the half inputs run, and the splat gives way to the padded one
+            Run "Max Performance, motion vectors of the output's size" ("-press", "Max Performance", "-set", "NetworkPath=2", "-motion", "full", "-status", "Faster motion splat (DX12, DP4A models) | rests while Half-res MVs and depth runs", "-parts", "-better", "4.6,8.0,35.6")
             $env:XEFG_NETWORK_PORT_BACKEND = "dot"
             Run "Max Performance, model 16" ("-press", "Max Performance", "-motion", "full", "-status", "Faster networks for the XMX model | on", "-status", "Size of the U-Net (DX12): 3/4 | on: ", "-parts", "-better", "4.2,9.7,23.4")
             Run "Quality after Max Performance" ("-press", "Max Performance", "-press", "Quality", "-status", "Faster networks for the XMX model | off", "-status", "Size of the U-Net (DX12): Whole",
