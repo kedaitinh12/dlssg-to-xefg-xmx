@@ -52,6 +52,19 @@ uint drawnAt(ivec2 tile) { const ivec2 all = squaresOf(); return ProvenAny + 1u 
 // In how many tiles it was, for the last two pairs by turns, after all of those. In a few it's by chance, and nothing goes by it. While one of
 // them is counted there's the other's, and what goes by them takes the most
 uint drawnCountAt(uint which) { return drawnAt(ivec2(0, int(tilesOf().y))) + which; }
+// And of those tiles, over a scene that moves, how many there were and how many still had something that stays, by the same turns: once it's gone
+// from the screen, most of them have nothing. Then how much speaks for each of the squares, four bits for each, two uints for each tile
+uint drawnSeenAt(uint which) { return drawnCountAt(2u) + which; }
+uint drawnStaysAt(uint which) { return drawnCountAt(4u) + which; }
+uint drawnProofAt(ivec2 tile) { return drawnCountAt(6u) + 2u * uint(tile.y * int(tilesOf().x) + tile.x); }
+// And of a tile that has some, how opaque what stays is in each pixel, as it changes that much less than what is around: eight bits for each,
+// 64 uints for each tile, and before them in how many pairs it was looked at
+uint pairsAt(ivec2 tile) { return drawnCountAt(6u) + 2u * tilesOf().x * tilesOf().y + 65u * uint(tile.y * int(tilesOf().x) + tile.x); }
+uint pixelsAt(ivec2 pixel) { return pairsAt(pixel >> 4) + 1u + uint((pixel.y & 15) * 4 + (pixel.x >> 2 & 3)); }
+// After those, a uint for each row of 16 pixels of each tile, by which the compositions go: in both halves the ones that have some, in the upper
+// one alone the ones next to them, as their rim is too faint to be known, and in the lower one alone what isn't known yet (DeltaHudDrawn.comp)
+uint rowsAt(ivec2 pixel) { const ivec2 all = ivec2(tilesOf()), tile = pixel >> 4; return drawnCountAt(6u) + 67u * uint(all.x * all.y) + 16u * uint(tile.y * all.x + tile.x) + uint(pixel.y & 15); }
+uint pixelOf(ivec2 pixel) { return lists[pixelsAt(pixel)] >> uint(pixel.x & 3) * 8u & 255u; }
 #define manyDrawn() (max(lists[drawnCountAt(0u)], lists[drawnCountAt(1u)]) * 300u >= tilesOf().x * tilesOf().y)
 bool isDrawn(uint squares) { return (squares & squares >> 1u & 0x55555555u) != 0u; } // any of them at 3
 // Whether any square has some from one place to another, in pixels: it's sure there, or almost, next to a sure one of its tile

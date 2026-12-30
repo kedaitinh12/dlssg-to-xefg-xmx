@@ -247,7 +247,7 @@ void HudlessMatch::Reset(OpticalD3d12Policy::HudColorsLink* link) noexcept
 	learning_ = matching_ = grown_ = unasked_ = hasOther_ = instead_ = false;
 	width_ = height_ = 0u;
 	frame_ = next_ = due_ = tryAt_ = 0u;
-	failures_ = unseen_ = worse_ = right_ = otherRight_ = 0u;
+	failures_ = unseen_ = tries_ = worse_ = right_ = otherRight_ = 0u;
 	if (link)
 		link->Reset();
 }
@@ -258,7 +258,7 @@ void HudlessMatch::Reset(OpticalD3d12Policy::HudColorsLink* link) noexcept
 void HudlessMatch::Stop(OpticalD3d12Policy::HudColorsLink& link, bool again, int32_t later)
 {
 	if (matching_ && frame_ - since_ >= kLong)
-		failures_ = unseen_ = 0u;
+		failures_ = unseen_ = tries_ = 0u;
 	learning_ = matching_ = grown_ = unasked_ = hasOther_ = instead_ = false;
 	worse_ = right_ = otherRight_ = 0u;
 	job_.reset();
@@ -269,7 +269,7 @@ void HudlessMatch::Stop(OpticalD3d12Policy::HudColorsLink& link, bool again, int
 	if (again)
 	{
 		tryAt_ = frame_ + (uint64_t{ kAgain } << (later >= 0 ? static_cast<uint32_t>(later) : (std::min)(failures_, 3u)));
-		if (later < 0 && std::has_single_bit(++failures_))
+		if (later < 0 && std::has_single_bit(++failures_) && !link.Rough())
 			FindMods();
 	}
 	link.Stopped(again);
@@ -382,7 +382,10 @@ bool HudlessMatch::TakeLearnt(ID3D12Device* device, ID3D12GraphicsCommandList* l
 				"the picture without HUD isn't the frame with other colors", map.fits * 100.0f, map.varied ? "with" : "without");
 		if (map.Known())
 			link.TryAgain();
+		const bool rough = link.Rough();
 		Stop(link, !map.Known(), map.varied && !link.Another() ? -1 : 0);
+		if (rough)
+			tryAt_ = frame_ + kLong;
 		return false;
 	}
 	if (learning_ && !map.over)
@@ -488,9 +491,12 @@ Microsoft::WRL::ComPtr<ID3D12Resource> HudlessMatch::Record(ID3D12Device* device
 		}
 		if (learning_ && told == State::Own && !unasked_)
 			Stop(link, false);
-		if (!matching_ && !learning_ && frame_ >= tryAt_ && (told == State::Asked || link.Waits()))
+		// In use as it is, but not as good as it could be: a few times, since nothing is cleaned while the other one is looked at
+		const bool rough = told == State::Own && link.Rough() && !link.Waits();
+		if (!matching_ && !learning_ && frame_ >= tryAt_ && (told == State::Asked || link.Waits() || (rough && tries_ < kTries)))
 		{
 			learning_ = true;
+			tries_ += rough ? 1u : 0u;
 			unasked_ = told != State::Asked;
 			next_ = frame_;
 			due_ = 0u;

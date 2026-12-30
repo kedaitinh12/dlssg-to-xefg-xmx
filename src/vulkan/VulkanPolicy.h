@@ -5802,12 +5802,12 @@ namespace VulkanPolicy
 	}
 
 	// After them, what DeltaHudBare.comp counts about the game's picture without interface (OpticalD3d12Policy::HudBareWatch). And what only the
-	// GPU reads: a word, nine for each tile, another one, and one for each square of 4 x 4 tiles, and then one more for each tile and two counts
-	// (build80/DeltaHudLists.glsl)
+	// GPU reads: a word, nine for each tile, another one, and one for each square of 4 x 4 tiles, and then one more for each tile and six counts,
+	// and of what the game draws in both pictures two for each tile, 65 for each and 16 for each (build80/DeltaHudLists.glsl)
 	inline constexpr uint32_t kHudBareCounts = 13u;
 	inline constexpr uint64_t DeltaHudBareBytes(uint32_t tilesX, uint32_t tilesY) noexcept
 	{
-		return (kHudBareCounts + 2u + uint64_t(tilesX) * tilesY * 10u + uint64_t((tilesX + 3u) / 4u) * ((tilesY + 3u) / 4u) + 2u) * 4u;
+		return (kHudBareCounts + 2u + uint64_t(tilesX) * tilesY * 93u + uint64_t((tilesX + 3u) / 4u) * ((tilesY + 3u) / 4u) + 6u) * 4u;
 	}
 
 	inline constexpr uint64_t DeltaHudCountsAt(uint32_t width, uint32_t height) noexcept

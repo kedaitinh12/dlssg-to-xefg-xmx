@@ -265,6 +265,49 @@ uint drawnCountAt(uint which)
     return provenAnyAt(limit.xy) + 1u + squares.x * squares.y + tilesInAll() + which;
 }
 
+// And of those tiles, over a scene that moves, how many there were and how many still had something that stays, by the same turns: once it's
+// gone from the screen, most of them have nothing (v24, 7a4ac1f). Then how much speaks for each of the squares, four bits for each, two uints
+// for each tile
+uint drawnSeenAt(uint which)
+{
+    return drawnCountAt(2u) + which;
+}
+
+uint drawnStaysAt(uint which)
+{
+    return drawnCountAt(4u) + which;
+}
+
+uint drawnProofAt(int2 tile)
+{
+    return drawnCountAt(6u) + 2u * tileOf(tile);
+}
+
+// And of a tile that has some, how opaque what stays is in each pixel, as it changes that much less than what is around: eight bits for each,
+// 64 uints for each tile, and before them in how many pairs it was looked at
+uint pairsAt(int2 tile)
+{
+    return drawnCountAt(6u) + 2u * tilesInAll() + 65u * tileOf(tile);
+}
+
+uint pixelsAt(int2 pixel)
+{
+    return pairsAt(pixel >> 4) + 1u + uint((pixel.y & 15) * 4 + ((pixel.x >> 2) & 3));
+}
+
+// After those, a uint for each row of 16 pixels of each tile, by which the compositions go: in both halves the ones that have some, in the
+// upper one alone the ones next to them, as their rim is too faint to be known, and in the lower one alone what isn't known yet
+// (DeltaHudDrawn.hlsl)
+uint rowsAt(int2 pixel)
+{
+    return drawnCountAt(6u) + 67u * tilesInAll() + 16u * tileOf(pixel >> 4) + uint(pixel.y & 15);
+}
+
+uint pixelOf(int2 pixel)
+{
+    return (BARE_LISTS.Load(pixelsAt(pixel) * 4u) >> (uint(pixel.x & 3) * 8u)) & 255u;
+}
+
 bool manyDrawn()
 {
     const uint2 counts = BARE_LISTS.Load2(drawnCountAt(0u) * 4u);

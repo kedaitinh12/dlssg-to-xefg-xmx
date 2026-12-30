@@ -172,21 +172,6 @@ void main()
 #endif
     }
 #endif
-#ifdef DRAWN
-    {
-        // Where the pixels read from, for the four at once
-        vec4 first = vec4(1e9), last = vec4(-1e9), firstFlow = first, lastFlow = last;
-        EACH
-        {
-            const vec2 at = vec2(PIXEL(here, i));
-            const vec4 from = vec4(at + pc.flowStep.w * v[i] * MOVE, at - MOVE * v[i]), flow = op[i] * vec4(pc.limit.xyxy);
-            first = min(first, from); last = max(last, from); firstFlow = min(firstFlow, flow); lastFlow = max(lastFlow, flow);
-        }
-        const vec4 whole = here + vec4(pc.source.zwzw);
-        marks = (drawnAround(first.xy, last.xy) ? 1u : 0u) | (drawnAround(first.zw, last.zw) ? 2u : 0u) | (drawnAround(firstFlow.xy, lastFlow.xy) ? 4u : 0u)
-            | (drawnAround(firstFlow.zw, lastFlow.zw) ? 8u : 0u) | (drawnAround(whole.xy, whole.zw) ? 16u : 0u);
-    }
-#endif
     vec3 s[4], o[4], m[4];
 #ifdef HUD
     // Here, while the unmoved colors are still at hand, and in one register
@@ -202,6 +187,21 @@ void main()
     {
         turned[i] += turnedBy(turned[i], -(1.0 + TURN_TIME) * MOVE * v[i]);
         op[i] += pc.inverse * turnedBy(vec2(PIXEL(here, i)), op[i].zw / pc.inverse.zw - op[i].xy / pc.inverse.xy).xyxy;
+    }
+#endif
+#ifdef DRAWN
+    {
+        // Where the pixels read from, for the four at once
+        vec4 first = vec4(1e9), last = vec4(-1e9), firstFlow = first, lastFlow = last;
+        EACH
+        {
+            const vec2 at = HERE(i);
+            const vec4 from = vec4(at + pc.flowStep.w * v[i] * MOVE, at - MOVE * v[i]), flow = op[i] * vec4(pc.limit.xyxy);
+            first = min(first, from); last = max(last, from); firstFlow = min(firstFlow, flow); lastFlow = max(lastFlow, flow);
+        }
+        lines = coversOf(first.xy, last.xy) | coversOf(first.zw, last.zw) << 8u | coversOf(firstFlow.xy, lastFlow.xy) << 16u | coversOf(firstFlow.zw, lastFlow.zw) << 24u;
+        const vec2 place = here.xy + vec2(pc.source.zw);
+        marks = coversOf(place, place + 1.0) << 8u;
     }
 #endif
     EACH mA[i] = movedA(HERE(i), v[i]);
@@ -368,11 +368,19 @@ void main()
         const vec3 shown = hudSway(at + vec2(pc.source.zw), moved, op[i], hA[i], hB[i], fine, detail,
 #elif defined(MARKS)
         vec3 shown = BLEND(c, s[i], w[4][i]);
-        [[branch]] if (marks != 0u) shown = hudBare(moved, op[i], hA[i], hB[i], fine, detail,
+        [[branch]] if ((lines | marks) != 0u) shown = hudBare(moved, op[i], hA[i], hB[i], fine, detail,
 #else
-        const vec3 shown = hudBare(moved, op[i], hA[i], hB[i], fine, detail,
+        vec3 shown = hudBare(moved, op[i], hA[i], hB[i], fine, detail,
 #endif
-            sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], float[5](w[0][i], w[1][i], w[2][i], w[3][i], w[4][i]), BLEND(c, s[i], w[4][i]), moves, light);
+            sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], float[5](w[0][i], w[1][i], w[2][i], w[3][i], w[4][i]), BLEND(c, s[i], w[4][i]), moves, light
+#ifdef DRAWN
+            , i
+#endif
+            );
+#ifdef DRAWN
+        const ivec2 pixel = ivec2(uvec2(PIXEL(q, i)) + pc.source.zw);
+        [[branch]] if ((marks >> i & 0x4000000u) != 0u) shown = drawnOver(shown, sA[i], sB[i], lineOf(pixel, marks >> 8u + 2u * i & 3u), pixel, (1.0 + pc.flowStep.w) * MOVE * v[i]);
+#endif
         imageStore(image, ivec2(pc.origin.xy + uvec2(PIXEL(q, i))), vec4(shown, 1.0));
 #else
         imageStore(image, ivec2(pc.origin.xy + uvec2(PIXEL(q, i))), vec4(BLEND(c, s[i], w[4][i]), 1.0));
