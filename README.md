@@ -389,6 +389,10 @@ has next to none of the game's and of frame generation's delay then. It is off u
   hands go along with the screen and are nearer than all of the scene, so the limit is put between the two. It takes a second or two of looking
   around, follows when another weapon is taken out, and is dropped when there is none any more. Where nothing is found, the limit above counts. With
   walls all around that are as near as the weapon it finds nothing. Not tried in a game so far.
+- **Turn around the hero in third-person games** (`HostWarpOrbit=1`, experimental, off at first) is for a camera behind the hero. It goes around the hero
+  with the mouse, so what is near moves less than the sky, and Frame Warp alone turns the ground and the walls too far. With this every place is turned by
+  as much as it is far away, and what the camera goes around is found from the game's motion and depth in a second or two of looking around. The line
+  below the box says how far ahead that is. A first-person game stays as it was. *Remember what was at the edges* rests while it is used.
 - **A frame is turned by at most** (`HostWarpMost`, 3 to 25 degrees, 7 at first) is for quick turns. With more the view follows a flick closer, and
   more of the edge that it goes to is stretched, as the game hasn't drawn that yet. Slow turns are the same with every one. Untried in games so far.
 - **Remember what was at the edges** (`HostWarpMemory=1`, experimental, off at first) is for a view that turns back. What the game's pictures showed in

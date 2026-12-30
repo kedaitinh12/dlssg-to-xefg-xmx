@@ -349,6 +349,9 @@
     <FxCompile Include="src\warp\shaders\HostWarpDraw.hlsl" />
     <FxCompile Include="src\warp\shaders\HostWarpKeep.hlsl" />
     <FxCompile Include="src\warp\shaders\HostWarpRecall.hlsl" />
+    <FxCompile Include="src\warp\shaders\HostWarpHold.hlsl" />
+    <FxCompile Include="src\warp\shaders\HostWarpNear.hlsl" />
+    <FxCompile Include="src\warp\shaders\HostWarpOrbit.hlsl" />
   </ItemGroup>
   <ItemGroup>
     <None Include="src\MfgPort\Cuda\xefg_cuda_chain.cu" />

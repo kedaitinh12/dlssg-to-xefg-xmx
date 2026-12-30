@@ -19,10 +19,70 @@ cbuffer Constants : register(b0)
 #ifdef REMEMBERS
     float4 seen[3]; // SeenBefore::Has::view in src/warp/WarpPolicy.h, its rows. w: the stamps that count, from the first to the second
 #endif
+#ifdef ORBITS
+    float4 look[3]; // OrbitConstants there. From what is shown to the newer picture, rows. w: the camera's way
+    float3 way;     // and to the frame
+    float nearest;  // nothing nearer than this is looked for
+    float3 wayNewer;
+    float middle;   // 1 / how near it is what the camera goes around
+    float3 wayOlder;
+    float unused;
+#endif
 };
 #ifdef REMEMBERS
 Texture2D<float4> Before : register(t4); // the scene by direction. a: the picture's stamp
 #include "../../warp/shaders/HostWarpSquare.hlsli"
+#endif
+
+#ifdef ORBITS
+Texture2D<float> Near : register(t4); // HostWarpNear.hlsl of the newer picture
+static float NearHere = 0.0;          // of what is shown at the place
+// Where what is shown at p was in the newer picture, if it is as near as this
+float2 Met(float2 p, float near)
+{
+    const float3 v = float3(p, focal);
+    const float3 to = float3(dot(look[0].xyz, v), dot(look[1].xyz, v), dot(look[2].xyz, v)) + float3(look[0].w, look[1].w, look[2].w) * (near * focal);
+    return to.xy / (max(to.z, focal * 0.05) / focal) / size + 0.5;
+}
+
+// How near what is shown at p is. The camera has moved, so it is looked for: from near to far, what is met first hides the rest. p goes to the place beside
+// it where nothing was seen, as something nearer was in front of it
+float Look(inout float2 p)
+{
+    float is = nearest, before = nearest;
+    int i;
+    [loop] for (i = 1; i <= 12 && Near.SampleLevel(Linear, Met(p, is), 0) < is; ++i)
+    {
+        const float left = 1.0 - i / 12.0;
+        before = is;
+        is = nearest * left * left;
+    }
+    [loop] for (i = 0; i < 5; ++i)
+    {
+        const float between = (is + before) * 0.5;
+        if (Near.SampleLevel(Linear, Met(p, between), 0) >= between)
+            is = between;
+        else
+            before = between;
+    }
+    // At an edge it can be the nearer thing, what is behind it, or neither. Then it is what is behind it, stretched
+    uint w, h;
+    Near.GetDimensions(w, h);
+    const float2 of = float2(w, h), at = Met(p, is);
+    const float4 four = Near.GatherRed(Linear, at);
+    const float least = min(min(four.x, four.y), min(four.z, four.w)), most = max(max(four.x, four.y), max(four.z, four.w)), little = 0.01 / middle;
+    [branch] if (most > least * 1.15 + little && Near.SampleLevel(Linear, Met(p, most), 0) < most * 0.95 && Near.SampleLevel(Linear, Met(p, least), 0) > least * 1.1 + little * 0.5)
+    {
+        const float2 texel = floor(at * of - 0.5) + (four.w == least ? float2(0.0, 0.0) : four.z == least ? float2(1.0, 0.0) : four.x == least ? float2(0.0, 1.0) : float2(1.0, 1.0));
+        // Back from the newer picture: the rows are at right angles
+        const float3 v = float3(((texel + 0.5) / of - 0.5) * size / focal, 1.0) - float3(look[0].w, look[1].w, look[2].w) * least;
+        const float3 to = look[0].xyz * v.x + look[1].xyz * v.y + look[2].xyz * v.z;
+        if (to.z > 0.05)
+            p = to.xy / to.z * focal;
+        is = least;
+    }
+    return is;
+}
 #endif
 
 // The logarithm of what a game that darkens the rim of its picture took from a place
@@ -38,7 +98,11 @@ float Held(float2 at) { return all(at >= 0.0) && all(at <= size) ? smoothstep(0.
 float4 Real(float2 at, bool hidden)
 {
     const float2 p = at - size * 0.5;
+#ifdef ORBITS
+    const float2 a = Turned(p, toNewer, focal, wayNewer * NearHere) + size * 0.5, b = Turned(p, toOlder, focal, wayOlder * NearHere) + size * 0.5;
+#else
     const float2 a = Turned(p, toNewer, focal) + size * 0.5, b = Turned(p, toOlder, focal) + size * 0.5;
+#endif
     if (real.x != 0.0 && Inside(a) && ((real.x > 1.5 && !hidden) || Held(a) < 0.5))
         return float4(Newer.SampleLevel(Linear, a / size, 0).rgb * Back(a, at), 1.0);
     if (real.y != 0.0 && Inside(b) && ((real.y > 1.5 && !hidden) || Held(b) < 0.5))
@@ -76,12 +140,20 @@ float3 Sharp(float2 at)
 float4 Picture(float2 at)
 {
     const float2 p = at - size * 0.5;
+#ifdef ORBITS
+    float2 beside = p;
+    NearHere = Look(beside);
+    float2 s = Turned(beside, turn, focal, way * NearHere) - p;
+    const float4 past = beyond * saturate(1.0 - NearHere * middle); // what is nearer moves less between the pictures, too
+#else
     float2 s = Turned(p, turn, focal) - p;
+    const float4 past = beyond;
+#endif
 
     // Beyond the frame's edge there is what the game's own pictures have. Where that ends as well there is no picture: towards it the frame is
     // stretched instead, more and more of it over a strip that is wide enough for nothing to be folded over. The strip never takes much more than
     // half of the picture: with a wider one the middle would be turned less the further the view turns
-    const float2 room = s > 0.0 ? size - at : at, lacks = max(abs(s) - (s > 0.0 ? beyond.zw : beyond.xy), 0.0);
+    const float2 room = s > 0.0 ? size - at : at, lacks = max(abs(s) - (s > 0.0 ? past.zw : past.xy), 0.0);
 #ifdef REMEMBERS
     const float2 whole = s;
 #endif

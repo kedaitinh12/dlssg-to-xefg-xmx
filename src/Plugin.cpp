@@ -996,7 +996,7 @@ namespace
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 	};
 
 	// "Default Settings", before it turns on what the table in PerfOptions.h says. Nothing is written into the ini file
@@ -1047,6 +1047,7 @@ namespace
 		Plugin::options.hostWarpNear = 0;
 		Plugin::options.hostWarpMemory = false;
 		Plugin::options.hostWarpWeapon = false;
+		Plugin::options.hostWarpOrbit = false;
 		Plugin::options.hostPacingYields = false;
 		Plugin::options.hostSteadyFrameTime = false;
 		Plugin::options.nvDlss = false;
@@ -1179,6 +1180,7 @@ namespace
 		f("HostWarpNear", o.hostWarpNear);
 		f("HostWarpMemory", o.hostWarpMemory);
 		f("HostWarpWeapon", o.hostWarpWeapon);
+		f("HostWarpOrbit", o.hostWarpOrbit);
 		f("AutoVrrPacing", o.autoVrrPacing);
 		f("VulkanSourcePacing", o.vkSourcePacing);
 		f("VkAmdAntiLag", o.vkAmdAntiLag);
@@ -3193,6 +3195,21 @@ namespace
 						const double ends = xemfg_warp::host::WeaponEnds();
 						api->TextDisabled(ends > 0.0 ? std::format("Something that stands still ends before {:.3g}", ends).c_str() : "No weapon found so far");
 					}
+					if (bool orbit = Plugin::options.hostWarpOrbit.load(std::memory_order_relaxed); api->Checkbox("Turn around the hero in third-person games (experimental)", &orbit))
+					{
+						Plugin::options.hostWarpOrbit.store(orbit, std::memory_order_relaxed);
+						api->SetBool(self, "HostWarpOrbit", orbit);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Frame Warp, around the hero");
+					}
+					HelpMarker("Where the camera is behind the hero, it goes around the hero with the mouse, and what is near moves less than what is far away. With this\n"
+							   "each place of a frame is turned by as much as it is far away. It takes a second or two of looking around until it's found what the camera\n"
+							   "goes around, and needs the game's depth. In first-person games nothing changes. \"Remember what was at the edges\" rests while it is used.");
+					if (Plugin::options.hostWarpOrbit.load(std::memory_order_relaxed) && hs.attached)
+					{
+						const double ahead = xemfg_warp::host::OrbitAhead();
+						api->TextDisabled(ahead > 0.0 ? std::format("The camera goes around something {:.3g} ahead of it", ahead).c_str() :
+							xemfg_warp::host::Begins() == 0.0 ? "The game doesn't say how far away things are, so this does nothing" : "Nothing found so far that the camera goes around");
+					}
 					if (const double begins = xemfg_warp::host::Begins(); limit != 0 && hs.attached && begins >= 0.0)
 						api->TextDisabled(begins > 0.0 ? std::format("The game's picture begins at {:.3g}", begins).c_str() : "The game doesn't say how far away things are, so this does nothing");
 				}
@@ -4535,6 +4552,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.hostWarpNear = xemfg_warp::ClampedNear(getIntSetting("HostWarpNear", 0));
 	Plugin::options.hostWarpMemory = getBoolSetting("HostWarpMemory", false);
 	Plugin::options.hostWarpWeapon = getBoolSetting("HostWarpWeapon", false);
+	Plugin::options.hostWarpOrbit = getBoolSetting("HostWarpOrbit", false);
 	Plugin::options.hostPacingYields = getBoolSetting("HostPacingYields", false);
 	Plugin::options.hostSteadyFrameTime = getBoolSetting("HostSteadyFrameTime", false);
 	Plugin::options.nvDlss = getBoolSetting("NvDlss", false);

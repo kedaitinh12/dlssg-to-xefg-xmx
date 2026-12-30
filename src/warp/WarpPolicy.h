@@ -698,6 +698,31 @@ inline Rotation Inverse(const Rotation& r) noexcept
 	return t;
 }
 
+// A camera that goes around something instead of standing still (Orbit below)
+
+// What the camera moves by, in the axes of the view that it comes to
+struct Way
+{
+	double x = 0.0, y = 0.0, z = 0.0;
+	bool Any() const noexcept { return x != 0.0 || y != 0.0 || z != 0.0; }
+	Way operator*(double s) const noexcept { return { x * s, y * s, z * s }; }
+};
+
+// Of a camera that turns about a point which stays where it is on the screen: to the right, down and ahead of the camera
+inline Way WayOf(const Rotation& by, const Way& about) noexcept
+{
+	const auto to = by.Of({ about.x, about.y, about.z });
+	return { about.x - to[0], about.y - to[1], about.z - to[2] };
+}
+
+// Turned() for such a camera. near: 1 / how far away the place is
+inline Place Turned(Place p, const Turn& t, double focal, const Way& way, double near_) noexcept
+{
+	const auto v = Rotation(t).Of({ p.x, p.y, focal });
+	const double part = near_ * focal, ahead = v[2] + way.z * part;
+	return ahead > focal * 0.05 ? Place{ (v[0] + way.x * part) * focal / ahead, (v[1] + way.y * part) * focal / ahead } : p;
+}
+
 // BeyondOf() for a picture that can be turned far away from the frame. byIts: from its view to the frame's. already: what others have, as it may only
 // begin where they end. A picture that is higher or lower than the frame has only a part of what is to its side, and isn't counted there
 inline Beyond BeyondOf(double width, double height, const Rotation& byIts, double focal, const Beyond& already) noexcept
@@ -879,6 +904,17 @@ struct RecallConstants
 };
 static_assert(sizeof(RecallConstants) == 144u);
 
+// And with ORBITS
+struct OrbitConstants
+{
+	PictureConstants picture;
+	float look[3][4];
+	float way[3], nearest;
+	float wayNewer[3], middle;
+	float wayOlder[3], unused;
+};
+static_assert(sizeof(OrbitConstants) == 192u);
+
 // turn: what the frame is turned by, seen and share: as above. newer, older: 0 if that picture isn't there, 2 if it has no interface, 1 otherwise
 inline PictureConstants ConstantsOf(uint32_t width, uint32_t height, double focal, const Turn& turn, const Turn& seen, double share, int newer, int older) noexcept
 {
@@ -909,6 +945,29 @@ inline PictureConstants ConstantsOf(uint32_t width, uint32_t height, double foca
 	return c;
 }
 
+// about: what the camera goes around, in parts of where the picture begins, as NearAt() has it
+inline OrbitConstants OrbitOf(const PictureConstants& c, const Turn& turn, const Turn& seen, double share, const Way& about) noexcept
+{
+	OrbitConstants o{};
+	o.picture = c;
+	const Rotation toFrame(turn), toNewer(Back(ToNewer(seen, share), 1.0)), toOlder(Back(ToOlder(seen, share), 1.0)), whole = toNewer * toFrame;
+	const auto put = [](const Way& way, float (&to)[3]) { to[0] = static_cast<float>(way.x), to[1] = static_cast<float>(way.y), to[2] = static_cast<float>(way.z); };
+	const Way way = WayOf(whole, about);
+	const double at[3] = { way.x, way.y, way.z };
+	for (int i = 0; i < 3; ++i)
+	{
+		for (int j = 0; j < 3; ++j)
+			o.look[i][j] = static_cast<float>(whole.m[i][j]);
+		o.look[i][3] = static_cast<float>(at[i]);
+	}
+	put(WayOf(toFrame, about), o.way);
+	put(WayOf(toNewer, about), o.wayNewer);
+	put(WayOf(toOlder, about), o.wayOlder);
+	o.nearest = static_cast<float>((std::min)(2.5 / about.z, 1.0));
+	o.middle = static_cast<float>(about.z);
+	return o;
+}
+
 // ---- The picture's dark rim -----------------------------------------------------------------------------------------------------------------
 
 // How light a place of the picture is, and the place that its motion goes to in the picture before
@@ -925,7 +984,8 @@ class Rim
 {
 public:
 	template <size_t N>
-	void Observe(const std::array<MotionSample, N>& samples, const std::array<Light, N>& light, const Turn& turn, double width, double height, double focal) noexcept
+	void Observe(const std::array<MotionSample, N>& samples, const std::array<Light, N>& light, const Turn& turn, double width, double height, double focal,
+		const float* nearness = nullptr, const Way& way = {}) noexcept
 	{
 		if (!turn.known || !(std::hypot(turn.right, turn.down) * focal > 3.0))
 			return;
@@ -940,7 +1000,7 @@ public:
 			const double x = s.x + static_cast<double>(s.vx), y = s.y + static_cast<double>(s.vy);
 			if (!(light[i].now > 0.02f) || !(light[i].before > 0.02f) || !std::isfinite(x) || !std::isfinite(y) || std::fabs(x) > width * 0.5 - 8.0 || std::fabs(y) > height * 0.5 - 8.0)
 				continue;
-			const Place was = axes.Of({ s.x, s.y }, focal);
+			const Place was = nearness && way.Any() ? Turned({ s.x, s.y }, turn, focal, way, (std::max)(nearness[i], 0.0f)) : axes.Of({ s.x, s.y }, focal);
 			if (std::hypot(was.x - x, was.y - y) > 1.0 + 0.1 * std::hypot(s.vx, s.vy))
 				continue; // it stands still, or goes its own way
 			const double r = (s.x * static_cast<double>(s.x) + s.y * static_cast<double>(s.y)) * all, before = (x * x + y * y) * all;
@@ -1051,7 +1111,8 @@ public:
 	};
 
 	// shown: how much of each place stands still by the pictures, below 0 where they can't tell. Null: nothing is known of that
-	void Learn(const std::array<MotionSample, kCells>& samples, const float* shown, const Turn& turn, double focal) noexcept
+	// nearness, way: of a camera that goes around the hero, Turned() for it. What is as near as the hero says nothing then, it hardly moves anyway
+	void Learn(const std::array<MotionSample, kCells>& samples, const float* shown, const Turn& turn, double focal, const float* nearness = nullptr, const Way& way = {}) noexcept
 	{
 		if (!turn.known)
 			return;
@@ -1060,7 +1121,7 @@ public:
 		for (uint32_t i = 0u; i < kCells; ++i)
 		{
 			const MotionSample& s = samples[i];
-			const Place at = Turned({ s.x, s.y }, turn, focal);
+			const Place at = nearness && way.Any() ? Turned({ s.x, s.y }, turn, focal, way, (std::max)(nearness[i], 0.0f)) : Turned({ s.x, s.y }, turn, focal);
 			const double moves = std::hypot(at.x - s.x, at.y - s.y); // if it turned with the view
 			if (!(moves > 1.5) || !std::isfinite(s.vx) || !std::isfinite(s.vy))
 				continue;
@@ -1955,6 +2016,15 @@ inline double NearAt(double depth, const Planes& planes, bool reversed) noexcept
 	return least + (1.0 - least) * share;
 }
 
+// NearAt() as two numbers: depth * scale + base
+inline Nearer NearnessOf(const Planes& planes, bool reversed) noexcept
+{
+	if (!(planes.begin > 0.0))
+		return {};
+	const double least = planes.begin / planes.end;
+	return { static_cast<float>(reversed ? 1.0 - least : least - 1.0), static_cast<float>(reversed ? least : 1.0) };
+}
+
 // Where the weapon ends, for the limit above, so that nobody has to try numbers. While the view turns, a weapon or hands go along with the screen and
 // the scene doesn't. So the distances of what stands still, or nearly, are counted apart from those of the scene. If something that stands still is the
 // nearest of all, and there is room between it and the scene, the limit is in there. It takes a while and changes slowly. While the view rests
@@ -2075,6 +2145,179 @@ private:
 	float seen = 0.0f;
 	double limit = 0.0; // log2
 	uint32_t agreed = 0u, missed = 0u;
+	bool known = false;
+};
+
+// ---- A camera that goes around the hero -----------------------------------------------------------------------------------------------------
+
+// In a game that shows its hero from behind, the hand doesn't turn the camera where it is: the camera goes around the hero. So what is behind the hero
+// moves less than the far away, by 1 - (how far the hero is) / (how far it is), and what is in front of the hero goes the other way. With only a turn all
+// of it would go as far as the sky. That it is so for these games is in the arithmetic of any such camera; how it is found out here is this mod's own
+
+// The turn and the way are found together from the motion and how near its places are. A hero who walks brings a way of its own, which goes on alike from
+// picture to picture whatever the hand does. So the point that the camera goes around is what the changes of the turn and of the way agree on
+class Orbit
+{
+public:
+	// nearness: 1 / distance in any unit that stays, below 0 where it isn't known. turn: what was found without it. Gives the turn by itself, or that one
+	// where this one doesn't say more. scale: from pixels of a picture with 1080 lines
+	template <size_t N>
+	Turn Observe(const std::array<MotionSample, N>& samples, const std::array<float, N>& nearness, const Turn& turn, double focal, double scale) noexcept
+	{
+		// As a rule almost all agrees within a third of a pixel
+		const double close = (std::max)(scale, 0.5) * 1.5;
+		size_t all = 0u, only = 0u;
+		double nearest = 0.0;
+		const Axes axes(turn);
+		for (size_t i = 0u; i < N; ++i)
+		{
+			const MotionSample& s = samples[i];
+			if (!(nearness[i] >= 0.0f) || !std::isfinite(s.vx) || !std::isfinite(s.vy))
+				continue;
+			++all;
+			nearest = (std::max)(nearest, static_cast<double>(nearness[i]));
+			const Place at = axes.Of({ s.x, s.y }, focal);
+			only += turn.known && std::hypot(s.x + s.vx - at.x, s.y + s.vy - at.y) < close;
+		}
+		if (all < N / 4u || !(nearest > 0.0))
+			return turn;
+		Fit best;
+		for (const bool given : { true, false })
+			if (Fit is; (!given || turn.known) && best.agree * 10u < all * 8u && Find(samples, nearness, given ? turn : Turn{ 0.0, 0.0, true }, focal, close, nearest, given, is) && is.agree > best.agree)
+				best = is;
+		if (best.agree * 2u < all)
+			return turn;
+		Learn(best);
+		return best.agree > only + all / 20u ? best.turn : turn;
+	}
+
+	// The point that the camera goes around: to the right, down and ahead of it, in the unit that 1 / distance was in. All 0: it only turns
+	Way About() const noexcept { return share > 0.0 ? at * share : Way{}; }
+	bool Known() const noexcept { return known; }
+
+private:
+	static constexpr double kKept = 0.97; // of what was seen, from picture to picture
+
+	struct Fit
+	{
+		Turn turn;
+		Way way;
+		size_t agree = 0u;
+		double worth = 0.0; // the square of how many pixels a way of 1 is
+	};
+
+	template <size_t N>
+	static bool Find(const std::array<MotionSample, N>& samples, const std::array<float, N>& nearness, const Turn& from, double focal, double close, double nearest, bool given, Fit& is) noexcept
+	{
+		is.turn = from;
+		double reach = close * (given ? 8.0 : 1e4);
+		for (int round = 0; round < 8; ++round)
+		{
+			std::array<std::array<double, 7u>, 6u> a{};
+			is.agree = 0u;
+			is.worth = 0.0;
+			const Rotation by(is.turn);
+			for (size_t i = 0u; i < N; ++i)
+			{
+				const MotionSample& s = samples[i];
+				if (!(nearness[i] >= 0.0f) || !std::isfinite(s.vx) || !std::isfinite(s.vy))
+					continue;
+				const double n = nearness[i] / nearest, part = n * focal; // the way in parts of the nearest distance
+				const auto v = by.Of({ s.x, s.y, focal });
+				const double ahead = v[2] + is.way.z * part;
+				if (!(ahead > focal * 0.05))
+					continue;
+				const double x = (v[0] + is.way.x * part) * focal / ahead, y = (v[1] + is.way.y * part) * focal / ahead, dx = s.x + s.vx - x, dy = s.y + s.vy - y, off = dx * dx + dy * dy;
+				if (off < close * close)
+				{
+					++is.agree;
+					is.worth += part * part;
+				}
+				const double less = 1.0 / (1.0 + off / (reach * reach)), weight = less * less;
+				const Moves m(x, y, focal);
+				const double across[6] = { m.x[0], m.x[1], m.x[2], part, 0.0, -x * n }, down[6] = { m.y[0], m.y[1], m.y[2], 0.0, part, -y * n };
+				for (size_t r = 0u; r < 6u; ++r)
+				{
+					for (size_t k = r; k < 6u; ++k)
+						a[r][k] += weight * (across[r] * across[k] + down[r] * down[k]);
+					a[r][6] += weight * (across[r] * dx + down[r] * dy);
+				}
+			}
+			const double little = (a[3][3] + a[4][4] + a[5][5]) * 1e-4 + 1e-6;
+			for (size_t k = 3u; k < 6u; ++k)
+				a[k][k] += little;
+			if (!Solve<6u>(a))
+				return false;
+			is.turn.right += a[0][6];
+			is.turn.down += a[1][6];
+			is.turn.over += a[2][6];
+			is.way.x += a[3][6];
+			is.way.y += a[4][6];
+			is.way.z += a[5][6];
+			if (!(std::fabs(is.turn.right) < 1.0 && std::fabs(is.turn.down) < 1.0 && std::fabs(is.turn.over) < 1.0))
+				return false;
+			reach = (std::max)(close, close * (given ? 8.0 : 20.0) * std::pow(0.55, round));
+		}
+		is.turn.known = true;
+		is.way = is.way * (1.0 / nearest);
+		is.worth *= nearest * nearest / static_cast<double>((std::max)(is.agree, size_t{ 1u }));
+		return true;
+	}
+
+	void Learn(const Fit& is) noexcept
+	{
+		// What a point 1 to the right, down and ahead would have for a way, and what the way is
+		const Rotation by(is.turn);
+		const Way each[3] = { WayOf(by, { 1.0, 0.0, 0.0 }), WayOf(by, { 0.0, 1.0, 0.0 }), WayOf(by, { 0.0, 0.0, 1.0 }) };
+		const double rows[3][4] = { { each[0].x, each[1].x, each[2].x, is.way.x }, { each[0].y, each[1].y, each[2].y, is.way.y }, { each[0].z, each[1].z, each[2].z, is.way.z } };
+		many = many * kKept + 1.0;
+		worth += (is.worth - worth) / many;
+		for (auto& row : sums)
+			for (double& sum : row)
+				sum *= kKept;
+		for (size_t r = 0u; r < 3u; ++r)
+		{
+			double off[4];
+			for (size_t k = 0u; k < 4u; ++k)
+			{
+				off[k] = rows[r][k] - mean[r][k];
+				mean[r][k] += off[k] / many;
+			}
+			for (size_t i = 0u; i < 4u; ++i)
+				for (size_t k = i; k < 4u; ++k)
+					sums[i][k] += off[i] * off[k] * (1.0 - 1.0 / many);
+		}
+		std::array<std::array<double, 4u>, 3u> a{};
+		const double little = (sums[0][0] + sums[1][1] + sums[2][2]) * 1e-3 + 1e-9;
+		for (size_t i = 0u; i < 3u; ++i)
+		{
+			for (size_t k = i; k < 4u; ++k)
+				a[i][k] = sums[i][k];
+			a[i][i] += little;
+		}
+		bool good = false;
+		Way to;
+		if (Solve<3u>(a))
+		{
+			to = { a[0][3], a[1][3], a[2][3] };
+			// It has to say most of how the way changes, and that has to be more than what the motion is off by: a pixel, for as near as things are
+			const double said = to.x * sums[0][3] + to.y * sums[1][3] + to.z * sums[2][3];
+			good = to.z > 0.0 && std::hypot(to.x, to.y) < to.z && said > sums[3][3] * (known ? 0.4 : 0.7) && said / many * worth > (known ? 0.04 : 0.25);
+		}
+		// While the view rests it stays what it was
+		if (sums[0][0] + sums[1][1] + sums[2][2] < 2e-5)
+			return;
+		agreed = good ? (std::min)(agreed + 1, 40) : (std::max)(agreed - 1, 0);
+		known = known ? agreed > 0 : agreed >= 10;
+		if (good)
+			at = to;
+		share = (std::clamp)(share + (known ? 0.1 : -0.1), 0.0, 1.0);
+	}
+
+	std::array<std::array<double, 4u>, 4u> sums{};
+	double mean[3][4]{}, many = 0.0, worth = 0.0, share = 0.0;
+	Way at;
+	int agreed = 0;
 	bool known = false;
 };
 

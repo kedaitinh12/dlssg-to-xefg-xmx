@@ -5,6 +5,7 @@
 // Build: g++ -std=c++20 -O2 -I ../../src warp_test.cpp
 #include "warp/HostWarpPolicy.h"
 #include "warp/WarpPolicy.h"
+#include "orbit_scene.h"
 
 #include <algorithm>
 #include <bit>
@@ -1400,6 +1401,109 @@ int main(int argc, char**)
 			CHECK(within(other, 0.5, 1.35) && other.last > 0.98);
 			CHECK(away.since >= 0 && away.since < 500 && away.gone > 500 && away.last == 0.0);
 		}
+	}
+
+	// A camera that goes around the hero: from how the places move and how near they are it's found out what it goes around, also while the hero walks and
+	// with an interface over some of it. One that turns where it is goes around nothing. And the turn is right for both, whatever is near
+	{
+		const double focal = Focal(1080.0, 1.03);
+		std::mt19937 random(11);
+		std::normal_distribution<double> noise(0.0, 0.2);
+		struct Walked
+		{
+			int since = -1;
+			Way about;
+			double off = 0.0, without = 0.0; // of the turn, in parts of it, with and without it
+		};
+		const auto walk = [&](double distance, double speed, double unit) {
+			Orbit orbit;
+			Lens lens;
+			Walked is;
+			orbit_scene::V3 hero{ 0.0, 0.0, 0.0 };
+			double yaw = 0.0, pitch = 0.12;
+			for (int n = 0; n < 90; ++n)
+			{
+				const orbit_scene::V3 from = hero;
+				const double by = 0.021 * std::sin(n * 0.19) + 0.008 * std::sin(n * 0.06), down = 0.004 * std::sin(n * 0.13);
+				const orbit_scene::Camera before = orbit_scene::Behind(hero, yaw, pitch, distance);
+				yaw += by;
+				pitch += down;
+				hero = hero + orbit_scene::V3{ std::sin(yaw) * speed / 60.0, 0.0, std::cos(yaw) * speed / 60.0 };
+				const orbit_scene::Camera now = orbit_scene::Behind(hero, yaw, pitch, distance);
+				std::array<MotionSample, 576u> samples{};
+				std::array<float, 576u> nearness{};
+				for (int i = 0; i < 576; ++i)
+				{
+					const double x = ((i % 32) * 2 + 1) * 30.0 - 960.0, y = ((i / 32) * 2 + 1) * 30.0 - 540.0;
+					const orbit_scene::Seen seen = orbit_scene::Look(now, x / focal, y / focal, hero, distance > 0.0);
+					orbit_scene::V3 place = now.at + (now.ahead + now.right * (x / focal) + now.down * (y / focal)) * seen.far_;
+					if (seen.hero)
+						place = place - hero + from;
+					const orbit_scene::V3 was = orbit_scene::Of(before, place);
+					const bool interface_ = i / 32 >= 15 && i % 32 < 7;
+					samples[i] = { static_cast<float>(x), static_cast<float>(y), interface_ ? 0.0f : static_cast<float>(was.x * focal - x + noise(random)), interface_ ? 0.0f : static_cast<float>(was.y * focal - y + noise(random)) };
+					nearness[i] = seen.far_ < 1e8 ? static_cast<float>(1.0 / (seen.far_ * unit)) : 0.0f;
+				}
+				const Turn plain = lens.Observe(samples, 576u, 1080.0, 1.03), turn = orbit.Observe(samples, nearness, plain, focal, 1.0);
+				if (orbit.Known() && is.since < 0)
+					is.since = n;
+				// By the far away: a place endlessly far ahead
+				const orbit_scene::V3 far_ = orbit_scene::Of(before, before.at + now.ahead * 1e7);
+				const Place middle = Turned({ 0.0, 0.0 }, turn, focal), rough = Turned({ 0.0, 0.0 }, plain, focal);
+				if (const double moves = std::hypot(far_.x, far_.y) * focal; n >= 30 && moves > 6.0)
+				{
+					is.off = (std::max)(is.off, std::hypot(middle.x - far_.x * focal, middle.y - far_.y * focal) / moves);
+					is.without = (std::max)(is.without, std::hypot(rough.x - far_.x * focal, rough.y - far_.y * focal) / moves);
+				}
+			}
+			is.about = orbit.About();
+			return is;
+		};
+		for (const double unit : { 1.0, 100.0 }) // meters and centimeters
+			for (const double speed : { 0.0, 4.0 })
+			{
+				const Walked behind = walk(3.5, speed, unit), first = walk(0.0, speed, unit);
+				CHECK(behind.since >= 0 && behind.since < 30);
+				CHECK(std::fabs(behind.about.z / unit - 3.5) < 0.2 && std::fabs(behind.about.x / unit) < 0.2 && std::fabs(behind.about.y / unit) < 0.5);
+				CHECK(behind.off < 0.05);
+				CHECK(first.since < 0 && !first.about.Any() && first.off < 0.05);
+				if (argc > 1)
+					std::printf("around the hero, %.0f a meter, walks %.0f: since %d, %.2f %.2f %.2f ahead, turn off %.1f %% (without %.1f %%); first person: turn off %.1f %% (without %.1f %%)\n", unit, speed, behind.since,
+						behind.about.x / unit, behind.about.y / unit, behind.about.z / unit, behind.off * 100.0, behind.without * 100.0, first.off * 100.0, first.without * 100.0);
+			}
+		// A depth that nothing is known of changes nothing
+		std::array<MotionSample, 576u> samples{};
+		std::array<float, 576u> nothing{};
+		nothing.fill(-1.0f);
+		Orbit orbit;
+		const Turn given{ 0.01, 0.002, true };
+		const Turn same = orbit.Observe(samples, nothing, given, focal, 1.0);
+		CHECK(same.right == given.right && same.down == given.down && !orbit.Known());
+
+		// Where a frame between two pictures has a place, and where the newer one has it: right for every distance
+		const orbit_scene::Camera older = orbit_scene::Behind({}, 0.0, 0.0, 3.5), newer = orbit_scene::Behind({}, 0.04, 0.0, 3.5), frame = orbit_scene::Behind({}, 0.02, 0.0, 3.5), shown = orbit_scene::Behind({}, 0.05, 0.0, 3.5);
+		const Way about{ 0.0, 0.0, 3.5 };
+		const auto turnOf = [&](const orbit_scene::Camera& from, const orbit_scene::Camera& to) {
+			const orbit_scene::V3 at = orbit_scene::Of(to, to.at + from.ahead * 1e7);
+			return Turn{ std::atan(at.x), 0.0, true };
+		};
+		const Turn turn = turnOf(shown, frame), seen = turnOf(newer, older);
+		const OrbitConstants c = OrbitOf(ConstantsOf(1920u, 1080u, focal, turn, seen, 0.5, 1, 1), turn, seen, 0.5, about);
+		for (const double far_ : { 2.0, 3.5, 7.0, 50.0 })
+			for (const double x : { -700.0, 0.0, 700.0 })
+			{
+				const orbit_scene::V3 place = shown.at + (shown.ahead + shown.right * (x / focal) + shown.down * (200.0 / focal)) * far_;
+				const orbit_scene::V3 inFrame = orbit_scene::Of(frame, place), inNewer = orbit_scene::Of(newer, place), inOlder = orbit_scene::Of(older, place);
+				const Place a = Turned({ x, 200.0 }, turn, focal, { c.way[0], c.way[1], c.way[2] }, 1.0 / far_);
+				CHECK(std::hypot(a.x - inFrame.x * focal, a.y - inFrame.y * focal) < 0.1);
+				const double v[3] = { x, 200.0, focal };
+				double to[3]{};
+				for (int i = 0; i < 3; ++i)
+					to[i] = c.look[i][0] * v[0] + c.look[i][1] * v[1] + c.look[i][2] * v[2] + c.look[i][3] * focal / far_;
+				CHECK(std::hypot(to[0] / to[2] - inNewer.x, to[1] / to[2] - inNewer.y) * focal < 0.1);
+				const Place b = Turned({ inFrame.x * focal, inFrame.y * focal }, Back(ToOlder(seen, 0.5), 1.0), focal, { c.wayOlder[0], c.wayOlder[1], c.wayOlder[2] }, 1.0 / inFrame.z);
+				CHECK(std::hypot(b.x - inOlder.x * focal, b.y - inOlder.y * focal) < 0.1);
+			}
 	}
 
 	std::printf("warp_test: %d checks, %d failed\n", gChecks, gFailed);

@@ -27,7 +27,10 @@
 #include <thread>
 
 #include "XemfgHostWarpDraw.h"
+#include "XemfgHostWarpHold.h"
 #include "XemfgHostWarpKeep.h"
+#include "XemfgHostWarpNear.h"
+#include "XemfgHostWarpOrbit.h"
 #include "XemfgHostWarpRecall.h"
 #include "XemfgHostWarpTake.h"
 #include "XemfgWarpHold.h"
@@ -47,7 +50,7 @@ constexpr auto kFrom = D3D12_RESOURCE_STATE_COPY_SOURCE;
 constexpr auto kTo = D3D12_RESOURCE_STATE_COPY_DEST;
 constexpr uint32_t kGridX = 32u, kGridY = 18u, kPlaces = kGridX * kGridY;
 constexpr uint32_t kLists = 8u;
-constexpr uint32_t kCopyViews = 5u, kTakeViews = 9u + kCopyViews, kHoldViews = 5u, kDrawViews = 6u, kKeepViews = 3u;
+constexpr uint32_t kCopyViews = 5u, kNearViews = 3u, kTakeViews = 9u + kCopyViews + kNearViews, kHoldViews = 5u, kDrawViews = 6u, kKeepViews = 3u;
 constexpr uint32_t kListViews = 2u * kHoldViews + kDrawViews + kKeepViews;
 constexpr uint32_t kViews = Pairs::kKept * kTakeViews + kLists * kListViews;
 
@@ -152,6 +155,7 @@ public:
 	std::atomic<const char*> state{ nullptr };
 	std::atomic<double> begins{ -1.0 }; // Begins()
 	std::atomic<double> weaponEnds{ 0.0 }; // WeaponEnds()
+	std::atomic<double> orbitAhead{ 0.0 }; // OrbitAhead()
 	QueueWait wait; // its numbers are for any thread
 
 private:
@@ -166,6 +170,7 @@ private:
 		ComPtr<ID3D12Resource> motion, grid, places; // places: grid, for the processor
 		ComPtr<ID3D12Resource> picture;              // the pair's newer one, without the interface if the game gives that
 		bool bare = false;                           // it does
+		ComPtr<ID3D12Resource> deep;                 // how near its places are, only there once it's asked for
 	};
 
 	bool Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT f) noexcept;
@@ -175,6 +180,7 @@ private:
 	void Observe(const Pair& p, const Turn& turn) noexcept;
 	void Hold(ID3D12GraphicsCommandList* list, uint32_t views, Pair& p, bool learn) noexcept;
 	bool Remembers() noexcept;
+	bool Orbits() noexcept;
 	void Keep(ID3D12GraphicsCommandList* list, uint32_t views, const Pair& p) noexcept;
 	void Draw(ID3D12GraphicsCommandList* list, uint32_t views, ID3D12Resource* buffer, const Pair& p, const Pair* older, double share) noexcept;
 	D3D12_CPU_DESCRIPTOR_HANDLE Cpu(uint32_t view) const noexcept;
@@ -202,6 +208,9 @@ private:
 	ComPtr<ID3D12Resource> before; // the scene by direction
 	SeenBefore seen;
 	bool cantRemember = false;
+	ComPtr<ID3D12RootSignature> nearRoot, aroundRoot, orbitRoot; // and these
+	ComPtr<ID3D12PipelineState> nearPso, aroundPso, orbitPso;
+	bool cantOrbit = false;
 	std::array<Slot, kLists> slots;
 	std::array<Kept, Pairs::kKept> kept;
 	uint32_t viewSize = 0u, next = 0u, width = 0u, height = 0u, mapWidth = 0u, mapHeight = 0u, turns = 0u;
@@ -219,6 +228,9 @@ private:
 	Fade fade;
 	Figure figure;
 	Weapon weapon;
+	Orbit orbit;
+	double orbitBegin = 0.0; // where the picture begins, which its unit is
+	bool orbitTold = false;
 	Turn last;
 	Lens lens;
 	Rim rim;
@@ -303,6 +315,10 @@ void HostWarp::Attach(const void* handle, IDXGISwapChain* made, ID3D12CommandQue
 	begins.store(-1.0, std::memory_order_relaxed);
 	weapon = {};
 	weaponEnds.store(0.0, std::memory_order_relaxed);
+	orbit = {};
+	orbitBegin = 0.0;
+	orbitTold = false;
+	orbitAhead.store(0.0, std::memory_order_relaxed);
 	chain.store(three.Get(), std::memory_order_release);
 	Log::Info("frame_warp \"state\":\"attached\",\"queue\":\"{}\"", type == D3D12_COMMAND_LIST_TYPE_DIRECT ? "direct" : "compute");
 }
@@ -338,10 +354,10 @@ void HostWarp::Release() noexcept
 		s.through = 0u;
 	}
 	for (Kept& k : kept)
-		drop(k.motion, k.grid, k.places, k.picture);
-	drop(held[0], held[1], wide, shown, heap, takePso, holdPso, drawPso, takeRoot, holdRoot, drawRoot, before, keepPso, recallPso, keepRoot, recallRoot);
+		drop(k.motion, k.grid, k.places, k.picture, k.deep);
+	drop(held[0], held[1], wide, shown, heap, takePso, holdPso, drawPso, takeRoot, holdRoot, drawRoot, before, keepPso, recallPso, keepRoot, recallRoot, nearPso, aroundPso, orbitPso, nearRoot, aroundRoot, orbitRoot);
 	seen = {};
-	cantRemember = false;
+	cantRemember = cantOrbit = false;
 	fence.Reset();
 	device.Reset();
 	signalled = 0u;
@@ -512,13 +528,16 @@ bool HostWarp::Take(ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& 
 	begins.store(planes.begin, std::memory_order_relaxed);
 	const DepthViews depth = ViewsOfDepth(now.depth);
 	const bool measures = Plugin::options.hostWarpWeapon.load(std::memory_order_relaxed) && depth && planes.begin > 0.0;
-	if (measures)
+	const bool deep = Orbits() && depth && planes.begin > 0.0;
+	if (measures || deep)
 		pair->planes = planes;
+	pair->measures = measures;
+	pair->deep = deep;
 	const double ends = measures ? weapon.Limit() * planes.begin : 0.0;
 	weaponEnds.store(ends, std::memory_order_relaxed);
 	const Nearer nearer = depth ? NearerThan(ends > 0.0 ? ends : Plugin::options.hostWarpNear.load(std::memory_order_relaxed) / 100.0, planes, reversed) : Nearer{};
 	pair->nearby = nearer.scale != 0.0f;
-	const bool hasDepth = pair->nearby || measures;
+	const bool hasDepth = pair->nearby || measures || deep;
 	const auto see = [&](DXGI_FORMAT f, DXGI_FORMAT otherwise, uint32_t view) { View(hasDepth && f != DXGI_FORMAT_UNKNOWN ? now.depth.pResource : nullptr, f != DXGI_FORMAT_UNKNOWN ? f : otherwise, view); };
 	see(depth.number, DXGI_FORMAT_R32_FLOAT, views + 5u);
 	see(depth.bits, DXGI_FORMAT_R32_UINT, views + 6u);
@@ -558,6 +577,30 @@ bool HostWarp::Take(ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& 
 	list->CopyBufferRegion(k.places.Get(), 0u, k.grid.Get(), 0u, kPlaces * 2u * 4u * sizeof(float));
 	b[0] = Transition(k.grid.Get(), kFrom, kCommon);
 	list->ResourceBarrier(1u, b);
+
+	if (deep)
+	{
+		const uint32_t at = views + 9u + kCopyViews;
+		const Nearer near_ = NearnessOf(planes, reversed);
+		const struct
+		{
+			uint32_t size[2], depthBase[2], depthSize[2];
+			Nearer toNear;
+		} n{ { mapWidth, mapHeight }, { now.depth.base.x, now.depth.base.y }, { now.depth.size.x, now.depth.size.y }, near_ };
+		static_assert(sizeof(n) == 32u);
+		see(depth.number, DXGI_FORMAT_R32_FLOAT, at);
+		see(depth.bits, DXGI_FORMAT_R32_UINT, at + 1u);
+		device->CreateUnorderedAccessView(k.deep.Get(), nullptr, nullptr, Cpu(at + 2u));
+		b[0] = Transition(k.deep.Get(), kRead, kWrite);
+		list->ResourceBarrier(1u, b);
+		list->SetComputeRootSignature(nearRoot.Get());
+		list->SetPipelineState(nearPso.Get());
+		list->SetComputeRoot32BitConstants(0u, sizeof(n) / 4u, &n, 0u);
+		list->SetComputeRootDescriptorTable(1u, Gpu(at));
+		list->Dispatch((mapWidth + 7u) / 8u, (mapHeight + 7u) / 8u, 1u);
+		std::swap(b[0].Transition.StateBefore, b[0].Transition.StateAfter);
+		list->ResourceBarrier(1u, b);
+	}
 
 	// The picture, for what is past the edges of the frames around it: with nothing to turn, the shader that draws them only copies
 	k.bare = hasScene;
@@ -608,7 +651,7 @@ void HostWarp::Read(Pair& p) noexcept
 	std::array<MotionSample, kPlaces> samples{};
 	std::array<float, kPlaces> stands{};
 	std::array<Light, kPlaces> light{};
-	std::array<float, kPlaces> nearness{}, looks{}; // for Weapon
+	std::array<float, kPlaces> nearness{}, looks{}; // for Weapon and Orbit
 	uint32_t covered = 0u;
 	for (uint32_t i = 0u; i < kPlaces; ++i)
 	{
@@ -627,15 +670,32 @@ void HostWarp::Read(Pair& p) noexcept
 	k.places->Unmap(0u, &nothing);
 	if (p.sure && covered * 2u > kPlaces)
 		doubt = 600u; // an interface over more than half of the picture: a menu, or the picture without it has other colors
-	const Turn turn = p.before != 0 ? lens.Observe(samples, kPlaces, height, p.fov) : Turn{};
+	Turn turn = p.before != 0 ? lens.Observe(samples, kPlaces, height, p.fov) : Turn{};
+	if (p.deep && std::fabs(p.planes.begin - orbitBegin) > orbitBegin * 0.01)
+	{
+		orbit = {};
+		orbitBegin = p.planes.begin;
+	}
+	if (p.deep && p.before != 0)
+	{
+		turn = orbit.Observe(samples, nearness, turn, lens.Away(height), height / 1080.0);
+		if (orbit.Known() && !orbitTold)
+		{
+			orbitTold = true;
+			Log::Info("frame_warp \"orbit\":\"found\",\"right\":{:.3g},\"down\":{:.3g},\"ahead\":{:.3g}", orbit.About().x * orbitBegin, orbit.About().y * orbitBegin, orbit.About().z * orbitBegin);
+		}
+	}
+	const Way about = p.deep ? orbit.About() : Way{};
+	orbitAhead.store(about.z * orbitBegin, std::memory_order_relaxed);
 	const bool trusted = p.turn.known && camera.Trusted();
 	camera.Compare(p.turn, turn);
 	if (!trusted)
 		p.turn = turn;
 	Observe(p, p.turn);
-	rim.Observe(samples, light, p.turn, width, height, lens.Away(height));
-	figure.Learn(samples, stands.data(), p.turn, lens.Away(height));
-	if (p.planes.begin > 0.0)
+	const Way way = about.Any() ? WayOf(Rotation(p.turn), about) : Way{};
+	rim.Observe(samples, light, p.turn, width, height, lens.Away(height), nearness.data(), way);
+	figure.Learn(samples, stands.data(), p.turn, lens.Away(height), nearness.data(), way);
+	if (p.measures && !about.Any())
 		weapon.Observe(samples, nearness, looks.data(), p.turn, figure.Sway(), lens.Away(height));
 }
 
@@ -652,22 +712,32 @@ void HostWarp::Hold(ID3D12GraphicsCommandList* list, uint32_t at, Pair& p, bool 
 		std::array<uint32_t, 36u> cells;
 		Nearer nearer; // of a depth beside the motion, which is the standalone's way
 		float sway[2];
+		float around[4];
 	} c{ { mapWidth, mapHeight }, { static_cast<float>(width), static_cast<float>(height) }, {}, static_cast<float>(lens.Away(height)), learn ? 1u : 0u, fresh ? 1u : 0u, p.nearby ? 1u : 0u, figure.Packed(), {},
-		{ static_cast<float>(figure.Sway().x), static_cast<float>(figure.Sway().y) } };
-	static_assert(sizeof(Constants) == 208u);
+		{ static_cast<float>(figure.Sway().x), static_cast<float>(figure.Sway().y) }, {} };
+	static_assert(sizeof(Constants) == 224u);
 	Turning(learn ? p.turn : Turn{}, c.turn);
+	const Way about = p.deep ? orbit.About() : Way{};
+	const bool around = about.Any();
+	if (around)
+	{
+		const Way way = WayOf(Rotation(learn ? p.turn : Turn{}), about);
+		c.around[0] = static_cast<float>(way.x);
+		c.around[1] = static_cast<float>(way.y);
+		c.around[2] = static_cast<float>(way.z);
+	}
 	ID3D12Resource* const before = held[turns % 2u].Get();
 	ID3D12Resource* const now = held[++turns % 2u].Get();
 	device->CreateShaderResourceView(kept[pairs.Slot(p)].motion.Get(), nullptr, Cpu(at));
 	device->CreateShaderResourceView(before, nullptr, Cpu(at + 1u));
-	View(nullptr, DXGI_FORMAT_R32_FLOAT, at + 2u);
+	View(around ? kept[pairs.Slot(p)].deep.Get() : nullptr, around ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R32_FLOAT, at + 2u);
 	device->CreateUnorderedAccessView(now, nullptr, nullptr, Cpu(at + 3u));
 	device->CreateUnorderedAccessView(wide.Get(), nullptr, nullptr, Cpu(at + 4u));
 	D3D12_RESOURCE_BARRIER b[2] = { Transition(now, kRead, kWrite), Transition(wide.Get(), kRead, kWrite) };
 	list->ResourceBarrier(2u, b);
-	list->SetComputeRootSignature(holdRoot.Get());
-	list->SetPipelineState(holdPso.Get());
-	list->SetComputeRoot32BitConstants(0u, sizeof(c) / 4u, &c, 0u);
+	list->SetComputeRootSignature(around ? aroundRoot.Get() : holdRoot.Get());
+	list->SetPipelineState(around ? aroundPso.Get() : holdPso.Get());
+	list->SetComputeRoot32BitConstants(0u, around ? sizeof(c) / 4u : 52u, &c, 0u);
 	list->SetComputeRootDescriptorTable(1u, Gpu(at));
 	list->Dispatch((mapWidth + 7u) / 8u, (mapHeight + 7u) / 8u, 1u);
 	for (D3D12_RESOURCE_BARRIER& x : b)
@@ -708,6 +778,38 @@ bool HostWarp::Remembers() noexcept
 		return false;
 	}
 	Log::Info("frame_warp \"memory\":\"ready\",\"megabytes\":{}", (uint64_t{ SeenBefore::kSide } * SeenBefore::kSide * 8u) >> 20);
+	return true;
+}
+
+// Whether what the camera goes around is wanted, and there is room for it
+bool HostWarp::Orbits() noexcept
+{
+	if (!Plugin::options.hostWarpOrbit.load(std::memory_order_relaxed) || cantOrbit)
+		return false;
+	if (orbitPso)
+		return true;
+	HRESULT hr = xemfg_standalone::MakeRootSignature(device.Get(), 8u, 2u, 1u, nearRoot);
+	if (SUCCEEDED(hr)) hr = xemfg_standalone::MakeRootSignature(device.Get(), 56u, 3u, 2u, aroundRoot);
+	if (SUCCEEDED(hr)) hr = xemfg_standalone::MakeRootSignature(device.Get(), sizeof(OrbitConstants) / 4u, 5u, 1u, orbitRoot);
+	const auto pipeline = [&](const void* code, size_t bytes, ID3D12RootSignature* root, ComPtr<ID3D12PipelineState>& out) {
+		D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
+		p.pRootSignature = root;
+		p.CS = { code, bytes };
+		if (SUCCEEDED(hr)) hr = device->CreateComputePipelineState(&p, IID_PPV_ARGS(&out));
+	};
+	for (Kept& k : kept)
+		if (SUCCEEDED(hr))
+			hr = MakeResource(device.Get(), xemfg_standalone::TextureDesc(mapWidth, mapHeight, DXGI_FORMAT_R16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_NONE, kRead, k.deep);
+	pipeline(g_XemfgHostWarpNear, sizeof(g_XemfgHostWarpNear), nearRoot.Get(), nearPso);
+	pipeline(g_XemfgHostWarpHold, sizeof(g_XemfgHostWarpHold), aroundRoot.Get(), aroundPso);
+	pipeline(g_XemfgHostWarpOrbit, sizeof(g_XemfgHostWarpOrbit), orbitRoot.Get(), orbitPso);
+	if (FAILED(hr))
+	{
+		cantOrbit = true;
+		orbitPso.Reset();
+		Log::Warn("frame_warp \"orbit\":\"failed\",\"hr\":\"0x{:08X}\"", static_cast<uint32_t>(hr));
+		return false;
+	}
 	return true;
 }
 
@@ -764,7 +866,11 @@ void HostWarp::Draw(ID3D12GraphicsCommandList* list, uint32_t at, ID3D12Resource
 	c.rim[0] = static_cast<float>(rim.First());
 	c.rim[1] = static_cast<float>(rim.Second());
 	c.rim[2] = static_cast<float>(rim.Third());
-	const SeenBefore::Has before_ = before ? seen.Of(p.id, Back(ToNewer(p.turn, share), 1.0), width, height, focal, { c.beyond[0], c.beyond[1], c.beyond[2], c.beyond[3] }) : SeenBefore::Has{};
+	const Way about = p.deep && orbitPso ? orbit.About() : Way{};
+	const bool around = about.Any();
+	const OrbitConstants o = around ? OrbitOf(c, last, p.turn, share, about) : OrbitConstants{};
+	// What was seen by direction is somewhere else for a camera that has moved
+	const SeenBefore::Has before_ = before && !around ? seen.Of(p.id, Back(ToNewer(p.turn, share), 1.0), width, height, focal, { c.beyond[0], c.beyond[1], c.beyond[2], c.beyond[3] }) : SeenBefore::Has{};
 	const bool recalls = before_.to != 0;
 	RecallConstants r{ c, {} };
 	if (recalls)
@@ -785,12 +891,17 @@ void HostWarp::Draw(ID3D12GraphicsCommandList* list, uint32_t at, ID3D12Resource
 	Picture(older ? kept[pairs.Slot(*older)].picture.Get() : nullptr, at + 3u);
 	if (recalls)
 		device->CreateShaderResourceView(before.Get(), nullptr, Cpu(at + 4u));
-	device->CreateUnorderedAccessView(shown.Get(), nullptr, nullptr, Cpu(at + (recalls ? 5u : 4u)));
+	if (around)
+		device->CreateShaderResourceView(kept[pairs.Slot(p)].deep.Get(), nullptr, Cpu(at + 4u));
+	device->CreateUnorderedAccessView(shown.Get(), nullptr, nullptr, Cpu(at + (recalls || around ? 5u : 4u)));
 	D3D12_RESOURCE_BARRIER b[2] = { Transition(buffer, kCommon, kRead), {} };
 	list->ResourceBarrier(1u, b);
-	list->SetComputeRootSignature(recalls ? recallRoot.Get() : drawRoot.Get());
-	list->SetPipelineState(recalls ? recallPso.Get() : drawPso.Get());
-	list->SetComputeRoot32BitConstants(0u, (recalls ? sizeof(r) : sizeof(c)) / 4u, &r, 0u);
+	list->SetComputeRootSignature(around ? orbitRoot.Get() : recalls ? recallRoot.Get() : drawRoot.Get());
+	list->SetPipelineState(around ? orbitPso.Get() : recalls ? recallPso.Get() : drawPso.Get());
+	if (around)
+		list->SetComputeRoot32BitConstants(0u, sizeof(o) / 4u, &o, 0u);
+	else
+		list->SetComputeRoot32BitConstants(0u, (recalls ? sizeof(r) : sizeof(c)) / 4u, &r, 0u);
 	list->SetComputeRootDescriptorTable(1u, Gpu(at));
 	list->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
 	b[0] = Transition(buffer, kRead, kTo);
@@ -894,7 +1005,7 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 		const uint32_t views = Pairs::kKept * kTakeViews + next * kListViews;
 		if (learn)
 			Hold(s.list.Get(), views, *learn, true);
-		if (learn && remembers && seen.Wants(learn->id))
+		if (learn && remembers && !(learn->deep && orbit.Known()) && seen.Wants(learn->id))
 			Keep(s.list.Get(), views + 2u * kHoldViews + kDrawViews, *learn);
 		if (sure)
 			Hold(s.list.Get(), views + kHoldViews, *sure, false);
@@ -950,6 +1061,7 @@ void BeforePresent(From from, uint64_t place) noexcept { The().BeforePresent(fro
 const char* State() noexcept { return The().state.load(std::memory_order_acquire); }
 double Begins() noexcept { return The().begins.load(std::memory_order_relaxed); }
 double WeaponEnds() noexcept { return The().weaponEnds.load(std::memory_order_relaxed); }
+double OrbitAhead() noexcept { return The().orbitAhead.load(std::memory_order_relaxed); }
 double QueueWaitMs(bool oneInTen) noexcept { return oneInTen ? The().wait.Most() : The().wait.Usual(); }
 
 } // namespace xemfg_warp::host

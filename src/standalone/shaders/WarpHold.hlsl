@@ -22,6 +22,10 @@ cbuffer Constants : register(b0)
     uint4 cells[9]; // 32 x 18 places, two bits for each: 1 is held, 2 isn't, 3 is held sooner (src/warp/WarpPolicy.h, Figure)
     float2 nearer;  // Nearness()
     float2 sway;    // how what is held moves by itself (src/warp/WarpPolicy.h, Figure::Sway)
+#ifdef ORBITS
+    float3 around;  // of a camera that goes around the hero: Way there. Depth is HostWarpNear.hlsl's then
+    float unused;
+#endif
 };
 
 // How much of these three there is at a place
@@ -50,7 +54,11 @@ void main(uint2 id : SV_DispatchThreadID)
     if (learn != 0)
     {
         const float2 p = (float2(id) + 0.5) / float2(size) * picture - picture * 0.5;
+#ifdef ORBITS
+        const float2 way = Turned(p, turn, focal, around * Depth[id]) - p; // what is near turns less, and the hero not at all
+#else
         const float2 way = Turned(p, turn, focal) - p; // if it turned with the view
+#endif
         const float moves = length(way);
         if (moves > 1.5 && all(isfinite(m.xy)))
         {
