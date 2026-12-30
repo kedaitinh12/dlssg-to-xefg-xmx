@@ -80,16 +80,18 @@ struct PictureFlow
 		}
 		D3D12_ROOT_SIGNATURE_DESC d{ 4, p, 2, s, D3D12_ROOT_SIGNATURE_FLAG_NONE }; ComPtr<ID3DBlob> blob, says;
 		OK(D3D12SerializeRootSignature(&d, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &says)); OK(g->device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
+		bool wrong[kCount]{};
 		truth::InRows(static_cast<uint32_t>(kCount), [&](uint32_t i)
 		{
 			const D3D_SHADER_MACRO m[] = { { "HIGH", high ? "1" : "0" }, { i == 0 ? "PACK" : "REST", "1" }, {} }; ComPtr<ID3DBlob> code, error;
 			if (FAILED(D3DCompileFromFile(file, m, nullptr, kPasses[i].entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &error)))
 			{
-				std::printf("%s: %s\n", kPasses[i].entry, error ? static_cast<const char*>(error->GetBufferPointer()) : "?"); std::fflush(stdout); std::exit(1);
+				std::printf("%s: %s\n", kPasses[i].entry, error ? static_cast<const char*>(error->GetBufferPointer()) : "?"); std::fflush(stdout); wrong[i] = true; return;
 			}
 			ComPtr<ID3D12ShaderReflection> about; if (SUCCEEDED(D3DReflect(code->GetBufferPointer(), code->GetBufferSize(), IID_PPV_ARGS(&about)))) { D3D12_SHADER_DESC sd{}; about->GetDesc(&sd); slots[i] = sd.InstructionCount; }
 			D3D12_COMPUTE_PIPELINE_STATE_DESC c{}; c.pRootSignature = root.Get(); c.CS = { code->GetBufferPointer(), code->GetBufferSize() }; OK(g->device->CreateComputePipelineState(&c, IID_PPV_ARGS(&pso[i])));
 		});
+		for (const bool b : wrong) if (b) std::exit(1);
 		D3D12_DESCRIPTOR_HEAP_DESC hd{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8 * 2 + kSrvs + kUavs * UINT(kCount), D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE };
 		OK(g->device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap))); step = g->device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 	}

@@ -664,7 +664,7 @@ float2 MatchAndRefine8(Texture2D<float4> coarseSrc, float2 uv, uint mip, out flo
     return flow;
 }
 float2 MatchAndRefine(Texture2D<float4> coarseSrc,
-                     float2 uv,uint mip,out float uniqueness,bool allowIter2=false,bool hasCoarseDepth=false,float selfIZ=-1.0,bool occludedStraddle=false,bool fgStraddle=false,float preDepth=-1.0,float2 lkWindowShift=0.0,out float2 outCamBase=0.0)
+                     float2 uv,uint mip,out float uniqueness,bool allowIter2,bool hasCoarseDepth,float selfIZ,bool occludedStraddle,bool fgStraddle,float preDepth,float2 lkWindowShift,out float2 outCamBase)
 {
     uniqueness=0.0;outCamBase=0.0;
     if(FRAME_COUNT==0)return 0.0;
