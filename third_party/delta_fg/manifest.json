@@ -1346,12 +1346,12 @@
     },
     "DeltaHudBare": {
       "spv_file": "DeltaHudBare.spv",
-      "spv_sha256": "1eebd61cacaac2c9d00b0e41ed07046579c0f93f3ed075a84efcc8f8c5956991",
-      "bytes": 41936,
+      "spv_sha256": "cb5638530ec172a0ed769d9f26cc7670e25f9ade634796f6b168aeeb5df9d61d",
+      "bytes": 42348,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHudBare.comp",
-      "source_commit": "7a4ac1f",
+      "source_commit": "6bb4edb",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [
@@ -1433,12 +1433,12 @@
     },
     "DeltaHudTilesBare": {
       "spv_file": "DeltaHudTilesBare.spv",
-      "spv_sha256": "a98077faff280e59aad181c186830c8e8c9aa339a629ab5ce07389e09eb65bcf",
-      "bytes": 98588,
+      "spv_sha256": "cb78a939bffc968c58aa3816ae2570493fd1c51857b1416241fbe5db2abfe0c3",
+      "bytes": 101520,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHudTiles.comp",
-      "source_commit": "2de78a5",
+      "source_commit": "6bb4edb",
       "defines": [
         "BARE"
       ],
@@ -1527,12 +1527,12 @@
     },
     "DeltaHudTiles16Bare": {
       "spv_file": "DeltaHudTiles16Bare.spv",
-      "spv_sha256": "da48d5be41b15e03abc20099d439fa5fa50c1ac6c3e76e32ea3d61b82591b72c",
-      "bytes": 98600,
+      "spv_sha256": "e2c164e206daec05f5e69eabd9e36eaa4d5d5008e94c333a100c6365b668f6ac",
+      "bytes": 101532,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHudTiles.comp",
-      "source_commit": "2de78a5",
+      "source_commit": "6bb4edb",
       "defines": [
         "MODEL16",
         "BARE"
@@ -3037,12 +3037,12 @@
     },
     "DeltaHudDrawn": {
       "spv_file": "DeltaHudDrawn.spv",
-      "spv_sha256": "6d888dea570dd01781feabd0416efe81011ed1008e854a901893026f4c377c24",
-      "bytes": 60932,
+      "spv_sha256": "b5ee19a5dc604d91df4d7dcdeef66a6af43859355af116c16c1e778386c9a295",
+      "bytes": 93564,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHudDrawn.comp",
-      "source_commit": "7a4ac1f",
+      "source_commit": "6bb4edb",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [
@@ -3057,12 +3057,12 @@
     },
     "DeltaQuadsDrawn": {
       "spv_file": "DeltaQuadsDrawn.spv",
-      "spv_sha256": "7a2c8d5c9076bedf1e8bb13aca010cf374a2e79cfdc70870eb25f486a6d0d2cf",
-      "bytes": 172352,
+      "spv_sha256": "368c4eea7a462327f258dd2e1ed09a62091bf11629995c520a5980b164c01990",
+      "bytes": 182704,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaCompositionQuads.comp",
-      "source_commit": "7a4ac1f",
+      "source_commit": "6bb4edb",
       "defines": [
         "BARE",
         "DRAWN",
@@ -3092,12 +3092,12 @@
     },
     "DeltaQuadsMarks": {
       "spv_file": "DeltaQuadsMarks.spv",
-      "spv_sha256": "f108b0ce16ded5d6b85696bec43417d990751548fd43a809125109a3edbeefba",
-      "bytes": 109548,
+      "spv_sha256": "725edb2bea350f882dfd9933756525a817245d9f1f39f7cae6b6988710787560",
+      "bytes": 119996,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaCompositionQuads.comp",
-      "source_commit": "7a4ac1f",
+      "source_commit": "6bb4edb",
       "defines": [
         "BARE",
         "DRAWN",
@@ -3162,12 +3162,12 @@
     },
     "DeltaQuads16Drawn": {
       "spv_file": "DeltaQuads16Drawn.spv",
-      "spv_sha256": "b5d72b1950cff51c9db11589b7b42d4c3c163a5f47c6993784d5e94614e5950a",
-      "bytes": 172300,
+      "spv_sha256": "17adf9294c0a4084ee934a6c32d291e79f279c45430e4f657ae4b7aa0710e183",
+      "bytes": 182652,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaCompositionQuads.comp",
-      "source_commit": "7a4ac1f",
+      "source_commit": "6bb4edb",
       "defines": [
         "MODEL16",
         "BARE",
@@ -3198,12 +3198,12 @@
     },
     "DeltaQuads16Marks": {
       "spv_file": "DeltaQuads16Marks.spv",
-      "spv_sha256": "7537e21c6da8d0d20f758c6be0559fc233904337cb4b9eab870b45d34bf736c9",
-      "bytes": 109496,
+      "spv_sha256": "1828106a3fb1c14c83acf7a419806b8181c6c25b919ff2089671063c6ca0605f",
+      "bytes": 119944,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaCompositionQuads.comp",
-      "source_commit": "7a4ac1f",
+      "source_commit": "6bb4edb",
       "defines": [
         "MODEL16",
         "BARE",
@@ -3342,12 +3342,12 @@
     },
     "DeltaQuadsDrawnTurn": {
       "spv_file": "DeltaQuadsDrawnTurn.spv",
-      "spv_sha256": "28350510a35c8987c2cbb7301723c1389318a211506f4f57eeb2c52598dd84a0",
-      "bytes": 179692,
+      "spv_sha256": "4a3655b5e2fccbf0b50efbeb2f9505f443247012648a26188ba629c850213081",
+      "bytes": 190044,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaCompositionQuads.comp",
-      "source_commit": "7a4ac1f",
+      "source_commit": "6bb4edb",
       "defines": [
         "TURNS",
         "BARE",
@@ -3378,12 +3378,12 @@
     },
     "DeltaQuadsMarksTurn": {
       "spv_file": "DeltaQuadsMarksTurn.spv",
-      "spv_sha256": "33d7b79afda33552db115f475ed472356a3de66b99fffb56def38b42433bf213",
-      "bytes": 116888,
+      "spv_sha256": "24543476e0161077aac890b41421a7491bb8016b57fd60077f24cc93191fdaef",
+      "bytes": 127336,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaCompositionQuads.comp",
-      "source_commit": "7a4ac1f",
+      "source_commit": "6bb4edb",
       "defines": [
         "TURNS",
         "BARE",
@@ -3450,12 +3450,12 @@
     },
     "DeltaQuads16DrawnTurn": {
       "spv_file": "DeltaQuads16DrawnTurn.spv",
-      "spv_sha256": "8d14bf011e17fb8744e7b15babba469a3683b1921a96cc79498290c9b8951ef9",
-      "bytes": 179600,
+      "spv_sha256": "4fa009caad44a0a58fd20081297b2139df503c66a8bd84c77bde4f20e41886d4",
+      "bytes": 189952,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaCompositionQuads.comp",
-      "source_commit": "7a4ac1f",
+      "source_commit": "6bb4edb",
       "defines": [
         "TURNS",
         "MODEL16",
@@ -3487,12 +3487,12 @@
     },
     "DeltaQuads16MarksTurn": {
       "spv_file": "DeltaQuads16MarksTurn.spv",
-      "spv_sha256": "5b494180580aa751116c1b2b7a0ce6396f3e32bc4ed787b2729076d1a91709de",
-      "bytes": 116796,
+      "spv_sha256": "e08bcbf287f9010a86a5488f8c461b86e916cf21b963a32294258a30e8ed226a",
+      "bytes": 127244,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaCompositionQuads.comp",
-      "source_commit": "7a4ac1f",
+      "source_commit": "6bb4edb",
       "defines": [
         "TURNS",
         "MODEL16",
