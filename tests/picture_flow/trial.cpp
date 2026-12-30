@@ -182,6 +182,17 @@ int main(int argc, char** argv)
 		{ "curve.2look9", { { "CURVE", "0.2" } }, [](S& s) { s.lookLevels = 9; } },
 		{ "curve.2look9camera", { { "CURVE", "0.2" } }, [](S& s) { s.lookLevels = 9; s.cameraCandidate = true; } },
 		{ "look9camera", {}, [](S& s) { s.lookLevels = 9; s.cameraCandidate = true; } },
+		{ "knee.0005", {}, [](S& s) { s.confidenceKnee = 0.0005f; } },
+		{ "fuse0", { { "FUSE0", "1" } }, [](S&) {} },
+		{ "kernel0", { { "KERNEL0", "1" } }, [](S&) {} },
+		{ "guard.6", { { "GUARD", "0.6" }, { "GUARD_NOISE", "0.03" } }, [](S&) {} },
+		{ "guard.8", { { "GUARD", "0.8" }, { "GUARD_NOISE", "0.03" } }, [](S&) {} },
+		{ "guard.6n", { { "GUARD", "0.6" }, { "GUARD_NOISE", "0.1" } }, [](S&) {} },
+		{ "allow.25", { { "ALLOW", "0.25" } }, [](S&) {} },
+		{ "allow.5", { { "ALLOW", "0.5" } }, [](S&) {} },
+		{ "knee.guard.6", { { "GUARD", "0.6" }, { "GUARD_NOISE", "0.03" } }, [](S& s) { s.confidenceKnee = 0.001f; } },
+		{ "knee.guard.look", { { "GUARD", "0.6" }, { "GUARD_NOISE", "0.03" } }, [](S& s) { s.confidenceKnee = 0.001f; s.lookLevels = 2; } },
+		{ "allow.guard", { { "ALLOW", "0.25" }, { "GUARD", "0.6" }, { "GUARD_NOISE", "0.03" } }, [](S&) {} },
 		{ "still0", {}, [](S& s) { s.stillFrames = 0; } },
 		{ "knee.001", {}, [](S& s) { s.confidenceKnee = 0.001f; } },
 		{ "lambda.01", {}, [](S& s) { s.lambda = 0.01f; } },
@@ -249,9 +260,10 @@ int main(int argc, char** argv)
 		for (size_t k = 0; k < N; ++k) std::printf("MS|%s|%s|%.1f\n", name.c_str(), ways[k]->name.c_str(), ms[k] / frames);
 		up->Unmap(0, nullptr);
 	};
-	const auto Natural = [&](const char* name, Scene s, bool with, int frames = 12)
+	const auto Natural = [&](const char* name, Scene s, bool with, int frames = 12, double grain = 0.0)
 	{
 		const auto picture = [&, s](double t) {
+			const uint32_t moment = uint32_t(std::lround(t * 2.0)) * 7919u; const double much = t == std::floor(t) ? grain : 0.0;
 			std::vector<uint32_t> out = with ? Picture(s, std::floor(t + 0.5), true, true) : std::vector<uint32_t>(size_t(s.W) * s.H);
 			truth::InRows(uint32_t(s.H), [&](uint32_t y) { for (int x = 0; x < s.W; ++x) {
 				float ui[3]; if (with && s.Interface(x, int(y), t, ui) > 0.0f) continue;
@@ -260,6 +272,7 @@ int main(int argc, char** argv)
 					u = f * std::atan2(d[0], d[2]); v = f * std::atan2(d[1], std::sqrt(d[0] * d[0] + d[2] * d[2])); }
 				float c[3]; const double by = s.H / 720.0; u /= by; v /= by;
 				for (int i = 0; i < 3; ++i) { double sum = 0.0, part = 0.42; for (double size = 160.0, k = 0.0; size > 2.0; size *= 0.5, ++k, part *= 0.72) sum += part * (noise(u / size, v / size, uint32_t(k) * 3u + (k < 3 ? uint32_t(i) : 0u) + (own ? 77u : 0u)) - 0.5); c[i] = s.light * float(std::clamp(0.45 + sum + (own ? 0.1 : 0.0), 0.0, 1.0)); }
+				if (much > 0.0) for (int i = 0; i < 3; ++i) { uint32_t h = (uint32_t(x) * 374761393u + y * 668265263u + moment + uint32_t(i) * 2246822519u); h = (h ^ (h >> 13)) * 1274126177u; h ^= h >> 16; c[i] = std::clamp(c[i] + float(much * ((h & 0xFFFFu) / 65535.0 - 0.5)), 0.0f, 1.0f); }
 				out[size_t(y) * s.W + x] = Pack(c, true); } });
 			return out; };
 		const auto of = [&](double t, double x, double y, float* m) -> const char* {
@@ -283,5 +296,7 @@ int main(int argc, char** argv)
 	b = a; b.turn[1] = -2.0 * 3.14159265 / 180.0; b.disc[0] = 6; b.disc[1] = 0; Natural("turn 2 degrees", b, false);
 	b = a; b.light = 0.15f; Natural("dark, pan 12", b, false);
 	b = a; b.pan[0] = 1.3; b.pan[1] = 0.4; b.disc[0] = -0.7; b.disc[1] = 0.2; Natural("pan 1.3", b, false);
+	Natural("grain, pan 12", a, false, 12, 12.0 / 255.0);
+	b = a; b.light = 0.15f; b.pan[0] = b.pan[1] = 0; b.disc[0] = -9; b.disc[1] = 3; Natural("dark grain, still", b, false, 12, 8.0 / 255.0);
 	return 0;
 }

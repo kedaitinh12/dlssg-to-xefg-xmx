@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ways: ["base picture curve.5 curve.2 look2 look9", "cap.06 cap.03 camera curve.2look9 curve.2look9camera look9camera", "still0 knee.001 lambda.01 nofill smooth0"]
+        ways: ["base picture knee.001 knee.0005 fuse0", "kernel0 guard.6 guard.8 guard.6n allow.25", "allow.5 knee.guard.6 knee.guard.look allow.guard look2"]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5

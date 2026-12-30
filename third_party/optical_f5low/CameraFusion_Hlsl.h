@@ -97,7 +97,17 @@ float2 CameraFuse(int2 p,float2 motion,float structure,float vectorEvidence,bool
     if(cameraReady) {
         float cameraCost=CameraPhotoCost(p,camera,w,cur);
         float ambiguity=max(ambiguous,conflict);
-        float allowance=(48.0/255.0)*ambiguity*my.w;
+        float seen=48.0/255.0;
+#ifdef ALLOW
+        {
+            float middle=0.0,all=0.0,contrast=0.0;
+            [unroll]for(int k=0;k<16;++k){middle+=w[k]*cur[k];all+=w[k];}
+            middle/=all;
+            [unroll]for(int k=0;k<16;++k)contrast+=w[k]*abs(cur[k]-middle);
+            seen=min(seen,0.03+ALLOW*16.0*contrast/all);
+        }
+#endif
+        float allowance=seen*ambiguity*my.w;
         // A photometrically confirmed independent regional motion (e.g. smoke)
         // must not be overwritten by a merely plausible stationary camera.
         if(confirmedRegion)allowance=min(allowance,0.5*regionalAllowance);
