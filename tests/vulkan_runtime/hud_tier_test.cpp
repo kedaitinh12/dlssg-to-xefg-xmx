@@ -1429,7 +1429,7 @@ int main()
 		CHECK(!GoesByHudless(CleanerUiBy::Alpha) && !GoesByHudless(CleanerUiBy::AlphaLooking)); // XeFG doesn't get that one
 		// The menu and the log say each of them in words of its own, and all but the two that are XeFG's or the picture's that it's on by itself
 		CHECK(std::string_view(CleanerUiOnText(CleanerUiBy::Itself)) == "on");
-		for (int a = 0; a <= static_cast<int>(CleanerUiBy::AlphaTurnedDown); ++a)
+		for (int a = 0; a <= static_cast<int>(CleanerUiBy::HudlessHeld); ++a)
 		{
 			const std::string_view text = CleanerUiOnText(static_cast<CleanerUiBy>(a)), name = CleanerUiByName(static_cast<CleanerUiBy>(a));
 			CHECK(((a >= static_cast<int>(CleanerUiBy::HudlessHasHud) && a <= static_cast<int>(CleanerUiBy::HudlessWrong)) || a == static_cast<int>(CleanerUiBy::AlphaTurnedDown)) ==

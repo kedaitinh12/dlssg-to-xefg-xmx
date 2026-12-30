@@ -1127,13 +1127,15 @@ void TestHudBareWatchColors()
 		HudColorsLink link;
 		uint32_t counts[VulkanPolicy::kHudBareCounts]{};
 		uint32_t waited = 0u; // pairs until it was used
+		uint32_t pair = 0u;   // the number of it, where it's known
 		void Run(uint32_t pairs, uint32_t moved, uint32_t differ, int32_t along = 0, uint32_t late = 0u, bool matched = false)
 		{
 			for (uint32_t i = 0; i < pairs; ++i)
 			{
+				if (pair) ++pair;
 				if (matched) link.MatchedPair();
 				if (watch.Use() || watch.Look()) { counts[0] += differ; counts[1] += 1u; counts[2] += moved; counts[3] += uint32_t(along); counts[10] += late; }
-				if (watch.Pair(counts, kTiles, link.Now() == State::Matched)) link.Judged(watch);
+				if (watch.Pair(counts, kTiles, link.Now() == State::Matched, link.Alone(), pair)) link.Judged(watch);
 				waited = watch.Use() ? waited : waited + 1u;
 			}
 		}
@@ -1153,13 +1155,64 @@ void TestHudBareWatchColors()
 		CHECK(g.watch.Use() && g.watch.Known() && g.watch.By() == Is::HudlessMatched && HudTier::GoesByHudless(g.watch.By()) && !g.link.Failed());
 		g.Run(3000u, 6000u, 300u, 0, 0u, true);
 		CHECK(g.watch.Use() && g.link.Now() == State::Matched && g.link.Judges(g.watch.By()));
-		// Something else changes the colors now: it's turned down, and then the game's own is looked at again
-		g.Run(40u, 6000u, 5800u, 0, 0u, true);
-		CHECK(!g.watch.Use() && g.link.Now() == State::Refused);
+		// Something else changes the colors now: it isn't used, but as they were right what was learnt isn't thrown away at once (v23.1, 896d02c)
+		g.Run(40u, 6000u, 3600u, 0, 0u, true);
+		CHECK(!g.watch.Use() && g.link.Now() == State::Matched && g.link.Rests() && !g.link.Another());
+		// Only after a while, and then the game's own is looked at again
+		uint32_t kept = 0u;
+		for (; kept < 10000u && g.link.Now() == State::Matched; ++kept)
+			g.Run(1u, 6000u, 3600u, 0, 0u, true);
+		CHECK(!g.watch.Use() && g.link.Now() == State::Refused && !g.link.Rests() && kept > HudColorsLink::kTrusted * 8u && kept < HudColorsLink::kTrusted * 80u);
 		g.link.Stopped(true);
 		CHECK(g.link.Now() == State::Own && g.link.Failed());
-		g.Run(60u, 6000u, 300u);
+		g.Run(120u, 6000u, 300u); // the next look can be 64 pairs after the last one
 		CHECK(!g.watch.Matched() && g.watch.Use() && g.watch.Known() && g.watch.By() == Is::Hudless && !g.link.Failed());
+	}
+	{
+		// A menu over a scene with learnt colors: nothing is as in the picture, for longer than anything else would be forgiven. It's back within two
+		// seconds of 60 pairs, without having to learn anything again
+		Game g;
+		g.Run(9u, 6000u, 5800u);
+		g.Run(100u, 6000u, 300u, 0, 0u, true);
+		CHECK(g.watch.Use() && g.link.Now() == State::Matched && !g.link.Rests());
+		g.Run(20000u, 6000u, 5900u, 0, 0u, true);
+		CHECK(!g.watch.Use() && g.link.Now() == State::Matched && g.link.Rests() && g.link.Another());
+		g.waited = 0u;
+		g.Run(200u, 6000u, 300u, 0, 0u, true);
+		CHECK(g.watch.Use() && g.watch.By() == Is::HudlessMatched && g.waited <= 120u && !g.link.Rests() && !g.link.Another());
+		// One that turned out to be right in nothing yet isn't kept so
+		Game once;
+		once.Run(9u, 6000u, 5800u);
+		once.Run(60u, 6000u, 5900u, 0, 0u, true);
+		CHECK(once.link.Now() == State::Refused);
+	}
+	{
+		// The same where it's the only way: the picture stays the one that it goes by, and its passes clean the first pair after the menu
+		for (const bool matched : { false, true })
+		{
+			Game g;
+			g.pair = 1u;
+			g.link.SetAlone(true);
+			if (matched) g.Run(9u, 6000u, 5800u);
+			g.Run(100u, 6000u, 300u, 0, 0u, matched);
+			const auto by = matched ? Is::HudlessMatched : Is::Hudless;
+			CHECK(g.watch.Use() && g.watch.Known() && g.watch.By() == by && !g.watch.Holds());
+			g.waited = 0u;
+			g.Run(3000u, 6000u, 5900u, 0, 0u, matched);
+			CHECK(g.watch.Holds() && g.watch.Use() && g.watch.Known() && g.watch.By() == Is::HudlessHeld && g.link.Now() == (matched ? State::Matched : State::Asked));
+			CHECK(!HudTier::GoesByHudless(g.watch.By()) && HudTier::KnowsHudless(g.watch.By()));
+			g.Run(20u, 6000u, 300u, 0, 0u, matched);
+			CHECK(g.waited == 0u && !g.watch.Holds() && g.watch.By() == by && g.link.Now() == (matched ? State::Matched : State::Own) && !g.link.Rests());
+			// But not for ever: then it's another picture after all, and is looked at anew
+			g.Run(4200u, 6000u, 5900u, 0, 0u, matched);
+			CHECK(!g.watch.Holds() && !g.watch.Use());
+		}
+		// A menu over a scene that stands still says nothing, and a picture that isn't known yet isn't held
+		Game g;
+		g.pair = 1u;
+		g.link.SetAlone(true);
+		g.Run(60u, 6000u, 5900u);
+		CHECK(!g.watch.Holds() && !g.watch.Known() && g.link.Now() == State::Asked);
 	}
 	{
 		// With the learnt colors a part of the scene goes along, which they are wrong about. That isn't fine, but it isn't left for good

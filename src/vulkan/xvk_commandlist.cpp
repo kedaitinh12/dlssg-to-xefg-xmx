@@ -2206,7 +2206,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         hud_.bareCurrent ^= 1u;
         hud_.barePair = uiPair;
     }
-    device_->NoteSharpHud(sharp, cleanerUi, hud_.byImage ? HudTier::GoesByHudless(hud_.by) : hud_.remembered, hud_.by, byQuads || ownInterface,
+    device_->NoteSharpHud(sharp, cleanerUi, hud_.byImage ? HudTier::KnowsHudless(hud_.by) : hud_.remembered, hud_.by, byQuads || ownInterface,
                           sharpReason, cleanerUiReason, nothing);
     if (useColMap) {
         colTracker_.OnColumnsConsumed();

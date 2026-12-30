@@ -372,6 +372,7 @@ namespace OpticalD3d12Policy
 	// (after TunedMap::BareWatch of xefg-FakeMichau-tuned-by-Valarck, GPL-3.0; tests/vulkan_runtime/optical_d3d12_test.cpp)
 	// One whose colors something changed afterwards, as ReShade's effects or RenoDX do, differs in most of what moves. That change is learnt then
 	// (HudlessColors.h) and the picture comes with it: that one is looked at from the start, and isn't used until it's known to be right
+	// Another screen over the scene, as a menu, differs in all of it, and says nothing of a picture that is known to be of use (its commit 896d02c)
 	class HudBareWatch
 	{
 	public:
@@ -404,7 +405,7 @@ namespace OpticalD3d12Policy
 				last_ = Counts{ counts[0], counts[1], counts[2], counts[3], counts[10], counts[11] };
 			starts_ = false;
 			const Counts now{ counts[0], counts[1], counts[2], counts[3], counts[10], counts[11] };
-			const bool used = use_, knew = known_, same = same_;
+			const bool used = use_, knew = known_, same = same_, held = holds_;
 			refused_ = false;
 			if (matched != matched_)
 			{
@@ -413,8 +414,8 @@ namespace OpticalD3d12Policy
 				settles_ = matched || use_;
 				if (settles_ || alone)
 					left_ = 0u;
-				use_ = known_ = lacks_ = differs_ = same_ = false;
-				bad_ = good_ = calm_ = 0u;
+				use_ = known_ = lacks_ = differs_ = same_ = holds_ = false;
+				bad_ = good_ = calm_ = held_ = 0u;
 				strays_ = 0;
 			}
 			if (!settles_ && !use_ && !look_) // what has come since then is from before it was looked at
@@ -447,7 +448,7 @@ namespace OpticalD3d12Policy
 			}
 			look_ = !use_ && !lacks_ && (left_ == 0u || --left_ == 0u);
 			refusals_ = refused_ ? refusals_ + 1u : use_ ? 0u : refusals_;
-			return use_ != used || known_ != knew || same_ != same || refused_;
+			return use_ != used || known_ != knew || same_ != same || holds_ != held || refused_;
 		}
 
 		// The pictures come from somewhere else now, and the pairs on their way were still with the others
@@ -462,6 +463,9 @@ namespace OpticalD3d12Policy
 		bool Known() const noexcept { return known_; } // that it's of use
 		bool Lacks() const noexcept { return lacks_; } // a part of the scene
 		bool Same() const noexcept { return same_; }   // as the frame, and nothing goes by it until it isn't: no interface now, or it has it too
+		// It's known to be of use, but nothing is alike now: another screen is over the scene. The passes clean nothing in such a pair, and go on with
+		// the first one that is alike again
+		bool Holds() const noexcept { return holds_; }
 		bool Refused() const noexcept { return refused_; } // looked at just now, and it isn't of use
 		uint32_t Refusals() const noexcept { return refusals_; } // how often since it was the last time
 		bool Matched() const noexcept { return matched_; } // it's the one with the learnt colors
@@ -475,6 +479,8 @@ namespace OpticalD3d12Policy
 		HudTier::CleanerUiBy By() const noexcept
 		{
 			using Is = HudTier::CleanerUiBy;
+			if (holds_)
+				return Is::HudlessHeld;
 			if (use_ && known_)
 				return matched_ ? Is::HudlessMatched : Is::Hudless;
 			if (same_)
@@ -496,6 +502,7 @@ namespace OpticalD3d12Policy
 		static constexpr uint32_t kEnough = 8u, kOld = 512u, kRestarted = 4096u; // pairs. With more than the last the counts are another buffer's
 		static constexpr uint32_t kMostShare = 35u, kCalm = 4u, kLong = 16u, kFirstWait = 32u, kMostLooks = 64u, kMostWait = 1024u, kSettled = 1024u;
 		static constexpr uint32_t kAlong = 9u; // a tile that goes along counts as this many that don't
+		static constexpr uint32_t kHeld = 4096u; // pairs under another screen until the picture is looked at anew all the same
 
 		void Judge(const Counts& now, uint32_t pairs, uint32_t moved, uint32_t tiles) noexcept
 		{
@@ -514,18 +521,26 @@ namespace OpticalD3d12Policy
 			// Nothing alike: a loading screen or a menu, which says nothing of the picture later on, or other colors. It isn't left out for long
 			const bool another = share_ >= 90u && late_ <= 10u && early_ <= 10u;
 			same_ = alone_ && !differ && !known_ && !lacks_;
+			const bool fits = share_ <= kMostShare && (known_ || differ) && !withScene; // once it has had an interface, none now is fine
+			// Where there's no other way to clean, what is known of the picture isn't thrown away for another screen, or closing a menu would take as
+			// long as the first time
+			const bool heldBefore = holds_;
+			held_ = alone_ && known_ && use_ && another && !withScene ? held_ + pairs : 0u;
+			holds_ = held_ != 0u && held_ <= kHeld;
 			if (lacks_)
 			{
 				use_ = known_ = false;
 				refused_ = true;
 			}
+			else if (holds_ || (heldBefore && !fits)) // or that has just gone, in the middle of what was counted
+				bad_ = 0u;
 			else if (same_) // and right in all that moved, which leaves little to find out
 			{
 				use_ = true;
 				bad_ = 0u;
 				calm_ = calm_ > kCalm - 1u ? calm_ : kCalm - 1u;
 			}
-			else if (share_ <= kMostShare && (known_ || differ) && !withScene) // once it has had an interface, none now is fine
+			else if (fits)
 			{
 				// Where the scene doesn't go far nothing tells whether all of it is there: then it's fine after a while
 				calm_ += strays_ <= 0 ? 1u : 0u;
@@ -556,7 +571,7 @@ namespace OpticalD3d12Policy
 			}
 			else
 			{
-				if (!another)
+				if (!another && !matched_)
 					Longer();
 				else if (wait_ < kMostLooks)
 					wait_ = wait_ * 2u < kMostLooks ? wait_ * 2u : kMostLooks;
@@ -570,10 +585,10 @@ namespace OpticalD3d12Policy
 		static constexpr int32_t Within(int32_t v, int32_t least, int32_t most) noexcept { return v < least ? least : v > most ? most : v; }
 
 		Counts last_{};
-		bool use_ = true, look_ = false, known_ = false, lacks_ = false, refused_ = false, matched_ = false, differs_ = false, same_ = false, alone_ = false;
+		bool use_ = true, look_ = false, known_ = false, lacks_ = false, refused_ = false, matched_ = false, differs_ = false, same_ = false, alone_ = false, holds_ = false;
 		bool settles_ = false; // the picture has been another one for a moment
 		bool starts_ = false;  // and what has been counted by now is of the one before
-		uint32_t share_ = 0u, late_ = 0u, early_ = 0u, along_ = 0u, bad_ = 0u, good_ = 0u, wait_ = kFirstWait, left_ = 0u, calm_ = 0u;
+		uint32_t share_ = 0u, late_ = 0u, early_ = 0u, along_ = 0u, bad_ = 0u, good_ = 0u, wait_ = kFirstWait, left_ = 0u, calm_ = 0u, held_ = 0u;
 		uint32_t refusals_ = 0u, retry_ = 0u, pair_ = 0u;
 		int32_t strays_ = 0;
 	};
@@ -586,18 +601,39 @@ namespace OpticalD3d12Policy
 		// The picture is the game's own. It has been asked for with the shown one's colors. It comes with them. It isn't right with them either
 		enum class State : uint8_t { Own = 0, Asked, Matched, Refused };
 		static constexpr uint32_t kUnseen = 8u; // that many times nothing differs: with the learnt colors it may have the interface in it
+		// How many times more the picture with the learnt colors may turn out not to be right before they are thrown away. It starts at this once it has
+		// been right, and another screen over the scene, as a menu, doesn't count
+		static constexpr uint32_t kTrusted = 64u;
+		static constexpr uint32_t kAnother = 90u; // of what moves, what differs, in %: another screen, as in HudBareWatch
 
 		State Now() const noexcept { return state_.load(std::memory_order_acquire); }
 		// After each HudBareWatch::Pair that returned true
 		void Judged(const HudBareWatch& watch) noexcept
 		{
-			if (watch.Refused() && (watch.Matched() ? watch.Share() != 0u || watch.Refusals() >= kUnseen : watch.Differs()))
-				state_.store(watch.Matched() ? State::Refused : State::Asked, std::memory_order_release);
+			another_.store(watch.Share() >= kAnother, std::memory_order_release);
+			// The colors may have changed as well while nothing is alike, as when an effect is turned on
+			if ((watch.Refused() || (watch.Holds() && !watch.Matched())) &&
+				(watch.Matched() ? watch.Share() != 0u || watch.Refusals() >= kUnseen : watch.Differs()))
+			{
+				if (!watch.Matched())
+					state_.store(State::Asked, std::memory_order_release);
+				else if (!LookAgain(watch.Share() >= kAnother))
+					state_.store(State::Refused, std::memory_order_release);
+			}
 			else if (watch.Use() && !watch.Matched())
 				Change(State::Asked, State::Own); // it's right as it is, as after a loading screen
+			if (watch.Matched() && watch.Known())
+				trust_.store(watch.Holds() ? kTrusted - 1u : kTrusted, std::memory_order_release);
 			if (watch.Use())
 				failed_.store(false, std::memory_order_release);
 		}
+		// The learnt colors have been right, and aren't now: a menu is over the scene, or they have changed
+		bool Rests() const noexcept
+		{
+			const uint32_t trust = trust_.load(std::memory_order_acquire);
+			return trust != 0u && trust < kTrusted;
+		}
+		bool Another() const noexcept { return another_.load(std::memory_order_acquire); } // another screen is over the scene
 
 		// Both pictures of a pair have the learnt colors: from now on it's these that are looked at
 		void MatchedPair() noexcept
@@ -613,6 +649,7 @@ namespace OpticalD3d12Policy
 				failed_.store(true, std::memory_order_release);
 				waits_.store(true, std::memory_order_release);
 			}
+			trust_.store(0u, std::memory_order_release);
 			state_.store(State::Own, std::memory_order_release);
 		}
 		void TryAgain() noexcept { waits_.store(false, std::memory_order_release); }
@@ -627,6 +664,8 @@ namespace OpticalD3d12Policy
 			state_.store(State::Own, std::memory_order_release);
 			failed_.store(false, std::memory_order_release);
 			waits_.store(false, std::memory_order_release);
+			trust_.store(0u, std::memory_order_release);
+			another_.store(false, std::memory_order_release);
 		}
 		// Whether it's for Cleaner UI to say if the picture is of use, and not for whoever counts how many pixels differ, which with other colors
 		// are most of them. by: what the watch says of it
@@ -639,9 +678,22 @@ namespace OpticalD3d12Policy
 
 	private:
 		bool Change(State from, State to) noexcept { return state_.compare_exchange_strong(from, to, std::memory_order_acq_rel); }
+		// Whether the picture with the learnt colors stays and is looked at once more, though it isn't right now
+		bool LookAgain(bool another) noexcept
+		{
+			uint32_t trust = trust_.load(std::memory_order_acquire), left = 0u;
+			do
+			{
+				if (trust == 0u)
+					return false;
+				left = another ? (trust < kTrusted ? trust : kTrusted - 1u) : trust - 1u;
+			} while (!trust_.compare_exchange_weak(trust, left, std::memory_order_acq_rel));
+			return true;
+		}
 
 		std::atomic<State> state_{ State::Own };
-		std::atomic<bool> failed_{ false }, waits_{ false }, alone_{ false };
+		std::atomic<bool> failed_{ false }, waits_{ false }, alone_{ false }, another_{ false };
+		std::atomic<uint32_t> trust_{ 0u };
 	};
 
 	// Both real frames of a pair need such a picture. When one alone has it, because the option has just been turned on or the game left a frame out,
