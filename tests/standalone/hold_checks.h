@@ -275,6 +275,38 @@ inline void Run()
 		std::to_string(took) + " ms, " + (gaveUp ? "gave up, " : "didn't give up, ") + say(loose, after));
 	xemfg_hold::Detach(&chain);
 
+	// One that is only slow: the picture before the last but one is through while the last but one is waited for. That is no reason to go on, and
+	// counts as waited for in vain too
+	xemfg_hold::Attach(&chain, &chain, bench.queue.Get(), nullptr, nullptr);
+	xemfg_hold::Want(true);
+	play(1.0, 2.0, 6);
+	const uint64_t slow = number;
+	double lasted = 0.0;
+	for (int i = 0; i < 4; ++i)
+	{
+		bench.queue->Wait(gate.Get(), ++number);
+		bench.queue->Signal(drawn.Get(), number);
+		if (i < 3)
+		{
+			seen->Present(0u, 0u);
+			continue;
+		}
+		gate->Signal(slow + 1u); // so that the swap chain takes it
+		std::thread later([&] {
+			Until(Ms() + 40.0);
+			gate->Signal(slow + 2u);
+		});
+		const double from = Ms();
+		seen->Present(0u, 0u);
+		lasted = Ms() - from;
+		later.join();
+	}
+	const bool gone = xemfg_hold::Why() != nullptr;
+	gate->Signal(number);
+	xemfg_hold::Want(false);
+	xemfg_hold::Detach(&chain);
+	Check("Low latency: an older picture that is through late isn't taken for the one before", gone && lasted > 90.0, std::to_string(lasted) + " ms, " + (gone ? "gave up" : "didn't give up"));
+
 	// A game that sleeps by itself, with each of the three. They're asked every half second, which is 25 pictures here
 	const auto update = +[] {
 		AntiLag* volatile const driver = &gRadeon;

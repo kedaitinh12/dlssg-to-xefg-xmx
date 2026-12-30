@@ -53,6 +53,13 @@ struct BarrierSkipper
 		unknown = true;
 	}
 
+	// Nothing was recorded since the last emitted barrier, which waits for all before it: another one has nothing left to wait for. Two come one after
+	// another where a kernel launch or a pass of the mod's takes the place of several of XeFG's passes (Valarck82/Delta-FG, v24)
+	bool Settled() const noexcept
+	{
+		return on && !unknown && !pending && used.empty();
+	}
+
 	// A deferrable barrier is requested. Returns true if it can be deferred.
 	bool Defer() noexcept
 	{

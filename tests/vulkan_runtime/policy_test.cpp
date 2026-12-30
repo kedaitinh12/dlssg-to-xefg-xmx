@@ -10479,6 +10479,14 @@ int main()
 		}
 		// 4l. C1b (FakeMichau / Delta-FG build 31): batched OutputReal capture + mid-pair MFG sequence guard
 		{
+			using VulkanPolicy::FirstOutputWaits;
+			// The first generated frame's own texture isn't made where the frame goes straight into the game's picture
+			CHECK(FirstOutputWaits(2u, 1u, false, false) && FirstOutputWaits(3u, 1u, false, true)); // that is decided further down
+			CHECK(FirstOutputWaits(3u, 2u, false, true) && FirstOutputWaits(3u, 3u, false, true)); // it was: none for the others' calls either
+			CHECK(!FirstOutputWaits(3u, 2u, false, false)); // it wasn't: they give XeFG the list with it in
+			CHECK(!FirstOutputWaits(1u, 1u, false, false)); // 2x has decided already
+			CHECK(!FirstOutputWaits(3u, 1u, true, false) && !FirstOutputWaits(3u, 2u, true, true)); // the Vulkan bridge writes to all of them
+
 			using VulkanPolicy::ShouldBatchOutputRealWithCapture;
 			using VulkanPolicy::ShouldInterruptMfgPair;
 			// Batching OutputReal into CaptureRealFrame's FlushCaptureCopies
