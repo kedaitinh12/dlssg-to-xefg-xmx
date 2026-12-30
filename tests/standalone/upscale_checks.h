@@ -734,6 +734,37 @@ void Run()
 	Messages(bench);
 }
 
+// XeSS asks for at least a third of the output each way. The standalone's "a third each way" rounds to the nearest pixel, which is a little under it in a
+// window whose width isn't a multiple of three: 853 for 2560, where a third is 853.33. What Intel's dll says to that, and that it makes the picture
+void ThirdForXess(Bench& bench, const Which& which)
+{
+	using namespace xemfg_standalone;
+	const HMODULE dll = LoadLibraryW((which.folder + L"libxess.dll").c_str());
+	const auto create = reinterpret_cast<int32_t (*)(ID3D12Device*, xess::Handle*)>(reinterpret_cast<void*>(dll ? GetProcAddress(dll, "xessD3D12CreateContext") : nullptr));
+	const auto destroy = reinterpret_cast<int32_t (*)(xess::Handle)>(reinterpret_cast<void*>(dll ? GetProcAddress(dll, "xessDestroyContext") : nullptr));
+	const auto sizes = reinterpret_cast<int32_t (*)(xess::Handle, const xess::Size*, int32_t, xess::Size*, xess::Size*, xess::Size*)>(
+		reinterpret_cast<void*>(dll ? GetProcAddress(dll, "xessGetOptimalInputResolution") : nullptr));
+	xess::Handle context = nullptr;
+	if (!create || !destroy || !sizes || create(bench.device.Get(), &context) < 0)
+	{
+		Check("XeSS: it says which sizes it takes", false);
+		return;
+	}
+	for (const xess::Size output : { xess::Size{ 2560u, 1440u }, xess::Size{ 1366u, 768u }, xess::Size{ 1600u, 900u }, xess::Size{ 1024u, 576u }, xess::Size{ 1920u, 1080u } })
+	{
+		xess::Size best{}, least{}, most{};
+		const int32_t r = sizes(context, &output, xess::UltraPerformance, &best, &least, &most);
+		std::printf("   XeSS, %u x %u at a third: gave %d, best %u x %u, from %u x %u to %u x %u\n", output.x, output.y, r, best.x, best.y, least.x, least.y, most.x, most.y);
+	}
+	destroy(context);
+	for (const auto& [w, h, ow, oh] : { std::array{ 341u, 192u, 1024u, 576u }, std::array{ 342u, 192u, 1024u, 576u }, std::array{ 853u, 480u, 2560u, 1440u } })
+	{
+		const Result r = Upscaled(bench, w, h, ow, oh, ow > 2000u ? 3 : 40, 0.0, 1.0, which);
+		const std::string name = "XeSS: " + std::to_string(w) + " x " + std::to_string(h) + " to " + std::to_string(ow) + " x " + std::to_string(oh);
+		Check(name.c_str(), r.ran && r.name.rfind("XeSS", 0) == 0, r.name + ", " + Say(r) + (r.name.rfind("XeSS", 0) == 0 ? "" : ", " + gInstead));
+	}
+}
+
 // XeSS or FSR, by the dlls in that folder
 void Other(const std::string& name, const wchar_t* folder, xemfg_standalone::Sr sr)
 {
@@ -770,6 +801,8 @@ void Other(const std::string& name, const wchar_t* folder, xemfg_standalone::Sr 
 	const Result changing = Upscaled(bench, 192u, 108u, 384u, 216u, 40, 0.0, 1.0, which, true);
 	Check((name + ": the size changes while it runs, without making it again").c_str(), changing.ran && changing.upscaled > changing.plain + 1.0 && changing.made <= 2,
 		Say(changing) + ", made " + std::to_string(changing.made) + " times");
+	if (xess)
+		ThirdForXess(bench, which);
 	Messages(bench);
 }
 } // namespace upscale_checks
