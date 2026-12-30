@@ -1237,6 +1237,12 @@ void LatencyChecks(HWND window, LookGame11& game, const std::wstring& hostLog, c
 // The file with the measurements, against the record of the same frames and the game's own clock
 void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 {
+	{
+		std::ofstream out((folder + L"played.csv").c_str()); // the clock that a picture's time is compared with, to look at if one is off
+		out << "back_ms,x\n" << std::fixed;
+		for (const Played& p : gPlayed)
+			out << p.back << ',' << p.x << '\n';
+	}
 	WIN32_FIND_DATAW found{};
 	const HANDLE find = FindFirstFileW((folder + kMeasured).c_str(), &found);
 	if (find != INVALID_HANDLE_VALUE)
@@ -1379,6 +1385,25 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 	}
 }
 
+// What a run wrote, under that run's name: the next one writes over it, and CI puts the files of all folders into one
+void Keep(const wchar_t* api)
+{
+	const std::wstring to = Folder() + api + (sizeof(void*) == 8u ? L"_64_" : L"_32_");
+	const bool outside = std::wcscmp(api, L"outside") == 0;
+	const std::wstring from = outside ? Folder() + L"outside\\" : Folder();
+	std::vector<std::wstring> files{ L"record.csv", L"played.csv", L"motion.csv", L"jitter.csv", L"host.log", outside ? L"XeMFG-Outside.log" : L"XeMFG-Standalone.log" };
+	WIN32_FIND_DATAW found{};
+	if (const HANDLE find = FindFirstFileW((from + kMeasured).c_str(), &found); find != INVALID_HANDLE_VALUE)
+	{
+		files.push_back(found.cFileName);
+		FindClose(find);
+	}
+	for (const std::wstring& f : files)
+		if (CopyFileW((from + f).c_str(), (to + f).c_str(), FALSE) && outside) // or it would take the place of this folder's own
+			for (int i = 0; i < 50 && !DeleteFileW((from + f).c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND; ++i)
+				Sleep(100); // its host may still be at its last lines
+}
+
 // The same program with another game. There is one host to a process, so this has its own
 int Another(const wchar_t* api, double seconds, const wchar_t* name = nullptr)
 {
@@ -1415,6 +1440,7 @@ int Another(const wchar_t* api, double seconds, const wchar_t* name = nullptr)
 			const std::string text = Text(Folder() + log);
 			std::printf("exit code %lu, the end of %ls:\n%s\n", code, log, text.substr(text.size() > 6000u ? text.find('\n', text.size() - 6000u) + 1u : 0u).c_str());
 		}
+	Keep(api);
 	return code > 100u ? 1 : static_cast<int>(code);
 }
 
@@ -1506,6 +1532,7 @@ int main(int argc, char** argv)
 	set(L"OutsideGpuPriority", outside ? L"1" : L"0");
 	const std::wstring motion = folder + L"motion.csv";
 	DeleteFileW(motion.c_str());
+	DeleteFileW((folder + L"played.csv").c_str());
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_MOTION", scene || unity || within || overlaid ? motion.c_str() : nullptr);
 	// The host leaves this game's vectors out and has a camera instead, which goes with the wall: the bar is what moves by itself (src/standalone/Movers.h)
 	const bool camera = api == "d3d12camera";

@@ -3068,6 +3068,14 @@ namespace VulkanPolicy
 		return { true, "ok" };
 	}
 
+	// Of a pair with several generated frames the first may go straight into the game's picture. That is only decided once the others' textures are
+	// there, so its own waits until then, and isn't made at all where it does: 15 MB at 1440p, 33 MB at 4K, twice that in half floats
+	// (Valarck82/Delta-FG, v24). pairIsDirect: what was decided for this pair at its first frame. The Vulkan bridge writes to all of them
+	constexpr bool FirstOutputWaits(uint32_t frameCount, uint32_t frameIndex, bool useVulkanWmma, bool pairIsDirect) noexcept
+	{
+		return frameCount > 1u && !useVulkanWmma && (frameIndex == 1u || pairIsDirect);
+	}
+
 	// C1b (FakeMichau / Delta-FG build 31 "Optimize MFG copies"):
 	// Batch DLSSG.OutputReal copy into CaptureRealFrame's FlushCaptureCopies on frameIndex == 1
 	// when no separate CaptureList is provided so backbuffer transitions to COPY_SOURCE once.
