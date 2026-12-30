@@ -36,6 +36,9 @@ public:
 	// Frame index (1 .. count) of count, into frame (UNORDERED_ACCESS). 1 comes first and takes the inputs. share: how far between the two
 	// pictures the frame is, more than 0 and less than 1. 0: index of count + 1 even steps
 	virtual bool Make(ID3D12GraphicsCommandList* list, const GeneratorInputs& in, ID3D12Resource* frame, uint32_t index, uint32_t count, float share) = 0;
+	// The same for frame index and frame count + 1 - index, of even steps, in one pass (PartnerOf in PacerPolicy.h). mirrored: the latter's. False: it failed, as Make()
+	virtual bool MakePair(ID3D12GraphicsCommandList*, const GeneratorInputs&, ID3D12Resource* /*frame*/, ID3D12Resource* /*mirrored*/, uint32_t /*index*/, uint32_t /*count*/) { return false; }
+	virtual bool MakesPairs() const noexcept { return false; } // it has MakePair()
 	// Null: it can make a frame for any share. Else why it only makes even steps. After Create(), and it can be another one later
 	virtual const char* OnlyEvenSteps() noexcept = 0;
 	// It finds the motion in the pictures by itself, and doesn't look at motion, depth and hudless

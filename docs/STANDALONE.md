@@ -70,6 +70,11 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   it, without a network, so it runs on every graphics card and needs no `libxess_fg.dll`. It searches once for all frames of a pair, and where the scene
   is cut it shows the nearer picture instead of a blend. Things that move in front of others have rougher edges than with XeFG, and `FindInterface` does
   nothing for it. It also takes over by itself where XeFG doesn't start or fails eight times in a row; the menu says so then, and the log says why.
+- `FrayxelPairs` (in the menu: **Two frames at once (lossless)**) is for Frayxel with three frames for a picture or more. Two frames that lie opposite each
+  other, as a quarter of the way and three quarters, are made in one pass, which reads the two pictures once. They are the same frames to the last
+  bit. On the processor (WARP, 1280 x 720) the two take 4 to 7 % less time than one after the other; no graphics card has measured it yet. The first
+  frame is what everything waits for, and is there later when it is made with another one, so with 1, as it is at first, only the frames behind it are
+  paired: from 5x on. 2 pairs all of them, from 3x on. 0 never does.
 - `TargetFps` (in the menu: **How many**) shows frames at a rate of its own instead of a multiple of the game's: 1 is the display's rate, any
   other number is taken as it is, for example 144 from a game that runs between 50 and 70. The frames are made for exactly the moments they
   are shown at, so they stay even while the game's rate goes up and down. Up to five are made for a picture. Compared with a multiple it costs

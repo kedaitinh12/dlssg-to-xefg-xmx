@@ -1477,6 +1477,8 @@ int main(int argc, char** argv)
 	set(L"SsgiNormals", api == "d3d11scene" || api == "d3d12scene" ? L"2" : L"0"); // 2: whatever engine it is
 	set(L"FrameWarp", looking ? L"1" : L"0");
 	set(L"TargetFps", std::to_wstring(steady ? kSteadyFps : 0));
+	set(L"Multiplier", never ? L"4" : L"2"); // Frayxel's frames in pairs
+	set(L"FrayxelPairs", never ? L"2" : L"1");
 	// This game is slow itself on a software renderer, under ten pictures a second, and has its frames all the same but where that is what is tested
 	set(L"LeastFps", slowly ? L"60" : L"0");
 	set(L"SuperResolution", taa ? L"1" : L"0");
@@ -2103,6 +2105,9 @@ int main(int argc, char** argv)
 		const std::string said = Text(hostLog);
 		Check("Frayxel makes the frames where XeFG can't", Count(said, "XeFG makes the frames") == (fails ? 1u : 0u) && Count(said, "XeFG can't make the frames here, Frayxel does") == 1u &&
 			Count(said, "host: off for this session") == 0u);
+		if (never)
+			Check("Frayxel makes the first and the last of three frames in one pass", Count(said, "Frayxel makes 3 frames in 2 passes") == 1u && generated * 5 > pictures * 12,
+				std::to_string(generated) + " frames for " + std::to_string(pictures) + " pictures");
 		return finish();
 	}
 

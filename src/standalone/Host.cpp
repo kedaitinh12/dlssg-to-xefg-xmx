@@ -44,6 +44,7 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "XemfgTake.h"
@@ -158,6 +159,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.limitAtStart = number(L"LimitAtStart", s.limitAtStart) != 0;
 	s.mendEdges = number(L"MendEdges", s.mendEdges) != 0;
 	s.madeBy = static_cast<MadeBy>((std::max)(number(L"Generator", 0), 0));
+	s.frayxelPairs = static_cast<uint32_t>((std::max)(number(L"FrayxelPairs", static_cast<int>(s.frayxelPairs)), 0));
 	s.lowLatency = number(L"LowLatency", s.lowLatency) != 0;
 	s.antiLagNotice = number(L"AntiLagNotice", s.antiLagNotice) != 0;
 	s.upscale = number(L"Upscale", s.upscale) != 0;
@@ -209,7 +211,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 	};
 	return number(L"Measurements", s.measure) && number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) && number(L"LeastFps", static_cast<int>(s.leastFps)) &&
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
-		number(L"EvenPictures", s.evenPictures) && number(L"EaseOff", s.easeOff) && number(L"LimitAtStart", s.limitAtStart) && number(L"CopyAhead", s.copyAhead) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) &&
+		number(L"EvenPictures", s.evenPictures) && number(L"EaseOff", s.easeOff) && number(L"LimitAtStart", s.limitAtStart) && number(L"CopyAhead", s.copyAhead) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) && number(L"FrayxelPairs", static_cast<int>(s.frayxelPairs)) &&
 		number(L"LowLatency", s.lowLatency) && number(L"AntiLagNotice", s.antiLagNotice) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
 		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"FindMovers", s.findMovers) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) &&
 		number(L"SrSharpness", s.srSharpness) && number(L"SrTrails", s.srTrails) && number(L"SrSteady", s.srSteady) && number(L"SharperTextures", s.sharperTextures) &&
@@ -348,6 +350,7 @@ private:
 		ComPtr<ID3D12CommandAllocator> allocators[kMaxMultiplier];
 		Frame list[kMaxMultiplier]; // in the order they're shown. The picture itself can only be the last
 		uint32_t frames = 0u;       // of them. 0: this picture falls between two frames
+		uint64_t done[kMaxMultiplier - 1u]{}; // of the work fence: when each of made is there. Two that are made together come at once
 		uint64_t first = 0u;        // of the work fence: the first list, with everything that is needed to go on
 		uint64_t last = 0u;         // of the work fence: the last list. Its allocators can't be used again before
 		bool steady = false;        // the frames have their times
@@ -1429,12 +1432,12 @@ private:
 		g.frames = 0u;
 		if (!steady)
 			for (uint32_t i = 0u; between && i < made; ++i)
-				g.list[g.frames++] = { g.made[i].Get(), static_cast<double>(i + 1u) / static_cast<double>(multiplier), 0, g.first + i };
+				g.list[g.frames++] = { g.made[i].Get(), static_cast<double>(i + 1u) / static_cast<double>(multiplier), 0, g.done[i] };
 		else
 			for (uint32_t i = 0u; between && i < plan.count; ++i)
 				if (plan.frames[i].share < 1.0)
 				{
-					g.list[g.frames] = { g.made[g.frames].Get(), plan.frames[i].share, plan.frames[i].due, g.first + g.frames };
+					g.list[g.frames] = { g.made[g.frames].Get(), plan.frames[i].share, plan.frames[i].due, g.done[g.frames] };
 					++g.frames;
 				}
 		if (!steady || (plan.count != 0u && (!between || plan.frames[plan.count - 1u].share >= 1.0)))
@@ -1580,26 +1583,39 @@ private:
 			in.verticalFov = scene.verticalFov;
 		}
 
-		// Each frame has a list of its own, so the first can be shown while the others are made
+		// Each frame has a list of its own, so the first can be shown while the others are made. Two that are made in one pass share one
+		const uint32_t steps = steady ? count : multiplier - 1u, pairs = generator->MakesPairs() && !steady && count == steps ? Settings().frayxelPairs : 0u;
+		uint32_t last = count; // the list that ends the picture
+		while (last > 1u && PartnerOf(count + 1u - last, count, pairs) == last)
+			--last;
+		uint32_t passes = 0u;
 		for (uint32_t i = 1u; i <= count; ++i)
+			passes += PartnerOf(count + 1u - i, count, pairs) != i;
+		if (passes != count && !std::exchange(saidPairs, true))
+			Say("info", "host: %s makes %u frames in %u passes", generator->Name(), count, passes);
+		for (uint32_t i = 1u; i <= last; ++i)
 		{
+			const uint32_t other = PartnerOf(i, count, pairs);
+			if (i * 2u > count + 1u && PartnerOf(count + 1u - i, count, pairs) == i)
+				continue; // it was made with an earlier one
 			if (i > 1u && !Begin(g, i - 1u))
 			{
 				Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "a command list");
 				return false;
 			}
 			ID3D12Resource* frame = g.made[i - 1u].Get();
-			b = Transition(frame, kCommon, kWrite);
-			workList->ResourceBarrier(1, &b);
-			const uint32_t steps = steady ? count : multiplier - 1u;
-			const bool ok = generator->Make(workList.Get(), in, frame, i, steps, wanted[i - 1u]);
-			if (ok && known && !first && !alone)
-				Mend(g, i, wanted[i - 1u] > 0.0f ? wanted[i - 1u] : static_cast<float>(i) / static_cast<float>(steps + 1u), !vectors);
-			if (edgesOn && (i == count || !ok))
+			D3D12_RESOURCE_BARRIER f[2] = { Transition(frame, kCommon, kWrite), other ? Transition(g.made[other - 1u].Get(), kCommon, kWrite) : D3D12_RESOURCE_BARRIER{} };
+			workList->ResourceBarrier(other ? 2u : 1u, f);
+			const bool ok = other ? generator->MakePair(workList.Get(), in, frame, g.made[other - 1u].Get(), i, steps) : generator->Make(workList.Get(), in, frame, i, steps, wanted[i - 1u]);
+			for (const uint32_t m : { i, other })
+				if (ok && known && !first && !alone && m != 0u)
+					Mend(g, m, wanted[m - 1u] > 0.0f ? wanted[m - 1u] : static_cast<float>(m) / static_cast<float>(steps + 1u), !vectors);
+			if (edgesOn && (i == last || !ok))
 				edges.Keep(workList.Get(), g.picture.Get());
-			b = Transition(frame, kWrite, kCommon);
-			workList->ResourceBarrier(1, &b);
-			if (i == count || !ok)
+			for (auto& back : f)
+				std::swap(back.Transition.StateBefore, back.Transition.StateAfter);
+			workList->ResourceBarrier(other ? 2u : 1u, f);
+			if (i == last || !ok)
 			{
 				b = Transition(g.picture.Get(), kRead, kCommon);
 				workList->ResourceBarrier(1, &b);
@@ -1613,6 +1629,9 @@ private:
 			}
 			workList->Close();
 			const uint64_t done = ExecuteWork();
+			g.done[i - 1u] = done;
+			if (other)
+				g.done[other - 1u] = done;
 			if (i == 1u)
 			{
 				g.first = done;
@@ -1632,7 +1651,7 @@ private:
 				return false;
 			}
 			failures = 0u;
-			made = i;
+			made += other ? 2u : 1u;
 		}
 		if (!valid)
 			made = 0u;
@@ -2332,7 +2351,7 @@ private:
 
 	Warp warp;
 	Edges edges;
-	bool edgesOn = false, edgesFailed = false;
+	bool edgesOn = false, edgesFailed = false, saidPairs = false;
 	bool warpFailed = false;
 	bool wasInFront = true;
 	Hitch hitch;
