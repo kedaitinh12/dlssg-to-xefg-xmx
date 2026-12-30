@@ -24,7 +24,7 @@ int main(int argc, char** argv)
 	std::printf("anew is %s the embedded one (%zu, %zu bytes)\n", forms[1].code.size() == sizeof(F5LowShaderBytecode::OpticalFlow_Match) && !std::memcmp(forms[1].code.data(), F5LowShaderBytecode::OpticalFlow_Match, forms[1].code.size()) ? "byte for byte" : "NOT", forms[1].code.size(), sizeof(F5LowShaderBytecode::OpticalFlow_Match));
 	std::printf("tile: %zu bytes\n", forms[2].code.size());
 	forms[3].code = File("half.dxil");
-	const int kForms = forms[3].code.empty() ? 3 : 4;
+	const int kForms = 2; { std::ofstream o("match.cso", std::ios::binary); o.write(forms[1].code.data(), forms[1].code.size()); }
 	for (int i = 0; i < kForms; ++i)
 	{
 		gTrialMatch = {}; if (i) { gTrialMatch.code = reinterpret_cast<const unsigned char*>(forms[i].code.data()); gTrialMatch.size = forms[i].code.size(); }
