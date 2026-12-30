@@ -2,6 +2,7 @@
 #include "OpticalFlow_Dx12.h"
 
 #include "F5LowShaderBytecode.h"
+F5LowShaderBytecode::Shader gTrialMatch{}; // trial
 
 #include <algorithm>
 #include <cmath>
@@ -31,6 +32,8 @@ constexpr DXGI_FORMAT kFbFormat = DXGI_FORMAT_R16_FLOAT;   // the round-trip err
 const F5LowShaderBytecode::Shader* Compile(const char* entry, std::string* error, const char* group = "OpticalFlow",
                                            const char* lumaMode = "")
 {
+    if (gTrialMatch.code != nullptr && strcmp(entry, "Match") == 0)
+        return &gTrialMatch;
     const auto* shader = F5LowShaderBytecode::Find(group, entry, lumaMode);
 
     if (shader == nullptr)

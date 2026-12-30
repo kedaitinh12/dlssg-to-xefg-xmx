@@ -12,6 +12,11 @@
 namespace OpticalFlowHlsl
 {
 inline constexpr const char* kSource = R"HLSL(
+#ifdef F5_HALF
+#define REAL float16_t
+#else
+#define REAL float
+#endif
 cbuffer P : register(b0)
 {
     uint2 size;      // the size of what is written
@@ -206,6 +211,53 @@ float Cost(int2 p, int2 d, float w[16], float cur[16], float weightTotal)
 
     return s * 16.0 / total;
 }
+
+#ifdef F5_TILE
+// What Cost() reads around p + centre for the eight offsets beside it: 9 x 9 pixels, four of them with each read, where Cost() by
+// itself would read sixteen for every offset and most of them more than once. The sampler repeats the picture's edge as Cost()'s clamp does.
+void ReadAround(int2 at, out REAL around[81])
+{
+    [unroll] for (int clear = 0; clear < 81; ++clear)
+        around[clear] = (REAL) 0.0;
+    [unroll] for (int j = 0; j < 9; j += 2)
+        [unroll] for (int i = 0; i < 9; i += 2)
+        {
+            // Between the four pixels, so that rounding can't lead to others
+            const float4 four = PrevLuma.Gather(Linear, float2(at + int2(i - 3, j - 3)) / float2(size));
+            around[j * 9 + i] = (REAL) four.w;
+            if (i < 8)
+                around[j * 9 + i + 1] = (REAL) four.z;
+            if (j < 8)
+                around[j * 9 + i + 9] = (REAL) four.x;
+            if (i < 8 && j < 8)
+                around[j * 9 + i + 10] = (REAL) four.y;
+        }
+}
+
+// Cost() of centre + (dx, dy) out of them
+float CostAround(int dx, int dy, REAL w[16], REAL cur[16], REAL weightTotal, REAL around[81])
+{
+    REAL diff[16];
+    REAL mean = (REAL) 0.0; const REAL total = weightTotal;
+
+    [unroll] for (int j = 0; j < 4; ++j)
+        [unroll] for (int i = 0; i < 4; ++i)
+        {
+            REAL c = cur[j * 4 + i];
+            REAL r = around[(2 * j + 1 + dy) * 9 + 2 * i + 1 + dx];
+            diff[j * 4 + i] = c - r;
+            mean += w[j * 4 + i] * (c - r);
+        }
+
+    mean /= total;
+    REAL s = (REAL) 0.0;
+
+    [unroll] for (int k = 0; k < 16; ++k)
+        s += w[k] * abs(diff[k] - mean);
+
+    return (float) (s * (REAL) 16.0 / total);
+}
+#endif
 
 float ZeroCost(int2 p, float w[16], float cur[16], float weightTotal)
 {
@@ -511,11 +563,21 @@ void Match(uint3 id : SV_DispatchThreadID)
     int2 bestD = centre;
 
     if(radius==1) {
+#ifdef F5_TILE
+    REAL around[81];
+    ReadAround(p + centre, around);
+    REAL w_[16], cur_[16]; const REAL weightTotal_ = (REAL) weightTotal;
+    [unroll] for (int other = 0; other < 16; ++other) { w_[other] = (REAL) w[other]; cur_[other] = (REAL) cur[other]; }
+#endif
     [unroll] for (int dy = -1; dy <= 1; ++dy)
         [unroll] for (int dx = -1; dx <= 1; ++dx)
         {
             int2 d = centre + int2(dx, dy);
+#ifdef F5_TILE
+            float cost = (dx == 0 && dy == 0) ? start : all(d == 0) ? zeroCost : CostAround(dx, dy, w_, cur_, weightTotal_, around);
+#else
             float cost = (dx == 0 && dy == 0) ? start : all(d == 0) ? zeroCost : Cost(p, d, w, cur, weightTotal);
+#endif
             float c = cost + lambda * length(float2(dx, dy));
 
             if (c < best)

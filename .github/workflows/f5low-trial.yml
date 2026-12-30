@@ -1,0 +1,51 @@
+name: Trial, the optical flow's search
+on:
+  push:
+    branches: [trial/f5low]
+permissions:
+  contents: read
+jobs:
+  flow:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { depth: [depth, none] } }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with: { repository: dashdogy/MFG-Unlocker, ref: e9ac94c53d5785a8c4e6d45859c49cab6e99d3e1, path: mfgu, persist-credentials: false }
+      - name: A newer WARP and a compiler with 16 bits
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip -MaximumRetryCount 12 -RetryIntervalSec 15
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\warp" -Force
+          Copy-Item "$env:RUNNER_TEMP\warp\build\native\bin\x64\d3d10warp.dll" .
+          python tools\trial\f5_out.py
+          $dxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter dxc.exe | Where-Object FullName -match "\\x64\\" | Sort-Object FullName | Select-Object -Last 1
+          Write-Host $dxc.FullName
+          & $dxc.FullName -T cs_6_2 -E Match -enable-16bit-types -O3 -D F5_TILE -D F5_HALF -Fo half.dxil f5.hlsl
+      - name: Build and run
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul
+          cl /nologo /std:c++20 /O2 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DUNICODE /D_UNICODE /I mfgu\tests\scene_feed tests\motion_truth\f5low_trial.cpp third_party\optical_f5low\OpticalFlow_Dx12.cpp third_party\optical_f5low\SceneCut_Dx12.cpp /Fe:f5.exe /link d3d12.lib dxgi.lib d3dcompiler.lib user32.lib || exit /b 1
+          f5.exe ${{ matrix.depth }}
+  rga:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $rel = gh api repos/GPUOpen-Tools/radeon_gpu_analyzer/releases/latest | ConvertFrom-Json
+          $asset = $rel.assets | Where-Object { $_.name -match '(?i)(windows|win64|win).*\.zip$' } | Select-Object -First 1
+          Invoke-WebRequest -MaximumRetryCount 5 -RetryIntervalSec 15 $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\rga.zip"
+          Expand-Archive "$env:RUNNER_TEMP\rga.zip" "$env:RUNNER_TEMP\rga" -Force
+          $exe = (Get-ChildItem "$env:RUNNER_TEMP\rga" -Recurse -Filter rga.exe | Select-Object -First 1).FullName
+          & $exe -s dx12 --help | Select-String "dxc" | Select-Object -First 12
+          python tools\trial\f5_out.py $exe
