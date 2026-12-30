@@ -1367,12 +1367,12 @@
     },
     "DeltaHudSwayCoarse": {
       "spv_file": "DeltaHudSwayCoarse.spv",
-      "spv_sha256": "a6901a61526ce8ef83a2310ff583d27cb00d17cabefdf5ff1795731df4f0f9f7",
-      "bytes": 42236,
+      "spv_sha256": "7cbc41447ae06cee0d570cc282806135895d07292eb350079d0d10762de8b0af",
+      "bytes": 75172,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHudSway.comp",
-      "source_commit": "2de78a5",
+      "source_commit": "17c905b",
       "defines": [
         "COARSE"
       ],
@@ -1388,12 +1388,12 @@
     },
     "DeltaHudSwayFine": {
       "spv_file": "DeltaHudSwayFine.spv",
-      "spv_sha256": "bdab385d52cb5e00640d61fd5c264ccce4c55c9c45c49e6e0ab829355a11b5f9",
-      "bytes": 35192,
+      "spv_sha256": "7eca528df16753e8224dcf0e9ec5a02fc36130ea3b6de9495adabe2758296070",
+      "bytes": 88244,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHudSway.comp",
-      "source_commit": "2de78a5",
+      "source_commit": "17c905b",
       "defines": [
         "FINE"
       ],
@@ -1414,12 +1414,12 @@
     },
     "DeltaHudSwaySpread": {
       "spv_file": "DeltaHudSwaySpread.spv",
-      "spv_sha256": "77cd735b68efa59dcea25a0f65cdc1e0305c90af707d8a94ab6fef06f0c6cf94",
-      "bytes": 15444,
+      "spv_sha256": "ae74e325cee7f0ca9148e502588216ee9e202e77c0b4dfa513069ab88e4c7edf",
+      "bytes": 110028,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHudSway.comp",
-      "source_commit": "2de78a5",
+      "source_commit": "17c905b",
       "defines": [
         "SPREAD"
       ],
