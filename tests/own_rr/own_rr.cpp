@@ -500,7 +500,8 @@ double Off(const std::vector<float>& is, uint32_t wide, uint32_t channels, const
 	return most;
 }
 
-// The pictures of the sequence, in one of two ways: from the filter's own inputs, and from what a game has
+// The pictures of the sequence, in one of three ways: from the filter's own inputs, from what a game has, and the first with nothing kept of what was in
+// front of something that is new
 int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights& w, Wanted& wanted)
 {
 	const uint32_t inW = wanted.head[3], inH = wanted.head[4], outW = wanted.head[5], outH = wanted.head[6], frames = wanted.head[7];
@@ -508,9 +509,10 @@ int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights
 	constexpr float kExposure = 2.5f;
 	int failed = 0;
 	std::string why;
-	kpu::Filter filters[2];
+	kpu::Filter filters[3];
+	size_t changed = 0;
 	for (auto& f : filters) // the second one could draw more than it does
-		if (!f.Make(d.device.Get(), w, inW + (&f == filters ? 0 : 24), inH + (&f == filters ? 0 : 10), outW, outH, why))
+		if (!f.Make(d.device.Get(), w, inW + (&f == filters + 1 ? 24 : 0), inH + (&f == filters + 1 ? 10 : 0), outW, outH, why))
 		{
 			Say("the filter can't be made: %s\n", why.c_str());
 			return 1;
@@ -527,11 +529,14 @@ int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights
 		const auto color = wanted.Read<float>(in * 3), diffuse = wanted.Read<float>(in * 3), specular = wanted.Read<float>(in * 3), normal = wanted.Read<float>(in * 3), roughness = wanted.Read<float>(in),
 				   depth = wanted.Read<float>(in), motion = wanted.Read<float>(in * 3), want = wanted.Read<float>(out * 3), clean = wanted.Read<float>(out * 3);
 		const auto history = wanted.Read<float>(out * 3), hidden = wanted.Read<float>(out * 4), exposure = wanted.Read<float>(1), guide = wanted.Read<float>(in * 4), warped = wanted.Read<float>(out * 3),
-				   warpedHidden = wanted.Read<float>(out * 4), hiddenAfter = wanted.Read<float>(out * 4);
-		for (uint32_t way = 0; way < 2; ++way)
+				   warpedHidden = wanted.Read<float>(out * 4), hiddenAfter = wanted.Read<float>(out * 4), wantFresh = wanted.Read<float>(out * 3);
+		for (size_t p = 0; p < want.size(); ++p)
+			changed += std::abs(want[p] - wantFresh[p]) > 0.01f;
+		for (uint32_t way = 0; way < 3; ++way)
 		{
+			const std::vector<float>& wanting = way == 2 ? wantFresh : want;
 			kpu::Filter& filter = filters[way];
-			const uint32_t corner = way ? 6u : 0u;
+			const uint32_t corner = way == 1 ? 6u : 0u;
 			const Picture result = Make(d, outW + 2 * corner, outH + 2 * corner, DXGI_FORMAT_R32G32B32A32_FLOAT, 16, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			kpu::Filter::Frame f;
 			f.width = inW;
@@ -539,6 +544,7 @@ int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights
 			f.jitter[0] = jitter[0];
 			f.jitter[1] = jitter[1];
 			f.reset = i == 0;
+			f.freshStart = way == 2;
 			f.out = { result.texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, corner, corner };
 			f.waves = static_cast<int>(i % kpu::kWaves);
 			std::vector<Picture> all;
@@ -553,7 +559,7 @@ int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights
 				all.push_back(Upload(d, inW, inH, channels, data));
 				to = all.back().texture.Get();
 			};
-			if (way == 0)
+			if (way != 1)
 			{
 				own(taken.color, 4, Wide(color, 3, 4, &roughness)); // the fourth of the picture is to stay as it is
 				own(taken.diffuse, 4, Wide(diffuse, 3, 4));
@@ -609,7 +615,7 @@ int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights
 					g.previousDepth[c] = to[c * 4 + 2];
 			}
 			d.Open();
-			if (way)
+			if (way == 1)
 				filter.Take(d.list.Get(), pipelines, g);
 			filter.Run(d.list.Get(), pipelines, f);
 			d.Run();
@@ -627,16 +633,16 @@ int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights
 						continue;
 					}
 					const uint32_t px = x - corner, py = y - corner;
-					if (way && px < 40 && py < 40)
+					if (way == 1 && px < 40 && py < 40)
 						continue;
 					const size_t at = size_t{ py } * outW + px;
 					for (int c = 0; c < 3; ++c)
 					{
-						const double v = is[c] / f.scale, off = std::abs(v - want[at * 3 + c]) / (want[at * 3 + c] + 0.05);
+						const double v = is[c] / f.scale, off = std::abs(v - wanting[at * 3 + c]) / (wanting[at * 3 + c] + 0.05);
 						offs.push_back(std::isfinite(off) ? off : 1e9);
 						most = std::max(most, offs.back());
 						sum += off * off;
-						const double ours = std::min(v, 4.0) - std::min(clean[at * 3 + c], 4.0f), reference = std::min(want[at * 3 + c], 4.0f) - std::min(clean[at * 3 + c], 4.0f);
+						const double ours = std::min(v, 4.0) - std::min(clean[at * 3 + c], 4.0f), reference = std::min(wanting[at * 3 + c], 4.0f) - std::min(clean[at * 3 + c], 4.0f);
 						from += ours * ours;
 						theirs += reference * reference;
 						++counted;
@@ -650,10 +656,10 @@ int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights
 			theirs = std::sqrt(theirs / static_cast<double>(counted));
 			// The reference rounds some of the same sums in 64 bits, so that a code now and then is another one by 1. In a network of whole numbers that goes on
 			// to others: 0.002 % of the inputs' codes are enough for 0.0035 (0.013 for 99 %) in the reference itself
-			const bool good = rms < (way ? 0.01 : 0.005) && of99 < (way ? 0.035 : 0.018) && std::abs(from - theirs) < 0.002 && !alpha && !outside;
+			const bool good = rms < (way == 1 ? 0.01 : 0.005) && of99 < (way == 1 ? 0.035 : 0.018) && std::abs(from - theirs) < 0.002 && !alpha && !outside;
 			failed += !good;
 			Say("%s, picture %u: off by %.5f, 99%% by at most %.5f, one by %.4f; %.4f from the clean one, the reference %.4f; %zu of the fourth numbers wrong, %zu written outside  %s\n",
-				way ? "as a game has it" : "its own inputs", i, rms, of99, most, from, theirs, alpha, outside, good ? "passed" : "FAILED");
+				way == 1 ? "as a game has it" : way ? "nothing kept where it is new" : "its own inputs", i, rms, of99, most, from, theirs, alpha, outside, good ? "passed" : "FAILED");
 			if (way)
 				continue;
 			const auto look = [&](const Picture& p) { return Download(d, p, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); };
@@ -673,6 +679,9 @@ int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights
 		jitterBefore[0] = jitter[0];
 		jitterBefore[1] = jitter[1];
 	}
+
+	Say("the last way differs from the first in %zu numbers of the reference  %s\n", changed, changed > 100 ? "passed" : "FAILED"); // or it shows nothing
+	failed += changed <= 100;
 
 	// Another size from one picture to the next, a new start, and the picture before the kernels are there: only that nothing is broken
 	{

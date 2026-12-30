@@ -36,7 +36,7 @@ cbuffer Frame : register(b0)
     float accumulate;   // how much of the picture before is kept at most, 0 in the first picture
     float normScale;    // of the transfer function
     int2 bins;
-    uint exposed;       // there is an exposure of the picture before
+    uint exposed;       // bit 0: there is an exposure of the picture before. Bit 1: what was behind something keeps nothing of it (see stage 4)
     float outScale;     // what the game wants its picture multiplied by
     int2 outBase;       // where the game's output begins in its texture
 };
@@ -112,8 +112,8 @@ void main(uint index : SV_GroupIndex)
     const float before = Exposure[uint2(0, 0)];
     float now = sum.y > 0.0 ? 0.18 / exp2(sum.x / sum.y) : 0.0;
     if (!(now > 0.0) || !(now < kMax))
-        now = exposed != 0u ? before : 1.0;
-    Exposure[uint2(0, 0)] = exposed != 0u ? 1.0 / (0.05 / now + 0.95 / before) : now;
+        now = (exposed & 1u) != 0u ? before : 1.0;
+    Exposure[uint2(0, 0)] = (exposed & 1u) != 0u ? 1.0 / (0.05 / now + 0.95 / before) : now;
 }
 
 #elif STAGE == 2
@@ -329,6 +329,7 @@ void main(uint2 id : SV_DispatchThreadID)
 Texture2D<float4> Color : register(t0);
 Texture2D<float4> Warped : register(t1);
 Texture2D<float4> WarpedHidden : register(t2);
+Texture2D<float4> Guide : register(t3);
 RWTexture2D<float4> Finest : register(u0);
 RWTexture2D<float4> Hidden : register(u1);
 RWByteAddressBuffer codes : register(u8); // the features' second 16 bytes: 0-3 the memory, 4 how much of the memory before stays, 5 and 15 the same of the
@@ -343,7 +344,15 @@ void main(uint2 id : SV_DispatchThreadID)
     float v[16];
     [unroll] for (uint i = 0u; i < 16u; ++i)
         v[i] = decode(is[i >> 2u] >> ((i & 3u) * 8u) & 255u);
-    const float held = sigmoid(v[5]) * accumulate;
+    precise float2 place = (float2(at) + 0.5) * inverse;
+    place = place + jitter;
+    const int2 from = int2(floor(place));
+    // Where something was in front in the picture before, the network is told that nothing there counts, and still keeps a little of it: a bright thing
+    // leaves its color behind. This mod's own: nothing is kept there. The network's own input stays, without it the place gets noisier
+    float keep = 1.0;
+    if ((exposed & 2u) != 0u)
+        keep = saturate(Guide.Load(int3(clamp(from, int2(0, 0), inSize - 1), 0)).z * 2.0);
+    const float held = sigmoid(v[5]) * (accumulate * keep);
     if (all(at == int2(id)))
     {
         const float4 now = float4(sigmoid(v[0]), sigmoid(v[1]), sigmoid(v[2]), sigmoid(v[3])), before = WarpedHidden.Load(int3(at, 0));
@@ -352,9 +361,6 @@ void main(uint2 id : SV_DispatchThreadID)
     float most = v[6];
     [unroll] for (uint m = 1u; m < 9u; ++m)
         most = max(most, v[6u + m]);
-    precise float2 place = (float2(at) + 0.5) * inverse;
-    place = place + jitter;
-    const int2 from = int2(floor(place));
     float3 sum = float3(0.0, 0.0, 0.0);
     float weights = 0.0;
     [unroll] for (int k = 0; k < 9; ++k)

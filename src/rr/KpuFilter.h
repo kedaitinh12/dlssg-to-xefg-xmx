@@ -144,6 +144,7 @@ public:
 		float scale = 1.0f;     // of the output
 		Part out;               // written by a compute shader
 		int waves = -1;         // -1: the fastest ones
+		bool freshStart = true; // what was behind something in the picture before keeps nothing of it. false: as Open Image Denoise has it
 		const Taken* taken = nullptr; // nullptr: what Take made
 	};
 

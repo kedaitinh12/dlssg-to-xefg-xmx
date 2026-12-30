@@ -69,6 +69,26 @@ def network(tensors, out):
     f = np.concatenate([f, np.zeros((channels - len(f),) + f.shape[1:], np.uint8)])
     out.write(np.ascontiguousarray(f.transpose(1, 2, 0)).tobytes())
 
+def without_what_was_in_front(denoiser, frame, jitter):
+  """This mod's change (KpuFrame.hlsl, stage 4): where the surface wasn't seen in the picture before, nothing of that one is kept. Leaves the denoiser as it was."""
+  state = dict(vars(denoiser))
+  temporal_input, temporal_color = theirs.temporal_input, theirs.temporal_color
+  keep = []
+  def looked(frame, exposure, motion, guide, history, hidden, jitter, size):
+    rows, cols = theirs.source_position(size, IN[::-1], jitter)
+    r = np.clip(np.floor(rows).astype(np.int64), 0, IN[1] - 1)[:, None]
+    c = np.clip(np.floor(cols).astype(np.int64), 0, IN[0] - 1)[None]
+    keep.append(np.clip(guide[2].astype(f32)[r, c] * 2, 0, 1))
+    return temporal_input(frame, exposure, motion, guide, history, hidden, jitter, size)
+  try:
+    theirs.temporal_input = looked
+    theirs.temporal_color = lambda color, feat, warped, hidden, jitter, scale: temporal_color(color, feat, warped, hidden, jitter, f32(scale) * keep[0])
+    return denoiser.denoise(frame, jitter)[0]
+  finally:
+    theirs.temporal_input, theirs.temporal_color = temporal_input, temporal_color
+    vars(denoiser).clear()
+    vars(denoiser).update(state)
+
 def sequence(tensors, out):
   # vk_oidn has two unused features between the first 14 of the finest level and the others
   tensors = dict(tensors)
@@ -80,6 +100,7 @@ def sequence(tensors, out):
     gen_sequence.generate(folder, *IN, OUT, FRAMES)
     for i, (frame, jitter, _, _, _) in enumerate(theirs.read_sequence(folder)):
       history, hidden = denoiser.history, denoiser.hidden # of the picture before
+      fresh = without_what_was_in_front(denoiser, frame, jitter)
       image, between = denoiser.denoise(frame, jitter)
       clean = theirs.read_pfm('%s/%04d_clean.pfm' % (folder, i))
       camera = gen_sequence.Camera(min(i, FRAMES // 2) / 16., IN[0] / IN[1])
@@ -95,6 +116,7 @@ def sequence(tensors, out):
       # What is between, and the picture before that it comes of: so each picture is compared by itself
       for part in (history, hidden, between['exposure'][None, None], between['guide'], between['warped'], between['warped_hidden'], between['hidden']):
         out.write(np.ascontiguousarray(part.transpose(1, 2, 0)).astype('<f4').tobytes())
+      out.write(np.ascontiguousarray(fresh.transpose(1, 2, 0)).astype('<f4').tobytes())
       noisy = frame['color'][:, np.arange(OUT[1]) * IN[1] // OUT[1]][:, :, np.arange(OUT[0]) * IN[0] // OUT[0]]
       off = lambda a: np.sqrt(np.mean((np.minimum(a, 4) - np.minimum(clean, 4)) ** 2))
       print('frame %d: %.4f off from the clean picture, the noisy one %.4f' % (i, off(image), off(noisy)))

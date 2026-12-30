@@ -251,6 +251,9 @@ in the package. It is off until you turn it on, and it has never been run on a g
 - It takes about 0.3 GB of video memory for an output of 1920x1080, 0.6 GB for 2560x1440 and 1.3 GB for 3840x2160. The network upscales by 3 at most.
 - What it was compared with is vk_oidn's reference, on Windows' software renderer: all of the network's numbers are the same, and the pictures of a short
   sequence are off by 0.4 % or less, as much as the reference is when one of its inputs in 50000 is rounded the other way.
+- One thing is this mod's own: where a surface has just come out from behind something, nothing of the picture before is kept. The network by itself keeps a
+  little of what was in front, so that a bright thing leaves some of its color behind. In a test sequence with a thing that moves, the error there fell by 2
+  to 6 % one picture later.
 - A game has to give its normals and albedos, as those with ray reconstruction do. Rays' lengths and the game's masks for rain and sparks aren't used.
 
 ### Ray reconstruction for Radeon

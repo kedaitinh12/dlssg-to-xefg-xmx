@@ -662,7 +662,7 @@ Filter::Shared Filter::Start(const Frame& f) const
 	c.threshold = first ? 0.0f : threshold;
 	c.accumulate = first ? 0.0f : accumulate;
 	c.normScale = static_cast<float>(1.0 / static_cast<double>(static_cast<float>(Transfer(65504.0))));
-	c.exposed = !first && exposed ? 1u : 0u;
+	c.exposed = (!first && exposed ? 1u : 0u) | (f.freshStart ? 2u : 0u);
 	c.outScale = f.scale;
 	return c;
 }
@@ -809,7 +809,7 @@ void Filter::Run(ID3D12GraphicsCommandList* list, const Pipelines& pipelines, co
 	};
 	To(list, { Warped, WarpedHidden }, kRead);
 	To(list, { Level0, Hidden }, kWrite);
-	Go(list, pipelines, kColor, { { t.color }, Own(Warped), Own(WarpedHidden) }, { Own(Level0), Own(Hidden) }, paddedWidth, paddedHeight, features(0u), pass(0u, 0u, 16u));
+	Go(list, pipelines, kColor, { { t.color }, Own(Warped), Own(WarpedHidden), Own(Guide) }, { Own(Level0), Own(Hidden) }, paddedWidth, paddedHeight, features(0u), pass(0u, 0u, 16u));
 	for (uint32_t i = 1u; i <= 4u; ++i)
 	{
 		To(list, { level(Level0, i - 1u) }, kRead);
