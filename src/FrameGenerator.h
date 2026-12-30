@@ -147,6 +147,7 @@ private:
 		// Held alive with AddRef and fence-deferred release across the entire pair.
 		ComPtr<ID3D12Resource> mfgDirectOut0;
 		ID3D12Resource* mfgDirectArray[MaxFrames]{};
+		ComPtr<ID3D12Resource> mfgDirectLater[MaxFrames]; // the game's pictures for the frames after it
 		bool mfgDirectPair = false;
 		const char* mfgDirectReason = "none";
 		// C1b (Delta-FG build 31): track published MFG pair count and expected next frameIndex

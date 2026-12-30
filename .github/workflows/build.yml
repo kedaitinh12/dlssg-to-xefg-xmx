@@ -1760,6 +1760,12 @@ jobs:
             # The seventh number is along the picture's edge
             Run "A scene that goes fast, Sharper motion" ($sharp + ("-set", "HudTierMode=5", "-pan", "40,10", "-before", "20", "-better", "7.1,24.8,24.7,1023,1023,1023,10.7"))
             Run "Everything, 4x" ($sharp + $alpha + ("-frames", "3", "-better", "2.0,0.6,21.8"))
+            # Each of the three frames is written into the game's picture, where the last two were copied there. "first" has them copied
+            $env:XEFG_MFG_DIRECT_OUTPUT = "first"
+            Run "4x, the later frames copied" ("-set", "HudTierMode=5", "-frames", "3", "-save", "e2e\copied.bin")
+            Remove-Item env:XEFG_MFG_DIRECT_OUTPUT
+            Run "4x, every frame straight into the game's picture" ("-set", "HudTierMode=5", "-frames", "3", "-log", "goes straight into the game's picture",
+              "-against", "e2e\copied.bin", "-atmost", "0", "0")
           }
           Part 4 {
             Run "The interface by the frame's alpha" ("-alpha", "-set", "HudByAlpha=1", "-status", "HUD T4: Cleaner UI", "-status", "on, by the frame's alpha", "-parts", "-better", "4.5,9.3,29.4")

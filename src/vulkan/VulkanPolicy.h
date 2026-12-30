@@ -2983,6 +2983,7 @@ namespace VulkanPolicy
 		Unset = 0,
 		Off = 1,
 		On = 2,
+		First = 3, // only the first frame, as before the later ones had it, too
 	};
 
 	inline MfgDirectEnvMode ParseMfgDirectOutputEnv(std::string_view value) noexcept
@@ -2995,6 +2996,8 @@ namespace VulkanPolicy
 		if (value == "1" || value == "true" || value == "TRUE" || value == "True" ||
 		    value == "on" || value == "ON" || value == "On")
 			return MfgDirectEnvMode::On;
+		if (value == "first" || value == "FIRST" || value == "First")
+			return MfgDirectEnvMode::First;
 		return MfgDirectEnvMode::Unset;
 	}
 
@@ -3030,7 +3033,7 @@ namespace VulkanPolicy
 	{
 		if (in.frameCount <= 1u || in.frameIndex != 1u)
 			return { false, "not_mfg_first" };
-		const bool envEnabled = (in.envMode == MfgDirectEnvMode::On) ||
+		const bool envEnabled = (in.envMode == MfgDirectEnvMode::On) || (in.envMode == MfgDirectEnvMode::First) ||
 			(in.envMode == MfgDirectEnvMode::Unset && in.defaultEnabled);
 		if (!envEnabled)
 			return { false, "env_off" };
@@ -3055,6 +3058,20 @@ namespace VulkanPolicy
 		if (in.strictSubrect)
 			return { false, "strict_subrect" };
 		return { true, "ok" };
+	}
+
+	// The frames after the first, each in the call that makes it, by the same conditions and with the picture that the game gives for it. firstWas: the
+	// first one went there, too, which says that none of XeFG's other ways (the bridges to Vulkan and to Intel's queue) has this pair
+	constexpr MfgDirectDecision ShouldUseMfgDirectLater(MfgDirectInput in, bool firstWas) noexcept
+	{
+		if (in.frameIndex < 2u || in.frameIndex > in.frameCount)
+			return { false, "not_mfg_later" };
+		if (!firstWas)
+			return { false, "first_was_copied" };
+		if (in.envMode == MfgDirectEnvMode::First)
+			return { false, "env_first" };
+		in.frameIndex = 1u;
+		return ShouldUseMfgDirectFirst(in);
 	}
 
 	// C1b (FakeMichau / Delta-FG build 31 "Optimize MFG copies"):

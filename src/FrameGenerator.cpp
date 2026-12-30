@@ -1058,6 +1058,9 @@ void FrameGenerator::Context::ClearMfgDirectPair()
 {
 	if (mfgDirectOut0)
 		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(mfgDirectOut0)));
+	for (auto& later : mfgDirectLater)
+		if (later)
+			DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(later)));
 	std::fill(std::begin(mfgDirectArray), std::end(mfgDirectArray), nullptr);
 	mfgDirectPair = false;
 	mfgPublishedCount = 0;
@@ -4993,49 +4996,49 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	}();
 	if (frameCount > 1)
 	{
+		VulkanPolicy::MfgDirectInput mfgIn{};
+		mfgIn.frameCount = frameCount;
+		mfgIn.frameIndex = frameIndex;
+		mfgIn.envMode = envMfgDirectMode;
+		mfgIn.defaultEnabled = true; // C1b (FakeMichau / Delta-FG): default ON; XEFG_MFG_DIRECT_OUTPUT=0 disables
+		mfgIn.allowDirectModel = VulkanPolicy::AllowDirectOutputForModel(settings.model, XeFGXmxModel, envForceIntelNativeDirect);
+		mfgIn.useVulkanWmma = useVulkanWmma;
+		mfgIn.customInterpTime = customInterpTime;
+		mfgIn.useIntelDirectBridge = useIntelDirectBridge;
+		mfgIn.hasOutput = (output != nullptr);
+		mfgIn.outputHasUav = (rawOutputDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
+		mfgIn.outputSampleCount1 = (rawOutputDesc.SampleDesc.Count == 1);
+		mfgIn.outputLayoutUnknown = (rawOutputDesc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN);
+		mfgIn.formatMatches = (TypedFormat(rawOutputDesc.Format) == settings.format);
+		mfgIn.hudUavCompat = (!needsPostHudComposite || HudTierPass::IsUavCompatibleFormat(rawOutputDesc.Format));
+		const uint32_t ownSlot = std::clamp<uint32_t>(frameIndex - 1u, 1u, MaxFrames - 1u);
+		if (context->outputs[ownSlot])
+		{
+			const auto slot1Desc = context->outputs[ownSlot]->GetDesc();
+			mfgIn.sizeMatchesSlot1 = (rawOutputDesc.Width == slot1Desc.Width && rawOutputDesc.Height == slot1Desc.Height);
+		}
+		mfgIn.aliasesOutputReal = (output != nullptr && outputReal != nullptr && output == outputReal);
+		if (output != nullptr)
+		{
+			bool aliasOther = (output == backbuffer);
+			for (uint32_t i = 0; !aliasOther && i < Context::kFrameSlots; ++i)
+			{
+				if (output == context->frames[i].hudless.Get() || output == context->frames[i].matchedHudless)
+					aliasOther = true;
+			}
+			for (uint32_t i = 0; !aliasOther && i < MaxFrames; ++i)
+			{
+				if (output == context->outputs[i].Get())
+					aliasOther = true;
+			}
+			mfgIn.aliasesOtherResource = aliasOther;
+		}
+		mfgIn.strictSubrect = context->hasOutputInterpolatedSubrect &&
+			VulkanPolicy::IsStrictSubrect(context->outputInterpolatedSubrect,
+				static_cast<uint32_t>(rawOutputDesc.Width), rawOutputDesc.Height);
 		if (frameIndex == 1)
 		{
 			context->ClearMfgDirectPair();
-			VulkanPolicy::MfgDirectInput mfgIn{};
-			mfgIn.frameCount = frameCount;
-			mfgIn.frameIndex = frameIndex;
-			mfgIn.envMode = envMfgDirectMode;
-			mfgIn.defaultEnabled = true; // C1b (FakeMichau / Delta-FG): default ON; XEFG_MFG_DIRECT_OUTPUT=0 disables
-			mfgIn.allowDirectModel = VulkanPolicy::AllowDirectOutputForModel(settings.model, XeFGXmxModel, envForceIntelNativeDirect);
-			mfgIn.useVulkanWmma = useVulkanWmma;
-			mfgIn.customInterpTime = customInterpTime;
-			mfgIn.useIntelDirectBridge = useIntelDirectBridge;
-			mfgIn.hasOutput = (output != nullptr);
-			mfgIn.outputHasUav = (rawOutputDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
-			mfgIn.outputSampleCount1 = (rawOutputDesc.SampleDesc.Count == 1);
-			mfgIn.outputLayoutUnknown = (rawOutputDesc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN);
-			mfgIn.formatMatches = (TypedFormat(rawOutputDesc.Format) == settings.format);
-			mfgIn.hudUavCompat = (!needsPostHudComposite || HudTierPass::IsUavCompatibleFormat(rawOutputDesc.Format));
-			if (context->outputs[1])
-			{
-				const auto slot1Desc = context->outputs[1]->GetDesc();
-				mfgIn.sizeMatchesSlot1 = (rawOutputDesc.Width == slot1Desc.Width && rawOutputDesc.Height == slot1Desc.Height);
-			}
-			mfgIn.aliasesOutputReal = (output != nullptr && outputReal != nullptr && output == outputReal);
-			if (output != nullptr)
-			{
-				bool aliasOther = (output == backbuffer);
-				for (uint32_t i = 0; !aliasOther && i < Context::kFrameSlots; ++i)
-				{
-					if (output == context->frames[i].hudless.Get() || output == context->frames[i].matchedHudless)
-						aliasOther = true;
-				}
-				for (uint32_t i = 0; !aliasOther && i < MaxFrames; ++i)
-				{
-					if (output == context->outputs[i].Get())
-						aliasOther = true;
-				}
-				mfgIn.aliasesOtherResource = aliasOther;
-			}
-			mfgIn.strictSubrect = context->hasOutputInterpolatedSubrect &&
-				VulkanPolicy::IsStrictSubrect(context->outputInterpolatedSubrect,
-					static_cast<uint32_t>(rawOutputDesc.Width), rawOutputDesc.Height);
-
 			const auto mfgDec = VulkanPolicy::ShouldUseMfgDirectFirst(mfgIn);
 			context->mfgDirectReason = mfgDec.reason;
 			if (mfgDec.use)
@@ -5058,6 +5061,16 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			context->directOutput = false;
 			if (context->mfgDirectPair)
 				params.ppOutputs = context->mfgDirectArray;
+			if (frameIndex <= MaxFrames && VulkanPolicy::ShouldUseMfgDirectLater(mfgIn, context->mfgDirectPair).use)
+			{
+				// Copying it there from the mod's own picture took one more pass for each of these frames
+				context->mfgDirectLater[frameIndex - 1u] = output;
+				context->mfgDirectArray[frameIndex - 1u] = output;
+				context->directOutput = true;
+				static bool sSaid = false;
+				if (!std::exchange(sSaid, true))
+					Log::Info("DX12: every generated frame goes straight into the game's picture");
+			}
 		}
 	}
 	else if (frameIndex == 1)

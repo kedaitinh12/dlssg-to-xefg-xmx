@@ -8986,6 +8986,26 @@ int main()
 			CHECK(!d2.use && std::strcmp(d2.reason, "not_mfg_first") == 0);
 		}
 
+		// The later ones by the same conditions, once the first one went there
+		{
+			auto later = okIn;
+			later.frameCount = 3u;
+			for (later.frameIndex = 1u; later.frameIndex <= 4u; ++later.frameIndex)
+				CHECK(ShouldUseMfgDirectLater(later, true).use == (later.frameIndex == 2u || later.frameIndex == 3u));
+			later.frameIndex = 2u;
+			CHECK(std::strcmp(ShouldUseMfgDirectLater(later, false).reason, "first_was_copied") == 0);
+			later.envMode = ParseMfgDirectOutputEnv("first");
+			CHECK(std::strcmp(ShouldUseMfgDirectLater(later, true).reason, "env_first") == 0);
+			later.frameIndex = 1u;
+			CHECK(ShouldUseMfgDirectFirst(later).use);
+			later.frameIndex = 3u;
+			later.envMode = MfgDirectEnvMode::Off;
+			CHECK(std::strcmp(ShouldUseMfgDirectLater(later, true).reason, "env_off") == 0);
+			later.envMode = MfgDirectEnvMode::On;
+			later.outputHasUav = false;
+			CHECK(std::strcmp(ShouldUseMfgDirectLater(later, true).reason, "no_uav") == 0);
+		}
+
 		// All 11 failure reasons
 		auto checkFail = [&](auto mutator, const char* expectedReason) {
 			auto in = okIn;
