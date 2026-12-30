@@ -624,6 +624,10 @@ struct Beyond
 	double left = 0.0, top = 0.0, right = 0.0, bottom = 0.0;
 };
 
+// The last pixels at each edge of a picture that aren't looked at. A game's outlines and sharpening often leave a line there, which would come into the
+// screen when the view turns. The same in src/standalone/shaders/WarpTurn.hlsli
+inline constexpr double kRim = 2.0;
+
 // Of a picture whose view is turned by `by` from the frame's
 inline Beyond BeyondOf(double width, double height, const Turn& by, double focal) noexcept
 {
@@ -637,7 +641,7 @@ inline Beyond BeyondOf(double width, double height, const Turn& by, double focal
 		b.bottom = (std::min)(b.bottom, Turned({ x * along, y }, by, focal).y - y);
 	}
 	for (double* side : { &b.left, &b.top, &b.right, &b.bottom })
-		*side = (std::max)(*side - 1.0, 0.0); // the last pixel has no neighbour to be sampled with
+		*side = (std::max)(*side - 1.0 - kRim, 0.0); // and the last pixel that is has no neighbour to be sampled with
 	return b;
 }
 
@@ -717,7 +721,7 @@ inline Beyond BeyondOf(double width, double height, const Rotation& byIts, doubl
 				(end == way ? to : from) = end == way ? (std::min)(to, p) : (std::max)(from, p);
 			}
 		if (from < has[side])
-			b[side] = (std::max)(to - 1.0, 0.0);
+			b[side] = (std::max)(to - 1.0 - kRim, 0.0);
 	}
 	return { b[0], b[1], b[2], b[3] };
 }

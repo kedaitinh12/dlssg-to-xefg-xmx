@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// The last pixels at each edge of a picture that aren't looked at: kRim in src/warp/WarpPolicy.h
+static const float kRim = 2.0;
+
 // Where the place p of a picture, from its middle, is for a view that is turned: Turned() in src/warp/WarpPolicy.h.
 // turn: the sines to the right, down and over. None of them goes as far as a quarter of a circle
 float2 Turned(float2 p, float4 turn, float focal)

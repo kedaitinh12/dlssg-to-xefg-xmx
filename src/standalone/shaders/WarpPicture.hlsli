@@ -30,7 +30,7 @@ float Taken(float2 at) { const float2 p = at - size * 0.5; const float r = min(d
 // For what is seen at one place and shown at another
 float Back(float2 seen, float2 shown) { return any(rim != 0.0) ? exp(clamp(Taken(seen) - Taken(shown), -1.0, 1.0)) : 1.0; }
 
-bool Inside(float2 at) { return all(at >= 0.5) && all(at <= size - 0.5); }
+bool Inside(float2 at) { return all(at >= kRim + 0.5) && all(at <= size - kRim - 0.5); }
 float Held(float2 at) { return all(at >= 0.0) && all(at <= size) ? smoothstep(0.35, 0.65, Wide.SampleLevel(Linear, at / size, 0)) : 0.0; }
 
 // What the game's own pictures have at a place of the frame, or past its edge. a = 0: nothing, or the interface is there. hidden: the place is behind
@@ -112,8 +112,9 @@ float4 Picture(float2 at)
             if (Held(at + s * share) > 0.5)
                 share -= 0.25;
         const float2 from = at + s * share, rim = min(from, size - from);
-        color = float4(Sharp(from), 1.0);
-        const float within = min(rim.x, rim.y); // the frame's last pixels go over into the picture
+        // Nothing of the frame's rim comes further into the screen than it was
+        color = float4(Sharp(clamp(from, min(at, kRim + 0.5), max(at, size - kRim - 0.5))), 1.0);
+        const float within = min(rim.x, rim.y) - kRim; // its last pixels in front of that go over into the picture
         if (within < 4.0)
         {
             const float4 other = Real(from, false);

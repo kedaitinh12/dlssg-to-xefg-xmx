@@ -183,8 +183,9 @@ struct Shown
 };
 
 // The frame lies at `share` between two pictures, whose views are `seen` apart, and is turned by `turn` more. newer, older: ConstantsOf()
-// dark: how much the logarithm of the light falls to the corners of each picture, told: and whether that is known
-inline Shown Turn2(Bench& bench, const Turn& seen, double share, const Turn& turn, int newer, int older, bool sign, double dark = 0.0, bool told = true)
+// dark: how much the logarithm of the light falls to the corners of each picture, told: and whether that is known. line: each has a white line of two pixels
+// all around, as a game's outlines leave it, that isn't wanted in what comes in
+inline Shown Turn2(Bench& bench, const Turn& seen, double share, const Turn& turn, int newer, int older, bool sign, double dark = 0.0, bool told = true, bool line = false)
 {
 	const auto look = [&](const Turn& view, bool with) {
 		Image all = Look(view, with);
@@ -197,7 +198,12 @@ inline Shown Turn2(Bench& bench, const Turn& seen, double share, const Turn& tur
 			}
 		return all;
 	};
-	const Image frame = look({}, sign), after = look(ToNewer(seen, share), sign && newer != 2), before = look(ToOlder(seen, share), sign && older != 2), wanted = look(turn, sign);
+	Image frame = look({}, sign), after = look(ToNewer(seen, share), sign && newer != 2), before = look(ToOlder(seen, share), sign && older != 2);
+	const Image wanted = look(turn, sign);
+	for (Image* const all : { &frame, &after, &before })
+		for (size_t i = 0u; line && i < all->size(); ++i)
+			if (const size_t x = i % kWidth, y = i / kWidth; x < 2u || y < 2u || x + 2u >= kWidth || y + 2u >= kHeight)
+				(*all)[i] = 255;
 	Image wide(size_t{ kMapWidth } * kMapHeight), got;
 	for (int y = 0; sign && y < static_cast<int>(kMapHeight); ++y)
 		for (int x = 0; x < static_cast<int>(kMapWidth); ++x)
@@ -797,6 +803,8 @@ inline void Run()
 	const Shown none = Turn2(bench, seen, 0.25, turn, 0, 0, false), real = Turn2(bench, seen, 0.25, turn, 1, 1, false), sign = Turn2(bench, seen, 0.25, turn, 1, 1, true),
 		bare = Turn2(bench, seen, 0.25, turn, 2, 2, true), own = Turn2(bench, seen, 0.25, turn, 0, 0, true); // own: what the frame's own interface leaves beside it
 	Check("Frame Warp: what comes in at the edge is the game's own picture", none.ran && real.ran && real.strip < 2.0 && real.worst < 12 && none.strip > real.strip * 8.0, real.Say() + "; stretched " + none.Say());
+	const Shown lined = Turn2(bench, seen, 0.25, turn, 1, 1, false, 0.0, true, true);
+	Check("Frame Warp: a line at the edges of the game's pictures doesn't come in with them", lined.ran && lined.strip < 2.0 && lined.worst < 12, lined.Say());
 	Check("Frame Warp: the interface of that picture isn't taken along", sign.ran && bare.ran && sign.signs <= own.signs && bare.signs <= own.signs && own.signs < 30 && sign.strip < 2.0 && bare.strip < 2.0, sign.Say() + "; without one " + bare.Say() + "; without them " + own.Say());
 	// A dark rim stays the picture's own, also in what comes from the game's pictures at the edge
 	const Shown rim = Turn2(bench, seen, 0.25, turn, 1, 1, false, 0.7), along = Turn2(bench, seen, 0.25, turn, 1, 1, false, 0.7, false);
