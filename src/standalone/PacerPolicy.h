@@ -168,6 +168,23 @@ private:
 	double second, longest = 0.0;
 };
 
+// How far frame index of count even steps is. The far half is what's left of the near one's mirror to the last bit, so two frames that are made together
+// (Generator::MakePair) are the same as one by one
+constexpr float EvenShare(uint32_t index, uint32_t count) noexcept
+{
+	const auto far_ = [count](uint32_t i) { return static_cast<float>(i) / static_cast<float>(count + 1u); };
+	return index * 2u > count ? far_(index) : 1.0f - far_(count + 1u - index);
+}
+
+// The frame that is made in one pass with frame index of count even steps: the one as far from the newer picture as that one is from the older. 0: none.
+// Two at once are quicker than one after the other, but the nearer one is there later. pairs: FrayxelPairs in the ini. 1: the first frame, which
+// is waited for, is made alone. 2: every pair
+constexpr uint32_t PartnerOf(uint32_t index, uint32_t count, uint32_t pairs) noexcept
+{
+	const uint32_t other = count + 1u - index;
+	return index < other && pairs != 0u && (index != 1u || pairs > 1u) ? other : 0u;
+}
+
 struct GroupPlan
 {
 	int64_t first = 0; // when the first frame is due

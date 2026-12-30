@@ -54,6 +54,7 @@ struct HostSettings
 	uint32_t leastFps = 10u;    // no frames where the game shows fewer pictures a second than this (Crawl). 0: always
 	bool mendEdges = false;     // the frames' edges, from the one picture that has what is there (Edges)
 	MadeBy madeBy = MadeBy::XeFg; // the frames
+	uint32_t frayxelPairs = 1u; // two of Frayxel's frames in one pass (PartnerOf). 0: never, 1: where the first frame isn't one of them, 2: always
 	bool copyAhead = true;      // a frame is copied into the display's buffer before its moment, not at it (CopyRoom)
 	bool evenPictures = false;  // a game whose pictures take short and long in turn is held back a little after the short ones (Evener)
 	bool easeOff = false;       // a graphics card that is full gets a little room when the game stutters (EaseOff)
@@ -116,6 +117,7 @@ inline HostSettings Clamped(HostSettings s) noexcept
 	s.leastFps = (std::min)(s.leastFps, 60u);
 	if (s.madeBy != MadeBy::Frayxel)
 		s.madeBy = MadeBy::XeFg;
+	s.frayxelPairs = (std::min)(s.frayxelPairs, 2u);
 	if (s.scaler != Scaler::Mako)
 		s.scaler = Scaler::Fsr1;
 	s.sharpness = std::clamp(s.sharpness, 0, 100);

@@ -7,6 +7,7 @@
 
 #include "Dx12.h"
 #include "Frayxel.h"
+#include "PacerPolicy.h"
 
 #include <utility>
 
@@ -42,7 +43,22 @@ public:
 		if (alone)
 			Copy(list, in.picture, frame, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		else
-			frayxel.Frame(list, own[turn ^ 1u].Get(), own[turn].Get(), frame, share > 0.0f ? share : static_cast<float>(index) / static_cast<float>(count + 1u));
+			frayxel.Frame(list, own[turn ^ 1u].Get(), own[turn].Get(), frame, share > 0.0f ? share : EvenShare(index, count));
+		return true;
+	}
+
+	bool MakesPairs() const noexcept override { return true; }
+	bool MakePair(ID3D12GraphicsCommandList* list, const GeneratorInputs& in, ID3D12Resource* frame, ID3D12Resource* mirrored, uint32_t index, uint32_t count) override
+	{
+		if (index == 1u && !Next(list, in))
+			return false;
+		if (alone)
+		{
+			Copy(list, in.picture, frame, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			Copy(list, in.picture, mirrored, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		}
+		else
+			frayxel.Both(list, own[turn ^ 1u].Get(), own[turn].Get(), frame, mirrored, EvenShare(index, count));
 		return true;
 	}
 

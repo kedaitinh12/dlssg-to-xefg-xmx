@@ -236,6 +236,15 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	Tip("XeFG: Intel's network, with the most quality.\n"
 		"Frayxel: a search for the motion in the pictures and a blend, without a network. It runs on every graphics card and needs no\n"
 		"libxess_fg.dll. Things that move in front of others have rougher edges. It also takes over where XeFG can't run.");
+	if (s.madeBy == MadeBy::Frayxel || news.standsIn)
+	{
+		int pairs = static_cast<int>(s.frayxelPairs);
+		if (ImGui::Combo("Two frames at once (lossless)", &pairs, "Never\0But not the first one\0Always\0"))
+			s.frayxelPairs = static_cast<uint32_t>(pairs);
+		Tip("Frayxel makes two frames that lie opposite each other, as a quarter of the way and three quarters, in one go. It takes the graphics card\n"
+			"less time than one after the other, and the frames are the same. The first frame is what everything waits for, and is ready a little later\n"
+			"when it is made together with another one: that is only done with \"Always\", from 3x on. Without it, from 5x on.");
+	}
 	if (news.standsIn)
 		ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "XeFG can't run here, so Frayxel makes the frames. The log says why");
 	enum { Multiple, Automatic, Display, Rate };

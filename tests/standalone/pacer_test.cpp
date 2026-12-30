@@ -200,6 +200,27 @@ int main(int argc, char**)
 				CHECK(after < left + 0.1); // nearly as even as after one. 0.11 to 0.24 above it where the lead has to climb
 			}
 		}
+	// Two frames in one pass: each frame is made once, the first alone unless it's asked for, and two that belong together are opposite to the last bit
+	for (uint32_t count = 1u; count <= 5u; ++count)
+		for (const uint32_t pairs : { 0u, 1u, 2u })
+		{
+			uint32_t passes = 0u, made = 0u;
+			for (uint32_t i = 1u; i <= count; ++i)
+			{
+				const uint32_t other = PartnerOf(i, count, pairs), by = PartnerOf(count + 1u - i, count, pairs);
+				CHECK(other == 0u || (other > i && other <= count && PartnerOf(other, count, pairs) == 0u));
+				CHECK(EvenShare(i, count) + EvenShare(count + 1u - i, count) == 1.0f && 1.0f - EvenShare(i, count) == EvenShare(count + 1u - i, count));
+				CHECK(std::fabs(EvenShare(i, count) - static_cast<double>(i) / (count + 1u)) < 1e-7);
+				if (by == i)
+					continue;
+				++passes;
+				made += other ? 2u : 1u;
+			}
+			CHECK(made == count && passes == count - (pairs == 0u ? 0u : pairs == 1u ? (count > 3u ? count / 2u - 1u : 0u) : count / 2u));
+			CHECK(pairs == 2u || PartnerOf(1u, count, pairs) == 0u);
+		}
+	CHECK(EvenShare(1u, 1u) == 0.5f && EvenShare(2u, 3u) == 0.5f && EvenShare(3u, 5u) == 0.5f); // Frayxel's own pass for the middle
+
 	// Which pictures had the game's own motion vectors and depth: a line at first, and then only for a change
 	{
 		SceneTally tally;

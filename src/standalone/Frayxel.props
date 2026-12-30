@@ -45,6 +45,12 @@
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelBetweenHdr.hlsl">
       <EntryPointName>composeAt</EntryPointName>
     </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelBoth.hlsl">
+      <EntryPointName>composeAt</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelBothHdr.hlsl">
+      <EntryPointName>composeAt</EntryPointName>
+    </FxCompile>
     <None Include="$(MSBuildThisFileDirectory)shaders\Frayxel.hlsli" />
     <None Include="$(MSBuildThisFileDirectory)..\..\third_party\frayxel\midpoint.hlsl" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Frayxel.cpp">
