@@ -1,0 +1,20 @@
+name: Trial, F5Low's bytecode
+on: { push: { branches: ["trial/f5-bytecode"] } }
+permissions: { contents: read }
+jobs:
+  bytes:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul
+          cl /nologo /std:c++20 /EHsc /DNOMINMAX tests\f5_bytes.cpp /Fe:f5.exe /link d3dcompiler.lib || exit /b 1
+          f5.exe
+      - shell: pwsh
+        run: |
+          Write-Host "BEGIN FILES"
+          $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\smooth.txt"))
+          for ($i = 0; $i -lt $b.Length; $i += 160) { Write-Host $b.Substring($i, [Math]::Min(160, $b.Length - $i)) }
+          Write-Host "END FILES"
