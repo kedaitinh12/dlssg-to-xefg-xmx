@@ -476,6 +476,84 @@ void Xess11()
 	Check("XeSS in Direct3D 11: each is ended", s.made == 1 && s.ended == 1, std::to_string(s.made) + " made, " + std::to_string(s.ended) + " ended");
 }
 
+// The sharpening by itself, over light that goes past 1: a bright sky whose color turns, one bright point, a bright flat wall and an edge
+void SharpensLight(Bench& bench)
+{
+	using namespace xemfg_standalone;
+	constexpr UINT kWidth = 128u, kHeight = 48u, kPitch = kWidth * 16u;
+	static_assert(kPitch % 256u == 0u);
+	const auto scene = [](UINT x, UINT y, UINT c) -> float {
+		const float turned = static_cast<float>(x) / 63.0f;
+		return y >= 32u ? (x < 64u ? 1.0f : 2.0f) : x >= 96u ? 100.0f : x >= 64u ? (x == 80u && y == 16u ? 5.0f : 0.5f) :
+			c == 0u ? 12.0f - 9.0f * turned : c == 1u ? 7.0f : 3.0f + 9.0f * turned;
+	};
+	constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+	for (const uint32_t strength : { 60u, 100u })
+	{
+		const std::string name = "super resolution: light that goes past 1 is sharpened at " + std::to_string(strength);
+		const auto picture = bench.Make(D3D12_HEAP_TYPE_DEFAULT, kWidth, kHeight, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+		const auto up = bench.Make(D3D12_HEAP_TYPE_UPLOAD, 0, 0, DXGI_FORMAT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, UINT64{ kPitch } * kHeight);
+		const auto back = bench.Make(D3D12_HEAP_TYPE_READBACK, 0, 0, DXGI_FORMAT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, UINT64{ kPitch } * kHeight);
+		float* values = nullptr;
+		if (!picture || !up || !back || FAILED(up->Map(0, nullptr, reinterpret_cast<void**>(&values))))
+		{
+			Check(name.c_str(), false, "its textures couldn't be made");
+			return;
+		}
+		for (UINT y = 0u; y < kHeight; ++y)
+			for (UINT x = 0u; x < kWidth; ++x)
+				for (UINT c = 0u; c < 4u; ++c)
+					values[(y * kWidth + x) * 4u + c] = c == 3u ? 0.25f : scene(x, y, c);
+		up->Unmap(0, nullptr);
+		D3D12_TEXTURE_COPY_LOCATION texture{}, buffer{};
+		texture.pResource = picture.Get();
+		texture.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+		buffer.pResource = up.Get();
+		buffer.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+		buffer.PlacedFootprint.Footprint = { DXGI_FORMAT_R32G32B32A32_FLOAT, kWidth, kHeight, 1u, kPitch };
+		bench.list->CopyTextureRegion(&texture, 0, 0, 0, &buffer, nullptr);
+		D3D12_RESOURCE_BARRIER b = Transition(picture.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kWrite);
+		bench.list->ResourceBarrier(1, &b);
+		OptiUpscale u{};
+		u.size = sizeof(u);
+		u.flags = OptiUpscale_Hdr;
+		u.commandList = bench.list.Get();
+		u.output = { picture.Get(), static_cast<uint32_t>(kWrite), kWidth, kHeight };
+		std::string why;
+		const auto sharpener = MakeSharpener(bench.device.Get(), u, why);
+		if (sharpener)
+			sharpener->Strength(strength / 100.0f);
+		const bool recorded = sharpener && sharpener->Record(u, why) == OptiUpscaleResult_Evaluated;
+		b = Transition(picture.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		bench.list->ResourceBarrier(1, &b);
+		buffer.pResource = back.Get();
+		bench.list->CopyTextureRegion(&buffer, 0, 0, 0, &texture, nullptr);
+		if (!bench.Run() || !recorded || FAILED(back->Map(0, nullptr, reinterpret_cast<void**>(&values))))
+		{
+			Check(name.c_str(), false, why);
+			return;
+		}
+		double sky = 0.0, wall = 0.0, alpha = 0.0;
+		const auto off = [&](UINT from, UINT to) { // from what was there, away from the parts beside it
+			double most = 0.0;
+			for (UINT y = 4u; y < 28u; ++y)
+				for (UINT x = from; x < to; ++x)
+					for (UINT c = 0u; c < 3u; ++c)
+						most = (std::max)(most, std::fabs(values[(y * kWidth + x) * 4u + c] / static_cast<double>(scene(x, y, c)) - 1.0));
+			return most;
+		};
+		sky = off(4u, 60u);
+		wall = off(100u, 124u);
+		const double point = values[(16u * kWidth + 80u) * 4u], edge = values[(40u * kWidth + 64u) * 4u] - values[(40u * kWidth + 63u) * 4u];
+		for (UINT i = 0u; i < kWidth * kHeight; ++i)
+			alpha = (std::max)(alpha, std::fabs(values[i * 4u + 3u] - 0.25));
+		back->Unmap(0, nullptr);
+		char text[200];
+		std::snprintf(text, sizeof(text), "the sky is %.3f %% off, a wall of 100 %.3f %%, a point of 5 is %.2f, an edge of 1 is %.2f", sky * 100.0, wall * 100.0, point, edge);
+		Check(name.c_str(), sky < 0.004 && wall < 0.002 && point > 5.5 && point < 8.4 && edge > 1.2 && alpha == 0.0, text);
+	}
+}
+
 void Messages(Bench& bench)
 {
 	if (!bench.messages)
@@ -714,6 +792,7 @@ void Run()
 	const Result sharp = Upscaled(bench, 192u, 108u, 384u, 216u, 48, 0.0, 1.0, { xemfg_standalone::Sr::Ditto, {}, 60u });
 	std::snprintf(text, sizeof(text), "edges %.4f, and %.4f without. %.1f dB and %.1f", sharp.edges, still.edges, sharp.upscaled, still.upscaled);
 	Check("super resolution: what it makes is sharpened", sharp.ran && sharp.edges > still.edges * 1.03 && sharp.upscaled > still.plain, text);
+	SharpensLight(bench);
 	// The scene is one flat wall, on which there is no light from anywhere else, and no shade
 	xemfg_standalone::SrExtras extras;
 	extras.light.on = true;
