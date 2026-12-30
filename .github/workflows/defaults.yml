@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        part: [y0]
+        part: [q0, q2]
 
     steps:
       - uses: actions/checkout@v5

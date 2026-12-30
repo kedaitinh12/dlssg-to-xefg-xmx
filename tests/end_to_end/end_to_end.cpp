@@ -164,6 +164,7 @@ int main(int argc, char** argv)
 	std::string dll, save, against;
 	std::vector<std::string> statuses, presses;
 	Scene scene;
+	bool thirds = false; // the trial's: two thirds, as with an upscaler's Quality
 	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
 	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u;
 	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
@@ -184,7 +185,7 @@ int main(int argc, char** argv)
 		}
 		else if (a == "-vulkan") vulkan = true;
 		else if (a == "-size") { if (std::sscanf(next(), "%dx%d", &scene.W, &scene.H) != 2) return 2; }
-		else if (a == "-motion") full = std::string(next()) == "full";
+		else if (a == "-motion") { const std::string of = next(); full = of == "full"; thirds = of == "thirds"; }
 		else if (a == "-bits") eight = std::string(next()) == "8";
 		else if (a == "-depth") normal = std::string(next()) == "normal";
 		else if (a == "-uint") integers = true;
@@ -261,7 +262,7 @@ int main(int argc, char** argv)
 	});
 	if (!mod) { std::printf("FAIL: OptiPluginInit, or the dll has no GetTickCount64\n"); return 3; }
 
-	const uint32_t W = static_cast<uint32_t>(scene.W), H = static_cast<uint32_t>(scene.H), mW = full ? W : (W + 1u) / 2u, mH = full ? H : (H + 1u) / 2u;
+	const uint32_t W = static_cast<uint32_t>(scene.W), H = static_cast<uint32_t>(scene.H), mW = full ? W : thirds ? W * 2u / 3u & ~1u : (W + 1u) / 2u, mH = full ? H : thirds ? H * 2u / 3u & ~1u : (H + 1u) / 2u;
 	const uint32_t dW = upscaled ? (W + 1u) / 2u : mW, dH = upscaled ? (H + 1u) / 2u : mH;
 	Parameters params;
 	params.Set("Width", W);

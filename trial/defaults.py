@@ -38,7 +38,8 @@ OPTIONS = {
     "Default+": dict(NORMAL, OpticalComposeD3D12=1, HudPanels=1, CurvedFrames=1), "Quality shadows": dict(FINE, StillShadows=1),
     "Quality no edge": {k: v for k, v in FINE.items() if k != "MvEdgeFixMode"}, "Quality edge 2": dict(FINE, MvEdgeFixMode=2),
     "Default+ trails": dict(NORMAL, OpticalComposeD3D12=1, HudPanels=1, CurvedFrames=1, CleanTrails=1),
-    "half quality": dict(FINE, HalfInputs=1), "Max splat": {k: v for k, v in FAST.items() if k != "UNetScale"},
+    "half quality": dict(FINE, HalfInputs=1), "new Quality": {k: v for k, v in dict(FINE, StillShadows=1).items() if k not in ("HudPanels", "MvEdgeFixMode")},
+    "half new Quality": {k: v for k, v in dict(FINE, StillShadows=1, HalfInputs=1).items() if k not in ("HudPanels", "MvEdgeFixMode")}, "Max splat": {k: v for k, v in FAST.items() if k != "UNetScale"},
     "u+compose": dict(UNetScale=1, OpticalComposeD3D12=1), "u+splat": dict(UNetScale=1, OpticalComposeD3D12=1, ColumnSplatD3D12=1), "u+model16": dict(UNetScale=1, Model16UNet=1),
     "u+half": dict(UNetScale=1, HalfInputs=1), "u+normal": dict(NORMAL, UNetScale=1), "Max -model16": {k: v for k, v in FAST.items() if k != "Model16UNet"},
     "Max -half": {k: v for k, v in FAST.items() if k != "HalfInputs"}, "Max -splat": {k: v for k, v in FAST.items() if k != "ColumnSplatD3D12"},
@@ -141,6 +142,15 @@ elif part[0] == "y":  # Max Performance took as long as nothing in one run and a
     dot = {"XEFG_NETWORK_PORT_BACKEND": "dot"}
     for n in range(2):
         for x in ("own", "Max", "unet 3/4", "Max", "own"): run(f"y{n}", "fast", x, 5, ["-frames", "3", "-time", "9"], dot)
+elif part[0] == "q":  # HalfInputs again, with vectors of two thirds of the output's size as well, beside what Quality has now
+    path = int(part[1])
+    for size in ("thirds", "full"):
+        for x in ([], ["-pan", "40,10", "-before", "20"], ["-disc", "0,0", "-pan", "40,0", "-before", "20"], ["-turn", "0,-6"], PICTURE + ["-names", "-pan", "16,4", "-before", "20"], ["-bits", "8", "-pan", "16,4"], ["-shadow", "-pan", "40,0"]):
+            name = size + " " + " ".join(a for a in x if not a.startswith("on,"))
+            SCENES[name] = ["-motion", size] + x
+            for o in (("own", "half inputs") if size == "thirds" else ()) + ("new Quality", "half new Quality"): run("q", name, o, path)
+    SCENES["thirds fast"] = ["-motion", "thirds", "-pan", "40,10", "-before", "20"]
+    for x in ("new Quality", "half new Quality", "half new Quality", "new Quality"): run("t half new Quality", "thirds fast", x, path, ["-frames", "3", "-time", "9"])
 elif part[0] == "v":  # Vulkan
     for s in (("plain", "picture") if part[1] == "0" else ("fast", "car")):
         for o in ("own", "vk compose", "vk waits", "vk splat", "Default", "Max", "Quality"): run("v", s, o, 0, ["-vulkan"])
