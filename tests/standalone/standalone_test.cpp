@@ -1317,6 +1317,10 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 		for (size_t i = 0u, k = from; i < starts.size() && sum < off; ++i)
 		{
 			const double t = gPlayed[from].back + starts[i].start - starts[0].start;
+			// Each is another picture than the one before, however near they are: where Windows ran something else for 10 ms between the front's look
+			// at the clock and the game's own, two starts were taken for the same picture (Standalone 242)
+			if (i != 0u && k + 1u < gPlayed.size())
+				++k;
 			while (k + 1u < gPlayed.size() && std::fabs(gPlayed[k + 1u].back - t) <= std::fabs(gPlayed[k].back - t))
 				++k;
 			at[i] = k;
