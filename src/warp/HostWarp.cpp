@@ -200,6 +200,7 @@ private:
 	ComPtr<ID3D12PipelineState> keepPso, recallPso;
 	ComPtr<ID3D12Resource> before; // the scene by direction
 	SeenBefore seen;
+	double drift = 1.0; // DriftOf() the last pair that was read
 	bool cantRemember = false;
 	std::array<Slot, kLists> slots;
 	std::array<Kept, Pairs::kKept> kept;
@@ -337,6 +338,7 @@ void HostWarp::Release() noexcept
 		drop(k.motion, k.grid, k.places, k.picture);
 	drop(held[0], held[1], wide, shown, heap, takePso, holdPso, drawPso, takeRoot, holdRoot, drawRoot, before, keepPso, recallPso, keepRoot, recallRoot);
 	seen = {};
+	drift = 1.0;
 	cantRemember = false;
 	fence.Reset();
 	device.Reset();
@@ -621,6 +623,10 @@ void HostWarp::Read(Pair& p) noexcept
 	Observe(p, p.turn);
 	rim.Observe(samples, light, p.turn, width, height, lens.Away(height));
 	figure.Learn(samples, stands.data(), p.turn, lens.Away(height));
+	std::array<float, kPlaces> still{};
+	for (uint32_t i = 0u; i < kPlaces; ++i)
+		still[i] = data[i * 4u + 2u];
+	drift = DriftOf(samples, still, p.turn, height, lens.Away(height));
 }
 
 // What stands still on the screen. learn: how the view turned to the pair's newer picture is known
@@ -817,7 +823,7 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 	const bool remembers = Remembers();
 	const auto follow = [&](const Pair& p) {
 		if (remembers)
-			seen.Next(p.id, p.before != 0 && p.before < p.at, p.turn, p.at, TicksPerSecond());
+			seen.Next(p.id, p.before != 0 && p.before < p.at, p.turn, drift, p.at, TicksPerSecond());
 	};
 	while (Pair* const p = pairs.Readable(done))
 	{

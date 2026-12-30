@@ -254,7 +254,7 @@ inline Shown Remembered(Bench& bench, bool remembers, bool sign, double dark = 0
 	for (uint64_t i = 0u; i < 4u; ++i)
 	{
 		pictures[i] = shade(Look(Turn{ 0.3 - kStep * static_cast<double>(i), 0.0, true }, sign));
-		seen.Next(i + 1u, i != 0u, Turn{ -kStep, 0.0, true }, static_cast<int64_t>(i), 60);
+		seen.Next(i + 1u, i != 0u, Turn{ -kStep, 0.0, true }, 0.0, static_cast<int64_t>(i), 60);
 		struct
 		{
 			float size[2], focal, side, view[3][4], rim[2], stamp, unused;

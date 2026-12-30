@@ -722,13 +722,36 @@ inline Beyond BeyondOf(double width, double height, const Rotation& byIts, doubl
 	return { b[0], b[1], b[2], b[3] };
 }
 
+// How far the scene went by itself from one picture to the next, beside the view's turn: a player who walks. In heights of the picture, in the middle of
+// all places. held: places that belong to the interface or a weapon, more than half of each. The game's motion is off by half a pixel at rest as well
+template <size_t N>
+double DriftOf(const std::array<MotionSample, N>& samples, const std::array<float, N>& held, const Turn& turn, double height, double focal) noexcept
+{
+	std::array<float, N> off;
+	size_t all = 0u;
+	for (size_t i = 0u; i < N; ++i)
+	{
+		const MotionSample& s = samples[i];
+		if (held[i] > 0.5f || !std::isfinite(s.vx) || !std::isfinite(s.vy))
+			continue;
+		const Place at = Turned({ s.x, s.y }, turn, focal);
+		off[all++] = static_cast<float>(std::hypot(at.x - s.x - s.vx, at.y - s.y - s.vy));
+	}
+	if (!turn.known || all < 64u)
+		return 1.0; // nobody knows
+	std::nth_element(off.begin(), off.begin() + all / 2u, off.begin() + all);
+	return (std::max)(static_cast<double>(off[all / 2u]) - 0.5, 0.0) / height;
+}
+
 // The scene by direction, all around, in a square: an octahedron that is folded open. HostWarpKeep.hlsl writes the game's pictures into it, and where a
 // frame has nothing at an edge that it turns towards, nor the two pictures around it, it's taken from there. So a view that turns back finds what it
-// had left behind. What is older than a second isn't used: a player who walks sees it from elsewhere by then
+// had left behind. What is older than a second isn't used, nor what was seen before the scene had gone by itself for more than kDrift: a player who
+// walks sees it from elsewhere by then, and in a small room the stretched edge was nearer to the truth
 class SeenBefore
 {
 public:
 	static constexpr uint32_t kSide = 2048u, kTile = 128u, kTiles = kSide / kTile; // texels: 1.7 thousandths of a radian each in the mean
+	static constexpr double kDrift = 0.03; // of the picture's height
 	static constexpr int32_t kStamps = 2047; // a picture's number is in 16 bits of a float there, from -kStamps to it. 0: nothing
 
 	// Where in the square a direction is, 0 to 1, and back
@@ -757,14 +780,15 @@ public:
 		return { x, y, z };
 	}
 
-	// The game's next picture. pair: its number, turn: from the one before to it. ticks: when it was shown, second: how many there are to one
-	void Next(uint64_t pair, bool follows, const Turn& turn, int64_t ticks, int64_t second) noexcept
+	// The game's next picture. pair: its number, turn: from the one before to it, drift: DriftOf(). ticks: when it was shown, second: how many there are to one
+	void Next(uint64_t pair, bool follows, const Turn& turn, double drift, int64_t ticks, int64_t second) noexcept
 	{
 		if (pair <= newest)
 			return;
 		if (!follows || !turn.known || pair != newest + 1u)
 			count = 0u; // from here on nothing is known of what was before
 		view = count != 0u ? view * Rotation(turn) : Rotation();
+		gone = count != 0u ? gone + drift : 0.0;
 		newest = pair;
 		if (++stamp > kStamps)
 		{
@@ -773,9 +797,9 @@ public:
 			count = 0u;
 		}
 		stamp += stamp == 0;
-		kept[pair % kKept] = { view, ticks, stamp, false };
+		kept[pair % kKept] = { view, gone, ticks, stamp, false };
 		count = (std::min)(count + 1u, kKept);
-		while (count > 1u && ticks - kept[(newest - count + 1u) % kKept].at > second)
+		while (count > 1u && (ticks - kept[(newest - count + 1u) % kKept].at > second || gone - kept[(newest - count + 1u) % kKept].gone > kDrift))
 			--count;
 	}
 	void Forget() noexcept { count = 0u; }
@@ -837,12 +861,14 @@ private:
 	struct Kept
 	{
 		Rotation view; // from the picture's to the square's
+		double gone = 0.0;
 		int64_t at = 0;
 		int32_t stamp = 0;
 		bool in = false;
 	};
 	std::array<Kept, kKept> kept{};
 	Rotation view;
+	double gone = 0.0; // how far the scene went by itself since the first one
 	uint64_t newest = 0u;
 	uint32_t count = 0u;
 	int32_t stamp = -kStamps - 1;

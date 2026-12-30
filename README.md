@@ -387,11 +387,11 @@ has next to none of the game's and of frame generation's delay then. It is off u
   begins, or that the game doesn't say how far away things are.
 - **A frame is turned by at most** (`HostWarpMost`, 3 to 25 degrees, 7 at first) is for quick turns. With more the view follows a flick closer, and
   more of the edge that it goes to is stretched, as the game hasn't drawn that yet. Slow turns are the same with every one. Untried in games so far.
-- **Remember what was at the edges** (`HostWarpMemory=1`, experimental, off at first) is for a view that turns back. What the game's pictures showed in
-  the last second is kept by its direction, without the interface and a weapon that is held, and fills the edge of a frame where the two pictures
-  around it have nothing. So less of the frame is stretched. It takes 32 MB of video memory. While you walk, things that are close are seen from where
-  you were up to a second ago. In a made-up hall the edge was off by 32 to 38 % less with a view that only turns, and by 7 to 25 % less when walking or
-  running. Not tried in a game so far.
+- **Remember what was at the edges** (`HostWarpMemory=1`, experimental, off at first) is for a view that turns back while you stand. What the game's
+  pictures showed in the last second is kept by its direction, without the interface and a weapon that is held, and fills the edge of a frame where the
+  two pictures around it have nothing. So less of the frame is stretched. It takes 32 MB of video memory. While you walk you see things from elsewhere
+  soon, so then it goes back only as far as the scene hasn't moved by more than 3 % of the picture's height. In a made-up hall, frames that lack
+  something at an edge were off by 43 to 52 % less with a view that only turns, and as before while walking. Not tried in a game so far.
 - Where a game darkens the rim of its picture, that rim stays where it is and doesn't go along with the view. How dark it is is seen while the view turns.
 - It pauses while there is a cursor. In a quick turn, what comes into the view at an edge is taken from the game's own
   pictures before and behind the frame. Only what neither has is stretched, and what is missing of the turn beyond that is made up for less and less
