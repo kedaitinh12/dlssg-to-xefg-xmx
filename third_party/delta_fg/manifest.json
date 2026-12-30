@@ -3037,12 +3037,12 @@
     },
     "DeltaHudDrawn": {
       "spv_file": "DeltaHudDrawn.spv",
-      "spv_sha256": "f6b637fe1a3283926bb440d67d799efe1975d0eecfd2d3da8539e8262350bf2e",
-      "bytes": 91916,
+      "spv_sha256": "6c1193fe07608e461f86bb878f2828106e86ff3d54407b6c0c3526ddecd0f968",
+      "bytes": 93716,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHudDrawn.comp",
-      "source_commit": "a98f93a",
+      "source_commit": "v25",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [

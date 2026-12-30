@@ -508,6 +508,24 @@ namespace VulkanPolicy
 
 	// Identifies AMD RDNA 4 (gfx1200/gfx1201: RX 9070 XT / 9070 / 9060 XT, PCI DeviceID 0x7550..0x75FF), where 3rd-gen
 	// Matrix Cores deliver 2048 INT8 ops/clock/CU (4x DP4a's 512 ops/clock/CU).
+	// Whose card it is, by its driver (VkDriverId). What a layer or the driver says to games can be another: with D4R an RX 7900 GRE is an NVIDIA one
+	// that has VK_NVX_binary_import too, and CUDA's kernels were tried on it (Valarck's v25). Its device id stays the made up one
+	inline constexpr uint32_t DriverVendor(uint32_t driverId, uint32_t reported) noexcept
+	{
+		switch (driverId)
+		{
+		case 1u: // VK_DRIVER_ID_AMD_PROPRIETARY
+		case 2u: // VK_DRIVER_ID_AMD_OPEN_SOURCE
+		case 3u: // VK_DRIVER_ID_MESA_RADV
+			return 0x1002u;
+		case 5u: // VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS
+		case 6u: // VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA
+			return 0x8086u;
+		default:
+			return reported;
+		}
+	}
+
 	inline bool IsAmdRdna4Device(uint32_t vendorId, uint32_t deviceId, std::string_view deviceName = {}) noexcept
 	{
 		if (vendorId != 0x1002)

@@ -671,6 +671,13 @@ int main()
 		CHECK(IsAmdRdna4Device(0x1002, 0x7550, "AMD Radeon RX 9070 XT"));
 		CHECK(!IsAmdRdna4Device(0x1002, 0x744C, "AMD Radeon RX 7900 XTX"));
 		CHECK(!IsAmdRdna4Device(0x10DE, 0x7550, "NVIDIA GeForce RTX 5060"));
+		// A card is its driver's, whatever a layer says it is. Of a driver that says nothing about that, it's what it says
+		for (const uint32_t driver : { 1u, 2u, 3u })
+			CHECK(VulkanPolicy::DriverVendor(driver, 0x10DEu) == 0x1002u && VulkanPolicy::DriverVendor(driver, 0x1002u) == 0x1002u);
+		for (const uint32_t driver : { 5u, 6u })
+			CHECK(VulkanPolicy::DriverVendor(driver, 0x10DEu) == 0x8086u);
+		for (const uint32_t driver : { 0u, 4u, 13u, 23u }) // none, NVIDIA's, lavapipe and NVK
+			CHECK(VulkanPolicy::DriverVendor(driver, 0x10DEu) == 0x10DEu && VulkanPolicy::DriverVendor(driver, 0x10005u) == 0x10005u);
 
 		const char* coopCodes[] = { "environment_off", "no_port", "already_attempted", "no_extensions", "device_inputs",
 			"instance_functions", "device_functions", "no_int8_tile", "layout_create", "shader_dir_missing", "exception",
