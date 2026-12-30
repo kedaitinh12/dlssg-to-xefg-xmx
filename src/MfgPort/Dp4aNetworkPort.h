@@ -133,6 +133,8 @@ FastNetworksStatus GetFastNetworksStatus() noexcept;
 
 // On the software renderer, by XEFG_FAST_NETWORKS_TEST
 bool IsTestingFastNetworks() noexcept;
+// There, with XEFG_FAST_NETWORKS_TEST=4: those for RDNA 3, which are upstream's in waves of 64
+bool AreFastNetworksWide() noexcept;
 bool HasFailedVulkanFastVariant() noexcept;
 // Vulkan's faster kernels: in use once every one of them gave the bytes of the usual one, which is there then, too
 enum class VulkanFastKernels : uint8_t { Compared, InUse, InUseWithFewerProducts };

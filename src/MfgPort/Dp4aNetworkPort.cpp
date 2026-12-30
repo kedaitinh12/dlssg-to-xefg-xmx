@@ -278,7 +278,7 @@ struct Recording
 	const Shader* shader = nullptr;
 	std::map<UINT, Arg> args;
 	std::vector<Capture> captured;
-	const xefg_dp4a_fast::Kernels* fast = nullptr; // null: only upstream's kernels
+	const xefg_dp4a_fast::Kernels* fast = nullptr; // null: only upstream's kernels, in waves of RunConfig::dotWaveSize
 	bool suspended = false; // gModel16Suspended as it began: it may change on another thread halfway
 	bool trial = false; // the part that was just recorded ran faster kernels that have yet to be compared
 	bool faster = false; // and whether it ran any at all
@@ -403,6 +403,7 @@ struct Port
 	ID3D12Device* device = nullptr;
 	UINT increment = 0;
 	uint32_t dotTable = 0; // 0 = wave32, 1 = wave64
+	xefg_dp4a_fast::Kernels wide; // upstream's in waves of 64, for the sizes of the recording that is on (Widen)
 	ComPtr<ID3D12Resource> magic; // dummy 4 KiB UAV buffer for UNet layer 0 in / layer 11 out
 	std::unordered_map<const uint8_t*, Kernel> kernels;
 	std::unordered_set<const uint8_t*> failedBlobs;
@@ -1088,7 +1089,10 @@ std::vector<Blob> FastOf(const xefg_dp4a_fast::Kernels& fast, uint32_t part)
 			found.push_back(FastBlob(v));
 	};
 	if (part == xefg_dp4a_perf::kDotPortPartCoarse)
+	{
 		add(fast.coarseDown);
+		add(fast.coarseConv);
+	}
 	else if (part == xefg_dp4a_perf::kDotPortPartRefine)
 	{
 		add(fast.refineDown);
@@ -1140,7 +1144,8 @@ bool FastReady(ID3D12Device* device, const Recording& r, uint32_t part)
 		if (!sLogged)
 		{
 			sLogged = true;
-			EmitLog("dp4a_fast_networks", "\"api\":\"d3d12\",\"state\":\"on\",\"kernels\":" + std::to_string(xefg_dp4a_fast::kItemCount));
+			const bool wide = r.fast == &gPort.wide;
+			EmitLog("dp4a_fast_networks", "\"api\":\"d3d12\",\"state\":\"on\",\"kernels\":" + std::to_string(wide ? 4u + kUNetLayers : xefg_dp4a_fast::kItemCount) + (wide ? ",\"wave\":64" : ""));
 		}
 	}
 	return all && !none;
@@ -1207,11 +1212,10 @@ constexpr uint32_t UpstreamConvRow(ConvKind kind) noexcept
 	return 0u;
 }
 
-// fast: one of Delta-FG's, which has none for In224
 const PortDotConv& DotConv(ConvKind kind, int sizeClass, const xefg_dp4a_fast::Kernels* fast = nullptr) noexcept
 {
-	if (fast && kind != ConvKind::In224)
-		if (const PortDotConv& own = kind == ConvKind::Stride2In112 ? fast->coarseDown : kind == ConvKind::Stride2In32 ? fast->refineDown : fast->refineConv; own.blob)
+	if (fast)
+		if (const PortDotConv& own = kind == ConvKind::Stride2In112 ? fast->coarseDown : kind == ConvKind::In224 ? fast->coarseConv : kind == ConvKind::Stride2In32 ? fast->refineDown : fast->refineConv; own.blob)
 			return own;
 	return PortDotDxilConvs[gPort.dotTable][UpstreamConvRow(kind)][sizeClass];
 }
@@ -1951,12 +1955,37 @@ void HasRun(uint32_t part, bool usual, bool faster)
 	}
 }
 
+// Upstream's kernels in waves of 64 take the place of the faster ones where a card isn't told beforehand which waves suit it (RDNA 3): the same
+// arithmetic, with as many pixels again in a group. Which row of its tables goes by the size, as with waves of 32. Another row than the part then takes
+// would still give the same bytes
+void Widen(const Recording& r, uint32_t part) noexcept
+{
+	xefg_dp4a_fast::Kernels& wide = gPort.wide;
+	const bool unet = part == xefg_dp4a_perf::kDotPortPartUNet;
+	const std::vector<uint32_t>* const k = r.captured.size() > 1u ? Constants(r.captured[unet ? 0u : 1u]) : nullptr;
+	if (!k || k->size() < (unet ? 2u : 6u))
+		return; // the part won't be recorded at all
+	if (unet)
+	{
+		const int32_t scale = WantedUNetScale();
+		const auto& layers = PortUNetDotDxilLayers[1][UNetSizeClass(xefg_network_port::ScaledUNetSize((*k)[0], scale), xefg_network_port::ScaledUNetSize((*k)[1], scale))];
+		std::copy(std::begin(layers), std::end(layers), wide.unet);
+		return;
+	}
+	const bool coarse = part == xefg_dp4a_perf::kDotPortPartCoarse;
+	const int size = coarse ? CoarseSizeClass((*k)[4]) : RefineSizeClass((*k)[4]);
+	(coarse ? wide.coarseDown : wide.refineDown) = PortDotDxilConvs[1][UpstreamConvRow(coarse ? ConvKind::Stride2In112 : ConvKind::Stride2In32)][size];
+	(coarse ? wide.coarseConv : wide.refineConv) = PortDotDxilConvs[1][UpstreamConvRow(coarse ? ConvKind::In224 : ConvKind::In64)][size];
+}
+
 Result RecordPart(Recording& r, uint32_t part, RecordFn record)
 {
 	// Another device than before, and all that is known of the kernels begins anew: before anything here goes by it
 	ComPtr<ID3D12Device> device;
 	if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get(), r.cfg.dotWaveSize) || !MayRun(part, false))
 		return Result::Failed;
+	if (r.fast == &gPort.wide)
+		Widen(r, part);
 	r.trial = r.faster = false;
 	Result result = Result::Failed;
 	if ((r.fast || r.cfg.vulkanUsualTables) && MayRun(part, true))
@@ -2070,7 +2099,7 @@ Result RecordCoarse(Recording& r)
 		: linAlg
 			? LinAlgConvBlob(r.cfg, ConvKind::Stride2In112, sizeClass)
 			: Blob{ DotConv(ConvKind::Stride2In112, sizeClass).blob, DotConv(ConvKind::Stride2In112, sizeClass).size };
-	const Blob conv = r.cfg.vulkan
+	Blob conv = r.cfg.vulkan
 		? Blob{ nullptr, 0u, r.cfg.vulkanTables->conv[gPort.dotTable][static_cast<size_t>(ConvKind::In224)][sizeClass].variant.c_str() }
 		: linAlg
 			? LinAlgConvBlob(r.cfg, ConvKind::In224, sizeClass)
@@ -2094,9 +2123,14 @@ Result RecordCoarse(Recording& r)
 	r.faster = fast || r.cfg.vulkanUsualTables;
 	if (fast)
 	{
-		convDown = FastBlob(r.fast->coarseDown);
 		std::vector<std::string> kernels(head);
+		convDown = FastBlob(r.fast->coarseDown);
 		kernels[1] = KernelName(convDown);
+		if (r.fast->coarseConv.blob)
+		{
+			conv = FastBlob(r.fast->coarseConv);
+			std::fill(kernels.begin() + 2, kernels.end(), KernelName(conv));
+		}
 		ProveDx12(r, xefg_dp4a_perf::kDotPortPartCoarse, std::move(kernels));
 	}
 
@@ -3129,12 +3163,13 @@ const xefg_dp4a_fast::Kernels* ReadFastKernels() noexcept
 	return gFast.valid ? &gFast.kernels : nullptr;
 }
 
-// XEFG_FAST_NETWORKS_TEST, only on Windows' software renderer: it takes the kernels for RDNA 2, as a device that is the CPU does on Vulkan
+// XEFG_FAST_NETWORKS_TEST, only on Windows' software renderer: it takes the kernels for RDNA 2, as a device that is the CPU does on Vulkan. With 4
+// it takes those for RDNA 3
 uint32_t KernelTest(ID3D12Device* device) noexcept
 {
 	static const uint32_t sAsked = []() noexcept {
 		wchar_t buf[8]{};
-		return GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS_TEST", buf, 8u) == 1u && buf[0] >= L'1' && buf[0] <= L'3' ? static_cast<uint32_t>(buf[0] - L'0') : 0u;
+		return GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS_TEST", buf, 8u) == 1u && buf[0] >= L'1' && buf[0] <= L'4' ? static_cast<uint32_t>(buf[0] - L'0') : 0u;
 	}();
 	return sAsked != 0u && adapter_arch::ClassifyAdapterInfo(device->GetAdapterLuid()).vendorId == 0x1414u ? sAsked : 0u;
 }
@@ -3170,10 +3205,15 @@ const xefg_dp4a_fast::Kernels* FastKernels(ID3D12GraphicsCommandList* list, RunC
 				cfg.trialFails = test == 2u;
 				cfg.fasterTakes = test == 3u ? 2.0 : 0.5;
 			}
-			in.isRdna2 = test != 0u || adapter_arch::ClassifyAdapter(device->GetAdapterLuid()) == VulkanPolicy::AmdArch::Rdna2;
+			const auto arch = test == 0u ? adapter_arch::ClassifyAdapter(device->GetAdapterLuid()) : test == 4u ? VulkanPolicy::AmdArch::Rdna3 : VulkanPolicy::AmdArch::Rdna2;
+			in.isRdna2 = arch == VulkanPolicy::AmdArch::Rdna2;
+			in.isRdna3 = arch == VulkanPolicy::AmdArch::Rdna3;
+			D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
+			in.takesWave64 = in.isRdna3 && SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves))) &&
+				waves.WaveLaneCountMin <= 64u && waves.WaveLaneCountMax >= 64u;
 		}
-		if (in.isRdna2 && in.waveSize == 32u)
-			kernels = ReadFastKernels();
+		if (in.waveSize == 32u)
+			kernels = in.isRdna2 ? ReadFastKernels() : in.takesWave64 ? &gPort.wide : nullptr;
 		in.hasFastPayload = kernels != nullptr;
 	}
 	const auto decision = VulkanDp4aPolicy::ResolveFastNetworksGate(in);
@@ -3305,6 +3345,11 @@ void SetFastNetworksMeasureSuspended(bool suspended) noexcept
 bool IsTestingFastNetworks() noexcept
 {
 	return gFast.test.load(std::memory_order_acquire) != 0u;
+}
+
+bool AreFastNetworksWide() noexcept
+{
+	return gFast.test.load(std::memory_order_acquire) == 4u;
 }
 
 FastNetworksStatus GetFastNetworksStatus() noexcept

@@ -21,6 +21,7 @@ inline constexpr uint32_t kUNetLayers = 12u;
 struct Kernels
 {
 	PortDotConv coarseDown{ nullptr, 0u, 32u, 1u, 32u, 6u, 3u };
+	PortDotConv coarseConv{}; // Delta-FG has none
 	PortDotConv refineDown{ nullptr, 0u, 32u, 1u, 32u, 1u, 1u };
 	PortDotConv refineConv{ nullptr, 0u, 16u, 1u, 32u, 8u, 4u };
 	PortUNetDotVariant unet[kUNetLayers]{
