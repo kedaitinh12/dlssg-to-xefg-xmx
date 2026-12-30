@@ -813,7 +813,7 @@ inline void Run()
 	const Shown above = Turn2(bench, Lens::About(0.6, seen), 0.25, Lens::About(0.6, turn), 1, 1, false), level = Turn2(bench, seen, 0.25, turn, 1, 1, false);
 	Check("Frame Warp: a camera that looks down turns about the upright axis", above.ran && above.rest < level.rest + 1.0 && above.strip < none.strip * 0.5, above.Say());
 	// The view turned back: the older one has it. And further than either has: only what they lack is stretched
-	const Shown back = Turn2(bench, { -0.06, 0.0, true }, 0.75, turn, 1, 1, false), partly = Turn2(bench, { 0.03, 0.0, true }, 0.25, turn, 1, 1, false);
+	const Shown back = Turn2(bench, { -0.06, 0.0, true }, 0.75, turn, 1, 1, false), partly = Turn2(bench, { 0.038, 0.0, true }, 0.25, turn, 1, 1, false); // the newer one has six pixels more there, without its last two
 	Check("Frame Warp: the older picture has it when the view turns back", back.ran && back.strip < 2.0 && back.worst < 12, back.Say());
 	// The further it may be turned, the further the middle gets, up to the furthest that there is, and nothing is folded over
 	for (const bool down : { false, true })
