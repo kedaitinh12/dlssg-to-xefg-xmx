@@ -1275,6 +1275,30 @@ int main(int argc, char**)
 		CHECK(l.Shown(1000 * kMs, 10 * kMs) == 1000 * kMs);                                       // the clock jumped
 	}
 
+	// The menu's three buttons
+	{
+		using xefg_perf::Preset;
+		HostSettings mine;
+		mine.multiplier = 4u;
+		mine.vsync = mine.warp = mine.sceneData = true;
+		mine.warpNear = 75;
+		mine.superResolution = 3u;
+		mine.menuKey = 0x70u;
+		mine.notices = false;
+		const HostSettings usual = WithPreset(mine, Preset::Default);
+		HostSettings expected;
+		expected.menuKey = 0x70u;
+		expected.notices = false; // the menu doesn't have it
+		CHECK(Differences(usual, expected).changed == 0u && usual.menuKey == 0x70u && Differences(usual, mine).changed == 6u && Differences(usual, mine).atStart == 1u);
+		HostSettings plain;
+		const HostSettings fast = WithPreset(plain, Preset::Performance), fine = WithPreset(fast, Preset::Quality);
+		CHECK(fast.scaler == Scaler::Mako && Differences(plain, fast).changed == 1u);
+		CHECK(fine.scaler == Scaler::Fsr1 && fine.sceneData && fine.findMovers && fine.findInterface && fine.mendEdges); // nothing is left of the other one
+		CHECK(Differences(WithPreset(fine, Preset::Performance), fast).changed == 0u);
+		const HostSettings kept = WithPreset(mine, Preset::Performance);
+		CHECK(kept.multiplier == 4u && kept.vsync && kept.superResolution == 3u && kept.warp && kept.sceneData); // Frame Warp needs the depth
+	}
+
 	std::printf("pacer_test: %d checks, %d failed\n", gChecks, gFailed);
 	return gFailed ? 1 : 0;
 }

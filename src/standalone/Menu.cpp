@@ -2,6 +2,7 @@
 #include "Menu.h"
 
 #include "PluginBridge.h"
+#include "../PerfOptions.h"
 #include "../../third_party/imgui/imgui.h"
 #include "../../third_party/imgui/imgui_impl_dx12.h"
 
@@ -109,6 +110,52 @@ void Tip(const char* text)
 {
 	if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 		ImGui::SetTooltip("%s", text);
+}
+
+// The three buttons and Undo. Those of the mod's own tab get here as well: they are the same ones
+HostSettings* gPressed = nullptr; // the settings that the menu is drawn with
+
+xefg_perf::PresetCounts PressHere(int preset)
+{
+	static HostSettings before;
+	if (gPressed == nullptr)
+		return {};
+	const HostSettings now = *gPressed;
+	if (preset == xefg_perf::kUndoPreset)
+		*gPressed = before;
+	else
+	{
+		*gPressed = WithPreset(now, static_cast<xefg_perf::Preset>(preset));
+		before = now;
+	}
+	return Differences(now, *gPressed);
+}
+
+void PresetButtons()
+{
+	const auto press = [](int preset) {
+		if (xefg_perf::gPress != nullptr)
+			xefg_perf::gPress(preset); // and it comes back to PressHere
+		else
+			PressHere(preset);
+	};
+	for (int i = 0; i < xefg_perf::kPresets; ++i)
+	{
+		if (ImGui::Button(xefg_perf::kPresetTexts[i].name))
+			press(i);
+		ImGui::SameLine();
+		ImGui::TextUnformatted(xefg_perf::kPresetTexts[i].says);
+	}
+	if (xefg_perf::gPresetUndo != nullptr)
+	{
+		if (ImGui::Button("Undo"))
+			press(xefg_perf::kUndoPreset);
+		ImGui::SameLine();
+	}
+	if (!xefg_perf::gPresetNews.empty())
+		ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "%s", xefg_perf::gPresetNews.c_str());
+	else if (xefg_perf::gPresetUndo != nullptr)
+		ImGui::NewLine();
 }
 } // namespace
 
@@ -227,6 +274,9 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		ImGui::TextDisabled("%llu pictures were the one before once more and left out", static_cast<unsigned long long>(news.repeated));
 	if (news.tooMuch)
 		ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "The graphics card can't make the frames in time. Fewer frames, lower settings or a limit\nto the game's frame rate make room");
+
+	ImGui::SeparatorText("Everything at once, in the other tab too");
+	PresetButtons();
 
 	ImGui::SeparatorText("Frame generation");
 	ImGui::Checkbox("Generated frames", &on);
@@ -415,6 +465,17 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 			ImGui::Combo("Show", &s.light.show, "The picture\0Only the shade\0Only the light\0Only the reflections\0Which way everything faces\0");
 		}
 	}
+	if (s.superResolution == 3u)
+	{
+		int shaders = static_cast<int>(s.fsrShaders);
+		if (ImGui::Combo("FSR's shaders", &shaders, "AMD's\0Exact (FSR 4 for RX 6000 and RX 7000)\0Lossy (FSR 4 for RX 6000 and RX 7000)\0"))
+			s.fsrShaders = static_cast<uint32_t>(shaders);
+		Tip("AMD's dll has FSR 4 for the RX 9000 and FSR 3.1 for the others. fsr4-shader-performance-overrides has FSR 4 with rewritten, quicker shaders for the\n"
+			"older ones: put the folders exact and lossy of its archive for your graphics card into XeMFG-SR (see docs/STANDALONE.md). Exact makes AMD's own\n"
+			"picture. Lossy is quicker and a little softer, and what gets brighter follows a few frames late. Leave it at AMD's with an RX 9000.\n\n"
+			"These are changed files: only for games without anti-cheat.\n\n"
+			"Performance: not measured here. Its author says 3.14 ms for exact in place of 4.83 ms (RX 7800 XT, 3840x2160).");
+	}
 	if (s.superResolution == 4u)
 	{
 		int preset = 0;
@@ -566,12 +627,15 @@ bool Menu::Draw(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12GraphicsC
 			ImGui::SetNextWindowPos(ImVec2(60.0f * scale, 60.0f * scale), ImGuiCond_FirstUseEver);
 			if (ImGui::Begin("XeMFG standalone", nullptr, ImGuiWindowFlags_NoCollapse) && ImGui::BeginTabBar("tabs"))
 			{
+				gPressed = &settings;
+				xefg_perf::gPressHere = PressHere;
 				if (ImGui::BeginTabItem("Standalone"))
 				{
 					Own(block, settings, on, news);
 					ImGui::EndTabItem();
 				}
 				DrawPluginTabs();
+				gPressed = nullptr;
 				ImGui::EndTabBar();
 			}
 			ImGui::End();

@@ -12,8 +12,7 @@ cbuffer Constants : register(b0)
     float2 real;    // whether there are those two. 2: without the interface
     float4 turn;
     float focal;
-    float2 rim;     // how the picture gets darker towards its corners: Rim in src/warp/WarpPolicy.h
-    float unused;
+    float3 rim;     // how the picture gets darker towards its corners: Rim in src/warp/WarpPolicy.h
     float4 toNewer; // from the frame's view to theirs, for Turned()
     float4 toOlder;
     float4 beyond;  // the pixels that they have past the frame's edges: to the left, above, to the right, below
@@ -27,7 +26,7 @@ Texture2D<float4> Before : register(t4); // the scene by direction. a: the pictu
 #endif
 
 // The logarithm of what a game that darkens the rim of its picture took from a place
-float Taken(float2 at) { const float2 p = at - size * 0.5; const float r = min(dot(p, p) * 4.0 / dot(size, size), 1.2); return (rim.x + rim.y * r) * r; }
+float Taken(float2 at) { const float2 p = at - size * 0.5; const float r = min(dot(p, p) * 4.0 / dot(size, size), 1.2); return (rim.x + (rim.y + rim.z * r) * r) * r; }
 // For what is seen at one place and shown at another
 float Back(float2 seen, float2 shown) { return any(rim != 0.0) ? exp(clamp(Taken(seen) - Taken(shown), -1.0, 1.0)) : 1.0; }
 

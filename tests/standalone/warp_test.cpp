@@ -678,7 +678,7 @@ int main(int argc, char**)
 					}
 					yaw += by;
 					found.Observe(s, light, turn, 1920.0, 1080.0, focal);
-					after += found.First() == 0.0 && found.Second() == 0.0;
+					after += found.First() == 0.0 && found.Second() == 0.0 && found.Third() == 0.0;
 				}
 				// A frame that is turned by 40 pixels, in the outer third of its width
 				double before = 0.0, left = 0.0;
@@ -686,7 +686,7 @@ int main(int argc, char**)
 				for (double y = -480.0; y <= 480.0; y += 80.0)
 					for (double x = 640.0; x <= 900.0; x += 20.0)
 					{
-						const auto took = [&](double px) { const double r = (px * px + y * y) / (960.0 * 960.0 + 540.0 * 540.0); return (found.First() + found.Second() * r) * r; };
+						const auto took = [&](double px) { const double r = (px * px + y * y) / (960.0 * 960.0 + 540.0 * 540.0); return (found.First() + (found.Second() + found.Third() * r) * r) * r; };
 						const double is = rim(kind, x + 40.0, y) / rim(kind, x, y);
 						before += std::fabs(is - 1.0);
 						left += std::fabs(is * std::exp(took(x + 40.0) - took(x)) - 1.0);
@@ -695,7 +695,7 @@ int main(int argc, char**)
 				if (print)
 					std::printf("a dark rim, kind %d%s: seen after %3d pictures, %.0f %% in the corners. A frame turned by 40 pixels has %.1f %% too little light at its side, %.1f %% with it\n", kind, brightens ? ", brightens" : "",
 						after, found.Corner() * 100.0, before / places * 100.0, left / places * 100.0);
-				CHECK(kind == 0 ? after == 400 : after < 200 && left < before * 0.4);
+				CHECK(kind == 0 ? after == 400 : after < 200 && left < before * (kind == 1 ? 0.4 : 0.06)); // it was 0.12 for the late one, with two terms
 			}
 	}
 

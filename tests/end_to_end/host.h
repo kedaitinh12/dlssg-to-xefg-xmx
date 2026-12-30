@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -20,6 +21,8 @@
 struct OptiPlugin
 {
 	std::map<std::string, std::string> settings;
+	std::set<std::string> fixed; // that a button of the menu doesn't change, as in the standalone
+	std::string press;           // a button that is pressed once
 	OptiDrawTabFn draw = nullptr;
 	void* user = nullptr;
 	std::vector<std::string> shown; // what the tab says, a line for each widget. What is beside another one is on its line
@@ -63,7 +66,10 @@ inline OptiPluginApi MakeApi()
 	a.Text = [](const char* t) { Show(t); };
 	a.TextDisabled = [](const char* t) { Show(t); };
 	a.TextColored = [](float, float, float, float, const char* t) { Show(t); };
-	a.Button = [](const char* t) { return t && t[0] == '>' && std::strstr(t, "##grp_") != nullptr; }; // opens what is folded up
+	a.Button = [](const char* t) {
+		if (t && !gPlugin.press.empty() && gPlugin.press == t) { gPlugin.press.clear(); return true; }
+		return t && t[0] == '>' && std::strstr(t, "##grp_") != nullptr; // opens what is folded up
+	};
 	a.Checkbox = [](const char* t, bool* v) { Show(((*v ? "[x] " : "[ ] ") + std::string(t)).c_str()); return false; };
 	a.SliderFloat = [](const char*, float*, float, float, const char*) { return false; };
 	a.SliderInt = [](const char*, int32_t*, int32_t, int32_t, const char*) { return false; };
@@ -82,11 +88,11 @@ inline OptiPluginApi MakeApi()
 		if (out && bytes) std::snprintf(out, bytes, "%s", v ? v->c_str() : fallback ? fallback : "");
 		return v != nullptr;
 	};
-	a.SetBool = [](OptiPlugin*, const char* key, bool v) { gPlugin.settings[Lower(key)] = v ? "true" : "false"; };
-	a.SetInt = [](OptiPlugin*, const char* key, int32_t v) { gPlugin.settings[Lower(key)] = std::to_string(v); };
+	a.SetBool = [](OptiPlugin*, const char* key, bool v) { if (!gPlugin.fixed.count(Lower(key))) gPlugin.settings[Lower(key)] = v ? "true" : "false"; };
+	a.SetInt = [](OptiPlugin*, const char* key, int32_t v) { if (!gPlugin.fixed.count(Lower(key))) gPlugin.settings[Lower(key)] = std::to_string(v); };
 	a.SetFloat = [](OptiPlugin*, const char* key, float v) { gPlugin.settings[Lower(key)] = std::to_string(v); };
 	a.SetString = [](OptiPlugin*, const char* key, const char* v) { gPlugin.settings[Lower(key)] = v ? v : ""; };
-	a.ResetValue = [](OptiPlugin*, const char* key) { gPlugin.settings.erase(Lower(key)); };
+	a.ResetValue = [](OptiPlugin*, const char* key) { if (!gPlugin.fixed.count(Lower(key))) gPlugin.settings.erase(Lower(key)); };
 	a.SaveSettings = [](OptiPlugin*) { return true; };
 	a.Log = [](OptiPlugin*, OptiLogLevel, const char*) {};
 	a.RegisterProvider = [](OptiPlugin* p, const char* name, OptiProviderKind kind, OptiGetProcFn get, void*) { p->provider[kind] = p->named[name] = get; return true; };

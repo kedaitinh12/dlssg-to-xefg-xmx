@@ -61,6 +61,8 @@
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 
 namespace
 {
@@ -202,6 +204,15 @@ namespace
 		api->SameLine();
 		api->TextDisabled("(?)");
 		api->ItemTooltip(text);
+	}
+
+	// The same for a setting in the table of PerfOptions.h, with what it does to the frame rate as the last line
+	void HelpFor(const char* key, std::string_view text)
+	{
+		std::string all(text);
+		if (const xefg_perf::Setting* s = xefg_perf::Find(key); s != nullptr && s->speed != nullptr)
+			all.append("\n").append(s->speed).append(".");
+		HelpMarker(all.c_str());
 	}
 
 	bool Group(const char* id, const char* title, bool defaultOpen)
@@ -978,6 +989,397 @@ namespace
 		}
 	}
 
+	// Every setting of the mod's, by its key in the ini
+	static const char* const kAllKeys[] = {
+		"NetworkPath", "UNetScale", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
+		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "CleanTrails", "PacingSpinlockSleep",
+		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
+		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
+		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
+		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+	};
+
+	// "Default Settings", before it turns on what the table in PerfOptions.h says. Nothing is written into the ini file
+	void ResetEverything(bool isD3D12)
+	{
+		for (const char* key : kAllKeys)
+			api->ResetValue(self, key);
+		api->SetInt(self, "HudTierModeVersion", HudTier::kHudTierModeVersion); // or a Tier 4 chosen next would be taken for the old Off
+
+		Plugin::ClearPathFallback();
+		Plugin::options.pathExplicit = false;
+		Plugin::options.shareFlows = true;
+		Plugin::options.shareFlowsExplicit = false;
+		Plugin::options.path = Plugin::PreferredPathForGpu(
+			Plugin::gpuVendorId.load(std::memory_order_relaxed),
+			Plugin::xmxSupport.load() == Plugin::XmxSupport::Supported,
+			Plugin::cudaSupport.load() == Plugin::CudaSupport::Supported,
+			Plugin::wmmaSupport.load() == Plugin::WmmaSupport::Supported,
+			true,
+			xefg_wmma::IsRdna2(),
+			isD3D12);
+		Plugin::options.hudlessUi = true;
+		Plugin::ApplyBrokenHudlessQuirkOnce();
+		Plugin::options.cameraCutDetection = true;
+		Plugin::options.vramGuard = true;
+		Plugin::options.autoVrrPacing = false;
+		Plugin::options.vkSourcePacing = false;
+		Plugin::options.vkAmdAntiLag = false;
+		Plugin::options.vkRayQueryWave32 = false;
+		Plugin::options.d3d12VulkanWmmaBridge = true;
+		Plugin::options.overlapMode = 2;
+		Plugin::options.overlapPacing = false;
+		Plugin::options.rewrittenWarp = true;
+		Plugin::options.vulkanWarpAnyAmd = false;
+		Plugin::options.rewrittenWarpD3d12 = false;
+		Plugin::options.rewrittenWarpAll = false;
+		Plugin::options.opticalCompose = false;
+		Plugin::options.opticalComposeD3d12 = false;
+		Plugin::options.xefgHostMode = 0;
+		Plugin::options.hostPacingMode = 0;
+		Plugin::options.nvFlipMeteringMode = 0;
+		Pacing::HostPresentWait::RefreshPolicy();
+		Plugin::options.hostLowLatency = false;
+		Plugin::options.xmxPasses = true;
+		Plugin::options.hostXmxPasses = false;
+		Plugin::options.hostFrameWarp = false;
+		Plugin::options.hostWarpMost = xemfg_warp::kUsualTurn;
+		Plugin::options.hostWarpNear = 0;
+		Plugin::options.hostWarpMemory = false;
+		Plugin::options.hostWarpWeapon = false;
+		Plugin::options.hostPacingYields = false;
+		Plugin::options.hostSteadyFrameTime = false;
+		Plugin::options.nvDlss = false;
+		Plugin::options.nvDlssDlls = true;
+		Plugin::options.nvDlssPreset = 0;
+		Plugin::options.nvDlssdPreset = 0;
+		ApplyNvDlss();
+		Plugin::options.columnSplatD3d12 = false;
+		Plugin::options.composeWave32 = false;
+		Plugin::options.unetScale = 0;
+		Plugin::options.model16UNet = false;
+		xefg_dp4a_port::SetUNetScale(0);
+		Plugin::options.fastNetworksD3d12 = true;
+		xefg_dp4a_port::ConfigureFastNetworks(true, {});
+		Plugin::options.cudaChain = false;
+		Plugin::options.sharpMotion = false;
+		Plugin::options.sharpMotionOnAmd = false;
+		Plugin::options.fineFlow = false;
+		CurvedFrames::gOn = false;
+		StillShadows::gOn = false;
+		SharperEdge::gOn = true;
+		Plugin::options.halfInputs = false;
+		Plugin::options.skipWaits = false;
+		Plugin::options.fastNetworks = true;
+		Plugin::options.columnSplat = false;
+		Plugin::options.d3d12NativeWmmaMode.store(-1, std::memory_order_relaxed);
+		Plugin::options.wmmaQueueMode.store(0, std::memory_order_relaxed);
+		Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
+		VulkanPolicy::SetWmmaLdsStrideMode(0);
+		Plugin::options.uiTransitionCooldown = false;
+		Plugin::options.ghostBuster = false;
+		Plugin::options.ghostClamp = false;
+		Plugin::options.cleanTrails = false;
+		Plugin::options.pacingSpinlockSleep = false;
+		Plugin::options.depthInvertedOverride = 0;
+		Plugin::options.jitteredMvOverride = 0;
+		Plugin::options.mvEdgeFixMode = 0;
+		Plugin::options.uiAlphaMode = 0;
+		Plugin::options.hudTierMode = 0;
+		Plugin::options.hudTier4Auto = true;
+		Plugin::options.cleanerUiLayer = true;
+		Plugin::options.toneMapMatchMode = 0;
+		Plugin::options.ignoreGameReset = false;
+		Plugin::options.logging = true;
+		Plugin::options.forceDred = false;
+		Plugin::options.crashMiniDump = false;
+		Log::SetEnabled(true);
+		Log::SetCrashMiniDumpEnabled(false);
+		Plugin::options.hudAlphaComposite = false;
+		Plugin::options.hudByAlpha = false;
+		Plugin::options.hudPanels = false;
+		Plugin::options.hudDebugMagenta = false;
+		Plugin::options.hudDebugAlphaGray = false;
+		Plugin::options.debugHideHudless = false;
+		Plugin::options.hudSplitCompare = false;
+		Plugin::options.hudSplitPos = 0.5f;
+		Plugin::options.gpuProfiler = false;
+		Plugin::options.wmmaGpuBench = false;
+		Plugin::options.coopLayerBench = false;
+		Plugin::options.coopMatTune = false;
+		Plugin::options.coopRdna3RegMode.store(0, std::memory_order_relaxed);
+		Plugin::options.debugLines = false;
+		rr::options.stability = rr::Options::kStability;
+		rr::options.detail = 0;
+		rr::options.marked = 0;
+		open_rr::options.mode = 0;
+		xemfg_ssgi::route::choice.store(xemfg_ssgi::Choice{}.Pack(), std::memory_order_relaxed);
+		xemfg_ssgi::route::states.store(0, std::memory_order_relaxed);
+		open_rr::options.marked = false;
+		open_rr::options.skin = 0;
+		open_rr::options.even = false;
+	}
+
+	// Those that are read while the game runs, and where. What the others say is in the ini alone
+	template <class F>
+	void EachOption(F&& f)
+	{
+		auto& o = Plugin::options;
+		f("Overlap", o.overlapMode);
+		f("OverlapPacing", o.overlapPacing);
+		f("RewrittenWarp", o.rewrittenWarp);
+		f("VulkanWarpAnyAmd", o.vulkanWarpAnyAmd);
+		f("RewrittenWarpD3D12", o.rewrittenWarpD3d12);
+		f("RewrittenWarpAll", o.rewrittenWarpAll);
+		f("OpticalCompose", o.opticalCompose);
+		f("OpticalComposeD3D12", o.opticalComposeD3d12);
+		f("ColumnSplat", o.columnSplat);
+		f("ColumnSplatD3D12", o.columnSplatD3d12);
+		f("ComposeWave32", o.composeWave32);
+		f("HalfInputs", o.halfInputs);
+		f("UNetScale", o.unetScale);
+		f("Model16UNet", o.model16UNet);
+		f("CudaChain", o.cudaChain);
+		f("SkipWaits", o.skipWaits);
+		f("FastNetworks", o.fastNetworks);
+		f("FastNetworksD3D12", o.fastNetworksD3d12);
+		f("ShareFlows", o.shareFlows);
+		f("XmxPasses", o.xmxPasses);
+		f("HostXmxPasses", o.hostXmxPasses);
+		f("VkRayQueryWave32", o.vkRayQueryWave32);
+		f("SharpMotion", o.sharpMotion);
+		f("SharpMotionOnAmd", o.sharpMotionOnAmd);
+		f("FineFlow", o.fineFlow);
+		f("GhostBuster", o.ghostBuster);
+		f("GhostClamp", o.ghostClamp);
+		f("MvEdgeFixMode", o.mvEdgeFixMode);
+		f("CleanTrails", o.cleanTrails);
+		f("CameraCutDetection", o.cameraCutDetection);
+		f("DepthInvertedOverride", o.depthInvertedOverride);
+		f("JitteredMvOverride", o.jitteredMvOverride);
+		f("IgnoreGameReset", o.ignoreGameReset);
+		f("HudlessUi", o.hudlessUi);
+		f("HudTierMode", o.hudTierMode);
+		f("HudTier4Auto", o.hudTier4Auto);
+		f("CleanerUiLayer", o.cleanerUiLayer);
+		f("HudAlphaComposite", o.hudAlphaComposite);
+		f("HudByAlpha", o.hudByAlpha);
+		f("HudPanels", o.hudPanels);
+		f("ToneMapMatchMode", o.toneMapMatchMode);
+		f("UiAlphaMode", o.uiAlphaMode);
+		f("UiTransitionCooldown", o.uiTransitionCooldown);
+		f("XeFgHostMode", o.xefgHostMode);
+		f("HostPacingMode", o.hostPacingMode);
+		f("HostFlipMetering", o.nvFlipMeteringMode);
+		f("HostPacingYields", o.hostPacingYields);
+		f("HostSteadyFrameTime", o.hostSteadyFrameTime);
+		f("HostLowLatency", o.hostLowLatency);
+		f("HostFrameWarp", o.hostFrameWarp);
+		f("HostWarpMost", o.hostWarpMost);
+		f("HostWarpNear", o.hostWarpNear);
+		f("HostWarpMemory", o.hostWarpMemory);
+		f("HostWarpWeapon", o.hostWarpWeapon);
+		f("AutoVrrPacing", o.autoVrrPacing);
+		f("VulkanSourcePacing", o.vkSourcePacing);
+		f("VkAmdAntiLag", o.vkAmdAntiLag);
+		f("PacingSpinlockSleep", o.pacingSpinlockSleep);
+		f("VramGuard", o.vramGuard);
+		f("D3D12VulkanWmmaBridge", o.d3d12VulkanWmmaBridge);
+		f("D3D12NativeWmma", o.d3d12NativeWmmaMode);
+		f("D3D12VulkanWmmaQueue", o.wmmaQueueMode);
+		f("CoopRdna3RegMode", o.coopRdna3RegMode);
+		f("CoopMatTune", o.coopMatTune);
+		f("CoopLayerBench", o.coopLayerBench);
+		f("WmmaGpuBench", o.wmmaGpuBench);
+		f("NvDlss", o.nvDlss);
+		f("NvDlssDlls", o.nvDlssDlls);
+		f("NvDlssPreset", o.nvDlssPreset);
+		f("NvDlssdPreset", o.nvDlssdPreset);
+		f("Logging", o.logging);
+		f("CrashMiniDump", o.crashMiniDump);
+		f("ForceDRED", o.forceDred);
+		f("CurvedFrames", CurvedFrames::gOn);
+		f("StillShadows", StillShadows::gOn);
+		f("SharperEdge", SharperEdge::gOn);
+		f("RayReconstructionStability", rr::options.stability);
+		f("RayReconstructionDetail", rr::options.detail);
+		f("RayReconstructionMarked", rr::options.marked);
+		f("OpenRrMode", open_rr::options.mode);
+		f("OpenRrMarked", open_rr::options.marked);
+		f("OpenRrSkin", open_rr::options.skin);
+		f("OpenRrEven", open_rr::options.even);
+		f("SsgiStates", xemfg_ssgi::route::states);
+		f("Light and reflections", xemfg_ssgi::route::choice); // all keys that begin with Ssgi and Ssr in one
+	}
+
+	// The switches that only the ini has
+	constexpr const char* kIniSwitches[] = { "RayReconstruction", "OwnRr", "OpenRr" };
+
+	// What the settings were, for Undo and for how many a button changed
+	struct Before
+	{
+		struct Value { bool inIni = false, isSwitch = false; int32_t is = 0; };
+		std::unordered_map<std::string, Value> ini;
+		std::unordered_map<std::string, int64_t> live;
+		Plugin::Path path = Plugin::Path::Fallback;
+		bool pathExplicit = false, shareFlowsExplicit = false;
+	};
+
+	Before::Value ReadIni(const char* key, bool isSwitch)
+	{
+		Before::Value v;
+		v.isSwitch = isSwitch;
+		if (isSwitch)
+		{
+			v.is = api->GetBool(self, key, false) ? 1 : 0;
+			v.inIni = api->GetBool(self, key, true) == (v.is != 0);
+		}
+		else
+		{
+			v.is = api->GetInt(self, key, -1000);
+			v.inIni = v.is != -1000 || api->GetInt(self, key, -1001) == -1000;
+		}
+		return v;
+	}
+
+	Before TakeBefore()
+	{
+		Before b;
+		std::unordered_set<std::string> switches{ "Ssgi", "Ssr", "D3D12NativeWmma" };
+		for (const char* key : kIniSwitches)
+		{
+			switches.insert(key);
+			b.live[key] = api->GetBool(self, key, false) ? 1 : 0;
+		}
+		EachOption([&](const char* key, auto& option) {
+			const auto is = option.load(std::memory_order_relaxed);
+			b.live[key] = static_cast<int64_t>(is);
+			if constexpr (std::is_same_v<std::remove_cv_t<decltype(is)>, bool>)
+				switches.insert(key);
+		});
+		b.path = Plugin::options.path.load();
+		b.pathExplicit = Plugin::options.pathExplicit.load();
+		b.shareFlowsExplicit = Plugin::options.shareFlowsExplicit.load();
+		b.live["NetworkPath"] = b.pathExplicit ? static_cast<int64_t>(b.path) : -1;
+		for (const char* key : kAllKeys)
+			b.ini[key] = ReadIni(key, switches.contains(key));
+		return b;
+	}
+
+	void PutIntoIni(const char* key, const Before::Value& v)
+	{
+		if (!v.inIni)
+			api->ResetValue(self, key);
+		else if (v.isSwitch)
+			api->SetBool(self, key, v.is != 0);
+		else
+			api->SetInt(self, key, v.is);
+	}
+
+	void PutBack(const Before& b)
+	{
+		for (const auto& [key, value] : b.ini)
+			PutIntoIni(key.c_str(), value);
+		EachOption([&](const char* key, auto& option) {
+			using T = std::remove_cv_t<decltype(option.load())>;
+			option.store(static_cast<T>(b.live.at(key)), std::memory_order_relaxed);
+		});
+		Plugin::options.path = b.path;
+		Plugin::options.pathExplicit = b.pathExplicit;
+		Plugin::options.shareFlowsExplicit = b.shareFlowsExplicit;
+	}
+
+	// What has to be told of a change
+	void TellOfOptions()
+	{
+		ApplyNvDlss();
+		xefg_dp4a_port::SetUNetScale(Plugin::options.unetScale.load(std::memory_order_relaxed));
+		xefg_dp4a_port::ConfigureFastNetworks(Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed), {});
+		CurvedFrames::gCamera.store(CurvedFrames::Camera::Unknown, std::memory_order_relaxed);
+		CurvedFrames::gFrames.store(0u, std::memory_order_relaxed);
+		Pacing::HostPresentWait::RefreshPolicy();
+		Log::SetEnabled(Plugin::options.logging.load(std::memory_order_relaxed));
+		Log::SetCrashMiniDumpEnabled(Plugin::options.crashMiniDump.load(std::memory_order_relaxed));
+	}
+
+	// One of the three buttons, or Undo. The standalone's own settings go along (PerfOptions.h)
+	void PressPreset(int pressed)
+	{
+		static Before undo;
+		const bool isD3D12 = Plugin::activeApi.load(std::memory_order_acquire) != Plugin::ActiveApi::Vulkan;
+		const Before before = TakeBefore();
+		const bool back = pressed == xefg_perf::kUndoPreset;
+		std::string locked;
+		if (back)
+			PutBack(undo);
+		else
+		{
+			const auto preset = static_cast<xefg_perf::Preset>(pressed);
+			if (preset == xefg_perf::Preset::Default)
+				ResetEverything(isD3D12);
+			EachOption([&](const char* key, auto& option) {
+				const xefg_perf::Setting* const s = xefg_perf::Find(key);
+				using T = std::remove_cv_t<decltype(option.load())>;
+				// The standalone holds some keys at a value of its own, whatever is asked for (PluginBridge.cpp)
+				const auto held = [&] {
+					const auto was = before.ini.find(key);
+					return was != before.ini.end() && was->second.inIni && ReadIni(key, was->second.isSwitch).inIni;
+				};
+				if (s == nullptr)
+				{
+					if (preset == xefg_perf::Preset::Default && held())
+						option.store(static_cast<T>(before.live.at(key)), std::memory_order_relaxed);
+					return;
+				}
+				if (s->variable != nullptr && GetEnvironmentVariableA(s->variable, nullptr, 0u) > 1u)
+				{
+					locked += (locked.empty() ? "" : ", ") + std::string(key);
+					option.store(static_cast<T>(before.live.at(key)), std::memory_order_relaxed);
+					PutIntoIni(key, before.ini.at(key));
+					return;
+				}
+				const int32_t is = s->For(preset);
+				if (is == xefg_perf::kKeep)
+					return;
+				option.store(static_cast<T>(is), std::memory_order_relaxed);
+				PutIntoIni(key, { is != s->own, std::is_same_v<T, bool>, is });
+				if (is == s->own && held())
+					option.store(static_cast<T>(before.live.at(key)), std::memory_order_relaxed);
+				if (std::string_view(key) == "ShareFlows")
+					Plugin::options.shareFlowsExplicit = false;
+			});
+			api->SetInt(self, "HudTierModeVersion", HudTier::kHudTierModeVersion); // or a Tier 4 chosen next would be taken for the old Off
+			undo = before;
+		}
+		TellOfOptions();
+
+		xefg_perf::PresetCounts counts = xefg_perf::gPressHere != nullptr ? xefg_perf::gPressHere(pressed) : xefg_perf::PresetCounts{};
+		const Before now = TakeBefore();
+		for (const auto& [key, is] : now.live)
+			if (is != before.live.at(key))
+			{
+				++counts.changed;
+				counts.atStart += xefg_perf::WaitsForStart(key, isD3D12) ? 1u : 0u;
+			}
+		std::string news = std::format("{}: ", back ? "Undo" : xefg_perf::kPresetTexts[pressed].name);
+		if (counts.changed == 0u)
+			news += "nothing had to be changed.";
+		else
+		{
+			news += std::format("{} setting{} changed. ", counts.changed, counts.changed == 1u ? "" : "s");
+			news += xefg_perf::gPressHere != nullptr ? "Kept when you close this menu." :
+				std::format("Click 'Save Settings' to keep {} for the next start of the game.", counts.changed == 1u ? "it" : "them");
+			if (counts.atStart != 0u)
+				news += std::format(" {} of them only count{} after a restart.", counts.atStart, counts.atStart == 1u ? "s" : "");
+		}
+		if (!locked.empty())
+			news += std::format(" Left as they are, because environment variables set them: {}.", locked);
+		xefg_perf::gPresetNews = std::move(news);
+		xefg_perf::gPresetUndo = back ? nullptr : xefg_perf::kPresetTexts[pressed].name;
+		unsavedSettings = unsavedSettings || counts.changed != 0u;
+		lastNoticeKind = NoticeKind::None;
+	}
+
 	void DrawSettings()
 	{
 		const auto readEnvOverride = [](const wchar_t* name, int& outVal) noexcept -> bool {
@@ -1287,33 +1689,10 @@ namespace
 				}
 			}
 
-		if (Group("perf_same_img", "Performance (same image)", false))
+		}
+
+		if (Group("perf_same_img", "Performance", false))
 		{
-			static bool sHasPerfUndo = false;
-			static xefg_perf::PerfOptions sPerfUndoSnapshot{};
-
-			if (api->Button("Apply recommended settings##PerfRec"))
-			{
-				sPerfUndoSnapshot = ReadPerfOptions();
-				sHasPerfUndo = true;
-				xefg_perf::PerfOptions rec = sPerfUndoSnapshot;
-				xefg_perf::ApplyRecommended(rec);
-				StorePerfOptions(rec);
-				NotifySettingChanged(NoticeKind::RestartGame, "Recommended settings");
-			}
-			HelpMarker("Turns on every speed-up that keeps the image the same or within invisible rounding. "
-					   "What your GPU or API can't use stays off by itself. If you see a problem, press Undo or untick the new options.");
-			if (sHasPerfUndo)
-			{
-				api->SameLine();
-				if (api->Button("Undo##PerfRec"))
-				{
-					StorePerfOptions(sPerfUndoSnapshot);
-					sHasPerfUndo = false;
-					NotifySettingChanged(NoticeKind::RestartGame, "Undo recommended settings");
-				}
-			}
-
 			// 1. FG overlap (DX12)
 			{
 				int envOv = 0;
@@ -1334,7 +1713,7 @@ namespace
 					QueueHooks::IsOverlapRuntimeAvailable(/*isHost=*/false, ovReason);
 				api->SameLine();
 				api->Text(ovActive ? "on" : ("off: " + (ovReason.empty() ? "inactive" : ovReason)).c_str());
-				HelpMarker(envLocked
+				HelpFor("Overlap", envLocked
 					? "Overridden by XEFG_OVERLAP environment variable. Applies after game restart."
 					: "Lets the game start its next frame while XeFG finishes generating the previous one (DX12). Applies after game restart.");
 
@@ -1354,7 +1733,7 @@ namespace
 				const auto paceSt = QueueHooks::GetOverlapPacingStatus();
 				api->SameLine();
 				api->Text(paceSt.active ? "on" : (paceSt.reason == "off" ? "off" : ("off: " + paceSt.reason).c_str()));
-				HelpMarker(paceLocked
+				HelpFor("OverlapPacing", paceLocked
 					? "Overridden by XEFG_OVERLAP_PACING environment variable. Keeps the game from queueing more than one frame while FG overlap is on. Not tested in games yet."
 					: "Keeps the game from queueing more than one frame while FG overlap is on. Smoother frame times, may cost a little FPS. Not tested in games yet.");
 			}
@@ -1378,7 +1757,7 @@ namespace
 				const std::string wLabel = wst.active ? "on" : ("off: " + (wst.reason.empty() ? "not_active" : wst.reason));
 				api->SameLine();
 				api->Text(wLabel.c_str());
-				HelpMarker(envLocked
+				HelpFor("RewrittenWarp", envLocked
 					? "Overridden by XEFG_DELTA_WARP environment variable. Applies after game restart."
 					: "Replaces XeFG's warp in Vulkan games, DP4A models only. Measured on RDNA 2 on Linux (RADV); for Windows and\n"
 					  "other GPUs also turn on the option below. Applies after game restart.");
@@ -1398,7 +1777,7 @@ namespace
 						NotifySettingChanged(NoticeKind::RestartGame, "Vulkan warp options on any GPU");
 					}
 				}
-				HelpMarker("Lets \"Rewritten warp\", \"Warp colors in composition\" and \"Faster motion splat\" run in Vulkan games on\n"
+				HelpFor("VulkanWarpAnyAmd", "Lets \"Rewritten warp\", \"Warp colors in composition\" and \"Faster motion splat\" run in Vulkan games on\n"
 					  "Windows and on GPUs other than the RX 6700 series, NVIDIA's and Intel's too. Nobody has tested or measured them there.\n"
 					  "DP4A models only. If the game crashes, they stay off the next time. Applies after game restart.");
 			}
@@ -1418,7 +1797,7 @@ namespace
 						NotifySettingChanged(NoticeKind::RestartGame, "Ray queries 32 lanes wide");
 					}
 				}
-				HelpMarker("For Vulkan games with ray tracing in compute shaders, on RX 5000 and newer. The picture is the same; whether it is faster depends on\n"
+				HelpFor("VkRayQueryWave32", "For Vulkan games with ray tracing in compute shaders, on RX 5000 and newer. The picture is the same; whether it is faster depends on\n"
 						   "the game: most new ones run that way already. Compare the frame rate with and without it.\n"
 						   "In games with RTX Remix (Portal with RTX) it lets Remix trace rays for only a part of the pixels, as on RTX cards: faster. Far textures\n"
 						   "that are black on Radeon are repaired too. Not tried with this mod yet. Applies after game restart.");
@@ -1443,7 +1822,7 @@ namespace
 				const std::string wLabel = wst.active ? "on" : ("off: " + (wst.reason.empty() ? "not_active" : wst.reason));
 				api->SameLine();
 				api->Text(wLabel.c_str());
-				HelpMarker(envLocked
+				HelpFor("RewrittenWarpD3D12", envLocked
 					? "Overridden by XEFG_DELTA_WARP environment variable. (new, untested) Applies after game restart."
 					: "Replaces XeFG warp program 4d0dee8a on native D3D12 (AMD, SM 6.4, wave32). (new, untested) Applies after game restart.");
 			}
@@ -1462,7 +1841,7 @@ namespace
 						NotifySettingChanged(NoticeKind::RestartGame, "Rewritten warp for all models");
 					}
 				}
-				HelpMarker(envLocked
+				HelpFor("RewrittenWarpAll", envLocked
 					? "Overridden by XEFG_DELTA_WARP_ALL environment variable. Applies after game restart."
 					: "Also replaces XeFG's warp in the CUDA and WMMA models, and in 8-bit or standard-depth games. Same image. New, untested: it may not be faster on every GPU. Applies after game restart.");
 			}
@@ -1503,7 +1882,7 @@ namespace
 					"high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart.";
 				if (opt12.warpProgram != 0u)
 					o12Help += "\nXeFG's warp: " + std::to_string(opt12.warpProgram) + ".";
-				HelpMarker(o12Help.c_str());
+				HelpFor("OpticalComposeD3D12", o12Help.c_str());
 			}
 
 			// 3c. Faster motion splat (DX12, DP4A models) (DX-C)
@@ -1535,7 +1914,7 @@ namespace
 					col12Label = "off: " + (st12.columnSplatReason.empty() ? "off" : st12.columnSplatReason);
 				api->SameLine();
 				api->Text(col12Label.c_str());
-				HelpMarker(envLocked
+				HelpFor("ColumnSplatD3D12", envLocked
 					? "Overridden by XEFG_COLUMN_SPLAT_D3D12 environment variable. Writes half as many motion cells. Quicker, but the edges of what moves are less clean: they get no padding. Needs \"Warp colors in composition (DX12)\" and DP4A models. New, untested. Applies after game restart."
 					: "Writes half as many motion cells. Quicker, but the edges of what moves are less clean: they get no padding. Needs \"Warp colors in composition (DX12)\" and DP4A models. New, untested. Applies after game restart.");
 			}
@@ -1558,7 +1937,7 @@ namespace
 				const auto st12 = xefg_optical_d3d12::GetStatus();
 				api->SameLine();
 				api->Text(st12.composeWave32Usable ? "on" : (st12.composeWave32Reason == "disabled" ? "off" : ("off: " + st12.composeWave32Reason).c_str()));
-				HelpMarker(envLocked
+				HelpFor("ComposeWave32", envLocked
 					? "Overridden by XEFG_COMPOSE_WAVE32 environment variable. Same image. Only for Sharper motion and Tier 4. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies after game restart."
 					: "Same image. Only for Sharper motion and Tier 4. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies after game restart.");
 			}
@@ -1580,7 +1959,7 @@ namespace
 				}
 				api->SameLine();
 				api->Text(xefg_cuda::ChainStatus().c_str());
-				HelpMarker(envLocked
+				HelpFor("CudaChain", envLocked
 					? "Overridden by XEFG_CUDA_CHAIN environment variable."
 					: "For the CUDA path. The largest part of the network goes from layer to layer in memory of its own instead of XeFG's\n"
 					  "textures. Same image: your card's result is compared first, and if one pixel differs it stays off. Needs more\n"
@@ -1615,7 +1994,7 @@ namespace
 				}
 				api->SameLine();
 				api->Text(fnLabel.c_str());
-				HelpMarker(envLocked
+				HelpFor("FastNetworksD3D12", envLocked
 					? "Overridden by XEFG_FAST_NETWORKS_D3D12 environment variable. Same image. Applies immediately."
 					: wide
 					? "For DP4A Performance, and for the XMX model with the setting below where these cards run it by DP4A. The same shaders with 64 pixels side\n"
@@ -1659,7 +2038,7 @@ namespace
 				}
 				api->SameLine();
 				api->Text(!unet16 ? "off" : xefg_dp4a_port::GetUNetModel() == xefg_network_port::kPortedXmxModel ? (xefg_dp4a_port::PortedParts() == 3u ? "on" : "on, the U-Net alone") : isD3D12 && xefg_wmma::HasAmdMatrixCores() ? "off: amd_unet_chain" : !isD3D12 && xefg_cuda::CoopMatrixActive() ? "off: matrix_cores" : "off: no frame yet, or this graphics card can't");
-				HelpMarker("Same image. For the paths that run XeFG's XMX model (16) on RX 6000, RTX and other graphics cards: its two motion networks and\n"
+				HelpFor("Model16UNet", "Same image. For the paths that run XeFG's XMX model (16) on RX 6000, RTX and other graphics cards: its two motion networks and\n"
 						   "its U-Net go through buffers, by the kernels that DP4A Performance has, instead of XeFG's 34 steps through textures. RX 7000\n"
 						   "and 9000 have their own, and so has every card with matrix cores on Vulkan. Nobody has measured yet how much faster it is: dlssg_to_xefg_measure.txt with model16_unet does. Applies at once.");
 			}
@@ -1682,7 +2061,7 @@ namespace
 					api->Text(ran.width == 0u ? "off: needs_dp4a_performance_or_the_one_above" : ran.width == ran.fullWidth && ran.height == ran.fullHeight ? "off: whole on this path"
 						: std::format("on: {}x{} of {}x{}", ran.width, ran.height, ran.fullWidth, ran.fullHeight).c_str());
 				}
-				HelpMarker("For DP4A Performance, and for the XMX model: on RX 7000 and 9000, on RTX with Network in one chain, and on other cards with the setting above. The largest part of the network, which puts the two moved pictures together, runs on a\n"
+				HelpFor("UNetScale", "For DP4A Performance, and for the XMX model: on RX 7000 and 9000, on RTX with Network in one chain, and on other cards with the setting above. The largest part of the network, which puts the two moved pictures together, runs on a\n"
 						   "smaller picture: at 3/4 it has about half the pixels, at 1/2 a quarter. For slow graphics cards, in\n"
 						   "games that give a picture without their interface (Cleaner UI's line says so): the frames stay as good at 3/4 there.\n"
 						   "In others thin lines and letters of the interface waver. Applies at once.");
@@ -1707,7 +2086,7 @@ namespace
 				const std::string oLabel = opt.active ? "on" : ("off: " + (opt.reason.empty() ? "not_active" : opt.reason));
 				api->SameLine();
 				api->Text(oLabel.c_str());
-				HelpMarker(envLocked
+				HelpFor("OpticalCompose", envLocked
 					? "Overridden by XEFG_OPTICAL_COMPOSE environment variable. (new, untested) Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023. Applies after game restart."
 					: "Skips the warp's images and samples the frames in the composition instead. All models, 8-bit and 10-bit output.\n"
 					  "Cleaner UI (Tier 4) goes in it: it's on for that one even if this is off.\n"
@@ -1744,7 +2123,7 @@ namespace
 					else
 						api->Text(std::format("off: {}", cs.reason.empty() ? "off" : cs.reason).c_str());
 				}
-				HelpMarker(envLocked
+				HelpFor("ColumnSplat", envLocked
 					? "Overridden by XEFG_COLUMN_SPLAT environment variable. Moves the game's motion vectors with half the writes. Quicker, but the edges of what moves are less clean: they get no padding. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\"."
 					: "Moves the game's motion vectors with half the writes. Quicker, but the edges of what moves are less clean: they get no padding. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\".");
 			}
@@ -1772,7 +2151,7 @@ namespace
 					else
 						api->Text(swOn ? "off: waiting_for_vulkan" : "off: off_in_menu");
 				}
-				HelpMarker(envLocked
+				HelpFor("SkipWaits", envLocked
 					? "Overridden by XEFG_SKIP_WAITS environment variable. (new, untested) Applies immediately."
 					: "Defers barriers between independent XeFG passes on Vulkan native. (new, untested) Applies immediately.");
 			}
@@ -1806,12 +2185,11 @@ namespace
 					else
 						api->Text(std::format("off: {}", fnSt.reason).c_str());
 				}
-				HelpMarker(envLocked
+				HelpFor("FastNetworks", envLocked
 					? "Overridden by XEFG_FAST_NETWORKS environment variable. (new, untested) Applies immediately."
 					: "RDNA 2 on Linux (RADV): the networks' shaders in the shapes that Valarck measured as the fastest there. The frames stay the same: the mod compares\n"
 						"what each shader writes with what the usual one writes, before it uses it. Then it times both in the game and keeps the quicker ones.\n(new, untested) Applies immediately.");
 			}
-		}
 
 			bool shareFlows = Plugin::options.shareFlows;
 			if (api->Checkbox("Share flow nets between fake frames", &shareFlows))
@@ -1821,7 +2199,7 @@ namespace
 				api->SetBool(self, "ShareFlows", shareFlows);
 				NotifySettingChanged(NoticeKind::LiveSaved, "Share flow nets");
 			}
-			HelpMarker("On DX12 Fallback (model 18) at 3x+ frame generation, runs the optical flow\n"
+			HelpFor("ShareFlows", "On DX12 Fallback (model 18) at 3x+ frame generation, runs the optical flow\n"
 					   "networks once at t=0.5 on generated frame 1 and reuses the scaled flows for\n"
 					   "frames 2..N instead of recomputing them. Boosts 3x/4x FPS; no effect on 2x.\n"
 					   "XMX (native) goes by it too, with the box below on.");
@@ -1835,7 +2213,7 @@ namespace
 					api->SetBool(self, "XmxPasses", xmxPasses);
 					NotifySettingChanged(NoticeKind::LiveSaved, "XMX passes");
 				}
-				HelpMarker("Intel Arc cards on the network path XMX (native), DirectX 12. XeFG's motion networks run once for two real frames, and each generated\n"
+				HelpFor("XmxPasses", "Intel Arc cards on the network path XMX (native), DirectX 12. XeFG's motion networks run once for two real frames, and each generated\n"
 						   "frame takes its share of the motion they found. Where the game renders below the output's size, the edges of what moves are padded.\n"
 						   "Where XeFG does something that the mod doesn't know, XeFG's own passes run. Turn it off if the picture or the driver misbehaves.");
 				if (xmxPasses)
@@ -1853,7 +2231,7 @@ namespace
 				api->SetBool(self, "HalfInputs", halfInputs);
 				NotifySettingChanged(NoticeKind::LiveSaved, "Half-res MVs and depth");
 			}
-			HelpMarker("For games without an upscaler, or with one that renders at more than half the output's\n"
+			HelpFor("HalfInputs", "For games without an upscaler, or with one that renders at more than half the output's\n"
 					   "size per axis (Quality, Balanced): gives XeFG depth and motion vectors of half the output's\n"
 					   "size (~10% faster at native size). Requires padded splat on the active route;\n"
 					   "automatically stays off otherwise.");
@@ -1968,7 +2346,7 @@ namespace
 				api->TextDisabled(base == -2 ? "[waiting: only for a game that gives no picture without HUD]" : base == -1 ? "[the alpha doesn't tell where the HUD is]" :
 					"[the alpha tells where the HUD is]");
 			}
-			HelpMarker("Off by default. For games that give no picture without their HUD: some, as many with Unreal Engine, leave in\n"
+			HelpFor("HudByAlpha", "Off by default. For games that give no picture without their HUD: some, as many with Unreal Engine, leave in\n"
 					   "the frame's alpha how much of each pixel the HUD covers. Cleaner UI then finds the HUD by that, once it has seen\n"
 					   "that it's right, and what is next to the option above says so. It costs a bit more GPU time per real frame.\n"
 					   "Where the alpha doesn't tell, Cleaner UI goes on as without it.");
@@ -1995,7 +2373,7 @@ namespace
 				default: api->TextDisabled(frames == 0u ? "[no panel slid yet]" : ("[panels slid in " + std::to_string(frames) + " frames]").c_str()); break;
 				}
 			}
-			HelpMarker("Off by default. For games that give no picture without their HUD: a panel of a menu that slides in is torn in\n"
+			HelpFor("HudPanels", "Off by default. For games that give no picture without their HUD: a panel of a menu that slides in is torn in\n"
 					   "generated frames otherwise, as the game's motion vectors know nothing of it. This finds solid panels that slide and\n"
 					   "moves them as a whole, if they go by whole pixels, up to 40 in a frame. Panels that the scene shows through, or\n"
 					   "that fade or grow, stay as they are without it. A thin crosshair that stays meanwhile is drawn from the real frames.\n"
@@ -2023,7 +2401,7 @@ namespace
 				api->TextDisabled(!asked ? "not used: needs Tier 2, and the game's picture without its HUD" :
 					why ? (std::string("off: ") + why).c_str() : "on");
 			}
-			HelpMarker("For games that give a picture without their HUD. What is behind a translucent panel, a vignette or a glow of\n"
+			HelpFor("HudAlphaComposite", "For games that give a picture without their HUD. What is behind a translucent panel, a vignette or a glow of\n"
 					   "the HUD stands still in the generated frames otherwise, and only moves with the game's own ones: with this\n"
 					   "it moves in all of them. Auto uses Tier 2 for it then, and there's no fringe of old picture around the HUD.\n"
 					   "Off by default (XEFG_HUD_ALPHA=1). New, not tried in a game yet.");
@@ -2069,7 +2447,7 @@ namespace
 				api->SetBool(self, "UiTransitionCooldown", uiCooldown);
 				NotifySettingChanged(NoticeKind::LiveSaved, "UI transition guard");
 			}
-			HelpMarker("Opt-in (OFF by default for max smoothness): briefly pauses extra frames\n"
+			HelpFor("UiTransitionCooldown", "Opt-in (OFF by default for max smoothness): briefly pauses extra frames\n"
 					   "when opening or closing in-game menus if the screen flashes or glitches.");
 
 			static const char* const UiAlphaNames[] = { "Auto", "Straight", "Premultiplied" };
@@ -2145,7 +2523,7 @@ namespace
 					sharpLabel = "off: " + (st12.sharpMotionReason.empty() ? "off" : st12.sharpMotionReason);
 				api->SameLine();
 				api->Text(sharpLabel.c_str());
-				HelpMarker(envLocked
+				HelpFor("SharpMotion", envLocked
 					? "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\", but not on XMX (native). In Vulkan games it stays off with AMD's Windows driver, which leaves columns of black pixels with it (amd_driver)."
 					: "Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\", but not on XMX (native). In Vulkan games it stays off with AMD's Windows driver, which leaves columns of black pixels with it (amd_driver).");
 			}
@@ -2160,7 +2538,7 @@ namespace
 					api->SetBool(self, "SharpMotionOnAmd", sharpOnAmd);
 					NotifySettingChanged(NoticeKind::LiveSaved, "Sharper motion with AMD's Windows driver");
 				}
-				HelpMarker("Sharper motion's shaders in another form, after FakeMichau's own pass, because the usual one leaves columns of black pixels with this "
+				HelpFor("SharpMotionOnAmd", "Sharper motion's shaders in another form, after FakeMichau's own pass, because the usual one leaves columns of black pixels with this "
 					"driver. Not seen in a game yet: turn it off if there are black pixels where something moves.");
 			}
 
@@ -2171,7 +2549,7 @@ namespace
 				api->SetBool(self, "SharperEdge", sharperEdge);
 				NotifySettingChanged(NoticeKind::LiveSaved, "Sharper edge");
 			}
-			HelpMarker("Where the scene goes fast, the generated frames are softer and full of specks near the edges of the screen. This keeps them clear\n"
+			HelpFor("SharperEdge", "Where the scene goes fast, the generated frames are softer and full of specks near the edges of the screen. This keeps them clear\n"
 					   "there. The line where the picture ends can be easier to see then. Only with \"Warp colors in composition\", for all models but\n"
 					   "XMX (native). Costs nothing. Not tried in a game yet.");
 
@@ -2187,7 +2565,7 @@ namespace
 				api->SameLine();
 				api->TextDisabled("off: Sharper motion is off");
 			}
-			HelpMarker("The shadow of a car that the camera follows stands still on the screen while the road goes through under it, and the generated\n"
+			HelpFor("StillShadows", "The shadow of a car that the camera follows stands still on the screen while the road goes through under it, and the generated\n"
 					   "frames have its edge twice. This puts the edge where the game's own frames have it, only where the picture goes fast. In a\n"
 					   "test scene the edge comes out 15 to 24 % nearer to the real picture, and a scene without such a shadow 3 to 4 % farther off.\n"
 					   "Only with \"Sharper motion\". Not tried in a game yet.");
@@ -2207,7 +2585,7 @@ namespace
 				api->TextDisabled(CurvedFrames::gCamera.load(std::memory_order_relaxed) == CurvedFrames::Camera::None ? "off: the game doesn't give its camera" :
 					CurvedFrames::gFrames.load(std::memory_order_relaxed) != 0u ? "on" : "waiting for the camera to turn");
 			}
-			HelpMarker("While the camera turns, the scene moves along curves, but XeFG goes in straight lines from one real frame to the next one.\n"
+			HelpFor("CurvedFrames", "While the camera turns, the scene moves along curves, but XeFG goes in straight lines from one real frame to the next one.\n"
 					   "With 90 degrees of view and 6 degrees a frame that is 2 pixels at 1080p, between the middle and the edge: the generated\n"
 					   "frames seem to shake against the real ones. This puts them on the curve. Only while the camera turns, and only with\n"
 					   "\"Warp colors in composition\". A game that doesn't give its camera stays as it is. Not tried in a game yet.");
@@ -2224,7 +2602,7 @@ namespace
 				api->SameLine();
 				api->TextDisabled(model == FineFlow::kModel ? "on" : "off: other_model");
 			}
-			HelpMarker("XeFG looks for motion at half of the picture's size instead of a quarter: for small and thin things that move\n"
+			HelpFor("FineFlow", "XeFG looks for motion at half of the picture's size instead of a quarter: for small and thin things that move\n"
 					   "by themselves, which the game's motion vectors miss. Only with the network paths \"Fallback (DP4a)\" and\n"
 					   "\"DP4A Performance\", on all APIs: the model of the other paths doesn't have the choice. In a test scene the\n"
 					   "generated frames got about a fifth closer to the real ones, for half as much more work on the networks.\n"
@@ -2237,7 +2615,7 @@ namespace
 				api->SetBool(self, "GhostBuster", ghostBuster);
 				NotifySettingChanged(NoticeKind::LiveSaved, "GhostBuster anti-ghosting");
 			}
-			HelpMarker("Opt-in (OFF by default for max smoothness): resets history on rapid\n"
+			HelpFor("GhostBuster", "Opt-in (OFF by default for max smoothness): resets history on rapid\n"
 					   "camera snaps (>45 deg/frame, or >30 deg if camera MV is missing) and\n"
 					   "sudden scope/ADS FOV jumps (>14 deg), skipping 1 FG beat each time.\n"
 					   "Avoid in fast-paced shooters/esports or high-speed action games with\n"
@@ -2251,7 +2629,7 @@ namespace
 				api->SetBool(self, "GhostClamp", ghostClamp);
 				NotifySettingChanged(NoticeKind::LiveSaved, "3D Ghost Clamp");
 			}
-			HelpMarker("Opt-in (OFF by default): per-pixel YCoCg variance clamping + soft\n"
+			HelpFor("GhostClamp", "Opt-in (OFF by default): per-pixel YCoCg variance clamping + soft\n"
 					   "nearest-frame fallback on fast-moving 3D edges and disocclusions at high\n"
 					   "MFG multipliers (3x-6x). Reduces local ghosting halos without dropping\n"
 					   "frames or hitching (0% cost when off; tiny ~0.05-0.15ms GPU cost when on).\n"
@@ -2269,7 +2647,7 @@ namespace
 					NotifySettingChanged(NoticeKind::LiveSaved, "MV edge fix");
 				}
 			}
-			HelpMarker("Repairs missing or background-bleeding motion vectors at foreground silhouettes\n"
+			HelpFor("MvEdgeFixMode", "Repairs missing or background-bleeding motion vectors at foreground silhouettes\n"
 					   "(e.g. car trails or ghosting behind fast-moving objects over scrolling roads/backgrounds).\n"
 					   "Leave on 'Off' unless you see ghosting trails behind moving objects:\n"
 					   "  - 1 (Edge-only): cleans silhouette edge pixels only (recommended to try first).\n"
@@ -2296,7 +2674,7 @@ namespace
 				default: api->TextDisabled("[on]"); break;
 				}
 			}
-			HelpMarker("Off by default. For the blurred trail behind something that moves in front of a scene, as a car on a road,\n"
+			HelpFor("CleanTrails", "Off by default. For the blurred trail behind something that moves in front of a scene, as a car on a road,\n"
 					   "and for the picture's edges while the camera turns. Only one of the two real frames has what is there: this\n"
 					   "takes it from that one, by the game's depth and motion vectors, instead of a blend of both.\n"
 					   "It goes together with 'MV edge fix' 1: that one mends vectors that are wrong at the rim of what moves.\n"
@@ -3321,139 +3699,31 @@ namespace
 			{
 				unsavedSettings = false;
 				lastNoticeKind = NoticeKind::None;
+				xefg_perf::gPresetNews.clear();
 			}
 		}
 		api->SameLine();
-		if (api->Button("Reset Defaults"))
+		if (const char* const pressed = xefg_perf::gPresetUndo) // Undo itself leaves none
 		{
-			static const char* const kAllKeys[] = {
-				"NetworkPath", "UNetScale", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
-				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "CleanTrails", "PacingSpinlockSleep",
-				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
-				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
-			};
-			for (const char* key : kAllKeys)
-				api->ResetValue(self, key);
-			api->SetInt(self, "HudTierModeVersion", HudTier::kHudTierModeVersion); // or a Tier 4 chosen next would be taken for the old Off
-
-			Plugin::ClearPathFallback();
-			Plugin::options.pathExplicit = false;
-			Plugin::options.shareFlows = true;
-			Plugin::options.shareFlowsExplicit = false;
-			Plugin::options.path = Plugin::PreferredPathForGpu(
-				Plugin::gpuVendorId.load(std::memory_order_relaxed),
-				Plugin::xmxSupport.load() == Plugin::XmxSupport::Supported,
-				Plugin::cudaSupport.load() == Plugin::CudaSupport::Supported,
-				Plugin::wmmaSupport.load() == Plugin::WmmaSupport::Supported,
-				true,
-				xefg_wmma::IsRdna2(),
-				isD3D12);
-			Plugin::options.hudlessUi = true;
-			Plugin::ApplyBrokenHudlessQuirkOnce();
-			Plugin::options.cameraCutDetection = true;
-			Plugin::options.vramGuard = true;
-			Plugin::options.autoVrrPacing = false;
-			Plugin::options.vkSourcePacing = false;
-			Plugin::options.vkAmdAntiLag = false;
-			Plugin::options.vkRayQueryWave32 = false;
-			Plugin::options.d3d12VulkanWmmaBridge = true;
-			Plugin::options.overlapMode = 2;
-			Plugin::options.overlapPacing = false;
-			Plugin::options.rewrittenWarp = true;
-			Plugin::options.vulkanWarpAnyAmd = false;
-			Plugin::options.rewrittenWarpD3d12 = false;
-			Plugin::options.rewrittenWarpAll = false;
-			Plugin::options.opticalCompose = false;
-			Plugin::options.opticalComposeD3d12 = false;
-			Plugin::options.hostLowLatency = false;
-			Plugin::options.xmxPasses = true;
-			Plugin::options.hostXmxPasses = false;
-			Plugin::options.hostFrameWarp = false;
-			Plugin::options.hostWarpMost = xemfg_warp::kUsualTurn;
-			Plugin::options.hostWarpNear = 0;
-			Plugin::options.hostWarpMemory = false;
-			Plugin::options.hostWarpWeapon = false;
-			Plugin::options.hostPacingYields = false;
-			Plugin::options.hostSteadyFrameTime = false;
-			Plugin::options.nvDlss = false;
-			Plugin::options.nvDlssDlls = true;
-			Plugin::options.nvDlssPreset = 0;
-			Plugin::options.nvDlssdPreset = 0;
-			ApplyNvDlss();
-			Plugin::options.columnSplatD3d12 = false;
-			Plugin::options.composeWave32 = false;
-			Plugin::options.unetScale = 0;
-			Plugin::options.model16UNet = false;
-			xefg_dp4a_port::SetUNetScale(0);
-			Plugin::options.fastNetworksD3d12 = true;
-			xefg_dp4a_port::ConfigureFastNetworks(true, {});
-			Plugin::options.cudaChain = false;
-			Plugin::options.sharpMotion = false;
-			Plugin::options.sharpMotionOnAmd = false;
-			Plugin::options.fineFlow = false;
-			CurvedFrames::gOn = false;
-			StillShadows::gOn = false;
-			SharperEdge::gOn = true;
-			Plugin::options.skipWaits = false;
-			Plugin::options.fastNetworks = true;
-			Plugin::options.columnSplat = false;
-			Plugin::options.d3d12NativeWmmaMode.store(-1, std::memory_order_relaxed);
-			Plugin::options.wmmaQueueMode.store(0, std::memory_order_relaxed);
-			Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
-			VulkanPolicy::SetWmmaLdsStrideMode(0);
-			Plugin::options.uiTransitionCooldown = false;
-			Plugin::options.ghostBuster = false;
-			Plugin::options.ghostClamp = false;
-			Plugin::options.cleanTrails = false;
-			Plugin::options.pacingSpinlockSleep = false;
-			Plugin::options.depthInvertedOverride = 0;
-			Plugin::options.jitteredMvOverride = 0;
-			Plugin::options.mvEdgeFixMode = 0;
-			Plugin::options.uiAlphaMode = 0;
-			Plugin::options.hudTierMode = 0;
-			Plugin::options.hudTier4Auto = true;
-			Plugin::options.cleanerUiLayer = true;
-			Plugin::options.toneMapMatchMode = 0;
-			Plugin::options.ignoreGameReset = false;
-			Plugin::options.logging = true;
-			Plugin::options.forceDred = false;
-			Plugin::options.crashMiniDump = false;
-			Log::SetEnabled(true);
-			Log::SetCrashMiniDumpEnabled(false);
-			Plugin::options.hudAlphaComposite = false;
-			Plugin::options.hudByAlpha = false;
-			Plugin::options.hudPanels = false;
-			Plugin::options.hudDebugMagenta = false;
-			Plugin::options.hudDebugAlphaGray = false;
-			Plugin::options.debugHideHudless = false;
-			Plugin::options.hudSplitCompare = false;
-			Plugin::options.hudSplitPos = 0.5f;
-			Plugin::options.gpuProfiler = false;
-			Plugin::options.wmmaGpuBench = false;
-			Plugin::options.coopLayerBench = false;
-			Plugin::options.coopMatTune = false;
-			Plugin::options.coopRdna3RegMode.store(0, std::memory_order_relaxed);
-			Plugin::options.debugLines = false;
-			rr::options.stability = rr::Options::kStability;
-			rr::options.detail = 0;
-			rr::options.marked = 0;
-			open_rr::options.mode = 0;
-			xemfg_ssgi::route::choice.store(xemfg_ssgi::Choice{}.Pack(), std::memory_order_relaxed);
-			xemfg_ssgi::route::states.store(0, std::memory_order_relaxed);
-			open_rr::options.marked = false;
-			open_rr::options.even = false;
-			api->SaveSettings(self);
-			unsavedSettings = false;
-			lastNoticeKind = NoticeKind::None;
+			api->SameLine();
+			if (api->Button("Undo##Presets"))
+				PressPreset(xefg_perf::kUndoPreset);
+			api->ItemTooltip(std::format("Puts back what the settings were before \"{}\".", pressed).c_str());
 		}
-		HelpMarker("Resets all XeMFG XMX plugin keys in OptiScaler.ini to defaults without touching other tabs.");
 		if (unsavedSettings)
 		{
 			api->SameLine();
 			Yellow("(Unsaved)");
 		}
+		for (int i = 0; i < xefg_perf::kPresets; ++i)
+		{
+			if (api->Button(xefg_perf::kPresetTexts[i].name))
+				PressPreset(i);
+			api->SameLine();
+			api->Text(xefg_perf::kPresetTexts[i].says);
+		}
+		if (!xefg_perf::gPresetNews.empty())
+			Green(xefg_perf::gPresetNews.c_str());
 	}
 
 	void DrawTab(void*)
@@ -4103,6 +4373,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 
 	api = optiApi;
 	self = plugin;
+	xefg_perf::gPress = PressPreset;
 	Log::SetOptiScalerLogSink(api, self);
 
 	Log::Info("OptiScaler plugin API version {}", api->version);

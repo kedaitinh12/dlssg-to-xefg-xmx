@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cwchar>
 #include <initializer_list>
 
 namespace xemfg_standalone
@@ -23,14 +24,18 @@ struct Api
 	decltype(&ffxDispatch) dispatch = nullptr;
 	decltype(&ffxQuery) query = nullptr;
 
-	bool Load(const std::wstring& folder) noexcept
+	// alone: only the upscaler, which answers these calls by itself, too. That is so with a file from another folder than the loader's: the loader takes the
+	// one that is loaded first, and that may be AMD's by then
+	bool Load(const std::wstring& folder, bool alone) noexcept
 	{
 		// The loader asks for the upscaler by its name alone, and gets the one that is loaded. They stay loaded
 		const bool one = folder.ends_with(L".dll");
-		if (!one)
+		if (!one && !alone)
 			LoadLibraryExW((folder + L"amd_fidelityfx_upscaler_dx12.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
 		for (const wchar_t* const file : { L"amd_fidelityfx_loader_dx12.dll", L"amd_fidelityfx_dx12.dll", L"amd_fidelityfx_upscaler_dx12.dll" })
 		{
+			if (alone && std::wcscmp(file, L"amd_fidelityfx_upscaler_dx12.dll") != 0)
+				continue;
 			const HMODULE dll = LoadLibraryExW((one ? folder : folder + file).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
 			if (!dll)
 				continue;
@@ -62,11 +67,14 @@ public:
 			((made.flags & FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION) ? within : same) && Flags(u) == (made.flags & ~uint32_t{ FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION });
 	}
 
-	bool Open(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, bool sizesChange, std::string& why)
+	bool Open(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, bool sizesChange, uint32_t shaders, std::string& why)
 	{
-		if (!api.Load(folder))
+		static constexpr const wchar_t* kFolders[kFsrShaders] = { L"", L"exact\\", L"lossy\\" };
+		if (!api.Load(folder + kFolders[shaders], shaders != 0u))
 		{
-			why = "amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll aren't in the folder XeMFG-SR";
+			why = shaders == 0u ? "amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll aren't in the folder XeMFG-SR" :
+				  shaders == 1u ? "amd_fidelityfx_upscaler_dx12.dll isn't in the folder XeMFG-SR\\exact" :
+								  "amd_fidelityfx_upscaler_dx12.dll isn't in the folder XeMFG-SR\\lossy";
 			return false;
 		}
 		ffxCreateBackendDX12Desc backend{};
@@ -169,10 +177,10 @@ private:
 };
 } // namespace
 
-std::unique_ptr<SrBackend> MakeFsr(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, bool sizesChange, std::string& why)
+std::unique_ptr<SrBackend> MakeFsr(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, bool sizesChange, std::string& why, uint32_t shaders)
 {
 	auto made = std::make_unique<Fsr>();
-	return made->Open(device, first, folder, sizesChange, why) ? std::move(made) : nullptr;
+	return made->Open(device, first, folder, sizesChange, (std::min)(shaders, kFsrShaders - 1u), why) ? std::move(made) : nullptr;
 }
 
 } // namespace xemfg_standalone

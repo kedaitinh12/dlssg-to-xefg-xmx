@@ -11,12 +11,12 @@
 namespace xemfg_standalone
 {
 
-void Upscaler::Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t dlssPreset, uint32_t sharpness, SrExtras extras) noexcept
+void Upscaler::Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t kind, uint32_t sharpness, SrExtras extras) noexcept
 {
 	Close();
 	device = d;
 	folder = std::move(dlls);
-	Select(wanted, dlssPreset, sharpness, extras);
+	Select(wanted, kind, sharpness, extras);
 }
 
 void Upscaler::Close() noexcept
@@ -170,8 +170,8 @@ uint32_t Upscaler::Run(const OptiUpscale& asIs, std::string& why)
 	if (std::equal(sizes, sizes + 2, before) && !std::equal(sizes + 2, sizes + 4, before + 2))
 		sizesChange = true;
 	std::copy(sizes, sizes + 4, before);
-	const uint32_t dlssPreset = wanted == Sr::Dlss ? preset.load(std::memory_order_relaxed) : 0u;
-	if (backend && (made != wanted || madePreset != dlssPreset || !backend->Fits(u)))
+	const uint32_t kind = wanted == Sr::Dlss || wanted == Sr::Fsr ? preset.load(std::memory_order_relaxed) : 0u;
+	if (backend && (made != wanted || madePreset != kind || !backend->Fits(u)))
 		Retire(std::move(backend));
 	if (!backend)
 	{
@@ -180,9 +180,9 @@ uint32_t Upscaler::Run(const OptiUpscale& asIs, std::string& why)
 		if (wanted == Sr::Xess)
 			backend = MakeXess(device, u, folder, reason);
 		else if (wanted == Sr::Fsr)
-			backend = MakeFsr(device, u, folder, sizesChange, reason);
+			backend = MakeFsr(device, u, folder, sizesChange, reason, kind);
 		else if (wanted == Sr::Dlss)
-			backend = MakeDlss(device, u, folder, dlssPreset, reason);
+			backend = MakeDlss(device, u, folder, kind, reason);
 #else
 		if (wanted != Sr::Ditto)
 			reason = "its maker has no 32-bit dll, and this game is 32-bit";
@@ -193,7 +193,7 @@ uint32_t Upscaler::Run(const OptiUpscale& asIs, std::string& why)
 		if (!backend)
 			backend = MakeDittoSr(device, u, reason);
 		made = wanted;
-		madePreset = dlssPreset;
+		madePreset = kind;
 		if (!backend)
 		{
 			why = reason;

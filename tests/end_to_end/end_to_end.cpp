@@ -162,7 +162,7 @@ int main(int argc, char** argv)
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
 	std::string dll, save, against;
-	std::vector<std::string> statuses;
+	std::vector<std::string> statuses, presses;
 	Scene scene;
 	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
 	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u;
@@ -216,6 +216,7 @@ int main(int argc, char** argv)
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
 		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3], &better[4], &better[5], &better[6]);
 		else if (a == "-status") statuses.push_back(next());
+		else if (a == "-press") presses.push_back(next()); // a button of the menu, before the game starts, so that what waits for a start counts
 		else if (a == "-menu") menu = true;
 		else if (a == "-parts") parts = true;
 		else if (a == "-debug") listen = true;
@@ -245,7 +246,18 @@ int main(int argc, char** argv)
 	const HMODULE mod = gpu.Start(dll.c_str(), [&](HMODULE module) {
 		GameTime::For(module, vulkan);
 		const auto init = reinterpret_cast<PFN_OptiPluginInit>(reinterpret_cast<void*>(GetProcAddress(module, OPTI_PLUGIN_INIT_NAME)));
-		return GameTime::places && init && init(&api, &gPlugin);
+		if (!GameTime::places || !init || !init(&api, &gPlugin)) return false;
+		gPlugin.fixed = { "overlap", "xefghostmode", "vulkanhooks" };
+		for (const std::string& button : presses)
+		{
+			gPlugin.press = button;
+			for (int look = 0; look < 2 && gPlugin.draw; ++look) { gPlugin.shown.clear(); gPlugin.draw(gPlugin.user); }
+			bool said = false;
+			for (const std::string& line : gPlugin.shown)
+				if (line.rfind(button.substr(0, button.find('#')) + ": ", 0) == 0) { std::printf("  %s\n", line.c_str()); said = true; }
+			if (!said) { std::printf("FAIL: no button \"%s\"\n", button.c_str()); return false; }
+		}
+		return true;
 	});
 	if (!mod) { std::printf("FAIL: OptiPluginInit, or the dll has no GetTickCount64\n"); return 3; }
 

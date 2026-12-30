@@ -35,6 +35,9 @@ OPTIONS = {
     "alpha composite": dict(HudAlphaComposite=1), "Default": NORMAL, "Max": FAST, "Quality": FINE,
     "splat": dict(QUADS, ColumnSplatD3D12=1), "fine flow": dict(FineFlow=1), "half inputs": dict(HalfInputs=1), "unet 3/4": dict(UNetScale=1), "unet 1/2": dict(UNetScale=2),
     "unet16": dict(Model16UNet=1), "unet16 3/4": dict(Model16UNet=1, UNetScale=1), "unet16 1/2": dict(Model16UNet=1, UNetScale=2),
+    "Default+": dict(NORMAL, OpticalComposeD3D12=1, HudPanels=1, CurvedFrames=1), "Quality shadows": dict(FINE, StillShadows=1),
+    "Quality no edge": {k: v for k, v in FINE.items() if k != "MvEdgeFixMode"}, "Quality edge 2": dict(FINE, MvEdgeFixMode=2),
+    "Default+ trails": dict(NORMAL, OpticalComposeD3D12=1, HudPanels=1, CurvedFrames=1, CleanTrails=1),
     "vk compose": dict(OpticalCompose=1), "vk waits": dict(SkipWaits=1), "vk splat": dict(OpticalCompose=1, ColumnSplat=1),
 }
 
@@ -92,6 +95,17 @@ elif part[0] == "t":  # A B B A. Of a software renderer: it says how much work t
         for o in ("own", "compose", "warp", "warp all", "Default"): run("same", s, o, path, ["-against", r"e2e\\own.bin"])
     for o in ("compose", "warp", "sharp", "trails", "edge", "trails edge", "curved", "panels", "ghost clamp", "alpha composite", "Default", "Max", "Quality") + (("splat", "fine flow", "unet 3/4", "unet 1/2") if path else ()):
         for x in ("own", o, o, "own"): run("t " + o, "fast", x, path, ["-frames", "3", "-time", "9"])
+elif part[0] == "d":  # what the first round left open
+    two = [(s, o) for s in ("plain", "fast", "car", "shadow", "turn", "slow turn", "slide", "lens", "picture fast", "picture names", "4x fast", "4x")
+           for o in ("own", "Default+", "Default+ trails", "Quality", "Quality shadows", "Quality no edge", "Quality edge 2")]
+    for s, o in two[int(part[1])::2]: run("d", s, o)
+elif part[0] == "u":  # A B B A of them, in two scenes
+    for o in ("Default+", "Default+ trails", "Quality", "Quality shadows", "Quality no edge"):
+        for x in ("own", o, o, "own"): run("t " + o, "turn", x, 0, ["-frames", "3", "-time", "9"])
+elif part[0] == "w":  # Vulkan as on a driver where the composition may run
+    any_ = ["-vulkan", "-set", "VulkanWarpAnyAmd=1"]
+    for s in (("plain", "picture") if part[1] == "0" else ("turn", "car")):
+        for o in ("own", "vk compose", "Default", "Default+", "Quality", "Quality shadows"): run("w", s, o, 0, any_)
 elif part[0] == "v":  # Vulkan
     for s in (("plain", "picture") if part[1] == "0" else ("fast", "car")):
         for o in ("own", "vk compose", "vk waits", "vk splat", "Default", "Max", "Quality"): run("v", s, o, 0, ["-vulkan"])

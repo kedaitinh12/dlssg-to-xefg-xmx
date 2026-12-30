@@ -657,7 +657,7 @@ bool Attach(Following& f, const ScenePlace& p) noexcept
 	{
 		f.srDevice = static_cast<ID3D12Device*>(a.d3d12Device);
 		f.srQueue = static_cast<ID3D12CommandQueue*>(a.d3d12Queue);
-		f.upscaler.Open(f.srDevice.Get(), Front::Get().Folder() + L"XeMFG-SR\\", f.sr, WantedPreset(), WantedSharpness(), WantedExtras());
+		f.upscaler.Open(f.srDevice.Get(), Front::Get().Folder() + L"XeMFG-SR\\", f.sr, WantedKind(f.sr), WantedSharpness(), WantedExtras());
 		a.upscaleContext = &f.upscaler; // the ratio isn't given: the render size is DlssMode's, in the ini's section [SceneFeed]
 		a.upscale = &Upscaler::Upscale;
 		a.upscaleRelease = &Upscaler::Release;
@@ -816,7 +816,7 @@ void FollowScene(const ScenePlace& p, Block& block, uint32_t slot, uint64_t numb
 					Detach(f, OptiFgDetach_SwapchainReleased); // the feed asks for an upscaler when it is attached, which it is below
 				f.sr = wanted;
 			}
-			f.upscaler.Select(wanted, WantedPreset(), WantedSharpness(), WantedExtras());
+			f.upscaler.Select(wanted, WantedKind(wanted), WantedSharpness(), WantedExtras());
 		}
 	}
 	const void* const device = p.device11 ? static_cast<const void*>(p.device11) : p.device12;

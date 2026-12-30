@@ -2558,6 +2558,9 @@ void CommandList::ClearUav(Resource* resource, D3D12_CPU_DESCRIPTOR_HANDLE cpu, 
     if (d.kind == DescriptorKind::UavImage && resource && !resource->IsBuffer() && resource->image())
         device_->ClearOpticalStaleImage(resource->image());
     const auto& vk = device_->vk();
+    // A splat buffer that still has columns from a list before: XeFG clears it for its next splat, and reads nothing of them
+    if (d.kind == DescriptorKind::UavBuffer)
+        device_->ClearDeviceColumnarBuffer(d.buffer.buffer);
     // Another resource in the splat's memory: before it is cleared, not at its first use, which would write over it
     if (resource && !(resource->IsBuffer() && resource->buffer() && savedColSplat_.splatRes &&
                       resource->buffer() == savedColSplat_.splatRes->buffer()))
@@ -2570,7 +2573,6 @@ void CommandList::ClearUav(Resource* resource, D3D12_CPU_DESCRIPTOR_HANDLE cpu, 
         } else if (colTracker_.state == xvk_columns::ListState::Idle && savedColSplat_.valid) {
             ReleaseSavedColumnSplat();
         }
-        device_->ClearDeviceColumnarBuffer(d.buffer.buffer);
         uint64_t fillRange = d.buffer.range;
         if (resource) {
             fillRange = device_->ExtendColumnSplatClear(key, d.buffer.range, fillValue, resource->size());

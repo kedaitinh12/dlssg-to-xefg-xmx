@@ -716,9 +716,9 @@ void HostWarp::Keep(ID3D12GraphicsCommandList* list, uint32_t at, const Pair& p)
 {
 	struct Constants
 	{
-		float size[2], focal, side, view[3][4], rim[2], stamp, unused;
+		float size[2], focal, side, view[3][4], rim[3], stamp;
 		uint32_t tile[2];
-	} c{ { static_cast<float>(width), static_cast<float>(height) }, static_cast<float>(lens.Away(height)), static_cast<float>(SeenBefore::kSide), {}, { static_cast<float>(rim.First()), static_cast<float>(rim.Second()) }, 0.0f, 0.0f, {} };
+	} c{ { static_cast<float>(width), static_cast<float>(height) }, static_cast<float>(lens.Away(height)), static_cast<float>(SeenBefore::kSide), {}, { static_cast<float>(rim.First()), static_cast<float>(rim.Second()), static_cast<float>(rim.Third()) }, 0.0f, {} };
 	static_assert(sizeof(Constants) == 88u);
 	const Rotation to = Inverse(seen.View());
 	for (int i = 0; i < 3; ++i)
@@ -763,6 +763,7 @@ void HostWarp::Draw(ID3D12GraphicsCommandList* list, uint32_t at, ID3D12Resource
 	PictureConstants c = ConstantsOf(width, height, focal, last, p.turn, share, has(p), older ? has(*older) : 0);
 	c.rim[0] = static_cast<float>(rim.First());
 	c.rim[1] = static_cast<float>(rim.Second());
+	c.rim[2] = static_cast<float>(rim.Third());
 	const SeenBefore::Has before_ = before ? seen.Of(p.id, Back(ToNewer(p.turn, share), 1.0), width, height, focal, { c.beyond[0], c.beyond[1], c.beyond[2], c.beyond[3] }) : SeenBefore::Has{};
 	const bool recalls = before_.to != 0;
 	RecallConstants r{ c, {} };

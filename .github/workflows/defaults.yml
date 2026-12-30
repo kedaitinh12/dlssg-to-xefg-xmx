@@ -16,16 +16,16 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        part: [a0, a1, a2, b0, b1, b2, c2, c5, t0, t5]
+        part: [d0, d1, u0]
 
     steps:
       - uses: actions/checkout@v5
 
       - uses: actions/download-artifact@v7
         with:
-          name: dlssg-to-xefg-1000 # of 4b4109b
+          name: dlssg-to-xefg-1014 # of ff2d5de
           path: package
-          run-id: 52839849639
+          run-id: 52848602727
           github-token: ${{ github.token }}
 
       - name: Build the test
@@ -75,7 +75,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        part: [v0, v1]
+        part: [w0, w1]
 
     steps:
       - uses: actions/checkout@v5
@@ -85,9 +85,9 @@ jobs:
 
       - uses: actions/download-artifact@v7
         with:
-          name: dlssg-to-xefg-1000 # of 4b4109b
+          name: dlssg-to-xefg-1014 # of ff2d5de
           path: package
-          run-id: 52839849639
+          run-id: 52848602727
           github-token: ${{ github.token }}
 
       - name: Build the test

@@ -7,7 +7,8 @@
 //
 // The picture without its albedo is averaged over cells of 8x8 pixels, on one surface each. A cell is compared with itself in up to 14 frames before,
 // found by the game's motion vectors, and scaled to what it had there, by 0.4 to 2.5. When the light really changes, which 5x5 cells have to show in
-// two frames one after the other, the cell starts anew. What shines by itself, and clear reflections, are left as they are.
+// two frames one after the other, the cell starts anew: by a quarter, or by less where those cells agree with each other, as under a shadow that goes by.
+// What shines by itself, and clear reflections, are left as they are.
 #include "RrHost.h"
 #include "RrShaders.h"
 
