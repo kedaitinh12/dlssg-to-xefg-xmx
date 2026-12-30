@@ -486,7 +486,10 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		if (ImGui::Combo("DLSS preset", &preset, name, nullptr, static_cast<int>(std::size(kDlssPresets))))
 			s.dlssPreset = kDlssPresets[preset].number;
 		Tip("Which of the networks in nvngx_dlss.dll. E is the older and quicker one. J, K, L and M are transformers: steadier and sharper, and slower.\n"
-			"L and M came with DLSS 4.5 and are quick on the RTX 40 and 50 only. A dll that doesn't have one takes its own choice.");
+			"L and M came with DLSS 4.5 and are quick on the RTX 40 and 50 only. A dll that doesn't have one takes its own choice.\n\n"
+			"A, N and O are for Odd DLSS, which runs K and M with kernels of its own on the RTX 50, and on the RTX 40 as a trial: put its nvngx.dll into XeMFG-SR,\n"
+			"beside NVIDIA's nvngx_dlss.dll 310.5 or newer. Without it they are what NVIDIA's dll makes of them. Only for games without anti-cheat.\n\n"
+			"Performance: not measured here. Its author says 1.4 to 1.5 times as fast for A, 1.2 for N and 1.35 for O (RTX 5060 for laptops, 1920x1200).");
 	}
 	ImGui::EndDisabled();
 	if (canHaveScene && block.sceneText[0] != 0)
