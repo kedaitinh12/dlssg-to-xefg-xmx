@@ -1526,6 +1526,8 @@ assert "colTracker_.OnClose(" in close_body and "UndoColumns(\"close\")" in clos
 
 assert "DropConsumedColumns()" in cl_txt[rb_pos:rb_pos + 250], "ColumnSplat: memory handed over after the map read it must not be written again"
 assert 'CheckColumnSplatConflictOnResource(resource, "clear")' in cl_txt, "ColumnSplat: a clear of a resource in the splat's memory must be seen before it"
+clear_body = extract_func_body(cl_txt, "void CommandList::ClearUav(")
+assert 0 <= clear_body.find("ClearDeviceColumnarBuffer(") < clear_body.find("CheckColumnSplatConflictOnResource("), "ColumnSplat: XeFG's own clear of a splat buffer isn't a read of its old columns, which would turn the feature off"
 fm_cs = (root / "src/Timing/FeatureMeasure.cpp").read_text(encoding="utf-8")
 assert "if (st.usable)" in fm_cs[fm_cs.find("bool ColumnSplatAvailable("):][:700], "ColumnSplat: M1's own suspension must not end its measurement"
 
