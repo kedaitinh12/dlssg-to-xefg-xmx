@@ -257,9 +257,9 @@ inline Shown Remembered(Bench& bench, bool remembers, bool sign, double dark = 0
 		seen.Next(i + 1u, i != 0u, Turn{ -kStep, 0.0, true }, static_cast<int64_t>(i), 60);
 		struct
 		{
-			float size[2], focal, side, view[3][4], rim[2], stamp, unused;
+			float size[2], focal, side, view[3][4], rim[3], stamp;
 			uint32_t tile[2];
-		} c{ { static_cast<float>(kWidth), static_cast<float>(kHeight) }, static_cast<float>(focal), static_cast<float>(SeenBefore::kSide), {}, { static_cast<float>(dark), 0.0f }, 0.0f, 0.0f, {} };
+		} c{ { static_cast<float>(kWidth), static_cast<float>(kHeight) }, static_cast<float>(focal), static_cast<float>(SeenBefore::kSide), {}, { static_cast<float>(dark), 0.0f, 0.0f }, 0.0f, {} };
 		const Rotation to = Inverse(seen.View());
 		for (int row = 0; row < 3; ++row)
 			for (int column = 0; column < 3; ++column)

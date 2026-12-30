@@ -863,7 +863,7 @@ struct PictureConstants
 {
 	float size[2], real[2];
 	float turn[4];
-	float focal, rim[2], unused;
+	float focal, rim[3];
 	float toNewer[4], toOlder[4], beyond[4];
 };
 static_assert(sizeof(PictureConstants) == 96u);
@@ -915,7 +915,8 @@ struct Light
 
 // Many games darken their picture towards the corners. That is done to the picture and not to the scene, so it stays where it is while the view turns,
 // and a frame that is turned would take it along. What a place of the scene loses on its way outwards says how much it is: the logarithm of the light
-// falls by first * r + second * r * r, where r is the square of how far from the middle it is, 1 in the corners
+// falls by first * r + second * r^2 + third * r^3, where r is the square of how far from the middle it is, 1 in the corners. The third is for a rim that
+// begins late and falls fast then
 class Rim
 {
 public:
@@ -925,10 +926,9 @@ public:
 		if (!turn.known || !(std::hypot(turn.right, turn.down) * focal > 3.0))
 			return;
 		const double all = 4.0 / (width * width + height * height);
-		struct Fall { double first, second, by; };
-		std::array<Fall, N> falls;
+		std::array<Row, N> falls;
 		size_t n = 0u;
-		Fall mean{};
+		Row mean{};
 		const Axes axes(turn);
 		for (size_t i = 0u; i < N; ++i)
 		{
@@ -940,42 +940,93 @@ public:
 			if (std::hypot(was.x - x, was.y - y) > 1.0 + 0.1 * std::hypot(s.vx, s.vy))
 				continue; // it stands still, or goes its own way
 			const double r = (s.x * static_cast<double>(s.x) + s.y * static_cast<double>(s.y)) * all, before = (x * x + y * y) * all;
-			const Fall f{ r - before, r * r - before * before, std::log(static_cast<double>(light[i].before) / light[i].now) };
-			if (std::fabs(f.by) > 0.4)
+			const Row f{ r - before, r * r - before * before, r * r * r - before * before * before, std::log(static_cast<double>(light[i].before) / light[i].now) };
+			if (std::fabs(f[3]) > 0.4)
 				continue;
 			falls[n++] = f;
-			mean = { mean.first + f.first, mean.second + f.second, mean.by + f.by };
+			for (size_t k = 0u; k < 4u; ++k)
+				mean[k] += f[k];
 		}
 		if (n < 96u)
 			return;
-		const double share = 1.0 / static_cast<double>(n);
-		mean = { mean.first * share, mean.second * share, mean.by * share }; // the whole picture may get lighter
-		for (double* const sum : { &aa, &ab, &bb, &ac, &bc, &cc, &many })
-			*sum *= kKept;
+		for (double& k : mean) // the whole picture may get lighter
+			k /= static_cast<double>(n);
+		for (Row& row : sums)
+			for (double& sum : row)
+				sum *= kKept;
 		for (size_t i = 0u; i < n; ++i)
-		{
-			const double a = falls[i].first - mean.first, b = falls[i].second - mean.second, c = falls[i].by - mean.by;
-			aa += a * a, ab += a * b, bb += b * b, ac += a * c, bc += b * c, cc += c * c;
-		}
-		many += static_cast<double>(n);
-		const double det = aa * bb - ab * ab;
-		if (!(det > 1e-12 * aa * bb) || many < 2000.0)
+			for (size_t k = 0u; k < 4u; ++k)
+				for (size_t j = 0u; j < 4u; ++j)
+					sums[k][j] += (falls[i][k] - mean[k]) * (falls[i][j] - mean[j]);
+		many = many * kKept + static_cast<double>(n);
+		if (many < 2000.0)
 			return;
-		const double one = (ac * bb - bc * ab) / det, two = (bc * aa - ac * ab) / det;
-		const double rest = (std::max)(cc - one * ac - two * bc, 0.0) / many, off = std::sqrt((std::max)(rest * (aa + bb - 2.0 * ab) / det, 0.0));
-		const double corner = one + two;
-		// In the corners it has to be plain, and nowhere may it get lighter outwards by much
-		const bool is = off < 0.05 && corner > (std::max)(0.05, 4.0 * off) && corner < 4.0 && one > -0.3 * corner;
-		first += ((is ? one : 0.0) - first) * 0.1;
-		second += ((is ? two : 0.0) - second) * 0.1;
+		// The three are much alike, so that by themselves the readings' noise would throw them about. How large the third may be is known beforehand, about
+		// 2, and that counts as one more reading: the noisier the others are, the more. And where the three make no sense, there is no third
+		std::array<double, 3> is{};
+		double rest = sums[3][3] / many, off = 1.0;
+		bool plain = false;
+		for (const double known : { 1.0, 1.0, 1e30 })
+		{
+			if (plain && known > 1.0)
+				break;
+			if (!Solve(known > 1.0 ? known : rest / 4.0, is, rest, off))
+				return;
+			const auto at = [&is](double r) { return (is[0] + (is[1] + is[2] * r) * r) * r; };
+			const double corner = at(1.0);
+			// In the corners it has to be plain, and nowhere may it get lighter outwards by much
+			plain = off < 0.05 && corner > (std::max)(0.05, 4.0 * off) && corner < 4.0 && at(0.25) > -0.2 * corner && at(0.5) > at(0.25) && at(0.75) > at(0.5) && corner > at(0.75) * 0.95 &&
+				(known == 1.0 || is[0] > -0.3 * corner);
+		}
+		for (size_t k = 0u; k < 3u; ++k)
+			falling[k] += ((plain ? is[k] : 0.0) - falling[k]) * 0.1;
 	}
-	double First() const noexcept { return std::fabs(first + second) < 0.01 ? 0.0 : first; }
-	double Second() const noexcept { return std::fabs(first + second) < 0.01 ? 0.0 : second; }
-	double Corner() const noexcept { return 1.0 - std::exp(-First() - Second()); } // how much of the light is gone there
+	double First() const noexcept { return Of(0u); }
+	double Second() const noexcept { return Of(1u); }
+	double Third() const noexcept { return Of(2u); }
+	double Corner() const noexcept { return 1.0 - std::exp(-First() - Second() - Third()); } // how much of the light is gone there
 
 private:
+	using Row = std::array<double, 4>; // what goes with the first, the second and the third, and the light
+
+	double Of(size_t k) const noexcept { return std::fabs(falling[0] + falling[1] + falling[2]) < 0.01 ? 0.0 : falling[k]; }
+
+	// rest: what the readings are off by, squared. off: how sure the light in the corners is
+	bool Solve(double known, std::array<double, 3>& is, double& rest, double& off) const noexcept
+	{
+		// The last two columns: the light, and what the light in the corners is made of
+		double m[3][5];
+		for (size_t k = 0u; k < 3u; ++k)
+		{
+			for (size_t j = 0u; j < 4u; ++j)
+				m[k][j] = sums[k][j] + (k == 2u && j == 2u ? known : 0.0);
+			m[k][4] = 1.0;
+		}
+		for (size_t k = 0u; k < 3u; ++k)
+		{
+			if (!(m[k][k] > 1e-9 * sums[k][k]) || !(sums[k][k] > 0.0))
+				return false;
+			for (size_t row = 0u; row < 3u; ++row)
+				if (row != k)
+					for (size_t j = 5u; j-- > k;)
+						m[row][j] -= m[k][j] * m[row][k] / m[k][k];
+		}
+		double left = sums[3][3], spread = 0.0;
+		for (size_t k = 0u; k < 3u; ++k)
+		{
+			is[k] = m[k][3] / m[k][k];
+			left -= is[k] * sums[k][3];
+			spread += m[k][4] / m[k][k];
+		}
+		rest = (std::max)(left, 0.0) / many;
+		off = std::sqrt((std::max)(rest * spread, 0.0));
+		return true;
+	}
+
 	static constexpr double kKept = 0.99; // of what the pictures before said
-	double aa = 0.0, ab = 0.0, bb = 0.0, ac = 0.0, bc = 0.0, cc = 0.0, many = 0.0, first = 0.0, second = 0.0;
+	std::array<Row, 4> sums{};
+	double many = 0.0;
+	std::array<double, 3> falling{};
 };
 
 // ---- The hero seen from behind --------------------------------------------------------------------------------------------------------------
