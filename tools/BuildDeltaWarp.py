@@ -657,7 +657,10 @@ SHARP_HUD_NEWER = {"DeltaHudMask", "DeltaHudLayer"}
 SHARP_HUD_SWAY_COMMIT = "17c905b"
 # What the game draws in its picture without interface as well, as the lines of a scope, is found and taken out as in its build 123 (v24 beta 2)
 SHARP_HUD_DRAWN_COMMIT = "6bb4edb"
-SHARP_HUD_DRAWN = {"DeltaHudBare", "DeltaHudTilesBare", "DeltaHudDrawn", "DeltaQuadsDrawn", "DeltaQuadsMarks"}
+SHARP_HUD_DRAWN = {"DeltaHudTilesBare", "DeltaQuadsDrawn", "DeltaQuadsMarks"}
+# And when all of the tiles are looked at for it, as in the commit after that beta
+SHARP_HUD_LOOKS_COMMIT = "a98f93a"
+SHARP_HUD_LOOKS = {"DeltaHudBare", "DeltaHudDrawn"}
 SHARP_HUD_OLDER = {"DeltaSharpQuadsHud", "DeltaSharpColumnsHud", "DeltaSharpFullHud", "DeltaQuadsHud", "DeltaQuadsLayer", "DeltaHudTiles"}
 
 
@@ -669,6 +672,7 @@ def _sharp_hud(name: str, source: str, array: str, bindings: list[int], defines:
         "source_commit": SHARP_HUD_OLDER_COMMIT if name in SHARP_HUD_OLDER else
             SHARP_HUD_NEWER_COMMIT if name in SHARP_HUD_NEWER else
             SHARP_HUD_DRAWN_COMMIT if name in SHARP_HUD_DRAWN else
+            SHARP_HUD_LOOKS_COMMIT if name in SHARP_HUD_LOOKS else
             SHARP_HUD_SWAY_COMMIT if source == "DeltaHudSway" else SHARP_HUD_SOURCE_COMMIT,
         "defines": defines,
         "push_constant_bytes": 192,

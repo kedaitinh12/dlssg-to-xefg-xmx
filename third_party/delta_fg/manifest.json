@@ -1346,12 +1346,12 @@
     },
     "DeltaHudBare": {
       "spv_file": "DeltaHudBare.spv",
-      "spv_sha256": "cb5638530ec172a0ed769d9f26cc7670e25f9ade634796f6b168aeeb5df9d61d",
-      "bytes": 42348,
+      "spv_sha256": "98de8e57aea10e129a26bb9113bcdf08132ccb9973903242fd683b483c720703",
+      "bytes": 43380,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHudBare.comp",
-      "source_commit": "6bb4edb",
+      "source_commit": "a98f93a",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [
@@ -3037,12 +3037,12 @@
     },
     "DeltaHudDrawn": {
       "spv_file": "DeltaHudDrawn.spv",
-      "spv_sha256": "b5ee19a5dc604d91df4d7dcdeef66a6af43859355af116c16c1e778386c9a295",
-      "bytes": 93564,
+      "spv_sha256": "f6b637fe1a3283926bb440d67d799efe1975d0eecfd2d3da8539e8262350bf2e",
+      "bytes": 91916,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHudDrawn.comp",
-      "source_commit": "6bb4edb",
+      "source_commit": "a98f93a",
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [
