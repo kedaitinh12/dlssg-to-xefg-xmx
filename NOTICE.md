@@ -411,6 +411,8 @@ Fork arithmetic modifications in W1c (only two locations):
   (GPL-3.0-or-later): how much of the wait stays, and how fast that is followed. No code of it is used.
 - `src/host/HostFrameTime.h`, the frame time that Intel's swap chain is told without the game's hitches, follows the rule and the numbers of
   **Tequila** (`crates/larp-gpu/src/pacing.rs`, GPL-3.0). No code of it is used.
+- `src/EvenSteps.h` and `src/StepWatch.cpp`, how evenly the picture moves through the generated frames, follow **Darner** (`render/steps.rs`, GPL-3.0):
+  some rows of a pair now and then, and the share that each step has of what all of them change. No code of it is used.
 - The names that the anti-cheat check looks for are from **MFG-Unlocker** (`census_policy.h`, dashdogy, MIT). The start guard follows the
   idea of **MFG Unlock**'s `start_guard.hpp` (ImDreamt, MIT).
 - `src/ssgi/`, the light and shade between what is on the screen, is this mod's own code after two papers: Olivier Therrien, Yannick Levesque and

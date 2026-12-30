@@ -68,6 +68,7 @@
 #include "BridgeFaultTestPolicy.h"
 #include "OptiLogMirror.h"
 #include "HudShaderCache.h"
+#include "EvenSteps.h"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -12512,6 +12513,61 @@ int main()
 		{ Driver d{ -4, 0 }; CHECK(ask(d, made) == -4 && d.calls == 1); }
 		{ Driver d{ -2, 0 }; CHECK(ask(d, made) == -2 && d.calls == 1); }
 		{ Driver d{ -13, 0 }; CHECK(ask(d, made, 1u) == -13 && d.calls == 1); }
+	}
+
+	// How evenly the picture moves through the generated frames
+	{
+		constexpr size_t kPixels = 480u;
+		const auto frames = [&](std::initializer_list<double> at, double speed = 4.0) {
+			std::vector<float> all;
+			for (const double t : at)
+				for (size_t x = 0u; x < kPixels; ++x)
+					all.push_back(static_cast<float>(0.5 + 0.2 * std::sin(0.02 * (static_cast<double>(x) - speed * t)) + 0.1 * std::sin(0.055 * (static_cast<double>(x) - speed * t))));
+			return all;
+		};
+		const auto near = [](double a, double b, double by) { return std::fabs(a - b) < by; };
+		{
+			EvenSteps s;
+			for (uint32_t i = 0u; i < EvenSteps::kPairs; ++i)
+			{
+				CHECK(!s.Ready());
+				const double t = i;
+				CHECK(s.Add(frames({ t, t + 1.0 / 3.0, t + 2.0 / 3.0, t + 1.0 }).data(), kPixels, 2u));
+			}
+			CHECK(s.Ready() && s.Pairs() == EvenSteps::kPairs && s.Generated() == 2u);
+			CHECK(near(s.Share(0u), 100.0 / 3.0, 0.5) && near(s.Share(1u), 100.0 / 3.0, 0.5) && near(s.Share(2u), 100.0 / 3.0, 0.5) && s.Worst() < 0.02);
+			// One of eight with a cut in it changes nothing much
+			EvenSteps cut;
+			for (uint32_t i = 0u; i < EvenSteps::kPairs; ++i)
+				CHECK(cut.Add((i == 5u ? frames({ 0.0, 400.0, 400.0, 400.0 }) : frames({ 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0 })).data(), kPixels, 2u));
+			CHECK(cut.Worst() < 0.02);
+			// Another number of generated frames begins anew
+			CHECK(cut.Add(frames({ 0.0, 0.5, 1.0 }).data(), kPixels, 1u) && cut.Pairs() == 1u && !cut.Ready() && near(cut.Share(0u), 50.0, 0.5) && cut.Share(2u) == 0.0);
+		}
+		{
+			EvenSteps s; // two that are the same
+			CHECK(s.Add(frames({ 0.0, 0.5, 0.5, 1.0 }).data(), kPixels, 2u));
+			CHECK(near(s.Share(0u), 50.0, 0.5) && s.Share(1u) == 0.0 && near(s.Share(2u), 50.0, 0.5) && s.Worst() == 1.0);
+		}
+		{
+			EvenSteps s; // the older real one again
+			CHECK(s.Add(frames({ 0.0, 0.0, 1.0 }).data(), kPixels, 1u) && s.Share(0u) == 0.0 && near(s.Share(1u), 100.0, 0.01) && near(s.Worst(), 1.0, 0.01));
+		}
+		{
+			EvenSteps s; // nothing that moves, nothing that is a number, nothing at all
+			CHECK(!s.Add(frames({ 0.0, 0.0, 0.0, 0.0 }).data(), kPixels, 2u) && !s.Add(frames({ 0.0, 0.005, 0.01, 0.015 }, 1.0).data(), kPixels, 2u));
+			auto broken = frames({ 0.0, 0.5, 1.0 });
+			broken[700] = std::numeric_limits<float>::quiet_NaN();
+			CHECK(!s.Add(broken.data(), kPixels, 1u) && !s.Add(broken.data(), 0u, 1u) && !s.Add(broken.data(), kPixels, 0u) && !s.Add(broken.data(), kPixels, EvenSteps::kGenerated + 1u));
+			CHECK(s.Pairs() == 0u && s.Worst() == 0.0);
+		}
+		for (const uint32_t height : { 180u, 360u, 1080u, 1440u, 2160u })
+			for (uint32_t i = 0u; i < EvenSteps::kRows; ++i)
+				CHECK(EvenSteps::Row(i, height) < height && EvenSteps::Row(i, height) >= height / 20u && (i == 0u || EvenSteps::Row(i, height) > EvenSteps::Row(i - 1u, height)));
+		const uint8_t white[8] = { 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u }, red[4] = { 255u, 0u, 0u, 255u }, one[8] = { 0u, 0x3Cu, 0u, 0x3Cu, 0u, 0x3Cu, 0u, 0x3Cu };
+		CHECK(near(EvenSteps::Light(24u, white), 1.0, 1e-5) && near(EvenSteps::Light(28u, white), 1.0, 1e-5) && near(EvenSteps::Light(87u, white), 1.0, 1e-5));
+		CHECK(near(EvenSteps::Light(28u, red), 0.2126, 1e-5) && near(EvenSteps::Light(87u, red), 0.0722, 1e-5) && near(EvenSteps::Light(10u, one), 0.5, 1e-5) && EvenSteps::Light(10u, white) == 0.0f);
+		CHECK(EvenSteps::Light(2u, white) < 0.0f && EvenSteps::Bytes(2u) == 0u && EvenSteps::Bytes(10u) == 8u && EvenSteps::Bytes(24u) == 4u);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);
