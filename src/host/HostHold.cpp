@@ -286,7 +286,7 @@ public:
 		if (number > 1u && fence->GetCompletedValue() < number - 1u)
 		{
 			ResetEvent(ahead.handle);
-			if (SUCCEEDED(fence->SetEventOnCompletion(number - 1u, ahead.handle)) && !Reached(number - 1u))
+			if (SUCCEEDED(fence->SetEventOnCompletion(number - 1u, ahead.handle)) && WaitForSingleObject(ahead.handle, kMostMs) != WAIT_OBJECT_0)
 			{
 				if (++late >= kLateMost)
 				{
@@ -334,22 +334,6 @@ public:
 	std::atomic<const char*> rests = nullptr; // for as long as the game sleeps by itself
 
 private:
-	// The picture before is through, or it was waited for long enough. The event alone doesn't say: one that wasn't through in time still sets it later,
-	// and that would be taken for this one
-	bool Reached(uint64_t value) const noexcept
-	{
-		const int64_t until = Now() + Second() * kMostMs / 1000;
-		for (;;)
-		{
-			const int64_t left = until - Now();
-			WaitForSingleObject(ahead.handle, left > 0 ? static_cast<DWORD>((left * 1000 + Second() - 1) / Second()) : 0u);
-			if (fence->GetCompletedValue() >= value)
-				return true;
-			if (left <= 0)
-				return false;
-		}
-	}
-
 	bool SleepsItself() noexcept
 	{
 		const char* const was = rests.load(std::memory_order_relaxed);
