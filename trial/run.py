@@ -23,6 +23,21 @@ def one(spv, gfx, noUnroll):
     return dict(ins=len(code), size=size[1] if size else '?', scratch=meta(r'\.scratch_memory_size'), v=meta(r'\.vgpr_count'), s=meta(r'\.sgpr_count'),
                 scr=n('scratch_'), dot=n('v_dot'), mma=n('v_wmma'), br=n('s_cbranch'), rel=n('v_movrel')), ''
 files = sorted(kern.glob('*.spv'))
+# Which way of asking works
+import shutil
+(tmp / 'tiny.comp').write_text('#version 460\nlayout(local_size_x=8) in; layout(set=0,binding=0,std430) buffer B { uint b[]; }; void main() { for (int i = 0; i < 8; ++i) b[gl_GlobalInvocationID.x * 8 + i] += 7u * i; }')
+rga = next(p for p in pathlib.Path('rga').rglob('rga') if p.is_file())
+def show(*a):
+    r = subprocess.run([str(x) for x in a], capture_output=True, text=True, env=env, timeout=600)
+    print('>', *a, '->', r.returncode, (r.stdout + r.stderr)[-900:])
+tiny = [f for f in files if f.name.startswith('coop0orig')][0]; dot = [f for f in files if f.name.startswith('usual')][0]
+for f in (dot, tiny):
+    show(exe, '--gfxip=12.0.1', '--auto-layout-desc', '--filetype=asm', '-o', tmp / 'a.s', f)
+    show(exe, '--gfxip=12.0.1', '--filetype=asm', '-o', tmp / 'b.s', f)
+    show(exe, '--gfxip=12.0.1', '--filetype=asm', '-o', tmp / 'c.s', pipe(f, False, 32))
+    show(rga, '-s', 'vk-offline', '-c', 'gfx1201', '--isa', tmp / 'isa.txt', '-a', tmp / 'an.txt', '--comp', f)
+for f in sorted(tmp.glob('*')): print(f, f.stat().st_size)
+sys.exit()
 sel = sys.argv[1] if len(sys.argv) > 1 else ''
 jobs = [(f, g, u) for f in files if re.search(sel, f.name) for g in (('10.3.2', '12.0.1') if not f.name.startswith('coop') else ('12.0.1',)) for u in (False, True)]
 with cf.ThreadPoolExecutor(os.cpu_count()) as ex: res = list(ex.map(lambda j: one(*j), jobs))
