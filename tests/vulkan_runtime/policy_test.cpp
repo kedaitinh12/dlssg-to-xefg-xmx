@@ -9,6 +9,7 @@
 #include "MfgPort/OpticalD3d12Policy.h"
 #include <fstream>
 #include "HudTierPolicy.h"
+#include "CleanTrailsPolicy.h"
 #include "CurvedFrames.h"
 #include "InterpolationTimePolicy.h"
 #include <string_view>
@@ -2946,6 +2947,42 @@ int main()
 		CHECK(VulkanPolicy::GhostClampInterpT(1u, 3u) == 0.50f);
 		CHECK(VulkanPolicy::GhostClampInterpT(2u, 3u) == 0.75f);
 		CHECK(VulkanPolicy::GhostClampInterpT(9u, 3u) == 0.75f);
+	}
+
+	// Cleaner trails: 1 / distance by the depth, up to a factor, by the planes and by a projection of either hand and direction
+	{
+		using namespace CleanTrailsPolicy;
+		CHECK(TileOf(360u) == 8u && TileOf(720u) == 8u && TileOf(1080u) == 16u && TileOf(1440u) == 24u && TileOf(2160u) == 32u);
+		CHECK(WordsBytes(641u, 361u) == 81u * 46u * 32u);
+		const uint32_t none[2]{}, size[2]{ 960u, 540u };
+		const float scale[2]{ 960.0f, -540.0f };
+		const Side side = SideOf(none, size, none, scale, 1920u, 1080u);
+		CHECK(side.vectorScale[0] == 1920.0f && side.vectorScale[1] == -1080.0f);
+		constexpr float n = 0.1f, f = 1000.0f;
+		for (const bool inverted : { false, true })
+			for (const bool endless : { false, true })
+				for (const float hand : { 1.0f, -1.0f })
+				{
+					// As DirectX has them: depth = [10] + [14] / distance, for the left hand
+					const float a = endless ? (inverted ? 0.0f : 1.0f) : inverted ? -n / (f - n) : f / (f - n), b = endless ? (inverted ? n : -n) : inverted ? n * f / (f - n) : -n * f / (f - n);
+					float projection[16]{};
+					projection[10] = a * hand;
+					projection[11] = hand;
+					projection[14] = b;
+					const float end = FarOf(projection, inverted);
+					CHECK(endless ? end == 0.0f || end > 1e6f : std::abs(end - f / n) < 0.02f * f / n);
+					CHECK(FarOf(projection, !inverted) == 0.0f); // the game says something else
+					const Constants byPlanes = Make(1920u, 1080u, side, side, inverted, n, endless ? 0.0f : f, kWhole, 0.5f), byProjection = Make(1920u, 1080u, side, side, inverted, 1.0f, end, 0u, 0.5f);
+					CHECK(byPlanes.tile == 16u && byPlanes.parts == kWhole && byProjection.parts == 0u);
+					for (const Constants& c : { byPlanes, byProjection })
+					{
+						const auto away = [&](float distance) { return 1.0f / (c.nearness[0] + c.nearness[1] * (a + b / distance)); };
+						CHECK(std::abs(away(20.0f) / away(10.0f) - 2.0f) < 0.02f);
+						CHECK(std::abs(away(2.0f) / away(1.0f) - 2.0f) < 0.02f);
+					}
+				}
+		const float nothing[16]{};
+		CHECK(FarOf(nothing, true) == 0.0f && FarOf(nothing, false) == 0.0f);
 	}
 
 	// Idle-FG VRAM reclamation policy (360-frame dwell + recorded-frame deadlock guard)

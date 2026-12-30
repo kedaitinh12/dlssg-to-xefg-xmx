@@ -21,7 +21,7 @@ public:
 	{
 		ID3D12Resource* picture = nullptr;                         // whole
 		ID3D12Resource* alone = nullptr;                           // the same without interface, where both frames have one, to tell what is interface
-		ID3D12Resource *vectors = nullptr, *depth = nullptr;       // vectors: from a pixel to where it was in the frame before
+		ID3D12Resource *vectors = nullptr, *depth = nullptr;       // vectors: from a pixel to where it was in the frame before. The earlier frame may have none
 		uint32_t vectorBase[2]{}, vectorSize[2]{}, depthBase[2]{}; // the depth is of the vectors' size
 		float vectorScale[2]{};                                    // of a vector, in pixels of the motion vectors
 	};

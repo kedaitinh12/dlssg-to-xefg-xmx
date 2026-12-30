@@ -5,6 +5,8 @@
 #include "XeFgHostPolicy.h"
 #include "XeFgPatchTransaction.h"
 
+#include "../CleanTrails.h"
+#include "../CleanTrailsPolicy.h"
 #include "../HudTierPass.h"
 #include "../HudTierPolicy.h"
 #include "../HudByAlpha.h"
@@ -1032,6 +1034,9 @@ struct HostDepthFloats
 	}
 };
 
+// As DepthReversed was told last
+std::atomic_bool gHostDepthReversed{ false };
+
 struct HostHudTierRuntime
 {
 	std::mutex mutex;
@@ -1055,6 +1060,7 @@ struct HostHudTierRuntime
 	bool cleanerUiWaits = false; // for the other picture without interface of the pair
 	HudlessMatch match;
 	HudByAlpha byAlpha;
+	CleanTrails trails;
 	Microsoft::WRL::ComPtr<ID3D12Resource> ofAlpha[2]; // the pair's pictures without interface by the shown ones' alphas, where there are no others
 	Microsoft::WRL::ComPtr<ID3D12Resource> adapted[2]; // the pair's pictures with the shown ones' colors, where something changes them afterwards
 	ID3D12Resource* adaptedOf = nullptr; // the shown picture of the newer one. Only compared
@@ -1470,6 +1476,62 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 
 bool IsHostReadsDoneEligible() noexcept;
 
+// Behind something that moves, and at the picture's edges, into the frames that a call made: what only one of the two real ones has (CleanTrails.h)
+void CleanHostTrails(HostHudTierRuntime& rt, ID3D12GraphicsCommandList* cmdList, const xefgd_exec_params_t& params) noexcept
+{
+	if (!Plugin::options.cleanTrails.load(std::memory_order_relaxed) || params.next.resetHistory != 0u || !params.next.backBuffer.pResource)
+		return;
+	const auto desc = params.next.backBuffer.pResource->GetDesc();
+	const auto width = static_cast<uint32_t>(desc.Width), height = desc.Height;
+	const bool floats = rt.depths.of[0] && rt.depths.of[0] == params.prev.depth.pResource && rt.depths.of[1] == params.next.depth.pResource;
+	const auto fits = [&](const xefgd_frame_t& f) {
+		return IsWholePicture(f.backBuffer, width, height, desc.Format) && f.depth.pResource && f.depth.size.x && f.depth.size.y &&
+			(!f.motionVectors.pResource || (f.motionVectors.size.x == f.depth.size.x && f.motionVectors.size.y == f.depth.size.y));
+	};
+	const float (&scale)[2] = params.next.motionVectorScale;
+	Microsoft::WRL::ComPtr<ID3D12Device> device;
+	if (!fits(params.prev) || !fits(params.next) || !params.next.motionVectors.pResource || FAILED(cmdList->GetDevice(IID_PPV_ARGS(&device))) || !device)
+	{
+		CleanTrails::Say(CleanTrails::State::NotHere);
+		return;
+	}
+	const auto bare = [&](const xefgd_frame_t& f) {
+		return !Plugin::options.debugHideHudless.load(std::memory_order_relaxed) && f.hudlessColor.pResource != f.backBuffer.pResource &&
+			IsWholePicture(f.hudlessColor, width, height, desc.Format);
+	};
+	const bool alone = bare(params.prev) && bare(params.next);
+	const auto side = [&](const xefgd_frame_t& f, uint32_t which) {
+		CleanTrails::Side s{};
+		s.picture = f.backBuffer.pResource;
+		s.alone = alone ? f.hudlessColor.pResource : nullptr;
+		s.vectors = f.motionVectors.pResource;
+		s.depth = floats ? rt.depths.copies[which].Get() : f.depth.pResource;
+		s.vectorBase[0] = f.motionVectors.base.x;
+		s.vectorBase[1] = f.motionVectors.base.y;
+		s.vectorSize[0] = f.depth.size.x;
+		s.vectorSize[1] = f.depth.size.y;
+		s.depthBase[0] = f.depth.base.x;
+		s.depthBase[1] = f.depth.base.y;
+		s.vectorScale[0] = f.motionVectors.pResource && f.motionVectorScale[0] != 0.0f ? f.motionVectorScale[0] : scale[0];
+		s.vectorScale[1] = f.motionVectors.pResource && f.motionVectorScale[1] != 0.0f ? f.motionVectorScale[1] : scale[1];
+		return s;
+	};
+	CleanTrails::Input in{};
+	in.now = side(params.next, 1u);
+	in.before = side(params.prev, 0u);
+	in.inverted = gHostDepthReversed.load(std::memory_order_relaxed);
+	in.nearPlane = 1.0f;
+	in.farPlane = CleanTrailsPolicy::FarOf(params.next.projectionMatrix, in.inverted);
+	in.width = width;
+	in.height = height;
+	if (!rt.trails.Record(device.Get(), cmdList, in))
+		return;
+	const uint32_t total = params.numInterpolatedFrames, end = params.frameCount ? std::min<uint32_t>(params.firstFrameIndex + params.frameCount, total) : total;
+	for (uint32_t i = params.firstFrameIndex; i < end; ++i)
+		rt.trails.Fill(cmdList, params.ppOutputs[i], static_cast<float>(i + 1u) / static_cast<float>(total + 1u));
+	RestoreXeFgDescriptorHeap(cmdList, params.pDescriptorHeap);
+}
+
 void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t* origParams, xefgd_result_t result, const ExecuteGuard::CallContext& ctx) noexcept
 {
@@ -1504,6 +1566,7 @@ void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* c
 
 	auto& rt = HostHudRuntime();
 	std::lock_guard lock(rt.mutex);
+	CleanHostTrails(rt, cmdList, *origParams);
 	if (!rt.pass.Available() || !rt.lastPlan.eligible)
 		return;
 
@@ -1852,6 +1915,8 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	}
 
 	PrepareHostHudPreExecute(context, cmdList, params, outCtx);
+	if (!in.yielded && Plugin::options.cleanTrails.load(std::memory_order_relaxed))
+		outCtx.runHostHudPost = true;
 	{
 		auto& rt = HostHudRuntime();
 		std::lock_guard lock(rt.mutex);
@@ -2760,7 +2825,12 @@ void LogRealSwapChainProbe(
 }
 
 // What the game told XeFG about its depth: 1 is near (XEFG_SWAPCHAIN_INIT_FLAG_INVERTED_DEPTH)
-bool DepthReversed(const xefg_swapchain_d3d12_init_params_t* params) noexcept { return params && (params->initFlags & 1u) != 0u; }
+bool DepthReversed(const xefg_swapchain_d3d12_init_params_t* params) noexcept
+{
+	const bool reversed = params && (params->initFlags & 1u) != 0u;
+	gHostDepthReversed.store(reversed, std::memory_order_relaxed);
+	return reversed;
+}
 
 // The number of frames that Init asked for (CountAfterInit), told to XeFG
 xefg_swapchain_result_t Impl_SetNumInterpolatedFrames(

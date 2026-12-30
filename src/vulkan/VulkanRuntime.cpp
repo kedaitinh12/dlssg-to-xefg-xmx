@@ -2547,7 +2547,8 @@ namespace
 			return CleanTrailsPolicy::SideOf({ s.motionBase.x, s.motionBase.y }, { s.motionSize.x, s.motionSize.y }, { s.depthBase.x, s.depthBase.y },
 				{ s.motionScaleX, s.motionScaleY }, f.width, f.height);
 		};
-		auto constants = CleanTrailsPolicy::Make(f.width, f.height, side(now), side(before), f.inverted, f.cameraNear, f.cameraFar, alone, 0.0f);
+		auto constants = CleanTrailsPolicy::Make(f.width, f.height, side(now), side(before), f.inverted, f.cameraNear, f.cameraFar,
+			(alone ? CleanTrailsPolicy::kWhole : 0u) | CleanTrailsPolicy::kVectorsThen, 0.0f);
 		const auto run = [&](VkPipeline pipeline, uint32_t descriptors, uint32_t each) {
 			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 				VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);

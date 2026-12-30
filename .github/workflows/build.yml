@@ -1839,6 +1839,9 @@ jobs:
           Run "A game that asks for three" ($host_ + ("-frames", "3", "-games", "8"))
           Run "OptiScaler at 2x" ($host_ + ("-frames", "5", "-count", "1", "-games", "8"))
           Run "OptiScaler at 4x" ($host_ + ("-frames", "5", "-count", "3", "-games", "8"))
+          # The scene goes by 12,4 here: without it these are at 4.56 as well
+          Run "OptiScaler at 4x, Cleaner trails" ($host_ + ("-frames", "5", "-count", "3", "-games", "8", "-set", "CleanTrails=1", "-log", "clean_trails `"state`":`"on`"", "-better", "4.5"))
+          Run "A game that asks for one frame, Cleaner trails" ($host_ + ("-frames", "1", "-set", "CleanTrails=1", "-log", "clean_trails `"state`":`"on`"", "-better", "4.7"))
           # Keep the game from working ahead (src/host/HostHold.h): it leaves a game alone that sleeps with XeLL, here Intel's own
           $hold = $host_ + ("-frames", "5", "-count", "3", "-games", "8", "-set", "HostLowLatency=1")
           Run "Low latency next to XeLL" ($hold + ("-log", "the game's XeLL is on"))

@@ -1005,6 +1005,13 @@ void CommandList::ResetHudLists()
     device_->vk().vkCmdUpdateBuffer(buffer_, hud_.lists->buffer(), 0, sizeof(start), start);
     if (hud_.made) device_->vk().vkCmdUpdateBuffer(buffer_, hud_.madeLists->buffer(), 0, sizeof(start), start);
     MarkSkipperUnknown();
+    // DeltaHudBare fills them before the next barrier of the window's
+    VkMemoryBarrier2 written{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    written.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    written.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    written.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    written.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    EmitBarrier(written, false, /*settle=*/true);
 }
 
 bool CommandList::EnsureOpticalMapImages(uint32_t mW, uint32_t mH, Resource*& outMap0, Resource*& outMap1)

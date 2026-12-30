@@ -31,7 +31,7 @@ cbuffer Constants : register(b0)
 	float2 nearness; // x + y * depth is 1 / distance, in some unit
 	float time;      // of a generated frame between the two
 	int tile;        // pixels
-	uint whole;      // there are pictures without interface
+	uint parts;      // 1: there are pictures without interface, 2: and the earlier one's vectors
 };
 Texture2D<float4> shown : register(t0), before : register(t1), alone : register(t2), aloneThen : register(t3), vectors : register(t4), vectorsThen : register(t5);
 Texture2D<float> depths : register(t6), depthsThen : register(t7);
@@ -203,7 +203,7 @@ void TrailFillCS(uint3 id : SV_DispatchThreadID)
 				later = p - Way(t) * (1.0 - time);
 		}
 	}
-	else
+	else if ((parts & 2) != 0)
 	{
 		// The earlier frame's vectors are of the frame before it: how they change from place to place is much the same
 		const int2 t0 = TexelThen(from + way);
@@ -223,7 +223,7 @@ void TrailFillCS(uint3 id : SV_DispatchThreadID)
 	const int2 s = int2(source);
 	const float4 here = shown.Load(int3(at, 0)), hereThen = before.Load(int3(at, 0));
 	const float4 there = takeLater ? shown.Load(int3(s, 0)) : before.Load(int3(s, 0));
-	[branch] if (whole != 0)
+	[branch] if ((parts & 1) != 0)
 	{
 		// Neither onto the interface nor from it
 		if (!Alike(here.rgb, alone.Load(int3(at, 0)).rgb) || !Alike(hereThen.rgb, aloneThen.Load(int3(at, 0)).rgb) ||
@@ -274,7 +274,7 @@ void TrailFillCS(uint3 id : SV_DispatchThreadID)
 	Constants ConstantsOf(const CleanTrails::Input& in, float time) noexcept
 	{
 		return CleanTrailsPolicy::Make(in.width, in.height, SideOf(in.now, in.width, in.height), SideOf(in.before, in.width, in.height), in.inverted, in.nearPlane,
-			in.farPlane, in.now.alone && in.before.alone, time);
+			in.farPlane, (in.now.alone && in.before.alone ? CleanTrailsPolicy::kWhole : 0u) | (in.before.vectors ? CleanTrailsPolicy::kVectorsThen : 0u), time);
 	}
 
 	DXGI_FORMAT VectorView(DXGI_FORMAT format) noexcept
@@ -438,7 +438,7 @@ bool CleanTrails::Formats(const Input& in, DXGI_FORMAT (&formats)[kRead]) noexce
 	formats[2] = whole ? PictureView(of(in.now.alone)) : formats[0];
 	formats[3] = whole ? PictureView(of(in.before.alone)) : formats[0];
 	formats[4] = VectorView(of(in.now.vectors));
-	formats[5] = VectorView(of(in.before.vectors));
+	formats[5] = in.before.vectors ? VectorView(of(in.before.vectors)) : formats[4];
 	formats[6] = HudTierPass::MvEdgeFixDepthSrvFormat(of(in.now.depth));
 	formats[7] = HudTierPass::MvEdgeFixDepthSrvFormat(of(in.before.depth));
 	return formats[0] == formats[1] && std::none_of(std::begin(formats), std::end(formats), [](DXGI_FORMAT f) { return f == DXGI_FORMAT_UNKNOWN; });
@@ -453,7 +453,8 @@ void CleanTrails::Bind(ID3D12GraphicsCommandList* list, ID3D12Resource* frame, f
 	cpu.ptr += static_cast<SIZE_T>(at) * step_;
 	gpu.ptr += static_cast<UINT64>(at) * step_;
 	const Constants constants = ConstantsOf(last_, time);
-	ID3D12Resource* const read[kRead] = { last_.now.picture, last_.before.picture, constants.whole ? last_.now.alone : nullptr, constants.whole ? last_.before.alone : nullptr,
+	const bool whole = (constants.parts & CleanTrailsPolicy::kWhole) != 0u;
+	ID3D12Resource* const read[kRead] = { last_.now.picture, last_.before.picture, whole ? last_.now.alone : nullptr, whole ? last_.before.alone : nullptr,
 		last_.now.vectors, last_.before.vectors, last_.now.depth, last_.before.depth };
 	for (uint32_t i = 0u; i < kRead; ++i)
 	{
@@ -482,11 +483,11 @@ bool CleanTrails::Record(ID3D12Device* device, ID3D12GraphicsCommandList* list, 
 	try
 	{
 		last_ = {};
-		if (!device || !list || !in.width || !in.height)
+		if (!device || !list || !in.width || !in.height || !in.now.vectors)
 			return false;
 		for (const auto* side : { &in.now, &in.before })
 		{
-			if (!side->picture || !side->vectors || !side->depth || !side->vectorSize[0] || !side->vectorSize[1] || side->vectorScale[0] == 0.0f || side->vectorScale[1] == 0.0f)
+			if (!side->picture || !side->depth || !side->vectorSize[0] || !side->vectorSize[1] || side->vectorScale[0] == 0.0f || side->vectorScale[1] == 0.0f)
 				return false;
 			const auto desc = side->picture->GetDesc();
 			if (desc.Width != in.width || desc.Height != in.height || side->vectorSize[0] > 0xffffu || side->vectorSize[1] > 0xffffu)
@@ -531,7 +532,7 @@ bool CleanTrails::Record(ID3D12Device* device, ID3D12GraphicsCommandList* list, 
 		{
 			const Constants c = ConstantsOf(in, 0.0f);
 			Log::Info("clean_trails \"state\":\"on\",\"size\":\"{}x{}\",\"vectors\":\"{}x{}\",\"scale\":\"{:.3f} {:.3f}\",\"inverted\":{},\"nearness\":\"{:.6f} {:.0f}\",\"tile\":{},\"hudless\":{}",
-				in.width, in.height, c.now.vectorSize[0], c.now.vectorSize[1], c.now.vectorScale[0], c.now.vectorScale[1], in.inverted, c.nearness[0], c.nearness[1], c.tile, c.whole != 0u);
+				in.width, in.height, c.now.vectorSize[0], c.now.vectorSize[1], c.now.vectorScale[0], c.now.vectorScale[1], in.inverted, c.nearness[0], c.nearness[1], c.tile, (c.parts & CleanTrailsPolicy::kWhole) != 0u);
 		}
 		return true;
 	}

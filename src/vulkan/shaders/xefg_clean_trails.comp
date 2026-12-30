@@ -19,7 +19,7 @@ layout(push_constant) uniform Constants {
 	vec2 nearness; // x + y * depth is 1 / distance, in some unit
 	float time;    // of a generated frame between the two
 	int tile;      // pixels
-	uint whole;    // there are pictures without interface
+	uint parts;    // 1: there are pictures without interface, 2: and the earlier one's vectors
 };
 
 layout(set = 0, binding = 0) uniform sampler2D shown;
@@ -201,7 +201,7 @@ void main()
 				later = p - Way(t) * (1.0 - time);
 		}
 	}
-	else
+	else if ((parts & 2u) != 0u)
 	{
 		// The earlier frame's vectors are of the frame before it: how they change from place to place is much the same
 		const ivec2 t0 = TexelThen(from + way);
@@ -221,7 +221,7 @@ void main()
 	const ivec2 s = ivec2(source);
 	const vec4 here = texelFetch(shown, at, 0), hereThen = texelFetch(before, at, 0);
 	const vec4 there = takeLater ? texelFetch(shown, s, 0) : texelFetch(before, s, 0);
-	if (whole != 0u)
+	if ((parts & 1u) != 0u)
 	{
 		// Neither onto the interface nor from it
 		if (!Alike(here.rgb, texelFetch(alone, at, 0).rgb) || !Alike(hereThen.rgb, texelFetch(aloneThen, at, 0).rgb) ||
