@@ -182,6 +182,7 @@ int main(int argc, char** argv)
 		{ "curve.2look9", { { "CURVE", "0.2" } }, [](S& s) { s.lookLevels = 9; } },
 		{ "curve.2look9camera", { { "CURVE", "0.2" } }, [](S& s) { s.lookLevels = 9; s.cameraCandidate = true; } },
 		{ "look9camera", {}, [](S& s) { s.lookLevels = 9; s.cameraCandidate = true; } },
+		{ "mod", { { "MOD", "1" } }, [](S& s) { s.confidenceKnee = 0.001f; } },
 		{ "final", { { "GUARD", "0.6" } }, [](S& s) { s.confidenceKnee = 0.001f; } },
 		{ "final.8", { { "GUARD", "0.8" } }, [](S& s) { s.confidenceKnee = 0.001f; } },
 		{ "final.k5", { { "GUARD", "0.8" } }, [](S& s) { s.confidenceKnee = 0.0005f; } },

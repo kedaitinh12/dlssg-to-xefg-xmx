@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ways: ["base final", "base final.8", "base final.k5"]
+        ways: ["base mod", "mod base"]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5

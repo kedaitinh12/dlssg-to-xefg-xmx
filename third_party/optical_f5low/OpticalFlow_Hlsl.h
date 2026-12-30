@@ -1209,9 +1209,10 @@ void Smooth(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 loca
 #ifndef FUSE0
     filtered=CameraFuse(int2(id.xy),filtered,centre.z,centreSupport,true,regional.xy,regional.w,regional.z,support);
 #endif
-#ifdef GUARD
-    // The rim of a thing, or a dark one, is smoothed toward what is behind it. Where what this pixel measured by itself fits its own window much
-    // better, that is kept. Not for less than a quarter of a pixel: what stands still is exactly still.
+#ifdef MOD
+    // Changed here: the rim of a thing that moves, or a dark one, was drawn to the motion of what is behind it. Where what this pixel measured by
+    // itself fits its own window much better, that is kept. By more than the picture's rounding makes, and not for less than a quarter of a pixel:
+    // what stands still is exactly still.
     [branch] if(any(abs(filtered-centre.xy)>0.25)) {
         float cur[16],w[16];
         [unroll] for(int gj=0;gj<4;++gj)
@@ -1223,7 +1224,7 @@ void Smooth(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 loca
                 w[k]=depthMatching!=0u?SameSurface(gSurface[q.y*24+q.x],surfaceCentre):1.0;
                 if(lookWeights!=0u)w[k]*=LookWeight(cur[k],lumaCentre,float2(offset));
             }
-        if(CameraPhotoCost(int2(id.xy),centre.xy,w,cur)<GUARD*CameraPhotoCost(int2(id.xy),filtered,w,cur))filtered=centre.xy;
+        if(CameraPhotoCost(int2(id.xy),centre.xy,w,cur)+0.03<0.6*CameraPhotoCost(int2(id.xy),filtered,w,cur))filtered=centre.xy;
     }
 #endif
     // Content that came into the picture this frame: its source under the camera model lies outside the last frame, so
