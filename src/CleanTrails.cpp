@@ -502,8 +502,11 @@ bool CleanTrails::Record(ID3D12Device* device, ID3D12GraphicsCommandList* list, 
 		if (!Formats(in, formats) || !HudTierPass::IsUavCompatibleFormat(formats[0]))
 		{
 			if (state.exchange(State::Unreadable, std::memory_order_relaxed) != State::Unreadable)
-				Log::Info("clean_trails \"state\":\"unreadable\",\"picture\":{},\"vectors\":{},\"depth\":{}", static_cast<uint32_t>(in.now.picture->GetDesc().Format),
-					static_cast<uint32_t>(in.now.vectors->GetDesc().Format), static_cast<uint32_t>(in.now.depth->GetDesc().Format));
+			{
+				const auto of = [](ID3D12Resource* resource) { return resource ? static_cast<uint32_t>(resource->GetDesc().Format) : 0u; };
+				Log::Info("clean_trails \"state\":\"unreadable\",\"picture\":\"{} {}\",\"hudless\":\"{} {}\",\"vectors\":\"{} {}\",\"depth\":\"{} {}\"", of(in.now.picture), of(in.before.picture), of(in.now.alone),
+					of(in.before.alone), of(in.now.vectors), of(in.before.vectors), of(in.now.depth), of(in.before.depth));
+			}
 			return false;
 		}
 		if (const char* const what = !EnsurePasses() ? "passes" : !EnsureWords(in.width, in.height) ? "buffer" : nullptr)

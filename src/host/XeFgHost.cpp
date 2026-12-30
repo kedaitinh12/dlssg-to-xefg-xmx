@@ -1485,12 +1485,12 @@ void CleanHostTrails(HostHudTierRuntime& rt, ID3D12GraphicsCommandList* cmdList,
 	const auto width = static_cast<uint32_t>(desc.Width), height = desc.Height;
 	const bool floats = rt.depths.of[0] && rt.depths.of[0] == params.prev.depth.pResource && rt.depths.of[1] == params.next.depth.pResource;
 	const auto fits = [&](const xefgd_frame_t& f) {
-		return IsWholePicture(f.backBuffer, width, height, desc.Format) && f.depth.pResource && f.depth.size.x && f.depth.size.y &&
-			(!f.motionVectors.pResource || (f.motionVectors.size.x == f.depth.size.x && f.motionVectors.size.y == f.depth.size.y));
+		return IsWholePicture(f.backBuffer, width, height, desc.Format) && f.depth.pResource && f.depth.size.x && f.depth.size.y;
 	};
-	const float (&scale)[2] = params.next.motionVectorScale;
+	const auto& vectors = params.next.motionVectors;
 	Microsoft::WRL::ComPtr<ID3D12Device> device;
-	if (!fits(params.prev) || !fits(params.next) || !params.next.motionVectors.pResource || FAILED(cmdList->GetDevice(IID_PPV_ARGS(&device))) || !device)
+	if (!fits(params.prev) || !fits(params.next) || !vectors.pResource || vectors.size.x != params.next.depth.size.x || vectors.size.y != params.next.depth.size.y ||
+		FAILED(cmdList->GetDevice(IID_PPV_ARGS(&device))) || !device)
 	{
 		CleanTrails::Say(CleanTrails::State::NotHere);
 		return;
@@ -1504,16 +1504,16 @@ void CleanHostTrails(HostHudTierRuntime& rt, ID3D12GraphicsCommandList* cmdList,
 		CleanTrails::Side s{};
 		s.picture = f.backBuffer.pResource;
 		s.alone = alone ? f.hudlessColor.pResource : nullptr;
-		s.vectors = f.motionVectors.pResource;
+		s.vectors = which ? vectors.pResource : nullptr; // XeFG reads the newer frame's only, and the older one's needn't be good for anything
 		s.depth = floats ? rt.depths.copies[which].Get() : f.depth.pResource;
-		s.vectorBase[0] = f.motionVectors.base.x;
-		s.vectorBase[1] = f.motionVectors.base.y;
+		s.vectorBase[0] = which ? vectors.base.x : 0u;
+		s.vectorBase[1] = which ? vectors.base.y : 0u;
 		s.vectorSize[0] = f.depth.size.x;
 		s.vectorSize[1] = f.depth.size.y;
 		s.depthBase[0] = f.depth.base.x;
 		s.depthBase[1] = f.depth.base.y;
-		s.vectorScale[0] = f.motionVectors.pResource && f.motionVectorScale[0] != 0.0f ? f.motionVectorScale[0] : scale[0];
-		s.vectorScale[1] = f.motionVectors.pResource && f.motionVectorScale[1] != 0.0f ? f.motionVectorScale[1] : scale[1];
+		s.vectorScale[0] = params.next.motionVectorScale[0];
+		s.vectorScale[1] = params.next.motionVectorScale[1];
 		return s;
 	};
 	CleanTrails::Input in{};
