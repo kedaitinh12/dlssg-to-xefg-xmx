@@ -361,6 +361,12 @@ Fork arithmetic modifications in W1c (only two locations):
   Corporation, from the Open Image Denoise weights repository, Apache-2.0. The two texts are beside it. The build downloads the file, it isn't in the
   repository. Neither Intel nor NVIDIA has anything to do with this mod.
 
+## RTX Remix games on Radeon
+- `src/vulkan/RemixRadeon.h`, and what `src/vulkan/RayQueryWave32.h` and `src/vulkan/VulkanHost.cpp` do for it: that Remix's sparse rendering works on
+  Radeon when the card is said to have 32 lanes and the shader of 32 x 32 with ballots is asked for with 32, that its textures lack the usage as a color
+  attachment, and by which rules both are safe, are from a Vulkan layer for Radeon cards that is used with its author's permission. The code is written
+  for this mod.
+
 ## Standalone (frame generation without OptiScaler)
 - `third_party/optical_f5low`: **Optical F5Low**, motion estimated from the picture, by **janblade** (OptiScaler-F5-DLSSNR-Multipass, GPL-3.0,
   commit `f8d6cc3f`; whose ideas it uses is in that repository's `docs/CREDITS.md`). Changed here: no debug view, no state that a

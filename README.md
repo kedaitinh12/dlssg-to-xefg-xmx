@@ -435,8 +435,15 @@ anti-cheat may not allow a changed dll.
 For AMD cards in Vulkan games that trace rays in compute shaders: **Game's ray queries 32 lanes wide (Vulkan, AMD, Experimental)** under *Performance
 (same image)* (`VkRayQueryWave32=1`, or the environment variable `XEFG_VK_RT_WAVE32=1`) asks the driver for 32 lanes for those shaders, where it picks
 32 or 64 by itself. It is off until you turn it on and counts from the next start of the game. Shaders whose result can depend on the width, and cards
-that only know one, are left alone, and so is any shader that the driver doesn't take that way. Nobody has measured yet whether it helps: compare the
-frame rate with and without it.
+that only know one, are left alone, and so is any shader that the driver doesn't take that way. Most new games run their ray tracing 32 lanes wide
+already and gain nothing: compare the frame rate with and without it.
+
+In games with **RTX Remix** (Portal with RTX and others) the same setting does two other things on Radeon. Remix traces rays for only a part of the
+pixels (*sparse rendering*) where the card says that it has 32 lanes; AMD's driver says 64, so it traces them all. With the setting on, Remix is told
+32, and its one shader that is written for 32 gets them. And far textures that are black there (Minecraft RTX) get the usage that Remix leaves out. In
+Portal with RTX the author of the layer that this comes from measured 38.8 frames per second without the 32 lanes and 48.4 with them, on an RX 9070 XT
+at 4K with Ray Reconstruction. Nobody has tried it with this mod yet. The log says `Vulkan RTX Remix: the game is told 32 lanes` when it works; turn
+the setting off if the picture is wrong.
 
 For slow cards on **DP4A Performance**, and on the XMX model with an RX 7000 or 9000, in DX12 games: **Size of the U-Net (DX12)** (`UNetScale=1` or `2`) runs the largest part of XeFG's network on a
 picture of 3/4 or 1/2 of the size and enlarges what comes out. Use it where the game gives a picture without its interface (Cleaner UI's line says so):

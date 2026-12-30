@@ -1419,7 +1419,9 @@ namespace
 					}
 				}
 				HelpMarker("For Vulkan games with ray tracing in compute shaders, on RX 5000 and newer. The picture is the same; whether it is faster depends on\n"
-						   "the game, and nobody has measured it yet: compare the frame rate with and without it. Applies after game restart.");
+						   "the game: most new ones run that way already. Compare the frame rate with and without it.\n"
+						   "In games with RTX Remix (Portal with RTX) it lets Remix trace rays for only a part of the pixels, as on RTX cards: faster. Far textures\n"
+						   "that are black on Radeon are repaired too. Not tried with this mod yet. Applies after game restart.");
 			}
 
 			// 3. Rewritten warp (DX12, AMD)
