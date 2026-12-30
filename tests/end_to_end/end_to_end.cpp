@@ -445,6 +445,10 @@ int main(int argc, char** argv)
 		show(k, k == 0u);
 		for (uint32_t i = 0; k > before && i < frames; ++i) taken.push_back(gpu.Read(outputs[i]));
 	}
+	// What the menu says is of now: what comes next can take a slow machine so long that the mod is idle after it
+	(void)MenuSays("");
+	std::vector<bool> said;
+	for (const std::string& s : statuses) said.push_back(MenuSays(s));
 	for (uint32_t k = before + 1u; k <= before + kPairs; ++k)
 	{
 		scene.light = lit(k);
@@ -620,12 +624,10 @@ int main(int argc, char** argv)
 			ok = false;
 		}
 
-	(void)MenuSays("");
-	for (const std::string& s : statuses)
+	for (size_t i = 0; i < statuses.size(); ++i)
 	{
-		const bool there = MenuSays(s);
-		std::printf("the menu %s \"%s\"\n", there ? "says" : "doesn't say", s.c_str());
-		ok = ok && there;
+		std::printf("the menu %s \"%s\"\n", said[i] ? "says" : "doesn't say", statuses[i].c_str());
+		ok = ok && said[i];
 	}
 	if (addon)
 	{
