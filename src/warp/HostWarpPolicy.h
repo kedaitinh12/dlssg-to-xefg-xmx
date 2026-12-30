@@ -37,6 +37,7 @@ struct Pair
 	Turn turn;                  // from one to the other: the camera's at first, and what it goes by once that is known
 	bool sure = false;          // the interface is known, HostWarpTake.hlsl
 	bool nearby = false;        // what is near is looked for by the depth
+	Planes planes;              // of that depth, where the weapon's distance is measured
 	bool read = false;          // the motion between them
 	bool held = false;          // WarpHold.hlsl has learned from it
 };

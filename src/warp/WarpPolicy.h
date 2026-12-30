@@ -1917,6 +1917,138 @@ inline Nearer NearerThan(double limit, const Planes& planes, bool reversed) noex
 	return { static_cast<float>(reversed ? begin - end : end - begin), static_cast<float>(reversed ? end : begin) };
 }
 
+// 1 / distance at a depth, in parts of what it is where the picture begins: 1 there, 0 endlessly far away. Below 0: it isn't known
+inline double NearAt(double depth, const Planes& planes, bool reversed) noexcept
+{
+	if (!(planes.begin > 0.0) || !std::isfinite(depth))
+		return -1.0;
+	const double least = planes.begin / planes.end, share = (std::clamp)(reversed ? depth : 1.0 - depth, 0.0, 1.0);
+	return least + (1.0 - least) * share;
+}
+
+// Where the weapon ends, for the limit above, so that nobody has to try numbers. While the view turns, a weapon or hands go along with the screen and
+// the scene doesn't. So the distances of what stands still, or nearly, are counted apart from those of the scene. If something that stands still is the
+// nearest of all, and there is room between it and the scene, the limit is in there. It takes a while and changes slowly. While the view rests
+// nothing can be told, and while a wall is as near as the weapon it stays what it was
+class Weapon
+{
+public:
+	static constexpr size_t kEach = 8u, kBins = 96u; // of the distance, for each time that it doubles, from where the picture begins on
+
+	// nearness: NearAt() for each place, below 0 where it's the interface's. shown: how much of a place stands still by the pictures, or null
+	template <size_t N>
+	void Observe(const std::array<MotionSample, N>& samples, const std::array<float, N>& nearness, const float* shown, const Turn& turn, Place sway, double focal) noexcept
+	{
+		if (!turn.known)
+			return;
+		const Place middle = Turned({ 0.0, 0.0 }, turn, focal);
+		const double speed = std::hypot(middle.x, middle.y);
+		if (!(speed > 3.0))
+			return;
+		std::array<float, kBins> now[2]{};
+		float all = 0.0f;
+		for (size_t i = 0u; i < N; ++i)
+		{
+			const MotionSample& s = samples[i];
+			const Place at = Turned({ s.x, s.y }, turn, focal);
+			const double moves = std::hypot(at.x - s.x, at.y - s.y); // if it turned with the view
+			if (!(nearness[i] >= 0.0f) || !(moves > 2.0) || !std::isfinite(s.vx) || !std::isfinite(s.vy))
+				continue;
+			const double times = nearness[i] < 1.0f ? -std::log2((std::max)(static_cast<double>(nearness[i]), 1e-9)) : 0.0;
+			const size_t bin = (std::min)(static_cast<size_t>(times * static_cast<double>(kEach)), kBins - 1u);
+			const bool still = (std::min)(std::hypot(double{ s.vx }, double{ s.vy }), std::hypot(s.vx - sway.x, s.vy - sway.y)) < moves * 0.35 || (shown && shown[i] > 0.5f);
+			const bool turned = !still && std::hypot(at.x - s.x - s.vx, at.y - s.y - s.vy) < moves * 0.35;
+			now[still ? 0u : 1u][bin] += still || turned ? 1.0f : 0.5f; // or it goes its own way: mostly something of the scene, but an arm can too
+			all += 1.0f;
+		}
+		if (all < 64.0f)
+			return;
+		const float part = 0.04f * static_cast<float>((std::min)(speed / 8.0, 1.0));
+		for (size_t of = 0u; of < 2u; ++of)
+			for (size_t b = 0u; b < kBins; ++b)
+				share[of][b] += (now[of][b] / all - share[of][b]) * part;
+		seen = (std::min)(seen + part, 1.0f);
+		if (seen < 0.5f)
+			return;
+		Find();
+	}
+
+	double Limit() const noexcept { return known ? std::exp2(limit) : 0.0; } // in times where the picture begins. 0: there is none
+
+private:
+	static constexpr size_t kGap = 2u;     // the room that there has to be: a fifth as far again
+	static constexpr float kLeast = 0.02f; // of the picture, that the weapon takes at least
+	static constexpr double kSlow = 0.05;  // how much of a doubling the limit goes in one picture
+
+	void Find() noexcept
+	{
+		const auto& stands = share[0];
+		const auto& goes = share[1];
+		// Up to where there is the most of what stands still for the least of the scene: a place of the scene counts as four. The interface stands still
+		// too, but among the scene's distances, where that doesn't make up for it
+		float still = 0.0f, scene = 0.0f, best = 0.0f, weapon = 0.0f;
+		size_t last = kBins;
+		for (size_t b = 0u; b < kBins; ++b)
+		{
+			still += stands[b];
+			scene += goes[b];
+			if (still - 4.0f * scene > best && stands[b] > 0.001f)
+			{
+				best = still - 4.0f * scene;
+				weapon = still;
+				last = b;
+			}
+		}
+		double end = -1.0;
+		if (last < kBins && weapon >= kLeast && best > weapon * 0.6f)
+		{
+			// And then room, or it's only a part of the weapon, with a wall as near as the rest of it
+			const float little = (std::max)(0.001f, weapon * 0.02f);
+			size_t to = last + 1u;
+			while (to < kBins && stands[to] + goes[to] < little)
+				++to;
+			if (to - last - 1u >= kGap)
+				end = (static_cast<double>(last) + 1.0 + (std::min)(static_cast<double>(to - last - 1u) * 0.5, 0.32 * kEach)) / kEach;
+		}
+		if (end >= 0.0)
+		{
+			if (known)
+				limit += (std::clamp)(end - limit, -kSlow, kSlow);
+			else
+			{
+				const bool again = agreed != 0u && std::fabs(end - limit) < 0.5;
+				agreed = again ? agreed + 1u : 1u;
+				limit = again ? limit + (end - limit) * 0.2 : end;
+				known = agreed >= 12u;
+			}
+			missed = 0u;
+			return;
+		}
+		agreed = known ? agreed : 0u;
+		if (!known)
+			return;
+		// It has been put away, or it's another view by now. A wall that is as near for a while is neither
+		still = scene = 0.0f;
+		for (size_t b = 0u; b < kBins && static_cast<double>(b) < limit * kEach; ++b)
+		{
+			still += stands[b];
+			scene += goes[b];
+		}
+		missed = still < 0.004f || scene > still ? missed + (still < 0.004f ? 3u : 1u) : 0u;
+		if (missed > 300u)
+		{
+			known = false;
+			agreed = missed = 0u;
+		}
+	}
+
+	std::array<float, kBins> share[2]{}; // of the picture that stands still, and that goes
+	float seen = 0.0f;
+	double limit = 0.0; // log2
+	uint32_t agreed = 0u, missed = 0u;
+	bool known = false;
+};
+
 // Some times in ms of the last ones: what it usually is, and what it is at least one time in ten
 class WaitTimes
 {
