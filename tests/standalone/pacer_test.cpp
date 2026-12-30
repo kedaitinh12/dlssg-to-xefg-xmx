@@ -82,8 +82,9 @@ Result Run(double fps, double jitter, double gpuMs, double gpuSpreadMs, uint32_t
 }
 
 // The first groups after a picture that stood alone (a hitch, a cut, a loading screen), which is ready much sooner than one with frames before it.
-// How uneven they are, as a share of what they were if each started when it is ready. Over many games: there is little to see in twenty groups
-double AfterAlone(double fps, double jitter, double gpuMs, double aloneMs, uint32_t frames)
+// How uneven they are, as a share of what they were if each started when it is ready. Over many games: there is little to see in twenty groups.
+// quick: so many groups after it are ready as soon as it was
+double AfterAlone(double fps, double jitter, double gpuMs, double aloneMs, uint32_t frames, int quick = 0)
 {
 	const auto ticks = [](double ms) { return ms * kSecond / 1000.0; };
 	double shown = 0.0, naive = 0.0;
@@ -95,15 +96,15 @@ double AfterAlone(double fps, double jitter, double gpuMs, double aloneMs, uint3
 		double at = 1e9, last[2]{};
 		pacer.Reset(); // as the host does for it
 		pacer.Plan(static_cast<int64_t>(at), static_cast<int64_t>(at + ticks(aloneMs)), 1u);
-		for (int i = 0; i < 20; ++i)
+		for (int i = -quick; i < 20; ++i)
 		{
 			at += kSecond / fps * (1.0 + any(rng) * jitter);
-			const double ready = at + ticks(gpuMs);
+			const double ready = at + ticks(i < 0 ? aloneMs : gpuMs);
 			const auto p = pacer.Plan(static_cast<int64_t>(at), static_cast<int64_t>(ready), frames);
 			for (uint32_t f = 0u; f < frames; ++f)
 			{
 				const double now[2] = { static_cast<double>(p.first + p.step * f), ready + kSecond / fps / frames * f };
-				if (i > 0 || f > 0u)
+				if (i > 0 || (i == 0 && f > 0u))
 				{
 					shown += std::fabs(now[0] - last[0] - kSecond / fps / frames);
 					naive += std::fabs(now[1] - last[1] - kSecond / fps / frames);
@@ -190,6 +191,14 @@ int main(int argc, char**)
 			if (print)
 				std::printf("after a lone picture: %.0f fps, %.0f ms, %u frames: %.2f of the unevenness is left\n", fps, gpu, frames, left);
 			CHECK(left < 0.9); // 0.95 to 1.17 where the lead has to climb from what the lone picture needed
+			// More of them were quick than the three that are believed at once. A run of CI's had 12.3 % against the game's 10.9 % by that
+			for (const int quick : { 3, 5, 8 })
+			{
+				const double after = AfterAlone(fps, 0.2, gpu, alone, frames, quick);
+				if (print)
+					std::printf("  after %d more that were as quick: %.2f\n", quick, after);
+				CHECK(after < left + 0.1); // nearly as even as after one. 0.11 to 0.24 above it where the lead has to climb
+			}
 		}
 	// Which pictures had the game's own motion vectors and depth: a line at first, and then only for a change
 	{
