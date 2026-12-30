@@ -17,7 +17,14 @@ cbuffer Constants : register(b0)
     float4 toNewer; // from the frame's view to theirs, for Turned()
     float4 toOlder;
     float4 beyond;  // the pixels that they have past the frame's edges: to the left, above, to the right, below
+#ifdef REMEMBERS
+    float4 seen[3]; // SeenBefore::Has::view in src/warp/WarpPolicy.h, its rows. w: the stamps that count, from the first to the second
+#endif
 };
+#ifdef REMEMBERS
+Texture2D<float4> Before : register(t4); // the scene by direction. a: the picture's stamp
+#include "../../warp/shaders/HostWarpSquare.hlsli"
+#endif
 
 // The logarithm of what a game that darkens the rim of its picture took from a place
 float Taken(float2 at) { const float2 p = at - size * 0.5; const float r = min(dot(p, p) * 4.0 / dot(size, size), 1.2); return (rim.x + rim.y * r) * r; }
@@ -37,6 +44,16 @@ float4 Real(float2 at, bool hidden)
         return float4(Newer.SampleLevel(Linear, a / size, 0).rgb * Back(a, at), 1.0);
     if (real.y != 0.0 && Inside(b) && ((real.y > 1.5 && !hidden) || Held(b) < 0.5))
         return float4(Older.SampleLevel(Linear, b / size, 0).rgb * Back(b, at), 1.0);
+#ifdef REMEMBERS
+    if (!hidden && seen[0].w != 0.0)
+    {
+        const float3 v = float3(p, focal);
+        const float2 there = Square(float3(dot(seen[0].xyz, v), dot(seen[1].xyz, v), dot(seen[2].xyz, v)));
+        const float4 stamps = Before.GatherAlpha(Linear, there);
+        if (all(stamps >= seen[0].w) && all(stamps <= seen[1].w) && all(stamps != 0.0))
+            return float4(Before.SampleLevel(Linear, there, 0).rgb * (any(rim != 0.0) ? exp(-clamp(Taken(at), -1.0, 1.0)) : 1.0), 1.0);
+    }
+#endif
     return 0.0;
 }
 

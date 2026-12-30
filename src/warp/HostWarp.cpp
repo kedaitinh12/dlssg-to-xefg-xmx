@@ -27,6 +27,8 @@
 #include <thread>
 
 #include "XemfgHostWarpDraw.h"
+#include "XemfgHostWarpKeep.h"
+#include "XemfgHostWarpRecall.h"
 #include "XemfgHostWarpTake.h"
 #include "XemfgWarpHold.h"
 
@@ -45,8 +47,8 @@ constexpr auto kFrom = D3D12_RESOURCE_STATE_COPY_SOURCE;
 constexpr auto kTo = D3D12_RESOURCE_STATE_COPY_DEST;
 constexpr uint32_t kGridX = 32u, kGridY = 18u, kPlaces = kGridX * kGridY;
 constexpr uint32_t kLists = 8u;
-constexpr uint32_t kCopyViews = 5u, kTakeViews = 9u + kCopyViews, kHoldViews = 5u, kDrawViews = 5u;
-constexpr uint32_t kListViews = 2u * kHoldViews + kDrawViews;
+constexpr uint32_t kCopyViews = 5u, kTakeViews = 9u + kCopyViews, kHoldViews = 5u, kDrawViews = 6u, kKeepViews = 3u;
+constexpr uint32_t kListViews = 2u * kHoldViews + kDrawViews + kKeepViews;
 constexpr uint32_t kViews = Pairs::kKept * kTakeViews + kLists * kListViews;
 
 int64_t Now() noexcept
@@ -171,6 +173,8 @@ private:
 	void Read(Pair& p) noexcept;
 	void Observe(const Pair& p, const Turn& turn) noexcept;
 	void Hold(ID3D12GraphicsCommandList* list, uint32_t views, Pair& p, bool learn) noexcept;
+	bool Remembers() noexcept;
+	void Keep(ID3D12GraphicsCommandList* list, uint32_t views, const Pair& p) noexcept;
 	void Draw(ID3D12GraphicsCommandList* list, uint32_t views, ID3D12Resource* buffer, const Pair& p, const Pair* older, double share) noexcept;
 	D3D12_CPU_DESCRIPTOR_HANDLE Cpu(uint32_t view) const noexcept;
 	D3D12_GPU_DESCRIPTOR_HANDLE Gpu(uint32_t view) const noexcept;
@@ -192,6 +196,12 @@ private:
 	ComPtr<ID3D12PipelineState> takePso, holdPso, drawPso;
 	ComPtr<ID3D12DescriptorHeap> heap;
 	ComPtr<ID3D12Resource> held[2], wide, shown;
+	ComPtr<ID3D12RootSignature> keepRoot, recallRoot; // these are only there once they are asked for
+	ComPtr<ID3D12PipelineState> keepPso, recallPso;
+	ComPtr<ID3D12Resource> before; // the scene by direction
+	SeenBefore seen;
+	double drift = 1.0; // DriftOf() the last pair that was read
+	bool cantRemember = false;
 	std::array<Slot, kLists> slots;
 	std::array<Kept, Pairs::kKept> kept;
 	uint32_t viewSize = 0u, next = 0u, width = 0u, height = 0u, mapWidth = 0u, mapHeight = 0u, turns = 0u;
@@ -326,7 +336,10 @@ void HostWarp::Release() noexcept
 	}
 	for (Kept& k : kept)
 		drop(k.motion, k.grid, k.places, k.picture);
-	drop(held[0], held[1], wide, shown, heap, takePso, holdPso, drawPso, takeRoot, holdRoot, drawRoot);
+	drop(held[0], held[1], wide, shown, heap, takePso, holdPso, drawPso, takeRoot, holdRoot, drawRoot, before, keepPso, recallPso, keepRoot, recallRoot);
+	seen = {};
+	drift = 1.0;
+	cantRemember = false;
 	fence.Reset();
 	device.Reset();
 	signalled = 0u;
@@ -610,6 +623,10 @@ void HostWarp::Read(Pair& p) noexcept
 	Observe(p, p.turn);
 	rim.Observe(samples, light, p.turn, width, height, lens.Away(height));
 	figure.Learn(samples, stands.data(), p.turn, lens.Away(height));
+	std::array<float, kPlaces> still{};
+	for (uint32_t i = 0u; i < kPlaces; ++i)
+		still[i] = data[i * 4u + 2u];
+	drift = DriftOf(samples, still, p.turn, height, lens.Away(height));
 }
 
 // What stands still on the screen. learn: how the view turned to the pair's newer picture is known
@@ -651,22 +668,118 @@ void HostWarp::Hold(ID3D12GraphicsCommandList* list, uint32_t at, Pair& p, bool 
 	certain = p.id;
 }
 
+// Whether what was seen before is wanted, and there is room for it
+bool HostWarp::Remembers() noexcept
+{
+	if (!Plugin::options.hostWarpMemory.load(std::memory_order_relaxed) || cantRemember)
+	{
+		seen.Forget();
+		return false;
+	}
+	if (before)
+		return true;
+	HRESULT hr = xemfg_standalone::MakeRootSignature(device.Get(), 22u, 2u, 1u, keepRoot);
+	if (SUCCEEDED(hr)) hr = xemfg_standalone::MakeRootSignature(device.Get(), sizeof(RecallConstants) / 4u, 5u, 1u, recallRoot);
+	const auto pipeline = [&](const void* code, size_t bytes, ID3D12RootSignature* root, ComPtr<ID3D12PipelineState>& out) {
+		D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
+		p.pRootSignature = root;
+		p.CS = { code, bytes };
+		if (SUCCEEDED(hr)) hr = device->CreateComputePipelineState(&p, IID_PPV_ARGS(&out));
+	};
+	pipeline(g_XemfgHostWarpKeep, sizeof(g_XemfgHostWarpKeep), keepRoot.Get(), keepPso);
+	pipeline(g_XemfgHostWarpRecall, sizeof(g_XemfgHostWarpRecall), recallRoot.Get(), recallPso);
+	if (SUCCEEDED(hr))
+		hr = MakeResource(device.Get(), xemfg_standalone::TextureDesc(SeenBefore::kSide, SeenBefore::kSide, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_NONE, kRead, before);
+	if (FAILED(hr))
+	{
+		cantRemember = true;
+		before.Reset();
+		Log::Warn("frame_warp \"memory\":\"failed\",\"hr\":\"0x{:08X}\"", static_cast<uint32_t>(hr));
+		return false;
+	}
+	Log::Info("frame_warp \"memory\":\"ready\",\"megabytes\":{}", (uint64_t{ SeenBefore::kSide } * SeenBefore::kSide * 8u) >> 20);
+	return true;
+}
+
+// The pair's newer picture goes into the scene by direction. `wide` has what is held in it
+void HostWarp::Keep(ID3D12GraphicsCommandList* list, uint32_t at, const Pair& p) noexcept
+{
+	struct Constants
+	{
+		float size[2], focal, side, view[3][4], rim[2], stamp, unused;
+		uint32_t tile[2];
+	} c{ { static_cast<float>(width), static_cast<float>(height) }, static_cast<float>(lens.Away(height)), static_cast<float>(SeenBefore::kSide), {}, { static_cast<float>(rim.First()), static_cast<float>(rim.Second()) }, 0.0f, 0.0f, {} };
+	static_assert(sizeof(Constants) == 88u);
+	const Rotation to = Inverse(seen.View());
+	for (int i = 0; i < 3; ++i)
+		for (int j = 0; j < 3; ++j)
+			c.view[i][j] = static_cast<float>(to.m[i][j]);
+	Picture(kept[pairs.Slot(p)].picture.Get(), at);
+	device->CreateShaderResourceView(wide.Get(), nullptr, Cpu(at + 1u));
+	device->CreateUnorderedAccessView(before.Get(), nullptr, nullptr, Cpu(at + 2u));
+	D3D12_RESOURCE_BARRIER b = Transition(before.Get(), kRead, kWrite);
+	list->ResourceBarrier(1u, &b);
+	list->SetComputeRootSignature(keepRoot.Get());
+	list->SetPipelineState(keepPso.Get());
+	list->SetComputeRootDescriptorTable(1u, Gpu(at));
+	if (seen.Empties())
+	{
+		list->SetComputeRoot32BitConstants(0u, sizeof(c) / 4u, &c, 0u); // a stamp of 0
+		list->Dispatch(SeenBefore::kSide / 8u, SeenBefore::kSide / 8u, 1u);
+		D3D12_RESOURCE_BARRIER between{};
+		between.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+		between.UAV.pResource = before.Get();
+		list->ResourceBarrier(1u, &between);
+	}
+	c.stamp = static_cast<float>(seen.Stamp());
+	list->SetComputeRoot32BitConstants(0u, sizeof(c) / 4u, &c, 0u);
+	const auto tiles = seen.Tiles(width, height, lens.Away(height));
+	for (uint32_t y = 0u; y < SeenBefore::kTiles; ++y)
+		for (uint32_t x = 0u; x < SeenBefore::kTiles; ++x)
+			if (tiles[y] >> x & 1u)
+			{
+				const uint32_t tile[2] = { x * SeenBefore::kTile, y * SeenBefore::kTile };
+				list->SetComputeRoot32BitConstants(0u, 2u, tile, 20u);
+				list->Dispatch(SeenBefore::kTile / 8u, SeenBefore::kTile / 8u, 1u);
+			}
+	std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+	list->ResourceBarrier(1u, &b);
+	seen.Took();
+}
+
 void HostWarp::Draw(ID3D12GraphicsCommandList* list, uint32_t at, ID3D12Resource* buffer, const Pair& p, const Pair* older, double share) noexcept
 {
 	const auto has = [&](const Pair& pair) { return kept[pairs.Slot(pair)].bare ? 2 : 1; };
 	PictureConstants c = ConstantsOf(width, height, focal, last, p.turn, share, has(p), older ? has(*older) : 0);
 	c.rim[0] = static_cast<float>(rim.First());
 	c.rim[1] = static_cast<float>(rim.Second());
+	const SeenBefore::Has before_ = before ? seen.Of(p.id, Back(ToNewer(p.turn, share), 1.0), width, height, focal, { c.beyond[0], c.beyond[1], c.beyond[2], c.beyond[3] }) : SeenBefore::Has{};
+	const bool recalls = before_.to != 0;
+	RecallConstants r{ c, {} };
+	if (recalls)
+	{
+		const Beyond& b = before_.beyond;
+		const double beyond[4] = { b.left, b.top, b.right, b.bottom };
+		for (int i = 0; i < 4; ++i)
+			r.picture.beyond[i] = static_cast<float>(beyond[i]);
+		for (int i = 0; i < 3; ++i)
+			for (int j = 0; j < 3; ++j)
+				r.view[i][j] = static_cast<float>(before_.view.m[i][j]);
+		r.view[0][3] = static_cast<float>(before_.from);
+		r.view[1][3] = static_cast<float>(before_.to);
+	}
 	Picture(buffer, at);
 	device->CreateShaderResourceView(wide.Get(), nullptr, Cpu(at + 1u));
 	Picture(kept[pairs.Slot(p)].picture.Get(), at + 2u);
 	Picture(older ? kept[pairs.Slot(*older)].picture.Get() : nullptr, at + 3u);
-	device->CreateUnorderedAccessView(shown.Get(), nullptr, nullptr, Cpu(at + 4u));
+	if (recalls)
+		device->CreateShaderResourceView(before.Get(), nullptr, Cpu(at + 4u));
+	device->CreateUnorderedAccessView(shown.Get(), nullptr, nullptr, Cpu(at + (recalls ? 5u : 4u)));
 	D3D12_RESOURCE_BARRIER b[2] = { Transition(buffer, kCommon, kRead), {} };
 	list->ResourceBarrier(1u, b);
-	list->SetComputeRootSignature(drawRoot.Get());
-	list->SetPipelineState(drawPso.Get());
-	list->SetComputeRoot32BitConstants(0u, sizeof(c) / 4u, &c, 0u);
+	list->SetComputeRootSignature(recalls ? recallRoot.Get() : drawRoot.Get());
+	list->SetPipelineState(recalls ? recallPso.Get() : drawPso.Get());
+	list->SetComputeRoot32BitConstants(0u, (recalls ? sizeof(r) : sizeof(c)) / 4u, &r, 0u);
 	list->SetComputeRootDescriptorTable(1u, Gpu(at));
 	list->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
 	b[0] = Transition(buffer, kRead, kTo);
@@ -707,9 +820,15 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 	if (hears)
 		mouse.Read(look.mouse, look.stick);
 	Pair* learn = nullptr;
+	const bool remembers = Remembers();
+	const auto follow = [&](const Pair& p) {
+		if (remembers)
+			seen.Next(p.id, p.before != 0 && p.before < p.at, p.turn, drift, p.at, TicksPerSecond());
+	};
 	while (Pair* const p = pairs.Readable(done))
 	{
 		Read(*p);
+		follow(*p);
 		if (p->turn.known && !p->held)
 			learn = p;
 	}
@@ -717,6 +836,7 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 	if (frame.pair && !frame.pair->read && frame.pair->turn.known && camera.Trusted())
 	{
 		Observe(*frame.pair, frame.pair->turn); // the game's camera is known at once
+		follow(*frame.pair);
 		if (!learn && !frame.pair->held)
 			learn = frame.pair;
 	}
@@ -763,6 +883,8 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 		const uint32_t views = Pairs::kKept * kTakeViews + next * kListViews;
 		if (learn)
 			Hold(s.list.Get(), views, *learn, true);
+		if (learn && remembers && seen.Wants(learn->id))
+			Keep(s.list.Get(), views + 2u * kHoldViews + kDrawViews, *learn);
 		if (sure)
 			Hold(s.list.Get(), views + kHoldViews, *sure, false);
 		Pair* const older = draws ? pairs.Before(*frame.pair) : nullptr;
