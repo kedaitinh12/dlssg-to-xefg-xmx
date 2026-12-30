@@ -8,7 +8,7 @@ print('\n'.join(l for l in (h.stdout + h.stderr).splitlines() if re.search(r'gfx
 kern = pathlib.Path('trial/kern'); tmp = pathlib.Path('out'); tmp.mkdir(exist_ok=True)
 def pipe(spv, noUnroll, wave):
     p = tmp / f"{spv.stem}.{int(noUnroll)}.pipe"
-    p.write_text(f"[Version]\nversion = 70\n\n[CsSpirvFile]\nfileName = {spv.resolve()}\n\n[CsInfo]\nentryPoint = main\noptions.waveSize = {wave}\noptions.subgroupSize = {wave}\noptions.disableLoopUnroll = {int(noUnroll)}\n\n[ComputePipelineState]\ndeviceIndex = 0\n")
+    p.write_text(f"[Version]\nversion = 72\n\n[CsSpvFile]\nfileName = {spv.resolve()}\n\n[CsInfo]\nentryPoint = main\noptions.waveSize = {wave}\noptions.subgroupSize = {wave}\noptions.disableLoopUnroll = {int(noUnroll)}\n\n[ComputePipelineState]\ndeviceIndex = 0\n")
     return p
 def one(spv, gfx, noUnroll):
     s = tmp / f"{spv.stem}.{gfx}.{int(noUnroll)}.s"
