@@ -1,0 +1,27 @@
+name: Trial, how long the driver takes with the ray reconstruction's shaders
+on:
+  push:
+    branches: [trial/rr-start]
+permissions:
+  contents: read
+jobs:
+  rga:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $rel = gh api repos/GPUOpen-Tools/radeon_gpu_analyzer/releases/latest | ConvertFrom-Json
+          $asset = $rel.assets | Where-Object { $_.name -match '(?i)(windows|win64|win).*\.zip$' } | Select-Object -First 1
+          Write-Host $rel.tag_name $asset.name
+          Invoke-WebRequest -MaximumRetryCount 5 -RetryIntervalSec 15 $asset.browser_download_url -OutFile "$env:RUNNER_TEMP\rga.zip"
+          Expand-Archive "$env:RUNNER_TEMP\rga.zip" "$env:RUNNER_TEMP\rga" -Force
+          $exe = (Get-ChildItem "$env:RUNNER_TEMP\rga" -Recurse -Filter rga.exe | Select-Object -First 1).FullName
+          & $exe --version
+          (Get-CimInstance Win32_Processor).Name
+          python tools\trial\rga_start.py $exe "$env:RUNNER_TEMP\out"
