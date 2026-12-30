@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <utility>
 
 namespace xvk
 {
@@ -224,6 +225,14 @@ CoopMatrixRoute::~CoopMatrixRoute()
                 destroyPipeline_(device_, pipeline, nullptr);
                 pipeline = VK_NULL_HANDLE;
             }
+        }
+    }
+    for (auto& pipeline : pipelinesOther_)
+    {
+        if (pipeline)
+        {
+            destroyPipeline_(device_, pipeline, nullptr);
+            pipeline = VK_NULL_HANDLE;
         }
     }
     for (auto& pipeline : pipelinesParityBase_)
@@ -516,6 +525,8 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
 
         const bool isXmx = (tileM_ == 8u && tileN_ == 8u && tileK_ == 32u);
         const bool isK32 = (tileM_ == 16u && tileN_ == 16u && tileK_ == 32u);
+        measured_ = rdna3RegMode == VulkanPolicy::Rdna3RegMode::Measured && activeLayout == MatCLayout::Gfx11Reg && useRegDir && !isXmx && !isK32 &&
+            !options.coopMatTune; // that one compares shaders of its own
         const std::filesystem::path xmxDir = moduleDir / L"xmx_8x8x32";
         const std::filesystem::path stride5Dir = moduleDir / L"stride5";
         const std::filesystem::path stride5RegDir = (activeLayout == MatCLayout::Gfx12Reg)
@@ -555,6 +566,28 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
             {
                 spirvModules_[i] = std::move(words);
                 ++loadedCount;
+            }
+
+            if (measured_)
+            {
+                OtherLayer& other = others_[i];
+                std::filesystem::path otherDir = moduleDir;
+                if (layer.family == xefg_cuda::Family::Flow)
+                {
+                    const auto mode = VulkanPolicy::ResolveEffectiveFlowLdsMode(flowLdsMode, isRdna3Discrete_, layer.kernel == 14u || layer.kernel == 15u);
+                    other.flowAb = static_cast<uint8_t>(mode);
+                    if (other.flowAb != 0u)
+                        otherDir /= VulkanPolicy::FlowLdsSubdir(mode);
+                }
+                else if (layer.family == xefg_cuda::Family::Decoder && (layer.kernel == 8u || layer.kernel == 10u) && VulkanPolicy::GetUpSkipCacheEnabled())
+                {
+                    other.upCache = true;
+                    otherDir /= L"upskip_cache";
+                }
+                spirvModulesOther_[i] = LoadSpirvFile(otherDir / (std::string(layer.info.program) + ".spv"));
+                if (spirvModulesOther_[i].empty())
+                    spirvModulesOther_[i] = LoadSpirvFile(otherDir / (std::string(layer.info.kernel) + ".spv"));
+                other.off = spirvModulesOther_[i].empty();
             }
 
             if (!isXmx && !isK32 && layer.family == xefg_cuda::Family::Flow)
@@ -915,7 +948,7 @@ void CoopMatrixRoute::LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkP
     }
 }
 
-bool CoopMatrixRoute::EnsureLayerPipeline(Device& device, uint8_t layerIdx, PipelineState& basePso, bool useStride5, uint8_t flowAbMode, bool useUpSkipCache, uint8_t flowThIdx) noexcept
+bool CoopMatrixRoute::EnsureLayerPipeline(Device& device, uint8_t layerIdx, PipelineState& basePso, bool useStride5, uint8_t flowAbMode, bool useUpSkipCache, uint8_t flowThIdx, bool other) noexcept
 {
     if (!layerIdx || layerIdx > spirvModules_.size())
         return false;
@@ -927,10 +960,10 @@ bool CoopMatrixRoute::EnsureLayerPipeline(Device& device, uint8_t layerIdx, Pipe
     const bool useUpCache = !s5 && !useFlowAb && !useFlowTh && useUpSkipCache && hasUpSkipCache_ && !spirvModulesUpSkipCache_[idx].empty();
     const size_t fv = useFlowAb ? static_cast<size_t>(flowAbMode - 1u) : 0u;
     const size_t tv = useFlowTh ? static_cast<size_t>(flowThIdx - 1u) : 0u;
-    auto& mods = s5 ? spirvModulesStride5_ : (useFlowAb ? spirvModulesFlowAb_[fv] : (useFlowTh ? spirvModulesFlowTh_[tv] : (useUpCache ? spirvModulesUpSkipCache_ : spirvModules_)));
-    auto& pipes = s5 ? pipelinesStride5_ : (useFlowAb ? pipelinesFlowAb_[fv] : (useFlowTh ? pipelinesFlowTh_[tv] : (useUpCache ? pipelinesUpSkipCache_ : pipelines_)));
-    auto& readyArr = s5 ? pipelineReadyStride5_ : (useFlowAb ? pipelineReadyFlowAb_[fv] : (useFlowTh ? pipelineReadyFlowTh_[tv] : (useUpCache ? pipelineReadyUpSkipCache_ : pipelineReady_)));
-    auto& failedArr = s5 ? pipelineFailedStride5_ : (useFlowAb ? pipelineFailedFlowAb_[fv] : (useFlowTh ? pipelineFailedFlowTh_[tv] : (useUpCache ? pipelineFailedUpSkipCache_ : pipelineFailed_)));
+    auto& mods = other ? spirvModulesOther_ : s5 ? spirvModulesStride5_ : (useFlowAb ? spirvModulesFlowAb_[fv] : (useFlowTh ? spirvModulesFlowTh_[tv] : (useUpCache ? spirvModulesUpSkipCache_ : spirvModules_)));
+    auto& pipes = other ? pipelinesOther_ : s5 ? pipelinesStride5_ : (useFlowAb ? pipelinesFlowAb_[fv] : (useFlowTh ? pipelinesFlowTh_[tv] : (useUpCache ? pipelinesUpSkipCache_ : pipelines_)));
+    auto& readyArr = other ? pipelineReadyOther_ : s5 ? pipelineReadyStride5_ : (useFlowAb ? pipelineReadyFlowAb_[fv] : (useFlowTh ? pipelineReadyFlowTh_[tv] : (useUpCache ? pipelineReadyUpSkipCache_ : pipelineReady_)));
+    auto& failedArr = other ? pipelineFailedOther_ : s5 ? pipelineFailedStride5_ : (useFlowAb ? pipelineFailedFlowAb_[fv] : (useFlowTh ? pipelineFailedFlowTh_[tv] : (useUpCache ? pipelineFailedUpSkipCache_ : pipelineFailed_)));
     if (readyArr[idx].load(std::memory_order_acquire))
         return true;
     if (failedArr[idx].load(std::memory_order_relaxed))
@@ -1009,7 +1042,7 @@ bool CoopMatrixRoute::EnsureLayerPipeline(Device& device, uint8_t layerIdx, Pipe
 
     (void)device;
     const uint32_t strideVal = (tileK_ == 32u) ? 12u : (s5 ? 5u : 4u);
-    const char* flowModeTag = useFlowAb
+    const char* flowModeTag = other ? "sacc" : useFlowAb
         ? VulkanPolicy::FlowLdsModeName(static_cast<VulkanPolicy::FlowLdsMode>(flowAbMode))
         : (useFlowTh ? (flowThIdx == 1u ? "flow_th4" : "flow_th16")
                      : (useUpCache ? "upskip_cache" : nullptr));
@@ -1182,7 +1215,7 @@ bool CoopMatrixRoute::EnsureParityBuffer(size_t layerIdx, VkFormat fmt, uint32_t
 
 void CoopMatrixRoute::PollParityResults(uint32_t completedSlot) noexcept
 {
-    if (!options_.coopMatTune && !rdna2OptInActive_)
+    if (!options_.coopMatTune && !rdna2OptInActive_ && !measured_)
         return;
     std::lock_guard lock(parityMutex_);
     for (size_t idx = 0; idx < parity_.size(); ++idx)
@@ -1204,6 +1237,11 @@ void CoopMatrixRoute::PollParityResults(uint32_t completedSlot) noexcept
             {
                 st.done = true;
                 ReleaseParityBuffer(idx);
+                if (measured_)
+                {
+                    others_[idx].proven = true;
+                    comparing_ = 0u;
+                }
                 xefg_cuda::Report("coopmat_parity",
                     "\"status\":\"ok\",\"program\":\"" + std::string(layer.info.program) +
                     "\",\"kernel\":\"" + std::string(layer.info.kernel) +
@@ -1239,6 +1277,16 @@ void CoopMatrixRoute::PollParityResults(uint32_t completedSlot) noexcept
                         "\"state\":\"disabled\",\"reason\":\"rdna2_parity_mismatch\"");
                 }
             }
+            else if (measured_)
+            {
+                others_[idx].off = true;
+                comparing_ = 0u;
+                xefg_cuda::Report("coopmat_parity",
+                    "\"status\":\"mismatch\",\"program\":\"" + std::string(layer.info.program) +
+                    "\",\"kernel\":\"" + std::string(layer.info.kernel) +
+                    "\",\"offset\":" + std::to_string(firstDiff) +
+                    ",\"action\":\"registers_stay\"");
+            }
             else
             {
                 tuneDisabled_[idx].store(true, std::memory_order_relaxed);
@@ -1254,6 +1302,73 @@ void CoopMatrixRoute::PollParityResults(uint32_t completedSlot) noexcept
             }
         }
     }
+}
+
+bool CoopMatrixRoute::WantsTimes() const noexcept
+{
+    return measured_ && std::any_of(others_.begin(), others_.end(), [](const OtherLayer& other) {
+        return other.proven && !other.off && other.trial.Is() == xefg_dp4a_perf::KernelTrial::State::Running;
+    });
+}
+
+void CoopMatrixRoute::SetLayerTimestamps(CoopMatrixLayerTimestamps* timestamps) noexcept
+{
+    layerTimestamps_ = timestamps;
+    if (!measured_)
+        return;
+    using State = xefg_dp4a_perf::KernelTrial::State;
+    for (size_t i = 0; i < others_.size(); ++i)
+    {
+        OtherLayer& other = others_[i];
+        other.runs = false;
+        if (!other.proven || other.off)
+            continue;
+        if (timestamps)
+        {
+            other.trial.For(timestamps->size);
+            const auto turn = other.trial.Next();
+            timestamps->turn[i] = turn.tag;
+            other.runs = turn.fast && other.trial.Is() != State::NoTimes;
+        }
+        else
+            other.runs = other.trial.Is() == State::Fast;
+    }
+}
+
+void CoopMatrixRoute::TookTimes(const CoopMatrixLayerTimestamps& timestamps, const double (&seconds)[17]) noexcept
+{
+    using State = xefg_dp4a_perf::KernelTrial::State;
+    uint32_t settled = 0u, faster = 0u;
+    for (size_t i = 0; i < others_.size(); ++i)
+    {
+        OtherLayer& other = others_[i];
+        if (timestamps.turn[i] != 0u)
+            other.trial.Took(timestamps.turn[i], timestamps.dropped == 0u ? seconds[i] : 0.0);
+        const State state = other.trial.Is();
+        const bool running = !other.off && (!other.proven || state == State::Running);
+        settled += !running;
+        faster += !running && !other.off && state == State::Fast;
+        if (running || other.off)
+        {
+            other.said = false; // another size of the picture, and it begins anew
+            continue;
+        }
+        if (std::exchange(other.said, true))
+            continue;
+        try
+        {
+            char numbers[112]{};
+            std::snprintf(numbers, sizeof(numbers), ",\"less_time_percent\":%.1f,\"give_or_take\":%.1f,\"compared\":%u",
+                100.0 * other.trial.Gain(), 100.0 * other.trial.Spread(), other.trial.Compared());
+            const auto& info = xefg_cuda::kLayers[i].info;
+            xefg_cuda::Report("coopmat_rdna3_timed", std::string("\"program\":\"") + info.program + "\",\"kernel\":\"" + info.kernel +
+                "\",\"sums_in\":\"" + (state == State::Fast ? "shared_memory" : "registers") + "\"" + (state == State::NoTimes ? ",\"reason\":\"no_times\"" : numbers));
+        }
+        catch (...)
+        {
+        }
+    }
+    VulkanPolicy::gRdna3Measured.store(settled | faster << 8u, std::memory_order_relaxed);
 }
 
 void CoopMatrixRoute::PrecompileLayer(Device& device, uint8_t layerIdx, PipelineState& basePso) noexcept
@@ -1282,6 +1397,8 @@ void CoopMatrixRoute::PrecompileLayer(Device& device, uint8_t layerIdx, Pipeline
         }
     }
     (void)EnsureLayerPipeline(device, layerIdx, basePso, useStride5, flowAbMode, useUpSkipCache);
+    if (measured_ && layerIdx <= others_.size() && !others_[layerIdx - 1u].off)
+        (void)EnsureLayerPipeline(device, layerIdx, basePso, false, 0u, false, 0u, true);
 }
 
 void CoopMatrixRoute::SavePipelineCache() noexcept
@@ -1526,6 +1643,19 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
                                                        : (useUpSkipCache ? pipelinesUpSkipCache_[id - 1] : pipelines_[id - 1])));
         }
 
+        // Rdna3RegMode::Measured: only on the bridge, which has the times
+        bool comparesOther = false;
+        if (measured_ && !useStride5 && flowThIdx == 0u && paritySlot_.load(std::memory_order_relaxed) != UINT32_MAX)
+            if (OtherLayer& other = others_[id - 1]; !other.off && other.flowAb == flowAbMode && other.upCache == useUpSkipCache)
+            {
+                if (!EnsureLayerPipeline(device, id, basePso, false, 0u, false, 0u, true))
+                    other.off = true;
+                else if (other.proven)
+                    activePipeline = other.runs ? pipelinesOther_[id - 1] : activePipeline;
+                else
+                    comparesOther = comparing_ == 0u || comparing_ == id;
+            }
+
         const uint32_t gx = (x * layer.intelW + layer.tileW - 1) / layer.tileW;
         const uint32_t gy = (y * layer.intelH + effectiveTileH - 1) / effectiveTileH;
 
@@ -1537,12 +1667,12 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
         const bool isTunedDispatch = tuneAllowed && !useStride5 && flowAbMode == 0u && !useUpSkipCache &&
             (effectiveTileH != layer.tileH || options_.wgSwizzle != 8u);
         const bool isRdna2ParityCheck = rdna2OptInActive_ && (basePso.pipeline() != VK_NULL_HANDLE);
-        if ((isTunedDispatch || isRdna2ParityCheck) && uavResource && uavResource->image() && outW && outH && outSlices)
+        if ((isTunedDispatch || isRdna2ParityCheck || comparesOther) && uavResource && uavResource->image() && outW && outH && outSlices)
         {
             std::lock_guard plock(parityMutex_);
             auto& pst = parity_[id - 1];
             const uint32_t recSlot = paritySlot_.load(std::memory_order_relaxed);
-            const bool refReady = isRdna2ParityCheck ? (basePso.pipeline() != VK_NULL_HANDLE)
+            const bool refReady = comparesOther ? true : isRdna2ParityCheck ? (basePso.pipeline() != VK_NULL_HANDLE)
                                                      : EnsureParityBasePipeline(device, id, basePso);
             if (!pst.done && !pst.pending && recSlot != UINT32_MAX && refReady &&
                 EnsureParityBuffer(id - 1, uavResource->imageFormat(), outW, outH, outSlices))
@@ -1563,10 +1693,12 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
                 pst.pending = true;
                 pst.slot = recSlot;
                 recordParityTunedCopy = true;
+                if (comparesOther)
+                    comparing_ = id;
 
                 // 1. Run reference pipeline (DP4a SPIR-V for RDNA 2 opt-in, or un-tuned coopmat base) and copy UAV -> stagingBuf[0..halfBytes)
                 bindPipeline_(buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
-                    isRdna2ParityCheck ? basePso.pipeline() : pipelinesParityBase_[id - 1]);
+                    comparesOther ? pipelinesOther_[id - 1] : isRdna2ParityCheck ? basePso.pipeline() : pipelinesParityBase_[id - 1]); // the picture keeps what runs last
                 if (count)
                     pushDescriptorSet_(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, basePso.layout(), 0, uint32_t(count), writes.data());
                 if (basePso.pushConstantBytes() && basePso.constantsParameter() >= 0)
@@ -1606,6 +1738,9 @@ bool CoopMatrixRoute::TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t 
                 barrier_(buffer, &depToTuned);
             }
         }
+
+        if (comparesOther && !recordParityTunedCopy && !parity_[id - 1].pending) // no memory for it, or nothing to compare
+            others_[id - 1].off = true;
 
         bindPipeline_(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, activePipeline);
         if (count)

@@ -1938,10 +1938,13 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 		{
 			const VulkanPolicy::BatchStrideKind kind = gBridge.gpuBenchSlotStride[vkSlot];
 			const bool uniform = kind == VulkanPolicy::BatchStrideKind::Stride4 || kind == VulkanPolicy::BatchStrideKind::Stride5;
+			double seconds[17]{}; // a layer runs more than once in a batch
 			for (uint32_t pair = 0; pair < stamps.used / 2u; ++pair)
 			{
 				const float ms = VulkanPolicy::ComputeGpuTimestampMs(
 					ts[pair * 2u], ts[pair * 2u + 1u], gBridge.timestampValidBits, gBridge.timestampPeriodNs);
+				if (stamps.layer[pair] - 1u < std::size(seconds))
+					seconds[stamps.layer[pair] - 1u] += ms >= 0.0f ? ms * 0.001 : 1.0; // KernelTrial leaves out what takes a second
 				if (ms >= 0.0f)
 					gBridge.layerUsWindow.AddLaunch(stamps.layer[pair], static_cast<double>(ms) * 1000.0, stamps.outW[pair], stamps.outH[pair]);
 				if (gBridge.layerBenchFull && uniform)
@@ -1951,6 +1954,7 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 						stamps.gridX[pair], stamps.gridY[pair], stamps.gridZ[pair]);
 				}
 			}
+			xvk::TookCoopMatrixTimes(gBridge.xvkDevice.Get(), stamps, seconds);
 			const uint64_t nowMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
 				std::chrono::steady_clock::now().time_since_epoch()).count());
 			const auto usRep = gBridge.layerUsWindow.EndSampledBatch(nowMs);
@@ -2042,7 +2046,7 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 	if (gBridge.gpuBenchPool)
 		gBridge.vkCmdResetQueryPool(cmd, gBridge.gpuBenchPool, vkSlot * 2u, 2u);
 	const bool sampleLayerTimestamps = gBridge.layerBenchPool &&
-		(gBridge.layerBenchFull || VulkanPolicy::CoopLayerUsWindow::ShouldSample(gBridge.layerUsBatchCounter));
+		(gBridge.layerBenchFull || VulkanPolicy::CoopLayerUsWindow::ShouldSample(gBridge.layerUsBatchCounter) || xvk::WantsCoopMatrixTimes(gBridge.xvkDevice.Get()));
 	++gBridge.layerUsBatchCounter;
 	if (gBridge.layerBenchPool)
 	{
@@ -2175,8 +2179,11 @@ bool RecordVulkanBatchLocked(PendingBatch& batch) noexcept
 				stamps.pool = gBridge.layerBenchPool;
 				stamps.firstQuery = vkSlot * kLayerBenchQueriesPerSlot;
 				stamps.capacity = kLayerBenchQueriesPerSlot;
+				stamps.size = (uint64_t{ gBridge.lastRenderW } << 48u) ^ (uint64_t{ gBridge.lastRenderH } << 32u) ^ (uint64_t{ gBridge.lastOutputW } << 16u) ^ gBridge.lastOutputH;
 				xvk::SetCoopMatrixLayerTimestamps(gBridge.xvkDevice.Get(), &stamps);
 			}
+			else
+				xvk::SetCoopMatrixLayerTimestamps(gBridge.xvkDevice.Get(), nullptr); // whose turn it is, without the times
 			if (gBridge.passBenchPool)
 			{
 				xvk::PassTimestamps& passStamps = gBridge.passBenchSlot[vkSlot];

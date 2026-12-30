@@ -2619,13 +2619,19 @@ namespace VulkanPolicy
 	//                (a3c3caa1[5], 9481d452[6], 3ed03daf[8], cb391582[10]) use sAcc.
 	//   SAcc7   (2): SAcc4 + 3 additional 7900 XTX sAcc winners (50f0c205[4], 748b0baf[9], 55e5d6b9[14]).
 	//   AllSAcc (3): all 17 layers use standard sAcc (equivalent to XEFG_COOP_MATRIX_RADV_REG=0).
+	//   Measured (4): each layer starts as in AllReg. Where a game runs DX12, its sAcc shader is compared with the other one, both are timed in turns,
+	//                and the quicker one stays (KernelTrialPolicy.h).
 	enum class Rdna3RegMode : uint8_t
 	{
 		AllReg = 0,
 		SAcc4 = 1,
 		SAcc7 = 2,
 		AllSAcc = 3,
+		Measured = 4,
 	};
+	inline constexpr int32_t kRdna3RegModes = 5;
+	// What came of Measured, for the menu: how many layers it is settled for, and how many of those run the sAcc shader, 256 times that
+	inline std::atomic<uint32_t> gRdna3Measured{ 0u };
 
 	inline const char* Rdna3RegModeName(Rdna3RegMode mode) noexcept
 	{
@@ -2634,6 +2640,7 @@ namespace VulkanPolicy
 		case Rdna3RegMode::SAcc4:   return "sacc4";
 		case Rdna3RegMode::SAcc7:   return "sacc7";
 		case Rdna3RegMode::AllSAcc: return "all_sacc";
+		case Rdna3RegMode::Measured: return "measured";
 		case Rdna3RegMode::AllReg:
 		default:                    return "all_reg";
 		}
@@ -2675,6 +2682,8 @@ namespace VulkanPolicy
 				return Rdna3RegMode::SAcc7;
 			if (eqi(envMode, L"sacc") || eqi(envMode, L"all_sacc") || eqi(envMode, L"off") || eqi(envMode, L"3"))
 				return Rdna3RegMode::AllSAcc;
+			if (eqi(envMode, L"measured"))
+				return Rdna3RegMode::Measured;
 		}
 
 		switch (iniMode)
@@ -2682,6 +2691,7 @@ namespace VulkanPolicy
 		case 1:  return Rdna3RegMode::SAcc4;
 		case 2:  return Rdna3RegMode::SAcc7;
 		case 3:  return Rdna3RegMode::AllSAcc;
+		case 4:  return Rdna3RegMode::Measured;
 		default: return Rdna3RegMode::AllReg;
 		}
 	}
@@ -2698,6 +2708,7 @@ namespace VulkanPolicy
 			switch (rdna3Mode)
 			{
 			case Rdna3RegMode::AllReg:
+			case Rdna3RegMode::Measured:
 				return true;
 			case Rdna3RegMode::AllSAcc:
 				return false;

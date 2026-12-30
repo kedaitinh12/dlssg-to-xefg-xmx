@@ -1617,6 +1617,29 @@ namespace
 					  "what the usual one writes, before it uses it. Then it times both in the game and keeps the quicker ones. Applies immediately.");
 			}
 
+			// 3e2. RDNA 3's matrix chain through Vulkan: each layer's sums in registers or in shared memory
+			if (isD3D12 && xefg_wmma::IsRdna3())
+			{
+				constexpr int32_t kMeasured = static_cast<int32_t>(VulkanPolicy::Rdna3RegMode::Measured);
+				bool measured = Plugin::options.coopRdna3RegMode.load(std::memory_order_relaxed) == kMeasured;
+				if (api->Checkbox("Time both matrix shaders (RX 7000)", &measured))
+				{
+					Plugin::options.coopRdna3RegMode.store(measured ? kMeasured : 0, std::memory_order_relaxed);
+					api->SetInt(self, "CoopRdna3RegMode", measured ? kMeasured : 0);
+					NotifySettingChanged(NoticeKind::RestartGame, "Time both matrix shaders");
+				}
+				if (const uint32_t came = VulkanPolicy::gRdna3Measured.load(std::memory_order_relaxed); measured && came != 0u)
+				{
+					api->SameLine();
+					api->Text(((came & 0xffu) == 17u ? "timed: " + std::to_string(came >> 8u) + " of 17 layers run the other one"
+						: "timing, " + std::to_string(came & 0xffu) + " of 17 layers done").c_str());
+				}
+				HelpMarker("Same image. For the XMX model by matrix cores through Vulkan. Each of the network's 17 layers has two shaders, one that adds up in\n"
+						   "registers and one that does it in shared memory. Which is quicker differs between an RX 7000 and the chips of handhelds. The mod compares\n"
+						   "what both write, times them in the game and keeps the quicker one for each layer. Off: registers. Nobody has tried it on a card yet.\n"
+						   "Counts from the next start.");
+			}
+
 			// 3f. Model 16's networks by DP4A Performance's kernels
 			{
 				bool unet16 = Plugin::options.model16UNet.load(std::memory_order_relaxed);
@@ -4163,7 +4186,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.coopLayerBench = getBoolSetting("CoopLayerBench", false);
 	Plugin::options.coopMatTune = getBoolSetting("CoopMatTune", false);
 	initialCoopLayerBench = Plugin::options.coopLayerBench.load(std::memory_order_relaxed);
-	Plugin::options.coopRdna3RegMode.store(std::clamp(getIntSetting("CoopRdna3RegMode", 0), 0, 3), std::memory_order_relaxed);
+	Plugin::options.coopRdna3RegMode.store(std::clamp(getIntSetting("CoopRdna3RegMode", 0), 0, VulkanPolicy::kRdna3RegModes - 1), std::memory_order_relaxed);
 	// Diagnostic A/B toggle is session-only (never persisted across restarts so users cannot get stuck on Stride 5).
 	Plugin::options.wmmaLdsStride.store(0, std::memory_order_relaxed);
 	VulkanPolicy::SetWmmaLdsStrideMode(0);
