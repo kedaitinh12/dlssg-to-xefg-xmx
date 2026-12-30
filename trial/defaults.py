@@ -38,6 +38,7 @@ OPTIONS = {
     "Default+": dict(NORMAL, OpticalComposeD3D12=1, HudPanels=1, CurvedFrames=1), "Quality shadows": dict(FINE, StillShadows=1),
     "Quality no edge": {k: v for k, v in FINE.items() if k != "MvEdgeFixMode"}, "Quality edge 2": dict(FINE, MvEdgeFixMode=2),
     "Default+ trails": dict(NORMAL, OpticalComposeD3D12=1, HudPanels=1, CurvedFrames=1, CleanTrails=1),
+    "half quality": dict(FINE, HalfInputs=1), "Max splat": {k: v for k, v in FAST.items() if k != "UNetScale"},
     "vk compose": dict(OpticalCompose=1), "vk waits": dict(SkipWaits=1), "vk splat": dict(OpticalCompose=1, ColumnSplat=1),
 }
 
@@ -66,6 +67,7 @@ def run(tag, scene, option, path=0, more=(), env=None):
             of(r"around the shadow: ([\d.]+)"), of(r"scene beside the disc: ([\d.]+)"), of(r"in turn: ([\d.]+)"), of(r"most, ([\d.]+) %"),
             of(r"against .*?: (at most.*)"), of(r"time: ([\d.]+) ms"), of(r"([\d.]+) ms for each further"), f"{time.time() - began:.0f}s"]
     print("R\t" + "\t".join(row), flush=True); out.write("\t".join(row) + "\n"); out.flush()
+    for l in dict.fromkeys(re.findall(r"  menu: (.*(?:Rewritten warp|Warp colors in comp|Size of the U-Net|Faster networks for|Half-res|splat|MV edge|Path:|XMX native).*)", text)): print("M\t" + "\t".join(row[:4]) + "\t" + l.strip()[:200], flush=True)
     with open("full.txt", "a", encoding="utf-8") as f:
         f.write(f"=== {tag} | {scene} | path {path} | {option} | exit {code}\n{text}\n")
         for log in glob.glob(r"e2e\*.log"):
@@ -106,6 +108,23 @@ elif part[0] == "w":  # Vulkan as on a driver where the composition may run
     any_ = ["-vulkan", "-set", "VulkanWarpAnyAmd=1"]
     for s in (("plain", "picture") if part[1] == "0" else ("turn", "car")):
         for o in ("own", "vk compose", "Default", "Default+", "Quality", "Quality shadows"): run("w", s, o, 0, any_)
+elif part[0] == "h":  # depth and vectors of half the output's size, where the game's are whole
+    path = int(part[1])
+    for x in ([], ["-pan", "40,10", "-before", "20"], ["-disc", "0,0", "-pan", "40,0", "-before", "20"], ["-turn", "0,-6"], PICTURE, PICTURE + ["-names", "-pan", "16,4", "-before", "20"], ["-frames", "3", "-pan", "40,10"], ["-bits", "8", "-pan", "16,4"]):
+        name = "full " + " ".join(a for a in x if not a.startswith("on,"))
+        SCENES[name] = ["-motion", "full"] + x
+        for o in ("own", "half inputs", "Quality", "half quality"): run("h", name, o, path)
+    for x in ("own", "half inputs", "half inputs", "own"): run("t half inputs", "full", x, path, ["-frames", "3", "-time", "9"])
+elif part[0] == "n":  # the smaller U-Net, by the kernels that it has: WARP takes them only when it is told to
+    dot = {"XEFG_NETWORK_PORT_BACKEND": "dot"}
+    for path, options in ((5, ("own", "unet 3/4", "unet 1/2", "Max", "Max splat")), (0, ("own", "unet16", "unet16 3/4", "unet16 1/2", "Max"))):
+        for s in ("plain", "fast", "turn", "picture", "picture fast"):
+            for o in options: run("n", s, o, path, env=dot)
+elif part[0] == "m":  # and how much work it saves
+    dot = {"XEFG_NETWORK_PORT_BACKEND": "dot"}
+    for path, options in ((5, ("splat", "fine flow", "unet 3/4", "unet 1/2", "Max")), (0, ("unet16", "unet16 3/4", "warp all"))):
+        for o in options:
+            for x in ("own", o, o, "own"): run("t " + o, "fast", x, path, ["-frames", "3", "-time", "9"], dot)
 elif part[0] == "v":  # Vulkan
     for s in (("plain", "picture") if part[1] == "0" else ("fast", "car")):
         for o in ("own", "vk compose", "vk waits", "vk splat", "Default", "Max", "Quality"): run("v", s, o, 0, ["-vulkan"])

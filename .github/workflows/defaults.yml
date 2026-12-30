@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        part: [d0, d1, u0]
+        part: [h0, h2, n0, m0]
 
     steps:
       - uses: actions/checkout@v5
@@ -67,72 +67,3 @@ jobs:
             results.tsv
             full.txt
 
-  vulkan:
-    name: lavapipe ${{ matrix.part }}
-    runs-on: windows-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        part: [w0, w1]
-
-    steps:
-      - uses: actions/checkout@v5
-
-      - id: vulkan
-        uses: ./.github/actions/vulkan-headers
-
-      - uses: actions/download-artifact@v7
-        with:
-          name: dlssg-to-xefg-1014 # of ff2d5de
-          path: package
-          run-id: 52848602727
-          github-token: ${{ github.token }}
-
-      - name: Build the test
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
-          New-Item -ItemType Directory -Force e2e | Out-Null
-          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /D END_TO_END_VULKAN /I `"${{ steps.vulkan.outputs.include }}`" /Fo:e2e\ tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib"
-          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
-
-      - name: Vulkan's loader and validation, lavapipe, XeFG
-        shell: pwsh
-        run: |
-          $ProgressPreference = "SilentlyContinue"
-          $sdk = Join-Path $env:RUNNER_TEMP "vulkan-sdk.exe"
-          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe" -OutFile $sdk
-          if ((Get-FileHash $sdk).Hash -ne "05B984F7279C82B5E4CEE9DB326ADE1F759230FA07A37F5F1F486F158F3A4102") { throw "Unexpected hash of the Vulkan SDK" }
-          $p = Start-Process -Wait -PassThru $sdk -ArgumentList "--accept-licenses --default-answer --confirm-command install"
-          if ($p.ExitCode -ne 0) { throw "The Vulkan SDK's installer: $($p.ExitCode)" }
-
-          $zip = Join-Path $env:RUNNER_TEMP "mesa.7z"
-          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z" -OutFile $zip
-          if ((Get-FileHash $zip).Hash -ne "13E1EAC06EAE95235D9FC539479E76249AAE620073DB2A9F3724C25A4D92F48C") { throw "Unexpected hash of Mesa" }
-          $mesa = Join-Path $env:RUNNER_TEMP "mesa"
-          7z x $zip "-o$mesa" "x64\*" -y | Select-Object -Last 3
-          $icd = Get-ChildItem $mesa -Recurse -Filter "lvp_icd*.json" | Select-Object -First 1
-          New-Item "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Force | Out-Null
-          New-ItemProperty "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Name $icd.FullName -Value 0 -PropertyType DWord -Force | Out-Null
-
-          $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
-          Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
-          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
-          if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
-
-      - name: Compare
-        shell: pwsh
-        run: |
-          python trial\defaults.py ${{ matrix.part }}
-          if ($LASTEXITCODE -ne 0) { throw "trial\defaults.py: $LASTEXITCODE" }
-
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: defaults-${{ matrix.part }}
-          path: |
-            results.tsv
-            full.txt
