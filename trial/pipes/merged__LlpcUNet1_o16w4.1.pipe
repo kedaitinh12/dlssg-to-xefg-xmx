@@ -1,0 +1,51 @@
+[Version]
+version = 72
+
+[CsSpvFile]
+fileName = ../kern/merged__LlpcUNet1_o16w4.spv
+
+[CsInfo]
+entryPoint = main
+options.waveSize = 32
+options.subgroupSize = 32
+options.disableLoopUnroll = 1
+
+[ResourceMapping]
+userDataNode[0].visibility = 128
+userDataNode[0].type = PushConst
+userDataNode[0].offsetInDwords = 0
+userDataNode[0].sizeInDwords = 12
+userDataNode[0].set = 0xFFFFFFFF
+userDataNode[0].binding = 0
+userDataNode[1].visibility = 128
+userDataNode[1].type = DescriptorTableVaPtr
+userDataNode[1].offsetInDwords = 12
+userDataNode[1].sizeInDwords = 1
+userDataNode[1].next[0].type = DescriptorBuffer
+userDataNode[1].next[0].offsetInDwords = 0
+userDataNode[1].next[0].sizeInDwords = 4
+userDataNode[1].next[0].set = 0
+userDataNode[1].next[0].binding = 1
+userDataNode[1].next[1].type = DescriptorBuffer
+userDataNode[1].next[1].offsetInDwords = 4
+userDataNode[1].next[1].sizeInDwords = 4
+userDataNode[1].next[1].set = 0
+userDataNode[1].next[1].binding = 2
+userDataNode[1].next[2].type = DescriptorBuffer
+userDataNode[1].next[2].offsetInDwords = 8
+userDataNode[1].next[2].sizeInDwords = 4
+userDataNode[1].next[2].set = 0
+userDataNode[1].next[2].binding = 3
+userDataNode[1].next[3].type = DescriptorBuffer
+userDataNode[1].next[3].offsetInDwords = 12
+userDataNode[1].next[3].sizeInDwords = 4
+userDataNode[1].next[3].set = 0
+userDataNode[1].next[3].binding = 4
+userDataNode[1].next[4].type = DescriptorBuffer
+userDataNode[1].next[4].offsetInDwords = 16
+userDataNode[1].next[4].sizeInDwords = 4
+userDataNode[1].next[4].set = 0
+userDataNode[1].next[4].binding = 5
+
+[ComputePipelineState]
+deviceIndex = 0
