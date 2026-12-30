@@ -10,7 +10,7 @@
 // MADE (v17, commit 2de78a5): by the pictures that DeltaHudMade.hlsl makes where the game gives none. How much is known of the scene is in their
 // alphas.
 //
-// DRAWN (v24, commit 7a4ac1f): of the tiles that have what the game draws in both pictures over the scene, as the lines of a scope, or read
+// DRAWN (v24 beta 2, commit 6bb4edb): of the tiles that have what the game draws in both pictures over the scene, as the lines of a scope, or read
 // from ones with it (DeltaHudDrawn.hlsl). MARKS, with DRAWN: and have no interface. READS (commit 5306bf9): of the ones without interface that read
 // from others with it.
 #ifndef DELTA_HUD_BARE_HLSLI
@@ -297,14 +297,26 @@ float lineOf(int2 at, uint covers)
     return saturate(a * BARE_LINEAR(0.1f, 0.3f, a));
 }
 
-// What stays there over what was made of the scene. a: how opaque it is, as lineOf. v: how far the scene goes from the older real frame to the
-// newer one, the other way around, in pixels
-float3 drawnOver(float3 made, float3 stillA, float3 stillB, float a, int2 pixel, float2 v)
+// What none of the real frames nor XeFG has around there isn't the scene, but what a warp found somewhere else: then it's as XeFG has it
+float3 likely(float3 made, float3 own, float3 stillA, float3 stillB)
+{
+    const float3 lo = min(own, min(stillA, stillB));
+    const float3 hi = max(own, max(stillA, stillB));
+    return lerp(made, own, BARE_LINEAR(0.5f, 1.0f, most(max(lo - made, made - hi)) / (most(hi - lo) + 0.06f)));
+}
+
+// What stays there over what was made of the scene. own: as XeFG has it. a: how opaque it is, as lineOf. v: how far the scene goes from the
+// older real frame to the newer one, the other way around, in pixels
+float3 drawnOver(float3 made, float3 own, float3 stillA, float3 stillB, float a, int2 pixel, float2 v)
 {
     const float3 still = lerp(stillA, stillB, flowStep.w);
     const float3 seen = lerp(made, still, BARE_LINEAR(0.6f, 0.3f, most(abs(stillA - stillB)) / (most(abs(still - made)) + 0.01f)));
     if (a <= 0.0f)
-        return a < 0.0f ? seen : made;
+    {
+        // Something else may stay next to it, as a gun: XeFG has that as it's in both frames
+        const float stays = BARE_LINEAR(0.4f, 0.2f, most(max(abs(stillA - stillB), abs(own - still))) / (most(abs(still - made)) + 0.01f));
+        return likely(a < 0.0f ? seen : lerp(made, still, stays), own, stillA, stillB);
+    }
     // What it adds in each frame, by the scene that the other one has where it was or will be
     const float2 at = float2(pixel) + 0.5f;
     const float3 behindA = bareSampled(PICTURE_B, (at - v) / float2(limit.xy));
@@ -465,11 +477,18 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
                 unknown = max(unknown, max(BARE_LINEAR(2.0f, 2.5f, far / (most(abs(own - fill)) + 0.02f)), BARE_LINEAR(1.0f, 2.0f, far / (counted + 0.02f))));
             scene = lerp(scene, fill, unknown);
         }
-        // The warps differ by what one of them found, and something that isn't known yet may stay here too, as XeFG has it
-        if (some)
-            scene = lerp(scene, BLEND(hereA, hereB, w[3]), here ? 0.0f : (1.0f - w[4]) *
-                (sure ? BARE_LINEAR(0.04f, 0.02f, most(max(abs(hereA - hereB), abs(own - hereA)))) :
-                        BARE_LINEAR(1.0f, 0.5f, (most(abs(hereA - hereB)) + 0.004f) / (most(abs(sceneA - sceneB)) + 0.004f))));
+        // The warps differ by what one of them found, and something that isn't known yet may stay here too, as XeFG has it. So it may where the
+        // warps left found what is far from it, as a gun next to it
+        if (some && !here)
+        {
+            float still = 1.0f;
+            if (sure)
+            {
+                const float off = most(max(abs(hereA - hereB), abs(own - hereA)));
+                still = max(BARE_LINEAR(0.04f, 0.02f, off), BARE_LINEAR(0.75f, 0.45f, off / (most(abs(scene - hereA)) + 0.004f)));
+            }
+            scene = lerp(scene, BLEND(hereA, hereB, w[3]), (1.0f - w[4]) * still);
+        }
     }
     else
         scene = sceneOf(hereA, hereB, sceneA, sceneB, otherA, otherB, w);
@@ -491,7 +510,7 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
         // And here, as it's seen in both frames
         if (here)
             marks |= 0x4000000u << ofFour; // drawnOver goes after it
-        return lerp(scene, own, some ? 0.0f : along);
+        return !some ? lerp(scene, own, along) : here ? scene : likely(scene, own, stillA, stillB);
 #elif defined(MADE)
         float gap = hole(scene, own, stillA, stillB);
         [branch] if (gap > 0.0f)

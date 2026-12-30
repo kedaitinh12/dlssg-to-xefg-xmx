@@ -303,6 +303,19 @@ uint rowsAt(int2 pixel)
     return drawnCountAt(6u) + 67u * tilesInAll() + 16u * tileOf(pixel >> 4) + uint(pixel.y & 15);
 }
 
+// Then in how many tiles without any there was some to be seen, of the few that are looked at by turns: by the same turns. And at 2 the last
+// pair whose tiles were all looked at because of that (v24 beta 2, 6bb4edb)
+uint drawnNewAt(uint which)
+{
+    return drawnCountAt(6u) + 83u * tilesInAll() + which;
+}
+
+// And how many of the drawnCountAt ones have a line that is there without a doubt, by the same turns
+uint drawnClearAt(uint which)
+{
+    return drawnNewAt(3u) + which;
+}
+
 uint pixelOf(int2 pixel)
 {
     return (BARE_LISTS.Load(pixelsAt(pixel) * 4u) >> (uint(pixel.x & 3) * 8u)) & 255u;

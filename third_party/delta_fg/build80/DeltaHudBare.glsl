@@ -206,13 +206,24 @@ float follows(vec3 stillA, vec3 stillB, vec4 moved, float later)
 #endif
 
 #ifdef DRAWN
+// What none of the real frames nor XeFG has around there isn't the scene, but what a warp found somewhere else: then it's as XeFG has it
+vec3 likely(vec3 made, vec3 own, vec3 stillA, vec3 stillB)
+{
+    const vec3 lo = min(own, min(stillA, stillB)), hi = max(own, max(stillA, stillB));
+    return mix(made, own, LINEAR(0.5, 1.0, most(max(lo - made, made - hi)) / (most(hi - lo) + 0.06)));
+}
 float unsure = 0.0; // how much of the pixel's scene none of the warps found
-// What stays there over what was made of the scene. a: how opaque it is, as lineOf. v: the motion, in pixels
-vec3 drawnOver(vec3 made, vec3 stillA, vec3 stillB, float a, ivec2 pixelAt, vec2 v)
+// What stays there over what was made of the scene. own: as XeFG has it. a: how opaque it is, as lineOf. v: the motion, in pixels
+vec3 drawnOver(vec3 made, vec3 own, vec3 stillA, vec3 stillB, float a, ivec2 pixelAt, vec2 v)
 {
     const vec3 still = mix(stillA, stillB, pc.flowStep.w / (1.0 + pc.flowStep.w));
     const vec3 seen = mix(made, still, LINEAR(0.6, 0.3, most(abs(stillA - stillB)) / (most(abs(still - made)) + 0.01)));
-    [[branch]] if (a <= 0.0) return a < 0.0 ? seen : made;
+    [[branch]] if (a <= 0.0)
+    {
+        // Something else may stay next to it, as a gun: XeFG has that as it's in both frames
+        const float stays = LINEAR(0.4, 0.2, most(max(abs(stillA - stillB), abs(own - still))) / (most(abs(still - made)) + 0.01));
+        return likely(a < 0.0 ? seen : mix(made, still, stays), own, stillA, stillB);
+    }
     // What it adds in each frame, by the scene that the other one has where it was or will be
     const vec2 at = vec2(pixelAt) + 0.5;
     const vec3 behindA = textureLod(sampler2D(bareB, bilinear), (at - v) / vec2(pc.limit.xy), 0.0).xyz, behindB = textureLod(sampler2D(bareA, bilinear), (at + v) / vec2(pc.limit.xy), 0.0).xyz;
@@ -306,7 +317,9 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
         else if (left < 0.3 || !sure) unknown = max(unknown, max(LINEAR(2.0, 2.5, off / (most(abs(own - fill)) + 0.02)), LINEAR(1.0, 2.0, off / (dot(share, clean) + 0.02))));
         scene = mix(scene, fill, unknown);
     }
-    if (some) scene = mix(scene, BLEND(hereA, hereB, w[3]), unmoved);
+    // Where something stays without being known, and the warps left found what is far from it, as a gun next to it, it's as XeFG has it
+    const float still = here ? 0.0 : (1.0 - w[4]) * (!sure ? 1.0 : LINEAR(0.75, 0.45, most(max(abs(hereA - hereB), abs(own - hereA))) / (most(abs(scene - hereA)) + 0.004)));
+    if (some) scene = mix(scene, BLEND(hereA, hereB, w[3]), max(unmoved, still));
     unsure = unknown;
 #endif
     // Names and marks over what is in the scene, or an effect that isn't in the images without interface, are XeFG's to make
@@ -327,7 +340,7 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     if (!(hasA || hasB))
     {
         if (here) marks |= 0x4000000u << i; // drawnOver goes after it
-        return mix(scene, own, some ? 0.0 : along);
+        return !some ? mix(scene, own, along) : here ? scene : likely(scene, own, stillA, stillB);
     }
     // Under what the game does tell, it's in the images without that
     if ((marks >> 8u + 2u * i & 1u) != 0u) scene = mix(scene, BLEND(hereA, hereB, w[3]), LINEAR(0.1, 0.05, most(abs(hereA - hereB))));

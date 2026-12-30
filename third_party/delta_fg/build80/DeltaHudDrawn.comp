@@ -13,7 +13,8 @@ layout(push_constant) uniform Params
     uvec4 unused[3], limit, unused2;
     vec4 inverse, flowStep; uvec4 flowLast; vec4 size, cells, motionScale; ivec4 motionOrigin; // as DeltaHud.comp's
 } pc;
-layout(set = 0, binding = 4) uniform texture2D bareB; // the game's newer one without interface
+layout(set = 0, binding = 3) uniform texture2D bareA; // the game's images without interface
+layout(set = 0, binding = 4) uniform texture2D bareB;
 layout(set = 0, binding = 20) uniform texture2D shownA;
 layout(set = 0, binding = 21) uniform texture2D shownB;
 layout(set = 0, binding = 19) uniform sampler bilinear;
@@ -24,24 +25,26 @@ layout(set = 0, binding = 32) buffer Lists { uint lists[]; };
 #include "DeltaHudApart.glsl"
 #define HOLE 0x7FFE7FFFu // as DeltaMotionMap.comp's
 #define BORDER 0x7FFF7FFFu
-#ifndef LEARNT
-#define LEARNT 6u
-#endif
 const uint Turns = 16u, Rows = 4u;
 const float Still = 0.25; // how much of what the scene's motion would change may change in what stays. More in the lines of a scope, as it shows through them
 const float Far = 6.0; // pixels: what goes less may look the same
 // Of each square of 4 x 4 pixels, how many stay, how many go with the scene and how many could tell, five bits for each, and then how many go
 // well with the scene's motion, and how many neither do nor stay
-shared uint has[16], over; // over: the squares with some that the game says
+shared uint has[16], over, kept, votes; // over: the squares with some that the game says. kept: the ones where that is in both, as below
 shared vec4 lights[64]; // of a thread's pixels that stay, in one frame and in the other, and how many, and of all of them
 shared vec4 ranges[64], tints[64]; // and how much redder than blue they are, as light alone doesn't tell a red mark from a blue thing
 shared bool looks[Rows];
 shared vec4 stills[64], clears[64]; // how much each pixel changes in its place, and how much it isn't what the scene's motion says
 shared uint sum, count; // of the first, where there's none
 shared uint covers[20]; // of each row of pixels, from two above the tile to two below, and as many to each side, which ones have some
+shared uint moving; // by speedOf, in the tile and around it
+shared uint clearOnes; // of the tile's own, how many have some, and from bit 10 and 20 on how many of those without a doubt, by the two below
 shared uint nothing[8]; // of the tile's own, two rows in each, the ones that nothing is known of yet
+const uint Edge_ = 512u; // and from here on, up to 7, how lately it was seen to have a sharp edge
+const uint Some_ = 4096u, Clear_ = 524288u; // and then a fourth of how many of its pixels have some, seven bits, and of how many without a doubt, seven and six
 const uint Rows_ = 256u; // with a tile's pairs: it has something for the compositions
-const uint Covers = 153u, Sure = 172u; // of 255, half of which is none: from the first on a pixel has some, if one of the four that are looked at together is past the other
+const uint Covers = 153u, Sure = 172u, Plain_ = 185u, Firm_ = 218u; // of 255, half of which is none: from the first on a pixel has some, if one of the four that are looked at together is past the other
+#define LINEAR(from, to, x) clamp(((x) - (from)) / ((to) - (from)), 0.0, 1.0)
 float most(vec3 v) { return max(max(v.x, v.y), v.z); }
 
 // The ones of a tile's squares that are sure or almost, a bit for each
@@ -52,38 +55,80 @@ uint squares16(uint have)
     return (have | have >> 8u) & 0xFFFFu;
 }
 
+// A lot of new ones at once is a scope that opens: all the tiles are looked at in the next pair, not only the ones by turns, and in the three
+// after that it takes less to be sure, if there were enough of them
+#define AllAgo (pc.flowLast.w - lists[drawnNewAt(2u)])
+#define Quickly (AllAgo - 1u < 3u && (AllAgo > 1u || lists[drawnNewAt(1u - BarePair / 2u)] * 200u >= tilesOf().x * tilesOf().y))
+
+// Where what is in a pixel was in the frame before, from there
+vec2 motionAt(vec2 pixel)
+{
+    const ivec2 cell = clamp(ivec2(pixel * pc.size.zw * pc.cells.xy), ivec2(0), pc.motionOrigin.zw - 1) + 1;
+    const uint near = texelFetch(map0, cell, 0).x; const uvec2 more = texelFetch(map1, cell, 0).xy;
+    return (near == HOLE ? uintBitsToFloat(more) : unpackHalf2x16(near == BORDER ? more.x : near)) * pc.cells.zw * (1.0 + pc.flowStep.w);
+}
+// 1 without any motion, 2 with some for sure
+uint speedOf(vec2 motion)
+{
+    const float far = dot(motion, motion);
+    return far > Far * Far ? 2u : far < 0.16 * Far * Far ? 1u : 0u;
+}
+
 void find(ivec2 tile)
 {
     const uint turn = BarePair / 2u;
     const bool scope = lists[drawnCountAt(1u - turn)] * 300u >= tilesOf().x * tilesOf().y; // as manyDrawn, by the pair before
-    const bool each = scope ? lists[drawnAt(tile)] != 0u : isDrawn(lists[drawnAt(tile)]); // each of its pixels is looked at
+    const bool each = lists[drawnAt(tile)] != 0u; // each of its pixels is looked at
     const ivec2 last = ivec2(tilesOf()) - 1;
     lights[gl_LocalInvocationIndex] = vec4(0.0); ranges[gl_LocalInvocationIndex] = vec4(0.0); tints[gl_LocalInvocationIndex] = vec4(0.0);
     if (gl_LocalInvocationIndex < 16u) has[gl_LocalInvocationIndex] = 0u;
-    if (gl_LocalInvocationIndex == 0u) { over = 0u; sum = 0u; count = 0u; }
+    if (gl_LocalInvocationIndex == 0u) { over = 0u; clearOnes = 0u; moving = 0u; kept = 0u; votes = 0u; sum = 0u; count = 0u; }
     stills[gl_LocalInvocationIndex] = vec4(-1.0); clears[gl_LocalInvocationIndex] = vec4(0.0);
     if (gl_LocalInvocationIndex < 20u) covers[gl_LocalInvocationIndex] = 0u;
     if (gl_LocalInvocationIndex < 8u) nothing[gl_LocalInvocationIndex] = 0u;
     barrier();
     const uvec2 q = uvec2(tile) * 16u + gl_LocalInvocationID.xy * 2u;
     const vec2 middle = vec2(q) + 1.0;
-    const ivec2 cell = clamp(ivec2(middle * pc.size.zw * pc.cells.xy), ivec2(0), pc.motionOrigin.zw - 1) + 1;
-    const uint near = texelFetch(map0, cell, 0).x; const uvec2 more = texelFetch(map1, cell, 0).xy;
-    const vec2 whence = (near == HOLE ? uintBitsToFloat(more) : unpackHalf2x16(near == BORDER ? more.x : near)) * pc.cells.zw * (1.0 + pc.flowStep.w);
+    const vec2 whence = motionAt(middle);
+    uint speeds = speedOf(whence);
+    if (gl_LocalInvocationIndex < 16u)
+    {
+        const int i = int(gl_LocalInvocationIndex);
+        speeds |= speedOf(motionAt(vec2(tile * 16 + (i < 10 ? ivec2(i % 5 * 16 - 24, i < 5 ? -24 : 40) : ivec2(i < 13 ? -24 : 40, (i - 10) % 3 * 16 - 8)))));
+    }
+    if (speeds != 0u) atomicOr(moving, speeds);
     const vec2 from = middle + whence;
     [[branch]] if (dot(whence, whence) > Far * Far && all(greaterThan(from, vec2(1.0))) && all(lessThan(from, vec2(pc.limit.xy) - 1.0)) && all(lessThan(q, pc.limit.xy - 1u)))
     {
         uint stays = 0u, sures = 0u, goes = 0u, fits = 0u, misses = 0u;
         const float Most = scope ? 2.0 * Still : Still;
-        bool said = false;
+        // The game says that it's interface, unless its image without that has something that stays there too: it's the same, only that a mod or a
+        // last effect changes its color in the shown one
+        vec3 nows[4], bares[4]; uint told4 = 0u, both4 = 0u;
+        [[unroll]] for (uint i = 0u; i < 4u; i++)
+        {
+            const ivec2 p = ivec2(q + uvec2(i & 1u, i >> 1u));
+            nows[i] = texelFetch(shownB, p, 0).xyz; bares[i] = texelFetch(bareB, p, 0).xyz;
+            if (apart(nows[i], bares[i])) told4 |= 1u << i;
+        }
+        [[branch]] if ((scope || AllAgo == 0u || Quickly) && told4 != 0u)
+        {
+            [[unroll]] for (uint i = 0u; i < 4u; i++)
+            {
+                const ivec2 p = ivec2(q + uvec2(i & 1u, i >> 1u));
+                const float differs = most(abs(bares[i] - textureLod(sampler2D(bareA, bilinear), (vec2(p) + 0.5 + whence) * pc.size.zw, 0.0).xyz));
+                if (differs > max(0.06, 1.25 * most(abs(nows[i] - bares[i]))) && most(abs(bares[i] - texelFetch(bareA, p, 0).xyz)) < Most * differs) both4 |= 1u << i;
+            }
+            both4 &= told4; told4 &= ~both4;
+        }
         vec4 light = vec4(0.0), tint = vec4(0.0), rest = vec4(0.0);
         [[unroll]] for (uint i = 0u; i < 4u; i++)
         {
             const uvec2 p = q + uvec2(i & 1u, i >> 1u);
-            const vec3 now = texelFetch(shownB, ivec2(p), 0).xyz, was = texelFetch(shownA, ivec2(p), 0).xyz;
+            const vec3 now = nows[i], was = texelFetch(shownA, ivec2(p), 0).xyz;
             const vec3 scene = textureLod(sampler2D(shownA, bilinear), (vec2(p) + 0.5 + whence) * pc.size.zw, 0.0).xyz;
             const float still = most(abs(now - was)), moved = most(abs(now - scene));
-            if (apart(now, texelFetch(bareB, ivec2(p), 0).xyz)) { said = true; continue; } // the game says that it's interface
+            if ((told4 >> i & 1u) != 0u) continue; // the game says that it's interface
             const vec4 of = vec4(dot(now, vec3(0.25, 0.5, 0.25)), dot(was, vec3(0.25, 0.5, 0.25)), now.x - now.z, was.x - was.z);
             bool stay = moved > 0.06 && still < Most * moved;
             if (each)
@@ -106,9 +151,11 @@ void find(ivec2 tile)
         }
         const uint square = (gl_LocalInvocationID.y >> 1u) * 4u + (gl_LocalInvocationID.x >> 1u);
         lights[gl_LocalInvocationIndex] = light; ranges[gl_LocalInvocationIndex] = rest; tints[gl_LocalInvocationIndex] = tint;
-        if (said) atomicOr(over, 1u << square);
+        if (told4 != 0u) atomicOr(over, 1u << square);
+        if (both4 != 0u) atomicOr(kept, 1u << square);
+        if (both4 + told4 != 0u) atomicAdd(votes, uint(bitCount(both4)) | uint(bitCount(told4)) << 16u);
         if (each && (lists[drawnAt(tile)] >> (2u * square) & 3u) != 3u) { atomicAdd(sum, uint(dot(stills[gl_LocalInvocationIndex], vec4(255.0)))); atomicAdd(count, 4u); }
-        atomicAdd(has[square], stays | goes << 5u | (said ? 0u : 1u) << 10u | fits << 15u | misses << 20u | sures << 25u);
+        atomicAdd(has[square], stays | goes << 5u | (told4 != 0u ? 0u : 1u) << 10u | fits << 15u | misses << 20u | sures << 25u);
     }
     barrier();
     // How much less than the scene around each pixel changes, or than what would be there
@@ -118,7 +165,7 @@ void find(ivec2 tile)
         const float rate = 1.0 / float(min((lists[pairsAt(tile)] & 255u) + 1u, 32u));
         const float low = (lists[drawnAt(tile)] >> ((gl_LocalInvocationID.y >> 1u) * 4u + (gl_LocalInvocationID.x >> 1u)) * 2u & 2u) != 0u ? 1.0 : 0.9; // where no line was found, one has to be clearer
         const vec4 mine = stills[gl_LocalInvocationIndex], clear = clears[gl_LocalInvocationIndex];
-        uint some = 0u, none = 0u, top = 0u;
+        uint some = 0u, none = 0u, top = 0u, plain = 0u;
         [[unroll]] for (uint i = 0u; i < 4u; i++)
         {
             const float all = max(around, 0.5 * clear[i]);
@@ -132,14 +179,15 @@ void find(ivec2 tile)
             atomicAdd(lists[at], (now - own) << shift);
             }
             if (now > Covers) some |= 1u << i; else if (now == 0u) none |= 1u << ((p.x & 15) + (p.y & 1) * 16);
-            top = max(top, now);
+            top = max(top, now); plain += now >= Firm_ ? 0x100401u : now >= Plain_ ? 0x401u : now > Covers ? 1u : 0u;
         }
         const uvec2 to = gl_LocalInvocationID.xy * 2u;
         [[branch]] if (top > Sure) { atomicOr(covers[to.y + 2u], (some & 3u) << (to.x + 2u)); atomicOr(covers[to.y + 3u], (some >> 2u) << (to.x + 2u)); }
+        if (plain != 0u) atomicAdd(clearOnes, plain);
         if (none != 0u) atomicOr(nothing[gl_LocalInvocationID.y], none);
     }
     // What the compositions go by: of a tile whose pixels are known, and of any that is next to one with a lot of it, whose lines may have their rim here
-    const bool known = isDrawn(lists[drawnAt(tile)]) && (lists[pairsAt(tile)] & 255u) >= 7u, rows = known || scope;
+    const bool known = isDrawn(lists[drawnAt(tile)]) && (lists[pairsAt(tile)] & 255u) >= 2u, rows = known || scope;
     [[branch]] if (rows && gl_LocalInvocationIndex < 44u)
     {
         const int i = int(gl_LocalInvocationIndex);
@@ -174,7 +222,7 @@ void find(ivec2 tile)
     if (gl_LocalInvocationIndex != 0u) return;
     // Its squares with a piece of a line, by all the pairs that its pixels have been looked at: a thin one over grass is seen in few of them
     uint lined = 0u;
-    [[branch]] if (each && scope && (lists[pairsAt(tile)] & 255u) >= LEARNT)
+    [[branch]] if (each && scope && (lists[pairsAt(tile)] & 255u) >= 2u)
     {
         [[unroll]] for (uint i = 0u; i < 16u; i++)
         {
@@ -201,7 +249,10 @@ void find(ivec2 tile)
     for (uint i = 0u; i < 16u; i++) { fits += has[i] >> 15u & 31u; misses += has[i] >> 20u & 31u; }
     const bool told = fits >= misses; // where the scene doesn't go as the motion says, as in leaves or smoke, anything may look so by chance
     // Next to interface that the game does tell, it's the faintest of it, as a shadow, which differs too little
-    const uint rim = over | (over & 0x7777u) << 1u | (over & 0xEEEEu) >> 1u, beyond = rim | rim << 4u | rim >> 4u;
+    // Of what differs, a third has to be in both, as its rim may not be: under an icon some of the scene may look as if it stayed, by chance
+    const uint inBoth = votes & 0xFFFFu, all_ = inBoth + (votes >> 16u), keeps = inBoth * 3u >= all_ ? kept : 0u, says = over | (kept ^ keeps);
+    const uint wide = keeps | (keeps & 0x7777u) << 1u | (keeps & 0xEEEEu) >> 1u, told_ = says & ~(wide | wide << 4u | wide >> 4u); // nor is it the rim of what is in both
+    const uint rim = told_ | (told_ & 0x7777u) << 1u | (told_ & 0xEEEEu) >> 1u, beyond = rim | rim << 4u | rim >> 4u;
     // Each pair speaks for it or against it, and it's sure once three more do. With a lot of it already it's the lines of a scope, and less is
     // asked of each: over grass or leaves a thin one is only seen in one pair of every few, as what shows through it and next to it changes
     // too, but hardly ever where there's none. Until most of them have nothing: then it's gone, and is forgotten at once
@@ -210,6 +261,18 @@ void find(ivec2 tile)
     const uint most_ = 15u, at = drawnProofAt(tile), was = lists[drawnAt(tile)];
     uvec2 proof = was != 0u ? uvec2(lists[at], lists[at + 1u]) : uvec2(0u); // it's never written before there's some
     uint sure = 0u, there = 0u, found = 0u;
+    // A wide soft rim that stays, as the dark one around binoculars, is no mark: XeFG makes it right, and a mark would cut it in pieces. It's all
+    // alike in each square, and goes from one light to another through the tile, or it's black. So may the inside of an icon be, but next to
+    // its edge
+    float light[16]; vec4 sides = vec4(0.0);
+    [[unroll]] for (uint i = 0u; i < 16u; i++)
+    {
+        const uint k = ((i >> 2u) * 8u + (i & 3u)) * 2u;
+        light[i] = (lights[k].x + lights[k + 1u].x + lights[k + 8u].x + lights[k + 9u].x + ranges[k].x + ranges[k + 1u].x + ranges[k + 8u].x + ranges[k + 9u].x) / 16.0;
+        sides += light[i] / 8.0 * vec4((i & 2u) == 0u, (i & 2u) != 0u, (i & 8u) == 0u, (i & 8u) != 0u);
+    }
+    const bool ramp = max(abs(sides.x - sides.y), abs(sides.z - sides.w)) > 0.0025;
+    uint soft = 0u, edges = 0u;
     // It isn't of the color of what is next to it, in either frame, or has more than one: what a thing that moves left behind is all alike
     for (uint i = 0u; i < 16u; i++)
     {
@@ -220,25 +283,66 @@ void find(ivec2 tile)
         const vec4 off = vec4(stay.xy, (tints[k] + tints[k + 1u] + tints[k + 8u] + tints[k + 9u]).xy / float(n))
             - (ranges[k] + ranges[k + 1u] + ranges[k + 8u] + ranges[k + 9u]) / max(16.0 - float(n), 1.0);
         const bool apart = n < 15u && (off.x * off.y > 0.0 && min(abs(off.x), abs(off.y)) > 0.05 || off.z * off.w > 0.0 && min(abs(off.z), abs(off.w)) > 0.2);
+        const float varies = stay.w - stay.x * stay.x;
+        if (apart || varies > 0.002) edges |= 1u << i;
+        else if (varies < 0.0005 && (ramp || light[i] < 0.05)) soft |= 1u << i;
         // Or it's the inside of a plain one, as a label: it's found from its rim on
-        if (apart || stay.w - stay.x * stay.x > 0.002 || n == 16u && (told ? beside : (around & 0xAAAAAAAAu) != 0u)) found |= 1u << i;
+        if (apart || varies > 0.002 || n == 16u && (told ? beside : (around & 0xAAAAAAAAu) != 0u)) found |= 1u << i;
+    }
+    const bool edge = bitCount(edges) >= 2;
+    [[branch]] if (soft != 0u)
+    {
+        bool near = edge; // whether any that is sure around, or here, has a sharp edge
+        [[unroll]] for (int i = 0; i < 9; i++) { const ivec2 p = clamp(tile + ivec2(i % 3, i / 3) - 1, ivec2(0), last); near = near || (lists[pairsAt(p)] / Edge_ & 7u) != 0u && isDrawn(lists[drawnAt(p)]); }
+        if (near) soft = 0u;
+        found &= ~soft;
     }
     // Where the motion isn't right, each pair without it says as much as one with it. One alone is by chance, and a line goes on in the next tiles
     const bool lot = uint(bitCount(found)) >= ((around & 0xAAAAAAAAu) != 0u ? 1u : scope ? 2u : 3u);
+    if (was == 0u && lot && told && found != 0u) atomicAdd(lists[drawnNewAt(turn)], 1u);
     const uint cap = told ? most_ : some >= 2u || scope ? 12u : 9u;
     for (uint i = 0u; i < 16u; i++)
     {
-        const uint n = (beyond >> i & 1u) == 0u ? has[i] & 31u : 0u, goes = has[i] >> 5u & 31u, looked = has[i] >> 10u & 31u, shift = 4u * (i & 7u);
-        const bool here = ((found | lined) >> i & 1u) != 0u;
+        const uint n = ((beyond | soft) >> i & 1u) == 0u ? has[i] & 31u : 0u, goes = has[i] >> 5u & 31u, looked = has[i] >> 10u & 31u, shift = 4u * (i & 7u);
+        const bool here = ((found | lined & ~soft) >> i & 1u) != 0u;
         uint for_ = proof[i >> 3u] >> shift & 15u;
         if ((was >> (2u * i) & 2u) != 0u && isDrawn(was) && (n > 0u || goes >= 4u)) there |= n > 0u ? 3u : 1u;
         const bool goesOn = scope && !gone && (next >> i & 1u) != 0u;
         if (!told) { if (here && (lot || for_ >= 6u)) for_ = max(for_, min(for_ + 4u, cap)); else if (!here && n + goes >= 4u) for_ -= min(for_, 4u); }
-        else if (here) for_ = min(for_ + 4u, most_);
+        else if (here) for_ = min(for_ + (Quickly ? 6u : 4u), most_);
         else if (n > 0u && !gone) { if (for_ > 0u || goesOn) for_ = min(for_ + (scope ? 2u : 1u) + (goesOn ? 1u : 0u), most_); }
         else if (looked >= 4u) for_ -= min(for_, gone ? 4u : scope ? 1u : 4u);
         proof[i >> 3u] = proof[i >> 3u] & ~(15u << shift) | for_ << shift;
         sure |= (for_ >= 10u ? 3u : for_ >= 6u ? 2u : min(for_, 1u)) << (2u * i);
+    }
+    // What the scene shows through, as the ring of a see-through sight, is no mark either: only some of it would look so, in torn pieces. Of its pixels
+    // and of those around it, most have to stay as if nothing showed through them
+    // Next to a thing that stays by the game's motion too, while the rest moves, as whoever is played, its own rim looks like a thin line
+    const bool aside = moving == 3u;
+    [[branch]] if (sure != 0u)
+    {
+        uint all = (clearOnes & 1023u) / 4u, clear = (clearOnes >> 10u & 1023u) / 4u, firm = (clearOnes >> 20u) / 4u;
+        uint sharp = (lists[pairsAt(tile)] / Edge_ & 7u) + (edge ? 2u : 0u); // how lately there was a sharp edge, here or around
+        [[unroll]] for (int i = 0; i < 9; i++) if (i != 4)
+        {
+            const uint n = lists[pairsAt(clamp(tile + ivec2(i % 3, i / 3) - 1, ivec2(0), last))];
+            all += n / Some_ & 127u; clear += n / Clear_ & 127u; firm += n >> 26u; sharp = max(sharp, n / Edge_ & 7u);
+        }
+        // The rims of a thin line are most of it, but not of a wide one, as an icon: that has some that hardly change at all, by which it's told, and
+        // more so while little is known of it
+        const float wide = aside ? 1.0 : LINEAR(40.0, 64.0, float(all)), slack = isDrawn(was) ? -0.04 : 0.0;
+        const float least = (lists[pairsAt(tile)] & 255u) < 10u ? 0.36 : 0.22 + 0.14 * LINEAR(110.0, 160.0, float(all));
+        const float line = float(clear) / float(max(all, 1u)), past = float(firm) / float(max(all, 1u)) - least;
+        const bool may = all >= 3u && (wide < 0.5 || sharp > 4u); // a wide one without any sharp edge is a soft rim, whatever is seen through it
+        const bool without = may && mix(line - 0.45, past, wide) >= slack; // a doubt
+        if (isDrawn(sure))
+        {
+            if (without) atomicAdd(lists[drawnClearAt(turn)], 1u);
+            if (without || !aside) atomicAdd(lists[drawnCountAt(turn)], 1u); // a tile that isn't looked at has none
+        }
+        // Once there are many without a doubt, as a scope's, fainter ones are its too. Before that they may be the scene's
+        const bool many = lists[drawnClearAt(1u - turn)] * 300u >= tilesOf().x * tilesOf().y;
+        if (!without && !(many && may && mix(line - 0.15, past, wide) >= slack)) sure -= sure & sure >> 1u & 0x55555555u;
     }
     uint pairs = lists[pairsAt(tile)];
     [[branch]] if (was == 0u && sure != 0u) // it's kept while it isn't sure for a few pairs
@@ -246,7 +350,10 @@ void find(ivec2 tile)
         for (uint i = 0u; i < 65u; i++) lists[pairsAt(tile) + i] = 0u;
         pairs &= Rows_;
     }
-    else if (each) pairs = min((pairs & 255u) + 1u, 255u) | pairs & Rows_;
+    else if (each) pairs = min((pairs & 255u) + 1u, 255u) | pairs & ~255u;
+    // It goes little by little where there's none anymore
+    const uint held = pairs / Edge_ & 7u;
+    pairs = pairs & 511u | (clearOnes & 1023u) / 4u * Some_ | (clearOnes >> 10u & 1023u) / 4u * Clear_ | min((clearOnes >> 20u) / 4u, 63u) << 26u | (edge ? min(held + 2u, 7u) : there != 0u ? held - min(held, 1u) : held) * Edge_;
     // Until its pixels are known, the squares with some, and once there's none anymore, nothing
     const bool young = isDrawn(sure) && !known;
     [[branch]] if (young || !rows && (pairs & Rows_) != 0u)
@@ -255,11 +362,10 @@ void find(ivec2 tile)
             const uint four = young ? sure >> i * 8u + 1u : 0u, row = ((four & 1u) | (four & 4u) << 2u | (four & 16u) << 4u | (four & 64u) << 6u) * 15u, to = rowsAt(tile * 16) + i * 4u;
             lists[to] = row; lists[to + 1u] = row; lists[to + 2u] = row; lists[to + 3u] = row;
         }
-    lists[pairsAt(tile)] = young || rows ? pairs | Rows_ : pairs & 255u;
+    lists[pairsAt(tile)] = young || rows ? pairs | Rows_ : pairs & ~Rows_;
     lists[at] = proof.x; lists[at + 1u] = proof.y;
     if (there != 0u) { atomicAdd(lists[drawnSeenAt(turn)], 1u); if (there == 3u) atomicAdd(lists[drawnStaysAt(turn)], 1u); }
     lists[drawnAt(tile)] = sure;
-    if (isDrawn(sure)) atomicAdd(lists[drawnCountAt(BarePair / 2u)], 1u); // a tile that isn't looked at has none
 }
 
 void main()
@@ -269,7 +375,10 @@ void main()
     if (gl_LocalInvocationIndex < Rows)
     {
         const ivec2 tile = first + ivec2(0, gl_LocalInvocationIndex);
-        bool some = (pc.flowLast.w + uint(tile.x) * 3u + uint(tile.y) * 5u) % Turns == 0u;
+        const bool all_ = lists[drawnNewAt(1u - BarePair / 2u)] * 1200u >= tilesOf().x * tilesOf().y && lists[drawnCountAt(1u - BarePair / 2u)] * 300u < tilesOf().x * tilesOf().y && (AllAgo > 16u || AllAgo == 0u);
+        if (all_) lists[drawnNewAt(2u)] = pc.flowLast.w;
+        else if (AllAgo == 1u && !Quickly) lists[drawnNewAt(2u)] = pc.flowLast.w - 5u;
+        bool some = all_ || (pc.flowLast.w + uint(tile.x) * 3u + uint(tile.y) * 5u) % Turns == 0u;
         [[unroll]] for (int i = 0; i < 9; i++) some = some || lists[drawnAt(clamp(tile + ivec2(i % 3, i / 3) - 1, ivec2(0), last))] != 0u;
         // What was looked at for long goes on with half as many pairs, unless it may be gone from the screen
         const uint turn = BarePair / 2u;
@@ -277,6 +386,8 @@ void main()
             && lists[drawnStaysAt(1u - turn)] * 10u >= lists[drawnSeenAt(1u - turn)] * 7u)
         {
             some = false; atomicAdd(lists[drawnCountAt(turn)], 1u);
+            const uint n = lists[pairsAt(tile)];
+            if ((n / Clear_ & 127u) * 20u >= (n / Some_ & 127u) * 9u) atomicAdd(lists[drawnClearAt(turn)], 1u);
         }
         looks[gl_LocalInvocationIndex] = some && tile.y <= last.y;
     }

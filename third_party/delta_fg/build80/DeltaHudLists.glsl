@@ -64,6 +64,11 @@ uint pixelsAt(ivec2 pixel) { return pairsAt(pixel >> 4) + 1u + uint((pixel.y & 1
 // After those, a uint for each row of 16 pixels of each tile, by which the compositions go: in both halves the ones that have some, in the upper
 // one alone the ones next to them, as their rim is too faint to be known, and in the lower one alone what isn't known yet (DeltaHudDrawn.comp)
 uint rowsAt(ivec2 pixel) { const ivec2 all = ivec2(tilesOf()), tile = pixel >> 4; return drawnCountAt(6u) + 67u * uint(all.x * all.y) + 16u * uint(tile.y * all.x + tile.x) + uint(pixel.y & 15); }
+// Then in how many tiles without any there was some to be seen, of the few that are looked at by turns: by the same turns. And the last pair whose
+// tiles were all looked at because of that
+uint drawnNewAt(uint which) { return drawnCountAt(6u) + 83u * tilesOf().x * tilesOf().y + which; }
+// And how many of the drawnCountAt ones have a line that is there without a doubt, by the same turns
+uint drawnClearAt(uint which) { return drawnNewAt(3u) + which; }
 uint pixelOf(ivec2 pixel) { return lists[pixelsAt(pixel)] >> uint(pixel.x & 3) * 8u & 255u; }
 #define manyDrawn() (max(lists[drawnCountAt(0u)], lists[drawnCountAt(1u)]) * 300u >= tilesOf().x * tilesOf().y)
 bool isDrawn(uint squares) { return (squares & squares >> 1u & 0x55555555u) != 0u; } // any of them at 3

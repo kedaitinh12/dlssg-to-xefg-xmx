@@ -5,7 +5,7 @@
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
 //              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
-//              [-debug] [-gbv] [-turn 0,-6] [-shadow] [-scope] [-icons] [-addon] [-card] [-time 6]
+//              [-debug] [-gbv] [-turn 0,-6] [-shadow] [-scope] [-icons] [-tinted] [-sight] [-border] [-addon] [-card] [-time 6]
 //
 // It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
 // dark in turn, as the game's own frames around it are right. A detail that is a pixel off isn't seen like that, and the patch's average leaves it out.
@@ -31,6 +31,9 @@
 // -slide     how far the two panels go by themselves with each frame of the game's, in pixels: even numbers. After twelve frames they come back
 // -told      the motion vectors and the depth have the panels, too, as if something had found out how they go
 // -icons     as -scope, with something wide in the place of its lines
+// -tinted    as -scope, with red lines that only the shown frame has brighter, as with a mod that changes the interface's colors
+// -sight     as -scope, with a wide ring in the place of its lines that the scene shows through, as a gun's sight
+// -border    as -scope, with a soft dark rim in the place of its lines, as around binoculars
 // -cuts      two cuts in the part that is looked at, where only the new scene's real frame is right, and a flash of light before. The camera isn't given
 // -parts     how far each part of the interface and what is beside it are from the real picture, and from what else could be there
 // -turn      degrees that the camera turns in a frame, down and to the right, in place of the scene going by in a straight line. The disc and the
@@ -195,6 +198,9 @@ int main(int argc, char** argv)
 		else if (a == "-shadow") scene.shadow = true;
 		else if (a == "-scope") scene.scope = true;
 		else if (a == "-icons") scene.scope = scene.icons = true;
+		else if (a == "-tinted") scene.scope = scene.tinted = true;
+		else if (a == "-sight") scene.scope = scene.sight = true;
+		else if (a == "-border") scene.scope = scene.border = true;
 		else if (a == "-lens") scene.lens = std::atof(next());
 		else if (a == "-pan") { if (std::sscanf(next(), "%lf,%lf", &scene.pan[0], &scene.pan[1]) != 2) return 2; }
 		else if (a == "-disc") { own = true; if (std::sscanf(next(), "%lf,%lf", &scene.disc[0], &scene.disc[1]) != 2) return 2; }

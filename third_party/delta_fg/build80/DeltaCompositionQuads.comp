@@ -379,7 +379,7 @@ void main()
             );
 #ifdef DRAWN
         const ivec2 pixel = ivec2(uvec2(PIXEL(q, i)) + pc.source.zw);
-        [[branch]] if ((marks >> i & 0x4000000u) != 0u) shown = drawnOver(shown, sA[i], sB[i], lineOf(pixel, marks >> 8u + 2u * i & 3u), pixel, (1.0 + pc.flowStep.w) * MOVE * v[i]);
+        [[branch]] if ((marks >> i & 0x4000000u) != 0u) shown = drawnOver(shown, BLEND(c, s[i], w[4][i]), sA[i], sB[i], lineOf(pixel, marks >> 8u + 2u * i & 3u), pixel, (1.0 + pc.flowStep.w) * MOVE * v[i]);
 #endif
         imageStore(image, ivec2(pc.origin.xy + uvec2(PIXEL(q, i))), vec4(shown, 1.0));
 #else

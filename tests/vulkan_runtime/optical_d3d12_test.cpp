@@ -761,7 +761,7 @@ namespace
 		const uint32_t tx = (1920u + 15u) / 16u; // 120
 		const uint32_t ty = (1080u + 15u) / 16u; // 68
 		CHECK(HudCountsAt(tx, ty) == 112ull + (uint64_t(tx) * ty * 8ull + uint64_t(tx) * 2ull) * 4ull);
-		CHECK(HudListsBytes(tx, ty) == HudCountsAt(tx, ty) + (13ull + 2ull + uint64_t(tx) * ty * 93ull + 30ull * 17ull + 6ull) * 4ull); // squares of 4 x 4 tiles
+		CHECK(HudListsBytes(tx, ty) == HudCountsAt(tx, ty) + (13ull + 2ull + uint64_t(tx) * ty * 93ull + 30ull * 17ull + 11ull) * 4ull); // squares of 4 x 4 tiles
 		CHECK(HudListsBytes(tx, ty) == VulkanPolicy::DeltaHudListsBytes(1920u, 1080u) && HudCountsAt(tx, ty) == VulkanPolicy::DeltaHudCountsAt(1920u, 1080u));
 		CHECK(HudSmallBytes(tx, ty) == uint64_t(tx) * ty * 16ull); // 4 x 4 of a byte each
 		CHECK(HudSwayBytes(tx, ty) == uint64_t(tx) * ty * 8ull);

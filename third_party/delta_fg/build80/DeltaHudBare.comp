@@ -243,6 +243,8 @@ void main()
         atomicAdd(lists[seen + 1u], 1u);
         lists[drawnCountAt(BarePair / 2u)] = 0u; lists[drawnSeenAt(BarePair / 2u)] = 0u; lists[drawnStaysAt(BarePair / 2u)] = 0u; // DeltaHudDrawn.comp's, for this pair
         if (!follows) lists[drawnCountAt(1u - BarePair / 2u)] = 0u;
+        lists[drawnNewAt(BarePair / 2u)] = 0u; lists[drawnClearAt(BarePair / 2u)] = 0u;
+        if (!follows) { lists[drawnNewAt(1u - BarePair / 2u)] = 0u; lists[drawnClearAt(1u - BarePair / 2u)] = 0u; }
         lists[BareTurn] = BarePair;
         const uint next = seen + 4u + (2u - BarePair);
         lists[BareWasOff] = follows && !BareFits(next) ? 1u : 0u; // still the pair before's
