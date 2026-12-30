@@ -672,6 +672,9 @@ inline void Run()
 	// The view turned back: the older one has it. And further than either has: only what they lack is stretched
 	const Shown back = Turn2(bench, { -0.06, 0.0, true }, 0.75, turn, 1, 1, false), partly = Turn2(bench, { 0.03, 0.0, true }, 0.25, turn, 1, 1, false);
 	Check("Frame Warp: the older picture has it when the view turns back", back.ran && back.strip < 2.0 && back.worst < 12, back.Say());
+	// A view that turned back from far to the right: what is above and below the frame's right corners is in the older one, though not all along the frame
+	const Shown corners = Turn2(bench, { -0.3, 0.0, true }, 0.5, { 0.14, 0.0, true }, 1, 1, false);
+	Check("Frame Warp: what the older picture has above and below the corners isn't stretched", corners.ran && corners.strip < 1.0 && corners.rest < 1.0 && corners.worst < 12, corners.Say());
 	// The further it may be turned, the further the middle gets, up to the furthest that there is, and nothing is folded over
 	for (const bool down : { false, true })
 	{
