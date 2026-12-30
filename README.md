@@ -430,10 +430,28 @@ and presets* (`NvDlss=1`) does two things. It is off until you turn it on, and n
 The menu shows which version runs, whose it is and with which preset, and why the dll in the mod's folder isn't used if it isn't. Games with an online
 anti-cheat may not allow a changed dll.
 
+### Three buttons for all settings
+
+Beside **Save Settings** at the end of the tab, and at the top of the standalone's own tab:
+
+- **Default Settings**: faster, and the picture stays as good or gets better. It puts every other setting back to its default. It takes the place of
+  the earlier *Reset Defaults* and *Apply recommended settings*.
+- **Max Performance**: the fastest. Generated frames look slightly worse.
+- **Quality**: the best generated frames, with fewer errors. A little slower than Default Settings.
+
+A line below says how many settings changed, how many of them only count after a restart of the game, and which were left alone because an environment
+variable sets them. **Save Settings** keeps them for the next start (in the standalone they are kept when the menu is closed), and **Undo** puts back what
+was there before. Max Performance and Quality start from the same values as Default Settings, so one can be pressed after the other. They leave alone the
+network path and its WMMA settings, what mends a single game, pacing and latency, Frame Warp, ray reconstruction, light and reflections, NVIDIA's DLSS and
+the diagnostics. What each button sets is in one table, `kSettings` in `src/PerfOptions.h`.
+
+What an option does to the frame rate is the last line of its description. "Not measured" means that nobody has on a graphics card yet. The end-to-end
+tests press all three on Windows' software renderer and look that everything they turn on runs together; none of them was tried in a game yet.
+
 ### Ray queries 32 lanes wide on Vulkan
 
-For AMD cards in Vulkan games that trace rays in compute shaders: **Game's ray queries 32 lanes wide (Vulkan, AMD, Experimental)** under *Performance
-(same image)* (`VkRayQueryWave32=1`, or the environment variable `XEFG_VK_RT_WAVE32=1`) asks the driver for 32 lanes for those shaders, where it picks
+For AMD cards in Vulkan games that trace rays in compute shaders: **Game's ray queries 32 lanes wide (Vulkan, AMD, Experimental)** under *Performance*
+(`VkRayQueryWave32=1`, or the environment variable `XEFG_VK_RT_WAVE32=1`) asks the driver for 32 lanes for those shaders, where it picks
 32 or 64 by itself. It is off until you turn it on and counts from the next start of the game. Shaders whose result can depend on the width, and cards
 that only know one, are left alone, and so is any shader that the driver doesn't take that way. Most new games run their ray tracing 32 lanes wide
 already and gain nothing: compare the frame rate with and without it.

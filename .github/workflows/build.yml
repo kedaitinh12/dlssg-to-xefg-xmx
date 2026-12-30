@@ -1804,6 +1804,17 @@ jobs:
             Run "Cuts, seen" ("-cuts", "-frames", "3", "-status", "[by the picture, cuts so far: 2]", "-better", "4.0,12.0,35.0")
             Run "Cuts, 8 bits, by the game's picture" ($byPicture + ("-cuts", "-bits", "8", "-status", "[by the picture, cuts so far: 2]", "-better", "4.0,2.0,35.0"))
             Run "Cuts, seen, a scene that goes fast" ("-cuts", "-pan", "88,14", "-frames", "3", "-status", "[by the picture, cuts so far: 2]", "-better", "15.0,40.0,45.0")
+            # The menu's three buttons (src/PerfOptions.h), pressed before the game starts, so that what waits for a start counts. What each turns on has to say that it runs
+            Run "Default Settings" ("-press", "Default Settings", "-status", "Default Settings: 3 settings changed.", "-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.4,9.0,28.3")
+            Run "Quality" ("-press", "Quality", "-turn", "0,-6", "-status", "Sharper motion | on", "-status", "Generated frames along the camera's turn (experimental) | on",
+              "-status", "Cleaner trails (experimental) | [on]", "-status", "HUD T4: Cleaner UI", "-status", "MV edge fix: 1 (Edge-only)", "-parts")
+            Run "Max Performance" ("-press", "Max Performance", "-set", "NetworkPath=2", "-status", "Faster motion splat (DX12, DP4A models) | on", "-status", "HUD T4: Cleaner UI", "-parts")
+            $env:XEFG_NETWORK_PORT_BACKEND = "dot"
+            Run "Max Performance, model 16" ("-press", "Max Performance", "-motion", "full", "-status", "Faster networks for the XMX model | on", "-status", "Size of the U-Net (DX12): 3/4 | on: ", "-parts")
+            Run "Quality after Max Performance" ("-press", "Max Performance", "-press", "Quality", "-status", "Faster networks for the XMX model | off", "-status", "Size of the U-Net (DX12): Whole",
+              "-status", "Sharper motion | on", "-parts")
+            Remove-Item env:XEFG_NETWORK_PORT_BACKEND
+            Run "Quality, and Undo" ("-press", "Quality", "-press", "Undo##Presets", "-set", "HudTierMode=5", "-save", "e2e\undone.bin", "-status", "Undo: ", "-better", "5.0,13.4,29.7")
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
@@ -2006,6 +2017,12 @@ jobs:
             Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-against", "e2e\alone.bin", "-atmost", "110", "2.0"))
             # A camera that turns: without the option these are at 19.3, 16.6 and 16.0
             Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "14.05,33.9,18.1"))
+            # The menu's three buttons, as on WARP. Whether the warp and the composition may run on this driver stays as it was, except with Default Settings
+            $any = "-set", "VulkanWarpAnyAmd=1", "-status", "Warp colors in composition (Vulkan) | on"
+            Run "Quality" ($any + ("-press", "Quality", "-turn", "0,-6", "-status", "Sharper motion | on", "-status", "Generated frames along the camera's turn (experimental) | on",
+              "-status", "Cleaner trails (experimental) | [on]", "-parts"))
+            Run "Max Performance" ($any + ("-press", "Max Performance", "-set", "NetworkPath=2", "-status", "Faster motion splat (Vulkan) | on (", "-parts"))
+            Run "Default Settings" ("-press", "Default Settings", "-status", "Skip unneeded waits (Vulkan) | on (", "-better", "4.9,13.4,28.9")
           }
           Part 2 {
             Run "As it comes" ("-better", "4.9,13.4,28.9")

@@ -3,6 +3,7 @@
 //
 // XeMFG-Standalone.ini, next to the standalone dll. Every value is clamped where it is read: the file is edited by hand.
 
+#include "../PerfOptions.h"
 #include "../ssgi/SsgiChoice.h"
 #include "../warp/WarpPolicy.h"
 
@@ -87,6 +88,79 @@ struct HostSettings
 	uint32_t menuKey = 0x2Du;   // Insert, as OptiScaler's
 	uint32_t latencyKey = 0u;   // starts the latency test, as the button in the menu does
 };
+
+// One of the menu's three buttons (src/PerfOptions.h) for these settings. Default Settings puts back everything that the menu has and leaves the keys.
+// The other two only touch what is about speed and quality, from the same values. The faster upscaler is all that Max Performance has here: Frayxel
+// would be faster still, but its frames are clearly worse
+inline HostSettings WithPreset(const HostSettings& now, xefg_perf::Preset preset) noexcept
+{
+	const HostSettings usual;
+	HostSettings s = now;
+	if (preset == xefg_perf::Preset::Default)
+	{
+		s = usual;
+		s.toggleKey = now.toggleKey;
+		s.menuKey = now.menuKey;
+		s.latencyKey = now.latencyKey;
+		s.notices = now.notices;
+		return s;
+	}
+	const bool quality = preset == xefg_perf::Preset::Quality;
+	s.scaler = quality ? usual.scaler : Scaler::Mako;
+	s.sceneData = quality || (now.warp && now.warpNear != 0 && now.sceneData); // Frame Warp's "What is nearer stays still" goes by the game's depth
+	s.findMovers = quality || usual.findMovers;
+	s.findInterface = quality || usual.findInterface;
+	s.mendEdges = quality || usual.mendEdges;
+	return s;
+}
+
+// How many of the settings are others, and how many of those wait for the game's next start
+inline xefg_perf::PresetCounts Differences(const HostSettings& a, const HostSettings& b) noexcept
+{
+	xefg_perf::PresetCounts n;
+	const auto one = [&n](bool other, bool atStart = false) {
+		n.changed += other ? 1u : 0u;
+		n.atStart += other && atStart ? 1u : 0u;
+	};
+	one(a.multiplier != b.multiplier);
+	one(a.targetFps != b.targetFps);
+	one(a.skipRepeats != b.skipRepeats);
+	one(a.notices != b.notices);
+	one(a.limitToDisplay != b.limitToDisplay);
+	one(a.leastFps != b.leastFps);
+	one(a.mendEdges != b.mendEdges);
+	one(a.madeBy != b.madeBy);
+	one(a.frayxelPairs != b.frayxelPairs);
+	one(a.copyAhead != b.copyAhead);
+	one(a.evenPictures != b.evenPictures);
+	one(a.easeOff != b.easeOff);
+	one(a.limitAtStart != b.limitAtStart);
+	one(a.lowLatency != b.lowLatency);
+	one(a.antiLagNotice != b.antiLagNotice);
+	one(a.measure != b.measure);
+	one(a.measureFile != b.measureFile);
+	one(a.upscale != b.upscale);
+	one(a.scaler != b.scaler);
+	one(a.sharpness != b.sharpness);
+	one(a.vsync != b.vsync);
+	one(a.sceneData != b.sceneData, true);
+	one(a.findInterface != b.findInterface);
+	one(a.findMovers != b.findMovers);
+	one(a.superResolution != b.superResolution);
+	one(a.dlssPreset != b.dlssPreset);
+	one(a.srSharpness != b.srSharpness);
+	one(a.srTrails != b.srTrails);
+	one(a.srSteady != b.srSteady);
+	one(a.light.Pack() != b.light.Pack());
+	one(a.sharperTextures != b.sharperTextures);
+	one(a.superMode != b.superMode);
+	one(a.gameTaa != b.gameTaa);
+	one(a.warp != b.warp);
+	one(a.warpStrength != b.warpStrength);
+	one(a.warpMost != b.warpMost);
+	one(a.warpNear != b.warpNear);
+	return n;
+}
 
 // When a key was pressed, from looks at it now and then. down: it is, at this look. since: it went down since the last one, which Windows says once.
 // A tap can be over before the next look, and a second one can follow while the first was only just seen. But a key that is held goes down again and

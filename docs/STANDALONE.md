@@ -66,6 +66,10 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   the desktop's resolution in the game then.
 - With `Upscale=1` a game that runs at a lower resolution than its window is scaled up, with FSR 1 or MAKO (`Scaler=1`).
 - `Multiplier=0` picks the number of frames by itself: as many as the display can show, fewer when the graphics card can't keep up.
+- Three buttons at the top of the menu's own tab set everything at once, in the mod's tab too: **Default Settings**, **Max Performance** and **Quality**.
+  A line below says how many settings changed and how many of them wait for the next start of the game, and **Undo** puts back what was there. They are
+  kept when the menu is closed. Your keys stay. Quality also turns on the game's own depth and motion, which hooks the game's drawing from the next start
+  on: if the game crashes while it starts, it starts without that the next time.
 - `Generator=1` (in the menu: **Made by**) has Frayxel make the frames instead of XeFG. It searches the two pictures for the motion and blends them along
   it, without a network, so it runs on every graphics card and needs no `libxess_fg.dll`. It searches once for all frames of a pair, and where the scene
   is cut it shows the nearer picture instead of a blend. Things that move in front of others have rougher edges than with XeFG, and `FindInterface` does

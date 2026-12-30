@@ -165,6 +165,18 @@ for key in all_keys:
         continue
     expected = 2 if key == "NetworkPath" else 1
     assert set_counts[key] == expected, f"Key {key} expected {expected} SetBool/SetInt in menu, got {set_counts[key]}"
+
+# 4. And the other way round: what the menu can write, Default Settings puts back. VulkanHooks is what keeps a Vulkan game with a bad driver starting
+not_reset = set(set_counts) - set(all_keys) - {"VulkanHooks"}
+assert not not_reset, f"Default Settings doesn't put back {sorted(not_reset)}"
+# 5. The buttons know where each setting is that they set, and Undo each one that is kept
+each = pc[pc.index("void EachOption(F&& f)"):]
+each = set(re.findall(r'\bf\("([^"]+)"', each[:each.index("\n\t}\n")]))
+table = Path("$root/src/PerfOptions.h").read_text()
+table = re.findall(r'^\t\{ "(\w+)", (?:nullptr|"XEFG_)', table[table.index("kSettings[] = {"):], re.M)
+assert len(table) >= 35 and not set(table) - each, f"Not in EachOption: {sorted(set(table) - each)}"
+ini_only = {k for k in all_keys if k.startswith(("Ssgi", "Ssr"))} | {"RayReconstruction", "OwnRr", "OpenRr", "NetworkPath", "HudTierModeVersion"}
+assert not set(all_keys) - each - ini_only, f"Undo doesn't know {sorted(set(all_keys) - each - ini_only)}"
 PY
 
 # Ensure v17r87 ParkedContext reuse drops on every exit path and logs overlay_exit at shutdown.
@@ -1074,7 +1086,7 @@ assert "summary.knownGameQ = State().knownGameQueue" in fin, "O1a: the host's wo
 ph_o1b = Path("$root/src/Plugin.h").read_text()
 pc_o1b = Path("$root/src/Plugin.cpp").read_text()
 assert "std::atomic_bool overlapPacing = false;" in ph_o1b and '"OverlapPacing", "RewrittenWarp"' in pc_o1b and "Plugin::options.overlapPacing = false;" in pc_o1b, "O1b: off by default, in kAllKeys and in Reset Defaults"
-assert "overlapPacing" not in Path("$root/src/PerfOptions.h").read_text(), "O1b: not a recommended setting before a test in a game"
+assert '{ "OverlapPacing", "XEFG_OVERLAP_PACING", 0, 0, 0, 0,' in Path("$root/src/PerfOptions.h").read_text(), "O1b: in none of the menu's three buttons before a test in a game"
 # P1 (cde463f): CalledFrom & 32-frame stack walk for PSO and RootSignature hooks
 ut_p1 = Path("$root/src/Util.h").read_text()
 cr_p1 = Path("$root/src/MfgPort/Cuda/cuda_route.cpp").read_text()
@@ -1458,12 +1470,9 @@ pos_w1d_disp = wm_cpp.find("xefg_optical_d3d12::OnDispatch(")
 pos_dp4a_disp = wm_cpp.find("xefg_dp4a_port::OnDispatch(")
 assert pos_w1d_disp > 0 and pos_dp4a_disp > pos_w1d_disp, "W1d: xefg_optical_d3d12::OnDispatch must run before xefg_dp4a_port::OnDispatch"
 
-# Default OFF and NOT in ApplyRecommended
+# Default OFF, and Default Settings leaves it off
 assert "opticalComposeD3d12 = false" in po_h or "opticalComposeD3d12{ false }" in po_h, "W1d: opticalComposeD3d12 must default to false"
-apply_rec_pos = po_h.find("constexpr void ApplyRecommended(")
-if apply_rec_pos >= 0:
-    apply_rec_end = po_h.find("}", apply_rec_pos)
-    assert "opticalComposeD3d12" not in po_h[apply_rec_pos:apply_rec_end], "W1d: opticalComposeD3d12 must NOT be in ApplyRecommended"
+assert '{ "OpticalComposeD3D12", "XEFG_OPTICAL_COMPOSE_D3D12", 0, 0, ' in po_h, "W1d: OpticalComposeD3D12 must be off in Default Settings"
 assert "OpticalComposeD3D12" in pl_cpp, "W1d: OpticalComposeD3D12 ini key missing in Plugin.cpp"
 assert "kMaxConstWords = 64u" in (root / "src/MfgPort/Wmma/MfgUNetChainRuntime.h").read_text(encoding="utf-8"), "W1d: ComputeRootState must hold 64 words for 51-word warp"
 
@@ -1533,11 +1542,9 @@ note_undone = dev_cpp[dev_cpp.find("void Device::NoteColumnSplatUndone("):][:700
 assert "columnSplatMapped_.store(false" in note_undone, "ColumnSplat: an undo must wait for a pair that goes by the motion map"
 assert re.search(r"if \(useMap\) \{\s*device_->NoteColumnSplatMapped\(\);", cl_txt), "ColumnSplat: only a commit with the motion map ends that wait"
 
-# 10.4 columnSplat is NOT in ApplyRecommended
+# 10.4 Default Settings leaves columnSplat off
 assert "columnSplat = false" in po_h, "ColumnSplat: columnSplat must default to false"
-apply_rec_pos = po_h.find("constexpr void ApplyRecommended(")
-apply_rec_end = po_h.find("}", apply_rec_pos)
-assert "columnSplat" not in po_h[apply_rec_pos:apply_rec_end], "ColumnSplat: columnSplat must NOT be in ApplyRecommended"
+assert '{ "ColumnSplat", "XEFG_COLUMN_SPLAT", 0, 0, ' in po_h, "ColumnSplat: ColumnSplat must be off in Default Settings"
 
 # 10.5 Both SHA-256 hashes match programs.tsv rows 7456 and 7463
 m4004 = re.search(r'kColumnSplat4004DxilSha256\s*=\s*"([0-9a-f]{64})"', vp_h)
@@ -1601,9 +1608,9 @@ assert "IsUsableForMeasure()" in col_pol_h and "IsUsableForMeasure()" in od_cpp,
 assert "st.columnSplatUsable" in fm_cs and "st.sharpMotionUsable" in fm_cs, "DX-D: FeatureMeasure must check columnSplatUsable/sharpMotionUsable"
 assert "SetForceDisableSharpForMeasure(" in fm_cs, "DX-D: FeatureMeasure must force-disable SharpMotion when measuring W1d/warp"
 
-# 11.6 INI keys, kAllKeys, Reset Defaults, and columnSplatD3d12 NOT in ApplyRecommended
+# 11.6 INI keys, kAllKeys, Default Settings, which leaves columnSplatD3d12 off
 assert "columnSplatD3d12 = false" in po_h, "DX-D: columnSplatD3d12 must default to false"
-assert "columnSplatD3d12" not in po_h[apply_rec_pos:apply_rec_end], "DX-D: columnSplatD3d12 must NOT be in ApplyRecommended"
+assert '{ "ColumnSplatD3D12", "XEFG_COLUMN_SPLAT_D3D12", 0, 0, ' in po_h, "DX-D: ColumnSplatD3D12 must be off in Default Settings"
 for key in ("ColumnSplatD3D12", "SharpMotion"):
     assert f'"{key}"' in pl_cpp, f"DX-D: {key} missing from Plugin.cpp"
 assert "Plugin::options.columnSplatD3d12 = false;" in pl_cpp and "Plugin::options.sharpMotion = false;" in pl_cpp, \
