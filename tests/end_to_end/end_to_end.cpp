@@ -564,6 +564,22 @@ int main(int argc, char** argv)
 				two += d > 1.5;
 			}
 			const double percent = 100.0 * double(two) / double(all.size());
+			const size_t each = size_t(W) * H, count_ = all.size() / each;
+			for (size_t f0 = 0; f0 < count_; ++f0)
+			{
+				int box[4] = { 1 << 30, 1 << 30, -1, -1 };
+				uint64_t n = 0u;
+				for (size_t p = 0; p < each; ++p)
+				{
+					double d = 0.0;
+					for (int c = 0; c < 3; ++c) d = (std::max)(d, std::abs(Level(all[f0 * each + p], c, eight) - Level(other[f0 * each + p], c, eight)) / level);
+					if (d <= 0.5) continue;
+					const int x = int(p % W), y = int(p / W);
+					++n;
+					box[0] = (std::min)(box[0], x), box[1] = (std::min)(box[1], y), box[2] = (std::max)(box[2], x), box[3] = (std::max)(box[3], y);
+				}
+				if (n) std::printf("  against, frame %zu of %zu: %llu pixels in %d,%d to %d,%d\n", f0 + 1u, count_, static_cast<unsigned long long>(n), box[0], box[1], box[2], box[3]);
+			}
 			std::printf("against %s: at most %.0f levels, %.3f %% of the pixels differ, %.4f %% by two or more\n", against.c_str(), most, 100.0 * double(different) / double(all.size()), percent);
 			if (atMostLevels >= 0.0 && (most > atMostLevels || percent > atMostPercent)) ok = false;
 		}
