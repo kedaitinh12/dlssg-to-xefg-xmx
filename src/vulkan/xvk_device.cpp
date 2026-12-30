@@ -2432,7 +2432,7 @@ void Device::InitDotSupportAndSelfTest(VkQueue selfTestQueue)
     in.selfTestState = VulkanDp4aPolicy::SelfTestState::NotRun;
 
     std::string primaryStorage, aliasStorage, waveStorage, llpcStorage;
-    in.llpcKernels = VulkanDp4aPolicy::UsesLlpcKernels(driverId_, ReadAsciiEnv(L"XEFG_DP4A_LLPC", llpcStorage)) && programs_.TakeLlpcDotTables();
+    in.llpcKernels = VulkanDp4aPolicy::UsesLlpcKernels(driverId_, in.minSubgroupSize, in.maxSubgroupSize, ReadAsciiEnv(L"XEFG_DP4A_LLPC", llpcStorage)) && programs_.TakeLlpcDotTables();
     llpcKernels_ = in.llpcKernels;
     in.primaryEnv = ReadAsciiEnv(L"XEFG_DOT_PORT", primaryStorage);
     in.aliasEnv = ReadAsciiEnv(L"DLSSG_TO_XEFG_DOT", aliasStorage);

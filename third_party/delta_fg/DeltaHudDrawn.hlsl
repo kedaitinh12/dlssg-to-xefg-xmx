@@ -172,11 +172,12 @@ void find(int2 tile, uint2 local, uint index)
         sum = 0u;
         count = 0u;
     }
-    [branch] if (opens) // its pixels start from nothing
+    // Its pixels start from nothing. By an atomic, as other threads add to them. Its pairs do too, but in the list only at the end and if there's
+    // some here, as the tiles around read them
+    [branch] if (opens)
     {
-        lists.Store((pairsAt(tile) + 1u + index) * 4u, 0u);
-        if (index == 0u)
-            lists.Store(pairsAt(tile) * 4u, hadPairs);
+        uint unused = 0u;
+        lists.InterlockedExchange((pairsAt(tile) + 1u + index) * 4u, 0u, unused);
     }
     AllMemoryBarrierWithGroupSync();
     const uint2 q = uint2(tile) * 16u + local * 2u;
@@ -321,7 +322,7 @@ void find(int2 tile, uint2 local, uint index)
             const int2 p = int2(q + uint2(i & 1u, i >> 1u));
             const uint at = pixelsAt(p);
             const uint shift = uint(p.x & 3) * 8u;
-            const uint own = (listed(at) >> shift) & 255u;
+            const uint own = opens ? 0u : (listed(at) >> shift) & 255u;
             uint now = own;
             [branch] if (mine[i] >= 0.0f && all_ >= 0.06f && max(mine[i], clear[i]) >= 0.5f * all_) // else it says nothing, as a plain part of the scene
             {
@@ -617,14 +618,18 @@ void find(int2 tile, uint2 local, uint index)
         if (isDrawn(sure))
             addCount(lists, drawnCountAt(turn), 1u); // a tile that isn't looked at has none
     }
-    uint pairs = hadPairs;
+    // Where there's none after all, what its pixels are is of no use, and would only speak against the tiles around
+    const bool none = opens && sure == 0u;
+    uint pairs = none ? listed(pairsAt(tile)) : hadPairs;
+    if (none)
+        clearOnes = 0u;
     [branch] if (had == 0u && sure != 0u && !opens) // it's kept while it isn't sure for a few pairs
     {
         [loop] for (uint i = 0u; i < 65u; ++i)
             lists.Store((pairsAt(tile) + i) * 4u, 0u);
         pairs &= HasRows;
     }
-    else if (each && seenAny != 0u)
+    else if (each && !none && seenAny != 0u)
         pairs = min((pairs & 255u) + 1u, 255u) | (pairs & ~255u);
     // It goes little by little where there's none anymore
     const uint held = (pairs / EdgeOne) & 7u;

@@ -86,11 +86,10 @@ void find(ivec2 tile)
     stills[gl_LocalInvocationIndex] = vec4(-1.0); clears[gl_LocalInvocationIndex] = vec4(0.0);
     if (gl_LocalInvocationIndex < 20u) covers[gl_LocalInvocationIndex] = 0u;
     if (gl_LocalInvocationIndex < 8u) nothing[gl_LocalInvocationIndex] = 0u;
-    [[branch]] if (opens) // its pixels start from nothing
-    {
-        lists[pairsAt(tile) + 1u + gl_LocalInvocationIndex] = 0u;
-        if (gl_LocalInvocationIndex == 0u) lists[pairsAt(tile)] &= Rows_;
-    }
+    // Its pixels start from nothing. By an atomic, as other threads add to them. Its pairs do too, but in the list only at the end and if there's
+    // some here, as the tiles around read them
+    [[branch]] if (opens) atomicExchange(lists[pairsAt(tile) + 1u + gl_LocalInvocationIndex], 0u);
+    const uint before = opens ? lists[pairsAt(tile)] & Rows_ : lists[pairsAt(tile)];
     memoryBarrierBuffer(); barrier();
     const uvec2 q = uvec2(tile) * 16u + gl_LocalInvocationID.xy * 2u;
     const vec2 middle = vec2(q) + 1.0;
@@ -167,14 +166,14 @@ void find(ivec2 tile)
     [[branch]] if (each)
     {
         const float around = float(sum) / (255.0 * float(max(count, 1u)));
-        const float rate = 1.0 / float(min((lists[pairsAt(tile)] & 255u) + 1u, 32u));
+        const float rate = 1.0 / float(min((before & 255u) + 1u, 32u));
         const float low = (lists[drawnAt(tile)] >> ((gl_LocalInvocationID.y >> 1u) * 4u + (gl_LocalInvocationID.x >> 1u)) * 2u & 2u) != 0u ? 1.0 : 0.9; // where no line was found, one has to be clearer
         const vec4 mine = stills[gl_LocalInvocationIndex], clear = clears[gl_LocalInvocationIndex];
         uint some = 0u, none = 0u, top = 0u, plain = 0u;
         [[unroll]] for (uint i = 0u; i < 4u; i++)
         {
             const float all = max(around, 0.5 * clear[i]);
-            const ivec2 p = ivec2(q + uvec2(i & 1u, i >> 1u)); const uint at = pixelsAt(p), shift = uint(p.x & 3) * 8u, own = lists[at] >> shift & 255u;
+            const ivec2 p = ivec2(q + uvec2(i & 1u, i >> 1u)); const uint at = pixelsAt(p), shift = uint(p.x & 3) * 8u, own = opens ? 0u : lists[at] >> shift & 255u;
             uint now = own;
             [[branch]] if (mine[i] >= 0.0 && all >= 0.06 && max(mine[i], clear[i]) >= 0.5 * all) // else it says nothing, as a plain part of the scene
             {
@@ -192,7 +191,7 @@ void find(ivec2 tile)
         if (none != 0u) atomicOr(nothing[gl_LocalInvocationID.y], none);
     }
     // What the compositions go by: of a tile whose pixels are known, and of any that is next to one with a lot of it, whose lines may have their rim here
-    const bool known = isDrawn(lists[drawnAt(tile)]) && (lists[pairsAt(tile)] & 255u) >= (AllAgo < 5u ? 1u : 2u), rows = known || scope;
+    const bool known = isDrawn(lists[drawnAt(tile)]) && (before & 255u) >= (AllAgo < 5u ? 1u : 2u), rows = known || scope;
     [[branch]] if (rows && gl_LocalInvocationIndex < 44u)
     {
         const int i = int(gl_LocalInvocationIndex);
@@ -227,7 +226,7 @@ void find(ivec2 tile)
     if (gl_LocalInvocationIndex != 0u) return;
     // Its squares with a piece of a line, by all the pairs that its pixels have been looked at: a thin one over grass is seen in few of them
     uint lined = 0u;
-    [[branch]] if (each && scope && (lists[pairsAt(tile)] & 255u) >= 2u)
+    [[branch]] if (each && scope && (before & 255u) >= 2u)
     {
         [[unroll]] for (uint i = 0u; i < 16u; i++)
         {
@@ -328,7 +327,7 @@ void find(ivec2 tile)
     [[branch]] if (sure != 0u)
     {
         uint all = (clearOnes & 1023u) / 4u, clear = (clearOnes >> 10u & 1023u) / 4u, firm = (clearOnes >> 20u) / 4u;
-        uint sharp = (lists[pairsAt(tile)] / Edge_ & 7u) + (edge ? 2u : 0u); // how lately there was a sharp edge, here or around
+        uint sharp = (before / Edge_ & 7u) + (edge ? 2u : 0u); // how lately there was a sharp edge, here or around
         [[unroll]] for (int i = 0; i < 9; i++) if (i != 4)
         {
             const uint n = lists[pairsAt(clamp(tile + ivec2(i % 3, i / 3) - 1, ivec2(0), last))];
@@ -337,7 +336,7 @@ void find(ivec2 tile)
         // The rims of a thin line are most of it, but not of a wide one, as an icon: that has some that hardly change at all, by which it's told, and
         // more so while little is known of it
         const float wide = aside ? 1.0 : LINEAR(40.0, 64.0, float(all)), slack = isDrawn(was) ? -0.04 : 0.0;
-        const float least = (lists[pairsAt(tile)] & 255u) < 10u ? 0.36 : 0.22 + 0.14 * LINEAR(110.0, 160.0, float(all));
+        const float least = (before & 255u) < 10u ? 0.36 : 0.22 + 0.14 * LINEAR(110.0, 160.0, float(all));
         const float line = float(clear) / float(max(all, 1u)), past = float(firm) / float(max(all, 1u)) - least;
         const bool may = all >= 3u && (wide < 0.5 || sharp > 4u); // a wide one without any sharp edge is a soft rim, whatever is seen through it
         const bool without = may && mix(line - 0.45, past, wide) >= slack; // a doubt
@@ -350,13 +349,16 @@ void find(ivec2 tile)
         if (!without && !(many && may && mix(line - 0.15, past, wide) >= slack)) sure -= sure & sure >> 1u & 0x55555555u;
         if (isDrawn(sure)) atomicAdd(lists[drawnCountAt(turn)], 1u); // a tile that isn't looked at has none
     }
-    uint pairs = lists[pairsAt(tile)];
+    // Where there's none after all, what its pixels are is of no use, and would only speak against the tiles around
+    const bool none = opens && sure == 0u;
+    uint pairs = none ? lists[pairsAt(tile)] : before;
+    if (none) clearOnes = 0u;
     [[branch]] if (was == 0u && sure != 0u && !opens) // it's kept while it isn't sure for a few pairs
     {
         for (uint i = 0u; i < 65u; i++) lists[pairsAt(tile) + i] = 0u;
         pairs &= Rows_;
     }
-    else if (each && looked_ != 0u) pairs = min((pairs & 255u) + 1u, 255u) | pairs & ~255u;
+    else if (each && !none && looked_ != 0u) pairs = min((pairs & 255u) + 1u, 255u) | pairs & ~255u;
     // It goes little by little where there's none anymore
     const uint held = pairs / Edge_ & 7u;
     pairs = pairs & 511u | (clearOnes & 1023u) / 4u * Some_ | (clearOnes >> 10u & 1023u) / 4u * Clear_ | min((clearOnes >> 20u) / 4u, 63u) << 26u | (edge ? min(held + 2u, 7u) : there != 0u ? held - min(held, 1u) : held) * Edge_;

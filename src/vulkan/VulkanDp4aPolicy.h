@@ -1392,9 +1392,12 @@ struct VulkanDotSupportInput
 };
 
 // AMD's own Vulkan driver, on Windows or AMDVLK, compiles with LLPC, which makes slow code of the kernels that ACO likes: an RX 6600 lost half of its
-// speed with them (dlssg-to-xefg 5ce0216, GPL-3.0). XEFG_DP4A_LLPC=0 or 1 says otherwise, to compare. driverId: VkDriverId
-inline constexpr bool UsesLlpcKernels(uint32_t driverId, std::optional<std::string_view> env) noexcept
+// speed with them (dlssg-to-xefg 5ce0216, GPL-3.0). XEFG_DP4A_LLPC=0 or 1 says otherwise, to compare. They are for waves of 32 only, which AMD's cards
+// before RDNA don't have, so there it's never them, whatever the variable says (Valarck's v25). driverId: VkDriverId. least, most: the card's waves
+inline constexpr bool UsesLlpcKernels(uint32_t driverId, uint32_t least, uint32_t most, std::optional<std::string_view> env) noexcept
 {
+	if (least > 32u || most < 32u)
+		return false;
 	if (env.has_value() && (*env == "0" || *env == "1"))
 		return *env == "1";
 	return driverId == 1u || driverId == 2u; // VK_DRIVER_ID_AMD_PROPRIETARY, VK_DRIVER_ID_AMD_OPEN_SOURCE

@@ -3037,8 +3037,8 @@
     },
     "DeltaHudDrawn": {
       "spv_file": "DeltaHudDrawn.spv",
-      "spv_sha256": "6c1193fe07608e461f86bb878f2828106e86ff3d54407b6c0c3526ddecd0f968",
-      "bytes": 93716,
+      "spv_sha256": "f08caf69a610179525db85e0e66679cfbd05545ffffde13c15d2c3a5fa6b1384",
+      "bytes": 94532,
       "push_constant_bytes": 192,
       "local_size": "8x8x1",
       "source": "build80/DeltaHudDrawn.comp",

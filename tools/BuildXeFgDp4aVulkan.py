@@ -150,10 +150,11 @@ LLPC_CONVS = {
 }
 LLPC_UNET = "o16w4P o16w4 o16w4O2 o16w4O2 o16w4B4P o16w4B2P o16w4B2P o16w4O2P o16w4P Fo16p4w4t32 o16p2w4 Fo16p4w4t16"
 # Unrolls their loops ahead of LLPC and takes the arrays apart, without what runs out of memory in -O. A game's profile in the driver that turns its
-# unrolling off (Red Dead Redemption 2's on RX 9000 does) finds nothing left to turn off
+# unrolling off (Red Dead Redemption 2's on RX 9000 does) finds nothing left to turn off. --merge-blocks right after: two of the later passes go from
+# block to block by recursion, and through the chain of them that an unrolled loop leaves they ran out of the 1 MB of stack that a program has on Windows
 LLPC_PASSES = """--target-env=vulkan1.3 --inline-entry-points-exhaustive --eliminate-dead-branches --merge-return
-    --inline-entry-points-exhaustive --ssa-rewrite --ccp --loop-unroll --eliminate-dead-branches --simplify-instructions
-    --scalar-replacement=0 --ssa-rewrite --ccp --simplify-instructions --eliminate-dead-code-aggressive
+    --inline-entry-points-exhaustive --ssa-rewrite --ccp --loop-unroll --eliminate-dead-branches --merge-blocks
+    --simplify-instructions --scalar-replacement=0 --ssa-rewrite --ccp --simplify-instructions --eliminate-dead-code-aggressive
     --redundancy-elimination --cfg-cleanup --eliminate-dead-code-aggressive""".split()
 
 

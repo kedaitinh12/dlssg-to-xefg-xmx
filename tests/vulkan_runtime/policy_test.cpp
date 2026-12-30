@@ -11935,9 +11935,10 @@ int main()
 			CHECK(ParseDp4aManifestJson(makeJson(acoVars, section), bad, err));
 			CHECK(bad.tables.valid && !bad.llpcTables.valid);
 		}
-		CHECK(UsesLlpcKernels(1u, std::nullopt) && UsesLlpcKernels(2u, std::nullopt)); // VK_DRIVER_ID_AMD_PROPRIETARY, _AMD_OPEN_SOURCE
-		CHECK(!UsesLlpcKernels(3u, std::nullopt) && !UsesLlpcKernels(4u, std::nullopt) && !UsesLlpcKernels(0u, std::nullopt)); // _MESA_RADV, _NVIDIA_PROPRIETARY
-		CHECK(!UsesLlpcKernels(1u, "0") && UsesLlpcKernels(3u, "1") && UsesLlpcKernels(1u, "on"));
+		CHECK(UsesLlpcKernels(1u, 32u, 64u, std::nullopt) && UsesLlpcKernels(2u, 32u, 64u, std::nullopt)); // VK_DRIVER_ID_AMD_PROPRIETARY, _AMD_OPEN_SOURCE
+		CHECK(!UsesLlpcKernels(3u, 32u, 64u, std::nullopt) && !UsesLlpcKernels(4u, 32u, 64u, std::nullopt) && !UsesLlpcKernels(0u, 32u, 64u, std::nullopt)); // _MESA_RADV, _NVIDIA_PROPRIETARY
+		CHECK(!UsesLlpcKernels(1u, 32u, 64u, "0") && UsesLlpcKernels(3u, 32u, 64u, "1") && UsesLlpcKernels(1u, 32u, 64u, "on"));
+		CHECK(!UsesLlpcKernels(1u, 64u, 64u, std::nullopt) && !UsesLlpcKernels(1u, 64u, 64u, "1") && UsesLlpcKernels(5u, 8u, 32u, "1")); // cards before RDNA have waves of 64 only
 		VulkanDotSupportInput amd{};
 		amd.hasDevice = amd.dot4x8SignedAccelerated = amd.subgroupSizeControl = amd.computeFullSubgroups = amd.requiredSubgroupComputeStage = amd.payloadReady = true;
 		amd.minSubgroupSize = 32u;
