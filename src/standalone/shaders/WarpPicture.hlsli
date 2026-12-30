@@ -57,6 +57,8 @@ float4 Real(float2 at, bool hidden)
     return 0.0;
 }
 
+bool Seen(float2 at) { return Inside(at) || Real(at, false).a > 0.5; }
+
 // Catmull-Rom in five bilinear samples, kept to what the four pixels around the place have
 float3 Sharp(float2 at)
 {
@@ -83,7 +85,14 @@ float4 Picture(float2 at)
     // stretched instead, more and more of it over a strip that is wide enough for nothing to be folded over. The strip never takes much more than
     // half of the picture: with a wider one the middle would be turned less the further the view turns
     const float2 room = s > 0.0 ? size - at : at, lacks = max(abs(s) - (s > 0.0 ? beyond.zw : beyond.xy), 0.0);
+    const float2 whole = s;
     s -= sign(s) * lacks * (1.0 - smoothstep(0.0, 1.0, room / clamp(lacks * 4.0, size * 0.12, size * 0.64)));
+    // `beyond` is what the pictures have all along an edge. A view that turns to the right shows what is higher and lower than the frame's right corners as
+    // well, and the pictures often have that, though not all along the frame. Where they do, it isn't stretched up or down, and likewise the other way
+    [branch] if (whole.y != s.y && Seen(at + float2(s.x, whole.y)))
+        s.y = whole.y;
+    [branch] if (whole.x != s.x && Seen(at + float2(whole.x, s.y)))
+        s.x = whole.x;
 
     // What is held stays, and isn't taken for what is behind it either
     s *= 1.0 - Held(at);
