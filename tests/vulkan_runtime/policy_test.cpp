@@ -554,6 +554,10 @@ int main()
 
 	// ---- the tensor-core route: its switches, its layer mask, when it replaces the layers, what its reasons mean
 	{
+		using VulkanPolicy::WithoutImplicitLayers;
+		CHECK(WithoutImplicitLayers(L"") == L"~implicit~" && WithoutImplicitLayers(L"  ") == L"~implicit~");
+		CHECK(WithoutImplicitLayers(L"VK_LAYER_one*") == L"VK_LAYER_one*,~implicit~");
+		CHECK(WithoutImplicitLayers(L"VK_LAYER_one*,~implicit~") == L"VK_LAYER_one*,~implicit~");
 		using VulkanPolicy::IsOffWord;
 		using VulkanPolicy::IsOnWord;
 
