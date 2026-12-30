@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [told, untold, bled]
+        scene: [passing, both, bothbled]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
@@ -63,22 +63,20 @@ jobs:
             Get-Content e2e\*.log | Where-Object { $_ -match "mv_edge_fix|ghost_clamp|ghost clamp|GhostClamp" } | Select-Object -First 4
             $global:LASTEXITCODE = 0
           }
-          $scene = "-set", "HudTierMode=5", "-disc", "0,0", "-pan", "40,0", "-before", "20"
-          if ("${{ matrix.scene }}" -eq "untold") { $scene += "-untold" }
-          if ("${{ matrix.scene }}" -eq "bled") { $scene += "-bled", "6" }
+          $scene = "-set", "HudTierMode=5"
+          if ("${{ matrix.scene }}" -eq "passing") { $scene += "-disc", "-40,0", "-pan", "0,0", "-before", "2" }
+          else { $scene += "-disc", "-24,6", "-pan", "20,4", "-before", "4" }
+          if ("${{ matrix.scene }}" -eq "bothbled") { $scene += "-bled", "6" }
           $sharp = "-set", "OpticalComposeD3D12=1", "-set", "SharpMotion=1", "-status", "Sharper motion | on"
           Run "plain" @()
-          Run "plain_edge1" ("-set", "MvEdgeFixMode=1")
-          Run "plain_edge2" ("-set", "MvEdgeFixMode=2")
           Run "sharp" $sharp
           Run "sharp_edge1" ($sharp + ("-set", "MvEdgeFixMode=1"))
-          Run "sharp_edge2" ($sharp + ("-set", "MvEdgeFixMode=2"))
-          Run "sharp_clamp" ($sharp + ("-set", "GhostClamp=1"))
+          Run "sharp_clamp" ($sharp + ("-set", "GhostClamp=1", "-set", "HudTierMode=4"))
+          Run "sharp_t4" ($sharp + ("-set", "HudTierMode=4"))
           Run "sharp_dp4a" ($sharp + ("-set", "NetworkPath=2"))
           Run "sharp_dp4a_fine" ($sharp + ("-set", "NetworkPath=2", "-set", "FineFlow=1"))
           Run "sharp4" ($sharp + ("-frames", "3"))
           Run "sharp4_edge1" ($sharp + ("-frames", "3", "-set", "MvEdgeFixMode=1"))
-          Run "sharp4_clamp" ($sharp + ("-frames", "3", "-set", "GhostClamp=1"))
       - uses: actions/upload-artifact@v6
         with:
           name: frames-${{ matrix.scene }}
