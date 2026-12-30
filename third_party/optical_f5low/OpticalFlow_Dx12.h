@@ -177,7 +177,7 @@ class OpticalFlowDx12
         bool useHistory = true;         // last frame's flow as a candidate
         int coarseCells = 9;            // how many of the coarser level's nearest cells are candidates (1..9: the 3x3)
         int smoothRadius = 4;           // the edge-aware smoothing of the result, in half-resolution pixels (0 = off)
-        float confidenceKnee = 0.004f;  // how much depth-weighted two-axis picture structure gives confidence
+        float confidenceKnee = 0.001f;  // how much depth-weighted two-axis picture structure gives confidence. Changed here, from 0.004
         bool depthMatching = true;      // with depth: the block match counts the window's samples on this pixel's surface
         bool globalCandidate = true;    // the last frame's whole-picture motion is a candidate everywhere
         bool inverseRefinement = false; // the sub-pixel steps use the current frame's gradients (found once, cheaper)

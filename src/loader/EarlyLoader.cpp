@@ -87,9 +87,7 @@ namespace
 		const auto decision = EarlyLoader::DecideSession(marker.pid, EarlyLoader::IsMarkerOwnerAlive(marker),
 			GetCurrentProcessId(), /*logAlreadyStarted=*/mainLogAlreadyOpen);
 		if (decision.truncateLog)
-		{
-			std::ofstream truncOnce(gUnifiedLogPath, std::ios::trunc);
-		}
+			log_dir::StartLog(gUnifiedLogPath);
 		std::ofstream file(gUnifiedLogPath, std::ios::app);
 		if (file)
 		{

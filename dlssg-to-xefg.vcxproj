@@ -120,6 +120,7 @@
     <ClCompile Include="src\XmxUploads.cpp" />
     <ClCompile Include="src\xmx\XmxPasses.cpp" />
     <ClCompile Include="src\Hdr16.cpp" />
+    <ClCompile Include="src\LensInputs.cpp" />
     <ClCompile Include="src\Timing\FeatureMeasure.cpp" />
     <ClCompile Include="src\Timing\GpuProfiler.cpp" />
     <ClCompile Include="src\VulkanPrograms.cpp" />
@@ -207,6 +208,7 @@
     <ClInclude Include="src\SharperEdge.h" />
     <ClInclude Include="src\FineFlow.h" />
     <ClInclude Include="src\Hdr16.h" />
+    <ClInclude Include="src\LensInputs.h" />
     <ClInclude Include="src\FgResetPolicy.h" />
     <ClInclude Include="src\AmdFlipMeterReg.h" />
     <ClInclude Include="src\AmdLinAlgUnlock.h" />
@@ -286,6 +288,7 @@
     <ClInclude Include="src\host\XeFgPatchTransaction.h" />
     <ClInclude Include="src\MfgPort\HalfInputs.h" />
     <ClInclude Include="src\MfgPort\HdrConvert.h" />
+    <ClInclude Include="src\MfgPort\Distort.h" />
     <ClInclude Include="src\MfgPort\SplatPaddedPolicy.h" />
     <ClInclude Include="src\MfgPort\XeFGFlowUp.h" />
     <ClInclude Include="src\MfgPort\XeFGSplatPadded.h" />

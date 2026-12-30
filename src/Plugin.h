@@ -155,9 +155,9 @@ namespace Plugin
 		std::atomic_bool gpuProfiler = false;
 		// Opt-in WMMA / CoopMat GPU batch timing benchmark log (OFF by default; 0% overhead when OFF).
 		std::atomic_bool wmmaGpuBench = false;
-		// NVIDIA's driver is asked to finish the optimization of the generator's shaders (DriverOptimize.h). Not in the menu: only the ini key
-		// DriverOptimizes turns it off
-		std::atomic_bool driverOptimizes = true;
+		// NVIDIA's driver is asked to finish the optimization of the generator's shaders (DriverOptimize.h). It then watches the game's shaders too,
+		// which may cost more than it gives, so only the ini key DriverOptimizes turns it on. Not in the menu
+		std::atomic_bool driverOptimizes = false;
 		// Opt-in per-real-frame TSV timing log written asynchronously on a BELOW_NORMAL thread (0% overhead when OFF).
 		std::atomic_bool frameTimingLog = false;
 		// Opt-in per-layer cooperative-matrix GPU timing in log (requires game restart; 0% overhead when off;

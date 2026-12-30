@@ -1624,8 +1624,7 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
     }
     if (firstByImage && hud_.byImage) {
         // What the game draws in its picture too, as the lines of a scope
-        Resource* newer = device_->CleanerUiImage(1u);
-        if (!share(use, {20u, 21u, 27u, 28u, 192u}) || !addImage(use, 4, newer, newer->imageFormat(), false) || !addLists(use, true) ||
+        if (!share(use, {20u, 21u, 27u, 28u, 192u}) || !addPictures(use) || !addLists(use, true) ||
             !finishByImage(passes.passes[passes.passCount++], kHudDrawn, tilesX, DeltaHudGroups(tilesY, 4u)))
             return false;
         // How far the interface that moves went: roughly, to a part of a pixel, and by the tiles around

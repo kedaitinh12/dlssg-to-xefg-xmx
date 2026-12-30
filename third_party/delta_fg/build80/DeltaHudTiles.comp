@@ -129,7 +129,7 @@ void main()
     [[branch]] if (manyDrawn())
     {
         uint where = isDrawn(lists[drawnAt(ivec2(gl_GlobalInvocationID.xy))]) ? 1u : 0u;
-        [[unroll]] for (int i = 0; i < 22; i++) if (any(lessThan(abs(found[i] - Drawn), vec4(0.05)))) where |= i < 2 ? 1u : 1u << i;
+        [[unroll]] for (int i = 0; i < 22; i++) if (any(lessThan(abs(found[i] - Drawn), vec4(0.05))) || any(greaterThan(found[i], vec4(0.5)))) where |= i < 2 ? 1u : 1u << i;
         // By the squares then: a line takes a small part of its tiles, and the composition with it costs more than the one without. In an array
         // of its own: one that is read by a number goes to memory, which for the other one would be for every tile, also without any of this
         vec2 at[22] = to;

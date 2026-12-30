@@ -484,11 +484,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
             firstFlow = min(firstFlow, way);
             lastFlow = max(lastFlow, way);
         }
-        const float2 begin = PIXEL2_F(here, 0u) + float2(source.zw);
-        const float2 end = PIXEL2_F(here, 3u) + float2(source.zw);
-        marks = (drawnAround(first.xy, last.xy) ? 1u : 0u) | (drawnAround(first.zw, last.zw) ? 2u : 0u) |
-            (drawnAround(firstFlow.xy, lastFlow.xy) ? 4u : 0u) | (drawnAround(firstFlow.zw, lastFlow.zw) ? 8u : 0u) |
-            (drawnAround(begin, end) ? 16u : 0u);
+        lines = coversOfFour(first.xy, last.xy) | (coversOfFour(first.zw, last.zw) << 8u) | (coversOfFour(firstFlow.xy, lastFlow.xy) << 16u) |
+            (coversOfFour(firstFlow.zw, lastFlow.zw) << 24u);
+        marks = coversOfFour(PIXEL2_F(here, 0u) + float2(source.zw), PIXEL2_F(here, 3u) + float2(source.zw)) << 8u;
     }
 #endif
 #endif
@@ -506,12 +504,25 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #elif defined(MADE)
         behindHas = has[i];
 #endif
+        const float3 xefg = BLEND(c, s[i], w[4][i]);
+#ifdef DRAWN
+        ofFour = i;
+#endif
 #ifdef SWAY
         const float3 shown = hudSway(quad, p + float2(source.zw), moved, op[i], hA[i], hB[i],
+            sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], weights, xefg);
+#elif defined(MARKS)
+        float3 shown = xefg;
+        [branch] if ((lines | marks) != 0u)
+            shown = hudBare(quad, moved, op[i], hA[i], hB[i], sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], weights, xefg);
 #else
-        const float3 shown = hudBare(quad, moved, op[i], hA[i], hB[i],
+        float3 shown = hudBare(quad, moved, op[i], hA[i], hB[i], sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], weights, xefg);
 #endif
-            sA[i], sB[i], mA[i], mB[i], oA[i], oB[i], weights, BLEND(c, s[i], w[4][i]));
+#ifdef DRAWN
+        const int2 pixel = int2(PIXEL2_U(q, i) + source.zw);
+        [branch] if (((marks >> i) & 0x4000000u) != 0u)
+            shown = drawnOver(shown, xefg, sA[i], sB[i], lineOf(pixel, (marks >> (8u + 2u * i)) & 3u), pixel, MOVE * v[i] / (1.0f - flowStep.w));
+#endif
         image[origin.xy + PIXEL2_U(q, i)] = float4(shown, 1.0f);
 #else
         image[origin.xy + PIXEL2_U(q, i)] = float4(BLEND(c, s[i], w[4][i]), 1.0f);

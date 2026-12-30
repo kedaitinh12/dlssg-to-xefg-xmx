@@ -19,9 +19,11 @@ struct Scene
 	bool told = false; // the motion vectors and the depth know of the panels
 	bool untold = false; // the motion vectors have the scene's where the disc is
 	bool names = false, colors = false, alpha = false, shadow = false, scope = false, icons = false;
+	bool tinted = false, sight = false, border = false; // with a mark of another color than in the picture without the interface; a see-through ring instead; with a soft dark rim
 	double turn[2] = {}; // radians in a frame around the camera's axes to the right and down
 	float light = 1.0f;  // on the whole scene
 	int look = 0;        // which scene it is, for a cut from one to another
+	double lens = 0.0;   // the picture is seen through a lens, but for the interface: more and more of it towards the corners
 	static constexpr double kFov = 1.0; // from the top to the bottom
 
 	using Axes = std::array<std::array<double, 3>, 3>; // to the right, down and ahead
@@ -52,6 +54,20 @@ struct Scene
 		Later(x, y, -1.0, by);
 		by[0] = x - by[0];
 		by[1] = y - by[1];
+	}
+
+	// How far from a place in the picture what is seen there is without the lens
+	void Lens(double x, double y, double* by) const
+	{
+		const double dx = x - W * 0.5, dy = y - H * 0.5, more = -lens * (dx * dx + dy * dy) / (H * H * 0.25);
+		by[0] = more * dx;
+		by[1] = more * dy;
+	}
+	void Seen(double x, double y, double t, float* rgb) const
+	{
+		double by[2];
+		Lens(x, y, by);
+		Color(x + by[0], y + by[1], t, rgb);
 	}
 
 	double Radius() const { return H / 6.0; }
@@ -112,7 +128,26 @@ struct Scene
 		const double dx = x - W * 0.5, dy = y - H * 0.5, r = std::hypot(dx, dy), all = H * 0.4;
 		if (icons)
 			return std::hypot(x - W * 0.35, y - H * 0.38) < 16.0 || (std::abs(x - W * 0.6) < 15.0 && std::abs(y - H * 0.3) < 15.0) || (std::abs(x - W * 0.55) < 35.0 && std::abs(y - H * 0.62) < 4.5);
+		if (sight) return std::abs(r - all * 0.5) < 5.0;
+		if (Chevron(x, y)) return true;
 		return scope && r < all + 1.5 && (r >= all - 1.5 || std::abs(dx) < 1.0 || std::abs(dy) < 1.0);
+	}
+	bool Chevron(double x, double y) const
+	{
+		const double down = y - H * 0.6;
+		return tinted && down >= 0.0 && down < 18.0 && std::abs(std::abs(x - W * 0.5) - down) < 3.0;
+	}
+	// Their color over the scene. shown: in the frame, and not in the picture without the interface
+	void Marks(double x, double y, float* rgb, bool shown) const
+	{
+		if (border)
+		{
+			const double all = H * 0.4, r = std::hypot(x - W * 0.5, y - H * 0.5), in = std::clamp(1.2 - std::abs(r / all - 1.15) / 0.15, 0.0, 1.0);
+			for (int i = 0; i < 3; ++i) rgb[i] *= static_cast<float>(1.0 - in * in * (3.0 - 2.0 * in));
+		}
+		if (!Scope(x, y)) return;
+		static constexpr float kThrough[3] = { 0.1f, 0.5f, 0.2f }, kRed[2][3] = { { 0.35f, 0.05f, 0.04f }, { 0.75f, 0.12f, 0.06f } };
+		for (int i = 0; i < 3; ++i) rgb[i] = sight ? rgb[i] + (kThrough[i] - rgb[i]) * 0.78f : Chevron(x, y) ? kRed[shown][i] : 0.03f;
 	}
 	// From where a pixel is to where it would be if the panel stood still. way: -1 for the translucent one, which goes the other way
 	void Slid(int& x, int& y, double t, double way = 1.0) const
@@ -177,8 +212,8 @@ inline std::vector<uint32_t> Picture(const Scene& s, double t, bool eight, bool 
 		for (int x = 0; x < s.W; ++x)
 		{
 			float c[3], ui[3];
-			s.Color(x + 0.5, y + 0.5, t, c);
-			if (s.Scope(x + 0.5, y + 0.5)) c[0] = c[1] = c[2] = 0.03f;
+			s.Seen(x + 0.5, y + 0.5, t, c);
+			s.Marks(x + 0.5, y + 0.5, c, withInterface);
 			const float a = withInterface ? s.Interface(x, y, t, ui) : 0.0f;
 			if (a > 0.0f)
 				for (int i = 0; i < 3; ++i) c[i] += (ui[i] - c[i]) * a;

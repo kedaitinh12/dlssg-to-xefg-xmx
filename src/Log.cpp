@@ -422,9 +422,7 @@ namespace
 			const auto decision = EarlyLoader::DecideSession(marker.pid, EarlyLoader::IsMarkerOwnerAlive(marker),
 				selfPid, appended);
 			if (decision.truncateLog)
-			{
-				std::ofstream truncOnce(logPath, std::ios::trunc);
-			}
+				log_dir::StartLog(logPath);
 			file.open(logPath, std::ios::app);
 			SetEnvironmentVariableW(L"XEFG_LOG_SESSION_OPEN", L"1");
 			const std::string previousUnclean = decision.reportPreviousUnclean ? marker.line : std::string();

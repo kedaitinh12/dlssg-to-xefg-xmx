@@ -9744,6 +9744,28 @@ int main()
 
 	// v17r124a: LogDirPolicy (ChooseLogDir, fallback trigger errors, long-path prefix, JSON escaping, OptiLogMirror log_dir)
 	{
+		// The log of the session before stays beside the new one, but for one of a start without a game's frames
+		{
+			namespace fs = std::filesystem;
+			const fs::path dir = fs::temp_directory_path() / "xefg_policy_test_log", log = dir / "mod.log", before = dir / "mod.previous.log";
+			fs::remove_all(dir);
+			fs::create_directories(dir);
+			const auto write = [&](size_t bytes, char of) { std::ofstream(log, std::ios::trunc) << std::string(bytes, of); };
+			const auto first = [](const fs::path& of) { return std::ifstream(of).get(); };
+			log_dir::StartLog(log);
+			CHECK(fs::exists(log) && fs::file_size(log) == 0u && !fs::exists(before));
+			write(20000u, 'a');
+			log_dir::StartLog(log);
+			CHECK(fs::file_size(log) == 0u && fs::exists(before) && fs::file_size(before) == 20000u && first(before) == 'a');
+			write(2000u, 'b');
+			log_dir::StartLog(log);
+			CHECK(fs::file_size(log) == 0u && first(before) == 'a');
+			write(30000u, 'c');
+			log_dir::StartLog(log);
+			CHECK(fs::file_size(before) == 30000u && first(before) == 'c');
+			fs::remove_all(dir);
+		}
+
 		using namespace log_dir;
 		CHECK(ChooseLogDir(/*primaryWritable=*/true, /*localAppDataOk=*/false) == Choice::Primary);
 		CHECK(ChooseLogDir(/*primaryWritable=*/true, /*localAppDataOk=*/true) == Choice::Primary);
@@ -11577,11 +11599,11 @@ int main()
 						CHECK(has(64u, VulkanDp4aPolicy::DescriptorType::StorageImage) && has(192u, VulkanDp4aPolicy::DescriptorType::Sampler));
 					CHECK(has(32u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i >= kSharpQuadsList && i != kHudMadeRaw)); // which only copies
 					// The compositions by the game's pictures without interface read both of them, and the one for an interface that moves how far it went
-					if (i == kQuadsBare || i == kQuadsReads || i == kQuadsReadsMade || i == kQuadsSway || i == kQuadsDrawn || i == kHudBare || i == kSwayFine || i == kQuadsMade || i == kHudBareMade)
+					if (i == kQuadsBare || i == kQuadsReads || i == kQuadsReadsMade || i == kQuadsSway || i == kQuadsDrawn || i == kHudBare || i == kHudDrawn || i == kSwayFine || i == kQuadsMade || i == kHudBareMade)
 						CHECK(has(3u, VulkanDp4aPolicy::DescriptorType::SampledImage) && has(4u, VulkanDp4aPolicy::DescriptorType::SampledImage));
-					// Without interface they're as the shown ones, and what the game draws in both is looked for in the newer one alone
-					CHECK((i != kQuadsMarks && i != kHudDrawn) || (!has(3u, VulkanDp4aPolicy::DescriptorType::SampledImage) &&
-						has(4u, VulkanDp4aPolicy::DescriptorType::SampledImage) == (i == kHudDrawn)));
+					// Without interface they're as the shown ones
+					CHECK(i != kQuadsMarks || (!has(3u, VulkanDp4aPolicy::DescriptorType::SampledImage) &&
+						!has(4u, VulkanDp4aPolicy::DescriptorType::SampledImage)));
 					CHECK(!IsBareShader(i) || has(13u, VulkanDp4aPolicy::DescriptorType::SampledImage) ==
 						(i == kQuadsSway || i == kSwayFine || i == kSwaySpread || i == kHudTilesBare));
 				}
@@ -11678,13 +11700,13 @@ int main()
 			CHECK(kHudListStart[0] == 64u && kHudListStart[1] == 0u && kHudListStart[2] == 1u && kHudListStart[3] == 0u);
 			CHECK(DeltaHudGroups(2560u, 16u) == 160u && DeltaHudGroups(1080u, 16u) == 68u);
 			CHECK(DeltaHudListsBytes(2560u, 1440u) >= 112u + (160u * 90u * 7u + 160u * 90u) * 4u);
-			CHECK(DeltaHudListsBytes(1920u, 1080u) % 4u == 0u && DeltaHudListsBytes(1920u, 1080u) < 1u << 20u);
+			CHECK(DeltaHudListsBytes(1920u, 1080u) % 4u == 0u && DeltaHudListsBytes(1920u, 1080u) < 1u << 22u);
 			CHECK(OpticalComposeOwnInterface(4u) && !OpticalComposeOwnInterface(0u) && !OpticalComposeOwnInterface(1u) && !OpticalComposeOwnInterface(6u));
 			// What is counted about the game's picture without interface, where DeltaHudLists.glsl has it: tileAt(ListsAll + 1, 2 * tilesOf().x)
 			CHECK(DeltaHudCountsAt(2560u, 1440u) == (28u + 160u * 90u * 8u + 2u * 160u) * 4u);
 			// And a word, three colors and six numbers for each tile (meanAt and throughAt there), the stamps of what is interface for sure,
 			// and for each tile what the game draws in both of its pictures, with two counts of them (drawnAt and drawnCountAt)
-			CHECK(DeltaHudListsBytes(2560u, 1440u) == DeltaHudCountsAt(2560u, 1440u) + (13u + 2u + 160u * 90u * 10u + 40u * 23u + 2u) * 4u);
+			CHECK(DeltaHudListsBytes(2560u, 1440u) == DeltaHudCountsAt(2560u, 1440u) + (13u + 2u + 160u * 90u * 93u + 40u * 23u + 11u) * 4u);
 			uint32_t bare = 0u, made = 0u, instead = 0u;
 			for (uint32_t i = 0u; i < kSharpHudShaders; ++i)
 			{

@@ -761,7 +761,7 @@ namespace
 		const uint32_t tx = (1920u + 15u) / 16u; // 120
 		const uint32_t ty = (1080u + 15u) / 16u; // 68
 		CHECK(HudCountsAt(tx, ty) == 112ull + (uint64_t(tx) * ty * 8ull + uint64_t(tx) * 2ull) * 4ull);
-		CHECK(HudListsBytes(tx, ty) == HudCountsAt(tx, ty) + (13ull + 2ull + uint64_t(tx) * ty * 10ull + 30ull * 17ull + 2ull) * 4ull); // squares of 4 x 4 tiles
+		CHECK(HudListsBytes(tx, ty) == HudCountsAt(tx, ty) + (13ull + 2ull + uint64_t(tx) * ty * 93ull + 30ull * 17ull + 11ull) * 4ull); // squares of 4 x 4 tiles
 		CHECK(HudListsBytes(tx, ty) == VulkanPolicy::DeltaHudListsBytes(1920u, 1080u) && HudCountsAt(tx, ty) == VulkanPolicy::DeltaHudCountsAt(1920u, 1080u));
 		CHECK(HudSmallBytes(tx, ty) == uint64_t(tx) * ty * 16ull); // 4 x 4 of a byte each
 		CHECK(HudSwayBytes(tx, ty) == uint64_t(tx) * ty * 8ull);
@@ -1213,6 +1213,27 @@ void TestHudBareWatchColors()
 		g.link.SetAlone(true);
 		g.Run(60u, 6000u, 5900u);
 		CHECK(!g.watch.Holds() && !g.watch.Known() && g.link.Now() == State::Asked);
+	}
+	{
+		// A film grain over the shown picture: the game's own is of use, but more differs than an interface does. It's in use all the same, and who
+		// learns the colors is told. With them it's as any other picture, and one that they were no better for leaves the game's own in use (v24)
+		Game g;
+		g.Run(60u, 6000u, 300u);
+		CHECK(g.watch.Use() && g.watch.Known() && !g.watch.Rough() && !g.link.Rough());
+		g.Run(24u, 6000u, 1500u);
+		CHECK(g.watch.Use() && !g.link.Rough()); // it may be a moment of the interface's
+		g.Run(24u, 6000u, 1500u);
+		CHECK(g.watch.Use() && g.watch.Known() && g.watch.Rough() && g.link.Rough() && g.link.Now() == State::Own);
+		g.link.Stopped(true);
+		CHECK(!g.link.Failed() && !g.link.Waits() && g.link.Now() == State::Own);
+		g.Run(100u, 6000u, 200u, 0, 0u, true);
+		CHECK(g.watch.Use() && g.watch.Matched() && !g.watch.Rough() && !g.link.Rough());
+		Game less;
+		less.Run(60u, 6000u, 300u);
+		less.Run(40u, 6000u, 1500u);
+		CHECK(less.link.Rough());
+		less.Run(20u, 6000u, 300u);
+		CHECK(!less.link.Rough());
 	}
 	{
 		// With the learnt colors a part of the scene goes along, which they are wrong about. That isn't fine, but it isn't left for good

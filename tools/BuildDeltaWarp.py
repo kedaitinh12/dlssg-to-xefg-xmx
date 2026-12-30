@@ -655,6 +655,9 @@ SHARP_HUD_NEWER_COMMIT = "ca63177"
 SHARP_HUD_NEWER = {"DeltaHudMask", "DeltaHudLayer"}
 # How far the interface went is of its build 121 (v23.1)
 SHARP_HUD_SWAY_COMMIT = "17c905b"
+# What the game draws in its picture without interface as well, as the lines of a scope, is found and taken out as in its build 123 (v24 beta 2)
+SHARP_HUD_DRAWN_COMMIT = "6bb4edb"
+SHARP_HUD_DRAWN = {"DeltaHudBare", "DeltaHudTilesBare", "DeltaHudDrawn", "DeltaQuadsDrawn", "DeltaQuadsMarks"}
 SHARP_HUD_OLDER = {"DeltaSharpQuadsHud", "DeltaSharpColumnsHud", "DeltaSharpFullHud", "DeltaQuadsHud", "DeltaQuadsLayer", "DeltaHudTiles"}
 
 
@@ -665,6 +668,7 @@ def _sharp_hud(name: str, source: str, array: str, bindings: list[int], defines:
         "source": f"build80/{source}.comp",
         "source_commit": SHARP_HUD_OLDER_COMMIT if name in SHARP_HUD_OLDER else
             SHARP_HUD_NEWER_COMMIT if name in SHARP_HUD_NEWER else
+            SHARP_HUD_DRAWN_COMMIT if name in SHARP_HUD_DRAWN else
             SHARP_HUD_SWAY_COMMIT if source == "DeltaHudSway" else SHARP_HUD_SOURCE_COMMIT,
         "defines": defines,
         "push_constant_bytes": 192,
@@ -717,7 +721,7 @@ SHARP_HUD_SHADERS += [
     _sharp_hud("DeltaQuadsSway", "DeltaCompositionQuads", "QuadCompositionSway", _QUADS + [3, 4, 13, 32], ["BARE", "SWAY", "LIST=MaskTiles"]),
     _sharp_hud("DeltaQuadsReads", "DeltaCompositionQuads", "QuadCompositionReads", _QUADS + [3, 4, 32], ["BARE", "READS", "LIST=ReadTiles"]),
     # What it draws in that one too, as the lines of a scope
-    _sharp_hud("DeltaHudDrawn", "DeltaHudDrawn", "HudDrawn", [4, 19, 20, 21, 27, 28, 32]),
+    _sharp_hud("DeltaHudDrawn", "DeltaHudDrawn", "HudDrawn", [3, 4, 19, 20, 21, 27, 28, 32]),
     _sharp_hud("DeltaQuadsDrawn", "DeltaCompositionQuads", "QuadCompositionDrawn", _QUADS + [3, 4, 32], ["BARE", "DRAWN", "LIST=DrawnTiles"]),
     _sharp_hud("DeltaQuadsMarks", "DeltaCompositionQuads", "QuadCompositionMarks", _QUADS + [32], ["BARE", "DRAWN", "MARKS", "LIST=MarkTiles"]),
 ]
