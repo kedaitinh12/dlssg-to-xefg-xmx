@@ -3046,6 +3046,7 @@
       "defines": [],
       "fma_no_contraction_count": 0,
       "bindings": [
+        3,
         4,
         20,
         21,
