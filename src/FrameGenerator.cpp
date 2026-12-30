@@ -4790,6 +4790,12 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		outputDesc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN;
 	context->directOutput = canWriteDirect;
 
+	const auto makeOutput = [&](uint32_t i) {
+		if (!context->outputs[i])
+			context->outputs[i] = CreateTexture(device.Get(), outputDesc, OutputState, L"dlssg-to-xefg output",
+				"XeFG output", context->sharedTexturesMode || useVulkanWmma);
+		return context->outputs[i] != nullptr;
+	};
 	if (!canWriteDirect)
 	{
 		outputDesc.Format = settings.format;
@@ -4797,15 +4803,9 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		// The game's output can live in a layout a committed UAV texture can't use
 		outputDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 
-		for (uint32_t i = 0; i < frameCount; i++)
-		{
-			if (!context->outputs[i])
-				context->outputs[i] = CreateTexture(device.Get(), outputDesc, OutputState, L"dlssg-to-xefg output",
-					"XeFG output", context->sharedTexturesMode || useVulkanWmma);
-
-			if (!context->outputs[i])
+		for (uint32_t i = VulkanPolicy::FirstOutputWaits(frameCount, frameIndex, useVulkanWmma, context->mfgDirectPair) ? 1u : 0u; i < frameCount; i++)
+			if (!makeOutput(i))
 				return InterpolateResult::Failed;
-		}
 	}
 
 	// Overlay substitution (v17r73): while in Tier 1 Native overlay, feed the captured backbuffer copy into XeFG's
@@ -5089,6 +5089,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			else
 			{
 				context->directOutput = false;
+				if (!makeOutput(0u))
+					return InterpolateResult::Failed;
 			}
 		}
 		else
