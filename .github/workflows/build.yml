@@ -2021,7 +2021,7 @@ jobs:
             $any = "-set", "VulkanWarpAnyAmd=1", "-status", "Warp colors in composition (Vulkan) | on"
             Run "Quality" ($any + ("-press", "Quality", "-turn", "0,-6", "-status", "Sharper motion | on", "-status", "Generated frames along the camera's turn (experimental) | on",
               "-status", "Cleaner trails (experimental) | [on]", "-parts", "-better", "7.3,28.1,10.2"))
-            Run "Max Performance" ($any + ("-press", "Max Performance", "-set", "NetworkPath=2", "-status", "Faster motion splat (Vulkan) | on (", "-parts", "-better", "4.1,8.1,29.4"))
+            Run "Max Performance" ($any + ("-press", "Max Performance", "-set", "NetworkPath=2", "-status", "Faster motion splat (Vulkan) | on (", "-parts", "-better", "4.6,8.0,35.6"))
             Run "Default Settings" ("-press", "Default Settings", "-status", "Skip unneeded waits (Vulkan) | on (", "-better", "4.9,13.4,28.9")
           }
           Part 2 {
