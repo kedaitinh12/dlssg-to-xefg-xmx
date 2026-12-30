@@ -16,7 +16,7 @@ def one(spv, gfx, noUnroll):
     return dict(ins=len(code), size=size[1] if size else '?', scratch=meta(r'\.scratch_memory_size'), v=meta(r'\.vgpr_count'), s=meta(r'\.sgpr_count'), wave=meta(r'\.wavefront_size'),
                 scr=n('scratch_'), dot=n('v_dot'), mma=n('v_wmma'), br=n('s_cbranch'), rel=n('v_movrel')), ''
 files = sorted(kern.glob('*.spv'))
-jobs = [(f, g, u) for f in files for g in (('10.3.2', '12.0.1') if not f.name.startswith('coop') else ('12.0.1',)) for u in (False, True)]
+jobs = [(f, g, u) for f in files for g in (('10.3.0', '11.0.0', '12.0.1') if not f.name.startswith('coop') else ('12.0.1',)) for u in (False, True)]
 print(one(*jobs[0]))
 if '--first' in sys.argv: sys.exit()
 with cf.ThreadPoolExecutor(os.cpu_count()) as ex: res = list(ex.map(lambda j: one(*j), jobs))
