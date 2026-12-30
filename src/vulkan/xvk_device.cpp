@@ -1764,7 +1764,7 @@ void SetCoopMatrixLayerTimestamps(ID3D12Device* device, CoopMatrixLayerTimestamp
 }
 bool WantsCoopMatrixTimes(ID3D12Device* device) noexcept
 {
-    const auto* own = Own<Device>(device);
+    auto* own = Own<Device>(device);
     return own && own->coopmat().WantsTimes();
 }
 void TookCoopMatrixTimes(ID3D12Device* device, const CoopMatrixLayerTimestamps& timestamps, const double (&seconds)[17]) noexcept
