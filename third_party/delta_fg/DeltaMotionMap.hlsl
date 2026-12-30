@@ -28,6 +28,7 @@ ByteAddressBuffer sd : register(t8);
 #endif
 Texture2D<float2> motion : register(t4);
 Texture2D<float> depth : register(t5);
+SamplerState s0 : register(s0); // clamps. A gather takes the four texels as they are, whatever it filters
 RWByteAddressBuffer map0 : register(u10);
 RWByteAddressBuffer map1 : register(u11);
 
@@ -155,14 +156,14 @@ void main(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID, ui
         [branch]
         if (min(min(m.x, m.y), min(m.z, m.w)) < 0x80000000u)
         {
-            float4 z[4];
-            [unroll]
-            for (int i = 0; i < 4; ++i)
-            {
-                [unroll]
-                for (int j = 0; j < 4; ++j)
-                    z[i][j] = depth.Load(int3(w0 + org + int2(j, i), 0));
-            }
+            // Four gathers instead of 16 reads. Each is asked for where its four texels meet, half a texel away from taking others. They come
+            // as below left, below right, right, and the one itself
+            uint2 dsz;
+            depth.GetDimensions(dsz.x, dsz.y);
+            const float2 meet = (float2(w0 + org) + 1.0f) / float2(dsz);
+            const float4 a = depth.GatherRed(s0, meet), b = depth.GatherRed(s0, meet, int2(2, 0));
+            const float4 c = depth.GatherRed(s0, meet, int2(0, 2)), d = depth.GatherRed(s0, meet, int2(2, 2));
+            const float4 z[4] = { float4(a.wz, b.wz), float4(a.xy, b.xy), float4(c.wz, d.wz), float4(c.xy, d.xy) };
             [unroll]
             for (int i = 0; i < 4; ++i)
             {
