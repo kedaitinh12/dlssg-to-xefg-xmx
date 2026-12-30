@@ -975,7 +975,7 @@ bool CommandList::EnsureHudImages(uint32_t w, uint32_t h, uint32_t pair, bool ca
         for (uint32_t i = 0; i < 2u && ok; ++i)
             ok = make(hud_.mades[i], 1u, DXGI_FORMAT_R32_UINT) && make(hud_.madeTiles[i], 16u, DXGI_FORMAT_R8G8_UNORM) &&
                  make(hud_.madeSmalls[i], 4u, DXGI_FORMAT_R8_UNORM);
-        if (ok) hud_.madeLists = MakeStorageBuffer(VulkanPolicy::DeltaHudListsBytes(w, h), /*indirect=*/true);
+        if (ok) hud_.madeLists = MakeStorageBuffer(VulkanPolicy::DeltaHudListsBytes(w, h, false), /*indirect=*/true);
         ok = hud_.madeLists != nullptr;
     }
     hud_.made = ok && canMake && !hud_.byImage && !hud_.nothing;

@@ -263,9 +263,9 @@ namespace OpticalD3d12Policy
 			(static_cast<uint64_t>(tilesX) * static_cast<uint64_t>(tilesY) * (VulkanPolicy::kHudLists + 1ull) + static_cast<uint64_t>(tilesX) * 2ull) * 4ull;
 	}
 
-	inline constexpr uint64_t HudListsBytes(uint32_t tilesX, uint32_t tilesY) noexcept
+	inline constexpr uint64_t HudListsBytes(uint32_t tilesX, uint32_t tilesY, bool drawn = true) noexcept
 	{
-		return HudCountsAt(tilesX, tilesY) + VulkanPolicy::DeltaHudBareBytes(tilesX, tilesY);
+		return HudCountsAt(tilesX, tilesY) + VulkanPolicy::DeltaHudBareBytes(tilesX, tilesY, drawn);
 	}
 
 	inline constexpr uint64_t HudMaskBytes(uint32_t outW, uint32_t outH) noexcept

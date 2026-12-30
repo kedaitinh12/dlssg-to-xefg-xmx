@@ -241,6 +241,17 @@ void main()
     if (gl_WorkGroupID.x == 0u && gl_WorkGroupID.y == 0u)
     {
         atomicAdd(lists[seen + 1u], 1u);
+        // In how many pairs it was that all of the tiles were looked at because of the new ones (DeltaHudDrawn.comp), none of them now: once in a
+        // while, and it goes on only if there were enough of them
+        uint ago = 255u;
+        if (follows)
+        {
+            const uint all_ = tilesOf().x * tilesOf().y, news = lists[drawnNewAt(1u - BarePair / 2u)];
+            ago = min(lists[drawnNewAt(2u)] + 1u, 255u);
+            if (ago > 16u && news * 1200u >= all_ && lists[drawnCountAt(1u - BarePair / 2u)] * 300u < all_) ago = 0u;
+            else if (ago == 1u && news * 200u < all_) ago = 5u;
+        }
+        lists[drawnNewAt(2u)] = ago;
         lists[drawnCountAt(BarePair / 2u)] = 0u; lists[drawnSeenAt(BarePair / 2u)] = 0u; lists[drawnStaysAt(BarePair / 2u)] = 0u; // DeltaHudDrawn.comp's, for this pair
         if (!follows) lists[drawnCountAt(1u - BarePair / 2u)] = 0u;
         lists[drawnNewAt(BarePair / 2u)] = 0u; lists[drawnClearAt(BarePair / 2u)] = 0u;

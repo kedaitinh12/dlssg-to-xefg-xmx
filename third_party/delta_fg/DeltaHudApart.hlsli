@@ -303,8 +303,8 @@ uint rowsAt(int2 pixel)
     return drawnCountAt(6u) + 67u * tilesInAll() + 16u * tileOf(pixel >> 4) + uint(pixel.y & 15);
 }
 
-// Then in how many tiles without any there was some to be seen, of the few that are looked at by turns: by the same turns. And at 2 the last
-// pair whose tiles were all looked at because of that (v24 beta 2, 6bb4edb)
+// Then in how many tiles without any there was some to be seen, of the few that are looked at by turns: by the same turns. And at 2 how
+// many pairs ago all of the tiles were looked at because of that, up to 255 (v24, a98f93a)
 uint drawnNewAt(uint which)
 {
     return drawnCountAt(6u) + 83u * tilesInAll() + which;

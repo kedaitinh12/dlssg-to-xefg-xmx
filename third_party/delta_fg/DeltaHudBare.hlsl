@@ -351,6 +351,20 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : 
     if (gid.x == 0u && gid.y == 0u)
     {
         addCount(listsWrite, since + 1u, 1u);
+        // How many pairs ago all of the tiles were looked at because of the new ones (DeltaHudDrawn.hlsl), none of them now: once in a while, and
+        // it goes on only if there were enough of them (v24, commit a98f93a)
+        uint ago = 255u;
+        if (follows)
+        {
+            const uint inAll = tilesInAll();
+            const uint news = listsWrite.Load(drawnNewAt(1u - bare.x / 2u) * 4u);
+            ago = min(listsWrite.Load(drawnNewAt(2u) * 4u) + 1u, 255u);
+            if (ago > 16u && news * 1200u >= inAll && listsWrite.Load(drawnCountAt(1u - bare.x / 2u) * 4u) * 300u < inAll)
+                ago = 0u;
+            else if (ago == 1u && news * 200u < inAll)
+                ago = 5u;
+        }
+        listsWrite.Store(drawnNewAt(2u) * 4u, ago);
         listsWrite.Store(BARE_TURN_AT * 4u, bare.x);
         const uint next = since + 4u + (2u - bare.x);
         const bool off = follows && !bareFits(next); // still the pair before's
