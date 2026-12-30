@@ -142,7 +142,7 @@ struct Scene
 	{
 		if (border)
 		{
-			const double all = H * 0.4, r = std::hypot(x - W * 0.5, y - H * 0.5), in = std::clamp((r - all) / (all * 0.2), 0.0, 1.0);
+			const double all = H * 0.4, r = std::hypot(x - W * 0.5, y - H * 0.5), in = std::clamp(1.2 - std::abs(r / all - 1.15) / 0.15, 0.0, 1.0);
 			for (int i = 0; i < 3; ++i) rgb[i] *= static_cast<float>(1.0 - in * in * (3.0 - 2.0 * in));
 		}
 		if (!Scope(x, y)) return;

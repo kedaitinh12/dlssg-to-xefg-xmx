@@ -23,4 +23,9 @@ for v in sys.argv[1].split('+'):
     elif v == 'nosoft': sub(F, ('    [branch] if (soft != 0u)\n', '    soft = 0u;\n    [branch] if (soft != 0u)\n'))
     elif v == 'each': sub(F, ('const bool each = had != 0u;', 'const bool each = scope ? had != 0u : isDrawn(had);'))
     elif v == 'tiles': sub('DeltaHudTiles.hlsl', (' || any(had > 0.5f))', ')'))
+    elif v.startswith('mine'):
+        hi, lo = {'mine': ('0.45f', '0.25f'), 'mine2': ('0.3f', '0.15f'), 'mine3': ('0.7f', '0.4f')}[v]
+        sub(B, ('static float unsure = 0.0f;', 'static float clearly = 1.0f; // of what XeFG counts, how much is of the warps that found none\nstatic float unsure = 0.0f;'),
+            ('most(max(lo - made, made - hi)) / (most(hi - lo) + 0.06f)));', 'most(max(lo - made, made - hi)) / (most(hi - lo) + 0.06f)) * BARE_LINEAR(%s, %s, clearly));' % (hi, lo)),
+            ('    const float counted = dot(share, clean);\n', '    const float counted = dot(share, clean);\n    clearly = counted;\n'))
     else: sys.exit(v)
