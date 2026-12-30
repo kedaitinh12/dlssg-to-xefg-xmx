@@ -2076,6 +2076,13 @@ jobs:
             Run "DP4A Performance, the usual kernels" ($performance + ("-set", "FastNetworks=0", "-save", "e2e\usual.bin", "-better", "5.0,13.4,36.0"))
             Run "Faster networks" ($performance + ("-set", "FastNetworks=1", "-settle", "600", "-status", "Faster networks (Vulkan, RDNA 2) | on, same image, fewer products in the U-Net",
               "-against", "e2e\usual.bin", "-atmost", "0", "0"))
+            # The kernels for AMD's own driver make the same bytes. The log says that they are the ones that ran
+            $env:XEFG_DP4A_LLPC = "1"
+            Run "The kernels for AMD's own driver" ($performance + ("-set", "FastNetworks=1", "-against", "e2e\usual.bin", "-atmost", "0", "0"))
+            Remove-Item env:XEFG_DP4A_LLPC
+            foreach ($said in '"kernels":"llpc"', 'amd_driver_has_its_own') {
+              if (-not (Select-String -Quiet -SimpleMatch $said (Get-ChildItem e2e\*.log))) { $failed += "The kernels for AMD's own driver aren't the ones that ran: no $said" }
+            }
             $env:XEFG_FAST_NETWORKS_TEST = "2"
             Run "Faster networks, one of which writes something else" ($performance + ("-set", "FastNetworks=1", "-settle", "300", "-status", "Faster networks (Vulkan, RDNA 2) | off: pipeline_failed",
               "-against", "e2e\usual.bin", "-atmost", "0", "0"))

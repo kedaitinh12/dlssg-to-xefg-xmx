@@ -2809,6 +2809,7 @@ bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t mo
     fnIn.waveSize = waveSize;
     fnIn.hasFastPayload = dev->programs().FastDotTables().valid;
     fnIn.pipelineFailed = dev->IsFastNetworksPipelineFailed();
+    fnIn.llpcKernels = dev->HasLlpcKernels();
     const auto fnDec = VulkanDp4aPolicy::ResolveFastNetworksGate(fnIn);
     const bool useFast = fnDec.enabled && !dev->IsFastNetworksSuspended();
     dev->RecordFastNetworksState(fnDec.enabled, fnDec.reason);

@@ -136,7 +136,9 @@ The Vulkan DP4A Performance shader sources in `src/MfgPort/Dp4aShaders/src/` (`P
 `PortUNetConvDot.comp`, `PortUNetUp.comp`, `PortCoarse.hlsl`, `PortRefine.hlsl`, and `PortUNetUp.hlsl`) are
 copied verbatim from upstream [dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg) (GNU General Public
 License v3, archive `dlssg-to-xefg-master (12).zip`, SHA-256
-`542e344197cfde79341b2ec11766135297eff698ece52352221cbecbeed92724`).
+`542e344197cfde79341b2ec11766135297eff698ece52352221cbecbeed92724`). `PortConvDot.comp` is the one of commit `5ce0216`, and
+`PortUNetConvDot.comp` has that commit's changes: the kernels for AMD's own Vulkan driver (`LLPC`), whose shapes and passes of spirv-opt
+(`LLPC_CONVS`, `LLPC_UNET` and `LLPC_PASSES` in `tools/BuildXeFgDp4aVulkan.py`) are from its `build.py`.
 
 ### Lowered inputs and video memory (dlssg-to-xefg, Build 30)
 - `xefg_splat_policy::JitterInCells` in `src/MfgPort/SplatPaddedPolicy.h` (the camera's jitter goes with the size of the depth) and

@@ -2426,7 +2426,9 @@ void Device::InitDotSupportAndSelfTest(VkQueue selfTestQueue)
     in.payloadReady = programs_.Dp4aPayloadReady() && programs_.DotTables().valid;
     in.selfTestState = VulkanDp4aPolicy::SelfTestState::NotRun;
 
-    std::string primaryStorage, aliasStorage, waveStorage;
+    std::string primaryStorage, aliasStorage, waveStorage, llpcStorage;
+    in.llpcKernels = VulkanDp4aPolicy::UsesLlpcKernels(driverId_, ReadAsciiEnv(L"XEFG_DP4A_LLPC", llpcStorage)) && programs_.TakeLlpcDotTables();
+    llpcKernels_ = in.llpcKernels;
     in.primaryEnv = ReadAsciiEnv(L"XEFG_DOT_PORT", primaryStorage);
     in.aliasEnv = ReadAsciiEnv(L"DLSSG_TO_XEFG_DOT", aliasStorage);
     in.waveEnv = ReadAsciiEnv(L"DLSSG_TO_XEFG_DOT_WAVE", waveStorage);
@@ -2442,7 +2444,11 @@ void Device::InitDotSupportAndSelfTest(VkQueue selfTestQueue)
 
     const uint32_t waveSize = dotBaseDecision_.waveSize;
     const size_t waveIdx = (waveSize == 64u) ? 1u : 0u;
-    const char* convVariant = VulkanDp4aPolicy::In64SmallTest::VariantNameForWave(waveSize);
+    // Of LLPC's the one for the size above, as it makes 16 output channels in a group like the usual one that the test is laid out for
+    const auto& llpcConv = programs_.DotTables().conv[0][3][1];
+    const bool llpc = in.llpcKernels && waveSize == 32u && llpcConv.OC == 16u;
+    const char* convVariant = llpc ? llpcConv.variant.c_str() : VulkanDp4aPolicy::In64SmallTest::VariantNameForWave(waveSize);
+    Log("vk_dot_kernel \"kernels\":\"%s\",\"driver\":%u,\"wave\":%u", in.llpcKernels ? "llpc" : "usual", driverId_, waveSize);
     const std::string& unetVariant = programs_.DotTables()
         .unet[waveIdx][VulkanDp4aPolicy::UNetL10SmallTest::kSizeClass][VulkanDp4aPolicy::UNetL10SmallTest::kLayerIndex].variant;
     std::vector<uint32_t> convSpv, unetSpv;

@@ -139,6 +139,50 @@ ACO_PRODUCTS = (
 ACO_PRODUCT_ROWS = ("AcoProductsRows11", 11, 128, 2, LOOP)
 
 
+# AMD's own Vulkan driver (Windows, AMDVLK), whose compiler is LLPC: the same two shaders with -DLLPC=1, in the shapes that upstream measured on an
+# RX 9070 XT, all for subgroups of 32 and nearly the same at every size (dlssg-to-xefg 5ce0216, GPL-3.0). OC/PX/WAVES/KSPLIT,
+# u: the loop over the taps written out, f: the activations not kept from moving
+LLPC_CONVS = {
+    "In224": ("16/1/6/3",) * 3,
+    "Stride2In112": ("8/1/3/3",) * 3,
+    "In64": ("8/1/2/1", "16/1/2/1uf", "16/1/2/1uf"),
+    "Stride2In32": ("8/1/2/1",) * 3,
+}
+LLPC_UNET = "o16w4P o16w4 o16w4O2 o16w4O2 o16w4B4P o16w4B2P o16w4B2P o16w4O2P o16w4P Fo16p4w4t32 o16p2w4 Fo16p4w4t16"
+# Unrolls their loops ahead of LLPC and takes the arrays apart, without what runs out of memory in -O. A game's profile in the driver that turns its
+# unrolling off (Red Dead Redemption 2's on RX 9000 does) finds nothing left to turn off
+LLPC_PASSES = """--target-env=vulkan1.3 --inline-entry-points-exhaustive --eliminate-dead-branches --merge-return
+    --inline-entry-points-exhaustive --ssa-rewrite --ccp --loop-unroll --eliminate-dead-branches --simplify-instructions
+    --scalar-replacement=0 --ssa-rewrite --ccp --simplify-instructions --eliminate-dead-code-aggressive
+    --redundancy-elimination --cfg-cleanup --eliminate-dead-code-aggressive""".split()
+
+
+def llpc_variants() -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    """What to compile for AMD's own driver, and its table's rows by size. The whole network, unlike the fast table's."""
+    jobs: dict[str, dict[str, object]] = {}
+    sizes = []
+    for size_idx, size_name in enumerate(PORT_SIZES):
+        conv, unet = [], []
+        for layer, configs in LLPC_CONVS.items():
+            numbers, flags = re.fullmatch(r"([\d/]+)(\w*)", configs[size_idx]).groups()
+            oc, px, waves, ksplit = map(int, numbers.split("/"))
+            cin, cout, stride = DOT_LAYERS[layer]
+            defines = [f"-D{k}={v}" for k, v in (("CIN", cin), ("COUT", cout), ("STRIDE", stride), ("LANES", 32), ("OC", oc), ("PX", px),
+                                                 ("WAVES", waves), ("KSPLIT", ksplit), ("LLPC", 1))]
+            defines += ["-DUNROLL_TAPS=1"] * ("u" in flags) + ["-DPIN=0"] * ("f" in flags)
+            name = f"Llpc{layer}_{configs[size_idx].replace('/', '_')}"
+            jobs[name] = {"name": name, "source": "PortConvDot.comp", "defines": defines, "lanes": 32, "root_signature": CONV_DOT_RS}
+            conv.append({"variant": name, "layer_name": layer, "OC": oc, "PX": px, "LANES": 32, "WAVES": waves, "KSPLIT": ksplit})
+        for layer_idx, config in enumerate(LLPC_UNET.split()):
+            d, meta = unet_dot_pick(layer_idx, config, 32)
+            name = f"LlpcUNet{layer_idx}_{config}"
+            jobs[name] = {"name": name, "source": "PortUNetConvDot.comp", "defines": [f"-D{k}={v}" for k, v in d.items()] + ["-DLLPC=1"],
+                          "lanes": 32, "root_signature": unet_rs(d)}
+            unet.append({"variant": name, "layer": layer_idx, **meta})
+        sizes.append({"size": size_name, "conv": conv, "unet": unet})
+    return list(jobs.values()), sizes
+
+
 def aco_conv_source(text: str, channels: int, channels_first: bool) -> str:
     """PortConvDot.comp with what leaves ACO more room. The results stay the same."""
     def once(old: str, new: str) -> None:
@@ -559,7 +603,28 @@ def build_all(args: argparse.Namespace) -> None:
                 "rs_file": rs_file,
             }
             variant_to_spv[name] = {"file": f"{name}.spv", "rs_file": rs_file, "lanes": 32, "aliased": False}
-        # 1d. The templates of the layers with fewer products
+        # 1d. The whole network for AMD's own driver
+        llpc_jobs, llpc_sizes = llpc_variants()
+        for job in llpc_jobs:
+            name = str(job["name"])
+            spv_out = out_dir / f"{name}.spv"
+            run_cmd([args.glslang, "-V", "--quiet", "--target-env", "vulkan1.3", "-g0", f"-I{src_dir}", *job["defines"],
+                     "-o", str(spv_out), str(src_dir / str(job["source"]))], f"glslang {name}")
+            run_cmd([args.spirv_opt, *LLPC_PASSES, str(spv_out), "-o", str(spv_out)], f"spirv-opt {name}")
+            run_cmd([args.spirv_val, "--target-env", "vulkan1.3", str(spv_out)], f"spirv-val {name}")
+            data = spv_out.read_bytes()
+            validate_spirv_bytes(data, name)
+            rs_file = ensure_rs(str(job["root_signature"]))
+            spv_files[f"{name}.spv"] = {
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "lanes": 32,
+                "source": job["source"],
+                "optimized": True,
+                "rs_file": rs_file,
+            }
+            variant_to_spv[name] = {"file": f"{name}.spv", "rs_file": rs_file, "lanes": 32, "aliased": False}
+        # 1e. The templates of the layers with fewer products
         product_layers = []
         for name, layer, threads, tall, loop in (*ACO_PRODUCTS, ACO_PRODUCT_ROWS):
             shape = product_shape(layer, threads, tall)
@@ -637,6 +702,7 @@ def build_all(args: argparse.Namespace) -> None:
         "conv_table": spec["conv_table"],
         "unet_table": spec["unet_table"],
         "fast_table": fast_table,
+        "llpc_table": {"lanes": 32, "sizes": llpc_sizes},
         "non_conv": non_conv_manifest,
     }
     manifest_path = out_dir / "dp4a_manifest.json"

@@ -11882,6 +11882,53 @@ int main()
 		Dp4aManifest mBadFast{};
 		CHECK(ParseDp4aManifestJson(makeJson(fastVars, badSec), mBadFast, err));
 		CHECK(mBadFast.tables.valid && !mBadFast.fastTables.valid);
+
+		// The kernels for AMD's own driver: the whole network at every size or nothing
+		{ auto g = base; g.llpcKernels = true; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "amd_driver_has_its_own"); }
+		const auto withLlpc = [&](int layers, const char* variant = "AcoDeep", int lanes = 32) {
+			std::string s = ",\"llpc_table\":{\"lanes\":32,\"sizes\":[";
+			for (int size = 0; size < 3; ++size)
+			{
+				s += std::string(size ? "," : "") + "{\"conv\":[";
+				for (const char* layer : { "Stride2In112", "In224", "Stride2In32", "In64" })
+					s += std::string(s.back() == '[' ? "" : ",") + "{\"variant\":\"AcoCoarse\",\"layer_name\":\"" + layer +
+						"\",\"OC\":16,\"PX\":1,\"LANES\":" + std::to_string(lanes) + ",\"WAVES\":" + std::to_string(size + 2) + ",\"KSPLIT\":1}";
+				s += "],\"unet\":[";
+				for (int layer = 0; layer < layers; ++layer)
+					s += std::string(layer ? "," : "") + "{\"variant\":\"" + variant + "\",\"layer\":" + std::to_string(layer) +
+						",\"OC\":16,\"PX\":2,\"LANES\":32,\"WAVES\":4,\"OSPLIT\":1,\"BSPLIT\":1,\"TW\":0,\"patch\":true,\"fused\":false}";
+				s += "]}";
+			}
+			return s + "]}";
+		};
+		Dp4aManifest mLlpc{};
+		CHECK(ParseDp4aManifestJson(makeJson(acoVars, fastSec + withLlpc(12)), mLlpc, err));
+		CHECK(mLlpc.tables.valid && mLlpc.fastTables.valid && mLlpc.llpcTables.valid && !mFast.llpcTables.valid);
+		for (size_t s = 0u; s < 3u; ++s)
+		{
+			CHECK(mLlpc.llpcTables.conv[0][3][s].variant == "AcoCoarse" && mLlpc.llpcTables.conv[0][3][s].WAVES == s + 2u && mLlpc.llpcTables.unet[0][s][11].variant == "AcoDeep");
+			CHECK(mLlpc.tables.conv[0][3][s].variant == "BaseV" && mLlpc.tables.unet[0][s][11].variant == "BaseV");
+		}
+		for (const std::string& section : { withLlpc(11), withLlpc(12, "AcoNone"), withLlpc(12, "AcoDeep", 64), std::string(",\"llpc_table\":3") })
+		{
+			Dp4aManifest bad{};
+			CHECK(ParseDp4aManifestJson(makeJson(acoVars, section), bad, err));
+			CHECK(bad.tables.valid && !bad.llpcTables.valid);
+		}
+		CHECK(UsesLlpcKernels(1u, std::nullopt) && UsesLlpcKernels(2u, std::nullopt)); // VK_DRIVER_ID_AMD_PROPRIETARY, _AMD_OPEN_SOURCE
+		CHECK(!UsesLlpcKernels(3u, std::nullopt) && !UsesLlpcKernels(4u, std::nullopt) && !UsesLlpcKernels(0u, std::nullopt)); // _MESA_RADV, _NVIDIA_PROPRIETARY
+		CHECK(!UsesLlpcKernels(1u, "0") && UsesLlpcKernels(3u, "1") && UsesLlpcKernels(1u, "on"));
+		VulkanDotSupportInput amd{};
+		amd.hasDevice = amd.dot4x8SignedAccelerated = amd.subgroupSizeControl = amd.computeFullSubgroups = amd.requiredSubgroupComputeStage = amd.payloadReady = true;
+		amd.minSubgroupSize = 32u;
+		amd.maxSubgroupSize = 64u;
+		amd.vendorId = xefg_dp4a_perf::kVendorAmd;
+		amd.amdArch = VulkanPolicy::AmdArch::Rdna4;
+		CHECK(ResolveVulkanDotSupport(amd).waveSize == 64u);
+		amd.llpcKernels = true;
+		CHECK(ResolveVulkanDotSupport(amd).waveSize == 32u);
+		amd.waveEnv = "64";
+		CHECK(ResolveVulkanDotSupport(amd).waveSize == 32u);
 	}
 
 
