@@ -896,7 +896,7 @@ bool OpenRr(Direct3D& gpu, bool set)
 		RunEven(gpu, 0u, 0.14, create, evaluate, release, true); // it was 0.18, by the same sums in Python, when only a quarter less light counted
 	}
 	for (int i = 0; i < 80 && seen.gone != seen.made; ++i) Sleep(100);
-	const uint32_t made = gEven ? 8u : 4u;
+	const uint32_t made = gEven ? 9u : 4u; // one for each scene
 	Expect(seen.made == made && seen.gone == made, "what the game let go isn't ended");
 	return true;
 }
