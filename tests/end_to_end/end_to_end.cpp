@@ -197,6 +197,7 @@ int main(int argc, char** argv)
 		else if (a == "-told") scene.told = true;
 		else if (a == "-cuts") cuts = true;
 		else if (a == "-untold") scene.untold = true;
+		else if (a == "-bled") scene.bled = std::atof(next());
 		else if (a == "-settle") settle = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-before") before = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-save") save = next();
@@ -311,7 +312,8 @@ int main(int argc, char** argv)
 			{
 				const size_t i = size_t(y) * mW + x;
 				const double px = (x + 0.5) * W / mW, py = (y + 0.5) * H / mH;
-				const bool own = scene.InDisc(px, py, t) && !scene.untold;
+				const bool own = scene.InDisc(px, py, t) && !scene.untold &&
+					std::hypot(px - scene.W * 0.82 - scene.disc[0] * t, py - scene.H * 0.42 - scene.disc[1] * t) < scene.Radius() - scene.bled;
 				double by[2];
 				scene.Motion(px, py, by);
 				if (const int part = scene.told ? scene.Part(static_cast<int>(px), static_cast<int>(py), t) : 0; part == 1 || part == 2)

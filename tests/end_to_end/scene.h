@@ -17,6 +17,7 @@ struct Scene
 	double pan[2] = { 12.0, 4.0 }, disc[2] = { -16.0, 4.0 };
 	double slide[2] = { 0.0, 0.0 }; // how far the two panels go with each frame of the game's, for twelve of them, and then back again
 	bool told = false; // the motion vectors and the depth know of the panels
+	double bled = 0.0; // so many pixels inside the disc's edge have the scene's motion vectors
 	bool untold = false; // the motion vectors have the scene's where the disc is
 	bool names = false, colors = false, alpha = false, shadow = false, scope = false, icons = false;
 	double turn[2] = {}; // radians in a frame around the camera's axes to the right and down
