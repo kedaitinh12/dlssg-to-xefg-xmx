@@ -303,8 +303,14 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : 
 #else
     const bool looked = full != 0u;
     const float parts = looked ? 65472.0f : 32736.0f;
-    if (!follows || (bare.y & 1u) == 0u)
-        listsWrite.Store(drawnAt(tile) * 4u, 0u); // DeltaHudDrawn.hlsl goes after it with DeltaHudSway.hlsl
+    [branch] if (!follows || (bare.y & 1u) == 0u) // DeltaHudDrawn.hlsl goes after it with DeltaHudSway.hlsl
+    {
+        listsWrite.Store(drawnAt(tile) * 4u, 0u);
+        [loop] for (uint word = 0u; word < 65u; ++word)
+            listsWrite.Store((pairsAt(tile) + word) * 4u, 0u);
+        [loop] for (uint y = 0u; y < 16u; ++y)
+            listsWrite.Store((rowsAt(tile * 16) + y) * 4u, 0u);
+    }
     // What the game draws in both pictures was found to stay there, whatever is taken for it in each frame
     const bool draws = manyDrawn() && isDrawn(listsWrite.Load(drawnAt(tile) * 4u));
     moves = moves && !draws;
@@ -352,6 +358,8 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : 
         listsWrite.Store2(next * 4u, uint2(0u, 0u));
         listsWrite.Store((since + 9u - bare.x / 2u) * 4u, 0u);
         listsWrite.Store(drawnCountAt(bare.x / 2u) * 4u, 0u); // DeltaHudDrawn.hlsl's, for this pair
+        listsWrite.Store(drawnSeenAt(bare.x / 2u) * 4u, 0u);
+        listsWrite.Store(drawnStaysAt(bare.x / 2u) * 4u, 0u);
         if (!follows)
             listsWrite.Store(drawnCountAt(1u - bare.x / 2u) * 4u, 0u);
     }

@@ -277,8 +277,10 @@ Fork arithmetic modifications in W1c (only two locations):
 - That marks which move with the scene stay whole (`stuck`, `unlike` and `hudSway` in `DeltaHudBare.glsl` and `DeltaHudBare.hlsli`, `pairs` of `Through`) is of its v22.
 - What finds the lines that a game draws in that picture too, as the ones of a scope (`DeltaHudDrawn.comp` and what is compiled of it, `DRAWN`, `MARKS` and `drawnAt` in
   `DeltaHudBare.glsl`, `DeltaCompositionQuads.comp` and `DeltaHudLists.glsl`), the tiles that only read from interface (`READS`), the tiles that are looked at by halves in
-  `DeltaHudBare.comp` are of its v23 (commits `b10bec5`, `5306bf9` and `d8fbbb5`, GPL-3.0). `DeltaHudDrawn.hlsl` and the same
-  parts of the other files in HLSL are ports of them.
+  `DeltaHudBare.comp` are of its v23 (commits `b10bec5`, `5306bf9` and `d8fbbb5`, GPL-3.0). That those lines are known pixel by pixel is of its v24
+  (commit `7a4ac1f`, GPL-3.0). `DeltaHudDrawn.hlsl` and the same parts of the other files in HLSL are ports of them.
+- That colors are learnt for a picture that is in use, too, where more differs than an interface makes (`Rough` in `HudBareWatch` and `HudColorsLink`), and that the log of
+  the session before is kept (`log_dir::StartLog` in `src/LogDirPolicy.h`) are of the same v24.
 - That Sharper motion stays off with AMD's Windows driver in Vulkan games (`SharperMotionIsRight` in `src/vulkan/VulkanPolicy.h`) goes by what its v22 found.
 
 
@@ -287,8 +289,7 @@ Fork arithmetic modifications in W1c (only two locations):
 - `third_party/delta_fg/build80/DeltaHudMade.comp`, `MADE` in `DeltaHudBare.comp`, `DeltaHudBare.glsl` and `DeltaCompositionQuads.comp`, what tells
   interface for sure in `DeltaHud.comp`, `DeltaHudGrow.comp`, `DeltaHudNear.comp`, `DeltaHudLayer.comp` and `DeltaHudLists.glsl`, and the `.spv` made of them are
   **Valarck82/xefg-FakeMichau-tuned-by-Valarck**'s (`Tuned*` there, v17, commit `2de78a5`, GPL-3.0). `DeltaHudMade.hlsl` and the same parts of the other
-  `DeltaHud*.hlsl` and of `DeltaCompositionQuads.hlsl` are ports of them. `follows`, in `DeltaHudBare.glsl` and `DeltaHudBare.hlsli`, is this mod's, and so is that what is the
-  very same in both frames stays under `DRAWN`.
+  `DeltaHud*.hlsl` and of `DeltaCompositionQuads.hlsl` are ports of them. `follows`, in `DeltaHudBare.glsl` and `DeltaHudBare.hlsli`, is this mod's.
 - The order of the passes (`src/MfgPort/OpticalD3d12.cpp`, `src/vulkan/xvk_commandlist.cpp`), a picture that is the only way (`HudBareWatch`, `HudColorsLink::Alone`,
   `EarlyLoader::HudlessFromNvngx`) and when changed colors are learnt again (`src/HudlessMatch.cpp`) follow its `TunedNative.inl`, `TunedOptical.inl`, `TunedMap.h`,
   `FrameGenerator.cpp`, `Plugin.cpp` and `TunedMatch.inl` of the same version.
@@ -312,6 +313,10 @@ Fork arithmetic modifications in W1c (only two locations):
 ### 16-bit HDR (upstream dlssg-to-xefg after build 25)
 - `src/MfgPort/HdrConvert.{hlsl,h}` (scRGB to HDR10 and back) and the way `src/Hdr16.{h,cpp}` uses it are ported from **dlssg-to-xefg** by
   **FakeMichau** (commit `ba2f839`, GPL-3.0).
+
+### Lens distortion (upstream dlssg-to-xefg, build 36)
+- `src/MfgPort/Distort.{hlsl,h}`, which moves the depth and the motion vectors to where a game's distortion field has them, and what `src/LensInputs.{h,cpp}` gives it are
+  `DistortInputs` and its shader of **dlssg-to-xefg** by **FakeMichau** (commit `c2ee449`, GPL-3.0), whose shader follows OptiScaler's `region_convert`.
 
 ### Intel XMX (upstream dlssg-to-xefg after build 25)
 - `src/XmxUploads.{h,cpp}` (the XMX networks' constants read from the upload buffer), `src/VtableHooks.h` and the Intel side of

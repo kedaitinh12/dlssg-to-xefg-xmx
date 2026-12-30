@@ -10,7 +10,7 @@
 // MADE (v17, commit 2de78a5): by the pictures that DeltaHudMade.hlsl makes where the game gives none. How much is known of the scene is in their
 // alphas.
 //
-// DRAWN (v23, commit b10bec5): of the tiles that have what the game draws in both pictures over the scene, as the lines of a scope, or read
+// DRAWN (v24, commit 7a4ac1f): of the tiles that have what the game draws in both pictures over the scene, as the lines of a scope, or read
 // from ones with it (DeltaHudDrawn.hlsl). MARKS, with DRAWN: and have no interface. READS (commit 5306bf9): of the ones without interface that read
 // from others with it.
 #ifndef DELTA_HUD_BARE_HLSLI
@@ -253,57 +253,70 @@ float3 bareSampled(Texture2D<float4> picture, float2 uv)
 #define PICTURE_A bareA
 #define PICTURE_B bareB
 #endif
-static uint marks = 0u; // whether the four pixels of a group have some or are next to it, as the rim of a line may be in the next square: a
-                        // bit for each warp, and here
+// Two bits for each of the four pixels of a group, as coversOf: of what each warp reads for it, and in its place, from bit 8 on. Then from bit 26
+// on which of the four drawnOver goes after
+static uint lines = 0u;
+static uint marks = 0u;
+static uint ofFour = 0u;    // which of them hudBare is asked for
+static float unsure = 0.0f; // how much of the pixel's scene none of the warps found
+static const float Rim = 0.02f; // next to what stays it's taken only where no warp found anything else
 
-uint squareBit(int x, int y)
+float4 select4(bool4 which, float4 yes, float4 no)
 {
-    return 2u << uint(((y >> 2) & 3) * 8 + ((x >> 2) & 3) * 2);
+    return float4(which.x ? yes.x : no.x, which.y ? yes.y : no.y, which.z ? yes.z : no.z, which.w ? yes.w : no.w);
 }
 
-// Whether there's any in a square of 4 x 4 pixels around some places. In two reads, as they are close to each other: at their first and last
-// corners, whose tiles have the other two but where four tiles meet
-bool drawnAround(float2 first, float2 last)
+// 0 without any, 1 in a square or tile with some but nothing more is known of it, 2 next to some, 3 with some
+uint coversOf(int2 at)
+{
+    at = clamp(at, int2(0, 0), int2(limit.xy) - 1);
+    const uint own = (listsRead.Load(rowsAt(at) * 4u) >> uint(at.x & 15)) & 0x10001u;
+    return (own | (own >> 15u)) & 3u;
+}
+
+// Of the four at once, by their first and last corners: a row has 16 of them, and past its end it's the last one
+uint coversOfFour(float2 first, float2 last)
 {
     const int2 end = int2(limit.xy) - 1;
-    const int2 a = clamp(int2(first - 0.75f), int2(0, 0), end);
-    const int2 b = clamp(int2(last + 0.75f), int2(0, 0), end);
-    const uint from = listsRead.Load(drawnAt(a >> 4) * 4u);
-    const uint to = listsRead.Load(drawnAt(b >> 4) * 4u);
-    const uint aside = squareBit(b.x, a.y);
-    const uint below = squareBit(a.x, b.y);
-    const bool sameX = (a.x >> 4) == (b.x >> 4);
-    const bool sameY = (a.y >> 4) == (b.y >> 4);
-    const uint one = squareBit(a.x, a.y) | ((sameX && sameY) ? (aside | below) : sameX ? aside : sameY ? below : 0u);
-    const uint other = squareBit(b.x, b.y) | ((sameX && sameY) ? 0u : sameX ? below : sameY ? aside : 0u);
-    return ((from & one) != 0u && isDrawn(from)) || ((to & other) != 0u && isDrawn(to));
+    const int2 a = clamp(int2(first), int2(0, 0), end);
+    const int2 b = clamp(int2(last), int2(0, 0), end);
+    const uint top = listsRead.Load(rowsAt(a) * 4u);
+    const uint bottom = listsRead.Load(rowsAt(b) * 4u);
+    const bool same = (a.x >> 4) == (b.x >> 4);
+    const uint4 own = (uint4(top, top, bottom, bottom) >> uint4(int4(a.x & 15, same ? b.x & 15 : 15, same ? a.x & 15 : 0, b.x & 15))) & 0x10001u;
+    const uint all_ = own.x | (own.y << 2u) | (own.z << 4u) | (own.w << 6u);
+    return (all_ | (all_ >> 15u)) & 255u;
 }
 
-// How much of what a warp found is the scene. scene: what the other warp found
-float knownOf(uint warp, float2 at, float3 seen, PICTURE other, float3 scene)
+// How opaque what the game draws in both is in a pixel, 0 without any, or below that where nothing is known of it yet
+float lineOf(int2 at, uint covers)
 {
-    if (((marks >> warp) & 1u) == 0u)
-        return 1.0f;
-    const float moved = most(abs(seen - scene));
-    if (moved < 0.01f)
-        return 1.0f;
-    return 0.5f + 0.5f * BARE_LINEAR(0.3f, 0.8f, most(abs(seen - bareSampled(other, at))) / moved);
+    if (covers < 2u)
+        return covers == 0u ? 0.0f : -1.0f;
+    const float a = float(pixelOf(at)) / 127.5f - 1.0f;
+    return saturate(a * BARE_LINEAR(0.1f, 0.3f, a));
 }
 
-// What is next to a place in one of the pictures, for a line: without the farthest ones, as the line itself
-float3 besideOf(PICTURE picture, float2 at)
+// What stays there over what was made of the scene. a: how opaque it is, as lineOf. v: how far the scene goes from the older real frame to the
+// newer one, the other way around, in pixels
+float3 drawnOver(float3 made, float3 stillA, float3 stillB, float a, int2 pixel, float2 v)
 {
-    float3 lo = float3(1e9f, 1e9f, 1e9f);
-    float3 hi = -lo;
-    float3 sum = float3(0.0f, 0.0f, 0.0f);
-    [unroll] for (int i = 0; i < 4; ++i)
-    {
-        const float3 color = bareSampled(picture, at + (float2(int2(i & 1, i >> 1)) * 6.0f - 3.0f) * size.zw);
-        sum += color;
-        lo = min(lo, color);
-        hi = max(hi, color);
-    }
-    return 0.5f * (sum - lo - hi);
+    const float3 still = lerp(stillA, stillB, flowStep.w);
+    const float3 seen = lerp(made, still, BARE_LINEAR(0.6f, 0.3f, most(abs(stillA - stillB)) / (most(abs(still - made)) + 0.01f)));
+    if (a <= 0.0f)
+        return a < 0.0f ? seen : made;
+    // What it adds in each frame, by the scene that the other one has where it was or will be
+    const float2 at = float2(pixel) + 0.5f;
+    const float3 behindA = bareSampled(PICTURE_B, (at - v) / float2(limit.xy));
+    const float3 behindB = bareSampled(PICTURE_A, (at + v) / float2(limit.xy));
+    const float3 addsA = stillA - (1.0f - a) * behindA;
+    const float3 addsB = stillB - (1.0f - a) * behindB;
+    const float3 adds = clamp(0.5f * (addsA + addsB), max(max(stillA, stillB) - (1.0f - a), 0.0f), max(min(stillA, stillB), 0.0f));
+    const float3 over = (1.0f - a) * made + adds;
+    const float differ = most(abs(addsA - addsB));
+    // It says something only where it accounts for how the two frames differ there
+    return lerp(seen, lerp(lerp(made, seen, BARE_LINEAR(0.0f, 0.3f, a)), over, BARE_LINEAR(1.5f, 1.0f, differ / (most(abs(over - made)) + 0.02f))),
+                (1.0f - unsure) * BARE_LINEAR(1.5f, 1.0f, differ / (most(abs(stillA - stillB)) + 0.01f)));
 }
 #endif
 
@@ -394,40 +407,73 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
 #endif
 #ifdef DRAWN
     // Where one of the warps found some, by the other ones
-    const float4 known = float4(knownOf(0u, moved.xy, sceneA, PICTURE_B, sceneB), knownOf(1u, moved.zw, sceneB, PICTURE_A, sceneA),
-                                knownOf(2u, flow.xy, otherA, PICTURE_B, otherB), knownOf(3u, flow.zw, otherB, PICTURE_A, otherA));
-    const bool some = any(known < 0.99f);
-    const bool here = (marks & 16u) != 0u;
+    const uint4 covers = (uint4(lines, lines, lines, lines) >> (uint4(0u, 8u, 16u, 24u) + 2u * ofFour)) & 3u; // to 30 at the most
+    const bool here = (marks & 0xFF00u) != 0u;
+    const bool sure = ((lines >> (2u * ofFour)) & 0x2020202u) != 0u; // or it's only by what the frames show
+    bool some = sure;
+    float4 clean = select4(covers == uint4(3u, 3u, 3u, 3u), 0.0f, 1.0f);
+    const bool4 ask = covers == uint4(1u, 1u, 1u, 1u);
+    [branch] if (any(ask))
+    {
+        // By whether the other frame has the same there, as what stays does. Not where the two warps found the same: that's right anyway
+        const float4 stay = float4(most(abs(sceneA - bareSampled(PICTURE_B, moved.xy))), most(abs(sceneB - bareSampled(PICTURE_A, moved.zw))),
+                                   most(abs(otherA - bareSampled(PICTURE_B, flow.xy))), most(abs(otherB - bareSampled(PICTURE_A, flow.zw))));
+        const float2 off = float2(most(abs(sceneA - sceneB)), most(abs(otherA - otherB)));
+        const float4 by = saturate(stay / max(off.xxyy, 0.01f) * 2.0f - 0.6f);
+        clean = select4(ask, select4(off.xxyy < 0.01f, 1.0f, by), clean);
+        some = some || any(clean < 0.98f);
+    }
     // XeFG's weights without them. The other ones may be of something else that is in the way, which XeFG knows: then it's left as it is
     const float4 share = float4(w[1] * w[0], w[1] * (1.0f - w[0]), (1.0f - w[1]) * w[2], (1.0f - w[1]) * (1.0f - w[2]));
-    const float4 used = share * saturate((known - 0.5f) * 2.0f);
+    const float4 used = share * select4(covers == uint4(2u, 2u, 2u, 2u), Rim, clean);
     const float left = dot(used, float4(1.0f, 1.0f, 1.0f, 1.0f));
     if (!(some || here || hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB)))
         return own;
     float3 scene;
+    const float counted = dot(share, clean);
+    float unknown = BARE_LINEAR(0.1f, 0.05f, counted);
     [branch] if (some || here)
     {
-        float unknown = BARE_LINEAR(0.1f, 0.05f, left);
-        float3 fill = own; // what is next to it where XeFG's warp of the most weight found it
-        [branch] if (some)
-        {
-            [branch] if (max(share.x, share.z) > max(share.y, share.w))
-                fill = besideOf(PICTURE_A, share.x > share.z ? moved.xy : flow.xy);
-            else
-                fill = besideOf(PICTURE_B, share.y > share.w ? moved.zw : flow.zw);
-        }
         scene = (used.x * sceneA + used.y * sceneB + used.z * otherA + used.w * otherB) / max(left, 0.001f);
-        // The other warps found something else, farther from what is next to it than what is taken out
+        [branch] if (some && (left < 0.5f || !sure))
+        {
+            // What is next to it where XeFG's warp of the most weight found it
+            const bool older = max(share.x, share.z) > max(share.y, share.w);
+            const float2 at = older ? (share.x > share.z ? moved.xy : flow.xy) : (share.y > share.w ? moved.zw : flow.zw);
+            const uint free = sure ? 2u : 1u;
+            float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            [unroll] for (int i = 0; i < 4; ++i)
+            {
+                const float2 beside = at + (float2(int2(i & 1, i >> 1)) * 10.0f - 5.0f) * size.zw;
+                [branch] if (coversOf(int2(beside * float2(limit.xy))) < free)
+                {
+                    float3 color;
+                    [branch] if (older)
+                        color = bareSampled(PICTURE_A, beside);
+                    else
+                        color = bareSampled(PICTURE_B, beside);
+                    sum += float4(color, 1.0f);
+                }
+            }
+            // Next to something wide, as a panel, there's only more of it: then it's as XeFG makes it
+            const float3 fill = sum.w > 0.0f ? sum.xyz / sum.w : own;
+            const float far = most(abs(scene - fill));
+            // The other warps found something else, farther from what is next to it than what is taken out, or than how much they count
+            if (sum.w == 0.0f)
+                unknown = BARE_LINEAR(0.02f, 0.05f, far);
+            else if (left < 0.3f || !sure)
+                unknown = max(unknown, max(BARE_LINEAR(2.0f, 2.5f, far / (most(abs(own - fill)) + 0.02f)), BARE_LINEAR(1.0f, 2.0f, far / (counted + 0.02f))));
+            scene = lerp(scene, fill, unknown);
+        }
+        // The warps differ by what one of them found, and something that isn't known yet may stay here too, as XeFG has it
         if (some)
-            unknown = max(unknown, BARE_LINEAR(1.5f, 2.0f, most(abs(scene - fill)) / (most(abs(own - fill)) + 0.02f)));
-        scene = lerp(scene, fill, unknown);
-        // What is the very same in both frames is there in between, whatever the warps found: the inside of an icon, and the end of a line. This
-        // mod's own, for the share that the unmoved frames have there in v23, which takes more of them beside a thin line as well
-        if (!here)
-            scene = lerp(scene, BLEND(hereA, hereB, w[3]), BARE_LINEAR(0.02f, 0.005f, most(abs(hereA - hereB))));
+            scene = lerp(scene, BLEND(hereA, hereB, w[3]), here ? 0.0f : (1.0f - w[4]) *
+                (sure ? BARE_LINEAR(0.04f, 0.02f, most(max(abs(hereA - hereB), abs(own - hereA)))) :
+                        BARE_LINEAR(1.0f, 0.5f, (most(abs(hereA - hereB)) + 0.004f) / (most(abs(sceneA - sceneB)) + 0.004f))));
     }
     else
         scene = sceneOf(hereA, hereB, sceneA, sceneB, otherA, otherB, w);
+    unsure = unknown;
 #else
     if (!(hasA || hasB || apart(seenA, sceneA) || apart(seenB, sceneB) || apart(flowA, otherA) || apart(flowB, otherB)))
         return own;
@@ -443,11 +489,9 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
 #endif
 #ifdef DRAWN
         // And here, as it's seen in both frames
-        const float3 made = lerp(scene, own, some ? 0.0f : along);
-        if (!here)
-            return made;
-        const float3 still = lerp(stillA, stillB, q.later);
-        return lerp(made, still, BARE_LINEAR(0.6f, 0.3f, most(abs(stillA - stillB)) / (most(abs(still - made)) + 0.01f)));
+        if (here)
+            marks |= 0x4000000u << ofFour; // drawnOver goes after it
+        return lerp(scene, own, some ? 0.0f : along);
 #elif defined(MADE)
         float gap = hole(scene, own, stillA, stillB);
         [branch] if (gap > 0.0f)
@@ -457,6 +501,11 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
         return lerp(scene, own, along);
 #endif
     }
+#ifdef DRAWN
+    // Under what the game does tell, it's in the pictures without that
+    if (((marks >> (8u + 2u * ofFour)) & 1u) != 0u)
+        scene = lerp(scene, BLEND(hereA, hereB, w[3]), BARE_LINEAR(0.1f, 0.05f, most(abs(hereA - hereB))));
+#endif
     // It may show in one of them alone: over a scene of its color it can't be told, as a dark panel over what is black
     const float3 over = stillOver(q, stillA, hereA, hasA, stillB, hereB, hasB, scene, own);
 #ifdef MADE

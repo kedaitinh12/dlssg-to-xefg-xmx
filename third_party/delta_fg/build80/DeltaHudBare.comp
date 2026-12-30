@@ -205,7 +205,12 @@ void main()
     if (gl_LocalInvocationIndex != 0u) return;
     lists[meanAt(BarePair / 2u, ivec2(gl_WorkGroupID.xy))] = packMean(vec3(redGreen & 0xFFFFu, redGreen >> 16u, blue) / Whole);
 #ifndef MADE
-    if (!follows || !BareSways) lists[drawnAt(ivec2(gl_WorkGroupID.xy))] = 0u; // DeltaHudDrawn.comp goes after it with DeltaHudSway.comp
+    [[branch]] if (!follows || !BareSways) // DeltaHudDrawn.comp goes after it with DeltaHudSway.comp
+    {
+        lists[drawnAt(ivec2(gl_WorkGroupID.xy))] = 0u;
+        for (uint i = 0u; i < 65u; i++) lists[pairsAt(ivec2(gl_WorkGroupID.xy)) + i] = 0u;
+        for (uint i = 0u; i < 16u; i++) lists[rowsAt(ivec2(gl_WorkGroupID.xy) * 16) + i] = 0u;
+    }
 #endif
     const bool now = (found & 1u) != 0u; bool moves = follows && BareSways && now && (found & 8u) != 0u;
 #ifndef MADE
@@ -236,7 +241,7 @@ void main()
     if (gl_WorkGroupID.x == 0u && gl_WorkGroupID.y == 0u)
     {
         atomicAdd(lists[seen + 1u], 1u);
-        lists[drawnCountAt(BarePair / 2u)] = 0u; // DeltaHudDrawn.comp's, for this pair
+        lists[drawnCountAt(BarePair / 2u)] = 0u; lists[drawnSeenAt(BarePair / 2u)] = 0u; lists[drawnStaysAt(BarePair / 2u)] = 0u; // DeltaHudDrawn.comp's, for this pair
         if (!follows) lists[drawnCountAt(1u - BarePair / 2u)] = 0u;
         lists[BareTurn] = BarePair;
         const uint next = seen + 4u + (2u - BarePair);
