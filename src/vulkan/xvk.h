@@ -107,7 +107,7 @@ struct CoopMatrixOptions
 {
     bool fullBarriers = false;
     MatCLayout matCLayout = MatCLayout::Unknown;
-    uint8_t rdna3RegMode = 0; // 0=all_reg (default), 1=sacc4, 2=sacc7, 3=all_sacc (overridden by XEFG_COOP_MATRIX_RDNA3_REG_MODE)
+    uint8_t rdna3RegMode = 0; // 0=all_reg (default), 1=sacc4, 2=sacc7, 3=all_sacc, 4=measured (overridden by XEFG_COOP_MATRIX_RDNA3_REG_MODE)
     bool subgroupSizeControlEnabled = true;
     bool computeFullSubgroupsEnabled = true;
     bool coopMatTune = false; // Opt-in tuning (XEFG_COOPMAT_TUNE / CoopMatTune): WG_SWIZZLE + Flow tile_h + parity check
@@ -145,7 +145,14 @@ struct CoopMatrixLayerTimestamps
     uint16_t gridX[kMaxPairs]{};
     uint16_t gridY[kMaxPairs]{};
     uint16_t gridZ[kMaxPairs]{};
+    // Rdna3RegMode::Measured: what the times depend on besides the shader, from the caller, and whose turn it was for each layer, which the route fills
+    // in when this is installed
+    uint64_t size = 0;
+    uint32_t turn[17]{};
 };
+// Whether it has layers to time, for which every batch needs timestamps. And what they took in one batch, 0 where there is no time
+bool WantsCoopMatrixTimes(ID3D12Device*) noexcept;
+void TookCoopMatrixTimes(ID3D12Device*, const CoopMatrixLayerTimestamps& timestamps, const double (&seconds)[17]) noexcept;
 void SetCoopMatrixLayerTimestamps(ID3D12Device*, CoopMatrixLayerTimestamps* timestamps) noexcept;
 void SetCoopMatrixParitySlot(ID3D12Device*, uint32_t slot) noexcept;
 void PollCoopMatrixParity(ID3D12Device*, uint32_t completedSlot) noexcept;

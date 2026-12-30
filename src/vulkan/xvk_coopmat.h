@@ -9,6 +9,7 @@
 // pipeline in the same frame.
 #include "xvk.h"
 #include "../MfgPort/Cuda/xefg_cuda_params.h"
+#include "../MfgPort/KernelTrialPolicy.h"
 #include <array>
 #include <atomic>
 #include <filesystem>
@@ -63,7 +64,10 @@ public:
         batchFallbacks_.store(0u, std::memory_order_relaxed);
     }
     // Per-layer timestamps for the batch being recorded (see xvk.h); nullptr turns them off. Recording thread only.
-    void SetLayerTimestamps(CoopMatrixLayerTimestamps* timestamps) noexcept { layerTimestamps_ = timestamps; }
+    void SetLayerTimestamps(CoopMatrixLayerTimestamps* timestamps) noexcept;
+    // Rdna3RegMode::Measured, on the thread that records
+    bool WantsTimes() const noexcept;
+    void TookTimes(const CoopMatrixLayerTimestamps& timestamps, const double (&seconds)[17]) noexcept;
     // Polls completed byte-for-byte parity readbacks (call after GPU fence signals).
     // Parity readbacks are tied to the ring slot whose batch recorded them: only that slot's completed fence makes
     // the staging copy readable (the bridge keeps several batches in flight).
@@ -80,7 +84,7 @@ private:
     enum class GpuArch : uint8_t { Generic, Rdna3, Rdna4, IntelDg2, IntelXeLpgPlus, IntelXe2, IntelXe3 };
     uint32_t SelectWorkgroupSize(size_t layerIdx) const noexcept;
     void LogPipelineStats(size_t layerIdx, uint32_t localSizeX, VkPipeline pipeline, uint32_t strideVal, const char* flowModeTag = nullptr, uint32_t tileHVal = 0u, uint32_t swizzleVal = 8u) const noexcept;
-    bool EnsureLayerPipeline(Device& device, uint8_t layerIdx, PipelineState& basePso, bool useStride5 = false, uint8_t flowAbMode = 0, bool useUpSkipCache = false, uint8_t flowThIdx = 0) noexcept;
+    bool EnsureLayerPipeline(Device& device, uint8_t layerIdx, PipelineState& basePso, bool useStride5 = false, uint8_t flowAbMode = 0, bool useUpSkipCache = false, uint8_t flowThIdx = 0, bool other = false) noexcept;
     bool EnsureParityBasePipeline(Device& device, uint8_t layerIdx, PipelineState& basePso) noexcept;
     bool EnsureParityBuffer(size_t layerIdx, VkFormat fmt, uint32_t w, uint32_t h, uint32_t slices) noexcept;
     void ReleaseParityBuffer(size_t layerIdx) noexcept;
@@ -160,6 +164,23 @@ private:
     std::array<std::atomic<bool>, 17> pipelineReadyParityBase_{};
     std::array<std::atomic<bool>, 17> pipelineFailedParityBase_{};
     std::array<std::atomic<bool>, 17> tuneDisabled_{};
+    // Rdna3RegMode::Measured: every layer once more, with its sums in shared memory and not in registers. First both write the same picture three times and
+    // their bytes are compared, one layer after the other because of the memory for it. Then they take turns
+    struct OtherLayer
+    {
+        uint8_t flowAb = 0u;  // the variant of the layer that this is another one of
+        bool upCache = false;
+        bool proven = false, off = false, said = false;
+        bool runs = false;    // in the batch that is being recorded
+        xefg_dp4a_perf::KernelTrial trial;
+    };
+    bool measured_{false};
+    uint8_t comparing_{0}; // which layer, 1-based
+    std::array<OtherLayer, 17> others_{};
+    std::array<std::vector<uint32_t>, 17> spirvModulesOther_{};
+    std::array<VkPipeline, 17> pipelinesOther_{};
+    std::array<std::atomic<bool>, 17> pipelineReadyOther_{};
+    std::array<std::atomic<bool>, 17> pipelineFailedOther_{};
     static constexpr uint32_t kParityCheckFrames = 3u;
     struct ParityState
     {

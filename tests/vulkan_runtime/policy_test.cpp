@@ -1816,6 +1816,10 @@ int main()
 		// Default / ini / env precedence for RDNA 3 reg mode
 		CHECK(ResolveRdna3RegMode(L"", 0, true) == Rdna3RegMode::AllReg);
 		CHECK(ResolveRdna3RegMode(L"", 1, true) == Rdna3RegMode::SAcc4);
+		CHECK(ResolveRdna3RegMode(L"", 4, true) == Rdna3RegMode::Measured && ResolveRdna3RegMode(L"measured", 0, true) == Rdna3RegMode::Measured);
+		CHECK(ResolveRdna3RegMode(L"", 4, false) == Rdna3RegMode::AllSAcc && ResolveRdna3RegMode(L"", 5, true) == Rdna3RegMode::AllReg);
+		for (size_t layer = 0u; layer < 17u; ++layer)
+			CHECK(VulkanPolicy::CoopMatLayerWantsReg(true, true, false, layer, false, Rdna3RegMode::Measured));
 		CHECK(ResolveRdna3RegMode(L"", 2, true) == Rdna3RegMode::SAcc7);
 		CHECK(ResolveRdna3RegMode(L"", 3, true) == Rdna3RegMode::AllSAcc);
 		CHECK(ResolveRdna3RegMode(L"", 99, true) == Rdna3RegMode::AllReg);
