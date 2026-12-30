@@ -39,6 +39,9 @@ OPTIONS = {
     "Quality no edge": {k: v for k, v in FINE.items() if k != "MvEdgeFixMode"}, "Quality edge 2": dict(FINE, MvEdgeFixMode=2),
     "Default+ trails": dict(NORMAL, OpticalComposeD3D12=1, HudPanels=1, CurvedFrames=1, CleanTrails=1),
     "half quality": dict(FINE, HalfInputs=1), "Max splat": {k: v for k, v in FAST.items() if k != "UNetScale"},
+    "u+compose": dict(UNetScale=1, OpticalComposeD3D12=1), "u+splat": dict(UNetScale=1, OpticalComposeD3D12=1, ColumnSplatD3D12=1), "u+model16": dict(UNetScale=1, Model16UNet=1),
+    "u+half": dict(UNetScale=1, HalfInputs=1), "u+normal": dict(NORMAL, UNetScale=1), "Max -model16": {k: v for k, v in FAST.items() if k != "Model16UNet"},
+    "Max -half": {k: v for k, v in FAST.items() if k != "HalfInputs"}, "Max -splat": {k: v for k, v in FAST.items() if k != "ColumnSplatD3D12"},
     "vk compose": dict(OpticalCompose=1), "vk waits": dict(SkipWaits=1), "vk splat": dict(OpticalCompose=1, ColumnSplat=1),
 }
 
@@ -125,6 +128,11 @@ elif part[0] == "m":  # and how much work it saves
     for path, options in ((5, ("splat", "fine flow", "unet 3/4", "unet 1/2", "Max")), (0, ("unet16", "unet16 3/4", "warp all"))):
         for o in options:
             for x in ("own", o, o, "own"): run("t " + o, "fast", x, path, ["-frames", "3", "-time", "9"], dot)
+elif part[0] == "x":  # why Max Performance isn't quicker with DP4A Performance, though what it turns on is
+    dot = {"XEFG_NETWORK_PORT_BACKEND": "dot"}
+    half = (("u+compose", "u+splat", "u+model16", "u+half"), ("u+normal", "Max -model16", "Max -half", "Max -splat"))[int(part[1])]
+    for o in half + ("Max",):
+        for x in ("own", o, o, "own"): run("t " + o, "fast", x, 5, ["-frames", "3", "-time", "9"], dot)
 elif part[0] == "v":  # Vulkan
     for s in (("plain", "picture") if part[1] == "0" else ("fast", "car")):
         for o in ("own", "vk compose", "vk waits", "vk splat", "Default", "Max", "Quality"): run("v", s, o, 0, ["-vulkan"])
