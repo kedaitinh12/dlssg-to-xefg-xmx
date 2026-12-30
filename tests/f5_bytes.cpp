@@ -4,6 +4,7 @@
 #include <d3dcompiler.h>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 int main()
 {
 	FILE* out = std::fopen("smooth.txt", "wb");
