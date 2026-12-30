@@ -16,16 +16,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: ["992 52718080607 a", "993 52739030480 a", "992 52718080607 b", "993 52739030480 b"]
+        scene: ["now", "oldfind", "oldmake", "nolikely", "nostays", "oldstill", "learnt", "nodoubt", "nosoft", "each", "tiles", "oldfind+oldmake"]
     steps:
       - uses: actions/checkout@v5
-      - id: which
-        shell: bash
-        run: set -- ${{ matrix.scene }}; echo "number=$1" >> $GITHUB_OUTPUT; echo "run=$2" >> $GITHUB_OUTPUT; echo "part=$3" >> $GITHUB_OUTPUT
+      - run: python tests/variant/variant.py "${{ matrix.scene }}"
+      - uses: ./.github/actions/delta-fg-dxil
       - uses: actions/download-artifact@v7
         with:
-          name: dlssg-to-xefg-${{ steps.which.outputs.number }}
-          run-id: ${{ steps.which.outputs.run }}
+          name: dlssg-to-xefg-993
+          run-id: 52739030480
           github-token: ${{ github.token }}
           path: package
       - name: Build the test
@@ -56,6 +55,9 @@ jobs:
       - name: Runs
         shell: pwsh
         run: |
+          $to = (Get-ChildItem e2e -Recurse -Filter D12HudDrawn.dxil | Select-Object -First 1).DirectoryName
+          Copy-Item third_party\delta_fg\*.dxil $to -Force
+          Copy-Item third_party\delta_fg\manifest.json $to -Force
           function Run([string]$name, [string[]]$arguments) {
             Write-Host "=== $name"
             Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
@@ -66,10 +68,9 @@ jobs:
           }
           $alone = "-set", "HudTierMode=5"
           $byPicture = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
-          $marks = if ("${{ steps.which.outputs.part }}" -eq "a") { "-sight", "-border" } else { "-tinted", "-scope" }
-          foreach ($mark in $marks) {
+          foreach ($mark in "-scope", "-icons", "-tinted", "-sight", "-border") {
             foreach ($pan in "16,4", "40,10") {
-              if ("${{ steps.which.outputs.number }}" -eq "992") { Run "$mark $pan alone" ($alone + ($mark, "-pan", $pan, "-before", "30")) }
+              if ("${{ matrix.scene }}" -eq "now") { Run "$mark $pan alone" ($alone + ($mark, "-pan", $pan, "-before", "30")) }
               Run "$mark $pan cleaner" ($byPicture + ($mark, "-pan", $pan, "-before", "30"))
             }
           }

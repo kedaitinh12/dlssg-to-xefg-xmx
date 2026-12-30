@@ -1,0 +1,26 @@
+# Trial, not to be merged: the shaders of a variant, in place of the ones that are here
+import shutil, sys
+D = 'third_party/delta_fg/'
+def sub(f, *pairs):
+    t = open(D + f, encoding='utf-8').read()
+    for a, b in pairs:
+        assert t.count(a) == 1, (f, t.count(a), a[:80])
+        t = t.replace(a, b)
+    open(D + f, 'w', encoding='utf-8', newline='\n').write(t)
+def old(*files):
+    for f in files: shutil.copy('tests/variant/old/' + f, D + f)
+B, F = 'DeltaHudBare.hlsli', 'DeltaHudDrawn.hlsl'
+for v in sys.argv[1].split('+'):
+    if v == 'now': pass
+    elif v == 'oldfind': old(F, 'DeltaHudTiles.hlsl')
+    elif v == 'oldmake': old(B, 'DeltaCompositionQuads.hlsl')
+    elif v == 'nolikely': sub(B, ('    return lerp(made, own, BARE_LINEAR(0.5f, 1.0f, most(max(lo - made', '    return lerp(made, own, 0.0f * BARE_LINEAR(0.5f, 1.0f, most(max(lo - made'))
+    elif v == 'nostays': sub(B, ('return likely(a < 0.0f ? seen : lerp(made, still, stays)', 'return likely(a < 0.0f ? seen : lerp(made, still, 0.0f * stays)'))
+    elif v == 'oldstill': sub(B, ('            float still = 1.0f;\n', '            float still = BARE_LINEAR(1.0f, 0.5f, (most(abs(hereA - hereB)) + 0.004f) / (most(abs(sceneA - sceneB)) + 0.004f));\n'),
+        ('still = max(BARE_LINEAR(0.04f, 0.02f, off), BARE_LINEAR(0.75f, 0.45f, off / (most(abs(scene - hereA)) + 0.004f)));', 'still = BARE_LINEAR(0.04f, 0.02f, off);'))
+    elif v == 'learnt': sub(F, ('static const uint Learnt = 2u;', 'static const uint Learnt = 6u;'), ('(hadPairs & 255u) >= Learnt;', '(hadPairs & 255u) >= 7u;'))
+    elif v == 'nodoubt': sub(F, ('        if (!without && !(many', '        if (false && !without && !(many'), ('            if (without || !aside)\n', '            if (true)\n'))
+    elif v == 'nosoft': sub(F, ('    [branch] if (soft != 0u)\n', '    soft = 0u;\n    [branch] if (soft != 0u)\n'))
+    elif v == 'each': sub(F, ('const bool each = had != 0u;', 'const bool each = scope ? had != 0u : isDrawn(had);'))
+    elif v == 'tiles': sub('DeltaHudTiles.hlsl', (' || any(had > 0.5f))', ')'))
+    else: sys.exit(v)
