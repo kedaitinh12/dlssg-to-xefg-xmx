@@ -103,6 +103,7 @@ sources=(
 	src/XmxUploads.cpp
 	src/xmx/XmxPasses.cpp
 	src/Hdr16.cpp
+	src/LensInputs.cpp
 	src/vulkan/D3D12VulkanWmma.cpp
 	src/Timing/CadencePolicy.h
 	src/Timing/AbPolicy.h

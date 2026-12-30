@@ -3256,6 +3256,12 @@ namespace
 		in.backbuffer = ImageParameter(parameters, "DLSSG.Backbuffer");
 		in.depth = ImageParameter(parameters, "DLSSG.Depth");
 		in.motion = ImageParameter(parameters, "DLSSG.MVecs");
+		if (ImageParameter(parameters, "DLSSG.BidirectionalDistortionField"))
+		{
+			static bool said = false; // LensInputs.h is for DirectX 12
+			if (!std::exchange(said, true))
+				Log::Info("Lens distortion: the game gives a field, which isn't used in Vulkan games");
+		}
 
 		const NgxResource* rawGameHudless = ImageParameter(parameters, "DLSSG.HUDLess");
 		if (!rawGameHudless && in.backbuffer &&

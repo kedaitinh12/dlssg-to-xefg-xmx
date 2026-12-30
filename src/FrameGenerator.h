@@ -28,6 +28,7 @@
 #include "XmxUploads.h"
 #include "xmx/XmxPasses.h"
 #include "Hdr16.h"
+#include "LensInputs.h"
 
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -534,4 +535,5 @@ private:
 	CompletionStampDiag completionStamp;
 
 	Hdr16 hdr16; // 16-bit HDR as HDR10 for XeFG and back
+	LensInputs lensInputs; // depth and motion vectors distorted like the picture, in games with a lens distortion field
 };

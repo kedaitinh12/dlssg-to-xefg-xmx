@@ -6111,8 +6111,9 @@ FrameGenerator::RealSourceRef FrameGenerator::RealSourceForLaterEval(
 NGXResult FrameGenerator::EvaluateFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
 {
 	// On vkd3d the lists are xvk's, the mod records no shaders of its own there
+	const bool lens = !vkd3dInterop && LensInputs::Needs(params);
 	const bool convert = !vkd3dInterop && Hdr16::Needs(params.GetOr<ID3D12Resource*>("DLSSG.Backbuffer", nullptr));
-	if (!convert && !hdr16.Holds())
+	if (!lens && !lensInputs.Holds() && !convert && !hdr16.Holds())
 		return Evaluate(cmdList, params);
 
 	D3D12QueueFence::Install(device.Get());
@@ -6121,16 +6122,28 @@ NGXResult FrameGenerator::EvaluateFrame(ID3D12GraphicsCommandList* cmdList, cons
 	if (deferredScope.current && std::find(signals.begin(), signals.end(), deferredScope.current) == signals.end())
 		signals.push_back(deferredScope.current);
 	DeferredDestroy::ScopedSignals signalsScope(std::move(signals));
+
+	// The depth and the motion vectors distorted like the game's picture, for all that reads them
+	const NGXParameter* const distorted = lens ? lensInputs.Begin(device.Get(), cmdList, params) : nullptr;
+	if (!lens)
+		lensInputs.Drop();
+	const NGXParameter& given = distorted ? *distorted : params;
+
+	NGXResult result;
 	if (!convert)
 	{
 		hdr16.Drop();
-		return Evaluate(cmdList, params);
+		result = Evaluate(cmdList, given);
 	}
-
-	const NGXParameter* const converted = hdr16.Begin(device.Get(), cmdList, params);
-	const NGXResult result = Evaluate(cmdList, converted ? *converted : params);
-	if (converted)
-		hdr16.End(cmdList, result == NGX_SUCCESS);
+	else
+	{
+		const NGXParameter* const converted = hdr16.Begin(device.Get(), cmdList, given);
+		result = Evaluate(cmdList, converted ? *converted : given);
+		if (converted)
+			hdr16.End(cmdList, result == NGX_SUCCESS);
+	}
+	if (distorted)
+		lensInputs.End();
 	return result;
 }
 

@@ -22,6 +22,7 @@ struct Scene
 	double turn[2] = {}; // radians in a frame around the camera's axes to the right and down
 	float light = 1.0f;  // on the whole scene
 	int look = 0;        // which scene it is, for a cut from one to another
+	double lens = 0.0;   // the picture is seen through a lens, but for the interface: more and more of it towards the corners
 	static constexpr double kFov = 1.0; // from the top to the bottom
 
 	using Axes = std::array<std::array<double, 3>, 3>; // to the right, down and ahead
@@ -52,6 +53,20 @@ struct Scene
 		Later(x, y, -1.0, by);
 		by[0] = x - by[0];
 		by[1] = y - by[1];
+	}
+
+	// How far from a place in the picture what is seen there is without the lens
+	void Lens(double x, double y, double* by) const
+	{
+		const double dx = x - W * 0.5, dy = y - H * 0.5, more = -lens * (dx * dx + dy * dy) / (H * H * 0.25);
+		by[0] = more * dx;
+		by[1] = more * dy;
+	}
+	void Seen(double x, double y, double t, float* rgb) const
+	{
+		double by[2];
+		Lens(x, y, by);
+		Color(x + by[0], y + by[1], t, rgb);
 	}
 
 	double Radius() const { return H / 6.0; }
@@ -177,7 +192,7 @@ inline std::vector<uint32_t> Picture(const Scene& s, double t, bool eight, bool 
 		for (int x = 0; x < s.W; ++x)
 		{
 			float c[3], ui[3];
-			s.Color(x + 0.5, y + 0.5, t, c);
+			s.Seen(x + 0.5, y + 0.5, t, c);
 			if (s.Scope(x + 0.5, y + 0.5)) c[0] = c[1] = c[2] = 0.03f;
 			const float a = withInterface ? s.Interface(x, y, t, ui) : 0.0f;
 			if (a > 0.0f)
