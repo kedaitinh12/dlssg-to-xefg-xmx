@@ -650,6 +650,205 @@ inline Beyond Most(const Beyond& a, const Beyond& b) noexcept
 inline Turn ToNewer(const Turn& seen, double share) noexcept { return Back(seen, share - 1.0); }
 inline Turn ToOlder(const Turn& seen, double share) noexcept { return Back(seen, share); }
 
+// ---- What was seen in the last second -------------------------------------------------------------------------------------------------------
+
+// Where a direction is for another view: Turned() without the picture's plane, and so for all around
+struct Rotation
+{
+	double m[3][3] = { { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 }, { 0.0, 0.0, 1.0 } }; // rows: to the right, down, ahead
+	Rotation() = default;
+	explicit Rotation(const Turn& t) noexcept
+	{
+		const Axes a(t);
+		const double across[3] = { a.cr, -a.sr * a.sd, a.sr * a.cd }, upright[3] = { 0.0, a.cd, a.sd };
+		for (int i = 0; i < 3; ++i)
+		{
+			m[0][i] = a.co * across[i] - a.so * upright[i];
+			m[1][i] = a.so * across[i] + a.co * upright[i];
+		}
+		m[2][0] = -a.sr, m[2][1] = -a.cr * a.sd, m[2][2] = a.cr * a.cd;
+	}
+	std::array<double, 3> Of(const std::array<double, 3>& v) const noexcept
+	{
+		std::array<double, 3> to{};
+		for (int i = 0; i < 3; ++i)
+			to[i] = m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2];
+		return to;
+	}
+};
+// b first
+inline Rotation operator*(const Rotation& a, const Rotation& b) noexcept
+{
+	Rotation c;
+	for (int i = 0; i < 3; ++i)
+		for (int j = 0; j < 3; ++j)
+			c.m[i][j] = a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j];
+	return c;
+}
+inline Rotation Inverse(const Rotation& r) noexcept
+{
+	Rotation t;
+	for (int i = 0; i < 3; ++i)
+		for (int j = 0; j < 3; ++j)
+			t.m[i][j] = r.m[j][i];
+	return t;
+}
+
+// BeyondOf() for a picture that can be turned far away from the frame. byIts: from its view to the frame's. already: what others have, as it may only
+// begin where they end. A picture that is higher or lower than the frame has only a part of what is to its side, and isn't counted there
+inline Beyond BeyondOf(double width, double height, const Rotation& byIts, double focal, const Beyond& already) noexcept
+{
+	const double half[2] = { width * 0.5, height * 0.5 }, has[4] = { already.left, already.top, already.right, already.bottom };
+	const auto middle = byIts.Of({ 0.0, 0.0, 1.0 });
+	const double off[2] = { std::fabs(std::atan2(middle[0], middle[2])), std::fabs(std::asin((std::clamp)(middle[1], -1.0, 1.0))) };
+	double b[4]{};
+	for (int side = 0; side < 4; ++side)
+	{
+		const int across = side % 2;
+		const double way = side < 2 ? -1.0 : 1.0;
+		if (off[1 - across] > half[1 - across] * 0.3 / focal)
+			continue;
+		double to = 1e9, from = -1e9; // how far it reaches past the edge at least, and where it begins at most
+		for (const double end : { -1.0, 1.0 })
+			for (const double along : { -1.0, 0.0, 1.0 })
+			{
+				const auto v = byIts.Of({ half[0] * (across == 0 ? end : along), half[1] * (across == 0 ? along : end), focal });
+				const double p = v[2] > focal * 0.35 ? way * v[across] / v[2] * focal - half[across] : way * v[across] > 0.0 ? focal * 2.7 : -1e9; // more than 70 degrees away
+				(end == way ? to : from) = end == way ? (std::min)(to, p) : (std::max)(from, p);
+			}
+		if (from < has[side])
+			b[side] = (std::max)(to - 1.0, 0.0);
+	}
+	return { b[0], b[1], b[2], b[3] };
+}
+
+// The scene by direction, all around, in a square: an octahedron that is folded open. HostWarpKeep.hlsl writes the game's pictures into it, and where a
+// frame has nothing at an edge that it turns towards, nor the two pictures around it, it's taken from there. So a view that turns back finds what it
+// had left behind. What is older than a second isn't used: a player who walks sees it from elsewhere by then
+class SeenBefore
+{
+public:
+	static constexpr uint32_t kSide = 2048u, kTile = 128u, kTiles = kSide / kTile; // texels: 1.7 thousandths of a radian each in the mean
+	static constexpr int32_t kStamps = 2047; // a picture's number is in 16 bits of a float there, from -kStamps to it. 0: nothing
+
+	// Where in the square a direction is, 0 to 1, and back
+	static Place Square(const std::array<double, 3>& v) noexcept
+	{
+		const double sum = std::fabs(v[0]) + std::fabs(v[1]) + std::fabs(v[2]);
+		double x = v[0] / sum, y = v[1] / sum;
+		if (v[2] < 0.0)
+		{
+			const double was = x;
+			x = (1.0 - std::fabs(y)) * (x < 0.0 ? -1.0 : 1.0);
+			y = (1.0 - std::fabs(was)) * (y < 0.0 ? -1.0 : 1.0);
+		}
+		return { x * 0.5 + 0.5, y * 0.5 + 0.5 };
+	}
+	static std::array<double, 3> Direction(Place at) noexcept
+	{
+		double x = at.x * 2.0 - 1.0, y = at.y * 2.0 - 1.0;
+		const double z = 1.0 - std::fabs(x) - std::fabs(y);
+		if (z < 0.0)
+		{
+			const double was = x;
+			x = (1.0 - std::fabs(y)) * (x < 0.0 ? -1.0 : 1.0);
+			y = (1.0 - std::fabs(was)) * (y < 0.0 ? -1.0 : 1.0);
+		}
+		return { x, y, z };
+	}
+
+	// The game's next picture. pair: its number, turn: from the one before to it. ticks: when it was shown, second: how many there are to one
+	void Next(uint64_t pair, bool follows, const Turn& turn, int64_t ticks, int64_t second) noexcept
+	{
+		if (pair <= newest)
+			return;
+		if (!follows || !turn.known || pair != newest + 1u)
+			count = 0u; // from here on nothing is known of what was before
+		view = count != 0u ? view * Rotation(turn) : Rotation();
+		newest = pair;
+		if (++stamp > kStamps)
+		{
+			stamp = -kStamps;
+			fresh = true;
+			count = 0u;
+		}
+		stamp += stamp == 0;
+		kept[pair % kKept] = { view, ticks, stamp, false };
+		count = (std::min)(count + 1u, kKept);
+		while (count > 1u && ticks - kept[(newest - count + 1u) % kKept].at > second)
+			--count;
+	}
+	void Forget() noexcept { count = 0u; }
+
+	// Whether that picture is the newest, and isn't in there yet. The square has to be emptied first where Empties() says so
+	bool Wants(uint64_t pair) const noexcept { return count != 0u && pair == newest && !kept[pair % kKept].in; }
+	bool Empties() const noexcept { return fresh; }
+	void Took() noexcept { kept[newest % kKept].in = true, fresh = false; }
+	const Rotation& View() const noexcept { return view; }
+	int32_t Stamp() const noexcept { return kept[newest % kKept].stamp; }
+
+	struct Has
+	{
+		Rotation view;           // from the frame's to the square's
+		int32_t from = 0, to = 0; // the stamps that count. 0: there is nothing
+		Beyond beyond;
+	};
+	// For a frame between two pictures, whose view is turned by toNewer from that of the newer one, `pair`. already: what the two have past its edges
+	Has Of(uint64_t pair, const Turn& toNewer, double width, double height, double focal, const Beyond& already) const noexcept
+	{
+		Has has;
+		if (count == 0u || pair > newest || pair + count <= newest)
+			return has;
+		has.view = kept[pair % kKept].view * Rotation(toNewer);
+		has.beyond = already;
+		const Rotation back = Inverse(has.view);
+		for (uint32_t i = 0u; i < count; ++i)
+		{
+			const Kept& k = kept[(newest - i) % kKept];
+			if (!k.in)
+				continue;
+			has.to = has.to == 0 ? k.stamp : has.to;
+			has.from = k.stamp;
+			has.beyond = Most(has.beyond, BeyondOf(width, height, back * k.view, focal, has.beyond));
+		}
+		return has;
+	}
+
+	// Which of the square's tiles a picture falls into. A bit for each
+	std::array<uint32_t, kTiles> Tiles(double width, double height, double focal) const noexcept
+	{
+		std::array<uint32_t, kTiles> rows{};
+		const double right = width * 0.5 / focal + 0.12, down = height * 0.5 / focal + 0.12; // the places that are tried are less than that apart
+		const Rotation to = Inverse(view);
+		constexpr int kEach = 8;
+		for (uint32_t y = 0u; y < kTiles; ++y)
+			for (uint32_t x = 0u; x < kTiles; ++x)
+				for (int i = 0; i < (kEach + 1) * (kEach + 1) && (rows[y] >> x & 1u) == 0u; ++i)
+				{
+					const auto v = to.Of(Direction({ (x + static_cast<double>(i % (kEach + 1)) / kEach) / kTiles, (y + static_cast<double>(i / (kEach + 1)) / kEach) / kTiles }));
+					if (v[2] > 0.0 && std::fabs(v[0]) <= right * v[2] && std::fabs(v[1]) <= down * v[2])
+						rows[y] |= 1u << x;
+				}
+		return rows;
+	}
+
+private:
+	static constexpr uint32_t kKept = 128u; // of the game's pictures: a second of them, or less where there are more than that
+	struct Kept
+	{
+		Rotation view; // from the picture's to the square's
+		int64_t at = 0;
+		int32_t stamp = 0;
+		bool in = false;
+	};
+	std::array<Kept, kKept> kept{};
+	Rotation view;
+	uint64_t newest = 0u;
+	uint32_t count = 0u;
+	int32_t stamp = -kStamps - 1;
+	bool fresh = true;
+};
+
 // As the shaders take it, WarpTurn.hlsli: the sines
 inline void Turning(const Turn& t, float (&out)[4]) noexcept
 {
@@ -668,6 +867,13 @@ struct PictureConstants
 	float toNewer[4], toOlder[4], beyond[4];
 };
 static_assert(sizeof(PictureConstants) == 96u);
+// And with REMEMBERS: rows of SeenBefore::Has::view. Behind the first two are the stamps that count
+struct RecallConstants
+{
+	PictureConstants picture;
+	float view[3][4];
+};
+static_assert(sizeof(RecallConstants) == 144u);
 
 // turn: what the frame is turned by, seen and share: as above. newer, older: 0 if that picture isn't there, 2 if it has no interface, 1 otherwise
 inline PictureConstants ConstantsOf(uint32_t width, uint32_t height, double focal, const Turn& turn, const Turn& seen, double share, int newer, int older) noexcept
@@ -1684,6 +1890,138 @@ inline Nearer NearerThan(double limit, const Planes& planes, bool reversed) noex
 	const double begin = limit / planes.begin, end = limit / planes.end;
 	return { static_cast<float>(reversed ? begin - end : end - begin), static_cast<float>(reversed ? end : begin) };
 }
+
+// 1 / distance at a depth, in parts of what it is where the picture begins: 1 there, 0 endlessly far away. Below 0: it isn't known
+inline double NearAt(double depth, const Planes& planes, bool reversed) noexcept
+{
+	if (!(planes.begin > 0.0) || !std::isfinite(depth))
+		return -1.0;
+	const double least = planes.begin / planes.end, share = (std::clamp)(reversed ? depth : 1.0 - depth, 0.0, 1.0);
+	return least + (1.0 - least) * share;
+}
+
+// Where the weapon ends, for the limit above, so that nobody has to try numbers. While the view turns, a weapon or hands go along with the screen and
+// the scene doesn't. So the distances of what stands still, or nearly, are counted apart from those of the scene. If something that stands still is the
+// nearest of all, and there is room between it and the scene, the limit is in there. It takes a while and changes slowly. While the view rests
+// nothing can be told, and while a wall is as near as the weapon it stays what it was
+class Weapon
+{
+public:
+	static constexpr size_t kEach = 8u, kBins = 96u; // of the distance, for each time that it doubles, from where the picture begins on
+
+	// nearness: NearAt() for each place, below 0 where it's the interface's. shown: how much of a place stands still by the pictures, or null
+	template <size_t N>
+	void Observe(const std::array<MotionSample, N>& samples, const std::array<float, N>& nearness, const float* shown, const Turn& turn, Place sway, double focal) noexcept
+	{
+		if (!turn.known)
+			return;
+		const Place middle = Turned({ 0.0, 0.0 }, turn, focal);
+		const double speed = std::hypot(middle.x, middle.y);
+		if (!(speed > 3.0))
+			return;
+		std::array<float, kBins> now[2]{};
+		float all = 0.0f;
+		for (size_t i = 0u; i < N; ++i)
+		{
+			const MotionSample& s = samples[i];
+			const Place at = Turned({ s.x, s.y }, turn, focal);
+			const double moves = std::hypot(at.x - s.x, at.y - s.y); // if it turned with the view
+			if (!(nearness[i] >= 0.0f) || !(moves > 2.0) || !std::isfinite(s.vx) || !std::isfinite(s.vy))
+				continue;
+			const double times = nearness[i] < 1.0f ? -std::log2((std::max)(static_cast<double>(nearness[i]), 1e-9)) : 0.0;
+			const size_t bin = (std::min)(static_cast<size_t>(times * static_cast<double>(kEach)), kBins - 1u);
+			const bool still = (std::min)(std::hypot(double{ s.vx }, double{ s.vy }), std::hypot(s.vx - sway.x, s.vy - sway.y)) < moves * 0.35 || (shown && shown[i] > 0.5f);
+			const bool turned = !still && std::hypot(at.x - s.x - s.vx, at.y - s.y - s.vy) < moves * 0.35;
+			now[still ? 0u : 1u][bin] += still || turned ? 1.0f : 0.5f; // or it goes its own way: mostly something of the scene, but an arm can too
+			all += 1.0f;
+		}
+		if (all < 64.0f)
+			return;
+		const float part = 0.04f * static_cast<float>((std::min)(speed / 8.0, 1.0));
+		for (size_t of = 0u; of < 2u; ++of)
+			for (size_t b = 0u; b < kBins; ++b)
+				share[of][b] += (now[of][b] / all - share[of][b]) * part;
+		seen = (std::min)(seen + part, 1.0f);
+		if (seen < 0.5f)
+			return;
+		Find();
+	}
+
+	double Limit() const noexcept { return known ? std::exp2(limit) : 0.0; } // in times where the picture begins. 0: there is none
+
+private:
+	static constexpr size_t kGap = 2u;     // the room that there has to be: a fifth as far again
+	static constexpr float kLeast = 0.02f; // of the picture, that the weapon takes at least
+	static constexpr double kSlow = 0.05;  // how much of a doubling the limit goes in one picture
+
+	void Find() noexcept
+	{
+		const auto& stands = share[0];
+		const auto& goes = share[1];
+		// Up to where there is the most of what stands still for the least of the scene: a place of the scene counts as four. The interface stands still
+		// too, but among the scene's distances, where that doesn't make up for it
+		float still = 0.0f, scene = 0.0f, best = 0.0f, weapon = 0.0f;
+		size_t last = kBins;
+		for (size_t b = 0u; b < kBins; ++b)
+		{
+			still += stands[b];
+			scene += goes[b];
+			if (still - 4.0f * scene > best && stands[b] > 0.001f)
+			{
+				best = still - 4.0f * scene;
+				weapon = still;
+				last = b;
+			}
+		}
+		double end = -1.0;
+		if (last < kBins && weapon >= kLeast && best > weapon * 0.6f)
+		{
+			// And then room, or it's only a part of the weapon, with a wall as near as the rest of it
+			const float little = (std::max)(0.001f, weapon * 0.02f);
+			size_t to = last + 1u;
+			while (to < kBins && stands[to] + goes[to] < little)
+				++to;
+			if (to - last - 1u >= kGap)
+				end = (static_cast<double>(last) + 1.0 + (std::min)(static_cast<double>(to - last - 1u) * 0.5, 0.32 * kEach)) / kEach;
+		}
+		if (end >= 0.0)
+		{
+			if (known)
+				limit += (std::clamp)(end - limit, -kSlow, kSlow);
+			else
+			{
+				const bool again = agreed != 0u && std::fabs(end - limit) < 0.5;
+				agreed = again ? agreed + 1u : 1u;
+				limit = again ? limit + (end - limit) * 0.2 : end;
+				known = agreed >= 12u;
+			}
+			missed = 0u;
+			return;
+		}
+		agreed = known ? agreed : 0u;
+		if (!known)
+			return;
+		// It has been put away, or it's another view by now. A wall that is as near for a while is neither
+		still = scene = 0.0f;
+		for (size_t b = 0u; b < kBins && static_cast<double>(b) < limit * kEach; ++b)
+		{
+			still += stands[b];
+			scene += goes[b];
+		}
+		missed = still < 0.004f || scene > still ? missed + (still < 0.004f ? 3u : 1u) : 0u;
+		if (missed > 300u)
+		{
+			known = false;
+			agreed = missed = 0u;
+		}
+	}
+
+	std::array<float, kBins> share[2]{}; // of the picture that stands still, and that goes
+	float seen = 0.0f;
+	double limit = 0.0; // log2
+	uint32_t agreed = 0u, missed = 0u;
+	bool known = false;
+};
 
 // Some times in ms of the last ones: what it usually is, and what it is at least one time in ten
 class WaitTimes

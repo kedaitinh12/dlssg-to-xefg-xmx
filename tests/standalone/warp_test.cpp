@@ -7,6 +7,7 @@
 #include "warp/WarpPolicy.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -352,6 +353,119 @@ void Print(const char* name, const Outcome& o)
 		o.age * 1000.0, o.perCount, o.before, o.after, o.turned, o.steps * 100.0, o.still, o.trust, o.known * 100.0, o.lost, o.glide * 1000.0);
 }
 } // namespace
+
+// A walk through a hall with three pillars, in a view that looks around, at the 32 x 18 places that are read back: how each moves, how far away it is, and
+// what the pictures say of it. In front of it a weapon that comes from the lower right and sways, an interface over it, or a hero who is seen from behind
+struct Hall
+{
+	static constexpr size_t N = Figure::kCells;
+	double half = 8.0, room = 1.2; // from the middle to a wall, and how near the player gets to one
+	double tip = 0.9, wide = 1.0;  // how far away the weapon's end is, and how wide it is. 0: there is none
+	double lag = 0.15;             // of the turn, that it stays behind
+	bool own = true;               // its motion is its own, and not the scene's behind it
+	bool hero = false, rests = false, reversed = true;
+	double unit = 1.0; // of the depth, in a meter
+	Planes planes{ 0.1, 1000.0 };
+
+	explicit Hall(unsigned seed) : dice(seed) {}
+
+	struct Limits
+	{
+		int since = -1, gone = -1;
+		double least = 1e9, most = 0.0, last = 0.0;
+		void Add(int n, double limit)
+		{
+			last = limit;
+			if (limit > 0.0)
+			{
+				since = since < 0 ? n : since;
+				least = (std::min)(least, limit), most = (std::max)(most, limit);
+			}
+			else if (since >= 0 && gone < 0)
+				gone = n;
+		}
+	};
+
+	void Step(Weapon& weapon)
+	{
+		planes = { 0.1 * unit, 1000.0 * unit };
+		std::normal_distribution<double> bell(0.0, 1.0);
+		const double before[4] = { x, z, yaw, pitch };
+		rate += ((rests ? 0.0 : 5.0 * bell(dice)) - rate) * 0.15;
+		up += ((rests ? 0.0 : 2.0 * bell(dice)) - up) * 0.15;
+		if (std::fabs(x + 1.5 * std::sin(yaw)) > half - room || std::fabs(z + 1.5 * std::cos(yaw)) > kLong - room) // back to the middle
+			rate += std::remainder(std::atan2(-x, -z) - yaw, 6.283185307) > 0.0 ? 0.25 : -0.25;
+		if (!rests)
+		{
+			yaw += rate / 57.29578;
+			pitch = std::clamp(pitch + up / 57.29578, -0.5, 0.5);
+			x = std::clamp(x + 0.05 * std::sin(yaw), room - half, half - room);
+			z = std::clamp(z + 0.05 * std::cos(yaw), room - kLong, kLong - room);
+		}
+		const double focal = Focal(1080, 1.03);
+		std::array<MotionSample, N> samples{};
+		std::array<float, N> nearness{}, looks{};
+		for (size_t i = 0; i < N; ++i)
+		{
+			const double px = (i % 32 + 0.5) * 60.0 - 960.0, py = (static_cast<double>(i / 32) + 0.5) * 60.0 - 540.0;
+			// To the world and back into the view before. Down is up there: y goes up
+			const double c = std::cos(pitch), s = std::sin(pitch), dx = px / focal, dy = py / focal, ahead = c - dy * s;
+			const double way[3] = { dx * std::cos(yaw) + ahead * std::sin(yaw), -(dy * c + s), -dx * std::sin(yaw) + ahead * std::cos(yaw) };
+			double away = Away(way);
+			const double rx = x + away * way[0] - before[0], rz = z + away * way[2] - before[1], ry = away * way[1];
+			const double cx = rx * std::cos(before[2]) - rz * std::sin(before[2]), cz = rx * std::sin(before[2]) + rz * std::cos(before[2]);
+			const double deep = cz * std::cos(before[3]) - ry * std::sin(before[3]), down = -ry * std::cos(before[3]) - cz * std::sin(before[3]);
+			double vx = cx / deep * focal - px + 0.2 * bell(dice), vy = down / deep * focal - py + 0.2 * bell(dice);
+			if (!(deep > 0.05))
+				vx = vy = std::nan("");
+			looks[i] = -1.0f;
+			const double u = px / 1920.0, v = py / 1080.0, k = (v - 0.06) / 0.44;
+			if (hero ? std::fabs(u + 0.02) < 0.07 && v > -0.12 && v < 0.42 : k >= 0.0 && k <= 1.0 && wide > 0.0 && std::fabs(u - 0.02 - 0.2 * k) <= 0.02 + 0.1 * k * wide)
+			{
+				away = hero ? 3.2 : 0.28 + (tip - 0.28) * (1.0 - k);
+				if (own || hero)
+				{
+					vx = lag * vx + (hero ? 1.5 : 0.4) * bell(dice);
+					vy = lag * vy + (hero ? 1.5 : 0.4) * bell(dice);
+				}
+				else
+					looks[i] = 1.0f;
+			}
+			else if ((i * 2654435761u >> 16) % 25u == 0u) // the interface, where the game gives no picture without it
+				looks[i] = 1.0f;
+			samples[i] = { static_cast<float>(px), static_cast<float>(py), static_cast<float>(vx), static_cast<float>(vy) };
+			const double depth = (1.0 / (away * unit) - 1.0 / planes.end) / (1.0 / planes.begin - 1.0 / planes.end);
+			nearness[i] = static_cast<float>(NearAt(static_cast<float>(reversed ? depth : 1.0 - depth), planes, reversed));
+		}
+		const Turn turn = lens.Observe(samples, N, 1080, 1.03);
+		weapon.Observe(samples, nearness, looks.data(), turn, Place{ 0.0, 0.0 }, lens.Away(1080));
+	}
+
+private:
+	static constexpr double kLong = 10.0;
+	double Away(const double (&way)[3]) const
+	{
+		double t = 1e9;
+		const auto wall = [&](double from, double along, double at) {
+			if (const double k = (at - from) / along; std::isfinite(k) && k > 1e-6)
+				t = (std::min)(t, k);
+		};
+		wall(0.0, way[1], way[1] < 0.0 ? -1.7 : 1.6);
+		for (const double side : { -1.0, 1.0 })
+			wall(x, way[0], half * side), wall(z, way[2], kLong * side);
+		for (int i = 0; i < 3; ++i)
+		{
+			const double ox = x + 4.0 - 4.0 * i, oz = z - 3.0 + 2.0 * i, a = way[0] * way[0] + way[2] * way[2], b = ox * way[0] + oz * way[2], d = b * b - a * (ox * ox + oz * oz - 0.16);
+			if (d > 0.0 && -b - std::sqrt(d) > 1e-6)
+				t = (std::min)(t, (-b - std::sqrt(d)) / a);
+		}
+		return t;
+	}
+
+	std::mt19937 dice;
+	Lens lens;
+	double x = 0.0, z = 0.0, yaw = 0.0, pitch = 0.0, rate = 0.0, up = 0.0;
+};
 
 int main(int argc, char**)
 {
@@ -1143,6 +1257,149 @@ int main(int argc, char**)
 		CHECK(PlanesOf(0.0, 1000.0).begin == 0.0 && PlanesOf(1000.0, 0.1).begin == 0.1 && PlanesOf(3.4028234663852886e38, 0.1).begin == 0.1 && PlanesOf(0.1, 0.1).begin == 0.0);
 		CHECK(NearerThan(1.0, Planes{}, true).scale == 0.0f);
 		CHECK(ClampedNear(-5) == 0 && ClampedNear(75) == 75 && ClampedNear(1000000) == kNearLimits.back() && std::is_sorted(kNearLimits.begin(), kNearLimits.end()));
+	}
+
+	// What was seen before: directions in a square, and what of them a frame's edges can have
+	{
+		constexpr double kPi = 3.14159265358979323846;
+		const double focal = Focal(1080, 1.03);
+		double worst = 0.0;
+		for (const double right : { -0.6, 0.02, 0.4 })
+			for (const double down : { -0.3, 0.0, 0.2 })
+				for (const double over : { 0.0, 0.1 })
+					for (const Place p : { Place{ -900.0, 500.0 }, { 0.0, 0.0 }, { 700.0, -300.0 } })
+					{
+						const Turn t{ right, down, true, over };
+						const Place is = Turned(p, t, focal);
+						const auto v = Rotation(t).Of({ p.x, p.y, focal }), back = Inverse(Rotation(t)).Of(v);
+						worst = (std::max)({ worst, std::fabs(v[0] / v[2] * focal - is.x), std::fabs(v[1] / v[2] * focal - is.y), std::fabs(back[0] - p.x), std::fabs(back[1] - p.y) });
+					}
+		CHECK(worst < 1e-6);
+		worst = 0.0;
+		for (double x = 0.003; x < 1.0; x += 0.031)
+			for (double y = 0.007; y < 1.0; y += 0.029)
+			{
+				const Place is = SeenBefore::Square(SeenBefore::Direction({ x, y }));
+				worst = (std::max)({ worst, std::fabs(is.x - x), std::fabs(is.y - y) });
+			}
+		CHECK(worst < 1e-9);
+
+		// A view that goes to the right by 2 degrees a picture and comes back. 60 pictures a second
+		SeenBefore seen;
+		const double step = 2.0 * kPi / 180.0, width = 1920.0, height = 1080.0;
+		const auto of = [&](uint64_t pair, double lead) { return seen.Of(pair, Turn{ lead, 0.0, true }, width, height, focal, {}); };
+		CHECK(of(0u, 0.0).to == 0);
+		uint64_t pair = 0u;
+		const auto next = [&](double right, bool follows = true, bool known = true) {
+			++pair;
+			seen.Next(pair, follows, Turn{ right, 0.0, known }, static_cast<int64_t>(pair), 60);
+			CHECK(seen.Wants(pair) && !seen.Wants(pair - 1u));
+			seen.Took();
+			CHECK(!seen.Wants(pair) && !seen.Empties());
+		};
+		CHECK(seen.Empties());
+		for (int i = 0; i < 20; ++i)
+			next(step);
+		// All that it has is to the left: 38 degrees
+		const auto last = of(pair, 0.0);
+		CHECK(last.to != 0 && last.to - last.from == 19 && last.beyond.right == 0.0 && last.beyond.top == 0.0 && last.beyond.bottom == 0.0);
+		CHECK(last.beyond.left > width); // the first picture's edge is 81 degrees away
+		// A frame whose view is ahead of the newest picture lacks what is on its right, and has more on its left
+		CHECK(of(pair, 0.1).beyond.right == 0.0 && of(pair, -0.1).beyond.left > 300.0 && of(pair, -0.1).beyond.right > 80.0);
+		for (int i = 0; i < 5; ++i)
+			next(-step);
+		const auto back = of(pair, 0.0);
+		const double wanted = Turned({ width * 0.5, 0.0 }, step * 5.0, 0.0, focal).x - width * 0.5;
+		CHECK(std::fabs(back.beyond.right - wanted) < 60.0 && back.beyond.right > 200.0 && back.beyond.left > 500.0);
+		// Its directions are those of the first picture's square, whichever way it went there
+		const auto ahead = back.view.Of({ 0.0, 0.0, 1.0 });
+		CHECK(std::fabs(std::atan2(ahead[0], ahead[2]) - step * 14.0) < 1e-9);
+		// The tiles have everything that the picture falls into, and not much more
+		const auto tiles = seen.Tiles(width, height, focal);
+		bool all = true;
+		for (double x = -959.0; x < 960.0; x += 14.0)
+			for (double y = -539.0; y < 540.0; y += 14.0)
+			{
+				const Place p = SeenBefore::Square(seen.View().Of({ x, y, focal }));
+				all = all && (tiles[static_cast<size_t>(p.y * SeenBefore::kTiles)] >> static_cast<uint32_t>(p.x * SeenBefore::kTiles) & 1u) != 0u;
+			}
+		int many = 0;
+		for (const uint32_t row : tiles)
+			many += std::popcount(row);
+		CHECK(all && many < 80); // of 256
+		// After a second it's forgotten, and so it is at a cut, or when nobody knows how the view turned
+		for (int i = 0; i < 61; ++i)
+			next(0.0);
+		CHECK(of(pair, 0.0).beyond.left == 0.0 && of(pair, 0.0).beyond.right == 0.0 && of(pair, 0.0).to - of(pair, 0.0).from == 60);
+		for (int kind = 0; kind < 2; ++kind)
+		{
+			next(step), next(step);
+			CHECK(of(pair, 0.0).beyond.left > 60.0);
+			next(step, kind != 0, kind != 1);
+			CHECK(of(pair, 0.0).beyond.left == 0.0 && of(pair, 0.0).from == of(pair, 0.0).to && of(pair - 1u, 0.0).to == 0 && of(pair + 1u, 0.0).to == 0);
+		}
+		// A view that looked up is higher than what is to a level one's side
+		for (int i = 0; i < 20; ++i)
+			next(step);
+		++pair;
+		seen.Next(pair, true, Turn{ 0.0, 0.5, true }, static_cast<int64_t>(pair), 60);
+		seen.Took();
+		CHECK(of(pair, 0.0).beyond.left == 0.0);
+		// The stamps go round, the square is emptied then, and none is ever 0
+		bool good = true;
+		int emptied = 0;
+		for (int i = 0; i < 9000; ++i)
+		{
+			++pair;
+			seen.Next(pair, true, Turn{ 0.0, 0.0, true }, static_cast<int64_t>(pair), 60);
+			emptied += seen.Empties();
+			good = good && seen.Stamp() != 0 && std::abs(seen.Stamp()) <= SeenBefore::kStamps && static_cast<float>(seen.Stamp()) == std::round(static_cast<float>(seen.Stamp()));
+			seen.Took();
+			const auto h = of(pair, 0.0);
+			good = good && h.to == seen.Stamp() && h.from <= h.to && h.to - h.from <= 61;
+		}
+		CHECK(good && emptied == 2);
+	}
+
+	// Where a weapon ends, by a walk through a hall with pillars that is known: what stands still while the view turns, and how near everything is
+	{
+		CHECK(std::fabs(NearAt(1.0, { 0.1, 1000.0 }, true) - 1.0) < 1e-12 && std::fabs(NearAt(0.0, { 0.1, 1000.0 }, true) - 1e-4) < 1e-12 && std::fabs(NearAt(0.0, { 0.1, 1000.0 }, false) - 1.0) < 1e-12);
+		CHECK(NearAt(0.5, Planes{}, true) == -1.0 && NearAt(std::nan(""), { 0.1, 1000.0 }, true) == -1.0);
+		for (const unsigned seed : { 7u, 3u })
+		{
+			const auto walk = [seed](auto&& change) {
+				Hall hall(seed);
+				Weapon weapon;
+				Hall::Limits l;
+				for (int n = 0; n < 1300; ++n)
+				{
+					hall.rests = false;
+					change(hall, n);
+					hall.Step(weapon);
+					l.Add(n, weapon.Limit() * hall.planes.begin);
+				}
+				return l;
+			};
+			const auto within = [](const Hall::Limits& l, double least, double most) { return l.since >= 0 && l.since < 260 && l.gone < 0 && l.least > least && l.most < most; };
+			const auto rifle = walk([](Hall&, int) {}), pistol = walk([](Hall& h, int) { h.tip = 0.55; h.wide = 0.6; }), swaying = walk([](Hall& h, int) { h.lag = 0.3; });
+			CHECK(within(rifle, 0.9, 1.25) && within(pistol, 0.55, 0.95) && within(swaying, 0.9, 1.25));
+			// The game says of it what it says of the scene: the pictures tell
+			CHECK(within(walk([](Hall& h, int) { h.own = false; }), 0.9, 1.25));
+			// Counted from the other end, or in centimeters
+			CHECK(within(walk([](Hall& h, int) { h.reversed = false; }), 0.9, 1.25));
+			const auto centimeters = walk([](Hall& h, int) { h.unit = 100.0; });
+			CHECK(within(centimeters, 90.0, 125.0));
+			// There is none, or it's the hero from behind, with the ground nearer than that
+			CHECK(walk([](Hall& h, int) { h.wide = 0.0; }).since < 0 && walk([](Hall& h, int) { h.hero = true; }).since < 0);
+			// Walls that are nearer than it can't be told from it: not at first, and later on it stays as it was
+			CHECK(walk([](Hall& h, int) { h.half = 1.0, h.room = 0.6; }).since < 0);
+			CHECK(within(walk([](Hall& h, int n) { h.half = n >= 600 && n < 900 ? 0.9 : 8.0, h.room = 0.5; }), 0.8, 1.25));
+			CHECK(within(walk([](Hall& h, int n) { h.rests = n > 300; }), 0.9, 1.25));
+			// Another weapon, and none any more
+			const auto other = walk([](Hall& h, int n) { h.tip = n < 600 ? 0.5 : 0.95, h.wide = n < 600 ? 0.6 : 1.0; }), away = walk([](Hall& h, int n) { h.wide = n < 500 ? 1.0 : 0.0; });
+			CHECK(within(other, 0.5, 1.35) && other.last > 0.98);
+			CHECK(away.since >= 0 && away.since < 500 && away.gone > 500 && away.last == 0.0);
+		}
 	}
 
 	std::printf("warp_test: %d checks, %d failed\n", gChecks, gFailed);

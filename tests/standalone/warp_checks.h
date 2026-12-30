@@ -7,6 +7,8 @@
 #include "../../src/warp/WarpPolicy.h"
 
 #include "XemfgHostWarpDraw.h"
+#include "XemfgHostWarpKeep.h"
+#include "XemfgHostWarpRecall.h"
 #include "XemfgHostWarpTake.h"
 #include "XemfgWarpHold.h"
 
@@ -45,10 +47,16 @@ struct In
 	UINT width, height;
 	bool map; // 8 bits
 };
-inline bool Pass(Bench& bench, const void* code, size_t bytes, const void* constants, uint32_t count, const std::vector<In>& in, uint32_t out, bool map, const float (*motion)[4], Image& got)
+// The scene by direction, which stays from one to the next. tiles: HostWarpKeep.hlsl writes these of it, and nothing else comes out. Null: it is read, for good
+struct Square
+{
+	ID3D12Resource* of;
+	const std::vector<std::array<uint32_t, 2>>* tiles;
+};
+inline bool Pass(Bench& bench, const void* code, size_t bytes, const void* constants, uint32_t count, const std::vector<In>& in, uint32_t out, bool map, const float (*motion)[4], Image& got, const Square* square = nullptr)
 {
 	const UINT ow = map ? kMapWidth : kWidth, oh = map ? kMapHeight : kHeight, pitch = (kWidth * 4u + 255u) & ~255u;
-	const auto srvs = static_cast<uint32_t>(in.size()) + (motion ? 1u : 0u);
+	const auto srvs = static_cast<uint32_t>(in.size()) + (motion ? 1u : 0u) + (square && !square->tiles ? 1u : 0u);
 	ComPtr<ID3D12RootSignature> root;
 	ComPtr<ID3D12PipelineState> pso;
 	ComPtr<ID3D12DescriptorHeap> heap;
@@ -115,7 +123,14 @@ inline bool Pass(Bench& bench, const void* code, size_t bytes, const void* const
 	up->Unmap(0, nullptr);
 	const DXGI_FORMAT f = map ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
 	std::vector<ComPtr<ID3D12Resource>> outs;
-	for (uint32_t i = 0u; i < out; ++i)
+	if (square && square->tiles)
+		bench.device->CreateUnorderedAccessView(square->of, nullptr, nullptr, view(srvs));
+	else if (square)
+	{
+		bench.device->CreateShaderResourceView(square->of, nullptr, view(srvs - 1u));
+		b.push_back(xemfg_standalone::Transition(square->of, kWrite, kRead));
+	}
+	for (uint32_t i = 0u; i < out && !(square && square->tiles); ++i)
 	{
 		outs.push_back(bench.Make(D3D12_HEAP_TYPE_DEFAULT, ow, oh, f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kWrite));
 		bench.device->CreateUnorderedAccessView(outs.back().Get(), nullptr, nullptr, view(srvs + i));
@@ -127,6 +142,15 @@ inline bool Pass(Bench& bench, const void* code, size_t bytes, const void* const
 	bench.list->SetPipelineState(pso.Get());
 	bench.list->SetComputeRoot32BitConstants(0, count, constants, 0);
 	bench.list->SetComputeRootDescriptorTable(1, heap->GetGPUDescriptorHandleForHeapStart());
+	if (square && square->tiles)
+	{
+		for (const auto& tile : *square->tiles)
+		{
+			bench.list->SetComputeRoot32BitConstants(0, 2u, tile.data(), 20u);
+			bench.list->Dispatch(SeenBefore::kTile / 8u, SeenBefore::kTile / 8u, 1);
+		}
+		return bench.Run();
+	}
 	bench.list->Dispatch((ow + 7u) / 8u, (oh + 7u) / 8u, 1);
 	const auto after = xemfg_standalone::Transition(outs.back().Get(), kWrite, D3D12_RESOURCE_STATE_COPY_SOURCE);
 	bench.list->ResourceBarrier(1, &after);
@@ -202,13 +226,109 @@ inline Shown Turn2(Bench& bench, const Turn& seen, double share, const Turn& tur
 	return s;
 }
 
+// A view that went to the left by 0.1 in each of three pictures and turns back at once, further than the two pictures around the frame show. It has seen all
+// that comes in at the right edge, by HostWarpKeep.hlsl and HostWarpRecall.hlsl. sign: with the interface, which is held. dark: as in Turn2()
+inline Shown Remembered(Bench& bench, bool remembers, bool sign, double dark = 0.0)
+{
+	constexpr double kStep = 0.1, kLead = 0.22;
+	const double focal = Focal360();
+	const auto shade = [&](Image all) {
+		for (int y = 0; dark != 0.0 && y < static_cast<int>(kHeight); ++y)
+			for (int x = 0; x < static_cast<int>(kWidth); ++x)
+			{
+				const double px = x + 0.5 - kWidth * 0.5, py = y + 0.5 - kHeight * 0.5;
+				BYTE& is = all[static_cast<size_t>(y) * kWidth + x];
+				is = static_cast<BYTE>(std::lround(is * std::exp(-dark * 4.0 * (px * px + py * py) / (static_cast<double>(kWidth) * kWidth + static_cast<double>(kHeight) * kHeight))));
+			}
+		return all;
+	};
+	Image wide(size_t{ kMapWidth } * kMapHeight), got, pictures[4];
+	for (int y = 0; sign && y < static_cast<int>(kMapHeight); ++y)
+		for (int x = 0; x < static_cast<int>(kMapWidth); ++x)
+			wide[static_cast<size_t>(y) * kMapWidth + x] = Sign(x * 2 - 2, y * 2 - 2) || Sign(x * 2 + 2, y * 2 + 2) ? 255 : 0;
+	const auto square = bench.Make(D3D12_HEAP_TYPE_DEFAULT, SeenBefore::kSide, SeenBefore::kSide, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kWrite);
+	Shown s;
+	if (!square)
+		return s;
+	SeenBefore seen;
+	for (uint64_t i = 0u; i < 4u; ++i)
+	{
+		pictures[i] = shade(Look(Turn{ 0.3 - kStep * static_cast<double>(i), 0.0, true }, sign));
+		seen.Next(i + 1u, i != 0u, Turn{ -kStep, 0.0, true }, static_cast<int64_t>(i), 60);
+		struct
+		{
+			float size[2], focal, side, view[3][4], rim[2], stamp, unused;
+			uint32_t tile[2];
+		} c{ { static_cast<float>(kWidth), static_cast<float>(kHeight) }, static_cast<float>(focal), static_cast<float>(SeenBefore::kSide), {}, { static_cast<float>(dark), 0.0f }, 0.0f, 0.0f, {} };
+		const Rotation to = Inverse(seen.View());
+		for (int row = 0; row < 3; ++row)
+			for (int column = 0; column < 3; ++column)
+				c.view[row][column] = static_cast<float>(to.m[row][column]);
+		const auto rows = seen.Tiles(kWidth, kHeight, focal);
+		std::vector<std::array<uint32_t, 2>> tiles, all;
+		for (uint32_t y = 0u; y < SeenBefore::kTiles; ++y)
+			for (uint32_t x = 0u; x < SeenBefore::kTiles; ++x)
+			{
+				all.push_back({ x * SeenBefore::kTile, y * SeenBefore::kTile });
+				if (rows[y] >> x & 1u)
+					tiles.push_back(all.back());
+			}
+		const std::vector<In> in{ { &pictures[i], kWidth, kHeight, false }, { &wide, kMapWidth, kMapHeight, true } };
+		const Square every{ square.Get(), &all }, some{ square.Get(), &tiles };
+		if (seen.Empties() && !Pass(bench, g_XemfgHostWarpKeep, sizeof(g_XemfgHostWarpKeep), &c, sizeof(c) / 4u, in, 1u, false, nullptr, got, &every))
+			return s;
+		c.stamp = static_cast<float>(seen.Stamp());
+		if (!Pass(bench, g_XemfgHostWarpKeep, sizeof(g_XemfgHostWarpKeep), &c, sizeof(c) / 4u, in, 1u, false, nullptr, got, &some))
+			return s;
+		seen.Took();
+	}
+	// Half way between the last two
+	const Turn step{ -kStep, 0.0, true }, lead{ kLead, 0.0, true }, frame{ kStep * 0.5, 0.0, true };
+	const Image shown = shade(Look(frame, sign)), wanted = shade(Look(Turn{ frame.right + kLead, 0.0, true }, sign));
+	RecallConstants r{ ConstantsOf(kWidth, kHeight, focal, lead, step, 0.5, 1, 1), {} };
+	r.picture.rim[0] = static_cast<float>(dark);
+	const SeenBefore::Has has = remembers ? seen.Of(4u, Back(ToNewer(step, 0.5), 1.0), kWidth, kHeight, focal, { r.picture.beyond[0], r.picture.beyond[1], r.picture.beyond[2], r.picture.beyond[3] }) : SeenBefore::Has{};
+	if (remembers)
+	{
+		const double beyond[4] = { has.beyond.left, has.beyond.top, has.beyond.right, has.beyond.bottom };
+		for (int i = 0; i < 4; ++i)
+			r.picture.beyond[i] = static_cast<float>(beyond[i]);
+		for (int row = 0; row < 3; ++row)
+			for (int column = 0; column < 3; ++column)
+				r.view[row][column] = static_cast<float>(has.view.m[row][column]);
+		r.view[0][3] = static_cast<float>(has.from);
+		r.view[1][3] = static_cast<float>(has.to);
+	}
+	const Square read{ square.Get(), nullptr };
+	s.ran = Pass(bench, g_XemfgHostWarpRecall, sizeof(g_XemfgHostWarpRecall), &r, sizeof(r) / 4u, { { &shown, kWidth, kHeight, false }, { &wide, kMapWidth, kMapHeight, true },
+		{ &pictures[3], kWidth, kHeight, false }, { &pictures[2], kWidth, kHeight, false } }, 1u, false, nullptr, got, &read);
+	int strips = 0, rests = 0;
+	for (int y = 40; s.ran && y < static_cast<int>(kHeight) - 40; ++y)
+		for (int x = 40; x < static_cast<int>(kWidth); ++x)
+		{
+			if (sign && y < kSign[3] + 12)
+			{
+				s.signs += !Sign(x, y) && got[static_cast<size_t>(y) * kWidth + x] > 225;
+				continue; // what was behind it a moment ago isn't known
+			}
+			const size_t at = static_cast<size_t>(y) * kWidth + x;
+			const int off = std::abs(got[at] - wanted[at]);
+			s.worst = (std::max)(s.worst, off);
+			x >= static_cast<int>(kWidth) - 90 ? (s.strip += off, ++strips) : (s.rest += off, ++rests);
+		}
+	s.strip /= (std::max)(strips, 1);
+	s.rest /= (std::max)(rests, 1);
+	return s;
+}
+
 // HostWarpTake.hlsl and WarpHold.hlsl behind it, as HostWarp.cpp runs them: 0 to 255, how much is held. The view turns by 12 pixels and a weapon comes
 // along with the scene, so the pictures don't tell the two apart. By its depth it is near
 struct Near
 {
 	bool ran = false;
 	int weapon = -1, limit = -1, scene = -1, sign = -1; // limit: what is just as far away as it says
-	std::string Say() const { return std::to_string(weapon) + ", " + std::to_string(limit) + ", " + std::to_string(scene) + ", " + std::to_string(sign); }
+	int depths = 0, looks = 0; // places whose depth was read back right, and those that say right that it goes along with the scene or stands still, also where it's held
+	std::string Say() const { return std::to_string(weapon) + ", " + std::to_string(limit) + ", " + std::to_string(scene) + ", " + std::to_string(sign) + " (" + std::to_string(depths) + ", " + std::to_string(looks) + ")"; }
 };
 // bits: the depth is of integers. bare: there is a picture without the interface
 inline Near HoldNear(Bench& bench, double limit, bool bits, bool bare)
@@ -275,8 +395,9 @@ inline Near HoldNear(Bench& bench, double limit, bool bits, bool bare)
 	ID3D12Resource* const wide = texture(kMapWidth, kMapHeight, DXGI_FORMAT_R8_UNORM, uav, kWrite);
 	ID3D12Resource* const old = load(kMapWidth, kMapHeight, DXGI_FORMAT_R32_FLOAT, 4u, nothing.data());
 	constexpr UINT kPlaces = 32u * 18u, kPitch = (kMapWidth + 255u) & ~255u;
-	const auto places = bench.Make(D3D12_HEAP_TYPE_DEFAULT, 0, 0, DXGI_FORMAT_UNKNOWN, uav, D3D12_RESOURCE_STATE_COMMON, UINT64{ kPlaces } * 16u);
-	const auto back = bench.Make(D3D12_HEAP_TYPE_READBACK, 0, 0, DXGI_FORMAT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, UINT64{ kPitch } * kMapHeight);
+	const auto places = bench.Make(D3D12_HEAP_TYPE_DEFAULT, 0, 0, DXGI_FORMAT_UNKNOWN, uav, D3D12_RESOURCE_STATE_COMMON, UINT64{ kPlaces } * 32u);
+	const auto back = bench.Make(D3D12_HEAP_TYPE_READBACK, 0, 0, DXGI_FORMAT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, UINT64{ kPitch } * kMapHeight),
+			   read = bench.Make(D3D12_HEAP_TYPE_READBACK, 0, 0, DXGI_FORMAT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, UINT64{ kPlaces } * 32u);
 
 	ComPtr<ID3D12RootSignature> takeRoot, holdRoot;
 	ComPtr<ID3D12PipelineState> takePso, holdPso;
@@ -288,7 +409,7 @@ inline Near HoldNear(Bench& bench, double limit, bool bits, bool bare)
 		p.CS = { code, bytes };
 		return SUCCEEDED(bench.device->CreateComputePipelineState(&p, IID_PPV_ARGS(&out)));
 	};
-	if (!ok || !kept || !held || !wide || !old || !places || !back || FAILED(bench.device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&heap))) ||
+	if (!ok || !kept || !held || !wide || !old || !places || !back || !read || FAILED(bench.device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&heap))) ||
 		FAILED(xemfg_standalone::MakeRootSignature(bench.device.Get(), 22u, 7u, 2u, takeRoot)) || FAILED(xemfg_standalone::MakeRootSignature(bench.device.Get(), 52u, 3u, 2u, holdRoot)) ||
 		!pipeline(g_XemfgHostWarpTake, sizeof(g_XemfgHostWarpTake), takeRoot.Get(), takePso) || !pipeline(g_XemfgWarpHold, sizeof(g_XemfgWarpHold), holdRoot.Get(), holdPso))
 		return n;
@@ -312,7 +433,7 @@ inline Near HoldNear(Bench& bench, double limit, bool bits, bool bare)
 	D3D12_UNORDERED_ACCESS_VIEW_DESC u{};
 	u.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
 	u.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-	u.Buffer.NumElements = kPlaces;
+	u.Buffer.NumElements = kPlaces * 2u;
 	bench.device->CreateUnorderedAccessView(places.Get(), nullptr, &u, cpu(8u));
 	see(kept, DXGI_FORMAT_R16G16B16A16_FLOAT, 9u);
 	see(old, DXGI_FORMAT_R32_FLOAT, 10u);
@@ -325,9 +446,9 @@ inline Near HoldNear(Bench& bench, double limit, bool bits, bool bare)
 	{
 		uint32_t size[2], grid[2], picture[2], motionBase[2], motionSize[2];
 		float motionScale[2];
-		uint32_t hasScene, hasInterface, hasBefore, unused, depthBase[2], depthSize[2];
+		uint32_t hasScene, hasInterface, hasBefore, hasDepth, depthBase[2], depthSize[2];
 		Nearer nearer;
-	} take{ { kMapWidth, kMapHeight }, { 32u, 18u }, { kWidth, kHeight }, {}, { kMapWidth, kMapHeight }, { 1.0f, 1.0f }, bare ? 1u : 0u, 0u, 1u, 0u, {}, { kMapWidth, kMapHeight }, nearer };
+	} take{ { kMapWidth, kMapHeight }, { 32u, 18u }, { kWidth, kHeight }, {}, { kMapWidth, kMapHeight }, { 1.0f, 1.0f }, bare ? 1u : 0u, 0u, 1u, 1u, {}, { kMapWidth, kMapHeight }, nearer };
 	const double turn = std::atan(kStep / Focal360());
 	const struct
 	{
@@ -362,12 +483,26 @@ inline Near HoldNear(Bench& bench, double limit, bool bits, bool bare)
 	to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
 	to.PlacedFootprint.Footprint = { DXGI_FORMAT_R8_UNORM, kMapWidth, kMapHeight, 1u, kPitch };
 	bench.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+	b = xemfg_standalone::Transition(places.Get(), kWrite, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	bench.list->ResourceBarrier(1, &b);
+	bench.list->CopyResource(read.Get(), places.Get());
 	const BYTE* data = nullptr;
 	if (!bench.Run() || FAILED(back->Map(0, nullptr, reinterpret_cast<void**>(const_cast<BYTE**>(&data)))))
 		return n;
 	const auto at = [&](UINT x, UINT y) { return static_cast<int>(data[size_t{ y } * kPitch + x]); };
 	n = { true, at(90u, 130u), at(150u, 130u), at(230u, 130u), at((kSign[0] + kSign[2]) / 4u, (kSign[1] + kSign[3]) / 4u) };
 	back->Unmap(0, nullptr);
+	const float* rows = nullptr;
+	if (FAILED(read->Map(0, nullptr, reinterpret_cast<void**>(const_cast<float**>(&rows)))))
+		return n;
+	for (UINT i = 0u; i < kPlaces; ++i)
+	{
+		const UINT x = ((i % 32u) * 2u + 1u) * kMapWidth / 64u, y = ((i / 32u) * 2u + 1u) * kMapHeight / 36u;
+		const float* const place = rows + size_t{ kPlaces + i } * 4u;
+		n.depths += place[2] == depth[size_t{ y } * kMapWidth + x];
+		n.looks += Sign(static_cast<int>(x) * 2, static_cast<int>(y) * 2) ? place[3] > 0.5f : place[3] < 0.5f;
+	}
+	read->Unmap(0, nullptr);
 	return n;
 }
 
@@ -695,6 +830,10 @@ inline void Run()
 		}
 		Check(down ? "Frame Warp: down, a larger limit turns the middle further and folds nothing" : "Frame Warp: a larger limit turns the middle further and folds nothing", ran && further && least > 0.8 && folded == 0, all + " pixels, " + std::to_string(folded) + " folded");
 	}
+	const Shown forgets = Remembered(bench, false, false), remembers = Remembered(bench, true, false), signs = Remembered(bench, true, true), darkens = Remembered(bench, true, false, 0.4);
+	Check("Frame Warp: a view that turns back finds what was at the edge a moment ago", forgets.ran && remembers.ran && remembers.strip < 4.0 && remembers.rest < 2.0 && forgets.strip > remembers.strip * 5.0, remembers.Say() + "; without " + forgets.Say());
+	Check("Frame Warp: and not the interface that was there", signs.ran && signs.signs < 30 && signs.strip < 4.0, signs.Say());
+	Check("Frame Warp: nor how dark the picture's rim made it", darkens.ran && darkens.strip < 5.0, darkens.Say());
 	Check("Frame Warp: only what neither has is stretched", partly.ran && partly.strip < none.strip * 0.75 && partly.rest <= none.rest + 0.1, partly.Say());
 
 	// WarpHold.hlsl: cells that are held, that aren't and that are sooner, over places that say nothing or the opposite themselves
@@ -728,6 +867,8 @@ inline void Run()
 		less = HoldNear(bench, 0.3, false, true);
 	const auto held3 = [](const Near& n) { return n.ran && n.weapon > 250 && n.limit > 118 && n.limit < 137 && n.scene < 5; };
 	Check("Frame Warp: what is nearer than the limit is held, and nothing without one", off.ran && off.weapon < 5 && off.limit < 5 && off.scene < 5 && held3(is) && held3(bits), off.Say() + "; " + is.Say() + "; as integers " + bits.Say());
+	const auto told = [](const Near& n) { return n.depths == 576 && n.looks > 550; }; // a place at the edge where the scene comes in has nothing before it
+	Check("Frame Warp: how near everything is, and what stands still by the pictures", told(off) && told(is) && told(bits) && told(known), off.Say() + "; " + is.Say() + "; as integers " + bits.Say() + "; " + known.Say());
 	Check("Frame Warp: beside an interface that is known", held3(known) && known.sign > 250 && less.ran && less.weapon < 5 && less.limit < 5 && less.sign > 250, known.Say() + "; nearer than anything " + less.Say());
 	// Before the weapon's own sway counted it was 0.24, 0.30 and 13 of 255 here: a rim of the scene hung on, and the weapon went along with the view now and then
 	const Axe swings = Swing(bench, false), without = Swing(bench, true);

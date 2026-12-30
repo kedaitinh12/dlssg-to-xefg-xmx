@@ -17,7 +17,14 @@ cbuffer Constants : register(b0)
     float4 toNewer; // from the frame's view to theirs, for Turned()
     float4 toOlder;
     float4 beyond;  // the pixels that they have past the frame's edges: to the left, above, to the right, below
+#ifdef REMEMBERS
+    float4 seen[3]; // SeenBefore::Has::view in src/warp/WarpPolicy.h, its rows. w: the stamps that count, from the first to the second
+#endif
 };
+#ifdef REMEMBERS
+Texture2D<float4> Before : register(t4); // the scene by direction. a: the picture's stamp
+#include "../../warp/shaders/HostWarpSquare.hlsli"
+#endif
 
 // The logarithm of what a game that darkens the rim of its picture took from a place
 float Taken(float2 at) { const float2 p = at - size * 0.5; const float r = min(dot(p, p) * 4.0 / dot(size, size), 1.2); return (rim.x + rim.y * r) * r; }
@@ -37,6 +44,16 @@ float4 Real(float2 at, bool hidden)
         return float4(Newer.SampleLevel(Linear, a / size, 0).rgb * Back(a, at), 1.0);
     if (real.y != 0.0 && Inside(b) && ((real.y > 1.5 && !hidden) || Held(b) < 0.5))
         return float4(Older.SampleLevel(Linear, b / size, 0).rgb * Back(b, at), 1.0);
+#ifdef REMEMBERS
+    if (!hidden && seen[0].w != 0.0)
+    {
+        const float3 v = float3(p, focal);
+        const float2 there = Square(float3(dot(seen[0].xyz, v), dot(seen[1].xyz, v), dot(seen[2].xyz, v)));
+        const float4 stamps = Before.GatherAlpha(Linear, there);
+        if (all(stamps >= seen[0].w) && all(stamps <= seen[1].w) && all(stamps != 0.0))
+            return float4(Before.SampleLevel(Linear, there, 0).rgb * (any(rim != 0.0) ? exp(-clamp(Taken(at), -1.0, 1.0)) : 1.0), 1.0);
+    }
+#endif
     return 0.0;
 }
 
@@ -66,7 +83,20 @@ float4 Picture(float2 at)
     // stretched instead, more and more of it over a strip that is wide enough for nothing to be folded over. The strip never takes much more than
     // half of the picture: with a wider one the middle would be turned less the further the view turns
     const float2 room = s > 0.0 ? size - at : at, lacks = max(abs(s) - (s > 0.0 ? beyond.zw : beyond.xy), 0.0);
+#ifdef REMEMBERS
+    const float2 whole = s;
+#endif
     s -= sign(s) * lacks * (1.0 - smoothstep(0.0, 1.0, room / clamp(lacks * 4.0, size * 0.12, size * 0.64)));
+#ifdef REMEMBERS
+    // `beyond` is what there is all along an edge. A view that went to the side and back has all of that side but what is above and below the frame's
+    // corners there, and that is at the edge above and below then. So a column isn't stretched up or down if its end has something, nor a row to the
+    // side. It goes by the end, as the whole column is moved alike then and nothing is folded over
+    const float2 ends = whole > 0.0 ? size * 0.5 : size * -0.5;
+    [branch] if (whole.y != s.y && Real(float2(at.x + s.x, Turned(float2(p.x, ends.y), turn, focal).y + size.y * 0.5), false).a > 0.5)
+        s.y = whole.y;
+    [branch] if (whole.x != s.x && Real(float2(Turned(float2(ends.x, p.y), turn, focal).x + size.x * 0.5, at.y + s.y), false).a > 0.5)
+        s.x = whole.x;
+#endif
 
     // What is held stays, and isn't taken for what is behind it either
     s *= 1.0 - Held(at);

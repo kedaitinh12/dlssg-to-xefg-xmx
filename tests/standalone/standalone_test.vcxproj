@@ -82,6 +82,8 @@
     <FxCompile Include="..\..\src\standalone\shaders\Edge.hlsl" />
     <FxCompile Include="..\..\src\standalone\shaders\WarpHold.hlsl" />
     <FxCompile Include="..\..\src\warp\shaders\HostWarpDraw.hlsl" />
+    <FxCompile Include="..\..\src\warp\shaders\HostWarpKeep.hlsl" />
+    <FxCompile Include="..\..\src\warp\shaders\HostWarpRecall.hlsl" />
     <FxCompile Include="..\..\src\warp\shaders\HostWarpTake.hlsl" />
     <ClCompile Include="..\..\src\standalone\Edges.cpp">
       <AdditionalIncludeDirectories>$(XemfgSrGenerated);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>

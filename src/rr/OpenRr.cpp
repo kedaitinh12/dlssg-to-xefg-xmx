@@ -18,6 +18,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <utility>
 
 using Microsoft::WRL::ComPtr;
@@ -36,9 +37,18 @@ struct Gone
 	std::unique_ptr<Feature> what;
 };
 // Never taken down: Direct3D may be gone by the time that a dll's own things are
+// EvenLight.h's shaders for a device, made beside the game: AMD's compiler was seen to take more than a second with them
+struct Light
+{
+	ComPtr<ID3D12Device> device;
+	rr::EvenLight::Shaders shaders;
+	std::string why;
+	std::atomic<int> state{ 0 }; // 1: they are there, -1: they can't be made
+};
 struct All
 {
 	std::mutex mutex;
+	std::shared_ptr<Light> light; // once it has been asked for
 	Status status;
 	std::wstring network; // the nvngx_dlssd.dll that the runtime takes
 	std::vector<Gone> gone;
@@ -156,6 +166,35 @@ bool Told(ID3D12Device* device)
 		Log::Warn("OpenRR: {}", why);
 	all.status.why = why;
 	return false;
+}
+
+void MakeLight(const std::shared_ptr<Light> light) noexcept
+{
+	try
+	{
+		const uint64_t from = GetTickCount64();
+		const bool made = light->shaders.Make(light->device.Get(), light->why);
+		if (made)
+			Log::Info("OpenRR: the shaders that even out the light took the driver {} ms", GetTickCount64() - from);
+		light->state.store(made ? 1 : -1, std::memory_order_release);
+	}
+	catch (...)
+	{
+		light->state.store(-1, std::memory_order_release);
+	}
+}
+// Begins with them if that hasn't been done for this device
+const Light& LightOf(ID3D12Device* device)
+{
+	if (!all.light || all.light->device.Get() != device)
+	{
+		auto light = std::make_shared<Light>();
+		light->device = device;
+		PinThisModule(); // the thread is in it
+		std::thread(MakeLight, light).detach();
+		all.light = std::move(light);
+	}
+	return *all.light;
 }
 
 // ---- One of the game's ray reconstructions --------------------------------------------------------------------------------------------------
@@ -333,9 +372,13 @@ void Feature::Even(ID3D12GraphicsCommandList* list, const NGXParameter& p, OnrRr
 	}
 	if (!even)
 	{
-		std::string why;
+		const Light& light = LightOf(device.Get());
+		const int state = light.state.load(std::memory_order_acquire);
+		if (state == 0)
+			return; // the game's own picture until then
+		std::string why = state < 0 ? light.why : "";
 		auto made = std::make_unique<rr::EvenLight>();
-		if (!made->Make(device.Get(), width, height, why))
+		if (state < 0 || !made->Make(device.Get(), light.shaders, width, height, why))
 		{
 			cantEven = true;
 			Log::Error("OpenRR: the light isn't evened out: {}", why);
@@ -453,6 +496,8 @@ NGXResult CreateFeature(ID3D12GraphicsCommandList* list, uint32_t feature, NGXPa
 			return NGX_FAIL_INVALID_PARAMETER;
 		if (!Told(made->device.Get()))
 			return NGX_FAIL_FEATURE_NOT_SUPPORTED;
+		if (options.even.load(std::memory_order_relaxed))
+			(void)LightOf(made->device.Get());
 		OnrRrCreateInfo info{};
 		info.size = sizeof(info);
 		info.mode = ONR_RR_MODE_FAST;

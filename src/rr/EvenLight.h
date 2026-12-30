@@ -43,45 +43,18 @@ public:
 		bool anew = false, hardwareDepth = true, inverted = true, packedRoughness = false;
 	};
 
-	bool Make(ID3D12Device* device, uint32_t width, uint32_t height, std::string& why)
+	static constexpr uint32_t kSteps = 3u;
+	// What all of a device's share. A driver that hasn't seen the shaders yet takes long with them, so it isn't for the game's thread
+	struct Shaders
 	{
-		struct { const char* source; size_t length; const char* entry; } const kPasses[kSteps] = {
-			{ kRrEvenHlsl, sizeof(kRrEvenHlsl) - 1, "CellsCS" },
-			{ kRrEvenHlsl, sizeof(kRrEvenHlsl) - 1, "HoldCS" },
-			{ kRrEvenHlsl, sizeof(kRrEvenHlsl) - 1, "EvenCS" },
-		};
-		const D3D12_DESCRIPTOR_RANGE ranges[2] = {
-			{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kReads, 0u, 0u, 0u },
-			{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kWrites, 0u, 0u, kReads },
-		};
-		D3D12_ROOT_PARAMETER p[2]{};
-		p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-		p[0].Constants = { 0u, 0u, sizeof(Constants) / 4u };
-		p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		p[1].DescriptorTable = { 2u, ranges };
-		const D3D12_ROOT_SIGNATURE_DESC rd{ 2u, p };
-		Microsoft::WRL::ComPtr<ID3DBlob> blob, error;
-		if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
-			FAILED(device->CreateRootSignature(0u, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root))))
-			return why = "a root signature can't be made", false;
-		for (uint32_t i = 0; i < kSteps; ++i)
-		{
-			Microsoft::WRL::ComPtr<ID3DBlob> code;
-			D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
-			pd.pRootSignature = root.Get();
-			const auto hit = hud_shaders::FindPrecompiledHudShader(kPasses[i].source, kPasses[i].length, kPasses[i].entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3);
-			pd.CS = { hit.bytes, hit.size };
-			if (!hit.bytes)
-			{
-				const auto compile = LoadSystemD3DCompile();
-				error.Reset();
-				if (!compile || FAILED(compile(kPasses[i].source, kPasses[i].length, "EvenLight.hlsl", nullptr, nullptr, kPasses[i].entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0u, &code, &error)))
-					return why = std::string("a shader doesn't compile: ") + (error ? static_cast<const char*>(error->GetBufferPointer()) : "no d3dcompiler_47.dll"), false;
-				pd.CS = { code->GetBufferPointer(), code->GetBufferSize() };
-			}
-			if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pipeline[i]))))
-				return why = "a shader can't be used", false;
-		}
+		Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
+		Microsoft::WRL::ComPtr<ID3D12PipelineState> pipeline[kSteps];
+		bool Make(ID3D12Device* device, std::string& why);
+	};
+
+	bool Make(ID3D12Device* device, const Shaders& made, uint32_t width, uint32_t height, std::string& why)
+	{
+		shaders = made;
 		const D3D12_DESCRIPTOR_HEAP_DESC hd{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSlots * (kReads + kWrites), D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0u };
 		if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap))))
 			return why = "out of memory", false;
@@ -141,7 +114,7 @@ public:
 		gpu.ptr += at;
 		ID3D12DescriptorHeap* const heaps[] = { heap.Get() };
 		list->SetDescriptorHeaps(1u, heaps);
-		list->SetComputeRootSignature(root.Get());
+		list->SetComputeRootSignature(shaders.root.Get());
 		list->SetComputeRoot32BitConstants(0u, sizeof(c) / 4u, &c, 0u);
 		list->SetComputeRootDescriptorTable(1u, gpu);
 		const Texture writes[kSteps] = { Cells, now, Out };
@@ -149,7 +122,7 @@ public:
 		{
 			const uint32_t each = i == 2u ? 8u : 64u; // pixels to a group: a thread is a pixel, or a cell
 			Go(list, writes[i], kRead, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			list->SetPipelineState(pipeline[i].Get());
+			list->SetPipelineState(shaders.pipeline[i].Get());
 			list->Dispatch((f.width + each - 1u) / each, (f.height + each - 1u) / each, 1u);
 			Go(list, writes[i], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead);
 		}
@@ -160,7 +133,7 @@ public:
 
 private:
 	enum Texture : uint32_t { Cells, HeldA, HeldB, Out, kTextures };
-	static constexpr uint32_t kSteps = 3u, kInputs = 7u, kReads = kInputs + 3u, kWrites = 3u;
+	static constexpr uint32_t kInputs = 7u, kReads = kInputs + 3u, kWrites = 3u;
 	static constexpr uint32_t kSlots = 16u; // pictures until the graphics card can't be at one any more
 	static constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 	struct Constants
@@ -178,13 +151,54 @@ private:
 		list->ResourceBarrier(1u, &b);
 	}
 
-	Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
-	Microsoft::WRL::ComPtr<ID3D12PipelineState> pipeline[kSteps];
+	Shaders shaders;
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;
 	Microsoft::WRL::ComPtr<ID3D12Resource> texture[kTextures];
 	uint32_t step = 0u;
 	uint64_t pictures = 0u;
 	bool knows = false;
 };
+
+inline bool EvenLight::Shaders::Make(ID3D12Device* device, std::string& why)
+{
+	struct { const char* source; size_t length; const char* entry; } const kPasses[kSteps] = {
+		{ kRrEvenHlsl, sizeof(kRrEvenHlsl) - 1, "CellsCS" },
+		{ kRrEvenHlsl, sizeof(kRrEvenHlsl) - 1, "HoldCS" },
+		{ kRrEvenHlsl, sizeof(kRrEvenHlsl) - 1, "EvenCS" },
+	};
+	const D3D12_DESCRIPTOR_RANGE ranges[2] = {
+		{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kReads, 0u, 0u, 0u },
+		{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kWrites, 0u, 0u, kReads },
+	};
+	D3D12_ROOT_PARAMETER p[2]{};
+	p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+	p[0].Constants = { 0u, 0u, sizeof(Constants) / 4u };
+	p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+	p[1].DescriptorTable = { 2u, ranges };
+	const D3D12_ROOT_SIGNATURE_DESC rd{ 2u, p };
+	Microsoft::WRL::ComPtr<ID3DBlob> blob, error;
+	if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
+		FAILED(device->CreateRootSignature(0u, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root))))
+		return why = "a root signature can't be made", false;
+	for (uint32_t i = 0; i < kSteps; ++i)
+	{
+		Microsoft::WRL::ComPtr<ID3DBlob> code;
+		D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+		pd.pRootSignature = root.Get();
+		const auto hit = hud_shaders::FindPrecompiledHudShader(kPasses[i].source, kPasses[i].length, kPasses[i].entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3);
+		pd.CS = { hit.bytes, hit.size };
+		if (!hit.bytes)
+		{
+			const auto compile = LoadSystemD3DCompile();
+			error.Reset();
+			if (!compile || FAILED(compile(kPasses[i].source, kPasses[i].length, "EvenLight.hlsl", nullptr, nullptr, kPasses[i].entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0u, &code, &error)))
+				return why = std::string("a shader doesn't compile: ") + (error ? static_cast<const char*>(error->GetBufferPointer()) : "no d3dcompiler_47.dll"), false;
+			pd.CS = { code->GetBufferPointer(), code->GetBufferSize() };
+		}
+		if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pipeline[i]))))
+			return why = "a shader can't be used", false;
+	}
+	return true;
+}
 
 } // namespace rr

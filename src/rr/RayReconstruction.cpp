@@ -28,7 +28,9 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -49,9 +51,12 @@ struct Gone // what the graphics card may still be at
 	std::shared_ptr<void> what;
 };
 // Never taken down: Direct3D may be gone by the time that a dll's own things are
+struct Ours; // our own passes' shaders, for a device
 struct All
 {
 	std::mutex mutex;
+	ComPtr<ID3D12Device> oursOf;
+	std::shared_future<std::shared_ptr<const Ours>> ours;
 	Status status;
 	std::vector<Gone> gone;
 	std::vector<std::unique_ptr<Feature>> features;
@@ -198,8 +203,52 @@ struct Passes
 {
 	static constexpr uint32_t kFirst = kInputs + 9u, kSecond = 7u + 1u, kViews = kFirst + kSecond;
 	static constexpr uint32_t kConstants = (sizeof(Constants) + 255u) & ~255u;
-	ComPtr<ID3D12RootSignature> root[2];
-	ComPtr<ID3D12PipelineState> pipeline[2];
+	// What all of a device's share
+	struct Shaders
+	{
+		ComPtr<ID3D12RootSignature> root[2];
+		ComPtr<ID3D12PipelineState> pipeline[2];
+		bool Make(ID3D12Device* device, std::string& why)
+		{
+			struct { const char* source; size_t length; const char* entry; UINT srvs, uavs; } const kPasses[2] = {
+				{ kRrPrepareHlsl, sizeof(kRrPrepareHlsl) - 1, "PrepareCS", kInputs, 9u },
+				{ kRrComposeHlsl, sizeof(kRrComposeHlsl) - 1, "ComposeCS", 7u, 1u },
+			};
+			for (uint32_t i = 0; i < 2u; ++i)
+			{
+				const auto& pass = kPasses[i];
+				const D3D12_DESCRIPTOR_RANGE ranges[2] = {
+					{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, pass.srvs, 0u, 0u, 0u },
+					{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, pass.uavs, 0u, 0u, pass.srvs },
+				};
+				D3D12_ROOT_PARAMETER p[3]{};
+				p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+				p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+				p[1].DescriptorTable = { 2u, ranges };
+				p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; // the second pass counts there
+				p[2].Descriptor.ShaderRegister = 1u;
+				const D3D12_ROOT_SIGNATURE_DESC rd{ i == 1u ? 3u : 2u, p };
+				ComPtr<ID3DBlob> blob, error, code;
+				if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
+					FAILED(device->CreateRootSignature(0u, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root[i]))))
+					return why = "a root signature can't be made", false;
+				D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+				pd.pRootSignature = root[i].Get();
+				const auto hit = hud_shaders::FindPrecompiledHudShader(pass.source, pass.length, pass.entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3);
+				pd.CS = { hit.bytes, hit.size };
+				if (!hit.bytes)
+				{
+					const auto compile = LoadSystemD3DCompile();
+					if (!compile || FAILED(compile(pass.source, pass.length, "RayReconstruction.hlsl", nullptr, nullptr, pass.entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0u, &code, &error)))
+						return why = std::string("a shader doesn't compile: ") + (error ? static_cast<const char*>(error->GetBufferPointer()) : "no d3dcompiler_47.dll"), false;
+					pd.CS = { code->GetBufferPointer(), code->GetBufferSize() };
+				}
+				if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pipeline[i]))))
+					return why = "a shader can't be used", false;
+			}
+			return true;
+		}
+	} shaders;
 	ComPtr<ID3D12DescriptorHeap> heap;
 	ComPtr<ID3D12Resource> constants, texture[kTextures];
 	ComPtr<ID3D12Resource> count, counted; // the points that the denoiser broke, of all pictures, and what it was after each of the last ones
@@ -207,44 +256,9 @@ struct Passes
 	const uint32_t* broken = nullptr;
 	uint32_t step = 0u;
 
-	bool Make(ID3D12Device* device, uint32_t width, uint32_t height, std::string& why)
+	bool Make(ID3D12Device* device, const Shaders& made, uint32_t width, uint32_t height, std::string& why)
 	{
-		struct { const char* source; size_t length; const char* entry; UINT srvs, uavs; } const kPasses[2] = {
-			{ kRrPrepareHlsl, sizeof(kRrPrepareHlsl) - 1, "PrepareCS", kInputs, 9u },
-			{ kRrComposeHlsl, sizeof(kRrComposeHlsl) - 1, "ComposeCS", 7u, 1u },
-		};
-		for (uint32_t i = 0; i < 2u; ++i)
-		{
-			const auto& pass = kPasses[i];
-			const D3D12_DESCRIPTOR_RANGE ranges[2] = {
-				{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, pass.srvs, 0u, 0u, 0u },
-				{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, pass.uavs, 0u, 0u, pass.srvs },
-			};
-			D3D12_ROOT_PARAMETER p[3]{};
-			p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-			p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-			p[1].DescriptorTable = { 2u, ranges };
-			p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV; // the second pass counts there
-			p[2].Descriptor.ShaderRegister = 1u;
-			const D3D12_ROOT_SIGNATURE_DESC rd{ i == 1u ? 3u : 2u, p };
-			ComPtr<ID3DBlob> blob, error, code;
-			if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
-				FAILED(device->CreateRootSignature(0u, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root[i]))))
-				return why = "a root signature can't be made", false;
-			D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
-			pd.pRootSignature = root[i].Get();
-			const auto hit = hud_shaders::FindPrecompiledHudShader(pass.source, pass.length, pass.entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3);
-			pd.CS = { hit.bytes, hit.size };
-			if (!hit.bytes)
-			{
-				const auto compile = LoadSystemD3DCompile();
-				if (!compile || FAILED(compile(pass.source, pass.length, "RayReconstruction.hlsl", nullptr, nullptr, pass.entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0u, &code, &error)))
-					return why = std::string("a shader doesn't compile: ") + (error ? static_cast<const char*>(error->GetBufferPointer()) : "no d3dcompiler_47.dll"), false;
-				pd.CS = { code->GetBufferPointer(), code->GetBufferSize() };
-			}
-			if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pipeline[i]))))
-				return why = "a shader can't be used", false;
-		}
+		shaders = made;
 		const D3D12_DESCRIPTOR_HEAP_DESC hd{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSlots * kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0u };
 		if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap))))
 			return why = "out of memory", false;
@@ -313,8 +327,8 @@ struct Passes
 		gpu.ptr += at;
 		ID3D12DescriptorHeap* const heaps[] = { heap.Get() };
 		list->SetDescriptorHeaps(1u, heaps);
-		list->SetComputeRootSignature(root[which].Get());
-		list->SetPipelineState(pipeline[which].Get());
+		list->SetComputeRootSignature(shaders.root[which].Get());
+		list->SetPipelineState(shaders.pipeline[which].Get());
 		list->SetComputeRootConstantBufferView(0u, constants->GetGPUVirtualAddress() + uint64_t{ slot } * kConstants);
 		list->SetComputeRootDescriptorTable(1u, gpu);
 		if (which == 1u)
@@ -720,6 +734,27 @@ bool Ready(ID3D12Device* device, uint64_t& id, std::string& name)
 	return false;
 }
 
+struct Ours
+{
+	Passes::Shaders shaders;
+	std::string why; // empty: they are there
+};
+// A driver that hasn't seen them yet takes a while with them: that is begun when the game asks for ray reconstruction, and it goes on in the meantime
+void BeginOurs(ID3D12Device* device)
+{
+	if (all.oursOf.Get() == device)
+		return;
+	PinThisModule(); // the thread is in it
+	all.ours = std::async(std::launch::async, [of = ComPtr<ID3D12Device>(device)]() -> std::shared_ptr<const Ours> {
+		const uint64_t from = GetTickCount64();
+		auto ours = std::make_shared<Ours>();
+		if (ours->shaders.Make(of.Get(), ours->why))
+			Log::Info("Ray reconstruction: its own shaders took the driver {} ms", GetTickCount64() - from);
+		return ours;
+	}).share();
+	all.oursOf = device;
+}
+
 void CALLBACK TidyLater(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER timer)
 {
 	{
@@ -742,7 +777,10 @@ NGXResult InitExt(unsigned long long, const wchar_t*, ID3D12Device* device, uint
 		const std::lock_guard lock(all.mutex);
 		uint64_t id = 0u;
 		std::string name;
-		return Ready(device, id, name) ? NGX_SUCCESS : NGX_FAIL_FEATURE_NOT_SUPPORTED;
+		if (!Ready(device, id, name))
+			return NGX_FAIL_FEATURE_NOT_SUPPORTED;
+		BeginOurs(device);
+		return NGX_SUCCESS;
 	}
 	catch (...)
 	{
@@ -794,8 +832,12 @@ NGXResult Create(ID3D12GraphicsCommandList* list, const NGXParameter& p, NGXHand
 			return NGX_FAIL_INVALID_PARAMETER;
 		if (!Ready(made->device.Get(), made->denoiserId, made->denoiserName))
 			return NGX_FAIL_FEATURE_NOT_SUPPORTED;
-		std::string why;
-		if (!made->passes.Make(made->device.Get(), made->width, made->height, why))
+		BeginOurs(made->device.Get());
+		const std::shared_ptr<const Ours> ours = all.ours.get();
+		std::string why = ours->why;
+		if (!why.empty())
+			all.oursOf.Reset(); // the next one tries again
+		if (!why.empty() || !made->passes.Make(made->device.Get(), ours->shaders, made->width, made->height, why))
 		{
 			Log::Error("Ray reconstruction: {}", why);
 			all.status.why = why;

@@ -265,9 +265,10 @@ Fork arithmetic modifications in W1c (only two locations):
 - `third_party/delta_fg/build80/DeltaHudBare.comp`, `DeltaHudBare.glsl`, `DeltaHudApart.glsl`, `DeltaHudSway.comp` and `DeltaHudSway.glsl`, the `BARE` and `SWAY` parts
   of `DeltaHudTiles.comp`, `DeltaCompositionQuads.comp` and `DeltaHudLists.glsl` there, and what is compiled of them (`DeltaHudBare.spv`, `DeltaHudSway*.spv`,
   `DeltaHudTiles*Bare.spv`, `DeltaQuads*Bare.spv` and `DeltaQuads*Sway.spv`) are **Valarck82/xefg-FakeMichau-tuned-by-Valarck**'s (`Tuned*` there, commit `424b3f3`,
-  and `DeltaHudBare.glsl` and `DeltaHudSway.comp` as in v15, commit `6956bfb`, GPL-3.0). What `MODEL16` adds to them is this mod's.
+  `DeltaHudBare.glsl` as in v15, commit `6956bfb`, and `DeltaHudSway.comp` as in v23.1, commit `17c905b`, GPL-3.0). What `MODEL16` adds to them is this mod's.
 - `src/HudlessColors.h`, which learns how something changes the colors after that picture, is its `TunedColors.h`, and `src/HudlessMatch.{h,cpp}` with the two shaders in it follow
-  its `TunedMatch.inl`, `TunedTakeHudless.hlsl` and `TunedMatchHudless.hlsl` (v15, commit `6956bfb`, GPL-3.0).
+  its `TunedMatch.inl`, `TunedTakeHudless.hlsl` and `TunedMatchHudless.hlsl` (v15, commit `6956bfb`, GPL-3.0). That what was learnt is kept while a menu is over the scene,
+  there and in `HudBareWatch` and `HudColorsLink` of `src/MfgPort/OpticalD3d12Policy.h`, is of its commit `896d02c`, after v23.1.
 - `third_party/delta_fg/DeltaHudApart.hlsli`, `DeltaHudBare.hlsl`, `DeltaHudBare.hlsli` and `DeltaHudSway.hlsl`, the `BARE` and `SWAY` parts of `DeltaHudTiles.hlsl` and
   `DeltaCompositionQuads.hlsl` and `HudBlurs` in `DeltaHudLists.hlsli` are ports of the same ones to HLSL, with its images in buffers.
 - `HudBareWatch` and `HudBareWait` in `src/MfgPort/OpticalD3d12Policy.h`, which say whether that picture is of use, and the order, images and constants of these passes in
@@ -276,7 +277,7 @@ Fork arithmetic modifications in W1c (only two locations):
 - That marks which move with the scene stay whole (`stuck`, `unlike` and `hudSway` in `DeltaHudBare.glsl` and `DeltaHudBare.hlsli`, `pairs` of `Through`) is of its v22.
 - What finds the lines that a game draws in that picture too, as the ones of a scope (`DeltaHudDrawn.comp` and what is compiled of it, `DRAWN`, `MARKS` and `drawnAt` in
   `DeltaHudBare.glsl`, `DeltaCompositionQuads.comp` and `DeltaHudLists.glsl`), the tiles that only read from interface (`READS`), the tiles that are looked at by halves in
-  `DeltaHudBare.comp` and the five places at a time in `DeltaHudSway.comp` are of its v23 (commits `b10bec5`, `5306bf9` and `d8fbbb5`, GPL-3.0). `DeltaHudDrawn.hlsl` and the same
+  `DeltaHudBare.comp` are of its v23 (commits `b10bec5`, `5306bf9` and `d8fbbb5`, GPL-3.0). `DeltaHudDrawn.hlsl` and the same
   parts of the other files in HLSL are ports of them.
 - That Sharper motion stays off with AMD's Windows driver in Vulkan games (`SharperMotionIsRight` in `src/vulkan/VulkanPolicy.h`) goes by what its v22 found.
 

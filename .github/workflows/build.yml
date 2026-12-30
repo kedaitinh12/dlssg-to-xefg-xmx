@@ -1704,6 +1704,8 @@ jobs:
           }
           Part 2 {
             Run "Colors that are changed after the picture without the interface" ("-hudless", "-colors", "-settle", "300", "-status", "on, by the game's picture without HUD, its colors adapted to the frame's", "-parts", "-better", "4.4,1.6,31.4")
+            # Another screen over the scene, as a menu: what was learnt of the colors is still there after it
+            Run "The same colors after a menu" ("-hudless", "-colors", "-settle", "300", "-status", "on, by the game's picture without HUD, its colors adapted to the frame's", "-screen", "150", "40", "-better", "4.4,1.6,31.4")
             Run "DP4A Performance, everything" ($sharp + $alpha + ("-set", "NetworkPath=5", "-set", "FineFlow=1", "-better", "2.4,0.6,28.5"))
             # A camera that turns: without the option these are at 19.2, 16.4 and 16.0. The first one is at 14.12 without Sharper edge
             Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "14.0,34.0,18.0"))
