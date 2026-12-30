@@ -1,0 +1,10 @@
+name: Trial, the scope lines' DXIL
+on: { push: { branches: ["trial/scope2-dxil"] } }
+permissions: { contents: read }
+jobs:
+  dxil:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/delta-fg-dxil
