@@ -353,6 +353,78 @@ inline void Motion(Bench& bench, const char* name, const Move& move, Off& ours, 
 	}
 }
 
+// Two frames in one pass against one after the other: whether they are the same, and how long each way takes
+inline void Together(Bench& bench, const char* name, int w, int h, DXGI_FORMAT f, float share)
+{
+	const Scene scene{ w, h, { { 14.0, -5.0 }, 1.0 } };
+	const auto at = [&](double t) { return Upload(bench, Draw(w, h, [&](double x, double y, double* rgb) { scene.Color(x, y, t, rgb); }), static_cast<UINT>(w), static_cast<UINT>(h), f); };
+	const auto older = at(0.0), newer = at(1.0);
+	ComPtr<ID3D12Resource> frames[4];
+	for (auto& frame : frames)
+		frame = bench.Make(D3D12_HEAP_TYPE_DEFAULT, static_cast<UINT>(w), static_cast<UINT>(h), f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	xemfg_standalone::Frayxel frayxel;
+	std::string error;
+	constexpr UINT kTurns = 16u; // one way, the other, the other, the one
+	ComPtr<ID3D12QueryHeap> clock;
+	const D3D12_QUERY_HEAP_DESC q{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kTurns * 2u, 0u };
+	const auto times = bench.Make(D3D12_HEAP_TYPE_READBACK, 0, 0, DXGI_FORMAT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, kTurns * 2u * sizeof(UINT64));
+	UINT64 ticks = 0u;
+	if (!older || !newer || !frames[3] || !times || !frayxel.Prepare(bench.device.Get(), static_cast<UINT>(w), static_cast<UINT>(h), f, f == DXGI_FORMAT_R10G10B10A2_UNORM, error) ||
+		FAILED(bench.device->CreateQueryHeap(&q, IID_PPV_ARGS(&clock))) || FAILED(bench.queue->GetTimestampFrequency(&ticks)))
+		return Check(name, false, error);
+	frayxel.Search(bench.list.Get(), older.Get(), newer.Get());
+	bench.Run();
+	D3D12_RESOURCE_BARRIER done{};
+	done.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+	const auto together = [](UINT turn) { return turn % 4u == 1u || turn % 4u == 2u; };
+	for (UINT turn = 0u; turn < kTurns; ++turn)
+	{
+		bench.list->EndQuery(clock.Get(), D3D12_QUERY_TYPE_TIMESTAMP, turn * 2u);
+		if (together(turn))
+			frayxel.Both(bench.list.Get(), older.Get(), newer.Get(), frames[2].Get(), frames[3].Get(), share);
+		else
+		{
+			frayxel.Frame(bench.list.Get(), older.Get(), newer.Get(), frames[0].Get(), share);
+			bench.list->ResourceBarrier(1, &done);
+			frayxel.Frame(bench.list.Get(), older.Get(), newer.Get(), frames[1].Get(), 1.0f - share);
+		}
+		bench.list->ResourceBarrier(1, &done);
+		bench.list->EndQuery(clock.Get(), D3D12_QUERY_TYPE_TIMESTAMP, turn * 2u + 1u);
+	}
+	bench.list->ResolveQueryData(clock.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0u, kTurns * 2u, times.Get(), 0u);
+	const UINT64* t = nullptr;
+	if (!bench.Run() || FAILED(times->Map(0, nullptr, reinterpret_cast<void**>(const_cast<UINT64**>(&t)))))
+		return Check(name, false, "it didn't run");
+	std::vector<double> took[2];
+	for (UINT turn = 2u; turn < kTurns - 2u; ++turn)
+		took[together(turn)].push_back(static_cast<double>(t[turn * 2u + 1u] - t[turn * 2u]) * 1000.0 / static_cast<double>(ticks));
+	times->Unmap(0, nullptr);
+	for (auto& v : took)
+		std::sort(v.begin(), v.end());
+	int most = 0;
+	size_t differ = 0u;
+	std::vector<BYTE> bytes[4];
+	UINT pitch = 0u;
+	for (int i = 0; i < 4; ++i)
+		bytes[i] = Download(bench, frames[i].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, pitch);
+	for (int i = 0; i < 2; ++i)
+		for (UINT y = 0u; y < static_cast<UINT>(h) && !bytes[i].empty() && !bytes[i + 2].empty(); ++y)
+			for (UINT x = 0u; x < static_cast<UINT>(w); ++x)
+			{
+				double one[3], other[3];
+				Get(f, &bytes[i][static_cast<size_t>(y) * pitch + x * Bytes(f)], one);
+				Get(f, &bytes[i + 2][static_cast<size_t>(y) * pitch + x * Bytes(f)], other);
+				double off = 0.0;
+				for (int c = 0; c < 3; ++c)
+					off = (std::max)(off, std::fabs(one[c] - other[c]) * 255.0);
+				most = (std::max)(most, static_cast<int>(std::ceil(off - 0.01)));
+				differ += off > 0.01;
+			}
+	char text[200];
+	std::snprintf(text, sizeof(text), "%zu places differ, by %d of 255 at most. One after the other %.2f ms, together %.2f ms", differ, most, took[0][took[0].size() / 2u], took[1][took[1].size() / 2u]);
+	Check(name, !bytes[3].empty() && most <= 1, text);
+}
+
 inline void Run()
 {
 	Bench bench;
@@ -366,6 +438,9 @@ inline void Run()
 	Between(bench, "Frayxel: HDR10", 640, 360, DXGI_FORMAT_R10G10B10A2_UNORM, 2u);
 	Between(bench, "Frayxel: half floats", 640, 360, DXGI_FORMAT_R16G16B16A16_FLOAT, 2u);
 
+	Together(bench, "Frayxel: a quarter and three quarters in one pass", 1280, 720, DXGI_FORMAT_R8G8B8A8_UNORM, 0.25f);
+	Together(bench, "Frayxel: one and two thirds in one pass", 1280, 720, DXGI_FORMAT_R8G8B8A8_UNORM, 1.0f / 3.0f);
+	Together(bench, "Frayxel: the same in HDR10, an odd size", 1281, 721, DXGI_FORMAT_R10G10B10A2_UNORM, 0.25f);
 	const Scene scene{ 640, 360, {} };
 	const Image dark = Draw(640, 360, [&](double x, double y, double* rgb) { scene.Color(x, y, 0.0, rgb); for (int c = 0; c < 3; ++c) rgb[c] *= 0.25; });
 	const Image bright = Draw(640, 360, [&](double x, double y, double* rgb) { scene.Color(x + 3000.0, y, 0.0, rgb); for (int c = 0; c < 3; ++c) rgb[c] = 0.5 + 0.5 * rgb[c]; });

@@ -27,13 +27,15 @@ public:
 	void Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer) noexcept;
 	// Behind Search(), with the same pictures. frame: in UNORDERED_ACCESS. share: how far it is from the older picture to the newer one, between 0 and 1
 	void Frame(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* frame, float share) noexcept;
+	// Frame() for share and for 1 - share in one pass, which reads the two pictures once
+	void Both(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* frame, ID3D12Resource* mirrored, float share) noexcept;
 	// What Search() found, to be read by a compute shader: a quarter of the picture's size, in the picture's pixels, xy from the older picture to
 	// the newer one and zw the other way. kCut in all of it where the two have nothing to do with each other
 	ID3D12Resource* Vectors() const noexcept { return levels.empty() ? nullptr : levels.front().vectors.Get(); }
 	static constexpr float kCut = 16384.0f;
 
 private:
-	enum Kernel : uint32_t { Luma, Cut, Middle, Between, Shrink, Coarse, Wide, Full, Sparse, Fine, Kernels };
+	enum Kernel : uint32_t { Luma, Cut, Middle, Between, Two, Shrink, Coarse, Wide, Full, Sparse, Fine, Kernels };
 	struct Level
 	{
 		uint32_t width, height;
@@ -45,10 +47,10 @@ private:
 		float weights[124];
 	};
 	static_assert(sizeof(Constants) == 512u);
-	static constexpr uint32_t kViews = 7u, kRuns = 160u; // of a pass; passes that the graphics card may have at once: 18 at most for a picture
+	static constexpr uint32_t kViews = 9u, kRuns = 160u; // of a pass; passes that the graphics card may have at once: 18 at most for a picture
 
 	void Run(ID3D12GraphicsCommandList* list, Kernel kernel, const Constants& c, const std::array<ID3D12Resource*, 4>& in, uint32_t at, ID3D12Resource* out,
-		uint32_t x, uint32_t y) noexcept;
+		uint32_t x, uint32_t y, ID3D12Resource* second = nullptr) noexcept;
 
 	Microsoft::WRL::ComPtr<ID3D12Device> device;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> root;

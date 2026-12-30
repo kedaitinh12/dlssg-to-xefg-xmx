@@ -13,6 +13,8 @@
 
 #include "XemfgFrayxelBetween.h"
 #include "XemfgFrayxelBetweenHdr.h"
+#include "XemfgFrayxelBoth.h"
+#include "XemfgFrayxelBothHdr.h"
 #include "XemfgFrayxelCoarse.h"
 #include "XemfgFrayxelCut.h"
 #include "XemfgFrayxelCutHdr.h"
@@ -44,7 +46,7 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 		device = d;
 		D3D12_DESCRIPTOR_RANGE ranges[2]{};
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4u, 0u, 0u, 0u };
-		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 3u, 0u, 0u, 4u };
+		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 5u, 0u, 0u, 4u };
 		D3D12_ROOT_PARAMETER p[2]{};
 		p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 		p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -74,6 +76,7 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 		const D3D12_SHADER_BYTECODE all[Kernels] = {
 			hdr ? code(g_XemfgFrayxelLumaHdr) : code(g_XemfgFrayxelLuma), hdr ? code(g_XemfgFrayxelCutHdr) : code(g_XemfgFrayxelCut),
 			hdr ? code(g_XemfgFrayxelMiddleHdr) : code(g_XemfgFrayxelMiddle), hdr ? code(g_XemfgFrayxelBetweenHdr) : code(g_XemfgFrayxelBetween),
+			hdr ? code(g_XemfgFrayxelBothHdr) : code(g_XemfgFrayxelBoth),
 			code(g_XemfgFrayxelShrink), code(g_XemfgFrayxelCoarse), code(g_XemfgFrayxelWide), code(g_XemfgFrayxelSearch), code(g_XemfgFrayxelSparse),
 			code(g_XemfgFrayxelFine) };
 		what = "its shaders";
@@ -120,9 +123,9 @@ void Frayxel::Release() noexcept
 	width = height = 0u;
 }
 
-// in: t0 to t3. at: which of u0 to u2 the pass writes to
+// in: t0 to t3. at: which of u0 to u2 the pass writes to. second: u4
 void Frayxel::Run(ID3D12GraphicsCommandList* list, Kernel kernel, const Constants& c, const std::array<ID3D12Resource*, 4>& in, uint32_t at, ID3D12Resource* out,
-	uint32_t x, uint32_t y) noexcept
+	uint32_t x, uint32_t y, ID3D12Resource* second) noexcept
 {
 	const uint32_t slot = run++ % kRuns;
 	std::memcpy(mapped + slot * sizeof(Constants), &c, sizeof(c));
@@ -141,9 +144,10 @@ void Frayxel::Run(ID3D12GraphicsCommandList* list, Kernel kernel, const Constant
 	D3D12_UNORDERED_ACCESS_VIEW_DESC u{};
 	u.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 	u.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-	for (uint32_t i = 0u; i < 3u; ++i)
+	for (uint32_t i = 0u; i < 5u; ++i)
 	{
-		device->CreateUnorderedAccessView(i == at ? out : nullptr, nullptr, i == at ? nullptr : &u, cpu);
+		ID3D12Resource* const to = i == at ? out : i == 4u ? second : nullptr;
+		device->CreateUnorderedAccessView(to, nullptr, to ? nullptr : &u, cpu);
 		cpu.ptr += viewSize;
 	}
 
@@ -208,6 +212,18 @@ void Frayxel::Frame(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D
 		c.weights[122] = 1.0f - share;
 	}
 	Run(list, middle ? Middle : Between, c, { older, newer, nullptr, Vectors() }, 2u, frame, (width + 7u) / 8u, (height + 7u) / 8u);
+}
+
+void Frayxel::Both(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* frame, ID3D12Resource* mirrored, float share) noexcept
+{
+	ID3D12DescriptorHeap* const heaps[] = { heap.Get() };
+	list->SetDescriptorHeaps(1u, heaps);
+	list->SetComputeRootSignature(root.Get());
+	Constants c{ { width, height }, 0u, 1u, {} };
+	c.weights[123] = encoding;
+	c.weights[121] = c.weights[1] = share;
+	c.weights[122] = c.weights[0] = 1.0f - share;
+	Run(list, Two, c, { older, newer, nullptr, Vectors() }, 2u, frame, (width + 15u) / 16u, (height + 3u) / 4u, mirrored);
 }
 
 } // namespace xemfg_standalone
