@@ -1043,7 +1043,7 @@ namespace
 		Plugin::options.xmxPasses = true;
 		Plugin::options.hostXmxPasses = false;
 		Plugin::options.hostFrameWarp = false;
-		Plugin::options.hostWarpMost = xemfg_warp::kUsualTurn;
+		Plugin::options.hostWarpMost = xemfg_warp::kFirstTurn;
 		Plugin::options.hostWarpNear = 0;
 		Plugin::options.hostWarpMemory = false;
 		Plugin::options.hostWarpWeapon = false;
@@ -3159,7 +3159,7 @@ namespace
 						NotifySettingChanged(NoticeKind::LiveSaved, "Frame Warp, the furthest turn");
 					}
 					HelpMarker("In a quick turn a frame would have to be turned further than there is picture for. More follows the hand closer then, and shows more of\n"
-							   "the edge that the turn goes to stretched, as the game hasn't drawn that yet. 7 is the usual one. Slow turns are the same with every one.");
+							   "the edge that the turn goes to stretched, as the game hasn't drawn that yet. 15 is the usual one. Slow turns are the same with every one.");
 					if (bool memory = Plugin::options.hostWarpMemory.load(std::memory_order_relaxed); api->Checkbox("Remember what was at the edges (experimental)", &memory))
 					{
 						Plugin::options.hostWarpMemory.store(memory, std::memory_order_relaxed);
@@ -4531,7 +4531,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.nvFlipMeteringMode.store(std::clamp(getIntSetting("HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
 	Plugin::options.hostLowLatency = getBoolSetting("HostLowLatency", false);
 	Plugin::options.hostFrameWarp = getBoolSetting("HostFrameWarp", false);
-	Plugin::options.hostWarpMost = xemfg_warp::ClampedTurn(getIntSetting("HostWarpMost", xemfg_warp::kUsualTurn));
+	Plugin::options.hostWarpMost = xemfg_warp::ClampedTurn(getIntSetting("HostWarpMost", xemfg_warp::kFirstTurn));
 	Plugin::options.hostWarpNear = xemfg_warp::ClampedNear(getIntSetting("HostWarpNear", 0));
 	Plugin::options.hostWarpMemory = getBoolSetting("HostWarpMemory", false);
 	Plugin::options.hostWarpWeapon = getBoolSetting("HostWarpWeapon", false);

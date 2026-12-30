@@ -185,7 +185,7 @@ namespace Plugin
 		// Frame Warp on the host route (src/warp/HostWarp.h): each frame is turned to where the mouse points right before XeFG shows it
 		std::atomic_bool hostLowLatency = false; // HostLowLatency, src/host/HostHold.h
 		std::atomic_bool hostFrameWarp = false;
-		std::atomic_int hostWarpMost = 7; // HostWarpMost, degrees: kUsualTurn in src/warp/WarpPolicy.h
+		std::atomic_int hostWarpMost = 15; // HostWarpMost, degrees: kFirstTurn in src/warp/WarpPolicy.h
 		std::atomic_int hostWarpNear = 0; // HostWarpNear, kNearLimits in src/warp/WarpPolicy.h
 		std::atomic_bool hostWarpMemory = false; // HostWarpMemory: SeenBefore there
 		std::atomic_bool hostWarpWeapon = false; // HostWarpWeapon: Weapon there finds that limit
