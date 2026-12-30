@@ -71,8 +71,9 @@ struct HostSettings
 	bool sceneData = false;     // the game's own depth and motion vectors. The front reads it when the game starts
 	bool findInterface = false; // and the picture before the game's interface went over it. The front reads it
 	bool findMovers = true;     // with its depth and camera but no vectors: what moves by itself is searched for in the pictures (Movers.h)
-	uint32_t superResolution = 0u; // 0: off, 1: DittoSR, 2: XeSS, 3: FSR, 4: DLSS (front/Upscaler.h). The front reads this and the next four
+	uint32_t superResolution = 0u; // 0: off, 1: DittoSR, 2: XeSS, 3: FSR, 4: DLSS (front/Upscaler.h). The front reads this and the next five
 	uint32_t dlssPreset = 0u;      // kDlssPresets
+	uint32_t fsrShaders = 0u;      // 0: the dlls in XeMFG-SR, 1: the one in its folder exact, 2: in lossy
 	int srSharpness = 0;           // 0 to 100, behind super resolution, before the game goes on with the picture
 	bool srTrails = false;         // around it: less of a trail behind what moves fast (front/UpscalerSteady.cpp). The front reads these three
 	int srSteady = 0;              // 0 to 100: fewer dots that blink
@@ -148,6 +149,7 @@ inline xefg_perf::PresetCounts Differences(const HostSettings& a, const HostSett
 	one(a.findMovers != b.findMovers);
 	one(a.superResolution != b.superResolution);
 	one(a.dlssPreset != b.dlssPreset);
+	one(a.fsrShaders != b.fsrShaders);
 	one(a.srSharpness != b.srSharpness);
 	one(a.srTrails != b.srTrails);
 	one(a.srSteady != b.srSteady);
@@ -197,6 +199,7 @@ inline HostSettings Clamped(HostSettings s) noexcept
 	s.sharpness = std::clamp(s.sharpness, 0, 100);
 	s.superResolution = (std::min)(s.superResolution, 4u);
 	s.dlssPreset = ClampedPreset(s.dlssPreset);
+	s.fsrShaders = (std::min)(s.fsrShaders, 2u);
 	s.srSharpness = std::clamp(s.srSharpness, 0, 100);
 	s.srSteady = std::clamp(s.srSteady, 0, 100);
 	s.light = s.light.Clamped();

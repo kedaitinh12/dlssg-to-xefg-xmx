@@ -64,8 +64,10 @@ inline Sr WantedSr() noexcept
 	const std::wstring ini = Front::Get().Folder() + L"XeMFG-Standalone.ini";
 	return static_cast<Sr>((std::min)(GetPrivateProfileIntW(L"Standalone", L"SuperResolution", 0, ini.c_str()), kSrs - 1u));
 }
-inline uint32_t WantedPreset() noexcept
+inline uint32_t WantedKind(Sr sr) noexcept // DLSS's network, or FSR's shaders
 {
+	if (sr == Sr::Fsr)
+		return (std::min)(GetPrivateProfileIntW(L"Standalone", L"FsrShaders", 0, (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str()), kFsrShaders - 1u);
 	return ClampedPreset(GetPrivateProfileIntW(L"Standalone", L"DlssPreset", 0, (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str()));
 }
 
