@@ -3703,12 +3703,12 @@ namespace
 			}
 		}
 		api->SameLine();
-		if (xefg_perf::gPresetUndo != nullptr)
+		if (const char* const pressed = xefg_perf::gPresetUndo) // Undo itself leaves none
 		{
 			api->SameLine();
 			if (api->Button("Undo##Presets"))
 				PressPreset(xefg_perf::kUndoPreset);
-			api->ItemTooltip(std::format("Puts back what the settings were before \"{}\".", xefg_perf::gPresetUndo).c_str());
+			api->ItemTooltip(std::format("Puts back what the settings were before \"{}\".", pressed).c_str());
 		}
 		if (unsavedSettings)
 		{

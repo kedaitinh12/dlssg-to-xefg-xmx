@@ -1807,12 +1807,12 @@ jobs:
             # The menu's three buttons (src/PerfOptions.h), pressed before the game starts, so that what waits for a start counts. What each turns on has to say that it runs
             Run "Default Settings" ("-press", "Default Settings", "-status", "Default Settings: 3 settings changed.", "-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.4,9.0,28.3")
             Run "Quality" ("-press", "Quality", "-turn", "0,-6", "-status", "Sharper motion | on", "-status", "Generated frames along the camera's turn (experimental) | on",
-              "-status", "Cleaner trails (experimental) | [on]", "-status", "HUD T4: Cleaner UI", "-status", "MV edge fix: 1 (Edge-only)", "-parts")
-            Run "Max Performance" ("-press", "Max Performance", "-set", "NetworkPath=2", "-status", "Faster motion splat (DX12, DP4A models) | on", "-status", "HUD T4: Cleaner UI", "-parts")
+              "-status", "Cleaner trails (experimental) | [on]", "-status", "HUD T4: Cleaner UI", "-status", "MV edge fix: 1 (Edge-only)", "-parts", "-better", "7.3,28.1,10.2")
+            Run "Max Performance" ("-press", "Max Performance", "-set", "NetworkPath=2", "-status", "Faster motion splat (DX12, DP4A models) | on", "-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.6,8.0,35.6")
             $env:XEFG_NETWORK_PORT_BACKEND = "dot"
-            Run "Max Performance, model 16" ("-press", "Max Performance", "-motion", "full", "-status", "Faster networks for the XMX model | on", "-status", "Size of the U-Net (DX12): 3/4 | on: ", "-parts")
+            Run "Max Performance, model 16" ("-press", "Max Performance", "-motion", "full", "-status", "Faster networks for the XMX model | on", "-status", "Size of the U-Net (DX12): 3/4 | on: ", "-parts", "-better", "4.2,9.7,23.4")
             Run "Quality after Max Performance" ("-press", "Max Performance", "-press", "Quality", "-status", "Faster networks for the XMX model | off", "-status", "Size of the U-Net (DX12): Whole",
-              "-status", "Sharper motion | on", "-parts")
+              "-status", "Sharper motion | on", "-parts", "-better", "1.8,8.3,10.4")
             Remove-Item env:XEFG_NETWORK_PORT_BACKEND
             Run "Quality, and Undo" ("-press", "Quality", "-press", "Undo##Presets", "-set", "HudTierMode=5", "-save", "e2e\undone.bin", "-status", "Undo: ", "-better", "5.0,13.4,29.7")
           }
@@ -2020,8 +2020,8 @@ jobs:
             # The menu's three buttons, as on WARP. Whether the warp and the composition may run on this driver stays as it was, except with Default Settings
             $any = "-set", "VulkanWarpAnyAmd=1", "-status", "Warp colors in composition (Vulkan) | on"
             Run "Quality" ($any + ("-press", "Quality", "-turn", "0,-6", "-status", "Sharper motion | on", "-status", "Generated frames along the camera's turn (experimental) | on",
-              "-status", "Cleaner trails (experimental) | [on]", "-parts"))
-            Run "Max Performance" ($any + ("-press", "Max Performance", "-set", "NetworkPath=2", "-status", "Faster motion splat (Vulkan) | on (", "-parts"))
+              "-status", "Cleaner trails (experimental) | [on]", "-parts", "-better", "7.3,28.1,10.2"))
+            Run "Max Performance" ($any + ("-press", "Max Performance", "-set", "NetworkPath=2", "-status", "Faster motion splat (Vulkan) | on (", "-parts", "-better", "4.1,8.1,29.4"))
             Run "Default Settings" ("-press", "Default Settings", "-status", "Skip unneeded waits (Vulkan) | on (", "-better", "4.9,13.4,28.9")
           }
           Part 2 {
