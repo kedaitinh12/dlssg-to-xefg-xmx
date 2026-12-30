@@ -1290,10 +1290,9 @@ int main(int argc, char**)
 		const auto of = [&](uint64_t pair, double lead) { return seen.Of(pair, Turn{ lead, 0.0, true }, width, height, focal, {}); };
 		CHECK(of(0u, 0.0).to == 0);
 		uint64_t pair = 0u;
-		double drift = 0.0;
 		const auto next = [&](double right, bool follows = true, bool known = true) {
 			++pair;
-			seen.Next(pair, follows, Turn{ right, 0.0, known }, drift, static_cast<int64_t>(pair), 60);
+			seen.Next(pair, follows, Turn{ right, 0.0, known }, static_cast<int64_t>(pair), 60);
 			CHECK(seen.Wants(pair) && !seen.Wants(pair - 1u));
 			seen.Took();
 			CHECK(!seen.Wants(pair) && !seen.Empties());
@@ -1339,37 +1338,11 @@ int main(int argc, char**)
 			next(step, kind != 0, kind != 1);
 			CHECK(of(pair, 0.0).beyond.left == 0.0 && of(pair, 0.0).from == of(pair, 0.0).to && of(pair - 1u, 0.0).to == 0 && of(pair + 1u, 0.0).to == 0);
 		}
-		// A player who walks: the scene goes by itself for a tenth of the limit with each picture, and what is ten pictures old is let go of
-		for (int i = 0; i < 20; ++i)
-			next(0.0);
-		drift = SeenBefore::kDrift * 0.1001;
-		for (int i = 0; i < 20; ++i)
-			next(step);
-		CHECK(of(pair, 0.0).to - of(pair, 0.0).from == 9);
-		drift = 0.0;
-		// How far that is: beside the turn, without what is held, and not the half a pixel that a game's motion is off by anyway
-		{
-			std::array<MotionSample, 576> s{};
-			std::array<float, 576> held{};
-			const Turn turn{ 0.03, -0.01, true };
-			const auto set = [&](double by) {
-				for (size_t i = 0; i < s.size(); ++i)
-				{
-					const Place p{ (i % 32 + 0.5) * 60.0 - 960.0, (static_cast<double>(i / 32) + 0.5) * 60.0 - 540.0 }, at = Turned(p, turn, focal);
-					held[i] = i % 3u == 0u ? 1.0f : 0.0f;
-					s[i] = { static_cast<float>(p.x), static_cast<float>(p.y), held[i] > 0.0f ? 0.0f : static_cast<float>(at.x - p.x + by), held[i] > 0.0f ? 0.0f : static_cast<float>(at.y - p.y) };
-				}
-				return DriftOf(s, held, turn, height, focal);
-			};
-			CHECK(set(0.0) == 0.0 && set(0.4) == 0.0 && std::fabs(set(11.3) - 0.01) < 1e-5 && DriftOf(s, held, Turn{}, height, focal) == 1.0);
-			held.fill(1.0f);
-			CHECK(DriftOf(s, held, turn, height, focal) == 1.0);
-		}
 		// A view that looked up is higher than what is to a level one's side
 		for (int i = 0; i < 20; ++i)
 			next(step);
 		++pair;
-		seen.Next(pair, true, Turn{ 0.0, 0.5, true }, 0.0, static_cast<int64_t>(pair), 60);
+		seen.Next(pair, true, Turn{ 0.0, 0.5, true }, static_cast<int64_t>(pair), 60);
 		seen.Took();
 		CHECK(of(pair, 0.0).beyond.left == 0.0);
 		// The stamps go round, the square is emptied then, and none is ever 0
@@ -1378,7 +1351,7 @@ int main(int argc, char**)
 		for (int i = 0; i < 9000; ++i)
 		{
 			++pair;
-			seen.Next(pair, true, Turn{ 0.0, 0.0, true }, 0.0, static_cast<int64_t>(pair), 60);
+			seen.Next(pair, true, Turn{ 0.0, 0.0, true }, static_cast<int64_t>(pair), 60);
 			emptied += seen.Empties();
 			good = good && seen.Stamp() != 0 && std::abs(seen.Stamp()) <= SeenBefore::kStamps && static_cast<float>(seen.Stamp()) == std::round(static_cast<float>(seen.Stamp()));
 			seen.Took();
