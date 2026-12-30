@@ -22,7 +22,7 @@ jobs:
               old = (d / s["spv_file"]).read_bytes(); data, fma = b.compile_optical_spv(d, s)
               if data == old: print("same", s["name"]); continue
               print("changed", s["name"], len(old), len(data), fma)
-              if s["name"] in b.SHARP_HUD_OLDER: continue
+              if not ("DRAWN" in s["defines"] or s["name"] in ("DeltaHudBare", "DeltaHudDrawn")): continue
               (d / s["spv_file"]).write_bytes(data)
               m["optical_shaders"][s["name"]].update({"spv_sha256": b.sha256_hex(data), "bytes": len(data), "source_commit": s["source_commit"], "fma_no_contraction_count": fma})
           (d / "manifest.json").write_text(json.dumps(m, indent=2) + "\n", encoding="utf-8")
