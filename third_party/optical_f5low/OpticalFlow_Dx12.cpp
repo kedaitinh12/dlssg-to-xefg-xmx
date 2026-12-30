@@ -2,12 +2,17 @@
 #include "OpticalFlow_Dx12.h"
 
 #include "F5LowShaderBytecode.h"
+#include "OpticalFlow_Hlsl.h"
+#include <d3dcompiler.h>
+#include <memory>
+#include <vector>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 
+extern std::vector<D3D_SHADER_MACRO> gF5Macros;
 namespace
 {
 
@@ -31,6 +36,16 @@ constexpr DXGI_FORMAT kFbFormat = DXGI_FORMAT_R16_FLOAT;   // the round-trip err
 const F5LowShaderBytecode::Shader* Compile(const char* entry, std::string* error, const char* group = "OpticalFlow",
                                            const char* lumaMode = "")
 {
+    if (std::string(group) == "OpticalFlow")
+    {
+        static std::vector<std::unique_ptr<F5LowShaderBytecode::Shader>> made;
+        auto macros = gF5Macros; if (*lumaMode) macros.push_back({ "LUMA_MODE", lumaMode }); macros.push_back({});
+        ID3DBlob *code = nullptr, *says = nullptr;
+        if (FAILED(D3DCompile(OpticalFlowHlsl::kSource, strlen(OpticalFlowHlsl::kSource), "f5", macros.data(), nullptr, entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &says)))
+        { *error = says ? static_cast<const char*>(says->GetBufferPointer()) : "?"; return nullptr; }
+        made.push_back(std::make_unique<F5LowShaderBytecode::Shader>(F5LowShaderBytecode::Shader{ group, entry, lumaMode, static_cast<const unsigned char*>(code->GetBufferPointer()), code->GetBufferSize() }));
+        return made.back().get();
+    }
     const auto* shader = F5LowShaderBytecode::Find(group, entry, lumaMode);
 
     if (shader == nullptr)
@@ -597,7 +612,8 @@ bool OpticalFlowDx12::Dispatch(ID3D12GraphicsCommandList* list, ID3D12Resource* 
             constants.depthX = depthMatching ? (uint32_t) depthDesc.Width : 1;
             constants.depthY = depthMatching ? depthDesc.Height : 1;
             constants.reversed = depthReversed ? 1 : 0;
-            constants.hasGlobal = _globalReady ? 1 : 0;
+            const bool byCamera = _settings.cameraCandidate && _globalReady && _cameraModelRan && level < 3;
+            constants.hasGlobal = byCamera ? 3 : _globalReady ? 1 : 0;
             constants.inverseRefinement = _settings.inverseRefinement ? 1 : 0;
             constants.sceneCutEnabled = _sceneCutRan ? 1 : 0;
             constants.zeroMargin = level == 0 ? _settings.zeroMargin : 0.0f;
@@ -609,7 +625,7 @@ bool OpticalFlowDx12::Dispatch(ID3D12GraphicsCommandList* list, ID3D12Resource* 
             constants.stillMargin = _settings.stillMargin;
 
             // The brightness weights, on the finest level (with depth on top of the depth weights).
-            constants.lookWeights = level == 0 && _settings.lookWeights ? 1 : 0;
+            constants.lookWeights = level < _settings.lookLevels && _settings.lookWeights ? 1 : 0;
             constants.lookRange = (std::max)(_settings.lookRange, 1e-4f);
             constants.lookDistance = (std::max)(_settings.lookDistance, 0.5f);
 
@@ -640,7 +656,7 @@ bool OpticalFlowDx12::Dispatch(ID3D12GraphicsCommandList* list, ID3D12Resource* 
             Pass(list, _match, current[level].resource, kLumaFormat, previous[level].resource, kLumaFormat,
                  coarsest ? nullptr : levelNow[level + 1].resource, kFlowFormat, levelNow[level], kFlowFormat,
                  constants, (history && _settings.useHistory) ? levelBefore[level].resource : nullptr, kFlowFormat,
-                 depthMatching ? depth : nullptr, depthFormat, _globalReady ? _globalFlow.resource : nullptr,
+                 depthMatching ? depth : nullptr, depthFormat, byCamera ? _cameraFlow.resource : _globalReady ? _globalFlow.resource : nullptr,
                  kFlowFormat, _sceneCutRan ? _sceneCut.Flag() : nullptr, kStateFormat);
 
             if (keepAge)
@@ -663,7 +679,7 @@ bool OpticalFlowDx12::Dispatch(ID3D12GraphicsCommandList* list, ID3D12Resource* 
 
         if (validity)
         {
-            Constants back = finest;
+            Constants back = finest; back.hasGlobal = _globalReady ? 1 : 0;
             back.sizeX = current[backLevel].width;
             back.sizeY = current[backLevel].height;
             back.scale = 1.0f / (float) (2 << backLevel);

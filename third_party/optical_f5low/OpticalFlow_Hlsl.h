@@ -56,6 +56,11 @@ cbuffer P : register(b0)
                              // model's vector, and is marked next-frame-only in OutAge (u1)
 };
 
+#ifdef CAP
+#define OFF(v) min(abs(v), CAP)
+#else
+#define OFF(v) abs(v)
+#endif
 SamplerState Linear : register(s0);
 Texture2D<float4> Color : register(t0);
 Texture2D<float>  CurLuma : register(t0);
@@ -202,7 +207,7 @@ float Cost(int2 p, int2 d, float w[16], float cur[16], float weightTotal)
     float s = 0.0;
 
     [unroll] for (int k = 0; k < 16; ++k)
-        s += w[k] * abs(diff[k] - mean);
+        s += w[k] * OFF(diff[k] - mean);
 
     return s * 16.0 / total;
 }
@@ -227,7 +232,7 @@ float ZeroCost(int2 p, float w[16], float cur[16], float weightTotal)
     float s = 0.0;
 
     [unroll] for (int k = 0; k < 16; ++k)
-        s += w[k] * abs(diff[k] - mean);
+        s += w[k] * OFF(diff[k] - mean);
 
     return s * 16.0 / total;
 }
@@ -285,7 +290,7 @@ float FractionalCost(int2 p, float2 d, float w[16], float cur[16], float weightT
             mean += w[k] * diff[k];
         }
     mean /= total; float result = 0.0;
-    [unroll] for (int k = 0; k < 16; ++k) result += w[k] * abs(diff[k] - mean);
+    [unroll] for (int k = 0; k < 16; ++k) result += w[k] * OFF(diff[k] - mean);
     return result * 16.0 / total;
 }
 
@@ -419,7 +424,16 @@ void Match(uint3 id : SV_DispatchThreadID)
     // motion, so a flat wall moves with the picture. `scale` here is this level's pixels per full-resolution pixel.
     if (hasGlobal != 0)
     {
-        float4 g = GlobalFlow.Load(int3(0, 0, 0));
+        float4 g = GlobalFlow.Load(int3(hasGlobal == 3 ? 3 : 0, 0, 0));
+        if (hasGlobal == 3)
+        {
+            const float4 ox = GlobalFlow.Load(int3(0, 0, 0)), oy = GlobalFlow.Load(int3(1, 0, 0));
+            if (ox.w > 0.5 && oy.w > 0.0)
+            {
+                const float3 at = float3(1.0, 2.0 * (float2(p) + 0.5) / float2(size) - 1.0);
+                g = float4(dot(ox.xyz, at), dot(oy.xyz, at), 1.0, 1.0);
+            }
+        }
 
         if (g.z > 0.5)
         {

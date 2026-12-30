@@ -34,7 +34,12 @@ float LumaOf(float3 c)
     const float l = dot(c, float3(0.299, 0.587, 0.114));
     return l / (1.0 + l);
 #elif LUMA_MODE == 1
-    return dot(min(c, 4.0), float3(0.299, 0.587, 0.114));
+    const float sdr = dot(min(c, 4.0), float3(0.299, 0.587, 0.114));
+#ifdef CURVE
+    return sdr * (1.0 + CURVE) / (CURVE + sdr);
+#else
+    return sdr;
+#endif
 #else
 #if LUMA_MODE == 2
     const float y = dot(c, float3(0.2126, 0.7152, 0.0722)) * (80.0 / whiteNits);

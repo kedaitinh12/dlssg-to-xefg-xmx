@@ -224,6 +224,7 @@ class OpticalFlowDx12
         // search where it is poor (2026-10-07): these won on every edge tally and cost nothing measurable; the others
         // gained less, cost up to 0.9 ms or hurt grain.
         bool lookWeights = true;
+        int lookLevels = 1; bool cameraCandidate = false; // trial
         float lookRange = 0.06f;   // 0.04 is best on edges (0.759 vs 0.746) but costs dark HDR grain past its gate
         float lookDistance = 8.0f; // 8 keeps the grain tally nearly whole (4: -0.02), 2 costs 0.06
 
