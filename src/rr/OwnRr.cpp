@@ -88,8 +88,12 @@ bool Ready(ID3D12Device* device, std::string& why)
 	kpu::Bytes file;
 	if (!kit->programs.Load(folder, why) || (!kpu::ReadFile(folder / L"temporal.vkoidnw", file) && (why = "there is no temporal.vkoidnw", true)))
 		return why += " in " + Log::PathToUtf8(folder), false;
-	if (!kit->weights.Read(file, why) || !kit->pipelines.Make(device, kit->programs, why))
+	if (!kit->weights.Read(file, why))
 		return false;
+	const uint64_t from = GetTickCount64();
+	if (!kit->pipelines.Make(device, kit->programs, why))
+		return false;
+	Log::Info("Own ray reconstruction: what goes before and after the network took the driver {} ms", GetTickCount64() - from);
 	PinThisModule(); // the thread is in it
 	std::thread(MakeKernels, kit).detach();
 	all.kit = std::move(kit);

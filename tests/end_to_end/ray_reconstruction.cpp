@@ -569,6 +569,7 @@ struct CaseOpenRr
 	bool inverted = true, saysDepth = true, linearDepth = false, packedRoughness = false, jittered = false, particles = false, camera = true;
 	DXGI_FORMAT depth = DXGI_FORMAT_R32_FLOAT;
 	int marked = 0; // rain and sparks. 1: in the mask that DLSS has for it, 2: in the newer one as well
+	bool first = false; // nobody has asked for the light evened out before
 };
 void RunOpenRr(Direct3D& gpu, const CaseOpenRr& c, SeenOpenRr& seen, int32_t mode, Create create, Evaluate evaluate, Release release)
 {
@@ -646,6 +647,23 @@ void RunOpenRr(Direct3D& gpu, const CaseOpenRr& c, SeenOpenRr& seen, int32_t mod
 		gpu.Wait();
 		return r;
 	};
+	if (c.first)
+	{
+		// The driver is at the light's shaders beside the game, and the game's own picture goes to the network until they are there
+		int plain = 0;
+		bool evened = false, taken = true;
+		for (; plain < 1500 && taken && !evened; evened ? 0 : ++plain)
+		{
+			if (plain) Sleep(20);
+			taken = draw() == NGX_SUCCESS;
+			evened = taken && seen.frame.color.resource != resource("Color");
+		}
+		std::printf("  %d pictures without\n", plain);
+		Expect(taken, "EvaluateFeature before the light's shaders are there");
+		Expect(evened, "the light's shaders are never there");
+		Expect(release(feature) == NGX_SUCCESS, "ReleaseFeature");
+		return;
+	}
 	for (int frame = 0; frame < 3; ++frame)
 	{
 		if (frame == 2) Sleep(400); // a menu in between: what was before says nothing any more
@@ -836,7 +854,11 @@ bool OpenRr(Direct3D& gpu, bool set)
 	auto& seen = *reinterpret_cast<SeenOpenRr* (*)()>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("OpenNrRrRuntime.dll"), "WhatOpenRrWasAsked")))();
 	const int32_t mode = set ? 0 : 1; // the runtime's numbers for Legacy and New
 
-	CaseOpenRr c{ "As most games have it" };
+	CaseOpenRr c{ "Until the light's shaders are there" };
+	c.first = true;
+	if (gEven)
+		RunOpenRr(gpu, c, seen, mode, create, evaluate, release);
+	c = { "As most games have it" };
 	RunOpenRr(gpu, c, seen, mode, create, evaluate, release);
 	c = { "Parts of larger textures, roughness beside the normals, jitter in the motion vectors, particles" };
 	c.shift = 9u; c.packedRoughness = c.jittered = c.particles = true; c.inverted = false; c.marked = 2;
@@ -854,7 +876,7 @@ bool OpenRr(Direct3D& gpu, bool set)
 		RunEven(gpu, 3u, 0.9, create, evaluate, release); // and between two cells most of the time, where less is held
 	}
 	for (int i = 0; i < 80 && seen.gone != seen.made; ++i) Sleep(100);
-	const uint32_t made = gEven ? 7u : 4u;
+	const uint32_t made = gEven ? 8u : 4u;
 	Expect(seen.made == made && seen.gone == made, "what the game let go isn't ended");
 	return true;
 }
