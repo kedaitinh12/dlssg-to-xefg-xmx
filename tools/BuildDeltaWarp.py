@@ -660,7 +660,10 @@ SHARP_HUD_DRAWN_COMMIT = "6bb4edb"
 SHARP_HUD_DRAWN = {"DeltaHudTilesBare", "DeltaQuadsDrawn", "DeltaQuadsMarks"}
 # And when all of the tiles are looked at for it, as in the commit after that beta
 SHARP_HUD_LOOKS_COMMIT = "a98f93a"
-SHARP_HUD_LOOKS = {"DeltaHudBare", "DeltaHudDrawn"}
+SHARP_HUD_LOOKS = {"DeltaHudBare"}
+# That a scope's pixels are known one pair before is of its v25 (build 127, whose package names no commit)
+SHARP_HUD_SOONER_COMMIT = "v25"
+SHARP_HUD_SOONER = {"DeltaHudDrawn"}
 SHARP_HUD_OLDER = {"DeltaSharpQuadsHud", "DeltaSharpColumnsHud", "DeltaSharpFullHud", "DeltaQuadsHud", "DeltaQuadsLayer", "DeltaHudTiles"}
 
 
@@ -673,6 +676,7 @@ def _sharp_hud(name: str, source: str, array: str, bindings: list[int], defines:
             SHARP_HUD_NEWER_COMMIT if name in SHARP_HUD_NEWER else
             SHARP_HUD_DRAWN_COMMIT if name in SHARP_HUD_DRAWN else
             SHARP_HUD_LOOKS_COMMIT if name in SHARP_HUD_LOOKS else
+            SHARP_HUD_SOONER_COMMIT if name in SHARP_HUD_SOONER else
             SHARP_HUD_SWAY_COMMIT if source == "DeltaHudSway" else SHARP_HUD_SOURCE_COMMIT,
         "defines": defines,
         "push_constant_bytes": 192,

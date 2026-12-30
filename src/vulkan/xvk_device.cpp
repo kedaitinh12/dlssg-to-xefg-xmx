@@ -216,6 +216,11 @@ HRESULT Device::Init(const DeviceDesc& desc)
     vk_.vkGetPhysicalDeviceProperties2(physical_, &properties);
     properties_ = properties.properties;
     driverId_ = static_cast<uint32_t>(driverProps.driverID);
+    if (const uint32_t vendor = VulkanPolicy::DriverVendor(driverId_, properties_.vendorID); vendor != properties_.vendorID)
+    {
+        Log("the graphics card says it is %04X:%04X, but its driver is of vendor %04X", properties_.vendorID, properties_.deviceID, vendor);
+        properties_.vendorID = vendor;
+    }
     dot4x8SignedAccel_ = (dotProps.integerDotProduct4x8BitPackedSignedAccelerated == VK_TRUE);
     if (properties_.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
         wchar_t test[4]{};

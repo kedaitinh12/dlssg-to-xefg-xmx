@@ -300,6 +300,7 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, &driverProps};
         VkPhysicalDeviceProperties2 devProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &subgroup};
         props2(desc.physicalDevice, &devProps);
+        devProps.properties.vendorID = VulkanPolicy::DriverVendor(static_cast<uint32_t>(driverProps.driverID), devProps.properties.vendorID);
 
         bool allowK32 = true;
         {

@@ -286,7 +286,16 @@ namespace IntelDirectBridge
 			return false;
 		if (FAILED(gBridge.directFence->SetEventOnCompletion(target, gBridge.directFenceEvent)))
 			return false;
-		return WaitForSingleObject(gBridge.directFenceEvent, timeoutMs) == WAIT_OBJECT_0;
+		// The event can also be from an earlier wait that was given up, for a lower value: only the fence says that this one is reached
+		for (const ULONGLONG until = GetTickCount64() + timeoutMs;;)
+		{
+			const ULONGLONG now = GetTickCount64();
+			WaitForSingleObject(gBridge.directFenceEvent, now < until ? static_cast<DWORD>(until - now) : 0u);
+			if (xefg_fence::ClassifyFenceDone(gBridge.directFence->GetCompletedValue(), target) != xefg_fence::FenceState::Pending)
+				return true;
+			if (now >= until)
+				return false;
+		}
 	}
 
 	void CopyResourceOnDirectList(
@@ -864,7 +873,7 @@ bool FrameGenerator::DriverOptimizes() noexcept
 	}
 	const auto& o = Plugin::options;
 	const bool warps = o.rewrittenWarpD3d12.load(std::memory_order_relaxed) || o.opticalComposeD3d12.load(std::memory_order_relaxed);
-	const auto call = r.policy.Next(now, o.driverOptimizes.load(std::memory_order_relaxed), xefg_pipelines_created.load(std::memory_order_relaxed), warps);
+	const auto call = r.policy.Next(now, warps && o.driverOptimizes.load(std::memory_order_relaxed), xefg_pipelines_created.load(std::memory_order_relaxed), warps);
 	if (call != DriverOptimize::Call::None)
 	{
 		ComPtr<ID3D12Device6> device6 = r.asked;
@@ -4790,6 +4799,12 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		outputDesc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN;
 	context->directOutput = canWriteDirect;
 
+	const auto makeOutput = [&](uint32_t i) {
+		if (!context->outputs[i])
+			context->outputs[i] = CreateTexture(device.Get(), outputDesc, OutputState, L"dlssg-to-xefg output",
+				"XeFG output", context->sharedTexturesMode || useVulkanWmma);
+		return context->outputs[i] != nullptr;
+	};
 	if (!canWriteDirect)
 	{
 		outputDesc.Format = settings.format;
@@ -4797,15 +4812,9 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		// The game's output can live in a layout a committed UAV texture can't use
 		outputDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 
-		for (uint32_t i = 0; i < frameCount; i++)
-		{
-			if (!context->outputs[i])
-				context->outputs[i] = CreateTexture(device.Get(), outputDesc, OutputState, L"dlssg-to-xefg output",
-					"XeFG output", context->sharedTexturesMode || useVulkanWmma);
-
-			if (!context->outputs[i])
+		for (uint32_t i = VulkanPolicy::FirstOutputWaits(frameCount, frameIndex, useVulkanWmma, context->mfgDirectPair) ? 1u : 0u; i < frameCount; i++)
+			if (!makeOutput(i))
 				return InterpolateResult::Failed;
-		}
 	}
 
 	// Overlay substitution (v17r73): while in Tier 1 Native overlay, feed the captured backbuffer copy into XeFG's
@@ -5089,6 +5098,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			else
 			{
 				context->directOutput = false;
+				if (!makeOutput(0u))
+					return InterpolateResult::Failed;
 			}
 		}
 		else

@@ -198,6 +198,76 @@ int main()
 		Check(xefg_perf::ParseSwitch(L"") == -1 && xefg_perf::ParseSwitch(L"2") == -1, "switch not understood");
 	}
 
+	// 5. A barrier asked for with nothing recorded since the last one is left out (Settled). By places in the command buffer: between two passes that
+	// share memory, with a barrier asked for in between, there is one that was recorded.
+	{
+		std::mt19937 rng(0x57330005u);
+		uint32_t leftOut = 0u;
+		for (uint32_t seq = 0; seq < 100000u; ++seq)
+		{
+			struct Pass { std::vector<Memory> uses; uint32_t at; };
+			std::vector<Pass> passes;
+			std::vector<uint32_t> asked, recorded;
+			BarrierSkipper sk;
+			sk.Begin(true);
+			const auto settle = [&](uint32_t at) { if (sk.pending) { recorded.push_back(at); sk.Recorded(); } };
+			const auto between = [](const std::vector<uint32_t>& all, uint32_t from, uint32_t to) {
+				for (uint32_t at : all)
+					if (at > from && at < to)
+						return true;
+				return false;
+			};
+			const uint32_t steps = 6u + (rng() % 18u);
+			for (uint32_t s = 1u; s <= steps; ++s)
+			{
+				const uint32_t at = s * 2u, op = rng() % 10u; // what has to be settled before a pass is recorded at at - 1
+				if (op < 5u)
+				{
+					asked.push_back(at);
+					if (sk.Settled())
+						++leftOut;
+					else if (!sk.Defer())
+					{
+						recorded.push_back(at);
+						sk.Recorded();
+					}
+					continue;
+				}
+				Pass pass{ {}, at };
+				for (uint32_t i = 0u, n = 1u + rng() % 3u; i < n; ++i)
+					pass.uses.push_back({ 1u + rng() % 6u, nullptr, 0u, 0u, (rng() % 2u) != 0u });
+				const bool launch = op == 5u; // a kernel, whose memory the skipper isn't told
+				if (launch || sk.Needed(pass.uses))
+					settle(at - 1u);
+				for (const Pass& before : passes)
+					for (const Memory& a : before.uses)
+						for (const Memory& b : pass.uses)
+							if (BarrierSkipper::Shares(a, b) && between(asked, before.at, at))
+								Check(between(recorded, before.at, at), "a barrier that was needed is left out");
+				if (launch)
+					sk.Unknown();
+				else
+					sk.Add(pass.uses);
+				passes.push_back(std::move(pass));
+			}
+		}
+		Check(leftOut > 0u, "some barriers had nothing to wait for");
+
+		BarrierSkipper sk;
+		sk.Begin(true);
+		Check(!sk.Settled(), "at the start of a list nothing is known");
+		sk.Recorded();
+		Check(sk.Settled(), "behind a barrier there is nothing to wait for");
+		sk.Add({ { 1u, nullptr, 0u, 0u, true } });
+		Check(!sk.Settled(), "behind a pass there is");
+		sk.Recorded();
+		sk.Unknown();
+		Check(!sk.Settled(), "and behind a launch");
+		sk.Begin(false);
+		sk.Recorded();
+		Check(!sk.Settled(), "turned off, it leaves none out");
+	}
+
 	std::printf("barrier_skipper_test: %d checks, %d failed\n", gChecks, gFailures);
 	return gFailures ? 1 : 0;
 }

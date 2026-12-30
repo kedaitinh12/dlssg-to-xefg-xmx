@@ -55,8 +55,8 @@ uint squares16(uint have)
     return (have | have >> 8u) & 0xFFFFu;
 }
 
-// A lot of new ones at once is a scope that opens: all the tiles are looked at in the next pair, not only the ones by turns, and in the three
-// after that it takes less to be sure, if there were enough of them
+// A lot of new ones at once is a scope that opens: all the tiles are looked at in the next pair, not only the ones by turns, and their pixels
+// too, so that they are known one pair before. In the three after that it takes less to be sure, if there were enough of them
 #define AllAgo lists[drawnNewAt(2u)] // DeltaHudBare.comp counts it
 #define Quickly (AllAgo - 1u < 3u)
 
@@ -78,7 +78,7 @@ void find(ivec2 tile)
 {
     const uint turn = BarePair / 2u;
     const bool scope = lists[drawnCountAt(1u - turn)] * 300u >= tilesOf().x * tilesOf().y; // as manyDrawn, by the pair before
-    const bool each = lists[drawnAt(tile)] != 0u; // each of its pixels is looked at
+    const bool opens = AllAgo == 0u && lists[drawnAt(tile)] == 0u, each = opens || lists[drawnAt(tile)] != 0u; // each of its pixels is looked at
     const ivec2 last = ivec2(tilesOf()) - 1;
     lights[gl_LocalInvocationIndex] = vec4(0.0); ranges[gl_LocalInvocationIndex] = vec4(0.0); tints[gl_LocalInvocationIndex] = vec4(0.0);
     if (gl_LocalInvocationIndex < 16u) has[gl_LocalInvocationIndex] = 0u;
@@ -86,7 +86,12 @@ void find(ivec2 tile)
     stills[gl_LocalInvocationIndex] = vec4(-1.0); clears[gl_LocalInvocationIndex] = vec4(0.0);
     if (gl_LocalInvocationIndex < 20u) covers[gl_LocalInvocationIndex] = 0u;
     if (gl_LocalInvocationIndex < 8u) nothing[gl_LocalInvocationIndex] = 0u;
-    barrier();
+    [[branch]] if (opens) // its pixels start from nothing
+    {
+        lists[pairsAt(tile) + 1u + gl_LocalInvocationIndex] = 0u;
+        if (gl_LocalInvocationIndex == 0u) lists[pairsAt(tile)] &= Rows_;
+    }
+    memoryBarrierBuffer(); barrier();
     const uvec2 q = uvec2(tile) * 16u + gl_LocalInvocationID.xy * 2u;
     const vec2 middle = vec2(q) + 1.0;
     const vec2 whence = motionAt(middle);
@@ -187,7 +192,7 @@ void find(ivec2 tile)
         if (none != 0u) atomicOr(nothing[gl_LocalInvocationID.y], none);
     }
     // What the compositions go by: of a tile whose pixels are known, and of any that is next to one with a lot of it, whose lines may have their rim here
-    const bool known = isDrawn(lists[drawnAt(tile)]) && (lists[pairsAt(tile)] & 255u) >= 2u, rows = known || scope;
+    const bool known = isDrawn(lists[drawnAt(tile)]) && (lists[pairsAt(tile)] & 255u) >= (AllAgo < 5u ? 1u : 2u), rows = known || scope;
     [[branch]] if (rows && gl_LocalInvocationIndex < 44u)
     {
         const int i = int(gl_LocalInvocationIndex);
@@ -300,6 +305,7 @@ void find(ivec2 tile)
     // Where the motion isn't right, each pair without it says as much as one with it. One alone is by chance, and a line goes on in the next tiles
     const bool lot = uint(bitCount(found)) >= ((around & 0xAAAAAAAAu) != 0u ? 1u : scope ? 2u : 3u);
     if (was == 0u && lot && told && found != 0u) atomicAdd(lists[drawnNewAt(turn)], 1u);
+    const bool strong = AllAgo == 0u && edge && lot; // it's sure at once
     const uint cap = told ? most_ : some >= 2u || scope ? 12u : 9u;
     for (uint i = 0u; i < 16u; i++)
     {
@@ -309,7 +315,7 @@ void find(ivec2 tile)
         if ((was >> (2u * i) & 2u) != 0u && isDrawn(was) && (n > 0u || goes >= 4u)) there |= n > 0u ? 3u : 1u;
         const bool goesOn = scope && !gone && (next >> i & 1u) != 0u;
         if (!told) { if (here && (lot || for_ >= 6u)) for_ = max(for_, min(for_ + 4u, cap)); else if (!here && n + goes >= 4u) for_ -= min(for_, 4u); }
-        else if (here) for_ = min(for_ + (Quickly ? 6u : 4u), most_);
+        else if (here) for_ = min(for_ + (strong ? 10u : AllAgo < 4u ? 6u : 4u), most_);
         else if (n > 0u && !gone) { if (for_ > 0u || goesOn) for_ = min(for_ + (scope ? 2u : 1u) + (goesOn ? 1u : 0u), most_); }
         else if (looked >= 4u) for_ -= min(for_, gone ? 4u : scope ? 1u : 4u);
         proof[i >> 3u] = proof[i >> 3u] & ~(15u << shift) | for_ << shift;
@@ -339,13 +345,13 @@ void find(ivec2 tile)
         {
             if (without) atomicAdd(lists[drawnClearAt(turn)], 1u);
         }
-        // Once there are many without a doubt, as a scope's, fainter ones are its too. Before that they may be the scene's
-        const bool many = lists[drawnClearAt(1u - turn)] * 300u >= tilesOf().x * tilesOf().y;
+        // Once there are many without a doubt, as a scope's, or one opens, fainter ones are its too. Before that they may be the scene's
+        const bool many = Quickly || lists[drawnClearAt(1u - turn)] * 300u >= tilesOf().x * tilesOf().y;
         if (!without && !(many && may && mix(line - 0.15, past, wide) >= slack)) sure -= sure & sure >> 1u & 0x55555555u;
         if (isDrawn(sure)) atomicAdd(lists[drawnCountAt(turn)], 1u); // a tile that isn't looked at has none
     }
     uint pairs = lists[pairsAt(tile)];
-    [[branch]] if (was == 0u && sure != 0u) // it's kept while it isn't sure for a few pairs
+    [[branch]] if (was == 0u && sure != 0u && !opens) // it's kept while it isn't sure for a few pairs
     {
         for (uint i = 0u; i < 65u; i++) lists[pairsAt(tile) + i] = 0u;
         pairs &= Rows_;

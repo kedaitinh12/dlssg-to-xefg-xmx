@@ -676,6 +676,13 @@ int main()
 		CHECK(!VulkanPolicy::DriverKeepsLoops(3u, true, L"RDR2.exe") && !VulkanPolicy::DriverKeepsLoops(1u, false, L"RDR2.exe"));
 		CHECK(!VulkanPolicy::DriverKeepsLoops(1u, true, L"D:\\RDR2.exe\\Game.exe") && !VulkanPolicy::DriverKeepsLoops(1u, true, L"PlayRDR2.exe"));
 		CHECK(!VulkanPolicy::DriverKeepsLoops(1u, true, L"") && !VulkanPolicy::DriverKeepsLoops(1u, true, L"RDR2.exe", L"0") && VulkanPolicy::DriverKeepsLoops(3u, false, L"", L"1"));
+		// A card is its driver's, whatever a layer says it is. Of a driver that says nothing about that, it's what it says
+		for (const uint32_t driver : { 1u, 2u, 3u })
+			CHECK(VulkanPolicy::DriverVendor(driver, 0x10DEu) == 0x1002u && VulkanPolicy::DriverVendor(driver, 0x1002u) == 0x1002u);
+		for (const uint32_t driver : { 5u, 6u })
+			CHECK(VulkanPolicy::DriverVendor(driver, 0x10DEu) == 0x8086u);
+		for (const uint32_t driver : { 0u, 4u, 13u, 23u }) // none, NVIDIA's, lavapipe and NVK
+			CHECK(VulkanPolicy::DriverVendor(driver, 0x10DEu) == 0x10DEu && VulkanPolicy::DriverVendor(driver, 0x10005u) == 0x10005u);
 
 		const char* coopCodes[] = { "environment_off", "no_port", "already_attempted", "no_extensions", "device_inputs",
 			"instance_functions", "device_functions", "no_int8_tile", "layout_create", "shader_dir_missing", "exception",
@@ -10484,6 +10491,14 @@ int main()
 		}
 		// 4l. C1b (FakeMichau / Delta-FG build 31): batched OutputReal capture + mid-pair MFG sequence guard
 		{
+			using VulkanPolicy::FirstOutputWaits;
+			// The first generated frame's own texture isn't made where the frame goes straight into the game's picture
+			CHECK(FirstOutputWaits(2u, 1u, false, false) && FirstOutputWaits(3u, 1u, false, true)); // that is decided further down
+			CHECK(FirstOutputWaits(3u, 2u, false, true) && FirstOutputWaits(3u, 3u, false, true)); // it was: none for the others' calls either
+			CHECK(!FirstOutputWaits(3u, 2u, false, false)); // it wasn't: they give XeFG the list with it in
+			CHECK(!FirstOutputWaits(1u, 1u, false, false)); // 2x has decided already
+			CHECK(!FirstOutputWaits(3u, 1u, true, false) && !FirstOutputWaits(3u, 2u, true, true)); // the Vulkan bridge writes to all of them
+
 			using VulkanPolicy::ShouldBatchOutputRealWithCapture;
 			using VulkanPolicy::ShouldInterruptMfgPair;
 			// Batching OutputReal into CaptureRealFrame's FlushCaptureCopies

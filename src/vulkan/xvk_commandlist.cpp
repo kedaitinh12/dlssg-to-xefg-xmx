@@ -641,6 +641,7 @@ void CommandList::EmitBarrier(const VkMemoryBarrier2& memory, bool lockRecording
     const bool deferrable = !settle && skipper_.on && device_->passTimestamps() == nullptr &&
         ((memory.srcStageMask & ~kComputeTransfer) == 0) &&
         ((memory.dstStageMask & ~kComputeTransfer) == 0);
+    if (deferrable && skipper_.Settled()) return;
     if (deferrable && skipper_.Defer()) {
         pendingBarrier_.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
         pendingBarrier_.srcStageMask |= memory.srcStageMask;
