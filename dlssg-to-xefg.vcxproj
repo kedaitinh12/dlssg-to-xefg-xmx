@@ -324,6 +324,7 @@
     <ClInclude Include="src\RealVendorPolicy.h" />
     <ClInclude Include="src\XeFG.h" />
     <ClInclude Include="src\vulkan\RayQueryWave32.h" />
+    <ClInclude Include="src\vulkan\RemixRadeon.h" />
     <ClInclude Include="src\vulkan\SpirvDotFuse.h" />
     <ClInclude Include="src\vulkan\Vkd3dInterop.h" />
     <ClInclude Include="src\vulkan\Vkd3dInteropPolicy.h" />

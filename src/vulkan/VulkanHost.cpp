@@ -11,6 +11,7 @@
 #include "VulkanPolicy.h"
 #include "VulkanFeatureChain.h"
 #include "RayQueryWave32.h"
+#include "RemixRadeon.h"
 #include "VulkanTensor.h"
 
 #include <MinHook.h>
@@ -28,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <shared_mutex>
 #include <thread>
 #include <type_traits>
@@ -926,6 +928,10 @@ namespace
 		~ReentryGuard() { flag = false; }
 	};
 
+	bool RayQueryWave32Wanted() noexcept;
+	void RemixInstance(VkInstance instance) noexcept;
+	void RemixInstanceGone(VkInstance instance) noexcept;
+
 	VkResult CreateInstanceImpl(PFN_vkCreateInstance next, const VkInstanceCreateInfo* info,
 		const VkAllocationCallbacks* allocator, VkInstance* instance, const void* caller)
 	{
@@ -964,6 +970,8 @@ namespace
 				catch (...)
 				{
 				}
+				if (!internalBridge && s.enabled && VulkanHost::RemixRadeon::IsRemix(info) && RayQueryWave32Wanted())
+					RemixInstance(*instance);
 			}
 			return result;
 		}
@@ -1019,6 +1027,7 @@ namespace
 			std::unique_lock lifecycleLock(S().instanceLifecycleMutex);
 			InstanceDestroyed(instance);
 		}
+		RemixInstanceGone(instance);
 		if (next)
 			next(instance, allocator);
 	}
@@ -1895,7 +1904,8 @@ namespace
 			return next(device, cache, count, infos, allocator, pipelines);
 		}
 		if (const uint32_t changed = r.device.Changed(), refused = r.device.Refused(); changed + refused != 0u && r.told.exchange(changed + refused) == 0u)
-			Log::Info("Vulkan ray queries: the first compute shader {}", changed != 0u ? "runs 32 lanes wide" : "stays as it is, the driver refused 32 lanes");
+			Log::Info("Vulkan {}: {}", r.device.OfRemix() ? "RTX Remix, the shader for sparse rendering" : "ray queries, the first compute shader",
+				changed != 0u ? "runs 32 lanes wide" : r.device.OfRemix() ? "wasn't made, the driver refused 32 lanes" : "stays as it is, the driver refused 32 lanes");
 		return result;
 	}
 
@@ -1927,6 +1937,214 @@ namespace
 		r.physical = record.physical;
 		r.destroy.store(reinterpret_cast<PFN_vkDestroyPipeline>(gdpa(device, "vkDestroyPipeline")), std::memory_order_release);
 		return r.destroy.load(std::memory_order_relaxed) != nullptr;
+	}
+
+	// ---- Games with RTX Remix on Radeon (RemixRadeon.h). Their instance and device are skipped as DXVK's are, but for this
+	struct RemixGames
+	{
+		std::mutex mutex; // for what isn't atomic, never while calling out
+		std::set<VkInstance> instances;
+		std::map<VkPhysicalDevice, VulkanHost::RemixRadeon::Adapter> cards;
+		std::set<VkPhysicalDevice> told; // the game was told 32 lanes
+		PFN_vkGetPhysicalDeviceFeatures2 features = nullptr;
+		PFN_vkEnumerateDeviceExtensionProperties extensions = nullptr;
+		PFN_vkGetPhysicalDeviceFormatProperties formats = nullptr;
+		PFN_vkGetPhysicalDeviceImageFormatProperties2 images = nullptr;
+		std::atomic_bool any{ false };
+		std::atomic<PFN_vkGetPhysicalDeviceProperties2> properties{ nullptr };
+
+		// The newest device. The rest is written before it
+		std::atomic<VkDevice> device{ VK_NULL_HANDLE };
+		VkPhysicalDevice physical = VK_NULL_HANDLE;
+		bool wide = false;
+		std::atomic<PFN_vkCreateImage> createImage{ nullptr };
+		std::atomic_bool textures{ false };
+	};
+	RemixGames& Remix()
+	{
+		static RemixGames r;
+		return r;
+	}
+
+	void RemixInstance(VkInstance instance) noexcept
+	{
+		try
+		{
+			const auto gipa = S().loaderGipa;
+			if (!gipa)
+				return;
+			const auto features = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(gipa(instance, "vkGetPhysicalDeviceFeatures2"));
+			const auto extensions = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(gipa(instance, "vkEnumerateDeviceExtensionProperties"));
+			const auto formats = reinterpret_cast<PFN_vkGetPhysicalDeviceFormatProperties>(gipa(instance, "vkGetPhysicalDeviceFormatProperties"));
+			const auto images = reinterpret_cast<PFN_vkGetPhysicalDeviceImageFormatProperties2>(gipa(instance, "vkGetPhysicalDeviceImageFormatProperties2"));
+			if (!features || !extensions || !formats || !images) // an instance older than Vulkan 1.1
+				return;
+			RemixGames& r = Remix();
+			std::lock_guard lock(r.mutex);
+			r.features = features, r.extensions = extensions, r.formats = formats, r.images = images;
+			r.instances.insert(instance);
+			r.any.store(true, std::memory_order_release);
+		}
+		catch (...)
+		{
+		}
+	}
+	void RemixInstanceGone(VkInstance instance) noexcept
+	{
+		RemixGames& r = Remix();
+		if (!r.any.load(std::memory_order_acquire))
+			return;
+		std::lock_guard lock(r.mutex);
+		if (r.instances.erase(instance) == 0u)
+			return;
+		if (!r.instances.empty()) // what another one was told has to be kept, and its cards have handles of their own
+			return;
+		r.cards.clear();
+		r.told.clear();
+		r.any.store(false, std::memory_order_release);
+	}
+	bool OfRemix(VkInstance instance) noexcept
+	{
+		RemixGames& r = Remix();
+		if (!instance || !r.any.load(std::memory_order_acquire))
+			return false;
+		std::lock_guard lock(r.mutex);
+		return r.instances.count(instance) != 0u;
+	}
+
+	VKAPI_ATTR void VKAPI_CALL HookRemixProperties2(VkPhysicalDevice physical, VkPhysicalDeviceProperties2* answer)
+	{
+		RemixGames& r = Remix();
+		const auto next = r.properties.load(std::memory_order_acquire);
+		next(physical, answer);
+		if (!answer || !answer->pNext)
+			return;
+		try
+		{
+			VulkanHost::RemixRadeon::Adapter card;
+			PFN_vkGetPhysicalDeviceFeatures2 features = nullptr;
+			PFN_vkEnumerateDeviceExtensionProperties extensions = nullptr;
+			bool known = false;
+			{
+				std::lock_guard lock(r.mutex);
+				features = r.features, extensions = r.extensions;
+				if (const auto it = r.cards.find(physical); it != r.cards.end())
+					card = it->second, known = true;
+			}
+			if (!known)
+			{
+				card = VulkanHost::RemixRadeon::Ask(next, features, extensions, physical);
+				std::lock_guard lock(r.mutex);
+				r.cards[physical] = card;
+			}
+			if (!VulkanHost::RemixRadeon::Can(card))
+			{
+				if (!known)
+					Log::Info("Vulkan RTX Remix: nothing to change on this card ({} lanes, {} to {} can be asked for)", card.lanes, card.card.least, card.card.most);
+				return;
+			}
+			bool first = false;
+			{
+				std::lock_guard lock(r.mutex);
+				first = r.told.insert(physical).second; // before the game can read it: its device has to keep it
+			}
+			if (VulkanHost::RemixRadeon::Say32(answer->pNext) && first)
+				Log::Info("Vulkan RTX Remix: the game is told 32 lanes in place of {}, for its sparse rendering", card.lanes);
+		}
+		catch (...)
+		{
+		}
+	}
+
+	VKAPI_ATTR VkResult VKAPI_CALL HookRemixCreateImage(VkDevice device, const VkImageCreateInfo* info, const VkAllocationCallbacks* allocator, VkImage* image)
+	{
+		RemixGames& r = Remix();
+		const auto next = r.createImage.load(std::memory_order_acquire);
+		if (info && device == r.device.load(std::memory_order_acquire) && VulkanHost::RemixRadeon::LacksColor(*info, r.formats, r.images, r.physical))
+		{
+			VkImageCreateInfo drawn = *info;
+			drawn.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+			if (next(device, &drawn, allocator, image) == VK_SUCCESS)
+			{
+				if (!r.textures.exchange(true, std::memory_order_relaxed))
+					Log::Info("Vulkan RTX Remix: the textures' smaller sizes can be drawn to (the first one is {}x{}, format {})", info->extent.width, info->extent.height,
+						static_cast<int>(info->format));
+				return VK_SUCCESS;
+			}
+		}
+		return next(device, info, allocator, image);
+	}
+
+	VkResult RemixDevice(PFN_vkCreateDevice next, VkPhysicalDevice physical, const VkDeviceCreateInfo* info, const VkAllocationCallbacks* allocator, VkDevice* device)
+	{
+		RemixGames& r = Remix();
+		VulkanHost::RemixRadeon::Adapter card;
+		bool told = false;
+		if (r.any.load(std::memory_order_acquire))
+		{
+			std::lock_guard lock(r.mutex);
+			if (const auto it = r.cards.find(physical); it != r.cards.end())
+				card = it->second, told = r.told.count(physical) != 0u;
+		}
+		if (card.lanes != 64u || !info || !device)
+			return next(physical, info, allocator, device);
+		VulkanHost::RemixRadeon::Request request;
+		bool wide = false;
+		try
+		{
+			wide = told && request.Make(*info, card);
+		}
+		catch (...)
+		{
+		}
+		VkResult result = next(physical, wide ? &request.Info() : info, allocator, device);
+		if (result != VK_SUCCESS && wide)
+		{
+			wide = false;
+			result = next(physical, info, allocator, device);
+		}
+		if (result != VK_SUCCESS)
+			return result;
+		if (told && !wide)
+			Log::Warn("Vulkan RTX Remix: the device can't be asked for 32 lanes, but the game counts on them. Turn the setting for ray queries off if the picture is wrong");
+		r.device.store(VK_NULL_HANDLE, std::memory_order_release);
+		r.physical = physical;
+		r.wide = wide;
+		if (wide)
+		{
+			Rays().device.Start(card.card, true);
+			Rays().of.store(*device, std::memory_order_release);
+		}
+		r.device.store(*device, std::memory_order_release);
+		return result;
+	}
+
+	// In the place of what the driver has for this name. Null: that one
+	PFN_vkVoidFunction RemixFunction(PFN_vkGetDeviceProcAddr next, VkDevice device, const char* name, PFN_vkVoidFunction fn) noexcept
+	{
+		RemixGames& m = Remix();
+		if (m.device.load(std::memory_order_acquire) != device)
+			return nullptr;
+		RayQueries& r = Rays();
+		const auto take = [fn](auto& to, auto own) {
+			if (fn != reinterpret_cast<PFN_vkVoidFunction>(own))
+				to.store(reinterpret_cast<decltype(own)>(fn), std::memory_order_release);
+			return reinterpret_cast<PFN_vkVoidFunction>(own);
+		};
+		if (std::strcmp(name, "vkCreateImage") == 0)
+			return take(m.createImage, &HookRemixCreateImage);
+		if (!m.wide)
+			return nullptr;
+		if (std::strcmp(name, "vkCreateShaderModule") == 0)
+			return take(r.createModule, &HookCreateShaderModule);
+		if (std::strcmp(name, "vkDestroyShaderModule") == 0)
+			return take(r.destroyModule, &HookDestroyShaderModule);
+		if (std::strcmp(name, "vkCreateComputePipelines") == 0)
+		{
+			r.destroy.store(reinterpret_cast<PFN_vkDestroyPipeline>(next(device, "vkDestroyPipeline")), std::memory_order_release);
+			return take(r.createPipelines, &HookCreateComputePipelines);
+		}
+		return nullptr;
 	}
 
 	void InstallDeviceLevelHooks(State& s, const VulkanHost::DeviceRecord& record, VkDevice device) noexcept;
@@ -2011,7 +2229,7 @@ namespace
 		{
 			if (!s.translationSkipLogged.exchange(true, std::memory_order_relaxed))
 				Log::Info("Vulkan hooks: skipping DXVK/VKD3D translation-layer instance/device (leaving D3D-on-Vulkan untouched)");
-			return next(physical, info, allocator, device);
+			return RemixDevice(next, physical, info, allocator, device);
 		}
 
 		{
@@ -2791,6 +3009,9 @@ namespace
 		if (!fn || !pName || !device)
 			return fn;
 
+		if (const auto own = RemixFunction(next, device, pName, fn))
+			return own;
+
 		State& s = S();
 		if (!s.enabled || s.prepared.load(std::memory_order_relaxed) == 0)
 			return fn;
@@ -2884,6 +3105,19 @@ namespace
 
 		if (!fn || !pName)
 			return fn;
+
+		if (std::strncmp(pName, "vkGetPhysicalDeviceProperties2", 30) == 0 && OfRemix(instance)) // and ...KHR
+		{
+			if (fn != reinterpret_cast<PFN_vkVoidFunction>(&HookRemixProperties2))
+				Remix().properties.store(reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(fn), std::memory_order_release);
+			return reinterpret_cast<PFN_vkVoidFunction>(&HookRemixProperties2);
+		}
+		if (std::strcmp(pName, "vkGetDeviceProcAddr") == 0 && OfRemix(instance)) // the loader's own as well: its stub is too short to be hooked
+		{
+			if (fn != reinterpret_cast<PFN_vkVoidFunction>(&HookGetDeviceProcAddrViaGipa))
+				s.gipaGetDeviceProcAddr.store(reinterpret_cast<PFN_vkGetDeviceProcAddr>(fn), std::memory_order_release);
+			return reinterpret_cast<PFN_vkVoidFunction>(&HookGetDeviceProcAddrViaGipa);
+		}
 
 		if (std::strcmp(pName, "vkCreateDevice") == 0)
 		{

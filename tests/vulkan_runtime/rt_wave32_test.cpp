@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// src/vulkan/RayQueryWave32.h with SPIR-V modules put together here and a driver that only writes down what it is asked for.
+// src/vulkan/RayQueryWave32.h and RemixRadeon.h with SPIR-V modules put together here and a driver that only writes down what it is asked for.
 
-#include "vulkan/RayQueryWave32.h"
+#include "vulkan/RemixRadeon.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -105,8 +105,240 @@ static VkComputePipelineCreateInfo Pipeline(VkShaderModule module, const char* n
 	return p;
 }
 
+// ---- RTX Remix on Radeon
+
+// As the compiler writes Remix's shader: ballots in a function, 32 x 32
+static Spirv Sparse(uint32_t x = 32u, uint32_t y = 32u, uint32_t z = 1u, bool ballot = true, const char* name = "main")
+{
+	Spirv s = Spirv().Capability(1u).Capability(61u).Capability(64u).Entry(4u, name).Size(4u, x, y, z);
+	s.Op(54u, { 1u, 4u, 0u, 2u }).Op(248u, { 5u });
+	if (ballot)
+		s.Op(339u, { 6u, 7u, 8u, 9u });
+	return s.Op(253u, {}).Op(56u, {});
+}
+
+namespace gpu
+{
+static uint32_t lanes = 64u, least = 32u, most = 64u, vendor = kAmd, version = VK_API_VERSION_1_3;
+static VkBool32 sizes = VK_TRUE, full = VK_TRUE;
+static bool extension = true;
+static std::set<VkFormat> notDrawn;
+static VkImageUsageFlags asked = 0u;
+static const void* askedList = nullptr;
+static VkResult image = VK_SUCCESS;
+static uint32_t mips = 15u;
+
+static void VKAPI_CALL Properties(VkPhysicalDevice, VkPhysicalDeviceProperties2* p)
+{
+	p->properties.vendorID = vendor;
+	p->properties.apiVersion = version;
+	for (auto* n = static_cast<VkBaseOutStructure*>(p->pNext); n; n = n->pNext)
+		if (n->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES)
+			reinterpret_cast<VkPhysicalDeviceSubgroupProperties*>(n)->subgroupSize = lanes;
+		else if (n->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES)
+			reinterpret_cast<VkPhysicalDeviceVulkan11Properties*>(n)->subgroupSize = lanes;
+		else if (auto* s = reinterpret_cast<VkPhysicalDeviceSubgroupSizeControlProperties*>(n); n->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES)
+			s->minSubgroupSize = least, s->maxSubgroupSize = most, s->maxComputeWorkgroupSubgroups = 128u, s->requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT;
+}
+static void VKAPI_CALL Features(VkPhysicalDevice, VkPhysicalDeviceFeatures2* f)
+{
+	auto* const s = static_cast<VkPhysicalDeviceSubgroupSizeControlFeatures*>(f->pNext);
+	s->subgroupSizeControl = sizes, s->computeFullSubgroups = full;
+}
+static VkResult VKAPI_CALL Extensions(VkPhysicalDevice, const char*, uint32_t* count, VkExtensionProperties* out)
+{
+	const char* const names[] = { "VK_KHR_ray_query", VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME };
+	*count = extension ? 2u : 1u;
+	for (uint32_t i = 0u; out && i < *count; ++i)
+		std::strcpy(out[i].extensionName, names[i]);
+	return VK_SUCCESS;
+}
+static void VKAPI_CALL Formats(VkPhysicalDevice, VkFormat format, VkFormatProperties* p)
+{
+	*p = {};
+	p->optimalTilingFeatures = notDrawn.count(format) ? 0u : VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+}
+static VkResult VKAPI_CALL Images(VkPhysicalDevice, const VkPhysicalDeviceImageFormatInfo2* i, VkImageFormatProperties2* p)
+{
+	asked = i->usage;
+	askedList = i->pNext;
+	p->imageFormatProperties = { { 16384u, 16384u, 1u }, mips, 2048u, VK_SAMPLE_COUNT_1_BIT, 1u << 30u };
+	return image;
+}
+} // namespace gpu
+
+static void Remix()
+{
+	namespace R = VulkanHost::RemixRadeon;
+	const auto decide = [](const Spirv& s, VkPipelineShaderStageCreateFlags flags = 0u, const void* chain = nullptr, const char* name = "main", const Card& card = kRdna) {
+		return Decide(card, Read(s.code.data(), s.code.size()), Pipeline(Handle(1u), name, flags, chain).stage, true);
+	};
+
+	// The shader: by its size and its ballots, whatever its name
+	CHECK(Read(Sparse().code.data(), Sparse().code.size()).ballot && !Read(Sparse(32u, 32u, 1u, false).code.data(), Sparse(32u, 32u, 1u, false).code.size()).ballot);
+	CHECK(decide(Sparse()).wave32 && decide(Sparse()).full);
+	CHECK(decide(Sparse(32u, 32u, 1u, true, "compact_active_pixels"), 0u, nullptr, "compact_active_pixels").wave32);
+	CHECK(!decide(Sparse(32u, 32u, 1u, false)).wave32 && !decide(Sparse(16u, 8u, 1u)).wave32 && !decide(Sparse(32u, 32u, 2u)).wave32 && !decide(Sparse(64u, 16u, 1u)).wave32);
+	CHECK(!decide(Rays(32u, 32u, 1u)).wave32); // the game's other shaders keep the driver's choice, ray queries too
+	CHECK(!Decide(kRdna, Read(Sparse().code.data(), Sparse().code.size()), Pipeline(Handle(1u)).stage).wave32); // and in other games this one does
+	const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo own{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, nullptr, 64u };
+	CHECK(!decide(Sparse(), 1u).wave32 && !decide(Sparse(), 0u, &own).wave32 && !decide(Sparse(), 0u, nullptr, "other").wave32);
+	std::vector<uint32_t> cut = Sparse().code;
+	cut[cut.size() - 7u] = 339u; // an instruction without a length
+	CHECK(!Read(cut.data(), cut.size()).ballot && Read(cut.data(), cut.size()).entries.empty());
+
+	// Its pipeline among others. One that the driver refuses isn't made with 64 lanes
+	{
+		Device device;
+		device.Start(kRdna, true);
+		CHECK(device.OfRemix());
+		const Spirv sparse = Sparse(), rays = Rays(8u, 8u, 1u), ballots = Sparse(8u, 8u, 1u);
+		device.Made(Handle(1u), Info(sparse));
+		device.Made(Handle(2u), Info(rays));
+		device.Made(Handle(3u), Info(ballots));
+		const VkComputePipelineCreateInfo infos[]{ Pipeline(Handle(2u)), Pipeline(Handle(1u)), Pipeline(Handle(3u)) };
+		VkPipeline out[3]{};
+		driver::calls.clear();
+		CHECK(device.Create(&driver::Create, &driver::Destroy, VkDevice{}, VkPipelineCache{}, 3u, infos, nullptr, out) == VK_SUCCESS);
+		CHECK(driver::calls.size() == 1u && driver::calls[0][0].width == 0u && driver::calls[0][1].width == 32u && driver::calls[0][2].width == 0u && device.Changed() == 1u);
+		CHECK(driver::calls[0][1].flags == VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT);
+		driver::calls.clear();
+		driver::refuseWide = 1;
+		CHECK(device.Create(&driver::Create, &driver::Destroy, VkDevice{}, VkPipelineCache{}, 1u, infos + 1, nullptr, out) == driver::with);
+		CHECK(driver::calls.size() == 1u && out[0] == VK_NULL_HANDLE && device.Refused() == 1u);
+		driver::refuseWide = 0;
+	}
+
+	// The game
+	VkApplicationInfo app{ VK_STRUCTURE_TYPE_APPLICATION_INFO };
+	VkInstanceCreateInfo instance{ VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
+	CHECK(!R::IsRemix(nullptr) && !R::IsRemix(&instance));
+	instance.pApplicationInfo = &app;
+	CHECK(!R::IsRemix(&instance));
+	for (const auto& [name, is] : { std::pair{ "DXVK_NvRemix", true }, { "dxvk-remix", true }, { "DXVK", false }, { "vkd3d", false }, { "remi", false }, { "", false } })
+	{
+		app.pEngineName = name;
+		CHECK(R::IsRemix(&instance) == is);
+	}
+
+	// The card. The vendor may be another one's, from a mod that says NVIDIA
+	const auto ask = [] { return R::Ask(&gpu::Properties, &gpu::Features, &gpu::Extensions, VkPhysicalDevice{}); };
+	CHECK(R::Can(ask()) && ask().lanes == 64u && ask().card.mostSubgroups == 128u);
+	gpu::vendor = 0x10DEu;
+	CHECK(R::Can(ask()));
+	gpu::lanes = gpu::least = gpu::most = 32u; // a real one of NVIDIA's
+	CHECK(!R::Can(ask()));
+	gpu::lanes = 64u, gpu::least = gpu::most = 64u, gpu::vendor = kAmd; // Vega
+	CHECK(!R::Can(ask()));
+	gpu::least = 32u, gpu::full = VK_FALSE;
+	CHECK(!R::Can(ask()));
+	gpu::full = VK_TRUE, gpu::extension = false;
+	CHECK(R::Can(ask()));
+	gpu::version = VK_API_VERSION_1_2;
+	CHECK(!R::Can(ask()));
+	gpu::version = VK_API_VERSION_1_3, gpu::extension = true;
+	CHECK(!R::Can(R::Ask(nullptr, &gpu::Features, &gpu::Extensions, VkPhysicalDevice{})));
+
+	// What the game is told: in both structures, and nothing else of them
+	VkPhysicalDeviceVulkan11Properties eleven{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES };
+	VkPhysicalDeviceSubgroupProperties lanes{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, &eleven, 64u, 1u, 2u, VK_TRUE };
+	eleven.subgroupSize = 64u, eleven.maxMultiviewViewCount = 7u;
+	CHECK(R::Say32(&lanes) && lanes.subgroupSize == 32u && eleven.subgroupSize == 32u && lanes.supportedStages == 1u && lanes.supportedOperations == 2u && eleven.maxMultiviewViewCount == 7u);
+	VkPhysicalDeviceSubgroupSizeControlProperties other{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES, nullptr, 32u, 64u, 128u, 0u };
+	CHECK(!R::Say32(&other) && !R::Say32(nullptr) && other.maxSubgroupSize == 64u);
+
+	// The device: both features and the extension, and the game's own structures as they were
+	const R::Adapter card = ask();
+	struct Unknown
+	{
+		VkStructureType sType;
+		const void* pNext;
+	};
+	const char* const names[] = { "VK_KHR_ray_query" };
+	Unknown theirs{ static_cast<VkStructureType>(1000999999), nullptr };
+	VkDeviceCreateInfo game{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &theirs };
+	game.enabledExtensionCount = 1u, game.ppEnabledExtensionNames = names;
+	{
+		R::Request r;
+		CHECK(r.Make(game, card) && r.Info().enabledExtensionCount == 2u && r.Info().ppEnabledExtensionNames[0] == names[0]);
+		CHECK(std::strcmp(r.Info().ppEnabledExtensionNames[1], VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME) == 0 && game.enabledExtensionCount == 1u);
+		const auto* const f = static_cast<const VkPhysicalDeviceSubgroupSizeControlFeatures*>(r.Info().pNext);
+		CHECK(f->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES && f->subgroupSizeControl && f->computeFullSubgroups && f->pNext == &theirs);
+	}
+	{
+		VkPhysicalDeviceSubgroupSizeControlFeatures half{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES, &theirs, VK_TRUE, VK_FALSE };
+		game.pNext = &half;
+		R::Request r;
+		CHECK(r.Make(game, card) && r.Info().pNext != &half && !half.computeFullSubgroups);
+		const auto* const f = static_cast<const VkPhysicalDeviceSubgroupSizeControlFeatures*>(r.Info().pNext);
+		CHECK(f->subgroupSizeControl && f->computeFullSubgroups && f->pNext == &theirs);
+		half.computeFullSubgroups = VK_TRUE;
+		R::Request again;
+		CHECK(again.Make(game, card) && again.Info().pNext == &half);
+		VkPhysicalDeviceVulkan13Features all{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+		all.pNext = &theirs, all.robustImageAccess = VK_TRUE;
+		game.pNext = &all;
+		R::Request third;
+		CHECK(third.Make(game, card) && !all.subgroupSizeControl);
+		const auto* const g = static_cast<const VkPhysicalDeviceVulkan13Features*>(third.Info().pNext);
+		CHECK(g != &all && g->subgroupSizeControl && g->computeFullSubgroups && g->robustImageAccess && g->pNext == &theirs);
+		theirs.pNext = &all; // behind something that can't be copied
+		game.pNext = &theirs;
+		all.pNext = nullptr;
+		R::Request not_;
+		CHECK(!not_.Make(game, card));
+		theirs.pNext = nullptr;
+	}
+	{
+		const char* const has[] = { VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME };
+		game.pNext = nullptr, game.ppEnabledExtensionNames = has;
+		R::Request r, newer, none;
+		CHECK(r.Make(game, card) && r.Info().enabledExtensionCount == 1u);
+		R::Adapter without = card;
+		without.extension = false;
+		game.enabledExtensionCount = 0u, game.ppEnabledExtensionNames = nullptr;
+		CHECK(newer.Make(game, without) && newer.Info().enabledExtensionCount == 0u);
+		CHECK(none.Make(game, card) && none.Info().enabledExtensionCount == 1u);
+	}
+
+	// The textures
+	VkImageCreateInfo image{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+	image.imageType = VK_IMAGE_TYPE_2D, image.format = VK_FORMAT_R8G8B8A8_UNORM, image.extent = { 4096u, 4096u, 1u }, image.mipLevels = 13u, image.arrayLayers = 1u;
+	image.samples = VK_SAMPLE_COUNT_1_BIT, image.tiling = VK_IMAGE_TILING_OPTIMAL;
+	image.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+	const auto lacks = [](const VkImageCreateInfo& i) { return R::LacksColor(i, &gpu::Formats, &gpu::Images, VkPhysicalDevice{}); };
+	CHECK(lacks(image) && gpu::asked == (image.usage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT));
+	const auto with = [&](auto change) {
+		VkImageCreateInfo i = image;
+		change(i);
+		return lacks(i);
+	};
+	CHECK(!with([](VkImageCreateInfo& i) { i.mipLevels = 1u; }) && !with([](VkImageCreateInfo& i) { i.imageType = VK_IMAGE_TYPE_3D; }));
+	CHECK(!with([](VkImageCreateInfo& i) { i.tiling = VK_IMAGE_TILING_LINEAR; }) && !with([](VkImageCreateInfo& i) { i.usage &= ~VK_IMAGE_USAGE_SAMPLED_BIT; }));
+	CHECK(!with([](VkImageCreateInfo& i) { i.usage &= ~VK_IMAGE_USAGE_TRANSFER_DST_BIT; }) && !with([](VkImageCreateInfo& i) { i.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; }));
+	CHECK(!with([](VkImageCreateInfo& i) { i.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT; }) && !with([](VkImageCreateInfo& i) { i.flags = VK_IMAGE_CREATE_SPARSE_BINDING_BIT; }));
+	CHECK(!with([](VkImageCreateInfo& i) { i.flags = VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT; }) && !with([](VkImageCreateInfo& i) { i.extent.width = 32768u; }));
+	CHECK(!with([&](VkImageCreateInfo& i) { i.pNext = &theirs; }) && !with([](VkImageCreateInfo& i) { i.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT; }));
+	const VkFormat views[] = { VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R16G16B16A16_SFLOAT };
+	const VkImageFormatListCreateInfo list{ VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, nullptr, 2u, views };
+	const auto listed = [&](VkImageCreateInfo& i) { i.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, i.pNext = &list; };
+	CHECK(with(listed) && gpu::askedList == &list);
+	gpu::notDrawn = { VK_FORMAT_R16G16B16A16_SFLOAT };
+	CHECK(!with(listed) && lacks(image));
+	gpu::notDrawn = { VK_FORMAT_R8G8B8A8_UNORM }; // as with the compressed ones
+	CHECK(!lacks(image));
+	gpu::notDrawn.clear();
+	gpu::mips = 12u;
+	CHECK(!lacks(image));
+	gpu::mips = 15u, gpu::image = VK_ERROR_FORMAT_NOT_SUPPORTED;
+	CHECK(!lacks(image));
+	gpu::image = VK_SUCCESS;
+	CHECK(!R::LacksColor(image, nullptr, &gpu::Images, VkPhysicalDevice{}) && !R::LacksColor(image, &gpu::Formats, nullptr, VkPhysicalDevice{}));
+}
+
 int main(int argc, char** argv)
 {
+	Remix();
 	const auto decide = [](const Spirv& s, const Card& card = kRdna, VkPipelineShaderStageCreateFlags flags = 0u, const void* chain = nullptr, const char* name = "main") {
 		return Decide(card, Read(s.code.data(), s.code.size()), Pipeline(Handle(1u), name, flags, chain).stage);
 	};

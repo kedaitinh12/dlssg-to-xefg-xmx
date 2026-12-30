@@ -1502,8 +1502,15 @@ enum
 	VK_IMAGE_USAGE_SAMPLED_BIT = 0x00000004,
 	VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT = 0x00000010,
 	VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT = 0x00000020,
+	VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT = 0x00000040,
+	VK_IMAGE_CREATE_SPARSE_BINDING_BIT = 0x00000001,
+	VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT = 0x00000002,
+	VK_IMAGE_CREATE_SPARSE_ALIASED_BIT = 0x00000004,
 	VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT = 0x00000008,
+	VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT = 0x00000080,
 	VK_IMAGE_CREATE_EXTENDED_USAGE_BIT = 0x00000100,
+	VK_IMAGE_CREATE_DISJOINT_BIT = 0x00000200,
+	VK_IMAGE_CREATE_ALIAS_BIT = 0x00000400,
 	VK_IMAGE_ASPECT_DEPTH_BIT = 0x00000002,
 	VK_IMAGE_ASPECT_STENCIL_BIT = 0x00000004,
 	VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT = 0x00000001,
@@ -1558,6 +1565,60 @@ typedef struct VkImageCreateInfo
 	const uint32_t* pQueueFamilyIndices;
 	VkImageLayout initialLayout;
 } VkImageCreateInfo;
+
+// RemixRadeon.h
+static constexpr VkStructureType VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2 = static_cast<VkStructureType>(1000059003);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2 = static_cast<VkStructureType>(1000059004);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES = static_cast<VkStructureType>(1000094000);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO = static_cast<VkStructureType>(1000147000);
+static constexpr VkFormatFeatureFlags VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT = 0x00000080;
+
+typedef struct VkPhysicalDeviceSubgroupProperties
+{
+	VkStructureType sType;
+	void* pNext;
+	uint32_t subgroupSize;
+	VkShaderStageFlags supportedStages;
+	VkSubgroupFeatureFlags supportedOperations;
+	VkBool32 quadOperationsInAllStages;
+} VkPhysicalDeviceSubgroupProperties;
+
+typedef struct VkImageFormatListCreateInfo
+{
+	VkStructureType sType;
+	const void* pNext;
+	uint32_t viewFormatCount;
+	const VkFormat* pViewFormats;
+} VkImageFormatListCreateInfo;
+
+typedef struct VkImageFormatProperties
+{
+	VkExtent3D maxExtent;
+	uint32_t maxMipLevels;
+	uint32_t maxArrayLayers;
+	VkFlags sampleCounts;
+	VkDeviceSize maxResourceSize;
+} VkImageFormatProperties;
+
+typedef struct VkImageFormatProperties2
+{
+	VkStructureType sType;
+	void* pNext;
+	VkImageFormatProperties imageFormatProperties;
+} VkImageFormatProperties2;
+
+typedef struct VkPhysicalDeviceImageFormatInfo2
+{
+	VkStructureType sType;
+	const void* pNext;
+	VkFormat format;
+	VkImageType type;
+	VkImageTiling tiling;
+	VkImageUsageFlags usage;
+	VkImageCreateFlags flags;
+} VkPhysicalDeviceImageFormatInfo2;
+
+typedef VkResult(VKAPI_PTR* PFN_vkGetPhysicalDeviceImageFormatProperties2)(VkPhysicalDevice, const VkPhysicalDeviceImageFormatInfo2*, VkImageFormatProperties2*);
 
 typedef struct VkMemoryDedicatedAllocateInfo
 {

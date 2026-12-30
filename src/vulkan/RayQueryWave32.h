@@ -7,6 +7,8 @@
 // Only a shader for which the width can't be seen in the result is changed: none with a subgroup operation, none that asks for a width itself, and
 // none whose workgroup isn't known here. If the driver doesn't take the changed request, it gets the game's.
 //
+// In RTX Remix's games it is another shader, and for another reason: RemixRadeon.h.
+//
 // The rules are for the unit test tests/vulkan_runtime/rt_wave32_test.cpp as well; what hooks the device is in VulkanHost.cpp.
 
 #include <vulkan/vulkan.h>
@@ -35,6 +37,7 @@ namespace VulkanHost::RayQueryWave32
 	{
 		bool rays = false;   // it has ray queries
 		bool lanes = false;  // what it does can depend on the subgroup
+		bool ballot = false; // it collects a bit of every lane
 		std::vector<EntryPoint> entries; // of compute
 	};
 
@@ -42,7 +45,7 @@ namespace VulkanHost::RayQueryWave32
 	inline Shader Read(const uint32_t* code, size_t words)
 	{
 		constexpr uint32_t OpEntryPoint = 15, OpExecutionMode = 16, OpCapability = 17, OpConstant = 43, OpConstantComposite = 44, OpFunction = 54, OpDecorate = 71,
-			OpExecutionModeId = 331;
+			OpExecutionModeId = 331, OpGroupNonUniformBallot = 339;
 		constexpr uint32_t kCompute = 5, kLocalSize = 17, kSubgroupSize = 35, kSubgroupsPerWorkgroup = 36, kSubgroupsPerWorkgroupId = 37, kLocalSizeId = 38, kBuiltIn = 11,
 			kWorkgroupSize = 25;
 		Shader s;
@@ -57,6 +60,7 @@ namespace VulkanHost::RayQueryWave32
 		std::map<uint32_t, uint32_t> constants;
 		std::map<uint32_t, std::vector<uint32_t>> composites;
 		uint32_t sizeId = 0u; // of the constant that stands above every LocalSize
+		size_t functions = words;
 		const auto sizeOf = [&](uint32_t id, uint32_t x, uint32_t y, uint32_t z) {
 			for (Entry& e : entries)
 				if (e.id == id)
@@ -68,9 +72,12 @@ namespace VulkanHost::RayQueryWave32
 			if (count == 0u || i + count > words)
 				return {};
 			const uint32_t* const w = code + i;
-			i += count;
-			if (op == OpFunction) // everything that counts comes before the first one
+			if (op == OpFunction) // everything that counts comes before the first one, but for the ballots
+			{
+				functions = i;
 				break;
+			}
+			i += count;
 			switch (op)
 			{
 			case OpCapability:
@@ -131,9 +138,22 @@ namespace VulkanHost::RayQueryWave32
 			for (Entry& e : entries)
 				std::memcpy(e.point.size, size, sizeof(size));
 		}
+		for (size_t i = functions; s.lanes && !s.ballot && i < words; i += code[i] >> 16u)
+		{
+			if ((code[i] >> 16u) == 0u)
+				return {};
+			s.ballot = (code[i] & 0xFFFFu) == OpGroupNonUniformBallot;
+		}
 		for (Entry& e : entries)
 			s.entries.push_back(std::move(e.point));
 		return s;
+	}
+
+	// The shader that RTX Remix wrote for 32 lanes and for no other number: it lists the pixels of a tile of 32 x 32 that need rays
+	// (compact_active_pixels.comp.slang), by the ballot of a row
+	inline bool OfRemix(const Shader& s, const EntryPoint& e) noexcept
+	{
+		return s.ballot && e.size[0] == 32u && e.size[1] == 32u && e.size[2] == 1u;
 	}
 
 	// ---- What a card is
@@ -159,14 +179,15 @@ namespace VulkanHost::RayQueryWave32
 		bool full = false;         // with REQUIRE_FULL_SUBGROUPS
 		const char* why = nullptr; // not
 	};
-	inline Change Decide(const Card& card, const Shader& shader, const VkPipelineShaderStageCreateInfo& stage)
+	// remix: the device is of a game with RTX Remix, which was told that the card has 32 lanes. Its one shader that needs them gets them, and no other
+	inline Change Decide(const Card& card, const Shader& shader, const VkPipelineShaderStageCreateInfo& stage, bool remix = false)
 	{
 		constexpr VkPipelineShaderStageCreateFlags kVarying = 1u, kFull = VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT;
 		if (!Can(card))
 			return { false, false, "the card" };
-		if (!shader.rays)
+		if (!remix && !shader.rays)
 			return { false, false, "no ray queries" };
-		if (shader.lanes)
+		if (!remix && shader.lanes)
 			return { false, false, "subgroup operations" };
 		if ((stage.flags & kVarying) != 0u)
 			return { false, false, "the game lets the width vary" };
@@ -184,6 +205,8 @@ namespace VulkanHost::RayQueryWave32
 				entry = &e;
 		if (!entry || entry->size[0] == 0u || entry->size[1] == 0u || entry->size[2] == 0u)
 			return { false, false, "the workgroup's size isn't known" };
+		if (remix && !OfRemix(shader, *entry))
+			return { false, false, "not the one that is written for 32 lanes" };
 		if (static_cast<uint64_t>(entry->size[0]) * entry->size[1] * entry->size[2] > static_cast<uint64_t>(kLanes) * card.mostSubgroups)
 			return { false, false, "a workgroup too large" };
 		// Full subgroups are only allowed where a row of the workgroup is a multiple of the width (VUID-VkPipelineShaderStageCreateInfo-pNext-02757)
@@ -198,14 +221,15 @@ namespace VulkanHost::RayQueryWave32
 	class Device
 	{
 	public:
-		void Start(const Card& c) noexcept { card = c; }
+		void Start(const Card& c, bool ofRemix = false) noexcept { card = c, remix = ofRemix; }
 		const Card& Of() const noexcept { return card; }
+		bool OfRemix() const noexcept { return remix; }
 
 		void Made(VkShaderModule module, const VkShaderModuleCreateInfo& info)
 		{
 			Shader s = Read(info.pCode, info.codeSize / 4u);
 			std::scoped_lock lock(mutex);
-			if (s.rays)
+			if (remix ? s.ballot : s.rays)
 				shaders[module] = std::move(s);
 			else
 				shaders.erase(module); // of one that is gone, which had this handle
@@ -234,10 +258,10 @@ namespace VulkanHost::RayQueryWave32
 						const auto it = shaders.find(stage.module);
 						if (it == shaders.end())
 							continue;
-						c = Decide(card, it->second, stage);
+						c = Decide(card, it->second, stage, remix);
 					}
 					else if (const auto* own = Inline(stage.pNext))
-						c = Decide(card, Read(own->pCode, own->codeSize / 4u), stage);
+						c = Decide(card, Read(own->pCode, own->codeSize / 4u), stage, remix);
 					if (!c.wave32)
 						continue;
 					if (changed.empty())
@@ -255,10 +279,16 @@ namespace VulkanHost::RayQueryWave32
 				return next(device, cache, count, infos, allocator, pipelines);
 			for (uint32_t i = 0u; i < count; ++i)
 				pipelines[i] = VK_NULL_HANDLE;
-			if (next(device, cache, count, changed.data(), allocator, pipelines) == VK_SUCCESS)
+			const VkResult result = next(device, cache, count, changed.data(), allocator, pipelines);
+			if (result == VK_SUCCESS)
 			{
 				wide.fetch_add(n, std::memory_order_relaxed);
 				return VK_SUCCESS;
+			}
+			if (remix) // with 64 lanes it would lose half of the pixels: a game that goes on without it is better
+			{
+				refused.fetch_add(n, std::memory_order_relaxed);
+				return result;
 			}
 			// Also where the driver only would have to compile it: the game asks not to wait for that, and its own request may be in the cache
 			for (uint32_t i = 0u; i < count; ++i)
@@ -284,8 +314,9 @@ namespace VulkanHost::RayQueryWave32
 		}
 
 		Card card;
+		bool remix = false;
 		std::mutex mutex;
-		std::map<VkShaderModule, Shader> shaders; // those with ray queries
+		std::map<VkShaderModule, Shader> shaders; // those with ray queries, or with ballots in Remix's games
 		std::atomic<uint32_t> wide{ 0u }, refused{ 0u };
 	};
 } // namespace VulkanHost::RayQueryWave32
