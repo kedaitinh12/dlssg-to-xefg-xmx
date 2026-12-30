@@ -286,7 +286,16 @@ namespace IntelDirectBridge
 			return false;
 		if (FAILED(gBridge.directFence->SetEventOnCompletion(target, gBridge.directFenceEvent)))
 			return false;
-		return WaitForSingleObject(gBridge.directFenceEvent, timeoutMs) == WAIT_OBJECT_0;
+		// The event can also be from an earlier wait that was given up, for a lower value: only the fence says that this one is reached
+		for (const ULONGLONG until = GetTickCount64() + timeoutMs;;)
+		{
+			const ULONGLONG now = GetTickCount64();
+			WaitForSingleObject(gBridge.directFenceEvent, now < until ? static_cast<DWORD>(until - now) : 0u);
+			if (xefg_fence::ClassifyFenceDone(gBridge.directFence->GetCompletedValue(), target) != xefg_fence::FenceState::Pending)
+				return true;
+			if (now >= until)
+				return false;
+		}
 	}
 
 	void CopyResourceOnDirectList(
