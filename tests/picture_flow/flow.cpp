@@ -194,7 +194,7 @@ int main()
 		for (auto& [where, t] : all) { t[0].Say("f5low", where.c_str(), name.c_str()); t[1].Say("picture", where.c_str(), name.c_str()); }
 		std::printf("TIME %-34s f5low %.2f ms, picture %.2f ms on the software renderer\n", name.c_str(), ms[0] / n, ms[1] / n); up->Unmap(0, nullptr);
 	};
-	const auto Made = [&](const char* name, Scene s, bool with, int frames = 14)
+	[[maybe_unused]] const auto Made = [&](const char* name, Scene s, bool with, int frames = 14)
 	{
 		const auto picture = [&](int i) { return Picture(s, i, true, with); };
 		Try(std::string(name) + " " + std::to_string(s.H), s.W, s.H, frames, picture, [&](int t, double x, double y, float* m) -> const char* {
@@ -204,14 +204,45 @@ int main()
 			m[0] = float(-by[0]); m[1] = float(-by[1]); if (x + m[0] < 0 || y + m[1] < 0 || x + m[0] >= s.W || y + m[1] >= s.H) return "came in";
 			if (own) return "own"; if (s.BesideDisc(x, y, t)) return "beside"; return "scene"; });
 	};
-	Scene a; a.W = 1280; a.H = 720; Made("pan 12", a, false); Made("pan 12, interface", a, true);
-	Scene b = a; b.pan[0] = 48; b.pan[1] = 16; b.disc[0] = -30; b.disc[1] = 10; Made("pan 48", b, false);
-	b = a; b.pan[0] = 1.3; b.pan[1] = 0.4; b.disc[0] = -0.7; b.disc[1] = 0.2; Made("pan 1.3", b, false);
-	b = a; b.turn[1] = -2.0 * 3.14159265 / 180.0; b.disc[0] = 6; b.disc[1] = 0; Made("turn 2 degrees", b, false); b.turn[1] *= 3; Made("turn 6 degrees", b, false);
-	b = a; b.pan[0] = 40; b.pan[1] = 0; b.disc[0] = b.disc[1] = 0; Made("followed, 40", b, false); Made("followed, 40, interface", b, true);
-	b = a; b.light = 0.12f; Made("dark, pan 12", b, false);
-	b = a; b.pan[0] = b.pan[1] = 0; b.disc[0] = -9; b.disc[1] = 3; Made("still scene", b, false);
-	b = a; b.W = 2560; b.H = 1440; b.pan[0] = 24; b.pan[1] = 8; b.disc[0] = -32; b.disc[1] = 8; Made("pan 24", b, false, 10);
+	// As a picture of a game: detail of every size that doesn't repeat, in three colors
+	const auto noise = [](double x, double y, uint32_t seed) {
+		const auto at = [seed](int64_t i, int64_t j) { uint32_t h = uint32_t(i) * 374761393u + uint32_t(j) * 668265263u + seed * 2246822519u; h = (h ^ (h >> 13)) * 1274126177u; return ((h ^ (h >> 16)) & 0xFFFFu) / 65535.0; };
+		const double i = std::floor(x), j = std::floor(y), u = x - i, v = y - j, a = u * u * (3 - 2 * u), b = v * v * (3 - 2 * v); const int64_t p = int64_t(i), q = int64_t(j);
+		return (at(p, q) * (1 - a) + at(p + 1, q) * a) * (1 - b) + (at(p, q + 1) * (1 - a) + at(p + 1, q + 1) * a) * b;
+	};
+	const auto Natural = [&](const char* name, Scene s, bool with, int frames = 14)
+	{
+		std::vector<uint32_t> seen;
+		const auto picture = [&, s](int t) {
+			std::vector<uint32_t> out = with ? Picture(s, t, true, true) : std::vector<uint32_t>(size_t(s.W) * s.H);
+			truth::InRows(uint32_t(s.H), [&](uint32_t y) { for (int x = 0; x < s.W; ++x) {
+				float ui[3]; if (with && s.Interface(x, int(y), t, ui) > 0.0f) continue;
+				const double px = x + 0.5, py = y + 0.5; const bool own = s.InDisc(px, py, t); double u = px - (own ? s.disc[0] : s.pan[0]) * t, v = py - (own ? s.disc[1] : s.pan[1]) * t;
+				if (s.Turns() && !own) { const auto m = s.Camera(t); const double f = s.Focal(), p[3] = { (px - s.W * 0.5) / f, (py - s.H * 0.5) / f, 1.0 }; double d[3]; for (int i = 0; i < 3; ++i) d[i] = m[0][i] * p[0] + m[1][i] * p[1] + m[2][i] * p[2];
+					u = f * std::atan2(d[0], d[2]); v = f * std::atan2(d[1], std::sqrt(d[0] * d[0] + d[2] * d[2])); }
+				float c[3]; const double by = s.H / 720.0; u /= by; v /= by;
+				for (int i = 0; i < 3; ++i) { double sum = 0.0, part = 0.42; for (double size = 160.0, k = 0.0; size > 2.0; size *= 0.5, ++k, part *= 0.72) sum += part * (noise(u / size, v / size, uint32_t(k) * 3u + (k < 3 ? uint32_t(i) : 0u) + (own ? 77u : 0u)) - 0.5); c[i] = s.light * float(std::clamp(0.45 + sum + (own ? 0.1 : 0.0), 0.0, 1.0)); }
+				out[size_t(y) * s.W + x] = Pack(c, true); } });
+			return out; };
+		Try(std::string("detail, ") + name + " " + std::to_string(s.H), s.W, s.H, frames, picture, [&](int t, double x, double y, float* m) -> const char* {
+			double by[2]; if (x < 4 || y < 4 || x > s.W - 4 || y > s.H - 4) return nullptr;
+			const int part = with ? s.Part(int(x), int(y), t) : 0; if (part == 1 || part == 3) { m[0] = m[1] = 0; return "interface"; } if (part) return nullptr;
+			const bool own = s.InDisc(x, y, t); if (own) { by[0] = s.disc[0]; by[1] = s.disc[1]; } else s.Motion(x, y, by);
+			m[0] = float(-by[0]); m[1] = float(-by[1]); if (x + m[0] < 0 || y + m[1] < 0 || x + m[0] >= s.W || y + m[1] >= s.H) return "came in";
+			if (own) return "own"; if (s.BesideDisc(x, y, t)) return "beside"; return "scene"; });
+	};
+	Scene a; a.W = 1280; a.H = 720; Scene b = a;
+	b.pan[0] = 1.3; b.pan[1] = 0.4; b.disc[0] = -0.7; b.disc[1] = 0.2; Natural("pan 1.3", b, false);
+	Natural("pan 12", a, false); Natural("pan 12, interface", a, true);
+	b = a; b.pan[0] = 24; b.pan[1] = 8; b.disc[0] = -32; b.disc[1] = 8; Natural("pan 24", b, false);
+	b.pan[0] = 48; b.pan[1] = 16; b.disc[0] = -30; b.disc[1] = 10; Natural("pan 48", b, false);
+	b.pan[0] = 96; b.pan[1] = 20; Natural("pan 96", b, false);
+	b = a; b.pan[0] = 40; b.pan[1] = 0; b.disc[0] = b.disc[1] = 0; Natural("followed, 40", b, false); Natural("followed, 40, interface", b, true);
+	b = a; b.turn[1] = -2.0 * 3.14159265 / 180.0; b.disc[0] = 6; b.disc[1] = 0; Natural("turn 2 degrees", b, false); b.turn[1] *= 3; Natural("turn 6 degrees", b, false);
+	b = a; b.light = 0.15f; Natural("dark, pan 12", b, false);
+	b = a; b.pan[0] = b.pan[1] = 0; b.disc[0] = -9; b.disc[1] = 3; Natural("still scene", b, false);
+	b = a; b.W = 2560; b.H = 1440; b.pan[0] = 24; b.pan[1] = 8; b.disc[0] = -32; b.disc[1] = 8; Natural("pan 24", b, false, 10);
+	b.pan[0] = 96; b.pan[1] = 32; b.disc[0] = -60; b.disc[1] = 20; Natural("pan 96", b, false, 10);
 	truth::Scene scene; scene.Make();
 	Try("a street of depth", truth::kWidth, truth::kHeight, 60, [&](int i) { const truth::Frame& f = scene.At(i + 1); std::vector<uint32_t> p(f.grey.size()); for (size_t k = 0; k < p.size(); ++k) p[k] = f.grey[k] * 0x01010101u; return p; },
 		[&](int i, double x, double y, float* m) -> const char* { const truth::Frame& f = scene.At(i + 1); const size_t k = size_t(y - 1) * truth::kWidth + size_t(x - 1); if (f.region[k] >= truth::kRegions) return nullptr; m[0] = float(f.MotionX(k)); m[1] = float(f.MotionY(k)); return truth::RegionName(f.region[k]); });
