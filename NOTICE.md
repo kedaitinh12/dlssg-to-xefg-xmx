@@ -139,6 +139,8 @@ License v3, archive `dlssg-to-xefg-master (12).zip`, SHA-256
 `542e344197cfde79341b2ec11766135297eff698ece52352221cbecbeed92724`). `PortConvDot.comp` is the one of commit `5ce0216`, and
 `PortUNetConvDot.comp` has that commit's changes: the kernels for AMD's own Vulkan driver (`LLPC`), whose shapes and passes of spirv-opt
 (`LLPC_CONVS`, `LLPC_UNET` and `LLPC_PASSES` in `tools/BuildXeFgDp4aVulkan.py`) are from its `build.py`.
+That AMD's own Vulkan driver unrolls no loop in Red Dead Redemption 2 on RDNA 4, for which the matrix kernels are there with their small loops written out
+(`unroll` in `tools/GenerateXeFgCoopMat.py`), was found by the author of OpenSR (0.1.6, `vk_twin.cpp`, GPL-3.0). How it's dealt with here is this mod's.
 
 ### Lowered inputs and video memory (dlssg-to-xefg, Build 30)
 - `xefg_splat_policy::JitterInCells` in `src/MfgPort/SplatPaddedPolicy.h` (the camera's jitter goes with the size of the depth) and

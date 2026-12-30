@@ -9,10 +9,12 @@ Usage:
 import argparse
 import hashlib
 import pathlib
+import re
 import shutil
 import subprocess
 import struct
 import sys
+import tempfile
 
 # The 16 unique kernels in xefg_cuda::kKernels (src/MfgPort/Cuda/cuda_layers.h & xefg_cuda_layers.cu)
 KERNELS = [
@@ -34,6 +36,31 @@ KERNELS = [
     ("L_flow16_acc17", 2,  4, 16, 0, 0, 0,  8, 2, 17, 4, ["55e5d6b9", "34517926"]),
     ("L_3453044",      2,  4, 16, 0, 0, 0,  8, 2, 18, 4, ["3453044"]),
 ]
+
+
+# In Red Dead Redemption 2 AMD's own Vulkan driver unrolls no loop on an RX 9000, not even one that a shader marks for it, as it compiles all of a game's
+# device by the game's profile. In "unrolled" beside the usual ones are the kernels that such a card takes, with the small loops written out:
+# what AMD's compiler makes of them there is what it makes of the usual ones elsewhere.
+UNROLLED = "unrolled"
+SMALL_LOOP = re.compile(r"\n(\t+)for \(int (\w+) = 0; \2 < ([48]); \+\+\2\)\n\1\{\n(.*?)\n\1\}(?=\n)", re.S)
+
+
+def unroll(text: str) -> tuple[str, int]:
+    """The source with each loop over 4 or 8 of something written out, and how many copies of a body that made."""
+    copies = 0
+
+    def written_out(loop: re.Match) -> str:
+        nonlocal copies
+        tabs, name, count, body = loop.groups()
+        if re.search(r"\b(break|continue|return)\b|^#", body, re.M):
+            raise ValueError(f"a loop over {name} that can't be written out")
+        copies += int(count)
+        return "".join(f"\n{tabs}{{\n{tabs}\tconst int {name} = {i};\n{body}\n{tabs}}}" for i in range(int(count)))
+
+    while True:  # the loops inside of others are found in the next round
+        text, found = SMALL_LOOP.subn(written_out, text)
+        if not found:
+            return text, copies
 
 
 def main() -> int:
@@ -214,6 +241,15 @@ def main() -> int:
     rc = build_set(args.source, args.output / "k32_16x16x32", "16x16x32", ["-DCOOP_K_COMPILED=32"])
     if rc != 0:
         return rc
+    written_out, copies = unroll(args.source.read_text(encoding="utf-8"))
+    with tempfile.TemporaryDirectory() as folder:
+        source = pathlib.Path(folder) / args.source.name
+        source.write_text(written_out, encoding="utf-8", newline="\n")
+        for sub_dir, defs in (("", []), ("gfx12_reg", ["-DRADV_REG_ONLY=2"]), ("k32_16x16x32", ["-DCOOP_K_COMPILED=32"])):
+            rc = build_set(source, args.output / UNROLLED / sub_dir, f"{UNROLLED} {sub_dir}", defs) # the ones that run by default
+            if rc != 0:
+                return rc
+    print(f"ok   [{UNROLLED}] {copies} copies of small loops' bodies")
     probe_source = args.source.parent / "xefg_coopmat_probe.comp"
     if probe_source.is_file():
         probe_spv = args.output / "matc_probe_16x16x16.spv"

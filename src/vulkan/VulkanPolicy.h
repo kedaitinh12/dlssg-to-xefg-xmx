@@ -2234,6 +2234,20 @@ namespace VulkanPolicy
 		return IsOnWord(raw);
 	}
 
+	// Whether the driver unrolls no loop in this process, whatever a shader says: AMD's own, which compiles all of a game's device by the game's profile, for Red
+	// Dead Redemption 2 on RDNA 4 (xgl, icd/settings/settings.cpp). Then the matrix kernels with the small loops written out are taken. exe: with or
+	// without its folder. env: XEFG_COOP_MATRIX_UNROLLED, 0 or 1
+	inline bool DriverKeepsLoops(uint32_t driverId, bool rdna4, std::wstring_view exe, std::wstring_view env = {}) noexcept
+	{
+		if (env == L"0" || env == L"1")
+			return env == L"1";
+		if (const size_t at = exe.find_last_of(L"\\/"); at != std::wstring_view::npos)
+			exe.remove_prefix(at + 1u);
+		constexpr std::wstring_view kGame = L"rdr2.exe";
+		return (driverId == 1u || driverId == 2u) && rdna4 && exe.size() == kGame.size() && // VK_DRIVER_ID_AMD_PROPRIETARY, VK_DRIVER_ID_AMD_OPEN_SOURCE
+			std::equal(exe.begin(), exe.end(), kGame.begin(), [](wchar_t a, wchar_t b) { return (a >= L'A' && a <= L'Z' ? static_cast<wchar_t>(a + 32) : a) == b; });
+	}
+
 	inline bool AllowVulkanCoopMatrix(uint32_t vendorId, uint32_t deviceId, std::string_view deviceName,
 		bool rdna2OptIn = false) noexcept
 	{

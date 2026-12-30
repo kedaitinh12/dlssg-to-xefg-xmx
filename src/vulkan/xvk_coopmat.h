@@ -35,7 +35,7 @@ public:
     static bool SelectTile(const VkCooperativeMatrixPropertiesKHR* properties, uint32_t count,
                            uint32_t& m, uint32_t& n, uint32_t& k, bool prefer16x16x32 = false) noexcept;
 
-    bool Install(Device& owner, const DeviceDesc& desc, const std::filesystem::path& moduleDir,
+    bool Install(Device& owner, const DeviceDesc& desc, const std::filesystem::path& usualDir,
                  const CoopMatrixOptions& options, std::string& reason) noexcept;
 
     // Pre-compiles a cooperative-matrix VkPipeline ahead of first Dispatch (called during background XeFG::Init).

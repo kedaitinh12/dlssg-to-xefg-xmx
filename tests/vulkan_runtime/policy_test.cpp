@@ -671,6 +671,11 @@ int main()
 		CHECK(IsAmdRdna4Device(0x1002, 0x7550, "AMD Radeon RX 9070 XT"));
 		CHECK(!IsAmdRdna4Device(0x1002, 0x744C, "AMD Radeon RX 7900 XTX"));
 		CHECK(!IsAmdRdna4Device(0x10DE, 0x7550, "NVIDIA GeForce RTX 5060"));
+		// Where AMD's driver unrolls no loop: one game, on RDNA 4, and only that driver
+		CHECK(VulkanPolicy::DriverKeepsLoops(1u, true, L"D:\\Games\\RDR2.exe") && VulkanPolicy::DriverKeepsLoops(2u, true, L"rdr2.EXE"));
+		CHECK(!VulkanPolicy::DriverKeepsLoops(3u, true, L"RDR2.exe") && !VulkanPolicy::DriverKeepsLoops(1u, false, L"RDR2.exe"));
+		CHECK(!VulkanPolicy::DriverKeepsLoops(1u, true, L"D:\\RDR2.exe\\Game.exe") && !VulkanPolicy::DriverKeepsLoops(1u, true, L"PlayRDR2.exe"));
+		CHECK(!VulkanPolicy::DriverKeepsLoops(1u, true, L"") && !VulkanPolicy::DriverKeepsLoops(1u, true, L"RDR2.exe", L"0") && VulkanPolicy::DriverKeepsLoops(3u, false, L"", L"1"));
 
 		const char* coopCodes[] = { "environment_off", "no_port", "already_attempted", "no_extensions", "device_inputs",
 			"instance_functions", "device_functions", "no_int8_tile", "layout_create", "shader_dir_missing", "exception",

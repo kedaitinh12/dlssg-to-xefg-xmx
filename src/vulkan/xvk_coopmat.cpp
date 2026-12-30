@@ -243,7 +243,7 @@ CoopMatrixRoute::~CoopMatrixRoute()
     }
 }
 
-bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::filesystem::path& moduleDir,
+bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::filesystem::path& usualDir,
                               const CoopMatrixOptions& options, std::string& reason) noexcept
 {
     try
@@ -311,9 +311,21 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
                 allowK32 = false;
             }
         }
+        const auto& gpu = devProps.properties;
+        bool unrolled = false;
+        {
+            wchar_t exe[MAX_PATH]{}, env[8]{};
+            const DWORD exeLength = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+            const DWORD envLength = GetEnvironmentVariableW(L"XEFG_COOP_MATRIX_UNROLLED", env, static_cast<DWORD>(std::size(env)));
+            std::error_code ec;
+            unrolled = VulkanPolicy::DriverKeepsLoops(static_cast<uint32_t>(driverProps.driverID),
+                    VulkanPolicy::IsAmdRdna4Device(gpu.vendorID, gpu.deviceID, gpu.deviceName),
+                    std::wstring_view(exe, exeLength < MAX_PATH ? exeLength : 0u), std::wstring_view(env, envLength < std::size(env) ? envLength : 0u)) &&
+                std::filesystem::is_regular_file(usualDir / L"unrolled" / L"coopmat_layers.tsv", ec);
+        }
+        const std::filesystem::path moduleDir = unrolled ? usualDir / L"unrolled" : usualDir;
         std::error_code k32DirEc;
         const std::filesystem::path k32Dir = moduleDir / L"k32_16x16x32";
-        const auto& gpu = devProps.properties;
         const auto intelArch = VulkanPolicy::ClassifyIntelArch(gpu.vendorID, gpu.deviceID, std::string_view(gpu.deviceName));
         if (intelArch == VulkanPolicy::IntelArch::NoXmxIgpu)
         {
@@ -795,7 +807,7 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
             "\",\"arch\":\"" + std::string(deviceArch) +
             "\",\"cu_count\":" + std::to_string(cuCount) +
             ",\"timestamp_period\":" + std::string(tsPeriodBuf) +
-            ",\"variant_set\":\"" + std::string(variantSet) +
+            ",\"variant_set\":\"" + std::string(variantSet) + (unrolled ? "_unrolled" : "") +
             "\",\"tune\":" + (options_.coopMatTune ? "true" : "false") +
             ",\"wg_swizzle\":" + std::to_string(options_.wgSwizzle) +
             ",\"flow_th4_avail\":" + (hasFlowTh_[0] ? "true" : "false") +
