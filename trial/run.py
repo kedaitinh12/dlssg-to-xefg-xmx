@@ -3,18 +3,9 @@ exe = next(p for p in pathlib.Path('rga').rglob('amdllpc*') if p.is_file())
 env = dict(os.environ, LD_LIBRARY_PATH=f"{exe.parent}:{exe.parent.parent}")
 kern = pathlib.Path('trial/kern'); tmp = pathlib.Path('out'); tmp.mkdir(exist_ok=True)
 def run(*a): return subprocess.run([str(x) for x in a], capture_output=True, text=True, env=env, timeout=900)
-# The pipeline as the tool itself writes it down, with the layout it found, and then with the wave size and a game's profile put in
 def one(spv, gfx, noUnroll):
-    d = tmp / f"{spv.stem}.{gfx}.{int(noUnroll)}"; d.mkdir(exist_ok=True)
-    r = run(exe, f'--gfxip={gfx}', '--auto-layout-desc', '--enable-pipeline-dump', f'--pipeline-dump-dir={d}', '--filetype=asm', '-o', d / 'plain.s', spv)
-    pipes = list(d.glob('*.pipe'))
-    if not pipes: return None, 'no dump: ' + (r.stderr + r.stdout)[-500:] + str([p.name for p in d.iterdir()])
-    t = pipes[0].read_text()
-    for k, v in (('waveSize', 32), ('subgroupSize', 32), ('disableLoopUnroll', int(noUnroll))):
-        t, n = re.subn(rf'options\.{k} = \w+', f'options.{k} = {v}', t)
-        if not n: return None, f'{k} is not in the dump:\n' + t[:1500]
-    pipes[0].write_text(t); s = d / 'k.s'
-    r = run(exe, f'--gfxip={gfx}', '--filetype=asm', '-o', s, pipes[0])
+    s = tmp / f"{spv.stem}.{gfx}.{int(noUnroll)}.s"
+    r = run(exe, f'--gfxip={gfx}', '--filetype=asm', '-o', s, f'trial/pipes/{spv.stem}.{int(noUnroll)}.pipe')
     if r.returncode or not s.exists(): return None, (r.stderr + r.stdout)[-900:]
     t = s.read_text(errors='replace')
     code = [l.split()[0] for l in t.splitlines() if re.match(r'\s+[a-z]\w*_\w+', l)]
