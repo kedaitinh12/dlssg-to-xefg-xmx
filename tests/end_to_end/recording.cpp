@@ -115,15 +115,15 @@ std::vector<uint8_t> Parting(const Recording& r, const Frame& f)
 	const double sx = double(r.W) / r.mW, sy = double(r.H) / r.mH;
 	const auto at = [&](int x, int y, int c) { return Half(f.motion.data() + (size_t(std::clamp(y, 0, int(r.mH) - 1)) * r.mW + std::clamp(x, 0, int(r.mW) - 1)) * 4u + c * 2u); };
 	const int nx = (std::max)(1, static_cast<int>(std::lround(8.0 / sx))), ny = (std::max)(1, static_cast<int>(std::lround(8.0 / sy)));
-	std::vector<uint8_t> small(size_t(r.mW) * r.mH), out(size_t(r.W) * r.H);
+	std::vector<uint8_t> coarse(size_t(r.mW) * r.mH), out(size_t(r.W) * r.H);
 	for (int y = 0; y < int(r.mH); ++y)
 		for (int x = 0; x < int(r.mW); ++x)
 			for (const auto& [ox, oy] : { std::pair{ -nx, 0 }, { nx, 0 }, { 0, -ny }, { 0, ny } })
 				if (std::hypot((at(x + ox, y + oy, 0) - at(x, y, 0)) * sx, (at(x + ox, y + oy, 1) - at(x, y, 1)) * sy) > 2.0)
-					small[size_t(y) * r.mW + x] = 1u;
+					coarse[size_t(y) * r.mW + x] = 1u;
 	for (uint32_t y = 0; y < r.H; ++y)
 		for (uint32_t x = 0; x < r.W; ++x)
-			out[size_t(y) * r.W + x] = small[size_t(y * r.mH / r.H) * r.mW + x * r.mW / r.W];
+			out[size_t(y) * r.W + x] = coarse[size_t(y * r.mH / r.H) * r.mW + x * r.mW / r.W];
 	return out;
 }
 
