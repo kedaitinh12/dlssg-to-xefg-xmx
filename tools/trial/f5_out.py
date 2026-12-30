@@ -6,8 +6,9 @@ defs={}
 for f in ("Luma_Hlsl.h","CameraModel_Hlsl.h","CameraFusion_Hlsl.h"):
     t=(h/f).read_text(encoding="utf-8")
     for m in re.finditer(r'#define (\w+)\s+((?:R"HLSL\(.*?\)HLSL"\s*(?://[^\n]*)?\\?\s*)+)',t,re.S): defs[m[1]]="".join(re.findall(r'R"HLSL\((.*?)\)HLSL"',m[2],re.S))
-i=src.index("kSource = "); body=src[i:src.index(')HLSL";',i)+8]
+i=src.index("kSource = "); body=src[i:src.index('} // namespace OpticalFlowHlsl',i)]
 out=""
+body=re.sub(r'(\)HLSL") //[^\n]*',r"\1",body)
 for m in re.finditer(r'R"HLSL\((.*?)\)HLSL"|\b(F5LOW_\w+)\b',body,re.S): out+=m[1] if m[1] is not None else defs[m[2]]
 pathlib.Path("f5.hlsl").write_text(out,encoding="utf-8"); print("source",len(out),list(defs))
 if len(sys.argv)>1:
