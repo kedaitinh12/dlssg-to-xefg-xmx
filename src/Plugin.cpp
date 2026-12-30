@@ -1286,8 +1286,10 @@ namespace
 					Yellow("(Save Settings & restart game)");
 				}
 			}
+		}
 
-		if (Group("perf_same_img", "Performance (same image)", false))
+		// Two groups by what they do to the picture (Lossless, Lossy): a new speed-up goes into the one that a comparison of the pictures says
+		if (Group("perf_same_img", "Lossless: faster, the same picture", false))
 		{
 			static bool sHasPerfUndo = false;
 			static xefg_perf::PerfOptions sPerfUndoSnapshot{};
@@ -1504,40 +1506,6 @@ namespace
 				HelpMarker(o12Help.c_str());
 			}
 
-			// 3c. Faster motion splat (DX12, DP4A models) (DX-C)
-			{
-				int envCol12 = 0;
-				const bool envLocked = readEnvOverride(L"XEFG_COLUMN_SPLAT_D3D12", envCol12);
-				bool col12On = envLocked ? envCol12 != 0 : Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed);
-				{
-					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Faster motion splat (DX12, DP4A models)", &col12On))
-					{
-						auto next = ReadPerfOptions();
-						next.columnSplatD3d12 = col12On;
-						StorePerfOptions(next);
-						NotifySettingChanged(NoticeKind::RestartGame, "Faster motion splat (DX12)");
-					}
-				}
-				const auto st12 = xefg_optical_d3d12::GetStatus();
-				std::string col12Label;
-				if (st12.columnSplatActive && st12.columnSplatColumns > 0)
-					col12Label = "on";
-				else if (st12.columnSplatLearning)
-					col12Label = "learning";
-				else if (st12.columnSplatActive && st12.columnSplatStock > 0 && st12.columnSplatReason != "ok" && st12.columnSplatReason != "none")
-					col12Label = "off: " + st12.columnSplatReason; // it could, but XeFG's splat isn't one that it goes in place of
-				else if (st12.columnSplatEnabled || (col12On && st12.columnSplatReason == "off"))
-					col12Label = "waiting";
-				else
-					col12Label = "off: " + (st12.columnSplatReason.empty() ? "off" : st12.columnSplatReason);
-				api->SameLine();
-				api->Text(col12Label.c_str());
-				HelpMarker(envLocked
-					? "Overridden by XEFG_COLUMN_SPLAT_D3D12 environment variable. Writes half as many motion cells. Quicker, but the edges of what moves are less clean: they get no padding. Needs \"Warp colors in composition (DX12)\" and DP4A models. New, untested. Applies after game restart."
-					: "Writes half as many motion cells. Quicker, but the edges of what moves are less clean: they get no padding. Needs \"Warp colors in composition (DX12)\" and DP4A models. New, untested. Applies after game restart.");
-			}
-
 			// 3d. Composition in waves of 32 (DX12, RDNA 2) (DX-W)
 			if (isD3D12 && xefg_wmma::IsRdna2())
 			{
@@ -1634,30 +1602,6 @@ namespace
 						   "and 9000 have their own, and so has every card with matrix cores on Vulkan. Nobody has measured yet how much faster it is: dlssg_to_xefg_measure.txt with model16_unet does. Applies at once.");
 			}
 
-			// 3g. The U-Net at a part of its size (DX12: dot product kernels, and AMD's chain for model 16)
-			if (isD3D12)
-			{
-				static const char* const ScaleNames[] = { "Whole", "3/4", "1/2" };
-				int32_t scale = std::clamp(Plugin::options.unetScale.load(std::memory_order_relaxed), 0, 2);
-				if (api->Combo("Size of the U-Net (DX12)", &scale, ScaleNames, 3, nullptr))
-				{
-					Plugin::options.unetScale = std::clamp(scale, 0, 2);
-					xefg_dp4a_port::SetUNetScale(scale);
-					api->SetInt(self, "UNetScale", std::clamp(scale, 0, 2));
-					NotifySettingChanged(NoticeKind::LiveSaved, "Size of the U-Net");
-				}
-				if (const auto ran = xefg_dp4a_port::GetUNetSizes(); scale != 0)
-				{
-					api->SameLine();
-					api->Text(ran.width == 0u ? "off: needs_dp4a_performance_or_the_one_above" : ran.width == ran.fullWidth && ran.height == ran.fullHeight ? "off: whole on this path"
-						: std::format("on: {}x{} of {}x{}", ran.width, ran.height, ran.fullWidth, ran.fullHeight).c_str());
-				}
-				HelpMarker("For DP4A Performance, and for the XMX model: on RX 7000 and 9000, on RTX with Network in one chain, and on other cards with the setting above. The largest part of the network, which puts the two moved pictures together, runs on a\n"
-						   "smaller picture: at 3/4 it has about half the pixels, at 1/2 a quarter. For slow graphics cards, in\n"
-						   "games that give a picture without their interface (Cleaner UI's line says so): the frames stay as good at 3/4 there.\n"
-						   "In others thin lines and letters of the interface waver. Applies at once.");
-			}
-
 			// 4. Warp colors in composition (Vulkan)
 			{
 				int envOpt = 0;
@@ -1684,39 +1628,6 @@ namespace
 					  "RX 6700 series on Linux; elsewhere also turn on \"Vulkan warp options on any GPU\". (new, untested)\n"
 					  "Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023.\n"
 					  "Applies after game restart.");
-			}
-
-			// 4b. Faster motion splat (Vulkan)
-			{
-				int envCol = 0;
-				const bool envLocked = readEnvOverride(L"XEFG_COLUMN_SPLAT", envCol);
-				bool colOn = envLocked ? envCol != 0 : Plugin::options.columnSplat.load(std::memory_order_relaxed);
-				const auto opt = VulkanRuntime::GetOpticalComposeStatus();
-				int envOpt = 0;
-				const bool optEnvLocked = readEnvOverride(L"XEFG_OPTICAL_COMPOSE", envOpt);
-				const bool optMenuOn = optEnvLocked ? envOpt != 0 : Plugin::options.opticalCompose.load(std::memory_order_relaxed);
-				const bool w1cOff = !(optMenuOn || opt.active) || (!opt.active && opt.reason != "no_device" && !opt.reason.empty());
-				{
-					ScopedDisable dis(envLocked || w1cOff);
-					if (api->Checkbox("Faster motion splat (Vulkan)", &colOn))
-					{
-						auto next = ReadPerfOptions();
-						next.columnSplat = colOn;
-						StorePerfOptions(next);
-						NotifySettingChanged(NoticeKind::LiveSaved, "Faster motion splat");
-					}
-				}
-				api->SameLine();
-				{
-					const auto cs = VulkanRuntime::GetColumnSplatStatus();
-					if (cs.active)
-						api->Text(std::format("on ({}x{})", cs.gridW, cs.gridH).c_str());
-					else
-						api->Text(std::format("off: {}", cs.reason.empty() ? "off" : cs.reason).c_str());
-				}
-				HelpMarker(envLocked
-					? "Overridden by XEFG_COLUMN_SPLAT environment variable. Moves the game's motion vectors with half the writes. Quicker, but the edges of what moves are less clean: they get no padding. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\"."
-					: "Moves the game's motion vectors with half the writes. Quicker, but the edges of what moves are less clean: they get no padding. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\".");
 			}
 
 			// 5. Skip unneeded waits (Vulkan)
@@ -1783,6 +1694,8 @@ namespace
 			}
 		}
 
+		if (Group("perf_lossy", "Lossy: faster, a slightly different picture", false))
+		{
 			bool shareFlows = Plugin::options.shareFlows;
 			if (api->Checkbox("Share flow nets between fake frames", &shareFlows))
 			{
@@ -1814,6 +1727,97 @@ namespace
 					if (passes.ran & (XmxPasses::RanScaled | XmxPasses::RanSplat) || !passes.why.empty())
 						api->TextDisabled(std::format("XMX native: {}", XmxPassesLine(passes)).c_str());
 				}
+			}
+
+			// 3c. Faster motion splat (DX12, DP4A models) (DX-C)
+			{
+				int envCol12 = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_COLUMN_SPLAT_D3D12", envCol12);
+				bool col12On = envLocked ? envCol12 != 0 : Plugin::options.columnSplatD3d12.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Faster motion splat (DX12, DP4A models)", &col12On))
+					{
+						auto next = ReadPerfOptions();
+						next.columnSplatD3d12 = col12On;
+						StorePerfOptions(next);
+						NotifySettingChanged(NoticeKind::RestartGame, "Faster motion splat (DX12)");
+					}
+				}
+				const auto st12 = xefg_optical_d3d12::GetStatus();
+				std::string col12Label;
+				if (st12.columnSplatActive && st12.columnSplatColumns > 0)
+					col12Label = "on";
+				else if (st12.columnSplatLearning)
+					col12Label = "learning";
+				else if (st12.columnSplatActive && st12.columnSplatStock > 0 && st12.columnSplatReason != "ok" && st12.columnSplatReason != "none")
+					col12Label = "off: " + st12.columnSplatReason; // it could, but XeFG's splat isn't one that it goes in place of
+				else if (st12.columnSplatEnabled || (col12On && st12.columnSplatReason == "off"))
+					col12Label = "waiting";
+				else
+					col12Label = "off: " + (st12.columnSplatReason.empty() ? "off" : st12.columnSplatReason);
+				api->SameLine();
+				api->Text(col12Label.c_str());
+				HelpMarker(envLocked
+					? "Overridden by XEFG_COLUMN_SPLAT_D3D12 environment variable. Writes half as many motion cells. Quicker, but the edges of what moves are less clean: they get no padding. Needs \"Warp colors in composition (DX12)\" and DP4A models. New, untested. Applies after game restart."
+					: "Writes half as many motion cells. Quicker, but the edges of what moves are less clean: they get no padding. Needs \"Warp colors in composition (DX12)\" and DP4A models. New, untested. Applies after game restart.");
+			}
+
+			// 4b. Faster motion splat (Vulkan)
+			{
+				int envCol = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_COLUMN_SPLAT", envCol);
+				bool colOn = envLocked ? envCol != 0 : Plugin::options.columnSplat.load(std::memory_order_relaxed);
+				const auto opt = VulkanRuntime::GetOpticalComposeStatus();
+				int envOpt = 0;
+				const bool optEnvLocked = readEnvOverride(L"XEFG_OPTICAL_COMPOSE", envOpt);
+				const bool optMenuOn = optEnvLocked ? envOpt != 0 : Plugin::options.opticalCompose.load(std::memory_order_relaxed);
+				const bool w1cOff = !(optMenuOn || opt.active) || (!opt.active && opt.reason != "no_device" && !opt.reason.empty());
+				{
+					ScopedDisable dis(envLocked || w1cOff);
+					if (api->Checkbox("Faster motion splat (Vulkan)", &colOn))
+					{
+						auto next = ReadPerfOptions();
+						next.columnSplat = colOn;
+						StorePerfOptions(next);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Faster motion splat");
+					}
+				}
+				api->SameLine();
+				{
+					const auto cs = VulkanRuntime::GetColumnSplatStatus();
+					if (cs.active)
+						api->Text(std::format("on ({}x{})", cs.gridW, cs.gridH).c_str());
+					else
+						api->Text(std::format("off: {}", cs.reason.empty() ? "off" : cs.reason).c_str());
+				}
+				HelpMarker(envLocked
+					? "Overridden by XEFG_COLUMN_SPLAT environment variable. Moves the game's motion vectors with half the writes. Quicker, but the edges of what moves are less clean: they get no padding. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\"."
+					: "Moves the game's motion vectors with half the writes. Quicker, but the edges of what moves are less clean: they get no padding. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\".");
+			}
+
+			// 3g. The U-Net at a part of its size (DX12: dot product kernels, and AMD's chain for model 16)
+			if (isD3D12)
+			{
+				static const char* const ScaleNames[] = { "Whole", "3/4", "1/2" };
+				int32_t scale = std::clamp(Plugin::options.unetScale.load(std::memory_order_relaxed), 0, 2);
+				if (api->Combo("Size of the U-Net (DX12)", &scale, ScaleNames, 3, nullptr))
+				{
+					Plugin::options.unetScale = std::clamp(scale, 0, 2);
+					xefg_dp4a_port::SetUNetScale(scale);
+					api->SetInt(self, "UNetScale", std::clamp(scale, 0, 2));
+					NotifySettingChanged(NoticeKind::LiveSaved, "Size of the U-Net");
+				}
+				if (const auto ran = xefg_dp4a_port::GetUNetSizes(); scale != 0)
+				{
+					api->SameLine();
+					api->Text(ran.width == 0u ? "off: needs_dp4a_performance_or_the_one_above" : ran.width == ran.fullWidth && ran.height == ran.fullHeight ? "off: whole on this path"
+						: std::format("on: {}x{} of {}x{}", ran.width, ran.height, ran.fullWidth, ran.fullHeight).c_str());
+				}
+				HelpMarker("For DP4A Performance, and for the XMX model: on RX 7000 and 9000, on RTX with Network in one chain, and on other cards with the setting above. The largest part of the network, which puts the two moved pictures together, runs on a\n"
+						   "smaller picture: at 3/4 it has about half the pixels, at 1/2 a quarter. For slow graphics cards, in\n"
+						   "games that give a picture without their interface (Cleaner UI's line says so): the frames stay as good at 3/4 there.\n"
+						   "In others thin lines and letters of the interface waver. Applies at once.");
 			}
 
 			bool halfInputs = Plugin::options.halfInputs;

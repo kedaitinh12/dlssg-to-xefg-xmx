@@ -330,6 +330,17 @@ them, as if they were wet. It can be on without the light, and costs less than t
 The standalone has both as well, before its super resolution, and can take an Unreal game's own normals and roughness for them: see
 [docs/STANDALONE.md](docs/STANDALONE.md).
 
+### Lossless and Lossy: what a speed-up does to the picture
+
+The menu has the options that make the frames quicker in two groups:
+
+- **Lossless: faster, the same picture.** What these make is the same, or off by a rounding that can't be seen. *Apply recommended settings* turns on the
+  tested ones, and none of the other group.
+- **Lossy: faster, a slightly different picture.** Here something is left out or worked out at a part of its size: sharing the motion between generated
+  frames, the faster motion splats, a smaller U-Net, and motion vectors and depth at half the size. What each one changes stands beside it.
+
+Where an option is in the menu is all that this says: the names in the ini and what is on at first are as before.
+
 ### Intel Arc: faster 3x and 4x, and Sharper motion, on XMX (native)
 
 **Faster 3x and 4x, cleaner edges (XMX native)** (`XmxPasses=1`, on) is for Intel cards on the network path XMX (native), DirectX 12. XeFG's own network
@@ -432,8 +443,8 @@ anti-cheat may not allow a changed dll.
 
 ### Ray queries 32 lanes wide on Vulkan
 
-For AMD cards in Vulkan games that trace rays in compute shaders: **Game's ray queries 32 lanes wide (Vulkan, AMD, Experimental)** under *Performance
-(same image)* (`VkRayQueryWave32=1`, or the environment variable `XEFG_VK_RT_WAVE32=1`) asks the driver for 32 lanes for those shaders, where it picks
+For AMD cards in Vulkan games that trace rays in compute shaders: **Game's ray queries 32 lanes wide (Vulkan, AMD, Experimental)** under *Lossless:
+faster, the same picture* (`VkRayQueryWave32=1`, or the environment variable `XEFG_VK_RT_WAVE32=1`) asks the driver for 32 lanes for those shaders, where it picks
 32 or 64 by itself. It is off until you turn it on and counts from the next start of the game. Shaders whose result can depend on the width, and cards
 that only know one, are left alone, and so is any shader that the driver doesn't take that way. Nobody has measured yet whether it helps: compare the
 frame rate with and without it.
