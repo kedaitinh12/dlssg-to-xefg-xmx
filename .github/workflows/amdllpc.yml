@@ -1,0 +1,30 @@
+name: Trial, AMD's compiler offline
+on:
+  push:
+    branches: [trial/amdllpc]
+permissions:
+  contents: read
+concurrency:
+  group: amdllpc
+  cancel-in-progress: true
+jobs:
+  llpc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: RGA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -sSfL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/GPUOpen-Tools/radeon_gpu_analyzer/releases?per_page=6 -o rel.json
+          python3 - <<'P'
+          import json
+          for r in json.load(open('rel.json')):
+              for a in r['assets']: print(r['tag_name'], a['name'], a['browser_download_url'])
+          P
+          url=$(python3 -c "import json; print(next(a['browser_download_url'] for r in json.load(open('rel.json')) for a in r['assets'] if 'linux' in a['name'].lower() and a['name'].endswith(('.tgz','.tar.gz'))))")
+          echo "$url"; mkdir rga; curl -sSfL "$url" | tar xz -C rga
+          find rga -name '*llpc*' -o -name '*spvgen*' | head; find rga -maxdepth 3 | head -40
+      - name: Compile
+        run: python3 trial/run.py
