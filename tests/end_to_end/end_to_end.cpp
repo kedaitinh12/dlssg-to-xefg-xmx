@@ -4,7 +4,7 @@
 // is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
-//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
+//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
 //              [-debug] [-gbv] [-turn 0,-6] [-shadow] [-scope] [-icons] [-addon] [-card] [-time 6]
 //
 // It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
@@ -13,6 +13,8 @@
 // -set       a setting by its name in OptiScaler.ini. The dll reads them once, so a run each
 // -status    fails unless the mod's menu says this. It gets as many seconds for that as -settle says: the mod makes and learns things on the side
 // -before    how many of the game's frames there are between the last cut and the part that is looked at: what is behind the interface is seen bit by bit
+// -screen    once -status is met, another screen over the scene for so many frames, as a menu, with the game's picture without interface still the
+//            scene's. Fails if the menu needs more than so many frames after it to say -status again
 // -save      the frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
 // -better    fails unless they are nearer to the real ones than this: everywhere, near the interface, around the disc
 // -uint      the depth is a texture of integers that are the bits of its floats. Direct3D
@@ -158,7 +160,7 @@ int main(int argc, char** argv)
 	std::vector<std::string> statuses;
 	Scene scene;
 	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
-	uint32_t frames = 1u, settle = 60u, before = 10u;
+	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u;
 	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
 	bool cuts = false; // to other scenes, of which the game tells neither by a reset nor by its camera
@@ -199,6 +201,7 @@ int main(int argc, char** argv)
 		else if (a == "-untold") scene.untold = true;
 		else if (a == "-settle") settle = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-before") before = static_cast<uint32_t>(std::atoi(next()));
+		else if (a == "-screen") { screen = static_cast<uint32_t>(std::atoi(next())); mostAfter = static_cast<uint32_t>(std::atoi(next())); }
 		else if (a == "-save") save = next();
 		else if (a == "-against") against = next();
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
@@ -298,11 +301,14 @@ int main(int argc, char** argv)
 			gpu.Run();
 		}
 	};
+	bool menuOver = false; // another screen is over the scene
 	const auto show = [&](double t, bool restart) {
 		GameTime::Frame();
 		const Inputs& f = in[ring++ % 3u];
 		gpu.Begin();
-		gpu.Upload(f.picture, Picture(scene, t, eight, true).data());
+		Scene seen = scene;
+		if (menuOver) seen.look = 1;
+		gpu.Upload(f.picture, Picture(seen, t, eight, true).data());
 		if (hudless) gpu.Upload(f.hudless, Picture(scene, t, eight, false, /*shown=*/false).data());
 		std::vector<uint16_t> motion(size_t(mW) * mH * 2u);
 		std::vector<float> depth(size_t(dW) * dH);
@@ -344,6 +350,22 @@ int main(int argc, char** argv)
 	{
 		show(std::fmod(shown, kRound), shown % static_cast<uint32_t>(kRound) == 0u);
 		if (shown < 12u) began = GetTickCount64();
+	}
+
+	bool late = false;
+	if (screen > 0u)
+	{
+		const auto says = [&] { for (const std::string& line : gPlugin.shown) if (line.find("T4") != std::string::npos) std::printf("  menu: %s\n", line.c_str()); };
+		uint32_t k = 0u, after = 0u;
+		for (menuOver = true; k < screen; ++k) show(k, k == 0u);
+		const bool other = !settled();
+		std::printf("under another screen for %u frames:\n", screen);
+		says();
+		for (menuOver = false; after < 1000u && (after == 0u || !settled()); ++after, ++k) show(k, false);
+		std::printf("and %u frames after it%s:\n", after, other ? "" : ", which it didn't see");
+		says();
+		late = !other || after > mostAfter;
+		if (late) std::printf("FAIL: at most %u frames\n", mostAfter);
 	}
 
 	if (seconds > 0.0)
@@ -505,7 +527,7 @@ int main(int argc, char** argv)
 		}
 	}
 	for (int i = 0; i < 7; ++i) away[i] /= (std::max)(count[i], 1.0);
-	bool ok = failures == 0u;
+	bool ok = failures == 0u && !late;
 	std::printf("from the real picture: %.2f of 1023 everywhere, %.2f near the interface, %.2f around the disc (%u game frames to settle)\n", away[0], away[1], away[2], shown);
 	std::printf("along the picture's edge: %.2f\n", away[6]);
 	if (scene.shadow) std::printf("around the shadow: %.2f\n", away[3]);
@@ -564,22 +586,6 @@ int main(int argc, char** argv)
 				two += d > 1.5;
 			}
 			const double percent = 100.0 * double(two) / double(all.size());
-			const size_t each = size_t(W) * H, count_ = all.size() / each;
-			for (size_t f0 = 0; f0 < count_; ++f0)
-			{
-				int box[4] = { 1 << 30, 1 << 30, -1, -1 };
-				uint64_t n = 0u;
-				for (size_t p = 0; p < each; ++p)
-				{
-					double d = 0.0;
-					for (int c = 0; c < 3; ++c) d = (std::max)(d, std::abs(Level(all[f0 * each + p], c, eight) - Level(other[f0 * each + p], c, eight)) / level);
-					if (d <= 0.5) continue;
-					const int x = int(p % W), y = int(p / W);
-					++n;
-					box[0] = (std::min)(box[0], x), box[1] = (std::min)(box[1], y), box[2] = (std::max)(box[2], x), box[3] = (std::max)(box[3], y);
-				}
-				if (n) std::printf("  against, frame %zu of %zu: %llu pixels in %d,%d to %d,%d\n", f0 + 1u, count_, static_cast<unsigned long long>(n), box[0], box[1], box[2], box[3]);
-			}
 			std::printf("against %s: at most %.0f levels, %.3f %% of the pixels differ, %.4f %% by two or more\n", against.c_str(), most, 100.0 * double(different) / double(all.size()), percent);
 			if (atMostLevels >= 0.0 && (most > atMostLevels || percent > atMostPercent)) ok = false;
 		}
