@@ -2735,6 +2735,19 @@ namespace
 					HelpMarker("For a weapon or hands that come along when the view turns, as they sway: Frame Warp sees by itself only what stands still on the screen.\n"
 							   "It is in the game's own unit. Most engines count in meters, where 0.75 is a good start, Unreal Engine in centimeters, where it is 75.\n"
 							   "A wall that is as near stays still as well.");
+					if (bool measure = Plugin::options.hostWarpWeapon.load(std::memory_order_relaxed); api->Checkbox("Measure how near the weapon is (experimental)", &measure))
+					{
+						Plugin::options.hostWarpWeapon.store(measure, std::memory_order_relaxed);
+						api->SetBool(self, "HostWarpWeapon", measure);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Frame Warp, the weapon's distance");
+					}
+					HelpMarker("Finds that limit by itself: while the view turns, a weapon or hands go along with the screen and are nearer than all of the scene. It\n"
+							   "takes a second or two of looking around, and follows when the weapon is another one. Where nothing is found, the limit above counts.");
+					if (Plugin::options.hostWarpWeapon.load(std::memory_order_relaxed) && hs.attached)
+					{
+						const double ends = xemfg_warp::host::WeaponEnds();
+						api->TextDisabled(ends > 0.0 ? std::format("Something that stands still ends before {:.3g}", ends).c_str() : "No weapon found so far");
+					}
 					if (const double begins = xemfg_warp::host::Begins(); limit != 0 && hs.attached && begins >= 0.0)
 						api->TextDisabled(begins > 0.0 ? std::format("The game's picture begins at {:.3g}", begins).c_str() : "The game doesn't say how far away things are, so this does nothing");
 				}
@@ -3252,7 +3265,7 @@ namespace
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -3293,6 +3306,7 @@ namespace
 			Plugin::options.hostFrameWarp = false;
 			Plugin::options.hostWarpMost = xemfg_warp::kUsualTurn;
 			Plugin::options.hostWarpNear = 0;
+			Plugin::options.hostWarpWeapon = false;
 			Plugin::options.hostPacingYields = false;
 			Plugin::options.hostSteadyFrameTime = false;
 			Plugin::options.nvDlss = false;
@@ -4164,6 +4178,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.hostFrameWarp = getBoolSetting("HostFrameWarp", false);
 	Plugin::options.hostWarpMost = xemfg_warp::ClampedTurn(getIntSetting("HostWarpMost", xemfg_warp::kUsualTurn));
 	Plugin::options.hostWarpNear = xemfg_warp::ClampedNear(getIntSetting("HostWarpNear", 0));
+	Plugin::options.hostWarpWeapon = getBoolSetting("HostWarpWeapon", false);
 	Plugin::options.hostPacingYields = getBoolSetting("HostPacingYields", false);
 	Plugin::options.hostSteadyFrameTime = getBoolSetting("HostSteadyFrameTime", false);
 	Plugin::options.nvDlss = getBoolSetting("NvDlss", false);

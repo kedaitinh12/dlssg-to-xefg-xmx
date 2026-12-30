@@ -385,6 +385,10 @@ has next to none of the game's and of frame generation's delay then. It is off u
   can't be told from the scene by that. It goes by the game's depth and is in the game's own unit: 0.75 is a good start where that is a meter, as in
   most engines, and 75 in Unreal Engine, where it is a centimeter. A wall that is as near stays still as well. The tab says where the game's picture
   begins, or that the game doesn't say how far away things are.
+- **Measure how near the weapon is** (`HostWarpWeapon=1`, experimental, off at first) finds that limit by itself. While the view turns, a weapon or
+  hands go along with the screen and are nearer than all of the scene, so the limit is put between the two. It takes a second or two of looking
+  around, follows when another weapon is taken out, and is dropped when there is none any more. Where nothing is found, the limit above counts. With
+  walls all around that are as near as the weapon it finds nothing. Not tried in a game so far.
 - **A frame is turned by at most** (`HostWarpMost`, 3 to 25 degrees, 7 at first) is for quick turns. With more the view follows a flick closer, and
   more of the edge that it goes to is stretched, as the game hasn't drawn that yet. Slow turns are the same with every one. Untried in games so far.
 - Where a game darkens the rim of its picture, that rim stays where it is and doesn't go along with the view. How dark it is is seen while the view turns.

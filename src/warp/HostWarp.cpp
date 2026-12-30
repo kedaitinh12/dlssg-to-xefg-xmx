@@ -149,6 +149,7 @@ public:
 	std::atomic<bool> active{ false };     // attached, and on or not faded out yet
 	std::atomic<const char*> state{ nullptr };
 	std::atomic<double> begins{ -1.0 }; // Begins()
+	std::atomic<double> weaponEnds{ 0.0 }; // WeaponEnds()
 	QueueWait wait; // its numbers are for any thread
 
 private:
@@ -208,6 +209,7 @@ private:
 	CameraTrust camera;
 	Fade fade;
 	Figure figure;
+	Weapon weapon;
 	Turn last;
 	Lens lens;
 	Rim rim;
@@ -290,6 +292,8 @@ void HostWarp::Attach(const void* handle, IDXGISwapChain* made, ID3D12CommandQue
 	window = itsWindow;
 	reversed = depthReversed;
 	begins.store(-1.0, std::memory_order_relaxed);
+	weapon = {};
+	weaponEnds.store(0.0, std::memory_order_relaxed);
 	chain.store(three.Get(), std::memory_order_release);
 	Log::Info("frame_warp \"state\":\"attached\",\"queue\":\"{}\"", type == D3D12_COMMAND_LIST_TYPE_DIRECT ? "direct" : "compute");
 }
@@ -496,9 +500,15 @@ bool HostWarp::Take(ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& 
 	const Planes planes = PlanesOf(now.projectionMatrix);
 	begins.store(planes.begin, std::memory_order_relaxed);
 	const DepthViews depth = ViewsOfDepth(now.depth);
-	const Nearer nearer = depth ? NearerThan(Plugin::options.hostWarpNear.load(std::memory_order_relaxed) / 100.0, planes, reversed) : Nearer{};
+	const bool measures = Plugin::options.hostWarpWeapon.load(std::memory_order_relaxed) && depth && planes.begin > 0.0;
+	if (measures)
+		pair->planes = planes;
+	const double ends = measures ? weapon.Limit() * planes.begin : 0.0;
+	weaponEnds.store(ends, std::memory_order_relaxed);
+	const Nearer nearer = depth ? NearerThan(ends > 0.0 ? ends : Plugin::options.hostWarpNear.load(std::memory_order_relaxed) / 100.0, planes, reversed) : Nearer{};
 	pair->nearby = nearer.scale != 0.0f;
-	const auto see = [&](DXGI_FORMAT f, DXGI_FORMAT otherwise, uint32_t view) { View(pair->nearby && f != DXGI_FORMAT_UNKNOWN ? now.depth.pResource : nullptr, f != DXGI_FORMAT_UNKNOWN ? f : otherwise, view); };
+	const bool hasDepth = pair->nearby || measures;
+	const auto see = [&](DXGI_FORMAT f, DXGI_FORMAT otherwise, uint32_t view) { View(hasDepth && f != DXGI_FORMAT_UNKNOWN ? now.depth.pResource : nullptr, f != DXGI_FORMAT_UNKNOWN ? f : otherwise, view); };
 	see(depth.number, DXGI_FORMAT_R32_FLOAT, views + 5u);
 	see(depth.bits, DXGI_FORMAT_R32_UINT, views + 6u);
 	device->CreateUnorderedAccessView(k.motion.Get(), nullptr, nullptr, Cpu(views + 7u));
@@ -512,14 +522,14 @@ bool HostWarp::Take(ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& 
 	{
 		uint32_t size[2], grid[2], picture[2], motionBase[2], motionSize[2];
 		float motionScale[2];
-		uint32_t hasScene, hasInterface, hasBefore, unused;
+		uint32_t hasScene, hasInterface, hasBefore, hasDepth;
 		uint32_t depthBase[2], depthSize[2];
 		Nearer nearer;
 	} c{ { mapWidth, mapHeight }, { kGridX, kGridY }, { w, h }, { now.motionVectors.base.x, now.motionVectors.base.y }, { now.motionVectors.size.x, now.motionVectors.size.y },
 		// Times the scale, XeFG's motion is in pixels of the motion's own size
 		{ now.motionVectorScale[0] * static_cast<float>(w) / static_cast<float>(now.motionVectors.size.x),
 			now.motionVectorScale[1] * static_cast<float>(h) / static_cast<float>(now.motionVectors.size.y) },
-		hasScene ? 1u : 0u, hasInterface ? 1u : 0u, hasBefore ? 1u : 0u, 0u,
+		hasScene ? 1u : 0u, hasInterface ? 1u : 0u, hasBefore ? 1u : 0u, hasDepth ? 1u : 0u,
 		{ now.depth.base.x, now.depth.base.y }, { now.depth.size.x, now.depth.size.y }, nearer };
 	static_assert(sizeof(Constants) == 88u);
 	D3D12_RESOURCE_BARRIER b[2] = { Transition(k.motion.Get(), kRead, kWrite), Transition(k.grid.Get(), kCommon, kWrite) };
@@ -587,6 +597,7 @@ void HostWarp::Read(Pair& p) noexcept
 	std::array<MotionSample, kPlaces> samples{};
 	std::array<float, kPlaces> stands{};
 	std::array<Light, kPlaces> light{};
+	std::array<float, kPlaces> nearness{}, looks{}; // for Weapon
 	uint32_t covered = 0u;
 	for (uint32_t i = 0u; i < kPlaces; ++i)
 	{
@@ -598,6 +609,9 @@ void HostWarp::Read(Pair& p) noexcept
 		stands[i] = data[i * 4u + 3u] > 0.0f ? data[i * 4u + 2u] : -1.0f; // the interface and what is near are known by themselves
 		if (data[i * 4u + 3u] >= 0.0f && (!p.sure || data[i * 4u + 2u] < 0.5f))
 			light[i] = { data[(kPlaces + i) * 4u], data[(kPlaces + i) * 4u + 1u] };
+		const bool interface_ = p.sure && data[i * 4u + 2u] > 0.5f && data[i * 4u + 3u] == 0.0f; // its depth is the scene's
+		nearness[i] = interface_ ? -1.0f : static_cast<float>(NearAt(data[(kPlaces + i) * 4u + 2u], p.planes, reversed));
+		looks[i] = data[(kPlaces + i) * 4u + 3u]; // also where it's held already for being near
 	}
 	k.places->Unmap(0u, &nothing);
 	if (p.sure && covered * 2u > kPlaces)
@@ -610,6 +624,8 @@ void HostWarp::Read(Pair& p) noexcept
 	Observe(p, p.turn);
 	rim.Observe(samples, light, p.turn, width, height, lens.Away(height));
 	figure.Learn(samples, stands.data(), p.turn, lens.Away(height));
+	if (p.planes.begin > 0.0)
+		weapon.Observe(samples, nearness, looks.data(), p.turn, figure.Sway(), lens.Away(height));
 }
 
 // What stands still on the screen. learn: how the view turned to the pair's newer picture is known
@@ -816,6 +832,7 @@ bool Active() noexcept { return The().active.load(std::memory_order_acquire); }
 void BeforePresent(From from, uint64_t place) noexcept { The().BeforePresent(from, place); }
 const char* State() noexcept { return The().state.load(std::memory_order_acquire); }
 double Begins() noexcept { return The().begins.load(std::memory_order_relaxed); }
+double WeaponEnds() noexcept { return The().weaponEnds.load(std::memory_order_relaxed); }
 double QueueWaitMs(bool oneInTen) noexcept { return oneInTen ? The().wait.Most() : The().wait.Usual(); }
 
 } // namespace xemfg_warp::host

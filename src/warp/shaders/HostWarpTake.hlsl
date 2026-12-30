@@ -14,7 +14,9 @@ SamplerState Linear : register(s0);
 // Motion in pixels of the picture; how much stands still, -1: can't be told; 0: that is certain, -1: it is near, 0.25: certain, and it went as the motion
 // has it. For WarpHold.hlsl
 RWTexture2D<float4> Kept : register(u0);
-RWBuffer<float4> Places : register(u1);  // the same at 32 x 18 places. Behind them how light each is, and where its motion goes to: Rim in WarpPolicy.h
+// The same at 32 x 18 places. Behind them how light each is, and where its motion goes to: Rim in WarpPolicy.h. And its depth, and how
+// much of it stands still by the pictures alone: Weapon there
+RWBuffer<float4> Places : register(u1);
 cbuffer Constants : register(b0)
 {
     uint2 size; // of Kept
@@ -23,7 +25,7 @@ cbuffer Constants : register(b0)
     uint2 motionBase;
     uint2 motionSize;
     float2 motionScale; // to pixels of the picture
-    uint hasScene, hasInterface, hasBefore, unused;
+    uint hasScene, hasInterface, hasBefore, hasDepth;
     uint2 depthBase;
     uint2 depthSize;
     float2 nearer; // Nearness(). 0, 0: nothing is held for being near
@@ -73,10 +75,15 @@ void main(uint2 id : SV_DispatchThreadID)
         still = looks;
         guessed = 1.0;
     }
-    if (any(nearer != 0.0))
+    float depth = 0.0;
+    if (hasDepth != 0)
     {
         const int3 at = int3(depthBase + min(uint2(middle * float2(depthSize)), depthSize - 1), 0);
-        const float near = Nearness(Depth.Load(at) + asfloat(DepthBits.Load(at)), nearer);
+        depth = Depth.Load(at) + asfloat(DepthBits.Load(at));
+    }
+    if (any(nearer != 0.0))
+    {
+        const float near = Nearness(depth, nearer);
         if (near > max(still, 0.0))
         {
             still = near;
@@ -97,6 +104,6 @@ void main(uint2 id : SV_DispatchThreadID)
                 const float2 p = float2(corner) + 1.0 + float2(i & 1 ? 3.0 : -3.0, i >> 1 ? 3.0 : -3.0);
                 light += float2(dot(Now.SampleLevel(Linear, p / float2(picture), 0), 0.25), dot(Before.SampleLevel(Linear, (p + v) / float2(picture), 0), 0.25));
             }
-        Places[grid.x * grid.y + place] = float4(light, 0.0, 0.0);
+        Places[grid.x * grid.y + place] = float4(light, depth, looks);
     }
 }
