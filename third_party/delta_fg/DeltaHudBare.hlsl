@@ -360,8 +360,14 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint index : 
         listsWrite.Store(drawnCountAt(bare.x / 2u) * 4u, 0u); // DeltaHudDrawn.hlsl's, for this pair
         listsWrite.Store(drawnSeenAt(bare.x / 2u) * 4u, 0u);
         listsWrite.Store(drawnStaysAt(bare.x / 2u) * 4u, 0u);
+        listsWrite.Store(drawnNewAt(bare.x / 2u) * 4u, 0u);
+        listsWrite.Store(drawnClearAt(bare.x / 2u) * 4u, 0u);
         if (!follows)
+        {
             listsWrite.Store(drawnCountAt(1u - bare.x / 2u) * 4u, 0u);
+            listsWrite.Store(drawnNewAt(1u - bare.x / 2u) * 4u, 0u);
+            listsWrite.Store(drawnClearAt(1u - bare.x / 2u) * 4u, 0u);
+        }
     }
 #endif
 }

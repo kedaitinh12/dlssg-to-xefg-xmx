@@ -521,7 +521,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
 #ifdef DRAWN
         const int2 pixel = int2(PIXEL2_U(q, i) + source.zw);
         [branch] if (((marks >> i) & 0x4000000u) != 0u)
-            shown = drawnOver(shown, sA[i], sB[i], lineOf(pixel, (marks >> (8u + 2u * i)) & 3u), pixel, MOVE * v[i] / (1.0f - flowStep.w));
+            shown = drawnOver(shown, xefg, sA[i], sB[i], lineOf(pixel, (marks >> (8u + 2u * i)) & 3u), pixel, MOVE * v[i] / (1.0f - flowStep.w));
 #endif
         image[origin.xy + PIXEL2_U(q, i)] = float4(shown, 1.0f);
 #else

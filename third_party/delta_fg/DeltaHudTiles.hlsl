@@ -184,7 +184,7 @@ void main(uint3 tid : SV_DispatchThreadID)
         [unroll] for (int i = 0; i < 22; ++i)
         {
             const float4 had = gatherUnorm2X(tilesNow, to[i] / whole, iTileDims);
-            if (any(abs(had - HudDrawn) < 0.05f))
+            if (any(abs(had - HudDrawn) < 0.05f) || any(had > 0.5f))
                 which |= i < 2 ? 1u : 1u << uint(i);
         }
         // By the squares then: a line takes a small part of its tiles, and the composition with it costs more than the one without

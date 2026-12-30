@@ -11599,11 +11599,11 @@ int main()
 						CHECK(has(64u, VulkanDp4aPolicy::DescriptorType::StorageImage) && has(192u, VulkanDp4aPolicy::DescriptorType::Sampler));
 					CHECK(has(32u, VulkanDp4aPolicy::DescriptorType::StorageBuffer) == (i >= kSharpQuadsList && i != kHudMadeRaw)); // which only copies
 					// The compositions by the game's pictures without interface read both of them, and the one for an interface that moves how far it went
-					if (i == kQuadsBare || i == kQuadsReads || i == kQuadsReadsMade || i == kQuadsSway || i == kQuadsDrawn || i == kHudBare || i == kSwayFine || i == kQuadsMade || i == kHudBareMade)
+					if (i == kQuadsBare || i == kQuadsReads || i == kQuadsReadsMade || i == kQuadsSway || i == kQuadsDrawn || i == kHudBare || i == kHudDrawn || i == kSwayFine || i == kQuadsMade || i == kHudBareMade)
 						CHECK(has(3u, VulkanDp4aPolicy::DescriptorType::SampledImage) && has(4u, VulkanDp4aPolicy::DescriptorType::SampledImage));
-					// Without interface they're as the shown ones, and what the game draws in both is looked for in the newer one alone
-					CHECK((i != kQuadsMarks && i != kHudDrawn) || (!has(3u, VulkanDp4aPolicy::DescriptorType::SampledImage) &&
-						has(4u, VulkanDp4aPolicy::DescriptorType::SampledImage) == (i == kHudDrawn)));
+					// Without interface they're as the shown ones
+					CHECK(i != kQuadsMarks || (!has(3u, VulkanDp4aPolicy::DescriptorType::SampledImage) &&
+						!has(4u, VulkanDp4aPolicy::DescriptorType::SampledImage)));
 					CHECK(!IsBareShader(i) || has(13u, VulkanDp4aPolicy::DescriptorType::SampledImage) ==
 						(i == kQuadsSway || i == kSwayFine || i == kSwaySpread || i == kHudTilesBare));
 				}
@@ -11706,7 +11706,7 @@ int main()
 			CHECK(DeltaHudCountsAt(2560u, 1440u) == (28u + 160u * 90u * 8u + 2u * 160u) * 4u);
 			// And a word, three colors and six numbers for each tile (meanAt and throughAt there), the stamps of what is interface for sure,
 			// and for each tile what the game draws in both of its pictures, with two counts of them (drawnAt and drawnCountAt)
-			CHECK(DeltaHudListsBytes(2560u, 1440u) == DeltaHudCountsAt(2560u, 1440u) + (13u + 2u + 160u * 90u * 93u + 40u * 23u + 6u) * 4u);
+			CHECK(DeltaHudListsBytes(2560u, 1440u) == DeltaHudCountsAt(2560u, 1440u) + (13u + 2u + 160u * 90u * 93u + 40u * 23u + 11u) * 4u);
 			uint32_t bare = 0u, made = 0u, instead = 0u;
 			for (uint32_t i = 0u; i < kSharpHudShaders; ++i)
 			{
