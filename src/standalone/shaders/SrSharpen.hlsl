@@ -13,14 +13,20 @@ cbuffer Constants : register(b0)
 #define A_GPU 1
 #define A_HLSL 1
 #include "../../../third_party/fsr1/ffx_a.h"
+// Its own is up to 0.3 % too small. Of a value near 1, which is a bright one behind the curve, that leaves far less: 24 % of 100, 6 % of 20
+#define APrxMedRcpF1(a) rcp(a)
 #define FSR_RCAS_F 1
+static AF3 brightest = 0.0; // of the five points, each of red, green and blue by itself
 AF4 FsrRcasLoadF(ASU2 p)
 {
     AF4 c = Upscaled.Load(int3(clamp(p, 0, int2(size) - 1), 0));
     if (linearLight != 0)
     {
+        // Red, green and blue each have a curve of their own. One by the brightest of the three has a kink where two are equally bright, and RCAS
+        // takes that for an edge
         c.rgb = max(c.rgb, 0.0);
-        c.rgb /= max(c.r, max(c.g, c.b)) + 1.0;
+        brightest = max(brightest, c.rgb);
+        c.rgb /= c.rgb + 1.0;
     }
     return c;
 }
@@ -34,7 +40,8 @@ void main(uint2 id : SV_DispatchThreadID)
         return;
     AF3 c;
     FsrRcasF(c.r, c.g, c.b, id, rcas);
+    // Up to 1 behind the curve is up to everything on the way back, so a bright point has a limit by what is there
     if (linearLight != 0)
-        c /= max(1.0 / 32768.0, 1.0 - max(c.r, max(c.g, c.b)));
+        c = min(max(c, 0.0) / max(1.0 / 32768.0, 1.0 - c), brightest * (5.0 / 3.0));
     Sharp[id] = float4(c, Upscaled.Load(int3(id, 0)).a);
 }
