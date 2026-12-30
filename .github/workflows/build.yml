@@ -1805,14 +1805,14 @@ jobs:
             Run "Cuts, 8 bits, by the game's picture" ($byPicture + ("-cuts", "-bits", "8", "-status", "[by the picture, cuts so far: 2]", "-better", "4.0,2.0,35.0"))
             Run "Cuts, seen, a scene that goes fast" ("-cuts", "-pan", "88,14", "-frames", "3", "-status", "[by the picture, cuts so far: 2]", "-better", "15.0,40.0,45.0")
             # The menu's three buttons (src/PerfOptions.h), pressed before the game starts, so that what waits for a start counts. What each turns on has to say that it runs
-            Run "Default Settings" ("-press", "Default Settings", "-status", "Default Settings: 4 settings changed.", "-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.4,9.0,28.3")
+            Run "Default Settings" ("-press", "Default Settings", "-status", "Default Settings: 5 settings changed.", "-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.4,9.0,28.3")
             Run "Default Settings, the camera turns" ("-press", "Default Settings", "-turn", "0,-6", "-status", "Generated frames along the camera's turn (experimental) | on", "-better", "14.0,30.5,17.8")
             Run "Quality" ("-press", "Quality", "-turn", "0,-6", "-status", "Sharper motion | on", "-status", "Generated frames along the camera's turn (experimental) | on",
               "-status", "Cleaner trails (experimental) | [on]", "-status", "HUD T4: Cleaner UI", "-status", "[x] Shadows that stand still", "-parts", "-better", "7.2,26.5,10.2")
             Run "Max Performance" ("-press", "Max Performance", "-set", "NetworkPath=2", "-status", "Faster motion splat (DX12, DP4A models) | on", "-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.6,8.0,35.6")
             $env:XEFG_NETWORK_PORT_BACKEND = "dot"
             Run "Max Performance, model 16" ("-press", "Max Performance", "-motion", "full", "-status", "Faster networks for the XMX model | on", "-status", "Size of the U-Net (DX12): 3/4 | on: ", "-parts", "-better", "4.2,9.7,23.4")
-            Run "Quality after Max Performance" ("-press", "Max Performance", "-press", "Quality", "-status", "Faster networks for the XMX model | off", "-status", "Size of the U-Net (DX12): Whole",
+            Run "Quality after Max Performance" ("-press", "Max Performance", "-press", "Quality", "-status", "Faster networks for the XMX model | on", "-status", "Size of the U-Net (DX12): Whole",
               "-status", "Sharper motion | on", "-parts", "-better", "1.8,8.3,10.4")
             Remove-Item env:XEFG_NETWORK_PORT_BACKEND
             Run "Quality, and Undo" ("-press", "Quality", "-press", "Undo##Presets", "-set", "HudTierMode=5", "-save", "e2e\undone.bin", "-status", "Undo: ", "-better", "5.0,13.4,29.7")

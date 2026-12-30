@@ -215,6 +215,7 @@ int main()
 			Check(of("SharpMotion", p) == 0 || of("OpticalComposeD3D12", p) == 1, "Sharper motion, too");
 			Check(of("CurvedFrames", p) == 1 && (of("OpticalComposeD3D12", p) == 1 || (of("HudTierMode", p) == 0 && of("HudTier4Auto", p) == 1)), "and the curve, which is in all three");
 			Check(of("UNetScale", p) == 0 || (of("Model16UNet", p) == 1 && of("CudaChain", p) == 1), "the smaller U-Net for model 16");
+			Check(of("Model16UNet", p) == 1, "the same picture in less time");
 			Check(of("StillShadows", p) == 0 || (of("SharpMotion", p) == 1 && of("CleanTrails", p) == 1), "shadows that stand still are worse without both of these");
 			Check(of("ColumnSplatD3D12", p) == 0 || of("SharpMotion", p) == 0, "either the faster splat or the finer one");
 			for (const char* key : { "FineFlow", "GhostClamp", "GhostBuster", "UiTransitionCooldown", "HudPanels", "MvEdgeFixMode", "OverlapPacing" })

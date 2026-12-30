@@ -99,6 +99,7 @@ inline constexpr Setting kSettings[] = {
 	{ "FastNetworksD3D12", "XEFG_FAST_NETWORKS_D3D12", 1, 1, 1, 1, Counts::AtOnce, kTimedInGame },
 	{ "ShareFlows", "XEFG_SHARE_FLOWS", 1, 1, 1, 1, Counts::AtOnce, "Performance: made to be faster from 3x on, not measured. No difference at 2x" },
 	{ "XmxPasses", "XEFG_XMX_PASSES", 1, 1, 1, 1, Counts::AtOnce, "Performance: made to be faster from 3x on, not measured" },
+	{ "Model16UNet", nullptr, 0, 1, 1, 1, Counts::AtOnce, "Performance: 6 % faster on Windows' software renderer, not measured on a graphics card" },
 	{ "RewrittenWarpD3D12", "XEFG_DELTA_WARP", 0, 1, 1, 1, Counts::NextStart, kUnmeasuredGain },
 	{ "OpticalCompose", "XEFG_OPTICAL_COMPOSE", 0, 1, 1, 1, Counts::NextStart, kUnmeasuredGain },
 	{ "SkipWaits", "XEFG_SKIP_WAITS", 0, 1, 1, 1, Counts::AtOnce, kUnmeasuredGain },
@@ -110,7 +111,7 @@ inline constexpr Setting kSettings[] = {
 	{ "ColumnSplatD3D12", "XEFG_COLUMN_SPLAT_D3D12", 0, 0, 1, 0, Counts::NextStart, kUnmeasuredGain },
 	{ "HalfInputs", "XEFG_HALF_INPUTS", 0, 0, 1, 0, Counts::AtOnce, "Performance: about 10 % faster where the game draws at the output's size" },
 	{ "UNetScale", nullptr, 0, 0, 1, 0, Counts::AtOnce, kUnmeasuredGain },
-	{ "Model16UNet", nullptr, 0, 0, 1, 0, Counts::AtOnce, kUnmeasuredGain }, // the smaller U-Net of model 16 needs these two
+	// The smaller U-Net of model 16 needs this one or Model16UNet
 	{ "CudaChain", "XEFG_CUDA_CHAIN", 0, 0, 1, 0, Counts::AtOnce, kUnmeasuredGain },
 	// A better picture
 	{ "SharperEdge", nullptr, 1, 1, 1, 1, Counts::AtOnce, "Performance: no difference" },
