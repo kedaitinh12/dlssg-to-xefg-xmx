@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Precompile embedded HLSL compute shaders from src/HudTierPass.cpp, src/FrameGenerator.cpp, src/HudlessMatch.cpp, src/HudByAlpha.cpp,
-src/HudPanels.cpp and src/rr/RrShaders.h.
+src/HudPanels.cpp, src/CleanTrails.cpp and src/rr/RrShaders.h.
 
 Extracts each shader constant directly from the C++ source (single source of truth),
 compiles it with Windows SDK fxc.exe, and writes obj/generated/HudShadersPrecompiled.h
@@ -78,6 +78,10 @@ SHADER_TABLE: tuple[ShaderSpec, ...] = (
     ShaderSpec("src/HudPanels.cpp", "kHudPanelsHlsl", "SlideJoinCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     ShaderSpec("src/HudPanels.cpp", "kHudPanelsHlsl", "SlideWriteCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     ShaderSpec("src/HudPanels.cpp", "kHudPanelsHlsl", "SlideStampCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
+    # src/CleanTrails.cpp: what only one of the two real frames has
+    ShaderSpec("src/CleanTrails.cpp", "kCleanTrailsHlsl", "TrailTilesCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
+    ShaderSpec("src/CleanTrails.cpp", "kCleanTrailsHlsl", "TrailSpreadCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
+    ShaderSpec("src/CleanTrails.cpp", "kCleanTrailsHlsl", "TrailFillCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     # src/SceneCut.cpp: cuts that only the picture tells of
     ShaderSpec("src/SceneCut.cpp", "kSceneCutHlsl", "SceneCutCellsCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     ShaderSpec("src/SceneCut.cpp", "kSceneCutHlsl", "SceneCutJudgeCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
@@ -219,10 +223,10 @@ def discover_source_shader_calls(repo_root: Path) -> set[tuple[str, str, str, st
     for m in re.finditer(r'\{\s*(kRr\w+Hlsl)\s*,\s*sizeof\(\1\)\s*-\s*1\s*,\s*"([^"]+)"', rr_cpp):
         found.add(("src/rr/RrShaders.h", m.group(1), m.group(2), "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3))
 
-    # 8. HudlessMatch.cpp's, HudByAlpha.cpp's, HudPanels.cpp's and SceneCut.cpp's, the same
-    for rel_path in ("src/HudlessMatch.cpp", "src/HudByAlpha.cpp", "src/HudPanels.cpp", "src/SceneCut.cpp"):
+    # 8. HudlessMatch.cpp's, HudByAlpha.cpp's, HudPanels.cpp's, CleanTrails.cpp's and SceneCut.cpp's, the same
+    for rel_path in ("src/HudlessMatch.cpp", "src/HudByAlpha.cpp", "src/HudPanels.cpp", "src/CleanTrails.cpp", "src/SceneCut.cpp"):
         text = (repo_root / rel_path).read_text(encoding="utf-8")
-        for m in re.finditer(r'\{\s*(k(?:Hud|SceneCut)\w*Hlsl)\s*,\s*sizeof\(\1\)\s*-\s*1\s*,\s*"([^"]+)"', text):
+        for m in re.finditer(r'\{\s*(k(?:Hud|CleanTrails|SceneCut)\w*Hlsl)\s*,\s*sizeof\(\1\)\s*-\s*1\s*,\s*"([^"]+)"', text):
             found.add((rel_path, m.group(1), m.group(2), "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3))
 
     return found

@@ -96,6 +96,8 @@ namespace Plugin
 		// 3D Ghost Clamp (opt-in): perceptual YCoCg 5-point variance clamping + soft agree->near fallback
 		// on moving 3D edges without dropping frames (0% overhead when OFF).
 		std::atomic_bool ghostClamp = false;
+		// Behind something that moves, and at the picture's edges: from the one real frame that has it, not blended of both (CleanTrails, XEFG_CLEAN_TRAILS)
+		std::atomic_bool cleanTrails = false;
 		// Shares optical flow nets across generated frames 2..N of each 3x+ batch on DP4a model 18 (DX12).
 		std::atomic_bool shareFlows = true;
 		// True when ShareFlows was explicitly set via OptiScaler.ini, XEFG_SHARE_FLOWS, or UI toggle

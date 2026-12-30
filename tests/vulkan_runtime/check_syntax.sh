@@ -93,6 +93,7 @@ sources=(
 	src/MvEdgeFixPolicy.h
 	src/HudTierPass.cpp
 	src/HudByAlpha.cpp
+	src/CleanTrails.cpp
 	src/HudPanels.cpp
 	src/SceneCut.cpp
 	src/HudlessMatch.cpp

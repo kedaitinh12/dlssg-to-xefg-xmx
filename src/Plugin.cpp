@@ -20,6 +20,7 @@
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
 #include "HudTierPolicy.h"
 #include "HudByAlpha.h"
+#include "CleanTrails.h"
 #include "HudPanels.h"
 #include "SceneCut.h"
 #include "HudlessMatch.h"
@@ -2223,7 +2224,9 @@ namespace
 			HelpMarker("Opt-in (OFF by default): per-pixel YCoCg variance clamping + soft\n"
 					   "nearest-frame fallback on fast-moving 3D edges and disocclusions at high\n"
 					   "MFG multipliers (3x-6x). Reduces local ghosting halos without dropping\n"
-					   "frames or hitching (0% cost when off; tiny ~0.05-0.15ms GPU cost when on).");
+					   "frames or hitching (0% cost when off; tiny ~0.05-0.15ms GPU cost when on).\n"
+					   "It doesn't follow what moves: in this mod's own test a scene with fine detail got much\n"
+					   "worse with it. Try 'Cleaner trails' first. It only runs while HUD protection isn't off.");
 
 			static const char* const MvEdgeFixNames[] = { "Off", "1 (Edge-only)", "2 (Dilate 3x3 + Edge)" };
 			int32_t mvEdgeFix = std::clamp(Plugin::options.mvEdgeFixMode.load(), 0, 2);
@@ -2243,6 +2246,35 @@ namespace
 					   "  - 2 (Dilate 3x3 + Edge): dilates foreground MVs across a 3x3 neighborhood first;\n"
 					   "    try if mode 1 still leaves faint trails, though it can over-dilate thin details.\n"
 					   "D3D12 only. XEFG_MV_EDGE_FIX overrides this at startup.");
+
+			bool cleanTrails = Plugin::options.cleanTrails;
+			{
+				ScopedDisable dis(isVulkan);
+				if (api->Checkbox(isVulkan ? "Cleaner trails (experimental) (DX12 only)" : "Cleaner trails (experimental)", &cleanTrails))
+				{
+					Plugin::options.cleanTrails = cleanTrails;
+					api->SetBool(self, "CleanTrails", cleanTrails);
+					NotifySettingChanged(NoticeKind::LiveSaved, "Cleaner trails");
+				}
+			}
+			if (cleanTrails && !isVulkan)
+			{
+				api->SameLine();
+				switch (CleanTrails::Now())
+				{
+				case CleanTrails::State::Waiting: api->TextDisabled("[waiting for the game's frames]"); break;
+				case CleanTrails::State::NotHere: api->TextDisabled("[not possible here]"); break;
+				case CleanTrails::State::Unreadable: api->TextDisabled("[off: the game's pictures have a format it can't read]"); break;
+				case CleanTrails::State::Failed: api->TextDisabled("[off: it couldn't be created, the log says more]"); break;
+				default: api->TextDisabled("[on]"); break;
+				}
+			}
+			HelpMarker("Off by default. For the blurred trail behind something that moves in front of a scene, as a car on a road,\n"
+					   "and for the picture's edges while the camera turns. Only one of the two real frames has what is there: this\n"
+					   "takes it from that one, by the game's depth and motion vectors, instead of a blend of both.\n"
+					   "It goes together with 'MV edge fix' 1: that one mends vectors that are wrong at the rim of what moves.\n"
+					   "If the HUD gets torn near a moving object, turn it off: a see-through HUD can't be told from the scene in a\n"
+					   "game that gives no picture without it. New, not tried in a game yet, and its GPU cost wasn't measured.");
 
 			bool cameraCut = Plugin::options.cameraCutDetection;
 			if (api->Checkbox("Camera cut detection", &cameraCut))
@@ -3248,7 +3280,7 @@ namespace
 		{
 			static const char* const kAllKeys[] = {
 				"NetworkPath", "UNetScale", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
-				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "PacingSpinlockSleep",
+				"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "CleanTrails", "PacingSpinlockSleep",
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
@@ -3324,6 +3356,7 @@ namespace
 			Plugin::options.uiTransitionCooldown = false;
 			Plugin::options.ghostBuster = false;
 			Plugin::options.ghostClamp = false;
+			Plugin::options.cleanTrails = false;
 			Plugin::options.pacingSpinlockSleep = false;
 			Plugin::options.depthInvertedOverride = 0;
 			Plugin::options.jitteredMvOverride = 0;
@@ -3766,6 +3799,20 @@ void Plugin::ApplyEnvOverrides() noexcept
 		}
 	}
 
+	if (readEnvAscii(L"XEFG_CLEAN_TRAILS", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.cleanTrails.store(*parsed, std::memory_order_relaxed);
+			appendField("clean_trails", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_CLEAN_TRAILS", raw);
+		}
+	}
+
 	if (readEnvAscii(L"XEFG_HUD_BY_ALPHA", raw))
 	{
 		bool invalid = false;
@@ -4148,6 +4195,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.uiTransitionCooldown = getBoolSetting("UiTransitionCooldown", Plugin::options.uiTransitionCooldown);
 	Plugin::options.ghostBuster = getBoolSetting("GhostBuster", Plugin::options.ghostBuster);
 	Plugin::options.ghostClamp = getBoolSetting("GhostClamp", Plugin::options.ghostClamp);
+	Plugin::options.cleanTrails = getBoolSetting("CleanTrails", Plugin::options.cleanTrails);
 	Plugin::options.xefgHostMode.store(std::clamp(getIntSetting("XeFgHostMode", 0), 0, 2), std::memory_order_relaxed);
 	if (wchar_t hostEnv[16]{}; GetEnvironmentVariableW(L"XEFG_HOST", hostEnv, 16) > 0)
 	{

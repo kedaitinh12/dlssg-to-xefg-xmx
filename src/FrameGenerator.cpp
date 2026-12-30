@@ -4612,6 +4612,44 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		in.height = settings.height;
 		frame.panels = hudPanels.Record(device.Get(), cmdList, in);
 	}
+	// What only one of the two real frames has, behind something that moves and at the picture's edges
+	frame.trails = false;
+	if (!Plugin::options.cleanTrails.load(std::memory_order_relaxed) || !context->pairValid)
+	{
+	}
+	else if (const auto fits = [](const Frame& f) { return f.backbuffer && f.mvecs && f.depth && f.data.depth.size.x == f.data.motionVectors.size.x &&
+			f.data.depth.size.y == f.data.motionVectors.size.y; };
+		vkd3dInterop || wantShared || !isWhole(kBackbufferSubrect, backbuffer) || !fits(frame) || !fits(previous) || params.GetOr<uint32_t>("DLSSG.CameraMotionIncluded", 1) == 0u)
+		CleanTrails::NotHere();
+	else
+	{
+		const auto side = [&](const Frame& f) {
+			CleanTrails::Side s{};
+			s.picture = f.backbuffer.Get();
+			if (previous.hudlessWhole && frame.hudlessWhole && sameColors)
+				s.alone = (f.adaptedHudless ? f.adaptedHudless : f.hudless).Get();
+			s.vectors = f.mvecs.Get();
+			s.depth = f.depth.Get();
+			s.vectorBase[0] = f.data.motionVectors.base.x;
+			s.vectorBase[1] = f.data.motionVectors.base.y;
+			s.vectorSize[0] = f.data.motionVectors.size.x;
+			s.vectorSize[1] = f.data.motionVectors.size.y;
+			s.depthBase[0] = f.data.depth.base.x;
+			s.depthBase[1] = f.data.depth.base.y;
+			s.vectorScale[0] = f.data.motionVectorScale[0];
+			s.vectorScale[1] = f.data.motionVectorScale[1];
+			return s;
+		};
+		CleanTrails::Input in{};
+		in.now = side(frame);
+		in.before = side(previous);
+		in.inverted = depthInverted;
+		float fov = 0.0f;
+		ResolveCameraNearFar(params, depthInverted, allowDepthInference, in.nearPlane, in.farPlane, fov);
+		in.width = settings.width;
+		in.height = settings.height;
+		frame.trails = cleanTrails.Record(device.Get(), cmdList, in);
+	}
 	// A cut that neither the game nor its camera tells of is seen in the pictures
 	frame.cutLooked = false;
 	if (!camCutOn || !context->pairValid)
@@ -7040,6 +7078,11 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			// A crosshair, which XeFG tears while a panel slides. The Vulkan bridge, which writes its frames later than this, has no panels
 			if (context->frames[context->current].panels.vectors)
 				hudPanels.Stamp(cmdList, context->directOutput || !context->outputs[frameIndex - 1] ? output : context->outputs[frameIndex - 1].Get(),
+					interpolationTime > 0.0f && interpolationTime < 1.0f ? interpolationTime : static_cast<float>(frameIndex) / static_cast<float>(effectiveCount + 1u));
+
+			// What XeFG blended of both real frames where only one of them has it
+			if (context->frames[context->current].trails)
+				cleanTrails.Fill(cmdList, context->directOutput || !context->outputs[frameIndex - 1] ? output : context->outputs[frameIndex - 1].Get(),
 					interpolationTime > 0.0f && interpolationTime < 1.0f ? interpolationTime : static_cast<float>(frameIndex) / static_cast<float>(effectiveCount + 1u));
 
 			// Tier 2 (HUD-Diff Composite) or Tier 3 (Temporal Static-HUD Mask) post-interpolation composite pass.

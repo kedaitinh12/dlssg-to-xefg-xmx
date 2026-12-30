@@ -17,6 +17,7 @@
 #include "Timing/MfgCopiesPolicy.h"
 #include "HudTierPass.h"
 #include "HudByAlpha.h"
+#include "CleanTrails.h"
 #include "HudPanels.h"
 #include "SceneCut.h"
 #include "HudlessMatch.h"
@@ -112,6 +113,7 @@ private:
 		ComPtr<ID3D12Resource> adaptedHudless; // and it has other colors than the shown one: this one goes in its place (HudlessMatch)
 		HudPanels::Output panels; // vectors and depth with the panels that slide (HudPanels)
 		bool cutLooked = false;   // for a cut between this one and the one before (SceneCut)
+		bool trails = false;      // the frames between this one and the one before get what only one of the two has (CleanTrails)
 		bool valid = false;
 	};
 
@@ -327,6 +329,7 @@ private:
 	HudByAlpha hudByAlpha;
 	HudPanels hudPanels;
 	SceneCut sceneCut;
+	CleanTrails cleanTrails;
 	bool cleanerUiFeeds = false;   // XeFG has the pictures without interface in place of the shown ones in this pair
 	bool interfaceMissing = false; // in what the last Execute made
 	bool cleanerUiWaits = false; // for the other picture without interface of the pair
