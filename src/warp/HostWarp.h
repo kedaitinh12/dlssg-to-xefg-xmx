@@ -28,6 +28,8 @@ void Detach(const void* context) noexcept;
 
 // Into the list that XeFG is about to make the first frame between two pictures with. True if the list has another descriptor heap now
 bool Take(ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params) noexcept;
+// XeFG is handed the depth or the motion of the picture `frame`, for the log: NextCamera in HostWarpPolicy.h
+void Told(uint32_t frame) noexcept;
 // XeFG's frames are turned off or on
 void Pause() noexcept;
 

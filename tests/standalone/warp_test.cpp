@@ -1506,6 +1506,22 @@ int main(int argc, char**)
 			}
 	}
 
+	// Whether the next picture's camera is there when a frame is shown: the game shows a picture every 16 ms and hands the next one's depth over 6 ms later,
+	// and each has a frame at 4 and one at 12 ms
+	{
+		NextCamera camera;
+		for (uint32_t n = 0u; n < 200u; ++n)
+		{
+			const int64_t shown = Ticks(n * 0.016) + 1;
+			camera.Shows(shown, shown + Ticks(0.004), static_cast<double>(kSecond) / 1000.0);
+			camera.Told(n, shown + Ticks(0.006));
+			camera.Told(n, shown + Ticks(0.008)); // and its motion
+			camera.Shows(shown, shown + Ticks(0.012), static_cast<double>(kSecond) / 1000.0);
+		}
+		CHECK(camera.Frames() == 400u && camera.Share() == 0.5);
+		CHECK(std::fabs(camera.Lead().Usual() - 6.0) < 0.01 && std::fabs(camera.Lead().Most() - 6.0) < 0.01);
+	}
+
 	std::printf("warp_test: %d checks, %d failed\n", gChecks, gFailed);
 	return gFailed == 0 ? 0 : 1;
 }

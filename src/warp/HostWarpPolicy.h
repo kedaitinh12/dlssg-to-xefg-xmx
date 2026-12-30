@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 
@@ -175,6 +176,39 @@ public:
 
 private:
 	int good = 0;
+};
+
+// Whether the game's camera for the next picture is there already when a frame is about to be shown, and for how long. A frame could then be turned to that
+// camera, which knows a gamepad, a gun's kick and a camera that moves by itself, in place of the mouse. Only measured so far. The camera itself comes to
+// OptiScaler, which hands on the picture's depth and motion at once: when the first of them comes, the camera is known at the latest
+class NextCamera
+{
+public:
+	// From the game's thread. id: of the picture that something is handed over for
+	void Told(uint32_t id, int64_t now) noexcept
+	{
+		if (last.exchange(id, std::memory_order_relaxed) != id)
+			told.store(now, std::memory_order_release);
+	}
+	// shown: when the game showed the newer picture of the frame's pair. Whatever is told of after that is for the one behind it
+	void Shows(int64_t shown, int64_t now, double ticksPerMs) noexcept
+	{
+		const int64_t at = told.load(std::memory_order_acquire);
+		++frames;
+		if (at <= shown || at > now)
+			return;
+		++there;
+		lead.Add(static_cast<double>(now - at) / ticksPerMs);
+	}
+	uint32_t Frames() const noexcept { return frames; }
+	double Share() const noexcept { return frames != 0u ? static_cast<double>(there) / frames : 0.0; } // of the frames, that had it
+	const WaitTimes& Lead() const noexcept { return lead; }                                           // in ms, of those
+
+private:
+	std::atomic<uint32_t> last{ UINT32_MAX };
+	std::atomic<int64_t> told{ 0 };
+	uint32_t frames = 0u, there = 0u;
+	WaitTimes lead;
 };
 
 } // namespace xemfg_warp

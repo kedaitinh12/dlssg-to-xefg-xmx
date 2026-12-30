@@ -157,6 +157,7 @@ public:
 	std::atomic<double> weaponEnds{ 0.0 }; // WeaponEnds()
 	std::atomic<double> orbitAhead{ 0.0 }; // OrbitAhead()
 	QueueWait wait; // its numbers are for any thread
+	NextCamera nextCamera; // Told() is for any thread
 
 private:
 	struct Slot
@@ -955,6 +956,12 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 			learn = p;
 	}
 	const Pairs::Frame frame = pairs.Show(from, place, now);
+	if (frame.pair)
+	{
+		nextCamera.Shows(frame.pair->at, now, static_cast<double>(TicksPerSecond()) / 1000.0);
+		if (nextCamera.Frames() == 1200u)
+			Log::Info("frame_warp \"next_camera\":{:.2f},\"ms_before\":{:.2f},\"one_in_ten_ms\":{:.2f}", nextCamera.Share(), nextCamera.Lead().Usual(), nextCamera.Lead().Most());
+	}
 	if (frame.pair && !frame.pair->read && frame.pair->turn.known && camera.Trusted())
 	{
 		Observe(*frame.pair, frame.pair->turn); // the game's camera is known at once
@@ -1055,6 +1062,11 @@ bool Wanted() noexcept { return Plugin::options.hostFrameWarp.load(std::memory_o
 void Attach(const void* context, IDXGISwapChain* swapChain, ID3D12CommandQueue* queue, bool depthReversed) noexcept { The().Attach(context, swapChain, queue, depthReversed); }
 void Detach(const void* context) noexcept { The().Detach(context); }
 bool Take(ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params) noexcept { return The().Take(list, params); }
+void Told(uint32_t frame) noexcept
+{
+	if (The().active.load(std::memory_order_acquire))
+		The().nextCamera.Told(frame, Now());
+}
 void Pause() noexcept { The().Pause(); }
 bool Active() noexcept { return The().active.load(std::memory_order_acquire); }
 void BeforePresent(From from, uint64_t place) noexcept { The().BeforePresent(from, place); }
