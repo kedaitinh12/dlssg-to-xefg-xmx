@@ -2248,16 +2248,13 @@ namespace
 					   "D3D12 only. XEFG_MV_EDGE_FIX overrides this at startup.");
 
 			bool cleanTrails = Plugin::options.cleanTrails;
+			if (api->Checkbox("Cleaner trails (experimental)", &cleanTrails))
 			{
-				ScopedDisable dis(isVulkan);
-				if (api->Checkbox(isVulkan ? "Cleaner trails (experimental) (DX12 only)" : "Cleaner trails (experimental)", &cleanTrails))
-				{
-					Plugin::options.cleanTrails = cleanTrails;
-					api->SetBool(self, "CleanTrails", cleanTrails);
-					NotifySettingChanged(NoticeKind::LiveSaved, "Cleaner trails");
-				}
+				Plugin::options.cleanTrails = cleanTrails;
+				api->SetBool(self, "CleanTrails", cleanTrails);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Cleaner trails");
 			}
-			if (cleanTrails && !isVulkan)
+			if (cleanTrails)
 			{
 				api->SameLine();
 				switch (CleanTrails::Now())

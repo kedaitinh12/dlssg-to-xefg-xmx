@@ -42,7 +42,7 @@ public:
 	// For the menu and the log
 	enum class State : uint32_t { Waiting, NotHere, On, Unreadable, Failed };
 	static State Now() noexcept { return state.load(std::memory_order_relaxed); }
-	static void NotHere() noexcept { state.store(State::NotHere, std::memory_order_relaxed); } // these frames can't have it
+	static void Say(State now) noexcept { state.store(now, std::memory_order_relaxed); } // for these frames, or of Vulkan's own (VulkanRuntime.cpp)
 
 private:
 	template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;

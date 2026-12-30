@@ -4620,7 +4620,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	else if (const auto fits = [](const Frame& f) { return f.backbuffer && f.mvecs && f.depth && f.data.depth.size.x == f.data.motionVectors.size.x &&
 			f.data.depth.size.y == f.data.motionVectors.size.y; };
 		vkd3dInterop || wantShared || !isWhole(kBackbufferSubrect, backbuffer) || !fits(frame) || !fits(previous) || params.GetOr<uint32_t>("DLSSG.CameraMotionIncluded", 1) == 0u)
-		CleanTrails::NotHere();
+		CleanTrails::Say(CleanTrails::State::NotHere);
 	else
 	{
 		const auto side = [&](const Frame& f) {

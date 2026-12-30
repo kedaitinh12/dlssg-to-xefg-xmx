@@ -17,6 +17,8 @@
 
 #include "../FrameGenerator.h"
 #include "../FgResetPolicy.h"
+#include "../CleanTrails.h"
+#include "../CleanTrailsPolicy.h"
 #include "../CurvedFrames.h"
 #include "../StillShadows.h"
 #include "../FineFlow.h"
@@ -334,6 +336,11 @@ namespace
 		VkPipelineLayout hudAlphaPipelineLayout = VK_NULL_HANDLE;
 		VkPipeline hudAlphaPipelines[2] = {};
 		bool hudAlphaReady = false;
+		// Cleaner trails (CleanTrails.h): the tiles and what is around them, then into a frame of rgba8/bgra8 or rgb10a2
+		VkDescriptorSetLayout trailSetLayout = VK_NULL_HANDLE;
+		VkPipelineLayout trailPipelineLayout = VK_NULL_HANDLE;
+		VkPipeline trailTilePipelines[2] = {}, trailFillPipelines[2] = {};
+		bool trailsReady = false;
 
 		// Tier 3 Hybrid Tone-Map Matcher pipelines (clear, accumulate, median, fill, apply[rgba8/rgb10a2])
 		VkDescriptorSetLayout hudTmSetLayout = VK_NULL_HANDLE;
@@ -514,6 +521,12 @@ namespace
 		uint32_t hudReadbackSlot = 0;
 		bool hudResourcesReady = false;
 		uint32_t activeBatchSlot = 0;
+
+		// Cleaner trails: what its passes tell each other, made when it's wanted, and what they need of the last real frame
+		ComPtr<ID3D12Resource> trailWords;
+		VkBuffer trailWordsBuf = VK_NULL_HANDLE;
+		float cameraNear = 0.0f, cameraFar = 0.0f;
+		bool vectorsWhole = true; // they have the camera's motion
 
 		// Tier 3/4 Tone-Map Matcher lazy buffers (1D LUT + 3D Bilateral Grid; 0 VRAM allocated unless active)
 		ComPtr<ID3D12Resource> hudTmHistogram;
@@ -1076,6 +1089,25 @@ namespace
 			d.hudGhostClampReady = CreateHudPipelinePair(d, hudDir, kGhostClampNames, d.hudPipelineLayout, d.hudGhostClampPipelines);
 			if (d.hudGhostClampReady)
 				Log::Info("Vulkan 3D Ghost Clamp compute pipelines ready (2/2 SPIR-V)");
+		}
+
+		// Optional opt-in Cleaner trails (3 SPIR-V files, one of them for each of two formats)
+		d.trailsReady = false;
+		VkDescriptorSetLayoutBinding trailBindings[10]{};
+		for (uint32_t i = 0; i < 10u; ++i)
+			trailBindings[i] = { i, i < 8u ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : i == 8u ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
+				VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+		const VkDescriptorSetLayoutCreateInfo trailSetInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr,
+			VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, 10, trailBindings };
+		const VkPushConstantRange trailPush{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CleanTrailsPolicy::Constants) };
+		if (d.vkCreateDescriptorSetLayout(d.device, &trailSetInfo, nullptr, &d.trailSetLayout) == VK_SUCCESS)
+		{
+			const VkPipelineLayoutCreateInfo trailLayoutInfo{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &d.trailSetLayout, 1, &trailPush };
+			static constexpr const char* kTileNames[2] = { "clean_trails_tiles.spv", "clean_trails_spread.spv" };
+			static constexpr const char* kFillNames[2] = { "clean_trails_fill_rgba8.spv", "clean_trails_fill_rgb10a2.spv" };
+			d.trailsReady = d.vkCreatePipelineLayout(d.device, &trailLayoutInfo, nullptr, &d.trailPipelineLayout) == VK_SUCCESS &&
+				CreateHudPipelinePair(d, hudDir, kTileNames, d.trailPipelineLayout, d.trailTilePipelines) &&
+				CreateHudPipelinePair(d, hudDir, kFillNames, d.trailPipelineLayout, d.trailFillPipelines);
 		}
 
 		// Optional opt-in HUD alpha blending: as Tier 2, with the real frame before in two more images
@@ -1902,6 +1934,8 @@ namespace
 		f.hudTmHistogramBuf = VK_NULL_HANDLE;
 		f.hudTmLut.Reset();
 		f.hudTmLutBuf = VK_NULL_HANDLE;
+		f.trailWords.Reset();
+		f.trailWordsBuf = VK_NULL_HANDLE;
 
 		// Allocate 3-tier HUD compute resources (R8_UINT static map + 16-byte GPU counter + 2-slot mapped readback)
 		f.hudResourcesReady = false;
@@ -2448,6 +2482,99 @@ namespace
 		frame.motionVectorScale[1] = slot.motionScaleY;
 	}
 
+	// Behind something that moves, and at the picture's edges, into the generated frames of a recording: what only one of the two real ones has (CleanTrails.h).
+	// The frames are written by then, and are read or written again after it
+	void RecordCleanTrails(const Device& d, Feature& f, VkCommandBuffer command, const VulkanPolicy::OutputRange& range) noexcept
+	{
+		const Slot& now = f.slots[f.activeBatchSlot];
+		const Slot& before = f.slots[f.activeBatchSlot ^ 1u];
+		if (f.exec.next.resetHistory != 0u)
+			return; // no pair
+		const auto whole = [&](const xefgd_2d_t& base, const xefgd_2d_t& size) { return !base.x && !base.y && size.x == f.width && size.y == f.height; };
+		const auto fits = [&](const Slot& s) {
+			return s.backbuffer && s.motion && s.depth && whole(s.bbBase, s.bbSize) && s.motionSize.x && s.motionSize.y && s.depthSize.x == s.motionSize.x &&
+				s.depthSize.y == s.motionSize.y && s.motionScaleX != 0.0f && s.motionScaleY != 0.0f;
+		};
+		if (!d.trailsReady || !f.vectorsWhole || !IsVkToneMapSupported(f.format) || !fits(now) || !fits(before))
+		{
+			CleanTrails::Say(d.trailsReady ? CleanTrails::State::NotHere : CleanTrails::State::Failed);
+			return;
+		}
+		if (!f.trailWords)
+		{
+			D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
+			D3D12_RESOURCE_DESC desc{};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			desc.Width = CleanTrailsPolicy::WordsBytes(f.width, f.height);
+			desc.Height = 1;
+			desc.DepthOrArraySize = 1;
+			desc.MipLevels = 1;
+			desc.SampleDesc.Count = 1;
+			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+			if (SUCCEEDED(d.d3d->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&f.trailWords))))
+				f.trailWordsBuf = xvk::BufferOf(f.trailWords.Get());
+		}
+
+		const bool alone = now.hasHudless && before.hasHudless && whole(now.hudlessBase, now.hudlessSize) && whole(before.hudlessBase, before.hudlessSize);
+		const auto color = static_cast<VkFormat>(VulkanPolicy::ColorStorageViewFormat(static_cast<uint32_t>(f.format), gDevice.bgra8StorageSupported));
+		const VkFormat motion = f.motionFormat == DXGI_FORMAT_R32G32_FLOAT ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16_SFLOAT;
+		const std::pair<ID3D12Resource*, VkFormat> read[8] = { { now.backbuffer.Get(), color }, { before.backbuffer.Get(), color },
+			{ (alone ? now.hudless : now.backbuffer).Get(), color }, { (alone ? before.hudless : before.backbuffer).Get(), color },
+			{ now.motion.Get(), motion }, { before.motion.Get(), motion }, { now.depth.Get(), VK_FORMAT_R32_SFLOAT }, { before.depth.Get(), VK_FORMAT_R32_SFLOAT } };
+		VkDescriptorImageInfo images[9]{};
+		bool views = f.trailWordsBuf != VK_NULL_HANDLE;
+		for (uint32_t i = 0; i < 8u; ++i)
+		{
+			images[i] = { d.sampler, xvk::SampledImageView(read[i].first, read[i].second), VK_IMAGE_LAYOUT_GENERAL };
+			views = views && images[i].imageView != VK_NULL_HANDLE;
+		}
+		if (!views)
+		{
+			CleanTrails::Say(CleanTrails::State::Failed);
+			return;
+		}
+		const VkDescriptorBufferInfo words{ f.trailWordsBuf, 0, VK_WHOLE_SIZE };
+		VkWriteDescriptorSet writes[10]{};
+		for (uint32_t i = 0; i < 10u; ++i)
+		{
+			writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, i, 0, 1,
+				i < 8u ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : i == 8u ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+				i == 8u ? nullptr : &images[i < 8u ? i : 8u], i == 8u ? &words : nullptr, nullptr };
+		}
+
+		const auto side = [&](const Slot& s) {
+			return CleanTrailsPolicy::SideOf({ s.motionBase.x, s.motionBase.y }, { s.motionSize.x, s.motionSize.y }, { s.depthBase.x, s.depthBase.y },
+				{ s.motionScaleX, s.motionScaleY }, f.width, f.height);
+		};
+		auto constants = CleanTrailsPolicy::Make(f.width, f.height, side(now), side(before), f.inverted, f.cameraNear, f.cameraFar, alone, 0.0f);
+		const auto run = [&](VkPipeline pipeline, uint32_t descriptors, uint32_t each) {
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+				VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+			d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+			d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.trailPipelineLayout, 0, descriptors, writes);
+			d.vkCmdPushConstants(command, d.trailPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
+			d.vkCmdDispatch(command, (f.width + each - 1u) / each, (f.height + each - 1u) / each, 1u);
+		};
+		for (const VkPipeline pipeline : d.trailTilePipelines) // for every recording: without whole batches one frame is all that it has
+			run(pipeline, 9u, constants.tile * 8u);
+		for (uint32_t k = 0; k < range.count; ++k)
+		{
+			const uint32_t outIdx = range.first + k;
+			if (outIdx >= f.outputViews.size() || !f.outputViews[outIdx])
+				continue;
+			images[8] = { VK_NULL_HANDLE, f.outputViews[outIdx], VK_IMAGE_LAYOUT_GENERAL };
+			constants.time = VulkanPolicy::GhostClampInterpT(outIdx, f.exec.numInterpolatedFrames);
+			run(d.trailFillPipelines[f.format == DXGI_FORMAT_R10G10B10A2_UNORM ? 1 : 0], 10u, 8u);
+		}
+		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+			VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+		if (CleanTrails::Now() != CleanTrails::State::On)
+			Log::Info("clean_trails \"state\":\"on\",\"api\":\"vulkan\",\"size\":\"{}x{}\",\"vectors\":\"{}x{}\",\"scale\":\"{:.3f} {:.3f}\",\"inverted\":{},\"tile\":{},\"hudless\":{}", f.width, f.height,
+				constants.now.vectorSize[0], constants.now.vectorSize[1], constants.now.vectorScale[0], constants.now.vectorScale[1], f.inverted, constants.tile, alone);
+		CleanTrails::Say(CleanTrails::State::On);
+	}
+
 	// XeFG records the outputs `range` names (from output 0 also the pair's shared work) with the batch's call, into the
 	// open recording
 	bool RecordOutputs(Device& d, Feature& f, VkCommandBuffer command, const VulkanPolicy::OutputRange& range)
@@ -2957,6 +3084,9 @@ namespace
 				}
 			}
 		}
+
+		if (Plugin::options.cleanTrails.load(std::memory_order_relaxed))
+			RecordCleanTrails(d, f, command, range);
 
 		// Inline Tier 2 (HUD-Diff Composite) or Tier 3 (Static HUD Mask) on generated outputs in-place (zero extra submit / PCL).
 		if (d.hudPipelinesReady && f.hudResourcesReady &&
@@ -3759,6 +3889,9 @@ namespace
 			CameraFromViewToClip(parameters, cameraNear, cameraFar, fov);
 
 		VulkanPolicy::Projection(aspect, cameraNear, cameraFar, fov, inverted, slot.projection);
+		f.cameraNear = cameraNear;
+		f.cameraFar = cameraFar;
+		f.vectorsWhole = parameters.GetOr<uint32_t>("DLSSG.CameraMotionIncluded", 1) != 0;
 
 		if (!f.cameraLogged)
 		{

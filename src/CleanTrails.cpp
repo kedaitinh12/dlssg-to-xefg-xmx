@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "CleanTrails.h"
 
+#include "CleanTrailsPolicy.h"
 #include "D3DCompilerLoader.h"
 #include "HudShaderCache.h"
 #include "HudTierPass.h"
 #include "Log.h"
 #include "MfgPort/OpticalD3d12Policy.h"
-#include "MvEdgeFixPolicy.h"
 #include "Util.h"
 
 #include <d3dcompiler.h>
@@ -263,42 +263,18 @@ void TrailFillCS(uint3 id : SV_DispatchThreadID)
 		{ kCleanTrailsHlsl, sizeof(kCleanTrailsHlsl) - 1, "TrailFillCS" },
 	};
 
-	// As the shader takes them
-	struct SideConstants
-	{
-		uint32_t vectorBase[2], vectorSize[2], depthBase[2];
-		float vectorScale[2];
-	};
-	struct Constants
-	{
-		uint32_t size[2];
-		SideConstants now, before;
-		float nearness[2];
-		float time;
-		uint32_t tile, whole;
-	};
+	using Constants = CleanTrailsPolicy::Constants;
 	constexpr uint32_t kConstants = sizeof(Constants) / 4u;
-	static_assert(kConstants == 23u);
 
-	// Eight pixels at 540 lines, more with more of them: a trail is as much longer
-	uint32_t TileOf(uint32_t height) noexcept
+	CleanTrailsPolicy::Side SideOf(const CleanTrails::Side& side, uint32_t width, uint32_t height) noexcept
 	{
-		return 8u * std::clamp((height + 270u) / 540u, 1u, 8u);
-	}
-
-	SideConstants SideOf(const CleanTrails::Side& side, uint32_t width, uint32_t height) noexcept
-	{
-		return { { side.vectorBase[0], side.vectorBase[1] }, { side.vectorSize[0], side.vectorSize[1] }, { side.depthBase[0], side.depthBase[1] },
-			{ side.vectorScale[0] * static_cast<float>(width) / static_cast<float>(side.vectorSize[0]),
-			  side.vectorScale[1] * static_cast<float>(height) / static_cast<float>(side.vectorSize[1]) } };
+		return CleanTrailsPolicy::SideOf(side.vectorBase, side.vectorSize, side.depthBase, side.vectorScale, width, height);
 	}
 
 	Constants ConstantsOf(const CleanTrails::Input& in, float time) noexcept
 	{
-		const auto planes = MvEdgeFixPolicy::ResolvePlanesForMeters(in.nearPlane, in.farPlane);
-		const float end = planes.farPlane > 1e6f || planes.farPlane <= planes.nearPlane ? 0.0f : planes.nearPlane / (planes.farPlane - planes.nearPlane); // of the farthest
-		return { { in.width, in.height }, SideOf(in.now, in.width, in.height), SideOf(in.before, in.width, in.height),
-			{ in.inverted ? end : 1.0f + end, in.inverted ? 1.0f : -1.0f }, time, TileOf(in.height), in.now.alone && in.before.alone ? 1u : 0u };
+		return CleanTrailsPolicy::Make(in.width, in.height, SideOf(in.now, in.width, in.height), SideOf(in.before, in.width, in.height), in.inverted, in.nearPlane,
+			in.farPlane, in.now.alone && in.before.alone, time);
 	}
 
 	DXGI_FORMAT VectorView(DXGI_FORMAT format) noexcept
@@ -436,12 +412,11 @@ bool CleanTrails::EnsureWords(uint32_t width, uint32_t height)
 	if (words_ && width_ == width && height_ == height)
 		return true;
 	LetGo(words_);
-	const uint32_t tile = TileOf(height);
 	D3D12_HEAP_PROPERTIES heap{};
 	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
 	D3D12_RESOURCE_DESC desc{};
 	desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-	desc.Width = uint64_t{ (width + tile - 1u) / tile } * ((height + tile - 1u) / tile) * 2u * 16u;
+	desc.Width = CleanTrailsPolicy::WordsBytes(width, height);
 	desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1u;
 	desc.SampleDesc.Count = 1u;
 	desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -543,7 +518,7 @@ bool CleanTrails::Record(ID3D12Device* device, ID3D12GraphicsCommandList* list, 
 
 		Transit(list, words_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		Bind(list, nullptr, 0.0f);
-		const uint32_t tile = TileOf(in.height) * 8u;
+		const uint32_t tile = CleanTrailsPolicy::TileOf(in.height) * 8u;
 		for (const Pass pass : { kTiles, kSpread })
 		{
 			list->SetPipelineState(pipelines_[pass].Get());
