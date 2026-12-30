@@ -370,7 +370,8 @@ Fork arithmetic modifications in W1c (only two locations):
 ## Standalone (frame generation without OptiScaler)
 - `third_party/optical_f5low`: **Optical F5Low**, motion estimated from the picture, by **janblade** (OptiScaler-F5-DLSSNR-Multipass, GPL-3.0,
   commit `f8d6cc3f`; whose ideas it uses is in that repository's `docs/CREDITS.md`). Changed here: no debug view, no state that a
-  compute queue can't use, and at the rims of what moves the smoothing keeps what a pixel measured by itself where that fits much better.
+  compute queue can't use, at the rims of what moves the smoothing keeps what a pixel measured by itself where that fits much better, and the last search
+  reads each pixel once.
 - `src/SceneCut.cpp`: the grid of cells, the share of them that changes in a cut and by how much are from a scene cut policy that is used with its author's
   permission.
 - `third_party/frayxel`: **Frayxel**'s shader (shiquc, 0.9.1, commit `5845ea0`, MIT, Copyright (c) 2026 shiquc), unchanged. `src/standalone/Frayxel.cpp`
