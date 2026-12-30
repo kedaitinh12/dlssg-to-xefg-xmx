@@ -1,13 +1,15 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include <Windows.h>
 #include <ShlObj.h>
-#include <filesystem>
 #endif
 
 namespace log_dir
@@ -102,6 +104,18 @@ namespace log_dir
 		out += EscapeJsonString(pathUtf8);
 		out += "\"}";
 		return out;
+	}
+
+	// An empty log for this session. The one of the session before stays beside it as .previous.log: after a freeze a game is often started again
+	// before anyone asks for the log. Not one of a start that never got to a game's frames, as a launcher's, over one that did: those are short
+	// (after Valarck's v24, GPL-3.0)
+	inline constexpr uintmax_t kLogWorthKeeping = 16u * 1024u;
+	inline void StartLog(const std::filesystem::path& log)
+	{
+		std::error_code error;
+		if (const auto size = std::filesystem::file_size(log, error); !error && size >= kLogWorthKeeping)
+			std::filesystem::rename(log, std::filesystem::path(log).replace_extension(L".previous.log"), error); // over the one there. Fails: it's lost
+		std::ofstream truncated(log, std::ios::trunc);
 	}
 } // namespace log_dir
 

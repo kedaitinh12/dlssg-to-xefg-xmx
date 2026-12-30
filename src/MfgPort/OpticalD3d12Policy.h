@@ -405,7 +405,7 @@ namespace OpticalD3d12Policy
 				last_ = Counts{ counts[0], counts[1], counts[2], counts[3], counts[10], counts[11] };
 			starts_ = false;
 			const Counts now{ counts[0], counts[1], counts[2], counts[3], counts[10], counts[11] };
-			const bool used = use_, knew = known_, same = same_, held = holds_;
+			const bool used = use_, knew = known_, same = same_, held = holds_, was = rough_;
 			refused_ = false;
 			if (matched != matched_)
 			{
@@ -414,8 +414,8 @@ namespace OpticalD3d12Policy
 				settles_ = matched || use_;
 				if (settles_ || alone)
 					left_ = 0u;
-				use_ = known_ = lacks_ = differs_ = same_ = holds_ = false;
-				bad_ = good_ = calm_ = held_ = 0u;
+				use_ = known_ = lacks_ = differs_ = same_ = holds_ = rough_ = false;
+				bad_ = good_ = calm_ = held_ = much_ = 0u;
 				strays_ = 0;
 			}
 			if (!settles_ && !use_ && !look_) // what has come since then is from before it was looked at
@@ -448,7 +448,7 @@ namespace OpticalD3d12Policy
 			}
 			look_ = !use_ && !lacks_ && (left_ == 0u || --left_ == 0u);
 			refusals_ = refused_ ? refusals_ + 1u : use_ ? 0u : refusals_;
-			return use_ != used || known_ != knew || same_ != same || holds_ != held || refused_;
+			return use_ != used || known_ != knew || same_ != same || holds_ != held || rough_ != was || refused_;
 		}
 
 		// The pictures come from somewhere else now, and the pairs on their way were still with the others
@@ -466,6 +466,8 @@ namespace OpticalD3d12Policy
 		// It's known to be of use, but nothing is alike now: another screen is over the scene. The passes clean nothing in such a pair, and go on with
 		// the first one that is alike again
 		bool Holds() const noexcept { return holds_; }
+		// It's in use with the game's own colors, but more differs than an interface mostly does, as with a film grain over the shown one (v24)
+		bool Rough() const noexcept { return rough_; }
 		bool Refused() const noexcept { return refused_; } // looked at just now, and it isn't of use
 		uint32_t Refusals() const noexcept { return refusals_; } // how often since it was the last time
 		bool Matched() const noexcept { return matched_; } // it's the one with the learnt colors
@@ -503,6 +505,7 @@ namespace OpticalD3d12Policy
 		static constexpr uint32_t kMostShare = 35u, kCalm = 4u, kLong = 16u, kFirstWait = 32u, kMostLooks = 64u, kMostWait = 1024u, kSettled = 1024u;
 		static constexpr uint32_t kAlong = 9u; // a tile that goes along counts as this many that don't
 		static constexpr uint32_t kHeld = 4096u; // pairs under another screen until the picture is looked at anew all the same
+		static constexpr uint32_t kInterface = 12u, kRough = 32u; // of what moves, what an interface mostly makes differ, in %, and pairs with more
 
 		void Judge(const Counts& now, uint32_t pairs, uint32_t moved, uint32_t tiles) noexcept
 		{
@@ -527,6 +530,8 @@ namespace OpticalD3d12Policy
 			const bool heldBefore = holds_;
 			held_ = alone_ && known_ && use_ && another && !withScene ? held_ + pairs : 0u;
 			holds_ = held_ != 0u && held_ <= kHeld;
+			much_ = known_ && use_ && fits && !matched_ && share_ > kInterface ? much_ + pairs : 0u;
+			rough_ = much_ >= kRough;
 			if (lacks_)
 			{
 				use_ = known_ = false;
@@ -585,10 +590,10 @@ namespace OpticalD3d12Policy
 		static constexpr int32_t Within(int32_t v, int32_t least, int32_t most) noexcept { return v < least ? least : v > most ? most : v; }
 
 		Counts last_{};
-		bool use_ = true, look_ = false, known_ = false, lacks_ = false, refused_ = false, matched_ = false, differs_ = false, same_ = false, alone_ = false, holds_ = false;
+		bool use_ = true, look_ = false, known_ = false, lacks_ = false, refused_ = false, matched_ = false, differs_ = false, same_ = false, alone_ = false, holds_ = false, rough_ = false;
 		bool settles_ = false; // the picture has been another one for a moment
 		bool starts_ = false;  // and what has been counted by now is of the one before
-		uint32_t share_ = 0u, late_ = 0u, early_ = 0u, along_ = 0u, bad_ = 0u, good_ = 0u, wait_ = kFirstWait, left_ = 0u, calm_ = 0u, held_ = 0u;
+		uint32_t share_ = 0u, late_ = 0u, early_ = 0u, along_ = 0u, bad_ = 0u, good_ = 0u, wait_ = kFirstWait, left_ = 0u, calm_ = 0u, held_ = 0u, much_ = 0u;
 		uint32_t refusals_ = 0u, retry_ = 0u, pair_ = 0u;
 		int32_t strays_ = 0;
 	};
@@ -611,6 +616,7 @@ namespace OpticalD3d12Policy
 		void Judged(const HudBareWatch& watch) noexcept
 		{
 			another_.store(watch.Share() >= kAnother, std::memory_order_release);
+			rough_.store(watch.Rough(), std::memory_order_release);
 			// The colors may have changed as well while nothing is alike, as when an effect is turned on
 			if ((watch.Refused() || (watch.Holds() && !watch.Matched())) &&
 				(watch.Matched() ? watch.Share() != 0u || watch.Refusals() >= kUnseen : watch.Differs()))
@@ -634,6 +640,7 @@ namespace OpticalD3d12Policy
 			return trust != 0u && trust < kTrusted;
 		}
 		bool Another() const noexcept { return another_.load(std::memory_order_acquire); } // another screen is over the scene
+		bool Rough() const noexcept { return rough_.load(std::memory_order_acquire); } // the game's own is in use, and learnt colors may be better
 
 		// Both pictures of a pair have the learnt colors: from now on it's these that are looked at
 		void MatchedPair() noexcept
@@ -644,7 +651,7 @@ namespace OpticalD3d12Policy
 		// The learning is over. failed: that wasn't it, and it's of no use to look for a while
 		void Stopped(bool failed) noexcept
 		{
-			if (failed)
+			if (failed && !Rough()) // that one is of use as it is
 			{
 				failed_.store(true, std::memory_order_release);
 				waits_.store(true, std::memory_order_release);
@@ -666,6 +673,7 @@ namespace OpticalD3d12Policy
 			waits_.store(false, std::memory_order_release);
 			trust_.store(0u, std::memory_order_release);
 			another_.store(false, std::memory_order_release);
+			rough_.store(false, std::memory_order_release);
 		}
 		// Whether it's for Cleaner UI to say if the picture is of use, and not for whoever counts how many pixels differ, which with other colors
 		// are most of them. by: what the watch says of it
@@ -692,7 +700,7 @@ namespace OpticalD3d12Policy
 		}
 
 		std::atomic<State> state_{ State::Own };
-		std::atomic<bool> failed_{ false }, waits_{ false }, alone_{ false }, another_{ false };
+		std::atomic<bool> failed_{ false }, waits_{ false }, alone_{ false }, another_{ false }, rough_{ false };
 		std::atomic<uint32_t> trust_{ 0u };
 	};
 

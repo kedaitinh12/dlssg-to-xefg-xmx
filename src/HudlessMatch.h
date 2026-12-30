@@ -44,6 +44,7 @@ private:
 	static constexpr uint32_t kFirst = 5u, kKept = 8u, kEvery = 32u; // frames that it learns from, at first and later on, and real frames between two
 	static constexpr uint32_t kAgain = 128u; // real frames until it's tried again, twice as many each time
 	static constexpr uint32_t kLong = 1024u; // and of a map in use that make it a good one
+	static constexpr uint32_t kTries = 3u; // times that a picture that is in use as it is gets another chance to be better
 	static constexpr uint32_t kResting = 16u; // kEvery, while the map isn't right
 	static constexpr uint32_t kSets = 16u, kViews = 3u, kPictures = 4u;
 
@@ -76,6 +77,7 @@ private:
 	uint64_t since_ = 0u; // it's matching
 	uint32_t failures_ = 0u, worse_ = 0u, told_ = 0u, missed_ = 0u, made_ = 0u;
 	uint32_t unseen_ = 0u; // times that it was learnt, but no interface was over it
+	uint32_t tries_ = 0u;  // times that it was learnt with the game's own in use
 	bool learning_ = false, matching_ = false, grown_ = false;
 	bool unasked_ = false; // once it has been in vain it's learnt aside, while something else protects the HUD, and only told if it's found
 	std::deque<std::vector<HudlessColors::Sample>> frames_;
