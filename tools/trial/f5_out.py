@@ -5,7 +5,8 @@ luma=(h/"Luma_Hlsl.h").read_text(encoding="utf-8")
 defs={}
 for f in ("Luma_Hlsl.h","CameraModel_Hlsl.h","CameraFusion_Hlsl.h"):
     t=(h/f).read_text(encoding="utf-8")
-    for m in re.finditer(r'#define (\w+)\s+((?:R"HLSL\(.*?\)HLSL"\s*(?://[^\n]*)?\\?\s*)+)',t,re.S): defs[m[1]]="".join(re.findall(r'R"HLSL\((.*?)\)HLSL"',m[2],re.S))
+    parts=re.split(r'#define (F5LOW_\w+HLSL)\b',t)
+    for k in range(1,len(parts),2): defs[parts[k]]="".join(re.findall(r'R"HLSL\((.*?)\)HLSL"',parts[k+1],re.S))
 i=src.index("kSource = "); body=src[i:src.index('} // namespace OpticalFlowHlsl',i)]
 out=""
 body=re.sub(r'(\)HLSL") //[^\n]*',r"\1",body)
