@@ -1,0 +1,26 @@
+name: Trial of another motion finder
+on: { push: { branches: ["trial/picture-flow"] }, workflow_dispatch: {} }
+permissions: { contents: read }
+jobs:
+  flow:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with: { repository: dashdogy/MFG-Unlocker, ref: e9ac94c53d5785a8c4e6d45859c49cab6e99d3e1, path: mfgu, persist-credentials: false }
+      - name: A newer WARP
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip -MaximumRetryCount 12 -RetryIntervalSec 15
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          Copy-Item "$dir\build\native\bin\x64\d3d10warp.dll" .
+      - name: Build and run
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul
+          cl /nologo /std:c++20 /O2 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DUNICODE /D_UNICODE /I mfgu\tests\scene_feed tests\picture_flow\flow.cpp third_party\optical_f5low\OpticalFlow_Dx12.cpp third_party\optical_f5low\SceneCut_Dx12.cpp /Fe:flow.exe /link d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib user32.lib || exit /b 1
+          flow.exe
