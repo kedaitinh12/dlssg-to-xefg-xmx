@@ -70,6 +70,10 @@ def run(tag, scene, option, path=0, more=(), env=None):
             of(r"around the shadow: ([\d.]+)"), of(r"scene beside the disc: ([\d.]+)"), of(r"in turn: ([\d.]+)"), of(r"most, ([\d.]+) %"),
             of(r"against .*?: (at most.*)"), of(r"time: ([\d.]+) ms"), of(r"([\d.]+) ms for each further"), f"{time.time() - began:.0f}s"]
     print("R\t" + "\t".join(row), flush=True); out.write("\t".join(row) + "\n"); out.flush()
+    if tag[0] == "y":
+        print("T\t" + option + "\t" + of(r"(time: .*)"), flush=True)
+        for log in glob.glob(r"e2e\*.log"):
+            for l in [l for l in open(log, encoding="utf-8", errors="replace") if re.search(r"dp4a|unet|network_port|part_", l, re.I)][:60]: print("L\t" + option + "\t" + l.strip()[:220], flush=True)
     for l in dict.fromkeys(re.findall(r"  menu: (.*(?:Rewritten warp|Warp colors in comp|Size of the U-Net|Faster networks for|Half-res|splat|MV edge|Path:|XMX native).*)", text)): print("M\t" + "\t".join(row[:4]) + "\t" + l.strip()[:200], flush=True)
     with open("full.txt", "a", encoding="utf-8") as f:
         f.write(f"=== {tag} | {scene} | path {path} | {option} | exit {code}\n{text}\n")
@@ -133,6 +137,10 @@ elif part[0] == "x":  # why Max Performance isn't quicker with DP4A Performance,
     half = (("u+compose", "u+splat", "u+model16", "u+half"), ("u+normal", "Max -model16", "Max -half", "Max -splat"))[int(part[1])]
     for o in half + ("Max",):
         for x in ("own", o, o, "own"): run("t " + o, "fast", x, 5, ["-frames", "3", "-time", "9"], dot)
+elif part[0] == "y":  # Max Performance took as long as nothing in one run and a fifth less in four others: from which frame on is the smaller U-Net there?
+    dot = {"XEFG_NETWORK_PORT_BACKEND": "dot"}
+    for n in range(2):
+        for x in ("own", "Max", "unet 3/4", "Max", "own"): run(f"y{n}", "fast", x, 5, ["-frames", "3", "-time", "9"], dot)
 elif part[0] == "v":  # Vulkan
     for s in (("plain", "picture") if part[1] == "0" else ("fast", "car")):
         for o in ("own", "vk compose", "vk waits", "vk splat", "Default", "Max", "Quality"): run("v", s, o, 0, ["-vulkan"])
