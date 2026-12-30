@@ -11,11 +11,13 @@ options.subgroupSize = 32
 options.disableLoopUnroll = 0
 
 [ResourceMapping]
-userDataNode[0].visibility = 32
+userDataNode[0].visibility = 128
 userDataNode[0].type = PushConst
 userDataNode[0].offsetInDwords = 0
 userDataNode[0].sizeInDwords = 12
-userDataNode[1].visibility = 32
+userDataNode[0].set = 0xFFFFFFFF
+userDataNode[0].binding = 0
+userDataNode[1].visibility = 128
 userDataNode[1].type = DescriptorTableVaPtr
 userDataNode[1].offsetInDwords = 12
 userDataNode[1].sizeInDwords = 1
