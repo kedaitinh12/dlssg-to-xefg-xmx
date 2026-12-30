@@ -35,6 +35,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -3055,7 +3056,25 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	VkInstanceCreateInfo instInfo{ VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
 	instInfo.pApplicationInfo = &appInfo;
 
-	if (createInstance(&instInfo, nullptr, &gBridge.instance) != VK_SUCCESS || !gBridge.instance)
+	VkResult made = createInstance(&instInfo, nullptr, &gBridge.instance);
+	if (made != VK_SUCCESS || !gBridge.instance)
+	{
+		// Often it's a layer that other programs put into every Vulkan instance, an overlay or a recorder. Nothing of this instance is shown, so
+		// once more without them. The loader reads this from the environment at each call
+		constexpr const wchar_t* kDisable = L"VK_LOADER_LAYERS_DISABLE";
+		std::wstring before; // whole, however long, for it is put back
+		if (const DWORD all = GetEnvironmentVariableW(kDisable, nullptr, 0))
+		{
+			before.resize(all);
+			before.resize(GetEnvironmentVariableW(kDisable, before.data(), all));
+		}
+		SetEnvironmentVariableW(kDisable, VulkanPolicy::WithoutImplicitLayers(before).c_str());
+		gBridge.instance = VK_NULL_HANDLE;
+		const VkResult first = std::exchange(made, createInstance(&instInfo, nullptr, &gBridge.instance));
+		SetEnvironmentVariableW(kDisable, before.empty() ? nullptr : before.c_str());
+		Log::Info("d3d12_vulkan_wmma \"create_instance\":{},\"without_implicit_layers\":{}", static_cast<int>(first), static_cast<int>(made));
+	}
+	if (made != VK_SUCCESS || !gBridge.instance)
 		return fail("create_instance_failed");
 
 	const auto enumPhys = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(gBridge.gipa(gBridge.instance, "vkEnumeratePhysicalDevices"));
