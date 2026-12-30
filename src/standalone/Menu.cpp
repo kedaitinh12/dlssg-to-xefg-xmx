@@ -239,10 +239,10 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	if (s.madeBy == MadeBy::Frayxel || news.standsIn)
 	{
 		int pairs = static_cast<int>(s.frayxelPairs);
-		if (ImGui::Combo("Two frames at once (lossless)", &pairs, "Never\0But not the first one\0Always\0"))
+		if (ImGui::Combo("Two frames at once", &pairs, "Never\0But not the first one\0Always\0"))
 			s.frayxelPairs = static_cast<uint32_t>(pairs);
 		Tip("Frayxel makes two frames that lie opposite each other, as a quarter of the way and three quarters, in one go. It takes the graphics card\n"
-			"less time than one after the other, and the frames are the same. The first frame is what everything waits for, and is ready a little later\n"
+			"less time than one after the other, and the picture stays the same. The first frame is what everything waits for, and is ready a little later\n"
 			"when it is made together with another one: that is only done with \"Always\", from 3x on. Without it, from 5x on.");
 	}
 	if (news.standsIn)
