@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ways: ["base c16 c6 c2", "r4 c16r4 c6r4", "c6r2 c2r1 c6r2k", "c6r2kl fuse0"]
+        ways: ["base final", "base final.8", "base final.k5"]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5

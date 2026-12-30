@@ -1210,16 +1210,20 @@ void Smooth(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 loca
     filtered=CameraFuse(int2(id.xy),filtered,centre.z,centreSupport,true,regional.xy,regional.w,regional.z,support);
 #endif
 #ifdef GUARD
-    {
-        const int2 p=int2(id.xy);
+    // The rim of a thing, or a dark one, is smoothed toward what is behind it. Where what this pixel measured by itself fits its own window much
+    // better, that is kept. Not for less than a quarter of a pixel: what stands still is exactly still.
+    [branch] if(any(abs(filtered-centre.xy)>0.25)) {
         float cur[16],w[16];
         [unroll] for(int gj=0;gj<4;++gj)
             [unroll] for(int gi=0;gi<4;++gi) {
-                const int2 offset=int2(2*gi-3,2*gj-3),q=clamp(p+offset,0,int2(size)-1)-origin;
-                cur[gj*4+gi]=gGuideLuma[q.y*24+q.x];
-                w[gj*4+gi]=LookWeight(cur[gj*4+gi],lumaCentre,float2(offset));
+                int k=gj*4+gi;
+                int2 offset=int2(2*gi-3,2*gj-3);
+                int2 q=clamp(int2(id.xy)+offset,0,hi)-origin;
+                cur[k]=gGuideLuma[q.y*24+q.x];
+                w[k]=depthMatching!=0u?SameSurface(gSurface[q.y*24+q.x],surfaceCentre):1.0;
+                if(lookWeights!=0u)w[k]*=LookWeight(cur[k],lumaCentre,float2(offset));
             }
-        if(CameraPhotoCost(p,centre.xy,w,cur)+GUARD_NOISE<GUARD*CameraPhotoCost(p,filtered,w,cur))filtered=centre.xy;
+        if(CameraPhotoCost(int2(id.xy),centre.xy,w,cur)<GUARD*CameraPhotoCost(int2(id.xy),filtered,w,cur))filtered=centre.xy;
     }
 #endif
     // Content that came into the picture this frame: its source under the camera model lies outside the last frame, so
