@@ -287,7 +287,7 @@ software renderer with a stand-in for OpenRR's dll.
 - *The game's guide for skin* (`OpenRrSkin`: 0 as the game has it, 1 nothing under 0, 2 from 0 to 1) is for noise on glass and in reflections, as in
   Resident Evil Requiem, whose guide has values under 0 there. 0 is what DLSS does, and the default. OpenNR-OptiScaler has the same as `ClampSssGuide`.
 - *Less slow flicker* (`OpenRrEven=true`, off by default) evens out path traced light that wanders over walls and floors for a few frames, before the
-  network sees it. Light that really changes comes a frame later. What shines by itself and clear reflections are left as they are. The idea is from
+  network sees it. Light that really changes comes a frame later, and so does a shadow that goes by, where the noise lets it be seen. What shines by itself and clear reflections are left as they are. The idea is from
   VIPT, the code is this mod's own.
 - Where OpenRR would have to turn from Direct3D 12 to Vulkan, it doesn't run here, and the tab says why. OpenRR's own plugin for OptiScaler
   (`openrr-amd.asi`) can do that, and Vulkan games. The two have different names in OptiScaler's list.

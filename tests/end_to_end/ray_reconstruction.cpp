@@ -716,10 +716,11 @@ void RunOpenRr(Direct3D& gpu, const CaseOpenRr& c, SeenOpenRr& seen, int32_t mod
 }
 
 // OpenRrEven (src/rr/EvenLight.h). A wall whose light is known, with noise in it that is two cells wide and another in each frame, and on its left a sign
-// that shines by itself. step: how far the wall goes to the left in a frame, in pixels. The light is three times as bright from kBrighter on
-void RunEven(Direct3D& gpu, uint32_t step, double most, Create create, Evaluate evaluate, Release release)
+// that shines by itself. step: how far the wall goes to the left in a frame, in pixels. The light is three times as bright from kBrighter on. shadow: in
+// place of that, one goes over the wall from left to right that takes 40 % of the light, 4 pixels a frame, with less noise, as under a car in the sun
+void RunEven(Direct3D& gpu, uint32_t step, double most, Create create, Evaluate evaluate, Release release, bool shadow = false)
 {
-	std::printf("OpenRR: the light evened out, %u pixels a frame\n", step);
+	std::printf("OpenRR: the light evened out, %u pixels a frame%s\n", step, shadow ? ", and a shadow goes by" : "");
 	const int before = failures;
 	constexpr int kFrames = 36, kSettled = 16, kBrighter = 30;
 	constexpr uint32_t kSign = 16u, kOutW = 144u, kOutH = 81u;
@@ -738,7 +739,9 @@ void RunEven(Direct3D& gpu, uint32_t step, double most, Create create, Evaluate 
 	const auto noise = [&](float w) { return std::exp(dice(-w, w)) * w / std::sinh(w); };
 	const auto wall = [&](uint32_t x, uint32_t frame) { return x + step * frame; }; // where on the wall a pixel is
 	const auto paint = [&](uint32_t x, uint32_t y, uint32_t frame) { return x < kSign ? 0.0f : (wall(x, frame) + y) & 1u ? 0.3f : 0.6f; };
-	const auto light = [&](uint32_t x, int frame) { return ((wall(x, uint32_t(frame)) / 32u) & 1u ? 2.0f : 1.0f) * (frame >= kBrighter ? 3.0f : 1.0f); };
+	const auto light = [&](uint32_t x, int frame) { return ((wall(x, uint32_t(frame)) / 32u) & 1u ? 2.0f : 1.0f) * (frame >= kBrighter && !shadow ? 3.0f : 1.0f); };
+	const auto front = [](int frame) { return 4 * frame; }; // where the shadow's right end is, 48 pixels before its left one
+	const auto shade = [&](uint32_t x, int frame) { return shadow && int(x) < front(frame) && int(x) >= front(frame) - 48 ? 0.6f : 1.0f; };
 	for (size_t i = 0; i < all; ++i)
 	{
 		moved[i * 2] = Half(static_cast<float>(step) / 2.0f); // and MV.Scale.X is 2
@@ -771,21 +774,21 @@ void RunEven(Direct3D& gpu, uint32_t step, double most, Create create, Evaluate 
 	Expect(made == NGX_SUCCESS && feature && out, "CreateFeature");
 	if (!feature || !out) return;
 
-	double was = 0.0, is = 0.0, late[3]{};
+	double was = 0.0, is = 0.0, late[3]{}, trail = 0.0, trails = 0.0;
 	bool sign = true, slow = true;
 	for (int attempt = 0; attempt < 3 && slow; ++attempt)
 	{
 		slow = false; // a pause between two pictures, and what was before is forgotten: once more
-		was = is = 0.0;
+		was = is = trail = trails = 0.0;
 		uint64_t last = 0u;
 		for (int frame = 0; frame < kFrames; ++frame)
 		{
 			float wide[kH / 16u + 1u][kW / 16u];
-			for (auto& row : wide) for (float& v : row) v = noise(0.5f);
+			for (auto& row : wide) for (float& v : row) v = noise(shadow ? 0.2f : 0.5f);
 			for (uint32_t y = 0; y < kH; ++y)
 				for (uint32_t x = 0; x < kW; ++x)
 				{
-					const float a = paint(x, y, uint32_t(frame)), v = x < kSign ? std::exp(dice(-3.0f, 3.0f)) : a * light(x, frame) * wide[y / 16u][x / 16u] * noise(0.7f);
+					const float a = paint(x, y, uint32_t(frame)), v = x < kSign ? std::exp(dice(-3.0f, 3.0f)) : a * light(x, frame) * shade(x, frame) * wide[y / 16u][x / 16u] * noise(shadow ? 0.3f : 0.7f);
 					const size_t i = (size_t(y) * kW + x) * 4;
 					for (size_t k = 0; k < 3; ++k) col[i + k] = Half(v), albedo[i + k] = Half(a);
 				}
@@ -817,18 +820,34 @@ void RunEven(Direct3D& gpu, uint32_t step, double most, Create create, Evaluate 
 						const double a = Real(albedo[(size_t(y) * kW + x) * 4]);
 						in += Real(col[(size_t(y) * kW + x) * 4]) / a;
 						after += Real(shown[(size_t(y) * kOutW + x) * 4]) / a;
-						right += light(x, frame);
+						right += light(x, frame) * shade(x, frame);
 					}
 					sums[0] += in;
 					sums[1] += after;
+					// What the shadow has left in the last six frames, but for the cell that it is just leaving
+					if (const int behind = front(frame) - 48 - int(cx * 8u + 8u); shadow && behind >= 4 && behind < 24)
+					{
+						trail += 1.0 - after / right;
+						trails += 1.0;
+					}
 					if (frame >= kSettled && frame < kBrighter)
 					{
 						was += (in / right - 1.0) * (in / right - 1.0);
 						is += (after / right - 1.0) * (after / right - 1.0);
 					}
 				}
-			if (frame >= kBrighter && frame < kBrighter + 3) late[frame - kBrighter] = sums[1] / sums[0];
+			if (!shadow && frame >= kBrighter && frame < kBrighter + 3) late[frame - kBrighter] = sums[1] / sums[0];
 		}
+	}
+	if (shadow)
+	{
+		trail /= (std::max)(trails, 1.0);
+		std::printf("  behind the shadow it is darker by %.1f %%\n", trail * 100.0);
+		Expect(!slow, "the pictures came too slowly three times");
+		Expect(trails > 0.0 && trail < most, "the shadow leaves a trail");
+		Expect(release(feature) == NGX_SUCCESS, "ReleaseFeature");
+		std::printf("  %s\n", failures == before ? "OK" : "FAIL");
+		return;
 	}
 	const double cells = double(kFrames - kSettled - (kFrames - kBrighter)) * (kH / 8u) * (kW / 8u - kSign / 8u - 2u);
 	std::printf("  the light is off by %.1f %% in the game's picture and by %.1f %% in the one that is given on. Three times as bright: %.2f, %.2f and %.2f of it\n",
@@ -874,6 +893,7 @@ bool OpenRr(Direct3D& gpu, bool set)
 		RunEven(gpu, 0u, 0.55, create, evaluate, release);
 		RunEven(gpu, 8u, 0.7, create, evaluate, release); // half of the cells came into the view less than 6 frames ago
 		RunEven(gpu, 3u, 0.9, create, evaluate, release); // and between two cells most of the time, where less is held
+		RunEven(gpu, 0u, 0.14, create, evaluate, release, true); // it was 0.18, by the same sums in Python, when only a quarter less light counted
 	}
 	for (int i = 0; i < 80 && seen.gone != seen.made; ++i) Sleep(100);
 	const uint32_t made = gEven ? 8u : 4u;
