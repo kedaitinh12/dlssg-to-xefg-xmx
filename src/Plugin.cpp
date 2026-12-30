@@ -1902,7 +1902,9 @@ namespace
 				}
 				const auto st12 = xefg_optical_d3d12::GetStatus();
 				std::string col12Label;
-				if (st12.columnSplatActive && st12.columnSplatColumns > 0)
+				if (col12On && Plugin::options.halfInputs.load(std::memory_order_relaxed) && Plugin::halfInputsUsable.load(std::memory_order_relaxed))
+					col12Label = "rests while Half-res MVs and depth runs"; // FrameGenerator.cpp: its splat has to be padded
+				else if (st12.columnSplatActive && st12.columnSplatColumns > 0)
 					col12Label = "on";
 				else if (st12.columnSplatLearning)
 					col12Label = "learning";
@@ -2234,7 +2236,7 @@ namespace
 			HelpFor("HalfInputs", "For games without an upscaler, or with one that renders at more than half the output's\n"
 					   "size per axis (Quality, Balanced): gives XeFG depth and motion vectors of half the output's\n"
 					   "size (~10% faster at native size). Requires padded splat on the active route;\n"
-					   "automatically stays off otherwise.");
+					   "automatically stays off otherwise. Faster motion splat (DX12) rests while this runs.");
 		}
 
 		if (Group("hud", "HUD & UI", false))
