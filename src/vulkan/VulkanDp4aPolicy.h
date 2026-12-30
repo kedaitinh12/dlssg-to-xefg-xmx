@@ -1308,6 +1308,8 @@ struct FastNetworksGateInput
 	bool envSet = false;
 	bool envValue = false;
 	bool isRdna2 = false;
+	bool isRdna3 = false;    // DX12: upstream's own kernels in waves of 64 against those in waves of 32
+	bool takesWave64 = false; // only asked with isRdna3
 	uint32_t waveSize = 0u;
 	bool hasFastPayload = false;
 	bool pipelineFailed = false;
@@ -1325,8 +1327,9 @@ inline constexpr FastNetworksGateDecision ResolveFastNetworksGate(const FastNetw
 	if (in.envSet && !in.envValue) return { false, "env_off" };
 	const bool requested = in.envSet ? in.envValue : in.iniEnabled;
 	if (!requested) return { false, "off_in_menu" };
-	if (!in.isRdna2) return { false, "not_rdna2" };
+	if (!in.isRdna2 && !in.isRdna3) return { false, "not_rdna2" };
 	if (in.waveSize != 32u) return { false, "not_wave32" };
+	if (in.isRdna3 && !in.takesWave64) return { false, "no_wave64" };
 	if (!in.hasFastPayload) return { false, "no_payload" };
 	return { true, "on" };
 }

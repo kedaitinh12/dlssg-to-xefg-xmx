@@ -1729,6 +1729,10 @@ jobs:
             $env:XEFG_FAST_NETWORKS_TEST = "2"
             Run "Faster networks, one of which writes something else" ($performance + ("-set", "FastNetworksD3D12=1", "-settle", "300", "-status", "Faster networks (DX12, RDNA 2) | off: pipeline_failed",
               "-against", "e2e\usual.bin", "-atmost", "0", "0"))
+            # Those for an RX 7000: the usual kernels in waves of 64
+            $env:XEFG_FAST_NETWORKS_TEST = "4"
+            Run "Faster networks, in waves of 64" ($performance + ("-set", "FastNetworksD3D12=1", "-settle", "300", "-status", "Faster networks (DX12, RDNA 3) | on, same image, less time on this card",
+              "-against", "e2e\usual.bin", "-atmost", "0", "0"))
             Remove-Item env:XEFG_FAST_NETWORKS_TEST, env:XEFG_NETWORK_PORT_BACKEND
           }
           Part 3 {
