@@ -1,0 +1,75 @@
+name: Trial, marks of a scope
+on:
+  push:
+    branches: [trial/marks]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: marks
+  cancel-in-progress: true
+jobs:
+  runs:
+    name: ${{ matrix.scene }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: ["992 52718080607 a", "993 52739030480 a", "992 52718080607 b", "993 52739030480 b"]
+    steps:
+      - uses: actions/checkout@v5
+      - id: which
+        shell: bash
+        run: set -- ${{ matrix.scene }}; echo "number=$1" >> $GITHUB_OUTPUT; echo "run=$2" >> $GITHUB_OUTPUT; echo "part=$3" >> $GITHUB_OUTPUT
+      - uses: actions/download-artifact@v7
+        with:
+          name: dlssg-to-xefg-${{ steps.which.outputs.number }}
+          run-id: ${{ steps.which.outputs.run }}
+          github-token: ${{ github.token }}
+          path: package
+      - name: Build the test
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force e2e\rr | Out-Null
+          $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\"
+          cmd /c "call `"$vcvars`" && $cl tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\ray_reconstruction.cpp /Fe:e2e\ray_reconstruction.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\host_route.cpp /Fe:e2e\host_route.exe d3d12.lib dxgi.lib user32.lib && $cl /LD tests\end_to_end\amd.cpp /Fe:e2e\rr\amd_fidelityfx_denoiser_dx12.dll"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
+
+      - name: WARP and XeFG
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          Copy-Item "$dir\build\native\bin\x64\d3d10warp.dll" e2e
+          $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+          Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
+          if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
+
+      - name: Runs
+        shell: pwsh
+        run: |
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll @arguments -better "1023,1023,1023,1023,1023,1023"
+            Write-Host "exit code $LASTEXITCODE"
+            $global:LASTEXITCODE = 0
+          }
+          $alone = "-set", "HudTierMode=5"
+          $byPicture = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
+          $marks = if ("${{ steps.which.outputs.part }}" -eq "a") { "-sight", "-border" } else { "-tinted", "-scope" }
+          foreach ($mark in $marks) {
+            foreach ($pan in "16,4", "40,10") {
+              if ("${{ steps.which.outputs.number }}" -eq "992") { Run "$mark $pan alone" ($alone + ($mark, "-pan", $pan, "-before", "30")) }
+              Run "$mark $pan cleaner" ($byPicture + ($mark, "-pan", $pan, "-before", "30"))
+            }
+          }
