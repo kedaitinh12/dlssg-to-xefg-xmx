@@ -1,0 +1,234 @@
+name: Trial, v23.1's sway pass against the one before
+on:
+  push:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  spv:
+    name: Vulkan's shaders
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update >/dev/null
+          sudo apt-get install -y --no-install-recommends spirv-tools glslang-tools >/dev/null
+          glslangValidator --version | head -2; spirv-opt --version | head -1
+      - run: |
+          python3 - <<'P'
+          import sys, json, pathlib, subprocess
+          sys.path.insert(0, "tools")
+          import BuildDeltaWarp as B
+          d = pathlib.Path("third_party/delta_fg")
+          m = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+          for s in B.SHARP_HUD_SHADERS:
+              if "HudSway" not in s["name"]: continue
+              data, n = B.compile_optical_spv(d, s)
+              (d / s["spv_file"]).write_bytes(data)
+              e = m["optical_shaders"][s["name"]]
+              e["spv_sha256"], e["bytes"], e["source_commit"], e["fma_no_contraction_count"] = B.sha256_hex(data), len(data), s["source_commit"], n
+              print("BUILT", s["name"], len(data), n, e["bindings"] == sorted(s["binding_remap"].values()))
+          (d / "manifest.json").write_text(json.dumps(m, indent=2) + "\n", encoding="utf-8")
+          P
+          for f in third_party/delta_fg/DeltaHudSway*.spv; do spirv-val --target-env vulkan1.3 $f && echo "valid $f"; done
+          git status --short
+          cd third_party/delta_fg; sha256sum DeltaHudSway*.spv manifest.json
+          echo "BEGIN FILES"; tar c --sort=name --owner=0 --group=0 --mtime=2026-01-01 manifest.json DeltaHudSway*.spv | xz -9e | base64 -w 120; echo "END FILES"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: sway-spv
+          path: |
+            third_party/delta_fg/manifest.json
+            third_party/delta_fg/DeltaHudSway*.spv
+
+  dx12:
+    name: Direct3D 12, part ${{ matrix.part }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/delta-fg-dxil
+      - uses: actions/download-artifact@v7
+        with:
+          name: dlssg-to-xefg-966
+          path: package
+          run-id: 52638963679
+          github-token: ${{ github.token }}
+      - name: Build the test
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force e2e | Out-Null
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\ tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
+          $ProgressPreference = "SilentlyContinue"
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          Copy-Item "$dir\build\native\bin\x64\d3d10warp.dll" e2e
+          $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+          Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
+      - name: Both, by the same frames
+        shell: pwsh
+        run: |
+          $to = "e2e\xefg_mfg_programs\delta_fg"
+          $files = "D12HudSwayCoarse.dxil", "D12HudSwayFine.dxil", "D12HudSwaySpread.dxil"
+          New-Item -ItemType Directory -Force old, new | Out-Null
+          foreach ($f in $files + "manifest.json") { Copy-Item "$to\$f" old; Copy-Item "third_party\delta_fg\$f" new }
+          foreach ($f in $files) { Write-Host "$f : $((Get-Item old\$f).Length) B, now $((Get-Item new\$f).Length) B" }
+          $script:failed = @()
+          function One([string]$which, [string[]]$arguments) {
+            Copy-Item "$which\*" $to -Force
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments | Where-Object { $_ -match "against|FAIL|ERROR|error|cleaner|status|levels" } | Select-Object -Last 8
+            $code = $LASTEXITCODE
+            Write-Host "$which : exit $code, $([int]$clock.Elapsed.TotalSeconds) s"
+            if ($code -ne 0) { Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 40 }
+            return $code
+          }
+          function Both([string]$name, [string[]]$arguments, [switch]$twice) {
+            Write-Host "=== $name"
+            One old ($arguments + ("-save", "e2e\a.bin")) | Write-Host
+            if ($twice) { One old ($arguments + ("-against", "e2e\a.bin", "-atmost", "0", "0")) | Write-Host }
+            $said = @(One new ($arguments + ("-against", "e2e\a.bin", "-atmost", "0", "0")))
+            $said | Write-Host
+            if ($said[-1] -ne 0) { $script:failed += $name }
+          }
+          $by = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
+          function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
+          Part 1 {
+            Both "As it comes" $by -twice
+            Both "Names over a scene that goes far" ($by + ("-names", "-pan", "88,14"))
+            Both "Panels slide by 8,4" ($by + ("-before", "30", "-slide", "8,4"))
+            Both "Panels slide by 24,8" ($by + ("-before", "30", "-slide", "24,8")) -twice
+          }
+          Part 2 {
+            Both "A scope" ($by + ("-scope", "-pan", "16,4", "-before", "30"))
+            Both "A scope, a fast turn" ($by + ("-scope", "-pan", "40,10", "-before", "30")) -twice
+            Both "Icons, a fast turn" ($by + ("-icons", "-pan", "40,10", "-before", "30"))
+            Both "Panels slide by 90,30" ($by + ("-before", "12", "-slide", "90,30"))
+          }
+          Part 3 {
+            Both "Names over a scene, 4x" ($by + ("-names", "-pan", "40,10", "-frames", "3")) -twice
+            Both "Names over a scene" ($by + ("-names", "-pan", "16,4"))
+            Both "Panels slide by -30,-44, 4x" ($by + ("-before", "12", "-slide", "-30,-44", "-frames", "3"))
+            Both "An odd size, panels slide and names" ($by + ("-size", "641x361", "-names", "-pan", "24,-6", "-before", "12", "-slide", "12,10"))
+          }
+          Part 4 {
+            Both "It turns, names" ($by + ("-names", "-turn", "3,-5", "-frames", "3"))
+            Both "A picture made here" ("-status", "HUD T4: Cleaner UI", "-names", "-pan", "40,10", "-before", "20")
+            Both "The interface by the frame's alpha" ("-alpha", "-set", "HudByAlpha=1", "-names", "-pan", "24,8", "-before", "20")
+            Both "Cuts, 8 bits" ($by + ("-cuts", "-bits", "8"))
+            Both "A slow slide by 3,2" ($by + ("-before", "20", "-slide", "3,2", "-names", "-pan", "60,4"))
+          }
+          if ($failed) { throw "Not the same: $($failed -join '; ')" }
+
+  vulkan:
+    name: Vulkan, part ${{ matrix.part }}
+    needs: spv
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v5
+      - id: vulkan
+        uses: ./.github/actions/vulkan-headers
+      - uses: actions/download-artifact@v7
+        with:
+          name: sway-spv
+          path: sway
+      - uses: actions/download-artifact@v7
+        with:
+          name: dlssg-to-xefg-966
+          path: package
+          run-id: 52638963679
+          github-token: ${{ github.token }}
+      - name: Build the test
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force e2e | Out-Null
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /D END_TO_END_VULKAN /I `"${{ steps.vulkan.outputs.include }}`" /Fo:e2e\ tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
+          $ProgressPreference = "SilentlyContinue"
+          $sdk = Join-Path $env:RUNNER_TEMP "vulkan-sdk.exe"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe" -OutFile $sdk
+          if ((Get-FileHash $sdk).Hash -ne "05B984F7279C82B5E4CEE9DB326ADE1F759230FA07A37F5F1F486F158F3A4102") { throw "Unexpected hash of the Vulkan SDK" }
+          $p = Start-Process -Wait -PassThru $sdk -ArgumentList "--accept-licenses --default-answer --confirm-command install"
+          if ($p.ExitCode -ne 0) { throw "The Vulkan SDK's installer: $($p.ExitCode)" }
+
+          $zip = Join-Path $env:RUNNER_TEMP "mesa.7z"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "13E1EAC06EAE95235D9FC539479E76249AAE620073DB2A9F3724C25A4D92F48C") { throw "Unexpected hash of Mesa" }
+          $mesa = Join-Path $env:RUNNER_TEMP "mesa"
+          7z x $zip "-o$mesa" "x64\*" -y | Select-Object -Last 3
+          $icd = Get-ChildItem $mesa -Recurse -Filter "lvp_icd*.json" | Select-Object -First 1
+          New-Item "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Force | Out-Null
+          New-ItemProperty "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Name $icd.FullName -Value 0 -PropertyType DWord -Force | Out-Null
+
+          $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+          Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
+          if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
+      - name: Both, by the same frames
+        shell: pwsh
+        run: |
+          $to = "e2e\xefg_mfg_programs\delta_fg"
+          $files = "DeltaHudSwayCoarse.spv", "DeltaHudSwayFine.spv", "DeltaHudSwaySpread.spv"
+          New-Item -ItemType Directory -Force old, new | Out-Null
+          $from = (Get-ChildItem sway -Recurse -Filter manifest.json | Select-Object -First 1).DirectoryName
+          foreach ($f in $files + "manifest.json") { Copy-Item "$to\$f" old; Copy-Item "$from\$f" new }
+          foreach ($f in $files) { Write-Host "$f : $((Get-Item old\$f).Length) B, now $((Get-Item new\$f).Length) B" }
+          $script:failed = @()
+          function One([string]$which, [string[]]$arguments) {
+            Copy-Item "$which\*" $to -Force
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug @arguments | Where-Object { $_ -match "against|FAIL|ERROR|error|cleaner|status|levels" } | Select-Object -Last 8
+            $code = $LASTEXITCODE
+            Write-Host "$which : exit $code, $([int]$clock.Elapsed.TotalSeconds) s"
+            if ($code -ne 0) { Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 40 }
+            return $code
+          }
+          function Both([string]$name, [string[]]$arguments, [switch]$twice) {
+            Write-Host "=== $name"
+            One old ($arguments + ("-save", "e2e\a.bin")) | Write-Host
+            if ($twice) { One old ($arguments + ("-against", "e2e\a.bin", "-atmost", "0", "0")) | Write-Host }
+            $said = @(One new ($arguments + ("-against", "e2e\a.bin", "-atmost", "0", "0")))
+            $said | Write-Host
+            if ($said[-1] -ne 0) { $script:failed += $name }
+          }
+          $by = "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-status", "Warp colors in composition (Vulkan) | on", "-hudless", "-status", "on, by the game's picture without HUD"
+          function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
+          Part 1 {
+            Both "As it comes" $by -twice
+            Both "Panels slide by 24,8" ($by + ("-before", "12", "-slide", "24,8"))
+          }
+          Part 2 {
+            Both "A scope, a fast turn" ($by + ("-scope", "-pan", "40,10", "-before", "20"))
+            Both "Names over a scene that goes far" ($by + ("-names", "-pan", "88,14"))
+          }
+          Part 3 {
+            Both "Panels slide by 90,30" ($by + ("-before", "12", "-slide", "90,30"))
+            Both "An odd size, panels slide and names" ($by + ("-size", "641x361", "-names", "-pan", "24,-6", "-before", "12", "-slide", "12,10"))
+          }
+          Part 4 {
+            Both "Names over a scene, 4x" ($by + ("-names", "-pan", "40,10", "-frames", "3"))
+            Both "Panels slide by -30,-44" ($by + ("-before", "12", "-slide", "-30,-44"))
+          }
+          if ($failed) { throw "Not the same: $($failed -join '; ')" }
