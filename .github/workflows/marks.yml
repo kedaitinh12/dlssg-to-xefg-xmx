@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: ["mine+stillA", "mine+stillB", "mine+stillC", "mine+oldstill", "nolikely+stillC", "mine2+stillC", "mine+stillC+nostays", "oldfind+oldmake"]
+        scene: ["mine+from0.25,0.1", "mine+from0.4,0.2", "mine+from0.15,0.05", "from0.25,0.1", "mine+stillB"]
     steps:
       - uses: actions/checkout@v5
       - run: python tests/variant/variant.py "${{ matrix.scene }}"

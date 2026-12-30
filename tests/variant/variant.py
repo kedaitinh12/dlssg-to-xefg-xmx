@@ -34,4 +34,7 @@ for v in sys.argv[1].split('+'):
         if v == 'stillB': sub(B, ('still = max(BARE_LINEAR(0.04f, 0.02f, off), BARE_LINEAR(0.75f, 0.45f, off / (most(abs(scene - hereA)) + 0.004f)));', 'still = BARE_LINEAR(0.04f, 0.02f, off);'))
         if v == 'stillC': sub(B, ('            float still = 1.0f;\n            if (sure)\n', '            float still;\n'),
             ('still = max(BARE_LINEAR(0.04f, 0.02f, off), BARE', 'still = max(sure ? BARE_LINEAR(0.04f, 0.02f, off) : %s, BARE' % by))
+    elif v.startswith('from'):
+        hi, lo = v[4:].split(',')
+        sub(B, ('BARE_LINEAR(0.75f, 0.45f, off / (', 'BARE_LINEAR(%sf, %sf, off / (' % (hi, lo)))
     else: sys.exit(v)
