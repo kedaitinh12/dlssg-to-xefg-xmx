@@ -2723,6 +2723,14 @@ namespace
 					}
 					HelpMarker("In a quick turn a frame would have to be turned further than there is picture for. More follows the hand closer then, and shows more of\n"
 							   "the edge that the turn goes to stretched, as the game hasn't drawn that yet. 7 is the usual one. Slow turns are the same with every one.");
+					if (bool memory = Plugin::options.hostWarpMemory.load(std::memory_order_relaxed); api->Checkbox("Remember what was at the edges (experimental)", &memory))
+					{
+						Plugin::options.hostWarpMemory.store(memory, std::memory_order_relaxed);
+						api->SetBool(self, "HostWarpMemory", memory);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Frame Warp, what was at the edges");
+					}
+					HelpMarker("When the view turns back, the edge of a frame is filled with what the game showed there in the last second, where it would be stretched\n"
+							   "otherwise. It takes 32 MB of video memory.");
 					const int limit = Plugin::options.hostWarpNear.load(std::memory_order_relaxed);
 					int32_t at = static_cast<int32_t>(std::lower_bound(kLimits.begin(), kLimits.end() - 1, limit) - kLimits.begin());
 					if (api->Combo("What is nearer than this stays still", &at, kItems.data(), static_cast<int32_t>(kItems.size()), nullptr))
@@ -3252,7 +3260,7 @@ namespace
 				"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 				"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 				"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+				"CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 			};
 			for (const char* key : kAllKeys)
 				api->ResetValue(self, key);
@@ -3293,6 +3301,7 @@ namespace
 			Plugin::options.hostFrameWarp = false;
 			Plugin::options.hostWarpMost = xemfg_warp::kUsualTurn;
 			Plugin::options.hostWarpNear = 0;
+			Plugin::options.hostWarpMemory = false;
 			Plugin::options.hostPacingYields = false;
 			Plugin::options.hostSteadyFrameTime = false;
 			Plugin::options.nvDlss = false;
@@ -4164,6 +4173,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.hostFrameWarp = getBoolSetting("HostFrameWarp", false);
 	Plugin::options.hostWarpMost = xemfg_warp::ClampedTurn(getIntSetting("HostWarpMost", xemfg_warp::kUsualTurn));
 	Plugin::options.hostWarpNear = xemfg_warp::ClampedNear(getIntSetting("HostWarpNear", 0));
+	Plugin::options.hostWarpMemory = getBoolSetting("HostWarpMemory", false);
 	Plugin::options.hostPacingYields = getBoolSetting("HostPacingYields", false);
 	Plugin::options.hostSteadyFrameTime = getBoolSetting("HostSteadyFrameTime", false);
 	Plugin::options.nvDlss = getBoolSetting("NvDlss", false);

@@ -7,6 +7,7 @@
 #include "warp/WarpPolicy.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -1143,6 +1144,108 @@ int main(int argc, char**)
 		CHECK(PlanesOf(0.0, 1000.0).begin == 0.0 && PlanesOf(1000.0, 0.1).begin == 0.1 && PlanesOf(3.4028234663852886e38, 0.1).begin == 0.1 && PlanesOf(0.1, 0.1).begin == 0.0);
 		CHECK(NearerThan(1.0, Planes{}, true).scale == 0.0f);
 		CHECK(ClampedNear(-5) == 0 && ClampedNear(75) == 75 && ClampedNear(1000000) == kNearLimits.back() && std::is_sorted(kNearLimits.begin(), kNearLimits.end()));
+	}
+
+	// What was seen before: directions in a square, and what of them a frame's edges can have
+	{
+		constexpr double kPi = 3.14159265358979323846;
+		const double focal = Focal(1080, 1.03);
+		double worst = 0.0;
+		for (const double right : { -0.6, 0.02, 0.4 })
+			for (const double down : { -0.3, 0.0, 0.2 })
+				for (const double over : { 0.0, 0.1 })
+					for (const Place p : { Place{ -900.0, 500.0 }, { 0.0, 0.0 }, { 700.0, -300.0 } })
+					{
+						const Turn t{ right, down, true, over };
+						const Place is = Turned(p, t, focal);
+						const auto v = Rotation(t).Of({ p.x, p.y, focal }), back = Inverse(Rotation(t)).Of(v);
+						worst = (std::max)({ worst, std::fabs(v[0] / v[2] * focal - is.x), std::fabs(v[1] / v[2] * focal - is.y), std::fabs(back[0] - p.x), std::fabs(back[1] - p.y) });
+					}
+		CHECK(worst < 1e-6);
+		worst = 0.0;
+		for (double x = 0.003; x < 1.0; x += 0.031)
+			for (double y = 0.007; y < 1.0; y += 0.029)
+			{
+				const Place is = SeenBefore::Square(SeenBefore::Direction({ x, y }));
+				worst = (std::max)({ worst, std::fabs(is.x - x), std::fabs(is.y - y) });
+			}
+		CHECK(worst < 1e-9);
+
+		// A view that goes to the right by 2 degrees a picture and comes back. 60 pictures a second
+		SeenBefore seen;
+		const double step = 2.0 * kPi / 180.0, width = 1920.0, height = 1080.0;
+		const auto of = [&](uint64_t pair, double lead) { return seen.Of(pair, Turn{ lead, 0.0, true }, width, height, focal, {}); };
+		CHECK(of(0u, 0.0).to == 0);
+		uint64_t pair = 0u;
+		const auto next = [&](double right, bool follows = true, bool known = true) {
+			++pair;
+			seen.Next(pair, follows, Turn{ right, 0.0, known }, static_cast<int64_t>(pair), 60);
+			CHECK(seen.Wants(pair) && !seen.Wants(pair - 1u));
+			seen.Took();
+			CHECK(!seen.Wants(pair) && !seen.Empties());
+		};
+		CHECK(seen.Empties());
+		for (int i = 0; i < 20; ++i)
+			next(step);
+		// All that it has is to the left: 38 degrees
+		const auto last = of(pair, 0.0);
+		CHECK(last.to != 0 && last.to - last.from == 19 && last.beyond.right == 0.0 && last.beyond.top == 0.0 && last.beyond.bottom == 0.0);
+		CHECK(last.beyond.left > width); // the first picture's edge is 81 degrees away
+		// A frame whose view is ahead of the newest picture lacks what is on its right, and has more on its left
+		CHECK(of(pair, 0.1).beyond.right == 0.0 && of(pair, -0.1).beyond.left > 300.0 && of(pair, -0.1).beyond.right > 80.0);
+		for (int i = 0; i < 5; ++i)
+			next(-step);
+		const auto back = of(pair, 0.0);
+		const double wanted = Turned({ width * 0.5, 0.0 }, step * 5.0, 0.0, focal).x - width * 0.5;
+		CHECK(std::fabs(back.beyond.right - wanted) < 60.0 && back.beyond.right > 200.0 && back.beyond.left > 500.0);
+		// Its directions are those of the first picture's square, whichever way it went there
+		const auto ahead = back.view.Of({ 0.0, 0.0, 1.0 });
+		CHECK(std::fabs(std::atan2(ahead[0], ahead[2]) - step * 14.0) < 1e-9);
+		// The tiles have everything that the picture falls into, and not much more
+		const auto tiles = seen.Tiles(width, height, focal);
+		bool all = true;
+		for (double x = -959.0; x < 960.0; x += 14.0)
+			for (double y = -539.0; y < 540.0; y += 14.0)
+			{
+				const Place p = SeenBefore::Square(seen.View().Of({ x, y, focal }));
+				all = all && (tiles[static_cast<size_t>(p.y * SeenBefore::kTiles)] >> static_cast<uint32_t>(p.x * SeenBefore::kTiles) & 1u) != 0u;
+			}
+		int many = 0;
+		for (const uint32_t row : tiles)
+			many += std::popcount(row);
+		CHECK(all && many < 80); // of 256
+		// After a second it's forgotten, and so it is at a cut, or when nobody knows how the view turned
+		for (int i = 0; i < 61; ++i)
+			next(0.0);
+		CHECK(of(pair, 0.0).beyond.left == 0.0 && of(pair, 0.0).beyond.right == 0.0 && of(pair, 0.0).to - of(pair, 0.0).from == 60);
+		for (int kind = 0; kind < 2; ++kind)
+		{
+			next(step), next(step);
+			CHECK(of(pair, 0.0).beyond.left > 60.0);
+			next(step, kind != 0, kind != 1);
+			CHECK(of(pair, 0.0).beyond.left == 0.0 && of(pair, 0.0).from == of(pair, 0.0).to && of(pair - 1u, 0.0).to == 0 && of(pair + 1u, 0.0).to == 0);
+		}
+		// A view that looked up is higher than what is to a level one's side
+		for (int i = 0; i < 20; ++i)
+			next(step);
+		++pair;
+		seen.Next(pair, true, Turn{ 0.0, 0.5, true }, static_cast<int64_t>(pair), 60);
+		seen.Took();
+		CHECK(of(pair, 0.0).beyond.left == 0.0);
+		// The stamps go round, the square is emptied then, and none is ever 0
+		bool good = true;
+		int emptied = 0;
+		for (int i = 0; i < 9000; ++i)
+		{
+			++pair;
+			seen.Next(pair, true, Turn{ 0.0, 0.0, true }, static_cast<int64_t>(pair), 60);
+			emptied += seen.Empties();
+			good = good && seen.Stamp() != 0 && std::abs(seen.Stamp()) <= SeenBefore::kStamps && static_cast<float>(seen.Stamp()) == std::round(static_cast<float>(seen.Stamp()));
+			seen.Took();
+			const auto h = of(pair, 0.0);
+			good = good && h.to == seen.Stamp() && h.from <= h.to && h.to - h.from <= 61;
+		}
+		CHECK(good && emptied == 2);
 	}
 
 	std::printf("warp_test: %d checks, %d failed\n", gChecks, gFailed);

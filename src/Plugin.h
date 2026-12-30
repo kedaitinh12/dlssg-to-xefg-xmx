@@ -185,6 +185,7 @@ namespace Plugin
 		std::atomic_bool hostFrameWarp = false;
 		std::atomic_int hostWarpMost = 7; // HostWarpMost, degrees: kUsualTurn in src/warp/WarpPolicy.h
 		std::atomic_int hostWarpNear = 0; // HostWarpNear, kNearLimits in src/warp/WarpPolicy.h
+		std::atomic_bool hostWarpMemory = false; // HostWarpMemory: SeenBefore there
 		// NVIDIA's DLSS in the game (src/ngx/nv_dlss.h): a newer dll beside this one, and the presets. 0: the game's
 		std::atomic_bool nvDlss = false, nvDlssDlls = true;
 		std::atomic_int32_t nvDlssPreset = 0, nvDlssdPreset = 0;
