@@ -11707,6 +11707,8 @@ int main()
 			// And a word, three colors and six numbers for each tile (meanAt and throughAt there), the stamps of what is interface for sure,
 			// and for each tile what the game draws in both of its pictures, with two counts of them (drawnAt and drawnCountAt)
 			CHECK(DeltaHudListsBytes(2560u, 1440u) == DeltaHudCountsAt(2560u, 1440u) + (13u + 2u + 160u * 90u * 93u + 40u * 23u + 11u) * 4u);
+			// Of the pictures that are made here, up to those counts: 4.5 MB less at 1440p
+			CHECK(DeltaHudListsBytes(2560u, 1440u, false) == DeltaHudCountsAt(2560u, 1440u) + (13u + 2u + 160u * 90u * 10u + 40u * 23u + 6u) * 4u);
 			uint32_t bare = 0u, made = 0u, instead = 0u;
 			for (uint32_t i = 0u; i < kSharpHudShaders; ++i)
 			{

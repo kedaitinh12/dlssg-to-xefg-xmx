@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of xefg-FakeMichau-tuned-by-Valarck (v24 beta 2, commit 6bb4edb: src/shaders/tuned/TunedHudDrawn.comp, GPL-3.0) to HLSL cs_6_4.
+// Port of xefg-FakeMichau-tuned-by-Valarck (v24, commit a98f93a: src/shaders/tuned/TunedHudDrawn.comp, GPL-3.0) to HLSL cs_6_4.
 // D3D12 cs_6_4 -> D12HudDrawn.dxil (layout: hud_warp).
 //
 // "Cleaner UI" where the game gives a picture without the interface: what it draws in that one too, over the scene, as the lines of a scope.
@@ -114,12 +114,12 @@ uint squares16(uint have)
 // after that it takes less to be sure, if there were enough of them. How long ago that was, in pairs
 uint allAgo()
 {
-    return flowLast.w - listed(drawnNewAt(2u));
+    return listed(drawnNewAt(2u)); // DeltaHudBare.hlsl counts it
 }
 
 bool quickly(uint ago)
 {
-    return ago - 1u < 3u && (ago > 1u || listed(drawnNewAt(1u - bare.x / 2u)) * 200u >= tilesInAll());
+    return ago - 1u < 3u;
 }
 
 // Where what is in a pixel was in the frame before, from there
@@ -286,10 +286,10 @@ void find(int2 tile, uint2 local, uint index)
             InterlockedOr(kept, 1u << square);
         if ((both | said) != 0u)
             InterlockedAdd(votes, countbits(both) | (countbits(said) << 16u));
-        if (each && ((had >> (2u * square)) & 3u) != 3u)
+        if (each && said != 15u && ((had >> (2u * square)) & 3u) != 3u) // without the pixels that the game says are interface
         {
-            InterlockedAdd(sum, uint(max(dot(changes, float4(255.0f, 255.0f, 255.0f, 255.0f)), 0.0f)));
-            InterlockedAdd(count, 4u);
+            InterlockedAdd(sum, uint(dot(max(changes, 0.0f), float4(255.0f, 255.0f, 255.0f, 255.0f))));
+            InterlockedAdd(count, 4u - countbits(said));
         }
         InterlockedAdd(has[square], stays | (gone << 5u) | ((said != 0u ? 0u : 1u) << 10u) | (fits << 15u) | (misses << 20u) | (sures << 25u));
     }
@@ -433,11 +433,13 @@ void find(int2 tile, uint2 local, uint index)
             }
         }
     }
+    uint seenAny = 0u; // of the squares of which any pixel was looked at
     uint fits = 0u;
     uint misses = 0u;
     {
         [unroll] for (uint i = 0u; i < 16u; ++i)
         {
+            seenAny |= (has[i] >> 10u) & 31u;
             fits += (has[i] >> 15u) & 31u;
             misses += (has[i] >> 20u) & 31u;
         }
@@ -598,13 +600,13 @@ void find(int2 tile, uint2 local, uint index)
         {
             if (without)
                 addCount(lists, drawnClearAt(turn), 1u);
-            if (without || !aside)
-                addCount(lists, drawnCountAt(turn), 1u); // a tile that isn't looked at has none
         }
         // Once there are many without a doubt, as a scope's, fainter ones are its too. Before that they may be the scene's
         const bool many = listed(drawnClearAt(1u - turn)) * 300u >= tilesInAll();
         if (!without && !(many && may && lerp(thin - 0.15f, past, wide) >= slack))
             sure -= sure & (sure >> 1u) & 0x55555555u;
+        if (isDrawn(sure))
+            addCount(lists, drawnCountAt(turn), 1u); // a tile that isn't looked at has none
     }
     uint pairs = hadPairs;
     [branch] if (had == 0u && sure != 0u) // it's kept while it isn't sure for a few pairs
@@ -613,7 +615,7 @@ void find(int2 tile, uint2 local, uint index)
             lists.Store((pairsAt(tile) + i) * 4u, 0u);
         pairs &= HasRows;
     }
-    else if (each)
+    else if (each && seenAny != 0u)
         pairs = min((pairs & 255u) + 1u, 255u) | (pairs & ~255u);
     // It goes little by little where there's none anymore
     const uint held = (pairs / EdgeOne) & 7u;
@@ -653,14 +655,7 @@ void main(uint3 gid : SV_GroupID, uint3 local : SV_GroupThreadID, uint index : S
     {
         const int2 tile = first + int2(0, index);
         const uint turn = bare.x / 2u;
-        const uint ago = allAgo();
-        const bool all_ = listed(drawnNewAt(1u - turn)) * 1200u >= tilesInAll() && listed(drawnCountAt(1u - turn)) * 300u < tilesInAll() &&
-            (ago > 16u || ago == 0u);
-        if (all_)
-            lists.Store(drawnNewAt(2u) * 4u, flowLast.w);
-        else if (ago == 1u && !quickly(ago))
-            lists.Store(drawnNewAt(2u) * 4u, flowLast.w - 5u);
-        bool some = all_ || (flowLast.w + uint(tile.x) * 3u + uint(tile.y) * 5u) % Turns == 0u;
+        bool some = allAgo() == 0u || (flowLast.w + uint(tile.x) * 3u + uint(tile.y) * 5u) % Turns == 0u;
         [unroll] for (int i = 0; i < 9; ++i)
             some = some || lists.Load(drawnAt(tile + int2(i % 3, i / 3) - 1) * 4u) != 0u;
         some = some && tile.y <= last.y;
@@ -671,7 +666,8 @@ void main(uint3 gid : SV_GroupID, uint3 local : SV_GroupThreadID, uint index : S
             some = false;
             addCount(lists, drawnCountAt(turn), 1u);
             const uint n = listed(pairsAt(tile));
-            if (((n / ClearOne) & 127u) * 20u >= ((n / SomeOne) & 127u) * 9u)
+            const uint inAll = (n / SomeOne) & 127u;
+            if (inAll != 0u && ((n / ClearOne) & 127u) * 20u >= inAll * 9u)
                 addCount(lists, drawnClearAt(turn), 1u);
         }
         looks[index] = some ? 1u : 0u;

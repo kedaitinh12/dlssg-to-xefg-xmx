@@ -57,8 +57,8 @@ uint squares16(uint have)
 
 // A lot of new ones at once is a scope that opens: all the tiles are looked at in the next pair, not only the ones by turns, and in the three
 // after that it takes less to be sure, if there were enough of them
-#define AllAgo (pc.flowLast.w - lists[drawnNewAt(2u)])
-#define Quickly (AllAgo - 1u < 3u && (AllAgo > 1u || lists[drawnNewAt(1u - BarePair / 2u)] * 200u >= tilesOf().x * tilesOf().y))
+#define AllAgo lists[drawnNewAt(2u)] // DeltaHudBare.comp counts it
+#define Quickly (AllAgo - 1u < 3u)
 
 // Where what is in a pixel was in the frame before, from there
 vec2 motionAt(vec2 pixel)
@@ -154,7 +154,7 @@ void find(ivec2 tile)
         if (told4 != 0u) atomicOr(over, 1u << square);
         if (both4 != 0u) atomicOr(kept, 1u << square);
         if (both4 + told4 != 0u) atomicAdd(votes, uint(bitCount(both4)) | uint(bitCount(told4)) << 16u);
-        if (each && (lists[drawnAt(tile)] >> (2u * square) & 3u) != 3u) { atomicAdd(sum, uint(dot(stills[gl_LocalInvocationIndex], vec4(255.0)))); atomicAdd(count, 4u); }
+        if (each && told4 != 15u && (lists[drawnAt(tile)] >> (2u * square) & 3u) != 3u) { atomicAdd(sum, uint(dot(max(stills[gl_LocalInvocationIndex], 0.0), vec4(255.0)))); atomicAdd(count, 4u - uint(bitCount(told4))); }
         atomicAdd(has[square], stays | goes << 5u | (told4 != 0u ? 0u : 1u) << 10u | fits << 15u | misses << 20u | sures << 25u);
     }
     barrier();
@@ -245,8 +245,8 @@ void find(ivec2 tile)
         q |= (q & 0x7777u) << 1u | (q & 0xEEEEu) >> 1u;
         next |= i == 4 ? q | q << 4u | q >> 4u : i == 3 ? (q & 0x8888u) >> 3u : i == 5 ? (q & 0x1111u) << 3u : i == 1 ? q >> 12u : i == 7 ? q << 12u : 0u;
     }
-    uint fits = 0u, misses = 0u;
-    for (uint i = 0u; i < 16u; i++) { fits += has[i] >> 15u & 31u; misses += has[i] >> 20u & 31u; }
+    uint fits = 0u, misses = 0u, looked_ = 0u;
+    for (uint i = 0u; i < 16u; i++) { looked_ |= has[i] >> 10u & 31u; fits += has[i] >> 15u & 31u; misses += has[i] >> 20u & 31u; }
     const bool told = fits >= misses; // where the scene doesn't go as the motion says, as in leaves or smoke, anything may look so by chance
     // Next to interface that the game does tell, it's the faintest of it, as a shadow, which differs too little
     // Of what differs, a third has to be in both, as its rim may not be: under an icon some of the scene may look as if it stayed, by chance
@@ -338,11 +338,11 @@ void find(ivec2 tile)
         if (isDrawn(sure))
         {
             if (without) atomicAdd(lists[drawnClearAt(turn)], 1u);
-            if (without || !aside) atomicAdd(lists[drawnCountAt(turn)], 1u); // a tile that isn't looked at has none
         }
         // Once there are many without a doubt, as a scope's, fainter ones are its too. Before that they may be the scene's
         const bool many = lists[drawnClearAt(1u - turn)] * 300u >= tilesOf().x * tilesOf().y;
         if (!without && !(many && may && mix(line - 0.15, past, wide) >= slack)) sure -= sure & sure >> 1u & 0x55555555u;
+        if (isDrawn(sure)) atomicAdd(lists[drawnCountAt(turn)], 1u); // a tile that isn't looked at has none
     }
     uint pairs = lists[pairsAt(tile)];
     [[branch]] if (was == 0u && sure != 0u) // it's kept while it isn't sure for a few pairs
@@ -350,7 +350,7 @@ void find(ivec2 tile)
         for (uint i = 0u; i < 65u; i++) lists[pairsAt(tile) + i] = 0u;
         pairs &= Rows_;
     }
-    else if (each) pairs = min((pairs & 255u) + 1u, 255u) | pairs & ~255u;
+    else if (each && looked_ != 0u) pairs = min((pairs & 255u) + 1u, 255u) | pairs & ~255u;
     // It goes little by little where there's none anymore
     const uint held = pairs / Edge_ & 7u;
     pairs = pairs & 511u | (clearOnes & 1023u) / 4u * Some_ | (clearOnes >> 10u & 1023u) / 4u * Clear_ | min((clearOnes >> 20u) / 4u, 63u) << 26u | (edge ? min(held + 2u, 7u) : there != 0u ? held - min(held, 1u) : held) * Edge_;
@@ -375,10 +375,7 @@ void main()
     if (gl_LocalInvocationIndex < Rows)
     {
         const ivec2 tile = first + ivec2(0, gl_LocalInvocationIndex);
-        const bool all_ = lists[drawnNewAt(1u - BarePair / 2u)] * 1200u >= tilesOf().x * tilesOf().y && lists[drawnCountAt(1u - BarePair / 2u)] * 300u < tilesOf().x * tilesOf().y && (AllAgo > 16u || AllAgo == 0u);
-        if (all_) lists[drawnNewAt(2u)] = pc.flowLast.w;
-        else if (AllAgo == 1u && !Quickly) lists[drawnNewAt(2u)] = pc.flowLast.w - 5u;
-        bool some = all_ || (pc.flowLast.w + uint(tile.x) * 3u + uint(tile.y) * 5u) % Turns == 0u;
+        bool some = AllAgo == 0u || (pc.flowLast.w + uint(tile.x) * 3u + uint(tile.y) * 5u) % Turns == 0u;
         [[unroll]] for (int i = 0; i < 9; i++) some = some || lists[drawnAt(clamp(tile + ivec2(i % 3, i / 3) - 1, ivec2(0), last))] != 0u;
         // What was looked at for long goes on with half as many pairs, unless it may be gone from the screen
         const uint turn = BarePair / 2u;
@@ -386,8 +383,8 @@ void main()
             && lists[drawnStaysAt(1u - turn)] * 10u >= lists[drawnSeenAt(1u - turn)] * 7u)
         {
             some = false; atomicAdd(lists[drawnCountAt(turn)], 1u);
-            const uint n = lists[pairsAt(tile)];
-            if ((n / Clear_ & 127u) * 20u >= (n / Some_ & 127u) * 9u) atomicAdd(lists[drawnClearAt(turn)], 1u);
+            const uint n = lists[pairsAt(tile)], all = n / Some_ & 127u;
+            if (all != 0u && (n / Clear_ & 127u) * 20u >= all * 9u) atomicAdd(lists[drawnClearAt(turn)], 1u);
         }
         looks[gl_LocalInvocationIndex] = some && tile.y <= last.y;
     }

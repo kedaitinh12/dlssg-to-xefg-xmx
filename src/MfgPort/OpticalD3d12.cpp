@@ -1063,7 +1063,7 @@ namespace
 			ComPtr<ID3D12Resource> made[6], lists;
 			const uint64_t bytes[3] = { OpticalD3d12Policy::HudPictureBytes(outW, outH), OpticalD3d12Policy::HudWaysBytes(tx, ty),
 				OpticalD3d12Policy::HudSmallBytes(tx, ty) };
-			bool all = MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudListsBytes(tx, ty), lists);
+			bool all = MakeDefaultUavBuffer(device, OpticalD3d12Policy::HudListsBytes(tx, ty, false), lists);
 			for (int i = 0; all && i < 6; ++i)
 				all = MakeDefaultUavBuffer(device, bytes[i / 2], made[i]);
 			if (all)

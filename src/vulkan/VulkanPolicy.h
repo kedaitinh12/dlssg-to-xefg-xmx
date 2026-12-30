@@ -5804,10 +5804,11 @@ namespace VulkanPolicy
 	// After them, what DeltaHudBare.comp counts about the game's picture without interface (OpticalD3d12Policy::HudBareWatch). And what only the
 	// GPU reads: a word, nine for each tile, another one, and one for each square of 4 x 4 tiles, and then one more for each tile and six counts,
 	// and of what the game draws in both pictures two for each tile, 65 for each, 16 for each and five (build80/DeltaHudLists.glsl)
+	// drawn: with those of what the game draws in both, which only DeltaHudDrawn writes. It doesn't run on the pictures that are made here
 	inline constexpr uint32_t kHudBareCounts = 13u;
-	inline constexpr uint64_t DeltaHudBareBytes(uint32_t tilesX, uint32_t tilesY) noexcept
+	inline constexpr uint64_t DeltaHudBareBytes(uint32_t tilesX, uint32_t tilesY, bool drawn = true) noexcept
 	{
-		return (kHudBareCounts + 2u + uint64_t(tilesX) * tilesY * 93u + uint64_t((tilesX + 3u) / 4u) * ((tilesY + 3u) / 4u) + 11u) * 4u;
+		return (kHudBareCounts + 2u + uint64_t(tilesX) * tilesY * (drawn ? 93u : 10u) + uint64_t((tilesX + 3u) / 4u) * ((tilesY + 3u) / 4u) + (drawn ? 11u : 6u)) * 4u;
 	}
 
 	inline constexpr uint64_t DeltaHudCountsAt(uint32_t width, uint32_t height) noexcept
@@ -5816,9 +5817,9 @@ namespace VulkanPolicy
 		return kHudLists * sizeof(kHudListStart) + (x * y * (kHudLists + 1u) + x * 2u) * 4u;
 	}
 
-	inline constexpr uint64_t DeltaHudListsBytes(uint32_t width, uint32_t height) noexcept
+	inline constexpr uint64_t DeltaHudListsBytes(uint32_t width, uint32_t height, bool drawn = true) noexcept
 	{
-		return DeltaHudCountsAt(width, height) + DeltaHudBareBytes(DeltaHudGroups(width, 16u), DeltaHudGroups(height, 16u));
+		return DeltaHudCountsAt(width, height) + DeltaHudBareBytes(DeltaHudGroups(width, 16u), DeltaHudGroups(height, 16u), drawn);
 	}
 
 	struct OpticalGateInputs
