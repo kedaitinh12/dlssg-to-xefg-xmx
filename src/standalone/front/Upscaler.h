@@ -86,7 +86,9 @@ public:
 std::unique_ptr<SrBackend> MakeDittoSr(ID3D12Device* device, const OptiUpscale& first, std::string& why);
 std::unique_ptr<SrBackend> MakeXess(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, std::string& why);
 // folder: or the upscaler's dll itself. sizesChange: the game draws more or fewer pixels from one picture to the next
-std::unique_ptr<SrBackend> MakeFsr(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, bool sizesChange, std::string& why);
+// shaders: 0: the dlls in the folder, 1: the upscaler in its folder exact, 2: in lossy (FSR 4 for older Radeons, docs/STANDALONE.md)
+inline constexpr uint32_t kFsrShaders = 3u;
+std::unique_ptr<SrBackend> MakeFsr(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, bool sizesChange, std::string& why, uint32_t shaders = 0u);
 // preset: of the network, as NVIDIA counts them (A is 1). 0: its own choice
 std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, uint32_t preset, std::string& why);
 
@@ -164,15 +166,16 @@ private:
 class Upscaler
 {
 public:
-	void Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t dlssPreset = 0u, uint32_t sharpness = 0u, SrExtras extras = {}) noexcept;
+	// kind: which of DLSS's networks, or which of FSR's shaders
+	void Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t kind = 0u, uint32_t sharpness = 0u, SrExtras extras = {}) noexcept;
 	void Close() noexcept; // the graphics card is through with it
-	void Select(Sr wanted, uint32_t dlssPreset, uint32_t sharpness, SrExtras extras = {}) noexcept // sharpness: 0 to 100
+	void Select(Sr wanted, uint32_t kind, uint32_t sharpness, SrExtras extras = {}) noexcept // sharpness: 0 to 100
 	{
 		trails.store(extras.trails, std::memory_order_relaxed);
 		steady.store(extras.steady, std::memory_order_relaxed);
 		light.store(extras.light.Pack(), std::memory_order_relaxed);
 		sharp.store(sharpness, std::memory_order_relaxed);
-		preset.store(dlssPreset, std::memory_order_relaxed);
+		preset.store(kind, std::memory_order_relaxed);
 		asked.store(static_cast<uint32_t>(wanted), std::memory_order_relaxed);
 	}
 	static bool Running() noexcept { return running; } // on this thread, so it isn't the game that calls an upscaler

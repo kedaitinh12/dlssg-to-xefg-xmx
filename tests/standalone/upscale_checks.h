@@ -119,6 +119,7 @@ struct Which
 	uint32_t sharpness = 0u;
 	DWORD pause = 0u; // ms before the last frame
 	xemfg_standalone::SrExtras extras{};
+	uint32_t kind = 0u; // of FSR's shaders
 };
 
 // frames of the scene, which moves by `speed` of the output's pixels a frame. sign: of the jitter that the upscaler is told. changing: every
@@ -141,7 +142,7 @@ Result Upscaled(Bench& bench, UINT fullW, UINT fullH, UINT ow, UINT oh, int fram
 	const UINT full = rh;
 	const int before = xemfg_standalone::gMade;
 	xemfg_standalone::Upscaler upscaler;
-	upscaler.Open(bench.device.Get(), which.folder, which.sr, 0u, which.sharpness, which.extras);
+	upscaler.Open(bench.device.Get(), which.folder, which.sr, which.kind, which.sharpness, which.extras);
 
 	const auto halton = [](int i, int base) {
 		double f = 1.0, r = 0.0;
@@ -765,6 +766,27 @@ void ThirdForXess(Bench& bench, const Which& which)
 	}
 }
 
+// FSR 4 for older Radeons, from the folders of its archive, while AMD's loader has another upscaler already
+void FsrFolders(Bench& bench, const std::wstring& folder)
+{
+	using namespace xemfg_standalone;
+	std::string names[2];
+	for (const uint32_t kind : { 1u, 2u })
+	{
+		Which which{ Sr::Fsr, folder };
+		which.kind = kind;
+		const Result r = Upscaled(bench, 192u, 108u, 384u, 216u, 40, 0.0, 1.0, which);
+		names[kind - 1u] = r.name;
+		Check(kind == 1u ? "FSR 4 from the folder exact" : "FSR 4 from the folder lossy", r.ran && r.name.rfind("FSR", 0) == 0 && r.upscaled > r.plain + 3.0,
+			r.name + ", " + Say(r) + (r.name.rfind("FSR", 0) == 0 ? "" : ", " + gInstead));
+	}
+	Check("FSR 4: the two folders have different ones", names[0] != names[1], names[0] + " and " + names[1]);
+	Which none{ Sr::Fsr, folder + L"none\\" };
+	none.kind = 1u;
+	const Result r = Upscaled(bench, 192u, 108u, 384u, 216u, 8, 0.0, 1.0, none);
+	Check("FSR 4: without its folder DittoSR does it, and why is said", r.ran && r.name.rfind("DittoSR", 0) == 0 && gInstead.find("XeMFG-SR\\exact") != std::string::npos, r.name + ", " + gInstead);
+}
+
 // XeSS or FSR, by the dlls in that folder
 void Other(const std::string& name, const wchar_t* folder, xemfg_standalone::Sr sr)
 {
@@ -803,6 +825,8 @@ void Other(const std::string& name, const wchar_t* folder, xemfg_standalone::Sr 
 		Say(changing) + ", made " + std::to_string(changing.made) + " times");
 	if (xess)
 		ThirdForXess(bench, which);
+	if (std::wcscmp(folder, L"fsr4shaders") == 0)
+		FsrFolders(bench, which.folder);
 	Messages(bench);
 }
 } // namespace upscale_checks

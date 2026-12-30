@@ -213,12 +213,16 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     `SrSharpness`, and hasn't been tried on a card yet.
   - FSR: `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK 2, or `amd_fidelityfx_dx12.dll` of
     SDK 1, in the same folder. That upscaler has FSR 4 for the RX 9000 and FSR 3.1 for the others.
-  - FSR 4 on an RX 6000 or RX 7000: `amd_fidelityfx_upscaler_dx12.dll` from the folder `exact` of
-    [fsr4-shader-performance-overrides](https://github.com/zgauthier2000/fsr4-shader-performance-overrides) (the archive for your graphics card) in place of
-    AMD's, with AMD's `amd_fidelityfx_loader_dx12.dll` beside it. It makes AMD's own picture of FSR 4.1.2 with quicker shaders. The menu's line then says
-    `FSR 4.1.2-exact`. Tested with the archive for graphics built into the processor (2026-11-22), on Windows' software renderer: it is loaded, and its
-    picture was 31.2 dB from the scene drawn at the full size, FSR 3.1's 25.1. The two archives for the RX 6000 and RX 7000 are untried here. Its author says:
-    only in single-player games, anti-cheat software can take a changed dll for tampering.
+  - FSR 4 on an RX 6000 or RX 7000:
+    [fsr4-shader-performance-overrides](https://github.com/zgauthier2000/fsr4-shader-performance-overrides) (GPL-2.0) has AMD's upscaler of FSR 4.1.2 with
+    rewritten shaders. Put the folders `exact` and `lossy` of its archive for your graphics card into `XeMFG-SR`, and pick **FSR's shaders**
+    (`FsrShaders=1` or `2`). AMD's own two dlls aren't needed for that. The menu's line then says `FSR 4.1.2-exact` or the like.
+    - Exact makes AMD's own picture, in less time: by its author 3.14 ms in place of 4.83 ms (RX 7800 XT, 3840x2160).
+    - Lossy runs FSR 4's network in every other frame only. It is quicker again and a little softer, and what gets brighter follows a few frames late.
+    - Its author says: only in single-player games, anti-cheat software can take a changed dll for tampering. It has nothing for the RX 9000, whose own FSR 4
+      is another one: leave `FsrShaders` at 0 there.
+    - Tested with the archive for graphics built into the processor (2026-11-22), on Windows' software renderer: both are loaded, and exact's picture was
+      31.2 dB from the scene drawn at the full size, FSR 3.1's 25.1. The two archives for the RX 6000 and RX 7000 are untried here.
   - Older cards, as the RX 5000 and the GTX 10 and 16: [HelixSR](https://github.com/lonewolf0622/HelixSR)'s `amd_fidelityfx_dx12.dll`, with the files that its
     setup puts beside it, in place of AMD's two dlls, and `SuperResolution=3`. It answers as AMD's SDK 1 does, with its own upscaler as the first one.
     Untried here, by its texts and by how the standalone calls it only.

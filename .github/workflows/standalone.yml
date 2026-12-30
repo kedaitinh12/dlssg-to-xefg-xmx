@@ -151,6 +151,7 @@ jobs:
           Expand-Archive "$sr\fsr4shaders.zip" "$sr\unpacked" -Force
           New-Item -ItemType Directory -Force "$sr\fsr4shaders" | Out-Null
           Copy-Item "$sr\fsr4\amd_fidelityfx_loader_dx12.dll", "$sr\unpacked\exact\amd_fidelityfx_upscaler_dx12.dll" "$sr\fsr4shaders"
+          Copy-Item "$sr\unpacked\exact", "$sr\unpacked\lossy" "$sr\fsr4shaders" -Recurse -Force
 
       - name: Run
         shell: pwsh
