@@ -79,7 +79,11 @@ float2 CameraFuse(int2 p,float2 motion,float structure,float vectorEvidence,bool
     }
     float ownCost=CameraPhotoCost(p,motion,w,cur);
     float bestCost=ownCost;
+#ifdef REGION_ALLOW
+    float regionalAllowance=(REGION_ALLOW/255.0)*(1.0-0.5*saturate(structure));
+#else
     float regionalAllowance=(16.0/255.0)*(1.0-0.5*saturate(structure));
+#endif
     bool confirmedRegion=false;
     float acceptedRegion=0.0;
     float regionalCost=ownCost;
@@ -97,7 +101,11 @@ float2 CameraFuse(int2 p,float2 motion,float structure,float vectorEvidence,bool
     if(cameraReady) {
         float cameraCost=CameraPhotoCost(p,camera,w,cur);
         float ambiguity=max(ambiguous,conflict);
+#ifdef CAMERA_ALLOW
+        float seen=CAMERA_ALLOW/255.0;
+#else
         float seen=48.0/255.0;
+#endif
 #ifdef ALLOW
         {
             float middle=0.0,all=0.0,contrast=0.0;

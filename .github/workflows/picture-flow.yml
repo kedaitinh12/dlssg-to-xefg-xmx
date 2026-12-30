@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ways: ["base picture knee.001 knee.0005 fuse0", "kernel0 guard.6 guard.8 guard.6n allow.25", "allow.5 knee.guard.6 knee.guard.look allow.guard look2"]
+        ways: ["base c16 c6 c2", "r4 c16r4 c6r4", "c6r2 c2r1 c6r2k", "c6r2kl fuse0"]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
