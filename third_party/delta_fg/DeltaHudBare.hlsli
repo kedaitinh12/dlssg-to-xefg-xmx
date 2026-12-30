@@ -259,6 +259,7 @@ static uint lines = 0u;
 static uint marks = 0u;
 static uint ofFour = 0u;    // which of them hudBare is asked for
 static float unsure = 0.0f; // how much of the pixel's scene none of the warps found
+static float clearly = 1.0f; // and of what XeFG counts there, how much is of the warps that found none of what stays
 static const float Rim = 0.02f; // next to what stays it's taken only where no warp found anything else
 
 float4 select4(bool4 which, float4 yes, float4 no)
@@ -297,12 +298,14 @@ float lineOf(int2 at, uint covers)
     return saturate(a * BARE_LINEAR(0.1f, 0.3f, a));
 }
 
-// What none of the real frames nor XeFG has around there isn't the scene, but what a warp found somewhere else: then it's as XeFG has it
+// What none of the real frames nor XeFG has around there isn't the scene, but what a warp found somewhere else: then it's as XeFG has it. Not
+// where XeFG counts on the clean warps about as much as on the others, which is this mod's own: a scene with a lot of detail is none of those
+// colors either, and XeFG's has a copy of the line
 float3 likely(float3 made, float3 own, float3 stillA, float3 stillB)
 {
     const float3 lo = min(own, min(stillA, stillB));
     const float3 hi = max(own, max(stillA, stillB));
-    return lerp(made, own, BARE_LINEAR(0.5f, 1.0f, most(max(lo - made, made - hi)) / (most(hi - lo) + 0.06f)));
+    return lerp(made, own, BARE_LINEAR(0.5f, 1.0f, most(max(lo - made, made - hi)) / (most(hi - lo) + 0.06f)) * BARE_LINEAR(0.45f, 0.25f, clearly));
 }
 
 // What stays there over what was made of the scene. own: as XeFG has it. a: how opaque it is, as lineOf. v: how far the scene goes from the
@@ -443,6 +446,7 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
         return own;
     float3 scene;
     const float counted = dot(share, clean);
+    clearly = counted;
     float unknown = BARE_LINEAR(0.1f, 0.05f, counted);
     [branch] if (some || here)
     {
@@ -478,14 +482,15 @@ float3 hudBare(Quad q, float4 moved, float4 flow, float3 hereA, float3 hereB, fl
             scene = lerp(scene, fill, unknown);
         }
         // The warps differ by what one of them found, and something that isn't known yet may stay here too, as XeFG has it. So it may where the
-        // warps left found what is far from it, as a gun next to it
+        // warps left found what is far from it, as a gun next to it. How far is this mod's own (0.4 and 0.2 in place of 0.75 and 0.45): next to a
+        // line XeFG's color is partly that of the frames unmoved, and passed for something that stays
         if (some && !here)
         {
             float still = 1.0f;
             if (sure)
             {
                 const float off = most(max(abs(hereA - hereB), abs(own - hereA)));
-                still = max(BARE_LINEAR(0.04f, 0.02f, off), BARE_LINEAR(0.75f, 0.45f, off / (most(abs(scene - hereA)) + 0.004f)));
+                still = max(BARE_LINEAR(0.04f, 0.02f, off), BARE_LINEAR(0.4f, 0.2f, off / (most(abs(scene - hereA)) + 0.004f)));
             }
             scene = lerp(scene, BLEND(hereA, hereB, w[3]), (1.0f - w[4]) * still);
         }

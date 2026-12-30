@@ -206,13 +206,16 @@ float follows(vec3 stillA, vec3 stillB, vec4 moved, float later)
 #endif
 
 #ifdef DRAWN
-// What none of the real frames nor XeFG has around there isn't the scene, but what a warp found somewhere else: then it's as XeFG has it
+float unsure = 0.0; // how much of the pixel's scene none of the warps found
+float clearly = 1.0; // and of what XeFG counts there, how much is of the warps that found none of what stays
+// What none of the real frames nor XeFG has around there isn't the scene, but what a warp found somewhere else: then it's as XeFG has it. Not
+// where XeFG counts on the clean warps about as much as on the others, which is this mod's own: a scene with a lot of detail is none of those
+// colors either, and XeFG's has a copy of the line
 vec3 likely(vec3 made, vec3 own, vec3 stillA, vec3 stillB)
 {
     const vec3 lo = min(own, min(stillA, stillB)), hi = max(own, max(stillA, stillB));
-    return mix(made, own, LINEAR(0.5, 1.0, most(max(lo - made, made - hi)) / (most(hi - lo) + 0.06)));
+    return mix(made, own, LINEAR(0.5, 1.0, most(max(lo - made, made - hi)) / (most(hi - lo) + 0.06)) * LINEAR(0.45, 0.25, clearly));
 }
-float unsure = 0.0; // how much of the pixel's scene none of the warps found
 // What stays there over what was made of the scene. own: as XeFG has it. a: how opaque it is, as lineOf. v: the motion, in pixels
 vec3 drawnOver(vec3 made, vec3 own, vec3 stillA, vec3 stillB, float a, ivec2 pixelAt, vec2 v)
 {
@@ -273,7 +276,8 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
     // XeFG's weights without them. The other ones may be of something else that is in the way, which XeFG knows: then it's left as it is
     const vec4 share = vec4(w[1] * w[0], w[1] * (1.0 - w[0]), (1.0 - w[1]) * w[2], (1.0 - w[1]) * (1.0 - w[2]));
     const vec4 used = share * mix(clean, vec4(Rim), equal(covers, uvec4(2u)));
-    const float left = dot(used, vec4(1.0)); float unknown = LINEAR(0.1, 0.05, dot(share, clean));
+    clearly = dot(share, clean);
+    const float left = dot(used, vec4(1.0)); float unknown = LINEAR(0.1, 0.05, clearly);
 #endif
 #if defined(MARKS) || defined(READS)
     const bool hasA = false, hasB = false;
@@ -317,8 +321,10 @@ vec3 hudBare(vec4 moved, vec4 flow, vec3 hereA, vec3 hereB, vec3 fine, vec4 deta
         else if (left < 0.3 || !sure) unknown = max(unknown, max(LINEAR(2.0, 2.5, off / (most(abs(own - fill)) + 0.02)), LINEAR(1.0, 2.0, off / (dot(share, clean) + 0.02))));
         scene = mix(scene, fill, unknown);
     }
-    // Where something stays without being known, and the warps left found what is far from it, as a gun next to it, it's as XeFG has it
-    const float still = here ? 0.0 : (1.0 - w[4]) * (!sure ? 1.0 : LINEAR(0.75, 0.45, most(max(abs(hereA - hereB), abs(own - hereA))) / (most(abs(scene - hereA)) + 0.004)));
+    // Where something stays without being known, and the warps left found what is far from it, as a gun next to it, it's as XeFG has it. How far is
+    // this mod's own (0.4 and 0.2 in place of 0.75 and 0.45): next to a line XeFG's color is partly that of the frames unmoved, and passed for
+    // something that stays
+    const float still = here ? 0.0 : (1.0 - w[4]) * (!sure ? 1.0 : LINEAR(0.4, 0.2, most(max(abs(hereA - hereB), abs(own - hereA))) / (most(abs(scene - hereA)) + 0.004)));
     if (some) scene = mix(scene, BLEND(hereA, hereB, w[3]), max(unmoved, still));
     unsure = unknown;
 #endif

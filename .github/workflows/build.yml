@@ -1738,11 +1738,16 @@ jobs:
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.6,19.6,35.9"))
             # The lines of a scope, which that picture has as well: the sixth number. XeFG alone and Cleaner UI without DeltaHudDrawn.hlsl are at 66.1 and 66.2
             # there, the next ones at 66.3 and 74.8 (run of 922b123). By squares of 4 x 4 pixels they were at 20.3, 27.1 and 31.4 (build 987)
-            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-parts", "-better", "4.1,1.0,24.5,1023,1023,13.6"))
+            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-parts", "-better", "4.1,1.0,24.5,1023,1023,14.8"))
             Run "A scope, a fast turn" ($byPicture + ("-scope", "-pan", "40,10", "-before", "30", "-parts", "-better", "8.9,2.1,25.5,1023,1023,24.6"))
             Run "A scope, Sharper motion, 4x" ($byPicture + $sharp + ("-scope", "-pan", "24,-6", "-before", "30", "-frames", "3", "-parts", "-better", "6.5,1.5,24.5,1023,1023,26.4"))
             # And icons, which are wide. They were at 39.3, and at 8.4 inside, as v23 had it first; at 43.7 with its next version (runs 52531665789 and 52533708508)
             Run "Icons, a fast turn" ($byPicture + ("-icons", "-pan", "40,10", "-before", "30", "-parts", "-better", "7.2,1.8,26.5,1023,1023,37.5"))
+            # What isn't quite such a line: a mark that a mod shows in another color, a see-through sight, which is left to XeFG (62.4 alone; pieces of
+            # it looked torn), and a soft dark rim around the lines, as in binoculars (59.3 alone)
+            Run "A scope with a mark in another color" ($byPicture + ("-tinted", "-pan", "16,4", "-before", "30", "-better", "4.3,1.0,24.5,1023,1023,14.9"))
+            Run "A see-through sight" ($byPicture + ("-sight", "-pan", "16,4", "-before", "30", "-better", "5.4,0.4,24.5,1023,1023,66.3"))
+            Run "Binoculars" ($byPicture + ("-border", "-pan", "16,4", "-before", "30", "-better", "12.8,1.9,24.7,1023,1023,33.2"))
             Run "Names over a scene" ($byPicture + ("-names", "-pan", "16,4", "-parts", "-better", "4.1,1.9,27.0"))
             Run "Names over a scene, 4x" ($byPicture + ("-names", "-pan", "40,10", "-frames", "3", "-parts", "-better", "9.8,14.3,28.0"))
             # Panels that slide by themselves, as in a menu. Near the interface XeFG alone is at 110.4 and 172.3, and so is Cleaner UI without the
@@ -2038,7 +2043,7 @@ jobs:
             Run "Cleaner UI by a picture without the interface" ($byPicture + ("-better", "3.4,0.7,27.2"))
             Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-better", "3.2,0.7,27.1"))
             # The lines of a scope, which that picture has as well: the sixth number
-            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-better", "4.1,1.0,24.5,1023,1023,13.0"))
+            Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-better", "4.1,1.0,24.5,1023,1023,14.4"))
           }
           Part 6 {
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.5,17.8,35.5"))

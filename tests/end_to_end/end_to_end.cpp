@@ -31,9 +31,9 @@
 // -slide     how far the two panels go by themselves with each frame of the game's, in pixels: even numbers. After twelve frames they come back
 // -told      the motion vectors and the depth have the panels, too, as if something had found out how they go
 // -icons     as -scope, with something wide in the place of its lines
-// -tinted    as -scope, with red lines that only the shown frame has brighter, as with a mod that changes the interface's colors
-// -sight     as -scope, with a wide ring in the place of its lines that the scene shows through, as a gun's sight
-// -border    as -scope, with a soft dark rim in the place of its lines, as around binoculars
+// -tinted    as -scope, with a red mark too that is brighter in the shown frame, as with a mod that changes the interface's colors
+// -sight     as -scope, with a wide ring in the place of its lines that the scene shows through a bit, as a gun's sight
+// -border    as -scope, with a soft dark rim around it, as in binoculars
 // -cuts      two cuts in the part that is looked at, where only the new scene's real frame is right, and a flash of light before. The camera isn't given
 // -parts     how far each part of the interface and what is beside it are from the real picture, and from what else could be there
 // -turn      degrees that the camera turns in a frame, down and to the right, in place of the scene going by in a straight line. The disc and the

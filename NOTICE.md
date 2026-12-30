@@ -279,7 +279,7 @@ Fork arithmetic modifications in W1c (only two locations):
   `DeltaHudBare.glsl`, `DeltaCompositionQuads.comp` and `DeltaHudLists.glsl`), the tiles that only read from interface (`READS`), the tiles that are looked at by halves in
   `DeltaHudBare.comp` are of its v23 (commits `b10bec5`, `5306bf9` and `d8fbbb5`, GPL-3.0). That those lines are known pixel by pixel is of its v24
   (commit `7a4ac1f`, GPL-3.0), and what tells them from see-through sights, soft rims and marks whose color a mod changes of that one's second beta
-  (commit `6bb4edb`, GPL-3.0). `DeltaHudDrawn.hlsl` and the same parts of the other files in HLSL are ports of them.
+  (commit `6bb4edb`, GPL-3.0), but for how soon XeFG's color is taken next to them, which is this mod's. `DeltaHudDrawn.hlsl` and the same parts of the other files in HLSL are ports of them.
 - That colors are learnt for a picture that is in use, too, where more differs than an interface makes (`Rough` in `HudBareWatch` and `HudColorsLink`), and that the log of
   the session before is kept (`log_dir::StartLog` in `src/LogDirPolicy.h`) are of the same v24.
 - That Sharper motion stays off with AMD's Windows driver in Vulkan games (`SharperMotionIsRight` in `src/vulkan/VulkanPolicy.h`) goes by what its v22 found.
