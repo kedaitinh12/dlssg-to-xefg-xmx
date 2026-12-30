@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // After src/TunedMatch.inl, src/shaders/tuned/TunedTakeHudless.hlsl and TunedMatchHudless.hlsl of xefg-FakeMichau-tuned-by-Valarck, v15, commit
-// 6956bfb, GPL-3.0
+// 6956bfb, and what keeps the colors through a menu, commit 896d02c, GPL-3.0
 #include "HudlessMatch.h"
 
 #include "D3DCompilerLoader.h"
@@ -232,6 +232,7 @@ void HudlessMatch::Reset(OpticalD3d12Policy::HudColorsLink* link) noexcept
 		LetGo(taken_);
 		LetGo(back_);
 		LetGo(words_);
+		LetGo(otherWords_);
 		for (auto& picture : pictures_)
 			LetGo(picture);
 		LetGo(heap_);
@@ -243,10 +244,10 @@ void HudlessMatch::Reset(OpticalD3d12Policy::HudColorsLink* link) noexcept
 	catch (...)
 	{
 	}
-	learning_ = matching_ = grown_ = unasked_ = false;
+	learning_ = matching_ = grown_ = unasked_ = hasOther_ = instead_ = false;
 	width_ = height_ = 0u;
 	frame_ = next_ = due_ = tryAt_ = 0u;
-	failures_ = unseen_ = worse_ = 0u;
+	failures_ = unseen_ = worse_ = right_ = otherRight_ = 0u;
 	if (link)
 		link->Reset();
 }
@@ -258,9 +259,11 @@ void HudlessMatch::Stop(OpticalD3d12Policy::HudColorsLink& link, bool again, int
 {
 	if (matching_ && frame_ - since_ >= kLong)
 		failures_ = unseen_ = 0u;
-	learning_ = matching_ = grown_ = unasked_ = false;
+	learning_ = matching_ = grown_ = unasked_ = hasOther_ = instead_ = false;
+	worse_ = right_ = otherRight_ = 0u;
 	job_.reset();
 	frames_.clear();
+	LetGo(otherWords_);
 	for (auto& picture : pictures_)
 		LetGo(picture);
 	if (again)
@@ -359,6 +362,13 @@ bool HudlessMatch::Learn()
 	return true;
 }
 
+void HudlessMatch::Swap() noexcept
+{
+	std::swap(map_, other_);
+	std::swap(words_, otherWords_);
+	std::swap(right_, otherRight_);
+}
+
 // What the thread found. False: it's over, or put off
 bool HudlessMatch::TakeLearnt(ID3D12Device* device, ID3D12GraphicsCommandList* list, OpticalD3d12Policy::HudColorsLink& link)
 {
@@ -372,7 +382,7 @@ bool HudlessMatch::TakeLearnt(ID3D12Device* device, ID3D12GraphicsCommandList* l
 				"the picture without HUD isn't the frame with other colors", map.fits * 100.0f, map.varied ? "with" : "without");
 		if (map.Known())
 			link.TryAgain();
-		Stop(link, !map.Known(), map.varied ? -1 : 0);
+		Stop(link, !map.Known(), map.varied && !link.Another() ? -1 : 0);
 		return false;
 	}
 	if (learning_ && !map.over)
@@ -400,9 +410,16 @@ bool HudlessMatch::TakeLearnt(ID3D12Device* device, ID3D12GraphicsCommandList* l
 	list->CopyBufferRegion(words.Get(), 0u, upload.Get(), 0u, bytes);
 	Transit(list, words.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kInput);
 	LetGo(upload);
+	// The one that was right for longer is kept: it's the scene's
+	if (matching_ && instead_ && (!hasOther_ || right_ >= otherRight_))
+	{
+		Swap();
+		hasOther_ = true;
+	}
 	LetGo(words_);
 	words_ = std::move(words);
 	map_ = map;
+	right_ = 0u;
 	if (tells)
 		Log::Info("Cleaner UI: something changes the colors after the picture without HUD, by {:.1f} % in the mean. Learnt from {} pixels, {:.0f} % of them "
 			"are as expected within {:.1f} %, and {:.0f} % of the detail around", map.moves * 100.0f, job->samples.size(), map.fits * 100.0f,
@@ -522,15 +539,29 @@ Microsoft::WRL::ComPtr<ID3D12Resource> HudlessMatch::Record(ID3D12Device* device
 				if (frames_.size() > kKept)
 					frames_.pop_front();
 				if (matching_)
-					worse_ = map_.Fits(frames_.back()) < map_.fits - 0.03f ? worse_ + 1u : 0u;
+				{
+					const bool right = Right(map_, frames_.back());
+					worse_ = right ? 0u : worse_ + 1u;
+					right_ += right ? 1u : 0u;
+					if (worse_ != 0u && hasOther_ && Right(other_, frames_.back()))
+					{
+						Swap();
+						worse_ = 0u;
+					}
+				}
 			}
 		}
 
 		// Learnt from a few frames, then once from more, and again whenever the game shows colors that there weren't
-		const bool more = matching_ && ((!grown_ && frames_.size() == kKept) || worse_ >= 2u);
+		const bool rests = matching_ && link.Rests();
+		const bool more = matching_ && ((!grown_ && worse_ == 0u && frames_.size() == kKept) || worse_ >= (rests ? kFirst : 2u));
 		if (!job_ && (more || (learning_ && frames_.size() >= kFirst)))
 		{
 			grown_ = matching_;
+			if (rests) // they're of other colors than the ones before
+				while (frames_.size() > kFirst)
+					frames_.pop_front();
+			instead_ = worse_ > 1u;
 			if (!Learn())
 			{
 				GiveUp(link, "a thread");
@@ -556,7 +587,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> HudlessMatch::Record(ID3D12Device* device
 			Transit(list, taken_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
 			recorded = true;
 			due_ = frame_ + kLatency;
-			next_ = learning_ ? due_ : frame_ + kEvery;
+			next_ = learning_ ? due_ : frame_ + (worse_ != 0u || rests ? kResting : kEvery);
 		}
 		if (!matching_)
 			return nullptr;

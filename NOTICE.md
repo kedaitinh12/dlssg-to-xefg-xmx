@@ -267,7 +267,8 @@ Fork arithmetic modifications in W1c (only two locations):
   `DeltaHudTiles*Bare.spv`, `DeltaQuads*Bare.spv` and `DeltaQuads*Sway.spv`) are **Valarck82/xefg-FakeMichau-tuned-by-Valarck**'s (`Tuned*` there, commit `424b3f3`,
   `DeltaHudBare.glsl` as in v15, commit `6956bfb`, and `DeltaHudSway.comp` as in v23.1, commit `17c905b`, GPL-3.0). What `MODEL16` adds to them is this mod's.
 - `src/HudlessColors.h`, which learns how something changes the colors after that picture, is its `TunedColors.h`, and `src/HudlessMatch.{h,cpp}` with the two shaders in it follow
-  its `TunedMatch.inl`, `TunedTakeHudless.hlsl` and `TunedMatchHudless.hlsl` (v15, commit `6956bfb`, GPL-3.0).
+  its `TunedMatch.inl`, `TunedTakeHudless.hlsl` and `TunedMatchHudless.hlsl` (v15, commit `6956bfb`, GPL-3.0). That what was learnt is kept while a menu is over the scene,
+  there and in `HudBareWatch` and `HudColorsLink` of `src/MfgPort/OpticalD3d12Policy.h`, is of its commit `896d02c`, after v23.1.
 - `third_party/delta_fg/DeltaHudApart.hlsli`, `DeltaHudBare.hlsl`, `DeltaHudBare.hlsli` and `DeltaHudSway.hlsl`, the `BARE` and `SWAY` parts of `DeltaHudTiles.hlsl` and
   `DeltaCompositionQuads.hlsl` and `HudBlurs` in `DeltaHudLists.hlsli` are ports of the same ones to HLSL, with its images in buffers.
 - `HudBareWatch` and `HudBareWait` in `src/MfgPort/OpticalD3d12Policy.h`, which say whether that picture is of use, and the order, images and constants of these passes in
