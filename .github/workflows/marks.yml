@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: ["now", "oldmake", "oldfind+oldmake", "mine", "mine2", "mine3", "mine+oldstill", "mine+nostays", "mine+oldstill+nostays", "nolikely+oldstill", "nolikely+nostays", "nolikely+oldstill+nostays"]
+        scene: ["mine+stillA", "mine+stillB", "mine+stillC", "mine+oldstill", "nolikely+stillC", "mine2+stillC", "mine+stillC+nostays", "oldfind+oldmake"]
     steps:
       - uses: actions/checkout@v5
       - run: python tests/variant/variant.py "${{ matrix.scene }}"
@@ -68,7 +68,7 @@ jobs:
           }
           $alone = "-set", "HudTierMode=5"
           $byPicture = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
-          foreach ($mark in "-scope", "-icons", "-tinted", "-border", "-gun") {
+          foreach ($mark in "-scope", "-icons", "-tinted", "-border", "-gun", "-sight") {
             foreach ($pan in "16,4", "40,10") {
               $is = if ($mark -eq "-gun") { "-scope", "-disc", "0,0" } else { $mark }
               if ("${{ matrix.scene }}" -eq "now") { Run "$mark $pan alone" ($alone + $is + ("-pan", $pan, "-before", "30")) }

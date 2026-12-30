@@ -28,4 +28,10 @@ for v in sys.argv[1].split('+'):
         sub(B, ('static float unsure = 0.0f;', 'static float clearly = 1.0f; // of what XeFG counts, how much is of the warps that found none\nstatic float unsure = 0.0f;'),
             ('most(max(lo - made, made - hi)) / (most(hi - lo) + 0.06f)));', 'most(max(lo - made, made - hi)) / (most(hi - lo) + 0.06f)) * BARE_LINEAR(%s, %s, clearly));' % (hi, lo)),
             ('    const float counted = dot(share, clean);\n', '    const float counted = dot(share, clean);\n    clearly = counted;\n'))
+    elif v in ('stillA', 'stillB', 'stillC'):
+        by = 'BARE_LINEAR(1.0f, 0.5f, (most(abs(hereA - hereB)) + 0.004f) / (most(abs(sceneA - sceneB)) + 0.004f))'
+        if v == 'stillA': sub(B, ('            float still = 1.0f;\n', '            float still = %s;\n' % by))
+        if v == 'stillB': sub(B, ('still = max(BARE_LINEAR(0.04f, 0.02f, off), BARE_LINEAR(0.75f, 0.45f, off / (most(abs(scene - hereA)) + 0.004f)));', 'still = BARE_LINEAR(0.04f, 0.02f, off);'))
+        if v == 'stillC': sub(B, ('            float still = 1.0f;\n            if (sure)\n', '            float still;\n'),
+            ('still = max(BARE_LINEAR(0.04f, 0.02f, off), BARE', 'still = max(sure ? BARE_LINEAR(0.04f, 0.02f, off) : %s, BARE' % by))
     else: sys.exit(v)
