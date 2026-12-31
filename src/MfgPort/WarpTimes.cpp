@@ -245,8 +245,9 @@ bool Dispatch(ID3D12GraphicsCommandList* list, const Commands& commands, ID3D12P
 		bytes = sizeof(warps);
 		if (FAILED(bound->GetPrivateData(kWarps, &bytes, &warps)) || bytes != sizeof(warps))
 			warps = 0u;
-		ready = warps >= Trial::kWritten && root.Whole();
-		if (warps >= Trial::kWritten && !ready && !gConstantOff.load(std::memory_order_acquire))
+		const uint32_t written = Test() >= 4 ? Trial::kWritten / 4u : Trial::kWritten; // the other tests wait as long as a game does
+		ready = warps >= written && root.Whole();
+		if (warps >= written && !ready && !gConstantOff.load(std::memory_order_acquire))
 			try { SayConstant(program, "root_unknown"); } catch (...) {}
 		if (warps < Trial::kWritten)
 		{

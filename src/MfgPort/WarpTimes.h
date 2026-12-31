@@ -99,7 +99,8 @@ std::string SaysConstant() noexcept;
 bool Seen() noexcept;
 
 // XEFG_WARP_TIMES_TEST, for the workflow and only on Windows' software renderer: the rewritten warp runs there too. 1: its times count half, 2: double.
-// With constant weights as well 3: a quarter, where the rewritten one's count half, 4: as they are, 5: half, where the rewritten one's count double
+// With constant weights as well 3: a quarter, where the rewritten one's count half, 4: as they are, 5: half, where the rewritten one's count double.
+// 4 and 5 begin with them after a quarter of the warps
 int Test() noexcept;
 bool IsTest(ID3D12Device* device) noexcept;
 
