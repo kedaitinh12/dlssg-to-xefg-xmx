@@ -183,7 +183,8 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.light = { number(L"Ssgi", s.light.on) != 0, number(L"SsgiLight", s.light.light), number(L"SsgiShade", s.light.shade),
 		number(L"SsgiReach", s.light.reach), number(L"SsgiQuality", s.light.quality), number(L"SsgiShow", s.light.show),
 		number(L"Ssr", s.light.mirrors) != 0, number(L"SsrStrength", s.light.strength), number(L"SsrBlur", s.light.blur),
-		number(L"SsgiRelief", s.light.relief), number(L"SsgiNormals", s.light.own) != 0 };
+		number(L"SsgiRelief", s.light.relief), number(L"SsgiNormals", s.light.own) != 0,
+		number(L"SsgiAway", s.light.away), number(L"SsgiMost", s.light.most), number(L"SsgiBright", s.light.bright) != 0 };
 	s.srSteady = number(L"SrSteady", s.srSteady);
 	s.sharperTextures = number(L"SharperTextures", s.sharperTextures) != 0;
 	wchar_t mode[24]{};
@@ -226,6 +227,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		number(L"Ssgi", s.light.on) && number(L"SsgiLight", s.light.light) && number(L"SsgiShade", s.light.shade) && number(L"SsgiReach", s.light.reach) &&
 		number(L"SsgiQuality", s.light.quality) && number(L"SsgiShow", s.light.show) && number(L"Ssr", s.light.mirrors) && number(L"SsrStrength", s.light.strength) &&
 		number(L"SsrBlur", s.light.blur) && number(L"SsgiRelief", s.light.relief) && number(L"SsgiNormals", s.light.own) &&
+		number(L"SsgiAway", s.light.away) && number(L"SsgiMost", s.light.most) && number(L"SsgiBright", s.light.bright) &&
 		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE &&
 		WritePrivateProfileStringW(L"SceneFeed", L"GameTaa", s.gameTaa ? L"1" : L"0", ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpNear", s.warpNear) && number(L"WarpMost", s.warpMost) && number(L"WarpStrength", s.warpStrength);
 }

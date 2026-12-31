@@ -999,7 +999,7 @@ namespace
 		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "CleanTrails", "PacingSpinlockSleep",
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
+		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "SsgiAway", "SsgiMost", "SsgiBright", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 	};
 
@@ -2964,7 +2964,7 @@ namespace
 			}
 			HelpMarker("For games without ray tracing: a lit red wall makes the floor beside it red, and corners get darker. It is found in the picture\n"
 					   "and its depth, right before the game's DLSS, FSR or XeSS gets them, on any graphics card. Only what is on the screen gives\n"
-					   "light. Fog and glass get the light of what is behind them. It takes the graphics card's time for every pixel that the game draws.\n"
+					   "light. Fog and glass get the light of what is behind them (see Less of it in the distance). It takes the graphics card's time for every pixel that the game draws.\n"
 					   "Turn ambient occlusion off in the game, or the shade down here, if corners get too dark. (new, no game has been tried with it)");
 			if (api->Checkbox("Reflections on level ground (SSR, experimental, DX12)", &light.mirrors))
 			{
@@ -3022,6 +3022,18 @@ namespace
 						api->SetInt(self, "SsgiShade", light.shade);
 					if (slider("How far it looks", light.reach, 5, 100, "In parts of the picture's height."))
 						api->SetInt(self, "SsgiReach", light.reach);
+					if (slider("Less of it in the distance", light.away, 0, 100, "For fog, which gets the light of what is behind it: the more, the nearer it ends. 0 %: it is the same everywhere."))
+						api->SetInt(self, "SsgiAway", light.away);
+					static const char* const Most[] = { "Whatever comes", "1 x its own", "2 x", "3 x", "4 x", "5 x", "6 x", "7 x", "8 x", "9 x", "10 x" };
+					if (combo("Most light that a surface gets", light.most, Most, 11, "In times of its own color. For dark things that look veiled beside something bright."))
+						api->SetInt(self, "SsgiMost", light.most);
+					if (api->Checkbox("No shade on what is bright", &light.bright))
+					{
+						keep();
+						api->SetBool(self, "SsgiBright", light.bright);
+						NotifySettingChanged(NoticeKind::LiveSaved, "No shade on what is bright");
+					}
+					HelpMarker("Lamps, and what the sun shines on.");
 				}
 				if (light.mirrors)
 				{
@@ -4775,7 +4787,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		const xemfg_ssgi::Choice light{ getBoolSetting("Ssgi", false), api->GetInt(self, "SsgiLight", usual.light), api->GetInt(self, "SsgiShade", usual.shade),
 			api->GetInt(self, "SsgiReach", usual.reach), api->GetInt(self, "SsgiQuality", usual.quality), api->GetInt(self, "SsgiShow", usual.show),
 			getBoolSetting("Ssr", false), api->GetInt(self, "SsrStrength", usual.strength), api->GetInt(self, "SsrBlur", usual.blur),
-			api->GetInt(self, "SsgiRelief", usual.relief), false };
+			api->GetInt(self, "SsgiRelief", usual.relief), false, api->GetInt(self, "SsgiAway", usual.away), api->GetInt(self, "SsgiMost", usual.most),
+			getBoolSetting("SsgiBright", false) };
 		xemfg_ssgi::route::choice.store(light.Pack(), std::memory_order_relaxed);
 		xemfg_ssgi::route::states.store(std::clamp(api->GetInt(self, "SsgiStates", 0), 0, 2), std::memory_order_relaxed);
 		if (light.Any())

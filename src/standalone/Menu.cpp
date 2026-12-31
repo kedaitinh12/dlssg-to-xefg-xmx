@@ -448,6 +448,12 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 			Tip("How dark corners get. The game may have some of its own: ambient occlusion in its settings. Turn that off or this down if it's too much.");
 			ImGui::SliderInt("How far it looks", &s.light.reach, 5, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
 			Tip("In parts of the picture's height.");
+			ImGui::SliderInt("Less of it in the distance", &s.light.away, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+			Tip("For fog, which gets the light of what is behind it: the more, the nearer it ends, reflections too. 0 %: it is the same everywhere.");
+			ImGui::SliderInt("Most light that a surface gets", &s.light.most, 0, 10, s.light.most == 0 ? "whatever comes" : "%d x its own", ImGuiSliderFlags_AlwaysClamp);
+			Tip("In times of its own color. For dark things that look veiled beside something bright.");
+			ImGui::Checkbox("No shade on what is bright", &s.light.bright);
+			Tip("Lamps, and what the sun shines on.");
 		}
 		ImGui::Checkbox("Reflections on level ground (SSR, experimental)", &s.light.mirrors);
 		Tip("Floors, streets and still water mirror what stands on them, as if they were wet. A game doesn't say how smooth its surfaces are, so whatever is\n"

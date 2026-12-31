@@ -198,6 +198,10 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     something else hides. Fog and glass get the light of what is behind them. `SsgiLight` and `SsgiShade` are how much, `SsgiReach` how far it looks,
     `SsgiQuality` how much, and `SsgiShow` shows the shade, the light or the reflections alone, or which way the surfaces face. In a room whose light was followed ray by ray, `tests/ssgi`
     says how far off it is. No game has been tried with it.
+  - `SsgiAway` 0 to 100 (0: off, in the menu: **Less of it in the distance**) is for fog: from some distance on there is less of the light, the shade and the
+    reflections, and at twice of it nothing. A game doesn't say how long its meters are, so the distance goes by its near plane: with one at 10 cm it begins at
+    900 m at 1, at 30 m at 50 and at 1 m at 100. `SsgiMost` 1 to 10 (0: off) lets a surface get at most so many times its own color, so that something dark beside a bright
+    floor isn't veiled. `SsgiBright=1` leaves the shade off what is bright. All three are after DittoSR's Relight.
   - `SsgiRelief` 0 to 100 (0: off) lets that light go by bricks, joints and grain as well. The depth has none of that, so it is guessed: what is darker
     than what is around it lies deeper. In the test's room the light then changes the way it should where joints are dark (0.72 of 1), and not where only
     the sun shows the relief (-0.17).

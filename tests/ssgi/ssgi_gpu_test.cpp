@@ -897,6 +897,68 @@ int main(int argc, char** argv)
 				most = (std::max)(most, static_cast<double>(std::fabs(is[i] - picture.color[i])));
 		}
 		Check("without light and shade it is the picture", most < 1e-6, std::to_string(most) + " at most");
+
+		// Less of it in the distance, a limit, and none of the shade where it's bright: against the picture without any of the three
+		const auto drawn_ = [&](xemfg_ssgi::Settings s) {
+			auto one = xemfg_ssgi::Ssgi::Make(g.device.Get(), in, why);
+			ID3D12Resource* const r = one ? one->Record(in, s) : nullptr;
+			return r ? p.Read(r) : std::vector<float>(picture.color.size());
+		};
+		xemfg_ssgi::Settings usual;
+		usual.quality = 2u;
+		const std::vector<float> plain = drawn_(usual);
+		std::vector<float> depths;
+		for (const float z : picture.z)
+			if (z > 0.0f)
+				depths.push_back(z / kNear);
+		std::nth_element(depths.begin(), depths.begin() + static_cast<ptrdiff_t>(depths.size() / 3), depths.end());
+		xemfg_ssgi::Settings away = usual;
+		away.fadeFrom = depths[depths.size() / 3];
+		const std::vector<float> faded = drawn_(away);
+		double close = 0.0, distant = 0.0, was = 0.0;
+		size_t nears = 0u, fars = 0u;
+		xemfg_ssgi::Settings limit = usual;
+		limit.most = 1.0f;
+		const std::vector<float> least = drawn_(limit);
+		double over = 0.0, above = 0.0, less = 0.0;
+		xemfg_ssgi::Settings lamps = usual;
+		lamps.bright = true;
+		const std::vector<float> lamp = drawn_(lamps);
+		double darker = 0.0, other = 0.0;
+		size_t brights = 0u;
+		for (size_t i = 0; i < picture.z.size(); ++i)
+		{
+			const float z = picture.z[i] / kNear;
+			if (z <= 0.0f)
+				continue;
+			float luma = 0.0f;
+			for (int k = 0; k < 3; ++k)
+				luma += picture.color[i * 4 + k] * (k == 0 ? 0.2126f : k == 1 ? 0.7152f : 0.0722f);
+			const bool bright = std::pow(luma, 1.0f / 2.2f) > 0.91f, dull = std::pow(luma, 1.0f / 2.2f) < 0.54f;
+			brights += bright;
+			for (int k = 0; k < 3; ++k)
+			{
+				const double is = picture.color[i * 4 + k], with = plain[i * 4 + k];
+				if (z < away.fadeFrom * 0.999f)
+					close = (std::max)(close, std::fabs(faded[i * 4 + k] - with)), ++nears;
+				else if (z > away.fadeFrom * 2.001f)
+					distant = (std::max)(distant, std::fabs(faded[i * 4 + k] - is)), was = (std::max)(was, std::fabs(with - is)), ++fars;
+				over = (std::max)(over, least[i * 4 + k] - 2.0 * is);
+				above = (std::max)(above, with - 2.0 * is);
+				less = (std::max)(less, static_cast<double>(least[i * 4 + k]) - with);
+				if (bright)
+					darker = (std::max)(darker, is - lamp[i * 4 + k]);
+				else if (dull)
+					other = (std::max)(other, std::fabs(lamp[i * 4 + k] - with));
+			}
+		}
+		char t[200];
+		std::snprintf(t, sizeof(t), "%.5f near by in %zu, %.5f far away in %zu, which had %.3f", close, nears, distant, fars, was);
+		Check("less of it in the distance: nothing changes near by, and far away it is the picture", nears > 1000u && fars > 1000u && close < 1e-3 && distant < 1e-3 && was > 0.02, t);
+		std::snprintf(t, sizeof(t), "%.4f above it, %.4f without, and never more than without by %.5f", over, above, less);
+		Check("a surface gets no more than the limit", over < 2e-3 && above > 0.01 && less < 1e-3, t);
+		std::snprintf(t, sizeof(t), "%zu bright values, darker by %.5f, the others changed by %.5f", brights, darker, other);
+		Check("no shade on what is bright, and the same as before on the rest", darker < 1e-3 && other < 1e-3, t);
 	}
 	std::printf("== %d failed\n", gFailed);
 	return gFailed;
