@@ -1039,6 +1039,9 @@ fgh_p0 = Path("$root/src/FrameGenerator.h").read_text()
 htph_p0 = Path("$root/src/HudTierPass.h").read_text()
 htpc_p0 = Path("$root/src/HudTierPass.cpp").read_text()
 assert 'params->Set("OptiScaler.DLSSG.SupportsCaptureList", 1);' in ex_o1a, "Exports.cpp must advertise OptiScaler.DLSSG.SupportsCaptureList = 1"
+# A frame that is written after the list it was asked for on: each of the ways has to say so, and the one that asked is told
+assert fg_o1a.count("outputsLater = true;") == fg_o1a.count("D3D12VulkanWmma::ScheduleBatch(") + fg_o1a.count("D3D12VulkanWmma::AppendOutputCopy(") + fg_o1a.count("IntelDirectBridge::Schedule("), "FrameGenerator.cpp: a late writer that doesn't say so"
+assert 'params->Set("OptiScaler.DLSSG.OutputsWrittenLater", later ? 1u : 0u);' in ex_o1a, "Exports.cpp must answer OptiScaler.DLSSG.OutputsWrittenLater"
 assert "Frame frames[kFrameSlots];" in fgh_p0 and "Frame frames[2];" not in fgh_p0, "FrameGenerator.h must use 3-slot Frame frames[kFrameSlots]"
 assert "context->current ^ 1" not in fg_o1a and "context->current ^= 1" not in fg_o1a and "1u - context->current" not in fg_o1a, "FrameGenerator.cpp must have no 2-slot frame indexing left"
 assert '"OptiScaler.DLSSG.CaptureList"' in fg_o1a and '"OptiScaler.DLSSG.CaptureListUsed"' in fg_o1a, "FrameGenerator.cpp must read CaptureList and report CaptureListUsed"

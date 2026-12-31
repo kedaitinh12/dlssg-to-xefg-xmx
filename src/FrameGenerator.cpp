@@ -4772,6 +4772,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			D3D12VulkanWmma::AppendOutputCopy(cmdList, context->outputs[frameIndex - 1].Get(), output, OutputState))
 		{
 			context->directOutput = true;
+			outputsLater = true;
 		}
 		else
 		{
@@ -4944,6 +4945,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			currentExecRouteReason = "hardware_wmma";
 			context->batchGeneratedThrough = frameCount;
 			context->directOutput = true;
+			outputsLater = true;
 			return InterpolateResult::Interpolated;
 		}
 		context->wmmaFallbackTouchedShared = true;
@@ -5149,6 +5151,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 				context->loggedFirstExecute = true;
 			context->directOutput = true;
 			context->consecutiveExecuteFailures = 0;
+			outputsLater = true;
 			return InterpolateResult::Interpolated;
 		}
 	}
