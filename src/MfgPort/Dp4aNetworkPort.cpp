@@ -2834,8 +2834,19 @@ Result RecordUNet(Recording& r)
 		UavBarrier(r);
 	}
 
+	// Trial: layers 2 to 6 of another frame. 1: of the pair's first one, 2: of the real frame before, every second time, 3: both
+	static const int sReuse = [] { wchar_t b[4]{}; return GetEnvironmentVariableW(L"XEFG_TRIAL_REUSE", b, 4u) == 1u ? b[0] - L'0' : 0; }();
+	static uint32_t sPairs = 0u, sHave = 0u;
+	const uint32_t place = tPairFrames.first + tPairFrames.unets - 1u;
+	if (place == 1u)
+		++sPairs;
+	const bool otherPair = (sReuse & 2) != 0 && (sPairs & 1u) != 0u && (sHave >> place & 1u) != 0u && !(sReuse & 1);
+	const bool reuse = ((sReuse & 1) != 0 && place > 1u) || otherPair || (sReuse == 3 && (sPairs & 1u) != 0u);
+	sHave |= 1u << place;
 	for (uint32_t i = 0; i < kUNetLayers; ++i)
 	{
+		if (reuse && i >= 2u && i <= 6u)
+			continue;
 		const auto& d = kUNetDefs[i];
 		const bool isFused = isFusedLayer(i);
 		const Tensor* in = i > 0u ? &t[i - 1u] : scaled ? &part.reduced[0] : nullptr;
