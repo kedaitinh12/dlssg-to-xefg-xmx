@@ -11,6 +11,7 @@
 #include <psapi.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -400,9 +401,30 @@ bool Front::StartHost() noexcept
 	return true;
 }
 
+// A window that the mouse goes through isn't the game's but another mod's, which lays its menu over the game, and it is often as large as the display. While
+// that menu is open it takes the mouse, so it is known again by its transparency. With the front's mutex held
+static bool LaidOver(HWND window) noexcept
+{
+	static std::array<HWND, 8> known{};
+	static size_t next = 0u;
+	const HWND root = window ? GetAncestor(window, GA_ROOT) : nullptr;
+	const LONG_PTR style = root ? GetWindowLongPtrW(root, GWL_EXSTYLE) : 0;
+	const bool before = std::find(known.begin(), known.end(), root) != known.end();
+	if ((style & WS_EX_TRANSPARENT) == 0)
+		return root && before && (style & WS_EX_LAYERED) != 0;
+	if (!before)
+	{
+		known[next++ % known.size()] = root;
+		FrontLog("a window that the mouse goes through is laid over the game by another mod. Its pictures are left alone");
+	}
+	return true;
+}
+
 bool Front::Mine(const void* who, Api api, HWND window, uint32_t width, uint32_t height) noexcept
 {
 	std::scoped_lock lock(mutex);
+	if (LaidOver(window))
+		return false;
 	const uint64_t pixels = static_cast<uint64_t>(width) * height;
 	const int64_t now = Now();
 	if (source != who)
