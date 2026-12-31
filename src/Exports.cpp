@@ -412,7 +412,13 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList* 
 		return res;
 	}
 
-	return feature->generator->EvaluateFrame(cmdList, *params);
+	const NGXResult res = feature->generator->EvaluateFrame(cmdList, *params);
+	// OptiScaler can draw over the frame on the same list (its reprojection, the interface). It would be written over where the frame comes after that list,
+	// so it is told, and can wait with it. It sets 0 before; one that doesn't know the name isn't bothered
+	const bool later = feature->generator->TakeOutputsLater();
+	if (params->GetOr<uint32_t>("OptiScaler.DLSSG.OutputsWrittenLater", 2u) != 2u)
+		params->Set("OptiScaler.DLSSG.OutputsWrittenLater", later ? 1u : 0u);
+	return res;
 }
 
 static NGXResult GetCurrentSettingsCallback(NGXHandle* handle, NGXParameter* params)

@@ -495,6 +495,12 @@ If the graphics card's driver crashes while it makes or first runs one of the sh
 all of DP4A Performance. The menu names it under the network path. After two starts without it the mod tries it once more, or at the next
 start with the button there.
 
+**OptiScaler's own reprojection.** Since 11 December 2026 OptiScaler can also turn the frames that this dll makes, for DLSS-G games on Direct3D 12. It
+draws over a frame on the command list that the frame was asked for on. With the Vulkan WMMA bridge on an RX 9000, and on an Intel card in a game that
+asks for its frames on a compute queue, the frame is written after that list, so it goes over what OptiScaler drew: the interface is missing in the
+generated frames and they aren't turned. The dll tells OptiScaler when it does so (`OptiScaler.DLSSG.OutputsWrittenLater`), but OptiScaler doesn't ask for
+that yet. Until it does, use only one of the two: turn the reprojection off, or set the network path to one without the bridge.
+
 ## Build
 
 Visual Studio 2026 (v145 toolset), open `dlssg-to-xefg.sln` and build Release x64. The output lands in `bin\Release`.
