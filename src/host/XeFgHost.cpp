@@ -1867,6 +1867,8 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 
 	outCtx = {};
 	outCtx.model = static_cast<uint32_t>(model);
+	outCtx.pairFirst = params->firstFrameIndex + 1u;
+	outCtx.pairFrames = params->numInterpolatedFrames;
 	const bool hostOpticalD3d12 = !in.yielded && xefg_optical_d3d12::IsEnabledOrProbe();
 	bool hasRouteWork = false;
 
@@ -2034,6 +2036,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed),
 		Plugin::options.composeWave32.load(std::memory_order_relaxed));
 	xefg_dp4a_port::SetUNetScale(Plugin::options.unetScale.load(std::memory_order_relaxed));
+	xefg_dp4a_port::SetUNetSideHalf(Plugin::options.unetSideHalf.load(std::memory_order_relaxed));
 	xefg_dp4a_port::ConfigureFastNetworks(Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed),
 		MfgKernels::ProgramsDirectory() / L"delta_fg");
 	if (!s.mfgPortInstalled)

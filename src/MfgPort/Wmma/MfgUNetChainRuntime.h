@@ -293,7 +293,8 @@ struct ContextChain
 {
     ChainTensors whole;
     ChainTensors part; // at a part of the size, once that was asked for. whole stays then, for the way back
-    ChainTensors& At(int32_t scale) noexcept { return scale ? part : whole; }
+    ChainTensors side; // the side frames' (xefg_dp4a_port::SetUNetSideHalf)
+    ChainTensors& At(int32_t scale, bool isSide) noexcept { return !scale ? whole : isSide ? side : part; }
     bool repacked = false;
     bool weightTableMovedLogged = false;
     UNetWeightKey packedKey{};
@@ -310,6 +311,7 @@ struct FrameCapture
     bool skipping = false;
     bool capturing = false;
     int32_t scale = 0; // that step 0 found
+    bool side = false;
     uint64_t inTexTablePtr = 0;
     uint8_t layerIdx[kUNetSteps]{};
     uint32_t constW[kUNetSteps]{};
@@ -323,6 +325,7 @@ struct FrameCapture
         skipping = false;
         capturing = false;
         scale = 0;
+        side = false;
         inTexTablePtr = 0;
     }
 };
@@ -714,7 +717,7 @@ public:
                        uint8_t layerIdx, uint32_t constW, uint32_t constH,
                        uint64_t param0TablePtr, uint64_t param1TablePtr,
                        const ComputeRootState& hostRootState, ID3D12PipelineState* stockPso,
-                       int32_t wantedScale, FrameCapture& cap) noexcept
+                       int32_t wantedScale, bool side, FrameCapture& cap) noexcept
     {
         // Without the host root signature RestoreHostState cannot rebind it after the chain's own
         // root signatures, so XeFG's next dispatch would run with a mismatched signature: stay per-layer.
@@ -782,7 +785,8 @@ public:
             // The in-game check compares with XeFG's own layers, which only the whole one can equal
             cap.scale = !verifyRequested_ && kScaleDown_.pso && kScaleFirst_.pso && kScaleUp_.pso &&
                         xefg_network_port::ScaledUNetSize(constW, wantedScale) != constW ? wantedScale : 0;
-            const ChainTensors& at = ctx.At(cap.scale);
+            cap.side = side;
+            const ChainTensors& at = ctx.At(cap.scale, cap.side);
             if (canExecuteChain && at.allocated && at.scale == cap.scale && constW == at.baseW && constH == at.baseH)
             {
                 cap.skipping = true;
@@ -844,7 +848,7 @@ public:
             const D3D12_GPU_DESCRIPTOR_HANDLE skipTexH{ param0TablePtr + uint64_t(descInc_) };
             const D3D12_GPU_DESCRIPTOR_HANDLE outTexH{ param0TablePtr + uint64_t(descInc_) * 2ull };
 
-            const ChainTensors& at = ctx.At(cap.scale);
+            const ChainTensors& at = ctx.At(cap.scale, cap.side);
             RecordUNetChainUnlocked(list, ctx, at, inTexH, skipTexH, outTexH);
             RestoreHostState(list, hostRootState, stockPso);
             if (cb_.ranAt)
@@ -928,7 +932,7 @@ public:
         const uint32_t newH = cap.constH[0];
 
         // Allocate or reallocate resolution-dependent halo-padded intermediates.
-        ChainTensors& at = ctx.At(cap.scale);
+        ChainTensors& at = ctx.At(cap.scale, cap.side);
         if (!at.allocated || at.scale != cap.scale || at.baseW != newW || at.baseH != newH ||
             at.pictureW != outW[kUNetSteps - 1u] || at.pictureH != outH[kUNetSteps - 1u])
         {
@@ -1868,6 +1872,7 @@ private:
             Retire(p);
         RetireTensorsUnlocked(ctx.whole);
         RetireTensorsUnlocked(ctx.part);
+        RetireTensorsUnlocked(ctx.side);
         Retire(ctx.magicBuf);
         ctx.repacked = false;
     }

@@ -552,11 +552,12 @@ struct Game
         textures = Textures(s, outW, outH);
     }
     // skipStep, twice: XeFG leaves a step out, or does one again. True: the picture is right
-    bool Execute(Chain<Card>& chain, Card& card, uintptr_t context, bool asked = true, int skipStep = -1, int stopAt = -1, int32_t scale = 0)
+    bool Execute(Chain<Card>& chain, Card& card, uintptr_t context, bool asked = true, int skipStep = -1, int stopAt = -1, int32_t scale = 0, bool side = false)
     {
         for (auto& v : textures.back().data) v = 0xDEADBEEF;
         Pass pass;
         chain.Begin(pass, context, asked, scale);
+        pass.side = side;
         for (size_t i = 0; i < nets.size(); ++i)
         {
             FlowNet& n = nets[i];
@@ -700,6 +701,21 @@ void Runtime(const EmuKernels& kernels)
         Check(right && at(chain) == "60x32 of 60x32", "switched back, the next picture is the whole one's");
         a.Execute(chain, card, 1, true, -1, -1, 1);
         Check(at(chain) == "46x24 of 60x32" || at(chain) == "45x24 of 60x32", "3/4 without a check of its own: " + at(chain));
+        // The side frames of a pair at 1/2, those in its middle at 3/4: each has its tensors, so nothing is made anew from one frame to the next
+        a.Execute(chain, card, 1, true, -1, -1, 1);
+        const Texture middle = a.textures.back();
+        a.Execute(chain, card, 1, true, -1, -1, 2, true);
+        const int alive = card.alive;
+        for (int pair = 0; pair < 3; ++pair)
+        {
+            a.Execute(chain, card, 1, true, -1, -1, 2, true);
+            same = same && at(chain) == "30x16 of 60x32" && Different(first, a.textures.back()) == 0;
+            a.Execute(chain, card, 1, true, -1, -1, 1);
+            same = same && at(chain) != "30x16 of 60x32" && Different(middle, a.textures.back()) == 0;
+            a.Execute(chain, card, 1, true, -1, -1, 2, true);
+            same = same && Different(first, a.textures.back()) == 0;
+        }
+        Check(same && card.alive == alive && !card.unordered, "side frames at 1/2 beside one at 3/4: each as when all of them are, in the same memory");
         chain.Forget();
         Check(card.alive == 0, "its memory goes with the rest");
         Card other(kernels);

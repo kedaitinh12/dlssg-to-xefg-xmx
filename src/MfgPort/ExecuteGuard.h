@@ -17,6 +17,7 @@
 #include "MinHook.h"
 #include "../CurvedFrames.h"
 #include "../XeFG.h"
+#include "Dp4aNetworkPort.h"
 #include "Cuda/cuda_route.h"
 #include "Wmma/wmma_route.h"
 #include "OpticalD3d12.h"
@@ -81,6 +82,7 @@ struct CallContext
 	uint32_t route = 0;
 	uint32_t frameIndex = 0;
 	uint32_t frameCount = 0;
+	uint32_t pairFirst = 1, pairFrames = 1; // xefg_dp4a_port::BeginPairFrames
 	float flowTime = 0.0f;
 	bool adoptCuda = false;
 	bool tryDot4 = false;
@@ -164,6 +166,7 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 {
 	if (params)
 		CurvedFrames::Begin(params->prev.viewMatrix, params->next.viewMatrix, params->next.projectionMatrix, params->next.resetHistory != 0u);
+	xefg_dp4a_port::BeginPairFrames(ctx.pairFirst, ctx.pairFrames);
 	if (ctx.opticalD3d12)
 		xefg_optical_d3d12::SetCleanerUiPictures(ctx.cleanerUiPictures[0], ctx.cleanerUiPictures[1], ctx.cleanerUiShown[0], ctx.cleanerUiShown[1],
 			ctx.cleanerUiPicturesByAlpha);

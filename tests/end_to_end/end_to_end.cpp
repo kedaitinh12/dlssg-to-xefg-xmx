@@ -4,7 +4,7 @@
 // is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
-//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
+//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-same 2] [-better 4.5,12,30] [-menu] [-parts]
 //              [-debug] [-gbv] [-even 0.2] [-turn 0,-6] [-shadow] [-scope] [-icons] [-tinted] [-sight] [-border] [-addon] [-card] [-time 6]
 //
 // It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
@@ -16,6 +16,7 @@
 // -screen    once -status is met, another screen over the scene for so many frames, as a menu, with the game's picture without interface still the
 //            scene's. Fails if the menu needs more than so many frames after it to say -status again
 // -save      the frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
+// -same      with -against: fails unless this one of the generated frames between two of the game's is the other run's, bit for bit, and none of the rest is
 // -better    fails unless they are nearer to the real ones than this: everywhere, near the interface, around the disc
 // -even      fails if a step from one frame to the next, of the real and the generated ones, changes the picture by more than this over or under an even
 //            share, as a part of that (src/EvenSteps.h). With XEFG_STEPS=2 in the environment what the mod itself says of it in its log has to be there
@@ -104,7 +105,7 @@ int main(int argc, char** argv)
 	Scene scene;
 	double green = 0.0;
 	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
-	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u;
+	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u, same = 0u;
 	double evenMost = -1.0;
 	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
@@ -154,6 +155,7 @@ int main(int argc, char** argv)
 		else if (a == "-save") save = next();
 		else if (a == "-against") against = next();
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
+		else if (a == "-same") same = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3], &better[4], &better[5], &better[6]);
 		else if (a == "-status") statuses.push_back(next());
 		else if (a == "-press") presses.push_back(next()); // a button or a box of the menu, before the game starts, so that what waits for a start counts
@@ -384,6 +386,7 @@ int main(int argc, char** argv)
 	std::vector<uint32_t> all;
 	// Everywhere, near the interface, around the disc, around the shadow, the scene beside the disc, around the scope, along the picture's edge
 	double away[7]{}, count[7]{};
+	std::vector<double> ofPlace(frames); // everywhere again, for the first, the second and so on of a pair
 	double lines[2]{}, ofLines[2]{}; // on the scope's lines, beside them
 	constexpr int kPatch = 8;     // pixels across
 	double greens[2][2]{}; // of the interface and of the rest: not green, and green
@@ -482,6 +485,7 @@ int main(int argc, char** argv)
 					seen[1] += y;
 					const bool around = scene.InDisc(seen[0], seen[1], t - 1.0) || scene.InDisc(seen[0], seen[1], t) || scene.InDisc(seen[0], seen[1], t + 1.0);
 					away[0] += d; count[0] += 1.0;
+					ofPlace[i] += d;
 					if (nearUi) { away[1] += d; count[1] += 1.0; }
 					if (around && !nearUi) { away[2] += d; count[2] += 1.0; }
 					if (own && !nearUi && scene.BesideDisc(seen[0], seen[1], t)) { away[4] += d; count[4] += 1.0; }
@@ -531,6 +535,12 @@ int main(int argc, char** argv)
 	}
 	std::printf("from the real picture: %.2f of 1023 everywhere, %.2f near the interface, %.2f around the disc (%u game frames to settle)\n", away[0], away[1], away[2], shown);
 	std::printf("along the picture's edge: %.2f\n", away[6]);
+	if (frames > 1u)
+	{
+		std::printf("everywhere, one place between the game's frames after the other:");
+		for (const double d : ofPlace) std::printf(" %.2f", d * frames / (std::max)(count[0], 1.0));
+		std::printf("\n");
+	}
 	if (scene.shadow) std::printf("around the shadow: %.2f\n", away[3]);
 	if (own) std::printf("the scene beside the disc: %.2f\n", away[4]);
 	if (scene.scope) std::printf("around the scope: %.2f, on its lines %.2f, beside them %.2f\n", away[5], lines[0] / (std::max)(ofLines[0], 1.0), lines[1] / (std::max)(ofLines[1], 1.0));
@@ -627,6 +637,8 @@ int main(int argc, char** argv)
 		{
 			double most = 0.0;
 			uint64_t different = 0u, two = 0u;
+			const size_t pixels = all.size() / (size_t(kPairs) * frames);
+			std::vector<uint64_t> bits(frames); // pixels of each place that aren't the same bits
 			const double level = eight ? 1023.0 / 255.0 : 1.0;
 			for (size_t p = 0; p < all.size(); ++p)
 			{
@@ -635,6 +647,14 @@ int main(int argc, char** argv)
 				most = (std::max)(most, d);
 				different += d > 0.5;
 				two += d > 1.5;
+				bits[p / pixels % frames] += all[p] != other[p];
+			}
+			for (uint32_t i = 0; same != 0u && i < frames; ++i)
+			{
+				std::printf("place %u: %.3f %% of the pixels have other bits\n", i + 1u, 100.0 * double(bits[i]) / (double(pixels) * kPairs));
+				if ((bits[i] == 0u) == (i + 1u == same)) continue;
+				std::printf("FAIL: only place %u is to be the same\n", same);
+				ok = false;
 			}
 			const double percent = 100.0 * double(two) / double(all.size());
 			std::printf("against %s: at most %.0f levels, %.3f %% of the pixels differ, %.4f %% by two or more\n", against.c_str(), most, 100.0 * double(different) / double(all.size()), percent);

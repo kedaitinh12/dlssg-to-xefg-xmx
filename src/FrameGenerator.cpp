@@ -5492,6 +5492,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.route = static_cast<uint32_t>(currentExecRoute);
 		guardCtx.frameIndex = frameIndex;
 		guardCtx.frameCount = frameCount;
+		guardCtx.pairFirst = frameIndex;
+		guardCtx.pairFrames = frameCount;
 		guardCtx.flowTime = tryDot4 ? model16FlowTime : fallbackFlowTime;
 		guardCtx.adoptCuda = !vkd3dInterop && (currentExecRoute == ActiveExecRoute::Cuda);
 		guardCtx.tryDot4 = tryDot4;

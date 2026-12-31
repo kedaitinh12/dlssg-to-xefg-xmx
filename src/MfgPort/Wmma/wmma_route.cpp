@@ -1187,13 +1187,15 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             const bool isChainLaunch = recording->unetCap.skipping &&
                 (recording->unetCap.step + 1u == xefg_unet_chain::kUNetSteps);
             bool chainConsumed = false;
+            if (recording->unetCap.step == 0u && recording->layer == xefg_unet_chain::kUNetDefs[0].layerIdx)
+                xefg_dp4a_port::NextUNet();
             {
                 ScopedAbPass chainPass(isChainLaunch ? recording : nullptr, list, "unet_chain");
                 chainConsumed = gUNetChain.OnPreDispatch(recording->context, recording->model, list, recording->layer,
                                                          recording->param2ConstW, recording->param2ConstH,
                                                          recording->param0TablePtr, recording->param1TablePtr,
                                                          recording->hostRootState, recording->stock.Get(),
-                                                         xefg_dp4a_port::WantedUNetScale(), recording->unetCap);
+                                                         xefg_dp4a_port::WantedUNetScale(), xefg_dp4a_port::IsSideUNet(), recording->unetCap);
             }
             if (dumpIdx != UINT32_MAX)
                 gDispatchDump.AfterDispatch(list, dumpIdx);
