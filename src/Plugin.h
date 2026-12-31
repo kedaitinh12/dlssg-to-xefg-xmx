@@ -70,6 +70,8 @@ namespace Plugin
 		std::atomic_bool columnSplatD3d12 = false;
 		std::atomic_bool composeWave32 = false; // DX-W, RDNA 2
 		std::atomic_int32_t unetScale = 0;         // the U-Net of DP4A Performance and of model 16 (on RX 7000 and 9000, on RTX in cudaChain, elsewhere with the next one) on DX12: 0 whole, 1 three quarters, 2 half
+		std::atomic_bool unetSideHalf = false;    // from 3x on that U-Net at half its size for the frames of a pair away from its middle (xefg_dp4a_port::SetUNetSideHalf)
+		std::atomic_int32_t deepReuse = 0;        // the inner layers of that U-Net from the frame before of the same place: 0 never, 1 every second time, 2 and 3: twice and three times running (xefg_dp4a_port::SetDeepReuse)
 		std::atomic_bool model16UNet = false;      // model 16's networks by DP4A Performance's kernels
 		std::atomic_bool fastNetworksD3d12 = true; // Delta-FG's faster kernels for DP4A Performance on RDNA 2, upstream's in waves of 64 on RDNA 3. On, as in Valarck's builds since v19
 		std::atomic_bool cudaChain = false; // the U-Net of model 16 as one chain of tensor-core kernels (MfgPort/Cuda/CudaChain.h), DX12, RTX. Off until a card has compared it

@@ -475,6 +475,16 @@ So it is off (`0`, *Whole*) until you pick another. The line beside it says at w
 XMX model on RX 7000 and 9000, whose own matrix chain then runs it, on RTX cards with *Network in one chain* (below), and with the XMX model on other
 cards once the next setting is on. How much time it saves with the XMX model hasn't been measured.
 
+**Side frames' U-Net at 1/2** (`UNetSideHalf=1`, off) does that from 3x on for some of the frames only: at 4x and up for those further from the middle
+between two of the game's frames, at 3x for the second. The one in the middle, which is the furthest from both, keeps the size of the setting above. It is for the same
+games: without a picture of the scene alone the interface's lines are sharp in one frame and not in the next.
+
+**The U-Net's inner layers** (`DeepReuse=1` to `3`, off, DX12, on the same paths): five of its twelve layers, which are 31 % of its arithmetic, see the picture at a quarter of
+its width and less. What they find there hardly changes from one of the game's pictures to the next, so with *For every 2nd* (`1`) they run for every other one, and
+in between a generated frame goes by what the frame of the same place found one picture before. They always run when the scene changes, after a pause, and when the camera begins or
+ends a turn. In the end-to-end test the frames are about as near to the real ones as without it: 4.28 of 1023 levels off instead of 4.29 at 2x, 4.57 instead of 4.50 at 4x, and 4.70
+with *For every 4th*. How much time it saves on a graphics card hasn't been measured.
+
 **Faster networks for the XMX model** (`Model16UNet=1`, DX12 and Vulkan): the paths that run XeFG's XMX model on graphics cards without Intel's matrix cores (RX 6000,
 RTX and others) take the kernels of DP4A Performance for its U-Net and its two motion networks, too. The U-Net is the same network there with other
 weights, the motion networks have two layers more and a last layer of their own. The picture stays the same. On RX 6000 cards

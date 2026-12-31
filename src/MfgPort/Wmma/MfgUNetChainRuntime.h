@@ -10,6 +10,7 @@
 
 #include "MfgUNetChainPolicy.h"
 #include "../AdapterIdentity.h"
+#include "../DeepReusePolicy.h"
 #include "../NetworkPortPolicy.h"
 #include "../../DriverOptimize.h"
 #include "../../XeFG.h"
@@ -45,6 +46,7 @@ struct RuntimeCallbacks
 {
     void (*log)(const char* stage, const std::string& fields) noexcept = nullptr;
     void (*retireResource)(ComPtr<ID3D12Resource>&& res) noexcept = nullptr;
+    xefg_deep_reuse::Layers (*takeDeepLayers)(uint32_t width, uint32_t height) noexcept = nullptr;
     void (*ranAt)(uint32_t fullWidth, uint32_t fullHeight, uint32_t width, uint32_t height) noexcept = nullptr; // the picture's sizes
     // Direct unhooked command-list vtable dispatchers so our internal chain commands never recurse into hooks.
     void (STDMETHODCALLTYPE* setRootSig)(ID3D12GraphicsCommandList*, ID3D12RootSignature*) = nullptr;
@@ -293,7 +295,8 @@ struct ContextChain
 {
     ChainTensors whole;
     ChainTensors part; // at a part of the size, once that was asked for. whole stays then, for the way back
-    ChainTensors& At(int32_t scale) noexcept { return scale ? part : whole; }
+    ChainTensors side; // the side frames' (xefg_dp4a_port::SetUNetSideHalf)
+    ChainTensors& At(int32_t scale, bool isSide) noexcept { return !scale ? whole : isSide ? side : part; }
     bool repacked = false;
     bool weightTableMovedLogged = false;
     UNetWeightKey packedKey{};
@@ -301,6 +304,7 @@ struct ContextChain
     ComPtr<ID3D12Resource> repackedW[kUNetSteps];
     ComPtr<ID3D12Resource> repackedP[kUNetSteps];
     ComPtr<ID3D12Resource> magicBuf;
+    PrivateTensor deep[xefg_deep_reuse::kPlaces]; // step 6's output of each place between two real frames (DeepReusePolicy.h), once that was asked for
     VerifyState verify;
 };
 
@@ -310,6 +314,7 @@ struct FrameCapture
     bool skipping = false;
     bool capturing = false;
     int32_t scale = 0; // that step 0 found
+    bool side = false;
     uint64_t inTexTablePtr = 0;
     uint8_t layerIdx[kUNetSteps]{};
     uint32_t constW[kUNetSteps]{};
@@ -323,6 +328,7 @@ struct FrameCapture
         skipping = false;
         capturing = false;
         scale = 0;
+        side = false;
         inTexTablePtr = 0;
     }
 };
@@ -714,7 +720,7 @@ public:
                        uint8_t layerIdx, uint32_t constW, uint32_t constH,
                        uint64_t param0TablePtr, uint64_t param1TablePtr,
                        const ComputeRootState& hostRootState, ID3D12PipelineState* stockPso,
-                       int32_t wantedScale, FrameCapture& cap) noexcept
+                       int32_t wantedScale, bool side, FrameCapture& cap) noexcept
     {
         // Without the host root signature RestoreHostState cannot rebind it after the chain's own
         // root signatures, so XeFG's next dispatch would run with a mismatched signature: stay per-layer.
@@ -782,7 +788,8 @@ public:
             // The in-game check compares with XeFG's own layers, which only the whole one can equal
             cap.scale = !verifyRequested_ && kScaleDown_.pso && kScaleFirst_.pso && kScaleUp_.pso &&
                         xefg_network_port::ScaledUNetSize(constW, wantedScale) != constW ? wantedScale : 0;
-            const ChainTensors& at = ctx.At(cap.scale);
+            cap.side = side;
+            const ChainTensors& at = ctx.At(cap.scale, cap.side);
             if (canExecuteChain && at.allocated && at.scale == cap.scale && constW == at.baseW && constH == at.baseH)
             {
                 cap.skipping = true;
@@ -844,8 +851,21 @@ public:
             const D3D12_GPU_DESCRIPTOR_HANDLE skipTexH{ param0TablePtr + uint64_t(descInc_) };
             const D3D12_GPU_DESCRIPTOR_HANDLE outTexH{ param0TablePtr + uint64_t(descInc_) * 2ull };
 
-            const ChainTensors& at = ctx.At(cap.scale);
-            RecordUNetChainUnlocked(list, ctx, at, inTexH, skipTexH, outTexH);
+            const ChainTensors& at = ctx.At(cap.scale, cap.side);
+            xefg_deep_reuse::Layers deep = cb_.takeDeepLayers && !verifyRequested_ ? cb_.takeDeepLayers(at.inW, at.inH) : xefg_deep_reuse::Layers{};
+            if (deep.place != 0u)
+            {
+                const PrivateTensor& like = at.privT[xefg_deep_reuse::kLast];
+                PrivateTensor& t = ctx.deep[deep.place - 1u];
+                if (!t.buf || t.w != like.w || t.h != like.h)
+                {
+                    Retire(t.buf);
+                    deep.taken = false; // there's nothing in a new one
+                    if (!AllocateTensorUnlocked(like.w, like.h, like.ch, "xefg_unet_deep", deep.place - 1u, t))
+                        deep.place = 0u;
+                }
+            }
+            RecordUNetChainUnlocked(list, ctx, at, deep, inTexH, skipTexH, outTexH);
             RestoreHostState(list, hostRootState, stockPso);
             if (cb_.ranAt)
                 cb_.ranAt(at.pictureW, at.pictureH, at.outW[kUNetSteps - 1u], at.outH[kUNetSteps - 1u]);
@@ -928,7 +948,7 @@ public:
         const uint32_t newH = cap.constH[0];
 
         // Allocate or reallocate resolution-dependent halo-padded intermediates.
-        ChainTensors& at = ctx.At(cap.scale);
+        ChainTensors& at = ctx.At(cap.scale, cap.side);
         if (!at.allocated || at.scale != cap.scale || at.baseW != newW || at.baseH != newH ||
             at.pictureW != outW[kUNetSteps - 1u] || at.pictureH != outH[kUNetSteps - 1u])
         {
@@ -1473,6 +1493,19 @@ private:
         at.allocated = false;
     }
 
+    bool AllocateTensorUnlocked(uint32_t w, uint32_t h, uint32_t ch, const char* name, uint32_t idx, PrivateTensor& t) const noexcept
+    {
+        t = {};
+        t.w = w;
+        t.h = h;
+        t.ch = ch;
+        t.padded = ((w + 15u) / 16u) * 16u + 18u;
+        t.rows = h + 4u;
+        const uint64_t bytes = uint64_t(ch / 16u) * uint64_t(t.rows) * uint64_t(t.padded) * 16ull + 65536ull;
+        return CreateBuffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                            D3D12_RESOURCE_STATE_COMMON, name, idx, t.buf);
+    }
+
     // baseW x baseH and wholeW, wholeH: XeFG's sizes
     bool AllocateResolutionBuffersUnlocked(ContextChain& ctx, ChainTensors& at, uint32_t baseW, uint32_t baseH, int32_t scale,
                                            const uint32_t wholeW[kUNetSteps], const uint32_t wholeH[kUNetSteps]) noexcept
@@ -1497,17 +1530,7 @@ private:
                                            D3D12_RESOURCE_STATE_COMMON, "xefg_unet_magic", 0, ctx.magicBuf))
             return false;
 
-        auto allocTensor = [&](uint32_t w, uint32_t h, uint32_t ch, const char* name, uint32_t idx, PrivateTensor& t) -> bool {
-            t = {};
-            t.w = w;
-            t.h = h;
-            t.ch = ch;
-            t.padded = ((w + 15u) / 16u) * 16u + 18u;
-            t.rows = h + 4u;
-            const uint64_t bytes = uint64_t(ch / 16u) * uint64_t(t.rows) * uint64_t(t.padded) * 16ull + 65536ull;
-            return CreateBuffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                D3D12_RESOURCE_STATE_COMMON, name, idx, t.buf);
-        };
+        const auto allocTensor = [this](uint32_t w, uint32_t h, uint32_t ch, const char* name, uint32_t idx, PrivateTensor& t) { return AllocateTensorUnlocked(w, h, ch, name, idx, t); };
 
         for (uint32_t i = 0; i < kUNetSteps; ++i)
         {
@@ -1590,11 +1613,13 @@ private:
     }
 
     void RecordUNetChainUnlocked(ID3D12GraphicsCommandList* list, const ContextChain& ctx, const ChainTensors& at,
+                                 xefg_deep_reuse::Layers deep,
                                  D3D12_GPU_DESCRIPTOR_HANDLE inTexH,
                                  D3D12_GPU_DESCRIPTOR_HANDLE skipTexH,
                                  D3D12_GPU_DESCRIPTOR_HANDLE outTexH) const noexcept
     {
         const bool scaled = at.scale != 0;
+        const auto tensorOf = [&](uint32_t i) noexcept -> const PrivateTensor& { return i == xefg_deep_reuse::kLast && deep.place != 0u ? ctx.deep[deep.place - 1u] : at.privT[i]; };
         if (scaled)
         {
             // XeFG's input -> what step 0 and step 11's skip read
@@ -1617,9 +1642,11 @@ private:
         first.waves = UNetFirstTiles::waves;
         for (uint32_t i = 0; i < kUNetSteps; ++i)
         {
+            if (deep.taken && i >= xefg_deep_reuse::kFirst && i <= xefg_deep_reuse::kLast)
+                continue;
             const auto& d = kUNetDefs[i];
             const auto& v = scaled && i == 0u ? first : TilesOf(at, i);
-            const PrivateTensor* in = i > 0u ? &at.privT[i - 1u] : scaled ? &at.reduced[0] : nullptr;
+            const PrivateTensor* in = i > 0u ? &tensorOf(i - 1u) : scaled ? &at.reduced[0] : nullptr;
             const PrivateTensor* skip = d.kind != UNetKind::Up ? nullptr : d.skip >= 0 ? &at.privT[d.skip] : scaled ? &at.reduced[1] : nullptr;
 
             if (d.kind == UNetKind::Up && !v.fused)
@@ -1652,7 +1679,7 @@ private:
             const uint32_t tilesX = (convW + 15u) / 16u;
             const uint32_t unitsX = vertical ? tilesX : (tilesX + v.mt - 1u) / v.mt;
             const uint32_t unitsY = pool ? at.outH[i] : (vertical ? (convH + v.mt - 1u) / v.mt : convH);
-            const PrivateTensor* out = i + 1u < kUNetSteps ? &at.privT[i] : scaled ? &at.reduced[2] : nullptr;
+            const PrivateTensor* out = i + 1u < kUNetSteps ? &tensorOf(i) : scaled ? &at.reduced[2] : nullptr;
             const uint32_t kc[12] = {
                 convW, convH, out ? out->padded : 0u, unitsX,
                 in ? in->rows : 0u, in ? in->padded : 0u,
@@ -1774,7 +1801,7 @@ private:
         UavBarrier(list);
 
         // 2. Execute 12-step U-Net chain on same InTex -> OutTex
-        RecordUNetChainUnlocked(list, ctx, ctx.whole, inTexH, skipTexH, outTexH);
+        RecordUNetChainUnlocked(list, ctx, ctx.whole, {}, inTexH, skipTexH, outTexH);
 
         // 3. Zero resBuf and run byte-for-byte comparison OutTex vs snapBuf
         list->CopyResource(ctx.verify.resBuf.Get(), ctx.verify.zeroUpBuf.Get());
@@ -1868,7 +1895,10 @@ private:
             Retire(p);
         RetireTensorsUnlocked(ctx.whole);
         RetireTensorsUnlocked(ctx.part);
+        RetireTensorsUnlocked(ctx.side);
         Retire(ctx.magicBuf);
+        for (auto& t : ctx.deep)
+            Retire(t.buf);
         ctx.repacked = false;
     }
 

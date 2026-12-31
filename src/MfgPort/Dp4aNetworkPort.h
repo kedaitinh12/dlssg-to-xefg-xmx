@@ -9,6 +9,7 @@
 // and forwards root-state and dispatch events here after ShareFlows and FlowUp retiming.
 
 #include "Dp4aPerformancePolicy.h"
+#include "DeepReusePolicy.h"
 #include "NetworkPortPolicy.h"
 #include "../vulkan/VulkanDp4aPolicy.h"
 
@@ -114,6 +115,24 @@ void SetFastNetworksMeasureSuspended(bool suspended) noexcept;
 // (xefg_network_port::ScaledUNetSize). Works while the game runs.
 void SetUNetScale(int32_t scale) noexcept;
 int32_t WantedUNetScale() noexcept; // 0 while M1 compares without
+// From 3x on the side frames of a pair (xefg_network_port::IsSideFrame) at half the size, whatever SetUNetScale says, and in tensors of their own, so that no
+// size changes from one frame to the next
+void SetUNetSideHalf(bool on) noexcept;
+// Which generated frames of a pair the Execute that begins makes: the first one's place from 1 on, and how many the pair has. NextUNet: a U-Net begins, one
+// for each frame. WantedUNetScale is about that one. All on the thread that records
+// first.place, first.count: these. The rest is for DeepReusePolicy.h
+void BeginPairFrames(const xefg_deep_reuse::Frame& first) noexcept;
+void NextUNet() noexcept;
+bool IsSideUNet() noexcept;
+// The U-Net's inner layers once in so many of the game's pictures, 1: always. The same routes as SetUNetScale, and as that it works while the game runs
+void SetDeepReuse(int32_t every) noexcept;
+// Asked once for the U-Net that NextUNet began, by the route that records it, unless it has to be whole
+xefg_deep_reuse::Layers TakeDeepLayers(uint32_t width, uint32_t height) noexcept;
+struct DeepReuseCounts
+{
+	uint64_t taken, made;
+};
+DeepReuseCounts GetDeepReuse() noexcept; // U-Nets that went without them since the setting is what it is, and those that made them for the next ones
 int32_t GetUNetModel() noexcept; // whose U-Net it has run last, 0: none yet
 // M1: as if the setting was off for the moment
 void SetUNetScaleMeasureSuspended(bool suspended) noexcept;
@@ -123,6 +142,7 @@ struct UNetSizes
 	uint32_t fullWidth, fullHeight, width, height; // XeFG's and what the last one ran at; all 0 before the first
 };
 UNetSizes GetUNetSizes() noexcept;
+UNetSizes GetUNetSideSizes() noexcept; // the side frames'
 void ReportUNetSizes(uint32_t fullWidth, uint32_t fullHeight, uint32_t width, uint32_t height) noexcept; // by whichever runs it
 struct FastNetworksStatus
 {

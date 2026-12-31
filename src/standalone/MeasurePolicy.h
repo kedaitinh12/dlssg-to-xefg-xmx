@@ -82,15 +82,16 @@ private:
 class Spread
 {
 public:
+	explicit Spread(size_t kept = kUsual) noexcept : most(kept) {}
 	void Add(double v)
 	{
 		if (!std::isfinite(v))
 			return;
-		if (values.size() < kMost)
+		if (values.size() < most)
 			values.push_back(v);
 		else
 			values[next] = v;
-		next = (next + 1u) % kMost;
+		next = (next + 1u) % most;
 	}
 	size_t Count() const noexcept { return values.size(); }
 	double Mean() const noexcept
@@ -109,12 +110,12 @@ public:
 		std::nth_element(sorted.begin(), sorted.begin() + static_cast<ptrdiff_t>(i), sorted.end());
 		return sorted[i];
 	}
-	void Reset() noexcept { *this = {}; }
+
+	static constexpr size_t kUsual = 600u;
 
 private:
-	static constexpr size_t kMost = 600u;
 	std::vector<double> values;
-	size_t next = 0u;
+	size_t most, next = 0u;
 };
 
 struct MeasureSource // what is the same in every line
@@ -239,6 +240,12 @@ public:
 		return t;
 	}
 	double ToDisplayMs() const noexcept { return toDisplayMs; } // from our call to the display, 0 while it isn't known
+	// The table begins anew, over the last `kept` values of each. The lines and what is still waited for go on
+	void Restart(size_t kept = Spread::kUsual)
+	{
+		for (Spread* const s : { &frameMs, &busyMs, &waitMs, &heldMs, &drawnMs, &shownMs, &latencyMs, &errorMs, &clickMs })
+			*s = Spread(kept);
+	}
 	void Reset() noexcept
 	{
 		const double ms = toMs;

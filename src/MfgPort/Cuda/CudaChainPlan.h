@@ -4,6 +4,7 @@
 // where its tensors and weights lie in the chain's two buffers, and the launches that make the picture. The layout and
 // the launch arguments are those of src/shaders/PortCudaLayout.h of dlssg-to-xefg by FakeMichau (GPL-3.0, commit
 // ba2f839c). tests/cuda_chain runs these launches on the kernels themselves, compiled for the CPU.
+#include "../DeepReusePolicy.h"
 #include "../NetworkPortPolicy.h"
 #include "../Wmma/MfgUNetChainPolicy.h"
 #include "xefg_cuda_params.h"
@@ -355,14 +356,21 @@ constexpr Launch RepackParamsLaunch(uint32_t i, const Weights& at, uint64_t weig
 }
 
 // The chain up to the last conv's output, in order, each launch reading what the one before it wrote. run: bool(const
-// Launch&), false ends it
+// Launch&), false ends it. deep: DeepReusePolicy.h's, and where in the GPU's memory the tensor of its place is
 template <class Run>
 bool RunChain(const Plan& p, uint32_t sm, const Weights& at, uint64_t tensors, uint64_t weights, uint64_t inputTexture,
-    uint64_t skipTexture, Run&& run)
+    uint64_t skipTexture, Run&& run, xefg_deep_reuse::Layers deep = {}, uint64_t deepTensor = 0)
 {
+    if (deep.place)
+    {
+        Plan with = p;
+        with.out[xefg_deep_reuse::kLast].offset = deepTensor - tensors;
+        return RunChain(with, sm, at, tensors, weights, inputTexture, skipTexture, run, {0, deep.taken});
+    }
     if (!run(InLaunch(p, tensors, inputTexture))) return false;
     for (uint32_t i = 0; i < kUNetSteps; ++i)
     {
+        if (deep.taken && i >= xefg_deep_reuse::kFirst && i <= xefg_deep_reuse::kLast) continue;
         if (kUNetDefs[i].kind == UNetKind::Up && !run(UpLaunch(p, i, tensors, skipTexture))) return false;
         if (!run(ConvLaunch(p, i, FamilyOf(sm), at, tensors, weights))) return false;
     }

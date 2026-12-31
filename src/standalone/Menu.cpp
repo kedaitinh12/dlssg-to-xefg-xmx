@@ -366,6 +366,11 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		Tip("For when Anti-Lag is on in AMD's software and the picture stops again and again at four frames for a picture and more: the driver then waits for\n"
 			"the wrong frame. Changes nothing else. No Radeon has run it yet.");
 	}
+	ImGui::Checkbox("Show the frames at the game's own pace (experimental)", &s.paceByGame);
+	Tip("Usually the frames come at an even beat. With this each one comes as long after the moment of the game's time that it shows as every other one.\n"
+		"Where the game's pictures take long and short in turn the motion is more even then, though the frames aren't. In games that even out their own\n"
+		"time, or whose pictures are begun long before, it can be the other way round: look at a slow turn of the camera with and without it. Not for a\n"
+		"steady rate. On made-up games the motion was off by a fifth to a tenth of what it is without, and the latency the same.");
 	ImGui::BeginDisabled(s.warp);
 	ImGui::Checkbox("Get every frame ready before its moment", &s.copyAhead);
 	Tip("A frame is copied into the display's buffer a little early, and only handed over at its moment, so that the time the copy takes doesn't move it.\n"
@@ -549,6 +554,12 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		wantsLatency = true;
 	Tip("Moves the mouse to and fro a few times after this menu is closed, and measures how long it takes until the view turns. In a game that is looked\n"
 		"around in with the mouse, at a place where nothing happens. Let go of the mouse meanwhile.");
+	ImGui::SameLine();
+	if (ImGui::Button(news.recording ? "Stop the test" : "Record a test"))
+		wantsTest = true;
+	Tip("Two minutes for a report. After this menu is closed the game is shown without generated frames, at 2x, 3x and 4x, and the same back again. Stay in\n"
+		"one place and look around slowly, or walk the same way over and over: a picture that stands still gets no frames. What was measured goes into one file beside XeMFG-Standalone.ini, XeMFG-Test-<date>.zip, with\n"
+		"every frame's times, the logs and the settings. Your name and your computer's aren't in it. Nothing is sent: that is up to you.");
 
 	ImGui::SeparatorText("Picture");
 	ImGui::Checkbox("Upscale", &s.upscale);

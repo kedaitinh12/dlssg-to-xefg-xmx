@@ -65,6 +65,12 @@ public:
 	const char* Text(double makeMs, uint32_t frames, double waitsMs, double waitsMostMs) noexcept;
 	double ToDisplayMs() const noexcept { return numbers.ToDisplayMs(); } // from our Present on, 0 while it isn't known
 	const char* File() const noexcept { return name; }         // that is being written, for the menu. Empty: none
+	// For "Record a test" (TestRunPolicy.h)
+	void Restart(size_t kept) { numbers.Restart(kept); }
+	Measurements::Table Numbers() const { return numbers.Now(); }
+	const xefg_card::Reading& Card() const noexcept { return source.card; }
+	double Busy() const noexcept { return busy.load(std::memory_order_relaxed); }
+	const std::string& Game() const noexcept { return source.application; }
 	void Stop() noexcept;
 
 private:

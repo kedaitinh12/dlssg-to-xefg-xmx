@@ -66,6 +66,8 @@ sources=(
 	src/MfgPort/ProviderDescriptors.h
 	src/MfgPort/ProviderDescriptors.cpp
 	src/MfgPort/NetworkPortPolicy.h
+	src/MfgPort/WarpTimes.h
+	src/MfgPort/WarpTimes.cpp
 	src/MfgPort/WaveMatrix.h
 	src/MfgPort/WaveMatrix.cpp
 	src/MfgPort/ExecuteGuard.h

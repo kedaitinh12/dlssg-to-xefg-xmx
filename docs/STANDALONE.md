@@ -115,6 +115,12 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   its frames are ready in time when the game fills the card. The game loses a little for it. Windows gives it only to a program started as an
   administrator; else nothing changes, and `XeMFG-Outside.log` says so. Off by default. What it does for the frames isn't measured yet: a software
   renderer has no such scheduler, so that takes a real card.
+- `PaceByGame=1` (in the menu: **Show the frames at the game's own pace**, off) shows each frame as long after the moment of the game's time that it
+  shows as every other one, instead of at an even beat. What moves between two pictures goes by how long the first one took, so frames that come evenly
+  show a motion that isn't even where a game's pictures take long and short in turn. On made-up games (`tests/standalone/pacer_test.cpp`) the motion is
+  off by 0.01 to 0.25 ms on average in place of 0.15 to 1.1, with the same latency or a little less. It goes by when the game began to work on a
+  picture; a game that evens out its own time, or begins its pictures long before, can look worse with it. Not in use at a steady rate. The way of
+  ORBITA-FG's clock; no real game has shown it here yet.
 - `CopyAhead=1` (in the menu: **Get every frame ready before its moment**) copies a frame into the display's buffer 1 to 6 ms before its moment,
   by how long that took lately, and only hands it over at it. The frames come more evenly then. With Frame Warp a frame is turned by the mouse at
   the last moment, so it isn't done there.
@@ -140,6 +146,12 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - **Test the latency** in the menu (or `LatencyKey`) moves the mouse to and fro twenty times and measures how long it takes until the view turns:
   the whole way from the mouse through the game and the frame generation. It needs a game that is looked around in with the mouse, at a place where
   nothing happens. The part of the display and of the mouse itself isn't in it.
+- **Record a test** in the menu (or `TestKey`) takes two minutes after the menu is closed: the game without generated frames, at 2x, 3x and 4x for
+  fifteen seconds each, then the same backwards, so that a scene or a graphics card that changes meanwhile counts the same for each. Stay in one place
+  and look around slowly, or walk the same way over and over: a picture that stands still gets no frames. Nothing is drawn over the frames while they're measured. `XeMFG-Test-<date>.zip` beside the ini then has a table
+  (`test.txt`: frames shown and pictures of the game a second, the slowest hundredth, how even the motion is, the latency, the time that the generated
+  frames take, how busy the graphics card is, its clock, heat, power and memory), every frame's times (`frames.csv`), the settings and the logs. The
+  names of the player and of the computer are taken out. Nothing is sent. The menu or the key again ends it early, and then no file is written.
 - `SceneData=1` (in the menu: **The game's own depth and motion**, takes effect at the next start) looks for the depth and the motion vectors that
   the game itself draws with, in Direct3D 11, 12 and Vulkan games: in its upscaler's calls (DLSS, XeSS, FSR, and in Direct3D 12 an FSR 2 that is
   built into the game), in Unity's cameras, or among what it draws. A Direct3D 8 to 11 game on DXVK counts as Vulkan. In a 32-bit game it is only
@@ -277,6 +289,9 @@ Game, its API, 32 or 64-bit, graphics card and driver, base frame rate and what 
 
 - `XeMFG-Standalone.log`, or from outside the game `XeMFG-Outside.log` beside `XeMFG-Host.exe`
 - the mod's own log (`dlssg_to_xefg*.log`)
+
+Best is **Record a test** in the menu, which puts all of them into one file (`XeMFG-Test-<date>.zip`). Before a drop of the frame rate, a rhythm that
+isn't even, or a latency is reported, this tells more than words.
 
 For stutter, start the game with the environment variable `XEMFG_STANDALONE_RECORD=C:\temp\record.csv` and send that file, too: it has the times
 of every frame.

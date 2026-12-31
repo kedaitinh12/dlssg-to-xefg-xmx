@@ -1,5 +1,6 @@
 #include "wmma_route.h"
 #include "../Dp4aNetworkPort.h"
+#include "../WarpTimes.h"
 #include "../OpticalD3d12.h"
 #include "../WaveMatrix.h"
 #include "RecordingTableRegistry.h"
@@ -336,6 +337,7 @@ struct Recording
     ComPtr<ID3D12PipelineState> flowUpReplacement;
     bool padSplat{false};
     bool dp4aDotPort{false};
+    bool warpTimes{false}; // the rewritten warp and XeFG's take turns, or XeFG's stays
     bool opticalD3d12{false};
     ComPtr<ID3D12PipelineState> splatPaddedReplacement;
     std::array<FallbackFlowScale::RootConstantsSlot, FallbackFlowScale::kMaxTrackedRootSlots> rootConstants{};
@@ -1098,6 +1100,9 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         if (xefg_dp4a_port::OnDispatch(list, x, y, z))
             return;
     }
+    if (recording && recording->list == list && recording->warpTimes &&
+        xefg_warp_times::Dispatch(list, gLists.entries[I].original.bind, gLists.entries[I].original.dispatch, recording->currentPso, x, y, z, !recording->abBeginPass))
+        return;
     bool postDispatchAfterStock = false;
     if (recording && recording->list == list && recording->layer && !gNativeDegraded.load(std::memory_order_acquire))
     {
@@ -1187,13 +1192,15 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             const bool isChainLaunch = recording->unetCap.skipping &&
                 (recording->unetCap.step + 1u == xefg_unet_chain::kUNetSteps);
             bool chainConsumed = false;
+            if (recording->unetCap.step == 0u && recording->layer == xefg_unet_chain::kUNetDefs[0].layerIdx)
+                xefg_dp4a_port::NextUNet();
             {
                 ScopedAbPass chainPass(isChainLaunch ? recording : nullptr, list, "unet_chain");
                 chainConsumed = gUNetChain.OnPreDispatch(recording->context, recording->model, list, recording->layer,
                                                          recording->param2ConstW, recording->param2ConstH,
                                                          recording->param0TablePtr, recording->param1TablePtr,
                                                          recording->hostRootState, recording->stock.Get(),
-                                                         xefg_dp4a_port::WantedUNetScale(), recording->unetCap);
+                                                         xefg_dp4a_port::WantedUNetScale(), xefg_dp4a_port::IsSideUNet(), recording->unetCap);
             }
             if (dumpIdx != UINT32_MAX)
                 gDispatchDump.AfterDispatch(list, dumpIdx);
@@ -2363,6 +2370,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             chainCb.log = &Log;
             chainCb.retireResource = &RetireUNetResource;
             chainCb.ranAt = &xefg_dp4a_port::ReportUNetSizes;
+            chainCb.takeDeepLayers = &xefg_dp4a_port::TakeDeepLayers;
             chainCb.setRootSig = &ForwardChain<&ListVtableOrig::setRootSig>;
             chainCb.setPso = &ForwardChain<&ListVtableOrig::bind>;
             chainCb.setRootTable = &ForwardChain<&ListVtableOrig::setRootTable>;
@@ -3802,6 +3810,7 @@ void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xe
     st.recording.model = XeFG::ContextModel(context);
     st.recording.flowScaleOnly = false;
     st.recording.padSplat = padSplat && PaddedSplatReadyFor(st.recording.model);
+    st.recording.warpTimes = xefg_warp_times::Wants();
     st.recording.opticalD3d12 = opticalD3d12 && (st.recording.list != nullptr);
     if (st.recording.opticalD3d12)
     {
@@ -3900,7 +3909,8 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
         gFallbackFlowUpReady.load(std::memory_order_acquire) &&
         !gFallbackFlowUpFailed.load(std::memory_order_acquire);
     const bool wantPadSplat = padSplat && PaddedSplatReadyFor(XeFG::ContextModel(context));
-    if (!wantFlowScale && !wantPadSplat && !dp4aDotPort && !opticalD3d12)
+    const bool warpTimes = xefg_warp_times::Wants();
+    if (!wantFlowScale && !wantPadSplat && !dp4aDotPort && !opticalD3d12 && !warpTimes)
     {
         return;
     }
@@ -3909,6 +3919,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
     st.recording.flowTime = wantFlowScale ? flowTime : 0.0f;
     st.recording.padSplat = wantPadSplat;
     st.recording.dp4aDotPort = dp4aDotPort;
+    st.recording.warpTimes = warpTimes;
     st.recording.flowScaleOnly = true;
     st.recording.perBatchShare = perBatch;
     st.hooks = CheckRecordingHooks(list);

@@ -207,6 +207,10 @@ Fork arithmetic modifications in W1c (only two locations):
   `src/MfgPort/Dp4aNetworkPort.cpp` and `tools/BuildUNetScale.py`, which compiles them and the U-Net's first and last layer for buffers into
   `PortUNetScale.h`, are after `DeltaUNetDown.hlsl`, `DeltaUNetUpscale.hlsl`, `NetworkPort.cpp` and `build_unet_scale_dxil.py` of
   **Valarck82/Delta-FG** (Build 28 to 32, GPL-3.0).
+- `IsSideFrame` in `src/MfgPort/NetworkPortPolicy.h` (`UNetSideHalf`: the frames of a pair away from its middle with the U-Net at half the size, in tensors of
+  their own) is after `SideFrame` and `unetSideHalf` in its `NetworkPort.cpp` (GPL-3.0).
+- That the U-Net's inner layers can be those of an earlier frame (`DeepReuse`, `src/MfgPort/DeepReusePolicy.h`) is after `DeepReuse` in `src/NetworkPort.cpp` of **Valarck's dlssg-to-xefg** (GPL-3.0).
+  Which frame goes by which, when they have to run, and the code are this mod's.
 
 ### W1d D3D12 OpticalCompose and Build 63 Shader Optimizations (Delta-FG)
 - The scalar `total()` / `found[]` precomputed ch12/ch19 sums and 16-bit flow index optimizations in
@@ -415,6 +419,8 @@ Fork arithmetic modifications in W1c (only two locations):
   chasmlol). `StickTrack::Pushed` in `src/warp/WarpPolicy.h`, a gamepad's stick without its middle and gently at first, is ported from **Darner**
   (`crates/darner-gpu/src/dlss/framewarp/predict.rs`, GPL-3.0). The rest of it (`src/warp/`, `src/standalone/Warp.cpp`, `Mouse.cpp` and the shaders)
   is this mod's own.
+- `MomentPacer` in `src/standalone/PacerPolicy.h` (`PaceByGame`: every frame as long after the moment that it shows) is after `FgClock.h` of **ORBITA-FG**
+  (GPL-3.0), and the idea of a test that is guided through its steps (`src/standalone/TestRunPolicy.h`, "Record a test") is ORBITA-FG's, too.
 - `Holder` in `src/standalone/PacerPolicy.h`, how long a game is kept from working ahead of the graphics card, follows **LarpSandwich Native**
   (GPL-3.0-or-later): how much of the wait stays, and how fast that is followed. No code of it is used.
 - `src/host/HostFrameTime.h`, the frame time that Intel's swap chain is told without the game's hitches, follows the rule and the numbers of

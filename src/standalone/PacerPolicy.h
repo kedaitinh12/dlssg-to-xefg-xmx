@@ -271,6 +271,83 @@ private:
 	double neededBefore = 0.0; // the group before this one
 };
 
+// The other way to do it (PaceByGame): not an even beat, but every frame as long after the moment of the game's time that it shows as every other one.
+// What a game moves between two pictures goes by how long the first one took, so where its pictures take long and short in turn, frames that come evenly
+// show a motion that isn't even. This only works if that moment is known: the game began to work on the picture then.
+//
+// The delay is what nearly all of the last pictures needed until their frames were there. A single late one doesn't raise it, that one comes late and the
+// next are where they should be. Several late ones in a row do: then the work has become more. After FgClock of ORBITA-FG (GPL-3.0)
+class MomentPacer
+{
+public:
+	explicit MomentPacer(int64_t ticksPerSecond) noexcept : ms(static_cast<double>(ticksPerSecond > 0 ? ticksPerSecond : 1) / 1000.0) {}
+
+	void Reset() noexcept { count = next = late = 0u; }
+
+	// The two pictures' moments, and from when on the group's first frame can be shown
+	GroupPlan Plan(int64_t before, int64_t moment, int64_t ready, uint32_t frames) noexcept
+	{
+		GroupPlan plan{};
+		const double interval = static_cast<double>(moment - before), share = interval / static_cast<double>(frames ? frames : 1u);
+		if (frames == 0u || interval <= 0.0 || interval > kPauseMs * ms) // a pause or a cut: as they come
+		{
+			Reset();
+			plan.first = (std::max)(ready, lastFrame);
+			plan.step = static_cast<int64_t>(std::clamp(share, 0.0, 20.0 * ms));
+			plan.restarted = true;
+			lastFrame = plan.first + plan.step * static_cast<int64_t>(frames ? frames - 1u : 0u);
+			return plan;
+		}
+		const double need = static_cast<double>(ready - before) - share;
+		needs[next] = need;
+		next = (next + 1u) % kKept;
+		if (count == 0u)
+			delay = need + kMarginMs * ms;
+		count = (std::min)(count + 1u, kKept);
+		late = need > delay ? late + 1u : 0u;
+		if (late >= kBelieved)
+		{
+			double most = need;
+			for (uint32_t i = 1u; i < (std::min)(late, count); ++i)
+				most = (std::max)(most, needs[(next + 2u * kKept - 1u - i) % kKept]);
+			needs[0] = most;
+			next = count = 1u;
+			late = 0u;
+		}
+		// A little at a time: the motion is slower or quicker by a hundredth then, and nothing jumps
+		const double was = delay;
+		delay = std::clamp(Wanted(), delay - interval * kDown, delay + interval * kUp);
+		const double first = static_cast<double>(before) + share + was + (delay - was) / static_cast<double>(frames);
+		plan.step = static_cast<int64_t>(share + (delay - was) / static_cast<double>(frames));
+		// Not before it's there, and not on top of the frame before
+		plan.first = (std::max)({ static_cast<int64_t>(first), ready, lastFrame + static_cast<int64_t>((std::min)(share * 0.25, ms)) });
+		if (static_cast<double>(plan.first) > first + 0.5) // a late one: those behind it are where they belong again
+			plan.step = frames > 1u ? (std::max)(static_cast<int64_t>((first + static_cast<double>(plan.step) * (frames - 1u) - static_cast<double>(plan.first)) / (frames - 1u)),
+				static_cast<int64_t>((std::min)(share * 0.25, ms))) : plan.step;
+		lastFrame = plan.first + plan.step * static_cast<int64_t>(frames - 1u);
+		return plan;
+	}
+	double DelayMs() const noexcept { return count != 0u ? delay / ms : 0.0; }
+
+private:
+	static constexpr uint32_t kKept = 48u, kBelieved = 3u;
+	static constexpr double kPauseMs = 150.0, kMarginMs = 0.3, kMostOverMs = 2.0, kInTime = 0.97, kDown = 0.01, kUp = 0.1;
+
+	double Wanted() const noexcept
+	{
+		std::array<double, kKept> s = needs;
+		std::sort(s.begin(), s.begin() + count);
+		const double usual = s[count / 2u], most = s[(std::min)(count - 1u, static_cast<uint32_t>(kInTime * count))];
+		return (std::min)(most, usual + kMostOverMs * ms) + kMarginMs * ms;
+	}
+
+	double ms;
+	std::array<double, kKept> needs{};
+	uint32_t count = 0u, next = 0u, late = 0u;
+	double delay = 0.0;
+	int64_t lastFrame = 0;
+};
+
 // Frames at a rate of their own instead of a number for each picture: one every `step`, whatever the game manages, each made for the moment
 // that it is shown at.
 //

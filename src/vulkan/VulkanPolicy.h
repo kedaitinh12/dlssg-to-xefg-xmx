@@ -4786,6 +4786,7 @@ namespace VulkanPolicy
 		bool programLoaded = false;
 		bool warpVerified = false; // manifest.json d3d12_warp_verified
 		bool iniEnabled = false;   // RewrittenWarpD3D12
+		bool softwareTest = false; // the workflow's, on Windows' software renderer (WarpTimes.h)
 		const char* envOverride = nullptr; // XEFG_DELTA_WARP
 	};
 
@@ -4801,10 +4802,12 @@ namespace VulkanPolicy
 			return { false, "vulkan_route" };
 		if (in.isXmxPort)
 			return { false, "xmx_port" };
-		if (in.vendorId != kDeltaWarpVendorAmd)
+		if (in.vendorId != kDeltaWarpVendorAmd && !in.softwareTest)
 			return { false, "not_amd" };
 		if (!in.shaderModelQueryOk || in.highestShaderModel < kDeltaWarpD3d12MinShaderModel)
 			return { false, "sm" };
+		if (in.softwareTest)
+			return { in.programLoaded, in.programLoaded ? "software_test" : "no_program" };
 		if (!in.waveQueryOk || !(in.waveLaneCountMin <= 32u && in.waveLaneCountMax >= 32u))
 			return { false, "wave" };
 		if (!in.programLoaded)
@@ -4921,6 +4924,7 @@ namespace VulkanPolicy
 		bool crashLatched = false;
 		bool programLoaded = false;
 		bool iniEnabled = false;           // RewrittenWarpAll (default false)
+		bool softwareTest = false;         // as above
 		const char* envOverride = nullptr; // XEFG_DELTA_WARP_ALL
 	};
 
@@ -4933,11 +4937,11 @@ namespace VulkanPolicy
 			return { false, "off_in_menu" };
 		if (in.isXvkDevice)
 			return { false, "vulkan_route" };
-		if (in.isXmxPort)
+		if (in.isXmxPort && !in.softwareTest) // that is what model 16 runs as on WARP
 			return { false, "xmx_port" };
 		const bool isAmd = (in.vendorId == kDeltaWarpVendorAmd);
 		const bool isNvidia = (in.vendorId == kDeltaWarpVendorNvidia);
-		if (!isAmd && !isNvidia)
+		if (!isAmd && !isNvidia && !in.softwareTest)
 			return { false, "unsupported_vendor" };
 		if (in.crashLatched)
 			return { false, "latched" };

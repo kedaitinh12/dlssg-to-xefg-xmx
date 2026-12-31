@@ -940,6 +940,7 @@ FrameGenerator::~FrameGenerator()
 	// with explicit ActiveGpuSignals(), then unregister this generator before members tear down.
 	context.reset();
 	xefg_dp4a_port::Release(device.Get());
+	xefg_warp_times::Release();
 	xefg_wave_matrix::Release(device.Get());
 	xefg_optical_d3d12::OnCleanShutdown(device && FAILED(device->GetDeviceRemovedReason()));
 	xefg_cuda::NoteDeltaWarpAllCleanShutdown(device && FAILED(device->GetDeviceRemovedReason()));
@@ -5492,6 +5493,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		guardCtx.route = static_cast<uint32_t>(currentExecRoute);
 		guardCtx.frameIndex = frameIndex;
 		guardCtx.frameCount = frameCount;
+		guardCtx.pairFirst = frameIndex;
+		guardCtx.pairFrames = frameCount;
 		guardCtx.flowTime = tryDot4 ? model16FlowTime : fallbackFlowTime;
 		guardCtx.adoptCuda = !vkd3dInterop && (currentExecRoute == ActiveExecRoute::Cuda);
 		guardCtx.tryDot4 = tryDot4;

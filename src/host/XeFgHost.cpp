@@ -1867,6 +1867,8 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 
 	outCtx = {};
 	outCtx.model = static_cast<uint32_t>(model);
+	outCtx.pairFirst = params->firstFrameIndex + 1u;
+	outCtx.pairFrames = params->numInterpolatedFrames;
 	const bool hostOpticalD3d12 = !in.yielded && xefg_optical_d3d12::IsEnabledOrProbe();
 	bool hasRouteWork = false;
 
@@ -2034,6 +2036,8 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 		Plugin::options.cleanerUiLayer.load(std::memory_order_relaxed),
 		Plugin::options.composeWave32.load(std::memory_order_relaxed));
 	xefg_dp4a_port::SetUNetScale(Plugin::options.unetScale.load(std::memory_order_relaxed));
+	xefg_dp4a_port::SetUNetSideHalf(Plugin::options.unetSideHalf.load(std::memory_order_relaxed));
+	xefg_dp4a_port::SetDeepReuse(Plugin::options.deepReuse.load(std::memory_order_relaxed) + 1);
 	xefg_dp4a_port::ConfigureFastNetworks(Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed),
 		MfgKernels::ProgramsDirectory() / L"delta_fg");
 	if (!s.mfgPortInstalled)
@@ -3242,6 +3246,7 @@ xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_hand
 	if (destroyedDevice && !deviceStillInUse)
 	{
 		xefg_dp4a_port::Release(destroyedDevice);
+		xefg_warp_times::Release();
 		xefg_wave_matrix::Release(destroyedDevice);
 		// P3: no context left on this device, so its padded splat pairs go even if something still holds XeFG's PSOs
 		xefg_wmma::ReleasePaddedSplats(destroyedDevice);

@@ -446,6 +446,18 @@ constexpr uint32_t ScaledUNetPicture(uint32_t picture, uint32_t whole, uint32_t 
 	return static_cast<uint32_t>((uint64_t{ picture } * part + whole - 1u) / whole);
 }
 
+// Whether the i-th of the count generated frames of a pair, from 1 on, is a side one: at 4x and up those further from the pair's middle than the one or two
+// in it, at 3x, where both are as far from it, the second. None at 2x. After Delta-FG's SideFrame (Valarck82, GPL-3.0)
+constexpr bool IsSideFrame(uint32_t i, uint32_t count) noexcept
+{
+	if (i < 1u || i > count || count < 2u)
+		return false;
+	if (count == 2u)
+		return i == 2u;
+	const uint32_t n = count + 1u, away = 2u * i > n ? 2u * i - n : n - 2u * i; // from the middle, in halves of a step
+	return away > n % 2u;
+}
+
 // PortUNetConvDot, for outW x outH output pixels (its header comment)
 template <typename ConfigT>
 constexpr DotGroups UNetDotGroups(const ConfigT& v, uint32_t outW, uint32_t outH, uint32_t channels) noexcept

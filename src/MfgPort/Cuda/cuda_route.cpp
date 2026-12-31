@@ -6,6 +6,7 @@
 #include "CudaPolicy.h"
 #include "../Wmma/wmma_route.h"
 #include "../Dp4aNetworkPort.h"
+#include "../WarpTimes.h"
 #include "xefg_cuda_params.h"
 #include "CudaChain.h"
 #include "pipeline_blob_cache.h"
@@ -1436,6 +1437,25 @@ template <class F> auto WithChain(ID3D12GraphicsCommandList* list, const Recordi
     }
 }
 
+// A U-Net layer, before its Dispatch. True: leave it out
+bool ChainBefore(ID3D12GraphicsCommandList* list, const Recording& r, const xefg_cuda_chain::Step& step) noexcept
+{
+    using namespace xefg_unet_chain;
+    if (step.layer == kUNetDefs[0].layerIdx && tChainPass.mode == xefg_cuda_chain::Pass::Mode::None)
+    {
+        xefg_dp4a_port::NextUNet();
+        tChainPass.sizeScale = xefg_dp4a_port::WantedUNetScale();
+        tChainPass.side = xefg_dp4a_port::IsSideUNet();
+        tChainPass.deep = &xefg_dp4a_port::TakeDeepLayers;
+    }
+    return WithChain(list, r, [&](const auto& resolve) {
+        if (!gChain.Before(tChainPass, step, resolve)) return false;
+        if (uint32_t wholeW, wholeH, w, h; step.layer == kUNetDefs[kUNetSteps - 1u].layerIdx && gChain.Sizes(wholeW, wholeH, w, h))
+            xefg_dp4a_port::ReportUNetSizes(wholeW, wholeH, w, h);
+        return true;
+    });
+}
+
 // A flow net's first layer, at its Dispatch or right after it. True: its kernel did it, leave the Dispatch out
 bool ChainFirst(ID3D12GraphicsCommandList* list, const Recording& r, UINT x, UINT y, UINT z, bool after) noexcept
 {
@@ -1487,7 +1507,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* self, UINT x, UIN
         {
             chainFirst = r.first != 0;
             chainStep = !chainFirst && ChainStep(r, x, y, z, step);
-            launched = chainFirst ? ChainFirst(self, r, x, y, z, false) : chainStep && WithChain(self, r, [&](const auto& resolve) { return gChain.Before(tChainPass, step, resolve); });
+            launched = chainFirst ? ChainFirst(self, r, x, y, z, false) : chainStep && ChainBefore(self, r, step);
             if (launched) chainStep = chainFirst = false;
             else if (!chainFirst) launched = Launch(self, r, x, y, z);
         }
@@ -2637,6 +2657,7 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
     const char* envName = (idx == 0u) ? "XEFG_DELTA_WARP" : "XEFG_DELTA_WARP_ALL";
     const DWORD envLen = GetEnvironmentVariableA(envName, envBuf, static_cast<DWORD>(sizeof(envBuf)));
     const char* envPtr = (envLen > 0 && envLen < sizeof(envBuf)) ? envBuf : nullptr;
+    const bool asked = gDeltaWarpIniEnabled.load(std::memory_order_acquire), softwareTest = xefg_warp_times::IsTest(device);
     const bool crashLatched = idx != 0u && DeltaWarpAllRequested() && BeginDeltaWarpAllLatch(device);
 
     std::lock_guard lock(gDeltaWarpD3d12Mutex);
@@ -2695,7 +2716,8 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
         in.isXmxPort = gDeltaWarpXmxPort.load(std::memory_order_acquire);
         in.programLoaded = progLoaded;
         in.warpVerified = gDeltaWarpProgram.warpVerified;
-        in.iniEnabled = gDeltaWarpIniEnabled.load(std::memory_order_acquire);
+        in.iniEnabled = asked;
+        in.softwareTest = softwareTest;
         in.envOverride = envPtr;
         decision = VulkanPolicy::ResolveDeltaWarpD3d12Gate(in);
 
@@ -2729,6 +2751,7 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
         in.crashLatched = crashLatched;
         in.programLoaded = progLoaded;
         in.iniEnabled = gDeltaWarpAllIniEnabled.load(std::memory_order_acquire);
+        in.softwareTest = softwareTest;
         in.envOverride = envPtr;
         decision = VulkanPolicy::ResolveDeltaWarpD3d12AllGate(in);
     }
@@ -2880,6 +2903,14 @@ XEFG_CUDA_NOINLINE HRESULT HandleCreateComputePipelineStateProvider(
                         varInfo.model == 16u ? "warp16_rewritten" : "warp18_rewritten");
                     // By XeFG's program, so that OpticalCompose names a warp that it can't use even when it is rewritten
                     xefg_optical_d3d12::TagProviderComputePso(warpPso.Get(), desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+                    // XeFG's own beside it, for the graphics card's clock to say which one stays. Without it the rewritten one does
+                    ComPtr<ID3D12PipelineState> xefgs;
+                    if (SUCCEEDED(orig(self, desc, IID_PPV_ARGS(&xefgs))) && xefgs)
+                    {
+                        const uint64_t own = xefg_cuda_policy::ComputeShaderFnv1a64(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+                        xefg_wmma::TagPassName(xefgs.Get(), own, static_cast<uint32_t>(desc->CS.BytecodeLength), varInfo.model == 16u ? "warp16" : "warp18");
+                        xefg_warp_times::Add(warpPso.Get(), xefgs.Get(), varInfo.program);
+                    }
                 }
                 LogProviderPsoRoleOnce(desc);
                 DumpProviderPsoIfRequested(desc);
@@ -3601,9 +3632,7 @@ void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat, const void* conte
         {
             std::lock_guard lock(gChainMutex);
             gChain.Begin(tChainPass, reinterpret_cast<uintptr_t>(context),
-                ChainAsked() && !gCudaLayerOffMask.load(std::memory_order_relaxed), xefg_dp4a_port::WantedUNetScale());
-            if (uint32_t wholeW, wholeH, w, h; gChain.Sizes(wholeW, wholeH, w, h))
-                xefg_dp4a_port::ReportUNetSizes(wholeW, wholeH, w, h);
+                ChainAsked() && !gCudaLayerOffMask.load(std::memory_order_relaxed));
         }
         catch (...) { tChainPass = {}; }
     tEvalEpoch = gEvalEpoch.fetch_add(1, std::memory_order_relaxed) + 1u;

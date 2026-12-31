@@ -49,8 +49,10 @@ struct Pass
     uint32_t next = 0;                 // step
     uintptr_t context = 0;
     uint64_t input = 0;
-    int32_t sizeScale = 0;             // xefg_network_port::ScaledUNetSize
+    int32_t sizeScale = 0;             // xefg_network_port::ScaledUNetSize. May be set anew until a U-Net's first step is Before
+    bool side = false;                 // with sizeScale: a side frame, which has tensors of its own (xefg_dp4a_port::SetUNetSideHalf)
     bool part = false;                 // this Execute's U-Net runs at it
+    xefg_deep_reuse::Layers (*deep)(uint32_t w, uint32_t h) noexcept = nullptr; // asked for each U-Net that is replaced, xefg_dp4a_port::TakeDeepLayers
     Step steps[kUNetSteps];
     uint64_t weights[kUNetSteps]{}, scale[kUNetSteps]{}, bias[kUNetSteps]{};
 };
@@ -91,7 +93,7 @@ public:
             if (same && c.state == Context::State::Checking) { pass.asked = false; return false; }
             if (same && resolve(Bound::Input, pass.input))
             {
-                pass.part = pass.sizeScale && PartReady(c, pass.sizeScale);
+                pass.part = pass.sizeScale && PartReady(c, c.parts[pass.side], pass.sizeScale);
                 pass.mode = Pass::Mode::Replacing;
                 pass.next = 1;
                 return true;
@@ -193,7 +195,8 @@ public:
         for (auto& [context, c] : contexts_)
         {
             gpu_.Retire(std::move(c.tensors));
-            gpu_.Retire(std::move(c.partTensors));
+            RetireParts(c);
+            for (auto& deep : c.deep) gpu_.Retire(std::move(deep.tensor));
             gpu_.Retire(std::move(c.weights));
             c.answer.Retire(gpu_);
         }
@@ -277,10 +280,19 @@ private:
         typename Gpu::Buffer tensors, weights;
         bool packed = false;
         Answer answer;
-        // At a part of the size, once that was asked for: tensors stay, for the way back
-        Plan part;
-        int32_t partScale = 0;
-        typename Gpu::Buffer partTensors;
+        // At a part of the size, once that was asked for: tensors stay, for the way back. The second is the side frames'
+        struct Part
+        {
+            Plan plan;
+            int32_t scale = 0;
+            typename Gpu::Buffer tensors;
+        } parts[2];
+        // Of each place between two of the game's pictures, once DeepReuse was asked for
+        struct Deep
+        {
+            uint32_t w = 0, h = 0;
+            typename Gpu::Buffer tensor;
+        } deep[xefg_deep_reuse::kPlaces];
     };
 
     struct First                       // a flow net's first layer, in one of XeFG's contexts
@@ -396,34 +408,37 @@ private:
         return true;
     }
 
+    void RetireParts(Context& c)
+    {
+        for (auto& part : c.parts)
+        {
+            gpu_.Retire(std::move(part.tensors));
+            part = {};
+        }
+    }
+
     // Whether the U-Net can run at a part of the size in this Execute. Makes what is missing, one kernel an Execute; what can't be had
     // leaves it whole for the session
-    bool PartReady(Context& c, int32_t scale)
+    bool PartReady(Context& c, typename Context::Part& part, int32_t scale)
     {
         if (partOff_) return false;
         const auto off = [this](const std::string& why)
         {
             partOff_ = true;
             gpu_.Log("\"state\":\"whole\",\"reason\":\"" + why + "\"");
-            for (auto& [context, other] : contexts_)
-            {
-                gpu_.Retire(std::move(other.partTensors));
-                other.partTensors = {};
-                other.partScale = 0;
-            }
+            for (auto& [context, other] : contexts_) RetireParts(other);
             return false;
         };
-        if (c.partScale != scale)
+        if (part.scale != scale)
         {
-            gpu_.Retire(std::move(c.partTensors));
-            c.partTensors = {};
-            c.partScale = 0;
-            if (!PartPlanOf(c.plan, scale, c.part)) return off("this size has no part of it");
+            gpu_.Retire(std::move(part.tensors));
+            part = {};
+            if (!PartPlanOf(c.plan, scale, part.plan)) return off("this size has no part of it");
         }
         std::pair<const char*, uint32_t> needed[2 + kUNetSteps] = {{kInPart, kHelperWarps}, {kOutPart, kHelperWarps}};
         for (uint32_t i = 0; i < kUNetSteps; ++i)
         {
-            const Pick pick = PickOf(FamilyOf(sm_), i, c.part.sizeClass);
+            const Pick pick = PickOf(FamilyOf(sm_), i, part.plan.sizeClass);
             needed[2 + i] = {kVariants[pick.variant].kernel, pick.warps};
         }
         for (const auto& [name, warps] : needed)
@@ -434,21 +449,36 @@ private:
             kernels_[{name, warps}] = kernel;
             return false;
         }
-        if (!c.partTensors)
+        if (!part.tensors)
         {
-            if (!gpu_.Create(c.part.bytes, false, c.partTensors)) return off("no memory for it, " + std::to_string(c.part.bytes >> 20) + " MB");
-            c.partScale = scale;
-            gpu_.Log("\"state\":\"part\",\"size\":\"" + SizeOf(c.part) + "\",\"of\":\"" + SizeOf(c.plan) + "\",\"mb\":" + std::to_string(c.part.bytes >> 20));
+            if (!gpu_.Create(part.plan.bytes, false, part.tensors)) return off("no memory for it, " + std::to_string(part.plan.bytes >> 20) + " MB");
+            part.scale = scale;
+            gpu_.Log("\"state\":\"part\",\"size\":\"" + SizeOf(part.plan) + "\",\"of\":\"" + SizeOf(c.plan) + "\",\"mb\":" + std::to_string(part.plan.bytes >> 20));
         }
         return true;
+    }
+
+    // Where the U-Net's inner layers go, or lie from an earlier picture. Without memory for it they run as ever
+    uint64_t DeepTensor(Context& c, const Plan& plan, xefg_deep_reuse::Layers& deep)
+    {
+        if (!deep.place) return 0;
+        auto& d = c.deep[deep.place - 1];
+        const Tensor& like = plan.out[xefg_deep_reuse::kLast];
+        if (!d.tensor || d.w != like.w || d.h != like.h)
+        {
+            gpu_.Retire(std::move(d.tensor));
+            d = {};
+            deep.taken = false; // there's nothing in a new one
+            if (!gpu_.Create(Aligned(uint64_t(like.padded) * like.rows * like.channels + kTail), false, d.tensor)) { deep = {}; return 0; }
+            d.w = like.w; d.h = like.h;
+        }
+        return gpu_.Address(d.tensor);
     }
 
     // Tensors for the plan and, the first time, the weights
     bool Room(Context& c, const Plan& plan)
     {
-        gpu_.Retire(std::move(c.partTensors));
-        c.partTensors = {};
-        c.partScale = 0;
+        RetireParts(c);
         // The halos have to be 0, so another layout starts in new memory
         gpu_.Retire(std::move(c.tensors));
         c.tensors = {};
@@ -516,13 +546,16 @@ private:
         }
         ++pass.next;
         if (pass.next < kUNetSteps) return true;
-        const Context& c = found->second;
+        Context& c = found->second;
         uint64_t skip = 0, output = 0;
-        const Plan& plan = pass.part ? c.part : c.plan;
-        const uint64_t tensors = gpu_.Address(pass.part ? c.partTensors : c.tensors);
+        const Plan& plan = pass.part ? c.parts[pass.side].plan : c.plan;
+        const uint64_t tensors = gpu_.Address(pass.part ? c.parts[pass.side].tensors : c.tensors);
+        xefg_deep_reuse::Layers deep = pass.deep ? pass.deep(plan.w, plan.h) : xefg_deep_reuse::Layers{};
+        const uint64_t deepTensor = DeepTensor(c, plan, deep);
         gpu_.Barrier();
         const bool ok = resolve(Bound::Skip, skip) && resolve(Bound::Output, output) &&
-            RunChain(plan, sm_, WeightsOf(sm_), tensors, gpu_.Address(c.weights), pass.input, skip, [this](const Launch& launch) { return Run(launch); }) &&
+            RunChain(plan, sm_, WeightsOf(sm_), tensors, gpu_.Address(c.weights), pass.input, skip, [this](const Launch& launch) { return Run(launch); },
+                deep, deepTensor) &&
             Run(OutLaunch(plan, tensors, output));
         const uint32_t sizes[4] = {c.plan.lastW, c.plan.lastH, plan.lastW, plan.lastH};
         pass = {};

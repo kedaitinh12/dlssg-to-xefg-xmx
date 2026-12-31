@@ -57,6 +57,7 @@ struct HostSettings
 	bool mendEdges = false;     // the frames' edges, from the one picture that has what is there (Edges)
 	MadeBy madeBy = MadeBy::XeFg; // the frames
 	uint32_t frayxelPairs = 1u; // two of Frayxel's frames in one pass (PartnerOf). 0: never, 1: where the first frame isn't one of them, 2: always
+	bool paceByGame = false;    // every frame as long after the moment of the game's time that it shows as every other one, not at an even beat (MomentPacer)
 	bool copyAhead = true;      // a frame is copied into the display's buffer before its moment, not at it (CopyRoom)
 	bool evenPictures = false;  // a game whose pictures take short and long in turn is held back a little after the short ones (Evener)
 	bool easeOff = false;       // a graphics card that is full gets a little room when the game stutters (EaseOff)
@@ -89,6 +90,7 @@ struct HostSettings
 	uint32_t toggleKey = 0x23u; // End: generated frames on and off
 	uint32_t menuKey = 0x2Du;   // Insert, as OptiScaler's
 	uint32_t latencyKey = 0u;   // starts the latency test, as the button in the menu does
+	uint32_t testKey = 0u;      // and "Record a test"
 };
 
 // One of the menu's three buttons (src/PerfOptions.h) for these settings. Default Settings puts back everything that the menu has and leaves the keys.
@@ -104,6 +106,7 @@ inline HostSettings WithPreset(const HostSettings& now, xefg_perf::Preset preset
 		s.toggleKey = now.toggleKey;
 		s.menuKey = now.menuKey;
 		s.latencyKey = now.latencyKey;
+		s.testKey = now.testKey;
 		s.notices = now.notices;
 		return s;
 	}
@@ -133,6 +136,7 @@ inline xefg_perf::PresetCounts Differences(const HostSettings& a, const HostSett
 	one(a.mendEdges != b.mendEdges);
 	one(a.madeBy != b.madeBy);
 	one(a.frayxelPairs != b.frayxelPairs);
+	one(a.paceByGame != b.paceByGame);
 	one(a.copyAhead != b.copyAhead);
 	one(a.evenPictures != b.evenPictures);
 	one(a.easeOff != b.easeOff);
@@ -214,6 +218,8 @@ inline HostSettings Clamped(HostSettings s) noexcept
 		s.menuKey = 0u;
 	if (s.latencyKey > 0xFEu)
 		s.latencyKey = 0u;
+	if (s.testKey > 0xFEu)
+		s.testKey = 0u;
 	return s;
 }
 

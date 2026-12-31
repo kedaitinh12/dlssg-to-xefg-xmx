@@ -27,6 +27,7 @@
 #include "MfgPort/Wmma/WmmaLayerMaskPolicy.h"
 #include "MfgPort/Cuda/CudaPolicy.h"
 #include "MfgPort/FallbackFlowScalePolicy.h"
+#include "MfgPort/DeepReusePolicy.h"
 #include "Timing/AbPolicy.h"
 #include "StallWatchdog.h"
 #include "pacing/HostPresentWaitPolicy.h"
@@ -7188,6 +7189,114 @@ int main()
 						}
 					CHECK(smaller);
 					CHECK(ScaledUNetSize(960u, 1) == 720u && ScaledUNetSize(540u, 1) == 406u && ScaledUNetSize(960u, 2) == 480u && ScaledUNetSize(540u, 2) == 270u);
+					{
+						// The side frames of each multiplier, as bits: none at 2x, the second at 3x, then all but the middle one or two
+						const uint32_t sides[] = { 0u, 0b10u, 0b101u, 0b1001u, 0b11011u, 0b110011u };
+						for (uint32_t count = 1u; count <= 6u; ++count)
+						{
+							uint32_t is = 0u;
+							for (uint32_t i = 0u; i <= count + 1u; ++i)
+								if (IsSideFrame(i, count))
+									is |= i >= 1u && i <= count ? 1u << (i - 1u) : 1u << 31u;
+							CHECK(is == sides[count - 1u]);
+						}
+						CHECK(!IsSideFrame(1u, 0u) && !IsSideFrame(0u, 0u));
+					}
+					{
+						// The U-Net's inner layers of an earlier frame. Nothing outside them reads what they make but the last one's output
+						using namespace xefg_deep_reuse;
+						bool alone = true;
+						for (uint32_t i = 0u; i < xefg_unet_chain::kUNetSteps; ++i)
+							if (const auto& d = xefg_unet_chain::kUNetDefs[i]; d.kind == xefg_unet_chain::UNetKind::Up && d.skip >= 0)
+								alone = alone && (i > kLast ? static_cast<uint32_t>(d.skip) < kFirst : i < kFirst || static_cast<uint32_t>(d.skip) >= kFirst);
+						CHECK(alone);
+						// '1' for a frame that goes by the one before, a picture's frames in a row
+						uint64_t picture = 0u;
+						const auto run = [&](Places& places, int32_t every, uint32_t count, uint32_t pictures, auto&& change) {
+							std::string said;
+							for (uint32_t p = 0u; p < pictures; ++p)
+							{
+								++picture;
+								for (uint32_t place = 1u; place <= count; ++place)
+								{
+									Frame f{ place, count, 7u, picture };
+									uint64_t size = 960u;
+									change(p, f, size);
+									said += places.Take(every, f, size) ? '1' : '0';
+								}
+								said += ' ';
+							}
+							return said;
+						};
+						const auto none = [](uint32_t, Frame&, uint64_t&) {};
+						{
+							Places places;
+							CHECK(run(places, 2, 1u, 6u, none) == "0 1 0 1 0 1 ");
+						}
+						{
+							// Two of the three take turns with the third, so that no picture is much more work than the one before
+							Places places;
+							CHECK(run(places, 2, 3u, 6u, none) == "000 101 010 101 010 101 ");
+						}
+						{
+							Places places;
+							CHECK(run(places, 4, 3u, 10u, none) == "000 111 110 101 011 111 110 101 011 111 ");
+						}
+						{
+							// Each place the same share in the long run, for every setting and multiplier
+							bool share = true;
+							for (int32_t every = 2; every <= kMostOf; ++every)
+								for (uint32_t count = 1u; count <= kPlaces; ++count)
+								{
+									Places places;
+									run(places, every, count, 8u, none);
+									const std::string said = run(places, every, count, 12u, none);
+									for (uint32_t place = 0u; place < count; ++place)
+									{
+										int32_t made = 0;
+										for (uint32_t p = 0u; p < 12u; ++p)
+											made += said[p * (count + 1u) + place] == '0';
+										share = share && made == 12 / every;
+									}
+								}
+							CHECK(share);
+						}
+						{
+							// A cut that only the first frame of the picture tells of: all of them run, and the next picture's, which has nothing to go by
+							Places places;
+							run(places, 4, 2u, 8u, none);
+							CHECK(run(places, 4, 2u, 5u, [](uint32_t p, Frame& f, uint64_t&) { f.cut = p == 1u && f.place == 1u; }).substr(3u, 9u) == "00 00 11 ");
+						}
+						{
+							// The camera begins to turn, turns on, and stops
+							Places places;
+							run(places, 4, 1u, 8u, none);
+							CHECK(run(places, 4, 1u, 9u, [](uint32_t p, Frame& f, uint64_t&) { f.turn = p >= 3u && p < 7u ? 0.05f : 0.002f * static_cast<float>(p % 2u); }).substr(6u) == "0 1 1 1 0 1 ");
+						}
+						{
+							// Another size, another multiplier, another context, and a pause in which nobody asked
+							Places places;
+							bool anew = true;
+							for (int turn = 0; turn < 2; ++turn)
+							{
+								run(places, 2, 1u, 1u, none);
+								anew = anew && run(places, 2, 1u, 1u, [](uint32_t, Frame&, uint64_t& size) { size = 480u; }) == "0 ";
+								anew = anew && run(places, 2, 1u, 1u, [](uint32_t, Frame& f, uint64_t&) { f.of = 8u; }) == "0 ";
+								run(places, 2, 1u, 3u, none);
+								++picture;
+								anew = anew && run(places, 2, 1u, 1u, none) == "0 ";
+							}
+							anew = anew && run(places, 2, 2u, 1u, none) == "00 ";
+							CHECK(anew);
+						}
+						{
+							// Off, and a place that there is no tensor for
+							Places places;
+							CHECK(run(places, 1, 3u, 3u, none) == "000 000 000 ");
+							Frame f{ kPlaces + 1u, kPlaces + 1u, 7u, 1u };
+							CHECK(!places.Take(2, f, 1u) && !places.Take(2, (f.picture = 2u, f), 1u));
+						}
+					}
 					CHECK(ScaledUNetSize(541u, 0) == 541u && ScaledUNetSize(541u, 3) == 541u && ScaledUNetSize(1u, 2) == 1u);
 					// The picture in it, and that model 16's chains get sizes that fit: XeFG pads their input to 256 x 32
 					CHECK(ScaledUNetPicture(320u, 512u, 256u) == 160u && ScaledUNetPicture(180u, 192u, 96u) == 90u && ScaledUNetPicture(181u, 192u, 144u) == 136u);
@@ -12236,6 +12345,25 @@ int main()
 			{ auto in = base; in.highestShaderModel = 0x63u; CHECK(!ResolveDeltaWarpD3d12AllGate(in).enabled && std::string_view(ResolveDeltaWarpD3d12AllGate(in).reason) == "sm"); }
 			{ auto in = base; in.waveLaneCountMin = 64u; CHECK(!ResolveDeltaWarpD3d12AllGate(in).enabled && std::string_view(ResolveDeltaWarpD3d12AllGate(in).reason) == "wave"); }
 			{ auto in = base; in.programLoaded = false; CHECK(!ResolveDeltaWarpD3d12AllGate(in).enabled && std::string_view(ResolveDeltaWarpD3d12AllGate(in).reason) == "no_program"); }
+			// Windows' software renderer, for the workflow alone, and still by the menu's setting
+			{
+				auto in = base;
+				in.vendorId = 0x1414u;
+				CHECK(!ResolveDeltaWarpD3d12AllGate(in).enabled);
+				in.softwareTest = true;
+				CHECK(ResolveDeltaWarpD3d12AllGate(in).enabled);
+				in.iniEnabled = false;
+				CHECK(!ResolveDeltaWarpD3d12AllGate(in).enabled);
+				DeltaWarpD3d12GateInput one{};
+				one.vendorId = 0x1414u;
+				one.shaderModelQueryOk = one.programLoaded = one.iniEnabled = true;
+				one.highestShaderModel = kDeltaWarpD3d12MinShaderModel;
+				CHECK(!ResolveDeltaWarpD3d12Gate(one).enabled);
+				one.softwareTest = true;
+				CHECK(ResolveDeltaWarpD3d12Gate(one).enabled);
+				one.programLoaded = false;
+				CHECK(!ResolveDeltaWarpD3d12Gate(one).enabled);
+			}
 			// NVIDIA allowed without wave query
 			{
 				auto nv = base;
