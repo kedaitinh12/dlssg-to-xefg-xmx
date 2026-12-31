@@ -189,7 +189,18 @@ uint4 Texel(int2 at)
 // The tile's input pixels with their halo: [CB][TILE_H + 2][TILE_W + 2] pixels of 16 bytes
 #define SW (TILE_W + 2)
 #define SH (TILE_H + 2)
+#ifndef HALVES
+#define HALVES 0
+#endif
+#if HALVES
+groupshared uint2 StageA[CB * SH * SW], StageB[CB * SH * SW];
+uint4 Staged(uint at) { return uint4(StageA[at], StageB[at]); }
+void Put(uint at, uint4 v) { StageA[at] = v.xy; StageB[at] = v.zw; }
+#else
 groupshared uint4 Stage[CB * SH * SW];
+uint4 Staged(uint at) { return Stage[at]; }
+void Put(uint at, uint4 v) { Stage[at] = v; }
+#endif
 
 #define QUADS_X (SW / 2)
 #define QUADS (QUADS_X * (SH / 2))
@@ -326,13 +337,13 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 					o[p] = uint4(0, 0, 0, 0);
 			}
 		[unroll] for (uint p = 0; p < 4; p++)
-			Stage[(cb * SH + sy + (p >> 1)) * SW + sx + (p & 1)] = o[p];
+			Put((cb * SH + sy + (p >> 1)) * SW + sx + (p & 1), o[p]);
 	}
 	GroupMemoryBarrierWithGroupSync();
 #define TAP_T uint
 #define BLOCK_STRIDE (SH * SW)
 #define TAP_OFFSET(tap) (b0 * BLOCK_STRIDE + (tap) / 3 * SW + (tap) % 3)
-#define ACT(k, off, blk) Stage[base[k] + (off) + (blk) * BLOCK_STRIDE]
+#define ACT(k, off, blk) Staged(base[k] + (off) + (blk) * BLOCK_STRIDE)
 #elif IN_TEX && PATCH
 #define TAP_T int2
 #define TAP_OFFSET(tap) int2(0, 0)

@@ -1,0 +1,33 @@
+name: Trial, RGA for the RX 6000 kernels
+on:
+  push:
+    branches: [trial/chat-rga]
+permissions:
+  contents: read
+concurrency:
+  group: chat-rga
+  cancel-in-progress: true
+jobs:
+  isa:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: DXC
+        id: dxc110
+        uses: ./.github/actions/delta-fg-dxil
+      - name: RGA
+        shell: pwsh
+        run: |
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/GPUOpen-Tools/radeon_gpu_analyzer/releases/latest" -Headers @{ "User-Agent" = "x"; Authorization = "Bearer ${{ github.token }}" }
+          $asset = $rel.assets | Where-Object { $_.name -match '(?i)win.*\.zip$' } | Select-Object -First 1
+          Invoke-WebRequest $asset.browser_download_url -OutFile rga.zip
+          if ($asset.digest -like 'sha256:*' -and "sha256:$((Get-FileHash rga.zip -Algorithm SHA256).Hash)" -ne $asset.digest) { throw "checksum" }
+          Expand-Archive rga.zip rga
+          $exe = (Get-ChildItem rga -Recurse -Filter rga.exe | Select-Object -First 1).FullName
+          "RGA=$exe" >> $env:GITHUB_ENV
+      - name: ISA
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: python trial/rga.py $env:RGA $env:DXC110
