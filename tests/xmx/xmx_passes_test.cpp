@@ -104,6 +104,7 @@ struct Bench
 	}
 	void Run()
 	{
+		vtables.insert(*reinterpret_cast<void***>(list.Get())); // a closed one has another, which all of them share
 		Must(list->Close(), "closing a list");
 		ID3D12CommandList* one = list.Get();
 		queue->ExecuteCommandLists(1, &one);
@@ -114,7 +115,6 @@ struct Bench
 		Must(allocator->Reset(), "an allocator");
 		if (Lists > 1)
 		{
-			vtables.insert(*reinterpret_cast<void***>(list.Get()));
 			resting.emplace_back(std::move(allocator), std::move(list));
 			if (resting.size() < Lists)
 			{
