@@ -31,6 +31,7 @@ struct SceneCapture
     CandidateCapture otherDepth, otherVelocity;
     ID3D12Resource* beforeUi = nullptr; // candidate only, evaluated against the actual display image
     D3D12_RESOURCE_STATES beforeUiState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    bool beforeUiAcross = false; // XeMFG: layers::Between
     // The frame's main depth, values as the game wrote them.
     ID3D12Resource* depth = nullptr;
     DXGI_FORMAT depthRead = DXGI_FORMAT_UNKNOWN;   // what a shader view reads it with (live_policy::DepthReadFormat)

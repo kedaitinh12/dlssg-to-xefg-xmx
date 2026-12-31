@@ -167,7 +167,10 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   over it, and hands it to the generator beside the finished one. The interface then stands still in the frames between the game's, instead of being
   moved with what is behind it. In Direct3D 9 it works by itself, else with `SceneData` or `SuperResolution`. Two ways of drawing an interface are known: with transparency over
   the finished picture, and into a texture of its own that the game's last pass lays over the scene. For that one the pass is drawn once more, with
-  an empty texture in the interface's place. In Direct3D 12 the texture has to be drawn and laid over in the same command list. The two pictures are
+  an empty texture in the interface's place. In Direct3D 12 the texture has to be drawn and laid over in the same command list. An interface over the
+  finished picture may be on other command lists than the scene there, as in games that record them on several threads: the picture is kept before the first
+  draw of a list that begins with interface, three times in a picture at most, and is only used where the list before it ended with the scene, and once 15
+  frames with motion fit. Not in games that use Direct3D 12's enhanced barriers. The two pictures are
   compared all the time: only when they differ in less than a quarter of the screen, at places that stay where they are, is it used. It is off by
   default, no game has been tried with it. Not in Vulkan games.
   In Direct3D 9 only the first way is known: the picture is kept before the first draw that is blended over it without a look at the depth, behind the

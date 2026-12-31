@@ -643,6 +643,7 @@ private:
 };
 
 #include "scene_games.h"
+#include "layer_checks.h"
 #ifdef VULKAN_GAME
 #include "vulkan_game.h"
 #endif
@@ -837,13 +838,16 @@ void SceneChecks(const std::wstring& motion, const Find& find, const Play& play,
 
 // The interface in a texture of its own: the generator has the scene without it, and the same picture everywhere else
 template <class Until, class Play>
-void ApartChecks(bool& apart, const std::wstring& motion, const std::wstring& hostLog, const Until& until, const Play& play)
+void ApartChecks(bool& apart, const std::wstring& motion, const std::wstring& hostLog, const Until& until, const Play& play, bool* lists = nullptr)
 {
 	apart = true;
 	const bool crosses = until(90000.0, [&] { return Count(Text(hostLog), "the picture without the interface, 720x405 in format 28: for the generator") == 1u; });
 	Check("the scene without an interface that has its own texture is found", crosses);
 	if (!crosses || !play(12))
+	{
+		apart = false;
 		return;
+	}
 	int covered = 0, differ = 0, beside = 0, same = 0;
 	const auto look = [&] {
 		covered = differ = beside = same = 0;
@@ -871,6 +875,18 @@ void ApartChecks(bool& apart, const std::wstring& motion, const std::wstring& ho
 	Check("behind the interface is the scene", covered >= 3 && differ * 4 >= covered * 3, std::to_string(differ) + " of " + std::to_string(covered) + " places");
 	Check("the rest is the picture that is shown", beside >= 60 && same == beside, std::to_string(same) + " of " + std::to_string(beside));
 	apart = false;
+	if (!lists)
+		return;
+	// The interface on another command list than the scene, which another thread records. Before that it's over the scene without alpha, where it isn't found
+	Check("an interface is known by the order of the draws, over several command lists too", LayersAreKnown());
+	const bool plain = play(12);
+	look();
+	Check("one that is drawn as if it were scene isn't taken for an interface", plain && differ == 0, std::to_string(differ) + " of " + std::to_string(covered) + " places");
+	*lists = true;
+	const bool found = until(120000.0, [&] { look(); return covered >= 3 && differ * 4 >= covered * 3; });
+	Check("the scene without an interface that has its own command list is found", found, std::to_string(differ) + " of " + std::to_string(covered) + " places");
+	Check("and the rest is the picture that is shown", beside >= 60 && same == beside, std::to_string(same) + " of " + std::to_string(beside));
+	*lists = false;
 }
 
 #ifdef _M_X64
@@ -1995,7 +2011,8 @@ int main(int argc, char** argv)
 		{
 			auto* const eleven = dynamic_cast<SceneGame11*>(game.get());
 			set(L"FindInterface", L"1");
-			ApartChecks(eleven ? eleven->apart : dynamic_cast<SceneGame12&>(*game).apart, motion, hostLog, until, [&](int pictures) { return play(pictures, nullptr); });
+			auto* const twelve = dynamic_cast<SceneGame12*>(game.get());
+			ApartChecks(eleven ? eleven->apart : twelve->apart, motion, hostLog, until, [&](int pictures) { return play(pictures, nullptr); }, twelve ? &twelve->lists : nullptr);
 			set(L"FindInterface", L"0");
 		}
 		// The game has no engine that would draw another size, so its picture is only gone over: DittoSR at the picture's own size

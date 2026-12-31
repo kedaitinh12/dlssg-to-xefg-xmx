@@ -433,6 +433,8 @@ Fork arithmetic modifications in W1c (only two locations):
   Copyright (c) 2026 mochizuki0323): the ways in which vectors are usually wrong, and how the end of the depth that is far is found.
 - `src/ThreadStacks.h`, what the threads of a frozen game are doing, is after the stall report in `nr_pe_log.cpp` of **DLSSNR-RDNA3** (MIT, Copyright (c)
   2026 mochizuki0323).
+- That the scene and the interface of a picture can be on several command lists, whose order is only known when they are handed over (`Between` in
+  `third_party/scene_feed/scene_feed/layer_policy.h`), is after `nr_asi_hudcap.cpp` of **DLSSNR-RDNA3** (MIT, Copyright (c) 2026 mochizuki0323).
 - `src/standalone/QuietQueue.h`, a queue that overlays don't take for the game's, is after `DiscreetQueue` of the **mGPU-Optiscaler-Plugin**
   (`src/adapters/dxgi/discreet_queue.cpp`, GPL-3.0).
 - That every command list can have a vtable of its own, and that one can come back without the hooks (`src/VtableHooks.h`), is from
