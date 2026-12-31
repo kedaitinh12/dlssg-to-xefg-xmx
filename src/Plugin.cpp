@@ -2087,7 +2087,8 @@ namespace
 					: side.width == side.fullWidth && side.height == side.fullHeight ? "off: whole on this path" : std::format("on: {}x{} of {}x{}", side.width, side.height, side.fullWidth, side.fullHeight).c_str());
 				HelpFor("UNetSideHalf", "As the setting above, but only for some of the frames between two of the game's: at 4x and up those further from the middle,\n"
 						   "which are nearer to one of the game's frames, and at 3x the second one. The one in the middle keeps the size above.\n"
-						   "Less work than \"Whole\", and a better picture than 1/2 for all of them. Applies at once.");
+						   "Less work than \"Whole\", and a better picture than 1/2 for all of them. Only for games that give a picture without their interface, too:\n"
+						   "in others its lines and letters are sharp in one frame and not in the next. Applies at once.");
 			}
 
 			// 4. Warp colors in composition (Vulkan)

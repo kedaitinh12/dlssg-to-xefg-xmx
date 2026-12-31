@@ -471,6 +471,10 @@ So it is off (`0`, *Whole*) until you pick another. The line beside it says at w
 XMX model on RX 7000 and 9000, whose own matrix chain then runs it, on RTX cards with *Network in one chain* (below), and with the XMX model on other
 cards once the next setting is on. How much time it saves with the XMX model hasn't been measured.
 
+**Side frames' U-Net at 1/2** (`UNetSideHalf=1`, off) does that from 3x on for some of the frames only: at 4x and up for those further from the middle
+between two of the game's frames, at 3x for the second. The one in the middle, which is the furthest from both, keeps the size of the setting above. It is for the same
+games: without a picture of the scene alone the interface's lines are sharp in one frame and not in the next.
+
 **Faster networks for the XMX model** (`Model16UNet=1`, DX12 and Vulkan): the paths that run XeFG's XMX model on graphics cards without Intel's matrix cores (RX 6000,
 RTX and others) take the kernels of DP4A Performance for its U-Net and its two motion networks, too. The U-Net is the same network there with other
 weights, the motion networks have two layers more and a last layer of their own. The picture stays the same. On RX 6000 cards

@@ -1749,6 +1749,12 @@ jobs:
             Run "Its U-Net at 3/4" ($side + ("-set", "UNetScale=1", "-status", "Size of the U-Net (DX12): 3/4 | on: ", "-save", "e2e\four34.bin"))
             Run "Its U-Net at 1/2" ($side + ("-set", "UNetScale=2", "-status", "Size of the U-Net (DX12): 1/2 | on: "))
             Run "Its side frames' U-Net at 1/2" ($side + ("-set", "UNetSideHalf=1", "-status", "Side frames' U-Net at 1/2 (DX12, 3x and up) | on: ", "-save", "e2e\side.bin", "-against", "e2e\four.bin", "-same", "2"))
+            # With a picture without the interface, as the settings are meant to be used
+            $side = "-hudless", "-status", "HUD T4: Cleaner UI", "-set", "NetworkPath=5", "-frames", "3", "-set", "FastNetworksD3D12=0"
+            Run "By the game's picture" $side
+            Run "By the game's picture, all at 1/2" ($side + ("-set", "UNetScale=2"))
+            Run "By the game's picture, side frames at 1/2" ($side + ("-set", "UNetSideHalf=1"))
+            $side = $performance + ("-frames", "3", "-set", "FastNetworksD3D12=0")
             Run "The same with one in the middle at 3/4" ($side + ("-set", "UNetSideHalf=1", "-set", "UNetScale=1", "-against", "e2e\four34.bin", "-same", "2"))
             Run "Faster networks with side frames at 1/2" ($performance + ("-frames", "3", "-set", "FastNetworksD3D12=1", "-set", "UNetSideHalf=1", "-settle", "300", "-status", "Faster networks (DX12, RDNA 2) | on, same image, less time on this card",
               "-against", "e2e\side.bin", "-atmost", "0", "0"))
