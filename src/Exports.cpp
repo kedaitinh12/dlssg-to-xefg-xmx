@@ -14,6 +14,7 @@
 #include "Util.h"
 #include "vulkan/Vkd3dInterop.h"
 #include "vulkan/xvk.h"
+#include "recording/Recording.h"
 
 #include <dxgi.h>
 
@@ -387,6 +388,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList* 
 	const auto sw = Vkd3dInteropPolicy::EvaluateSideSwitch({ feature->onVulkan, wantVulkan, multiFrameIndex });
 	if (sw.shouldSwitch)
 		SwitchFeatureSideLocked(*feature, sw.targetOnVulkan);
+	recording::Evaluate(cmdList, *params);
 
 	if (feature->onVulkan && gVkd3dRuntime && gVkd3dRuntime->IsAvailable())
 	{

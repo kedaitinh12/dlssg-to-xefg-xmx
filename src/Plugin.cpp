@@ -38,6 +38,7 @@
 #include "XeFG.h"
 #include "host/XeFgHost.h"
 #include "ngx/nv_dlss.h"
+#include "recording/Recording.h"
 #include "pacing/HostPresentWait.h"
 #include "loader/EarlyLoaderCore.h"
 #include "loader/SessionMarkerWin.h"
@@ -3651,6 +3652,18 @@ namespace
 				HelpMarker("Moves the vertical split divider between the original frame (left)\n"
 						   "and the generated/HUD-protected output (right). Applies immediately.");
 			}
+
+			{
+				ScopedDisable dis(!isD3D12 || recording::Busy());
+				if (api->Button("Record 8 frames##Recording"))
+					recording::Start();
+			}
+			HelpMarker("For bug reports: keeps eight of the game's frames in a row with everything the game gives\n"
+					   "frame generation (pictures, interface, depth, motion vectors, camera), without loss.\n"
+					   "They can be replayed outside of the game to compare two versions on the same frames.\n"
+					   "The game stutters for a moment, and at 4K the folder is a few hundred MB. DirectX 12 only.");
+			if (const std::string says = recording::Status(); !says.empty())
+				api->TextDisabled(says.c_str());
 		}
 
 		if (uiVis.showAmdWmmaTuning && Group("dev_ab", "Developer A/B", false))
