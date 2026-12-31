@@ -1702,6 +1702,23 @@ jobs:
             $env:XEFG_SPLAT_PAD = $null
             Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
             $env:XEFG_NETWORK_PORT_BACKEND = "dot" # on its own it takes a graphics card with fast dot products
+            # The rewritten warp writes the same picture, bit for bit, in the DP4A and the XMX model, with 10 and with 8 bits, and whichever takes less time stays.
+            # On Windows' software renderer only for this: XEFG_WARP_TIMES_TEST, whose 1 halves its times and 2 doubles them
+            $warp = "-set", "HudTierMode=5", "-set", "RewrittenWarpD3D12=1", "-settle", "300"
+            $env:XEFG_WARP_TIMES_TEST = "1"
+            Run "The rewritten warp" ($warp + ("-status", "Rewritten warp (DX12, AMD) | on, same image, less time on this card", "-against", "e2e\alone.bin", "-atmost", "0", "0"))
+            $env:XEFG_WARP_TIMES_TEST = "2"
+            Run "The same where XeFG's own takes less time" ($warp + ("-status", "Rewritten warp (DX12, AMD) | on, but not faster on this card: XeFG's own runs", "-against", "e2e\alone.bin", "-atmost", "0", "0"))
+            $env:XEFG_WARP_TIMES_TEST = "1"
+            foreach ($of in @(
+                @("DP4A", "-set", "NetworkPath=2"),
+                @("8 bits, normal depth", "-bits", "8", "-depth", "normal"),
+                @("DP4A, 8 bits, normal depth", "-set", "NetworkPath=2", "-bits", "8", "-depth", "normal"))) {
+              $with = $of[1..($of.Count - 1)]
+              Run "XeFG alone, $($of[0])" ($with + ("-set", "HudTierMode=5", "-save", "e2e\warp.bin"))
+              Run "The rewritten warp, $($of[0])" ($with + $warp + ("-status", "Rewritten warp (DX12, AMD) | on, same image, less time on this card", "-against", "e2e\warp.bin", "-atmost", "0", "0"))
+            }
+            Remove-Item env:XEFG_WARP_TIMES_TEST
             Run "XeFG alone, all three networks by the kernels of DP4A Performance" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-status", "Faster networks for the XMX model | on", "-against", "e2e\alone.bin", "-atmost", "0", "0")
             $env:XEFG_FAST_NETWORKS_TEST = "1"
             Run "The same with the kernels for an RX 6000" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-settle", "300", "-status", "Faster networks (DX12, RDNA 2) | on, same image, less time on this card",

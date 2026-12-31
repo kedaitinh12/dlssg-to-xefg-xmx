@@ -12249,6 +12249,25 @@ int main()
 			{ auto in = base; in.highestShaderModel = 0x63u; CHECK(!ResolveDeltaWarpD3d12AllGate(in).enabled && std::string_view(ResolveDeltaWarpD3d12AllGate(in).reason) == "sm"); }
 			{ auto in = base; in.waveLaneCountMin = 64u; CHECK(!ResolveDeltaWarpD3d12AllGate(in).enabled && std::string_view(ResolveDeltaWarpD3d12AllGate(in).reason) == "wave"); }
 			{ auto in = base; in.programLoaded = false; CHECK(!ResolveDeltaWarpD3d12AllGate(in).enabled && std::string_view(ResolveDeltaWarpD3d12AllGate(in).reason) == "no_program"); }
+			// Windows' software renderer, for the workflow alone, and still by the menu's setting
+			{
+				auto in = base;
+				in.vendorId = 0x1414u;
+				CHECK(!ResolveDeltaWarpD3d12AllGate(in).enabled);
+				in.softwareTest = true;
+				CHECK(ResolveDeltaWarpD3d12AllGate(in).enabled);
+				in.iniEnabled = false;
+				CHECK(!ResolveDeltaWarpD3d12AllGate(in).enabled);
+				DeltaWarpD3d12GateInput one{};
+				one.vendorId = 0x1414u;
+				one.shaderModelQueryOk = one.programLoaded = one.iniEnabled = true;
+				one.highestShaderModel = kDeltaWarpD3d12MinShaderModel;
+				CHECK(!ResolveDeltaWarpD3d12Gate(one).enabled);
+				one.softwareTest = true;
+				CHECK(ResolveDeltaWarpD3d12Gate(one).enabled);
+				one.programLoaded = false;
+				CHECK(!ResolveDeltaWarpD3d12Gate(one).enabled);
+			}
 			// NVIDIA allowed without wave query
 			{
 				auto nv = base;

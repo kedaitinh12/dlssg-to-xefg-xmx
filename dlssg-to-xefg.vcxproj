@@ -108,6 +108,7 @@
     <ClCompile Include="src\MfgPort\Dp4aNetworkPort.cpp">
       <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
+    <ClCompile Include="src\MfgPort\WarpTimes.cpp" />
     <ClCompile Include="src\MfgPort\WaveMatrix.cpp" />
     <ClCompile Include="src\MfgPort\Wmma\wmma_route.cpp" />
     <ClCompile Include="src\Plugin.cpp" />
