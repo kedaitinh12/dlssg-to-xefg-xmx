@@ -65,6 +65,9 @@ int main()
 {
 	const uint8_t direct[8] = { 0, 0, 0, 0xE8, 1, 2, 3, 4 }, inMemory[8] = { 0, 0, 0xFF, 0x15, 1, 2, 3, 4 }, inRegister[8] = { 0, 0, 0, 0, 0, 0, 0xFF, 0xD0 }, none[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
 	Check("what a call looks like", ThreadStacks::AfterCall(direct + 8) && ThreadStacks::AfterCall(inMemory + 8) && ThreadStacks::AfterCall(inRegister + 8) && !ThreadStacks::AfterCall(none + 8));
+	using ThreadStacks::detail::SameButForLeftovers;
+	Check("what an old call left on the stack doesn't make it another place", SameButForLeftovers({ 1, 2, 3, 4 }, { 1, 9, 2, 3, 8, 4 }) && SameButForLeftovers({ 1, 9, 2 }, { 1, 2 }) &&
+		!SameButForLeftovers({ 1, 2, 3 }, { 1, 3, 2, 5 }) && !SameButForLeftovers({ 1, 2 }, { 5, 2 }) && !SameButForLeftovers({ 1 }, { 1, 2 }) && !SameButForLeftovers({ 1, 2 }, { 1, 3, 4, 5, 6, 7, 2 }));
 
 	ThreadStacks::Prepare();
 	std::vector<std::thread> threads;
