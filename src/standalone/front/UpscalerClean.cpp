@@ -180,7 +180,7 @@ private:
 	ComPtr<ID3D12PipelineState> pso;
 	ComPtr<ID3D12DescriptorHeap> heap;
 	ComPtr<ID3D12Resource> clean[kPasses], count, back; // clean: none for a format that can't hold such a number
-	const unsigned char* counts = nullptr;
+	unsigned char* counts = nullptr;
 	uint32_t seen[2]{};
 	UINT turn = 0u;
 };

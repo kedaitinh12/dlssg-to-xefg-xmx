@@ -46,8 +46,10 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <set>
 #include <sstream>
+#include <tuple>
 #include <string>
 #include <thread>
 #include <type_traits>
