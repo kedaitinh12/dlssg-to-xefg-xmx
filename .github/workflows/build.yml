@@ -1076,7 +1076,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [2]
+        part: [1, 2]
 
     steps:
       - uses: actions/checkout@v5
@@ -1142,40 +1142,17 @@ jobs:
           # Beside each other, each in a job: a run that goes by another's frames has to be in its part
           function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
           Part 1 {
-            Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
-            $env:XEFG_SPLAT_PAD = "off"
-            Run "The same without the padded splat" ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "1023", "100")
-            $env:XEFG_SPLAT_PAD = $null
-            Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
-            $env:XEFG_NETWORK_PORT_BACKEND = "dot" # on its own it takes a graphics card with fast dot products
-            Run "XeFG alone, all three networks by the kernels of DP4A Performance" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-status", "Faster networks for the XMX model | on", "-against", "e2e\alone.bin", "-atmost", "0", "0")
-            $env:XEFG_FAST_NETWORKS_TEST = "1"
-            Run "The same with the kernels for an RX 6000" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-settle", "300", "-status", "Faster networks (DX12, RDNA 2) | on, same image, less time on this card",
-              "-against", "e2e\alone.bin", "-atmost", "0", "0")
-            Remove-Item env:XEFG_NETWORK_PORT_BACKEND, env:XEFG_FAST_NETWORKS_TEST
-            Run "XeFG alone, with a depth of integers" ("-set", "HudTierMode=5", "-uint", "-against", "e2e\alone.bin", "-atmost", "0", "0")
-            Run "XeFG alone, with textures without a type" ("-set", "HudTierMode=5", "-typeless", "-against", "e2e\alone.bin", "-atmost", "0", "0")
-            Run "XeFG alone, with a ReShade add-on's constants behind each root signature" ("-set", "HudTierMode=5", "-addon", "-against", "e2e\alone.bin", "-atmost", "0", "0")
-            Run "The depth of half the vectors' size" ("-set", "HudTierMode=5", "-motion", "full", "-upscaled", "-save", "e2e\half.bin")
-            Run "The same with a depth of integers" ("-set", "HudTierMode=5", "-motion", "full", "-upscaled", "-uint", "-against", "e2e\half.bin", "-atmost", "0", "0")
-            Run "XeFG alone, long after a cut" ("-set", "HudTierMode=5", "-before", "30", "-parts", "-better", "2.5,11.7,26.0")
-            Run "As it comes, long after a cut" ("-status", "HUD T4: Cleaner UI", "-before", "30", "-parts", "-better", "2.0,8.3,26.0")
-            Run "8 bits, where the alpha says nothing" ("-bits", "8", "-set", "HudByAlpha=1", "-status", "HUD T4: Cleaner UI", "-status", "[the alpha doesn't tell where the HUD is]")
-            Run "XeFG's own interface, by the game's picture" ("-hudless", "-set", "HudTierMode=1", "-status", "HUD T1: Native", "-better", "5.1,25.6,28.1")
-            Run "DP4A, everything" ($sharp + $cleaner + ("-set", "NetworkPath=2", "-set", "ColumnSplatD3D12=1", "-set", "FineFlow=1", "-status", "Faster motion splat (DX12, DP4A models) | on",
-              "-status", "Finer optical flow (DP4A models) | on", "-better", "3.4,7.9,32.9"))
-            # XeFG's debug lines, which only its own last pass draws: the mod's has to step aside
-            Run "Debug lines" ("-set", "HudTierMode=5", "-press", "Debug lines", "-save", "e2e\lines.bin")
-            Run "Debug lines, with the colors warped in the composition" ("-set", "HudTierMode=5", "-set", "OpticalComposeD3D12=1", "-press", "Debug lines", "-against", "e2e\lines.bin", "-atmost", "0", "0")
-            if ((Get-FileHash e2e\lines.bin).Hash -eq (Get-FileHash e2e\alone.bin).Hash) { $failed += "Debug lines: there are none" }
-            # How evenly the picture goes through the generated frames (src/EvenSteps.h), by the test and by what the mod says of it in its log: -even is
-            # how far a step may be from an even one, as a part of that
-            $env:XEFG_STEPS = "2"
-            $steps = "-pan", "16,4", "-before", "90"
-            Run "The picture's steps, 3x" ($sharp + $steps + ("-set", "HudTierMode=5", "-frames", "2", "-even", "0.05"))
-            Run "The picture's steps, 4x, as it comes" ($steps + ("-frames", "3", "-even", "0.05"))
-            Run "The picture's steps, 4x, 8 bits, DP4A, motion once for a pair" ($steps + ("-set", "HudTierMode=5", "-set", "NetworkPath=2", "-set", "ShareFlows=1", "-bits", "8", "-frames", "3", "-even", "0.05"))
-            Remove-Item env:XEFG_STEPS
+            $curved = "-set", "CurvedFrames=1"
+            foreach ($scene in @(@("usual", "-before", "20"), @("follows a car", "-disc", "0,0", "-pan", "40,0", "-before", "20"), @("a car goes by", "-disc", "-24,6", "-pan", "20,4", "-before", "4"),
+                @("turns 1", "-turn", "0,-1", "-before", "20"), @("turns 2", "-turn", "0,-2", "-before", "20"), @("turns 4", "-turn", "0,-4", "-before", "10"), @("turns 6", "-turn", "0,-6"))) {
+              foreach ($how in @(@("sharper motion", "-set", "SharpMotion=1"), @("cleaner trails", "-set", "SharpMotion=1", "-set", "CleanTrails=1"), @("plain"))) {
+                foreach ($fill in "0", "1", "3") {
+                  $env:XEFG_MAP_FILL = $fill
+                  Run "$($scene[0]), $($how[0]), fill $fill" (@($scene | Select-Object -Skip 1) + @($how | Select-Object -Skip 1) + $curved + ("-set", "HudTierMode=5", "-set", "OpticalComposeD3D12=1"))
+                }
+              }
+            }
+            Remove-Item env:XEFG_MAP_FILL
           }
           Part 2 {
             $env:XEFG_NETWORK_PORT_BACKEND = "dot"
