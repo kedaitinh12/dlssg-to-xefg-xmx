@@ -147,8 +147,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   the whole way from the mouse through the game and the frame generation. It needs a game that is looked around in with the mouse, at a place where
   nothing happens. The part of the display and of the mouse itself isn't in it.
 - **Record a test** in the menu (or `TestKey`) takes two minutes after the menu is closed: the game without generated frames, at 2x, 3x and 4x for
-  fifteen seconds each, then the same backwards, so that a scene or a graphics card that changes meanwhile counts the same for each. Stay in one place,
-  or walk the same way over and over. Nothing is drawn over the frames while they're measured. `XeMFG-Test-<date>.zip` beside the ini then has a table
+  fifteen seconds each, then the same backwards, so that a scene or a graphics card that changes meanwhile counts the same for each. Stay in one place
+  and look around slowly, or walk the same way over and over: a picture that stands still gets no frames. Nothing is drawn over the frames while they're measured. `XeMFG-Test-<date>.zip` beside the ini then has a table
   (`test.txt`: frames shown and pictures of the game a second, the slowest hundredth, how even the motion is, the latency, the time that the generated
   frames take, how busy the graphics card is, its clock, heat, power and memory), every frame's times (`frames.csv`), the settings and the logs. The
   names of the player and of the computer are taken out. Nothing is sent. The menu or the key again ends it early, and then no file is written.

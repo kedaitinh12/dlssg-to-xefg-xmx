@@ -558,7 +558,7 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	if (ImGui::Button(news.recording ? "Stop the test" : "Record a test"))
 		wantsTest = true;
 	Tip("Two minutes for a report. After this menu is closed the game is shown without generated frames, at 2x, 3x and 4x, and the same back again. Stay in\n"
-		"one place, or walk the same way over and over. What was measured goes into one file beside XeMFG-Standalone.ini, XeMFG-Test-<date>.zip, with\n"
+		"one place and look around slowly, or walk the same way over and over: a picture that stands still gets no frames. What was measured goes into one file beside XeMFG-Standalone.ini, XeMFG-Test-<date>.zip, with\n"
 		"every frame's times, the logs and the settings. Your name and your computer's aren't in it. Nothing is sent: that is up to you.");
 
 	ImGui::SeparatorText("Picture");

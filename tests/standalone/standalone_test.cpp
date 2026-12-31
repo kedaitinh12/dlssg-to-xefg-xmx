@@ -1236,7 +1236,7 @@ void LatencyChecks(HWND window, LookGame11& game, const std::wstring& hostLog, c
 
 // "Record a test", a fifth as long as it is for a player: one file with everything, that Windows' own tar unpacks
 template <class Until>
-void TestChecks(HWND window, const std::wstring& folder, const std::wstring& hostLog, const Until& until)
+void TestChecks(HWND window, LookGame11& game, const std::wstring& folder, const std::wstring& hostLog, const Until& until)
 {
 	const char* const name = "a test is recorded into one file";
 	SetForegroundWindow(window);
@@ -1255,7 +1255,9 @@ void TestChecks(HWND window, const std::wstring& folder, const std::wstring& hos
 	in.ki.dwFlags = KEYEVENTF_KEYUP;
 	SendInput(1, &in, sizeof(in));
 	const std::string mark = "host: the test is in ";
+	game.hand = std::make_unique<Hand>(1.0); // looks around: a picture that stands still gets no frames
 	until(120000.0, [&] { const std::string said = Text(hostLog); return Count(said, mark.c_str()) + Count(said, "the test is over before its end") + Count(said, "test couldn't be written") != 0u; });
+	game.Follow(window);
 	const std::string said = Text(hostLog);
 	const size_t at = said.find(mark);
 	if (at == std::string::npos)
@@ -2132,7 +2134,7 @@ int main(int argc, char** argv)
 		look->hand = std::make_unique<Hand>((std::min)(1.8, 0.1 / kLookPerCount / (kLookAge + median + period)));
 		LookChecks(window, *look, hostLog, record, until, [&](int pictures) { return play(pictures, nullptr); });
 		LatencyChecks(window, *look, hostLog, record, until);
-		TestChecks(window, folder, hostLog, until);
+		TestChecks(window, *look, folder, hostLog, until);
 		ClipCursor(nullptr);
 		look = nullptr;
 		return finish();

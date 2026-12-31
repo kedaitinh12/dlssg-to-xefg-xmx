@@ -38,6 +38,7 @@ public:
 		double from = 0.0, to = 0.0;    // seconds since the test began
 		Measurements::Table t;
 		double makeMs = 0.0, busy = xefg_card::kUnknown; // for the generated frames of a picture; 0 to 1
+		double same = 0.0;                               // of the game's pictures, how many were the one before once more. 0 to 1
 		xefg_card::Reading card;
 	};
 
@@ -81,9 +82,12 @@ public:
 			return Do::Nothing;
 		}
 		const double at = Seconds(now - stepAt);
+		if (measures)
+			seen[(std::min)(static_cast<size_t>(made), seen.size() - 1u)] += 1.0 / static_cast<double>((std::max)(made, 1u));
 		if (!measures && at >= kSettles * scale)
 		{
 			measures = true;
+			seen = {};
 			from = Seconds(now - began);
 			return Do::Restart;
 		}
@@ -94,6 +98,7 @@ public:
 		if (!running || Over())
 			return;
 		s.asked = Multiplier();
+		s.made = static_cast<uint32_t>(std::max_element(seen.begin(), seen.end()) - seen.begin()); // what most of the pictures had
 		s.from = from;
 		s.to = Seconds(now - began);
 		steps.push_back(s);
@@ -108,6 +113,7 @@ private:
 	double Seconds(int64_t ticks) const noexcept { return static_cast<double>(ticks) / second; }
 
 	std::vector<Step> steps;
+	std::array<double, 8> seen{}; // pictures with so many frames
 	double second = 1.0, scale = 1.0, from = 0.0, late = 0.0;
 	int64_t began = 0, stepAt = 0, lastAt = 0;
 	bool running = false, measures = false;
@@ -214,6 +220,14 @@ inline std::string TestReport(const TestHead& head, const std::vector<TestRun::S
 		std::snprintf(t, sizeof(t), "\nWithout generated frames the game was %.1f %% %s at the end than at the beginning%s.\n", std::fabs(other), other >= 0.0 ? "faster" : "slower",
 			std::fabs(other) > 10.0 ? ": the scene was another one, so compare with care" : "");
 		out += t;
+	}
+	double same = 0.0;
+	for (const TestRun::Step& s : steps)
+		same = (std::max)(same, s.same);
+	if (same > 0.1)
+	{
+		out += "\nUp to " + std::to_string(static_cast<int>(same * 100.0 + 0.5)) + " % of the game's pictures were the one before once more: it stood still, or shows each of them more\n"
+			"than once. Such a picture gets no frames before it. If it stood still, the test says little: take it again with something that moves.\n";
 	}
 	out += steps.empty() || steps.front().t.display ? "\nThe times are the display's.\n" : "\nThe display gave no times: they are of the calls that show the frames.\n";
 	out += "shown/s: frames on the display. game/s: pictures of the game. 1% low: one frame in a hundred takes longer. uneven: how far the motion is from its\n"

@@ -2110,7 +2110,7 @@ private:
 				test.Stands(Now()) ? "the game showed nothing" : nullptr;
 			// Nothing is drawn over the frames that are measured
 			testNews = !test.Measuring();
-			std::snprintf(latencyText, sizeof(latencyText), "Recording a test, %u of %u: %s, %.0f seconds left. Stay in one place. The menu ends it", static_cast<unsigned>(test.At() + 1u),
+			std::snprintf(latencyText, sizeof(latencyText), "Recording a test, %u of %u: %s, %.0f seconds left. Look around slowly. The menu ends it", static_cast<unsigned>(test.At() + 1u),
 				static_cast<unsigned>(TestRun::kOrder.size()), test.Multiplier() == 1u ? "without generated frames" : test.Multiplier() == 2u ? "2x" : test.Multiplier() == 3u ? "3x" : "4x", test.Left(Now()));
 		}
 		testAsks = 0u;
@@ -2162,12 +2162,14 @@ private:
 				testBusy = {};
 				testCsv = measure.File();
 				testGame = measure.Game();
+				testSame = { repeated.load(std::memory_order_relaxed), block.picture.load(std::memory_order_relaxed) };
 				break;
 			case TestRun::Do::Take:
 			{
 				TestRun::Step s;
-				s.made = frames;
 				s.t = measure.Numbers();
+				if (const uint64_t pictures = block.picture.load(std::memory_order_relaxed) - testSame.second; pictures != 0u)
+					s.same = (std::min)(static_cast<double>(repeated.load(std::memory_order_relaxed) - testSame.first) / static_cast<double>(pictures), 1.0);
 				s.makeMs = frames > 1u ? makeMs.load(std::memory_order_relaxed) : 0.0;
 				s.busy = testBusy.Now();
 				s.card = measure.Card();
@@ -2712,6 +2714,7 @@ private:
 	xefg_card::Side testCard;
 	xefg_card::Side::Mean testBusy;
 	std::string testCsv, testGame;
+	std::pair<uint64_t, uint64_t> testSame{}; // repeated pictures and all of them when the step began
 	bool recordChecked = false;
 	std::FILE* record = nullptr;
 };

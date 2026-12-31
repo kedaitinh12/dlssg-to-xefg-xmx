@@ -1422,7 +1422,10 @@ int main(int argc, char**)
 		CHECK(report.find("\noff        60.0    60.0") != std::string::npos && report.find("\n4x        240.0    60.0") != std::string::npos);
 		CHECK(report.find("Both times together") != std::string::npos && report.find("0.0 % faster at the end") != std::string::npos);
 		CHECK(report.find("in fact") == std::string::npos && other.find("(3x in fact)") != std::string::npos);
-		CHECK(!TestReport(head, {}).empty());
+		CHECK(!TestReport(head, {}).empty() && report.find("stood still") == std::string::npos);
+		auto still = whole.Steps();
+		still[2].same = 0.42;
+		CHECK(TestReport(head, still).find("Up to 42 % of the game's pictures") != std::string::npos);
 
 		// Nobody's name goes out with it
 		const std::vector<std::string> names = { "Victor", "VICTORS-PC", "ab" };
