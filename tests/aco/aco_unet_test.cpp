@@ -8,6 +8,7 @@
 // C++23, clang's llvm-objdump. usage: aco_unet_test <aco_unet.bin> [machine: 65 70 71 68 72 78, all without it, 0 for the policy alone]
 #include "emulator.h"
 #include "../../src/MfgPort/Aco/AcoUNetPolicy.h"
+#include "../../src/MfgPort/OpticalD3d12Policy.h"
 
 #include <fstream>
 #include <iterator>
@@ -36,7 +37,7 @@ vector<U>& Add(Buffers& b, uint64_t va, U bytes, bool zero = false)
 uint64_t compared = 0, varied = 0;
 U runs = 0;
 map<pair<aco::Kernel, U>, bool> ran;
-U tables[4]; // the low halves of the descriptor tables' addresses
+U tables[aco::kComposeTables]; // the low halves of the descriptor tables' addresses
 
 struct View { U words[8]; };
 // With the size where GFX11 and 12 have it, and the first level 0. The first word says which texture it is
@@ -66,6 +67,7 @@ void Run(const aco::Chip& chip, const aco::Pass& pass, Buffers& b, const vector<
 	}
 	ran[{ pass.kernel, chip.machine }] = true;
 	// The driver's: 16 bytes of its own, then the constants. What the pass doesn't set isn't known
+	const size_t spilled = b.memory.buffers.size();
 	auto& spill = Add(b, VaSpill, 4096);
 	copy_n(pass.words, pass.used, spill.begin() + 4);
 	for (auto& t : tables) t = b.random();
@@ -75,6 +77,8 @@ void Run(const aco::Chip& chip, const aco::Pass& pass, Buffers& b, const vector<
 		copy_n(view.words, 8, Add(b, va, 64).data());
 		tables[slot - 1] = U(va);
 	}
+	// After the constants, there are the tables again. Those that aren't in registers come from here
+	copy(begin(tables), end(tables), b.memory.buffers[spilled].data.begin() + 4 + 48);
 	for (U z = 0; z < pass.z; z++)
 		for (U y = 0; y < pass.y; y++)
 			for (U x = 0; x < pass.x; x++)
@@ -286,6 +290,8 @@ void Policy()
 	while (check.Read(empty, s4, check.Next(s4)) == aco::Check::Answer::Fine && !check.Due(false)) break;
 	Expect(!check.Passed(), "an empty picture doesn't count");
 }
+
+#include "compose.h"
 } // namespace
 
 int main(int argc, char** argv)
@@ -295,6 +301,7 @@ int main(int argc, char** argv)
 	file.assign(istreambuf_iterator<char>(f), {});
 	if (!pack.Open(file)) Fail("can't open the pack");
 	Policy();
+	ComposePolicy();
 	printf("The policy: fine\n");
 	for (const U pci : { 0x744cu, 0x747eu, 0x7480u, 0x15bfu, 0x7590u, 0x7550u })
 	{
@@ -324,9 +331,16 @@ int main(int argc, char** argv)
 				for (const auto& [w, h] : { pair<U, U>{ 37, 11 }, { 64, 16 }, { 5, 3 }, { 100, 50 } }) Step(chip, step, full, w, h, false);
 				Step(chip, step, full, 53, 21, true);
 			}
+		// How the camera turned: src/CurvedFrames.h, TurnWord
+		constexpr U kTurn = 30u | (1024u - 45u) << 10 | 2u << 20 | 24u << 26;
+		if (!pack.Find(aco::Kernel::TailCompose, chip.machine).elf.empty())
+			for (const Variant& v : { Variant{ false, false, 0 }, { true, false, 0 }, { true, true, 0 }, { true, true, kTurn } })
+				Compose(chip, 128, 64, v), Compose(chip, 75, 43, v);
 		for (U k = 0; k < aco::kKernels; k++)
 			if (!pack.Find(aco::Kernel(k), chip.machine).elf.empty() && !ran[{ aco::Kernel(k), chip.machine }]) Fail("a kernel that nothing ran: " + to_string(k));
 		printf("%s: every step writes the same bytes as the plain sums\n", chip.name), fflush(stdout);
 	}
+	if (colors) printf("Step 11 and the composition in one: %llu colors, the furthest %.2f of 1023 off, %.3f on average, %llu cells without a near vector, %llu pixels moved by the turn\n",
+		(unsigned long long)colors, furthest * 1023, off_total / colors * 1023, (unsigned long long)holes, (unsigned long long)turns);
 	if (runs) printf("PASS %u steps, %llu bytes, %.0f%% of them not clamped\n", runs, (unsigned long long)compared, 100.0 * varied / compared);
 }
