@@ -2,6 +2,9 @@
 //
 // src/ssgi/SsgiRoute.cpp with this program as OptiScaler and as the game: its three functions are exported and followed as OptiScaler's are, and what
 // comes to them has to be the picture with the light, in the state that the game left its own in. On WARP with the debug layer, whose errors count.
+// Built with /DAGILITY=621 the Direct3D 12 in the folder D3D12 beside this program runs. Windows' own debug layer (Windows Server 2025) now and then
+// misses that a texture was turned, and calls it wrong from there on: in 5 of 80 runs, and in none of 160 with 1.621.
+//   route.exe wrong   the game leaves its depth in the wrong state, which the debug layer has to find
 #include "gpu.h"
 #include "../../src/ssgi/SsgiRoute.h"
 #include "../../src/ssgi/UnrealStatePolicy.h"
@@ -9,6 +12,14 @@
 
 #include <algorithm>
 #include <cmath>
+
+#ifdef AGILITY
+extern "C"
+{
+__declspec(dllexport) extern const UINT D3D12SDKVersion = AGILITY;
+__declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\";
+}
+#endif
 
 namespace
 {
@@ -32,6 +43,7 @@ constexpr float kNear = 0.1f;
 
 Gpu g;
 bool gUnreal = false; // the textures come in the states that OptiScaler takes for an Unreal game's
+bool gWrong = false; // the depth stays in the state that it was filled in
 struct Came
 {
 	int calls = 0;
@@ -81,7 +93,8 @@ struct Game
 			g.list->CopyTextureRegion(&a, 0, 0, 0, &b, nullptr);
 		}
 		g.Move(color.Get(), D3D12_RESOURCE_STATE_COPY_DEST, gUnreal ? D3D12_RESOURCE_STATE_RENDER_TARGET : kRead);
-		g.Move(depth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
+		if (!gWrong)
+			g.Move(depth.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kRead);
 		gPitch = wide[0];
 		gDown = g.Make(D3D12_HEAP_TYPE_READBACK, DXGI_FORMAT_UNKNOWN, wide[0] * h, 1, D3D12_RESOURCE_STATE_COPY_DEST);
 		g.Run();
@@ -141,10 +154,24 @@ extern "C" __declspec(dllexport) NGXResult __cdecl NVSDK_NGX_D3D12_EvaluateFeatu
 	return NGX_SUCCESS;
 }
 
-int main()
+// Whose Direct3D 12 and debug layer it is
+void Whose()
+{
+	for (const wchar_t* const name : { L"D3D12Core.dll", L"d3d12SDKLayers.dll" })
+	{
+		wchar_t path[MAX_PATH]{};
+		const HMODULE module = GetModuleHandleW(name);
+		if (module)
+			GetModuleFileNameW(module, path, MAX_PATH);
+		std::printf("  %ls: %ls\n", name, module ? path : L"not there");
+	}
+}
+
+int main(int argc, char** argv)
 {
 	namespace route = xemfg_ssgi::route;
 	g.Start(true);
+	Whose();
 	// As a game finds them, so that the calls aren't made to anything else
 	const HMODULE self = GetModuleHandleW(nullptr);
 	const auto create = reinterpret_cast<decltype(&NVSDK_NGX_D3D12_CreateFeature)>(GetProcAddress(self, "NVSDK_NGX_D3D12_CreateFeature"));
@@ -186,6 +213,32 @@ int main()
 			mine(p) == game.color.Get() && ground.r > ground.g * 1.02f && ground.g < 0.5f && ground.g > 0.2f && sky.r == 0.0f && route::Read().why.empty(), text);
 	};
 	const auto own = [&](const char* what, const Game& game) { Check(what, gCame.color == game.color.Get(), route::Read().why); };
+
+	if (argc > 1 && std::strcmp(argv[1], "wrong") == 0)
+	{
+		c.on = true;
+		c.light = 200;
+		route::choice = c.Pack();
+		for (const bool wrong : { false, true })
+		{
+			gWrong = wrong;
+			const Game game(320u, 180u);
+			game.depth->SetName(L"The game's depth");
+			Parameters p;
+			NGXHandle* const handle = start(game, 1u, p);
+			run(handle, p, 3);
+			const size_t all = g.Errors(wrong), depth = g.Errors(false, "The game's depth");
+			const std::string text = std::to_string(all) + " errors, " + std::to_string(depth) + " of them about the depth";
+			if (wrong)
+				Check("a depth in the wrong state is found, and nothing else", g.says && depth != 0u && all == depth, text);
+			else
+				Check("a depth in the right state is no error", g.says && all == 0u, text);
+			release(handle);
+		}
+		std::printf("== %d failed\n", gFailed);
+		std::fflush(stdout);
+		std::_Exit(gFailed ? 1 : 0);
+	}
 
 	{
 		const Game game(320u, 180u);
