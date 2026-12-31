@@ -2657,7 +2657,7 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
     const DWORD envLen = GetEnvironmentVariableA(envName, envBuf, static_cast<DWORD>(sizeof(envBuf)));
     const char* envPtr = (envLen > 0 && envLen < sizeof(envBuf)) ? envBuf : nullptr;
     const bool asked = gDeltaWarpIniEnabled.load(std::memory_order_acquire), softwareTest = xefg_warp_times::IsTest(device);
-    const bool crashLatched = idx != 0u && (asked || DeltaWarpAllRequested()) && BeginDeltaWarpAllLatch(device);
+    const bool crashLatched = idx != 0u && DeltaWarpAllRequested() && BeginDeltaWarpAllLatch(device);
 
     std::lock_guard lock(gDeltaWarpD3d12Mutex);
     EnsureDeltaWarpD3d12ProgramLoadedLocked();
@@ -2749,8 +2749,7 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
         in.isXmxPort = gDeltaWarpXmxPort.load(std::memory_order_acquire);
         in.crashLatched = crashLatched;
         in.programLoaded = progLoaded;
-        // On AMD the setting for the first of them is for all: whichever takes less time stays
-        in.iniEnabled = gDeltaWarpAllIniEnabled.load(std::memory_order_acquire) || (asked && (stPtr->vendorId == VulkanPolicy::kDeltaWarpVendorAmd || softwareTest));
+        in.iniEnabled = gDeltaWarpAllIniEnabled.load(std::memory_order_acquire);
         in.softwareTest = softwareTest;
         in.envOverride = envPtr;
         decision = VulkanPolicy::ResolveDeltaWarpD3d12AllGate(in);

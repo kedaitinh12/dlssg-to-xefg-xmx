@@ -4923,7 +4923,7 @@ namespace VulkanPolicy
 		bool isXmxPort = false;
 		bool crashLatched = false;
 		bool programLoaded = false;
-		bool iniEnabled = false;           // RewrittenWarpAll (default false), or RewrittenWarpD3D12 on AMD, where both warps are timed
+		bool iniEnabled = false;           // RewrittenWarpAll (default false)
 		bool softwareTest = false;         // as above
 		const char* envOverride = nullptr; // XEFG_DELTA_WARP_ALL
 	};
@@ -4937,7 +4937,7 @@ namespace VulkanPolicy
 			return { false, "off_in_menu" };
 		if (in.isXvkDevice)
 			return { false, "vulkan_route" };
-		if (in.isXmxPort)
+		if (in.isXmxPort && !in.softwareTest) // that is what model 16 runs as on WARP
 			return { false, "xmx_port" };
 		const bool isAmd = (in.vendorId == kDeltaWarpVendorAmd);
 		const bool isNvidia = (in.vendorId == kDeltaWarpVendorNvidia);

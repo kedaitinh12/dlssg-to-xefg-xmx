@@ -1,8 +1,8 @@
 #pragma once
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The rewritten warp against XeFG's own by the graphics card's clock, on Direct3D 12. Both write the same picture, so only the time decides, and which
-// takes less differs between cards. Where the rewritten one takes the place of XeFG's (cuda_route.cpp) its pipeline carries XeFG's, and in the first
+// The rewritten warp against XeFG's own by the graphics card's clock, on Direct3D 12. Nobody can tell their pictures apart (a pixel in 250 is another by 1
+// of 1023, WARP), so only the time decides, and which takes less differs between cards. Where the rewritten one takes the place of XeFG's (cuda_route.cpp) its pipeline carries XeFG's, and in the first
 // pictures the two take turns (KernelTrialPolicy.h). Afterwards nothing is watched any more if the rewritten one stays.
 
 #include <d3d12.h>

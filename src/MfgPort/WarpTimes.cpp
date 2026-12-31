@@ -172,9 +172,9 @@ std::string Says() noexcept
 		switch (gState.trial.Is())
 		{
 		case Trial::State::Running: return ", being timed against XeFG's";
-		case Trial::State::Fast: return ", same image, less time on this card";
+		case Trial::State::Fast: return ", less time on this card";
 		case Trial::State::Ordinary: return ", but not faster on this card: XeFG's own runs";
-		case Trial::State::NoTimes: return ", same image";
+		case Trial::State::NoTimes: return {};
 		}
 	}
 	catch (...)

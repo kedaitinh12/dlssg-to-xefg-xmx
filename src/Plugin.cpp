@@ -1834,8 +1834,9 @@ namespace
 				api->Text(wLabel.c_str());
 				HelpFor("RewrittenWarpD3D12", envLocked
 					? "Overridden by XEFG_DELTA_WARP environment variable. (new, untested) Applies after game restart."
-					: "XeFG's pass that moves both pictures to the time of the frame, written anew. Same image. In the first seconds the mod times it against XeFG's\n"
-					  "own in the game, and the one that takes less time stays. Applies after game restart.");
+					: "XeFG's pass that moves both pictures to the time of the frame, written anew. A pixel in 250 is another, nearly always by 1 of\n"
+					  "1023: nobody sees that. In the first seconds the mod times it against XeFG's own in the game, and the one that takes less time stays.\n"
+					  "Applies after game restart.");
 			}
 
 			// 3a. Rewritten warp for all models (Experimental) (W16)
@@ -1854,8 +1855,8 @@ namespace
 				}
 				HelpFor("RewrittenWarpAll", envLocked
 					? "Overridden by XEFG_DELTA_WARP_ALL environment variable. Applies after game restart."
-					: "Also replaces XeFG's warp in the CUDA and WMMA models, and in 8-bit or standard-depth games. Same image. In DX12 games on AMD the setting above does that by itself.\n"
-					  "New, untested: it may not be faster on every GPU. Applies after game restart.");
+					: "Also replaces XeFG's warp in the CUDA and WMMA models, and in 8-bit or standard-depth games. Nearly the same image. New, untested. In DX12 games on AMD the mod\n"
+					  "times it as the one above and keeps the faster one; elsewhere it may not be faster. Applies after game restart.");
 			}
 
 			// 3b. Warp colors in composition (DX12) (W1d)

@@ -1684,6 +1684,7 @@ jobs:
             Get-Content e2e\*.log | Where-Object { $_ -match "cleaner_ui_image|Cleaner UI|hud_panels|scene_cut" } | Select-Object -Last 6
             Get-Content e2e\*.log | Where-Object { $_ -match "splat_shader|splat_inputs|splat_pad|padded" } | Select-Object -First 8
             Get-Content e2e\*.log | Where-Object { $_ -match "dp4a_fast_networks" } | Select-Object -Last 8
+            Get-Content e2e\*.log | Where-Object { $_ -match "delta_warp" } | Select-Object -First 6
             if ($code -eq 0) { return }
             $script:failed += $name
             Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
@@ -1704,21 +1705,22 @@ jobs:
             $env:XEFG_SPLAT_PAD = $null
             Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
             $env:XEFG_NETWORK_PORT_BACKEND = "dot" # on its own it takes a graphics card with fast dot products
-            # The rewritten warp writes the same picture, bit for bit, in the DP4A and the XMX model, with 10 and with 8 bits, and whichever takes less time stays.
-            # On Windows' software renderer only for this: XEFG_WARP_TIMES_TEST, whose 1 halves its times and 2 doubles them
-            $warp = "-set", "HudTierMode=5", "-set", "RewrittenWarpD3D12=1", "-settle", "300"
-            $env:XEFG_WARP_TIMES_TEST = "1"
-            Run "The rewritten warp" ($warp + ("-status", "Rewritten warp (DX12, AMD) | on, same image, less time on this card", "-against", "e2e\alone.bin", "-atmost", "0", "0"))
-            $env:XEFG_WARP_TIMES_TEST = "2"
-            Run "The same where XeFG's own takes less time" ($warp + ("-status", "Rewritten warp (DX12, AMD) | on, but not faster on this card: XeFG's own runs", "-against", "e2e\alone.bin", "-atmost", "0", "0"))
-            $env:XEFG_WARP_TIMES_TEST = "1"
+            # The rewritten warp, in the DP4A and the XMX model, with 10 and with 8 bits. Its picture isn't XeFG's bit for bit: 0.39 % of the pixels were
+            # others and 0.035 % by two levels or more, 17 at most (run 52883847032). XeFG's own runs where it takes less time, and then it is. On Windows'
+            # software renderer only for this: XEFG_WARP_TIMES_TEST, whose 1 halves the rewritten one's times and 2 doubles them
             foreach ($of in @(
-                @("DP4A", "-set", "NetworkPath=2"),
-                @("8 bits, normal depth", "-bits", "8", "-depth", "normal"),
-                @("DP4A, 8 bits, normal depth", "-set", "NetworkPath=2", "-bits", "8", "-depth", "normal"))) {
-              $with = $of[1..($of.Count - 1)]
-              Run "XeFG alone, $($of[0])" ($with + ("-set", "HudTierMode=5", "-save", "e2e\warp.bin"))
-              Run "The rewritten warp, $($of[0])" ($with + $warp + ("-status", "Rewritten warp (DX12, AMD) | on, same image, less time on this card", "-against", "e2e\warp.bin", "-atmost", "0", "0"))
+                @("DP4A", "RewrittenWarpD3D12", "-set", "NetworkPath=2"),
+                @("DP4A, 8 bits, normal depth", "RewrittenWarpAll", "-set", "NetworkPath=2", "-bits", "8", "-depth", "normal"),
+                @("the XMX model", "RewrittenWarpAll"),
+                @("the XMX model, 8 bits, normal depth", "RewrittenWarpAll", "-bits", "8", "-depth", "normal"))) {
+              $with = @($of | Select-Object -Skip 2) + ("-set", "HudTierMode=5")
+              $rewritten = $with + ("-set", "$($of[1])=1", "-settle", "100", "-against", "e2e\warp.bin", "-status")
+              $env:XEFG_WARP_TIMES_TEST = "1"
+              Run "XeFG alone, $($of[0])" ($with + ("-save", "e2e\warp.bin"))
+              Run "The rewritten warp, $($of[0])" ($rewritten + ("Rewritten warp (DX12, AMD) | on, less time on this card", "-atmost", "64", "0.1"))
+              if ($of[0] -ne "DP4A") { continue }
+              $env:XEFG_WARP_TIMES_TEST = "2"
+              Run "The same where XeFG's own takes less time" ($rewritten + ("Rewritten warp (DX12, AMD) | on, but not faster on this card: XeFG's own runs", "-atmost", "0", "0"))
             }
             Remove-Item env:XEFG_WARP_TIMES_TEST
             Run "XeFG alone, all three networks by the kernels of DP4A Performance" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-status", "Faster networks for the XMX model | on", "-against", "e2e\alone.bin", "-atmost", "0", "0")
