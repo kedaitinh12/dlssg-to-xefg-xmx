@@ -1903,8 +1903,10 @@ private:
 
 // ---- What a frame is drawn with ------------------------------------------------------------------------------------------------------------
 
-// The furthest that a frame is turned, in degrees. Past the usual one more and more of what comes in at an edge is in none of the game's pictures
-inline constexpr int kLeastTurn = 3, kUsualTurn = 7, kFurthestTurn = 25;
+// The furthest that a frame is turned, in degrees. Past the usual one more and more of what comes in at an edge is in none of the game's pictures.
+// The settings begin with kFirstTurn. A made-up hand on a mouse, a game at 60 frames per second and 45 ms, 2x: in quick turns the view is behind the
+// hand by 9.6 degrees without Frame Warp, by 4.0 with 7, 1.6 with 15 and 0.9 with 25, and 8.0, 11.3 and 12.1 % of the width is stretched
+inline constexpr int kLeastTurn = 3, kUsualTurn = 7, kFirstTurn = 15, kFurthestTurn = 25;
 inline constexpr int ClampedTurn(int degrees) noexcept { return degrees < kLeastTurn ? kLeastTurn : degrees > kFurthestTurn ? kFurthestTurn : degrees; }
 inline constexpr double Radians(double degrees) noexcept { return degrees * 0.017453292519943295; }
 

@@ -393,7 +393,7 @@ has next to none of the game's and of frame generation's delay then. It is off u
   with the mouse, so what is near moves less than the sky, and Frame Warp alone turns the ground and the walls too far. With this every place is turned by
   as much as it is far away, and what the camera goes around is found from the game's motion and depth in a second or two of looking around. The line
   below the box says how far ahead that is. A first-person game stays as it was. *Remember what was at the edges* rests while it is used.
-- **A frame is turned by at most** (`HostWarpMost`, 3 to 25 degrees, 7 at first) is for quick turns. With more the view follows a flick closer, and
+- **A frame is turned by at most** (`HostWarpMost`, 3 to 25 degrees, 15 at first) is for quick turns. With more the view follows a flick closer, and
   more of the edge that it goes to is stretched, as the game hasn't drawn that yet. Slow turns are the same with every one. Untried in games so far.
 - **Remember what was at the edges** (`HostWarpMemory=1`, experimental, off at first) is for a view that turns back. What the game's pictures showed in
   the last second is kept by its direction, without the interface and a weapon that is held, and fills the edge of a frame where the two pictures

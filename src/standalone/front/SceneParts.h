@@ -83,7 +83,7 @@ inline SrExtras WantedExtras() noexcept
 	const xemfg_ssgi::Choice usual;
 	const xemfg_ssgi::Choice light{ number(L"Ssgi", 0) != 0, number(L"SsgiLight", usual.light), number(L"SsgiShade", usual.shade), number(L"SsgiReach", usual.reach),
 		number(L"SsgiQuality", usual.quality), number(L"SsgiShow", 0), number(L"Ssr", 0) != 0, number(L"SsrStrength", usual.strength), number(L"SsrBlur", usual.blur),
-		number(L"SsgiRelief", usual.relief), number(L"SsgiNormals", 0) != 0 };
+		number(L"SsgiRelief", usual.relief), number(L"SsgiNormals", 1) != 0 };
 	return { number(L"SrTrails", 0) != 0, (std::min)(static_cast<uint32_t>(number(L"SrSteady", 0)), 100u), light.Clamped() };
 }
 inline bool WantedTextures() noexcept

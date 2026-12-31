@@ -741,7 +741,7 @@ void StartScene() noexcept
 	}
 	gOn = true;
 	FrontLog("scene: the game's depth and motion vectors are looked for");
-	surfaces::Start(static_cast<int>(GetPrivateProfileIntW(L"Standalone", L"SsgiNormals", 0, (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str())));
+	surfaces::Start(static_cast<int>(GetPrivateProfileIntW(L"Standalone", L"SsgiNormals", 1, (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str())));
 }
 
 CreateDeviceFn PlainCreateDevice() noexcept { return gCreateDevice; }
