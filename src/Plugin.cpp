@@ -25,6 +25,7 @@
 #include "HudPanels.h"
 #include "InterfaceShown.h"
 #include "SceneCut.h"
+#include "StallWatchdog.h"
 #include "HudlessMatch.h"
 #include "MvEdgeFixPolicy.h"
 #include "AmdFlipMeterReg.h"
@@ -997,8 +998,8 @@ namespace
 		"NetworkPath", "UNetScale", "UNetSideHalf", "DeepReuse", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
 		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "CleanTrails", "PacingSpinlockSleep",
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
-		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
+		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
+		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "SsgiAway", "SsgiMost", "SsgiBright", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 	};
 
@@ -1101,6 +1102,7 @@ namespace
 		Plugin::options.logging = true;
 		Plugin::options.forceDred = false;
 		Plugin::options.crashMiniDump = false;
+		Plugin::options.freezeStacks = false;
 		Log::SetEnabled(true);
 		Log::SetCrashMiniDumpEnabled(false);
 		Plugin::options.hudAlphaComposite = false;
@@ -1208,6 +1210,7 @@ namespace
 		f("NvDlssdPreset", o.nvDlssdPreset);
 		f("Logging", o.logging);
 		f("CrashMiniDump", o.crashMiniDump);
+		f("FreezeStacks", o.freezeStacks);
 		f("ForceDRED", o.forceDred);
 		f("CurvedFrames", CurvedFrames::gOn);
 		f("StillShadows", StillShadows::gOn);
@@ -2064,12 +2067,12 @@ namespace
 						   "and 9000 have their own, and so has every card with matrix cores on Vulkan. Nobody has measured yet how much faster it is: dlssg_to_xefg_measure.txt with model16_unet does. Applies at once.");
 			}
 
-			// 3g. The U-Net at a part of its size (DX12: dot product kernels, and AMD's chain for model 16)
-			if (isD3D12)
+			// 3g. The U-Net at a part of its size (dot product kernels on both APIs, and on DX12 the chains for model 16)
+			if (isD3D12 || isVulkan)
 			{
 				static const char* const ScaleNames[] = { "Whole", "3/4", "1/2" };
 				int32_t scale = std::clamp(Plugin::options.unetScale.load(std::memory_order_relaxed), 0, 2);
-				if (api->Combo("Size of the U-Net (DX12)", &scale, ScaleNames, 3, nullptr))
+				if (api->Combo(isD3D12 ? "Size of the U-Net (DX12)" : "Size of the U-Net (Vulkan)", &scale, ScaleNames, 3, nullptr))
 				{
 					Plugin::options.unetScale = std::clamp(scale, 0, 2);
 					xefg_dp4a_port::SetUNetScale(scale);
@@ -2079,10 +2082,15 @@ namespace
 				if (const auto ran = xefg_dp4a_port::GetUNetSizes(); scale != 0)
 				{
 					api->SameLine();
-					api->Text(ran.width == 0u ? "off: needs_dp4a_performance_or_the_one_above" : ran.width == ran.fullWidth && ran.height == ran.fullHeight ? "off: whole on this path"
+					api->Text(ran.width == 0u ? (isD3D12 ? "off: needs_dp4a_performance_or_the_one_above" : "off: needs_dp4a_performance") : ran.width == ran.fullWidth && ran.height == ran.fullHeight ? "off: whole on this path"
 						: std::format("on: {}x{} of {}x{}", ran.width, ran.height, ran.fullWidth, ran.fullHeight).c_str());
 				}
-				HelpFor("UNetScale", "For DP4A Performance, and for the XMX model: on RX 7000 and 9000, on RTX with Network in one chain, and on other cards with the setting above. The largest part of the network, which puts the two moved pictures together, runs on a\n"
+				HelpFor("UNetScale", isVulkan
+						 ? "For DP4A Performance. The largest part of the network, which puts the two moved pictures together, runs on a smaller\n"
+						   "picture: at 3/4 it has about half the pixels, at 1/2 a quarter. For slow graphics cards, in games that give a picture\n"
+						   "without their interface (Cleaner UI's line says so). In others thin lines and letters of the interface waver.\n"
+						   "Cards that run the XMX model by matrix cores can't use it on Vulkan yet. Nobody has tried it in a game yet. Applies at once."
+						 : "For DP4A Performance, and for the XMX model: on RX 7000 and 9000, on RTX with Network in one chain, and on other cards with the setting above. The largest part of the network, which puts the two moved pictures together, runs on a\n"
 						   "smaller picture: at 3/4 it has about half the pixels, at 1/2 a quarter. For slow graphics cards, in\n"
 						   "games that give a picture without their interface (Cleaner UI's line says so): the frames stay as good at 3/4 there.\n"
 						   "In others thin lines and letters of the interface waver. Applies at once.");
@@ -2090,7 +2098,7 @@ namespace
 				bool sides = Plugin::options.unetSideHalf.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(scale == 2);
-					if (api->Checkbox("Side frames' U-Net at 1/2 (DX12, 3x and up)", &sides))
+					if (api->Checkbox(isD3D12 ? "Side frames' U-Net at 1/2 (DX12, 3x and up)" : "Side frames' U-Net at 1/2 (Vulkan, 3x and up)", &sides))
 					{
 						Plugin::options.unetSideHalf.store(sides, std::memory_order_relaxed);
 						xefg_dp4a_port::SetUNetSideHalf(sides);
@@ -2106,7 +2114,9 @@ namespace
 						   "which are nearer to one of the game's frames, and at 3x the second one. The one in the middle keeps the size above.\n"
 						   "Less work than \"Whole\", and a better picture than 1/2 for all of them. Only for games that give a picture without their interface, too:\n"
 						   "in others its lines and letters are sharp in one frame and not in the next. Applies at once.");
-
+			}
+			if (isD3D12)
+			{
 				static const char* const ReuseNames[] = { "For every picture", "For every 2nd", "For every 3rd", "For every 4th" };
 				int32_t reuse = std::clamp(Plugin::options.deepReuse.load(std::memory_order_relaxed), 0, 3);
 				if (api->Combo("The U-Net's inner layers (DX12)", &reuse, ReuseNames, 4, nullptr))
@@ -2963,7 +2973,7 @@ namespace
 			}
 			HelpMarker("For games without ray tracing: a lit red wall makes the floor beside it red, and corners get darker. It is found in the picture\n"
 					   "and its depth, right before the game's DLSS, FSR or XeSS gets them, on any graphics card. Only what is on the screen gives\n"
-					   "light. Fog and glass get the light of what is behind them. It takes the graphics card's time for every pixel that the game draws.\n"
+					   "light. Fog and glass get the light of what is behind them (see Less of it in the distance). It takes the graphics card's time for every pixel that the game draws.\n"
 					   "Turn ambient occlusion off in the game, or the shade down here, if corners get too dark. (new, no game has been tried with it)");
 			if (api->Checkbox("Reflections on level ground (SSR, experimental, DX12)", &light.mirrors))
 			{
@@ -3021,6 +3031,18 @@ namespace
 						api->SetInt(self, "SsgiShade", light.shade);
 					if (slider("How far it looks", light.reach, 5, 100, "In parts of the picture's height."))
 						api->SetInt(self, "SsgiReach", light.reach);
+					if (slider("Less of it in the distance", light.away, 0, 100, "For fog, which gets the light of what is behind it: the more, the nearer it ends. 0 %: it is the same everywhere."))
+						api->SetInt(self, "SsgiAway", light.away);
+					static const char* const Most[] = { "Whatever comes", "1 x its own", "2 x", "3 x", "4 x", "5 x", "6 x", "7 x", "8 x", "9 x", "10 x" };
+					if (combo("Most light that a surface gets", light.most, Most, 11, "In times of its own color. For dark things that look veiled beside something bright."))
+						api->SetInt(self, "SsgiMost", light.most);
+					if (api->Checkbox("No shade on what is bright", &light.bright))
+					{
+						keep();
+						api->SetBool(self, "SsgiBright", light.bright);
+						NotifySettingChanged(NoticeKind::LiveSaved, "No shade on what is bright");
+					}
+					HelpMarker("Lamps, and what the sun shines on.");
 				}
 				if (light.mirrors)
 				{
@@ -3559,6 +3581,16 @@ namespace
 					   "DX12 TDR/DRED, or in-flight hang (or set XEFG_CRASH_MINIDUMP=1).\n"
 					   "For fastfails/external hangs that skip app filters, use Windows WER LocalDumps.");
 
+			bool freezeStacks = Plugin::options.freezeStacks;
+			if (api->Checkbox("Log every thread when the game freezes", &freezeStacks))
+			{
+				Plugin::options.freezeStacks = freezeStacks;
+				api->SetBool(self, "FreezeStacks", freezeStacks);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Log every thread when the game freezes");
+			}
+			HelpMarker("Off by default. For a game that stops and doesn't go on: the log then says where each of its threads is, in the game, a driver,\n"
+					   "OptiScaler or this mod. Each thread is held for a moment for that. Leave it off in games with anti-cheat.");
+
 			{
 				const auto mSt = xefg_measure::GetUiStatus();
 				if (mSt.running)
@@ -3740,12 +3772,22 @@ namespace
 					   "frame generation (pictures, interface, depth, motion vectors, camera), without loss.\n"
 					   "They can be replayed outside of the game to compare two versions on the same frames.\n"
 					   "The game stutters for a moment, and at 4K the folder is a few hundred MB. DirectX 12 only.");
+			if (recording::RayReconstructionRuns())
+			{
+				{
+					ScopedDisable dis(recording::Busy());
+					if (api->Button("Record 8 frames of ray reconstruction##RecordingRr"))
+						recording::Start(recording::What::RayReconstruction);
+				}
+				HelpMarker("The same with what the game gives ray reconstruction: the noisy picture, depth, motion vectors, normals,\n"
+						   "how rough and of what color everything is. For bug reports about ray reconstruction.");
+			}
 			if (const std::string says = recording::Status(); !says.empty())
 				api->TextDisabled(says.c_str());
 
 			{
 				bool showsInterface = InterfaceShown::gOn.load(std::memory_order_relaxed);
-				ScopedDisable dis(!isD3D12 || vkWmmaBridge);
+				ScopedDisable dis(!isVulkan && (!isD3D12 || vkWmmaBridge));
 				if (api->Checkbox("Color what Cleaner UI takes for interface", &showsInterface))
 				{
 					InterfaceShown::gOn.store(showsInterface, std::memory_order_relaxed);
@@ -4724,6 +4766,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.crashMiniDump = Log::CrashMiniDumpRequestedByEnvironment() ||
 		getBoolSetting("CrashMiniDump", false);
 	Log::SetCrashMiniDumpEnabled(Plugin::options.crashMiniDump);
+	Plugin::options.freezeStacks = getBoolSetting("FreezeStacks", false);
+	ThreadStacks::WatchStalls();
 	Plugin::options.forceDred = getBoolSetting("ForceDRED", Plugin::options.forceDred);
 	// Apply option-modifying XEFG_* env overrides after reading OptiScaler.ini (priority: env > ini > Auto).
 	Plugin::ApplyEnvOverrides();
@@ -4762,7 +4806,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		const xemfg_ssgi::Choice light{ getBoolSetting("Ssgi", false), api->GetInt(self, "SsgiLight", usual.light), api->GetInt(self, "SsgiShade", usual.shade),
 			api->GetInt(self, "SsgiReach", usual.reach), api->GetInt(self, "SsgiQuality", usual.quality), api->GetInt(self, "SsgiShow", usual.show),
 			getBoolSetting("Ssr", false), api->GetInt(self, "SsrStrength", usual.strength), api->GetInt(self, "SsrBlur", usual.blur),
-			api->GetInt(self, "SsgiRelief", usual.relief), false };
+			api->GetInt(self, "SsgiRelief", usual.relief), false, api->GetInt(self, "SsgiAway", usual.away), api->GetInt(self, "SsgiMost", usual.most),
+			getBoolSetting("SsgiBright", false) };
 		xemfg_ssgi::route::choice.store(light.Pack(), std::memory_order_relaxed);
 		xemfg_ssgi::route::states.store(std::clamp(api->GetInt(self, "SsgiStates", 0), 0, 2), std::memory_order_relaxed);
 		if (light.Any())

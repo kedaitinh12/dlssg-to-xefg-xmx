@@ -10,19 +10,24 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <utility>
 
 #include "XemfgFrayxelBetween.h"
 #include "XemfgFrayxelBetweenHdr.h"
 #include "XemfgFrayxelBoth.h"
 #include "XemfgFrayxelBothHdr.h"
 #include "XemfgFrayxelCoarse.h"
+#include "XemfgFrayxelConsensus.h"
 #include "XemfgFrayxelCut.h"
 #include "XemfgFrayxelCutHdr.h"
 #include "XemfgFrayxelFine.h"
+#include "XemfgFrayxelLines.h"
 #include "XemfgFrayxelLuma.h"
 #include "XemfgFrayxelLumaHdr.h"
 #include "XemfgFrayxelMiddle.h"
 #include "XemfgFrayxelMiddleHdr.h"
+#include "XemfgFrayxelProfiles.h"
 #include "XemfgFrayxelSearch.h"
 #include "XemfgFrayxelShrink.h"
 #include "XemfgFrayxelSparse.h"
@@ -45,8 +50,8 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 	{
 		device = d;
 		D3D12_DESCRIPTOR_RANGE ranges[2]{};
-		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4u, 0u, 0u, 0u };
-		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 5u, 0u, 0u, 4u };
+		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 5u, 0u, 0u, 0u };
+		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 5u, 0u, 0u, 5u };
 		D3D12_ROOT_PARAMETER p[2]{};
 		p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 		p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -78,7 +83,7 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 			hdr ? code(g_XemfgFrayxelMiddleHdr) : code(g_XemfgFrayxelMiddle), hdr ? code(g_XemfgFrayxelBetweenHdr) : code(g_XemfgFrayxelBetween),
 			hdr ? code(g_XemfgFrayxelBothHdr) : code(g_XemfgFrayxelBoth),
 			code(g_XemfgFrayxelShrink), code(g_XemfgFrayxelCoarse), code(g_XemfgFrayxelWide), code(g_XemfgFrayxelSearch), code(g_XemfgFrayxelSparse),
-			code(g_XemfgFrayxelFine) };
+			code(g_XemfgFrayxelFine), code(g_XemfgFrayxelProfiles), code(g_XemfgFrayxelConsensus), code(g_XemfgFrayxelLines) };
 		what = "its shaders";
 		for (uint32_t i = 0u; i < Kernels && SUCCEEDED(hr); ++i)
 		{
@@ -104,6 +109,10 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 			make((x + 3u) / 4u, (y + 3u) / 4u, DXGI_FORMAT_R16G16B16A16_FLOAT, level.vectors);
 		}
 		make(1u, 1u, DXGI_FORMAT_R16G16_FLOAT, cut);
+		// How well the lines of 8 by 6 places fit at each of 73 steps, along both axes. And what follows, for the picture and for each band of it
+		make(73u, 96u, DXGI_FORMAT_R16G16B16A16_FLOAT, evidence);
+		make(2u, 9u, DXGI_FORMAT_R16G16B16A16_FLOAT, matches);
+		make((w + 3u) / 4u, (h + 3u) / 4u, DXGI_FORMAT_R16G16B16A16_FLOAT, corrected);
 		width = w;
 		height = h;
 	}
@@ -119,12 +128,13 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 void Frayxel::Release() noexcept
 {
 	levels.clear();
-	cut.Reset();
+	for (auto* const r : { std::addressof(cut), std::addressof(evidence), std::addressof(matches), std::addressof(corrected) })
+		r->Reset();
 	width = height = 0u;
 }
 
-// in: t0 to t3. at: which of u0 to u2 the pass writes to. second: u4
-void Frayxel::Run(ID3D12GraphicsCommandList* list, Kernel kernel, const Constants& c, const std::array<ID3D12Resource*, 4>& in, uint32_t at, ID3D12Resource* out,
+// in: t0 to t4. at: which of u0 to u2 the pass writes to. second: u4
+void Frayxel::Run(ID3D12GraphicsCommandList* list, Kernel kernel, const Constants& c, const std::array<ID3D12Resource*, 5>& in, uint32_t at, ID3D12Resource* out,
 	uint32_t x, uint32_t y, ID3D12Resource* second) noexcept
 {
 	const uint32_t slot = run++ % kRuns;
@@ -196,6 +206,14 @@ void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3
 			(level->height + tile - 1u) / tile);
 		prior = level->vectors.Get();
 	}
+	if (!rails || encoding != 0.0f)
+		return;
+	Level& full = levels.front();
+	const Constants c{ { width, height }, 0u, 0u, {} };
+	Run(list, Profiles, c, { nullptr, nullptr, full.luma.Get() }, 0u, evidence.Get(), 96u, 1u);
+	Run(list, Consensus, c, { nullptr, nullptr, nullptr, evidence.Get() }, 0u, matches.Get(), 2u, 9u);
+	Run(list, Lines, c, { nullptr, nullptr, full.luma.Get(), full.vectors.Get(), matches.Get() }, 0u, corrected.Get(), (width + 31u) / 32u, (height + 31u) / 32u);
+	std::swap(full.vectors, corrected);
 }
 
 void Frayxel::Frame(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* frame, float share) noexcept

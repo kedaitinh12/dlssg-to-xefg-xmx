@@ -36,6 +36,18 @@ For the updated GitHub build artifact (already includes `custom` and the Vulkan 
 
 Model 16 means it's running the XMX path.
 
+## Problems beside OptiScaler that are known
+
+These are from the author of the mGPU plugin for OptiScaler, who met them on one computer. They have nothing to do with this mod's settings.
+
+- The game closes while it starts, with Steam's overlay and REFramework both in it: `DisableOverlays=true` in `OptiScaler.ini`. Steam Input is gone with it.
+- The game closes when OptiScaler's menu is closed, with DLSSTweaks there as `xinput9_1_0.dll`: take that one out.
+- With two graphics cards a game now and then doesn't find the main one: start it again.
+
+If the mouse feels slow, limit the frame rate to one that the game always reaches: a graphics card that is always at its limit lets pictures wait. In
+that plugin's measurements, with frame generation at 2x and no Reflex, the latency went from 66 ms to about 40 ms that way. A limit above what the game
+reaches does nothing.
+
 ## Which libxess_fg.dll is used
 
 1. The `libxess_fg.dll` next to this dll
@@ -467,13 +479,16 @@ Portal with RTX the author of the layer that this comes from measured 38.8 frame
 at 4K with Ray Reconstruction. Nobody has tried it with this mod yet. The log says `Vulkan RTX Remix: the game is told 32 lanes` when it works; turn
 the setting off if the picture is wrong.
 
-For slow cards on **DP4A Performance**, and on the XMX model with an RX 7000 or 9000, in DX12 games: **Size of the U-Net (DX12)** (`UNetScale=1` or `2`) runs the largest part of XeFG's network on a
+For slow cards on **DP4A Performance**, and on the XMX model with an RX 7000 or 9000 in DX12 games: **Size of the U-Net** (`UNetScale=1` or `2`) runs the largest part of XeFG's network on a
 picture of 3/4 or 1/2 of the size and enlarges what comes out. Use it where the game gives a picture without its interface (Cleaner UI's line says so):
 in the end-to-end test the frames are then as near to the real ones as with the whole size (3.0 of 1023 levels off for both, 3.6 at 1/2). Without such
 a picture the network needs its full size to hold thin lines and letters, and they waver (next to the interface 29 to 156 levels off instead of 7 to 12).
 So it is off (`0`, *Whole*) until you pick another. The line beside it says at which size it runs. It works with DP4A Performance, with the
 XMX model on RX 7000 and 9000, whose own matrix chain then runs it, on RTX cards with *Network in one chain* (below), and with the XMX model on other
-cards once the next setting is on. How much time it saves with the XMX model hasn't been measured.
+cards once the next setting is on. How much time it saves with this mod's own shaders hasn't been measured. The author of the mGPU plugin for OptiScaler
+measured all of frame generation on an RX 6600 at 3440x1440, with shaders of the same kind from another build: 7.3 ms at 2x and 15.6 ms at 4x with the
+whole size, 6.9 and 14.4 ms at 3/4, 6.2 and 12.4 ms at 1/2. In Vulkan games it works with DP4A Performance alone, with the shaders for RX 6000 and for AMD's own
+driver as well. Cards that run the XMX model by matrix cores there keep the whole size.
 
 **Side frames' U-Net at 1/2** (`UNetSideHalf=1`, off) does that from 3x on for some of the frames only: at 4x and up for those further from the middle
 between two of the game's frames, at 3x for the second. The one in the middle, which is the furthest from both, keeps the size of the setting above. It is for the same
@@ -642,6 +657,27 @@ recording.exe dlssg_to_xefg_intel_is_better.dll frames -card
 
 `--every 2` gives the mod every second frame, and `recording.exe` (`tests/end_to_end/recording.cpp`, its build line is in `build.yml`) says how far what it
 generates between them is from the frame that the game had there.
+
+Ghosts and tears can also come from what the game gives. This says whether its motion vectors, its depth and its picture without the interface fit the
+pictures, and if not, whether the vectors point the other way, are too long or too short or a frame late, the depth is upside down or beside the picture, or the
+picture is that of another frame. Record while the camera turns: where nothing moves nothing can be told.
+
+```
+python tools/ReadRecording.py check "<folder>"
+```
+
+Where one of this mod's ray reconstructions runs, **Record 8 frames of ray reconstruction** appears below it. It keeps what the game gives that one: the noisy
+picture, the depth, the motion vectors, the normals, how rough and of what color everything is, and the other textures that there are. The mod's own ray
+reconstruction can make the pictures of them again outside of the game, and `-against` says how far they are from those of another version. `own_rr.exe` is in the
+artifacts of the workflow *Own ray reconstruction*.
+
+`check` works with such a folder as well. It says whether there are pixels that are no number, through how many places within a pixel the camera goes, and
+whether the game tells how far away what is mirrored is.
+
+```
+python tools/ReadRecording.py export "<folder>" play.bin
+own_rr.exe -play play.bin own_rr\temporal.vkoidnw pictures.bin [-against other.bin]
+```
 
 ## Credits
 

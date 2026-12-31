@@ -31,7 +31,8 @@ void main(uint2 id : SV_DispatchThreadID)
     }
     if ((flags & kMirrors) != 0)
         mirrored = Mirrored.Load(int3(id, 0));
-    const bool sky = Far.Load(int3(id, 0)) >= kSky;
+    const float away = Far.Load(int3(id, 0));
+    const bool sky = away >= kSky;
     float3 c = is.rgb;
     if ((flags & kLinear) == 0)
         c = pow(max(c, 0.0), 2.2);
@@ -48,8 +49,20 @@ void main(uint2 id : SV_DispatchThreadID)
         // What the surface sends back of the light isn't known. Its hue is the picture's
         const float strongest = max(max(c.r, c.g), c.b);
         const float3 surface = strongest > 1e-5 ? lerp(float3(1.0, 1.0, 1.0), max(c, 0.0) / strongest, 0.7) * 0.5 : float3(0.5, 0.5, 0.5);
-        c = c * lerp(1.0, found.a, shade) + surface * found.rgb * light;
-        c = lerp(c, mirrored.rgb, min(mirrored.a * mirrors, 0.9));
+        // The three that follow are after aocompose.hlsl of DittoSR (MIT, Copyright (c) 2026 Vancete, third_party/dittosr/LICENSE).
+        // Fog has the light and the depth of what is behind it: in the distance there is less of all of this, and at twice of where that begins none
+        const float here = fadeFrom > 0.0 ? 1.0 - smoothstep(fadeFrom, 2.0 * fadeFrom, away) : 1.0;
+        // What is bright by itself, or in the sun, has little of the light that corners lack
+        const float dim = bright > 0.0 ? 1.0 - smoothstep(0.55, 0.9, pow(max(Luma(c), 0.0), 1.0 / 2.2)) : 1.0;
+        float3 gets = surface * found.rgb * light * here;
+        if (ceiling > 0.0)
+        {
+            // As it is while it's little, and never above so many times the surface's own: something dark beside a bright floor isn't veiled by it
+            const float3 top = ceiling * max(c, 0.0) + 1e-6;
+            gets = top * (1.0 - exp(-gets / top));
+        }
+        c = c * lerp(1.0, found.a, shade * here * dim) + gets;
+        c = lerp(c, mirrored.rgb, min(mirrored.a * mirrors, 0.9) * here);
     }
     if ((flags & kLinear) == 0)
         c = pow(max(c, 0.0), 1.0 / 2.2);

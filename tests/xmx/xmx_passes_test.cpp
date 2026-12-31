@@ -18,11 +18,24 @@
 #include <cstring>
 #include <functional>
 #include <initializer_list>
+#include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
+
+#ifdef AGILITY // the Direct3D 12 in the folder D3D12 beside this program, whose command lists have a vtable each: every frame goes into another list
+extern "C"
+{
+__declspec(dllexport) extern const UINT D3D12SDKVersion = AGILITY;
+__declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\";
+}
+constexpr size_t Lists = 24;
+#else
+constexpr size_t Lists = 1;
+#endif
 
 namespace Log
 {
@@ -73,7 +86,7 @@ struct Bench
 	void Open()
 	{
 		ComPtr<ID3D12Debug> debug;
-		if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
+		if (Lists == 1 && SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) // its lists share a vtable
 			debug->EnableDebugLayer();
 		ComPtr<IDXGIFactory4> factory;
 		ComPtr<IDXGIAdapter> warp;
@@ -91,6 +104,7 @@ struct Bench
 	}
 	void Run()
 	{
+		vtables.insert(*reinterpret_cast<void***>(list.Get())); // a closed one has another, which all of them share
 		Must(list->Close(), "closing a list");
 		ID3D12CommandList* one = list.Get();
 		queue->ExecuteCommandLists(1, &one);
@@ -99,8 +113,22 @@ struct Bench
 			Sleep(0);
 		Must(device->GetDeviceRemovedReason(), "the device");
 		Must(allocator->Reset(), "an allocator");
+		if (Lists > 1)
+		{
+			resting.emplace_back(std::move(allocator), std::move(list));
+			if (resting.size() < Lists)
+			{
+				Must(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)), "an allocator");
+				Must(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list)), "a list");
+				return;
+			}
+			std::tie(allocator, list) = std::move(resting.front());
+			resting.erase(resting.begin());
+		}
 		Must(list->Reset(allocator.Get(), nullptr), "a list");
 	}
+	std::vector<std::pair<ComPtr<ID3D12CommandAllocator>, ComPtr<ID3D12GraphicsCommandList>>> resting;
+	std::set<void**> vtables;
 	uint32_t Errors() const
 	{
 		uint32_t errors = 0;
@@ -694,7 +722,10 @@ int main()
 	setup.wrongNets = true;
 	Run(bench, setup);
 	const uint32_t errors = bench.Errors();
-	Check("the debug layer has nothing to say", !errors && bench.messages, std::to_string(errors) + " errors");
+	if (Lists == 1)
+		Check("the debug layer has nothing to say", !errors && bench.messages, std::to_string(errors) + " errors");
+	else
+		Check("the lists have more vtables than eight", bench.vtables.size() > 8, std::to_string(bench.vtables.size()));
 	std::printf("== %d failed\n", failed);
 	return failed ? 1 : 0;
 }

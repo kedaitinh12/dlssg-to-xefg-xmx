@@ -22,7 +22,7 @@ constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 class FrayxelGenerator final : public Generator
 {
 public:
-	explicit FrayxelGenerator(ID3D12Device* d) : device(d) {}
+	FrayxelGenerator(ID3D12Device* d, bool rails) : device(d) { frayxel.Rails(rails); }
 	const char* Name() const noexcept override { return "Frayxel"; }
 	const char* OnlyEvenSteps() noexcept override { return nullptr; }
 	bool FindsMotion() const noexcept override { return true; }
@@ -104,6 +104,6 @@ private:
 };
 } // namespace
 
-std::unique_ptr<Generator> MakeFrayxelGenerator(ID3D12Device* device) { return std::make_unique<FrayxelGenerator>(device); }
+std::unique_ptr<Generator> MakeFrayxelGenerator(ID3D12Device* device, bool rails) { return std::make_unique<FrayxelGenerator>(device, rails); }
 
 } // namespace xemfg_standalone

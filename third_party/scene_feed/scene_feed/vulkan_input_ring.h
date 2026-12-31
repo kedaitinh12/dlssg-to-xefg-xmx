@@ -53,8 +53,11 @@ public:
         bool reversedKnown = false, reversed = false;
         uint32_t jitter = 0;                                // what the scene's draws were moved by (JitterOf)
         bool jitterMixed = false;
+        bool shown = false;                                 // XeMFG: the window's image, before a pass that may be the first with interface
     };
     bool RecordFound(VkCommandBuffer command, const Found& found) noexcept;
+    // XeMFG: no copy of this image that wasn't taken yet is what it was made for: the scene was drawn into it again
+    void DropShown(VkImage image) noexcept;
     // The game records this command buffer anew: what was copied on it and never submitted will not be.
     void Begun(VkCommandBuffer command) noexcept;
     // The game runs secondary command buffers from a primary one, and submits one batch.
@@ -70,12 +73,13 @@ public:
         uint32_t runtime = 0;               // game_inputs::Runtime; 0: the observer's
         // The observer's: what each was copied from. The textures hold them once Convert's commands ran.
         Found foundDepth, foundMotion;
+        ID3D12Resource* before = nullptr;   // XeMFG: the picture before its interface, as the window has it. Also where the rest is missing
     };
     // Records the conversion of what Take gave out as the observer's.
     bool Convert(VkCommandBuffer command) noexcept;
     // The presenting thread: this present's inputs, by the semaphores it waits for. False: the frame has none. Either way
-    // Release follows, with the released fence's value for this present.
-    bool Take(const VkSemaphore* waits, uint32_t count, Taken& out) noexcept;
+    // Release follows, with the released fence's value for this present. shown: the window's image
+    bool Take(const VkSemaphore* waits, uint32_t count, Taken& out, VkImage shown = VK_NULL_HANDLE) noexcept;
     void Release(uint64_t value) noexcept;
     // The front let go: nothing is recorded any more, and what was stays until the device goes.
     void Stop() noexcept { stopped_.store(true, std::memory_order_release); }
@@ -117,6 +121,7 @@ private:
     {
         State state = State::eFree;
         bool converting = false;        // taken for the present being made
+        bool dropped = false;           // XeMFG: DropShown
         Raw raw;
         Texture shared;
         Found found;
@@ -125,6 +130,8 @@ private:
         VkCommandBuffer command = VK_NULL_HANDLE;
     };
     static constexpr uint32_t kFoundSlots = 10;     // depth and vectors, for the frames a game has under way
+    static constexpr uint32_t kShownSlots = 6;      // XeMFG: behind them, the window's pictures
+    bool RecordShown(VkCommandBuffer command, const Found& found, uint64_t completed) noexcept;
     bool EnsureRaw(Raw& raw, const Found& found) noexcept;
     void Destroy(Raw& raw) noexcept;
     static constexpr uint32_t kSlots = 6;
@@ -135,7 +142,7 @@ private:
     struct OwnView { VkImageView view = VK_NULL_HANDLE; uint64_t serial = 0; };
 
     bool EnsurePipelines() noexcept;
-    bool EnsureTexture(Texture& texture, uint32_t width, uint32_t height, DXGI_FORMAT format, VkFormat vulkan) noexcept;
+    bool EnsureTexture(Texture& texture, uint32_t width, uint32_t height, DXGI_FORMAT format, VkFormat vulkan, bool copied = false) noexcept;
     void Destroy(Texture& texture) noexcept;
     VkImageView GameView(VkImage image, VkFormat format) noexcept;
     void Copy(VkCommandBuffer command, VkPipeline pipeline, VkImageView source, VkImageLayout layout, const Texture& target,
@@ -148,7 +155,8 @@ private:
     std::atomic<bool> stopped_{false};
     std::mutex mutex_;                  // everything below
     std::array<Slot, kSlots> slots_{};
-    std::array<FoundSlot, kFoundSlots> found_{};
+    std::array<FoundSlot, kFoundSlots + kShownSlots> found_{};
+    bool shownFailed_ = false;
     uint64_t serial_ = 0, batch_ = 0;
     uint64_t takenBatch_ = 0;           // submissions up to this one belong to presents already made
     std::unordered_map<VkSemaphore, uint64_t> signalled_;
@@ -163,4 +171,5 @@ private:
 };
 // The front's ring, for the observer (vulkan_front.cpp).
 bool RecordFound(VkCommandBuffer command, const InputRing::Found& found) noexcept;
+void DropShown(VkImage image) noexcept;
 }

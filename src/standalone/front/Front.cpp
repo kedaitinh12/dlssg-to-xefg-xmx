@@ -2,6 +2,7 @@
 #include "Front.h"
 
 #include "../Host.h"
+#include "../../ThreadStacks.h"
 #include "../../loader/SessionMarkerWin.h"
 
 #include <dcomp.h>
@@ -49,6 +50,45 @@ const char* ApiName(Api a) noexcept
 	case Api::Vulkan: return "Vulkan";
 	default: return "?";
 	}
+}
+
+// The log of the time before stays beside the new one: after a game went down it is often started again before anyone asks for the log. Not one with
+// only a line or two, of a launcher in whose process there was nothing to do: it would take the place of the game's
+void KeepLog(const std::wstring& log, const std::wstring& previous) noexcept
+{
+	WIN32_FILE_ATTRIBUTE_DATA a{};
+	if (GetFileAttributesExW(log.c_str(), GetFileExInfoStandard, &a) && (a.nFileSizeHigh != 0u || a.nFileSizeLow >= 1024u))
+		MoveFileExW(log.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+// A game whose window doesn't answer any more: what each of its threads is doing goes into the log, when that is wanted (the mod's tab, "Log every
+// thread when the game freezes"). ini: XeMFG-Standalone.ini
+DWORD WINAPI WatchFreezes(void* ini)
+{
+	ThreadStacks::Prepare();
+	for (int taken = 0; taken < 4;)
+	{
+		Sleep(1000);
+		if (!ThreadStacks::WindowHangs())
+			continue;
+		wchar_t wanted[8]{};
+		GetPrivateProfileStringW(L"XeMFG XMX", L"FreezeStacks", L"false", wanted, static_cast<DWORD>(std::size(wanted)), static_cast<const wchar_t*>(ini));
+		if (_wcsicmp(wanted, L"true") != 0 && std::wcscmp(wanted, L"1") != 0)
+			continue;
+		++taken;
+		try
+		{
+			FrontLog("the game's window doesn't answer");
+			for (const std::string& line : ThreadStacks::Take())
+				FrontLog("%s", line.c_str());
+		}
+		catch (...)
+		{
+		}
+		while (ThreadStacks::WindowHangs())
+			Sleep(1000);
+	}
+	return 0;
 }
 
 void WaitUntil(int64_t at) noexcept
@@ -199,7 +239,9 @@ bool Front::Start(HMODULE self, bool fromOutside) noexcept
 	borderless = GetPrivateProfileIntW(L"Standalone", L"Borderless", 1, ini.c_str()) != 0;
 	{
 		std::scoped_lock lock(gLogMutex);
-		gLog = _wfsopen((folder + (outside ? L"XeMFG-Outside.log" : L"XeMFG-Standalone.log")).c_str(), L"w", _SH_DENYWR); // to be read while the game runs
+		const std::wstring log = folder + (outside ? L"XeMFG-Outside" : L"XeMFG-Standalone");
+		KeepLog(log + L".log", log + L".previous.log");
+		gLog = _wfsopen((log + L".log").c_str(), L"w", _SH_DENYWR); // to be read while the game runs
 	}
 	if (outside) // nothing is hooked here, and none of what follows is about this process
 	{
@@ -256,6 +298,9 @@ bool Front::StartHost() noexcept
 	block->bytes = sizeof(Block);
 	block->gamePid = GetCurrentProcessId();
 	block->multiplier.store(1u, std::memory_order_release);
+	if (!outside)
+		if (const HANDLE watch = CreateThread(nullptr, 0, &WatchFreezes, const_cast<wchar_t*>(ini.c_str()), 0, nullptr))
+			CloseHandle(watch);
 
 	// The mod's dll, beside this one or where the package has it for OptiScaler
 	std::wstring dll = folder + L"dlssg_to_xefg_intel_is_better.dll";

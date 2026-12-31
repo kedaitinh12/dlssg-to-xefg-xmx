@@ -42,6 +42,22 @@ struct NgxCalls
 	NGXResult (*release)(void* handle) = nullptr;
 };
 
+// A DLSS that is packed for OptiScaler's folder "custom": a dll that takes the place of nvngx_dlss.dll itself and not of the driver's part. It is started
+// another way, and the parameters are the caller's own
+struct NgxPackage
+{
+	NGXResult (*init)(unsigned long long application, const wchar_t* data, ID3D12Device* device, uint32_t sdk, const NgxFeatureInfo* info) = nullptr; // Init_Ext
+	NGXResult (*populate)(NGXParameter* parameters) = nullptr; // PopulateParameters_Impl. It needn't be there
+	decltype(NgxCalls::shutdown) shutdown = nullptr;
+	decltype(NgxCalls::create) create = nullptr;
+	decltype(NgxCalls::evaluate) evaluate = nullptr;
+	decltype(NgxCalls::release) release = nullptr;
+};
+// There is one in a process: it stays loaded
+NgxCalls CallsOf(const NgxPackage& package) noexcept;
+// Of the first one in folder\custom\<name>\dlss, by name, or empty: its dll, whose name ends with nvngx.dll
+std::wstring FindDlssPackage(const std::wstring& folder);
+
 std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& first, const NgxCalls& calls, const std::wstring& folder, uint32_t preset, std::string& why);
 
 } // namespace xemfg_standalone

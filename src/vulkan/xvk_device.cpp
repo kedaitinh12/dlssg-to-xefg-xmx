@@ -100,6 +100,11 @@ Device::~Device()
         for (const Epoch& epoch : epochs_) vk_.vkDestroyEvent(device_, epoch.event, nullptr);
         for (VkEvent event : freeEvents_) vk_.vkDestroyEvent(device_, event, nullptr);
     }
+    for (const auto& p : interfaceShown_) {
+        if (p.pipeline) vk_.vkDestroyPipeline(device_, p.pipeline, nullptr);
+        if (p.layout) vk_.vkDestroyPipelineLayout(device_, p.layout, nullptr);
+        if (p.setLayout) vk_.vkDestroyDescriptorSetLayout(device_, p.setLayout, nullptr);
+    }
     if (initPool_) vk_.vkDestroyCommandPool(device_, initPool_, nullptr);
     if (initSemaphore_) vk_.vkDestroySemaphore(device_, initSemaphore_, nullptr);
     if (wakeSemaphore_) vk_.vkDestroySemaphore(device_, wakeSemaphore_, nullptr);
@@ -2680,6 +2685,21 @@ bool Device::CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPi
     out.program = &prog;
     MarkBasePipelineCacheDirty();
     return true;
+}
+
+const PipelineState::OpticalPipeline* Device::InterfaceShownPipeline(bool packed)
+{
+    std::lock_guard lock(interfaceShownMutex_);
+    const uint32_t which = packed ? 1u : 0u;
+    if (!interfaceShownTried_[which]) {
+        interfaceShownTried_[which] = true;
+        const char* why = "ready";
+        if (interfaceShownProgram_.spirv.empty() && !ProgramSet::LoadInterfaceShown(interfaceShownProgram_)) why = "no_program";
+        else if (maxPushDescriptors_ < interfaceShownProgram_.bindings.size()) why = "push_descriptors";
+        else if (!CreateOpticalPipeline(interfaceShownProgram_, interfaceShown_[which], {}, packed)) why = "pipeline_failed";
+        Log("interface_shown {\"state\":\"%s\"}", why);
+    }
+    return interfaceShown_[which].valid() ? &interfaceShown_[which] : nullptr;
 }
 
 // The one along the camera's turn, if it's wanted and there's one

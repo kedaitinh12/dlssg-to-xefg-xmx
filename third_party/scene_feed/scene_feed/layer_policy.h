@@ -32,22 +32,98 @@ struct Sequence
     uint32_t draws = 0;
     bool scene = false, saved = false;
     bool composed = false;   // XeMFG: the scene is the last pass once more, without the interface it laid over (Aparts)
+    // XeMFG: the first that this command list does to the picture is interface, so the scene is from a list before it, as where a game records them on
+    // several threads. Which lists come before it is only known when they are handed over (Between). After the capture of nr_asi_hudcap.cpp of
+    // DLSSNR-RDNA3 (MIT, Copyright (c) 2026 mochizuki0323), which looks at the order of a picture's lists, too
+    bool follows = false;
     void Clear() noexcept { *this = {}; }
     void Scene(uintptr_t id) noexcept { *this = {}; target = id; scene = id != 0; }
-    Step Observe(uintptr_t id, Draw kind, uint32_t vertices, uint32_t instances) noexcept
+    // first: nothing on this list did anything to the picture so far, and it may be looked for across lists
+    Step Observe(uintptr_t id, Draw kind, uint32_t vertices, uint32_t instances, bool first = false) noexcept
     {
         if (!id || !vertices || !instances) return Step::Ignore;
+        if (first && !target && kind == Draw::Alpha) {
+            target = id;
+            follows = true;
+        }
         if (kind == Draw::Opaque && instances == 1 && (vertices == 3 || vertices == 4 || vertices == 6)) {
             Scene(id);
             return Step::Cancel;
         }
-        if (kind != Draw::Alpha || vertices < 6 || vertices % 3 || !scene || id != target) {
+        if (kind != Draw::Alpha || vertices < 6 || vertices % 3 || !(scene || follows) || id != target) {
             Clear();
             return Step::Cancel;
         }
         return ++draws == 1 && !composed ? Step::Save : Step::Continue;
     }
     bool Complete(uintptr_t id) const noexcept { return id && id == target && scene && saved && (draws || composed); }
+};
+
+// XeMFG, Vulkan: the picture in one of the window's images before its interface. Copies can only be made between passes, so it is kept before each pass that may be
+// the first with interface alone: after one that left the scene in it, or the first of all, where the scene can have been copied in
+class BackPicture
+{
+public:
+    void Shown() noexcept { *this = {}; }
+    // A pass over it begins. keeps: with what is there. True: copy that
+    bool Begins(bool keeps) noexcept
+    {
+        if (!keeps) { *this = {}; touched_ = before_ = true; return false; }
+        before_ = touched_;
+        touched_ = true;
+        copied_ = !covered_ && (scene_ || !before_);
+        return copied_;
+    }
+    void NotCopied() noexcept { copied_ = false; }
+    // It ended, with so many draws of either kind. False: no copy of this picture is what is looked for, so far
+    bool Ends(uint32_t scene, uint32_t interface_) noexcept
+    {
+        const bool copied = copied_;
+        copied_ = false;
+        if (!scene && !interface_) {        // as it was
+            touched_ = before_;
+            return covered_;
+        }
+        if (scene) {
+            scene_ = !interface_;
+            covered_ = false;
+            return false;
+        }
+        scene_ = false;
+        covered_ = covered_ || copied;
+        return covered_;
+    }
+
+private:
+    bool touched_ = false, before_ = false; // by a pass, since it was shown
+    bool scene_ = false;                    // the last pass left the scene alone in it
+    bool copied_ = false;                   // before the pass that is on
+    bool covered_ = false;                  // a copy is there, and only interface came after it
+};
+
+// XeMFG: the same over the command lists of one picture, in the order in which they are handed over
+struct Between
+{
+    uintptr_t scene = 0;     // the picture that a list left with the scene alone in it
+    uintptr_t covered = 0;   // and the one over which nothing but interface came since
+    enum class What : uint8_t { Nothing, Take, Keep };
+    void Clear() noexcept { *this = {}; }
+    // Take: the picture is as that list kept it before its first interface. Keep: the one that was taken before still is, this one only adds interface
+    What List(const Sequence& s) noexcept
+    {
+        const uintptr_t on = s.target;
+        if (s.follows && s.draws && on) {
+            if (on == covered) return What::Keep;
+            const bool goesOn = on == scene;
+            scene = 0;
+            covered = goesOn && s.saved ? on : 0;
+            return covered ? What::Take : What::Nothing;
+        }
+        const bool whole = s.Complete(on);
+        scene = s.scene && !s.draws && !s.composed ? on : 0;
+        covered = whole ? on : 0;
+        return whole ? What::Take : What::Nothing;
+    }
 };
 
 // XeMFG: a game may draw its interface into a texture of its own, and lay it over the scene in the last pass. Such a texture has the picture's size
@@ -114,7 +190,8 @@ class Proof
     uint64_t last_ = 0;
 public:
     void Reset() noexcept { good_ = 0; have_ = false; last_ = 0; }
-    bool Ready(uint64_t frame) const noexcept { return good_ >= 3 && frame >= last_ && frame - last_ <= 12; }
+    static constexpr uint32_t kUsual = 3, kAcross = 15; // XeMFG: more where the scene and the interface come from two command lists
+    bool Ready(uint64_t frame, uint32_t least = kUsual) const noexcept { return good_ >= least && frame >= last_ && frame - last_ <= 12; }
     bool Count(uint32_t changed, uint32_t common, uint32_t previous, uint32_t moving, uint64_t frame) noexcept
     {
         if (!frame || frame <= last_) return false;
@@ -127,7 +204,7 @@ public:
         const bool sparse = changed >= 3 && changed * 4 < kPoints;
         const bool stays = sparse && have_ && common * 3 >= previous + changed;
         if (!sparse || !stays) good_ = 0;
-        else if (moving >= kPoints / 40 && good_ < 4) ++good_;
+        else if (moving >= kPoints / 40 && good_ <= kAcross) ++good_;
         have_ = sparse;
         last_ = frame;
         return Ready(frame);

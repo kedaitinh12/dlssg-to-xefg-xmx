@@ -25,7 +25,10 @@ void Upscaler::Close() noexcept
 	sharpener.reset();
 	steadier.reset();
 	lamp.reset();
-	dull = shaky = dark = false;
+	cleaner.reset();
+	dull = shaky = dark = asTheyAre = false;
+	brokenPictures = 0u;
+	sayAt = 1u;
 	unlit = true;
 	steadied = hasty = 0u;
 	last = 0u;
@@ -86,6 +89,31 @@ SrSteadier* Upscaler::Steadier(const OptiUpscale& u, const SrExtras& extras)
 		FrontLog("super resolution: its trails and blinking dots stay, %s", why.c_str());
 	}
 	return steadier.get();
+}
+
+// Before everything else, so that nothing gets a number that is none
+void Upscaler::Clean(OptiUpscale& u)
+{
+	if (!clean.load(std::memory_order_relaxed) || asTheyAre)
+		return;
+	if (cleaner && !cleaner->Fits(u))
+		Retire(std::move(cleaner));
+	std::string why;
+	if (!cleaner && !(cleaner = MakeCleaner(device, u, why)))
+	{
+		asTheyAre = true;
+		FrontLog("super resolution: broken pixels stay, %s", why.c_str());
+		return;
+	}
+	const SrCleaner::Found found = cleaner->Before(u);
+	if (found.pixels == 0u && found.vectors == 0u)
+		return;
+	if (++brokenPictures == sayAt) // the first, the tenth, the hundredth ...
+	{
+		sayAt *= 10u;
+		FrontLog("super resolution: the game's picture had pixels that are no number and got what is around them: %u, and %u motion vectors. Picture %llu of that kind",
+			found.pixels, found.vectors, static_cast<unsigned long long>(brokenPictures));
+	}
 }
 
 // The light and the shade between what is on the screen, where they are asked for: u has the picture with them then
@@ -210,6 +238,7 @@ uint32_t Upscaler::Run(const OptiUpscale& asIs, std::string& why)
 		std::fprintf(f, "%.4f,%.4f\n", u.jitterX, u.jitterY);
 		std::fclose(f);
 	}
+	Clean(u);
 	Light(u);
 	const SrExtras extras{ trails.load(std::memory_order_relaxed), (std::min)(steady.load(std::memory_order_relaxed), 100u), {} };
 	SrSteadier* const around = Steadier(u, extras);

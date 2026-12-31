@@ -232,10 +232,10 @@ inline Image Mixed(const Image& a, const Image& b, double share)
 }
 
 // The frames between two pictures, after another one that they have nothing to do with. restart: the generator is told that the second one is new
-inline std::vector<Image> Frames(Bench& bench, const Image& first, const Image& second, UINT w, UINT h, DXGI_FORMAT f, uint32_t count, bool restart = false)
+inline std::vector<Image> Frames(Bench& bench, const Image& first, const Image& second, UINT w, UINT h, DXGI_FORMAT f, uint32_t count, bool restart = false, bool rails = true)
 {
 	std::vector<Image> made;
-	const auto generator = xemfg_standalone::MakeFrayxelGenerator(bench.device.Get());
+	const auto generator = xemfg_standalone::MakeFrayxelGenerator(bench.device.Get(), rails);
 	const auto older = Upload(bench, first, w, h, f), newer = Upload(bench, second, w, h, f);
 	const auto frame = bench.Make(D3D12_HEAP_TYPE_DEFAULT, w, h, f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	std::string error;
@@ -461,6 +461,30 @@ inline void Run()
 	Check("Frayxel: nothing of a picture that doesn't belong to it", fresh.size() == 1u && Apart(fresh[0], bright) < 0.5);
 	Check("Frayxel: a small picture", Frames(bench, Draw(64, 64, [&](double x, double y, double* rgb) { scene.Color(x + 200.0, y + 100.0, 0.0, rgb); }),
 		Draw(64, 64, [&](double x, double y, double* rgb) { scene.Color(x + 200.0, y + 100.0, 0.2, rgb); }), 64u, 64u, DXGI_FORMAT_R8G8B8A8_UNORM, 1u).size() == 1u);
+
+	// A railing that goes by at nearly the distance of its rails. Not two of them are alike, so where each went can be told
+	{
+		const auto railing = [](double gone, bool across) {
+			return Draw(640, 360, [=](double x, double y, double* rgb) {
+				const double along = across ? y : x, beside = across ? x : y, u = along + 0.012 * beside - gone, k = std::round(u / 8.0);
+				const double alpha = std::clamp(1.46 - std::fabs(u - 8.0 * k - 0.88 * std::sin(1.78 * k)), 0.0, 1.0);
+				rgb[0] = rgb[1] = rgb[2] = (38.0 + alpha * (117.0 + 50.0 * std::cos(2.3 * k) + 15.0 * std::sin(0.03 * beside))) / 255.0;
+			});
+		};
+		for (const bool across : { false, true })
+		{
+			const Image a = railing(-3.75, across), b = railing(3.75, across), right = railing(0.0, across);
+			const std::vector<Image> with = Frames(bench, a, b, 640u, 360u, DXGI_FORMAT_R8G8B8A8_UNORM, 1u), without = Frames(bench, a, b, 640u, 360u, DXGI_FORMAT_R8G8B8A8_UNORM, 1u, false, false);
+			const double on = with.size() == 1u ? Apart(with[0], right) : 1000.0, off = without.size() == 1u ? Apart(without[0], right) : 1000.0;
+			Check(across ? "Frayxel: a railing that goes by, up and down" : "Frayxel: a railing that goes by", on < 9.0 && on < 0.7 * off, "off by " + std::to_string(on) + " of 255, " + std::to_string(off) + " without the second look");
+		}
+		// And nothing changes where there is none
+		const Scene usual{ 640, 360, {} };
+		const auto at = [&](double t) { return Draw(640, 360, [&](double x, double y, double* rgb) { usual.Color(x, y, t, rgb); }); };
+		const std::vector<Image> with = Frames(bench, at(0.0), at(1.0), 640u, 360u, DXGI_FORMAT_R8G8B8A8_UNORM, 1u), without = Frames(bench, at(0.0), at(1.0), 640u, 360u, DXGI_FORMAT_R8G8B8A8_UNORM, 1u, false, false);
+		Check("Frayxel: a scene without a railing stays the same", with.size() == 1u && without.size() == 1u && Apart(with[0], without[0]) < 0.05,
+			with.size() == 1u && without.size() == 1u ? "off by " + std::to_string(Apart(with[0], without[0])) + " of 255" : "");
+	}
 
 	Off ours, flows;
 	Motion(bench, "motion, a slow view", { { 5.0, -2.0 }, 0.0, { -10.0, 4.0 }, 90.0 }, ours, flows);

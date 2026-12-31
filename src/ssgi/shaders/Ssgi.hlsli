@@ -26,6 +26,9 @@ cbuffer Constants : register(b0)
     float2 resized;     // the size of the picture before, in this one's
     float blur;         // SsgiMirror: 0 a mirror, 1 a tenth of the way to what is mirrored to either side
     float relief;       // SsgiRelief: how much of it is guessed from the picture where the game's own isn't there
+    float fadeFrom;     // SsgiCompose: how far away there begins to be less of it, 0: nowhere
+    float ceiling;      // SsgiCompose: how many times its own color a surface gets at most, 0: whatever comes
+    float bright;       // SsgiCompose: 1: no shade on what is bright
 };
 static const uint kReversed = 1, kLinear = 2, kRestart = 4, kHalf = 8, kBounce = 16, kMirrors = 32, kRelief = 64, kOwn = 128, kRough = 256;
 // kHalf: one pixel of every four looks for light, another one in each frame. kBounce: there is light and shade between surfaces, kMirrors: and mirrors
