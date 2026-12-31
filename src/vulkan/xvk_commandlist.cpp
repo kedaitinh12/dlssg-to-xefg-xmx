@@ -2825,8 +2825,8 @@ bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t mo
     if (dev->DotKernelTest() != 0u) {
         cfg.software = true;
         cfg.trialWait = 6u;
-        cfg.trialFails = dev->DotKernelTest() == 2u;
-        cfg.fasterTakes = dev->DotKernelTest() == 3u ? 2.0 : 0.5;
+        cfg.trialFails = dev->DotKernelTest() == 2u ? ~0u : 0u;
+        cfg.takes[1] = dev->DotKernelTest() == 3u ? 2.0 : 0.5;
     }
     cfg.readVulkanVariant = &ReadVulkanDotVariant;
     cfg.shaderInt16 = dev->shaderInt16Enabled();

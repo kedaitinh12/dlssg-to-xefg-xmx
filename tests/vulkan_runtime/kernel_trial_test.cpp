@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// src/MfgPort/KernelTrialPolicy.h on made-up cards: whether the quicker kernel stays, with clocks that wander, hitches, times that come late or not
-// at all. Build: g++ -std=c++20 -O2 -I ../../src kernel_trial_test.cpp
+// src/MfgPort/KernelTrialPolicy.h on made-up cards: whether the quicker kernel stays, of two or of more, with clocks that wander, hitches, times that come
+// late or not at all. Build: g++ -std=c++20 -O2 -I ../../src kernel_trial_test.cpp
 #include "MfgPort/KernelTrialPolicy.h"
 
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <deque>
 #include <random>
 
+using xefg_dp4a_perf::KernelContest;
 using xefg_dp4a_perf::KernelTrial;
 using State = KernelTrial::State;
 
@@ -71,6 +73,50 @@ Told Run(const Card& c, double fast, uint32_t seed, int pictures = 1500)
 		}
 	}
 	return told;
+}
+
+struct Ended
+{
+	bool over = false;
+	uint32_t best = 0u;
+	int pictures = 0, changes = 0;
+	double gain = 0.0;
+	std::array<int, KernelContest::kMost> waited{}; // pictures that a kernel was asked for while it wasn't there
+};
+
+// takes: what each kernel takes. A kernel is only there some pictures after it was asked for, as when it has to be compiled and compared first
+Ended Meet(const Card& c, const std::array<double, KernelContest::kMost>& takes, uint32_t rivals, uint32_t seed, int pictures = 3000)
+{
+	std::mt19937 random(seed);
+	std::normal_distribution<double> spread(0.0, 1.0);
+	std::uniform_real_distribution<double> any(0.0, 1.0);
+	const double phase = any(random) * 6.2832;
+	KernelContest contest;
+	contest.For(1u, rivals);
+	std::deque<std::pair<uint32_t, double>> coming;
+	Ended ended;
+	for (int i = 0; i < pictures; ++i)
+	{
+		KernelContest::Turn turn{ contest.Best(), 0u };
+		if (const uint32_t rival = contest.Rival(); rival != 0u && ended.waited[rival] < 60)
+			++ended.waited[rival];
+		else
+			turn = contest.Next();
+		double t = 0.0006 * takes[turn.kernel] * (1.0 + c.wander * std::sin(phase + i * 6.2832 / c.period)) * std::max(0.2, 1.0 + c.noise * spread(random));
+		if (any(random) < c.hitches)
+			t *= 2.0 + 3.0 * any(random);
+		coming.push_back({ turn.tag, any(random) < c.lost ? 0.0 : t });
+		if (static_cast<int>(coming.size()) > c.late)
+		{
+			contest.Took(coming.front().first, coming.front().second);
+			coming.pop_front();
+		}
+		if (ended.over)
+			ended.changes += turn.kernel != ended.best || turn.tag != 0u;
+		else if (contest.Rival() == 0u)
+			ended = { true, contest.Best(), i + 1, 0, contest.Gain(), ended.waited };
+	}
+	return ended;
 }
 } // namespace
 
@@ -164,6 +210,87 @@ int main(int argc, char**)
 			trial.Took(old, 1e-6);
 		CHECK(trial.Is() == State::Running && play(1.2) == State::Ordinary && !trial.Next().fast);
 		CHECK(trial.Gain() < -0.19 && trial.Gain() > -0.21);
+	}
+	// Several kernels, as an RX 6000 has them: the quickest stays, whichever it is and whomever it met first
+	const struct { const char* name; std::array<double, KernelContest::kMost> takes; uint32_t rivals, best; } contests[] = {
+		{ "the third is the quickest", { 1.0, 0.95, 0.88 }, 0b110u, 2u },
+		{ "the second is the quickest", { 1.0, 0.9, 0.95 }, 0b110u, 1u },
+		{ "the third, after the second lost", { 1.0, 1.1, 0.93 }, 0b110u, 2u },
+		{ "the ordinary one", { 1.0, 1.05, 1.04 }, 0b110u, 0u },
+		{ "the third alone", { 1.0, 0.5, 0.9 }, 0b100u, 2u },
+		{ "one alone, as before", { 1.0, 0.9 }, 0b010u, 1u },
+		{ "four", { 1.0, 0.95, 0.99, 0.85 }, 0b1110u, 3u },
+	};
+	for (const auto& [cardName, card] : cards)
+		for (const auto& [name, takes, rivals, best] : contests)
+		{
+			uint32_t right = 0u, over = 0u, changes = 0u, unasked = 0u;
+			int longest = 0;
+			double gain = 0.0;
+			constexpr uint32_t kFew = 100u;
+			for (uint32_t seed = 1u; seed <= kFew; ++seed)
+			{
+				const Ended e = Meet(card, takes, rivals, seed);
+				right += e.best == best;
+				over += e.over;
+				changes += static_cast<uint32_t>(e.changes);
+				longest = std::max(longest, e.pictures);
+				gain += e.gain / kFew;
+				for (uint32_t k = 0u; k < KernelContest::kMost; ++k)
+					unasked += (rivals >> k & 1u) == 0u && e.waited[k] != 0;
+			}
+			if (print)
+				std::printf("%-30s %-34s right %3u, at most %d pictures, says %.1f %% quicker\n", cardName, name, right, longest, gain * 100.0);
+			CHECK(over == kFew && changes == 0u && unasked == 0u);
+			CHECK(right >= (card.hitches > 0.1 ? kFew * 99u / 100u : kFew));
+			CHECK(std::abs(1.0 - gain - takes[best]) < 0.02);
+		}
+	{
+		const auto play = [](KernelContest& contest, const std::array<double, KernelContest::kMost>& takes, uint32_t until) {
+			int n = 0;
+			for (; n < 5000 && contest.Rival() != until; ++n)
+			{
+				const auto turn = contest.Next();
+				contest.Took(turn.tag, 0.001 * takes[turn.kernel] * (1.0 + 0.001 * (n * 7 % 5)));
+			}
+			return n;
+		};
+		const std::array<double, KernelContest::kMost> takes{ 1.0, 0.8, 0.7 };
+		// What each of them did against whom, for the log
+		KernelContest contest;
+		CHECK(contest.Rival() == 0u && contest.Best() == 0u && contest.Next().kernel == 0u && contest.Next().tag == 0u);
+		CHECK(contest.For(7u, 0b110u) && !contest.For(7u, 0b110u) && contest.Rival() == 1u);
+		play(contest, takes, 2u);
+		CHECK(contest.Best() == 1u && contest.Of(1u).state == State::Fast && contest.Of(1u).against == 0u && contest.Of(2u).state == State::Running);
+		play(contest, takes, 0u);
+		CHECK(contest.Best() == 2u && contest.Of(2u).state == State::Fast && contest.Of(2u).against == 1u && std::abs(contest.Of(2u).gain - 0.125) < 0.01);
+		CHECK(std::abs(contest.Gain() - 0.3) < 0.01 && contest.Next().kernel == 2u);
+		// The best one is gone, or there's one more: from the start
+		CHECK(contest.For(7u, 0b010u) && contest.Best() == 0u && contest.Rival() == 1u);
+		CHECK(contest.For(7u, 0b110u));
+		// One that hasn't won is gone, before its trial, in it or after it: the rest stays as it is
+		play(contest, takes, 2u);
+		CHECK(!contest.For(7u, 0b010u) && contest.Rival() == 0u && contest.Best() == 1u && contest.Of(1u).state == State::Fast);
+		CHECK(contest.For(8u, 0b110u) && !contest.For(8u, 0b100u) && contest.Rival() == 2u && contest.Best() == 0u);
+		play(contest, takes, 0u);
+		CHECK(contest.Best() == 2u && contest.Of(2u).against == 0u && contest.Of(1u).state == State::Running);
+		CHECK(!contest.For(8u, 0b100u) && contest.For(9u, 0b100u) && contest.Best() == 0u);
+		// Times of the kernel before don't count for the next one
+		KernelContest late;
+		late.For(1u, 0b110u);
+		uint32_t old = 0u;
+		while (old == 0u)
+			old = late.Next().tag;
+		late.For(1u, 0b100u);
+		for (int i = 0; i < 100; ++i)
+			late.Took(old, 1e-6);
+		CHECK(late.Rival() == 2u && late.Best() == 0u);
+		// Without times the first one runs, as it does alone, and it isn't asked for the others
+		KernelContest none;
+		none.For(1u, 0b110u);
+		for (int n = 0; n < 5000 && none.Rival() != 0u; ++n)
+			none.Took(none.Next().tag, 0.0);
+		CHECK(none.Rival() == 0u && none.Best() == 1u && none.Of(1u).state == State::NoTimes && none.Of(2u).state == State::Running && none.Gain() == 0.0);
 	}
 	std::printf("kernel_trial_test: %d checks, %d failed\n", gChecks, gFailed);
 	return gFailed != 0;

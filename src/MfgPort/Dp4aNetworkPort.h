@@ -10,9 +10,11 @@
 
 #include "Dp4aPerformancePolicy.h"
 #include "DeepReusePolicy.h"
+#include "KernelTrialPolicy.h"
 #include "NetworkPortPolicy.h"
 #include "../vulkan/VulkanDp4aPolicy.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -42,11 +44,13 @@ struct RunConfig
 	const VulkanDp4aPolicy::VulkanDotTables* vulkanTables = nullptr;
 	const VulkanDp4aPolicy::VulkanDotTables* vulkanUsualTables = nullptr; // with faster kernels in vulkanTables: the ones they have to give the bytes of
 	uint32_t trialWait = 60u; // recordings after which the GPU has long run one and what it copied can be read
-	bool trialFails = false;  // XEFG_FAST_NETWORKS_TEST=2
-	double fasterTakes = 1.0; // XEFG_FAST_NETWORKS_TEST: the faster kernels' times are taken for this many times what they were, so that it's known who wins
+	// XEFG_FAST_NETWORKS_TEST, by the numbers of the faster sets of kernels (KernelContest): those that write something else, a bit for each, and how many
+	// times what they were their times are taken for, so that it's known who wins
+	uint32_t trialFails = 0u;
+	std::array<double, xefg_dp4a_perf::KernelContest::kMost> takes{ 1.0, 1.0, 1.0, 1.0 };
 	bool timed = true;        // each part is timed against the way without the port, and stays where it takes less time
 	bool software = false;    // Vulkan by the CPU
-	double portTakes = 1.0;   // XEFG_NETWORK_TIMES_TEST: as fasterTakes, for the port's times
+	double portTakes = 1.0;   // XEFG_NETWORK_TIMES_TEST: for the port's times
 	VulkanVariantReaderFn readVulkanVariant = nullptr;
 };
 
@@ -119,8 +123,8 @@ uint32_t RunningParts() noexcept;
 // What the clock says of the port on this card, to go behind "on" in the menu. Empty: nothing yet
 std::string GetPortSpeed() noexcept;
 
-// Delta-FG's faster kernels on DX12 (Dp4aFastKernels.h): RDNA 2 in waves of 32, off by default. dir is the delta_fg folder; an empty
-// one keeps the folder that was given before. The switch works while the game runs.
+// The faster kernels on DX12: Delta-FG's in waves of 32 on RDNA 2 (Dp4aFastKernels.h), and the usual ones in waves of 64 there and on RDNA 3. dir is the
+// delta_fg folder; an empty one keeps the folder that was given before. The switch works while the game runs.
 void ConfigureFastNetworks(bool enabled, const std::filesystem::path& dir) noexcept;
 void SetFastNetworksMeasureSuspended(bool suspended) noexcept;
 
