@@ -189,7 +189,7 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   - `SsgiRelief` 0 to 100 (0: off) lets that light go by bricks, joints and grain as well. The depth has none of that, so it is guessed: what is darker
     than what is around it lies deeper. In the test's room the light then changes the way it should where joints are dark (0.72 of 1), and not where only
     the sun shows the relief (-0.17).
-  - `SsgiNormals` (0: off, the default, 1: Unreal games, by the name of their file, 2: any game) looks for the picture of its own normals and roughness that
+  - `SsgiNormals` (0: off, 1: Unreal games, by the name of their file, the default, 2: any game) looks for the picture of its own normals and roughness that
     an Unreal game draws on its way, and takes those instead of the guess. In the test's room the light goes with the rays by 0.93 of 1 then, and is
     off by a sixth less. With them `Ssr` also knows how smooth a surface is: only what is smooth mirrors, walls too, and rough ground doesn't. How the
     game's camera is turned is worked out from the depth, and where the normals don't agree with that they are left alone. The log says which
@@ -256,7 +256,7 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   sways. Where a game's picture begins isn't known here, so it is taken for 0.1 m: 75 is 0.75 m then. In other games find the value by trying. In a quick turn, what comes into
   the view at an edge is taken from the game's own pictures before and behind the frame, and only what neither has is stretched. It pauses while
   there is a cursor. It is off until you turn it on.
-  - `WarpMost`, 3 to 25 (in the menu: **Turned by at most**), is how many degrees a frame is turned by at most. The usual 7 are enough for all but quick
+  - `WarpMost`, 3 to 25 (in the menu: **Turned by at most**), is how many degrees a frame is turned by at most, 15 at first. It only matters in quick
     turns. With more the view follows a flick closer, and more of the edge that it goes to is stretched, as the game hasn't drawn that yet. Untried
     in games so far.
   - A gamepad's right stick works as well: the frames are turned to where the view would be by now for how the stick was pushed. The one of the two
