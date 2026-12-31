@@ -2063,6 +2063,14 @@ jobs:
             }
           }
 
+      # The textures that the program above gave it, and what the menu's button kept of them: every bit has to be there
+      - name: What ray reconstruction was given, recorded
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        shell: pwsh
+        run: |
+          python tests\end_to_end\recording_test.py -rr e2e\rr\given
+          if ($LASTEXITCODE -ne 0) { throw "What the mod recorded isn't what it was given" }
+
   # The same on Vulkan, with Mesa's software renderer and Vulkan's validation
   end-to-end-vulkan:
     name: Generated frames on lavapipe ${{ matrix.part }}/9

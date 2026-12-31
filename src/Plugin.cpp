@@ -3763,6 +3763,16 @@ namespace
 					   "frame generation (pictures, interface, depth, motion vectors, camera), without loss.\n"
 					   "They can be replayed outside of the game to compare two versions on the same frames.\n"
 					   "The game stutters for a moment, and at 4K the folder is a few hundred MB. DirectX 12 only.");
+			if (recording::RayReconstructionRuns())
+			{
+				{
+					ScopedDisable dis(recording::Busy());
+					if (api->Button("Record 8 frames of ray reconstruction##RecordingRr"))
+						recording::Start(recording::What::RayReconstruction);
+				}
+				HelpMarker("The same with what the game gives ray reconstruction: the noisy picture, depth, motion vectors, normals,\n"
+						   "how rough and of what color everything is. For bug reports about ray reconstruction.");
+			}
 			if (const std::string says = recording::Status(); !says.empty())
 				api->TextDisabled(says.c_str());
 

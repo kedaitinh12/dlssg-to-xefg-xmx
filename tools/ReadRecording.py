@@ -7,10 +7,12 @@ that is, and writes it out for tests/end_to_end/recording.cpp, which has this mo
     python tools/ReadRecording.py info RECORDING
     python tools/ReadRecording.py export RECORDING FOLDER [--from 0] [--count 24] [--crop 1280x720] [--every 2]
     python tools/ReadRecording.py check RECORDING
+    python tools/ReadRecording.py export RECORDING_OF_RAY_RECONSTRUCTION FILE [--from 0] [--count 24]
 
 With --every 2 only every second of the game's frames is given, and the ones between are what the generated frames should have been. The motion
 vectors of the two steps are put together for that. check says whether the motion vectors, the depth and the picture without the interface fit the
-pictures, and which of the usual mistakes it is if not: ghosts and tears come from the game's side then, not from this mod's. Needs numpy, and zstandard, Python 3.14 or the zstd program where the recording is compressed.
+pictures, and which of the usual mistakes it is if not: ghosts and tears come from the game's side then, not from this mod's. What a game gave ray
+reconstruction becomes one file, which own_rr.exe -play (tests/own_rr) makes the pictures of. Needs numpy, and zstandard, Python 3.14 or the zstd program where the recording is compressed.
 """
 import argparse
 import json
@@ -51,6 +53,7 @@ class Texture:
         kinds = entry["kinds"] if isinstance(entry["kinds"], list) else [entry["kinds"] >> (8 * c) & 0xFF for c in range(self.channels)]
         self.kinds = [(k >> 5, 32 if k >> 5 == FP32 else 16 if k >> 5 == FP16 else max(k & 31, 1)) for k in kinds[:self.channels]]
         self.reference, self.table = entry.get("reference"), entry["table"]
+        self.dxgi, self.flags = entry.get("dxgi_format", 0), entry.get("flags", 0)
         self.across, self.down = (self.width + TILE - 1) // TILE, (self.height + TILE - 1) // TILE
 
 
@@ -328,6 +331,57 @@ def export(r: Recording, to: Path, first: int, count: int, crop: tuple[int, int]
     print(f"\n{kept} frames of {cw} x {ch}" + (", with the ones between them" if every > 1 else ""), file=sys.stderr)
 
 
+def export_rr(r: Recording, to: Path, first: int, count: int) -> None:
+    """What the mod's own ray reconstruction reads, as src/rr/OwnRr.cpp takes it from the game, in one file for own_rr.exe -play."""
+    chosen = range(first, min(first + count, len(r.frames)))
+    if not chosen:
+        raise ValueError(f"the recording has {len(r.frames)} frames")
+    missing = [n for n in ("color", "depth", "motion", "normals", "diffuse_albedo", "specular_albedo") if n not in r.textures]
+    if missing:
+        raise ValueError("the game didn't give " + ", ".join(missing))
+    corners = {"color": "Color", "depth": "Depth", "motion": "MV", "normals": "Normals", "roughness": "Roughness", "diffuse_albedo": "DiffuseAlbedo", "specular_albedo": "SpecularAlbedo"}
+    roles, out, sizes = [n for n in corners if n in r.textures], [], set()
+    for n in chosen:
+        call, c = r.parameters(n), r.decode(n, set(roles))
+        w = whole(call, "DLSS.Render.Subrect.Dimensions.Width") or whole(call, "Width")
+        h = whole(call, "DLSS.Render.Subrect.Dimensions.Height") or whole(call, "Height")
+        W, H, flags = whole(call, "OutWidth"), whole(call, "OutHeight"), whole(call, "DLSS.Feature.Create.Flags")
+        small = flags & 2 or r.textures["motion"].width < W or r.textures["motion"].height < H
+        mw, mh = (w, h) if small else (W, H)
+
+        def part(role: str, channels: int) -> bytes:
+            x, y = (whole(call, f"DLSS.Input.{corners[role]}.Subrect.Base.{v}") for v in "XY")
+            width, height = (mw, mh) if role == "motion" else (w, h)
+            a = floats(r, role, c[role])[y:y + height, x:x + width, :channels]
+            if a.shape[:2] != (height, width):
+                raise ValueError(f"the game's {role} is smaller than it says")
+            return np.concatenate([a, np.ones((height, width, channels - a.shape[2]), np.float32)], -1).astype("<f4").tobytes()
+
+        d = r.textures["depth"]
+        hardware = whole(call, "DLSS.Use.HW.Depth", -1)
+        if d.flags & 2 or d.dxgi in (19, 20, 21, 40, 44, 45, 46, 55) or hardware < 0 and not d.flags & 5:  # as RrHost.h's HasHardwareDepth
+            hardware = 1
+        packed = whole(call, "DLSS.Roughness.Mode", -1)
+        packed = "roughness" not in roles if packed < 0 else packed == 1
+        camera = [call.get(name) for name in ("WorldToViewMatrix", "ViewToClipMatrix")]
+        bits = bool(flags & 8) | (hardware == 1) << 1 | bool(packed) << 2 | (r.textures["normals"].kinds[0][0] == UNORM) << 3 | all(camera) << 4 | bool(flags & 4) << 5
+        exposure = real(call, "DLSS.Pre.Exposure", 1.0)
+        scale = [(real(call, f"MV.Scale.{v}", 1.0) or 1.0) * a / b for v, a, b in (("X", w, mw), ("Y", h, mh))]
+        out.append(struct.pack("<2I5f", int(n == first or r.frames[n][6] != 0 or whole(call, "Reset") != 0), bits, real(call, "Jitter.Offset.X", 0.0), real(call, "Jitter.Offset.Y", 0.0),
+                               *scale, exposure if exposure > 0.0 else 1.0)
+                   + b"".join(struct.pack("<16f", *(m or [0.0] * 16)) for m in camera) + part("color", 4) + part("depth", 1) + part("motion", 2) + part("normals", 4)
+                   + (part("roughness", 1) if "roughness" in roles and not packed else np.ones(w * h, "<f4").tobytes()) + part("diffuse_albedo", 4) + part("specular_albedo", 4))
+        sizes.add((w, h, mw, mh, W, H))
+        if len(sizes) > 1:
+            raise ValueError("the picture's size changes in it: take the frames before or after that (--from, --count)")
+        print(f"\r{n - first + 1} of {len(chosen)}", end="", file=sys.stderr)
+    to.parent.mkdir(parents=True, exist_ok=True)
+    with open(to, "wb") as f:
+        f.write(struct.pack("<4s7I", b"RRP1", *sizes.pop(), len(out)))
+        f.writelines(out)
+    print(f"\n{len(out)} frames of {w} x {h}, to {W} x {H}", file=sys.stderr)
+
+
 # ---- Whether what the game gave is right. How the vectors and the depth are judged is after nr_input_check.hpp of DLSSNR-RDNA3 (MIT, Copyright (c) 2026
 # mochizuki0323): the frame before, moved by the vectors, has to be nearer to the frame than when it is moved in any of the ways that are usually wrong
 
@@ -578,6 +632,8 @@ def main() -> int:
         elif args.what == "check":
             for name, (verdict, why) in check(r).items():
                 print(f"{verdict.upper():8} {name}: {why}")
+        elif r.feature == "rr":
+            export_rr(r, args.folder, args.first, args.count)
         else:
             export(r, args.folder, args.first, args.count, args.crop, args.every)
     except (OSError, ValueError, KeyError, RuntimeError) as e:

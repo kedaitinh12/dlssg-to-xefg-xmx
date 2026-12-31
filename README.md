@@ -665,6 +665,16 @@ picture is that of another frame. Record while the camera turns: where nothing m
 python tools/ReadRecording.py check "<folder>"
 ```
 
+Where one of this mod's ray reconstructions runs, **Record 8 frames of ray reconstruction** appears below it. It keeps what the game gives that one: the noisy
+picture, the depth, the motion vectors, the normals, how rough and of what color everything is, and the other textures that there are. The mod's own ray
+reconstruction can make the pictures of them again outside of the game, and `-against` says how far they are from those of another version. `own_rr.exe` is in the
+artifacts of the workflow *Own ray reconstruction*.
+
+```
+python tools/ReadRecording.py export "<folder>" play.bin
+own_rr.exe -play play.bin own_rr\temporal.vkoidnw pictures.bin [-against other.bin]
+```
+
 ## Credits
 
 The port in `src/MfgPort/` and `src/MfgKernels.cpp` is from [MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker),

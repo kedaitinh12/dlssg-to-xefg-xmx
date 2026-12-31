@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """tools/ReadRecording.py against a recording that is made here by the same description: every code comes back, and what is
 written out for recording.cpp is what the frames had. With a folder, what was written out of a made-up game stays there, for recording.exe. With that
-folder and the file that recording.exe -record wrote: what the mod itself recorded of these frames has every bit of them."""
+folder and the file that recording.exe -record wrote: what the mod itself recorded of these frames has every bit of them. With -rr and the folder that
+ray_reconstruction.exe wrote: the same for what a game gives ray reconstruction."""
 import json
 import math
 import struct
@@ -90,7 +91,8 @@ def ordered(values: np.ndarray, half: bool) -> np.ndarray:
     return np.where(raw & top, raw ^ (2 * top - 1), raw | top)
 
 
-def write(folder: Path, frames: list[dict], textures: list[dict], calls: list[list[float]], gaps: set[int] = frozenset()) -> None:
+def write(folder: Path, frames: list[dict], textures: list[dict], calls: list[list[float]], gaps: set[int] = frozenset(), names: list[str] = NAMES,
+          matrices: dict[str, list[list[float]]] | None = None, feature: str = "fg") -> None:
     folder.mkdir(parents=True, exist_ok=True)
     table, at = [], 4
     for t in textures:
@@ -121,12 +123,13 @@ def write(folder: Path, frames: list[dict], textures: list[dict], calls: list[li
         index += rr.Recording.INDEX.pack(b"NRI1", n, 100 + n, len(data), len(block), 0, int(n in gaps), 0.0, 0.0, len(raw), 0.0, 0)
         data += block
         for i in range(2):  # as for two generated frames
-            params += struct.pack("<4sIIIQq", b"NRP1", i + 1, 2, 0, 100 + n, 0) + b"".join(struct.pack("<IIf", 3, int(abs(v)), v) for v in calls[n])
+            params += struct.pack("<4sIIIQq", b"NRP1", i + 1, 2, 0, 100 + n, 0) + b"".join(struct.pack("<IIf", 3, int(abs(v)), v) for v in calls[n]) + b"".join(
+                struct.pack("<I16f", 1, *m[n]) for m in (matrices or {}).values())
     (folder / "frames.bin").write_bytes(data)
     (folder / "frames.idx").write_bytes(index)
     (folder / "params.bin").write_bytes(params)
-    (folder / "record.json").write_text(json.dumps({"format": "frames-record-4", "coding": 3, "feature": "fg", "source": "ngx-dlssg", "game": "made up", "parameters": NAMES,
-                                                    "matrices": [], "textures": [{k: v for k, v in t.items() if k != "widths"} for t in textures]}), encoding="utf-8")
+    (folder / "record.json").write_text(json.dumps({"format": "frames-record-4", "coding": 3, "feature": feature, "source": "made up", "game": "made up", "parameters": names,
+                                                    "matrices": list(matrices or {}), "textures": [{k: v for k, v in t.items() if k != "widths"} for t in textures]}), encoding="utf-8")
 
 
 def game(w: int, h: int, count: int, pan=(6, 2), box=(-4, 2)) -> tuple[list[dict], list[dict]]:
@@ -251,7 +254,58 @@ def recorded(given: Path, where: Path) -> int:
     return failed
 
 
+def given(folder: Path) -> int:
+    """What a game gave ray reconstruction, by ray_reconstruction.exe, against what the mod recorded of it."""
+    failed = 0
+
+    def check(what: str, ok: bool) -> None:
+        nonlocal failed
+        failed += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} {what}")
+
+    r = rr.Recording(Path((folder / "recorded.txt").read_text(encoding="utf-8")))
+    small = lambda raw, m: (raw >> m & 31) << 10 | (raw & (1 << m) - 1) << (10 - m)  # a float of 11 or 10 bits as a half
+    half = lambda raw: raw.astype(np.uint16).view(np.float16).astype(np.float32)
+    kinds = {10: ("<u2", 4, half), 34: ("<u2", 2, half), 54: ("<u2", 1, half), 39: ("<f4", 1, lambda v: v), 13: ("<i2", 4, lambda v: np.maximum(v / 32767.0, -1.0)),
+             61: ("u1", 1, lambda v: v / 255.0), 63: ("i1", 1, lambda v: np.maximum(v / 127.0, -1.0)), 28: ("u1", 4, lambda v: v / 255.0),
+             26: ("<u4", 1, lambda v: np.concatenate([half(small(v, 6)), half(small(v >> 11, 6)), half(small(v >> 22, 5)), np.ones(v.shape, np.float32)], -1))}
+    roles = {p.name[2:] for p in folder.glob("0.*")}
+    check(f"of ray reconstruction, eight frames: {len(r.frames)}", r.feature == "rr" and len(r.frames) == 8)
+    check("all the textures: " + ", ".join(sorted(r.textures)), set(r.textures) == roles)
+    check("the picture before the particles against the picture", r.textures["color_before_particles"].reference == "color")
+    matrices = np.fromfile(folder / "matrices", "<f4").reshape(2, 16)
+    for n in range(len(r.frames)):
+        got, bad = r.decode(n), []
+        for role, code in got.items():
+            t = r.textures[role]
+            kind, channels, as_ = kinds[t.dxgi]
+            want = as_(np.fromfile(folder / f"{n}.{role}", kind).reshape(t.height, t.width, channels)).astype(np.float32)
+            is_ = rr.floats(r, role, code)
+            # A driver may turn whole numbers from -1 to 1 into the float beside the right one. It still has to be the same number
+            same = np.rint(is_ * (32767 if t.dxgi == 13 else 127)) == np.rint(want * (32767 if t.dxgi == 13 else 127)) if t.dxgi in (13, 63) else is_ == want
+            if is_.shape != want.shape or not bool(np.all(same)):
+                bad.append(role)
+        call = r.parameters(n)
+        real, whole = (lambda name: rr.real(call, name, math.nan)), (lambda name: rr.whole(call, name, -1))
+        said = {"Width": 96, "Height": 54, "OutWidth": 192, "OutHeight": 108, "DLSS.Feature.Create.Flags": 75, "DLSS.Use.HW.Depth": 1, "DLSS.Roughness.Mode": 0, "Reset": 0,
+                "DLSS.Input.Color.Subrect.Base.X": 9, "DLSSD.ResponsivityMask.Subrect.Base.Y": 9}
+        bad += [name for name, v in said.items() if whole(name) != v]
+        bad += [name for name, v in {"Jitter.Offset.X": (n + 2) / 32, "Jitter.Offset.Y": (n + 2) / -16, "MV.Scale.X": 2.0, "MV.Scale.Y": 0.5, "DLSS.Pre.Exposure": 1.5}.items() if real(name) != v]
+        bad += [name for i, name in enumerate(("WorldToViewMatrix", "ViewToClipMatrix")) if call.get(name) != matrices[i].tolist()]
+        check(f"frame {n}: every bit of it" + (", but not " + ", ".join(bad) if bad else ""), not bad)
+    rr.export_rr(r, folder / "play.bin", 0, 8)
+    size = 32 + 8 * (28 + 128 + 4 * 96 * 54 * (4 + 1 + 2 + 4 + 1 + 4 + 4))
+    check("written out for own_rr.exe -play", (folder / "play.bin").stat().st_size == size)
+    first = np.fromfile(folder / "play.bin", "<f4", 96 * 54 * 4, offset=32 + 28 + 128).reshape(54, 96, 4)
+    check("from where its part of the texture begins", bool((first == half(np.fromfile(folder / "0.color", "<u2").reshape(63, 105, 4)[9:, 9:])).all()))
+    r.data.close()
+    print(f"recording_test: {failed} failed")
+    return 1 if failed else 0
+
+
 def main() -> int:
+    if len(sys.argv) > 2 and sys.argv[1] == "-rr":
+        return given(Path(sys.argv[2]))
     if len(sys.argv) > 2:
         return recorded(Path(sys.argv[1]), Path(sys.argv[2]))
     failed = 0

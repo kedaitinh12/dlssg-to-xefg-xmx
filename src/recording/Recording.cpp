@@ -3,6 +3,7 @@
 
 #include "../Log.h"
 #include "../Util.h"
+#include "../rr/RrHost.h"
 #include "XemfgFrameRecordPack.h"
 
 #include <dxgi1_6.h>
@@ -18,6 +19,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -27,7 +29,6 @@ namespace
 	using Microsoft::WRL::ComPtr;
 
 	constexpr uint32_t Frames = 8u;
-	constexpr uint32_t MostTextures = 5u;
 	constexpr uint32_t Marker = 0x52454344u;
 	constexpr const char* Format = "frames-record-4"; // the name that the layout's own tool looks for is another one
 
@@ -35,7 +36,7 @@ namespace
 	constexpr auto PictureState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 	constexpr auto InputState = D3D12_RESOURCE_STATE_COPY_DEST;
 
-	constexpr const char* Numbers[] = {
+	constexpr const char* FgNumbers[] = {
 		"DLSSG.MultiFrameCount", "DLSSG.MultiFrameIndex", "DLSSG.Reset", "DLSSG.EnableInterp", "DLSSG.IsRecording", "DLSSG.NotRenderingGameFrames", "DLSSG.MenuDetectionEnabled",
 		"DLSSG.DepthInverted", "DLSSG.ColorBuffersHDR", "DLSSG.CameraMotionIncluded", "DLSSG.OrthoProjection", "DLSSG.MvecJittered", "DLSSG.MvecDilated", "DLSSG.MvecInvalidValue",
 		"DLSSG.MvecScaleX", "DLSSG.MvecScaleY", "DLSSG.JitterOffsetX", "DLSSG.JitterOffsetY", "DLSSG.CameraNear", "DLSSG.CameraFar", "DLSSG.CameraFOV", "DLSSG.CameraAspectRatio",
@@ -46,7 +47,62 @@ namespace
 		"DLSSG.UISubrectBaseX", "DLSSG.UISubrectBaseY", "DLSSG.UISubrectWidth", "DLSSG.UISubrectHeight", "DLSSG.DepthSubrectBaseX", "DLSSG.DepthSubrectBaseY", "DLSSG.DepthSubrectWidth",
 		"DLSSG.DepthSubrectHeight", "DLSSG.MVecsSubrectBaseX", "DLSSG.MVecsSubrectBaseY", "DLSSG.MVecsSubrectWidth", "DLSSG.MVecsSubrectHeight",
 	};
-	constexpr const char* Matrices[] = { "DLSSG.CameraViewToClip", "DLSSG.ClipToCameraView", "DLSSG.ClipToLensClip", "DLSSG.ClipToPrevClip", "DLSSG.PrevClipToClip" };
+	constexpr const char* FgMatrices[] = { "DLSSG.CameraViewToClip", "DLSSG.ClipToCameraView", "DLSSG.ClipToLensClip", "DLSSG.ClipToPrevClip", "DLSSG.PrevClipToClip" };
+
+	// A texture that is kept where the game gives it, under one of two names
+	struct Role
+	{
+		const char* role;
+		const char* parameter;
+		D3D12_RESOURCE_STATES state;
+		bool needed = false;
+		const char* like = nullptr; // one before it that it hardly differs from: only the difference is kept, where they are of one kind
+		const char* other = nullptr;
+	};
+	constexpr Role FgRoles[] = {
+		{ "hudless", "DLSSG.HUDLess", InputState }, { "backbuffer", "DLSSG.Backbuffer", PictureState, true, "hudless" }, { "ui", "DLSSG.UI", InputState },
+		{ "depth", "DLSSG.Depth", InputState, true }, { "motion", "DLSSG.MVecs", InputState, true } };
+
+	// What a game gives ray reconstruction. Where the part of a texture begins that is used is said by the name in Subrect.Base (src/rr)
+	constexpr auto Readable = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	constexpr Role RrRoles[] = {
+		{ "color", "Color", Readable, true }, { "depth", "Depth", Readable, true }, { "motion", "MotionVectors", Readable, true }, { "normals", "GBuffer.Normals", Readable },
+		{ "roughness", "GBuffer.Roughness", Readable }, { "diffuse_albedo", "DLSS.Input.DiffuseAlbedo", Readable, false, nullptr, "GBuffer.DiffuseAlbedo" },
+		{ "specular_albedo", "DLSS.Input.SpecularAlbedo", Readable, false, nullptr, "GBuffer.SpecularAlbedo" }, { "specular_hit_distance", "DLSSD.SpecularHitDistance", Readable },
+		{ "specular_ray", "DLSSD.SpecularRayDirectionHitDistance", Readable }, { "diffuse_hit_distance", "DLSSD.DiffuseHitDistance", Readable },
+		{ "diffuse_ray", "DLSSD.DiffuseRayDirectionHitDistance", Readable }, { "color_before_particles", "DLSSD.ColorBeforeParticles", Readable, false, "color" },
+		{ "color_before_fog", "DLSSD.ColorBeforeFog", Readable, false, "color" }, { "transparency", "DLSS.TransparencyLayer", Readable },
+		{ "skin", "DLSSD.ScreenSpaceSubsurfaceScatteringGuide", Readable }, { "disocclusion", "DLSS.DisocclusionMask", Readable },
+		{ "marked", "DLSS.Input.Bias.Current.Color.Mask", Readable }, { "responsivity", "DLSSD.ResponsivityMask", Readable }, { "exposure", "ExposureTexture", Readable } };
+	constexpr const char* RrNumbers[] = {
+		"Width", "Height", "OutWidth", "OutHeight", "DLSS.Feature.Create.Flags", "DLSS.Use.HW.Depth", "DLSS.Roughness.Mode", // Made: these seven first
+		"DLSS.Render.Subrect.Dimensions.Width", "DLSS.Render.Subrect.Dimensions.Height", "Reset", "Jitter.Offset.X", "Jitter.Offset.Y", "MV.Scale.X", "MV.Scale.Y",
+		"DLSS.Pre.Exposure", "DLSS.Exposure.Scale", "FrameTimeDeltaInMsec", "DLSS.Denoise.Mode",
+		"DLSS.Input.Color.Subrect.Base.X", "DLSS.Input.Color.Subrect.Base.Y", "DLSS.Input.Depth.Subrect.Base.X", "DLSS.Input.Depth.Subrect.Base.Y",
+		"DLSS.Input.MV.Subrect.Base.X", "DLSS.Input.MV.Subrect.Base.Y", "DLSS.Input.Normals.Subrect.Base.X", "DLSS.Input.Normals.Subrect.Base.Y",
+		"DLSS.Input.Roughness.Subrect.Base.X", "DLSS.Input.Roughness.Subrect.Base.Y", "DLSS.Input.DiffuseAlbedo.Subrect.Base.X", "DLSS.Input.DiffuseAlbedo.Subrect.Base.Y",
+		"DLSS.Input.SpecularAlbedo.Subrect.Base.X", "DLSS.Input.SpecularAlbedo.Subrect.Base.Y", "DLSSD.SpecularHitDistance.Subrect.Base.X", "DLSSD.SpecularHitDistance.Subrect.Base.Y",
+		"DLSSD.SpecularRayDirectionHitDistance.Subrect.Base.X", "DLSSD.SpecularRayDirectionHitDistance.Subrect.Base.Y", "DLSSD.DiffuseHitDistance.Subrect.Base.X",
+		"DLSSD.DiffuseHitDistance.Subrect.Base.Y", "DLSSD.DiffuseRayDirectionHitDistance.Subrect.Base.X", "DLSSD.DiffuseRayDirectionHitDistance.Subrect.Base.Y",
+		"DLSSD.ColorBeforeParticles.Subrect.Base.X", "DLSSD.ColorBeforeParticles.Subrect.Base.Y", "DLSS.TransparencyLayer.Subrect.Base.X", "DLSS.TransparencyLayer.Subrect.Base.Y",
+		"DLSS.DisocclusionMask.Subrect.Base.X", "DLSS.DisocclusionMask.Subrect.Base.Y", "DLSS.Input.Bias.Current.Color.Subrect.Base.X", "DLSS.Input.Bias.Current.Color.Subrect.Base.Y",
+		"DLSSD.ResponsivityMask.Subrect.Base.X", "DLSSD.ResponsivityMask.Subrect.Base.Y", "DLSS.Output.Subrect.Base.X", "DLSS.Output.Subrect.Base.Y",
+	};
+	constexpr const char* RrMatrices[] = { "WorldToViewMatrix", "ViewToClipMatrix" };
+
+	struct Layout
+	{
+		const char *feature, *source;
+		const wchar_t* folder; // behind the game's name
+		std::span<const Role> roles;
+		std::span<const char* const> numbers, matrices;
+		const char* picture;   // the parameter of the texture that has a state of its own, and can't be one of the others at once
+		const char* lacks;
+	};
+	constexpr Layout Fg{ "fg", "ngx-dlssg", L"", FgRoles, FgNumbers, FgMatrices, "DLSSG.Backbuffer", "the game gave no picture, depth or motion vectors" };
+	constexpr Layout Rr{ "rr", "ngx-dlssd", L" ray reconstruction", RrRoles, RrNumbers, RrMatrices, nullptr, "the game gave no picture, depth or motion vectors" };
+	constexpr uint32_t MostTextures = static_cast<uint32_t>(std::size(RrRoles));
+	static_assert(std::size(FgRoles) <= MostTextures);
 
 	struct Kept
 	{
@@ -80,13 +136,29 @@ namespace
 		default: return false;
 		}
 	}
+	// What only ray reconstruction is given, read as src/rr reads it. Numbers from -1 to 1 are kept as floats: a half doesn't hold each of them exactly
+	bool SceneKeptAs(DXGI_FORMAT format, Kept& as)
+	{
+		switch (format = rr::ReadAs(format))
+		{
+		case DXGI_FORMAT_R8_UNORM: as = { format, 1u, 8u, 9u }; return true;
+		case DXGI_FORMAT_R8G8_UNORM: as = { format, 2u, Eight & 0xFFFFu, 16u }; return true;
+		case DXGI_FORMAT_R16_FLOAT: as = { format, 1u, Halves & 0xFFu, 76u }; return true;
+		case DXGI_FORMAT_R9G9B9E5_SHAREDEXP: as = { format, 4u, Halves, 97u }; return true;
+		case DXGI_FORMAT_R8_SNORM: case DXGI_FORMAT_R16_SNORM: as = { format, 1u, Floats & 0xFFu, 100u }; return true;
+		case DXGI_FORMAT_R8G8_SNORM: as = { format, 2u, Floats & 0xFFFFu, 103u }; return true;
+		case DXGI_FORMAT_R32G32B32_FLOAT: as = { format, 3u, Floats & 0xFFFFFFu, 106u }; return true;
+		case DXGI_FORMAT_R8G8B8A8_SNORM: case DXGI_FORMAT_R16G16B16A16_SNORM: as = { format, 4u, Floats, 109u }; return true;
+		case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS: case DXGI_FORMAT_R24_UNORM_X8_TYPELESS: as = { format, 1u, Floats & 0xFFu, 126u }; return true;
+		default: return KeptAs(format, as);
+		}
+	}
 
 	struct Texture
 	{
 		const char* role = nullptr;
 		const char* parameter = nullptr;
 		D3D12_RESOURCE_STATES state{};
-		bool needed = false;
 		D3D12_RESOURCE_DESC desc{};
 		Kept as{};
 		int against = -1; // which one of those before it is taken off
@@ -98,6 +170,7 @@ namespace
 	// One press of the button: its own from the first frame until the files are written
 	struct Take
 	{
+		const Layout* layout = nullptr;
 		ComPtr<ID3D12Device> device;
 		ComPtr<ID3D12RootSignature> root;
 		ComPtr<ID3D12PipelineState> pipeline;
@@ -111,10 +184,18 @@ namespace
 		bool marked = false;
 	};
 
-	std::atomic<bool> gWanted{ false }, gBusy{ false };
+	std::atomic<bool> gBusy{ false };
 	std::mutex gSaysMutex;
 	std::string gSays;
-	std::unique_ptr<Take> gTake; // under the lock that every evaluate has
+	struct Side
+	{
+		const Layout& layout;
+		std::atomic<bool> wanted{ false };
+		std::unique_ptr<Take> take; // under the lock that every evaluate has
+	};
+	Side gFg{ Fg }, gRr{ Rr };
+	std::mutex gRrMutex; // each of src/rr's has a lock of its own
+	std::atomic<uint64_t> gRrLast{ 0u };
 
 	void Say(std::string text)
 	{
@@ -123,10 +204,10 @@ namespace
 		gSays = std::move(text);
 	}
 
-	void GiveUp(const char* why)
+	void GiveUp(Side& side, const char* why)
 	{
 		Say(std::format("nothing was recorded, {}", why));
-		gTake.reset();
+		side.take.reset();
 		gBusy = false;
 	}
 
@@ -162,34 +243,36 @@ namespace
 	uint32_t Groups(const Texture& t) { return (Tiles(t.desc.Width) + 31u) / 32u; }
 
 	// What the first frame has decides what is kept of them all. nullptr where it can be
-	const char* Begin(ID3D12GraphicsCommandList* list, const NGXParameter& params)
+	const char* Begin(Side& side, ID3D12GraphicsCommandList* list, const NGXParameter& params)
 	{
-		gTake = std::make_unique<Take>();
-		Take& t = *gTake;
+		side.take = std::make_unique<Take>();
+		Take& t = *side.take;
+		const Layout& layout = side.layout;
+		t.layout = &layout;
 		if (FAILED(list->GetDevice(IID_PPV_ARGS(&t.device))))
 			return "the command list has no device";
-		const Texture all[MostTextures] = {
-			{ "hudless", "DLSSG.HUDLess", InputState }, { "backbuffer", "DLSSG.Backbuffer", PictureState, true }, { "ui", "DLSSG.UI", InputState }, { "depth", "DLSSG.Depth", InputState, true },
-			{ "motion", "DLSSG.MVecs", InputState, true } };
-		ID3D12Resource* const picture = Given(params, "DLSSG.Backbuffer");
+		ID3D12Resource* const picture = layout.picture ? Given(params, layout.picture) : nullptr;
 		t.begins = 4u;
 		uint64_t most = 0u;
-		for (Texture one : all)
+		for (const Role& role : layout.roles)
 		{
-			ID3D12Resource* const is = Given(params, one.parameter);
+			Texture one{ role.role, role.parameter, role.state };
+			ID3D12Resource* is = Given(params, one.parameter);
+			if (!is && role.other)
+				is = Given(params, one.parameter = role.other);
 			if (is)
 				one.desc = is->GetDesc();
-			const bool can = is && (is == picture) == (one.state == PictureState) && one.desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && one.desc.SampleDesc.Count == 1u &&
-				!(one.desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) && KeptAs(one.desc.Format, one.as);
-			if (!can && one.needed)
-				return is ? "one of the game's textures can't be read" : "the game gave no picture, depth or motion vectors";
+			const bool can = is && (!layout.picture || (is == picture) == (std::strcmp(role.parameter, layout.picture) == 0)) && one.desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+				one.desc.SampleDesc.Count == 1u && !(one.desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) && (&layout == &Rr ? SceneKeptAs : KeptAs)(one.desc.Format, one.as);
+			if (!can && role.needed)
+				return is ? "one of the game's textures can't be read" : layout.lacks;
 			if (!can)
 				continue;
-			if (one.state == PictureState && !t.textures.empty())
+			for (size_t i = 0u; role.like && i < t.textures.size(); ++i)
 			{
-				const Texture& before = t.textures.front();
-				if (before.desc.Width == one.desc.Width && before.desc.Height == one.desc.Height && before.as.kinds == one.as.kinds)
-					one.against = 0;
+				const Texture& before = t.textures[i];
+				if (std::strcmp(before.role, role.like) == 0 && before.desc.Width == one.desc.Width && before.desc.Height == one.desc.Height && before.as.kinds == one.as.kinds)
+					one.against = static_cast<int>(i);
 			}
 			one.tables = t.begins;
 			t.begins += 2u * Groups(one) * Tiles(one.desc.Height);
@@ -249,7 +332,7 @@ namespace
 			if (is.Width != was.Width || is.Height != was.Height || is.Format != was.Format || is.Flags != was.Flags)
 				return false;
 			for (size_t k = 0u; k < i; ++k)
-				if (given[k] == given[i])
+				if (given[k] == given[i] && t.layout->picture) // its state can't be changed twice
 					return false;
 		}
 
@@ -316,19 +399,26 @@ namespace
 		t.marked = true;
 	}
 
-	void Keep(Take& t, const NGXParameter& params)
+	// made: what the first numbers are where the parameters don't have them, negative where nothing is known
+	void Keep(Take& t, const NGXParameter& params, uint32_t index, std::span<const int64_t> made)
 	{
-		Row row{ params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u), params.GetOr<uint32_t>("DLSSG.MultiFrameCount", 1u), t.frames - 1u, {} };
-		for (const char* const name : Numbers)
+		Row row{ index, t.layout == &Fg ? params.GetOr<uint32_t>("DLSSG.MultiFrameCount", 1u) : 1u, t.frames - 1u, {} };
+		for (size_t i = 0u; i < t.layout->numbers.size(); ++i)
 		{
+			const char* const name = t.layout->numbers[i];
 			unsigned int whole = 0u;
 			float real = 0.0f;
-			const uint32_t has = (params.Get(name, &whole) == NGX_SUCCESS ? 1u : 0u) | (params.Get(name, &real) == NGX_SUCCESS ? 2u : 0u);
+			uint32_t has = (params.Get(name, &whole) == NGX_SUCCESS ? 1u : 0u) | (params.Get(name, &real) == NGX_SUCCESS ? 2u : 0u);
+			if (i < made.size() && made[i] >= 0 && !(has & 1u))
+			{
+				whole = static_cast<unsigned int>(made[i]);
+				has |= 1u;
+			}
 			uint32_t bits;
 			std::memcpy(&bits, &real, 4u);
 			row.values.insert(row.values.end(), { has, has & 1u ? whole : 0u, has & 2u ? bits : 0u });
 		}
-		for (const char* const name : Matrices)
+		for (const char* const name : t.layout->matrices)
 		{
 			const void* const from = params.GetOr<void*>(name, nullptr);
 			uint32_t values[17]{ from ? 1u : 0u };
@@ -396,7 +486,7 @@ namespace
 		SYSTEMTIME now{};
 		GetLocalTime(&now);
 		const std::filesystem::path name = std::filesystem::path(game).stem();
-		folder = Log::ResolveLogDir() / L"recordings" / (name.wstring() + std::format(L" {:04}-{:02}-{:02} {:02}.{:02}.{:02}", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond));
+		folder = Log::ResolveLogDir() / L"recordings" / (name.wstring() + t.layout->folder + std::format(L" {:04}-{:02}-{:02} {:02}.{:02}.{:02}", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond));
 		std::error_code error;
 		std::filesystem::create_directories(folder, error);
 		std::ofstream data(folder / "frames.bin", std::ios::binary);
@@ -448,19 +538,21 @@ namespace
 				rows.append(reinterpret_cast<const char*>(row.values.data()), row.values.size() * 4u);
 			}
 
-		std::string about = std::format("{{\n \"format\": \"{}\",\n \"coding\": 3,\n \"feature\": \"fg\",\n \"source\": \"ngx-dlssg\",\n \"game\": {},\n \"parameters\": [", Format, Quoted(Narrow(name)));
+		std::string about = std::format("{{\n \"format\": \"{}\",\n \"coding\": 3,\n \"feature\": \"{}\",\n \"source\": \"{}\",\n \"game\": {},\n \"parameters\": [", Format, t.layout->feature,
+			t.layout->source, Quoted(Narrow(name)));
 		const auto names = [&](const auto& of) {
 			for (const char* const n : of)
 				about += std::format("{}\"{}\"", n == of[0] ? "" : ", ", n);
 		};
-		names(Numbers);
+		names(t.layout->numbers);
 		about += "],\n \"matrices\": [";
-		names(Matrices);
+		names(t.layout->matrices);
 		about += "],\n \"textures\": [";
 		for (const Texture& one : t.textures)
-			about += std::format("{}\n  {{ \"role\": \"{}\", \"vk_format\": {}, \"width\": {}, \"height\": {}, \"channels\": {}, \"kinds\": {}, \"reference\": {}, \"table\": {}, \"depth\": {} }}",
-				&one == t.textures.data() ? "" : ",", one.role, one.as.vulkan, one.desc.Width, one.desc.Height, one.as.channels, one.as.kinds,
-				one.against < 0 ? std::string("null") : std::format("\"{}\"", t.textures[one.against].role), one.tables, std::strcmp(one.role, "depth") == 0);
+			about += std::format("{}\n  {{ \"role\": \"{}\", \"parameter\": \"{}\", \"vk_format\": {}, \"width\": {}, \"height\": {}, \"channels\": {}, \"kinds\": {}, \"reference\": {}, \"table\": {}, \"depth\": {}, \"dxgi_format\": {}, \"flags\": {} }}",
+				&one == t.textures.data() ? "" : ",", one.role, one.parameter, one.as.vulkan, one.desc.Width, one.desc.Height, one.as.channels, one.as.kinds,
+				one.against < 0 ? std::string("null") : std::format("\"{}\"", t.textures[one.against].role), one.tables, std::strcmp(one.role, "depth") == 0, static_cast<uint32_t>(one.desc.Format),
+				static_cast<uint32_t>(one.desc.Flags));
 		about += "\n ]\n}\n";
 		std::ofstream(folder / "frames.idx", std::ios::binary) << index;
 		std::ofstream(folder / "params.bin", std::ios::binary) << rows;
@@ -474,9 +566,9 @@ namespace
 	}
 
 	// The files are written beside the game's own threads, and the dll stays until that is through
-	void Finish()
+	void Finish(Side& side)
 	{
-		Take* const t = gTake.release();
+		Take* const t = side.take.release();
 		if (!t->marked)
 		{
 			delete t;
@@ -509,16 +601,22 @@ namespace
 	}
 }
 
-void recording::Start()
+void recording::Start(What what)
 {
 	if (!gBusy.exchange(true))
 	{
 		Say("it begins with the next frame that the game gives");
-		gWanted = true;
+		(what == What::RayReconstruction ? gRr : gFg).wanted = true;
 	}
 }
 
 bool recording::Busy() { return gBusy.load(std::memory_order_relaxed); }
+
+bool recording::RayReconstructionRuns()
+{
+	const uint64_t last = gRrLast.load(std::memory_order_relaxed);
+	return last != 0u && GetTickCount64() - last < 2000u;
+}
 
 std::string recording::Status()
 {
@@ -526,38 +624,58 @@ std::string recording::Status()
 	return gSays;
 }
 
+namespace
+{
+	// index: from 1 on, of the frames that are generated between two of the game's
+	void Evaluate(Side& side, ID3D12GraphicsCommandList* list, const NGXParameter& params, uint32_t index, std::span<const int64_t> made) noexcept
+	{
+		try
+		{
+			std::unique_ptr<Take>& take = side.take;
+			if (index <= 1u)
+			{
+				if (take && take->frames == Frames)
+				{
+					side.wanted = false;
+					Mark(*take, list);
+					return Finish(side);
+				}
+				const char* const why = take ? nullptr : Begin(side, list, params);
+				if (why || !Pack(*take, list, params))
+				{
+					side.wanted = false;
+					if (take && take->frames)
+						(void)take.release(); // the lists before may still be on their way: a few hundred MB until the game ends, once
+					return GiveUp(side, why ? why : "the game's textures changed on the way");
+				}
+			}
+			if (!take || !take->frames)
+				return;
+			Keep(*take, params, index, made);
+		}
+		catch (...)
+		{
+			side.wanted = false;
+			(void)side.take.release();
+			gBusy = false;
+		}
+	}
+}
+
 void recording::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter& params) noexcept
 {
-	if (!gWanted.load(std::memory_order_relaxed))
+	if (gFg.wanted.load(std::memory_order_relaxed))
+		::Evaluate(gFg, list, params, params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u), {});
+}
+
+void recording::EvaluateRayReconstruction(ID3D12GraphicsCommandList* list, const NGXParameter& params, const Made& made) noexcept
+{
+	gRrLast.store(GetTickCount64(), std::memory_order_relaxed);
+	if (!gRr.wanted.load(std::memory_order_relaxed))
 		return;
-	try
-	{
-		const uint32_t index = params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u);
-		if (index <= 1u)
-		{
-			if (gTake && gTake->frames == Frames)
-			{
-				gWanted = false;
-				Mark(*gTake, list);
-				return Finish();
-			}
-			const char* const why = gTake ? nullptr : Begin(list, params);
-			if (why || !Pack(*gTake, list, params))
-			{
-				gWanted = false;
-				if (gTake && gTake->frames)
-					gTake.release(); // the lists before may still be on their way: a few hundred MB until the game ends, once
-				return GiveUp(why ? why : "the game's textures changed on the way");
-			}
-		}
-		if (!gTake || !gTake->frames)
-			return;
-		Keep(*gTake, params);
-	}
-	catch (...)
-	{
-		gWanted = false;
-		(void)gTake.release();
-		gBusy = false;
-	}
+	const std::lock_guard lock(gRrMutex);
+	if (!gRr.wanted.load(std::memory_order_relaxed))
+		return;
+	const int64_t numbers[] = { made.width, made.height, made.outWidth, made.outHeight, made.flags, made.hardwareDepth, made.packedRoughness };
+	::Evaluate(gRr, list, params, 1u, numbers);
 }

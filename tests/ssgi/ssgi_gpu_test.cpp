@@ -906,6 +906,7 @@ int main(int argc, char** argv)
 		};
 		xemfg_ssgi::Settings usual;
 		usual.quality = 2u;
+		usual.light = 2.0f;
 		const std::vector<float> plain = drawn_(usual);
 		std::vector<float> depths;
 		for (const float z : picture.z)
