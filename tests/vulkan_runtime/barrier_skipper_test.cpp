@@ -211,11 +211,14 @@ int main()
 		{
 			Check(of("ColumnSplatD3D12", p) == 0 || of("OpticalComposeD3D12", p) == 1, "the faster splat needs the composition");
 			Check(of("ColumnSplat", p) == 0 || (of("OpticalCompose", p) == 1 && of("RewrittenWarp", p) == 1), "on Vulkan too");
-			Check((of("SharpMotion", p) == 0 && of("CurvedFrames", p) == 0) || of("OpticalComposeD3D12", p) == 1, "Sharper motion and the curve, too");
+			// The curve is in Default Settings, too: Cleaner UI turns the composition on for itself there, and without either it does nothing
+			Check(of("SharpMotion", p) == 0 || of("OpticalComposeD3D12", p) == 1, "Sharper motion, too");
+			Check(of("CurvedFrames", p) == 1 && (of("OpticalComposeD3D12", p) == 1 || (of("HudTierMode", p) == 0 && of("HudTier4Auto", p) == 1)), "and the curve, which is in all three");
 			Check(of("UNetScale", p) == 0 || (of("Model16UNet", p) == 1 && of("CudaChain", p) == 1), "the smaller U-Net for model 16");
-			Check(of("CleanTrails", p) == of("MvEdgeFixMode", p), "Cleaner trails goes with the edge fix");
+			Check(of("Model16UNet", p) == 1, "the same picture in less time");
+			Check(of("StillShadows", p) == 0 || (of("SharpMotion", p) == 1 && of("CleanTrails", p) == 1), "shadows that stand still are worse without both of these");
 			Check(of("ColumnSplatD3D12", p) == 0 || of("SharpMotion", p) == 0, "either the faster splat or the finer one");
-			for (const char* key : { "FineFlow", "GhostClamp", "GhostBuster", "UiTransitionCooldown", "StillShadows", "OverlapPacing" })
+			for (const char* key : { "FineFlow", "GhostClamp", "GhostBuster", "UiTransitionCooldown", "HudPanels", "MvEdgeFixMode", "OverlapPacing" })
 				Check(of(key, p) == 0, "what is in none of the three");
 		}
 		Check(of("UNetScale", Preset::Performance) == 1, "3/4, not 1/2");

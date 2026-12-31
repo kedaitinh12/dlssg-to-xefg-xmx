@@ -1043,7 +1043,7 @@ namespace
 		Plugin::options.xmxPasses = true;
 		Plugin::options.hostXmxPasses = false;
 		Plugin::options.hostFrameWarp = false;
-		Plugin::options.hostWarpMost = xemfg_warp::kUsualTurn;
+		Plugin::options.hostWarpMost = xemfg_warp::kFirstTurn;
 		Plugin::options.hostWarpNear = 0;
 		Plugin::options.hostWarpMemory = false;
 		Plugin::options.hostWarpWeapon = false;
@@ -2378,7 +2378,7 @@ namespace
 					   "moves them as a whole, if they go by whole pixels, up to 40 in a frame. Panels that the scene shows through, or\n"
 					   "that fade or grow, stay as they are without it. A thin crosshair that stays meanwhile is drawn from the real frames.\n"
 					   "Not needed, and not used, where Cleaner UI goes by the game's picture without HUD: that moves them already.\n"
-					   "It costs GPU time per real frame, more in fast scenes. How much wasn't measured on a graphics card yet.");
+					   "It costs GPU time per real frame, more in fast scenes, so none of the three buttons turns it on.");
 
 			bool hudAlpha = Plugin::options.hudAlphaComposite;
 			const bool hudAlphaDisabled = !hudlessUi;
@@ -2567,8 +2567,8 @@ namespace
 			}
 			HelpFor("StillShadows", "The shadow of a car that the camera follows stands still on the screen while the road goes through under it, and the generated\n"
 					   "frames have its edge twice. This puts the edge where the game's own frames have it, only where the picture goes fast. In a\n"
-					   "test scene the edge comes out 15 to 24 % nearer to the real picture, and a scene without such a shadow 3 to 4 % farther off.\n"
-					   "Only with \"Sharper motion\". Not tried in a game yet.");
+					   "test scene the edge comes out 15 to 24 % nearer to the real picture. A scene without such a shadow is 3 to 4 % farther off,\n"
+					   "but not with \"Cleaner trails\" beside it. Only with \"Sharper motion\". Not tried in a game yet.");
 
 			bool curved = CurvedFrames::gOn.load(std::memory_order_relaxed);
 			if (api->Checkbox("Generated frames along the camera's turn (experimental)", &curved))
@@ -2677,9 +2677,9 @@ namespace
 			HelpFor("CleanTrails", "Off by default. For the blurred trail behind something that moves in front of a scene, as a car on a road,\n"
 					   "and for the picture's edges while the camera turns. Only one of the two real frames has what is there: this\n"
 					   "takes it from that one, by the game's depth and motion vectors, instead of a blend of both.\n"
-					   "It goes together with 'MV edge fix' 1: that one mends vectors that are wrong at the rim of what moves.\n"
+					   "Where a game's motion vectors are wrong at the rim of what moves, 'MV edge fix' 1 mends them for it.\n"
 					   "If the HUD gets torn near a moving object, turn it off: a see-through HUD can't be told from the scene in a\n"
-					   "game that gives no picture without it. New, not tried in a game yet, and its GPU cost wasn't measured.");
+					   "game that gives no picture without it. New, not tried in a game yet.");
 
 			bool cameraCut = Plugin::options.cameraCutDetection;
 			if (api->Checkbox("Camera cut detection", &cameraCut))
@@ -3159,7 +3159,7 @@ namespace
 						NotifySettingChanged(NoticeKind::LiveSaved, "Frame Warp, the furthest turn");
 					}
 					HelpMarker("In a quick turn a frame would have to be turned further than there is picture for. More follows the hand closer then, and shows more of\n"
-							   "the edge that the turn goes to stretched, as the game hasn't drawn that yet. 7 is the usual one. Slow turns are the same with every one.");
+							   "the edge that the turn goes to stretched, as the game hasn't drawn that yet. 15 is the usual one. Slow turns are the same with every one.");
 					if (bool memory = Plugin::options.hostWarpMemory.load(std::memory_order_relaxed); api->Checkbox("Remember what was at the edges (experimental)", &memory))
 					{
 						Plugin::options.hostWarpMemory.store(memory, std::memory_order_relaxed);
@@ -4531,7 +4531,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.nvFlipMeteringMode.store(std::clamp(getIntSetting("HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
 	Plugin::options.hostLowLatency = getBoolSetting("HostLowLatency", false);
 	Plugin::options.hostFrameWarp = getBoolSetting("HostFrameWarp", false);
-	Plugin::options.hostWarpMost = xemfg_warp::ClampedTurn(getIntSetting("HostWarpMost", xemfg_warp::kUsualTurn));
+	Plugin::options.hostWarpMost = xemfg_warp::ClampedTurn(getIntSetting("HostWarpMost", xemfg_warp::kFirstTurn));
 	Plugin::options.hostWarpNear = xemfg_warp::ClampedNear(getIntSetting("HostWarpNear", 0));
 	Plugin::options.hostWarpMemory = getBoolSetting("HostWarpMemory", false);
 	Plugin::options.hostWarpWeapon = getBoolSetting("HostWarpWeapon", false);

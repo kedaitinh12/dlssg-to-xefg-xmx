@@ -99,6 +99,7 @@ inline constexpr Setting kSettings[] = {
 	{ "FastNetworksD3D12", "XEFG_FAST_NETWORKS_D3D12", 1, 1, 1, 1, Counts::AtOnce, kTimedInGame },
 	{ "ShareFlows", "XEFG_SHARE_FLOWS", 1, 1, 1, 1, Counts::AtOnce, "Performance: made to be faster from 3x on, not measured. No difference at 2x" },
 	{ "XmxPasses", "XEFG_XMX_PASSES", 1, 1, 1, 1, Counts::AtOnce, "Performance: made to be faster from 3x on, not measured" },
+	{ "Model16UNet", nullptr, 0, 1, 1, 1, Counts::AtOnce, "Performance: 6 % faster on Windows' software renderer, not measured on a graphics card" },
 	{ "RewrittenWarpD3D12", "XEFG_DELTA_WARP", 0, 1, 1, 1, Counts::NextStart, kUnmeasuredGain },
 	{ "OpticalCompose", "XEFG_OPTICAL_COMPOSE", 0, 1, 1, 1, Counts::NextStart, kUnmeasuredGain },
 	{ "SkipWaits", "XEFG_SKIP_WAITS", 0, 1, 1, 1, Counts::AtOnce, kUnmeasuredGain },
@@ -110,7 +111,7 @@ inline constexpr Setting kSettings[] = {
 	{ "ColumnSplatD3D12", "XEFG_COLUMN_SPLAT_D3D12", 0, 0, 1, 0, Counts::NextStart, kUnmeasuredGain },
 	{ "HalfInputs", "XEFG_HALF_INPUTS", 0, 0, 1, 0, Counts::AtOnce, "Performance: about 10 % faster where the game draws at the output's size" },
 	{ "UNetScale", nullptr, 0, 0, 1, 0, Counts::AtOnce, kUnmeasuredGain },
-	{ "Model16UNet", nullptr, 0, 0, 1, 0, Counts::AtOnce, kUnmeasuredGain }, // the smaller U-Net of model 16 needs these two
+	// The smaller U-Net of model 16 needs this one or Model16UNet
 	{ "CudaChain", "XEFG_CUDA_CHAIN", 0, 0, 1, 0, Counts::AtOnce, kUnmeasuredGain },
 	// A better picture
 	{ "SharperEdge", nullptr, 1, 1, 1, 1, Counts::AtOnce, "Performance: no difference" },
@@ -120,18 +121,24 @@ inline constexpr Setting kSettings[] = {
 	{ "VramGuard", nullptr, 1, 1, 1, 1, Counts::AtOnce, nullptr },
 	{ "SharpMotion", "XEFG_SHARP_MOTION", 0, 0, 0, 1, Counts::NextStartOnD3d12,
 		"Performance: slower. At 4x and 1440p about 0.5 ms for each of the game's frames on an RX 6700M, and 4.53 instead of 4.09 ms on an Arc B580" },
-	{ "CleanTrails", "XEFG_CLEAN_TRAILS", 0, 0, 0, 1, Counts::AtOnce, kUnmeasured },
-	{ "MvEdgeFixMode", "XEFG_MV_EDGE_FIX", 0, 0, 0, 1, Counts::AtOnce, kUnmeasured }, // goes together with CleanTrails
-	{ "CurvedFrames", nullptr, 0, 0, 0, 1, Counts::AtOnce, kUnmeasured },
+	{ "CleanTrails", "XEFG_CLEAN_TRAILS", 0, 0, 0, 1, Counts::AtOnce,
+		"Performance: slower, not measured on a graphics card. Windows' software renderer takes three times as long for it as for Sharper motion" },
+	// Only a few more instructions, and only while the camera turns
+	{ "CurvedFrames", nullptr, 0, 1, 1, 1, Counts::AtOnce, "Performance: no difference on Windows' software renderer, not measured on a graphics card" },
+	// Beside Sharper motion alone some scenes got a little worse with it. Beside Cleaner trails none does
+	{ "StillShadows", nullptr, 0, 0, 0, 1, Counts::AtOnce, kUnmeasured },
 	{ "HudByAlpha", "XEFG_HUD_BY_ALPHA", 0, 0, 0, 1, Counts::AtOnce, kUnmeasured },
-	{ "HudPanels", "XEFG_HUD_PANELS", 0, 0, 0, 1, Counts::AtOnce, kUnmeasured },
 	// In none of the three: too slow, worse in a test, without generated frames for a while, or nobody has measured it where it could be slower.
 	// One says where the others may run, and one is about the game's own drawing: only Default Settings turns those two off
 	{ "FineFlow", "XEFG_FINE_FLOW", 0, 0, 0, 0, Counts::AtOnce, "Performance: slower, half as much more work for the networks" },
 	{ "GhostClamp", "XEFG_GHOST_CLAMP", 0, 0, 0, 0, Counts::AtOnce, "Performance: slower by 0.05 to 0.15 ms" },
 	{ "GhostBuster", nullptr, 0, 0, 0, 0, Counts::AtOnce, kSkips },
 	{ "UiTransitionCooldown", nullptr, 0, 0, 0, 0, Counts::AtOnce, kSkips },
-	{ "StillShadows", nullptr, 0, 0, 0, 0, Counts::AtOnce, kUnmeasured },
+	// It costs all the time, and only counts while a panel slides in a game that gives no picture without its interface
+	{ "HudPanels", "XEFG_HUD_PANELS", 0, 0, 0, 0, Counts::AtOnce,
+		"Performance: slower, not measured on a graphics card. Windows' software renderer takes eight times as long for it as for Sharper motion" },
+	// For motion vectors that are wrong at edges. Where they are right it changes nothing, and with 2 the frames are farther off
+	{ "MvEdgeFixMode", "XEFG_MV_EDGE_FIX", 0, 0, 0, 0, Counts::AtOnce, kUnmeasured },
 	{ "SharpMotionOnAmd", nullptr, 0, 0, 0, 0, Counts::AtOnce, "Performance: slower, as Sharper motion, not measured with this driver" },
 	{ "VulkanWarpAnyAmd", "XEFG_VK_WARP_ANY_AMD", 0, 0, kKeep, kKeep, Counts::NextStart, kUnmeasuredGain },
 	{ "RewrittenWarpAll", "XEFG_DELTA_WARP_ALL", 0, 0, 0, 0, Counts::NextStart, kUnmeasuredGain },

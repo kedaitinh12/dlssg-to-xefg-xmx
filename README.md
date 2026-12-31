@@ -389,7 +389,7 @@ has next to none of the game's and of frame generation's delay then. It is off u
   hands go along with the screen and are nearer than all of the scene, so the limit is put between the two. It takes a second or two of looking
   around, follows when another weapon is taken out, and is dropped when there is none any more. Where nothing is found, the limit above counts. With
   walls all around that are as near as the weapon it finds nothing. Not tried in a game so far.
-- **A frame is turned by at most** (`HostWarpMost`, 3 to 25 degrees, 7 at first) is for quick turns. With more the view follows a flick closer, and
+- **A frame is turned by at most** (`HostWarpMost`, 3 to 25 degrees, 15 at first) is for quick turns. With more the view follows a flick closer, and
   more of the edge that it goes to is stretched, as the game hasn't drawn that yet. Slow turns are the same with every one. Untried in games so far.
 - **Remember what was at the edges** (`HostWarpMemory=1`, experimental, off at first) is for a view that turns back. What the game's pictures showed in
   the last second is kept by its direction, without the interface and a weapon that is held, and fills the edge of a frame where the two pictures

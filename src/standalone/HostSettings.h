@@ -78,13 +78,13 @@ struct HostSettings
 	int srSharpness = 0;           // 0 to 100, behind super resolution, before the game goes on with the picture
 	bool srTrails = false;         // around it: less of a trail behind what moves fast (front/UpscalerSteady.cpp). The front reads these three
 	int srSteady = 0;              // 0 to 100: fewer dots that blink
-	xemfg_ssgi::Choice light;      // before super resolution: light and shade between what is on the screen. The front reads it
+	xemfg_ssgi::Choice light{ .own = true }; // before super resolution: light and shade between what is on the screen. The front reads it
 	bool sharperTextures = false;  // while the game draws fewer pixels it takes its textures as sharp as for all of them
 	uint32_t superMode = 1u;       // kSuperModes: how much smaller the game draws
 	bool gameTaa = true;           // the game's temporal anti-aliasing stays. false: super resolution takes its place. GameTaa in [SceneFeed]
 	bool warp = false;          // frames are turned to where the mouse points by the time they are shown
 	int warpStrength = 100;     // of the way there, 10 to 100
-	int warpMost = xemfg_warp::kUsualTurn; // degrees that a frame is turned by at most
+	int warpMost = xemfg_warp::kFirstTurn; // degrees that a frame is turned by at most
 	int warpNear = 0;           // what is nearer than this stays still, in hundredths of a meter for a picture that begins 0.1 m away. Needs sceneData. 0: off
 	uint32_t toggleKey = 0x23u; // End: generated frames on and off
 	uint32_t menuKey = 0x2Du;   // Insert, as OptiScaler's
