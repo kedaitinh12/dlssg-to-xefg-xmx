@@ -4,6 +4,7 @@
 #include "Log.h"
 #include "PeVersion.h"
 #include "Util.h"
+#include "WhyNotLoaded.h"
 
 #include <Psapi.h>
 #include <wintrust.h>
@@ -317,7 +318,8 @@ namespace
 
 			if (!module)
 			{
-				Log::Warn("{} can't be loaded (win32 error {})", Log::PathToUtf8(path), GetLastError());
+				const DWORD error = GetLastError();
+				Log::Warn("{} can't be loaded (win32 error {}): {}", Log::PathToUtf8(path), error, WhyNotLoaded::Text(error));
 				lastDiagnostic = "libxess_fg.dll could not be loaded (missing dependency or corrupted DLL). Re-copy the official Intel libxess_fg.dll (>= 1.3.1).";
 				continue;
 			}

@@ -2,7 +2,9 @@
 #include "Front.h"
 
 #include "../Host.h"
+#include "../../ShortFreeze.h"
 #include "../../ThreadStacks.h"
+#include "../../WhyNotLoaded.h"
 #include "../../loader/SessionMarkerWin.h"
 
 #include <dcomp.h>
@@ -61,19 +63,52 @@ void KeepLog(const std::wstring& log, const std::wstring& previous) noexcept
 		MoveFileExW(log.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING);
 }
 
-// A game whose window doesn't answer any more: what each of its threads is doing goes into the log, when that is wanted (the mod's tab, "Log every
-// thread when the game freezes"). ini: XeMFG-Standalone.ini
+// A game whose window doesn't answer any more, or that shows no picture for a moment: what each of its threads is doing goes into the log, when that is
+// wanted (the mod's tab, "Log every thread when the game freezes"). ini: XeMFG-Standalone.ini
 DWORD WINAPI WatchFreezes(void* ini)
 {
 	ThreadStacks::Prepare();
+	ShortFreeze moment;
+	std::vector<std::string> kept;
+	const auto look = [&] {
+		const auto ms = [](int64_t ticks) { return ticks > 0 ? static_cast<uint64_t>(ticks / (TicksPerSecond() / 1000)) : 0u; };
+		switch (moment.Look(ms(Now()), ms(Front::Get().LastCall())))
+		{
+		case ShortFreeze::Do::Take:
+			kept = ThreadStacks::Take();
+			break;
+		case ShortFreeze::Do::Tell:
+			FrontLog("the game showed nothing for about %llu ms and went on. After %llu ms of them:", static_cast<unsigned long long>(moment.Stood()),
+				static_cast<unsigned long long>(moment.Into()));
+			for (const std::string& line : kept)
+				FrontLog("%s", line.c_str());
+			[[fallthrough]];
+		case ShortFreeze::Do::Drop:
+			kept.clear();
+			break;
+		default:
+			break;
+		}
+	};
+	bool wants = false;
 	for (int taken = 0; taken < 4;)
 	{
-		Sleep(1000);
-		if (!ThreadStacks::WindowHangs())
-			continue;
+		for (uint32_t waited = 0u; waited < 1000u; waited += wants ? ShortFreeze::kLook : 1000u)
+		{
+			Sleep(wants ? ShortFreeze::kLook : 1000u);
+			if (wants)
+				try
+				{
+					look();
+				}
+				catch (...)
+				{
+				}
+		}
 		wchar_t wanted[8]{};
 		GetPrivateProfileStringW(L"XeMFG XMX", L"FreezeStacks", L"false", wanted, static_cast<DWORD>(std::size(wanted)), static_cast<const wchar_t*>(ini));
-		if (_wcsicmp(wanted, L"true") != 0 && std::wcscmp(wanted, L"1") != 0)
+		wants = _wcsicmp(wanted, L"true") == 0 || std::wcscmp(wanted, L"1") == 0;
+		if (!wants || !ThreadStacks::WindowHangs())
 			continue;
 		++taken;
 		try
@@ -309,10 +344,11 @@ bool Front::StartHost() noexcept
 	if (inGame)
 	{
 		const HMODULE host = LoadLibraryW(dll.c_str());
+		const DWORD error = GetLastError();
 		const auto run = host ? reinterpret_cast<LPTHREAD_START_ROUTINE>(GetProcAddress(host, "XeMFG_StandaloneHost")) : nullptr;
 		if (!run)
 		{
-			FrontLog("%ls: %s (%lu)", dll.c_str(), host ? "an older build, without a standalone host" : "not found", GetLastError());
+			FrontLog("%ls: %s (%lu)", dll.c_str(), host ? "an older build, without a standalone host" : WhyNotLoaded::Text(error), error);
 			return false;
 		}
 		static HostStart start{};
@@ -343,15 +379,17 @@ bool Front::StartHost() noexcept
 	PROCESS_INFORMATION pi{};
 	bool ok = game && InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &bytes) &&
 		UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, pass, sizeof(pass), nullptr, nullptr);
+	DWORD error = GetLastError();
 	if (ok)
 	{
 		ok = CreateProcessW(exe.c_str(), line, nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS, nullptr,
 			folder.c_str(), &si.StartupInfo, &pi) != FALSE;
+		error = GetLastError();
 		DeleteProcThreadAttributeList(si.lpAttributeList);
 	}
 	if (!ok)
 	{
-		FrontLog("%ls didn't start (%lu)", exe.c_str(), GetLastError());
+		FrontLog("%ls didn't start (%lu): %s", exe.c_str(), error, WhyNotLoaded::Text(error));
 		if (game)
 			CloseHandle(game);
 		return false;

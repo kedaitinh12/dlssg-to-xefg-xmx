@@ -71,6 +71,8 @@
 #include "HudShaderCache.h"
 #include "EvenSteps.h"
 #include "LongFrames.h"
+#include "ShortFreeze.h"
+#include "WhyNotLoaded.h"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -144,6 +146,79 @@ namespace turn_shaders
 #undef INVERSE_SIZE
 }
 
+// A game that runs at `every` ms a frame and looks of the watchdog's, until `until`
+static void TestShortFreeze()
+{
+	using Do = ShortFreeze::Do;
+	struct Game
+	{
+		ShortFreeze f;
+		uint64_t now = 100000u, last = 100000u;
+		int takes = 0, tells = 0, drops = 0;
+		void Look()
+		{
+			const Do d = f.Look(now, last);
+			takes += d == Do::Take;
+			tells += d == Do::Tell;
+			drops += d == Do::Drop;
+		}
+		void Run(uint64_t ms, uint64_t every)
+		{
+			for (const uint64_t end = now + ms; now < end;)
+			{
+				now += ShortFreeze::kLook;
+				if (now - last >= every)
+					last = now - (now - last) % every;
+				Look();
+			}
+		}
+		void Stand(uint64_t ms) // and goes on
+		{
+			for (const uint64_t end = now + ms; now < end; Look())
+				now += ShortFreeze::kLook;
+			last = now;
+			now += ShortFreeze::kLook;
+			Look();
+		}
+	};
+	Game g;
+	g.Run(2000u, 16u);
+	g.Stand(400u); // soon after the start: it still loads
+	CHECK(g.takes == 0);
+	g.Run(8000u, 16u);
+	g.Stand(150u);
+	CHECK(g.takes == 0 && g.tells == 0);
+	g.Run(1000u, 16u);
+	g.Stand(450u);
+	CHECK(g.takes == 1 && g.tells == 1 && g.drops == 0 && g.f.Stood() >= 400u && g.f.Stood() <= 520u && g.f.Into() >= 200u && g.f.Into() <= 260u);
+	g.Run(3000u, 16u);
+	g.Stand(450u); // too soon after the one before
+	CHECK(g.takes == 1);
+	g.Run(12000u, 16u);
+	g.Stand(30000u); // a menu
+	CHECK(g.takes == 2 && g.tells == 1 && g.drops == 1);
+	g.Run(20000u, 240u); // four pictures a second are how this game runs
+	CHECK(g.takes == 2);
+	g.Run(20000u, 16u);
+	for (int i = 0; i < 30; ++i)
+	{
+		g.Run(12000u, 16u);
+		g.Stand(300u);
+	}
+	CHECK(g.tells == 10); // in a run
+	Game gone;
+	gone.Run(10000u, 16u);
+	for (int i = 0; i < 5; ++i)
+	{
+		gone.now += ShortFreeze::kLook;
+		gone.Look();
+	}
+	gone.last = 0u; // the context is gone while it stands
+	gone.now += ShortFreeze::kLook;
+	gone.Look();
+	CHECK(gone.takes == 1 && gone.tells == 0 && gone.drops == 1);
+}
+
 static void TestLongFrames()
 {
 	LongFrames f;
@@ -183,6 +258,9 @@ static void TestLongFrames()
 int main()
 {
 	TestLongFrames();
+	TestShortFreeze();
+	CHECK(std::strstr(WhyNotLoaded::Text(225ul), "virus") && WhyNotLoaded::Text(225ul) == WhyNotLoaded::Text(226ul) && std::strstr(WhyNotLoaded::Text(4551ul), "Smart App Control"));
+	CHECK(std::strstr(WhyNotLoaded::Text(126ul), "isn't there") && std::strstr(WhyNotLoaded::Text(1455ul), "page file") && WhyNotLoaded::Text(0ul) == WhyNotLoaded::Text(999999ul));
 	{
 		CHECK(xefg_time::FitsImage(16, 16, 32));
 		CHECK(!xefg_time::FitsImage(16, 17, 32));

@@ -187,7 +187,9 @@
     <ClInclude Include="src\SceneCut.h" />
     <ClInclude Include="src\EvenSteps.h" />
     <ClInclude Include="src\StepWatch.h" />
+    <ClInclude Include="src\ShortFreeze.h" />
     <ClInclude Include="src\ThreadStacks.h" />
+    <ClInclude Include="src\WhyNotLoaded.h" />
     <ClInclude Include="src\HudByAlphaPolicy.h" />
     <ClInclude Include="src\HudlessMatch.h" />
     <ClInclude Include="src\rr\KpuFilter.h" />
