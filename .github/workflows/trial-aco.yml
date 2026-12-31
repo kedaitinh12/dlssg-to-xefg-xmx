@@ -1,0 +1,28 @@
+# Never merged: makes the kernels and hands them over
+name: Trial ACO
+on: { push: { branches: ["trial/duet-aco-compose"] } }
+permissions: { contents: read }
+concurrency: { group: trial-aco, cancel-in-progress: true }
+jobs:
+  make:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends glslang-tools spirv-tools clang llvm bison flex ninja-build pkg-config python3-mako python3-yaml python3-msgpack \
+            libdrm-dev libelf-dev libexpat1-dev zlib1g-dev libzstd-dev libudev-dev libvulkan-dev
+          python3 -m pip install --user --break-system-packages meson==1.8.2
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - id: mesa
+        uses: actions/cache@v5
+        with: { path: ~/aco-mesa, key: "aco-mesa-${{ hashFiles('tools/aco/BuildMesa.sh', 'tools/aco/patch_mesa.py') }}" }
+      - if: ${{ steps.mesa.outputs.cache-hit != 'true' }}
+        run: bash tools/aco/BuildMesa.sh ~/aco-mesa > mesa.log 2>&1 || { tail -50 mesa.log; exit 1; }
+      - run: python3 -I tools/aco/BuildAcoUNet.py ~/aco-mesa --work "$RUNNER_TEMP/work"
+      - if: ${{ always() }}
+        run: mkdir -p out && cp src/MfgPort/Aco/aco_unet.* out/ && cp "$RUNNER_TEMP"/work/*Compose* out/ || true
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with: { name: aco, path: out }
