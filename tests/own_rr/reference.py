@@ -112,7 +112,7 @@ def record(folder, frames, images):
     for image in images:
       f.write(np.ascontiguousarray(image.transpose(1, 2, 0)).astype('<f4').tobytes())
 
-def sequence(tensors, out, folder):
+def sequence(tensors, out, recorded):
   # vk_oidn has two unused features between the first 14 of the finest level and the others
   tensors = dict(tensors)
   for kind in ('weight', 'scale', 'bias'):
@@ -144,8 +144,8 @@ def sequence(tensors, out, folder):
       noisy = frame['color'][:, np.arange(OUT[1]) * IN[1] // OUT[1]][:, :, np.arange(OUT[0]) * IN[0] // OUT[0]]
       off = lambda a: np.sqrt(np.mean((np.minimum(a, 4) - np.minimum(clean, 4)) ** 2))
       print('frame %d: %.4f off from the clean picture, the noisy one %.4f' % (i, off(image), off(noisy)))
-  if folder:
-    record(folder, frames, images)
+  if recorded:
+    record(recorded, frames, images)
 
 def main():
   tensors = read_packed(sys.argv[2])
