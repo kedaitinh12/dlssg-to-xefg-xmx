@@ -31,7 +31,7 @@ void main(uint2 p : SV_DispatchThreadID)
             bool stays = false;
             [loop] for (uint i = 0; i < 6 && !stays; ++i)
             {
-                const float2 way = i == 0 ? own.xy : i == 1 ? (scene.x < kCut ? scene : 0.0) : VectorAt(p + 48.0 * kAround[i - 2]).xy, to = p + way, from = p - way;
+                const float2 way = i == 0 ? own.xy : i == 1 ? (scene.x < kCut ? scene : 0.0) : VectorAt(p + 48.0 * kAround[(i + 2) % 4]).xy, to = p + way, from = p - way;
                 const bool ahead = Inside(to), behind = Inside(from);
                 [branch] if (dot(way, way) > kMoves * kMoves && (ahead || behind))
                 {
