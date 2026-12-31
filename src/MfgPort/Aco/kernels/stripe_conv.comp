@@ -1,0 +1,119 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_control_flow_attributes : require
+
+// Each wave multiplies one coefficient tile by several contiguous image rows.
+// Neighbouring row accumulators share filters. Input octets are read directly
+// from the planar tensor. SPLIT=1 needs no LDS or barrier. Split-channel waves
+// combine their partial sums once in LDS before requantization.
+#ifndef SPLIT
+#define SPLIT 1
+#endif
+#ifndef STEP
+#define STEP 1
+#endif
+layout(local_size_x=128) in;
+layout(push_constant) uniform Geometry {
+    uint width,height,dstPitch,dstRows;
+#ifdef FLOW
+    uint positiveScale,shiftPair,limit;
+#if STEP == 2
+    uint sourceWidth,sourceHeight,srcPitch,srcRows;
+#endif
+#else
+    uint inputWidth,inputHeight,srcPitch,srcRows;
+#endif
+};
+layout(set=0,binding=0,std430) readonly buffer Coefficients { uint weights[]; };
+#ifdef FLOW
+layout(set=0,binding=1,std430) readonly buffer Activation { ivec2 affine[]; };
+#else
+layout(set=0,binding=1,std430) readonly buffer Activation { float affine[]; };
+#endif
+layout(set=0,binding=2,std430) writeonly buffer Destination { uvec2 outBytes[]; };
+layout(set=0,binding=3,std430) readonly buffer Source { uvec2 inBytes[]; };
+
+#define Filter coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define Pixels coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define Sum coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+
+const uint inputBlocks=CIN/16, outputBlocks=COUT/16;
+const uint channelWaves=min(4u/SPLIT,outputBlocks), tileHeight=ROWS*(4/(channelWaves*SPLIT));
+#if SPLIT > 1
+shared int reductions[4][ROWS][8][32];
+#endif
+int rounded(int v,int scale,uint shift) {
+    return int(uint(v)*uint(scale)+(1u<<((shift-1u)&31)))>>shift;
+}
+void main() {
+    uint wave=gl_SubgroupID,lane=gl_SubgroupInvocationID,halfWave=lane/16;
+    uint share=wave%SPLIT;
+    uint block=gl_WorkGroupID.z*channelWaves+(wave/SPLIT)%channelWaves;
+    #if SPLIT == 1
+    if(block>=outputBlocks) return;
+#endif
+    uint x=gl_WorkGroupID.x*16+lane%16;
+    uint top=gl_WorkGroupID.y*tileHeight+(wave/(channelWaves*SPLIT))*ROWS;
+#if defined(FLOW) && STEP == 1
+    uint srcPitch=dstPitch,srcRows=dstRows;
+#endif
+#if STEP == 1
+    uint sourceWidth=width,sourceHeight=height;
+#endif
+    Sum sums[ROWS];
+    [[unroll]] for(uint r=0;r<ROWS;r++) sums[r]=Sum(0);
+    for(uint b=share;b<inputBlocks;b+=SPLIT) {
+        [[unroll]] for(uint dx=0;dx<3;dx++) {
+            Pixels column[(ROWS-1)*STEP+3];
+            [[unroll]] for(uint r=0;r<(ROWS-1)*STEP+3;r++) {
+                uint sy=min(STEP*top+r,sourceHeight+1);
+#ifdef COLUMN_LOAD
+                // A complete subgroup load may extend past the final live x.
+                // The planar allocation has a rounded-up row plus its halo.
+                uint start=(b*srcRows+sy)*srcPitch+gl_WorkGroupID.x*16+dx;
+                coopMatLoad(column[r],inBytes,2*start,2,gl_CooperativeMatrixLayoutColumnMajor);
+#else
+                uint sx=min(STEP*min(x,width-1)+dx,sourceWidth+1);
+                uvec2 bytes=inBytes[2*((b*srcRows+sy)*srcPitch+sx)+halfWave];
+                [[unroll]] for(uint j=0;j<8;j++) column[r][j]=int8_t(bytes[j/4]>>(8*(j%4)));
+#endif
+            }
+            [[unroll]] for(uint dy=0;dy<3;dy++) {
+                Filter coefficients;
+                coopMatLoad(coefficients,weights,((min(block,outputBlocks-1)*9+dy*3+dx)*inputBlocks+b)*64,4,gl_CooperativeMatrixLayoutRowMajor);
+                [[unroll]] for(uint r=0;r<ROWS;r++) sums[r]=coopMatMulAdd(coefficients,column[STEP*r+dy],sums[r]);
+            }
+        }
+    }
+#if SPLIT > 1
+    if(share!=0)
+        [[unroll]] for(uint r=0;r<ROWS;r++)
+            [[unroll]] for(uint j=0;j<8;j++) reductions[wave][r][j][lane]=sums[r][j];
+    barrier();
+    if(share!=0 || block>=outputBlocks) return;
+    [[unroll]] for(uint r=0;r<ROWS;r++)
+        [[unroll]] for(uint j=0;j<8;j++)
+            [[unroll]] for(uint k=1;k<SPLIT;k++) sums[r][j]+=reductions[wave+k][r][j][lane];
+#endif
+    [[unroll]] for(uint r=0;r<ROWS;r++) {
+        uvec2 packed=uvec2(0);
+        [[unroll]] for(uint j=0;j<8;j++) {
+            uint ch=16*block+8*halfWave+j;
+#ifdef FLOW
+            ivec2 p=affine[ch];
+            int acc=clamp(sums[r][j]+p.x,-int(limit),int(limit)-1);
+            int q=rounded(max(acc,0),int(positiveScale),shiftPair&31)+rounded(min(acc,0),p.y,(shiftPair>>8)&31);
+            int lower=-128;
+#else
+            int q=int(float(sums[r][j])*affine[ch]+affine[COUT+ch]);
+            int lower=LOWER;
+#endif
+            packed[j/4]|=(uint(clamp(q,lower,127))&255)<<(8*(j%4));
+        }
+        if(x<width && top+r<height)
+            outBytes[2*((block*dstRows+top+r+1)*dstPitch+x+1)+halfWave]=packed;
+    }
+}

@@ -1,0 +1,200 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_control_flow_attributes : require
+
+// A worker interpolates four high-resolution skip activations from one low
+// resolution cell. Multiple output-channel waves reuse them for convolution.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Geometry {
+    uint width,height,dstPitch,dstRows,lowWidth,lowHeight,lowPitch,lowRows;
+    uint skipPitch,skipRows,auditPitch,auditRows;
+};
+layout(set=0,binding=0,std430) readonly buffer Filter { uint weights[]; };
+layout(set=0,binding=1,std430) readonly buffer Quantize { float affine[]; };
+layout(set=0,binding=2,std430) writeonly buffer Destination { uvec2 finalBytes[]; };
+#ifdef PACKED_INPUT
+layout(set=0,binding=3,std430) readonly buffer Previous { uint lowWords[]; };
+layout(set=0,binding=4,std430) readonly buffer Skip { uint skipWords[]; };
+layout(set=0,binding=5,std430) writeonly buffer Diagnostic { uint boundaryWords[]; };
+#else
+layout(set=0,binding=3,std430) readonly buffer Previous { uvec4 low[]; };
+layout(set=0,binding=4,std430) readonly buffer Skip { uvec4 skip[]; };
+layout(set=0,binding=5,std430) writeonly buffer Diagnostic { uvec4 boundary[]; };
+
+#endif
+
+#define A coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define B coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define C coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+const uint blocks=CHANNELS/16,tileRows=16/blocks,span=18,plane=span*(tileRows+2);
+const uint cells=plane/4;
+#ifdef PACKED_INPUT
+// A lane handles four channels. Each integer contains two non-overlapping
+// 16-bit sums. The largest biased bilinear numerator is 16*255.
+shared uint components[4][blocks*plane];
+const uint byteMask=0x00ff00ffu, pairOne=0x00010001u;
+
+uint loadLow(uint block,uvec2 padded,uint word) {
+    if(padded.x>lowWidth+1 || padded.y>lowHeight+1) return 0;
+    return lowWords[4*((block*lowRows+padded.y)*lowPitch+padded.x)+word];
+}
+uint activatePair(uint numerator,uint skipPair) {
+#if CHANNELS == 64
+    // Both the low-resolution input (layer 4) and the encoder skip use ReLU.
+    uint sum=((numerator>>4)&byteMask)+skipPair;
+#else
+    uint negative=(~numerator>>11)&pairOne;
+    uint biased=((numerator+15*negative)>>4)&byteMask;
+    // Skip is nonnegative; convert the sum back from the +128 input bias.
+    return pack32(u16vec2(clamp(i16vec2(unpack16(biased+skipPair))-i16vec2(128),0s,127s)));
+#endif
+#if CHANNELS == 64
+    return pack32(min(unpack16(sum),u16vec2(127)));
+#endif
+}
+void fillWindow(uvec2 base) {
+    for(uint id=gl_LocalInvocationIndex;id<4*blocks*cells;id+=128) {
+        uint word=id%4,cellIndex=id/4%cells,block=id/(4*cells);
+        uvec2 cell=uvec2(cellIndex%9,cellIndex/9);
+        uvec2 lo=base/2+cell;
+        uint a=loadLow(block,lo,word),b=loadLow(block,lo+uvec2(1,0),word);
+        uint c=loadLow(block,lo+uvec2(0,1),word),d=loadLow(block,lo+1,word);
+#if CHANNELS != 64
+        a^=0x80808080u;b^=0x80808080u;c^=0x80808080u;d^=0x80808080u;
+#endif
+        uvec2 tl=uvec2(a,a>>8)&byteMask,tr=uvec2(b,b>>8)&byteMask;
+        uvec2 bl=uvec2(c,c>>8)&byteMask,br=uvec2(d,d>>8)&byteMask;
+        uvec2 top[2]=uvec2[2](3*tl+tr,tl+3*tr);
+        uvec2 bottom[2]=uvec2[2](3*bl+br,bl+3*br);
+        [[unroll]] for(uint j=0;j<4;j++) {
+            uvec2 local=2*cell+uvec2(j%2,j/2),padded=base+local;
+            bool valid=padded.x>0 && padded.y>0 && padded.x<=width && padded.y<=height;
+            uint encoded=0;
+            if(valid) {
+                uint s=skipWords[4*((block*skipRows+padded.y)*skipPitch+padded.x)+word];
+                uvec2 numerator=j<2 ? 3*top[j%2]+bottom[j%2] : top[j%2]+3*bottom[j%2];
+                encoded=activatePair(numerator.x,s&byteMask)|(activatePair(numerator.y,(s>>8)&byteMask)<<8);
+                if(auditPitch!=0 && local.x>0 && local.x<=16 && local.y>0 && local.y<=tileRows)
+                    boundaryWords[4*((block*auditRows+padded.y)*auditPitch+padded.x)+word]=encoded;
+            }
+            components[word][block*plane+local.y*span+local.x]=encoded;
+        }
+    }
+}
+#else
+#ifdef COLUMN_LOAD
+shared uvec4 window[blocks*plane];
+#else
+shared uvec2 window[2][blocks*plane];
+#endif
+
+uvec4 source(uint b,uvec2 padded) {
+#ifdef PADDED_READS
+    padded=min(padded,uvec2(lowWidth,lowHeight)+1);
+#else
+    if(padded.x>lowWidth+1 || padded.y>lowHeight+1) return uvec4(0);
+#endif
+    return low[(b*lowRows+padded.y)*lowPitch+padded.x];
+}
+void fillWindow(uvec2 base) {
+    for(uint n=gl_LocalInvocationIndex;n<blocks*cells;n+=128) {
+        uint b=n/cells;
+        uvec2 cell=uvec2((n%cells)%9,(n%cells)/9);
+        uvec2 lo=base/2+cell;
+        uvec4 corners[4]=uvec4[4](source(b,lo),source(b,lo+uvec2(1,0)),
+                                  source(b,lo+uvec2(0,1)),source(b,lo+1));
+        uvec4 encoded[4],skips[4];
+        bool valid[4];
+        [[unroll]] for(uint j=0;j<4;j++) {
+            uvec2 padded=base+cell*2+uvec2(j%2,j/2);
+            valid[j]=padded.x>0 && padded.y>0 && padded.x<=width && padded.y<=height;
+#ifdef PADDED_READS
+            uvec2 safe=min(padded,uvec2(width,height)+1);
+            skips[j]=skip[(b*skipRows+safe.y)*skipPitch+safe.x];
+#else
+            skips[j]=valid[j]?skip[(b*skipRows+padded.y)*skipPitch+padded.x]:uvec4(0);
+#endif
+        }
+        [[unroll]] for(uint k=0;k<4;k++) {
+            i16vec4 a=i16vec4(unpack8(int(corners[0][k]))), b0=i16vec4(unpack8(int(corners[1][k])));
+            i16vec4 c=i16vec4(unpack8(int(corners[2][k]))), d=i16vec4(unpack8(int(corners[3][k])));
+            i16vec4 top[2]=i16vec4[2](3s*a+b0,a+3s*b0);
+            i16vec4 bot[2]=i16vec4[2](3s*c+d,c+3s*d);
+            [[unroll]] for(uint j=0;j<4;j++) {
+#ifdef BLEND_SHIFT
+                i16vec4 numerator=j<2?3s*top[j%2]+bot[j%2]:top[j%2]+3s*bot[j%2];
+#if CHANNELS == 64
+                // Both inputs to decoder 5 are ReLU outputs.
+                i16vec4 v=numerator>>4;
+#else
+                // For negative numerators add 15 before the arithmetic shift to truncate toward zero.
+                i16vec4 v=(numerator+i16vec4((u16vec4(numerator)>>15)*15us))>>4;
+#endif
+#else
+                i16vec4 v=(j<2?3s*top[j%2]+bot[j%2]:top[j%2]+3s*bot[j%2])/16s;
+#endif
+                v=clamp(v+i16vec4(unpack8(int(skips[j][k]))),0s,127s);
+                encoded[j][k]=valid[j]?pack32(u8vec4(v)):0u;
+            }
+        }
+        [[unroll]] for(uint j=0;j<4;j++) {
+            uvec2 local=2*cell+uvec2(j%2,j/2);
+            uint ix=b*plane+local.y*span+local.x;
+#ifdef COLUMN_LOAD
+            window[ix]=encoded[j];
+#else
+            window[0][ix]=encoded[j].xy;window[1][ix]=encoded[j].zw;
+#endif
+            if(auditPitch!=0 && valid[j] && local.x>0 && local.x<=16 && local.y>0 && local.y<=tileRows) {
+                uvec2 p=base+local;
+                boundary[(b*auditRows+p.y)*auditPitch+p.x]=encoded[j];
+            }
+        }
+    }
+}
+#endif
+
+void main() {
+    uvec2 base=gl_WorkGroupID.xy*uvec2(16,tileRows);
+    fillWindow(base);
+    barrier();
+    uint wave=gl_SubgroupID,lane=gl_SubgroupInvocationID,halfWave=lane/16;
+    uint block=wave%blocks,first=4*(wave/blocks),column=lane%16;
+    C sums[4]; [[unroll]] for(uint r=0;r<4;r++) sums[r]=C(0);
+    for(uint tap=0;tap<9;tap++) {
+        [[unroll]] for(uint b=0;b<blocks;b++) {
+            A matrix;
+            coopMatLoad(matrix,weights,((block*9+tap)*blocks+b)*64,4,gl_CooperativeMatrixLayoutRowMajor);
+            [[unroll]] for(uint r=0;r<4;r++) {
+#ifdef COLUMN_LOAD
+                B inputs;
+                coopMatLoad(inputs,window,b*plane+(first+r+tap/3)*span+tap%3,1,gl_CooperativeMatrixLayoutColumnMajor);
+#else
+                uint index=b*plane+(first+r+tap/3)*span+column+tap%3;
+#ifdef PACKED_INPUT
+                uvec2 bytes=uvec2(components[halfWave*2][index],components[halfWave*2+1][index]);
+#else
+                uvec2 bytes=window[halfWave][index];
+#endif
+                B inputs; [[unroll]] for(uint j=0;j<8;j++) inputs[j]=int8_t(bytes[j/4]>>(8*(j%4)));
+#endif
+                sums[r]=coopMatMulAdd(matrix,inputs,sums[r]);
+            }
+        }
+    }
+    [[unroll]] for(uint r=0;r<4;r++) {
+        uvec2 p=base+uvec2(column,first+r);
+        if(p.x<width && p.y<height) {
+            uvec2 v=uvec2(0);
+            [[unroll]] for(uint j=0;j<8;j++) {
+                uint ch=block*16+halfWave*8+j;
+                int q=int(float(sums[r][j])*affine[ch]+affine[CHANNELS+ch]);
+                v[j/4]|=uint(clamp(q,0,127))<<(8*(j%4));
+            }
+            finalBytes[2*((block*dstRows+p.y+1)*dstPitch+p.x+1)+halfWave]=v;
+        }
+    }
+}

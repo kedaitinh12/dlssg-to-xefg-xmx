@@ -346,6 +346,17 @@ Fork arithmetic modifications in W1c (only two locations):
   build 33. How that chain runs at a part of its size (step 0 on a tensor, step 11 by step 9's kernel) is after **Valarck**'s v22.1
   (`build_unet_wmma.py`, GPL-3.0), with the two passes named under *The U-Net at a part of its size*. The emulation for WARP and the check against plain sums (`tools/VerifyXeFgUNetChain.cpp`) are this mod's.
 
+### The U-Net's machine code from ACO for RDNA 3 and 4 (Overclockers' XeFG-Native-ACO)
+- `src/MfgPort/Aco/kernels` is `pool_stripe.comp`, `pool_pairs.comp`, `stripe_conv.comp`, `decoder_cells.comp`, `tail_low_tile.comp` and `layout.glsl` of
+  **XeFG-Native-ACO** by **Overclockers** (v14-preview, commit `27b8489`, GPL-3.0), unchanged. Which kernel runs which layer on which cards, what it is given and in
+  how many groups (`AcoUNetPolicy.h`), its root signature, and how AMD's driver is given the machine code (`AcoUNetD3d12.h`) are from there, too, by way of
+  **Valarck82/xefg-FakeMichau-tuned-by-Valarck** (commit `b7fb324`, `src/aco/Overclockers.h`, `OverclockersDirect.h`, `Direct22.h` and `Check.h`, GPL-3.0). So is the
+  idea to compare every step in the game before it is used. None of AMD's headers is here.
+- `src/MfgPort/Aco/aco_unet.bin` is what `tools/aco` makes of these files with the compiler of **Mesa** 25.2.8 (ACO, MIT), and nobody else's compiled kernels are in it.
+  `tools/aco/patch_mesa.py`, `compile_null.cpp` and `BuildAcoUNet.py` are after Valarck's `experiments/aco-win-rdna2` (`patch_mesa.py`, `dump.inc`,
+  `compile_null.cpp`, `overclockers_objects.py`, GPL-3.0), and the code they make is the same.
+- `tests/aco/emulator.h` and the check in `aco_unet_test.cpp` are after `check_unet.cpp` and `check_overclockers.cpp` there (GPL-3.0).
+
 ### The U-Net in one chain on tensor cores (upstream dlssg-to-xefg after build 25)
 - `src/MfgPort/Cuda/xefg_cuda_chain.cu` (the kernels, how weights and tensors lie in memory), `xefg_cuda_chain_variants.inc` and
   `xefg_cuda_chain_picks.inc` (which kernel at which resolution on which cards) are ported from `src/shaders/PortCuda.cu`,
