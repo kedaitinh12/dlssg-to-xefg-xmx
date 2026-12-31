@@ -1511,6 +1511,17 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* self, UINT x, UIN
             else if (!chainFirst) launched = Launch(self, r, x, y, z);
         }
     }
+    if (static std::atomic<int> told{0}; gCudaLayerOffMask.load(std::memory_order_relaxed) == ~0u && tEvalEpoch > 20 && told < 48)
+    {
+        ++told;
+        uint32_t program = 0; UINT bytes = 4;
+        const HRESULT hr = r.lastState ? r.lastState->GetPrivateData(GUID{ 0x5b0c0c0e, 0x9b1d, 0x4c0b, { 0x9c, 0x57, 0x3e, 0x1f, 0x0c, 0x3d, 0x7a, 0x42 } }, &bytes, &program) : E_FAIL;
+        char t[256];
+        std::snprintf(t, sizeof(t), "\"times\":%d,\"wants\":%d,\"epoch\":%llu,\"mine\":%d,\"layer\":%d,\"first\":%d,\"table\":%d,\"on\":%d,\"record\":%d,\"complete\":%d,\"hooked\":%d,\"hr\":%x,\"program\":%u,\"evallist\":%d",
+            tEvalWarpTimes, xefg_warp_times::Wants(), (unsigned long long)tEvalEpoch, r.list == self, r.layer, r.first, r.table == TableOf(self), gActive.load(), r.tableRecord != nullptr,
+            r.tableRecord && r.tableRecord->complete.load(), r.tableHooked, (unsigned)hr, program, self == tEvalList);
+        Log("cuda_told", t);
+    }
     if (!launched && !WarpInTurn(self, r, x, y, z, !recordPass))
         ListOriginal<DispatchFn>(self, kDispatch)(self, x, y, z);
     if (chainStep)
