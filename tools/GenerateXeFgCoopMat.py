@@ -36,6 +36,8 @@ KERNELS = [
     ("L_flow16_acc17", 2,  4, 16, 0, 0, 0,  8, 2, 17, 4, ["55e5d6b9", "34517926"]),
     ("L_3453044",      2,  4, 16, 0, 0, 0,  8, 2, 18, 4, ["3453044"]),
 ]
+# The ones that LAYER_LEAN of the shader gets under 16 KB of a group's memory
+LEAN = ("L_dcd8becf", "L_efbe3788")
 
 
 # In Red Dead Redemption 2 AMD's own Vulkan driver unrolls no loop on an RX 9000, not even one that a shader marks for it, as it compiles all of a game's
@@ -188,6 +190,11 @@ def main() -> int:
     rc = build_set(args.source, args.output / "gfx12_reg", "16x16x16-gfx12-reg", ["-DRADV_REG_ONLY=2"])
     if rc != 0:
         return rc
+    lean_kernels = [row for row in KERNELS if row[0] in LEAN]
+    lean_defines = ["-DRADV_REG_ONLY=2", "-DLAYER_LEAN=1"]
+    rc = build_set(args.source, args.output / "gfx12_reg" / "lean", "16x16x16-gfx12-reg-lean", lean_defines, kernels=lean_kernels)
+    if rc != 0:
+        return rc
     flow_kernels = [row for row in KERNELS if row[1] == 2]
     flow_ab_variants = (
         ("flow_sw", ["-DFLOW_WIN_DOUBLE_BUF=0", "-DFLOW_WSM_DOUBLE_BUF=1"]),
@@ -249,6 +256,9 @@ def main() -> int:
             rc = build_set(source, args.output / UNROLLED / sub_dir, f"{UNROLLED} {sub_dir}", defs) # the ones that run by default
             if rc != 0:
                 return rc
+        rc = build_set(source, args.output / UNROLLED / "gfx12_reg" / "lean", f"{UNROLLED} gfx12_reg/lean", lean_defines, kernels=lean_kernels)
+        if rc != 0:
+            return rc
     print(f"ok   [{UNROLLED}] {copies} copies of small loops' bodies")
     probe_source = args.source.parent / "xefg_coopmat_probe.comp"
     if probe_source.is_file():

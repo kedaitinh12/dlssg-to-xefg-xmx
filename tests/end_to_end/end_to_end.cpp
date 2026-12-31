@@ -224,7 +224,7 @@ int main(int argc, char** argv)
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
 		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3], &better[4], &better[5], &better[6]);
 		else if (a == "-status") statuses.push_back(next());
-		else if (a == "-press") presses.push_back(next()); // a button of the menu, before the game starts, so that what waits for a start counts
+		else if (a == "-press") presses.push_back(next()); // a button or a box of the menu, before the game starts, so that what waits for a start counts
 		else if (a == "-even") evenMost = std::atof(next());
 		else if (a == "-menu") menu = true;
 		else if (a == "-parts") parts = true;
@@ -263,7 +263,7 @@ int main(int argc, char** argv)
 			for (int look = 0; look < 2 && gPlugin.draw; ++look) { gPlugin.shown.clear(); gPlugin.draw(gPlugin.user); }
 			bool said = false;
 			for (const std::string& line : gPlugin.shown)
-				if (line.rfind(button.substr(0, button.find('#')) + ": ", 0) == 0) { std::printf("  %s\n", line.c_str()); said = true; }
+				if (line.rfind(button.substr(0, button.find('#')) + ": ", 0) == 0 || line == "[x] " + button) { std::printf("  %s\n", line.c_str()); said = true; }
 			if (!said) { std::printf("FAIL: no button \"%s\"\n", button.c_str()); return false; }
 		}
 		return true;

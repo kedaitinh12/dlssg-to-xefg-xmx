@@ -2885,6 +2885,25 @@ namespace VulkanPolicy
 
 	// Selects Cooperative Matrix workgroup size (128 or 256 threads).
 	// Workgroup size 256 requires tileH >= 16 and non-Flow layers; tileH < 16 or Flow MUST use 128.
+	// RDNA 4: another shader for a layer whose usual one takes more than 16 KB of a group's memory, of which a WGP has 128 KB: with 25 KB only five groups
+	// of four waves are there at a time, with 16 KB eight. The mod compares what both write, times them in the game and keeps the quicker one, as
+	// Rdna3RegMode::Measured does. kernel: its place in xefg_cuda::kKernels
+	enum class LeanKernel : uint8_t
+	{
+		None,
+		Lean,      // LAYER_LEAN of xefg_coopmat_layers.comp, in gfx12_reg/lean
+		Registers, // the one in gfx12_reg, which has the sums in registers
+	};
+	constexpr LeanKernel LeanKernelOf(uint32_t kernel) noexcept
+	{
+		return kernel == 2u || kernel == 3u ? LeanKernel::Lean : kernel == 9u ? LeanKernel::Registers : LeanKernel::None; // L_dcd8becf, L_efbe3788, L_748b0baf
+	}
+	// env: XEFG_COOP_MATRIX_LEAN. 0 leaves the usual ones
+	constexpr bool WantsLeanKernels(bool registersOfRdna4, bool k16, bool tunes, std::wstring_view env) noexcept
+	{
+		return registersOfRdna4 && k16 && !tunes && env != L"0";
+	}
+
 	constexpr uint32_t SelectCoopMatWorkgroupSize(
 		bool isFlow, uint32_t tileH, uint32_t subgroupSize,
 		bool isRdna3, bool isRdna4, bool rdna3LegacyLlpc, uint32_t kernelId) noexcept

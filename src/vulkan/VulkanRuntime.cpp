@@ -3472,6 +3472,11 @@ namespace
 		const auto sharpUiStats = d.d3d ? xvk::GetSharpHudStats(d.d3d.Get()) : xvk::SharpHudStats{};
 		vkHudInputs.cleanerUiUsable = sharpUiStats.cleanerUiReady;
 		vkHudInputs.cleanerUiReason = sharpUiStats.cleanerUiReason.c_str();
+		if (Plugin::options.debugLines.load(std::memory_order_relaxed)) // as on D3D12
+		{
+			vkHudInputs.cleanerUiUsable = false;
+			vkHudInputs.cleanerUiReason = "debug_lines";
+		}
 		// It compares the picture pixel by pixel with the shown one: both have to be whole. Up to here they are of one size and of one place
 		const auto whole = [&](const char* key, uint32_t pixels) { const uint32_t given = parameters.GetOr<uint32_t>(key, 0u); return !given || given == pixels; };
 		vkHudInputs.cleanerUiByImage = sharpUiStats.cleanerUiByImage && in.hudless && !parameters.GetOr<uint32_t>("DLSSG.HUDLessSubrectBaseX", 0u) &&
@@ -3546,6 +3551,8 @@ namespace
 		static std::atomic<int> sLastDebugLines{ -1 };
 		if (sLastDebugLines.exchange(debugLines ? 1 : 0, std::memory_order_relaxed) != (debugLines ? 1 : 0))
 			XeFG::SetDebugLines(debugLines);
+		if (d.d3d)
+			xvk::SetDebugLines(d.d3d.Get(), debugLines);
 
 		const bool ignoreGameReset = Plugin::options.ignoreGameReset.load(std::memory_order_relaxed);
 		const bool rawGameReset = (parameters.GetOr<uint32_t>("DLSSG.Reset", 0) != 0);

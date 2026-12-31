@@ -3455,7 +3455,9 @@ namespace
 				NotifySettingChanged(NoticeKind::LiveTemp, "Debug lines");
 			}
 			HelpMarker("Test mode: draws Intel's built-in indicator lines on generated frames\n"
-					   "so you can visually confirm frame generation is running.");
+					   "so you can visually confirm frame generation is running.\n"
+					   "Only XeFG's own last pass draws them, so while this is on that one makes the frames, without Cleaner UI, Sharper motion and\n"
+					   "Warp colors in composition.");
 
 			bool loggingOn = Plugin::options.logging;
 			if (api->Checkbox("Enable logging", &loggingOn))

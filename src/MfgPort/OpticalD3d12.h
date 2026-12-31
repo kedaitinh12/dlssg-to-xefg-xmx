@@ -111,6 +111,8 @@ namespace xefg_optical_d3d12
 	// M1 per-feature measurement suspend toggles (latched at BeginExecute on real-frame boundaries only).
 	void SetMeasureSuspended(bool suspended) noexcept;
 	bool IsMeasureSuspended() noexcept;
+	// XeFG's debug lines are drawn by its own last pass only, so from the next pair on it's that one that runs
+	void SetDebugLines(bool on) noexcept;
 	void SetColumnSplatMeasureSuspended(bool suspended) noexcept;
 	bool IsColumnSplatMeasureSuspended() noexcept;
 	void SetSharpMotionMeasureSuspended(bool suspended) noexcept;

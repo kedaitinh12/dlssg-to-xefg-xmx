@@ -1034,7 +1034,8 @@ public:
     std::string DeltaWarpReason() const;
     bool IsOpticalComposeActive() const noexcept { return opticalComposeActive_.load(std::memory_order_acquire); }
     void SetOpticalComposeSuspended(bool off) noexcept { opticalComposeSuspended_.store(off, std::memory_order_release); }
-    bool IsOpticalComposeSuspended() const noexcept { return opticalComposeSuspended_.load(std::memory_order_acquire); }
+    bool IsOpticalComposeSuspended() const noexcept { return opticalComposeSuspended_.load(std::memory_order_acquire) || debugLines_.load(std::memory_order_acquire); }
+    void SetDebugLines(bool on) noexcept { debugLines_.store(on, std::memory_order_release); }
     void SetDeltaWarpSuspended(bool off) noexcept { deltaWarpSuspended_.store(off, std::memory_order_release); }
     bool IsDeltaWarpSuspended() const noexcept { return deltaWarpSuspended_.load(std::memory_order_acquire); }
     bool HasStockWarpFallback() const noexcept { return hasStockWarpFallback_.load(std::memory_order_acquire); }
@@ -1409,7 +1410,7 @@ private:
     std::atomic<bool> deltaWarpActive_{false};
     std::atomic<bool> deltaWarpUntested_{false};
     bool warpAnyAmd_ = false;
-    std::atomic<bool> opticalComposeSuspended_{false};
+    std::atomic<bool> opticalComposeSuspended_{false}, debugLines_{false};
     std::atomic<bool> deltaWarpSuspended_{false};
     std::atomic<bool> hasStockWarpFallback_{false};
     mutable std::mutex deltaWarpMutex_;

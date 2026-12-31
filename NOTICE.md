@@ -287,7 +287,7 @@ Fork arithmetic modifications in W1c (only two locations):
   (commit `7a4ac1f`, GPL-3.0), and what tells them from see-through sights, soft rims and marks whose color a mod changes of that one's second beta
   (commit `6bb4edb`, GPL-3.0), but for how soon XeFG's color is taken next to them, which is this mod's. When all tiles are looked at for them, what counts as looked
   at, and the smaller list for the pictures that are made here are of the commit `a98f93a` after that (GPL-3.0). That a scope's pixels are known one pair before is of
-  its v25 (build 127, GPL-3.0). `DeltaHudDrawn.hlsl` and the same parts of the other files in HLSL are ports of them.
+  its v25 (build 127, GPL-3.0), and so is that XeFG's debug lines need XeFG's own last pass. `DeltaHudDrawn.hlsl` and the same parts of the other files in HLSL are ports of them.
 - That colors are learnt for a picture that is in use, too, where more differs than an interface makes (`Rough` in `HudBareWatch` and `HudColorsLink`), and that the log of
   the session before is kept (`log_dir::StartLog` in `src/LogDirPolicy.h`) are of the same v24.
 - That Sharper motion stays off with AMD's Windows driver in Vulkan games (`SharperMotionIsRight` in `src/vulkan/VulkanPolicy.h`) goes by what its v22 found.
