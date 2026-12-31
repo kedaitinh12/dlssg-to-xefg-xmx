@@ -91,6 +91,7 @@ namespace
 
 	std::atomic<LogFunction> gLog{nullptr};
 	std::atomic<bool> gMeasureSuspended{false};
+	std::atomic<bool> gDebugLines{false};
 	std::atomic<bool> gColumnSplatMeasureSuspended{false};
 	std::atomic<bool> gSharpMotionMeasureSuspended{false};
 	std::atomic<bool> gForceDisableSharpForMeasure{false};
@@ -2058,6 +2059,11 @@ void SetMeasureSuspended(bool suspended) noexcept
 	gMeasureSuspended.store(suspended, std::memory_order_release);
 }
 
+void SetDebugLines(bool on) noexcept
+{
+	gDebugLines.store(on, std::memory_order_release);
+}
+
 bool IsMeasureSuspended() noexcept
 {
 	return gMeasureSuspended.load(std::memory_order_acquire);
@@ -2506,7 +2512,7 @@ void BeginExecute(
 	{
 		// On for Cleaner UI alone, XeFG's own passes stay as they are where that one has nothing to do
 		gRt.latchedNotNeeded = gRt.onlyForCleanerUi && !gCleanerUiNeedsIt.load(std::memory_order_acquire);
-		gRt.latchedSuspend = gMeasureSuspended.load(std::memory_order_acquire) || gRt.latchedNotNeeded;
+		gRt.latchedSuspend = gMeasureSuspended.load(std::memory_order_acquire) || gRt.latchedNotNeeded || gDebugLines.load(std::memory_order_acquire);
 		gRt.latchedColSuspend = gColumnSplatMeasureSuspended.load(std::memory_order_acquire);
 		gRt.latchedSharpSuspend = gSharpMotionMeasureSuspended.load(std::memory_order_acquire);
 		gRt.latchedForceDisableSharp = gForceDisableSharpForMeasure.load(std::memory_order_acquire);

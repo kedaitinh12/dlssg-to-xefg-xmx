@@ -257,6 +257,8 @@ public:
     const std::string& Dp4aPayloadReason() const noexcept { return dp4aPayloadReason_; }
     const VulkanDp4aPolicy::VulkanDotTables& DotTables() const noexcept { return dotTables_; }
     const VulkanDp4aPolicy::VulkanDotTables& FastDotTables() const noexcept { return fastDotTables_; }
+    // The kernels for AMD's own driver in place of the others, the faster ones for RADV included. false: they aren't there
+    bool TakeLlpcDotTables();
     bool FindDotKernelLanes(const std::string& spvSha256, uint32_t& outLanes);
     bool ReadDotVariant(const std::string& variantName, std::vector<uint32_t>& outSpv,
                         std::vector<uint8_t>& outRs, uint32_t& outLanes);
@@ -317,6 +319,7 @@ private:
     std::unordered_map<std::string, uint32_t> dotSpvShaToLanes_;
     VulkanDp4aPolicy::VulkanDotTables dotTables_{};
     VulkanDp4aPolicy::VulkanDotTables fastDotTables_{};
+    VulkanDp4aPolicy::VulkanDotTables llpcDotTables_{};
     OpticalProgramSet opticalPrograms_{};
 };
 std::string Sha256(const void* data, size_t size);
@@ -1031,7 +1034,8 @@ public:
     std::string DeltaWarpReason() const;
     bool IsOpticalComposeActive() const noexcept { return opticalComposeActive_.load(std::memory_order_acquire); }
     void SetOpticalComposeSuspended(bool off) noexcept { opticalComposeSuspended_.store(off, std::memory_order_release); }
-    bool IsOpticalComposeSuspended() const noexcept { return opticalComposeSuspended_.load(std::memory_order_acquire); }
+    bool IsOpticalComposeSuspended() const noexcept { return opticalComposeSuspended_.load(std::memory_order_acquire) || debugLines_.load(std::memory_order_acquire); }
+    void SetDebugLines(bool on) noexcept { debugLines_.store(on, std::memory_order_release); }
     void SetDeltaWarpSuspended(bool off) noexcept { deltaWarpSuspended_.store(off, std::memory_order_release); }
     bool IsDeltaWarpSuspended() const noexcept { return deltaWarpSuspended_.load(std::memory_order_acquire); }
     bool HasStockWarpFallback() const noexcept { return hasStockWarpFallback_.load(std::memory_order_acquire); }
@@ -1161,6 +1165,7 @@ public:
     VulkanDp4aPolicy::SelfTestState DotSelfTestState() const noexcept;
     ProgramSet& programs() noexcept { return programs_; }
     const ProgramSet& programs() const noexcept { return programs_; }
+    bool HasLlpcKernels() const noexcept { return llpcKernels_; } // the ones for AMD's own driver are the ones that run
     bool HasDotPayload() const noexcept { return programs_.Dp4aPayloadReady() && programs_.DotTables().valid; }
     // XEFG_FAST_NETWORKS_TEST, only on a device that is the CPU: it takes the kernels for 32 lanes and RDNA 2, whatever its subgroups are (their code
     // gives the same numbers with any size that divides 32). 2: one of the comparisons of the faster kernels has to fail. 3: they are taken for the slower ones
@@ -1398,13 +1403,14 @@ private:
     VulkanDp4aPolicy::VulkanDotSupportDecision dotBaseDecision_{};
     std::atomic<uint8_t> dotSelfTestState_{static_cast<uint8_t>(VulkanDp4aPolicy::SelfTestState::NotRun)};
     uint32_t driverId_ = 0u;
+    bool llpcKernels_ = false;
     bool storageImageWriteWithoutFormatEnabled_ = false;
     bool rewrittenWarpEnabled_ = true;
     bool rewrittenWarpAllEnabled_ = false;
     std::atomic<bool> deltaWarpActive_{false};
     std::atomic<bool> deltaWarpUntested_{false};
     bool warpAnyAmd_ = false;
-    std::atomic<bool> opticalComposeSuspended_{false};
+    std::atomic<bool> opticalComposeSuspended_{false}, debugLines_{false};
     std::atomic<bool> deltaWarpSuspended_{false};
     std::atomic<bool> hasStockWarpFallback_{false};
     mutable std::mutex deltaWarpMutex_;

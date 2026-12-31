@@ -5,7 +5,7 @@
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
 //              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-better 4.5,12,30] [-menu] [-parts]
-//              [-debug] [-gbv] [-turn 0,-6] [-shadow] [-scope] [-icons] [-tinted] [-sight] [-border] [-addon] [-card] [-time 6]
+//              [-debug] [-gbv] [-even 0.2] [-turn 0,-6] [-shadow] [-scope] [-icons] [-tinted] [-sight] [-border] [-addon] [-card] [-time 6]
 //
 // It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
 // dark in turn, as the game's own frames around it are right. A detail that is a pixel off isn't seen like that, and the patch's average leaves it out.
@@ -17,6 +17,9 @@
 //            scene's. Fails if the menu needs more than so many frames after it to say -status again
 // -save      the frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
 // -better    fails unless they are nearer to the real ones than this: everywhere, near the interface, around the disc
+// -even      fails if a step from one frame to the next, of the real and the generated ones, changes the picture by more than this over or under an even
+//            share, as a part of that (src/EvenSteps.h). With XEFG_STEPS=2 in the environment what the mod itself says of it in its log has to be there
+//            and to be as near, and with it -before has to be long enough for eight pairs, 80 or more
 // -uint      the depth is a texture of integers that are the bits of its floats. Direct3D
 // -typeless  the game's textures have formats without a type, which no view can have. Direct3D
 // -upscaled  the depth is of half the output's size whatever the motion vectors are, as with an upscaler and vectors of the output's size
@@ -58,6 +61,8 @@
 #include "vulkan.h"
 #endif
 
+#include "../../src/EvenSteps.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -65,6 +70,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <string>
@@ -98,6 +105,7 @@ int main(int argc, char** argv)
 	double green = 0.0;
 	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
 	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u;
+	double evenMost = -1.0;
 	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
 	bool cuts = false; // to other scenes, of which the game tells neither by a reset nor by its camera
@@ -148,7 +156,8 @@ int main(int argc, char** argv)
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
 		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3], &better[4], &better[5], &better[6]);
 		else if (a == "-status") statuses.push_back(next());
-		else if (a == "-press") presses.push_back(next()); // a button of the menu, before the game starts, so that what waits for a start counts
+		else if (a == "-press") presses.push_back(next()); // a button or a box of the menu, before the game starts, so that what waits for a start counts
+		else if (a == "-even") evenMost = std::atof(next());
 		else if (a == "-menu") menu = true;
 		else if (a == "-green") green = std::atof(next()); // so many hundredths of the interface at least, and nearly nothing else, are colored green (InterfaceShown.hlsl)
 		else if (a == "-parts") parts = true;
@@ -187,7 +196,7 @@ int main(int argc, char** argv)
 			for (int look = 0; look < 2 && gPlugin.draw; ++look) { gPlugin.shown.clear(); gPlugin.draw(gPlugin.user); }
 			bool said = false;
 			for (const std::string& line : gPlugin.shown)
-				if (line.rfind(button.substr(0, button.find('#')) + ": ", 0) == 0) { std::printf("  %s\n", line.c_str()); said = true; }
+				if (line.rfind(button.substr(0, button.find('#')) + ": ", 0) == 0 || line == "[x] " + button) { std::printf("  %s\n", line.c_str()); said = true; }
 			if (!said) { std::printf("FAIL: no button \"%s\"\n", button.c_str()); return false; }
 		}
 		return true;
@@ -527,6 +536,56 @@ int main(int argc, char** argv)
 	if (scene.scope) std::printf("around the scope: %.2f, on its lines %.2f, beside them %.2f\n", away[5], lines[0] / (std::max)(ofLines[0], 1.0), lines[1] / (std::max)(ofLines[1], 1.0));
 	std::printf("light and dark in turn: %.2f of 1023 on average over patches of %dx%d pixels, %.1f at most, %.2f %% of them by more than a hundredth\n",
 		blinks / (std::max)(patches, 1.0), kPatch, kPatch, blinkMost, 100.0 * blinking / (std::max)(patches, 1.0));
+
+	if (!cuts && (frames > 1u || evenMost >= 0.0))
+	{
+		EvenSteps steps;
+		const auto add = [&](std::vector<float>& to, const std::vector<uint32_t>& picture) {
+			for (uint32_t i = 0; i < EvenSteps::kRows; ++i)
+				for (uint32_t x = 0; x < W; x += 2u)
+				{
+					const uint32_t v = picture[size_t(EvenSteps::Row(i, H)) * W + x];
+					to.push_back(static_cast<float>((0.2126 * Level(v, 0, eight) + 0.7152 * Level(v, 1, eight) + 0.0722 * Level(v, 2, eight)) / 1023.0));
+				}
+		};
+		scene.light = lit(before + kPairs);
+		scene.look = look(before + kPairs);
+		for (uint32_t k = before + 1u; k <= before + kPairs; ++k)
+		{
+			std::vector<float> light;
+			add(light, Picture(scene, k - 1.0, eight, true));
+			for (uint32_t i = 0; i < frames; ++i) add(light, taken[size_t(k - before - 1u) * frames + i]);
+			add(light, Picture(scene, k, eight, true));
+			(void)steps.Add(light.data(), light.size() / (frames + 2u), frames);
+		}
+		std::printf("the picture's steps:");
+		for (uint32_t s = 0; s <= frames && steps.Pairs(); ++s) std::printf(" %.1f", steps.Share(s));
+		std::printf(" %% of the way, %.2f off at most, in %u pairs\n", steps.Worst(), steps.Pairs());
+		if (evenMost >= 0.0 && (steps.Pairs() == 0u || steps.Worst() > evenMost))
+		{
+			std::printf("FAIL: more than %.2f, or nothing that moves\n", evenMost);
+			ok = false;
+		}
+		char every[8]{};
+		if (evenMost >= 0.0 && GetEnvironmentVariableA("XEFG_STEPS", every, sizeof(every)) > 0u)
+		{
+			std::string last;
+			for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::absolute(dll).parent_path()))
+				if (entry.path().extension() == ".log")
+				{
+					std::ifstream f(entry.path());
+					for (std::string line; std::getline(f, line);)
+						if (const size_t at = line.find("picture_steps "); at != std::string::npos) last = line.substr(at);
+				}
+			const size_t of = last.find("\"multiplier\":" + std::to_string(frames + 1u) + ","), at = last.find("\"worst\":");
+			std::printf("the mod's log: %s\n", last.empty() ? "nothing" : last.c_str());
+			if (of == std::string::npos || at == std::string::npos || std::atof(last.c_str() + at + 8) > evenMost)
+			{
+				std::printf("FAIL: that isn't %ux, or more than %.2f\n", frames + 1u, evenMost);
+				ok = false;
+			}
+		}
+	}
 
 	if (parts)
 		for (int of = 1; of < (scene.names ? 5 : 4); ++of)

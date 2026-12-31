@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Super resolution with NVIDIA's DLSS: nvngx_dlss.dll from the folder XeMFG-SR, run by the driver's NGX on NVIDIA's graphics cards, or by a
-// replacement of it from that folder that runs DLSS on others (d4r's nvngx.dll on Radeon). NVIDIA's SDK isn't needed to build this.
+// replacement of it from that folder: one that runs DLSS on others (d4r's nvngx.dll on Radeon), or one with kernels of its own for NVIDIA's networks
+// (Odd DLSS's on an RTX 50 or 40). NVIDIA's SDK isn't needed to build this.
 
 #include "UpscalerDlss.h"
 #include "UpscalerOpenSr.h"
@@ -231,7 +232,11 @@ std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& fir
 	NgxCalls calls;
 	for (const wchar_t* const place : { L"", L"d4r\\" })
 		if (Load(folder + place + L"nvngx.dll", calls))
+		{
+			if (games) // Odd DLSS's passes it on to the driver's
+				calls.shutdown = nullptr;
 			return MakeDlss(device, first, calls, folder + place, preset, why); // it has DLSS beside it
+		}
 	if (!LoadDrivers(calls))
 	{
 		why = "it needs an RTX graphics card with NVIDIA's driver, or OpenSR or d4r's nvngx.dll in the folder XeMFG-SR for a Radeon";

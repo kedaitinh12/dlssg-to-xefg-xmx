@@ -5,7 +5,7 @@ import csv
 import hashlib
 from pathlib import Path
 import struct
-from GenerateXeFgCoopMat import KERNELS
+from GenerateXeFgCoopMat import KERNELS, LEAN, UNROLLED
 
 
 def validate_spirv(path, digest, size):
@@ -69,6 +69,11 @@ if __name__ == '__main__':
             sub_dir = args.directory / sub
             if sub_dir.is_dir():
                 check(sub_dir)
+        unrolled = args.directory / UNROLLED
+        for sub_dir in (unrolled, unrolled / 'gfx12_reg', unrolled / 'k32_16x16x32'): # these have to be there
+            check(sub_dir)
+        for sub_dir in (args.directory, unrolled):
+            check(sub_dir / 'gfx12_reg' / 'lean', [row for row in KERNELS if row[0] in LEAN], (2, 2))
         for base_dir in (args.directory, args.directory / 'radv_reg', args.directory / 'gfx12_reg'):
             for flow_sub in ('flow_sw', 'flow_swgt', 'flow_ss'):
                 flow_dir = base_dir / flow_sub

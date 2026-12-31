@@ -521,6 +521,24 @@ namespace VulkanPolicy
 
 	// Identifies AMD RDNA 4 (gfx1200/gfx1201: RX 9070 XT / 9070 / 9060 XT, PCI DeviceID 0x7550..0x75FF), where 3rd-gen
 	// Matrix Cores deliver 2048 INT8 ops/clock/CU (4x DP4a's 512 ops/clock/CU).
+	// Whose card it is, by its driver (VkDriverId). What a layer or the driver says to games can be another: with D4R an RX 7900 GRE is an NVIDIA one
+	// that has VK_NVX_binary_import too, and CUDA's kernels were tried on it (Valarck's v25). Its device id stays the made up one
+	inline constexpr uint32_t DriverVendor(uint32_t driverId, uint32_t reported) noexcept
+	{
+		switch (driverId)
+		{
+		case 1u: // VK_DRIVER_ID_AMD_PROPRIETARY
+		case 2u: // VK_DRIVER_ID_AMD_OPEN_SOURCE
+		case 3u: // VK_DRIVER_ID_MESA_RADV
+			return 0x1002u;
+		case 5u: // VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS
+		case 6u: // VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA
+			return 0x8086u;
+		default:
+			return reported;
+		}
+	}
+
 	inline bool IsAmdRdna4Device(uint32_t vendorId, uint32_t deviceId, std::string_view deviceName = {}) noexcept
 	{
 		if (vendorId != 0x1002)
@@ -2247,6 +2265,20 @@ namespace VulkanPolicy
 		return IsOnWord(raw);
 	}
 
+	// Whether the driver unrolls no loop in this process, whatever a shader says: AMD's own, which compiles all of a game's device by the game's profile, for Red
+	// Dead Redemption 2 on RDNA 4 (xgl, icd/settings/settings.cpp). Then the matrix kernels with the small loops written out are taken. exe: with or
+	// without its folder. env: XEFG_COOP_MATRIX_UNROLLED, 0 or 1
+	inline bool DriverKeepsLoops(uint32_t driverId, bool rdna4, std::wstring_view exe, std::wstring_view env = {}) noexcept
+	{
+		if (env == L"0" || env == L"1")
+			return env == L"1";
+		if (const size_t at = exe.find_last_of(L"\\/"); at != std::wstring_view::npos)
+			exe.remove_prefix(at + 1u);
+		constexpr std::wstring_view kGame = L"rdr2.exe";
+		return (driverId == 1u || driverId == 2u) && rdna4 && exe.size() == kGame.size() && // VK_DRIVER_ID_AMD_PROPRIETARY, VK_DRIVER_ID_AMD_OPEN_SOURCE
+			std::equal(exe.begin(), exe.end(), kGame.begin(), [](wchar_t a, wchar_t b) { return (a >= L'A' && a <= L'Z' ? static_cast<wchar_t>(a + 32) : a) == b; });
+	}
+
 	inline bool AllowVulkanCoopMatrix(uint32_t vendorId, uint32_t deviceId, std::string_view deviceName,
 		bool rdna2OptIn = false) noexcept
 	{
@@ -2866,6 +2898,25 @@ namespace VulkanPolicy
 
 	// Selects Cooperative Matrix workgroup size (128 or 256 threads).
 	// Workgroup size 256 requires tileH >= 16 and non-Flow layers; tileH < 16 or Flow MUST use 128.
+	// RDNA 4: another shader for a layer whose usual one takes more than 16 KB of a group's memory, of which a WGP has 128 KB: with 25 KB only five groups
+	// of four waves are there at a time, with 16 KB eight. The mod compares what both write, times them in the game and keeps the quicker one, as
+	// Rdna3RegMode::Measured does. kernel: its place in xefg_cuda::kKernels
+	enum class LeanKernel : uint8_t
+	{
+		None,
+		Lean,      // LAYER_LEAN of xefg_coopmat_layers.comp, in gfx12_reg/lean
+		Registers, // the one in gfx12_reg, which has the sums in registers
+	};
+	constexpr LeanKernel LeanKernelOf(uint32_t kernel) noexcept
+	{
+		return kernel == 2u || kernel == 3u ? LeanKernel::Lean : kernel == 9u ? LeanKernel::Registers : LeanKernel::None; // L_dcd8becf, L_efbe3788, L_748b0baf
+	}
+	// env: XEFG_COOP_MATRIX_LEAN. 0 leaves the usual ones
+	constexpr bool WantsLeanKernels(bool registersOfRdna4, bool k16, bool tunes, std::wstring_view env) noexcept
+	{
+		return registersOfRdna4 && k16 && !tunes && env != L"0";
+	}
+
 	constexpr uint32_t SelectCoopMatWorkgroupSize(
 		bool isFlow, uint32_t tileH, uint32_t subgroupSize,
 		bool isRdna3, bool isRdna4, bool rdna3LegacyLlpc, uint32_t kernelId) noexcept

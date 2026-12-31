@@ -1298,6 +1298,17 @@ int main(int argc, char**)
 		const HostSettings kept = WithPreset(mine, Preset::Performance);
 		CHECK(kept.multiplier == 4u && kept.vsync && kept.superResolution == 3u && kept.warp && kept.sceneData); // Frame Warp needs the depth
 	}
+	{
+		// DLSS's networks: NVIDIA's own first, those of Odd DLSS behind them, each number once
+		for (size_t i = 0u; i < std::size(kDlssPresets); ++i)
+		{
+			CHECK(ClampedPreset(kDlssPresets[i].number) == kDlssPresets[i].number);
+			for (size_t j = 0u; j < i; ++j)
+				CHECK(kDlssPresets[i].number != kDlssPresets[j].number);
+		}
+		CHECK(kDlssPresets[0].number == 0u && ClampedPreset(1u) == 1u && ClampedPreset(14u) == 14u && ClampedPreset(15u) == 15u);
+		CHECK(ClampedPreset(2u) == 0u && ClampedPreset(16u) == 0u);
+	}
 
 	std::printf("pacer_test: %d checks, %d failed\n", gChecks, gFailed);
 	return gFailed ? 1 : 0;

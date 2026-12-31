@@ -96,6 +96,7 @@ sources=(
 	src/CleanTrails.cpp
 	src/HudPanels.cpp
 	src/SceneCut.cpp
+	src/StepWatch.cpp
 	src/HudlessMatch.cpp
 	src/FrameGenerator.cpp
 	src/RealVendor.cpp

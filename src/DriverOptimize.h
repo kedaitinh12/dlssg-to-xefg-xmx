@@ -3,11 +3,11 @@
 //
 // NVIDIA's driver watches new shaders run and compiles them again in the background with what it saw, but gives up while it thinks that the CPU
 // has no time for it. The same shaders then stay slow for as long as the game runs, a rewritten warp above all. Asked for measurements at any
-// cost it doesn't give up. That holds for the whole device, the game's shaders too, so only until the driver has had no more to see for a while,
-// or, where a rewritten warp runs, for as long as frames are generated: left to the driver again an RTX card took 0.95 ms for what had been
-// 0.66 ms within four seconds, and it never came down (Valarck's log of such a card). Off by default since his v24 beta 2, which doesn't ask any
-// more: the game's shaders are measured as well, and its frame rate may fall.
-// After Valarck82/Delta-FG (Build 98 and v22, GPL-3.0), see NOTICE.md. No Windows headers: tests/vulkan_runtime/policy_test.cpp has it too.
+// cost it doesn't give up. That holds for the whole device, the game's shaders too, so it's only asked while a rewritten warp runs, and then for as
+// long as frames are generated: left to the driver again an RTX card took 0.95 ms for what had been 0.66 ms within four seconds, and it never came
+// down (Valarck's log of such a card). His v24 didn't ask any more, and an RTX 5080 took 0.86 ms for a generated frame instead of 0.56: 205 FPS
+// instead of 210 at 3X, though 147 instead of 145 at 2X. So v24.1 asks again, with a switch, and so does this mod.
+// After Valarck82/Delta-FG (Build 98, v22 and v25, GPL-3.0), see NOTICE.md. No Windows headers: tests/vulkan_runtime/policy_test.cpp has it too.
 
 #include <algorithm>
 #include <atomic>

@@ -3476,7 +3476,9 @@ namespace
 				NotifySettingChanged(NoticeKind::LiveTemp, "Debug lines");
 			}
 			HelpMarker("Test mode: draws Intel's built-in indicator lines on generated frames\n"
-					   "so you can visually confirm frame generation is running.");
+					   "so you can visually confirm frame generation is running.\n"
+					   "Only XeFG's own last pass draws them, so while this is on that one makes the frames, without Cleaner UI, Sharper motion and\n"
+					   "Warp colors in composition.");
 
 			bool loggingOn = Plugin::options.logging;
 			if (api->Checkbox("Enable logging", &loggingOn))
@@ -4551,7 +4553,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	}
 	Plugin::options.wmmaQueueMode.store(std::clamp(getIntSetting("D3D12VulkanWmmaQueue", 0), 0, 2), std::memory_order_relaxed);
 	initialWmmaQueueMode = Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed);
-	Plugin::options.driverOptimizes = getBoolSetting("DriverOptimizes", false);
+	Plugin::options.driverOptimizes = getBoolSetting("DriverOptimizes", true);
 	Plugin::options.wmmaGpuBench = getBoolSetting("WmmaGpuBench", false);
 	initialWmmaGpuBench = Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed);
 	Plugin::options.coopLayerBench = getBoolSetting("CoopLayerBench", false);

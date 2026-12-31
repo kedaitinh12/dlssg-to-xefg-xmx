@@ -873,7 +873,7 @@ bool FrameGenerator::DriverOptimizes() noexcept
 	}
 	const auto& o = Plugin::options;
 	const bool warps = o.rewrittenWarpD3d12.load(std::memory_order_relaxed) || o.opticalComposeD3d12.load(std::memory_order_relaxed);
-	const auto call = r.policy.Next(now, o.driverOptimizes.load(std::memory_order_relaxed), xefg_pipelines_created.load(std::memory_order_relaxed), warps);
+	const auto call = r.policy.Next(now, warps && o.driverOptimizes.load(std::memory_order_relaxed), xefg_pipelines_created.load(std::memory_order_relaxed), warps);
 	if (call != DriverOptimize::Call::None)
 	{
 		ComPtr<ID3D12Device6> device6 = r.asked;
@@ -3483,6 +3483,11 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	hudInputs.preferNativeForWmma = UseWmmaBridge(wanted.model, D3D12VulkanWmma::Active() || D3D12VulkanWmma::NeedsRecovery());
 	hudInputs.cleanerUiUsable = !vkd3dInterop && optStatus.cleanerUiUsable;
 	hudInputs.cleanerUiReason = (!vkd3dInterop && !optStatus.cleanerUiReason.empty()) ? optStatus.cleanerUiReason.c_str() : "unavailable";
+	if (Plugin::options.debugLines.load(std::memory_order_relaxed)) // drawn by XeFG's own last pass, which Cleaner UI replaces (Valarck's v25)
+	{
+		hudInputs.cleanerUiUsable = false;
+		hudInputs.cleanerUiReason = "debug_lines";
+	}
 	hudInputs.tier4AutoEnabled = tier4AutoOpt;
 	hudInputs.cleanerUiFirst = tier4AutoOpt;
 	hudInputs.cleanerUiByImage = hudlessWhole && optStatus.cleanerUiByPicture;
@@ -3819,6 +3824,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	static std::atomic<int> sLastDebugLines{ -1 };
 	if (sLastDebugLines.exchange(debugLines ? 1 : 0, std::memory_order_relaxed) != (debugLines ? 1 : 0))
 		XeFG::SetDebugLines(debugLines);
+	xefg_optical_d3d12::SetDebugLines(debugLines);
 
 	// After CreateContext: before it, the route has not been installed yet
 	if (pathChanged && path == Plugin::Path::Cuda)
@@ -7238,6 +7244,13 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				if (abProfiler.IsActive())
 					abProfiler.EndStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::GeneratedCopy);
 			}
+
+			// How far the picture went in each of the steps, for the log. What the WMMA bridge makes is only there after the list
+			if (frameIndex == 1u)
+				stepWatch.Next();
+			if (const Frame &older = context->frames[context->PrevIndex()], &newer = context->frames[context->current];
+				stepWatch.Wants() && context->pairValid && older.valid && newer.valid && currentExecRoute != ActiveExecRoute::VulkanWmma)
+				stepWatch.Frame(device.Get(), cmdList, frameIndex, effectiveCount, output, older.backbuffer.Get(), newer.backbuffer.Get());
 		}
 		else
 		{

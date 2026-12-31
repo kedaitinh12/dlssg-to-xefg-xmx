@@ -296,6 +296,7 @@ bool IsDeltaWarpUntested(ID3D12Device* device) noexcept;
 uint64_t DeltaWarpSeenCount(ID3D12Device* device) noexcept;
 OpticalComposeStats GetOpticalComposeStats(ID3D12Device* device);
 void SetOpticalComposeMeasureSuspended(ID3D12Device* device, bool off) noexcept;
+void SetDebugLines(ID3D12Device* device, bool on) noexcept; // which only XeFG's own last pass draws
 void SetDeltaWarpMeasureSuspended(ID3D12Device* device, bool off) noexcept;
 bool HasStockWarpFallback(ID3D12Device* device) noexcept;
 void SetSkipWaitsEnabled(ID3D12Device* device, bool on) noexcept;

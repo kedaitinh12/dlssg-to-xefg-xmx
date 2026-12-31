@@ -18,13 +18,14 @@ inline constexpr uint32_t kMaxMultiplier = 6u;
 // DlssMode in the ini's section [SceneFeed], where the scene feed looks for it
 inline constexpr const wchar_t* kSuperModes[] = { L"dlaa", L"quality", L"balanced", L"performance", L"ultra_performance" };
 
-// DlssPreset: which of DLSS's networks, as NVIDIA counts them
+// DlssPreset: which of DLSS's networks, as NVIDIA counts them. Behind them the ones that Odd DLSS answers for its own (docs/STANDALONE.md)
 struct DlssPreset
 {
 	uint32_t number;
 	const char* name;
 };
-inline constexpr DlssPreset kDlssPresets[] = { { 0u, "NVIDIA's choice" }, { 5u, "E" }, { 10u, "J" }, { 11u, "K" }, { 12u, "L" }, { 13u, "M" } };
+inline constexpr DlssPreset kDlssPresets[] = { { 0u, "NVIDIA's choice" }, { 5u, "E" }, { 10u, "J" }, { 11u, "K" }, { 12u, "L" }, { 13u, "M" },
+	{ 1u, "A (Odd DLSS: K, quicker)" }, { 14u, "N (Odd DLSS: M, a little quicker)" }, { 15u, "O (Odd DLSS: M, quicker)" } };
 inline uint32_t ClampedPreset(uint32_t number) noexcept
 {
 	for (const DlssPreset& p : kDlssPresets)

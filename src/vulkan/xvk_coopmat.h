@@ -36,7 +36,7 @@ public:
     static bool SelectTile(const VkCooperativeMatrixPropertiesKHR* properties, uint32_t count,
                            uint32_t& m, uint32_t& n, uint32_t& k, bool prefer16x16x32 = false) noexcept;
 
-    bool Install(Device& owner, const DeviceDesc& desc, const std::filesystem::path& moduleDir,
+    bool Install(Device& owner, const DeviceDesc& desc, const std::filesystem::path& usualDir,
                  const CoopMatrixOptions& options, std::string& reason) noexcept;
 
     // Pre-compiles a cooperative-matrix VkPipeline ahead of first Dispatch (called during background XeFG::Init).
@@ -164,7 +164,8 @@ private:
     std::array<std::atomic<bool>, 17> pipelineReadyParityBase_{};
     std::array<std::atomic<bool>, 17> pipelineFailedParityBase_{};
     std::array<std::atomic<bool>, 17> tuneDisabled_{};
-    // Rdna3RegMode::Measured: every layer once more, with its sums in shared memory and not in registers. First both write the same picture three times and
+    // Rdna3RegMode::Measured: every layer once more, with its sums in shared memory and not in registers. On RDNA 4 (lean_) some layers once more, with less
+    // of a group's memory (VulkanPolicy::LeanKernelOf). First both write the same picture three times and
     // their bytes are compared, one layer after the other because of the memory for it. Then they take turns
     struct OtherLayer
     {
@@ -174,7 +175,7 @@ private:
         bool runs = false;    // in the batch that is being recorded
         xefg_dp4a_perf::KernelTrial trial;
     };
-    bool measured_{false};
+    bool measured_{false}, lean_{false};
     uint8_t comparing_{0}; // which layer, 1-based
     std::array<OtherLayer, 17> others_{};
     std::array<std::vector<uint32_t>, 17> spirvModulesOther_{};
