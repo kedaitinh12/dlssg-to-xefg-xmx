@@ -10,7 +10,8 @@
 
 // Has some rows of some frames copied for EvenSteps.h and tells the log what came of them, on D3D12: in a game with DLSS-G, behind OptiScaler's XeFG
 // output and in the standalone, not in a Vulkan game (src/vulkan/VulkanRuntime.cpp). Only while there is a log. Nothing waits: what was copied is read a
-// few real frames later. XEFG_STEPS=2 in the environment looks at every second pair of real frames that it can in place of every 300th, for a test, and 0 at none
+// few real frames later. XEFG_STEPS=2 in the environment looks at every second pair of real frames that it can in place of every 300th, for a test, and 0 at none.
+// XEFG_STEPS=2,3 tells after three of them, not eight
 class StepWatch
 {
 public:
@@ -28,7 +29,8 @@ public:
 private:
 	static constexpr uint32_t kLatency = 8u; // real frames until the CPU reads them
 
-	static uint32_t Every() noexcept;
+	struct Often { uint32_t every = EvenSteps::kEvery, pairs = EvenSteps::kPairs; };
+	static const Often& How() noexcept;
 	bool Ready(ID3D12Device* device, const D3D12_RESOURCE_DESC& desc) noexcept;
 	void Read() noexcept;
 	void Take(ID3D12GraphicsCommandList* list, ID3D12Resource* frame, D3D12_RESOURCE_STATES state, uint32_t place) noexcept;

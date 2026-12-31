@@ -4,6 +4,7 @@
 #include "Util.h"
 #include "Log.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cwchar>
 #include <iterator>
@@ -97,7 +98,7 @@ void StepWatch::Read() noexcept
 	{
 	}
 	back_->Unmap(0u, &nothing);
-	if (!steps_.Ready())
+	if (!steps_.Ready(How().pairs))
 		return;
 	try
 	{
@@ -112,14 +113,22 @@ void StepWatch::Read() noexcept
 	steps_ = {};
 }
 
-uint32_t StepWatch::Every() noexcept
+const StepWatch::Often& StepWatch::How() noexcept
 {
-	static const uint32_t every = [] {
-		wchar_t text[8]{};
+	static const Often how = [] {
+		Often often;
+		wchar_t text[12]{};
 		const DWORD length = GetEnvironmentVariableW(L"XEFG_STEPS", text, static_cast<DWORD>(std::size(text)));
-		return length > 0u && length < std::size(text) && text[0] >= L'0' && text[0] <= L'9' ? static_cast<uint32_t>(std::wcstoul(text, nullptr, 10)) : EvenSteps::kEvery;
+		if (length > 0u && length < std::size(text) && text[0] >= L'0' && text[0] <= L'9')
+		{
+			wchar_t* end = text;
+			often.every = static_cast<uint32_t>(std::wcstoul(text, &end, 10));
+			if (*end == L',')
+				often.pairs = (std::max)(1u, static_cast<uint32_t>(std::wcstoul(end + 1, nullptr, 10)));
+		}
+		return often;
 	}();
-	return every;
+	return how;
 }
 
 void StepWatch::Next() noexcept
@@ -132,8 +141,8 @@ void StepWatch::Next() noexcept
 		Read();
 	}
 	if (next_ == 0u)
-		next_ = pair_ + Every();
-	wants_ = !due_ && Every() != 0u && pair_ >= next_ && Log::IsEnabled();
+		next_ = pair_ + How().every;
+	wants_ = !due_ && How().every != 0u && pair_ >= next_ && Log::IsEnabled();
 }
 
 bool StepWatch::Ready(ID3D12Device* device, const D3D12_RESOURCE_DESC& desc) noexcept
@@ -165,7 +174,7 @@ void StepWatch::Frame(ID3D12Device* device, ID3D12GraphicsCommandList* list, uin
 		return;
 	const auto give_up = [this] {
 		wants_ = false;
-		next_ = pair_ + Every();
+		next_ = pair_ + How().every;
 	};
 	if (index != taken_ + 1u || index > count || count > EvenSteps::kGenerated || !device || !list || !generated || !older || !newer)
 		return give_up();

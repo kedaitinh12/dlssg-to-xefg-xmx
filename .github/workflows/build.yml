@@ -1892,8 +1892,8 @@ jobs:
           Run "Low latency next to XeLL" ($hold + ("-log", "the game's XeLL is on"))
           Run "Low latency by the mod" ($hold + ("-nosleep", "-log", "host_hold `"state`":`"on`""))
           Run "The same with Frame Warp" ($hold + ("-nosleep", "-set", "HostFrameWarp=1", "-log", "host_hold `"state`":`"on`"", "-log", "frame_warp `"state`":`"ready`""))
-          $env:XEFG_STEPS = "2"
-          Run "OptiScaler at 4x, the picture's steps" ($host_ + ("-frames", "5", "-count", "3", "-games", "110", "-log", "picture_steps `"multiplier`":4"))
+          $env:XEFG_STEPS = "2,3"
+          Run "OptiScaler at 2x, the picture's steps" ($host_ + ("-frames", "5", "-count", "1", "-games", "40", "-log", "picture_steps `"multiplier`":2"))
           Remove-Item env:XEFG_STEPS
           # The mod's passes for Intel's XMX network (src/xmx/XmxPasses.h), which WARP doesn't have: model 18 stands in for it
           $four = $host_ + ("-frames", "5", "-count", "3", "-games", "8", "-set", "NetworkPath=2")

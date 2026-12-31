@@ -79,7 +79,7 @@ public:
 		++pairs_;
 		return true;
 	}
-	bool Ready() const noexcept { return pairs_ >= kPairs; }
+	bool Ready(uint32_t pairs = kPairs) const noexcept { return pairs_ >= pairs; }
 	uint32_t Pairs() const noexcept { return pairs_; }
 	uint32_t Generated() const noexcept { return generated_; }
 	// In percent of the way from one real frame to the next, in the middle of what the last pairs had: one with a cut in it says nothing about the others
