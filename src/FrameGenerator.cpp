@@ -3968,19 +3968,26 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		: xefg_wmma::PaddedSplatReadyFor(settings.model));
 	const auto rawSplatPadOverride = xefg_splat_policy::ReadSplatPadOverride();
 	auto splatPadOverride = rawSplatPadOverride;
+	const bool needMvecsUav = settings.softwareUnjitterMvecs || settings.mvEdgeFixActive;
+	const bool halfRequested = Plugin::options.halfInputs.load(std::memory_order_relaxed) && !vkd3dInterop;
 	if (settings.model == MfgKernels::Dp4aModel)
 	{
 		const auto capEffPath = EffectiveD3D12Path(Plugin::xmxSupport.load(std::memory_order_relaxed) == Plugin::XmxSupport::Supported);
 		const auto capRuntimePath = (capEffPath == Plugin::Path::Dp4aPerformance && xefg_dp4a_perf::IsDegradedToFallback())
 			? Plugin::Path::Fallback
 			: capEffPath;
+		// Faster motion splat writes no padding, and half inputs need it. They save about a tenth of the time at the output's own size, so where they can run it gives way:
+		// it doesn't take a frame whose splat is padded
+		const bool halfRuns = halfRequested && !wantShared && !needMvecsUav && HalfUsable(depth, mvecs, preBbSub, preDepthSub, preMvSub) &&
+			xefg_splat_policy::ResolveHalfInputsAndPadSplat(preBbSub.size.x, preBbSub.size.y, preDepthSub.size.x, preDepthSub.size.y,
+				preMvSub.size.x, preMvSub.size.y, true, paddedSplatOnRoute, rawSplatPadOverride).runHalfInputs;
 		const auto capFeat = xefg_dp4a_perf::ResolveDp4aFeatures({
 			static_cast<int32_t>(capRuntimePath),
 			Plugin::options.shareFlows.load(std::memory_order_relaxed),
 			Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
 			static_cast<int8_t>(rawSplatPadOverride),
 			capRuntimePath != capEffPath,
-			xefg_optical_d3d12::WantsColumnSplat()
+			!halfRuns && xefg_optical_d3d12::WantsColumnSplat()
 		});
 		if (!capFeat.allowPaddedSplat)
 			splatPadOverride = xefg_splat_policy::SplatPadOverride::ForceOff;
@@ -3989,7 +3996,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		preBbSub.size.x, preBbSub.size.y,
 		preDepthSub.size.x, preDepthSub.size.y,
 		preMvSub.size.x, preMvSub.size.y,
-		Plugin::options.halfInputs.load(std::memory_order_relaxed) && !vkd3dInterop, paddedSplatOnRoute, splatPadOverride);
+		halfRequested, paddedSplatOnRoute, splatPadOverride);
 	if (halfDecision.deniedNoPaddedSplat)
 	{
 		// Keep the user's choice: the padded splat PSO can become ready a few frames after the first capture
@@ -3998,7 +4005,6 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		if (!loggedNoPaddedSplat.exchange(true, std::memory_order_relaxed))
 			Log::Info("half_inputs \"no_padded_splat\"");
 	}
-	const bool needMvecsUav = settings.softwareUnjitterMvecs || settings.mvEdgeFixActive;
 	const bool canCaptureHalf = halfDecision.runHalfInputs && !wantShared && !needMvecsUav &&
 		HalfUsable(depth, mvecs, preBbSub, preDepthSub, preMvSub);
 	Plugin::halfInputsUsable.store(halfDecision.halfUsable && paddedSplatOnRoute && !wantShared && !needMvecsUav && !vkd3dInterop,
@@ -4778,6 +4784,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			D3D12VulkanWmma::AppendOutputCopy(cmdList, context->outputs[frameIndex - 1].Get(), output, OutputState))
 		{
 			context->directOutput = true;
+			outputsLater = true;
 		}
 		else
 		{
@@ -4950,6 +4957,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			currentExecRouteReason = "hardware_wmma";
 			context->batchGeneratedThrough = frameCount;
 			context->directOutput = true;
+			outputsLater = true;
 			return InterpolateResult::Interpolated;
 		}
 		context->wmmaFallbackTouchedShared = true;
@@ -5155,6 +5163,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 				context->loggedFirstExecute = true;
 			context->directOutput = true;
 			context->consecutiveExecuteFailures = 0;
+			outputsLater = true;
 			return InterpolateResult::Interpolated;
 		}
 	}
@@ -5412,7 +5421,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		Plugin::options.shareFlowsExplicit.load(std::memory_order_relaxed),
 		static_cast<int8_t>(execSplatOverride),
 		dp4aPerfDegraded,
-		xefg_optical_d3d12::WantsColumnSplat()
+		!context->frames[context->current].halved && xefg_optical_d3d12::WantsColumnSplat()
 	});
 	const bool useShareFlowsForDp4a = (settings.model == MfgKernels::Dp4aModel) && dp4aFeat.wantShareFlows && !context->passes;
 	const bool wantDp4aFlowUp = (settings.model == MfgKernels::Dp4aModel) && dp4aFeat.wantFlowUp && !context->passes;

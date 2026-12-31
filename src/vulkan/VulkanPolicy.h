@@ -422,6 +422,19 @@ namespace VulkanPolicy
 		return Detail::SameWord(value, L"0") || Detail::SameWord(value, L"off") || Detail::SameWord(value, L"false");
 	}
 
+	// What VK_LOADER_LAYERS_DISABLE has to be for an instance without the layers that other programs put into each one (Vulkan loader 1.3.234 and later,
+	// an older one doesn't look at it). What was turned off already stays so
+	inline std::wstring WithoutImplicitLayers(std::wstring_view before)
+	{
+		constexpr std::wstring_view kImplicit = L"~implicit~";
+		if (Detail::TrimBlanks(before).empty())
+			return std::wstring(kImplicit);
+		std::wstring all(before);
+		if (all.find(kImplicit) == std::wstring::npos)
+			all.append(L",").append(kImplicit);
+		return all;
+	}
+
 	// A switch of the environment turned on: 1, on or true in any case, blanks around it ignored
 	inline bool IsOnWord(std::wstring_view value) noexcept
 	{

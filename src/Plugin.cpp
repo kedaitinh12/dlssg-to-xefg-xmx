@@ -22,6 +22,7 @@
 #include "HudByAlpha.h"
 #include "CleanTrails.h"
 #include "HudPanels.h"
+#include "InterfaceShown.h"
 #include "SceneCut.h"
 #include "HudlessMatch.h"
 #include "MvEdgeFixPolicy.h"
@@ -38,6 +39,7 @@
 #include "XeFG.h"
 #include "host/XeFgHost.h"
 #include "ngx/nv_dlss.h"
+#include "recording/Recording.h"
 #include "pacing/HostPresentWait.h"
 #include "loader/EarlyLoaderCore.h"
 #include "loader/SessionMarkerWin.h"
@@ -996,7 +998,7 @@ namespace
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 	};
 
 	// "Default Settings", before it turns on what the table in PerfOptions.h says. Nothing is written into the ini file
@@ -1047,6 +1049,7 @@ namespace
 		Plugin::options.hostWarpNear = 0;
 		Plugin::options.hostWarpMemory = false;
 		Plugin::options.hostWarpWeapon = false;
+		Plugin::options.hostWarpOrbit = false;
 		Plugin::options.hostPacingYields = false;
 		Plugin::options.hostSteadyFrameTime = false;
 		Plugin::options.nvDlss = false;
@@ -1179,6 +1182,7 @@ namespace
 		f("HostWarpNear", o.hostWarpNear);
 		f("HostWarpMemory", o.hostWarpMemory);
 		f("HostWarpWeapon", o.hostWarpWeapon);
+		f("HostWarpOrbit", o.hostWarpOrbit);
 		f("AutoVrrPacing", o.autoVrrPacing);
 		f("VulkanSourcePacing", o.vkSourcePacing);
 		f("VkAmdAntiLag", o.vkAmdAntiLag);
@@ -1902,7 +1906,9 @@ namespace
 				}
 				const auto st12 = xefg_optical_d3d12::GetStatus();
 				std::string col12Label;
-				if (st12.columnSplatActive && st12.columnSplatColumns > 0)
+				if (col12On && Plugin::options.halfInputs.load(std::memory_order_relaxed) && Plugin::halfInputsUsable.load(std::memory_order_relaxed))
+					col12Label = "rests while Half-res MVs and depth runs"; // FrameGenerator.cpp: its splat has to be padded
+				else if (st12.columnSplatActive && st12.columnSplatColumns > 0)
 					col12Label = "on";
 				else if (st12.columnSplatLearning)
 					col12Label = "learning";
@@ -2234,7 +2240,7 @@ namespace
 			HelpFor("HalfInputs", "For games without an upscaler, or with one that renders at more than half the output's\n"
 					   "size per axis (Quality, Balanced): gives XeFG depth and motion vectors of half the output's\n"
 					   "size (~10% faster at native size). Requires padded splat on the active route;\n"
-					   "automatically stays off otherwise.");
+					   "automatically stays off otherwise. Faster motion splat (DX12) rests while this runs.");
 		}
 
 		if (Group("hud", "HUD & UI", false))
@@ -3193,6 +3199,21 @@ namespace
 						const double ends = xemfg_warp::host::WeaponEnds();
 						api->TextDisabled(ends > 0.0 ? std::format("Something that stands still ends before {:.3g}", ends).c_str() : "No weapon found so far");
 					}
+					if (bool orbit = Plugin::options.hostWarpOrbit.load(std::memory_order_relaxed); api->Checkbox("Turn around the hero in third-person games (experimental)", &orbit))
+					{
+						Plugin::options.hostWarpOrbit.store(orbit, std::memory_order_relaxed);
+						api->SetBool(self, "HostWarpOrbit", orbit);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Frame Warp, around the hero");
+					}
+					HelpMarker("Where the camera is behind the hero, it goes around the hero with the mouse, and what is near moves less than what is far away. With this\n"
+							   "each place of a frame is turned by as much as it is far away. It takes a second or two of looking around until it's found what the camera\n"
+							   "goes around, and needs the game's depth. In first-person games nothing changes. \"Remember what was at the edges\" rests while it is used.");
+					if (Plugin::options.hostWarpOrbit.load(std::memory_order_relaxed) && hs.attached)
+					{
+						const double ahead = xemfg_warp::host::OrbitAhead();
+						api->TextDisabled(ahead > 0.0 ? std::format("The camera goes around something {:.3g} ahead of it", ahead).c_str() :
+							xemfg_warp::host::Begins() == 0.0 ? "The game doesn't say how far away things are, so this does nothing" : "Nothing found so far that the camera goes around");
+					}
 					if (const double begins = xemfg_warp::host::Begins(); limit != 0 && hs.attached && begins >= 0.0)
 						api->TextDisabled(begins > 0.0 ? std::format("The game's picture begins at {:.3g}", begins).c_str() : "The game doesn't say how far away things are, so this does nothing");
 				}
@@ -3652,6 +3673,34 @@ namespace
 				}
 				HelpMarker("Moves the vertical split divider between the original frame (left)\n"
 						   "and the generated/HUD-protected output (right). Applies immediately.");
+			}
+
+			{
+				ScopedDisable dis(!isD3D12 || recording::Busy());
+				if (api->Button("Record 8 frames##Recording"))
+					recording::Start();
+			}
+			HelpMarker("For bug reports: keeps eight of the game's frames in a row with everything the game gives\n"
+					   "frame generation (pictures, interface, depth, motion vectors, camera), without loss.\n"
+					   "They can be replayed outside of the game to compare two versions on the same frames.\n"
+					   "The game stutters for a moment, and at 4K the folder is a few hundred MB. DirectX 12 only.");
+			if (const std::string says = recording::Status(); !says.empty())
+				api->TextDisabled(says.c_str());
+
+			{
+				bool showsInterface = InterfaceShown::gOn.load(std::memory_order_relaxed);
+				ScopedDisable dis(!isD3D12 || vkWmmaBridge);
+				if (api->Checkbox("Color what Cleaner UI takes for interface", &showsInterface))
+				{
+					InterfaceShown::gOn.store(showsInterface, std::memory_order_relaxed);
+					NotifySettingChanged(NoticeKind::LiveTemp, "Color what Cleaner UI takes for interface");
+				}
+				HelpMarker("For a screenshot in a bug report, only until the game ends. On the generated frames:\n"
+						   "green is interface that stays, yellow is interface that changes or moves, and violet is what\n"
+						   "the game draws over the scene in both of its pictures, as the lines of a scope.\n"
+						   "Only while Status says HUD T4: Cleaner UI, and in DirectX 12 without the Vulkan WMMA bridge.");
+				if (showsInterface)
+					api->TextDisabled("Color what Cleaner UI takes for interface: on, until the game ends");
 			}
 		}
 
@@ -4537,6 +4586,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.hostWarpNear = xemfg_warp::ClampedNear(getIntSetting("HostWarpNear", 0));
 	Plugin::options.hostWarpMemory = getBoolSetting("HostWarpMemory", false);
 	Plugin::options.hostWarpWeapon = getBoolSetting("HostWarpWeapon", false);
+	Plugin::options.hostWarpOrbit = getBoolSetting("HostWarpOrbit", false);
 	Plugin::options.hostPacingYields = getBoolSetting("HostPacingYields", false);
 	Plugin::options.hostSteadyFrameTime = getBoolSetting("HostSteadyFrameTime", false);
 	Plugin::options.nvDlss = getBoolSetting("NvDlss", false);

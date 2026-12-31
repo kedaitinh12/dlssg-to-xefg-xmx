@@ -6,8 +6,12 @@
 #include "../../src/standalone/Dx12.h"
 #include "../../src/warp/WarpPolicy.h"
 
+#include "orbit_scene.h"
 #include "XemfgHostWarpDraw.h"
+#include "XemfgHostWarpHold.h"
 #include "XemfgHostWarpKeep.h"
+#include "XemfgHostWarpNear.h"
+#include "XemfgHostWarpOrbit.h"
 #include "XemfgHostWarpRecall.h"
 #include "XemfgHostWarpTake.h"
 #include "XemfgWarpHold.h"
@@ -46,6 +50,8 @@ struct In
 	const Image* image;
 	UINT width, height;
 	bool map; // 8 bits
+	const std::vector<float>* numbers = nullptr; // these instead, of 32 bits
+	bool none = false; // nothing is there, for a shader that takes whole numbers
 };
 // The scene by direction, which stays from one to the next. tiles: HostWarpKeep.hlsl writes these of it, and nothing else comes out. Null: it is read, for good
 struct Square
@@ -108,7 +114,19 @@ inline bool Pass(Bench& bench, const void* code, size_t bytes, const void* const
 	for (size_t i = 0u; i < in.size(); ++i)
 	{
 		const UINT n = static_cast<UINT>(i) + (motion ? 1u : 0u);
-		for (UINT y = 0u; y < in[i].height; ++y)
+		if (in[i].none)
+		{
+			D3D12_SHADER_RESOURCE_VIEW_DESC nothing{};
+			nothing.Format = DXGI_FORMAT_R32_UINT;
+			nothing.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			nothing.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			nothing.Texture2D.MipLevels = 1u;
+			bench.device->CreateShaderResourceView(nullptr, &nothing, view(n));
+			continue;
+		}
+		for (UINT y = 0u; in[i].numbers && y < in[i].height; ++y)
+			std::memcpy(data + (static_cast<size_t>(n) * kHeight + y) * pitch, in[i].numbers->data() + static_cast<size_t>(y) * in[i].width, size_t{ in[i].width } * sizeof(float));
+		for (UINT y = 0u; !in[i].numbers && y < in[i].height; ++y)
 			for (UINT x = 0u; x < in[i].width; ++x)
 			{
 				BYTE* const to = data + (static_cast<size_t>(n) * kHeight + y) * pitch;
@@ -118,7 +136,7 @@ inline bool Pass(Bench& bench, const void* code, size_t bytes, const void* const
 				else
 					to[x * 4u] = to[x * 4u + 1u] = to[x * 4u + 2u] = v, to[x * 4u + 3u] = 255;
 			}
-		load(n, in[i].width, in[i].height, in[i].map ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM);
+		load(n, in[i].width, in[i].height, in[i].numbers ? DXGI_FORMAT_R32_FLOAT : in[i].map ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM);
 	}
 	up->Unmap(0, nullptr);
 	const DXGI_FORMAT f = map ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -183,8 +201,9 @@ struct Shown
 };
 
 // The frame lies at `share` between two pictures, whose views are `seen` apart, and is turned by `turn` more. newer, older: ConstantsOf()
-// dark: how much the logarithm of the light falls to the corners of each picture, told: and whether that is known
-inline Shown Turn2(Bench& bench, const Turn& seen, double share, const Turn& turn, int newer, int older, bool sign, double dark = 0.0, bool told = true)
+// dark: how much the logarithm of the light falls to the corners of each picture, told: and whether that is known. line: each has a white line of two pixels
+// all around, as a game's outlines leave it, that isn't wanted in what comes in
+inline Shown Turn2(Bench& bench, const Turn& seen, double share, const Turn& turn, int newer, int older, bool sign, double dark = 0.0, bool told = true, bool line = false)
 {
 	const auto look = [&](const Turn& view, bool with) {
 		Image all = Look(view, with);
@@ -197,7 +216,12 @@ inline Shown Turn2(Bench& bench, const Turn& seen, double share, const Turn& tur
 			}
 		return all;
 	};
-	const Image frame = look({}, sign), after = look(ToNewer(seen, share), sign && newer != 2), before = look(ToOlder(seen, share), sign && older != 2), wanted = look(turn, sign);
+	Image frame = look({}, sign), after = look(ToNewer(seen, share), sign && newer != 2), before = look(ToOlder(seen, share), sign && older != 2);
+	const Image wanted = look(turn, sign);
+	for (Image* const all : { &frame, &after, &before })
+		for (size_t i = 0u; line && i < all->size(); ++i)
+			if (const size_t x = i % kWidth, y = i / kWidth; x < 2u || y < 2u || x + 2u >= kWidth || y + 2u >= kHeight)
+				(*all)[i] = 255;
 	Image wide(size_t{ kMapWidth } * kMapHeight), got;
 	for (int y = 0; sign && y < static_cast<int>(kMapHeight); ++y)
 		for (int x = 0; x < static_cast<int>(kMapWidth); ++x)
@@ -784,6 +808,95 @@ inline Axe Swing(Bench& bench, bool bare)
 	return a;
 }
 
+// A frame in the middle between two pictures of a camera that goes around a hero, and is to go on. How far it is off on average from what the camera shows then,
+// of 255: as it is, turned as a whole with the hero held, and each place by how far away it is
+struct Around
+{
+	bool ran = false;
+	double stays = 0.0, turned = 0.0, orbits = 0.0, hero = 0.0; // hero: of the last one, where the hero is
+	std::string Say() const
+	{
+		char text[120];
+		std::snprintf(text, sizeof(text), "%.2f of 255 off, turned as a whole %.2f, as it is %.2f, the hero %.2f", orbits, turned, stays, hero);
+		return text;
+	}
+};
+inline Around GoAround(Bench& bench, double between, double further)
+{
+	constexpr double kDistance = 3.5, kBegin = 0.5, kPitch = 0.1;
+	const double focal = Focal360();
+	const auto behind = [&](double yaw) { return orbit_scene::Behind({}, yaw, kPitch, kDistance); };
+	const auto picture = [&](const orbit_scene::Camera& c, std::vector<bool>* hero) {
+		Image all(size_t{ kWidth } * kHeight);
+		for (UINT y = 0u; y < kHeight; ++y)
+			for (UINT x = 0u; x < kWidth; ++x)
+			{
+				double sum = 0.0;
+				bool of = false;
+				for (int i = 0; i < 4; ++i)
+				{
+					const orbit_scene::Seen seen = orbit_scene::Look(c, (x + 0.25 + (i & 1) * 0.5 - kWidth * 0.5) / focal, (y + 0.25 + (i >> 1) * 0.5 - kHeight * 0.5) / focal, {}, true);
+					sum += seen.light;
+					of |= seen.hero;
+				}
+				all[size_t{ y } * kWidth + x] = static_cast<BYTE>(std::lround(std::clamp(sum * 0.25, 0.0, 1.0) * 255.0));
+				if (hero)
+					hero->push_back(of);
+			}
+		return all;
+	};
+	const auto turnOf = [](const orbit_scene::Camera& from, const orbit_scene::Camera& to) {
+		// How the axes of the one lie in the other: to the right, down, ahead
+		const orbit_scene::V3 mine[3] = { to.right, to.down, to.ahead }, its[3] = { from.right, from.down, from.ahead };
+		double m[3][3];
+		for (int i = 0; i < 3; ++i)
+			for (int j = 0; j < 3; ++j)
+				m[i][j] = orbit_scene::Dot(mine[i], its[j]);
+		const Turn t = Lens::OfMatrix(m, true);
+		return t;
+	};
+	const orbit_scene::Camera older = behind(-between * 0.5), newer = behind(between * 0.5), frame = behind(0.0), shown = behind(further);
+	std::vector<bool> hero, heroNow;
+	const Image was = picture(older, nullptr), is = picture(newer, nullptr), now = picture(frame, &heroNow), wanted = picture(shown, &hero);
+	std::vector<float> nearness(size_t{ kMapWidth } * kMapHeight);
+	Image wide(nearness.size()), free(nearness.size()), whole, each;
+	for (UINT y = 0u; y < kMapHeight; ++y)
+		for (UINT x = 0u; x < kMapWidth; ++x)
+		{
+			const orbit_scene::Seen seen = orbit_scene::Look(newer, (x * 2.0 + 1.0 - kWidth * 0.5) / focal, (y * 2.0 + 1.0 - kHeight * 0.5) / focal, {}, true);
+			const size_t i = size_t{ y } * kMapWidth + x;
+			nearness[i] = static_cast<float>(kBegin / seen.far_);
+			wide[i] = seen.hero ? 255 : 0;
+		}
+	const Turn turn = turnOf(shown, frame), seen = turnOf(newer, older);
+	const PictureConstants c = ConstantsOf(kWidth, kHeight, focal, turn, seen, 0.5, 1, 1);
+	const OrbitConstants o = OrbitOf(c, turn, seen, 0.5, Way{ 0.0, 0.0, kDistance / kBegin });
+	Around a;
+	a.ran = Pass(bench, g_XemfgHostWarpDraw, sizeof(g_XemfgHostWarpDraw), &c, sizeof(c) / 4u, { { &now, kWidth, kHeight, false }, { &wide, kMapWidth, kMapHeight, true }, { &is, kWidth, kHeight, false }, { &was, kWidth, kHeight, false } }, 1u, false, nullptr, whole) &&
+		Pass(bench, g_XemfgHostWarpOrbit, sizeof(g_XemfgHostWarpOrbit), &o, sizeof(o) / 4u, { { &now, kWidth, kHeight, false }, { &free, kMapWidth, kMapHeight, true }, { &is, kWidth, kHeight, false }, { &was, kWidth, kHeight, false }, { nullptr, kMapWidth, kMapHeight, true, &nearness } }, 1u, false, nullptr, each);
+	size_t n = 0u, of = 0u;
+	for (UINT y = 8u; a.ran && y < kHeight - 8u; ++y)
+		for (UINT x = 56u; x < kWidth - 56u; ++x) // what comes in at an edge is another matter
+		{
+			const size_t i = size_t{ y } * kWidth + x;
+			const auto off = [&](const Image& got) { return std::abs(static_cast<double>(got[i]) - wanted[i]); };
+			if (hero[i] && heroNow[i])
+			{
+				a.hero += off(each);
+				++of;
+				continue;
+			}
+			a.stays += off(now);
+			a.turned += off(whole);
+			a.orbits += off(each);
+			++n;
+		}
+	for (double* const sum : { &a.stays, &a.turned, &a.orbits })
+		*sum /= static_cast<double>((std::max)(n, size_t{ 1u }));
+	a.hero /= static_cast<double>((std::max)(of, size_t{ 1u }));
+	return a;
+}
+
 inline void Run()
 {
 	Bench bench;
@@ -797,6 +910,8 @@ inline void Run()
 	const Shown none = Turn2(bench, seen, 0.25, turn, 0, 0, false), real = Turn2(bench, seen, 0.25, turn, 1, 1, false), sign = Turn2(bench, seen, 0.25, turn, 1, 1, true),
 		bare = Turn2(bench, seen, 0.25, turn, 2, 2, true), own = Turn2(bench, seen, 0.25, turn, 0, 0, true); // own: what the frame's own interface leaves beside it
 	Check("Frame Warp: what comes in at the edge is the game's own picture", none.ran && real.ran && real.strip < 2.0 && real.worst < 12 && none.strip > real.strip * 8.0, real.Say() + "; stretched " + none.Say());
+	const Shown lined = Turn2(bench, seen, 0.25, turn, 1, 1, false, 0.0, true, true);
+	Check("Frame Warp: a line at the edges of the game's pictures doesn't come in with them", lined.ran && lined.strip < 2.0 && lined.worst < 12, lined.Say());
 	Check("Frame Warp: the interface of that picture isn't taken along", sign.ran && bare.ran && sign.signs <= own.signs && bare.signs <= own.signs && own.signs < 30 && sign.strip < 2.0 && bare.strip < 2.0, sign.Say() + "; without one " + bare.Say() + "; without them " + own.Say());
 	// A dark rim stays the picture's own, also in what comes from the game's pictures at the edge
 	const Shown rim = Turn2(bench, seen, 0.25, turn, 1, 1, false, 0.7), along = Turn2(bench, seen, 0.25, turn, 1, 1, false, 0.7, false);
@@ -805,7 +920,7 @@ inline void Run()
 	const Shown above = Turn2(bench, Lens::About(0.6, seen), 0.25, Lens::About(0.6, turn), 1, 1, false), level = Turn2(bench, seen, 0.25, turn, 1, 1, false);
 	Check("Frame Warp: a camera that looks down turns about the upright axis", above.ran && above.rest < level.rest + 1.0 && above.strip < none.strip * 0.5, above.Say());
 	// The view turned back: the older one has it. And further than either has: only what they lack is stretched
-	const Shown back = Turn2(bench, { -0.06, 0.0, true }, 0.75, turn, 1, 1, false), partly = Turn2(bench, { 0.03, 0.0, true }, 0.25, turn, 1, 1, false);
+	const Shown back = Turn2(bench, { -0.06, 0.0, true }, 0.75, turn, 1, 1, false), partly = Turn2(bench, { 0.038, 0.0, true }, 0.25, turn, 1, 1, false); // the newer one has six pixels more there, without its last two
 	Check("Frame Warp: the older picture has it when the view turns back", back.ran && back.strip < 2.0 && back.worst < 12, back.Say());
 	// The further it may be turned, the further the middle gets, up to the furthest that there is, and nothing is folded over
 	for (const bool down : { false, true })
@@ -874,6 +989,60 @@ inline void Run()
 	const Axe swings = Swing(bench, false), without = Swing(bench, true);
 	Check("Frame Warp: a weapon that sways keeps its edge in a quick turn", swings.ran && swings.scene < 0.17 && swings.lost < 0.1 && swings.off < 7.0, swings.Say());
 	Check("Frame Warp: and beside an interface that is known", without.ran && without.scene < 0.17 && without.lost < 0.1 && without.off < 7.0, without.Say());
+
+	// A camera that goes around the hero, one way and the other, and one that nothing more is missing of
+	const Around one = GoAround(bench, 0.03, 0.03), other = GoAround(bench, 0.03, -0.05), rests = GoAround(bench, 0.03, 0.0);
+	Check("Frame Warp: around a hero each place is turned by as much as it is far away", one.ran && other.ran && one.orbits < one.turned * 0.5 && one.orbits < one.stays * 0.4 && other.orbits < other.turned * 0.5 && other.orbits < other.stays * 0.4 && one.hero < 6.0 && other.hero < 8.0,
+		one.Say() + "; the other way " + other.Say());
+	Check("Frame Warp: and a frame that lacks nothing stays as it is", rests.ran && rests.orbits < 0.3 && rests.hero < 0.3, rests.Say());
+
+	// How near a place is, of a depth that is 1 where the picture begins, and of one that is 0 there
+	const Planes planes{ 0.5, 100.0 };
+	bool near_ = true;
+	int worst = 0;
+	for (const bool reversed : { false, true })
+	{
+		std::vector<float> depths(size_t{ kMapWidth } * kMapHeight);
+		const auto far_ = [](UINT x) { return 0.5 + x * 0.05; };
+		for (size_t i = 0u; i < depths.size(); ++i)
+		{
+			const double share = (1.0 / far_(static_cast<UINT>(i % kMapWidth)) - 0.01) / (2.0 - 0.01); // 1 / distance from the one to the other
+			depths[i] = static_cast<float>(reversed ? share : 1.0 - share);
+		}
+		const struct
+		{
+			uint32_t size[2], depthBase[2], depthSize[2];
+			Nearer toNear;
+		} n{ { kMapWidth, kMapHeight }, {}, { kMapWidth, kMapHeight }, NearnessOf(planes, reversed) };
+		Image got;
+		near_ = near_ && Pass(bench, g_XemfgHostWarpNear, sizeof(g_XemfgHostWarpNear), &n, sizeof(n) / 4u, { { nullptr, kMapWidth, kMapHeight, true, &depths }, { nullptr, kMapWidth, kMapHeight, true, nullptr, true } }, 1u, true, nullptr, got);
+		for (size_t i = 0u; near_ && i < got.size(); ++i)
+			worst = (std::max)(worst, std::abs(got[i] - static_cast<int>(std::lround(255.0 * 0.5 / far_(static_cast<UINT>(i % kMapWidth))))));
+	}
+	Check("Frame Warp: how near a place is, by either way round of the depth", near_ && worst <= 1, std::to_string(worst) + " of 255 off");
+
+	// Nothing moves although the view turns by 12 pixels: as near as the hero that's what the camera does, and far away it's the interface
+	struct
+	{
+		uint32_t size[2];
+		float picture[2], turn[4], focal;
+		uint32_t learn, fresh, nearby;
+		std::array<uint32_t, 36u> cells;
+		Nearer nearer;
+		float sway[2], around[4];
+	} h{ { kMapWidth, kMapHeight }, { static_cast<float>(kWidth), static_cast<float>(kHeight) }, {}, static_cast<float>(Focal360()), 1u, 1u, 0u, {}, {}, {}, {} };
+	const Turn by{ std::atan(12.0 / Focal360()), 0.0, true };
+	Turning(by, h.turn);
+	const Way way = WayOf(Rotation(by), { 0.0, 0.0, 7.0 });
+	h.around[0] = static_cast<float>(way.x), h.around[1] = static_cast<float>(way.y), h.around[2] = static_cast<float>(way.z);
+	std::vector<float> places(size_t{ kMapWidth } * kMapHeight);
+	for (size_t i = 0u; i < places.size(); ++i)
+		places[i] = i % kMapWidth < 160u ? static_cast<float>(1.0 / 7.0) : 0.0f;
+	Image nothing(places.size()), wideNow;
+	constexpr float rest[4] = { 0.0f, 0.0f, -1.0f, 1.0f };
+	const bool held4 = Pass(bench, g_XemfgHostWarpHold, sizeof(g_XemfgHostWarpHold), &h, sizeof(h) / 4u, { { &nothing, kMapWidth, kMapHeight, true }, { nullptr, kMapWidth, kMapHeight, true, &places } }, 2u, true, &rest, wideNow);
+	const int hero = held4 ? wideNow[size_t{ 80u } * kMapWidth + 150u] : -1, sign2 = held4 ? wideNow[size_t{ 80u } * kMapWidth + 200u] : -1;
+	Check("Frame Warp: what is as near as the hero isn't taken for the interface", held4 && hero == 0 && sign2 > 40, std::to_string(hero) + " of 255 held, the interface " + std::to_string(sign2));
 	upscale_checks::Messages(bench);
 }
 } // namespace warp_checks

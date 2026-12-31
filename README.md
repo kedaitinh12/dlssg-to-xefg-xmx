@@ -389,6 +389,10 @@ has next to none of the game's and of frame generation's delay then. It is off u
   hands go along with the screen and are nearer than all of the scene, so the limit is put between the two. It takes a second or two of looking
   around, follows when another weapon is taken out, and is dropped when there is none any more. Where nothing is found, the limit above counts. With
   walls all around that are as near as the weapon it finds nothing. Not tried in a game so far.
+- **Turn around the hero in third-person games** (`HostWarpOrbit=1`, experimental, off at first) is for a camera behind the hero. It goes around the hero
+  with the mouse, so what is near moves less than the sky, and Frame Warp alone turns the ground and the walls too far. With this every place is turned by
+  as much as it is far away, and what the camera goes around is found from the game's motion and depth in a second or two of looking around. The line
+  below the box says how far ahead that is. A first-person game stays as it was. *Remember what was at the edges* rests while it is used.
 - **A frame is turned by at most** (`HostWarpMost`, 3 to 25 degrees, 15 at first) is for quick turns. With more the view follows a flick closer, and
   more of the edge that it goes to is stretched, as the game hasn't drawn that yet. Slow turns are the same with every one. Untried in games so far.
 - **Remember what was at the edges** (`HostWarpMemory=1`, experimental, off at first) is for a view that turns back. What the game's pictures showed in
@@ -490,6 +494,12 @@ RX 7000 and 9000 have a version of their own already, and on Vulkan it is only f
 If the graphics card's driver crashes while it makes or first runs one of the shaders of these networks, only that one is left out at the next start, and not
 all of DP4A Performance. The menu names it under the network path. After two starts without it the mod tries it once more, or at the next
 start with the button there.
+
+**OptiScaler's own reprojection.** Since 11 December 2026 OptiScaler can also turn the frames that this dll makes, for DLSS-G games on Direct3D 12. It
+draws over a frame on the command list that the frame was asked for on. With the Vulkan WMMA bridge on an RX 9000, and on an Intel card in a game that
+asks for its frames on a compute queue, the frame is written after that list, so it goes over what OptiScaler drew: the interface is missing in the
+generated frames and they aren't turned. The dll tells OptiScaler when it does so (`OptiScaler.DLSSG.OutputsWrittenLater`), but OptiScaler doesn't ask for
+that yet. Until it does, use only one of the two: turn the reprojection off, or set the network path to one without the bridge.
 
 ## Build
 
@@ -604,6 +614,24 @@ say how even they come out: `uneven_off` and `uneven_on` (percent, 0 is perfectl
 (`out=not_observed`): record with [PresentMon](https://github.com/GameTechDev/PresentMon) instead, about 30 seconds each
 with the setting off, on, on and off, and compare the files with
 `python tools/present_cadence.py --mult 4 off1.csv on1.csv on2.csv off2.csv`.
+
+## Recording a game's frames
+
+**Record 8 frames** in the menu's **Diagnostics** section keeps eight of the game's frames in a row, with all that the game gives frame generation: the
+picture, the one without the interface, the interface where the game gives it, the depth, the motion vectors, the camera and DLSS-G's other numbers. A frame
+that looks wrong in a game can be made again outside of it that way, and two versions of this mod can be compared on the very same frames. Direct3D 12 only.
+
+Nothing is kept until the button is pressed. The textures are packed without loss on the graphics card, which stutters the game for a moment, and are written
+to a new folder in `recordings` beside the log, whose place the menu then shows. The files show what was on the screen: look at them before you pass them on.
+
+```
+python tools/ReadRecording.py info "<folder>"
+python tools/ReadRecording.py export "<folder>" frames --every 2
+recording.exe dlssg_to_xefg_intel_is_better.dll frames -card
+```
+
+`--every 2` gives the mod every second frame, and `recording.exe` (`tests/end_to_end/recording.cpp`, its build line is in `build.yml`) says how far what it
+generates between them is from the frame that the game had there.
 
 ## Credits
 

@@ -53,6 +53,7 @@
 //            said about how they look then
 // -debug     Direct3D's debug layer or Vulkan's validation listens, and fails for its errors. -gbv: with Direct3D's checks on the GPU as well
 
+#include "clock.h"
 #include "direct3d.h"
 #include "host.h"
 #include "scene.h"
@@ -80,76 +81,6 @@
 
 namespace
 {
-// ---- The mod's clock --------------------------------------------------------------------------------------------------------------------------
-
-// Half a second without a frame is a pause in the game to the mod, and a software renderer can need that long for one. So it gets the game's time:
-// 300 ms for each frame, which gets it over the two seconds that it waits here and there, and a little of what really passes, for whoever waits.
-class GameTime
-{
-public:
-	// chrono: the clock of std::chrono as well
-	static void For(HMODULE mod, bool chrono)
-	{
-		QueryPerformanceFrequency(&second);
-		QueryPerformanceCounter(&began);
-		time = began.QuadPart;
-		start = time - static_cast<LONGLONG>(GetTickCount64()) * second.QuadPart / 1000;
-		auto* image = reinterpret_cast<uint8_t*>(mod);
-		const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
-		const auto& imports = headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-		for (auto* from = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(image + imports.VirtualAddress); from->Name; ++from)
-		{
-			const auto* name = reinterpret_cast<const IMAGE_THUNK_DATA*>(image + from->OriginalFirstThunk);
-			auto* place = reinterpret_cast<IMAGE_THUNK_DATA*>(image + from->FirstThunk);
-			for (; from->OriginalFirstThunk && name->u1.AddressOfData; ++name, ++place)
-			{
-				if (IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal)) continue;
-				const char* is = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(image + name->u1.AddressOfData)->Name;
-				const auto ours = std::strcmp(is, "GetTickCount64") == 0 ? reinterpret_cast<ULONGLONG>(&Ticks) :
-					chrono && std::strcmp(is, "QueryPerformanceCounter") == 0 ? reinterpret_cast<ULONGLONG>(&Counter) : 0u;
-				if (!ours) continue;
-				DWORD before = 0u;
-				VirtualProtect(place, sizeof(*place), PAGE_READWRITE, &before);
-				place->u1.Function = ours;
-				VirtualProtect(place, sizeof(*place), before, &before);
-				++places;
-			}
-		}
-	}
-	static void Frame()
-	{
-		AcquireSRWLockExclusive(&lock);
-		time = Now() + second.QuadPart * 3 / 10;
-		QueryPerformanceCounter(&began);
-		ReleaseSRWLockExclusive(&lock);
-	}
-	static inline int places = 0;
-
-private:
-	static LONGLONG Now()
-	{
-		LARGE_INTEGER real;
-		QueryPerformanceCounter(&real);
-		return time + (real.QuadPart - began.QuadPart) / 16;
-	}
-	static BOOL WINAPI Counter(LARGE_INTEGER* to)
-	{
-		AcquireSRWLockShared(&lock);
-		to->QuadPart = Now();
-		ReleaseSRWLockShared(&lock);
-		return TRUE;
-	}
-	static ULONGLONG WINAPI Ticks()
-	{
-		LARGE_INTEGER now;
-		Counter(&now);
-		return static_cast<ULONGLONG>((now.QuadPart - start) / (second.QuadPart / 1000));
-	}
-	static inline SRWLOCK lock = SRWLOCK_INIT;
-	static inline LARGE_INTEGER second{}, began{};
-	static inline LONGLONG time = 0, start = 0;
-};
-
 struct Inputs
 {
 	uint32_t picture = 0u, hudless = 0u, motion = 0u, depth = 0u; // Gpu::Texture's
@@ -171,6 +102,7 @@ int main(int argc, char** argv)
 	std::string dll, save, against;
 	std::vector<std::string> statuses, presses;
 	Scene scene;
+	double green = 0.0;
 	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
 	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u;
 	double evenMost = -1.0;
@@ -227,6 +159,7 @@ int main(int argc, char** argv)
 		else if (a == "-press") presses.push_back(next()); // a button or a box of the menu, before the game starts, so that what waits for a start counts
 		else if (a == "-even") evenMost = std::atof(next());
 		else if (a == "-menu") menu = true;
+		else if (a == "-green") green = std::atof(next()); // so many hundredths of the interface at least, and nearly nothing else, are colored green (InterfaceShown.hlsl)
 		else if (a == "-parts") parts = true;
 		else if (a == "-debug") listen = true;
 		else if (a == "-gbv") gpuBased = true;
@@ -453,6 +386,7 @@ int main(int argc, char** argv)
 	double away[7]{}, count[7]{};
 	double lines[2]{}, ofLines[2]{}; // on the scope's lines, beside them
 	constexpr int kPatch = 8;     // pixels across
+	double greens[2][2]{}; // of the interface and of the rest: not green, and green
 	double blinks = 0.0, patches = 0.0, blinkMost = 0.0;
 	uint32_t blinking = 0u;       // patches that are a hundredth of the whole range off
 	double part[5][2][5]{};       // [a part of the interface][in it, beside it][the count, from the real picture, from the others below]
@@ -505,6 +439,14 @@ int main(int argc, char** argv)
 						const uint32_t there = Pack(c, eight);
 						for (int j = 0; j < 3; ++j) moments[i][m] += std::abs(Level(got[size_t(y) * W + x], j, eight) - Level(there, j, eight));
 					}
+			for (int y = 0; green > 0.0 && y < scene.H; ++y)
+				for (int x = 0; x < scene.W; ++x)
+				{
+					const auto more = [&](uint32_t v) { return Level(v, 1, eight) - (Level(v, 0, eight) + Level(v, 2, eight)) * 0.5; };
+					float ignored[3];
+					const bool of = scene.Interface(x, y, t, ignored) > 0.0f, is = more(got[size_t(y) * W + x]) > more(real[size_t(y) * W + x]) + 150.0; // the scene has green of its own
+					greens[of ? 0 : 1][is ? 1 : 0] += 1.0;
+				}
 			for (int y = 0; y + kPatch <= scene.H; y += kPatch)
 				for (int x = 0; x + kPatch <= scene.W; x += kPatch)
 				{
@@ -581,6 +523,12 @@ int main(int argc, char** argv)
 	}
 	for (int i = 0; i < 7; ++i) away[i] /= (std::max)(count[i], 1.0);
 	bool ok = failures == 0u && !late;
+	if (green > 0.0)
+	{
+		const double of = 100.0 * greens[0][1] / (std::max)(greens[0][0] + greens[0][1], 1.0), rest = 100.0 * greens[1][1] / (std::max)(greens[1][0] + greens[1][1], 1.0);
+		std::printf("  green: %.1f %% of the interface, %.2f %% of everything else\n", of, rest);
+		if (of < green || rest > 3.0) { std::printf("FAIL: at least %.0f %% of the interface, and at most 3 %% of the rest\n", green); ok = false; }
+	}
 	std::printf("from the real picture: %.2f of 1023 everywhere, %.2f near the interface, %.2f around the disc (%u game frames to settle)\n", away[0], away[1], away[2], shown);
 	std::printf("along the picture's edge: %.2f\n", away[6]);
 	if (scene.shadow) std::printf("around the shadow: %.2f\n", away[3]);

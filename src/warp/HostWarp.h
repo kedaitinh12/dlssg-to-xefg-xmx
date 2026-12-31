@@ -28,6 +28,8 @@ void Detach(const void* context) noexcept;
 
 // Into the list that XeFG is about to make the first frame between two pictures with. True if the list has another descriptor heap now
 bool Take(ID3D12GraphicsCommandList* list, const xefgd_exec_params_t& params) noexcept;
+// XeFG is handed the depth or the motion of the picture `frame`, for the log: NextCamera in HostWarpPolicy.h
+void Told(uint32_t frame) noexcept;
 // XeFG's frames are turned off or on
 void Pause() noexcept;
 
@@ -41,6 +43,8 @@ const char* State() noexcept; // for the menu
 double Begins() noexcept;
 // Up to where something that stands still is the nearest of all, a weapon, in the same unit (Weapon in WarpPolicy.h). 0: nothing is known of one
 double WeaponEnds() noexcept;
+// How far away in that unit what the camera goes around is (Orbit in WarpPolicy.h). 0: it only turns, or nothing is known yet
+double OrbitAhead() noexcept;
 // How long a frame waits in the queue before the graphics card turns it, in ms (QueueWait.h): usually, or at least one time in ten. Below 0: not known
 double QueueWaitMs(bool oneInTen) noexcept;
 

@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""tools/ReadRecording.py against a recording that is made here by the same description: every code comes back, and what is
+written out for recording.cpp is what the frames had. With a folder, what was written out of a made-up game stays there, for recording.exe. With that
+folder and the file that recording.exe -record wrote: what the mod itself recorded of these frames has every bit of them."""
+import json
+import struct
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+import ReadRecording as rr
+
+NAMES = ["DLSSG.Reset", "DLSSG.DepthInverted", "DLSSG.MvecScaleX", "DLSSG.MvecScaleY", "DLSSG.CameraNear", "DLSSG.CameraFar", "DLSSG.CameraFOV"]
+
+
+def bits_of(values: np.ndarray) -> int:
+    return int(values.max()).bit_length()
+
+
+def pack(values, width: int) -> list[int]:
+    """Numbers of so many bits, one after the other from the lowest bit on, in whole words."""
+    whole = 0
+    for i, v in enumerate(values):
+        whole |= int(v) << (i * width)
+    return [(whole >> (32 * w)) & 0xFFFFFFFF for w in range((len(values) * width + 31) // 32)]
+
+
+def as_words(data: list[int]) -> list[int]:
+    data = data + [0] * (-len(data) % 4)
+    return list(struct.unpack(f"<{len(data) // 4}I", bytes(data)))
+
+
+def encode(code: np.ndarray, widths: list[int], reference: np.ndarray | None) -> list[list[int]]:
+    """A texture's chunks. The fewest bits for each tile and channel, some of them kept apart where that is less."""
+    h, w, channels = code.shape
+    down, across = (h + 7) // 8, (w + 7) // 8
+    full = np.zeros((down * 8, across * 8, channels), np.int64)
+    if reference is not None:
+        full[:h, :w] = code - reference[..., :channels]
+    else:
+        full[:h, :w] = code
+        full[:h, w:] = full[:h, w - 1:w]
+        full[h:] = full[h - 1:h]
+        left = np.concatenate([np.zeros_like(full[:, :1]), full[:, :-1]], axis=1)
+        across_ = full - left
+        for y in range(0, down * 8, 8):
+            tile = across_[y:y + 8].copy()
+            tile[1:] -= across_[y:y + 7]
+            full[y:y + 8] = tile
+    for c, bits in enumerate(widths):
+        r = full[..., c] & ((1 << bits) - 1)
+        r = np.where(r >= 1 << (bits - 1), r - (1 << bits), r)
+        full[..., c] = np.where(r < 0, -2 * r - 1, 2 * r)
+    chunks = []
+    for ty in range(down):
+        for begin in range(0, across, 32):
+            heads, body, more, above = [], [], [], []
+            for tx in range(begin, min(begin + 32, across)):
+                for c in range(channels):
+                    z = full[ty * 8:ty * 8 + 8, tx * 8:tx * 8 + 8, c].ravel()
+                    B = bits_of(z)
+                    best, least = B, 64 * B
+                    for b in range(B):
+                        size = 64 * (b + 1) + int((z >> b != 0).sum()) * (B - b) + 8
+                        if size < least:
+                            best, least = b, size
+                    apart = best < B
+                    heads.append(best | (0x80 if apart else 0))
+                    low = [int(v) & ((1 << best) - 1) | (int(v >> best != 0) << best if apart else 0) for v in z]
+                    body += pack(low, best + apart)
+                    if apart:
+                        more.append(B - best)
+                        above += [(int(v) >> best, B - best) for v in z if v >> best]
+            whole, at = 0, 0
+            for v, n in above:
+                whole |= v << at
+                at += n
+            chunks.append(as_words(heads) + body + as_words(more) + [(whole >> (32 * i)) & 0xFFFFFFFF for i in range((at + 31) // 32)])
+    return chunks
+
+
+def ordered(values: np.ndarray, half: bool) -> np.ndarray:
+    raw = values.astype(np.float16).view(np.uint16).astype(np.int64) if half else values.astype(np.float32).view(np.uint32).astype(np.int64)
+    top = 0x8000 if half else 0x80000000
+    return np.where(raw & top, raw ^ (2 * top - 1), raw | top)
+
+
+def write(folder: Path, frames: list[dict], textures: list[dict], calls: list[list[float]], gaps: set[int] = frozenset()) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    table, at = [], 4
+    for t in textures:
+        t["table"] = at
+        at += 2 * ((t["width"] + 255) // 256) * ((t["height"] + 7) // 8)
+    data, index, params = b"", b"", b""
+    for n, frame in enumerate(frames):
+        slot = [0] * at
+        for t in textures:
+            chunks = encode(frame[t["role"]], t["widths"], frame[t["reference"]] if t["reference"] else None)
+            for i, chunk in reversed(list(enumerate(chunks))):  # the graphics card puts them down in any order
+                slot[t["table"] + 2 * i:t["table"] + 2 * i + 2] = [len(slot), len(chunk)]
+                slot += chunk
+        slot[0] = len(slot)
+        raw = struct.pack(f"<{len(slot)}I", *slot)
+        parts = [raw[i:i + 65536] for i in range(0, len(raw), 65536)]
+        stored = []
+        for i, part in enumerate(parts):
+            squeezed = None
+            if i % 2 == 0:
+                try:
+                    import zstandard
+                    squeezed = zstandard.ZstdCompressor(level=1).compress(part)
+                except ImportError:
+                    pass
+            stored.append((squeezed, len(squeezed)) if squeezed else (part, len(part) | 1 << 31))
+        block = struct.pack("<4sIQIi", b"NRZ1", len(parts), len(raw), 65536, 1) + b"".join(struct.pack("<I", s) for _, s in stored) + b"".join(p for p, _ in stored)
+        index += rr.Recording.INDEX.pack(b"NRI1", n, 100 + n, len(data), len(block), 0, int(n in gaps), 0.0, 0.0, len(raw), 0.0, 0)
+        data += block
+        for i in range(2):  # as for two generated frames
+            params += struct.pack("<4sIIIQq", b"NRP1", i + 1, 2, 0, 100 + n, 0) + b"".join(struct.pack("<IIf", 3, int(abs(v)), v) for v in calls[n])
+    (folder / "frames.bin").write_bytes(data)
+    (folder / "frames.idx").write_bytes(index)
+    (folder / "params.bin").write_bytes(params)
+    (folder / "record.json").write_text(json.dumps({"format": "frames-record-4", "coding": 3, "feature": "fg", "source": "ngx-dlssg", "game": "made up", "parameters": NAMES,
+                                                    "matrices": [], "textures": [{k: v for k, v in t.items() if k != "widths"} for t in textures]}), encoding="utf-8")
+
+
+def game(w: int, h: int, count: int, pan=(6, 2), box=(-4, 2)) -> tuple[list[dict], list[dict]]:
+    """A scene that goes by with a box in front of it that goes its own way, both known at every frame, and an interface."""
+    textures = [dict(role="hudless", vk_format=64, width=w, height=h, channels=4, kinds=10 | 10 << 8 | 10 << 16 | 2 << 24, widths=[10, 10, 10, 2], reference=None),
+                dict(role="backbuffer", vk_format=64, width=w, height=h, channels=4, kinds=10 | 10 << 8 | 10 << 16 | 2 << 24, widths=[10, 10, 10, 2], reference="hudless"),
+                dict(role="depth", vk_format=126, width=w // 2, height=h // 2, channels=1, kinds=2 << 5, widths=[32], reference=None, depth=True),
+                dict(role="motion", vk_format=83, width=w // 2, height=h // 2, channels=2, kinds=(1 << 5) | (1 << 5) << 8, widths=[16, 16], reference=None)]
+
+    def at(t: int, x: np.ndarray, y: np.ndarray):
+        own = (np.abs(x - w * 0.6 - box[0] * t) < w // 10) & (np.abs(y - h * 0.4 - box[1] * t) < h // 8)
+        u, v = np.where(own, x - box[0] * t, x - pan[0] * t), np.where(own, y - box[1] * t, y - pan[1] * t)
+        color = np.stack([0.45 + 0.2 * np.sin(u * 0.31 + 0.9 * np.sin(v * 0.11)) + 0.1 * own, 0.45 + 0.2 * np.sin(u * 0.23 + v * 0.17), 0.45 + 0.2 * np.cos(u * 0.19 - v * 0.27) - 0.1 * own], -1)
+        return own, color
+
+    frames = []
+    for t in range(count):
+        y, x = np.mgrid[0:h, 0:w]
+        _, color = at(t, x + 0.5, y + 0.5)
+        code = np.concatenate([np.rint(color * 1023).astype(np.int64), np.full((h, w, 1), 3)], -1)
+        shown = code.copy()
+        shown[4:12, 8:w // 4, :3] = np.where(((x // 3) % 2 == 0)[4:12, 8:w // 4, None], 1000, 40)
+        y, x = np.mgrid[0:h // 2, 0:w // 2]
+        own, _ = at(t, 2 * x + 1.0, 2 * y + 1.0)
+        motion = np.where(own[..., None], np.array(box), np.array(pan)) * -1.0
+        frames.append({"hudless": code, "backbuffer": shown, "depth": ordered(np.where(own, 0.6, 0.2)[..., None], False), "motion": ordered(motion, True)})
+    return frames, textures
+
+
+def recorded(given: Path, where: Path) -> int:
+    """What the mod recorded while recording.exe gave it the frames of this folder."""
+    r, failed = rr.Recording(Path(where.read_text(encoding="utf-8"))), 0
+    lines = [line.split() for line in (given / "recording.txt").read_text().split("\n") if line.startswith("frame ")]
+    sizes = {role: (t.height, t.width) for role, t in r.textures.items()}
+    print(f"{len(r.frames)} frames, {sizes}, {(r.folder / 'frames.bin').stat().st_size} bytes")
+    ok = len(r.frames) == 8 and {"backbuffer", "hudless", "depth", "motion"} <= set(r.textures)
+    for n in range(len(r.frames)):
+        got = r.decode(n)
+        for role, name in (("backbuffer", "picture"), ("hudless", "hudless")):
+            c = got[role].astype(np.uint32)
+            same = (c[..., 0] | c[..., 1] << 10 | c[..., 2] << 20 | c[..., 3] << 30) == np.fromfile(given / f"{n}.{name}", np.uint32).reshape(sizes[role])
+            ok &= bool(same.all())
+        ok &= bool((got["motion"] == ordered(np.fromfile(given / f"{n}.motion", np.float16).reshape(*sizes["motion"], 2), True)).all())
+        ok &= bool((got["depth"][..., 0] == ordered(np.fromfile(given / f"{n}.depth", np.float32).reshape(sizes["depth"]), False)).all())
+        call = r.parameters(n)
+        ok &= rr.whole(call, "DLSSG.Reset") == int(lines[n][1]) and rr.whole(call, "DLSSG.DepthInverted") == int(lines[n][2]) and rr.whole(call, "DLSSG.MultiFrameCount") == 1
+        ok &= abs(rr.real(call, "DLSSG.CameraNear", 0.0) - float(lines[n][4])) < 1e-6 and rr.real(call, "DLSSG.MvecScaleX", 0.0) == 1.0
+        if not ok:
+            print(f"FAIL frame {n}: { {role: int((got[role] != 0).sum()) for role in got} }")
+            failed = 1
+            break
+    failed |= not ok
+    print("what the mod recorded: " + ("FAIL" if failed else "every bit of what it was given"))
+    r.data.close()
+    return failed
+
+
+def main() -> int:
+    if len(sys.argv) > 2:
+        return recorded(Path(sys.argv[1]), Path(sys.argv[2]))
+    failed = 0
+
+    def check(what: str, ok: bool) -> None:
+        nonlocal failed
+        failed += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} {what}")
+
+    with tempfile.TemporaryDirectory() as temp:
+        temp = Path(temp)
+        # Codes of every kind, with sizes that end within a tile and more tiles than a chunk has, and values far off among small ones
+        rng = np.random.default_rng(5)
+        w, h = 325, 43
+        smooth = np.add.outer(np.arange(h), np.arange(w))
+        spikes = rng.random((h, w)) < 0.02
+        a = np.stack([(smooth * 2 + rng.integers(0, 3, (h, w)) + spikes * rng.integers(0, 256, (h, w))) & 255, smooth & 255, np.zeros((h, w), int), np.full((h, w), 255)], -1).astype(np.int64)
+        b = (a + rng.integers(-1, 2, a.shape) * (rng.random(a.shape) < 0.1)) & 255
+        f32 = ordered(np.where(spikes, -1e30, np.sin(smooth * 0.01))[..., None], False)
+        f16 = ordered(np.stack([np.where(spikes, 60000.0, smooth * -0.25), np.where(spikes, -0.0, 1e-7)], -1), True)
+        textures = [dict(role="hudless", vk_format=37, width=w, height=h, channels=4, kinds=0x08080808, widths=[8] * 4, reference=None),
+                    dict(role="backbuffer", vk_format=37, width=w, height=h, channels=4, kinds=0x08080808, widths=[8] * 4, reference="hudless"),
+                    dict(role="depth", vk_format=126, width=w, height=h, channels=1, kinds=2 << 5, widths=[32], reference=None),
+                    dict(role="motion", vk_format=83, width=w, height=h, channels=2, kinds=(1 << 5) | (1 << 5) << 8, widths=[16, 16], reference=None)]
+        frame = {"hudless": a, "backbuffer": b, "depth": f32, "motion": f16}
+        write(temp / "codes", [frame], textures, [[0.0] * len(NAMES)])
+        r = rr.Recording(temp / "codes")
+        got = r.decode(0)
+        for role, code in frame.items():
+            check(f"{role}: every code comes back", got[role].shape == code.shape and bool((got[role] == code).all()))
+        check("only what is asked for, and what that is coded against", set(r.decode(0, {"backbuffer"})) == {"hudless", "backbuffer"})
+        d = rr.floats(r, "depth", got["depth"])[..., 0]
+        check("floats", bool((d == np.where(spikes, -1e30, np.sin(smooth * 0.01)).astype(np.float32)).all()))
+        m = rr.floats(r, "motion", got["motion"])
+        check("halves", bool((m == np.stack([np.where(spikes, 60000.0, smooth * -0.25), np.where(spikes, -0.0, 1e-7)], -1).astype(np.float16)).all()))
+
+        # A game, given at half its rate. The motion textures are of half the size, in units of the whole one
+        kept = len(sys.argv) > 1
+        (w, h), pan, box, count = (640, 384) if kept else (320, 192), (6, 2), (-4, 2), 17 if kept else 13
+        frames, textures = game(w, h, count, pan, box)
+        calls = [[1.0 if n == 0 else 0.0, 1.0, 0.5, 0.5, 0.1, 1000.0, 1.0] for n in range(count)]
+        write(temp / "game", frames, textures, calls, gaps={8})
+        r = rr.Recording(temp / "game")
+        out = Path(sys.argv[1]) if kept else temp / "out"
+        given = (count + 1) // 2
+        rr.export(r, out, 0, given, None, 2)
+        about = (out / "recording.txt").read_text().split("\n")
+        check("the sizes", about[:7] == [f"size {w} {h}", "bits 10", f"motion {w // 2} {h // 2}", f"depth {w // 2} {h // 2}", "hudless 1", "between 1", f"frames {given}"])
+        check("a new beginning at the first one and at a gap", [n for n, line in enumerate(about[7:7 + given]) if line.split()[1] == "1"] == [0, 4])
+        shown = np.fromfile(out / "3.picture", np.uint32).reshape(h, w)
+        code = frames[6]["backbuffer"].astype(np.uint32)
+        check("the pictures", bool((shown == (code[..., 0] | code[..., 1] << 10 | code[..., 2] << 20 | code[..., 3] << 30)).all()))
+        truth = np.fromfile(out / "3.truth", np.uint32).reshape(h, w)
+        code = frames[5]["backbuffer"].astype(np.uint32)
+        check("the ones between", bool((truth == (code[..., 0] | code[..., 1] << 10 | code[..., 2] << 20 | code[..., 3] << 30)).all()))
+        motion = np.fromfile(out / "3.motion", np.float16).reshape(h // 2, w // 2, 2)
+        y, x = np.mgrid[0:h // 2, 0:w // 2]
+        in_box = lambda t, by=0: (np.abs(2 * x + 1 - w * 0.6 - box[0] * t) < w // 10 + by) & (np.abs(2 * y + 1 - h * 0.4 - box[1] * t) < h // 8 + by)
+        own, near = in_box(6, -4), in_box(6, 14)
+        check("two steps of the scene's motion", bool((motion[~near] == np.array(pan) * -1.0).all()))
+        check("and of the box's, up to its edge", bool((motion[own] == np.array(box) * -1.0).all()))
+
+        rr.export(r, temp / "part", 2, 3, (160, 96), 1)
+        about = (temp / "part" / "recording.txt").read_text().split("\n")
+        check("a part of it, at the whole rate", about[0] == "size 160 96" and about[2] == "motion 80 48" and about[5] == "between 0" and not list((temp / "part").glob("*.truth")))
+        shown = np.fromfile(temp / "part" / "1.picture", np.uint32).reshape(96, 160)
+        x, y = (w - 160) // 32 * 16, (h - 96) // 32 * 16
+        check("from the middle", bool(((shown & 1023) == frames[3]["backbuffer"][y:y + 96, x:x + 160, 0]).all()))
+        r.data.close()
+    print(f"recording_test: {failed} failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

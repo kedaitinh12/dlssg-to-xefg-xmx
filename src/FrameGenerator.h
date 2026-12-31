@@ -52,6 +52,8 @@ public:
 
 	// Called once per generated frame, DLSSG.MultiFrameIndex 1 starts a new real frame. XeFG gets 16-bit HDR as HDR10 (Hdr16.h)
 	NGXResult EvaluateFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
+	// Whether the last EvaluateFrame() leaves its frame to be written after the list that it was given: by the WMMA bridge or on Intel's own queue
+	bool TakeOutputsLater() noexcept { return std::exchange(outputsLater, false); }
 	// The same for a back buffer with colors XeFG takes
 	NGXResult Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
 	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> ActiveGpuSignals() const;
@@ -78,6 +80,7 @@ public:
 	static void RecordWmmaDeferredTicks(int64_t ticks) noexcept;
 
 private:
+	bool outputsLater = false;
 	// What the context was created for, it's recreated when any of it changes
 	struct Settings
 	{
