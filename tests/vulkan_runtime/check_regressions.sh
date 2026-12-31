@@ -1665,6 +1665,10 @@ assert 0 < colw.index("ArmCrashLatchLocked();") < colw.index('createPso("D12Spla
 
 # 12.5c The package has the DXIL that the run made of the HLSL, all of it, and the checks in the job beside run on what the same action makes
 steps = (root / ".github/workflows/build.yml").read_text(encoding="utf-8").split("\n      - name: ")
+# GitHub refuses the whole file, and says nothing of why, when a script with an expression in it is longer than 21000 characters
+for step in steps[1:]:
+    script = step.partition("\n        run: |\n")[2]
+    assert "${{" not in script or len(script) < 20000, f"{step.splitlines()[0]}: {len(script)} characters with an expression in them, put it into env"
 at = lambda name: next(i for i, s in enumerate(steps) if s.startswith(name))
 built, packed = (root / ".github/actions/delta-fg-dxil/action.yml").read_text(encoding="utf-8"), steps[at("Vulkan models")]
 makes = [i for i, s in enumerate(steps) if "uses: ./.github/actions/delta-fg-dxil" in s]
