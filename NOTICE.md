@@ -385,9 +385,14 @@ Fork arithmetic modifications in W1c (only two locations):
   reads each pixel once.
 - `src/SceneCut.cpp`: the grid of cells, the share of them that changes in a cut and by how much are from a scene cut policy that is used with its author's
   permission.
-- `third_party/frayxel`: **Frayxel**'s shader (shiquc, 0.9.1, commit `5845ea0`, MIT, Copyright (c) 2026 shiquc), unchanged. `src/standalone/Frayxel.cpp`
+- `third_party/frayxel`: **Frayxel**'s shader (shiquc, 0.9.1, commit `5845ea0`, MIT, Copyright (c) 2026 shiquc), with two places
+  for a sharper read, marked `XeMFG` there. `src/standalone/Frayxel.cpp`
   runs it, in the order and with the sizes and constants of Frayxel's `native/dispatch_graph.h`. `line_flow.hlsl` there, railings and stripes that go by, is of
   0.9.2 (after lrylnx's Film Line Flow, pull request 4), also unchanged, and is run as in its `native/gpu.cpp`. The test's railing is of its `tests/realtime.cpp`.
+- `src/standalone/shaders/FrayxelSettle.hlsl`, `FrayxelStill.hlsl`, `FrayxelBehind.hlsl`, `FrayxelHold.hlsl` and the sharp read in `Frayxel.hlsli`: that motion
+  is settled to a part of a pixel on the pictures themselves, that a frame is read by a cubic curve in five reads, that what stays on the screen while the
+  scene goes by is marked over some pictures, and that neither the scene's motion nor its colors are taken from such a place, are from a frame generation
+  program that is used with its author's permission. The code is written for this mod.
 - `third_party/scene_feed`: **MFG-Unlocker**'s scene feed 1.8.1, and the search for what moves by itself of 1.8.2 (commit `e9ac94c`, run by
   `src/standalone/Movers.h`; dashdogy, MIT, Copyright (c) 2026 Michael Robles), with changes from **MFG
   Unlock** 2.1.1 (commit `069406c`, MIT, Copyright (c) 2026 ImDreamt, `third_party/scene_feed/LICENSE-MFG-Unlock`). Which these are and what
