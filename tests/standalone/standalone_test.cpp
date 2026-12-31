@@ -1692,6 +1692,12 @@ int main(int argc, char** argv)
 		std::printf("== %d failed\n", gFailed);
 		return gFailed;
 	}
+	if (api == "frayxel") // by itself, to try something
+	{
+		frayxel_checks::Run();
+		std::printf("== %d failed\n", gFailed);
+		return gFailed;
+	}
 	if (api == "d3d12")
 	{
 		upscale_checks::Run(); // before the standalone's hooks are there

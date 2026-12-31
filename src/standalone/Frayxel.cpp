@@ -13,15 +13,18 @@
 #include <memory>
 #include <utility>
 
+#include "XemfgFrayxelBehind.h"
 #include "XemfgFrayxelBetween.h"
 #include "XemfgFrayxelBetweenHdr.h"
 #include "XemfgFrayxelBoth.h"
 #include "XemfgFrayxelBothHdr.h"
+#include "XemfgFrayxelCells.h"
 #include "XemfgFrayxelCoarse.h"
 #include "XemfgFrayxelConsensus.h"
 #include "XemfgFrayxelCut.h"
 #include "XemfgFrayxelCutHdr.h"
 #include "XemfgFrayxelFine.h"
+#include "XemfgFrayxelHold.h"
 #include "XemfgFrayxelLines.h"
 #include "XemfgFrayxelLuma.h"
 #include "XemfgFrayxelLumaHdr.h"
@@ -29,8 +32,10 @@
 #include "XemfgFrayxelMiddleHdr.h"
 #include "XemfgFrayxelProfiles.h"
 #include "XemfgFrayxelSearch.h"
+#include "XemfgFrayxelSettle.h"
 #include "XemfgFrayxelShrink.h"
 #include "XemfgFrayxelSparse.h"
+#include "XemfgFrayxelStill.h"
 #include "XemfgFrayxelWide.h"
 
 namespace xemfg_standalone
@@ -83,7 +88,8 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 			hdr ? code(g_XemfgFrayxelMiddleHdr) : code(g_XemfgFrayxelMiddle), hdr ? code(g_XemfgFrayxelBetweenHdr) : code(g_XemfgFrayxelBetween),
 			hdr ? code(g_XemfgFrayxelBothHdr) : code(g_XemfgFrayxelBoth),
 			code(g_XemfgFrayxelShrink), code(g_XemfgFrayxelCoarse), code(g_XemfgFrayxelWide), code(g_XemfgFrayxelSearch), code(g_XemfgFrayxelSparse),
-			code(g_XemfgFrayxelFine), code(g_XemfgFrayxelProfiles), code(g_XemfgFrayxelConsensus), code(g_XemfgFrayxelLines) };
+			code(g_XemfgFrayxelFine), code(g_XemfgFrayxelProfiles), code(g_XemfgFrayxelConsensus), code(g_XemfgFrayxelLines),
+			code(g_XemfgFrayxelSettle), code(g_XemfgFrayxelStill), code(g_XemfgFrayxelCells), code(g_XemfgFrayxelBehind), code(g_XemfgFrayxelHold) };
 		what = "its shaders";
 		for (uint32_t i = 0u; i < Kernels && SUCCEEDED(hr); ++i)
 		{
@@ -113,6 +119,13 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 		make(73u, 96u, DXGI_FORMAT_R16G16B16A16_FLOAT, evidence);
 		make(2u, 9u, DXGI_FORMAT_R16G16B16A16_FLOAT, matches);
 		make((w + 3u) / 4u, (h + 3u) / 4u, DXGI_FORMAT_R16G16B16A16_FLOAT, corrected);
+		if (use.still)
+		{
+			for (auto& s : still)
+				make(w, h, DXGI_FORMAT_R8_UINT, s);
+			make((w + 3u) / 4u, (h + 3u) / 4u, DXGI_FORMAT_R8_UINT, cells);
+		}
+		followed = false;
 		width = w;
 		height = h;
 	}
@@ -128,7 +141,7 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 void Frayxel::Release() noexcept
 {
 	levels.clear();
-	for (auto* const r : { std::addressof(cut), std::addressof(evidence), std::addressof(matches), std::addressof(corrected) })
+	for (auto* const r : { std::addressof(cut), std::addressof(evidence), std::addressof(matches), std::addressof(corrected), std::addressof(still[0]), std::addressof(still[1]), std::addressof(cells) })
 		r->Reset();
 	width = height = 0u;
 }
@@ -206,14 +219,45 @@ void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3
 			(level->height + tile - 1u) / tile);
 		prior = level->vectors.Get();
 	}
-	if (!rails || encoding != 0.0f)
-		return;
 	Level& full = levels.front();
-	const Constants c{ { width, height }, 0u, 0u, {} };
-	Run(list, Profiles, c, { nullptr, nullptr, full.luma.Get() }, 0u, evidence.Get(), 96u, 1u);
-	Run(list, Consensus, c, { nullptr, nullptr, nullptr, evidence.Get() }, 0u, matches.Get(), 2u, 9u);
-	Run(list, Lines, c, { nullptr, nullptr, full.luma.Get(), full.vectors.Get(), matches.Get() }, 0u, corrected.Get(), (width + 31u) / 32u, (height + 31u) / 32u);
+	const uint32_t across = (width + 31u) / 32u, down = (height + 31u) / 32u; // of 8 x 8 vectors
+	if (use.rails && encoding == 0.0f)
+	{
+		const Constants c{ { width, height }, 0u, 0u, {} };
+		Run(list, Profiles, c, { nullptr, nullptr, full.luma.Get() }, 0u, evidence.Get(), 96u, 1u);
+		Run(list, Consensus, c, { nullptr, nullptr, nullptr, evidence.Get() }, 0u, matches.Get(), 2u, 9u);
+		Run(list, Lines, c, { nullptr, nullptr, full.luma.Get(), full.vectors.Get(), matches.Get() }, 0u, corrected.Get(), across, down);
+		std::swap(full.vectors, corrected);
+	}
+	if (use.parts)
+	{
+		Run(list, Settle, whole, { nullptr, nullptr, full.luma.Get(), full.vectors.Get() }, 1u, corrected.Get(), across, down);
+		std::swap(full.vectors, corrected);
+	}
+	if (!still[0])
+		return;
+	whole.first = !std::exchange(followed, true);
+	Run(list, Still, whole, { older, newer, nullptr, full.vectors.Get(), still[0].Get() }, 1u, still[1].Get(), (width + 7u) / 8u, (height + 7u) / 8u);
+	std::swap(still[0], still[1]);
+	Run(list, Cells, whole, { nullptr, nullptr, nullptr, nullptr, still[0].Get() }, 1u, cells.Get(), across, down);
+	Run(list, Behind, whole, { nullptr, nullptr, nullptr, full.vectors.Get(), cells.Get() }, 1u, corrected.Get(), across, down);
 	std::swap(full.vectors, corrected);
+}
+
+// The interface of a frame that was just made
+void Frayxel::HoldStill(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* frame, float share) noexcept
+{
+	if (!still[0])
+		return;
+	D3D12_RESOURCE_BARRIER made{};
+	made.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+	made.UAV.pResource = frame;
+	list->ResourceBarrier(1u, &made);
+	Constants c{ { width, height }, 0u, 0u, {} };
+	c.weights[121] = share;
+	c.weights[122] = 1.0f - share;
+	c.weights[123] = encoding;
+	Run(list, Hold, c, { older, newer, nullptr, Vectors(), still[0].Get() }, 2u, frame, (width + 7u) / 8u, (height + 7u) / 8u);
 }
 
 void Frayxel::Frame(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* frame, float share) noexcept
@@ -230,6 +274,7 @@ void Frayxel::Frame(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D
 		c.weights[122] = 1.0f - share;
 	}
 	Run(list, middle ? Middle : Between, c, { older, newer, nullptr, Vectors() }, 2u, frame, (width + 7u) / 8u, (height + 7u) / 8u);
+	HoldStill(list, older, newer, frame, share);
 }
 
 void Frayxel::Both(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* frame, ID3D12Resource* mirrored, float share) noexcept
@@ -242,6 +287,8 @@ void Frayxel::Both(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D1
 	c.weights[121] = c.weights[1] = share;
 	c.weights[122] = c.weights[0] = 1.0f - share;
 	Run(list, Two, c, { older, newer, nullptr, Vectors() }, 2u, frame, (width + 15u) / 16u, (height + 3u) / 4u, mirrored);
+	HoldStill(list, older, newer, frame, share);
+	HoldStill(list, older, newer, mirrored, 1.0f - share);
 }
 
 } // namespace xemfg_standalone

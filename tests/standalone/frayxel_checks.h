@@ -231,11 +231,12 @@ inline Image Mixed(const Image& a, const Image& b, double share)
 	return c;
 }
 
-// The frames between two pictures, after another one that they have nothing to do with. restart: the generator is told that the second one is new
-inline std::vector<Image> Frames(Bench& bench, const Image& first, const Image& second, UINT w, UINT h, DXGI_FORMAT f, uint32_t count, bool restart = false, bool rails = true)
+// The frames between two pictures. restart: the generator is told that the second one is new. earlier: the pictures before the first one
+inline std::vector<Image> Frames(Bench& bench, const Image& first, const Image& second, UINT w, UINT h, DXGI_FORMAT f, uint32_t count, bool restart = false, bool rails = true,
+	bool parts = true, bool still = true, const std::vector<Image>& earlier = {})
 {
 	std::vector<Image> made;
-	const auto generator = xemfg_standalone::MakeFrayxelGenerator(bench.device.Get(), rails);
+	const auto generator = xemfg_standalone::MakeFrayxelGenerator(bench.device.Get(), rails, parts, still);
 	const auto older = Upload(bench, first, w, h, f), newer = Upload(bench, second, w, h, f);
 	const auto frame = bench.Make(D3D12_HEAP_TYPE_DEFAULT, w, h, f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	std::string error;
@@ -245,10 +246,15 @@ inline std::vector<Image> Frames(Bench& bench, const Image& first, const Image& 
 	in.width = w;
 	in.height = h;
 	in.pq = f == DXGI_FORMAT_R10G10B10A2_UNORM;
-	in.picture = older.Get();
 	in.restart = true;
-	if (!generator->Make(bench.list.Get(), in, frame.Get(), 1u, count, 0.0f) || !bench.Run())
-		return made;
+	for (size_t i = 0u; i <= earlier.size(); ++i)
+	{
+		const auto before = i < earlier.size() ? Upload(bench, earlier[i], w, h, f) : older;
+		in.picture = before.Get();
+		if (!before || !generator->Make(bench.list.Get(), in, frame.Get(), 1u, count, 0.0f) || !bench.Run())
+			return made;
+		in.restart = false;
+	}
 	in.picture = newer.Get();
 	in.restart = restart;
 	for (uint32_t i = 1u; i <= count; ++i)
@@ -436,6 +442,110 @@ inline void Together(Bench& bench, const char* name, int w, int h, DXGI_FORMAT f
 	Check(name, !bytes[3].empty() && differ == 0u && Mean(bytes[2]) != Mean(bytes[3]), text);
 }
 
+// Letters, thin and thick, a bar and an outline: what games draw over a scene. At a place on the screen: how much of it is there, and its color
+inline double Ink(double x, double y, double* rgb)
+{
+	const auto box = [&](double l, double t, double r, double b) { return std::clamp((std::min)({ x - l, r - x, y - t, b - y }) + 0.5, 0.0, 1.0); };
+	double ink = 0.0;
+	rgb[0] = 0.92, rgb[1] = 0.9, rgb[2] = 0.86;
+	for (int row = 0; row < 3; ++row) // strokes of 2, 3 and 4 pixels
+		for (int i = 0; i < 9; ++i)
+		{
+			const double wide = 2.0 + row, l = 60.0 + i * 15.0, t = 50.0 + row * 26.0, which = Cell(i, row, 3u);
+			ink = (std::max)(ink, box(l, t, l + wide, t + 16.0));
+			ink = (std::max)(ink, which < 0.7 ? box(l, t, l + 10.0, t + wide) : 0.0);
+			ink = (std::max)(ink, which > 0.3 ? box(l, t + 7.0, l + 9.0, t + 7.0 + wide) : 0.0);
+			ink = (std::max)(ink, which > 0.6 || which < 0.2 ? box(l + 10.0 - wide, t, l + 10.0, t + 16.0) : 0.0);
+		}
+	if (const double bar = box(420.0, 300.0, 580.0, 312.0); bar > ink)
+	{
+		ink = bar;
+		rgb[0] = 0.8, rgb[1] = 0.15, rgb[2] = 0.1;
+	}
+	if (const double ring = std::clamp(1.8 - std::fabs(std::hypot(x - 330.0, y - 180.0) - 14.0), 0.0, 1.0); ring > ink) // to aim by
+	{
+		ink = ring;
+		rgb[0] = 0.1, rgb[1] = 0.95, rgb[2] = 0.3;
+	}
+	return ink;
+}
+// Of Ink() and what is up to 12 pixels beside it, and of all the rest
+inline std::pair<double, double> ApartAtInk(const Image& a, const Image& b, int w, int h)
+{
+	double sum[2]{};
+	size_t all[2]{};
+	const auto near = [](int x, int y) { return (x >= 48 && x < 210 && y >= 38 && y < 132) || (x >= 408 && x < 592 && y >= 288 && y < 324) || std::hypot(x - 330.0, y - 180.0) < 28.0; };
+	for (int y = 0; y < h; ++y)
+		for (int x = 0; x < w; ++x)
+			for (int c = 0; c < 3; ++c)
+			{
+				const size_t i = (static_cast<size_t>(y) * w + x) * 3u + c;
+				sum[near(x, y)] += std::fabs(a[i] - b[i]);
+				++all[near(x, y)];
+			}
+	return { sum[1] * 255.0 / all[1], sum[0] * 255.0 / all[0] };
+}
+
+// What this mod adds to Frayxel, with and without
+inline void Extras(Bench& bench)
+{
+	constexpr int w = 640, h = 360;
+	// Something fine: leaves, gravel, cloth
+	for (const auto& [name, pan, turn] : { std::tuple{ "slow", std::pair{ 3.4, -1.3 }, 0.0 }, std::tuple{ "quick", std::pair{ 17.6, 6.7 }, 0.0 }, std::tuple{ "turning", std::pair{ 5.3, 2.2 }, 1.5 } })
+	{
+		Move move;
+		move.pan[0] = pan.first, move.pan[1] = pan.second, move.turn = turn;
+		const Scene scene{ w, h, move };
+		const auto at = [&](double t) {
+			return Draw(w, h, [&](double x, double y, double* rgb) {
+				double bx = 0.0, by = 0.0;
+				scene.Before(x, y, t, bx, by);
+				const double fine = 0.6 * Noise(bx / 2.7 + 90.0, by / 2.7 + 90.0, 11u) + 0.4 * Noise(bx / 11.0 + 90.0, by / 11.0 + 90.0, 12u);
+				rgb[0] = 0.1 + 0.6 * fine, rgb[1] = 0.12 + 0.7 * fine, rgb[2] = 0.08 + 0.5 * fine;
+			});
+		};
+		const Image a = at(0.0), b = at(1.0), right = at(0.5);
+		const auto with = Frames(bench, a, b, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1u), without = Frames(bench, a, b, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1u, false, true, false, true);
+		const double on = with.size() == 1u ? Apart(with[0], right) : 1000.0, off = without.size() == 1u ? Apart(without[0], right) : 1000.0;
+		Check((std::string("Frayxel: something fine that goes by, ") + name).c_str(), on < off, "off by " + std::to_string(on) + " of 255, " + std::to_string(off) + " with whole pixels");
+	}
+	// An interface in the picture, over a scene that goes by and has a disc that goes its own way
+	for (const auto& [name, pan, f] : { std::tuple{ "slow", std::pair{ 5.0, -3.0 }, DXGI_FORMAT_R8G8B8A8_UNORM }, std::tuple{ "quick", std::pair{ 19.0, 6.0 }, DXGI_FORMAT_R8G8B8A8_UNORM },
+			 std::tuple{ "standing", std::pair{ 0.0, 0.0 }, DXGI_FORMAT_R8G8B8A8_UNORM }, std::tuple{ "quick, HDR10", std::pair{ 19.0, 6.0 }, DXGI_FORMAT_R10G10B10A2_UNORM },
+			 std::tuple{ "quick, half floats", std::pair{ 19.0, 6.0 }, DXGI_FORMAT_R16G16B16A16_FLOAT } })
+	{
+		Move move;
+		move.pan[0] = pan.first, move.pan[1] = pan.second;
+		const Scene scene{ w, h, move };
+		const auto at = [&](double t, bool ink) {
+			return Draw(w, h, [&](double x, double y, double* rgb) {
+				double bx = 0.0, by = 0.0;
+				scene.Before(x, y, t, bx, by);
+				const bool disc = scene.Disc(x, y, t);
+				const double v = Texture(bx + 500.0, by + 500.0, disc ? 7u : 1u);
+				rgb[0] = disc ? 0.3 + 0.6 * v : 0.05 + 0.7 * v, rgb[1] = disc ? 0.2 + 0.5 * v : 0.05 + 0.75 * v, rgb[2] = disc ? 0.1 + 0.4 * v : 0.1 + 0.6 * v;
+				double color[3];
+				if (const double share = ink ? Ink(x, y, color) : 0.0; share > 0.0)
+					for (int c = 0; c < 3; ++c)
+						rgb[c] += (color[c] - rgb[c]) * share;
+			});
+		};
+		const Image a = at(0.0, true), b = at(1.0, true), right = at(0.5, true);
+		const std::vector<Image> earlier{ at(-3.0, true), at(-2.0, true), at(-1.0, true) };
+		const auto with = Frames(bench, a, b, w, h, f, 1u, false, true, true, true, earlier), without = Frames(bench, a, b, w, h, f, 1u, false, true, true, false, earlier);
+		const auto bare = Frames(bench, at(0.0, false), at(1.0, false), w, h, f, 1u);
+		if (with.size() != 1u || without.size() != 1u || bare.size() != 1u)
+		{
+			Check((std::string("Frayxel: an interface, the view ") + name).c_str(), false);
+			continue;
+		}
+		const auto on = ApartAtInk(with[0], right, w, h), off = ApartAtInk(without[0], right, w, h), none = ApartAtInk(bare[0], at(0.5, false), w, h);
+		char text[200];
+		std::snprintf(text, sizeof(text), "at it off by %.2f of 255, %.2f as before; elsewhere %.3f and %.3f. The scene alone: %.2f and %.3f", on.first, off.first, on.second, off.second, none.first, none.second);
+		Check((std::string("Frayxel: an interface, the view ") + name).c_str(), on.first <= off.first + 0.01 && on.second <= off.second * 1.02 + 0.005, text);
+	}
+}
+
 inline void Run()
 {
 	Bench bench;
@@ -485,6 +595,8 @@ inline void Run()
 		Check("Frayxel: a scene without a railing stays the same", with.size() == 1u && without.size() == 1u && Apart(with[0], without[0]) < 0.05,
 			with.size() == 1u && without.size() == 1u ? "off by " + std::to_string(Apart(with[0], without[0])) + " of 255" : "");
 	}
+
+	Extras(bench);
 
 	Off ours, flows;
 	Motion(bench, "motion, a slow view", { { 5.0, -2.0 }, 0.0, { -10.0, 4.0 }, 90.0 }, ours, flows);

@@ -24,7 +24,12 @@ public:
 	void Release() noexcept;
 
 	// Railings, fences and stripes that go by: the search takes the next rail for this one, and a second look at the picture's lines puts that right. Not in HDR
-	void Rails(bool on) noexcept { rails = on; }
+	// parts: vectors to a part of a pixel. still: an interface that is drawn into the picture stays where it is, and the scene goes on behind it
+	struct Extras
+	{
+		bool rails = true, parts = true, still = true;
+	};
+	void Use(const Extras& extras) noexcept { use = extras; }
 	// The motion between two pictures, both to be read by a compute shader
 	void Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer) noexcept;
 	// Behind Search(), with the same pictures. frame: in UNORDERED_ACCESS. share: how far it is from the older picture to the newer one, between 0 and 1
@@ -37,7 +42,7 @@ public:
 	static constexpr float kCut = 16384.0f;
 
 private:
-	enum Kernel : uint32_t { Luma, Cut, Middle, Between, Two, Shrink, Coarse, Wide, Full, Sparse, Fine, Profiles, Consensus, Lines, Kernels };
+	enum Kernel : uint32_t { Luma, Cut, Middle, Between, Two, Shrink, Coarse, Wide, Full, Sparse, Fine, Profiles, Consensus, Lines, Settle, Still, Cells, Behind, Hold, Kernels };
 	struct Level
 	{
 		uint32_t width, height;
@@ -49,22 +54,24 @@ private:
 		float weights[124];
 	};
 	static_assert(sizeof(Constants) == 512u);
-	static constexpr uint32_t kViews = 10u, kRuns = 192u; // of a pass; passes that the graphics card may have at once: 21 at most for a picture
+	static constexpr uint32_t kViews = 10u, kRuns = 256u; // of a pass; passes that the graphics card may have at once: 31 at most for a picture
 
 	void Run(ID3D12GraphicsCommandList* list, Kernel kernel, const Constants& c, const std::array<ID3D12Resource*, 5>& in, uint32_t at, ID3D12Resource* out,
 		uint32_t x, uint32_t y, ID3D12Resource* second = nullptr) noexcept;
+	void HoldStill(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* frame, float share) noexcept;
 
 	Microsoft::WRL::ComPtr<ID3D12Device> device;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
 	std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, Kernels> pso;
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;
-	Microsoft::WRL::ComPtr<ID3D12Resource> constants, cut, evidence, matches, corrected;
+	Microsoft::WRL::ComPtr<ID3D12Resource> constants, cut, evidence, matches, corrected, still[2], cells; // still: the newest first
 	std::vector<Level> levels; // the full size first
 	uint8_t* mapped = nullptr;
 	uint32_t viewSize = 0u, width = 0u, height = 0u, run = 0u;
 	float encoding = 0.0f; // the shader's: 0: as for a display, 1: scRGB, 2: PQ
 	bool hdr = false;      // what the pipelines are for
-	bool rails = true;
+	Extras use;
+	bool followed = false; // still[0] is of the pair before
 };
 
 } // namespace xemfg_standalone

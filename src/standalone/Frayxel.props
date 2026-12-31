@@ -60,7 +60,13 @@
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelLines.hlsl">
       <EntryPointName>correctLines</EntryPointName>
     </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelSettle.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelStill.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelCells.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelBehind.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelHold.hlsl" />
     <None Include="$(MSBuildThisFileDirectory)shaders\Frayxel.hlsli" />
+    <None Include="$(MSBuildThisFileDirectory)shaders\FrayxelOwn.hlsli" />
     <None Include="$(MSBuildThisFileDirectory)..\..\third_party\frayxel\line_flow.hlsl" />
     <None Include="$(MSBuildThisFileDirectory)..\..\third_party\frayxel\midpoint.hlsl" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Frayxel.cpp">
