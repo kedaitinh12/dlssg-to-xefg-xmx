@@ -22,6 +22,7 @@
 #include "HudByAlpha.h"
 #include "CleanTrails.h"
 #include "HudPanels.h"
+#include "InterfaceShown.h"
 #include "SceneCut.h"
 #include "HudlessMatch.h"
 #include "MvEdgeFixPolicy.h"
@@ -3650,6 +3651,22 @@ namespace
 				}
 				HelpMarker("Moves the vertical split divider between the original frame (left)\n"
 						   "and the generated/HUD-protected output (right). Applies immediately.");
+			}
+
+			{
+				bool showsInterface = InterfaceShown::gOn.load(std::memory_order_relaxed);
+				ScopedDisable dis(!isD3D12 || vkWmmaBridge);
+				if (api->Checkbox("Color what Cleaner UI takes for interface", &showsInterface))
+				{
+					InterfaceShown::gOn.store(showsInterface, std::memory_order_relaxed);
+					NotifySettingChanged(NoticeKind::LiveTemp, "Color what Cleaner UI takes for interface");
+				}
+				HelpMarker("For a screenshot in a bug report, only until the game ends. On the generated frames:\n"
+						   "green is interface that stays, yellow is interface that changes or moves, and violet is what\n"
+						   "the game draws over the scene in both of its pictures, as the lines of a scope.\n"
+						   "Only while Status says HUD T4: Cleaner UI, and in DirectX 12 without the Vulkan WMMA bridge.");
+				if (showsInterface)
+					api->TextDisabled("Color what Cleaner UI takes for interface: on, until the game ends");
 			}
 		}
 

@@ -9,6 +9,8 @@
 #include "../CurvedFrames.h"
 #include "../SharperEdge.h"
 #include "../StillShadows.h"
+#include "../InterfaceShown.h"
+#include "XemfgInterfaceShown.h"
 
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 #include <Windows.h>
@@ -23,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <format>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -278,6 +281,8 @@ namespace
 		ComPtr<ID3D12RootSignature> hudResetRs;
 		ComPtr<ID3D12RootSignature> hudWarpRs;
 		ComPtr<ID3D12RootSignature> hudComposeRs;
+		ComPtr<ID3D12PipelineState> psoInterfaceShown; // InterfaceShown.h, once it's asked for
+		bool interfaceShownFailed = false;
 		ComPtr<ID3D12PipelineState> psoHudResetLists;
 		ComPtr<ID3D12PipelineState> psoHudMask;
 		ComPtr<ID3D12PipelineState> psoHudTiles;
@@ -1097,6 +1102,31 @@ namespace
 		gInternalBarrier = true;
 		cb.resourceBarrier(list, 1u, &b);
 		gInternalBarrier = false;
+	}
+
+	void EmitAllUavBarrier(ID3D12GraphicsCommandList* list, const CmdListCallbacks& cb) noexcept
+	{
+		if (!cb.resourceBarrier)
+			return;
+		D3D12_RESOURCE_BARRIER b{};
+		b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+		gInternalBarrier = true;
+		cb.resourceBarrier(list, 1u, &b);
+		gInternalBarrier = false;
+	}
+
+	bool EnsureInterfaceShownLocked() noexcept
+	{
+		if (!gRt.psoInterfaceShown && !gRt.interfaceShownFailed && gRt.device && gRt.hudComposeRs)
+		{
+			D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+			desc.pRootSignature = gRt.hudComposeRs.Get();
+			desc.CS = { g_XemfgInterfaceShown, sizeof(g_XemfgInterfaceShown) };
+			const HRESULT hr = gRt.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&gRt.psoInterfaceShown));
+			gRt.interfaceShownFailed = FAILED(hr);
+			EmitLog("interface_shown", std::format(R"({{"state":"{}","hr":"{:#010x}"}})", FAILED(hr) ? "off" : "on", static_cast<uint32_t>(hr)));
+		}
+		return gRt.psoInterfaceShown != nullptr;
 	}
 
 	void EmitSingleUavBarrier(ID3D12GraphicsCommandList* list, const CmdListCallbacks& cb, ID3D12Resource* res) noexcept
@@ -3778,6 +3808,8 @@ bool OnDispatch(
 		const bool byXefg = sharpKernels && !byColumns && std::strcmp(splatReason, "ok") == 0;
 		if (byXefg)
 			OpticalD3d12Policy::SetXefgSplat(gRt.armedWarpWords, gRt.armedJitter, cbComp);
+		const bool showsInterface = InterfaceShown::gOn.load(std::memory_order_relaxed);
+		cbComp[55] = showsInterface ? gRt.armedBare || gRt.armedMade ? 2u : 1u : 0u; // InterfaceShown.hlsl
 		if (gRt.armedBare || gRt.armedMade)
 		{
 			OpticalD3d12Policy::SetHudPicture(gRt.armedWarpWords[38], gRt.armedBare ? gRt.armedPicture : OpticalD3d12Policy::HudPicture::Rgb10A2, cbComp);
@@ -3899,6 +3931,14 @@ bool OnDispatch(
 					bind(false); // the one by the layer reads no splat, and has the other root signature
 				cb.setPso(list, InWaves(gRt.psoComposeQuadsLayerW32, gRt.psoComposeQuadsLayer));
 				cb.executeIndirect(list, gRt.dispatchSig.Get(), 1u, lists, 32u, nullptr, 0u);
+			}
+
+			if (showsInterface && EnsureInterfaceShownLocked())
+			{
+				bind(false);
+				cb.setPso(list, gRt.psoInterfaceShown.Get());
+				EmitAllUavBarrier(list, cb); // over what the compositions have written
+				cb.dispatch(list, (cbComp[12] + 7u) / 8u, (cbComp[13] + 7u) / 8u, 1u);
 			}
 
 			EmitResourceTransition(list, cb, lists,

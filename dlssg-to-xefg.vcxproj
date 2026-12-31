@@ -208,6 +208,7 @@
     <ClInclude Include="src\SharperEdge.h" />
     <ClInclude Include="src\FineFlow.h" />
     <ClInclude Include="src\Hdr16.h" />
+    <ClInclude Include="src\InterfaceShown.h" />
     <ClInclude Include="src\LensInputs.h" />
     <ClInclude Include="src\FgResetPolicy.h" />
     <ClInclude Include="src\AmdFlipMeterReg.h" />
@@ -349,6 +350,7 @@
     <FxCompile Include="src\warp\shaders\HostWarpDraw.hlsl" />
     <FxCompile Include="src\warp\shaders\HostWarpKeep.hlsl" />
     <FxCompile Include="src\warp\shaders\HostWarpRecall.hlsl" />
+    <FxCompile Include="src\MfgPort\InterfaceShown.hlsl" />
   </ItemGroup>
   <ItemGroup>
     <None Include="src\MfgPort\Cuda\xefg_cuda_chain.cu" />
