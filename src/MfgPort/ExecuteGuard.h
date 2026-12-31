@@ -18,6 +18,7 @@
 #include "../CurvedFrames.h"
 #include "../XeFG.h"
 #include "Dp4aNetworkPort.h"
+#include "WarpTimes.h"
 #include "Cuda/cuda_route.h"
 #include "Wmma/wmma_route.h"
 #include "OpticalD3d12.h"
@@ -94,6 +95,7 @@ struct CallContext
 	bool dp4aLinAlgRtx50 = false;
 	bool shareFlows = false;
 	bool opticalD3d12 = false;
+	bool warpTimes = false; // the rewritten warp and XeFG's take turns, or XeFG's stays (WarpTimes.h)
 	uint32_t realPair = 0;
 	bool pairReset = false;
 	bool runCleanerUi = false;
@@ -182,7 +184,7 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 		xefg_wmma::BeginDot4(context, cmdList, *params, ctx.flowTime, ctx.frameIndex, ctx.frameCount, ctx.padSplat, ctx.opticalD3d12, ctx.realPair, ctx.pairReset, ctx.runCleanerUi, ctx.runCleanerUiProbe, ctx.cleanerUiLayer,
 			ctx.dp4aDotPort, ctx.dp4aDotWaveSize, ctx.dp4aPortBackend, ctx.dp4aLinAlgShape, ctx.dp4aLinAlgRtx50);
 	}
-	else if (ctx.flowTime > 0.0f || ctx.padSplat || ctx.dp4aDotPort || ctx.opticalD3d12)
+	else if (ctx.warpTimes = xefg_warp_times::Wants(); ctx.flowTime > 0.0f || ctx.padSplat || ctx.dp4aDotPort || ctx.opticalD3d12 || ctx.warpTimes)
 	{
 		xefg_wmma::BeginFallbackFlowScale(context, cmdList, ctx.flowTime, ctx.frameIndex, ctx.frameCount,
 			ctx.shareFlows, ctx.shareGeneration, ctx.shareFlowsMode == ShareFlowsMode::PerBatch, ctx.padSplat,
@@ -201,7 +203,7 @@ inline void RunAfter(CallContext& ctx, xefgd_result_t result) noexcept
 	}
 	else if (ctx.tryDot4)
 		xefg_wmma::EndDot4(result, ctx.usedDot4, ctx.dot4SkipReason);
-	else if (ctx.flowTime > 0.0f || ctx.padSplat || ctx.dp4aDotPort || ctx.opticalD3d12)
+	else if (ctx.flowTime > 0.0f || ctx.padSplat || ctx.dp4aDotPort || ctx.opticalD3d12 || ctx.warpTimes)
 		xefg_wmma::EndFallbackFlowScale(result);
 	if (ctx.opticalD3d12)
 		xefg_optical_d3d12::SetCleanerUiPictures(nullptr, nullptr);

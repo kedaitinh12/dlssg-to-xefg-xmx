@@ -6,6 +6,7 @@
 #include "PerfOptions.h"
 #include "MfgPort/OpticalD3d12.h"
 #include "MfgPort/Dp4aNetworkPort.h"
+#include "MfgPort/WarpTimes.h"
 #include "MfgPort/SplatPaddedPolicy.h"
 #include "MfgPort/Dp4aPort.h"
 #include "PluginDiagnostics.h"
@@ -1823,12 +1824,14 @@ namespace
 					}
 				}
 				const auto wst = xefg_cuda::GetDeltaWarpD3d12Status();
-				const std::string wLabel = wst.active ? "on" : ("off: " + (wst.reason.empty() ? "not_active" : wst.reason));
+				const std::string times = xefg_warp_times::Says();
+				const std::string wLabel = wst.active || !times.empty() ? "on" + times : ("off: " + (wst.reason.empty() ? "not_active" : wst.reason));
 				api->SameLine();
 				api->Text(wLabel.c_str());
 				HelpFor("RewrittenWarpD3D12", envLocked
 					? "Overridden by XEFG_DELTA_WARP environment variable. (new, untested) Applies after game restart."
-					: "Replaces XeFG warp program 4d0dee8a on native D3D12 (AMD, SM 6.4, wave32). (new, untested) Applies after game restart.");
+					: "XeFG's pass that moves both pictures to the time of the frame, written anew. Same image. In the first seconds the mod times it against XeFG's\n"
+					  "own in the game, and the one that takes less time stays. Applies after game restart.");
 			}
 
 			// 3a. Rewritten warp for all models (Experimental) (W16)
@@ -1847,7 +1850,8 @@ namespace
 				}
 				HelpFor("RewrittenWarpAll", envLocked
 					? "Overridden by XEFG_DELTA_WARP_ALL environment variable. Applies after game restart."
-					: "Also replaces XeFG's warp in the CUDA and WMMA models, and in 8-bit or standard-depth games. Same image. New, untested: it may not be faster on every GPU. Applies after game restart.");
+					: "Also replaces XeFG's warp in the CUDA and WMMA models, and in 8-bit or standard-depth games. Same image. In DX12 games on AMD the setting above does that by itself.\n"
+					  "New, untested: it may not be faster on every GPU. Applies after game restart.");
 			}
 
 			// 3b. Warp colors in composition (DX12) (W1d)

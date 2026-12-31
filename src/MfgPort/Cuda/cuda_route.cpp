@@ -6,6 +6,7 @@
 #include "CudaPolicy.h"
 #include "../Wmma/wmma_route.h"
 #include "../Dp4aNetworkPort.h"
+#include "../WarpTimes.h"
 #include "xefg_cuda_params.h"
 #include "CudaChain.h"
 #include "pipeline_blob_cache.h"
@@ -2655,7 +2656,8 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
     const char* envName = (idx == 0u) ? "XEFG_DELTA_WARP" : "XEFG_DELTA_WARP_ALL";
     const DWORD envLen = GetEnvironmentVariableA(envName, envBuf, static_cast<DWORD>(sizeof(envBuf)));
     const char* envPtr = (envLen > 0 && envLen < sizeof(envBuf)) ? envBuf : nullptr;
-    const bool crashLatched = idx != 0u && DeltaWarpAllRequested() && BeginDeltaWarpAllLatch(device);
+    const bool asked = gDeltaWarpIniEnabled.load(std::memory_order_acquire), softwareTest = xefg_warp_times::IsTest(device);
+    const bool crashLatched = idx != 0u && (asked || DeltaWarpAllRequested()) && BeginDeltaWarpAllLatch(device);
 
     std::lock_guard lock(gDeltaWarpD3d12Mutex);
     EnsureDeltaWarpD3d12ProgramLoadedLocked();
@@ -2713,7 +2715,8 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
         in.isXmxPort = gDeltaWarpXmxPort.load(std::memory_order_acquire);
         in.programLoaded = progLoaded;
         in.warpVerified = gDeltaWarpProgram.warpVerified;
-        in.iniEnabled = gDeltaWarpIniEnabled.load(std::memory_order_acquire);
+        in.iniEnabled = asked;
+        in.softwareTest = softwareTest;
         in.envOverride = envPtr;
         decision = VulkanPolicy::ResolveDeltaWarpD3d12Gate(in);
 
@@ -2746,7 +2749,9 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
         in.isXmxPort = gDeltaWarpXmxPort.load(std::memory_order_acquire);
         in.crashLatched = crashLatched;
         in.programLoaded = progLoaded;
-        in.iniEnabled = gDeltaWarpAllIniEnabled.load(std::memory_order_acquire);
+        // On AMD the setting for the first of them is for all: whichever takes less time stays
+        in.iniEnabled = gDeltaWarpAllIniEnabled.load(std::memory_order_acquire) || (asked && (stPtr->vendorId == VulkanPolicy::kDeltaWarpVendorAmd || softwareTest));
+        in.softwareTest = softwareTest;
         in.envOverride = envPtr;
         decision = VulkanPolicy::ResolveDeltaWarpD3d12AllGate(in);
     }
@@ -2898,6 +2903,14 @@ XEFG_CUDA_NOINLINE HRESULT HandleCreateComputePipelineStateProvider(
                         varInfo.model == 16u ? "warp16_rewritten" : "warp18_rewritten");
                     // By XeFG's program, so that OpticalCompose names a warp that it can't use even when it is rewritten
                     xefg_optical_d3d12::TagProviderComputePso(warpPso.Get(), desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+                    // XeFG's own beside it, for the graphics card's clock to say which one stays. Without it the rewritten one does
+                    ComPtr<ID3D12PipelineState> xefgs;
+                    if (SUCCEEDED(orig(self, desc, IID_PPV_ARGS(&xefgs))) && xefgs)
+                    {
+                        const uint64_t own = xefg_cuda_policy::ComputeShaderFnv1a64(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+                        xefg_wmma::TagPassName(xefgs.Get(), own, static_cast<uint32_t>(desc->CS.BytecodeLength), varInfo.model == 16u ? "warp16" : "warp18");
+                        xefg_warp_times::Add(warpPso.Get(), xefgs.Get(), varInfo.program);
+                    }
                 }
                 LogProviderPsoRoleOnce(desc);
                 DumpProviderPsoIfRequested(desc);
