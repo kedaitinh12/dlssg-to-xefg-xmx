@@ -23,7 +23,7 @@ jobs:
   windows:
     name: Build, and check on WARP
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
 
@@ -60,6 +60,10 @@ jobs:
           python -m pip install --quiet --disable-pip-version-check numpy
           python tests\own_rr\reference.py vk_oidn t\own_rr\temporal.vkoidnw wanted.bin
           if ($LASTEXITCODE -ne 0) { throw "reference.py failed" }
+
+      - name: Trial, sparks limited before the network sees them
+        shell: pwsh
+        run: python tests\own_rr\sparks.py vk_oidn t\own_rr\temporal.vkoidnw
 
       - name: Check
         shell: pwsh
