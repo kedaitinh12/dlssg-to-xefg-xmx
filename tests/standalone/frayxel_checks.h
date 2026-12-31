@@ -474,14 +474,14 @@ inline std::pair<double, double> ApartAtInk(const Image& a, const Image& b, int 
 {
 	double sum[2]{};
 	size_t all[2]{};
-	const auto near = [](int x, int y) { return (x >= 48 && x < 210 && y >= 38 && y < 132) || (x >= 408 && x < 592 && y >= 288 && y < 324) || std::hypot(x - 330.0, y - 180.0) < 28.0; };
+	const auto beside = [](int x, int y) { return (x >= 48 && x < 210 && y >= 38 && y < 132) || (x >= 408 && x < 592 && y >= 288 && y < 324) || std::hypot(x - 330.0, y - 180.0) < 28.0; };
 	for (int y = 0; y < h; ++y)
 		for (int x = 0; x < w; ++x)
 			for (int c = 0; c < 3; ++c)
 			{
 				const size_t i = (static_cast<size_t>(y) * w + x) * 3u + c;
-				sum[near(x, y)] += std::fabs(a[i] - b[i]);
-				++all[near(x, y)];
+				sum[beside(x, y)] += std::fabs(a[i] - b[i]);
+				++all[beside(x, y)];
 			}
 	return { sum[1] * 255.0 / all[1], sum[0] * 255.0 / all[0] };
 }
