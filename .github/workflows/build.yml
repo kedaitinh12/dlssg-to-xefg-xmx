@@ -1669,6 +1669,8 @@ jobs:
       # near the interface and around the disc, which moves by itself
       - name: Generated frames
         shell: pwsh
+        env:
+          PART: ${{ matrix.part }} # not in the script: GitHub takes no more than 21000 characters of one with an expression in it
         run: |
           $failed = @()
           function Run([string]$name, [string[]]$arguments) {
@@ -1694,7 +1696,7 @@ jobs:
           $byPicture = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
           $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
           # Beside each other, each in a job: a run that goes by another's frames has to be in its part
-          function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
+          function Part([int]$number, [scriptblock]$runs) { if ($number -eq [int]$env:PART) { & $runs } }
           Part 1 {
             Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
             $env:XEFG_SPLAT_PAD = "off"
@@ -2058,6 +2060,8 @@ jobs:
       # The limits are a little above what each run has, as in the job before. -debug fails for every error of Vulkan's validation
       - name: Generated frames
         shell: pwsh
+        env:
+          PART: ${{ matrix.part }} # not in the script: GitHub takes no more than 21000 characters of one with an expression in it
         run: |
           $failed = @()
           $keepLatches = $false
@@ -2084,7 +2088,7 @@ jobs:
           $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
           $straight = "-status", "Sharper motion | on, in the form for AMD's Windows driver"
           # Beside each other, each in a job: a run that goes by another's frames has to be in its part
-          function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
+          function Part([int]$number, [scriptblock]$runs) { if ($number -eq [int]$env:PART) { & $runs } }
           Part 1 {
             Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "4.9,13.4,28.9")
             $env:XEFG_SPLAT_PAD = "off"
