@@ -245,6 +245,11 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     `DlssPreset` 1 (K), 14 (M) or 15 (M, quicker and a little less exact). By its author they are 1.4 to 1.5, 1.2 and 1.35 times as fast as NVIDIA's own
     (RTX 5060 for laptops, 1920x1200). The other presets stay NVIDIA's, and so does everything on an RTX 20 or 30.
     Only for single-player games: anti-cheat software can take it for tampering. Untried here, by its source only.
+  - DLSS on an RTX 20 or 30 with kernels of its own: a package that is made for OptiScaler's folder `custom`, as the super resolution of
+    [dlssg_for_sm86](https://github.com/sdli1995/dlssg_for_sm86) (`dlssg-sm86-optiscaler-…`, 0.4.4 is the version that this was written for). Put its
+    folder `custom` as it is into `XeMFG-SR`, so that there is `XeMFG-SR\custom\dlssg-sm86\dlss\…nvngx.dll`, don't rename anything in it, and pick
+    `SuperResolution=4`. It goes before every other DLSS there. What it is set to is in its own ini. When it doesn't run on your graphics card the log says so and DittoSR does it.
+    Untried so far: only the calls to it are tested.
   - DLSS on a Radeon RX 9000: [OpenSR](https://github.com/OpenNeuralRendering/OpenSR), which has kernels of its own for DLSS's networks K, L and M. Put its
     `OpenSrRuntime.dll` and its folder `opensr` in `XeMFG-SR`, with an `nvngx_dlss.dll` 310.5.3 or newer beside them, and pick `SuperResolution=4`.
     `DlssPreset` 11, 12 and 13 are K, L and M; every other number is K, the quickest. The first start makes the networks ready for your graphics card, which

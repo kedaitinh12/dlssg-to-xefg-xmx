@@ -766,6 +766,43 @@ void Dlss(Bench& bench)
 	Check("DLSS: everything that it got is given back", s.given == s.taken && s.made == s.released && s.ended == s.started - 1, std::to_string(s.given) + " and " + std::to_string(s.taken) + ", " +
 		std::to_string(s.made) + " and " + std::to_string(s.released) + ", " + std::to_string(s.started) + " and " + std::to_string(s.ended));
 	bench.Run(); // the debug layer sees whether the textures were left in the states that they came in
+
+	// A package for OptiScaler's folder "custom": found where it is, started its own way, and given parameters of the standalone's
+	static int populated = 0, starts = 0, releases = 0;
+	static double ranWithWidth = 0.0;
+	NgxPackage package;
+	package.init = [](unsigned long long application, const wchar_t* data, ID3D12Device* on, uint32_t, const NgxFeatureInfo* info) -> NGXResult {
+		starts += application != 0u && on && data && std::wstring(data) == L"C:\\package\\" && info;
+		return NGX_SUCCESS;
+	};
+	package.populate = [](NGXParameter* p) -> NGXResult { return ++populated, p->Set("DLSSOptimalSettingsCallback", reinterpret_cast<void*>(&ngx::Sizes)), NGX_SUCCESS; };
+	package.shutdown = [](ID3D12Device*) -> NGXResult { return NGX_SUCCESS; };
+	package.create = [](ID3D12GraphicsCommandList*, uint32_t, NGXParameter* p, void** handle) -> NGXResult {
+		return *handle = &populated, p->GetOr("Width", 0u) == 192u && p->GetOr("DLSS.Feature.Create.Flags", 0) == 10 ? NGX_SUCCESS : NGX_FAIL_INVALID_PARAMETER;
+	};
+	package.evaluate = [](ID3D12GraphicsCommandList*, const void*, const NGXParameter* p, void*) -> NGXResult {
+		ID3D12Resource* r = nullptr;
+		ranWithWidth = p->Get("Color", &r) == NGX_SUCCESS && r ? p->GetOr("DLSS.Render.Subrect.Dimensions.Width", 0.0f) : 0.0;
+		return NGX_SUCCESS;
+	};
+	package.release = [](void*) -> NGXResult { return ++releases, NGX_SUCCESS; };
+	why.clear();
+	{
+		const auto packed = MakeDlss(bench.device.Get(), u, CallsOf(package), L"C:\\package\\", 0u, why);
+		Check("DLSS: a package for OptiScaler runs with the standalone's parameters", packed && packed->Record(u, why) == OptiUpscaleResult_Evaluated && starts == 1 && populated == 1 && ranWithWidth == 192.0, why);
+	}
+	Check("DLSS: and is given back", releases == 1);
+	bench.Run();
+	wchar_t temp[MAX_PATH]{};
+	GetTempPathW(MAX_PATH, temp);
+	const std::wstring sr = std::wstring(temp) + L"XeMFG-SR-test\\";
+	for (const wchar_t* const f : { L"", L"custom", L"custom\\another", L"custom\\some-sr", L"custom\\some-sr\\dlss", L"custom\\some-sr\\dlssd" })
+		CreateDirectoryW((sr + f).c_str(), nullptr);
+	const bool none = FindDlssPackage(sr).empty();
+	for (const wchar_t* const f : { L"custom\\some-sr\\dlss\\some_sr_nvngx.dll", L"custom\\some-sr\\dlss\\other.dll", L"custom\\some-sr\\dlssd\\some_rr_nvngx.dll" })
+		if (const HANDLE file = CreateFileW((sr + f).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); file != INVALID_HANDLE_VALUE)
+			CloseHandle(file);
+	Check("DLSS: such a package is found in its folder", none && FindDlssPackage(sr) == sr + L"custom\\some-sr\\dlss\\some_sr_nvngx.dll");
 }
 
 void Run()
