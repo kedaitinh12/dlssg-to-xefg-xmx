@@ -12,6 +12,7 @@
 // Steps have the same tensors either way, so any of them can run on either kernel. Each size that the chain runs at does 2 to 4 for itself. The chain
 // records the commands, and calls this with its mutex held.
 
+#include "AcoCompose.h" // Mode, Status
 #include "AcoUNetD3d12.h"
 #include "../KernelTimes.h"
 #include "../KernelTrialPolicy.h"
@@ -28,31 +29,6 @@
 
 namespace xefg_aco
 {
-
-enum class Mode : uint8_t
-{
-	Off,
-	Trial, // compare, then take turns
-	Keep,  // compare, then use them whatever the clock says. Only for tests, XEFG_ACO_UNET=2
-};
-
-enum class Stage : uint8_t { Off, Waiting, Making, Comparing, Measuring, On, Slower, NoTimes, Refused }; // Waiting: the U-Net's chain doesn't run
-enum class Refusal : uint8_t { None, Card, Files, Crashed, Driver, Memory, Clock, Different };
-
-struct Status
-{
-	Stage stage = Stage::Off;
-	Refusal refusal = Refusal::None;
-	uint8_t done = 0u, of = 0u; // Making, Comparing
-	float gain = 0.0f;          // 0.1: a tenth less time than the ordinary ones
-};
-static_assert(sizeof(Status) == 8u && std::atomic<Status>::is_always_lock_free);
-
-constexpr const char* NameOf(Refusal r) noexcept
-{
-	constexpr const char* names[]{ "none", "card", "files", "crashed_before", "driver", "memory", "clock", "different" };
-	return names[static_cast<size_t>(r)];
-}
 
 struct Hooks
 {
@@ -154,6 +130,11 @@ public:
 	ID3D12RootSignature* Root() const noexcept { return root_.Get(); }
 	ID3D12PipelineState* Pipeline(Kernel kernel) const noexcept { return pipelines_[static_cast<size_t>(kernel)].Get(); }
 	const Chip& Card() const noexcept { return hooks_.chip; }
+	// Step 11 of this picture may go with the composition (AcoCompose.h): all steps are these kernels' and stay it. True: it's left out
+	bool Offer(ID3D12Device* device, const Size& s, const Tail& tail) const noexcept
+	{
+		return s.status.stage == Stage::On && TheCompose().Offer(device, hooks_.chip, hooks_.make, pack_.Find(Kernel::TailCompose, hooks_.chip.machine), tail);
+	}
 	// Parameters with which every byte that an ordinary kernel writes is kUnwritten: the scales, then the biases
 	D3D12_GPU_VIRTUAL_ADDRESS PoisonScales() const noexcept { return poison_->GetGPUVirtualAddress(); }
 	D3D12_GPU_VIRTUAL_ADDRESS PoisonBiases() const noexcept { return PoisonScales() + kMostChannels * sizeof(float); }

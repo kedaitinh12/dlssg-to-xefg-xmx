@@ -98,24 +98,26 @@ inline HRESULT MakeFromElf(ID3D12Device* device, const Chip& chip, std::span<con
 	return SUCCEEDED(hr) && *made == nullptr ? E_FAIL : hr;
 }
 
-// The one root signature of all the kernels: parameter 0 has the 48 constants, 1 to 3 a table with one texture to read, 4 one with the one to write
-inline HRESULT MakeRoot(ID3D12Device* device, ComPtr<ID3D12RootSignature>& made) noexcept
+// The one root signature of all the U-Net's kernels: parameter 0 has the 48 constants, 1 to 3 a table with one texture to read, 4 one with the one to write.
+// The one of ComposePass has more tables. written: which of them, from 0 on, is the one to write
+inline HRESULT MakeRoot(ID3D12Device* device, ComPtr<ID3D12RootSignature>& made, uint32_t tables = 4u, uint32_t written = 3u) noexcept
 {
 	const HMODULE d3d12 = ::GetModuleHandleW(L"d3d12.dll");
 	const auto serialize = reinterpret_cast<PFN_D3D12_SERIALIZE_VERSIONED_ROOT_SIGNATURE>(
 		reinterpret_cast<void*>(d3d12 ? ::GetProcAddress(d3d12, "D3D12SerializeVersionedRootSignature") : nullptr));
-	if (serialize == nullptr || device == nullptr)
+	constexpr uint32_t kMost = 8u;
+	if (serialize == nullptr || device == nullptr || tables > kMost)
 		return E_NOINTERFACE;
-	D3D12_DESCRIPTOR_RANGE1 ranges[4]{};
-	D3D12_ROOT_PARAMETER1 parameters[5]{};
+	D3D12_DESCRIPTOR_RANGE1 ranges[kMost]{};
+	D3D12_ROOT_PARAMETER1 parameters[kMost + 1u]{};
 	parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 	parameters[0].Constants.Num32BitValues = 48u;
-	for (UINT i = 0u; i < 4u; ++i)
+	for (UINT i = 0u; i < tables; ++i)
 	{
-		const bool write = i == 3u;
+		const bool write = i == written;
 		ranges[i].RangeType = write ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV : D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[i].NumDescriptors = 1u;
-		ranges[i].BaseShaderRegister = write ? 0u : i;
+		ranges[i].BaseShaderRegister = write ? 0u : i - (i > written ? 1u : 0u);
 		ranges[i].OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
 		parameters[i + 1u].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 		parameters[i + 1u].DescriptorTable.NumDescriptorRanges = 1u;
@@ -123,7 +125,7 @@ inline HRESULT MakeRoot(ID3D12Device* device, ComPtr<ID3D12RootSignature>& made)
 	}
 	D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc{};
 	desc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-	desc.Desc_1_1.NumParameters = 5u;
+	desc.Desc_1_1.NumParameters = tables + 1u;
 	desc.Desc_1_1.pParameters = parameters;
 	ComPtr<ID3DBlob> blob;
 	if (const HRESULT hr = serialize(&desc, blob.GetAddressOf(), nullptr); FAILED(hr))

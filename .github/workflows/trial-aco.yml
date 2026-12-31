@@ -21,8 +21,6 @@ jobs:
       - if: ${{ steps.mesa.outputs.cache-hit != 'true' }}
         run: bash tools/aco/BuildMesa.sh ~/aco-mesa > mesa.log 2>&1 || { tail -50 mesa.log; exit 1; }
       - run: python3 -I tools/aco/BuildAcoUNet.py ~/aco-mesa --work "$RUNNER_TEMP/work"
-      - if: ${{ always() }}
-        run: mkdir -p out && cp src/MfgPort/Aco/aco_unet.* out/ && cp "$RUNNER_TEMP"/work/*Compose* out/ || true
-      - if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with: { name: aco, path: out }
+      - run: |
+          tar -cJf out.tar.xz -C src/MfgPort/Aco aco_unet.bin aco_unet.tsv
+          echo "PACK-BEGIN"; base64 -w 3000 out.tar.xz; echo "PACK-END"
