@@ -20,6 +20,12 @@
 #include <wrl/client.h>
 #endif
 
+namespace ThreadStacks
+{
+	// Has the watchdog put what the threads do in a stall into the log, with the option FreezeStacks (ThreadStacks.cpp)
+	void WatchStalls() noexcept;
+}
+
 namespace StallWatchdog
 {
 	enum class Stage : uint8_t

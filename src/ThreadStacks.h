@@ -231,9 +231,6 @@ namespace ThreadStacks
 		return lines;
 	}
 
-	// Has the stall watchdog put them into the mod's log, with the option FreezeStacks (ThreadStacks.cpp)
-	void WatchStalls() noexcept;
-
 	// Whether Windows takes the process's window for one that doesn't answer any more: five seconds without a look at its messages
 	inline bool WindowHangs() noexcept
 	{

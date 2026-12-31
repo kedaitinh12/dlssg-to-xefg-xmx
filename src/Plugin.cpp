@@ -25,7 +25,7 @@
 #include "HudPanels.h"
 #include "InterfaceShown.h"
 #include "SceneCut.h"
-#include "ThreadStacks.h"
+#include "StallWatchdog.h"
 #include "HudlessMatch.h"
 #include "MvEdgeFixPolicy.h"
 #include "AmdFlipMeterReg.h"
