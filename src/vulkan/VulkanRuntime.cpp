@@ -2871,6 +2871,7 @@ namespace
 			f.model == MfgKernels::MfgModel && Plugin::options.model16UNet.load(std::memory_order_relaxed),
 			xefg_cuda::CoopMatrixActive()
 		});
+		xefg_dp4a_port::SetTimed(xefg_network_port::ClampBackendPref(Plugin::options.networkPortBackend.load(std::memory_order_relaxed)) == xefg_network_port::NetworkPortBackendPref::Auto);
 		if (f.model == MfgKernels::Dp4aModel && static_cast<int32_t>(vkEffPath) != f.dp4aPathLogged)
 		{
 			f.dp4aPathLogged = static_cast<int32_t>(vkEffPath);

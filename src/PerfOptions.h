@@ -99,7 +99,7 @@ inline constexpr Setting kSettings[] = {
 	{ "FastNetworksD3D12", "XEFG_FAST_NETWORKS_D3D12", 1, 1, 1, 1, Counts::AtOnce, kTimedInGame },
 	{ "ShareFlows", "XEFG_SHARE_FLOWS", 1, 1, 1, 1, Counts::AtOnce, "Performance: made to be faster from 3x on, not measured. No difference at 2x" },
 	{ "XmxPasses", "XEFG_XMX_PASSES", 1, 1, 1, 1, Counts::AtOnce, "Performance: made to be faster from 3x on, not measured" },
-	{ "Model16UNet", nullptr, 0, 1, 1, 1, Counts::AtOnce, "Performance: 6 % faster on Windows' software renderer, not measured on a graphics card" },
+	{ "Model16UNet", nullptr, 1, 1, 1, 1, Counts::AtOnce, kTimedInGame },
 	{ "RewrittenWarpD3D12", "XEFG_DELTA_WARP", 0, 1, 1, 1, Counts::NextStart, kTimedInGame },
 	{ "OpticalCompose", "XEFG_OPTICAL_COMPOSE", 0, 1, 1, 1, Counts::NextStart, kUnmeasuredGain },
 	{ "SkipWaits", "XEFG_SKIP_WAITS", 0, 1, 1, 1, Counts::AtOnce, kUnmeasuredGain },

@@ -44,6 +44,9 @@ struct RunConfig
 	uint32_t trialWait = 60u; // recordings after which the GPU has long run one and what it copied can be read
 	bool trialFails = false;  // XEFG_FAST_NETWORKS_TEST=2
 	double fasterTakes = 1.0; // XEFG_FAST_NETWORKS_TEST: the faster kernels' times are taken for this many times what they were, so that it's known who wins
+	bool timed = true;        // each part is timed against the way without the port, and stays where it takes less time
+	bool software = false;    // Vulkan by the CPU
+	double portTakes = 1.0;   // XEFG_NETWORK_TIMES_TEST: as fasterTakes, for the port's times
 	VulkanVariantReaderFn readVulkanVariant = nullptr;
 };
 
@@ -102,9 +105,19 @@ void OnSetUav(UINT rootParamIndex, D3D12_GPU_VIRTUAL_ADDRESS bufferLocation) noe
 // Returns true if the dispatch was consumed (buffered or replaced/replayed by the port).
 // Returns false for non-ported shaders (FlowUp, PaddedSplat, etc.) or failed/disabled parts.
 bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcept;
+// Behind a dispatch for which OnDispatch returned false, once it's in the list by whichever shader
+void AfterDispatch() noexcept;
+
+// False: the port runs wherever it can, as somebody chose it by hand. Otherwise each part is timed in the game against the way without the port
+void SetTimed(bool timed) noexcept;
+uint32_t TimesTest() noexcept; // XEFG_NETWORK_TIMES_TEST, for software renderers: with 1 the port's times count half, with 2 twice
 
 // Number of parts (0..3) actively ported on recent executions.
 uint32_t PortedParts() noexcept;
+// Those of them that the port runs, because the way without it isn't quicker
+uint32_t RunningParts() noexcept;
+// What the clock says of the port on this card, to go behind "on" in the menu. Empty: nothing yet
+std::string GetPortSpeed() noexcept;
 
 // Delta-FG's faster kernels on DX12 (Dp4aFastKernels.h): RDNA 2 in waves of 32, off by default. dir is the delta_fg folder; an empty
 // one keeps the folder that was given before. The switch works while the game runs.

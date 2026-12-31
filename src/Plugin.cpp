@@ -1063,7 +1063,7 @@ namespace
 		Plugin::options.unetScale = 0;
 		Plugin::options.unetSideHalf = false;
 		Plugin::options.deepReuse = 0;
-		Plugin::options.model16UNet = false;
+		Plugin::options.model16UNet = true;
 		xefg_dp4a_port::SetUNetScale(0);
 		xefg_dp4a_port::SetUNetSideHalf(false);
 		xefg_dp4a_port::SetDeepReuse(1);
@@ -1580,6 +1580,8 @@ namespace
 					}
 					api->Text(xefg_dp4a_perf::FormatPaddedSplatUnavailableInfo(xefgVer).c_str());
 				}
+				if (const std::string speed = xefg_dp4a_port::GetUNetModel() == MfgKernels::Dp4aModel ? xefg_dp4a_port::GetPortSpeed() : ""; !speed.empty())
+					api->Text(("DP4A networks: on" + speed).c_str());
 				if (xefg_dp4a_perf::ShouldShowRetryButton(path, xefg_dp4a_perf::IsLatchedOff(), xefg_dp4a_perf::IsFallenBack()))
 				{
 					if (api->Button("Retry##Dp4aPerfRetry"))
@@ -2056,10 +2058,13 @@ namespace
 					NotifySettingChanged(NoticeKind::LiveSaved, "Faster networks for the XMX model");
 				}
 				api->SameLine();
-				api->Text(!unet16 ? "off" : xefg_dp4a_port::GetUNetModel() == xefg_network_port::kPortedXmxModel ? (xefg_dp4a_port::PortedParts() == 3u ? "on" : "on, the U-Net alone") : isD3D12 && xefg_wmma::HasAmdMatrixCores() ? "off: amd_unet_chain" : !isD3D12 && xefg_cuda::CoopMatrixActive() ? "off: matrix_cores" : "off: no frame yet, or this graphics card can't");
+				api->Text(!unet16 ? "off" : xefg_dp4a_port::GetUNetModel() == xefg_network_port::kPortedXmxModel ? ((xefg_dp4a_port::PortedParts() == 3u ? "on" : "on, the U-Net alone") + xefg_dp4a_port::GetPortSpeed()).c_str()
+					: isD3D12 && xefg_wmma::MatrixNetworksRun() ? "off: amd_unet_chain" : !isD3D12 && xefg_cuda::CoopMatrixActive() ? "off: matrix_cores" : "off: no frame yet, or this graphics card can't");
 				HelpFor("Model16UNet", "Same image. For the paths that run XeFG's XMX model (16) on RX 6000, RTX and other graphics cards: its two motion networks and\n"
-						   "its U-Net go through buffers, by the kernels that DP4A Performance has, instead of XeFG's 34 steps through textures. RX 7000\n"
-						   "and 9000 have their own, and so has every card with matrix cores on Vulkan. Nobody has measured yet how much faster it is: dlssg_to_xefg_measure.txt with model16_unet does. Applies at once.");
+						   "its U-Net go through buffers, by the kernels that DP4A Performance has, instead of XeFG's 34 steps through textures. The\n"
+						   "mod times each of the three in the game against the way without them and keeps the quicker one. A smaller U-Net (below) always\n"
+						   "runs by them. RX 7000 and 9000 cards have their own, and so has every card with matrix cores on Vulkan. The integrated graphics\n"
+						   "of handhelds (780M, Z1 Extreme) don't on DX12, and take these. Applies at once.");
 			}
 
 			// 3g. The U-Net at a part of its size (DX12: dot product kernels, and AMD's chain for model 16)

@@ -1095,10 +1095,24 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         if (xefg_optical_d3d12::OnDispatch(list, ocb, recording->currentPso, recording->hostRootState, x, y, z, paddedSplatActive))
             return;
     }
+    // The dispatches that the port leaves alone run below, and it may be timing them
+    struct BehindPort
+    {
+        bool asked{false};
+        ~BehindPort()
+        {
+            if (asked)
+                xefg_dp4a_port::AfterDispatch();
+        }
+    } behindPort;
     if (recording && recording->list == list && recording->dp4aDotPort)
     {
         if (xefg_dp4a_port::OnDispatch(list, x, y, z))
+        {
+            recording->dispatched |= recording->layer != 0; // else the route would be reported as one that never ran
             return;
+        }
+        behindPort.asked = true;
     }
     if (recording && recording->list == list && recording->warpTimes &&
         xefg_warp_times::Dispatch(list, gLists.entries[I].original.bind, gLists.entries[I].original.dispatch, recording->currentPso, x, y, z, !recording->abBeginPass))
@@ -2737,6 +2751,11 @@ bool HasAmdMatrixCores() noexcept
 {
     const auto arch = gArch.load(std::memory_order_acquire);
     return arch == Arch::Rdna3 || arch == Arch::Rdna4;
+}
+
+bool MatrixNetworksRun() noexcept
+{
+    return HasAmdMatrixCores() && NativeWmmaActive() && !NativeWmmaDegraded();
 }
 
 bool IsRdna3() noexcept

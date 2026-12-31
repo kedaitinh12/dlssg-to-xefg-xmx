@@ -11,6 +11,7 @@
 //   fails for a kernel, only the affected part(s) fall back to XeFG stock shaders (logged once).
 // - A kernel that the driver crashed in counts as one that failed, from the next session on (KernelAllowed, Dp4aPort.h).
 // - The faster kernels run where they are faster by the graphics card's own clock (KernelTrialPolicy.h).
+// - So does this port, for each of the three networks: where it takes longer than what the card ran before, the dispatches go through untouched.
 
 #include "Dp4aNetworkPort.h"
 #include "AdapterArch.h"
@@ -268,6 +269,14 @@ struct Capture
 	UINT groups[3]{};
 };
 
+// A part whose dispatches go to the list as they come, because it's the turn of the way without the port, or because that one has won
+struct Untouched
+{
+	static constexpr uint32_t kNone = ~0u;
+	uint32_t part = kNone, dispatches = 0u;
+	bool last = false; // the dispatch that comes now is the part's last one
+};
+
 struct Recording
 {
 	ID3D12GraphicsCommandList* list = nullptr;
@@ -283,6 +292,9 @@ struct Recording
 	bool trial = false; // the part that was just recorded ran faster kernels that have yet to be compared
 	bool faster = false; // and whether it ran any at all
 	bool timed = false;  // and whether it and the usual ones are being timed against each other
+	Untouched untouched;
+	uint32_t turn = 0u;                                 // KernelTrial::Turn::tag of the part that is being captured, or goes through untouched
+	uint32_t place = xefg_dp4a_perf::KernelTimes::kNone; // and where its time goes
 	std::shared_ptr<const VulkanDp4aPolicy::VulkanDotTables> allowed; // cfg.vulkanTables, where those are the port's own (AllowedTables)
 };
 
@@ -422,6 +434,8 @@ struct Port
 	Trial trials[kParts];
 	std::unordered_set<std::string> proven; // faster kernels that gave the usual ones' bytes
 	Speed speeds[kParts];
+	Speed without[kParts];           // the port, whichever kernels it has settled on, against the way without it
+	bool settled[kParts]{};          // the last recording of the part by the port had nothing left to compile, to compare or to time
 	FirstRuns firstRuns[kParts][2]; // by the usual kernels and by the faster ones
 	struct // the U-Net of the side frames, which has another size, and what is known of its faster kernels at that size
 	{
@@ -480,6 +494,8 @@ std::atomic<uint64_t> gDeepTaken{ 0u }, gDeepMade{ 0u };
 std::mutex gDeepLock;
 xefg_deep_reuse::Places gDeepPlaces;
 std::atomic<bool> gModel16Suspended{ false };
+std::atomic<bool> gTimed{ true };             // SetTimed
+std::array<std::atomic<bool>, kParts> gPartLost{ false, false, false }; // the way without the port runs, which is quicker
 std::atomic<uint64_t> gUNetSizes{ 0u };       // of the last one: XeFG's and the one that ran, 16 bits each
 Queue& gQueue = *new Queue;
 
@@ -1360,6 +1376,7 @@ bool Prepare(ID3D12Device* device, uint32_t waveSize) noexcept
 		{
 			gPartOff[p].store(false, std::memory_order_release);
 			gPartPorted[p].store(false, std::memory_order_release);
+			gPartLost[p].store(false, std::memory_order_release);
 		}
 		gPort.increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		gPort.dotTable = (waveSize == 64u) ? 1u : 0u;
@@ -1866,6 +1883,23 @@ void SaySpeed(const Recording& r, uint32_t part, Speed& speed)
 		(state == State::Ordinary ? "usual" : "faster") + "\"" + (state == State::NoTimes ? ",\"reason\":\"no_times\"" : numbers));
 }
 
+// The times that came since the last recording of the part. fasterTakes: RunConfig's, for those of the faster side
+void ReadTimes(const Recording& r, Speed& speed, double fasterTakes)
+{
+	using namespace xefg_dp4a_perf;
+	if (!speed.times)
+	{
+		speed.times = std::make_unique<KernelTimes>();
+		ComPtr<ID3D12Device> device;
+		ComPtr<ID3D12CommandQueue> queue; // only asked how fast its clock runs
+		const D3D12_COMMAND_QUEUE_DESC desc{ r.list->GetType() };
+		if (SUCCEEDED(r.list->GetDevice(IID_PPV_ARGS(&device))) && SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue))))
+			speed.times->Start(device.Get(), queue.Get());
+	}
+	for (const KernelTimes::Time& time : speed.times->Read())
+		speed.trial.Took(time.tag, time.seconds * (speed.faster[((time.tag & 0xffffu) - 1u) % KernelTrial::kTurns] ? fasterTakes : 1.0));
+}
+
 // A part that has faster kernels. Once they are there and proven, they and the usual ones take turns until it's known which take less time
 Result RecordFaster(Recording& r, uint32_t part, RecordFn record)
 {
@@ -1910,19 +1944,7 @@ Result RecordFaster(Recording& r, uint32_t part, RecordFn record)
 		speed.said = false;
 	}
 	if (speed.trial.Is() == KernelTrial::State::Running)
-	{
-		if (!speed.times)
-		{
-			speed.times = std::make_unique<KernelTimes>();
-			ComPtr<ID3D12Device> device;
-			ComPtr<ID3D12CommandQueue> queue; // only asked how fast its clock runs
-			const D3D12_COMMAND_QUEUE_DESC desc{ r.list->GetType() };
-			if (SUCCEEDED(r.list->GetDevice(IID_PPV_ARGS(&device))) && SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue))))
-				speed.times->Start(device.Get(), queue.Get());
-		}
-		for (const KernelTimes::Time& time : speed.times->Read())
-			speed.trial.Took(time.tag, time.seconds * (speed.faster[((time.tag & 0xffffu) - 1u) % KernelTrial::kTurns] ? r.cfg.fasterTakes : 1.0));
-	}
+		ReadTimes(r, speed, r.cfg.fasterTakes);
 	const KernelTrial::Turn turn = speed.trial.Next();
 	r.timed = speed.trial.Is() == KernelTrial::State::Running;
 	SaySpeed(r, part, speed);
@@ -2066,6 +2088,127 @@ Result RecordPart(Recording& r, uint32_t part, RecordFn record)
 	if (result == Result::Done)
 		HasRun(part, !r.faster || r.trial, r.faster);
 	return result;
+}
+
+// ---- The port against the way without it. That one is whatever a dispatch of XeFG's becomes when the port leaves it alone: XeFG's own shader, or on an
+// RX 7000 the one that wmma_route.cpp has for it. So it isn't replayed from what was captured, which would be XeFG's own shader everywhere: the
+// dispatches of the part go through as they come
+
+// Whether nothing of the part's kernels is still being compiled, compared or timed against each other. After it was recorded
+bool FasterSettled(const Recording& r, uint32_t part) noexcept
+{
+	if (r.trial || r.timed)
+		return false;
+	const Speed& speed = gPort.speeds[part];
+	return (!r.fast && !r.cfg.vulkanUsualTables) || (!speed.waits && (speed.of == 0u || speed.trial.Is() != xefg_dp4a_perf::KernelTrial::State::Running));
+}
+
+// M1 compares by itself and needs the same in every frame. A U-Net at a part of its size or without its inner layers only the port has
+bool IsTimedWithout(const Recording& r, uint32_t part) noexcept
+{
+	if (!r.cfg.timed || !gPort.settled[part])
+		return false;
+	if (part == xefg_dp4a_perf::kDotPortPartUNet && (gUNetScale.load(std::memory_order_acquire) != 0 || gUNetSideHalf.load(std::memory_order_acquire) || gDeepReuse.load(std::memory_order_acquire) > 1))
+		return false;
+	return !xefg_measure::IsMeasuringOnRoute(r.cfg.vulkan ? xefg_measure::Route::Vulkan : xefg_measure::Route::DlssgD3D12) &&
+		(r.cfg.vulkan || !xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::Host));
+}
+
+// The size of the part, by its first dispatch, and what the port runs it by
+uint64_t WithoutKey(const Recording& r, uint32_t part, const std::array<UINT, 3>& groups) noexcept
+{
+	const Speed& speed = gPort.speeds[part];
+	const bool faster = r.fast || r.cfg.vulkanUsualTables;
+	const uint32_t what[] = { static_cast<uint32_t>(r.cfg.model), groups[0], groups[1], groups[2], static_cast<uint32_t>(r.cfg.backend), static_cast<uint32_t>(r.cfg.linAlgShape),
+		r.cfg.dotWaveSize, faster ? 1u + static_cast<uint32_t>(speed.of != 0u ? speed.trial.Is() : xefg_dp4a_perf::KernelTrial::State::Ordinary) : 0u };
+	return Fnv1a64(what, sizeof(what)) | 1u;
+}
+
+// What came of it, once
+void SayWithout(const Recording& r, uint32_t part, Speed& speed)
+{
+	using State = xefg_dp4a_perf::KernelTrial::State;
+	const State state = speed.trial.Is();
+	if (speed.said || state == State::Running)
+		return;
+	speed.said = true;
+	gPartLost[part].store(state == State::Ordinary, std::memory_order_release);
+	char numbers[128]{};
+	std::snprintf(numbers, sizeof(numbers), ",\"less_time_percent\":%.1f,\"give_or_take\":%.1f,\"compared\":%u", 100.0 * speed.trial.Gain(), 100.0 * speed.trial.Spread(), speed.trial.Compared());
+	EmitLog("network_port_timed", std::string("\"api\":\"") + (r.cfg.vulkan ? "vulkan" : "d3d12") + "\",\"model\":" + std::to_string(r.cfg.model) + ",\"part\":\"" + xefg_dp4a_perf::DotPortPartName(part) +
+		"\",\"runs\":\"" + (state == State::Ordinary ? "without_port" : "port") + "\"" + (state == State::NoTimes ? ",\"reason\":\"no_times\"" : numbers));
+}
+
+// Starts the clock of a part, for either way behind the same wait
+void StartTurn(Recording& r, uint32_t part)
+{
+	r.place = xefg_dp4a_perf::KernelTimes::kNone;
+	if (r.turn == 0u)
+		return;
+	UavBarrier(r);
+	r.place = gPort.without[part].times ? gPort.without[part].times->Begin(r.list, r.turn) : r.place;
+}
+
+// And stops it. good: what was recorded is what the turn was for
+void EndTurn(Recording& r, uint32_t part, bool good)
+{
+	Speed& speed = gPort.without[part];
+	if (r.place != xefg_dp4a_perf::KernelTimes::kNone && speed.times)
+		speed.times->End(r.list, r.place);
+	if (r.turn != 0u && (!good || r.place == xefg_dp4a_perf::KernelTimes::kNone))
+		speed.trial.Took(r.turn, 0.0);
+	r.turn = 0u;
+	r.place = xefg_dp4a_perf::KernelTimes::kNone;
+}
+
+constexpr bool IsFirstLayer(Layer layer) noexcept
+{
+	return layer == Layer::CoarseIn || layer == Layer::RefineIn || layer == Layer::UNet0;
+}
+
+// Asked for every dispatch of a part. True: it goes to the list as it is
+bool GoesUntouched(Recording& r, uint32_t part, const std::array<UINT, 3>& groups)
+{
+	using namespace xefg_dp4a_perf;
+	const Layer layer = r.shader->layer;
+	const bool first = IsFirstLayer(layer);
+	if (r.untouched.part == part && !first)
+	{
+		++r.untouched.dispatches;
+		r.untouched.last = layer == Layer::CoarseHead || layer == Layer::RefineHead || (layer == Layer::UNet9 && r.untouched.dispatches == kUNetLayers);
+		return true;
+	}
+	if (!r.captured.empty())
+		return false;
+	r.untouched = {};
+	r.turn = 0u;
+	r.place = KernelTimes::kNone;
+	if (!first)
+		return false;
+
+	std::scoped_lock guard(gLock);
+	if (!IsTimedWithout(r, part))
+		return false;
+	Speed& speed = gPort.without[part];
+	if (const uint64_t key = WithoutKey(r, part, groups); speed.of != key)
+	{
+		speed.trial.For(key);
+		speed.of = key;
+		speed.said = false;
+		gPartLost[part].store(false, std::memory_order_release);
+	}
+	if (speed.trial.Is() == KernelTrial::State::Running)
+		ReadTimes(r, speed, r.cfg.portTakes);
+	const KernelTrial::Turn turn = speed.trial.Next();
+	SayWithout(r, part, speed);
+	r.turn = turn.tag;
+	if (turn.tag != 0u)
+		speed.faster[((turn.tag & 0xffffu) - 1u) % KernelTrial::kTurns] = turn.fast;
+	if (turn.fast)
+		return false; // StartTurn once all of it is captured
+	StartTurn(r, part);
+	r.untouched = { part, 1u, false };
+	return true;
 }
 
 // Model 16's heads, twelve outputs of the last layer alone (PortCoarse.hlsl, KIND 4). blocks: that one's channels / 16
@@ -3258,6 +3401,13 @@ uint32_t KernelTest(ID3D12Device* device) noexcept
 	return sAsked != 0u && adapter_arch::ClassifyAdapterInfo(device->GetAdapterLuid()).vendorId == 0x1414u ? sAsked : 0u;
 }
 
+// Windows' software renderer. On Vulkan the caller says it
+bool IsSoftware(ID3D12GraphicsCommandList* list, const RunConfig& cfg) noexcept
+{
+	ComPtr<ID3D12Device> device;
+	return !cfg.vulkan && SUCCEEDED(list->GetDevice(IID_PPV_ARGS(&device))) && device && adapter_arch::ClassifyAdapterInfo(device->GetAdapterLuid()).vendorId == 0x1414u;
+}
+
 // The faster kernels when this recording may use them. Same rules as on Vulkan
 const xefg_dp4a_fast::Kernels* FastKernels(ID3D12GraphicsCommandList* list, RunConfig& cfg) noexcept
 {
@@ -3539,6 +3689,14 @@ void Begin(ID3D12GraphicsCommandList* list, const CmdListOrig& orig, const RunCo
 		sRec.cfg = cfg;
 		sRec.suspended = gModel16Suspended.load(std::memory_order_acquire);
 		sRec.fast = FastKernels(list, sRec.cfg);
+		// Not where somebody has chosen the port, nor where the workflow looks at its faster kernels
+		RunConfig& own = sRec.cfg;
+		own.timed = own.timed && gTimed.load(std::memory_order_acquire) && (own.vulkan || gFast.test.load(std::memory_order_acquire) == 0u);
+		if (const uint32_t test = TimesTest(); test != 0u && (own.software || IsSoftware(list, own)))
+		{
+			own.timed = true;
+			own.portTakes = test == 2u ? 2.0 : 0.5;
+		}
 		gRecording = &sRec;
 
 		std::scoped_lock guard(gLock);
@@ -3732,6 +3890,8 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 		const uint32_t part = PartOf(r->shader->layer);
 		if (gPartOff[part].load(std::memory_order_acquire) || (r->cfg.model == xefg_network_port::kPortedXmxModel && r->suspended))
 			return false;
+		if (GoesUntouched(*r, part, { x, y, z }))
+			return false;
 
 		r->captured.push_back({ r->shader, r->rootSignature, r->pso, r->args, { x, y, z } });
 
@@ -3744,6 +3904,7 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 		{
 			std::scoped_lock guard(gLock);
 			gPort.lacksMemory = false;
+			StartTurn(*r, part);
 			if (!gPort.bufferFailed)
 			{
 				if (layer == Layer::CoarseHead)
@@ -3758,6 +3919,8 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 				if (res == Result::Failed && gPort.lacksMemory)
 					res = Result::NotReady; // for this frame alone: what was recorded so far only wrote to the port's own buffers
 			}
+			gPort.settled[part] = res == Result::Done && FasterSettled(*r, part);
+			EndTurn(*r, part, gPort.settled[part]);
 		}
 
 		gPartPorted[part].store(res == Result::Done, std::memory_order_release);
@@ -3784,6 +3947,39 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 			FailPart(*r, PartOf(r->captured.front().shader->layer));
 		return true;
 	}
+}
+
+void AfterDispatch() noexcept
+{
+	auto* r = gRecording;
+	if (!r || !r->untouched.last)
+		return;
+	const uint32_t part = r->untouched.part;
+	r->untouched = {};
+	try
+	{
+		std::scoped_lock guard(gLock);
+		if (r->place != xefg_dp4a_perf::KernelTimes::kNone)
+			UavBarrier(*r);
+		EndTurn(*r, part, true);
+	}
+	catch (...)
+	{
+	}
+}
+
+void SetTimed(bool timed) noexcept
+{
+	gTimed.store(timed, std::memory_order_release);
+}
+
+uint32_t TimesTest() noexcept
+{
+	static const uint32_t sAsked = []() noexcept {
+		wchar_t buf[8]{};
+		return GetEnvironmentVariableW(L"XEFG_NETWORK_TIMES_TEST", buf, 8u) == 1u && (buf[0] == L'1' || buf[0] == L'2') ? static_cast<uint32_t>(buf[0] - L'0') : 0u;
+	}();
+	return sAsked;
 }
 
 bool HasFailedVulkanFastVariant() noexcept
@@ -3839,6 +4035,49 @@ catch (...)
 	return {};
 }
 
+std::string GetPortSpeed() noexcept
+try
+{
+	using State = xefg_dp4a_perf::KernelTrial::State;
+	constexpr const char* kNames[kParts] = { "coarse motion", "fine motion", "U-Net" };
+	std::string port, without;
+	bool running = false;
+	std::scoped_lock lock(gLock);
+	for (uint32_t p = 0u; p < kParts; ++p)
+	{
+		const Speed& speed = gPort.without[p];
+		if (speed.of == 0u)
+			continue;
+		const State state = speed.trial.Is();
+		running = running || state == State::Running;
+		if (state == State::Ordinary)
+			without += std::string(without.empty() ? "" : ", ") + kNames[p];
+		else if (state == State::Fast)
+		{
+			char percent[24];
+			std::snprintf(percent, sizeof(percent), " %.0f %%", 100.0 * speed.trial.Gain());
+			port += std::string(port.empty() ? "" : ", ") + kNames[p] + percent;
+		}
+	}
+	if (running)
+		return ", being timed against the way without them";
+	if (port.empty())
+		return without.empty() ? "" : ", but not faster on this card: left out for " + without;
+	return ", less time on this card: " + port + (without.empty() ? "" : "; left out where they aren't faster: " + without);
+}
+catch (...)
+{
+	return {};
+}
+
+uint32_t RunningParts() noexcept
+{
+	uint32_t count = 0u;
+	for (uint32_t p = 0u; p < kParts; ++p)
+		count += gPartPorted[p].load(std::memory_order_acquire) && !gPartLost[p].load(std::memory_order_acquire) ? 1u : 0u;
+	return count;
+}
+
 uint32_t PortedParts() noexcept
 {
 	uint32_t count = 0u;
@@ -3870,6 +4109,7 @@ void Release(ID3D12Device* device) noexcept
 		{
 			gPartOff[p].store(false, std::memory_order_release);
 			gPartPorted[p].store(false, std::memory_order_release);
+			gPartLost[p].store(false, std::memory_order_release);
 		}
 	}
 	std::unique_lock guard(gQueue.mutex);

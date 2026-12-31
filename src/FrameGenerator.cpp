@@ -5474,8 +5474,9 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		waveMatrixProbe.shapePref,
 		waveMatrixProbe.linAlgRtx50,
 		model16UNet,
-		model16UNet && xefg_wmma::HasAmdMatrixCores()
+		model16UNet && xefg_wmma::MatrixNetworksRun()
 	});
+	xefg_dp4a_port::SetTimed(netPortPref == xefg_network_port::NetworkPortBackendPref::Auto);
 	if ((settings.model == MfgKernels::Dp4aModel || model16UNet) && !loggedNetworkPort)
 	{
 		loggedNetworkPort = true;
@@ -5562,7 +5563,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			const bool actualShareFlows = useShareFlowsForDp4a && !xefg_wmma::ShareFlowsOff();
 			const bool actualPaddedSplat = dp4aFeat.allowPaddedSplat && xefg_wmma::PaddedSplatReadyFor(settings.model);
 			const bool dp4aPerfActive = (execRuntimePath == Plugin::Path::Dp4aPerformance);
-			const uint32_t actualDotParts = dp4aDotPortActive ? xefg_dp4a_port::PortedParts() : 0u;
+			const uint32_t actualDotParts = dp4aDotPortActive ? xefg_dp4a_port::RunningParts() : 0u;
 			const bool anyFeatureActive = actualShareFlows || actualFlowUp || actualPaddedSplat || dp4aDotPortActive;
 			if (dp4aPerfActive || dp4aPerfDegraded)
 				xefg_dp4a_perf::NoteExecuteOutcome(dp4aPerfActive, anyFeatureActive, res != XEFGD_RESULT_SUCCESS, guardCtx.guardException);

@@ -75,6 +75,7 @@ bool Supported() noexcept;
 bool IsRdna4() noexcept;
 bool IsRdna2() noexcept;
 bool HasAmdMatrixCores() noexcept; // RDNA 3 and 4
+bool MatrixNetworksRun() noexcept; // and the networks do run by them on Direct3D 12. They don't on RDNA 3's integrated graphics, nor where the driver has no way to them
 bool IsRdna3() noexcept;
 bool IsRdna3Igpu() noexcept;
 bool PrefersD3D12Dot4() noexcept;
