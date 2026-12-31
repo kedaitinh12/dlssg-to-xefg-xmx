@@ -4095,7 +4095,8 @@ bool OnDispatch(
 			const auto bind = [&](D3D12_GPU_DESCRIPTOR_HANDLE picture) {
 				cb.setRootSig(list, gRt.composeRs.Get());
 				setTables();
-				cb.setRootTable(list, 2, picture);
+				if (picture.ptr != cTbl[2].ptr)
+					cb.setRootTable(list, 2, picture);
 				cb.setRootSrv(list, 8, gRt.armedFlowVa);           // t17 flow
 				cb.setRootTable(list, 9, gRt.armedShown[0]);       // t20 frame A
 				cb.setRootTable(list, 10, gRt.armedShown[1]);      // t21 frame B

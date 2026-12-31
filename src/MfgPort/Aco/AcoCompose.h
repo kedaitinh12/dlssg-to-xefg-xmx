@@ -160,6 +160,8 @@ public:
 	bool Offer(ID3D12Device* device, const Chip& chip, Make make, const Pack::Object& object, const Tail& tail) noexcept
 	{
 		std::scoped_lock lock(mutex_);
+		if (leftOut_ && tail_.list != tail.list)
+			return false; // another list's, which isn't through with it
 		tail_ = {};
 		leftOut_ = false;
 		barriers_.clear();
@@ -245,8 +247,11 @@ public:
 		if (Wanted() == Mode::Off && !leftOut_.load(std::memory_order_acquire))
 			return false;
 		std::scoped_lock lock(mutex_);
-		const bool late = leftOut_ && tail_.list == list && list != nullptr;
-		expects_ = nullptr;
+		if (expects_ == list)
+			expects_ = nullptr;
+		if (list == nullptr || tail_.list != list)
+			return false;
+		const bool late = leftOut_;
 		if (late)
 			LateLocked(calls, why);
 		tail_ = {};
@@ -556,8 +561,10 @@ private:
 			d.SampleDesc.Count = 1u;
 			d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 			D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
+			if (!c.own(c.user, 2u * set + i, cpu, gpu_[i]))
+				return Refuse(Refusal::Composition, ",\"why\":\"descriptors\""), false;
 			if (FAILED(c.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
-					IID_PPV_ARGS(images_[i].ReleaseAndGetAddressOf()))) || !images_[i] || !c.own(c.user, 2u * set + i, cpu, gpu_[i]))
+					IID_PPV_ARGS(images_[i].ReleaseAndGetAddressOf()))) || !images_[i])
 				return Refuse(Refusal::Memory), false;
 			(void)images_[i]->SetName(L"xefg_aco_compose");
 			D3D12_UNORDERED_ACCESS_VIEW_DESC v{};

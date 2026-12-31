@@ -995,7 +995,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
     auto* recording = gRecording;
     if (recording && recording->list == list)
         recording->sawDispatch = true;
-    if (recording && recording->list == list && !xefg_optical_d3d12::IsCompositionPso(recording->currentPso))
+    if (recording && recording->list == list && xefg_aco::TheCompose().LeftOut(list) && !xefg_optical_d3d12::IsCompositionPso(recording->currentPso))
         RecordLastStepLate(list, gLists.entries[I].original, *recording, "other_pass");
     const bool dumpCap = recording && recording->list == list && gDispatchDump.IsCapturing();
     // v17r57c: unified pass timing helper covering every GPU dispatch branch without double-timing.
@@ -3028,7 +3028,7 @@ std::string AcoComposeStatus()
     switch (s.stage)
     {
     case Stage::Off:       return "off";
-    case Stage::Waiting:   return "waiting for the composition of Direct3D 12. It doesn't go with Cleaner UI, Sharper motion or the smaller network";
+    case Stage::Waiting:   return "waiting for the composition of Direct3D 12. It doesn't go with Cleaner UI, Sharper motion, the smaller network or an output of 16 bits";
     case Stage::Making:    return "getting ready";
     case Stage::Comparing: return "not used yet: comparing its picture, piece " + std::to_string((std::min)(s.done + 1, int(s.of))) + " of " + std::to_string(s.of);
     case Stage::Measuring: return "measuring both, for about 10 seconds. The frame rate is lower until then";
