@@ -9,6 +9,7 @@
 
 #include "../Log.h"
 #include "../Util.h"
+#include "../recording/Recording.h"
 
 #include "../../third_party/openrr/opennr_rr_api.h"
 
@@ -534,7 +535,11 @@ NGXResult EvaluateFeature(ID3D12GraphicsCommandList* list, const NGXHandle* hand
 	{
 		const std::lock_guard lock(all.mutex);
 		const auto it = std::find_if(all.features.begin(), all.features.end(), [&](const auto& f) { return f.get() == handle; });
-		return it == all.features.end() ? NGX_FAIL_FEATURE_NOT_FOUND : (*it)->Evaluate(list, *parameters);
+		if (it == all.features.end())
+			return NGX_FAIL_FEATURE_NOT_FOUND;
+		Feature& f = **it;
+		recording::EvaluateRayReconstruction(list, *parameters, { f.width, f.height, f.outWidth, f.outHeight, f.flags, f.hardwareDepth, f.packedRoughness });
+		return f.Evaluate(list, *parameters);
 	}
 	catch (...)
 	{

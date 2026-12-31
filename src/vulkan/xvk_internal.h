@@ -292,6 +292,7 @@ public:
     };
     bool LoadOpticalFromDisk(std::string& outReason);
     const OpticalProgramSet& opticalPrograms() const noexcept { return opticalPrograms_; }
+    static bool LoadInterfaceShown(Program& to); // shaders/xefg_interface_shown.comp, which this mod's build has beside the HUD's
     size_t Size() const { return index_.size(); }
 private:
     struct DotVariantEntry
@@ -1044,6 +1045,9 @@ public:
     void MarkOpticalMapFailed() noexcept { opticalMapFailed_.store(true, std::memory_order_release); }
     void DisableOpticalCompose(const char* reason, uint64_t programKey = 0);
     // constants: the shader's specialization constants, from 0 on. anyFormat: for outputs that aren't of 10 bits
+    // The colors over what Cleaner UI takes for interface (InterfaceShown.h), made when they are asked for first. packed: the output isn't of 10 bits.
+    // null: there's no shader for it, or the driver refused it
+    const PipelineState::OpticalPipeline* InterfaceShownPipeline(bool packed);
     bool CreateOpticalPipeline(const Program& prog, PipelineState::OpticalPipeline& out,
                                std::initializer_list<uint32_t> constants = {}, bool anyFormat = false);
     void CreateOpticalWarp(PipelineState& pso, const RootSignature& rootSignature, const VulkanPolicy::OpticalMode& mode);
@@ -1438,6 +1442,10 @@ private:
     std::atomic<Resource*> cleanerUiShown_[2]{};  // and with it, if XeFG has those
     std::atomic<bool> cleanerUiByImage_{false};   // the pipelines for those
     std::atomic<bool> cleanerUiMade_{false};      // and the ones that make them
+    std::mutex interfaceShownMutex_;
+    Program interfaceShownProgram_;
+    PipelineState::OpticalPipeline interfaceShown_[2]{}; // for an output of 10 bits and for others
+    bool interfaceShownTried_[2]{};
     std::atomic<bool> cleanerUiAlone_{false};
     std::atomic<bool> sharpSuspended_{false};
     std::atomic<bool> cleanerUiSuspended_{false};

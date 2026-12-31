@@ -71,6 +71,7 @@
 #include "OptiLogMirror.h"
 #include "HudShaderCache.h"
 #include "EvenSteps.h"
+#include "LongFrames.h"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -144,8 +145,45 @@ namespace turn_shaders
 #undef INVERSE_SIZE
 }
 
+static void TestLongFrames()
+{
+	LongFrames f;
+	double now = 1000.0;
+	const auto frame = [&](double took, double own) { // three generated frames of it, which take `own` in all
+		const LongFrames::Long l = f.Call(true, now, now + own / 3.0);
+		f.Call(false, now + own / 3.0, now + own / 1.5);
+		f.Call(false, now + own / 1.5, now + own);
+		now += took;
+		return l;
+	};
+	int told = 0;
+	for (int i = 0; i < 200; ++i)
+		told += frame(16.0 + i % 3, 1.0).is;
+	CHECK(told == 0);
+	CHECK(!frame(84.0, 61.0).is); // it isn't over before the next one begins
+	const auto l = frame(17.0, 1.0);
+	CHECK(l.is && std::fabs(l.tookMs - 84.0) < 0.01 && std::fabs(l.usualMs - 17.0) < 1.01 && std::fabs(l.ownMs - 61.0) < 0.01 && l.others == 0u);
+	for (int i = 0; i < 3; ++i) // soon after it: counted
+		frame(70.0, 1.0);
+	CHECK(!frame(17.0, 1.0).is);
+	for (int i = 0; i < 400; ++i)
+		told += frame(17.0, 1.0).is;
+	frame(120.0, 2.0);
+	const auto next = frame(17.0, 1.0);
+	CHECK(told == 0 && next.is && next.others == 3u && std::fabs(next.ownMs - 2.0) < 0.01);
+	frame(9000.0, 1.0); // a menu: nothing to tell of, and the next scene has a pace of its own
+	told = 0;
+	for (int i = 0; i < 25; ++i)
+		told += frame(50.0, 1.0).is;
+	CHECK(told == 0);
+	for (int i = 0; i < 40000; ++i) // not more than a few of them in a run
+		told += frame(i % 40 == 39 ? 200.0 : 16.0, 1.0).is;
+	CHECK(told > 40 && told <= 60);
+}
+
 int main()
 {
+	TestLongFrames();
 	{
 		CHECK(xefg_time::FitsImage(16, 16, 32));
 		CHECK(!xefg_time::FitsImage(16, 17, 32));
@@ -1317,6 +1355,17 @@ int main()
 			CHECK(g.Update(comfortUsage, budget, 3u, 15000ull) == VramGuardState::Transition::None);
 			CHECK(g.Update(comfortUsage, budget, 3u, 18000ull) == VramGuardState::Transition::Released);
 			CHECK(!g.active && g.stepDown == 0u && g.EffectiveCount(3u) == 3u);
+			// Memory that Windows has moved off the card counts where there is little room, and not where there is plenty. It never takes the last step to 2x
+			{
+				VramGuardState m;
+				const uint64_t between = budget - (VramGuardState::SafetyMarginBytes(budget) + VramGuardState::ReleaseMarginBytes(budget)) / 2u;
+				CHECK(m.Update(comfortUsage, budget, 3u, 1000ull, true) == VramGuardState::Transition::None && !m.active);
+				CHECK(m.Update(between, budget, 3u, 2000ull) == VramGuardState::Transition::None && !m.active);
+				CHECK(m.Update(between, budget, 3u, 3000ull, true) == VramGuardState::Transition::Engaged && m.EffectiveCount(3u) == 2u);
+				for (uint64_t t = 3100ull; t < 9000ull; t += 100ull)
+					m.Update(between, budget, 3u, t, t % 2000ull == 0u);
+				CHECK(m.EffectiveCount(3u) == 2u);
+			}
 			// Adaptive WMMA wait timeout: clamp(1.5 * realFrameEma, 8 ms, 50 ms)
 			CHECK(WmmaAdaptiveWaitTimeoutNs(0u) == 25'000'000ull);       // warmup default 25 ms
 			CHECK(WmmaAdaptiveWaitTimeoutNs(4'000u) == 8'000'000ull);    // 250 fps -> 8 ms floor
@@ -12136,6 +12185,46 @@ int main()
 			Dp4aManifest bad{};
 			CHECK(ParseDp4aManifestJson(makeJson(acoVars, section), bad, err));
 			CHECK(bad.tables.valid && !bad.llpcTables.valid);
+		}
+		// The smaller U-Net's first and last layer: a section of its own, all of it or nothing, and every table has them
+		const auto withScale = [&](const char* first = "Scale32", const char* last = "Scale64", int rows = 3, const char* passes = nullptr, const char* names = nullptr) {
+			const auto layer = [](const char* variant, int lanes) {
+				return std::string("{\"variant\":\"") + variant + "\",\"OC\":16,\"PX\":2,\"LANES\":" + std::to_string(lanes) +
+					",\"WAVES\":4,\"OSPLIT\":1,\"BSPLIT\":1,\"TW\":16,\"patch\":true,\"fused\":true}";
+			};
+			const auto bySize = [&](const char* variant, int lanes) {
+				std::string s = "[";
+				for (int size = 0; size < rows; ++size)
+					s += std::string(size ? "," : "") + "{\"first\":" + layer(variant, lanes) + ",\"last\":" + layer(variant, lanes) + "}";
+				return s + "]";
+			};
+			const auto pass = [&](const char* name) {
+				return std::string("{\"name\":\"") + name + "\",\"file\":\"b.spv\",\"dxil_sha256\":\"" + sha + "\",\"spv_sha256\":\"" + sha + "\",\"bytes\":64}";
+			};
+			return std::string(",\"scale\":{\"variants\":{") + (names ? names :
+				"\"Scale32\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32},\"Scale64\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":64},"
+				"\"LlpcScale\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32}") + "},\"table\":[" + bySize(first, 32) + "," + bySize(last, 64) +
+				"],\"llpc\":" + bySize("LlpcScale", 32) + ",\"non_conv\":[" + (passes ? passes : pass("Down") + "," + pass("Up")) + "]}";
+		};
+		Dp4aManifest mScale{};
+		CHECK(ParseDp4aManifestJson(makeJson(acoVars, fastSec + withLlpc(12) + withScale()), mScale, err));
+		CHECK(mScale.tables.hasScaled && mScale.fastTables.valid && mScale.fastTables.hasScaled && mScale.llpcTables.valid && mScale.llpcTables.hasScaled);
+		CHECK(!mLlpc.tables.hasScaled && !mLlpc.fastTables.hasScaled && !mLlpc.llpcTables.hasScaled);
+		CHECK(mScale.variants.size() == mLlpc.variants.size() + 3u && mScale.nonConv.size() == mLlpc.nonConv.size() + 2u);
+		for (size_t s = 0u; s < 3u; ++s)
+		{
+			CHECK(mScale.tables.scaled[0][s].first.variant == "Scale32" && mScale.tables.scaled[1][s].last.variant == "Scale64" && mScale.tables.scaled[1][s].last.LANES == 64u);
+			CHECK(mScale.fastTables.scaled[0][s].last.variant == "Scale32" && mScale.llpcTables.scaled[0][s].first.variant == "LlpcScale");
+			CHECK(mScale.tables.scaled[0][s].last.fused && mScale.tables.scaled[0][s].first.TW == 16u);
+		}
+		for (const std::string& section : { withScale("Scale64"), withScale("Scale32", "Scale32"), withScale("BaseV"), withScale("Scale32", "Scale64", 2), withScale("Scale32", "Scale64", 3, ""),
+			withScale("Scale32", "Scale64", 3, nullptr, "\"Scale32\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32}"),
+			withScale("Scale32", "Scale64", 3, nullptr, "\"BaseV\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32}"), std::string(",\"scale\":{}"), std::string(",\"scale\":3") })
+		{
+			Dp4aManifest bad{};
+			CHECK(ParseDp4aManifestJson(makeJson(acoVars, fastSec + withLlpc(12) + section), bad, err));
+			CHECK(bad.tables.valid && bad.fastTables.valid && bad.llpcTables.valid && !bad.tables.hasScaled && !bad.fastTables.hasScaled && !bad.llpcTables.hasScaled);
+			CHECK(bad.variants.size() == mLlpc.variants.size() && bad.nonConv.size() == mLlpc.nonConv.size());
 		}
 		CHECK(UsesLlpcKernels(1u, 32u, 64u, std::nullopt) && UsesLlpcKernels(2u, 32u, 64u, std::nullopt)); // VK_DRIVER_ID_AMD_PROPRIETARY, _AMD_OPEN_SOURCE
 		CHECK(!UsesLlpcKernels(3u, 32u, 64u, std::nullopt) && !UsesLlpcKernels(4u, 32u, 64u, std::nullopt) && !UsesLlpcKernels(0u, 32u, 64u, std::nullopt)); // _MESA_RADV, _NVIDIA_PROPRIETARY

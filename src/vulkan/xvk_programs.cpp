@@ -624,6 +624,35 @@ bool ProgramSet::InstallDeltaWarpFromDisk(
     }
 }
 
+bool ProgramSet::LoadInterfaceShown(Program& to)
+{
+    try {
+        const auto programsDir = MfgKernels::ProgramsDirectory();
+        std::vector<uint8_t> bytes;
+        if (!ReadFileBytes(programsDir / "vulkan" / "coopmat" / "hud" / "interface_shown.spv", 1024u * 1024u, bytes) &&
+            !ReadFileBytes(programsDir / "coopmat" / "hud" / "interface_shown.spv", 1024u * 1024u, bytes))
+            return false;
+        std::vector<uint32_t> words(bytes.size() / 4u);
+        if (words.empty() || bytes.size() % 4u != 0u) return false;
+        memcpy(words.data(), bytes.data(), bytes.size());
+        if (!VulkanPolicy::IsValidSpirvBlob(bytes.size(), words[0])) return false;
+        const auto iface = VulkanDp4aPolicy::InspectSpirvInterface(words.data(), words.size());
+        if (!iface.valid || iface.bindings.empty()) return false;
+        to = {};
+        to.sha256 = Sha256(bytes.data(), bytes.size());
+        to.pushConstantBytes = 128u;
+        for (const auto& b : iface.bindings) {
+            const VkDescriptorType type = ToVkDescriptorType(b.type);
+            if (type == VK_DESCRIPTOR_TYPE_MAX_ENUM) return false;
+            to.bindings.push_back({b.binding, type});
+        }
+        to.spirv = std::move(words);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 bool ProgramSet::LoadOpticalFromDisk(std::string& outReason)
 {
     outReason = "no_program";

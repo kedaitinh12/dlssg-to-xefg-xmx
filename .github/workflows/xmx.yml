@@ -7,6 +7,7 @@ on:
       - 'src/xmx/**'
       - 'tests/xmx/**'
       - 'src/VtableHooks.h'
+      - 'src/MfgPort/Cuda/ListTables.h'
       - '.github/workflows/xmx.yml'
   workflow_dispatch:
 permissions:

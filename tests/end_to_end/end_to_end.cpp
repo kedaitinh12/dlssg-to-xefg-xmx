@@ -5,7 +5,7 @@
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
 //              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-same 2] [-better 4.5,12,30] [-resets 6] [-menu] [-parts]
-//              [-debug] [-gbv] [-even 0.2] [-turn 0,-6] [-shadow] [-scope] [-icons] [-tinted] [-sight] [-border] [-addon] [-card] [-time 6]
+//              [-debug] [-gbv] [-even 0.2] [-turn 0,-6] [-shadow] [-scope] [-icons] [-tinted] [-sight] [-border] [-addon] [-card] [-lists 23] [-time 6]
 //
 // It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
 // dark in turn, as the game's own frames around it are right. A detail that is a pixel off isn't seen like that, and the patch's average leaves it out.
@@ -52,6 +52,8 @@
 //            real ones within 12 pixels of them, but for the interface, is told, too: on the lines, beside them, and all of it, -better's sixth
 // -addon     every root signature has 13 constants more behind its end, as with a ReShade add-on like RenoDX. Direct3D
 // -card      on the machine's graphics card in place of WARP. Direct3D
+// -lists     the game has so many command lists and takes them in turn. Fails if the ones that the mod got didn't have more than eight vtables between them:
+//            built with /DAGILITY=621 the Direct3D 12 in the folder D3D12 beside this program runs, whose lists have one each, but not with -debug
 // -time      for so many seconds the same pictures over and over, how long the generated frames take the GPU, and all that the menu says. Nothing is
 //            said about how they look then
 // -debug     Direct3D's debug layer or Vulkan's validation listens, and fails for its errors. -gbv: with Direct3D's checks on the GPU as well
@@ -82,6 +84,14 @@
 #include <utility>
 #include <vector>
 
+#ifdef AGILITY
+extern "C"
+{
+__declspec(dllexport) extern const UINT D3D12SDKVersion = AGILITY;
+__declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\";
+}
+#endif
+
 namespace
 {
 struct Inputs
@@ -107,7 +117,7 @@ int main(int argc, char** argv)
 	Scene scene;
 	double green = 0.0;
 	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
-	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u, same = 0u, resets = 0u;
+	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u, same = 0u, lists = 0u, resets = 0u;
 	double evenMost = -1.0;
 	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
@@ -170,6 +180,7 @@ int main(int argc, char** argv)
 		else if (a == "-gbv") gpuBased = true;
 		else if (a == "-addon") addon = true;
 		else if (a == "-card") card = true;
+		else if (a == "-lists") lists = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-time") seconds = std::atof(next()); // how long the generated frames take the GPU, in place of how they look
 		else if (a == "-turn")
 		{
@@ -187,7 +198,7 @@ int main(int argc, char** argv)
 #ifdef END_TO_END_VULKAN
 	if (vulkan) made = std::make_unique<Vulkan>(listen);
 #endif
-	if (!vulkan) made = std::make_unique<Direct3D>(listen, gpuBased, addon, card, typeless);
+	if (!vulkan) made = std::make_unique<Direct3D>(listen, gpuBased, addon, card, typeless, lists);
 	if (!made) { std::printf("FAIL: built without Vulkan\n"); return 2; }
 	Gpu& gpu = *made;
 	const HMODULE mod = gpu.Start(dll.c_str(), [&](HMODULE module) {
@@ -701,6 +712,12 @@ int main(int argc, char** argv)
 	}
 	const uint64_t complaints = gpu.Complaints();
 	ok = ok && complaints == 0u;
+	if (lists && !vulkan)
+	{
+		const size_t vtables = static_cast<const Direct3D&>(gpu).Vtables();
+		std::printf("%u command lists in turn, %zu vtables%s\n", lists, vtables, vtables > 8u ? "" : ": FAIL, more than eight are wanted");
+		ok = ok && vtables > 8u;
+	}
 	if (listen || gpuBased) std::printf("%s errors: %llu\n", vulkan ? "validation" : "debug layer", static_cast<unsigned long long>(complaints));
 	if (!ok || menu)
 		for (const std::string& line : gPlugin.shown) std::printf("  menu: %s\n", line.c_str());

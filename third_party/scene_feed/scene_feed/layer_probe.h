@@ -207,6 +207,7 @@ public:
         // flat2d.1: of what was drawn over the candidate, only what has stood still on the screen for half a second at 60
         // frames a second is the interface; the rest stays in the picture (layers.hlsl, Interface).
         bool standing = false;
+        bool across = false; // XeMFG: the candidate is from between two command lists
     };
 
     const char* Reason() const noexcept { return why_; }
@@ -274,7 +275,7 @@ public:
         }
         const bool consecutive = last_ && last_+1 == frame;
         if (!consecutive) Reset();
-        const bool ready = consecutive && proof_.Ready(frame);
+        const bool ready = consecutive && proof_.Ready(frame,pair.across ? Proof::kAcross : Proof::kUsual);
         const bool restore = ready && pair.restore;
         const bool copy = restore || d.Format != format || (d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE);
         if (restore && (!(d.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) || d.Format != format)) {

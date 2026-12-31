@@ -860,6 +860,142 @@ void RunEven(Direct3D& gpu, uint32_t step, double most, Create create, Evaluate 
 	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
 }
 
+// The menu's button that records what the game gives (src/recording): eight frames, with a texture of every kind that the usual ones aren't of. What was
+// given and where the mod wrote it goes into the folder, for recording_test.py -rr
+void RunRecorded(Direct3D& gpu, const std::filesystem::path& folder, Create create, Evaluate evaluate, Release release)
+{
+	std::printf("What the game gives, recorded\n");
+	const int before = failures;
+	constexpr uint32_t kShift = 9u, w = kW + kShift, h = kH + kShift;
+	constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	struct Kind { const char *role, *name, *corner; DXGI_FORMAT format; uint32_t bytes; uint32_t texture = 0u; std::vector<uint8_t> data{}; };
+	Kind kinds[] = {
+		{ "color", "Color", "DLSS.Input.Color", DXGI_FORMAT_R16G16B16A16_FLOAT, 8u }, { "depth", "Depth", "DLSS.Input.Depth", DXGI_FORMAT_R32_TYPELESS, 4u },
+		{ "motion", "MotionVectors", "DLSS.Input.MV", DXGI_FORMAT_R16G16_FLOAT, 4u }, { "normals", "GBuffer.Normals", "DLSS.Input.Normals", DXGI_FORMAT_R16G16B16A16_SNORM, 8u },
+		{ "roughness", "GBuffer.Roughness", "DLSS.Input.Roughness", DXGI_FORMAT_R8_UNORM, 1u }, { "diffuse_albedo", "GBuffer.DiffuseAlbedo", "DLSS.Input.DiffuseAlbedo", DXGI_FORMAT_R8G8B8A8_UNORM, 4u },
+		{ "specular_albedo", "DLSS.Input.SpecularAlbedo", "DLSS.Input.SpecularAlbedo", DXGI_FORMAT_R11G11B10_FLOAT, 4u },
+		{ "specular_hit_distance", "DLSSD.SpecularHitDistance", "DLSSD.SpecularHitDistance", DXGI_FORMAT_R16_FLOAT, 2u },
+		{ "color_before_particles", "DLSSD.ColorBeforeParticles", "DLSSD.ColorBeforeParticles", DXGI_FORMAT_R16G16B16A16_FLOAT, 8u },
+		{ "responsivity", "DLSSD.ResponsivityMask", "DLSSD.ResponsivityMask", DXGI_FORMAT_R8_SNORM, 1u } };
+	Parameters p;
+	p.Set("Width", kW);
+	p.Set("Height", kH);
+	p.Set("OutWidth", kW * 2u);
+	p.Set("OutHeight", kH * 2u);
+	p.Set("DLSS.Feature.Create.Flags", 1 | 2 | 8 | 64);
+	p.Set("DLSS.Use.HW.Depth", 1);
+	p.Set("DLSS.Roughness.Mode", 0);
+	for (Kind& k : kinds)
+	{
+		k.texture = gpu.Texture(w, h, k.format, k.format == DXGI_FORMAT_R32_TYPELESS ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_NONE, kRead);
+		k.data.resize(size_t(w) * h * k.bytes);
+	}
+	const uint32_t output = gpu.Texture(kW * 2u, kH * 2u, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	const Matrix view = View(0.3, 4.0, 1.5, -7.0), clip{ 1, 0, 0, 0, 0, 1.7f, 0, 0, 0, 0, 0, 1, 0, 0, 0.1f, 0 };
+	NGXHandle* feature = nullptr;
+	gpu.Begin();
+	const NGXResult made = create(gpu.List(), 13u, &p, &feature);
+	gpu.Run();
+	gpu.Wait();
+	Expect(made == NGX_SUCCESS && feature, "CreateFeature");
+	if (!feature) return;
+	std::error_code error;
+	std::filesystem::remove_all(folder, error);
+	std::filesystem::create_directories(folder, error);
+	const auto menu = [&](const char* text) -> std::string {
+		gPlugin.shown.clear();
+		gPlugin.beside = false;
+		if (gPlugin.draw) gPlugin.draw(gPlugin.user);
+		for (const std::string& line : gPlugin.shown)
+			if (line.find(text) != std::string::npos) return line;
+		return {};
+	};
+	const char* const kButton = "Record 8 frames of ray reconstruction##RecordingRr";
+
+	Dice dice;
+	constexpr int kBefore = 2, kKept = 8;
+	for (int frame = 0; frame < kBefore + kKept + 2; ++frame)
+	{
+		Parameters now; // what the game only says when it makes the feature isn't in it
+		gpu.Begin();
+		for (Kind& k : kinds)
+		{
+			// Some of it smooth, some of it any number at all, but none that aren't numbers
+			for (size_t i = 0; i < size_t(w) * h; ++i)
+			{
+				const bool wild = (i / 7u + frame) % 5u == 0u;
+				const auto any = [&](uint32_t most) { return static_cast<uint32_t>(dice(0.0f, 1.0f) * static_cast<float>(most)); };
+				uint8_t* const to = &k.data[i * k.bytes];
+				if (k.format == DXGI_FORMAT_R32_TYPELESS)
+				{
+					const float v = wild ? dice(0.0f, 1.0f) : 0.02f + static_cast<float>(i % w) * 1e-4f;
+					std::memcpy(to, &v, 4u);
+				}
+				else if (k.format == DXGI_FORMAT_R11G11B10_FLOAT)
+				{
+					const uint32_t v = any(0x7BFu) | any(0x7BFu) << 11 | any(0x3DFu) << 22;
+					std::memcpy(to, &v, 4u);
+				}
+				else if (std::strcmp(k.role, "color_before_particles") == 0 && !wild)
+					std::memcpy(to, &kinds[0].data[i * k.bytes], k.bytes);
+				else
+					for (uint32_t c = 0; c < k.bytes; ++c)
+						if (k.bytes == 1u || k.format == DXGI_FORMAT_R8G8B8A8_UNORM)
+							to[c] = static_cast<uint8_t>(wild ? any(255u) : i % w + c);
+						else if (c % 2u == 0u)
+						{
+							const uint16_t v = k.format == DXGI_FORMAT_R16G16B16A16_SNORM ? static_cast<uint16_t>(any(65535u)) : static_cast<uint16_t>(any(0x7BFFu) | (wild ? 0x8000u : 0u));
+							std::memcpy(to + c, &v, 2u);
+						}
+			}
+			gpu.Upload(k.texture, k.data.data());
+			gpu.Give(now, k.name, k.texture);
+			for (const char* const xy : { ".Subrect.Base.X", ".Subrect.Base.Y" }) now.Set((std::string(k.corner) + xy).c_str(), kShift);
+		}
+		gpu.Run();
+		gpu.Wait();
+		gpu.Give(now, "Output", output);
+		now.Set("Reset", frame == 0 ? 1 : 0);
+		now.Set("Jitter.Offset.X", static_cast<float>(frame) * 0.03125f);
+		now.Set("Jitter.Offset.Y", static_cast<float>(frame) * -0.0625f);
+		now.Set("MV.Scale.X", 2.0f);
+		now.Set("MV.Scale.Y", 0.5f);
+		now.Set("DLSS.Pre.Exposure", 1.5f);
+		now.Set("WorldToViewMatrix", const_cast<void*>(static_cast<const void*>(view.data())));
+		now.Set("ViewToClipMatrix", const_cast<void*>(static_cast<const void*>(clip.data())));
+		if (frame >= kBefore && frame < kBefore + kKept)
+			for (const Kind& k : kinds)
+				std::ofstream(folder / (std::to_string(frame - kBefore) + "." + k.role), std::ios::binary).write(reinterpret_cast<const char*>(k.data.data()), static_cast<std::streamsize>(k.data.size()));
+		gpu.Begin();
+		Expect(evaluate(gpu.List(), feature, &now, nullptr) == NGX_SUCCESS, "EvaluateFeature");
+		gpu.Run();
+		gpu.Wait();
+		if (frame == kBefore - 1)
+		{
+			gPlugin.press = kButton;
+			Expect(!menu("it begins with the next frame").empty(), "the menu's button");
+		}
+	}
+	{
+		std::ofstream about(folder / "matrices", std::ios::binary);
+		about.write(reinterpret_cast<const char*>(view.data()), 64);
+		about.write(reinterpret_cast<const char*>(clip.data()), 64);
+	}
+	std::string says;
+	for (int i = 0; i < 600 && says.empty(); ++i)
+	{
+		Sleep(100);
+		says = menu("nothing was recorded");
+		if (says.empty()) says = menu("recorded, ");
+	}
+	std::printf("  %s\n", says.c_str());
+	const size_t at = says.find(" MB in ");
+	Expect(at != std::string::npos, "nothing was recorded");
+	if (at != std::string::npos) std::ofstream(folder / "recorded.txt", std::ios::binary) << says.substr(at + 7);
+	Expect(release(feature) == NGX_SUCCESS, "ReleaseFeature");
+	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
+}
+
 bool OpenRr(Direct3D& gpu, bool set)
 {
 	const OptiGetProcFn get = gPlugin.named["OpenRR (dlssg-to-xefg)"];
@@ -1113,6 +1249,8 @@ int main(int argc, char** argv)
 	Run(gpu, c, create, evaluate, release);
 	RunSpoiled(gpu, true, create, evaluate, release);
 	RunSpoiled(gpu, false, create, evaluate, release);
+	if (argc == 2)
+		RunRecorded(gpu, std::filesystem::absolute(argv[1]).parent_path() / "given", create, evaluate, release);
 
 	stop();
 	if (!OpenRr(gpu, argc == 3)) ++failures;

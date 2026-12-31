@@ -25,7 +25,8 @@ inline live_policy::JitterOffset JitterOf(uint32_t step) noexcept
 
 // What of a pipeline says whether its draws are the scene's: they are compared with the depth. The interface and
 // full-screen passes are not, even with the scene's depth bound, and stay where the game put them.
-enum PipelineBits : uint8_t { eDepthTest = 1, eAnyDepth = 2, eDynamicTest = 4, eDynamicCompare = 8, eDynamicViewport = 16, eDynamicViewportCount = 32 };
+enum PipelineBits : uint8_t { eDepthTest = 1, eAnyDepth = 2, eDynamicTest = 4, eDynamicCompare = 8, eDynamicViewport = 16, eDynamicViewportCount = 32,
+    eBlends = 64 };     // XeMFG: into the first attachment, or nobody knows
 constexpr bool AnyDepth(int32_t compare) noexcept { return compare == 0 || compare == 7; }     // VK_COMPARE_OP_NEVER, ALWAYS
 constexpr bool ComparesDepth(uint8_t pipeline, bool test, bool any) noexcept
 {
@@ -38,6 +39,17 @@ inline bool CoversTarget(float x, float y, float width, float height, uint32_t t
     return std::fabs(x) <= 1.0f && std::fabs(y) <= 1.0f && std::fabs(width - float(targetWidth)) <= 1.0f
         && std::fabs(height - float(targetHeight)) <= 1.0f;
 }
+
+// XeMFG: whether a draw into the window's image is of the scene. One that covers what is there, or goes by the depth. The rest is taken for interface, and
+// whether that holds is seen in the pictures (layer_probe.h)
+constexpr bool DrawsScene(uint8_t pipeline, bool test, bool any, uint32_t vertices, uint32_t instances) noexcept
+{
+    return ComparesDepth(pipeline, test, any)
+        || (!(pipeline & eBlends) && instances == 1 && (vertices == 3 || vertices == 4 || vertices == 6));
+}
+static_assert(DrawsScene(0, true, false, 3, 1) && DrawsScene(0, true, false, 6, 1) && !DrawsScene(0, true, false, 300, 1) && !DrawsScene(0, true, false, 6, 8));
+static_assert(!DrawsScene(eBlends, true, false, 3, 1) && DrawsScene(eDepthTest, true, false, 300, 1) && DrawsScene(eDepthTest | eBlends, true, false, 6, 1)
+    && !DrawsScene(eDepthTest | eAnyDepth, true, false, 300, 1));
 
 // How the scene's draws of one run were rasterised.
 struct JitterUse

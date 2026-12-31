@@ -159,6 +159,8 @@ namespace Plugin
 		std::atomic_bool forceDred = false;
 		// Opt-in lightweight crash minidump (.dmp via System32 dbghelp.dll on unhandled crash; 0% overhead when OFF)
 		std::atomic_bool crashMiniDump = false;
+		// What every thread is doing goes into the log when the game freezes (ThreadStacks.h). Off: it holds each of the game's threads for a moment
+		std::atomic_bool freezeStacks = false;
 		// Debug per-stage GPU time profiler (not saved; 0% overhead when off)
 		std::atomic_bool gpuProfiler = false;
 		// Opt-in WMMA / CoopMat GPU batch timing benchmark log (OFF by default; 0% overhead when OFF).

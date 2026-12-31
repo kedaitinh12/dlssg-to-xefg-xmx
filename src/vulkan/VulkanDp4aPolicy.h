@@ -640,6 +640,12 @@ struct UNetProductsEntry
 	uint32_t wide = 0u, tall = 0u; // of the output, what a group makes
 };
 
+// The U-Net at 3/4 or 1/2 of its size: its first and last layer read and write the port's tensors, where the ones above have XeFG's textures
+struct ScaledUNetEntry
+{
+	UNetDotTableEntry first, last;
+};
+
 // Dispatch tables indexed to match Dp4aNetworkPort directly:
 // - conv[waveIdx][convKind][sizeClass] where convKind: 0=Stride2In112, 1=In224, 2=Stride2In32, 3=In64
 // - unet[waveIdx][sizeClass][layerIdx] where layerIdx: 0..11
@@ -651,6 +657,8 @@ struct VulkanDotTables
 	std::string up; // the upsample between two buffers in 16-bit lanes, empty: the usual one. The fast table's alone
 	std::vector<UNetProductsEntry> products; // the fast table's alone, too
 	UNetProductsEntry productRows;           // the last layer's once more, for pictures up to kProductRowsWidth x kProductRowsHeight
+	std::array<std::array<ScaledUNetEntry, 3>, 2> scaled{}; // [waveIdx][sizeClass], with hasScaled
+	bool hasScaled = false;
 };
 // Valarck measured the last layer's rows in a loop as the faster one up to there
 constexpr uint32_t kProductRowsWidth = 1280u, kProductRowsHeight = 720u;
@@ -1182,6 +1190,78 @@ inline bool ParseDp4aManifestJson(std::string_view jsonText, Dp4aManifest& out, 
 		}
 		out.tables.valid = true;
 
+		// Optional: the kernels of a smaller U-Net, with the two passes around it. They are in a section of their own, with their own names. One that is
+		// missing or malformed leaves them all out, and the U-Net has its whole size
+		std::array<ScaledUNetEntry, 3> llpcScaled{};
+		if (const auto* scale = root.Get("scale"); scale && scale->kind == json_detail::Value::Kind::Object)
+		{
+			const auto* names = scale->Get("variants");
+			const auto* table = scale->Get("table");
+			const auto* llpc = scale->Get("llpc");
+			const auto* passes = scale->Get("non_conv");
+			const auto isA = [](const json_detail::Value* v, json_detail::Value::Kind kind) noexcept { return v && v->kind == kind; };
+			std::vector<ManifestVariantEntry> variants;
+			std::vector<ManifestNonConvEntry> around;
+			std::unordered_map<std::string, uint32_t> lanesOf;
+			bool ok = isA(names, json_detail::Value::Kind::Object) && isA(table, json_detail::Value::Kind::Array) && table->arr.size() == 2u &&
+			          isA(llpc, json_detail::Value::Kind::Array) && llpc->arr.size() == 3u && isA(passes, json_detail::Value::Kind::Array) && passes->arr.size() == 2u;
+			if (ok)
+				for (const auto& [name, item] : names->obj)
+				{
+					const auto* f = item.Get("file");
+					const auto* rsFile = item.Get("rs_file");
+					uint32_t lanes = 0u;
+					ok = ok && !name.empty() && !knownVariants.count(name) && isA(f, json_detail::Value::Kind::String) && IsSafeManifestFilename(f->str) &&
+					     isA(rsFile, json_detail::Value::Kind::String) && IsSafeManifestFilename(rsFile->str) && readPosU32(item, "lanes", lanes);
+					if (!ok)
+						break;
+					variants.push_back({ name, f->str, rsFile->str, lanes });
+					lanesOf[name] = lanes;
+				}
+			if (ok)
+				for (const auto& item : passes->arr)
+				{
+					const auto* n = item.Get("name");
+					const auto* f = item.Get("file");
+					const auto* dxilSha = item.Get("dxil_sha256");
+					const auto* spvSha = item.Get("spv_sha256");
+					uint32_t bytes = 0u;
+					ok = ok && isA(n, json_detail::Value::Kind::String) && isA(f, json_detail::Value::Kind::String) && IsSafeManifestFilename(f->str) &&
+					     isA(dxilSha, json_detail::Value::Kind::String) && dxilSha->str.size() == 64u && isA(spvSha, json_detail::Value::Kind::String) && spvSha->str.size() == 64u &&
+					     readPosU32(item, "bytes", bytes) && bytes >= 20u;
+					if (!ok)
+						break;
+					around.push_back({ n->str, f->str, dxilSha->str, spvSha->str, bytes });
+				}
+			const auto readLayer = [&](const json_detail::Value& pair, const char* which, uint32_t lanes, UNetDotTableEntry& e) {
+				const auto* item = pair.Get(which);
+				const auto* vname = item ? item->Get("variant") : nullptr;
+				if (!isA(vname, json_detail::Value::Kind::String))
+					return false;
+				const auto known = lanesOf.find(vname->str);
+				e.variant = vname->str;
+				return known != lanesOf.end() && known->second == lanes && readPosU32(*item, "OC", e.OC) && readPosU32(*item, "PX", e.PX) &&
+				       readPosU32(*item, "LANES", e.LANES) && e.LANES == lanes && readPosU32(*item, "WAVES", e.WAVES) && readPosU32(*item, "OSPLIT", e.OSPLIT) &&
+				       readPosU32(*item, "BSPLIT", e.BSPLIT) && readNonNegU32(*item, "TW", e.TW) && readBool(*item, "patch", e.patch) && readBool(*item, "fused", e.fused);
+			};
+			auto whole = out.tables.scaled;
+			for (size_t w = 0u; ok && w < 2u; ++w)
+			{
+				ok = isA(&table->arr[w], json_detail::Value::Kind::Array) && table->arr[w].arr.size() == 3u;
+				for (size_t s = 0u; ok && s < 3u; ++s)
+					ok = readLayer(table->arr[w].arr[s], "first", w ? 64u : 32u, whole[w][s].first) && readLayer(table->arr[w].arr[s], "last", w ? 64u : 32u, whole[w][s].last);
+			}
+			for (size_t s = 0u; ok && s < 3u; ++s)
+				ok = readLayer(llpc->arr[s], "first", 32u, llpcScaled[s].first) && readLayer(llpc->arr[s], "last", 32u, llpcScaled[s].last);
+			if (ok)
+			{
+				out.tables.scaled = std::move(whole);
+				out.tables.hasScaled = true;
+				out.variants.insert(out.variants.end(), variants.begin(), variants.end());
+				out.nonConv.insert(out.nonConv.end(), around.begin(), around.end());
+			}
+		}
+
 		// The rows of a size's wave 32 kernels, into `to`. false: a kernel that isn't there, or a number that is missing
 		const auto readConvRows = [&](VulkanDotTables& to, const json_detail::Value& rows, size_t size) {
 			for (const auto& item : rows.arr)
@@ -1243,6 +1323,8 @@ inline bool ParseDp4aManifestJson(std::string_view jsonText, Dp4aManifest& out, 
 				for (const auto& kind : whole.conv[0]) ok = ok && kind[s].LANES == 32u;
 				for (const auto& layer : whole.unet[0][s]) ok = ok && layer.LANES == 32u;
 			}
+			if (whole.hasScaled)
+				whole.scaled[0] = llpcScaled;
 			if (ok)
 				out.llpcTables = std::move(whole);
 		}

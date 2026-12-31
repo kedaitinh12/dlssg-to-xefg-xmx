@@ -1,6 +1,7 @@
 // SceneFeed live: the Vulkan observer (vulkan_observer.h).
 #include "scene_feed/vulkan_observer.h"
 #include "scene_feed/vulkan_observer_policy.h"
+#include "scene_feed/layer_policy.h"
 #include "scene_feed/bridge_back.h"
 #include "scene_feed/vulkan_front.h"
 #include "scene_feed/vulkan_input_ring.h"
@@ -19,7 +20,7 @@
 
 namespace scene_feed::vulkan_observer
 {
-namespace detail { std::atomic<bool> counting{false}; }
+namespace detail { std::atomic<bool> counting{false}, looking{false}; }
 namespace
 {
 using bridge::Log;
@@ -32,6 +33,7 @@ struct Image
     uint32_t width = 0, height = 0;
     bool motion = false;
     bool back = false;                  // the window's: a frame ends with it
+    layers::BackPicture picture;                // XeMFG: of such a one, under gMutex as the rest
     // Under gMutex.
     CopyPlan plan;
     JitterUse jitter;                   // the draws of the run
@@ -46,7 +48,7 @@ struct PassInfo                         // a VkRenderPass: what matters of it
     uint32_t depth = VK_ATTACHMENT_UNUSED;
     std::vector<uint32_t> colours;
     std::vector<VkAttachmentLoadOp> loads;
-    std::vector<VkImageLayout> ends;    // the layout each attachment is in after the pass
+    std::vector<VkImageLayout> starts, ends;    // the layout each attachment is in before and after the pass
 };
 
 struct Attachment
@@ -58,6 +60,8 @@ struct Recording                        // one command buffer's, touched by the 
 {
     bool inside = false, suspended = false;
     Attachment depth, motion;
+    ImageRef back;                      // XeMFG: the window's image, while Looking, and the draws into it that are of the scene and that aren't
+    uint32_t sceneDraws = 0, otherDraws = 0;
     uint32_t draws = 0;
     // The jitter: this pass's offset (JitterOf), and its draws that were moved by it and those that could not be.
     uint32_t offset = 0, moved = 0, still = 0;
@@ -76,7 +80,8 @@ struct Recording                        // one command buffer's, touched by the 
     {
         inside = suspended = false;
         depth = motion = Attachment{};
-        draws = offset = moved = still = 0;
+        back = nullptr;
+        draws = offset = moved = still = sceneDraws = otherDraws = 0;
     }
 };
 
@@ -151,6 +156,7 @@ template<typename Info> std::shared_ptr<PassInfo> ReadPass(const Info& info)
     auto pass = std::make_shared<PassInfo>();
     for (uint32_t i = 0; i < info.attachmentCount; ++i) {
         pass->loads.push_back(info.pAttachments[i].loadOp);
+        pass->starts.push_back(info.pAttachments[i].initialLayout);
         pass->ends.push_back(info.pAttachments[i].finalLayout);
     }
     for (uint32_t s = 0; s < info.subpassCount; ++s) {
@@ -176,15 +182,33 @@ template<typename Description> bool KeepDepth(uint32_t count, const Description*
     return true;
 }
 
-void Start(Recording& recording, Attachment&& depth, Attachment&& motion, bool cleared, float value, bool suspended, bool back) noexcept
+// XeMFG: a pass over the window's image comes. What is in it is copied where it may be the scene without the interface
+void BackComes(VkCommandBuffer command, Image& image, VkImageLayout layout, bool keeps) noexcept
+{
+    std::lock_guard lock(gMutex);
+    if (!image.picture.Begins(keeps && layout != VK_IMAGE_LAYOUT_UNDEFINED)) return;
+    vulkan_front::InputRing::Found found;
+    found.shown = true;
+    found.image = image.handle;
+    found.format = image.format;
+    found.layout = layout;
+    found.width = image.width;
+    found.height = image.height;
+    found.key = image.key;
+    found.aspects = VK_IMAGE_ASPECT_COLOR_BIT;
+    if (!vulkan_front::RecordFound(command, found)) image.picture.NotCopied();
+}
+
+void Start(Recording& recording, Attachment&& depth, Attachment&& motion, bool cleared, float value, bool suspended, bool back, ImageRef window) noexcept
 {
     recording.LeavePass();
+    recording.back = std::move(window);
     recording.inside = true;
     recording.suspended = suspended;
     recording.depth = std::move(depth);
     recording.motion = std::move(motion);
     Image* const own = recording.depth.image.get();
-    if (!own && !back) return;
+    if ((!own && !back) || !detail::counting.load(std::memory_order_relaxed)) return;
     std::lock_guard lock(gMutex);
     if (own && cleared) {
         own->Clear();
@@ -233,6 +257,7 @@ void Close(VkDevice device) noexcept
 {
     if (!device || gDevice.load(std::memory_order_acquire) != device) return;
     detail::counting.store(false, std::memory_order_release);
+    detail::looking.store(false, std::memory_order_release);
     try {
         gEpoch.fetch_add(1, std::memory_order_acq_rel);
         {
@@ -426,8 +451,10 @@ void PassBegins(VkCommandBuffer command, const VkRenderPassBeginInfo& info) noex
     try {
         std::shared_ptr<const PassInfo> pass;
         Attachment depth, motion;
-        bool cleared = false, back = false;
+        bool cleared = false, back = false, keeps = false;
         float value = 0.0f;
+        ImageRef window;
+        VkImageLayout starts = VK_IMAGE_LAYOUT_UNDEFINED;
         {
             std::shared_lock lock(gObjects);
             const auto known = gPasses.find(info.renderPass);
@@ -457,10 +484,16 @@ void PassBegins(VkCommandBuffer command, const VkRenderPassBeginInfo& info) noex
             for (const uint32_t colour : pass->colours) {
                 Attachment one = at(colour);
                 back |= one.image && one.image->back;
+                if (one.image && one.image->back && Looking()) {
+                    window = one.image;
+                    starts = pass->starts[colour];
+                    keeps = pass->loads[colour] == VK_ATTACHMENT_LOAD_OP_LOAD;
+                }
                 if (one.image && Vector(*one.image) && !motion.image) motion = std::move(one);
             }
         }
-        Start(*recording, std::move(depth), std::move(motion), cleared, value, false, back);
+        if (window) BackComes(command, *window, starts, keeps);
+        Start(*recording, std::move(depth), std::move(motion), cleared, value, false, back, std::move(window));
     } catch (...) { recording->LeavePass(); }
 }
 
@@ -475,6 +508,27 @@ const VkRenderingInfo* EditRendering(const VkRenderingInfo* info, VkRenderingInf
     depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     edited.pDepthAttachment = &depth;
     return &edited;
+}
+
+namespace
+{
+ImageRef WindowOf(const VkRenderingInfo& info, const VkRenderingAttachmentInfo*& attachment)
+{
+    for (uint32_t i = 0; i < info.colorAttachmentCount && info.pColorAttachments; ++i)
+        if (const ImageRef image = ImageOfView(info.pColorAttachments[i].imageView); image && image->back) {
+            attachment = &info.pColorAttachments[i];
+            return image;
+        }
+    return nullptr;
+}
+}
+void RenderingComes(VkCommandBuffer command, const VkRenderingInfo& info) noexcept
+{
+    if (info.flags & VK_RENDERING_RESUMING_BIT) return;     // nothing may be recorded before it
+    try {
+        const VkRenderingAttachmentInfo* own = nullptr;
+        if (const ImageRef window = WindowOf(info, own)) BackComes(command, *window, own->imageLayout, own->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD);
+    } catch (...) {}
 }
 
 void RenderingBegins(VkCommandBuffer command, const VkRenderingInfo& info) noexcept
@@ -499,15 +553,34 @@ void RenderingBegins(VkCommandBuffer command, const VkRenderingInfo& info) noexc
             back |= one.image && one.image->back;
             if (one.image && Vector(*one.image)) motion = std::move(one);
         }
-        Start(*recording, std::move(depth), std::move(motion), cleared, value, (info.flags & VK_RENDERING_SUSPENDING_BIT) != 0, back);
+        const VkRenderingAttachmentInfo* own = nullptr;
+        Start(*recording, std::move(depth), std::move(motion), cleared, value, (info.flags & VK_RENDERING_SUSPENDING_BIT) != 0, back,
+            Looking() ? WindowOf(info, own) : nullptr);
     } catch (...) { recording->LeavePass(); }
 }
 
-void Drawn(VkCommandBuffer command, uint32_t draws) noexcept
+namespace
+{
+void ReadBits(Recording& r) noexcept
+{
+    if (r.pipelineRead) return;
+    r.pipelineRead = true;
+    r.pipelineBits = eDepthTest | eDynamicViewport | eDynamicViewportCount;      // one that was not seen made
+    try {
+        std::shared_lock lock(gObjects);
+        if (const auto found = gPipelines.find(r.pipeline); found != gPipelines.end()) r.pipelineBits = found->second;
+    } catch (...) {}
+}
+}
+void Drawn(VkCommandBuffer command, uint32_t draws, uint32_t vertices, uint32_t instances) noexcept
 {
     Recording* const recording = RecordingOf(command);
     if (!recording) return;
     recording->draws += draws;
+    if (Looking() && (recording->back || !recording->inside)) {     // or a secondary command buffer's, whose pass is another's
+        ReadBits(*recording);
+        (DrawsScene(recording->pipelineBits, recording->depthTest, recording->anyDepth, vertices, instances) ? recording->sceneDraws : recording->otherDraws) += draws;
+    }
     if (!recording->offset) return;
     if (recording->draw == Recording::Draw::eMoved) recording->moved += draws;
     else if (recording->draw == Recording::Draw::eStill) recording->still += draws;
@@ -554,6 +627,7 @@ uint8_t ReadPipeline(const VkGraphicsPipelineCreateInfo& info)      // with gObj
             case VK_DYNAMIC_STATE_VIEWPORT_WITH_COUNT_EXT: bits |= eDynamicViewportCount; break;
             case VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE_EXT: bits |= eDynamicTest; break;
             case VK_DYNAMIC_STATE_DEPTH_COMPARE_OP_EXT: bits |= eDynamicCompare; break;
+            case VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT: bits |= eBlends; break;
             default: break;
         }
     // Without rasterization the pointer is not read, and may be anything.
@@ -562,6 +636,17 @@ uint8_t ReadPipeline(const VkGraphicsPipelineCreateInfo& info)      // with gObj
         if (info.pDepthStencilState->depthTestEnable) bits |= eDepthTest;
         if (AnyDepth(int32_t(info.pDepthStencilState->depthCompareOp))) bits |= eAnyDepth;
     }
+    // XeMFG. What is made of libraries has it from them, and a library without that part says nothing about it
+    bool part = false, whole = true;
+    for (auto* next = static_cast<const VkBaseInStructure*>(info.pNext); next; next = next->pNext) {
+        if (next->sType == VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR) whole &= !reinterpret_cast<const VkPipelineLibraryCreateInfoKHR*>(next)->libraryCount;
+        else if (next->sType == VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT) {
+            whole = false;
+            part = (reinterpret_cast<const VkGraphicsPipelineLibraryCreateInfoEXT*>(next)->flags & VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT) != 0;
+        }
+    }
+    if ((whole || part) && drawn && info.pColorBlendState && info.pColorBlendState->attachmentCount && info.pColorBlendState->pAttachments
+        && info.pColorBlendState->pAttachments[0].blendEnable) bits |= eBlends;
     return bits;
 }
 
@@ -595,14 +680,7 @@ void Drawing(VkCommandBuffer command) noexcept
     uint32_t step = 0;
     r.draw = Recording::Draw::eOther;
     if (r.offset && r.inside && r.depth.image) {
-        if (!r.pipelineRead) {
-            r.pipelineRead = true;
-            r.pipelineBits = eDepthTest | eDynamicViewport | eDynamicViewportCount;      // one that was not seen made
-            try {
-                std::shared_lock lock(gObjects);
-                if (const auto found = gPipelines.find(r.pipeline); found != gPipelines.end()) r.pipelineBits = found->second;
-            } catch (...) {}
-        }
+        ReadBits(r);
         if (ComparesDepth(r.pipelineBits, r.depthTest, r.anyDepth)) {
             const bool settable = r.viewportCount && (r.pipelineBits & (r.setWithCount ? eDynamicViewportCount : eDynamicViewport));
             bool covers = false;
@@ -621,7 +699,9 @@ void SetJitter(bool on) noexcept
 }
 bool JitterAsked() noexcept { return gJitterAsked.load(std::memory_order_acquire); }
 
-void BackImages(const VkImage* images, uint32_t count) noexcept
+void Look(bool on) noexcept { detail::looking.store(on && gDevice.load(std::memory_order_acquire), std::memory_order_release); }
+
+void BackImages(const VkImage* images, uint32_t count, uint32_t width, uint32_t height, VkFormat format) noexcept
 {
     if (!images || !gDevice.load(std::memory_order_acquire)) return;
     try {
@@ -630,6 +710,9 @@ void BackImages(const VkImage* images, uint32_t count) noexcept
             auto made = std::make_shared<Image>();
             made->handle = images[i];
             made->back = true;
+            made->width = width;
+            made->height = height;
+            made->format = format;
             made->key = gNextKey++;
             gImages[images[i]] = std::move(made);
         }
@@ -719,12 +802,18 @@ void ClearedDepth(VkImage image, float value) noexcept
 }
 void Executed(VkCommandBuffer primary, const VkCommandBuffer* secondaries, uint32_t count) noexcept
 {
-    uint32_t draws = 0;
+    uint32_t draws = 0, scene = 0, others = 0;
     for (uint32_t i = 0; i < count && secondaries; ++i)
-        if (const Recording* const recording = RecordingOf(secondaries[i])) draws += recording->draws;
+        if (const Recording* const recording = RecordingOf(secondaries[i])) {
+            draws += recording->draws;
+            scene += recording->sceneDraws;
+            others += recording->otherDraws;
+        }
     Recording* const recording = draws ? RecordingOf(primary) : nullptr;
     if (!recording) return;
     recording->draws += draws;
+    recording->sceneDraws += scene;
+    recording->otherDraws += others;
     if (recording->offset) recording->still += draws;       // a secondary's viewports are its own, and are left alone
 }
 
@@ -733,7 +822,11 @@ void Ended(VkCommandBuffer command) noexcept
     Recording* const recording = RecordingOf(command);
     if (!recording || !recording->inside) return;
     const uint32_t draws = recording->draws;
-    if (draws && (recording->depth.image || recording->motion.image)) {
+    if (Image* const back = recording->back.get()) {
+        std::lock_guard lock(gMutex);
+        if (!back->picture.Ends(recording->sceneDraws, recording->otherDraws)) vulkan_front::DropShown(back->handle);
+    }
+    if (draws && (recording->depth.image || recording->motion.image) && detail::counting.load(std::memory_order_relaxed)) {
         std::lock_guard lock(gMutex);
         for (Attachment* const attachment : {&recording->depth, &recording->motion}) {
             if (!attachment->image) continue;
@@ -749,7 +842,7 @@ void Ended(VkCommandBuffer command) noexcept
 }
 
 // ---------------------------------------------------------------- the present
-void Present(uint32_t width, uint32_t height, bool fed) noexcept
+void Present(uint32_t width, uint32_t height, bool fed, VkImage shown) noexcept
 {
     if (!gDevice.load(std::memory_order_acquire)) return;
     try {
@@ -768,7 +861,10 @@ void Present(uint32_t width, uint32_t height, bool fed) noexcept
         uint32_t rank = 0, motionDraws = 0;
         gVectorTargets = 0;
         for (const ImageRef& image : images) {
-            if (image->back) continue;
+            if (image->back) {
+                if (image->handle == shown) image->picture.Shown();
+                continue;
+            }
             const uint32_t draws = image->frameDraws;
             image->frameDraws = 0;
             image->plan.Present();

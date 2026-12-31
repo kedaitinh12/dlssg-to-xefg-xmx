@@ -2,6 +2,7 @@
 #include "Front.h"
 
 #include "../Host.h"
+#include "../../ThreadStacks.h"
 #include "../../loader/SessionMarkerWin.h"
 
 #include <dcomp.h>
@@ -58,6 +59,36 @@ void KeepLog(const std::wstring& log, const std::wstring& previous) noexcept
 	WIN32_FILE_ATTRIBUTE_DATA a{};
 	if (GetFileAttributesExW(log.c_str(), GetFileExInfoStandard, &a) && (a.nFileSizeHigh != 0u || a.nFileSizeLow >= 1024u))
 		MoveFileExW(log.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+// A game whose window doesn't answer any more: what each of its threads is doing goes into the log, when that is wanted (the mod's tab, "Log every
+// thread when the game freezes"). ini: XeMFG-Standalone.ini
+DWORD WINAPI WatchFreezes(void* ini)
+{
+	ThreadStacks::Prepare();
+	for (int taken = 0; taken < 4;)
+	{
+		Sleep(1000);
+		if (!ThreadStacks::WindowHangs())
+			continue;
+		wchar_t wanted[8]{};
+		GetPrivateProfileStringW(L"XeMFG XMX", L"FreezeStacks", L"false", wanted, static_cast<DWORD>(std::size(wanted)), static_cast<const wchar_t*>(ini));
+		if (_wcsicmp(wanted, L"true") != 0 && std::wcscmp(wanted, L"1") != 0)
+			continue;
+		++taken;
+		try
+		{
+			FrontLog("the game's window doesn't answer");
+			for (const std::string& line : ThreadStacks::Take())
+				FrontLog("%s", line.c_str());
+		}
+		catch (...)
+		{
+		}
+		while (ThreadStacks::WindowHangs())
+			Sleep(1000);
+	}
+	return 0;
 }
 
 void WaitUntil(int64_t at) noexcept
@@ -267,6 +298,9 @@ bool Front::StartHost() noexcept
 	block->bytes = sizeof(Block);
 	block->gamePid = GetCurrentProcessId();
 	block->multiplier.store(1u, std::memory_order_release);
+	if (!outside)
+		if (const HANDLE watch = CreateThread(nullptr, 0, &WatchFreezes, const_cast<wchar_t*>(ini.c_str()), 0, nullptr))
+			CloseHandle(watch);
 
 	// The mod's dll, beside this one or where the package has it for OptiScaler
 	std::wstring dll = folder + L"dlssg_to_xefg_intel_is_better.dll";

@@ -15,6 +15,7 @@
 #include "../RealVendor.h"
 #include "../RealVendorPolicy.h"
 #include "../Util.h"
+#include "../recording/Recording.h"
 #include "../standalone/front/Upscaler.h"
 
 #include "../../third_party/ffx_api/api/include/dx12/ffx_api_dx12.h"
@@ -864,7 +865,11 @@ NGXResult Evaluate(ID3D12GraphicsCommandList* list, const NGXHandle* handle, con
 		const std::lock_guard lock(all.mutex);
 		Tidy();
 		const auto it = std::find_if(all.features.begin(), all.features.end(), [&](const auto& f) { return f.get() == handle; });
-		return it == all.features.end() ? NGX_FAIL_FEATURE_NOT_FOUND : (*it)->Evaluate(list, p);
+		if (it == all.features.end())
+			return NGX_FAIL_FEATURE_NOT_FOUND;
+		Feature& f = **it;
+		recording::EvaluateRayReconstruction(list, p, { f.width, f.height, f.outWidth, f.outHeight, f.flags, static_cast<int>(f.hardwareDepth), static_cast<int>(f.roughnessMode) });
+		return f.Evaluate(list, p);
 	}
 	catch (...)
 	{
