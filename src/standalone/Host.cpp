@@ -19,6 +19,7 @@
 #include "Movers.h"
 #include "PacerPolicy.h"
 #include "PluginBridge.h"
+#include "QuietQueue.h"
 #include "SceneTally.h"
 #include "TestRunPolicy.h"
 #include "Warp.h"
@@ -44,6 +45,7 @@
 #include <share.h>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -1739,6 +1741,7 @@ private:
 		{
 			ReleaseBackBuffers();
 			measure.Broke();
+			quiet.reset();
 			hr = surface->ResizeBuffers(kBackBuffers, surfaceWidth, surfaceHeight, workFormat, 0);
 			if (FAILED(hr))
 				return Fail(Reason::NoSurface, hr, "ResizeBuffers");
@@ -1779,6 +1782,12 @@ private:
 		UINT support = 0u;
 		if (SUCCEEDED(surface->CheckColorSpaceSupport(colorSpace, &support)) && (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) != 0u)
 			surface->SetColorSpace1(colorSpace);
+		// In the game's process an overlay may look for the game's queue
+		if (!OwnProcess() && !quiet && GetPrivateProfileIntW(L"Standalone", L"HideQueue", 1, start.ini) != 0)
+		{
+			quiet.emplace(showQueue.Get());
+			Say("info", "host: the queue that shows the frames %s", quiet->Quiet() ? "says that it is one for compute, for the game's overlays" : "stays as it is: its methods aren't known");
+		}
 		return MakeTargets();
 	}
 
@@ -2608,6 +2617,7 @@ private:
 	ComPtr<ID3D12InfoQueue> messages;
 	UINT64 message = 0u;
 	ComPtr<ID3D12CommandQueue> workQueue, showQueue;
+	std::optional<QuietQueue> quiet; // of showQueue. Goes after the swap chain, further down, and before the queue
 	ComPtr<ID3D12Fence> workFence, showFence, copyFence, readyFence, takenFence;
 	xemfg_warp::QueueWait wait; // before a frame is turned
 	uint32_t turnedFrames = 0u;

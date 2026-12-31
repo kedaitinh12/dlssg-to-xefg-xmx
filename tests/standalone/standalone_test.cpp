@@ -183,6 +183,7 @@ public:
 	virtual bool Frame(int x) = 0; // draws and shows one picture with the bar at x
 	virtual bool Resize(UINT w, UINT h) = 0;
 	virtual bool Stretches() const { return true; } // the picture can have another size than the window
+	virtual ID3D12CommandQueue* Queue() const { return nullptr; }
 	UINT width = 0u, height = 0u;
 };
 
@@ -291,10 +292,42 @@ struct DebugMessages
 	}
 };
 
+// An overlay that comes into a game which already runs and looks for the game's queue: the direct ones that it sees at work
+struct Overlay
+{
+	using ExecuteFn = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
+	static void Install(ID3D12CommandQueue* of)
+	{
+		void** const slot = *reinterpret_cast<void***>(of) + 10; // ExecuteCommandLists
+		if (*slot == reinterpret_cast<void*>(&Execute))
+			return;
+		execute = reinterpret_cast<ExecuteFn>(*slot);
+		DWORD before = 0;
+		VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &before);
+		*slot = reinterpret_cast<void*>(&Execute);
+		VirtualProtect(slot, sizeof(void*), before, &before);
+	}
+	static void STDMETHODCALLTYPE Execute(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists)
+	{
+		if (looks)
+		{
+			const D3D12_COMMAND_LIST_TYPE type = queue->GetDesc().Type;
+			std::scoped_lock guard(lock);
+			(type == D3D12_COMMAND_LIST_TYPE_DIRECT ? direct : others).insert(queue);
+		}
+		execute(queue, count, lists);
+	}
+	static inline ExecuteFn execute = nullptr;
+	static inline std::atomic_bool looks = false;
+	static inline std::mutex lock;
+	static inline std::set<ID3D12CommandQueue*> direct, others;
+};
+
 class Game12 final : public Game, public DebugMessages
 {
 public:
 	~Game12() override { Wait(done); }
+	ID3D12CommandQueue* Queue() const override { return queue.Get(); }
 	bool Start(HWND window, UINT w, UINT h) override
 	{
 		width = w;
@@ -315,6 +348,7 @@ public:
 		if (FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocators[0].Get(), nullptr, IID_PPV_ARGS(&list))))
 			return false;
 		list->Close();
+		Overlay::Install(queue.Get());
 		const auto d = ChainDesc(w, h);
 		ComPtr<IDXGISwapChain1> c;
 		return SUCCEEDED(factory->CreateSwapChainForHwnd(queue.Get(), window, &d, nullptr, nullptr, &c)) && SUCCEEDED(c.As(&chain)) && Targets();
@@ -1911,6 +1945,19 @@ int main(int argc, char** argv)
 	const bool started = until(scene || taa || unity || within ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene || taa || unity || within ? 12u : 24u); });
 	Check("the host shows its frames", started && Count(Text(log), "host: showing") >= 1u && Count(Text(hostLog), "host: showing") >= 1u, std::to_string(shownFrames()) + " frames, " +
 		std::to_string(n) + " pictures");
+	if (api == "d3d12")
+		Check("the log says how the game waits", Count(Text(log), "the game's swap chain: 3 buffers, the game doesn't wait for it") == 1u);
+	if (api == "d3d12" && started && game->Queue())
+	{
+		const unsigned from = static_cast<unsigned>(shownFrames());
+		Overlay::looks = true;
+		const bool went = until(20000.0, [&] { return shownFrames() >= from + 8u; });
+		Overlay::looks = false;
+		std::scoped_lock guard(Overlay::lock);
+		// Of the host's two in this process, the one that shows is the second one for compute. In 32 bits they are in another one
+		Check("an overlay that comes later finds the game's queue and no other", went && Overlay::direct == std::set<ID3D12CommandQueue*>{ game->Queue() } &&
+			Overlay::others.size() == (sizeof(void*) == 8u ? 2u : 0u), std::to_string(Overlay::direct.size()) + " direct ones, " + std::to_string(Overlay::others.size()) + " others");
+	}
 	const double median = HostsTime(Record(record));
 	if (scene)
 	{

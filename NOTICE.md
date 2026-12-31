@@ -431,6 +431,10 @@ Fork arithmetic modifications in W1c (only two locations):
   idea of **MFG Unlock**'s `start_guard.hpp` (ImDreamt, MIT).
 - `check` in `tools/ReadRecording.py`, whether a game's motion vectors and depth fit its pictures, is after `nr_input_check.hpp` of **DLSSNR-RDNA3** (MIT,
   Copyright (c) 2026 mochizuki0323): the ways in which vectors are usually wrong, and how the end of the depth that is far is found.
+- `src/ThreadStacks.h`, what the threads of a frozen game are doing, is after the stall report in `nr_pe_log.cpp` of **DLSSNR-RDNA3** (MIT, Copyright (c)
+  2026 mochizuki0323).
+- `src/standalone/QuietQueue.h`, a queue that overlays don't take for the game's, is after `DiscreetQueue` of the **mGPU-Optiscaler-Plugin**
+  (`src/adapters/dxgi/discreet_queue.cpp`, GPL-3.0).
 - That every command list can have a vtable of its own, and that one can come back without the hooks (`src/VtableHooks.h`), is from
   `terceros/parches/0005-una-clase-por-lista.patch` of the **mGPU-Optiscaler-Plugin** (GPL-3.0).
 - `src/ssgi/`, the light and shade between what is on the screen, is this mod's own code after two papers: Olivier Therrien, Yannick Levesque and
