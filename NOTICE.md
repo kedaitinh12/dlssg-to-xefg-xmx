@@ -422,7 +422,11 @@ Fork arithmetic modifications in W1c (only two locations):
 - `MomentPacer` in `src/standalone/PacerPolicy.h` (`PaceByGame`: every frame as long after the moment that it shows) is after `FgClock.h` of **ORBITA-FG**
   (GPL-3.0), and the idea of a test that is guided through its steps (`src/standalone/TestRunPolicy.h`, "Record a test") is ORBITA-FG's, too.
 - `Holder` in `src/standalone/PacerPolicy.h`, how long a game is kept from working ahead of the graphics card, follows **LarpSandwich Native**
-  (GPL-3.0-or-later): how much of the wait stays, and how fast that is followed. No code of it is used.
+  (GPL-3.0-or-later): how much of the wait stays, and how fast that is followed. No code of it is used. That a game which is held keeps an even beat is
+  after **Tequila** 1.1.0 (`crates/larp-gpu/src/tickhold.rs`, GPL-3.0-or-later), also without code of it.
+- `src/standalone/shaders/SrClean.hlsl` and `front/UpscalerClean.cpp`, pixels that are no number before super resolution, are after **Tequila** 1.1.0
+  (`crates/larp-gpu/src/dlss/sanitize.rs`, GPL-3.0-or-later): that such a pixel takes the mean of what is around it, one, two or four pixels away, without the
+  brightest. So is what `check` in `tools/ReadRecording.py` looks for in a recording of ray reconstruction (`dlss.rs`, `rrhit.rs` there).
 - `src/host/HostFrameTime.h`, the frame time that Intel's swap chain is told without the game's hitches, follows the rule and the numbers of
   **Tequila** (`crates/larp-gpu/src/pacing.rs`, GPL-3.0). No code of it is used.
 - `src/EvenSteps.h` and `src/StepWatch.cpp`, how evenly the picture moves through the generated frames, follow **Darner** (`render/steps.rs`, GPL-3.0):

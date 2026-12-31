@@ -1011,6 +1011,7 @@ int main(int argc, char**)
 		{
 			double fps, delay, most; // from the input to the graphics card's end, on average, and the most in the last quarter
 			double after;            // pictures a second in the first twenty of a lighter scene
+			double steps;            // how unlike two steps are from where one picture's time in the game is to the next one's, in ms
 		};
 		enum class Hold { None, OneAhead, Holder };
 		const auto play = [](const Game& g, Hold how) {
@@ -1019,12 +1020,12 @@ int main(int argc, char**)
 			Holder holder(kSecond);
 			constexpr int kPictures = 4000, kAhead = 3; // as many as DXGI lets wait
 			std::vector<double> through(kPictures + 1, 0.0);
-			double goes = 1000.0, delays = 0.0, most = 0.0, start = 0.0, light = 0.0, lights = 0.0;
+			double goes = 1000.0, delays = 0.0, most = 0.0, start = 0.0, light = 0.0, lights = 0.0, readBefore = 0.0, stepBefore = 0.0, unlike = 0.0;
 			int told = 0, counted = 0;
 			for (int n = 1; n <= kPictures; ++n)
 			{
 				const auto about = [&](double ms) { return ms * (std::max)(1.0 + g.uneven * noise(rng), 0.3); };
-				const double read = goes, first = read + about(g.thinks), sent = first + about(g.sends);
+				const double read = goes, first = read + about(g.thinks), sent = first + about(g.sends), step = read - std::exchange(readBefore, read);
 				const double begins = (std::max)(first, through[n - 1]);
 				through[n] = (std::max)(begins + about(g.changesTo > 0.0 && (g.turns != 0 ? n / g.turns % 2 == 1 : n > kPictures / 2) ? g.changesTo : g.draws), sent + 0.3);
 				double back = sent;
@@ -1052,20 +1053,23 @@ int main(int argc, char**)
 				{
 					delays += through[n] - read;
 					most = (std::max)(most, through[n] - read);
+					unlike += (step - stepBefore) * (step - stepBefore);
 					++counted;
 				}
+				stepBefore = step;
 			}
 			const int scenes = g.turns != 0 ? kPictures / (2 * g.turns) - 1 : 1;
-			return Played{ counted * 1000.0 / (through[kPictures] - start), delays / counted, most, lights > 0.0 ? 1000.0 * scenes / lights : 0.0 };
+			return Played{ counted * 1000.0 / (through[kPictures] - start), delays / counted, most, lights > 0.0 ? 1000.0 * scenes / lights : 0.0, std::sqrt(unlike / counted) };
 		};
 		const Game slow{ 3.0, 5.0, 24.0 }, quick{ 1.0, 3.0, 8.0 }, heavy{ 6.0, 4.0, 40.0 }, bound{ 9.0, 6.0, 5.0 }, lighter{ 3.0, 5.0, 24.0, 0.05, 7.0 }, uneven{ 3.0, 5.0, 24.0, 0.15 };
 		for (const auto& [name, g] : { std::pair{ "24 ms", slow }, std::pair{ "8 ms", quick }, std::pair{ "40 ms", heavy }, std::pair{ "24 ms, uneven", uneven } })
 		{
 			const Played none = play(g, Hold::None), one = play(g, Hold::OneAhead), held = play(g, Hold::Holder);
 			if (print)
-				std::printf("low latency, %-14s %.1f fps %.1f ms, one ahead %.1f fps %.1f ms, held %.1f fps %.1f ms (%.1f at most)\n", name, none.fps, none.delay, one.fps, one.delay, held.fps, held.delay, held.most);
+				std::printf("low latency, %-14s %.1f fps %.1f ms, one ahead %.1f fps %.1f ms, held %.1f fps %.1f ms (%.1f at most), steps unlike by %.2f ms, one ahead %.2f\n", name, none.fps, none.delay, one.fps, one.delay, held.fps, held.delay, held.most, held.steps, one.steps);
 			CHECK(held.fps > none.fps * 0.98 && held.delay < none.delay * 0.6 && held.delay < one.delay * 0.85);
 			CHECK(held.delay < g.draws * (1.0 + 4.0 * g.uneven) + g.thinks + g.sends);
+			CHECK(held.steps < one.steps * (g.uneven > 0.1 ? 0.7 : 0.45)); // 0.86 and 0.5 to 0.76 when the hold followed the graphics card at once
 		}
 		for (const auto& [name, g] : { std::pair{ "the processor", bound }, std::pair{ "lighter later", lighter } })
 		{

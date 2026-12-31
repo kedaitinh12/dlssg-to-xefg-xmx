@@ -85,7 +85,7 @@ inline SrExtras WantedExtras() noexcept
 		number(L"SsgiQuality", usual.quality), number(L"SsgiShow", 0), number(L"Ssr", 0) != 0, number(L"SsrStrength", usual.strength), number(L"SsrBlur", usual.blur),
 		number(L"SsgiRelief", usual.relief), number(L"SsgiNormals", 1) != 0,
 		number(L"SsgiAway", usual.away), number(L"SsgiMost", usual.most), number(L"SsgiBright", 0) != 0 };
-	return { number(L"SrTrails", 0) != 0, (std::min)(static_cast<uint32_t>(number(L"SrSteady", 0)), 100u), light.Clamped() };
+	return { number(L"SrTrails", 0) != 0, (std::min)(static_cast<uint32_t>(number(L"SrSteady", 0)), 100u), light.Clamped(), number(L"SrClean", 1) != 0 };
 }
 inline bool WantedTextures() noexcept
 {

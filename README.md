@@ -671,6 +671,9 @@ picture, the depth, the motion vectors, the normals, how rough and of what color
 reconstruction can make the pictures of them again outside of the game, and `-against` says how far they are from those of another version. `own_rr.exe` is in the
 artifacts of the workflow *Own ray reconstruction*.
 
+`check` works with such a folder as well. It says whether there are pixels that are no number, through how many places within a pixel the camera goes, and
+whether the game tells how far away what is mirrored is.
+
 ```
 python tools/ReadRecording.py export "<folder>" play.bin
 own_rr.exe -play play.bin own_rr\temporal.vkoidnw pictures.bin [-against other.bin]

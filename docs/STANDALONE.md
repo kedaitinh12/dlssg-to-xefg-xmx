@@ -127,8 +127,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - `LowLatency=1` (in the menu: **Keep the game from working ahead**) is for games that the graphics card holds up: their pictures wait for it,
   and with them what you did. The game goes on to its next picture later then, by a part of the time that its pictures wait, and by 150 ms at
   most. It is learned while you play and changes nothing where the processor is what holds the game up. When a scene gets lighter it lets go at
-  once. Games with Reflex, Anti-Lag 2 or XeLL do
-  better with those.
+  once. The game's pictures begin more evenly with it, too: it keeps to the beat of the last ones instead of following every picture that the graphics
+  card is through with a little sooner or later. Games with Reflex, Anti-Lag 2 or XeLL do better with those.
 - `AntiLagNotice=1` (in the menu on a Radeon: **Tell Radeon Anti-Lag about the frames**, off) is for when Anti-Lag is on in AMD's software and the
   picture stops again and again at four frames for a picture and more. The driver's Anti-Lag then waits for the wrong frame, up to 200 ms; before every
   frame it hears that frames are generated. OpenNR-OptiScaler found that. Whether it happens here, where a frame is only a copy, isn't known: no
@@ -194,6 +194,9 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     every other pixel is evened out, and the picture is mixed with the one before, along the motion and within what is around each pixel now. In the
     test's scene, which stands still, the dots change by 0.5 of 255 levels from picture to picture instead of 3.1. Fine things in motion can get a
     little softer. Both run behind whichever upscaler is chosen, before `SrSharpness`, and are off by default: no game has been tried with them.
+  - `SrClean=1`, on by default and only in the ini, is for pixels that are no number (NaN or infinite), as some games with HDR have them in very bright
+    places. An upscaler makes a black square of such a pixel, which stays for some pictures. It takes the color of what is around it instead, and a motion
+    vector like that is 0. All others go through unchanged, byte for byte, and the log says when a game has such pixels.
   - `SharperTextures=1` (in the menu: **Sharper textures**), while the game draws fewer pixels: its samplers take the versions of the textures that fit
     the whole size, as an engine with an upscaler of its own does. It adds to what the game sets itself. Not in Unreal, which does it by itself.
   - `Ssgi=1` (in the menu: **Light from surface to surface**, off) is SSRTGI, global illumination with rays on the screen, for games that have no ray

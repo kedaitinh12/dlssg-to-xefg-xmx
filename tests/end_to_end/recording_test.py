@@ -225,6 +225,51 @@ def judged(check, temp: Path) -> None:
     say("the picture of the frame before", "picture without the interface", "wrong", "of the frame before", change=lambda n, f: {**f, "hudless": frames[max(n - 1, 0)]["hudless"]})
     say("other colors", "picture without the interface", "doubtful", "colors", change=lambda n, f: {**f, "hudless": f["hudless"] * 3 // 4})
 
+    def holes(m: np.ndarray) -> np.ndarray:
+        m[5, 7:10, 0], m[9, 9, 1] = np.nan, -np.inf
+        return m
+
+    say("vectors that are no number", "numbers", "wrong", "motion: up to 4 pixels in 2 of 5", change=lambda n, f: with_motion(n, f, holes) if n in (1, 3) else f)
+
+
+def judged_rr(check, temp: Path) -> None:
+    """The same for what a game gives ray reconstruction."""
+    w, h = 96, 56
+    kinds = {4: (97, 1 | 1 << 8 | 1 << 16 | 1 << 24), 2: (83, 1 | 1 << 8), 1: (76, 1)}  # halves
+    textures = [dict(role=role, vk_format=126 if role == "depth" else kinds[n][0], width=w, height=h, channels=n, kinds=2 << 5 if role == "depth" else kinds[n][1] << 5,
+                     widths=[32 if role == "depth" else 16] * n, reference=None) for role, n in (("color", 4), ("depth", 1), ("motion", 2), ("specular_hit_distance", 1))]
+    halton = lambda i, base: 0.0 if i == 0 else (i % base) / base + halton(i // base, base) / base
+
+    def say(name: str, what: str, wanted: str, words: str = "", count: int = 8, places: int = 64, change=lambda n, f: f, without: str = "") -> None:
+        folder, frames, calls, rng = temp / ("rr_" + name.replace(" ", "_")), [], [], np.random.default_rng(3)
+        for n in range(count):
+            f = {t["role"]: rng.uniform(0.0, 9.0, (h, w, t["channels"])) for t in textures if t["role"] != without}
+            frames.append({role: ordered(v, role != "depth") for role, v in change(n, f).items()})
+            calls.append([64.0, 40.0, 3.0, halton(n % places + 1, 2) - 0.5, halton(n % places + 1, 3) - 0.5])
+        write(folder, frames, [t for t in textures if t["role"] != without], calls, names=["Width", "Height", "DLSS.Feature.Create.Flags", "Jitter.Offset.X", "Jitter.Offset.Y"], feature="rr")
+        r = rr.Recording(folder)
+        verdict, why = rr.check(r)[what]
+        r.data.close()
+        print(f"     ray reconstruction, {name}, {what}: {verdict}, {why}")
+        check(f"check of ray reconstruction, {name}: {wanted}", verdict == wanted and words in why)
+
+    def with_holes(n: int, f: dict, x: int) -> dict:
+        if n == 2:
+            f["color"][3, x:x + 2, 1] = np.nan
+        return f
+
+    distance = "how far away what is mirrored is"
+    say("all is right", "numbers", "right", "color, depth, motion")
+    say("holes in the picture", "numbers", "wrong", "color: up to 2 pixels in 1 of 8", change=lambda n, f: with_holes(n, f, 20))
+    say("holes beside what is used", "numbers", "right", change=lambda n, f: with_holes(n, f, 64))
+    say("few pictures", "jitter", "unknown", "8 places in 8 pictures")
+    say("few places", "jitter", "doubtful", "goes through 4 places", places=4)
+    say("one place", "jitter", "wrong", "isn't moved", places=1)
+    say("many pictures", "jitter", "right", "40 places", count=40)
+    say("a distance", distance, "right", "100 %")
+    say("no distance", distance, "doubtful", "doesn't say", without="specular_hit_distance")
+    say("a distance of nothing", distance, "wrong", "no distance anywhere", change=lambda n, f: {**f, "specular_hit_distance": f["specular_hit_distance"] * 0.0})
+
 
 def recorded(given: Path, where: Path) -> int:
     """What the mod recorded while recording.exe gave it the frames of this folder."""
@@ -376,6 +421,7 @@ def main() -> int:
         check("from the middle", bool(((shown & 1023) == frames[3]["backbuffer"][y:y + 96, x:x + 160, 0]).all()))
         r.data.close()
         judged(check, temp)
+        judged_rr(check, temp)
     print(f"recording_test: {failed} failed")
     return 1 if failed else 0
 
