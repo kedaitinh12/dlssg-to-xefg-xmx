@@ -6,7 +6,7 @@
 //
 // After the stall report in nr_pe_log.cpp of DLSSNR-RDNA3 (MIT, Copyright (c) 2026 mochizuki0323): a thread is held only for as long as its registers and its
 // stack are copied, and nothing is allocated or locked meanwhile. A stack isn't unwound: of its words those are taken that point behind a call in a
-// dll's code. What an old call left there can be among them. Which dll a place is in is asked of the memory and not of Windows' loader, whose lock a
+// dll's code. What an old call left there can be among them, so of threads that only differ by a few of these the shortest list is shown. Which dll a place is in is asked of the memory and not of Windows' loader, whose lock a
 // frozen thread may have.
 
 #include <Windows.h>
@@ -137,6 +137,18 @@ namespace ThreadStacks
 			std::map<uintptr_t, Module> all;
 			std::map<uintptr_t, uintptr_t> regions; // 64 KB each: the dll that it's in
 		};
+
+		// The same place, and all callers of the one among the other's, in their order, with no more than a few between them
+		inline bool SameButForLeftovers(const std::vector<uintptr_t>& a, const std::vector<uintptr_t>& b) noexcept
+		{
+			const std::vector<uintptr_t>&few = a.size() < b.size() ? a : b, &many = a.size() < b.size() ? b : a;
+			if (few.front() != many.front() || many.size() - few.size() > 4u || (few.size() == 1u && many.size() != 1u))
+				return false;
+			size_t at = 0u;
+			for (const uintptr_t place : many)
+				at += at < few.size() && few[at] == place;
+			return at == few.size();
+		}
 	} // namespace detail
 
 	// What Take needs of Windows' loader. Before anything is frozen
@@ -166,7 +178,7 @@ namespace ThreadStacks
 		}
 
 		detail::Modules modules;
-		std::vector<std::pair<std::string, std::string>> found; // where, and who is there
+		std::vector<std::pair<std::vector<uintptr_t>, std::string>> found; // where, and who is there
 		for (const DWORD id : threads)
 		{
 			const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE, id);
@@ -208,26 +220,34 @@ namespace ThreadStacks
 			ResumeThread(thread);
 			CloseHandle(thread);
 
-			std::string where = known ? modules.Name(at) : "?";
-			size_t frames = 0u;
-			for (size_t i = 0u; i + sizeof(uintptr_t) <= copied && frames < kFrames; i += sizeof(uintptr_t))
+			std::vector<uintptr_t> where{ at }; // 0: not known
+			for (size_t i = 0u; i + sizeof(uintptr_t) <= copied && where.size() <= kFrames; i += sizeof(uintptr_t))
 			{
 				uintptr_t word = 0u;
 				std::memcpy(&word, stack.get() + i, sizeof(word));
-				if (!modules.IsReturn(word))
-					continue;
-				where += (frames++ ? " < " : ", from ") + modules.Name(word);
+				if (modules.IsReturn(word))
+					where.push_back(word);
 			}
-			const auto same = std::find_if(found.begin(), found.end(), [&](const auto& f) { return f.first == where; });
+			const auto same = std::find_if(found.begin(), found.end(), [&](const auto& f) { return detail::SameButForLeftovers(f.first, where); });
 			if (same == found.end())
+			{
 				found.emplace_back(std::move(where), std::move(who));
-			else if (same->second.size() < 300u)
+				continue;
+			}
+			if (where.size() < same->first.size())
+				same->first = std::move(where);
+			if (same->second.size() < 300u)
 				same->second += ", " + who;
 		}
 
 		std::vector<std::string> lines{ std::to_string(threads.size()) + " threads, each where it is and what it was called from:" };
 		for (const auto& [where, who] : found)
-			lines.push_back("  thread " + who + " at " + where);
+		{
+			std::string line = "  thread " + who + " at " + (where.front() ? modules.Name(where.front()) : "?");
+			for (size_t i = 1u; i < where.size(); ++i)
+				line += (i == 1u ? ", from " : " < ") + modules.Name(where[i]);
+			lines.push_back(std::move(line));
+		}
 		return lines;
 	}
 
