@@ -47,5 +47,7 @@ double WeaponEnds() noexcept;
 double OrbitAhead() noexcept;
 // How long a frame waits in the queue before the graphics card turns it, in ms (QueueWait.h): usually, or at least one time in ten. Below 0: not known
 double QueueWaitMs(bool oneInTen) noexcept;
+// By how much its turn is newer than when it was told to, with HostWarpLate (LateTurn.h), likewise
+double LateMs(bool oneInTen) noexcept;
 
 } // namespace xemfg_warp::host

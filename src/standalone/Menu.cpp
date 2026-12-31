@@ -539,6 +539,10 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 			"the game's own depth (above). It is in meters if the game's picture begins 0.1 m away, as many do: start with 0.75, and take less or more\n"
 			"until the weapon stays and the scene turns. A wall that is as near stays still as well.");
 	}
+	ImGui::Checkbox("Read the mouse as late as possible (experimental)", &s.warpLate);
+	Tip("A frame may wait for the graphics card after its turn was worked out. With this the turn is kept new until the graphics card gets to the\n"
+		"frame, which then takes the newest one. It gains what the frame would have waited: with \"Measurements\" on the screen, the line \"turned ... ms\n"
+		"after the mouse was read\" says how long that is. Under half a millisecond there is nothing to gain.");
 	ImGui::EndDisabled();
 	if (s.warp && news.warp && *news.warp)
 		ImGui::TextDisabled("%s", news.warp);

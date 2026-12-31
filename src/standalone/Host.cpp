@@ -199,6 +199,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.warpStrength = number(L"WarpStrength", s.warpStrength);
 	s.warpMost = number(L"WarpMost", s.warpMost);
 	s.warpNear = number(L"WarpNear", s.warpNear);
+	s.warpLate = number(L"WarpLate", s.warpLate) != 0;
 	s.measure = number(L"Measurements", s.measure) != 0;
 	s.measureFile = number(L"MeasurementsFile", s.measureFile) != 0;
 	s.latencyKey = static_cast<uint32_t>((std::max)(number(L"LatencyKey", static_cast<int>(s.latencyKey)), 0));
@@ -229,7 +230,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		number(L"SsrBlur", s.light.blur) && number(L"SsgiRelief", s.light.relief) && number(L"SsgiNormals", s.light.own) &&
 		number(L"SsgiAway", s.light.away) && number(L"SsgiMost", s.light.most) && number(L"SsgiBright", s.light.bright) &&
 		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE &&
-		WritePrivateProfileStringW(L"SceneFeed", L"GameTaa", s.gameTaa ? L"1" : L"0", ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpNear", s.warpNear) && number(L"WarpMost", s.warpMost) && number(L"WarpStrength", s.warpStrength);
+		WritePrivateProfileStringW(L"SceneFeed", L"GameTaa", s.gameTaa ? L"1" : L"0", ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpNear", s.warpNear) && number(L"WarpLate", s.warpLate) && number(L"WarpMost", s.warpMost) && number(L"WarpStrength", s.warpStrength);
 }
 
 double RefreshRate(HWND window) noexcept
@@ -2362,8 +2363,15 @@ private:
 		}
 		if (record)
 		{
+			double right = warp.Last().right, down = warp.Last().down;
+			if (warp.FollowsLast() && Wait(showFence.Get(), showDone, showEvent, kGpuTimeoutMs)) // only for this file: what the graphics card took is known behind the list
+			{
+				const xemfg_warp::LateTurn::Cell& took = warp.Late().Took(static_cast<uint32_t>((showDone - 1u) % std::size(showAllocators)));
+				right = took.right;
+				down = took.down;
+			}
 			std::fprintf(record, "%llu,%u,%u,%.4f,%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.6f,%.4f\n", static_cast<unsigned long long>(g.number), index + 1u, g.frames,
-				static_cast<double>(g.at) * toMs, static_cast<double>(ready) * toMs, static_cast<double>(due) * toMs, static_cast<double>(now) * toMs, warp.Last().right, warp.Last().down,
+				static_cast<double>(g.at) * toMs, static_cast<double>(ready) * toMs, static_cast<double>(due) * toMs, static_cast<double>(now) * toMs, right, down,
 				warp.Seen().right, warp.Seen().down, g.list[index].share);
 			std::fflush(record);
 		}
@@ -2394,12 +2402,19 @@ private:
 		wait.Read(showQueue.Get(), showFence->GetCompletedValue());
 		wait.Begin(showList.Get(), turn);
 		ID3D12Resource* const straight = frame;
-		frame = warp.Draw(showList.Get(), turn, frame, share, GamesWindow(), now.warp && on && !menuOpen, now.warpStrength, now.warpMost);
+		frame = warp.Draw(showList.Get(), turn, frame, share, GamesWindow(), now.warp && on && !menuOpen, now.warpStrength, now.warpMost, now.warpLate);
 		const bool turned = frame != straight;
 		if (!waitTold && turned && ++turnedFrames >= 600u && wait.Usual() >= 0.0)
 		{
 			waitTold = true;
 			Say("info", "host: the graphics card turns a frame %.2f ms after it's told to, %.2f ms one time in ten", wait.Usual(), wait.Most());
+		}
+		xemfg_warp::LateTurn& late = warp.Late();
+		late.Read(showFence->GetCompletedValue());
+		if (!lateTold && late.Usual() >= 0.0)
+		{
+			lateTold = true;
+			Say("info", "host: the graphics card takes the turn by itself, %.2f ms newer than when it's told to turn a frame, %.2f ms one time in ten", late.Usual(), late.Most());
 		}
 		if (const char* news = warp.News())
 			Say("info", "host: %s", news);
@@ -2439,7 +2454,7 @@ private:
 		}
 		if (noticeAsked.exchange(false) && noticeUntil == 0) // once a session
 			noticeUntil = Now() + TicksPerSecond() * 10;
-		const char* const table = measure.Text(makeMs.load(std::memory_order_relaxed), makeFrames.load(std::memory_order_relaxed), now.warp ? wait.Usual() : -1.0, wait.Most());
+		const char* const table = measure.Text(makeMs.load(std::memory_order_relaxed), makeFrames.load(std::memory_order_relaxed), now.warp ? TurnsAge(wait.Usual(), late.Usual(), now.warpLate) : -1.0, TurnsAge(wait.Most(), late.Most(), now.warpLate));
 		if (menuOpen || Now() < noticeUntil || table || LatencyNews())
 			DrawMenu(back, index, table);
 		showList->Close();
@@ -2447,8 +2462,13 @@ private:
 		if (turned)
 			wait.Sent(turn, showDone + 1u);
 		showQueue->ExecuteCommandLists(1, lists);
+		if (turned)
+			warp.Follow(showFence.Get(), showDone + 1u);
 		return true;
 	}
+
+	// How old Frame Warp's turn is when the graphics card uses it. waits: since it was told to turn the frame. newer: by how much what it took is
+	static double TurnsAge(double waits, double newer, bool late) noexcept { return late && waits >= 0.0 && newer >= 0.0 ? (std::max)(waits - newer, 0.0) : waits; }
 
 	void TellAntiLag(uint32_t frames) noexcept
 	{
@@ -2580,7 +2600,7 @@ private:
 		if (generator)
 			generator->Destroy();
 		movers.Destroy();
-		warp.Stop();
+		warp.Stop(idle);
 		measure.Stop();
 		menu.Stop();
 		if (record)
@@ -2623,6 +2643,7 @@ private:
 	ComPtr<ID3D12Fence> workFence, showFence, copyFence, readyFence, takenFence;
 	xemfg_warp::QueueWait wait; // before a frame is turned
 	uint32_t turnedFrames = 0u;
+	bool lateTold = false;
 	bool waitTold = false;
 	uint64_t copies = 0u; // the shown frames' copies, the showing thread's
 	HANDLE workEvent = nullptr, slotEvent = nullptr, showEvent = nullptr, copyEvent = nullptr, frameEvent = nullptr;

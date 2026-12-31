@@ -1000,7 +1000,7 @@ namespace
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "SsgiAway", "SsgiMost", "SsgiBright", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpLate", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 	};
 
 	// "Default Settings", before it turns on what the table in PerfOptions.h says. Nothing is written into the ini file
@@ -1052,6 +1052,7 @@ namespace
 		Plugin::options.hostWarpMemory = false;
 		Plugin::options.hostWarpWeapon = false;
 		Plugin::options.hostWarpOrbit = false;
+		Plugin::options.hostWarpLate = false;
 		Plugin::options.hostPacingYields = false;
 		Plugin::options.hostSteadyFrameTime = false;
 		Plugin::options.nvDlss = false;
@@ -1192,6 +1193,7 @@ namespace
 		f("HostWarpMemory", o.hostWarpMemory);
 		f("HostWarpWeapon", o.hostWarpWeapon);
 		f("HostWarpOrbit", o.hostWarpOrbit);
+		f("HostWarpLate", o.hostWarpLate);
 		f("AutoVrrPacing", o.autoVrrPacing);
 		f("VulkanSourcePacing", o.vkSourcePacing);
 		f("VkAmdAntiLag", o.vkAmdAntiLag);
@@ -3290,6 +3292,15 @@ namespace
 						api->TextDisabled(ahead > 0.0 ? std::format("The camera goes around something {:.3g} ahead of it", ahead).c_str() :
 							xemfg_warp::host::Begins() == 0.0 ? "The game doesn't say how far away things are, so this does nothing" : "Nothing found so far that the camera goes around");
 					}
+					if (bool late = Plugin::options.hostWarpLate.load(std::memory_order_relaxed); api->Checkbox("Read the mouse as late as possible (experimental)", &late))
+					{
+						Plugin::options.hostWarpLate.store(late, std::memory_order_relaxed);
+						api->SetBool(self, "HostWarpLate", late);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Frame Warp, the mouse as late as possible");
+					}
+					HelpMarker("A frame may wait for the graphics card after its turn was worked out: the line below says how long. With this the turn is kept new until\n"
+							   "the graphics card gets to the frame, which then takes the newest one. It gains that wait and nothing else. Under half a millisecond\n"
+							   "there is nothing to gain.");
 					if (const double begins = xemfg_warp::host::Begins(); limit != 0 && hs.attached && begins >= 0.0)
 						api->TextDisabled(begins > 0.0 ? std::format("The game's picture begins at {:.3g}", begins).c_str() : "The game doesn't say how far away things are, so this does nothing");
 				}
@@ -3299,6 +3310,8 @@ namespace
 					api->TextDisabled(std::format("Frame Warp: {}", says ? says : ps.installed ? "waits for generated frames" : "this version of XeFG isn't known").c_str());
 					if (const double waits = xemfg_warp::host::QueueWaitMs(false); waits >= 0.0)
 						api->TextDisabled(std::format("The graphics card turns a frame {:.2f} ms after it's told to, {:.2f} ms one time in ten", waits, xemfg_warp::host::QueueWaitMs(true)).c_str());
+					if (const double newer = xemfg_warp::host::LateMs(false); newer >= 0.0 && Plugin::options.hostWarpLate.load(std::memory_order_relaxed))
+						api->TextDisabled(std::format("It takes the turn by itself, {:.2f} ms newer than that, {:.2f} ms one time in ten", newer, xemfg_warp::host::LateMs(true)).c_str());
 				}
 
 				if (ps.active)
@@ -4687,6 +4700,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.hostWarpMemory = getBoolSetting("HostWarpMemory", false);
 	Plugin::options.hostWarpWeapon = getBoolSetting("HostWarpWeapon", false);
 	Plugin::options.hostWarpOrbit = getBoolSetting("HostWarpOrbit", false);
+	Plugin::options.hostWarpLate = getBoolSetting("HostWarpLate", false);
 	Plugin::options.hostPacingYields = getBoolSetting("HostPacingYields", false);
 	Plugin::options.hostSteadyFrameTime = getBoolSetting("HostSteadyFrameTime", false);
 	Plugin::options.nvDlss = getBoolSetting("NvDlss", false);

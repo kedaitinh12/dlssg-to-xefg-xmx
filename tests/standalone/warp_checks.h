@@ -4,7 +4,10 @@
 // that is turned further. What it shows is held against the scene from there. Included by standalone_test.cpp, after upscale_checks.h.
 
 #include "../../src/standalone/Dx12.h"
+#include "../../src/warp/LateTurn.h"
 #include "../../src/warp/WarpPolicy.h"
+
+#include <functional>
 
 #include "orbit_scene.h"
 #include "XemfgHostWarpDraw.h"
@@ -44,6 +47,31 @@ inline Image Look(const Turn& view, bool sign)
 	return all;
 }
 
+// The constants by LateTurn.h, as they are when the list is recorded. then: comes when the list is sent, and the graphics card begins with it behind that
+struct Late
+{
+	LateTurn& by;
+	const Turn& turn;
+	std::function<void(ID3D12Fence* fence, UINT64 value)> then;
+};
+constexpr uint32_t kLateSlot = 5u;
+inline bool RunHeld(Bench& bench, const Late& late)
+{
+	ComPtr<ID3D12Fence> gate;
+	ID3D12CommandList* lists[] = { bench.list.Get() };
+	if (FAILED(bench.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate))) || FAILED(bench.list->Close()))
+		return false;
+	bench.queue->Wait(gate.Get(), 1u);
+	bench.queue->ExecuteCommandLists(1, lists);
+	bench.queue->Signal(bench.fence.Get(), ++bench.done);
+	late.then(bench.fence.Get(), bench.done);
+	const bool held = bench.fence->GetCompletedValue() < bench.done;
+	gate->Signal(1u);
+	if (bench.fence->GetCompletedValue() < bench.done && SUCCEEDED(bench.fence->SetEventOnCompletion(bench.done, bench.event)))
+		WaitForSingleObject(bench.event, 60000);
+	return held && SUCCEEDED(bench.device->GetDeviceRemovedReason()) && SUCCEEDED(bench.allocator->Reset()) && SUCCEEDED(bench.list->Reset(bench.allocator.Get(), nullptr));
+}
+
 // One dispatch of a shader with the textures that go into it, and what came out of its first one. Each is the red of 8 bits a channel, or 8 bits alone
 struct In
 {
@@ -59,7 +87,7 @@ struct Square
 	ID3D12Resource* of;
 	const std::vector<std::array<uint32_t, 2>>* tiles;
 };
-inline bool Pass(Bench& bench, const void* code, size_t bytes, const void* constants, uint32_t count, const std::vector<In>& in, uint32_t out, bool map, const float (*motion)[4], Image& got, const Square* square = nullptr)
+inline bool Pass(Bench& bench, const void* code, size_t bytes, const void* constants, uint32_t count, const std::vector<In>& in, uint32_t out, bool map, const float (*motion)[4], Image& got, const Square* square = nullptr, const Late* late = nullptr)
 {
 	const UINT ow = map ? kMapWidth : kWidth, oh = map ? kMapHeight : kHeight, pitch = (kWidth * 4u + 255u) & ~255u;
 	const auto srvs = static_cast<uint32_t>(in.size()) + (motion ? 1u : 0u) + (square && !square->tiles ? 1u : 0u);
@@ -68,7 +96,7 @@ inline bool Pass(Bench& bench, const void* code, size_t bytes, const void* const
 	ComPtr<ID3D12DescriptorHeap> heap;
 	D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
 	const D3D12_DESCRIPTOR_HEAP_DESC h{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, srvs + out, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
-	if (FAILED(xemfg_standalone::MakeRootSignature(bench.device.Get(), count, srvs, out, root)))
+	if (FAILED(xemfg_standalone::MakeRootSignature(bench.device.Get(), late ? 0u : count, srvs, out, root)))
 		return false;
 	p.pRootSignature = root.Get();
 	p.CS = { code, bytes };
@@ -156,9 +184,10 @@ inline bool Pass(Bench& bench, const void* code, size_t bytes, const void* const
 	bench.list->ResourceBarrier(static_cast<UINT>(b.size()), b.data());
 	ID3D12DescriptorHeap* heaps[] = { heap.Get() };
 	bench.list->SetDescriptorHeaps(1, heaps);
+	const D3D12_GPU_VIRTUAL_ADDRESS taken = late ? late->by.Take(bench.list.Get(), kLateSlot, constants, count * 4u, late->turn, 1000) : 0u;
 	bench.list->SetComputeRootSignature(root.Get());
 	bench.list->SetPipelineState(pso.Get());
-	bench.list->SetComputeRoot32BitConstants(0, count, constants, 0);
+	late ? bench.list->SetComputeRootConstantBufferView(0, taken) : bench.list->SetComputeRoot32BitConstants(0, count, constants, 0);
 	bench.list->SetComputeRootDescriptorTable(1, heap->GetGPUDescriptorHandleForHeapStart());
 	if (square && square->tiles)
 	{
@@ -176,7 +205,7 @@ inline bool Pass(Bench& bench, const void* code, size_t bytes, const void* const
 	from.pResource = outs.back().Get();
 	const auto to = place(back.Get(), 0u, f, ow, oh);
 	bench.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
-	if (!bench.Run() || FAILED(back->Map(0, nullptr, reinterpret_cast<void**>(&data))))
+	if (!(late ? RunHeld(bench, *late) : bench.Run()) || FAILED(back->Map(0, nullptr, reinterpret_cast<void**>(&data))))
 		return false;
 	got.resize(size_t{ ow } * oh);
 	for (UINT y = 0u; y < oh; ++y)
@@ -897,6 +926,68 @@ inline Around GoAround(Bench& bench, double between, double further)
 	return a;
 }
 
+// The turn that the graphics card takes by itself (LateTurn.h). It is held back while newer ones are put there, more than there are cells
+inline void LateChecks(Bench& bench)
+{
+	const Turn seen{ 0.06, 0.01, true }, old{ 0.01, 0.0, true }, newest{ 0.045, -0.012, true };
+	const Image frame = Look({}, false), after = Look(ToNewer(seen, 0.5), false), before = Look(ToOlder(seen, 0.5), false), wide(size_t{ kMapWidth } * kMapHeight);
+	const auto constants = [&](const Turn& turn) { return ConstantsOf(kWidth, kHeight, Focal360(), turn, seen, 0.5, 1, 1); };
+	const auto draw = [&](const Turn& turn, const Late* late) {
+		const PictureConstants c = constants(turn);
+		Image got;
+		const bool ran = Pass(bench, g_XemfgHostWarpDraw, sizeof(g_XemfgHostWarpDraw), &c, sizeof(c) / 4u, { { &frame, kWidth, kHeight, false }, { &wide, kMapWidth, kMapHeight, true },
+			{ &after, kWidth, kHeight, false }, { &before, kWidth, kHeight, false } }, 1u, false, nullptr, got, nullptr, late);
+		return ran ? got : Image{};
+	};
+	const Image first = draw(old, nullptr), last = draw(newest, nullptr);
+
+	constexpr int kEnough = static_cast<int>(LateTurn::kCells) * 2 + 3;
+	std::atomic<int> times{ 0 };
+	LateTurn* by = nullptr;
+	LateTurn late([&] { // from its own thread: on the way to the newest one, which it stays at
+		const int n = (std::min)(++times, kEnough);
+		const double share = static_cast<double>(n) / kEnough;
+		const Turn turn = n == kEnough ? newest : Turn{ old.right + (newest.right - old.right) * share, newest.down * share, true };
+		const PictureConstants c = constants(turn);
+		by->Put(&c, sizeof(c), turn, 1000 + n);
+	});
+	by = &late;
+	const bool made = SUCCEEDED(late.Make(bench.device.Get()));
+	const auto differs = [](const Image& a, const Image& b) {
+		size_t n = a.size() != b.size() || a.empty() ? ~size_t{ 0u } : 0u;
+		for (size_t i = 0u; n != ~size_t{ 0u } && i < a.size(); ++i)
+			n += a[i] != b[i];
+		return n;
+	};
+	const Late stays{ late, old, [](ID3D12Fence*, UINT64) {} };
+	const Image untouched = made ? draw(old, &stays) : Image{};
+	const Late follows{ late, old, [&](ID3D12Fence* fence, UINT64 value) {
+		late.Follow(fence, value);
+		for (int i = 0; i < 2000 && times < kEnough; ++i)
+			Sleep(1);
+	} };
+	const Image followed = made ? draw(old, &follows) : Image{};
+	const int put = times;
+	const LateTurn::Cell took = made ? late.Took(kLateSlot) : LateTurn::Cell{};
+	Sleep(50);
+	const int more = times;
+	const Late rests{ late, old, [&](ID3D12Fence* fence, UINT64 value) { // told to rest before the thread is awake, or after it: either way nothing comes any more
+		late.Follow(fence, value);
+		late.Rest();
+		Sleep(30);
+		times = 0;
+		Sleep(30);
+	} };
+	const Image rested = made ? draw(newest, &rests) : Image{};
+	const int none = times;
+	late.Leave();
+	Check("Frame Warp: the constants from memory give the picture of those in the list", differs(first, last) > 1000u && differs(untouched, first) == 0u, std::to_string(differs(untouched, first)) + " pixels differ, " +
+		std::to_string(differs(first, last)) + " between the two turns");
+	Check("Frame Warp: a list that waited has the newest turn", put >= kEnough && differs(followed, last) == 0u && took.right == static_cast<float>(newest.right) && took.at == 1000 + kEnough,
+		std::to_string(differs(followed, last)) + " pixels differ, " + std::to_string(put) + " turns were put there");
+	Check("Frame Warp: and nothing comes once the graphics card is through with it, or it rests", more <= put + 1 && none == 0 && !rested.empty(), std::to_string(more - put) + " and " + std::to_string(none));
+}
+
 inline void Run()
 {
 	Bench bench;
@@ -1043,6 +1134,7 @@ inline void Run()
 	const bool held4 = Pass(bench, g_XemfgHostWarpHold, sizeof(g_XemfgHostWarpHold), &h, sizeof(h) / 4u, { { &nothing, kMapWidth, kMapHeight, true }, { nullptr, kMapWidth, kMapHeight, true, &places } }, 2u, true, &rest, wideNow);
 	const int hero = held4 ? wideNow[size_t{ 80u } * kMapWidth + 150u] : -1, sign2 = held4 ? wideNow[size_t{ 80u } * kMapWidth + 200u] : -1;
 	Check("Frame Warp: what is as near as the hero isn't taken for the interface", held4 && hero == 0 && sign2 > 40, std::to_string(hero) + " of 255 held, the interface " + std::to_string(sign2));
+	LateChecks(bench);
 	upscale_checks::Messages(bench);
 }
 } // namespace warp_checks

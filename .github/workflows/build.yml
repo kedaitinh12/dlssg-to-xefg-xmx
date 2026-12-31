@@ -2083,6 +2083,12 @@ jobs:
           $env:XEFG_NETWORK_PORT_BACKEND = "dot"
           Run "OptiScaler at 4x, DP4A Performance, side frames at 1/2" ($host_ + ("-frames", "5", "-count", "3", "-games", "8", "-set", "NetworkPath=5", "-set", "UNetSideHalf=1", "-log", "`"frames`":`"side`"", "-better", "6"))
           Remove-Item env:XEFG_NETWORK_PORT_BACKEND
+          # Frame Warp's own pass, with the turn in the list, and with one that the graphics card takes by itself (src/warp/LateTurn.h)
+          $env:XEFG_TEST_WARP_TURN = "20"
+          $warp = $host_ + ("-frames", "5", "-count", "3", "-games", "16", "-set", "HostFrameWarp=1", "-log", "frame_warp `"state`":`"ready`"")
+          Run "Frame Warp turns the frames" ($warp + ("-log", "frame_warp `"state`":`"knows`""))
+          Run "The same with the mouse as late as possible" ($warp + ("-set", "HostWarpLate=1", "-log", "frame_warp `"late`":`"ready`"", "-log", "`"late_newer_ms`":"))
+          Remove-Item env:XEFG_TEST_WARP_TURN
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # AMD's denoiser only runs on an RX 9000. Two dlls of the test's own stand in for AMD's: what they are given is looked at, and the picture has to
