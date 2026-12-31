@@ -624,6 +624,7 @@ std::wstring Folder()
 	f.resize(f.find_last_of(L'\\') + 1u);
 	return f;
 }
+const char kLogBefore[] = "the time before\n";
 std::string Text(const std::wstring& file)
 {
 	std::ifstream in(file.c_str(), std::ios::binary);
@@ -1298,6 +1299,7 @@ void TestChecks(HWND window, LookGame11& game, const std::wstring& folder, const
 		log.find("XeMFG standalone") != std::string::npos, detail); // the front's: the host's lines are in a file of their own here
 	char user[256]{};
 	GetEnvironmentVariableA("USERNAME", user, sizeof(user));
+	Check("the log of the time before is in it", Text(to + L"\\XeMFG-Standalone.previous.log").find(kLogBefore) == 0u);
 	const auto has = [&](const std::string& text) { return user[0] && text.find(std::string("\\") + user + "\\") != std::string::npos; };
 	Check("nobody's name is in it", !has(report) && !has(frames) && !has(log) && !has(ini), user);
 }
@@ -1648,6 +1650,12 @@ int main(int argc, char** argv)
 	}
 #endif
 
+	const std::wstring previous = folder + L"XeMFG-Standalone.previous.log";
+	if (looking) // a player's log of the time before
+	{
+		DeleteFileW(previous.c_str());
+		std::ofstream(log.c_str(), std::ios::binary) << kLogBefore << std::string(2000u, '.');
+	}
 	if (!outside)
 	{
 		const HMODULE front = LoadLibraryW((folder + (sizeof(void*) == 8u ? L"XeMFG-Standalone64.asi" : L"XeMFG-Standalone32.asi")).c_str());
@@ -1656,6 +1664,8 @@ int main(int argc, char** argv)
 		if (!ready)
 			return 1;
 	}
+	if (looking)
+		Check("the log of the time before is kept", Text(previous).find(kLogBefore) == 0u && Text(log).find(kLogBefore) == std::string::npos);
 #ifdef _M_X64
 	if (taa)
 		Check("a game's own search for DLSS stays its own", Bridge::Finds() == nullptr);

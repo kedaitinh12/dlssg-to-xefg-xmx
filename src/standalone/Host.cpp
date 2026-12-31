@@ -32,6 +32,7 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <condition_variable>
@@ -2264,8 +2265,10 @@ private:
 			zip.Add("frames.csv", WithoutNames(frames, names));
 		if (const std::string settings = read(ini, 1u << 20u); !settings.empty())
 			zip.Add("XeMFG-Standalone.ini", WithoutNames(settings, names));
-		// The logs: the front's with the host's lines in it, and the mod's own newest
-		for (const wchar_t* const pattern : { L"XeMFG-Standalone.log", L"XeMFG-Outside.log", L"dlssg_to_xefg*.log" })
+		// The logs: the front's with the host's lines in it, and the mod's own newest. Those of the time before go with them
+		std::vector<std::wstring> logs;
+		for (const wchar_t* const pattern : { L"XeMFG-Standalone.log", L"XeMFG-Standalone.previous.log", L"XeMFG-Outside.log", L"XeMFG-Outside.previous.log",
+				 L"dlssg_to_xefg*.log", L"dlssg_to_xefg*.previous.log" })
 		{
 			WIN32_FIND_DATAW found{}, newest{};
 			const HANDLE find = FindFirstFileW((folder + pattern).c_str(), &found);
@@ -2276,6 +2279,9 @@ private:
 					newest = found;
 			while (FindNextFileW(find, &found));
 			FindClose(find);
+			if (std::find(logs.begin(), logs.end(), newest.cFileName) != logs.end())
+				continue;
+			logs.push_back(newest.cFileName);
 			if (const std::string log = read(folder + newest.cFileName, 4u << 20u); !log.empty())
 				zip.Add(utf8(newest.cFileName), WithoutNames(log, names));
 		}
