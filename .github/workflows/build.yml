@@ -1983,7 +1983,8 @@ jobs:
 
       # The rewritten warp in model 16 with 10 bits, where its picture is XeFG's bit for bit, goes by RewrittenWarpD3D12 as the DP4A model's does. By the
       # hooks of the CUDA path too, without NVIDIA's driver (XEFG_CUDA_HOOKS_TEST): there are the same turns to be taken. What is asked of the log says
-      # that it was the rewritten one that ran, or XeFG's after both had their turns
+      # that it was the rewritten one that ran, or XeFG's after both had their turns. Those by the CUDA path's hooks are without the debug layer: its lists
+      # pass every call on to a second list, in which the route's hooks are as well, and what is bound in the first is forgotten each time
       - name: Generated frames, the rewritten warp in model 16
         if: ${{ !cancelled() && matrix.part == 3 }}
         shell: pwsh
@@ -1993,8 +1994,9 @@ jobs:
             Write-Host "=== $name"
             Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $debug = @(if (-not $env:XEFG_CUDA_HOOKS_TEST) { "-debug" })
             $clock = [Diagnostics.Stopwatch]::StartNew()
-            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll @debug @arguments
             $code = $LASTEXITCODE
             Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
             $said = @(Get-Content e2e\*.log)
@@ -2028,7 +2030,7 @@ jobs:
           Run "The same by the CUDA path's hooks" "delta_warp_timed .*`"program`":7472,`"runs`":`"xefg`".*`"route`":`"cuda`"" ($on + $slower + ("-set", "NetworkPath=1", "-against", $alone))
           # Cleaner UI has a warp of its own, with hooks over the CUDA path's
           $env:XEFG_WARP_TIMES_TEST = "1"
-          Run "Cleaner UI over the CUDA path's hooks" "`"program`":7472,.*`"state`":`"on`"" ("-set", "NetworkPath=1", "-set", "RewrittenWarpD3D12=1", "-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.6,9.7,28.8")
+          Run "Cleaner UI over the CUDA path's hooks" "cuda_route .*hooks_only" ("-set", "NetworkPath=1", "-set", "RewrittenWarpD3D12=1", "-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.6,9.7,28.8")
           Remove-Item env:XEFG_CUDA_HOOKS_TEST
           # 8 bits stay with XeFG's until RewrittenWarpAll is on: their picture would be another
           Run "8 bits, by the setting for 10" "`"program`":7440,.*`"state`":`"off`",`"reason`":`"off_in_menu`"" ($on + ("-bits", "8", "-status", "Rewritten warp (DX12, AMD) | off"))
