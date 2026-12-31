@@ -1705,9 +1705,9 @@ jobs:
             # how far a step may be from an even one, as a part of that
             $env:XEFG_STEPS = "2"
             $steps = "-pan", "16,4", "-before", "90"
-            Run "The picture's steps, 3x" ($sharp + $steps + ("-set", "HudTierMode=5", "-frames", "2", "-even", "0.6"))
-            Run "The picture's steps, 4x, as it comes" ($steps + ("-frames", "3", "-even", "0.6"))
-            Run "The picture's steps, 4x, 8 bits, DP4A, motion once for a pair" ($steps + ("-set", "HudTierMode=5", "-set", "NetworkPath=2", "-set", "ShareFlows=1", "-bits", "8", "-frames", "3", "-even", "0.6"))
+            Run "The picture's steps, 3x" ($sharp + $steps + ("-set", "HudTierMode=5", "-frames", "2", "-even", "0.05"))
+            Run "The picture's steps, 4x, as it comes" ($steps + ("-frames", "3", "-even", "0.05"))
+            Run "The picture's steps, 4x, 8 bits, DP4A, motion once for a pair" ($steps + ("-set", "HudTierMode=5", "-set", "NetworkPath=2", "-set", "ShareFlows=1", "-bits", "8", "-frames", "3", "-even", "0.05"))
             Remove-Item env:XEFG_STEPS
           }
           Part 2 {
@@ -2071,9 +2071,7 @@ jobs:
             $env:XEFG_SHARP_STRAIGHT = "1"
             Run "The same in the form for AMD's Windows driver" ($sharp + $cleaner + $straight + ("-against", "e2e\sharp.bin", "-atmost", "1", "0.01"))
             Remove-Item env:XEFG_SHARP_STRAIGHT
-            $env:XEFG_STEPS = "2" # as with Direct3D
-            Run "The picture's steps, 3x" ($sharp + ("-set", "HudTierMode=5", "-pan", "16,4", "-before", "90", "-frames", "2", "-even", "0.6"))
-            Remove-Item env:XEFG_STEPS
+            Run "The picture's steps, 3x" ($sharp + ("-set", "HudTierMode=5", "-pan", "16,4", "-frames", "2", "-even", "0.05")) # by the test: the mod's log has them with Direct3D only
           }
           Part 5 {
             Run "Cleaner UI by a picture without the interface" ($byPicture + ("-better", "3.4,0.7,27.2"))
