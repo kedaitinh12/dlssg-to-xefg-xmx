@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <utility>
 
 #include "XemfgFrayxelBetween.h"
@@ -127,7 +128,7 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 void Frayxel::Release() noexcept
 {
 	levels.clear();
-	for (auto* const r : { &cut, &evidence, &matches, &corrected })
+	for (auto* const r : { std::addressof(cut), std::addressof(evidence), std::addressof(matches), std::addressof(corrected) })
 		r->Reset();
 	width = height = 0u;
 }
