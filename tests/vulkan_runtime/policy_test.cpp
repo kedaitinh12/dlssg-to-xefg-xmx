@@ -70,6 +70,7 @@
 #include "OptiLogMirror.h"
 #include "HudShaderCache.h"
 #include "EvenSteps.h"
+#include "LongFrames.h"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -143,8 +144,45 @@ namespace turn_shaders
 #undef INVERSE_SIZE
 }
 
+static void TestLongFrames()
+{
+	LongFrames f;
+	double now = 1000.0;
+	const auto frame = [&](double took, double own) { // three generated frames of it, which take `own` in all
+		const LongFrames::Long l = f.Call(true, now, now + own / 3.0);
+		f.Call(false, now + own / 3.0, now + own / 1.5);
+		f.Call(false, now + own / 1.5, now + own);
+		now += took;
+		return l;
+	};
+	int told = 0;
+	for (int i = 0; i < 200; ++i)
+		told += frame(16.0 + i % 3, 1.0).is;
+	CHECK(told == 0);
+	CHECK(!frame(84.0, 61.0).is); // it isn't over before the next one begins
+	const auto l = frame(17.0, 1.0);
+	CHECK(l.is && std::fabs(l.tookMs - 84.0) < 0.01 && std::fabs(l.usualMs - 17.0) < 1.01 && std::fabs(l.ownMs - 61.0) < 0.01 && l.others == 0u);
+	for (int i = 0; i < 3; ++i) // soon after it: counted
+		frame(70.0, 1.0);
+	CHECK(!frame(17.0, 1.0).is);
+	for (int i = 0; i < 400; ++i)
+		told += frame(17.0, 1.0).is;
+	frame(120.0, 2.0);
+	const auto next = frame(17.0, 1.0);
+	CHECK(told == 0 && next.is && next.others == 3u && std::fabs(next.ownMs - 2.0) < 0.01);
+	frame(9000.0, 1.0); // a menu: nothing to tell of, and the next scene has a pace of its own
+	told = 0;
+	for (int i = 0; i < 25; ++i)
+		told += frame(50.0, 1.0).is;
+	CHECK(told == 0);
+	for (int i = 0; i < 40000; ++i) // not more than a few of them in a run
+		told += frame(i % 40 == 39 ? 200.0 : 16.0, 1.0).is;
+	CHECK(told > 40 && told <= 60);
+}
+
 int main()
 {
+	TestLongFrames();
 	{
 		CHECK(xefg_time::FitsImage(16, 16, 32));
 		CHECK(!xefg_time::FitsImage(16, 17, 32));
@@ -1316,6 +1354,17 @@ int main()
 			CHECK(g.Update(comfortUsage, budget, 3u, 15000ull) == VramGuardState::Transition::None);
 			CHECK(g.Update(comfortUsage, budget, 3u, 18000ull) == VramGuardState::Transition::Released);
 			CHECK(!g.active && g.stepDown == 0u && g.EffectiveCount(3u) == 3u);
+			// Memory that Windows has moved off the card counts where there is little room, and not where there is plenty. It never takes the last step to 2x
+			{
+				VramGuardState m;
+				const uint64_t between = budget - (VramGuardState::SafetyMarginBytes(budget) + VramGuardState::ReleaseMarginBytes(budget)) / 2u;
+				CHECK(m.Update(comfortUsage, budget, 3u, 1000ull, true) == VramGuardState::Transition::None && !m.active);
+				CHECK(m.Update(between, budget, 3u, 2000ull) == VramGuardState::Transition::None && !m.active);
+				CHECK(m.Update(between, budget, 3u, 3000ull, true) == VramGuardState::Transition::Engaged && m.EffectiveCount(3u) == 2u);
+				for (uint64_t t = 3100ull; t < 9000ull; t += 100ull)
+					m.Update(between, budget, 3u, t, t % 2000ull == 0u);
+				CHECK(m.EffectiveCount(3u) == 2u);
+			}
 			// Adaptive WMMA wait timeout: clamp(1.5 * realFrameEma, 8 ms, 50 ms)
 			CHECK(WmmaAdaptiveWaitTimeoutNs(0u) == 25'000'000ull);       // warmup default 25 ms
 			CHECK(WmmaAdaptiveWaitTimeoutNs(4'000u) == 8'000'000ull);    // 250 fps -> 8 ms floor

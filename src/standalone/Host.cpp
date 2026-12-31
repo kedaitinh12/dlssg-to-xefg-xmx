@@ -640,7 +640,7 @@ private:
 		for (MadeBy next = xefgBroke ? MadeBy::Frayxel : wanted;; next = MadeBy::Frayxel)
 		{
 			if (!generator || next != madeBy)
-				generator = next == MadeBy::Frayxel ? MakeFrayxelGenerator(device.Get()) : blend ? MakeTestGenerator(device.Get()) : MakeXeFgGenerator();
+				generator = next == MadeBy::Frayxel ? MakeFrayxelGenerator(device.Get(), GetPrivateProfileIntW(L"Standalone", L"FrayxelRails", 1, start.ini) != 0) : blend ? MakeTestGenerator(device.Get()) : MakeXeFgGenerator();
 			madeBy = next;
 			std::string error = "no command list";
 			bool made = Begin(groups[0], 0u);

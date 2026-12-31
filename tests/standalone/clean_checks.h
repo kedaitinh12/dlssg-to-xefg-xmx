@@ -189,6 +189,20 @@ inline void Holes(Bench& bench)
 		if (i % 2u)
 			c[0] = c[1] = c[2] = kinds[i % 4u];
 	}
+	// A sun: finite and bright at its rim, infinite within. And a wide place of no numbers, on the slope
+	const auto off = [](UINT x, UINT y, double cx, double cy) { return std::hypot(x - cx, y - cy); };
+	const auto sun = [&](UINT x, UINT y) { return off(x, y, 168.0, 80.0) < 15.0; };
+	const auto hot = [&](UINT x, UINT y) { return off(x, y, 168.0, 80.0) < 12.0; };
+	const auto wide = [&](UINT x, UINT y) { return off(x, y, 45.0, 88.0) < 14.0; };
+	size_t large = 0u;
+	for (UINT y = 0u; y < kH; ++y)
+		for (UINT x = 0u; x < kW; ++x)
+			if (sun(x, y) || wide(x, y))
+			{
+				uint16_t* const c = at(g.color, 4u, x, y);
+				c[0] = c[1] = c[2] = wide(x, y) ? kNan : hot(x, y) ? kInf : 0x7000;
+				large += wide(x, y) || hot(x, y);
+			}
 	at(g.color, 4u, 91u, 50u)[0] = at(g.color, 4u, 91u, 50u)[1] = at(g.color, 4u, 91u, 50u)[2] = 0x7000; // a spark of 8192 beside one of them
 	at(g.color, 4u, 150u, 20u)[3] = kNan;                                                               // only how opaque it is
 	at(g.motion, 2u, 33u, 44u)[1] = kNan;
@@ -199,7 +213,7 @@ inline void Holes(Bench& bench)
 		Check("broken pixels: the pass runs", false);
 		return;
 	}
-	int others = 0, wrong = 0;
+	int others = 0, wrong = 0, dark = 0;
 	float worst = 0.0f;
 	for (UINT y = 0u; y < kH; ++y)
 		for (UINT x = 0u; x < kW; ++x)
@@ -207,7 +221,11 @@ inline void Holes(Bench& bench)
 			const size_t i = size_t{ y } * kW + x;
 			const bool hole = std::find(holes.begin(), holes.end(), std::array<UINT, 2>{ x, y }) != holes.end();
 			const uint16_t* const c = reinterpret_cast<const uint16_t*>(made.color.data()) + i * 4u;
-			if (hole)
+			if (hot(x, y))
+				dark += !(Half(c[0]) >= 8192.0f && Half(c[2]) < 65504.0f);
+			else if (wide(x, y))
+				dark += !(std::fabs(Half(c[1]) - Half(level(x))) < 0.02f);
+			else if (hole)
 				for (int k = 0; k < 3; ++k)
 				{
 					const float off = std::fabs(Half(c[k]) - Half(level(x)));
@@ -227,10 +245,12 @@ inline void Holes(Bench& bench)
 	char text[160];
 	std::snprintf(text, sizeof(text), "%zu of them, %d wrong, %.4f off at the worst; %d other pixels changed", holes.size(), wrong, worst, others);
 	Check("broken pixels get what is around them", wrong == 0 && others == 0, text);
+	std::snprintf(text, sizeof(text), "%d of %zu pixels are wrong", dark, large);
+	Check("a sun stays bright, and a wide place has no hole", dark == 0, text);
 	for (int i = 1; i < 32 + 3; ++i)
 		rig.Run(g);
-	std::snprintf(text, sizeof(text), "%u pixels and %u vectors in 19 pictures", rig.found.pixels, rig.found.vectors);
-	Check("and are counted", rig.found.pixels == 19u * (holes.size() + 1u) && rig.found.vectors == 19u * 2u, text);
+	std::snprintf(text, sizeof(text), "%u pixels and %u vectors in 18 pictures", rig.found.pixels, rig.found.vectors);
+	Check("and are counted", rig.found.pixels == 18u * (holes.size() + 1u + large) && rig.found.vectors == 18u * 2u, text);
 }
 
 // Bright, still, as games with HDR have it before the tone curve. Broken pixels in the first pictures, and what is left of them in the last one

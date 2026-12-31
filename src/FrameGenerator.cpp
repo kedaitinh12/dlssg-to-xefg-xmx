@@ -1,5 +1,4 @@
 #include "FrameGenerator.h"
-#include "Timing/CardSensors.h"
 #include "Timing/FeatureMeasure.h"
 #include "InterpolationTimePolicy.h"
 #include "FenceStatus.h"
@@ -2793,11 +2792,16 @@ bool FrameGenerator::CreateContext()
 
 void FrameGenerator::WatchMovedOff() noexcept
 {
-	const uint64_t now = GetTickCount64();
-	if (!device || now - movedOffAt < 2000u)
+	if (!device)
 		return;
-	movedOffAt = now;
-	const double mb = xefg_card::MovedOff(device->GetAdapterLuid());
+	memoryWatch.Start(device->GetAdapterLuid(), 0u, xefg_card::Sensors::Ask::Memory);
+	xefg_card::Reading r;
+	const uint64_t answers = memoryWatch.Latest(r);
+	if (answers == movedOffAnswers)
+		return;
+	movedOffAnswers = answers;
+	const double mb = r.inRamMB;
+	movedOffAnew = xefg_card::Spills(mb);
 	switch (movedOff.Add(mb))
 	{
 	case xefg_card::SpillWatch::Says::Off:
@@ -2861,7 +2865,7 @@ bool FrameGenerator::PollVramGuard(uint32_t requestedCount) noexcept
 
 	const uint64_t nowMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
 		std::chrono::steady_clock::now().time_since_epoch()).count());
-	switch (vramGuard.Update(memInfo.CurrentUsage, memInfo.Budget, requestedCount, nowMs))
+	switch (vramGuard.Update(memInfo.CurrentUsage, memInfo.Budget, requestedCount, nowMs, std::exchange(movedOffAnew, false)))
 	{
 	case VulkanPolicy::VramGuardState::Transition::Engaged:
 		DropParkedContext("vram_guard");

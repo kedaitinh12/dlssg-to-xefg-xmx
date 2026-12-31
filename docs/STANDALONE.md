@@ -79,6 +79,9 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   bit. On the processor (WARP, 1280 x 720) the two take 4 to 7 % less time than one after the other; no graphics card has measured it yet. The first
   frame is what everything waits for, and is there later when it is made with another one, so with 1, as it is at first, only the frames behind it are
   paired: from 5x on. 2 pairs all of them, from 3x on. 0 never does.
+- `FrayxelRails=1`, on by default and only in the ini, has Frayxel look a second time at railings, fences and stripes that go by: a search takes the next
+  rail for this one, and the lines break. Frayxel's author measured 9 % less error at such places, none in scenes without them, and 0.03 to 0.5 ms for a
+  picture at 1920 x 1080 on a T600 and on integrated graphics. Not in HDR.
 - `TargetFps` (in the menu: **How many**) shows frames at a rate of its own instead of a multiple of the game's: 1 is the display's rate, any
   other number is taken as it is, for example 144 from a game that runs between 50 and 70. The frames are made for exactly the moments they
   are shown at, so they stay even while the game's rate goes up and down. Up to five are made for a picture. Compared with a multiple it costs

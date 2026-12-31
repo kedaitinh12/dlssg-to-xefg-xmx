@@ -235,12 +235,19 @@ namespace
 			heap == D3D12_HEAP_TYPE_DEFAULT ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE };
 		ComPtr<ID3D12Resource> made;
 		device->CreateCommittedResource(&where, D3D12_HEAP_FLAG_NONE, &desc, heap == D3D12_HEAP_TYPE_READBACK ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COMMON, nullptr,
-			IID_PPV_ARGS(&made)); // all zero, the counts begin with that
+			IID_PPV_ARGS(&made));
 		return made;
 	}
 
 	uint32_t Tiles(uint64_t texels) { return static_cast<uint32_t>((texels + 7u) / 8u); }
 	uint32_t Groups(const Texture& t) { return (Tiles(t.desc.Width) + 31u) / 32u; }
+
+	D3D12_RESOURCE_BARRIER Change(ID3D12Resource* of, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
+	{
+		D3D12_RESOURCE_BARRIER b{};
+		b.Transition = { of, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to };
+		return b;
+	}
 
 	// What the first frame has decides what is kept of them all. nullptr where it can be
 	const char* Begin(Side& side, ID3D12GraphicsCommandList* list, const NGXParameter& params)
@@ -311,15 +318,18 @@ namespace
 		if (FAILED(t.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&t.pipeline))) || FAILED(t.device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&t.heap))))
 			return "the pass couldn't be made";
 		t.step = t.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+		// The counts begin with 0. A new buffer isn't always all zero: on WARP it had what was in that memory before
+		ComPtr<ID3D12GraphicsCommandList2> writes;
+		if (FAILED(list->QueryInterface(IID_PPV_ARGS(&writes))))
+			return "this Windows is too old for it";
+		D3D12_WRITEBUFFERIMMEDIATE_PARAMETER zeros[Frames]{};
+		for (uint32_t n = 0u; n < Frames; ++n)
+			zeros[n].Dest = t.words->GetGPUVirtualAddress() + n * each;
+		writes->WriteBufferImmediate(Frames, zeros, nullptr);
+		const D3D12_RESOURCE_BARRIER ready = Change(t.words.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		list->ResourceBarrier(1u, &ready);
 		Say("the next eight frames are being recorded");
 		return nullptr;
-	}
-
-	D3D12_RESOURCE_BARRIER Change(ID3D12Resource* of, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
-	{
-		D3D12_RESOURCE_BARRIER b{};
-		b.Transition = { of, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to };
-		return b;
 	}
 
 	// false where a texture isn't the first frame's kind any more

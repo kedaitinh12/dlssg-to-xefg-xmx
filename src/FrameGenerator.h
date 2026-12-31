@@ -12,6 +12,7 @@
 #include "ContextLifecycle.h"
 #include "DriverOptimize.h"
 #include "Timing/CardPolicy.h"
+#include "Timing/CardSensors.h"
 #include "Timing/GpuProfiler.h"
 #include "GameReadsDonePolicy.h"
 #include "InitTimingPolicy.h"
@@ -324,7 +325,9 @@ private:
 	VulkanPolicy::VramGuardState vramGuard;
 	uint32_t vramPollCounter = 0;
 	xefg_card::SpillWatch movedOff;
-	uint64_t movedOffAt = 0u; // GetTickCount64() of the last look
+	xefg_card::Sensors memoryWatch;
+	uint64_t movedOffAnswers = 0u; // of memoryWatch, that were looked at
+	bool movedOffAnew = false; // that look has found some, and the guard hasn't heard of it
 	uint32_t vramClampHoldFrames = 0;
 	uint32_t idleOffFrames = 0;
 

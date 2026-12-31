@@ -386,7 +386,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - `src/SceneCut.cpp`: the grid of cells, the share of them that changes in a cut and by how much are from a scene cut policy that is used with its author's
   permission.
 - `third_party/frayxel`: **Frayxel**'s shader (shiquc, 0.9.1, commit `5845ea0`, MIT, Copyright (c) 2026 shiquc), unchanged. `src/standalone/Frayxel.cpp`
-  runs it, in the order and with the sizes and constants of Frayxel's `native/dispatch_graph.h`.
+  runs it, in the order and with the sizes and constants of Frayxel's `native/dispatch_graph.h`. `line_flow.hlsl` there, railings and stripes that go by, is of
+  0.9.2 (after lrylnx's Film Line Flow, pull request 4), also unchanged, and is run as in its `native/gpu.cpp`. The test's railing is of its `tests/realtime.cpp`.
 - `third_party/scene_feed`: **MFG-Unlocker**'s scene feed 1.8.1, and the search for what moves by itself of 1.8.2 (commit `e9ac94c`, run by
   `src/standalone/Movers.h`; dashdogy, MIT, Copyright (c) 2026 Michael Robles), with changes from **MFG
   Unlock** 2.1.1 (commit `069406c`, MIT, Copyright (c) 2026 ImDreamt, `third_party/scene_feed/LICENSE-MFG-Unlock`). Which these are and what
@@ -425,10 +426,14 @@ Fork arithmetic modifications in W1c (only two locations):
   (GPL-3.0-or-later): how much of the wait stays, and how fast that is followed. No code of it is used. That a game which is held keeps an even beat is
   after **Tequila** 1.1.0 (`crates/larp-gpu/src/tickhold.rs`, GPL-3.0-or-later), also without code of it.
 - `src/standalone/shaders/SrClean.hlsl` and `front/UpscalerClean.cpp`, pixels that are no number before super resolution, are after **Tequila** 1.1.0
-  (`crates/larp-gpu/src/dlss/sanitize.rs`, GPL-3.0-or-later): that such a pixel takes the mean of what is around it, one, two or four pixels away, without the
-  brightest. So is what `check` in `tools/ReadRecording.py` looks for in a recording of ray reconstruction (`dlss.rs`, `rrhit.rs` there).
+  (`crates/larp-gpu/src/dlss/sanitize.rs`, GPL-3.0-or-later): that such a pixel takes the mean of what is around it, without the brightest. That an infinite
+  one takes the brightest instead, and that the way is up to 128 pixels, is after **Bloody** 1.0.8 (`crates/hustler-pc/shaders/finite.hlsli`,
+  https://git.gtahub.st/bloodyguy/bloody-native, GPL-3.0-or-later). So is what `check` in `tools/ReadRecording.py` looks for in a recording of ray reconstruction (`dlss.rs`, `rrhit.rs` there).
 - `src/host/HostFrameTime.h`, the frame time that Intel's swap chain is told without the game's hitches, follows the rule and the numbers of
   **Tequila** (`crates/larp-gpu/src/pacing.rs`, GPL-3.0). No code of it is used.
+- `src/LongFrames.h`, the few frames that took far longer than usual and whose work that was, is after `render/slow.rs` of **Bloody** 1.0.8 (GPL-3.0-or-later).
+  That Direct3D's memory usage still counts what Windows has moved off the card (`VramGuardState` in `src/vulkan/VulkanPolicy.h`) is what **LarpSandwich
+  Native**'s `render/residency.rs` found (GPL-3.0-or-later). No code of either is used.
 - `src/EvenSteps.h` and `src/StepWatch.cpp`, how evenly the picture moves through the generated frames, follow **Darner** (`render/steps.rs`, GPL-3.0):
   some rows of a pair now and then, and the share that each step has of what all of them change. No code of it is used.
 - The names that the anti-cheat check looks for are from **MFG-Unlocker** (`census_policy.h`, dashdogy, MIT). The start guard follows the

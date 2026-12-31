@@ -73,7 +73,6 @@ public:
 			if (const DXGI_FORMAT f = ViewFormat(made[i].Format); SUCCEEDED(hr) && CanBreak(f))
 				hr = MakeResource(device, TextureDesc(static_cast<uint32_t>(made[i].Width), made[i].Height, f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), D3D12_HEAP_TYPE_DEFAULT,
 					D3D12_HEAP_FLAG_NONE, kRead, clean[i]);
-		// Zeros at first, as every resource by itself is
 		if (SUCCEEDED(hr)) hr = MakeResource(device, BufferDesc(kCounts, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, count);
 		if (SUCCEEDED(hr)) hr = MakeResource(device, BufferDesc(kCounts * kRing, D3D12_RESOURCE_FLAG_NONE), D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, back);
 		if (SUCCEEDED(hr)) hr = back->Map(0, nullptr, reinterpret_cast<void**>(&counts));
@@ -96,7 +95,8 @@ public:
 		{
 			uint32_t now[2];
 			std::memcpy(now, counts + slot * kCounts, sizeof(now));
-			found = { now[0] - seen[0], now[1] - seen[1] };
+			if (turn > kRing) // a new buffer isn't always all zero, so the first one only says where the count began
+				found = { now[0] - seen[0], now[1] - seen[1] };
 			std::memcpy(seen, now, sizeof(seen));
 		}
 		auto* const list = static_cast<ID3D12GraphicsCommandList*>(u.commandList);

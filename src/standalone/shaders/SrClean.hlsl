@@ -2,7 +2,8 @@
 // Before super resolution (front/UpscalerClean.cpp): a number in the game's picture that is none (NaN, infinity) makes a black square of what an
 // upscaler makes, which its history keeps for some pictures. Such a pixel gets what is around it, and a motion vector like that is 0. Everything
 // else goes through as it is. That there are such pixels, and that the middle of the ones around is better than black, is what Tequila found
-// (crates/larp-gpu/src/dlss/sanitize.rs, GPL-3.0-or-later).
+// (crates/larp-gpu/src/dlss/sanitize.rs), and that infinite is something bright, over wide places too, Bloody (hustler-pc's shaders/finite.hlsli), both
+// GPL-3.0-or-later.
 Texture2D<float4> Theirs : register(t0);
 RWTexture2D<float4> Clean : register(u0);
 RWByteAddressBuffer Count : register(u1); // of all pictures so far: the pixels of the picture, those of the motion
@@ -15,9 +16,10 @@ cbuffer Constants : register(b0)
 
 bool4 Broken(float4 v) { return (asuint(v) & 0x7F800000u) == 0x7F800000u; }
 
-float3 Around(int2 at)
+// bright: it was more than the format holds, as the sun on a windscreen is. The brightest around it stands for that, else a sun has a hole
+float3 Around(int2 at, bool bright)
 {
-    [loop] for (int reach = 1; reach <= 4; reach *= 2)
+    [loop] for (int reach = 1; reach <= 128; reach += max(1, reach / 4)) // 21 rings at most, and no rim is stepped over
     {
         float3 sum = 0.0, top = 0.0;
         float light = -1.0, n = 0.0;
@@ -40,7 +42,7 @@ float3 Around(int2 at)
             n += 1.0;
         }
         if (n > 0.0)
-            return n > 1.0 ? sum / (n - 1.0) : top;
+            return bright || n < 2.0 ? top : sum / (n - 1.0);
     }
     return 0.0;
 }
@@ -61,7 +63,7 @@ void main(uint2 id : SV_DispatchThreadID)
         else
         {
             if (any(broken.rgb))
-                v.rgb = Around(id);
+                v.rgb = Around(id, any(asuint(v.rgb) == 0x7F800000u));
             if (broken.a)
                 v.a = 1.0;
         }

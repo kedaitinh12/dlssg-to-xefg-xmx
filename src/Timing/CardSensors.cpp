@@ -16,6 +16,7 @@ namespace xefg_card
 namespace
 {
 constexpr DWORD kEvery = 1000u; // milliseconds
+double MovedOff(const LUID& card, HANDLE process) noexcept;
 
 template <class F>
 F OfWindows(const char* name) noexcept
@@ -182,8 +183,8 @@ void NvmlIsGone() noexcept
 	const std::scoped_lock lock(gNvmlMutex);
 	gNvmlOver = true;
 }
-} // namespace
 
+// How much of the process' memory should be on the card and had to go into the main memory, in MB
 double MovedOff(const LUID& card, HANDLE process) noexcept
 {
 	D3DKMT_QUERYSTATISTICS q{};
@@ -199,6 +200,7 @@ double MovedOff(const LUID& card, HANDLE process) noexcept
 		demoted = d > UINT64_MAX - demoted ? UINT64_MAX : demoted + d;
 	return Megabytes(demoted);
 }
+} // namespace
 
 // ---- The thread ------------------------------------------------------------------------------------------------------------------------
 
@@ -210,6 +212,7 @@ struct Sensors::Shared
 	HANDLE wake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	LUID card{};
 	uint32_t process = 0u;
+	Ask what = Ask::All;
 	std::mutex mutex;
 	Reading last;
 	uint64_t answers = 0u;
@@ -230,6 +233,18 @@ struct Sensors::Shared
 		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 		const HANDLE game = s.process != 0u && s.process != GetCurrentProcessId() ? OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, s.process) : nullptr;
 		const bool may = game || s.process == 0u || s.process == GetCurrentProcessId();
+		if (s.what == Ask::Memory)
+			while (may && s.wake && !s.over.load(std::memory_order_acquire))
+			{
+				const double off = MovedOff(s.card, game);
+				{
+					const std::scoped_lock lock(s.mutex);
+					s.last.inRamMB = off;
+					++s.answers;
+				}
+				WaitForSingleObject(s.wake, 2u * kEvery);
+			}
+		else
 		{
 			Card card(s.card);
 			bool was = false;
@@ -261,7 +276,7 @@ struct Sensors::Shared
 	}
 };
 
-void Sensors::Start(const LUID& card, uint32_t process) noexcept
+void Sensors::Start(const LUID& card, uint32_t process, Ask what) noexcept
 {
 	if (shared && shared->process == process && std::memcmp(&shared->card, &card, sizeof(card)) == 0)
 		return;
@@ -271,6 +286,7 @@ void Sensors::Start(const LUID& card, uint32_t process) noexcept
 		return;
 	s->card = card;
 	s->process = process;
+	s->what = what;
 	const HANDLE thread = CreateThread(nullptr, 0u, &Shared::Run, s, 0u, nullptr);
 	if (!thread)
 	{

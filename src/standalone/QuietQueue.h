@@ -5,8 +5,10 @@
 // standalone shows its frames from a direct queue of its own in the game's process: an overlay that takes that one draws with the wrong queue, or never
 // starts. So this one queue says that it is one for compute when it's asked, and goes on being what it is.
 //
-// Off by default (HideQueue). In the test's Direct3D 9 game with FindInterface on Windows' software renderer the device is lost with it, 14 times in 15, and
-// never without: "Command lists must be closed before execution". Why isn't known yet.
+// Windows' own dlls are told the truth. Direct3D's debug layer asks as well and goes by the answer: with a queue for compute it took the lists to be wrong
+// ones, and the device was lost 26 times in 30. With the truth for them it wasn't in 33.
+//
+// Off by default (HideQueue): only for a game whose overlay doesn't start with the standalone.
 //
 // After DiscreetQueue of the mGPU-Optiscaler-Plugin (src/adapters/dxgi/discreet_queue.cpp, GPL-3.0).
 
@@ -15,8 +17,11 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include <intrin.h>
+
 #include <atomic>
 #include <cstddef>
+#include <cwchar>
 #include <utility>
 #include <vector>
 
@@ -62,8 +67,26 @@ private:
 	static D3D12_COMMAND_QUEUE_DESC* STDMETHODCALLTYPE Desc(ID3D12CommandQueue* self, D3D12_COMMAND_QUEUE_DESC* to)
 	{
 		Original().load(std::memory_order_acquire)(self, to);
-		to->Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+		if (!OfWindows(_ReturnAddress()))
+			to->Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
 		return to;
+	}
+	// Whether the code that asks is one of Windows' dlls
+	static bool OfWindows(const void* asks) noexcept
+	{
+		HMODULE module = nullptr;
+		wchar_t path[MAX_PATH]{}, windows[MAX_PATH]{};
+		if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(asks), &module) ||
+			GetModuleFileNameW(module, path, MAX_PATH) == 0u)
+			return false;
+		const UINT n = GetWindowsDirectoryW(windows, MAX_PATH);
+		if (n != 0u && n < MAX_PATH && _wcsnicmp(path, windows, n) == 0 && path[n] == L'\\')
+			return true;
+		const wchar_t* const slash = std::wcsrchr(path, L'\\');
+		for (const wchar_t* const own : { L"D3D12Core.dll", L"D3D12SDKLayers.dll", L"d3d10warp.dll" }) // a game can have its own
+			if (slash && _wcsicmp(slash + 1, own) == 0)
+				return true;
+		return false;
 	}
 	static bool IsCode(const void* at) noexcept
 	{
