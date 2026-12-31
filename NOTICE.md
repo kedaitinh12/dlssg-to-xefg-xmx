@@ -209,6 +209,8 @@ Fork arithmetic modifications in W1c (only two locations):
   **Valarck82/Delta-FG** (Build 28 to 32, GPL-3.0).
 - `IsSideFrame` in `src/MfgPort/NetworkPortPolicy.h` (`UNetSideHalf`: the frames of a pair away from its middle with the U-Net at half the size, in tensors of
   their own) is after `SideFrame` and `unetSideHalf` in its `NetworkPort.cpp` (GPL-3.0).
+- That the U-Net's inner layers can be those of an earlier frame (`DeepReuse`, `src/MfgPort/DeepReusePolicy.h`) is after `DeepReuse` in `src/NetworkPort.cpp` of **Valarck's dlssg-to-xefg** (GPL-3.0).
+  Which frame goes by which, when they have to run, and the code are this mod's.
 
 ### W1d D3D12 OpticalCompose and Build 63 Shader Optimizations (Delta-FG)
 - The scalar `total()` / `found[]` precomputed ch12/ch19 sums and 16-bit flow index optimizations in

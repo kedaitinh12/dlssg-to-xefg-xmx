@@ -98,10 +98,11 @@ std::vector<Texture> Textures(const Size& s, const uint32_t (&outW)[kUNetSteps],
 
 // ---- Written out: every layer from its meaning, on the same textures --------------------------------------------
 void Plain(Net& net, Texture& input, std::vector<Texture>& t, const uint32_t (&outW)[kUNetSteps], const uint32_t (&outH)[kUNetSteps],
-    uint32_t storeW, uint32_t storeH)
+    uint32_t storeW, uint32_t storeH, bool innerStay = false)
 {
     for (uint32_t i = 0; i < kUNetSteps; ++i)
     {
+        if (innerStay && i >= xefg_deep_reuse::kFirst && i <= xefg_deep_reuse::kLast) continue;
         const auto& d = kUNetDefs[i];
         const bool last = i + 1 == kUNetSteps;
         const int w = int(last ? storeW : outW[i]), h = int(last ? storeH : outH[i]);
@@ -302,6 +303,24 @@ void Picture(const EmuKernels& kernels, uint32_t sm, const Size& s, uint32_t see
         ran = ran && run(CheckStartLaunch(answer.Address())) && run(CheckLaunch(plan, tensors.Address(), layers.back().Handle(), answer.Address()));
         layers.back().At(x, y, 0)[2] ^= 0x100;
         Check(ran && a[0] == plan.storeW * plan.storeH && a[1] == 1 && a[2] == uint32_t(y << 16 | x), which + ": the check finds one byte");
+    }
+
+    // DeepReuse: the inner layers' output in memory of its own, and then another picture that goes by it
+    {
+        Block tensors(plan.bytes), deep(Aligned(uint64_t(plan.out[xefg_deep_reuse::kLast].padded) * plan.out[xefg_deep_reuse::kLast].rows * plan.out[xefg_deep_reuse::kLast].channels + kTail));
+        int launches = 0;
+        const auto counted = [&](const Launch& launch) { ++launches; return Launched(kernels, launch); };
+        Texture chain(s.outputW, s.outputH, 1);
+        ran = RunChain(plan, sm, at, tensors.Address(), weights.Address(), input.Handle(), input.Handle(), counted, {1, false}, deep.Address()) &&
+            Launched(kernels, OutLaunch(plan, tensors.Address(), chain.Handle()));
+        const int all = launches;
+        Check(ran && Different(chain, layers.back()) == 0, name + ": with the inner layers' output kept, byte for byte");
+        launches = 0;
+        Texture next = RandomInput(int(s.w), int(s.h), seed + 77);
+        Plain(net, next, plain, outW, outH, plan.storeW, plan.storeH, true);
+        ran = RunChain(plan, sm, at, tensors.Address(), weights.Address(), next.Handle(), next.Handle(), counted, {1, true}, deep.Address()) &&
+            Launched(kernels, OutLaunch(plan, tensors.Address(), chain.Handle()));
+        Check(ran && launches == all - 6 && Different(chain, plain.back()) == 0 && Different(chain, layers.back()) != 0, name + ": the next picture with it, in " + std::to_string(launches) + " launches instead of " + std::to_string(all));
     }
 
     // What a U-Net at a part of its size runs, at the whole size: the same picture, but nothing past it
@@ -552,12 +571,14 @@ struct Game
         textures = Textures(s, outW, outH);
     }
     // skipStep, twice: XeFG leaves a step out, or does one again. True: the picture is right
-    bool Execute(Chain<Card>& chain, Card& card, uintptr_t context, bool asked = true, int skipStep = -1, int stopAt = -1, int32_t scale = 0, bool side = false)
+    bool Execute(Chain<Card>& chain, Card& card, uintptr_t context, bool asked = true, int skipStep = -1, int stopAt = -1, int32_t scale = 0, bool side = false,
+        xefg_deep_reuse::Layers (*deep)(uint32_t, uint32_t) noexcept = nullptr)
     {
         for (auto& v : textures.back().data) v = 0xDEADBEEF;
         Pass pass;
         chain.Begin(pass, context, asked, scale);
         pass.side = side;
+        pass.deep = deep;
         for (size_t i = 0; i < nets.size(); ++i)
         {
             FlowNet& n = nets[i];
@@ -716,6 +737,13 @@ void Runtime(const EmuKernels& kernels)
             same = same && Different(first, a.textures.back()) == 0;
         }
         Check(same && card.alive == alive && !card.unordered, "side frames at 1/2 beside one at 3/4: each as when all of them are, in the same memory");
+        // The inner layers of an earlier picture, here the same one. A place's first time makes them, whatever was asked, and so does another size
+        const auto kept = +[](uint32_t, uint32_t) noexcept { return xefg_deep_reuse::Layers{2, true}; };
+        const auto step = [&](int32_t scale) { const uint32_t from = card.launches; a.Execute(chain, card, 1, true, -1, -1, scale, false, kept); return card.launches - from; };
+        uint32_t took[5] = {step(0), step(0), step(1), step(1), step(0)};
+        right = a.Execute(chain, card, 1, true, -1, -1, 0, false, kept);
+        Check(right && took[0] == 18 && took[1] == 12 && took[2] == 18 && took[3] == 12 && took[4] == 18 && card.alive == alive + 1 && !card.unordered,
+            "the inner layers of an earlier picture: 12 launches, and all of them where there is none");
         chain.Forget();
         Check(card.alive == 0, "its memory goes with the rest");
         Card other(kernels);

@@ -994,7 +994,7 @@ namespace
 
 	// Every setting of the mod's, by its key in the ini
 	static const char* const kAllKeys[] = {
-		"NetworkPath", "UNetScale", "UNetSideHalf", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
+		"NetworkPath", "UNetScale", "UNetSideHalf", "DeepReuse", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
 		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "CleanTrails", "PacingSpinlockSleep",
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
@@ -1062,9 +1062,11 @@ namespace
 		Plugin::options.composeWave32 = false;
 		Plugin::options.unetScale = 0;
 		Plugin::options.unetSideHalf = false;
+		Plugin::options.deepReuse = 0;
 		Plugin::options.model16UNet = false;
 		xefg_dp4a_port::SetUNetScale(0);
 		xefg_dp4a_port::SetUNetSideHalf(false);
+		xefg_dp4a_port::SetDeepReuse(1);
 		Plugin::options.fastNetworksD3d12 = true;
 		xefg_dp4a_port::ConfigureFastNetworks(true, {});
 		Plugin::options.cudaChain = false;
@@ -1145,6 +1147,7 @@ namespace
 		f("HalfInputs", o.halfInputs);
 		f("UNetScale", o.unetScale);
 		f("UNetSideHalf", o.unetSideHalf);
+		f("DeepReuse", o.deepReuse);
 		f("Model16UNet", o.model16UNet);
 		f("CudaChain", o.cudaChain);
 		f("SkipWaits", o.skipWaits);
@@ -1303,6 +1306,7 @@ namespace
 		ApplyNvDlss();
 		xefg_dp4a_port::SetUNetScale(Plugin::options.unetScale.load(std::memory_order_relaxed));
 		xefg_dp4a_port::SetUNetSideHalf(Plugin::options.unetSideHalf.load(std::memory_order_relaxed));
+		xefg_dp4a_port::SetDeepReuse(Plugin::options.deepReuse.load(std::memory_order_relaxed) + 1);
 		xefg_dp4a_port::ConfigureFastNetworks(Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed), {});
 		CurvedFrames::gCamera.store(CurvedFrames::Camera::Unknown, std::memory_order_relaxed);
 		CurvedFrames::gFrames.store(0u, std::memory_order_relaxed);
@@ -2100,6 +2104,27 @@ namespace
 						   "which are nearer to one of the game's frames, and at 3x the second one. The one in the middle keeps the size above.\n"
 						   "Less work than \"Whole\", and a better picture than 1/2 for all of them. Only for games that give a picture without their interface, too:\n"
 						   "in others its lines and letters are sharp in one frame and not in the next. Applies at once.");
+
+				static const char* const ReuseNames[] = { "For every picture", "For every 2nd", "For every 3rd", "For every 4th" };
+				int32_t reuse = std::clamp(Plugin::options.deepReuse.load(std::memory_order_relaxed), 0, 3);
+				if (api->Combo("The U-Net's inner layers (DX12)", &reuse, ReuseNames, 4, nullptr))
+				{
+					reuse = std::clamp(reuse, 0, 3);
+					Plugin::options.deepReuse = reuse;
+					xefg_dp4a_port::SetDeepReuse(reuse + 1);
+					api->SetInt(self, "DeepReuse", reuse);
+					NotifySettingChanged(NoticeKind::LiveSaved, "The U-Net's inner layers");
+				}
+				if (const auto deep = xefg_dp4a_port::GetDeepReuse(); reuse != 0)
+				{
+					api->SameLine();
+					api->Text(deep.taken + deep.made == 0u ? "off: as the size of the U-Net above, it can't run on this path" : std::format("on: left out in {} of {} frames", deep.taken, deep.taken + deep.made).c_str());
+				}
+				HelpFor("DeepReuse", "On the same paths as the two settings above. Five of the U-Net's twelve layers see the picture at a quarter of its width and less, and what they\n"
+						   "find there hardly changes from one of the game's pictures to the next. \"For every 2nd\" lets them run for every other picture: the frames of the one between\n"
+						   "go by what the frame of the same place found before. That is 15 % less arithmetic for the U-Net, 23 % with \"For every 4th\".\n"
+						   "They always run when the scene changes and when the camera begins or ends a turn. The frames differ a little from the usual ones; made-up\n"
+						   "scenes were about as good with \"For every 2nd\". Applies at once.");
 			}
 
 			// 4. Warp colors in composition (Vulkan)
@@ -4561,6 +4586,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	xefg_dp4a_port::SetUNetScale(Plugin::options.unetScale);
 	Plugin::options.unetSideHalf = getBoolSetting("UNetSideHalf", false);
 	xefg_dp4a_port::SetUNetSideHalf(Plugin::options.unetSideHalf);
+	Plugin::options.deepReuse = std::clamp(getIntSetting("DeepReuse", 0), 0, xefg_deep_reuse::kMostOf - 1);
+	xefg_dp4a_port::SetDeepReuse(Plugin::options.deepReuse + 1);
 	Plugin::options.fastNetworksD3d12 = getBoolSetting("FastNetworksD3D12", Plugin::options.fastNetworksD3d12);
 	Plugin::options.cudaChain = getBoolSetting("CudaChain", Plugin::options.cudaChain);
 	Plugin::options.sharpMotion = getBoolSetting("SharpMotion", Plugin::options.sharpMotion);

@@ -1446,6 +1446,7 @@ bool ChainBefore(ID3D12GraphicsCommandList* list, const Recording& r, const xefg
         xefg_dp4a_port::NextUNet();
         tChainPass.sizeScale = xefg_dp4a_port::WantedUNetScale();
         tChainPass.side = xefg_dp4a_port::IsSideUNet();
+        tChainPass.deep = &xefg_dp4a_port::TakeDeepLayers;
     }
     return WithChain(list, r, [&](const auto& resolve) {
         if (!gChain.Before(tChainPass, step, resolve)) return false;

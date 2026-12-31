@@ -52,6 +52,7 @@ struct Pass
     int32_t sizeScale = 0;             // xefg_network_port::ScaledUNetSize. May be set anew until a U-Net's first step is Before
     bool side = false;                 // with sizeScale: a side frame, which has tensors of its own (xefg_dp4a_port::SetUNetSideHalf)
     bool part = false;                 // this Execute's U-Net runs at it
+    xefg_deep_reuse::Layers (*deep)(uint32_t w, uint32_t h) noexcept = nullptr; // asked for each U-Net that is replaced, xefg_dp4a_port::TakeDeepLayers
     Step steps[kUNetSteps];
     uint64_t weights[kUNetSteps]{}, scale[kUNetSteps]{}, bias[kUNetSteps]{};
 };
@@ -195,6 +196,7 @@ public:
         {
             gpu_.Retire(std::move(c.tensors));
             RetireParts(c);
+            for (auto& deep : c.deep) gpu_.Retire(std::move(deep.tensor));
             gpu_.Retire(std::move(c.weights));
             c.answer.Retire(gpu_);
         }
@@ -285,6 +287,12 @@ private:
             int32_t scale = 0;
             typename Gpu::Buffer tensors;
         } parts[2];
+        // Of each place between two of the game's pictures, once DeepReuse was asked for
+        struct Deep
+        {
+            uint32_t w = 0, h = 0;
+            typename Gpu::Buffer tensor;
+        } deep[xefg_deep_reuse::kPlaces];
     };
 
     struct First                       // a flow net's first layer, in one of XeFG's contexts
@@ -450,6 +458,23 @@ private:
         return true;
     }
 
+    // Where the U-Net's inner layers go, or lie from an earlier picture. Without memory for it they run as ever
+    uint64_t DeepTensor(Context& c, const Plan& plan, xefg_deep_reuse::Layers& deep)
+    {
+        if (!deep.place) return 0;
+        auto& d = c.deep[deep.place - 1];
+        const Tensor& like = plan.out[xefg_deep_reuse::kLast];
+        if (!d.tensor || d.w != like.w || d.h != like.h)
+        {
+            gpu_.Retire(std::move(d.tensor));
+            d = {};
+            deep.taken = false; // there's nothing in a new one
+            if (!gpu_.Create(Aligned(uint64_t(like.padded) * like.rows * like.channels + kTail), false, d.tensor)) { deep = {}; return 0; }
+            d.w = like.w; d.h = like.h;
+        }
+        return gpu_.Address(d.tensor);
+    }
+
     // Tensors for the plan and, the first time, the weights
     bool Room(Context& c, const Plan& plan)
     {
@@ -521,13 +546,16 @@ private:
         }
         ++pass.next;
         if (pass.next < kUNetSteps) return true;
-        const Context& c = found->second;
+        Context& c = found->second;
         uint64_t skip = 0, output = 0;
         const Plan& plan = pass.part ? c.parts[pass.side].plan : c.plan;
         const uint64_t tensors = gpu_.Address(pass.part ? c.parts[pass.side].tensors : c.tensors);
+        xefg_deep_reuse::Layers deep = pass.deep ? pass.deep(plan.w, plan.h) : xefg_deep_reuse::Layers{};
+        const uint64_t deepTensor = DeepTensor(c, plan, deep);
         gpu_.Barrier();
         const bool ok = resolve(Bound::Skip, skip) && resolve(Bound::Output, output) &&
-            RunChain(plan, sm_, WeightsOf(sm_), tensors, gpu_.Address(c.weights), pass.input, skip, [this](const Launch& launch) { return Run(launch); }) &&
+            RunChain(plan, sm_, WeightsOf(sm_), tensors, gpu_.Address(c.weights), pass.input, skip, [this](const Launch& launch) { return Run(launch); },
+                deep, deepTensor) &&
             Run(OutLaunch(plan, tensors, output));
         const uint32_t sizes[4] = {c.plan.lastW, c.plan.lastH, plan.lastW, plan.lastH};
         pass = {};

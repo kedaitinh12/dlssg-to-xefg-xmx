@@ -2370,6 +2370,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             chainCb.log = &Log;
             chainCb.retireResource = &RetireUNetResource;
             chainCb.ranAt = &xefg_dp4a_port::ReportUNetSizes;
+            chainCb.takeDeepLayers = &xefg_dp4a_port::TakeDeepLayers;
             chainCb.setRootSig = &ForwardChain<&ListVtableOrig::setRootSig>;
             chainCb.setPso = &ForwardChain<&ListVtableOrig::bind>;
             chainCb.setRootTable = &ForwardChain<&ListVtableOrig::setRootTable>;

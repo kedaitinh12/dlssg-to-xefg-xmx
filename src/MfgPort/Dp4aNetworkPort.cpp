@@ -282,6 +282,7 @@ struct Recording
 	bool suspended = false; // gModel16Suspended as it began: it may change on another thread halfway
 	bool trial = false; // the part that was just recorded ran faster kernels that have yet to be compared
 	bool faster = false; // and whether it ran any at all
+	bool timed = false;  // and whether it and the usual ones are being timed against each other
 	std::shared_ptr<const VulkanDp4aPolicy::VulkanDotTables> allowed; // cfg.vulkanTables, where those are the port's own (AllowedTables)
 };
 
@@ -428,6 +429,7 @@ struct Port
 		Trial trial;
 		Speed speed;
 	} side;
+	Tensor deep[xefg_deep_reuse::kPlaces]; // layer 6's output of each place between two real frames, while the setting is on
 };
 
 struct Job
@@ -469,9 +471,14 @@ std::atomic<bool> gUNetSideHalf{ false };
 std::atomic<uint64_t> gUNetSideSizes{ 0 };      // as gUNetSizes
 struct PairFrames
 {
-	uint32_t first = 1u, count = 1u, unets = 0u; // BeginPairFrames, and how many U-Nets have begun since
+	xefg_deep_reuse::Frame first; // BeginPairFrames
+	uint32_t unets = 0u;          // that have begun since
 };
 thread_local PairFrames tPairFrames;
+std::atomic<int32_t> gDeepReuse{ 1 };
+std::atomic<uint64_t> gDeepTaken{ 0u }, gDeepMade{ 0u };
+std::mutex gDeepLock;
+xefg_deep_reuse::Places gDeepPlaces;
 std::atomic<bool> gModel16Suspended{ false };
 std::atomic<uint64_t> gUNetSizes{ 0u };       // of the last one: XeFG's and the one that ran, 16 bits each
 Queue& gQueue = *new Queue;
@@ -1917,6 +1924,7 @@ Result RecordFaster(Recording& r, uint32_t part, RecordFn record)
 			speed.trial.Took(time.tag, time.seconds * (speed.faster[((time.tag & 0xffffu) - 1u) % KernelTrial::kTurns] ? r.cfg.fasterTakes : 1.0));
 	}
 	const KernelTrial::Turn turn = speed.trial.Next();
+	r.timed = speed.trial.Is() == KernelTrial::State::Running;
 	SaySpeed(r, part, speed);
 	uint32_t place = KernelTimes::kNone;
 	if (turn.tag != 0u)
@@ -2041,8 +2049,12 @@ Result RecordPart(Recording& r, uint32_t part, RecordFn record)
 		Widen(r, part);
 	if (!gUNetSideHalf.load(std::memory_order_acquire))
 		RetireSideUNet();
+	if (gDeepReuse.load(std::memory_order_acquire) < 2)
+		for (Tensor& deep : gPort.deep)
+			if (deep.buffer)
+				gPort.retired.push_back(std::move(std::exchange(deep, {}).buffer));
 	const SideUNet side(part == xefg_dp4a_perf::kDotPortPartUNet && !r.cfg.vulkan && !IsLinAlg(r.cfg) && IsSideUNet());
-	r.trial = r.faster = false;
+	r.trial = r.faster = r.timed = false;
 	Result result = Result::Failed;
 	if ((r.fast || r.cfg.vulkanUsualTables) && MayRun(part, true))
 		result = RecordFaster(r, part, record);
@@ -2774,12 +2786,26 @@ Result RecordUNet(Recording& r)
 			return proof;
 	}
 
+	// The inner layers from an earlier frame, but not while kernels are compared or timed: those need the same work every time
+	xefg_deep_reuse::Layers deep;
+	if (!r.cfg.vulkan && !r.trial && !r.timed)
+		deep = TakeDeepLayers(W, H);
+	Tensor& inner = deep.place != 0u ? gPort.deep[deep.place - 1u] : t[xefg_deep_reuse::kLast];
+	const auto tensorOf = [&](uint32_t i) noexcept -> Tensor& { return i == xefg_deep_reuse::kLast ? inner : t[i]; };
+	if (const Tensor before = inner; deep.place != 0u)
+	{
+		const uint32_t last = xefg_deep_reuse::kLast;
+		if (!EnsureTensor(inner, widths[last], heights[last], kUNetDefs[last].cout, 4u))
+			return Result::Failed;
+		deep.taken = deep.taken && before.buffer == inner.buffer; // a new one has nothing in it
+	}
+
 	for (uint32_t i = 0; i < kUNetLayers; ++i)
 	{
 		const auto& d = kUNetDefs[i];
 		if (d.kind == UNetKind::Up && !isFusedLayer(i) && !EnsureTensor(part.ups[i], widths[i], heights[i], d.cin, 4u))
 			return Result::Failed;
-		if (i < kUNetLayers - 1u && !EnsureTensor(t[i], widths[i], heights[i], d.cout, 4u))
+		if (i < kUNetLayers - 1u && !EnsureTensor(tensorOf(i), widths[i], heights[i], d.cout, 4u))
 			return Result::Failed;
 	}
 	for (Tensor& reduced : part.reduced)
@@ -2838,7 +2864,9 @@ Result RecordUNet(Recording& r)
 	{
 		const auto& d = kUNetDefs[i];
 		const bool isFused = isFusedLayer(i);
-		const Tensor* in = i > 0u ? &t[i - 1u] : scaled ? &part.reduced[0] : nullptr;
+		if (deep.taken && i >= xefg_deep_reuse::kFirst && i <= xefg_deep_reuse::kLast)
+			continue;
+		const Tensor* in = i > 0u ? &tensorOf(i - 1u) : scaled ? &part.reduced[0] : nullptr;
 		const Tensor* skip = d.kind != UNetKind::Up ? nullptr : d.skip >= 0 ? &t[d.skip] : scaled ? &part.reduced[1] : nullptr;
 
 		if (d.kind == UNetKind::Up && !isFused)
@@ -2867,7 +2895,7 @@ Result RecordUNet(Recording& r)
 		const uint32_t tilesX = (convW + 15u) / 16u;
 		const uint32_t unitsX = linAlg ? (vertical ? tilesX : (tilesX + v.MT - 1u) / v.MT) : 0u;
 		const uint32_t unitsY = linAlg ? (pool ? outH : vertical ? (convH + v.MT - 1u) / v.MT : convH) : 0u;
-		const Tensor* out = i < kUNetLayers - 1u ? &t[i] : scaled ? &part.reduced[2] : nullptr;
+		const Tensor* out = i < kUNetLayers - 1u ? &tensorOf(i) : scaled ? &part.reduced[2] : nullptr;
 		const uint32_t kc[12] = { convW, convH, out ? out->padded : 0u, unitsX,
 			in ? in->rows : 0u, in ? in->padded : 0u,
 			outW, outH, out ? out->rows : 0u, unitsY,
@@ -3367,9 +3395,11 @@ void SetUNetSideHalf(bool on) noexcept
 		gUNetSideSizes.store(0u, std::memory_order_release);
 }
 
-void BeginPairFrames(uint32_t first, uint32_t count) noexcept
+void BeginPairFrames(const xefg_deep_reuse::Frame& first) noexcept
 {
-	tPairFrames = { first, count, 0u };
+	static std::atomic<uint64_t> pictures{ 0u };
+	tPairFrames = { first, 0u };
+	tPairFrames.first.picture = first.place == 1u ? pictures.fetch_add(1u, std::memory_order_relaxed) + 1u : pictures.load(std::memory_order_relaxed);
 }
 
 void NextUNet() noexcept
@@ -3381,7 +3411,36 @@ bool IsSideUNet() noexcept
 {
 	const PairFrames& pair = tPairFrames;
 	return gUNetSideHalf.load(std::memory_order_acquire) && !gUNetScaleSuspended.load(std::memory_order_acquire) && gUNetScale.load(std::memory_order_acquire) != 2 &&
-		pair.unets != 0u && xefg_network_port::IsSideFrame(pair.first + pair.unets - 1u, pair.count);
+		pair.unets != 0u && xefg_network_port::IsSideFrame(pair.first.place + pair.unets - 1u, pair.first.count);
+}
+
+void SetDeepReuse(int32_t every) noexcept
+{
+	every = std::clamp(every, 1, xefg_deep_reuse::kMostOf);
+	if (gDeepReuse.exchange(every, std::memory_order_acq_rel) == every)
+		return;
+	gDeepTaken.store(0u, std::memory_order_relaxed);
+	gDeepMade.store(0u, std::memory_order_relaxed);
+}
+
+xefg_deep_reuse::Layers TakeDeepLayers(uint32_t width, uint32_t height) noexcept
+{
+	const int32_t every = gUNetScaleSuspended.load(std::memory_order_acquire) ? 1 : gDeepReuse.load(std::memory_order_acquire);
+	if (every < 2 || tPairFrames.unets == 0u)
+		return {};
+	xefg_deep_reuse::Frame f = tPairFrames.first;
+	f.place += tPairFrames.unets - 1u;
+	if (f.place > xefg_deep_reuse::kPlaces || f.place > f.count)
+		return {};
+	std::scoped_lock guard(gDeepLock);
+	const bool taken = gDeepPlaces.Take(every, f, uint64_t{ width } << 32u | height);
+	(taken ? gDeepTaken : gDeepMade).fetch_add(1u, std::memory_order_relaxed);
+	return { f.place, taken };
+}
+
+DeepReuseCounts GetDeepReuse() noexcept
+{
+	return { gDeepTaken.load(std::memory_order_relaxed), gDeepMade.load(std::memory_order_relaxed) };
 }
 
 void ReportUNetSizes(uint32_t fullWidth, uint32_t fullHeight, uint32_t width, uint32_t height) noexcept

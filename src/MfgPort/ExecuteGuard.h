@@ -168,7 +168,19 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 {
 	if (params)
 		CurvedFrames::Begin(params->prev.viewMatrix, params->next.viewMatrix, params->next.projectionMatrix, params->next.resetHistory != 0u);
-	xefg_dp4a_port::BeginPairFrames(ctx.pairFirst, ctx.pairFrames);
+	{
+		xefg_deep_reuse::Frame first;
+		first.place = ctx.pairFirst;
+		first.count = ctx.pairFrames;
+		first.of = reinterpret_cast<uintptr_t>(context);
+		if (params)
+		{
+			const CurvedFrames::Turn turn = CurvedFrames::TurnOf(params->prev.viewMatrix, params->next.viewMatrix);
+			first.turn = turn.known ? static_cast<float>(std::sqrt(turn.right * turn.right + turn.down * turn.down + turn.ahead * turn.ahead)) : 0.0f;
+			first.cut = params->next.resetHistory != 0u;
+		}
+		xefg_dp4a_port::BeginPairFrames(first);
+	}
 	if (ctx.opticalD3d12)
 		xefg_optical_d3d12::SetCleanerUiPictures(ctx.cleanerUiPictures[0], ctx.cleanerUiPictures[1], ctx.cleanerUiShown[0], ctx.cleanerUiShown[1],
 			ctx.cleanerUiPicturesByAlpha);

@@ -112,6 +112,7 @@ inline constexpr Setting kSettings[] = {
 	{ "HalfInputs", "XEFG_HALF_INPUTS", 0, 0, 1, 0, Counts::AtOnce, "Performance: about 10 % faster where the game draws at the output's size" },
 	{ "UNetScale", nullptr, 0, 0, 1, 0, Counts::AtOnce, kUnmeasuredGain },
 	{ "UNetSideHalf", nullptr, 0, 0, 0, 0, Counts::AtOnce, kUnmeasuredGain },
+	{ "DeepReuse", nullptr, 0, 0, 0, 0, Counts::AtOnce, kUnmeasuredGain },
 	// The smaller U-Net of model 16 needs this one or Model16UNet
 	{ "CudaChain", "XEFG_CUDA_CHAIN", 0, 0, 1, 0, Counts::AtOnce, kUnmeasuredGain },
 	// A better picture
