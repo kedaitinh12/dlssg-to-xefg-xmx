@@ -1,0 +1,56 @@
+name: Trial, the wait before a frame is turned
+on:
+  push:
+    branches: [trial/duet-wait]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: trial-duet-wait
+  cancel-in-progress: true
+jobs:
+  wait:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: standalone-programs-261
+          run-id: 52890812940
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: standalone-logs-261-*
+          path: old
+          run-id: 52890812940
+          github-token: ${{ github.token }}
+      - name: Measure
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip -MaximumRetryCount 12 -RetryIntervalSec 15
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          foreach ($arch in "x64", "win32") { Copy-Item "$dir\build\native\bin\$arch\d3d10warp.dll" -Destination (New-Item -ItemType Directory -Force "tests\standalone\bin\warp\$arch").FullName }
+          Write-Host "=== graphics cards of this machine"
+          Get-CimInstance Win32_VideoController | ForEach-Object { Write-Host "  $($_.Name), $($_.AdapterRAM) bytes" }
+          Write-Host "  $env:NUMBER_OF_PROCESSORS processors"
+          Write-Host "=== the runs of Standalone 261"
+          Get-ChildItem old -Recurse -Filter *.log | Select-String "turns a frame" | ForEach-Object { Write-Host "  $($_.Path.Split('\')[-2]): $($_.Line)" }
+          $bin = "tests\standalone\bin"
+          Copy-Item bin\Release\XeMFG-Standalone64.asi, bin\Release\XeMFG-Standalone32.asi, bin\Release\XeMFG-Host.exe, src\standalone\XeMFG-Standalone.ini $bin
+          (Get-Content $bin\XeMFG-Standalone.ini) -replace '^LimitToDisplay=1', 'LimitToDisplay=0' | Set-Content $bin\XeMFG-Standalone.ini
+          # WARP draws on the processor, so other work for it stands in for a game that fills the graphics card
+          foreach ($run in "alone", "beside other work", "beside other work", "alone") {
+            Remove-Item $bin\XeMFG-Standalone.starting -ErrorAction SilentlyContinue
+            $others = @()
+            if ($run -ne "alone") { $others = 1..2 | ForEach-Object { Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'while ($true) { [math]::Sqrt(2) | Out-Null }' -PassThru -WindowStyle Hidden } }
+            Write-Host "=== $run"
+            & "$bin\standalone_test64.exe" d3d11look 45 | Select-String "turned to where|the mouse in a picture|display shows" | ForEach-Object { Write-Host "  $_" }
+            $others | Stop-Process -Force -ErrorAction SilentlyContinue
+            $said = Get-ChildItem $bin -Filter *.log | Select-String "turns a frame"
+            if ($said) { $said | ForEach-Object { Write-Host "  $($_.Line)" } } else { Write-Host "  no measurement in the log" }
+          }
+          exit 0
