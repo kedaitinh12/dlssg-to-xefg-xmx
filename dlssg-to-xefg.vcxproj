@@ -121,6 +121,7 @@
     <ClCompile Include="src\xmx\XmxPasses.cpp" />
     <ClCompile Include="src\Hdr16.cpp" />
     <ClCompile Include="src\LensInputs.cpp" />
+    <ClCompile Include="src\recording\Recording.cpp" />
     <ClCompile Include="src\Timing\FeatureMeasure.cpp" />
     <ClCompile Include="src\Timing\GpuProfiler.cpp" />
     <ClCompile Include="src\VulkanPrograms.cpp" />
@@ -209,6 +210,7 @@
     <ClInclude Include="src\FineFlow.h" />
     <ClInclude Include="src\Hdr16.h" />
     <ClInclude Include="src\LensInputs.h" />
+    <ClInclude Include="src\recording\Recording.h" />
     <ClInclude Include="src\FgResetPolicy.h" />
     <ClInclude Include="src\AmdFlipMeterReg.h" />
     <ClInclude Include="src\AmdLinAlgUnlock.h" />
@@ -352,6 +354,7 @@
     <FxCompile Include="src\warp\shaders\HostWarpHold.hlsl" />
     <FxCompile Include="src\warp\shaders\HostWarpNear.hlsl" />
     <FxCompile Include="src\warp\shaders\HostWarpOrbit.hlsl" />
+    <FxCompile Include="src\recording\FrameRecordPack.hlsl" />
   </ItemGroup>
   <ItemGroup>
     <None Include="src\MfgPort\Cuda\xefg_cuda_chain.cu" />
