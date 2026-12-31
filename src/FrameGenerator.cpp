@@ -7229,6 +7229,13 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				if (abProfiler.IsActive())
 					abProfiler.EndStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::GeneratedCopy);
 			}
+
+			// How far the picture went in each of the steps, for the log. What the WMMA bridge makes is only there after the list
+			if (frameIndex == 1u)
+				stepWatch.Next();
+			if (const Frame &older = context->frames[context->PrevIndex()], &newer = context->frames[context->current];
+				stepWatch.Wants() && context->pairValid && older.valid && newer.valid && currentExecRoute != ActiveExecRoute::VulkanWmma)
+				stepWatch.Frame(device.Get(), cmdList, frameIndex, effectiveCount, output, older.backbuffer.Get(), newer.backbuffer.Get());
 		}
 		else
 		{

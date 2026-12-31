@@ -95,6 +95,7 @@
     <ClCompile Include="src\CleanTrails.cpp" />
     <ClCompile Include="src\HudPanels.cpp" />
     <ClCompile Include="src\SceneCut.cpp" />
+    <ClCompile Include="src\StepWatch.cpp" />
     <ClCompile Include="src\HudlessMatch.cpp" />
     <ClCompile Include="src\Log.cpp" />
     <ClCompile Include="src\MfgKernels.cpp" />
@@ -181,6 +182,8 @@
     <ClInclude Include="src\CleanTrailsPolicy.h" />
     <ClInclude Include="src\HudPanels.h" />
     <ClInclude Include="src\SceneCut.h" />
+    <ClInclude Include="src\EvenSteps.h" />
+    <ClInclude Include="src\StepWatch.h" />
     <ClInclude Include="src\HudByAlphaPolicy.h" />
     <ClInclude Include="src\HudlessMatch.h" />
     <ClInclude Include="src\rr\KpuFilter.h" />
