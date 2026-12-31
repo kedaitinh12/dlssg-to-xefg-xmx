@@ -11,6 +11,7 @@
 #include "FineFlow.h"
 #include "ContextLifecycle.h"
 #include "DriverOptimize.h"
+#include "Timing/CardPolicy.h"
 #include "Timing/GpuProfiler.h"
 #include "GameReadsDonePolicy.h"
 #include "InitTimingPolicy.h"
@@ -273,6 +274,7 @@ private:
 		const D3D12_RESOURCE_DESC& mvDesc, bool wantShared, Frame& frame);
 	bool CreateContext();
 	bool PollVramGuard(uint32_t requestedCount) noexcept;
+	void WatchMovedOff() noexcept; // the game's memory, for the log
 	bool CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params,
 		ID3D12GraphicsCommandList* captureList = nullptr,
 		ID3D12Resource* batchedOutputReal = nullptr,
@@ -321,6 +323,8 @@ private:
 	bool vramAdapterChecked = false;
 	VulkanPolicy::VramGuardState vramGuard;
 	uint32_t vramPollCounter = 0;
+	xefg_card::SpillWatch movedOff;
+	uint64_t movedOffAt = 0u; // GetTickCount64() of the last look
 	uint32_t vramClampHoldFrames = 0;
 	uint32_t idleOffFrames = 0;
 

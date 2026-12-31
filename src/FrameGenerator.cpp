@@ -1,4 +1,5 @@
 #include "FrameGenerator.h"
+#include "Timing/CardSensors.h"
 #include "Timing/FeatureMeasure.h"
 #include "InterpolationTimePolicy.h"
 #include "FenceStatus.h"
@@ -2788,6 +2789,26 @@ bool FrameGenerator::CreateContext()
 	currentExecRouteReason = "";
 	Log::ReinstallCrashFilter();
 	return true;
+}
+
+void FrameGenerator::WatchMovedOff() noexcept
+{
+	const uint64_t now = GetTickCount64();
+	if (!device || now - movedOffAt < 2000u)
+		return;
+	movedOffAt = now;
+	const double mb = xefg_card::MovedOff(device->GetAdapterLuid());
+	switch (movedOff.Add(mb))
+	{
+	case xefg_card::SpillWatch::Says::Off:
+		Log::Warn("Windows has moved {:.0f} MB of the game's memory from the graphics card to the main memory: a known cause of stutter. Lower textures or fewer generated frames leave more room", mb);
+		break;
+	case xefg_card::SpillWatch::Says::Back:
+		Log::Info("The game's memory is on the graphics card again");
+		break;
+	default:
+		break;
+	}
 }
 
 bool FrameGenerator::PollVramGuard(uint32_t requestedCount) noexcept
@@ -6599,6 +6620,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	{
 		HangWatchdog::Beat("DX12::CaptureRealFrame", true);
 		vramGuarded = PollVramGuard(requestedCount);
+		WatchMovedOff();
 		if (abProfiler.IsActive())
 			abProfiler.BeginStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::Capture);
 		bool batchedOutputRealDone = false;

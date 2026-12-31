@@ -11,6 +11,9 @@
 
 namespace xefg_card
 {
+// How much of this process' memory should be on the card and had to go into the main memory, in MB. Asks Windows once, on this thread
+double MovedOff(const LUID& card, HANDLE process = nullptr) noexcept;
+
 class Sensors
 {
 public:

@@ -75,19 +75,7 @@ public:
 			r.gameMB = Megabytes(m.CurrentUsage);
 			r.gameMayMB = Megabytes(m.Budget);
 		}
-		D3DKMT_QUERYSTATISTICS q{};
-		q.Type = D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT_GROUP;
-		q.AdapterLuid = luid;
-		q.hProcess = game ? game : GetCurrentProcess();
-		q.QueryProcessSegmentGroup = D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL;
-		static const auto statistics = OfWindows<LONG(APIENTRY*)(const D3DKMT_QUERYSTATISTICS*)>("D3DKMTQueryStatistics");
-		if (statistics && statistics(&q) >= 0)
-		{
-			uint64_t demoted = 0u;
-			for (const UINT64 d : q.QueryResult.ProcessSegmentGroupInformation.Demoted)
-				demoted = d > UINT64_MAX - demoted ? UINT64_MAX : demoted + d;
-			r.inRamMB = Megabytes(demoted);
-		}
+		r.inRamMB = MovedOff(luid, game);
 		return true;
 	}
 	D3DKMT_ADAPTERADDRESS bus{};
@@ -195,6 +183,22 @@ void NvmlIsGone() noexcept
 	gNvmlOver = true;
 }
 } // namespace
+
+double MovedOff(const LUID& card, HANDLE process) noexcept
+{
+	D3DKMT_QUERYSTATISTICS q{};
+	q.Type = D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT_GROUP;
+	q.AdapterLuid = card;
+	q.hProcess = process ? process : GetCurrentProcess();
+	q.QueryProcessSegmentGroup = D3DKMT_MEMORY_SEGMENT_GROUP_LOCAL;
+	static const auto statistics = OfWindows<LONG(APIENTRY*)(const D3DKMT_QUERYSTATISTICS*)>("D3DKMTQueryStatistics");
+	if (!statistics || statistics(&q) < 0)
+		return kUnknown;
+	uint64_t demoted = 0u;
+	for (const UINT64 d : q.QueryResult.ProcessSegmentGroupInformation.Demoted)
+		demoted = d > UINT64_MAX - demoted ? UINT64_MAX : demoted + d;
+	return Megabytes(demoted);
+}
 
 // ---- The thread ------------------------------------------------------------------------------------------------------------------------
 
