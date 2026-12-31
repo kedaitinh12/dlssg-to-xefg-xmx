@@ -12543,6 +12543,27 @@ int main()
 				nv.waveLaneCountMax = 0u;
 				CHECK(ResolveDeltaWarpD3d12AllGate(nv).enabled && std::string_view(ResolveDeltaWarpD3d12AllGate(nv).reason) == "ok");
 			}
+			// Model 16 with 10 bits goes by RewrittenWarpD3D12 too, on the XMX Port path as well, and still by everything that the card has to have
+			for (const DeltaWarpVariantInfo& v : kDeltaWarpVariants)
+				CHECK(DeltaWarpGivesTheSameImage(v) == (v.program == 7472u || v.program == 7445u));
+			CHECK(DeltaWarpD3d12Asked(true, nullptr) && !DeltaWarpD3d12Asked(false, nullptr) && !DeltaWarpD3d12Asked(true, "0") && DeltaWarpD3d12Asked(false, "1"));
+			for (const uint32_t vendor : { kDeltaWarpVendorAmd, kDeltaWarpVendorNvidia })
+			{
+				auto same = base;
+				same.vendorId = vendor;
+				same.iniEnabled = false;
+				same.sameImage = true;
+				CHECK(!ResolveDeltaWarpD3d12AllGate(same).enabled);
+				same.firstAsked = true;
+				CHECK(ResolveDeltaWarpD3d12AllGate(same).enabled);
+				{ auto in = same; in.sameImage = false; CHECK(std::string_view(ResolveDeltaWarpD3d12AllGate(in).reason) == "off_in_menu"); }
+				{ auto in = same; in.envOverride = "0"; CHECK(ResolveDeltaWarpD3d12AllGate(in).enabled); } // XEFG_DELTA_WARP_ALL=0 is about the others
+				{ auto in = same; in.isXmxPort = true; CHECK(ResolveDeltaWarpD3d12AllGate(in).enabled); }
+				{ auto in = same; in.isXvkDevice = true; CHECK(std::string_view(ResolveDeltaWarpD3d12AllGate(in).reason) == "vulkan_route"); }
+				{ auto in = same; in.crashLatched = true; CHECK(std::string_view(ResolveDeltaWarpD3d12AllGate(in).reason) == "latched"); }
+				{ auto in = same; in.programLoaded = false; CHECK(std::string_view(ResolveDeltaWarpD3d12AllGate(in).reason) == "no_program"); }
+				{ auto in = same; in.vendorId = 0x8086u; CHECK(std::string_view(ResolveDeltaWarpD3d12AllGate(in).reason) == "unsupported_vendor"); }
+			}
 		}
 
 		// ValidateDeltaWarpDxilContainer M18 vs M16 RTS0 discrimination

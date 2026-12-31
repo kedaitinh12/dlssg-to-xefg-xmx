@@ -41,7 +41,7 @@ struct State
 State& gState = *new State; // the game may still draw while the process ends
 std::atomic<bool> gWants{ false };
 
-void Say(uint32_t program)
+void Say(uint32_t program, const char* route)
 {
 	const Trial& trial = gState.trial;
 	const Trial::State is = trial.Is();
@@ -50,10 +50,10 @@ void Say(uint32_t program)
 	gState.said = true;
 	char text[192]{};
 	if (is == Trial::State::NoTimes)
-		std::snprintf(text, sizeof(text), "\"program\":%u,\"runs\":\"rewritten\",\"reason\":\"no_times\"", program);
+		std::snprintf(text, sizeof(text), "\"program\":%u,\"runs\":\"rewritten\",\"reason\":\"no_times\",\"route\":\"%s\"", program, route);
 	else
-		std::snprintf(text, sizeof(text), "\"program\":%u,\"runs\":\"%s\",\"less_time_percent\":%.1f,\"give_or_take\":%.1f,\"compared\":%u", program,
-			is == Trial::State::Ordinary ? "xefg" : "rewritten", 100.0 * trial.Gain(), 100.0 * trial.Spread(), trial.Compared());
+		std::snprintf(text, sizeof(text), "\"program\":%u,\"runs\":\"%s\",\"less_time_percent\":%.1f,\"give_or_take\":%.1f,\"compared\":%u,\"route\":\"%s\"", program,
+			is == Trial::State::Ordinary ? "xefg" : "rewritten", 100.0 * trial.Gain(), 100.0 * trial.Spread(), trial.Compared(), route);
 	xefg_cuda::Report("delta_warp_timed", text);
 }
 } // namespace
@@ -84,7 +84,8 @@ bool Wants() noexcept
 	return gWants.load(std::memory_order_acquire);
 }
 
-bool Dispatch(ID3D12GraphicsCommandList* list, BindFn bind, DispatchFn dispatch, ID3D12PipelineState* bound, UINT x, UINT y, UINT z, bool mayTime) noexcept
+bool Dispatch(ID3D12GraphicsCommandList* list, BindFn bind, DispatchFn dispatch, ID3D12PipelineState* bound, UINT x, UINT y, UINT z, bool mayTime,
+	const char* route) noexcept
 {
 	if (!bound || !list || !bind || !dispatch)
 		return false;
@@ -125,7 +126,7 @@ bool Dispatch(ID3D12GraphicsCommandList* list, BindFn bind, DispatchFn dispatch,
 					gState.trial.Took(time.tag, time.seconds * (gState.rewritten[((time.tag & 0xffffu) - 1u) % Trial::kTurns] ? takes : 1.0));
 			}
 			turn = gState.trial.Next();
-			Say(program);
+			Say(program, route);
 			if (turn.tag != 0u)
 			{
 				gState.rewritten[((turn.tag & 0xffffu) - 1u) % Trial::kTurns] = turn.fast;
@@ -160,6 +161,12 @@ void Release() noexcept
 		gState.trial = {};
 		gState.of = 0u;
 	}
+}
+
+bool Seen() noexcept
+{
+	std::scoped_lock lock(gState.mutex);
+	return gState.of != 0u;
 }
 
 std::string Says() noexcept
