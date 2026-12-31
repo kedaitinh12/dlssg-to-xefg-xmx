@@ -192,7 +192,11 @@ uint4 Texel(int2 at)
 #ifndef HALVES
 #define HALVES 0
 #endif
-#if HALVES
+#if HALVES == 2
+groupshared uint Stage0[CB * SH * SW], Stage1[CB * SH * SW], Stage2[CB * SH * SW], Stage3[CB * SH * SW];
+uint4 Staged(uint at) { return uint4(Stage0[at], Stage1[at], Stage2[at], Stage3[at]); }
+void Put(uint at, uint4 v) { Stage0[at] = v.x; Stage1[at] = v.y; Stage2[at] = v.z; Stage3[at] = v.w; }
+#elif HALVES
 groupshared uint2 StageA[CB * SH * SW], StageB[CB * SH * SW];
 uint4 Staged(uint at) { return uint4(StageA[at], StageB[at]); }
 void Put(uint at, uint4 v) { StageA[at] = v.xy; StageB[at] = v.zw; }

@@ -146,9 +146,28 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 
 	const uint tap0 = (part / BSPLIT) * (TAPS / KSPLIT), tap1 = tap0 + TAPS / KSPLIT;
 	LOAD_X(A, TAP_OFFSET(tap0), 0) PIN_X(A)
+#ifndef LOOPS
+#define LOOPS 0
+#endif
+#if LOOPS
+	[loop] for (uint tap = tap0; tap < tap1 + keep; tap++) // how often isn't known when it's compiled, so it stays a loop
+#else
 	[loop] for (uint tap = tap0; tap < tap1; tap++)
+#endif
 	{
 		const uint tapOff = TAP_OFFSET(tap), nextOff = TAP_OFFSET(min(tap + 1, tap1 - 1));
+#if LOOPS > 1
+		[loop] for (uint i = 0; i < BATCHES + keep; i++)
+		{
+			const bool more = i + 1 < BATCHES;
+			const uint off = select(more, tapOff, nextOff), n = select(more, i + 1, 0u);
+			LOAD_X(B, off, n)
+			DOTS(A, tap, i)
+			PIN_X(B)
+			xA = xB;
+		}
+	}
+#else
 		[unroll] for (uint i = 0; i < BATCHES; i++)
 			if (i % 2 == 0)
 			{
@@ -166,6 +185,7 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 		xA = xB;
 #endif
 	}
+#endif
 
 #if PARTS > 1
 	if (part > 0)

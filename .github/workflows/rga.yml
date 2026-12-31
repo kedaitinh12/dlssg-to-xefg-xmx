@@ -26,8 +26,21 @@ jobs:
           Expand-Archive rga.zip rga
           $exe = (Get-ChildItem rga -Recurse -Filter rga.exe | Select-Object -First 1).FullName
           "RGA=$exe" >> $env:GITHUB_ENV
+          # The newest one's driver doesn't know the RX 6000 any more
+          $all = Invoke-RestMethod -Uri "https://api.github.com/repos/GPUOpen-Tools/radeon_gpu_analyzer/releases?per_page=60" -Headers @{ "User-Agent" = "x"; Authorization = "Bearer ${{ github.token }}" }
+          foreach ($r in $all) {
+            $a = $r.assets | Where-Object { $_.name -match '(?i)win.*\.zip$' } | Select-Object -First 1
+            if (-not $a -or $r.tag_name -eq $rel.tag_name) { continue }
+            Remove-Item old, old.zip -Recurse -ErrorAction SilentlyContinue
+            Invoke-WebRequest $a.browser_download_url -OutFile old.zip
+            Expand-Archive old.zip old
+            $e = (Get-ChildItem old -Recurse -Filter rga.exe | Select-Object -First 1).FullName
+            $l = (& $e -s dx12 -l --offline 2>&1 | Out-String)
+            Write-Host "$($r.tag_name): gfx1030 $($l -match 'gfx1030')"
+            if ($l -match 'gfx1030') { "RGA_OLD=$e" >> $env:GITHUB_ENV; break }
+          }
       - name: ISA
         shell: pwsh
         env:
           DXC110: ${{ steps.dxc110.outputs.exe }}
-        run: python trial/rga.py $env:RGA $env:DXC110
+        run: python trial/rga.py $env:RGA $env:DXC110 $env:RGA_OLD
