@@ -436,6 +436,10 @@ Fork arithmetic modifications in W1c (only two locations):
   some rows of a pair now and then, and the share that each step has of what all of them change. No code of it is used.
 - The names that the anti-cheat check looks for are from **MFG-Unlocker** (`census_policy.h`, dashdogy, MIT). The start guard follows the
   idea of **MFG Unlock**'s `start_guard.hpp` (ImDreamt, MIT).
+- `check` in `tools/ReadRecording.py`, whether a game's motion vectors and depth fit its pictures, is after `nr_input_check.hpp` of **DLSSNR-RDNA3** (MIT,
+  Copyright (c) 2026 mochizuki0323): the ways in which vectors are usually wrong, and how the end of the depth that is far is found.
+- That every command list can have a vtable of its own, and that one can come back without the hooks (`src/VtableHooks.h`), is from
+  `terceros/parches/0005-una-clase-por-lista.patch` of the **mGPU-Optiscaler-Plugin** (GPL-3.0).
 - `src/ssgi/`, the light and shade between what is on the screen, is this mod's own code after two papers: Olivier Therrien, Yannick Levesque and
   Guillaume Gilet, "Screen Space Indirect Lighting with Visibility Bitmask" (2023), and Jorge Jimenez, Xian-Chun Wu, Angelo Pesce and Adrian Jarabo,
   "Practical Realtime Strategies for Accurate Indirect Occlusion" (2016). Its noise is "interleaved gradient noise" from Jimenez's "Next Generation Post

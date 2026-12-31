@@ -39,3 +39,26 @@ jobs:
       - name: Run
         shell: cmd
         run: t\xmx.exe
+      # Direct3D 12 gives each command list a vtable of its own from 1.619 on. The passes run once more with it, each frame in another one of 24 lists
+      - name: The hooks, with Direct3D 12 1.621 and with Windows' own
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "agility-1.621.0.zip"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "560fb6b1904812529fb505a71840674ec1f34bbe48fba47729170370cdaf0141") { throw "Unexpected Agility SDK package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "agility-1.621.0"
+          Expand-Archive $zip $dir -Force
+          New-Item -ItemType Directory -Force t\hooks\D3D12 | Out-Null
+          Copy-Item "$dir\build\native\bin\x64\D3D12Core.dll" t\hooks\D3D12
+          Copy-Item t\d3d10warp.dll t\hooks
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $common = "cl /nologo /std:c++20 /O2 /W3 /EHsc /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE /I src /Fo:t\hooks\"
+          cmd /c "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && $common /DAGILITY=621 tests\xmx\vtable_hooks_test.cpp /Fe:t\hooks\new.exe && $common tests\xmx\vtable_hooks_test.cpp /Fe:t\hooks\own.exe && $common /DAGILITY=621 tests\xmx\xmx_passes_test.cpp src\xmx\XmxPasses.cpp /Fe:t\hooks\passes.exe /link d3d12.lib dxgi.lib d3dcompiler.lib user32.lib"
+          if ($LASTEXITCODE -ne 0) { throw "The test doesn't build" }
+          $failed = @()
+          foreach ($program in "own", "new", "passes") {
+            Write-Host "== $program"
+            & "t\hooks\$program.exe"
+            if ($LASTEXITCODE -ne 0) { $failed += $program }
+          }
+          if ($failed) { throw "Failed: $($failed -join ', ')" }
