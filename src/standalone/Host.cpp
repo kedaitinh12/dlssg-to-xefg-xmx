@@ -156,6 +156,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.notices = number(L"Notices", s.notices) != 0;
 	s.limitToDisplay = number(L"LimitToDisplay", s.limitToDisplay) != 0;
 	s.copyAhead = number(L"CopyAhead", s.copyAhead) != 0;
+	s.paceByGame = number(L"PaceByGame", s.paceByGame) != 0;
 	s.evenPictures = number(L"EvenPictures", s.evenPictures) != 0;
 	s.easeOff = number(L"EaseOff", s.easeOff) != 0;
 	s.limitAtStart = number(L"LimitAtStart", s.limitAtStart) != 0;
@@ -215,7 +216,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 	};
 	return number(L"Measurements", s.measure) && number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) && number(L"LeastFps", static_cast<int>(s.leastFps)) &&
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
-		number(L"EvenPictures", s.evenPictures) && number(L"EaseOff", s.easeOff) && number(L"LimitAtStart", s.limitAtStart) && number(L"CopyAhead", s.copyAhead) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) && number(L"FrayxelPairs", static_cast<int>(s.frayxelPairs)) &&
+		number(L"EvenPictures", s.evenPictures) && number(L"EaseOff", s.easeOff) && number(L"LimitAtStart", s.limitAtStart) && number(L"CopyAhead", s.copyAhead) && number(L"PaceByGame", s.paceByGame) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) && number(L"FrayxelPairs", static_cast<int>(s.frayxelPairs)) &&
 		number(L"LowLatency", s.lowLatency) && number(L"AntiLagNotice", s.antiLagNotice) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
 		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"FindMovers", s.findMovers) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) && number(L"FsrShaders", static_cast<int>(s.fsrShaders)) &&
 		number(L"SrSharpness", s.srSharpness) && number(L"SrTrails", s.srTrails) && number(L"SrSteady", s.srSteady) && number(L"SharperTextures", s.sharperTextures) &&
@@ -623,7 +624,7 @@ private:
 	// What makes the frames, for pictures of this size, in place of what did. Frayxel takes over where XeFG can't run. flat: the depth is new, too
 	bool StartGenerator(MadeBy wanted, bool flat) noexcept
 	{
-		if (!WaitWork(workDone, kGpuTimeoutMs))
+		if (!WaitWork(workDone))
 			return Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "waiting for the last frames");
 		if (generator)
 			generator->Destroy();
@@ -650,7 +651,7 @@ private:
 			if (made)
 				break;
 			Say(next == MadeBy::Frayxel ? "error" : "warn", "host: %s: %s", generator->Name(), error.c_str());
-			if (next == MadeBy::Frayxel || !WaitWork(workDone, kGpuTimeoutMs))
+			if (next == MadeBy::Frayxel || !WaitWork(workDone))
 				return Fail(Reason::NoGenerator, E_FAIL, generator->Name());
 			generator->Destroy();
 		}
@@ -805,7 +806,7 @@ private:
 			return Fail(Reason::Format, E_INVALIDARG, "the picture's format");
 		if (!EnsureDevice())
 			return false;
-		if (!WaitWork(workDone, kGpuTimeoutMs) || !Idle())
+		if (!WaitWork(workDone) || !Idle())
 			return Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "waiting for the last size");
 
 		width = w;
@@ -969,7 +970,7 @@ private:
 		const uint32_t made = shared.generation.load(std::memory_order_acquire);
 		if (made == sceneGeneration)
 			return;
-		WaitWork(workDone, kGpuTimeoutMs); // it may still read the last ones
+		WaitWork(workDone); // it may still read the last ones
 		sceneGeneration = made;
 		HRESULT hr = S_OK;
 		const auto open = [&](uint64_t handle, auto& out) {
@@ -1177,7 +1178,18 @@ private:
 		WaitForSingleObject(event, ms);
 		return fence->GetCompletedValue() >= value;
 	}
-	bool WaitWork(uint64_t value, DWORD ms) noexcept { return !workFence || Wait(workFence.Get(), value, workEvent, ms); }
+	// Late isn't lost: a machine that is out of breath, or a game that builds its shaders, can hold it up for longer than two seconds. Windows takes a
+	// graphics card that really hangs away by itself, and every fence is through then
+	bool WaitWork(uint64_t value) noexcept
+	{
+		for (int times = 1; workFence && !Wait(workFence.Get(), value, workEvent, kGpuTimeoutMs); ++times)
+		{
+			if (times == 5 || Stopping() || FAILED(device->GetDeviceRemovedReason()))
+				return false;
+			Say("warn", "host: the graphics card has been busy with one picture for %u ms", kGpuTimeoutMs * static_cast<unsigned>(times));
+		}
+		return true;
+	}
 
 	// Whether the picture that was just taken is the one before it once more. The answer has to be there before anything is made of it, so this
 	// closes the list, waits, and opens another. more: what else is in the slot is only read when the frames are made, so the front can't have
@@ -1205,7 +1217,7 @@ private:
 		const D3D12_RANGE all{ 0, sizeof(uint32_t) }, nothing{};
 		void* data = nullptr;
 		uint32_t found = mark;
-		if (!WaitWork(done, kGpuTimeoutMs) || FAILED(otherRead->Map(0, &all, &data)))
+		if (!WaitWork(done) || FAILED(otherRead->Map(0, &all, &data)))
 			return Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "comparing two pictures");
 		std::memcpy(&found, data, sizeof(found));
 		otherRead->Unmap(0, &nothing);
@@ -1311,7 +1323,7 @@ private:
 		}
 		Group& g = *group;
 		// A generator that was only just made has used the first group's list, and a frame that couldn't be shown isn't waited for
-		if (!WaitWork(g.last, kGpuTimeoutMs))
+		if (!WaitWork(g.last))
 		{
 			restart = true;
 			workQueue->Signal(takenFence.Get(), number);
@@ -1362,7 +1374,7 @@ private:
 				b[0] = Transition(g.picture.Get(), kRead, kCommon);
 				workList->ResourceBarrier(1, b);
 				workList->Close();
-				if (!WaitWork(ExecuteWork(), kGpuTimeoutMs)) // the next picture uses the same list
+				if (!WaitWork(ExecuteWork())) // the next picture uses the same list
 					Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "a picture that is the one before");
 				workQueue->Signal(takenFence.Get(), number);
 				return;
@@ -1845,6 +1857,7 @@ private:
 		Clock clock;
 		CopyRoom room(TicksPerSecond());
 		Pacer pacer(TicksPerSecond());
+		MomentPacer moments(TicksPerSecond());
 		for (;;)
 		{
 			Group* g = nullptr;
@@ -1876,9 +1889,12 @@ private:
 					unshown[0] += warp.Seen().right;
 					unshown[1] += warp.Seen().down;
 				}
-				if (g->frames == 1u || g->steady)
+				const bool byGame = now.paceByGame && !g->steady && g->frames > 1u && g->game.began != 0 && g->momentBefore != 0;
+				if (g->frames == 1u || g->steady || byGame)
 					pacer.Reset();
-				const GroupPlan plan = g->steady ? GroupPlan{} : pacer.Plan(g->at, ready, g->frames);
+				if (!byGame)
+					moments.Reset();
+				const GroupPlan plan = g->steady ? GroupPlan{} : byGame ? moments.Plan(g->momentBefore, g->moment, ready, g->frames) : pacer.Plan(g->at, ready, g->frames);
 				for (uint32_t i = 0; i < g->frames && !quitShowing; ++i)
 				{
 					const Frame& f = g->list[i];
@@ -2235,8 +2251,8 @@ private:
 			workFormat == DXGI_FORMAT_R16G16B16A16_FLOAT ? ", HDR (half floats)" : colorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ? ", HDR10" : "");
 		head.display = text;
 		head.frames = std::string(generatorName.load(std::memory_order_relaxed)) + (gamesOwn == 3u ? ", by the game's own depth and motion" : gamesOwn == 1u ? ", by the game's own depth" : ", by the motion found in the pictures");
-		std::snprintf(text, sizeof(text), "v-sync %d, limited to the display %d, low latency %d, Frame Warp %d, super resolution %u, upscale %d, copy ahead %d, multiplier %u, steady rate %u", s.vsync,
-			s.limitToDisplay, s.lowLatency, s.warp, s.superResolution, s.upscale, s.copyAhead, s.multiplier, s.targetFps);
+		std::snprintf(text, sizeof(text), "v-sync %d, limited to the display %d, low latency %d, Frame Warp %d, super resolution %u, upscale %d, copy ahead %d, by the game's pace %d, multiplier %u, steady rate %u", s.vsync,
+			s.limitToDisplay, s.lowLatency, s.warp, s.superResolution, s.upscale, s.copyAhead, s.paceByGame, s.multiplier, s.targetFps);
 		head.settings = text;
 
 		Zip zip;
@@ -2540,7 +2556,7 @@ private:
 			latencyThread.join();
 		if (testThread.joinable())
 			testThread.join();
-		const bool idle = WaitWork(workDone, kGpuTimeoutMs) && Idle();
+		const bool idle = WaitWork(workDone) && Idle();
 		if (generator)
 			generator->Destroy();
 		movers.Destroy();

@@ -1276,6 +1276,78 @@ int main(int argc, char**)
 		CHECK(l.Shown(1000 * kMs, 10 * kMs) == 1000 * kMs);                                       // the clock jumped
 	}
 
+	// PaceByGame against the even beat, on games whose motion goes by when they began a picture: how far the motion on the display is from it, and the latency
+	{
+		struct Way { double off, latency, worst; };
+		const auto play = [](bool byGame, double fps, double jitter, double alternating, uint32_t frames) {
+			std::mt19937 rng(31u);
+			std::normal_distribution<double> noise(0.0, 1.0);
+			Pacer pacer(kSecond);
+			MomentPacer moments(kSecond);
+			double began = 1e9, before = 0.0, last = 0.0, lastMoment = 0.0;
+			Way w{};
+			int n = 0;
+			for (int i = 0; i < 2000; ++i)
+			{
+				const double length = kSecond / fps * (1.0 + std::clamp(noise(rng), -3.0, 3.0) * jitter + (i % 2 ? alternating : -alternating));
+				const double at = began + length * 0.8, ready = at + (3.0 + std::fabs(noise(rng)) * 0.4) * kSecond / 1000.0;
+				if (i > 0)
+				{
+					const GroupPlan p = byGame ? moments.Plan(static_cast<int64_t>(before), static_cast<int64_t>(began), static_cast<int64_t>(ready), frames) :
+						pacer.Plan(static_cast<int64_t>(at), static_cast<int64_t>(ready), frames);
+					CHECK(p.first >= static_cast<int64_t>(ready) && p.step > 0 && (static_cast<double>(p.first) > last || i < 3));
+					for (uint32_t f = 0; f < frames; ++f)
+					{
+						const double shown = static_cast<double>(p.first) + static_cast<double>(p.step) * f, moment = before + (began - before) * (f + 1.0) / frames;
+						if (i > 100)
+						{
+							const double off = std::fabs((shown - last) - (moment - lastMoment)) * 1000.0 / kSecond;
+							w.off += off;
+							w.worst = (std::max)(w.worst, off);
+							w.latency += (shown - moment) * 1000.0 / kSecond;
+							++n;
+						}
+						last = shown;
+						lastMoment = moment;
+					}
+				}
+				before = began;
+				began += length;
+			}
+			w.off /= n;
+			w.latency /= n;
+			return w;
+		};
+		for (const uint32_t frames : { 2u, 3u, 4u, 6u })
+			for (const auto& [name, fps, jitter, alternating] : { std::tuple{ "even", 60.0, 0.02, 0.0 }, { "uneven", 60.0, 0.08, 0.0 }, { "in turn", 60.0, 0.03, 0.12 }, { "slow", 30.0, 0.05, 0.0 }, { "quick", 120.0, 0.1, 0.0 } })
+			{
+				const Way beat = play(false, fps, jitter, alternating, frames), own = play(true, fps, jitter, alternating, frames);
+				std::printf("by the game's pace, %ux, %3.0f fps %-8s motion off by %.2f ms (%.2f by the beat), latency %.1f (%.1f)\n", frames, fps, name, own.off, beat.off, own.latency, beat.latency);
+				CHECK(own.off < beat.off * 0.45 && own.latency < beat.latency + 0.3);
+			}
+		// A single hitch: late once, and the next ones are where they were. A game that gets slower for good: believed after three pictures. A pause: as they come
+		MomentPacer moments(kSecond);
+		auto group = [&moments, now = int64_t(0)](double interval, double work) mutable {
+			const int64_t before = now;
+			now += static_cast<int64_t>(interval * kSecond / 1000.0);
+			const int64_t ready = now + static_cast<int64_t>(work * kSecond / 1000.0);
+			const GroupPlan p = moments.Plan(before, now, ready, 2u);
+			return std::pair{ static_cast<double>(p.first + p.step - now) * 1000.0 / kSecond, p.restarted }; // the picture itself, after its moment
+		};
+		double usual = 0.0;
+		for (int i = 0; i < 60; ++i)
+			usual = group(16.0, 10.0).first;
+		CHECK(std::fabs(usual - 18.3) < 0.1); // half a step more than the work, and the margin
+		CHECK(group(16.0, 25.0).first > usual + 6.0 && group(16.0, 10.0).first < usual + 0.6);
+		for (int i = 0; i < 60; ++i)
+			(void)group(16.0, 10.0);
+		double more = 0.0;
+		for (int i = 0; i < 12; ++i)
+			more = group(16.0, 14.0).first;
+		CHECK(std::fabs(more - usual - 4.0) < 0.3);
+		CHECK(group(400.0, 14.0).second && !group(16.0, 14.0).second);
+	}
+
 	// "Record a test"
 	{
 		// A game of 60 pictures a second. The host is at another number of frames a third of a second after it was asked, and makes no more than `most`

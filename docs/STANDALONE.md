@@ -115,6 +115,12 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   its frames are ready in time when the game fills the card. The game loses a little for it. Windows gives it only to a program started as an
   administrator; else nothing changes, and `XeMFG-Outside.log` says so. Off by default. What it does for the frames isn't measured yet: a software
   renderer has no such scheduler, so that takes a real card.
+- `PaceByGame=1` (in the menu: **Show the frames at the game's own pace**, off) shows each frame as long after the moment of the game's time that it
+  shows as every other one, instead of at an even beat. What moves between two pictures goes by how long the first one took, so frames that come evenly
+  show a motion that isn't even where a game's pictures take long and short in turn. On made-up games (`tests/standalone/pacer_test.cpp`) the motion is
+  off by 0.01 to 0.25 ms on average in place of 0.15 to 1.1, with the same latency or a little less. It goes by when the game began to work on a
+  picture; a game that evens out its own time, or begins its pictures long before, can look worse with it. Not in use at a steady rate. The way of
+  ORBITA-FG's clock; no real game has shown it here yet.
 - `CopyAhead=1` (in the menu: **Get every frame ready before its moment**) copies a frame into the display's buffer 1 to 6 ms before its moment,
   by how long that took lately, and only hands it over at it. The frames come more evenly then. With Frame Warp a frame is turned by the mouse at
   the last moment, so it isn't done there.
