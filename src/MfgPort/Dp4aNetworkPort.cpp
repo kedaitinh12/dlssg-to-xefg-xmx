@@ -422,6 +422,12 @@ struct Port
 	std::unordered_set<std::string> proven; // faster kernels that gave the usual ones' bytes
 	Speed speeds[kParts];
 	FirstRuns firstRuns[kParts][2]; // by the usual kernels and by the faster ones
+	struct // the U-Net of the side frames, which has another size, and what is known of its faster kernels at that size
+	{
+		Tensor tensors[kUNetLayers], ups[kUNetLayers], reduced[3];
+		Trial trial;
+		Speed speed;
+	} side;
 };
 
 struct Job
@@ -459,6 +465,13 @@ std::atomic<uint64_t> gGeneration{ 0u };
 std::atomic<int32_t> gUNetScale{ 0 };         // xefg_network_port::ScaledUNetSize
 std::atomic<int32_t> gUNetModel{ 0 };         // whose U-Net this has recorded last
 std::atomic<bool> gUNetScaleSuspended{ false }; // M1 compares with and without
+std::atomic<bool> gUNetSideHalf{ false };
+std::atomic<uint64_t> gUNetSideSizes{ 0 };      // as gUNetSizes
+struct PairFrames
+{
+	uint32_t first = 1u, count = 1u, unets = 0u; // BeginPairFrames, and how many U-Nets have begun since
+};
+thread_local PairFrames tPairFrames;
 std::atomic<bool> gModel16Suspended{ false };
 std::atomic<uint64_t> gUNetSizes{ 0u };       // of the last one: XeFG's and the one that ran, 16 bits each
 Queue& gQueue = *new Queue;
@@ -1827,7 +1840,7 @@ uint64_t SpeedKey(const Recording& r, uint32_t part) noexcept
 	if (r.cfg.vulkan)
 		for (const std::string& kernel : gPort.trials[part].kernels)
 			add(kernel.data(), kernel.size());
-	else if (const int32_t scale = gUNetScale.load(std::memory_order_acquire); part == xefg_dp4a_perf::kDotPortPartUNet)
+	else if (const int32_t scale = WantedUNetScale(); part == xefg_dp4a_perf::kDotPortPartUNet)
 		add(&scale, sizeof(scale));
 	return key;
 }
@@ -1978,6 +1991,46 @@ void Widen(const Recording& r, uint32_t part) noexcept
 	(coarse ? wide.coarseConv : wide.refineConv) = PortDotDxilConvs[1][UpstreamConvRow(coarse ? ConvKind::In224 : ConvKind::In64)][size];
 }
 
+// The side frames' U-Net in the place of the other one, until the end of the scope
+struct SideUNet
+{
+	const bool on;
+
+	explicit SideUNet(bool on) noexcept : on(on) { Swap(); }
+	~SideUNet() { Swap(); }
+	SideUNet(const SideUNet&) = delete;
+	SideUNet& operator=(const SideUNet&) = delete;
+
+	void Swap() const noexcept
+	{
+		if (!on)
+			return;
+		std::swap(gPort.unet.tensors, gPort.side.tensors);
+		std::swap(gPort.unet.ups, gPort.side.ups);
+		std::swap(gPort.unet.reduced, gPort.side.reduced);
+		std::swap(gPort.trials[xefg_dp4a_perf::kDotPortPartUNet], gPort.side.trial);
+		std::swap(gPort.speeds[xefg_dp4a_perf::kDotPortPartUNet], gPort.side.speed);
+	}
+};
+
+// Its memory, once nobody wants it any more
+void RetireSideUNet()
+{
+	if (!gPort.side.tensors[0].buffer)
+		return;
+	const auto retire = [](auto& tensors) {
+		for (Tensor& tensor : tensors)
+		{
+			if (tensor.buffer)
+				gPort.retired.push_back(std::move(tensor.buffer));
+			tensor = {};
+		}
+	};
+	retire(gPort.side.tensors);
+	retire(gPort.side.ups);
+	retire(gPort.side.reduced);
+}
+
 Result RecordPart(Recording& r, uint32_t part, RecordFn record)
 {
 	// Another device than before, and all that is known of the kernels begins anew: before anything here goes by it
@@ -1986,6 +2039,9 @@ Result RecordPart(Recording& r, uint32_t part, RecordFn record)
 		return Result::Failed;
 	if (r.fast == &gPort.wide)
 		Widen(r, part);
+	if (!gUNetSideHalf.load(std::memory_order_acquire))
+		RetireSideUNet();
+	const SideUNet side(part == xefg_dp4a_perf::kDotPortPartUNet && !r.cfg.vulkan && !IsLinAlg(r.cfg) && IsSideUNet());
 	r.trial = r.faster = false;
 	Result result = Result::Failed;
 	if ((r.fast || r.cfg.vulkanUsualTables) && MayRun(part, true))
@@ -3301,18 +3357,43 @@ void SetUNetScale(int32_t scale) noexcept
 
 int32_t WantedUNetScale() noexcept
 {
-	return gUNetScaleSuspended.load(std::memory_order_acquire) ? 0 : gUNetScale.load(std::memory_order_acquire);
+	return gUNetScaleSuspended.load(std::memory_order_acquire) ? 0 : IsSideUNet() ? 2 : gUNetScale.load(std::memory_order_acquire);
+}
+
+void SetUNetSideHalf(bool on) noexcept
+{
+	gUNetSideHalf.store(on, std::memory_order_release);
+	if (!on)
+		gUNetSideSizes.store(0u, std::memory_order_release);
+}
+
+void BeginPairFrames(uint32_t first, uint32_t count) noexcept
+{
+	tPairFrames = { first, count, 0u };
+}
+
+void NextUNet() noexcept
+{
+	++tPairFrames.unets;
+}
+
+bool IsSideUNet() noexcept
+{
+	const PairFrames& pair = tPairFrames;
+	return gUNetSideHalf.load(std::memory_order_acquire) && !gUNetScaleSuspended.load(std::memory_order_acquire) && gUNetScale.load(std::memory_order_acquire) != 2 &&
+		pair.unets != 0u && xefg_network_port::IsSideFrame(pair.first + pair.unets - 1u, pair.count);
 }
 
 void ReportUNetSizes(uint32_t fullWidth, uint32_t fullHeight, uint32_t width, uint32_t height) noexcept
 {
 	const uint64_t sizes = uint64_t{ fullWidth } << 48u | uint64_t{ fullHeight & 0xFFFFu } << 32u | uint64_t{ width & 0xFFFFu } << 16u | (height & 0xFFFFu);
-	const uint64_t before = gUNetSizes.exchange(sizes, std::memory_order_acq_rel);
+	const bool side = IsSideUNet();
+	const uint64_t before = (side ? gUNetSideSizes : gUNetSizes).exchange(sizes, std::memory_order_acq_rel);
 	const auto isPart = [](uint64_t s) noexcept { return uint32_t(s) != uint32_t(s >> 32u); };
 	if (before == sizes || (!isPart(sizes) && !isPart(before)))
 		return;
-	char buf[96]{};
-	std::snprintf(buf, sizeof(buf), "\"size\":\"%ux%u\",\"of\":\"%ux%u\"", width, height, fullWidth, fullHeight);
+	char buf[128]{};
+	std::snprintf(buf, sizeof(buf), "\"size\":\"%ux%u\",\"of\":\"%ux%u\"%s", width, height, fullWidth, fullHeight, side ? ",\"frames\":\"side\"" : "");
 	EmitLog("dp4a_port_unet_scale", buf);
 }
 
@@ -3331,10 +3412,19 @@ void SetModel16MeasureSuspended(bool suspended) noexcept
 	gModel16Suspended.store(suspended, std::memory_order_release);
 }
 
+static UNetSizes SizesOf(uint64_t s) noexcept
+{
+	return { static_cast<uint32_t>(s >> 48u), static_cast<uint32_t>(s >> 32u) & 0xFFFFu, static_cast<uint32_t>(s >> 16u) & 0xFFFFu, static_cast<uint32_t>(s) & 0xFFFFu };
+}
+
 UNetSizes GetUNetSizes() noexcept
 {
-	const uint64_t s = gUNetSizes.load(std::memory_order_acquire);
-	return { static_cast<uint32_t>(s >> 48u), static_cast<uint32_t>(s >> 32u) & 0xFFFFu, static_cast<uint32_t>(s >> 16u) & 0xFFFFu, static_cast<uint32_t>(s) & 0xFFFFu };
+	return SizesOf(gUNetSizes.load(std::memory_order_acquire));
+}
+
+UNetSizes GetUNetSideSizes() noexcept
+{
+	return SizesOf(gUNetSideSizes.load(std::memory_order_acquire));
 }
 
 void SetFastNetworksMeasureSuspended(bool suspended) noexcept
@@ -3602,7 +3692,10 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 				else if (layer == Layer::RefineHead)
 					res = IsPart(r->captured, Layer::RefineIn, r->cfg.model) ? RecordPart(*r, part, RecordRefine) : Result::Failed;
 				else
+				{
+					NextUNet();
 					res = IsUNet(r->captured) ? RecordPart(*r, part, RecordUNet) : Result::Failed;
+				}
 				if (res == Result::Failed && gPort.lacksMemory)
 					res = Result::NotReady; // for this frame alone: what was recorded so far only wrote to the port's own buffers
 			}

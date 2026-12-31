@@ -1436,6 +1436,24 @@ template <class F> auto WithChain(ID3D12GraphicsCommandList* list, const Recordi
     }
 }
 
+// A U-Net layer, before its Dispatch. True: leave it out
+bool ChainBefore(ID3D12GraphicsCommandList* list, const Recording& r, const xefg_cuda_chain::Step& step) noexcept
+{
+    using namespace xefg_unet_chain;
+    if (step.layer == kUNetDefs[0].layerIdx && tChainPass.mode == xefg_cuda_chain::Pass::Mode::None)
+    {
+        xefg_dp4a_port::NextUNet();
+        tChainPass.sizeScale = xefg_dp4a_port::WantedUNetScale();
+        tChainPass.side = xefg_dp4a_port::IsSideUNet();
+    }
+    return WithChain(list, r, [&](const auto& resolve) {
+        if (!gChain.Before(tChainPass, step, resolve)) return false;
+        if (uint32_t wholeW, wholeH, w, h; step.layer == kUNetDefs[kUNetSteps - 1u].layerIdx && gChain.Sizes(wholeW, wholeH, w, h))
+            xefg_dp4a_port::ReportUNetSizes(wholeW, wholeH, w, h);
+        return true;
+    });
+}
+
 // A flow net's first layer, at its Dispatch or right after it. True: its kernel did it, leave the Dispatch out
 bool ChainFirst(ID3D12GraphicsCommandList* list, const Recording& r, UINT x, UINT y, UINT z, bool after) noexcept
 {
@@ -1487,7 +1505,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* self, UINT x, UIN
         {
             chainFirst = r.first != 0;
             chainStep = !chainFirst && ChainStep(r, x, y, z, step);
-            launched = chainFirst ? ChainFirst(self, r, x, y, z, false) : chainStep && WithChain(self, r, [&](const auto& resolve) { return gChain.Before(tChainPass, step, resolve); });
+            launched = chainFirst ? ChainFirst(self, r, x, y, z, false) : chainStep && ChainBefore(self, r, step);
             if (launched) chainStep = chainFirst = false;
             else if (!chainFirst) launched = Launch(self, r, x, y, z);
         }
@@ -3601,9 +3619,7 @@ void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat, const void* conte
         {
             std::lock_guard lock(gChainMutex);
             gChain.Begin(tChainPass, reinterpret_cast<uintptr_t>(context),
-                ChainAsked() && !gCudaLayerOffMask.load(std::memory_order_relaxed), xefg_dp4a_port::WantedUNetScale());
-            if (uint32_t wholeW, wholeH, w, h; gChain.Sizes(wholeW, wholeH, w, h))
-                xefg_dp4a_port::ReportUNetSizes(wholeW, wholeH, w, h);
+                ChainAsked() && !gCudaLayerOffMask.load(std::memory_order_relaxed));
         }
         catch (...) { tChainPass = {}; }
     tEvalEpoch = gEvalEpoch.fetch_add(1, std::memory_order_relaxed) + 1u;

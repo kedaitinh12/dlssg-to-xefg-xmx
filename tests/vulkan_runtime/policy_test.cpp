@@ -7184,6 +7184,19 @@ int main()
 						}
 					CHECK(smaller);
 					CHECK(ScaledUNetSize(960u, 1) == 720u && ScaledUNetSize(540u, 1) == 406u && ScaledUNetSize(960u, 2) == 480u && ScaledUNetSize(540u, 2) == 270u);
+					{
+						// The side frames of each multiplier, as bits: none at 2x, the second at 3x, then all but the middle one or two
+						const uint32_t sides[] = { 0u, 0b10u, 0b101u, 0b1001u, 0b11011u, 0b110011u };
+						for (uint32_t count = 1u; count <= 6u; ++count)
+						{
+							uint32_t is = 0u;
+							for (uint32_t i = 0u; i <= count + 1u; ++i)
+								if (IsSideFrame(i, count))
+									is |= i >= 1u && i <= count ? 1u << (i - 1u) : 1u << 31u;
+							CHECK(is == sides[count - 1u]);
+						}
+						CHECK(!IsSideFrame(1u, 0u) && !IsSideFrame(0u, 0u));
+					}
 					CHECK(ScaledUNetSize(541u, 0) == 541u && ScaledUNetSize(541u, 3) == 541u && ScaledUNetSize(1u, 2) == 1u);
 					// The picture in it, and that model 16's chains get sizes that fit: XeFG pads their input to 256 x 32
 					CHECK(ScaledUNetPicture(320u, 512u, 256u) == 160u && ScaledUNetPicture(180u, 192u, 96u) == 90u && ScaledUNetPicture(181u, 192u, 144u) == 136u);
