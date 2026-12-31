@@ -170,8 +170,10 @@ void Lists()
 	{
 		ComPtr<ID3D12CommandAllocator> allocator;
 		ComPtr<ID3D12GraphicsCommandList> list;
-		good += make(allocator, list) && lists.Hook(list.Get(), hooks) && barrier(list.Get()) && SUCCEEDED(list->Close());
-		vtables.insert(*reinterpret_cast<void***>(list.Get()));
+		if (!make(allocator, list))
+			continue;
+		vtables.insert(*reinterpret_cast<void***>(list.Get())); // a closed one has another, which all of them share
+		good += lists.Hook(list.Get(), hooks) && barrier(list.Get()) && SUCCEEDED(list->Close());
 	}
 	Check("200 more, one after the other", good == Turns, std::to_string(good) + ", " + std::to_string(vtables.size()) + " vtables in all, " + std::to_string(lists.Size()) + " kept");
 }
