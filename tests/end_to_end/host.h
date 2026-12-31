@@ -70,7 +70,12 @@ inline OptiPluginApi MakeApi()
 		if (t && !gPlugin.press.empty() && gPlugin.press == t) { gPlugin.press.clear(); return true; }
 		return t && t[0] == '>' && std::strstr(t, "##grp_") != nullptr; // opens what is folded up
 	};
-	a.Checkbox = [](const char* t, bool* v) { Show(((*v ? "[x] " : "[ ] ") + std::string(t)).c_str()); return false; };
+	a.Checkbox = [](const char* t, bool* v) {
+		const bool pressed = t && !gPlugin.press.empty() && gPlugin.press == t;
+		if (pressed) { gPlugin.press.clear(); *v = !*v; }
+		Show(((*v ? "[x] " : "[ ] ") + std::string(t)).c_str());
+		return pressed;
+	};
 	a.SliderFloat = [](const char*, float*, float, float, const char*) { return false; };
 	a.SliderInt = [](const char*, int32_t*, int32_t, int32_t, const char*) { return false; };
 	a.Combo = [](const char* t, int32_t* v, const char* const* items, int32_t n, const bool*) {

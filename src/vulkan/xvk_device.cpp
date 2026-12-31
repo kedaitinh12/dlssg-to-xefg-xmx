@@ -3079,6 +3079,12 @@ void SetOpticalComposeMeasureSuspended(ID3D12Device* device, bool off) noexcept
         own->SetOpticalComposeSuspended(off);
 }
 
+void SetDebugLines(ID3D12Device* device, bool on) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->SetDebugLines(on);
+}
+
 void SetSharperMotionEnabled(ID3D12Device* device, bool on, bool forced) noexcept
 {
     if (auto* own = Own<Device>(device))

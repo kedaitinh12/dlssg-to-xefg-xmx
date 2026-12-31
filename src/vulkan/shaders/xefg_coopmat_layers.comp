@@ -93,6 +93,16 @@ layout(constant_id = 5) const uint WG_SWIZZLE = 8;
 #define LAYER_NT 4
 #endif
 
+// A pool layer with several input slices that makes two of its output ones at a time keeps the windows of all of the input ones in the group's memory, for
+// both: 24 and 25 KB, with which only five groups fit into a WGP's 128 KB. With LAYER_LEAN it goes slice by slice and has both outputs' sums in
+// registers: 14.1 and 14.6 KB, which is eight groups. Nothing is read twice, and the sums are the same.
+#ifndef LAYER_LEAN
+#define LAYER_LEAN 0
+#endif
+#if LAYER_LEAN != 0 && (LAYER_FAMILY != 0 || LAYER_POOL == 0 || LAYER_OUT != 2 * LAYER_ZSPLIT || LAYER_IN < 2 || LAYER_TILE_H < 8 || LAYER_BIAS != 0 || RADV_REG_ONLY == 0 || COOP_K_COMPILED != 16)
+#error LAYER_LEAN is for pool layers with two output slices in a group, by the kernels that keep the sums in registers
+#endif
+
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 layout(local_size_x_id = 4) in;
 
@@ -198,7 +208,16 @@ shared int  sAcc[4 * int(SACC_TILE)]; // Phased half-emission with padded stride
 #endif
 #else
 const int ZPER = LAYER_OUT / LAYER_ZSPLIT;
-#if (LAYER_OUT / LAYER_ZSPLIT) == 1 && LAYER_IN > 1
+#if LAYER_LEAN != 0
+#define STREAM_SLICE 1
+#if LAYER_TILE_H >= 16
+#define LEAN_WINDOWS 1
+#else
+#define LEAN_WINDOWS 2 // the next slice's window is read beside the work on this one
+#endif
+shared uint winWords[LEAN_WINDOWS * WIN * 4];
+shared uint wsmWords[2 * int(WSM_BUF_WORDS)];
+#elif (LAYER_OUT / LAYER_ZSPLIT) == 1 && LAYER_IN > 1
 #define STREAM_SLICE 1
 shared uint winWords[WIN * 4 + WIN_TAIL_PAD];
 shared uint wsmWords[int(WSM_BUF_WORDS)];
@@ -345,6 +364,61 @@ void stagePoolWeights(int block, uint tid, uint buf)
 	}
 #endif
 }
+
+#if LAYER_LEAN != 0
+#define SUMS coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+// Slice's window into the group's memory, from word base on
+void readPoolWindow(int slice, int cx0, int cy0, ivec3 inSz, uint tid, uint base)
+{
+	for (uint r = tid; r < uint(WIN); r += gl_WorkGroupSize.x)
+	{
+		uvec4 v = fetchInput(cx0 - 1 + (int(r) % WIN_W), cy0 - 1 + (int(r) / WIN_W), slice, inSz);
+		winWords[base + r * 4u + 0u] = v.x;
+		winWords[base + r * 4u + 1u] = v.y;
+		winWords[base + r * 4u + 2u] = v.z;
+		winWords[base + r * 4u + 3u] = v.w;
+	}
+}
+
+// One input slice into one output slice's sums: the window from word winBase on, the weights from word wsmBase on
+void addPoolSlice(uint warp, uint winBase, uint wsmBase, inout SUMS c0_0, inout SUMS c0_1, inout SUMS c1_0, inout SUMS c1_1
+#if LAYER_TILE_H >= 16
+	, inout SUMS c2_0, inout SUMS c2_1, inout SUMS c3_0, inout SUMS c3_1
+#endif
+	)
+{
+	coopmat<int8_t, gl_ScopeSubgroup, 16, COOP_K_COMPILED, gl_MatrixUseA> above;
+	coopmat<int8_t, gl_ScopeSubgroup, 16, COOP_K_COMPILED, gl_MatrixUseA> below;
+	coopmat<int8_t, gl_ScopeSubgroup, COOP_K_COMPILED, 16, gl_MatrixUseB> weights;
+	const uint row = uint(WIN_W) * 4u, next = (gl_WorkGroupSize.x >> 4u) * row; // two rows for each subgroup, and the next row of the output
+	for (int tap = 0; tap < 9; ++tap)
+	{
+		const uint at = winBase + (warp * 2u + uint(tap / 3)) * row + uint(tap % 3) * 4u;
+		coopMatLoad(weights, wsmWords, wsmBase + uint(tap) * WSM_TAP_WORDS, WSM_COL_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
+		coopMatLoad(above, winWords, at, 4u, gl_CooperativeMatrixLayoutRowMajor);
+		coopMatLoad(below, winWords, at + row, 4u, gl_CooperativeMatrixLayoutRowMajor);
+		c0_0 = coopMatMulAdd(above, weights, c0_0);
+		c0_1 = coopMatMulAdd(below, weights, c0_1);
+		coopMatLoad(above, winWords, at + next, 4u, gl_CooperativeMatrixLayoutRowMajor);
+		coopMatLoad(below, winWords, at + next + row, 4u, gl_CooperativeMatrixLayoutRowMajor);
+		c1_0 = coopMatMulAdd(above, weights, c1_0);
+		c1_1 = coopMatMulAdd(below, weights, c1_1);
+#if LAYER_TILE_H >= 16
+		if (gl_WorkGroupSize.x < 256u) // eight subgroups are through with 16 rows after two each
+		{
+			coopMatLoad(above, winWords, at + 16u * row, 4u, gl_CooperativeMatrixLayoutRowMajor);
+			coopMatLoad(below, winWords, at + 17u * row, 4u, gl_CooperativeMatrixLayoutRowMajor);
+			c2_0 = coopMatMulAdd(above, weights, c2_0);
+			c2_1 = coopMatMulAdd(below, weights, c2_1);
+			coopMatLoad(above, winWords, at + 24u * row, 4u, gl_CooperativeMatrixLayoutRowMajor);
+			coopMatLoad(below, winWords, at + 25u * row, 4u, gl_CooperativeMatrixLayoutRowMajor);
+			c3_0 = coopMatMulAdd(above, weights, c3_0);
+			c3_1 = coopMatMulAdd(below, weights, c3_1);
+		}
+#endif
+	}
+}
+#endif
 
 #if RADV_REG_ONLY == 0
 void emitPoolRow(int r, int z, int X0, int Y0, int limitW, int limitH, uint warp, uint sAccWarp, uint lane, int lo)
@@ -826,6 +900,70 @@ void main()
 #endif
 
 	const int zBegin = int(gl_WorkGroupID.z) * ZPER;
+#if LAYER_LEAN != 0
+	// The sums of the output slices zBegin (a) and zBegin + 1 (b)
+	SUMS a0_0 = SUMS(0), a0_1 = SUMS(0), a1_0 = SUMS(0), a1_1 = SUMS(0), b0_0 = SUMS(0), b0_1 = SUMS(0), b1_0 = SUMS(0), b1_1 = SUMS(0);
+#if LAYER_TILE_H >= 16
+	SUMS a2_0 = SUMS(0), a2_1 = SUMS(0), a3_0 = SUMS(0), a3_1 = SUMS(0), b2_0 = SUMS(0), b2_1 = SUMS(0), b3_0 = SUMS(0), b3_1 = SUMS(0);
+#define SUMS_OF_A a0_0, a0_1, a1_0, a1_1, a2_0, a2_1, a3_0, a3_1
+#define SUMS_OF_B b0_0, b0_1, b1_0, b1_1, b2_0, b2_1, b3_0, b3_1
+#else
+#define SUMS_OF_A a0_0, a0_1, a1_0, a1_1
+#define SUMS_OF_B b0_0, b0_1, b1_0, b1_1
+#endif
+	readPoolWindow(0, cx0, cy0, inSz, tid, 0u);
+	stagePoolWeights(zBegin * LAYER_IN, tid, 0u);
+	barrier();
+	for (int slice = 0; slice < LAYER_IN; ++slice)
+	{
+		const uint winBase = uint((slice % LEAN_WINDOWS) * WIN * 4);
+		stagePoolWeights((zBegin + 1) * LAYER_IN + slice, tid, 1u);
+#if LEAN_WINDOWS > 1
+		if (slice + 1 < LAYER_IN)
+			readPoolWindow(slice + 1, cx0, cy0, inSz, tid, uint(((slice + 1) % LEAN_WINDOWS) * WIN * 4));
+#endif
+		addPoolSlice(warp, winBase, 0u, SUMS_OF_A);
+		barrier();
+		if (slice + 1 < LAYER_IN)
+			stagePoolWeights(zBegin * LAYER_IN + slice + 1, tid, 0u);
+		addPoolSlice(warp, winBase, WSM_BUF_WORDS, SUMS_OF_B);
+		if (slice + 1 < LAYER_IN)
+		{
+			barrier();
+#if LEAN_WINDOWS == 1
+			readPoolWindow(slice + 1, cx0, cy0, inSz, tid, 0u);
+			barrier();
+#endif
+		}
+	}
+	const uint channel = lane & 15u;
+	{
+		const float sLane  = uintBitsToFloat(uvec4Comp(uScale.data[uint(zBegin * 4) + (channel >> 2u)], int(channel & 3u)));
+		const float biLane = uintBitsToFloat(uvec4Comp(uBias.data[uint(zBegin * 4) + (channel >> 2u)], int(channel & 3u)));
+		emitPoolRowRadv(0, zBegin, X0, Y0, limitW, limitH, warp, lane, sLane, biLane, lo, a0_0, a0_1);
+		emitPoolRowRadv(1, zBegin, X0, Y0, limitW, limitH, warp, lane, sLane, biLane, lo, a1_0, a1_1);
+#if LAYER_TILE_H >= 16
+		if (gl_WorkGroupSize.x < 256u)
+		{
+			emitPoolRowRadv(2, zBegin, X0, Y0, limitW, limitH, warp, lane, sLane, biLane, lo, a2_0, a2_1);
+			emitPoolRowRadv(3, zBegin, X0, Y0, limitW, limitH, warp, lane, sLane, biLane, lo, a3_0, a3_1);
+		}
+#endif
+	}
+	{
+		const float sLane  = uintBitsToFloat(uvec4Comp(uScale.data[uint(zBegin * 4 + 4) + (channel >> 2u)], int(channel & 3u)));
+		const float biLane = uintBitsToFloat(uvec4Comp(uBias.data[uint(zBegin * 4 + 4) + (channel >> 2u)], int(channel & 3u)));
+		emitPoolRowRadv(0, zBegin + 1, X0, Y0, limitW, limitH, warp, lane, sLane, biLane, lo, b0_0, b0_1);
+		emitPoolRowRadv(1, zBegin + 1, X0, Y0, limitW, limitH, warp, lane, sLane, biLane, lo, b1_0, b1_1);
+#if LAYER_TILE_H >= 16
+		if (gl_WorkGroupSize.x < 256u)
+		{
+			emitPoolRowRadv(2, zBegin + 1, X0, Y0, limitW, limitH, warp, lane, sLane, biLane, lo, b2_0, b2_1);
+			emitPoolRowRadv(3, zBegin + 1, X0, Y0, limitW, limitH, warp, lane, sLane, biLane, lo, b3_0, b3_1);
+		}
+#endif
+	}
+#else
 	for (int z = zBegin; z < zBegin + ZPER; ++z)
 	{
 		coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> matC0_0 =
@@ -1149,6 +1287,7 @@ void main()
 		}
 #endif
 	}
+#endif
 
 #else
 	// ---- Family 2 (Flow: NIT = LAYER_IN, NOUT = LAYER_OUT, TILE_H = 8, NT = 4) ----

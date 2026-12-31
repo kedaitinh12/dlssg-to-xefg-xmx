@@ -540,6 +540,13 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
         const bool isK32 = (tileM_ == 16u && tileN_ == 16u && tileK_ == 32u);
         measured_ = rdna3RegMode == VulkanPolicy::Rdna3RegMode::Measured && activeLayout == MatCLayout::Gfx11Reg && useRegDir && !isXmx && !isK32 &&
             !options.coopMatTune; // that one compares shaders of its own
+        {
+            wchar_t env[4]{};
+            const DWORD length = GetEnvironmentVariableW(L"XEFG_COOP_MATRIX_LEAN", env, static_cast<DWORD>(std::size(env)));
+            lean_ = VulkanPolicy::WantsLeanKernels(activeLayout == MatCLayout::Gfx12Reg && useRegDir, !isXmx && !isK32, options.coopMatTune,
+                std::wstring_view(env, length < std::size(env) ? length : 0u));
+            measured_ = measured_ || lean_;
+        }
         const std::filesystem::path xmxDir = moduleDir / L"xmx_8x8x32";
         const std::filesystem::path stride5Dir = moduleDir / L"stride5";
         const std::filesystem::path stride5RegDir = (activeLayout == MatCLayout::Gfx12Reg)
@@ -581,7 +588,13 @@ bool CoopMatrixRoute::Install(Device& owner, const DeviceDesc& desc, const std::
                 ++loadedCount;
             }
 
-            if (measured_)
+            if (lean_)
+            {
+                if (const auto kind = VulkanPolicy::LeanKernelOf(layer.kernel); kind != VulkanPolicy::LeanKernel::None)
+                    spirvModulesOther_[i] = LoadSpirvFile((kind == VulkanPolicy::LeanKernel::Lean ? regDir / L"lean" : regDir) / (std::string(layer.info.kernel) + ".spv"));
+                others_[i].off = spirvModulesOther_[i].empty();
+            }
+            else if (measured_)
             {
                 OtherLayer& other = others_[i];
                 std::filesystem::path otherDir = moduleDir;
@@ -1055,7 +1068,7 @@ bool CoopMatrixRoute::EnsureLayerPipeline(Device& device, uint8_t layerIdx, Pipe
 
     (void)device;
     const uint32_t strideVal = (tileK_ == 32u) ? 12u : (s5 ? 5u : 4u);
-    const char* flowModeTag = other ? "sacc" : useFlowAb
+    const char* flowModeTag = other ? (lean_ ? "lean" : "sacc") : useFlowAb
         ? VulkanPolicy::FlowLdsModeName(static_cast<VulkanPolicy::FlowLdsMode>(flowAbMode))
         : (useFlowTh ? (flowThIdx == 1u ? "flow_th4" : "flow_th16")
                      : (useUpCache ? "upskip_cache" : nullptr));
@@ -1298,7 +1311,7 @@ void CoopMatrixRoute::PollParityResults(uint32_t completedSlot) noexcept
                     "\"status\":\"mismatch\",\"program\":\"" + std::string(layer.info.program) +
                     "\",\"kernel\":\"" + std::string(layer.info.kernel) +
                     "\",\"offset\":" + std::to_string(firstDiff) +
-                    ",\"action\":\"registers_stay\"");
+                    ",\"action\":\"" + (lean_ ? "usual_stays" : "registers_stay") + "\"");
             }
             else
             {
@@ -1374,8 +1387,10 @@ void CoopMatrixRoute::TookTimes(const CoopMatrixLayerTimestamps& timestamps, con
             std::snprintf(numbers, sizeof(numbers), ",\"less_time_percent\":%.1f,\"give_or_take\":%.1f,\"compared\":%u",
                 100.0 * other.trial.Gain(), 100.0 * other.trial.Spread(), other.trial.Compared());
             const auto& info = xefg_cuda::kLayers[i].info;
-            xefg_cuda::Report("coopmat_rdna3_timed", std::string("\"program\":\"") + info.program + "\",\"kernel\":\"" + info.kernel +
-                "\",\"sums_in\":\"" + (state == State::Fast ? "shared_memory" : "registers") + "\"" + (state == State::NoTimes ? ",\"reason\":\"no_times\"" : numbers));
+            xefg_cuda::Report(lean_ ? "coopmat_lean_timed" : "coopmat_rdna3_timed", std::string("\"program\":\"") + info.program + "\",\"kernel\":\"" + info.kernel +
+                (lean_ ? "\",\"group_memory\":\"" : "\",\"sums_in\":\"") +
+                (lean_ ? (state == State::Fast ? "under_16_kb" : "usual") : state == State::Fast ? "shared_memory" : "registers") + "\"" +
+                (state == State::NoTimes ? ",\"reason\":\"no_times\"" : numbers));
         }
         catch (...)
         {

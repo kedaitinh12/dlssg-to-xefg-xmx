@@ -12582,6 +12582,21 @@ int main()
 		{ Driver d{ -13, 0 }; CHECK(ask(d, made, 1u) == -13 && d.calls == 1); }
 	}
 
+	// RDNA 4's matrix kernels that take less of a group's memory
+	{
+		using VulkanPolicy::LeanKernel;
+		using VulkanPolicy::LeanKernelOf;
+		using VulkanPolicy::WantsLeanKernels;
+		CHECK(LeanKernelOf(2u) == LeanKernel::Lean && LeanKernelOf(3u) == LeanKernel::Lean && LeanKernelOf(9u) == LeanKernel::Registers);
+		for (uint32_t kernel = 0u; kernel < 16u; ++kernel)
+			CHECK((LeanKernelOf(kernel) == LeanKernel::None) == (kernel != 2u && kernel != 3u && kernel != 9u));
+		// The one with the sums in registers is another shader only where the usual one isn't that already
+		CHECK(!VulkanPolicy::CoopMatLayerWantsReg(true, false, true, 9u, false, VulkanPolicy::Rdna3RegMode::AllReg));
+		CHECK(VulkanPolicy::CoopMatLayerWantsReg(true, false, true, 2u, false, VulkanPolicy::Rdna3RegMode::AllReg) && VulkanPolicy::CoopMatLayerWantsReg(true, false, true, 3u, false, VulkanPolicy::Rdna3RegMode::AllReg));
+		CHECK(WantsLeanKernels(true, true, false, L"") && WantsLeanKernels(true, true, false, L"1") && !WantsLeanKernels(true, true, false, L"0"));
+		CHECK(!WantsLeanKernels(false, true, false, L"1") && !WantsLeanKernels(true, false, false, L"") && !WantsLeanKernels(true, true, true, L""));
+	}
+
 	// How evenly the picture moves through the generated frames
 	{
 		constexpr size_t kPixels = 480u;

@@ -1701,6 +1701,10 @@ jobs:
             Run "XeFG's own interface, by the game's picture" ("-hudless", "-set", "HudTierMode=1", "-status", "HUD T1: Native", "-better", "5.1,25.6,28.1")
             Run "DP4A, everything" ($sharp + $cleaner + ("-set", "NetworkPath=2", "-set", "ColumnSplatD3D12=1", "-set", "FineFlow=1", "-status", "Faster motion splat (DX12, DP4A models) | on",
               "-status", "Finer optical flow (DP4A models) | on", "-better", "3.4,7.9,32.9"))
+            # XeFG's debug lines, which only its own last pass draws: the mod's has to step aside
+            Run "Debug lines" ("-set", "HudTierMode=5", "-press", "Debug lines", "-save", "e2e\lines.bin")
+            Run "Debug lines, with the colors warped in the composition" ("-set", "HudTierMode=5", "-set", "OpticalComposeD3D12=1", "-press", "Debug lines", "-against", "e2e\lines.bin", "-atmost", "0", "0")
+            if ((Get-FileHash e2e\lines.bin).Hash -eq (Get-FileHash e2e\alone.bin).Hash) { $failed += "Debug lines: there are none" }
             # How evenly the picture goes through the generated frames (src/EvenSteps.h), by the test and by what the mod says of it in its log: -even is
             # how far a step may be from an even one, as a part of that
             $env:XEFG_STEPS = "2"
@@ -2029,6 +2033,8 @@ jobs:
             Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-against", "e2e\alone.bin", "-atmost", "110", "2.0"))
             # A camera that turns: without the option these are at 19.3, 16.6 and 16.0
             Run "The camera turns" ($quads + $curved + ("-set", "HudTierMode=5", "-turn", "0,-6", "-better", "14.05,33.9,18.1"))
+            Run "Debug lines" ("-set", "HudTierMode=5", "-press", "Debug lines", "-save", "e2e\lines.bin") # as with Direct3D
+            Run "Debug lines, with the colors warped in the composition" ("-set", "HudTierMode=5", "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-press", "Debug lines", "-against", "e2e\lines.bin", "-atmost", "0", "0")
             # The menu's three buttons, as on WARP. Whether the warp and the composition may run on this driver stays as it was, except with Default Settings
             $any = "-set", "VulkanWarpAnyAmd=1", "-status", "Warp colors in composition (Vulkan) | on"
             Run "Quality" ($any + ("-press", "Quality", "-turn", "0,-6", "-status", "Sharper motion | on", "-status", "Generated frames along the camera's turn (experimental) | on",
@@ -2330,6 +2336,12 @@ jobs:
 
       - name: Vulkan regression tests
         run: bash tests/vulkan_runtime/check_regressions.sh
+
+      # No driver here has their matrices: the shader as C++, the same bytes from each form of a kernel, and a missing barrier has to be seen
+      - name: Matrix kernels on the CPU
+        run: |
+          python3 tests/vulkan_runtime/coopmat_kernels.py
+          python3 tests/vulkan_runtime/coopmat_kernels.py --break
 
       - name: Early loader test
         working-directory: tests/vulkan_runtime
