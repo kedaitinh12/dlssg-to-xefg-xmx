@@ -78,7 +78,11 @@ float Look(inout float2 p)
         const float3 v = float3(((texel + 0.5) / of - 0.5) * size / focal, 1.0) - float3(look[0].w, look[1].w, look[2].w) * least;
         const float3 to = look[0].xyz * v.x + look[1].xyz * v.y + look[2].xyz * v.z;
         if (to.z > 0.05)
-            p = to.xy / to.z * focal;
+        {
+            // By no more than the frame can have hidden: by how much farther the nearer thing goes than what is behind it. Else it would stay as it is
+            const float2 by = to.xy / to.z * focal - p;
+            p += by * min(length(way.xy * focal - p * way.z) * (most - least) / max(length(by), 1e-4), 1.0);
+        }
         is = least;
     }
     return is;
