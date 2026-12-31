@@ -23,6 +23,7 @@
 #include "MfgPort/Wmma/MfgUNetChainRuntime.h"
 #include "../../tools/D3D12Dynamic.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -85,7 +86,7 @@ std::vector<ComPtr<ID3D12PipelineState>> handedOut;
 
 int refuseAt = -1;               // the pipeline that isn't made
 uint32_t wrong = 0u, wrongStep = 99u; // stand_in.hlsl's WRONG, and of which step
-uint32_t slowOrdinary = 1u, slowAco = 1u;
+uint32_t slowOrdinary = 1u;
 bool mayBegin = true;
 uint32_t settled = 0u;
 // Of the picture that is recorded
@@ -187,7 +188,7 @@ void STDMETHODCALLTYPE Dispatch(ID3D12GraphicsCommandList* l, UINT x, UINT y, UI
 		acoSteps |= 1u << step;
 		x = (kBaseW + 7u) / 8u, y = (kBaseH + 7u) / 8u, z = kUNetDefs[step].cout / 16u;
 	}
-	for (uint32_t i = 0u; i < (aco ? slowAco : slowOrdinary); ++i)
+	for (uint32_t i = 0u; i < (aco ? 1u : slowOrdinary); ++i)
 		l->Dispatch(x, y, z);
 }
 
@@ -493,7 +494,7 @@ void Anew(int32_t atScale = 0, bool deep = false)
 {
 	runtime.OnContextDestroyed(context);
 	scale = atScale, deepReuse = deep, deepTaken = false;
-	wrong = 0u, wrongStep = 99u, slowAco = slowOrdinary = 1u;
+	wrong = 0u, wrongStep = 99u, slowOrdinary = 1u;
 	for (uint32_t i = 0u; i < 4u && !Picture(); ++i) {}
 	Check(Picture(&ordinary) && acoRuns == 0u, "the ordinary picture");
 }
@@ -502,14 +503,18 @@ void Anew(int32_t atScale = 0, bool deep = false)
 uint32_t Until(Stage stage, uint32_t most, const std::string& what)
 {
 	std::vector<uint8_t> shown;
+	double longest = 0.0;
 	for (uint32_t i = 1u; i <= most; ++i)
 	{
+		const auto began = std::chrono::steady_clock::now();
 		Check(Picture(&shown), what + ": the chain stopped");
+		longest = (std::max)(longest, std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
 		Check(shown == ordinary, what + ": picture " + std::to_string(i) + " is another one");
 		if (runtime.Aco().stage == stage)
 			return i;
 	}
-	Fail(what + ": not after " + std::to_string(most) + " pictures, but stage " + std::to_string(static_cast<int>(runtime.Aco().stage)) + ", " + lastLog);
+	Fail(what + ": not after " + std::to_string(most) + " pictures, but stage " + std::to_string(static_cast<int>(runtime.Aco().stage)) + ", the longest picture " +
+		std::to_string(longest) + " s, " + lastLog);
 }
 void Same(uint32_t pictures, uint32_t steps, const std::string& what)
 {
@@ -642,9 +647,11 @@ void Times()
 	Check(runtime.Aco().gain > 0.2f, "by how much: " + lastLog);
 	Want(Mode::Off);
 	Anew();
-	slowAco = 4u;
+	// The stand-in takes Windows' software renderer about twice as long as XeFG's own kernels as it is. Four times that is more than a second, which
+	// KernelTrial takes for no time at all
 	Want(Mode::Trial);
 	const uint32_t after = Until(Stage::Slower, 1100u, "they are slower");
+	Check(runtime.Aco().gain < -0.2f, "by how much: " + lastLog);
 	Same(5u, 0u, "they are slower");
 	std::printf("PASS they are slower: %u pictures, %s\n", after, lastLog.c_str());
 }
