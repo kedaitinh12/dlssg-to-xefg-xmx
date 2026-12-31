@@ -122,6 +122,7 @@ int main(int argc, char** argv)
 	bool cuts = false; // to other scenes, of which the game tells neither by a reset nor by its camera
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
 	gPlugin.settings = { { "overlap", "0" }, { "xefghostmode", "1" }, { "hudtiermodeversion", "2" } };
+	int noCamera = 0; bool wrongCamera = false;
 	for (int i = 1; i < argc; ++i)
 	{
 		const std::string a = argv[i];
@@ -158,6 +159,8 @@ int main(int argc, char** argv)
 		else if (a == "-slide") { if (std::sscanf(next(), "%lf,%lf", &scene.slide[0], &scene.slide[1]) != 2) return 2; }
 		else if (a == "-told") scene.told = true;
 		else if (a == "-cuts") cuts = true;
+		else if (a == "-nocamera") noCamera = std::atoi(next());
+		else if (a == "-wrongcamera") wrongCamera = true;
 		else if (a == "-untold") scene.untold = true;
 		else if (a == "-settle") settle = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-before") before = static_cast<uint32_t>(std::atoi(next()));
@@ -257,9 +260,12 @@ int main(int argc, char** argv)
 		params.Set("DLSSG.EnableInterp", 1u);
 		params.Set("DLSSG.Reset", restart ? 1u : 0u);
 		params.Set("DLSSG.MultiFrameCount", frames);
-		params.Set("DLSSG.CameraNear", 0.1f);
-		params.Set("DLSSG.CameraFar", 1000.0f);
-		params.Set("DLSSG.CameraFOV", static_cast<float>(Scene::kFov));
+		static uint32_t calls = 0u;
+		++calls;
+		const bool none = noCamera == 1 || (noCamera == 2 && calls % 3u == 0u) || (noCamera == 3 && calls % 2u == 0u);
+		params.Set("DLSSG.CameraNear", none ? 0.0f : wrongCamera ? 1.0f : 0.1f);
+		params.Set("DLSSG.CameraFar", none ? 0.0f : wrongCamera ? 100.0f : 1000.0f);
+		params.Set("DLSSG.CameraFOV", none ? 0.0f : wrongCamera ? 1.0472f : static_cast<float>(Scene::kFov));
 		params.Set("DLSSG.CameraAspectRatio", static_cast<float>(W) / static_cast<float>(H));
 		const char* const axes[4] = { "Pos", "Up", "Right", "Fwd" };
 		// In the game's world y goes up
