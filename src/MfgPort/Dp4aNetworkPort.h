@@ -108,7 +108,7 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 // Behind a dispatch for which OnDispatch returned false, once it's in the list by whichever shader
 void AfterDispatch() noexcept;
 
-// False: the port runs wherever it can, as somebody chose it by hand. Otherwise each part is timed in the game against the way without the port
+// False: the port runs wherever it can, as somebody chose it by hand, which NetworkPortBackend does on Direct3D 12. Otherwise each part is timed in the game against the way without the port
 void SetTimed(bool timed) noexcept;
 uint32_t TimesTest() noexcept; // XEFG_NETWORK_TIMES_TEST, for software renderers: with 1 the port's times count half, with 2 twice
 
