@@ -1,0 +1,36 @@
+name: Frayxel trial
+on: { push: { branches: ["trial/duet-frayxel*"] } }
+permissions: { contents: read }
+jobs:
+  run:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: microsoft/setup-msbuild@v3
+      - name: Vulkan headers
+        id: vulkan
+        uses: ./.github/actions/vulkan-headers
+      - shell: pwsh
+        run: |
+          msbuild tests\standalone\standalone_test.vcxproj -p:Configuration=Release -p:Platform=x64 "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" -m -nologo -v:minimal '-clp:NoSummary;ForceNoAlign'
+          if ($LASTEXITCODE) { exit 1 }
+          $zip = Join-Path $env:RUNNER_TEMP "warp.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip -MaximumRetryCount 12 -RetryIntervalSec 15
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          Expand-Archive $zip warp -Force
+          New-Item -ItemType Directory -Force "tests\standalone\bin\warp\x64" | Out-Null
+          Copy-Item warp\build\native\bin\x64\d3d10warp.dll tests\standalone\bin\warp\x64
+          New-Item -ItemType Directory dump | Out-Null; $env:XEMFG_DUMP = (Resolve-Path dump).Path
+          & tests\standalone\bin\standalone_test64.exe frayxel
+          $code = $LASTEXITCODE
+          Add-Type -AssemblyName System.IO.Compression
+          foreach ($f in Get-ChildItem dump -Filter *.ppm | Where-Object Name -NotMatch "HDR|half") {
+            $all = [IO.File]::ReadAllBytes($f.FullName); $m = New-Object IO.MemoryStream
+            $z = New-Object IO.Compression.GZipStream($m, [IO.Compression.CompressionLevel]::Optimal, $true)
+            $start = $all.Length - 640*360*3
+            for ($y = 36; $y -lt 134; ++$y) { $z.Write($all, $start + ($y*640+48)*3, 164*3) }
+            $z.Close(); $b = [Convert]::ToBase64String($m.ToArray())
+            for ($i = 0; $i -lt $b.Length; $i += 4000) { Write-Host "@@$($f.BaseName) $($b.Substring($i, [Math]::Min(4000, $b.Length-$i)))" }
+          }
+          exit $code
