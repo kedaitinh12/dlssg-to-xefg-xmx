@@ -445,8 +445,8 @@ inline VKAPI_ATTR VkResult VKAPI_CALL CreateFramebuffer(VkDevice, const VkFrameb
 }
 inline VKAPI_ATTR void VKAPI_CALL DestroyFramebuffer(VkDevice, VkFramebuffer frame, const VkAllocationCallbacks*) { Free<VkFramebuffer, Framebuffer>(frame); }
 
-// The first is the scene's, the second the panel's
-inline VKAPI_ATTR VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice, VkPipelineCache, uint32_t count, const VkGraphicsPipelineCreateInfo*, const VkAllocationCallbacks*, VkPipeline* pipelines)
+// The first is the scene's, the others the panel's
+inline VKAPI_ATTR VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice, VkPipelineCache, uint32_t count, const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks*, VkPipeline* pipelines)
 {
 	Driver& v = It();
 	const auto vs = SceneCode("Vs", "vs_5_0");
@@ -459,6 +459,8 @@ inline VKAPI_ATTR VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice, VkPipeli
 		d.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
 		d.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
 		d.BlendState.RenderTarget[0].RenderTargetWriteMask = d.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+		if (auto& b = d.BlendState.RenderTarget[0]; infos[i].pColorBlendState->pAttachments[0].blendEnable) // one and zero, whatever it says
+			b.BlendEnable = TRUE, b.SrcBlend = b.SrcBlendAlpha = D3D12_BLEND_ONE, b.DestBlend = b.DestBlendAlpha = D3D12_BLEND_ZERO, b.BlendOp = b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
 		d.SampleMask = UINT_MAX;
 		d.RasterizerState = { D3D12_FILL_MODE_SOLID, D3D12_CULL_MODE_NONE };
 		d.RasterizerState.DepthClipEnable = TRUE;

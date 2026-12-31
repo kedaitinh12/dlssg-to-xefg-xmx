@@ -2,14 +2,18 @@
 //
 // Super resolution with NVIDIA's DLSS: nvngx_dlss.dll from the folder XeMFG-SR, run by the driver's NGX on NVIDIA's graphics cards, or by a
 // replacement of it from that folder: one that runs DLSS on others (d4r's nvngx.dll on Radeon), or one with kernels of its own for NVIDIA's networks
-// (Odd DLSS's on an RTX 50 or 40). NVIDIA's SDK isn't needed to build this.
+// (Odd DLSS's on an RTX 50 or 40), or a package that is made for OptiScaler. NVIDIA's SDK isn't needed to build this.
 
 #include "UpscalerDlss.h"
 #include "UpscalerOpenSr.h"
 
+#include "../NgxParameters.h"
+
 #include <algorithm>
 #include <cstdio>
+#include <string>
 #include <type_traits>
+#include <vector>
 
 namespace xemfg_standalone
 {
@@ -199,6 +203,25 @@ bool Load(const std::wstring& file, NgxCalls& calls) noexcept
 		get(calls.release, "NVSDK_NGX_D3D12_ReleaseFeature");
 }
 
+NgxPackage gPackage;
+
+bool LoadPackage(const std::wstring& file, NgxCalls& calls) noexcept
+{
+	const HMODULE dll = LoadLibraryExW(file.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+	NgxPackage p;
+	const auto get = [&](auto& f, const char* name) {
+		f = dll ? reinterpret_cast<std::remove_reference_t<decltype(f)>>(GetProcAddress(dll, name)) : nullptr;
+		return f != nullptr;
+	};
+	if (!get(p.init, "NVSDK_NGX_D3D12_Init_Ext") || !get(p.create, "NVSDK_NGX_D3D12_CreateFeature") || !get(p.evaluate, "NVSDK_NGX_D3D12_EvaluateFeature") ||
+		!get(p.release, "NVSDK_NGX_D3D12_ReleaseFeature"))
+		return false;
+	get(p.shutdown, "NVSDK_NGX_D3D12_Shutdown1");
+	get(p.populate, "NVSDK_NGX_D3D12_PopulateParameters_Impl");
+	calls = CallsOf(p);
+	return true;
+}
+
 // The driver's own, where its installer says that it is
 bool LoadDrivers(NgxCalls& calls)
 {
@@ -218,6 +241,55 @@ bool LoadDrivers(NgxCalls& calls)
 }
 } // namespace
 
+NgxCalls CallsOf(const NgxPackage& package) noexcept
+{
+	gPackage = package;
+	NgxCalls calls;
+	calls.init = [](const char*, int32_t, const char*, const wchar_t* data, ID3D12Device* device, uint32_t sdk, const NgxFeatureInfo* info) {
+		return gPackage.init(0x584D4647u, data, device, sdk, info); // a number of this program's own
+	};
+	calls.shutdown = package.shutdown;
+	calls.parameters = [](NGXParameter** made) {
+		auto* const p = new NgxParameters;
+		// It is there until the package says something else, as in OptiScaler
+		p->Set("SuperSampling.Available", 1);
+		p->Set("SuperSampling.FeatureInitResult", 1);
+		p->Set("SuperSampling.NeedsUpdatedDriver", 0);
+		*made = p;
+		return gPackage.populate ? gPackage.populate(p) : NGX_SUCCESS;
+	};
+	calls.destroy = [](NGXParameter* p) -> NGXResult { return delete static_cast<NgxParameters*>(p), NGX_SUCCESS; };
+	calls.create = package.create;
+	calls.evaluate = package.evaluate;
+	calls.release = package.release;
+	return calls;
+}
+
+std::wstring FindDlssPackage(const std::wstring& folder)
+{
+	const auto list = [](const std::wstring& pattern, DWORD kind) {
+		std::vector<std::wstring> all;
+		WIN32_FIND_DATAW f{};
+		const HANDLE find = FindFirstFileW(pattern.c_str(), &f);
+		if (find == INVALID_HANDLE_VALUE)
+			return all;
+		do
+			if ((f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == kind && f.cFileName[0] != L'.')
+				all.emplace_back(f.cFileName);
+		while (FindNextFileW(find, &f));
+		FindClose(find);
+		std::sort(all.begin(), all.end());
+		return all;
+	};
+	for (const std::wstring& name : list(folder + L"custom\\*", FILE_ATTRIBUTE_DIRECTORY))
+	{
+		const std::wstring in = folder + L"custom\\" + name + L"\\dlss\\";
+		if (const auto dlls = list(in + L"*nvngx.dll", 0u); !dlls.empty())
+			return in + dlls.front();
+	}
+	return {};
+}
+
 std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& first, const NgxCalls& calls, const std::wstring& folder, uint32_t preset, std::string& why)
 {
 	auto made = std::make_unique<Dlss>();
@@ -230,6 +302,14 @@ std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& fir
 		return opensr;
 	static const bool games = GetModuleHandleW(L"_nvngx.dll") || GetModuleHandleW(L"nvngx.dll"); // NGX was there before this: not ours to end
 	NgxCalls calls;
+	if (const std::wstring package = FindDlssPackage(folder); !package.empty())
+	{
+		// One that doesn't run on this graphics card says so: nothing else is tried in its place, or nobody would know which one it is
+		if (LoadPackage(package, calls))
+			return MakeDlss(device, first, calls, package.substr(0u, package.find_last_of(L'\\') + 1u), preset, why);
+		why = "the package in XeMFG-SR\\custom doesn't load, or it isn't one of DLSS";
+		return nullptr;
+	}
 	for (const wchar_t* const place : { L"", L"d4r\\" })
 		if (Load(folder + place + L"nvngx.dll", calls))
 		{

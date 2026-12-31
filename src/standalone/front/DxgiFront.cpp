@@ -285,6 +285,20 @@ bool DeviceBelow12(IDXGISwapChain* chain, ComPtr<ID3D11Device>& d11, bool& isTen
 	return true;
 }
 
+// How a game is kept from working ahead of the display. One that waits for its swap chain begins a picture only when the ones before it are taken, and with
+// room for a single one it goes slower while the standalone holds a picture back (LimitToDisplay, LowLatency). So far this is only said, nothing is changed
+void SayHowItWaits(IDXGISwapChain* chain, const DXGI_SWAP_CHAIN_DESC& d) noexcept
+{
+	ComPtr<IDXGISwapChain2> two;
+	UINT most = 0u;
+	if (!(d.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT))
+		FrontLog("the game's swap chain: %u buffers, the game doesn't wait for it", d.BufferCount);
+	else if (SUCCEEDED(chain->QueryInterface(IID_PPV_ARGS(&two))) && SUCCEEDED(two->GetMaximumFrameLatency(&most)))
+		FrontLog("the game's swap chain: %u buffers, the game can wait until fewer than %u pictures are on their way", d.BufferCount, most);
+	else
+		FrontLog("the game's swap chain: %u buffers, the game can wait for it", d.BufferCount);
+}
+
 void OnPresent(IDXGISwapChain* chain) noexcept
 {
 	Front& front = Front::Get();
@@ -355,6 +369,8 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 			p.colorSpace = static_cast<uint32_t>(it->second.colorSpace);
 		const Step step = d11 ? front.Next(p, gCopier11.Taken(), [](uint64_t number, uint32_t ms) { gCopier11.Drawn(number, ms); }) :
 			front.Next(p, gCopier12.Taken(), [](uint64_t number, uint32_t ms) { WaitForFence(gCopier12.ready.Get(), number, ms); });
+		if (step == Step::Open)
+			SayHowItWaits(chain, d);
 		if (step == Step::Open)
 			front.Opened(d11 ? gCopier11.Open(d11.Get(), front.Handles(), ten) : gCopier12.Open(d12.Get(), queue.Get(), front.Handles()));
 		copy = step == Step::Copy;

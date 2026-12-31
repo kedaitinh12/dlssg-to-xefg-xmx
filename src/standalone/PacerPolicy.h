@@ -970,7 +970,10 @@ private:
 // is learned from picture to picture, from what every API has: when the game went on, and when the graphics card was through with the picture that it
 // had just shown. How much of the wait stays and how fast it follows are what LarpSandwich Native found (GPL-3.0-or-later).
 // It goes up slowly and down at once: a graphics card that was through before the game even went on had nothing to do meanwhile, and every picture
-// that is held then is one that is missing. After a pause or a hitch it doesn't go up until a few pictures have come as they usually do
+// that is held then is one that is missing. After a pause or a hitch it doesn't go up until a few pictures have come as they usually do.
+// What moves in the game moves by the time between two of these moments, and no pacer behind it makes that even again. The graphics card is through
+// a little sooner or later each time, so a held game doesn't follow that at once: it goes on where the last pictures' beat has it, and is half as
+// far off that as the hold would have it. That a held game keeps a beat is Tequila's idea (GPL-3.0-or-later)
 class Holder
 {
 public:
@@ -995,6 +998,7 @@ public:
 		if (wentOn == 0 || took < 0.0 || took > second * kPauseSeconds)
 		{
 			hold = works = 0.0;
+			steps = 0u;
 			rest = wentOn == 0 ? 0u : kRest;
 		}
 		else if (works > 0.0 && took > works * kHitch && hitches < kHitches) // more of them, and the game is that slow now
@@ -1008,7 +1012,16 @@ public:
 			rest -= rest != 0u;
 			hitches = 0u;
 		}
+		const int64_t before = wentOn;
 		wentOn = now + static_cast<int64_t>(hold);
+		if (steps >= kSteps && hold > 0.0 && rest == 0u)
+		{
+			const double beat = Beat(), off = static_cast<double>(wentOn - before) - beat;
+			if (off > -kFarSeconds * second) // else the scene has become that much lighter: nothing is kept waiting for the old beat
+				wentOn = (std::max)(now, before + static_cast<int64_t>(beat + off * kFollows));
+		}
+		if (before != 0)
+			apart[steps++ % kSteps] = static_cast<double>(wentOn - before);
 		past[number % kPast] = { number, wentOn };
 		return wentOn;
 	}
@@ -1018,14 +1031,24 @@ private:
 	static constexpr double kLead = 0.85, kLeastSeconds = 0.004; // of the game's own time for a picture: that much before the graphics card needs it, it goes on
 	static constexpr double kGain = 0.15;
 	static constexpr double kMostSeconds = 0.15, kPauseSeconds = 0.25, kHitch = 3.0;
+	static constexpr double kFollows = 0.5, kFarSeconds = 0.008;
 	static constexpr uint32_t kRest = 4u, kHitches = 3u;
-	static constexpr size_t kPast = 8u;
+	static constexpr size_t kPast = 8u, kSteps = 9u;
+	// Between the last pictures, without the two longest and the two shortest
+	double Beat() const noexcept
+	{
+		auto of = apart;
+		std::sort(of.begin(), of.end());
+		return (of[2] + of[3] + of[4] + of[5] + of[6]) / 5.0;
+	}
 	struct Past
 	{
 		uint64_t number;
 		int64_t wentOn;
 	};
 	std::array<Past, kPast> past{};
+	std::array<double, kSteps> apart{};
+	size_t steps = 0u; // since the last pause
 	double second, hold = 0.0, works = 0.0;
 	int64_t wentOn = 0;
 	uint32_t rest = 0u, hitches = 0u;

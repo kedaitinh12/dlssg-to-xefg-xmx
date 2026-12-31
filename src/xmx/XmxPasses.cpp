@@ -1049,7 +1049,12 @@ namespace
 			{ Slots[SetSrv], reinterpret_cast<void*>(&HookSetSrv) }, { Slots[SetUav], reinterpret_cast<void*>(&HookSetUav) },
 			{ Slots[Dispatch], reinterpret_cast<void*>(&HookDispatch) }, { Slots[Barrier], reinterpret_cast<void*>(&HookBarrier) },
 			{ Slots[SetHeaps], reinterpret_cast<void*>(&HookSetHeaps) } };
-		return lists.Hook(list, hooks);
+		if (!lists.Hook(list, hooks))
+			return false;
+		static std::atomic_bool told = false;
+		if (VtableHooks::otherMethods.load(std::memory_order_relaxed) != 0u && !told.exchange(true))
+			Log::Info("XMX passes: command lists don't all have the same methods here, this one is of type {}", static_cast<int>(list->GetType()));
+		return true;
 	}
 
 	void Tell(Status now)

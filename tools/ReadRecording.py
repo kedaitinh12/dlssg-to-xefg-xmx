@@ -7,10 +7,13 @@ that is, and writes it out for tests/end_to_end/recording.cpp, which has this mo
     python tools/ReadRecording.py info RECORDING
     python tools/ReadRecording.py export RECORDING FOLDER [--from 0] [--count 24] [--crop 1280x720] [--every 2]
     python tools/ReadRecording.py check RECORDING
+    python tools/ReadRecording.py export RECORDING_OF_RAY_RECONSTRUCTION FILE [--from 0] [--count 24]
 
 With --every 2 only every second of the game's frames is given, and the ones between are what the generated frames should have been. The motion
 vectors of the two steps are put together for that. check says whether the motion vectors, the depth and the picture without the interface fit the
-pictures, and which of the usual mistakes it is if not: ghosts and tears come from the game's side then, not from this mod's. Needs numpy, and zstandard, Python 3.14 or the zstd program where the recording is compressed.
+pictures, and which of the usual mistakes it is if not: ghosts and tears come from the game's side then, not from this mod's. Of ray reconstruction it says
+whether there are pixels that are no number, how the camera is moved within a pixel, and whether the reflections have a distance. What a game gave ray
+reconstruction becomes one file, which own_rr.exe -play (tests/own_rr) makes the pictures of. Needs numpy, and zstandard, Python 3.14 or the zstd program where the recording is compressed.
 """
 import argparse
 import json
@@ -51,6 +54,7 @@ class Texture:
         kinds = entry["kinds"] if isinstance(entry["kinds"], list) else [entry["kinds"] >> (8 * c) & 0xFF for c in range(self.channels)]
         self.kinds = [(k >> 5, 32 if k >> 5 == FP32 else 16 if k >> 5 == FP16 else max(k & 31, 1)) for k in kinds[:self.channels]]
         self.reference, self.table = entry.get("reference"), entry["table"]
+        self.dxgi, self.flags = entry.get("dxgi_format", 0), entry.get("flags", 0)
         self.across, self.down = (self.width + TILE - 1) // TILE, (self.height + TILE - 1) // TILE
 
 
@@ -328,6 +332,57 @@ def export(r: Recording, to: Path, first: int, count: int, crop: tuple[int, int]
     print(f"\n{kept} frames of {cw} x {ch}" + (", with the ones between them" if every > 1 else ""), file=sys.stderr)
 
 
+def export_rr(r: Recording, to: Path, first: int, count: int) -> None:
+    """What the mod's own ray reconstruction reads, as src/rr/OwnRr.cpp takes it from the game, in one file for own_rr.exe -play."""
+    chosen = range(first, min(first + count, len(r.frames)))
+    if not chosen:
+        raise ValueError(f"the recording has {len(r.frames)} frames")
+    missing = [n for n in ("color", "depth", "motion", "normals", "diffuse_albedo", "specular_albedo") if n not in r.textures]
+    if missing:
+        raise ValueError("the game didn't give " + ", ".join(missing))
+    corners = {"color": "Color", "depth": "Depth", "motion": "MV", "normals": "Normals", "roughness": "Roughness", "diffuse_albedo": "DiffuseAlbedo", "specular_albedo": "SpecularAlbedo"}
+    roles, out, sizes = [n for n in corners if n in r.textures], [], set()
+    for n in chosen:
+        call, c = r.parameters(n), r.decode(n, set(roles))
+        w = whole(call, "DLSS.Render.Subrect.Dimensions.Width") or whole(call, "Width")
+        h = whole(call, "DLSS.Render.Subrect.Dimensions.Height") or whole(call, "Height")
+        W, H, flags = whole(call, "OutWidth"), whole(call, "OutHeight"), whole(call, "DLSS.Feature.Create.Flags")
+        small = flags & 2 or r.textures["motion"].width < W or r.textures["motion"].height < H
+        mw, mh = (w, h) if small else (W, H)
+
+        def part(role: str, channels: int) -> bytes:
+            x, y = (whole(call, f"DLSS.Input.{corners[role]}.Subrect.Base.{v}") for v in "XY")
+            width, height = (mw, mh) if role == "motion" else (w, h)
+            a = floats(r, role, c[role])[y:y + height, x:x + width, :channels]
+            if a.shape[:2] != (height, width):
+                raise ValueError(f"the game's {role} is smaller than it says")
+            return np.concatenate([a, np.ones((height, width, channels - a.shape[2]), np.float32)], -1).astype("<f4").tobytes()
+
+        d = r.textures["depth"]
+        hardware = whole(call, "DLSS.Use.HW.Depth", -1)
+        if d.flags & 2 or d.dxgi in (19, 20, 21, 40, 44, 45, 46, 55) or hardware < 0 and not d.flags & 5:  # as RrHost.h's HasHardwareDepth
+            hardware = 1
+        packed = whole(call, "DLSS.Roughness.Mode", -1)
+        packed = "roughness" not in roles if packed < 0 else packed == 1
+        camera = [call.get(name) for name in ("WorldToViewMatrix", "ViewToClipMatrix")]
+        bits = bool(flags & 8) | (hardware == 1) << 1 | bool(packed) << 2 | (r.textures["normals"].kinds[0][0] == UNORM) << 3 | all(camera) << 4 | bool(flags & 4) << 5
+        exposure = real(call, "DLSS.Pre.Exposure", 1.0)
+        scale = [(real(call, f"MV.Scale.{v}", 1.0) or 1.0) * a / b for v, a, b in (("X", w, mw), ("Y", h, mh))]
+        out.append(struct.pack("<2I5f", int(n == first or r.frames[n][6] != 0 or whole(call, "Reset") != 0), bits, real(call, "Jitter.Offset.X", 0.0), real(call, "Jitter.Offset.Y", 0.0),
+                               *scale, exposure if exposure > 0.0 else 1.0)
+                   + b"".join(struct.pack("<16f", *(m or [0.0] * 16)) for m in camera) + part("color", 4) + part("depth", 1) + part("motion", 2) + part("normals", 4)
+                   + (part("roughness", 1) if "roughness" in roles and not packed else np.ones(w * h, "<f4").tobytes()) + part("diffuse_albedo", 4) + part("specular_albedo", 4))
+        sizes.add((w, h, mw, mh, W, H))
+        if len(sizes) > 1:
+            raise ValueError("the picture's size changes in it: take the frames before or after that (--from, --count)")
+        print(f"\r{n - first + 1} of {len(chosen)}", end="", file=sys.stderr)
+    to.parent.mkdir(parents=True, exist_ok=True)
+    with open(to, "wb") as f:
+        f.write(struct.pack("<4s7I", b"RRP1", *sizes.pop(), len(out)))
+        f.writelines(out)
+    print(f"\n{len(out)} frames of {w} x {h}, to {W} x {H}", file=sys.stderr)
+
+
 # ---- Whether what the game gave is right. How the vectors and the depth are judged is after nr_input_check.hpp of DLSSNR-RDNA3 (MIT, Copyright (c) 2026
 # mochizuki0323): the frame before, moved by the vectors, has to be nearer to the frame than when it is moved in any of the ways that are usually wrong
 
@@ -384,7 +439,8 @@ def judge_motion(frames: list[dict]) -> tuple[str, str]:
         moves.append(m[y, x])
         for to, other in ((before, n - 1), (after, n + 1)):
             o = frames[other]["motion"] if 0 < other < len(frames) else None
-            to.append(m[y, x] if o is None else o[y, x])
+            there = m[y, x] if o is None else o[y, x]
+            to.append(np.where(np.isfinite(there).all(-1, keepdims=True), there, m[y, x]))  # that frame can have some that are no number
     if not cur:
         return "unknown", "nothing moves in it, or the picture begins anew at every frame. Record while the camera turns"
     cur, past, places, moves = (np.concatenate(a) for a in (cur, past, places, moves))
@@ -516,16 +572,88 @@ def judge_bare(frames: list[dict]) -> tuple[str, str]:
     return "right", f"{100 * here:.1f} % of the pixels differ from the shown picture, which are the interface"
 
 
+# Numbers that are none, and how often the camera is moved to another place within a pixel, are what Tequila looks after for the same upscalers
+# (crates/larp-gpu/src/dlss.rs and dlss/sanitize.rs, GPL-3.0-or-later)
+
+def judge_numbers(broken: dict[str, list[int]]) -> tuple[str, str]:
+    """broken: of each texture how many pixels are no number, picture by picture."""
+    bad = {name: n for name, n in broken.items() if any(n)}
+    if not bad:
+        return "right", "every pixel of " + ", ".join(broken) + " is a number"
+    return "wrong", ", ".join(f"{name}: up to {max(n)} pixels in {sum(v != 0 for v in n)} of {len(n)} pictures" for name, n in bad.items()) + " are NaN or infinite, which an upscaler makes black squares of"
+
+
+def no_numbers(r: Recording, role: str, code: np.ndarray, part=lambda a: a) -> int | None:
+    """None: this texture can't have any."""
+    if r.textures[role].kinds[0][0] == UNORM:
+        return None
+    return int((~np.isfinite(part(floats(r, role, code)))).any(-1).sum())
+
+
+def judge_jitter(places: list[tuple[float, float]]) -> tuple[str, str]:
+    if any(not math.isfinite(v) or abs(v) > 1.0 for p in places for v in p):
+        return "wrong", "it is more than a pixel, so it isn't given in pixels"
+    if len(set(places)) == 1:
+        return "wrong", "the camera isn't moved within a pixel from picture to picture, so nothing can be learned from the ones before"
+    n = len(places)
+    again = next((p for p in range(1, n) if all(places[i] == places[i + p] for i in range(n - p)) and n - p >= 2), 0)
+    if again:
+        return ("doubtful" if again < 32 else "right"), f"the camera goes through {again} places within a pixel and starts again. Ray reconstruction does better with 32 or more"
+    return ("right" if n > 32 else "unknown"), f"{len(set(places))} places in {n} pictures" + ("" if n > 32 else ", which are too few to see when it starts again")
+
+
+def judge_reflections(given: dict[str, list[float]]) -> tuple[str, str]:
+    """given: how much of the picture has a distance, by texture."""
+    if not given:
+        return "doubtful", "the game doesn't say how far away what is mirrored is. It is moved like the surface then, and smears when the camera moves"
+    name, parts = max(given.items(), key=lambda g: max(g[1]))
+    if max(parts) == 0.0:
+        return "wrong", f"{name} has no distance anywhere"
+    return "right", f"{name} has one in {100 * float(np.mean(parts)):.0f} % of the picture"
+
+
+def check_rr(r: Recording) -> dict[str, tuple[str, str]]:
+    corners = {"color": "Color", "depth": "Depth", "motion": "MV", "normals": "Normals", "diffuse_albedo": "DiffuseAlbedo", "specular_albedo": "SpecularAlbedo"}
+    distances = {"specular_hit_distance": "DLSSD.SpecularHitDistance", "specular_ray": "DLSSD.SpecularRayDirectionHitDistance"}
+    roles = [n for n in (*corners, *distances) if n in r.textures]
+    broken, given, places = {}, {}, []
+    for n in range(len(r.frames)):
+        call, c = r.parameters(n), r.decode(n, set(roles))
+        w = whole(call, "DLSS.Render.Subrect.Dimensions.Width") or whole(call, "Width")
+        h = whole(call, "DLSS.Render.Subrect.Dimensions.Height") or whole(call, "Height")
+        for role in roles:
+            base = f"DLSS.Input.{corners[role]}" if role in corners else distances[role]
+            x, y = (whole(call, f"{base}.Subrect.Base.{v}") for v in "XY")
+            # Vectors at the output's size are looked at as a whole
+            part = (lambda a: a) if role == "motion" and not whole(call, "DLSS.Feature.Create.Flags") & 2 else lambda a, x=x, y=y: a[y:y + h, x:x + w]
+            if (bad := no_numbers(r, role, c[role], part)) is not None:
+                broken.setdefault(role, []).append(bad)
+            if role in distances:
+                a = part(floats(r, role, c[role]))[..., -1]
+                given.setdefault(role, []).append(float((np.isfinite(a) & (a > 0.0)).mean()))
+        places.append((real(call, "Jitter.Offset.X", 0.0), real(call, "Jitter.Offset.Y", 0.0)))
+        print(f"\r{n + 1} of {len(r.frames)}", end="", file=sys.stderr)
+    print(file=sys.stderr)
+    out = {"numbers": judge_numbers(broken)} if broken else {}
+    return out | {"jitter": judge_jitter(places), "how far away what is mirrored is": judge_reflections(given)}
+
+
 def check(r: Recording) -> dict[str, tuple[str, str]]:
     """What is right and wrong, by name: right, wrong, doubtful or unknown, and why."""
+    if r.feature == "rr":
+        return check_rr(r)
     if r.feature != "fg":
         raise ValueError(f"this is a recording of {r.feature}")
+    broken = {}
     shown = r.textures["backbuffer"]
     bare = "hudless" in r.textures and (r.textures["hudless"].width, r.textures["hudless"].height) == (shown.width, shown.height)
     frames, out = [], {}
     for n in range(len(r.frames)):
         call, c = r.parameters(n), r.decode(n, {"backbuffer", "motion", "depth"} | ({"hudless"} if bare else set()))
         light = used(call, "Backbuffer", luma(r, "backbuffer", c["backbuffer"]))
+        for role, name in (("backbuffer", "Backbuffer"), ("hudless", "HUDLess"), ("motion", "MVecs"), ("depth", "Depth")):
+            if role in c and (bad := no_numbers(r, role, c[role], lambda a, name=name: used(call, name, a))) is not None:
+                broken.setdefault(role, []).append(bad)
         f = {"shown": light, "luma": light, "follows": n > 0 and r.frames[n][6] == 0 and whole(call, "DLSSG.Reset") == 0,
              "depth": used(call, "Depth", floats(r, "depth", c["depth"])[..., 0]), "inverted": whole(call, "DLSSG.DepthInverted") != 0, "motion": None}
         if bare and (b := used(call, "HUDLess", luma(r, "hudless", c["hudless"]))).shape == light.shape:
@@ -552,6 +680,8 @@ def check(r: Recording) -> dict[str, tuple[str, str]]:
     out["depth's place"] = judge_place(middle["depth"], middle["luma"])
     if all("bare" in f for f in frames):
         out["picture without the interface"] = judge_bare(frames)
+    if any(any(n) for n in broken.values()):
+        out["numbers"] = judge_numbers(broken)
     return out
 
 
@@ -578,6 +708,8 @@ def main() -> int:
         elif args.what == "check":
             for name, (verdict, why) in check(r).items():
                 print(f"{verdict.upper():8} {name}: {why}")
+        elif r.feature == "rr":
+            export_rr(r, args.folder, args.first, args.count)
         else:
             export(r, args.folder, args.first, args.count, args.crop, args.every)
     except (OSError, ValueError, KeyError, RuntimeError) as e:

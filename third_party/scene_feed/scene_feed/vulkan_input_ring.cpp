@@ -169,10 +169,12 @@ bool InputRing::EnsurePipelines() noexcept
 
 // A slot's texture, at least of that size: a dynamic resolution works in the top-left part of one that fits its largest.
 // Only for a free slot, so neither device still uses the one it replaces.
-bool InputRing::EnsureTexture(Texture& texture, uint32_t width, uint32_t height, DXGI_FORMAT format, VkFormat vulkan) noexcept
+// XeMFG, copied: of just that size, and what goes into it is copied, not written by a shader.
+bool InputRing::EnsureTexture(Texture& texture, uint32_t width, uint32_t height, DXGI_FORMAT format, VkFormat vulkan, bool copied) noexcept
 {
-    if (texture.view && texture.format == format && texture.width >= width && texture.height >= height) return true;
-    const bool grows = texture.format == format;
+    if (texture.view && texture.format == format && (copied ? texture.width == width && texture.height == height : texture.width >= width && texture.height >= height))
+        return true;
+    const bool grows = texture.format == format && !copied;
     const uint32_t newWidth = grows ? std::max(width, texture.width) : width, newHeight = grows ? std::max(height, texture.height) : height;
     Destroy(texture);
     VkExternalMemoryImageCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
@@ -184,7 +186,7 @@ bool InputRing::EnsureTexture(Texture& texture, uint32_t width, uint32_t height,
     image.mipLevels = image.arrayLayers = 1;
     image.samples = VK_SAMPLE_COUNT_1_BIT;
     image.tiling = VK_IMAGE_TILING_OPTIMAL;
-    image.usage = VK_IMAGE_USAGE_STORAGE_BIT;
+    image.usage = copied ? VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT : VK_IMAGE_USAGE_STORAGE_BIT;
     image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (!Importable(device_, image)) return false;
     D3D12_HEAP_PROPERTIES heap{};
@@ -196,7 +198,7 @@ bool InputRing::EnsureTexture(Texture& texture, uint32_t width, uint32_t height,
     desc.DepthOrArraySize = desc.MipLevels = 1;
     desc.Format = format;
     desc.SampleDesc.Count = 1;
-    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+    desc.Flags = (copied ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET : D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
     HANDLE handle = nullptr;
     if (FAILED(d3d12_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
             IID_PPV_ARGS(&texture.resource)))
@@ -328,14 +330,15 @@ bool InputRing::RecordFound(VkCommandBuffer command, const Found& found) noexcep
     std::lock_guard lock(mutex_);
     const uint64_t completed = released_->GetCompletedValue();
     if (completed == UINT64_MAX) return false;
+    if (found.shown) return RecordShown(command, found, completed);
     // A later copy on the same command buffer takes the earlier one's place: they run in that order.
     FoundSlot* slot = nullptr;
     for (FoundSlot& candidate : found_)
         if (candidate.state == State::eRecorded && candidate.command == command && candidate.found.image == found.image
             && candidate.raw.format == found.format && candidate.raw.width == found.width && candidate.raw.height == found.height) slot = &candidate;
     if (!slot)
-        for (FoundSlot& candidate : found_)
-            if (candidate.state == State::eFree && candidate.release <= completed) { slot = &candidate; break; }
+        for (uint32_t i = 0; i < kFoundSlots && !slot; ++i)
+            if (found_[i].state == State::eFree && found_[i].release <= completed) slot = &found_[i];
     if (!slot) { ++foundFull_; return false; }
     const bool wide = found.format == VK_FORMAT_R32G32_SFLOAT;
     if (!EnsureRaw(slot->raw, found) || !EnsureTexture(slot->shared, found.width, found.height,
@@ -385,6 +388,69 @@ bool InputRing::RecordFound(VkCommandBuffer command, const Found& found) noexcep
     slot->found = found;
     ++foundCopies_;
     return true;
+}
+
+// XeMFG: straight into the shared texture. On the game's command buffer, before a pass of its own
+bool InputRing::RecordShown(VkCommandBuffer command, const Found& found, uint64_t completed) noexcept
+{
+    const DXGI_FORMAT format = found.format == VK_FORMAT_R8G8B8A8_UNORM ? DXGI_FORMAT_R8G8B8A8_UNORM : found.format == VK_FORMAT_B8G8R8A8_UNORM
+        ? DXGI_FORMAT_B8G8R8A8_UNORM : found.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ? DXGI_FORMAT_R10G10B10A2_UNORM
+        : found.format == VK_FORMAT_R16G16B16A16_SFLOAT ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_UNKNOWN;
+    if (shownFailed_ || format == DXGI_FORMAT_UNKNOWN) return false;
+    FoundSlot* slot = nullptr;
+    for (uint32_t i = kFoundSlots; i < found_.size() && !slot; ++i)
+        if (found_[i].state == State::eFree && found_[i].release <= completed) slot = &found_[i];
+    if (!slot) { ++foundFull_; return false; }
+    if (!EnsureTexture(slot->shared, found.width, found.height, format, found.format, true)) {
+        shownFailed_ = true;
+        Log(L"the picture before the interface can't be copied: no shared texture of %ux%u, format %d", found.width, found.height, int(found.format));
+        return false;
+    }
+    VkImageMemoryBarrier barriers[2]{};
+    for (VkImageMemoryBarrier& barrier : barriers) {
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    }
+    barriers[0].image = found.image;
+    barriers[0].srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    barriers[0].oldLayout = found.layout;
+    barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barriers[1].image = slot->shared.image;
+    barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barriers[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    device_.CmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, barriers);
+    VkImageCopy region{};
+    region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.extent = {found.width, found.height, 1};
+    device_.CmdCopyImage(command, found.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, slot->shared.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    barriers[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    barriers[0].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barriers[0].newLayout = found.layout;
+    barriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barriers[1].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
+    barriers[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barriers[1].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    device_.CmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 2, barriers);
+    slot->state = State::eRecorded;
+    slot->dropped = false;
+    slot->serial = ++serial_;
+    slot->batch = 0;
+    slot->waited = 0;
+    slot->command = command;
+    slot->found = found;
+    ++foundCopies_;
+    return true;
+}
+
+void InputRing::DropShown(VkImage image) noexcept
+{
+    std::lock_guard lock(mutex_);
+    for (uint32_t i = kFoundSlots; i < found_.size(); ++i)
+        if (found_[i].found.image == image && (found_[i].state == State::eRecorded || found_[i].state == State::eSubmitted)) found_[i].dropped = true;
 }
 
 bool InputRing::Convert(VkCommandBuffer command) noexcept
@@ -468,9 +534,10 @@ void InputRing::Submitting(const VkCommandBuffer* commands, uint32_t count, cons
     } catch (...) { signalled_.clear(); }
 }
 
-bool InputRing::Take(const VkSemaphore* waits, uint32_t count, Taken& out) noexcept
+bool InputRing::Take(const VkSemaphore* waits, uint32_t count, Taken& out, VkImage shown) noexcept
 {
     std::lock_guard lock(mutex_);
+    out = Taken{};
     // The last submission that is this present's. With none of its semaphores known, everything submitted so far.
     uint64_t last = 0;
     for (uint32_t i = 0; waits && i < count; ++i)
@@ -497,6 +564,7 @@ bool InputRing::Take(const VkSemaphore* waits, uint32_t count, Taken& out) noexc
     // The observer's, where the game handed nothing over: the depth and the vectors with the most behind them.
     FoundSlot* depth = nullptr;
     FoundSlot* motion = nullptr;
+    FoundSlot* before = nullptr;
     for (FoundSlot& slot : found_) {
         slot.converting = false;
         if (slot.state == State::eRecorded && ++slot.waited >= kWaitedLimit) {
@@ -505,14 +573,18 @@ bool InputRing::Take(const VkSemaphore* waits, uint32_t count, Taken& out) noexc
         }
         if (slot.state != State::eSubmitted || slot.batch > last) continue;
         slot.state = State::eTaken;
+        if (slot.found.shown) {
+            if (slot.batch > takenBatch_ && !slot.dropped && slot.found.image == shown && (!before || slot.serial > before->serial)) before = &slot;
+            continue;
+        }
         if (slot.batch <= takenBatch_ || best) continue;
         FoundSlot*& chosen = slot.found.motion ? motion : depth;
         if (!chosen || slot.found.draws > chosen->found.draws || (slot.found.draws == chosen->found.draws && slot.serial > chosen->serial))
             chosen = &slot;
     }
     takenBatch_ = std::max(takenBatch_, last);
+    if (before) out.before = before->shared.resource.Get();
     if (!best && depth) {
-        out = Taken{};
         depth->converting = true;
         out.depth = depth->shared.resource.Get();
         out.foundDepth = depth->found;
