@@ -5,6 +5,9 @@
 // standalone shows its frames from a direct queue of its own in the game's process: an overlay that takes that one draws with the wrong queue, or never
 // starts. So this one queue says that it is one for compute when it's asked, and goes on being what it is.
 //
+// Off by default (HideQueue). In the test's Direct3D 9 game with FindInterface on Windows' software renderer the device is lost with it, 14 times in 15, and
+// never without: "Command lists must be closed before execution". Why isn't known yet.
+//
 // After DiscreetQueue of the mGPU-Optiscaler-Plugin (src/adapters/dxgi/discreet_queue.cpp, GPL-3.0).
 
 #include <Windows.h>

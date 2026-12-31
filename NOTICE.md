@@ -435,6 +435,7 @@ Fork arithmetic modifications in W1c (only two locations):
   2026 mochizuki0323).
 - That the scene and the interface of a picture can be on several command lists, whose order is only known when they are handed over (`Between` in
   `third_party/scene_feed/scene_feed/layer_policy.h`), is after `nr_asi_hudcap.cpp` of **DLSSNR-RDNA3** (MIT, Copyright (c) 2026 mochizuki0323).
+  So is that in Vulkan the picture is copied before a render pass that keeps what is in the window's image (`BackPicture` there).
 - `src/standalone/QuietQueue.h`, a queue that overlays don't take for the game's, is after `DiscreetQueue` of the **mGPU-Optiscaler-Plugin**
   (`src/adapters/dxgi/discreet_queue.cpp`, GPL-3.0).
 - That every command list can have a vtable of its own, and that one can come back without the hooks (`src/VtableHooks.h`), is from

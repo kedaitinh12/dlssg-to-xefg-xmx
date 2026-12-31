@@ -172,7 +172,9 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   draw of a list that begins with interface, three times in a picture at most, and is only used where the list before it ended with the scene, and once 15
   frames with motion fit. Not in games that use Direct3D 12's enhanced barriers. The two pictures are
   compared all the time: only when they differ in less than a quarter of the screen, at places that stay where they are, is it used. It is off by
-  default, no game has been tried with it. Not in Vulkan games.
+  default, no game has been tried with it.
+  In Vulkan games, and older ones on DXVK, only the first way is known, and only where the interface is drawn in a render pass of its own: a picture can't be
+  copied inside of one. It is copied before the first pass over the finished picture that keeps what is there, and once 15 frames fit it is used.
   In Direct3D 9 only the first way is known: the picture is kept before the first draw that is blended over it without a look at the depth, behind the
   last one that isn't. When that turns out to be a tint or a glow over everything, the draw behind it is tried, up to eight of them.
   `XeMFG-Standalone.log` says when the picture is found or given up. A change of the setting needs a restart of the game there.

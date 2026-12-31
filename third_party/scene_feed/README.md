@@ -14,7 +14,8 @@ says.
 The scene without the interface, for games that draw the interface into a texture of its own and lay it over the scene last: `Apart` in
 `scene_feed/layer_policy.h` finds that pass, `live_d3d11.cpp` and `live_d3d12.cpp` do it once more with an empty interface into a texture of their own,
 and `opti::SeekInterface` and `opti::WithoutInterface` of `scene_feed/live.h` turn it on and hand it over. In Direct3D 12 also where the interface is on
-other command lists than the scene: `Between` in `layer_policy.h`.
+other command lists than the scene: `Between` in `layer_policy.h`. In Vulkan `vulkan_observer.cpp` finds the pass that begins with interface
+(`BackPicture` in `layer_policy.h`), and `vulkan_input_ring.cpp` copies the picture before it into a texture that Direct3D 12 shares (`RecordShown`).
 
 The game's own normals and roughness: `scene_feed/surfaces_hook.h` with `XEMFG_SURFACES` is new. `live_d3d11.cpp` and `live_d3d12.cpp` tell it what a
 game draws to and when it is done with that, and `src/standalone/front/Surfaces.cpp` copies them there.

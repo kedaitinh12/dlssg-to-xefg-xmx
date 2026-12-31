@@ -392,12 +392,12 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	ImGui::EndDisabled();
 	ImGui::EndDisabled();
 	const bool intoPicture = canHaveScene && block.api != Api::Vulkan; // nothing goes back into the game's picture there
-	ImGui::BeginDisabled(!intoPicture && (outside || block.api != Api::D3D9));
+	ImGui::BeginDisabled(!canHaveScene && (outside || block.api != Api::D3D9));
 	ImGui::Checkbox("Leave the game's interface out of the frames", &s.findInterface);
 	Tip("Looks for the picture as it is before the game draws its interface over it, so that the interface stands still in the frames that are made\n"
 		"between the game's, instead of being drawn along with what moves behind it. For games that draw it over the finished picture, or into a\n"
 		"picture of its own that the last step lays over the scene. It goes on when the two pictures only differ in some places that\n"
-		"stay where they are. Needs the depth and motion above, or super resolution, but not in Direct3D 9, where a change takes effect when the game\n"
+		"stay where they are. In Vulkan games only where the game draws its interface in a render pass of its own. Needs the depth and motion above, or super resolution, but not in Direct3D 9, where a change takes effect when the game\n"
 		"starts the next time. Turn it off if things flicker or an outline is left behind.");
 	ImGui::EndDisabled();
 	ImGui::BeginDisabled(!intoPicture);

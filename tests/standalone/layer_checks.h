@@ -56,3 +56,40 @@ inline bool LayersAreKnown()
 		picture({ "s", "uu", "s", "u" }) == "-T-T" &&    // the last scene counts
 		noRoom && usual && across && !proof.Ready(frame, Proof::kAcross) && !proof.Ready(frame);
 }
+
+// The same in Vulkan, where a picture can only be kept between two passes (layers::BackPicture)
+inline bool PassesAreKnown()
+{
+	using namespace scene_feed::layers;
+	// Passes over the window's image: C clears it, L keeps what is there. Then what is drawn: s of the scene, u interface. What each says: c a copy is
+	// made before it. K or - once it's over: there is one that is what is looked for, or none
+	const auto picture = [](std::initializer_list<const char*> passes) {
+		BackPicture p;
+		std::string all;
+		for (const char* const pass : passes)
+		{
+			if (p.Begins(*pass != 'C'))
+				all += 'c';
+			uint32_t scene = 0u, other = 0u;
+			for (const char* d = pass + 1; *d; ++d)
+				++(*d == 's' ? scene : other);
+			all += p.Ends(scene, other) ? 'K' : '-';
+		}
+		return all;
+	};
+	BackPicture full;
+	full.Begins(false);
+	full.Ends(1u, 0u);
+	const bool wanted = full.Begins(true);
+	full.NotCopied();
+	const bool noRoom = wanted && !full.Ends(0u, 5u);
+	return picture({ "Cs", "Luu" }) == "-cK" &&              // the interface in a pass of its own
+		picture({ "Cs", "Lu", "Luuu", "Lu" }) == "-cKKK" &&  // in several
+		picture({ "Luu", "Lu" }) == "cKK" &&                 // the scene was copied into the image, not drawn
+		picture({ "Csuu", "Lu" }) == "--" &&                 // both in one pass: it can't be kept
+		picture({ "Cs", "Lu", "Ls", "Lu" }) == "-cK-cK" &&   // the last scene counts
+		picture({ "Cs", "Ls", "Lu" }) == "-c-cK" &&          // the scene in two passes: what was kept before the second one isn't it
+		picture({ "Cs", "L", "Lu" }) == "-c-cK" && picture({ "L", "Lu" }) == "c-cK" && // a pass without a draw
+		picture({ "Cu", "Lu" }) == "--" &&
+		noRoom;
+}

@@ -41,11 +41,11 @@ void VulkanSceneMade(VkInstance instance, VkPhysicalDevice physical, VkDevice de
 	PFN_vkGetDeviceProcAddr ofDevice) noexcept;
 void VulkanSceneGone(VkDevice device) noexcept; // before the game's device goes
 bool VulkanSceneFollows(VkDevice device) noexcept;
-void VulkanSceneImages(VkDevice device, const std::vector<VkImage>& images) noexcept; // of its swap chain
+void VulkanSceneImages(VkDevice device, const std::vector<VkImage>& images, uint32_t width, uint32_t height, VkFormat format) noexcept; // of its swap chain. format: a copy's
 
 bool VulkanSceneOpen(VkDevice device, const Shared& host) noexcept; // the host's textures and its fence, new ones
 // In each present. drawn: the queue that shows the picture can compute. True: VulkanSceneConvert() has something to do
-bool VulkanScenePresent(VkDevice device, const VkPresentInfoKHR& present, uint32_t width, uint32_t height, bool drawn) noexcept;
+bool VulkanScenePresent(VkDevice device, const VkPresentInfoKHR& present, VkImage image, uint32_t width, uint32_t height, bool drawn) noexcept;
 void VulkanSceneIdle(VkDevice device) noexcept; // or this: the host wants no pictures
 void VulkanSceneConvert(VkCommandBuffer list) noexcept;
 // Behind that. number: the picture that is on its way into the slot, 0: none is

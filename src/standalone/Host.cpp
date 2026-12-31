@@ -1785,7 +1785,7 @@ private:
 		if (SUCCEEDED(surface->CheckColorSpaceSupport(colorSpace, &support)) && (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) != 0u)
 			surface->SetColorSpace1(colorSpace);
 		// In the game's process an overlay may look for the game's queue
-		if (!OwnProcess() && !quiet && GetPrivateProfileIntW(L"Standalone", L"HideQueue", 1, start.ini) != 0)
+		if (!OwnProcess() && !quiet && GetPrivateProfileIntW(L"Standalone", L"HideQueue", 0, start.ini) != 0)
 		{
 			quiet.emplace(showQueue.Get());
 			Say("info", "host: the queue that shows the frames %s", quiet->Quiet() ? "says that it is one for compute, for the game's overlays" : "stays as it is: its methods aren't known");

@@ -59,6 +59,48 @@ struct Sequence
     bool Complete(uintptr_t id) const noexcept { return id && id == target && scene && saved && (draws || composed); }
 };
 
+// XeMFG, Vulkan: the picture in one of the window's images before its interface. Copies can only be made between passes, so it is kept before each pass that may be
+// the first with interface alone: after one that left the scene in it, or the first of all, where the scene can have been copied in
+class BackPicture
+{
+public:
+    void Shown() noexcept { *this = {}; }
+    // A pass over it begins. keeps: with what is there. True: copy that
+    bool Begins(bool keeps) noexcept
+    {
+        if (!keeps) { *this = {}; touched_ = before_ = true; return false; }
+        before_ = touched_;
+        touched_ = true;
+        copied_ = !covered_ && (scene_ || !before_);
+        return copied_;
+    }
+    void NotCopied() noexcept { copied_ = false; }
+    // It ended, with so many draws of either kind. False: no copy of this picture is what is looked for, so far
+    bool Ends(uint32_t scene, uint32_t interface_) noexcept
+    {
+        const bool copied = copied_;
+        copied_ = false;
+        if (!scene && !interface_) {        // as it was
+            touched_ = before_;
+            return covered_;
+        }
+        if (scene) {
+            scene_ = !interface_;
+            covered_ = false;
+            return false;
+        }
+        scene_ = false;
+        covered_ = covered_ || copied;
+        return covered_;
+    }
+
+private:
+    bool touched_ = false, before_ = false; // by a pass, since it was shown
+    bool scene_ = false;                    // the last pass left the scene alone in it
+    bool copied_ = false;                   // before the pass that is on
+    bool covered_ = false;                  // a copy is there, and only interface came after it
+};
+
 // XeMFG: the same over the command lists of one picture, in the order in which they are handed over
 struct Between
 {
