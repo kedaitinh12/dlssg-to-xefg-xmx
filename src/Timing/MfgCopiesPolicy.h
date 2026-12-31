@@ -34,6 +34,7 @@ struct EvalSample
 	uintptr_t outputPtr = 0u;
 	bool didDirectFirst = false;
 	const char* directFirstReason = "none";
+	bool didCompose = false; // this mod's composition wrote it into the game's picture (MfgOutputsPolicy.h)
 	const char* gameReadsDoneReason = "none";
 };
 
@@ -58,6 +59,7 @@ struct WindowSummary
 	uint64_t generatedCopies = 0u;
 	uint64_t directFirstCount = 0u;
 	const char* lastDirectFirstReason = "none";
+	uint64_t composedCount = 0u;
 	const char* lastGameReadsDoneReason = "none";
 	uint64_t outPtrPairs = 0u;
 	uint64_t outPtrSameCount = 0u;
@@ -127,7 +129,7 @@ inline std::string FormatSummaryJson(const WindowSummary& s, const char* outFmtN
 		"\"out_uav\":%s,\"out_fmt\":\"%s\",\"out_real_uav\":%s,\"out_real_fmt\":\"%s\","
 		"\"copies_per_real\":{\"output_real\":%.2f,\"capture\":%.2f,\"generated\":%.2f},"
 		"\"copy_counts\":{\"output_real\":%llu,\"capture\":%llu,\"generated\":%llu},"
-		"\"direct_first\":%llu,\"direct_first_reason\":\"%s\",\"out_ptr_stable\":%s,\"game_reads_done\":\"%s\",",
+		"\"direct_first\":%llu,\"direct_first_reason\":\"%s\",\"composed\":%llu,\"out_ptr_stable\":%s,\"game_reads_done\":\"%s\",",
 		static_cast<unsigned long long>(s.realFrames),
 		static_cast<unsigned long long>(s.evals),
 		s.maxFrameCount + 1u,
@@ -148,6 +150,7 @@ inline std::string FormatSummaryJson(const WindowSummary& s, const char* outFmtN
 		static_cast<unsigned long long>(s.generatedCopies),
 		static_cast<unsigned long long>(s.directFirstCount),
 		dfReason,
+		static_cast<unsigned long long>(s.composedCount),
 		outPtrStable ? "true" : "false",
 		grdReason);
 
@@ -281,6 +284,8 @@ public:
 			++window_.captureCopies;
 		if (sample.didGeneratedCopy)
 			++window_.generatedCopies;
+		if (sample.didCompose)
+			++window_.composedCount;
 
 		if (nowMs >= windowStartMs_ && (nowMs - windowStartMs_) >= kLogIntervalMs && window_.realFrames > 0u)
 		{

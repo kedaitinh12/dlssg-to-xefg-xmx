@@ -37,6 +37,7 @@
 #include "VulkanProvider.h"
 #include "VulkanRuntime.h"
 #include "Timing/FeatureMeasure.h"
+#include "Timing/MfgOutputsPolicy.h"
 #include "XeFG.h"
 #include "host/XeFgHost.h"
 #include "ngx/nv_dlss.h"
@@ -999,7 +1000,7 @@ namespace
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "ComposeIntoOutput", "MfgDirectOutput", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 	};
 
 	// "Default Settings", before it turns on what the table in PerfOptions.h says. Nothing is written into the ini file
@@ -1013,6 +1014,8 @@ namespace
 		Plugin::options.pathExplicit = false;
 		Plugin::options.shareFlows = true;
 		Plugin::options.shareFlowsExplicit = false;
+		Plugin::options.composeIntoOutput = true;
+		Plugin::options.mfgDirectOutput = false;
 		Plugin::options.path = Plugin::PreferredPathForGpu(
 			Plugin::gpuVendorId.load(std::memory_order_relaxed),
 			Plugin::xmxSupport.load() == Plugin::XmxSupport::Supported,
@@ -1154,6 +1157,8 @@ namespace
 		f("FastNetworks", o.fastNetworks);
 		f("FastNetworksD3D12", o.fastNetworksD3d12);
 		f("ShareFlows", o.shareFlows);
+		f("ComposeIntoOutput", o.composeIntoOutput);
+		f("MfgDirectOutput", o.mfgDirectOutput);
 		f("XmxPasses", o.xmxPasses);
 		f("HostXmxPasses", o.hostXmxPasses);
 		f("VkRayQueryWave32", o.vkRayQueryWave32);
@@ -2263,6 +2268,50 @@ namespace
 					   "networks once at t=0.5 on generated frame 1 and reuses the scaled flows for\n"
 					   "frames 2..N instead of recomputing them. Boosts 3x/4x FPS; no effect on 2x.\n"
 					   "XMX (native) goes by it too, with the box below on.");
+
+			// Where the generated frames are written from 3x on (DX12). Over vkd3d-proton neither of the two counts
+			if (const std::string intoReason = xefg_mfg_outputs::gReason.load(std::memory_order_relaxed); !isVulkan && intoReason != "vulkan")
+			{
+				int envInto = 0;
+				const bool intoLocked = readEnvOverride(L"XEFG_COMPOSE_INTO_OUTPUT", envInto);
+				bool into = intoLocked ? envInto != 0 : Plugin::options.composeIntoOutput.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(intoLocked);
+					if (api->Checkbox("Skip the last copy of generated frames (DX12, 3x and up)", &into))
+					{
+						Plugin::options.composeIntoOutput.store(into, std::memory_order_relaxed);
+						api->SetBool(self, "ComposeIntoOutput", into);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Skip the last copy of generated frames");
+					}
+				}
+				const uint64_t intoFrames = xefg_optical_d3d12::GetStatus().composedIntoOutput;
+				api->SameLine();
+				api->Text(!into ? "off" : intoReason == "not_run" ? "waiting" : intoReason != "ok" ? ("off: " + intoReason).c_str() :
+					intoFrames == 0u ? "waiting for the mod's own composition" : std::format("on, {} frames without the copy", intoFrames).c_str());
+				HelpFor("ComposeIntoOutput", intoLocked
+					? "Overridden by XEFG_COMPOSE_INTO_OUTPUT environment variable. Same image. Applies immediately."
+					: "Same image. XeFG always writes into a picture of the mod's own. Where the mod does the last step itself (Cleaner UI and \"Warp colors in\n"
+					  "composition\"), that step writes into the game's picture at once and nothing has to be copied. Every other frame is copied as before.\n"
+					  "Turn it off if old pictures flash between the new ones. Not tried in a game yet. Applies immediately.");
+
+				int envDirect = 0;
+				const bool directLocked = readEnvOverride(L"XEFG_MFG_DIRECT_OUTPUT", envDirect);
+				bool direct = directLocked ? envDirect != 0 : Plugin::options.mfgDirectOutput.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(directLocked);
+					if (api->Checkbox("XeFG writes the first generated frame into the game's picture (DX12, 3x and up)", &direct))
+					{
+						Plugin::options.mfgDirectOutput.store(direct, std::memory_order_relaxed);
+						api->SetBool(self, "MfgDirectOutput", direct);
+						NotifySettingChanged(NoticeKind::LiveSaved, "XeFG writes the first generated frame into the game's picture");
+					}
+				}
+				HelpFor("MfgDirectOutput", directLocked
+					? "Overridden by XEFG_MFG_DIRECT_OUTPUT environment variable. Same image. Applies immediately."
+					: "How this mod did it until now. Same image, and one copy less, but nothing tells whether XeFG has written the frame: where it hasn't, an old\n"
+					  "picture stays on the screen. Another mod turned it off because a player saw that in a game from 3x on. Only to compare the two.\n"
+					  "Applies immediately.");
+			}
 
 			if (Plugin::xmxSupport.load() == Plugin::XmxSupport::Supported || XmxPasses::StandIn())
 			{
@@ -4238,6 +4287,34 @@ void Plugin::ApplyEnvOverrides() noexcept
 		}
 	}
 
+	if (readEnvAscii(L"XEFG_COMPOSE_INTO_OUTPUT", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.composeIntoOutput.store(*parsed, std::memory_order_relaxed);
+			appendField("compose_into_output", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_COMPOSE_INTO_OUTPUT", raw);
+		}
+	}
+
+	if (readEnvAscii(L"XEFG_MFG_DIRECT_OUTPUT", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.mfgDirectOutput.store(*parsed, std::memory_order_relaxed);
+			appendField("mfg_direct_output", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_MFG_DIRECT_OUTPUT", raw);
+		}
+	}
+
 	if (readEnvAscii(L"XEFG_HUD_BY_ALPHA", raw))
 	{
 		bool invalid = false;
@@ -4662,6 +4739,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 			Plugin::options.shareFlowsExplicit = true;
 		}
 	}
+	Plugin::options.composeIntoOutput = getBoolSetting("ComposeIntoOutput", Plugin::options.composeIntoOutput);
+	Plugin::options.mfgDirectOutput = getBoolSetting("MfgDirectOutput", Plugin::options.mfgDirectOutput);
 	Plugin::options.halfInputs = getBoolSetting("HalfInputs", Plugin::options.halfInputs);
 	Plugin::options.networkPortBackend.store(
 		std::clamp(getIntSetting("NetworkPortBackend", 0), 0, 3), std::memory_order_relaxed);

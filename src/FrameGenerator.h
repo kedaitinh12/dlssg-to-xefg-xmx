@@ -15,6 +15,7 @@
 #include "GameReadsDonePolicy.h"
 #include "InitTimingPolicy.h"
 #include "Timing/MfgCopiesPolicy.h"
+#include "Timing/MfgOutputsPolicy.h"
 #include "HudTierPass.h"
 #include "HudByAlpha.h"
 #include "CleanTrails.h"
@@ -457,6 +458,8 @@ private:
 	uint64_t profilerRealFrameSeq = 0;
 	bool abProfilerBeganThisPair = false;
 	xefg_mfg_copies::MfgCopiesTracker mfgCopiesTracker;
+	xefg_mfg_outputs::Log outputsLog;
+	bool composedIntoOutput = false; // the frame of the last Interpolate is in the game's picture, by this mod's composition
 	struct RealSourceRef
 	{
 		ID3D12Resource* resource = nullptr;

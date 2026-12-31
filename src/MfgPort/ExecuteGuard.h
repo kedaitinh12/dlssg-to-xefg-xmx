@@ -104,6 +104,8 @@ struct CallContext
 	ID3D12Resource* cleanerUiPictures[2]{}; // xefg_optical_d3d12::SetCleanerUiPictures
 	bool cleanerUiPicturesByAlpha = false;  // and whether they are HudByAlpha's
 	ID3D12Resource* cleanerUiShown[2]{};    // the same, if XeFG has the ones above in their place
+	ID3D12Resource* gameOutput = nullptr;   // xefg_optical_d3d12::OfferOutput
+	bool wroteGameOutput = false;           // and whether it has this frame
 	uint64_t composedBefore = 0;            // host route: this mod's compositions up to this Execute
 	uint64_t cleanerUiFramesBefore = 0; // host route: whether this Execute had Cleaner UI in it
 	ShareFlowsMode shareFlowsMode = ShareFlowsMode::PerFrame;
@@ -182,8 +184,11 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 		xefg_dp4a_port::BeginPairFrames(first);
 	}
 	if (ctx.opticalD3d12)
+	{
 		xefg_optical_d3d12::SetCleanerUiPictures(ctx.cleanerUiPictures[0], ctx.cleanerUiPictures[1], ctx.cleanerUiShown[0], ctx.cleanerUiShown[1],
 			ctx.cleanerUiPicturesByAlpha);
+		xefg_optical_d3d12::OfferOutput(ctx.gameOutput);
+	}
 	if (ctx.adoptCuda)
 	{
 		xefg_cuda::Adopt(cmdList);
@@ -218,7 +223,10 @@ inline void RunAfter(CallContext& ctx, xefgd_result_t result) noexcept
 	else if (ctx.flowTime > 0.0f || ctx.padSplat || ctx.dp4aDotPort || ctx.opticalD3d12 || ctx.warpTimes)
 		xefg_wmma::EndFallbackFlowScale(result);
 	if (ctx.opticalD3d12)
+	{
 		xefg_optical_d3d12::SetCleanerUiPictures(nullptr, nullptr);
+		ctx.wroteGameOutput = xefg_optical_d3d12::TakeOutputWritten();
+	}
 	CurvedFrames::End();
 }
 

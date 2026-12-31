@@ -99,6 +99,11 @@ inline constexpr Setting kSettings[] = {
 	{ "FastNetworksD3D12", "XEFG_FAST_NETWORKS_D3D12", 1, 1, 1, 1, Counts::AtOnce, kTimedInGame },
 	{ "ShareFlows", "XEFG_SHARE_FLOWS", 1, 1, 1, 1, Counts::AtOnce, "Performance: made to be faster from 3x on, not measured. No difference at 2x" },
 	{ "XmxPasses", "XEFG_XMX_PASSES", 1, 1, 1, 1, Counts::AtOnce, "Performance: made to be faster from 3x on, not measured" },
+	// From 3x on Direct3D 12: a generated frame gets into the game's picture without a copy (Timing/MfgOutputsPolicy.h). The first lets this mod's
+	// composition write it there, the second lets XeFG, which can't be told whether it has: off since a tester of another mod saw old pictures
+	{ "ComposeIntoOutput", "XEFG_COMPOSE_INTO_OUTPUT", 1, 1, 1, 1, Counts::AtOnce,
+		"Performance: at 3x and 1440p 1.30 instead of 1.34 ms for each of the game's frames on an RX 9070 XT in another mod, next to nothing at 4x and 4K" },
+	{ "MfgDirectOutput", "XEFG_MFG_DIRECT_OUTPUT", 0, 0, 0, 0, Counts::AtOnce, "Performance: one copy less for each of the game's frames from 3x on, not measured" },
 	{ "Model16UNet", nullptr, 0, 1, 1, 1, Counts::AtOnce, "Performance: 6 % faster on Windows' software renderer, not measured on a graphics card" },
 	{ "RewrittenWarpD3D12", "XEFG_DELTA_WARP", 0, 1, 1, 1, Counts::NextStart, kTimedInGame },
 	{ "OpticalCompose", "XEFG_OPTICAL_COMPOSE", 0, 1, 1, 1, Counts::NextStart, kUnmeasuredGain },

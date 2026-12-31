@@ -230,6 +230,7 @@
     <ClInclude Include="src\GameReadsDonePolicy.h" />
     <ClInclude Include="src\InterpolationTimePolicy.h" />
     <ClInclude Include="src\InitTimingPolicy.h" />
+    <ClInclude Include="src\Timing\MfgOutputsPolicy.h" />
     <ClInclude Include="src\DlssgIdlePolicy.h" />
     <ClInclude Include="src\LogDirPolicy.h" />
     <ClInclude Include="src\BridgeFaultTestPolicy.h" />

@@ -224,6 +224,13 @@ Fork arithmetic modifications in W1c (only two locations):
 - `third_party/delta_fg/DeltaTurn.glsl`, `DeltaTurn.hlsli` and what the other shaders do with `TURNS` or the word of a turn (generated frames along the
   camera's turn, `src/CurvedFrames.h`) are this mod's own. The `*Turn.spv` are the Vulkan shaders above with `TURNS`; those without it are unchanged.
 
+### Where the generated frames are written on D3D12 (xefg-FakeMichau-tuned-by-Valarck, build 131)
+- That XeFG doesn't get the game's picture from 3x on, that this mod's composition writes it itself instead and says so, with a copy where it hasn't, and the log of
+  which picture each frame goes to (`src/Timing/MfgOutputsPolicy.h`, `OfferedViewLocked` in `src/MfgPort/OpticalD3d12.cpp`, `src/FrameGenerator.cpp`) are after
+  `DirectOutputUsable`, `GameOutput`, `NetworkPort::Wrote` and `LogOutputs` of **Valarck82/xefg-FakeMichau-tuned-by-Valarck** (commit `b7fb324`, GPL-3.0). The
+  composition that says so is an idea of **Overclockers/XeFG-Native-ACO** (GPL-3.0). That it works with Cleaner UI's tiles as well, and that the later
+  frames after a cut show the game's newest one, are this mod's.
+
 ### ColumnSplat (Delta-FG)
 - `third_party/delta_fg/DeltaSplat.comp`, the `COLUMNS` path in `third_party/delta_fg/DeltaMotionMap.comp`,
   the compiled `DeltaSplatInverted.spv`, `DeltaSplatStandard.spv`, and `DeltaMotionMapColumns.spv` shaders,
