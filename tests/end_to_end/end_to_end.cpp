@@ -164,7 +164,8 @@ int main(int argc, char** argv)
 	std::string dll, save, against;
 	std::vector<std::string> statuses, presses;
 	Scene scene;
-	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false, green = false;
+	double green = 0.0;
+	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
 	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u;
 	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
@@ -218,7 +219,7 @@ int main(int argc, char** argv)
 		else if (a == "-status") statuses.push_back(next());
 		else if (a == "-press") presses.push_back(next()); // a button of the menu, before the game starts, so that what waits for a start counts
 		else if (a == "-menu") menu = true;
-		else if (a == "-green") green = true; // the generated frames have the interface in green, and nothing else (InterfaceShown.hlsl)
+		else if (a == "-green") green = std::atof(next()); // so many hundredths of the interface at least, and nearly nothing else, are colored green (InterfaceShown.hlsl)
 		else if (a == "-parts") parts = true;
 		else if (a == "-debug") listen = true;
 		else if (a == "-gbv") gpuBased = true;
@@ -498,12 +499,12 @@ int main(int argc, char** argv)
 						const uint32_t there = Pack(c, eight);
 						for (int j = 0; j < 3; ++j) moments[i][m] += std::abs(Level(got[size_t(y) * W + x], j, eight) - Level(there, j, eight));
 					}
-			for (int y = 0; green && y < scene.H; ++y)
+			for (int y = 0; green > 0.0 && y < scene.H; ++y)
 				for (int x = 0; x < scene.W; ++x)
 				{
-					const uint32_t v = got[size_t(y) * W + x];
+					const auto more = [&](uint32_t v) { return Level(v, 1, eight) - (Level(v, 0, eight) + Level(v, 2, eight)) * 0.5; };
 					float ignored[3];
-					const bool of = scene.Interface(x, y, t, ignored) > 0.0f, is = Level(v, 1, eight) > Level(v, 0, eight) + 150.0 && Level(v, 1, eight) > Level(v, 2, eight) + 100.0;
+					const bool of = scene.Interface(x, y, t, ignored) > 0.0f, is = more(got[size_t(y) * W + x]) > more(real[size_t(y) * W + x]) + 150.0; // the scene has green of its own
 					greens[of ? 0 : 1][is ? 1 : 0] += 1.0;
 				}
 			for (int y = 0; y + kPatch <= scene.H; y += kPatch)
@@ -582,11 +583,11 @@ int main(int argc, char** argv)
 	}
 	for (int i = 0; i < 7; ++i) away[i] /= (std::max)(count[i], 1.0);
 	bool ok = failures == 0u && !late;
-	if (green)
+	if (green > 0.0)
 	{
 		const double of = 100.0 * greens[0][1] / (std::max)(greens[0][0] + greens[0][1], 1.0), rest = 100.0 * greens[1][1] / (std::max)(greens[1][0] + greens[1][1], 1.0);
 		std::printf("  green: %.1f %% of the interface, %.2f %% of everything else\n", of, rest);
-		if (of < 50.0 || rest > 5.0) { std::printf("FAIL: at least half of the interface, and at most 5 %% of the rest\n"); ok = false; }
+		if (of < green || rest > 3.0) { std::printf("FAIL: at least %.0f %% of the interface, and at most 3 %% of the rest\n", green); ok = false; }
 	}
 	std::printf("from the real picture: %.2f of 1023 everywhere, %.2f near the interface, %.2f around the disc (%u game frames to settle)\n", away[0], away[1], away[2], shown);
 	std::printf("along the picture's edge: %.2f\n", away[6]);
