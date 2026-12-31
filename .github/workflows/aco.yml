@@ -1,0 +1,119 @@
+# The U-Net's machine code for RX 7000 and RX 9000 (src/MfgPort/Aco): the committed file is made again from the GLSL with the same compiler and has to come out
+# the same, all of it runs on a processor in plain C++ for each of the six chips, and the chain that uses it runs on Windows' software renderer with stand-ins
+# for the machine code. There is no graphics card of AMD's here: what its driver makes of the kernels, and how fast they are, this doesn't show.
+name: ACO kernels
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - 'src/MfgPort/Aco/**'
+      - 'src/MfgPort/Wmma/MfgUNetChain*'
+      - 'src/MfgPort/Wmma/unet_chain/**'
+      - 'src/MfgPort/KernelTimes.h'
+      - 'src/MfgPort/KernelTrialPolicy.h'
+      - 'tests/aco/**'
+      - 'tools/aco/**'
+      - 'tools/GenerateXeFgUNetChain.ps1'
+      - '.github/workflows/aco.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aco-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  kernels:
+    name: Made again, and on six chips
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends glslang-tools spirv-tools clang llvm bison flex ninja-build pkg-config python3-mako python3-yaml python3-msgpack \
+            libdrm-dev libelf-dev libexpat1-dev zlib1g-dev libzstd-dev libudev-dev libvulkan-dev
+          python3 -m pip install --user --break-system-packages meson==1.8.2
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # The emulator needs only the committed file, so that both parts say what they have to
+      - name: Every kernel on six chips, against plain sums
+        run: |
+          g++ --version | head -1
+          g++ -std=c++23 -O2 -Wall -Wextra -o "$RUNNER_TEMP/aco_unet_test" tests/aco/aco_unet_test.cpp
+          cd "$RUNNER_TEMP"
+          pids=()
+          for m in 65 70 71 68 72 78; do ./aco_unet_test "$GITHUB_WORKSPACE/src/MfgPort/Aco/aco_unet.bin" $m > chip$m.txt 2>&1 & pids+=($!); done
+          failed=0
+          for p in "${pids[@]}"; do wait "$p" || failed=1; done
+          cat chip*.txt
+          [ "$(grep -c '^PASS ' chip*.txt | grep -c ':1$')" = 6 ] || failed=1
+          exit $failed
+
+      - name: Mesa 25.2.8's compiler
+        id: mesa
+        if: ${{ !cancelled() }}
+        uses: actions/cache@v5
+        with:
+          path: ~/aco-mesa
+          key: aco-mesa-${{ hashFiles('tools/aco/BuildMesa.sh', 'tools/aco/patch_mesa.py') }}
+
+      - name: Build it
+        if: ${{ !cancelled() && steps.mesa.outputs.cache-hit != 'true' }}
+        run: bash tools/aco/BuildMesa.sh ~/aco-mesa
+
+      - name: The kernels from the GLSL, byte for byte the committed ones
+        if: ${{ !cancelled() }}
+        run: python3 -I tools/aco/BuildAcoUNet.py ~/aco-mesa --check
+
+  chain:
+    name: In the U-Net's chain (WARP)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: DXC 1.10
+        id: dxc110
+        uses: ./.github/actions/delta-fg-dxil
+
+      - name: The ordinary kernels, emulated, and the test
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $wmma = "obj\aco\wmma"
+          ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $env:DXC110 -Backend amd_ext_rdna4_emu
+          Rename-Item "$wmma\unet_chain\amd_ext_emu" "amd_ext"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "call `"$vcvars`" >nul && cl /nologo /O2 /EHsc /std:c++20 /W4 /utf-8 /D UNICODE /D _UNICODE /I src tests\aco\aco_chain_test.cpp /Foobj\aco\ /Fe:obj\aco\aco_chain_test.exe /link dxgi.lib d3dcompiler.lib bcrypt.lib"
+          if ($LASTEXITCODE -ne 0) { throw "tests/aco/aco_chain_test.cpp doesn't compile" }
+
+      - name: When they are used, and that no other picture is shown
+        shell: pwsh
+        run: |
+          $jobs = foreach ($group in "answers", "sizes", "times") {
+            Copy-Item obj\aco\wmma "obj\aco\$group" -Recurse
+            Start-Process obj\aco\aco_chain_test.exe -ArgumentList "obj\aco\$group", "src\MfgPort\Aco\aco_unet.bin", "tests\aco\stand_in.hlsl", $group `
+              -NoNewWindow -PassThru -RedirectStandardOutput "obj\aco\$group.txt" -RedirectStandardError "obj\aco\$group.err"
+          }
+          $jobs | ForEach-Object { $null = $_.Handle }
+          $jobs | Wait-Process -Timeout 1500
+          $failed = $false
+          foreach ($group in "answers", "sizes", "times") {
+            Write-Host "== $group"
+            $text = Get-Content "obj\aco\$group.txt"
+            $text | Where-Object { $_ -notmatch "^  unet_chain" } | Write-Host
+            Get-Content "obj\aco\$group.err" | Write-Host
+            if (-not ($text -contains "PASS all of it")) { $failed = $true }
+          }
+          if ($failed) { throw "The chain with ACO's kernels does something else" }

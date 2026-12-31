@@ -944,6 +944,7 @@ FrameGenerator::~FrameGenerator()
 	xefg_wave_matrix::Release(device.Get());
 	xefg_optical_d3d12::OnCleanShutdown(device && FAILED(device->GetDeviceRemovedReason()));
 	xefg_cuda::NoteDeltaWarpAllCleanShutdown(device && FAILED(device->GetDeviceRemovedReason()));
+	xefg_wmma::NoteAcoUNetCleanShutdown(device && FAILED(device->GetDeviceRemovedReason()));
 	std::lock_guard lock(gActiveFrameGenMutex);
 	if (gActiveFrameGen == this)
 		gActiveFrameGen = nullptr;

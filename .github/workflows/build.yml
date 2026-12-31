@@ -364,6 +364,14 @@ jobs:
           Copy-Item "tools\2_run_unet_dump_steps.bat" (Join-Path $verifyRoot "2_run_unet_dump_steps.bat") -Force
           "built=true" >> $env:GITHUB_OUTPUT
 
+      # The U-Net's machine code for RX 7000 and RX 9000, which is off by default (aco.yml checks and tests it)
+      - name: ACO's kernels for the U-Net
+        shell: pwsh
+        run: |
+          $aco = "bin\Release\xefg_mfg_programs\wmma\unet_chain\aco"
+          New-Item -ItemType Directory -Force -Path $aco | Out-Null
+          Copy-Item "src\MfgPort\Aco\aco_unet.bin" $aco -Force
+
       # The extractor fails when the program set of the asi doesn't check out against the hashes the asi lists itself, the
       # inspector when the asi isn't one this dll can use.
       - name: Vulkan models

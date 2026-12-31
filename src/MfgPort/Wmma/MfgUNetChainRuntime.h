@@ -9,6 +9,7 @@
 // XEFG_NATIVE_CHAIN=0 kill switch, and XEFG_NATIVE_CHAIN_VERIFY=1 in-game byte-exact verification.
 
 #include "MfgUNetChainPolicy.h"
+#include "../Aco/AcoUNetRuntime.h"
 #include "../AdapterIdentity.h"
 #include "../DeepReusePolicy.h"
 #include "../NetworkPortPolicy.h"
@@ -57,6 +58,7 @@ struct RuntimeCallbacks
     void (STDMETHODCALLTYPE* setRootSrv)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS) = nullptr;
     void (STDMETHODCALLTYPE* setRootUav)(ID3D12GraphicsCommandList*, UINT, D3D12_GPU_VIRTUAL_ADDRESS) = nullptr;
     void (STDMETHODCALLTYPE* dispatch)(ID3D12GraphicsCommandList*, UINT, UINT, UINT) = nullptr;
+    xefg_aco::Hooks aco{}; // the card's kernels from ACO, and how AMD's driver takes them
 };
 
 // Tracks all compute root parameters set by XeFG since the last SetComputeRootSignature so that
@@ -289,6 +291,7 @@ struct ChainTensors
     PrivateTensor privT[kUNetSteps - 1];
     PrivateTensor privUp[kUNetSteps];
     PrivateTensor reduced[3]; // with a scale: step 0's input, step 11's skip and its output
+    xefg_aco::Size aco; // how far ACO's kernels are at this size
 };
 
 struct ContextChain
@@ -449,6 +452,8 @@ public:
             }
 
             device_ = device;
+            snapFile_ = chainRoot / L"PortVerifySnapUNet.dxil";
+            aco_.Install(cbs.aco, chainRoot / L"aco" / L"aco_unet.bin", cbs.log);
             if (!PrepareSelfTestBuffersUnlocked(device))
             {
                 installState_.store(ChainInstallState::Unavailable, std::memory_order_release);
@@ -714,6 +719,11 @@ public:
 
     int SelfTestMatches() const noexcept { return selfTestMatches_; }
 
+    // ACO's kernels in place of the ordinary ones (AcoUNetRuntime.h), from the next picture on
+    void WantAco(xefg_aco::Mode mode) noexcept { aco_.Want(mode); }
+    void TryAcoAgain() noexcept { aco_.Again(); }
+    xefg_aco::Status Aco() const noexcept { return Active() ? aco_.Is() : xefg_aco::Status{ aco_.Wanted() == xefg_aco::Mode::Off ? xefg_aco::Stage::Off : xefg_aco::Stage::Waiting }; }
+
     // Called BEFORE HookDispatch decides whether to execute the stock/per-layer Dispatch.
     // Returns true if the caller should SKIP the per-layer Dispatch (chain consumed this step).
     bool OnPreDispatch(xefgd_handle_t context, int32_t model, ID3D12GraphicsCommandList* list,
@@ -851,7 +861,7 @@ public:
             const D3D12_GPU_DESCRIPTOR_HANDLE skipTexH{ param0TablePtr + uint64_t(descInc_) };
             const D3D12_GPU_DESCRIPTOR_HANDLE outTexH{ param0TablePtr + uint64_t(descInc_) * 2ull };
 
-            const ChainTensors& at = ctx.At(cap.scale, cap.side);
+            ChainTensors& at = ctx.At(cap.scale, cap.side);
             xefg_deep_reuse::Layers deep = cb_.takeDeepLayers && !verifyRequested_ ? cb_.takeDeepLayers(at.inW, at.inH) : xefg_deep_reuse::Layers{};
             if (deep.place != 0u)
             {
@@ -865,7 +875,8 @@ public:
                         deep.place = 0u;
                 }
             }
-            RecordUNetChainUnlocked(list, ctx, at, deep, inTexH, skipTexH, outTexH);
+            const xefg_aco::Turn aco = TakeAcoTurnUnlocked(at, deep);
+            RecordUNetChainUnlocked(list, ctx, at, deep, inTexH, skipTexH, outTexH, aco, &at.aco);
             RestoreHostState(list, hostRootState, stockPso);
             if (cb_.ranAt)
                 cb_.ranAt(at.pictureW, at.pictureH, at.outW[kUNetSteps - 1u], at.outH[kUNetSteps - 1u]);
@@ -1482,8 +1493,11 @@ private:
         Retire(selfTestRb_);
     }
 
-    void RetireTensorsUnlocked(ChainTensors& at) const noexcept
+    void RetireTensorsUnlocked(ChainTensors& at) noexcept
     {
+        aco_.Drop(at.aco);
+        Retire(at.aco.scratch);
+        Retire(at.aco.back);
         for (auto& t : at.privT)
             Retire(t.buf);
         for (auto& u : at.privUp)
@@ -1612,11 +1626,75 @@ private:
         return manifest_[at.sizeClass][at.scale && i == kUNetSteps - 1u ? kUNetSteps - 3u : i];
     }
 
+    static xefg_aco::Tensor AcoTensor(const PrivateTensor& t, ID3D12Resource* memory) noexcept
+    {
+        return { { memory->GetGPUVirtualAddress(), memory->GetDesc().Width }, t.w, t.h, t.ch, t.padded, t.rows };
+    }
+
+    // What this picture does with ACO's kernels. Nothing while they are off
+    xefg_aco::Turn TakeAcoTurnUnlocked(ChainTensors& at, const xefg_deep_reuse::Layers& deep) noexcept
+    {
+        if (verifyRequested_ || !aco_.Willing())
+            return {};
+        // At a part of the size step 0 reads a tensor and step 11 writes one, for which there are none
+        const bool scaled = at.scale != 0;
+        uint64_t most = scaled ? 0ull : uint64_t(at.pictureW) * uint64_t(at.pictureH) * 32ull;
+        for (const auto& t : at.privT)
+            most = (std::max)(most, t.buf->GetDesc().Width);
+        const auto turn = aco_.Take(device_, at.aco, at.inW, scaled ? 1u : 0u, scaled ? kUNetSteps - 2u : kUNetSteps - 1u, most, deep.taken,
+                                    xefg_deep_reuse::kFirst, xefg_deep_reuse::kLast, kVerifySnap_.pso != nullptr);
+        if (turn.wantsSnap && !CreateEmbeddedKernel(device_, snapFile_, kVerifySnap_))
+            aco_.Refuse(xefg_aco::Refusal::Files, ",\"file\":\"PortVerifySnapUNet.dxil\"");
+        return turn;
+    }
+
+    void RecordAcoStep(ID3D12GraphicsCommandList* list, const xefg_aco::Pass& pass, uint32_t step, D3D12_GPU_DESCRIPTOR_HANDLE read,
+                       D3D12_GPU_DESCRIPTOR_HANDLE written) const noexcept
+    {
+        cb_.setRootSig(list, aco_.Root());
+        cb_.setPso(list, aco_.Pipeline(pass.kernel));
+        cb_.setRootConsts(list, 0, pass.used, pass.words, 0);
+        if (step == 0u || step == kUNetSteps - 1u)
+            cb_.setRootTable(list, 1, read);
+        if (step == kUNetSteps - 1u)
+            cb_.setRootTable(list, 4, written);
+        cb_.dispatch(list, pass.x, pass.y, pass.z);
+        UavBarrier(list);
+    }
+
+    void RecordSnap(ID3D12GraphicsCommandList* list, const ChainTensors& at, D3D12_GPU_DESCRIPTOR_HANDLE texture, D3D12_GPU_VIRTUAL_ADDRESS to) const noexcept
+    {
+        const uint32_t size[4] = { at.pictureW, at.pictureH, 0u, 0u };
+        cb_.setRootSig(list, kVerifySnap_.rs.Get());
+        cb_.setPso(list, kVerifySnap_.pso.Get());
+        cb_.setRootConsts(list, 0, 4, size, 0);
+        cb_.setRootTable(list, 1, texture);
+        cb_.setRootUav(list, 2, to);
+        cb_.dispatch(list, (at.pictureW + 7u) / 8u, (at.pictureH + 7u) / 8u, 1u);
+        UavBarrier(list);
+    }
+
+    // A piece of what the ordinary kernel and ACO's wrote -> memory that the CPU reads. Both have to be UAVs, and stay it
+    void RecordAcoPiece(ID3D12GraphicsCommandList* list, xefg_aco::Size& s, uint32_t step, const xefg_aco::Shape& shape, ID3D12Resource* ordinary, uint64_t ordinaryAt,
+                        ID3D12Resource* aco, uint64_t acoAt) noexcept
+    {
+        const auto w = aco_.Send(s, step, shape);
+        for (ID3D12Resource* const from : { ordinary, aco == ordinary ? nullptr : aco })
+            Transition(list, from, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        const uint32_t place = aco_.BeginTime(list, s, 0u);
+        list->CopyBufferRegion(s.back.Get(), 0u, ordinary, ordinaryAt + w.offset, w.bytes);
+        list->CopyBufferRegion(s.back.Get(), xefg_aco::Check::kPiece, aco, acoAt + w.offset, w.bytes);
+        aco_.EndTime(list, place);
+        for (ID3D12Resource* const from : { ordinary, aco == ordinary ? nullptr : aco })
+            Transition(list, from, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
+
+    // aco, size: which of the steps run on ACO's kernels, and which one's output is compared. By default none
     void RecordUNetChainUnlocked(ID3D12GraphicsCommandList* list, const ContextChain& ctx, const ChainTensors& at,
                                  xefg_deep_reuse::Layers deep,
                                  D3D12_GPU_DESCRIPTOR_HANDLE inTexH,
                                  D3D12_GPU_DESCRIPTOR_HANDLE skipTexH,
-                                 D3D12_GPU_DESCRIPTOR_HANDLE outTexH) const noexcept
+                                 D3D12_GPU_DESCRIPTOR_HANDLE outTexH, const xefg_aco::Turn& aco = {}, xefg_aco::Size* size = nullptr) noexcept
     {
         const bool scaled = at.scale != 0;
         const auto tensorOf = [&](uint32_t i) noexcept -> const PrivateTensor& { return i == xefg_deep_reuse::kLast && deep.place != 0u ? ctx.deep[deep.place - 1u] : at.privT[i]; };
@@ -1636,6 +1714,7 @@ private:
             UavBarrier(list);
         }
 
+        const uint32_t timed = aco.tag != 0u ? aco_.BeginTime(list, *size, aco.tag) : 0u;
         ManifestEntry first{};
         first.mt = UNetFirstTiles::mt;
         first.nt = UNetFirstTiles::nt;
@@ -1648,6 +1727,27 @@ private:
             const auto& v = scaled && i == 0u ? first : TilesOf(at, i);
             const PrivateTensor* in = i > 0u ? &tensorOf(i - 1u) : scaled ? &at.reduced[0] : nullptr;
             const PrivateTensor* skip = d.kind != UNetKind::Up ? nullptr : d.skip >= 0 ? &at.privT[d.skip] : scaled ? &at.reduced[1] : nullptr;
+            const PrivateTensor* out = i + 1u < kUNetSteps ? &tensorOf(i) : scaled ? &at.reduced[2] : nullptr;
+
+            const bool look = aco.compare == i;
+            const auto recordAco = [&, in](ID3D12Resource* to) noexcept
+            {
+                const xefg_aco::Memory w{ ctx.repackedW[i]->GetGPUVirtualAddress(), ctx.repackedW[i]->GetDesc().Width },
+                    p{ ctx.repackedP[i]->GetGPUVirtualAddress(), ctx.repackedP[i]->GetDesc().Width };
+                const xefg_aco::Tensor from = in ? AcoTensor(*in, in->buf.Get()) : xefg_aco::Tensor{}, other = skip ? AcoTensor(*skip, skip->buf.Get()) : xefg_aco::Tensor{};
+                const auto pass = out ? xefg_aco::StepPass(aco_.Card(), i, at.inW, at.inH, in ? &from : nullptr, skip ? &other : nullptr, AcoTensor(*out, to), w, p)
+                                      : xefg_aco::LastPass(aco_.Card(), at.inW, at.outW[i], at.outH[i], from, w, p);
+                if (!pass.Valid() || !aco_.Pipeline(pass.kernel))
+                {
+                    aco_.Refuse(xefg_aco::Refusal::Memory, ",\"step\":" + std::to_string(i));
+                    return false;
+                }
+                RecordAcoStep(list, pass, i, i == 0u ? inTexH : skipTexH, outTexH);
+                return true;
+            };
+            const bool fast = aco.fast && i >= aco.first && i <= aco.last && (out || !look) && recordAco(out ? out->buf.Get() : nullptr);
+            if (fast && !look)
+                continue;
 
             if (d.kind == UNetKind::Up && !v.fused)
             {
@@ -1679,7 +1779,6 @@ private:
             const uint32_t tilesX = (convW + 15u) / 16u;
             const uint32_t unitsX = vertical ? tilesX : (tilesX + v.mt - 1u) / v.mt;
             const uint32_t unitsY = pool ? at.outH[i] : (vertical ? (convH + v.mt - 1u) / v.mt : convH);
-            const PrivateTensor* out = i + 1u < kUNetSteps ? &tensorOf(i) : scaled ? &at.reduced[2] : nullptr;
             const uint32_t kc[12] = {
                 convW, convH, out ? out->padded : 0u, unitsX,
                 in ? in->rows : 0u, in ? in->padded : 0u,
@@ -1687,29 +1786,71 @@ private:
                 skip ? skip->padded : 0u, skip ? skip->rows : 0u
             };
             const Kernel& k = scaled && i == 0u ? kScaleFirst_ : kernels_.at(v.file);
-            cb_.setRootSig(list, k.rs.Get());
-            cb_.setPso(list, k.pso.Get());
-            cb_.setRootConsts(list, 0, 12, kc, 0);
-            cb_.setRootUav(list, 1, (in ? in->buf : ctx.magicBuf)->GetGPUVirtualAddress());
-            cb_.setRootSrv(list, 2, ctx.repackedW[i]->GetGPUVirtualAddress());
-            cb_.setRootSrv(list, 3, ctx.repackedP[i]->GetGPUVirtualAddress());
-            cb_.setRootSrv(list, 4, ctx.repackedP[i]->GetGPUVirtualAddress() + uint64_t(d.cout) * 4ull);
-            cb_.setRootUav(list, 5, (out ? out->buf : ctx.magicBuf)->GetGPUVirtualAddress());
+            const auto recordOrdinary = [&](ID3D12Resource* to, D3D12_GPU_VIRTUAL_ADDRESS scales, D3D12_GPU_VIRTUAL_ADDRESS biases) noexcept
+            {
+                cb_.setRootSig(list, k.rs.Get());
+                cb_.setPso(list, k.pso.Get());
+                cb_.setRootConsts(list, 0, 12, kc, 0);
+                cb_.setRootUav(list, 1, (in ? in->buf : ctx.magicBuf)->GetGPUVirtualAddress());
+                cb_.setRootSrv(list, 2, ctx.repackedW[i]->GetGPUVirtualAddress());
+                cb_.setRootSrv(list, 3, scales);
+                cb_.setRootSrv(list, 4, biases);
+                cb_.setRootUav(list, 5, to->GetGPUVirtualAddress());
 
-            UINT slot = 6;
-            if (i == 0u && !scaled)
-                cb_.setRootTable(list, slot++, inTexH);
-            else if (v.fused && !skip)
-                cb_.setRootTable(list, slot++, skipTexH);
-            else if (v.fused)
-                cb_.setRootUav(list, slot++, skip->buf->GetGPUVirtualAddress());
-            if (!out)
-                cb_.setRootTable(list, slot++, outTexH);
-            cb_.setRootUav(list, slot++, ctx.magicBuf->GetGPUVirtualAddress());
+                UINT slot = 6;
+                if (i == 0u && !scaled)
+                    cb_.setRootTable(list, slot++, inTexH);
+                else if (v.fused && !skip)
+                    cb_.setRootTable(list, slot++, skipTexH);
+                else if (v.fused)
+                    cb_.setRootUav(list, slot++, skip->buf->GetGPUVirtualAddress());
+                if (!out)
+                    cb_.setRootTable(list, slot++, outTexH);
+                cb_.setRootUav(list, slot++, ctx.magicBuf->GetGPUVirtualAddress());
 
-            cb_.dispatch(list, (unitsX * unitsY + v.waves - 1u) / v.waves, uint32_t(d.cout) / 16u / v.nt, 1u);
-            UavBarrier(list);
+                cb_.dispatch(list, (unitsX * unitsY + v.waves - 1u) / v.waves, uint32_t(d.cout) / 16u / v.nt, 1u);
+                UavBarrier(list);
+            };
+            ID3D12Resource* const target = (out ? out->buf : ctx.magicBuf).Get();
+            const D3D12_GPU_VIRTUAL_ADDRESS scales = ctx.repackedP[i]->GetGPUVirtualAddress(), biases = scales + uint64_t(d.cout) * 4ull;
+            if (look && !out)
+            {
+                // XeFG's texture: ACO's picture over an empty one, then the ordinary one, which stays
+                const uint64_t bytes = uint64_t(at.pictureW) * uint64_t(at.pictureH) * 16ull;
+                ID3D12Resource* const scratch = size->scratch.Get();
+                recordOrdinary(target, aco_.PoisonScales(), aco_.PoisonBiases());
+                const bool made = recordAco(nullptr);
+                RecordSnap(list, at, outTexH, scratch->GetGPUVirtualAddress() + bytes);
+                recordOrdinary(target, scales, biases);
+                RecordSnap(list, at, outTexH, scratch->GetGPUVirtualAddress());
+                if (made)
+                    RecordAcoPiece(list, *size, i, xefg_aco::ShapeOfPicture(at.pictureW, at.pictureH), scratch, 0u, scratch, bytes);
+                continue;
+            }
+            if (!fast)
+                recordOrdinary(target, scales, biases);
+            if (look)
+            {
+                // The other one's into a buffer that has the same around the picture. ACO's over nothing
+                ID3D12Resource* const scratch = size->scratch.Get();
+                Transition(list, target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                list->CopyBufferRegion(scratch, 0u, target, 0u, target->GetDesc().Width);
+                Transition(list, target, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                Transition(list, scratch, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                bool made = fast;
+                if (fast)
+                    recordOrdinary(scratch, scales, biases);
+                else
+                {
+                    recordOrdinary(scratch, aco_.PoisonScales(), aco_.PoisonBiases());
+                    made = recordAco(scratch);
+                }
+                if (made)
+                    RecordAcoPiece(list, *size, i, xefg_aco::ShapeOf(AcoTensor(*out, target)), fast ? scratch : target, 0u, fast ? target : scratch, 0u);
+            }
         }
+        if (aco.tag != 0u)
+            aco_.EndTime(list, timed);
 
         if (scaled)
         {
@@ -1886,7 +2027,7 @@ private:
         Retire(v.zeroUpBuf);
     }
 
-    void RetireContextUnlocked(ContextChain& ctx) const noexcept
+    void RetireContextUnlocked(ContextChain& ctx) noexcept
     {
         RetireVerifyUnlocked(ctx.verify);
         for (auto& w : ctx.repackedW)
@@ -1909,6 +2050,7 @@ private:
         for (auto& kv : contexts_)
             RetireContextUnlocked(kv.second);
         contexts_.clear();
+        aco_.Reset();
         kernels_.clear();
         kSelfTest_ = {};
         kRepackW_ = {};
@@ -1989,6 +2131,8 @@ private:
     std::map<std::string, Kernel> kernels_;
     std::unordered_map<xefgd_handle_t, ContextChain> contexts_;
     UNetChainDiagTracker diag_{};
+    xefg_aco::Route aco_;
+    std::filesystem::path snapFile_;
 };
 
 } // namespace xefg_unet_chain

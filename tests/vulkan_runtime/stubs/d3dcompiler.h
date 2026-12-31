@@ -2,11 +2,6 @@
 #pragma once
 #include "d3d12.h"
 
-struct ID3DBlob : IUnknown
-{
-	virtual void* GetBufferPointer() = 0;
-	virtual SIZE_T GetBufferSize() = 0;
-};
 using ID3D10Blob = ID3DBlob;
 
 struct D3D_SHADER_MACRO

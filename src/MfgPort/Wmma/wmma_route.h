@@ -96,6 +96,12 @@ bool UNetChainVerified() noexcept;
 uint8_t UNetChainState() noexcept;
 uint32_t UNetChainKernelsDone() noexcept;
 uint32_t UNetChainKernelsTotal() noexcept;
+// That chain on ACO's machine code instead of XeFG's shaders (Aco/AcoUNetRuntime.h), OptiScaler.ini AcoUNet. Off by default. byHand: the player just turned it
+// on, so it's tried again even where it failed before
+void SetAcoUNet(bool on, bool byHand = false) noexcept;
+void SetAcoUNetMeasureSuspended(bool suspended) noexcept;
+void NoteAcoUNetCleanShutdown(bool deviceLost) noexcept;
+std::string AcoUNetStatus(); // for the menu. Begins with "on" while its frames are shown
 // P3 (upstream FakeMichau): release padded splat PSO pairs owned by `device` (or all when nullptr).
 void ReleasePaddedSplats(ID3D12Device* device) noexcept;
 

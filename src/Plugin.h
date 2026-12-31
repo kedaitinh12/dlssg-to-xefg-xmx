@@ -75,6 +75,7 @@ namespace Plugin
 		std::atomic_bool model16UNet = false;      // model 16's networks by DP4A Performance's kernels
 		std::atomic_bool fastNetworksD3d12 = true; // Delta-FG's faster kernels for DP4A Performance on RDNA 2, upstream's in waves of 64 on RDNA 3. On, as in Valarck's builds since v19
 		std::atomic_bool cudaChain = false; // the U-Net of model 16 as one chain of tensor-core kernels (MfgPort/Cuda/CudaChain.h), DX12, RTX. Off until a card has compared it
+		std::atomic_bool acoUNet = false; // the U-Net of model 16 on machine code from ACO (MfgPort/Aco/AcoUNetRuntime.h), DX12, RX 7000 and 9000. Off until a card has tried it
 		std::atomic_bool sharpMotion = false;
 		std::atomic_bool sharpMotionOnAmd = false; // Vulkan, with AMD's Windows driver as well, in a form for it (VulkanPolicy::kStraightShaderNames). Off until a game has shown it clean
 		std::atomic_bool fineFlow = false; // FineFlow.h (FineFlow, env XEFG_FINE_FLOW)
