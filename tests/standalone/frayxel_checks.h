@@ -233,10 +233,10 @@ inline Image Mixed(const Image& a, const Image& b, double share)
 
 // The frames between two pictures. restart: the generator is told that the second one is new. earlier: the pictures before the first one
 inline std::vector<Image> Frames(Bench& bench, const Image& first, const Image& second, UINT w, UINT h, DXGI_FORMAT f, uint32_t count, bool restart = false, bool rails = true,
-	bool parts = true, bool still = true, const std::vector<Image>& earlier = {})
+	bool parts = true, bool sharp = true, bool still = true, const std::vector<Image>& earlier = {})
 {
 	std::vector<Image> made;
-	const auto generator = xemfg_standalone::MakeFrayxelGenerator(bench.device.Get(), rails, parts, still);
+	const auto generator = xemfg_standalone::MakeFrayxelGenerator(bench.device.Get(), rails, parts, sharp, still);
 	const auto older = Upload(bench, first, w, h, f), newer = Upload(bench, second, w, h, f);
 	const auto frame = bench.Make(D3D12_HEAP_TYPE_DEFAULT, w, h, f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	std::string error;
@@ -486,6 +486,72 @@ inline std::pair<double, double> ApartAtInk(const Image& a, const Image& b, int 
 	return { sum[1] * 255.0 / all[1], sum[0] * 255.0 / all[0] };
 }
 
+// To look at, where XEMFG_DUMP names a folder
+inline void Dump(const std::string& name, const Image& image, int w, int h)
+{
+	char to[260]{};
+	if (!GetEnvironmentVariableA("XEMFG_DUMP", to, sizeof(to)))
+		return;
+	std::ofstream file(std::string(to) + "\\" + name + ".ppm", std::ios::binary);
+	file << "P6\n" << w << " " << h << "\n255\n";
+	for (double v : image)
+		file.put(static_cast<char>(static_cast<BYTE>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0))));
+}
+
+// How long the search and a frame take, as Frayxel has them and with each of what this mod adds. In turns, there and back
+inline void Costs(Bench& bench)
+{
+	constexpr UINT w = 1280u, h = 720u, kSides = 5u, kTurns = 6u;
+	using Extras = xemfg_standalone::Frayxel::Extras;
+	const Extras sides[kSides] = { { true, false, false, false }, { true, true, false, false }, { true, false, true, false }, { true, false, false, true }, {} };
+	const Scene scene{ static_cast<int>(w), static_cast<int>(h), { { 14.0, -5.0 }, 0.0 } };
+	const auto at = [&](double t) { return Upload(bench, Draw(w, h, [&](double x, double y, double* rgb) { scene.Color(x, y, t, rgb); }), w, h, DXGI_FORMAT_R8G8B8A8_UNORM); };
+	const auto older = at(0.0), newer = at(1.0);
+	const auto frame = bench.Make(D3D12_HEAP_TYPE_DEFAULT, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	ComPtr<ID3D12QueryHeap> clock;
+	const D3D12_QUERY_HEAP_DESC q{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 3u, 0u };
+	const auto times = bench.Make(D3D12_HEAP_TYPE_READBACK, 0, 0, DXGI_FORMAT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, 24u);
+	UINT64 ticks = 0u;
+	if (!older || !newer || !frame || !times || FAILED(bench.device->CreateQueryHeap(&q, IID_PPV_ARGS(&clock))) || FAILED(bench.queue->GetTimestampFrequency(&ticks)))
+		return;
+	xemfg_standalone::Frayxel all[kSides];
+	std::vector<double> took[kSides][2];
+	std::string error;
+	for (UINT i = 0u; i < kSides; ++i)
+	{
+		all[i].Use(sides[i]);
+		if (!all[i].Prepare(bench.device.Get(), w, h, DXGI_FORMAT_R8G8B8A8_UNORM, false, error))
+			return;
+	}
+	for (UINT turn = 0u; turn < kTurns * kSides; ++turn)
+	{
+		const UINT round = turn / kSides, side = round % 2u ? kSides - 1u - turn % kSides : turn % kSides;
+		bench.list->EndQuery(clock.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0u);
+		all[side].Search(bench.list.Get(), older.Get(), newer.Get());
+		bench.list->EndQuery(clock.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1u);
+		all[side].Frame(bench.list.Get(), older.Get(), newer.Get(), frame.Get(), 0.5f);
+		D3D12_RESOURCE_BARRIER done{};
+		done.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+		bench.list->ResourceBarrier(1, &done);
+		bench.list->EndQuery(clock.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2u);
+		bench.list->ResolveQueryData(clock.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0u, 3u, times.Get(), 0u);
+		const UINT64* t = nullptr;
+		if (!bench.Run() || FAILED(times->Map(0, nullptr, reinterpret_cast<void**>(const_cast<UINT64**>(&t)))))
+			return;
+		if (round)
+			for (int k = 0; k < 2; ++k)
+				took[side][k].push_back(static_cast<double>(t[k + 1] - t[k]) * 1000.0 / static_cast<double>(ticks));
+		times->Unmap(0, nullptr);
+	}
+	const char* const names[kSides] = { "as it is", "parts of a pixel", "sharp", "still", "all of them" };
+	for (UINT i = 0u; i < kSides; ++i)
+	{
+		for (auto& v : took[i])
+			std::sort(v.begin(), v.end());
+		std::printf("Frayxel: 1280 x 720 on WARP, %-20s the search %.1f ms, a frame %.1f ms\n", names[i], took[i][0][took[i][0].size() / 2u], took[i][1][took[i][1].size() / 2u]);
+	}
+}
+
 // What this mod adds to Frayxel, with and without
 inline void Extras(Bench& bench)
 {
@@ -505,9 +571,15 @@ inline void Extras(Bench& bench)
 			});
 		};
 		const Image a = at(0.0), b = at(1.0), right = at(0.5);
-		const auto with = Frames(bench, a, b, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1u), without = Frames(bench, a, b, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1u, false, true, false, true);
-		const double on = with.size() == 1u ? Apart(with[0], right) : 1000.0, off = without.size() == 1u ? Apart(without[0], right) : 1000.0;
-		Check((std::string("Frayxel: something fine that goes by, ") + name).c_str(), on < off, "off by " + std::to_string(on) + " of 255, " + std::to_string(off) + " with whole pixels");
+		double off[4]{};
+		for (int i = 0; i < 4; ++i)
+		{
+			const auto made = Frames(bench, a, b, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1u, false, true, (i & 1) != 0, (i & 2) != 0);
+			off[i] = made.size() == 1u ? Apart(made[0], right) : 1000.0;
+		}
+		char text[200];
+		std::snprintf(text, sizeof(text), "off by %.3f of 255 with both, %.3f without. Only parts of a pixel %.3f, only a sharp read %.3f", off[3], off[0], off[1], off[2]);
+		Check((std::string("Frayxel: something fine that goes by, ") + name).c_str(), off[3] < 0.96 * off[0], text);
 	}
 	// An interface in the picture, over a scene that goes by and has a disc that goes its own way
 	for (const auto& [name, pan, f] : { std::tuple{ "slow", std::pair{ 5.0, -3.0 }, DXGI_FORMAT_R8G8B8A8_UNORM }, std::tuple{ "quick", std::pair{ 19.0, 6.0 }, DXGI_FORMAT_R8G8B8A8_UNORM },
@@ -532,7 +604,7 @@ inline void Extras(Bench& bench)
 		};
 		const Image a = at(0.0, true), b = at(1.0, true), right = at(0.5, true);
 		const std::vector<Image> earlier{ at(-3.0, true), at(-2.0, true), at(-1.0, true) };
-		const auto with = Frames(bench, a, b, w, h, f, 1u, false, true, true, true, earlier), without = Frames(bench, a, b, w, h, f, 1u, false, true, true, false, earlier);
+		const auto with = Frames(bench, a, b, w, h, f, 1u, false, true, true, true, true, earlier), without = Frames(bench, a, b, w, h, f, 1u, false, true, true, true, false, earlier);
 		const auto bare = Frames(bench, at(0.0, false), at(1.0, false), w, h, f, 1u);
 		if (with.size() != 1u || without.size() != 1u || bare.size() != 1u)
 		{
@@ -540,6 +612,7 @@ inline void Extras(Bench& bench)
 			continue;
 		}
 		const auto on = ApartAtInk(with[0], right, w, h), off = ApartAtInk(without[0], right, w, h), none = ApartAtInk(bare[0], at(0.5, false), w, h);
+		Dump(std::string(name) + "_with", with[0], w, h), Dump(std::string(name) + "_before", without[0], w, h), Dump(std::string(name) + "_right", right, w, h);
 		char text[200];
 		std::snprintf(text, sizeof(text), "at it off by %.2f of 255, %.2f as before; elsewhere %.3f and %.3f. The scene alone: %.2f and %.3f", on.first, off.first, on.second, off.second, none.first, none.second);
 		Check((std::string("Frayxel: an interface, the view ") + name).c_str(), on.first <= off.first + 0.01 && on.second <= off.second * 1.02 + 0.005, text);
@@ -597,6 +670,7 @@ inline void Run()
 	}
 
 	Extras(bench);
+	Costs(bench);
 
 	Off ours, flows;
 	Motion(bench, "motion, a slow view", { { 5.0, -2.0 }, 0.0, { -10.0, 4.0 }, 90.0 }, ours, flows);

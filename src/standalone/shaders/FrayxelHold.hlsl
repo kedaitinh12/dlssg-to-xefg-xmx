@@ -2,6 +2,7 @@
 // A frame's interface (FrayxelStill.hlsl) as the two pictures have it, where it is. And beside it nothing of it: where one of the two pictures has the
 // interface over what goes there, the other one has it.
 #include "FrayxelOwn.hlsli"
+Texture2D<uint> Where : register(t2);
 Texture2D<uint> Still : register(t4);
 RWTexture2D<float4> Frame : register(u2);
 
@@ -11,7 +12,7 @@ bool Touches(float2 p) { const int2 q = int2(floor(p)); return On(q) || On(q + i
 [numthreads(8, 8, 1)]
 void main(uint2 p : SV_DispatchThreadID)
 {
-    if (any(p >= size))
+    if (any(p >= size) || !Where[p / 4])
         return;
     const float4 v = VectorAt(p);
     if (v.x >= kCut)

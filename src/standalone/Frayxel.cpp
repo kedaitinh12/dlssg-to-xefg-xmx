@@ -124,6 +124,8 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 			for (auto& s : still)
 				make(w, h, DXGI_FORMAT_R8_UINT, s);
 			make((w + 3u) / 4u, (h + 3u) / 4u, DXGI_FORMAT_R8_UINT, cells);
+			make((w + 3u) / 4u, (h + 3u) / 4u, DXGI_FORMAT_R8_UINT, where);
+			make((w + 3u) / 4u, (h + 3u) / 4u, DXGI_FORMAT_R16G16B16A16_FLOAT, scene);
 		}
 		followed = false;
 		width = w;
@@ -141,7 +143,8 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 void Frayxel::Release() noexcept
 {
 	levels.clear();
-	for (auto* const r : { std::addressof(cut), std::addressof(evidence), std::addressof(matches), std::addressof(corrected), std::addressof(still[0]), std::addressof(still[1]), std::addressof(cells) })
+	for (auto* const r : { std::addressof(cut), std::addressof(evidence), std::addressof(matches), std::addressof(corrected), std::addressof(still[0]), std::addressof(still[1]), std::addressof(cells),
+			 std::addressof(where), std::addressof(scene) })
 		r->Reset();
 	width = height = 0u;
 }
@@ -174,19 +177,20 @@ void Frayxel::Run(ID3D12GraphicsCommandList* list, Kernel kernel, const Constant
 		cpu.ptr += viewSize;
 	}
 
-	const bool scratch = at != 2u; // a frame is the caller's
-	auto b = Transition(out, kRead, kWrite);
+	const uint32_t scratch = at == 2u ? 0u : second ? 2u : 1u; // a frame is the caller's
+	D3D12_RESOURCE_BARRIER b[2] = { Transition(out, kRead, kWrite), Transition(second, kRead, kWrite) };
 	if (scratch)
-		list->ResourceBarrier(1u, &b);
+		list->ResourceBarrier(scratch, b);
 	list->SetPipelineState(pso[kernel].Get());
 	list->SetComputeRootConstantBufferView(0u, constants->GetGPUVirtualAddress() + slot * sizeof(Constants));
 	D3D12_GPU_DESCRIPTOR_HANDLE gpu = heap->GetGPUDescriptorHandleForHeapStart();
 	gpu.ptr += static_cast<UINT64>(slot) * kViews * viewSize;
 	list->SetComputeRootDescriptorTable(1u, gpu);
 	list->Dispatch(x, y, 1u);
-	b = Transition(out, kWrite, kRead);
+	for (auto& t : b)
+		std::swap(t.Transition.StateBefore, t.Transition.StateAfter);
 	if (scratch)
-		list->ResourceBarrier(1u, &b);
+		list->ResourceBarrier(scratch, b);
 }
 
 void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer) noexcept
@@ -195,6 +199,8 @@ void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3
 	list->SetDescriptorHeaps(1u, heaps);
 	list->SetComputeRootSignature(root.Get());
 
+	if (scene) // the last pair's vectors are kept until this one's interface is known
+		std::swap(levels.front().vectors, scene);
 	ID3D12Resource* larger = nullptr;
 	for (const Level& level : levels)
 	{
@@ -237,11 +243,11 @@ void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3
 	if (!still[0])
 		return;
 	whole.first = !std::exchange(followed, true);
-	Run(list, Still, whole, { older, newer, nullptr, full.vectors.Get(), still[0].Get() }, 1u, still[1].Get(), (width + 7u) / 8u, (height + 7u) / 8u);
+	Run(list, Still, whole, { older, newer, scene.Get(), full.vectors.Get(), still[0].Get() }, 1u, still[1].Get(), (width + 7u) / 8u, (height + 7u) / 8u);
 	std::swap(still[0], still[1]);
 	Run(list, Cells, whole, { nullptr, nullptr, nullptr, nullptr, still[0].Get() }, 1u, cells.Get(), across, down);
-	Run(list, Behind, whole, { nullptr, nullptr, nullptr, full.vectors.Get(), cells.Get() }, 1u, corrected.Get(), across, down);
-	std::swap(full.vectors, corrected);
+	Run(list, Behind, whole, { nullptr, nullptr, nullptr, full.vectors.Get(), cells.Get() }, 1u, scene.Get(), across, down, where.Get());
+	std::swap(full.vectors, scene);
 }
 
 // The interface of a frame that was just made
@@ -257,7 +263,7 @@ void Frayxel::HoldStill(ID3D12GraphicsCommandList* list, ID3D12Resource* older, 
 	c.weights[121] = share;
 	c.weights[122] = 1.0f - share;
 	c.weights[123] = encoding;
-	Run(list, Hold, c, { older, newer, nullptr, Vectors(), still[0].Get() }, 2u, frame, (width + 7u) / 8u, (height + 7u) / 8u);
+	Run(list, Hold, c, { older, newer, where.Get(), Vectors(), still[0].Get() }, 2u, frame, (width + 7u) / 8u, (height + 7u) / 8u);
 }
 
 void Frayxel::Frame(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* frame, float share) noexcept
@@ -267,6 +273,7 @@ void Frayxel::Frame(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D
 	list->SetComputeRootSignature(root.Get());
 	Constants c{ { width, height }, 0u, 1u, {} };
 	c.weights[123] = encoding;
+	c.weights[4] = use.sharp ? 1.0f : 0.0f;
 	const bool middle = share == 0.5f;
 	if (!middle)
 	{
@@ -284,6 +291,7 @@ void Frayxel::Both(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D1
 	list->SetComputeRootSignature(root.Get());
 	Constants c{ { width, height }, 0u, 1u, {} };
 	c.weights[123] = encoding;
+	c.weights[4] = use.sharp ? 1.0f : 0.0f;
 	c.weights[121] = c.weights[1] = share;
 	c.weights[122] = c.weights[0] = 1.0f - share;
 	Run(list, Two, c, { older, newer, nullptr, Vectors() }, 2u, frame, (width + 15u) / 16u, (height + 3u) / 4u, mirrored);

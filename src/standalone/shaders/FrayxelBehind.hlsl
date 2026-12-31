@@ -4,6 +4,7 @@
 #include "FrayxelOwn.hlsli"
 Texture2D<uint> Cells : register(t4); // FrayxelCells.hlsl
 RWTexture2D<float4> Behind : register(u1);
+RWTexture2D<uint> Where : register(u4); // whether a frame's pixels here have to do with the interface at all, for FrayxelHold.hlsl
 
 static const int2 kWays[8] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, -1), int2(1, -1), int2(-1, 1) };
 static const int kFar[5] = { 4, 6, 9, 13, 18 }; // in vectors
@@ -69,4 +70,16 @@ void main(uint2 id : SV_DispatchThreadID)
             v = best;
     }
     Behind[id] = v;
+    // Where its pixels are and where they are taken from, and beside that
+    uint any_ = 0;
+    [unroll] for (int k = 0; k < 9; ++k)
+        any_ |= Cells[clamp(int2(id) + int2(k % 3, k / 3) - 1, 0, all_ - 1)];
+    [branch] if (!any_ && v.x < kCut)
+        [loop] for (int s = 0; s < 16 && !any_; ++s)
+        {
+            const float2 way = (s < 8 ? -v.xy : -v.zw) * ((s % 8 + 1) / 32.0); // in vectors
+            const int2 at = int2(floor(float2(id) + way));
+            any_ |= Cells[clamp(at, 0, all_ - 1)] | Cells[clamp(at + int2(1, 0), 0, all_ - 1)] | Cells[clamp(at + int2(0, 1), 0, all_ - 1)] | Cells[clamp(at + 1, 0, all_ - 1)];
+        }
+    Where[id] = any_ ? 1 : 0;
 }

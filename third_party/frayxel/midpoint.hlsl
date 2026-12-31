@@ -744,6 +744,9 @@ Candidate warp(float2 p, bool reverse) {
     // Blend the bilinear phase with smoothstep on moving surfaces. Keep the
     // same two texels per axis and reflect the adjusted position as a pair.
     float2 f = frac(q);
+#ifdef XEMFG_SHARP // XeMFG: not beside a sharp read
+    if (weights[1].x == 0.0)
+#endif
     samplePos += 0.6 * saturate(0.25 * length(q - p)) * f * (1 - f) * (2 * f - 1);
 #endif
 #ifdef FX_TIMED
@@ -753,7 +756,11 @@ Candidate warp(float2 p, bool reverse) {
 #else
     c.opposite = 2 * p - samplePos;
 #endif
+#ifdef XEMFG_SHARP // XeMFG: src/standalone/shaders/Frayxel.hlsli
+    c.rgb = sharpColor(samplePos, reverse);
+#else
     c.rgb = colorAt(samplePos, reverse);
+#endif
 #ifdef FX_HALF_FLOW
     // Only the pure-flow composer consumes these candidates.
     c.f0 = float4(0, 0, min(miss, 4), 0);

@@ -24,10 +24,10 @@ public:
 	void Release() noexcept;
 
 	// Railings, fences and stripes that go by: the search takes the next rail for this one, and a second look at the picture's lines puts that right. Not in HDR
-	// parts: vectors to a part of a pixel. still: an interface that is drawn into the picture stays where it is, and the scene goes on behind it
+	// parts: vectors to a part of a pixel. sharp: a picture between its pixels by more than the two beside. still: an interface that is drawn into the picture stays where it is, and the scene goes on behind it
 	struct Extras
 	{
-		bool rails = true, parts = true, still = true;
+		bool rails = true, parts = true, sharp = true, still = true;
 	};
 	void Use(const Extras& extras) noexcept { use = extras; }
 	// The motion between two pictures, both to be read by a compute shader
@@ -64,7 +64,7 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
 	std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, Kernels> pso;
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;
-	Microsoft::WRL::ComPtr<ID3D12Resource> constants, cut, evidence, matches, corrected, still[2], cells; // still: the newest first
+	Microsoft::WRL::ComPtr<ID3D12Resource> constants, cut, evidence, matches, corrected, still[2], cells, where, scene; // still: the newest first. scene: the pair before's vectors
 	std::vector<Level> levels; // the full size first
 	uint8_t* mapped = nullptr;
 	uint32_t viewSize = 0u, width = 0u, height = 0u, run = 0u;
