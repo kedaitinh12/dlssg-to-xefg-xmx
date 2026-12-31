@@ -1714,6 +1714,9 @@ jobs:
             Run "The same with a depth of integers" ("-set", "HudTierMode=5", "-motion", "full", "-upscaled", "-uint", "-against", "e2e\half.bin", "-atmost", "0", "0")
             Run "XeFG alone, long after a cut" ("-set", "HudTierMode=5", "-before", "30", "-parts", "-better", "2.5,11.7,26.0")
             Run "As it comes, long after a cut" ("-status", "HUD T4: Cleaner UI", "-before", "30", "-parts", "-better", "2.0,8.3,26.0")
+            # What Cleaner UI takes for interface, in colors: by itself, and by the game's picture without the interface
+            Run "Interface in green" ("-press", "Color what Cleaner UI takes for interface", "-status", "HUD T4: Cleaner UI", "-before", "30", "-green")
+            Run "Interface in green, by the game's picture" ("-hudless", "-set", "HudTierMode=4", "-press", "Color what Cleaner UI takes for interface", "-status", "HUD T4: Cleaner UI", "-before", "30", "-green")
             Run "8 bits, where the alpha says nothing" ("-bits", "8", "-set", "HudByAlpha=1", "-status", "HUD T4: Cleaner UI", "-status", "[the alpha doesn't tell where the HUD is]")
             Run "XeFG's own interface, by the game's picture" ("-hudless", "-set", "HudTierMode=1", "-status", "HUD T1: Native", "-better", "5.1,25.6,28.1")
             Run "DP4A, everything" ($sharp + $cleaner + ("-set", "NetworkPath=2", "-set", "ColumnSplatD3D12=1", "-set", "FineFlow=1", "-status", "Faster motion splat (DX12, DP4A models) | on",
