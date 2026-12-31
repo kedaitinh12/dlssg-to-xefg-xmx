@@ -228,6 +228,11 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     Untried here, by its texts and by how the standalone calls it only.
   - DLSS on an RTX graphics card: `nvngx_dlss.dll` in the same folder, from NVIDIA's DLSS SDK or from a game. NVIDIA's driver has the rest.
     `DlssPreset` (in the menu: **DLSS preset**) picks the network.
+  - Quicker DLSS on an RTX 50, and as a trial on an RTX 40: [Odd DLSS](https://github.com/Oddalliance204/Odd-DLSS) (MIT) runs NVIDIA's networks K and M with
+    kernels of its own. Put its `nvngx.dll` into `XeMFG-SR`, beside an `nvngx_dlss.dll` 310.5 or newer, from which it reads the networks, and pick
+    `DlssPreset` 1 (K), 14 (M) or 15 (M, quicker and a little less exact). By its author they are 1.4 to 1.5, 1.2 and 1.35 times as fast as NVIDIA's own
+    (RTX 5060 for laptops, 1920x1200). The other presets stay NVIDIA's, and so does everything on an RTX 20 or 30.
+    Only for single-player games: anti-cheat software can take it for tampering. Untried here, by its source only.
   - DLSS on a Radeon RX 9000: [OpenSR](https://github.com/OpenNeuralRendering/OpenSR), which has kernels of its own for DLSS's networks K, L and M. Put its
     `OpenSrRuntime.dll` and its folder `opensr` in `XeMFG-SR`, with an `nvngx_dlss.dll` 310.5.3 or newer beside them, and pick `SuperResolution=4`.
     `DlssPreset` 11, 12 and 13 are K, L and M; every other number is K, the quickest. The first start makes the networks ready for your graphics card, which

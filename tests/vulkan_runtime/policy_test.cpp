@@ -68,6 +68,7 @@
 #include "BridgeFaultTestPolicy.h"
 #include "OptiLogMirror.h"
 #include "HudShaderCache.h"
+#include "EvenSteps.h"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -675,6 +676,18 @@ int main()
 		CHECK(IsAmdRdna4Device(0x1002, 0x7550, "AMD Radeon RX 9070 XT"));
 		CHECK(!IsAmdRdna4Device(0x1002, 0x744C, "AMD Radeon RX 7900 XTX"));
 		CHECK(!IsAmdRdna4Device(0x10DE, 0x7550, "NVIDIA GeForce RTX 5060"));
+		// Where AMD's driver unrolls no loop: one game, on RDNA 4, and only that driver
+		CHECK(VulkanPolicy::DriverKeepsLoops(1u, true, L"D:\\Games\\RDR2.exe") && VulkanPolicy::DriverKeepsLoops(2u, true, L"rdr2.EXE"));
+		CHECK(!VulkanPolicy::DriverKeepsLoops(3u, true, L"RDR2.exe") && !VulkanPolicy::DriverKeepsLoops(1u, false, L"RDR2.exe"));
+		CHECK(!VulkanPolicy::DriverKeepsLoops(1u, true, L"D:\\RDR2.exe\\Game.exe") && !VulkanPolicy::DriverKeepsLoops(1u, true, L"PlayRDR2.exe"));
+		CHECK(!VulkanPolicy::DriverKeepsLoops(1u, true, L"") && !VulkanPolicy::DriverKeepsLoops(1u, true, L"RDR2.exe", L"0") && VulkanPolicy::DriverKeepsLoops(3u, false, L"", L"1"));
+		// A card is its driver's, whatever a layer says it is. Of a driver that says nothing about that, it's what it says
+		for (const uint32_t driver : { 1u, 2u, 3u })
+			CHECK(VulkanPolicy::DriverVendor(driver, 0x10DEu) == 0x1002u && VulkanPolicy::DriverVendor(driver, 0x1002u) == 0x1002u);
+		for (const uint32_t driver : { 5u, 6u })
+			CHECK(VulkanPolicy::DriverVendor(driver, 0x10DEu) == 0x8086u);
+		for (const uint32_t driver : { 0u, 4u, 13u, 23u }) // none, NVIDIA's, lavapipe and NVK
+			CHECK(VulkanPolicy::DriverVendor(driver, 0x10DEu) == 0x10DEu && VulkanPolicy::DriverVendor(driver, 0x10005u) == 0x10005u);
 
 		const char* coopCodes[] = { "environment_off", "no_port", "already_attempted", "no_extensions", "device_inputs",
 			"instance_functions", "device_functions", "no_int8_tile", "layout_create", "shader_dir_missing", "exception",
@@ -11901,6 +11914,54 @@ int main()
 		Dp4aManifest mBadFast{};
 		CHECK(ParseDp4aManifestJson(makeJson(fastVars, badSec), mBadFast, err));
 		CHECK(mBadFast.tables.valid && !mBadFast.fastTables.valid);
+
+		// The kernels for AMD's own driver: the whole network at every size or nothing
+		{ auto g = base; g.llpcKernels = true; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "amd_driver_has_its_own"); }
+		const auto withLlpc = [&](int layers, const char* variant = "AcoDeep", int lanes = 32) {
+			std::string s = ",\"llpc_table\":{\"lanes\":32,\"sizes\":[";
+			for (int size = 0; size < 3; ++size)
+			{
+				s += std::string(size ? "," : "") + "{\"conv\":[";
+				for (const char* layer : { "Stride2In112", "In224", "Stride2In32", "In64" })
+					s += std::string(s.back() == '[' ? "" : ",") + "{\"variant\":\"AcoCoarse\",\"layer_name\":\"" + layer +
+						"\",\"OC\":16,\"PX\":1,\"LANES\":" + std::to_string(lanes) + ",\"WAVES\":" + std::to_string(size + 2) + ",\"KSPLIT\":1}";
+				s += "],\"unet\":[";
+				for (int layer = 0; layer < layers; ++layer)
+					s += std::string(layer ? "," : "") + "{\"variant\":\"" + variant + "\",\"layer\":" + std::to_string(layer) +
+						",\"OC\":16,\"PX\":2,\"LANES\":32,\"WAVES\":4,\"OSPLIT\":1,\"BSPLIT\":1,\"TW\":0,\"patch\":true,\"fused\":false}";
+				s += "]}";
+			}
+			return s + "]}";
+		};
+		Dp4aManifest mLlpc{};
+		CHECK(ParseDp4aManifestJson(makeJson(acoVars, fastSec + withLlpc(12)), mLlpc, err));
+		CHECK(mLlpc.tables.valid && mLlpc.fastTables.valid && mLlpc.llpcTables.valid && !mFast.llpcTables.valid);
+		for (size_t s = 0u; s < 3u; ++s)
+		{
+			CHECK(mLlpc.llpcTables.conv[0][3][s].variant == "AcoCoarse" && mLlpc.llpcTables.conv[0][3][s].WAVES == s + 2u && mLlpc.llpcTables.unet[0][s][11].variant == "AcoDeep");
+			CHECK(mLlpc.tables.conv[0][3][s].variant == "BaseV" && mLlpc.tables.unet[0][s][11].variant == "BaseV");
+		}
+		for (const std::string& section : { withLlpc(11), withLlpc(12, "AcoNone"), withLlpc(12, "AcoDeep", 64), std::string(",\"llpc_table\":3") })
+		{
+			Dp4aManifest bad{};
+			CHECK(ParseDp4aManifestJson(makeJson(acoVars, section), bad, err));
+			CHECK(bad.tables.valid && !bad.llpcTables.valid);
+		}
+		CHECK(UsesLlpcKernels(1u, 32u, 64u, std::nullopt) && UsesLlpcKernels(2u, 32u, 64u, std::nullopt)); // VK_DRIVER_ID_AMD_PROPRIETARY, _AMD_OPEN_SOURCE
+		CHECK(!UsesLlpcKernels(3u, 32u, 64u, std::nullopt) && !UsesLlpcKernels(4u, 32u, 64u, std::nullopt) && !UsesLlpcKernels(0u, 32u, 64u, std::nullopt)); // _MESA_RADV, _NVIDIA_PROPRIETARY
+		CHECK(!UsesLlpcKernels(1u, 32u, 64u, "0") && UsesLlpcKernels(3u, 32u, 64u, "1") && UsesLlpcKernels(1u, 32u, 64u, "on"));
+		CHECK(!UsesLlpcKernels(1u, 64u, 64u, std::nullopt) && !UsesLlpcKernels(1u, 64u, 64u, "1") && UsesLlpcKernels(5u, 8u, 32u, "1")); // cards before RDNA have waves of 64 only
+		VulkanDotSupportInput amd{};
+		amd.hasDevice = amd.dot4x8SignedAccelerated = amd.subgroupSizeControl = amd.computeFullSubgroups = amd.requiredSubgroupComputeStage = amd.payloadReady = true;
+		amd.minSubgroupSize = 32u;
+		amd.maxSubgroupSize = 64u;
+		amd.vendorId = xefg_dp4a_perf::kVendorAmd;
+		amd.amdArch = VulkanPolicy::AmdArch::Rdna4;
+		CHECK(ResolveVulkanDotSupport(amd).waveSize == 64u);
+		amd.llpcKernels = true;
+		CHECK(ResolveVulkanDotSupport(amd).waveSize == 32u);
+		amd.waveEnv = "64";
+		CHECK(ResolveVulkanDotSupport(amd).waveSize == 32u);
 	}
 
 
@@ -12523,6 +12584,61 @@ int main()
 		{ Driver d{ -4, 0 }; CHECK(ask(d, made) == -4 && d.calls == 1); }
 		{ Driver d{ -2, 0 }; CHECK(ask(d, made) == -2 && d.calls == 1); }
 		{ Driver d{ -13, 0 }; CHECK(ask(d, made, 1u) == -13 && d.calls == 1); }
+	}
+
+	// How evenly the picture moves through the generated frames
+	{
+		constexpr size_t kPixels = 480u;
+		const auto frames = [&](std::initializer_list<double> at, double speed = 4.0) {
+			std::vector<float> all;
+			for (const double t : at)
+				for (size_t x = 0u; x < kPixels; ++x)
+					all.push_back(static_cast<float>(0.5 + 0.2 * std::sin(0.02 * (static_cast<double>(x) - speed * t)) + 0.1 * std::sin(0.055 * (static_cast<double>(x) - speed * t))));
+			return all;
+		};
+		const auto near = [](double a, double b, double by) { return std::fabs(a - b) < by; };
+		{
+			EvenSteps s;
+			for (uint32_t i = 0u; i < EvenSteps::kPairs; ++i)
+			{
+				CHECK(!s.Ready());
+				const double t = i;
+				CHECK(s.Add(frames({ t, t + 1.0 / 3.0, t + 2.0 / 3.0, t + 1.0 }).data(), kPixels, 2u));
+			}
+			CHECK(s.Ready() && s.Pairs() == EvenSteps::kPairs && s.Generated() == 2u);
+			CHECK(near(s.Share(0u), 100.0 / 3.0, 0.5) && near(s.Share(1u), 100.0 / 3.0, 0.5) && near(s.Share(2u), 100.0 / 3.0, 0.5) && s.Worst() < 0.02);
+			// One of eight with a cut in it changes nothing much
+			EvenSteps cut;
+			for (uint32_t i = 0u; i < EvenSteps::kPairs; ++i)
+				CHECK(cut.Add((i == 5u ? frames({ 0.0, 400.0, 400.0, 400.0 }) : frames({ 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0 })).data(), kPixels, 2u));
+			CHECK(cut.Worst() < 0.02);
+			// Another number of generated frames begins anew
+			CHECK(cut.Add(frames({ 0.0, 0.5, 1.0 }).data(), kPixels, 1u) && cut.Pairs() == 1u && !cut.Ready() && near(cut.Share(0u), 50.0, 0.5) && cut.Share(2u) == 0.0);
+		}
+		{
+			EvenSteps s; // two that are the same
+			CHECK(s.Add(frames({ 0.0, 0.5, 0.5, 1.0 }).data(), kPixels, 2u));
+			CHECK(near(s.Share(0u), 50.0, 0.5) && s.Share(1u) == 0.0 && near(s.Share(2u), 50.0, 0.5) && s.Worst() == 1.0);
+		}
+		{
+			EvenSteps s; // the older real one again
+			CHECK(s.Add(frames({ 0.0, 0.0, 1.0 }).data(), kPixels, 1u) && s.Share(0u) == 0.0 && near(s.Share(1u), 100.0, 0.01) && near(s.Worst(), 1.0, 0.01));
+		}
+		{
+			EvenSteps s; // nothing that moves, nothing that is a number, nothing at all
+			CHECK(!s.Add(frames({ 0.0, 0.0, 0.0, 0.0 }).data(), kPixels, 2u) && !s.Add(frames({ 0.0, 0.005, 0.01, 0.015 }, 1.0).data(), kPixels, 2u));
+			auto broken = frames({ 0.0, 0.5, 1.0 });
+			broken[700] = std::numeric_limits<float>::quiet_NaN();
+			CHECK(!s.Add(broken.data(), kPixels, 1u) && !s.Add(broken.data(), 0u, 1u) && !s.Add(broken.data(), kPixels, 0u) && !s.Add(broken.data(), kPixels, EvenSteps::kGenerated + 1u));
+			CHECK(s.Pairs() == 0u && s.Worst() == 0.0);
+		}
+		for (const uint32_t height : { 180u, 360u, 1080u, 1440u, 2160u })
+			for (uint32_t i = 0u; i < EvenSteps::kRows; ++i)
+				CHECK(EvenSteps::Row(i, height) < height && EvenSteps::Row(i, height) >= height / 20u && (i == 0u || EvenSteps::Row(i, height) > EvenSteps::Row(i - 1u, height)));
+		const uint8_t white[8] = { 255u, 255u, 255u, 255u, 255u, 255u, 255u, 255u }, red[4] = { 255u, 0u, 0u, 255u }, one[8] = { 0u, 0x3Cu, 0u, 0x3Cu, 0u, 0x3Cu, 0u, 0x3Cu };
+		CHECK(near(EvenSteps::Light(24u, white), 1.0, 1e-5) && near(EvenSteps::Light(28u, white), 1.0, 1e-5) && near(EvenSteps::Light(87u, white), 1.0, 1e-5));
+		CHECK(near(EvenSteps::Light(28u, red), 0.2126, 1e-5) && near(EvenSteps::Light(87u, red), 0.0722, 1e-5) && near(EvenSteps::Light(10u, one), 0.5, 1e-5) && EvenSteps::Light(10u, white) == 0.0f);
+		CHECK(EvenSteps::Light(2u, white) < 0.0f && EvenSteps::Bytes(2u) == 0u && EvenSteps::Bytes(10u) == 8u && EvenSteps::Bytes(24u) == 4u);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

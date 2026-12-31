@@ -873,7 +873,7 @@ bool FrameGenerator::DriverOptimizes() noexcept
 	}
 	const auto& o = Plugin::options;
 	const bool warps = o.rewrittenWarpD3d12.load(std::memory_order_relaxed) || o.opticalComposeD3d12.load(std::memory_order_relaxed);
-	const auto call = r.policy.Next(now, o.driverOptimizes.load(std::memory_order_relaxed), xefg_pipelines_created.load(std::memory_order_relaxed), warps);
+	const auto call = r.policy.Next(now, warps && o.driverOptimizes.load(std::memory_order_relaxed), xefg_pipelines_created.load(std::memory_order_relaxed), warps);
 	if (call != DriverOptimize::Call::None)
 	{
 		ComPtr<ID3D12Device6> device6 = r.asked;
@@ -7238,6 +7238,13 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				if (abProfiler.IsActive())
 					abProfiler.EndStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::GeneratedCopy);
 			}
+
+			// How far the picture went in each of the steps, for the log. What the WMMA bridge makes is only there after the list
+			if (frameIndex == 1u)
+				stepWatch.Next();
+			if (const Frame &older = context->frames[context->PrevIndex()], &newer = context->frames[context->current];
+				stepWatch.Wants() && context->pairValid && older.valid && newer.valid && currentExecRoute != ActiveExecRoute::VulkanWmma)
+				stepWatch.Frame(device.Get(), cmdList, frameIndex, effectiveCount, output, older.backbuffer.Get(), newer.backbuffer.Get());
 		}
 		else
 		{

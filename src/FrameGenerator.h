@@ -20,6 +20,7 @@
 #include "CleanTrails.h"
 #include "HudPanels.h"
 #include "SceneCut.h"
+#include "StepWatch.h"
 #include "HudlessMatch.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
@@ -333,6 +334,7 @@ private:
 	HudByAlpha hudByAlpha;
 	HudPanels hudPanels;
 	SceneCut sceneCut;
+	StepWatch stepWatch;
 	CleanTrails cleanTrails;
 	bool cleanerUiFeeds = false;   // XeFG has the pictures without interface in place of the shown ones in this pair
 	bool interfaceMissing = false; // in what the last Execute made

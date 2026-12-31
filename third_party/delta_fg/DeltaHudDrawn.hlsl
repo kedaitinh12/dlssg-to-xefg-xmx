@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Port of xefg-FakeMichau-tuned-by-Valarck (v24, commit a98f93a: src/shaders/tuned/TunedHudDrawn.comp, GPL-3.0) to HLSL cs_6_4.
+// Port of xefg-FakeMichau-tuned-by-Valarck (v25, build 127: src/shaders/tuned/TunedHudDrawn.comp, GPL-3.0) to HLSL cs_6_4.
 // D3D12 cs_6_4 -> D12HudDrawn.dxil (layout: hud_warp).
 //
 // "Cleaner UI" where the game gives a picture without the interface: what it draws in that one too, over the scene, as the lines of a scope.
@@ -110,8 +110,9 @@ uint squares16(uint have)
     return (have | (have >> 8u)) & 0xFFFFu;
 }
 
-// A lot of new ones at once is a scope that opens: all the tiles are looked at in the next pair, not only the ones by turns, and in the three
-// after that it takes less to be sure, if there were enough of them. How long ago that was, in pairs
+// A lot of new ones at once is a scope that opens: all the tiles are looked at in the next pair, not only the ones by turns, and their pixels too,
+// so that they are known one pair before. In the three after that it takes less to be sure, if there were enough of them. How long ago that
+// was, in pairs
 uint allAgo()
 {
     return listed(drawnNewAt(2u)); // DeltaHudBare.hlsl counts it
@@ -147,8 +148,9 @@ void find(int2 tile, uint2 local, uint index)
     const int2 end = int2(tilesOf(limit.xy)) - 1;
     const bool scope = listed(drawnCountAt(1u - turn)) * 300u >= tilesInAll(); // as manyDrawn, by the pair before
     const uint had = listed(drawnAt(tile));
-    const uint hadPairs = listed(pairsAt(tile));
-    const bool each = had != 0u; // each of its pixels is looked at
+    const bool opens = ago == 0u && had == 0u;
+    const bool each = opens || had != 0u; // each of its pixels is looked at
+    const uint hadPairs = listed(pairsAt(tile)) & (opens ? HasRows : 0xFFFFFFFFu);
     lights[index] = float4(0.0f, 0.0f, 0.0f, 0.0f);
     ranges[index] = float4(0.0f, 0.0f, 0.0f, 0.0f);
     tints[index] = float2(0.0f, 0.0f);
@@ -170,7 +172,14 @@ void find(int2 tile, uint2 local, uint index)
         sum = 0u;
         count = 0u;
     }
-    GroupMemoryBarrierWithGroupSync();
+    // Its pixels start from nothing. By an atomic, as other threads add to them. Its pairs do too, but in the list only at the end and if there's
+    // some here, as the tiles around read them
+    [branch] if (opens)
+    {
+        uint unused = 0u;
+        lists.InterlockedExchange((pairsAt(tile) + 1u + index) * 4u, 0u, unused);
+    }
+    AllMemoryBarrierWithGroupSync();
     const uint2 q = uint2(tile) * 16u + local * 2u;
     const float2 middle = float2(q) + 1.0f;
     const float2 whence = motionAt(middle);
@@ -313,7 +322,7 @@ void find(int2 tile, uint2 local, uint index)
             const int2 p = int2(q + uint2(i & 1u, i >> 1u));
             const uint at = pixelsAt(p);
             const uint shift = uint(p.x & 3) * 8u;
-            const uint own = (listed(at) >> shift) & 255u;
+            const uint own = opens ? 0u : (listed(at) >> shift) & 255u;
             uint now = own;
             [branch] if (mine[i] >= 0.0f && all_ >= 0.06f && max(mine[i], clear[i]) >= 0.5f * all_) // else it says nothing, as a plain part of the scene
             {
@@ -343,7 +352,7 @@ void find(int2 tile, uint2 local, uint index)
     }
     // What the compositions go by: of a tile whose pixels are known, and of any that is next to one with a lot of it, whose lines may have their
     // rim here
-    const bool known = isDrawn(had) && (hadPairs & 255u) >= Learnt;
+    const bool known = isDrawn(had) && (hadPairs & 255u) >= (ago < 5u ? 1u : Learnt);
     const bool rows = known || scope;
     [branch] if (rows && index < 44u)
     {
@@ -528,6 +537,7 @@ void find(int2 tile, uint2 local, uint index)
     const bool lot = countbits(found) >= ((around & 0xAAAAAAAAu) != 0u ? 1u : scope ? 2u : 3u);
     if (had == 0u && lot && told && found != 0u)
         addCount(lists, drawnNewAt(turn), 1u);
+    const bool strong = ago == 0u && edge && lot; // it's sure at once
     const uint cap = told ? whole : (any_ >= 2u || scope) ? 12u : 9u;
     {
         [loop] for (uint i = 0u; i < 16u; ++i)
@@ -549,7 +559,7 @@ void find(int2 tile, uint2 local, uint index)
                     speaks -= min(speaks, 4u);
             }
             else if (here)
-                speaks = min(speaks + (quick ? 6u : 4u), whole);
+                speaks = min(speaks + (strong ? 10u : ago < 4u ? 6u : 4u), whole);
             else if (n > 0u && !gone)
             {
                 if (speaks > 0u || goesOn)
@@ -601,21 +611,25 @@ void find(int2 tile, uint2 local, uint index)
             if (without)
                 addCount(lists, drawnClearAt(turn), 1u);
         }
-        // Once there are many without a doubt, as a scope's, fainter ones are its too. Before that they may be the scene's
-        const bool many = listed(drawnClearAt(1u - turn)) * 300u >= tilesInAll();
+        // Once there are many without a doubt, as a scope's, or one opens, fainter ones are its too. Before that they may be the scene's
+        const bool many = quick || listed(drawnClearAt(1u - turn)) * 300u >= tilesInAll();
         if (!without && !(many && may && lerp(thin - 0.15f, past, wide) >= slack))
             sure -= sure & (sure >> 1u) & 0x55555555u;
         if (isDrawn(sure))
             addCount(lists, drawnCountAt(turn), 1u); // a tile that isn't looked at has none
     }
-    uint pairs = hadPairs;
-    [branch] if (had == 0u && sure != 0u) // it's kept while it isn't sure for a few pairs
+    // Where there's none after all, what its pixels are is of no use, and would only speak against the tiles around
+    const bool none = opens && sure == 0u;
+    uint pairs = none ? listed(pairsAt(tile)) : hadPairs;
+    if (none)
+        clearOnes = 0u;
+    [branch] if (had == 0u && sure != 0u && !opens) // it's kept while it isn't sure for a few pairs
     {
         [loop] for (uint i = 0u; i < 65u; ++i)
             lists.Store((pairsAt(tile) + i) * 4u, 0u);
         pairs &= HasRows;
     }
-    else if (each && seenAny != 0u)
+    else if (each && !none && seenAny != 0u)
         pairs = min((pairs & 255u) + 1u, 255u) | (pairs & ~255u);
     // It goes little by little where there's none anymore
     const uint held = (pairs / EdgeOne) & 7u;

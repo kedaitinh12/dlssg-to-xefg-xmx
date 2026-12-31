@@ -7,6 +7,7 @@
 
 #include "../CleanTrails.h"
 #include "../CleanTrailsPolicy.h"
+#include "../StepWatch.h"
 #include "../HudTierPass.h"
 #include "../HudTierPolicy.h"
 #include "../HudByAlpha.h"
@@ -1061,6 +1062,7 @@ struct HostHudTierRuntime
 	HudlessMatch match;
 	HudByAlpha byAlpha;
 	CleanTrails trails;
+	StepWatch steps;
 	Microsoft::WRL::ComPtr<ID3D12Resource> ofAlpha[2]; // the pair's pictures without interface by the shown ones' alphas, where there are no others
 	Microsoft::WRL::ComPtr<ID3D12Resource> adapted[2]; // the pair's pictures with the shown ones' colors, where something changes them afterwards
 	ID3D12Resource* adaptedOf = nullptr; // the shown picture of the newer one. Only compared
@@ -1532,6 +1534,21 @@ void CleanHostTrails(HostHudTierRuntime& rt, ID3D12GraphicsCommandList* cmdList,
 	RestoreXeFgDescriptorHeap(cmdList, params.pDescriptorHeap);
 }
 
+// How far the picture goes in each of the steps, for the log (StepWatch.h)
+void WatchHostSteps(HostHudTierRuntime& rt, ID3D12GraphicsCommandList* cmdList, const xefgd_exec_params_t& params) noexcept
+{
+	Microsoft::WRL::ComPtr<ID3D12Device> device;
+	if (!rt.steps.Wants() || params.next.resetHistory != 0u || !params.next.backBuffer.pResource || FAILED(cmdList->GetDevice(IID_PPV_ARGS(&device))))
+		return;
+	const auto desc = params.next.backBuffer.pResource->GetDesc();
+	const auto width = static_cast<uint32_t>(desc.Width), height = desc.Height;
+	if (!IsWholePicture(params.prev.backBuffer, width, height, desc.Format) || !IsWholePicture(params.next.backBuffer, width, height, desc.Format))
+		return;
+	const uint32_t total = params.numInterpolatedFrames, end = params.frameCount ? std::min<uint32_t>(params.firstFrameIndex + params.frameCount, total) : total;
+	for (uint32_t i = params.firstFrameIndex; i < end; ++i)
+		rt.steps.Frame(device.Get(), cmdList, i + 1u, total, params.ppOutputs[i], params.prev.backBuffer.pResource, params.next.backBuffer.pResource);
+}
+
 void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* cmdList,
 	const xefgd_exec_params_t* origParams, xefgd_result_t result, const ExecuteGuard::CallContext& ctx) noexcept
 {
@@ -1567,6 +1584,13 @@ void PostHostHudExecute(xefgd_handle_t /*context*/, ID3D12GraphicsCommandList* c
 	auto& rt = HostHudRuntime();
 	std::lock_guard lock(rt.mutex);
 	CleanHostTrails(rt, cmdList, *origParams);
+	const struct AtTheEnd
+	{
+		HostHudTierRuntime& rt;
+		ID3D12GraphicsCommandList* list;
+		const xefgd_exec_params_t& params;
+		~AtTheEnd() { WatchHostSteps(rt, list, params); }
+	} watch{ rt, cmdList, *origParams };
 	if (!rt.pass.Available() || !rt.lastPlan.eligible)
 		return;
 
@@ -1920,6 +1944,10 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 	{
 		auto& rt = HostHudRuntime();
 		std::lock_guard lock(rt.mutex);
+		if (params->firstFrameIndex == 0u && !in.yielded)
+			rt.steps.Next();
+		if (rt.steps.Wants() && !in.yielded)
+			outCtx.runHostHudPost = true;
 		if (const uint32_t scales = rt.flowSize.For(params->firstFrameIndex, Plugin::options.fineFlow.load(std::memory_order_relaxed), model); scales != 0u && params->networkScales == 0u)
 		{
 			if (!outCtx.hasPatchedExecParams)

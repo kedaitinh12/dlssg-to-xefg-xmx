@@ -664,6 +664,7 @@ struct Dp4aManifest
 	std::vector<ManifestNonConvEntry> nonConv;
 	VulkanDotTables tables;
 	VulkanDotTables fastTables;
+	VulkanDotTables llpcTables; // for AMD's own driver, wave 32 alone
 };
 
 namespace json_detail
@@ -1181,6 +1182,71 @@ inline bool ParseDp4aManifestJson(std::string_view jsonText, Dp4aManifest& out, 
 		}
 		out.tables.valid = true;
 
+		// The rows of a size's wave 32 kernels, into `to`. false: a kernel that isn't there, or a number that is missing
+		const auto readConvRows = [&](VulkanDotTables& to, const json_detail::Value& rows, size_t size) {
+			for (const auto& item : rows.arr)
+			{
+				const auto* vname = item.Get("variant");
+				const auto* lname = item.Get("layer_name");
+				const auto* first = item.Get("channels_first");
+				if (!vname || vname->kind != json_detail::Value::Kind::String || !knownVariants.count(vname->str) ||
+				    !lname || lname->kind != json_detail::Value::Kind::String)
+					return false;
+				const int kIdx = convKindIndex(lname->str);
+				ConvDotTableEntry e{};
+				e.variant = vname->str;
+				if (kIdx < 0 || !readPosU32(item, "OC", e.OC) || !readPosU32(item, "PX", e.PX) ||
+				    !readPosU32(item, "LANES", e.LANES) || !readPosU32(item, "WAVES", e.WAVES) ||
+				    !readPosU32(item, "KSPLIT", e.KSPLIT) || (first && !readBool(item, "channels_first", e.channelsFirst)))
+					return false;
+				to.conv[0][static_cast<size_t>(kIdx)][size] = std::move(e);
+			}
+			return true;
+		};
+		const auto readUNetRows = [&](VulkanDotTables& to, const json_detail::Value& rows, size_t size) {
+			for (const auto& item : rows.arr)
+			{
+				const auto* vname = item.Get("variant");
+				const auto* layerNum = item.Get("layer");
+				if (!vname || vname->kind != json_detail::Value::Kind::String || !knownVariants.count(vname->str) ||
+				    !layerNum || layerNum->kind != json_detail::Value::Kind::Number)
+					return false;
+				const int lIdx = static_cast<int>(layerNum->num);
+				UNetDotTableEntry e{};
+				e.variant = vname->str;
+				if (lIdx < 0 || lIdx >= 12 || !readPosU32(item, "OC", e.OC) || !readPosU32(item, "PX", e.PX) ||
+				    !readPosU32(item, "LANES", e.LANES) || !readPosU32(item, "WAVES", e.WAVES) ||
+				    !readPosU32(item, "OSPLIT", e.OSPLIT) || !readPosU32(item, "BSPLIT", e.BSPLIT) ||
+				    !readNonNegU32(item, "TW", e.TW) || !readBool(item, "patch", e.patch) ||
+				    !readBool(item, "fused", e.fused))
+					return false;
+				to.unet[0][size][static_cast<size_t>(lIdx)] = std::move(e);
+			}
+			return true;
+		};
+		// Optional: the kernels for AMD's own driver, all of the network at every size. One that is missing or malformed leaves them all out
+		if (const auto* llpc = root.Get("llpc_table"))
+		{
+			VulkanDotTables whole = out.tables;
+			const auto* lanes = llpc->Get("lanes");
+			const auto* sizes = llpc->Get("sizes");
+			bool ok = lanes && lanes->kind == json_detail::Value::Kind::Number && static_cast<uint32_t>(lanes->num) == 32u &&
+			          sizes && sizes->kind == json_detail::Value::Kind::Array && sizes->arr.size() == 3u;
+			for (size_t s = 0u; ok && s < 3u; ++s)
+			{
+				for (auto& kind : whole.conv[0]) kind[s] = {};
+				whole.unet[0][s] = {};
+				const auto* conv = sizes->arr[s].Get("conv");
+				const auto* unet = sizes->arr[s].Get("unet");
+				ok = conv && conv->kind == json_detail::Value::Kind::Array && unet && unet->kind == json_detail::Value::Kind::Array &&
+				     readConvRows(whole, *conv, s) && readUNetRows(whole, *unet, s);
+				for (const auto& kind : whole.conv[0]) ok = ok && kind[s].LANES == 32u;
+				for (const auto& layer : whole.unet[0][s]) ok = ok && layer.LANES == 32u;
+			}
+			if (ok)
+				out.llpcTables = std::move(whole);
+		}
+
 		// Optional P1-C (W2) RDNA 2 fast_table: copy base tables and replace up to 6 [wave32][Medium] entries, then those of "sizes".
 		// Any unknown variant or malformed entry discards the entire fast table without failing the base manifest.
 		const auto* fastTbl = root.Get("fast_table");
@@ -1201,47 +1267,8 @@ inline bool ParseDp4aManifestJson(std::string_view jsonText, Dp4aManifest& out, 
 			{
 				fastOk = false;
 			}
-			const auto readConvs = [&](const json_detail::Value& rows, size_t size) {
-				for (const auto& item : rows.arr)
-				{
-					const auto* vname = item.Get("variant");
-					const auto* lname = item.Get("layer_name");
-					const auto* first = item.Get("channels_first");
-					if (!vname || vname->kind != json_detail::Value::Kind::String || !knownVariants.count(vname->str) ||
-					    !lname || lname->kind != json_detail::Value::Kind::String)
-						return false;
-					const int kIdx = convKindIndex(lname->str);
-					ConvDotTableEntry e{};
-					e.variant = vname->str;
-					if (kIdx < 0 || !readPosU32(item, "OC", e.OC) || !readPosU32(item, "PX", e.PX) ||
-					    !readPosU32(item, "LANES", e.LANES) || !readPosU32(item, "WAVES", e.WAVES) ||
-					    !readPosU32(item, "KSPLIT", e.KSPLIT) || (first && !readBool(item, "channels_first", e.channelsFirst)))
-						return false;
-					fast.conv[0][static_cast<size_t>(kIdx)][size] = std::move(e);
-				}
-				return true;
-			};
-			const auto readUNets = [&](const json_detail::Value& rows, size_t size) {
-				for (const auto& item : rows.arr)
-				{
-					const auto* vname = item.Get("variant");
-					const auto* layerNum = item.Get("layer");
-					if (!vname || vname->kind != json_detail::Value::Kind::String || !knownVariants.count(vname->str) ||
-					    !layerNum || layerNum->kind != json_detail::Value::Kind::Number)
-						return false;
-					const int lIdx = static_cast<int>(layerNum->num);
-					UNetDotTableEntry e{};
-					e.variant = vname->str;
-					if (lIdx < 0 || lIdx >= 12 || !readPosU32(item, "OC", e.OC) || !readPosU32(item, "PX", e.PX) ||
-					    !readPosU32(item, "LANES", e.LANES) || !readPosU32(item, "WAVES", e.WAVES) ||
-					    !readPosU32(item, "OSPLIT", e.OSPLIT) || !readPosU32(item, "BSPLIT", e.BSPLIT) ||
-					    !readNonNegU32(item, "TW", e.TW) || !readBool(item, "patch", e.patch) ||
-					    !readBool(item, "fused", e.fused))
-						return false;
-					fast.unet[0][size][static_cast<size_t>(lIdx)] = std::move(e);
-				}
-				return true;
-			};
+			const auto readConvs = [&](const json_detail::Value& rows, size_t size) { return readConvRows(fast, rows, size); };
+			const auto readUNets = [&](const json_detail::Value& rows, size_t size) { return readUNetRows(fast, rows, size); };
 			fastOk = fastOk && readConvs(*fConv, 1u) && readUNets(*fUnet, 1u);
 			// The shapes for RADV, by size: after the ones above, which they stand in for where there are both
 			if (const auto* sizes = fastOk ? fastTbl->Get("sizes") : nullptr)
@@ -1313,6 +1340,7 @@ struct FastNetworksGateInput
 	uint32_t waveSize = 0u;
 	bool hasFastPayload = false;
 	bool pipelineFailed = false;
+	bool llpcKernels = false; // UsesLlpcKernels' run instead
 };
 
 struct FastNetworksGateDecision
@@ -1329,6 +1357,7 @@ inline constexpr FastNetworksGateDecision ResolveFastNetworksGate(const FastNetw
 	if (!requested) return { false, "off_in_menu" };
 	if (!in.isRdna2 && !in.isRdna3) return { false, "not_rdna2" };
 	if (in.waveSize != 32u) return { false, "not_wave32" };
+	if (in.llpcKernels) return { false, "amd_driver_has_its_own" };
 	if (in.isRdna3 && !in.takesWave64) return { false, "no_wave64" };
 	if (!in.hasFastPayload) return { false, "no_payload" };
 	return { true, "on" };
@@ -1362,7 +1391,20 @@ struct VulkanDotSupportInput
 	std::optional<std::string_view> aliasEnv;   // DLSSG_TO_XEFG_DOT
 	std::optional<std::string_view> waveEnv;    // DLSSG_TO_XEFG_DOT_WAVE ("32" or "64")
 	uint64_t minStorageBufferOffsetAlignment = 0u; // > 64 breaks U-Net params+64 root SRV offset
+	bool llpcKernels = false; // see UsesLlpcKernels: only for waves of 32, whatever the variable says
 };
+
+// AMD's own Vulkan driver, on Windows or AMDVLK, compiles with LLPC, which makes slow code of the kernels that ACO likes: an RX 6600 lost half of its
+// speed with them (dlssg-to-xefg 5ce0216, GPL-3.0). XEFG_DP4A_LLPC=0 or 1 says otherwise, to compare. They are for waves of 32 only, which AMD's cards
+// before RDNA don't have, so there it's never them, whatever the variable says (Valarck's v25). driverId: VkDriverId. least, most: the card's waves
+inline constexpr bool UsesLlpcKernels(uint32_t driverId, uint32_t least, uint32_t most, std::optional<std::string_view> env) noexcept
+{
+	if (least > 32u || most < 32u)
+		return false;
+	if (env.has_value() && (*env == "0" || *env == "1"))
+		return *env == "1";
+	return driverId == 1u || driverId == 2u; // VK_DRIVER_ID_AMD_PROPRIETARY, VK_DRIVER_ID_AMD_OPEN_SOURCE
+}
 
 struct VulkanDotSupportDecision
 {
@@ -1408,6 +1450,8 @@ inline constexpr VulkanDotSupportDecision ResolveVulkanDotSupport(const VulkanDo
 		else if (w == "32" && has32)
 			wave = 32u;
 	}
+	if (in.llpcKernels && has32)
+		wave = 32u;
 
 	if (in.primaryEnv.has_value())
 	{
