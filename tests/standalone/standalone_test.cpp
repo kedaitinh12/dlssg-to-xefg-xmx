@@ -1625,7 +1625,7 @@ int main(int argc, char** argv)
 	const auto setFeed = [&](const wchar_t* key, const wchar_t* value) { WritePrivateProfileStringW(L"SceneFeed", key, value, (folder + L"XeMFG-Standalone.ini").c_str()); };
 	set(L"SceneData", scene || taa || unity || within ? L"1" : L"0");
 	set(L"FindInterface", overlaid ? L"1" : L"0");
-	set(L"HideQueue", api == "d3d12" ? L"1" : L"0"); // an overlay looks for the game's queue there
+	set(L"HideQueue", L"1"); // an overlay looks for the game's queue there
 	// Before a game's vectors are proven the search would take WARP so long that the time for that runs out
 	set(L"FindMovers", api == "d3d12camera" ? L"1" : L"0");
 	set(L"SsgiNormals", api == "d3d11scene" || api == "d3d12scene" ? L"2" : L"0"); // 2: whatever engine it is

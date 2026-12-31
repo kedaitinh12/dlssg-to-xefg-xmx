@@ -15,8 +15,12 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include <intrin.h>
+
 #include <atomic>
 #include <cstddef>
+#include <cstdio>
+#include <cwchar>
 #include <utility>
 #include <vector>
 
@@ -62,8 +66,32 @@ private:
 	static D3D12_COMMAND_QUEUE_DESC* STDMETHODCALLTYPE Desc(ID3D12CommandQueue* self, D3D12_COMMAND_QUEUE_DESC* to)
 	{
 		Original().load(std::memory_order_acquire)(self, to);
-		to->Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+		const bool windows = OfWindows(_ReturnAddress());
+		if (!windows || GetEnvironmentVariableW(L"XEMFG_QUIET_ALL", nullptr, 0u) != 0u)
+			to->Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
 		return to;
+	}
+	// Direct3D, DXGI and the driver ask as well, and go by the answer
+	static bool OfWindows(const void* asks) noexcept
+	{
+		HMODULE module = nullptr;
+		wchar_t path[MAX_PATH]{}, windows[MAX_PATH]{};
+		if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(asks), &module) ||
+			GetModuleFileNameW(module, path, MAX_PATH) == 0u)
+			return false;
+		const wchar_t* const name = std::wcsrchr(path, L'\\') ? std::wcsrchr(path, L'\\') + 1 : path;
+		const UINT n = GetWindowsDirectoryW(windows, MAX_PATH);
+		bool is = n != 0u && n < MAX_PATH && _wcsnicmp(path, windows, n) == 0 && path[n] == L'\\';
+		for (const wchar_t* const own : { L"D3D12Core.dll", L"d3d12SDKLayers.dll", L"d3d10warp.dll" }) // a game can have its own
+			is = is || _wcsicmp(name, own) == 0;
+		static std::atomic<int> said{ 0 };
+		if (said.fetch_add(1) < 40)
+			if (std::FILE* f = nullptr; _wfopen_s(&f, L"quiet-askers.txt", L"a") == 0 && f)
+			{
+				std::fwprintf(f, L"asked by %ls%ls\n", name, is ? L", of Windows" : L"");
+				std::fclose(f);
+			}
+		return is;
 	}
 	static bool IsCode(const void* at) noexcept
 	{
