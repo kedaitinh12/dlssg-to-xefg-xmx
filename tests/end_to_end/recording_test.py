@@ -299,7 +299,7 @@ def recorded(given: Path, where: Path) -> int:
     return failed
 
 
-def given(folder: Path) -> int:
+def given_rr(folder: Path) -> int:
     """What a game gave ray reconstruction, by ray_reconstruction.exe, against what the mod recorded of it."""
     failed = 0
 
@@ -350,7 +350,7 @@ def given(folder: Path) -> int:
 
 def main() -> int:
     if len(sys.argv) > 2 and sys.argv[1] == "-rr":
-        return given(Path(sys.argv[2]))
+        return given_rr(Path(sys.argv[2]))
     if len(sys.argv) > 2:
         return recorded(Path(sys.argv[1]), Path(sys.argv[2]))
     failed = 0

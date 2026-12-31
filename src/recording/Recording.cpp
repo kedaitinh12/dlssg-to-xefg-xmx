@@ -288,7 +288,9 @@ namespace
 
 		// The most a frame can take is what it takes unpacked. Half of the free memory is given at most, and more than a frame packs to it isn't likely to be
 		most += t.begins;
-		uint64_t each = (std::min)({ most * 4u, FreeMemory(t.device.Get()) / 2u / Frames, uint64_t(480u) << 20 }) & ~uint64_t(255u);
+		// Windows says that nothing is free where a game has more than it should. Up to 64 MB aren't what matters then
+		const uint64_t free = FreeMemory(t.device.Get());
+		uint64_t each = (std::min)({ most * 4u, (std::max)(free / 2u, uint64_t(64u) << 20) / Frames, uint64_t(480u) << 20 }) & ~uint64_t(255u);
 		for (; each > most; each = each / 2u & ~uint64_t(255u)) // a quarter of the unpacked size is still tried
 			if (t.words = Buffer(t.device.Get(), each * Frames, D3D12_HEAP_TYPE_DEFAULT); t.words)
 				break;
@@ -298,6 +300,7 @@ namespace
 			return "there isn't enough free video memory";
 		t.read = static_cast<const uint32_t*>(at);
 		t.room = static_cast<uint32_t>(each / 4u);
+		Log::Info("Recording: {} KB for a frame, {} KB unpacked, {} textures, {} MB of video memory are free", each >> 10, most >> 8, t.textures.size(), free >> 20);
 
 		D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
 		desc.CS = { g_XemfgFrameRecordPack, sizeof(g_XemfgFrameRecordPack) };
@@ -467,7 +470,10 @@ namespace
 		for (; whole < Frames && uint64_t(t.begins) + t.read[whole] <= t.room; ++whole)
 			largest = (std::max)(largest, (uint64_t(t.begins) + t.read[whole]) * 4u);
 		if (whole < 2u)
+		{
+			Log::Warn("Recording: frame {} takes {} KB of the {} KB that there are for it", whole + 1u, (uint64_t(t.begins) + t.read[whole]) >> 8, t.room >> 8);
 			return "its frames don't fit into the free video memory";
+		}
 
 		ComPtr<ID3D12CommandQueue> queue;
 		ComPtr<ID3D12CommandAllocator> allocator;
