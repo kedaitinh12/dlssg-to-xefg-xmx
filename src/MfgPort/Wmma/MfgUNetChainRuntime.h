@@ -1745,6 +1745,21 @@ private:
                 RecordAcoStep(list, pass, i, i == 0u ? inTexH : skipTexH, outTexH);
                 return true;
             };
+            // Step 11 may be left to the composition (AcoCompose.h)
+            if (!out && aco.fast && !look && aco.tag == 0u && xefg_aco::TheCompose().Expected(list))
+            {
+                xefg_aco::Tail tail;
+                tail.list = list;
+                tail.width = at.outW[i], tail.height = at.outH[i];
+                tail.in = AcoTensor(*in, in->buf.Get());
+                tail.weights = { ctx.repackedW[i]->GetGPUVirtualAddress(), ctx.repackedW[i]->GetDesc().Width };
+                tail.params = { ctx.repackedP[i]->GetGPUVirtualAddress(), ctx.repackedP[i]->GetDesc().Width };
+                tail.pass = xefg_aco::LastPass(aco_.Card(), at.inW, tail.width, tail.height, tail.in, tail.weights, tail.params);
+                tail.root = aco_.Root(), tail.pipeline = aco_.Pipeline(tail.pass.kernel);
+                tail.skip = skipTexH, tail.made = outTexH;
+                if (tail.pass.Valid() && tail.pipeline && aco_.Offer(device_, *size, tail))
+                    break;
+            }
             const bool fast = aco.fast && i >= aco.first && i <= aco.last && (out || !look) && recordAco(out ? out->buf.Get() : nullptr);
             if (fast && !look)
                 continue;
@@ -2051,6 +2066,7 @@ private:
             RetireContextUnlocked(kv.second);
         contexts_.clear();
         aco_.Reset();
+        xefg_aco::TheCompose().Reset();
         kernels_.clear();
         kSelfTest_ = {};
         kRepackW_ = {};

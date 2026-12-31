@@ -420,6 +420,20 @@ void AcoUNetSuspend(bool off)
 	xefg_wmma::SetAcoUNetMeasureSuspended(off);
 }
 
+bool AcoComposeAvailable(std::string& reason)
+{
+	const std::string st = xefg_wmma::AcoComposeStatus();
+	if (st.starts_with("on"))
+		return true;
+	reason = st;
+	return false;
+}
+
+void AcoComposeSuspend(bool off)
+{
+	xefg_wmma::SetAcoComposeMeasureSuspended(off);
+}
+
 bool Model16UNetAvailable(std::string& reason)
 {
 	const bool on = Plugin::options.model16UNet.load(std::memory_order_relaxed);
@@ -470,6 +484,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kCurvedFrames{ "curved_frames", &CurvedFramesAvailable, &CurvedFramesSuspend };
 	static const FeatureToggle kCudaChain{ "cuda_chain", &CudaChainAvailable, &CudaChainSuspend };
 	static const FeatureToggle kAcoUNet{ "aco_unet", &AcoUNetAvailable, &AcoUNetSuspend };
+	static const FeatureToggle kAcoCompose{ "aco_compose", &AcoComposeAvailable, &AcoComposeSuspend };
 	static const FeatureToggle kModel16UNet{ "model16_unet", &Model16UNetAvailable, &Model16UNetSuspend };
 	static const FeatureToggle kUNetScale{ "unet_scale", &UNetScaleAvailable, &UNetScaleSuspend };
 
@@ -500,6 +515,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	if (name == "still_shadows") return &kStillShadows;
 	if (name == "cuda_chain") return &kCudaChain;
 	if (name == "aco_unet") return &kAcoUNet;
+	if (name == "aco_compose") return &kAcoCompose;
 	if (name == "model16_unet") return &kModel16UNet;
 	if (name == "unet_scale") return &kUNetScale;
 	return nullptr;
@@ -583,6 +599,7 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 		xefg_dp4a_port::SetFastNetworksMeasureSuspended(false);
 		xefg_cuda::SetChainMeasureSuspended(false);
 		xefg_wmma::SetAcoUNetMeasureSuspended(false);
+		xefg_wmma::SetAcoComposeMeasureSuspended(false);
 		xefg_dp4a_port::SetModel16MeasureSuspended(false);
 		xefg_dp4a_port::SetUNetScaleMeasureSuspended(false);
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
@@ -615,6 +632,7 @@ void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
 	StillShadowsSuspend(false);
 	CudaChainSuspend(false);
 	AcoUNetSuspend(false);
+	AcoComposeSuspend(false);
 	Model16UNetSuspend(false);
 	UNetScaleSuspend(false);
 	RewrittenWarpSuspend(false);

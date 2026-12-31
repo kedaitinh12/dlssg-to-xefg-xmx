@@ -999,7 +999,7 @@ namespace
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "AcoUNet", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "AcoUNet", "AcoCompose", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 	};
 
 	// "Default Settings", before it turns on what the table in PerfOptions.h says. Nothing is written into the ini file
@@ -1072,6 +1072,8 @@ namespace
 		Plugin::options.cudaChain = false;
 		Plugin::options.acoUNet = false;
 		xefg_wmma::SetAcoUNet(false);
+		Plugin::options.acoCompose = false;
+		xefg_wmma::SetAcoCompose(false);
 		Plugin::options.sharpMotion = false;
 		Plugin::options.sharpMotionOnAmd = false;
 		Plugin::options.fineFlow = false;
@@ -1153,6 +1155,7 @@ namespace
 		f("Model16UNet", o.model16UNet);
 		f("CudaChain", o.cudaChain);
 		f("AcoUNet", o.acoUNet);
+		f("AcoCompose", o.acoCompose);
 		f("SkipWaits", o.skipWaits);
 		f("FastNetworks", o.fastNetworks);
 		f("FastNetworksD3D12", o.fastNetworksD3d12);
@@ -1311,6 +1314,7 @@ namespace
 		xefg_dp4a_port::SetUNetSideHalf(Plugin::options.unetSideHalf.load(std::memory_order_relaxed));
 		xefg_dp4a_port::SetDeepReuse(Plugin::options.deepReuse.load(std::memory_order_relaxed) + 1);
 		xefg_wmma::SetAcoUNet(Plugin::options.acoUNet.load(std::memory_order_relaxed));
+		xefg_wmma::SetAcoCompose(Plugin::options.acoCompose.load(std::memory_order_relaxed));
 		xefg_dp4a_port::ConfigureFastNetworks(Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed), {});
 		CurvedFrames::gCamera.store(CurvedFrames::Camera::Unknown, std::memory_order_relaxed);
 		CurvedFrames::gFrames.store(0u, std::memory_order_relaxed);
@@ -2013,6 +2017,29 @@ namespace
 					  "has made for these cards, and AMD's own compiler is left out. Same image: the mod compares what each step writes with what the usual\n"
 					  "one writes before it uses it, and now and then after that. Then both take turns for about 10 seconds, while the frame rate says nothing yet, and\n"
 					  "the mod keeps the quicker one. Nobody has tried it on a card yet: if the game crashes, it stays off the next time. Applies at once.");
+
+				int envBoth = 0;
+				const bool bothLocked = readEnvOverride(L"XEFG_ACO_COMPOSE", envBoth);
+				bool bothOn = bothLocked ? envBoth != 0 : Plugin::options.acoCompose.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(bothLocked || !acoOn);
+					if (api->Checkbox("Its last step with the composition (DX12, RX 7000/9000, Experimental)", &bothOn))
+					{
+						Plugin::options.acoCompose.store(bothOn, std::memory_order_relaxed);
+						xefg_wmma::SetAcoCompose(bothOn, true);
+						api->SetBool(self, "AcoCompose", bothOn);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Last step with the composition (DX12)");
+					}
+				}
+				api->SameLine();
+				api->Text(xefg_wmma::AcoComposeStatus().c_str());
+				HelpFor("AcoCompose", bothLocked
+					? "Overridden by XEFG_ACO_COMPOSE environment variable."
+					: "Needs the option above and Warp colors in composition (DX12). One of ACO's kernels does the network's last step and puts the picture together, instead\n"
+					  "of two passes with a texture in between. It doesn't run with Cleaner UI, Sharper motion or the smaller network. Nearly the same image: the mod first\n"
+					  "compares pieces of it with the usual one, and it stays off if they are apart by more than 5 of 1023. Then both take turns out of sight for about\n"
+					  "10 seconds, in which the frame rate is lower, and the mod keeps the quicker one. Nobody has tried it on a card yet: if the game crashes, it stays off\n"
+					  "the next time. Applies at once.");
 			}
 
 			// 3e. Faster networks (DX12): other kernels on RDNA 2, waves of 64 on RDNA 3
@@ -4622,6 +4649,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.cudaChain = getBoolSetting("CudaChain", Plugin::options.cudaChain);
 	Plugin::options.acoUNet = getBoolSetting("AcoUNet", Plugin::options.acoUNet);
 	xefg_wmma::SetAcoUNet(Plugin::options.acoUNet);
+	Plugin::options.acoCompose = getBoolSetting("AcoCompose", Plugin::options.acoCompose);
+	xefg_wmma::SetAcoCompose(Plugin::options.acoCompose);
 	Plugin::options.sharpMotion = getBoolSetting("SharpMotion", Plugin::options.sharpMotion);
 	Plugin::options.sharpMotionOnAmd = getBoolSetting("SharpMotionOnAmd", Plugin::options.sharpMotionOnAmd);
 	Plugin::options.fineFlow = getBoolSetting("FineFlow", Plugin::options.fineFlow);

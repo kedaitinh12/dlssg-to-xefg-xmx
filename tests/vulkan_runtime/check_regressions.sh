@@ -1763,12 +1763,26 @@ import hashlib
 import struct
 aco_bin = (root / "src/MfgPort/Aco/aco_unet.bin").read_bytes()
 aco_rows = [r.split("\t") for r in (root / "src/MfgPort/Aco/aco_unet.tsv").read_text(encoding="utf-8").splitlines()[1:]]
-assert len(names) == 17 and [n for i, n in enumerate(r[0] for r in aco_rows[:-1]) if i == 0 or aco_rows[i - 1][0] != n] == names, "AcoUNetPolicy.h and BuildAcoUNet.py have the kernels in another order"
+assert len(names) == 18 and [n for i, n in enumerate(r[0] for r in aco_rows[:-1]) if i == 0 or aco_rows[i - 1][0] != n] == names, "AcoUNetPolicy.h and BuildAcoUNet.py have the kernels in another order"
 assert aco_bin[:8] == b"XEMFGACO" and hashlib.sha256(aco_bin[48:]).digest() == aco_bin[16:48] and hashlib.sha256(aco_bin).hexdigest() == aco_rows[-1][-1], "aco_unet.bin isn't the one that aco_unet.tsv lists"
 machines = {"gfx1100": 65, "gfx1101": 70, "gfx1102": 71, "gfx1103": 68, "gfx1200": 72, "gfx1201": 78}
 entries = [struct.unpack_from("<BBHII", aco_bin, 48 + 12 * i) for i in range(struct.unpack_from("<I", aco_bin, 12)[0])]
 listed = {(names.index(r[0]), machines[c]): r[-1] for r in aco_rows[:-1] for c in r[1].split(",")}
 assert {(e[0], e[1]) for e in entries} == set(listed) and all(hashlib.sha256(aco_bin[e[3]:e[3] + e[4]]).hexdigest() == listed[e[0], e[1]] for e in entries), "a kernel in aco_unet.bin has another sum than aco_unet.tsv says"
+
+# 12.5i The U-Net's last step with the composition: off by default, in every list, given back by M1 and by both shutdowns. A step that was left out is recorded before
+# any other pass, before barriers that give its textures' memory away, before another heap and at the end of the list. The interface shown and Cleaner UI keep theirs
+ac_h, wr_cs = ((root / p).read_text(encoding="utf-8") for p in ("src/MfgPort/Aco/AcoCompose.h", "src/MfgPort/Wmma/wmma_route.cpp"))
+assert "std::atomic_bool acoCompose = false;" in (root / "src/Plugin.h").read_text(encoding="utf-8") and "Plugin::options.acoCompose = false;" in pl_cpp and '"AcoCompose", ' in pl_cpp \
+    and 'f("AcoCompose", o.acoCompose);' in pl_cpp and 'getBoolSetting("AcoCompose"' in pl_cpp and '{ "AcoCompose", "XEFG_ACO_COMPOSE", 0, 0, 0, 0, ' in po_h, "AcoCompose: off by default, by every button, and in every list"
+assert '"aco_compose",' in (root / "src/Timing/AbPolicy.h").read_text(encoding="utf-8") and 'if (name == "aco_compose")' in fm_cs and "AcoComposeSuspend(false);" in fm_cs[fm_cs.index("void RestoreAllTogglesLocked("):][:1000], "M1: aco_compose"
+assert "gAcoComposeLatch.End();" in wr_cs[wr_cs.index("void NoteAcoUNetCleanShutdown("):][:300], "a game that ends as it should is taken for one that crashed on the kernel with the composition"
+hook = {n: wr_cs[wr_cs.index(f"void STDMETHODCALLTYPE {n}("):][:1800] for n in ("HookDispatch", "HookResourceBarrier", "HookSetDescriptorHeaps")}
+assert hook["HookDispatch"].index("RecordLastStepLate(") < hook["HookDispatch"].index("ScopedAbPass") and "TheCompose().OnBarriers(" in hook["HookResourceBarrier"].split("original.resourceBarrier(")[0] \
+    and "TheCompose().End(" in hook["HookSetDescriptorHeaps"].split("original.setDescriptorHeaps(")[0] and "TheCompose().End(" in wr_cs[wr_cs.index("void EndDot4("):][:500], "a last step of the U-Net that was left out isn't recorded in time"
+plain = od_cpp[od_cpp.index("const bool plain = "):][:300]
+assert all(w in plain for w in ("act.useQuads", "!useHudCompose", "!useSharpQuads", "!useSharpHudless", "!gRt.armedFed", "!showsInterface", "model16")), "AcoCompose: only instead of the composition by quads alone"
+assert "Mode::Off || tail.list == nullptr" in ac_h, "AcoCompose.h: off, no step is left out"
 
 # 12.6 windows.h defines near and far away: no member or variable of the code can have those names
 for f in (*(root / "src/MfgPort").glob("OpticalD3d12*"), *(root / "src/standalone").rglob("*.cpp"), *(root / "src/standalone").rglob("*.h"),

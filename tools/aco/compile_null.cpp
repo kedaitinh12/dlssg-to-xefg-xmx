@@ -68,12 +68,13 @@ int main(int argc, char** argv)
 	VkSampler sampler;
 	CHECK(vkCreateSampler(device, &linear, nullptr, &sampler));
 	for (const char* t = argv[2]; *t; ++t)
+	{
+		std::vector<VkDescriptorSetLayoutBinding> table{ { 0, *t == 't' || *t == 's' ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : *t == 'i' ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE :
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr } };
 		if (*t == 's')
-			CHECK(set({ { 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
-				{ 1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, &sampler } }))
-		else
-			CHECK(set({ { 0, *t == 't' ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : *t == 'i' ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
-			VK_SHADER_STAGE_COMPUTE_BIT, nullptr } }));
+			table.push_back({ 1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, &sampler });
+		CHECK(set(table));
+	}
 	const VkPushConstantRange constants{ VK_SHADER_STAGE_COMPUTE_BIT, 0, argc == 4 ? static_cast<uint32_t>(std::atoi(argv[3])) : 64u };
 	const VkPipelineLayoutCreateInfo pi{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, static_cast<uint32_t>(sets.size()), sets.data(), 1, &constants };
 	VkPipelineLayout layout;
