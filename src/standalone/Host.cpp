@@ -1449,6 +1449,7 @@ private:
 		uint32_t made = 0u;
 		if (multiplier == 1u)
 		{
+			warp.Forget(static_cast<uint32_t>(group - groups.data()), pictures + 1u);
 			b[0] = Transition(g.picture.Get(), kRead, kCommon);
 			workList->ResourceBarrier(1, b);
 			workList->Close();
@@ -1572,7 +1573,7 @@ private:
 		}
 
 		const auto index = static_cast<uint32_t>(&g - groups.data());
-		warp.Forget(index);
+		warp.Forget(index, pictures + 1u);
 		if ((Settings().warp || latencyOn.load(std::memory_order_relaxed)) && !warpFailed)
 		{
 			if (warp.Prepare(device.Get(), start.ini, OwnProcess(), width, height, motionWidth, motionHeight, workFormat))

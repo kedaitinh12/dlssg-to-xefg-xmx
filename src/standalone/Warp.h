@@ -36,7 +36,13 @@ public:
 	void Keep(ID3D12GraphicsCommandList* list, uint32_t group, ID3D12Resource* motion, float verticalFov, ID3D12Resource* depth, const xemfg_warp::Nearer& nearer) noexcept;
 	// And before that the game's picture itself, each one. It is in NON_PIXEL_SHADER_RESOURCE before and after. number: goes up by one each time
 	void Copy(ID3D12GraphicsCommandList* list, ID3D12Resource* picture, uint64_t number) noexcept;
-	void Forget(uint32_t group) noexcept { kept[group].there = false; }
+	// Before both, for each group: nothing is known of its motion yet. number: Copy()'s, also where no copy is made. Draw() binds the copies of that number
+	// and the one before, and only those are never written while the group is shown
+	void Forget(uint32_t group, uint64_t number) noexcept
+	{
+		kept[group].there = kept[group].older = false;
+		kept[group].picture = number;
+	}
 	void Listen(const wchar_t* ini, bool ownProcess) noexcept; // to the mouse, which Prepare() does as well
 	HRESULT Failed() const noexcept { return failed; } // why Prepare() did
 
