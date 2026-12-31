@@ -1295,7 +1295,7 @@ void TestChecks(HWND window, LookGame11& game, const std::wstring& folder, const
 	char detail[200];
 	std::snprintf(detail, sizeof(detail), "tar says %lu, %zu of 4 kinds of rows, %.1f frames a second at 4x and %.1f without, %zu bytes of frames, %zu of the log", code, rows, four, off, frames.size(), log.size());
 	Check(name, code == 0u && rows == 4u && report.find("in fact") == std::string::npos && four > off && off > 1.0 && Count(frames, "\n") > 50u && ini.find("[Standalone]") != std::string::npos &&
-		log.find("host: a test is being recorded") != std::string::npos, detail);
+		log.find("XeMFG standalone") != std::string::npos, detail); // the front's: the host's lines are in a file of their own here
 	char user[256]{};
 	GetEnvironmentVariableA("USERNAME", user, sizeof(user));
 	const auto has = [&](const std::string& text) { return user[0] && text.find(std::string("\\") + user + "\\") != std::string::npos; };
