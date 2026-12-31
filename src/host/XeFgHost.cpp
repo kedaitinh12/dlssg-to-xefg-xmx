@@ -3083,10 +3083,15 @@ void OnHostProbeSummaryFinish(std::string& outTagValidityJson, std::string& outH
 	outHostReadsDoneLine = host_reads_done::FormatDecisionJson(dec, snap.TotalTags());
 }
 
-void RecordHostTagFrameResource(const xefg_swapchain_d3d12_resource_data_t* pResourceData, uint32_t frameId) noexcept
+// For the log: when the game's camera for this frame is known at the latest
+void TellFrameWarp(const xefg_swapchain_d3d12_resource_data_t* pResourceData, uint32_t frameId) noexcept
 {
 	if (pResourceData && (pResourceData->type == XEFG_SWAPCHAIN_RES_DEPTH || pResourceData->type == XEFG_SWAPCHAIN_RES_MOTION_VECTOR))
 		xemfg_warp::host::Told(frameId);
+}
+
+void RecordHostTagFrameResource(const xefg_swapchain_d3d12_resource_data_t* pResourceData) noexcept
+{
 	if (!pResourceData)
 		return;
 	const bool probeMode = QueueHooks::IsProbeEnabled();
@@ -3604,7 +3609,8 @@ xefg_swapchain_result_t Detour_D3D12TagFrameResource(
 	const xefg_swapchain_d3d12_resource_data_t* pResourceData) noexcept
 {
 	CallbackScope cb;
-	RecordHostTagFrameResource(pResourceData, frameId);
+	RecordHostTagFrameResource(pResourceData);
+	TellFrameWarp(pResourceData, frameId);
 	return gEatRealApi.D3D12TagFrameResource
 		? gEatRealApi.D3D12TagFrameResource(hSwapChain, pCmdList, frameId, pResourceData)
 		: XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
@@ -4585,7 +4591,8 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainD3D12TagFrameResource(
 	const xefg_swapchain_d3d12_resource_data_t* pResourceData)
 {
 	CallbackScope cb;
-	RecordHostTagFrameResource(pResourceData, frameId);
+	RecordHostTagFrameResource(pResourceData);
+	TellFrameWarp(pResourceData, frameId);
 	RealXeFgApi api{};
 	if (!EnsureProxyRealApi(api) || !api.D3D12TagFrameResource)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
