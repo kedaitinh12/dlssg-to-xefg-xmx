@@ -210,6 +210,25 @@ def check_static_parity() -> int:
         assert marks == list(range(builder.PRODUCT_MARK, builder.PRODUCT_MARK + shape["products"])), f"{name}: {len(marks)} weights of {shape['products']}"
         checks += 1
 
+    # The smaller U-Net's first and last layer: the usual kernels' shapes, on buffers. DX12 has the same two passes around it
+    scale_jobs, scale_table, scale_llpc = builder.scale_variants()
+    names = {j["name"] for j in scale_jobs}
+    assert len(names) == len(scale_jobs) and not any(n.startswith(("Aco", "Delta")) for n in names)
+    assert not names & {j["name"] for j in spec["conv_jobs"] + spec["unet_jobs"] + aco_jobs + llpc_jobs}
+    assert all({"-DIN_TEX=0", "-DOUT_TEX=0", "-DSKIP_TEX=0"} <= set(j["defines"]) for j in scale_jobs)
+    assert [len(rows) for rows in scale_table] == [3, 3] and len(scale_llpc) == 3
+    usual = [(scale_table[w][s], spec["unet_table"][w][s]) for w in range(2) for s in range(3)] + [(scale_llpc[s], llpc_sizes[s]["unet"]) for s in range(3)]
+    for pair, layers in usual:
+        for which, layer in (("first", 0), ("last", 11)):
+            assert pair[which]["variant"] in names
+            assert all(pair[which][k] == layers[layer][k] for k in ("OC", "PX", "LANES", "WAVES", "OSPLIT", "BSPLIT", "TW", "patch", "fused")), pair[which]
+            checks += 1
+    for name, source, header, _ in builder.SCALE_PASSES:
+        text = (src_dir / source).read_text(encoding="utf-8")
+        assert "[[vk::push_constant]]" in builder.rewrite_cbuffer_to_push_constant(text)
+        assert len(builder.extract_dxil_sha256(hdr_dir / header, name)) == 64
+        checks += 1
+
     # 6. Verify NOTICE.md records upstream archive SHA-256
     notice = (REPO_ROOT / "NOTICE.md").read_text(encoding="utf-8")
     assert "542e344197cfde79341b2ec11766135297eff698ece52352221cbecbeed92724" in notice
@@ -303,6 +322,21 @@ def check_built_output(out_dir: Path) -> int:
     for vname, vinfo in m["variants"].items():
         assert vinfo["file"] in m["spv_files"], f"Variant {vname} points to missing spv {vinfo['file']}"
         assert vinfo["rs_file"] in rs_by_file, f"Variant {vname} points to missing rs {vinfo['rs_file']}"
+        checks += 1
+
+    # The smaller U-Net's section
+    scale_jobs, scale_table, scale_llpc = builder.scale_variants()
+    scale = m["scale"]
+    assert scale["table"] == scale_table and scale["llpc"] == scale_llpc and set(scale["variants"]) == {j["name"] for j in scale_jobs}
+    for info in scale["variants"].values():
+        assert info["file"] in m["spv_files"] and info["rs_file"] in rs_by_file and m["spv_files"][info["file"]]["lanes"] == info["lanes"]
+        checks += 1
+    assert [p["name"] for p in scale["non_conv"]] == [p[0] for p in builder.SCALE_PASSES]
+    for item in scale["non_conv"]:
+        data = (out_dir / item["file"]).read_bytes()
+        builder.validate_spirv_bytes(data, item["file"])
+        assert len(data) == item["bytes"] and hashlib.sha256(data).hexdigest() == item["spv_sha256"]
+        assert len(item["dxil_sha256"]) == 64
         checks += 1
 
     # Check all 16 non-conv .spv files

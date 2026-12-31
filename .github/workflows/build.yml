@@ -2277,6 +2277,44 @@ jobs:
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
+      # DP4A Performance with the U-Net at a part of its size, as on WARP. Every kind of kernels makes the same frames at the smaller size, too, and the frame
+      # in the middle stays what it is while only the side frames have the smaller one. lavapipe takes the kernels with XEFG_FAST_NETWORKS_TEST alone
+      - name: Generated frames, the smaller U-Net
+        if: ${{ !cancelled() && matrix.part == 8 }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments, [string[]]$says = @()) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "dp4a_fast_networks|unet_scale|dp4a_port_part_failed" } | Select-Object -First 12
+            $missing = @($says | Where-Object { -not (Select-String -Quiet -SimpleMatch $_ (Get-ChildItem e2e\*.log)) })
+            if ($code -eq 0 -and -not $missing) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, not in the log: $($missing -join ', '), the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 120
+          }
+          $env:XEFG_FAST_NETWORKS_TEST = "1"
+          $performance = "-set", "HudTierMode=5", "-set", "NetworkPath=5"
+          $half = $performance + ("-set", "UNetScale=2", "-status", "Size of the U-Net (Vulkan): 1/2 | on: ")
+          Run "Its U-Net at 1/2" ($half + ("-set", "FastNetworks=0", "-save", "e2e\half.bin"))
+          Run "The same by the faster networks" ($half + ("-set", "FastNetworks=1", "-settle", "600", "-status", "Faster networks (Vulkan, RDNA 2) | on, same image, fewer products in the U-Net",
+            "-against", "e2e\half.bin", "-atmost", "0", "0"))
+          $env:XEFG_DP4A_LLPC = "1"
+          Run "The same by the kernels for AMD's own driver" ($half + ("-set", "FastNetworks=1", "-against", "e2e\half.bin", "-atmost", "0", "0")) '"kernels":"llpc"'
+          Remove-Item env:XEFG_DP4A_LLPC
+          # With a picture without the interface, as the setting is meant to be used
+          Run "Its U-Net at 3/4, by the game's picture" ("-hudless", "-set", "NetworkPath=5", "-set", "FastNetworks=0", "-set", "UNetScale=1", "-status", "Size of the U-Net (Vulkan): 3/4 | on: ")
+          $side = $performance + ("-frames", "3", "-set", "FastNetworks=0", "-size", "320x180")
+          Run "4x" ($side + ("-save", "e2e\four.bin"))
+          Run "Its side frames' U-Net at 1/2" ($side + ("-set", "UNetSideHalf=1", "-status", "Side frames' U-Net at 1/2 (Vulkan, 3x and up) | on: ", "-against", "e2e\four.bin", "-same", "2"))
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
   # The two ways the Vulkan exports find their provider, on Linux against fakes: the runtime built into the dll (what this
   # build has), and a build without the Vulkan headers that goes through a MFGUnlocker.asi in the process.
   vulkan-provider:

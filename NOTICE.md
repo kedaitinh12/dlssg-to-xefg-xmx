@@ -205,7 +205,7 @@ Fork arithmetic modifications in W1c (only two locations):
 ### The U-Net at a part of its size (Delta-FG)
 - `src/MfgPort/Dp4aShaders/src/PortUNetDown.hlsl` and `PortUNetUpscale.hlsl`, the order of the passes around them in
   `src/MfgPort/Dp4aNetworkPort.cpp` and `tools/BuildUNetScale.py`, which compiles them and the U-Net's first and last layer for buffers into
-  `PortUNetScale.h`, are after `DeltaUNetDown.hlsl`, `DeltaUNetUpscale.hlsl`, `NetworkPort.cpp` and `build_unet_scale_dxil.py` of
+  `PortUNetScale.h` (for Vulkan `scale_variants` in `tools/BuildXeFgDp4aVulkan.py`), are after `DeltaUNetDown.hlsl`, `DeltaUNetUpscale.hlsl`, `NetworkPort.cpp` and `build_unet_scale_dxil.py` of
   **Valarck82/Delta-FG** (Build 28 to 32, GPL-3.0).
 - `IsSideFrame` in `src/MfgPort/NetworkPortPolicy.h` (`UNetSideHalf`: the frames of a pair away from its middle with the U-Net at half the size, in tensors of
   their own) is after `SideFrame` and `unetSideHalf` in its `NetworkPort.cpp` (GPL-3.0).

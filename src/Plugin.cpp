@@ -2065,12 +2065,12 @@ namespace
 						   "and 9000 have their own, and so has every card with matrix cores on Vulkan. Nobody has measured yet how much faster it is: dlssg_to_xefg_measure.txt with model16_unet does. Applies at once.");
 			}
 
-			// 3g. The U-Net at a part of its size (DX12: dot product kernels, and AMD's chain for model 16)
-			if (isD3D12)
+			// 3g. The U-Net at a part of its size (dot product kernels on both APIs, and on DX12 the chains for model 16)
+			if (isD3D12 || isVulkan)
 			{
 				static const char* const ScaleNames[] = { "Whole", "3/4", "1/2" };
 				int32_t scale = std::clamp(Plugin::options.unetScale.load(std::memory_order_relaxed), 0, 2);
-				if (api->Combo("Size of the U-Net (DX12)", &scale, ScaleNames, 3, nullptr))
+				if (api->Combo(isD3D12 ? "Size of the U-Net (DX12)" : "Size of the U-Net (Vulkan)", &scale, ScaleNames, 3, nullptr))
 				{
 					Plugin::options.unetScale = std::clamp(scale, 0, 2);
 					xefg_dp4a_port::SetUNetScale(scale);
@@ -2080,10 +2080,15 @@ namespace
 				if (const auto ran = xefg_dp4a_port::GetUNetSizes(); scale != 0)
 				{
 					api->SameLine();
-					api->Text(ran.width == 0u ? "off: needs_dp4a_performance_or_the_one_above" : ran.width == ran.fullWidth && ran.height == ran.fullHeight ? "off: whole on this path"
+					api->Text(ran.width == 0u ? (isD3D12 ? "off: needs_dp4a_performance_or_the_one_above" : "off: needs_dp4a_performance") : ran.width == ran.fullWidth && ran.height == ran.fullHeight ? "off: whole on this path"
 						: std::format("on: {}x{} of {}x{}", ran.width, ran.height, ran.fullWidth, ran.fullHeight).c_str());
 				}
-				HelpFor("UNetScale", "For DP4A Performance, and for the XMX model: on RX 7000 and 9000, on RTX with Network in one chain, and on other cards with the setting above. The largest part of the network, which puts the two moved pictures together, runs on a\n"
+				HelpFor("UNetScale", isVulkan
+						 ? "For DP4A Performance. The largest part of the network, which puts the two moved pictures together, runs on a smaller\n"
+						   "picture: at 3/4 it has about half the pixels, at 1/2 a quarter. For slow graphics cards, in games that give a picture\n"
+						   "without their interface (Cleaner UI's line says so). In others thin lines and letters of the interface waver.\n"
+						   "Cards that run the XMX model by matrix cores can't use it on Vulkan yet. Nobody has tried it in a game yet. Applies at once."
+						 : "For DP4A Performance, and for the XMX model: on RX 7000 and 9000, on RTX with Network in one chain, and on other cards with the setting above. The largest part of the network, which puts the two moved pictures together, runs on a\n"
 						   "smaller picture: at 3/4 it has about half the pixels, at 1/2 a quarter. For slow graphics cards, in\n"
 						   "games that give a picture without their interface (Cleaner UI's line says so): the frames stay as good at 3/4 there.\n"
 						   "In others thin lines and letters of the interface waver. Applies at once.");
@@ -2091,7 +2096,7 @@ namespace
 				bool sides = Plugin::options.unetSideHalf.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(scale == 2);
-					if (api->Checkbox("Side frames' U-Net at 1/2 (DX12, 3x and up)", &sides))
+					if (api->Checkbox(isD3D12 ? "Side frames' U-Net at 1/2 (DX12, 3x and up)" : "Side frames' U-Net at 1/2 (Vulkan, 3x and up)", &sides))
 					{
 						Plugin::options.unetSideHalf.store(sides, std::memory_order_relaxed);
 						xefg_dp4a_port::SetUNetSideHalf(sides);
@@ -2107,7 +2112,9 @@ namespace
 						   "which are nearer to one of the game's frames, and at 3x the second one. The one in the middle keeps the size above.\n"
 						   "Less work than \"Whole\", and a better picture than 1/2 for all of them. Only for games that give a picture without their interface, too:\n"
 						   "in others its lines and letters are sharp in one frame and not in the next. Applies at once.");
-
+			}
+			if (isD3D12)
+			{
 				static const char* const ReuseNames[] = { "For every picture", "For every 2nd", "For every 3rd", "For every 4th" };
 				int32_t reuse = std::clamp(Plugin::options.deepReuse.load(std::memory_order_relaxed), 0, 3);
 				if (api->Combo("The U-Net's inner layers (DX12)", &reuse, ReuseNames, 4, nullptr))

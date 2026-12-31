@@ -12056,6 +12056,46 @@ int main()
 			CHECK(ParseDp4aManifestJson(makeJson(acoVars, section), bad, err));
 			CHECK(bad.tables.valid && !bad.llpcTables.valid);
 		}
+		// The smaller U-Net's first and last layer: a section of its own, all of it or nothing, and every table has them
+		const auto withScale = [&](const char* first = "Scale32", const char* last = "Scale64", int rows = 3, const char* passes = nullptr, const char* names = nullptr) {
+			const auto layer = [](const char* variant, int lanes) {
+				return std::string("{\"variant\":\"") + variant + "\",\"OC\":16,\"PX\":2,\"LANES\":" + std::to_string(lanes) +
+					",\"WAVES\":4,\"OSPLIT\":1,\"BSPLIT\":1,\"TW\":16,\"patch\":true,\"fused\":true}";
+			};
+			const auto bySize = [&](const char* variant, int lanes) {
+				std::string s = "[";
+				for (int size = 0; size < rows; ++size)
+					s += std::string(size ? "," : "") + "{\"first\":" + layer(variant, lanes) + ",\"last\":" + layer(variant, lanes) + "}";
+				return s + "]";
+			};
+			const auto pass = [&](const char* name) {
+				return std::string("{\"name\":\"") + name + "\",\"file\":\"b.spv\",\"dxil_sha256\":\"" + sha + "\",\"spv_sha256\":\"" + sha + "\",\"bytes\":64}";
+			};
+			return std::string(",\"scale\":{\"variants\":{") + (names ? names :
+				"\"Scale32\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32},\"Scale64\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":64},"
+				"\"LlpcScale\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32}") + "},\"table\":[" + bySize(first, 32) + "," + bySize(last, 64) +
+				"],\"llpc\":" + bySize("LlpcScale", 32) + ",\"non_conv\":[" + (passes ? passes : pass("Down") + "," + pass("Up")) + "]}";
+		};
+		Dp4aManifest mScale{};
+		CHECK(ParseDp4aManifestJson(makeJson(acoVars, fastSec + withLlpc(12) + withScale()), mScale, err));
+		CHECK(mScale.tables.hasScaled && mScale.fastTables.valid && mScale.fastTables.hasScaled && mScale.llpcTables.valid && mScale.llpcTables.hasScaled);
+		CHECK(!mLlpc.tables.hasScaled && !mLlpc.fastTables.hasScaled && !mLlpc.llpcTables.hasScaled);
+		CHECK(mScale.variants.size() == mLlpc.variants.size() + 3u && mScale.nonConv.size() == mLlpc.nonConv.size() + 2u);
+		for (size_t s = 0u; s < 3u; ++s)
+		{
+			CHECK(mScale.tables.scaled[0][s].first.variant == "Scale32" && mScale.tables.scaled[1][s].last.variant == "Scale64" && mScale.tables.scaled[1][s].last.LANES == 64u);
+			CHECK(mScale.fastTables.scaled[0][s].last.variant == "Scale32" && mScale.llpcTables.scaled[0][s].first.variant == "LlpcScale");
+			CHECK(mScale.tables.scaled[0][s].last.fused && mScale.tables.scaled[0][s].first.TW == 16u);
+		}
+		for (const std::string& section : { withScale("Scale64"), withScale("Scale32", "Scale32"), withScale("BaseV"), withScale("Scale32", "Scale64", 2), withScale("Scale32", "Scale64", 3, ""),
+			withScale("Scale32", "Scale64", 3, nullptr, "\"Scale32\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32}"),
+			withScale("Scale32", "Scale64", 3, nullptr, "\"BaseV\":{\"file\":\"b.spv\",\"rs_file\":\"r.rs\",\"lanes\":32}"), std::string(",\"scale\":{}"), std::string(",\"scale\":3") })
+		{
+			Dp4aManifest bad{};
+			CHECK(ParseDp4aManifestJson(makeJson(acoVars, fastSec + withLlpc(12) + section), bad, err));
+			CHECK(bad.tables.valid && bad.fastTables.valid && bad.llpcTables.valid && !bad.tables.hasScaled && !bad.fastTables.hasScaled && !bad.llpcTables.hasScaled);
+			CHECK(bad.variants.size() == mLlpc.variants.size() && bad.nonConv.size() == mLlpc.nonConv.size());
+		}
 		CHECK(UsesLlpcKernels(1u, 32u, 64u, std::nullopt) && UsesLlpcKernels(2u, 32u, 64u, std::nullopt)); // VK_DRIVER_ID_AMD_PROPRIETARY, _AMD_OPEN_SOURCE
 		CHECK(!UsesLlpcKernels(3u, 32u, 64u, std::nullopt) && !UsesLlpcKernels(4u, 32u, 64u, std::nullopt) && !UsesLlpcKernels(0u, 32u, 64u, std::nullopt)); // _MESA_RADV, _NVIDIA_PROPRIETARY
 		CHECK(!UsesLlpcKernels(1u, 32u, 64u, "0") && UsesLlpcKernels(3u, 32u, 64u, "1") && UsesLlpcKernels(1u, 32u, 64u, "on"));
