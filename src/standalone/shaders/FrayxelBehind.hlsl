@@ -2,12 +2,19 @@
 // How the scene goes behind an interface and beside it. The search looks at some pixels around a place, and with an interface among them it finds that
 // nothing moves, so the scene stood still around every letter. Such a place takes the way of what is around it, if most of that goes the same way.
 #include "FrayxelOwn.hlsli"
-Texture2D<uint> Cells : register(t4); // FrayxelCells.hlsl
+Texture2D<uint> Cells : register(t4); // FrayxelCells.hlsl, with the blocks of 8 x 8 beside them
 RWTexture2D<float4> Behind : register(u1);
-RWTexture2D<uint> Where : register(u4); // whether a frame's pixels here have to do with the interface at all, for FrayxelHold.hlsl
+RWTexture2D<uint> Where : register(u4); // for FrayxelHold.hlsl. 0: a frame's pixels here have nothing to do with the interface. 3: it is here, or right beside
 
 static const int2 kWays[8] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, -1), int2(1, -1), int2(-1, 1) };
 static const int kFar[5] = { 4, 6, 9, 13, 18 }; // in vectors
+
+// Whether there is any of it in the four blocks around a place
+bool Any(float2 at)
+{
+    const int2 all_ = (size + 3) / 4, blocks = (all_ + 7) / 8, q = int2(floor(at / 8.0 - 0.5)), a = clamp(q, 0, blocks - 1), b = clamp(q + 1, 0, blocks - 1);
+    return (Cells[int2(all_.x + a.x, a.y)] | Cells[int2(all_.x + b.x, a.y)] | Cells[int2(all_.x + a.x, b.y)] | Cells[int2(all_.x + b.x, b.y)]) != 0;
+}
 
 [numthreads(8, 8, 1)]
 void main(uint2 id : SV_DispatchThreadID)
@@ -17,8 +24,9 @@ void main(uint2 id : SV_DispatchThreadID)
         return;
     float4 v = Vectors[id];
     uint near = 0;
-    [unroll] for (int i = 0; i < 49; ++i)
-        near += Cells[clamp(int2(id) + int2(i % 7, i / 7) - 3, 0, all_ - 1)];
+    [branch] if (Any(id + 0.5)) // four blocks reach 4 vectors at least to each side
+        [unroll] for (int i = 0; i < 49; ++i)
+            near += Cells[clamp(int2(id) + int2(i % 7, i / 7) - 3, 0, all_ - 1)];
     [branch] if (near && v.x < kCut)
     {
         float4 found[8];
@@ -71,15 +79,20 @@ void main(uint2 id : SV_DispatchThreadID)
     }
     Behind[id] = v;
     // Where its pixels are and where they are taken from, and beside that
-    uint any_ = 0;
-    [unroll] for (int k = 0; k < 9; ++k)
-        any_ |= Cells[clamp(int2(id) + int2(k % 3, k / 3) - 1, 0, all_ - 1)];
-    [branch] if (!any_ && v.x < kCut)
-        [loop] for (int s = 0; s < 16 && !any_; ++s)
+    uint here = 0;
+    [branch] if (near)
+        [unroll] for (int k = 0; k < 9; ++k)
+            here |= Cells[clamp(int2(id) + int2(k % 3, k / 3) - 1, 0, all_ - 1)];
+    bool taken = false;
+    [branch] if (!here && v.x < kCut)
+        [loop] for (int s = 0; s < 16 && !taken; ++s)
         {
-            const float2 way = (s < 8 ? -v.xy : -v.zw) * ((s % 8 + 1) / 32.0); // in vectors
-            const int2 at = int2(floor(float2(id) + way));
-            any_ |= Cells[clamp(at, 0, all_ - 1)] | Cells[clamp(at + int2(1, 0), 0, all_ - 1)] | Cells[clamp(at + int2(0, 1), 0, all_ - 1)] | Cells[clamp(at + 1, 0, all_ - 1)];
+            const float2 at = float2(id) + (s < 8 ? -v.xy : -v.zw) * ((s % 8 + 1) / 32.0); // in vectors
+            [branch] if (Any(at + 0.5))
+            {
+                const int2 a = clamp(int2(floor(at)), 0, all_ - 1), b = clamp(int2(floor(at)) + 1, 0, all_ - 1);
+                taken = (Cells[a] | Cells[int2(b.x, a.y)] | Cells[int2(a.x, b.y)] | Cells[b]) != 0;
+            }
         }
-    Where[id] = any_ ? 1 : 0;
+    Where[id] = here ? 3 : taken ? 1 : 0;
 }

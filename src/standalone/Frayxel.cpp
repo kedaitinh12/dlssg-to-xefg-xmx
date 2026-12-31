@@ -123,7 +123,7 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 		{
 			for (auto& s : still)
 				make(w, h, DXGI_FORMAT_R8_UINT, s);
-			make((w + 3u) / 4u, (h + 3u) / 4u, DXGI_FORMAT_R8_UINT, cells);
+			make((w + 3u) / 4u + (w + 31u) / 32u, (h + 3u) / 4u, DXGI_FORMAT_R8_UINT, cells);
 			make((w + 3u) / 4u, (h + 3u) / 4u, DXGI_FORMAT_R8_UINT, where);
 			make((w + 3u) / 4u, (h + 3u) / 4u, DXGI_FORMAT_R16G16B16A16_FLOAT, scene);
 		}

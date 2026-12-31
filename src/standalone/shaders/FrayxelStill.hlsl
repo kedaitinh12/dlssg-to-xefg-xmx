@@ -17,12 +17,12 @@ void main(uint2 p : SV_DispatchThreadID)
         return;
     uint count = fresh ? 0 : Before[p];
     const float3 older = Seen(Older[p].rgb), newer = Seen(Newer[p].rgb);
-    const float4 own = VectorAt(p);
-    if (own.x < kCut)
+    [branch] if (Most(older, newer) > kSame)
+        count = 0;
+    else
     {
-        [branch] if (Most(older, newer) > kSame)
-            count = 0;
-        else
+        const float4 own = VectorAt(p);
+        [branch] if (own.x < kCut)
         {
             bool edge = false; // there's something else close by, in both pictures
             [unroll] for (uint n = 0; n < 4; ++n)
