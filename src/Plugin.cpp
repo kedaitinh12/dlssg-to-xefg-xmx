@@ -1836,13 +1836,14 @@ namespace
 				}
 				const auto wst = xefg_cuda::GetDeltaWarpD3d12Status();
 				const std::string times = xefg_warp_times::Says();
-				const std::string wLabel = wst.active || !times.empty() ? "on" + times : ("off: " + (wst.reason.empty() ? "not_active" : wst.reason));
+				const std::string wLabel = wst.active || !times.empty() || xefg_warp_times::Seen() ? "on" + times : ("off: " + (wst.reason.empty() ? "not_active" : wst.reason));
 				api->SameLine();
 				api->Text(wLabel.c_str());
 				HelpFor("RewrittenWarpD3D12", envLocked
 					? "Overridden by XEFG_DELTA_WARP environment variable. (new, untested) Applies after game restart."
-					: "XeFG's pass that moves both pictures to the time of the frame, written anew. A pixel in 250 is another, nearly always by 1 of\n"
-					  "1023: nobody sees that. In the first seconds the mod times it against XeFG's own in the game, and the one that takes less time stays.\n"
+					: "XeFG's pass that moves both pictures to the time of the frame, written anew. In the first seconds the mod times it against XeFG's own\n"
+					  "in the game, and the one that takes less time stays. With the DP4A models on AMD a pixel in 250 is another, nearly always by 1 of 1023:\n"
+					  "nobody sees that. With the CUDA, WMMA and XMX Port models it runs on AMD and NVIDIA, in games with a 10-bit picture: same image.\n"
 					  "Applies after game restart.");
 			}
 
@@ -1862,8 +1863,9 @@ namespace
 				}
 				HelpFor("RewrittenWarpAll", envLocked
 					? "Overridden by XEFG_DELTA_WARP_ALL environment variable. Applies after game restart."
-					: "Also replaces XeFG's warp in the CUDA and WMMA models, and in 8-bit or standard-depth games. Nearly the same image. New, untested. In DX12 games on AMD the mod\n"
-					  "times it as the one above and keeps the faster one; elsewhere it may not be faster. Applies after game restart.");
+					: "Also replaces XeFG's warp in games with an 8-bit picture and, with the DP4A models, in those with a standard depth. In Vulkan games also in the CUDA and WMMA\n"
+					  "models. Nearly the same image. New, untested. In DX12 games the mod times it as the one above and keeps the faster one; in Vulkan games it may not be faster.\n"
+					  "Applies after game restart.");
 			}
 
 			// 3b. Warp colors in composition (DX12) (W1d)
