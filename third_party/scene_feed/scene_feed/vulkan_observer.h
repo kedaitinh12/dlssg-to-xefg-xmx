@@ -32,9 +32,11 @@ void Open(VkDevice device) noexcept;
 void Close(VkDevice device) noexcept;
 bool Follows(VkDevice device) noexcept;
 
-namespace detail { extern std::atomic<bool> counting; }
-// Passes and draws matter now: a chain of the front's is presented and no upscaler call feeds it.
-inline bool Counting() noexcept { return detail::counting.load(std::memory_order_relaxed); }
+namespace detail { extern std::atomic<bool> counting, looking; }
+// Passes and draws matter now: a chain of the front's is presented and no upscaler call feeds it. XeMFG: or the picture before the interface is looked for
+inline bool Counting() noexcept { return detail::counting.load(std::memory_order_relaxed) || detail::looking.load(std::memory_order_relaxed); }
+inline bool Looking() noexcept { return detail::looking.load(std::memory_order_relaxed); }
+void Look(bool on) noexcept;
 
 // ---- objects. EditImage: the create info with the use the copy needs, or `info` itself.
 const VkImageCreateInfo* EditImage(VkDevice device, const VkImageCreateInfo* info, VkImageCreateInfo& storage) noexcept;
@@ -57,8 +59,9 @@ void FramebufferDestroyed(VkFramebuffer framebuffer) noexcept;
 void Begun(VkCommandBuffer command) noexcept;
 void PassBegins(VkCommandBuffer command, const VkRenderPassBeginInfo& info) noexcept;
 const VkRenderingInfo* EditRendering(const VkRenderingInfo* info, VkRenderingInfo& edited, VkRenderingAttachmentInfo& depth) noexcept;
+void RenderingComes(VkCommandBuffer command, const VkRenderingInfo& info) noexcept;     // XeMFG: before the game's call, only while Looking
 void RenderingBegins(VkCommandBuffer command, const VkRenderingInfo& info) noexcept;
-void Drawn(VkCommandBuffer command, uint32_t draws) noexcept;
+void Drawn(VkCommandBuffer command, uint32_t draws, uint32_t vertices = 0, uint32_t instances = 0) noexcept;
 void ClearedInside(VkCommandBuffer command, uint32_t count, const VkClearAttachment* attachments) noexcept;
 void ClearedDepth(VkImage image, float value) noexcept;
 // Before a draw (Drawn follows it): the viewports the command buffer needs for it, moved or the game's own.
@@ -72,8 +75,8 @@ void Ended(VkCommandBuffer command) noexcept;
 // Vulkan has as a rule an anti-aliasing of its own over several frames, which an offset it knows nothing of shakes.
 void SetJitter(bool on) noexcept;
 bool JitterAsked() noexcept;            // the 64-bit helper passes it on to the game's process (game32/serve64.cpp)
-// The window's images, which the front made.
-void BackImages(const VkImage* images, uint32_t count) noexcept;
+// The window's images, which the front made. format: what a copy of them has
+void BackImages(const VkImage* images, uint32_t count, uint32_t width, uint32_t height, VkFormat format) noexcept;
 void PipelinesCreated(VkDevice device, uint32_t count, const VkGraphicsPipelineCreateInfo* infos, const VkPipeline* pipelines) noexcept;
 void PipelineDestroyed(VkPipeline pipeline) noexcept;
 void PipelineBound(VkCommandBuffer command, VkPipeline pipeline) noexcept;
@@ -83,8 +86,8 @@ void ViewportsSet(VkCommandBuffer command, uint32_t first, uint32_t count, const
 void DepthTestSet(VkCommandBuffer command, bool on) noexcept;
 void DepthCompareSet(VkCommandBuffer command, VkCompareOp compare) noexcept;
 
-// ---- the present. `fed`: an upscaler call of the game's gave this frame its inputs.
-void Present(uint32_t width, uint32_t height, bool fed) noexcept;
+// ---- the present. `fed`: an upscaler call of the game's gave this frame its inputs. shown: the window's image
+void Present(uint32_t width, uint32_t height, bool fed, VkImage shown = VK_NULL_HANDLE) noexcept;
 // The feed proved a vector target's reading, or found it holds no vectors: another one gets its turn.
 void MotionJudged(uint64_t key, bool accepted) noexcept;
 void Describe(char* text, size_t count) noexcept;

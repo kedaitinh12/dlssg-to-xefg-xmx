@@ -9,6 +9,7 @@ on:
       - 'src/rr/Kpu*'
       - 'tests/own_rr/**'
       - 'tools/BuildOwnRr.ps1'
+      - 'tools/ReadRecording.py'
       - '.github/workflows/own-rr.yml'
   workflow_dispatch:
 
@@ -58,7 +59,7 @@ jobs:
             if ((Get-FileHash "vk_oidn\$name").Hash -ne $scripts[$name]) { throw "Unexpected hash of $name" }
           }
           python -m pip install --quiet --disable-pip-version-check numpy
-          python tests\own_rr\reference.py vk_oidn t\own_rr\temporal.vkoidnw wanted.bin
+          python tests\own_rr\reference.py vk_oidn t\own_rr\temporal.vkoidnw wanted.bin recorded
           if ($LASTEXITCODE -ne 0) { throw "reference.py failed" }
 
       - name: Check
@@ -68,6 +69,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "It doesn't give what the reference gives" }
           t\own_rr.exe -warp -size 256 144 -runs 3
           if ($LASTEXITCODE -ne 0) { throw "own_rr.exe failed" }
+
+      # The same sequence from a recording, as a game's would be: tools/ReadRecording.py writes it out, and the pictures are the reference's again
+      - name: From a recording
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          python tools\ReadRecording.py export recorded play.bin
+          if ($LASTEXITCODE -ne 0) { throw "ReadRecording.py failed" }
+          t\own_rr.exe -warp -play play.bin t\own_rr\temporal.vkoidnw played.bin -against recorded\wanted.bin -atmost 0.01
+          if ($LASTEXITCODE -ne 0) { throw "The recorded frames don't give what the reference gives" }
 
       - name: Check with the debug layer
         if: ${{ !cancelled() }}

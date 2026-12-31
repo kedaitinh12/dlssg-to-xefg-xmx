@@ -768,6 +768,19 @@ jobs:
           Push-Location obj\tailjump_test
           try { .\host_tailjump_test.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } finally { Pop-Location }
 
+      # What the log gets of a frozen game, in 64 and 32 bits: the standalone has it in both
+      - name: The threads of a frozen game
+        shell: pwsh
+        run: |
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          foreach ($bits in "64", "32") {
+            New-Item -ItemType Directory -Path obj\stacks_test\$bits -Force | Out-Null
+            cmd /c "call `"$vsPath\VC\Auxiliary\Build\vcvars$bits.bat`" >nul && cl /nologo /O2 /EHsc /std:c++20 /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE tests\windows\thread_stacks_test.cpp /Fe:obj\stacks_test\$bits\thread_stacks_test.exe /Fo:obj\stacks_test\$bits\ user32.lib"
+            if ($LASTEXITCODE -ne 0) { throw "The $bits-bit test doesn't build" }
+            & "obj\stacks_test\$bits\thread_stacks_test.exe"
+            if ($LASTEXITCODE -ne 0) { throw "The $bits-bit test failed" }
+          }
+
       # The checks of the DXIL run beside this job, on files made by the same DXC from the same HLSL
       - name: All of Delta-FG's shaders are in the package
         shell: pwsh
@@ -1609,7 +1622,7 @@ jobs:
     name: Generated frames on WARP ${{ matrix.part }}/4
     needs: windows
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -1951,6 +1964,48 @@ jobs:
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
+      # From Direct3D 12's 1.619 on each command list has a vtable of its own, and the passes for the XMX network are hooks in them (src/VtableHooks.h). A
+      # game with 23 lists gets the same bytes as one with a few. Without the debug layer: its lists have one vtable between them. Model 18 stands in for
+      # Intel's network, as above
+      - name: Generated frames by 23 command lists, Direct3D 12 1.621
+        if: ${{ !cancelled() && matrix.part == 2 }}
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $zip = Join-Path $env:RUNNER_TEMP "agility-1.621.0.zip"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "560fb6b1904812529fb505a71840674ec1f34bbe48fba47729170370cdaf0141") { throw "Unexpected Agility SDK package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "agility-1.621.0"
+          Expand-Archive $zip $dir -Force
+          New-Item -ItemType Directory -Force e2e\D3D12 | Out-Null
+          Copy-Item "$dir\build\native\bin\x64\D3D12Core.dll" e2e\D3D12
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /DAGILITY=621 /Fo:e2e\ tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end_621.exe d3d12.lib dxgi.lib user32.lib"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            & e2e\end_to_end_621.exe e2e\dlssg_to_xefg_intel_is_better.dll @arguments
+            $code = $LASTEXITCODE
+            Get-Content e2e\*.log | Where-Object { $_ -match "XMX passes" } | Select-Object -First 8
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $env:XEFG_SPLAT_PAD = "on"
+          $env:XEFG_XMX_PASSES = "18"
+          $four = "-set", "HudTierMode=5", "-set", "NetworkPath=2", "-frames", "3"
+          foreach ($share in 1, 0) {
+            $of = $four + ("-set", "ShareFlows=$share", "-status", $(if ($share) { "XMX native: motion once for a pair, edges padded" } else { "XMX native: motion scaled to each frame, edges padded" }))
+            Run "A few command lists, ShareFlows=$share" ($of + ("-save", "e2e\few.bin"))
+            Run "23 command lists, ShareFlows=$share" ($of + ("-lists", "23", "-against", "e2e\few.bin", "-atmost", "0", "0"))
+          }
+          Remove-Item env:XEFG_XMX_PASSES, env:XEFG_SPLAT_PAD
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
       # tools/measure: the same program on a tester's own graphics card, with its time. Here it only has to get through, on WARP. Intel's dll isn't in it
       - name: The kit that measures a real card
         if: ${{ !cancelled() && matrix.part == 4 }}
@@ -2075,12 +2130,20 @@ jobs:
             }
           }
 
+      # The textures that the program above gave it, and what the menu's button kept of them: every bit has to be there
+      - name: What ray reconstruction was given, recorded
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        shell: pwsh
+        run: |
+          python tests\end_to_end\recording_test.py -rr e2e\rr\given
+          if ($LASTEXITCODE -ne 0) { throw "What the mod recorded isn't what it was given" }
+
   # The same on Vulkan, with Mesa's software renderer and Vulkan's validation
   end-to-end-vulkan:
     name: Generated frames on lavapipe ${{ matrix.part }}/9
     needs: windows
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -2233,6 +2296,9 @@ jobs:
             Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-better", "3.2,0.7,27.1"))
             # The lines of a scope, which that picture has as well: the sixth number
             Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-better", "4.1,1.0,24.5,1023,1023,14.4"))
+            # What Cleaner UI takes for interface, in colors, as with Direct3D 12
+            Run "Interface in green" ($quads + $cleaner + ("-press", "Color what Cleaner UI takes for interface", "-before", "30", "-green", "35"))
+            Run "Interface in green, by a picture without the interface" ($byPicture + ("-press", "Color what Cleaner UI takes for interface", "-before", "30", "-green", "95"))
           }
           Part 6 {
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.5,17.8,35.5"))
@@ -2278,9 +2344,53 @@ jobs:
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
+      # DP4A Performance with the U-Net at a part of its size, as on WARP. Every kind of kernels makes the same frames at the smaller size, too, and the frame
+      # in the middle stays what it is while only the side frames have the smaller one. lavapipe takes the kernels with XEFG_FAST_NETWORKS_TEST alone.
+      # In the two shortest parts: on GitHub's slowest computer (EPYC 7763) a run takes 4 to 6 minutes
+      - name: Generated frames, the smaller U-Net
+        if: ${{ !cancelled() && (matrix.part == 3 || matrix.part == 6) }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments, [string[]]$says = @()) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "dp4a_fast_networks|unet_scale|dp4a_port_part_failed" } | Select-Object -First 12
+            $missing = @($says | Where-Object { -not (Select-String -Quiet -SimpleMatch $_ (Get-ChildItem e2e\*.log)) })
+            if ($code -eq 0 -and -not $missing) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, not in the log: $($missing -join ', '), the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 120
+          }
+          function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
+          $env:XEFG_FAST_NETWORKS_TEST = "1"
+          $performance = "-set", "HudTierMode=5", "-set", "NetworkPath=5"
+          Part 6 {
+            $half = $performance + ("-set", "UNetScale=2", "-status", "Size of the U-Net (Vulkan): 1/2 | on: ")
+            Run "Its U-Net at 1/2" ($half + ("-set", "FastNetworks=0", "-save", "e2e\half.bin"))
+            Run "The same by the faster networks" ($half + ("-set", "FastNetworks=1", "-settle", "600", "-status", "Faster networks (Vulkan, RDNA 2) | on, same image, fewer products in the U-Net",
+              "-against", "e2e\half.bin", "-atmost", "0", "0"))
+            $env:XEFG_DP4A_LLPC = "1"
+            Run "The same by the kernels for AMD's own driver" ($half + ("-set", "FastNetworks=1", "-against", "e2e\half.bin", "-atmost", "0", "0")) '"kernels":"llpc"'
+            Remove-Item env:XEFG_DP4A_LLPC
+          }
+          Part 3 {
+            # With a picture without the interface, as the setting is meant to be used
+            Run "Its U-Net at 3/4, by the game's picture" ("-hudless", "-set", "NetworkPath=5", "-set", "FastNetworks=0", "-set", "UNetScale=1", "-status", "Size of the U-Net (Vulkan): 3/4 | on: ")
+            $side = $performance + ("-frames", "3", "-set", "FastNetworks=0", "-size", "320x180")
+            Run "4x" ($side + ("-save", "e2e\four.bin"))
+            Run "Its side frames' U-Net at 1/2" ($side + ("-set", "UNetSideHalf=1", "-status", "Side frames' U-Net at 1/2 (Vulkan, 3x and up) | on: ", "-against", "e2e\four.bin", "-same", "2"))
+          }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
       # As on WARP. lavapipe takes these kernels only with XEFG_FAST_NETWORKS_TEST
       - name: Networks timed against the way without the port
-        if: ${{ !cancelled() && matrix.part == 6 }}
+        if: ${{ !cancelled() && matrix.part == 7 }}
         shell: pwsh
         run: |
           $failed = @()
@@ -2316,7 +2426,7 @@ jobs:
     name: Networks timed on WARP
     needs: windows
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
 
     steps:
       - uses: actions/checkout@v5
@@ -2403,8 +2513,8 @@ jobs:
           $env:XEFG_NETWORK_TIMES_TEST = "1"
           Run "DP4A Performance, the port takes less time" ($performance + ("DP4A networks: on, less time on this card: coarse motion"))
           Remove-Item env:XEFG_NETWORK_PORT_BACKEND
-          # XeFG's own swap chain, as with OptiScaler
-          $host_ = "-frames", "1", "-games", "300", "-log"
+          # XeFG's own swap chain, as with OptiScaler. A game that asks for one frame gets the DP4A model there
+          $host_ = "-frames", "3", "-games", "150", "-log"
           Run "XeFG's own swap chain, the port takes less time" ($host_ + ("`"part`":`"unet`",`"runs`":`"port`"")) "host_route"
           $env:XEFG_NETWORK_TIMES_TEST = "2"
           Run "XeFG's own swap chain, the port takes more time" ($host_ + ("`"part`":`"unet`",`"runs`":`"without_port`"")) "host_route"
@@ -2579,6 +2689,13 @@ jobs:
           g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
             -I ../src pe_version_test.cpp -o pe_version_test
           ./pe_version_test
+
+      # What cuda_route.cpp keeps of the command lists' own vtables, while lists come and go (src/MfgPort/Cuda/ListTables.h)
+      - name: The command lists' tables of the CUDA route
+        working-directory: tests/cuda_chain
+        run: |
+          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g -O1 -pthread list_tables_test.cpp -o list_tables_test
+          ./list_tables_test
 
       - name: AB policy test
         working-directory: tests/vulkan_runtime

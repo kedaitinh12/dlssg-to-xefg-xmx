@@ -304,6 +304,9 @@ ID3D12Resource* Ssgi::Record(const Inputs& in, const Settings& settings) noexcep
 	c.mirrors = std::clamp(settings.mirrors, 0.0f, 4.0f);
 	c.blur = std::clamp(settings.blur, 0.0f, 1.0f);
 	c.relief = std::clamp(settings.relief, 0.0f, 1.0f);
+	c.fadeFrom = (std::max)(settings.fadeFrom, 0.0f);
+	c.ceiling = std::clamp(settings.most, 0.0f, 100.0f);
+	c.bright = settings.bright ? 1.0f : 0.0f;
 
 	D3D12_RESOURCE_BARRIER theirs[5];
 	UINT count = 0u;

@@ -19,6 +19,7 @@
   <Import Project="$(MSBuildThisFileDirectory)..\..\ssgi\Ssgi.props" />
   <ItemGroup>
     <FxCompile Include="$(MSBuildThisFileDirectory)..\shaders\Ditto*.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)..\shaders\SrClean.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)..\shaders\SrSharpen.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)..\shaders\SrSteady.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)..\shaders\SrUncover.hlsl" />

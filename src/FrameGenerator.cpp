@@ -2790,6 +2790,31 @@ bool FrameGenerator::CreateContext()
 	return true;
 }
 
+void FrameGenerator::WatchMovedOff() noexcept
+{
+	if (!device)
+		return;
+	memoryWatch.Start(device->GetAdapterLuid(), 0u, xefg_card::Sensors::Ask::Memory);
+	xefg_card::Reading r;
+	const uint64_t answers = memoryWatch.Latest(r);
+	if (answers == movedOffAnswers)
+		return;
+	movedOffAnswers = answers;
+	const double mb = r.inRamMB;
+	movedOffAnew = xefg_card::Spills(mb);
+	switch (movedOff.Add(mb))
+	{
+	case xefg_card::SpillWatch::Says::Off:
+		Log::Warn("Windows has moved {:.0f} MB of the game's memory from the graphics card to the main memory: a known cause of stutter. Lower textures or fewer generated frames leave more room", mb);
+		break;
+	case xefg_card::SpillWatch::Says::Back:
+		Log::Info("The game's memory is on the graphics card again");
+		break;
+	default:
+		break;
+	}
+}
+
 bool FrameGenerator::PollVramGuard(uint32_t requestedCount) noexcept
 {
 	if (!Plugin::options.vramGuard.load(std::memory_order_relaxed))
@@ -2840,7 +2865,7 @@ bool FrameGenerator::PollVramGuard(uint32_t requestedCount) noexcept
 
 	const uint64_t nowMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
 		std::chrono::steady_clock::now().time_since_epoch()).count());
-	switch (vramGuard.Update(memInfo.CurrentUsage, memInfo.Budget, requestedCount, nowMs))
+	switch (vramGuard.Update(memInfo.CurrentUsage, memInfo.Budget, requestedCount, nowMs, std::exchange(movedOffAnew, false)))
 	{
 	case VulkanPolicy::VramGuardState::Transition::Engaged:
 		DropParkedContext("vram_guard");
@@ -6600,6 +6625,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	{
 		HangWatchdog::Beat("DX12::CaptureRealFrame", true);
 		vramGuarded = PollVramGuard(requestedCount);
+		WatchMovedOff();
 		if (abProfiler.IsActive())
 			abProfiler.BeginStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::Capture);
 		bool batchedOutputRealDone = false;

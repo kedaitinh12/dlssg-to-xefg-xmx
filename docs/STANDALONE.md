@@ -79,6 +79,9 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   bit. On the processor (WARP, 1280 x 720) the two take 4 to 7 % less time than one after the other; no graphics card has measured it yet. The first
   frame is what everything waits for, and is there later when it is made with another one, so with 1, as it is at first, only the frames behind it are
   paired: from 5x on. 2 pairs all of them, from 3x on. 0 never does.
+- `FrayxelRails=1`, on by default and only in the ini, has Frayxel look a second time at railings, fences and stripes that go by: a search takes the next
+  rail for this one, and the lines break. Frayxel's author measured 9 % less error at such places, none in scenes without them, and 0.03 to 0.5 ms for a
+  picture at 1920 x 1080 on a T600 and on integrated graphics. Not in HDR.
 - `TargetFps` (in the menu: **How many**) shows frames at a rate of its own instead of a multiple of the game's: 1 is the display's rate, any
   other number is taken as it is, for example 144 from a game that runs between 50 and 70. The frames are made for exactly the moments they
   are shown at, so they stay even while the game's rate goes up and down. Up to five are made for a picture. Compared with a multiple it costs
@@ -127,8 +130,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - `LowLatency=1` (in the menu: **Keep the game from working ahead**) is for games that the graphics card holds up: their pictures wait for it,
   and with them what you did. The game goes on to its next picture later then, by a part of the time that its pictures wait, and by 150 ms at
   most. It is learned while you play and changes nothing where the processor is what holds the game up. When a scene gets lighter it lets go at
-  once. Games with Reflex, Anti-Lag 2 or XeLL do
-  better with those.
+  once. The game's pictures begin more evenly with it, too: it keeps to the beat of the last ones instead of following every picture that the graphics
+  card is through with a little sooner or later. Games with Reflex, Anti-Lag 2 or XeLL do better with those.
 - `AntiLagNotice=1` (in the menu on a Radeon: **Tell Radeon Anti-Lag about the frames**, off) is for when Anti-Lag is on in AMD's software and the
   picture stops again and again at four frames for a picture and more. The driver's Anti-Lag then waits for the wrong frame, up to 200 ms; before every
   frame it hears that frames are generated. OpenNR-OptiScaler found that. Whether it happens here, where a frame is only a copy, isn't known: no
@@ -167,9 +170,14 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   over it, and hands it to the generator beside the finished one. The interface then stands still in the frames between the game's, instead of being
   moved with what is behind it. In Direct3D 9 it works by itself, else with `SceneData` or `SuperResolution`. Two ways of drawing an interface are known: with transparency over
   the finished picture, and into a texture of its own that the game's last pass lays over the scene. For that one the pass is drawn once more, with
-  an empty texture in the interface's place. In Direct3D 12 the texture has to be drawn and laid over in the same command list. The two pictures are
+  an empty texture in the interface's place. In Direct3D 12 the texture has to be drawn and laid over in the same command list. An interface over the
+  finished picture may be on other command lists than the scene there, as in games that record them on several threads: the picture is kept before the first
+  draw of a list that begins with interface, three times in a picture at most, and is only used where the list before it ended with the scene, and once 15
+  frames with motion fit. Not in games that use Direct3D 12's enhanced barriers. The two pictures are
   compared all the time: only when they differ in less than a quarter of the screen, at places that stay where they are, is it used. It is off by
-  default, no game has been tried with it. Not in Vulkan games.
+  default, no game has been tried with it.
+  In Vulkan games, and older ones on DXVK, only the first way is known, and only where the interface is drawn in a render pass of its own: a picture can't be
+  copied inside of one. It is copied before the first pass over the finished picture that keeps what is there, and once 15 frames fit it is used.
   In Direct3D 9 only the first way is known: the picture is kept before the first draw that is blended over it without a look at the depth, behind the
   last one that isn't. When that turns out to be a tint or a glow over everything, the draw behind it is tried, up to eight of them.
   `XeMFG-Standalone.log` says when the picture is found or given up. A change of the setting needs a restart of the game there.
@@ -189,6 +197,9 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     every other pixel is evened out, and the picture is mixed with the one before, along the motion and within what is around each pixel now. In the
     test's scene, which stands still, the dots change by 0.5 of 255 levels from picture to picture instead of 3.1. Fine things in motion can get a
     little softer. Both run behind whichever upscaler is chosen, before `SrSharpness`, and are off by default: no game has been tried with them.
+  - `SrClean=1`, on by default and only in the ini, is for pixels that are no number (NaN or infinite), as some games with HDR have them in very bright
+    places. An upscaler makes a black square of such a pixel, which stays for some pictures. It takes the color of what is around it instead, and a motion
+    vector like that is 0. All others go through unchanged, byte for byte, and the log says when a game has such pixels.
   - `SharperTextures=1` (in the menu: **Sharper textures**), while the game draws fewer pixels: its samplers take the versions of the textures that fit
     the whole size, as an engine with an upscaler of its own does. It adds to what the game sets itself. Not in Unreal, which does it by itself.
   - `Ssgi=1` (in the menu: **Light from surface to surface**, off) is SSRTGI, global illumination with rays on the screen, for games that have no ray
@@ -198,6 +209,10 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     something else hides. Fog and glass get the light of what is behind them. `SsgiLight` and `SsgiShade` are how much, `SsgiReach` how far it looks,
     `SsgiQuality` how much, and `SsgiShow` shows the shade, the light or the reflections alone, or which way the surfaces face. In a room whose light was followed ray by ray, `tests/ssgi`
     says how far off it is. No game has been tried with it.
+  - `SsgiAway` 0 to 100 (0: off, in the menu: **Less of it in the distance**) is for fog: from some distance on there is less of the light, the shade and the
+    reflections, and at twice of it nothing. A game doesn't say how long its meters are, so the distance goes by its near plane: with one at 10 cm it begins at
+    900 m at 1, at 30 m at 50 and at 1 m at 100. `SsgiMost` 1 to 10 (0: off) lets a surface get at most so many times its own color, so that something dark beside a bright
+    floor isn't veiled. `SsgiBright=1` leaves the shade off what is bright. All three are after DittoSR's Relight.
   - `SsgiRelief` 0 to 100 (0: off) lets that light go by bricks, joints and grain as well. The depth has none of that, so it is guessed: what is darker
     than what is around it lies deeper. In the test's room the light then changes the way it should where joints are dark (0.72 of 1), and not where only
     the sun shows the relief (-0.17).
@@ -245,6 +260,11 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     `DlssPreset` 1 (K), 14 (M) or 15 (M, quicker and a little less exact). By its author they are 1.4 to 1.5, 1.2 and 1.35 times as fast as NVIDIA's own
     (RTX 5060 for laptops, 1920x1200). The other presets stay NVIDIA's, and so does everything on an RTX 20 or 30.
     Only for single-player games: anti-cheat software can take it for tampering. Untried here, by its source only.
+  - DLSS on an RTX 20 or 30 with kernels of its own: a package that is made for OptiScaler's folder `custom`, as the super resolution of
+    [dlssg_for_sm86](https://github.com/sdli1995/dlssg_for_sm86) (`dlssg-sm86-optiscaler-…`, 0.4.4 is the version that this was written for). Put its
+    folder `custom` as it is into `XeMFG-SR`, so that there is `XeMFG-SR\custom\dlssg-sm86\dlss\…nvngx.dll`, don't rename anything in it, and pick
+    `SuperResolution=4`. It goes before every other DLSS there. What it is set to is in its own ini. When it doesn't run on your graphics card the log says so and DittoSR does it.
+    Untried so far: only the calls to it are tested.
   - DLSS on a Radeon RX 9000: [OpenSR](https://github.com/OpenNeuralRendering/OpenSR), which has kernels of its own for DLSS's networks K, L and M. Put its
     `OpenSrRuntime.dll` and its folder `opensr` in `XeMFG-SR`, with an `nvngx_dlss.dll` 310.5.3 or newer beside them, and pick `SuperResolution=4`.
     `DlssPreset` 11, 12 and 13 are K, L and M; every other number is K, the quickest. The first start makes the networks ready for your graphics card, which
@@ -287,7 +307,8 @@ the `.asi` removes it.
 
 Game, its API, 32 or 64-bit, graphics card and driver, base frame rate and what is shown, and these files from the game's folder:
 
-- `XeMFG-Standalone.log`, or from outside the game `XeMFG-Outside.log` beside `XeMFG-Host.exe`
+- `XeMFG-Standalone.log`, or from outside the game `XeMFG-Outside.log` beside `XeMFG-Host.exe`. The one of the time before is kept as `.previous.log`: if the
+  game went down and you started it again, that is the one to send
 - the mod's own log (`dlssg_to_xefg*.log`)
 
 Best is **Record a test** in the menu, which puts all of them into one file (`XeMFG-Test-<date>.zip`). Before a drop of the frame rate, a rhythm that

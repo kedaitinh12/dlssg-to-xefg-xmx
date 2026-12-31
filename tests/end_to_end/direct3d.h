@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <set>
 #include <utility>
 
 // ReShade's add-ons can have settings of their own in a game's shaders. RenoDX has them in 13 constants, which it puts behind the end of every root
@@ -71,9 +72,10 @@ class Direct3D final : public Gpu
 	template <class T> using Ptr = Microsoft::WRL::ComPtr<T>;
 
 public:
-	// onCard: on the machine's graphics card in place of WARP, if it has one. withoutTypes: the game's inputs are typeless
-	Direct3D(bool listening, bool gpuBasedChecks, bool longerRoots = false, bool onCard = false, bool withoutTypes = false) :
-		listen(listening || gpuBasedChecks), gpuBased(gpuBasedChecks), longer(longerRoots), card(onCard), typeless(withoutTypes) {}
+	// onCard: on the machine's graphics card in place of WARP, if it has one. withoutTypes: the game's inputs are typeless. listsInTurn: that many command
+	// lists, one after the other, 0: as few as it takes
+	Direct3D(bool listening, bool gpuBasedChecks, bool longerRoots = false, bool onCard = false, bool withoutTypes = false, uint32_t listsInTurn = 0u) :
+		listen(listening || gpuBasedChecks), gpuBased(gpuBasedChecks), longer(longerRoots), card(onCard), typeless(withoutTypes), many(listsInTurn) {}
 
 	HMODULE Start(const char* dll, const std::function<bool(HMODULE)>& init) override
 	{
@@ -141,7 +143,10 @@ public:
 
 	void Begin() override
 	{
-		if (used == lists.size())
+		if (many && used == many) Stop("more command lists at a time than -lists", static_cast<long>(used));
+		const uint32_t at = many ? (from + used) % many : used;
+		++used;
+		if (at == lists.size())
 		{
 			allocators.emplace_back();
 			lists.emplace_back();
@@ -149,9 +154,9 @@ public:
 			Check(device->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, allocators.back().Get(), nullptr, IID_PPV_ARGS(&lists.back())), "CreateCommandList");
 			lists.back()->Close();
 		}
-		Check(allocators[used]->Reset(), "the allocator's Reset");
-		Check(lists[used]->Reset(allocators[used].Get(), nullptr), "the list's Reset");
-		list = lists[used++].Get();
+		Check(allocators[at]->Reset(), "the allocator's Reset");
+		Check(lists[at]->Reset(allocators[at].Get(), nullptr), "the list's Reset");
+		list = lists[at].Get();
 	}
 
 	void Upload(uint32_t texture, const void* data) override
@@ -189,6 +194,7 @@ public:
 			if (WaitForSingleObject(event, 120000u) != WAIT_OBJECT_0) Stop("the queue doesn't get done", 0);
 		}
 		Check(device->GetDeviceRemovedReason(), "the device is gone");
+		if (many) from = (from + used) % many;
 		used = 0u;
 		kept.clear();
 	}
@@ -202,7 +208,12 @@ public:
 		Wait();
 		return r == NGX_SUCCESS && !feature ? NGX_FAIL : r;
 	}
-	NGXResult Evaluate(NGXParameter& parameters) override { return evaluate(list, feature, &parameters, nullptr); }
+	NGXResult Evaluate(NGXParameter& parameters) override
+	{
+		vtables.insert(*reinterpret_cast<void***>(list));
+		return evaluate(list, feature, &parameters, nullptr);
+	}
+	size_t Vtables() const { return vtables.size(); } // of the command lists that the mod was given
 	void Release() override { release(feature); }
 
 	void Stamp() override
@@ -347,7 +358,8 @@ private:
 	HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 	std::vector<Ptr<ID3D12CommandAllocator>> allocators;
 	std::vector<Ptr<ID3D12GraphicsCommandList>> lists;
-	uint32_t used = 0u;
+	uint32_t used = 0u, many, from = 0u;
+	std::set<void**> vtables;
 	ID3D12GraphicsCommandList* list = nullptr;
 	std::vector<Ptr<ID3D12Resource>> kept; // until the queue is empty
 	std::vector<Tex> textures;

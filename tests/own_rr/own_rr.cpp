@@ -7,9 +7,13 @@
 //   own_rr.exe -warp -check f weights.vkoidnw
 //                              whether it gives what tests/own_rr/reference.py wrote to f: the network's features, all of them the same, and the pictures of a
 //                              short sequence, from the filter's own inputs and from what a game has
+//   own_rr.exe -play f weights.vkoidnw out.bin [-against other.bin [-atmost 0.01]]
+//                              what it makes of a game's frames, which the mod recorded and tools/ReadRecording.py export wrote to f. out.bin: the width, the
+//                              height and the count of the pictures, then three floats for each pixel. -against: how far they are from those of another version
 //
 // How long it takes doesn't depend on the weights, so those of the first two are made up. The shaders are beside it, in own_rr.
 #include "../../src/rr/KpuFilter.h"
+#include "../../src/rr/RrMath.h"
 
 #include <dxgi1_6.h>
 #include <d3d12sdklayers.h>
@@ -249,19 +253,10 @@ struct Meter
 
 // ---- Against the reference ------------------------------------------------------------------------------------------------------------------
 
-struct Wanted
+struct Numbers
 {
 	std::ifstream in;
-	uint32_t head[9]{};
-	explicit Wanted(const char* path) : in(path, std::ios::binary)
-	{
-		in.read(reinterpret_cast<char*>(head), sizeof(head));
-		if (!in || head[0] != 0x3252524Bu)
-		{
-			Say("%s isn't what reference.py writes\n", path);
-			std::exit(2);
-		}
-	}
+	explicit Numbers(const char* path) : in(path, std::ios::binary) {}
 	template <class T>
 	std::vector<T> Read(size_t count)
 	{
@@ -269,10 +264,23 @@ struct Wanted
 		in.read(reinterpret_cast<char*>(v.data()), static_cast<std::streamsize>(count * sizeof(T)));
 		if (!in)
 		{
-			Say("the reference's file is cut off\n");
+			Say("a file is cut off, or isn't there\n");
 			std::exit(2);
 		}
 		return v;
+	}
+};
+struct Wanted : Numbers
+{
+	uint32_t head[9]{};
+	explicit Wanted(const char* path) : Numbers(path)
+	{
+		in.read(reinterpret_cast<char*>(head), sizeof(head));
+		if (!in || head[0] != 0x3252524Bu)
+		{
+			Say("%s isn't what reference.py writes\n", path);
+			std::exit(2);
+		}
 	}
 };
 
@@ -708,6 +716,132 @@ int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights
 	return failed;
 }
 
+// What a game gave, as src/rr/OwnRr.cpp hands it to the filter
+int Play(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights& w, const char* from, const char* to, const char* against, double atMost)
+{
+	Numbers file(from);
+	const auto head = file.Read<uint32_t>(8);
+	const uint32_t inW = head[1], inH = head[2], motionW = head[3], motionH = head[4], outW = head[5], outH = head[6], frames = head[7];
+	if (head[0] != 0x31505252u || !inW || !inH || outW < inW || outH < inH)
+	{
+		Say("%s isn't one of ReadRecording.py's\n", from);
+		return 1;
+	}
+	std::string why;
+	kpu::Filter filter;
+	if (!filter.Make(d.device.Get(), w, inW, inH, outW, outH, why))
+	{
+		Say("the filter can't be made: %s\n", why.c_str());
+		return 1;
+	}
+	std::vector<float> other;
+	if (against)
+	{
+		Numbers theirs(against);
+		const auto size = theirs.Read<uint32_t>(3);
+		if (size[0] != outW || size[1] != outH || size[2] != frames)
+		{
+			Say("%s has other pictures\n", against);
+			return 1;
+		}
+		other = theirs.Read<float>(size_t{ outW } * outH * 3 * frames);
+	}
+	std::ofstream made(to, std::ios::binary);
+	for (const uint32_t v : { outW, outH, frames })
+		made.write(reinterpret_cast<const char*>(&v), 4);
+	Say("%u pictures of %u x %u, to %u x %u\n", frames, inW, inH, outW, outH);
+	rr::Matrix viewBefore{};
+	float jitterBefore[2]{};
+	double worst = 0.0;
+	const Picture result = Make(d, outW, outH, DXGI_FORMAT_R32G32B32A32_FLOAT, 16, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	for (uint32_t i = 0; i < frames; ++i)
+	{
+		const auto said = file.Read<uint32_t>(2);
+		const auto numbers = file.Read<float>(5), matrices = file.Read<float>(32);
+		std::vector<Picture> all;
+		all.reserve(8);
+		const auto next = [&](uint32_t width, uint32_t height, uint32_t channels) {
+			all.push_back(Upload(d, width, height, channels, file.Read<float>(size_t{ width } * height * channels)));
+			return kpu::Filter::Part{ all.back().texture.Get(), all.back().texture->GetDesc().Format };
+		};
+		kpu::Filter::Game g;
+		g.color = next(inW, inH, 4);
+		g.depth = next(inW, inH, 1);
+		g.motion = next(motionW, motionH, 2);
+		g.normals = next(inW, inH, 4);
+		g.roughness = next(inW, inH, 1);
+		g.diffuse = next(inW, inH, 4);
+		g.specular = next(inW, inH, 4);
+		g.width = inW;
+		g.height = inH;
+		g.motionWidth = motionW;
+		g.motionHeight = motionH;
+		g.inverted = said[1] & 1u;
+		g.hardwareDepth = said[1] & 2u;
+		g.roughnessInNormals = said[1] & 4u;
+		if (g.roughnessInNormals)
+			g.roughness = {};
+		g.normalsUnorm = said[1] & 8u;
+		kpu::Filter::Frame f;
+		f.width = inW;
+		f.height = inH;
+		f.reset = said[0] || i == 0u;
+		f.out = { result.texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT };
+		f.scale = g.exposure = numbers[4];
+		for (int c = 0; c < 2; ++c)
+		{
+			f.jitter[c] = numbers[c];
+			g.motionScale[c] = numbers[2 + c];
+			g.motionOffset[c] = (said[1] & 32u) && !f.reset ? numbers[c] - jitterBefore[c] : 0.0f;
+			jitterBefore[c] = numbers[c];
+		}
+		const rr::Matrix view = rr::ToMatrix(matrices.data()), clip = rr::ToMatrix(matrices.data() + 16);
+		rr::Matrix clipToView{}, viewToWorld{};
+		g.camera = (said[1] & 16u) && rr::Invert(clip, clipToView) && rr::Invert(view, viewToWorld);
+		if (g.camera)
+		{
+			const rr::Matrix toPrevious = rr::Multiply(viewToWorld, f.reset ? view : viewBefore);
+			g.side = rr::CameraOf(clip, g.inverted).side;
+			for (size_t c = 0; c < 16u; ++c)
+				g.clipToView[c] = static_cast<float>(clipToView[c]);
+			for (size_t c = 0; c < 4u; ++c)
+				g.previousDepth[c] = static_cast<float>(toPrevious[c * 4u + 2u]);
+		}
+		viewBefore = view;
+		d.Open();
+		filter.Take(d.list.Get(), pipelines, g);
+		filter.Run(d.list.Get(), pipelines, f);
+		d.Run();
+		const std::vector<float> got = Download(d, result);
+		std::vector<float> rgb(size_t{ outW } * outH * 3);
+		double off = 0.0, most = 0.0, light = 0.0;
+		size_t broken = 0;
+		for (size_t p = 0; p < rgb.size(); ++p)
+		{
+			const float v = rgb[p] = got[p / 3 * 4 + p % 3] / f.scale;
+			broken += !std::isfinite(v);
+			light += std::isfinite(v) ? v : 0.0;
+			if (!against)
+				continue;
+			const double is = other[i * rgb.size() + p], away = std::abs(v - is) / (std::abs(is) + 0.05);
+			off += away * away;
+			most = std::max(most, std::isfinite(away) ? away : 1e9);
+		}
+		made.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size() * 4));
+		Say("picture %u: its mean is %.4f, %zu numbers are none", i, light / static_cast<double>(rgb.size()), broken);
+		if (against)
+		{
+			const double rms = std::sqrt(off / static_cast<double>(rgb.size()));
+			worst = std::max(worst, std::isfinite(rms) ? rms : 1e9);
+			Say(", off by %.5f from the other's, one by %.4f", rms, most);
+		}
+		Say("\n");
+	}
+	if (atMost >= 0.0)
+		Say("off by at most %.5f, %.5f is allowed  %s\n", worst, atMost, worst <= atMost ? "passed" : "FAILED");
+	return made && (atMost < 0.0 || worst <= atMost) ? 0 : 1;
+}
+
 std::string Narrow(const wchar_t* s)
 {
 	char out[256]{};
@@ -727,7 +861,8 @@ int main(int argc, char** argv)
 		std::getchar();
 	});
 	bool warp = false, debug = false;
-	const char *check = nullptr, *weights = nullptr;
+	const char *check = nullptr, *weights = nullptr, *play = nullptr, *played = nullptr, *against = nullptr;
+	double atMost = -1.0;
 	uint32_t runs = 60;
 	std::vector<std::pair<uint32_t, uint32_t>> sizes;
 	for (int i = 1; i < argc; ++i)
@@ -736,17 +871,20 @@ int main(int argc, char** argv)
 		if (a == "-warp") warp = true;
 		else if (a == "-debug") debug = true;
 		else if (a == "-check" && i + 2 < argc) { check = argv[++i]; weights = argv[++i]; }
+		else if (a == "-play" && i + 3 < argc) { play = argv[++i]; weights = argv[++i]; played = argv[++i]; }
+		else if (a == "-against" && i + 1 < argc) against = argv[++i];
+		else if (a == "-atmost" && i + 1 < argc) atMost = std::atof(argv[++i]);
 		else if (a == "-runs" && i + 1 < argc) runs = std::max(1, std::atoi(argv[++i]));
 		else if (a == "-size" && i + 2 < argc) { const uint32_t x = std::atoi(argv[++i]); sizes.emplace_back(x, std::atoi(argv[++i])); }
 		else
 		{
-			std::printf("own_rr.exe [-warp] [-size width height]... [-runs n] [-check file weights.vkoidnw [-debug]]\n");
+			std::printf("own_rr.exe [-warp] [-size width height]... [-runs n] [-check file weights.vkoidnw [-debug]] [-play file weights.vkoidnw out [-against other [-atmost share]]]\n");
 			return 2;
 		}
 	}
 	if (sizes.empty())
 		sizes = { { 1280, 720 }, { 1920, 1080 }, { 2560, 1440 } };
-	if (!check)
+	if (!check && !play)
 		fopen_s(&gReport, "own_rr_speed.txt", "w");
 
 	if (debug)
@@ -793,7 +931,7 @@ int main(int argc, char** argv)
 			Say("%s\n", why.c_str());
 			return 2;
 		}
-	if (check)
+	if (check || play)
 	{
 		kpu::Weights w;
 		kpu::Bytes file;
@@ -802,6 +940,8 @@ int main(int argc, char** argv)
 			Say("%s: %s\n", weights, why.c_str());
 			return 2;
 		}
+		if (play)
+			return Play(d, pipelines, w, play, played, against, atMost);
 		Wanted wanted(check);
 		int failed = CheckFeatures(d, pipelines, w, wanted);
 		failed += CheckSequence(d, pipelines, w, wanted);

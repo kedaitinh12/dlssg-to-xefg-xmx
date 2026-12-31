@@ -45,7 +45,7 @@ struct Followed
 	ComPtr<ID3D12Fence> ready;           // the host's: a picture is in its slot, and what the game drew for it is done
 	bool failed = false, took = false, converts = false;
 	scene_feed::live::SceneCapture capture; // of the present that is under way
-	uint64_t presents = 0u;
+	uint64_t presents = 0u, askedAt = 0u; // askedAt: when the ini was read last
 };
 Followed& gFollowed = *new Followed; // for the thread that presents, but for `device` and `released`
 std::atomic<VkDevice> gDevice{ VK_NULL_HANDLE };
@@ -176,10 +176,10 @@ void VulkanSceneGone(VkDevice device) noexcept
 	gFollowed = {}; // the ring frees what it has on the game's device, which is idle
 }
 
-void VulkanSceneImages(VkDevice device, const std::vector<VkImage>& images) noexcept
+void VulkanSceneImages(VkDevice device, const std::vector<VkImage>& images, uint32_t width, uint32_t height, VkFormat format) noexcept
 {
 	if (VulkanSceneFollows(device))
-		scene_feed::vulkan_observer::BackImages(images.data(), static_cast<uint32_t>(images.size()));
+		scene_feed::vulkan_observer::BackImages(images.data(), static_cast<uint32_t>(images.size()), width, height, format);
 }
 
 // ---- The game's calls ----------------------------------------------------------------------------------------------------------------
@@ -239,7 +239,7 @@ bool VulkanSceneOpen(VkDevice device, const Shared& host) noexcept
 	return gOpen;
 }
 
-bool VulkanScenePresent(VkDevice device, const VkPresentInfoKHR& present, uint32_t width, uint32_t height, bool drawn) noexcept
+bool VulkanScenePresent(VkDevice device, const VkPresentInfoKHR& present, VkImage image, uint32_t width, uint32_t height, bool drawn) noexcept
 {
 	Followed& f = gFollowed;
 	feed::InputRing* const ring = Ring();
@@ -247,15 +247,21 @@ bool VulkanScenePresent(VkDevice device, const VkPresentInfoKHR& present, uint32
 	f.capture = {};
 	if (!VulkanSceneFollows(device) || !ring || !gOpen)
 		return false;
-	++f.presents;
+	if (const uint64_t now = GetTickCount64(); f.presents++ == 0u || now - f.askedAt > 1000u) // the menu writes it to the ini
+	{
+		f.askedAt = now;
+		scene_feed::vulkan_observer::Look(WantedInterface());
+	}
 	feed::InputRing::Taken taken;
-	const bool there = ring->Take(present.pWaitSemaphores, present.pWaitSemaphores ? present.waitSemaphoreCount : 0u, taken);
-	scene_feed::vulkan_observer::Present(width, height, there && taken.runtime != 0u);
+	const bool there = ring->Take(present.pWaitSemaphores, present.pWaitSemaphores ? present.waitSemaphoreCount : 0u, taken, image);
+	scene_feed::vulkan_observer::Present(width, height, there && taken.runtime != 0u, image);
 	f.took = true;
-	if (!there || (taken.runtime == 0u && !drawn))
-		return false;
-	f.converts = taken.runtime == 0u; // what the game handed its upscaler was converted there
-	f.capture = f.converts ? feed::Observed12(taken) : feed::Scene12(taken);
+	if (there && (taken.runtime != 0u || drawn))
+	{
+		f.converts = taken.runtime == 0u; // what the game handed its upscaler was converted there
+		f.capture = f.converts ? feed::Observed12(taken) : feed::Scene12(taken);
+	}
+	feed::WithPicture(f.capture, taken);
 	return f.converts;
 }
 
@@ -264,6 +270,8 @@ void VulkanSceneIdle(VkDevice device) noexcept
 	if (!VulkanSceneFollows(device))
 		return;
 	scene_feed::vulkan_observer::Present(0u, 0u, true); // as if an upscaler's call had brought everything: nothing is counted or copied
+	scene_feed::vulkan_observer::Look(false);
+	gFollowed.askedAt = 0u;
 	LeaveScene();
 }
 
@@ -339,6 +347,11 @@ bool RecordFound(VkCommandBuffer command, const InputRing::Found& found) noexcep
 		return false;
 	xemfg_standalone::gWatching = true;
 	return true;
+}
+void DropShown(VkImage image) noexcept
+{
+	if (InputRing* const ring = Ring())
+		ring->DropShown(image);
 }
 bool WatchesSubmits() noexcept { return xemfg_standalone::gWatching.load(std::memory_order_acquire); }
 void CommandBegun(VkCommandBuffer command) noexcept

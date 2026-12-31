@@ -1473,7 +1473,10 @@ namespace VulkanPolicy
 			return std::clamp<uint64_t>((budgetBytes * 6ull) / 100ull, 400ull * kMiB, 1536ull * kMiB);
 		}
 
-		Transition Update(uint64_t usageBytes, uint64_t budgetBytes, uint32_t requestedCount, uint64_t nowMs) noexcept
+		// movedOff: Windows has moved some of the game's memory off the card. Direct3D's usage still counts that, and its budget promises more than there is
+		// (found by LarpSandwich Native, residency.rs), so there may be less room than the two say. By itself it means little: Windows leaves some there
+		// with gigabytes to spare
+		Transition Update(uint64_t usageBytes, uint64_t budgetBytes, uint32_t requestedCount, uint64_t nowMs, bool movedOff = false) noexcept
 		{
 			if (budgetBytes == 0u)
 				return Transition::None;
@@ -1483,8 +1486,8 @@ namespace VulkanPolicy
 			const uint64_t releaseMargin = ReleaseMarginBytes(budgetBytes);
 
 			const bool critical = budgetBytes > criticalMargin && usageBytes + criticalMargin >= budgetBytes;
-			const bool tight = budgetBytes > safetyMargin && usageBytes + safetyMargin >= budgetBytes;
 			const bool comfortable = budgetBytes > releaseMargin && usageBytes + releaseMargin < budgetBytes;
+			const bool tight = budgetBytes > safetyMargin && (usageBytes + safetyMargin >= budgetBytes || (movedOff && !comfortable));
 			const uint32_t curEffective = EffectiveCount(requestedCount);
 
 			if (critical || tight)
