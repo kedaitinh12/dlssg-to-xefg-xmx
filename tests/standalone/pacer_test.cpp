@@ -7,6 +7,7 @@
 #include "standalone/MeasurePolicy.h"
 #include "standalone/PacerPolicy.h"
 #include "standalone/SceneTally.h"
+#include "standalone/TestRunPolicy.h"
 #include "standalone/outside/OutsidePolicy.h"
 #include "standalone/scene/KnownTaa.h"
 
@@ -1273,6 +1274,159 @@ int main(int argc, char**)
 		CHECK(l.Shown(9000 * kMs, 25 * kMs) == 9000 * kMs && l.GoesOn(9000 * kMs) == 9000 * kMs); // a pause
 		CHECK(l.Shown(9010 * kMs, 10 * kMs) == 9010 * kMs);                                       // another limit
 		CHECK(l.Shown(1000 * kMs, 10 * kMs) == 1000 * kMs);                                       // the clock jumped
+	}
+
+	// "Record a test"
+	{
+		// A game of 60 pictures a second. The host is at another number of frames a third of a second after it was asked, and makes no more than `most`
+		const auto play = [](uint32_t most, double part, double stopsAt) {
+			TestRun run;
+			int64_t now = 5 * kSecond;
+			run.Start(now, kSecond, part);
+			uint32_t is = 2u, wanted = 2u;
+			int64_t since = now;
+			double measured = 0.0;
+			std::vector<double> lengths;
+			for (int picture = 0; picture < 60 * 200 && run.Running(); ++picture)
+			{
+				if (const uint32_t asked = (std::min)(run.Multiplier(), most); asked != wanted)
+				{
+					wanted = asked;
+					since = now;
+				}
+				if (now - since > kSecond / 3)
+					is = wanted;
+				if (stopsAt > 0.0 && static_cast<double>(now - 5 * kSecond) / kSecond > stopsAt)
+				{
+					now += 5 * kSecond;
+					CHECK(run.Stands(now));
+					run.Stop();
+					break;
+				}
+				CHECK(!run.Stands(now));
+				for (uint32_t f = 0; f < is && run.Running(); ++f)
+				{
+					now += kSecond / 60 / is;
+					const auto what = run.Next(now, is);
+					if (what == TestRun::Do::Restart)
+						measured = static_cast<double>(now);
+					if (what != TestRun::Do::Take)
+						continue;
+					CHECK(is == (std::min)(run.Multiplier(), most) && run.Measuring());
+					lengths.push_back((static_cast<double>(now) - measured) / kSecond);
+					TestRun::Step s;
+					s.made = is;
+					s.t.shownMs = 1000.0 / 60.0 / is;
+					s.t.gameMs = 1000.0 / 60.0;
+					s.t.frames = 100u;
+					s.card.clockMHz = 2000.0 + 100.0 * is;
+					run.Took(now, s);
+				}
+			}
+			for (const double l : lengths)
+				CHECK(std::fabs(l - (TestRun::kLasts - TestRun::kSettles) * part) < 0.05);
+			return run;
+		};
+		const TestRun whole = play(6u, 1.0, 0.0);
+		CHECK(whole.Over() && !whole.Running() && whole.Multiplier() == 0u && whole.Steps().size() == 8u);
+		for (size_t i = 0; i < whole.Steps().size(); ++i)
+		{
+			const auto& s = whole.Steps()[i];
+			CHECK(s.asked == TestRun::kOrder[i] && s.made == s.asked && s.to > s.from && (i == 0u || s.from > whole.Steps()[i - 1u].to + 2.9));
+			CHECK(s.asked == whole.Steps()[7u - i].asked);
+		}
+		CHECK(whole.Steps().back().to > 119.0 && whole.Steps().back().to < 126.0); // two minutes
+		// One that stays at 3x: it's told, and the test ends all the same
+		const TestRun three = play(3u, 1.0, 0.0);
+		CHECK(three.Over() && three.Steps()[3].asked == 4u && three.Steps()[3].made == 3u);
+		CHECK(play(6u, 0.1, 0.0).Over());
+		CHECK(!play(6u, 1.0, 40.0).Over());
+
+		TestHead head;
+		head.game = "game.exe";
+		head.card = "A card (0x1002:0x744C)";
+		const std::string report = TestReport(head, whole.Steps()), other = TestReport(head, three.Steps());
+		CHECK(report.find("Game           game.exe\n") != std::string::npos && report.find("Driver") == std::string::npos);
+		CHECK(report.find("\noff        60.0    60.0") != std::string::npos && report.find("\n4x        240.0    60.0") != std::string::npos);
+		CHECK(report.find("Both times together") != std::string::npos && report.find("0.0 % faster at the end") != std::string::npos);
+		CHECK(report.find("in fact") == std::string::npos && other.find("(3x in fact)") != std::string::npos);
+		CHECK(!TestReport(head, {}).empty());
+
+		// Nobody's name goes out with it
+		const std::vector<std::string> names = { "Victor", "VICTORS-PC", "ab" };
+		const auto clean = [&names](const char* text) { return WithoutNames(text, names); };
+		CHECK(clean("C:\\Users\\Someone Else\\AppData\\Local\\x.log") == "C:\\Users\\player\\AppData\\Local\\x.log");
+		CHECK(clean("{\"dir\":\"C:\\\\users\\\\someone\\\\Temp\"}") == "{\"dir\":\"C:\\\\users\\\\player\\\\Temp\"}");
+		CHECK(clean("/home/someone/Games and D:/Users/x") == "/home/player/Games and D:/Users/player");
+		CHECK(clean("on victors-pc, victor and Victor2, a cab") == "on player, player and Victor2, a cab");
+		CHECK(clean("C:\\Users\\") == "C:\\Users\\" && clean("users: 3").size() == 8u && clean("").empty());
+
+		// The zip, unpacked by the book (RFC 1951, the fixed codes)
+		const auto unpack = [](const std::string& in) {
+			std::string out;
+			size_t bit = 0u;
+			const auto one = [&] { const uint32_t b = bit / 8u < in.size() ? static_cast<uint8_t>(in[bit / 8u]) >> (bit % 8u) & 1u : 0u; ++bit; return b; };
+			const auto few = [&](uint32_t n) { uint32_t v = 0u; for (uint32_t i = 0; i < n; ++i) v |= one() << i; return v; };
+			const auto code = [&](uint32_t n) { uint32_t v = 0u; for (uint32_t i = 0; i < n; ++i) v = v << 1u | one(); return v; };
+			if (few(1u) != 1u || few(2u) != 1u)
+				return std::string("no");
+			static constexpr uint32_t lengths[] = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 };
+			static constexpr uint32_t more[] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
+			while (bit < in.size() * 8u)
+			{
+				uint32_t s = code(7u);
+				if (s < 24u)
+					s += 256u;
+				else
+				{
+					s = s << 1u | one();
+					if (s < 0xC0u) s -= 0x30u;
+					else if (s < 0xC8u) s = s - 0xC0u + 280u;
+					else s = (s << 1u | one()) - 0x190u + 144u;
+				}
+				if (s == 256u)
+					break;
+				if (s < 256u)
+				{
+					out += static_cast<char>(s);
+					continue;
+				}
+				const uint32_t length = lengths[s - 257u] + few(more[s - 257u]), d = code(5u);
+				uint32_t from = 1u, extra = 0u;
+				for (uint32_t i = 0; i < d; ++i)
+				{
+					extra = i < 2u ? 0u : i / 2u - 1u;
+					from += 1u << extra;
+				}
+				extra = d < 2u ? 0u : d / 2u - 1u;
+				from += few(extra);
+				if (from > out.size())
+					return std::string("no");
+				for (uint32_t i = 0; i < length; ++i)
+					out += out[out.size() - from];
+			}
+			return out;
+		};
+		std::mt19937 dice(47u);
+		CHECK(Zip::Crc("123456789") == 0xCBF43926u && Zip::Crc("") == 0u);
+		for (const uint32_t of : { 1u, 2u, 7u, 60u, 256u })
+			for (const size_t size : { 0u, 1u, 2u, 3u, 4u, 257u, 258u, 259u, 1000u, 32768u, 32769u, 90000u })
+			{
+				std::string text(size, ' ');
+				for (char& c : text)
+					c = static_cast<char>(dice() % of);
+				CHECK(unpack(Zip::Deflate(text)) == text);
+			}
+		std::string lines;
+		for (int i = 0; i < 4000; ++i)
+			lines += "game.exe,1234,0x1F2E3D4C5B6A,DXGI,0,0,0,Other,Intel XeSS-FG,NA,NA," + std::to_string(i * 4.1667) + "," + std::to_string(dice() % 1000u) + "\n";
+		const std::string packed = Zip::Deflate(lines);
+		CHECK(unpack(packed) == lines && packed.size() * 5u < lines.size());
+		Zip zip;
+		zip.Add("test.txt", report);
+		zip.Add("frames.csv", lines);
+		const std::string all = zip.Finish();
+		CHECK(all.compare(0u, 4u, "PK\3\4") == 0 && all.compare(all.size() - 22u, 4u, "PK\5\6") == 0 && all.size() < lines.size() / 4u);
 	}
 
 	// The menu's three buttons

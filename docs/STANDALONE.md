@@ -140,6 +140,12 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - **Test the latency** in the menu (or `LatencyKey`) moves the mouse to and fro twenty times and measures how long it takes until the view turns:
   the whole way from the mouse through the game and the frame generation. It needs a game that is looked around in with the mouse, at a place where
   nothing happens. The part of the display and of the mouse itself isn't in it.
+- **Record a test** in the menu (or `TestKey`) takes two minutes after the menu is closed: the game without generated frames, at 2x, 3x and 4x for
+  fifteen seconds each, then the same backwards, so that a scene or a graphics card that changes meanwhile counts the same for each. Stay in one place,
+  or walk the same way over and over. Nothing is drawn over the frames while they're measured. `XeMFG-Test-<date>.zip` beside the ini then has a table
+  (`test.txt`: frames shown and pictures of the game a second, the slowest hundredth, how even the motion is, the latency, the time that the generated
+  frames take, how busy the graphics card is, its clock, heat, power and memory), every frame's times (`frames.csv`), the settings and the logs. The
+  names of the player and of the computer are taken out. Nothing is sent. The menu or the key again ends it early, and then no file is written.
 - `SceneData=1` (in the menu: **The game's own depth and motion**, takes effect at the next start) looks for the depth and the motion vectors that
   the game itself draws with, in Direct3D 11, 12 and Vulkan games: in its upscaler's calls (DLSS, XeSS, FSR, and in Direct3D 12 an FSR 2 that is
   built into the game), in Unity's cameras, or among what it draws. A Direct3D 8 to 11 game on DXVK counts as Vulkan. In a 32-bit game it is only
@@ -277,6 +283,9 @@ Game, its API, 32 or 64-bit, graphics card and driver, base frame rate and what 
 
 - `XeMFG-Standalone.log`, or from outside the game `XeMFG-Outside.log` beside `XeMFG-Host.exe`
 - the mod's own log (`dlssg_to_xefg*.log`)
+
+Best is **Record a test** in the menu, which puts all of them into one file (`XeMFG-Test-<date>.zip`). Before a drop of the frame rate, a rhythm that
+isn't even, or a latency is reported, this tells more than words.
 
 For stutter, start the game with the environment variable `XEMFG_STANDALONE_RECORD=C:\temp\record.csv` and send that file, too: it has the times
 of every frame.

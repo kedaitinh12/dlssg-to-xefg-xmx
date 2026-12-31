@@ -20,6 +20,7 @@
 #include "PacerPolicy.h"
 #include "PluginBridge.h"
 #include "SceneTally.h"
+#include "TestRunPolicy.h"
 #include "Warp.h"
 #include "../WineCompat.h"
 #include "../warp/QueueWait.h"
@@ -36,6 +37,7 @@
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <chrono>
 #include <share.h>
@@ -195,6 +197,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.measure = number(L"Measurements", s.measure) != 0;
 	s.measureFile = number(L"MeasurementsFile", s.measureFile) != 0;
 	s.latencyKey = static_cast<uint32_t>((std::max)(number(L"LatencyKey", static_cast<int>(s.latencyKey)), 0));
+	s.testKey = static_cast<uint32_t>((std::max)(number(L"TestKey", static_cast<int>(s.testKey)), 0));
 	s.toggleKey = static_cast<uint32_t>((std::max)(number(L"ToggleKey", static_cast<int>(s.toggleKey)), 0));
 	s.menuKey = static_cast<uint32_t>((std::max)(number(L"MenuKey", static_cast<int>(s.menuKey)), 0));
 	return Clamped(s);
@@ -299,7 +302,7 @@ public:
 			settings.toggleKey, settings.menuKey);
 		SetState(working ? HostState::Starting : HostState::Passing);
 		Follow();
-		for (const uint32_t key : { settings.toggleKey, settings.latencyKey, settings.menuKey })
+		for (const uint32_t key : { settings.toggleKey, settings.latencyKey, settings.testKey, settings.menuKey })
 			(void)GetAsyncKeyState(static_cast<int>(key)); // what was pressed before says nothing
 
 		bool ok = true;
@@ -436,6 +439,8 @@ private:
 			on = !on;
 		if (Pressed(s.latencyKey, latencyKey, later))
 			TestLatency();
+		if (Pressed(s.testKey, testKey, later))
+			RecordTest();
 		const uint32_t times = block.menuAsked.load(std::memory_order_acquire);
 		const bool asked = times != menuAsked;
 		menuAsked = times;
@@ -470,8 +475,9 @@ private:
 				Say("warn", "host: %s, so the multiplier is automatic instead of a steady rate", why);
 			evenSteps = why;
 		}
-		const bool rate = on && s.targetFps != 0u && !evenSteps;
-		const uint32_t asked = s.targetFps != 0u ? 0u : s.multiplier, wanted = !on ? 1u : rate ? 2u : asked == 0u ? automatic.Current() : asked;
+		const uint32_t test = testAsks.load(std::memory_order_relaxed); // "Record a test" goes before all of them
+		const bool rate = on && s.targetFps != 0u && !evenSteps && test == 0u;
+		const uint32_t asked = s.targetFps != 0u ? 0u : s.multiplier, wanted = test != 0u ? test : !on ? 1u : rate ? 2u : asked == 0u ? automatic.Current() : asked;
 		block.oneAhead.store(s.lowLatency ? 1u : 0u, std::memory_order_relaxed);
 		block.even.store(s.evenPictures && on ? 1u : 0u, std::memory_order_relaxed);
 		block.limitAtStart.store(s.limitAtStart && on ? 1u : 0u, std::memory_order_relaxed);
@@ -485,7 +491,7 @@ private:
 			if (multiplier != 0u && rate)
 				Say("info", s.targetFps == 1u ? "host: as many frames a second as the display shows" : "host: %u frames a second", s.targetFps);
 			else if (multiplier != 0u)
-				Say("info", "host: %ux%s", wanted, on && asked == 0u ? " (automatic)" : "");
+				Say("info", "host: %ux%s", wanted, test != 0u ? " for the test" : on && asked == 0u ? " (automatic)" : "");
 			steady = rate;
 			steadyPacer.Reset();
 			overload.Reset();
@@ -493,7 +499,7 @@ private:
 			block.multiplier.store(wanted, std::memory_order_release);
 			limitStale = restart = true; // the generator hasn't seen the last pictures, or makes another number of frames
 		}
-		const bool work = on || menuOpen;
+		const bool work = on || menuOpen || test != 0u;
 		if (work == working)
 			return;
 		working = work;
@@ -597,6 +603,18 @@ private:
 			return Fail(Reason::NoDevice, E_FAIL, "the optical flow");
 		}
 
+		{
+			char text[200]{}, name[160]{};
+			LARGE_INTEGER v{};
+			WideCharToMultiByte(CP_UTF8, 0, ad.Description, -1, name, static_cast<int>(sizeof(name)), nullptr, nullptr);
+			std::snprintf(text, sizeof(text), "%s (0x%04X:0x%04X)", name, ad.VendorId, ad.DeviceId);
+			cardName = text;
+			if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &v)))
+			{
+				std::snprintf(text, sizeof(text), "%u.%u.%u.%u", HIWORD(v.HighPart), LOWORD(v.HighPart), HIWORD(v.LowPart), LOWORD(v.LowPart));
+				driverName = text;
+			}
+		}
 		radeon = ad.VendorId == 0x1002u && !WineCompat::IsWineOrProton(); // Wine's driver has no Anti-Lag of its own
 		Say("info", "host: on %ls (0x%04x:0x%04x), %s process", ad.Description, ad.VendorId, ad.DeviceId, OwnProcess() ? "own" : "the game's");
 		return true;
@@ -637,6 +655,7 @@ private:
 			generator->Destroy();
 		}
 		standsIn = madeBy != wanted;
+		generatorName.store(generator->Name(), std::memory_order_relaxed); // they are literals
 		Say(standsIn ? "warn" : "info", standsIn ? "host: XeFG can't make the frames here, %s does" : "host: %s makes the frames", generator->Name());
 		failures = 0u;
 		restart = true;
@@ -1487,6 +1506,7 @@ private:
 		if (first || !moves)
 			flow.Reset();
 		const bool sceneHere = moves && (scene.flags & kSceneDepth) != 0u, vectors = moves && (scene.flags & kSceneMotion) != 0u;
+		gamesOwn.store((sceneHere ? 1u : 0u) | (vectors ? 2u : 0u), std::memory_order_relaxed);
 		ID3D12Resource* const without = finds ? nullptr : TakeHudless(scene, slot);
 		D3D12_RESOURCE_BARRIER s[2]{};
 		if (sceneHere)
@@ -1838,7 +1858,10 @@ private:
 			}
 			bool shownAny = false;
 			const HostSettings now = Settings();
-			measure.Want(now.measure, now.measureFile, latencyOn.load(std::memory_order_relaxed), start.ini, block.gamePid);
+			const bool testing = testOn.load(std::memory_order_acquire);
+			measure.Want(now.measure, now.measureFile || testing, latencyOn.load(std::memory_order_relaxed) || testing, start.ini, block.gamePid);
+			if (!testing)
+				testFileIsOver.store(true, std::memory_order_release);
 			if (const int64_t click = measure.On() ? warp.Clicked() : 0; click != 0)
 				measure.Click(click);
 			const bool early = workFence->GetCompletedValue() < g->first; // this thread is here before the graphics card
@@ -1887,6 +1910,8 @@ private:
 					const int64_t moment = f.share >= 1.0 || g->momentBefore == 0 ? g->moment :
 						g->momentBefore + static_cast<int64_t>(static_cast<double>(g->moment - g->momentBefore) * f.share);
 					measure.Frame({ g->number, f.share < 1.0, i + 1u == g->frames, moment, shown, 0u, 0 }, surface.Get(), now.vsync);
+					if (testing)
+						WatchTest(g->frames, shown);
 					if (i == 0u && latencyOn.load(std::memory_order_relaxed))
 						WatchLatency(g->game.called != 0 ? g->game.called : g->at, shown);
 					shownAny = true;
@@ -1991,6 +2016,260 @@ private:
 		latency.Stop();
 		latencyUntil = Now() + TicksPerSecond() * 20;
 		latencyOn = false;
+	}
+
+	// ---- "Record a test" (TestRunPolicy.h) -------------------------------------------------------------------------------------------
+	void RecordTest() noexcept
+	{
+		if (testAlive.exchange(true)) // again: that ends it
+		{
+			testQuit = true;
+			return;
+		}
+		if (testThread.joinable())
+			testThread.join();
+		testQuit = false;
+		try
+		{
+			testThread = std::thread([this] {
+				try
+				{
+					RunTest();
+				}
+				catch (...)
+				{
+					Say("warn", "host: the test ended for want of memory");
+				}
+				testAsks = 0u;
+				testOn = testNews = testAlive = false;
+			});
+		}
+		catch (...)
+		{
+			testAlive = false;
+		}
+	}
+
+	void TellOfTest(const char* format, ...) noexcept
+	{
+		std::scoped_lock guard(latencyMutex);
+		va_list args;
+		va_start(args, format);
+		std::vsnprintf(latencyText, sizeof(latencyText), format, args);
+		va_end(args);
+	}
+
+	// On a thread of its own: it says what is wanted next, and writes the file
+	void RunTest()
+	{
+		testNews = true;
+		TellOfTest("The test begins once the menu is closed");
+		while ((menuOpen || latencyOn) && !testQuit && !Stopping())
+			Sleep(50);
+		if (testQuit || Stopping())
+			return;
+		wchar_t text[16]{}; // for the tests: a part of the time
+		const double part = GetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST_TIME", text, 16u) != 0u ? _wtof(text) : 1.0;
+		{
+			std::scoped_lock guard(latencyMutex);
+			test.Start(Now(), TicksPerSecond(), part);
+			testCsv.clear();
+		}
+		SYSTEMTIME began{};
+		GetLocalTime(&began);
+		testFileIsOver = false;
+		testAsks = test.Multiplier();
+		testOn.store(true, std::memory_order_release);
+		Say("info", "host: a test is being recorded");
+		const char* why = nullptr;
+		for (int away = 0; !why;)
+		{
+			Sleep(20);
+			std::scoped_lock guard(latencyMutex);
+			if (test.Over())
+				break;
+			testAsks = test.Multiplier();
+			away = InFront() ? 0 : away + 1;
+			why = Stopping() ? "the game ended" : testQuit || menuOpen ? "it was stopped" : failed ? "the host failed" : away > 150 ? "the game wasn't in front" :
+				test.Stands(Now()) ? "the game showed nothing" : nullptr;
+			// Nothing is drawn over the frames that are measured
+			testNews = !test.Measuring();
+			std::snprintf(latencyText, sizeof(latencyText), "Recording a test, %u of %u: %s, %.0f seconds left. Stay in one place. The menu ends it", static_cast<unsigned>(test.At() + 1u),
+				static_cast<unsigned>(TestRun::kOrder.size()), test.Multiplier() == 1u ? "without generated frames" : test.Multiplier() == 2u ? "2x" : test.Multiplier() == 3u ? "3x" : "4x", test.Left(Now()));
+		}
+		testAsks = 0u;
+		testOn = false;
+		if (!why)
+		{
+			testNews = true;
+			TellOfTest("The test is being written");
+			for (int i = 0; i < 150 && !testFileIsOver && !Stopping(); ++i) // the thread that shows the frames closes it
+				Sleep(20);
+			char file[80]{};
+			std::snprintf(file, sizeof(file), "XeMFG-Test-%04u%02u%02u-%02u%02u%02u.zip", began.wYear, began.wMonth, began.wDay, began.wHour, began.wMinute, began.wSecond);
+			if (WriteTest(file, began))
+			{
+				TellOfTest("The test is in %s beside XeMFG-Standalone.ini. That is the file to send", file);
+				Say("info", "host: the test is in %s", file);
+			}
+			else
+			{
+				TellOfTest("The test couldn't be written into the folder of XeMFG-Standalone.ini");
+				Say("warn", "host: the test couldn't be written, error %lu", GetLastError());
+			}
+		}
+		else
+		{
+			TellOfTest("The test is over before its end: %s", why);
+			Say("info", "host: the test is over before its end: %s", why);
+		}
+		latencyUntil = Now() + TicksPerSecond() * 20;
+		// With the frames off the game shows itself, and nobody would see that
+		testNews = false;
+		if (!on)
+			testAsks = 1u;
+		for (int i = 0; i < 400 && !on && !menuOpen && !testQuit && !Stopping(); ++i)
+			Sleep(20);
+	}
+
+	// On the thread that shows the frames, after each of them
+	void WatchTest(uint32_t frames, int64_t shown) noexcept
+	{
+		std::scoped_lock guard(latencyMutex);
+		try
+		{
+			switch (test.Next(shown, frames))
+			{
+			case TestRun::Do::Restart:
+				measure.Restart(TestRun::kNumbers);
+				testCard = {};
+				testBusy = {};
+				testCsv = measure.File();
+				testGame = measure.Game();
+				break;
+			case TestRun::Do::Take:
+			{
+				TestRun::Step s;
+				s.made = frames;
+				s.t = measure.Numbers();
+				s.makeMs = frames > 1u ? makeMs.load(std::memory_order_relaxed) : 0.0;
+				s.busy = testBusy.Now();
+				s.card = measure.Card();
+				s.card.clockMHz = testCard.clock.Now();
+				s.card.powerPercent = testCard.power.Now();
+				s.card.celsius = testCard.heat.Now();
+				s.card.inRamMB = testCard.inRamMB;
+				Say("info", "host: test, %ux: %.1f frames shown and %.1f pictures of the game a second", test.Multiplier(), s.t.shownMs > 0.0 ? 1000.0 / s.t.shownMs : 0.0,
+					s.t.gameMs > 0.0 ? 1000.0 / s.t.gameMs : 0.0);
+				test.Took(shown, s);
+				measure.Restart(Spread::kUsual);
+				break;
+			}
+			default:
+				testCard.Add(measure.Card());
+				testBusy.Add(measure.Busy());
+				break;
+			}
+		}
+		catch (...)
+		{
+			testQuit = true;
+		}
+	}
+
+	bool WriteTest(const char* name, const SYSTEMTIME& began)
+	{
+		const std::wstring ini = start.ini ? start.ini : L"";
+		const std::wstring folder = ini.substr(0u, ini.find_last_of(L"\\/") == std::wstring::npos ? 0u : ini.find_last_of(L"\\/") + 1u);
+		const auto utf8 = [](const std::wstring& w) {
+			std::string s(w.size() * 3u, '\0');
+			s.resize(static_cast<size_t>((std::max)(WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), static_cast<int>(s.size()), nullptr, nullptr), 0)));
+			return s;
+		};
+		// The end of a file that somebody may still be writing
+		const auto read = [](const std::wstring& path, size_t most) {
+			std::string s;
+			const HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+			if (f == INVALID_HANDLE_VALUE)
+				return s;
+			LARGE_INTEGER size{};
+			if (GetFileSizeEx(f, &size) && size.QuadPart > 0)
+			{
+				const LARGE_INTEGER from{ .QuadPart = (std::max)(size.QuadPart - static_cast<LONGLONG>(most), 0ll) };
+				s.resize(static_cast<size_t>(size.QuadPart - from.QuadPart));
+				DWORD got = 0;
+				if (!SetFilePointerEx(f, from, nullptr, FILE_BEGIN) || !ReadFile(f, s.data(), static_cast<DWORD>(s.size()), &got, nullptr))
+					got = 0;
+				s.resize(got);
+			}
+			CloseHandle(f);
+			return s;
+		};
+		std::vector<std::string> names;
+		for (const wchar_t* const of : { L"USERNAME", L"COMPUTERNAME", L"USERPROFILE" })
+		{
+			wchar_t v[MAX_PATH]{};
+			if (GetEnvironmentVariableW(of, v, MAX_PATH) - 1u < MAX_PATH - 1u)
+			{
+				const wchar_t* const slash = std::wcsrchr(v, L'\\');
+				names.push_back(utf8(slash ? slash + 1 : v));
+			}
+		}
+
+		TestHead head;
+		char text[400]{};
+		std::snprintf(text, sizeof(text), "%04u-%02u-%02u %02u:%02u", began.wYear, began.wMonth, began.wDay, began.wHour, began.wMinute);
+		head.when = text;
+		head.card = cardName;
+		head.driver = driverName;
+		const HostSettings s = Settings();
+		std::vector<TestRun::Step> steps;
+		std::string csv;
+		{
+			std::scoped_lock guard(latencyMutex);
+			steps = test.Steps();
+			csv = testCsv;
+			head.game = testGame + (Outside() ? ", from outside" : sizeof(void*) == 8u ? "" : ", 32-bit");
+		}
+		std::snprintf(text, sizeof(text), "%u x %u, shown at %u x %u, %.0f Hz%s", width, height, surfaceWidth, surfaceHeight, RefreshRate(Window()),
+			workFormat == DXGI_FORMAT_R16G16B16A16_FLOAT ? ", HDR (half floats)" : colorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ? ", HDR10" : "");
+		head.display = text;
+		head.frames = std::string(generatorName.load(std::memory_order_relaxed)) + (gamesOwn == 3u ? ", by the game's own depth and motion" : gamesOwn == 1u ? ", by the game's own depth" : ", by the motion found in the pictures");
+		std::snprintf(text, sizeof(text), "v-sync %d, limited to the display %d, low latency %d, Frame Warp %d, super resolution %u, upscale %d, copy ahead %d, multiplier %u, steady rate %u", s.vsync,
+			s.limitToDisplay, s.lowLatency, s.warp, s.superResolution, s.upscale, s.copyAhead, s.multiplier, s.targetFps);
+		head.settings = text;
+
+		Zip zip;
+		zip.Add("test.txt", WithoutNames(TestReport(head, steps), names));
+		if (const std::string frames = csv.empty() ? std::string() : read(folder + std::wstring(csv.begin(), csv.end()), 64u << 20u); !frames.empty())
+			zip.Add("frames.csv", WithoutNames(frames, names));
+		if (const std::string settings = read(ini, 1u << 20u); !settings.empty())
+			zip.Add("XeMFG-Standalone.ini", WithoutNames(settings, names));
+		// The logs: the front's with the host's lines in it, and the mod's own newest
+		for (const wchar_t* const pattern : { L"XeMFG-Standalone.log", L"XeMFG-Outside.log", L"dlssg_to_xefg*.log" })
+		{
+			WIN32_FIND_DATAW found{}, newest{};
+			const HANDLE find = FindFirstFileW((folder + pattern).c_str(), &found);
+			if (find == INVALID_HANDLE_VALUE)
+				continue;
+			do
+				if (CompareFileTime(&found.ftLastWriteTime, &newest.ftLastWriteTime) > 0)
+					newest = found;
+			while (FindNextFileW(find, &found));
+			FindClose(find);
+			if (const std::string log = read(folder + newest.cFileName, 4u << 20u); !log.empty())
+				zip.Add(utf8(newest.cFileName), WithoutNames(log, names));
+		}
+		const std::string all = zip.Finish();
+		const std::string plain = name;
+		std::FILE* const f = _wfsopen((folder + std::wstring(plain.begin(), plain.end())).c_str(), L"wb", _SH_DENYWR);
+		if (!f)
+			return false;
+		const bool written = std::fwrite(all.data(), 1u, all.size(), f) == all.size();
+		const bool closed = std::fclose(f) == 0;
+		if (written && closed && !csv.empty() && !s.measureFile) // it's in there
+			DeleteFileW((folder + std::wstring(csv.begin(), csv.end())).c_str());
+		return written && closed;
 	}
 
 	void WatchLatency(int64_t called, int64_t shown) noexcept
@@ -2153,7 +2432,7 @@ private:
 		return true;
 	}
 
-	bool LatencyNews() const noexcept { return latencyOn || Now() < latencyUntil; }
+	bool LatencyNews() const noexcept { return latencyOn || testNews || Now() < latencyUntil; } // or the test's
 
 	void DrawMenu(ID3D12Resource* back, uint32_t index, const char* table) noexcept
 	{
@@ -2184,12 +2463,15 @@ private:
 			news.latency = latencySays[0] ? latencySays : nullptr;
 		}
 		news.testing = latencyOn;
+		news.recording = testAlive;
 		news.radeon = radeon;
 		menu.Draw(device.Get(), showQueue.Get(), showList.Get(), rtv, workFormat, surfaceWidth, surfaceHeight, colors, block, s, generated, news);
 		if (generated != before)
 			on = generated;
 		if (menu.WantsLatency())
 			TestLatency();
+		if (menu.WantsTest())
+			RecordTest();
 		{
 			std::scoped_lock guard(settingsMutex);
 			settings = Clamped(s);
@@ -2252,10 +2534,12 @@ private:
 		if (stopped)
 			return;
 		stopped = true;
-		latencyQuit = true;
+		latencyQuit = testQuit = true;
 		StopShowing();
 		if (latencyThread.joinable())
 			latencyThread.join();
+		if (testThread.joinable())
+			testThread.join();
 		const bool idle = WaitWork(workDone, kGpuTimeoutMs) && Idle();
 		if (generator)
 			generator->Destroy();
@@ -2286,7 +2570,7 @@ private:
 	HostSettings settings{}, saved{}; // the menu changes the first one, on the thread that shows
 	std::atomic<bool> on{ false }, menuOpen{ false }, failed{ false };
 	bool working = false, savedOn = false, limitStale = true, restart = true, stopped = false;
-	KeyWatch toggleKey, latencyKey, menuKey;
+	KeyWatch toggleKey, latencyKey, testKey, menuKey;
 	int64_t keysAt = 0;
 	uint32_t menuAsked = 0u; // of the block's, answered
 	uint32_t multiplier = 0u; // of the next picture. 1: nothing is generated. 2 at a steady rate, where the number changes
@@ -2401,6 +2685,17 @@ private:
 	double toDisplay = 0.0;
 	int displays = 0;
 	char latencyText[240]{}, latencySays[240]{};
+	// "Record a test"
+	std::atomic<uint32_t> testAsks{ 0u }; // frames for a picture that it wants now. 0: it isn't at work
+	std::atomic<bool> testAlive{ false }, testOn{ false }, testQuit{ false }, testNews{ false }, testFileIsOver{ false };
+	std::atomic<const char*> generatorName{ "" };
+	std::atomic<uint32_t> gamesOwn{ 0u }; // 1: its depth, 2: its motion vectors. Of the last picture
+	std::thread testThread;
+	std::string cardName, driverName; // made once, before anything is shown
+	TestRun test;                     // the next ones with latencyMutex
+	xefg_card::Side testCard;
+	xefg_card::Side::Mean testBusy;
+	std::string testCsv, testGame;
 	bool recordChecked = false;
 	std::FILE* record = nullptr;
 };

@@ -639,7 +639,7 @@ size_t Count(const std::string& text, const char* what)
 	return n;
 }
 
-constexpr WORD kLatencyKey = VK_F9;
+constexpr WORD kLatencyKey = VK_F9, kTestKey = VK_F8;
 constexpr wchar_t kMeasured[] = L"XeMFG-Measurements-*.csv";
 
 struct Shown
@@ -1234,6 +1234,72 @@ void LatencyChecks(HWND window, LookGame11& game, const std::wstring& hostLog, c
 	Check(name, done && moves == 20 && n >= 20 && std::fabs(mean - is) < 0.08 * is + 4.0 && std::fabs(pictures - isPictures) < 0.08 * isPictures + 4.0, detail);
 }
 
+// "Record a test", a fifth as long as it is for a player: one file with everything, that Windows' own tar unpacks
+template <class Until>
+void TestChecks(HWND window, const std::wstring& folder, const std::wstring& hostLog, const Until& until)
+{
+	const char* const name = "a test is recorded into one file";
+	SetForegroundWindow(window);
+	until(1000.0, [] { return false; });
+	if (GetForegroundWindow() != window)
+	{
+		NotRun(name, "the window can't have the focus here");
+		return;
+	}
+	INPUT in{};
+	in.type = INPUT_KEYBOARD;
+	in.ki.wVk = kTestKey;
+	SendInput(1, &in, sizeof(in));
+	const double held = Now() + 300.0;
+	until(600.0, [&] { return Now() > held; });
+	in.ki.dwFlags = KEYEVENTF_KEYUP;
+	SendInput(1, &in, sizeof(in));
+	const std::string mark = "host: the test is in ";
+	until(120000.0, [&] { const std::string said = Text(hostLog); return Count(said, mark.c_str()) + Count(said, "the test is over before its end") + Count(said, "test couldn't be written") != 0u; });
+	const std::string said = Text(hostLog);
+	const size_t at = said.find(mark);
+	if (at == std::string::npos)
+	{
+		const size_t why = said.find("the test is over before its end");
+		Check(name, false, why == std::string::npos ? "it never ended" : said.substr(why, 100u));
+		return;
+	}
+	const std::string file = said.substr(at + mark.size(), said.find_first_of("\r\n", at) - at - mark.size());
+	const std::wstring to = folder + L"test-unpacked";
+	CreateDirectoryW(to.c_str(), nullptr);
+	std::wstring line = L"tar.exe -xf \"" + folder + std::wstring(file.begin(), file.end()) + L"\" -C \"" + to + L"\"";
+	STARTUPINFOW si{};
+	si.cb = sizeof(si);
+	PROCESS_INFORMATION pi{};
+	DWORD code = ~0u;
+	if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+	{
+		WaitForSingleObject(pi.hProcess, 30000u);
+		GetExitCodeProcess(pi.hProcess, &code);
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
+	}
+	const std::string report = Text(to + L"\\test.txt"), frames = Text(to + L"\\frames.csv"), log = Text(to + L"\\XeMFG-Standalone.log"), ini = Text(to + L"\\XeMFG-Standalone.ini");
+	std::printf("%s", report.c_str());
+	size_t rows = 0u;
+	for (const char* const row : { "\noff ", "\n2x ", "\n3x ", "\n4x " })
+		rows += Count(report, row) == 3u ? 1u : 0u; // twice, and both together
+	double four = 0.0, off = 0.0;
+	if (const size_t both = report.find("Both times together"); both != std::string::npos)
+	{
+		sscanf_s(report.c_str() + (std::min)(report.find("\noff ", both), report.size() - 1u), "\noff %lf", &off);
+		sscanf_s(report.c_str() + (std::min)(report.find("\n4x ", both), report.size() - 1u), "\n4x %lf", &four);
+	}
+	char detail[200];
+	std::snprintf(detail, sizeof(detail), "tar says %lu, %zu of 4 kinds of rows, %.1f frames a second at 4x and %.1f without, %zu bytes of frames, %zu of the log", code, rows, four, off, frames.size(), log.size());
+	Check(name, code == 0u && rows == 4u && report.find("in fact") == std::string::npos && four > off && off > 1.0 && Count(frames, "\n") > 50u && ini.find("[Standalone]") != std::string::npos &&
+		log.find("host: a test is being recorded") != std::string::npos, detail);
+	char user[256]{};
+	GetEnvironmentVariableA("USERNAME", user, sizeof(user));
+	const auto has = [&](const std::string& text) { return user[0] && text.find(std::string("\\") + user + "\\") != std::string::npos; };
+	Check("nobody's name is in it", !has(report) && !has(frames) && !has(log) && !has(ini), user);
+}
+
 // The file with the measurements, against the record of the same frames and the game's own clock
 void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 {
@@ -1523,6 +1589,8 @@ int main(int argc, char** argv)
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_JITTER", taa ? told.c_str() : nullptr);
 	set(L"LowLatency", waits ? L"1" : L"0");
 	set(L"LatencyKey", std::to_wstring(looking ? kLatencyKey : 0));
+	set(L"TestKey", std::to_wstring(looking ? kTestKey : 0));
+	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST_TIME", L"0.2");
 	set(L"MeasurementsFile", L"1");
 	{
 		WIN32_FIND_DATAW found{};
@@ -2064,6 +2132,7 @@ int main(int argc, char** argv)
 		look->hand = std::make_unique<Hand>((std::min)(1.8, 0.1 / kLookPerCount / (kLookAge + median + period)));
 		LookChecks(window, *look, hostLog, record, until, [&](int pictures) { return play(pictures, nullptr); });
 		LatencyChecks(window, *look, hostLog, record, until);
+		TestChecks(window, folder, hostLog, until);
 		ClipCursor(nullptr);
 		look = nullptr;
 		return finish();

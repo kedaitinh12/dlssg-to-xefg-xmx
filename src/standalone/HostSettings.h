@@ -89,6 +89,7 @@ struct HostSettings
 	uint32_t toggleKey = 0x23u; // End: generated frames on and off
 	uint32_t menuKey = 0x2Du;   // Insert, as OptiScaler's
 	uint32_t latencyKey = 0u;   // starts the latency test, as the button in the menu does
+	uint32_t testKey = 0u;      // and "Record a test"
 };
 
 // One of the menu's three buttons (src/PerfOptions.h) for these settings. Default Settings puts back everything that the menu has and leaves the keys.
@@ -104,6 +105,7 @@ inline HostSettings WithPreset(const HostSettings& now, xefg_perf::Preset preset
 		s.toggleKey = now.toggleKey;
 		s.menuKey = now.menuKey;
 		s.latencyKey = now.latencyKey;
+		s.testKey = now.testKey;
 		s.notices = now.notices;
 		return s;
 	}
@@ -214,6 +216,8 @@ inline HostSettings Clamped(HostSettings s) noexcept
 		s.menuKey = 0u;
 	if (s.latencyKey > 0xFEu)
 		s.latencyKey = 0u;
+	if (s.testKey > 0xFEu)
+		s.testKey = 0u;
 	return s;
 }
 

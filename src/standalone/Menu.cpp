@@ -549,6 +549,12 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		wantsLatency = true;
 	Tip("Moves the mouse to and fro a few times after this menu is closed, and measures how long it takes until the view turns. In a game that is looked\n"
 		"around in with the mouse, at a place where nothing happens. Let go of the mouse meanwhile.");
+	ImGui::SameLine();
+	if (ImGui::Button(news.recording ? "Stop the test" : "Record a test"))
+		wantsTest = true;
+	Tip("Two minutes for a report. After this menu is closed the game is shown without generated frames, at 2x, 3x and 4x, and the same back again. Stay in\n"
+		"one place, or walk the same way over and over. What was measured goes into one file beside XeMFG-Standalone.ini, XeMFG-Test-<date>.zip, with\n"
+		"every frame's times, the logs and the settings. Your name and your computer's aren't in it. Nothing is sent: that is up to you.");
 
 	ImGui::SeparatorText("Picture");
 	ImGui::Checkbox("Upscale", &s.upscale);
