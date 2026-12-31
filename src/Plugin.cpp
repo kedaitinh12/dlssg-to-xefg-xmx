@@ -3778,7 +3778,7 @@ namespace
 
 			{
 				bool showsInterface = InterfaceShown::gOn.load(std::memory_order_relaxed);
-				ScopedDisable dis(!isD3D12 || vkWmmaBridge);
+				ScopedDisable dis(!isVulkan && (!isD3D12 || vkWmmaBridge));
 				if (api->Checkbox("Color what Cleaner UI takes for interface", &showsInterface))
 				{
 					InterfaceShown::gOn.store(showsInterface, std::memory_order_relaxed);

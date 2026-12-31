@@ -2229,6 +2229,9 @@ jobs:
             Run "The same with DP4A" ($byPicture + ("-set", "NetworkPath=2", "-better", "3.2,0.7,27.1"))
             # The lines of a scope, which that picture has as well: the sixth number
             Run "A scope" ($byPicture + ("-scope", "-pan", "16,4", "-before", "30", "-better", "4.1,1.0,24.5,1023,1023,14.4"))
+            # What Cleaner UI takes for interface, in colors, as with Direct3D 12
+            Run "Interface in green" ($quads + $cleaner + ("-press", "Color what Cleaner UI takes for interface", "-before", "30", "-green", "35"))
+            Run "Interface in green, by a picture without the interface" ($byPicture + ("-press", "Color what Cleaner UI takes for interface", "-before", "30", "-green", "95"))
           }
           Part 6 {
             Run "Names over a scene that goes far" ($byPicture + ("-names", "-pan", "88,14", "-parts", "-better", "12.5,17.8,35.5"))

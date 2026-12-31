@@ -4,6 +4,7 @@
 #include "../MfgPort/OpticalD3d12Policy.h"
 #include "../MfgPort/Cuda/cuda_route.h"
 #include "../CurvedFrames.h"
+#include "../InterfaceShown.h"
 #include "../SharperEdge.h"
 #include "../StillShadows.h"
 #include <bit>
@@ -1581,7 +1582,7 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
 
     if (!hud_.passes) hud_.passes = std::make_unique<OpticalWindow::HudPasses>();
     auto& passes = *hud_.passes;
-    passes.hasMask = passes.hasBare = false;
+    passes.hasMask = passes.hasBare = passes.hasShown = false;
     passes.frameCount = passes.passCount = passes.composeCount = 0;
     const bool remembered = firstOfPair && OpticalD3d12Policy::HudHistoryValid(pair, hud_.pair, true, true);
     // What a pass reads and writes, before it goes into its place
@@ -1758,6 +1759,29 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
         c.programKey = composition.programKey;
         c.stampKind = composition.stampKind;
         c.splatLayout = composition.splatLayout;
+    }
+    if (InterfaceShown::gOn.load(std::memory_order_relaxed)) {
+        // Over all of them, for a screenshot. Without it the frame is as it would be
+        const auto* const shows = device_->InterfaceShownPipeline(variants.mode.packed);
+        use.bindingCount = 0;
+        if (shows && share(use, {20u, 21u, 64u, 192u}) &&
+            (hud_.byImage ? addPictures(use)
+                          : addImage(use, 3, byMade ? hud_.mades[before] : hud_.layers[before], byMade ? kMade : kLayer, false) &&
+                            addImage(use, 4, byMade ? hud_.mades[now] : hud_.layers[now], byMade ? kMade : kLayer, false)) &&
+            addImage(use, 13, hud_.byImage ? hud_.sways[0] : hud_.masks[now], hud_.byImage ? kLayer : kTwo, false) &&
+            addListsOf(byMade ? hud_.madeLists : hud_.lists, use, false) && FillFrom(passes.shown, *shows, use)) {
+            memcpy(passes.shown.push.data(), composition.push.data(), passes.shown.pushBytes);
+            passes.shown.push[31] = hud_.byImage ? 2u : byMade ? 3u : 1u;
+            passes.shown.x = DeltaHudGroups(w, 8u);
+            passes.shown.y = DeltaHudGroups(h, 8u);
+            passes.shown.z = 1u;
+            passes.shown.indirect = VK_NULL_HANDLE;
+            passes.shown.programKey = 0x494E545348303031ull; // INTSH001
+            passes.shown.stampKind = 0u;
+            passes.shown.splatLayout = xvk_columns::SplatLayout::Stock;
+            passes.hasShown = true;
+        }
+        use.bindingCount = 0;
     }
     // The network's passes, the layer's groups and the compositions' come from what the ones before wrote
     auto& between = passes.between.memory;
