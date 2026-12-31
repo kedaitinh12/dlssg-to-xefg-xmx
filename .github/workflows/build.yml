@@ -1950,22 +1950,47 @@ jobs:
           Run "Low latency next to XeLL" ($hold + ("-log", "the game's XeLL is on"))
           Run "Low latency by the mod" ($hold + ("-nosleep", "-log", "host_hold `"state`":`"on`""))
           Run "The same with Frame Warp" ($hold + ("-nosleep", "-set", "HostFrameWarp=1", "-log", "host_hold `"state`":`"on`"", "-log", "frame_warp `"state`":`"ready`""))
-          $env:XEFG_STEPS = "2,3"
-          Run "OptiScaler at 2x, the picture's steps" ($host_ + ("-frames", "5", "-count", "1", "-games", "40", "-log", "picture_steps `"multiplier`":2"))
-          Remove-Item env:XEFG_STEPS
           # The mod's passes for Intel's XMX network (src/xmx/XmxPasses.h), which WARP doesn't have: model 18 stands in for it
           $four = $host_ + ("-frames", "5", "-count", "3", "-games", "8", "-set", "NetworkPath=2")
           Run "The same with DP4A" ($four + ("-better", "6"))
-          # XeFG's own swap chain tells which frame of a pair it makes: those beside the middle one have their U-Net at half the size
-          $env:XEFG_NETWORK_PORT_BACKEND = "dot"
-          Run "The same with DP4A Performance, side frames at 1/2" ($host_ + ("-frames", "5", "-count", "3", "-games", "8", "-set", "NetworkPath=5", "-set", "UNetSideHalf=1", "-log", "`"frames`":`"side`"", "-better", "6"))
-          Remove-Item env:XEFG_NETWORK_PORT_BACKEND
           $env:XEFG_XMX_PASSES = "18"
           $env:XEFG_SPLAT_PAD = "on"
           $four += "-set", "HostXmxPasses=1", "-better", "6", "-log", "XeFG's flow nets run at 0.5"
           Run "By the passes for the XMX network" ($four + ("-set", "ShareFlows=1", "-save", "e2e\hosted.bin"))
           Run "The same with the motion anew for each frame" ($four + ("-set", "ShareFlows=0", "-against", "e2e\hosted.bin", "-atmost", "0", "0"))
           Remove-Item env:XEFG_XMX_PASSES, env:XEFG_SPLAT_PAD
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+      # Part 4 is at its time limit as it is, so what came later goes here
+      - name: Frames of XeFG's own swap chain, two more
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxell.dll" -OutFile e2e\libxell.dll
+          if ((Get-FileHash e2e\libxell.dll).Hash -ne "D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7") { throw "Unexpected hash of libxell.dll" }
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\host_route.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "xefg_host|host_pacing|HUD protection|XMX passes|rror" } | Select-Object -First 14
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 60
+          }
+          $host_ = "-log", "`"state`":`"active`""
+          $env:XEFG_STEPS = "2,3"
+          Run "OptiScaler at 2x, the picture's steps" ($host_ + ("-frames", "5", "-count", "1", "-games", "40", "-log", "picture_steps `"multiplier`":2"))
+          Remove-Item env:XEFG_STEPS
+          # XeFG's own swap chain tells which frame of a pair it makes: those beside the middle one have their U-Net at half the size
+          $env:XEFG_NETWORK_PORT_BACKEND = "dot"
+          Run "OptiScaler at 4x, DP4A Performance, side frames at 1/2" ($host_ + ("-frames", "5", "-count", "3", "-games", "8", "-set", "NetworkPath=5", "-set", "UNetSideHalf=1", "-log", "`"frames`":`"side`"", "-better", "6"))
+          Remove-Item env:XEFG_NETWORK_PORT_BACKEND
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # AMD's denoiser only runs on an RX 9000. Two dlls of the test's own stand in for AMD's: what they are given is looked at, and the picture has to
