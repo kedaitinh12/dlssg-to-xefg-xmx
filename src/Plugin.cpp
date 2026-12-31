@@ -25,6 +25,7 @@
 #include "HudPanels.h"
 #include "InterfaceShown.h"
 #include "SceneCut.h"
+#include "ThreadStacks.h"
 #include "HudlessMatch.h"
 #include "MvEdgeFixPolicy.h"
 #include "AmdFlipMeterReg.h"
@@ -997,7 +998,7 @@ namespace
 		"NetworkPath", "UNetScale", "UNetSideHalf", "DeepReuse", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
 		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "CleanTrails", "PacingSpinlockSleep",
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
-		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
+		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 	};
@@ -1101,6 +1102,7 @@ namespace
 		Plugin::options.logging = true;
 		Plugin::options.forceDred = false;
 		Plugin::options.crashMiniDump = false;
+		Plugin::options.freezeStacks = false;
 		Log::SetEnabled(true);
 		Log::SetCrashMiniDumpEnabled(false);
 		Plugin::options.hudAlphaComposite = false;
@@ -1208,6 +1210,7 @@ namespace
 		f("NvDlssdPreset", o.nvDlssdPreset);
 		f("Logging", o.logging);
 		f("CrashMiniDump", o.crashMiniDump);
+		f("FreezeStacks", o.freezeStacks);
 		f("ForceDRED", o.forceDred);
 		f("CurvedFrames", CurvedFrames::gOn);
 		f("StillShadows", StillShadows::gOn);
@@ -3557,6 +3560,16 @@ namespace
 					   "DX12 TDR/DRED, or in-flight hang (or set XEFG_CRASH_MINIDUMP=1).\n"
 					   "For fastfails/external hangs that skip app filters, use Windows WER LocalDumps.");
 
+			bool freezeStacks = Plugin::options.freezeStacks;
+			if (api->Checkbox("Log every thread when the game freezes", &freezeStacks))
+			{
+				Plugin::options.freezeStacks = freezeStacks;
+				api->SetBool(self, "FreezeStacks", freezeStacks);
+				NotifySettingChanged(NoticeKind::LiveSaved, "Log every thread when the game freezes");
+			}
+			HelpMarker("Off by default. For a game that stops and doesn't go on: the log then says where each of its threads is, in the game, a driver,\n"
+					   "OptiScaler or this mod. Each thread is held for a moment for that. Leave it off in games with anti-cheat.");
+
 			{
 				const auto mSt = xefg_measure::GetUiStatus();
 				if (mSt.running)
@@ -4722,6 +4735,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.crashMiniDump = Log::CrashMiniDumpRequestedByEnvironment() ||
 		getBoolSetting("CrashMiniDump", false);
 	Log::SetCrashMiniDumpEnabled(Plugin::options.crashMiniDump);
+	Plugin::options.freezeStacks = getBoolSetting("FreezeStacks", false);
+	ThreadStacks::WatchStalls();
 	Plugin::options.forceDred = getBoolSetting("ForceDRED", Plugin::options.forceDred);
 	// Apply option-modifying XEFG_* env overrides after reading OptiScaler.ini (priority: env > ini > Auto).
 	Plugin::ApplyEnvOverrides();

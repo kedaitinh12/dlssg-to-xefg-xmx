@@ -768,6 +768,19 @@ jobs:
           Push-Location obj\tailjump_test
           try { .\host_tailjump_test.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } finally { Pop-Location }
 
+      # What the log gets of a frozen game, in 64 and 32 bits: the standalone has it in both
+      - name: The threads of a frozen game
+        shell: pwsh
+        run: |
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          foreach ($bits in "64", "32") {
+            New-Item -ItemType Directory -Path obj\stacks_test\$bits -Force | Out-Null
+            cmd /c "call `"$vsPath\VC\Auxiliary\Build\vcvars$bits.bat`" >nul && cl /nologo /O2 /EHsc /std:c++20 /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE tests\windows\thread_stacks_test.cpp /Fe:obj\stacks_test\$bits\thread_stacks_test.exe /Fo:obj\stacks_test\$bits\ user32.lib"
+            if ($LASTEXITCODE -ne 0) { throw "The $bits-bit test doesn't build" }
+            & "obj\stacks_test\$bits\thread_stacks_test.exe"
+            if ($LASTEXITCODE -ne 0) { throw "The $bits-bit test failed" }
+          }
+
       # The checks of the DXIL run beside this job, on files made by the same DXC from the same HLSL
       - name: All of Delta-FG's shaders are in the package
         shell: pwsh

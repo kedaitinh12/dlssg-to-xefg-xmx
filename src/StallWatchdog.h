@@ -208,6 +208,7 @@ namespace StallWatchdog
 #if defined(_WIN32) || defined(XEFG_LINUX_SYNTAX_CHECK)
 	using LogFn = void (*)(const std::string& jsonFields) noexcept;
 	using StallNotifyFn = void (*)() noexcept;
+	using StacksFn = bool (*)(const char* stage) noexcept;
 	using RouteFn = const char* (*)() noexcept;
 	using WrappedFn = std::string (*)();
 
@@ -249,6 +250,7 @@ namespace StallWatchdog
 			WrappedFn wrappedFn = nullptr;
 			std::atomic<StallNotifyFn> stallNotifyFn{ nullptr };
 			std::atomic<StallNotifyFn> pollFn{ nullptr };
+			std::atomic<StacksFn> stacksFn{ nullptr };
 
 			std::mutex threadMutex;
 			std::condition_variable cv;
@@ -333,6 +335,7 @@ namespace StallWatchdog
 		{
 			Runtime& s = State();
 			std::vector<PendingWaitInfo> pendingWaits;
+			const char* standing = nullptr; // the stall that is in the log, and what the threads do in it isn't yet
 			for (;;)
 			{
 				{
@@ -345,6 +348,11 @@ namespace StallWatchdog
 				const Stage activeStageNow = static_cast<Stage>(s.activeStage.load(std::memory_order_acquire));
 				if (!s.contextActive.load(std::memory_order_acquire) && activeStageNow != Stage::QueueProbeInstall)
 					continue;
+
+				if (standing && !s.loggedThisStall.load(std::memory_order_acquire))
+					standing = nullptr; // it goes on
+				if (const auto stacksFn = s.stacksFn.load(std::memory_order_acquire); standing && stacksFn && stacksFn(standing))
+					standing = nullptr;
 
 				const uint64_t nowMs = SteadyNowMs();
 				bool modFenceDone = true;
@@ -375,6 +383,7 @@ namespace StallWatchdog
 
 				if (s.loggedThisStall.exchange(true, std::memory_order_acq_rel))
 					continue;
+				standing = dec.stage;
 
 				LogFn logFn = nullptr;
 				RouteFn routeFn = nullptr;
@@ -412,6 +421,12 @@ namespace StallWatchdog
 	inline void SetPollCallback(StallNotifyFn fn) noexcept
 	{
 		detail::State().pollFn.store(fn, std::memory_order_release);
+	}
+
+	// Called at every look during a stall that is in the log, until it says that it needn't be any more: what the threads do (ThreadStacks.h)
+	inline void SetStacksCallback(StacksFn fn) noexcept
+	{
+		detail::State().stacksFn.store(fn, std::memory_order_release);
 	}
 
 	inline void OnContextReady(LogFn logFn, RouteFn routeFn, WrappedFn wrappedFn) noexcept
