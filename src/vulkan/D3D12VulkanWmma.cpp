@@ -3086,7 +3086,8 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	std::string matchedDeviceName;
 	for (VkPhysicalDevice pd : physList)
 	{
-		VkPhysicalDeviceIDProperties idProps{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES };
+		VkPhysicalDeviceDriverProperties driverProps{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+		VkPhysicalDeviceIDProperties idProps{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES, &driverProps };
 		VkPhysicalDeviceProperties2 props2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &idProps };
 		getProps2(pd, &props2);
 
@@ -3097,7 +3098,7 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 			std::memcmp(idProps.deviceLUID, &d3dLuid, sizeof(LUID)) == 0)
 		{
 			matchedPhys = pd;
-			matchedVendor = props2.properties.vendorID;
+			matchedVendor = VulkanPolicy::DriverVendor(static_cast<uint32_t>(driverProps.driverID), props2.properties.vendorID);
 			matchedDeviceId = props2.properties.deviceID;
 			matchedDeviceName = props2.properties.deviceName;
 			break;

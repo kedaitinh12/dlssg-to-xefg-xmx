@@ -1315,6 +1315,7 @@ namespace
 			};
 			VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driverProps };
 			properties2(physical, &properties);
+			properties.properties.vendorID = VulkanPolicy::DriverVendor(static_cast<uint32_t>(driverProps.driverID), properties.properties.vendorID);
 
 			edit->record.vendor = properties.properties.vendorID;
 			edit->record.driverId = static_cast<uint32_t>(driverProps.driverID);

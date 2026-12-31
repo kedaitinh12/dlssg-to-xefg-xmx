@@ -168,6 +168,21 @@ def check_static_parity() -> int:
             assert c["WAVES"] % c["KSPLIT"] == 0 and (224 if c["layer_name"] == "In224" else 64) % c["OC"] == 0, c
         checks += 1
 
+    # The kernels for AMD's own driver: the whole network at each size, for subgroups of 32, in groups that go through whole subgroups
+    llpc_jobs, llpc_sizes = builder.llpc_variants()
+    assert len({j["name"] for j in llpc_jobs}) == len(llpc_jobs) == 17 and all("-DLLPC=1" in j["defines"] for j in llpc_jobs)
+    assert [s["size"] for s in llpc_sizes] == ["Small", "Medium", "Large"]
+    for size in llpc_sizes:
+        assert {c["layer_name"] for c in size["conv"]} == set(builder.DOT_LAYERS) and [u["layer"] for u in size["unet"]] == list(range(12))
+        for c in size["conv"]:
+            assert c["LANES"] == 32 and c["WAVES"] % c["KSPLIT"] == 0 and builder.DOT_LAYERS[c["layer_name"]][1] % c["OC"] == 0, c
+        for u in size["unet"]:
+            assert u["LANES"] == 32 and builder.UNET_LAYERS[u["layer"]][1] % u["OC"] == 0, u
+        checks += 1
+    # Where the size's kernel is the one that the test at the start runs, it makes 16 output channels in a group (In64SmallTest::kDispatchY)
+    assert next(c for c in llpc_sizes[1]["conv"] if c["layer_name"] == "In64")["OC"] == 16
+    checks += 1
+
     # The upsample in 16-bit lanes takes the place of PortUNetUp.comp: the same constants, buffers and groups
     ups = [(src_dir / fn).read_text(encoding="utf-8") for fn in ("PortUNetUp.comp", "PortUNetUp16.comp")]
     for line in ("layout(local_size_x = 64) in;", "layout(push_constant) uniform Constants { uint W, H, WP, HB, lowWP, lowHB, skipWP, skipHB; };",
@@ -257,6 +272,18 @@ def check_built_output(out_dir: Path) -> int:
     aco_jobs, aco_sizes = builder.aco_variants()
     assert ft["sizes"] == aco_sizes, "fast_table sizes mismatch"
     assert ft["up"] == builder.ACO_UP, "fast_table's upsample"
+    llpc_jobs, llpc_sizes = builder.llpc_variants()
+    assert m["llpc_table"] == {"lanes": 32, "sizes": llpc_sizes}, "llpc_table mismatch"
+    for job in llpc_jobs:
+        # Every dot product adds to its sum by itself (OpSDotAccSat), and there are as many as the loops would have made: they're unrolled
+        data = (out_dir / f"{job['name']}.spv").read_bytes()
+        words, i, dots, sums = struct.unpack(f"<{len(data) // 4}I", data), 5, 0, 0
+        while i < len(words):
+            dots += words[i] & 0xFFFF == 4450
+            sums += words[i] & 0xFFFF == 4453
+            i += words[i] >> 16
+        assert dots == 0 and sums >= 64, f"{job['name']}: {dots} dot products without their sum, {sums} with it"
+        checks += 1
     products = (*builder.ACO_PRODUCTS, builder.ACO_PRODUCT_ROWS)
     rows = [*ft["products"]["layers"], ft["products"]["rows"]]
     assert len(rows) == len(products), "fast_table's layers with fewer products"
@@ -268,7 +295,7 @@ def check_built_output(out_dir: Path) -> int:
         marks = [w for w in words if builder.PRODUCT_MARK <= w < builder.PRODUCT_MARK + shape["products"]]
         assert len(marks) == len(set(marks)) == shape["products"] and words.count(builder.PRODUCT_ZERO) == 1, name
         checks += 1
-    expected_variants = {j["name"] for j in spec["conv_jobs"] + spec["unet_jobs"] + aco_jobs} | set(expected_fast_conv) | set(expected_fast_unet) | {p[0] for p in products}
+    expected_variants = {j["name"] for j in spec["conv_jobs"] + spec["unet_jobs"] + aco_jobs + llpc_jobs} | set(expected_fast_conv) | set(expected_fast_unet) | {p[0] for p in products}
     assert set(m["variants"].keys()) == expected_variants, (
         f"Variant set mismatch: missing={expected_variants - set(m['variants'])}, "
         f"extra={set(m['variants']) - expected_variants}"

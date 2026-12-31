@@ -469,6 +469,7 @@ void ProgramSet::LoadDp4aManifest()
         dotSpvShaToLanes_ = std::move(shaToLanes);
         dotTables_ = std::move(manifest.tables);
         fastDotTables_ = std::move(manifest.fastTables);
+        llpcDotTables_ = std::move(manifest.llpcTables);
         dp4aDir_ = dir;
         dp4aPayloadReady_ = true;
         dp4aPayloadReason_ = "ok";
@@ -481,8 +482,17 @@ void ProgramSet::LoadDp4aManifest()
         dotSpvShaToLanes_.clear();
         dotTables_ = {};
         fastDotTables_ = {};
+        llpcDotTables_ = {};
         Log("dp4a_payload \"state\":\"disabled\",\"reason\":\"exception\"");
     }
+}
+
+bool ProgramSet::TakeLlpcDotTables()
+{
+    if (!llpcDotTables_.valid) return false;
+    dotTables_ = llpcDotTables_;
+    fastDotTables_ = {};
+    return true;
 }
 
 bool ProgramSet::InstallDeltaWarpFromDisk(

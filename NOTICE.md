@@ -136,7 +136,11 @@ The Vulkan DP4A Performance shader sources in `src/MfgPort/Dp4aShaders/src/` (`P
 `PortUNetConvDot.comp`, `PortUNetUp.comp`, `PortCoarse.hlsl`, `PortRefine.hlsl`, and `PortUNetUp.hlsl`) are
 copied verbatim from upstream [dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg) (GNU General Public
 License v3, archive `dlssg-to-xefg-master (12).zip`, SHA-256
-`542e344197cfde79341b2ec11766135297eff698ece52352221cbecbeed92724`).
+`542e344197cfde79341b2ec11766135297eff698ece52352221cbecbeed92724`). `PortConvDot.comp` is the one of commit `5ce0216`, and
+`PortUNetConvDot.comp` has that commit's changes: the kernels for AMD's own Vulkan driver (`LLPC`), whose shapes and passes of spirv-opt
+(`LLPC_CONVS`, `LLPC_UNET` and `LLPC_PASSES` in `tools/BuildXeFgDp4aVulkan.py`) are from its `build.py`.
+That AMD's own Vulkan driver unrolls no loop in Red Dead Redemption 2 on RDNA 4, for which the matrix kernels are there with their small loops written out
+(`unroll` in `tools/GenerateXeFgCoopMat.py`), was found by the author of OpenSR (0.1.6, `vk_twin.cpp`, GPL-3.0). How it's dealt with here is this mod's.
 
 ### Lowered inputs and video memory (dlssg-to-xefg, Build 30)
 - `xefg_splat_policy::JitterInCells` in `src/MfgPort/SplatPaddedPolicy.h` (the camera's jitter goes with the size of the depth) and
@@ -242,7 +246,9 @@ Fork arithmetic modifications in W1c (only two locations):
   **Valarck82/Delta-FG** (v21, `src/aco/Trial.h`, GPL-3.0). The code is this mod's.
 - `src/DriverOptimize.h` (NVIDIA's driver is asked to finish the optimization of the generator's shaders) is written after `DriverOptimizes` in
   `src/FrameGenerator.cpp` of **Valarck's dlssg-to-xefg** (build 98, v18.1, GPL-3.0). That it stays asked for while a rewritten warp runs, until no frames are
-  generated, is as in its v22.
+  generated, is as in its v22, and that it is asked for by default, but only for that, as in its v24.1.
+- That the card is taken for the one that its Vulkan driver is of, whatever it says it is (`DriverVendor` in `src/vulkan/VulkanPolicy.h`), is after `RealVendor::VulkanVendor` of
+  its v25 (GPL-3.0).
 - The form of Sharper motion's compositions for AMD's Windows driver (`STRAIGHT` in `third_party/delta_fg/build80/DeltaSharpQuads.comp`, the
   `DeltaSharp*Straight.spv`) is after `SharpBlend.hlsl` of **FakeMichau** (dlssg-to-xefg, GPL-3.0). That his pass is clean where the usual one leaves columns
   of black pixels is from **Valarck's dlssg-to-xefg** (build 117, v22, GPL-3.0), which goes back to his pass there.
@@ -280,7 +286,8 @@ Fork arithmetic modifications in W1c (only two locations):
   `DeltaHudBare.comp` are of its v23 (commits `b10bec5`, `5306bf9` and `d8fbbb5`, GPL-3.0). That those lines are known pixel by pixel is of its v24
   (commit `7a4ac1f`, GPL-3.0), and what tells them from see-through sights, soft rims and marks whose color a mod changes of that one's second beta
   (commit `6bb4edb`, GPL-3.0), but for how soon XeFG's color is taken next to them, which is this mod's. When all tiles are looked at for them, what counts as looked
-  at, and the smaller list for the pictures that are made here are of the commit `a98f93a` after that (GPL-3.0). `DeltaHudDrawn.hlsl` and the same parts of the other files in HLSL are ports of them.
+  at, and the smaller list for the pictures that are made here are of the commit `a98f93a` after that (GPL-3.0). That a scope's pixels are known one pair before is of
+  its v25 (build 127, GPL-3.0). `DeltaHudDrawn.hlsl` and the same parts of the other files in HLSL are ports of them.
 - That colors are learnt for a picture that is in use, too, where more differs than an interface makes (`Rough` in `HudBareWatch` and `HudColorsLink`), and that the log of
   the session before is kept (`log_dir::StartLog` in `src/LogDirPolicy.h`) are of the same v24.
 - That Sharper motion stays off with AMD's Windows driver in Vulkan games (`SharperMotionIsRight` in `src/vulkan/VulkanPolicy.h`) goes by what its v22 found.

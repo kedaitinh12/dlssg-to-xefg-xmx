@@ -4502,7 +4502,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	}
 	Plugin::options.wmmaQueueMode.store(std::clamp(getIntSetting("D3D12VulkanWmmaQueue", 0), 0, 2), std::memory_order_relaxed);
 	initialWmmaQueueMode = Plugin::options.wmmaQueueMode.load(std::memory_order_relaxed);
-	Plugin::options.driverOptimizes = getBoolSetting("DriverOptimizes", false);
+	Plugin::options.driverOptimizes = getBoolSetting("DriverOptimizes", true);
 	Plugin::options.wmmaGpuBench = getBoolSetting("WmmaGpuBench", false);
 	initialWmmaGpuBench = Plugin::options.wmmaGpuBench.load(std::memory_order_relaxed);
 	Plugin::options.coopLayerBench = getBoolSetting("CoopLayerBench", false);

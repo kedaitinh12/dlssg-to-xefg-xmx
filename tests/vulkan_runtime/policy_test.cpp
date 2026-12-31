@@ -671,6 +671,18 @@ int main()
 		CHECK(IsAmdRdna4Device(0x1002, 0x7550, "AMD Radeon RX 9070 XT"));
 		CHECK(!IsAmdRdna4Device(0x1002, 0x744C, "AMD Radeon RX 7900 XTX"));
 		CHECK(!IsAmdRdna4Device(0x10DE, 0x7550, "NVIDIA GeForce RTX 5060"));
+		// Where AMD's driver unrolls no loop: one game, on RDNA 4, and only that driver
+		CHECK(VulkanPolicy::DriverKeepsLoops(1u, true, L"D:\\Games\\RDR2.exe") && VulkanPolicy::DriverKeepsLoops(2u, true, L"rdr2.EXE"));
+		CHECK(!VulkanPolicy::DriverKeepsLoops(3u, true, L"RDR2.exe") && !VulkanPolicy::DriverKeepsLoops(1u, false, L"RDR2.exe"));
+		CHECK(!VulkanPolicy::DriverKeepsLoops(1u, true, L"D:\\RDR2.exe\\Game.exe") && !VulkanPolicy::DriverKeepsLoops(1u, true, L"PlayRDR2.exe"));
+		CHECK(!VulkanPolicy::DriverKeepsLoops(1u, true, L"") && !VulkanPolicy::DriverKeepsLoops(1u, true, L"RDR2.exe", L"0") && VulkanPolicy::DriverKeepsLoops(3u, false, L"", L"1"));
+		// A card is its driver's, whatever a layer says it is. Of a driver that says nothing about that, it's what it says
+		for (const uint32_t driver : { 1u, 2u, 3u })
+			CHECK(VulkanPolicy::DriverVendor(driver, 0x10DEu) == 0x1002u && VulkanPolicy::DriverVendor(driver, 0x1002u) == 0x1002u);
+		for (const uint32_t driver : { 5u, 6u })
+			CHECK(VulkanPolicy::DriverVendor(driver, 0x10DEu) == 0x8086u);
+		for (const uint32_t driver : { 0u, 4u, 13u, 23u }) // none, NVIDIA's, lavapipe and NVK
+			CHECK(VulkanPolicy::DriverVendor(driver, 0x10DEu) == 0x10DEu && VulkanPolicy::DriverVendor(driver, 0x10005u) == 0x10005u);
 
 		const char* coopCodes[] = { "environment_off", "no_port", "already_attempted", "no_extensions", "device_inputs",
 			"instance_functions", "device_functions", "no_int8_tile", "layout_create", "shader_dir_missing", "exception",
@@ -11897,6 +11909,54 @@ int main()
 		Dp4aManifest mBadFast{};
 		CHECK(ParseDp4aManifestJson(makeJson(fastVars, badSec), mBadFast, err));
 		CHECK(mBadFast.tables.valid && !mBadFast.fastTables.valid);
+
+		// The kernels for AMD's own driver: the whole network at every size or nothing
+		{ auto g = base; g.llpcKernels = true; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "amd_driver_has_its_own"); }
+		const auto withLlpc = [&](int layers, const char* variant = "AcoDeep", int lanes = 32) {
+			std::string s = ",\"llpc_table\":{\"lanes\":32,\"sizes\":[";
+			for (int size = 0; size < 3; ++size)
+			{
+				s += std::string(size ? "," : "") + "{\"conv\":[";
+				for (const char* layer : { "Stride2In112", "In224", "Stride2In32", "In64" })
+					s += std::string(s.back() == '[' ? "" : ",") + "{\"variant\":\"AcoCoarse\",\"layer_name\":\"" + layer +
+						"\",\"OC\":16,\"PX\":1,\"LANES\":" + std::to_string(lanes) + ",\"WAVES\":" + std::to_string(size + 2) + ",\"KSPLIT\":1}";
+				s += "],\"unet\":[";
+				for (int layer = 0; layer < layers; ++layer)
+					s += std::string(layer ? "," : "") + "{\"variant\":\"" + variant + "\",\"layer\":" + std::to_string(layer) +
+						",\"OC\":16,\"PX\":2,\"LANES\":32,\"WAVES\":4,\"OSPLIT\":1,\"BSPLIT\":1,\"TW\":0,\"patch\":true,\"fused\":false}";
+				s += "]}";
+			}
+			return s + "]}";
+		};
+		Dp4aManifest mLlpc{};
+		CHECK(ParseDp4aManifestJson(makeJson(acoVars, fastSec + withLlpc(12)), mLlpc, err));
+		CHECK(mLlpc.tables.valid && mLlpc.fastTables.valid && mLlpc.llpcTables.valid && !mFast.llpcTables.valid);
+		for (size_t s = 0u; s < 3u; ++s)
+		{
+			CHECK(mLlpc.llpcTables.conv[0][3][s].variant == "AcoCoarse" && mLlpc.llpcTables.conv[0][3][s].WAVES == s + 2u && mLlpc.llpcTables.unet[0][s][11].variant == "AcoDeep");
+			CHECK(mLlpc.tables.conv[0][3][s].variant == "BaseV" && mLlpc.tables.unet[0][s][11].variant == "BaseV");
+		}
+		for (const std::string& section : { withLlpc(11), withLlpc(12, "AcoNone"), withLlpc(12, "AcoDeep", 64), std::string(",\"llpc_table\":3") })
+		{
+			Dp4aManifest bad{};
+			CHECK(ParseDp4aManifestJson(makeJson(acoVars, section), bad, err));
+			CHECK(bad.tables.valid && !bad.llpcTables.valid);
+		}
+		CHECK(UsesLlpcKernels(1u, 32u, 64u, std::nullopt) && UsesLlpcKernels(2u, 32u, 64u, std::nullopt)); // VK_DRIVER_ID_AMD_PROPRIETARY, _AMD_OPEN_SOURCE
+		CHECK(!UsesLlpcKernels(3u, 32u, 64u, std::nullopt) && !UsesLlpcKernels(4u, 32u, 64u, std::nullopt) && !UsesLlpcKernels(0u, 32u, 64u, std::nullopt)); // _MESA_RADV, _NVIDIA_PROPRIETARY
+		CHECK(!UsesLlpcKernels(1u, 32u, 64u, "0") && UsesLlpcKernels(3u, 32u, 64u, "1") && UsesLlpcKernels(1u, 32u, 64u, "on"));
+		CHECK(!UsesLlpcKernels(1u, 64u, 64u, std::nullopt) && !UsesLlpcKernels(1u, 64u, 64u, "1") && UsesLlpcKernels(5u, 8u, 32u, "1")); // cards before RDNA have waves of 64 only
+		VulkanDotSupportInput amd{};
+		amd.hasDevice = amd.dot4x8SignedAccelerated = amd.subgroupSizeControl = amd.computeFullSubgroups = amd.requiredSubgroupComputeStage = amd.payloadReady = true;
+		amd.minSubgroupSize = 32u;
+		amd.maxSubgroupSize = 64u;
+		amd.vendorId = xefg_dp4a_perf::kVendorAmd;
+		amd.amdArch = VulkanPolicy::AmdArch::Rdna4;
+		CHECK(ResolveVulkanDotSupport(amd).waveSize == 64u);
+		amd.llpcKernels = true;
+		CHECK(ResolveVulkanDotSupport(amd).waveSize == 32u);
+		amd.waveEnv = "64";
+		CHECK(ResolveVulkanDotSupport(amd).waveSize == 32u);
 	}
 
 
