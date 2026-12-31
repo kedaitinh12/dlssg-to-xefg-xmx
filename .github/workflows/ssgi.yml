@@ -20,10 +20,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        way: [as it is, kept, newer layer]
-        turn: [1, 2]
+        way: [Windows' own layer, newer layer]
+        turn: [1, 2, 3, 4]
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - name: A newer WARP
@@ -60,17 +60,17 @@ jobs:
       - name: Many times
         shell: pwsh
         run: |
-          if ("${{ matrix.way }}" -eq "kept") { $env:KEEP = "1" }
+          $env:KEEP = "1"
           Write-Host "on: $((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)"
           $bad = 0; $all = 0
-          foreach ($round in 1..5) {
+          foreach ($round in 1..10) {
             $clock = [Diagnostics.Stopwatch]::StartNew()
             $these = 1..4 | ForEach-Object { Start-Process -PassThru -NoNewWindow t\route.exe -RedirectStandardOutput "t\out_$($round)_$_.txt" -WorkingDirectory (Get-Location) }
             $these | ForEach-Object { $_.WaitForExit() }
             foreach ($n in 1..4) {
               $all++
               $text = Get-Content "t\out_$($round)_$n.txt"
-              if (-not ($text -match "^== 0 failed")) { $bad++; Write-Host "---- $round.$n"; $text | Where-Object { $_ -match "TRIAL|FAILED|failed|0x8" } | Select-Object -First 90 | ForEach-Object { Write-Host $_ } }
+              if (-not ($text -match "^== 0 failed")) { $bad++; Write-Host "---- $round.$n"; $text | Where-Object { $_ -match "TRIAL|FAILED|failed|0x8" } | Select-Object -First 30 | ForEach-Object { Write-Host $_ } }
             }
             Write-Host "round ${round}: $([int]$clock.Elapsed.TotalSeconds) s, $bad of $all bad"
           }
