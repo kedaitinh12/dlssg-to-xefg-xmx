@@ -1,0 +1,35 @@
+# Never merged
+name: Trial ACO compose WARP
+on: { push: { branches: ["trial/duet-aco-compose-warp"] } }
+permissions: { contents: read }
+concurrency: { group: trial-aco-warp, cancel-in-progress: true }
+jobs:
+  compose:
+    name: With the composition (WARP)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: The test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item obj\aco -ItemType Directory -Force | Out-Null
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "call `"$vcvars`" >nul && cl /nologo /O2 /EHsc /std:c++20 /W4 /utf-8 /D UNICODE /D _UNICODE /I src tests\aco\aco_compose_test.cpp /Foobj\aco\ /Fe:obj\aco\aco_compose_test.exe /link dxgi.lib d3dcompiler.lib"
+          if ($LASTEXITCODE -ne 0) { throw "tests/aco/aco_compose_test.cpp doesn't compile" }
+
+      # One at a time: the second one is about how long passes take
+      - name: When step 11 is left out, and that it's recorded late where another composition comes
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($group in "answers", "times") {
+            Write-Host "== $group"
+            $text = & obj\aco\aco_compose_test.exe tests\aco\compose_stand_in.hlsl $group
+            $text | Write-Host
+            if ($LASTEXITCODE -ne 0 -or -not ($text -contains "PASS all of it")) { $failed = $true }
+          }
+          if ($failed) { throw "The last step with the composition does something else" }
