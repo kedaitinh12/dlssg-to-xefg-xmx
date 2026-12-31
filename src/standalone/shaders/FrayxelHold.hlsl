@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A frame's interface (FrayxelStill.hlsl) as the two pictures have it, where it is. And beside it nothing of it: where one of the two pictures has the
-// interface over what goes there, the other one has it.
+// interface over what goes there, the other one has it, and where both do, what the two have at the place itself.
 #include "FrayxelOwn.hlsli"
 Texture2D<uint> Where : register(t2);
 Texture2D<uint> Still : register(t4);
@@ -36,6 +36,11 @@ void main(uint2 p : SV_DispatchThreadID)
     if (dot(way, way) < 1.0)
         return;
     const bool overA = Touches(a), overB = Touches(b);
-    if (overA != overB && Inside(overA ? b : a))
-        Frame[p] = float4(overA ? At(Newer, b) : At(Older, a), 1.0);
+    if (overA && overB) // neither has it. What the two have here isn't quite it, but no letter
+        Frame[p] = float4(older * share.y + newer * share.x, 1.0);
+    else if (overA != overB)
+    {
+        const float2 to = overA ? b : a;
+        Frame[p] = float4(!Inside(to) ? older * share.y + newer * share.x : overA ? At(Newer, b) : At(Older, a), 1.0);
+    }
 }
