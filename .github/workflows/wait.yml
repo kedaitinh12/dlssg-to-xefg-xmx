@@ -43,14 +43,17 @@ jobs:
           Copy-Item bin\Release\XeMFG-Standalone64.asi, bin\Release\XeMFG-Standalone32.asi, bin\Release\XeMFG-Host.exe, src\standalone\XeMFG-Standalone.ini $bin
           (Get-Content $bin\XeMFG-Standalone.ini) -replace '^LimitToDisplay=1', 'LimitToDisplay=0' | Set-Content $bin\XeMFG-Standalone.ini
           # WARP draws on the processor, so other work for it stands in for a game that fills the graphics card
-          foreach ($run in "alone", "beside other work", "beside other work", "alone") {
+          foreach ($run in "alone", "beside other work") {
             Remove-Item $bin\XeMFG-Standalone.starting -ErrorAction SilentlyContinue
             $others = @()
             if ($run -ne "alone") { $others = 1..2 | ForEach-Object { Start-Process pwsh -ArgumentList '-NoProfile', '-Command', 'while ($true) { [math]::Sqrt(2) | Out-Null }' -PassThru -WindowStyle Hidden } }
             Write-Host "=== $run"
-            & "$bin\standalone_test64.exe" d3d11look 45 | Select-String "turned to where|the mouse in a picture|display shows" | ForEach-Object { Write-Host "  $_" }
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $out = & "$bin\standalone_test64.exe" d3d11look 90
+            Write-Host "  exit code $LASTEXITCODE after $([int]$clock.Elapsed.TotalSeconds) s"
+            $out | Select-String "turned to where|mouse in a picture|display shows|pictures|frames" | Select-Object -First 8 | ForEach-Object { Write-Host "  $_" }
             $others | Stop-Process -Force -ErrorAction SilentlyContinue
             $said = Get-ChildItem $bin -Filter *.log | Select-String "turns a frame"
-            if ($said) { $said | ForEach-Object { Write-Host "  $($_.Line)" } } else { Write-Host "  no measurement in the log" }
+            if ($said) { $said | ForEach-Object { Write-Host "  $($_.Line)" } } else { Write-Host "  no measurement in the log"; Get-ChildItem $bin -Filter *.log | ForEach-Object { Write-Host "  --- $($_.Name)"; Get-Content $_.FullName | Select-Object -Last 14 | ForEach-Object { Write-Host "  $_" } } }
           }
           exit 0
