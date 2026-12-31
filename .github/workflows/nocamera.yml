@@ -23,7 +23,7 @@ jobs:
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
           New-Item -ItemType Directory -Force e2e | Out-Null
-          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\ tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib"
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\ tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\ tests\end_to_end\host_route.cpp /Fe:e2e\host_route.exe d3d12.lib dxgi.lib user32.lib"
           if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
       - name: WARP and XeFG
         shell: pwsh
@@ -42,18 +42,21 @@ jobs:
       - name: Look
         shell: pwsh
         run: |
+          $ProgressPreference = "SilentlyContinue"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxell.dll" -OutFile e2e\libxell.dll
+          if ((Get-FileHash e2e\libxell.dll).Hash -ne "D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7") { throw "Unexpected hash of libxell.dll" }
           function Run([string]$name, [string[]]$arguments) {
             Write-Host "=== $name"
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
             $clock = [Diagnostics.Stopwatch]::StartNew()
-            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll @arguments
+            & e2e\host_route.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
             Write-Host "$([int]$clock.Elapsed.TotalSeconds) s, exit code $LASTEXITCODE"
           }
-          Run "camera" @("-save", "e2e\all.bin")
-          Run "none at all" @("-nocamera", "1", "-against", "e2e\all.bin")
-          Run "none in every third" @("-nocamera", "2", "-against", "e2e\all.bin")
-          Run "none in every second" @("-nocamera", "3", "-against", "e2e\all.bin")
-          Run "another camera" @("-wrongcamera", "-against", "e2e\all.bin")
-          Run "4x" @("-frames", "3", "-save", "e2e\four.bin")
-          Run "4x, none in every third" @("-frames", "3", "-nocamera", "2", "-against", "e2e\four.bin")
+          $h = "-frames", "1", "-games", "24"
+          Run "as it is" ($h + ("-save", "e2e\host.bin"))
+          Run "no lens at all" ($h + ("-nolens", "1", "-against", "e2e\host.bin"))
+          Run "none in every third" ($h + ("-nolens", "3", "-against", "e2e\host.bin"))
+          Run "none in every second" ($h + ("-nolens", "2", "-against", "e2e\host.bin"))
+          Run "neither lens nor view in every third" ($h + ("-nolens", "-1", "-against", "e2e\host.bin"))
+          Run "as it is, again" ($h + ("-against", "e2e\host.bin"))
           exit 0

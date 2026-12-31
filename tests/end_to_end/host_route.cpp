@@ -247,6 +247,7 @@ int main(int argc, char** argv)
 	bool integers = false, listen = false, sleeps = true;
 	double atMostLevels = -1.0, atMostPercent = 0.0, better = -1.0;
 	gPlugin.settings = { { "overlap", "0" }, { "xefghostmode", "2" }, { "hudtiermodeversion", "2" }, { "vulkanhooks", "false" } };
+	int noLens = 0;
 	for (int i = 1; i < argc; ++i)
 	{
 		const std::string a = argv[i];
@@ -270,6 +271,7 @@ int main(int argc, char** argv)
 		else if (a == "-log") inTheLog.push_back(next());
 		else if (a == "-debug") listen = true;
 		else if (a == "-nosleep") sleeps = false;
+		else if (a == "-nolens") noLens = std::atoi(next());
 		else if (a[0] == '-') { std::printf("FAIL: %s?\n", a.c_str()); return 2; }
 		else dll = a;
 	}
@@ -450,6 +452,10 @@ int main(int argc, char** argv)
 		f.projection[5] = tall;
 		f.projection[11] = 1.0f;
 		f.projection[14] = 0.1f; // inverted, without an end
+		if (noLens == 1 || (noLens > 1 && k % static_cast<uint32_t>(noLens) == static_cast<uint32_t>(noLens) - 1u)) // trial: 1 all, n: every n-th
+			for (float& v : f.projection) v = 0.0f;
+		if (noLens < 0) // the view as well, in every third
+			for (int i = 0; k % 3u == 2u && i < 16; ++i) f.projection[i] = f.view[i] = 0.0f;
 		f.motionScale[0] = f.motionScale[1] = 1.0f;
 		f.reset = k == 0u;
 		f.ms = 33.3f;
