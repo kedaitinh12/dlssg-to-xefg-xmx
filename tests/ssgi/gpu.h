@@ -17,6 +17,13 @@
 
 using Microsoft::WRL::ComPtr;
 
+#ifdef AGILITY
+extern "C" __declspec(dllexport) extern const UINT D3D12SDKVersion = AGILITY;
+extern "C" __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\";
+#endif
+// Trial: with KEEP nothing is let go of
+inline const bool gKeep = std::getenv("KEEP") != nullptr;
+inline std::vector<ComPtr<ID3D12Resource>> gAll;
 inline int gFailed = 0;
 #define OK(x) do { const HRESULT hr_ = (x); if (FAILED(hr_)) { std::printf("%s: 0x%08lx\n", #x, static_cast<unsigned long>(hr_)); std::fflush(stdout); std::_Exit(2); } } while (0)
 inline void Check(const char* what, bool passed, const std::string& detail)
@@ -35,6 +42,8 @@ struct Gpu
 	ComPtr<ID3D12InfoQueue> says;
 	HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 	UINT64 value = 0;
+	unsigned runs = 0;
+	size_t seen = 0;
 	void Start(bool debug)
 	{
 		ComPtr<ID3D12Debug1> layer;
@@ -68,6 +77,21 @@ struct Gpu
 		WaitForSingleObject(event, INFINITE);
 		QueryPerformanceCounter(&b);
 		OK(device->GetDeviceRemovedReason());
+		++runs;
+		if (const size_t now = Errors(false); now != seen)
+		{
+			std::printf("TRIAL run %u: %zu errors, before it %zu\n", runs, now, seen);
+			for (size_t i = seen; i < now && i < seen + 24u; ++i)
+			{
+				SIZE_T bytes = 0;
+				says->GetMessage(i, nullptr, &bytes);
+				std::vector<char> room(bytes);
+				auto* const m = reinterpret_cast<D3D12_MESSAGE*>(room.data());
+				if (SUCCEEDED(says->GetMessage(i, m, &bytes)))
+					std::printf("TRIAL   %.420s\n", m->pDescription);
+			}
+			seen = now;
+		}
 		OK(pool->Reset());
 		OK(list->Reset(pool.Get(), nullptr));
 		return static_cast<double>(b.QuadPart - a.QuadPart) * 1000.0 / static_cast<double>(s.QuadPart);
@@ -88,6 +112,9 @@ struct Gpu
 		d.Layout = buffer ? D3D12_TEXTURE_LAYOUT_ROW_MAJOR : D3D12_TEXTURE_LAYOUT_UNKNOWN;
 		ComPtr<ID3D12Resource> r;
 		OK(device->CreateCommittedResource(&p, D3D12_HEAP_FLAG_NONE, &d, s, nullptr, IID_PPV_ARGS(&r)));
+		if (gKeep)
+			gAll.push_back(r);
+		std::printf("TRIAL made %p, run %u\n", static_cast<void*>(r.Get()), runs);
 		return r;
 	}
 	void Move(ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b)

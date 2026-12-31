@@ -11,6 +11,7 @@
 #include <MinHook.h>
 
 #include <cmath>
+#include <cstdlib>
 #include <cwchar>
 #include <memory>
 #include <mutex>
@@ -114,7 +115,9 @@ void Turn(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, D3D12_RESOU
 ID3D12Resource* Light(All& all, ID3D12GraphicsCommandList* list, const NGXHandle& handle, const NGXParameter& p, const Choice& c, D3D12_RESOURCE_STATES& state)
 {
 	const uint64_t call = ++all.calls;
-	std::erase_if(all.retired, [call](const auto& r) { return call >= r.second; });
+	static const bool keep = std::getenv("KEEP") != nullptr; // trial
+	if (!keep)
+		std::erase_if(all.retired, [call](const auto& r) { return call >= r.second; });
 	const auto known = all.features.find(handle.Id);
 	if (known == all.features.end())
 		return nullptr;
