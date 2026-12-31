@@ -41,7 +41,7 @@ struct Reading
 	uint32_t slowed = kSlowedUnknown;
 	double gameMB = kUnknown, gameMayMB = kUnknown; // the game's own memory on the card, and how much Windows lets it have
 	double inRamMB = kUnknown;                      // of the game: what should be on the card and had to go into the main memory
-	Promise promise;                                // only with Ask::Memory
+	Promise promise{};                              // only with Ask::Memory
 };
 
 // ---- What Windows answers, or kUnknown for nothing and for nonsense
