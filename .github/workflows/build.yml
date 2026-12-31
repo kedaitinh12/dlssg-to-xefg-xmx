@@ -2322,7 +2322,7 @@ jobs:
       # DP4A Performance with the U-Net at a part of its size, as on WARP. Every kind of kernels makes the same frames at the smaller size, too, and the frame
       # in the middle stays what it is while only the side frames have the smaller one. lavapipe takes the kernels with XEFG_FAST_NETWORKS_TEST alone
       - name: Generated frames, the smaller U-Net
-        if: ${{ !cancelled() && matrix.part == 8 }}
+        if: ${{ !cancelled() && matrix.part == 6 }}
         shell: pwsh
         run: |
           $failed = @()
