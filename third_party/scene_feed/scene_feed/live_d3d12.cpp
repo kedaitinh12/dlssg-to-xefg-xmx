@@ -2660,7 +2660,7 @@ ID3D12Resource* ComposeWithout(ID3D12GraphicsCommandList* list, ListState& state
 
 void OutputDraw(ID3D12GraphicsCommandList* list, ListState& state, UINT vertices, UINT instances, DrawAgain draw, void* call) noexcept
 {
-    const bool first = !std::exchange(state.outputTouched,true) && gSeekApart.load(std::memory_order_relaxed) && !gEnhancedSeen.load(std::memory_order_relaxed);
+    const bool begins = !std::exchange(state.outputTouched,true) && gSeekApart.load(std::memory_order_relaxed) && !gEnhancedSeen.load(std::memory_order_relaxed);
     const auto& first = state.colours[0];
     auto* const target = state.boundOutput;
     const auto* info = state.pipelineKnown && state.pipeline ? FindPipeline(state.pipeline) : nullptr;
@@ -2670,7 +2670,7 @@ void OutputDraw(ID3D12GraphicsCommandList* list, ListState& state, UINT vertices
         state.overlay.Clear();
         return;
     }
-    const layers::Step step = state.overlay.Observe(reinterpret_cast<uintptr_t>(target),info->blend,vertices,instances,first);
+    const layers::Step step = state.overlay.Observe(reinterpret_cast<uintptr_t>(target),info->blend,vertices,instances,begins);
     const bool lays = step == layers::Step::Cancel && state.overlay.scene && draw && gSeekApart.load(std::memory_order_relaxed);
     if (step != layers::Step::Save && !lays) return;
     const DXGI_FORMAT format = layers::Storage(first.format);

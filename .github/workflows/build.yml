@@ -1939,6 +1939,48 @@ jobs:
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
+      # From Direct3D 12's 1.619 on each command list has a vtable of its own, and the passes for the XMX network are hooks in them (src/VtableHooks.h). A
+      # game with 23 lists gets the same bytes as one with a few. Without the debug layer: its lists have one vtable between them. Model 18 stands in for
+      # Intel's network, as above
+      - name: Generated frames by 23 command lists, Direct3D 12 1.621
+        if: ${{ !cancelled() && matrix.part == 2 }}
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $zip = Join-Path $env:RUNNER_TEMP "agility-1.621.0.zip"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "560fb6b1904812529fb505a71840674ec1f34bbe48fba47729170370cdaf0141") { throw "Unexpected Agility SDK package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "agility-1.621.0"
+          Expand-Archive $zip $dir -Force
+          New-Item -ItemType Directory -Force e2e\D3D12 | Out-Null
+          Copy-Item "$dir\build\native\bin\x64\D3D12Core.dll" e2e\D3D12
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /DAGILITY=621 /Fo:e2e\ tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end_621.exe d3d12.lib dxgi.lib user32.lib"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            & e2e\end_to_end_621.exe e2e\dlssg_to_xefg_intel_is_better.dll @arguments
+            $code = $LASTEXITCODE
+            Get-Content e2e\*.log | Where-Object { $_ -match "XMX passes" } | Select-Object -First 8
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $env:XEFG_SPLAT_PAD = "on"
+          $env:XEFG_XMX_PASSES = "18"
+          $four = "-set", "HudTierMode=5", "-set", "NetworkPath=2", "-frames", "3"
+          foreach ($share in 1, 0) {
+            $of = $four + ("-set", "ShareFlows=$share", "-status", $(if ($share) { "XMX native: motion once for a pair, edges padded" } else { "XMX native: motion scaled to each frame, edges padded" }))
+            Run "A few command lists, ShareFlows=$share" ($of + ("-save", "e2e\few.bin"))
+            Run "23 command lists, ShareFlows=$share" ($of + ("-lists", "23", "-against", "e2e\few.bin", "-atmost", "0", "0"))
+          }
+          Remove-Item env:XEFG_XMX_PASSES, env:XEFG_SPLAT_PAD
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
       # tools/measure: the same program on a tester's own graphics card, with its time. Here it only has to get through, on WARP. Intel's dll isn't in it
       - name: The kit that measures a real card
         if: ${{ !cancelled() && matrix.part == 4 }}
@@ -2483,6 +2525,13 @@ jobs:
           g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
             -I ../src pe_version_test.cpp -o pe_version_test
           ./pe_version_test
+
+      # What cuda_route.cpp keeps of the command lists' own vtables, while lists come and go (src/MfgPort/Cuda/ListTables.h)
+      - name: The command lists' tables of the CUDA route
+        working-directory: tests/cuda_chain
+        run: |
+          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g -O1 -pthread list_tables_test.cpp -o list_tables_test
+          ./list_tables_test
 
       - name: AB policy test
         working-directory: tests/vulkan_runtime

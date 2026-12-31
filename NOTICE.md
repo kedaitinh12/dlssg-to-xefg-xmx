@@ -438,7 +438,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - `src/standalone/QuietQueue.h`, a queue that overlays don't take for the game's, is after `DiscreetQueue` of the **mGPU-Optiscaler-Plugin**
   (`src/adapters/dxgi/discreet_queue.cpp`, GPL-3.0).
 - That every command list can have a vtable of its own, and that one can come back without the hooks (`src/VtableHooks.h`), is from
-  `terceros/parches/0005-una-clase-por-lista.patch` of the **mGPU-Optiscaler-Plugin** (GPL-3.0).
+  `terceros/parches/0005-una-clase-por-lista.patch` of the **mGPU-Optiscaler-Plugin** (GPL-3.0). That such a vtable is private memory inside of the list
+  is how **MFG-Unlocker**'s `cuda_route.cpp` (MIT, above) knows one.
 - `src/ssgi/`, the light and shade between what is on the screen, is this mod's own code after two papers: Olivier Therrien, Yannick Levesque and
   Guillaume Gilet, "Screen Space Indirect Lighting with Visibility Bitmask" (2023), and Jorge Jimenez, Xian-Chun Wu, Angelo Pesce and Adrian Jarabo,
   "Practical Realtime Strategies for Accurate Indirect Occlusion" (2016). Its noise is "interleaved gradient noise" from Jimenez's "Next Generation Post
