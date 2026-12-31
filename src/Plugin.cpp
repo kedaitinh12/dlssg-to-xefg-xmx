@@ -2123,8 +2123,8 @@ namespace
 				HelpFor("DeepReuse", "On the same paths as the two settings above. Five of the U-Net's twelve layers see the picture at a quarter of its width and less, and what they\n"
 						   "find there hardly changes from one of the game's pictures to the next. \"For every 2nd\" lets them run for every other picture: the frames of the one between\n"
 						   "go by what the frame of the same place found before. That is 15 % less arithmetic for the U-Net, 23 % with \"For every 4th\".\n"
-						   "They always run when the scene changes and when the camera begins or ends a turn. The frames differ a little from the usual ones; made-up\n"
-						   "scenes were about as good with \"For every 2nd\". Applies at once.");
+						   "They always run when the scene changes and when the camera begins or ends a turn. The frames differ a little from the usual ones, and\n"
+						   "in made-up scenes they were about as good. Nobody has tried it in a game yet. Applies at once.");
 			}
 
 			// 4. Warp colors in composition (Vulkan)

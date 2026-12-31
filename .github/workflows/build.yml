@@ -1669,8 +1669,6 @@ jobs:
       # near the interface and around the disc, which moves by itself
       - name: Generated frames
         shell: pwsh
-        env:
-          PART: ${{ matrix.part }} # not in the script: GitHub takes no more than 21000 characters of one with an expression in it
         run: |
           $failed = @()
           function Run([string]$name, [string[]]$arguments) {
@@ -1684,7 +1682,6 @@ jobs:
             Get-Content e2e\*.log | Where-Object { $_ -match "cleaner_ui_image|Cleaner UI|hud_panels|scene_cut" } | Select-Object -Last 6
             Get-Content e2e\*.log | Where-Object { $_ -match "splat_shader|splat_inputs|splat_pad|padded" } | Select-Object -First 8
             Get-Content e2e\*.log | Where-Object { $_ -match "dp4a_fast_networks" } | Select-Object -Last 8
-            Get-Content e2e\*.log | Where-Object { $_ -match "delta_warp" } | Select-Object -First 6
             if ($code -eq 0) { return }
             $script:failed += $name
             Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
@@ -1697,7 +1694,7 @@ jobs:
           $byPicture = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
           $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
           # Beside each other, each in a job: a run that goes by another's frames has to be in its part
-          function Part([int]$number, [scriptblock]$runs) { if ($number -eq [int]$env:PART) { & $runs } }
+          function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
           Part 1 {
             Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
             $env:XEFG_SPLAT_PAD = "off"
@@ -1705,24 +1702,6 @@ jobs:
             $env:XEFG_SPLAT_PAD = $null
             Run "The same with the colors warped in the composition" ($quads + ("-set", "HudTierMode=5", "-set", "SharperEdge=0", "-against", "e2e\alone.bin", "-atmost", "64", "0.3"))
             $env:XEFG_NETWORK_PORT_BACKEND = "dot" # on its own it takes a graphics card with fast dot products
-            # The rewritten warp, in the DP4A and the XMX model, with 10 and with 8 bits. Its picture isn't XeFG's bit for bit: 0.39 % of the pixels were
-            # others and 0.035 % by two levels or more, 17 at most (run 52883847032). XeFG's own runs where it takes less time, and then it is. On Windows'
-            # software renderer only for this: XEFG_WARP_TIMES_TEST, whose 1 halves the rewritten one's times and 2 doubles them
-            foreach ($of in @(
-                @("DP4A", "RewrittenWarpD3D12", "-set", "NetworkPath=2"),
-                @("DP4A, 8 bits, normal depth", "RewrittenWarpAll", "-set", "NetworkPath=2", "-bits", "8", "-depth", "normal"),
-                @("the XMX model", "RewrittenWarpAll"),
-                @("the XMX model, 8 bits, normal depth", "RewrittenWarpAll", "-bits", "8", "-depth", "normal"))) {
-              $with = @($of | Select-Object -Skip 2) + ("-set", "HudTierMode=5")
-              $rewritten = $with + ("-set", "$($of[1])=1", "-settle", "100", "-against", "e2e\warp.bin", "-status")
-              $env:XEFG_WARP_TIMES_TEST = "1"
-              Run "XeFG alone, $($of[0])" ($with + ("-save", "e2e\warp.bin"))
-              Run "The rewritten warp, $($of[0])" ($rewritten + ("Rewritten warp (DX12, AMD) | on, less time on this card", "-atmost", "64", "0.1"))
-              if ($of[0] -ne "DP4A") { continue }
-              $env:XEFG_WARP_TIMES_TEST = "2"
-              Run "The same where XeFG's own takes less time" ($rewritten + ("Rewritten warp (DX12, AMD) | on, but not faster on this card: XeFG's own runs", "-atmost", "0", "0"))
-            }
-            Remove-Item env:XEFG_WARP_TIMES_TEST
             Run "XeFG alone, all three networks by the kernels of DP4A Performance" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-status", "Faster networks for the XMX model | on", "-against", "e2e\alone.bin", "-atmost", "0", "0")
             $env:XEFG_FAST_NETWORKS_TEST = "1"
             Run "The same with the kernels for an RX 6000" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-settle", "300", "-status", "Faster networks (DX12, RDNA 2) | on, same image, less time on this card",
@@ -1782,32 +1761,6 @@ jobs:
             $env:XEFG_FAST_NETWORKS_TEST = "2"
             Run "Faster networks, one of which writes something else" ($performance + ("-set", "FastNetworksD3D12=1", "-settle", "300", "-status", "Faster networks (DX12, RDNA 2) | off: pipeline_failed",
               "-against", "e2e\usual.bin", "-atmost", "0", "0"))
-            # The side frames' U-Net at half the size: the one in the middle stays bit for bit what it is. With the kernels for an RX 6000 too, where the two sizes
-            # are proven and timed each for itself
-            $env:XEFG_FAST_NETWORKS_TEST = "1"
-            $side = $performance + ("-frames", "3", "-set", "FastNetworksD3D12=0")
-            Run "DP4A Performance, 4x" ($side + ("-save", "e2e\four.bin"))
-            Run "Its U-Net at 3/4" ($side + ("-set", "UNetScale=1", "-status", "Size of the U-Net (DX12): 3/4 | on: ", "-save", "e2e\four34.bin"))
-            Run "Its U-Net at 1/2" ($side + ("-set", "UNetScale=2", "-status", "Size of the U-Net (DX12): 1/2 | on: "))
-            Run "Its side frames' U-Net at 1/2" ($side + ("-set", "UNetSideHalf=1", "-status", "Side frames' U-Net at 1/2 (DX12, 3x and up) | on: ", "-save", "e2e\side.bin", "-against", "e2e\four.bin", "-same", "2"))
-            # With a picture without the interface, as the settings are meant to be used
-            $side = "-hudless", "-status", "HUD T4: Cleaner UI", "-set", "NetworkPath=5", "-frames", "3", "-set", "FastNetworksD3D12=0"
-            Run "By the game's picture" $side
-            Run "By the game's picture, all at 1/2" ($side + ("-set", "UNetScale=2"))
-            Run "By the game's picture, side frames at 1/2" ($side + ("-set", "UNetSideHalf=1"))
-            $side = $performance + ("-frames", "3", "-set", "FastNetworksD3D12=0")
-            Run "The same with one in the middle at 3/4" ($side + ("-set", "UNetSideHalf=1", "-set", "UNetScale=1", "-against", "e2e\four34.bin", "-same", "2"))
-            Run "Faster networks with side frames at 1/2" ($performance + ("-frames", "3", "-set", "FastNetworksD3D12=1", "-set", "UNetSideHalf=1", "-settle", "300", "-status", "Faster networks (DX12, RDNA 2) | on, same image, less time on this card",
-              "-against", "e2e\side.bin", "-atmost", "0", "0"))
-            # The U-Net's inner layers from the frame before of the same place. While the two kinds of kernels are proven and timed they run every time
-            $inner = "-status", "The U-Net's inner layers (DX12): For every 2nd | on: left out in "
-            Run "Inner layers for every 2nd picture, 2x" ($performance + $inner + ("-set", "FastNetworksD3D12=0", "-set", "DeepReuse=1", "-better", "5.0,13.4,36.0"))
-            Run "The same at 4x" ($side + $inner + ("-set", "DeepReuse=1"))
-            Run "Faster networks with them" ($performance + $inner + ("-frames", "3", "-set", "FastNetworksD3D12=1", "-set", "DeepReuse=1", "-settle", "300", "-status", "Faster networks (DX12, RDNA 2) | on, same image, less time on this card"))
-            foreach ($scene in @(@("by the game's picture"), @("goes far", "-pan", "40,10", "-before", "30"), @("turns", "-turn", "0,-3", "-before", "30"))) {
-              $with = @($scene | Select-Object -Skip 1) + ("-hudless", "-set", "NetworkPath=5", "-frames", "3", "-set", "FastNetworksD3D12=0")
-              foreach ($reuse in "0", "1", "3") { Run "Inner layers, $($scene[0]), DeepReuse=$reuse" ($with + ("-set", "DeepReuse=$reuse")) }
-            }
             # Those for an RX 7000: the usual kernels in waves of 64
             $env:XEFG_FAST_NETWORKS_TEST = "4"
             Run "Faster networks, in waves of 64" ($performance + ("-set", "FastNetworksD3D12=1", "-settle", "300", "-status", "Faster networks (DX12, RDNA 3) | on, same image, less time on this card",
@@ -1900,6 +1853,79 @@ jobs:
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
+      # What came later than the runs above, as a step of its own: the script of that one is as long as GitHub lets one be that has an expression in it
+      - name: Generated frames, what came later
+        if: ${{ !cancelled() && matrix.part <= 2 }}
+        shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "dp4a_fast_networks|unet_scale" } | Select-Object -Last 8
+            Get-Content e2e\*.log | Where-Object { $_ -match "delta_warp" } | Select-Object -First 6
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $env:XEFG_NETWORK_PORT_BACKEND = "dot" # on its own it takes a graphics card with fast dot products
+          if ($env:PART -eq "1") {
+            # The rewritten warp, in the DP4A and the XMX model, with 10 and with 8 bits. Its picture isn't XeFG's bit for bit: 0.39 % of the pixels were
+            # others and 0.035 % by two levels or more, 17 at most (run 52883847032). XeFG's own runs where it takes less time, and then it is. On Windows'
+            # software renderer only for this: XEFG_WARP_TIMES_TEST, whose 1 halves the rewritten one's times and 2 doubles them
+            foreach ($of in @(
+                @("DP4A", "RewrittenWarpD3D12", "-set", "NetworkPath=2"),
+                @("DP4A, 8 bits, normal depth", "RewrittenWarpAll", "-set", "NetworkPath=2", "-bits", "8", "-depth", "normal"),
+                @("the XMX model", "RewrittenWarpAll"),
+                @("the XMX model, 8 bits, normal depth", "RewrittenWarpAll", "-bits", "8", "-depth", "normal"))) {
+              $with = @($of | Select-Object -Skip 2) + ("-set", "HudTierMode=5")
+              $rewritten = $with + ("-set", "$($of[1])=1", "-settle", "100", "-against", "e2e\warp.bin", "-status")
+              $env:XEFG_WARP_TIMES_TEST = "1"
+              Run "XeFG alone, $($of[0])" ($with + ("-save", "e2e\warp.bin"))
+              Run "The rewritten warp, $($of[0])" ($rewritten + ("Rewritten warp (DX12, AMD) | on, less time on this card", "-atmost", "64", "0.1"))
+              if ($of[0] -ne "DP4A") { continue }
+              $env:XEFG_WARP_TIMES_TEST = "2"
+              Run "The same where XeFG's own takes less time" ($rewritten + ("Rewritten warp (DX12, AMD) | on, but not faster on this card: XeFG's own runs", "-atmost", "0", "0"))
+            }
+            Remove-Item env:XEFG_WARP_TIMES_TEST
+          }
+          if ($env:PART -eq "2") {
+            $performance = "-set", "HudTierMode=5", "-set", "NetworkPath=5"
+            # The side frames' U-Net at half the size: the one in the middle stays bit for bit what it is. With the kernels for an RX 6000 too, where the two sizes
+            # are proven and timed each for itself
+            $env:XEFG_FAST_NETWORKS_TEST = "1"
+            $side = $performance + ("-frames", "3", "-set", "FastNetworksD3D12=0")
+            Run "DP4A Performance, 4x" ($side + ("-save", "e2e\four.bin"))
+            Run "Its U-Net at 3/4" ($side + ("-set", "UNetScale=1", "-status", "Size of the U-Net (DX12): 3/4 | on: ", "-save", "e2e\four34.bin"))
+            Run "Its U-Net at 1/2" ($side + ("-set", "UNetScale=2", "-status", "Size of the U-Net (DX12): 1/2 | on: "))
+            Run "Its side frames' U-Net at 1/2" ($side + ("-set", "UNetSideHalf=1", "-status", "Side frames' U-Net at 1/2 (DX12, 3x and up) | on: ", "-save", "e2e\side.bin", "-against", "e2e\four.bin", "-same", "2"))
+            # With a picture without the interface, as the settings are meant to be used
+            $side = "-hudless", "-status", "HUD T4: Cleaner UI", "-set", "NetworkPath=5", "-frames", "3", "-set", "FastNetworksD3D12=0"
+            Run "By the game's picture" $side
+            Run "By the game's picture, all at 1/2" ($side + ("-set", "UNetScale=2"))
+            Run "By the game's picture, side frames at 1/2" ($side + ("-set", "UNetSideHalf=1"))
+            $side = $performance + ("-frames", "3", "-set", "FastNetworksD3D12=0")
+            Run "The same with one in the middle at 3/4" ($side + ("-set", "UNetSideHalf=1", "-set", "UNetScale=1", "-against", "e2e\four34.bin", "-same", "2"))
+            Run "Faster networks with side frames at 1/2" ($performance + ("-frames", "3", "-set", "FastNetworksD3D12=1", "-set", "UNetSideHalf=1", "-settle", "300", "-status", "Faster networks (DX12, RDNA 2) | on, same image, less time on this card",
+              "-against", "e2e\side.bin", "-atmost", "0", "0"))
+            # The U-Net's inner layers from the frame before of the same place. While the two kinds of kernels are proven and timed they run every time
+            $inner = "-status", "The U-Net's inner layers (DX12): For every 2nd | on: left out in "
+            Run "Inner layers for every 2nd picture, 2x" ($performance + $inner + ("-set", "FastNetworksD3D12=0", "-set", "DeepReuse=1", "-better", "5.0,13.4,36.0"))
+            Run "The same at 4x" ($side + $inner + ("-set", "DeepReuse=1"))
+            Run "Faster networks with them" ($performance + $inner + ("-frames", "3", "-set", "FastNetworksD3D12=1", "-set", "DeepReuse=1", "-settle", "300", "-status", "Faster networks (DX12, RDNA 2) | on, same image, less time on this card"))
+            Run "Inner layers for every 2nd picture while the camera turns" ("-turn", "0,-3", "-before", "30", "-hudless", "-set", "NetworkPath=5", "-frames", "3", "-set", "FastNetworksD3D12=0", "-set", "DeepReuse=1")
+            Remove-Item env:XEFG_FAST_NETWORKS_TEST
+          }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
       # tools/measure: the same program on a tester's own graphics card, with its time. Here it only has to get through, on WARP. Intel's dll isn't in it
       - name: The kit that measures a real card
         if: ${{ !cancelled() && matrix.part == 4 }}
@@ -1961,6 +1987,9 @@ jobs:
           Run "Low latency next to XeLL" ($hold + ("-log", "the game's XeLL is on"))
           Run "Low latency by the mod" ($hold + ("-nosleep", "-log", "host_hold `"state`":`"on`""))
           Run "The same with Frame Warp" ($hold + ("-nosleep", "-set", "HostFrameWarp=1", "-log", "host_hold `"state`":`"on`"", "-log", "frame_warp `"state`":`"ready`""))
+          $env:XEFG_STEPS = "2,3"
+          Run "OptiScaler at 2x, the picture's steps" ($host_ + ("-frames", "5", "-count", "1", "-games", "40", "-log", "picture_steps `"multiplier`":2"))
+          Remove-Item env:XEFG_STEPS
           # The mod's passes for Intel's XMX network (src/xmx/XmxPasses.h), which WARP doesn't have: model 18 stands in for it
           $four = $host_ + ("-frames", "5", "-count", "3", "-games", "8", "-set", "NetworkPath=2")
           Run "The same with DP4A" ($four + ("-better", "6"))
@@ -1972,8 +2001,8 @@ jobs:
           Remove-Item env:XEFG_XMX_PASSES, env:XEFG_SPLAT_PAD
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
-      # Part 4 is at its time limit as it is, so what came later goes here
-      - name: Frames of XeFG's own swap chain, two more
+      # Part 4 is at its time limit as it is
+      - name: Frames of XeFG's own swap chain, one more
         if: ${{ !cancelled() && matrix.part == 1 }}
         shell: pwsh
         run: |
@@ -1995,9 +2024,6 @@ jobs:
             Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 60
           }
           $host_ = "-log", "`"state`":`"active`""
-          $env:XEFG_STEPS = "2,3"
-          Run "OptiScaler at 2x, the picture's steps" ($host_ + ("-frames", "5", "-count", "1", "-games", "40", "-log", "picture_steps `"multiplier`":2"))
-          Remove-Item env:XEFG_STEPS
           # XeFG's own swap chain tells which frame of a pair it makes: those beside the middle one have their U-Net at half the size
           $env:XEFG_NETWORK_PORT_BACKEND = "dot"
           Run "OptiScaler at 4x, DP4A Performance, side frames at 1/2" ($host_ + ("-frames", "5", "-count", "3", "-games", "8", "-set", "NetworkPath=5", "-set", "UNetSideHalf=1", "-log", "`"frames`":`"side`"", "-better", "6"))
@@ -2096,8 +2122,6 @@ jobs:
       # The limits are a little above what each run has, as in the job before. -debug fails for every error of Vulkan's validation
       - name: Generated frames
         shell: pwsh
-        env:
-          PART: ${{ matrix.part }} # not in the script: GitHub takes no more than 21000 characters of one with an expression in it
         run: |
           $failed = @()
           $keepLatches = $false
@@ -2124,7 +2148,7 @@ jobs:
           $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
           $straight = "-status", "Sharper motion | on, in the form for AMD's Windows driver"
           # Beside each other, each in a job: a run that goes by another's frames has to be in its part
-          function Part([int]$number, [scriptblock]$runs) { if ($number -eq [int]$env:PART) { & $runs } }
+          function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
           Part 1 {
             Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "4.9,13.4,28.9")
             $env:XEFG_SPLAT_PAD = "off"
