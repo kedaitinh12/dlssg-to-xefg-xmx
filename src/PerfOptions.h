@@ -144,6 +144,7 @@ inline constexpr Setting kSettings[] = {
 	{ "SharpMotionOnAmd", nullptr, 0, 0, 0, 0, Counts::AtOnce, "Performance: slower, as Sharper motion, not measured with this driver" },
 	{ "VulkanWarpAnyAmd", "XEFG_VK_WARP_ANY_AMD", 0, 0, kKeep, kKeep, Counts::NextStart, kUnmeasuredGain },
 	{ "RewrittenWarpAll", "XEFG_DELTA_WARP_ALL", 0, 0, 0, 0, Counts::NextStart, kUnmeasuredGain },
+	{ "WarpConstantWeights", "XEFG_WARP_CONSTANT_WEIGHTS", 0, 0, 0, 0, Counts::NextStart, kTimedInGame },
 	{ "ComposeWave32", "XEFG_COMPOSE_WAVE32", 0, 0, 0, 0, Counts::NextStart, kUnmeasuredGain },
 	{ "VkRayQueryWave32", "XEFG_VK_RT_WAVE32", 0, 0, kKeep, kKeep, Counts::NextStart, "Performance: depends on the game, not measured with this mod" },
 	{ "OverlapPacing", "XEFG_OVERLAP_PACING", 0, 0, 0, 0, Counts::AtOnce, "Performance: may be a little slower, not measured" },

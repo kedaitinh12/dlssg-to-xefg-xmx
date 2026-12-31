@@ -179,6 +179,11 @@ Fork arithmetic modifications in W1c (only two locations):
   is derived in concept from **Delta-FG** (*Measure and save frames* and *Measure the FG overlap*,
   Valarck82/Delta-FG Build 62, GPL-3.0).
 
+### Constant weights for the rewritten warp (Valarck's dlssg-to-xefg)
+- That NVIDIA's driver may gain by a warp whose weights are declared to be constant (`WarpConstantWeights`, `src/MfgPort/WarpTimes.cpp`), and after how many
+  warps they can be, is from `src/TunedNative.inl` and `src/shaders/tuned/static_tables.py` of **Valarck's dlssg-to-xefg** (commit `b7fb324`, GPL-3.0). The code
+  is this mod's: the root signature is made while the game starts, and the mod times both.
+
 ### P1 Performance Menu, SkipWaits (W3), and FastNetworks (W2) (Delta-FG)
 - `src/vulkan/BarrierSkipper.h` (port of `DeltaWaits.h`) and the 6 RDNA 2 1440p SPIR-V network
   kernels in `third_party/delta_fg/networks/` (`DeltaCoarseStride2`, `DeltaRefineStride2`,

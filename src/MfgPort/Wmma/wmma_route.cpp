@@ -637,6 +637,27 @@ void STDMETHODCALLTYPE ForwardChain(ID3D12GraphicsCommandList* list, Args... arg
     (gChainOriginal->*Method)(list, args...);
 }
 
+// The warp by the rewritten program, by XeFG's or by the one with constant weights, whichever's turn it is
+bool WarpInTurn(ID3D12GraphicsCommandList* list, const ListVtableOrig& orig, const Recording& recording, UINT x, UINT y, UINT z) noexcept
+{
+    using Kind = xefg_unet_chain::ComputeRootState::Kind;
+    using xefg_warp_times::Root;
+    const auto& is = recording.hostRootState;
+    Root root;
+    root.Signature(is.rootSig);
+    for (UINT i = 0u; i < Root::kTables; ++i)
+        if (is.params[i].kind == Kind::Table)
+            root.Table(i, is.params[i].table);
+    if (const auto& p = is.params[Root::kConstants]; p.kind == Kind::Constants)
+    {
+        static_assert(xefg_unet_chain::ComputeRootState::kMaxConstWords == Root::kMost);
+        root.words = p.words;
+        root.wordsSet = p.validMask;
+    }
+    return xefg_warp_times::Dispatch(list, { orig.bind, orig.dispatch, orig.setRootSig, orig.setRootTable, orig.setConstants }, recording.currentPso, root,
+        x, y, z, !recording.abBeginPass, "d3d12");
+}
+
 template<size_t I>
 HRESULT STDMETHODCALLTYPE HookReset(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* allocator, ID3D12PipelineState* pso)
 {
@@ -1101,7 +1122,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             return;
     }
     if (recording && recording->list == list && recording->warpTimes &&
-        xefg_warp_times::Dispatch(list, gLists.entries[I].original.bind, gLists.entries[I].original.dispatch, recording->currentPso, x, y, z, !recording->abBeginPass, "d3d12"))
+        WarpInTurn(list, gLists.entries[I].original, *recording, x, y, z))
         return;
     bool postDispatchAfterStock = false;
     if (recording && recording->list == list && recording->layer && !gNativeDegraded.load(std::memory_order_acquire))
