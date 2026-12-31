@@ -299,20 +299,21 @@ namespace
 		const D3D12_RESOURCE_BARRIER again = Change(t.words.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		list->ResourceBarrier(1u, &again);
 		t.when[t.frames++] = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-
-		// Written by the card once all of the above is through, on whichever queue the game puts the list
-		if (t.frames == Frames)
-		{
-			ComPtr<ID3D12GraphicsCommandList2> later;
-			if (SUCCEEDED(list->QueryInterface(IID_PPV_ARGS(&later))))
-			{
-				const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER mark{ t.told->GetGPUVirtualAddress() + Frames * 4u, Marker };
-				const D3D12_WRITEBUFFERIMMEDIATE_MODE mode = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
-				later->WriteBufferImmediate(1u, &mark, &mode);
-				t.marked = true;
-			}
-		}
 		return true;
+	}
+
+	// On the list of the frame after the last one: written by the card once all before it is through, on whichever queue the game puts its lists. The last
+	// one's own list can't tell. It goes on with the mod's passes after that, and what it uses has to be there until its end
+	void Mark(Take& t, ID3D12GraphicsCommandList* list)
+	{
+		ComPtr<ID3D12GraphicsCommandList2> later;
+		if (FAILED(list->QueryInterface(IID_PPV_ARGS(&later))))
+			return;
+		const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER mark{ t.told->GetGPUVirtualAddress() + Frames * 4u, Marker };
+		const D3D12_WRITEBUFFERIMMEDIATE_MODE mode = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
+		later->WriteBufferImmediate(1u, &mark, &mode);
+		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(t.told)); // and for this one
+		t.marked = true;
 	}
 
 	void Keep(Take& t, const NGXParameter& params)
@@ -368,7 +369,7 @@ namespace
 			if (FAILED(t.device->GetDeviceRemovedReason()))
 				return "the graphics device was lost";
 			if (std::chrono::steady_clock::now() > until)
-				return "the game never ran the last frame's command list";
+				return "the game never ran the command lists";
 			std::this_thread::sleep_for(5ms);
 		}
 		uint32_t whole = 0u;
@@ -531,12 +532,13 @@ void recording::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter& pa
 		return;
 	try
 	{
-		const uint32_t index = params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u), count = params.GetOr<uint32_t>("DLSSG.MultiFrameCount", 1u);
+		const uint32_t index = params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u);
 		if (index <= 1u)
 		{
 			if (gTake && gTake->frames == Frames)
 			{
 				gWanted = false;
+				Mark(*gTake, list);
 				return Finish();
 			}
 			const char* const why = gTake ? nullptr : Begin(list, params);
@@ -551,11 +553,6 @@ void recording::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter& pa
 		if (!gTake || !gTake->frames)
 			return;
 		Keep(*gTake, params);
-		if (gTake->frames == Frames && index >= count)
-		{
-			gWanted = false;
-			Finish();
-		}
 	}
 	catch (...)
 	{
