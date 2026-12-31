@@ -70,6 +70,7 @@
 #include "OptiLogMirror.h"
 #include "HudShaderCache.h"
 #include "EvenSteps.h"
+#include "LastView.h"
 #include "LongFrames.h"
 #include "ShortFreeze.h"
 #include "WhyNotLoaded.h"
@@ -219,6 +220,33 @@ static void TestShortFreeze()
 	CHECK(gone.takes == 1 && gone.tells == 0 && gone.drops == 1);
 }
 
+// A frame without its camera has the one before's, and nobody takes that for a camera that stood still
+static void TestLastView()
+{
+	const auto turned = [](float by, float (&m)[16]) { // about the upright axis
+		const float c = std::cos(by), s = std::sin(by), is[16] = { c, 0.0f, s, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, -s, 0.0f, c, 0.0f, 1.0f, 2.0f, 3.0f, 1.0f };
+		std::memcpy(m, is, sizeof(m));
+	};
+	const auto empty = [](const float (&m)[16]) { return std::all_of(std::begin(m), std::end(m), [](float v) { return v == 0.0f; }); };
+	LastView last;
+	float none[16]{}, a[16], b[16], kept[16]{};
+	CHECK(!last.Fill(none) && empty(none)); // a game that never gives it
+	turned(0.10f, a);
+	turned(0.14f, b);
+	float same[16];
+	std::memcpy(same, a, sizeof(a));
+	CHECK(!last.Fill(a) && std::memcmp(a, same, sizeof(a)) == 0);
+	CHECK(CurvedFrames::TurnOf(a, b).known);
+	CHECK(last.Fill(kept) && !empty(kept) && kept[12] == a[12] && kept[2] == a[2] * LastView::kLonger);
+	CHECK(!CurvedFrames::TurnOf(a, kept).known && !CurvedFrames::TurnOf(kept, b).known);
+	float broken[16]{ std::numeric_limits<float>::quiet_NaN() };
+	CHECK(last.Fill(broken) && std::memcmp(broken, kept, sizeof(kept)) == 0); // and not longer each time
+	CHECK(!last.Fill(b));
+	last.Reset();
+	float after[16]{};
+	CHECK(!last.Fill(after) && empty(after));
+}
+
 static void TestLongFrames()
 {
 	LongFrames f;
@@ -259,6 +287,7 @@ int main()
 {
 	TestLongFrames();
 	TestShortFreeze();
+	TestLastView();
 	CHECK(std::strstr(WhyNotLoaded::Text(225ul), "virus") && WhyNotLoaded::Text(225ul) == WhyNotLoaded::Text(226ul) && std::strstr(WhyNotLoaded::Text(4551ul), "Smart App Control"));
 	CHECK(std::strstr(WhyNotLoaded::Text(126ul), "isn't there") && std::strstr(WhyNotLoaded::Text(1455ul), "page file") && WhyNotLoaded::Text(0ul) == WhyNotLoaded::Text(999999ul));
 	{

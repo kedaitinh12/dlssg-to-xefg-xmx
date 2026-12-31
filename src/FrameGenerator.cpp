@@ -4286,6 +4286,9 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	std::ranges::fill(context->outputBases, xefgd_2d_t{ frame.outputInterpolatedSubrect.baseX, frame.outputInterpolatedSubrect.baseY });
 
 	GetViewMatrix(params, data.viewMatrix);
+	const bool viewKept = context->lastView.Fill(data.viewMatrix);
+	if (static bool said = false; viewKept && !std::exchange(said, true))
+		Log::Info("A frame came without the game's camera, which the ones before it had. Such frames keep the view of the one before, or XeFG would take them for another scene");
 	GetProjectionMatrix(params, depthInverted, allowDepthInference, (float)settings.width / (float)settings.height,
 		data.projectionMatrix);
 
@@ -4744,7 +4747,10 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (captured && previous.valid && context->resetLogTracker.Observe(context->pairValid, resetMask))
 		Log::Info("fg_reset \"reason\":\"{}\"", FgResetPolicy::FormatReasons(resetMask));
 	if (captured && warp_probe::IsEnabled())
-		warp_probe::ObserveFrame(data.viewMatrix, reset || !context->pairValid, nowTickMs);
+	{
+		static constexpr float none[16]{};
+		warp_probe::ObserveFrame(viewKept ? none : data.viewMatrix, reset || !context->pairValid, nowTickMs);
+	}
 	context->batchGeneratedThrough = 0;
 	context->directOutput = false;
 	frame.valid = captured;

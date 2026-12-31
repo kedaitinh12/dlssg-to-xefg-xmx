@@ -22,6 +22,7 @@
 #include "../CurvedFrames.h"
 #include "../StillShadows.h"
 #include "../FineFlow.h"
+#include "../LastView.h"
 #include "../Log.h"
 #include "../MfgKernels.h"
 #include "../MfgPort/Cuda/cuda_route.h"
@@ -613,6 +614,7 @@ namespace
 		float prevCameraFwd[3]{};
 		float prevCameraFov = 0.0f;
 		bool hasPrevCamera = false;
+		LastView lastView; // for a frame that comes without its camera
 		bool hasPrevFov = false;
 		uint32_t syntheticResetQuietFrames = 0;
 		XeFgEnabler::CameraMotionScale cameraMotionScale;
@@ -3868,6 +3870,7 @@ namespace
 		f.hudTierState.NotifyCleanerUiRealPair(reset, GetTickCount64()); // for the next pair
 
 		BuildViewMatrix(parameters, slot.view);
+		f.lastView.Fill(slot.view);
 		ReadClampedSubrect(parameters, "DLSSG.BackbufferSubrectBaseX", "DLSSG.BackbufferSubrectBaseY",
 			"DLSSG.BackbufferSubrectWidth", "DLSSG.BackbufferSubrectHeight", f.width, f.height, slot.bbBase, slot.bbSize);
 		slot.outputBase = { f.outputInterpolatedSubrect.baseX, f.outputInterpolatedSubrect.baseY };

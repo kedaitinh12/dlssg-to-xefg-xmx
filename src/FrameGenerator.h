@@ -11,6 +11,7 @@
 #include "FineFlow.h"
 #include "ContextLifecycle.h"
 #include "DriverOptimize.h"
+#include "LastView.h"
 #include "Timing/CardPolicy.h"
 #include "Timing/CardSensors.h"
 #include "Timing/GpuProfiler.h"
@@ -186,6 +187,7 @@ private:
 		float prevCameraFwd[3]{};
 		float prevCameraFov = 0.0f;
 		bool hasPrevCamera = false;
+		LastView lastView; // for a frame that comes without its camera
 		bool cameraMoved = false; // ever: some games give one that never does
 		bool hasPrevFov = false;
 		// Cooldown window (kQuiet) preventing back-to-back synthetic CameraCut/GhostBuster resets on flashes/shake
