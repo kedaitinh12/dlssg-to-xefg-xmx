@@ -158,6 +158,31 @@ LLPC_PASSES = """--target-env=vulkan1.3 --inline-entry-points-exhaustive --elimi
     --redundancy-elimination --cfg-cleanup --eliminate-dead-code-aggressive""".split()
 
 
+# The U-Net at 3/4 or 1/2 of its size (Delta-FG's, Valarck82, GPL-3.0): layers 0 and 11 on the port's tensors in place of XeFG's textures, in the usual
+# kernels' shapes, and the two passes between those and the textures. As tools/BuildUNetScale.py has them for DX12, whose DXIL names the passes here
+SCALE_PASSES = tuple((name, f"{name}.hlsl", "PortUNetScale.h", []) for name in ("PortUNetDown", "PortUNetUpscale"))
+
+
+def scale_variants() -> tuple[list[dict[str, object]], list[list[dict[str, object]]], list[dict[str, object]]]:
+    """What to compile, [subgroups of 32, of 64][size] and the ones for AMD's own driver by size: the first and the last layer of each."""
+    jobs: dict[str, dict[str, object]] = {}
+
+    def pair(lanes: int, configs: list[str], prefix: str, extra: list[str]) -> dict[str, object]:
+        found = {}
+        for which, layer in (("first", 0), ("last", 11)):
+            d, meta = unet_dot_pick(layer, configs[layer], lanes)
+            d.update(IN_TEX=0, OUT_TEX=0, SKIP_TEX=0)
+            name = f"{prefix}{lanes}_{layer}_{configs[layer]}"
+            jobs[name] = {"name": name, "source": "PortUNetConvDot.comp", "defines": [f"-D{k}={v}" for k, v in d.items()] + extra, "lanes": lanes,
+                          "root_signature": unet_rs(d), "llpc": bool(extra)}
+            found[which] = {"variant": name, **meta}
+        return found
+
+    table = [[pair(lanes, line.split(), "PortUNetScale", []) for line in UNET_DOT_CONFIGS[lanes]] for lanes in (32, 64)]
+    llpc = [pair(32, LLPC_UNET.split(), "LlpcUNetScale", ["-DLLPC=1"]) for _ in PORT_SIZES]
+    return list(jobs.values()), table, llpc
+
+
 def llpc_variants() -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     """What to compile for AMD's own driver, and its table's rows by size. The whole network, unlike the fast table's."""
     jobs: dict[str, dict[str, object]] = {}
@@ -658,10 +683,36 @@ def build_all(args: argparse.Namespace) -> None:
         fast_table = {"lanes": 32, "size": "Medium", "conv": fast_conv_specs, "unet": fast_unet_specs, "sizes": aco_sizes, "up": ACO_UP,
                       "products": {"layers": product_layers[:-1], "rows": product_layers[-1]}}
 
-        # 2. Compile 16 non-conv HLSL kernels via dxc -spirv
+        # 1f. The smaller U-Net's first and last layer. In a section of their own, so that what reads the tables above finds what it always did
+        scale_jobs, scale_table, scale_llpc = scale_variants()
+        scale_names = {}
+        for job in scale_jobs:
+            name = str(job["name"])
+            spv_out = out_dir / f"{name}.spv"
+            run_cmd([args.glslang, "-V", "--quiet", "--target-env", "vulkan1.3", "-g0", f"-I{src_dir}", *job["defines"],
+                     "-o", str(spv_out), str(src_dir / str(job["source"]))], f"glslang {name}")
+            if job["llpc"]:
+                run_cmd([args.spirv_opt, *LLPC_PASSES, str(spv_out), "-o", str(spv_out)], f"spirv-opt {name}")
+            run_cmd([args.spirv_val, "--target-env", "vulkan1.3", str(spv_out)], f"spirv-val {name}")
+            data = spv_out.read_bytes()
+            validate_spirv_bytes(data, name)
+            rs_file = ensure_rs(str(job["root_signature"]))
+            spv_files[f"{name}.spv"] = {
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "lanes": job["lanes"],
+                "source": job["source"],
+                "optimized": job["llpc"],
+                "rs_file": rs_file,
+            }
+            scale_names[name] = {"file": f"{name}.spv", "rs_file": rs_file, "lanes": job["lanes"], "aliased": False}
+
+        # 2. Compile 16 non-conv HLSL kernels via dxc -spirv, and the two passes of the smaller U-Net
         non_conv_manifest = []
+        scale_passes = []
         rewritten_cache: dict[str, Path] = {}
-        for item in spec["non_conv"]:
+        passes = [{"name": name, "source": src, "dxil_header": hdr, "defines": defs} for name, src, hdr, defs in SCALE_PASSES]
+        for item in [*spec["non_conv"], *passes]:
             name = item["name"]
             src_name = item["source"]
             if src_name not in rewritten_cache:
@@ -684,7 +735,7 @@ def build_all(args: argparse.Namespace) -> None:
             validate_spirv_bytes(data, name)
             dxil_sha = extract_dxil_sha256(hdr_dir / item["dxil_header"], name)
             spv_sha = hashlib.sha256(data).hexdigest()
-            non_conv_manifest.append({
+            (scale_passes if item in passes else non_conv_manifest).append({
                 "name": name,
                 "file": f"{name}.spv",
                 "source": src_name,
@@ -705,6 +756,7 @@ def build_all(args: argparse.Namespace) -> None:
         "fast_table": fast_table,
         "llpc_table": {"lanes": 32, "sizes": llpc_sizes},
         "non_conv": non_conv_manifest,
+        "scale": {"variants": scale_names, "table": scale_table, "llpc": scale_llpc, "non_conv": scale_passes},
     }
     manifest_path = out_dir / "dp4a_manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=False) + "\n", encoding="utf-8")
@@ -712,7 +764,7 @@ def build_all(args: argparse.Namespace) -> None:
     print(
         f"Built Vulkan DP4A payload in {out_dir}: "
         f"{len(variant_to_spv)} dot variants -> {len(spv_files)} unique .spv, "
-        f"{len(non_conv_manifest)} non-conv .spv, {len(rs_files)} .rs blobs"
+        f"{len(non_conv_manifest)} non-conv .spv, {len(scale_names)} + {len(scale_passes)} for the smaller U-Net, {len(rs_files)} .rs blobs"
     )
 
 

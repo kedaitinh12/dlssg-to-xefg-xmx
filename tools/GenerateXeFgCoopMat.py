@@ -357,6 +357,17 @@ def main() -> int:
                 print(f"error: invalid SPIR-V output: {out_spv}", file=sys.stderr)
                 return 1
             print(f"ok   [trails] {out_spv.name} ({len(data)} bytes)")
+    shown_source = args.source.parent / "xefg_interface_shown.comp"
+    if shown_source.is_file():
+        hud_dir = args.output / "hud"
+        hud_dir.mkdir(parents=True, exist_ok=True)
+        out_spv = hud_dir / "interface_shown.spv"
+        proc = subprocess.run([str(args.glslang), "-V", "--target-env", "vulkan1.3", "-o", str(out_spv), str(shown_source)], capture_output=True, text=True)
+        data = out_spv.read_bytes() if proc.returncode == 0 else b""
+        if len(data) < 20 or len(data) % 4 or struct.unpack_from("<I", data)[0] != 0x07230203:
+            print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+            return 1
+        print(f"ok   [interface shown] {out_spv.name} ({len(data)} bytes)")
     tm_source = args.source.parent / "xefg_hud_tonemap.comp"
     if tm_source.is_file():
         hud_dir = args.output / "hud"

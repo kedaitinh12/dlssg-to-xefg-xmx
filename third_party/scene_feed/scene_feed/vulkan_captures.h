@@ -37,6 +37,14 @@ inline live::SceneCapture Scene12(const InputRing::Taken& taken) noexcept
     return scene;
 }
 
+// XeMFG: the picture before the interface, with either of the two or alone.
+inline void WithPicture(live::SceneCapture& scene, const InputRing::Taken& taken) noexcept
+{
+    scene.beforeUi = taken.before;
+    scene.beforeUiState = D3D12_RESOURCE_STATE_COMMON;
+    scene.beforeUiAcross = taken.before != nullptr;     // nothing says that the passes are of one kind each, so the pictures have to fit for longer
+}
+
 // What the observer found, as the DirectX observers hand theirs over (live_types.h).
 inline live::SceneCapture Observed12(const InputRing::Taken& taken) noexcept
 {

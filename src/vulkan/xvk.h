@@ -271,6 +271,8 @@ const char* DotSupportReason(ID3D12Device* device) noexcept;
 VulkanDp4aPolicy::SelfTestState DotSelfTestState(ID3D12Device* device) noexcept;
 bool HasDotPayload(ID3D12Device* device) noexcept;
 bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t model) noexcept;
+// Which of a pair's generated frames is recorded first, from 1 on, and how many there are: the side frames' U-Net may be a smaller one. Before BeginDotPort
+void SetPairFrames(uint32_t first, uint32_t count) noexcept;
 void EndDotPort(ID3D12GraphicsCommandList* list) noexcept;
 uint32_t DotPortedParts() noexcept;
 bool IsXvkDevice(ID3D12Device* device) noexcept;

@@ -7,6 +7,7 @@
 #include "BridgeFaultTest.h"
 #include "QueueHooks.h"
 #include "HangWatchdog.h"
+#include "LongFrames.h"
 #include "AsyncFrameTimer.h"
 #include "DisableSentinel.h"
 #include "Log.h"
@@ -20,7 +21,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <format>
 #include <mutex>
+#include <string>
 
 #define NGX_EXPORT extern "C" __declspec(dllexport)
 
@@ -370,6 +373,27 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_ReleaseFeature(NGXHandle* handle)
 	return NGX_SUCCESS;
 }
 
+// Around a call for a generated frame, under gEvalReapMutex: says when one of the game's frames took far longer than usual, and how much of it was in here
+class EvaluateClock
+{
+public:
+	explicit EvaluateClock(uint32_t index) noexcept : first(index <= 1u), from(Now()) {}
+	~EvaluateClock()
+	{
+		static LongFrames frames;
+		if (const auto l = frames.Call(first, from, Now()); l.is)
+			Log::Info("A long frame: {:.0f} ms instead of {:.1f}. {:.1f} ms of it were in this mod's calls, the rest is the game's, the driver's or Windows'{}", l.tookMs, l.usualMs, l.ownMs,
+				l.others ? std::format(". {} more since the last one that is told of here", l.others) : std::string{});
+	}
+	EvaluateClock(const EvaluateClock&) = delete;
+	EvaluateClock& operator=(const EvaluateClock&) = delete;
+
+private:
+	static double Now() noexcept { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+	const bool first;
+	const double from;
+};
+
 NGX_EXPORT NGXResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList* cmdList, const NGXHandle* handle,
 	NGXParameter* params, void*)
 {
@@ -380,10 +404,11 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCommandList* 
 		return NGX_FAIL_FEATURE_NOT_FOUND;
 
 	std::unique_lock evalLock(gEvalReapMutex);
+	const uint32_t multiFrameIndex = params->GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u);
+	const EvaluateClock clock(multiFrameIndex);
 	DeferredDestroy::Collect();
 
 	auto* feature = const_cast<FeatureHandle*>(static_cast<const FeatureHandle*>(handle));
-	const uint32_t multiFrameIndex = params->GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u);
 	const bool wantVulkan = WantVkd3dVulkanLocked(feature->d3dDevice.Get());
 	const auto sw = Vkd3dInteropPolicy::EvaluateSideSwitch({ feature->onVulkan, wantVulkan, multiFrameIndex });
 	if (sw.shouldSwitch)

@@ -113,12 +113,13 @@ ComPtr<ID3DBlob> Compile(const std::wstring& file, const std::vector<D3D_SHADER_
 HRESULT Make(ID3D12Device* d, const xefg_aco::Chip& chip, std::span<const uint8_t> elf, uint32_t threads, ID3D12PipelineState** made) noexcept
 {
 	*made = nullptr;
-	Check(d == device.Get() && chip.machine == kChip.machine && threads == 64u, "what the driver is asked for");
+	Check(d == device.Get() && chip.machine == kChip.machine, "what the driver is asked for");
 	for (uint32_t k = 0u; k < xefg_aco::kKernels; ++k)
 	{
 		const auto object = pack.Find(static_cast<xefg_aco::Kernel>(k), chip.machine);
 		if (object.elf.size() != elf.size() || std::memcmp(object.elf.data(), elf.data(), elf.size()) != 0)
 			continue;
+		Check(threads == object.threads, "how many threads the driver is told: " + std::to_string(threads));
 		if (static_cast<int>(handedOut.size()) == refuseAt)
 			return E_FAIL;
 		const auto kernel = static_cast<xefg_aco::Kernel>(k);

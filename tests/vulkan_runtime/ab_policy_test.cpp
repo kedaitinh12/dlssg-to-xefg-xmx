@@ -118,6 +118,18 @@ static void TestCard()
 	CHECK(Celsius(0u) == kUnknown && std::fabs(Celsius(715u) - 71.5) < 1e-9 && Celsius(0xFFFFFFFFu) == kUnknown);
 	CHECK(Megabytes(0u) == 0.0 && Megabytes(3ull << 30) == 3072.0 && Megabytes(~0ull) == kUnknown); // no memory at all is an answer
 	CHECK(Number(kUnknown, "%.0f") == "unknown" && Number(0.0, "%.0f") == "0");
+	// And while a game runs: once when it begins, again at twice as much, and when it has been over for a while
+	{
+		SpillWatch w;
+		using Says = SpillWatch::Says;
+		CHECK(w.Add(kUnknown) == Says::Nothing && w.Add(10.0) == Says::Nothing && w.Add(300.0) == Says::Off && w.Add(500.0) == Says::Nothing && w.Add(700.0) == Says::Off);
+		for (int i = 0; i < 4; ++i)
+			CHECK(w.Add(0.0) == Says::Nothing);
+		CHECK(w.Add(90.0) == Says::Nothing); // not over yet
+		for (int i = 0; i < 4; ++i)
+			CHECK(w.Add(0.0) == Says::Nothing);
+		CHECK(w.Add(0.0) == Says::Back && w.Add(0.0) == Says::Nothing && w.Add(70.0) == Says::Off);
+	}
 	CHECK(!Spills(kUnknown) && !Spills(12.0) && Spills(700.0));
 	CHECK(SlowedText(kSlowedUnknown, "+") == "unknown" && SlowedText(SlowedBy(0u), "+") == "no" && SlowedText(SlowedBy(0x1u), "+") == "no"); // idle
 	CHECK(SlowedText(SlowedBy(0x4u), "+") == "power" && SlowedText(SlowedBy(0x8u | 0x40u), "+") == "heat" && SlowedText(SlowedBy(0x4u | 0x20u), "+") == "power+heat");

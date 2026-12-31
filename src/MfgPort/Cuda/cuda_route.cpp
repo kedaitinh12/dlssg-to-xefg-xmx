@@ -9,6 +9,7 @@
 #include "../WarpTimes.h"
 #include "xefg_cuda_params.h"
 #include "CudaChain.h"
+#include "ListTables.h"
 #include "pipeline_blob_cache.h"
 #include "../../MfgKernels.h"
 #include "../../Util.h"
@@ -829,7 +830,8 @@ HRESULT STDMETHODCALLTYPE HookCreatePlacedResource(ID3D12Device* self, ID3D12Hea
 // shared, as the system runtime's is (AdoptList).
 struct ListTable
 {
-    std::atomic<void**> table{};               // key; never removed (a retired own table keeps its originals)
+    std::atomic<void**> table{};               // key; a retired own table keeps its originals
+    bool gone{};                               // its list is destroyed: another table may have this cell (ListTables.h)
     std::array<void*, kVtableSlots> original{};
     std::atomic<bool> complete{};              // every hook installed: its Dispatch may launch
     bool shared{};
@@ -837,29 +839,13 @@ struct ListTable
     ID3D12GraphicsCommandList* list{};         // an own table's list, held until the table is retired
     ID3D12CommandAllocator* allocator{};       // the temporary allocator of a CreateCommandList1 list's first Reset
 };
-constexpr size_t kTables = 256;
-std::array<ListTable, kTables> gTables{};
-size_t gTableKeys{};                           // under gMutex
+xefg_cuda::ListTables<ListTable, 256> gTables;  // written under gMutex
 // A hooked shared table's originals by list type (direct, compute). A list that moves from that table to
 // a copy of it carries our pointers there and forwards through these.
 std::array<std::array<std::atomic<void*>, kVtableSlots>, 2> gSharedOriginal{};
 size_t TypeIndex(D3D12_COMMAND_LIST_TYPE type) noexcept { return type == D3D12_COMMAND_LIST_TYPE_COMPUTE ? 1 : 0; }
 
-size_t TableHome(void** table) noexcept
-{
-    return size_t(((reinterpret_cast<uintptr_t>(table) >> 3) * 0x9E3779B97F4A7C15ull) >> 56) & (kTables - 1);
-}
-ListTable* FindTable(void** table) noexcept
-{
-    if (!table) return nullptr;
-    for (size_t n = 0, i = TableHome(table); n < kTables; ++n, i = (i + 1) & (kTables - 1))
-    {
-        void** key = gTables[i].table.load(std::memory_order_acquire);
-        if (key == table) return &gTables[i];
-        if (!key) return nullptr;
-    }
-    return nullptr;
-}
+ListTable* FindTable(void** table) noexcept { return gTables.Find(table); }
 
 const std::array<void*, kVtableSlots>& ListHooks() noexcept;
 
@@ -996,15 +982,17 @@ Recording& Track(void* list) noexcept
 {
     auto& r = tRecording;
     void** table = TableOf(list);
-    if (r.list != list || r.table != table) InitRecording(r, list);
+    // A list can be gone, and its cell another's by now, when a new one has its address
+    if (r.list != list || r.table != table || (r.tableRecord && r.tableRecord->table.load(std::memory_order_acquire) != table)) InitRecording(r, list);
     return r;
 }
 
 template <class F> F ListOriginal(void* self, int slot) noexcept
 {
     const auto& r = tRecording;
-    if (r.list == self && r.tableRecord) return reinterpret_cast<F>(r.tableRecord->original[slot]);
-    if (const ListTable* table = FindTable(TableOf(self))) return reinterpret_cast<F>(table->original[slot]);
+    void** const own = TableOf(self);
+    if (r.list == self && r.tableRecord && r.tableRecord->table.load(std::memory_order_acquire) == own) return reinterpret_cast<F>(r.tableRecord->original[slot]);
+    if (const ListTable* table = FindTable(own)) return reinterpret_cast<F>(table->original[slot]);
     const size_t type = TypeIndex(static_cast<ID3D12GraphicsCommandList*>(self)->GetType());
     void* original = gSharedOriginal[type][slot].load(std::memory_order_acquire);
     if (!original) original = gSharedOriginal[1 - type][slot].load(std::memory_order_acquire);
@@ -1677,13 +1665,8 @@ const char* AdoptList(ID3D12GraphicsCommandList* list, D3D12_COMMAND_LIST_TYPE t
     if (record && record->complete.load(std::memory_order_acquire))
         return shared && record->shared ? nullptr : "table_in_use"; // a shared table hooked for an earlier list
     if (record && record->list) return "table_in_use";
-    if (!record)
-    {
-        if (gTableKeys >= kTables/2) return "table_capacity";
-        for (size_t n = 0, i = TableHome(table); n < kTables && !record; ++n, i = (i + 1) & (kTables - 1))
-            if (!gTables[i].table.load(std::memory_order_relaxed)) record = &gTables[i];
-        if (!record) return "table_capacity";
-    }
+    const bool added = !record;
+    if (added && !(record = gTables.Room(table))) return "table_capacity";
     const auto& hooks = ListHooks();
     auto& sharedOriginal = gSharedOriginal[TypeIndex(type)];
     std::array<void*, kVtableSlots> original{};
@@ -1704,7 +1687,8 @@ const char* AdoptList(ID3D12GraphicsCommandList* list, D3D12_COMMAND_LIST_TYPE t
     record->original = original;
     record->shared = shared;
     record->runtimeClass = runtimeClass;
-    if (!record->table.load(std::memory_order_relaxed)) { record->table.store(table, std::memory_order_release); ++gTableKeys; }
+    if (added) gTables.Put(*record, table);
+    record->gone = false;
     if (!shared)
     {
         list->AddRef();
@@ -1733,7 +1717,7 @@ bool Retire(ListTable& record) noexcept // gMutex held
         restored = restored && table[slot] == record.original[slot];
     }
     if (!restored) return false;
-    record.list->Release();
+    record.gone = record.list->Release() == 0;
     record.list = nullptr;
     if (record.allocator) record.allocator->Release();
     record.allocator = nullptr;

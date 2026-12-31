@@ -19,6 +19,7 @@
 #include "Movers.h"
 #include "PacerPolicy.h"
 #include "PluginBridge.h"
+#include "QuietQueue.h"
 #include "SceneTally.h"
 #include "TestRunPolicy.h"
 #include "Warp.h"
@@ -32,6 +33,7 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <condition_variable>
@@ -43,6 +45,7 @@
 #include <share.h>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -180,7 +183,8 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.light = { number(L"Ssgi", s.light.on) != 0, number(L"SsgiLight", s.light.light), number(L"SsgiShade", s.light.shade),
 		number(L"SsgiReach", s.light.reach), number(L"SsgiQuality", s.light.quality), number(L"SsgiShow", s.light.show),
 		number(L"Ssr", s.light.mirrors) != 0, number(L"SsrStrength", s.light.strength), number(L"SsrBlur", s.light.blur),
-		number(L"SsgiRelief", s.light.relief), number(L"SsgiNormals", s.light.own) != 0 };
+		number(L"SsgiRelief", s.light.relief), number(L"SsgiNormals", s.light.own) != 0,
+		number(L"SsgiAway", s.light.away), number(L"SsgiMost", s.light.most), number(L"SsgiBright", s.light.bright) != 0 };
 	s.srSteady = number(L"SrSteady", s.srSteady);
 	s.sharperTextures = number(L"SharperTextures", s.sharperTextures) != 0;
 	wchar_t mode[24]{};
@@ -223,6 +227,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		number(L"Ssgi", s.light.on) && number(L"SsgiLight", s.light.light) && number(L"SsgiShade", s.light.shade) && number(L"SsgiReach", s.light.reach) &&
 		number(L"SsgiQuality", s.light.quality) && number(L"SsgiShow", s.light.show) && number(L"Ssr", s.light.mirrors) && number(L"SsrStrength", s.light.strength) &&
 		number(L"SsrBlur", s.light.blur) && number(L"SsgiRelief", s.light.relief) && number(L"SsgiNormals", s.light.own) &&
+		number(L"SsgiAway", s.light.away) && number(L"SsgiMost", s.light.most) && number(L"SsgiBright", s.light.bright) &&
 		WritePrivateProfileStringW(L"SceneFeed", L"DlssMode", kSuperModes[s.superMode], ini) != FALSE &&
 		WritePrivateProfileStringW(L"SceneFeed", L"GameTaa", s.gameTaa ? L"1" : L"0", ini) != FALSE && number(L"FrameWarp", s.warp) && number(L"WarpNear", s.warpNear) && number(L"WarpMost", s.warpMost) && number(L"WarpStrength", s.warpStrength);
 }
@@ -635,7 +640,7 @@ private:
 		for (MadeBy next = xefgBroke ? MadeBy::Frayxel : wanted;; next = MadeBy::Frayxel)
 		{
 			if (!generator || next != madeBy)
-				generator = next == MadeBy::Frayxel ? MakeFrayxelGenerator(device.Get()) : blend ? MakeTestGenerator(device.Get()) : MakeXeFgGenerator();
+				generator = next == MadeBy::Frayxel ? MakeFrayxelGenerator(device.Get(), GetPrivateProfileIntW(L"Standalone", L"FrayxelRails", 1, start.ini) != 0) : blend ? MakeTestGenerator(device.Get()) : MakeXeFgGenerator();
 			madeBy = next;
 			std::string error = "no command list";
 			bool made = Begin(groups[0], 0u);
@@ -1738,6 +1743,7 @@ private:
 		{
 			ReleaseBackBuffers();
 			measure.Broke();
+			quiet.reset();
 			hr = surface->ResizeBuffers(kBackBuffers, surfaceWidth, surfaceHeight, workFormat, 0);
 			if (FAILED(hr))
 				return Fail(Reason::NoSurface, hr, "ResizeBuffers");
@@ -1778,6 +1784,12 @@ private:
 		UINT support = 0u;
 		if (SUCCEEDED(surface->CheckColorSpaceSupport(colorSpace, &support)) && (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) != 0u)
 			surface->SetColorSpace1(colorSpace);
+		// In the game's process an overlay may look for the game's queue
+		if (!OwnProcess() && !quiet && GetPrivateProfileIntW(L"Standalone", L"HideQueue", 0, start.ini) != 0)
+		{
+			quiet.emplace(showQueue.Get());
+			Say("info", "host: the queue that shows the frames %s", quiet->Quiet() ? "says that it is one for compute, for the game's overlays" : "stays as it is: its methods aren't known");
+		}
 		return MakeTargets();
 	}
 
@@ -2264,8 +2276,10 @@ private:
 			zip.Add("frames.csv", WithoutNames(frames, names));
 		if (const std::string settings = read(ini, 1u << 20u); !settings.empty())
 			zip.Add("XeMFG-Standalone.ini", WithoutNames(settings, names));
-		// The logs: the front's with the host's lines in it, and the mod's own newest
-		for (const wchar_t* const pattern : { L"XeMFG-Standalone.log", L"XeMFG-Outside.log", L"dlssg_to_xefg*.log" })
+		// The logs: the front's with the host's lines in it, and the mod's own newest. Those of the time before go with them
+		std::vector<std::wstring> logs;
+		for (const wchar_t* const pattern : { L"XeMFG-Standalone.log", L"XeMFG-Standalone.previous.log", L"XeMFG-Outside.log", L"XeMFG-Outside.previous.log",
+				 L"dlssg_to_xefg*.log", L"dlssg_to_xefg*.previous.log" })
 		{
 			WIN32_FIND_DATAW found{}, newest{};
 			const HANDLE find = FindFirstFileW((folder + pattern).c_str(), &found);
@@ -2276,6 +2290,9 @@ private:
 					newest = found;
 			while (FindNextFileW(find, &found));
 			FindClose(find);
+			if (std::find(logs.begin(), logs.end(), newest.cFileName) != logs.end())
+				continue;
+			logs.push_back(newest.cFileName);
 			if (const std::string log = read(folder + newest.cFileName, 4u << 20u); !log.empty())
 				zip.Add(utf8(newest.cFileName), WithoutNames(log, names));
 		}
@@ -2602,6 +2619,7 @@ private:
 	ComPtr<ID3D12InfoQueue> messages;
 	UINT64 message = 0u;
 	ComPtr<ID3D12CommandQueue> workQueue, showQueue;
+	std::optional<QuietQueue> quiet; // of showQueue. Goes after the swap chain, further down, and before the queue
 	ComPtr<ID3D12Fence> workFence, showFence, copyFence, readyFence, takenFence;
 	xemfg_warp::QueueWait wait; // before a frame is turned
 	uint32_t turnedFrames = 0u;

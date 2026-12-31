@@ -187,6 +187,8 @@ void TestCommitWithCleanerUi()
         hud.composeCount = composeCount;
         for (uint32_t i = 0; i < composeCount; ++i) hud.compositions[i] = FakeDispatch{940u + i, 1u};
         hud.between = between;
+        hud.hasShown = (passCount + composeCount) % 2u != 0u;
+        hud.shown = FakeDispatch{960u, 1u};
         Window::Replacement rep{};
         rep.hasMap = true;
         rep.hud = &hud;
@@ -226,7 +228,10 @@ void TestCommitWithCleanerUi()
             last = pos;
         }
         // The compositions are the end of it, next to each other, behind one of their own
-        const size_t end = sink.log.size();
+        // and only the colors over the interface come after them, once they are through
+        CHECK((at({false, hud.shown, {}}) != SIZE_MAX) == hud.hasShown);
+        CHECK(!hud.hasShown || (sink.log.back() == (RecordedCmd{false, hud.shown, {}}) && sink.log[sink.log.size() - 2u] == (RecordedCmd{true, {}, between})));
+        const size_t end = sink.log.size() - (hud.hasShown ? 2u : 0u);
         CHECK(end > composeCount && sink.log[end - composeCount - 1] == (RecordedCmd{true, {}, between}));
         CHECK(end - composeCount - 1 > last);
         for (uint32_t i = 0; i < composeCount; ++i)

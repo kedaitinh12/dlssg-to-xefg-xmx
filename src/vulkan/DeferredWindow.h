@@ -50,7 +50,9 @@ public:
         std::array<DispatchT, 7> passes{};
         uint32_t composeCount = 0;
         std::array<DispatchT, 6> compositions{};
-        BarrierT between{}; // before each pass after the first, and before the compositions
+        BarrierT between{}; // before each pass after the first, before the compositions, and before `shown`
+        bool hasShown = false;
+        DispatchT shown{}; // colors over what is taken for interface (InterfaceShown.h)
     };
 
     struct Replacement
@@ -168,6 +170,10 @@ public:
         if (hud) {
             sink.EmitBarrier(hud->between);
             for (uint32_t i = 0; i < hud->composeCount; ++i) sink.EmitDispatch(hud->compositions[i]);
+            if (hud->hasShown) {
+                sink.EmitBarrier(hud->between);
+                sink.EmitDispatch(hud->shown);
+            }
         } else {
             sink.EmitDispatch(rep.compose);
         }

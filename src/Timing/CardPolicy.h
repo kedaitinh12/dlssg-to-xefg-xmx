@@ -146,4 +146,34 @@ inline std::string Number(double v, const char* format)
 // The game's memory has to go into the main memory: a known cause of stutter once frames are generated. A few megabytes come and go
 inline bool Spills(double inRamMB) noexcept { return inRamMB >= 64.0; }
 
+// The same while a game runs, for the log: when it begins, each time that it is twice as much, and when it is over
+class SpillWatch
+{
+public:
+	enum class Says : uint8_t { Nothing, Off, Back };
+	Says Add(double inRamMB) noexcept
+	{
+		if (inRamMB < 0.0)
+			return Says::Nothing;
+		if (Spills(inRamMB) && inRamMB >= 2.0 * said)
+		{
+			said = inRamMB;
+			calm = 0u;
+			return Says::Off;
+		}
+		calm = said > 0.0 && inRamMB < kBack ? calm + 1u : 0u;
+		if (calm < kCalm)
+			return Says::Nothing;
+		said = 0.0;
+		calm = 0u;
+		return Says::Back;
+	}
+
+private:
+	static constexpr double kBack = 16.0;
+	static constexpr uint32_t kCalm = 5u; // looks in a row
+	double said = 0.0;
+	uint32_t calm = 0u;
+};
+
 } // namespace xefg_card

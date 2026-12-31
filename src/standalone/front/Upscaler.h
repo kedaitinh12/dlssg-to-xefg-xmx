@@ -104,6 +104,7 @@ struct SrExtras
 	bool trails = false; // less of a trail behind what moves fast
 	uint32_t steady = 0u; // 0 to 100: fewer dots that blink
 	xemfg_ssgi::Choice light; // before it: light and shade between what is on the screen
+	bool clean = true; // before all of it: no numbers in the picture that are none, UpscalerClean.cpp
 	bool Any() const noexcept { return trails || steady != 0u; } // of UpscalerSteady.cpp's
 };
 class SrSteadier
@@ -115,6 +116,18 @@ public:
 	virtual void Behind(const OptiUpscale& u, bool trails, float share) = 0; // u as the game gave it. share: of steady, 0 to 1
 	virtual void Next() noexcept = 0; // behind both
 };
+class SrCleaner
+{
+public:
+	struct Found // since the call before, some calls late
+	{
+		uint32_t pixels = 0u, vectors = 0u;
+	};
+	virtual ~SrCleaner() = default;
+	virtual bool Fits(const OptiUpscale& u) const noexcept = 0;
+	virtual Found Before(OptiUpscale& u) = 0; // u gets another picture and other motion vectors, where theirs can have such numbers
+};
+std::unique_ptr<SrCleaner> MakeCleaner(ID3D12Device* device, const OptiUpscale& first, std::string& why);
 std::unique_ptr<SrSteadier> MakeSteadier(ID3D12Device* device, const OptiUpscale& first, std::string& why);
 std::unique_ptr<SrSharpener> MakeSharpener(ID3D12Device* device, const OptiUpscale& first, std::string& why);
 
@@ -174,6 +187,7 @@ public:
 		trails.store(extras.trails, std::memory_order_relaxed);
 		steady.store(extras.steady, std::memory_order_relaxed);
 		light.store(extras.light.Pack(), std::memory_order_relaxed);
+		clean.store(extras.clean, std::memory_order_relaxed);
 		sharp.store(sharpness, std::memory_order_relaxed);
 		preset.store(kind, std::memory_order_relaxed);
 		asked.store(static_cast<uint32_t>(wanted), std::memory_order_relaxed);
@@ -188,6 +202,7 @@ private:
 	uint32_t Run(const OptiUpscale& u, std::string& why);
 	void Retire(std::shared_ptr<void> old) noexcept;
 	SrSteadier* Steadier(const OptiUpscale& u, const SrExtras& extras);
+	void Clean(OptiUpscale& u);
 	void Light(OptiUpscale& u);
 	void Sharpen(const OptiUpscale& u);
 
@@ -197,7 +212,7 @@ private:
 	static constexpr uint64_t kPauseMs = 500u; // behind that much time without a picture the ones before have nothing to do with it
 	std::atomic<uint32_t> asked{ 0u }, preset{ 0u }, sharp{ 0u }, steady{ 0u };
 	std::atomic<uint64_t> light{ 0u };
-	std::atomic<bool> trails{ false };
+	std::atomic<bool> trails{ false }, clean{ true };
 	static inline thread_local bool running = false;
 	Sr made = Sr::Off;
 	uint32_t madePreset = 0u;
@@ -207,6 +222,9 @@ private:
 	std::unique_ptr<SrSharpener> sharpener;
 	std::unique_ptr<SrSteadier> steadier;
 	std::unique_ptr<xemfg_ssgi::Ssgi> lamp;
+	std::unique_ptr<SrCleaner> cleaner;
+	bool asTheyAre = false; // no cleaner here
+	uint64_t brokenPictures = 0u, sayAt = 1u;
 	bool unlit = false;   // the picture before had no light of the lamp's
 	bool dark = false;    // no lamp here
 	std::optional<bool> agrees; // the game's own normals and the depth, as was last said
