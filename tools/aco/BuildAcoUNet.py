@@ -46,7 +46,10 @@ kernels = {
     'Conv10': ('stripe_conv', '-DCIN=16 -DCOUT=16 -DLOWER=-128 -DROWS=4 -DCOLUMN_LOAD=1', (0,), both),
     'TailRows': ('tail_low_tile', tail + '-DREUSE_INPUT_ROWS=1', (0, 1, 4), new),
     'TailInterior': ('tail_low_tile', tail + '-DINTERIOR_TILES=1', (0, 1, 4), both),
+    # Step 11 and the composition in one. Its buffers come by address in the constants, and it has a root signature of its own with these tables
+    'TailCompose': ('tail_compose', '-DCACHE_COLUMNS=16 -DTILE_HEIGHT=8', (1, 2, 3, 4, 5, 6), both),
 }
+compose_tables, compose_constants = 'tisttt', 48 * 4  # compile_null.cpp
 
 
 def need(ok, what):
@@ -63,7 +66,7 @@ def adapt(name, src):
     """The halves of a wave hold a matrix's elements another way on RDNA 3 (layout.glsl)"""
     patterns = {
         'stripe_conv': r'(sums\[r\])\[(j)\]', 'decoder_cells': r'(sums\[r\])\[(j)\]', 'pool_stripe': r'(sums\[[0-3]\])\[(j)\]',
-        'pool_pairs': r'(sums\[o\]\[[0-3]\])\[(j)\]', 'tail_low_tile': r'(sums\[r(?:\+j)?\])\[(i)\]',
+        'pool_pairs': r'(sums\[o\]\[[0-3]\])\[(j)\]', 'tail_low_tile': r'(sums\[r(?:\+j)?\])\[(i)\]', 'tail_compose': r'(sums\[r\])\[(i)\]',
     }
     start = src.index('    uvec2 packed=uvec2(0);') if name == 'stripe_conv' else 0
     rest, n = re.subn(patterns[name], r'P0_READ(\1,\2)', src[start:])
@@ -71,14 +74,15 @@ def adapt(name, src):
     return change(src[:start] + rest, '#version 460\n', '#version 460\n' + (sources / 'layout.glsl').read_text() + '\n')
 
 
-def metadata(c, ident, family):
+def metadata(c, ident, family, tables=4):
     """What AMD's driver is told of a kernel (LLVM's AMDGPUUsage, AMDPAL metadata). A wave of the root signature with 48 constants and four tables starts with
-    the tables in s2 to s5 and the address of the constants, which don't fit into registers, in s6: spill_threshold 4 of the 56 that there are"""
+    the tables in s2 to s5 and the address of the constants, which don't fit into registers, in s6: spill_threshold 4 of the 56 that there are. Any more tables come
+    after the constants there"""
     none = 0xFFFFFFFF
     where = [none, none, 52, 53, 54, 55, 0x10000002] + [none] * 25
     group = [THREADS, 1, 1]
     stage = {
-        '.entry_point_symbol': '_amdgpu_cs_main', '.sgpr_count': max(20, c['sgprs']), '.vgpr_count': c['vgprs'], '.lds_size': c['lds'] * 512,
+        '.entry_point_symbol': '_amdgpu_cs_main', '.sgpr_count': max(24 if tables > 4 else 20, c['sgprs']), '.vgpr_count': c['vgprs'], '.lds_size': c['lds'] * 512,
         '.scratch_memory_size': 0, '.frontend_stack_size': 0, '.backend_stack_size': 0, '.uses_uavs': True, '.writes_uavs': True, '.uses_append_consume': False,
         '.orig_threadgroup_dimensions': group, '.unused_imm_const': [0, 0xFFFF0000, none, none], '.wavefront_size': 32, '.user_data_reg_map': where,
         '.threadgroup_dimensions': group, '.float_mode': c['float_mode'], '.fp16_overflow': False, '.ieee_mode': False, '.dynamic_vgpr_saved_count': 0,
@@ -87,7 +91,7 @@ def metadata(c, ident, family):
         '.vgpr_count_max': c['vgprs'], '.waves_per_se': 0,
     }
     return {'amdpal.version': [3, 8], 'amdpal.pipelines': [{
-        '.type': 'Cs', '.resource_hash': 12320851042866244097, '.spill_threshold': 4, '.user_data_limit': 56,
+        '.type': 'Cs', '.resource_hash': 12320851042866244097, '.spill_threshold': 4, '.user_data_limit': 52 + tables,
         '.shaders': {'.compute': {'.api_shader_hash': list(struct.unpack('<QQ', ident)), '.hardware_mapping': ['.cs'], '.shader_subtype': 'Unknown'}},
         '.hardware_stages': {'.cs': stage},
         '.registers': {11842: 52, 11843: 53, 11844: 54, 11845: 55, 11846: 0x10000002},
@@ -120,10 +124,11 @@ class Builder:
     def build(self, job):
         family, name, (chip, gfx, machine) = job
         _, defines, sets, _ = kernels[name]
+        compose = name == 'TailCompose'
         path = self.work / gfx / name
         path.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, RADV_FORCE_FAMILY=chip, VK_DRIVER_FILES=str(self.icd), MESA_SHADER_CACHE_DISABLE='true', VK_LOADER_LAYERS_DISABLE='~implicit~')
-        card = sp.run([self.compiler, self.work / f'{family}{name}.spv', 'tbbi'], cwd=path, env=env, check=True, stdout=sp.PIPE, stderr=sp.DEVNULL).stdout
+        card = sp.run([self.compiler, self.work / f'{family}{name}.spv', *([compose_tables, str(compose_constants)] if compose else ['tbbi'])], cwd=path, env=env, check=True, stdout=sp.PIPE, stderr=sp.DEVNULL).stdout
         need(chip.upper().encode() in card.upper(), f'{gfx}: compiled for {card}')
         c = json.loads((path / 'config.json').read_text())
         body = (path / 'body.bin').read_bytes()
@@ -136,7 +141,12 @@ class Builder:
         # its own and the 48 constants, of which the last 32 are set 0's descriptors
         nop = {'Rdna3': 's_nop 2', 'Rdna4': 's_wait_alu 0'}[family]
         lines = ['s_mov_b64 s[8:9], s[2:3]', 's_mov_b64 s[10:11], s[4:5]', 's_mov_b32 s12, s6', 's_getpc_b64 s[0:1]', nop, 's_sext_i32_i16 s3, s1']
-        lines += [f's_mov_b32 s{4 + i}, s{7 + table}' if table else f's_add_u32 s{4 + i}, s12, 80' for i, table in enumerate(sets)]
+        if compose:
+            # s4 to s7 are the first four tables', which are in s8 to s11 now. The fifth and the sixth are 16 + 48 * 4 + 4 * 4 bytes into the driver's memory
+            lines += ['s_mov_b64 s[20:21], s[8:9]', 's_mov_b64 s[22:23], s[10:11]', 's_mov_b32 s13, s3', nop, 's_load_dwordx2 s[8:9], s[12:13], 224',
+                      {'Rdna3': 's_waitcnt lgkmcnt(0)', 'Rdna4': 's_wait_kmcnt 0'}[family], 's_mov_b64 s[4:5], s[20:21]', 's_mov_b64 s[6:7], s[22:23]']
+        else:
+            lines += [f's_mov_b32 s{4 + i}, s{7 + table}' if table else f's_add_u32 s{4 + i}, s12, 80' for i, table in enumerate(sets)]
         lines += [f's_add_u32 s{4 + len(sets)}, s12, 16', nop]
         text = sp.run(['glslangValidator', '-E', *defines.split(), self.work / f'{family}{name}.comp'], check=True, stdout=sp.PIPE, text=True).stdout
         axes = 3 if re.search(r'gl_WorkGroupID\s*\.\s*z', text) else 2 if 'gl_WorkGroupID' in text else 1
@@ -150,7 +160,7 @@ class Builder:
         entry = '.text\n.p2align 8\n.globl _amdgpu_cs_main\n.type _amdgpu_cs_main,@function\n_amdgpu_cs_main:\n' + '\n'.join(lines) + \
             '\n.incbin "body.bin"\n.size _amdgpu_cs_main, .-_amdgpu_cs_main\n.fill 64,4,0xbf9f0000\n.section .note,"",@note\n.p2align 2\n.incbin "pal.note"\n'
         ident = hashlib.sha256(b'xemfg-aco-' + gfx.encode() + name.encode() + entry.encode() + body).digest()[:16]
-        packed = msgpack.packb(metadata(c, ident, family), use_bin_type=True)
+        packed = msgpack.packb(metadata(c, ident, family, max(4, len(sets)) if compose else 4), use_bin_type=True)
         (path / 'pal.note').write_bytes(struct.pack('<III', 7, len(packed), 32) + b'AMDGPU\0\0' + packed + bytes(-len(packed) % 4))
         (path / 'entry.s').write_text(entry)
         sp.run(['clang', '-target', 'amdgcn-amd-amdpal', '-mcpu=' + gfx, '-c', 'entry.s', '-o', 'kernel.elf'], cwd=path, check=True)
