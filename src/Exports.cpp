@@ -377,19 +377,23 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_ReleaseFeature(NGXHandle* handle)
 class EvaluateClock
 {
 public:
-	explicit EvaluateClock(uint32_t index) noexcept : first(index <= 1u), from(Now()) {}
+	explicit EvaluateClock(uint32_t index) noexcept : first(index <= 1u), from(xefg_card::Sensors::Now()) {}
 	~EvaluateClock()
 	{
 		static LongFrames frames;
-		if (const auto l = frames.Call(first, from, Now()); l.is)
-			Log::Info("A long frame: {:.0f} ms instead of {:.1f}. {:.1f} ms of it were in this mod's calls, the rest is the game's, the driver's or Windows'{}", l.tookMs, l.usualMs, l.ownMs,
+		if (const auto l = frames.Call(first, from, xefg_card::Sensors::Now()); l.is)
+		{
+			// The memory watch asks on a thread of its own. If long frames keep coming together with that, it is what holds them up
+			const double asking = xefg_card::Sensors::Asking(from - l.tookMs, from);
+			Log::Info("A long frame: {:.0f} ms instead of {:.1f}. {:.1f} ms of it were in this mod's calls, the rest is the game's, the driver's or Windows'{}{}", l.tookMs, l.usualMs, l.ownMs,
+				asking > 0.0 ? std::format(". In {:.1f} ms of it another thread of this mod asked how full the memory is", asking) : std::string{},
 				l.others ? std::format(". {} more since the last one that is told of here", l.others) : std::string{});
+		}
 	}
 	EvaluateClock(const EvaluateClock&) = delete;
 	EvaluateClock& operator=(const EvaluateClock&) = delete;
 
 private:
-	static double Now() noexcept { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 	const bool first;
 	const double from;
 };

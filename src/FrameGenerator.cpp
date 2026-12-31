@@ -2790,7 +2790,7 @@ bool FrameGenerator::CreateContext()
 	return true;
 }
 
-void FrameGenerator::WatchMovedOff() noexcept
+void FrameGenerator::WatchMemory() noexcept
 {
 	if (!device)
 		return;
@@ -2799,7 +2799,23 @@ void FrameGenerator::WatchMovedOff() noexcept
 	const uint64_t answers = memoryWatch.Latest(r);
 	if (answers == movedOffAnswers)
 		return;
+	const bool first = movedOffAnswers == 0u;
 	movedOffAnswers = answers;
+	const xefg_card::Promise& p = r.promise;
+	if (first && p.allMB > 0.0)
+		Log::Info("Windows can promise {:.1f} GB to programs, RAM ({:.1f} GB) and page file together. {:.1f} GB of it are left", p.allMB / 1024.0, p.ramMB / 1024.0, p.leftMB / 1024.0);
+	switch (promised.Add(p))
+	{
+	case xefg_card::PromiseWatch::Says::Short:
+		Log::Warn("Windows has only {:.0f} MB left of the {:.1f} GB that it can promise to programs, RAM and page file together. When nothing is left, the game or its driver closes. "
+			"A page file that Windows sizes itself, on a drive with free space, or fewer open programs leave more", p.leftMB, p.allMB / 1024.0);
+		break;
+	case xefg_card::PromiseWatch::Says::Enough:
+		Log::Info("Windows has {:.1f} GB left for programs again", p.leftMB / 1024.0);
+		break;
+	default:
+		break;
+	}
 	const double mb = r.inRamMB;
 	movedOffAnew = xefg_card::Spills(mb);
 	switch (movedOff.Add(mb))
@@ -6624,7 +6640,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	{
 		HangWatchdog::Beat("DX12::CaptureRealFrame", true);
 		vramGuarded = PollVramGuard(requestedCount);
-		WatchMovedOff();
+		WatchMemory();
 		if (abProfiler.IsActive())
 			abProfiler.BeginStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::Capture);
 		bool batchedOutputRealDone = false;
