@@ -2081,7 +2081,7 @@ private:
 		ID3D12Resource* const straight = frame;
 		frame = warp.Draw(showList.Get(), turn, frame, share, GamesWindow(), now.warp && on && !menuOpen, now.warpStrength, now.warpMost);
 		const bool turned = frame != straight;
-		if (!waitTold && turned && ++turnedFrames >= 600u && wait.Usual() >= 0.0)
+		if (turned && ++turnedFrames % 16u == 0u && wait.Usual() >= 0.0)
 		{
 			waitTold = true;
 			Say("info", "host: the graphics card turns a frame %.2f ms after it's told to, %.2f ms one time in ten", wait.Usual(), wait.Most());
