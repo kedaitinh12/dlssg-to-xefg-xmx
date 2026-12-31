@@ -51,7 +51,17 @@
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelBothHdr.hlsl">
       <EntryPointName>composeAt</EntryPointName>
     </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelProfiles.hlsl">
+      <EntryPointName>lineProfiles</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelConsensus.hlsl">
+      <EntryPointName>lineConsensus</EntryPointName>
+    </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelLines.hlsl">
+      <EntryPointName>correctLines</EntryPointName>
+    </FxCompile>
     <None Include="$(MSBuildThisFileDirectory)shaders\Frayxel.hlsli" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\third_party\frayxel\line_flow.hlsl" />
     <None Include="$(MSBuildThisFileDirectory)..\..\third_party\frayxel\midpoint.hlsl" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Frayxel.cpp">
       <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\obj\generated\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>

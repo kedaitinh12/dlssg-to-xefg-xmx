@@ -242,6 +242,7 @@ struct ObservedBeginRenderingTag
     static void Call(PFN_vkCmdBeginRendering original, VkCommandBuffer command, const VkRenderingInfo* info)
     {
         if (Inside() || !info || !observer::Counting()) { original(command, info); return; }
+        if (observer::Looking()) observer::RenderingComes(command, *info);
         VkRenderingInfo edited;
         VkRenderingAttachmentInfo depth;
         original(command, observer::EditRendering(info, edited, depth));
@@ -256,16 +257,23 @@ struct ObservedEndRenderingTag
         if (!Inside() && observer::Counting()) observer::Ended(command);
     }
 };
-// One tag for every kind of draw: an indirect one counts as many as it may draw, an indirect-count one as one.
+// One tag for every kind of draw: an indirect one counts as many as it may draw, an indirect-count one as one. XeMFG: 2, one that says its vertices.
 template<uint32_t Kind> struct ObservedDrawTag
 {
     template<typename Fn, typename... Args> static void Call(Fn original, VkCommandBuffer command, Args... args)
     {
         if (observer::Counting() && !Inside()) observer::Drawing(command);
         original(command, args...);
-        if (observer::Counting() && !Inside()) observer::Drawn(command, Count(args...));
+        if (observer::Counting() && !Inside()) {
+            if constexpr (Kind == 2) Direct(command, args...);
+            else observer::Drawn(command, Count(args...));
+        }
     }
 private:
+    template<typename... Args> static void Direct(VkCommandBuffer command, uint32_t vertices, uint32_t instances, Args...) noexcept
+    {
+        observer::Drawn(command, 1u, vertices, instances);
+    }
     template<typename... Args> static uint32_t Count([[maybe_unused]] Args... args) noexcept
     {
         if constexpr (Kind == 1) return IndirectCount(args...);
@@ -407,8 +415,8 @@ inline void Fill(std::vector<Entry>& entries) {
   Add<44, ObservedBeginRenderingTag, void, VkCommandBuffer, const VkRenderingInfo*>(entries, "vkCmdBeginRenderingKHR");
   Add<45, ObservedEndRenderingTag, void, VkCommandBuffer>(entries, "vkCmdEndRendering");
   Add<46, ObservedEndRenderingTag, void, VkCommandBuffer>(entries, "vkCmdEndRenderingKHR");
-  Add<47, ObservedDrawTag<0>, void, VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t>(entries, "vkCmdDraw");
-  Add<48, ObservedDrawTag<0>, void, VkCommandBuffer, uint32_t, uint32_t, uint32_t, int32_t, uint32_t>(entries, "vkCmdDrawIndexed");
+  Add<47, ObservedDrawTag<2>, void, VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t>(entries, "vkCmdDraw");
+  Add<48, ObservedDrawTag<2>, void, VkCommandBuffer, uint32_t, uint32_t, uint32_t, int32_t, uint32_t>(entries, "vkCmdDrawIndexed");
   Add<49, ObservedDrawTag<1>, void, VkCommandBuffer, VkBuffer, VkDeviceSize, uint32_t, uint32_t>(entries, "vkCmdDrawIndirect");
   Add<50, ObservedDrawTag<1>, void, VkCommandBuffer, VkBuffer, VkDeviceSize, uint32_t, uint32_t>(entries, "vkCmdDrawIndexedIndirect");
   Add<51, ObservedDrawTag<0>, void, VkCommandBuffer, VkBuffer, VkDeviceSize, VkBuffer, VkDeviceSize, uint32_t, uint32_t>(entries, "vkCmdDrawIndirectCount");

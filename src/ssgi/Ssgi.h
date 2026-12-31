@@ -76,9 +76,9 @@ private:
 		uint32_t slices, steps, reach;
 		float most;
 		uint32_t show;
-		float mirrors, motionTo[2], resized[2], blur, relief;
+		float mirrors, motionTo[2], resized[2], blur, relief, fadeFrom, ceiling, bright;
 	};
-	static_assert(sizeof(Constants) == 26u * 4u);
+	static_assert(sizeof(Constants) == 29u * 4u);
 
 	bool Open(ID3D12Device* d, const Inputs& first, std::string& why);
 	HRESULT Texture(const wchar_t* name, DXGI_FORMAT f, Microsoft::WRL::ComPtr<ID3D12Resource>& out, UINT16 levels = 1u, D3D12_RESOURCE_FLAGS more = D3D12_RESOURCE_FLAG_NONE, UINT w = 0u, UINT h = 0u) noexcept;

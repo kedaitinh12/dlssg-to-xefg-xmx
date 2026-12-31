@@ -1888,7 +1888,7 @@ uint64_t SpeedKey(const Recording& r, uint32_t part) noexcept
 	if (r.cfg.vulkan)
 		for (const std::string& kernel : gPort.trials[part][kDeltaFg].kernels)
 			add(kernel.data(), kernel.size());
-	else if (const int32_t scale = WantedUNetScale(); part == xefg_dp4a_perf::kDotPortPartUNet)
+	if (const int32_t scale = WantedUNetScale(); part == xefg_dp4a_perf::kDotPortPartUNet)
 		add(&scale, sizeof(scale));
 	return key;
 }
@@ -2161,7 +2161,8 @@ Result RecordPart(Recording& r, uint32_t part, RecordFn record)
 		for (Tensor& deep : gPort.deep)
 			if (deep.buffer)
 				gPort.retired.push_back(std::move(std::exchange(deep, {}).buffer));
-	const SideUNet side(part == xefg_dp4a_perf::kDotPortPartUNet && !r.cfg.vulkan && !IsLinAlg(r.cfg) && IsSideUNet());
+	const bool hasSmaller = r.cfg.vulkan ? r.cfg.vulkanTables && r.cfg.vulkanTables->hasScaled : !IsLinAlg(r.cfg);
+	const SideUNet side(part == xefg_dp4a_perf::kDotPortPartUNet && hasSmaller && IsSideUNet());
 	r.trial = r.faster = r.timed = false;
 	Result result = Result::Failed;
 	if (const uint32_t rivals = RivalsOf(r, part); rivals != 0u)
@@ -2760,8 +2761,17 @@ Result RecordUNet(Recording& r)
 	const bool k32 = !r.cfg.vulkan && IsK32(r.cfg);
 	// Delta-FG's smaller U-Net, for the dot product kernels: XeFG's input is made smaller, every layer runs at that size, and the last one's output
 	// becomes XeFG's size again
-	int32_t scale = linAlg || r.cfg.vulkan ? 0 : WantedUNetScale();
-	if (scale != 0)
+	int32_t scale = linAlg ? 0 : WantedUNetScale();
+	const auto scaledVk = [&](int32_t by) noexcept -> const VulkanDp4aPolicy::ScaledUNetEntry& { // Vulkan's kernels for the layers that have XeFG's textures otherwise
+		return r.cfg.vulkanTables->scaled[gPort.dotTable][UNetSizeClass(xefg_network_port::ScaledUNetSize(fullW, by), xefg_network_port::ScaledUNetSize(fullH, by))];
+	};
+	if (scale != 0 && r.cfg.vulkan)
+	{
+		if (!r.cfg.vulkanTables || !r.cfg.vulkanTables->hasScaled || gPort.vkFailedVariants.contains(scaledVk(scale).first.variant) ||
+			gPort.vkFailedVariants.contains(scaledVk(scale).last.variant) || gPort.failedBlobs.contains(PortUNetDown) || gPort.failedBlobs.contains(PortUNetUpscale))
+			scale = 0; // whole then
+	}
+	else if (scale != 0)
 	{
 		const auto& own = PortUNetScaleDxilLayers[gPort.dotTable][UNetSizeClass(xefg_network_port::ScaledUNetSize(fullW, scale), xefg_network_port::ScaledUNetSize(fullH, scale))];
 		for (const uint8_t* const blob : { own.first.blob, own.last.blob, B(PortUNetDown).data, B(PortUNetUpscale).data })
@@ -2785,10 +2795,13 @@ Result RecordUNet(Recording& r)
 		return !scaled || !ends ? upstreamDots[i] : i == 0u ? scaledDots.first : scaledDots.last;
 	};
 	const auto* vkDots = r.cfg.vulkan ? &r.cfg.vulkanTables->unet[gPort.dotTable][sizeClass] : nullptr;
+	const auto vkDotOf = [&](uint32_t i) noexcept -> const VulkanDp4aPolicy::UNetDotTableEntry& {
+		return !scaled || (i != 0u && i != kUNetLayers - 1u) ? (*vkDots)[i] : i == 0u ? scaledVk(scale).first : scaledVk(scale).last;
+	};
 	const auto& laVariants = UNetLinAlgVariants(r.cfg)[sizeClass];
 	const auto blobOf = [&](uint32_t i) noexcept -> Blob {
 		if (vkDots)
-			return Blob{ nullptr, 0u, (*vkDots)[i].variant.c_str() };
+			return Blob{ nullptr, 0u, vkDotOf(i).variant.c_str(), false, scaled && (i == 0u || i == kUNetLayers - 1u) };
 		if (linAlg)
 			return Blob{ laVariants[i].blob, laVariants[i].size };
 		return Blob{ dotOf(i).blob, dotOf(i).size, nullptr, 0u, scaled && (i == 0u || i == kUNetLayers - 1u) };
@@ -2796,7 +2809,7 @@ Result RecordUNet(Recording& r)
 	const Products* fewer = nullptr; // settled once the usual kernels are there, too
 	const auto productsOf = [&](uint32_t i) noexcept -> const ProductsLayer* {
 		const ProductsLayer* found = nullptr;
-		if (fewer)
+		if (fewer && !(scaled && (i == 0u || i == kUNetLayers - 1u))) // these read and write XeFG's textures
 			for (const ProductsLayer& layer : *fewer->layers) // the one by rows is after the other one
 				if (layer.entry.layer == i && (!layer.rows || (W <= VulkanDp4aPolicy::kProductRowsWidth && H <= VulkanDp4aPolicy::kProductRowsHeight)))
 					found = &layer;
@@ -2806,7 +2819,7 @@ Result RecordUNet(Recording& r)
 		if (productsOf(i))
 			return kUNetDefs[i].kind == UNetKind::Up;
 		if (vkDots)
-			return (*vkDots)[i].fused;
+			return vkDotOf(i).fused;
 		return linAlg ? laVariants[i].fused : dotOf(i).fused;
 	};
 
@@ -2885,8 +2898,8 @@ Result RecordUNet(Recording& r)
 		{
 			if (const ProductsLayer* const products = productsOf(i))
 				kernels[i] = ProductsName(*products, r.cfg.model);
-			else if (VulkanDp4aPolicy::IsFastVariant((*vkDots)[i].variant))
-				kernels[i] = (*vkDots)[i].variant;
+			else if (VulkanDp4aPolicy::IsFastVariant(vkDotOf(i).variant))
+				kernels[i] = vkDotOf(i).variant;
 			else if (kUNetDefs[i].kind == UNetKind::Up && kUNetDefs[i].skip >= 0 && !isFusedLayer(i) && upsample.IsVulkanVariant())
 				kernels[i] = upsample.variant;
 			usual.push_back(VulkanBlob(r.cfg.vulkanUsualTables->unet[gPort.dotTable][sizeClass][i].variant.c_str()));
@@ -3039,7 +3052,7 @@ Result RecordUNet(Recording& r)
 		bind(K(blobOf(i)), part.params[i]->GetGPUVirtualAddress(), uint64_t{ d.cout } * 4u);
 		if (vkDots)
 		{
-			const auto groups = xefg_network_port::UNetDotGroups((*vkDots)[i], outW, outH, d.cout);
+			const auto groups = xefg_network_port::UNetDotGroups(vkDotOf(i), outW, outH, d.cout);
 			r.orig.dispatch(r.list, groups.x, groups.y, 1);
 		}
 		else if (linAlg)
