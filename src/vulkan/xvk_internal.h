@@ -1248,7 +1248,7 @@ public:
     VkDevice vkDevice() const { return device_; }
     VkPipelineCache basePipelineCache() const noexcept { return basePipelineCache_; }
     void MarkBasePipelineCacheDirty() noexcept { baseCacheDirty_.store(true, std::memory_order_release); }
-    void SaveBasePipelineCache() noexcept;
+    void SaveBasePipelineCache(bool soon = false) noexcept;
     VkPhysicalDevice physical() const { return physical_; }
     uint32_t queueFamily() const { return queueFamily_; }
     const VkPhysicalDeviceProperties& properties() const { return properties_; }

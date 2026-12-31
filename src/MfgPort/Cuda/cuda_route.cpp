@@ -3734,6 +3734,7 @@ bool InstallBlobCacheOnly(ID3D12Device* device, HMODULE providerModule) noexcept
 void ContextRetired() noexcept
 {
     gBlobCache.ContextRetired();
+    gBlobCache.SaveToDisk(true);
     if (gState.load(std::memory_order_acquire) != State::Active) return;
     try
     {
@@ -3746,9 +3747,9 @@ void ContextRetired() noexcept
     RetireDropped();
 }
 
-void FlushBlobCache() noexcept
+void FlushBlobCache(bool soon) noexcept
 {
-    gBlobCache.SaveToDisk();
+    gBlobCache.SaveToDisk(soon);
 }
 
 PipelineCacheCounters PipelineCacheStats() noexcept

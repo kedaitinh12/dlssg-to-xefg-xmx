@@ -2458,6 +2458,11 @@ void PostHostInitSuccess(xefg_swapchain_handle_t hSwapChain, ID3D12CommandQueue*
 	}
 	Log::NotifyDlssgIdleHostActive();
 	Pacing::HostPresentWait::SetFgEnabled(false);
+	{
+		const auto pipelines = xefg_cuda::PipelineCacheStats();
+		Log::Info("Host XeFG context: pipelines kept from before {}, compiled {}", pipelines.hits, pipelines.misses);
+		xefg_cuda::FlushBlobCache(true); // here nobody ever says that the game is over
+	}
 	const auto rsOv = xefg_wmma::GetRsOverrideStats();
 	Log::Info("rs_override \"applied\":{},\"skipped_route_off\":{}", rsOv.applied, rsOv.skippedRouteOff);
 	{

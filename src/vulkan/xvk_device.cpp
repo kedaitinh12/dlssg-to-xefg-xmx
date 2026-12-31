@@ -2,6 +2,7 @@
 #include "../Timing/FeatureMeasure.h"
 #include "../CurvedFrames.h"
 #include "../StillShadows.h"
+#include "../WriteSoon.h"
 #include "SpirvDotFuse.h"
 #include "VulkanPolicy.h"
 #include <cstdio>
@@ -117,7 +118,7 @@ Device::~Device()
     }
 }
 
-void Device::SaveBasePipelineCache() noexcept
+void Device::SaveBasePipelineCache(bool soon) noexcept
 {
     if (!device_ || !basePipelineCache_ || !vk_.vkGetPipelineCacheData || baseCachePath_.empty())
         return;
@@ -130,17 +131,11 @@ void Device::SaveBasePipelineCache() noexcept
         std::vector<uint8_t> blob(bytes);
         if (vk_.vkGetPipelineCacheData(device_, basePipelineCache_, &bytes, blob.data()) != VK_SUCCESS || !bytes)
             return;
-        std::filesystem::path tmpPath = baseCachePath_;
-        tmpPath += L".tmp";
-        {
-            std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
-            if (!out.write(reinterpret_cast<const char*>(blob.data()), static_cast<std::streamsize>(bytes)))
-                return;
-        }
-        std::error_code ec;
-        std::filesystem::rename(tmpPath, baseCachePath_, ec);
-        if (ec)
-            std::filesystem::remove(tmpPath, ec);
+        blob.resize(bytes);
+        if (soon)
+            WriteSoon::Later(baseCachePath_, std::move(blob));
+        else
+            WriteSoon::Now(baseCachePath_, std::move(blob));
     } catch (...) {
     }
 }
@@ -1755,9 +1750,12 @@ void SetCoopMatrixEnabled(ID3D12Device* device, bool enabled) noexcept
 {
     if (auto* own = Own<Device>(device)) own->coopmat().Enable(enabled);
 }
-void FlushCoopMatrixCache(ID3D12Device* device) noexcept
+void FlushPipelineCaches(ID3D12Device* device) noexcept
 {
-    if (auto* own = Own<Device>(device)) own->coopmat().SavePipelineCache();
+    if (auto* own = Own<Device>(device)) {
+        own->SaveBasePipelineCache(true);
+        own->coopmat().SavePipelineCache(true);
+    }
 }
 bool HasCoopMatrixStride5(ID3D12Device* device) noexcept
 {

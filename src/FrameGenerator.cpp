@@ -2650,6 +2650,7 @@ bool FrameGenerator::CreateContext()
 			createMs, initMs, createMs + initMs,
 			psoCacheAfter.hits - psoCacheBefore.hits,
 			psoCacheAfter.misses - psoCacheBefore.misses);
+		xefg_cuda::FlushBlobCache(true); // many a game never shuts DLSS-G down
 		{
 			const bool isRecreate = gFirstContextInitTimingLogged.exchange(true, std::memory_order_acq_rel);
 			init_timing::Fields tf{};

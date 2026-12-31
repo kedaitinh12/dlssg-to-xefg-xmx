@@ -3,7 +3,7 @@
 #pragma once
 
 #include "../Sha256.h"
-#include "../../FileReplace.h"
+#include "../../WriteSoon.h"
 
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -138,7 +138,8 @@ namespace xefg_cuda
 			}
 		}
 
-		void SaveToDisk() noexcept
+		// What is new is kept for the next start. soon: by another thread, for a game that goes on; else before it returns
+		void SaveToDisk(bool soon = false) noexcept
 		{
 			try
 			{
@@ -170,30 +171,30 @@ namespace xefg_cuda
 					toWrite.push_back(&e);
 				}
 
-				std::filesystem::path tmpPath = path;
-				tmpPath += L".tmp";
+				std::vector<uint8_t> bytes;
+				bytes.reserve(totalBytes);
+				const auto put = [&](const void* from, size_t size) {
+					const auto* const b = static_cast<const uint8_t*>(from);
+					bytes.insert(bytes.end(), b, b + size);
+				};
+				const DiskHeader hdr{ kDiskMagic, kDiskVersion, vendorId, deviceId, static_cast<uint32_t>(toWrite.size()) };
+				put(&hdr, sizeof(hdr));
+				for (const Entry* e : toWrite)
 				{
-					std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
-					DiskHeader hdr{ kDiskMagic, kDiskVersion, vendorId, deviceId, static_cast<uint32_t>(toWrite.size()) };
-					if (!out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr)))
-						return;
-					for (const Entry* e : toWrite)
-					{
-						DiskEntryHeader eh{};
-						std::memcpy(eh.rootDigest, e->key.root.digest.data(), sizeof(eh.rootDigest));
-						eh.rootNodeMask = e->key.root.nodeMask;
-						std::memcpy(eh.csDigest, e->key.csDigest.data(), sizeof(eh.csDigest));
-						eh.nodeMask = e->key.nodeMask;
-						eh.flags = static_cast<uint32_t>(e->key.flags);
-						eh.blobSize = static_cast<uint32_t>(e->blob->size());
-						if (!out.write(reinterpret_cast<const char*>(&eh), sizeof(eh)) ||
-							!out.write(reinterpret_cast<const char*>(e->blob->data()), static_cast<std::streamsize>(e->blob->size())))
-							return;
-					}
+					DiskEntryHeader eh{};
+					std::memcpy(eh.rootDigest, e->key.root.digest.data(), sizeof(eh.rootDigest));
+					eh.rootNodeMask = e->key.root.nodeMask;
+					std::memcpy(eh.csDigest, e->key.csDigest.data(), sizeof(eh.csDigest));
+					eh.nodeMask = e->key.nodeMask;
+					eh.flags = static_cast<uint32_t>(e->key.flags);
+					eh.blobSize = static_cast<uint32_t>(e->blob->size());
+					put(&eh, sizeof(eh));
+					put(e->blob->data(), e->blob->size());
 				}
-				std::error_code ec;
-				if (!FileReplace::MoveRetrying(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-					std::filesystem::remove(tmpPath, ec);
+				if (soon)
+					WriteSoon::Later(path, std::move(bytes));
+				else
+					WriteSoon::Now(path, std::move(bytes));
 			}
 			catch (...)
 			{
@@ -231,14 +232,11 @@ namespace xefg_cuda
 					hits_.fetch_add(1, std::memory_order_relaxed);
 					return hr;
 				}
-				// Driver rejected stale blob (e.g. driver/flags change): fall back to cold compile.
-				{
-					std::lock_guard lock(mutex_);
-					Erase(key);
-					dirty_ = true;
-				}
-				misses_.fetch_add(1, std::memory_order_relaxed);
-				return create(desc, out);
+				// Driver rejected stale blob (e.g. driver/flags change): fall back to cold compile, and keep what comes of it.
+				std::lock_guard lock(mutex_);
+				Erase(key);
+				dirty_ = true;
+				remember = true;
 			}
 
 			misses_.fetch_add(1, std::memory_order_relaxed);

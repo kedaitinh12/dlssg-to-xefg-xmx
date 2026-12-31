@@ -73,6 +73,7 @@
 #include "LastView.h"
 #include "LongFrames.h"
 #include "ShortFreeze.h"
+#include "WriteSoon.h"
 #include "WhyNotLoaded.h"
 #include <cmath>
 #include <cstdio>
@@ -148,6 +149,17 @@ namespace turn_shaders
 }
 
 // A game that runs at `every` ms a frame and looks of the watchdog's, until `until`
+static void TestWriteSoon()
+{
+	// The newest wish for a file is the one that is written, whatever the order they come to their turn in. Another file has nothing to do with it
+	WriteSoon::Order order;
+	const uint64_t first = order.Next(L"a"), other = order.Next(L"b"), second = order.Next(L"a");
+	CHECK(!order.Newest(L"a", first));
+	CHECK(order.Newest(L"a", second));
+	CHECK(order.Newest(L"b", other));
+	CHECK(!order.Newest(L"c", second));
+}
+
 static void TestShortFreeze()
 {
 	using Do = ShortFreeze::Do;
@@ -287,6 +299,7 @@ int main()
 {
 	TestLongFrames();
 	TestShortFreeze();
+	TestWriteSoon();
 	TestLastView();
 	CHECK(std::strstr(WhyNotLoaded::Text(225ul), "virus") && WhyNotLoaded::Text(225ul) == WhyNotLoaded::Text(226ul) && std::strstr(WhyNotLoaded::Text(4551ul), "Smart App Control"));
 	CHECK(std::strstr(WhyNotLoaded::Text(126ul), "isn't there") && std::strstr(WhyNotLoaded::Text(1455ul), "page file") && WhyNotLoaded::Text(0ul) == WhyNotLoaded::Text(999999ul));

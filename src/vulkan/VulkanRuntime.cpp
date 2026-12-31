@@ -2099,6 +2099,7 @@ namespace
 			static_cast<uint32_t>(motionFormat), hudlessFormat != DXGI_FORMAT_UNKNOWN, uiFormat != DXGI_FORMAT_UNKNOWN,
 			inverted ? "inverted depth" : "regular depth", jittered ? ", jittered motion vectors" : "", model,
 			ModelText(model));
+		xvk::FlushPipelineCaches(d.d3d.Get());
 
 		return true;
 	}

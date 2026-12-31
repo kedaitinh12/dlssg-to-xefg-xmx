@@ -2084,6 +2084,43 @@ jobs:
           Run "The same without the camera in every third" "host_route" @("-frames", "1", "-games", "24", "-gaps", "-against", "e2e\camera_host.bin", "-atmost", "0", "0")
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
+      # Neither of the two test programs shuts anything down, as many a game doesn't: what was compiled has to be there again all the same
+      # (src/WriteSoon.h), and the frames made with it are the same
+      - name: Compiled pipelines are kept for the next start
+        if: ${{ !cancelled() && matrix.part == 3 }}
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          if (-not (Test-Path e2e\libxell.dll)) {
+            Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxell.dll" -OutFile e2e\libxell.dll
+          }
+          if ((Get-FileHash e2e\libxell.dll).Hash -ne "D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7") { throw "Unexpected hash of libxell.dll" }
+          $kept = "$env:LOCALAPPDATA\dlssg-to-xefg\d3d12_pso_cache_v1_*.bin"
+          $failed = @()
+          function Run([string]$name, [string]$program, [string]$line, [bool]$again, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            if (-not $again) { Remove-Item $kept -ErrorAction SilentlyContinue }
+            & "e2e\$program.exe" e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            $code = $LASTEXITCODE
+            $told = @(Get-Content e2e\*.log | Where-Object { $_ -match $line })
+            $told | Select-Object -First 4
+            $files = @(Get-ChildItem $kept -ErrorAction SilentlyContinue)
+            $files | ForEach-Object { Write-Host "$($_.Name): $($_.Length) bytes" }
+            $found = if ($told -and $told[0] -match $line) { [int]$Matches[1] } else { -1 }
+            if ($code -eq 0 -and $files -and $files[0].Length -gt 1000 -and $(if ($again) { $found -gt 0 } else { $found -eq 0 })) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, {1} pipelines from before, the mod's log:" -f $code, $found)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 60
+          }
+          $line = "context timing: .*pso_cache_hits=(\d+)"
+          Run "DLSS-G, the first start" "end_to_end" $line $false @("-save", "e2e\kept.bin")
+          Run "DLSS-G, the next one" "end_to_end" $line $true @("-against", "e2e\kept.bin", "-atmost", "0", "0")
+          $line = "Host XeFG context: pipelines kept from before (\d+)"
+          Run "XeFG's own swap chain, the first start" "host_route" $line $false @("-frames", "1", "-games", "24", "-save", "e2e\kept_host.bin")
+          Run "XeFG's own swap chain, the next one" "host_route" $line $true @("-frames", "1", "-games", "24", "-against", "e2e\kept_host.bin", "-atmost", "0", "0")
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
       # Part 4 is at its time limit as it is
       - name: Frames of XeFG's own swap chain, one more
         if: ${{ !cancelled() && matrix.part == 1 }}
@@ -2395,6 +2432,29 @@ jobs:
             Run "Its side frames' U-Net at 1/2" ($side + ("-set", "UNetSideHalf=1", "-status", "Side frames' U-Net at 1/2 (Vulkan, 3x and up) | on: ", "-against", "e2e\four.bin", "-same", "2"))
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+      # The test program doesn't shut anything down, as many a game doesn't: what was compiled is kept all the same (src/WriteSoon.h). lavapipe compiles
+      # XeFG's networks for longer than it takes to run them once
+      - name: Compiled pipelines are kept for the next start
+        if: ${{ !cancelled() && matrix.part == 7 }}
+        shell: pwsh
+        run: |
+          $kept = "$env:LOCALAPPDATA\dlssg-to-xefg\vk_base_cache_v1_*.bin"
+          Remove-Item $kept -ErrorAction SilentlyContinue
+          foreach ($run in @(@("The first start", "-save", "e2e\kept.bin"), @("The next one", "-against", "e2e\kept.bin", "-atmost", "0", "0"))) {
+            Write-Host "=== $($run[0])"
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug @($run[1..($run.Count - 1)])
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            $files = @(Get-ChildItem $kept -ErrorAction SilentlyContinue)
+            $files | ForEach-Object { Write-Host "$($_.Name): $($_.Length) bytes" }
+            if ($code -ne 0 -or -not $files -or $files[0].Length -le 1000) {
+              Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 120
+              throw ("$($run[0]): exit code 0x{0:x8}, {1} files" -f $code, $files.Count)
+            }
+          }
 
   # The two ways the Vulkan exports find their provider, on Linux against fakes: the runtime built into the dll (what this
   # build has), and a build without the Vulkan headers that goes through a MFGUnlocker.asi in the process.
