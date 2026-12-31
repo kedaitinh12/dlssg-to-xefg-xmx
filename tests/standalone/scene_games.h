@@ -27,6 +27,8 @@ float4 Vs(uint id : SV_VertexID) : SV_Position
 	const float2 p = lerp(box.xy, box.zw, float2(id & 1, id >> 1)) + jitter.xy;
 	return float4(p.x / size.x * 2 - 1, 1 - p.y / size.y * 2, z, 1);
 }
+static const uint kCorners[6] = { 0, 1, 2, 2, 1, 3 };
+float4 ListVs(uint id : SV_VertexID) : SV_Position { return Vs(kCorners[id]); } // two triangles, as an interface has them
 float Hash(uint2 p) { uint h = p.x * 374761393u + p.y * 668265263u; h = (h ^ (h >> 13)) * 1274126177u; return float((h ^ (h >> 16)) & 255u) / 255.0; }
 float3 Color(float2 at)
 {
@@ -371,6 +373,7 @@ public:
 		Wait(done);
 	}
 	bool apart = false; // the panel is drawn into a texture of its own from now on, and laid over the scene by the last pass
+	bool lists = false; // from now on the panel is on a command list of its own, which another thread records, and goes over the picture with alpha
 	bool surfaces = false; // from now on it draws which way everything faces, too
 	bool Start(HWND window, UINT w, UINT h) override
 	{
@@ -447,7 +450,7 @@ public:
 	{
 		pan += kPan;
 		const UINT i = chain->GetCurrentBackBufferIndex();
-		if ((!Wait(used[i]) && !Went(HRESULT_FROM_WIN32(WAIT_TIMEOUT), "wait for the graphics card", device.Get())) || (apart && !layer && !Apart()) || (surfaces && !facing && !Surfaces()))
+		if ((!Wait(used[i]) && !Went(HRESULT_FROM_WIN32(WAIT_TIMEOUT), "wait for the graphics card", device.Get())) || ((apart || lists) && !layer && !Apart()) || (surfaces && !facing && !Surfaces()))
 			return false;
 		allocators[i]->Reset();
 		list->Reset(allocators[i].Get(), surfaces ? surfacePso.Get() : scenePso.Get());
@@ -460,7 +463,7 @@ public:
 		targets[0].ptr += static_cast<SIZE_T>(i) * step;
 		targets[1].ptr += static_cast<SIZE_T>(3) * step;
 		const auto back = targets[0];
-		if (apart)
+		if (apart || lists)
 			targets[0].ptr = heap->GetCPUDescriptorHandleForHeapStart().ptr + static_cast<SIZE_T>(4) * step;
 		const auto move = [&](const ComPtr<ID3D12Resource>& r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
 			D3D12_RESOURCE_BARRIER t{};
@@ -470,8 +473,11 @@ public:
 		constexpr auto kDrawn = D3D12_RESOURCE_STATE_RENDER_TARGET;
 		if (elsewhere)
 			move(depth, kReads, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-		if (apart)
+		if (apart || lists)
 			move(own, kReads, kDrawn);
+		std::thread beside;
+		if (lists)
+			beside = std::thread([&, back] { Panel(i, back); }); // at the same time as what follows
 		const auto z = depthHeap->GetCPUDescriptorHandleForHeapStart();
 		const float none[4]{};
 		list->ClearRenderTargetView(targets[1], none, 0, nullptr);
@@ -528,6 +534,14 @@ public:
 			list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 			list->DrawInstanced(3, 1, 0, 0);
 		}
+		else if (lists)
+		{
+			move(own, kDrawn, D3D12_RESOURCE_STATE_COPY_SOURCE);
+			move(buffers[i], kDrawn, D3D12_RESOURCE_STATE_COPY_DEST);
+			list->CopyResource(buffers[i].Get(), own.Get());
+			move(buffers[i], D3D12_RESOURCE_STATE_COPY_DEST, kDrawn);
+			move(own, D3D12_RESOURCE_STATE_COPY_SOURCE, kReads);
+		}
 		else
 		{
 			list->OMSetRenderTargets(1, targets, FALSE, nullptr);
@@ -536,14 +550,16 @@ public:
 		}
 		for (auto& t : b)
 			std::swap(t.Transition.StateBefore, t.Transition.StateAfter);
-		list->ResourceBarrier(2, b);
+		list->ResourceBarrier(lists ? 1u : 2u, lists ? b + 1 : b); // the other list still draws into the picture
 		if (elsewhere)
 			move(depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, kReads);
 		list->Close();
-		ID3D12CommandList* lists[] = { list.Get() };
+		if (beside.joinable())
+			beside.join();
+		ID3D12CommandList* all[] = { list.Get(), panelList.Get() };
 		if (elsewhere)
 			queue->Wait(otherFence.Get(), done); // the last picture's reads
-		queue->ExecuteCommandLists(1, lists);
+		queue->ExecuteCommandLists(lists ? 2u : 1u, all);
 		if (elsewhere)
 			Reads(i);
 		const HRESULT hr = chain->Present(0, 0);
@@ -564,6 +580,25 @@ public:
 
 private:
 	static constexpr auto kReads = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	void Panel(UINT i, D3D12_CPU_DESCRIPTOR_HANDLE back)
+	{
+		panelAllocators[i]->Reset();
+		panelList->Reset(panelAllocators[i].Get(), listPso.Get());
+		const D3D12_VIEWPORT viewport{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
+		const D3D12_RECT rect{ 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
+		panelList->RSSetViewports(1, &viewport);
+		panelList->RSSetScissorRects(1, &rect);
+		panelList->OMSetRenderTargets(1, &back, FALSE, nullptr);
+		panelList->SetGraphicsRootSignature(root.Get());
+		panelList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		const SceneConstants c = ScenePanel(width, height);
+		panelList->SetGraphicsRoot32BitConstants(0, sizeof(c) / 4u, &c, 0);
+		panelList->DrawInstanced(6, 1, 0, 0);
+		D3D12_RESOURCE_BARRIER t{};
+		t.Transition = { buffers[i].Get(), 0, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT };
+		panelList->ResourceBarrier(1, &t);
+		panelList->Close();
+	}
 	bool Surfaces()
 	{
 		const D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
@@ -645,7 +680,7 @@ Texture2D<float> depth : register(t0); Texture2D<float2> velocity : register(t1)
 	bool Apart()
 	{
 		const auto code = [](const char* entry, const char* profile) { return ShaderCode(kApartShader, sizeof(kApartShader) - 1u, entry, profile); };
-		const auto full = code("FullVs", "vs_5_0"), lay = code("LayPs", "ps_5_0"), vs = SceneCode("Vs", "vs_5_0"), panel = SceneCode("PanelPs", "ps_5_0");
+		const auto full = code("FullVs", "vs_5_0"), lay = code("LayPs", "ps_5_0"), vs = SceneCode("Vs", "vs_5_0"), panel = SceneCode("PanelPs", "ps_5_0"), corners = SceneCode("ListVs", "vs_5_0");
 		const D3D12_DESCRIPTOR_RANGE range{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0 };
 		D3D12_ROOT_PARAMETER p{};
 		p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -653,7 +688,7 @@ Texture2D<float> depth : register(t0); Texture2D<float2> velocity : register(t1)
 		const D3D12_ROOT_SIGNATURE_DESC desc{ 1, &p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
 		const D3D12_DESCRIPTOR_HEAP_DESC views{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
 		ComPtr<ID3DBlob> blob, error;
-		if (!full || !lay || !vs || !panel || FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
+		if (!full || !lay || !vs || !panel || !corners || FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
 			FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(layRoot.ReleaseAndGetAddressOf()))) ||
 			FAILED(device->CreateDescriptorHeap(&views, IID_PPV_ARGS(reads.ReleaseAndGetAddressOf()))))
 			return false;
@@ -677,6 +712,14 @@ Texture2D<float> depth : register(t0); Texture2D<float2> velocity : register(t1)
 		d.BlendState.RenderTarget[0] = { TRUE, FALSE, D3D12_BLEND_SRC_ALPHA, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_OP_ADD,
 			D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL };
 		if (FAILED(device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(overPso.ReleaseAndGetAddressOf()))))
+			return false;
+		d.VS = { corners->GetBufferPointer(), corners->GetBufferSize() };
+		if (FAILED(device->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(listPso.ReleaseAndGetAddressOf()))))
+			return false;
+		for (auto& a : panelAllocators)
+			if (!a && FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a))))
+				return false;
+		if (!panelList && (FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, panelAllocators[0].Get(), nullptr, IID_PPV_ARGS(&panelList))) || FAILED(panelList->Close())))
 			return false;
 		const D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
 		const D3D12_RESOURCE_DESC t{ D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, width, height, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, { 1, 0 }, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET };
@@ -753,10 +796,10 @@ Texture2D<float> depth : register(t0); Texture2D<float2> velocity : register(t1)
 	ComPtr<ID3D12Device> device;
 	ComPtr<ID3D12CommandQueue> queue;
 	ComPtr<ID3D12DescriptorHeap> heap, depthHeap, reads;
-	ComPtr<ID3D12CommandAllocator> allocators[3];
-	ComPtr<ID3D12GraphicsCommandList> list;
+	ComPtr<ID3D12CommandAllocator> allocators[3], panelAllocators[3];
+	ComPtr<ID3D12GraphicsCommandList> list, panelList;
 	ComPtr<ID3D12RootSignature> root, layRoot;
-	ComPtr<ID3D12PipelineState> scenePso, panelPso, overPso, layPso, surfacePso;
+	ComPtr<ID3D12PipelineState> scenePso, panelPso, overPso, layPso, surfacePso, listPso;
 	ComPtr<ID3D12Fence> fence;
 	ComPtr<ID3D12Resource> buffers[3], velocity, depth, own, layer, facing, material;
 	ComPtr<IDXGISwapChain3> chain;

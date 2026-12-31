@@ -46,8 +46,10 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <set>
 #include <sstream>
+#include <tuple>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -183,6 +185,7 @@ public:
 	virtual bool Frame(int x) = 0; // draws and shows one picture with the bar at x
 	virtual bool Resize(UINT w, UINT h) = 0;
 	virtual bool Stretches() const { return true; } // the picture can have another size than the window
+	virtual ID3D12CommandQueue* Queue() const { return nullptr; }
 	UINT width = 0u, height = 0u;
 };
 
@@ -291,10 +294,42 @@ struct DebugMessages
 	}
 };
 
+// An overlay that comes into a game which already runs and looks for the game's queue: the direct ones that it sees at work
+struct Overlay
+{
+	using ExecuteFn = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
+	static void Install(ID3D12CommandQueue* of)
+	{
+		void** const slot = *reinterpret_cast<void***>(of) + 10; // ExecuteCommandLists
+		if (*slot == reinterpret_cast<void*>(&Execute))
+			return;
+		execute = reinterpret_cast<ExecuteFn>(*slot);
+		DWORD before = 0;
+		VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &before);
+		*slot = reinterpret_cast<void*>(&Execute);
+		VirtualProtect(slot, sizeof(void*), before, &before);
+	}
+	static void STDMETHODCALLTYPE Execute(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists)
+	{
+		if (looks)
+		{
+			const D3D12_COMMAND_LIST_TYPE type = queue->GetDesc().Type;
+			std::scoped_lock guard(lock);
+			(type == D3D12_COMMAND_LIST_TYPE_DIRECT ? direct : others).insert(queue);
+		}
+		execute(queue, count, lists);
+	}
+	static inline ExecuteFn execute = nullptr;
+	static inline std::atomic_bool looks = false;
+	static inline std::mutex lock;
+	static inline std::set<ID3D12CommandQueue*> direct, others;
+};
+
 class Game12 final : public Game, public DebugMessages
 {
 public:
 	~Game12() override { Wait(done); }
+	ID3D12CommandQueue* Queue() const override { return queue.Get(); }
 	bool Start(HWND window, UINT w, UINT h) override
 	{
 		width = w;
@@ -315,6 +350,7 @@ public:
 		if (FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocators[0].Get(), nullptr, IID_PPV_ARGS(&list))))
 			return false;
 		list->Close();
+		Overlay::Install(queue.Get());
 		const auto d = ChainDesc(w, h);
 		ComPtr<IDXGISwapChain1> c;
 		return SUCCEEDED(factory->CreateSwapChainForHwnd(queue.Get(), window, &d, nullptr, nullptr, &c)) && SUCCEEDED(c.As(&chain)) && Targets();
@@ -609,6 +645,7 @@ private:
 };
 
 #include "scene_games.h"
+#include "layer_checks.h"
 #ifdef VULKAN_GAME
 #include "vulkan_game.h"
 #endif
@@ -624,6 +661,7 @@ std::wstring Folder()
 	f.resize(f.find_last_of(L'\\') + 1u);
 	return f;
 }
+const char kLogBefore[] = "the time before\n";
 std::string Text(const std::wstring& file)
 {
 	std::ifstream in(file.c_str(), std::ios::binary);
@@ -802,13 +840,16 @@ void SceneChecks(const std::wstring& motion, const Find& find, const Play& play,
 
 // The interface in a texture of its own: the generator has the scene without it, and the same picture everywhere else
 template <class Until, class Play>
-void ApartChecks(bool& apart, const std::wstring& motion, const std::wstring& hostLog, const Until& until, const Play& play)
+void ApartChecks(bool& apart, const std::wstring& motion, const std::wstring& hostLog, const Until& until, const Play& play, bool* lists = nullptr)
 {
 	apart = true;
 	const bool crosses = until(90000.0, [&] { return Count(Text(hostLog), "the picture without the interface, 720x405 in format 28: for the generator") == 1u; });
 	Check("the scene without an interface that has its own texture is found", crosses);
 	if (!crosses || !play(12))
+	{
+		apart = false;
 		return;
+	}
 	int covered = 0, differ = 0, beside = 0, same = 0;
 	const auto look = [&] {
 		covered = differ = beside = same = 0;
@@ -836,6 +877,18 @@ void ApartChecks(bool& apart, const std::wstring& motion, const std::wstring& ho
 	Check("behind the interface is the scene", covered >= 3 && differ * 4 >= covered * 3, std::to_string(differ) + " of " + std::to_string(covered) + " places");
 	Check("the rest is the picture that is shown", beside >= 60 && same == beside, std::to_string(same) + " of " + std::to_string(beside));
 	apart = false;
+	if (!lists)
+		return;
+	// The interface on another command list than the scene, which another thread records. Before that it's over the scene without alpha, where it isn't found
+	Check("an interface is known by the order of the draws, over several command lists too", LayersAreKnown());
+	const bool plain = play(12);
+	look();
+	Check("one that is drawn as if it were scene isn't taken for an interface", plain && differ == 0, std::to_string(differ) + " of " + std::to_string(covered) + " places");
+	*lists = true;
+	const bool found = until(120000.0, [&] { look(); return covered >= 3 && differ * 4 >= covered * 3; });
+	Check("the scene without an interface that has its own command list is found", found, std::to_string(differ) + " of " + std::to_string(covered) + " places");
+	Check("and the rest is the picture that is shown", beside >= 60 && same == beside, std::to_string(same) + " of " + std::to_string(beside));
+	*lists = false;
 }
 
 #ifdef _M_X64
@@ -1298,6 +1351,7 @@ void TestChecks(HWND window, LookGame11& game, const std::wstring& folder, const
 		log.find("XeMFG standalone") != std::string::npos, detail); // the front's: the host's lines are in a file of their own here
 	char user[256]{};
 	GetEnvironmentVariableA("USERNAME", user, sizeof(user));
+	Check("the log of the time before is in it", Text(to + L"\\XeMFG-Standalone.previous.log").find(kLogBefore) == 0u);
 	const auto has = [&](const std::string& text) { return user[0] && text.find(std::string("\\") + user + "\\") != std::string::npos; };
 	Check("nobody's name is in it", !has(report) && !has(frames) && !has(log) && !has(ini), user);
 }
@@ -1521,6 +1575,7 @@ int Another(const wchar_t* api, double seconds, const wchar_t* name = nullptr)
 #ifdef _M_X64
 #include "upscale_checks.h"
 #include "steady_checks.h"
+#include "clean_checks.h"
 #include "edge_checks.h"
 #include "frayxel_checks.h"
 #include "warp_checks.h"
@@ -1570,6 +1625,7 @@ int main(int argc, char** argv)
 	const auto setFeed = [&](const wchar_t* key, const wchar_t* value) { WritePrivateProfileStringW(L"SceneFeed", key, value, (folder + L"XeMFG-Standalone.ini").c_str()); };
 	set(L"SceneData", scene || taa || unity || within ? L"1" : L"0");
 	set(L"FindInterface", overlaid ? L"1" : L"0");
+	set(L"HideQueue", api == "d3d12" || api == "d3d9exinterface" ? L"1" : L"0"); // an overlay looks for the game's queue there
 	// Before a game's vectors are proven the search would take WARP so long that the time for that runs out
 	set(L"FindMovers", api == "d3d12camera" ? L"1" : L"0");
 	set(L"SsgiNormals", api == "d3d11scene" || api == "d3d12scene" ? L"2" : L"0"); // 2: whatever engine it is
@@ -1640,6 +1696,7 @@ int main(int argc, char** argv)
 	{
 		upscale_checks::Run(); // before the standalone's hooks are there
 		steady_checks::Run();
+		clean_checks::Run();
 		edge_checks::Run();
 		frayxel_checks::Run();
 		warp_checks::Run();
@@ -1648,6 +1705,12 @@ int main(int argc, char** argv)
 	}
 #endif
 
+	const std::wstring previous = folder + L"XeMFG-Standalone.previous.log";
+	if (looking) // a player's log of the time before
+	{
+		DeleteFileW(previous.c_str());
+		std::ofstream(log.c_str(), std::ios::binary) << kLogBefore << std::string(2000u, '.');
+	}
 	if (!outside)
 	{
 		const HMODULE front = LoadLibraryW((folder + (sizeof(void*) == 8u ? L"XeMFG-Standalone64.asi" : L"XeMFG-Standalone32.asi")).c_str());
@@ -1656,6 +1719,8 @@ int main(int argc, char** argv)
 		if (!ready)
 			return 1;
 	}
+	if (looking)
+		Check("the log of the time before is kept", Text(previous).find(kLogBefore) == 0u && Text(log).find(kLogBefore) == std::string::npos);
 #ifdef _M_X64
 	if (taa)
 		Check("a game's own search for DLSS stays its own", Bridge::Finds() == nullptr);
@@ -1901,6 +1966,19 @@ int main(int argc, char** argv)
 	const bool started = until(scene || taa || unity || within ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene || taa || unity || within ? 12u : 24u); });
 	Check("the host shows its frames", started && Count(Text(log), "host: showing") >= 1u && Count(Text(hostLog), "host: showing") >= 1u, std::to_string(shownFrames()) + " frames, " +
 		std::to_string(n) + " pictures");
+	if (api == "d3d12")
+		Check("the log says how the game waits", Count(Text(log), "the game's swap chain: 3 buffers, the game doesn't wait for it") == 1u);
+	if (api == "d3d12" && started && game->Queue())
+	{
+		const unsigned from = static_cast<unsigned>(shownFrames());
+		Overlay::looks = true;
+		const bool went = until(20000.0, [&] { return shownFrames() >= from + 8u; });
+		Overlay::looks = false;
+		std::scoped_lock guard(Overlay::lock);
+		// Of the host's two in this process, the one that shows is the second one for compute. In 32 bits they are in another one
+		Check("an overlay that comes later finds the game's queue and no other", went && Overlay::direct == std::set<ID3D12CommandQueue*>{ game->Queue() } &&
+			Overlay::others.size() == (sizeof(void*) == 8u ? 2u : 0u), std::to_string(Overlay::direct.size()) + " direct ones, " + std::to_string(Overlay::others.size()) + " others");
+	}
 	const double median = HostsTime(Record(record));
 	if (scene)
 	{
@@ -1931,6 +2009,13 @@ int main(int argc, char** argv)
 #ifdef VULKAN_GAME
 		if (vulkan)
 		{
+			// The picture before the interface, which this game draws in a pass of its own. First as if it were more of the scene
+			Check("an interface is known by the order of the passes", PassesAreKnown());
+			set(L"FindInterface", L"1");
+			const bool plain = play(24, nullptr) && Count(Text(hostLog), "the picture without the interface") == 0u;
+			Check("one that is drawn as if it were scene isn't taken for an interface", plain);
+			ApartChecks(static_cast<SceneGameVk&>(*game).apart, motion, hostLog, until, [&](int pictures) { return play(pictures, nullptr); });
+			set(L"FindInterface", L"0");
 			says();
 			return finish();
 		}
@@ -1938,7 +2023,8 @@ int main(int argc, char** argv)
 		{
 			auto* const eleven = dynamic_cast<SceneGame11*>(game.get());
 			set(L"FindInterface", L"1");
-			ApartChecks(eleven ? eleven->apart : dynamic_cast<SceneGame12&>(*game).apart, motion, hostLog, until, [&](int pictures) { return play(pictures, nullptr); });
+			auto* const twelve = dynamic_cast<SceneGame12*>(game.get());
+			ApartChecks(eleven ? eleven->apart : twelve->apart, motion, hostLog, until, [&](int pictures) { return play(pictures, nullptr); }, twelve ? &twelve->lists : nullptr);
 			set(L"FindInterface", L"0");
 		}
 		// The game has no engine that would draw another size, so its picture is only gone over: DittoSR at the picture's own size

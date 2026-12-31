@@ -2874,7 +2874,7 @@ ID3D12Resource* BeforeInterfaceLocked(Feed& feed, ID3D12Resource* color, const S
     ComPtr<ID3D12Device> owner;
     if (FAILED(capture.beforeUi->GetDevice(IID_PPV_ARGS(&owner))) || owner.Get() != feed.device.Get()) return nullptr;
     ++feed.layersSeen;
-    pair = {color,capture.beforeUi,capture.beforeUiState,terminal,feed.switches.interfaceStands};
+    pair = {color,capture.beforeUi,capture.beforeUiState,terminal,feed.switches.interfaceStands,capture.beforeUiAcross};
     auto* texture = feed.screenProbe.Record(feed.device.Get(),feed.list.Get(),feed.listSlot,
         feed.frame,feed.fence->GetCompletedValue(),pair);
     if (texture) ++feed.layersUsed;

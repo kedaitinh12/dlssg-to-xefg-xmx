@@ -53,6 +53,7 @@ namespace xvk
     }
     bool HasDotPayload(ID3D12Device*) noexcept { return false; }
     bool BeginDotPort(ID3D12GraphicsCommandList*, uint32_t, int32_t) noexcept { return false; }
+    void SetPairFrames(uint32_t, uint32_t) noexcept {}
     void EndDotPort(ID3D12GraphicsCommandList*) noexcept {}
     const char* DotSupportReason(ID3D12Device*) noexcept { return "stub"; }
     bool IsXvkDevice(ID3D12Device*) noexcept { return false; }

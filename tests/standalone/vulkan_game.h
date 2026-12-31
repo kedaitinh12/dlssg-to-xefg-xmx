@@ -26,6 +26,7 @@ public:
 			missing = "this Vulkan loader takes no driver from a program";
 	}
 	const char* missing = nullptr;
+	bool apart = false; // the panel is blended over the scene from now on, as an interface is. Before, nothing tells its draw from one of the scene
 
 	~SceneGameVk() override
 	{
@@ -124,6 +125,8 @@ public:
 			Draw(f.commands, c);
 		before = x;
 		Pass(f.commands, i, false);
+		if (apart)
+			vk.CmdBindPipeline(f.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[2]);
 		Draw(f.commands, ScenePanel(width, height));
 		if (newer)
 		{
@@ -273,7 +276,7 @@ private:
 		if (!Made(vk.CreatePipelineLayout(device, &l, nullptr, &layout)))
 			return false;
 		// The driver brings the shaders
-		VkGraphicsPipelineCreateInfo g[2]{};
+		VkGraphicsPipelineCreateInfo g[3]{};
 		VkPipelineShaderStageCreateInfo stages[2]{};
 		stages[0].sType = stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 		stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -325,7 +328,15 @@ private:
 			g[i].layout = layout;
 			g[i].renderPass = passes[i];
 		}
-		return Made(vk.CreateGraphicsPipelines(device, VK_NULL_HANDLE, 2u, g, nullptr, pipelines));
+		// The panel's once more, blended
+		VkPipelineColorBlendAttachmentState over = all[0];
+		over.blendEnable = VK_TRUE;
+		over.srcColorBlendFactor = over.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+		VkPipelineColorBlendStateCreateInfo blended = blend[1];
+		blended.pAttachments = &over;
+		g[2] = g[1];
+		g[2].pColorBlendState = &blended;
+		return Made(vk.CreateGraphicsPipelines(device, VK_NULL_HANDLE, 3u, g, nullptr, pipelines));
 	}
 	VkImageView View(VkImage image, VkFormat format)
 	{
@@ -509,7 +520,7 @@ private:
 	VkSwapchainKHR chain = VK_NULL_HANDLE;
 	VkCommandPool pool = VK_NULL_HANDLE;
 	VkPipelineLayout layout = VK_NULL_HANDLE;
-	VkPipeline pipelines[2]{};
+	VkPipeline pipelines[3]{};
 	VkRenderPass passes[2]{};
 	InFlight frames[2];
 	std::vector<VkImage> images;

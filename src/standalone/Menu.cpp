@@ -392,12 +392,12 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	ImGui::EndDisabled();
 	ImGui::EndDisabled();
 	const bool intoPicture = canHaveScene && block.api != Api::Vulkan; // nothing goes back into the game's picture there
-	ImGui::BeginDisabled(!intoPicture && (outside || block.api != Api::D3D9));
+	ImGui::BeginDisabled(!canHaveScene && (outside || block.api != Api::D3D9));
 	ImGui::Checkbox("Leave the game's interface out of the frames", &s.findInterface);
 	Tip("Looks for the picture as it is before the game draws its interface over it, so that the interface stands still in the frames that are made\n"
 		"between the game's, instead of being drawn along with what moves behind it. For games that draw it over the finished picture, or into a\n"
 		"picture of its own that the last step lays over the scene. It goes on when the two pictures only differ in some places that\n"
-		"stay where they are. Needs the depth and motion above, or super resolution, but not in Direct3D 9, where a change takes effect when the game\n"
+		"stay where they are. In Vulkan games only where the game draws its interface in a render pass of its own. Needs the depth and motion above, or super resolution, but not in Direct3D 9, where a change takes effect when the game\n"
 		"starts the next time. Turn it off if things flicker or an outline is left behind.");
 	ImGui::EndDisabled();
 	ImGui::BeginDisabled(!intoPicture);
@@ -448,6 +448,12 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 			Tip("How dark corners get. The game may have some of its own: ambient occlusion in its settings. Turn that off or this down if it's too much.");
 			ImGui::SliderInt("How far it looks", &s.light.reach, 5, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
 			Tip("In parts of the picture's height.");
+			ImGui::SliderInt("Less of it in the distance", &s.light.away, 0, 100, "%d %%", ImGuiSliderFlags_AlwaysClamp);
+			Tip("For fog, which gets the light of what is behind it: the more, the nearer it ends, reflections too. 0 %: it is the same everywhere.");
+			ImGui::SliderInt("Most light that a surface gets", &s.light.most, 0, 10, s.light.most == 0 ? "whatever comes" : "%d x its own", ImGuiSliderFlags_AlwaysClamp);
+			Tip("In times of its own color. For dark things that look veiled beside something bright.");
+			ImGui::Checkbox("No shade on what is bright", &s.light.bright);
+			Tip("Lamps, and what the sun shines on.");
 		}
 		ImGui::Checkbox("Reflections on level ground (SSR, experimental)", &s.light.mirrors);
 		Tip("Floors, streets and still water mirror what stands on them, as if they were wet. A game doesn't say how smooth its surfaces are, so whatever is\n"

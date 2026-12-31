@@ -693,7 +693,7 @@ VKAPI_ATTR VkResult VKAPI_CALL MyCreateSwapchain(VkDevice device, const VkSwapch
 	if (r == VK_SUCCESS)
 		r = d->GetSwapchainImagesKHR(device, *chain, &count, c->images.data());
 	if (r == VK_SUCCESS)
-		VulkanSceneImages(device, c->images);
+		VulkanSceneImages(device, c->images, c->size.width, c->size.height, copy);
 	std::scoped_lock lock(gMutex);
 	const auto w = gWindows.find(info->surface);
 	c->window = w != gWindows.end() ? w->second : nullptr;
@@ -798,7 +798,7 @@ bool OnPresent(VkQueue queue, const Queue& q, VkPresentInfoKHR& present) noexcep
 			followed = false;
 			VulkanSceneIdle(q.device->handle);
 		}
-		const bool converts = followed && VulkanScenePresent(q.device->handle, present, p.width, p.height, q.computes);
+		const bool converts = followed && VulkanScenePresent(q.device->handle, present, image < chain->images.size() ? chain->images[image] : VK_NULL_HANDLE, p.width, p.height, q.computes);
 		copied = step == Step::Copy && gCopier.On() == q.device && gCopier.Copy(queue, *chain, image, front.Slot(), front.Number(), present, converts);
 		if (!followed)
 		{

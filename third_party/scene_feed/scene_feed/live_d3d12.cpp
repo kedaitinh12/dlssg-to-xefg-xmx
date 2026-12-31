@@ -661,6 +661,8 @@ struct Core
     graph::Id layerTarget = 0;
     ComPtr<ID3D12Resource> layerCopy;
     order::Ticket layerTicket{};
+    layers::Between between;                // XeMFG
+    bool layerAcross = false;
     std::vector<Tracked> tracked;
     std::array<ComPtr<ID3D12CommandQueue>, order::kQueues> queues{};
     std::array<ComPtr<ID3D12Fence>, order::kFences> timelines{};
@@ -792,6 +794,7 @@ void ForgetOutputs(Core& core) noexcept
     for (auto& id : gOutputs) id.store(nullptr,std::memory_order_relaxed);
     core.nextDisplay = 0;
     core.layerTarget = 0;
+    core.between.Clear();
     core.layerTicket = {};
 }
 graph::Id gTracedPipeline = 0;
@@ -2522,14 +2525,18 @@ catch (...) {}
 
 // Copy only from an explicit, completed transition seen on this direct
 // list. Never infer a layout from a descriptor or insert inside a pass.
+std::atomic<uint32_t> gAcrossSaves{0};      // XeMFG: pictures kept before a list's first interface, since the last Present
+constexpr uint32_t kMostAcrossSaves = 3;
+std::atomic<bool> gEnhancedSeen{false};     // XeMFG: the game has layouts in place of states
 ID3D12Resource* SaveImage(ID3D12GraphicsCommandList* list, ListState& state, ID3D12Resource* source,
-    DXGI_FORMAT format, bool depth, bool display, const Shape* shape) noexcept
+    DXGI_FORMAT format, bool depth, bool display, const Shape* shape, bool drawn = false) noexcept
 {
     if (!list || !source || !state.direct || state.bundled || state.inPass || state.predicated || state.overflowed
         || state.epoch != gEpoch.load(std::memory_order_acquire)) return nullptr;
     const auto found = state.states.find(source);
     const auto required = depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET;
-    if (found == state.states.end() || found->second != uint32_t(required)) return nullptr;
+    // XeMFG, drawn: a list before this one left it as a target, and this one is about to draw into it without a word about its state
+    if (found == state.states.end() ? !drawn : found->second != uint32_t(required)) return nullptr;
     InsideScope inside;
     if (!SafeAddRef(source)) return nullptr;
     ComPtr<ID3D12Resource> held, saved;
@@ -2653,7 +2660,7 @@ ID3D12Resource* ComposeWithout(ID3D12GraphicsCommandList* list, ListState& state
 
 void OutputDraw(ID3D12GraphicsCommandList* list, ListState& state, UINT vertices, UINT instances, DrawAgain draw, void* call) noexcept
 {
-    state.outputTouched = true;
+    const bool begins = !std::exchange(state.outputTouched,true) && gSeekApart.load(std::memory_order_relaxed) && !gEnhancedSeen.load(std::memory_order_relaxed);
     const auto& first = state.colours[0];
     auto* const target = state.boundOutput;
     const auto* info = state.pipelineKnown && state.pipeline ? FindPipeline(state.pipeline) : nullptr;
@@ -2663,7 +2670,7 @@ void OutputDraw(ID3D12GraphicsCommandList* list, ListState& state, UINT vertices
         state.overlay.Clear();
         return;
     }
-    const layers::Step step = state.overlay.Observe(reinterpret_cast<uintptr_t>(target),info->blend,vertices,instances);
+    const layers::Step step = state.overlay.Observe(reinterpret_cast<uintptr_t>(target),info->blend,vertices,instances,begins);
     const bool lays = step == layers::Step::Cancel && state.overlay.scene && draw && gSeekApart.load(std::memory_order_relaxed);
     if (step != layers::Step::Save && !lays) return;
     const DXGI_FORMAT format = layers::Storage(first.format);
@@ -2673,7 +2680,9 @@ void OutputDraw(ID3D12GraphicsCommandList* list, ListState& state, UINT vertices
         state.overlay.saved = state.overlay.composed = state.layerCopy != nullptr;
         return;
     }
-    state.layerCopy = SaveImage(list,state,target,format,false,true,nullptr);
+    // A list that begins with interface: whether the scene was there before it shows later, so a few of these are kept in vain in each picture
+    if (state.overlay.follows && gAcrossSaves.fetch_add(1,std::memory_order_relaxed) >= kMostAcrossSaves) return;
+    state.layerCopy = SaveImage(list,state,target,format,false,true,nullptr,state.overlay.follows);
     state.overlay.saved = state.layerCopy != nullptr;
 }
 
@@ -2850,6 +2859,7 @@ try
     for (UINT32 group = 0; group < groups; ++group)
     {
         state->enhancedBarriers += barriers[group].NumBarriers;
+        gEnhancedSeen.store(true,std::memory_order_relaxed);
         if (barriers[group].Type != D3D12_BARRIER_TYPE_TEXTURE || !barriers[group].pTextureBarriers) continue;
         for (UINT32 index = 0; index < barriers[group].NumBarriers; ++index)
         {
@@ -3348,10 +3358,13 @@ void RetireLocked(Core& core, ComPtr<ID3D12Resource>&& object);
 void MergeLocked(Core& core, const ListState& list)
 {
     ++core.stats.lists;
-    if (list.outputTouched) {
+    if (list.outputTouched && !(list.direct && core.reader == core.submission.queue && !core.stats.unseen)) {
         core.layerTarget = 0;
-        if (list.direct && list.layerCopy && core.reader == core.submission.queue && list.overlay.Complete(list.overlay.target)
-            && !core.stats.unseen && SafeAddRef(list.layerCopy)) {
+        core.between.Clear();
+    }
+    else if (const auto what = list.outputTouched ? core.between.List(list.overlay) : layers::Between::What::Keep; what != layers::Between::What::Keep) {
+        core.layerTarget = 0;
+        if (what == layers::Between::What::Take && list.layerCopy && SafeAddRef(list.layerCopy)) {
             ComPtr<ID3D12Resource> image;
             image.Attach(list.layerCopy);
             if (core.layerCopy.Get() != image.Get()) {
@@ -3360,6 +3373,7 @@ void MergeLocked(Core& core, const ListState& list)
             }
             core.layerTicket = core.submission;
             core.layerTarget = list.overlay.target;
+            core.layerAcross = list.overlay.follows;
         }
     }
     core.graph.trace.Append(list.trace);
@@ -3423,6 +3437,7 @@ void MergeLocked(Core& core, const ListState& list)
 void UnseenLocked(Core& core) noexcept
 {
     core.layerTarget = 0;
+    core.between.Clear();
     ++core.stats.unseen;
     core.graph.trace.Invalidate("unseen_list");
     for (Tracked& target : core.tracked)
@@ -3509,6 +3524,7 @@ try
                     break;
                 }
             if (core.layerTicket.queue == q) core.layerTarget = 0;
+            core.between.Clear();
         }
         std::erase_if(core.traced, [&](const Core::Traced& other) {
             return !core.ordering.Inside(other.ticket.queue, other.ticket.value, other.ticket.value);
@@ -7283,7 +7299,10 @@ void FillLocked(Core& core, live::SceneCapture& out) noexcept
     if (core.layerTarget && core.layerTarget == core.displayed && core.layerCopy
         && !core.stats.unseen && core.layerTicket.queue == core.reader
         && core.ordering.Ordered(core.reader,core.layerTicket) && core.ordering.Finished(core.ordering.Snapshot(core.reader)))
+    {
         out.beforeUi = core.layerCopy.Get();
+        out.beforeUiAcross = core.layerAcross;
+    }
     for (const Tracked& target : core.tracked)
     {
         if (target.dead || !target.draws || !live_policy::SceneSized(target.view.Width(), target.view.Height(), core.outputWidth, core.outputHeight)) continue;
@@ -7756,6 +7775,8 @@ try
             return target.dead || (target.view.key != depthKey && target.view.key != velocityKey && target.lastFrame + kForgetFrames < frame);
         }), core.tracked.end());
         core.layerTarget = 0;
+        core.between.Clear();
+        gAcrossSaves.store(0,std::memory_order_relaxed);
         core.stats = FrameStats{};
         core.depth.copied = core.velocity.copied = false;
         core.otherDepth.copied = core.otherVelocity.copied = false;
