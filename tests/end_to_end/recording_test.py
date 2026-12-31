@@ -4,6 +4,7 @@
 written out for recording.cpp is what the frames had. With a folder, what was written out of a made-up game stays there, for recording.exe. With that
 folder and the file that recording.exe -record wrote: what the mod itself recorded of these frames has every bit of them."""
 import json
+import math
 import struct
 import sys
 import tempfile
@@ -155,6 +156,73 @@ def game(w: int, h: int, count: int, pan=(6, 2), box=(-4, 2)) -> tuple[list[dict
     return frames, textures
 
 
+def blocks(w: int, h: int, count: int) -> tuple[list[dict], list[dict]]:
+    """Blocks at several distances under a sky, and a camera that turns to and fro, and up and down: each frame has other vectors than the one before."""
+    rng = np.random.default_rng(11)
+    place = lambda t: (9.0 * math.sin(1.1 * t) + 5.0 * t, 6.0 * math.sin(1.7 * t + 0.6))
+    y, x = np.mgrid[0:h, 0:w]
+    grain = rng.random((h * 2, w * 2))
+    grain = (grain + np.roll(grain, 1, 0) + np.roll(grain, 1, 1) + np.roll(grain, (1, 1), (0, 1))) / 4  # so that half a pixel is half a step
+    things = [(0.0, 0, 0, 0, 0, 0.55, 0.0)]  # the sky: how far, where, how large, how bright and how rough it is
+    things += [(0.02, -w, h * 0.3, 4 * w, 4 * h, 0.35, 0.5)]
+    things += sorted((float(rng.uniform(0.05, 0.6)), float(rng.uniform(-0.2, 1.4) * w), float(rng.uniform(0.25, 0.9) * h), float(rng.uniform(0.06, 0.16) * w),
+                      float(rng.uniform(0.1, 0.3) * h), float(rng.uniform(0.1, 0.9)), 0.35) for _ in range(40))
+    frames = []
+    for t in range(count):
+        now, then = place(t), place(t - 1)
+        light, depth, motion = np.zeros((h, w)), np.zeros((h, w)), np.zeros((h, w, 2))
+        for d, left, top, width, height, bright, rough in things:
+            near = 0.6 + d
+            ox, oy = round(now[0] * near), round(now[1] * near)
+            here = np.ones((h, w), bool) if d == 0.0 else (x - ox >= left) & (x - ox < left + width) & (y - oy >= top) & (y - oy < top + height)
+            u, v = (x - ox + int(d * 977)) % (2 * w), (y - oy + int(d * 613)) % (2 * h)
+            light = np.where(here, bright + (rough or 0.15) * (grain[v, u] - 0.5), light)
+            depth = np.where(here, d, depth)
+            motion = np.where(here[..., None], np.array([round(then[0] * near) - ox, round(then[1] * near) - oy], float), motion)
+        code = np.concatenate([np.repeat(np.rint(np.clip(light, 0, 1) * 1023).astype(np.int64)[..., None], 3, -1), np.full((h, w, 1), 3)], -1)
+        shown = code.copy()
+        shown[h - 20:h - 6, 10:w // 3, :3] = np.where(((x // 4) % 2 == 0)[h - 20:h - 6, 10:w // 3, None], 1000, 40)
+        frames.append({"hudless": code, "backbuffer": shown, "depth": ordered(depth[::2, ::2, None], False), "motion": ordered(motion[::2, ::2], True)})
+    return frames, game(w, h, 0)[1]
+
+
+def judged(check, temp: Path) -> None:
+    """tools/ReadRecording.py check: a game that gives everything right, and one for each mistake."""
+    w, h, count = 320, 192, 5
+    frames, textures = blocks(w, h, count)
+    usual = [1.0, 0.5, 0.5, 0.1, 1000.0, 1.0]
+
+    def say(name: str, what: str, wanted: str, words: str = "", numbers: list[float] = usual, change=lambda n, f: f, calls=None) -> None:
+        folder = temp / name.replace(" ", "_")
+        write(folder, [change(n, dict(f)) for n, f in enumerate(frames)], textures, calls or [[float(n == 0), *numbers] for n in range(count)])
+        r = rr.Recording(folder)
+        out = rr.check(r)
+        r.data.close()
+        verdict, why = out[what]
+        print(f"     {name}, {what}: {verdict}, {why}")
+        check(f"check, {name}: {wanted}", verdict == wanted and words in why)
+
+    def with_motion(n: int, f: dict, of) -> dict:
+        m = np.stack([rr.numbers(f["motion"][..., c], rr.FP16, 16) for c in range(2)], -1)
+        return {**f, "motion": ordered(of(m), True)}
+
+    for what in ("motion vectors", "depth", "depth's place", "picture without the interface"):
+        say("all is right", what, "right")
+    say("the other way", "motion vectors", "wrong", "point the other way (", [1.0, -0.5, -0.5, 0.1, 1000.0, 1.0])
+    say("up is down", "motion vectors", "wrong", "the other way up and down", [1.0, 0.5, -0.5, 0.1, 1000.0, 1.0])
+    say("too short", "motion vectors", "wrong", "half as long", [1.0, 0.25, 0.25, 0.1, 1000.0, 1.0])
+    say("too long", "motion vectors", "wrong", "twice as long", [1.0, 1.0, 1.0, 0.1, 1000.0, 1.0])
+    say("a frame late", "motion vectors", "wrong", "a frame late", change=lambda n, f: {**f, "motion": frames[max(n - 1, 0)]["motion"]})
+    say("of nothing", "motion vectors", "doubtful", change=lambda n, f: with_motion(n, f, lambda m: np.random.default_rng(n).uniform(-16.0, 16.0, m.shape)))
+    say("standing still", "motion vectors", "unknown", change=lambda n, f: with_motion(n, f, lambda m: m * 0.0))
+    say("always anew", "motion vectors", "unknown", calls=[[1.0, *usual]] * count)
+    say("depth the other way", "depth", "wrong", "1 is far", [0.0, *usual[1:]])
+    say("depth of another size", "depth's place", "wrong", "beside", change=lambda n, f: {**f, "depth": f["depth"][np.arange(h // 2) * 85 // 100][:, np.arange(w // 2) * 85 // 100]})
+    say("no depth", "depth", "wrong", "the same everywhere", change=lambda n, f: {**f, "depth": f["depth"] * 0 + int(ordered(np.zeros(1), False)[0])})
+    say("the picture of the frame before", "picture without the interface", "wrong", "of the frame before", change=lambda n, f: {**f, "hudless": frames[max(n - 1, 0)]["hudless"]})
+    say("other colors", "picture without the interface", "doubtful", "colors", change=lambda n, f: {**f, "hudless": f["hudless"] * 3 // 4})
+
+
 def recorded(given: Path, where: Path) -> int:
     """What the mod recorded while recording.exe gave it the frames of this folder."""
     r, failed = rr.Recording(Path(where.read_text(encoding="utf-8"))), 0
@@ -253,6 +321,7 @@ def main() -> int:
         x, y = (w - 160) // 32 * 16, (h - 96) // 32 * 16
         check("from the middle", bool(((shown & 1023) == frames[3]["backbuffer"][y:y + 96, x:x + 160, 0]).all()))
         r.data.close()
+        judged(check, temp)
     print(f"recording_test: {failed} failed")
     return 1 if failed else 0
 

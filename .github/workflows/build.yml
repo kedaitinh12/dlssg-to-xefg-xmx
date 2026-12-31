@@ -1609,7 +1609,7 @@ jobs:
     name: Generated frames on WARP ${{ matrix.part }}/4
     needs: windows
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -2055,7 +2055,7 @@ jobs:
     name: Generated frames on lavapipe ${{ matrix.part }}/9
     needs: windows
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:

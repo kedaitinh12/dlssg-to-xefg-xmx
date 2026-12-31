@@ -51,6 +51,15 @@ const char* ApiName(Api a) noexcept
 	}
 }
 
+// The log of the time before stays beside the new one: after a game went down it is often started again before anyone asks for the log. Not one with
+// only a line or two, of a launcher in whose process there was nothing to do: it would take the place of the game's
+void KeepLog(const std::wstring& log, const std::wstring& previous) noexcept
+{
+	WIN32_FILE_ATTRIBUTE_DATA a{};
+	if (GetFileAttributesExW(log.c_str(), GetFileExInfoStandard, &a) && (a.nFileSizeHigh != 0u || a.nFileSizeLow >= 1024u))
+		MoveFileExW(log.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
 void WaitUntil(int64_t at) noexcept
 {
 	static thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -199,7 +208,9 @@ bool Front::Start(HMODULE self, bool fromOutside) noexcept
 	borderless = GetPrivateProfileIntW(L"Standalone", L"Borderless", 1, ini.c_str()) != 0;
 	{
 		std::scoped_lock lock(gLogMutex);
-		gLog = _wfsopen((folder + (outside ? L"XeMFG-Outside.log" : L"XeMFG-Standalone.log")).c_str(), L"w", _SH_DENYWR); // to be read while the game runs
+		const std::wstring log = folder + (outside ? L"XeMFG-Outside" : L"XeMFG-Standalone");
+		KeepLog(log + L".log", log + L".previous.log");
+		gLog = _wfsopen((log + L".log").c_str(), L"w", _SH_DENYWR); // to be read while the game runs
 	}
 	if (outside) // nothing is hooked here, and none of what follows is about this process
 	{

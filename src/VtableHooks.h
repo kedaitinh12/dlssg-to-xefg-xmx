@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <iterator>
 #include <mutex>
 #include <utility>
@@ -40,7 +41,8 @@ namespace VtableHooks
 	// What's below is guarded by it: one at a time installs hooks, whatever they're for
 	inline std::mutex lock;
 
-	inline Vtable vtables[32];
+	// From Direct3D 12's 1.619 on, every command list has a vtable of its own: as many as a game keeps lists (after the mGPU plugin for OptiScaler, GPL-3.0)
+	inline Vtable vtables[512];
 	inline size_t vtableCount = 0;
 	// Every function of the dll's that was put into one
 	inline void* installed[32];
@@ -86,7 +88,7 @@ namespace VtableHooks
 	public:
 		using Hooks = std::pair<size_t, void*>[Count]; // slot and hook
 
-		static constexpr size_t Max = 8;
+		static constexpr size_t Max = 128;
 
 		size_t Size() const { return count; }
 
@@ -98,10 +100,17 @@ namespace VtableHooks
 		bool Hook(void* object, const Hooks& hooks)
 		{
 			std::scoped_lock guard(lock);
-			if (Find(object))
-				return true;
-
 			const auto address = *static_cast<void***>(object);
+			if (const Entry* const known = Find(object))
+			{
+				// The vtable of a list that is gone can come back at the same place, for another list and without the hooks. What is there
+				// otherwise is another mod's hook over the dll's, and stays
+				for (size_t m = 0; m < Count; m++)
+					if (address[hooks[m].first] == known->original[m])
+						Patch(address, hooks[m].first, hooks[m].second);
+				return true;
+			}
+
 			const Vtable* const vtable = See(address);
 			if (!vtable || count == Max)
 				return false;
@@ -149,9 +158,14 @@ namespace VtableHooks
 		const Entry* Find(void* object) const
 		{
 			const auto address = *static_cast<void***>(object);
-			for (size_t i = 0, n = count; i < n; i++)
+			// Asked for with every hooked call, and mostly for the same list as before
+			static thread_local const Entry* last = nullptr;
+			const size_t n = count;
+			if (std::less_equal<>{}(+entries, last) && std::less<>{}(last, entries + n) && last->vtable->address == address)
+				return last;
+			for (size_t i = 0; i < n; i++)
 				if (entries[i].vtable->address == address)
-					return &entries[i];
+					return last = &entries[i];
 			return nullptr;
 		}
 

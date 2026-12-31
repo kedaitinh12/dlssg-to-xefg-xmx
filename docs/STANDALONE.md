@@ -287,7 +287,8 @@ the `.asi` removes it.
 
 Game, its API, 32 or 64-bit, graphics card and driver, base frame rate and what is shown, and these files from the game's folder:
 
-- `XeMFG-Standalone.log`, or from outside the game `XeMFG-Outside.log` beside `XeMFG-Host.exe`
+- `XeMFG-Standalone.log`, or from outside the game `XeMFG-Outside.log` beside `XeMFG-Host.exe`. The one of the time before is kept as `.previous.log`: if the
+  game went down and you started it again, that is the one to send
 - the mod's own log (`dlssg_to_xefg*.log`)
 
 Best is **Record a test** in the menu, which puts all of them into one file (`XeMFG-Test-<date>.zip`). Before a drop of the frame rate, a rhythm that
