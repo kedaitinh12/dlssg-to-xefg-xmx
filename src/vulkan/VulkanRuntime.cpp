@@ -2949,10 +2949,7 @@ namespace
 			cleanerUiFrames = cleanerUi ? xvk::GetSharpHudStats(d.d3d.Get()).cleanerUiFrames : 0u;
 			composed = xvk::OpticalComposeCommitCount(d.d3d.Get());
 		}
-		xefg_deep_reuse::Frame firstOfPair; // which of them a U-Net is for: the side frames' may be a smaller one
-		firstOfPair.place = range.first + 1u;
-		firstOfPair.count = f.exec.numInterpolatedFrames;
-		xefg_dp4a_port::BeginPairFrames(firstOfPair);
+		xvk::SetPairFrames(range.first + 1u, f.exec.numInterpolatedFrames);
 		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize, f.model);
 		CurvedFrames::Begin(f.exec.prev.viewMatrix, f.exec.next.viewMatrix, f.exec.next.projectionMatrix, f.exec.next.resetHistory != 0u);
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });

@@ -2799,6 +2799,14 @@ bool ReadVulkanDotVariant(ID3D12Device* device, const char* variantName,
 
 } // namespace
 
+void SetPairFrames(uint32_t first, uint32_t count) noexcept
+{
+    xefg_deep_reuse::Frame frame;
+    frame.place = first;
+    frame.count = count;
+    xefg_dp4a_port::BeginPairFrames(frame);
+}
+
 bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t model) noexcept
 {
     auto* own = Own<CommandList>(list);
