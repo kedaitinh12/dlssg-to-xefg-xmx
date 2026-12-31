@@ -86,7 +86,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   Frayxel's motion to a part of a pixel, the second reads the two pictures more sharply between their pixels. On made-up scenes the frames are off by 24 to
   43 % less with both, and the motion by 0.18 pixels in place of 0.58 (`tests/standalone`). `0` is quicker.
 - `FrayxelStill=1`, on by default and only in the ini, is for an interface that is drawn into the game's picture. What stays where it is on the screen while
-  the scene goes by under it is shown as the two pictures have it, and the scene beside it moves on as it does around it. @@
+  the scene goes by under it is shown as the two pictures have it, and the scene beside it moves on as it does around it.
+  On made-up scenes the frames are off by 42 to 62 % less there. In a quick turn a few specks stay beside the letters. `0` is quicker.
 - `TargetFps` (in the menu: **How many**) shows frames at a rate of its own instead of a multiple of the game's: 1 is the display's rate, any
   other number is taken as it is, for example 144 from a game that runs between 50 and 70. The frames are made for exactly the moments they
   are shown at, so they stay even while the game's rate goes up and down. Up to five are made for a picture. Compared with a multiple it costs

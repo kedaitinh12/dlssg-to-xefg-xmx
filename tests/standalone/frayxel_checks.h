@@ -615,7 +615,7 @@ inline void Extras(Bench& bench)
 		Dump(std::string(name) + "_with", with[0], w, h), Dump(std::string(name) + "_before", without[0], w, h), Dump(std::string(name) + "_right", right, w, h);
 		char text[200];
 		std::snprintf(text, sizeof(text), "at it off by %.2f of 255, %.2f as before; elsewhere %.3f and %.3f. The scene alone: %.2f and %.3f", on.first, off.first, on.second, off.second, none.first, none.second);
-		Check((std::string("Frayxel: an interface, the view ") + name).c_str(), on.first <= off.first + 0.01 && on.second <= off.second * 1.02 + 0.005, text);
+		Check((std::string("Frayxel: an interface, the view ") + name).c_str(), on.first <= 0.8 * off.first && on.second <= off.second * 1.02 + 0.005, text);
 	}
 }
 
