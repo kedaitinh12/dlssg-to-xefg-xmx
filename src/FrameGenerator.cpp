@@ -872,7 +872,8 @@ bool FrameGenerator::DriverOptimizes() noexcept
 			r.policy.Never();
 	}
 	const auto& o = Plugin::options;
-	const bool warps = o.rewrittenWarpD3d12.load(std::memory_order_relaxed) || o.opticalComposeD3d12.load(std::memory_order_relaxed);
+	const bool warps = o.rewrittenWarpD3d12.load(std::memory_order_relaxed) || o.rewrittenWarpAll.load(std::memory_order_relaxed) ||
+		o.opticalComposeD3d12.load(std::memory_order_relaxed);
 	const auto call = r.policy.Next(now, warps && o.driverOptimizes.load(std::memory_order_relaxed), xefg_pipelines_created.load(std::memory_order_relaxed), warps);
 	if (call != DriverOptimize::Call::None)
 	{

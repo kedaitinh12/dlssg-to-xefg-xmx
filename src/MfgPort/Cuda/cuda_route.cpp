@@ -1053,6 +1053,7 @@ std::atomic<AbPassBeginFn> gAbBeginPass{nullptr};
 std::atomic<AbPassEndFn> gAbEndPass{nullptr};
 thread_local uint64_t tEvalEpoch = 0;
 thread_local bool tEvalPadSplat = false;
+thread_local bool tEvalWarpTimes = false; // the rewritten warp and XeFG's take turns, or XeFG's stays (WarpTimes.h)
 thread_local bool tEvalAbActive = false;
 thread_local bool tEvalLaunchCuda = true;
 thread_local void* tEvalPassUser = nullptr;
@@ -1477,6 +1478,16 @@ bool ChainFirst(ID3D12GraphicsCommandList* list, const Recording& r, UINT x, UIN
     });
 }
 
+// The warp by the rewritten program or by XeFG's, whichever's turn it is. lastState is only what's bound while every hook is there and on
+bool WarpInTurn(ID3D12GraphicsCommandList* list, const Recording& r, UINT x, UINT y, UINT z, bool mayTime) noexcept
+{
+    if (!tEvalWarpTimes || !tEvalEpoch || r.list != list || r.layer || r.first || r.table != TableOf(list) || !gActive.load(std::memory_order_acquire) ||
+        !(r.tableRecord ? r.tableRecord->complete.load(std::memory_order_acquire) : r.tableHooked))
+        return false;
+    return xefg_warp_times::Dispatch(list, ListOriginal<SetPipelineStateFn>(list, kSetPipelineState), ListOriginal<DispatchFn>(list, kDispatch),
+        r.lastState, x, y, z, mayTime, "cuda");
+}
+
 // Only through a table that carries every hook: a recognized pipeline state seen by our SetPipelineState
 // is then the one the Dispatch runs. A retired own table (complete false) never launches.
 void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* self, UINT x, UINT y, UINT z)
@@ -1512,7 +1523,7 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* self, UINT x, UIN
             else if (!chainFirst) launched = Launch(self, r, x, y, z);
         }
     }
-    if (!launched)
+    if (!launched && !WarpInTurn(self, r, x, y, z, !recordPass))
         ListOriginal<DispatchFn>(self, kDispatch)(self, x, y, z);
     if (chainStep)
         WithChain(self, r, [&](const auto& resolve) { gChain.After(tChainPass, resolve); return true; });
@@ -2658,7 +2669,11 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
     const DWORD envLen = GetEnvironmentVariableA(envName, envBuf, static_cast<DWORD>(sizeof(envBuf)));
     const char* envPtr = (envLen > 0 && envLen < sizeof(envBuf)) ? envBuf : nullptr;
     const bool asked = gDeltaWarpIniEnabled.load(std::memory_order_acquire), softwareTest = xefg_warp_times::IsTest(device);
-    const bool crashLatched = idx != 0u && DeltaWarpAllRequested() && BeginDeltaWarpAllLatch(device);
+    const bool sameImage = VulkanPolicy::DeltaWarpGivesTheSameImage(varInfo);
+    char firstBuf[32]{};
+    const DWORD firstLen = GetEnvironmentVariableA("XEFG_DELTA_WARP", firstBuf, static_cast<DWORD>(sizeof(firstBuf)));
+    const bool firstAsked = VulkanPolicy::DeltaWarpD3d12Asked(asked, firstLen > 0 && firstLen < sizeof(firstBuf) ? firstBuf : nullptr);
+    const bool crashLatched = idx != 0u && (DeltaWarpAllRequested() || (sameImage && firstAsked)) && BeginDeltaWarpAllLatch(device);
 
     std::lock_guard lock(gDeltaWarpD3d12Mutex);
     EnsureDeltaWarpD3d12ProgramLoadedLocked();
@@ -2753,6 +2768,8 @@ bool TryEvaluateDeltaWarpD3d12VariantForDevice(
         in.iniEnabled = gDeltaWarpAllIniEnabled.load(std::memory_order_acquire);
         in.softwareTest = softwareTest;
         in.envOverride = envPtr;
+        in.sameImage = sameImage;
+        in.firstAsked = firstAsked;
         decision = VulkanPolicy::ResolveDeltaWarpD3d12AllGate(in);
     }
 
@@ -3378,6 +3395,32 @@ void SetLog(LogFunction log) noexcept { gLog.store(log, std::memory_order_relaxe
 
 void SetStackRecognition(bool enabled) noexcept { gStackRecognition.store(enabled, std::memory_order_relaxed); }
 
+// The last step of Install, under its lock: from here on the route is on
+static bool HookDevice(ID3D12Device* device, std::string& failure)
+{
+    ComPtr<IUnknown> identity;
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&identity)))) { failure = "device_identity"; return false; }
+    gIncrement = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    // The hooks check the device identity: it is published before they are installed.
+    gDeviceIdentity = identity.Detach();
+    gDevice = device;
+    gDevice->AddRef();
+    if (!PatchDevice(device, failure)) return false;
+    gReason.clear();
+    ClearCrashLatchFile();   // kernel creation survived; re-armed at the first launch
+    gActive.store(true, std::memory_order_release);
+    gState.store(State::Active, std::memory_order_release);
+    return true;
+}
+
+// XEFG_CUDA_HOOKS_TEST=1, for the workflow and only on Windows' software renderer: the route's hooks without NVIDIA's driver. Every layer stays with
+// XeFG's programs, so what else goes through those hooks can be tried where there is no such card
+static bool IsHooksTest(uint32_t vendorId) noexcept
+{
+    wchar_t text[4]{};
+    return vendorId == 0x1414u && GetEnvironmentVariableW(L"XEFG_CUDA_HOOKS_TEST", text, 4u) == 1u && text[0] == L'1';
+}
+
 bool Install(ID3D12Device* device, HMODULE providerModule, std::span<const unsigned char> fatbin, std::string& reason) noexcept
 {
     std::lock_guard lock(gMutex);
@@ -3432,6 +3475,15 @@ bool Install(ID3D12Device* device, HMODULE providerModule, std::span<const unsig
         }
         const LUID luid = device->GetAdapterLuid();
         const auto idInfo = adapter_identity::Probe(luid);
+        if (IsHooksTest(idInfo.vendorId))
+        {
+            std::string failure = "provider_image";
+            gCudaLayerOffMask.store(~0u, std::memory_order_release);
+            if (!ProviderRange(providerModule, gProviderBegin, gProviderEnd) || !HookDevice(device, failure))
+            { MarkUnavailable(failure); reason = gReason; return false; }
+            Log("cuda_route", "\"state\":\"active\",\"test\":\"hooks_only\"");
+            return true;
+        }
         if (idInfo.vendorId != 0x10DE) { MarkUnavailable("not_nvidia"); reason = gReason; return false; }
         gBlobCache.LoadFromDisk(idInfo.vendorId, idInfo.deviceId);
         std::string name;
@@ -3532,18 +3584,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, std::span<const unsig
             }
             gKernels[i] = handle;
         }
-        ComPtr<IUnknown> identity;
-        if (FAILED(device->QueryInterface(IID_PPV_ARGS(&identity)))) { MarkUnavailable("device_identity"); reason = gReason; return false; }
-        gIncrement = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        // The hooks check the device identity: it is published before they are installed.
-        gDeviceIdentity = identity.Detach();
-        gDevice = device;
-        gDevice->AddRef();
-        if (!PatchDevice(device, failure)) { MarkUnavailable(failure); reason = gReason; return false; }
-        gReason.clear();
-        ClearCrashLatchFile();   // kernel creation survived; re-armed at the first launch
-        gActive.store(true, std::memory_order_release);
-        gState.store(State::Active, std::memory_order_release);
+        if (!HookDevice(device, failure)) { MarkUnavailable(failure); reason = gReason; return false; }
         const auto initMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - createStart).count();
         Log("cuda_route", "\"state\":\"active\",\"compute_capability\":\"" + std::to_string(gMajor) + "." + std::to_string(gMinor) +
@@ -3637,6 +3678,7 @@ void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat, const void* conte
         catch (...) { tChainPass = {}; }
     tEvalEpoch = gEvalEpoch.fetch_add(1, std::memory_order_relaxed) + 1u;
     tEvalPadSplat = padSplat && xefg_wmma::PaddedSplatReadyFor(xefg_splat_policy::kModelPorted16);
+    tEvalWarpTimes = xefg_warp_times::Wants();
     const bool abOn = gAbPairActive.load(std::memory_order_acquire);
     tEvalAbActive = abOn;
     tEvalLaunchCuda = abOn ? gAbPairLaunchCuda.load(std::memory_order_acquire) : true;
@@ -3650,6 +3692,7 @@ void HandOverPassTiming(void*& user, AbPassBeginFn& beginPass, AbPassEndFn& endP
     user = tEvalPassUser;
     beginPass = std::exchange(tEvalBeginPass, nullptr);
     endPass = std::exchange(tEvalEndPass, nullptr);
+    tEvalWarpTimes = false; // the hooks above these do that too (wmma_route.cpp), and bind and dispatch through these
 }
 
 void EndEval() noexcept
@@ -3665,6 +3708,7 @@ void EndEval() noexcept
         catch (...) {}
     tChainPass = {};
     tEvalPadSplat = false;
+    tEvalWarpTimes = false;
     tEvalEpoch = 0;
     tEvalAbActive = false;
     tEvalLaunchCuda = true;

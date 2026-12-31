@@ -4910,6 +4910,20 @@ namespace VulkanPolicy
 		return { true, "ok_untested" };
 	}
 
+	// Model 16 with 10 bits: the rewritten warp's picture is XeFG's bit for bit there (WARP, 7472 with inverted and 7445 with normal depth), so only the
+	// time decides, and RewrittenWarpD3D12 is for them too. With 8 bits 0.4 % of the pixels are others: those stay with RewrittenWarpAll
+	constexpr bool DeltaWarpGivesTheSameImage(const DeltaWarpVariantInfo& v) noexcept
+	{
+		return v.model == 16u && !v.packed;
+	}
+
+	// RewrittenWarpD3D12 with XEFG_DELTA_WARP over it, as ResolveDeltaWarpD3d12Gate reads the two
+	constexpr bool DeltaWarpD3d12Asked(bool iniEnabled, const char* envOverride) noexcept
+	{
+		const int env = detail::ParseDeltaWarpBoolEnv(envOverride);
+		return env >= 0 ? env == 1 : iniEnabled;
+	}
+
 	// W16 D3D12 gate for the 7 additional warp variants (AMD or NVIDIA; controlled by RewrittenWarpAll / XEFG_DELTA_WARP_ALL).
 	struct DeltaWarpD3d12AllGateInput
 	{
@@ -4926,18 +4940,23 @@ namespace VulkanPolicy
 		bool iniEnabled = false;           // RewrittenWarpAll (default false)
 		bool softwareTest = false;         // as above
 		const char* envOverride = nullptr; // XEFG_DELTA_WARP_ALL
+		bool sameImage = false;            // DeltaWarpGivesTheSameImage
+		bool firstAsked = false;           // DeltaWarpD3d12Asked: enough for those
 	};
 
 	constexpr DeltaWarpGateDecision ResolveDeltaWarpD3d12AllGate(const DeltaWarpD3d12AllGateInput& in) noexcept
 	{
 		const int envVal = detail::ParseDeltaWarpBoolEnv(in.envOverride);
-		if (envVal == 0)
-			return { false, "env_off" };
-		if (!in.iniEnabled && envVal != 1)
-			return { false, "off_in_menu" };
+		if (!(in.sameImage && in.firstAsked))
+		{
+			if (envVal == 0)
+				return { false, "env_off" };
+			if (!in.iniEnabled && envVal != 1)
+				return { false, "off_in_menu" };
+		}
 		if (in.isXvkDevice)
 			return { false, "vulkan_route" };
-		if (in.isXmxPort && !in.softwareTest) // that is what model 16 runs as on WARP
+		if (in.isXmxPort && !in.softwareTest && !in.sameImage) // that is what model 16 runs as on WARP
 			return { false, "xmx_port" };
 		const bool isAmd = (in.vendorId == kDeltaWarpVendorAmd);
 		const bool isNvidia = (in.vendorId == kDeltaWarpVendorNvidia);
