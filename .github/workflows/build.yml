@@ -2725,6 +2725,48 @@ jobs:
           $files | ForEach-Object { Write-Host "$($_.Name): $($_.Length) bytes, $($_.LastWriteTime)" }
           if (-not $files -or $files[0].Length -lt 32) { throw "No file was kept" }
 
+      # What came to Direct3D 12 first: GhostBuster's look at the pictures, the motion vectors at edges and the cuts that a game doesn't tell of
+      - name: Generated frames, what Direct3D 12 had before
+        if: ${{ !cancelled() && (matrix.part == 1 || matrix.part == 6) }}
+        shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments, [string]$says = "") {
+            Write-Host "=== $name"
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "scene_cut|mv_edge_fix|clean_trails" } | Select-Object -First 8
+            if ($code -eq 0 -and $says -and -not (Select-String -Quiet -SimpleMatch $says (Get-ChildItem e2e\*.log))) { Write-Host "the log doesn't say: $says"; $code = 1 }
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $buster = "-set", "CleanTrails=1", "-status", "GhostBuster (experimental) | [on]"
+          $edged = '"api":"vulkan","mode":'
+          if ($env:PART -eq "1") {
+            $unknown = "-disc", "0,0", "-pan", "40,0", "-before", "20", "-untold"
+            Run "The vectors don't have the car" $unknown
+            Run "The same, MV edge fix 1" ($unknown + ("-set", "MvEdgeFixMode=1")) $edged
+            Run "The same, GhostBuster" ($unknown + $buster)
+            Run "The same, GhostBuster, MV edge fix 1" ($unknown + $buster + ("-set", "MvEdgeFixMode=1")) $edged
+            Run "The same, large motion vectors, MV edge fix 2" ($unknown + $buster + ("-motion", "full", "-depth", "normal", "-set", "MvEdgeFixMode=2")) $edged
+          }
+          if ($env:PART -eq "6") {
+            Run "Cuts, unseen" ("-set", "CameraCutDetection=0", "-cuts", "-frames", "3")
+            Run "Cuts, seen" ("-cuts", "-frames", "3", "-status", "[by the picture, cuts so far: 2]", "-better", "4.4,13.6,36.0")
+            Run "Cuts, 8 bits" ("-cuts", "-bits", "8", "-status", "[by the picture, cuts so far: 2]", "-better", "4.4,13.6,36.0")
+            $silent = "-silent", "-disc", "-24,6", "-pan", "40,0", "-before", "4"
+            Run "The vectors say that the scene stands still: nothing" ($silent + ("-save", "e2e\silent.bin"))
+            Run "The vectors say that the scene stands still: GhostBuster" ($silent + $buster + ("-against", "e2e\silent.bin", "-atmost", "0", "0"))
+          }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
       # The networks that go by what they found for an earlier picture, as on WARP
       - name: Generated frames, networks now and then
         if: ${{ !cancelled() && (matrix.part == 7 || matrix.part == 8) }}

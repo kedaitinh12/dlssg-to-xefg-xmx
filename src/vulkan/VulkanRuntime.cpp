@@ -19,6 +19,8 @@
 #include "../FgResetPolicy.h"
 #include "../CleanTrails.h"
 #include "../CleanTrailsPolicy.h"
+#include "../MvEdgeFixPolicy.h"
+#include "../SceneCut.h"
 #include "../CurvedFrames.h"
 #include "../StillShadows.h"
 #include "../FineFlow.h"
@@ -342,6 +344,12 @@ namespace
 		VkPipelineLayout trailPipelineLayout = VK_NULL_HANDLE;
 		VkPipeline trailTilePipelines[2] = {}, trailFillPipelines[2] = {};
 		bool trailsReady = false;
+		// The vectors at the rim of what is in front (MvEdgeFixPolicy.h), for vectors of 16 and of 32 bits. With the layout above
+		VkPipeline edgeFixPipelines[2] = {};
+		bool edgeFixReady = false;
+		// Cuts that the game doesn't tell of (SceneCut.h): the cells and the judgement, then into a frame of rgba8/bgra8 or rgb10a2. With the same layout
+		VkPipeline cutPipelines[2] = {}, cutStampPipelines[2] = {};
+		bool cutReady = false;
 
 		// Tier 3 Hybrid Tone-Map Matcher pipelines (clear, accumulate, median, fill, apply[rgba8/rgb10a2])
 		VkDescriptorSetLayout hudTmSetLayout = VK_NULL_HANDLE;
@@ -528,6 +536,18 @@ namespace
 		VkBuffer trailWordsBuf = VK_NULL_HANDLE;
 		float cameraNear = 0.0f, cameraFar = 0.0f;
 		bool vectorsWhole = true; // they have the camera's motion
+		// The game's vectors as they came, while the ones that XeFG gets are mended at edges. Made when that's wanted
+		ComPtr<ID3D12Resource> edgeMotion;
+		VkImageView edgeMotionView = VK_NULL_HANDLE;
+		uint32_t edgeLogged = 0u; // the last mode that the log told of
+
+		// Cuts to another scene: what the passes tell each other, and its beginning for the CPU
+		ComPtr<ID3D12Resource> cutWords, cutBack;
+		VkBuffer cutWordsBuf = VK_NULL_HANDLE, cutBackBuf = VK_NULL_HANDLE;
+		const volatile uint32_t* cutFound = nullptr;
+		uint32_t cutTold = 0u;
+		bool cutLooked = false;   // for one between the last two real frames
+		bool cameraMoved = false; // ever: some games give one that never does
 
 		// Tier 3/4 Tone-Map Matcher lazy buffers (1D LUT + 3D Bilateral Grid; 0 VRAM allocated unless active)
 		ComPtr<ID3D12Resource> hudTmHistogram;
@@ -1110,6 +1130,12 @@ namespace
 			d.trailsReady = d.vkCreatePipelineLayout(d.device, &trailLayoutInfo, nullptr, &d.trailPipelineLayout) == VK_SUCCESS &&
 				CreateHudPipelinePair(d, hudDir, kTileNames, d.trailPipelineLayout, d.trailTilePipelines) &&
 				CreateHudPipelinePair(d, hudDir, kFillNames, d.trailPipelineLayout, d.trailFillPipelines);
+			static constexpr const char* kEdgeNames[2] = { "mv_edge_fix_rg16f.spv", "mv_edge_fix_rg32f.spv" };
+			static constexpr const char* kCutNames[2] = { "scene_cut_cells.spv", "scene_cut_judge.spv" };
+			static constexpr const char* kStampNames[2] = { "scene_cut_stamp_rgba8.spv", "scene_cut_stamp_rgb10a2.spv" };
+			d.cutReady = d.trailPipelineLayout != VK_NULL_HANDLE && CreateHudPipelinePair(d, hudDir, kCutNames, d.trailPipelineLayout, d.cutPipelines) &&
+				CreateHudPipelinePair(d, hudDir, kStampNames, d.trailPipelineLayout, d.cutStampPipelines);
+			d.edgeFixReady = d.trailPipelineLayout != VK_NULL_HANDLE && CreateHudPipelinePair(d, hudDir, kEdgeNames, d.trailPipelineLayout, d.edgeFixPipelines);
 		}
 
 		// Optional opt-in HUD alpha blending: as Tier 2, with the real frame before in two more images
@@ -1938,6 +1964,15 @@ namespace
 		f.hudTmLutBuf = VK_NULL_HANDLE;
 		f.trailWords.Reset();
 		f.trailWordsBuf = VK_NULL_HANDLE;
+		f.edgeMotion.Reset();
+		f.edgeMotionView = VK_NULL_HANDLE;
+		f.edgeLogged = 0u;
+		f.cutWords.Reset();
+		f.cutBack.Reset();
+		f.cutWordsBuf = f.cutBackBuf = VK_NULL_HANDLE;
+		f.cutFound = nullptr;
+		f.cutTold = 0u;
+		f.cutLooked = false;
 
 		// Allocate 3-tier HUD compute resources (R8_UINT static map + 16-byte GPU counter + 2-slot mapped readback)
 		f.hudResourcesReady = false;
@@ -2485,6 +2520,45 @@ namespace
 		frame.motionVectorScale[1] = slot.motionScaleY;
 	}
 
+	// Where the game's vectors go first if their edges are to be mended (the option "MV edge fix"). Null: they aren't
+	VkImageView EdgeMotion(const Device& d, Feature& f, uint32_t mode) noexcept
+	{
+		if (mode == 0u || !d.edgeFixReady)
+			return VK_NULL_HANDLE;
+		if (!f.edgeMotion && SUCCEEDED(CreateTexture(d.d3d.Get(), f.depthWidth, f.depthHeight, f.motionFormat, f.edgeMotion)))
+			f.edgeMotionView = xvk::StorageImageView(f.edgeMotion.Get(), f.motionFormat == DXGI_FORMAT_R32G32_FLOAT ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16_SFLOAT);
+		return f.edgeMotionView;
+	}
+
+	// From there into the slot's. The depth is there by then, and both may still be being written
+	void RecordMvEdgeFix(const Device& d, Feature& f, VkCommandBuffer command, const Slot& slot, uint32_t mode) noexcept
+	{
+		const bool wide = f.motionFormat == DXGI_FORMAT_R32G32_FLOAT;
+		const VkFormat format = wide ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16_SFLOAT;
+		const VkDescriptorImageInfo images[3] = { { d.sampler, xvk::SampledImageView(f.edgeMotion.Get(), format), VK_IMAGE_LAYOUT_GENERAL },
+			{ d.sampler, xvk::SampledImageView(slot.depth.Get(), VK_FORMAT_R32_SFLOAT), VK_IMAGE_LAYOUT_GENERAL }, { VK_NULL_HANDLE, slot.motionView, VK_IMAGE_LAYOUT_GENERAL } };
+		VkWriteDescriptorSet writes[3]{};
+		for (uint32_t i = 0; i < 3u; ++i)
+			writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, i == 0u ? 4u : i == 1u ? 6u : 9u, 0, 1,
+				i < 2u ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images[i], nullptr, nullptr };
+		const auto planes = MvEdgeFixPolicy::ResolvePlanesForMeters(f.cameraNear, f.cameraFar); // the last frame's: this one's aren't read yet
+		const struct
+		{
+			uint32_t size[2], flags, mode;
+			float planes[2];
+		} constants{ { f.depthWidth, f.depthHeight }, (f.inverted ? MvEdgeFixPolicy::kFlagDepthInverted : 0u) | (planes.ratioOnly ? MvEdgeFixPolicy::kFlagRatioOnly : 0u), mode,
+			{ planes.nearPlane, planes.farPlane } };
+		static_assert(sizeof(constants) == 24u);
+		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+		d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.edgeFixPipelines[wide ? 1 : 0]);
+		d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.trailPipelineLayout, 0, 3, writes);
+		d.vkCmdPushConstants(command, d.trailPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
+		d.vkCmdDispatch(command, (f.depthWidth + 7u) / 8u, (f.depthHeight + 7u) / 8u, 1u);
+		if (std::exchange(f.edgeLogged, mode) != mode)
+			Log::Info("mv_edge_fix \"state\":\"active\",\"api\":\"vulkan\",\"mode\":{},\"size\":\"{}x{}\",\"depth_inverted\":{},\"near\":{:.4f},\"far\":{:.4f}", mode, f.depthWidth, f.depthHeight,
+				f.inverted, planes.nearPlane, planes.farPlane);
+	}
+
 	// Behind something that moves, and at the picture's edges, into the generated frames of a recording: what only one of the two real ones has (CleanTrails.h).
 	// The frames are written by then, and are read or written again after it
 	void RecordCleanTrails(const Device& d, Feature& f, VkCommandBuffer command, const VulkanPolicy::OutputRange& range) noexcept
@@ -2577,6 +2651,126 @@ namespace
 			Log::Info("clean_trails \"state\":\"on\",\"api\":\"vulkan\",\"size\":\"{}x{}\",\"vectors\":\"{}x{}\",\"scale\":\"{:.3f} {:.3f}\",\"inverted\":{},\"tile\":{},\"hudless\":{}", f.width, f.height,
 				constants.now.vectorSize[0], constants.now.vectorSize[1], constants.now.vectorScale[0], constants.now.vectorScale[1], f.inverted, constants.tile, alone);
 		CleanTrails::Say(CleanTrails::State::On);
+	}
+
+	// A cut between the two real frames that neither the game nor its camera tells of: the generated frames of a recording are the newer real one then
+	// (SceneCut.h). It's looked for once for a pair, with its first output. The frames are written by then, and are read or written again after it
+	void RecordSceneCut(const Device& d, Feature& f, VkCommandBuffer command, const VulkanPolicy::OutputRange& range) noexcept
+	{
+		constexpr uint32_t kFits = 4u, kChanged = 5u, kCuts = 6u, kTold = 8u, kWords = 8u + 16u * 9u * 8u; // as the shader has them
+		const Slot& now = f.slots[f.activeBatchSlot];
+		const Slot& before = f.slots[f.activeBatchSlot ^ 1u];
+		if (range.first == 0u)
+		{
+			f.cutLooked = false;
+			if (f.exec.next.resetHistory != 0u)
+				return; // no pair
+			if (f.cameraMoved)
+			{
+				SceneCut::Say(SceneCut::State::CameraTells);
+				return;
+			}
+			const auto whole = [&](const Slot& s) { return s.backbuffer && !s.bbBase.x && !s.bbBase.y && s.bbSize.x == f.width && s.bbSize.y == f.height; };
+			if (!d.cutReady || !f.vectorsWhole || !IsVkToneMapSupported(f.format) || !whole(now) || !whole(before) || !now.motion || !now.motionSize.x || !now.motionSize.y ||
+				now.motionScaleX == 0.0f || now.motionScaleY == 0.0f)
+			{
+				SceneCut::Say(d.cutReady ? SceneCut::State::NotHere : SceneCut::State::Failed);
+				return;
+			}
+		}
+		else if (!f.cutLooked)
+			return;
+		bool fresh = false;
+		if (!f.cutWords)
+		{
+			D3D12_RESOURCE_DESC desc{};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			desc.Width = kWords * 4u;
+			desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+			desc.SampleDesc.Count = 1;
+			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+			const D3D12_HEAP_PROPERTIES own{ D3D12_HEAP_TYPE_DEFAULT }, back{ D3D12_HEAP_TYPE_READBACK };
+			void* mapped = nullptr;
+			if (SUCCEEDED(d.d3d->CreateCommittedResource(&own, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&f.cutWords))))
+				f.cutWordsBuf = xvk::BufferOf(f.cutWords.Get());
+			desc.Width = kTold * 4u;
+			desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+			if (SUCCEEDED(d.d3d->CreateCommittedResource(&back, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&f.cutBack))) &&
+				SUCCEEDED(f.cutBack->Map(0, nullptr, &mapped)) && mapped)
+			{
+				std::memset(mapped, 0, kTold * 4u);
+				f.cutBackBuf = xvk::BufferOf(f.cutBack.Get());
+				f.cutFound = static_cast<const volatile uint32_t*>(mapped);
+			}
+			fresh = true;
+		}
+
+		const auto color = static_cast<VkFormat>(VulkanPolicy::ColorStorageViewFormat(static_cast<uint32_t>(f.format), gDevice.bgra8StorageSupported));
+		const VkFormat motion = f.motionFormat == DXGI_FORMAT_R32G32_FLOAT ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16_SFLOAT;
+		VkDescriptorImageInfo images[4] = { { d.sampler, xvk::SampledImageView(now.backbuffer.Get(), color), VK_IMAGE_LAYOUT_GENERAL },
+			{ d.sampler, xvk::SampledImageView(before.backbuffer.Get(), color), VK_IMAGE_LAYOUT_GENERAL },
+			{ d.sampler, xvk::SampledImageView(now.motion.Get(), motion), VK_IMAGE_LAYOUT_GENERAL }, {} };
+		if (!f.cutWordsBuf || !f.cutBackBuf || !f.cutFound || !images[0].imageView || !images[1].imageView || !images[2].imageView)
+		{
+			SceneCut::Say(SceneCut::State::Failed);
+			return;
+		}
+		const VkDescriptorBufferInfo words{ f.cutWordsBuf, 0, VK_WHOLE_SIZE };
+		VkWriteDescriptorSet writes[5]{};
+		for (uint32_t i = 0; i < 5u; ++i)
+			writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, i < 2u ? i : i == 2u ? 4u : i == 3u ? 8u : 9u, 0, 1,
+				i < 3u ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : i == 3u ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+				i == 3u ? nullptr : &images[i < 3u ? i : 3u], i == 3u ? &words : nullptr, nullptr };
+		const struct
+		{
+			uint32_t size[2], vectorBase[2], vectorSize[2];
+			float vectorScale[2];
+		} constants{ { f.width, f.height }, { now.motionBase.x, now.motionBase.y }, { now.motionSize.x, now.motionSize.y },
+			{ now.motionScaleX * static_cast<float>(f.width) / static_cast<float>(now.motionSize.x), now.motionScaleY * static_cast<float>(f.height) / static_cast<float>(now.motionSize.y) } };
+		static_assert(sizeof(constants) == 32u);
+		const auto run = [&](VkPipeline pipeline, uint32_t descriptors, uint32_t x, uint32_t y) {
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+				VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+			d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+			d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.trailPipelineLayout, 0, descriptors, writes);
+			d.vkCmdPushConstants(command, d.trailPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
+			d.vkCmdDispatch(command, x, y, 1u);
+		};
+		if (fresh)
+			d.vkCmdFillBuffer(command, f.cutWordsBuf, 0, VK_WHOLE_SIZE, 0u);
+		if (range.first == 0u)
+		{
+			run(d.cutPipelines[0], 4u, 16u, 9u);
+			run(d.cutPipelines[1], 4u, 1u, 1u);
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+			const VkBufferCopy copy{ 0, 0, kTold * 4u };
+			d.vkCmdCopyBuffer(command, f.cutWordsBuf, f.cutBackBuf, 1, &copy);
+			f.cutLooked = true;
+			if (SceneCut::Now() != SceneCut::State::Looking)
+				Log::Info("scene_cut \"state\":\"looking\",\"api\":\"vulkan\",\"size\":\"{}x{}\",\"vectors\":\"{}x{}\",\"scale\":\"{:.3f} {:.3f}\",\"format\":{}", f.width, f.height, now.motionSize.x,
+					now.motionSize.y, constants.vectorScale[0], constants.vectorScale[1], static_cast<uint32_t>(f.format));
+			SceneCut::Say(SceneCut::State::Looking);
+			// Of a frame that the GPU has got to by now
+			if (const uint32_t seen = f.cutFound[kCuts]; seen > f.cutTold)
+			{
+				SceneCut::Count(seen - f.cutTold);
+				if (f.cutTold < 8u)
+					Log::Info("scene_cut \"state\":\"cut\",\"api\":\"vulkan\",\"count\":{},\"fits\":{:.2f},\"changed\":{:.2f}", seen, std::bit_cast<float>(static_cast<uint32_t>(f.cutFound[kFits])),
+						std::bit_cast<float>(static_cast<uint32_t>(f.cutFound[kChanged])));
+				f.cutTold = seen;
+			}
+		}
+		for (uint32_t k = 0; k < range.count; ++k)
+		{
+			const uint32_t outIdx = range.first + k;
+			if (outIdx >= f.outputViews.size() || !f.outputViews[outIdx])
+				continue;
+			images[3] = { VK_NULL_HANDLE, f.outputViews[outIdx], VK_IMAGE_LAYOUT_GENERAL };
+			run(d.cutStampPipelines[f.format == DXGI_FORMAT_R10G10B10A2_UNORM ? 1 : 0], 5u, (f.width + 7u) / 8u, (f.height + 7u) / 8u);
+		}
+		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+			VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
 	}
 
 	// XeFG records the outputs `range` names (from output 0 also the pair's shared work) with the batch's call, into the
@@ -3207,6 +3401,10 @@ namespace
 			}
 		}
 
+		// Nothing that XeFG and what follows it make of two scenes is of any use: the new one's real frame
+		if (Plugin::options.cameraCutDetection.load(std::memory_order_relaxed))
+			RecordSceneCut(d, f, command, range);
+
 		if (profActive)
 		{
 			d.vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, f.profPool, profBase + 3u);
@@ -3688,6 +3886,7 @@ namespace
 					};
 					sustainedTurn = f.cameraTurnGuard.ObserveAndCheckSustainedTurn(curFwdArr, prevFwdArr, fwdDot);
 				}
+				f.cameraMoved = f.cameraMoved || distSq > 0.0f || fwdDot < 0.999999f;
 				const float cutThresholdSq = f.cameraMotionScale.CutThresholdSq();
 				const float hardTeleportSq = f.cameraMotionScale.HardTeleportThresholdSq();
 				const bool quietActive = f.syntheticResetQuietFrames > 0u;
@@ -3780,8 +3979,12 @@ namespace
 
 		RecordSampledCopy(d, command, d.pipelines[0], depth.imageView, slot.depthView, f.depthWidth, f.depthHeight,
 			depth.width, depth.height);
+		const auto edgeMode = static_cast<uint32_t>(std::clamp(Plugin::options.mvEdgeFixMode.load(std::memory_order_relaxed), 0, 2));
+		const VkImageView edges = EdgeMotion(d, f, edgeMode);
 		RecordSampledCopy(d, command, d.pipelines[VulkanPolicy::MotionCopyShader(static_cast<uint32_t>(f.motionFormat))],
-			motion.imageView, slot.motionView, f.depthWidth, f.depthHeight, motion.width, motion.height);
+			motion.imageView, edges ? edges : slot.motionView, f.depthWidth, f.depthHeight, motion.width, motion.height);
+		if (edges)
+			RecordMvEdgeFix(d, f, command, slot, edgeMode);
 		StageBarrier(d, command,
 			VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 			VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,

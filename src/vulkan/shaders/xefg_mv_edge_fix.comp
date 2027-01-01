@@ -1,0 +1,98 @@
+#version 450
+// The motion vectors at the rim of what is in front, for native Vulkan (VulkanRuntime.cpp): the same as kMvEdgeFixHlsl in src/HudTierPass.cpp has for
+// Direct3D 12, pass 1 of larp's mvfg.hlsl (DropItLikeItsHot, by CNF, based on VIctory by Marvisak and its contributors, GPL-3.0-or-later).
+// src/MvEdgeFixPolicy.h is the same on the CPU. Compiled by tools/GenerateXeFgCoopMat.py into coopmat/hud/*.spv, with MOTION_FMT as the vectors' format
+
+#ifndef MOTION_FMT
+#define MOTION_FMT rg16f
+#endif
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform Constants {
+	ivec2 size;  // of the vectors and the depth
+	uint flags;  // MvEdgeFixPolicy's: 1: what is near has the greater depth, 2: nothing is known of the planes but their ratio
+	uint mode;   // 1: only at edges, 2: the nearest of 3 x 3 before
+	vec2 planes; // near and far
+};
+
+// The bindings are those of xefg_clean_trails.comp, whose layout this has
+layout(set = 0, binding = 4) uniform sampler2D vectors; // as the game gave them
+layout(set = 0, binding = 6) uniform sampler2D depths;
+layout(set = 0, binding = 9, MOTION_FMT) uniform writeonly image2D mended;
+
+bool Finite(float v) { return (floatBitsToUint(v) & 0x7F800000u) != 0x7F800000u; }
+ivec2 Within(ivec2 q) { return clamp(q, ivec2(0), size - 1); }
+// How near something is, 1 at the camera
+float Near(ivec2 q)
+{
+	const float d = texelFetch(depths, Within(q), 0).r;
+	return (flags & 1u) != 0u ? d : 1.0 - d;
+}
+vec2 Vector(ivec2 q) { return texelFetch(vectors, Within(q), 0).xy; }
+float Meters(float rz)
+{
+	const float n = min(planes.x, planes.y), f = max(planes.x, planes.y);
+	if (rz <= 0.0)
+		return 1e5;
+	return f > 1e6 || f <= n ? n / max(rz, 1e-9) : n * f / (n + max(rz, 0.0) * (f - n));
+}
+
+const ivec2 Ways[8] = ivec2[8](ivec2(1, 0), ivec2(1, 1), ivec2(0, 1), ivec2(-1, 1), ivec2(-1, 0), ivec2(-1, -1), ivec2(0, -1), ivec2(1, -1));
+
+void main()
+{
+	const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(at, size)))
+		return;
+	const vec2 own = Vector(at);
+	float nearest = Near(at);
+	vec2 best = own;
+	int i;
+	if (mode == 2u)
+		for (i = 0; i < 9; i++)
+		{
+			const ivec2 q = at + ivec2(i % 3, i / 3) - 1;
+			const float d = Near(q);
+			if (d > nearest)
+			{
+				nearest = d;
+				best = Vector(q);
+			}
+		}
+	if (nearest > 0.0)
+	{
+		vec2 ms[17];
+		float ds[17];
+		float far = 1e30;
+		vec2 behind = vec2(0.0);
+		for (i = 0; i < 17; i++)
+		{
+			const ivec2 q = at + (i == 0 ? ivec2(0) : Ways[(i - 1) & 7] * (1 + ((i - 1) >> 3)));
+			ms[i] = Vector(q);
+			ds[i] = Near(q);
+			if (i > 0 && max(ds[i], 0.0) < far)
+			{
+				far = max(ds[i], 0.0);
+				behind = ms[i];
+			}
+		}
+		const float zn = Meters(nearest), zf = Meters(far);
+		if (zf > ((flags & 2u) != 0u ? zn * 1.2 : zn * 1.2 + 0.1))
+		{
+			float most = -1.0;
+			for (i = 0; i < 17; i++)
+				if (ds[i] > nearest * 0.9)
+				{
+					const float e = length(ms[i] - behind);
+					if (Finite(e) && e > most)
+					{
+						most = e;
+						best = ms[i];
+					}
+				}
+		}
+	}
+	// What isn't a number stays the game's, as in a copy
+	imageStore(mended, at, vec4(Finite(best.x) && Finite(best.y) ? best : own, 0.0, 0.0));
+}

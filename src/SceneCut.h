@@ -39,6 +39,7 @@ public:
 	static State Now() noexcept { return state.load(std::memory_order_relaxed); }
 	static void Say(State now) noexcept { state.store(now, std::memory_order_relaxed); }
 	static uint64_t Cuts() noexcept { return cuts.load(std::memory_order_relaxed); }
+	static void Count(uint32_t more) noexcept { cuts.fetch_add(more, std::memory_order_relaxed); } // Vulkan's own (VulkanRuntime.cpp)
 
 private:
 	template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;

@@ -2923,7 +2923,7 @@ namespace
 			{
 				static const char* const MvEdgeFixNames[] = { "Off", "1 (Edge-only)", "2 (Dilate 3x3 + Edge)" };
 				{
-					ScopedDisable dis(!isD3D12);
+					ScopedDisable dis(!isD3D12 && !isVulkan);
 					if (api->Combo("MV edge fix", &mvEdgeFix, MvEdgeFixNames, 3, nullptr))
 					{
 						Plugin::options.mvEdgeFixMode = mvEdgeFix;
@@ -2937,7 +2937,7 @@ namespace
 						   "  - 1 (Edge-only): cleans silhouette edge pixels only (recommended to try first).\n"
 						   "  - 2 (Dilate 3x3 + Edge): dilates foreground MVs across a 3x3 neighborhood first;\n"
 						   "    try if mode 1 still leaves faint trails, though it can over-dilate thin details.\n"
-						   "D3D12 only. XEFG_MV_EDGE_FIX overrides this at startup.");
+						   "XEFG_MV_EDGE_FIX overrides this at startup.");
 			}
 			if (cleanTrails || ghostBuster)
 			{
@@ -2959,7 +2959,7 @@ namespace
 				api->SetBool(self, "CameraCutDetection", cameraCut);
 				NotifySettingChanged(NoticeKind::LiveSaved, "Camera cut detection");
 			}
-			if (cameraCut && !isVulkan)
+			if (cameraCut)
 			{
 				const uint64_t cuts = SceneCut::Cuts();
 				switch (SceneCut::Now())
@@ -2971,7 +2971,7 @@ namespace
 			}
 			HelpMarker("Stops brief image smearing or warping when a cutscene switches\n"
 					   "camera angles or when your character teleports.\n"
-					   "With DirectX 12, cuts are seen in the picture in games that don't tell where their camera is.");
+					   "In games that don't tell where their camera is, cuts are seen in the picture.");
 
 			int32_t depthOv = Plugin::options.depthInvertedOverride.load();
 			if (api->Combo("Depth inverted", &depthOv, TriStateNames, 3, nullptr))

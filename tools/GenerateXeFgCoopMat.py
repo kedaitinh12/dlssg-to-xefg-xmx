@@ -357,6 +357,32 @@ def main() -> int:
                 print(f"error: invalid SPIR-V output: {out_spv}", file=sys.stderr)
                 return 1
             print(f"ok   [trails] {out_spv.name} ({len(data)} bytes)")
+    edge_source = args.source.parent / "xefg_mv_edge_fix.comp"
+    if edge_source.is_file():
+        hud_dir = args.output / "hud"
+        hud_dir.mkdir(parents=True, exist_ok=True)
+        for fmt in ("rg16f", "rg32f"):
+            out_spv = hud_dir / f"mv_edge_fix_{fmt}.spv"
+            cmd = [str(args.glslang), "-V", "--target-env", "vulkan1.3", f"-DMOTION_FMT={fmt}", "-o", str(out_spv), str(edge_source)]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            data = out_spv.read_bytes() if proc.returncode == 0 else b""
+            if len(data) < 20 or len(data) % 4 or struct.unpack_from("<I", data)[0] != 0x07230203:
+                print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+                return 1
+            print(f"ok   [edge fix] {out_spv.name} ({len(data)} bytes)")
+    cut_source = args.source.parent / "xefg_scene_cut.comp"
+    if cut_source.is_file():
+        hud_dir = args.output / "hud"
+        hud_dir.mkdir(parents=True, exist_ok=True)
+        for fname, cut_pass, fmt in (("cells", 0, "rgba8"), ("judge", 1, "rgba8"), ("stamp_rgba8", 2, "rgba8"), ("stamp_rgb10a2", 2, "rgb10_a2")):
+            out_spv = hud_dir / f"scene_cut_{fname}.spv"
+            cmd = [str(args.glslang), "-V", "--target-env", "vulkan1.3", f"-DCUT_PASS={cut_pass}", f"-DCOLOR_FMT={fmt}", "-o", str(out_spv), str(cut_source)]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            data = out_spv.read_bytes() if proc.returncode == 0 else b""
+            if len(data) < 20 or len(data) % 4 or struct.unpack_from("<I", data)[0] != 0x07230203:
+                print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+                return 1
+            print(f"ok   [scene cut] {out_spv.name} ({len(data)} bytes)")
     shown_source = args.source.parent / "xefg_interface_shown.comp"
     if shown_source.is_file():
         hud_dir = args.output / "hud"
