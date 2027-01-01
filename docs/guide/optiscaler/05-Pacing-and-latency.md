@@ -33,6 +33,8 @@ Intel's swap chain shows the frames, and the mod works inside of it. **XeFG outp
 AMD's driver can hold each frame until it is due, which is more even than any program and needs less waiting. It is OptiScaler's output *Flip Meter*, with this mod making the frames. For Direct3D 12
 games with their own DLSS Frame Generation.
 
+`Setup.bat`, the second install, makes the first three choices for you. In OptiScaler's menu they are:
+
 1. **FG Input**: `DLSSG via Streamline`.
 2. **FG Output**: `Flip Meter`, and `XeMFG XMX` as the replacement.
 3. **Low Latency**, the output: `FSR Anti-Lag 2.0`. With LatencyFleX the delay was twice as long.

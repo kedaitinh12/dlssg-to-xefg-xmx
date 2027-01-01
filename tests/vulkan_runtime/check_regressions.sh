@@ -50,6 +50,18 @@ else
     echo "skip: C++ harnesses (XEFG_REGRESS_PY_ONLY=1)"
 fi
 
+# The PowerShell in the packages' batch files, only read here: a slip in it would else be seen on Windows, after the whole build
+if command -v pwsh >/dev/null; then
+    for bat in "$root"/tools/package/*.bat; do
+        XEMFG_BAT="$bat" pwsh -NoProfile -Command '$t = [IO.File]::ReadAllText($env:XEMFG_BAT); $e = $null
+            [void][Management.Automation.Language.Parser]::ParseInput($t.Substring($t.LastIndexOf("#SCRIPT#") + 8), [ref]$null, [ref]$e)
+            if ($e) { $e | ForEach-Object { "$($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }'
+        echo "ok: $(basename "$bat") reads as PowerShell"
+    done
+else
+    echo "not run: the packages' batch files, there is no pwsh"
+fi
+
 # Ensure Discover checks GetProcAddress range, calls OriginalXeFgExport, and Image::Read restores hooked prologue bytes.
 python3 - <<PY
 from pathlib import Path

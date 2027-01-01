@@ -20,3 +20,8 @@ with os.add_dll_directory(str(dll.parent)):
     for name in sorted(exports):
         getattr(module, name)
 print(f'PASS: Windows loaded {dll.name}; resolved {len(exports)} exports. No GPU calls made.')
+
+# In the same step: the package's Setup.bat, which needs Windows' own PowerShell and no build
+import setup_test
+
+setup_test.run()

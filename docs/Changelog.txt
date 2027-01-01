@@ -220,6 +220,7 @@ Packages:
 - Two editions: OptiScaler and Standalone. Each has everything that its features need.
 - A guide for each feature in the folder XeMFG-Guide.
 - Get-files.bat downloads NVIDIA Streamline, NVIDIA's DLSS dlls and Intel's libxess_fg.dll from NVIDIA's and Intel's own pages and checks them. Their licenses don't let the mod include them.
+- Setup.bat puts the mod into a game, sets what OptiScaler.ini needs and leaves what you chose, says what is missing, and takes it all out again. In both editions.
 - Standalone: XeMFG-SR comes filled with XeSS, FSR, FSR 4 for RX 6000/7000, OpenSR (DLSS's networks on a Radeon) and Odd DLSS (quicker DLSS on RTX 50 and 40), and UnityUpscalerBridge is beside it.
 - OptiScaler: AMD's FSR Ray Regeneration and OpenRR are included.
 - They have a folder of their own (custom\XeMFG XMX\dlssg\rr). Beside the mod's dll OptiScaler could load AMD's in its place: if you have put amd_*.dll there, delete them.
