@@ -258,6 +258,7 @@ Pacing and latency:
 New features for OptiScaler games (experimental):
 - Ray reconstruction on other cards: Open Image Denoise for any newer card, FSR Ray Regeneration for RX 9000, OpenRR for RX 9000 and 7000.
 - FSR Ray Regeneration: what it gets of the game's can be chosen for diffuse light, reflections and the picture before particles, and is by itself for Cyberpunk 2077.
+- The mod d4r (NVIDIA's DLSS and ray reconstruction on a Radeon) can run beside this one: guide 09 says how, and the log says when it is there.
 - Light from surface to surface and reflections on level ground, for games without ray tracing.
 - A newer NVIDIA DLSS dll and its presets in any game with DLSS (RTX).
 - RTX Remix: ray queries 32 lanes wide on Radeon cards, and frames for the frame generation that Remix asks for.

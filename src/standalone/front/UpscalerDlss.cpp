@@ -319,7 +319,7 @@ std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& fir
 		}
 	if (!LoadDrivers(calls))
 	{
-		why = "it needs an RTX graphics card with NVIDIA's driver, or OpenSR or d4r's nvngx.dll in the folder XeMFG-SR for a Radeon";
+		why = "it needs an RTX graphics card with NVIDIA's driver, or OpenSR or the whole folder d4r in the folder XeMFG-SR for a Radeon";
 		return nullptr;
 	}
 	if (GetFileAttributesW((folder + L"nvngx_dlss.dll").c_str()) == INVALID_FILE_ATTRIBUTES)

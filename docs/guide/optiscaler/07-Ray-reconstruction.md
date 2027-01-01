@@ -1,7 +1,7 @@
 # Ray reconstruction on every card
 
 For Direct3D 12 games with DLSS Ray Reconstruction. It takes the noise out of ray tracing and makes the picture larger. Three ways, all experimental and off. None has run on a real card
-in this mod yet.
+in this mod yet. A fourth, the mod d4r, works beside this one.
 
 They need an OptiScaler that takes ray reconstruction from plugins (plugin API 3, the nightly builds). The steps are the same for all:
 
@@ -44,6 +44,11 @@ NVIDIA's own ray reconstruction network, run on a Radeon by OpenRR.
 - **The game's mask for rain and sparks**: what the game marks is held on to for a shorter time.
 - **The game's guide for skin**: try 1 or 2 if there is noise on glass and in reflections, as in Resident Evil Requiem.
 - **Less slow flicker**: evens out light that wanders over walls in path traced games.
+
+## d4r: RX 9000 and RX 7000, a mod of its own
+
+d4r runs NVIDIA's ray reconstruction on a Radeon too, and its frames can come from this mod. It isn't in this package. Guide 09 says how to put both into one game. Then pick *D4R* in OptiScaler's list of
+upscalers for ray reconstruction, and leave the three ways above off: only one is asked for a picture, and each takes video memory.
 
 ## If the game ends with one of them
 
