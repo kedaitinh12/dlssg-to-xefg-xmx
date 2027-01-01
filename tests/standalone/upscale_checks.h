@@ -1020,6 +1020,8 @@ void Other(const std::string& name, const wchar_t* folder, xemfg_standalone::Sr 
 	}
 	if (end) // in the middle of its first pictures
 	{
+		std::error_code none; // what an earlier run of the test noted: GitHub's cache keeps the folder
+		std::filesystem::remove(std::filesystem::path(which.folder) / L"XeMFG-tried.txt", none);
 		Which short_ = which;
 		short_.endAt = 5;
 		(void)Upscaled(bench, 192u, 108u, 384u, 216u, 40, 0.0, 1.0, short_);
