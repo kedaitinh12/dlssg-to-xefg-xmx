@@ -40,6 +40,7 @@ struct Hooks
 	bool (*begin)() noexcept = nullptr;   // before the first pipeline. False: a game crashed on them before
 	bool (*alone)() noexcept = nullptr;   // after it. True: the pipelines are made without their root signature, as after such a crash
 	void (*settled)() noexcept = nullptr; // they have run for a while
+	bool bare = false;                    // Vulkan's (src/vulkan/AcoVulkan.h): no root signature, and nothing that has to be written over
 };
 
 // What a picture does. compare: the step whose output is compared, kSteps for none
@@ -157,7 +158,7 @@ public:
 		Publish({ Stage::Refused, why });
 	}
 
-	// Once a picture, with the U-Net's input width, the steps that they'd run, the bytes that a comparison needs, and whether the inner layers come from
+	// Once a picture, with the U-Net's input width, the steps that they'd run, the bytes that a comparison needs (0: the caller has them), and whether the inner layers come from
 	// another picture (DeepReusePolicy.h)
 	Turn Take(ID3D12Device* device, Size& s, uint32_t width, uint32_t first, uint32_t last, uint64_t scratch, bool taken, uint32_t takenFirst, uint32_t takenLast,
 		bool snap) noexcept
@@ -288,6 +289,8 @@ private:
 		ComPtr<ID3D12CommandQueue> queue;
 		if (FAILED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(queue.GetAddressOf()))) || !times_->Start(device, queue.Get()))
 			return Refuse(Refusal::Clock), false;
+		if (hooks_.bare)
+			return opened_ = true;
 		if (FAILED(MakeRoot(device, root_)))
 			return Refuse(Refusal::Driver, ",\"kernel\":\"root\""), false;
 		void* at = nullptr;
@@ -397,7 +400,7 @@ private:
 		if (s.read)
 			return true;
 		void* at = nullptr;
-		if (!Buffer(device, scratch, D3D12_HEAP_TYPE_DEFAULT, L"xefg_aco_scratch", s.scratch) ||
+		if ((scratch != 0u && !Buffer(device, scratch, D3D12_HEAP_TYPE_DEFAULT, L"xefg_aco_scratch", s.scratch)) ||
 			!Buffer(device, 2u * Check::kPiece, D3D12_HEAP_TYPE_READBACK, L"xefg_aco_back", s.back) || FAILED(s.back->Map(0u, nullptr, &at)))
 			return Refuse(Refusal::Memory), false;
 		s.read = static_cast<const uint8_t*>(at);
