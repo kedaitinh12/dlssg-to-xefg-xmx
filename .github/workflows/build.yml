@@ -2803,7 +2803,7 @@ jobs:
 
   # A job of its own beside the ones above, whose parts are near their time limit.
   # Each of the three networks runs by the port's kernels where they take less time than the way without them. Which one that is on Windows' software
-  # renderer says XEFG_NETWORK_TIMES_TEST, whose 1 halves the times of the port's and whose 2 doubles them. The picture is the same to the bit
+  # renderer says XEFG_NETWORK_TIMES_TEST, whose 1 takes a sixteenth of the port's times and whose 2 sixteen times as much. The picture is the same to the bit
   timed-networks:
     name: Networks timed on WARP
     needs: windows
