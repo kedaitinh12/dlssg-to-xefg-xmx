@@ -8,6 +8,7 @@
 #include "MfgUNetChainRuntime.h"
 #include "../Aco/AcoCompose.h"
 #include "../Aco/AcoUNetLatch.h"
+#include "BarrierCount.h"
 #include "DispatchGraphDumper.h"
 #include "../../Timing/AbPolicy.h"
 #include "VariantSelectionPolicy.h"
@@ -286,6 +287,7 @@ std::atomic<bool> gFallbackFlowShaderSetLogged{false};
 std::atomic<RetireResourceFn> gRetireResourceFn{nullptr};
 xefg_unet_chain::Runtime gUNetChain;
 xefg_dispatch_dump::Dumper gDispatchDump;
+std::atomic_uint32_t gBarriersCounted{0u}; // generated frames whose barriers were counted for the log: the second says what the first did
 xefg_aco::Latch gAcoLatch, gAcoComposeLatch{L"aco_compose_crash_latch.txt"};
 std::atomic<bool> gAcoWanted{false}, gAcoByHand{false}, gAcoSuspended{false};
 std::atomic<bool> gAcoComposeWanted{false}, gAcoComposeByHand{false}, gAcoComposeSuspended{false};
@@ -361,6 +363,8 @@ struct Recording
     bool perBatchShare{false};
     FallbackFlowScale::VulkanShareBatchState batchShare{};
     std::vector<SkippedFlowDispatch> skippedFlowDispatches{};
+    bool countBarriers{false};
+    xefg_barriers::Count barriers;
 
     void ClearRootConstants()
     {
@@ -935,6 +939,41 @@ void STDMETHODCALLTYPE HookSetComputeRootUnorderedAccessView(ID3D12GraphicsComma
     gLists.entries[I].original.setRootUav(list, rootParamIndex, bufferLocation);
 }
 
+void CountBarriers(xefg_barriers::Count& count, UINT numBarriers, const D3D12_RESOURCE_BARRIER* barriers) noexcept
+{
+    try
+    {
+        std::vector<xefg_barriers::Change> changes(barriers ? numBarriers : 0u);
+        for (size_t i = 0; i < changes.size(); ++i)
+        {
+            const auto& b = barriers[i];
+            auto& c = changes[i];
+            c.plain = b.Type != D3D12_RESOURCE_BARRIER_TYPE_ALIASING && b.Flags == D3D12_RESOURCE_BARRIER_FLAG_NONE;
+            if (b.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION)
+                c = {b.Transition.pResource, b.Transition.Subresource, static_cast<uint32_t>(b.Transition.StateBefore), static_cast<uint32_t>(b.Transition.StateAfter), c.plain};
+        }
+        count.Call(changes);
+    }
+    catch (...)
+    {
+    }
+}
+
+// The first two generated frames of a session, for the log
+void LogBarriers(const Recording& recording, xefgd_result_t result) noexcept
+{
+    if (!recording.countBarriers || result != XEFGD_RESULT_SUCCESS || !recording.barriers.Kernels())
+        return;
+    gBarriersCounted.fetch_add(1u, std::memory_order_acq_rel);
+    try
+    {
+        Log("d3d12_barriers", "\"model\":" + std::to_string(XeFG::ContextModel(recording.context)) + "," + recording.barriers.Text());
+    }
+    catch (...)
+    {
+    }
+}
+
 template<size_t I>
 void STDMETHODCALLTYPE HookResourceBarrier(ID3D12GraphicsCommandList* list, UINT numBarriers,
                                            const D3D12_RESOURCE_BARRIER* pBarriers)
@@ -943,6 +982,8 @@ void STDMETHODCALLTYPE HookResourceBarrier(ID3D12GraphicsCommandList* list, UINT
     {
         if (gDispatchDump.IsCapturing())
             gDispatchDump.OnResourceBarrier(numBarriers);
+        if (gRecording->countBarriers)
+            CountBarriers(gRecording->barriers, numBarriers, pBarriers);
         if (gRecording->opticalD3d12)
             xefg_optical_d3d12::OnResourceBarrier(list, numBarriers, pBarriers);
         if (const auto& orig = gLists.entries[I].original; xefg_aco::TheCompose().OnBarriers(list, AcoCalls(orig), numBarriers, pBarriers))
@@ -984,6 +1025,8 @@ void STDMETHODCALLTYPE HookClearUnorderedAccessViewUint(
     UINT numRects,
     const D3D12_RECT* pRects)
 {
+    if (gRecording && gRecording->list == list)
+        gRecording->barriers.Work();
     if (gRecording && gRecording->list == list && gRecording->opticalD3d12 &&
         xefg_optical_d3d12::NeedsColumnSplat())
     {
@@ -1015,7 +1058,10 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
 {
     auto* recording = gRecording;
     if (recording && recording->list == list)
+    {
         recording->sawDispatch = true;
+        recording->barriers.Work();
+    }
     if (recording && recording->list == list && xefg_aco::TheCompose().LeftOut(list) && !xefg_optical_d3d12::IsCompositionPso(recording->currentPso))
         RecordLastStepLate(list, gLists.entries[I].original, *recording, "other_pass");
     const bool dumpCap = recording && recording->list == list && gDispatchDump.IsCapturing();
@@ -4074,6 +4120,7 @@ void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xe
     static const bool sFlowScaleDisabled = IsEnvOn(L"XEFG_DISABLE_FALLBACK_FLOW_SCALE");
     auto& st = gActiveDot4;
     st.recording = Recording{};
+    st.recording.countBarriers = gBarriersCounted.load(std::memory_order_acquire) < 2u;
     st.hooks = CheckRecordingHooks(list);
     st.recording.list = st.hooks.status == HookStatus::Ready ? list : nullptr;
     st.recording.context = context;
@@ -4135,6 +4182,7 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
         xefg_dp4a_port::End();
     st.vptrSwap.reset();
     gRecording = st.prevRecording;
+    LogBarriers(st.recording, result);
     if (st.dumpThis)
         gDispatchDump.EndExecute(st.recording.list);
     gChainOriginal = st.prevChainOriginal;
@@ -4189,6 +4237,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
     }
     st.recording = Recording{};
     st.recording.context = context;
+    st.recording.countBarriers = gBarriersCounted.load(std::memory_order_acquire) < 2u;
     st.recording.flowTime = wantFlowScale ? flowTime : 0.0f;
     st.recording.padSplat = wantPadSplat;
     st.recording.dp4aDotPort = dp4aDotPort;
@@ -4258,6 +4307,7 @@ void EndFallbackFlowScale(xefgd_result_t result) noexcept
         xefg_dp4a_port::End();
     st.vptrSwap.reset();
     gRecording = st.prevRecording;
+    LogBarriers(st.recording, result);
 
     if (st.recording.perBatchShare)
     {

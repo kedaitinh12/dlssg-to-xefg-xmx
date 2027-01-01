@@ -19,6 +19,7 @@
 #include "CadenceDiagnostics.h"
 #include "FgResetPolicy.h"
 #include "SkipHint.h"
+#include "MfgPort/Wmma/BarrierCount.h"
 #include "rr/RrSwitches.h"
 
 #include <cmath>
@@ -372,6 +373,26 @@ static void TestShortFreeze()
 }
 
 // A frame without its camera has the one before's, and nobody takes that for a camera that stood still
+// What collecting XeFG's barriers would save: calls one after another, and changes that are taken back
+static void TestBarrierCount()
+{
+	using namespace xefg_barriers;
+	int a = 0, b = 0;
+	const Change access{}, toRead{&a, 0u, kUnorderedAccess, kNonPixelShader}, toWrite{&a, 0u, kNonPixelShader, kUnorderedAccess}, other{&b, 0u, kNonPixelShader, kUnorderedAccess}, toCopy{&a, 0u, kNonPixelShader, 0x400u};
+	Count c;
+	c.Work();
+	c.Call({access});
+	c.Call({toRead});
+	c.Call({toWrite}); // back again, and nothing has read it
+	c.Work();
+	c.Call({toRead, other});
+	c.Work();
+	c.Call({toCopy}); // has to stay, and a copy may follow
+	c.Call({access});
+	c.Work();
+	CHECK(c.Kernels() == 4u && c.Calls() == 6u && c.Saved() == 2u && c.Back() == 1u && c.Fixed() == 1u);
+}
+
 static void TestLastView()
 {
 	const auto turned = [](float by, float (&m)[16]) { // about the upright axis
@@ -443,6 +464,7 @@ int main()
 	TestRootPart();
 	TestWriteSoon();
 	TestLastView();
+	TestBarrierCount();
 	CHECK(std::strstr(WhyNotLoaded::Text(225ul), "virus") && WhyNotLoaded::Text(225ul) == WhyNotLoaded::Text(226ul) && std::strstr(WhyNotLoaded::Text(4551ul), "Smart App Control"));
 	CHECK(std::strstr(WhyNotLoaded::Text(126ul), "isn't there") && std::strstr(WhyNotLoaded::Text(1455ul), "page file") && WhyNotLoaded::Text(0ul) == WhyNotLoaded::Text(999999ul));
 	{

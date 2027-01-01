@@ -803,6 +803,17 @@ int main(int argc, char** argv)
 	if (!ok || menu)
 		for (const std::string& line : gPlugin.shown) std::printf("  menu: %s\n", line.c_str());
 
+	if (!vulkan) // how XeFG's waits lie between its kernels: what it would bring to put them together (src/MfgPort/Wmma/BarrierCount.h)
+		for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::absolute(dll).parent_path()))
+			if (entry.path().extension() == ".log")
+			{
+				std::ifstream f(entry.path());
+				std::string last;
+				for (std::string line; std::getline(f, line);)
+					if (const size_t at = line.find("d3d12_barriers "); at != std::string::npos) last = line.substr(at);
+				if (!last.empty()) std::printf("the mod's log: %s\n", last.c_str());
+			}
+
 	gpu.Release();
 	gpu.Wait();
 	std::printf("%s\n", ok ? "OK" : "FAIL");
