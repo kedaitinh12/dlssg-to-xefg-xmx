@@ -1291,12 +1291,13 @@ int main(int argc, char**)
 			double hz;
 			uint32_t frames;      // the limit: so many of them have to fit in
 			double uneven = 0.03;
+			double later = 0.0;   // what it draws from the middle on, and only that half counts then
 		};
 		enum class Way { Own, More, Ours };
 		struct Played
 		{
 			double fps = 0.0, delay = 0.0, off = 0.0; // from the input to the picture; how far from an even distance
-			int given = 0;                            // at which picture
+			int given = 0, back = 0;                  // at which picture, the first time it was given and the last time it was taken back
 		};
 		const auto play = [](const Game& g, Way way, bool limited, bool low, bool atStart) {
 			std::mt19937 rng(7);
@@ -1318,14 +1319,17 @@ int main(int argc, char**)
 			{
 				const auto about = [&](double t) { return t * (std::max)(1.0 + g.uneven * noise(rng), 0.3); };
 				const double began = n > room ? (std::max)(goes, taken[n - room]) : goes, called = began + about(g.thinks);
-				drawn[n] = (std::max)(drawn[n - 1], called - 0.3 * g.thinks) + about(g.draws);
+				drawn[n] = (std::max)(drawn[n - 1], called - 0.3 * g.thinks) + about(g.later > 0.0 && n > kPictures / 2 ? g.later : g.draws);
 				const int64_t ready = ticks(low ? (std::max)(called, drawn[n - 1]) : called);
 				const int64_t due = !limited ? ready : atStart ? start.Shown(ready, minimum) : atEnd.Next(ready, minimum);
 				one.Next(limited, due <= ready, low);
-				if (way == Way::Ours && room == 1 && one.Wanted())
+				if (const int now = one.Wanted() ? static_cast<int>(OneMore::kRoom) : 1; way == Way::Ours && now != room)
 				{
-					room = static_cast<int>(OneMore::kRoom);
-					p.given = n;
+					room = now;
+					if (now == 1)
+						p.back = n;
+					else if (p.given == 0)
+						p.given = n;
 				}
 				const double shown = ms((std::max)(ready, due));
 				taken[n] = (std::max)((std::floor((std::max)(shown, drawn[n]) / refresh) + 1.0) * refresh, taken[n - 1]);
@@ -1336,7 +1340,7 @@ int main(int argc, char**)
 						holder.Through(static_cast<uint64_t>(through + 1), ticks(drawn[through + 1]));
 					goes = (std::max)(goes, ms(holder.Next(static_cast<uint64_t>(n), ticks(called), ticks(goes))));
 				}
-				if (n > kPictures / 4)
+				if (n > (g.later > 0.0 ? kPictures * 3 / 4 : kPictures / 4))
 				{
 					if (counted++ == 0)
 						from = shown;
@@ -1359,8 +1363,8 @@ int main(int argc, char**)
 		const auto all = [&](const char* name, const Game& g, bool limited, bool low, bool atStart = false) {
 			const Three t{ play(g, Way::Own, limited, low, atStart), play(g, Way::More, limited, low, atStart), play(g, Way::Ours, limited, low, atStart) };
 			if (print)
-				std::printf("waits, %-28s its own %.1f fps %.1f ms, off by %.2f, one more %.1f fps %.1f ms, %.2f, ours %.1f fps %.1f ms, %.2f, from picture %d\n", name, t.own.fps, t.own.delay,
-					t.own.off, t.more.fps, t.more.delay, t.more.off, t.ours.fps, t.ours.delay, t.ours.off, t.ours.given);
+				std::printf("waits, %-28s its own %.1f fps %.1f ms, off by %.2f, one more %.1f fps %.1f ms, %.2f, ours %.1f fps %.1f ms, %.2f, from picture %d, back at %d\n", name, t.own.fps, t.own.delay,
+					t.own.off, t.more.fps, t.more.delay, t.more.off, t.ours.fps, t.ours.delay, t.ours.off, t.ours.given, t.ours.back);
 			return t;
 		};
 		// Held back, such a game misses the limit: with one more it has it, evenly
@@ -1371,7 +1375,7 @@ int main(int argc, char**)
 			const double limit = g.hz * (1.0 - g.hz / 3600.0) / g.frames;
 			CHECK(t.own.fps < limit * 0.975 && t.own.off > 1.0);
 			CHECK(t.ours.given > 0 && t.ours.given < 64 && t.ours.fps > limit * 0.999 && t.ours.off < 0.05 && std::fabs(t.ours.fps - t.more.fps) < 0.1);
-			CHECK(t.ours.delay < t.own.delay + 2.5);
+			CHECK(t.ours.delay < t.own.delay + 2.5 && t.ours.back == 0);
 		}
 		{
 			const Three t = all("the same, before a picture", Game{ 14.0, 5.0, 120.0, 2u, 0.05 }, true, false, true); // LimitAtStart
@@ -1382,6 +1386,12 @@ int main(int argc, char**)
 		{
 			const Three t = all(name, g, true, false);
 			CHECK(t.ours.given == 0 && t.ours.delay < t.more.delay - 2.0);
+		}
+		// A scene that is too much for the graphics card: the limit holds nothing any more, and the game has its own delay again
+		{
+			const Three t = all("144 Hz 3x, then the card 30", Game{ 8.0, 16.0, 144.0, 3u, 0.03, 30.0 }, true, false);
+			CHECK(t.ours.given > 0 && t.ours.given < 64 && t.ours.back > 3000 && t.ours.back < 3200);
+			CHECK(std::fabs(t.ours.delay - t.own.delay) < 0.5 && t.ours.delay < t.more.delay - 5.0);
 		}
 		// LowLatency keeps the game from working ahead by itself, so that it costs hardly any delay there
 		for (const auto& [name, g] : { std::pair{ "low latency, the card 25", Game{ 6.0, 25.0, 144.0, 3u } }, std::pair{ "low latency, the card 13", Game{ 5.0, 13.0, 120.0, 2u } } })
@@ -1398,7 +1408,19 @@ int main(int argc, char**)
 		CHECK(one.Wanted());
 		for (int i = 0; i < 100; ++i)
 			one.Next(true, i % 3 == 0 || i > 50, false);
-		CHECK(one.Wanted()); // for as long as it is held
+		CHECK(one.Wanted()); // for as long as it is held now and then
+		one.Next(true, false, false);
+		for (int i = 0; i < 127; ++i)
+			one.Next(true, true, false);
+		CHECK(one.Wanted());
+		one.Next(true, true, false);
+		CHECK(!one.Wanted()); // 128 in a row weren't
+		for (int i = 0; i < 4; ++i)
+		{
+			CHECK(!one.Wanted());
+			one.Next(true, false, false);
+		}
+		CHECK(one.Wanted());
 		one.Next(false, false, false);
 		CHECK(!one.Wanted());
 		one.Next(false, false, true);

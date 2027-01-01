@@ -811,7 +811,8 @@ private:
 // then, and the game is slower than the limit and uneven. With a second picture on its way it isn't, and a third changes nothing more.
 // When the game gets that one: with LowLatency at once, as the game can't work ahead by more than a picture there. Else when the limit holds some of its
 // pictures back and others miss it. A game that the limit never touches is as fast as it is by itself, and one that never misses it has nothing to win:
-// both stay as they are, as another picture on its way can be another picture of delay. Once it has it, it keeps it for as long as it is held.
+// both stay as they are, as another picture on its way can be another picture of delay. Once it has it, it keeps it until the limit has held none of 128
+// pictures in a row, as in a scene that is too much for the graphics card.
 // That the game waits for a picture that is held back, and that one more is enough, is DLSSNR-AMD's (nr_frame_latency.hpp, mochizuki0323, MIT)
 class OneMore
 {
@@ -825,20 +826,21 @@ public:
 		if (!limited)
 		{
 			misses = false;
-			known = lates = 0u;
+			known = lates = unheld = 0u;
 			return;
 		}
 		lates = lates << 1 | (late ? 1u : 0u);
 		if (known < kPictures)
 			++known;
+		unheld = late ? (std::min)(unheld + 1u, kForgets) : 0u;
 		const auto n = static_cast<uint32_t>(std::popcount(lates));
-		misses |= known == kPictures && n >= kSome && n <= kPictures - kSome;
+		misses = (misses && unheld < kForgets) || (known == kPictures && n >= kSome && n <= kPictures - kSome);
 	}
 	bool Wanted() const noexcept { return ahead || misses; }
 
 private:
-	static constexpr uint32_t kPictures = 32u, kSome = 4u;
-	uint32_t lates = 0u, known = 0u; // a bit for each of the last pictures
+	static constexpr uint32_t kPictures = 32u, kSome = 4u, kForgets = 128u;
+	uint32_t lates = 0u, known = 0u, unheld = 0u; // a bit for each of the last pictures; how many there are since the last one that was held
 	bool ahead = false, misses = false;
 };
 

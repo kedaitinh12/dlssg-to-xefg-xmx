@@ -97,8 +97,10 @@ public:
 	bool Taking() const noexcept { return taking; } // after Next(): the host is there and wants pictures, if not this one
 	// A game that waits for its own pictures is to have one more on its way, as it is held back (OneMore). On the thread that shows them
 	bool WantsOneMore() const noexcept { return covered && givesOneMore; }
+	bool SaysWaits() const noexcept { return waitsChanged.load(std::memory_order_relaxed) < 40u; } // into the log: it can go to and fro for hours
 	void Waits(uint32_t how) noexcept // for the menu: kWaits...
 	{
+		waitsChanged.fetch_add(1u, std::memory_order_relaxed);
 		if (block)
 			block->gameWaits.store(how, std::memory_order_relaxed);
 	}
@@ -169,6 +171,7 @@ private:
 	std::optional<Evener> evener; // with the first picture that is to be evened out
 	OneMore oneMore;
 	bool givesOneMore = false;
+	std::atomic<uint32_t> waitsChanged{ 0u };
 	Thinner thinner;
 	uint64_t lastBeat = 0u;
 	int64_t lastBeatAt = 0;

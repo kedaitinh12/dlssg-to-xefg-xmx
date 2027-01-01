@@ -880,9 +880,9 @@ uint64_t WaitsFor(VkSwapchainKHR chain, uint64_t number) noexcept
 	const bool more = c.before != 0u && Front::Get().WantsOneMore();
 	if (const uint32_t now = more ? kWaitsOneMore : kWaitsItsOwn; c.waits != now)
 	{
-		if (more)
+		if (const bool says = Front::Get().SaysWaits(); more && says)
 			FrontLog("the game waits for its pictures and is held back: it may have one more on its way, 2 instead of 1");
-		else if (c.waits == kWaitsOneMore)
+		else if (c.waits == kWaitsOneMore && says)
 			FrontLog("the game isn't held back any more: it has its own number of pictures on their way again, 1");
 		c.waits = now;
 		Front::Get().Waits(now);

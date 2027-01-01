@@ -400,7 +400,8 @@ void GiveOneMore(IDXGISwapChain* chain, bool wanted) noexcept
 			}
 			g.more = true;
 			gGivenNow.fetch_add(1u, std::memory_order_relaxed);
-			FrontLog("the game waits for its pictures and is held back: it may have one more on its way, %u instead of %u", OneMore::kRoom, g.own);
+			if (Front::Get().SaysWaits())
+				FrontLog("the game waits for its pictures and is held back: it may have one more on its way, %u instead of %u", OneMore::kRoom, g.own);
 			Front::Get().Waits(kWaitsOneMore);
 			return;
 		}
@@ -416,7 +417,8 @@ void GiveOneMore(IDXGISwapChain* chain, bool wanted) noexcept
 			g.more = false;
 			g.owes = true;
 			g.tries = 0u;
-			FrontLog("the game isn't held back any more: it has its own number of pictures on their way again, %u", g.own);
+			if (Front::Get().SaysWaits())
+				FrontLog("the game isn't held back any more: it has its own number of pictures on their way again, %u", g.own);
 			Front::Get().Waits(kWaitsItsOwn);
 		}
 		// A game that works ahead on another thread takes each one as it comes, so this one waits for it, too, but only at a few pictures
@@ -428,7 +430,8 @@ void GiveOneMore(IDXGISwapChain* chain, bool wanted) noexcept
 	std::scoped_lock lock(gGivenMutex);
 	if (Given* const g = FindGiven(chain); g && g->owes)
 	{
-		FrontLog("what was given to the game is taken back, at picture %u", g->tries);
+		if (Front::Get().SaysWaits())
+			FrontLog("what was given to the game is taken back, at picture %u", g->tries);
 		Settle(*g);
 	}
 }

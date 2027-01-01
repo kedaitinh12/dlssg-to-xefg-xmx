@@ -72,40 +72,6 @@ inline double LimitMs(HWND window, double frames) // as HostSettings.h's Minimum
 	return 1000.0 * frames / (hz - hz * hz / 3600.0);
 }
 
-// A game that needs that share of the limit for a picture, and waits for its swap chain before each. How far apart its pictures are then, and how unevenly they
-// come. Only said: the display and the processor are the machine's. show: another picture each time, as the same one again isn't held for as long
-template <class Show>
-void Measure(const char* name, Waiter& waiter, double limit, double share, Show&& show)
-{
-	const double needs = limit * share;
-	constexpr int kPictures = 240, kFrom = 40;
-	double last = 0.0, sum = 0.0, squares = 0.0, waited = 0.0;
-	int late = 0;
-	for (int i = 0; i < kPictures; ++i)
-	{
-		MSG m{};
-		while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
-			DispatchMessageW(&m);
-		const double before = Now();
-		waiter.Before();
-		const double began = Now();
-		WaitTill(began + needs);
-		show();
-		const double now = Now(), apart = now - last;
-		last = now;
-		if (i <= kFrom)
-			continue;
-		waited += began - before;
-		sum += apart;
-		squares += apart * apart;
-		late += apart > limit * 1.05;
-	}
-	const double n = kPictures - kFrom - 1, mean = sum / n;
-	std::printf("%s: a game that needs %.1f ms shows a picture every %.2f ms, off by %.2f ms, %d of %.0f late, and waits %.2f ms for its swap chain. The limit is %.2f ms\n",
-		name, needs, mean, std::sqrt((std::max)(squares / n - mean * mean, 0.0)), late, n, waited / n, limit);
-	std::fflush(stdout);
-}
-
 constexpr char kGiven[] = "it may have one more on its way, 2 instead of 1", kBack[] = "it has its own number of pictures on their way again, 1", kTaken[] = "what was given to the game is taken back",
 	kAsked[] = "the game wants up to 3 pictures on their way by itself now";
 
@@ -127,9 +93,10 @@ bool Press(HWND window, Until&& until)
 	return true;
 }
 
-// log: of the front. show: one picture, without waiting for the swap chain
-template <class Log, class Until, class Play, class Show>
-void Run(HWND window, Waiter& waiter, Log&& log, Until&& until, Play&& play, Show&& show)
+// log: of the front. show: one picture, without waiting for the swap chain. slowly: so many pictures, all of them too late for the limit to hold them, where
+// it's the limit that holds the game
+template <class Log, class Until, class Play, class Show, class Slowly>
+void Run(HWND window, Waiter& waiter, Log&& log, Until&& until, Play&& play, Show&& show, Slowly&& slowly, bool byLimit)
 {
 	const auto count = [&](const char* text) { return Count(log(), text); };
 	const auto numbers = [&](int free) { return "the game is told " + std::to_string(waiter.Most()) + ", " + std::to_string(free) + " are free"; };
@@ -139,32 +106,46 @@ void Run(HWND window, Waiter& waiter, Log&& log, Until&& until, Play&& play, Sho
 	Check("a game that is held back may have one more picture on its way", given && count(kGiven) == 1u && free == 2 && waiter.Most() == 1u, numbers(free));
 	if (!given)
 		return;
+	size_t gives = 1u, backs = 0u;
 	// A game that sets its number again and again
 	const bool set = waiter.Ask(1u) && play(6) && waiter.Ask(1u) && play(6);
 	free = waiter.Free(show);
 	Check("the game setting its own number again changes nothing", set && free == 2 && waiter.Most() == 1u && count(kGiven) == 1u, numbers(free));
+
+	// A scene that is too much for the machine: the limit is still there, and holds nothing
+	if (byLimit)
+	{
+		const bool own = slowly(150) && count(kBack) == ++backs && count(kTaken) == backs;
+		free = waiter.Free(show);
+		Check("it has its own number again when the limit holds none of its pictures", own && free == 1 && waiter.Most() == 1u && count(kGiven) == gives, numbers(free));
+		const bool more = until(30000.0, [&] { return count(kGiven) > gives; });
+		free = waiter.Free(show);
+		Check("and one more when it does", more && count(kGiven) == ++gives && free == 2 && waiter.Most() == 1u, numbers(free));
+	}
 
 	if (!Press(window, until))
 	{
 		NotRun("it has its own number again when it isn't held any more", "the window can't have the focus here");
 		return;
 	}
-	const bool back = until(5000.0, [&] { return count(kTaken) >= 1u; }) && play(4);
+	++backs;
+	const bool back = until(5000.0, [&] { return count(kTaken) >= backs; }) && play(4);
 	free = waiter.Free(show);
-	Check("it has its own number again when it isn't held any more", back && count(kBack) == 1u && count(kTaken) == 1u && free == 1 && waiter.Most() == 1u, numbers(free));
+	Check("it has its own number again when it isn't held any more", back && count(kBack) == backs && count(kTaken) == backs && free == 1 && waiter.Most() == 1u, numbers(free));
 	Press(window, until);
-	const bool again = until(30000.0, [&] { return count(kGiven) >= 2u; });
+	++gives;
+	const bool again = until(30000.0, [&] { return count(kGiven) >= gives; });
 	free = waiter.Free(show);
 	Check("and one more when it is held again", again && free == 2 && waiter.Most() == 1u, numbers(free));
 
 	// The game wants more by itself: that is its own, and stays when it isn't held any more
 	const bool asked = waiter.Ask(3u) && count(kAsked) == 1u && play(8);
 	free = waiter.Free(show);
-	Check("a number that the game sets by itself is left alone", asked && free == 3 && waiter.Most() == 3u && count(kGiven) == 2u, numbers(free));
+	Check("a number that the game sets by itself is left alone", asked && free == 3 && waiter.Most() == 3u && count(kGiven) == gives, numbers(free));
 	Press(window, until);
 	const bool off = until(5000.0, [&] { return count("host: turned off") >= 2u; }) && play(8);
 	free = waiter.Free(show);
-	Check("and stays when it isn't held any more", off && free == 3 && waiter.Most() == 3u && count(kBack) == 1u, numbers(free));
+	Check("and stays when it isn't held any more", off && free == 3 && waiter.Most() == 3u && count(kBack) == backs, numbers(free));
 	Check("the game never waited in vain", waiter.inVain == 0, std::to_string(waiter.inVain) + " times");
 }
 } // namespace waits_checks
