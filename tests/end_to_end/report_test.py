@@ -61,7 +61,7 @@ def dump(game: Path, to: Path) -> None:
     assert helper.MiniDumpWriteDump(kernel.GetCurrentProcess(), os.getpid(), file, 0x20 | 0x1000, None, None, None), ctypes.get_last_error()
     kernel.CloseHandle(file)
     with open(to, "ab") as more:
-        more.write(b"\1" + PLAYER.encode("utf-16-le") + b"\0\0" + PLAYER.encode("utf-8") + b"\0" + COMPUTER.lower().encode("utf-16-le") + b"\0\0" + f"c:/users/{PLAYER}/x".encode("utf-8"))
+        more.write(b"\1" + PLAYER.encode("utf-16-le") + b"\0\0" + PLAYER.encode("utf-8") + b"\0\0\0" + COMPUTER.lower().encode("utf-16-le") + b"\0\0" + f"c:/users/{PLAYER}/x".encode("utf-8"))
 
 
 def modules(data: bytes) -> list[str]:
