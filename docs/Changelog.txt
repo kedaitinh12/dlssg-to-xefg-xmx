@@ -1,0 +1,268 @@
+Changelog from old version:
+- Choose between models. (You need at least 0the nightly build from 20261104 version or Optiscaler fork base on this nightly build)
+- Bug Fixes from older version
+- Add XMX model for GPUs that support dp4a Int8, Cuda ported for RTX GPUs
+- Add Vulkan support for Cuda/ XMX/ Fallback model.
+- Optimized Cuda model. Better speed on Vulkan for all models
+- Add WMMA model for RDNA 4
+- Fix WMMA model on Dx12 and Vulkan
+- Optimized XMX port, Fallback and XMX native model
+- Fix frame pacing on Vukan games, new method for detect real GPU when using spoof on Optiscaler
+- Fix crash on Wine and fix ghosting and perfomance on WMMA model
+- Fix crash on Enshrouded, more Optimise for WMAA
+
+TEST 1 (22/11/26)
+Various add new, update functions and bug fixes:
+- Add 5 XeFG fixes from reference mods plus 3 baseline hardening fixes
+- Add dedicated lightweight ASI early loader and harden Vulkan bootstrap
+- Port Vulkan D3D12 and XeFG stability and pacing fixes from reference mods
+- Fix WMMA D3D12 freeze opt in Vulkan bridge local VkFence for init and async compute queue
+- Restore XMX Port FPS and fix UE5 depth sharing for Vulkan WMMA
+- Add DLSSG.InterpolationTime support for OptiScaler FlipMeter VRR TargetFps
+- Harden CUDA replay cache epoch invalidation and fix cuda_layer log guard
+- Port XeFG CUDA optimizations Blackwell m16n8k32 compute_86 PTX and D3D12 Vulkan CUDA hot path fast paths
+- CI build optimized CUDA fatbin in workflows optimize DX12 capture barriers Vulkan XMX compute barriers
+- Fix RDR2 Vulkan ghosting x2 and 4x 6x pacing choppiness by matching D3D12 camera subrect and fixing PresentPacer
+
+TEST 2 (22/11/26)
+New features and bug fixes:
+- Add 10 frame UI cooldown, GhostBuster, pacing sleep and XeFG overrides
+- Hook Vulkan swapchain and present via vkGetDeviceProcAddr and boost MFG swapchain buffers from 6 to 8
+- Enable D3D12 Vulkan WMMA bridge by default in OptiScaler menu
+- Fix D3D12 Vulkan WMMA bridge async init lock contention and recorded command buffer thread safety
+- Fix RDNA 4 CaptureDepth32Plane0 RowPitch mismatch so D3D12->Vulkan WMMA bridge does not fall back to D3D12
+- Fix CoopMatrixStatus tileN/tileK unpacking in VulkanRuntime.cpp (16x4112x0 -> 16x16x16)
+- Batch D3D12->Vulkan WMMA bridge copy barriers
+
+TEST 3 (22/11/26)
+Big add new functions and bug fixes:
+- Smoother Game Startup
+Prepares graphics work in the background and remembers it for next time, reducing stuttering when you first enter a game.
+- Faster Performance on AMD and Intel Graphics Cards
+Removes unnecessary memory copying and adds custom speed improvements tailored for newer AMD and Intel graphics cards.
+- Steadier Motion with Low Input Delay
+Recovers smoothly after sudden lag spikes and keeps higher frame-generation modes (3x and above) steady without adding extra delay to standard 2x mode.
+- Better Stability and Game-Specific Fixes
+Prevents freezes or glitches when resizing the game window, and fixes stuttering or visual issues in games like No Man's Sky, Alan Wake 2, Dying Light 2, and Dying Light: The Beast.
+- Automatic 4-Level Menu & Crosshair Protection
+Keeps on-screen text, health bars, and crosshairs sharp instead of blurry or flickering. If a game's HDR or color settings cause HUD glitches, it automatically adjusts the colors or switches to a backup mode, with no performance drop on games that already work normally.
+- Easy 6x Mode Setup for Newer AMD Graphics Cards
+Automatically picks the right newer AMD graphics card (even if your PC has more than one) and helps apply the Windows setting needed for 6x Frame Generation.
+- Clearer In-Game Menu Notices & Help Tips
+Immediately lets you know whether a setting works right away or needs a game/PC restart, and adds (?) help icons that explain every option in simple terms.
+- More Reliable Performance on NVIDIA Graphics Cards
+Fixes an issue where NVIDIA acceleration could stop working after turning Frame Generation off and on repeatedly, and makes restarting Frame Generation faster.
+- Support Vulkan on Intel GPUs through XMX (native) model
+
+TEST 4 (23/11/26)
+Update and bug fixes:
+- Simpler 3-Level HUD Protection with Hybrid Mode: Combines color-matching (for moving, semi-transparent, and HDR menus) and static-element protection (for fixed crosshairs, health bars, and text) into Level 3, so each tool handles the UI it works best on—with no extra performance cost on games that already work fine.
+- Full Feature Parity for Vulkan Games: Brings both Level 3 Hybrid HUD color-matching and Automatic Video Memory Protection (temporarily stepping down from 3x–6x to 2x when graphics memory gets nearly full to prevent stuttering) to Vulkan games, matching DX12.
+- Support FlipMeter 6x driver on AMD RDNA 4 throgh option menu on Optiscaler.
+
+TEST 5 (23/11/26)
+Various bugfixes and optimise:
+- Faster HUD protection (DX12 & Vulkan): Combined two separate HUD-fixing steps into one, reducing graphics memory usage and improving FPS at 3x to 6x Frame Generation.
+- Less wasted work on Vulkan: Grouped small HUD checks together and stopped the mod from copying the same game frame more than once.
+- Smarter pacing on busy CPUs (Vulkan): Automatically uses a lighter CPU mode on 6-core (or fewer) CPUs or when the CPU is under heavy load, then switches back once the CPU has breathing room.
+- Smoother gameplay on RTX 20/30/40 Vulkan games: Fixed a bug where NVIDIA Reflex and older RTX driver settings accidentally turned off smooth frame pacing.
+- Better camera movement and fewer false resets: Fixed an issue where moving the mouse normally could reset Frame Generation every frame, and made sure "Ignore game Reset signals" also blocks camera-cut and anti-ghosting resets.
+- No sudden freezes when HUD or memory limits kick in: Automatic HUD mode changes no longer pause Frame Generation for 10 frames, and frame pacing stays smooth when memory protection temporarily lowers the multiplier to 2x.
+
+TEST 6 (23/11/26)
+More optimise on Hudless, CUDA, WMMA and XMX models:
+- Faster HUD protection (DirectX 12 & Vulkan): Nearby pixels now share data instead of reading the same area over and over, cutting memory lookups by nearly 6x with zero loss in image quality.
+- Lighter memory use during frame generation (Vulkan): Motion processing now works in two smaller steps instead of holding everything at once, cutting temporary graphics memory use in half so the GPU can run more smoothly across AMD, NVIDIA, and Intel cards.
+- Simpler math for generated frames (DirectX 12 & Vulkan): Removed repeated calculations and merged duplicate math steps into one faster step across both DirectX 12 (AMD & NVIDIA) and Vulkan, lowering graphics workload without changing image quality or adding input lag.
+
+TEST 7 (23/11/26)
+Some update on Linux and Vulkan:
+- Smoother frame pacing in Vulkan games (especially at 4x, 5x, and 6x): Fixed how the mod connects to the graphics driver so it is no longer blocked by middle layers. This allows the extra frame buffers to activate properly and helps space out generated frames more evenly to reduce stutter.
+- Added simple tracking notes to the log file: Records brief status check-ins every 5 seconds (for the first minute) so we can easily confirm that frame smoothing and extra buffers are working, and quickly spot if VSync is getting in the way.
+- Better stability and performance on Linux: Automatically detects Linux (Wine/Proton) to prevent freezes when closing the game or changing resolution, and enables a faster processing path for AMD graphics cards on Linux.
+- Cleaner OptiScaler menu messages: Updated the on-screen reminder to consistently say "Save Settings" both when turning features on and when turning them off.
+
+TEST 8 (24/11/26)
+Big Update adds new features, bug fix and performance:
+- Higher FPS and smoother DX12 gameplay: Cuts background HUD-check overhead by over 90%, removes an unnecessary extra frame copy, and adds an "Off (Pure XeFG / Max FPS)" mode for maximum performance.
+- Fewer micro-stutters when turning fast or opening menus: GhostBuster and the menu-transition pause are now off by default so frame pacing stays steady (you can still turn them back on anytime if a specific game shows ghosting or menu flicker).
+- Fixed Cyberpunk 2077 crashes and AMD driver timeouts: Resolved GPU hangs when using NvngxFG -> XeMFG XMX and DLSSG -> DLSSG -> XeMFG XMX, with background shader compilation so enabling frame generation no longer freezes the game.
+- Cleaner Alt+Tab recovery and safer crash handling: Automatically refreshes frame history after long pauses or Alt+Tab to prevent smeared first frames, and safely falls back to normal frames if the GPU runs into an error.
+- Better Vulkan support (such as Red Dead Redemption 2): More reliable hook compatibility underneath overlays, plus Vulkan support for 3D HUD color matching, GPU timing readout, and split-screen comparison.
+- Clearer, easier-to-use OptiScaler menu: Options that do not apply to your current API (DX12 or Vulkan) are automatically greyed out, every option includes a (?) tooltip, and notices clearly show whether a change applies right away or needs a game restart.
+- Easier troubleshooting when needed: Adds startup warnings if another frame generation mod or a conflicting AMD + RTSS overlay is detected, plus an optional "Force DRED" crash-logging toggle (off by default with zero performance impact).
+
+TEST 9 (24/11/26)
+Some bug fixes and improve perfomance:
+- Fixed a DX12 crash with custom frame timing: Resolved an issue where DX12 games could crash on the first frame when using custom interpolation timing without an output target ready.
+- Fixed HUD and split-screen flicker/overwrites on AMD WMMA: Prevented the DX12-to-Vulkan WMMA bridge from overwriting protected HUD elements or the split-screen comparison view.
+- Safer resolution changes and heavy GPU load handling: Stopped the WMMA bridge from freeing GPU resources while the graphics card is still using them, reducing crash and driver-timeout risks during resolution changes or slowdowns.
+- More consistent "Ignore game Reset" behavior: Turning on Ignore game Reset now ignores only the game's own reset signal, while keeping camera-cut detection, GhostBuster, and Vulkan error recovery working properly.
+- Lighter DX12 HUD protection with zero visual quality loss: Cut background HUD-check workload by 16x, reduced unnecessary GPU sync pauses and memory bottlenecks, and streamlined static-HUD tracking for smoother frame times.
+- More accurate built-in performance readings: Improved DX12 GPU timing accuracy so it no longer reads unfinished frames, and added CPU wait-time tracking for the WMMA bridge to help fine-tune latency.
+
+TEST 10 (24/11/26)
+Various bugfixes and performance:
+- Linux / Wine Stability & Crash Fix: Fixed a math compatibility bug on Linux/Wine and prevented the mod from shutting down frame generation too early while the graphics card is still finishing a frame.
+- Better Motion Handling (XMX Mode): Improved how XMX mode reads game movement data so generated frames look cleaner and more accurate in games that use jittered motion data.
+- Freeze Fix (WMMA Mode): Fixed a graphics memory mismatch that could cause games like The Witcher 3 to freeze when using WMMA mode.
+- Faster 3x Frame Generation (WMMA Mode): Reduced extra CPU work by reusing setup data instead of rebuilding it every single frame, helping WMMA mode reach higher FPS at 3x frame generation.
+- Harden WMMA frame fallback, Vulkan GPU synchronization and UAV format checks
+
+TEST 11 (24/11/26)
+Improve WMMA pacing, GPU fallback and HUD processing
+- Keep imported textures alive through GPU completion when switching from WMMA to XMX Port, including with the ASI loader enabled.
+- Allow the latest WMMA batch to overlap CPU recording to improve uncapped frame pacing.
+- Fix the DX12 build issue in the HUD post-processing check.
+- Tune WMMA workgroups and memory access for AMD RX 7000 and RX 9000 and reduce Vulkan descriptor overhead.
+- Add optimized 3x3 shared-tile XMX Port shaders for supported AMD, NVIDIA and Intel GPUs.
+- Select a supported GPU route automatically and show a notice when the requested mode is unavailable.
+- Adapt camera-cut detection to game movement scale while excluding reset frames from learning.
+- Improve HUD shaders and tone mapping, including Witcher 3 and SDR Unity/OptiScaler HUD-less input.
+
+TEST 12 (25/11/26)
+Various bug fixes, features add, WMMA optimise:
+- D3D12-to-Vulkan WMMA Bridge Stability & Safe Teardown:
+  Distinguished VK_TIMEOUT from VK_ERROR_DEVICE_LOST, prioritized completed WMMA slots with separate wait telemetry, and gated auto-recovery on cooldown plus 8 consecutive confirmed D3D12 fallback frames. Hardened teardown and normal reaping by guarding active pace waits, tracking pending weight-upload fences (initFence), creating per-queue private D3D12 post-copy fences before submit, and keeping textures, imports, and allocators alive until their exact queue completes.
+- Vulkan Compatibility & Streamline Swapchain Fix:
+  Preserved Streamline's (sl.dlss_g.dll) swapchain minImageCount instead of raising it downstream (fixing the 8-vs-6 image count mismatch crash in Vulkan apps such as Longshot). Enabled shaderStorageImageReadWithoutFormat and shaderStorageImageWriteWithoutFormat when supported, added thread-safe physical-device DXVK/VKD3D filtering synchronized with vkDestroyInstance, and added >500 ms pause/Alt+Tab history resets on Vulkan.
+- HUD Protection Optimization & Opti.Hudless Support:
+  Switched HUD diff flags to atomic InterlockedOr/atomicOr and cut Vulkan HUD diff guard dispatch workgroups by 93.7% (16x fewer workgroups at 4K). Added SDR Opti.Hudless fallback on Vulkan (UnityUpscalerBridge) and unified HUD-less transition detection on DX12.
+- Adaptive Camera Cut & Execution Route Logging:
+  Fixed CameraMotionScale startup bootstrap to prevent repeated reset loops in centimeter-scale engines (such as Unreal Engine) and added accurate per-frame execution route reporting.
+- Vulkan Present Pacer Stale-Present Cancellation:
+  Automatically cancels remaining pacing waits when a batch runs past emaBatchNs so late generated frames drain immediately without adding input latency.
+- Gradual Step-Down Adaptive VRAM Guard:
+  Steps Multi-Frame Generation down gradually (e.g., 4x -> 3x -> 2x) near the 200 MiB margin (clamping directly to 2x only within 100 MiB of budget) and requires 3 seconds of sustained 400 MiB headroom before stepping back up to prevent frametime oscillation.
+- Error Log Rate-Limiting & Opt-In 15s Hang Watchdog:
+  Rate-limited repeated Vulkan CreateFeature failures (logging once plus a summary every 5 seconds instead of per-frame spam). Added an opt-in 15-second Hang Watchdog tied to ForceDRED (zero overhead and zero threads when off) that cleanly joins on D3D12_Shutdown and exits safely even when the host skips shutdown.
+  
+TEST 13 (26/11/26)
+Faster Performance on AMD GPUs (RX 7000 & RX 9000 Series)
+- Added dedicated hardware acceleration for AMD RX 9000 GPUs and tuned GPU settings for both RX 7000 and RX 9000 cards.
+- Added an automatic startup check on DirectX 12 so the mod picks the fastest compatible mode for your AMD GPU and keeps older cards (such as RX 6000 series) on the standard, safer path instead of slower or unstable workarounds.
+- Added automatic compatibility tuning for older AMD Windows drivers (before 26.10) on RX 7000 GPUs to keep performance steady without extra memory pressure
+Less Stutter & Faster Loading (AMD, NVIDIA, and Intel)
+- Added saved disk shader caches for both DirectX 12 and Vulkan across AMD, NVIDIA, and Intel GPUs to reduce stutter and shader compile pauses when restarting games or changing settings. Cache saving now happens when you exit the game so it never causes mid-game pauses. (Can be disabled with XEFG_DISABLE_PSO_DISK_CACHE=1.)
+- Improved motion handling during fast camera movement for cleaner visuals. (Can be disabled with XEFG_DISABLE_SPLAT_REPLACEMENT=1.)
+Smoother Frame Generation & Stability Fixes
+- Fixed game freezes during scene and menu switches (such as entering or leaving the Mind Place in Alan Wake 2) by preventing older Frame Generation sessions from clearing out data belonging to the newly started session.
+- Improved GPU cleanup when switching scenes, changing settings, or closing games: resources now wait until every active GPU task finishes before being freed, and heavy cleanup is spread across frames to prevent sudden mid-gameplay stalls.
+- Improved Adaptive VRAM Guard so Frame Generation does not bounce back and forth between 2x and 3x when video memory is tight.
+- Improved HUD protection stability by making sure each generated frame finishes drawing before HUD protection runs and preventing self-copy glitches.
+- Kept native Vulkan games on the standard safe path without touching the game's own rendering queue, and switched DirectX 12 fallback paths back to clean stock Intel shaders.
+- Improved Windows build compatibility and GPU startup check reliability.
+
+TEST 14 (26/11/26)
+Stability & Crash Fixes:
+- Fixed crashes and freezes during heavy scene transitions (such as entering or leaving menu worlds like Alan Wake 2's Mind Place) by making sure older frames finish cleanly on the graphics card before memory is freed.
+- Improved compatibility with Intel Arc Battlemage graphics cards by fixing shared-memory alignment for buffers.
+- Added a guard so the Vulkan frame pacer pauses safely when the game window is minimized.
+- Removed an experimental HDR conversion bridge that could conflict with some DirectX 12 games.
+- Added automatic startup detection for Windows Hardware Flip Queue support (safely skipped on Linux/Steam Deck).
+AMD Graphics Card Improvements:
+- Faster AI frame generation on AMD RX 7000 (RDNA 3) and RX 9000 (RDNA 4) cards with more efficient shader writes, fewer sync pauses, faster decoder upsampling, and double-width matrix support on RX 9000 when supported by the driver.
+- Added faster DirectX 12 acceleration for AMD RX 6000 (RDNA 2) and Steam Deck/680M graphics, scoped safely to frame generation work so overlays do not conflict.
+- Added safety switches for RX 6000 users: set XEFG_WMMA_DOT4_SPLIT=1 if an older driver causes motion shimmer, or XEFG_RDNA2_DOT4=0 to switch back to the default path.
+HUD, Menu & Visual Quality:
+- Improved HUD protection to reduce tiny stray artifacts while keeping thin 1-pixel crosshairs sharp and intact, and fixed a compatibility issue on certain color formats.
+- Added a "Hide HUD-less (diagnostic)" toggle in the menu to help troubleshoot stutter, while keeping separate game UI layers visible on Vulkan.
+- Added a helpful warning on the Auto VRR pacing (Hz - 3) option advising not to combine it with external FPS caps (RTSS, NVIDIA Control Panel, or AMD Chill) to avoid stutter.
+
+TEST 15 (27/11/26)
+Fixes & Stability:
+- Fixed a VRAM leak in WMMA mode (such as when opening and closing menus in Forza Horizon 6) and stopped repeated retry loops on menu toggles.
+- Fixed a startup error that caused Vulkan and WMMA frame generation to fall back to D3D12 when loading replacement shaders.
+- Improved shutdown and GPU-reset safety on Vulkan so exiting a game or hitting a graphics driver reset is less likely to crash.
+- Added a quick startup compatibility check for D3D12-to-Vulkan texture sharing to prevent hangs on hybrid-GPU laptops and Wine/Proton.
+- Fixed HDR10 multi-frame generation startup issues on Vulkan games.
+Performance & Visuals:
+- Brought the faster camera-motion splat optimization to Vulkan, improving smoothness during fast camera pans (automatically falls back to the default shader if files are missing).
+- Added full HUD tier support on Vulkan and improved compatibility with drivers that handle BGRA8 HUD textures differently, with zero extra copy cost.
+- Prevented visual glitches on sudden camera cuts caused by extreme motion values.
+New Options & Diagnostics:
+- Added an experimental Vulkan AMD Anti-Lag option (off by default). It automatically steps aside if the game already enables Anti-Lag, skips multi-GPU setups, and triggers once per real frame in Multi-Frame Generation.
+- Improved crash and hang logs to make it easier to tell whether a freeze happened before, during, or after frame generation.
+
+TEST 16 (30/11/26)
+Performance & GPU Support:
+- Sped up AMD Radeon (RDNA 3 and RDNA 4) frame generation with faster shaders, better memory handling, direct driver routing, and graphics-queue execution on RDNA 4.
+- Added NVIDIA RTX 50 series (Blackwell) support and tuned NVIDIA RTX 30 series (Ampere) light layers for smoother 4K performance without extra memory overhead.
+- Improved Intel Arc detection on Vulkan: properly recognizes Alchemist, Arrow Lake-H (Arc 140T/130T), Battlemage, Lunar Lake, and Panther Lake, while automatically falling back on Intel integrated GPUs without XMX hardware (such as Meteor Lake and Arrow Lake-U/S).
+- Removed a stutter under heavy GPU load caused by waiting too long to clean up old textures in the AMD WMMA bridge.
+Image Quality & HUD Protection:
+- Fixed a visible 64-pixel seam along the top and left edges of the screen when adaptive HUD tone-matching was active (fixed on both DirectX 12 and Vulkan).
+- Upgraded HUD protection with cleaner color matching, automatic detection and lockout when a game provides broken HUD-less frames, and better handling when depth and motion inputs have slightly mismatched sizes or flipped depth.
+- Improved camera-cut and invalid-data filtering to prevent flashes and glitches during sudden scene transitions.
+Stability & Compatibility:
+- Hardened Vulkan and DirectX 12-to-Vulkan lifecycle handling to prevent crashes, freezes, and VRAM leaks during startup, menu or resolution changes, overlay conflicts, GPU resets, and game exit.
+- Fixed a startup issue where the early loader failed if a game was installed in a folder with non-English (Unicode) characters.
+- Improved VRAM protection to catch slow memory leaks earlier, reclaim unused memory faster, and smoothly lower Multi-Frame Generation before hitting the VRAM limit.
+- Fixed native Vulkan games missing required GPU matrix features when enabling hardware-accelerated frame generation.
+Menu Options & Diagnostics:
+- Added menu options for AMD WMMA queue selection and optional performance/layer benchmarking (kept off by default for maximum FPS), along with cleaner status readouts.
+- Improved crash dumps, hang detection, and frame-pacing logs to make troubleshooting freezes and driver resets much easier.
+
+TEST 17 (01/12/26)
+Some bugfixes and improve performances:
+- Fixed a crash in some DirectX 12 games (especially alongside ReShade and other add-ons) caused by mismatched graphics device handles.
+- Improved Intel Arc (native XMX) support by letting Intel's XeFG library automatically pick the best model for both 2x and multi-frame modes.
+- Added an optional frame-pacing toggle for Vulkan games using 3x or higher frame generation (off by default) to help smooth out uneven frame times.
+- Made frame-rate readings in the overlay and logs ignore brief shader or loading stutters, and improved startup pacing after pauses on Vulkan.
+- Lowered GPU register usage in the AMD Radeon (RDNA 3/4) shaders for better efficiency without changing image quality.
+- Hardened internal startup patching for better reliability, including on Linux/Proton.
+- Added an optional diagnostic flag (XEFG_VK_ISA_STATS=1) to log shader statistics in native Vulkan games.
+
+TEST 18 (01/01/27)
+A large update: a mode without OptiScaler, a new fast network path, a cleaner interface in the generated frames, Frame Warp, and ray reconstruction on any card.
+Most of it was tested with Windows' and Mesa's software renderers in made-up games, and only parts of it on graphics cards. What is marked (experimental) is off until you turn it on.
+Packages:
+- Three editions: OptiScaler, Standalone, and Full with both and everything that their features need.
+- A guide for each feature in the folder XeMFG-Guide.
+- Get-files.bat downloads NVIDIA Streamline, NVIDIA's DLSS dlls and Intel's libxess_fg.dll from NVIDIA's and Intel's own pages and checks them. Their licenses don't let the mod include them.
+- XeMFG-SR comes filled: XeSS and FSR in Standalone, and also FSR 4 for RX 6000/7000, OpenSR and UnityUpscalerBridge in Full.
+- AMD's and OpenRR's dlls for ray reconstruction have a folder of their own now (custom\XeMFG XMX\dlssg\rr). Beside the mod's dll OptiScaler could load AMD's in its place: if you have put amd_*.dll there, delete them.
+Standalone (new): frame generation without OptiScaler
+- For Direct3D 9 to 12, OpenGL and Vulkan, 32 and 64-bit games, 2x to 6x, or at a steady rate such as your display's.
+- Made by XeFG, or by Frayxel, which needs no network and runs on every card. New in Frayxel: the motion of a place is picked from nine, and railings don't break in HDR either.
+- Super resolution for games that have none: DittoSR, XeSS, FSR (FSR 4 on older Radeons too) and DLSS.
+- Finds the game's own depth, motion and interface, for cleaner frames.
+- Works from outside the game as well, with nothing loaded into it (Ctrl+Alt+G).
+- Frames on a second graphics card (experimental).
+- Measurements on the screen, a latency test, and "Record a test", which makes one zip for a report.
+Performance:
+- New network path DP4A Performance: XeFG's smaller model with faster shaders, for cards without matrix cores. Also in Vulkan games.
+- RX 7000 and 9000: WMMA runs in Direct3D 12 directly, with the largest network in one chain, and no longer needs the way through Vulkan.
+- RX 6000: four kinds of network shaders take turns in the first seconds of a game, and each network keeps its fastest. Two of them are new: waves of 64, and loops that fit the card's instruction cache.
+- RTX: the rewritten warp tries weights that NVIDIA's driver can build in, and keeps them if that is faster. The network in one chain (experimental).
+- Intel Arc: the motion is searched for once for all frames from 3x on.
+- The generator's work overlaps with the game's next picture, and the last copy of a frame is left out from 3x on.
+- Rewritten warp, colors warped in the composition, fewer waits in Vulkan games: the same picture in less time.
+- For slow cards: the U-Net at 3/4 or 1/2 of its size, its inner layers and the coarse motion network only for every few pictures, a faster motion splat, half-size inputs (all off at first).
+- What XeFG compiled is kept for the next start, so that games begin with less stutter.
+- RX 7000 and 9000: the network by machine code from Linux' ACO compiler (experimental).
+Picture quality:
+- Cleaner UI (HUD protection tier 4): the interface is separated from the scene. It learns the game's colors, finds the interface where the game gives no picture without it, and keeps crosshairs, scopes, markers and film grain.
+- Sharper motion, Sharper edge, Cleaner trails, Shadows that stand still, and frames along the camera's turn.
+- Finer optical flow for small things that move by themselves.
+- Cuts are also found by the picture. 16-bit HDR, and games with lens distortion, work.
+- HUD alpha blending, HUD by the frame's alpha, and interface panels that slide (off at first).
+Pacing and latency:
+- OptiScaler's FG Output = XeFG: the mod works inside of Intel's own swap chain, with its own pacing, low latency and settings.
+- Frame Warp: each frame is turned to where the mouse points right before it is shown, in both editions (experimental). New: the mouse is read as late as possible, for a full card.
+- Frames that come without the game's camera keep the view of the frame before instead of being lost.
+New features for OptiScaler games (experimental):
+- Ray reconstruction on other cards: Open Image Denoise for any newer card, FSR Ray Regeneration for RX 9000, OpenRR for RX 9000 and 7000.
+- Light from surface to surface and reflections on level ground, for games without ray tracing.
+- A newer NVIDIA DLSS dll and its presets in any game with DLSS (RTX).
+- RTX Remix: ray queries 32 lanes wide on Radeon cards, and frames for the frame generation that Remix asks for.
+Menu:
+- Default Settings, Max Performance and Quality set everything at once, and Undo takes it back.
+- Each setting says beside it whether it runs, what it brings, or why not.
+- "Measure features" turns each one off and on for a minute and gives a line to copy.
+Stability and reports:
+- After a crash in the driver only the shader that it crashed in is left out at the next start.
+- Faster shaders are compared with the usual ones before they make a frame.
+- Fixed: crashes when a game ends, with ReShade and other overlays, and with vkd3d-proton 3.2. Many smaller ones as well.
+- If a game stands still for a moment, the log says what it waited for, and how much video memory was left.
+- Eight frames can be recorded with everything that the game hands over, for a frame that looks wrong.

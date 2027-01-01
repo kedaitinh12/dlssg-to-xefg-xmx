@@ -1,0 +1,55 @@
+# XeMFG XMX for OptiScaler: start here
+
+XeMFG takes the place of DLSS Frame Generation and makes the frames with Intel's XeSS Frame Generation (XeFG), up to 6x, on graphics cards of AMD, NVIDIA and
+Intel. This edition is a plugin for OptiScaler. For games without OptiScaler there is the Standalone edition.
+
+Use it in single-player games. Anti-cheat software can take any changed dll for tampering.
+
+## What you need
+
+- OptiScaler 0.10 or a nightly build of 2026-11-04 or later: https://github.com/optiscaler/OptiScaler
+  (nightly builds: https://github.com/optiscaler/OptiScaler-nightly/releases/latest)
+- `libxess_fg.dll` 1.3.1 or 1.3.4 from Intel. OptiScaler's package has it. If yours lacks it, `Get-files.bat` gets it from Intel.
+- A graphics card with Direct3D 12 and a current driver.
+
+## Install
+
+1. Install OptiScaler into the game and start the game once, so that its menu opens with **Insert**. Then close the game.
+2. Copy everything from this zip into the folder that has `OptiScaler.ini` and the folder `custom`. Say yes when Windows asks to merge folders.
+   The mod is then in `custom\XeMFG XMX\dlssg`. Don't rename the files there, and don't put other dlls beside them that you weren't told to.
+3. In `OptiScaler.ini`, in the section `[Plugins]`, set `LoadAsiPlugins=true`. Vulkan games and OptiScaler's output `XeFG` need it.
+4. Double-click `Get-files.bat` and choose what you want. It downloads from NVIDIA's and Intel's own pages and checks every file:
+   - NVIDIA Streamline, into the folder `streamline`: for games with DLSS Frame Generation by Streamline.
+   - NVIDIA's DLSS dlls, for guide 09.
+   - Intel's `libxess_fg.dll`, if it is missing.
+5. Start the game and press **Insert**.
+
+## Choose the frame generation in OptiScaler's menu
+
+| Your game | FG Input | FG Output |
+| --- | --- | --- |
+| Games with DLSS Frame Generation | `DLSSG via NVNGX`, or `DLSSG via Streamline` if that one isn't there | `XeMFG XMX` |
+| Games without frame generation, but with an upscaler | `OptiFG` | `DLSSG`, and `XeMFG XMX` as the replacement |
+| Any of them, by XeFG's own swap chain | as above | `XeFG`. The mod then works inside of Intel's swap chain, and guide 05 and 06 count |
+
+Press **Save Settings** and restart the game. Turn frame generation on in the game if it has the option.
+
+## Is it running?
+
+- OptiScaler says *Current DLSSG state: ON* with the number of frames that you chose.
+- The mod's own tab under **PLUGINS** says which network path runs, and every setting has a line beside it that says what it does right now.
+- `custom\XeMFG XMX\dlssg\dlssg_to_xefg_intel_is_better.log` has a line *Creating XeFG context* with the size and the model.
+
+## First settings
+
+1. Press **Default Settings** at the end of the mod's tab, then **Save Settings**, and restart the game.
+2. Limit the frame rate to one that the game always reaches: a card that is always full lets pictures wait, and the mouse feels slow.
+3. Want more speed or a better picture? **Max Performance** and **Quality** are beside it. **Undo** takes the last button back.
+
+## The other guides
+
+Each is about one part of the mod: 01 network paths, 02 speed, 03 the game's interface, 04 picture quality, 05 pacing and latency, 06 Frame Warp, 07 ray
+reconstruction, 08 light and reflections, 09 NVIDIA DLSS, 10 Vulkan, RTX Remix and Linux, 11 measuring and problems.
+
+What is new since test 17 is in `Changelog.txt`. Most of it was tested with Windows' and Mesa's software renderers in made-up games, not on a graphics card. Where a guide says
+*not tried on a card*, yours may be the first: please tell how it went.

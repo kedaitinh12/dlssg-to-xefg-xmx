@@ -1,0 +1,55 @@
+# Super resolution in games that have none
+
+The game draws fewer pixels, and an upscaler makes the full picture from it and the ones before. Direct3D 11 and 12, for games without an upscaler of their own. Experimental: few games
+have been tried.
+
+1. In the menu: **Super resolution**, and choose one.
+2. **The game draws**: *Quality* is a good start. Unity, Unreal and some other engines are asked for the smaller size by themselves. With others it only smooths the edges.
+3. Restart the game. The menu's line says what runs, and from which size to which.
+
+| Choose | For | Files in `XeMFG-SR` |
+| --- | --- | --- |
+| DittoSR | every card, 32-bit games too | none |
+| XeSS | every newer card, best on Arc | `libxess.dll`, and `libxess_dx11.dll` for Unity games on Arc. In this package |
+| FSR | every newer card. FSR 4 on an RX 9000, FSR 3.1 on the others | AMD's two dlls. In this package |
+| DLSS | RTX cards | `nvngx_dlss.dll`. `Get-files.bat`, choice *NVIDIA DLSS* |
+
+NVIDIA's license doesn't let this mod hand on its dll, so `Get-files.bat` gets it from NVIDIA's own page and checks it.
+
+<!-- full -->
+## FSR 4 on an RX 6000, RX 7000 and integrated graphics
+
+This package has fsr4-shader-performance-overrides (folder `XeMFG-SR\fsr4`), AMD's FSR 4.1.2 with faster shaders, for all four kinds of cards. The mod takes the one for yours. Choose FSR, and
+then **FSR's shaders**:
+
+- *Exact*: AMD's own picture in less time. By its author 3.14 instead of 4.83 ms (RX 7800 XT, 4K).
+- *Lossy*: faster again and a little softer.
+
+On an RX 9000 leave it at *AMD's*. An RX 5000 or older only gets a black picture from it. These are changed files of AMD's: never in a game with anti-cheat.
+
+## DLSS on a Radeon
+
+OpenSR is in this package (`XeMFG-SR\OpenSrRuntime.dll`). It runs NVIDIA's network on an RX 9000, and as an experiment on an RX 7000 and RX 6000. It reads the network from
+`nvngx_dlss.dll`, so run `Get-files.bat` first. Then choose DLSS, and **DLSS preset** K, L or M: K is the fastest, and the only one for an RX 6000. The first start takes a while.
+
+## Unity games
+
+`UnityUpscalerBridge` (its own folder in this package) finds the place in a Unity game where an upscaler belongs. Put its `.asi` and `.ini` beside `XeMFG-Standalone64.asi`, choose an upscaler
+here, and pick TAA in the game's settings. Games: https://github.com/cdozdil/UnityUpscalerBridge/blob/master/COMPATIBILITY.md
+<!-- /full -->
+<!-- slim -->
+## More, with the Full edition
+
+The Full edition also has FSR 4 for the RX 6000 and RX 7000, OpenSR (DLSS on a Radeon) and UnityUpscalerBridge. `Reference.txt` says where each comes from and where it goes, if you would rather
+get them yourself.
+<!-- /slim -->
+
+## More settings
+
+- **Sharpen what it makes** (`SrSharpness`).
+- **Less of a trail behind what moves fast** (`SrTrails`), **Fewer blinking dots** (`SrSteady`).
+- **Sharper textures** (`SharperTextures`): the game takes its textures as for the full size.
+- **In place of the game's own anti-aliasing (TAA)** (`GameTaa=0`): leave the game's on in its settings, the mod takes its place.
+- `SrClean` (on, ini only): pixels that are no number don't make black squares any more.
+
+For RTX 20 to 50 there are also faster kernels by others, Odd DLSS and dlssg_for_sm86. `Reference.txt` says how they go in.

@@ -1,0 +1,25 @@
+# The files of others that the packages have, from their makers' own pages: SHA-256, name here, address. docs/PACKAGES.md says whose they are, under what license, and
+# which package has them. A file with another hash stops the build.
+# AMD FSR SDK 2.4.0
+4ca5182d5c8a855441e0c82673716e4776f9afcfadfdb4225d2fc6113b0f853c denoiser.dll https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_denoiser_dx12.dll
+aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace upscaler.dll https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll
+e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb loader.dll https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll
+410f9c138e766e846acf2dc93db768198def0293a017d7e3296815b451688dbe amd-license.md https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/docs/license.md
+3b69b1a1011622557a81b55a9a211dd797d01b8160924a5ec51b4c3432d33a4f amd-others.md https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/3rdpartynotice.md
+# Intel XeSS SDK 3.0.2. libxess_fg.dll may not be among them
+251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7 libxess.dll https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess.dll
+c7cfe86f0c9d94e4fb3696d3cd5035e2bbb6a8b1b0572f8b7395a4cdfd0c625e libxess_dx11.dll https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_dx11.dll
+784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df xess-license.txt https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/LICENSE.txt
+e8d8899dbfc4de0e8ca25560be9358e03c1405d7c956d20a1838c3c709b9b51c xess-others.txt https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/third-party-programs.txt
+# OpenRR 0.2.4, its last version
+fe8ea21b5c9f8db41d4fbd647ba690733a0ad4c1a724704bef1f9445962a27f7 openrr.zip https://github.com/OpenNeuralRendering/OpenRR/releases/download/v0.2.4/openrr-0.2.4.zip
+6bc751885fddbd981f4cdc244798f6651814123f6dad308c748ac25893fb8ef6 openrr-gfx11.zip https://github.com/OpenNeuralRendering/OpenRR/releases/download/v0.2.4/openrr-gfx11-0.2.4.zip
+# fsr4-shader-performance-overrides, 2026-11-22
+d56a5c473b33ad7197beb52a09ee6a664abe6d84c29044068564c27962912e7d fsr4-igpu-rdna3.zip https://github.com/zgauthier2000/fsr4-shader-performance-overrides/releases/download/dll-2026-11-22/fsr4.1.2-igpu-cyboman-rdna3-2026-11-22.zip
+882e92490c46a37f4a63b60897f794b2016020e69d9a41a35ca8cf1238bf917a fsr4-igpu-rdna2.zip https://github.com/zgauthier2000/fsr4-shader-performance-overrides/releases/download/dll-2026-11-22/fsr4.1.2-igpu-cyboman-rdna2-2026-11-22.zip
+734ad03724776cd79e324e97bee8b55bd645a79f8f79e57b580d6a5bb3f8e826 fsr4-rx7000.zip https://github.com/zgauthier2000/fsr4-shader-performance-overrides/releases/download/dll-2026-11-22/fsr4.1.2-cyboman-rx7000-2026-11-22.zip
+2d81d93647e5c78c04401cf1437bd706e2c634ac72ed051817571c5c98be7d15 fsr4-rx6000.zip https://github.com/zgauthier2000/fsr4-shader-performance-overrides/releases/download/dll-2026-11-22/fsr4.1.2-cyboman-rx6000-2026-11-22.zip
+# OpenSR 0.1.6, its last version
+6244a468f5bc429709165753434d4f19fa515106e6870e902c914e246e65da81 opensr.zip https://github.com/OpenNeuralRendering/OpenSR/releases/download/v0.1.6/opensr-0.1.6.zip
+# UnityUpscalerBridge 0.5.2
+907200e6e9cb5430c0fee8f3e2852a0ffca3bacf6470b80c8864b9d021c20616 unity-upscaler-bridge.zip https://github.com/cdozdil/UnityUpscalerBridge/releases/download/v0.5.2/UnityUpscalerBridge-0.5.2-fc63235.zip

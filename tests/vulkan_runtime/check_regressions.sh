@@ -1701,9 +1701,33 @@ for word in ("msbuild", "dxc", "actions/checkout", "Copy-Item", "Compress-Archiv
 for word in ("actions/workflows/build.yml/runs", 'branch="$BRANCH"', 'head_sha="$SHA"', '.conclusion == "success"', "sha256sum --check", '--target "$SHA"'):
     assert word in release, f"release.yml: {word} is missing"
 staged = steps[at("Stage")]
-assert "staging\\custom\\XeMFG XMX\\dlssg" in staged and '"custom/XeMFG XMX/dlssg/xefg_mfg_programs/build_id.txt"' in release, "release.yml looks for the build's stamp where Stage doesn't put it"
-assert re.search(r"name: dlssg-to-xefg-\$\{\{ github\.run_number \}\}\n\s+path: staging\n", (root / ".github/workflows/build.yml").read_text(encoding="utf-8")), "build.yml: the package's name changed, release.yml asks for dlssg-to-xefg-<run number>"
-assert 'name="dlssg-to-xefg-$number"' in release, "release.yml asks for another artifact than build.yml's package"
+assert "staging\\custom\\XeMFG XMX\\dlssg" in staged and 'custom/XeMFG XMX/dlssg/xefg_mfg_programs/build_id.txt"' in release, "release.yml looks for the build's stamp where Stage doesn't put it"
+assert re.search(r"name: dlssg-to-xefg-\$\{\{ github\.run_number \}\}\n\s+path: staging\n", (root / ".github/workflows/build.yml").read_text(encoding="utf-8")), "build.yml: the package's name changed, the tests and the three editions are made of dlssg-to-xefg-<run number>"
+editions = (root / ".github/workflows/build.yml").read_text(encoding="utf-8")
+for edition in ("OptiScaler", "Standalone", "Full"):
+    assert f"name: XeMFG-{edition}-${{{{ github.run_number }}}}\n          path: packages/{edition}\n" in editions, f"build.yml: the {edition} edition isn't there under the name that release.yml asks for"
+assert 'name="XeMFG-$edition-$NUMBER"' in release and "for edition in OptiScaler Standalone Full; do" in release, "release.yml asks for other artifacts than build.yml's three editions"
+
+# 12.5d2 The three editions: what may not be handed on stays out, every file of others has its hash, the guides can be written, and the settings that they name are there
+import subprocess, tempfile
+pack = root / "tools/package"
+others = [line.split() for line in (pack / "others.tsv").read_text(encoding="utf-8").splitlines() if line and line[0] != "#"]
+assert len(others) > 10 and all(len(o) == 3 and re.fullmatch("[0-9a-f]{64}", o[0]) and o[2].startswith("https://") for o in others), "others.tsv: SHA-256, name, address"
+assert not any(re.search(r"xess_fg|nvngx|streamline", o[2], re.I) for o in others), "others.tsv: NVIDIA's dlls and XeFG may not be in a package"
+make = (pack / "make_packages.sh").read_text(encoding="utf-8")
+assert '-iname "nvngx_*.dll" -o -iname "sl.*.dll" -o -iname "libxess_fg.dll"' in make and '"$opti/$mod/rr"' in make, "make_packages.sh: NVIDIA's and XeFG stay out, and AMD's dlls stay out of the folder in which OptiScaler looks for the mod's"
+for folder in re.findall(r'L"fsr4\\\\([a-z0-9-]+)\\\\"', (root / "src/standalone/front/FsrCards.h").read_text(encoding="utf-8")):
+    assert folder in re.search(r"for card in ([^;]+); do", make)[1].split(), f"make_packages.sh: FsrCards.h looks for fsr4\\{folder}"
+get_files = (pack / "Get-files.bat").read_text(encoding="ascii")
+assert get_files.count("#SCRIPT#") == 2 and get_files.index("exit /b") < get_files.rindex("#SCRIPT#") and "$edition = '@EDITION@'" in get_files, "Get-files.bat: the batch part has to end before the script"
+with tempfile.TemporaryDirectory() as there:
+    for words in (["OptiScaler"], ["OptiScaler", "full"], ["Standalone"], ["Standalone", "full"], ["Full"]):
+        to = Path(there) / "-".join(words)
+        subprocess.run([sys.executable, str(pack / "make_guides.py"), str(root), words[0], str(to), *words[1:]], check=True)
+        for text in to.glob("*.txt"):
+            assert "**" not in text.read_text(encoding="utf-8-sig") and b"\r\n" in text.read_bytes(), f"{text.name}: not plain text"
+    for name in ("Standalone/00-START-HERE.txt", "Full/READ-ME-FIRST.txt"):
+        assert "https://github.com/ThirteenAG/Ultimate-ASI-Loader" in (Path(there) / name).read_text(encoding="utf-8-sig"), f"{name}: where the ASI loader is"
 
 # 12.5e DX-W: off by default, never a reason for Sharper motion or Cleaner UI to go off, and M1 gives it back
 assert "std::atomic_bool composeWave32 = false;" in (root / "src/Plugin.h").read_text(encoding="utf-8") and '"ComposeWave32", "FastNetworksD3D12", "SharpMotion"' in pl_cpp \

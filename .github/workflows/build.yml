@@ -1089,93 +1089,128 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The same package with the files of others that some features need, for who doesn't want to look for them: docs/FULL_PACKAGE.md says which, whose and
-  # under what license. They come from their makers' own pages and are checked by their hash. libxess_fg.dll and NVIDIA's dlls may not be in it. The
-  # package without them stays, and the tests go by that one
-  full-package:
-    name: Package with AMD's, Intel's and OpenRR's files
-    needs: windows
+  # The three editions that people download: for OptiScaler, standalone, and full with both and the files of others that some features need. docs/PACKAGES.md says
+  # which files, whose and under what license. They come from their makers' own pages and are checked by their hash. libxess_fg.dll and NVIDIA's dlls may not be in
+  # them, Get-files.bat gets those. The package above, without the files of others, is the one that the tests go by
+  others:
+    name: The files of others for the packages
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v5
         with:
-          sparse-checkout: docs
+          sparse-checkout: tools/package
+
+      - uses: actions/cache@v5
+        with:
+          path: others
+          key: others-${{ hashFiles('tools/package/others.tsv', 'tools/package/fetch_others.sh') }}
+
+      - run: bash tools/package/fetch_others.sh others
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: others-${{ github.run_number }}
+          path: others
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  packages:
+    name: Packages for OptiScaler, standalone and full
+    needs: [windows, others]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            docs
+            tools/package
 
       - uses: actions/download-artifact@v7
         with:
           name: dlssg-to-xefg-${{ github.run_number }}
-          path: full
+          path: base
 
-      - name: Cache the files of others
-        uses: actions/cache@v5
+      - uses: actions/download-artifact@v7
         with:
+          name: others-${{ github.run_number }}
           path: others
-          key: others-fsr2.4.0-xess-8fe81bd-openrr0.2.4
 
-      - name: The files of others
-        run: |
-          set -euo pipefail
-          amd=https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7
-          intel=https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0
-          openrr=https://github.com/OpenNeuralRendering/OpenRR
-          mkdir -p others
-          while read -r hash file url; do
-            if echo "$hash  others/$file" | sha256sum -c --status 2>/dev/null; then echo "cached: $file"; continue; fi
-            curl -fsSL --retry 12 --retry-delay 15 --retry-all-errors -o "others/$file" "$url"
-            echo "$hash  others/$file" | sha256sum -c -
-          done <<EOF
-          4ca5182d5c8a855441e0c82673716e4776f9afcfadfdb4225d2fc6113b0f853c denoiser.dll $amd/Kits/FidelityFX/signedbin/amd_fidelityfx_denoiser_dx12.dll
-          aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace upscaler.dll $amd/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll
-          e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb loader.dll $amd/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll
-          410f9c138e766e846acf2dc93db768198def0293a017d7e3296815b451688dbe amd-license.md $amd/docs/license.md
-          3b69b1a1011622557a81b55a9a211dd797d01b8160924a5ec51b4c3432d33a4f amd-others.md $amd/3rdpartynotice.md
-          251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7 libxess.dll $intel/bin/libxess.dll
-          784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df xess-license.txt $intel/LICENSE.txt
-          e8d8899dbfc4de0e8ca25560be9358e03c1405d7c956d20a1838c3c709b9b51c xess-others.txt $intel/third-party-programs.txt
-          fe8ea21b5c9f8db41d4fbd647ba690733a0ad4c1a724704bef1f9445962a27f7 openrr.zip $openrr/releases/download/v0.2.4/openrr-0.2.4.zip
-          6bc751885fddbd981f4cdc244798f6651814123f6dad308c748ac25893fb8ef6 openrr-gfx11.zip $openrr/releases/download/v0.2.4/openrr-gfx11-0.2.4.zip
-          EOF
-          # The GPL asks for the source with it, and the project has ended
-          if [ ! -f others/openrr-source.zip ]; then
-            git clone -q --depth 1 --branch v0.2.4 "$openrr" openrr
-            [ "$(git -C openrr rev-parse HEAD)" = 73dcf0af9f04c38c8558870694c48c0499cd78fb ]
-            git -C openrr archive --format=zip --prefix=OpenRR-0.2.4/ -o "$PWD/others/openrr-source.zip" HEAD
-          fi
-
-      - name: Put them where the mod looks
-        run: |
-          set -euo pipefail
-          mod="full/custom/XeMFG XMX/dlssg"
-          alone=full/standalone
-          test -f "$mod/dlssg_to_xefg_intel_is_better.dll" && test -f "$alone/XeMFG-Host.exe"
-          mkdir -p "$alone/XeMFG-SR" full/licenses/OpenRR
-          cp others/denoiser.dll "$mod/amd_fidelityfx_denoiser_dx12.dll"
-          cp others/upscaler.dll "$mod/amd_fidelityfx_upscaler_dx12_rr.dll" # the name that the mod loads: src/rr/RayReconstruction.cpp
-          cp others/loader.dll "$alone/XeMFG-SR/amd_fidelityfx_loader_dx12.dll"
-          cp others/upscaler.dll "$alone/XeMFG-SR/amd_fidelityfx_upscaler_dx12.dll"
-          cp others/libxess.dll "$alone/XeMFG-SR/libxess.dll"
-          unzip -q others/openrr.zip OpenNrRrRuntime.dll "opennr-rr/*" -d "$mod"
-          unzip -q others/openrr-gfx11.zip "opennr-rr/*" -d "$mod"
-          unzip -q others/openrr.zip LICENSE "*.md" -x "opennr-rr/*" -d full/licenses/OpenRR
-          cp others/openrr-source.zip full/licenses/OpenRR/openrr-0.2.4-source.zip
-          cp others/amd-license.md full/licenses/AMD-FSR-SDK.md
-          cp others/amd-others.md full/licenses/AMD-FSR-SDK-third-party.md
-          cp others/xess-license.txt full/licenses/Intel-XeSS.txt
-          cp others/xess-others.txt full/licenses/Intel-XeSS-third-party.txt
-          cp docs/FULL_PACKAGE.md full/
-          for kernels in shaders shaders-aco shaders-gfx11 aco; do test -d "$mod/opennr-rr/$kernels"; done
-          # What may not be handed on: NVIDIA's, and XeFG
-          if find full -iname "nvngx_dlss*.dll" -o -iname "libxess_fg.dll" | grep .; then echo "These may not be in the package"; exit 1; fi
-          du -sh full && find full -maxdepth 4 -not -path "*/xefg_mfg_programs/*" | sort | head -80
+      - run: bash tools/package/make_packages.sh base others packages
 
       - uses: actions/upload-artifact@v6
         with:
-          name: dlssg-to-xefg-${{ github.run_number }}-full
-          path: full
+          name: XeMFG-OptiScaler-${{ github.run_number }}
+          path: packages/OptiScaler
           if-no-files-found: error
           retention-days: 30
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: XeMFG-Standalone-${{ github.run_number }}
+          path: packages/Standalone
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: XeMFG-Full-${{ github.run_number }}
+          path: packages/Full
+          if-no-files-found: error
+          retention-days: 30
+
+  # Get-files.bat as a player starts it, in both editions: what it gets is NVIDIA's and Intel's, and "remove" takes away that and nothing else
+  get-files:
+    name: Get-files.bat in the packages
+    needs: packages
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: XeMFG-OptiScaler-${{ github.run_number }}
+          path: a game with [OptiScaler]
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: XeMFG-Standalone-${{ github.run_number }}
+          path: a game without
+
+      - name: Get them, look at them, and take them away again
+        shell: pwsh
+        run: |
+          $mod = "custom\XeMFG XMX\dlssg"
+          $wanted = @{
+            "a game with [OptiScaler]" = @("libxess_fg.dll", "$mod\nvngx_dlss.dll", "$mod\nvngx_dlssd.dll", "streamline\sl.interposer.dll", "streamline\sl.dlss_g.dll", "streamline\nvngx_dlssg.dll")
+            "a game without" = @("libxess_fg.dll", "XeMFG-SR\nvngx_dlss.dll")
+          }
+          foreach ($game in $wanted.Keys) {
+            $root = (Get-Item -LiteralPath $game).FullName
+            $list = { Get-ChildItem -LiteralPath $root -Recurse -File | ForEach-Object { $_.FullName.Substring($root.Length + 1) } | Sort-Object }
+            $before = & $list
+            foreach ($ask in "all", "all") { # the second time most is there already
+              & cmd /c "`"$root\Get-files.bat`" $ask"
+              if ($LASTEXITCODE -ne 0) { throw "$game, ${ask}: exit code $LASTEXITCODE" }
+            }
+            $new = & $list | Where-Object { $_ -notin $before }
+            $new
+            foreach ($file in $wanted[$game]) { if ($file -notin $new) { throw "${game}: $file is missing" } }
+            foreach ($file in $new | Where-Object { $_ -like "*.dll" }) {
+              $by = Get-AuthenticodeSignature -LiteralPath (Join-Path $root $file)
+              if ($by.Status -ne "Valid" -or $by.SignerCertificate.Subject -notmatch "NVIDIA|Intel") { throw "${file}: signed by $($by.SignerCertificate.Subject), $($by.Status)" }
+            }
+            & cmd /c "`"$root\Get-files.bat`" nonsense"
+            if ($LASTEXITCODE -eq 0) { throw "${game}: a choice that isn't there is taken" }
+            & cmd /c "`"$root\Get-files.bat`" remove"
+            if ($LASTEXITCODE -ne 0) { throw "${game}, remove: exit code $LASTEXITCODE" }
+            $after = & $list
+            if (Compare-Object $before $after) { Compare-Object $before $after; throw "${game}: remove leaves something, or takes too much" }
+          }
 
   # What DXC makes of Delta-FG's HLSL, and the same shaders against XeFG's and upstream's on WARP
   dxil:
@@ -2452,6 +2487,12 @@ jobs:
           Copy-Item $own e2e\rr\xefg_mfg_programs\own_rr -Recurse
           Copy-Item e2e\rr\amd_fidelityfx_denoiser_dx12.dll e2e\rr\amd_fidelityfx_upscaler_dx12.dll
           foreach ($set in @(), @("set")) {
+            # The second time they are where the package has them
+            if ($set.Count) {
+              New-Item -ItemType Directory -Force e2e\rr\rr | Out-Null
+              Move-Item e2e\rr\amd_fidelityfx_denoiser_dx12.dll, e2e\rr\amd_fidelityfx_upscaler_dx12.dll e2e\rr\rr
+              Remove-Item e2e\rr\amd_fidelityfx_upscaler_dx12_rr.dll, e2e\rr\OpenNrRrRuntime.dll
+            }
             & e2e\ray_reconstruction.exe e2e\rr\dlssg_to_xefg_intel_is_better.dll @set
             $code = $LASTEXITCODE
             if ($code -ne 0) {
