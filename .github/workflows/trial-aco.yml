@@ -1,0 +1,40 @@
+# Never merged: makes the kernels and hands them over
+name: Trial ACO
+on: { push: { branches: ["trial/duet-aco-rdna35"] } }
+permissions: { contents: read }
+concurrency: { group: trial-aco-rdna35, cancel-in-progress: true }
+jobs:
+  make:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends glslang-tools spirv-tools clang llvm bison flex ninja-build pkg-config python3-mako python3-yaml python3-msgpack \
+            libdrm-dev libelf-dev libexpat1-dev zlib1g-dev libzstd-dev libudev-dev libvulkan-dev
+          python3 -m pip install --user --break-system-packages meson==1.8.2
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - id: mesa
+        uses: actions/cache@v5
+        with: { path: ~/aco-mesa, key: "aco-mesa-${{ hashFiles('tools/aco/BuildMesa.sh', 'tools/aco/patch_mesa.py') }}" }
+      - if: ${{ steps.mesa.outputs.cache-hit != 'true' }}
+        run: bash tools/aco/BuildMesa.sh ~/aco-mesa > mesa.log 2>&1 || { tail -50 mesa.log; exit 1; }
+      - run: python3 -I tools/aco/BuildAcoUNet.py ~/aco-mesa --work "$RUNNER_TEMP/work"
+      - run: |
+          tar -cJf out.tar.xz -C src/MfgPort/Aco aco_unet.bin aco_unet.tsv
+          echo "PACK-BEGIN"; base64 -w 3000 out.tar.xz; echo "PACK-END"
+  shell:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" | Sort-Object FullName | Select-Object -Last 1
+          "[numthreads(128, 1, 1)] void main() {}" | Set-Content shell.hlsl
+          foreach ($t in "cs_5_0", "cs_5_1") {
+            & $fxc.FullName /nologo /T $t /E main /O3 /Qstrip_reflect /Qstrip_debug /Fo "shell_$t.bin" /Fc "shell_$t.txt" shell.hlsl
+            Get-Content "shell_$t.txt"
+            $b = [IO.File]::ReadAllBytes("$PWD\shell_$t.bin")
+            "SHELL $t $($b.Length) " + [Convert]::ToBase64String($b)
+          }
