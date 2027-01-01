@@ -16,7 +16,8 @@
 
 namespace rr
 {
-// Beside this mod's dll, up to three folders above it, where OptiScaler's is, and beside the game
+// In the folder rr beside this mod's dll, beside that dll, up to three folders above it, where OptiScaler's is, and beside the game.
+// rr is the place for them: OptiScaler takes the first dll in custom\<name>\dlssg for the mod, and AMD's names come before this one's
 inline std::vector<std::filesystem::path> PlayersFolders()
 {
 	std::vector<std::filesystem::path> folders;
@@ -26,6 +27,7 @@ inline std::vector<std::filesystem::path> PlayersFolders()
 		GetModuleFileNameW(self, path, MAX_PATH) - 1u < MAX_PATH - 1u)
 	{
 		std::filesystem::path folder = std::filesystem::path(path).parent_path();
+		folders.push_back(folder / L"rr");
 		for (int i = 0; i < 4 && !folder.empty(); ++i, folder = folder.parent_path())
 			folders.push_back(folder);
 	}

@@ -278,9 +278,9 @@ struct Untouched
 };
 
 // The sets of kernels that a part can run, by their numbers in KernelContest. Vulkan has one faster set, which is 1 whatever it is
-constexpr uint32_t kUsual = 0u, kDeltaFg = 1u, kWave64 = 2u, kSets = 3u;
+constexpr uint32_t kUsual = 0u, kDeltaFg = 1u, kWave64 = 2u, kLoops = 3u, kSets = 4u; // kLoops: Delta-FG's for the motion networks with loops (kLoopItems)
 static_assert(kSets <= xefg_dp4a_perf::KernelContest::kMost);
-constexpr const char* kSetNames[kSets] = { "usual", "delta_fg", "wave64" }; // for the log
+constexpr const char* kSetNames[kSets] = { "usual", "delta_fg", "wave64", "loops" }; // for the log
 constexpr uint8_t SetBit(uint32_t set) noexcept { return static_cast<uint8_t>(1u << set); }
 
 struct Recording
@@ -391,8 +391,8 @@ struct FirstRuns
 	enum class State : uint8_t { New, Allowed, LeftOut, Running, Over } state = State::New;
 	uint32_t recorded = 0u;
 };
-constexpr const char* kRuns[kParts][kSets] = { { "run_coarse", "run_coarse_faster", "run_coarse_wave64" }, { "run_refine", "run_refine_faster", "run_refine_wave64" },
-	{ "run_unet", "run_unet_faster", "run_unet_wave64" } };
+constexpr const char* kRuns[kParts][kSets] = { { "run_coarse", "run_coarse_faster", "run_coarse_wave64", "run_coarse_loops" },
+	{ "run_refine", "run_refine_faster", "run_refine_wave64", "run_refine_loops" }, { "run_unet", "run_unet_faster", "run_unet_wave64", "run_unet_loops" } };
 
 // Vulkan's faster kernels without those that the driver crashed in. The usual one is in the place of each
 struct AllowedTables
@@ -505,6 +505,9 @@ std::atomic<int32_t> gDeepReuse{ 1 };
 std::atomic<uint64_t> gDeepTaken{ 0u }, gDeepMade{ 0u };
 std::mutex gDeepLock;
 xefg_deep_reuse::Places gDeepPlaces;
+std::atomic<int32_t> gCoarseReuse{ 1 };
+std::atomic<uint64_t> gCoarseTaken{ 0u }, gCoarseMade{ 0u };
+xefg_deep_reuse::Coarse gCoarseKept; // with gDeepLock, too
 std::atomic<bool> gModel16Suspended{ false };
 std::atomic<bool> gTimed{ true };             // SetTimed
 std::array<std::atomic<bool>, kParts> gPartLost{ false, false, false }; // the way without the port runs, which is quicker
@@ -528,6 +531,9 @@ struct FastNetworks
 	bool read = false, valid = false;
 	std::vector<uint8_t> files[xefg_dp4a_fast::kItemCount];
 	xefg_dp4a_fast::Kernels kernels;
+	std::vector<uint8_t> loopFiles[xefg_dp4a_fast::kLoopItemCount];
+	xefg_dp4a_fast::Kernels loops = xefg_dp4a_fast::WithoutUNet();
+	bool hasLoops = false;
 };
 FastNetworks& gFast = *new FastNetworks;
 
@@ -1175,7 +1181,7 @@ std::vector<Blob> FastOf(const xefg_dp4a_fast::Kernels& fast, uint32_t set, uint
 // What sums up the output of a part's layers on DX12, for the trial of its faster kernels. Without these none of them runs, so they count as such
 std::vector<Blob> SumsOf(uint32_t part)
 {
-	constexpr uint8_t kAll = SetBit(kDeltaFg) | SetBit(kWave64);
+	constexpr uint8_t kAll = SetBit(kDeltaFg) | SetBit(kWave64) | SetBit(kLoops);
 	std::vector<Blob> sums{ { PortTensorSums, sizeof(PortTensorSums), nullptr, kAll } };
 	if (part == xefg_dp4a_perf::kDotPortPartUNet)
 		sums.push_back({ PortTextureSums, sizeof(PortTextureSums), nullptr, kAll });
@@ -1192,7 +1198,8 @@ void SetReady(uint32_t set, uint32_t part)
 		return;
 	sLogged |= SetBit(set);
 	const bool wide = set == kWave64;
-	EmitLog("dp4a_fast_networks", "\"api\":\"d3d12\",\"state\":\"on\",\"kernels\":" + std::to_string(wide ? 4u + kUNetLayers : xefg_dp4a_fast::kItemCount) + (wide ? ",\"wave\":64" : ""));
+	EmitLog("dp4a_fast_networks", "\"api\":\"d3d12\",\"state\":\"on\",\"kernels\":" + std::to_string(wide ? 4u + kUNetLayers : set == kLoops ? xefg_dp4a_fast::kLoopItemCount : xefg_dp4a_fast::kItemCount) +
+		(wide ? ",\"wave\":64" : set == kLoops ? ",\"with\":\"loops\"" : ""));
 }
 
 // Whether a part runs its faster kernels in this recording: all of them are compiled. The ones that aren't go to the worker, behind
@@ -1913,7 +1920,7 @@ uint64_t SpeedKey(const Recording& r, uint32_t part) noexcept
 }
 
 // The pixels or channels side by side in a set's groups on DX12
-uint32_t LanesOf(uint32_t set, uint32_t usual) noexcept { return set == kUsual ? usual : set == kDeltaFg ? 32u : 64u; }
+uint32_t LanesOf(uint32_t set, uint32_t usual) noexcept { return set == kUsual ? usual : set == kWave64 ? 64u : 32u; }
 
 // What became of a part's faster kernels, each set of them once
 void SaySpeed(const Recording& r, uint32_t part, Speed& speed)
@@ -2217,12 +2224,14 @@ bool FasterSettled(const Recording& r, uint32_t part) noexcept
 	return !r.rivals || (!speed.waits && speed.contest.Rival() == kUsual);
 }
 
-// M1 compares by itself and needs the same in every frame. A U-Net at a part of its size or without its inner layers only the port has
+// M1 compares by itself and needs the same in every frame. A U-Net at a part of its size, or a net without some of its layers, only the port has
 bool IsTimedWithout(const Recording& r, uint32_t part) noexcept
 {
 	if (!r.cfg.timed || !gPort.settled[part])
 		return false;
 	if (part == xefg_dp4a_perf::kDotPortPartUNet && (gUNetScale.load(std::memory_order_acquire) != 0 || gUNetSideHalf.load(std::memory_order_acquire) || gDeepReuse.load(std::memory_order_acquire) > 1))
+		return false;
+	if (part == xefg_dp4a_perf::kDotPortPartCoarse && gCoarseReuse.load(std::memory_order_acquire) > 1)
 		return false;
 	return !xefg_measure::IsMeasuringOnRoute(r.cfg.vulkan ? xefg_measure::Route::Vulkan : xefg_measure::Route::DlssgD3D12) &&
 		(r.cfg.vulkan || !xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::Host));
@@ -2400,6 +2409,20 @@ bool RepackCoarse(const Recording& r, const std::vector<Capture>& c, bool k32)
 	return true;
 }
 
+// Asked once for the coarse net that is about to be recorded, before the U-Net of its frame begins: whether what it found for an earlier picture will do
+bool TakeCoarseLayers(uint64_t size) noexcept
+{
+	const int32_t every = gUNetScaleSuspended.load(std::memory_order_acquire) ? 1 : gCoarseReuse.load(std::memory_order_acquire);
+	if (every < 2)
+		return false;
+	xefg_deep_reuse::Frame f = tPairFrames.first;
+	f.place += tPairFrames.unets;
+	std::scoped_lock guard(gDeepLock);
+	const bool taken = gCoarseKept.Take(every, f, size);
+	(taken ? gCoarseTaken : gCoarseMade).fetch_add(1u, std::memory_order_relaxed);
+	return taken;
+}
+
 Result RecordCoarse(Recording& r)
 {
 	ComPtr<ID3D12Device> device;
@@ -2464,6 +2487,7 @@ Result RecordCoarse(Recording& r)
 
 	auto& part = gPort.coarse;
 	auto& t = part.tensors;
+	const ComPtr<ID3D12Resource> firstBefore = t[1].buffer, lastBefore = t[head - 1u].buffer;
 	if (!EnsureTensor(t[0], w0, h0, 128))
 		return Result::Failed;
 	for (uint32_t i = 1; i < head; ++i)
@@ -2471,6 +2495,11 @@ Result RecordCoarse(Recording& r)
 		if (!EnsureTensor(t[i], w1, h1, 224))
 			return Result::Failed;
 	}
+	// All but the last layer from an earlier picture, whose output is still in the two tensors that it reads. Not while kernels are compared or timed: those need
+	// the same work every time
+	const bool taken = Repacked(part, k32) && !r.trial && !r.timed &&
+		TakeCoarseLayers(uint64_t{ w1 } << 40u | uint64_t{ h1 } << 16u | static_cast<uint64_t>(r.cfg.backend) << 8u | static_cast<uint32_t>(r.cfg.model)) &&
+		firstBefore == t[1].buffer && lastBefore == t[head - 1u].buffer; // new ones have nothing in them
 
 	if (!Repacked(part, k32) && !RepackCoarse(r, c, k32))
 	{
@@ -2500,18 +2529,21 @@ Result RecordCoarse(Recording& r)
 
 	UavBarrier(r);
 
-	Use(r, K(PortCoarseIn));
-	const uint32_t c0[12] = { w0, h0, t[0].padded, k0[9], k0[10], k0[2], k0[3], k0[6], k0[7], k0[11],
-		c[0].shader->clamp, 0 };
-	r.orig.setConstants(r.list, 0, 12, c0, 0);
-	r.orig.setRootTable(r.list, 1, features);
-	r.orig.setRootSrv(r.list, 2, part.weights[0]->GetGPUVirtualAddress());
-	r.orig.setRootSrv(r.list, 3, part.params[0]->GetGPUVirtualAddress());
-	r.orig.setRootUav(r.list, 4, t[0].buffer->GetGPUVirtualAddress());
-	r.orig.dispatch(r.list, (w0 * h0 + 63u) / 64u, 128u / 16u, 1);
-	UavBarrier(r);
+	if (!taken)
+	{
+		Use(r, K(PortCoarseIn));
+		const uint32_t c0[12] = { w0, h0, t[0].padded, k0[9], k0[10], k0[2], k0[3], k0[6], k0[7], k0[11],
+			c[0].shader->clamp, 0 };
+		r.orig.setConstants(r.list, 0, 12, c0, 0);
+		r.orig.setRootTable(r.list, 1, features);
+		r.orig.setRootSrv(r.list, 2, part.weights[0]->GetGPUVirtualAddress());
+		r.orig.setRootSrv(r.list, 3, part.params[0]->GetGPUVirtualAddress());
+		r.orig.setRootUav(r.list, 4, t[0].buffer->GetGPUVirtualAddress());
+		r.orig.dispatch(r.list, (w0 * h0 + 63u) / 64u, 128u / 16u, 1);
+		UavBarrier(r);
+	}
 
-	for (uint32_t i = 1; i < head; ++i)
+	for (uint32_t i = 1; i < head && !taken; ++i)
 	{
 		const ConvKind kind = (i == 1u) ? ConvKind::Stride2In112 : ConvKind::In224;
 		const Blob& b = (i == 1u) ? convDown : conv;
@@ -3061,7 +3093,7 @@ Result RecordUNet(Recording& r)
 
 	// The inner layers from an earlier frame, but not while kernels are compared or timed: those need the same work every time
 	xefg_deep_reuse::Layers deep;
-	if (!r.cfg.vulkan && !r.trial && !r.timed)
+	if (!r.trial && !r.timed)
 		deep = TakeDeepLayers(W, H);
 	Tensor& inner = deep.place != 0u ? gPort.deep[deep.place - 1u] : t[xefg_deep_reuse::kLast];
 	const auto tensorOf = [&](uint32_t i) noexcept -> Tensor& { return i == xefg_deep_reuse::kLast ? inner : t[i]; };
@@ -3512,6 +3544,15 @@ const xefg_dp4a_fast::Kernels* ReadFastKernels() noexcept
 				gFast.kernels.unet[xefg_dp4a_fast::kItems[i].unetLayer] = {}; // upstream's runs this layer
 		}
 		gFast.valid = ok;
+		// These by themselves: a package without them is as good as before
+		for (uint32_t i = 0u; ok && i < xefg_dp4a_fast::kLoopItemCount; ++i)
+		{
+			const std::string name = xefg_dp4a_fast::kLoopItems[i];
+			ok = xefg_dp4a_perf::KernelAllowed(name) && delta_fg_payload::ReadVerifiedDxil(manifest, gFast.dir, name, name + ".dxil", gFast.loopFiles[i]);
+			if (ok)
+				xefg_dp4a_fast::SetBlob(gFast.loops, i, gFast.loopFiles[i].data(), gFast.loopFiles[i].size());
+		}
+		gFast.hasLoops = ok;
 	}
 	catch (...)
 	{
@@ -3522,12 +3563,12 @@ const xefg_dp4a_fast::Kernels* ReadFastKernels() noexcept
 
 // XEFG_FAST_NETWORKS_TEST, only on Windows' software renderer: it takes the kernels for RDNA 2, as a device that is the CPU does on Vulkan. With 1 to 3 those
 // are Delta-FG's alone, with 4 it takes those for RDNA 3. From 5 on it's an RX 6000 as they are, which has waves of 64, too: these are the quickest, Delta-FG's
-// are, or with 7 the ones in waves of 64 write something else
+// are, or with 7 the ones in waves of 64 write something else. With 8 the ones with loops are the quickest
 uint32_t KernelTest(ID3D12Device* device) noexcept
 {
 	static const uint32_t sAsked = []() noexcept {
 		wchar_t buf[8]{};
-		return GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS_TEST", buf, 8u) == 1u && buf[0] >= L'1' && buf[0] <= L'7' ? static_cast<uint32_t>(buf[0] - L'0') : 0u;
+		return GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS_TEST", buf, 8u) == 1u && buf[0] >= L'1' && buf[0] <= L'8' ? static_cast<uint32_t>(buf[0] - L'0') : 0u;
 	}();
 	return sAsked != 0u && adapter_arch::ClassifyAdapterInfo(device->GetAdapterLuid()).vendorId == 0x1414u ? sAsked : 0u;
 }
@@ -3572,6 +3613,7 @@ void FindFastKernels(Recording& r) noexcept
 				cfg.trialFails = test == 2u ? ~0u : test == 7u ? SetBit(kWave64) : 0u;
 				cfg.takes[kDeltaFg] = test == 3u ? 2.0 : 0.5;
 				cfg.takes[kWave64] = test == 4u ? 0.5 : test == 5u ? 0.25 : 1.0;
+				cfg.takes[kLoops] = test == 8u ? 0.25 : 1.0;
 			}
 			const auto arch = test == 0u ? adapter_arch::ClassifyAdapter(device->GetAdapterLuid()) : test == 4u ? VulkanPolicy::AmdArch::Rdna3 : VulkanPolicy::AmdArch::Rdna2;
 			in.isRdna2 = arch == VulkanPolicy::AmdArch::Rdna2;
@@ -3583,9 +3625,10 @@ void FindFastKernels(Recording& r) noexcept
 		if (in.waveSize == 32u)
 		{
 			sets[kDeltaFg] = in.isRdna2 ? ReadFastKernels() : nullptr;
+			sets[kLoops] = sets[kDeltaFg] && gFast.hasLoops && (test == 0u || test == 8u) ? &gFast.loops : nullptr;
 			sets[kWave64] = (in.isRdna2 || in.isRdna3) && in.takesWave64 ? &gPort.wide : nullptr;
 		}
-		const uint32_t has = (sets[kDeltaFg] ? SetBit(kDeltaFg) : 0u) | (sets[kWave64] ? SetBit(kWave64) : 0u);
+		const uint32_t has = (sets[kDeltaFg] ? SetBit(kDeltaFg) : 0u) | (sets[kWave64] ? SetBit(kWave64) : 0u) | (sets[kLoops] ? SetBit(kLoops) : 0u);
 		in.hasFastPayload = has != 0u;
 		if (has != 0u)
 			gFast.sets.store(static_cast<uint8_t>(has), std::memory_order_release);
@@ -3693,6 +3736,13 @@ void BeginPairFrames(const xefg_deep_reuse::Frame& first) noexcept
 	tPairFrames.first.picture = first.place == 1u ? pictures.fetch_add(1u, std::memory_order_relaxed) + 1u : pictures.load(std::memory_order_relaxed);
 }
 
+void DescribePair(uint64_t of, float turn, bool cut) noexcept
+{
+	tPairFrames.first.of = of;
+	tPairFrames.first.turn = turn;
+	tPairFrames.first.cut = cut;
+}
+
 void NextUNet() noexcept
 {
 	++tPairFrames.unets;
@@ -3732,6 +3782,20 @@ xefg_deep_reuse::Layers TakeDeepLayers(uint32_t width, uint32_t height) noexcept
 DeepReuseCounts GetDeepReuse() noexcept
 {
 	return { gDeepTaken.load(std::memory_order_relaxed), gDeepMade.load(std::memory_order_relaxed) };
+}
+
+void SetCoarseReuse(int32_t every) noexcept
+{
+	every = std::clamp(every, 1, xefg_deep_reuse::kMostOfCoarse);
+	if (gCoarseReuse.exchange(every, std::memory_order_acq_rel) == every)
+		return;
+	gCoarseTaken.store(0u, std::memory_order_relaxed);
+	gCoarseMade.store(0u, std::memory_order_relaxed);
+}
+
+DeepReuseCounts GetCoarseReuse() noexcept
+{
+	return { gCoarseTaken.load(std::memory_order_relaxed), gCoarseMade.load(std::memory_order_relaxed) };
 }
 
 void ReportUNetSizes(uint32_t fullWidth, uint32_t fullHeight, uint32_t width, uint32_t height) noexcept
@@ -3839,7 +3903,7 @@ void Begin(ID3D12GraphicsCommandList* list, const CmdListOrig& orig, const RunCo
 		if (const uint32_t test = TimesTest(); test != 0u && (own.software || IsSoftware(list, own)))
 		{
 			own.timed = true;
-			own.portTakes = test == 2u ? 2.0 : 0.5;
+			own.portTakes = test == 2u ? 4.0 : 0.25; // on lavapipe the port's U-Net can really take less than half the time. KernelTrial drops what is over a second
 		}
 		gRecording = &sRec;
 

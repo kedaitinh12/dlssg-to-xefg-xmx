@@ -1,0 +1,30 @@
+# Vulkan games, RTX Remix and Linux
+
+## Vulkan games
+
+XeFG has no Vulkan of its own. The mod runs it on the game's Vulkan device, and it has to be there before the game makes that device:
+
+1. Keep `plugins\dlssg_to_xefg_loader.asi` in OptiScaler's folder `plugins`, and set `LoadAsiPlugins=true` in `OptiScaler.ini`.
+2. Start the game and turn frame generation on. The **Vulkan** block of the mod's tab says *Ready* or *Active*.
+3. If it says *Unavailable*, the reason is beside it. "The game created its VkDevice before" means that the loader didn't run: check step 1.
+
+Settings for Vulkan games:
+
+- **Vulkan hooks**: off leaves the game's Vulkan device alone.
+- **Vulkan warp options on any GPU**: lets the faster warp, *Warp colors in composition* and *Cleaner UI* run on Windows and on all cards. Experimental.
+- **Game's ray queries 32 lanes wide (AMD)**: can speed up ray tracing on Radeon cards. Compare the frame rate.
+
+## RTX Remix (Portal with RTX, Half-Life 2 RTX)
+
+Two settings, both off, both count from the next start of the game:
+
+- **Game's ray queries 32 lanes wide**: on a Radeon, Remix then traces rays for only a part of the pixels, as on RTX cards. The author of the idea measured 48 instead of 39 frames per
+  second in Portal with RTX (RX 9070 XT, 4K). The mod makes no frames then.
+- **Frames in games with RTX Remix**: new in test 18. The mod gets ready for Remix as for a Vulkan game, for the frame generation that Remix asks for. Tested with a made-up game only. If
+  the game doesn't start any more, set `RemixFrames=false` in the mod's section of `OptiScaler.ini`.
+
+## Linux (Wine, Proton)
+
+- Direct3D 12 games with vkd3d-proton 3.2 or later: if one crashes, start it with `VKD3D_CONFIG=no_descriptor_heap %command%`. If that doesn't help, with
+  `XEFG_VKD3D_INTEROP=0 %command%`. Please send the log of both.
+- FSR Ray Regeneration, OpenRR and ACO's kernels are for AMD's Windows driver.

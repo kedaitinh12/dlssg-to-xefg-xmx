@@ -73,7 +73,7 @@ struct Runtime
 		const auto path = rr::Find(L"OpenNrRrRuntime.dll");
 		const HMODULE dll = path.empty() ? nullptr : LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
 		if (!dll)
-			return why = path.empty() ? "OpenNrRrRuntime.dll isn't beside the mod or OptiScaler" : "OpenNrRrRuntime.dll doesn't load", false;
+			return why = path.empty() ? "OpenNrRrRuntime.dll isn't in the mod's folder rr" : "OpenNrRrRuntime.dll doesn't load", false;
 		const auto get = reinterpret_cast<PFN_OnrRrGetApi>(reinterpret_cast<void*>(GetProcAddress(dll, "OnrRrGetApi")));
 		OnrRrApi4 a{};
 		const OnrRrApi& f = a.v3.v2.v1;

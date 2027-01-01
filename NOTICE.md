@@ -4,14 +4,15 @@
 
 `third_party/opensr/opensr_api.h` is the C API of [OpenSR](https://github.com/OpenNeuralRendering/OpenSR) (`runtime/include/opensr_api.h` at commit `c692928`),
 Copyright (c) 2026 OpenNR, GPL-3.0-or-later (`third_party/opensr/LICENSE`). The standalone calls the player's own `OpenSrRuntime.dll` through it
-(`src/standalone/front/UpscalerOpenSr.cpp`). Neither that dll nor NVIDIA's `nvngx_dlss.dll` is in this repository or in what it releases.
+(`src/standalone/front/UpscalerOpenSr.cpp`). Neither that dll nor NVIDIA's `nvngx_dlss.dll` is in this repository. The
+standalone package has OpenSR's release 0.1.6 with its license and its source (`docs/PACKAGES.md`).
 
 ## OpenRR
 
 `third_party/openrr/opennr_rr_api.h` is the C API of [OpenRR](https://github.com/OpenNeuralRendering/OpenRR) (`runtime/include/opennr_rr_api.h` at commit `19e9e2e`),
 Copyright (c) 2026 OpenNR, GPL-3.0-or-later (`third_party/openrr/LICENSE`). `src/rr/OpenRr.cpp` calls the player's own `OpenNrRrRuntime.dll` through it, and
 which of NGX's inputs it gives as what is after `asi/src/rr_asi_main.cpp` of the same commit. Neither that dll nor NVIDIA's `nvngx_dlssd.dll` is in this
-repository. The full package of the build workflow has OpenRR's release 0.2.4 with its license and its source (`docs/FULL_PACKAGE.md`).
+repository. The package for OptiScaler has OpenRR's release 0.2.4 with its license and its source (`docs/PACKAGES.md`).
 
 ## MFG-Unlocker
 
@@ -215,7 +216,8 @@ Fork arithmetic modifications in W1c (only two locations):
 - `IsSideFrame` in `src/MfgPort/NetworkPortPolicy.h` (`UNetSideHalf`: the frames of a pair away from its middle with the U-Net at half the size, in tensors of
   their own) is after `SideFrame` and `unetSideHalf` in its `NetworkPort.cpp` (GPL-3.0).
 - That the U-Net's inner layers can be those of an earlier frame (`DeepReuse`, `src/MfgPort/DeepReusePolicy.h`) is after `DeepReuse` in `src/NetworkPort.cpp` of **Valarck's dlssg-to-xefg** (GPL-3.0).
-  Which frame goes by which, when they have to run, and the code are this mod's.
+  Which frame goes by which, when they have to run, and the code are this mod's. That the coarse motion network but for its last layer can be the one of an
+  earlier picture (`CoarseReuse`) is after `coarseReuse` there.
 
 ### W1d D3D12 OpticalCompose and Build 63 Shader Optimizations (Delta-FG)
 - The scalar `total()` / `found[]` precomputed ch12/ch19 sums and 16-bit flow index optimizations in
@@ -387,8 +389,8 @@ Fork arithmetic modifications in W1c (only two locations):
   `rr_ngx_snapshot.h`, `fsr_rr_prepare.hlsl`, `fsr_rr_compose.hlsl`, Copyright 2026 countervolts and the d4r contributors, GPL-3.0-only). The split of the
   light into two parts by their albedo comes from **Zach Hembree**'s OptiScaler branch `ffx-denoise-experimental` and **burak113**'s continuation of it
   (GPL-3.0). `RayReconstruction.cpp` and `RrShaders.h` are GPL-3.0-only for that.
-- `third_party/ffx_api/denoisers`: `ffx_denoiser.h` of the **AMD FidelityFX SDK** (MIT). AMD's dlls aren't in this repository. The full
-  package of the build workflow has them, and Intel's `libxess.dll`, unchanged and with their licenses (`docs/FULL_PACKAGE.md`).
+- `third_party/ffx_api/denoisers`: `ffx_denoiser.h` of the **AMD FidelityFX SDK** (MIT). AMD's dlls aren't in this repository. The
+  packages of the build workflow have them, and Intel's XeSS, unchanged and with their licenses (`docs/PACKAGES.md`).
 
 ## Own ray reconstruction
 
@@ -413,10 +415,11 @@ Fork arithmetic modifications in W1c (only two locations):
   reads each pixel once.
 - `src/SceneCut.cpp`: the grid of cells, the share of them that changes in a cut and by how much are from a scene cut policy that is used with its author's
   permission.
-- `third_party/frayxel`: **Frayxel**'s shader (shiquc, 0.9.1, commit `5845ea0`, MIT, Copyright (c) 2026 shiquc), with two places
-  for a sharper read, marked `XeMFG` there. `src/standalone/Frayxel.cpp`
-  runs it, in the order and with the sizes and constants of Frayxel's `native/dispatch_graph.h`. `line_flow.hlsl` there, railings and stripes that go by, is of
-  0.9.2 (after lrylnx's Film Line Flow, pull request 4), also unchanged, and is run as in its `native/gpu.cpp`. The test's railing is of its `tests/realtime.cpp`.
+- `third_party/frayxel`: **Frayxel**'s shaders (shiquc, 0.9.2 as of 2027-01-01, MIT, Copyright (c) 2026 shiquc). In `midpoint.hlsl` two places for a sharper
+  read and four that choose the new composition while it runs are marked `XeMFG`, the others are unchanged. `src/standalone/Frayxel.cpp` runs them in the
+  order and with the sizes and constants of Frayxel's `native/dispatch_graph.h` and `native/flow_refinement.h`. `line_flow.hlsl`, railings and stripes that go
+  by, is after lrylnx's Film Line Flow (pull request 4), and `ranked_flow`, which of several motions it is, after lrylnx's Ranked Flow v6 (pull request 5).
+  The test's railing is of its `tests/realtime.cpp`.
 - `src/standalone/shaders/FrayxelSettle.hlsl`, `FrayxelStill.hlsl`, `FrayxelBehind.hlsl`, `FrayxelHold.hlsl` and the sharp read in `Frayxel.hlsli`: that motion
   is settled to a part of a pixel on the pictures themselves, that a frame is read by a cubic curve in five reads, that what stays on the screen while the
   scene goes by is marked over some pictures, and that neither the scene's motion nor its colors are taken from such a place, are from a frame generation
@@ -481,6 +484,9 @@ Fork arithmetic modifications in W1c (only two locations):
   So is that in Vulkan the picture is copied before a render pass that keeps what is in the window's image (`BackPicture` there).
 - `src/standalone/QuietQueue.h`, a queue that overlays don't take for the game's, is after `DiscreetQueue` of the **mGPU-Optiscaler-Plugin**
   (`src/adapters/dxgi/discreet_queue.cpp`, GPL-3.0).
+- `src/standalone/TwoCards.cpp`, frames made on a second graphics card, goes the way of the **mGPU-Optiscaler-Plugin** (`src/adapters/d3d12_cross_adapter`,
+  GPL-3.0): one way only, through memory of the computer that both cards open by its address. That a heap shared by one of them costs the game's card more is
+  its author's measurement, and so is that `QueryDisplayConfig` knows which card a display hangs on where DXGI doesn't. No code of it is used.
 - That every command list can have a vtable of its own, and that one can come back without the hooks (`src/VtableHooks.h`), is from
   `terceros/parches/0005-una-clase-por-lista.patch` of the **mGPU-Optiscaler-Plugin** (GPL-3.0). That such a vtable is private memory inside of the list
   is how **MFG-Unlocker**'s `cuda_route.cpp` (MIT, above) knows one.

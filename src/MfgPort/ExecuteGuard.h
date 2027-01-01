@@ -177,8 +177,7 @@ inline void RunBefore(CallContext& ctx, xefgd_handle_t context, ID3D12GraphicsCo
 		first.of = reinterpret_cast<uintptr_t>(context);
 		if (params)
 		{
-			const CurvedFrames::Turn turn = CurvedFrames::TurnOf(params->prev.viewMatrix, params->next.viewMatrix);
-			first.turn = turn.known ? static_cast<float>(std::sqrt(turn.right * turn.right + turn.down * turn.down + turn.ahead * turn.ahead)) : 0.0f;
+			first.turn = xefg_deep_reuse::TurnBetween(params->prev.viewMatrix, params->next.viewMatrix);
 			first.cut = params->next.resetHistory != 0u;
 		}
 		xefg_dp4a_port::BeginPairFrames(first);

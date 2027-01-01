@@ -60,6 +60,10 @@
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelLines.hlsl">
       <EntryPointName>correctLines</EntryPointName>
     </FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelRankSearch.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelRank.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelRankCheck.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelSmooth.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelSettle.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelStill.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelCells.hlsl" />
@@ -69,6 +73,7 @@
     <None Include="$(MSBuildThisFileDirectory)shaders\FrayxelOwn.hlsli" />
     <None Include="$(MSBuildThisFileDirectory)..\..\third_party\frayxel\line_flow.hlsl" />
     <None Include="$(MSBuildThisFileDirectory)..\..\third_party\frayxel\midpoint.hlsl" />
+    <None Include="$(MSBuildThisFileDirectory)..\..\third_party\frayxel\ranked_flow\*.hlsl" />
     <ClCompile Include="$(MSBuildThisFileDirectory)Frayxel.cpp">
       <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\obj\generated\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>

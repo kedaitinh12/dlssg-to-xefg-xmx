@@ -5,7 +5,7 @@
 // the RX 9000 and, as an experiment of its own, the RX 7000. An OptiScaler with plugin API 3 lists it among its ray reconstruction upscalers, beside
 // FSR Ray Regeneration. DX12 only.
 //
-// Nothing of it is in the package. OpenNrRrRuntime.dll goes beside this mod's dll or OptiScaler's, with its folder opennr-rr; it reads the network from
+// Nothing of it is in the package. OpenNrRrRuntime.dll goes into the folder rr beside this mod's dll, with its folder opennr-rr; it reads the network from
 // the nvngx_dlssd.dll of the game.
 
 #include "../NGX.h"

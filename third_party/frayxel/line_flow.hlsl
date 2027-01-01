@@ -1,15 +1,17 @@
-// Film Line Flow profiles from lrylnx, PR #4. Shared by D3D11 and Vulkan.
+// Film Line Flow profiles from lrylnx, PR #4. Shared by all three backends.
 
 cbuffer Params : register(b0) { uint2 imageSize; uint2 unused; }
 SamplerState bilinear : register(s0);
 Texture2D<float2> luma : register(t2);
 Texture2D<float4> vectors : register(t3);
-#ifdef __spirv__
-// The Vulkan layout has four sampled images. t0 is unused by flow correction.
+#if defined(FX_FOUR_SRVS) || defined(__spirv__)
+// D3D12 and Vulkan have four sampled images. t0 is free in this pass.
 Texture2D<float4> lines : register(t0);
-[[vk::image_format("unknown")]]
 #else
 Texture2D<float4> lines : register(t4);
+#endif
+#ifdef __spirv__
+[[vk::image_format("unknown")]]
 #endif
 RWTexture2D<float4> dst : register(u0);
 float2 readLuma(float2 p) { return luma.SampleLevel(bilinear,p/float2(imageSize),0); }

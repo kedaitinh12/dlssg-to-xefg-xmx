@@ -2810,6 +2810,11 @@ void SetPairFrames(uint32_t first, uint32_t count) noexcept
     xefg_dp4a_port::BeginPairFrames(frame);
 }
 
+void DescribePair(const void* context, const float before[16], const float now[16], bool cut) noexcept
+{
+    xefg_dp4a_port::DescribePair(reinterpret_cast<uintptr_t>(context), xefg_deep_reuse::TurnBetween(before, now), cut);
+}
+
 bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t model) noexcept
 {
     auto* own = Own<CommandList>(list);

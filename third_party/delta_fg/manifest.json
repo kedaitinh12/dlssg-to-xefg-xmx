@@ -5307,5 +5307,83 @@
       "shader_model": "6_6",
       "wave_size": 32
     }
+  },
+  "d3d12_loops_verified": false,
+  "d3d12_loops_shaders": {
+    "D12NetLoopsCoarseDown": {
+      "dxil_file": "D12NetLoopsCoarseDown.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "192x1x1",
+      "layout": "net_conv",
+      "source": "../../src/MfgPort/Dp4aShaders/src/PortConvDot.hlsl",
+      "source_commit": "build73",
+      "defines": [
+        "CIN=112",
+        "COUT=224",
+        "STRIDE=2",
+        "LANES=32",
+        "OC=32",
+        "PX=1",
+        "WAVES=6",
+        "KSPLIT=3",
+        "BSPLIT=1",
+        "UNROLL=1",
+        "LOOPS=1"
+      ],
+      "dxc_version": "v1.10.2611",
+      "shader_model": "6_6",
+      "wave_size": 32
+    },
+    "D12NetLoopsRefineDown": {
+      "dxil_file": "D12NetLoopsRefineDown.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "32x1x1",
+      "layout": "net_conv",
+      "source": "../../src/MfgPort/Dp4aShaders/src/PortConvDot.hlsl",
+      "source_commit": "build73",
+      "defines": [
+        "CIN=32",
+        "COUT=64",
+        "STRIDE=2",
+        "LANES=32",
+        "OC=32",
+        "PX=1",
+        "WAVES=1",
+        "KSPLIT=1",
+        "BSPLIT=1",
+        "UNROLL=1",
+        "LOOPS=1"
+      ],
+      "dxc_version": "v1.10.2611",
+      "shader_model": "6_6",
+      "wave_size": 32
+    },
+    "D12NetLoopsRefineConv": {
+      "dxil_file": "D12NetLoopsRefineConv.dxil",
+      "dxil_sha256": "",
+      "bytes": 0,
+      "local_size": "256x1x1",
+      "layout": "net_conv",
+      "source": "../../src/MfgPort/Dp4aShaders/src/PortConvDot.hlsl",
+      "source_commit": "build73",
+      "defines": [
+        "CIN=64",
+        "COUT=64",
+        "STRIDE=1",
+        "LANES=32",
+        "OC=16",
+        "PX=1",
+        "WAVES=8",
+        "KSPLIT=1",
+        "BSPLIT=4",
+        "UNROLL=1",
+        "LOOPS=1"
+      ],
+      "dxc_version": "v1.10.2611",
+      "shader_model": "6_6",
+      "wave_size": 32
+    }
   }
 }

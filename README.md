@@ -22,7 +22,11 @@ runs go next to the dll, in `xefg_mfg_programs\vulkan`, see [Vulkan](#vulkan).
 
 ## Installation
 
-For the updated GitHub build artifact (already includes `custom` and the Vulkan early loader), follow [build/install and OptiScaler compatibility notes](docs/OPTISCALER_BUILD_VI.md).
+The packages of this fork are on its [releases page](https://github.com/kedaitinh12/dlssg-to-xefg-xmx/releases), in two editions: for OptiScaler, and standalone
+([what is in them](docs/PACKAGES.md)). Each has a folder `XeMFG-Guide` with the steps and a guide for every feature ([docs/guide](docs/guide)), and `Get-files.bat`, which gets NVIDIA's and Intel's dlls.
+Notes in Vietnamese on building and on what OptiScaler asks of the mod: [docs/OPTISCALER_BUILD_VI.md](docs/OPTISCALER_BUILD_VI.md).
+
+Upstream's own package:
 
 1. Download dlssg-to-xefg-#.zip from the [latest release](https://github.com/realdody/dlssg-to-xefg/releases/latest).
 2. Make sure you're using OptiScaler v10 https://github.com/optiscaler/OptiScaler-nightly/releases/latest.
@@ -273,9 +277,10 @@ It has only been run on Windows' software renderer with stand-ins for AMD's dlls
 
 - It needs an RX 9000, a driver that has FSR Ray Regeneration, and an OptiScaler that takes ray reconstruction from plugins (plugin API 3). The tab says
   what is missing.
-- `amd_fidelityfx_denoiser_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` are AMD's. The package `dlssg-to-xefg-<number>-full` has them
-  ([what is in it](docs/FULL_PACKAGE.md)). Otherwise take them from the
-  [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and put them beside this mod's dll or beside OptiScaler's. The mod copies
+- `amd_fidelityfx_denoiser_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` are AMD's. The package for OptiScaler has them
+  ([what is in it](docs/PACKAGES.md)). Otherwise take them from the
+  [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and put them into a folder `rr` beside this mod's dll, not beside the dll itself:
+  OptiScaler takes the first dll in `custom\XeMFG XMX\dlssg` for the mod, and AMD's names come first. The mod copies
   the second one to `amd_fidelityfx_upscaler_dx12_rr.dll`, as OptiScaler would take the first name for its own.
 - Restart the game, pick **FSR Ray Regeneration** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the game.
 - *The denoiser's stability* (`RayReconstructionStability`, 0 to 100, 50 by default, `-1` for AMD's own, which is 100): lower keeps reflections sharper and follows changing light faster, higher flickers less.
@@ -288,7 +293,7 @@ It has only been run on Windows' software renderer with stand-ins for AMD's dlls
 software renderer with a stand-in for OpenRR's dll.
 
 - It needs an RX 9000; an RX 7000 is an experiment of OpenRR's own. The OptiScaler has to take ray reconstruction from plugins, as above.
-- From OpenRR's release, `OpenNrRrRuntime.dll` and its folder `opennr-rr` go beside this mod's dll or beside OptiScaler's. The full
+- From OpenRR's release, `OpenNrRrRuntime.dll` and its folder `opennr-rr` go into the same folder `rr`. The
   package has them.
 - The network is read from an `nvngx_dlssd.dll` 310.7.128, 310.9.0, 310.9.1 or 310.9.16. The mod looks for it beside itself and in the game's folders; when
   the game has another version, put one of these beside the mod.
@@ -483,6 +488,10 @@ Portal with RTX the author of the layer that this comes from measured 38.8 frame
 at 4K with Ray Reconstruction. Nobody has tried it with this mod yet. The log says `Vulkan RTX Remix: the game is told 32 lanes` when it works; turn
 the setting off if the picture is wrong.
 
+RTX Remix draws with Vulkan and asks for DLSS Frame Generation itself. The mod leaves its instance and device alone as it does those of every DXVK. With **Frames in games with
+RTX Remix** (`RemixFrames=1`, off, or `XEFG_REMIX_FRAMES=1`) it gets ready for them as for a Vulkan game, and the two things for Radeon above aren't done. Only a made-up game that
+says it is Remix has run with it, nobody has tried a real one yet. It counts from the next start of the game.
+
 For slow cards on **DP4A Performance**, and on the XMX model with an RX 7000 or 9000 in DX12 games: **Size of the U-Net** (`UNetScale=1` or `2`) runs the largest part of XeFG's network on a
 picture of 3/4 or 1/2 of the size and enlarges what comes out. Use it where the game gives a picture without its interface (Cleaner UI's line says so):
 in the end-to-end test the frames are then as near to the real ones as with the whole size (3.0 of 1023 levels off for both, 3.6 at 1/2). Without such
@@ -502,7 +511,12 @@ games: without a picture of the scene alone the interface's lines are sharp in o
 its width and less. What they find there hardly changes from one of the game's pictures to the next, so with *For every 2nd* (`1`) they run for every other one, and
 in between a generated frame goes by what the frame of the same place found one picture before. They always run when the scene changes, after a pause, and when the camera begins or
 ends a turn. In the end-to-end test the frames are about as near to the real ones as without it: 4.28 of 1023 levels off instead of 4.29 at 2x, 4.57 instead of 4.50 at 4x, and 4.70
-with *For every 4th*. How much time it saves on a graphics card hasn't been measured.
+with *For every 4th*. How much time it saves on a graphics card hasn't been measured. On Vulkan as well.
+
+**The coarse motion network** (`CoarseReuse=1` to `5`, off, DX12 and Vulkan, where the port runs XeFG's motion networks by dot products): the first of the two motion networks looks
+for motion at a 64th of the picture's width, and the second one corrects what it finds. With *For every 2nd* (`1`) up to *For every 6th* (`5`) all of it but its last layer runs
+once in so many of the game's pictures. It always runs when the scene changes, after a pause, when the camera begins or ends a turn, and where each generated frame has motion of its
+own (`ShareFlows=0`). Meant for 2x and 3x. How much time it saves on a graphics card hasn't been measured.
 
 **Network by ACO's kernels (DX12, RX 7000/9000, Experimental)** (`AcoUNet=1`, or the environment variable `XEFG_ACO_UNET`, `1` or `0`) runs that network with the XMX
 model on machine code that ACO, the compiler of Linux' driver for AMD, has made of Overclockers' kernels for these cards. **It is off, and nobody has run it on a real
@@ -517,7 +531,8 @@ products: their kernels are made while the game runs, from the weights in your o
 measured about 6 % less GPU time for these on an RX 6700M in his mod. Nobody has measured this build on such a card yet. The mod runs both kinds side by
 side for three frames first and compares what they wrote. If anything differs, the usual kernels go on and the log says which one it was.
 Then the mod times them in your game: they and the usual ones take turns for some seconds, and each of the three networks keeps the ones that take
-less time on your card. The line beside the setting says what came of it, and the log has the numbers (`dp4a_fast_networks`, `"state":"timed"`).
+less time on your card. On DX12 the two motion networks have a third kind in this contest: the same kernels with their loops left as loops. AMD's compiler makes
+them less than half as long that way, and the longest of the others doesn't fit into these cards' instruction cache. The line beside the setting says what came of it, and the log has the numbers (`dp4a_fast_networks`, `"state":"timed"`).
 On RX 7000 cards with DX12 the setting is called **Faster networks (DX12, RDNA 3)**: there DP4A Performance runs its shaders with 32 pixels side by side,
 and these cards can also take 64. Which is quicker isn't known beforehand, so the mod compares and times both in the same way. Vulkan takes 64 on
 these cards already. Nobody has measured it yet.

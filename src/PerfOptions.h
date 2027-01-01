@@ -106,6 +106,7 @@ inline constexpr Setting kSettings[] = {
 	{ "MfgDirectOutput", "XEFG_MFG_DIRECT_OUTPUT", 0, 0, 0, 0, Counts::AtOnce, "Performance: one copy less for each of the game's frames from 3x on, not measured" },
 	{ "Model16UNet", nullptr, 1, 1, 1, 1, Counts::AtOnce, kTimedInGame },
 	{ "RewrittenWarpD3D12", "XEFG_DELTA_WARP", 0, 1, 1, 1, Counts::NextStart, kTimedInGame },
+	{ "WarpConstantWeights", "XEFG_WARP_CONSTANT_WEIGHTS", 1, 1, 1, 1, Counts::NextStart, kTimedInGame }, // of the one above, on RTX cards
 	{ "OpticalCompose", "XEFG_OPTICAL_COMPOSE", 0, 1, 1, 1, Counts::NextStart, kUnmeasuredGain },
 	{ "SkipWaits", "XEFG_SKIP_WAITS", 0, 1, 1, 1, Counts::AtOnce, kUnmeasuredGain },
 	// Cleaner UI turns it on for itself. Faster motion splat, Sharper motion and the frames along the camera's turn need it
@@ -118,6 +119,7 @@ inline constexpr Setting kSettings[] = {
 	{ "UNetScale", nullptr, 0, 0, 1, 0, Counts::AtOnce, kUnmeasuredGain },
 	{ "UNetSideHalf", nullptr, 0, 0, 0, 0, Counts::AtOnce, kUnmeasuredGain },
 	{ "DeepReuse", nullptr, 0, 0, 0, 0, Counts::AtOnce, kUnmeasuredGain },
+	{ "CoarseReuse", nullptr, 0, 0, 0, 0, Counts::AtOnce, kUnmeasuredGain },
 	// The smaller U-Net of model 16 needs this one or Model16UNet
 	{ "CudaChain", "XEFG_CUDA_CHAIN", 0, 0, 1, 0, Counts::AtOnce, kUnmeasuredGain },
 	{ "AcoUNet", "XEFG_ACO_UNET", 0, 0, 0, 0, Counts::AtOnce, kTimedInGame },
@@ -152,7 +154,6 @@ inline constexpr Setting kSettings[] = {
 	{ "SharpMotionOnAmd", nullptr, 0, 0, 0, 0, Counts::AtOnce, "Performance: slower, as Sharper motion, not measured with this driver" },
 	{ "VulkanWarpAnyAmd", "XEFG_VK_WARP_ANY_AMD", 0, 0, kKeep, kKeep, Counts::NextStart, kUnmeasuredGain },
 	{ "RewrittenWarpAll", "XEFG_DELTA_WARP_ALL", 0, 0, 0, 0, Counts::NextStart, kUnmeasuredGain },
-	{ "WarpConstantWeights", "XEFG_WARP_CONSTANT_WEIGHTS", 0, 0, 0, 0, Counts::NextStart, kTimedInGame },
 	{ "ComposeWave32", "XEFG_COMPOSE_WAVE32", 0, 0, 0, 0, Counts::NextStart, kUnmeasuredGain },
 	{ "VkRayQueryWave32", "XEFG_VK_RT_WAVE32", 0, 0, kKeep, kKeep, Counts::NextStart, "Performance: depends on the game, not measured with this mod" },
 	{ "OverlapPacing", "XEFG_OVERLAP_PACING", 0, 0, 0, 0, Counts::AtOnce, "Performance: may be a little slower, not measured" },
@@ -180,7 +181,7 @@ constexpr const Setting* Find(std::string_view key) noexcept
 
 // What only Default Settings puts back, and counts from the game's next start
 inline constexpr std::string_view kOthersAtStart[] = {
-	"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "VkAmdAntiLag", "OwnRr", "RayReconstruction", "OpenRr", "XeFgHostMode", "NvDlss",
+	"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "VkAmdAntiLag", "RemixFrames", "OwnRr", "RayReconstruction", "OpenRr", "XeFgHostMode", "NvDlss",
 	"NvDlssDlls", "ForceDRED", "WmmaGpuBench", "CoopLayerBench", "CoopMatTune", "CoopRdna3RegMode",
 };
 

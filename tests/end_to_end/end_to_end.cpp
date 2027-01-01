@@ -52,6 +52,7 @@
 //            real ones within 12 pixels of them, but for the interface, is told, too: on the lines, beside them, and all of it, -better's sixth
 // -addon     every root signature has 13 constants more behind its end, as with a ReShade add-on like RenoDX. Direct3D
 // -card      on the machine's graphics card in place of WARP. Direct3D
+// -engine    what the game says its engine is, as DXVK_NvRemix for RTX Remix. Vulkan
 // -lists     the game has so many command lists and takes them in turn. Fails if the ones that the mod got didn't have more than eight vtables between them:
 //            built with /DAGILITY=621 the Direct3D 12 in the folder D3D12 beside this program runs, whose lists have one each, but not with -debug
 // -time      for so many seconds the same pictures over and over, how long the generated frames take the GPU, and all that the menu says. Nothing is
@@ -112,7 +113,7 @@ bool MenuSays(const std::string& text)
 int main(int argc, char** argv)
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
-	std::string dll, save, against;
+	std::string dll, save, against, engine;
 	std::vector<std::string> statuses, presses;
 	Scene scene;
 	double green = 0.0;
@@ -183,6 +184,7 @@ int main(int argc, char** argv)
 		else if (a == "-gbv") gpuBased = true;
 		else if (a == "-addon") addon = SetEnvironmentVariableA("XEFG_DISABLE_PSO_DISK_CACHE", "1") != 0; // the other runs' pipelines have shorter root signatures
 		else if (a == "-card") card = true;
+		else if (a == "-engine") engine = next(); // what the Vulkan game says its engine is, as RTX Remix does
 		else if (a == "-lists") lists = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-time") seconds = std::atof(next()); // how long the generated frames take the GPU, in place of how they look
 		else if (a == "-turn")
@@ -199,7 +201,7 @@ int main(int argc, char** argv)
 	const OptiPluginApi api = MakeApi();
 	std::unique_ptr<Gpu> made;
 #ifdef END_TO_END_VULKAN
-	if (vulkan) made = std::make_unique<Vulkan>(listen);
+	if (vulkan) made = std::make_unique<Vulkan>(listen, engine);
 #endif
 	if (!vulkan) made = std::make_unique<Direct3D>(listen, gpuBased, addon, card, typeless, lists);
 	if (!made) { std::printf("FAIL: built without Vulkan\n"); return 2; }

@@ -123,7 +123,7 @@ jobs:
           key: sr-dlls-${{ hashFiles('.github/workflows/standalone.yml') }}
 
       # XeSS and FSR for the checks of super resolution, from their makers and from the mod with the faster shaders. They are only for
-      # these checks: none is in the repository. The full package of build.yml has the makers' own
+      # these checks: none is in the repository. The packages of build.yml have the makers' own
       - name: XeSS and FSR
         shell: pwsh
         run: |

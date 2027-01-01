@@ -1,0 +1,28 @@
+# NVIDIA's files, and changing the game's DLSS
+
+NVIDIA's license doesn't let this mod hand on NVIDIA's dlls. `Get-files.bat` gets them from NVIDIA's own pages on GitHub and checks them, so that you don't have to look for them.
+
+## Get-files.bat
+
+Double-click it and choose:
+
+1. **NVIDIA Streamline**: the newest release goes into the folder `streamline` beside `OptiScaler.ini`. OptiScaler needs these files for *DLSSG via Streamline*.
+2. **NVIDIA DLSS**: `nvngx_dlss.dll` (super resolution) and `nvngx_dlssd.dll` (ray reconstruction) go beside the mod's dll.
+3. **Intel XeFG**: `libxess_fg.dll`, if OptiScaler's folder has none.
+4. All of them.
+5. Deletes what it has downloaded.
+
+A file that you have put there yourself stays as it is.
+
+If Windows warns about a file from the internet, choose *More info*, then *Run anyway*. The file is plain text: open it with Notepad to see what it does.
+
+## A newer DLSS in any game: RTX cards
+
+**Change the game's DLSS** under *NVIDIA DLSS: dll and presets*. Off until you turn it on, and the game has to be restarted once then.
+
+- **Use the newer dll from the mod's folder**: loads the one from step 2 instead of the game's, if it is newer and signed by NVIDIA. The game's files stay as they are.
+- **Preset**: the network. J, K, L or M for super resolution, D, E or F for ray reconstruction. *Game's* leaves it alone. What the NVIDIA app sets goes first.
+
+The line below says which version runs and with which preset, or why not.
+
+Games with an online anti-cheat may not allow a changed dll.

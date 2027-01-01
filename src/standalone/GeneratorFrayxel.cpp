@@ -104,9 +104,9 @@ private:
 };
 } // namespace
 
-std::unique_ptr<Generator> MakeFrayxelGenerator(ID3D12Device* device, bool rails, bool parts, bool sharp, bool still)
+std::unique_ptr<Generator> MakeFrayxelGenerator(ID3D12Device* device, bool rails, bool parts, bool sharp, bool still, bool rank)
 {
-	return std::make_unique<FrayxelGenerator>(device, Frayxel::Extras{ rails, parts, sharp, still });
+	return std::make_unique<FrayxelGenerator>(device, Frayxel::Extras{ rails, parts, sharp, still, rank });
 }
 
 } // namespace xemfg_standalone

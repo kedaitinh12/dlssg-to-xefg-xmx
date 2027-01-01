@@ -2,11 +2,13 @@
 //
 // The standalone host's pacing (src/standalone/PacerPolicy.h) on made-up games: how even the shown frames come out, how much later than
 // they could be, and what a hitch or another frame rate does. Build: g++ -std=c++20 -O2 -I ../../src pacer_test.cpp
+#include "standalone/CardPolicy.h"
 #include "standalone/HostSettings.h"
 #include "standalone/InterfacePolicy.h"
 #include "standalone/MeasurePolicy.h"
 #include "standalone/PacerPolicy.h"
 #include "standalone/SceneTally.h"
+#include "standalone/front/FsrCards.h"
 #include "standalone/TestRunPolicy.h"
 #include "standalone/outside/OutsidePolicy.h"
 #include "standalone/scene/KnownTaa.h"
@@ -1506,6 +1508,31 @@ int main(int argc, char**)
 		zip.Add("frames.csv", lines);
 		const std::string all = zip.Finish();
 		CHECK(all.compare(0u, 4u, "PK\3\4") == 0 && all.compare(all.size() - 22u, 4u, "PK\5\6") == 0 && all.size() < lines.size() / 4u);
+	}
+
+	// Which of the four faster FSR 4 is for a graphics card
+	{
+		const auto is = [](const wchar_t* folder, std::wstring_view wanted) { return folder && wanted == folder; };
+		CHECK(is(Fsr4Folder(0x1002u, 3u, "AMD Radeon RX 7800 XT"), L"fsr4\\rx7000\\") && is(Fsr4Folder(0x1002u, 3u, "AMD Radeon 780M Graphics"), L"fsr4\\igpu-rdna3\\"));
+		CHECK(is(Fsr4Folder(0x1002u, 2u, "AMD Radeon RX 6600"), L"fsr4\\rx6000\\") && is(Fsr4Folder(0x1002u, 2u, "AMD Custom GPU 0405"), L"fsr4\\igpu-rdna2\\"));
+		CHECK(!Fsr4Folder(0x1002u, 4u, "AMD Radeon RX 9070 XT") && !Fsr4Folder(0x1002u, 0u, "AMD Radeon RX 5700 XT"));
+		CHECK(is(Fsr4Folder(0x10DEu, 0u, "NVIDIA GeForce GTX 1080"), L"fsr4\\igpu-rdna3\\") && is(Fsr4Folder(0x8086u, 0u, "Intel(R) Arc(TM) A770"), L"fsr4\\igpu-rdna3\\"));
+	}
+
+	// Which graphics card makes the frames
+	{
+		const CardHere two[] = { { 10u, 10ull << 30, false }, { 20u, 8ull << 30, false }, { 30u, 0u, true } }; // the game's, another one, Windows' own renderer
+		CHECK(ChooseCard(two, 3u, 10u, 20u, FramesOn::Game) == kGamesCard);
+		CHECK(ChooseCard(two, 3u, 10u, 20u, FramesOn::Display) == 1u && ChooseCard(two, 3u, 20u, 10u, FramesOn::Display) == 0u);
+		CHECK(ChooseCard(two, 3u, 10u, 10u, FramesOn::Display) == kGamesCard && ChooseCard(two, 3u, 10u, 0u, FramesOn::Display) == kGamesCard); // it is there, or nobody knows
+		CHECK(ChooseCard(two, 3u, 10u, 10u, FramesOn::Other) == 1u && ChooseCard(two, 3u, 20u, 0u, FramesOn::Other) == 0u);
+		const CardHere three[] = { { 10u, 10ull << 30, false }, { 20u, 1ull << 30, false }, { 40u, 8ull << 30, false }, { 30u, 99ull << 30, true } };
+		CHECK(ChooseCard(three, 4u, 10u, 0u, FramesOn::Other) == 2u && ChooseCard(three, 4u, 10u, 20u, FramesOn::Other) == 1u); // the largest, but the display's before it
+		CHECK(ChooseCard(three, 1u, 10u, 0u, FramesOn::Other) == kGamesCard && ChooseCard(three + 3, 1u, 10u, 30u, FramesOn::Display) == kGamesCard);
+		HostSettings s;
+		CHECK(s.framesOn == 0u);
+		s.framesOn = 7u;
+		CHECK(Clamped(s).framesOn == 2u && Differences(s, HostSettings{}).atStart == 1u);
 	}
 
 	// The menu's three buttons

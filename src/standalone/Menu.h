@@ -42,6 +42,8 @@ struct MenuNews
 	bool testing = false;          // it is at work
 	bool recording = false;        // "Record a test" is (TestRunPolicy.h)
 	bool radeon = false;           // whose driver can be told of the generated frames
+	bool twoCards = false;         // the frames are made on another card than the game's
+	float acrossMs = 0.0f;         // and this is how long a picture needs to get out of the game's
 };
 
 class Menu

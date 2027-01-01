@@ -81,7 +81,11 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   paired: from 5x on. 2 pairs all of them, from 3x on. 0 never does.
 - `FrayxelRails=1`, on by default and only in the ini, has Frayxel look a second time at railings, fences and stripes that go by: a search takes the next
   rail for this one, and the lines break. Frayxel's author measured 9 % less error at such places, none in scenes without them, and 0.03 to 0.5 ms for a
-  picture at 1920 x 1080 on a T600 and on integrated graphics. Not in HDR.
+  picture at 1920 x 1080 on a T600 and on integrated graphics.
+- `FrayxelRank=1`, on by default and only in the ini, has Frayxel pick the motion of a place from nine: its own, its neighbors', those of a second search at an
+  eighth of the size, and the one of the way back. A formula that was fitted to pictures of games decides, a place that leaves the picture or has no neighbor that
+  goes along keeps what it had, and the motion is smoothed once. On 70 pieces from nine games Frayxel's author measured 1.7 % less error at 2x and 1.0 % at 6x,
+  for 0.1 to 0.2 ms on a T600 laptop card. `0` is Frayxel as it was.
 - `FrayxelParts=1` and `FrayxelSharp=1`, on by default and only in the ini, are for fine things that go by, as leaves, gravel and wires. The first works out
   Frayxel's motion to a part of a pixel, the second reads the two pictures more sharply between their pixels. On made-up scenes the frames are off by 24 to
   43 % less with both, and the motion by 0.18 pixels in place of 0.58 (`tests/standalone`). `0` is quicker.
@@ -133,6 +137,14 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - `CopyAhead=1` (in the menu: **Get every frame ready before its moment**) copies a frame into the display's buffer 1 to 6 ms before its moment,
   by how long that took lately, and only hands it over at it. The frames come more evenly then. With Frame Warp a frame is turned by the mouse at
   the last moment, so it isn't done there.
+- `FramesOn=1` or `2` (in the menu: **Graphics card for the frames**, `0`) is for a computer with two graphics cards. The second one makes the frames and
+  shows them, and the first has all of its time and memory for the game. `1` is the card that the display is connected to, `2` another one than the
+  game's. Connect the display to the card that makes the frames: otherwise Windows brings every one of them back. Each picture, and the game's depth and
+  motion vectors where they are read, goes through the computer's memory once: 15 MB for a picture in 2560x1440, which can't take less than 2 ms on each side of
+  it over PCIe 4.0 x4, or 1 ms with eight lanes. The log has what the game's side takes on your computer. A card that is too slow for all pictures leaves some out. The
+  author of the mGPU plugin for OptiScaler, where the idea is from, saw 32 to 40 % more frames a second with an RTX 3080 and an RX 6600 at 3x than with the RTX
+  3080 alone, and 34 ms more latency than without generated frames. **Nobody has run this one on two cards yet**: it was tested with Windows' software
+  renderer in the place of both.
 - `LowLatency=1` (in the menu: **Keep the game from working ahead**) is for games that the graphics card holds up: their pictures wait for it,
   and with them what you did. The game goes on to its next picture later then, by a part of the time that its pictures wait, and by 150 ms at
   most. It is learned while you play and changes nothing where the processor is what holds the game up. When a scene gets lighter it lets go at
@@ -240,7 +252,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     shader and its number, which `XeMFG-Standalone.log` has in its lines `game effect trace` and `game compute trace`; the slot of the picture and the
     number of the target with the result; the constant buffer with the camera's offset (-1: not among the pass's) and the offset's first float in it;
     its unit (`pixels`, `half_pixels`, `uv` or `clip`); and 1 or -1 for each axis, so that it is how the picture moves, right and down.
-  - The full package ([FULL_PACKAGE.md](FULL_PACKAGE.md)) has the folder `XeMFG-SR` with Intel's `libxess.dll` and AMD's two dlls of SDK 2 already.
+  - The package ([PACKAGES.md](PACKAGES.md)) has the folder `XeMFG-SR` with Intel's two XeSS dlls AMD's two dlls of SDK 2, FSR 4 for
+    older Radeons and OpenSR already, and UnityUpscalerBridge in a folder beside it. `Get-files.bat` gets NVIDIA's `nvngx_dlss.dll` into it.
   - XeSS: `libxess.dll` from Intel's XeSS SDK in a folder `XeMFG-SR` beside the standalone. On an Arc graphics card, `libxess_dx11.dll` from the same
     SDK beside it lets a Direct3D 11 game with UnityUpscalerBridge have XeSS without the way through Direct3D 12 and back. That one doesn't go with
     `SrSharpness`, and hasn't been tried on a card yet.
@@ -249,7 +262,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   - FSR 4 on an RX 6000 or RX 7000:
     [fsr4-shader-performance-overrides](https://github.com/zgauthier2000/fsr4-shader-performance-overrides) (GPL-2.0) has AMD's upscaler of FSR 4.1.2 with
     rewritten shaders. Put the folders `exact` and `lossy` of its archive for your graphics card into `XeMFG-SR`, and pick **FSR's shaders**
-    (`FsrShaders=1` or `2`). AMD's own two dlls aren't needed for that. The menu's line then says `FSR 4.1.2-exact` or the like.
+    (`FsrShaders=1` or `2`). The package has the archives for all four kinds of cards in `XeMFG-SR\fsr4`, and the mod takes the one for yours; what is in
+    `XeMFG-SR\exact` and `lossy` goes first. AMD's own two dlls aren't needed for that. The menu's line then says `FSR 4.1.2-exact` or the like.
     - Exact makes AMD's own picture, in less time: by its author 3.14 ms in place of 4.83 ms (RX 7800 XT, 3840x2160).
     - Lossy runs FSR 4's network in every other frame only. It is quicker again and a little softer, and what gets brighter follows a few frames late.
     - Its author says: only in single-player games, anti-cheat software can take a changed dll for tampering. It has nothing for the RX 9000, whose own FSR 4
@@ -262,8 +276,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   - DLSS on an RTX graphics card: `nvngx_dlss.dll` in the same folder, from NVIDIA's DLSS SDK or from a game. NVIDIA's driver has the rest.
     `DlssPreset` (in the menu: **DLSS preset**) picks the network.
   - Quicker DLSS on an RTX 50, and as a trial on an RTX 40: [Odd DLSS](https://github.com/Oddalliance204/Odd-DLSS) (MIT) runs NVIDIA's networks K and M with
-    kernels of its own. Put its `nvngx.dll` into `XeMFG-SR`, beside an `nvngx_dlss.dll` 310.5 or newer, from which it reads the networks, and pick
-    `DlssPreset` 1 (K), 14 (M) or 15 (M, quicker and a little less exact). By its author they are 1.4 to 1.5, 1.2 and 1.35 times as fast as NVIDIA's own
+    kernels of its own. The package has its 1.2 in `XeMFG-SR\odd-dlss`. It reads the networks from an `nvngx_dlss.dll` 310.5 or newer in
+    `XeMFG-SR`, and runs when you pick `DlssPreset` 1 (K), 14 (M) or 15 (M, quicker and a little less exact). By its author they are 1.4 to 1.5, 1.2 and 1.35 times as fast as NVIDIA's own
     (RTX 5060 for laptops, 1920x1200). The other presets stay NVIDIA's, and so does everything on an RTX 20 or 30.
     Only for single-player games: anti-cheat software can take it for tampering. Untried here, by its source only.
   - DLSS on an RTX 20 or 30 with kernels of its own: a package that is made for OptiScaler's folder `custom`, as the super resolution of

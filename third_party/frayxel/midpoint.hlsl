@@ -1,3 +1,11 @@
+// Only the built-in presets use the refined grids. Keep the
+// standalone half-flow and four-candidate full-resolution options unchanged.
+#if defined(FX_RANKED_FLOW) && defined(FX_FLOW_ONLY)
+#if (defined(FX_PERFORMANCE) && defined(FX_HALF_FLOW)) || (!defined(FX_PERFORMANCE) && !defined(FX_HALF_FLOW))
+#define FX_REFINED_COMPOSE
+#endif
+#endif
+
 // All coordinates are pixel-centered (top left = 0,0). RG = A->B, BA = B->A.
 cbuffer Settings : register(b0) {
     uint2 size;
@@ -723,7 +731,14 @@ Candidate warp(float2 p, bool reverse) {
     float2 q = next;
     float miss = length(start - next);
 #else
+#ifdef XEMFG_REFINED // XeMFG: chosen while it runs, here and in the three places below
+    float2 q = p - distanceToSource * motion(XEMFG_REFINED ? lerp(start, next, 0.55) : next, reverse);
+#elif defined(FX_REFINED_COMPOSE)
+    // Damp the second projection when the two samples straddle a silhouette.
+    float2 q = p - distanceToSource * motion(lerp(start, next, 0.55), reverse);
+#else
     float2 q = p - distanceToSource * motion(next, reverse);
+#endif
     float2 v = motion(q, reverse);
     // Refinement can jump from a fast silhouette to the slower background.
     // Keep the longer trajectory only if it starts inside the source and
@@ -740,12 +755,12 @@ Candidate warp(float2 p, bool reverse) {
 #endif
     Candidate c;
     float2 samplePos = q;
-#if defined(FX_FLOW_ONLY) || defined(FX_PROBE_BLEND)
+#if (defined(FX_FLOW_ONLY) || defined(FX_PROBE_BLEND)) && !defined(FX_REFINED_COMPOSE)
     // Blend the bilinear phase with smoothstep on moving surfaces. Keep the
     // same two texels per axis and reflect the adjusted position as a pair.
     float2 f = frac(q);
-#ifdef XEMFG_SHARP // XeMFG: not beside a sharp read
-    if (weights[1].x == 0.0)
+#ifdef XEMFG_SHARP // XeMFG: not beside a sharp read, nor with the refined composition
+    if (weights[1].x == 0.0 && !XEMFG_REFINED)
 #endif
     samplePos += 0.6 * saturate(0.25 * length(q - p)) * f * (1 - f) * (2 * f - 1);
 #endif
@@ -878,29 +893,42 @@ bool colorStroke(uint2 p, float3 left, float3 right, float delta) {
 }
 #endif
 
-#if defined(FX_STANDARD_FLOW) && defined(FX_FLOW_ONLY) && !defined(FX_HDR) && !defined(FX_LEGACY_FUSION)
+#if defined(FX_STANDARD_FLOW) && defined(FX_FLOW_ONLY) && (!defined(FX_HDR) || defined(FX_HDR_EDGES))
+#define FX_EDGE_VISIBILITY
+#ifndef FX_LEGACY_FUSION
 #define FX_FIXED_EDGES
+// Edge differences must all be in the same metric, including the signed
+// spatial gradients. In particular, never decode a difference of PQ codes.
+float3 edgeMetric(float3 code) {
+#ifdef FX_HDR
+    return contrast(linearLight(code));
+#else
+    return code;
+#endif
+}
+float edgeMax(float3 d) {
+    d = abs(d);
+    return max(d.r, max(d.g, d.b));
+}
 // A single matching edge can also be part of a moving texture. Require
 // agreement at more than one neighbour before restoring a fixed stroke.
 float fixedEdgeWeight(int2 p, float delta) {
-    float3 a = imageA[p].rgb, b = imageB[p].rgb;
+    float3 a = edgeMetric(imageA[p].rgb), b = edgeMetric(imageB[p].rgb);
     float evidence = 0, stable = 0;
     [unroll] for (int i = 0; i < 4; ++i) {
         int2 offset = i == 0 ? int2(1, 0) : i == 1 ? int2(-1, 0) :
                       i == 2 ? int2(0, 1) : int2(0, -1);
         int2 q = clamp(p + offset, int2(0, 0), int2(size) - 1);
-        float3 u = imageA[q].rgb, v = imageB[q].rgb;
-        stable += saturate((0.105 - difference(u, v)) * 17);
-        float contrast = min(difference(a, u), difference(b, v));
-        float disagreement = difference(a - u, b - v);
-        evidence = max(evidence, contrast - 1.4 * disagreement - 0.65 * delta);
+        float3 u = edgeMetric(imageA[q].rgb), v = edgeMetric(imageB[q].rgb);
+        stable += saturate((0.105 - edgeMax(u - v)) * 17);
+        float edge = min(edgeMax(a - u), edgeMax(b - v));
+        float disagreement = edgeMax((a - u) - (b - v));
+        evidence = max(evidence, edge - 1.4 * disagreement - 0.65 * delta);
     }
     return saturate((evidence - 0.045) * 12) * saturate((stable - 1.4) * 0.82);
 }
 #endif
 
-#if defined(FX_STANDARD_FLOW) && defined(FX_FLOW_ONLY) && !defined(FX_HDR)
-#define FX_EDGE_VISIBILITY
 // A pan can move one source outside the image. Infer the visible side from
 // a three-point median in a strip that still has local motion support.
 float3 resolveBorder(float2 p, float3 base, float delta, float warped) {
@@ -947,7 +975,11 @@ float3 resolveBorder(float2 p, float3 base, float delta, float warped) {
     float3 donor = colorAt(src,useB);
     // Inward and return motion can agree even when the donor belongs to
     // another object. Reject large chroma changes and transfer only light.
+#ifdef FX_HDR
+    float3 deltaRGB = contrast(donor) - contrast(base);
+#else
     float3 deltaRGB = donor - base;
+#endif
     float low = min(deltaRGB.r, min(deltaRGB.g, deltaRGB.b));
     float high = max(deltaRGB.r, max(deltaRGB.g, deltaRGB.b));
     float chroma = high - low;
@@ -969,9 +1001,20 @@ float3 resolveBorder(float2 p, float3 base, float delta, float warped) {
     strength *= lerp(1.0, support, risk);
 
     // Keep channel differences intact by sharing the available headroom.
+#ifdef FX_HDR
+    // Estimate confidence in bounded contrast, then apply a neutral offset
+    // in linear light. Stay between the two colors in every channel, even
+    // above reference white and for negative scRGB components.
+    float3 diff = donor - base;
+    float lower = min(0, max(diff.r, max(diff.g, diff.b)));
+    float upper = max(0, min(diff.r, min(diff.g, diff.b)));
+    float gain = min(1.0, cap / max(abs(light), 1e-6)) * strength;
+    return base + clamp(dot(diff, float3(0.25,0.5,0.25)) * gain, lower, upper);
+#else
     float lower = -min(base.r,min(base.g,base.b));
     float upper = 1-max(base.r,max(base.g,base.b));
     return base + clamp(clamp(light,-cap,cap)*strength,lower,upper);
+#endif
 }
 #endif
 
@@ -1090,7 +1133,14 @@ void compose(uint2 id : SV_DispatchThreadID) {
     // Blend absolute and relative residual contrast. The floor limits the
     // influence of quantization noise when both colors are a close match.
     float diff = residual.y - residual.x;
-    float bias = 0.175 * (clamp(4 * diff, -1, 1) + diff / (residual.x + residual.y + 0.04));
+#ifdef XEMFG_REFINED
+    const float residualWeight = XEMFG_REFINED ? 0.25 : 0.175;
+#elif defined(FX_REFINED_COMPOSE)
+    const float residualWeight = 0.25;
+#else
+    const float residualWeight = 0.175;
+#endif
+    float bias = residualWeight * (clamp(4 * diff, -1, 1) + diff / (residual.x + residual.y + 0.04));
 #ifdef FX_TIMED
     // Bound the correction so neither source gets a negative coefficient.
     bias *= 2 * min(PHASE.x, PHASE.y);
@@ -1104,15 +1154,24 @@ void compose(uint2 id : SV_DispatchThreadID) {
     float2 separation = (a.opposite - id) + (b.opposite - id);
 #endif
     float miss = max(max(a.f0.z, b.f0.z), 0.25 * length(separation));
-    // Avoid washing out thin strokes for small fitting errors. Large misses
-    // with poor color agreement can still use up to half the input mean.
+    // Avoid washing out thin strokes for small fitting errors.
     float error = min(residual.x, residual.y);
     float limit = 0.10 + 0.40 * saturate(0.5 * miss + 2 * error - 0.25);
+#ifdef XEMFG_REFINED
+    limit *= XEMFG_REFINED ? 1.0 + 0.65 * saturate(1.0 - 3.0 * a.f1.z) : 1.0;
+#elif defined(FX_REFINED_COMPOSE)
+    // A poor fit can rely more on the unwarped blend if both inputs agree.
+    limit *= 1.0 + 0.65 * saturate(1.0 - 3.0 * a.f1.z);
+#endif
     float fallback = limit * saturate(4 * error) * saturate(miss);
     rgb = lerp(rgb, raw, fallback);
 #ifdef FX_FIXED_EDGES
     // Restore only conspicuous errors that neither motion projection explains.
     float delta = a.f1.z;
+#ifdef FX_HDR
+    // Similar contrast alone cannot distinguish moving specular highlights.
+    delta = max(delta, edgeMax(linearLight(imageA[id].rgb) - linearLight(imageB[id].rgb)));
+#endif
     [branch] if (delta < 0.072 && difference(rgb, raw) > 0.045 + delta) {
         float4 v = atGrid(id);
         float fa = difference(colorAt(id + v.xy, true), raw);

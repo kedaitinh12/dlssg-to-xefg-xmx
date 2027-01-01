@@ -1658,20 +1658,30 @@ int Another(const wchar_t* api, double seconds, const wchar_t* name = nullptr)
 int main(int argc, char** argv)
 {
 	SetUnhandledExceptionFilter(&Crash);
-	const std::string api = argc > 1 ? argv[1] : "d3d11";
+	std::string api = argc > 1 ? argv[1] : "d3d11";
+	// The same game with its frames made on another graphics card (src/standalone/TwoCards.h). WARP is the only one here, so it is both of them: what this shows is
+	// that every picture gets there whole and in its turn, not how long that takes
+	const bool cards = api.size() > 6u && api.compare(api.size() - 6u, 6u, "_cards") == 0;
+	if (cards)
+		api.resize(api.size() - 6u);
+	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TWO_CARDS", nullptr);
 	const double seconds = argc > 2 ? std::atof(argv[2]) : 6.0;
-	if (api == "d3d11" && sizeof(void*) == 8u)
+	if (api == "d3d11" && sizeof(void*) == 8u && !cards)
 		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds) + Another(L"d3d11slow", seconds) + Another(L"d3d11overlaid", seconds) + Another(L"outside", seconds);
-	if (api == "d3d11scene" && sizeof(void*) == 8u)
-		gFailed += Another(L"d3d11taa", seconds) + Another(L"unity11", seconds, L"UnityUpscalerBridge-test.exe");
-	if (api == "d3d12scene" && sizeof(void*) == 8u)
-		gFailed += Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe") + Another(L"d3d12built", seconds) + Another(L"d3d12queues", seconds) + Another(L"d3d12camera", seconds) +
+	if (api == "d3d11scene" && sizeof(void*) == 8u && !cards)
+		gFailed += Another(L"d3d11scene_cards", seconds) + Another(L"d3d11taa", seconds) + Another(L"unity11", seconds, L"UnityUpscalerBridge-test.exe");
+	if (api == "d3d12scene" && sizeof(void*) == 8u && !cards)
+		gFailed += Another(L"d3d12scene_cards", seconds) + Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe") + Another(L"d3d12built", seconds) + Another(L"d3d12queues", seconds) + Another(L"d3d12camera", seconds) +
 			Another(L"vulkan", seconds) + Another(L"dxvk", seconds);
-	if (api == "d3d12" && sizeof(void*) == 8u)
+	if (api == "d3d12" && sizeof(void*) == 8u && !cards)
 		for (const wchar_t* const other : { L"d3d12noxefg", L"d3d12xefgfails", L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
 			gFailed += Another(other, seconds);
-	if (api == "d3d9" || api == "d3d9ex")
+	if ((api == "d3d9" || api == "d3d9ex") && !cards)
 		gFailed += Another(api == "d3d9" ? L"d3d9interface" : L"d3d9exinterface", seconds);
+	if (api == "d3d9" && !cards)
+		gFailed += Another(L"d3d9interface_cards", seconds);
+	if (cards)
+		SetEnvironmentVariableW(L"XEMFG_STANDALONE_TWO_CARDS", L"1");
 	// From outside: this process is only the game, and XeMFG-Host.exe has a folder of its own, with WARP beside it
 	const bool outside = api == "outside";
 	const std::wstring tests = Folder(), folder = outside ? tests + L"outside\\" : tests, record = folder + L"record.csv",
@@ -1740,7 +1750,7 @@ int main(int argc, char** argv)
 	// The host leaves this game's vectors out and has a camera instead, which goes with the wall: the bar is what moves by itself (src/standalone/Movers.h)
 	const bool camera = api == "d3d12camera";
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_PAN", camera ? std::to_wstring(kPan).c_str() : nullptr);
-	std::printf("== %s, %d-bit\n", api.c_str(), static_cast<int>(sizeof(void*) * 8u));
+	std::printf("== %s%s, %d-bit\n", api.c_str(), cards ? ", the frames on another card" : "", static_cast<int>(sizeof(void*) * 8u));
 	std::printf("WARP: %s\n", LoadLibraryW((tests + (sizeof(void*) == 8u ? L"warp\\x64\\d3d10warp.dll" : L"warp\\win32\\d3d10warp.dll")).c_str()) ? "the package's" : "Windows' own");
 
 	// For the host in this process, before anything makes a device
@@ -2002,6 +2012,13 @@ int main(int argc, char** argv)
 				Check("Direct3D 12's debug layer has nothing to say", errors == 0, errors ? std::to_string(errors) + ", the first: " + message : "");
 		}
 		game.reset();
+		if (cards)
+		{
+			const std::string host = Text(hostLog);
+			const size_t way = host.find("a picture's way to the other graphics card");
+			Check("the frames are made from pictures that went to another graphics card", Count(host, "the frames are made on another graphics card") == 1u && Count(host, "didn't get to the other") == 0u,
+				way == std::string::npos ? "" : host.substr(way, host.find_first_of("\r\n", way) - way));
+		}
 		if (other.hProcess)
 		{
 			DestroyWindow(window);

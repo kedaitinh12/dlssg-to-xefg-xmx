@@ -56,6 +56,7 @@ namespace
 		std::mutex mutex;
 		std::vector<std::pair<VkInstance, uint32_t>> instances; // live instances in creation order (newest checked first)
 		std::unordered_set<VkInstance> ignoredInstances; // skipped translation-layer / internal WMMA bridge instances
+		std::unordered_set<VkInstance> remixInstances;   // RTX Remix's, where they are prepared as a game's own (RemixFrames)
 		std::map<VkDevice, VulkanHost::DeviceRecord> devices;
 		std::map<VkSwapchainKHR, VkPresentModeKHR> swapchains;
 		std::map<VkPhysicalDevice, std::string> refused;
@@ -843,6 +844,7 @@ namespace
 					[instance](const auto& entry) { return entry.first == instance; }),
 				s.instances.end());
 			s.ignoredInstances.erase(instance);
+			s.remixInstances.erase(instance);
 			for (auto it = s.devices.begin(); it != s.devices.end(); )
 			{
 				if (it->second.instance == instance)
@@ -928,6 +930,15 @@ namespace
 		~ReentryGuard() { flag = false; }
 	};
 
+	// RTX Remix is a DXVK that asks for DLSS Frame Generation itself, as a Vulkan game does: with RemixFrames its instance and device are prepared as those of
+	// a game, where DXVK's others are left alone
+	bool RemixFramesWanted() noexcept
+	{
+		wchar_t value[8]{};
+		const DWORD length = GetEnvironmentVariableW(L"XEFG_REMIX_FRAMES", value, static_cast<DWORD>(std::size(value)));
+		return length != 0u && length < std::size(value) ? value[0] == L'1' : Plugin::options.remixFrames.load(std::memory_order_relaxed);
+	}
+
 	bool RayQueryWave32Wanted() noexcept;
 	void RemixInstance(VkInstance instance) noexcept;
 	void RemixInstanceGone(VkInstance instance) noexcept;
@@ -946,7 +957,8 @@ namespace
 
 		State& s = S();
 		const bool internalBridge = IsInternalBridgeBypassed() || IsInternalBridgeInstance(info) || IsSelfModuleCaller(caller);
-		if (internalBridge || IsTranslationLayerInstance(info) || IsTranslationLayerCaller(caller))
+		const bool remix = !internalBridge && s.enabled && VulkanHost::RemixRadeon::IsRemix(info) && RemixFramesWanted();
+		if (internalBridge || (!remix && (IsTranslationLayerInstance(info) || IsTranslationLayerCaller(caller))))
 		{
 			if (internalBridge)
 			{
@@ -992,6 +1004,18 @@ namespace
 
 		if (result == VK_SUCCESS && instance && *instance)
 			InstanceCreated(*instance, used);
+		if (remix && result == VK_SUCCESS && instance && *instance)
+		{
+			try
+			{
+				std::lock_guard lock(s.mutex);
+				s.remixInstances.insert(*instance);
+			}
+			catch (...)
+			{
+			}
+			Log::Info("Vulkan RTX Remix: its instance and device are prepared for generated frames, as a Vulkan game's");
+		}
 
 		return result;
 	}
@@ -1228,24 +1252,29 @@ namespace
 #endif
 	}
 
-	bool IsIgnoredPhysicalDevice(State& s, VkPhysicalDevice physical) noexcept
+	bool IsPhysicalDeviceOf(State& s, const std::unordered_set<VkInstance>& instances, VkPhysicalDevice physical) noexcept
 	{
 		if (!physical || !s.loaderGipa)
 			return false;
 		std::shared_lock lifecycleLock(s.instanceLifecycleMutex);
-		std::vector<VkInstance> ignored;
+		std::vector<VkInstance> some;
 		{
 			std::lock_guard lock(s.mutex);
-			if (s.ignoredInstances.empty())
+			if (instances.empty())
 				return false;
-			ignored.assign(s.ignoredInstances.begin(), s.ignoredInstances.end());
+			some.assign(instances.begin(), instances.end());
 		}
-		for (VkInstance inst : ignored)
+		for (VkInstance inst : some)
 		{
 			if (ProbeInstanceHasPhysical(s.loaderGipa, inst, physical))
 				return true;
 		}
 		return false;
+	}
+
+	bool IsIgnoredPhysicalDevice(State& s, VkPhysicalDevice physical) noexcept
+	{
+		return IsPhysicalDeviceOf(s, s.ignoredInstances, physical);
 	}
 
 	// What XeFG's programs need from a device, and the game's device edited to have it. Null (the game's request goes
@@ -2226,7 +2255,7 @@ namespace
 				Log::Info("Vulkan hooks: bypassing internal D3D12->Vulkan WMMA bridge instance/device");
 			return next(physical, info, allocator, device);
 		}
-		if (IsTranslationLayerCaller(caller) || IsIgnoredPhysicalDevice(s, physical))
+		if (!IsPhysicalDeviceOf(s, s.remixInstances, physical) && (IsTranslationLayerCaller(caller) || IsIgnoredPhysicalDevice(s, physical)))
 		{
 			if (!s.translationSkipLogged.exchange(true, std::memory_order_relaxed))
 				Log::Info("Vulkan hooks: skipping DXVK/VKD3D translation-layer instance/device (leaving D3D-on-Vulkan untouched)");

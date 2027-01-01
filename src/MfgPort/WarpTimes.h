@@ -6,7 +6,7 @@
 // takes the place of XeFG's (cuda_route.cpp) its pipeline carries XeFG's, and in the first pictures the two take turns (KernelTrialPolicy.h): by the hooks
 // of wmma_route.cpp, or by those of cuda_route.cpp on the CUDA path. Afterwards nothing is watched any more if the rewritten one stays.
 //
-// The rewritten warp once more with its weights declared to be constant (WarpConstantWeights, off by default, NVIDIA): the same program with a root
+// The rewritten warp once more with its weights declared to be constant (WarpConstantWeights, NVIDIA): the same program with a root
 // signature that says of the tables' weights that nobody writes them any more (DATA_STATIC), which allows the driver to put them into the program. It
 // takes turns with the one of the two that stayed. That NVIDIA's driver may gain by it, and how long to wait, is from Valarck's dlssg-to-xefg (src/
 // TunedNative.inl and src/shaders/tuned/static_tables.py, GPL-3.0-or-later), which does it for a warp of its own and doesn't compare them.
