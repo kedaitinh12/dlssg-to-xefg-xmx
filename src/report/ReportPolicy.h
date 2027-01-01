@@ -131,7 +131,12 @@ template <size_t Bytes, class Name> size_t WriteOver(std::string& in, const std:
 				in[i + 1u] = '\0';
 		}
 	};
+	// Is it in a longer word? One letter beside it doesn't say that, two do: the end of a text with a byte for a letter looks like one with two
 	const auto letter = [](uint32_t c) { return (c >= '0' && c <= '9') || (Lower(c) >= 'a' && Lower(c) <= 'z') || c == '_'; };
+	const auto shown = [](uint32_t c) { return c >= 32u && c < 127u; };
+	const auto inWord = [&](size_t from, size_t to) {
+		return (from >= 2u * Bytes && letter(at(from - Bytes)) && shown(at(from - 2u * Bytes))) || (to + 2u * Bytes <= size && letter(at(to)) && shown(at(to + Bytes)));
+	};
 	std::array<bool, 256> begins{}; // by the first byte, for a look at most places only
 	for (const Name& name : names)
 		if (name.size() >= shortest)
@@ -165,10 +170,8 @@ template <size_t Bytes, class Name> size_t WriteOver(std::string& in, const std:
 			continue;
 		for (const Name& name : names)
 		{
-			if (name.size() < shortest || !same(place, name) || (place >= Bytes && letter(at(place - Bytes))))
-				continue;
 			const size_t to = place + name.size() * Bytes;
-			if (to + Bytes <= size && letter(at(to)))
+			if (name.size() < shortest || !same(place, name) || inWord(place, to))
 				continue;
 			over(place, to);
 			++count;

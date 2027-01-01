@@ -399,12 +399,13 @@ namespace
 			taken.push_back(lower);
 			return true;
 		}
-		void Text(const char* folder, const FileAt& f)
+		void Text(const char* folder, FileAt f)
 		{
 			if (!Fresh(f.at))
 				return;
 			const std::string name = folder + Log::PathToUtf8(f.at.filename());
 			Opened file(f.at);
+			f.size = (std::max)(f.size, file.size); // of one that is being written, its folder still says what it had when it was opened
 			std::string text, tail;
 			if (file.size > kHead + kTail)
 			{
@@ -522,7 +523,8 @@ namespace
 				text += std::format("{:<18}{}\n", name, is);
 		};
 		line("When", std::format("{:04}-{:02}-{:02} {:02}:{:02}", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute));
-		line("Program", Log::PathToUtf8(program.filename()) + " " + PeVersion::QueryModuleFileVersionString(GetModuleHandleW(nullptr)));
+		PeVersion::FileVersion version{};
+		line("Program", Log::PathToUtf8(program.filename()) + (PeVersion::QueryModuleFileVersion(GetModuleHandleW(nullptr), version) ? " " + PeVersion::Format(version) : ""));
 		line("The mod", std::format("{}, build {} of {}", Log::PathToUtf8(dll.filename()), XEFG_BUILD_ID, __DATE__));
 		line("The start before", Log::PreviousSessionUnclean() ? "ended by a crash, a freeze or from outside" : "ended as it should, or there was none");
 		if (!Log::IsEnabled())

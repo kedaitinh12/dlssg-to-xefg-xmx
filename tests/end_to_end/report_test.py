@@ -127,6 +127,7 @@ def main() -> None:
                    "OptiScaler/OptiScaler.log, ", ": its beginning and its end", "OptiScaler_crash_C0000005_20270101_120000.dmp, ", "dlssg_to_xefg_crash_1.dmp, 7 bytes", ": it isn't whole",
                    "something else of the"):
         assert wanted in report, f"report.txt doesn't say \"{wanted}\""
+    assert f"{MOD}.log, 0 bytes" not in report, "the log is open, and its folder doesn't know its size yet"
     log = parts["OptiScaler/OptiScaler.log"].decode("utf-8")
     assert log.startswith("OptiScaler's first line\n") and log.endswith("OptiScaler's last line\n") and "bytes were here]" in log and "by player\n" in log and len(log) < 7 << 20
     assert parts[f"mod/{MOD}.previous.log"].startswith(b"the start before") and b"report: the menu's button was pressed" in parts[f"mod/{MOD}.log"]

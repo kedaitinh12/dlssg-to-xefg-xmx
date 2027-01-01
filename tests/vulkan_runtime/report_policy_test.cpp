@@ -41,6 +41,7 @@ std::string Wide(std::u16string_view text)
 int main()
 {
 	using namespace xemfg_report;
+	using namespace std::string_view_literals;
 	const std::vector<std::string> names = { "Mai Anh", "MAI-PC", "Vi\xE1\xBB\x87t", "An" };
 	const std::vector<std::u16string> wide = { u"Mai Anh", u"MAI-PC", u"Vi\u1EC7t", u"An", u"Lan" };
 
@@ -79,6 +80,16 @@ int main()
 			changed += dump[i] != was[i];
 		CHECK(changed == 7u * 2u - 7u + 7u + 6u + 4u + 1u + 6u + 3u); // of Windows' letters only the lower byte, but both of the one that isn't from ASCII
 		CHECK(WriteOverNames(dump, names, wide) == 2u); // the folders of users are there as before, and nothing is lost by another time
+
+		// Right behind another text in the memory, with one byte for a letter before two and the other way round, and before a number that looks like a letter
+		for (auto [near, after] : { std::pair(std::string("a game\0", 7u) + Wide(u"MAI-PC"), std::string("a game\0", 7u) + Wide(u"xxxxxx")),
+				 std::pair(Wide(u"a game\0"sv) + "mai-pc", Wide(u"a game\0"sv) + "xxxxxx"), std::pair(Wide(u"mai-pcA\0"sv), Wide(u"xxxxxxA\0"sv)) })
+			CHECK(WriteOverNames(near, names, wide) == 1u && near == after);
+		for (std::string word : { std::string("on mai-pc2x or _MAI-PC or so MAI-PCs."), Wide(u"on mai-pc2x or _MAI-PC or so MAI-PCs."), Wide(u"Slang, Landed") })
+		{
+			const std::string same = word;
+			CHECK(WriteOverNames(word, names, wide) == 0u && word == same); // as in a text
+		}
 
 		// Somebody else's folder, one at the very end, one that is none, and one that is no text any more
 		std::string ends = Wide(u"\\Users\\somebody");
