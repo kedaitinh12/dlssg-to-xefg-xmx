@@ -12,6 +12,7 @@
 #include "DisableSentinel.h"
 #include "Log.h"
 #include "MfgPort/Cuda/cuda_route.h"
+#include "StackRoom.h"
 #include "Util.h"
 #include "vulkan/Vkd3dInterop.h"
 #include "vulkan/xvk.h"
@@ -205,7 +206,7 @@ namespace
 	}
 } // namespace
 
-static NGXResult Init(ID3D12Device* device)
+static NGXResult InitHere(ID3D12Device* device)
 {
 	if (DisableSentinel::IsDisabled())
 	{
@@ -242,6 +243,12 @@ static NGXResult Init(ID3D12Device* device)
 	FrameGenerator::ProbeSupport(device);
 
 	return NGX_SUCCESS;
+}
+
+// Loading XeFG and trying the card's ways to run its networks takes more of the stack than some games' threads have
+static NGXResult Init(ID3D12Device* device)
+{
+	return stack_room::Do("the mod's start", [device] { return InitHere(device); });
 }
 
 NGX_EXPORT NGXResult NVSDK_NGX_D3D12_Init(unsigned long long, const wchar_t*, ID3D12Device* device, const void*,
@@ -487,7 +494,7 @@ NGX_EXPORT NGXResult NVSDK_NGX_D3D12_PopulateParameters_Impl(NGXParameter* param
 	const bool preInit = (XeFG::Module() == nullptr);
 	const bool disabled = DisableSentinel::IsDisabled();
 	const auto probeStart = std::chrono::steady_clock::now();
-	const bool supported = !disabled && XeFG::ProbeInterpolationTime();
+	const bool supported = !disabled && stack_room::Do("the look at XeFG's library", [] { return XeFG::ProbeInterpolationTime(); });
 	const double probeMs = std::chrono::duration<double, std::milli>(
 		std::chrono::steady_clock::now() - probeStart).count();
 	xefg_time::Publish(*params, supported);

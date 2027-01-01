@@ -191,6 +191,8 @@
     <ClInclude Include="src\ShortFreeze.h" />
     <ClInclude Include="src\WriteSoon.h" />
     <ClInclude Include="src\KeptEntries.h" />
+    <ClInclude Include="src\StackRoom.h" />
+    <ClInclude Include="src\GamePause.h" />
     <ClInclude Include="src\ThreadStacks.h" />
     <ClInclude Include="src\WhyNotLoaded.h" />
     <ClInclude Include="src\HudByAlphaPolicy.h" />

@@ -17,6 +17,7 @@
 #include "MfgPort/Cuda/CudaPolicy.h"
 #include "BridgeFaultTest.h"
 #include "StallWatchdog.h"
+#include "StackRoom.h"
 #include "MfgPort/Cuda/cuda_route.h"
 #include "MfgPort/Cuda/OverlayNative.h"
 #include "MfgPort/AdapterIdentity.h"
@@ -2362,6 +2363,31 @@ static Plugin::Network CurrentNetwork(int32_t model)
 	return Plugin::Network::XmxPort;
 }
 
+// Not at every start, as many passes are made one by one: a few of them say enough
+static void TellOfStackRoom(const char* what, size_t left, size_t used) noexcept
+{
+	static std::atomic<uint32_t> sTold{ 0u };
+	constexpr uint32_t kTold = 12u;
+	const uint32_t told = sTold.fetch_add(1u, std::memory_order_relaxed);
+	if (told < kTold)
+		Log::Info("Room on the stack: the game's thread has {} KB left, which may be too little for {}. So that ran on a thread of its own, where it took {} KB{}",
+			left / 1024u, what, (used + 1023u) / 1024u, told + 1u == kTold ? ". No more lines about this" : "");
+}
+[[maybe_unused]] static const bool sTellsOfStackRoom = (stack_room::gTell.store(&TellOfStackRoom, std::memory_order_release), true);
+
+bool FrameGenerator::CreateContextWithRoom()
+{
+	// What is let go of during the start waits for the GPU's work that this thread knows of, so that goes along
+	return stack_room::Do("XeFG's start", [this, signals = DeferredDestroy::tActiveSignals, one = DeferredDestroy::tActiveSignal]
+		{
+			const DeferredDestroy::ScopedSignals all(signals);
+			const auto before = std::exchange(DeferredDestroy::tActiveSignal, one);
+			const bool made = CreateContext();
+			DeferredDestroy::tActiveSignal = before;
+			return made;
+		});
+}
+
 bool FrameGenerator::CreateContext()
 {
 	const int64_t tCreateContextStartQpc = QpcNow();
@@ -3127,7 +3153,7 @@ bool FrameGenerator::ResampleDepthToMvSize(ID3D12GraphicsCommandList* cmdList, I
 		psoDesc.pRootSignature = depthResamplePass.rootSignature.Get();
 		psoDesc.CS = { csBytecode, csBytecodeLen };
 		if (SUCCEEDED(hr))
-			hr = device->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&depthResamplePass.pipeline));
+			hr = stack_room::ComputePipeline(device, &psoDesc, IID_PPV_ARGS(&depthResamplePass.pipeline));
 		if (FAILED(hr))
 		{
 			Log::Warn("Depth resample pass: pipeline creation failed ({:X})", static_cast<uint32_t>(hr));
@@ -3231,7 +3257,7 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 		if (SUCCEEDED(hr))
 			hr = device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&halfPass.heap));
 		if (SUCCEEDED(hr))
-			hr = device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(&halfPass.pipeline));
+			hr = stack_room::ComputePipeline(device, &pipelineDesc, IID_PPV_ARGS(&halfPass.pipeline));
 		if (FAILED(hr))
 		{
 			Log::Warn("Smaller depth and motion vectors: pass creation failed ({:X}), copying them as they are", static_cast<uint32_t>(hr));
@@ -3854,14 +3880,14 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	}
 
 	if (!context && !createFailed)
-		createFailed = !CreateContext();
+		createFailed = !CreateContextWithRoom();
 
 	if (!context)
 		return false;
 
 	bool wmmaLiveEnabled = UseWmma(settings.model);
 	if (wmmaLiveEnabled && xefg_wmma::IsNvidiaLinAlgDeferred())
-		wmmaLiveEnabled = EnsureNvidiaLinAlgReadyTimed(device.Get(), /*onLiveSwitch=*/true);
+		wmmaLiveEnabled = stack_room::Do("the switch to cooperative vectors", [this] { return EnsureNvidiaLinAlgReadyTimed(device.Get(), /*onLiveSwitch=*/true); });
 	xefg_cuda::SetEnabled(UseCuda(settings.model));
 	xefg_wmma::SetEnabled(wmmaLiveEnabled);
 	const bool debugLines = Plugin::options.debugLines.load(std::memory_order_relaxed);
@@ -5898,7 +5924,7 @@ void FrameGenerator::MfgCopiesVerifier::Retire(std::vector<std::shared_ptr<Defer
 	pendingCountdown = 0u;
 }
 
-bool FrameGenerator::HudPassProfiler::EnsureReady(ID3D12Device* dev) noexcept
+bool FrameGenerator::HudPassProfiler::EnsureReady(ID3D12Device* dev, uint64_t clock) noexcept
 {
 	if (ready)
 		return true;
@@ -5906,13 +5932,17 @@ bool FrameGenerator::HudPassProfiler::EnsureReady(ID3D12Device* dev) noexcept
 		return false;
 	initAttempted = true;
 
-	D3D12_COMMAND_QUEUE_DESC qd{};
-	qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-	ComPtr<ID3D12CommandQueue> tmpQueue;
-	if (FAILED(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&tmpQueue))) || !tmpQueue)
-		return false;
-	if (FAILED(tmpQueue->GetTimestampFrequency(&freqHz)) || freqHz == 0)
-		return false;
+	freqHz = clock;
+	if (freqHz == 0u)
+	{
+		D3D12_COMMAND_QUEUE_DESC qd{};
+		qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+		ComPtr<ID3D12CommandQueue> tmpQueue;
+		if (FAILED(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&tmpQueue))) || !tmpQueue)
+			return false;
+		if (FAILED(tmpQueue->GetTimestampFrequency(&freqHz)) || freqHz == 0)
+			return false;
+	}
 
 	D3D12_QUERY_HEAP_DESC hd{};
 	hd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
@@ -6209,6 +6239,34 @@ FrameGenerator::RealSourceRef FrameGenerator::RealSourceForLaterEval(
 	return { gameBackbuffer, BackbufferState, false };
 }
 
+// Streamline and OptiScaler name the queue that will run the list (DLSSG.CmdQueue, which DLSSNR-AMD's nr_asi_main.cpp goes by as well). The mod
+// otherwise learns of queues from two that it makes itself. Those of an overlay, of ReShade or of Streamline itself can be of another kind, and then
+// nothing tells when the GPU is done with this list: what it uses was only kept for some frames more, by counting
+ID3D12CommandQueue* FrameGenerator::TakeSaidQueue(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params) noexcept
+{
+	if (vkd3dInterop)
+		return nullptr; // a queue of vkd3d-proton's, and the lists are xvk's
+	auto* const queue = static_cast<ID3D12CommandQueue*>(params.GetOr<void*>("DLSSG.CmdQueue", nullptr));
+	const auto at = reinterpret_cast<uintptr_t>(queue);
+	if (at == saidQueue)
+		return saidQueueClock != 0u ? queue : nullptr;
+	saidQueue = at;
+	saidQueueClock = 0u;
+	if (!queue)
+		return nullptr;
+	const auto type = queue->GetDesc().Type;
+	const bool fits = type == cmdList->GetType(); // otherwise it can't be the one that runs the list
+	const auto watched = fits ? D3D12QueueFence::Watch(queue) : D3D12QueueFence::Watched::No;
+	if (fits && (FAILED(queue->GetTimestampFrequency(&saidQueueClock)) || type == D3D12_COMMAND_LIST_TYPE_COPY))
+		saidQueueClock = 0u;
+	static std::atomic<uint32_t> sLines{ 0u };
+	if (sLines.fetch_add(1u, std::memory_order_relaxed) < 12u)
+		Log::Info("game_queue {{\"queue\":\"0x{:X}\",\"type\":\"{}\",\"runs_the_list\":{},\"ticks\":{},\"watched\":\"{}\"}}", at,
+			type == D3D12_COMMAND_LIST_TYPE_DIRECT ? "direct" : type == D3D12_COMMAND_LIST_TYPE_COMPUTE ? "compute" : type == D3D12_COMMAND_LIST_TYPE_COPY ? "copy" : "other",
+			fits, saidQueueClock, watched == D3D12QueueFence::Watched::Already ? "already" : watched == D3D12QueueFence::Watched::New ? "from_now" : "no");
+	return saidQueueClock != 0u ? queue : nullptr;
+}
+
 NGXResult FrameGenerator::EvaluateFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
 {
 	// On vkd3d the lists are xvk's, the mod records no shaders of its own there
@@ -6256,6 +6314,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		D3D12QueueFence::Install(device.Get());
 		D3D12VulkanWmma::PollReap();
 	}
+	ID3D12CommandQueue* const said = TakeSaidQueue(cmdList, params);
 	DeferredDestroy::ScopedCommandList deferredScope(cmdList);
 	std::vector<std::shared_ptr<DeferredDestroy::FenceSignal>> evalSignals;
 	if (deferredScope.current)
@@ -6365,9 +6424,21 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	};
 
 	const uint64_t evalNowMs = GetTickCount64();
-	const bool earlyInterpEnabled = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u &&
+	const bool interpAsked = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u &&
 		params.GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0u) == 0u;
-	if (!vkd3dInterop)
+	// The game shows a menu or a film (GamePause.h)
+	const bool wasPaused = gamePause.paused;
+	if (earlyIndex == 1u)
+		game_pause::First(gamePause, Plugin::options.pauseInMenus.load(std::memory_order_relaxed),
+			params.GetOr<uint32_t>("DLSSG.NotRenderingGameFrames", 0u) != 0u, [](const char* line) { Log::Info("{}", line); });
+	const bool earlyInterpEnabled = interpAsked && !gamePause.paused;
+	if (!vkd3dInterop && interpAsked && gamePause.paused)
+	{
+		// Overlap isn't turned off for it, as it would stay off: only the pair that is under way goes without
+		if (!wasPaused)
+			QueueHooks::NotifyOverlapSkipPair();
+	}
+	else if (!vkd3dInterop)
 	{
 		if (lastOverlapInterpEnabled && !earlyInterpEnabled)
 			QueueHooks::NotifyOverlapDisarm("interp_disabled");
@@ -6393,7 +6464,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		// EndEvalStages, so a frame begun there would never get its completion stamp.
 		const bool wantEarlyProf = earlyInterpEnabled &&
 			(abProfiler.IsActive() || (sEvalGpuProfilerEnv && cmdList->GetType() != D3D12_COMMAND_LIST_TYPE_COPY));
-		if (wantEarlyProf && (abProfiler.IsActive() || abProfiler.Initialize(device.Get(), nullptr, cmdList->GetType())))
+		if (wantEarlyProf && (abProfiler.IsActive() || abProfiler.Initialize(device.Get(), said, cmdList->GetType())))
 		{
 			const bool abActiveNow = abConfig.valid;
 			abProfiler.BeginRealFrame(++profilerRealFrameSeq, 0u, earlyCount, false,
@@ -6566,8 +6637,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			earlyIndex, earlyInterpEnabled, captureList != nullptr, hasDepthAndMvecsEarly);
 	if (outputReal && !deferOutputRealForCaptureList && !batchOutputRealInCapture)
 		recordOutputRealCopy(/*capturedOnSeparateList=*/false);
-	const bool enableInterpFlag = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u &&
-		params.GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0u) == 0u;
+	const bool enableInterpFlag = interpAsked && !gamePause.paused;
 	const bool resetFlag = params.GetOr<uint32_t>("DLSSG.Reset", 0u) != 0u;
 	const auto evalStartEv = evalDiag.OnEvalStart(GetTickCount64(), std::clamp(rawMultiCount, 1u, MaxFrames), enableInterpFlag, resetFlag);
 	evalInDiagWindow = evalStartEv.inDiagWindow;
@@ -6576,7 +6646,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 
 	if (!enableInterpFlag)
 	{
-		if (!vkd3dInterop)
+		if (!vkd3dInterop && !interpAsked)
 			QueueHooks::NotifyOverlapDisarm("interp_disabled");
 		if (context)
 		{
@@ -6677,7 +6747,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		Plugin::options.frameTimingLog.load(std::memory_order_relaxed);
 	const bool driverWatched = frameIndex == 1 && DriverOptimizes();
 	const bool profileThisFrame = (frameIndex == 1) && (driverWatched || (hudTimingWanted &&
-		Plugin::options.gpuProfiler.load(std::memory_order_relaxed))) && hudPassProfiler.EnsureReady(device.Get());
+		Plugin::options.gpuProfiler.load(std::memory_order_relaxed))) && hudPassProfiler.EnsureReady(device.Get(), saidQueueClock);
 	if (profileThisFrame)
 	{
 		const double changed = driverOptimizeTime.Add(driverWatched ? hudPassProfiler.PollAndAdvance() : (hudPassProfiler.PollAndAdvance(), 0.0f));

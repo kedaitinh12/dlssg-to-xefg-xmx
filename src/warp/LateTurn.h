@@ -12,6 +12,7 @@
 // AMDNR's Frame Warp and ORBITA's reprojection have the mouse read this late. Only the idea is theirs, there is no code of either here.
 
 #include "../standalone/Dx12.h"
+#include "../StackRoom.h"
 #include "WarpPolicy.h"
 
 #include <Windows.h>
@@ -75,7 +76,7 @@ public:
 		D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
 		p.pRootSignature = root.Get();
 		p.CS = { g_XemfgLateTurn, sizeof(g_XemfgLateTurn) };
-		if (SUCCEEDED(hr)) hr = device->CreateComputePipelineState(&p, IID_PPV_ARGS(pso.ReleaseAndGetAddressOf()));
+		if (SUCCEEDED(hr)) hr = stack_room::ComputePipeline(device, &p, IID_PPV_ARGS(pso.ReleaseAndGetAddressOf()));
 		if (FAILED(hr))
 			Leave();
 		for (Sent& s : sent)

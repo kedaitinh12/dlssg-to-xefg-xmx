@@ -4,6 +4,7 @@
 // Direct3D 12 on Windows' software renderer for end_to_end.cpp
 
 #include "gpu.h"
+#include "overlay_queue.h"
 
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
@@ -74,8 +75,9 @@ class Direct3D final : public Gpu
 public:
 	// onCard: on the machine's graphics card in place of WARP, if it has one. withoutTypes: the game's inputs are typeless. listsInTurn: that many command
 	// lists, one after the other, 0: as few as it takes
-	Direct3D(bool listening, bool gpuBasedChecks, bool longerRoots = false, bool onCard = false, bool withoutTypes = false, uint32_t listsInTurn = 0u) :
-		listen(listening || gpuBasedChecks), gpuBased(gpuBasedChecks), longer(longerRoots), card(onCard), typeless(withoutTypes), many(listsInTurn) {}
+	// overlaysQueue: the queue is one that an overlay has around the device's
+	Direct3D(bool listening, bool gpuBasedChecks, bool longerRoots = false, bool onCard = false, bool withoutTypes = false, uint32_t listsInTurn = 0u, bool overlaysQueue = false) :
+		listen(listening || gpuBasedChecks), gpuBased(gpuBasedChecks), longer(longerRoots), card(onCard), typeless(withoutTypes), overlay(overlaysQueue), many(listsInTurn) {}
 
 	HMODULE Start(const char* dll, const std::function<bool(HMODULE)>& init) override
 	{
@@ -107,6 +109,7 @@ public:
 			messages->SetMessageCountLimit(~0ull);
 		D3D12_COMMAND_QUEUE_DESC q{ D3D12_COMMAND_LIST_TYPE_DIRECT };
 		Check(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)), "CreateCommandQueue");
+		if (overlay) queue.Attach(new OverlayQueue(Ptr<ID3D12CommandQueue>(std::move(queue)).Get()));
 		Check(device->CreateFence(0u, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "CreateFence");
 
 		const HMODULE mod = Load(dll);
@@ -211,6 +214,7 @@ public:
 	NGXResult Evaluate(NGXParameter& parameters) override
 	{
 		vtables.insert(*reinterpret_cast<void***>(list));
+		parameters.Set("DLSSG.CmdQueue", static_cast<void*>(queue.Get())); // as Streamline and OptiScaler do
 		return evaluate(list, feature, &parameters, nullptr);
 	}
 	size_t Vtables() const { return vtables.size(); } // of the command lists that the mod was given
@@ -346,7 +350,7 @@ private:
 	}
 
 	static constexpr uint32_t kStamps = 512u;
-	bool listen, gpuBased, longer, card, typeless;
+	bool listen, gpuBased, longer, card, typeless, overlay;
 	Ptr<ID3D12QueryHeap> stampHeap;
 	Ptr<ID3D12Resource> stampBack;
 	uint32_t stamps = 0u;

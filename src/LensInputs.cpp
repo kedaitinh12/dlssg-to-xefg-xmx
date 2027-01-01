@@ -4,6 +4,7 @@
 
 #include "Log.h"
 #include "MfgPort/Distort.h"
+#include "StackRoom.h"
 #include "Util.h"
 
 #include <Windows.h>
@@ -229,7 +230,7 @@ bool LensInputs::CreatePass(Pass& pass, bool integers)
 	if (SUCCEEDED(hr))
 		hr = device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&pass.heap));
 	if (SUCCEEDED(hr))
-		hr = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pass.pipeline));
+		hr = stack_room::ComputePipeline(device, &desc, IID_PPV_ARGS(&pass.pipeline));
 	pass.failed = FAILED(hr);
 	if (pass.failed)
 		Log::Warn("Lens distortion: the pass couldn't be created ({:#010x}), XeFG gets the depth and the motion vectors as they are", static_cast<uint32_t>(hr));
