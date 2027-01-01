@@ -19,7 +19,7 @@ keeps the interface where it is.
 - **HUD by the frame's alpha**: many Unreal games leave in the picture's alpha how much of each pixel the interface covers. The mod looks whether that is right before it uses it.
 - **Find the picture without HUD (experimental)**: looks for that picture in what the game draws: what was there before the interface went over it, or a picture that the
   game finished just before. Turn it on, restart the game and move around for some seconds. Once the menu says *[found: ...]*, it's used as if the game had given it. If it
-  says that none was found, nothing is changed. Copies one picture more for each of the game's frames.
+  says that none was found, nothing is changed. Copies one picture more for each of the game's frames. Not with OptiScaler's *FG Output = XeFG* yet.
 - **HUD panels that slide**: a menu panel that slides in is torn in generated frames otherwise. Costs time, so no button turns it on.
 - **UI / HUDless transition guard**: no frames for a moment when a menu opens. Only if the screen flashes then.
 

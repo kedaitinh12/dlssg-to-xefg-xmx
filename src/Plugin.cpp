@@ -2625,6 +2625,7 @@ namespace
 					   "by Cleaner UI, the other HUD protections and the networks. Until then, and where there's none, all is as without it.\n"
 					   "Best turned on before the game starts: what the game has made before that isn't seen. It copies one picture per real\n"
 					   "frame, up to four while it looks. For DirectX 12, Vulkan, and DirectX 11 games that OptiScaler shows with DirectX 12.\n"
+					   "Not with OptiScaler's FG Output = XeFG. In Vulkan only where the game draws its HUD in a pass of its own.\n"
 					   "Turn it off if the game or another mod misbehaves.");
 
 			bool hudByAlpha = Plugin::options.hudByAlpha;
