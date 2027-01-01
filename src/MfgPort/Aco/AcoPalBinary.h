@@ -392,14 +392,16 @@ inline const char* Put(std::span<const uint8_t> shell, std::span<const uint8_t> 
 		return why;
 	if (!places.Known() || Open(kernel, k) != nullptr)
 		return "kernel";
-	Value *const p = d.Pipeline(), *const s = d.Stage(), *const from = k.Stage(), *const kernels = k.Pipeline();
-	Value *const registers = p->Find(".compute_registers"), *const theirs = kernels->Find(".compute_registers"), *const map = s->Find(".user_data_reg_map");
+	// Set() moves what is beside it: what was found before has to be looked for again
+	Value *const p = d.Pipeline(), *s = d.Stage(), *const from = k.Stage(), *const kernels = k.Pipeline();
+	Value *registers = p->Find(".compute_registers"), *const theirs = kernels->Find(".compute_registers"), *const map = s->Find(".user_data_reg_map");
 	Value *const shared = s->Find(".lds_size"), *const needed = from->Find(".lds_size"), *const entry = s->Find(".entry_point_symbol");
 	if (!registers || registers->kind != Value::Kind::Map || !theirs || !map || map->kind != Value::Kind::Array || map->items.size() < 16u || !shared ||
 		shared->kind != Value::Kind::Number || !needed || !entry || entry->kind != Value::Kind::Text)
 		return "metadata_unknown";
 	if (shared->number < needed->number)
 		return "shared_memory";
+	const std::string called = entry->bytes;
 	// Older drivers had the registers by number, with the code's settings among them
 	if (Value* const numbered = p->Find(".registers"); numbered && numbered->kind == Value::Kind::Map)
 	{
@@ -419,6 +421,7 @@ inline const char* Put(std::span<const uint8_t> shell, std::span<const uint8_t> 
 		map->items[i] = Value::Of(i == 2u ? places.read : i == 5u ? places.written : i == 6u ? kSpillTable : kNone);
 	p->Set(".spill_threshold", Value::Of(places.push));
 	p->Set(".user_data_limit", Value::Of(places.Limit()));
+	s = d.Stage();
 	for (const char* const name : { ".sgpr_count", ".vgpr_count", ".float_mode", ".fp16_overflow", ".ieee_mode", ".wgp_mode", ".mem_ordered", ".forward_progress", ".user_sgprs",
 			 ".excp_en", ".scratch_en", ".scratch_memory_size", ".trap_present", ".wavefront_size", ".uses_uavs", ".writes_uavs" })
 		if (const Value* const v = from->Find(name))
@@ -426,6 +429,7 @@ inline const char* Put(std::span<const uint8_t> shell, std::span<const uint8_t> 
 	for (const char* const name : { ".vgpr_count_max", ".shared_vgpr_cnt", ".dynamic_vgpr_saved_count" }) // only where the driver knows them
 		if (const Value* const v = from->Find(name); v && s->Find(name))
 			s->Set(name, *v);
+	registers = p->Find(".compute_registers");
 	for (const char* const name : { ".tidig_comp_cnt", ".tgid_x_en", ".tgid_y_en", ".tgid_z_en", ".tg_size_en" })
 		if (const Value* const v = theirs->Find(name))
 			registers->Set(name, *v);
@@ -433,7 +437,7 @@ inline const char* Put(std::span<const uint8_t> shell, std::span<const uint8_t> 
 	std::vector<uint8_t> code(k.code.begin(), k.code.end());
 	if (!Prologue(code, places))
 		return "kernel_start";
-	made = Save(d.flags, code, d.notes, d.metadata, entry->bytes);
+	made = Save(d.flags, code, d.notes, d.metadata, called);
 	return nullptr;
 }
 
