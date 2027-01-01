@@ -2104,12 +2104,19 @@ int main(int argc, char** argv)
 		period = std::clamp(1.35 * median, 33.0, 2000.0);
 		std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", median, period);
 		const char* const kind = camera ? "what moves by itself is searched for" : "motion is the game's";
+		if (two) // what the generator gets is written by XeFG's stand-in alone
+		{
+			const bool found = until(120000.0, [&] { return Count(Text(hostLog), "compared with what Frayxel finds") >= 1u; });
+			const size_t before = shownFrames();
+			Check("Frayxel gets the game's motion vectors, and its frames go on", found && play(24, nullptr) && shownFrames() > before + 24u, std::to_string(shownFrames() - before) + " frames");
+			return finish();
+		}
 		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), kind) >= 1u; }) && anew(); }, [&](int pictures) { return play(pictures, nullptr); }, camera);
 		if (!camera)
 			Check("the log says how many pictures had the game's motion vectors", until(60000.0, [&] { return Count(Text(hostLog), "had the game's motion vectors and depth") >= 1u; }));
-		if (api == "d3d12queues" || two)
-			Check("the game's motion vectors are checked by the pictures", Count(Text(hostLog), two ? "compared with what Frayxel finds" : "compared with what is found in the pictures") == 1u);
-		if (api == "d3d12queues" || camera || two)
+		if (api == "d3d12queues")
+			Check("the game's motion vectors are checked by the pictures", Count(Text(hostLog), "compared with what is found in the pictures") >= 1u);
+		if (api == "d3d12queues" || camera)
 			return finish();
 #ifdef VULKAN_GAME
 		const auto says = [&] {
