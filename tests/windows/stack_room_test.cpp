@@ -23,12 +23,15 @@ void Check(bool ok, const char* what)
 	gFailed += !ok;
 }
 
-// So much of the stack, a page after the other as the compiler's own frames go
+// So much of the stack, a page after the other as the compiler's own frames go. What is done with the page after the call keeps the compiler from making a
+// loop of it
 __declspec(noinline) size_t Use(size_t kilobytes)
 {
 	volatile char page[4096];
-	page[0] = static_cast<char>(kilobytes);
-	return kilobytes <= 4u ? static_cast<size_t>(page[0] & 1) + 1u : Use(kilobytes - 4u) + static_cast<size_t>(page[0] & 0);
+	page[0] = 1;
+	const size_t below = kilobytes <= 4u ? 0u : Use(kilobytes - 4u);
+	page[4095] = page[0];
+	return below + static_cast<size_t>(page[4095]);
 }
 
 DWORD gWorkedOn = 0u;
@@ -78,7 +81,7 @@ Result Work(size_t kilobytes)
 	gWorkedOn = 0u;
 	const size_t made = stack_room::Do("the test's work", [&] { gWorkedOn = GetCurrentThreadId(); return Use(kilobytes); });
 	r.moved = gWorkedOn != GetCurrentThreadId();
-	if (made == 0u) Check(false, "what the work returns");
+	if (made != kilobytes / 4u) Check(false, "what the work returns");
 	return r;
 }
 } // namespace
