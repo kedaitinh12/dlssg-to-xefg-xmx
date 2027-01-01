@@ -368,6 +368,29 @@ std::string QueryAdapterDriverVersion(const LUID& luid) noexcept
     }
 }
 
+// Who compiles this process's pipelines, for the ones that are kept: the driver, and which Direct3D it is, the one of Windows or one that came with the game
+uint64_t PipelinesMadeBy(uint32_t vendorId, const LUID& luid) noexcept
+{
+    uint64_t hash = 0xcbf29ce484222325ull;
+    const auto mix = [&](uint64_t value) { hash = (hash ^ value) * 0x100000001b3ull; };
+    for (const char c : QueryAdapterDriverVersion(luid))
+        mix(static_cast<unsigned char>(c));
+    for (const wchar_t* name : { L"D3D12Core.dll", L"d3d12.dll", vendorId == 0x1414u ? L"d3d10warp.dll" : nullptr })
+    {
+        const auto* const base = name ? reinterpret_cast<const uint8_t*>(GetModuleHandleW(name)) : nullptr;
+        const auto* const dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (!base || dos->e_magic != IMAGE_DOS_SIGNATURE)
+        {
+            mix(0u);
+            continue;
+        }
+        const auto* const nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+        mix(uint64_t{ nt->FileHeader.TimeDateStamp } << 32u | nt->OptionalHeader.CheckSum);
+        mix(nt->OptionalHeader.SizeOfImage);
+    }
+    return hash;
+}
+
 void WriteCrashLatchFile(const xefg_cuda_policy::CrashLatchRecord& rec) noexcept
 {
     try
@@ -3481,7 +3504,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, std::span<const unsig
             return true;
         }
         if (idInfo.vendorId != 0x10DE) { MarkUnavailable("not_nvidia"); reason = gReason; return false; }
-        gBlobCache.LoadFromDisk(idInfo.vendorId, idInfo.deviceId);
+        gBlobCache.LoadFromDisk(idInfo.vendorId, idInfo.deviceId, PipelinesMadeBy(idInfo.vendorId, luid));
         std::string name;
         if (!Capability(luid, gMajor, gMinor, name)) { MarkUnavailable("compute_capability_unknown"); reason = gReason; return false; }
         // Other architectures, and Turing without tensor cores, keep the DXIL port.
@@ -3776,7 +3799,7 @@ bool InstallBlobCacheOnly(ID3D12Device* device, HMODULE providerModule) noexcept
         if (!ProviderRange(providerModule, gProviderBegin, gProviderEnd))
             return false;
         const auto idInfo = adapter_identity::Probe(native->GetAdapterLuid());
-        gBlobCache.LoadFromDisk(idInfo.vendorId, idInfo.deviceId);
+        gBlobCache.LoadFromDisk(idInfo.vendorId, idInfo.deviceId, PipelinesMadeBy(idInfo.vendorId, native->GetAdapterLuid()));
         if (!PatchDeviceBlobCacheOnly(native.Get()))
             return false;
         sBlobCacheOnlyInstalled = true;

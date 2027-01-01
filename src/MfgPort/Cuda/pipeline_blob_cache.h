@@ -72,7 +72,9 @@ namespace xefg_cuda
 			dirty_ = false;
 		}
 
-		void LoadFromDisk(uint32_t vendorId, uint32_t deviceId) noexcept
+		// madeBy: whatever a compiled pipeline is only good for besides the card, as the driver and the Direct3D runtime. Games bring runtimes of their own, and
+		// each keeps its pipelines beside the others'
+		void LoadFromDisk(uint32_t vendorId, uint32_t deviceId, uint64_t madeBy) noexcept
 		{
 			try
 			{
@@ -96,6 +98,7 @@ namespace xefg_cuda
 				const std::filesystem::path path = cacheDir / fname;
 
 				std::lock_guard lock(mutex_);
+				madeBy_ = madeBy;
 				if (diskLoaded_ && cachePath_ == path)
 					return;
 				cachePath_ = path;
@@ -131,6 +134,7 @@ namespace xefg_cuda
 					std::memcpy(k.csDigest.data(), eh.csDigest, sizeof(eh.csDigest));
 					k.nodeMask = eh.nodeMask;
 					k.flags = static_cast<D3D12_PIPELINE_STATE_FLAGS>(eh.flags);
+					k.madeBy = eh.madeBy;
 					if (!Find(k))
 						entries_.push_back({ k, std::move(blob), 0ull });
 				}
@@ -190,6 +194,7 @@ namespace xefg_cuda
 					std::memcpy(eh.csDigest, e->key.csDigest.data(), sizeof(eh.csDigest));
 					eh.nodeMask = e->key.nodeMask;
 					eh.flags = static_cast<uint32_t>(e->key.flags);
+					eh.madeBy = e->key.madeBy;
 					eh.blobSize = static_cast<uint32_t>(e->blob->size());
 					put(&eh, sizeof(eh));
 					put(e->blob->data(), e->blob->size());
@@ -218,6 +223,7 @@ namespace xefg_cuda
 			{
 				std::lock_guard lock(mutex_);
 				generation = generation_;
+				key.madeBy = madeBy_;
 				Entry* entry = Find(key);
 				if (entry)
 					entry->used = true;
@@ -268,11 +274,11 @@ namespace xefg_cuda
 		}
 
 	private:
-		static constexpr size_t kMaxEntries = 256;
+		static constexpr size_t kMaxEntries = 512;
 		static constexpr size_t kMaxBlobBytes = 4u << 20;
 		static constexpr size_t kMaxDiskBytes = 32u << 20;
 		static constexpr uint32_t kDiskMagic = 0x4F535058u; // 'XPSO'
-		static constexpr uint32_t kDiskVersion = 1u;
+		static constexpr uint32_t kDiskVersion = 2u;
 
 		struct DiskHeader
 		{
@@ -291,6 +297,7 @@ namespace xefg_cuda
 			uint32_t nodeMask{};
 			uint32_t flags{};
 			uint32_t blobSize{};
+			uint64_t madeBy{};
 		};
 
 		using BlobPtr = std::shared_ptr<std::vector<uint8_t>>;
@@ -301,6 +308,7 @@ namespace xefg_cuda
 			sha256_util::Digest csDigest{};
 			UINT nodeMask{};
 			D3D12_PIPELINE_STATE_FLAGS flags{};
+			uint64_t madeBy{};
 			bool operator==(const Key&) const = default;
 		};
 
@@ -361,6 +369,7 @@ namespace xefg_cuda
 		std::filesystem::path cachePath_;
 		uint32_t vendorId_ = 0;
 		uint32_t deviceId_ = 0;
+		uint64_t madeBy_ = 0;
 		bool diskLoaded_ = false;
 		bool dirty_ = false;
 		std::atomic<uint64_t> hits_{ 0 };
