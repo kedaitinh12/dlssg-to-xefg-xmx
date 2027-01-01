@@ -72,6 +72,37 @@ inline double LimitMs(HWND window, double frames) // as HostSettings.h's Minimum
 	return 1000.0 * frames / (hz - hz * hz / 3600.0);
 }
 
+// A game that needs so long for a picture as leaves it half of the display's time until the limit: what it waits for its swap chain is shorter than that at one
+// time and longer at another. How far apart its pictures are then, and how unevenly they come. Only said: the display and the processor are the machine's
+template <class Show>
+void Measure(const char* name, Waiter& waiter, double limit, Show&& show)
+{
+	const double needs = limit - limit / 4.0; // the limit is two of the display's pictures
+	constexpr int kPictures = 300, kFrom = 60;
+	double last = 0.0, sum = 0.0, squares = 0.0;
+	int late = 0;
+	for (int i = 0; i < kPictures; ++i)
+	{
+		MSG m{};
+		while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
+			DispatchMessageW(&m);
+		waiter.Before();
+		WaitTill(Now() + needs);
+		show();
+		const double now = Now(), apart = now - last;
+		last = now;
+		if (i <= kFrom)
+			continue;
+		sum += apart;
+		squares += apart * apart;
+		late += apart > limit * 1.05;
+	}
+	const double n = kPictures - kFrom - 1, mean = sum / n;
+	std::printf("%s: a game that needs %.1f ms shows a picture every %.2f ms, off by %.2f ms, %d of %.0f late. The limit is %.2f ms\n", name, needs, mean,
+		std::sqrt((std::max)(squares / n - mean * mean, 0.0)), late, n, limit);
+	std::fflush(stdout);
+}
+
 constexpr char kGiven[] = "it may have one more on its way, 2 instead of 1", kBack[] = "it has its own number of pictures on their way again, 1", kTaken[] = "what was given to the game is taken back",
 	kAsked[] = "the game wants up to 3 pictures on their way by itself now";
 

@@ -1826,7 +1826,7 @@ int main(int argc, char** argv)
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TWO_CARDS", nullptr);
 	const double seconds = argc > 2 ? std::atof(argv[2]) : 6.0;
 	if (api == "d3d11" && sizeof(void*) == 8u && !cards)
-		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds) + Another(L"d3d11slow", seconds) + Another(L"d3d11overlaid", seconds) + Another(L"outside", seconds) + Another(L"d3d11waits", seconds);
+		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds) + Another(L"d3d11slow", seconds) + Another(L"d3d11overlaid", seconds) + Another(L"outside", seconds) + Another(L"d3d11waits", seconds) + Another(L"d3d11waitsoff", seconds);
 	if (api == "d3d11scene" && sizeof(void*) == 8u && !cards)
 		gFailed += Another(L"d3d11scene_cards", seconds) + Another(L"d3d11taa", seconds) + Another(L"unity11", seconds, L"UnityUpscalerBridge-test.exe");
 	if (api == "d3d12scene" && sizeof(void*) == 8u && !cards)
@@ -1859,7 +1859,7 @@ int main(int argc, char** argv)
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", never ? L"2" : fails ? L"3" : L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
 	// A game that waits for its swap chain (waits_checks.h): held to the display's rate in Direct3D 11, by LowLatency in the others
-	const bool vulkanWaits = api == "vulkanwaits", queues = api == "d3d11waits" || api == "d3d12waits", kept = api == "d3d12waits" || vulkanWaits;
+	const bool vulkanWaits = api == "vulkanwaits", waitsOff = api == "d3d11waitsoff", queues = api == "d3d11waits" || waitsOff || api == "d3d12waits", kept = api == "d3d12waits" || vulkanWaits;
 	gChainFlags = queues ? static_cast<UINT>(DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) : 0u;
 	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk" || vulkanWaits, scene = (vulkan && !vulkanWaits) || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera" || two, latches = api == "d3d11looklate", looking = api == "d3d11look" || latches, twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow", laid = api == "d3d11overlaid",
 		overlaid = api == "d3d9interface" || api == "d3d9exinterface" || api == "d3d10interface" || api == "openglinterface", waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
@@ -1893,7 +1893,8 @@ int main(int argc, char** argv)
 	DeleteFileW(told.c_str());
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_JITTER", taa ? told.c_str() : nullptr);
 	set(L"LowLatency", waits || kept ? L"1" : L"0");
-	set(L"LimitToDisplay", api == "d3d11waits" ? L"1" : L"0");
+	set(L"LimitToDisplay", api == "d3d11waits" || waitsOff ? L"1" : L"0");
+	set(L"OneMorePicture", waitsOff ? L"0" : L"1");
 	set(L"LatencyKey", std::to_wstring(looking ? kLatencyKey : 0));
 	set(L"TestKey", std::to_wstring(looking ? kTestKey : 0));
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST_TIME", L"0.2");
@@ -2027,7 +2028,7 @@ int main(int argc, char** argv)
 		twelve = g.get();
 		game = std::move(g);
 	}
-	else if (api == "d3d11" || api == "d3d11waits" || twice || steady || slowly || outside || laid)
+	else if (api == "d3d11" || api == "d3d11waits" || waitsOff || twice || steady || slowly || outside || laid)
 		game = std::make_unique<Game11>();
 	else if (api == "d3d11scene")
 		game = std::make_unique<SceneGame11>();
@@ -2273,7 +2274,8 @@ int main(int argc, char** argv)
 	}
 	if (queues)
 	{
-		if (api == "d3d11waits")
+		const auto show = [&] { return game->Frame(x); };
+		if (api != "d3d12waits")
 		{
 			// As long as the limit, with some too early and some too late
 			const double limit = waits_checks::LimitMs(window, 2.0);
@@ -2284,8 +2286,19 @@ int main(int argc, char** argv)
 			}
 			period = 1.03 * limit;
 			std::printf("the limit is %.1f ms here\n", limit);
+			const auto given = [&] { return Count(Text(log), waits_checks::kGiven); };
+			if (waitsOff)
+			{
+				const bool goesOn = play(120, nullptr);
+				waits_checks::Measure("without one more", waiter, limit, show);
+				const int free = waiter.Free(show);
+				Check("switched off, the game keeps its own number", goesOn && given() == 0u && free == 1 && waiter.Most() == 1u, std::to_string(free) + " are free");
+				return finish();
+			}
+			if (until(30000.0, [&] { return given() >= 1u; }))
+				waits_checks::Measure("with one more", waiter, limit, show);
 		}
-		waits_checks::Run(window, waiter, [&] { return Text(log); }, until, [&](int pictures) { return play(pictures, nullptr); }, [&] { return game->Frame(x); });
+		waits_checks::Run(window, waiter, [&] { return Text(log); }, until, [&](int pictures) { return play(pictures, nullptr); }, show);
 		return finish();
 	}
 #ifdef VULKAN_GAME
