@@ -4391,7 +4391,8 @@ namespace
 		if (!lens)
 			RecordSampledCopy(d, command, d.pipelines[0], depth.imageView, slot.depthView, f.depthWidth, f.depthHeight,
 				depth.width, depth.height);
-		const auto edgeMode = static_cast<uint32_t>(std::clamp(Plugin::options.mvEdgeFixMode.load(std::memory_order_relaxed), 0, 2));
+		const auto edgeMode = static_cast<uint32_t>(MvEdgeFixPolicy::Chosen(Plugin::options.mvEdgeFixMode.load(std::memory_order_relaxed),
+			Plugin::options.cleanTrails.load(std::memory_order_relaxed)));
 		const VkImageView edges = EdgeMotion(d, f, edgeMode);
 		if (lens)
 			RecordLensInputs(d, f, command, parameters, *field, depth, motion, slot.depthView, edges ? edges : slot.motionView);

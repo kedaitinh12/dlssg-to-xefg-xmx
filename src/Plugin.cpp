@@ -2887,7 +2887,7 @@ namespace
 					   "takes it from that one, by the game's depth and motion vectors, instead of a blend of both.\n"
 					   "Each place is held against the two real frames first: where the game's motion vectors don't fit them, it\n"
 					   "stays as it was. No frame is left out for it.\n"
-					   "Where a game's motion vectors are wrong at the rim of what moves, 'MV edge fix' 1 mends them for it.\n"
+					   "Where a game's motion vectors are wrong at the rim of what moves, 'MV edge fix' below mends them for it.\n"
 					   "If the HUD gets torn near a moving object, turn it off: a see-through HUD can't be told from the scene in a\n"
 					   "game that gives no picture without it. New, not tried in a game yet.");
 			bool ghostBuster = Plugin::options.ghostBuster;
@@ -2902,12 +2902,12 @@ namespace
 						   "Off again at the game's next start. A screenshot with the colors helps when you report a game.");
 			}
 			// What it mends by is the game's motion vectors. This mends those, before XeFG reads them
-			if (int32_t mvEdgeFix = std::clamp(Plugin::options.mvEdgeFixMode.load(), 0, 2); cleanTrails || mvEdgeFix != 0)
+			if (int32_t mvEdgeFix = std::clamp(Plugin::options.mvEdgeFixMode.load(), 0, MvEdgeFixPolicy::kNever); cleanTrails || mvEdgeFix != 0)
 			{
-				static const char* const MvEdgeFixNames[] = { "Off", "1 (Edge-only)", "2 (Dilate 3x3 + Edge)" };
+				const char* const MvEdgeFixNames[] = { cleanTrails ? "1, with GhostBuster" : "Off", "1 (Edge-only)", "2 (Dilate 3x3 + Edge)", "Never" };
 				{
 					ScopedDisable dis(!isD3D12 && !isVulkan);
-					if (api->Combo("MV edge fix", &mvEdgeFix, MvEdgeFixNames, 3, nullptr))
+					if (api->Combo("MV edge fix", &mvEdgeFix, MvEdgeFixNames, 4, nullptr))
 					{
 						Plugin::options.mvEdgeFixMode = mvEdgeFix;
 						api->SetInt(self, "MvEdgeFixMode", mvEdgeFix);
@@ -2916,8 +2916,9 @@ namespace
 				}
 				HelpFor("MvEdgeFixMode", "Repairs missing or background-bleeding motion vectors at foreground silhouettes\n"
 						   "(e.g. car trails or ghosting behind fast-moving objects over scrolling roads/backgrounds).\n"
-						   "Leave on 'Off' unless you see ghosting trails behind moving objects:\n"
-						   "  - 1 (Edge-only): cleans silhouette edge pixels only (recommended to try first).\n"
+						   "GhostBuster brings the first one with it, as it goes by these vectors. In this mod's own test what was\n"
+						   "left beside a car halved again with both. Where a game's vectors are right it changes nothing.\n"
+						   "  - 1 (Edge-only): cleans silhouette edge pixels only.\n"
 						   "  - 2 (Dilate 3x3 + Edge): dilates foreground MVs across a 3x3 neighborhood first;\n"
 						   "    try if mode 1 still leaves faint trails, though it can over-dilate thin details.\n"
 						   "XEFG_MV_EDGE_FIX overrides this at startup.");
@@ -4643,7 +4644,7 @@ void Plugin::ApplyEnvOverrides() noexcept
 		if (mefLen > 0 && mefLen < std::size(mefEnv))
 		{
 			const int32_t mode = static_cast<int32_t>(MvEdgeFixPolicy::ParseModeWide(std::wstring_view(mefEnv, mefLen)));
-			Plugin::options.mvEdgeFixMode.store(mode, std::memory_order_relaxed);
+			Plugin::options.mvEdgeFixMode.store(mode == 0 ? MvEdgeFixPolicy::kNever : mode, std::memory_order_relaxed);
 			const char* label = (mode == 2) ? "dilate_edge" : (mode == 1 ? "edge" : "off");
 			appendField("mv_edge_fix", label);
 		}
@@ -4948,7 +4949,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.xmxUploads = std::clamp(getIntSetting("XmxUploads", 2), 0, 3);
 	Plugin::options.xmxPasses = getBoolSetting("XmxPasses", true);
 	Plugin::options.hostXmxPasses = getBoolSetting("HostXmxPasses", false);
-	Plugin::options.mvEdgeFixMode = std::clamp(getIntSetting("MvEdgeFixMode", 0), 0, 2);
+	Plugin::options.mvEdgeFixMode = std::clamp(getIntSetting("MvEdgeFixMode", 0), 0, MvEdgeFixPolicy::kNever);
 	Plugin::options.uiAlphaMode = std::clamp(getIntSetting("UiAlphaMode", 0), 0, 2);
 	{
 		const int32_t rawHudTierMode = getIntSetting("HudTierMode", 0);

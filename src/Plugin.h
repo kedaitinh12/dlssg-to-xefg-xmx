@@ -130,7 +130,7 @@ namespace Plugin
 		// The same for the frames of XeFG's own swap chain, OptiScaler's FG Output = XeFG. Off: upstream doesn't have them there
 		std::atomic_bool hostXmxPasses = false;
 		// Opt-in MV edge pre-pass (v17r77): 0 = Off, 1 = Edge-only, 2 = Dilate 3x3 + Edge (D3D12)
-		std::atomic<int32_t> mvEdgeFixMode = 0;
+		std::atomic<int32_t> mvEdgeFixMode = 0; // MvEdgeFixPolicy::Chosen. 0: 1 with GhostBuster, and off without it
 		// UI alpha mode for Vulkan separate UI texture: 0 = Auto, 1 = Straight, 2 = Premultiplied (RTX-Encore xefgUiAlpha)
 		std::atomic<int32_t> uiAlphaMode = 0;
 		// Adaptive HUD Protection mode: 0 = Auto, 1 = Tier 1 Native, 2 = Tier 2 Diff, 3 = Tier 3 Hybrid, 4 = Tier 4 Cleaner UI (Experimental), 5 = Off

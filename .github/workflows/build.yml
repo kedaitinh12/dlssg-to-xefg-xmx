@@ -2750,9 +2750,9 @@ jobs:
           if ($env:PART -eq "10") {
             $rim = "-disc", "0,0", "-pan", "40,0", "-before", "20", "-rim", "5"
             Run "Vectors wrong at the rim" $rim
-            Run "The same, MV edge fix 1" ($rim + ("-set", "MvEdgeFixMode=1")) $edged
-            Run "The same, GhostBuster" ($rim + $buster)
-            Run "The same, GhostBuster, MV edge fix 1" ($rim + $buster + ("-set", "MvEdgeFixMode=1")) $edged
+            # Beside the disc, the fifth number, this is at 17.8 with MV edge fix 1 alone, 15.7 with GhostBuster alone and 7.6 with both (run 53120883909)
+            Run "The same, GhostBuster without MV edge fix" ($rim + $buster + ("-set", "MvEdgeFixMode=3", "-better", "7.0,27.0,1.1,1023,17.5,1023,4.1"))
+            Run "The same, GhostBuster" ($rim + $buster + ("-better", "5.8,27.0,1.1,1023,8.5,1023,3.8")) $edged
             # Panels that slide by themselves, found: as on Direct3D 12
             $panels = "-set", "HudPanels=1", "-parts"
             Run "Panels slide by 8,4, found" ($panels + ("-set", "HudTierMode=5", "-before", "30", "-slide", "8,4", "-status", "panels slid in", "-better", "4.0,22.0,30.0"))

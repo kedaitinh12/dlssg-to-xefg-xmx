@@ -2997,8 +2997,7 @@ static bool EnsureHalfTexture(ID3D12Device* dev, ComPtr<ID3D12Resource>& target,
 
 static MvEdgeFixPolicy::Mode ReadMvEdgeFixMode() noexcept
 {
-	return static_cast<MvEdgeFixPolicy::Mode>(
-		std::clamp(Plugin::options.mvEdgeFixMode.load(std::memory_order_relaxed), 0, 2));
+	return MvEdgeFixPolicy::Chosen(Plugin::options.mvEdgeFixMode.load(std::memory_order_relaxed), Plugin::options.cleanTrails.load(std::memory_order_relaxed));
 }
 
 // Whether HalfInputs.hlsl can read them: plain 2D textures of formats with a view
