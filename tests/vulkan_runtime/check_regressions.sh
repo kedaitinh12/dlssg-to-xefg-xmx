@@ -1738,6 +1738,11 @@ for layer, row in enumerate(rows):
     spec = specs.get(f"D12NetUNet{layer}")
     want = [spec[k] for k in ("OC", "PX", "LANES", "WAVES", "OSPLIT", "BSPLIT", "TW")] + [flag[spec["PATCH"]], flag[spec["UP"]]] if spec else []
     assert numbers(row) == want, f"Dp4aFastKernels.h: U-Net layer {layer} isn't what its kernel is compiled as"
+# Those with loops run with the numbers of the three above, so nothing but the loops may be different in them
+loop_specs = bdw_net.D3D12_LOOP_SHADERS
+assert re.findall(r'"(D12NetLoops\w+)"', fast_h) == [s["name"] for s in loop_specs] == ["D12NetLoops" + n for n in ("CoarseDown", "RefineDown", "RefineConv")], "Dp4aFastKernels.h: kLoopItems"
+for spec in loop_specs:
+    assert dict(d.split("=") for d in spec["defines"]) == specs[spec["name"].replace("Loops", "")] | {"UNROLL": "1", "LOOPS": "1"}, f"{spec['name']}: other than its loops"
 np_f = (root / "src/MfgPort/Dp4aNetworkPort.cpp").read_text(encoding="utf-8")
 assert "const bool isFastDelta = job.blob.fast || " in np_f and "gFast.failed.store(true" in np_f, "a faster kernel that can't be made must not turn its part off"
 for part in ("RecordCoarse", "RecordRefine", "RecordUNet"):

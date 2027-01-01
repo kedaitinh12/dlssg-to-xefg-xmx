@@ -400,7 +400,7 @@ jobs:
           $deltaSrc = "third_party\delta_fg"
           $deltaDst = Join-Path $target "delta_fg"
           if ((Test-Path (Join-Path $deltaSrc "DeltaWarp7423.spv")) -and (Test-Path (Join-Path $deltaSrc "manifest.json"))) {
-            python tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil --require-d3d12-column-sharp --require-d3d12-tier4 --require-d3d12-wave32 --require-d3d12-networks
+            python tools/BuildDeltaWarp.py --check --require-d3d12-optical --require-warp-variants-dxil --require-d3d12-column-sharp --require-d3d12-tier4 --require-d3d12-wave32 --require-d3d12-networks --require-d3d12-loops
             if ($LASTEXITCODE -ne 0) { throw "The Delta-FG shaders of the package don't match their manifest" }
             New-Item -ItemType Directory -Path $deltaDst -Force | Out-Null
             foreach ($wSpv in @(
@@ -590,7 +590,10 @@ jobs:
               "D12NetUNet0.dxil",
               "D12NetUNet7.dxil",
               "D12NetUNet9.dxil",
-              "D12NetUNet11.dxil"
+              "D12NetUNet11.dxil",
+              "D12NetLoopsCoarseDown.dxil",
+              "D12NetLoopsRefineDown.dxil",
+              "D12NetLoopsRefineConv.dxil"
             )) {
               $d12T4Path = Join-Path $deltaSrc $d12T4
               if (Test-Path $d12T4Path) {
@@ -1549,6 +1552,45 @@ jobs:
 
           if ($other.Count) { throw "The package has other files than the ones tested here: $($other -join ', ')" }
 
+      # The motion networks' three with their loops left as loops (LOOPS in PortConvDot.hlsl), by the same test: they are in the place of the faster ones, and the
+      # rest of these is what it was
+      - name: Verify DX12 network kernels with loops (DXC 1.10.2611 + WARP)
+        if: ${{ !cancelled() && steps.dxc110.outputs.exe != '' }}
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $port = "src\MfgPort\Dp4aShaders\src"
+          $flags = @("-T", "cs_6_6", "-E", "main", "-O3", "-HV", "2021", "-enable-16bit-types", "-Qstrip_debug", "-Qstrip_reflect", "-DUNROLL=1", "-DLOOPS=1")
+          $kernels = @(
+            @{ Name = "CoarseDown"; Waves = 6; Defines = @("-DCIN=112", "-DCOUT=224", "-DSTRIDE=2", "-DOC=32", "-DPX=1", "-DKSPLIT=3", "-DBSPLIT=1") },
+            @{ Name = "RefineDown"; Waves = 1; Defines = @("-DCIN=32", "-DCOUT=64", "-DSTRIDE=2", "-DOC=32", "-DPX=1", "-DKSPLIT=1", "-DBSPLIT=1") },
+            @{ Name = "RefineConv"; Waves = 8; Defines = @("-DCIN=64", "-DCOUT=64", "-DSTRIDE=1", "-DOC=16", "-DPX=1", "-DKSPLIT=1", "-DBSPLIT=4") }
+          )
+          Copy-Item obj\dx12_networks_test obj\dx12_loops_test -Recurse -Force
+          New-Item -ItemType Directory -Path obj\dx12_loops_named -Force | Out-Null
+          $other = @()
+          foreach ($lanes in 32, 8, 4) {
+            foreach ($k in $kernels) {
+              $out = "obj\dx12_loops_test\$lanes\fast\D12Net$($k.Name).dxil"
+              $before = (Get-FileHash $out).Hash
+              & $env:DXC110 @flags @($k.Defines) "-DLANES=$lanes" "-DWAVES=$($k.Waves * 32 / $lanes)" -Fo $out "$port\PortConvDot.hlsl"
+              if ($LASTEXITCODE -ne 0) { throw "DXC failed compiling $($k.Name) with loops in waves of $lanes" }
+              if ((Get-FileHash $out).Hash -eq $before) { throw "$($k.Name) with loops is the one without them" }
+              if ($lanes -ne 32) { continue }
+              Copy-Item $out "obj\dx12_loops_named\D12NetLoops$($k.Name).dxil"
+              Write-Host "tested D12NetLoops$($k.Name).dxil: $((Get-Item $out).Length) B"
+              $packaged = "bin\Release\xefg_mfg_programs\delta_fg\D12NetLoops$($k.Name).dxil"
+              if (-not (Test-Path $packaged) -or (Get-FileHash $packaged).Hash -ne (Get-FileHash $out).Hash) { $other += $k.Name }
+            }
+          }
+          python tools/BuildDeltaWarp.py --check-d3d12-loops-dir obj/dx12_loops_named
+          if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py --check-d3d12-loops-dir failed" }
+          & obj\w1d_test\D3D12ComposeCompare.exe --warp --networks-dir obj\dx12_loops_test
+          if ($LASTEXITCODE -ne 0) { throw "D3D12ComposeCompare network checks failed with loops" }
+          if ($other.Count) { throw "The package has other files than the ones tested here: $($other -join ', ')" }
+
       # Both sets of RDNA 4's kernels for model 16's U-Net against its layers as plain sums, byte for byte, with each size class's kernels.
       # WARP has neither AMD's matrix intrinsics nor waves of 32, so groupshared memory stands in for them: this checks what the
       # kernels add up and where they write it, not how AMD's driver compiles them
@@ -2200,7 +2242,16 @@ jobs:
           $env:XEFG_FAST_NETWORKS_TEST = "1"
           $performance = "-set", "HudTierMode=5", "-set", "NetworkPath=5", "-set", "FastNetworksD3D12=0"
           $says = "The coarse motion network (DX12): For every"
-          Run "DP4A Performance, 2x" ($performance + "-parts")
+          Run "DP4A Performance, 2x" ($performance + ("-parts", "-save", "e2e\performance.bin"))
+          # An RX 6000 as they are, where the motion networks' kernels with loops are the quickest of all four
+          $env:XEFG_FAST_NETWORKS_TEST = "8"
+          Run "The kernels with loops" ("-set", "HudTierMode=5", "-set", "NetworkPath=5", "-set", "FastNetworksD3D12=1", "-settle", "500",
+            "-status", "Faster networks (DX12, RDNA 2) | on, same image, less time on this card", "-against", "e2e\performance.bin", "-atmost", "0", "0")
+          Get-Content e2e\*.log | Where-Object { $_ -match "dp4a_fast_networks" } | Select-Object -Last 24
+          foreach ($part in "coarse", "refine") {
+            if (-not (Select-String -Quiet "`"part`":`"$part`",`"state`":`"timed`",`"runs`":`"faster`",`"kernels`":`"loops`"" (Get-ChildItem e2e\*.log))) { $failed += "the kernels with loops don't run the $part network" }
+          }
+          $env:XEFG_FAST_NETWORKS_TEST = "1"
           Run "The coarse network for every 2nd picture" ($performance + ("-set", "CoarseReuse=1", "-status", "$says 2nd | on: left out in ", "-parts"))
           Run "For every 6th" ($performance + ("-set", "CoarseReuse=5", "-status", "$says 6th | on: left out in ", "-parts"))
           Run "For every 2nd, next to the U-Net's inner layers" ($performance + ("-set", "CoarseReuse=1", "-set", "DeepReuse=1", "-status", "$says 2nd | on: left out in ", "-status", "The U-Net's inner layers (DX12): For every 2nd | on: left out in ", "-parts"))

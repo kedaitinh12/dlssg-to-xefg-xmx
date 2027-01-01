@@ -278,9 +278,9 @@ struct Untouched
 };
 
 // The sets of kernels that a part can run, by their numbers in KernelContest. Vulkan has one faster set, which is 1 whatever it is
-constexpr uint32_t kUsual = 0u, kDeltaFg = 1u, kWave64 = 2u, kSets = 3u;
+constexpr uint32_t kUsual = 0u, kDeltaFg = 1u, kWave64 = 2u, kLoops = 3u, kSets = 4u; // kLoops: Delta-FG's for the motion networks with loops (kLoopItems)
 static_assert(kSets <= xefg_dp4a_perf::KernelContest::kMost);
-constexpr const char* kSetNames[kSets] = { "usual", "delta_fg", "wave64" }; // for the log
+constexpr const char* kSetNames[kSets] = { "usual", "delta_fg", "wave64", "loops" }; // for the log
 constexpr uint8_t SetBit(uint32_t set) noexcept { return static_cast<uint8_t>(1u << set); }
 
 struct Recording
@@ -391,8 +391,8 @@ struct FirstRuns
 	enum class State : uint8_t { New, Allowed, LeftOut, Running, Over } state = State::New;
 	uint32_t recorded = 0u;
 };
-constexpr const char* kRuns[kParts][kSets] = { { "run_coarse", "run_coarse_faster", "run_coarse_wave64" }, { "run_refine", "run_refine_faster", "run_refine_wave64" },
-	{ "run_unet", "run_unet_faster", "run_unet_wave64" } };
+constexpr const char* kRuns[kParts][kSets] = { { "run_coarse", "run_coarse_faster", "run_coarse_wave64", "run_coarse_loops" },
+	{ "run_refine", "run_refine_faster", "run_refine_wave64", "run_refine_loops" }, { "run_unet", "run_unet_faster", "run_unet_wave64", "run_unet_loops" } };
 
 // Vulkan's faster kernels without those that the driver crashed in. The usual one is in the place of each
 struct AllowedTables
@@ -531,6 +531,9 @@ struct FastNetworks
 	bool read = false, valid = false;
 	std::vector<uint8_t> files[xefg_dp4a_fast::kItemCount];
 	xefg_dp4a_fast::Kernels kernels;
+	std::vector<uint8_t> loopFiles[xefg_dp4a_fast::kLoopItemCount];
+	xefg_dp4a_fast::Kernels loops = xefg_dp4a_fast::WithoutUNet();
+	bool hasLoops = false;
 };
 FastNetworks& gFast = *new FastNetworks;
 
@@ -1178,7 +1181,7 @@ std::vector<Blob> FastOf(const xefg_dp4a_fast::Kernels& fast, uint32_t set, uint
 // What sums up the output of a part's layers on DX12, for the trial of its faster kernels. Without these none of them runs, so they count as such
 std::vector<Blob> SumsOf(uint32_t part)
 {
-	constexpr uint8_t kAll = SetBit(kDeltaFg) | SetBit(kWave64);
+	constexpr uint8_t kAll = SetBit(kDeltaFg) | SetBit(kWave64) | SetBit(kLoops);
 	std::vector<Blob> sums{ { PortTensorSums, sizeof(PortTensorSums), nullptr, kAll } };
 	if (part == xefg_dp4a_perf::kDotPortPartUNet)
 		sums.push_back({ PortTextureSums, sizeof(PortTextureSums), nullptr, kAll });
@@ -1195,7 +1198,8 @@ void SetReady(uint32_t set, uint32_t part)
 		return;
 	sLogged |= SetBit(set);
 	const bool wide = set == kWave64;
-	EmitLog("dp4a_fast_networks", "\"api\":\"d3d12\",\"state\":\"on\",\"kernels\":" + std::to_string(wide ? 4u + kUNetLayers : xefg_dp4a_fast::kItemCount) + (wide ? ",\"wave\":64" : ""));
+	EmitLog("dp4a_fast_networks", "\"api\":\"d3d12\",\"state\":\"on\",\"kernels\":" + std::to_string(wide ? 4u + kUNetLayers : set == kLoops ? xefg_dp4a_fast::kLoopItemCount : xefg_dp4a_fast::kItemCount) +
+		(wide ? ",\"wave\":64" : set == kLoops ? ",\"with\":\"loops\"" : ""));
 }
 
 // Whether a part runs its faster kernels in this recording: all of them are compiled. The ones that aren't go to the worker, behind
@@ -1916,7 +1920,7 @@ uint64_t SpeedKey(const Recording& r, uint32_t part) noexcept
 }
 
 // The pixels or channels side by side in a set's groups on DX12
-uint32_t LanesOf(uint32_t set, uint32_t usual) noexcept { return set == kUsual ? usual : set == kDeltaFg ? 32u : 64u; }
+uint32_t LanesOf(uint32_t set, uint32_t usual) noexcept { return set == kUsual ? usual : set == kWave64 ? 64u : 32u; }
 
 // What became of a part's faster kernels, each set of them once
 void SaySpeed(const Recording& r, uint32_t part, Speed& speed)
@@ -3540,6 +3544,15 @@ const xefg_dp4a_fast::Kernels* ReadFastKernels() noexcept
 				gFast.kernels.unet[xefg_dp4a_fast::kItems[i].unetLayer] = {}; // upstream's runs this layer
 		}
 		gFast.valid = ok;
+		// These by themselves: a package without them is as good as before
+		for (uint32_t i = 0u; ok && i < xefg_dp4a_fast::kLoopItemCount; ++i)
+		{
+			const std::string name = xefg_dp4a_fast::kLoopItems[i];
+			ok = xefg_dp4a_perf::KernelAllowed(name) && delta_fg_payload::ReadVerifiedDxil(manifest, gFast.dir, name, name + ".dxil", gFast.loopFiles[i]);
+			if (ok)
+				xefg_dp4a_fast::SetBlob(gFast.loops, i, gFast.loopFiles[i].data(), gFast.loopFiles[i].size());
+		}
+		gFast.hasLoops = ok;
 	}
 	catch (...)
 	{
@@ -3550,12 +3563,12 @@ const xefg_dp4a_fast::Kernels* ReadFastKernels() noexcept
 
 // XEFG_FAST_NETWORKS_TEST, only on Windows' software renderer: it takes the kernels for RDNA 2, as a device that is the CPU does on Vulkan. With 1 to 3 those
 // are Delta-FG's alone, with 4 it takes those for RDNA 3. From 5 on it's an RX 6000 as they are, which has waves of 64, too: these are the quickest, Delta-FG's
-// are, or with 7 the ones in waves of 64 write something else
+// are, or with 7 the ones in waves of 64 write something else. With 8 the ones with loops are the quickest
 uint32_t KernelTest(ID3D12Device* device) noexcept
 {
 	static const uint32_t sAsked = []() noexcept {
 		wchar_t buf[8]{};
-		return GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS_TEST", buf, 8u) == 1u && buf[0] >= L'1' && buf[0] <= L'7' ? static_cast<uint32_t>(buf[0] - L'0') : 0u;
+		return GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS_TEST", buf, 8u) == 1u && buf[0] >= L'1' && buf[0] <= L'8' ? static_cast<uint32_t>(buf[0] - L'0') : 0u;
 	}();
 	return sAsked != 0u && adapter_arch::ClassifyAdapterInfo(device->GetAdapterLuid()).vendorId == 0x1414u ? sAsked : 0u;
 }
@@ -3600,6 +3613,7 @@ void FindFastKernels(Recording& r) noexcept
 				cfg.trialFails = test == 2u ? ~0u : test == 7u ? SetBit(kWave64) : 0u;
 				cfg.takes[kDeltaFg] = test == 3u ? 2.0 : 0.5;
 				cfg.takes[kWave64] = test == 4u ? 0.5 : test == 5u ? 0.25 : 1.0;
+				cfg.takes[kLoops] = test == 8u ? 0.25 : 1.0;
 			}
 			const auto arch = test == 0u ? adapter_arch::ClassifyAdapter(device->GetAdapterLuid()) : test == 4u ? VulkanPolicy::AmdArch::Rdna3 : VulkanPolicy::AmdArch::Rdna2;
 			in.isRdna2 = arch == VulkanPolicy::AmdArch::Rdna2;
@@ -3611,9 +3625,10 @@ void FindFastKernels(Recording& r) noexcept
 		if (in.waveSize == 32u)
 		{
 			sets[kDeltaFg] = in.isRdna2 ? ReadFastKernels() : nullptr;
+			sets[kLoops] = sets[kDeltaFg] && gFast.hasLoops && (test == 0u || test == 8u) ? &gFast.loops : nullptr;
 			sets[kWave64] = (in.isRdna2 || in.isRdna3) && in.takesWave64 ? &gPort.wide : nullptr;
 		}
-		const uint32_t has = (sets[kDeltaFg] ? SetBit(kDeltaFg) : 0u) | (sets[kWave64] ? SetBit(kWave64) : 0u);
+		const uint32_t has = (sets[kDeltaFg] ? SetBit(kDeltaFg) : 0u) | (sets[kWave64] ? SetBit(kWave64) : 0u) | (sets[kLoops] ? SetBit(kLoops) : 0u);
 		in.hasFastPayload = has != 0u;
 		if (has != 0u)
 			gFast.sets.store(static_cast<uint8_t>(has), std::memory_order_release);

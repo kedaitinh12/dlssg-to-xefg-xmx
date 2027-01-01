@@ -45,7 +45,7 @@ runs:
         DXC110: ${{ steps.dxc.outputs.exe }}
       run: |
         $ErrorActionPreference = "Stop"
-        foreach ($set in "--build-dxil", "--build-warp-variants-dxil", "--build-d3d12-optical", "--build-d3d12-column-sharp", "--build-d3d12-tier4", "--build-d3d12-wave32", "--build-d3d12-networks") {
+        foreach ($set in "--build-dxil", "--build-warp-variants-dxil", "--build-d3d12-optical", "--build-d3d12-column-sharp", "--build-d3d12-tier4", "--build-d3d12-wave32", "--build-d3d12-networks", "--build-d3d12-loops") {
           python tools/BuildDeltaWarp.py $set --dxc $env:DXC110
           if ($LASTEXITCODE -ne 0) { throw "BuildDeltaWarp.py $set failed" }
         }

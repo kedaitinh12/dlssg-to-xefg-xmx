@@ -1429,6 +1429,18 @@ D3D12_NETWORK_SHADERS: list[dict] = [
     )
 ]
 
+# The motion networks' three again, with the loop over the taps left a loop (LOOPS in PortConvDot.hlsl). On an RX 6000 AMD's compiler writes it out otherwise:
+# 5197, 4273 and 1558 instructions become 2419, 1161 and 716 (RGA, gfx1030), and 32 KB is all that its instruction cache holds
+D3D12_LOOP_SHADERS: list[dict] = [
+    {
+        **spec,
+        "name": spec["name"].replace("D12Net", "D12NetLoops"),
+        "dxil_file": spec["dxil_file"].replace("D12Net", "D12NetLoops"),
+        "defines": [*(d for d in spec["defines"] if not d.startswith("UNROLL=")), "UNROLL=1", "LOOPS=1"],
+    }
+    for spec in D3D12_NETWORK_SHADERS if spec["layout"] == "net_conv"
+]
+
 EXPECTED_D12_HUD_RESET_ROOT_DESCS: dict[int, tuple[int, int, int, int]] = {
     0: (4, 12, 0, 2),  # UAV u12 DATA_VOLATILE
     1: (4, 17, 0, 2),  # UAV u17 DATA_VOLATILE (the counts)
@@ -1692,6 +1704,7 @@ D3D12_SETS: dict[str, dict] = {
     "tier4": {"specs": D3D12_TIER4_SHADERS, "what": "DX-F D3D12 Tier 4 Cleaner UI", "commit": "build80"},
     "wave32": {"specs": D3D12_WAVE32_SHADERS, "what": "DX-W D3D12 wave32", "commit": "build71"},
     "networks": {"specs": D3D12_NETWORK_SHADERS, "what": "D3D12 faster network", "commit": "build73"},
+    "loops": {"specs": D3D12_LOOP_SHADERS, "what": "D3D12 network with loops", "commit": "build73"},
 }
 
 

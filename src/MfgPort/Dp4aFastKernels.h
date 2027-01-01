@@ -52,9 +52,23 @@ inline constexpr Item kItems[] = {
 inline constexpr uint32_t kItemCount = static_cast<uint32_t>(sizeof(kItems) / sizeof(kItems[0]));
 inline constexpr uint8_t kAllParts = 7u;
 
+// The three of the motion networks once more, with their loop over the taps left a loop: less than half the instructions on an RX 6000, whose instruction cache
+// has 32 KB. They split their work as the ones above do, so the numbers of Kernels are theirs as well. By ConvOf's item
+inline constexpr const char* kLoopItems[] = { "D12NetLoopsCoarseDown", "D12NetLoopsRefineDown", "D12NetLoopsRefineConv" };
+inline constexpr uint32_t kLoopItemCount = static_cast<uint32_t>(sizeof(kLoopItems) / sizeof(kLoopItems[0]));
+
 inline constexpr PortDotConv& ConvOf(Kernels& k, uint32_t item) noexcept
 {
 	return item == 0u ? k.coarseDown : item == 1u ? k.refineDown : k.refineConv;
+}
+
+// Kernels for the motion networks alone: upstream's run the whole U-Net
+inline constexpr Kernels WithoutUNet() noexcept
+{
+	Kernels k;
+	for (PortUNetDotVariant& layer : k.unet)
+		layer = {};
+	return k;
 }
 
 inline constexpr void SetBlob(Kernels& k, uint32_t item, const uint8_t* data, size_t size) noexcept

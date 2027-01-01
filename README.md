@@ -526,7 +526,8 @@ products: their kernels are made while the game runs, from the weights in your o
 measured about 6 % less GPU time for these on an RX 6700M in his mod. Nobody has measured this build on such a card yet. The mod runs both kinds side by
 side for three frames first and compares what they wrote. If anything differs, the usual kernels go on and the log says which one it was.
 Then the mod times them in your game: they and the usual ones take turns for some seconds, and each of the three networks keeps the ones that take
-less time on your card. The line beside the setting says what came of it, and the log has the numbers (`dp4a_fast_networks`, `"state":"timed"`).
+less time on your card. On DX12 the two motion networks have a third kind in this contest: the same kernels with their loops left as loops. AMD's compiler makes
+them less than half as long that way, and the longest of the others doesn't fit into these cards' instruction cache. The line beside the setting says what came of it, and the log has the numbers (`dp4a_fast_networks`, `"state":"timed"`).
 On RX 7000 cards with DX12 the setting is called **Faster networks (DX12, RDNA 3)**: there DP4A Performance runs its shaders with 32 pixels side by side,
 and these cards can also take 64. Which is quicker isn't known beforehand, so the mod compares and times both in the same way. Vulkan takes 64 on
 these cards already. Nobody has measured it yet.

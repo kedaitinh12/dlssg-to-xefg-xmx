@@ -146,7 +146,14 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 
 	const uint tap0 = (part / BSPLIT) * (TAPS / KSPLIT), tap1 = tap0 + TAPS / KSPLIT;
 	LOAD_X(A, TAP_OFFSET(tap0), 0) PIN_X(A)
+#ifndef LOOPS
+#define LOOPS 0 // 1: AMD's compiler doesn't write the taps out one after another. It can't know how many there are, as keep is only 0 when it runs
+#endif
+#if LOOPS
+	[loop] for (uint tap = tap0; tap < tap1 + keep; tap++)
+#else
 	[loop] for (uint tap = tap0; tap < tap1; tap++)
+#endif
 	{
 		const uint tapOff = TAP_OFFSET(tap), nextOff = TAP_OFFSET(min(tap + 1, tap1 - 1));
 		[unroll] for (uint i = 0; i < BATCHES; i++)
