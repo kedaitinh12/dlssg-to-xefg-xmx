@@ -809,6 +809,19 @@ assert "QueueHooks::EnsureProbeInstalled(" in fg_cpp and "QueueHooks::ScopedEval
 assert "QueueHooks::EnsureProbeInstalled(" in host_cpp and "QueueHooks::OnEvalStart(" in host_cpp and "QueueHooks::OnEvalEnd(" in host_cpp
 assert "QueueHooks::OnPresent(" in hpw_cpp
 
+# From 3x on Direct3D 12 XeFG doesn't get the game's picture (MfgOutputsPolicy.h), over vkd3d-proton it does as before
+fg_flat = re.sub(r"\s+", " ", fg_cpp)
+assert "if (!vkd3dInterop) mfgIn.defaultEnabled = Plugin::options.mfgDirectOutput.load(std::memory_order_relaxed);" in fg_flat
+assert "std::atomic_bool mfgDirectOutput = false;" in Path("$root/src/Plugin.h").read_text() and "std::atomic_bool composeIntoOutput = true;" in Path("$root/src/Plugin.h").read_text()
+assert "src" + chr(92) + "Timing" + chr(92) + "MfgOutputsPolicy.h" in Path("$root/dlssg-to-xefg.vcxproj").read_text()
+# A frame only counts as written where this mod's composition has been recorded, and the game's picture is only offered for one Execute
+od_cpp = Path("$root/src/MfgPort/OpticalD3d12.cpp").read_text()
+assert od_cpp.count("gOffered.written = true;") == 1 and od_cpp.index("gOffered.written = true;") > od_cpp.index("cb.dispatch(list, act.composeArgs.x")
+assert "composedIntoOutput = guardCtx.wroteGameOutput && res == XEFGD_RESULT_SUCCESS;" in fg_cpp
+# The later frames of a pair that isn't one show the game's newest frame: they left an old picture in the game's
+dropped = fg_cpp.split("game_reads_done::LaterEvalAction::DropLeaveOutput)")[1].split("return NGX_SUCCESS;")[0]
+assert "Copy(cmdList, to, OutputState, shown->backbuffer.Get(), XeFGInputState);" in dropped and "show(output)" in dropped
+
 # v17r120 (Step 1): GameReadsDonePolicy + OptiScaler.DLSSG.InputsCaptured
 grd_h = Path("$root/src/GameReadsDonePolicy.h").read_text()
 vcx_text = Path("$root/dlssg-to-xefg.vcxproj").read_text()

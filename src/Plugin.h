@@ -104,6 +104,12 @@ namespace Plugin
 		std::atomic_bool shareFlows = true;
 		// True when ShareFlows was explicitly set via OptiScaler.ini, XEFG_SHARE_FLOWS, or UI toggle
 		std::atomic_bool shareFlowsExplicit = false;
+		// From 3x on Direct3D 12: this mod's composition writes a generated frame into the game's picture itself, which saves the copy. Any other is
+		// copied there (ComposeIntoOutput, XEFG_COMPOSE_INTO_OUTPUT; Timing/MfgOutputsPolicy.h)
+		std::atomic_bool composeIntoOutput = true;
+		// And the old way: XeFG gets the game's picture for the first one. Off, as in upstream and in Valarck's builds since 131, where a tester saw old
+		// pictures between the new ones from 3x on (MfgDirectOutput, XEFG_MFG_DIRECT_OUTPUT). Over vkd3d-proton it's on whatever this says
+		std::atomic_bool mfgDirectOutput = false;
 		// Opt-in (OFF by default): downsamples full-res depth + MVs to half resolution when padded splat is active.
 		std::atomic_bool halfInputs = false;
 		// Model 18 NetworkPort backend preference (INI NetworkPortBackend, overridden by XEFG_NETWORK_PORT_BACKEND):

@@ -1939,6 +1939,61 @@ jobs:
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
+      # From 3x on: XeFG writes into the mod's own textures, which are copied into the game's pictures, or the mod's composition writes those itself
+      # (src/Timing/MfgOutputsPolicy.h). The old way, where XeFG gets the game's picture for the first frame, is an option. All three are the same
+      # picture bit for bit, and the mod's log has to say which one it was. After it six cuts: every picture is the game's newest frame then
+      - name: Where the generated frames are written
+        if: ${{ !cancelled() && matrix.part == 3 }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string]$way, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug -resets 6 @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            $sets = @(Get-Content e2e\*.log | Where-Object { $_ -match "mfg_outputs \{" })
+            $sets | Select-Object -First 8
+            # The pictures by letters, each frame into another one
+            $at = [Array]::FindIndex([string[]]$sets, [Predicate[string]]{ param($line) $line -match "`"whole`":true,`"frames`":`"$way`"\}" })
+            if ($at -lt 0) { $code = 1; Write-Host "FAIL: no set in the log that was written so: $way" }
+            elseif (($way -match "own" -and @($sets | Select-Object -Skip $at) -match "copied") -or $sets -match "left") { $code = 1; Write-Host "FAIL: one that was written in another way" }
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $copied = "-set", "ComposeIntoOutput=0"
+          $own = "-status", "frames without the copy"
+          $quads = "-set", "HudTierMode=5", "-set", "OpticalComposeD3D12=1", "-status", "Warp colors in composition (DX12) | on"
+          foreach ($x in 3, 4) {
+            $of = if ($x -eq 3) { @{ copied = "1 A copied, 2 B copied"; xefg = "1 A xefg, 2 B copied"; own = "1 A own, 2 B own" } }
+              else { @{ copied = "1 A copied, 2 B copied, 3 C copied"; xefg = "1 A xefg, 2 B copied, 3 C copied"; own = "1 A own, 2 B own, 3 C own" } }
+            $frames = "-frames", "$($x - 1)"
+            $same = "-against", "e2e\copied.bin", "-atmost", "0", "0"
+            Run "${x}x, copied" $of.copied ($quads + $frames + $copied + ("-save", "e2e\copied.bin"))
+            Run "${x}x, XeFG writes the first one" $of.xefg ($quads + $frames + $copied + $same + ("-set", "MfgDirectOutput=1"))
+            Run "${x}x, the mod's composition writes them" $of.own ($quads + $frames + $own + $same)
+          }
+          # XeFG's own composition has nothing to say: copied, whatever the option is
+          Run "3x, XeFG alone" "1 A copied, 2 B copied" ("-set", "HudTierMode=5", "-frames", "2", "-status", "waiting for the mod's own composition", "-save", "e2e\copied.bin")
+          $env:XEFG_MFG_DIRECT_OUTPUT = "1"
+          Run "3x, XeFG alone, the first one by itself, from the environment" "1 A xefg, 2 B copied" ("-set", "HudTierMode=5", "-frames", "2", "-against", "e2e\copied.bin", "-atmost", "0", "0")
+          Remove-Item env:XEFG_MFG_DIRECT_OUTPUT
+          # What is drawn on the frames later goes on the game's picture then: 8 bits, and Cleaner UI by the tiles
+          $later = $quads + ("-set", "SharpMotion=1", "-set", "CleanTrails=1", "-set", "HudPanels=1", "-set", "GhostClamp=1", "-frames", "2", "-bits", "8")
+          Run "3x, 8 bits, with what comes after, copied" "1 A copied, 2 B copied" ($later + $copied + ("-save", "e2e\copied.bin"))
+          Run "The same, written by the mod's composition" "1 A own, 2 B own" ($later + $own + ("-against", "e2e\copied.bin", "-atmost", "0", "0"))
+          $tiles = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD", "-frames", "3"
+          Run "4x, Cleaner UI, copied" "1 A copied, 2 B copied, 3 C copied" ($tiles + $copied + ("-save", "e2e\copied.bin"))
+          Run "The same once more" "1 A copied, 2 B copied, 3 C copied" ($tiles + $copied + ("-against", "e2e\copied.bin", "-atmost", "0", "0"))
+          Run "The same, written by the mod's composition" "1 A own, 2 B own, 3 C own" ($tiles + $own + ("-against", "e2e\copied.bin", "-atmost", "0", "0"))
+          Run "4x, as it comes" "1 A own, 2 B own, 3 C own" (("-status", "HUD T4: Cleaner UI", "-frames", "3") + $own)
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
       # From Direct3D 12's 1.619 on each command list has a vtable of its own, and the passes for the XMX network are hooks in them (src/VtableHooks.h). A
       # game with 23 lists gets the same bytes as one with a few. Without the debug layer: its lists have one vtable between them. Model 18 stands in for
       # Intel's network, as above

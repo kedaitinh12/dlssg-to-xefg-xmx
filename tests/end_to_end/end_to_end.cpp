@@ -4,7 +4,7 @@
 // is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
-//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-same 2] [-better 4.5,12,30] [-menu] [-parts]
+//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-same 2] [-better 4.5,12,30] [-resets 6] [-menu] [-parts]
 //              [-debug] [-gbv] [-even 0.2] [-turn 0,-6] [-shadow] [-scope] [-icons] [-tinted] [-sight] [-border] [-addon] [-card] [-lists 23] [-time 6]
 //
 // It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
@@ -18,6 +18,8 @@
 // -save      the frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
 // -same      with -against: fails unless this one of the generated frames between two of the game's is the other run's, bit for bit, and none of the rest is
 // -better    fails unless they are nearer to the real ones than this: everywhere, near the interface, around the disc
+// -resets    after the part that is looked at, so many of the game's frames that each tell of a cut. There's nothing between two scenes, so every picture
+//            that the game gets back has to be its own newest frame, bit for bit: not one that was in it before
 // -even      fails if a step from one frame to the next, of the real and the generated ones, changes the picture by more than this over or under an even
 //            share, as a part of that (src/EvenSteps.h). With XEFG_STEPS=2 in the environment what the mod itself says of it in its log has to be there
 //            and to be as near, and with it -before has to be long enough for eight pairs, 80 or more
@@ -115,7 +117,7 @@ int main(int argc, char** argv)
 	Scene scene;
 	double green = 0.0;
 	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
-	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u, same = 0u, lists = 0u;
+	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u, same = 0u, lists = 0u, resets = 0u;
 	double evenMost = -1.0;
 	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
@@ -169,6 +171,7 @@ int main(int argc, char** argv)
 		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3], &better[4], &better[5], &better[6]);
 		else if (a == "-status") statuses.push_back(next());
 		else if (a == "-press") presses.push_back(next()); // a button or a box of the menu, before the game starts, so that what waits for a start counts
+		else if (a == "-resets") resets = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-even") evenMost = std::atof(next());
 		else if (a == "-menu") menu = true;
 		else if (a == "-green") green = std::atof(next()); // so many hundredths of the interface at least, and nearly nothing else, are colored green (InterfaceShown.hlsl)
@@ -424,6 +427,22 @@ int main(int argc, char** argv)
 	(void)MenuSays("");
 	std::vector<bool> said;
 	for (const std::string& s : statuses) said.push_back(MenuSays(s));
+	uint32_t old = 0u;
+	for (uint32_t k = 1u; k <= resets; ++k)
+	{
+		const double t = before + kPairs + 2.0 * k;
+		show(t, true);
+		const auto now = Picture(scene, t, eight, true);
+		for (uint32_t i = 0; i < frames; ++i)
+		{
+			const auto got = gpu.Read(outputs[i]);
+			size_t others = 0u;
+			for (size_t p = 0; p < now.size(); ++p) others += got[p] != now[p];
+			if (others == 0u) continue;
+			if (old++ < 6u) std::printf("  cut %u, frame %u of %u: %.2f %% of the pixels aren't the game's newest frame's\n", k, i + 1u, frames, 100.0 * double(others) / double(now.size()));
+		}
+	}
+	if (resets > 0u) std::printf("after %u cuts: %u of %u pictures aren't the game's newest frame\n", resets, old, resets * frames);
 	for (uint32_t k = before + 1u; k <= before + kPairs; ++k)
 	{
 		scene.light = lit(k);
@@ -537,7 +556,8 @@ int main(int argc, char** argv)
 		}
 	}
 	for (int i = 0; i < 7; ++i) away[i] /= (std::max)(count[i], 1.0);
-	bool ok = failures == 0u && !late;
+	bool ok = failures == 0u && !late && old == 0u;
+	if (old != 0u) std::printf("FAIL: old pictures after a cut\n");
 	if (green > 0.0)
 	{
 		const double of = 100.0 * greens[0][1] / (std::max)(greens[0][0] + greens[0][1], 1.0), rest = 100.0 * greens[1][1] / (std::max)(greens[1][0] + greens[1][1], 1.0);

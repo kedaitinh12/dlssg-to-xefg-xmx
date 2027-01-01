@@ -6,6 +6,7 @@
 #include "FeatureMeasure.h"
 
 #include "CardSensors.h"
+#include "MfgOutputsPolicy.h"
 
 #include "../CurvedFrames.h"
 #include "../StillShadows.h"
@@ -429,6 +430,19 @@ void UNetScaleSuspend(bool off)
 	xefg_dp4a_port::SetUNetScaleMeasureSuspended(off);
 }
 
+bool ComposeIntoOutputAvailable(std::string& reason)
+{
+	const char* const now = xefg_mfg_outputs::gReason.load(std::memory_order_relaxed);
+	const bool ran = xefg_optical_d3d12::GetStatus().composedIntoOutput != 0u;
+	reason = std::string_view(now) != "ok" ? now : "not_run"; // the composition isn't the mod's
+	return ran && std::string_view(now) == "ok";
+}
+
+void ComposeIntoOutputSuspend(bool off)
+{
+	xefg_optical_d3d12::SetIntoOutputMeasureSuspended(off);
+}
+
 const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 {
 	static const FeatureToggle kOverlapDlssg{ "overlap", &OverlapAvailableDlssg, &OverlapSuspend };
@@ -456,6 +470,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kCudaChain{ "cuda_chain", &CudaChainAvailable, &CudaChainSuspend };
 	static const FeatureToggle kModel16UNet{ "model16_unet", &Model16UNetAvailable, &Model16UNetSuspend };
 	static const FeatureToggle kUNetScale{ "unet_scale", &UNetScaleAvailable, &UNetScaleSuspend };
+	static const FeatureToggle kComposeIntoOutput{ "compose_into_output", &ComposeIntoOutputAvailable, &ComposeIntoOutputSuspend };
 
 	if (name == "overlap")
 	{
@@ -485,6 +500,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	if (name == "cuda_chain") return &kCudaChain;
 	if (name == "model16_unet") return &kModel16UNet;
 	if (name == "unet_scale") return &kUNetScale;
+	if (name == "compose_into_output") return &kComposeIntoOutput;
 	return nullptr;
 }
 
@@ -563,6 +579,7 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 		xefg_optical_d3d12::SetCleanerUiMeasureSuspended(false);
 		xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
 		xefg_optical_d3d12::SetComposeWave32MeasureSuspended(false);
+		xefg_optical_d3d12::SetIntoOutputMeasureSuspended(false);
 		xefg_dp4a_port::SetFastNetworksMeasureSuspended(false);
 		xefg_cuda::SetChainMeasureSuspended(false);
 		xefg_dp4a_port::SetModel16MeasureSuspended(false);
@@ -591,6 +608,7 @@ void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
 	CleanerUiSuspend(false);
 	xefg_optical_d3d12::SetForceDisableCleanerUiForMeasure(false);
 	ComposeWave32Suspend(false);
+	ComposeIntoOutputSuspend(false);
 	FastNetworksD3d12Suspend(false);
 	FineFlowSuspend(false);
 	CurvedFramesSuspend(false);

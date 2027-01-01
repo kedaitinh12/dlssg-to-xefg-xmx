@@ -6,6 +6,7 @@ rem C1a: at 3x or more, XeFG writes the first generated frame straight into the 
 rem (one copy less per real frame). Opt-in: XEFG_MFG_DIRECT_OUTPUT=1.
 rem   1 = copy path (as today)          XEFG_GPU_PROFILER=1
 rem   2 = direct first frame (C1a)      XEFG_GPU_PROFILER=1 + XEFG_MFG_DIRECT_OUTPUT=1
+rem Both with XEFG_COMPOSE_INTO_OUTPUT=0: the mod's own composition writes no frame into the game's output then.
 rem Run 1 also dumps 4004-byte shaders (XEFG_DUMP_PSO_BYTES=4004, model 18 splat on GTX 10xx) and both runs
 rem report pso_role matching and which d3dcompiler loaded, so this test also covers the Test A / B re-runs.
 rem Put this file next to dlssg_to_xefg_intel_is_better.dll
@@ -21,7 +22,7 @@ echo ============================================================
 echo  XeMFG XMX - MFG direct output A/B  (C1a, FG 3x or more)
 echo ============================================================
 echo  Current test variables:
-reg query HKCU\Environment 2>nul | findstr /i "XEFG_GPU_PROFILER XEFG_MFG_DIRECT_OUTPUT XEFG_DUMP_PSO_BYTES" || echo    none set
+reg query HKCU\Environment 2>nul | findstr /i "XEFG_GPU_PROFILER XEFG_MFG_DIRECT_OUTPUT XEFG_COMPOSE_INTO_OUTPUT XEFG_DUMP_PSO_BYTES" || echo    none set
 echo.
 echo   1  Run 1: copy path (as today), about 2 minutes
 echo   2  Run 2: direct first frame (C1a), about 2 minutes
@@ -41,6 +42,7 @@ goto menu
 :run1
 reg add HKCU\Environment /v XEFG_GPU_PROFILER /t REG_SZ /d 1 /f >nul
 reg delete HKCU\Environment /v XEFG_MFG_DIRECT_OUTPUT /f >nul 2>&1
+reg add HKCU\Environment /v XEFG_COMPOSE_INTO_OUTPUT /t REG_SZ /d 0 /f >nul
 reg add HKCU\Environment /v XEFG_DUMP_PSO_BYTES /t REG_SZ /d 4004 /f >nul
 > "%OUT%\_current.txt" echo run1_copy
 goto armed
@@ -48,6 +50,7 @@ goto armed
 :run2
 reg add HKCU\Environment /v XEFG_GPU_PROFILER /t REG_SZ /d 1 /f >nul
 reg add HKCU\Environment /v XEFG_MFG_DIRECT_OUTPUT /t REG_SZ /d 1 /f >nul
+reg add HKCU\Environment /v XEFG_COMPOSE_INTO_OUTPUT /t REG_SZ /d 0 /f >nul
 reg delete HKCU\Environment /v XEFG_DUMP_PSO_BYTES /f >nul 2>&1
 > "%OUT%\_current.txt" echo run2_direct
 goto armed
@@ -71,6 +74,7 @@ goto menu
 :reset
 reg delete HKCU\Environment /v XEFG_GPU_PROFILER /f >nul 2>&1
 reg delete HKCU\Environment /v XEFG_MFG_DIRECT_OUTPUT /f >nul 2>&1
+reg delete HKCU\Environment /v XEFG_COMPOSE_INTO_OUTPUT /f >nul 2>&1
 reg delete HKCU\Environment /v XEFG_DUMP_PSO_BYTES /f >nul 2>&1
 call :refresh
 if exist "%OUT%\_current.txt" del /q "%OUT%\_current.txt"
@@ -136,7 +140,7 @@ for /f %%C in ('type "%OUT%\_copies.txt" ^| find /c /v ""') do set "COPIES=%%C"
 set "DIRECT=no"
 findstr /c:"\"direct_first\":" "%OUT%\_copies.txt" | findstr /v /c:"\"direct_first\":0," >nul && set "DIRECT=yes"
 set "REASON=-"
-for %%R in (ok env_off model_disallowed vk_wmma custom_interp intel_bridge no_uav fmt_mismatch size_mismatch alias_output_real alias_resource strict_subrect not_mfg_first) do (
+for %%R in (ok env_off off_in_menu model_disallowed vk_wmma custom_interp intel_bridge no_uav fmt_mismatch size_mismatch alias_output_real alias_resource strict_subrect not_mfg_first) do (
   findstr /c:"\"direct_first_reason\":\"%%R\"" "%OUT%\_copies.txt" >nul && set "REASON=%%R"
 )
 set "PTRSTABLE=-"
@@ -220,8 +224,8 @@ echo    reasons seen      :!GRD_SEEN!
 if "%BUILDOK%"=="no" echo  WARNING: older than build 559. Update the mod and redo this run.
 if "%COPIES%"=="0" echo  WARNING: no mfg_copies lines. This test needs OptiScaler FG Output = DLSSG and FG 3x or more.
 if "%GPUT%"=="0" echo  WARNING: no GPU time lines - XEFG_GPU_PROFILER did not reach the game. Restart Steam and redo.
-if /i "%RUN%"=="run2_direct" if "%DIRECT%"=="no" if "%REASON%"=="env_off" echo  WARNING: XEFG_MFG_DIRECT_OUTPUT did not reach the game. Restart Steam fully and redo.
-if /i "%RUN%"=="run2_direct" if "%DIRECT%"=="no" if not "%REASON%"=="env_off" echo  NOTE: direct output could not be used in this game ^(reason: %REASON%^). Send the logs anyway.
+if /i "%RUN%"=="run2_direct" if "%DIRECT%"=="no" if "%REASON%"=="off_in_menu" echo  WARNING: XEFG_MFG_DIRECT_OUTPUT did not reach the game. Restart Steam fully and redo.
+if /i "%RUN%"=="run2_direct" if "%DIRECT%"=="no" if not "%REASON%"=="off_in_menu" echo  NOTE: direct output could not be used in this game ^(reason: %REASON%^). Send the logs anyway.
 if /i "%RUN%"=="run1_copy" if "%DIRECT%"=="yes" echo  WARNING: direct output was on in the copy run. Press 1 again, restart Steam and redo.
 if not "%EXECERR%"=="0" echo  NOTE: XeFG Execute errors in this run. Send the logs.
 if "%BUILDOK%"=="yes" if "%GRD_LINES%"=="0" echo  NOTE: no game_reads_done summary lines. Play at least 15 seconds with frame generation on.
