@@ -3284,6 +3284,8 @@ int main()
 		using namespace CleanTrailsPolicy;
 		CHECK(TileOf(360u) == 8u && TileOf(720u) == 8u && TileOf(1080u) == 16u && TileOf(1440u) == 24u && TileOf(2160u) == 32u);
 		CHECK(WordsBytes(641u, 361u) == 81u * 46u * 32u);
+		CHECK(BufferBytes(641u, 361u) == WordsBytes(641u, 361u) + 16u);
+		CHECK(ShownParts(0) == 0u && ShownParts(1) == kColored && ShownParts(2) == kHalf && ShownParts(3) == 0u);
 		const uint32_t none[2]{}, size[2]{ 960u, 540u };
 		const float scale[2]{ 960.0f, -540.0f };
 		const Side side = SideOf(none, size, none, scale, 1920u, 1080u);

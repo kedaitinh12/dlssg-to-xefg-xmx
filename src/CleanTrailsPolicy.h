@@ -26,6 +26,11 @@ namespace CleanTrailsPolicy
 	static_assert(sizeof(Constants) == 23u * 4u);
 	constexpr uint32_t kWhole = 1u;       // there are pictures without interface
 	constexpr uint32_t kVectorsThen = 2u; // the earlier frame's motion vectors are there, too
+	constexpr uint32_t kColored = 4u;     // to look at: what is mended is red behind something that moves and blue at the picture's edges, and yellow where the game's vectors are wrong
+	constexpr uint32_t kHalf = 8u;        // and only the right half is mended
+
+	// What GhostBusterShow stands for: 0: nothing, 1: in color, 2: half of the picture
+	constexpr uint32_t ShownParts(int32_t show) noexcept { return show == 1 ? kColored : show == 2 ? kHalf : 0u; }
 
 	// Eight pixels at 540 lines, more with more of them: a trail is as much longer
 	constexpr uint32_t TileOf(uint32_t height) noexcept
@@ -39,6 +44,9 @@ namespace CleanTrailsPolicy
 		const uint32_t tile = TileOf(height);
 		return uint64_t{ (width + tile - 1u) / tile } * ((height + tile - 1u) / tile) * 2u * 16u;
 	}
+
+	// And four behind them: how often the game's vectors were held against the pictures, and didn't fit
+	constexpr uint64_t BufferBytes(uint32_t width, uint32_t height) noexcept { return WordsBytes(width, height) + 16u; }
 
 	// scale: of a vector, in pixels of the motion vectors
 	inline Side SideOf(const uint32_t (&vectorBase)[2], const uint32_t (&vectorSize)[2], const uint32_t (&depthBase)[2], const float (&scale)[2], uint32_t width, uint32_t height) noexcept

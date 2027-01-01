@@ -4717,6 +4717,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		ResolveCameraNearFar(params, depthInverted, allowDepthInference, in.nearPlane, in.farPlane, fov);
 		in.width = settings.width;
 		in.height = settings.height;
+		in.show = Plugin::options.ghostBusterShow.load(std::memory_order_relaxed);
 		frame.trails = cleanTrails.Record(device.Get(), cmdList, in);
 	}
 	// A cut that neither the game nor its camera tells of is seen in the pictures

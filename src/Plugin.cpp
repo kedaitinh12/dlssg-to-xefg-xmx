@@ -1103,6 +1103,7 @@ namespace
 		Plugin::options.ghostBuster = false;
 		Plugin::options.ghostClamp = false;
 		Plugin::options.cleanTrails = false;
+		Plugin::options.ghostBusterShow = 0;
 		Plugin::options.pacingSpinlockSleep = false;
 		Plugin::options.depthInvertedOverride = 0;
 		Plugin::options.jitteredMvOverride = 0;
@@ -1186,6 +1187,7 @@ namespace
 		f("GhostClamp", o.ghostClamp);
 		f("MvEdgeFixMode", o.mvEdgeFixMode);
 		f("CleanTrails", o.cleanTrails);
+		f("GhostBusterShow", o.ghostBusterShow);
 		f("CameraCutDetection", o.cameraCutDetection);
 		f("DepthInvertedOverride", o.depthInvertedOverride);
 		f("JitteredMvOverride", o.jitteredMvOverride);
@@ -2823,7 +2825,7 @@ namespace
 			HelpFor("StillShadows", "The shadow of a car that the camera follows stands still on the screen while the road goes through under it, and the generated\n"
 					   "frames have its edge twice. This puts the edge where the game's own frames have it, only where the picture goes fast. In a\n"
 					   "test scene the edge comes out 15 to 24 % nearer to the real picture. A scene without such a shadow is 3 to 4 % farther off,\n"
-					   "but not with \"Cleaner trails\" beside it. Only with \"Sharper motion\". Not tried in a game yet.");
+					   "but not with \"GhostBuster\" beside it. Only with \"Sharper motion\". Not tried in a game yet.");
 
 			bool curved = CurvedFrames::gOn.load(std::memory_order_relaxed);
 			if (api->Checkbox("Generated frames along the camera's turn (experimental)", &curved))
@@ -2863,20 +2865,6 @@ namespace
 					   "generated frames got about a fifth closer to the real ones, for half as much more work on the networks.\n"
 					   "\"Measure in game\" says what it costs here.");
 
-			bool ghostBuster = Plugin::options.ghostBuster;
-			if (api->Checkbox("GhostBuster anti-ghosting", &ghostBuster))
-			{
-				Plugin::options.ghostBuster = ghostBuster;
-				api->SetBool(self, "GhostBuster", ghostBuster);
-				NotifySettingChanged(NoticeKind::LiveSaved, "GhostBuster anti-ghosting");
-			}
-			HelpFor("GhostBuster", "Opt-in (OFF by default for max smoothness): resets history on rapid\n"
-					   "camera snaps (>45 deg/frame, or >30 deg if camera MV is missing) and\n"
-					   "sudden scope/ADS FOV jumps (>14 deg), skipping 1 FG beat each time.\n"
-					   "Avoid in fast-paced shooters/esports or high-speed action games with\n"
-					   "frequent quick-scoping or fast mouse flicks (can cause brief 1-frame\n"
-					   "hitches). Best reserved for single-player games with heavy ghosting.");
-
 			bool ghostClamp = Plugin::options.ghostClamp;
 			if (api->Checkbox("3D Ghost Clamp (YCoCg, opt-in)", &ghostClamp))
 			{
@@ -2889,33 +2877,15 @@ namespace
 					   "MFG multipliers (3x-6x). Reduces local ghosting halos without dropping\n"
 					   "frames or hitching (0% cost when off; tiny ~0.05-0.15ms GPU cost when on).\n"
 					   "It doesn't follow what moves: in this mod's own test a scene with fine detail got much\n"
-					   "worse with it. Try 'Cleaner trails' first. It only runs while HUD protection isn't off.");
+					   "worse with it. Try 'GhostBuster' first. It only runs while HUD protection isn't off.");
 
-			static const char* const MvEdgeFixNames[] = { "Off", "1 (Edge-only)", "2 (Dilate 3x3 + Edge)" };
-			int32_t mvEdgeFix = std::clamp(Plugin::options.mvEdgeFixMode.load(), 0, 2);
-			{
-				ScopedDisable dis(!isD3D12);
-				if (api->Combo("MV edge fix", &mvEdgeFix, MvEdgeFixNames, 3, nullptr))
-				{
-					Plugin::options.mvEdgeFixMode = mvEdgeFix;
-					api->SetInt(self, "MvEdgeFixMode", mvEdgeFix);
-					NotifySettingChanged(NoticeKind::LiveSaved, "MV edge fix");
-				}
-			}
-			HelpFor("MvEdgeFixMode", "Repairs missing or background-bleeding motion vectors at foreground silhouettes\n"
-					   "(e.g. car trails or ghosting behind fast-moving objects over scrolling roads/backgrounds).\n"
-					   "Leave on 'Off' unless you see ghosting trails behind moving objects:\n"
-					   "  - 1 (Edge-only): cleans silhouette edge pixels only (recommended to try first).\n"
-					   "  - 2 (Dilate 3x3 + Edge): dilates foreground MVs across a 3x3 neighborhood first;\n"
-					   "    try if mode 1 still leaves faint trails, though it can over-dilate thin details.\n"
-					   "D3D12 only. XEFG_MV_EDGE_FIX overrides this at startup.");
-
+			// Two settings of one thing. Their keys are older than that: CleanTrails is the item itself, GhostBuster what it does after a very quick turn
 			bool cleanTrails = Plugin::options.cleanTrails;
-			if (api->Checkbox("Cleaner trails (experimental)", &cleanTrails))
+			if (api->Checkbox("GhostBuster (experimental)", &cleanTrails))
 			{
 				Plugin::options.cleanTrails = cleanTrails;
 				api->SetBool(self, "CleanTrails", cleanTrails);
-				NotifySettingChanged(NoticeKind::LiveSaved, "Cleaner trails");
+				NotifySettingChanged(NoticeKind::LiveSaved, "GhostBuster");
 			}
 			if (cleanTrails)
 			{
@@ -2932,9 +2902,55 @@ namespace
 			HelpFor("CleanTrails", "Off by default. For the blurred trail behind something that moves in front of a scene, as a car on a road,\n"
 					   "and for the picture's edges while the camera turns. Only one of the two real frames has what is there: this\n"
 					   "takes it from that one, by the game's depth and motion vectors, instead of a blend of both.\n"
+					   "Each place is held against the two real frames first: where the game's motion vectors don't fit them, it\n"
+					   "stays as it was. No frame is left out for it.\n"
 					   "Where a game's motion vectors are wrong at the rim of what moves, 'MV edge fix' 1 mends them for it.\n"
 					   "If the HUD gets torn near a moving object, turn it off: a see-through HUD can't be told from the scene in a\n"
 					   "game that gives no picture without it. New, not tried in a game yet.");
+			bool ghostBuster = Plugin::options.ghostBuster;
+			if (cleanTrails)
+			{
+				static const char* const ShowNames[] = { "Nothing", "What is mended, in color", "Only the right half is mended" };
+				int32_t show = std::clamp(Plugin::options.ghostBusterShow.load(std::memory_order_relaxed), 0, 2);
+				if (api->Combo("GhostBuster: show", &show, ShowNames, 3, nullptr)) // not kept for the next start
+					Plugin::options.ghostBusterShow.store(show, std::memory_order_relaxed);
+				HelpMarker("To see what it does. In color: red is what it mends behind something that moves, blue at the picture's edges,\n"
+						   "and yellow is where it does nothing, as the game's motion vectors don't fit the pictures there.\n"
+						   "Off again at the game's next start. A screenshot with the colors helps when you report a game.");
+			}
+			// What it mends by is the game's motion vectors. This mends those, before XeFG reads them
+			if (int32_t mvEdgeFix = std::clamp(Plugin::options.mvEdgeFixMode.load(), 0, 2); cleanTrails || mvEdgeFix != 0)
+			{
+				static const char* const MvEdgeFixNames[] = { "Off", "1 (Edge-only)", "2 (Dilate 3x3 + Edge)" };
+				{
+					ScopedDisable dis(!isD3D12);
+					if (api->Combo("MV edge fix", &mvEdgeFix, MvEdgeFixNames, 3, nullptr))
+					{
+						Plugin::options.mvEdgeFixMode = mvEdgeFix;
+						api->SetInt(self, "MvEdgeFixMode", mvEdgeFix);
+						NotifySettingChanged(NoticeKind::LiveSaved, "MV edge fix");
+					}
+				}
+				HelpFor("MvEdgeFixMode", "Repairs missing or background-bleeding motion vectors at foreground silhouettes\n"
+						   "(e.g. car trails or ghosting behind fast-moving objects over scrolling roads/backgrounds).\n"
+						   "Leave on 'Off' unless you see ghosting trails behind moving objects:\n"
+						   "  - 1 (Edge-only): cleans silhouette edge pixels only (recommended to try first).\n"
+						   "  - 2 (Dilate 3x3 + Edge): dilates foreground MVs across a 3x3 neighborhood first;\n"
+						   "    try if mode 1 still leaves faint trails, though it can over-dilate thin details.\n"
+						   "D3D12 only. XEFG_MV_EDGE_FIX overrides this at startup.");
+			}
+			if (cleanTrails || ghostBuster)
+			{
+				if (api->Checkbox("GhostBuster: start anew after a very quick turn", &ghostBuster))
+				{
+					Plugin::options.ghostBuster = ghostBuster;
+					api->SetBool(self, "GhostBuster", ghostBuster);
+					NotifySettingChanged(NoticeKind::LiveSaved, "GhostBuster: start anew after a very quick turn");
+				}
+				HelpFor("GhostBuster", "Off by default. When the camera turns by more than 45 degrees within a frame (30 where the game's motion\n"
+						   "vectors leave the camera out), or a scope zooms by more than 14 degrees, one frame isn't generated\n"
+						   "instead of a smeared one. Not for shooters: quick flicks and scopes would stutter each time.");
+			}
 
 			bool cameraCut = Plugin::options.cameraCutDetection;
 			if (api->Checkbox("Camera cut detection", &cameraCut))
@@ -4475,6 +4491,20 @@ void Plugin::ApplyEnvOverrides() noexcept
 		else if (invalid)
 		{
 			appendInvalid("XEFG_CLEAN_TRAILS", raw);
+		}
+	}
+
+	// To look at only, so there is no key for it: the next start is without
+	if (readEnvAscii(L"XEFG_GHOST_BUSTER_SHOW", raw))
+	{
+		if (raw == "0" || raw == "1" || raw == "2")
+		{
+			Plugin::options.ghostBusterShow.store(raw[0] - '0', std::memory_order_relaxed);
+			appendField("ghost_buster_show", raw);
+		}
+		else
+		{
+			appendInvalid("XEFG_GHOST_BUSTER_SHOW", raw);
 		}
 	}
 

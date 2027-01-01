@@ -137,7 +137,7 @@ inline constexpr Setting kSettings[] = {
 		"Performance: slower, not measured on a graphics card. Windows' software renderer takes three times as long for it as for Sharper motion" },
 	// Only a few more instructions, and only while the camera turns
 	{ "CurvedFrames", nullptr, 0, 1, 1, 1, Counts::AtOnce, "Performance: no difference on Windows' software renderer, not measured on a graphics card" },
-	// Beside Sharper motion alone some scenes got a little worse with it. Beside Cleaner trails none does
+	// Beside Sharper motion alone some scenes got a little worse with it. Beside GhostBuster (CleanTrails) none does
 	{ "StillShadows", nullptr, 0, 0, 0, 1, Counts::AtOnce, kUnmeasured },
 	{ "HudByAlpha", "XEFG_HUD_BY_ALPHA", 0, 0, 0, 1, Counts::AtOnce, kUnmeasured },
 	// In none of the three: too slow, worse in a test, without generated frames for a while, or nobody has measured it where it could be slower.

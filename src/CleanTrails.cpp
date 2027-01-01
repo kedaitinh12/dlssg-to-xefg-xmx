@@ -31,7 +31,7 @@ cbuffer Constants : register(b0)
 	float2 nearness; // x + y * depth is 1 / distance, in some unit
 	float time;      // of a generated frame between the two
 	int tile;        // pixels
-	uint parts;      // 1: there are pictures without interface, 2: and the earlier one's vectors
+	uint parts;      // 1: there are pictures without interface, 2: and the earlier one's vectors. To look at: 4: what is mended in color, 8: only the right half
 };
 Texture2D<float4> shown : register(t0), before : register(t1), alone : register(t2), aloneThen : register(t3), vectors : register(t4), vectorsThen : register(t5);
 Texture2D<float> depths : register(t6), depthsThen : register(t7);
@@ -43,6 +43,7 @@ static const float Same = 1.15; // surfaces whose distances differ by less aren'
 static const float Least = 2.0; // pixels between the ways of two surfaces, for a trail to be seen
 static const int Reach = 3;     // tiles around something that moves that its trail may be in
 static const uint None = 0xffffffff;
+static const uint Wrong = 0xfffffffe; // in place of a texel: the game's vectors don't fit the pictures here
 
 int2 Tiles() { return (size + tile - 1) / tile; }
 // For each tile: the farthest and the nearest thing in it, and for each one again: what is around it (Spread)
@@ -72,6 +73,55 @@ float NearestThen(int2 t)
 	return min(z, min(AwayThen(clamp(t + int2(0, 1), 0, vectorSizeThen - 1)), AwayThen(clamp(t - int2(0, 1), 0, vectorSizeThen - 1))));
 }
 
+// Behind the tiles: how many places the vectors were held against the pictures at, and how many didn't fit
+uint Votes() { return Place(int2(0, 0), 2); }
+float Light(float3 c) { const float l = dot(max(c, 0.0), float3(0.3, 0.6, 0.1)); return l / (0.3 + l); }
+
+// Whether the game's vector at a texel leads to what is there, by the two pictures: a game's vectors can leave something out, or the camera's own motion.
+// What is taken by such a vector is from the wrong place, and XeFG's blend is better. How light both are doesn't count. What was hidden can't be told: it fits
+bool Fits(int2 t, inout uint2 votes)
+{
+	const float2 p = (t + 0.5) * size / vectorSize, q = p + Way(t);
+	const float z = Away(t);
+	float a[16], b[16], weight[16], all = 0.0, aside = 0.0, bside = 0.0;
+	int i;
+	[unroll] for (i = 0; i < 16; i++)
+	{
+		const float2 off = (float2(i % 4, i / 4) - 1.5) * (tile * 0.5), here = p + off, there = q + off;
+		weight[i] = 0.0;
+		a[i] = b[i] = 0.0;
+		[branch] if (In(here) && In(there))
+		{
+			const float now = Away(Texel(here)), then = AwayThen(TexelThen(there));
+			if (max(max(now, then), z) <= min(min(now, then), z) * Same)
+			{
+				weight[i] = 1.0;
+				a[i] = Light(shown.Load(int3(int2(here), 0)).rgb);
+				b[i] = Light(before.SampleLevel(between, there / size, 0.0).rgb);
+			}
+		}
+		all += weight[i];
+		aside += a[i];
+		bside += b[i];
+	}
+	if (all < 8.0)
+		return true;
+	aside /= all;
+	bside /= all;
+	float apart = 0.0, detail = 0.0;
+	[unroll] for (i = 0; i < 16; i++)
+	{
+		const float one = weight[i] * (a[i] - aside), other = weight[i] * (b[i] - bside);
+		apart += abs(one - other);
+		detail += 0.5 * (abs(one) + abs(other));
+	}
+	if (detail < 0.01 * all) // too plain to say anything
+		return true;
+	const bool fits = apart <= 0.75 * detail;
+	votes += uint2(1, fits ? 0 : 1);
+	return fits;
+}
+
 // A thread for each tile: at most 8 x 8 of its texels
 [numthreads(8, 8, 1)]
 void TrailTilesCS(uint3 id : SV_DispatchThreadID)
@@ -79,6 +129,8 @@ void TrailTilesCS(uint3 id : SV_DispatchThreadID)
 	const int2 at = int2(id.xy);
 	if (any(at >= Tiles()))
 		return;
+	if (all(at == 0))
+		words.Store2(Votes(), uint2(0, 0));
 	const float2 texels = float2(vectorSize) / size;
 	const int2 from = clamp(int2(floor(at * tile * texels + 0.5)), 0, vectorSize - 1);
 	const int2 to = clamp(int2(floor((at + 1) * tile * texels + 0.5)), from + 1, vectorSize);
@@ -146,8 +198,36 @@ void TrailSpreadCS(uint3 id : SV_DispatchThreadID)
 		if (max(apart.x, apart.y) < Least)
 			which.x = None;
 	}
+	uint2 votes = 0;
+	if (which.x != None)
+	{
+		if (!Fits(int2(which.x & 0xffff, which.x >> 16), votes))
+			which.x = Wrong;
+	}
+	else
+	{
+		// At the picture's edge what is there came in, or goes out: the place beside it is in both
+		float2 middle = (at + 0.5) * tile;
+		const float2 inside = min(middle, size - middle), way = Way(Texel(middle));
+		if (min(inside.x, inside.y) <= size.y * 0.25 && max(abs(way.x), abs(way.y)) >= 1.0)
+		{
+			if (!In(middle + way))
+				middle -= way;
+			if (In(middle) && !Fits(Texel(middle), votes))
+				which.x = Wrong;
+		}
+	}
+	if (votes.x != 0)
+	{
+		uint was;
+		words.InterlockedAdd(Votes(), votes.x, was);
+		words.InterlockedAdd(Votes() + 4, votes.y, was);
+	}
 	words.Store4(Place(at, 1), uint4(which, asuint(farther), asuint(nearest)));
 }
+
+static const float3 Trail = float3(0.7, 0.05, 0.05), Edge = float3(0.05, 0.2, 0.7), Left = float3(0.6, 0.5, 0.05);
+float4 Marked(float4 color, float3 by) { return (parts & 4) != 0 ? float4(lerp(color.rgb, by, 0.5), color.a) : color; }
 
 [numthreads(8, 8, 1)]
 void TrailFillCS(uint3 id : SV_DispatchThreadID)
@@ -155,8 +235,22 @@ void TrailFillCS(uint3 id : SV_DispatchThreadID)
 	const int2 at = int2(id.xy);
 	if (any(at >= size))
 		return;
+	if ((parts & 8) != 0 && at.x <= size.x / 2)
+	{
+		if (at.x >= size.x / 2 - 1)
+			made[at] = float4(0.7, 0.7, 0.7, 1.0);
+		return;
+	}
 	const float2 p = at + 0.5;
 	const uint4 around = words.Load4(Place(int2(id.xy / uint(tile)), 1));
+	// Where they don't fit, or nowhere if they don't at half of the places
+	const uint2 votes = words.Load2(Votes());
+	if (around.x == Wrong || (votes.x >= 16 && votes.y * 2 > votes.x))
+	{
+		if ((parts & 4) != 0 && around.x == Wrong)
+			made[at] = Marked(lerp(before.Load(int3(at, 0)), shown.Load(int3(at, 0)), time), Left);
+		return;
+	}
 	const bool trail = around.x != None;
 	float2 way, from = p; // of what is there if it isn't the nearest thing, and where that is seen
 	float away;
@@ -235,7 +329,7 @@ void TrailFillCS(uint3 id : SV_DispatchThreadID)
 		// What stays as it is in both is interface, or as plain as a clear sky: right as it is either way
 		if (Alike(here.rgb, hereThen.rgb))
 		{
-			made[at] = lerp(hereThen, here, time);
+			made[at] = Marked(lerp(hereThen, here, time), trail ? Trail : Edge);
 			return;
 		}
 		// And where it would come from: only if it's plain, and not from an interface that the picture's edge has
@@ -251,7 +345,7 @@ void TrailFillCS(uint3 id : SV_DispatchThreadID)
 			}
 		}
 	}
-	made[at] = takeLater ? shown.SampleLevel(between, source / size, 0.0) : before.SampleLevel(between, source / size, 0.0);
+	made[at] = Marked(takeLater ? shown.SampleLevel(between, source / size, 0.0) : before.SampleLevel(between, source / size, 0.0), trail ? Trail : Edge);
 }
 )";
 
@@ -274,7 +368,8 @@ void TrailFillCS(uint3 id : SV_DispatchThreadID)
 	Constants ConstantsOf(const CleanTrails::Input& in, float time) noexcept
 	{
 		return CleanTrailsPolicy::Make(in.width, in.height, SideOf(in.now, in.width, in.height), SideOf(in.before, in.width, in.height), in.inverted, in.nearPlane,
-			in.farPlane, (in.now.alone && in.before.alone ? CleanTrailsPolicy::kWhole : 0u) | (in.before.vectors ? CleanTrailsPolicy::kVectorsThen : 0u), time);
+			in.farPlane, (in.now.alone && in.before.alone ? CleanTrailsPolicy::kWhole : 0u) | (in.before.vectors ? CleanTrailsPolicy::kVectorsThen : 0u) |
+			CleanTrailsPolicy::ShownParts(in.show), time);
 	}
 
 	DXGI_FORMAT VectorView(DXGI_FORMAT format) noexcept
@@ -416,7 +511,7 @@ bool CleanTrails::EnsureWords(uint32_t width, uint32_t height)
 	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
 	D3D12_RESOURCE_DESC desc{};
 	desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-	desc.Width = CleanTrailsPolicy::WordsBytes(width, height);
+	desc.Width = CleanTrailsPolicy::BufferBytes(width, height);
 	desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1u;
 	desc.SampleDesc.Count = 1u;
 	desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;

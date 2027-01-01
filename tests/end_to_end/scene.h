@@ -18,6 +18,7 @@ struct Scene
 	double slide[2] = { 0.0, 0.0 }; // how far the two panels go with each frame of the game's, for twelve of them, and then back again
 	bool told = false; // the motion vectors and the depth know of the panels
 	bool untold = false; // the motion vectors have the scene's where the disc is
+	bool silent = false; // and say that the scene stands still, which goes by all the same
 	bool names = false, colors = false, alpha = false, shadow = false, scope = false, icons = false;
 	bool tinted = false, sight = false, border = false; // with a mark of another color than in the picture without the interface; a see-through ring instead; with a soft dark rim
 	double turn[2] = {}; // radians in a frame around the camera's axes to the right and down

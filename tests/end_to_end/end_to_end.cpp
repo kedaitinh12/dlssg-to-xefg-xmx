@@ -34,6 +34,7 @@
 // -disc      how far the disc goes, in place of -16,4. 0,0 is a car that the camera follows, with the road going by behind it: how far the scene that
 //            it hides and lets go of is from the real one is told, too, up to 16 pixels more than the scene goes in a frame. It's -better's fifth
 // -untold    the motion vectors have the scene's where the disc is, as in a game that writes none for it. The depth has it
+// -silent    the motion vectors say that the scene stands still, as where a game leaves its camera's motion out without telling. The disc has its own
 // -slide     how far the two panels go by themselves with each frame of the game's, in pixels: even numbers. After twelve frames they come back
 // -told      the motion vectors and the depth have the panels, too, as if something had found out how they go
 // -icons     as -scope, with something wide in the place of its lines
@@ -120,7 +121,7 @@ int main(int argc, char** argv)
 	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
 	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u, same = 0u, lists = 0u, resets = 0u;
 	double evenMost = -1.0;
-	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
+	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, atLeast = -1.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
 	bool cuts = false; // to other scenes, of which the game tells neither by a reset nor by its camera
 	bool gaps = false; // every third of the game's frames comes without its camera
@@ -165,12 +166,14 @@ int main(int argc, char** argv)
 		else if (a == "-cuts") cuts = true;
 		else if (a == "-gaps") gaps = true;
 		else if (a == "-untold") scene.untold = true;
+		else if (a == "-silent") scene.silent = true;
 		else if (a == "-settle") settle = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-before") before = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-screen") { screen = static_cast<uint32_t>(std::atoi(next())); mostAfter = static_cast<uint32_t>(std::atoi(next())); }
 		else if (a == "-save") save = next();
 		else if (a == "-against") against = next();
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
+		else if (a == "-atleast") atLeast = std::atof(next()); // hundredths of the pixels that differ by two levels or more from those of -against
 		else if (a == "-same") same = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3], &better[4], &better[5], &better[6]);
 		else if (a == "-status") statuses.push_back(next());
@@ -308,6 +311,7 @@ int main(int argc, char** argv)
 				const bool own = scene.InDisc(px, py, t) && !scene.untold;
 				double by[2];
 				scene.Motion(px, py, by);
+				if (scene.silent) by[0] = by[1] = 0.0;
 				if (const int part = scene.told ? scene.Part(static_cast<int>(px), static_cast<int>(py), t) : 0; part == 1 || part == 2)
 					for (int k = 0; k < 2; ++k) by[k] = (part == 1 ? 1.0 : -1.0) * scene.slide[k] * (Scene::Away(t) - Scene::Away(t - 1.0));
 				else if (own)
@@ -696,6 +700,7 @@ int main(int argc, char** argv)
 			const double percent = 100.0 * double(two) / double(all.size());
 			std::printf("against %s: at most %.0f levels, %.3f %% of the pixels differ, %.4f %% by two or more\n", against.c_str(), most, 100.0 * double(different) / double(all.size()), percent);
 			if (atMostLevels >= 0.0 && (most > atMostLevels || percent > atMostPercent)) ok = false;
+			if (percent < atLeast) { std::printf("FAIL: fewer than %.2f %%\n", atLeast); ok = false; }
 		}
 		if (f) std::fclose(f);
 	}

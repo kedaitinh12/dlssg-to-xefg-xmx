@@ -97,13 +97,15 @@ namespace Plugin
 		// DLSS Enabler 4.10.0.26 RC1 features (opt-in OFF by default for maximum uninterrupted smoothness & FPS):
 		// Skips 10 real frames when HUD-less/UI composition state toggles to prevent glitched menu transitions
 		std::atomic_bool uiTransitionCooldown = false;
-		// GhostBuster anti-ghosting: resets history on sharp snaps (>45 deg), sudden FOV/ADS jumps, or missing camera MV
+		// A part of the menu's GhostBuster, which is cleanTrails: resets history on sharp snaps (>45 deg), sudden FOV/ADS jumps, or missing camera MV
 		std::atomic_bool ghostBuster = false;
 		// 3D Ghost Clamp (opt-in): perceptual YCoCg 5-point variance clamping + soft agree->near fallback
 		// on moving 3D edges without dropping frames (0% overhead when OFF).
 		std::atomic_bool ghostClamp = false;
 		// Behind something that moves, and at the picture's edges: from the one real frame that has it, not blended of both (CleanTrails, XEFG_CLEAN_TRAILS)
+		// The menu's GhostBuster. Before 2027 that was the name of the reset above alone, and this was called Cleaner trails
 		std::atomic_bool cleanTrails = false;
+		std::atomic<int32_t> ghostBusterShow = 0; // CleanTrailsPolicy::ShownParts
 		// Shares optical flow nets across generated frames 2..N of each 3x+ batch on DP4a model 18 (DX12).
 		std::atomic_bool shareFlows = true;
 		// True when ShareFlows was explicitly set via OptiScaler.ini, XEFG_SHARE_FLOWS, or UI toggle

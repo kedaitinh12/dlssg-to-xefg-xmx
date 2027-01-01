@@ -2508,7 +2508,7 @@ namespace
 			D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
 			D3D12_RESOURCE_DESC desc{};
 			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-			desc.Width = CleanTrailsPolicy::WordsBytes(f.width, f.height);
+			desc.Width = CleanTrailsPolicy::BufferBytes(f.width, f.height);
 			desc.Height = 1;
 			desc.DepthOrArraySize = 1;
 			desc.MipLevels = 1;
@@ -2551,7 +2551,7 @@ namespace
 				{ s.motionScaleX, s.motionScaleY }, f.width, f.height);
 		};
 		auto constants = CleanTrailsPolicy::Make(f.width, f.height, side(now), side(before), f.inverted, f.cameraNear, f.cameraFar,
-			(alone ? CleanTrailsPolicy::kWhole : 0u) | CleanTrailsPolicy::kVectorsThen, 0.0f);
+			(alone ? CleanTrailsPolicy::kWhole : 0u) | CleanTrailsPolicy::kVectorsThen | CleanTrailsPolicy::ShownParts(Plugin::options.ghostBusterShow.load(std::memory_order_relaxed)), 0.0f);
 		const auto run = [&](VkPipeline pipeline, uint32_t descriptors, uint32_t each) {
 			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 				VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);

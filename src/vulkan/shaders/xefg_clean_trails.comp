@@ -19,7 +19,7 @@ layout(push_constant) uniform Constants {
 	vec2 nearness; // x + y * depth is 1 / distance, in some unit
 	float time;    // of a generated frame between the two
 	int tile;      // pixels
-	uint parts;    // 1: there are pictures without interface, 2: and the earlier one's vectors
+	uint parts;    // 1: there are pictures without interface, 2: and the earlier one's vectors, 4: what is mended in color, 8: only the right half
 };
 
 layout(set = 0, binding = 0) uniform sampler2D shown;
@@ -42,10 +42,13 @@ const float Same = 1.15; // surfaces whose distances differ by less aren't told 
 const float Least = 2.0; // pixels between the ways of two surfaces, for a trail to be seen
 const int Reach = 3;     // tiles around something that moves that its trail may be in
 const uint None = 0xffffffffu;
+const uint Wrong = 0xfffffffeu; // the game's vectors don't fit the pictures here
 
 ivec2 Tiles() { return (size + tile - 1) / tile; }
 // For each tile: the farthest and the nearest thing in it, and for each one again: what is around it (Spread)
 uint Place(ivec2 at, uint part) { return (uint(at.y * Tiles().x + at.x) + part * uint(Tiles().x * Tiles().y)) * 4u; }
+// Behind the tiles: how many places the vectors were held against the pictures at, and how many didn't fit
+uint Votes() { return Place(ivec2(0), 2u); }
 bool In(vec2 p) { return all(greaterThanEqual(p, vec2(0.0))) && all(lessThan(p, vec2(size))); }
 bool Alike(vec3 a, vec3 b) { return all(lessThanEqual(abs(a - b), 0.006 * max(vec3(1.0), max(a, b)))); }
 
@@ -78,6 +81,11 @@ void main()
 	const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
 	if (any(greaterThanEqual(at, Tiles())))
 		return;
+	if (at == ivec2(0))
+	{
+		words[Votes()] = 0u;
+		words[Votes() + 1u] = 0u;
+	}
 	const vec2 texels = vec2(vectorSize) / vec2(size);
 	const ivec2 from = clamp(ivec2(floor(vec2(at * tile) * texels + 0.5)), ivec2(0), vectorSize - 1);
 	const ivec2 to = clamp(ivec2(floor(vec2((at + 1) * tile) * texels + 0.5)), from + 1, vectorSize);
@@ -103,6 +111,58 @@ void main()
 	Keep(Place(at, 0u), uvec4(which, floatBitsToUint(farthest), floatBitsToUint(nearest)));
 }
 #elif TRAILS_PASS == 1
+float Light(vec3 c) { const float l = dot(max(c, vec3(0.0)), vec3(0.3, 0.6, 0.1)); return l / (0.3 + l); }
+vec3 Smooth(vec2 q)
+{
+	const vec2 corner = floor(q - 0.5), part = q - 0.5 - corner;
+	const ivec2 c = ivec2(corner), most = size - 1;
+	return mix(mix(texelFetch(before, clamp(c, ivec2(0), most), 0).rgb, texelFetch(before, clamp(c + ivec2(1, 0), ivec2(0), most), 0).rgb, part.x),
+		mix(texelFetch(before, clamp(c + ivec2(0, 1), ivec2(0), most), 0).rgb, texelFetch(before, clamp(c + 1, ivec2(0), most), 0).rgb, part.x), part.y);
+}
+// Whether the game's vector at a texel leads to what is there, by the two pictures
+bool Fits(ivec2 t, inout uvec2 votes)
+{
+	const vec2 p = (vec2(t) + 0.5) * vec2(size) / vec2(vectorSize), q = p + Way(t);
+	const float z = Away(t);
+	float a[16], b[16], weight[16], all_ = 0.0, aside = 0.0, bside = 0.0;
+	int i;
+	for (i = 0; i < 16; i++)
+	{
+		const vec2 off = (vec2(i % 4, i / 4) - 1.5) * (float(tile) * 0.5), here = p + off, there = q + off;
+		weight[i] = 0.0;
+		a[i] = b[i] = 0.0;
+		if (In(here) && In(there))
+		{
+			const float now = Away(Texel(here)), then = AwayThen(TexelThen(there));
+			if (max(max(now, then), z) <= min(min(now, then), z) * Same)
+			{
+				weight[i] = 1.0;
+				a[i] = Light(texelFetch(shown, ivec2(here), 0).rgb);
+				b[i] = Light(Smooth(there));
+			}
+		}
+		all_ += weight[i];
+		aside += a[i];
+		bside += b[i];
+	}
+	if (all_ < 8.0)
+		return true;
+	aside /= all_;
+	bside /= all_;
+	float apart = 0.0, detail = 0.0;
+	for (i = 0; i < 16; i++)
+	{
+		const float one = weight[i] * (a[i] - aside), other = weight[i] * (b[i] - bside);
+		apart += abs(one - other);
+		detail += 0.5 * (abs(one) + abs(other));
+	}
+	if (detail < 0.01 * all_)
+		return true;
+	const bool fits = apart <= 0.75 * detail;
+	votes += uvec2(1u, fits ? 0u : 1u);
+	return fits;
+}
+
 // The nearest thing within reach of a tile, and what is behind it: the closest that there is
 void main()
 {
@@ -145,16 +205,57 @@ void main()
 		if (max(apart.x, apart.y) < Least)
 			which.x = None;
 	}
+	uvec2 votes = uvec2(0u);
+	if (which.x != None)
+	{
+		if (!Fits(ivec2(which.x & 0xffffu, which.x >> 16), votes))
+			which.x = Wrong;
+	}
+	else
+	{
+		// At the picture's edge what is there came in, or goes out: the place beside it is in both
+		vec2 middle = (vec2(at) + 0.5) * float(tile);
+		const vec2 inside = min(middle, vec2(size) - middle), way = Way(Texel(middle));
+		if (min(inside.x, inside.y) <= float(size.y) * 0.25 && max(abs(way.x), abs(way.y)) >= 1.0)
+		{
+			if (!In(middle + way))
+				middle -= way;
+			if (In(middle) && !Fits(Texel(middle), votes))
+				which.x = Wrong;
+		}
+	}
+	if (votes.x != 0u)
+	{
+		atomicAdd(words[Votes()], votes.x);
+		atomicAdd(words[Votes() + 1u], votes.y);
+	}
 	Keep(Place(at, 1u), uvec4(which, floatBitsToUint(farther), floatBitsToUint(nearest)));
 }
 #else
+const vec3 Trail = vec3(0.7, 0.05, 0.05), Edge = vec3(0.05, 0.2, 0.7), Left = vec3(0.6, 0.5, 0.05);
+vec4 Marked(vec4 color, vec3 by) { return (parts & 4u) != 0u ? vec4(mix(color.rgb, by, 0.5), color.a) : color; }
+
 void main()
 {
 	const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
 	if (any(greaterThanEqual(at, size)))
 		return;
+	if ((parts & 8u) != 0u && at.x <= size.x / 2)
+	{
+		if (at.x >= size.x / 2 - 1)
+			imageStore(made, at, vec4(0.7, 0.7, 0.7, 1.0));
+		return;
+	}
 	const vec2 p = vec2(at) + 0.5;
 	const uvec4 around = Taken(Place(at / tile, 1u));
+	// Where they don't fit, or nowhere if they don't at half of the places
+	const uvec2 votes = uvec2(words[Votes()], words[Votes() + 1u]);
+	if (around.x == Wrong || (votes.x >= 16u && votes.y * 2u > votes.x))
+	{
+		if ((parts & 4u) != 0u && around.x == Wrong)
+			imageStore(made, at, Marked(mix(texelFetch(before, at, 0), texelFetch(shown, at, 0), time), Left));
+		return;
+	}
 	const bool trail = around.x != None;
 	vec2 way, from = p; // of what is there if it isn't the nearest thing, and where that is seen
 	float away;
@@ -233,7 +334,7 @@ void main()
 		// What stays as it is in both is interface, or as plain as a clear sky: right as it is either way
 		if (Alike(here.rgb, hereThen.rgb))
 		{
-			imageStore(made, at, mix(hereThen, here, time));
+			imageStore(made, at, Marked(mix(hereThen, here, time), trail ? Trail : Edge));
 			return;
 		}
 		// And where it would come from: only if it's plain, and not from an interface that the picture's edge has
@@ -257,6 +358,6 @@ void main()
 		const float share = (off.x == 1 ? part.x : 1.0 - part.x) * (off.y == 1 ? part.y : 1.0 - part.y);
 		sum += (takeLater ? texelFetch(shown, q, 0) : texelFetch(before, q, 0)) * share;
 	}
-	imageStore(made, at, sum);
+	imageStore(made, at, Marked(sum, trail ? Trail : Edge));
 }
 #endif

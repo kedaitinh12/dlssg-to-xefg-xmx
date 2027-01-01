@@ -10,7 +10,8 @@
 // The blurred trail behind something that moves in front of a scene, as a car, and the picture's edges while the camera turns. What is there in a
 // generated frame is in one of the two real ones only: in the other it's behind the car, or outside of the picture. XeFG blends both all the same.
 // The depths and the motion vectors of both tell which one has it, so this takes it from there. What neither the vectors nor the depths tell apart
-// stays XeFG's, and so does the car itself (tests/end_to_end, -trail).
+// stays XeFG's, and so does the car itself (tests/end_to_end). And so does all of a place where the two pictures say that the game's vectors are wrong.
+// The menu calls it GhostBuster
 class CleanTrails
 {
 public:
@@ -31,6 +32,7 @@ public:
 		bool inverted = false;             // what is near has the greater depth
 		float nearPlane = 0.0f, farPlane = 0.0f;
 		uint32_t width = 0u, height = 0u;
+		int32_t show = 0; // CleanTrailsPolicy::ShownParts
 	};
 	// A pair of real frames: which surfaces are near each other in the picture. Whether Fill has something to go by. The list has other descriptor heaps afterwards
 	bool Record(ID3D12Device* device, ID3D12GraphicsCommandList* list, const Input& in) noexcept;
