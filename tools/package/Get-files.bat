@@ -8,6 +8,8 @@ rem The rest of this file is the PowerShell script that does it. It starts only 
 setlocal
 set "XEMFG_SELF=%~f0"
 set "XEMFG_ASK=%~1"
+rem From a newer PowerShell this one would look for its commands in the wrong folders
+set "PSModulePath="
 powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$t = [IO.File]::ReadAllText($env:XEMFG_SELF); & ([ScriptBlock]::Create($t.Substring($t.LastIndexOf('#SCRIPT#') + 8)))"
 set "XEMFG_CODE=%ERRORLEVEL%"
 if "%XEMFG_ASK%"=="" pause
@@ -28,17 +30,28 @@ $xess = 'https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d8
 
 function Say([string]$text, [string]$color = 'Gray') { Write-Host $text -ForegroundColor $color }
 
+function Get-Sha256([string]$file) {
+    $stream = [IO.File]::OpenRead($file)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '' } finally { $stream.Dispose(); $sha.Dispose() }
+}
+
+# A file that somebody else has put there stays as it is
 function Get-One([string]$url, [string]$to, [string]$sha256) {
     $name = Split-Path -Leaf $to
-    if ((Test-Path -LiteralPath $to) -and (Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash -eq $sha256) { Say "  $name is there already"; return }
+    $mine = (Test-Path -LiteralPath $list) -and (@(Get-Content -LiteralPath $list) -contains $to.Substring($here.Length + 1))
+    if (Test-Path -LiteralPath $to) {
+        if ($sha256 -and (Get-Sha256 $to) -eq $sha256) { Say "  $name is there already"; return }
+        if (-not $mine) { Say "  There is a $name already, another version. It stays. Delete it first if you want this one"; return }
+    }
     Say "  $name ..."
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
     $part = "$to.part"
     Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $part -Headers @{ 'User-Agent' = 'XeMFG' }
-    $is = (Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash
+    $is = Get-Sha256 $part
     if ($sha256 -and $is -ne $sha256) { Remove-Item -LiteralPath $part; throw "$name isn't the file that it should be (SHA-256 $is). Nothing was changed." }
     Move-Item -LiteralPath $part -Destination $to -Force
-    Add-Content -LiteralPath $list -Value $to.Substring($here.Length + 1)
+    if (-not $mine) { Add-Content -LiteralPath $list -Value $to.Substring($here.Length + 1) }
     Say "  $name is there" 'Green'
 }
 
@@ -80,7 +93,7 @@ function Get-Streamline {
     try {
         Say "  $($found.Name), nearly 300 MB ..."
         Invoke-WebRequest -UseBasicParsing -Uri $found.Url -OutFile $zip -Headers @{ 'User-Agent' = 'XeMFG' }
-        if ($found.Sha256 -and (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $found.Sha256) { throw "$($found.Name) didn't arrive whole. Try again." }
+        if ($found.Sha256 -and (Get-Sha256 $zip) -ne $found.Sha256) { throw "$($found.Name) didn't arrive whole. Try again." }
         Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
         $archive = [IO.Compression.ZipFile]::OpenRead($zip)
         try {

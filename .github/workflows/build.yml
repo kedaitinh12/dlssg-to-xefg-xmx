@@ -1192,6 +1192,16 @@ jobs:
             }
             $new = & $list | Where-Object { $_ -notin $before }
             $new
+            # Another version that the player has put there stays, and isn't taken away with the rest
+            if ($game -like "*OptiScaler*") {
+              & cmd /c "`"$root\Get-files.bat`" remove"
+              Set-Content -LiteralPath (Join-Path $root libxess_fg.dll) "the player's"
+              & cmd /c "`"$root\Get-files.bat`" xefg"
+              & cmd /c "`"$root\Get-files.bat`" remove"
+              if ((Get-Content -LiteralPath (Join-Path $root libxess_fg.dll)) -ne "the player's") { throw "the player's own libxess_fg.dll is gone" }
+              Remove-Item -LiteralPath (Join-Path $root libxess_fg.dll)
+              & cmd /c "`"$root\Get-files.bat`" all"
+            }
             foreach ($file in $wanted[$game]) { if ($file -notin $new) { throw "${game}: $file is missing" } }
             foreach ($file in $new | Where-Object { $_ -like "*.dll" }) {
               $by = Get-AuthenticodeSignature -LiteralPath (Join-Path $root $file)
