@@ -2510,14 +2510,14 @@ jobs:
 
   # The same on Vulkan, with Mesa's software renderer and Vulkan's validation
   end-to-end-vulkan:
-    name: Generated frames on lavapipe ${{ matrix.part }}/11
+    name: Generated frames on lavapipe ${{ matrix.part }}/12
     needs: windows
     runs-on: windows-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 
     steps:
       - uses: actions/checkout@v5
@@ -2747,6 +2747,7 @@ jobs:
           $failed = @()
           function Run([string]$name, [string[]]$arguments, [string]$says = "") {
             Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
             $clock = [Diagnostics.Stopwatch]::StartNew()
             & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug @arguments
@@ -2761,14 +2762,6 @@ jobs:
           }
           $buster = "-set", "CleanTrails=1", "-status", "GhostBuster (experimental) | [on]"
           $edged = '"api":"vulkan","mode":'
-          # As on Direct3D 12: a game that draws its frames and gives no picture without interface
-          if ($env:PART -eq "11") {
-            $cleaner = "-set", "HudTierMode=4", "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-status", "HUD T4: Cleaner UI", "-before", "12"
-            Run "A picture without interface is given" ($cleaner + ("-hudless", "-save", "e2e\given.bin"))
-            $find = $cleaner + ("-set", "FindHudless=1", "-against", "e2e\given.bin", "-atmost", "64", "0.5")
-            Run "It's found before the interface is drawn" ($find + ("-drawn", "over", "-status", "[found: from before the HUD is drawn over it]"))
-            Run "It's found beside the shown one" ($find + ("-drawn", "beside", "-status", "[found: a picture that the game finished before the shown one]"))
-          }
           # A run takes up to 3 minutes on GitHub's slowest computer: at most eight in a part
           if ($env:PART -eq "10") {
             $rim = "-disc", "0,0", "-pan", "40,0", "-before", "20", "-rim", "5"
@@ -2800,6 +2793,14 @@ jobs:
             python -m pip install --quiet numpy zstandard
             python tests\end_to_end\recording_test.py e2e\given e2e\given.txt
             if ($LASTEXITCODE -ne 0) { $failed += "what was recorded" }
+          }
+          # As on Direct3D 12: a game that draws its frames and gives no picture without interface
+          if ($env:PART -eq "12") {
+            $cleaner = "-set", "HudTierMode=4", "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-status", "HUD T4: Cleaner UI", "-before", "12"
+            Run "A picture without interface is given" ($cleaner + ("-hudless", "-save", "e2e\given.bin"))
+            $find = $cleaner + ("-set", "FindHudless=1", "-against", "e2e\given.bin", "-atmost", "0", "0")
+            Run "It's found before the interface is drawn" ($find + ("-drawn", "over", "-status", "[found: from before the HUD is drawn over it]"))
+            Run "It's found beside the shown one" ($find + ("-drawn", "beside", "-status", "[found: a picture that the game finished before the shown one]"))
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 

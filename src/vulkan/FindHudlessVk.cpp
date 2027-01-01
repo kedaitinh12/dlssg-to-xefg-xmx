@@ -766,6 +766,16 @@ namespace
 	// ---- The hooks ----------------------------------------------------------------------------------------------------------------------------
 
 	// One function of the driver, under up to two names. T::On gets the one that was there and its arguments
+	// A driver may be made of these itself: Mesa's render passes are its dynamic rendering, and its older calls are its newer ones. What one of them
+	// calls is a part of it, and nothing that the game does
+	thread_local bool tWithin = false;
+	struct Within
+	{
+		Within() noexcept { tWithin = true; }
+		~Within() { tWithin = false; }
+		Within(const Within&) = delete;
+		Within& operator=(const Within&) = delete;
+	};
 	template <class T, class F> struct Hook;
 	template <class T, class R, class... A> struct Hook<T, R(VKAPI_PTR*)(A...)>
 	{
@@ -773,6 +783,9 @@ namespace
 		static inline Was was[2]{};
 		template <int I> static VKAPI_ATTR R VKAPI_CALL Call(A... a)
 		{
+			if (tWithin)
+				return was[I](a...);
+			const Within within;
 			if constexpr (requires { T::kCaller; })
 				return T::On(was[I], XEFG_RETURN_ADDRESS(), a...);
 			else
