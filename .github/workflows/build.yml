@@ -1976,7 +1976,7 @@ jobs:
       # (src/Timing/MfgOutputsPolicy.h). The old way, where XeFG gets the game's picture for the first frame, is an option. All three are the same
       # picture bit for bit, and the mod's log has to say which one it was. After it six cuts: every picture is the game's newest frame then
       - name: Where the generated frames are written
-        if: ${{ !cancelled() && matrix.part == 3 }}
+        if: ${{ !cancelled() && matrix.part == 1 }}
         shell: pwsh
         run: |
           $failed = @()
