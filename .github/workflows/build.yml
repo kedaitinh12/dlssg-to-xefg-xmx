@@ -1669,14 +1669,14 @@ jobs:
   # The Windows job's package with Intel's public libxess_fg.dll on WARP, Windows' software renderer. A scene that is known at every moment goes in
   # as Streamline would give it, and the generated frames are compared with it: tests/end_to_end.
   end-to-end:
-    name: Generated frames on WARP ${{ matrix.part }}/4
+    name: Generated frames on WARP ${{ matrix.part }}/5
     needs: windows
     runs-on: windows-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5]
 
     steps:
       - uses: actions/checkout@v5
@@ -1918,7 +1918,7 @@ jobs:
 
       # What came later than the runs above, as a step of its own: the script of that one is as long as GitHub lets one be that has an expression in it
       - name: Generated frames, what came later
-        if: ${{ !cancelled() && matrix.part <= 3 }}
+        if: ${{ !cancelled() && (matrix.part <= 2 || matrix.part == 5) }}
         shell: pwsh
         env:
           PART: ${{ matrix.part }}
@@ -1987,7 +1987,7 @@ jobs:
             Run "Inner layers for every 2nd picture while the camera turns" ("-turn", "0,-3", "-before", "30", "-hudless", "-set", "NetworkPath=5", "-frames", "3", "-set", "FastNetworksD3D12=0", "-set", "DeepReuse=1")
             Remove-Item env:XEFG_FAST_NETWORKS_TEST
           }
-          if ($env:PART -eq "3") {
+          if ($env:PART -eq "5") { # part 3 ran out of its 35 minutes with them
             # An RX 6000 as they are, with XEFG_FAST_NETWORKS_TEST from 5 on: Delta-FG's kernels against the usual ones, and then the usual ones in waves of 64
             # against the quicker of those. Each of the three networks keeps the quickest, and the menu and the log say which that is
             function Lanes([int]$lanes) { foreach ($network in "coarse motion", "fine motion", "U-Net") { "-status", "$network ($lanes lanes)" } }
@@ -2220,7 +2220,7 @@ jobs:
 
       # The motion networks' coarse one from an earlier picture (CoarseReuse), alone and next to the U-Net's inner layers
       - name: Generated frames, the coarse motion network now and then
-        if: ${{ !cancelled() && matrix.part == 2 }}
+        if: ${{ !cancelled() && matrix.part == 5 }}
         shell: pwsh
         run: |
           $failed = @()
