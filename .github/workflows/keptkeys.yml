@@ -1,7 +1,7 @@
-name: Trial, no camera
+name: Trial, kept keys
 on:
   push:
-    branches: ["trial/chat-nocamera"]
+    branches: ["trial/chat-keptkeys"]
 permissions:
   contents: read
   actions: read
@@ -13,9 +13,9 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
         with:
-          name: dlssg-to-xefg-1095
+          name: dlssg-to-xefg-1120
           path: package
-          run-id: 53013775418
+          run-id: 53049921742
           github-token: ${{ github.token }}
       - name: Build the test
         shell: pwsh
@@ -42,15 +42,28 @@ jobs:
       - name: Look
         shell: pwsh
         run: |
-          function Run([string]$name, [string[]]$arguments) {
-            Write-Host "=== $name"
+          $kept = "$env:LOCALAPPDATA\dlssg-to-xefg\d3d12_pso_cache_v1_*.bin"
+          $known = @{}
+          foreach ($run in 1..4) {
+            Write-Host "=== start $run"
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
-            $clock = [Diagnostics.Stopwatch]::StartNew()
-            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll @arguments
-            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s, exit code $LASTEXITCODE"
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll | Select-Object -Last 1
+            Get-Content e2e\*.log | Where-Object { $_ -match "context timing" }
+            $bytes = [IO.File]::ReadAllBytes((Get-ChildItem $kept | Select-Object -First 1).FullName)
+            $count = [BitConverter]::ToUInt32($bytes, 16); $at = 20
+            Write-Host "$count entries, $($bytes.Length) bytes"
+            for ($k = 0; $k -lt $count; $k++) {
+              $root = [Convert]::ToHexString($bytes, $at, 32); $cs = [Convert]::ToHexString($bytes, $at + 36, 32)
+              $flags = [BitConverter]::ToUInt32($bytes, $at + 72); $size = [BitConverter]::ToUInt32($bytes, $at + 76)
+              $key = "$root $cs"
+              if (-not $known[$key]) { $known[$key] = $run; if ($run -gt 1 -or $size -gt 900) { Write-Host "  new: root $($root.Substring(0, 12)) cs $($cs.Substring(0, 12)) flags $flags blob $size" } }
+              $at += 80 + $size
+            }
+            Copy-Item (Get-ChildItem e2e\*.log | Select-Object -First 1).FullName "roles$run.txt"
           }
-          Run "camera" @("-save", "e2e\all.bin")
-          Run "without the camera in every third" @("-gaps", "-against", "e2e\all.bin")
-          Run "4x" @("-frames", "3", "-save", "e2e\four.bin")
-          Run "4x without the camera in every third" @("-frames", "3", "-gaps", "-against", "e2e\four.bin")
+          $strip = { param($f) Get-Content $f | Where-Object { $_ -match "pso_role" } | ForEach-Object { $_ -replace "^\[[^\]]*\] ", "" } }
+          Write-Host "--- roles that differ between start 1 and 2"
+          Compare-Object (& $strip roles1.txt) (& $strip roles2.txt) | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" } | Select-Object -First 20
+          Write-Host "--- the first three roles"
+          & $strip roles2.txt | Select-Object -First 3
           exit 0
