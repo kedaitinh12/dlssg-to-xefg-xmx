@@ -1852,8 +1852,9 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		static_cast<xefg_network_port::LinAlgShapePref>(gHostLinAlgShapePref.load(std::memory_order_acquire)),
 		gHostLinAlgRtx50.load(std::memory_order_acquire),
 		hostModel16UNet,
-		hostModel16UNet && xefg_wmma::HasAmdMatrixCores()
+		hostModel16UNet && xefg_wmma::MatrixNetworksRun()
 	});
+	xefg_dp4a_port::SetTimed(hostNetPortPref == xefg_network_port::NetworkPortBackendPref::Auto);
 	if ((model == MfgKernels::Dp4aModel || hostModel16UNet) && !gHostNetworkPortLogged.exchange(true, std::memory_order_acq_rel))
 	{
 		Log::Info("network_port {}", xefg_network_port::FormatNetworkPortLog(hostNetPortDecision, hostNetPortPref));

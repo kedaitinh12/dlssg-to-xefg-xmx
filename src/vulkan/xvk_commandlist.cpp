@@ -357,9 +357,12 @@ void STDMETHODCALLTYPE CommandList::Dispatch(UINT x, UINT y, UINT z)
             }
         }
     }
-    if (dotPortActive_ && !inDotPortCallback_ && xefg_dp4a_port::OnDispatch(this, x, y, z))
+    const bool asked = dotPortActive_ && !inDotPortCallback_;
+    if (asked && xefg_dp4a_port::OnDispatch(this, x, y, z))
         return;
     DispatchRaw(x, y, z);
+    if (asked)
+        xefg_dp4a_port::AfterDispatch(); // it may be timing the dispatches that it leaves alone
 }
 
 void CommandList::DispatchFromDotPort(UINT x, UINT y, UINT z)
@@ -2850,7 +2853,9 @@ bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t mo
     dev->RecordFastNetworksState(fnDec.enabled, fnDec.reason);
     cfg.vulkanTables = useFast ? &dev->programs().FastDotTables() : &dev->programs().DotTables();
     cfg.vulkanUsualTables = useFast ? &dev->programs().DotTables() : nullptr;
+    cfg.timed = dev->DotKernelTest() == 0u; // the workflow looks at the faster kernels then
     if (dev->DotKernelTest() != 0u) {
+        cfg.software = true;
         cfg.trialWait = 6u;
         cfg.trialFails = dev->DotKernelTest() == 2u ? ~0u : 0u;
         cfg.takes[1] = dev->DotKernelTest() == 3u ? 2.0 : 0.5;

@@ -7140,6 +7140,25 @@ int main()
 			d = ResolveNetworkPortBackend(usableOnly);
 			CHECK(d.backend == NetworkPortBackend::None && std::string_view(d.reason) == "dot_usable_not_preferred");
 
+			// Model 16 with its setting: there, too, as on RDNA 3's integrated graphics, whose matrix cores the networks don't run by. The game's clock decides then
+			{
+				auto usable16 = usableOnly;
+				usable16.model = kPortedXmxModel;
+				CHECK(ResolveNetworkPortBackend(usable16).backend == NetworkPortBackend::None);
+				usable16.model16UNet = true;
+				for (const int32_t path : { 0, 4, 5 })
+				{
+					usable16.runtimePath = path;
+					d = ResolveNetworkPortBackend(usable16);
+					CHECK(d.backend == NetworkPortBackend::DotProduct && d.dotWaveSize == 32u && std::string_view(d.reason) == "dot_usable_timed");
+				}
+				usable16.pref = NetworkPortBackendPref::Off;
+				CHECK(ResolveNetworkPortBackend(usable16).backend == NetworkPortBackend::None);
+				usable16.pref = NetworkPortBackendPref::Auto;
+				usable16.dotLevel = DotSupportLevel::None;
+				CHECK(ResolveNetworkPortBackend(usable16).backend == NetworkPortBackend::None);
+			}
+
 			// Explicit Dot on Usable (Pascal/RTX) -> DotProduct ("dot_forced")
 			auto forceDot = usableOnly; forceDot.pref = NetworkPortBackendPref::Dot;
 			d = ResolveNetworkPortBackend(forceDot);

@@ -1850,7 +1850,7 @@ jobs:
             Run "Cuts, 8 bits, by the game's picture" ($byPicture + ("-cuts", "-bits", "8", "-status", "[by the picture, cuts so far: 2]", "-better", "4.0,2.0,35.0"))
             Run "Cuts, seen, a scene that goes fast" ("-cuts", "-pan", "88,14", "-frames", "3", "-status", "[by the picture, cuts so far: 2]", "-better", "15.0,40.0,45.0")
             # The menu's three buttons (src/PerfOptions.h), pressed before the game starts, so that what waits for a start counts. What each turns on has to say that it runs
-            Run "Default Settings" ("-press", "Default Settings", "-status", "Default Settings: 5 settings changed.", "-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.4,9.0,28.3")
+            Run "Default Settings" ("-press", "Default Settings", "-status", "Default Settings: 4 settings changed.", "-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.4,9.0,28.3")
             Run "Default Settings, the camera turns" ("-press", "Default Settings", "-turn", "0,-6", "-status", "Generated frames along the camera's turn (experimental) | on", "-better", "14.0,30.5,17.8")
             Run "Quality" ("-press", "Quality", "-turn", "0,-6", "-status", "Sharper motion | on", "-status", "Generated frames along the camera's turn (experimental) | on",
               "-status", "Cleaner trails (experimental) | [on]", "-status", "HUD T4: Cleaner UI", "-status", "[x] Shadows that stand still", "-parts", "-better", "7.2,26.5,10.2")
@@ -2497,6 +2497,139 @@ jobs:
             Run "4x" ($side + ("-save", "e2e\four.bin"))
             Run "Its side frames' U-Net at 1/2" ($side + ("-set", "UNetSideHalf=1", "-status", "Side frames' U-Net at 1/2 (Vulkan, 3x and up) | on: ", "-against", "e2e\four.bin", "-same", "2"))
           }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+      # As on WARP. lavapipe takes these kernels only with XEFG_FAST_NETWORKS_TEST
+      - name: Networks timed against the way without the port
+        if: ${{ !cancelled() && matrix.part == 7 }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug -size 192x108 -set HudTierMode=5 -settle 400 @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "network_port|dp4a_port|dp4a_fast_networks" } | Select-Object -Last 12
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 200
+          }
+          $env:XEFG_FAST_NETWORKS_TEST = "1"
+          $line = "Faster networks for the XMX model | on"
+          Run "The XMX model without the port" ("-set", "Model16UNet=0", "-save", "e2e\without.bin")
+          $same = "-against", "e2e\without.bin", "-atmost", "0", "0", "-set", "FastNetworks=0", "-status"
+          $env:XEFG_NETWORK_TIMES_TEST = "1"
+          Run "The port takes less time" ($same + ("$line, less time on this card: coarse motion"))
+          $env:XEFG_NETWORK_TIMES_TEST = "2"
+          Run "The port takes more time" ($same + ("$line, but not faster on this card: left out for coarse motion, fine motion, U-Net"))
+          Remove-Item env:XEFG_FAST_NETWORKS_TEST, env:XEFG_NETWORK_TIMES_TEST
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+  # A job of its own beside the ones above, whose parts are near their time limit.
+  # Each of the three networks runs by the port's kernels where they take less time than the way without them. Which one that is on Windows' software
+  # renderer says XEFG_NETWORK_TIMES_TEST, whose 1 halves the times of the port's and whose 2 doubles them. The picture is the same to the bit
+  timed-networks:
+    name: Networks timed on WARP
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 35
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: dlssg-to-xefg-${{ github.run_number }}
+          path: package
+
+      - name: Build the test
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force e2e | Out-Null
+          $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\"
+          cmd /c "call `"$vcvars`" && $cl tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib && $cl tests\end_to_end\host_route.cpp /Fe:e2e\host_route.exe d3d12.lib dxgi.lib user32.lib"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
+
+      - name: WARP and XeFG
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "warp-1.0.23"
+          Expand-Archive $zip $dir -Force
+          Copy-Item "$dir\build\native\bin\x64\d3d10warp.dll" e2e
+          $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+          Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
+          if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
+
+      - name: Networks timed against the way without the port
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxell.dll" -OutFile e2e\libxell.dll
+          if ((Get-FileHash e2e\libxell.dll).Hash -ne "D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7") { throw "Unexpected hash of libxell.dll" }
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments, [string]$test = "end_to_end") {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & "e2e\$test.exe" e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "network_port|dp4a_port|dp4a_fast_networks|unet_scale" } | Select-Object -Last 14
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $line = "Faster networks for the XMX model | on"
+          $lost = "$line, but not faster on this card: left out for coarse motion, fine motion, U-Net"
+          $won = "$line, less time on this card: coarse motion"
+          $xmx = "-set", "HudTierMode=5", "-settle", "300"
+          Run "The XMX model without the port" ("-set", "HudTierMode=5", "-set", "Model16UNet=0", "-save", "e2e\without.bin")
+          $same = $xmx + ("-against", "e2e\without.bin", "-atmost", "0", "0")
+          Run "Both ways take turns" ($same + ("-status", "$line, being timed against the way without them"))
+          $env:XEFG_NETWORK_TIMES_TEST = "1"
+          Run "The port takes less time" ($same + ("-status", $won))
+          # The kernels for an RX 6000 are compared and timed against the usual ones first
+          $env:XEFG_FAST_NETWORKS_TEST = "1"
+          Run "The port with faster kernels takes less time" ($same + ("-status", "Faster networks (DX12, RDNA 2) | on, same image, less time on this card", "-status", $won))
+          # An RX 7000's: the usual ones in waves of 64, as on the integrated graphics of handhelds
+          $env:XEFG_FAST_NETWORKS_TEST = "4"
+          Run "The port in waves of 64 takes less time" ($same + ("-status", "Faster networks (DX12, RDNA 3) | on, same image, less time on this card", "-status", $won))
+          $env:XEFG_NETWORK_TIMES_TEST = "2"
+          Run "The port with faster kernels takes more time" ($same + ("-status", $lost))
+          Remove-Item env:XEFG_FAST_NETWORKS_TEST
+          Run "The port takes more time" ($same + ("-status", $lost))
+          Run "The same at 4x" ("-frames", "3", "-set", "HudTierMode=5", "-settle", "300", "-status", $lost)
+          # A U-Net at a part of its size only the port has, so it runs whatever the clock says
+          Run "The same with a smaller U-Net" ($xmx + ("-set", "UNetScale=1", "-status", "Size of the U-Net (DX12): 3/4 | on: ", "-status", "$line, but not faster on this card: left out for coarse motion, fine motion"))
+          # DP4A Performance has the same kernels for its own model
+          $performance = $xmx + ("-set", "NetworkPath=5")
+          Run "DP4A Performance without the port" ($performance + ("-save", "e2e\performance.bin"))
+          $env:XEFG_NETWORK_PORT_BACKEND = "dot" # on its own it takes a graphics card with fast dot products
+          $performance += "-against", "e2e\performance.bin", "-atmost", "0", "0", "-status"
+          Run "DP4A Performance, the port takes more time" ($performance + ("DP4A networks: on, but not faster on this card: left out for coarse motion, fine motion, U-Net"))
+          $env:XEFG_NETWORK_TIMES_TEST = "1"
+          Run "DP4A Performance, the port takes less time" ($performance + ("DP4A networks: on, less time on this card: coarse motion"))
+          Remove-Item env:XEFG_NETWORK_PORT_BACKEND
+          # XeFG's own swap chain, as with OptiScaler. A game that asks for one frame gets the DP4A model there
+          $host_ = "-frames", "3", "-games", "150", "-log"
+          Run "XeFG's own swap chain, the port takes less time" ($host_ + ("`"part`":`"unet`",`"runs`":`"port`"")) "host_route"
+          $env:XEFG_NETWORK_TIMES_TEST = "2"
+          Run "XeFG's own swap chain, the port takes more time" ($host_ + ("`"part`":`"unet`",`"runs`":`"without_port`"")) "host_route"
+          Remove-Item env:XEFG_NETWORK_TIMES_TEST
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
   # The two ways the Vulkan exports find their provider, on Linux against fakes: the runtime built into the dll (what this

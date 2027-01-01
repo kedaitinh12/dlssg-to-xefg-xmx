@@ -104,7 +104,7 @@ inline constexpr Setting kSettings[] = {
 	{ "ComposeIntoOutput", "XEFG_COMPOSE_INTO_OUTPUT", 1, 1, 1, 1, Counts::AtOnce,
 		"Performance: at 3x and 1440p 1.30 instead of 1.34 ms for each of the game's frames on an RX 9070 XT in another mod, next to nothing at 4x and 4K" },
 	{ "MfgDirectOutput", "XEFG_MFG_DIRECT_OUTPUT", 0, 0, 0, 0, Counts::AtOnce, "Performance: one copy less for each of the game's frames from 3x on, not measured" },
-	{ "Model16UNet", nullptr, 0, 1, 1, 1, Counts::AtOnce, "Performance: 6 % faster on Windows' software renderer, not measured on a graphics card" },
+	{ "Model16UNet", nullptr, 1, 1, 1, 1, Counts::AtOnce, kTimedInGame },
 	{ "RewrittenWarpD3D12", "XEFG_DELTA_WARP", 0, 1, 1, 1, Counts::NextStart, kTimedInGame },
 	{ "OpticalCompose", "XEFG_OPTICAL_COMPOSE", 0, 1, 1, 1, Counts::NextStart, kUnmeasuredGain },
 	{ "SkipWaits", "XEFG_SKIP_WAITS", 0, 1, 1, 1, Counts::AtOnce, kUnmeasuredGain },
