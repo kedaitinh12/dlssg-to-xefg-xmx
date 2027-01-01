@@ -1805,7 +1805,7 @@ aco_bin = (root / "src/MfgPort/Aco/aco_unet.bin").read_bytes()
 aco_rows = [r.split("\t") for r in (root / "src/MfgPort/Aco/aco_unet.tsv").read_text(encoding="utf-8").splitlines()[1:]]
 assert len(names) == 18 and [n for i, n in enumerate(r[0] for r in aco_rows[:-1]) if i == 0 or aco_rows[i - 1][0] != n] == names, "AcoUNetPolicy.h and BuildAcoUNet.py have the kernels in another order"
 assert aco_bin[:8] == b"XEMFGACO" and hashlib.sha256(aco_bin[48:]).digest() == aco_bin[16:48] and hashlib.sha256(aco_bin).hexdigest() == aco_rows[-1][-1], "aco_unet.bin isn't the one that aco_unet.tsv lists"
-machines = {"gfx1100": 65, "gfx1101": 70, "gfx1102": 71, "gfx1103": 68, "gfx1200": 72, "gfx1201": 78}
+machines = {"gfx1100": 65, "gfx1101": 70, "gfx1102": 71, "gfx1103": 68, "gfx1150": 67, "gfx1151": 74, "gfx1152": 85, "gfx1153": 88, "gfx1200": 72, "gfx1201": 78}
 entries = [struct.unpack_from("<BBHII", aco_bin, 48 + 12 * i) for i in range(struct.unpack_from("<I", aco_bin, 12)[0])]
 listed = {(names.index(r[0]), machines[c]): r[-1] for r in aco_rows[:-1] for c in r[1].split(",")}
 assert {(e[0], e[1]) for e in entries} == set(listed) and all(hashlib.sha256(aco_bin[e[3]:e[3] + e[4]]).hexdigest() == listed[e[0], e[1]] for e in entries), "a kernel in aco_unet.bin has another sum than aco_unet.tsv says"

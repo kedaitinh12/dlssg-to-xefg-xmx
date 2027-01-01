@@ -1,4 +1,4 @@
-"""The kernels of src/MfgPort/Aco/kernels as machine code for RDNA 3 and 4, in the file that the mod reads (src/MfgPort/Aco/aco_unet.bin).
+"""The kernels of src/MfgPort/Aco/kernels as machine code for RDNA 3, 3.5 and 4, in the file that the mod reads (src/MfgPort/Aco/aco_unet.bin).
 
 usage: BuildAcoUNet.py <the folder that BuildMesa.sh was given> [--check] [--work <folder>]
 Writes aco_unet.bin and aco_unet.tsv, which has the SHA-256 of every kernel in it. With --check it compares with what is there and changes nothing.
@@ -16,11 +16,14 @@ here = Path(__file__).resolve().parent
 folder = here.parents[1] / 'src/MfgPort/Aco'
 sources = folder / 'kernels'
 
-# Chips of a family: Mesa's name, clang's, the machine in the ELF's header
+# Chips of a family: Mesa's name, LLVM's, the machine in the ELF's header (EF_AMDGPU_MACH_AMDGCN_*). A wave of RDNA 3.5 holds a matrix as one of RDNA 3 does
 families = {
-    'Rdna3': [('navi31', 'gfx1100', 0x41), ('navi32', 'gfx1101', 0x46), ('navi33', 'gfx1102', 0x47), ('phoenix', 'gfx1103', 0x44)],
+    'Rdna3': [('navi31', 'gfx1100', 0x41), ('navi32', 'gfx1101', 0x46), ('navi33', 'gfx1102', 0x47), ('phoenix', 'gfx1103', 0x44),
+              ('gfx1150', 'gfx1150', 0x43), ('gfx1151', 'gfx1151', 0x4a), ('gfx1152', 'gfx1152', 0x55), ('gfx1153', 'gfx1153', 0x58)],
     'Rdna4': [('gfx1200', 'gfx1200', 0x48), ('gfx1201', 'gfx1201', 0x4e)],
 }
+# Ubuntu 24.04's clang 18 doesn't know these two yet. It only assembles the few lines before Mesa's code, which are the same on all of RDNA 3.5
+assembled = {'gfx1152': ('gfx1150', 0x43), 'gfx1153': ('gfx1150', 0x43)}
 THREADS = 128
 
 # In AcoUNetPolicy.h's order. Source, defines, tables that it reads beside its own buffers (0), families
@@ -163,11 +166,13 @@ class Builder:
         packed = msgpack.packb(metadata(c, ident, family, max(4, len(sets)) if compose else 4), use_bin_type=True)
         (path / 'pal.note').write_bytes(struct.pack('<III', 7, len(packed), 32) + b'AMDGPU\0\0' + packed + bytes(-len(packed) % 4))
         (path / 'entry.s').write_text(entry)
-        sp.run(['clang', '-target', 'amdgcn-amd-amdpal', '-mcpu=' + gfx, '-c', 'entry.s', '-o', 'kernel.elf'], cwd=path, check=True)
-        elf = (path / 'kernel.elf').read_bytes()
-        need(elf[48] == machine and elf.count(body) == 1 and elf[18] == 224, f'{gfx} {name}: the ELF is for {elf[48]:#x}')
+        cpu, made = assembled.get(gfx, (gfx, machine))
+        sp.run(['clang', '-target', 'amdgcn-amd-amdpal', '-mcpu=' + cpu, '-c', 'entry.s', '-o', 'kernel.elf'], cwd=path, check=True)
+        elf = bytearray((path / 'kernel.elf').read_bytes())
+        need(elf[48] == made and elf.count(body) == 1 and elf[18] == 224, f'{gfx} {name}: the ELF is for {elf[48]:#x}')
         need(b'no relocations' in sp.check_output(['llvm-readelf', '-r', 'kernel.elf'], cwd=path), f'{gfx} {name}: relocations')
-        return dict(elf=elf, body=body, config=c)
+        elf[48] = machine
+        return dict(elf=bytes(elf), body=body, config=c)
 
 
 def main():

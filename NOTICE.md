@@ -360,7 +360,7 @@ Fork arithmetic modifications in W1c (only two locations):
   build 33. How that chain runs at a part of its size (step 0 on a tensor, step 11 by step 9's kernel) is after **Valarck**'s v22.1
   (`build_unet_wmma.py`, GPL-3.0), with the two passes named under *The U-Net at a part of its size*. The emulation for WARP and the check against plain sums (`tools/VerifyXeFgUNetChain.cpp`) are this mod's.
 
-### The U-Net's machine code from ACO for RDNA 3 and 4 (Overclockers' XeFG-Native-ACO)
+### The U-Net's machine code from ACO for RDNA 3, 3.5 and 4 (Overclockers' XeFG-Native-ACO)
 - `src/MfgPort/Aco/kernels` is `pool_stripe.comp`, `pool_pairs.comp`, `stripe_conv.comp`, `decoder_cells.comp`, `tail_low_tile.comp` and `layout.glsl` of
   **XeFG-Native-ACO** by **Overclockers** (v14-preview, commit `27b8489`, GPL-3.0), unchanged. Which kernel runs which layer on which cards, what it is given and in
   how many groups (`AcoUNetPolicy.h`), its root signature, and how AMD's driver is given the machine code (`AcoUNetD3d12.h`) are from there, too, by way of
@@ -368,7 +368,8 @@ Fork arithmetic modifications in W1c (only two locations):
   idea to compare every step in the game before it is used. None of AMD's headers is here.
 - `src/MfgPort/Aco/aco_unet.bin` is what `tools/aco` makes of these files with the compiler of **Mesa** 25.2.8 (ACO, MIT), and nobody else's compiled kernels are in it.
   `tools/aco/patch_mesa.py`, `compile_null.cpp` and `BuildAcoUNet.py` are after Valarck's `experiments/aco-win-rdna2` (`patch_mesa.py`, `dump.inc`,
-  `compile_null.cpp`, `overclockers_objects.py`, GPL-3.0), and the code they make is the same.
+  `compile_null.cpp`, `overclockers_objects.py`, GPL-3.0), and the code they make is the same. RDNA 3.5's four chips are this mod's. Which card's number is which chip is from
+  the **PCI ID Repository** (`pci.ids`, GPL-2.0-or-later or BSD-3-Clause) and Mesa, and a chip's number in an ELF from **LLVM** (`ELF.h`, Apache-2.0 with LLVM exceptions).
 - `tests/aco/emulator.h` and the check in `aco_unet_test.cpp` are after `check_unet.cpp` and `check_overclockers.cpp` there (GPL-3.0).
 - `src/MfgPort/Aco/kernels/tail_compose.comp` (the last layer and the composition in one) is `experiments/native-aco/kernels/tail_compose_map.comp` of XeFG-Native-ACO
   v14-preview by way of Valarck's `src/aco/overclockers/tail_compose.comp` (same commits, GPL-3.0), changed: it reads this mod's motion map, flow map and turn of the
