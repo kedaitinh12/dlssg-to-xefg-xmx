@@ -812,6 +812,95 @@ void Dlss(Bench& bench)
 	Check("DLSS: such a package is found in its folder", none && FindDlssPackage(sr) == sr + L"custom\\some-sr\\dlss\\some_sr_nvngx.dll");
 }
 
+// src/ChoiceTrial.h: what a game that ended leaves for the next one. Each Trial here stands for a game
+void Tried()
+{
+	using choice_trial::Trial;
+	namespace fs = std::filesystem;
+	const fs::path folder = fs::path(Folder()) / L"tried";
+	std::error_code error;
+	fs::remove_all(folder, error);
+	fs::create_directories(folder / L"one", error);
+	const auto put = [&](const wchar_t* name, const char* text) {
+		std::FILE* f = nullptr;
+		if (_wfopen_s(&f, (folder / name).c_str(), L"wb") == 0 && f)
+		{
+			std::fputs(text, f);
+			std::fclose(f);
+		}
+	};
+	put(L"a.dll", "1");
+	put(L"one\\b.DLL", "22");
+	uint64_t ended = 0u;
+	const auto run = [](Trial& t, uint64_t choice, uint32_t pictures) {
+		t.Begin(choice);
+		for (uint32_t i = 0u; i < pictures; ++i)
+			t.Ran(choice);
+	};
+	bool first, worked, refused, last, again, later, other, left;
+	{
+		Trial t;
+		t.Open(folder, ended);
+		t.Wanted(5u);
+		first = ended == 0u && t.Instead(5u) == 5u;
+		run(t, 5u, Trial::kPictures);
+		t.Wanted(6u);
+		run(t, 6u, Trial::kPictures - 1u); // and there the game ends
+	}
+	{
+		Trial t;
+		t.Open(folder, ended);
+		t.Wanted(6u);
+		refused = ended == 6u && t.Instead(6u) == 5u; // the one that worked
+		worked = t.Instead(5u) == 5u;
+		t.Wanted(6u); // the menu says the same every second
+		refused = refused && t.Instead(6u) == 5u;
+	}
+	{
+		Trial t;
+		t.Open(folder, ended);
+		t.Wanted(6u);
+		last = ended == 0u && t.Instead(6u) == 5u; // still, at every start
+		t.Wanted(0u);
+		t.Wanted(6u);
+		again = t.Instead(6u) == 6u; // the player picked it anew
+		run(t, 6u, 3u);
+		t.End(); // let go of, as when the player leaves the level
+	}
+	{
+		Trial t;
+		t.Open(folder, ended);
+		left = ended == 0u && t.Instead(6u) == 6u;
+		run(t, 5u, 1u); // has worked: no mark
+	}
+	{
+		Trial t;
+		t.Open(folder, ended);
+		left = left && ended == 0u;
+		run(t, 7u, 1u);
+	}
+	put(L"a.dll", "333"); // another version
+	{
+		Trial t;
+		t.Open(folder, ended);
+		later = ended == 0u && t.Instead(7u) == 7u;
+		run(t, 7u, 1u);
+	}
+	{
+		Trial t;
+		t.Open(folder / L"not there", ended);
+		other = ended == 0u && t.Instead(7u) == 7u;
+		run(t, 7u, 99u);
+	}
+	char text[160];
+	std::snprintf(text, sizeof(text), "%d%d%d%d%d%d%d%d", first, worked, refused, last, again, left, later, other);
+	Check("a choice that ended a game: the one that worked last comes instead, until it is picked anew or its files change", first && worked && refused && last && again && left && later && other, text);
+	const auto round = choice_trial::Record::From("files 12 0\nworked 0 0\nbroken\nworked 200000001 0\ntrying 400000000 1f\nfailed");
+	Check("a choice that ended a game: its file is read as it was written, and what is broken in it is left out", round.files == 0x12u && round.worked.size() == 1u && round.failed.empty() &&
+		round.trying == 0x400000000u && round.process == 0x1fu && choice_trial::Record::From(round.Text()).Text() == round.Text());
+	fs::remove_all(folder, error);
+}
+
 void Run()
 {
 	Bench bench;
@@ -909,95 +998,6 @@ void FsrFolders(Bench& bench, const std::wstring& folder)
 	none.kind = 1u;
 	const Result r = Upscaled(bench, 192u, 108u, 384u, 216u, 8, 0.0, 1.0, none);
 	Check("FSR 4: without its folder DittoSR does it, and why is said", r.ran && r.name.rfind("DittoSR", 0) == 0 && gInstead.find("XeMFG-SR\\exact") != std::string::npos, r.name + ", " + gInstead);
-}
-
-// src/ChoiceTrial.h: what a game that ended leaves for the next one. Each Trial here stands for a game
-void Tried()
-{
-	using choice_trial::Trial;
-	namespace fs = std::filesystem;
-	const fs::path folder = fs::path(Folder()) / L"tried";
-	std::error_code error;
-	fs::remove_all(folder, error);
-	fs::create_directories(folder / L"one", error);
-	const auto put = [&](const wchar_t* name, const char* text) {
-		std::FILE* f = nullptr;
-		if (_wfopen_s(&f, (folder / name).c_str(), L"wb") == 0 && f)
-		{
-			std::fputs(text, f);
-			std::fclose(f);
-		}
-	};
-	put(L"a.dll", "1");
-	put(L"one\\b.DLL", "22");
-	uint64_t ended = 0u;
-	const auto run = [](Trial& t, uint64_t choice, uint32_t pictures) {
-		t.Begin(choice);
-		for (uint32_t i = 0u; i < pictures; ++i)
-			t.Ran(choice);
-	};
-	bool first, worked, refused, last, again, later, other, left;
-	{
-		Trial t;
-		t.Open(folder, ended);
-		t.Wanted(5u);
-		first = ended == 0u && t.Instead(5u) == 5u;
-		run(t, 5u, Trial::kPictures);
-		t.Wanted(6u);
-		run(t, 6u, Trial::kPictures - 1u); // and there the game ends
-	}
-	{
-		Trial t;
-		t.Open(folder, ended);
-		t.Wanted(6u);
-		refused = ended == 6u && t.Instead(6u) == 5u; // the one that worked
-		worked = t.Instead(5u) == 5u;
-		t.Wanted(6u); // the menu says the same every second
-		refused = refused && t.Instead(6u) == 5u;
-	}
-	{
-		Trial t;
-		t.Open(folder, ended);
-		t.Wanted(6u);
-		last = ended == 0u && t.Instead(6u) == 5u; // still, at every start
-		t.Wanted(0u);
-		t.Wanted(6u);
-		again = t.Instead(6u) == 6u; // the player picked it anew
-		run(t, 6u, 3u);
-		t.End(); // let go of, as when the player leaves the level
-	}
-	{
-		Trial t;
-		t.Open(folder, ended);
-		left = ended == 0u && t.Instead(6u) == 6u;
-		run(t, 5u, 1u); // has worked: no mark
-	}
-	{
-		Trial t;
-		t.Open(folder, ended);
-		left = left && ended == 0u;
-		run(t, 7u, 1u);
-	}
-	put(L"a.dll", "333"); // another version
-	{
-		Trial t;
-		t.Open(folder, ended);
-		later = ended == 0u && t.Instead(7u) == 7u;
-		run(t, 7u, 1u);
-	}
-	{
-		Trial t;
-		t.Open(folder / L"not there", ended);
-		other = ended == 0u && t.Instead(7u) == 7u;
-		run(t, 7u, 99u);
-	}
-	char text[160];
-	std::snprintf(text, sizeof(text), "%d%d%d%d%d%d%d%d", first, worked, refused, last, again, left, later, other);
-	Check("a choice that ended a game: the one that worked last comes instead, until it is picked anew or its files change", first && worked && refused && last && again && left && later && other, text);
-	const auto round = choice_trial::Record::From("files 12 0\nworked 0 0\nbroken\nworked 200000001 0\ntrying 400000000 1f\nfailed");
-	Check("a choice that ended a game: its file is read as it was written, and what is broken in it is left out", round.files == 0x12u && round.worked.size() == 1u && round.failed.empty() &&
-		round.trying == 0x400000000u && round.process == 0x1fu && choice_trial::Record::From(round.Text()).Text() == round.Text());
-	fs::remove_all(folder, error);
 }
 
 // XeSS or FSR, by the dlls in that folder
