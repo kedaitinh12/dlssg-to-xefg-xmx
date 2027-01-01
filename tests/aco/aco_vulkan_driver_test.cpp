@@ -289,6 +289,12 @@ int main(int argc, char** argv)
 	};
 	driver = {}, driver.binaries = 2, refused("binary_count");
 	driver = {}, driver.binaries = 0, refused("binary_count");
-	driver = {}, driver.flags = 0x36, refused("machine"); // kernels for another chip than the one it compiles for
+	{
+		driver = {}, driver.flags = 0x36; // RX 6800
+		vk::Driver d;
+		d.Use(functions, kDevice, kLayout);
+		Expect(!d.Ask() && !pal::ChipOfMachine(d.Machine()), "a card that there are no kernels for");
+		AllBack();
+	}
 	printf("PASS\n");
 }

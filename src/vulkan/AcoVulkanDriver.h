@@ -79,7 +79,7 @@ public:
 	uint8_t Machine() const noexcept { return machine_; }
 	const pal::Places& Places() const noexcept { return places_; }
 
-	// number: another one for each kernel. Null when it is made
+	// kernel: the pack's for Machine(). Chips of one line have the same file there, so that it can name another. number: another one for each. Null when it is made
 	const char* Make(std::span<const uint8_t> kernel, uint32_t number, VkPipeline& pipeline) noexcept
 	{
 		pipeline = VK_NULL_HANDLE;
@@ -90,8 +90,6 @@ public:
 			pal::Object k;
 			if (pal::Open(kernel, k) != nullptr)
 				return "kernel";
-			if (k.Machine() != machine_)
-				return "machine";
 			const pal::Value* const shared = k.Stage()->Find(".lds_size");
 			std::vector<uint8_t> shellFile, made;
 			if (const char* const why = Compile(shell::kWhole, shared ? static_cast<uint32_t>(shared->number) : 0u, 16u + number, shellFile))
