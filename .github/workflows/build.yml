@@ -2454,6 +2454,7 @@ jobs:
           $failed = @()
           function Run([string]$name, [string[]]$arguments) {
             Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
             $clock = [Diagnostics.Stopwatch]::StartNew()
             & e2e\host_route.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
@@ -2735,7 +2736,7 @@ jobs:
 
       # The networks that go by what they found for an earlier picture, as on WARP
       - name: Generated frames, networks now and then
-        if: ${{ !cancelled() && matrix.part == 8 }}
+        if: ${{ !cancelled() && (matrix.part == 7 || matrix.part == 8) }}
         shell: pwsh
         run: |
           $failed = @()
@@ -2752,17 +2753,22 @@ jobs:
             Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
             Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 120
           }
+          function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
           $env:XEFG_FAST_NETWORKS_TEST = "1"
           $performance = "-set", "HudTierMode=5", "-set", "NetworkPath=5", "-set", "FastNetworks=0", "-size", "320x180", "-parts"
           $coarse = "-set", "CoarseReuse=1", "-status", "The coarse motion network (Vulkan): For every 2nd | on: left out in "
           $inner = "-set", "DeepReuse=1", "-status", "The U-Net's inner layers (Vulkan): For every 2nd | on: left out in "
-          Run "DP4A Performance, 2x" ($performance + ("-save", "e2e\game.bin"))
-          # A game that says it is RTX Remix, which the mod leaves alone as every DXVK otherwise
-          Run "The same by RTX Remix" ($performance + ("-engine", "DXVK_NvRemix", "-set", "RemixFrames=1", "-against", "e2e\game.bin", "-atmost", "0", "0"))
-          if (-not (Select-String -Quiet -SimpleMatch "Vulkan RTX Remix: its instance and device are prepared" (Get-ChildItem e2e\*.log))) { $failed += "the log says nothing of RTX Remix" }
-          Run "The coarse motion network for every 2nd picture" ($performance + $coarse + ("-better", "8.0,16.5,35.0"))
-          Run "The U-Net's inner layers for every 2nd picture" ($performance + $inner + ("-better", "8.4,16.9,35.4"))
-          Run "Both at 4x" ($performance + $coarse + $inner + ("-frames", "3", "-better", "8.2,16.8,31.0"))
+          Part 8 {
+            Run "DP4A Performance, 2x" ($performance + ("-save", "e2e\game.bin"))
+            # A game that says it is RTX Remix, which the mod leaves alone as every DXVK otherwise
+            Run "The same by RTX Remix" ($performance + ("-engine", "DXVK_NvRemix", "-set", "RemixFrames=1", "-against", "e2e\game.bin", "-atmost", "0", "0"))
+            if (-not (Select-String -Quiet -SimpleMatch "Vulkan RTX Remix: its instance and device are prepared" (Get-ChildItem e2e\*.log))) { $script:failed += "the log says nothing of RTX Remix" }
+            Run "The coarse motion network for every 2nd picture" ($performance + $coarse + ("-better", "8.0,16.5,35.0"))
+          }
+          Part 7 {
+            Run "The U-Net's inner layers for every 2nd picture" ($performance + $inner + ("-better", "8.4,16.9,35.4"))
+            Run "Both at 4x" ($performance + $coarse + $inner + ("-frames", "3", "-better", "8.2,16.8,31.0"))
+          }
           Remove-Item env:XEFG_FAST_NETWORKS_TEST
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
