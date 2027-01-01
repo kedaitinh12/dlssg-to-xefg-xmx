@@ -48,6 +48,7 @@
 #include "loader/EarlyLoaderCore.h"
 #include "loader/SessionMarkerWin.h"
 #include "optiscaler_plugin.h"
+#include "TranslatedApi.h"
 #include "rr/OpenRr.h"
 #include "rr/OwnRr.h"
 #include "rr/RayReconstruction.h"
@@ -74,6 +75,30 @@ namespace
 {
 	const OptiPluginApi* api = nullptr;
 	OptiPlugin* self = nullptr;
+
+	// The tab's language, with the letters that the menu's font has (MenuLanguage.h). OptiScaler doesn't say which font it is, but its ini does
+	bool inOptiScalersFont = false;
+
+	void StartMenuLanguage(const std::string& code)
+	{
+		try
+		{
+			auto menu = EarlyLoader::ParseIniSection(EarlyLoader::ResolveOptiScalerIniFromMainDll(ThisModulePath()), "Menu");
+			const auto is = [&menu](const char* key, const char* value) { return _stricmp(menu.entries[key].c_str(), value) == 0; };
+			const std::string& file = menu.entries["ttffontpath"];
+			menu_language::Ranges letters;
+			if (is("usehqfont", "false"))
+				letters = menu_language::LettersOfImGui();
+			else if (!file.empty() && !is("ttffontpath", "auto") && !is("theme", "modern")) // which has a font of its own
+				letters = menu_language::LettersOfFile(std::filesystem::path(std::u8string(file.begin(), file.end())));
+			inOptiScalersFont = menu_language::Start(ThisModulePath().parent_path() / L"languages", code, letters.empty() ? menu_language::LettersOfHack() : std::move(letters));
+			if (!code.empty())
+				Log::Info("menu_language \"chosen\":\"{}\",\"lines\":{},\"font\":{}", menu_language::Chosen(), menu_language::Lines(), static_cast<int>(menu_language::FontSays()));
+		}
+		catch (...)
+		{
+		}
+	}
 
 	std::mutex amdFlipMeterMutex;
 	AmdFlipMeterReg::ScanResult amdFlipMeterState;
@@ -221,12 +246,37 @@ namespace
 		HelpMarker(all.c_str());
 	}
 
+	void DrawLanguage()
+	{
+		if (menu_language::Languages().size() < 2u)
+			return; // no files: there is nothing to pick
+		const std::vector<std::string> names = menu_language::Names();
+		std::vector<const char*> shown;
+		for (const std::string& name : names)
+			shown.push_back(name.c_str());
+		int32_t chosen = menu_language::ChosenIndex();
+		if (api->Combo("Language", &chosen, shown.data(), static_cast<int32_t>(shown.size()), nullptr))
+		{
+			menu_language::Choose(menu_language::Languages()[static_cast<size_t>(chosen)].code);
+			if (menu_language::Chosen().empty())
+				api->ResetValue(self, "Language");
+			else
+				api->SetString(self, "Language", menu_language::Chosen().c_str());
+			unsavedSettings = true;
+		}
+		HelpMarker("Of this tab. What a language's file doesn't have stays in English. The files are in the folder languages beside the mod's dll, and\n"
+				   "README.txt there says how to add one. 'Save Settings' keeps the choice.");
+		if (inOptiScalersFont && menu_language::FontSays() != menu_language::Font::Fits)
+			api->TextDisabled("OptiScaler's menu font lacks letters of this language. To see all of them, set TTFFontPath=C:\\Windows\\Fonts\\segoeui.ttf under [Menu] in OptiScaler.ini and "
+							  "restart the game.");
+	}
+
 	bool Group(const char* id, const char* title, bool defaultOpen)
 	{
 		static std::unordered_map<std::string, bool> groupOpen;
 		auto [it, inserted] = groupOpen.emplace(id, defaultOpen);
 		(void)inserted;
-		const std::string label = std::format("{}  {}##grp_{}", it->second ? "v" : ">", title, id);
+		const std::string label = std::format("{}  {}##grp_{}", it->second ? "v" : ">", menu_language::Words(title), id);
 		if (api->Button(label.c_str()))
 			it->second = !it->second;
 		return it->second;
@@ -1445,6 +1495,7 @@ namespace
 		};
 
 		api->Section("Settings");
+		DrawLanguage();
 
 		const auto curApi = Plugin::activeApi.load(std::memory_order_acquire);
 		const bool isD3D12 = (curApi == Plugin::ActiveApi::D3D12);
@@ -4770,7 +4821,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		return false;
 	}
 
-	api = optiApi;
+	api = menu_language::Translated(optiApi);
 	self = plugin;
 	xefg_perf::gPress = PressPreset;
 	Log::SetOptiScalerLogSink(api, self);
@@ -4856,6 +4907,14 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 			Plugin::options.path = (Plugin::Path)pathVal;
 			Plugin::options.pathExplicit = true;
 		}
+	}
+
+	{
+		char language[32]{};
+		if (!api->GetString(self, "Language", language, sizeof(language), ""))
+			if (const auto it = fallbackIni.entries.find("language"); it != fallbackIni.entries.end())
+				strncpy_s(language, it->second.c_str(), _TRUNCATE);
+		StartMenuLanguage(language);
 	}
 
 	Plugin::options.hudlessUi = getBoolSetting("HudlessUi", Plugin::options.hudlessUi);

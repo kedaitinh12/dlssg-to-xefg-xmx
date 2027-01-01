@@ -841,6 +841,10 @@ jobs:
             Copy-Item third_party\libxess_fg.dll staging\libxess_fg.dll
           }
           Copy-Item bin\Release\xefg_mfg_programs\* $programs -Recurse
+          # The menus' languages, and the start of a new one
+          Copy-Item languages (Join-Path $dlssg "languages") -Recurse
+          python tools/menu_language.py template (Join-Path $dlssg "languages\template.pot")
+          if ($LASTEXITCODE -ne 0) { throw "The menus' texts couldn't be read from the code" }
 
           # Frame generation without OptiScaler goes into the game's folder, so it has one of its own here
           $alone = (New-Item -ItemType Directory -Path staging\standalone -Force).FullName
@@ -3085,6 +3089,14 @@ jobs:
           g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
             -I stubs -I ../../src policy_test.cpp -o policy_test
           ./policy_test
+
+      # Texts that nobody has translated are only counted here, a translation that can't be used fails
+      - name: The menus' languages
+        run: |
+          python3 tools/menu_language.py check languages/*.po
+          g++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -g -o /tmp/menu_language_test \
+            tests/menu_language/menu_language_test.cpp third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp
+          /tmp/menu_language_test languages
 
       - name: Optical D3D12 test
         working-directory: tests/vulkan_runtime

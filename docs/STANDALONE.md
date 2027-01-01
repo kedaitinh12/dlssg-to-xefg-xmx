@@ -62,6 +62,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 
 - **End** turns generated frames on and off. **Insert** opens the menu: how many frames, limit to the display, upscaling, and the same settings
   as this mod's tab in OptiScaler.
+- **Language** at the top of the menu (`Language=vi` under `[XeMFG XMX]`) shows it in Vietnamese, or in another language that has a file in the folder
+  `languages` beside the mod's dll. What the file doesn't have stays in English. `README.txt` there says how to add a language or mend a translation.
 - Play in **borderless or windowed** mode. Exclusive fullscreen of Direct3D games is turned into a borderless window (`Borderless=1`), choose
   the desktop's resolution in the game then.
 - With `Upscale=1` a game that runs at a lower resolution than its window is scaled up, with FSR 1 or MAKO (`Scaler=1`).

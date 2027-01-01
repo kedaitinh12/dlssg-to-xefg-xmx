@@ -8,6 +8,8 @@ on:
     branches: ["**"]
     paths:
       - 'src/standalone/**'
+      - 'src/MenuLanguage.h'
+      - 'languages/**'
       - 'src/warp/**'
       - 'src/ssgi/**'
       - 'src/host/HostHold*'
@@ -178,6 +180,7 @@ jobs:
         run: |
           $bin = "tests\standalone\bin"
           Copy-Item bin\Release\XeMFG-Standalone64.asi, bin\Release\XeMFG-Standalone32.asi, bin\Release\XeMFG-Host.exe, src\standalone\XeMFG-Standalone.ini $bin
+          Copy-Item languages $bin -Recurse
           # The runner's display is no measure
           (Get-Content $bin\XeMFG-Standalone.ini) -replace '^LimitToDisplay=1', 'LimitToDisplay=0' | Set-Content $bin\XeMFG-Standalone.ini
           $total = 0

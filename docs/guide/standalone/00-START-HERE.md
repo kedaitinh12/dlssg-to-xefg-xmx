@@ -36,6 +36,7 @@ Can't a dll go beside the game? Guide 07 has a way from outside.
 
 - **End** turns the frames on and off. **Insert** opens the menu. Both can be changed in `XeMFG-Standalone.ini` (`ToggleKey`, `MenuKey`).
 - Start with **Default Settings** at the top of the menu's own tab. **Max Performance** and **Quality** are beside it, **Undo** takes the last one back.
+- **Language** at the top of the menu: English or Vietnamese (Tiếng Việt). The files are in `custom\XeMFG XMX\dlssg\languages`, and `README.txt` there says how to add another one.
 - Settings are kept when the menu is closed. The ini file explains every one.
 
 If a game doesn't get to its first picture, the next start goes without the standalone. To remove it, delete the files again.
