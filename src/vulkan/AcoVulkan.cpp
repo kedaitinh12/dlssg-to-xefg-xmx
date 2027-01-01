@@ -612,11 +612,15 @@ bool AcoChain::Record(VkCommandBuffer buffer, uint32_t step, uint64_t out) noexc
     uint32_t words[48];
     static_assert(sizeof(words) == sizeof(pass.words) && sizeof(words) == xefg_aco::vk::kPushBytes);
     std::memcpy(words, pass.words, sizeof(words));
-    if (!options_.standIns.empty()) words[47] = options_.wrong;
+    uint32_t groups[3]{ pass.x, pass.y, pass.z };
+    if (!options_.standIns.empty()) {
+        words[47] = options_.wrong;
+        groups[0] = (outW_[step] + 7u) / 8u, groups[1] = (outH_[step] + 7u) / 8u, groups[2] = def.cout / 16u;
+    }
     vk.vkCmdBindPipeline(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->pipeline());
     bindSets_(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 2, &sets_[2u * set_], 0, nullptr);
     vk.vkCmdPushConstants(buffer, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(words), words);
-    vk.vkCmdDispatch(buffer, pass.x, pass.y, pass.z);
+    vk.vkCmdDispatch(buffer, groups[0], groups[1], groups[2]);
     Hazard(buffer);
     return true;
 }

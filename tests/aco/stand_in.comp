@@ -1,0 +1,127 @@
+#version 460
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// stand_in.hlsl for a Vulkan game: what a kernel of aco_unet.bin does, as plain sums, for Mesa's software renderer, which can't run AMD's machine code. It's given what
+// the kernels are, by the same layout (AcoVulkanDriver.h): the two images, and 48 words in which the buffers are by their addresses. STEP, CIN, COUT and LO are
+// the U-Net's layer. The build's job for it makes step0.spv to step11.spv of this, and XEFG_ACO_VULKAN_TEST has the mod take them on a device that is the CPU.
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform Constants { uvec4 K[12]; };
+layout(set = 0, binding = 0) uniform utexture2D Texture; // step 0's input, step 11's skip
+layout(set = 1, binding = 0, rgba32ui) uniform writeonly uimage2D Picture;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint w[]; };
+
+#define POOL (STEP < 4)
+#define UP (STEP == 5 || STEP == 7 || STEP == 9 || STEP == 11)
+#define AT(slot) Words(uvec2(K[4 + slot].x, K[4 + slot].y & 0xFFFFu))
+#if STEP == 11
+#define IN AT(0)
+#define WEIGHTS AT(1)
+#define PARAMS AT(2)
+#define IN_PADDED K[0].z
+#define IN_ROWS 0u
+#else
+#define WEIGHTS AT(0)
+#define PARAMS AT(1)
+#define OUT AT(2)
+#define IN AT(3)
+#define SKIP AT(4)
+#define IN_PADDED K[1].z
+#define IN_ROWS K[1].w
+#endif
+#define WRONG K[11].w // 1: it writes nothing, 2: one byte wrong, 3: a pixel more than it has to
+
+ivec4 Bytes(uint word) { return ivec4(word << 24, word << 16, word << 8, word) >> 24; }
+uvec4 Load4(Words from, uint pixel) { return uvec4(from.w[pixel * 4u], from.w[pixel * 4u + 1u], from.w[pixel * 4u + 2u], from.w[pixel * 4u + 3u]); }
+// What is beside the image is 0, as on the cards
+uvec4 Pixel(ivec2 at)
+{
+	return any(lessThan(at, ivec2(0))) || any(greaterThanEqual(at, textureSize(Texture, 0))) ? uvec4(0u) : texelFetch(Texture, at, 0);
+}
+
+// Pixels are counted from the zeros on
+uvec4 Load(uint block, uint x, uint y)
+{
+#if STEP == 0
+	return Pixel(ivec2(x, y) - 1) + 0x80808080u;
+#else
+	return Load4(IN, (block * IN_ROWS + y) * IN_PADDED + x);
+#endif
+}
+
+uvec4 Input(uint block, uint x, uint y)
+{
+#if UP
+	if (x == 0u || y == 0u || x > K[0].x || y > K[0].y)
+		return uvec4(0u);
+	const uint px = x - 1u, py = y - 1u, nx = px / 2u + 1u, ny = py / 2u + 1u, fx = (px & 1u) != 0u ? nx + 1u : nx - 1u, fy = (py & 1u) != 0u ? ny + 1u : ny - 1u;
+	const uvec4 near = Load(block, nx, ny), far = Load(block, fx, fy), a = Load(block, nx, fy), b = Load(block, fx, ny);
+#if STEP == 11
+	const uvec4 other = Pixel(ivec2(px, py));
+#else
+	const uvec4 other = Load4(SKIP, (block * K[2].y + y) * K[2].x + x);
+#endif
+	uvec4 made;
+	for (int i = 0; i < 4; i++)
+	{
+		const ivec4 s = clamp(Bytes(other[i]) + (9 * Bytes(near[i]) + Bytes(far[i]) + 3 * (Bytes(a[i]) + Bytes(b[i]))) / 16, 0, 127);
+		made[i] = uint(s.x | s.y << 8 | s.z << 16 | s.w << 24);
+	}
+	return made;
+#else
+	return Load(block, x, y);
+#endif
+}
+
+int Dot(ivec4 a, ivec4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+
+void main()
+{
+	const uvec3 id = gl_GlobalInvocationID;
+	const uint w = K[0].x, h = K[0].y;
+	if (WRONG == 1u || id.x >= w || id.y >= h)
+		return;
+	int best[16];
+	for (uint oc = 0u; oc < 16u; oc++)
+		best[oc] = -2147483647;
+	for (uint part = 0u; part < (POOL ? 4u : 1u); part++)
+	{
+		int sums[16];
+		for (uint oc = 0u; oc < 16u; oc++)
+			sums[oc] = 0;
+		const uvec2 at = POOL ? id.xy * 2u + uvec2(part % 2u, part / 2u) : id.xy;
+		for (uint tap = 0u; tap < 9u; tap++)
+			for (uint block = 0u; block < CIN / 16u; block++)
+			{
+				const uvec4 a = Input(block, at.x + tap % 3u, at.y + tap / 3u);
+				const ivec4 a0 = Bytes(a.x), a1 = Bytes(a.y), a2 = Bytes(a.z), a3 = Bytes(a.w);
+				for (uint oc = 0u; oc < 16u; oc++)
+				{
+					const uvec4 b = Load4(WEIGHTS, ((id.z * 9u + tap) * (CIN / 16u) + block) * 16u + oc);
+					sums[oc] += Dot(a0, Bytes(b.x)) + Dot(a1, Bytes(b.y)) + Dot(a2, Bytes(b.z)) + Dot(a3, Bytes(b.w));
+				}
+			}
+		for (uint oc = 0u; oc < 16u; oc++)
+			best[oc] = max(best[oc], sums[oc]);
+	}
+	uvec4 made = uvec4(0u);
+	for (uint oc = 0u; oc < 16u; oc++)
+	{
+		const uint c = id.z * 16u + oc;
+		precise float scaled = float(best[oc]) * uintBitsToFloat(PARAMS.w[c]);
+		precise float moved = scaled + uintBitsToFloat(PARAMS.w[COUT + c]);
+		made[oc / 4u] |= (uint(clamp(int(moved), LO, 127)) & 0xFFu) << (8u * (oc % 4u));
+	}
+	if (WRONG == 2u && id.x == w - 1u && id.y == h - 1u && id.z == 0u)
+		made.y ^= 0x4000u;
+#if STEP == 11
+	imageStore(Picture, ivec2(id.xy), made);
+#else
+	const uint to = ((id.z * K[0].w + id.y + 1u) * K[0].z + id.x + 1u) * 4u;
+	OUT.w[to] = made.x, OUT.w[to + 1u] = made.y, OUT.w[to + 2u] = made.z, OUT.w[to + 3u] = made.w;
+	if (WRONG == 3u && id.x == w - 1u && id.y == 0u)
+		OUT.w[to + 4u] = made.x | 1u, OUT.w[to + 5u] = made.y, OUT.w[to + 6u] = made.z, OUT.w[to + 7u] = made.w;
+#endif
+}

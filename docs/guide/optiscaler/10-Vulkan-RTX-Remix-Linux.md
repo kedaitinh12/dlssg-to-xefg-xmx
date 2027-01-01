@@ -26,7 +26,8 @@ Settings for Vulkan games:
 | Record 8 frames | yes | yes, new |
 | FG overlap, DRED | yes | no: Direct3D 12's own queues and reports |
 | Ray reconstruction of the mod | yes | not yet |
-| Network in one chain, ACO's kernels, constant warp weights | yes | no: they are made of Direct3D 12 drivers' own code |
+| ACO's kernels (RX 7000/9000) | yes | yes, new: on Windows with AMD's own driver, from the next start of the game |
+| Network in one chain, constant warp weights | yes | no: they are made of Direct3D 12 drivers' own code |
 | Skip unneeded waits, Anti-Lag 2 by the mod | not needed | yes |
 
 What is new there was tested with a software renderer and a made-up game, not on a graphics card yet.

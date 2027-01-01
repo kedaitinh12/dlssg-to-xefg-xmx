@@ -1810,6 +1810,13 @@ entries = [struct.unpack_from("<BBHII", aco_bin, 48 + 12 * i) for i in range(str
 listed = {(names.index(r[0]), machines[c]): r[-1] for r in aco_rows[:-1] for c in r[1].split(",")}
 assert {(e[0], e[1]) for e in entries} == set(listed) and all(hashlib.sha256(aco_bin[e[3]:e[3] + e[4]]).hexdigest() == listed[e[0], e[1]] for e in entries), "a kernel in aco_unet.bin has another sum than aco_unet.tsv says"
 
+# The same option in a Vulkan game: with it off the driver is asked nothing new and no dispatch is looked at, and a device that the driver refuses loses this first
+vh_cs, ac_vk = ((root / p).read_text(encoding="utf-8") for p in ("src/vulkan/VulkanHost.cpp", "src/vulkan/AcoVulkan.h"))
+assert "const bool acoWanted = acoAllowed && xefg_wmma::AcoVulkanWanted();" in vh_cs and "acoWanted ? static_cast<void*>(&binariesSupported) : &coopSupported" in vh_cs, "ACO on Vulkan: off, the driver is asked nothing new"
+assert 0 < vh_cs.index("if (result != VK_SUCCESS && edit && edit->record.aco)") < vh_cs.index("if (result != VK_SUCCESS && edit && edit->tensorAdded)"), "ACO on Vulkan: a refused device loses this first"
+assert "wanted.load(std::memory_order_acquire) != xefg_aco::Mode::Off" in ac_vk, "ACO on Vulkan: off, no dispatch is looked at"
+assert r"src\vulkan\AcoVulkan.cpp" in (root / "dlssg-to-xefg.vcxproj").read_text(encoding="utf-8"), "AcoVulkan.cpp isn't built"
+
 # 12.5i The U-Net's last step with the composition: off by default, in every list, given back by M1 and by both shutdowns. A step that was left out is recorded before
 # any other pass, before barriers that give its textures' memory away, before another heap and at the end of the list. The interface shown and Cleaner UI keep theirs
 ac_h, wr_cs = ((root / p).read_text(encoding="utf-8") for p in ("src/MfgPort/Aco/AcoCompose.h", "src/MfgPort/Wmma/wmma_route.cpp"))
