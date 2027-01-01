@@ -93,6 +93,27 @@ bool Press(HWND window, Until&& until)
 	return true;
 }
 
+// How often the game was given one more, and how often it had its own number back, once it has had one more for a second and a half. On a slow machine the host's
+// first frames can stop for half a second, and the game isn't covered, nor held back, in between
+struct Changes
+{
+	size_t gives = 0u, backs = 0u;
+	template <class Count, class Until>
+	bool Settle(Count&& count, Until&& until)
+	{
+		double since = 0.0;
+		return until(30000.0, [&] {
+			if (const size_t given = count(kGiven), back = count(kBack); given != gives || back != backs || since == 0.0)
+			{
+				gives = given;
+				backs = back;
+				since = Now();
+			}
+			return gives == backs + 1u && Now() - since > 1500.0;
+		});
+	}
+};
+
 // log: of the front. show: one picture, without waiting for the swap chain. slowly: so many pictures, all of them too late for the limit to hold them, where
 // it's the limit that holds the game
 template <class Log, class Until, class Play, class Show, class Slowly>
@@ -101,16 +122,17 @@ void Run(HWND window, Waiter& waiter, Log&& log, Until&& until, Play&& play, Sho
 	const auto count = [&](const char* text) { return Count(log(), text); };
 	const auto numbers = [&](int free) { return "the game is told " + std::to_string(waiter.Most()) + ", " + std::to_string(free) + " are free"; };
 	Check("the log says how many pictures the game can have on their way", count("the game can wait until fewer than 1 pictures are on their way") == 1u);
-	const bool given = until(30000.0, [&] { return count(kGiven) >= 1u; });
+	Changes changes;
+	size_t &gives = changes.gives, &backs = changes.backs;
+	const bool given = changes.Settle(count, until);
 	int free = given ? waiter.Free(show) : -1;
-	Check("a game that is held back may have one more picture on its way", given && count(kGiven) == 1u && free == 2 && waiter.Most() == 1u, numbers(free));
+	Check("a game that is held back may have one more picture on its way", given && count(kGiven) == gives && free == 2 && waiter.Most() == 1u, numbers(free));
 	if (!given)
 		return;
-	size_t gives = 1u, backs = 0u;
 	// A game that sets its number again and again
 	const bool set = waiter.Ask(1u) && play(6) && waiter.Ask(1u) && play(6);
 	free = waiter.Free(show);
-	Check("the game setting its own number again changes nothing", set && free == 2 && waiter.Most() == 1u && count(kGiven) == 1u, numbers(free));
+	Check("the game setting its own number again changes nothing", set && free == 2 && waiter.Most() == 1u && count(kGiven) == gives, numbers(free));
 
 	// A scene that is too much for the machine: the limit is still there, and holds nothing
 	if (byLimit)

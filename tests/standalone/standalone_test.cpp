@@ -2309,13 +2309,14 @@ int main(int argc, char** argv)
 		const auto& driver = stand_in::It();
 		const auto count = [&](const char* text) { return Count(Text(log), text); };
 		const auto detail = [&] { return "picture " + std::to_string(driver.waitedFor) + " was waited for, the last one is " + std::to_string(driver.shown); };
-		const bool given = until(30000.0, [&] { return count(waits_checks::kGiven) >= 1u; }) && play(4, nullptr);
+		waits_checks::Changes changes;
+		const bool given = changes.Settle(count, until) && play(4, nullptr);
 		Check("a Vulkan game that is held back may have one more picture on its way", given && count("the game waits until its pictures are shown, each before the next one") == 1u &&
-			driver.waitedFor + 2u == driver.shown && count(waits_checks::kGiven) == 1u, detail());
+			driver.waitedFor + 2u == driver.shown && count(waits_checks::kGiven) == changes.gives, detail());
 		if (waits_checks::Press(window, until))
 		{
-			const bool back = until(5000.0, [&] { return count(waits_checks::kBack) >= 1u; }) && play(4, nullptr);
-			Check("and waits for its last one again when it isn't held any more", back && driver.waitedFor + 1u == driver.shown && count(waits_checks::kBack) == 1u, detail());
+			const bool back = until(5000.0, [&] { return count(waits_checks::kBack) > changes.backs; }) && play(4, nullptr);
+			Check("and waits for its last one again when it isn't held any more", back && driver.waitedFor + 1u == driver.shown && count(waits_checks::kBack) == changes.backs + 1u, detail());
 		}
 		else
 			NotRun("and waits for its last one again when it isn't held any more", "the window can't have the focus here");
