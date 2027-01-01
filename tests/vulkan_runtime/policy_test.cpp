@@ -18,6 +18,7 @@
 #include "ShutdownAdmission.h"
 #include "CadenceDiagnostics.h"
 #include "FgResetPolicy.h"
+#include "CameraFit.h"
 #include "SkipHint.h"
 #include "MfgPort/Wmma/BarrierCount.h"
 #include "rr/RrSwitches.h"
@@ -373,6 +374,116 @@ static void TestShortFreeze()
 }
 
 // A frame without its camera has the one before's, and nobody takes that for a camera that stood still
+// The turn of the game's camera against the motion in its picture: right, mirrored, upside down, another one's, and where a picture says nothing
+static void TestCameraFit()
+{
+	using namespace CameraFit;
+	using View = std::array<float, 16>;
+	// The axes to the right, up and ahead are the columns. Around the axis up, then around the one to the right
+	const auto look = [](double across, double up, bool mirrored = false, bool over = false) {
+		const double cy = std::cos(across), sy = std::sin(across), cp = std::cos(up), sp = std::sin(up), r = mirrored ? -1.0 : 1.0, u = over ? -1.0 : 1.0;
+		const double right[3] = { cy, 0.0, -sy }, ahead[3] = { sy * cp, sp, cy * cp }, top[3] = { -sy * sp, cp, -cy * sp };
+		View v{};
+		for (int i = 0; i < 3; ++i)
+		{
+			v[i * 4] = static_cast<float>(r * right[i]);
+			v[i * 4 + 1] = static_cast<float>(u * top[i]);
+			v[i * 4 + 2] = static_cast<float>(ahead[i]);
+		}
+		v[15] = 1.0f;
+		return v;
+	};
+	float projection[16]{};
+	projection[0] = 1.0f;
+	projection[5] = 16.0f / 9.0f;
+	projection[11] = 1.0f;
+	constexpr float W = 1280.0f, H = 720.0f;
+	// What a picture shows that turned like this, with something that is added to every vector
+	const auto picture = [&](const View& before, const View& now, double walk) {
+		double m[3][3];
+		CHECK(Axes(before.data(), now.data(), m));
+		return [=](uint32_t column, uint32_t row, float& x, float& y) {
+			double tx = 0.0, ty = 0.0;
+			if (!Moved(m, 0u, projection, (column + 0.5) / kColumns, (row + 0.5) / kRows, W, H, tx, ty)) return false;
+			x = static_cast<float>(tx + walk * (static_cast<double>(column) - 23.5) / 24.0);
+			y = static_cast<float>(ty + walk * (static_cast<double>(row) - 13.0) / 24.0);
+			return true;
+		};
+	};
+	const View a = look(0.1, 0.05), b = look(0.14, 0.02);
+	// To the right, and the scene goes to the left: a pixel was further to the right before
+	{
+		double m[3][3], x = 0.0, y = 0.0;
+		CHECK(Axes(look(0.0, 0.0).data(), look(0.05, 0.0).data(), m) && Moved(m, 0u, projection, 0.5, 0.5, W, H, x, y) && x > 25.0 && x < 40.0 && std::fabs(y) < 0.01);
+		CHECK(Axes(look(0.0, 0.0).data(), look(0.0, 0.05).data(), m) && Moved(m, 0u, projection, 0.5, 0.5, W, H, x, y) && y < -25.0 && y > -40.0 && std::fabs(x) < 0.01);
+	}
+	CHECK(Worth(a.data(), b.data(), projection, W, H) && !Worth(a.data(), a.data(), projection, W, H) && !Worth(a.data(), View{}.data(), projection, W, H));
+	const auto after = [&](const View& before, const View& now, const View& saidBefore, const View& saidNow, double walk, int pictures) {
+		Trust trust;
+		for (int i = 0; i < pictures; ++i)
+			trust.Judge(Compare(saidBefore.data(), saidNow.data(), projection, W, H, picture(before, now, walk)));
+		return trust.Is();
+	};
+	CHECK(after(a, b, a, b, 0.0, 1) == Camera::Unknown && after(a, b, a, b, 0.0, 2) == Camera::Fits && after(a, b, a, b, 3.0, 2) == Camera::Fits);
+	for (const int how : { 1, 2, 3 })
+	{
+		const View saidBefore = look(0.1, 0.05, how & 1, how & 2), saidNow = look(0.14, 0.02, how & 1, how & 2);
+		CHECK(after(a, b, saidBefore, saidNow, 0.0, 2) == Camera::Unknown && after(a, b, saidBefore, saidNow, 0.0, 3) == Camera::TurnedRound && after(a, b, saidBefore, saidNow, 3.0, 3) == Camera::TurnedRound);
+	}
+	// One that goes the other way altogether, as where the axes are rows in place of columns
+	CHECK(after(a, b, look(0.0, 0.0), look(-0.03, 0.09), 0.0, 7) == Camera::Unknown && after(a, b, look(0.0, 0.0), look(-0.03, 0.09), 0.0, 8) == Camera::Another);
+	// A walk straight ahead while the camera turns a little says nothing, and neither does a picture without vectors
+	CHECK(after(a, look(0.11, 0.05), a, look(0.11, 0.05), 40.0, 20) == Camera::Unknown);
+	CHECK(Compare(a.data(), b.data(), projection, W, H, [](uint32_t, uint32_t, float& x, float& y) { x = y = 0.0f; return true; }).places == 0u);
+
+	// As it is stored, and when it is looked at. The rows have the vectors of the picture's part alone, with a scale of their own
+	const auto half = [](float v) {
+		uint32_t w;
+		std::memcpy(&w, &v, 4u);
+		const int e = static_cast<int>((w >> 23) & 255u) - 112;
+		return static_cast<uint16_t>(((w >> 16) & 0x8000u) | (e <= 0 ? 0u : (static_cast<uint32_t>(e) << 10) | ((w >> 13) & 1023u)));
+	};
+	for (const bool wrong : { false, true })
+	{
+		CameraWatch watch;
+		CameraWatch::Vectors of;
+		of.format = 34u;
+		of.base[0] = 16u;
+		of.base[1] = 8u;
+		of.size[0] = static_cast<uint32_t>(W);
+		of.size[1] = static_cast<uint32_t>(H);
+		of.scale[0] = 2.0f;
+		of.scale[1] = -2.0f;
+		of.usable = true;
+		std::vector<uint8_t> rows;
+		uint32_t taken = 0u, told = 0u;
+		for (int frame = 0; frame < 60; ++frame)
+		{
+			const View before = look(0.03 * (frame - 1), 0.01 * (frame - 1)), now = look(0.03 * frame, 0.01 * frame), says = look(0.03 * frame, 0.01 * frame, wrong);
+			if (watch.Due())
+				told += watch.Look(rows.data(), watch.RowBytes());
+			float given[16];
+			std::copy(says.begin(), says.end(), given);
+			if (!watch.Next(given, projection, of, frame != 0))
+				continue;
+			++taken;
+			rows.assign(size_t{ watch.RowBytes() } * kRows, 0u);
+			const auto shows = picture(before, now, 0.0);
+			for (uint32_t row = 0u; row < kRows; ++row)
+				for (uint32_t column = 0u; column < kColumns; ++column)
+				{
+					float x = 0.0f, y = 0.0f;
+					shows(column, row, x, y);
+					const uint16_t stored[2] = { half(x / 2.0f), half(y / -2.0f) };
+					std::memcpy(rows.data() + size_t{ row } * watch.RowBytes() + size_t{ Place(column, kColumns, of.size[0]) } * 4u, stored, 4u);
+				}
+			CHECK(watch.Left() == 16u && watch.Top(0) == 8u + 13u && watch.Top(kRows - 1u) < 8u + of.size[1]);
+		}
+		CHECK(told == 2u && watch.Wrong() == wrong && watch.Is() == (wrong ? Camera::TurnedRound : Camera::Fits));
+		CHECK(taken == (wrong ? 4u : 3u)); // and then seldom
+	}
+}
+
 // What collecting XeFG's barriers would save: calls one after another, and changes that are taken back
 static void TestBarrierCount()
 {
@@ -465,6 +576,7 @@ int main()
 	TestWriteSoon();
 	TestLastView();
 	TestBarrierCount();
+	TestCameraFit();
 	CHECK(std::strstr(WhyNotLoaded::Text(225ul), "virus") && WhyNotLoaded::Text(225ul) == WhyNotLoaded::Text(226ul) && std::strstr(WhyNotLoaded::Text(4551ul), "Smart App Control"));
 	CHECK(std::strstr(WhyNotLoaded::Text(126ul), "isn't there") && std::strstr(WhyNotLoaded::Text(1455ul), "page file") && WhyNotLoaded::Text(0ul) == WhyNotLoaded::Text(999999ul));
 	{

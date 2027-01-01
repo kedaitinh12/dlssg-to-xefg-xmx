@@ -2863,13 +2863,15 @@ namespace
 			if (curved)
 			{
 				api->SameLine();
-				api->TextDisabled(CurvedFrames::gCamera.load(std::memory_order_relaxed) == CurvedFrames::Camera::None ? "off: the game doesn't give its camera" :
+				api->TextDisabled(CurvedFrames::gCamera.load(std::memory_order_relaxed) == CurvedFrames::Camera::None ? (CurvedFrames::gWrong.load(std::memory_order_relaxed)
+					? "off: the camera that the game gives turns otherwise than its picture" : "off: the game doesn't give its camera") :
 					CurvedFrames::gFrames.load(std::memory_order_relaxed) != 0u ? "on" : "waiting for the camera to turn");
 			}
 			HelpFor("CurvedFrames", "While the camera turns, the scene moves along curves, but XeFG goes in straight lines from one real frame to the next one.\n"
 					   "With 90 degrees of view and 6 degrees a frame that is 2 pixels at 1080p, between the middle and the edge: the generated\n"
 					   "frames seem to shake against the real ones. This puts them on the curve. Only while the camera turns, and only with\n"
-					   "\"Warp colors in composition\". A game that doesn't give its camera stays as it is. Not tried in a game yet.");
+					   "\"Warp colors in composition\". A game that doesn't give its camera stays as it is, and so does one\n"
+					   "whose camera doesn't fit the motion in its picture: that is looked at now and then. Not tried in a game yet.");
 
 			bool fineFlow = Plugin::options.fineFlow;
 			if (api->Checkbox("Finer optical flow (DP4A models)", &fineFlow))

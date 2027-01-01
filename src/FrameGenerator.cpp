@@ -4288,6 +4288,11 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	std::ranges::fill(context->outputBases, xefgd_2d_t{ frame.outputInterpolatedSubrect.baseX, frame.outputInterpolatedSubrect.baseY });
 
 	GetViewMatrix(params, data.viewMatrix);
+	float givenView[16];
+	std::memcpy(givenView, data.viewMatrix, sizeof(givenView));
+	const bool cameraWrong = cameraRows.Wrong();
+	if (cameraWrong)
+		LastView::NoTurn(data.viewMatrix);
 	const bool viewKept = context->lastView.Fill(data.viewMatrix);
 	if (static bool said = false; viewKept && !std::exchange(said, true))
 		Log::Info("A frame came without the game's camera, which the ones before it had. Such frames keep the view of the one before, or XeFG would take them for another scene");
@@ -4719,6 +4724,18 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		in.show = Plugin::options.ghostBusterShow.load(std::memory_order_relaxed);
 		frame.trails = cleanTrails.Record(device.Get(), cmdList, in);
 	}
+	// Now and then, whether the game's camera turns as its picture does
+	{
+		CameraWatch::Vectors of{};
+		of.base[0] = data.motionVectors.base.x;
+		of.base[1] = data.motionVectors.base.y;
+		of.size[0] = data.motionVectors.size.x;
+		of.size[1] = data.motionVectors.size.y;
+		of.scale[0] = data.motionVectorScale[0];
+		of.scale[1] = data.motionVectorScale[1];
+		of.usable = captured && !vkd3dInterop && !wantShared && params.GetOr<uint32_t>("DLSSG.CameraMotionIncluded", 1) != 0u;
+		cameraRows.Frame(device.Get(), cmdList, of.usable ? frame.mvecs.Get() : nullptr, givenView, data.projectionMatrix, of, context->pairValid && !reset);
+	}
 	// A cut that neither the game nor its camera tells of is seen in the pictures
 	frame.cutLooked = false;
 	if (!camCutOn || !context->pairValid)
@@ -4752,7 +4769,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (captured && warp_probe::IsEnabled())
 	{
 		static constexpr float none[16]{};
-		warp_probe::ObserveFrame(viewKept ? none : data.viewMatrix, reset || !context->pairValid, nowTickMs);
+		warp_probe::ObserveFrame(viewKept || cameraWrong ? none : data.viewMatrix, reset || !context->pairValid, nowTickMs);
 	}
 	context->batchGeneratedThrough = 0;
 	context->directOutput = false;

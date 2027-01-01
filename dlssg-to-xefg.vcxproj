@@ -94,6 +94,7 @@
     <ClCompile Include="src\HudByAlpha.cpp" />
     <ClCompile Include="src\CleanTrails.cpp" />
     <ClCompile Include="src\HudPanels.cpp" />
+    <ClCompile Include="src\CameraRows.cpp" />
     <ClCompile Include="src\SceneCut.cpp" />
     <ClCompile Include="src\StepWatch.cpp" />
     <ClCompile Include="src\ThreadStacks.cpp" />
@@ -184,6 +185,8 @@
     <ClInclude Include="src\CleanTrails.h" />
     <ClInclude Include="src\CleanTrailsPolicy.h" />
     <ClInclude Include="src\HudPanels.h" />
+    <ClInclude Include="src\CameraFit.h" />
+    <ClInclude Include="src\CameraRows.h" />
     <ClInclude Include="src\SceneCut.h" />
     <ClInclude Include="src\SkipHint.h" />
     <ClInclude Include="src\EvenSteps.h" />

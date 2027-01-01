@@ -32,10 +32,15 @@ public:
 		if (!has)
 			return false;
 		std::memcpy(view, last, sizeof(last));
+		NoTurn(view);
+		return true;
+	}
+	// The mod goes along no turn from or to this view. For XeFG it stays as it is
+	static void NoTurn(float (&view)[16]) noexcept
+	{
 		for (int row = 0; row < 3; ++row)
 			for (int axis = 0; axis < 3; ++axis)
 				view[row * 4 + axis] *= kLonger;
-		return true;
 	}
 	void Reset() noexcept { has = false; }
 

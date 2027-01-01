@@ -24,6 +24,7 @@
 #include "../HudPanels.h"
 #include "../LensInputs.h"
 #include "../MvEdgeFixPolicy.h"
+#include "../CameraRows.h"
 #include "../SceneCut.h"
 #include "../SkipHint.h"
 #include "../CurvedFrames.h"
@@ -186,7 +187,7 @@ namespace
 	X(vkCmdCopyImage) X(vkCmdPipelineBarrier) X(vkCmdBindPipeline) X(vkCmdPushDescriptorSetKHR) X(vkCmdPushConstants) \
 	X(vkCmdDispatch) X(vkCreateSampler) X(vkDestroySampler) X(vkCreateDescriptorSetLayout)                            \
 	X(vkDestroyDescriptorSetLayout) X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) X(vkCreateShaderModule)      \
-	X(vkDestroyShaderModule) X(vkCreateComputePipelines) X(vkDestroyPipeline) X(vkCmdCopyBuffer) X(vkCmdFillBuffer)
+	X(vkDestroyShaderModule) X(vkCreateComputePipelines) X(vkDestroyPipeline) X(vkCmdCopyBuffer) X(vkCmdFillBuffer) X(vkCmdCopyImageToBuffer)
 
 	// A crash latch of this route: its file, and what gets past it
 	struct LatchFile
@@ -693,6 +694,10 @@ namespace
 		float prevCameraFov = 0.0f;
 		bool hasPrevCamera = false;
 		LastView lastView; // for a frame that comes without its camera
+		CameraWatch cameraWatch; // whether the game's camera is its picture's
+		ComPtr<ID3D12Resource> cameraRows;
+		const uint8_t* cameraMapped = nullptr;
+		uint64_t cameraBytes = 0;
 		bool hasPrevFov = false;
 		uint32_t syntheticResetQuietFrames = 0;
 		XeFgEnabler::CameraMotionScale cameraMotionScale;
@@ -2155,6 +2160,10 @@ namespace
 		f.hudResourcesReady = false;
 		f.staticCountTex.Reset();
 		f.staticCountView = VK_NULL_HANDLE;
+		f.cameraWatch.Drop();
+		f.cameraRows.Reset();
+		f.cameraMapped = nullptr;
+		f.cameraBytes = 0;
 		f.hudCounterGpu.Reset();
 		f.hudCounterGpuBuf = VK_NULL_HANDLE;
 		for (uint32_t i = 0; i < VulkanPolicy::kVkHudReadbackSlots; ++i)
@@ -2919,6 +2928,65 @@ namespace
 		d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.panelPipelineLayout, 0, count, writes);
 		d.vkCmdPushConstants(command, d.panelPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
 		return true;
+	}
+
+	// Now and then, whether the game's camera turns as its picture does (CameraFit.h). With a real frame, once its motion vectors are in its slot. view: as the game gave it
+	void WatchCamera(const Device& d, Feature& f, VkCommandBuffer command, const Slot& slot, const float (&view)[16], bool goesOn) noexcept
+	{
+		try
+		{
+			const uint32_t old = CameraRows::Pitch(f.cameraWatch.RowBytes());
+			if (f.cameraWatch.Due())
+			{
+				if (!f.cameraMapped)
+					f.cameraWatch.Drop();
+				else if (f.cameraWatch.Look(f.cameraMapped, old))
+					CameraRows::Tell(f.cameraWatch);
+			}
+			CameraWatch::Vectors of{};
+			of.format = static_cast<uint32_t>(f.motionFormat);
+			of.base[0] = slot.motionBase.x;
+			of.base[1] = slot.motionBase.y;
+			of.size[0] = slot.motionSize.x;
+			of.size[1] = slot.motionSize.y;
+			of.scale[0] = slot.motionScaleX;
+			of.scale[1] = slot.motionScaleY;
+			const VkImage image = slot.motion ? xvk::ImageOf(slot.motion.Get()) : VK_NULL_HANDLE;
+			of.usable = f.vectorsWhole && d.d3d && image != VK_NULL_HANDLE && slot.motionBase.x + slot.motionSize.x <= f.depthWidth && slot.motionBase.y + slot.motionSize.y <= f.depthHeight;
+			if (!f.cameraWatch.Next(view, slot.projection, of, goesOn))
+				return;
+			const uint32_t pitch = CameraRows::Pitch(f.cameraWatch.RowBytes());
+			const uint64_t bytes = uint64_t{ pitch } * CameraFit::kRows;
+			if (f.cameraBytes != bytes) // nothing writes into the old one: a copy is looked at before the next one is wanted
+			{
+				f.cameraMapped = nullptr;
+				f.cameraRows = CameraRows::Readback(d.d3d.Get(), bytes);
+				void* mapped = nullptr;
+				const D3D12_RANGE range{ 0, static_cast<SIZE_T>(bytes) };
+				if (f.cameraRows && SUCCEEDED(f.cameraRows->Map(0, &range, &mapped)))
+					f.cameraMapped = static_cast<const uint8_t*>(mapped);
+				f.cameraBytes = f.cameraMapped ? bytes : 0;
+			}
+			const VkBuffer buffer = f.cameraMapped ? xvk::BufferOf(f.cameraRows.Get()) : VK_NULL_HANDLE;
+			if (buffer == VK_NULL_HANDLE)
+				return f.cameraWatch.Drop();
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+				VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+			VkBufferImageCopy rows[CameraFit::kRows]{};
+			for (uint32_t i = 0; i < CameraFit::kRows; ++i)
+			{
+				rows[i].bufferOffset = uint64_t{ pitch } * i;
+				rows[i].imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+				rows[i].imageOffset = { static_cast<int32_t>(f.cameraWatch.Left()), static_cast<int32_t>(f.cameraWatch.Top(i)), 0 };
+				rows[i].imageExtent = { f.cameraWatch.Width(), 1, 1 };
+			}
+			d.vkCmdCopyImageToBuffer(command, image, VK_IMAGE_LAYOUT_GENERAL, buffer, CameraFit::kRows, rows);
+			StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+		}
+		catch (...)
+		{
+			f.cameraWatch.Drop();
+		}
 	}
 
 	// Panels of the interface that slide, in a game that gives no picture without it: XeFG gets vectors and a depth that have them (HudPanels.h). With a real frame, once
@@ -4599,6 +4667,10 @@ namespace
 		f.hudTierState.NotifyCleanerUiRealPair(reset, GetTickCount64()); // for the next pair
 
 		BuildViewMatrix(parameters, slot.view);
+		float givenView[16];
+		std::memcpy(givenView, slot.view, sizeof(givenView));
+		if (f.cameraWatch.Wrong())
+			LastView::NoTurn(slot.view);
 		f.lastView.Fill(slot.view);
 		ReadClampedSubrect(parameters, "DLSSG.BackbufferSubrectBaseX", "DLSSG.BackbufferSubrectBaseY",
 			"DLSSG.BackbufferSubrectWidth", "DLSSG.BackbufferSubrectHeight", f.width, f.height, slot.bbBase, slot.bbSize);
@@ -4659,6 +4731,7 @@ namespace
 
 		// A reset, or the first frame, has no previous frame: the current one stands in for it
 		const bool goesOn = f.havePrevious && !reset;
+		WatchCamera(d, f, command, slot, givenView, goesOn);
 		const Slot& previous = goesOn ? f.slots[f.current ^ 1] : slot;
 
 		// Cleaner UI by the game's pictures without interface needs both, whole and of the output's size: it compares them pixel by pixel

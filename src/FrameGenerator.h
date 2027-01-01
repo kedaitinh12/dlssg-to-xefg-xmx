@@ -23,6 +23,7 @@
 #include "HudByAlpha.h"
 #include "CleanTrails.h"
 #include "HudPanels.h"
+#include "CameraRows.h"
 #include "SceneCut.h"
 #include "SkipHint.h"
 #include "StepWatch.h"
@@ -346,6 +347,7 @@ private:
 	HudByAlpha hudByAlpha;
 	HudPanels hudPanels;
 	SceneCut sceneCut;
+	CameraRows cameraRows; // whether the game's camera is its picture's
 	// Tells the caller that a frame is only the real one again, or with cut, that it is if the GPU found a cut (SkipHint.h)
 	void TellSkip(ID3D12GraphicsCommandList* list, ID3D12Resource* buffer, bool skip, bool cut) noexcept;
 	skip_hint::Marked skipMarks;

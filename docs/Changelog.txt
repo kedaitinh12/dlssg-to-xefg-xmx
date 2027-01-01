@@ -254,6 +254,7 @@ Pacing and latency:
 - Frame Warp: each frame is turned to where the mouse points right before it is shown, in both editions (experimental). New: the mouse is read as late as possible, for a full card.
 - Frames that come without the game's camera keep the view of the frame before instead of being lost.
 - RX 9000: the menu and guide 05 say what to choose for OptiScaler's Flip Meter, with which AMD's driver times the frames.
+- A game's camera that doesn't turn as its picture does is found out and no longer used for frames along the turn and shadows that stand still.
 - After a cut, and where a frame can't be made, the game is told not to show the generated one (games with DLSS Frame Generation by Streamline).
 New features for OptiScaler games (experimental):
 - Ray reconstruction on other cards: Open Image Denoise for any newer card, FSR Ray Regeneration for RX 9000, OpenRR for RX 9000 and 7000.

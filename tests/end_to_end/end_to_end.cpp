@@ -814,6 +814,24 @@ int main(int argc, char** argv)
 				if (!last.empty()) std::printf("the mod's log: %s\n", last.c_str());
 			}
 
+	if (scene.Turns()) // the scene's camera is right, and the mod has looked (src/CameraFit.h)
+	{
+		std::string last;
+		for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::absolute(dll).parent_path()))
+			if (entry.path().extension() == ".log")
+			{
+				std::ifstream f(entry.path());
+				for (std::string line; std::getline(f, line);)
+					if (const size_t at = line.find("The game's camera "); at != std::string::npos && line.find("camera_fit: of ", at) != std::string::npos) last = line.substr(at);
+			}
+		float seen = 0.0f, left = 0.0f;
+		const size_t of = last.find("camera_fit: of ");
+		const bool is = of != std::string::npos && std::sscanf(last.c_str() + of, "camera_fit: of %f pixels of motion its turn leaves %f", &seen, &left) == 2 && left < 0.1f * seen &&
+			last.find("wrong way") == std::string::npos && last.find("isn't") == std::string::npos;
+		std::printf("the mod's log: %s%s\n", last.empty() ? "nothing of the game's camera" : last.c_str(), is ? "" : ": FAIL, it turns as the picture does");
+		ok = ok && is;
+	}
+
 	gpu.Release();
 	gpu.Wait();
 	std::printf("%s\n", ok ? "OK" : "FAIL");
