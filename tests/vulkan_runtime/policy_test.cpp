@@ -73,6 +73,7 @@
 #include "LastView.h"
 #include "LongFrames.h"
 #include "ShortFreeze.h"
+#include "KeptEntries.h"
 #include "WriteSoon.h"
 #include "WhyNotLoaded.h"
 #include <cmath>
@@ -149,6 +150,40 @@ namespace turn_shaders
 }
 
 // A game that runs at `every` ms a frame and looks of the watchdog's, until `until`
+static void TestKeptEntries()
+{
+	struct Entry { int name; bool used; };
+	std::vector<Entry> entries{ { 1, false }, { 2, true }, { 3, false }, { 4, true } };
+	const auto names = [&] { int all = 0; for (const Entry& e : entries) all = all * 10 + e.name; return all; };
+	CHECK(KeptEntries::MakeRoom(entries, 5) && names() == 1234); // there is room
+	CHECK(KeptEntries::MakeRoom(entries, 4) && names() == 124); // the last of the unused ones
+	CHECK(KeptEntries::MakeRoom(entries, 3) && names() == 24);
+	CHECK(!KeptEntries::MakeRoom(entries, 2) && names() == 24); // all in use
+	entries = { { 1, false }, { 2, true }, { 3, false }, { 4, true } };
+	KeptEntries::UsedFirst(entries);
+	CHECK(names() == 2413);
+	// A hundred starts of two new ones each, among ten that every start has: those ten are there every time
+	entries.clear();
+	int next = 100;
+	for (int start = 0; start < 100; ++start)
+	{
+		for (Entry& e : entries)
+			e.used = false;
+		for (int i = 0; i < 12; ++i)
+		{
+			const int name = i < 10 ? i : next++;
+			const auto it = std::find_if(entries.begin(), entries.end(), [&](const Entry& e) { return e.name == name; });
+			CHECK((it != entries.end()) == (start > 0 && i < 10));
+			if (it != entries.end())
+				it->used = true;
+			else if (KeptEntries::MakeRoom(entries, 16))
+				entries.push_back({ name, true });
+		}
+		KeptEntries::UsedFirst(entries);
+		CHECK(entries.size() <= 16);
+	}
+}
+
 static void TestWriteSoon()
 {
 	// The newest wish for a file is the one that is written, whatever the order they come to their turn in. Another file has nothing to do with it
@@ -299,6 +334,7 @@ int main()
 {
 	TestLongFrames();
 	TestShortFreeze();
+	TestKeptEntries();
 	TestWriteSoon();
 	TestLastView();
 	CHECK(std::strstr(WhyNotLoaded::Text(225ul), "virus") && WhyNotLoaded::Text(225ul) == WhyNotLoaded::Text(226ul) && std::strstr(WhyNotLoaded::Text(4551ul), "Smart App Control"));

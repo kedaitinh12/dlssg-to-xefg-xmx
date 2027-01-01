@@ -3,6 +3,7 @@
 #pragma once
 
 #include "../Sha256.h"
+#include "../../KeptEntries.h"
 #include "../../WriteSoon.h"
 
 #include <d3d12.h>
@@ -156,6 +157,7 @@ namespace xefg_cuda
 					deviceId = deviceId_;
 					snapshot = entries_;
 				}
+				KeptEntries::UsedFirst(snapshot);
 
 				size_t totalBytes = sizeof(DiskHeader);
 				std::vector<const Entry*> toWrite;
@@ -215,10 +217,12 @@ namespace xefg_cuda
 			{
 				std::lock_guard lock(mutex_);
 				generation = generation_;
-				const Entry* entry = Find(key);
+				Entry* entry = Find(key);
+				if (entry)
+					entry->used = true;
 				if (entry && entry->generation < generation)
 					blob = entry->blob;
-				else if (!entry && entries_.size() < kMaxEntries)
+				else if (!entry)
 					remember = true;
 			}
 
@@ -253,9 +257,9 @@ namespace xefg_cuda
 				auto copy = std::make_shared<std::vector<uint8_t>>(rawBlob->GetBufferSize());
 				std::memcpy(copy->data(), rawBlob->GetBufferPointer(), rawBlob->GetBufferSize());
 				std::lock_guard lock(mutex_);
-				if (entries_.size() < kMaxEntries && !Find(key))
+				if (!Find(key) && KeptEntries::MakeRoom(entries_, kMaxEntries))
 				{
-					entries_.push_back({ key, std::move(copy), generation });
+					entries_.push_back({ key, std::move(copy), generation, true });
 					dirty_ = true;
 				}
 			}
@@ -304,6 +308,7 @@ namespace xefg_cuda
 			Key key{};
 			BlobPtr blob;
 			uint64_t generation{};
+			bool used{}; // in this start
 		};
 
 		static bool Describe(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc,
@@ -329,9 +334,9 @@ namespace xefg_cuda
 			return true;
 		}
 
-		const Entry* Find(const Key& key) const noexcept
+		Entry* Find(const Key& key) noexcept
 		{
-			for (const auto& e : entries_)
+			for (auto& e : entries_)
 				if (e.key == key)
 					return &e;
 			return nullptr;
