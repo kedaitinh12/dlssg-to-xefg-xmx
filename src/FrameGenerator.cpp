@@ -2370,8 +2370,8 @@ static void TellOfStackRoom(const char* what, size_t left, size_t used) noexcept
 	constexpr uint32_t kTold = 12u;
 	const uint32_t told = sTold.fetch_add(1u, std::memory_order_relaxed);
 	if (told < kTold)
-		Log::Info("Room on the stack: the game's thread has {} KB left, which may be too little for {}. So that ran on a thread of its own, where it took {} KB{}",
-			left / 1024u, what, (used + 1023u) / 1024u, told + 1u == kTold ? ". No more lines about this" : "");
+		Log::Info("Room on the stack: the game's thread has {} KB left, which may be too little for {}. So that ran on a thread of its own{}{}", left / 1024u, what,
+			used != 0u ? ", where it took " + std::to_string((used + 1023u) / 1024u) + " KB" : std::string(), told + 1u == kTold ? ". No more lines about this" : "");
 }
 [[maybe_unused]] static const bool sTellsOfStackRoom = (stack_room::gTell.store(&TellOfStackRoom, std::memory_order_release), true);
 

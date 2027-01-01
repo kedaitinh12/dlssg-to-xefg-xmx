@@ -30,7 +30,7 @@ namespace stack_room
 	inline constexpr size_t kNeeds = 256u * 1024u;       // less than this left: too little
 	inline constexpr size_t kOwn = 4u * 1024u * 1024u;   // of the thread that is made for it. Only what is used of it takes memory
 
-	// After work was done on a thread of its own. what: what the work is. left: how much the caller's stack had. used: how much the work took of its thread's
+	// After work was done on a thread of its own. what: what the work is. left: how much the caller's stack had. used: how much the work took of its thread's, 0 if that can't be told
 	using Told = void (*)(const char* what, size_t left, size_t used) noexcept;
 	inline std::atomic<Told> gTell{ nullptr };
 	inline std::atomic<uint32_t> gMoved{ 0u }; // how often work went to a thread of its own
@@ -70,23 +70,24 @@ namespace stack_room
 
 		struct Job
 		{
-			const char* what;
-			size_t left;
-			void (*call)(void*);
-			void* of;
+			const char* what = nullptr;
+			size_t left = 0u;
+			void (*call)(void*) = nullptr;
+			void* of = nullptr;
 			int priority = THREAD_PRIORITY_NORMAL;
 			unsigned floats = 0u;
 			std::exception_ptr threw;
 		};
 
-		// How far down the stack of a thread that was made here has ever been used: below that its memory is only reserved, or the page that grows it
+		// How far down the stack of a thread that was made here has ever been used: below that its memory is only reserved, or the page that grows it.
+		// 0 on Wine, where all of it is there from the start
 		inline size_t Used(uintptr_t here) noexcept
 		{
 			const uintptr_t begin = Begin(here);
 			MEMORY_BASIC_INFORMATION m{};
 			for (uintptr_t at = begin; at && at < here && VirtualQuery(reinterpret_cast<const void*>(at), &m, sizeof(m)) && m.RegionSize; at += m.RegionSize)
 				if (m.State == MEM_COMMIT && !(m.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
-					return here - at;
+					return here - at < kOwn - 128u * 1024u ? here - at : 0u;
 			return 0u;
 		}
 
@@ -111,7 +112,11 @@ namespace stack_room
 		// false: there is no thread to be had, and nothing was done
 		inline bool Elsewhere(const char* what, size_t left, void (*call)(void*), void* of)
 		{
-			Job job{ what, left, call, of };
+			Job job;
+			job.what = what;
+			job.left = left;
+			job.call = call;
+			job.of = of;
 			if (const int priority = GetThreadPriority(GetCurrentThread()); priority != THREAD_PRIORITY_ERROR_RETURN)
 				job.priority = priority;
 #if defined(_M_X64) || defined(__x86_64__)
