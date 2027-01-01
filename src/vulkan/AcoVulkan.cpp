@@ -450,6 +450,9 @@ bool AcoChain::Prepare(const Call& call) noexcept
     waited_ = 0;
     Say("\"state\":\"followed\",\"size\":\"" + std::to_string(baseW_) + "x" + std::to_string(baseH_) + "\",\"picture\":\"" + std::to_string(outW_[kLast]) + "x" +
         std::to_string(outH_[kLast]) + "\",\"megabytes\":" + std::to_string(bytes >> 20u));
+    for (uint32_t i = 0; i < kSteps; ++i)
+        Say("\"step\":" + std::to_string(i) + ",\"out\":\"" + std::to_string(outW_[i]) + "x" + std::to_string(outH_[i]) + "\",\"written\":\"" + std::to_string(now_[i].written.width) + "x" + std::to_string(now_[i].written.height) +
+            "\",\"read\":\"" + std::to_string(now_[i].read.width) + "x" + std::to_string(now_[i].read.height) + "\",\"skip\":\"" + std::to_string(now_[i].skip.width) + "x" + std::to_string(now_[i].skip.height) + "\"");
     return true;
 }
 
@@ -660,6 +663,17 @@ bool AcoChain::Before(const Call& call) noexcept
         if (turn_.fast) {
             if (!Record(call.buffer, step, step < kLast ? tensors_[step].at : 0)) return failed();
             if (step == kLast) s.written.resource->NoteWrite();
+            if (options_.wrong == 8u && step < kLast) {
+                const auto t = TensorOf(step, 0);
+                VkBufferImageCopy region{};
+                region.bufferOffset = tensors_[step].at + (uint64_t(t.padded) + 1u) * 16u;
+                region.bufferRowLength = t.padded;
+                region.bufferImageHeight = t.rows;
+                region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, s.written.layer, s.written.layers };
+                region.imageExtent = { t.width, t.height, 1 };
+                device_.vk().vkCmdCopyBufferToImage(call.buffer, net_.buffer, s.written.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+                Hazard(call.buffer);
+            }
             if (++next_ == kSteps) Finish(call);
             return true;
         }
