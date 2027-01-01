@@ -1042,6 +1042,7 @@ std::atomic<AbPassEndFn> gAbEndPass{nullptr};
 thread_local uint64_t tEvalEpoch = 0;
 thread_local bool tEvalPadSplat = false;
 thread_local bool tEvalWarpTimes = false; // the rewritten warp and XeFG's take turns, or XeFG's stays (WarpTimes.h)
+thread_local xefg_warp_times::Root tEvalWarpRoot; // while tEvalWarpTimes: what XeFG has bound, for the warp with another root signature
 thread_local bool tEvalAbActive = false;
 thread_local bool tEvalLaunchCuda = true;
 thread_local void* tEvalPassUser = nullptr;
@@ -1080,6 +1081,7 @@ void STDMETHODCALLTYPE HookSetDescriptorHeaps(ID3D12GraphicsCommandList* self, U
     if (gActive.load(std::memory_order_relaxed))
     {
         auto& r = Track(self);
+        const ID3D12DescriptorHeap* const before = r.heap;
         r.heap = nullptr;
         r.heapNumDescriptors = 0;
         ID3D12DescriptorHeap* rawCbvHeap = nullptr;
@@ -1137,6 +1139,7 @@ void STDMETHODCALLTYPE HookSetDescriptorHeaps(ID3D12GraphicsCommandList* self, U
             }
         }
         if (r.heap) tHeapCache.BindHeap(rawCbvHeap, r.heap, r.heapGpuStart.ptr, r.heapCpuStart.ptr, r.heapNumDescriptors);
+        if (tEvalWarpTimes && self == tEvalList && r.heap != before) tEvalWarpRoot.Heap();
     }
     ListOriginal<SetDescriptorHeapsFn>(self, kSetDescriptorHeaps)(self, count, heaps);
 }
@@ -1147,6 +1150,7 @@ void STDMETHODCALLTYPE HookSetComputeRootSignature(ID3D12GraphicsCommandList* se
         auto& r = Track(self);
         r.tableMask = 0;
         r.constantMask = 0;
+        if (tEvalWarpTimes && self == tEvalList) tEvalWarpRoot.Signature(signature);
     }
     ListOriginal<SetRootSignatureFn>(self, kSetComputeRootSignature)(self, signature);
 }
@@ -1156,6 +1160,7 @@ void STDMETHODCALLTYPE HookSetComputeRootDescriptorTable(ID3D12GraphicsCommandLi
     {
         auto& r = Track(self);
         if (index < 2) { r.tables[index] = table; r.tableMask |= 1u << index; }
+        if (tEvalWarpTimes && self == tEvalList) tEvalWarpRoot.Table(index, table);
     }
     ListOriginal<SetTableFn>(self, kSetComputeRootDescriptorTable)(self, index, table);
 }
@@ -1165,6 +1170,7 @@ void STDMETHODCALLTYPE HookSetComputeRoot32BitConstant(ID3D12GraphicsCommandList
     {
         auto& r = Track(self);
         if (index == 2 && offset < 12) { r.constants[offset] = value; r.constantMask |= 1u << offset; }
+        if (tEvalWarpTimes && self == tEvalList) tEvalWarpRoot.Constants(index, 1u, &value, offset);
     }
     ListOriginal<SetConstantFn>(self, kSetComputeRoot32BitConstant)(self, index, value, offset);
 }
@@ -1178,6 +1184,7 @@ void STDMETHODCALLTYPE HookSetComputeRoot32BitConstants(ID3D12GraphicsCommandLis
             std::memcpy(r.constants + offset, values, size_t(count)*4);
             r.constantMask |= ((1u << count) - 1u) << offset;
         }
+        if (tEvalWarpTimes && self == tEvalList) tEvalWarpRoot.Constants(index, count, values, offset);
     }
     ListOriginal<SetConstantsFn>(self, kSetComputeRoot32BitConstants)(self, index, count, values, offset);
 }
@@ -1472,8 +1479,10 @@ bool WarpInTurn(ID3D12GraphicsCommandList* list, const Recording& r, UINT x, UIN
     if (!tEvalWarpTimes || !tEvalEpoch || r.list != list || r.layer || r.first || r.table != TableOf(list) || !gActive.load(std::memory_order_acquire) ||
         !(r.tableRecord ? r.tableRecord->complete.load(std::memory_order_acquire) : r.tableHooked))
         return false;
-    return xefg_warp_times::Dispatch(list, ListOriginal<SetPipelineStateFn>(list, kSetPipelineState), ListOriginal<DispatchFn>(list, kDispatch),
-        r.lastState, x, y, z, mayTime, "cuda");
+    const xefg_warp_times::Commands commands{ ListOriginal<SetPipelineStateFn>(list, kSetPipelineState), ListOriginal<DispatchFn>(list, kDispatch),
+        ListOriginal<SetRootSignatureFn>(list, kSetComputeRootSignature), ListOriginal<SetTableFn>(list, kSetComputeRootDescriptorTable),
+        ListOriginal<SetConstantsFn>(list, kSetComputeRoot32BitConstants) };
+    return xefg_warp_times::Dispatch(list, commands, r.lastState, tEvalWarpRoot, x, y, z, mayTime, "cuda");
 }
 
 // Only through a table that carries every hook: a recognized pipeline state seen by our SetPipelineState
@@ -2911,6 +2920,9 @@ XEFG_CUDA_NOINLINE HRESULT HandleCreateComputePipelineStateProvider(
                         const uint64_t own = xefg_cuda_policy::ComputeShaderFnv1a64(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
                         xefg_wmma::TagPassName(xefgs.Get(), own, static_cast<uint32_t>(desc->CS.BytecodeLength), varInfo.model == 16u ? "warp16" : "warp18");
                         xefg_warp_times::Add(warpPso.Get(), xefgs.Get(), varInfo.program);
+                        if (WarpConstantWeightsRequested())
+                            xefg_warp_times::AddConstant(self, warpPso.Get(), modified, varInfo.program,
+                                DeviceOriginal<CreateRootSigFn>(self, kCreateRootSignature), orig);
                     }
                 }
                 LogProviderPsoRoleOnce(desc);
@@ -3663,6 +3675,7 @@ void BeginEval(ID3D12GraphicsCommandList* list, bool padSplat, const void* conte
     tEvalEpoch = gEvalEpoch.fetch_add(1, std::memory_order_relaxed) + 1u;
     tEvalPadSplat = padSplat && xefg_wmma::PaddedSplatReadyFor(xefg_splat_policy::kModelPorted16);
     tEvalWarpTimes = xefg_warp_times::Wants();
+    tEvalWarpRoot = {};
     const bool abOn = gAbPairActive.load(std::memory_order_acquire);
     tEvalAbActive = abOn;
     tEvalLaunchCuda = abOn ? gAbPairLaunchCuda.load(std::memory_order_acquire) : true;
@@ -3988,6 +4001,14 @@ bool DeltaWarpAllRequested() noexcept
     const DWORD len = GetEnvironmentVariableA("XEFG_DELTA_WARP_ALL", buf, static_cast<DWORD>(sizeof(buf)));
     const int env = VulkanPolicy::detail::ParseDeltaWarpBoolEnv(len > 0 && len < sizeof(buf) ? buf : nullptr);
     return env >= 0 ? env == 1 : Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed);
+}
+
+bool WarpConstantWeightsRequested() noexcept
+{
+    char buf[32]{};
+    const DWORD len = GetEnvironmentVariableA("XEFG_WARP_CONSTANT_WEIGHTS", buf, static_cast<DWORD>(sizeof(buf)));
+    const int env = VulkanPolicy::detail::ParseDeltaWarpBoolEnv(len > 0 && len < sizeof(buf) ? buf : nullptr);
+    return env >= 0 ? env == 1 : Plugin::options.warpConstantWeights.load(std::memory_order_relaxed);
 }
 
 bool BeginDeltaWarpAllLatch(ID3D12Device* device) noexcept

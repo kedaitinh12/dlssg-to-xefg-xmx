@@ -254,6 +254,8 @@ void SetDeltaWarpD3d12XmxPort(bool isXmxPort) noexcept;
 void NoteDeltaWarpD3d12Execute() noexcept;
 // Crash latch of the W16 warps (RewrittenWarpAll), shared by native D3D12 and the WMMA bridge.
 bool DeltaWarpAllRequested() noexcept;
+// WarpConstantWeights with XEFG_WARP_CONSTANT_WEIGHTS over it (WarpTimes.h)
+bool WarpConstantWeightsRequested() noexcept;
 bool BeginDeltaWarpAllLatch(ID3D12Device* device) noexcept; // true: it crashed the last time, leave them off
 bool ArmDeltaWarpAllLatch() noexcept;                       // before a pipeline is built; true when this call armed it
 void EndDeltaWarpAllLatchBuild(bool armedHere, bool built) noexcept;

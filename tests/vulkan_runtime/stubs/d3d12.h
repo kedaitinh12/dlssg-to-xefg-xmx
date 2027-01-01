@@ -363,13 +363,19 @@ enum D3D_ROOT_SIGNATURE_VERSION
 	D3D_ROOT_SIGNATURE_VERSION_1_1 = 0x2,
 };
 
+enum D3D12_DESCRIPTOR_RANGE_FLAGS
+{
+	D3D12_DESCRIPTOR_RANGE_FLAG_NONE = 0,
+	D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC = 0x8,
+};
+
 struct D3D12_DESCRIPTOR_RANGE1
 {
 	D3D12_DESCRIPTOR_RANGE_TYPE RangeType;
 	UINT NumDescriptors;
 	UINT BaseShaderRegister;
 	UINT RegisterSpace;
-	UINT Flags;
+	D3D12_DESCRIPTOR_RANGE_FLAGS Flags;
 	UINT OffsetInDescriptorsFromTableStart;
 };
 
@@ -461,8 +467,14 @@ enum D3D12_FEATURE
 	D3D12_FEATURE_FORMAT_SUPPORT = 3,
 	D3D12_FEATURE_SHADER_MODEL = 7,
 	D3D12_FEATURE_D3D12_OPTIONS1 = 8,
+	D3D12_FEATURE_ROOT_SIGNATURE = 12,
 	D3D12_FEATURE_D3D12_OPTIONS4 = 23,
 	D3D12_FEATURE_D3D12_OPTIONS9 = 37,
+};
+
+struct D3D12_FEATURE_DATA_ROOT_SIGNATURE
+{
+	D3D_ROOT_SIGNATURE_VERSION HighestVersion;
 };
 
 enum D3D_SHADER_MODEL
@@ -923,6 +935,8 @@ struct ID3DBlob : IUnknown
 extern "C++" HRESULT D3D12SerializeRootSignature(const D3D12_ROOT_SIGNATURE_DESC* pRootSignature,
 	D3D_ROOT_SIGNATURE_VERSION Version, ID3DBlob** ppBlob, ID3DBlob** ppErrorBlob);
 using PFN_D3D12_SERIALIZE_VERSIONED_ROOT_SIGNATURE = HRESULT(WINAPI*)(const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* pRootSignature, ID3DBlob** ppBlob, ID3DBlob** ppErrorBlob);
+extern "C++" HRESULT D3D12SerializeVersionedRootSignature(const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* pRootSignature,
+	ID3DBlob** ppBlob, ID3DBlob** ppErrorBlob);
 extern "C++" HRESULT D3D12CreateVersionedRootSignatureDeserializer(const void* pSrcData, SIZE_T SrcDataSizeInBytes,
 	REFIID pRootSignatureDeserializerInterface, void** ppRootSignatureDeserializer);
 

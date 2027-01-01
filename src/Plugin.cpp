@@ -1003,7 +1003,7 @@ namespace
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "SsgiAway", "SsgiMost", "SsgiBright", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "ComposeIntoOutput", "MfgDirectOutput", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "ComposeIntoOutput", "MfgDirectOutput", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "WarpConstantWeights", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 	};
 
 	// "Default Settings", before it turns on what the table in PerfOptions.h says. Nothing is written into the ini file
@@ -1042,6 +1042,7 @@ namespace
 		Plugin::options.vulkanWarpAnyAmd = false;
 		Plugin::options.rewrittenWarpD3d12 = false;
 		Plugin::options.rewrittenWarpAll = false;
+		Plugin::options.warpConstantWeights = false;
 		Plugin::options.opticalCompose = false;
 		Plugin::options.opticalComposeD3d12 = false;
 		Plugin::options.xefgHostMode = 0;
@@ -1148,6 +1149,7 @@ namespace
 		f("VulkanWarpAnyAmd", o.vulkanWarpAnyAmd);
 		f("RewrittenWarpD3D12", o.rewrittenWarpD3d12);
 		f("RewrittenWarpAll", o.rewrittenWarpAll);
+		f("WarpConstantWeights", o.warpConstantWeights);
 		f("OpticalCompose", o.opticalCompose);
 		f("OpticalComposeD3D12", o.opticalComposeD3d12);
 		f("ColumnSplat", o.columnSplat);
@@ -1879,6 +1881,29 @@ namespace
 					: "Also replaces XeFG's warp in games with an 8-bit picture and, with the DP4A models, in those with a standard depth. In Vulkan games also in the CUDA and WMMA\n"
 					  "models. Nearly the same image. New, untested. In DX12 games the mod times it as the one above and keeps the faster one; in Vulkan games it may not be faster.\n"
 					  "Applies after game restart.");
+			}
+
+			// 3a2. The rewritten warp with constant weights (MfgPort/WarpTimes.h)
+			{
+				int envConstant = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_WARP_CONSTANT_WEIGHTS", envConstant);
+				bool constant = envLocked ? envConstant != 0 : Plugin::options.warpConstantWeights.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Constant warp weights (DX12, RTX, Experimental)", &constant))
+					{
+						Plugin::options.warpConstantWeights.store(constant, std::memory_order_relaxed);
+						api->SetBool(self, "WarpConstantWeights", constant);
+						NotifySettingChanged(NoticeKind::RestartGame, "Constant warp weights (DX12)");
+					}
+				}
+				api->SameLine();
+				api->Text(constant ? xefg_warp_times::SaysConstant().c_str() : "off");
+				HelpFor("WarpConstantWeights", envLocked
+					? "Overridden by XEFG_WARP_CONSTANT_WEIGHTS environment variable. Applies after game restart."
+					: "Tells NVIDIA's driver that the weights of the rewritten warp never change, so that it can build them into the program. The same image.\n"
+					  "It needs one of the two settings above, and that one's warp to be on. New, not tried on an RTX card yet. The mod times it in the game\n"
+					  "against the warp that runs otherwise, and the one that takes less time stays. Applies after game restart.");
 			}
 
 			// 3b. Warp colors in composition (DX12) (W1d)
@@ -4738,6 +4763,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.vulkanWarpAnyAmd = getBoolSetting("VulkanWarpAnyAmd", Plugin::options.vulkanWarpAnyAmd);
 	Plugin::options.rewrittenWarpD3d12 = getBoolSetting("RewrittenWarpD3D12", Plugin::options.rewrittenWarpD3d12);
 	Plugin::options.rewrittenWarpAll = getBoolSetting("RewrittenWarpAll", Plugin::options.rewrittenWarpAll);
+	Plugin::options.warpConstantWeights = getBoolSetting("WarpConstantWeights", Plugin::options.warpConstantWeights);
 	Plugin::options.opticalCompose = getBoolSetting("OpticalCompose", Plugin::options.opticalCompose);
 	Plugin::options.opticalComposeD3d12 = getBoolSetting("OpticalComposeD3D12", Plugin::options.opticalComposeD3d12);
 	Plugin::options.columnSplatD3d12 = getBoolSetting("ColumnSplatD3D12", Plugin::options.columnSplatD3d12);

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // src/MfgPort/KernelTrialPolicy.h on made-up cards: whether the quicker kernel stays, of two or of more, with clocks that wander, hitches, times that come
-// late or not at all. Build: g++ -std=c++20 -O2 -I ../../src kernel_trial_test.cpp
+// late or not at all. And WarpTrialPolicy.h, which has three to choose from. Build: g++ -std=c++20 -O2 -I ../../src kernel_trial_test.cpp
 #include "MfgPort/KernelTrialPolicy.h"
+#include "MfgPort/WarpTrialPolicy.h"
 
 #include <array>
 #include <cstdio>
@@ -117,6 +118,129 @@ Ended Meet(const Card& c, const std::array<double, KernelContest::kMost>& takes,
 			ended = { true, contest.Best(), i + 1, 0, contest.Gain(), ended.waited };
 	}
 	return ended;
+}
+
+// What the three warps take on a card, XeFG's at 1, and which one it runs in the end
+using xefg_warp_times::WarpTrial;
+using Program = WarpTrial::Program;
+struct Warps
+{
+	WarpTrial trial;
+	std::deque<std::pair<uint32_t, double>> coming;
+	uint32_t made = 0u, early = 0u; // warps of this generator, and those with constant weights before it was time
+	int runs[3]{};
+
+	Program Make(double rewritten, double constant, bool there = true, bool mayTime = true, bool times = true)
+	{
+		while (coming.size() > 3u)
+		{
+			trial.Took(coming.front().first, coming.front().second);
+			coming.pop_front();
+		}
+		const bool ready = there && made >= WarpTrial::kWritten;
+		const auto turn = trial.Next(ready, mayTime);
+		++made;
+		early += turn.program == Program::Constant && !ready;
+		++runs[static_cast<int>(turn.program)];
+		const double takes = turn.program == Program::Rewritten ? rewritten : turn.program == Program::Constant ? constant : 1.0;
+		if (turn.tag != 0u)
+			CHECK(trial.Whose(turn.tag) == turn.program);
+		coming.push_back({ turn.tag, times ? 0.0006 * takes * (1.0 + 0.002 * (made * 7u % 5u)) : 0.0 });
+		return turn.program;
+	}
+	// The one that stays: the last hundred are all the same, and none of them is timed
+	Program Stays(double rewritten, double constant, bool there = true, bool times = true)
+	{
+		for (int i = 0; i < 2000; ++i)
+			Make(rewritten, constant, there, true, times);
+		const Program last = Make(rewritten, constant, there, true, times);
+		for (int i = 0; i < 100; ++i)
+			CHECK(Make(rewritten, constant, there, true, times) == last && coming.back().first == 0u);
+		CHECK(early == 0u);
+		return last;
+	}
+	// Another generator with a picture of the same size
+	void Again()
+	{
+		trial.Stop();
+		coming.clear();
+		made = 0u;
+	}
+};
+void TestWarps()
+{
+	const struct { double rewritten, constant; bool there; Program stays; State first, second; } cards[] = {
+		{ 0.8, 0.6, true, Program::Constant, State::Fast, State::Fast },
+		{ 0.8, 0.8, true, Program::Rewritten, State::Fast, State::Ordinary },
+		{ 0.8, 0.9, true, Program::Rewritten, State::Fast, State::Ordinary }, // quicker than XeFG's doesn't do
+		{ 1.2, 0.9, true, Program::Constant, State::Ordinary, State::Fast },
+		{ 1.2, 1.1, true, Program::XeFGs, State::Ordinary, State::Ordinary },
+		{ 0.8, 0.6, false, Program::Rewritten, State::Fast, State::Running },
+		{ 1.2, 0.6, false, Program::XeFGs, State::Ordinary, State::Running },
+	};
+	for (const auto& c : cards)
+	{
+		Warps w;
+		w.trial.For(7u);
+		CHECK(w.trial.Wants(c.there));
+		CHECK(w.Stays(c.rewritten, c.constant, c.there) == c.stays);
+		CHECK(w.trial.First() == c.first && w.trial.Constants() == c.second && w.trial.AboutConstants() == c.there);
+		CHECK((w.runs[2] != 0) == c.there);
+		// The hooks have nothing more to do only where the one that is bound stays
+		CHECK(w.trial.Wants(c.there) == (c.stays != Program::Rewritten));
+		// Another generator: what's known counts, but its weights aren't written yet
+		w.Again();
+		const Program usual = c.first == State::Ordinary ? Program::XeFGs : Program::Rewritten;
+		for (uint32_t i = 0; i < WarpTrial::kWritten; ++i)
+			CHECK(w.Make(c.rewritten, c.constant, c.there) == usual && w.coming.back().first == 0u);
+		CHECK(w.Make(c.rewritten, c.constant, c.there) == c.stays && w.early == 0u);
+		// Another size: from the start
+		w.Again();
+		w.trial.For(8u);
+		CHECK(w.trial.First() == State::Running && !w.trial.AboutConstants() && w.trial.Wants(false));
+		CHECK(w.Stays(1.3, 0.7, c.there) == (c.there ? Program::Constant : Program::XeFGs));
+	}
+	{
+		Warps w; // no times: the rewritten one runs as it did, the other one never
+		w.trial.For(7u);
+		CHECK(w.Stays(0.8, 0.6, true, false) == Program::Rewritten && w.runs[2] == 0 && w.trial.First() == State::NoTimes && !w.trial.Wants(true));
+	}
+	{
+		Warps w; // the times stop coming in between
+		w.trial.For(7u);
+		while (!w.trial.AboutConstants())
+			w.Make(0.8, 0.6);
+		CHECK(w.Stays(0.8, 0.6, true, false) == Program::Rewritten && w.trial.Constants() == State::NoTimes && !w.trial.Wants(true));
+	}
+	{
+		Warps w; // the generator goes in the middle of it: the first answer stays, the second is asked again
+		w.trial.For(7u);
+		while (!w.trial.AboutConstants())
+			w.Make(1.2, 0.6);
+		for (int i = 0; i < 20; ++i)
+			w.Make(1.2, 0.6);
+		w.Again();
+		CHECK(w.trial.First() == State::Ordinary && !w.trial.AboutConstants() && w.trial.Of() == 7u && w.trial.Wants(true));
+		CHECK(w.Make(1.2, 0.6) == Program::XeFGs);
+		CHECK(w.Stays(1.2, 0.6) == Program::Constant);
+	}
+	{
+		Warps w; // and before the first
+		w.trial.For(7u);
+		w.Make(0.8, 0.6);
+		w.Again();
+		CHECK(w.trial.Of() == 0u && w.trial.First() == State::Running);
+		w.trial.For(7u);
+		CHECK(w.Stays(0.8, 0.6) == Program::Constant);
+	}
+	{
+		Warps w; // while something else is measured nothing is decided, and what is known runs
+		w.trial.For(7u);
+		for (int i = 0; i < 1000; ++i)
+			CHECK(w.Make(0.8, 0.6, true, false) == Program::Rewritten && w.coming.back().first == 0u);
+		CHECK(w.trial.First() == State::Running && w.Stays(0.8, 0.6) == Program::Constant);
+		CHECK(w.Make(0.8, 0.6, true, false) == Program::Constant && w.Make(0.8, 0.6, false, false) == Program::Rewritten);
+	}
 }
 } // namespace
 
@@ -292,6 +416,7 @@ int main(int argc, char**)
 			none.Took(none.Next().tag, 0.0);
 		CHECK(none.Rival() == 0u && none.Best() == 1u && none.Of(1u).state == State::NoTimes && none.Of(2u).state == State::Running && none.Gain() == 0.0);
 	}
+	TestWarps();
 	std::printf("kernel_trial_test: %d checks, %d failed\n", gChecks, gFailed);
 	return gFailed != 0;
 }

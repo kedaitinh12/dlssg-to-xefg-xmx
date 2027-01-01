@@ -2125,6 +2125,57 @@ jobs:
           Remove-Item env:XEFG_WARP_TIMES_TEST, env:XEFG_NETWORK_PORT_BACKEND
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
+      # The rewritten warp with its weights declared to be constant to the driver (WarpConstantWeights, for RTX cards): another root signature for the same
+      # program, with everything that XeFG has bound set again for it, so the picture has to be the same bit for bit. It comes after 240 warps and then
+      # takes turns with the one that stayed. The log says which one ran in the end, and against which. WARP's own times decide nothing here
+      # (XEFG_WARP_TIMES_TEST), and what NVIDIA's driver makes of it only a real card can say. In part 3 it would come close to the 35 minutes
+      - name: Generated frames, the rewritten warp with constant weights
+        if: ${{ !cancelled() && matrix.part == 2 }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string]$logged, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $debug = @(if (-not $env:XEFG_CUDA_HOOKS_TEST) { "-debug" }) # as in the step above
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll @debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            $said = @(Get-Content e2e\*.log)
+            $said | Where-Object { $_ -match "delta_warp_(constant|timed)" } | Select-Object -First 10
+            $there = @($said | Where-Object { $_ -match $logged }).Count -gt 0
+            if (-not $there) { Write-Host "the log lacks: $logged" }
+            if ($code -eq 0 -and $there) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            $said | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $env:XEFG_NETWORK_PORT_BACKEND = "dot"
+          $menu = "Constant warp weights (DX12, RTX, Experimental)"
+          $on = "-set", "HudTierMode=5", "-set", "RewrittenWarpD3D12=1", "-set", "WarpConstantWeights=1", "-settle", "200", "-atmost", "0", "0"
+          $quicker = "-status", "$menu | on, less time on this card"
+          $env:XEFG_WARP_TIMES_TEST = "1"
+          Run "XeFG alone" "MfgPort" ("-set", "HudTierMode=5", "-save", "e2e\constant16.bin")
+          Run "The DP4A model's rewritten warp" "`"program`":7423" ("-set", "HudTierMode=5", "-set", "NetworkPath=2", "-set", "RewrittenWarpD3D12=1", "-settle", "100", "-status", "Rewritten warp (DX12, AMD) | on, less time on this card", "-save", "e2e\constant18.bin")
+          # Less time than the rewritten warp, which takes less than XeFG's
+          $env:XEFG_WARP_TIMES_TEST = "3"
+          $won = "`"runs`":`"constant_weights`",`"against`":`"rewritten`".*`"route`":"
+          Run "Constant weights" "delta_warp_constant_timed .*`"program`":7472,$won`"d3d12`"" ($on + $quicker + ("-against", "e2e\constant16.bin"))
+          Run "Constant weights in the DP4A model" "delta_warp_constant_timed .*`"program`":7423,$won`"d3d12`"" ($on + $quicker + ("-set", "NetworkPath=2", "-against", "e2e\constant18.bin"))
+          $env:XEFG_CUDA_HOOKS_TEST = "1"
+          Run "Constant weights by the CUDA path's hooks" "delta_warp_constant_timed .*`"program`":7472,$won`"cuda`"" ($on + $quicker + ("-set", "NetworkPath=1", "-against", "e2e\constant16.bin"))
+          Remove-Item env:XEFG_CUDA_HOOKS_TEST
+          # More time than the rewritten warp: that one stays
+          $env:XEFG_WARP_TIMES_TEST = "4"
+          Run "The usual weights where they take less time" "delta_warp_constant_timed .*`"program`":7472,`"runs`":`"rewritten`",`"against`":`"rewritten`"" ($on + ("-status", "$menu | off: not faster on this card", "-against", "e2e\constant16.bin"))
+          # Less time than XeFG's own, which had stayed
+          $env:XEFG_WARP_TIMES_TEST = "5"
+          Run "Constant weights where XeFG's own had stayed" "delta_warp_constant_timed .*`"program`":7472,`"runs`":`"constant_weights`",`"against`":`"xefg`"" ($on + $quicker + ("-against", "e2e\constant16.bin"))
+          Remove-Item env:XEFG_WARP_TIMES_TEST, env:XEFG_NETWORK_PORT_BACKEND
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
       # tools/measure: the same program on a tester's own graphics card, with its time. Here it only has to get through, on WARP. Intel's dll isn't in it
       - name: The kit that measures a real card
         if: ${{ !cancelled() && matrix.part == 4 }}
