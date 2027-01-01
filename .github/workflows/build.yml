@@ -2778,6 +2778,8 @@ jobs:
             Run "The vectors say that the scene stands still: GhostBuster" ($silent + $buster + ("-against", "e2e\silent.bin", "-atmost", "0", "0"))
           }
           if ($env:PART -eq "12") {
+            # The step before leaves a note: its games end within a few pictures of the rewritten warp and say nothing to the mod, as if it had crashed
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
             # As on Direct3D 12 as well: 4.5, 9.3 and 29.4 there. Cleaner UI needs the port's composition on
             Run "The interface by the frame's alpha" ("-alpha", "-set", "HudByAlpha=1", "-set", "HudTierMode=4", "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-status", "HUD T4: Cleaner UI", "-status", "on, by the frame's alpha", "-before", "12", "-parts", "-better", "4.5,9.3,29.4") "the HUD is looked for by the frame's alpha"
             # "Record 8 frames": every bit of what the game gives, as on Direct3D 12
