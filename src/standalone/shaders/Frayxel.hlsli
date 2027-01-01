@@ -5,6 +5,8 @@
 #define FX_PAN_SUPPORT 5u
 #ifdef FX_FLOW_ONLY
 #define XEMFG_SHARP 1
+#define XEMFG_REFINED (weights[1].y != 0.0) // with the motion that was ranked and smoothed
+#define FX_HDR_EDGES 1                      // what stands still, and the picture's edges, in HDR too
 float3 sharpColor(float2 p, bool reverse);
 #endif
 #include "../../../third_party/frayxel/midpoint.hlsl"

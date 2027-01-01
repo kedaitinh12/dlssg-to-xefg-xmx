@@ -46,7 +46,7 @@ public:
 };
 
 std::unique_ptr<Generator> MakeXeFgGenerator(); // this mod's own DLSS-G exports
-std::unique_ptr<Generator> MakeFrayxelGenerator(ID3D12Device* device, bool rails = true, bool parts = true, bool sharp = true, bool still = true); // on every card, without anything of Intel's. As in Frayxel::Extras
+std::unique_ptr<Generator> MakeFrayxelGenerator(ID3D12Device* device, bool rails = true, bool parts = true, bool sharp = true, bool still = true, bool rank = true); // on every card, without anything of Intel's. As in Frayxel::Extras
 std::unique_ptr<Generator> MakeTestGenerator(ID3D12Device* device); // blends the two pictures: tests/standalone
 
 } // namespace xemfg_standalone

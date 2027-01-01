@@ -82,6 +82,10 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - `FrayxelRails=1`, on by default and only in the ini, has Frayxel look a second time at railings, fences and stripes that go by: a search takes the next
   rail for this one, and the lines break. Frayxel's author measured 9 % less error at such places, none in scenes without them, and 0.03 to 0.5 ms for a
   picture at 1920 x 1080 on a T600 and on integrated graphics. Not in HDR.
+- `FrayxelRank=1`, on by default and only in the ini, has Frayxel pick the motion of a place from nine: its own, its neighbors', those of a second search at an
+  eighth of the size, and the one of the way back. A formula that was fitted to pictures of games decides, a place that leaves the picture or has no neighbor that
+  goes along keeps what it had, and the motion is smoothed once. On 70 pieces from nine games Frayxel's author measured 1.7 % less error at 2x and 1.0 % at 6x,
+  for 0.1 to 0.2 ms on a T600 laptop card. `0` is Frayxel as it was.
 - `FrayxelParts=1` and `FrayxelSharp=1`, on by default and only in the ini, are for fine things that go by, as leaves, gravel and wires. The first works out
   Frayxel's motion to a part of a pixel, the second reads the two pictures more sharply between their pixels. On made-up scenes the frames are off by 24 to
   43 % less with both, and the motion by 0.18 pixels in place of 0.58 (`tests/standalone`). `0` is quicker.

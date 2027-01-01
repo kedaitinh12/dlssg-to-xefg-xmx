@@ -672,7 +672,7 @@ private:
 		for (MadeBy next = xefgBroke ? MadeBy::Frayxel : wanted;; next = MadeBy::Frayxel)
 		{
 			if (!generator || next != madeBy)
-				generator = next == MadeBy::Frayxel ? MakeFrayxelGenerator(device.Get(), ini(L"FrayxelRails"), ini(L"FrayxelParts"), ini(L"FrayxelSharp"), ini(L"FrayxelStill")) : blend ? MakeTestGenerator(device.Get()) : MakeXeFgGenerator();
+				generator = next == MadeBy::Frayxel ? MakeFrayxelGenerator(device.Get(), ini(L"FrayxelRails"), ini(L"FrayxelParts"), ini(L"FrayxelSharp"), ini(L"FrayxelStill"), ini(L"FrayxelRank")) : blend ? MakeTestGenerator(device.Get()) : MakeXeFgGenerator();
 			madeBy = next;
 			std::string error = "no command list";
 			bool made = Begin(groups[0], 0u);

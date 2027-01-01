@@ -31,9 +31,13 @@
 #include "XemfgFrayxelMiddle.h"
 #include "XemfgFrayxelMiddleHdr.h"
 #include "XemfgFrayxelProfiles.h"
+#include "XemfgFrayxelRank.h"
+#include "XemfgFrayxelRankCheck.h"
+#include "XemfgFrayxelRankSearch.h"
 #include "XemfgFrayxelSearch.h"
 #include "XemfgFrayxelSettle.h"
 #include "XemfgFrayxelShrink.h"
+#include "XemfgFrayxelSmooth.h"
 #include "XemfgFrayxelSparse.h"
 #include "XemfgFrayxelStill.h"
 #include "XemfgFrayxelWide.h"
@@ -89,7 +93,8 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 			hdr ? code(g_XemfgFrayxelBothHdr) : code(g_XemfgFrayxelBoth),
 			code(g_XemfgFrayxelShrink), code(g_XemfgFrayxelCoarse), code(g_XemfgFrayxelWide), code(g_XemfgFrayxelSearch), code(g_XemfgFrayxelSparse),
 			code(g_XemfgFrayxelFine), code(g_XemfgFrayxelProfiles), code(g_XemfgFrayxelConsensus), code(g_XemfgFrayxelLines),
-			code(g_XemfgFrayxelSettle), code(g_XemfgFrayxelStill), code(g_XemfgFrayxelCells), code(g_XemfgFrayxelBehind), code(g_XemfgFrayxelHold) };
+			code(g_XemfgFrayxelSettle), code(g_XemfgFrayxelStill), code(g_XemfgFrayxelCells), code(g_XemfgFrayxelBehind), code(g_XemfgFrayxelHold),
+			code(g_XemfgFrayxelRankSearch), code(g_XemfgFrayxelRank), code(g_XemfgFrayxelRankCheck), code(g_XemfgFrayxelSmooth) };
 		what = "its shaders";
 		for (uint32_t i = 0u; i < Kernels && SUCCEEDED(hr); ++i)
 		{
@@ -119,6 +124,17 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 		make(73u, 96u, DXGI_FORMAT_R16G16B16A16_FLOAT, evidence);
 		make(2u, 9u, DXGI_FORMAT_R16G16B16A16_FLOAT, matches);
 		make((w + 3u) / 4u, (h + 3u) / 4u, DXGI_FORMAT_R16G16B16A16_FLOAT, corrected);
+		const auto grid = [&](const Level& level, Microsoft::WRL::ComPtr<ID3D12Resource>& out) noexcept {
+			make((level.width + 3u) / 4u, (level.height + 3u) / 4u, DXGI_FORMAT_R16G16B16A16_FLOAT, out);
+		};
+		if (use.rank && levels.size() >= 2u)
+			grid(levels[1], smoothed);
+		if (use.rank && levels.size() >= 4u)
+		{
+			grid(levels[3], second);
+			grid(levels[2], ranked);
+			grid(levels[2], checked);
+		}
 		if (use.still)
 		{
 			for (auto& s : still)
@@ -144,7 +160,7 @@ void Frayxel::Release() noexcept
 {
 	levels.clear();
 	for (auto* const r : { std::addressof(cut), std::addressof(evidence), std::addressof(matches), std::addressof(corrected), std::addressof(still[0]), std::addressof(still[1]), std::addressof(cells),
-			 std::addressof(where), std::addressof(scene) })
+			 std::addressof(where), std::addressof(scene), std::addressof(second), std::addressof(ranked), std::addressof(checked), std::addressof(smoothed) })
 		r->Reset();
 	width = height = 0u;
 }
@@ -193,6 +209,27 @@ void Frayxel::Run(ID3D12GraphicsCommandList* list, Kernel kernel, const Constant
 		list->ResourceBarrier(scratch, b);
 }
 
+// A size's motion before the next larger one goes on from it (Extras::rank). native/flow_refinement.h
+void Frayxel::Refine(ID3D12GraphicsCommandList* list, size_t at) noexcept
+{
+	Level& level = levels[at];
+	const uint32_t w = (level.width + 3u) / 4u, h = (level.height + 3u) / 4u, across = (w + 7u) / 8u, down = (h + 7u) / 8u;
+	const Constants c{ { w, h }, 0u, 0u, {} };
+	if (at == 1u && smoothed)
+	{
+		Run(list, Smooth, c, { nullptr, nullptr, level.vectors.Get(), level.luma.Get() }, 0u, smoothed.Get(), across, down);
+		std::swap(level.vectors, smoothed);
+	}
+	if (at != 2u || !second)
+		return;
+	const Level& half = levels[3];
+	const uint32_t x = (half.width + 3u) / 4u, y = (half.height + 3u) / 4u;
+	Run(list, RankSearch, { { x, y }, 0u, 0u, {} }, { nullptr, nullptr, half.luma.Get(), half.vectors.Get() }, 0u, second.Get(), x, y);
+	Run(list, Rank, c, { nullptr, nullptr, level.vectors.Get(), level.luma.Get(), second.Get() }, 0u, ranked.Get(), across, down);
+	Run(list, RankCheck, c, { nullptr, nullptr, level.vectors.Get(), level.luma.Get(), ranked.Get() }, 0u, checked.Get(), across, down);
+	std::swap(level.vectors, checked);
+}
+
 void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer) noexcept
 {
 	ID3D12DescriptorHeap* const heaps[] = { heap.Get() };
@@ -223,11 +260,12 @@ void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3
 		const Constants c{ { level->width, level->height }, prior ? 0u : 1u, 0u, {} };
 		Run(list, kernel, c, { cut.Get(), nullptr, level->luma.Get(), prior }, 1u, level->vectors.Get(), (level->width + tile - 1u) / tile,
 			(level->height + tile - 1u) / tile);
+		Refine(list, static_cast<size_t>(&*level - levels.data()));
 		prior = level->vectors.Get();
 	}
 	Level& full = levels.front();
 	const uint32_t across = (width + 31u) / 32u, down = (height + 31u) / 32u; // of 8 x 8 vectors
-	if (use.rails && encoding == 0.0f)
+	if (use.rails)
 	{
 		const Constants c{ { width, height }, 0u, 0u, {} };
 		Run(list, Profiles, c, { nullptr, nullptr, full.luma.Get() }, 0u, evidence.Get(), 96u, 1u);
@@ -274,6 +312,7 @@ void Frayxel::Frame(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D
 	Constants c{ { width, height }, 0u, 1u, {} };
 	c.weights[123] = encoding;
 	c.weights[4] = use.sharp ? 1.0f : 0.0f;
+	c.weights[5] = use.rank ? 1.0f : 0.0f;
 	const bool middle = share == 0.5f;
 	if (!middle)
 	{
@@ -292,6 +331,7 @@ void Frayxel::Both(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D1
 	Constants c{ { width, height }, 0u, 1u, {} };
 	c.weights[123] = encoding;
 	c.weights[4] = use.sharp ? 1.0f : 0.0f;
+	c.weights[5] = use.rank ? 1.0f : 0.0f;
 	c.weights[121] = c.weights[1] = share;
 	c.weights[122] = c.weights[0] = 1.0f - share;
 	Run(list, Two, c, { older, newer, nullptr, Vectors() }, 2u, frame, (width + 15u) / 16u, (height + 3u) / 4u, mirrored);

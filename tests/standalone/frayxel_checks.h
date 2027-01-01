@@ -233,10 +233,10 @@ inline Image Mixed(const Image& a, const Image& b, double share)
 
 // The frames between two pictures. restart: the generator is told that the second one is new. earlier: the pictures before the first one
 inline std::vector<Image> Frames(Bench& bench, const Image& first, const Image& second, UINT w, UINT h, DXGI_FORMAT f, uint32_t count, bool restart = false, bool rails = true,
-	bool parts = true, bool sharp = true, bool still = true, const std::vector<Image>& earlier = {})
+	bool parts = true, bool sharp = true, bool still = true, const std::vector<Image>& earlier = {}, bool rank = true)
 {
 	std::vector<Image> made;
-	const auto generator = xemfg_standalone::MakeFrayxelGenerator(bench.device.Get(), rails, parts, sharp, still);
+	const auto generator = xemfg_standalone::MakeFrayxelGenerator(bench.device.Get(), rails, parts, sharp, still, rank);
 	const auto older = Upload(bench, first, w, h, f), newer = Upload(bench, second, w, h, f);
 	const auto frame = bench.Make(D3D12_HEAP_TYPE_DEFAULT, w, h, f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	std::string error;
@@ -501,9 +501,9 @@ inline void Dump(const std::string& name, const Image& image, int w, int h)
 // How long the search and a frame take, as Frayxel has them and with each of what this mod adds. In turns, there and back
 inline void Costs(Bench& bench)
 {
-	constexpr UINT w = 1280u, h = 720u, kSides = 5u, kTurns = 6u;
+	constexpr UINT w = 1280u, h = 720u, kSides = 6u, kTurns = 6u;
 	using Extras = xemfg_standalone::Frayxel::Extras;
-	const Extras sides[kSides] = { { true, false, false, false }, { true, true, false, false }, { true, false, true, false }, { true, false, false, true }, {} };
+	const Extras sides[kSides] = { { true, false, false, false, false }, { true, false, false, false, true }, { true, true, false, false, false }, { true, false, true, false, false }, { true, false, false, true, false }, {} };
 	const Scene scene{ static_cast<int>(w), static_cast<int>(h), { { 14.0, -5.0 }, 0.0 } };
 	const auto at = [&](double t) { return Upload(bench, Draw(w, h, [&](double x, double y, double* rgb) { scene.Color(x, y, t, rgb); }), w, h, DXGI_FORMAT_R8G8B8A8_UNORM); };
 	const auto older = at(0.0), newer = at(1.0);
@@ -543,7 +543,7 @@ inline void Costs(Bench& bench)
 				took[side][k].push_back(static_cast<double>(t[k + 1] - t[k]) * 1000.0 / static_cast<double>(ticks));
 		times->Unmap(0, nullptr);
 	}
-	const char* const names[kSides] = { "as it is", "parts of a pixel", "sharp", "still", "all of them" };
+	const char* const names[kSides] = { "as it was", "motion from nine", "parts of a pixel", "sharp", "still", "all of them" };
 	for (UINT i = 0u; i < kSides; ++i)
 	{
 		for (auto& v : took[i])
@@ -619,6 +619,33 @@ inline void Extras(Bench& bench)
 	}
 }
 
+// The motion picked from nine, smoothed, and the composition that goes with it
+inline void Ranked(Bench& bench)
+{
+	constexpr int w = 960, h = 540;
+	double sum[2]{};
+	for (const auto& [name, pan, turn, f] : { std::tuple{ "", std::pair{ 19.0, 6.0 }, 0.0, DXGI_FORMAT_R8G8B8A8_UNORM }, std::tuple{ ", quick", std::pair{ 38.0, -4.0 }, 0.0, DXGI_FORMAT_R8G8B8A8_UNORM },
+			 std::tuple{ ", turning", std::pair{ 9.0, 5.0 }, 2.0, DXGI_FORMAT_R8G8B8A8_UNORM }, std::tuple{ ", quick, HDR10", std::pair{ 38.0, -4.0 }, 0.0, DXGI_FORMAT_R10G10B10A2_UNORM },
+			 std::tuple{ ", quick, half floats", std::pair{ 38.0, -4.0 }, 0.0, DXGI_FORMAT_R16G16B16A16_FLOAT } })
+	{
+		Move move;
+		move.pan[0] = pan.first, move.pan[1] = pan.second, move.turn = turn;
+		const Scene scene{ w, h, move };
+		const auto at = [&](double t) { return Draw(w, h, [&](double x, double y, double* rgb) { scene.Color(x, y, t, rgb); }); };
+		const Image a = at(0.0), b = at(1.0), right = at(0.5);
+		const auto with = Frames(bench, a, b, w, h, f, 1u), without = Frames(bench, a, b, w, h, f, 1u, false, true, true, true, true, {}, false);
+		const bool made = with.size() == 1u && without.size() == 1u;
+		const double on = made ? Apart(with[0], right) : 1000.0, off = made ? Apart(without[0], right) : 0.0;
+		sum[0] += off, sum[1] += on;
+		char text[120];
+		std::snprintf(text, sizeof(text), "off by %.3f of 255, %.3f without it", on, off);
+		Check((std::string("Frayxel: the motion is picked from nine") + name).c_str(), on < 1.05 * off, text);
+	}
+	char text[120];
+	std::snprintf(text, sizeof(text), "%.1f %% less", 100.0 * (1.0 - sum[1] / sum[0]));
+	Check("Frayxel: all of them together are nearer to the scene", sum[1] < sum[0], text);
+}
+
 inline void Run()
 {
 	Bench bench;
@@ -670,6 +697,7 @@ inline void Run()
 	}
 
 	Extras(bench);
+	Ranked(bench);
 	Costs(bench);
 
 	Off ours, flows;

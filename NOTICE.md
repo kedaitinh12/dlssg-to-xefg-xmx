@@ -414,10 +414,11 @@ Fork arithmetic modifications in W1c (only two locations):
   reads each pixel once.
 - `src/SceneCut.cpp`: the grid of cells, the share of them that changes in a cut and by how much are from a scene cut policy that is used with its author's
   permission.
-- `third_party/frayxel`: **Frayxel**'s shader (shiquc, 0.9.1, commit `5845ea0`, MIT, Copyright (c) 2026 shiquc), with two places
-  for a sharper read, marked `XeMFG` there. `src/standalone/Frayxel.cpp`
-  runs it, in the order and with the sizes and constants of Frayxel's `native/dispatch_graph.h`. `line_flow.hlsl` there, railings and stripes that go by, is of
-  0.9.2 (after lrylnx's Film Line Flow, pull request 4), also unchanged, and is run as in its `native/gpu.cpp`. The test's railing is of its `tests/realtime.cpp`.
+- `third_party/frayxel`: **Frayxel**'s shaders (shiquc, 0.9.2 as of 2027-01-01, MIT, Copyright (c) 2026 shiquc). In `midpoint.hlsl` two places for a sharper
+  read and four that choose the new composition while it runs are marked `XeMFG`, the others are unchanged. `src/standalone/Frayxel.cpp` runs them in the
+  order and with the sizes and constants of Frayxel's `native/dispatch_graph.h` and `native/flow_refinement.h`. `line_flow.hlsl`, railings and stripes that go
+  by, is after lrylnx's Film Line Flow (pull request 4), and `ranked_flow`, which of several motions it is, after lrylnx's Ranked Flow v6 (pull request 5).
+  The test's railing is of its `tests/realtime.cpp`.
 - `src/standalone/shaders/FrayxelSettle.hlsl`, `FrayxelStill.hlsl`, `FrayxelBehind.hlsl`, `FrayxelHold.hlsl` and the sharp read in `Frayxel.hlsli`: that motion
   is settled to a part of a pixel on the pictures themselves, that a frame is read by a cubic curve in five reads, that what stays on the screen while the
   scene goes by is marked over some pictures, and that neither the scene's motion nor its colors are taken from such a place, are from a frame generation
