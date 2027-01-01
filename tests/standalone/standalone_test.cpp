@@ -1671,7 +1671,7 @@ int main(int argc, char** argv)
 	if (api == "d3d11scene" && sizeof(void*) == 8u && !cards)
 		gFailed += Another(L"d3d11scene_cards", seconds) + Another(L"d3d11taa", seconds) + Another(L"unity11", seconds, L"UnityUpscalerBridge-test.exe");
 	if (api == "d3d12scene" && sizeof(void*) == 8u && !cards)
-		gFailed += Another(L"d3d12scene_cards", seconds) + Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe") + Another(L"d3d12built", seconds) + Another(L"d3d12queues", seconds) + Another(L"d3d12camera", seconds) +
+		gFailed += Another(L"d3d12scene_cards", seconds) + Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe") + Another(L"d3d12built", seconds) + Another(L"d3d12queues", seconds) + Another(L"d3d12two", seconds) + Another(L"d3d12camera", seconds) +
 			Another(L"vulkan", seconds) + Another(L"dxvk", seconds);
 	if (api == "d3d12" && sizeof(void*) == 8u && !cards)
 		for (const wchar_t* const other : { L"d3d12noxefg", L"d3d12xefgfails", L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
@@ -1696,10 +1696,10 @@ int main(int argc, char** argv)
 	for (const auto& f : { record, log, hostLog }) // the host of the game before this one may still be at its last lines
 		for (int i = 0; i < 100 && !DeleteFileW(f.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND; ++i)
 			Sleep(100);
-	const bool never = api == "d3d12noxefg", fails = api == "d3d12xefgfails"; // XeFG: Frayxel takes over
+	const bool two = api == "d3d12two", never = api == "d3d12noxefg" || two, fails = api == "d3d12xefgfails"; // XeFG: Frayxel takes over
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", never ? L"2" : fails ? L"3" : L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk", scene = vulkan || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera", latches = api == "d3d11looklate", looking = api == "d3d11look" || latches, twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow", laid = api == "d3d11overlaid",
+	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk", scene = vulkan || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera" || two, latches = api == "d3d11looklate", looking = api == "d3d11look" || latches, twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow", laid = api == "d3d11overlaid",
 		overlaid = api == "d3d9interface" || api == "d3d9exinterface", waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
 	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
 	const UINT startWidth = scene || unity || within ? 800u : taa ? 576u : 320u, startHeight = scene || unity || within ? 450u : taa ? 324u : 200u;
@@ -1710,6 +1710,8 @@ int main(int argc, char** argv)
 	set(L"HideQueue", api == "d3d12" || api == "d3d9exinterface" ? L"1" : L"0"); // an overlay looks for the game's queue there
 	// Before a game's vectors are proven the search would take WARP so long that the time for that runs out
 	set(L"FindMovers", api == "d3d12camera" ? L"1" : L"0");
+	// The game's vectors are checked by what the host finds in the pictures, and by what Frayxel does
+	set(L"TwoMotions", api == "d3d12queues" || two ? L"1" : L"0");
 	set(L"SsgiNormals", api == "d3d11scene" || api == "d3d12scene" ? L"2" : L"0"); // 2: whatever engine it is
 	set(L"FrameWarp", looking ? L"1" : L"0");
 	set(L"WarpLate", latches ? L"1" : L"0");
@@ -1844,13 +1846,13 @@ int main(int argc, char** argv)
 	LookGame11* look = nullptr;
 	SceneGame11* smoothed = nullptr;
 	const char* missing = nullptr;
-	if (api == "d3d12" || waits || never || fails)
+	if (api == "d3d12" || waits || (never && !two) || fails)
 	{
 		auto g = std::make_unique<Game12>();
 		twelve = plain = g.get();
 		game = std::move(g);
 	}
-	else if (api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera")
+	else if (api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera" || two)
 	{
 		auto g = std::make_unique<SceneGame12>(api == "d3d12queues", camera);
 		twelve = g.get();
@@ -2105,7 +2107,9 @@ int main(int argc, char** argv)
 		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), kind) >= 1u; }) && anew(); }, [&](int pictures) { return play(pictures, nullptr); }, camera);
 		if (!camera)
 			Check("the log says how many pictures had the game's motion vectors", until(60000.0, [&] { return Count(Text(hostLog), "had the game's motion vectors and depth") >= 1u; }));
-		if (api == "d3d12queues" || camera)
+		if (api == "d3d12queues" || two)
+			Check("the game's motion vectors are checked by the pictures", Count(Text(hostLog), two ? "compared with what Frayxel finds" : "compared with what is found in the pictures") == 1u);
+		if (api == "d3d12queues" || camera || two)
 			return finish();
 #ifdef VULKAN_GAME
 		const auto says = [&] {

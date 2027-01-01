@@ -21,6 +21,7 @@ struct GeneratorInputs
 	uint32_t width = 0u, height = 0u;
 	uint32_t motionWidth = 0u, motionHeight = 0u;
 	bool restart = false; // the older picture has nothing to do with this one
+	bool games = false;   // motion has the game's own vectors
 	bool pq = false;      // the picture is HDR10's. One in half floats is scRGB
 	float nearPlane = 0.1f, farPlane = 1000.0f, verticalFov = 1.0f; // of the depth, in which 1 is near
 };
@@ -41,7 +42,7 @@ public:
 	virtual bool MakesPairs() const noexcept { return false; } // it has MakePair()
 	// Null: it can make a frame for any share. Else why it only makes even steps. After Create(), and it can be another one later
 	virtual const char* OnlyEvenSteps() noexcept = 0;
-	// It finds the motion in the pictures by itself, and doesn't look at motion, depth and hudless
+	// It finds the motion in the pictures by itself, and doesn't look at depth and hudless, and at motion only where that has the game's
 	virtual bool FindsMotion() const noexcept { return false; }
 };
 

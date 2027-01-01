@@ -74,6 +74,7 @@ struct HostSettings
 	bool sceneData = false;     // the game's own depth and motion vectors. The front reads it when the game starts
 	bool findInterface = false; // and the picture before the game's interface went over it. The front reads it
 	bool findMovers = true;     // with its depth and camera but no vectors: what moves by itself is searched for in the pictures (Movers.h)
+	bool twoMotions = false;    // with its vectors: the motion is looked for in the pictures, too, and each place has the one of the two that the pictures bear out
 	uint32_t superResolution = 0u; // 0: off, 1: DittoSR, 2: XeSS, 3: FSR, 4: DLSS (front/Upscaler.h). The front reads this and the next five
 	uint32_t dlssPreset = 0u;      // kDlssPresets
 	uint32_t fsrShaders = 0u;      // 0: the dlls in XeMFG-SR, 1: the one in its folder exact, 2: in lossy
@@ -155,6 +156,7 @@ inline xefg_perf::PresetCounts Differences(const HostSettings& a, const HostSett
 	one(a.sceneData != b.sceneData, true);
 	one(a.findInterface != b.findInterface);
 	one(a.findMovers != b.findMovers);
+	one(a.twoMotions != b.twoMotions);
 	one(a.superResolution != b.superResolution);
 	one(a.dlssPreset != b.dlssPreset);
 	one(a.fsrShaders != b.fsrShaders);

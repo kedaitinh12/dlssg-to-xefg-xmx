@@ -430,6 +430,9 @@ Fork arithmetic modifications in W1c (only two locations):
   else is changed is in the README there. `src/standalone/scene/shim/ui_host.h` has `ReadOnOff` of MFG-Unlocker.
 - `src/standalone/AntiLag.h` is after **OpenNR-OptiScaler** (`OpenFG_Pacer.cpp`, `FrameGenDeclaration`, GPL-3.0-or-later): what a Radeon's driver has to
   hear of generated frames. The interface is of AMD's Anti-Lag 2 SDK (`ffx_antilag2_dx12.h`, MIT, Copyright (c) 2024 Advanced Micro Devices, Inc.).
+- `GamesOrFound` in `src/standalone/shaders/SceneMotion.hlsl` and `src/standalone/shaders/FrayxelGames.hlsl` are after the frame interpolation of **AMD FSR 3.1**
+  (`ffx_frameinterpolation.h`, FidelityFX SDK 1.1.4, MIT, Copyright (C) 2024 Advanced Micro Devices, Inc.): a game's motion vector and one that was found in
+  the pictures are weighed by how alike what each of them leads to is. None of its code is taken over.
 - `third_party/fsr1`: **AMD FidelityFX Super Resolution 1.0** (`ffx_a.h`, `ffx_fsr1.h`, MIT, Copyright (c) 2021 Advanced Micro Devices, Inc.).
 - `src/standalone/shaders/Mako.hlsli`: **MAKO**'s spatial scaler (`spatial_scaling.comp`, Copyright (C) 2025-2026 Eugenio Segala and
   contributors, GPL-3.0-or-later), with **Longshot**'s limits for light past 1 (`gpu/vk/shaders/mako_scale.comp`, Copyright (C) 2026 the

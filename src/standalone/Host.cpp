@@ -179,6 +179,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.sceneData = number(L"SceneData", s.sceneData) != 0;
 	s.findInterface = number(L"FindInterface", s.findInterface) != 0;
 	s.findMovers = number(L"FindMovers", s.findMovers) != 0;
+	s.twoMotions = number(L"TwoMotions", s.twoMotions) != 0;
 	s.superResolution = static_cast<uint32_t>((std::max)(number(L"SuperResolution", static_cast<int>(s.superResolution)), 0));
 	s.dlssPreset = static_cast<uint32_t>((std::max)(number(L"DlssPreset", static_cast<int>(s.dlssPreset)), 0));
 	s.fsrShaders = static_cast<uint32_t>((std::max)(number(L"FsrShaders", static_cast<int>(s.fsrShaders)), 0));
@@ -227,7 +228,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
 		number(L"EvenPictures", s.evenPictures) && number(L"EaseOff", s.easeOff) && number(L"LimitAtStart", s.limitAtStart) && number(L"CopyAhead", s.copyAhead) && number(L"PaceByGame", s.paceByGame) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) && number(L"FrayxelPairs", static_cast<int>(s.frayxelPairs)) &&
 		number(L"LowLatency", s.lowLatency) && number(L"AntiLagNotice", s.antiLagNotice) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) && number(L"FramesOn", static_cast<int>(s.framesOn)) &&
-		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"FindMovers", s.findMovers) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) && number(L"FsrShaders", static_cast<int>(s.fsrShaders)) &&
+		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"FindMovers", s.findMovers) && number(L"TwoMotions", s.twoMotions) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) && number(L"FsrShaders", static_cast<int>(s.fsrShaders)) &&
 		number(L"SrSharpness", s.srSharpness) && number(L"SrTrails", s.srTrails) && number(L"SrSteady", s.srSteady) && number(L"SharperTextures", s.sharperTextures) &&
 		number(L"Ssgi", s.light.on) && number(L"SsgiLight", s.light.light) && number(L"SsgiShade", s.light.shade) && number(L"SsgiReach", s.light.reach) &&
 		number(L"SsgiQuality", s.light.quality) && number(L"SsgiShow", s.light.show) && number(L"Ssr", s.light.mirrors) && number(L"SsrStrength", s.light.strength) &&
@@ -1597,8 +1598,9 @@ private:
 	// False: off for this session
 	bool Make(Group& g, uint64_t number, const SceneFrame& scene, uint32_t slot, bool first, bool alone, const float* wanted, uint32_t count, uint32_t& made) noexcept
 	{
-		// What finds the motion by itself needs none here, unless something else does
-		const bool finds = generator->FindsMotion(), moves = !finds || Settings().warp || latencyOn.load(std::memory_order_relaxed) || Settings().mendEdges;
+		// What finds the motion by itself needs none here, unless something else does. But it can have the game's beside its own
+		const bool both = Settings().twoMotions && (scene.flags & kSceneMotion) != 0u;
+		const bool finds = generator->FindsMotion(), moves = !finds || both || Settings().warp || latencyOn.load(std::memory_order_relaxed) || Settings().mendEdges;
 		if (first || !moves)
 			flow.Reset();
 		const bool sceneHere = moves && (scene.flags & kSceneDepth) != 0u, vectors = moves && (scene.flags & kSceneMotion) != 0u;
@@ -1627,11 +1629,30 @@ private:
 			moversFailed = true;
 			Say("warn", "host: the search for what moves by itself can't be made here, the optical flow does it");
 		}
-		flow.KeepOnly(vectors || searched); // both are better than it. The picture is kept for the one after a frame without
+		// Both are better than it. The picture is kept for the one after a frame without. But the game's vectors can be checked by it (SceneMotion.hlsl), unless the
+		// generator has a motion of its own for that
+		const bool checks = both && !finds;
+		flow.KeepOnly((vectors && !checks) || searched);
+		if (both != bothOn)
+		{
+			bothOn = both;
+			if (both && ++bothTimes <= 5u)
+				Say("info", "host: the game's motion vectors are compared with what %s", finds ? "Frayxel finds" : "is found in the pictures");
+		}
 		const auto encoding = workFormat == DXGI_FORMAT_R16G16B16A16_FLOAT ? OpticalFlowDx12::Encoding::ScRgb :
 			colorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ? OpticalFlowDx12::Encoding::Pq : OpticalFlowDx12::Encoding::Srgb;
-		const bool dispatched = moves && flow.Dispatch(workList.Get(), g.picture.Get(), workFormat, sceneHere ? sceneDepth[slot].Get() : nullptr,
+		// What is found in the pictures is of the scene, as the vectors are, where the scene is known without the interface
+		ID3D12Resource* const seen = checks && without ? without : g.picture.Get();
+		D3D12_RESOURCE_BARRIER bare = Transition(seen, D3D12_RESOURCE_STATE_COPY_DEST, kRead);
+		if (seen == without)
+			workList->ResourceBarrier(1, &bare);
+		const bool dispatched = moves && flow.Dispatch(workList.Get(), seen, workFormat, sceneHere ? sceneDepth[slot].Get() : nullptr,
 			sceneHere ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_UNKNOWN, !sceneHere || (scene.flags & kSceneReversed) != 0u, encoding);
+		if (seen == without)
+		{
+			std::swap(bare.Transition.StateBefore, bare.Transition.StateAfter);
+			workList->ResourceBarrier(1, &bare);
+		}
 		const bool flowed = dispatched && flow.FlowValid(), known = flowed || (dispatched && (vectors || searched)), valid = finds || known;
 		D3D12_RESOURCE_BARRIER b{};
 		if ((sceneHere || !depthFlat) && dispatched)
@@ -1692,6 +1713,7 @@ private:
 		in.motionWidth = motionWidth;
 		in.motionHeight = motionHeight;
 		in.restart = first;
+		in.games = both && vectors && dispatched && !first;
 		in.pq = encoding == OpticalFlowDx12::Encoding::Pq;
 		if (sceneHere)
 		{
@@ -2759,6 +2781,8 @@ private:
 	uint64_t moversAt = 0u; // pictures, when the last one it has seen is the last one there was. 0: none
 	uint32_t moversTimes = 0u;
 	bool moversOn = false, moversFailed = false;
+	uint32_t bothTimes = 0u; // TwoMotions
+	bool bothOn = false;
 	std::unique_ptr<Generator> generator;
 	MadeBy madeBy = MadeBy::XeFg, madeByAsked = MadeBy::XeFg;
 	bool blend = false, xefgBroke = false;

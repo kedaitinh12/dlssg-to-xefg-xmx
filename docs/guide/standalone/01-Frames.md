@@ -31,6 +31,9 @@ finds them. The menu says what it found. It hooks the game's drawing: turn it of
 
 **Search for what moves by itself** (`FindMovers`, on) helps where there is only depth and a camera.
 
+**Check the game's motion vectors** (`TwoMotions`, off, experimental) helps where shadows, smoke or what is behind glass is dragged along in the frames. The motion is looked for in the
+pictures as well, and each place goes by the one of the two that fits them. With XeFG it costs one more search for each picture, with Frayxel next to nothing.
+
 ## The picture's size
 
 **Fill the window** (`Upscale`, on): a game that draws fewer pixels than its window has is made larger with FSR 1, or with MAKO (`Scaler=1`), and sharpened (`Sharpness`). That works for every

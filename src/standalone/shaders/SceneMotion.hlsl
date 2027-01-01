@@ -2,6 +2,8 @@
 // Motion vectors and depth for the generator, at half the picture's size, from the game's own textures (front/Scene.h). Where the game has no
 // motion vectors they are the camera's where that explains the picture, and the optical flow's where it doesn't, for what moves by itself. Without
 // the camera they are the flow's, as in Motion.hlsl. In the depth that goes out 1 is near.
+// Where it has both the game's vectors and the optical flow (TwoMotions), the flow goes in place of a vector that the pictures speak against: FSR 3.1's frame
+// interpolation (AMD FidelityFX SDK 1.1, MIT) weighs the two by how alike what each of them leads to is, and so does this, but it takes one or the other.
 // With Movers.h it runs twice: it makes the motion that the search for what moves by itself starts from, and takes what that has found for the game's.
 Texture2D<float4> Flow : register(t0);
 Texture2D<float> Depth : register(t1);
@@ -76,6 +78,21 @@ float2 ChangeOfSurface(int2 id, float2 a, float2 b)
     return sum / max(count, 1.0);
 }
 
+// A game's vectors don't know of shadows, smoke and what is seen through a window, nor of what its shaders move without saying so. Nor does a vector lead to
+// anything where the place was hidden a picture ago. There the flow has found nothing that fits much better either, and the game's stays
+float2 GamesOrFound(uint2 id, float2 game, float2 found)
+{
+    if (!all(isfinite(found)))
+        return game;
+    if (!all(isfinite(game)))
+        return found;
+    const float2 apart = found - game;
+    if (dot(apart, apart) < 1.0)
+        return game;
+    const float2 change = ChangeOfSurface(int2(id), game * 0.5, found * 0.5);
+    return change.y * 2.0 + 2.0 / 255.0 < change.x ? found : game;
+}
+
 [numthreads(8, 8, 1)]
 void main(uint2 id : SV_DispatchThreadID)
 {
@@ -106,6 +123,8 @@ void main(uint2 id : SV_DispatchThreadID)
             v = expected = Vectors.Load(int3(best, 0)) * toPicture;
             if ((flags & kSearched) != 0) // the interface was found to stand still, too: what is behind it moves as the camera says
                 ByCamera(id, near, expected);
+            else if ((flags & kFlow) != 0)
+                v = GamesOrFound(id, v, Flow.Load(int3(id, 0)).xy);
         }
         else if ((flags & kCamera) != 0 && ByCamera(id, near, expected))
         {

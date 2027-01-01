@@ -397,6 +397,11 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	ImGui::Checkbox("Search for what moves by itself", &s.findMovers);
 	Tip("For a game that has depth and a camera, but no motion vectors. The camera says how everything that stands still moves on the screen; people,\n"
 		"cars and other things that move by themselves are searched for in the two pictures. By MFG-Unlocker. Off: the optical flow finds them.");
+	ImGui::Checkbox("Check the game's motion vectors (experimental)", &s.twoMotions);
+	Tip("A game's motion vectors leave out shadows, smoke, what is seen through glass, and things that only its shaders move. Those are dragged along with what is\n"
+		"behind them in the frames. With this the motion is looked for in the pictures as well, and each place goes by the one of the two that fits them. Frayxel, which\n"
+		"always looks for it, gets the game's vectors beside its own: cleaner edges.\n\n"
+		"Performance: one more search for each of the game's pictures with XeFG, next to nothing with Frayxel. Not measured on a graphics card yet.");
 	ImGui::EndDisabled();
 	ImGui::EndDisabled();
 	const bool intoPicture = canHaveScene && block.api != Api::Vulkan; // nothing goes back into the game's picture there

@@ -184,6 +184,11 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   [MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker)'s shaders, and written over that. With `0` the optical flow is asked for it. On a scene
   whose motion is known exactly the search is right more often for everything that was measured (`tests/motion_truth`). Its programs take the driver
   some seconds, on a thread of their own; until then the optical flow does it.
+- `TwoMotions=1` (in the menu: **Check the game's motion vectors**, off) is for games where `SceneData` finds motion vectors. A game's vectors leave out
+  shadows, smoke, what is seen through glass, and what only a shader moves: those are dragged along with what is behind them. With `1` the motion is looked
+  for in the pictures, too. Where the game's vector and the one that was found disagree, the two pictures decide: the found one is taken where it fits them
+  at least twice as well, else the game's stays. With Frayxel, which always looks for the motion, it is the other way round: a game's vector goes in place of
+  Frayxel's where it fits the pictures about as well. Not tried on a graphics card or in a game yet.
 - `FindInterface=1` (in the menu: **Leave the game's interface out of the frames**) looks for the picture as it is before the game's interface goes
   over it, and hands it to the generator beside the finished one. The interface then stands still in the frames between the game's, instead of being
   moved with what is behind it. In Direct3D 9 it works by itself, else with `SceneData` or `SuperResolution`. Two ways of drawing an interface are known: with transparency over

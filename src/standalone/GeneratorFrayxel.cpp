@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The standalone host's frames by Frayxel (Frayxel.h) instead of XeFG: for graphics cards that XeFG doesn't run on, for when libxess_fg.dll isn't
-// there, and to compare the two. It needs nothing but the pictures.
+// there, and to compare the two. It needs nothing but the pictures, and takes the game's own motion vectors where it is given them.
 
 #include "Generator.h"
 
@@ -81,8 +81,15 @@ private:
 		}
 		turn ^= 1u;
 		Copy(list, in.picture, own[turn].Get(), kRead);
-		if (!alone)
-			frayxel.Search(list, own[turn ^ 1u].Get(), own[turn].Get());
+		if (alone)
+			return true;
+		D3D12_RESOURCE_BARRIER b = Transition(in.motion, D3D12_RESOURCE_STATE_COPY_DEST, kRead);
+		if (in.games)
+			list->ResourceBarrier(1u, &b);
+		frayxel.Search(list, own[turn ^ 1u].Get(), own[turn].Get(), in.games ? in.motion : nullptr);
+		std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+		if (in.games)
+			list->ResourceBarrier(1u, &b);
 		return true;
 	}
 

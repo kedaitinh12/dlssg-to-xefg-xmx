@@ -24,6 +24,7 @@
 #include "XemfgFrayxelCut.h"
 #include "XemfgFrayxelCutHdr.h"
 #include "XemfgFrayxelFine.h"
+#include "XemfgFrayxelGames.h"
 #include "XemfgFrayxelHold.h"
 #include "XemfgFrayxelLines.h"
 #include "XemfgFrayxelLuma.h"
@@ -94,7 +95,8 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 			code(g_XemfgFrayxelShrink), code(g_XemfgFrayxelCoarse), code(g_XemfgFrayxelWide), code(g_XemfgFrayxelSearch), code(g_XemfgFrayxelSparse),
 			code(g_XemfgFrayxelFine), code(g_XemfgFrayxelProfiles), code(g_XemfgFrayxelConsensus), code(g_XemfgFrayxelLines),
 			code(g_XemfgFrayxelSettle), code(g_XemfgFrayxelStill), code(g_XemfgFrayxelCells), code(g_XemfgFrayxelBehind), code(g_XemfgFrayxelHold),
-			code(g_XemfgFrayxelRankSearch), code(g_XemfgFrayxelRank), code(g_XemfgFrayxelRankCheck), code(g_XemfgFrayxelSmooth) };
+			code(g_XemfgFrayxelRankSearch), code(g_XemfgFrayxelRank), code(g_XemfgFrayxelRankCheck), code(g_XemfgFrayxelSmooth),
+			code(g_XemfgFrayxelGames) };
 		what = "its shaders";
 		for (uint32_t i = 0u; i < Kernels && SUCCEEDED(hr); ++i)
 		{
@@ -230,7 +232,7 @@ void Frayxel::Refine(ID3D12GraphicsCommandList* list, size_t at) noexcept
 	std::swap(level.vectors, checked);
 }
 
-void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer) noexcept
+void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* games) noexcept
 {
 	ID3D12DescriptorHeap* const heaps[] = { heap.Get() };
 	list->SetDescriptorHeaps(1u, heaps);
@@ -276,6 +278,11 @@ void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3
 	if (use.parts)
 	{
 		Run(list, Settle, whole, { nullptr, nullptr, full.luma.Get(), full.vectors.Get() }, 1u, corrected.Get(), across, down);
+		std::swap(full.vectors, corrected);
+	}
+	if (games)
+	{
+		Run(list, Games, whole, { nullptr, nullptr, full.luma.Get(), full.vectors.Get(), games }, 1u, corrected.Get(), across, down);
 		std::swap(full.vectors, corrected);
 	}
 	if (!still[0])
