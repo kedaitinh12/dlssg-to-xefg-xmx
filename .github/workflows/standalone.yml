@@ -153,6 +153,26 @@ jobs:
           Copy-Item "$sr\fsr4\amd_fidelityfx_loader_dx12.dll", "$sr\unpacked\exact\amd_fidelityfx_upscaler_dx12.dll" "$sr\fsr4shaders"
           Copy-Item "$sr\unpacked\exact", "$sr\unpacked\lossy" "$sr\fsr4shaders" -Recurse -Force
 
+      # Windows' own OpenGL is 1.1 without a driver, which has nothing to keep a picture from before the interface in. Mesa's renderer as the driver of 64-bit
+      # programs, the way its systemwidedeploy.cmd puts it there; the 32-bit run stays with Windows' own
+      - name: Mesa's OpenGL
+        if: matrix.part == 1
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "mesa.7z"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "13E1EAC06EAE95235D9FC539479E76249AAE620073DB2A9F3724C25A4D92F48C") { throw "Unexpected hash of Mesa" }
+          $mesa = Join-Path $env:RUNNER_TEMP "mesa"
+          7z x $zip "-o$mesa" "x64\*" -y | Select-Object -Last 3
+          $driver = Get-ChildItem $mesa -Recurse -Filter "libgallium_wgl.dll" | Select-Object -First 1
+          if (-not $driver) { Get-ChildItem $mesa -Recurse -Filter "*.dll" | ForEach-Object { Write-Host $_.FullName }; throw "Mesa has no driver for OpenGL" }
+          Copy-Item $driver.FullName "$env:WINDIR\System32\mesadrv.dll"
+          $key = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\OpenGLDrivers\MSOGL"
+          New-Item -Force $key | Out-Null
+          New-ItemProperty $key -Name DLL -Value "mesadrv.dll" -PropertyType String -Force | Out-Null
+          foreach ($of in @("DriverVersion", 1), @("Flags", 1), @("Version", 2)) { New-ItemProperty $key -Name $of[0] -Value $of[1] -PropertyType DWord -Force | Out-Null }
+          "GALLIUM_DRIVER=llvmpipe" | Out-File -Append $env:GITHUB_ENV
+
       - name: Run
         shell: pwsh
         run: |
@@ -162,7 +182,7 @@ jobs:
           (Get-Content $bin\XeMFG-Standalone.ini) -replace '^LimitToDisplay=1', 'LimitToDisplay=0' | Set-Content $bin\XeMFG-Standalone.ini
           $total = 0
           $parts = @(
-            @(@(64, 'd3d11'), @(32, 'd3d11'), @(32, 'd3d12'), @(64, 'd3d10'), @(32, 'd3d9'), @(64, 'd3d9ex'), @(32, 'opengl'), @(64, 'd3d11look'), @(32, 'd3d11look')),
+            @(@(64, 'd3d11'), @(32, 'd3d11'), @(32, 'd3d12'), @(64, 'd3d10'), @(32, 'd3d9'), @(64, 'd3d9ex'), @(32, 'opengl'), @(64, 'opengl'), @(64, 'openglinterface'), @(64, 'd3d11look'), @(32, 'd3d11look')),
             @(, @(64, 'd3d12')),
             @(@(64, 'd3d11scene'), @(64, 'd3d11looklate')),
             @(, @(64, 'd3d12scene')))
