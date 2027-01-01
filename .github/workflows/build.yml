@@ -1711,6 +1711,8 @@ jobs:
       # near the interface and around the disc, which moves by itself
       - name: Generated frames
         shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
         run: |
           $failed = @()
           function Run([string]$name, [string[]]$arguments) {
@@ -1736,8 +1738,13 @@ jobs:
           $byPicture = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
           $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
           # Beside each other, each in a job: a run that goes by another's frames has to be in its part
-          function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
+          function Part([int]$number, [scriptblock]$runs) { if ("$number" -eq $env:PART) { & $runs } }
           Part 1 {
+            # The game draws the scene and the interface itself and gives no picture without it: what is found has to be as good as the one that a game gives
+            Run "A picture without interface is given" ($byPicture + ("-before", "12", "-save", "e2e\given.bin"))
+            $find = "-set", "FindHudless=1", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD", "-before", "12", "-against", "e2e\given.bin", "-atmost", "64", "0.5"
+            Run "It's found before the interface is drawn" ($find + ("-drawn", "over", "-status", "[found: from before the HUD is drawn over it]"))
+            Run "It's found beside the shown one" ($find + ("-drawn", "beside", "-status", "[found: a picture that the game finished before the shown one]"))
             Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
             $env:XEFG_SPLAT_PAD = "off"
             Run "The same without the padded splat" ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "1023", "100")
@@ -2751,6 +2758,14 @@ jobs:
           }
           $buster = "-set", "CleanTrails=1", "-status", "GhostBuster (experimental) | [on]"
           $edged = '"api":"vulkan","mode":'
+          # As on Direct3D 12: a game that draws its frames and gives no picture without interface
+          if ($env:PART -eq "11") {
+            $cleaner = "-set", "HudTierMode=4", "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-status", "HUD T4: Cleaner UI", "-before", "12"
+            Run "A picture without interface is given" ($cleaner + ("-hudless", "-save", "e2e\given.bin"))
+            $find = $cleaner + ("-set", "FindHudless=1", "-against", "e2e\given.bin", "-atmost", "64", "0.5")
+            Run "It's found before the interface is drawn" ($find + ("-drawn", "over", "-status", "[found: from before the HUD is drawn over it]"))
+            Run "It's found beside the shown one" ($find + ("-drawn", "beside", "-status", "[found: a picture that the game finished before the shown one]"))
+          }
           # A run takes up to 3 minutes on GitHub's slowest computer: at most eight in a part
           if ($env:PART -eq "10") {
             $rim = "-disc", "0,0", "-pan", "40,0", "-before", "20", "-rim", "5"

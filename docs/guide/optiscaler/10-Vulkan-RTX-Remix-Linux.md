@@ -22,6 +22,7 @@ Settings for Vulkan games:
 | Sharper motion, Cleaner UI, HUD protection, frames along the camera's turn | yes | yes |
 | GhostBuster with MV edge fix | yes | yes |
 | Cuts told by the picture, HUD panels that slide, HUD by the frame's alpha, lens distortion | yes | yes, new |
+| Find the picture without HUD | yes | yes, where the game draws its HUD in a pass of its own |
 | Light and reflections | yes | yes, new |
 | Record 8 frames | yes | yes, new |
 | FG overlap, DRED | yes | no: Direct3D 12's own queues and reports |

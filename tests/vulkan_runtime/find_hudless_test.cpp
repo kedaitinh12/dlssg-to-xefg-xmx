@@ -4,6 +4,7 @@
 #include "hudless/FindHudlessPolicy.h"
 
 #include <cstdio>
+#include <memory>
 #include <vector>
 
 using namespace find_hudless;
@@ -167,6 +168,34 @@ void Believing()
 		Check("numbers that can't be count as wrong", !t.Sure() && t.Good() == 0u);
 	}
 }
+
+// As the GPU counts on Direct3D, for Vulkan
+void Reading()
+{
+	Check("half floats: 1", Places::Half(0x3c00u) == 1.0f);
+	Check("-2, the largest, the smallest and nothing", Places::Half(0xc000u) == -2.0f && Places::Half(0x7bffu) == 65504.0f && Places::Half(1u) > 0.0f && Places::Half(0u) == 0.0f);
+	Check("what isn't a number is nothing", Places::Half(0x7e00u) == 0.0f && Places::Half(0x7c00u) == 0.0f);
+
+	auto places = std::make_unique<Places>();
+	std::vector<uint16_t> bare(size_t{ kPlaces } * 4u, 0x3800u), shown = bare; // a half everywhere
+	const auto draw = [&](uint32_t from, uint32_t count) {
+		shown = bare;
+		for (uint32_t i = from; i < from + count; ++i)
+			shown[size_t{ i } * 4u] = 0x3c00u;
+	};
+	draw(0u, 100u);
+	Counts c = places->Compare(bare.data(), shown.data(), false);
+	Check("the interface is where the two differ", c.changed == 100u && c.common == 0u && c.previous == 0u && c.moving == 0u);
+	std::fill(bare.begin(), bare.end(), uint16_t{ 0x3a00u });
+	draw(50u, 100u);
+	c = places->Compare(bare.data(), shown.data(), true);
+	Check("half of it stayed", c.changed == 100u && c.common == 50u && c.previous == 100u);
+	Check("the scene is another one everywhere else", c.moving == kPlaces - 150u);
+	c = places->Compare(bare.data(), shown.data(), false);
+	Check("after a gap nothing is known of the frame before", c.changed == 100u && c.common == 0u && c.previous == 0u && c.moving == 0u);
+	c = places->Compare(bare.data(), bare.data(), true);
+	Check("two that are the same", c.changed == 0u && c.common == 0u && c.previous == 100u && c.moving == 0u);
+}
 } // namespace
 
 int main()
@@ -174,6 +203,7 @@ int main()
 	Draws();
 	Order();
 	Believing();
+	Reading();
 	std::printf(failed ? "%d FAILED\n" : "all passed\n", failed);
 	return failed ? 1 : 0;
 }

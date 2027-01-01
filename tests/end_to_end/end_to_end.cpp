@@ -4,7 +4,7 @@
 // is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
-//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-same 2] [-better 4.5,12,30] [-resets 6] [-menu] [-parts]
+//              [-hudless] [-drawn over|beside] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-same 2] [-better 4.5,12,30] [-resets 6] [-menu] [-parts]
 //              [-debug] [-gbv] [-even 0.2] [-turn 0,-6] [-shadow] [-scope] [-icons] [-tinted] [-sight] [-border] [-addon] [-card] [-lists 23] [-time 6]
 //
 // It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
@@ -16,6 +16,8 @@
 // -screen    once -status is met, another screen over the scene for so many frames, as a menu, with the game's picture without interface still the
 //            scene's. Fails if the menu needs more than so many frames after it to say -status again
 // -save      the frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
+// -drawn     over or beside: the game draws the scene and the interface over it into the shown picture, or the scene into a picture of its own first, and
+//            hands over none without interface unless -hudless is there as well (src/hudless/FindHudless.h)
 // -same      with -against: fails unless this one of the generated frames between two of the game's is the other run's, bit for bit, and none of the rest is
 // -better    fails unless they are nearer to the real ones than this: everywhere, near the interface, around the disc
 // -resets    after the part that is looked at, so many of the game's frames that each tell of a cut. There's nothing between two scenes, so every picture
@@ -102,6 +104,7 @@ namespace
 struct Inputs
 {
 	uint32_t picture = 0u, hudless = 0u, motion = 0u, depth = 0u; // Gpu::Texture's
+	uint32_t with = 0u, side = 0u; // for -drawn: what the picture is to be, and the scene's own one
 };
 
 // Whether the mod's menu has it now
@@ -127,6 +130,7 @@ int main(int argc, char** argv)
 	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, atLeast = -1.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
 	bool cuts = false; // to other scenes, of which the game tells neither by a reset nor by its camera
+	std::string drawn; // the game draws its frames, in place of having them from the CPU
 	bool gaps = false; // every third of the game's frames comes without its camera
 	uint32_t given = 0u;
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
@@ -152,6 +156,7 @@ int main(int argc, char** argv)
 		else if (a == "-upscaled") upscaled = true;
 		else if (a == "-frames") frames = static_cast<uint32_t>(std::clamp(std::atoi(next()), 1, 3));
 		else if (a == "-hudless") hudless = true;
+		else if (a == "-drawn") drawn = next(); // over: the scene and then the interface into the picture. beside: the scene into one of its own first
 		else if (a == "-alpha") scene.alpha = true;
 		else if (a == "-colors") scene.colors = true;
 		else if (a == "-names") scene.names = true;
@@ -243,6 +248,11 @@ int main(int argc, char** argv)
 	{
 		f.picture = gpu.Texture(W, H, Kind::Picture, eight);
 		f.hudless = gpu.Texture(W, H, Kind::Hudless, eight);
+		if (!drawn.empty())
+		{
+			f.with = gpu.Texture(W, H, Kind::Hudless, eight);
+			f.side = gpu.Texture(W, H, Kind::Hudless, eight);
+		}
 		f.motion = gpu.Texture(mW, mH, Kind::Motion, eight);
 		f.depth = gpu.Texture(dW, dH, integers ? Kind::DepthBits : Kind::Depth, eight);
 	}
@@ -304,8 +314,9 @@ int main(int argc, char** argv)
 		gpu.Begin();
 		Scene seen = scene;
 		if (menuOver) seen.look = 1;
-		gpu.Upload(f.picture, Picture(seen, t, eight, true).data());
-		if (hudless) gpu.Upload(f.hudless, Picture(scene, t, eight, false, /*shown=*/false).data());
+		gpu.Upload(drawn.empty() ? f.picture : f.with, Picture(seen, t, eight, true).data());
+		if (hudless || !drawn.empty()) gpu.Upload(f.hudless, Picture(scene, t, eight, false, /*shown=*/false).data());
+		if (!drawn.empty()) gpu.Draw(f.picture, f.hudless, f.with, f.side, drawn == "beside");
 		std::vector<uint16_t> motion(size_t(mW) * mH * 2u);
 		std::vector<float> depth(size_t(dW) * dH);
 		for (uint32_t y = 0; y < mH; ++y)

@@ -3,6 +3,7 @@
 //
 // Direct3D 12 on Windows' software renderer for end_to_end.cpp
 
+#include "draw_shaders.h"
 #include "gpu.h"
 
 #include <d3d12.h>
@@ -178,6 +179,72 @@ public:
 		kept.push_back(std::move(from));
 	}
 
+	void Draw(uint32_t picture, uint32_t scene, uint32_t with, uint32_t side, bool beside) override
+	{
+		const D3D12_RESOURCE_DESC d = textures[picture].resource->GetDesc();
+		const DXGI_FORMAT format = d.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R10G10B10A2_UNORM;
+		if (!drawRoot) MakeDraws(format);
+		constexpr auto kDrawn = D3D12_RESOURCE_STATE_RENDER_TARGET;
+		constexpr auto kRead = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+		ID3D12DescriptorHeap* heaps[] = { drawReads.Get() };
+		const D3D12_VIEWPORT view{ 0.0f, 0.0f, static_cast<float>(d.Width), static_cast<float>(d.Height), 0.0f, 1.0f };
+		const D3D12_RECT cut{ 0, 0, static_cast<LONG>(d.Width), static_cast<LONG>(d.Height) };
+		list->SetDescriptorHeaps(1u, heaps);
+		list->SetGraphicsRootSignature(drawRoot.Get());
+		list->RSSetViewports(1u, &view);
+		list->RSSetScissorRects(1u, &cut);
+		list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		const auto into = [&](uint32_t texture) {
+			auto at = drawTargets->GetCPUDescriptorHandleForHeapStart();
+			at.ptr += SIZE_T(drawn % kDraws) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+			D3D12_RENDER_TARGET_VIEW_DESC v{};
+			v.Format = format;
+			v.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+			device->CreateRenderTargetView(textures[texture].resource.Get(), &v, at);
+			list->OMSetRenderTargets(1u, &at, FALSE, nullptr);
+		};
+		const auto draw = [&](uint32_t from, bool whole) {
+			const uint32_t step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV), n = drawn++ % kDraws;
+			auto cpu = drawReads->GetCPUDescriptorHandleForHeapStart();
+			auto gpu = drawReads->GetGPUDescriptorHandleForHeapStart();
+			cpu.ptr += SIZE_T(n) * step;
+			gpu.ptr += UINT64(n) * step;
+			D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+			v.Format = format;
+			v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			v.Texture2D.MipLevels = 1u;
+			device->CreateShaderResourceView(textures[from].resource.Get(), &v, cpu);
+			list->SetPipelineState(drawPipelines[whole ? 0 : 1].Get());
+			list->SetGraphicsRootDescriptorTable(0u, gpu);
+			list->DrawInstanced(whole ? 3u : 6u, whole ? 1u : 2u, 0u, 0u);
+		};
+		const auto turn = [&](uint32_t texture, D3D12_RESOURCE_STATES to) { Go(textures[texture], textures[texture].state, to); };
+		const auto back = [&](uint32_t texture, D3D12_RESOURCE_STATES from) { Go(textures[texture], from, textures[texture].state); };
+		turn(scene, kRead);
+		turn(with, kRead);
+		if (beside)
+		{
+			turn(side, kDrawn);
+			into(side);
+			draw(scene, true);
+			back(side, kDrawn);
+			turn(picture, kDrawn);
+			into(picture);
+			draw(with, true);
+		}
+		else
+		{
+			turn(picture, kDrawn);
+			into(picture);
+			draw(scene, true);
+			draw(with, false);
+		}
+		back(picture, kDrawn);
+		back(scene, kRead);
+		back(with, kRead);
+	}
+
 	void Run() override
 	{
 		Check(list->Close(), "the list's Close");
@@ -344,6 +411,49 @@ private:
 			nullptr, IID_PPV_ARGS(&r)), "a buffer");
 		return r;
 	}
+
+	void MakeDraws(DXGI_FORMAT format)
+	{
+		using Compile = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
+		const auto compile = Export<Compile>(LoadLibraryA("d3dcompiler_47.dll"), "D3DCompile");
+		const D3D12_DESCRIPTOR_RANGE range{ D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1u, 0u, 0u, 0u };
+		D3D12_ROOT_PARAMETER p{};
+		p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		p.DescriptorTable = { 1u, &range };
+		const D3D12_ROOT_SIGNATURE_DESC rd{ 1u, &p, 0u, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+		Ptr<ID3DBlob> blob, code[3];
+		Check(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr), "the drawing's root signature");
+		Check(device->CreateRootSignature(0u, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&drawRoot)), "CreateRootSignature");
+		const char* const entries[3][2] = { { "WholeVS", "vs_5_0" }, { "PartsVS", "vs_5_0" }, { "TakePS", "ps_5_0" } };
+		for (int i = 0; i < 3; ++i)
+			Check(compile(DrawShaders::kHlsl, sizeof(DrawShaders::kHlsl) - 1u, nullptr, nullptr, nullptr, entries[i][0], entries[i][1], 0u, 0u, &code[i], nullptr), entries[i][0]);
+		for (int i = 0; i < 2; ++i)
+		{
+			D3D12_GRAPHICS_PIPELINE_STATE_DESC g{};
+			g.pRootSignature = drawRoot.Get();
+			g.VS = { code[i]->GetBufferPointer(), code[i]->GetBufferSize() };
+			g.PS = { code[2]->GetBufferPointer(), code[2]->GetBufferSize() };
+			g.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+			g.SampleMask = ~0u;
+			g.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+			g.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+			g.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+			g.NumRenderTargets = 1u;
+			g.RTVFormats[0] = format;
+			g.SampleDesc.Count = 1u;
+			Check(device->CreateGraphicsPipelineState(&g, IID_PPV_ARGS(&drawPipelines[i])), "CreateGraphicsPipelineState");
+		}
+		D3D12_DESCRIPTOR_HEAP_DESC h{ D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kDraws, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0u };
+		Check(device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&drawTargets)), "CreateDescriptorHeap");
+		h = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kDraws, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0u };
+		Check(device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&drawReads)), "CreateDescriptorHeap");
+	}
+
+	static constexpr uint32_t kDraws = 64u; // far more than one frame has
+	Ptr<ID3D12RootSignature> drawRoot;
+	Ptr<ID3D12PipelineState> drawPipelines[2];
+	Ptr<ID3D12DescriptorHeap> drawTargets, drawReads;
+	uint32_t drawn = 0u;
 
 	static constexpr uint32_t kStamps = 512u;
 	bool listen, gpuBased, longer, card, typeless;

@@ -34,6 +34,9 @@ public:
 	// Commands go into a list from Begin to Run
 	virtual void Begin() = 0;
 	virtual void Upload(uint32_t texture, const void* data) = 0;
+	// As a game does: the scene, which a texture has, and with's interface over it, both into the picture. Or, beside it, the scene into a picture of its own
+	// (side, of Kind::Hudless) and only then all of it into the shown one
+	virtual void Draw(uint32_t /*picture*/, uint32_t /*scene*/, uint32_t /*with*/, uint32_t /*side*/, bool /*beside*/) { Stop("this test doesn't draw", 0); }
 	virtual void Run() = 0;
 	virtual void Wait() = 0; // until the queue is done
 
