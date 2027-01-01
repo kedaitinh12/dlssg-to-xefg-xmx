@@ -121,6 +121,7 @@ int main(int argc, char** argv)
 	std::vector<std::string> statuses, presses;
 	Scene scene;
 	double green = 0.0;
+	bool exact = false; // with -against: every frame is the other run's, bit for bit
 	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
 	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u, same = 0u, lists = 0u, resets = 0u;
 	double evenMost = -1.0;
@@ -178,6 +179,7 @@ int main(int argc, char** argv)
 		else if (a == "-against") against = next();
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
 		else if (a == "-atleast") atLeast = std::atof(next()); // hundredths of the pixels that differ by two levels or more from those of -against
+		else if (a == "-exact") exact = true;
 		else if (a == "-same") same = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3], &better[4], &better[5], &better[6]);
 		else if (a == "-status") statuses.push_back(next());
@@ -760,6 +762,12 @@ int main(int argc, char** argv)
 				two += d > 1.5;
 				bits[p / pixels % frames] += all[p] != other[p];
 			}
+			for (uint32_t i = 0; exact && i < frames; ++i)
+				if (bits[i] != 0u)
+				{
+					std::printf("FAIL: %llu pixels of place %u have other bits\n", static_cast<unsigned long long>(bits[i]), i + 1u);
+					ok = false;
+				}
 			for (uint32_t i = 0; same != 0u && i < frames; ++i)
 			{
 				std::printf("place %u: %.3f %% of the pixels have other bits\n", i + 1u, 100.0 * double(bits[i]) / (double(pixels) * kPairs));
@@ -812,6 +820,11 @@ int main(int argc, char** argv)
 				for (std::string line; std::getline(f, line);)
 					if (const size_t at = line.find("d3d12_barriers "); at != std::string::npos) last = line.substr(at);
 				if (!last.empty()) std::printf("the mod's log: %s\n", last.c_str());
+				if (const auto on = gPlugin.settings.find("skipwaits"); on != gPlugin.settings.end() && on->second == "1" && exact && last.find("\"collected\":true") == std::string::npos)
+				{
+					std::printf("FAIL: the barriers weren't put together\n");
+					ok = false;
+				}
 			}
 
 	if (scene.Turns()) // the scene's camera is right, and the mod has looked (src/CameraFit.h)
@@ -834,6 +847,25 @@ int main(int argc, char** argv)
 
 	gpu.Release();
 	gpu.Wait();
+	// The same once more with XeFG's barriers put together (SkipWaits): not a bit of the picture may change. After two of the workflow's runs, which save what they made
+	if (const std::string kept = std::filesystem::path(save).filename().string(); ok && !vulkan && (kept == "usual.bin" || kept == "four.bin"))
+	{
+		std::wstring line = std::wstring(GetCommandLineW()) + L" -set SkipWaits=1 -save nul -exact -against \"" + std::filesystem::path(save).wstring() + L"\"";
+		STARTUPINFOW start{ sizeof(start) };
+		PROCESS_INFORMATION child{};
+		DWORD code = 1u;
+		std::printf("once more, with fewer waits:\n");
+		std::fflush(stdout);
+		if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0u, nullptr, nullptr, &start, &child))
+		{
+			if (WaitForSingleObject(child.hProcess, 600000u) != WAIT_OBJECT_0) TerminateProcess(child.hProcess, 1u);
+			GetExitCodeProcess(child.hProcess, &code);
+			CloseHandle(child.hThread);
+			CloseHandle(child.hProcess);
+		}
+		ok = code == 0u;
+		std::printf("once more, with fewer waits: %s\n", ok ? "the same bits" : "FAIL");
+	}
 	std::printf("%s\n", ok ? "OK" : "FAIL");
 	std::fflush(stdout);
 	TerminateProcess(GetCurrentProcess(), ok ? 0u : 1u); // the mod's threads may still be at it

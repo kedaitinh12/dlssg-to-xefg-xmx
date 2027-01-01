@@ -392,7 +392,8 @@ Fork arithmetic modifications in W1c (only two locations):
   (`packaging/plugin.settings`, `packaging/windows/fg_install.py`, `docs/frame-generation.md`, Copyright 2026 countervolts and the d4r contributors, GPL-3.0-only).
 - `src/CameraFit.h` and `src/CameraRows.*` (GPL-3.0-only): that the game's camera is compared with its motion vectors at 48 x 27 places before it is trusted, and what counts as an answer, are after the
   DLSS-G host in d4r (`fg/dlssg/host/camera_fix.h`, `compare` and `Trust`, Copyright 2026 itchyfeetleech, project **dlssg-amd**, and the d4r contributors, GPL-3.0-only).
-- `src/MfgPort/Wmma/BarrierCount.h` (GPL-3.0-only): which barriers could wait for the next kernel is the rule of `holdBarriers` in d4r's `fg/dlssg/host/cubin_d3d12.cpp` (the same copyright, GPL-3.0-only).
+- `src/MfgPort/Wmma/BarrierCount.h` (GPL-3.0-only) and what `wmma_route.cpp` does with it: that the barriers between two kernels wait for the next one and go in one call, and which of them may, is after
+  `holdBarriers` and `flushHeld` in d4r's `fg/dlssg/host/cubin_d3d12.cpp` (the same copyright, GPL-3.0-only).
 - `tools/package/Setup.bat` (GPL-3.0-only): how `OptiScaler.ini` is read and changed without touching the rest of it, the record for the way back, and how OptiScaler and its folders are found, are after
   d4r's `packaging/windows/optiscaler_plugin.ps1`, `packaging/plugin.settings` and `packaging/d4r-check.ps1` (the same copyright, GPL-3.0-only).
 

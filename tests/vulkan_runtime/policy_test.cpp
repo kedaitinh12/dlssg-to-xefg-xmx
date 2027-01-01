@@ -374,6 +374,96 @@ static void TestShortFreeze()
 }
 
 // A frame without its camera has the one before's, and nobody takes that for a camera that stood still
+// Put together, XeFG's barriers leave every resource in the state that they did one by one whenever something is recorded, and wait for everything that was written
+static void TestHeldBarriers()
+{
+	using namespace xefg_barriers;
+	int r[4] = {};
+	const uint32_t states[] = { kUnorderedAccess, kNonPixelShader, kNonPixelShader | kPixelShader };
+	uint32_t seed = 1u, fewer = 0u;
+	const auto next = [&](uint32_t of) { seed = seed * 1664525u + 1013904223u; return (seed >> 16) % of; };
+	for (int round = 0; round < 400; ++round)
+	{
+		uint32_t real[4][2], sent[4][2]; // by the calls themselves, and by what went out
+		for (auto& a : real) for (uint32_t& b : a) b = kUnorderedAccess;
+		std::memcpy(sent, real, sizeof(sent));
+		bool waited[4] = {}, wants[4] = {}; // for what was written into each
+		Held held;
+		uint32_t calls = 0u, out = 0u;
+		const auto flush = [&] {
+			if (held.Empty()) return;
+			++out;
+			for (size_t i = 0; i < held.Size(); ++i)
+			{
+				const Change& c = held.At(i);
+				if (!c.resource)
+				{
+					for (int k = 0; k < 4; ++k) waited[k] = waited[k] || !c.access || c.access == &r[k];
+					continue;
+				}
+				const int k = static_cast<int>(static_cast<const int*>(c.resource) - r);
+				for (uint32_t part = 0u; part < 2u; ++part)
+					if (c.part == ~0u || c.part == part)
+					{
+						CHECK(sent[k][part] == c.before); // D3D12 asks for the right state before
+						sent[k][part] = c.after;
+					}
+				waited[k] = true;
+				for (size_t j = 0; j < i; ++j) CHECK(held.At(j).resource != c.resource); // and for one change of a resource in a call
+			}
+			held.Clear();
+		};
+		for (int step = 0; step < 30; ++step)
+		{
+			if (next(3u) == 0u)
+			{
+				flush();
+				for (int k = 0; k < 4; ++k)
+				{
+					CHECK(real[k][0] == sent[k][0] && real[k][1] == sent[k][1] && (!wants[k] || waited[k]));
+					wants[k] = waited[k] = false;
+				}
+				continue;
+			}
+			Change c;
+			const uint32_t k = next(4u);
+			if (next(2u) == 0u)
+			{
+				c.access = next(4u) == 0u ? nullptr : &r[k];
+				for (uint32_t a = 0u; a < 4u; ++a) wants[a] = wants[a] || !c.access || a == k;
+			}
+			else
+			{
+				c.resource = &r[k];
+				c.part = real[k][0] == real[k][1] && next(3u) ? ~0u : next(2u);
+				c.before = real[k][c.part == ~0u ? 0u : c.part];
+				c.after = states[next(3u)];
+				if (c.after == c.before) continue;
+				for (uint32_t part = 0u; part < 2u; ++part)
+					if (c.part == ~0u || c.part == part) real[k][part] = c.after;
+				wants[k] = true;
+			}
+			CHECK(ShaderOnly(c));
+			++calls;
+			if (!held.Fits(c)) flush();
+			held.Add(c);
+		}
+		flush();
+		CHECK(std::memcmp(real, sent, sizeof(real)) == 0 && out <= calls);
+		fewer += calls - out;
+	}
+	CHECK(fewer > 1000u);
+	Held full;
+	std::array<int, Held::kMost> many{};
+	for (int& one : many)
+	{
+		const Change c{ &one, nullptr, 0u, kUnorderedAccess, kNonPixelShader };
+		CHECK(full.Fits(c));
+		full.Add(c);
+	}
+	CHECK(!full.Fits(Change{}) && full.Size() == Held::kMost);
+}
+
 // The turn of the game's camera against the motion in its picture: right, mirrored, upside down, another one's, and where a picture says nothing
 static void TestCameraFit()
 {
@@ -489,7 +579,7 @@ static void TestBarrierCount()
 {
 	using namespace xefg_barriers;
 	int a = 0, b = 0;
-	const Change access{}, toRead{&a, 0u, kUnorderedAccess, kNonPixelShader}, toWrite{&a, 0u, kNonPixelShader, kUnorderedAccess}, other{&b, 0u, kNonPixelShader, kUnorderedAccess}, toCopy{&a, 0u, kNonPixelShader, 0x400u};
+	const Change access{}, toRead{&a, nullptr, 0u, kUnorderedAccess, kNonPixelShader}, toWrite{&a, nullptr, 0u, kNonPixelShader, kUnorderedAccess}, other{&b, nullptr, 0u, kNonPixelShader, kUnorderedAccess}, toCopy{&a, nullptr, 0u, kNonPixelShader, 0x400u};
 	Count c;
 	c.Work();
 	c.Call({access});
@@ -576,6 +666,7 @@ int main()
 	TestWriteSoon();
 	TestLastView();
 	TestBarrierCount();
+	TestHeldBarriers();
 	TestCameraFit();
 	CHECK(std::strstr(WhyNotLoaded::Text(225ul), "virus") && WhyNotLoaded::Text(225ul) == WhyNotLoaded::Text(226ul) && std::strstr(WhyNotLoaded::Text(4551ul), "Smart App Control"));
 	CHECK(std::strstr(WhyNotLoaded::Text(126ul), "isn't there") && std::strstr(WhyNotLoaded::Text(1455ul), "page file") && WhyNotLoaded::Text(0ul) == WhyNotLoaded::Text(999999ul));

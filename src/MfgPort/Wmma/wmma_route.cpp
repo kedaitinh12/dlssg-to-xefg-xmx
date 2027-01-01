@@ -365,6 +365,11 @@ struct Recording
     std::vector<SkippedFlowDispatch> skippedFlowDispatches{};
     bool countBarriers{false};
     xefg_barriers::Count barriers;
+    bool collectBarriers{false};
+    uint32_t inHook{0}; // code of the mod's is recording, whose barriers stay where they are
+    uint32_t barrierCalls{0}, barrierCallsMade{0};
+    xefg_barriers::Held held;
+    void (STDMETHODCALLTYPE* heldCall)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*){};
 
     void ClearRootConstants()
     {
@@ -511,6 +516,7 @@ struct ListVtableOrig
     ResourceBarrierFn resourceBarrier{};
     SetDescriptorHeapsFn setDescriptorHeaps{};
     ClearUavUintFn clearUavUint{};
+    std::array<void*, 32> work{}; // kWorkSlots
 };
 
 inline void ReplayComputeRootState(ID3D12GraphicsCommandList* list, const ListVtableOrig& orig,
@@ -756,9 +762,158 @@ bool WarpInTurn(ID3D12GraphicsCommandList* list, const ListVtableOrig& orig, con
         x, y, z, !recording.abBeginPass, "d3d12");
 }
 
+xefg_barriers::Change ChangeOf(const D3D12_RESOURCE_BARRIER& b) noexcept
+{
+    xefg_barriers::Change c;
+    c.plain = b.Type != D3D12_RESOURCE_BARRIER_TYPE_ALIASING && b.Flags == D3D12_RESOURCE_BARRIER_FLAG_NONE;
+    if (b.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION)
+    {
+        c.resource = b.Transition.pResource;
+        c.part = b.Transition.Subresource;
+        c.before = static_cast<uint32_t>(b.Transition.StateBefore);
+        c.after = static_cast<uint32_t>(b.Transition.StateAfter);
+    }
+    else if (b.Type == D3D12_RESOURCE_BARRIER_TYPE_UAV)
+        c.access = b.UAV.pResource;
+    return c;
+}
+
+// What waits goes now, in one call
+void FlushBarriers(ID3D12GraphicsCommandList* list) noexcept
+{
+    Recording* const r = gRecording;
+    if (!r || r->list != list || r->held.Empty())
+        return;
+    std::array<D3D12_RESOURCE_BARRIER, xefg_barriers::Held::kMost> out{};
+    for (size_t i = 0; i < r->held.Size(); ++i)
+    {
+        const xefg_barriers::Change& c = r->held.At(i);
+        if (c.resource)
+        {
+            out[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            out[i].Transition.pResource = static_cast<ID3D12Resource*>(const_cast<void*>(c.resource));
+            out[i].Transition.Subresource = c.part;
+            out[i].Transition.StateBefore = static_cast<D3D12_RESOURCE_STATES>(c.before);
+            out[i].Transition.StateAfter = static_cast<D3D12_RESOURCE_STATES>(c.after);
+        }
+        else
+        {
+            out[i].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            out[i].UAV.pResource = static_cast<ID3D12Resource*>(const_cast<void*>(c.access));
+        }
+    }
+    const UINT count = static_cast<UINT>(r->held.Size());
+    r->held.Clear();
+    ++r->barrierCallsMade;
+    r->heldCall(list, count, out.data());
+}
+
+// Before whatever else XeFG records: it is work, or the mod's own code follows
+struct HookScope
+{
+    explicit HookScope(ID3D12GraphicsCommandList* list) noexcept : recording(gRecording && gRecording->list == list ? gRecording : nullptr)
+    {
+        FlushBarriers(list);
+        if (recording)
+            ++recording->inHook;
+    }
+    ~HookScope()
+    {
+        if (recording)
+            --recording->inHook;
+    }
+    HookScope(const HookScope&) = delete;
+    HookScope& operator=(const HookScope&) = delete;
+    Recording* recording;
+};
+
+// The other functions of a command list that do something, or end it. Nothing else of theirs is looked at, so these are as the calling convention of x64 passes them: pointers, and
+// descriptor handles as the 64 bits that they are. The numbers are the places in the table, up to ID3D12GraphicsCommandList7
+constexpr std::array<size_t, 32> kWorkSlots = {
+    9, 12, 13, 15, 16, 17, 18, 19, 47, 48, 50, 51, 52, 53, 54, 55, 59, 60, 61, 64, 66, 68, 69, 70, 71, 72, 73, 74, 76, 79, 80, 0 };
+
+template<size_t I, size_t K, class R, class... A>
+R STDMETHODCALLTYPE WorkThunk(ID3D12GraphicsCommandList* list, A... with)
+{
+    if (gRecording && gRecording->list == list)
+    {
+        FlushBarriers(list);
+        if (!gRecording->inHook)
+            gRecording->barriers.Work();
+    }
+    return reinterpret_cast<R(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, A...)>(gLists.entries[I].original.work[K])(list, with...);
+}
+
+template<size_t I>
+std::array<void*, 32> WorkThunks() noexcept
+{
+    using P = const void*;
+    using Q = UINT64;
+    const auto of = []<size_t K, class R, class... A>() { return reinterpret_cast<void*>(&WorkThunk<I, K, R, A...>); };
+    return {
+        of.template operator()<0, HRESULT>(),                                    // Close
+        of.template operator()<1, void, UINT, UINT, UINT, UINT>(),               // DrawInstanced
+        of.template operator()<2, void, UINT, UINT, UINT, INT, UINT>(),          // DrawIndexedInstanced
+        of.template operator()<3, void, P, Q, P, Q, Q>(),                        // CopyBufferRegion
+        of.template operator()<4, void, P, UINT, UINT, UINT, P, P>(),            // CopyTextureRegion
+        of.template operator()<5, void, P, P>(),                                 // CopyResource
+        of.template operator()<6, void, P, P, P, P, Q, UINT>(),                  // CopyTiles
+        of.template operator()<7, void, P, UINT, P, UINT, UINT>(),               // ResolveSubresource
+        of.template operator()<8, void, Q, UINT, FLOAT, UINT8, UINT, P>(),       // ClearDepthStencilView
+        of.template operator()<9, void, Q, P, UINT, P>(),                        // ClearRenderTargetView
+        of.template operator()<10, void, Q, Q, P, P, UINT, P>(),                 // ClearUnorderedAccessViewFloat
+        of.template operator()<11, void, P, P>(),                                // DiscardResource
+        of.template operator()<12, void, P, UINT, UINT>(),                       // BeginQuery
+        of.template operator()<13, void, P, UINT, UINT>(),                       // EndQuery
+        of.template operator()<14, void, P, UINT, UINT, UINT, P, Q>(),           // ResolveQueryData
+        of.template operator()<15, void, P, Q, UINT>(),                          // SetPredication
+        of.template operator()<16, void, P, UINT, P, Q, P, Q>(),                 // ExecuteIndirect
+        of.template operator()<17, void, P, Q, P, Q, UINT, P, P>(),              // AtomicCopyBufferUINT
+        of.template operator()<18, void, P, Q, P, Q, UINT, P, P>(),              // AtomicCopyBufferUINT64
+        of.template operator()<19, void, P, UINT, UINT, UINT, P, UINT, P, UINT, UINT>(), // ResolveSubresourceRegion
+        of.template operator()<20, void, UINT, P, P>(),                          // WriteBufferImmediate
+        of.template operator()<21, void, UINT, P, P, UINT>(),                    // BeginRenderPass
+        of.template operator()<22, void>(),                                      // EndRenderPass
+        of.template operator()<23, void, P, P, Q>(),                             // InitializeMetaCommand
+        of.template operator()<24, void, P, P, Q>(),                             // ExecuteMetaCommand
+        of.template operator()<25, void, P, UINT, P>(),                          // BuildRaytracingAccelerationStructure
+        of.template operator()<26, void, P, UINT, P>(),                          // EmitRaytracingAccelerationStructurePostbuildInfo
+        of.template operator()<27, void, Q, Q, UINT>(),                          // CopyRaytracingAccelerationStructure
+        of.template operator()<28, void, P>(),                                   // DispatchRays
+        of.template operator()<29, void, UINT, UINT, UINT>(),                    // DispatchMesh
+        of.template operator()<30, void, UINT, P>(),                             // Barrier
+        nullptr };
+}
+
+// Whether XeFG's barriers wait for what it records next, and all go before it in one call. Only those between what shaders read and write
+bool HoldBarriers(ID3D12GraphicsCommandList* list, ResourceBarrierFn call, UINT numBarriers, const D3D12_RESOURCE_BARRIER* barriers) noexcept
+{
+    Recording& r = *gRecording;
+    r.barrierCalls += !r.inHook;
+    bool may = r.collectBarriers && !r.inHook && barriers && numBarriers && !xefg_aco::TheCompose().LeftOut(list);
+    for (UINT i = 0; may && i < numBarriers; ++i)
+        may = xefg_barriers::ShaderOnly(ChangeOf(barriers[i]));
+    if (!may)
+    {
+        FlushBarriers(list);
+        r.barrierCallsMade += !r.inHook;
+        return false;
+    }
+    r.heldCall = call;
+    for (UINT i = 0; i < numBarriers; ++i)
+    {
+        const xefg_barriers::Change c = ChangeOf(barriers[i]);
+        if (!r.held.Fits(c))
+            FlushBarriers(list);
+        r.held.Add(c);
+    }
+    return true;
+}
+
 template<size_t I>
 HRESULT STDMETHODCALLTYPE HookReset(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* allocator, ID3D12PipelineState* pso)
 {
+    const HookScope scope(list);
     if (gRecording && gRecording->list == list)
     {
         gRecording->Bind(nullptr);
@@ -774,6 +929,7 @@ HRESULT STDMETHODCALLTYPE HookReset(ID3D12GraphicsCommandList* list, ID3D12Comma
 template<size_t I>
 void STDMETHODCALLTYPE HookClear(ID3D12GraphicsCommandList* list, ID3D12PipelineState* pso)
 {
+    const HookScope scope(list);
     if (gRecording && gRecording->list == list)
     {
         gRecording->Bind(nullptr);
@@ -789,6 +945,7 @@ void STDMETHODCALLTYPE HookClear(ID3D12GraphicsCommandList* list, ID3D12Pipeline
 template<size_t I>
 void STDMETHODCALLTYPE HookBundle(ID3D12GraphicsCommandList* list, ID3D12GraphicsCommandList* bundle)
 {
+    const HookScope scope(list);
     if (gRecording && gRecording->list == list)
     {
         gRecording->Bind(nullptr);
@@ -945,13 +1102,7 @@ void CountBarriers(xefg_barriers::Count& count, UINT numBarriers, const D3D12_RE
     {
         std::vector<xefg_barriers::Change> changes(barriers ? numBarriers : 0u);
         for (size_t i = 0; i < changes.size(); ++i)
-        {
-            const auto& b = barriers[i];
-            auto& c = changes[i];
-            c.plain = b.Type != D3D12_RESOURCE_BARRIER_TYPE_ALIASING && b.Flags == D3D12_RESOURCE_BARRIER_FLAG_NONE;
-            if (b.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION)
-                c = {b.Transition.pResource, b.Transition.Subresource, static_cast<uint32_t>(b.Transition.StateBefore), static_cast<uint32_t>(b.Transition.StateAfter), c.plain};
-        }
+            changes[i] = ChangeOf(barriers[i]);
         count.Call(changes);
     }
     catch (...)
@@ -959,15 +1110,28 @@ void CountBarriers(xefg_barriers::Count& count, UINT numBarriers, const D3D12_RE
     }
 }
 
+bool CollectsBarriers() noexcept
+{
+    static const int env = [] {
+        wchar_t text[8]{};
+        const DWORD n = GetEnvironmentVariableW(L"XEFG_SKIP_WAITS", text, static_cast<DWORD>(std::size(text)));
+        return n == 1u && (text[0] == L'0' || text[0] == L'1') ? text[0] - L'0' : -1;
+    }();
+    return !xefg_barriers::gSuspended.load(std::memory_order_relaxed) && (env >= 0 ? env == 1 : xefg_barriers::gOn.load(std::memory_order_relaxed));
+}
+
 // The first two generated frames of a session, for the log
 void LogBarriers(const Recording& recording, xefgd_result_t result) noexcept
 {
+    xefg_barriers::gAsked.store(recording.collectBarriers ? recording.barrierCalls : 0u, std::memory_order_relaxed);
+    xefg_barriers::gRecorded.store(recording.collectBarriers ? recording.barrierCallsMade : 0u, std::memory_order_relaxed);
     if (!recording.countBarriers || result != XEFGD_RESULT_SUCCESS || !recording.barriers.Kernels())
         return;
     gBarriersCounted.fetch_add(1u, std::memory_order_acq_rel);
     try
     {
-        Log("d3d12_barriers", "\"model\":" + std::to_string(XeFG::ContextModel(recording.context)) + "," + recording.barriers.Text());
+        Log("d3d12_barriers", "\"model\":" + std::to_string(XeFG::ContextModel(recording.context)) + "," + recording.barriers.Text() + ",\"collected\":" + (recording.collectBarriers ? "true" : "false") +
+            ",\"calls_made\":" + std::to_string(recording.barrierCallsMade));
     }
     catch (...)
     {
@@ -982,12 +1146,14 @@ void STDMETHODCALLTYPE HookResourceBarrier(ID3D12GraphicsCommandList* list, UINT
     {
         if (gDispatchDump.IsCapturing())
             gDispatchDump.OnResourceBarrier(numBarriers);
-        if (gRecording->countBarriers)
+        if (gRecording->countBarriers && !gRecording->inHook)
             CountBarriers(gRecording->barriers, numBarriers, pBarriers);
         if (gRecording->opticalD3d12)
             xefg_optical_d3d12::OnResourceBarrier(list, numBarriers, pBarriers);
         if (const auto& orig = gLists.entries[I].original; xefg_aco::TheCompose().OnBarriers(list, AcoCalls(orig), numBarriers, pBarriers))
             SetXefgStateAgain(list, orig, *gRecording);
+        if (HoldBarriers(list, gLists.entries[I].original.resourceBarrier, numBarriers, pBarriers))
+            return;
     }
     gLists.entries[I].original.resourceBarrier(list, numBarriers, pBarriers);
 }
@@ -1025,6 +1191,7 @@ void STDMETHODCALLTYPE HookClearUnorderedAccessViewUint(
     UINT numRects,
     const D3D12_RECT* pRects)
 {
+    const HookScope scope(list);
     if (gRecording && gRecording->list == list)
         gRecording->barriers.Work();
     if (gRecording && gRecording->list == list && gRecording->opticalD3d12 &&
@@ -1056,6 +1223,7 @@ void STDMETHODCALLTYPE HookClearUnorderedAccessViewUint(
 template<size_t I>
 void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z)
 {
+    const HookScope scope(list);
     auto* recording = gRecording;
     if (recording && recording->list == list)
     {
@@ -4015,6 +4183,16 @@ static HookResult InstallRecordingHooks(ID3D12GraphicsCommandList* list)
     const auto& hooks = allHooks[index];
     for (size_t i = 0; i < std::size(slots); ++i)
         entry.shadow[slots[i]] = hooks[i];
+    static const std::array allWork{
+        WorkThunks<0>(), WorkThunks<1>(), WorkThunks<2>(), WorkThunks<3>(),
+        WorkThunks<4>(), WorkThunks<5>(), WorkThunks<6>(), WorkThunks<7>(),
+    };
+    for (size_t k = 0; k < kWorkSlots.size(); ++k)
+        if (const size_t slot = kWorkSlots[k]; slot && slot < methodCount && table[slot])
+        {
+            entry.original.work[k] = table[slot];
+            entry.shadow[slot] = allWork[index][k];
+        }
 
     entry.methodCount = methodCount;
     entry.interfaceVersion = ifaceVersion;
@@ -4121,6 +4299,7 @@ void BeginDot4(xefgd_handle_t context, ID3D12GraphicsCommandList* list, const xe
     auto& st = gActiveDot4;
     st.recording = Recording{};
     st.recording.countBarriers = gBarriersCounted.load(std::memory_order_acquire) < 2u;
+    st.recording.collectBarriers = CollectsBarriers();
     st.hooks = CheckRecordingHooks(list);
     st.recording.list = st.hooks.status == HookStatus::Ready ? list : nullptr;
     st.recording.context = context;
@@ -4173,6 +4352,7 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
     if (!st.active)
         return;
     st.active = false;
+    FlushBarriers(st.recording.list);
     if (st.recording.list && st.hooks.original &&
         xefg_aco::TheCompose().End(st.recording.list, AcoCalls(*st.hooks.original), "no_composition"))
         SetXefgStateAgain(st.recording.list, *st.hooks.original, st.recording);
@@ -4238,6 +4418,7 @@ void BeginFallbackFlowScale(xefgd_handle_t context, ID3D12GraphicsCommandList* l
     st.recording = Recording{};
     st.recording.context = context;
     st.recording.countBarriers = gBarriersCounted.load(std::memory_order_acquire) < 2u;
+    st.recording.collectBarriers = CollectsBarriers();
     st.recording.flowTime = wantFlowScale ? flowTime : 0.0f;
     st.recording.padSplat = wantPadSplat;
     st.recording.dp4aDotPort = dp4aDotPort;
@@ -4301,6 +4482,7 @@ void EndFallbackFlowScale(xefgd_result_t result) noexcept
     if (!st.active)
         return;
     st.active = false;
+    FlushBarriers(st.recording.list);
     if (st.recording.opticalD3d12)
         xefg_optical_d3d12::EndExecute(st.recording.list, result == XEFGD_RESULT_SUCCESS, 0ull, 0ull);
     if (st.recording.dp4aDotPort)

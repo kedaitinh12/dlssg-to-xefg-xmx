@@ -16,6 +16,7 @@
 #include "PluginStatusPolicy.h"
 #include "MfgKernels.h"
 #include "D3D12VulkanWmma.h"
+#include "MfgPort/Wmma/BarrierCount.h"
 #include "MfgPort/Wmma/wmma_route.h"
 #include "MfgPort/Cuda/cuda_route.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
@@ -976,6 +977,7 @@ namespace
 		if (next.skipWaits != cur.skipWaits)
 		{
 			Plugin::options.skipWaits.store(next.skipWaits, std::memory_order_relaxed);
+			xefg_barriers::gOn.store(next.skipWaits, std::memory_order_relaxed);
 			api->SetBool(self, "SkipWaits", next.skipWaits);
 		}
 		if (next.fastNetworks != cur.fastNetworks)
@@ -1095,6 +1097,7 @@ namespace
 		SharperEdge::gOn = true;
 		Plugin::options.halfInputs = false;
 		Plugin::options.skipWaits = false;
+		xefg_barriers::gOn = false;
 		Plugin::options.fastNetworks = true;
 		Plugin::options.columnSplat = false;
 		Plugin::options.d3d12NativeWmmaMode.store(-1, std::memory_order_relaxed);
@@ -2346,14 +2349,14 @@ namespace
 					: "Moves the game's motion vectors with half the writes. Quicker, but the edges of what moves are less clean: they get no padding. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\".");
 			}
 
-			// 5. Skip unneeded waits (Vulkan)
+			// 5. Skip unneeded waits
 			{
 				int envSw = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_SKIP_WAITS", envSw);
 				bool swOn = envLocked ? envSw != 0 : Plugin::options.skipWaits.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Skip unneeded waits (Vulkan)", &swOn))
+					if (api->Checkbox("Skip unneeded waits", &swOn))
 					{
 						auto next = ReadPerfOptions();
 						next.skipWaits = swOn;
@@ -2364,14 +2367,19 @@ namespace
 				api->SameLine();
 				{
 					const auto swSt = VulkanRuntime::GetSkipWaitsStatus();
+					const uint32_t asked = xefg_barriers::gAsked.load(std::memory_order_relaxed), made = xefg_barriers::gRecorded.load(std::memory_order_relaxed);
 					if (swSt.active)
 						api->Text(std::format("on ({} passes per recording)", swSt.lastSkipped).c_str());
+					else if (swOn && asked)
+						api->Text(std::format("on ({} waits a frame in place of {})", made, asked).c_str());
 					else
-						api->Text(swOn ? "off: waiting_for_vulkan" : "off: off_in_menu");
+						api->Text(swOn ? "off: waiting for a network path that it knows" : "off: off_in_menu");
 				}
 				HelpFor("SkipWaits", envLocked
 					? "Overridden by XEFG_SKIP_WAITS environment variable. (new, untested) Applies immediately."
-					: "Defers barriers between independent XeFG passes on Vulkan native. (new, untested) Applies immediately.");
+					: "XeFG lets the graphics card wait about twice for each of its passes. In Direct3D 12 this puts the two together, and in Vulkan\n"
+					  "it leaves out those that no later pass needs. Same picture. In Direct3D 12 with DP4A and WMMA. Made to be faster, not\n"
+					  "measured on a card. Applies immediately.");
 			}
 
 			// The generated frames go into the game's picture at once (Vulkan)
@@ -4974,6 +4982,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	if (wchar_t flowEnv[8]{}; GetEnvironmentVariableW(L"XEFG_FINE_FLOW", flowEnv, 8) == 1 && (flowEnv[0] == L'0' || flowEnv[0] == L'1'))
 		Plugin::options.fineFlow = flowEnv[0] == L'1';
 	Plugin::options.skipWaits = getBoolSetting("SkipWaits", Plugin::options.skipWaits);
+	xefg_barriers::gOn = Plugin::options.skipWaits.load();
 	Plugin::options.fastNetworks = getBoolSetting("FastNetworks", Plugin::options.fastNetworks);
 	Plugin::options.columnSplat = getBoolSetting("ColumnSplat", Plugin::options.columnSplat);
 	initialVkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed);

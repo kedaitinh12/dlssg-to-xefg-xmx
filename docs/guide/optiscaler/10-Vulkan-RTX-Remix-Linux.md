@@ -27,7 +27,8 @@ Settings for Vulkan games:
 | FG overlap, DRED | yes | no: Direct3D 12's own queues and reports |
 | Ray reconstruction of the mod | yes | not yet |
 | Network in one chain, ACO's kernels, constant warp weights | yes | no: they are made of Direct3D 12 drivers' own code |
-| Skip unneeded waits, Anti-Lag 2 by the mod | not needed | yes |
+| Skip unneeded waits | yes, with DP4A and WMMA | yes |
+| Anti-Lag 2 by the mod | not needed | yes |
 
 What is new there was tested with a software renderer and a made-up game, not on a graphics card yet.
 

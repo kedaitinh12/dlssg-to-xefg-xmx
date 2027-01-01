@@ -239,7 +239,7 @@ Performance:
 - RTX: the rewritten warp tries weights that NVIDIA's driver can build in, and keeps them if that is faster. The network in one chain (experimental).
 - Intel Arc: the motion is searched for once for all frames from 3x on.
 - The generator's work overlaps with the game's next picture, and the last copy of a frame is left out from 3x on.
-- Rewritten warp, colors warped in the composition, fewer waits in Vulkan games: the same picture in less time.
+- Rewritten warp, colors warped in the composition, fewer waits in Vulkan games: the same picture in less time. New: fewer waits in Direct3D 12 as well, with DP4A and WMMA.
 - For slow cards: the U-Net at 3/4 or 1/2 of its size, its inner layers and the coarse motion network only for every few pictures, a faster motion splat, half-size inputs (all off at first).
 - What XeFG compiled is kept for the next start, so that games begin with less stutter.
 - RX 7000 and 9000: the network by machine code from Linux' ACO compiler (experimental).
