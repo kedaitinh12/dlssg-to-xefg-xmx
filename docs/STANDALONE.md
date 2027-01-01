@@ -191,7 +191,7 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   Frayxel's where it fits the pictures about as well. Not tried on a graphics card or in a game yet.
 - `FindInterface=1` (in the menu: **Leave the game's interface out of the frames**) looks for the picture as it is before the game's interface goes
   over it, and hands it to the generator beside the finished one. The interface then stands still in the frames between the game's, instead of being
-  moved with what is behind it. In Direct3D 9 and OpenGL it works by itself, else with `SceneData` or `SuperResolution`. Two ways of drawing an interface are known: with transparency over
+  moved with what is behind it. In Direct3D 9 and 10 and in OpenGL it works by itself, else with `SceneData` or `SuperResolution`. Two ways of drawing an interface are known: with transparency over
   the finished picture, and into a texture of its own that the game's last pass lays over the scene. For that one the pass is drawn once more, with
   an empty texture in the interface's place. In Direct3D 12 the texture has to be drawn and laid over in the same command list. An interface over the
   finished picture may be on other command lists than the scene there, as in games that record them on several threads: the picture is kept before the first
@@ -201,7 +201,7 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   default, no game has been tried with it.
   In Vulkan games, and older ones on DXVK, only the first way is known, and only where the interface is drawn in a render pass of its own: a picture can't be
   copied inside of one. It is copied before the first pass over the finished picture that keeps what is there, and once 15 frames fit it is used.
-  In Direct3D 9 and OpenGL only the first way is known: the picture is kept before the first draw that is blended over it without a look at the depth, behind the
+  In Direct3D 9 and 10 and in OpenGL only the first way is known: the picture is kept before the first draw that is blended over it without a look at the depth, behind the
   last one that isn't. When that turns out to be a tint or a glow over everything, the draw behind it is tried, up to eight of them.
   `XeMFG-Standalone.log` says when the picture is found or given up. A change of the setting needs a restart of the game there.
 - `SuperResolution` (in the menu under the depth and motion) makes a larger or smoother picture out of the game's and the ones before, for games

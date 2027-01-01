@@ -78,6 +78,7 @@
   <ItemGroup>
     <ClCompile Include="src\standalone\front\Bridge11.cpp" />
     <ClCompile Include="src\standalone\front\D3d9Front.cpp" />
+    <ClCompile Include="src\standalone\front\D3d10Interface.cpp" />
     <ClCompile Include="src\standalone\front\DllMain.cpp" />
     <ClCompile Include="src\standalone\front\DxgiFront.cpp" />
     <ClCompile Include="src\standalone\front\Front.cpp" />
