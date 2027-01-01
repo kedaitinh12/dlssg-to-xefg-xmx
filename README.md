@@ -684,6 +684,20 @@ say how even they come out: `uneven_off` and `uneven_on` (percent, 0 is perfectl
 with the setting off, on, on and off, and compare the files with
 `python tools/present_cadence.py --mult 4 off1.csv on1.csv on2.csv off2.csv`.
 
+## A report to send
+
+**Make a report to send** in the menu's **Diagnostics** section makes one zip, `XeMFG-Report-<date>.zip`, beside the log. It is for a tester who has found something wrong, in games on Direct3D 12 and
+on Vulkan, on Windows and on Linux. After a crash, start the game once more and press it then. In it are
+
+- `report.txt`: what the menu's status says, the graphics cards with their drivers (from the registry: OptiScaler can name another card to the game), Windows or Proton, the environment variables that
+  count, and what is in the zip and what isn't,
+- `files.txt`: version, size and SHA-256 of what is loaded in the game, and of the files in `xefg_mfg_programs` and `rr`, for copies that aren't whole,
+- the mod's logs of this start and of the one before, its measurements, `OptiScaler.ini` and OptiScaler's log. Of a log of more than 6 MB the beginning and the end,
+- the newest three dumps that this mod wrote (*Crash minidump*).
+
+The names of the player and of the computer are taken out of every text, and written over in the dumps, where everything keeps its place. A dump has the stacks of the game's threads. What else of the
+player's lies there can't be told, and the menu and `report.txt` say so. OptiScaler's own dumps have all of the game's variables in them and stay out, and so do recordings; they are named.
+
 ## Recording a game's frames
 
 **Record 8 frames** in the menu's **Diagnostics** section keeps eight of the game's frames in a row, with all that the game gives frame generation: the

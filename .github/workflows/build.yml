@@ -1707,6 +1707,14 @@ jobs:
           python tests\end_to_end\recording_test.py e2e\recording e2e\recorded.txt
           if ($LASTEXITCODE -ne 0) { throw "What the mod recorded isn't what it was given" }
 
+      # The menu's "Make a report to send", in a folder as a player has it: everything has to be in the zip, and nobody's name
+      - name: A report to send
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        shell: pwsh
+        run: |
+          python tests\end_to_end\report_test.py e2e
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end\report_test.py failed" }
+
       # The limits are a little above what each run has: how far the generated frames may be from the scene's own, in levels of 1023, everywhere,
       # near the interface and around the disc, which moves by itself
       - name: Generated frames
@@ -3218,6 +3226,14 @@ jobs:
           g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
             -I ../../src plugin_diagnostics_test.cpp -o plugin_diagnostics_test
           ./plugin_diagnostics_test
+
+      # What the menu's "Make a report to send" is made of: nobody's name, whole lines, and dumps that can be read as before
+      - name: Report policy test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I ../../src report_policy_test.cpp -o report_policy_test
+          ./report_policy_test
 
       - name: Fallback flow scale test
         working-directory: tests/vulkan_runtime

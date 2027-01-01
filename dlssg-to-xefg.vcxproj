@@ -125,6 +125,7 @@
     <ClCompile Include="src\Hdr16.cpp" />
     <ClCompile Include="src\LensInputs.cpp" />
     <ClCompile Include="src\recording\Recording.cpp" />
+    <ClCompile Include="src\report\Report.cpp" />
     <ClCompile Include="src\Timing\FeatureMeasure.cpp" />
     <ClCompile Include="src\Timing\GpuProfiler.cpp" />
     <ClCompile Include="src\VulkanPrograms.cpp" />
@@ -223,6 +224,8 @@
     <ClInclude Include="src\InterfaceShown.h" />
     <ClInclude Include="src\LensInputs.h" />
     <ClInclude Include="src\recording\Recording.h" />
+    <ClInclude Include="src\report\Report.h" />
+    <ClInclude Include="src\report\ReportPolicy.h" />
     <ClInclude Include="src\FgResetPolicy.h" />
     <ClInclude Include="src\AmdFlipMeterReg.h" />
     <ClInclude Include="src\AmdLinAlgUnlock.h" />

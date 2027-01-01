@@ -10,6 +10,7 @@ on:
       - 'src/standalone/**'
       - 'src/warp/**'
       - 'src/ssgi/**'
+      - 'src/report/**'
       - 'src/host/HostHold*'
       - 'src/MfgPort/Kernel*'
       - 'src/WarpProbePolicy.h'

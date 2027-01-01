@@ -26,3 +26,6 @@
 
 The game, 32 or 64-bit, its API, your card and driver, and the file of *Record a test*, or `XeMFG-Standalone.log` and `custom\XeMFG XMX\dlssg\dlssg_to_xefg_intel_is_better.log`. If the game went
 down and you started it again, `XeMFG-Standalone.previous.log` is the one to send.
+
+**Make a report to send** under *Diagnostics* in the mod's own tab puts the logs of both, the ini, the mod's newest crash dumps, your card and driver and the files' checksums into one zip, without your name
+and the computer's. The line below the button says where it is. A crash dump has pieces of the game's memory, in which something else of yours can be.
