@@ -30,4 +30,5 @@ openrr OpenNeuralRendering/OpenRR v0.2.4 73dcf0af9f04c38c8558870694c48c0499cd78f
 opensr OpenNeuralRendering/OpenSR v0.1.6 2258f200663f26ff769cd42d044af2fd8c3b83c8
 fsr4-shader-performance-overrides zgauthier2000/fsr4-shader-performance-overrides dll-2026-11-22 e751c4b98a90979eab0e3b94d54946292d881201 :!docs/compare :!docs/img :!results
 unity-upscaler-bridge cdozdil/UnityUpscalerBridge v0.5.2 fc632358c9330bfdc7d263fee73b0a4f1ad2d3cf
+odd-dlss Oddalliance204/Odd-DLSS v1.2 6efad98b69f6fef0ad51db3481f3ee2ccf2f6e94
 SOURCES

@@ -4,14 +4,15 @@
 
 `third_party/opensr/opensr_api.h` is the C API of [OpenSR](https://github.com/OpenNeuralRendering/OpenSR) (`runtime/include/opensr_api.h` at commit `c692928`),
 Copyright (c) 2026 OpenNR, GPL-3.0-or-later (`third_party/opensr/LICENSE`). The standalone calls the player's own `OpenSrRuntime.dll` through it
-(`src/standalone/front/UpscalerOpenSr.cpp`). Neither that dll nor NVIDIA's `nvngx_dlss.dll` is in this repository or in what it releases.
+(`src/standalone/front/UpscalerOpenSr.cpp`). Neither that dll nor NVIDIA's `nvngx_dlss.dll` is in this repository. The
+standalone package has OpenSR's release 0.1.6 with its license and its source (`docs/PACKAGES.md`).
 
 ## OpenRR
 
 `third_party/openrr/opennr_rr_api.h` is the C API of [OpenRR](https://github.com/OpenNeuralRendering/OpenRR) (`runtime/include/opennr_rr_api.h` at commit `19e9e2e`),
 Copyright (c) 2026 OpenNR, GPL-3.0-or-later (`third_party/openrr/LICENSE`). `src/rr/OpenRr.cpp` calls the player's own `OpenNrRrRuntime.dll` through it, and
 which of NGX's inputs it gives as what is after `asi/src/rr_asi_main.cpp` of the same commit. Neither that dll nor NVIDIA's `nvngx_dlssd.dll` is in this
-repository. The full package of the build workflow has OpenRR's release 0.2.4 with its license and its source (`docs/PACKAGES.md`).
+repository. The package for OptiScaler has OpenRR's release 0.2.4 with its license and its source (`docs/PACKAGES.md`).
 
 ## MFG-Unlocker
 
@@ -388,8 +389,8 @@ Fork arithmetic modifications in W1c (only two locations):
   `rr_ngx_snapshot.h`, `fsr_rr_prepare.hlsl`, `fsr_rr_compose.hlsl`, Copyright 2026 countervolts and the d4r contributors, GPL-3.0-only). The split of the
   light into two parts by their albedo comes from **Zach Hembree**'s OptiScaler branch `ffx-denoise-experimental` and **burak113**'s continuation of it
   (GPL-3.0). `RayReconstruction.cpp` and `RrShaders.h` are GPL-3.0-only for that.
-- `third_party/ffx_api/denoisers`: `ffx_denoiser.h` of the **AMD FidelityFX SDK** (MIT). AMD's dlls aren't in this repository. The full
-  package of the build workflow has them, and Intel's XeSS, unchanged and with their licenses (`docs/PACKAGES.md`).
+- `third_party/ffx_api/denoisers`: `ffx_denoiser.h` of the **AMD FidelityFX SDK** (MIT). AMD's dlls aren't in this repository. The
+  packages of the build workflow have them, and Intel's XeSS, unchanged and with their licenses (`docs/PACKAGES.md`).
 
 ## Own ray reconstruction
 

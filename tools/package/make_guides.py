@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The guides of a package, as plain text that Notepad shows well, from docs/guide and docs/Changelog.txt.
-Usage: make_guides.py <repository> <OptiScaler | Standalone | Full> <folder> [full]
-full: the edition is a part of the Full package, which has more files of others. In the guides, what is between <!-- full --> and <!-- /full --> is only for that one, and
-what is between <!-- slim --> and <!-- /slim --> only for the two others. "Full" itself only gets the page that says which folder to take, and what is new."""
+Usage: make_guides.py <repository> <OptiScaler | Standalone> <folder>"""
 import pathlib
 import re
 import sys
@@ -88,22 +86,12 @@ def write(path, text):
 
 def main():
     repo, edition, to = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
-    full = sys.argv[4:] == ["full"]
     docs = repo / "docs"
 
     def text(path):
-        md = path.read_text(encoding="utf-8")
-        drop, keep = ("slim", "full") if full else ("full", "slim")
-        md = re.sub(rf"<!-- {drop} -->\n.*?<!-- /{drop} -->\n", "", md, flags=re.S)
-        md = re.sub(rf"<!-- /?{keep} -->\n", "", md)
-        if "<!--" in md:
-            sys.exit(f"{path}: a mark that isn't closed, or isn't one")
-        return plain(md)
+        return plain(path.read_text(encoding="utf-8"))
 
     write(to / "Changelog.txt", (docs / "Changelog.txt").read_text(encoding="utf-8"))
-    if edition == "Full":
-        write(to / "READ-ME-FIRST.txt", text(docs / "guide/full/READ-ME-FIRST.md"))
-        return
     pages = sorted((docs / "guide" / edition.lower()).glob("*.md"))
     if len(pages) < 9:
         sys.exit(f"{edition}: only {len(pages)} guides")

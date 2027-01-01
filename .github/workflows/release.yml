@@ -1,5 +1,5 @@
 # Publishes the packages of the last commit of a branch as a release. Nothing is built here: the zips are the artifacts of the commit's
-# green Build run, byte for byte, the ones that run checked and that testers had. There are three, for OptiScaler, standalone and full (docs/PACKAGES.md).
+# green Build run, byte for byte, the ones that run checked and that testers had. There are two, for OptiScaler and standalone (docs/PACKAGES.md).
 #
 # Its name and its text are docs/release/notes.md of that commit: the first line, "# XeMFG Test 18", makes the tag test-18. A new release needs a new number there.
 #
@@ -72,7 +72,7 @@ jobs:
         run: |
           mkdir zips
           printf '\n## The files\n\nFrom [Build run %s](%s), commit %s, with the checks of that run. SHA-256:\n\n```\n' "$NUMBER" "$URL" "$SHA" >> body.md
-          for edition in OptiScaler Standalone Full; do
+          for edition in OptiScaler Standalone; do
             name="XeMFG-$edition-$NUMBER"
             artifact=$(gh api --method GET "repos/$GH_REPO/actions/runs/$ID/artifacts" -f name="$name" \
               --jq '[.artifacts[] | select(.expired | not)] | sort_by(.created_at) | last // empty | "\(.id) \(.digest)"')
@@ -86,8 +86,7 @@ jobs:
             echo "${digest#sha256:}  $zip" | sha256sum --check
 
             # Build stamps the package with the first 12 digits of its commit
-            folder=""; if [ "$edition" = Full ]; then folder="1-OptiScaler/"; fi
-            built=$(unzip -p "$zip" "${folder}custom/XeMFG XMX/dlssg/xefg_mfg_programs/build_id.txt")
+            built=$(unzip -p "$zip" "custom/XeMFG XMX/dlssg/xefg_mfg_programs/build_id.txt")
             if [ "$built" != "${SHA:0:12}" ]; then
               echo "::error::$name is of commit $built, not of ${SHA:0:12}"
               exit 1

@@ -17,15 +17,8 @@ A GTX 10, RX 5000, Arc or newer. Everything is in this package. Needs 0.3 GB of 
 
 AMD's denoiser, and FSR for the size.
 
-<!-- slim -->
-It needs AMD's `amd_fidelityfx_denoiser_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll`. The Full edition of this mod has them. Else take them from AMD's page,
-https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK, folder `Kits/FidelityFX/signedbin`, and put them into a new folder `custom\XeMFG XMX\dlssg\rr`.
-
-Not beside the mod's dll itself: OptiScaler loads the first dll that it finds there, and AMD's names come first in the alphabet.
-<!-- /slim -->
-<!-- full -->
-AMD's two files are in this package already.
-<!-- /full -->
+AMD's two files are in this package already, in `custom\XeMFG XMX\dlssg\rr`. Newer ones go there as well, never beside the mod's dll itself: OptiScaler loads the first dll that it finds
+there, and AMD's names come first in the alphabet.
 
 - **The denoiser's stability**: lower is sharper and follows changing light faster, higher flickers less. 50 at first.
 - **Detail that isn't denoised**: keeps hair, foliage and ripples, and some of the noise.
@@ -35,13 +28,7 @@ AMD's two files are in this package already.
 
 NVIDIA's own ray reconstruction network, run on a Radeon by OpenRR.
 
-<!-- slim -->
-1. From https://github.com/OpenNeuralRendering/OpenRR/releases put `OpenNrRrRuntime.dll` and the folder `opennr-rr` into the same
-   folder `rr`. The Full edition has them.
-<!-- /slim -->
-<!-- full -->
 1. OpenRR's files are in this package already.
-<!-- /full -->
 2. It reads the network from NVIDIA's `nvngx_dlssd.dll` 310.7.128, 310.9.0, 310.9.1 or 310.9.16. The game has one; if it is another version, run `Get-files.bat` and choose NVIDIA's DLSS
    dlls.
 3. The first start takes a while, as the network is made ready for your card.

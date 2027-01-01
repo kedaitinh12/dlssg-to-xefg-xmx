@@ -217,11 +217,12 @@ TEST 18 (01/01/27)
 A large update: a mode without OptiScaler, a new fast network path, a cleaner interface in the generated frames, Frame Warp, and ray reconstruction on any card.
 Most of it was tested with Windows' and Mesa's software renderers in made-up games, and only parts of it on graphics cards. What is marked (experimental) is off until you turn it on.
 Packages:
-- Three editions: OptiScaler, Standalone, and Full with both and everything that their features need.
+- Two editions: OptiScaler and Standalone. Each has everything that its features need.
 - A guide for each feature in the folder XeMFG-Guide.
 - Get-files.bat downloads NVIDIA Streamline, NVIDIA's DLSS dlls and Intel's libxess_fg.dll from NVIDIA's and Intel's own pages and checks them. Their licenses don't let the mod include them.
-- XeMFG-SR comes filled: XeSS and FSR in Standalone, and also FSR 4 for RX 6000/7000, OpenSR and UnityUpscalerBridge in Full.
-- AMD's and OpenRR's dlls for ray reconstruction have a folder of their own now (custom\XeMFG XMX\dlssg\rr). Beside the mod's dll OptiScaler could load AMD's in its place: if you have put amd_*.dll there, delete them.
+- Standalone: XeMFG-SR comes filled with XeSS, FSR, FSR 4 for RX 6000/7000, OpenSR (DLSS's networks on a Radeon) and Odd DLSS (quicker DLSS on RTX 50 and 40), and UnityUpscalerBridge is beside it.
+- OptiScaler: AMD's FSR Ray Regeneration and OpenRR are included.
+- They have a folder of their own (custom\XeMFG XMX\dlssg\rr). Beside the mod's dll OptiScaler could load AMD's in its place: if you have put amd_*.dll there, delete them.
 Standalone (new): frame generation without OptiScaler
 - For Direct3D 9 to 12, OpenGL and Vulkan, 32 and 64-bit games, 2x to 6x, or at a steady rate such as your display's.
 - Made by XeFG, or by Frayxel, which needs no network and runs on every card. New in Frayxel: the motion of a place is picked from nine, and railings don't break in HDR either.

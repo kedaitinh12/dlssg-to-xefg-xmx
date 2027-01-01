@@ -6,11 +6,12 @@ Frame generation with Intel's XeFG, up to 6x, for graphics cards of AMD, NVIDIA 
 
 | Download | For |
 | --- | --- |
-| **OptiScaler** | games that you play with OptiScaler |
-| **Standalone** | games without OptiScaler. Needs an ASI loader, for example [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) |
-| **Full** | both, with everything that their features can use: FSR 4 for RX 6000/7000, OpenSR, UnityUpscalerBridge, FSR Ray Regeneration, OpenRR. Much larger |
+| **OptiScaler** | games that you play with OptiScaler. With FSR Ray Regeneration and OpenRR for ray reconstruction |
+| **Standalone** | games without OptiScaler. With XeSS, FSR, FSR 4 for RX 6000/7000, OpenSR, Odd DLSS and UnityUpscalerBridge for super resolution. Needs an ASI loader, for example [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) |
 
-Unzip it, open `XeMFG-Guide\00-START-HERE.txt` (in Full: `READ-ME-FIRST.txt`), and follow the steps. There is a guide for each feature beside it.
+Take one of them for a game, never both.
+
+Unzip it, open `XeMFG-Guide\00-START-HERE.txt`, and follow the steps. There is a guide for each feature beside it.
 
 **Double-click `Get-files.bat`** in the game's folder for what may not be included: NVIDIA Streamline (into the folder `streamline`), NVIDIA's DLSS dlls and Intel's `libxess_fg.dll`. It takes them from NVIDIA's and
 Intel's own pages.
@@ -38,4 +39,4 @@ The whole list is in `Changelog.txt`.
 Most of this was tested with Windows' and Mesa's software renderers and made-up games, and only parts of it on graphics cards. Ray reconstruction, light and reflections, RTX Remix's frames, ACO's kernels and the second graphics
 card haven't run on a card or in a real game yet. If something doesn't work, set **Network path** to *Fallback (DP4a)* or press **Default Settings**, and send the log with the name of your card and the game.
 
-If you had put `amd_*.dll` beside the mod's dll in `custom\XeMFG XMX\dlssg`, delete them: OptiScaler could load them in place of the mod. They belong into the folder `rr` there, where the Full edition has them.
+If you had put `amd_*.dll` beside the mod's dll in `custom\XeMFG XMX\dlssg`, delete them: OptiScaler could load them in place of the mod. They belong into the folder `rr` there, where the package has them.

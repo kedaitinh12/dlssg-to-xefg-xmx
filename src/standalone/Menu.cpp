@@ -490,7 +490,7 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		if (ImGui::Combo("FSR's shaders", &shaders, "AMD's\0Exact (FSR 4 for RX 6000 and RX 7000)\0Lossy (FSR 4 for RX 6000 and RX 7000)\0"))
 			s.fsrShaders = static_cast<uint32_t>(shaders);
 		Tip("AMD's dll has FSR 4 for the RX 9000 and FSR 3.1 for the others. fsr4-shader-performance-overrides has FSR 4 with rewritten, quicker shaders for the\n"
-			"older ones. The full package has it for all of them; else put the folders exact and lossy of its archive for your card into XeMFG-SR. Exact makes AMD's own\n"
+			"older ones. The package has it for all of them; else put the folders exact and lossy of its archive for your card into XeMFG-SR. Exact makes AMD's own\n"
 			"picture. Lossy is quicker and a little softer, and what gets brighter follows a few frames late. Leave it at AMD's with an RX 9000.\n\n"
 			"These are changed files: only for games without anti-cheat.\n\n"
 			"Performance: not measured here. Its author says 3.14 ms for exact in place of 4.83 ms (RX 7800 XT, 3840x2160).");
@@ -506,8 +506,8 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 			s.dlssPreset = kDlssPresets[preset].number;
 		Tip("Which of the networks in nvngx_dlss.dll. E is the older and quicker one. J, K, L and M are transformers: steadier and sharper, and slower.\n"
 			"L and M came with DLSS 4.5 and are quick on the RTX 40 and 50 only. A dll that doesn't have one takes its own choice.\n\n"
-			"A, N and O are for Odd DLSS, which runs K and M with kernels of its own on the RTX 50, and on the RTX 40 as a trial: put its nvngx.dll into XeMFG-SR,\n"
-			"beside NVIDIA's nvngx_dlss.dll 310.5 or newer. Without it they are what NVIDIA's dll makes of them. Only for games without anti-cheat.\n\n"
+			"A, N and O are for Odd DLSS, which runs K and M with kernels of its own on the RTX 50, and on the RTX 40 as a trial. The package has it in\n"
+			"XeMFG-SR\\odd-dlss, and it needs NVIDIA's nvngx_dlss.dll 310.5 or newer (Get-files.bat). Without it they are what NVIDIA's dll makes of them. Only for games without anti-cheat.\n\n"
 			"Performance: not measured here. Its author says 1.4 to 1.5 times as fast for A, 1.2 for N and 1.35 for O (RTX 5060 for laptops, 1920x1200).");
 	}
 	ImGui::EndDisabled();

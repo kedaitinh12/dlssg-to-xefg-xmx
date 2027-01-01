@@ -1,7 +1,7 @@
 #pragma once
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// fsr4-shader-performance-overrides has an archive for each kind of graphics card. The full package has all four in XeMFG-SR\fsr4, and this says which one is for
+// fsr4-shader-performance-overrides has an archive for each kind of graphics card. The package has all four in XeMFG-SR\fsr4, and this says which one is for
 // this card, by its author's list. Every one of them runs on every card that it names at all, the right one is the quickest.
 
 #include <cstdint>

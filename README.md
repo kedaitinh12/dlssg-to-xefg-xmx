@@ -22,7 +22,7 @@ runs go next to the dll, in `xefg_mfg_programs\vulkan`, see [Vulkan](#vulkan).
 
 ## Installation
 
-The packages of this fork are on its [releases page](https://github.com/kedaitinh12/dlssg-to-xefg-xmx/releases), in three editions: for OptiScaler, standalone, and full
+The packages of this fork are on its [releases page](https://github.com/kedaitinh12/dlssg-to-xefg-xmx/releases), in two editions: for OptiScaler, and standalone
 ([what is in them](docs/PACKAGES.md)). Each has a folder `XeMFG-Guide` with the steps and a guide for every feature ([docs/guide](docs/guide)), and `Get-files.bat`, which gets NVIDIA's and Intel's dlls.
 Notes in Vietnamese on building and on what OptiScaler asks of the mod: [docs/OPTISCALER_BUILD_VI.md](docs/OPTISCALER_BUILD_VI.md).
 
@@ -277,7 +277,7 @@ It has only been run on Windows' software renderer with stand-ins for AMD's dlls
 
 - It needs an RX 9000, a driver that has FSR Ray Regeneration, and an OptiScaler that takes ray reconstruction from plugins (plugin API 3). The tab says
   what is missing.
-- `amd_fidelityfx_denoiser_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` are AMD's. The Full edition of the package has them
+- `amd_fidelityfx_denoiser_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` are AMD's. The package for OptiScaler has them
   ([what is in it](docs/PACKAGES.md)). Otherwise take them from the
   [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and put them into a folder `rr` beside this mod's dll, not beside the dll itself:
   OptiScaler takes the first dll in `custom\XeMFG XMX\dlssg` for the mod, and AMD's names come first. The mod copies
@@ -293,8 +293,8 @@ It has only been run on Windows' software renderer with stand-ins for AMD's dlls
 software renderer with a stand-in for OpenRR's dll.
 
 - It needs an RX 9000; an RX 7000 is an experiment of OpenRR's own. The OptiScaler has to take ray reconstruction from plugins, as above.
-- From OpenRR's release, `OpenNrRrRuntime.dll` and its folder `opennr-rr` go into the same folder `rr`. The Full
-  edition has them.
+- From OpenRR's release, `OpenNrRrRuntime.dll` and its folder `opennr-rr` go into the same folder `rr`. The
+  package has them.
 - The network is read from an `nvngx_dlssd.dll` 310.7.128, 310.9.0, 310.9.1 or 310.9.16. The mod looks for it beside itself and in the game's folders; when
   the game has another version, put one of these beside the mod.
 - Restart the game, pick **OpenRR (dlssg-to-xefg)** among OptiScaler's upscalers for ray reconstruction, and turn ray reconstruction on in the game. The first

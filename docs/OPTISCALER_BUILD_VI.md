@@ -75,7 +75,7 @@ và kết quả thử game vẫn chưa có.
 
 ## Cài artifact
 
-Mỗi lần build có ba gói cho người dùng: `XeMFG-OptiScaler-<run number>`, `XeMFG-Standalone-<run number>` và `XeMFG-Full-<run number>`; xem
+Mỗi lần build có hai gói cho người dùng, gói nào cũng đủ file: `XeMFG-OptiScaler-<run number>` và `XeMFG-Standalone-<run number>`; xem
 [PACKAGES.md](PACKAGES.md). Trong mỗi gói có `XeMFG-Guide\00-START-HERE.txt` và hướng dẫn cho từng tính năng. `dlssg-to-xefg-<run number>` là gói mà các
 bài kiểm của CI dùng. DLL của NVIDIA và `libxess_fg.dll` không nằm trong gói vì giấy phép không cho: nhấp đúp `Get-files.bat` để tải.
 

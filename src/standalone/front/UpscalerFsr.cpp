@@ -29,7 +29,9 @@ std::wstring ForCard(ID3D12Device* device) noexcept
 	Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
 	Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
 	DXGI_ADAPTER_DESC1 d{};
-	if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) || FAILED(adapter->GetDesc1(&d)))
+	const HMODULE dxgi = GetModuleHandleW(L"dxgi.dll"); // the front doesn't import it
+	const auto make = reinterpret_cast<HRESULT(WINAPI*)(REFIID, void**)>(dxgi ? reinterpret_cast<void*>(GetProcAddress(dxgi, "CreateDXGIFactory1")) : nullptr);
+	if (!make || FAILED(make(IID_PPV_ARGS(&factory))) || FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) || FAILED(adapter->GetDesc1(&d)))
 		return {};
 	char name[160]{};
 	WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, name, static_cast<int>(sizeof(name) - 1u), nullptr, nullptr);
@@ -90,7 +92,7 @@ public:
 	bool Open(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, bool sizesChange, uint32_t shaders, std::string& why)
 	{
 		static constexpr const wchar_t* kFolders[kFsrShaders] = { L"", L"exact\\", L"lossy\\" };
-		// What somebody has put there goes before the full package's four
+		// What somebody has put there goes before the package's four
 		const std::wstring own = shaders != 0u ? ForCard(device) : std::wstring{};
 		if (!api.Load(folder + kFolders[shaders], shaders != 0u) && (own.empty() || !api.Load(folder + own + kFolders[shaders], true)))
 		{

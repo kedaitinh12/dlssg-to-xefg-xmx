@@ -16,7 +16,6 @@ have been tried.
 
 NVIDIA's license doesn't let this mod hand on its dll, so `Get-files.bat` gets it from NVIDIA's own page and checks it.
 
-<!-- full -->
 ## FSR 4 on an RX 6000, RX 7000 and integrated graphics
 
 This package has fsr4-shader-performance-overrides (folder `XeMFG-SR\fsr4`), AMD's FSR 4.1.2 with faster shaders, for all four kinds of cards. The mod takes the one for yours. Choose FSR, and
@@ -36,13 +35,6 @@ OpenSR is in this package (`XeMFG-SR\OpenSrRuntime.dll`). It runs NVIDIA's netwo
 
 `UnityUpscalerBridge` (its own folder in this package) finds the place in a Unity game where an upscaler belongs. Put its `.asi` and `.ini` beside `XeMFG-Standalone64.asi`, choose an upscaler
 here, and pick TAA in the game's settings. Games: https://github.com/cdozdil/UnityUpscalerBridge/blob/master/COMPATIBILITY.md
-<!-- /full -->
-<!-- slim -->
-## More, with the Full edition
-
-The Full edition also has FSR 4 for the RX 6000 and RX 7000, OpenSR (DLSS on a Radeon) and UnityUpscalerBridge. `Reference.txt` says where each comes from and where it goes, if you would rather
-get them yourself.
-<!-- /slim -->
 
 ## More settings
 
@@ -52,4 +44,7 @@ get them yourself.
 - **In place of the game's own anti-aliasing (TAA)** (`GameTaa=0`): leave the game's on in its settings, the mod takes its place.
 - `SrClean` (on, ini only): pixels that are no number don't make black squares any more.
 
-For RTX 20 to 50 there are also faster kernels by others, Odd DLSS and dlssg_for_sm86. `Reference.txt` says how they go in.
+## Quicker DLSS on an RTX 50 or 40
+
+Odd DLSS is in this package. Run `Get-files.bat` for NVIDIA's DLSS, choose DLSS, and **DLSS preset** *A* (network K), *N* or *O* (network M). By its author they are 1.2 to 1.5 times as fast
+as NVIDIA's own on an RTX 5060 for laptops. Not tried here on a card. For an RTX 20 or 30 `Reference.txt` names another one.

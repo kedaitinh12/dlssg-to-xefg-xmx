@@ -324,9 +324,13 @@ std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& fir
 	}
 	if (GetFileAttributesW((folder + L"nvngx_dlss.dll").c_str()) == INVALID_FILE_ATTRIBUTES)
 	{
-		why = "nvngx_dlss.dll isn't in the folder XeMFG-SR";
+		why = "nvngx_dlss.dll isn't in the folder XeMFG-SR. Get-files.bat gets it";
 		return nullptr;
 	}
+	// The package has Odd DLSS in a folder of its own, for the presets that are its own (HostSettings.h). It reads the networks from NVIDIA's dll above, and the
+	// other presets go to the driver as if it weren't there
+	if (NgxCalls odd; (preset == 1u || preset == 14u || preset == 15u) && Load(folder + L"odd-dlss\\nvngx.dll", odd))
+		calls = odd;
 	if (games)
 		calls.shutdown = nullptr;
 	return MakeDlss(device, first, calls, folder, preset, why);

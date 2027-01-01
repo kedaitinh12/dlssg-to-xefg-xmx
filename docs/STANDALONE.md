@@ -252,8 +252,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     shader and its number, which `XeMFG-Standalone.log` has in its lines `game effect trace` and `game compute trace`; the slot of the picture and the
     number of the target with the result; the constant buffer with the camera's offset (-1: not among the pass's) and the offset's first float in it;
     its unit (`pixels`, `half_pixels`, `uv` or `clip`); and 1 or -1 for each axis, so that it is how the picture moves, right and down.
-  - The package ([PACKAGES.md](PACKAGES.md)) has the folder `XeMFG-SR` with Intel's two XeSS dlls and AMD's two dlls of SDK 2 already, and `Get-files.bat` gets
-    NVIDIA's `nvngx_dlss.dll` into it. The Full edition also has OpenSR, FSR 4 for older Radeons and UnityUpscalerBridge.
+  - The package ([PACKAGES.md](PACKAGES.md)) has the folder `XeMFG-SR` with Intel's two XeSS dlls AMD's two dlls of SDK 2, FSR 4 for
+    older Radeons and OpenSR already, and UnityUpscalerBridge in a folder beside it. `Get-files.bat` gets NVIDIA's `nvngx_dlss.dll` into it.
   - XeSS: `libxess.dll` from Intel's XeSS SDK in a folder `XeMFG-SR` beside the standalone. On an Arc graphics card, `libxess_dx11.dll` from the same
     SDK beside it lets a Direct3D 11 game with UnityUpscalerBridge have XeSS without the way through Direct3D 12 and back. That one doesn't go with
     `SrSharpness`, and hasn't been tried on a card yet.
@@ -262,7 +262,7 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   - FSR 4 on an RX 6000 or RX 7000:
     [fsr4-shader-performance-overrides](https://github.com/zgauthier2000/fsr4-shader-performance-overrides) (GPL-2.0) has AMD's upscaler of FSR 4.1.2 with
     rewritten shaders. Put the folders `exact` and `lossy` of its archive for your graphics card into `XeMFG-SR`, and pick **FSR's shaders**
-    (`FsrShaders=1` or `2`). The Full edition has the archives for all four kinds of cards in `XeMFG-SR\fsr4`, and the mod takes the one for yours; what is in
+    (`FsrShaders=1` or `2`). The package has the archives for all four kinds of cards in `XeMFG-SR\fsr4`, and the mod takes the one for yours; what is in
     `XeMFG-SR\exact` and `lossy` goes first. AMD's own two dlls aren't needed for that. The menu's line then says `FSR 4.1.2-exact` or the like.
     - Exact makes AMD's own picture, in less time: by its author 3.14 ms in place of 4.83 ms (RX 7800 XT, 3840x2160).
     - Lossy runs FSR 4's network in every other frame only. It is quicker again and a little softer, and what gets brighter follows a few frames late.
@@ -276,8 +276,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   - DLSS on an RTX graphics card: `nvngx_dlss.dll` in the same folder, from NVIDIA's DLSS SDK or from a game. NVIDIA's driver has the rest.
     `DlssPreset` (in the menu: **DLSS preset**) picks the network.
   - Quicker DLSS on an RTX 50, and as a trial on an RTX 40: [Odd DLSS](https://github.com/Oddalliance204/Odd-DLSS) (MIT) runs NVIDIA's networks K and M with
-    kernels of its own. Put its `nvngx.dll` into `XeMFG-SR`, beside an `nvngx_dlss.dll` 310.5 or newer, from which it reads the networks, and pick
-    `DlssPreset` 1 (K), 14 (M) or 15 (M, quicker and a little less exact). By its author they are 1.4 to 1.5, 1.2 and 1.35 times as fast as NVIDIA's own
+    kernels of its own. The package has its 1.2 in `XeMFG-SR\odd-dlss`. It reads the networks from an `nvngx_dlss.dll` 310.5 or newer in
+    `XeMFG-SR`, and runs when you pick `DlssPreset` 1 (K), 14 (M) or 15 (M, quicker and a little less exact). By its author they are 1.4 to 1.5, 1.2 and 1.35 times as fast as NVIDIA's own
     (RTX 5060 for laptops, 1920x1200). The other presets stay NVIDIA's, and so does everything on an RTX 20 or 30.
     Only for single-player games: anti-cheat software can take it for tampering. Untried here, by its source only.
   - DLSS on an RTX 20 or 30 with kernels of its own: a package that is made for OptiScaler's folder `custom`, as the super resolution of

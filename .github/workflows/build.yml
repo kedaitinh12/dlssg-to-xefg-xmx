@@ -1089,7 +1089,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The three editions that people download: for OptiScaler, standalone, and full with both and the files of others that some features need. docs/PACKAGES.md says
+  # The two editions that people download, for OptiScaler and standalone, each with the files of others that its features need. docs/PACKAGES.md says
   # which files, whose and under what license. They come from their makers' own pages and are checked by their hash. libxess_fg.dll and NVIDIA's dlls may not be in
   # them, Get-files.bat gets those. The package above, without the files of others, is the one that the tests go by
   others:
@@ -1118,7 +1118,7 @@ jobs:
           retention-days: 1
 
   packages:
-    name: Packages for OptiScaler, standalone and full
+    name: Packages for OptiScaler and standalone
     needs: [windows, others]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1153,13 +1153,6 @@ jobs:
         with:
           name: XeMFG-Standalone-${{ github.run_number }}
           path: packages/Standalone
-          if-no-files-found: error
-          retention-days: 30
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: XeMFG-Full-${{ github.run_number }}
-          path: packages/Full
           if-no-files-found: error
           retention-days: 30
 
@@ -2053,7 +2046,7 @@ jobs:
       # (src/Timing/MfgOutputsPolicy.h). The old way, where XeFG gets the game's picture for the first frame, is an option. All three are the same
       # picture bit for bit, and the mod's log has to say which one it was. After it six cuts: every picture is the game's newest frame then
       - name: Where the generated frames are written
-        if: ${{ !cancelled() && matrix.part == 1 }}
+        if: ${{ !cancelled() && matrix.part == 5 }}
         shell: pwsh
         run: |
           $failed = @()
@@ -2442,7 +2435,7 @@ jobs:
 
       # Part 4 is at its time limit as it is
       - name: Frames of XeFG's own swap chain, one more
-        if: ${{ !cancelled() && matrix.part == 1 }}
+        if: ${{ !cancelled() && matrix.part == 5 }}
         shell: pwsh
         run: |
           $ProgressPreference = "SilentlyContinue"
