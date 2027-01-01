@@ -372,6 +372,7 @@ int main(int argc, char** argv)
 
 		generate(f, t, restart, false);
 		gpu.Wait();
+		if (!drawn.empty() && ring <= 3u && gpu.Read(f.picture) != Picture(seen, t, eight, true)) { std::printf("FAIL: what the game drew isn't its picture\n"); std::exit(3); }
 	};
 
 	// Until the menu says what it should, and it has seen something of the game
