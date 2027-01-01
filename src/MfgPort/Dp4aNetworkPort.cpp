@@ -505,6 +505,9 @@ std::atomic<int32_t> gDeepReuse{ 1 };
 std::atomic<uint64_t> gDeepTaken{ 0u }, gDeepMade{ 0u };
 std::mutex gDeepLock;
 xefg_deep_reuse::Places gDeepPlaces;
+std::atomic<int32_t> gCoarseReuse{ 1 };
+std::atomic<uint64_t> gCoarseTaken{ 0u }, gCoarseMade{ 0u };
+xefg_deep_reuse::Coarse gCoarseKept; // with gDeepLock, too
 std::atomic<bool> gModel16Suspended{ false };
 std::atomic<bool> gTimed{ true };             // SetTimed
 std::array<std::atomic<bool>, kParts> gPartLost{ false, false, false }; // the way without the port runs, which is quicker
@@ -2217,12 +2220,14 @@ bool FasterSettled(const Recording& r, uint32_t part) noexcept
 	return !r.rivals || (!speed.waits && speed.contest.Rival() == kUsual);
 }
 
-// M1 compares by itself and needs the same in every frame. A U-Net at a part of its size or without its inner layers only the port has
+// M1 compares by itself and needs the same in every frame. A U-Net at a part of its size, or a net without some of its layers, only the port has
 bool IsTimedWithout(const Recording& r, uint32_t part) noexcept
 {
 	if (!r.cfg.timed || !gPort.settled[part])
 		return false;
 	if (part == xefg_dp4a_perf::kDotPortPartUNet && (gUNetScale.load(std::memory_order_acquire) != 0 || gUNetSideHalf.load(std::memory_order_acquire) || gDeepReuse.load(std::memory_order_acquire) > 1))
+		return false;
+	if (part == xefg_dp4a_perf::kDotPortPartCoarse && gCoarseReuse.load(std::memory_order_acquire) > 1)
 		return false;
 	return !xefg_measure::IsMeasuringOnRoute(r.cfg.vulkan ? xefg_measure::Route::Vulkan : xefg_measure::Route::DlssgD3D12) &&
 		(r.cfg.vulkan || !xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::Host));
@@ -2400,6 +2405,20 @@ bool RepackCoarse(const Recording& r, const std::vector<Capture>& c, bool k32)
 	return true;
 }
 
+// Asked once for the coarse net that is about to be recorded, before the U-Net of its frame begins: whether what it found for an earlier picture will do
+bool TakeCoarseLayers(uint64_t size) noexcept
+{
+	const int32_t every = gUNetScaleSuspended.load(std::memory_order_acquire) ? 1 : gCoarseReuse.load(std::memory_order_acquire);
+	if (every < 2)
+		return false;
+	xefg_deep_reuse::Frame f = tPairFrames.first;
+	f.place += tPairFrames.unets;
+	std::scoped_lock guard(gDeepLock);
+	const bool taken = gCoarseKept.Take(every, f, size);
+	(taken ? gCoarseTaken : gCoarseMade).fetch_add(1u, std::memory_order_relaxed);
+	return taken;
+}
+
 Result RecordCoarse(Recording& r)
 {
 	ComPtr<ID3D12Device> device;
@@ -2464,6 +2483,7 @@ Result RecordCoarse(Recording& r)
 
 	auto& part = gPort.coarse;
 	auto& t = part.tensors;
+	const ComPtr<ID3D12Resource> firstBefore = t[1].buffer, lastBefore = t[head - 1u].buffer;
 	if (!EnsureTensor(t[0], w0, h0, 128))
 		return Result::Failed;
 	for (uint32_t i = 1; i < head; ++i)
@@ -2471,6 +2491,11 @@ Result RecordCoarse(Recording& r)
 		if (!EnsureTensor(t[i], w1, h1, 224))
 			return Result::Failed;
 	}
+	// All but the last layer from an earlier picture, whose output is still in the two tensors that it reads. Not while kernels are compared or timed: those need
+	// the same work every time
+	const bool taken = Repacked(part, k32) && !r.trial && !r.timed &&
+		TakeCoarseLayers(uint64_t{ w1 } << 40u | uint64_t{ h1 } << 16u | static_cast<uint64_t>(r.cfg.backend) << 8u | static_cast<uint32_t>(r.cfg.model)) &&
+		firstBefore == t[1].buffer && lastBefore == t[head - 1u].buffer; // new ones have nothing in them
 
 	if (!Repacked(part, k32) && !RepackCoarse(r, c, k32))
 	{
@@ -2500,18 +2525,21 @@ Result RecordCoarse(Recording& r)
 
 	UavBarrier(r);
 
-	Use(r, K(PortCoarseIn));
-	const uint32_t c0[12] = { w0, h0, t[0].padded, k0[9], k0[10], k0[2], k0[3], k0[6], k0[7], k0[11],
-		c[0].shader->clamp, 0 };
-	r.orig.setConstants(r.list, 0, 12, c0, 0);
-	r.orig.setRootTable(r.list, 1, features);
-	r.orig.setRootSrv(r.list, 2, part.weights[0]->GetGPUVirtualAddress());
-	r.orig.setRootSrv(r.list, 3, part.params[0]->GetGPUVirtualAddress());
-	r.orig.setRootUav(r.list, 4, t[0].buffer->GetGPUVirtualAddress());
-	r.orig.dispatch(r.list, (w0 * h0 + 63u) / 64u, 128u / 16u, 1);
-	UavBarrier(r);
+	if (!taken)
+	{
+		Use(r, K(PortCoarseIn));
+		const uint32_t c0[12] = { w0, h0, t[0].padded, k0[9], k0[10], k0[2], k0[3], k0[6], k0[7], k0[11],
+			c[0].shader->clamp, 0 };
+		r.orig.setConstants(r.list, 0, 12, c0, 0);
+		r.orig.setRootTable(r.list, 1, features);
+		r.orig.setRootSrv(r.list, 2, part.weights[0]->GetGPUVirtualAddress());
+		r.orig.setRootSrv(r.list, 3, part.params[0]->GetGPUVirtualAddress());
+		r.orig.setRootUav(r.list, 4, t[0].buffer->GetGPUVirtualAddress());
+		r.orig.dispatch(r.list, (w0 * h0 + 63u) / 64u, 128u / 16u, 1);
+		UavBarrier(r);
+	}
 
-	for (uint32_t i = 1; i < head; ++i)
+	for (uint32_t i = 1; i < head && !taken; ++i)
 	{
 		const ConvKind kind = (i == 1u) ? ConvKind::Stride2In112 : ConvKind::In224;
 		const Blob& b = (i == 1u) ? convDown : conv;
@@ -3061,7 +3089,7 @@ Result RecordUNet(Recording& r)
 
 	// The inner layers from an earlier frame, but not while kernels are compared or timed: those need the same work every time
 	xefg_deep_reuse::Layers deep;
-	if (!r.cfg.vulkan && !r.trial && !r.timed)
+	if (!r.trial && !r.timed)
 		deep = TakeDeepLayers(W, H);
 	Tensor& inner = deep.place != 0u ? gPort.deep[deep.place - 1u] : t[xefg_deep_reuse::kLast];
 	const auto tensorOf = [&](uint32_t i) noexcept -> Tensor& { return i == xefg_deep_reuse::kLast ? inner : t[i]; };
@@ -3693,6 +3721,13 @@ void BeginPairFrames(const xefg_deep_reuse::Frame& first) noexcept
 	tPairFrames.first.picture = first.place == 1u ? pictures.fetch_add(1u, std::memory_order_relaxed) + 1u : pictures.load(std::memory_order_relaxed);
 }
 
+void DescribePair(uint64_t of, float turn, bool cut) noexcept
+{
+	tPairFrames.first.of = of;
+	tPairFrames.first.turn = turn;
+	tPairFrames.first.cut = cut;
+}
+
 void NextUNet() noexcept
 {
 	++tPairFrames.unets;
@@ -3732,6 +3767,20 @@ xefg_deep_reuse::Layers TakeDeepLayers(uint32_t width, uint32_t height) noexcept
 DeepReuseCounts GetDeepReuse() noexcept
 {
 	return { gDeepTaken.load(std::memory_order_relaxed), gDeepMade.load(std::memory_order_relaxed) };
+}
+
+void SetCoarseReuse(int32_t every) noexcept
+{
+	every = std::clamp(every, 1, xefg_deep_reuse::kMostOfCoarse);
+	if (gCoarseReuse.exchange(every, std::memory_order_acq_rel) == every)
+		return;
+	gCoarseTaken.store(0u, std::memory_order_relaxed);
+	gCoarseMade.store(0u, std::memory_order_relaxed);
+}
+
+DeepReuseCounts GetCoarseReuse() noexcept
+{
+	return { gCoarseTaken.load(std::memory_order_relaxed), gCoarseMade.load(std::memory_order_relaxed) };
 }
 
 void ReportUNetSizes(uint32_t fullWidth, uint32_t fullHeight, uint32_t width, uint32_t height) noexcept

@@ -2040,6 +2040,7 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 	xefg_dp4a_port::SetUNetScale(Plugin::options.unetScale.load(std::memory_order_relaxed));
 	xefg_dp4a_port::SetUNetSideHalf(Plugin::options.unetSideHalf.load(std::memory_order_relaxed));
 	xefg_dp4a_port::SetDeepReuse(Plugin::options.deepReuse.load(std::memory_order_relaxed) + 1);
+	xefg_dp4a_port::SetCoarseReuse(Plugin::options.coarseReuse.load(std::memory_order_relaxed) + 1);
 	xefg_wmma::SetAcoUNet(Plugin::options.acoUNet.load(std::memory_order_relaxed));
 	xefg_wmma::SetAcoCompose(Plugin::options.acoCompose.load(std::memory_order_relaxed));
 	xefg_dp4a_port::ConfigureFastNetworks(Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed),

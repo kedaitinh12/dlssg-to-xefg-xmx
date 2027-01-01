@@ -2177,6 +2177,44 @@ jobs:
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # tools/measure: the same program on a tester's own graphics card, with its time. Here it only has to get through, on WARP. Intel's dll isn't in it
+      # The motion networks' coarse one from an earlier picture (CoarseReuse), alone and next to the U-Net's inner layers
+      - name: Generated frames, the coarse motion network now and then
+        if: ${{ !cancelled() && matrix.part == 2 }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $env:XEFG_NETWORK_PORT_BACKEND = "dot"
+          $env:XEFG_FAST_NETWORKS_TEST = "1"
+          $performance = "-set", "HudTierMode=5", "-set", "NetworkPath=5", "-set", "FastNetworksD3D12=0"
+          $says = "The coarse motion network (DX12): For every"
+          Run "DP4A Performance, 2x" ($performance + "-parts")
+          Run "The coarse network for every 2nd picture" ($performance + ("-set", "CoarseReuse=1", "-status", "$says 2nd | on: left out in ", "-parts"))
+          Run "For every 6th" ($performance + ("-set", "CoarseReuse=5", "-status", "$says 6th | on: left out in ", "-parts"))
+          Run "For every 2nd, next to the U-Net's inner layers" ($performance + ("-set", "CoarseReuse=1", "-set", "DeepReuse=1", "-status", "$says 2nd | on: left out in ", "-status", "The U-Net's inner layers (DX12): For every 2nd | on: left out in ", "-parts"))
+          $turning = "-turn", "0,-3", "-before", "30", "-hudless", "-set", "NetworkPath=5", "-set", "FastNetworksD3D12=0"
+          Run "The camera turns" ($turning + "-parts")
+          Run "The camera turns, for every 6th" ($turning + ("-set", "CoarseReuse=5", "-status", "$says 6th | on: left out in ", "-parts"))
+          Run "In the XMX model" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-set", "FastNetworksD3D12=0", "-set", "CoarseReuse=1", "-status", "$says 2nd | on: left out in ", "-parts")
+          # Motion of its own for each frame: it's never left out, and nothing changes
+          $own = $performance + ("-frames", "3", "-set", "ShareFlows=0")
+          Run "4x, each frame with motion of its own" ($own + ("-save", "e2e\own.bin"))
+          Run "The same with the setting" ($own + ("-set", "CoarseReuse=5", "-status", "$says 6th | on: left out in 0 of ", "-against", "e2e\own.bin", "-atmost", "0", "0"))
+          Remove-Item env:XEFG_NETWORK_PORT_BACKEND, env:XEFG_FAST_NETWORKS_TEST
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
       - name: The kit that measures a real card
         if: ${{ !cancelled() && matrix.part == 4 }}
         shell: pwsh
@@ -2599,6 +2637,36 @@ jobs:
           $files = @(Get-ChildItem "$env:LOCALAPPDATA\dlssg-to-xefg\vk_base_cache_v1_*.bin" -ErrorAction SilentlyContinue)
           $files | ForEach-Object { Write-Host "$($_.Name): $($_.Length) bytes, $($_.LastWriteTime)" }
           if (-not $files -or $files[0].Length -lt 32) { throw "No file was kept" }
+
+      # The networks that go by what they found for an earlier picture, as on WARP
+      - name: Generated frames, networks now and then
+        if: ${{ !cancelled() && matrix.part == 7 }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 120
+          }
+          $env:XEFG_FAST_NETWORKS_TEST = "1"
+          $performance = "-set", "HudTierMode=5", "-set", "NetworkPath=5", "-set", "FastNetworks=0", "-size", "320x180", "-parts"
+          $coarse = "-set", "CoarseReuse=1", "-status", "The coarse motion network (Vulkan): For every 2nd | on: left out in "
+          $inner = "-set", "DeepReuse=1", "-status", "The U-Net's inner layers (Vulkan): For every 2nd | on: left out in "
+          Run "DP4A Performance, 2x" $performance
+          Run "The coarse motion network for every 2nd picture" ($performance + $coarse)
+          Run "The U-Net's inner layers for every 2nd picture" ($performance + $inner)
+          Run "Both at 4x" ($performance + $coarse + $inner + ("-frames", "3"))
+          Remove-Item env:XEFG_FAST_NETWORKS_TEST
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # DP4A Performance with the U-Net at a part of its size, as on WARP. Every kind of kernels makes the same frames at the smaller size, too, and the frame
       # in the middle stays what it is while only the side frames have the smaller one. lavapipe takes the kernels with XEFG_FAST_NETWORKS_TEST alone.

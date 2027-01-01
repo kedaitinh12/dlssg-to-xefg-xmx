@@ -118,6 +118,7 @@ inline constexpr Setting kSettings[] = {
 	{ "UNetScale", nullptr, 0, 0, 1, 0, Counts::AtOnce, kUnmeasuredGain },
 	{ "UNetSideHalf", nullptr, 0, 0, 0, 0, Counts::AtOnce, kUnmeasuredGain },
 	{ "DeepReuse", nullptr, 0, 0, 0, 0, Counts::AtOnce, kUnmeasuredGain },
+	{ "CoarseReuse", nullptr, 0, 0, 0, 0, Counts::AtOnce, kUnmeasuredGain },
 	// The smaller U-Net of model 16 needs this one or Model16UNet
 	{ "CudaChain", "XEFG_CUDA_CHAIN", 0, 0, 1, 0, Counts::AtOnce, kUnmeasuredGain },
 	{ "AcoUNet", "XEFG_ACO_UNET", 0, 0, 0, 0, Counts::AtOnce, kTimedInGame },

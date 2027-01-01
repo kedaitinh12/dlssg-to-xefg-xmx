@@ -998,7 +998,7 @@ namespace
 	// Every setting of the mod's, by its key in the ini
 	static const char* const kAllKeys[] = {
 		"AcoUNet", "AcoCompose", // on a line of its own: the others are changed often
-		"NetworkPath", "UNetScale", "UNetSideHalf", "DeepReuse", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
+		"NetworkPath", "UNetScale", "UNetSideHalf", "DeepReuse", "CoarseReuse", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
 		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "CleanTrails", "PacingSpinlockSleep",
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
@@ -1071,10 +1071,12 @@ namespace
 		Plugin::options.unetScale = 0;
 		Plugin::options.unetSideHalf = false;
 		Plugin::options.deepReuse = 0;
+		Plugin::options.coarseReuse = 0;
 		Plugin::options.model16UNet = true;
 		xefg_dp4a_port::SetUNetScale(0);
 		xefg_dp4a_port::SetUNetSideHalf(false);
 		xefg_dp4a_port::SetDeepReuse(1);
+		xefg_dp4a_port::SetCoarseReuse(1);
 		Plugin::options.fastNetworksD3d12 = true;
 		xefg_dp4a_port::ConfigureFastNetworks(true, {});
 		Plugin::options.cudaChain = false;
@@ -1162,6 +1164,7 @@ namespace
 		f("UNetScale", o.unetScale);
 		f("UNetSideHalf", o.unetSideHalf);
 		f("DeepReuse", o.deepReuse);
+		f("CoarseReuse", o.coarseReuse);
 		f("Model16UNet", o.model16UNet);
 		f("CudaChain", o.cudaChain);
 		f("AcoUNet", o.acoUNet);
@@ -1327,6 +1330,7 @@ namespace
 		xefg_dp4a_port::SetUNetScale(Plugin::options.unetScale.load(std::memory_order_relaxed));
 		xefg_dp4a_port::SetUNetSideHalf(Plugin::options.unetSideHalf.load(std::memory_order_relaxed));
 		xefg_dp4a_port::SetDeepReuse(Plugin::options.deepReuse.load(std::memory_order_relaxed) + 1);
+		xefg_dp4a_port::SetCoarseReuse(Plugin::options.coarseReuse.load(std::memory_order_relaxed) + 1);
 		xefg_wmma::SetAcoUNet(Plugin::options.acoUNet.load(std::memory_order_relaxed));
 		xefg_wmma::SetAcoCompose(Plugin::options.acoCompose.load(std::memory_order_relaxed));
 		xefg_dp4a_port::ConfigureFastNetworks(Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed), {});
@@ -2212,28 +2216,45 @@ namespace
 						   "Less work than \"Whole\", and a better picture than 1/2 for all of them. Only for games that give a picture without their interface, too:\n"
 						   "in others its lines and letters are sharp in one frame and not in the next. Applies at once.");
 			}
-			if (isD3D12)
 			{
-				static const char* const ReuseNames[] = { "For every picture", "For every 2nd", "For every 3rd", "For every 4th" };
-				int32_t reuse = std::clamp(Plugin::options.deepReuse.load(std::memory_order_relaxed), 0, 3);
-				if (api->Combo("The U-Net's inner layers (DX12)", &reuse, ReuseNames, 4, nullptr))
+				static const char* const ReuseNames[] = { "For every picture", "For every 2nd", "For every 3rd", "For every 4th", "For every 5th", "For every 6th" };
+				static_assert(std::size(ReuseNames) >= xefg_deep_reuse::kMostOf && std::size(ReuseNames) >= xefg_deep_reuse::kMostOfCoarse);
+				const auto reuseText = [&](int32_t reuse, const xefg_dp4a_port::DeepReuseCounts& counts) {
+					if (reuse == 0)
+						return;
+					api->SameLine();
+					api->Text(counts.taken + counts.made == 0u ? "off: as the size of the U-Net above, it can't run on this path" : std::format("on: left out in {} of {} frames", counts.taken, counts.taken + counts.made).c_str());
+				};
+				int32_t reuse = std::clamp(Plugin::options.deepReuse.load(std::memory_order_relaxed), 0, xefg_deep_reuse::kMostOf - 1);
+				if (api->Combo(isD3D12 ? "The U-Net's inner layers (DX12)" : "The U-Net's inner layers (Vulkan)", &reuse, ReuseNames, xefg_deep_reuse::kMostOf, nullptr))
 				{
-					reuse = std::clamp(reuse, 0, 3);
+					reuse = std::clamp(reuse, 0, xefg_deep_reuse::kMostOf - 1);
 					Plugin::options.deepReuse = reuse;
 					xefg_dp4a_port::SetDeepReuse(reuse + 1);
 					api->SetInt(self, "DeepReuse", reuse);
 					NotifySettingChanged(NoticeKind::LiveSaved, "The U-Net's inner layers");
 				}
-				if (const auto deep = xefg_dp4a_port::GetDeepReuse(); reuse != 0)
-				{
-					api->SameLine();
-					api->Text(deep.taken + deep.made == 0u ? "off: as the size of the U-Net above, it can't run on this path" : std::format("on: left out in {} of {} frames", deep.taken, deep.taken + deep.made).c_str());
-				}
+				reuseText(reuse, xefg_dp4a_port::GetDeepReuse());
 				HelpFor("DeepReuse", "On the same paths as the two settings above. Five of the U-Net's twelve layers see the picture at a quarter of its width and less, and what they\n"
 						   "find there hardly changes from one of the game's pictures to the next. \"For every 2nd\" lets them run for every other picture: the frames of the one between\n"
 						   "go by what the frame of the same place found before. That is 15 % less arithmetic for the U-Net, 23 % with \"For every 4th\".\n"
 						   "They always run when the scene changes and when the camera begins or ends a turn. The frames differ a little from the usual ones, and\n"
 						   "in made-up scenes they were about as good. Nobody has tried it in a game yet. Applies at once.");
+				int32_t coarse = std::clamp(Plugin::options.coarseReuse.load(std::memory_order_relaxed), 0, xefg_deep_reuse::kMostOfCoarse - 1);
+				if (api->Combo(isD3D12 ? "The coarse motion network (DX12)" : "The coarse motion network (Vulkan)", &coarse, ReuseNames, xefg_deep_reuse::kMostOfCoarse, nullptr))
+				{
+					coarse = std::clamp(coarse, 0, xefg_deep_reuse::kMostOfCoarse - 1);
+					Plugin::options.coarseReuse = coarse;
+					xefg_dp4a_port::SetCoarseReuse(coarse + 1);
+					api->SetInt(self, "CoarseReuse", coarse);
+					NotifySettingChanged(NoticeKind::LiveSaved, "The coarse motion network");
+				}
+				reuseText(coarse, xefg_dp4a_port::GetCoarseReuse());
+				HelpFor("CoarseReuse", "Where the port runs XeFG's motion networks by dot products (DP4A Performance, and model 16 where they're the faster ones). The first of the two\n"
+						   "looks for motion at a 64th of the picture's width, and the second one corrects what it finds. \"For every 2nd\" lets the first one run for every other\n"
+						   "picture, and the one between goes by the motion before. Made for 2x and 3x: with more frames the two networks are a smaller part of the work.\n"
+						   "It always runs when the scene changes, when the camera begins or ends a turn, and where each frame has motion of its own (Share flows off).\n"
+						   "On another mod's RX 6600 \"For every 6th\" took half a millisecond off. Nobody has tried it here in a game yet. Applies at once.");
 			}
 
 			// 4. Warp colors in composition (Vulkan)
@@ -4815,6 +4836,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	xefg_dp4a_port::SetUNetSideHalf(Plugin::options.unetSideHalf);
 	Plugin::options.deepReuse = std::clamp(getIntSetting("DeepReuse", 0), 0, xefg_deep_reuse::kMostOf - 1);
 	xefg_dp4a_port::SetDeepReuse(Plugin::options.deepReuse + 1);
+	Plugin::options.coarseReuse = std::clamp(getIntSetting("CoarseReuse", 0), 0, xefg_deep_reuse::kMostOfCoarse - 1);
+	xefg_dp4a_port::SetCoarseReuse(Plugin::options.coarseReuse + 1);
 	Plugin::options.fastNetworksD3d12 = getBoolSetting("FastNetworksD3D12", Plugin::options.fastNetworksD3d12);
 	Plugin::options.cudaChain = getBoolSetting("CudaChain", Plugin::options.cudaChain);
 	Plugin::options.acoUNet = getBoolSetting("AcoUNet", Plugin::options.acoUNet);

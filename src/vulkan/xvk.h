@@ -274,6 +274,8 @@ bool HasDotPayload(ID3D12Device* device) noexcept;
 bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t model) noexcept;
 // Which of a pair's generated frames is recorded first, from 1 on, and how many there are: the side frames' U-Net may be a smaller one. Before BeginDotPort
 void SetPairFrames(uint32_t first, uint32_t count) noexcept;
+// Right after it: XeFG's context, the view of both of the game's pictures, and whether there's a cut between them (xefg_dp4a_port::DescribePair)
+void DescribePair(const void* context, const float before[16], const float now[16], bool cut) noexcept;
 void EndDotPort(ID3D12GraphicsCommandList* list) noexcept;
 uint32_t DotPortedParts() noexcept;
 bool IsXvkDevice(ID3D12Device* device) noexcept;

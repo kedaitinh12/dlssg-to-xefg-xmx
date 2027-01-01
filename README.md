@@ -502,7 +502,12 @@ games: without a picture of the scene alone the interface's lines are sharp in o
 its width and less. What they find there hardly changes from one of the game's pictures to the next, so with *For every 2nd* (`1`) they run for every other one, and
 in between a generated frame goes by what the frame of the same place found one picture before. They always run when the scene changes, after a pause, and when the camera begins or
 ends a turn. In the end-to-end test the frames are about as near to the real ones as without it: 4.28 of 1023 levels off instead of 4.29 at 2x, 4.57 instead of 4.50 at 4x, and 4.70
-with *For every 4th*. How much time it saves on a graphics card hasn't been measured.
+with *For every 4th*. How much time it saves on a graphics card hasn't been measured. On Vulkan as well.
+
+**The coarse motion network** (`CoarseReuse=1` to `5`, off, DX12 and Vulkan, where the port runs XeFG's motion networks by dot products): the first of the two motion networks looks
+for motion at a 64th of the picture's width, and the second one corrects what it finds. With *For every 2nd* (`1`) up to *For every 6th* (`5`) all of it but its last layer runs
+once in so many of the game's pictures. It always runs when the scene changes, after a pause, when the camera begins or ends a turn, and where each generated frame has motion of its
+own (`ShareFlows=0`). Meant for 2x and 3x. How much time it saves on a graphics card hasn't been measured.
 
 **Network by ACO's kernels (DX12, RX 7000/9000, Experimental)** (`AcoUNet=1`, or the environment variable `XEFG_ACO_UNET`, `1` or `0`) runs that network with the XMX
 model on machine code that ACO, the compiler of Linux' driver for AMD, has made of Overclockers' kernels for these cards. **It is off, and nobody has run it on a real

@@ -2953,6 +2953,7 @@ namespace
 			composed = xvk::OpticalComposeCommitCount(d.d3d.Get());
 		}
 		xvk::SetPairFrames(range.first + 1u, f.exec.numInterpolatedFrames);
+		xvk::DescribePair(f.context, f.exec.prev.viewMatrix, f.exec.next.viewMatrix, f.exec.next.resetHistory != 0u);
 		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize, f.model);
 		CurvedFrames::Begin(f.exec.prev.viewMatrix, f.exec.next.viewMatrix, f.exec.next.projectionMatrix, f.exec.next.resetHistory != 0u);
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });

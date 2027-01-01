@@ -140,6 +140,8 @@ void SetUNetSideHalf(bool on) noexcept;
 // first.place, first.count: these. The rest is for DeepReusePolicy.h
 void BeginPairFrames(const xefg_deep_reuse::Frame& first) noexcept;
 void NextUNet() noexcept;
+// Right after BeginPairFrames where that one was only told the place: the rest of Frame, by which DeepReusePolicy.h decides
+void DescribePair(uint64_t of, float turn, bool cut) noexcept;
 bool IsSideUNet() noexcept;
 // The U-Net's inner layers once in so many of the game's pictures, 1: always. The same routes as SetUNetScale, and as that it works while the game runs
 void SetDeepReuse(int32_t every) noexcept;
@@ -150,6 +152,9 @@ struct DeepReuseCounts
 	uint64_t taken, made;
 };
 DeepReuseCounts GetDeepReuse() noexcept; // U-Nets that went without them since the setting is what it is, and those that made them for the next ones
+// The coarse flow net but for its last layer once in so many of the game's pictures, 1: always. Where each frame of a pair has flows of its own it always runs
+void SetCoarseReuse(int32_t every) noexcept;
+DeepReuseCounts GetCoarseReuse() noexcept; // as GetDeepReuse
 int32_t GetUNetModel() noexcept; // whose U-Net it has run last, 0: none yet
 // M1: as if the setting was off for the moment
 void SetUNetScaleMeasureSuspended(bool suspended) noexcept;

@@ -185,6 +185,70 @@ static void TestKeptEntries()
 	}
 }
 
+static void TestCoarseReuse()
+{
+	// The coarse flow net of an earlier picture. '1': its last layer goes by what the others found before
+	using namespace xefg_deep_reuse;
+	uint64_t picture = 0u;
+	const auto run = [&](Coarse& coarse, int32_t every, uint32_t pictures, auto&& change, uint32_t count = 1u) {
+		std::string said;
+		for (uint32_t p = 0u; p < pictures; ++p)
+		{
+			++picture;
+			Frame f{ 1u, count, 7u, picture };
+			uint64_t size = 60u;
+			change(p, f, size);
+			said += coarse.Take(every, f, size) ? '1' : '0';
+		}
+		return said;
+	};
+	const auto none = [](uint32_t, Frame&, uint64_t&) {};
+	{
+		Coarse a, b, c, off;
+		CHECK(run(a, 2, 7u, none) == "0010101");
+		CHECK(run(b, 3, 8u, none) == "01011011");
+		CHECK(run(c, 6, 13u, none) == "0111101111101");
+		CHECK(run(off, 1, 3u, none) == "000");
+	}
+	{
+		// Together with the first place of the U-Net's inner layers: after the first picture one of the two at a time, so none is as long as without
+		Coarse coarse;
+		Places places;
+		for (uint32_t p = 0u; p < 20u; ++p)
+		{
+			const Frame f{ 1u, 1u, 7u, ++picture };
+			const bool one = coarse.Take(2, f, 60u), other = places.Take(2, f, 960u);
+			CHECK(p == 0u ? !one && !other : one != other);
+		}
+	}
+	{
+		Coarse coarse;
+		run(coarse, 6, 7u, none);
+		// A cut: then and for the picture after it. And a turn that begins
+		CHECK(run(coarse, 6, 4u, [](uint32_t p, Frame& f, uint64_t&) { f.cut = p == 1u; }) == "1001");
+		CHECK(run(coarse, 6, 4u, [](uint32_t p, Frame& f, uint64_t&) { f.turn = p >= 1u ? 0.05f : 0.0f; }) == "1011");
+		// Another size, another context, another multiplier, and a picture for which nobody asked
+		run(coarse, 6, 2u, none);
+		CHECK(run(coarse, 6, 2u, [](uint32_t, Frame&, uint64_t& size) { size = 30u; }) == "01");
+		CHECK(run(coarse, 6, 2u, [](uint32_t, Frame& f, uint64_t&) { f.of = 8u; }) == "01");
+		CHECK(run(coarse, 6, 2u, none, 3u) == "01");
+		++picture;
+		CHECK(run(coarse, 6, 2u, none, 3u) == "01");
+	}
+	{
+		// Each of three frames of a pair with flows of its own: they write over each other, so all of them run
+		Coarse coarse;
+		bool any = false;
+		for (uint32_t p = 0u; p < 10u; ++p)
+		{
+			++picture;
+			for (uint32_t place = 1u; place <= 3u; ++place)
+				any = any || coarse.Take(6, Frame{ place, 3u, 7u, picture }, 60u);
+		}
+		CHECK(!any);
+	}
+}
+
 static void TestRootPart()
 {
 	const auto container = [](const std::vector<std::pair<const char*, std::vector<uint8_t>>>& parts) {
@@ -372,6 +436,7 @@ int main()
 	TestLongFrames();
 	TestShortFreeze();
 	TestKeptEntries();
+	TestCoarseReuse();
 	TestRootPart();
 	TestWriteSoon();
 	TestLastView();
