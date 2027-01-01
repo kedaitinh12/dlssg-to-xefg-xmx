@@ -3240,6 +3240,14 @@ jobs:
             -I ../../src eval_diagnostics_test.cpp -o eval_diagnostics_test
           ./eval_diagnostics_test
 
+      # Which picture goes for the one without interface, and when it's believed: as the GPU gets to what games do, with ones that are wrong
+      - name: Find the picture without HUD test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I ../../src find_hudless_test.cpp -o find_hudless_test
+          ./find_hudless_test
+
       - name: Vulkan regression tests
         run: bash tests/vulkan_runtime/check_regressions.sh
 

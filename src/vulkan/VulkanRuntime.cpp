@@ -44,6 +44,7 @@
 #include "../XeFgEnabler.h"
 #include "../VulkanPrograms.h"
 #include "../XeFG.h"
+#include "FindHudlessVk.h"
 #include "VulkanCoopMat.h"
 #include "VulkanHost.h"
 #include "VulkanInputCopy.h"
@@ -525,6 +526,7 @@ namespace
 		// 3-Tier Adaptive HUD Protection (zero-PCL-overhead inline compute + 4-slot non-blocking readback)
 		HudTier::StateMachine hudTierState;
 		HudTier::SteadyInput hudlessSteady, uiSteady;
+		NgxResource foundHudless{}; // the picture without interface that was found in what the game draws (FindHudlessVk.h)
 		HudTier::OnlyByPicture onlyByHudless;
 		HudTier::Decision hudDecision{};
 		uint32_t cleanerUiRealPair = 0;
@@ -3961,6 +3963,18 @@ namespace
 				if (!std::exchange(loggedVkOptiHudless, true))
 					Log::Info("Vulkan UnityUpscalerBridge: using Opti.Hudless as HUD-less source (SDR)");
 			}
+		}
+		// None: it's looked for in what the game draws
+		if (rawGameHudless || !in.backbuffer)
+			find_hudless::vk::NotNeeded(rawGameHudless != nullptr);
+		else if (find_hudless::vk::Picture found; find_hudless::vk::Find(d.device, command, in.backbuffer->image, in.backbuffer->format, in.backbuffer->width, in.backbuffer->height, found))
+		{
+			f.foundHudless = *in.backbuffer;
+			f.foundHudless.image = found.image;
+			f.foundHudless.imageView = found.view;
+			f.foundHudless.range = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+			f.foundHudless.readWrite = false;
+			rawGameHudless = &f.foundHudless;
 		}
 		if (!f.hudlessSteady.Use(rawGameHudless != nullptr))
 			rawGameHudless = nullptr;

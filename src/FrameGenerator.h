@@ -26,6 +26,7 @@
 #include "SceneCut.h"
 #include "StepWatch.h"
 #include "HudlessMatch.h"
+#include "hudless/FindHudless.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
 #include "MfgPort/OpticalD3d12Policy.h"

@@ -10,6 +10,7 @@
 #include "../pacing/PacingPolicy.h"
 #include "VulkanPolicy.h"
 #include "VulkanFeatureChain.h"
+#include "FindHudlessVk.h"
 #include "RayQueryWave32.h"
 #include "RemixRadeon.h"
 #include "VulkanTensor.h"
@@ -2996,6 +2997,12 @@ namespace
 			if (hookedPresent)
 				s.presentHooked.store(true, std::memory_order_relaxed);
 
+			find_hudless::vk::Start({ device, record.physical, record.instance, record.gipa, gdpa }, [](void* code) {
+				HMODULE module = nullptr;
+				const bool loaders = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(code), &module) &&
+					module == S().loaderModule;
+				return !loaders || !IsUnsafeShortStub(code);
+			});
 			if (StartRayQueries(record, device, gdpa))
 			{
 				RayQueries& r = Rays();

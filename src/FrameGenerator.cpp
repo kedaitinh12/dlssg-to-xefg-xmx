@@ -3329,6 +3329,14 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 				Log::Info("UnityUpscalerBridge: using Opti.Hudless as HUD-less source (SDR)");
 		}
 	}
+	// Neither the game nor OptiScaler has one: it may be in what the game drew
+	if (rawHudless || vkd3dInterop)
+		find_hudless::NotNeeded(rawHudless != nullptr);
+	else
+	{
+		rawHudless = find_hudless::Find(device.Get(), backbuffer);
+		find_hudless::Judge(captureList ? captureList : cmdList, backbuffer, BackbufferState);
+	}
 	if (!hudlessSteady.Use(rawHudless != nullptr))
 		rawHudless = nullptr;
 	const bool hudlessUiEnabled = Plugin::options.hudlessUi.load(std::memory_order_relaxed);

@@ -92,6 +92,8 @@
     <ClCompile Include="src\FrameGenerator.cpp" />
     <ClCompile Include="src\HudTierPass.cpp" />
     <ClCompile Include="src\HudByAlpha.cpp" />
+    <ClCompile Include="src\hudless\FindHudless.cpp" />
+    <ClCompile Include="src\hudless\FindHudlessD3D11.cpp" />
     <ClCompile Include="src\CleanTrails.cpp" />
     <ClCompile Include="src\HudPanels.cpp" />
     <ClCompile Include="src\SceneCut.cpp" />
@@ -153,6 +155,7 @@
        MinHook for the hooks -->
   <ItemGroup Condition="'$(VulkanRuntime)' == 'true'">
     <ClCompile Include="src\vulkan\D3D12VulkanWmma.cpp" />
+    <ClCompile Include="src\vulkan\FindHudlessVk.cpp" />
     <ClCompile Include="src\vulkan\Vkd3dInterop.cpp" />
     <ClCompile Include="src\vulkan\VulkanCoopMat.cpp" />
     <ClCompile Include="src\vulkan\VulkanHost.cpp" />
@@ -194,6 +197,9 @@
     <ClInclude Include="src\ThreadStacks.h" />
     <ClInclude Include="src\WhyNotLoaded.h" />
     <ClInclude Include="src\HudByAlphaPolicy.h" />
+    <ClInclude Include="src\hudless\FindHudless.h" />
+    <ClInclude Include="src\hudless\FindHudlessPolicy.h" />
+    <ClInclude Include="src\hudless\FindHudlessShared.h" />
     <ClInclude Include="src\HudlessMatch.h" />
     <ClInclude Include="src\rr\KpuFilter.h" />
     <ClInclude Include="src\rr\OpenRr.h" />
@@ -341,6 +347,7 @@
     <ClInclude Include="src\vulkan\RayQueryWave32.h" />
     <ClInclude Include="src\vulkan\RemixRadeon.h" />
     <ClInclude Include="src\vulkan\SpirvDotFuse.h" />
+    <ClInclude Include="src\vulkan\FindHudlessVk.h" />
     <ClInclude Include="src\vulkan\Vkd3dInterop.h" />
     <ClInclude Include="src\vulkan\Vkd3dInteropPolicy.h" />
     <ClInclude Include="src\vulkan\VulkanCoopMat.h" />
