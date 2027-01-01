@@ -101,7 +101,7 @@ inline Ranges LettersOf(std::string_view font)
 	Ranges out;
 	if (cmap == 0u)
 		return out;
-	size_t small = 0u, large = 0u;
+	size_t format4 = 0u, format12 = 0u;
 	for (size_t i = 0u, n = at(cmap + 2u, 2u); i < n; ++i)
 	{
 		const size_t entry = cmap + 4u + i * 8u;
@@ -110,21 +110,21 @@ inline Ranges LettersOf(std::string_view font)
 			continue;
 		const size_t table = cmap + at(entry + 4u, 4u);
 		if (at(table, 2u) == 4u)
-			small = table;
+			format4 = table;
 		else if (at(table, 2u) == 12u)
-			large = table;
+			format12 = table;
 	}
-	if (large != 0u)
-		for (size_t i = 0u, n = (std::min)(at(large + 12u, 4u), 65536u); i < n; ++i)
+	if (format12 != 0u)
+		for (size_t i = 0u, n = (std::min)(at(format12 + 12u, 4u), 65536u); i < n; ++i)
 		{
-			const size_t group = large + 16u + i * 12u;
+			const size_t group = format12 + 16u + i * 12u;
 			if (at(group, 4u) <= at(group + 4u, 4u))
 				out.emplace_back(at(group, 4u), at(group + 4u, 4u));
 		}
-	else if (small != 0u)
-		for (size_t i = 0u, n = at(small + 6u, 2u) / 2u; i < n; ++i)
+	else if (format4 != 0u)
+		for (size_t i = 0u, n = at(format4 + 6u, 2u) / 2u; i < n; ++i)
 		{
-			const uint32_t last = at(small + 14u + i * 2u, 2u), first = at(small + 16u + n * 2u + i * 2u, 2u);
+			const uint32_t last = at(format4 + 14u + i * 2u, 2u), first = at(format4 + 16u + n * 2u + i * 2u, 2u);
 			if (first <= last && first != 0xFFFFu)
 				out.emplace_back(first, last);
 		}

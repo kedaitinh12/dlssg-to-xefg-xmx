@@ -258,6 +258,7 @@ New features for OptiScaler games (experimental):
 - A newer NVIDIA DLSS dll and its presets in any game with DLSS (RTX).
 - RTX Remix: ray queries 32 lanes wide on Radeon cards, and frames for the frame generation that Remix asks for.
 Menu:
+- In Vietnamese, or any language that somebody writes a file for (Language, in both editions). What a file lacks stays in English.
 - Default Settings, Max Performance and Quality set everything at once, and Undo takes it back.
 - Each setting says beside it whether it runs, what it brings, or why not.
 - "Measure features" turns each one off and on for a minute and gives a line to copy.

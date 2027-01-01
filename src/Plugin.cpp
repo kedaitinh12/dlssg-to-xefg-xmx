@@ -76,15 +76,18 @@ namespace
 	const OptiPluginApi* api = nullptr;
 	OptiPlugin* self = nullptr;
 
-	// The tab's language, with the letters that the menu's font has (MenuLanguage.h). OptiScaler doesn't say which font it is, but its ini does
-	bool inOptiScalersFont = false;
+	bool inOptiScalersFont = false; // and not in the standalone's menu, which picks a font for its language itself
 
+	// The tab's language, with the letters that the menu's font has (MenuLanguage.h). OptiScaler doesn't say which font it is, but its ini does
 	void StartMenuLanguage(const std::string& code)
 	{
 		try
 		{
 			auto menu = EarlyLoader::ParseIniSection(EarlyLoader::ResolveOptiScalerIniFromMainDll(ThisModulePath()), "Menu");
-			const auto is = [&menu](const char* key, const char* value) { return _stricmp(menu.entries[key].c_str(), value) == 0; };
+			const auto is = [&menu](const char* key, std::string_view value) {
+				const std::string& own = menu.entries[key];
+				return std::equal(own.begin(), own.end(), value.begin(), value.end(), [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == b; });
+			};
 			const std::string& file = menu.entries["ttffontpath"];
 			menu_language::Ranges letters;
 			if (is("usehqfont", "false"))
@@ -246,31 +249,6 @@ namespace
 		HelpMarker(all.c_str());
 	}
 
-	void DrawLanguage()
-	{
-		if (menu_language::Languages().size() < 2u)
-			return; // no files: there is nothing to pick
-		const std::vector<std::string> names = menu_language::Names();
-		std::vector<const char*> shown;
-		for (const std::string& name : names)
-			shown.push_back(name.c_str());
-		int32_t chosen = menu_language::ChosenIndex();
-		if (api->Combo("Language", &chosen, shown.data(), static_cast<int32_t>(shown.size()), nullptr))
-		{
-			menu_language::Choose(menu_language::Languages()[static_cast<size_t>(chosen)].code);
-			if (menu_language::Chosen().empty())
-				api->ResetValue(self, "Language");
-			else
-				api->SetString(self, "Language", menu_language::Chosen().c_str());
-			unsavedSettings = true;
-		}
-		HelpMarker("Of this tab. What a language's file doesn't have stays in English. The files are in the folder languages beside the mod's dll, and\n"
-				   "README.txt there says how to add one. 'Save Settings' keeps the choice.");
-		if (inOptiScalersFont && menu_language::FontSays() != menu_language::Font::Fits)
-			api->TextDisabled("OptiScaler's menu font lacks letters of this language. To see all of them, set TTFFontPath=C:\\Windows\\Fonts\\segoeui.ttf under [Menu] in OptiScaler.ini and "
-							  "restart the game.");
-	}
-
 	bool Group(const char* id, const char* title, bool defaultOpen)
 	{
 		static std::unordered_map<std::string, bool> groupOpen;
@@ -343,6 +321,31 @@ namespace
 				Log::Warn("nv_dlss: {}", why);
 		}
 		NvDlss::Choose(c);
+	}
+
+	void DrawLanguage()
+	{
+		if (menu_language::Languages().size() < 2u)
+			return; // no files: there is nothing to pick
+		const std::vector<std::string> names = menu_language::Names();
+		std::vector<const char*> shown;
+		for (const std::string& name : names)
+			shown.push_back(name.c_str());
+		int32_t chosen = menu_language::ChosenIndex();
+		if (api->Combo("Language", &chosen, shown.data(), static_cast<int32_t>(shown.size()), nullptr))
+		{
+			menu_language::Choose(menu_language::Languages()[static_cast<size_t>(chosen)].code);
+			if (menu_language::Chosen().empty())
+				api->ResetValue(self, "Language");
+			else
+				api->SetString(self, "Language", menu_language::Chosen().c_str());
+			unsavedSettings = true;
+		}
+		HelpMarker("Of this tab. What a language's file doesn't have stays in English. The files are in the folder languages beside the mod's dll, and\n"
+				   "README.txt there says how to add one. 'Save Settings' keeps the choice.");
+		if (inOptiScalersFont && menu_language::FontSays() != menu_language::Font::Fits)
+			api->TextDisabled("OptiScaler's menu font lacks letters of this language. To see all of them, set TTFFontPath=C:\\Windows\\Fonts\\segoeui.ttf under [Menu] in OptiScaler.ini and "
+							  "restart the game.");
 	}
 
 	// What of the mod's ran in the XMX network's last frame, and why something didn't
@@ -4821,7 +4824,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		return false;
 	}
 
-	api = menu_language::Translated(optiApi);
+	api = optiApi;
+	api = menu_language::Translated(api);
 	self = plugin;
 	xefg_perf::gPress = PressPreset;
 	Log::SetOptiScalerLogSink(api, self);
@@ -4910,10 +4914,12 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	}
 
 	{
-		char language[32]{};
-		if (!api->GetString(self, "Language", language, sizeof(language), ""))
-			if (const auto it = fallbackIni.entries.find("language"); it != fallbackIni.entries.end())
-				strncpy_s(language, it->second.c_str(), _TRUNCATE);
+		char saved[32]{};
+		std::string language;
+		if (api->GetString(self, "Language", saved, sizeof(saved), ""))
+			language = saved;
+		else if (const auto it = fallbackIni.entries.find("language"); it != fallbackIni.entries.end())
+			language = it->second;
 		StartMenuLanguage(language);
 	}
 
