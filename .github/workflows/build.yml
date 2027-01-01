@@ -2500,14 +2500,14 @@ jobs:
 
   # The same on Vulkan, with Mesa's software renderer and Vulkan's validation
   end-to-end-vulkan:
-    name: Generated frames on lavapipe ${{ matrix.part }}/11
+    name: Generated frames on lavapipe ${{ matrix.part }}/12
     needs: windows
     runs-on: windows-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 
     steps:
       - uses: actions/checkout@v5
@@ -2706,7 +2706,8 @@ jobs:
             $env:XEFG_FAST_NETWORKS_TEST = "2"
             Run "Faster networks, one of which writes something else" ($performance + ("-set", "FastNetworks=1", "-settle", "300", "-status", "Faster networks (Vulkan, RDNA 2) | off: pipeline_failed",
               "-against", "e2e\usual.bin", "-atmost", "0", "0"))
-            Remove-Item env:XEFG_FAST_NETWORKS_TEST
+          }
+          Part 12 {
             # The composition writes into the game's picture, which has to be the same as by a copy: at 4x, and at 2x with what is drawn over it behind XeFG
             $into = "-set", "ComposeIntoOutputVulkan=1", "-status", "Skip the last copy of generated frames (Vulkan, Experimental) | on, "
             Run "Copied, 4x" ($quads + ("-set", "HudTierMode=5", "-frames", "3", "-save", "e2e\copied.bin"))
@@ -2775,6 +2776,8 @@ jobs:
             $silent = "-silent", "-disc", "-24,6", "-pan", "40,0", "-before", "4"
             Run "The vectors say that the scene stands still: nothing" ($silent + ("-save", "e2e\silent.bin"))
             Run "The vectors say that the scene stands still: GhostBuster" ($silent + $buster + ("-against", "e2e\silent.bin", "-atmost", "0", "0"))
+          }
+          if ($env:PART -eq "12") {
             # As on Direct3D 12 as well: 4.5, 9.3 and 29.4 there. Cleaner UI needs the port's composition on
             Run "The interface by the frame's alpha" ("-alpha", "-set", "HudByAlpha=1", "-set", "HudTierMode=4", "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-status", "HUD T4: Cleaner UI", "-status", "on, by the frame's alpha", "-before", "12", "-parts", "-better", "4.5,9.3,29.4") "the HUD is looked for by the frame's alpha"
             # "Record 8 frames": every bit of what the game gives, as on Direct3D 12
