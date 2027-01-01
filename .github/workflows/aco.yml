@@ -82,6 +82,18 @@ jobs:
           g++ -std=c++23 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -I tests/vulkan_runtime/stubs -o "$RUNNER_TEMP/aco_vulkan_driver_test" tests/aco/aco_vulkan_driver_test.cpp
           "$RUNNER_TEMP/aco_vulkan_driver_test" src/MfgPort/Aco/aco_unet.bin
 
+      # Those of the made-up Vulkan game (build.yml, aco-vulkan)
+      - name: The stand-ins for Vulkan compile
+        if: ${{ !cancelled() }}
+        run: |
+          i=0
+          for d in "16 16 0" "16 32 0" "32 64 0" "64 128 0" "128 64 0" "64 64 0" "64 32 -128" "32 32 0" "32 16 -128" "16 16 0" "16 16 -128" "16 16 0"; do
+            set -- $d
+            glslangValidator -V --target-env vulkan1.3 -DSTEP=$i -DCIN=$1 -DCOUT=$2 -DLO=$3 -o "$RUNNER_TEMP/step$i.spv" tests/aco/stand_in.comp
+            spirv-val --target-env vulkan1.3 "$RUNNER_TEMP/step$i.spv"
+            i=$((i + 1))
+          done
+
       - name: Mesa 25.2.8's compiler
         id: mesa
         if: ${{ !cancelled() }}
