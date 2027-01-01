@@ -222,6 +222,8 @@ int main()
 				Check(of(key, p) == 0, "what is in none of the three");
 		}
 		Check(of("UNetScale", Preset::Performance) == 1, "3/4, not 1/2");
+		for (const Preset p : { Preset::Default, Preset::Performance, Preset::Quality })
+			Check(of("ComposeIntoOutput", p) == 1 && of("MfgDirectOutput", p) == 0, "the mod writes the game's picture itself, XeFG doesn't");
 		Check(xefg_perf::WaitsForStart("SharpMotion", true) && !xefg_perf::WaitsForStart("SharpMotion", false) && xefg_perf::WaitsForStart("NvDlss", false) &&
 			!xefg_perf::WaitsForStart("HudPanels", true), "what waits for the game's next start");
 		Check(xefg_perf::ParseSwitch(L"0") == 0 && xefg_perf::ParseSwitch(L"off") == 0, "switch off");

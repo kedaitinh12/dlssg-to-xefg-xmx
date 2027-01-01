@@ -38,6 +38,7 @@
 #include "VulkanProvider.h"
 #include "VulkanRuntime.h"
 #include "Timing/FeatureMeasure.h"
+#include "Timing/MfgOutputsPolicy.h"
 #include "XeFG.h"
 #include "host/XeFgHost.h"
 #include "ngx/nv_dlss.h"
@@ -995,12 +996,13 @@ namespace
 
 	// Every setting of the mod's, by its key in the ini
 	static const char* const kAllKeys[] = {
+		"AcoUNet", // on a line of its own: the others are changed often
 		"NetworkPath", "UNetScale", "UNetSideHalf", "DeepReuse", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
 		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "CleanTrails", "PacingSpinlockSleep",
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "SsgiAway", "SsgiMost", "SsgiBright", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "ComposeIntoOutput", "MfgDirectOutput", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 	};
 
 	// "Default Settings", before it turns on what the table in PerfOptions.h says. Nothing is written into the ini file
@@ -1014,6 +1016,8 @@ namespace
 		Plugin::options.pathExplicit = false;
 		Plugin::options.shareFlows = true;
 		Plugin::options.shareFlowsExplicit = false;
+		Plugin::options.composeIntoOutput = true;
+		Plugin::options.mfgDirectOutput = false;
 		Plugin::options.path = Plugin::PreferredPathForGpu(
 			Plugin::gpuVendorId.load(std::memory_order_relaxed),
 			Plugin::xmxSupport.load() == Plugin::XmxSupport::Supported,
@@ -1064,13 +1068,15 @@ namespace
 		Plugin::options.unetScale = 0;
 		Plugin::options.unetSideHalf = false;
 		Plugin::options.deepReuse = 0;
-		Plugin::options.model16UNet = false;
+		Plugin::options.model16UNet = true;
 		xefg_dp4a_port::SetUNetScale(0);
 		xefg_dp4a_port::SetUNetSideHalf(false);
 		xefg_dp4a_port::SetDeepReuse(1);
 		Plugin::options.fastNetworksD3d12 = true;
 		xefg_dp4a_port::ConfigureFastNetworks(true, {});
 		Plugin::options.cudaChain = false;
+		Plugin::options.acoUNet = false;
+		xefg_wmma::SetAcoUNet(false);
 		Plugin::options.sharpMotion = false;
 		Plugin::options.sharpMotionOnAmd = false;
 		Plugin::options.fineFlow = false;
@@ -1152,10 +1158,13 @@ namespace
 		f("DeepReuse", o.deepReuse);
 		f("Model16UNet", o.model16UNet);
 		f("CudaChain", o.cudaChain);
+		f("AcoUNet", o.acoUNet);
 		f("SkipWaits", o.skipWaits);
 		f("FastNetworks", o.fastNetworks);
 		f("FastNetworksD3D12", o.fastNetworksD3d12);
 		f("ShareFlows", o.shareFlows);
+		f("ComposeIntoOutput", o.composeIntoOutput);
+		f("MfgDirectOutput", o.mfgDirectOutput);
 		f("XmxPasses", o.xmxPasses);
 		f("HostXmxPasses", o.hostXmxPasses);
 		f("VkRayQueryWave32", o.vkRayQueryWave32);
@@ -1310,6 +1319,7 @@ namespace
 		xefg_dp4a_port::SetUNetScale(Plugin::options.unetScale.load(std::memory_order_relaxed));
 		xefg_dp4a_port::SetUNetSideHalf(Plugin::options.unetSideHalf.load(std::memory_order_relaxed));
 		xefg_dp4a_port::SetDeepReuse(Plugin::options.deepReuse.load(std::memory_order_relaxed) + 1);
+		xefg_wmma::SetAcoUNet(Plugin::options.acoUNet.load(std::memory_order_relaxed));
 		xefg_dp4a_port::ConfigureFastNetworks(Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed), {});
 		CurvedFrames::gCamera.store(CurvedFrames::Camera::Unknown, std::memory_order_relaxed);
 		CurvedFrames::gFrames.store(0u, std::memory_order_relaxed);
@@ -1583,6 +1593,8 @@ namespace
 					}
 					api->Text(xefg_dp4a_perf::FormatPaddedSplatUnavailableInfo(xefgVer).c_str());
 				}
+				if (const std::string speed = xefg_dp4a_port::GetUNetModel() == MfgKernels::Dp4aModel ? xefg_dp4a_port::GetPortSpeed() : ""; !speed.empty())
+					api->Text(("DP4A networks: on" + speed).c_str());
 				if (xefg_dp4a_perf::ShouldShowRetryButton(path, xefg_dp4a_perf::IsLatchedOff(), xefg_dp4a_perf::IsFallenBack()))
 				{
 					if (api->Button("Retry##Dp4aPerfRetry"))
@@ -1990,7 +2002,33 @@ namespace
 					  "memory: 42 MB at 1080p, 71 at 1440p, 158 at 4K. Not measured on any card yet: compare FPS with it on and off. Applies at once.");
 			}
 
-			// 3e. Faster networks (DX12): other kernels on RDNA 2, waves of 64 on RDNA 3
+			// 3f2. The same U-Net on machine code that ACO has made (DX12, RX 7000 and 9000)
+			if (isD3D12 && xefg_wmma::HasAmdMatrixCores())
+			{
+				int envAco = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_ACO_UNET", envAco);
+				bool acoOn = envLocked ? envAco != 0 : Plugin::options.acoUNet.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Network by ACO's kernels (DX12, RX 7000/9000, Experimental)", &acoOn))
+					{
+						Plugin::options.acoUNet.store(acoOn, std::memory_order_relaxed);
+						xefg_wmma::SetAcoUNet(acoOn, true);
+						api->SetBool(self, "AcoUNet", acoOn);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Network by ACO's kernels (DX12)");
+					}
+				}
+				api->SameLine();
+				api->Text(xefg_wmma::AcoUNetStatus().c_str());
+				HelpFor("AcoUNet", envLocked
+					? "Overridden by XEFG_ACO_UNET environment variable."
+					: "For the XMX model on matrix cores without Vulkan. The largest part of the network runs on machine code that ACO, the compiler of Linux' driver,\n"
+					  "has made for these cards, and AMD's own compiler is left out. Same image: the mod compares what each step writes with what the usual\n"
+					  "one writes before it uses it, and now and then after that. Then both take turns for about 10 seconds, while the frame rate says nothing yet, and\n"
+					  "the mod keeps the quicker one. Nobody has tried it on a card yet: if the game crashes, it stays off the next time. Applies at once.");
+			}
+
+			// 3e. Faster networks (DX12): other kernels and waves of 64 on RDNA 2, waves of 64 on RDNA 3
 			if (isD3D12 && (xefg_wmma::IsRdna2() || xefg_wmma::IsRdna3() || xefg_dp4a_port::IsTestingFastNetworks()))
 			{
 				const bool wide = xefg_dp4a_port::AreFastNetworksWide() || xefg_wmma::IsRdna3();
@@ -2025,7 +2063,8 @@ namespace
 					  "by side instead of 32. The frames stay the same: the mod compares what both write before it uses them. Then it times both in the game and\n"
 					  "keeps the quicker ones, for each of the three networks. Applies immediately."
 					: "For DP4A Performance, and for the XMX model with the setting below. The frames stay the same: the mod compares what each shader writes with\n"
-					  "what the usual one writes, before it uses it. Then it times both in the game and keeps the quicker ones. Applies immediately.");
+					  "what the usual one writes, before it uses it. Then it times them in the game and keeps the quickest, for each of the three networks: the\n"
+					  "usual ones, Valarck's, and the usual ones with 64 pixels side by side (lanes) instead of 32. Applies immediately.");
 			}
 
 			// 3e2. RDNA 3's matrix chain through Vulkan: each layer's sums in registers or in shared memory
@@ -2061,10 +2100,13 @@ namespace
 					NotifySettingChanged(NoticeKind::LiveSaved, "Faster networks for the XMX model");
 				}
 				api->SameLine();
-				api->Text(!unet16 ? "off" : xefg_dp4a_port::GetUNetModel() == xefg_network_port::kPortedXmxModel ? (xefg_dp4a_port::PortedParts() == 3u ? "on" : "on, the U-Net alone") : isD3D12 && xefg_wmma::HasAmdMatrixCores() ? "off: amd_unet_chain" : !isD3D12 && xefg_cuda::CoopMatrixActive() ? "off: matrix_cores" : "off: no frame yet, or this graphics card can't");
+				api->Text(!unet16 ? "off" : xefg_dp4a_port::GetUNetModel() == xefg_network_port::kPortedXmxModel ? ((xefg_dp4a_port::PortedParts() == 3u ? "on" : "on, the U-Net alone") + xefg_dp4a_port::GetPortSpeed()).c_str()
+					: isD3D12 && xefg_wmma::MatrixNetworksRun() ? "off: amd_unet_chain" : !isD3D12 && xefg_cuda::CoopMatrixActive() ? "off: matrix_cores" : "off: no frame yet, or this graphics card can't");
 				HelpFor("Model16UNet", "Same image. For the paths that run XeFG's XMX model (16) on RX 6000, RTX and other graphics cards: its two motion networks and\n"
-						   "its U-Net go through buffers, by the kernels that DP4A Performance has, instead of XeFG's 34 steps through textures. RX 7000\n"
-						   "and 9000 have their own, and so has every card with matrix cores on Vulkan. Nobody has measured yet how much faster it is: dlssg_to_xefg_measure.txt with model16_unet does. Applies at once.");
+						   "its U-Net go through buffers, by the kernels that DP4A Performance has, instead of XeFG's 34 steps through textures. The\n"
+						   "mod times each of the three in the game against the way without them and keeps the quicker one. A smaller U-Net (below) always\n"
+						   "runs by them. RX 7000 and 9000 cards have their own, and so has every card with matrix cores on Vulkan. The integrated graphics\n"
+						   "of handhelds (780M, Z1 Extreme) don't on DX12, and take these. Applies at once.");
 			}
 
 			// 3g. The U-Net at a part of its size (dot product kernels on both APIs, and on DX12 the chains for model 16)
@@ -2275,6 +2317,50 @@ namespace
 					   "networks once at t=0.5 on generated frame 1 and reuses the scaled flows for\n"
 					   "frames 2..N instead of recomputing them. Boosts 3x/4x FPS; no effect on 2x.\n"
 					   "XMX (native) goes by it too, with the box below on.");
+
+			// Where the generated frames are written from 3x on (DX12). Over vkd3d-proton neither of the two counts
+			if (const std::string intoReason = xefg_mfg_outputs::gReason.load(std::memory_order_relaxed); !isVulkan && intoReason != "vulkan")
+			{
+				int envInto = 0;
+				const bool intoLocked = readEnvOverride(L"XEFG_COMPOSE_INTO_OUTPUT", envInto);
+				bool into = intoLocked ? envInto != 0 : Plugin::options.composeIntoOutput.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(intoLocked);
+					if (api->Checkbox("Skip the last copy of generated frames (DX12, 3x and up)", &into))
+					{
+						Plugin::options.composeIntoOutput.store(into, std::memory_order_relaxed);
+						api->SetBool(self, "ComposeIntoOutput", into);
+						NotifySettingChanged(NoticeKind::LiveSaved, "Skip the last copy of generated frames");
+					}
+				}
+				const uint64_t intoFrames = xefg_optical_d3d12::GetStatus().composedIntoOutput;
+				api->SameLine();
+				api->Text(!into ? "off" : intoReason == "not_run" ? "waiting" : intoReason != "ok" ? ("off: " + intoReason).c_str() :
+					intoFrames == 0u ? "waiting for the mod's own composition" : std::format("on, {} frames without the copy", intoFrames).c_str());
+				HelpFor("ComposeIntoOutput", intoLocked
+					? "Overridden by XEFG_COMPOSE_INTO_OUTPUT environment variable. Same image. Applies immediately."
+					: "Same image. XeFG always writes into a picture of the mod's own. Where the mod does the last step itself (Cleaner UI and \"Warp colors in\n"
+					  "composition\"), that step writes into the game's picture at once and nothing has to be copied. Every other frame is copied as before.\n"
+					  "Turn it off if old pictures flash between the new ones. Not tried in a game yet. Applies immediately.");
+
+				int envDirect = 0;
+				const bool directLocked = readEnvOverride(L"XEFG_MFG_DIRECT_OUTPUT", envDirect);
+				bool direct = directLocked ? envDirect != 0 : Plugin::options.mfgDirectOutput.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(directLocked);
+					if (api->Checkbox("XeFG writes the first generated frame into the game's picture (DX12, 3x and up)", &direct))
+					{
+						Plugin::options.mfgDirectOutput.store(direct, std::memory_order_relaxed);
+						api->SetBool(self, "MfgDirectOutput", direct);
+						NotifySettingChanged(NoticeKind::LiveSaved, "XeFG writes the first generated frame into the game's picture");
+					}
+				}
+				HelpFor("MfgDirectOutput", directLocked
+					? "Overridden by XEFG_MFG_DIRECT_OUTPUT environment variable. Same image. Applies immediately."
+					: "How this mod did it until now. Same image, and one copy less, but nothing tells whether XeFG has written the frame: where it hasn't, an old\n"
+					  "picture stays on the screen. Another mod turned it off because a player saw that in a game from 3x on. Only to compare the two.\n"
+					  "Applies immediately.");
+			}
 
 			if (Plugin::xmxSupport.load() == Plugin::XmxSupport::Supported || XmxPasses::StandIn())
 			{
@@ -4282,6 +4368,34 @@ void Plugin::ApplyEnvOverrides() noexcept
 		}
 	}
 
+	if (readEnvAscii(L"XEFG_COMPOSE_INTO_OUTPUT", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.composeIntoOutput.store(*parsed, std::memory_order_relaxed);
+			appendField("compose_into_output", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_COMPOSE_INTO_OUTPUT", raw);
+		}
+	}
+
+	if (readEnvAscii(L"XEFG_MFG_DIRECT_OUTPUT", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.mfgDirectOutput.store(*parsed, std::memory_order_relaxed);
+			appendField("mfg_direct_output", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_MFG_DIRECT_OUTPUT", raw);
+		}
+	}
+
 	if (readEnvAscii(L"XEFG_HUD_BY_ALPHA", raw))
 	{
 		bool invalid = false;
@@ -4634,6 +4748,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	xefg_dp4a_port::SetDeepReuse(Plugin::options.deepReuse + 1);
 	Plugin::options.fastNetworksD3d12 = getBoolSetting("FastNetworksD3D12", Plugin::options.fastNetworksD3d12);
 	Plugin::options.cudaChain = getBoolSetting("CudaChain", Plugin::options.cudaChain);
+	Plugin::options.acoUNet = getBoolSetting("AcoUNet", Plugin::options.acoUNet);
+	xefg_wmma::SetAcoUNet(Plugin::options.acoUNet);
 	Plugin::options.sharpMotion = getBoolSetting("SharpMotion", Plugin::options.sharpMotion);
 	Plugin::options.sharpMotionOnAmd = getBoolSetting("SharpMotionOnAmd", Plugin::options.sharpMotionOnAmd);
 	Plugin::options.fineFlow = getBoolSetting("FineFlow", Plugin::options.fineFlow);
@@ -4706,6 +4822,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 			Plugin::options.shareFlowsExplicit = true;
 		}
 	}
+	Plugin::options.composeIntoOutput = getBoolSetting("ComposeIntoOutput", Plugin::options.composeIntoOutput);
+	Plugin::options.mfgDirectOutput = getBoolSetting("MfgDirectOutput", Plugin::options.mfgDirectOutput);
 	Plugin::options.halfInputs = getBoolSetting("HalfInputs", Plugin::options.halfInputs);
 	Plugin::options.networkPortBackend.store(
 		std::clamp(getIntSetting("NetworkPortBackend", 0), 0, 3), std::memory_order_relaxed);

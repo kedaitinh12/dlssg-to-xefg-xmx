@@ -63,6 +63,7 @@
 #include "PluginDiagnostics.h"
 #include "FenceStatus.h"
 #include "Timing/MfgCopiesPolicy.h"
+#include "Timing/MfgOutputsPolicy.h"
 #include "InitTimingPolicy.h"
 #include "DlssgIdlePolicy.h"
 #include "LogDirPolicy.h"
@@ -7139,6 +7140,25 @@ int main()
 			d = ResolveNetworkPortBackend(usableOnly);
 			CHECK(d.backend == NetworkPortBackend::None && std::string_view(d.reason) == "dot_usable_not_preferred");
 
+			// Model 16 with its setting: there, too, as on RDNA 3's integrated graphics, whose matrix cores the networks don't run by. The game's clock decides then
+			{
+				auto usable16 = usableOnly;
+				usable16.model = kPortedXmxModel;
+				CHECK(ResolveNetworkPortBackend(usable16).backend == NetworkPortBackend::None);
+				usable16.model16UNet = true;
+				for (const int32_t path : { 0, 4, 5 })
+				{
+					usable16.runtimePath = path;
+					d = ResolveNetworkPortBackend(usable16);
+					CHECK(d.backend == NetworkPortBackend::DotProduct && d.dotWaveSize == 32u && std::string_view(d.reason) == "dot_usable_timed");
+				}
+				usable16.pref = NetworkPortBackendPref::Off;
+				CHECK(ResolveNetworkPortBackend(usable16).backend == NetworkPortBackend::None);
+				usable16.pref = NetworkPortBackendPref::Auto;
+				usable16.dotLevel = DotSupportLevel::None;
+				CHECK(ResolveNetworkPortBackend(usable16).backend == NetworkPortBackend::None);
+			}
+
 			// Explicit Dot on Usable (Pascal/RTX) -> DotProduct ("dot_forced")
 			auto forceDot = usableOnly; forceDot.pref = NetworkPortBackendPref::Dot;
 			d = ResolveNetworkPortBackend(forceDot);
@@ -9270,6 +9290,86 @@ int main()
 			CHECK(j2.find("\"direct_first_reason\":\"env_off\"") != std::string::npos);
 			CHECK(j2.find("\"out_ptr_stable\":false") != std::string::npos);
 		}
+	}
+
+	// ---- Where the generated frames are written from 3x on: when the composition may write the game's picture, and the log of it (MfgOutputsPolicy.h)
+	{
+		using namespace xefg_mfg_outputs;
+		GameOutput ok{};
+		ok.frameCount = 2u;
+		ok.has = ok.uav = ok.sameFormat = ok.sameSize = true;
+		CHECK(std::strcmp(CheckGameOutput(ok), "ok") == 0);
+		const auto fails = [&](auto change, const char* reason) {
+			GameOutput in = ok;
+			change(in);
+			CHECK(std::strcmp(CheckGameOutput(in), reason) == 0);
+		};
+		fails([](GameOutput& i) { i.on = false; }, "off_in_menu");
+		fails([](GameOutput& i) { i.vulkan = true; }, "vulkan"); // that route stays as it is
+		fails([](GameOutput& i) { i.frameCount = 1u; }, "not_at_2x");
+		fails([](GameOutput& i) { i.xefgWritesIt = true; }, "xefg_writes_it");
+		fails([](GameOutput& i) { i.has = false; }, "no_uav");
+		fails([](GameOutput& i) { i.uav = false; }, "no_uav");
+		fails([](GameOutput& i) { i.sameFormat = false; }, "other_format");
+		fails([](GameOutput& i) { i.sameSize = false; }, "other_size");
+		fails([](GameOutput& i) { i.isTheRealOne = true; }, "used_otherwise");
+		fails([](GameOutput& i) { i.isAnInput = true; }, "used_otherwise");
+		fails([](GameOutput& i) { i.partOnly = true; }, "part_only");
+
+		// 2x says nothing. At 3x the first four sets are in the log, with the pictures by letters
+		Log log;
+		std::string line;
+		for (int i = 0; i < 5; ++i)
+			CHECK(!log.Frame(0x100u, 0u, 1u, 1u, How::Copied, line));
+		for (uint32_t set = 1u; set <= 6u; ++set)
+		{
+			CHECK(!log.Frame(0x100u, 0x900u, 1u, 2u, How::Copied, line));
+			const bool said = log.Frame(set == 2u ? 0x100u : 0x200u, 0u, 2u, 2u, How::Copied, line);
+			CHECK(said == (set <= kSets));
+			if (set == 1u)
+				CHECK(line == R"(mfg_outputs {"mult":3,"set":1,"whole":true,"frames":"1 A copied (real B), 2 C copied"})");
+			if (set == 2u) // the same picture twice
+				CHECK(line == R"(mfg_outputs {"mult":3,"set":2,"whole":true,"frames":"1 A copied (real B), 2 A copied"})");
+		}
+		// After that only one that was written in another way
+		CHECK(!log.Frame(0x100u, 0u, 1u, 2u, How::Real, line));
+		CHECK(log.Frame(0x200u, 0u, 2u, 2u, How::Left, line) && line == R"(mfg_outputs {"mult":3,"set":7,"whole":true,"frames":"1 A real, 2 C left"})");
+		CHECK(!log.Frame(0x100u, 0u, 1u, 2u, How::Real, line) && !log.Frame(0x200u, 0u, 2u, 2u, How::Left, line));
+		CHECK(!log.Frame(0x100u, 0u, 1u, 2u, How::Own, line));
+		CHECK(log.Frame(0x200u, 0u, 2u, 2u, How::Own, line) && line.find("1 A own, 2 C own") != std::string::npos);
+		// Another multiplier: four again, and letters from the start. A set that stops halfway is told when the next one begins
+		CHECK(!log.Frame(0x200u, 0u, 1u, 3u, How::Xefg, line) && !log.Frame(0x300u, 0u, 2u, 3u, How::Copied, line));
+		CHECK(log.Frame(0x200u, 0u, 1u, 3u, How::Later, line) && line == R"(mfg_outputs {"mult":4,"set":1,"whole":false,"frames":"1 A xefg, 2 B copied"})");
+		CHECK(!log.Frame(0u, 0u, 2u, 3u, How::Later, line));
+		CHECK(log.Frame(0x400u, 0u, 3u, 3u, How::Later, line) && line == R"(mfg_outputs {"mult":4,"set":2,"whole":true,"frames":"1 A later, 2 none later, 3 C later"})");
+		// And not without end, whatever a game does
+		uint32_t lines = 0u;
+		for (uint32_t i = 0; i < 10000u; ++i)
+		{
+			const uint32_t count = 2u + i / 10u % 2u;
+			for (uint32_t index = 1u; index <= count; ++index)
+				lines += log.Frame(0x100u, 0u, index, count, i % 2u ? How::Own : How::Real, line) ? 1u : 0u;
+		}
+		CHECK(lines > 0u && lines <= kChanges * kSets + kOthers);
+		Log steady;
+		lines = 0u;
+		for (uint32_t i = 0; i < 1000u; ++i)
+			for (uint32_t index = 1u; index <= 2u; ++index)
+				lines += steady.Frame(0x100u, 0u, index, 2u, i % 2u ? How::Own : How::Real, line) ? 1u : 0u;
+		CHECK(lines == kSets + kOthers);
+
+		// The count beside the copies
+		xefg_mfg_copies::MfgCopiesTracker copies;
+		xefg_mfg_copies::WindowSummary sum{};
+		xefg_mfg_copies::EvalSample sample{};
+		sample.frameCount = 2u;
+		sample.didCompose = true;
+		CHECK(!copies.RecordEval(sample, 1000ull, sum));
+		sample.frameIndex = 2u;
+		CHECK(copies.RecordEval(sample, 11000ull, sum) && sum.composedCount == 2u);
+		CHECK(xefg_mfg_copies::FormatSummaryJson(sum, "R10G10B10A2_UNORM", "none").find("\"composed\":2,") != std::string::npos);
+
+		CHECK(xefg_ab::IsKnownMeasureFeature("compose_into_output"));
 	}
 
 	// ---- v17r119 (O0): QueueProbePolicy env parsing, window bounds, classifier & JSON ----

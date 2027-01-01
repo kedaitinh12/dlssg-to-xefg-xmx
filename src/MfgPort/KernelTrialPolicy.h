@@ -15,6 +15,8 @@
 //   const auto turn = trial.Next();              // where the part is recorded
 //   record it with the kernel that turn.fast says, and its time (KernelTimes.h) when turn.tag isn't 0
 //   trial.Took(turn.tag, seconds);               // some pictures later. 0 when there is no time for it
+//
+// KernelContest, below, is the same for more than two kernels.
 
 #include <algorithm>
 #include <array>
@@ -168,6 +170,117 @@ private:
 	uint32_t epoch_ = 1u, settled_ = 0u, turn_ = 0u, looked_ = 0u, waited_ = 0u, count_ = 0u;
 	double mean_ = 0.0, error_ = 0.0;
 	std::array<float, kTurns> times_{}; // 0: not there yet
+};
+
+// More than two kernels for the same work. The ordinary one is 0 and the others have a number each, from 1 on. In that order they meet the quickest one
+// so far, and take its place only where KernelTrial is sure. So one after the other is on trial, and nothing of a kernel has to be there before its turn:
+//
+//   contest.For(size, rivals);                   // a bit for each of the others that can run
+//   contest.Rival();                             // the one that is on trial and has to be there now, 0: it's over
+//   const auto turn = contest.Next();            // only once that one is there. Until then Best() runs
+//   record it with turn.kernel, and its time when turn.tag isn't 0
+//   contest.Took(turn.tag, seconds);
+class KernelContest
+{
+public:
+	using State = KernelTrial::State;
+	static constexpr uint32_t kMost = 4u; // with the ordinary one
+	struct Turn
+	{
+		uint32_t kernel;
+		uint32_t tag; // 0: it isn't timed
+	};
+	struct Met // what came of a kernel's trial
+	{
+		State state = State::Running; // it isn't over, or hasn't begun
+		uint32_t against = 0u;
+		double gain = 0.0, spread = 0.0; // as KernelTrial's
+		uint32_t compared = 0u;
+	};
+
+	// Another size, or a kernel that wasn't there before, and it begins anew: true then. With one less that hasn't won, the others go on
+	bool For(uint64_t what, uint32_t rivals) noexcept
+	{
+		rivals &= (1u << kMost) - 2u;
+		if (begun_ && what_ == what && rivals_ == rivals)
+			return false;
+		const bool goesOn = begun_ && what_ == what && (rivals & ~rivals_) == 0u && (best_ == 0u || (rivals >> best_ & 1u) != 0u);
+		rivals_ = rivals;
+		if (goesOn)
+		{
+			if (rival_ != 0u && (rivals >> rival_ & 1u) == 0u)
+				Following();
+			return false;
+		}
+		begun_ = true;
+		what_ = what;
+		best_ = rival_ = 0u;
+		takes_ = 1.0;
+		met_ = {};
+		Following();
+		return true;
+	}
+
+	uint32_t Rival() const noexcept { return rival_; }
+	uint32_t Best() const noexcept { return best_; }
+	const Met& Of(uint32_t kernel) const noexcept { return met_[kernel % kMost]; }
+	// How much quicker than the ordinary one the best is, by all the trials that it took to find it
+	double Gain() const noexcept { return 1.0 - takes_; }
+
+	Turn Next() noexcept
+	{
+		if (rival_ == 0u)
+			return { best_, 0u };
+		const KernelTrial::Turn turn = trial_.Next();
+		if (Settled()) // it waited for the last times long enough
+			return { best_, 0u };
+		return { turn.fast ? rival_ : best_, turn.tag };
+	}
+
+	void Took(uint32_t tag, double seconds) noexcept
+	{
+		if (rival_ == 0u)
+			return;
+		trial_.Took(tag, seconds);
+		Settled();
+	}
+
+private:
+	bool Settled() noexcept
+	{
+		const State state = trial_.Is();
+		if (state == State::Running)
+			return false;
+		met_[rival_] = { state, best_, trial_.Gain(), trial_.Spread(), trial_.Compared() };
+		if (state == State::Fast)
+			takes_ *= 1.0 - trial_.Gain();
+		// Without times the first one runs, as it does without a trial, and nothing is known of those after it
+		if (state == State::Fast || (state == State::NoTimes && best_ == 0u))
+			best_ = rival_;
+		if (state == State::NoTimes)
+			rival_ = 0u;
+		else
+			Following();
+		return true;
+	}
+
+	void Following() noexcept
+	{
+		do
+			++rival_;
+		while (rival_ < kMost && (rivals_ >> rival_ & 1u) == 0u);
+		if (rival_ == kMost)
+			rival_ = 0u;
+		else
+			trial_.For(++trials_); // so that a time that is late counts for none but its own
+	}
+
+	KernelTrial trial_;
+	std::array<Met, kMost> met_{};
+	uint64_t what_ = 0u, trials_ = 0u;
+	uint32_t rivals_ = 0u, rival_ = 0u, best_ = 0u;
+	double takes_ = 1.0;
+	bool begun_ = false;
 };
 
 } // namespace xefg_dp4a_perf

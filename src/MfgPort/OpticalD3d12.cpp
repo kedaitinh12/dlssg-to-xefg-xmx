@@ -31,6 +31,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace xefg_optical_d3d12
@@ -100,8 +101,11 @@ namespace
 	std::atomic<bool> gForceDisableCleanerUiForMeasure{false};
 	std::atomic<bool> gCleanerUiNeedsIt{false};
 	std::atomic<bool> gComposeWave32MeasureSuspended{false};
+	std::atomic<bool> gIntoOutputMeasureSuspended{false};
 	thread_local bool gInternalPsoCreate = false;
 	thread_local bool gInternalBarrier = false;
+	struct Offered { ID3D12Resource* resource = nullptr; bool written = false; };
+	thread_local Offered gOffered; // OfferOutput
 
 	void EmitLog(const char* stage, const std::string& fields) noexcept
 	{
@@ -348,6 +352,8 @@ namespace
 		uint32_t shownView = 0;                 // how XeFG looks at a shown picture
 		struct ShownViews { ID3D12DescriptorHeap* heap = nullptr; ID3D12Resource* of[2]{}; uint32_t pair = 0; D3D12_GPU_DESCRIPTOR_HANDLE tables[2]{}; } shownViews;
 		uint32_t shownViewsMade = 0;
+		uint32_t outputViewsMade = 0;
+		uint64_t composedIntoOutput = 0;
 		bool loggedFed = false;
 		bool cleanerUiCanFeed = false;
 		ComPtr<ID3D12Resource> bareTiles[2];
@@ -1649,7 +1655,7 @@ namespace
 		if (!gRt.device || !gRt.shownView || !gRt.execRealPair)
 			return false;
 		const auto kind = OpticalD3d12Policy::HudPictureOf(gRt.shownView);
-		const uint32_t first = 2u * (gRt.shownViewsMade % (xefg_provider_desc::kOwnDescriptors / 2u));
+		const uint32_t first = 2u * (gRt.shownViewsMade % (xefg_provider_desc::kShownDescriptors / 2u));
 		D3D12_CPU_DESCRIPTOR_HANDLE cpu[2]{};
 		D3D12_GPU_DESCRIPTOR_HANDLE gpu[2]{};
 		for (uint32_t i = 0; i < 2u; ++i)
@@ -1669,6 +1675,30 @@ namespace
 			gRt.device->CreateShaderResourceView(gRt.cleanerUiShown[i], &d, cpu[i]);
 		++gRt.shownViewsMade;
 		views = { heap, { gRt.cleanerUiShown[0], gRt.cleanerUiShown[1] }, gRt.execRealPair, { gpu[0], gpu[1] } };
+		return true;
+	}
+
+	// The game's picture for this frame in place of XeFG's output, by a view of its own in XeFG's heap, as XeFG made the one of its output
+	bool OfferedViewLocked(ID3D12DescriptorHeap* heap, const OpticalD3d12Policy::D3d12DescriptorInfo& output, D3D12_GPU_DESCRIPTOR_HANDLE& table) noexcept
+	{
+		if (!gOffered.resource || !gRt.device || gIntoOutputMeasureSuspended.load(std::memory_order_acquire) || !output.isUav || output.isBuffer ||
+			output.viewFormat == 0u || output.mip != 0u || output.layer != 0u)
+			return false;
+		const D3D12_RESOURCE_DESC d = gOffered.resource->GetDesc();
+		if (d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || static_cast<uint32_t>(d.Format) != output.viewFormat || d.Width != output.width ||
+			d.Height != output.height || (d.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0)
+			return false;
+		D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
+		D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
+		const uint32_t at = xefg_provider_desc::kShownDescriptors + gRt.outputViewsMade % xefg_provider_desc::kOutputDescriptors;
+		if (!xefg_provider_desc::OwnDescriptor(gRt.device, heap, at, cpu, gpu))
+			return false;
+		D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
+		view.Format = d.Format;
+		view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+		gRt.device->CreateUnorderedAccessView(gOffered.resource, nullptr, &view, cpu);
+		++gRt.outputViewsMade;
+		table = gpu;
 		return true;
 	}
 
@@ -1985,6 +2015,7 @@ Status GetStatus() noexcept
 	cIn.forceDisableForMeasure = gForceDisableCleanerUiForMeasure.load(std::memory_order_acquire);
 	cIn.layerRequested = gRt.iniCleanerUiLayer;
 	const auto cGate = OpticalD3d12Policy::EvaluateCleanerUiGate(cIn);
+	s.composedIntoOutput = gRt.composedIntoOutput;
 	s.cleanerUiEnabled = gRt.enabled && gRt.blobs.tier4F1Valid && !gRt.cleanerUiLatchedOff && !t4Failed;
 	s.cleanerUiCompiling = t4Compiling;
 	s.cleanerUiUsable = cGate.usable && t4F1Ready;
@@ -2112,6 +2143,11 @@ void SetForceDisableCleanerUiForMeasure(bool forceDisable) noexcept
 void SetCleanerUiNeedsComposition(bool needs) noexcept
 {
 	gCleanerUiNeedsIt.store(needs, std::memory_order_release);
+}
+
+void SetIntoOutputMeasureSuspended(bool suspended) noexcept
+{
+	gIntoOutputMeasureSuspended.store(suspended, std::memory_order_release);
 }
 
 void SetComposeWave32MeasureSuspended(bool suspended) noexcept
@@ -2556,6 +2592,16 @@ void SetCleanerUiPictures(ID3D12Resource* older, ID3D12Resource* newer, ID3D12Re
 	gRt.picturesByAlpha = both && byAlpha;
 	gRt.cleanerUiShown[0] = shown ? olderShown : nullptr;
 	gRt.cleanerUiShown[1] = shown ? newerShown : nullptr;
+}
+
+void OfferOutput(ID3D12Resource* output) noexcept
+{
+	gOffered = Offered{ output, false };
+}
+
+bool TakeOutputWritten() noexcept
+{
+	return std::exchange(gOffered, Offered{}).written;
 }
 
 void EndExecute(ID3D12GraphicsCommandList* /*list*/, bool /*succeeded*/, uint64_t /*completedFence*/, uint64_t signalFence) noexcept
@@ -3842,7 +3888,8 @@ bool OnDispatch(
 		                           gRt.hudComposeRs && gRt.psoComposeQuadsList && gRt.psoComposeQuadsHud &&
 		                           gRt.hudLists && gRt.dummyBuf;
 
-		// XeFG's tables, but the frames (t11, t12) the shown ones
+		// XeFG's tables, but the output (u0) the game's, where the caller has offered it, and the frames (t11, t12) the shown ones
+		const bool intoGame = cb.resourceBarrier && OfferedViewLocked(heap, dOutU0, cTbl[2]);
 		const auto setTables = [&] {
 			for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, gRt.armedFed && i >= 6u ? gRt.armedShown[i - 6u] : cTbl[i]);
 		};
@@ -4022,6 +4069,13 @@ bool OnDispatch(
 
 		if (model16)
 			EmitResourceTransition(list, cb, gRt.flowMap.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		if (intoGame)
+		{
+			EmitSingleUavBarrier(list, cb, gOffered.resource); // for what is drawn on it next. XeFG's own barrier is for its output
+			gOffered.written = true;
+			if (gRt.composedIntoOutput++ == 0u)
+				EmitLog("compose_into_output", R"({"state":"on"})");
+		}
 
 		// 4. ONLY AFTER new composition dispatch: patch slot triplets (map/warpNew/warpOld + Clear/Splat + HUD)
 		gRt.lastOpticalCommitExec = gRt.execSeq;

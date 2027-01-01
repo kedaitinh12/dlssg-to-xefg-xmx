@@ -809,6 +809,19 @@ assert "QueueHooks::EnsureProbeInstalled(" in fg_cpp and "QueueHooks::ScopedEval
 assert "QueueHooks::EnsureProbeInstalled(" in host_cpp and "QueueHooks::OnEvalStart(" in host_cpp and "QueueHooks::OnEvalEnd(" in host_cpp
 assert "QueueHooks::OnPresent(" in hpw_cpp
 
+# From 3x on Direct3D 12 XeFG doesn't get the game's picture (MfgOutputsPolicy.h), over vkd3d-proton it does as before
+fg_flat = re.sub(r"\s+", " ", fg_cpp)
+assert "if (!vkd3dInterop) mfgIn.defaultEnabled = Plugin::options.mfgDirectOutput.load(std::memory_order_relaxed);" in fg_flat
+assert "std::atomic_bool mfgDirectOutput = false;" in Path("$root/src/Plugin.h").read_text() and "std::atomic_bool composeIntoOutput = true;" in Path("$root/src/Plugin.h").read_text()
+assert "src" + chr(92) + "Timing" + chr(92) + "MfgOutputsPolicy.h" in Path("$root/dlssg-to-xefg.vcxproj").read_text()
+# A frame only counts as written where this mod's composition has been recorded, and the game's picture is only offered for one Execute
+od_cpp = Path("$root/src/MfgPort/OpticalD3d12.cpp").read_text()
+assert od_cpp.count("gOffered.written = true;") == 1 and od_cpp.index("gOffered.written = true;") > od_cpp.index("cb.dispatch(list, act.composeArgs.x")
+assert "composedIntoOutput = guardCtx.wroteGameOutput && res == XEFGD_RESULT_SUCCESS;" in fg_cpp
+# The later frames of a pair that isn't one show the game's newest frame: they left an old picture in the game's
+dropped = fg_cpp.split("game_reads_done::LaterEvalAction::DropLeaveOutput)")[1].split("return NGX_SUCCESS;")[0]
+assert "Copy(cmdList, to, OutputState, shown->backbuffer.Get(), XeFGInputState);" in dropped and "show(output)" in dropped
+
 # v17r120 (Step 1): GameReadsDonePolicy + OptiScaler.DLSSG.InputsCaptured
 grd_h = Path("$root/src/GameReadsDonePolicy.h").read_text()
 vcx_text = Path("$root/dlssg-to-xefg.vcxproj").read_text()
@@ -1748,6 +1761,27 @@ helpers = set(re.findall(r'"(chain_\w+)"', chain_plan))
 assert helpers and helpers == set(re.findall(r"'(chain_\w+)'", chain_ps1)) == set(re.findall(r"XEFG_CUDA_KERNEL void (?:__launch_bounds__\([^)]*\) )?(chain_\w+)\(", (cuda_dir / "xefg_cuda_chain.cu").read_text(encoding="utf-8"))), \
     "the chain's kernels: CudaChainPlan.h, xefg_cuda_chain.cu and GenerateXeFgCuda.ps1 have to name the same"
 assert "Build-Fatbin 'xefg_cuda_chain'" in chain_ps1, "GenerateXeFgCuda.ps1 has to build the chain's fatbin"
+
+# 12.5h The U-Net on ACO's machine code: off by default, in every list, given back by M1 and by both shutdowns, in the package, and each kernel's file is
+# named by the pack's builder in the order that the dll reads it in. aco.yml checks the kernels themselves
+aco_h, aco_py = ((root / p).read_text(encoding="utf-8") for p in ("src/MfgPort/Aco/AcoUNetPolicy.h", "tools/aco/BuildAcoUNet.py"))
+assert "std::atomic_bool acoUNet = false;" in (root / "src/Plugin.h").read_text(encoding="utf-8") and "Plugin::options.acoUNet = false;" in pl_cpp and '"AcoUNet", ' in pl_cpp \
+    and 'f("AcoUNet", o.acoUNet);' in pl_cpp and 'getBoolSetting("AcoUNet"' in pl_cpp and '{ "AcoUNet", "XEFG_ACO_UNET", 0, 0, 0, 0, ' in po_h, "AcoUNet: off by default, by every button, and in every list"
+assert '"aco_unet",' in (root / "src/Timing/AbPolicy.h").read_text(encoding="utf-8") and 'if (name == "aco_unet")' in fm_cs and "AcoUNetSuspend(false);" in fm_cs[fm_cs.index("void RestoreAllTogglesLocked("):][:1000], "M1: aco_unet"
+for f in ("src/FrameGenerator.cpp", "src/host/XeFgHost.cpp"):
+    assert "xefg_wmma::NoteAcoUNetCleanShutdown(" in (root / f).read_text(encoding="utf-8"), f"{f}: a game that ends as it should is taken for one that crashed on ACO's kernels"
+assert r'Copy-Item "src\MfgPort\Aco\aco_unet.bin" $aco' in (root / ".github/workflows/build.yml").read_text(encoding="utf-8"), "aco_unet.bin isn't in the package"
+names = re.findall(r"\b[A-Z]\w+", re.sub(r"//[^\n]*", "", re.search(r"enum class Kernel : uint8_t\s*\{(.*?)\};", aco_h, re.S).group(1)))[:-1]
+import hashlib
+import struct
+aco_bin = (root / "src/MfgPort/Aco/aco_unet.bin").read_bytes()
+aco_rows = [r.split("\t") for r in (root / "src/MfgPort/Aco/aco_unet.tsv").read_text(encoding="utf-8").splitlines()[1:]]
+assert len(names) == 17 and [n for i, n in enumerate(r[0] for r in aco_rows[:-1]) if i == 0 or aco_rows[i - 1][0] != n] == names, "AcoUNetPolicy.h and BuildAcoUNet.py have the kernels in another order"
+assert aco_bin[:8] == b"XEMFGACO" and hashlib.sha256(aco_bin[48:]).digest() == aco_bin[16:48] and hashlib.sha256(aco_bin).hexdigest() == aco_rows[-1][-1], "aco_unet.bin isn't the one that aco_unet.tsv lists"
+machines = {"gfx1100": 65, "gfx1101": 70, "gfx1102": 71, "gfx1103": 68, "gfx1200": 72, "gfx1201": 78}
+entries = [struct.unpack_from("<BBHII", aco_bin, 48 + 12 * i) for i in range(struct.unpack_from("<I", aco_bin, 12)[0])]
+listed = {(names.index(r[0]), machines[c]): r[-1] for r in aco_rows[:-1] for c in r[1].split(",")}
+assert {(e[0], e[1]) for e in entries} == set(listed) and all(hashlib.sha256(aco_bin[e[3]:e[3] + e[4]]).hexdigest() == listed[e[0], e[1]] for e in entries), "a kernel in aco_unet.bin has another sum than aco_unet.tsv says"
 
 # 12.6 windows.h defines near and far away: no member or variable of the code can have those names
 for f in (*(root / "src/MfgPort").glob("OpticalD3d12*"), *(root / "src/standalone").rglob("*.cpp"), *(root / "src/standalone").rglob("*.h"),

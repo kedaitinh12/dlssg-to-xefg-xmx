@@ -6,12 +6,14 @@
 #include "RecordingTableRegistry.h"
 #include "d3d12_native_wmma.h"
 #include "MfgUNetChainRuntime.h"
+#include "../Aco/AcoUNetLatch.h"
 #include "DispatchGraphDumper.h"
 #include "../../Timing/AbPolicy.h"
 #include "VariantSelectionPolicy.h"
 #include "WmmaLayerMaskPolicy.h"
 #include "../../ShutdownAdmission.h"
 #include "../../Util.h"
+#include "../../WineCompat.h"
 #include "../../vulkan/VulkanPolicy.h"
 #include "../AdapterIdentity.h"
 #include "../Cuda/OverlayNative.h"
@@ -283,6 +285,8 @@ std::atomic<bool> gFallbackFlowShaderSetLogged{false};
 std::atomic<RetireResourceFn> gRetireResourceFn{nullptr};
 xefg_unet_chain::Runtime gUNetChain;
 xefg_dispatch_dump::Dumper gDispatchDump;
+xefg_aco::Latch gAcoLatch;
+std::atomic<bool> gAcoWanted{false}, gAcoByHand{false}, gAcoSuspended{false};
 
 void RetireUNetResource(ComPtr<ID3D12Resource>&& res) noexcept
 {
@@ -581,6 +585,28 @@ bool IsEnvOn(const wchar_t* name) noexcept
     const DWORD len = GetEnvironmentVariableW(name, env, 16);
     return len > 0 && len < 16 &&
         (env[0] == L'1' || _wcsicmp(env, L"on") == 0 || _wcsicmp(env, L"true") == 0 || _wcsicmp(env, L"yes") == 0);
+}
+
+// XEFG_ACO_UNET over OptiScaler.ini [XeFG] AcoUNet: 0 or 1, and 2 uses the kernels once they are compared, whatever the clock says
+void TellAco() noexcept
+{
+    static const int env = [] {
+        wchar_t v[8]{};
+        const DWORD n = GetEnvironmentVariableW(L"XEFG_ACO_UNET", v, static_cast<DWORD>(std::size(v)));
+        return n == 1u && v[0] >= L'0' && v[0] <= L'2' ? v[0] - L'0' : -1;
+    }();
+    const bool on = env >= 0 ? env != 0 : gAcoWanted.load(std::memory_order_acquire);
+    gUNetChain.WantAco(!on || gAcoSuspended.load(std::memory_order_acquire) ? xefg_aco::Mode::Off : env == 2 ? xefg_aco::Mode::Keep : xefg_aco::Mode::Trial);
+}
+
+bool BeginAco() noexcept
+{
+    return gAcoLatch.Begin(IsEnvOn(L"XEFG_ACO_UNET_FORCE") || gAcoByHand.exchange(false, std::memory_order_acq_rel));
+}
+
+void EndAco() noexcept
+{
+    gAcoLatch.End();
 }
 
 std::vector<uint8_t> LoadDxbcFile(const std::filesystem::path& path) noexcept
@@ -1095,10 +1121,24 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         if (xefg_optical_d3d12::OnDispatch(list, ocb, recording->currentPso, recording->hostRootState, x, y, z, paddedSplatActive))
             return;
     }
+    // The dispatches that the port leaves alone run below, and it may be timing them
+    struct BehindPort
+    {
+        bool asked{false};
+        ~BehindPort()
+        {
+            if (asked)
+                xefg_dp4a_port::AfterDispatch();
+        }
+    } behindPort;
     if (recording && recording->list == list && recording->dp4aDotPort)
     {
         if (xefg_dp4a_port::OnDispatch(list, x, y, z))
+        {
+            recording->dispatched |= recording->layer != 0; // else the route would be reported as one that never ran
             return;
+        }
+        behindPort.asked = true;
     }
     if (recording && recording->list == list && recording->warpTimes &&
         xefg_warp_times::Dispatch(list, gLists.entries[I].original.bind, gLists.entries[I].original.dispatch, recording->currentPso, x, y, z, !recording->abBeginPass, "d3d12"))
@@ -2379,6 +2419,12 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             chainCb.setRootSrv = &ForwardChain<&ListVtableOrig::setRootSrv>;
             chainCb.setRootUav = &ForwardChain<&ListVtableOrig::setRootUav>;
             chainCb.dispatch = &ForwardChain<&ListVtableOrig::dispatch>;
+            // By the card's own number. vkd3d-proton has no driver of AMD's to give the kernels to
+            if (!WineCompat::IsWineOrProton())
+                chainCb.aco.chip = xefg_aco::ChipOf(probe.vendorId, probe.deviceId);
+            chainCb.aco.begin = &BeginAco;
+            chainCb.aco.settled = &EndAco;
+            gAcoLatch.For(luid, probe.deviceId);
             const bool isNativeAmdExt = nativeWmmaActive &&
                 activeNativeBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt;
             const auto chainGpuArch = arch == Arch::Rdna4 ? xefg_unet_chain::UNetArch::Rdna4
@@ -2739,6 +2785,11 @@ bool HasAmdMatrixCores() noexcept
     return arch == Arch::Rdna3 || arch == Arch::Rdna4;
 }
 
+bool MatrixNetworksRun() noexcept
+{
+    return HasAmdMatrixCores() && NativeWmmaActive() && !NativeWmmaDegraded();
+}
+
 bool IsRdna3() noexcept
 {
     return gArch.load(std::memory_order_acquire) == Arch::Rdna3;
@@ -2852,6 +2903,65 @@ uint32_t UNetChainKernelsDone() noexcept
 uint32_t UNetChainKernelsTotal() noexcept
 {
     return gUNetChain.KernelsTotal();
+}
+
+void SetAcoUNet(bool on, bool byHand) noexcept
+{
+    const bool was = gAcoWanted.exchange(on, std::memory_order_acq_rel);
+    if (byHand && on && !was)
+    {
+        gAcoByHand.store(true, std::memory_order_release);
+        gUNetChain.TryAcoAgain();
+    }
+    TellAco();
+}
+
+void SetAcoUNetMeasureSuspended(bool suspended) noexcept
+{
+    gAcoSuspended.store(suspended, std::memory_order_release);
+    TellAco();
+}
+
+void NoteAcoUNetCleanShutdown(bool deviceLost) noexcept
+{
+    if (!deviceLost)
+        gAcoLatch.End();
+}
+
+std::string AcoUNetStatus()
+{
+    using xefg_aco::Refusal;
+    using xefg_aco::Stage;
+    const auto s = gUNetChain.Aco();
+    const auto percent = [](float gain) {
+        char text[32];
+        std::snprintf(text, sizeof(text), "%.1f %%", 100.0 * static_cast<double>(gain));
+        return std::string(text);
+    };
+    switch (s.stage)
+    {
+    case Stage::Off:       return "off";
+    case Stage::Waiting:   return !HasAmdMatrixCores() ? "off: only for RX 7000 and RX 9000" : UNetChainReady() ? "waiting for the first frames" : "off: the U-Net's own chain doesn't run";
+    case Stage::Making:    return "getting ready, " + std::to_string(s.done) + " of " + std::to_string(s.of);
+    case Stage::Comparing: return "not used yet: comparing its picture, step " + std::to_string((std::min)(s.done + 1, int(s.of))) + " of " + std::to_string(s.of);
+    case Stage::Measuring: return "measuring both, for about 10 seconds";
+    case Stage::On:        return s.gain > 0.0f ? "on, same image, takes " + percent(s.gain) + " less time" : "on, same image, not timed";
+    case Stage::Slower:    return "off: the ordinary kernels are as fast on this card";
+    case Stage::NoTimes:   return "off: this card gave no times";
+    case Stage::Refused:   break;
+    }
+    switch (s.refusal)
+    {
+    case Refusal::Card:      return "off: no kernels for this card";
+    case Refusal::Files:     return "off: aco_unet.bin is missing or damaged";
+    case Refusal::Crashed:   return "off: the last game crashed with it. Untick and tick it to try again";
+    case Refusal::Driver:    return "off: AMD's driver doesn't take the kernels";
+    case Refusal::Memory:    return "off: not enough graphics memory";
+    case Refusal::Clock:     return "off: the comparison didn't come back";
+    case Refusal::Different: return "off: it didn't give the same picture. Please send the log";
+    case Refusal::None:      break;
+    }
+    return "off";
 }
 
 void SetRetireResourceCallback(RetireResourceFn fn) noexcept

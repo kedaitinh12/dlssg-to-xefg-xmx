@@ -500,6 +500,10 @@ in between a generated frame goes by what the frame of the same place found one 
 ends a turn. In the end-to-end test the frames are about as near to the real ones as without it: 4.28 of 1023 levels off instead of 4.29 at 2x, 4.57 instead of 4.50 at 4x, and 4.70
 with *For every 4th*. How much time it saves on a graphics card hasn't been measured.
 
+**Network by ACO's kernels (DX12, RX 7000/9000, Experimental)** (`AcoUNet=1`, or the environment variable `XEFG_ACO_UNET`, `1` or `0`) runs that network with the XMX
+model on machine code that ACO, the compiler of Linux' driver for AMD, has made of Overclockers' kernels for these cards. **It is off, and nobody has run it on a real
+card yet**: the machine code has only run on an emulated processor. See [Trying ACO's kernels](#trying-acos-kernels-rx-7000-and-rx-9000).
+
 **Faster networks for the XMX model** (`Model16UNet=1`, DX12 and Vulkan): the paths that run XeFG's XMX model on graphics cards without Intel's matrix cores (RX 6000,
 RTX and others) take the kernels of DP4A Performance for its U-Net and its two motion networks, too. The U-Net is the same network there with other
 weights, the motion networks have two layers more and a last layer of their own. The picture stays the same. On RX 6000 cards
@@ -594,6 +598,27 @@ crashes during its first launches, the whole CUDA path is off at the next start,
 
 To compare, stand still in one scene, wait until the menu says `on`, then note the FPS with the option on, off, off and on again.
 **Measure features** in the menu does this by itself and lists it as `cuda_chain`, see [Measuring features in-game (M1)](#measuring-features-in-game-m1).
+
+### Trying ACO's kernels (RX 7000 and RX 9000)
+
+For AMD's own driver on Windows, a DX12 game and the XMX model on matrix cores without Vulkan. Turn on **Network by ACO's kernels** in the menu while frames are generated.
+The line beside it says what it is doing, and the picture is the ordinary one until the end:
+
+1. *getting ready*: AMD's driver takes the 12 kernels, one a picture. If it refuses one, all of the network stays on the ordinary kernels.
+2. *comparing its picture, step 1 of 12*: each step also runs on the new kernel beside the ordinary one, and every byte of what both wrote is compared. Where a scale is
+   rounded, 1 byte of 256 may be 1 apart. Any other difference, and it stays off. This needs a picture that isn't empty, so not a loading screen.
+3. *measuring both, for about 10 seconds*: both take turns, and the frame rate doesn't say anything yet.
+4. *on, same image, takes 8.0 % less time*, or *off: the ordinary kernels are as fast on this card*. While it's on, a step is compared again now and then.
+
+At another resolution 2 to 4 begin again. With **Size of the U-Net** or **Side frames' U-Net at 1/2** the first and the last of the 12 steps stay on the ordinary kernels, and with
+**The U-Net's inner layers** the steps that are left out stay so.
+
+What helps us: the name of the card, the driver's version, what the line said in the end, and the log (`dlssg_to_xefg_intel_is_better.log`, the lines with `aco_unet`). If the game crashes
+or hangs, start it once more so that the next log has it: the option then stays off by itself, until you untick and tick it or set `XEFG_ACO_UNET_FORCE=1`. To see the
+new kernels whatever the clock says, set `XEFG_ACO_UNET=2`. **Measure features** lists it as `aco_unet`.
+
+`tools/aco` makes the file with the kernels, `xefg_mfg_programs\wmma\unet_chain\aco\aco_unet.bin`, out of `src/MfgPort/Aco/kernels` with Mesa 25.2.8, and `aco.yml` checks on every
+change that the committed one is exactly that and that each kernel does on all six chips (gfx1100 to gfx1103, gfx1200 and gfx1201) what the layer has to.
 
 ### Trying the tensor-core path
 
