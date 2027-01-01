@@ -2598,7 +2598,7 @@ jobs:
           Run "Used" (@("-settle", "300", "-status", "$row on, same image", "-against", "e2e\usual.bin") + $same) ('"state":"followed"', '"state":"same","steps":12', '"state":"on"')
           Run "Used, inside the window of the composition" ($quads + ("-settle", "300", "-status", "$row on, same image", "-against", "e2e\quads.bin") + $same) ('"state":"same","steps":12')
           $env:XEFG_ACO_UNET = "1"
-          Run "Timed" (@("-settle", "600", "-against", "e2e\usual.bin") + $same) ('"state":"same","steps":12', '"state":"measuring"')
+          Run "Timed" (@("-settle", "600", "-status", "$row measuring both", "-against", "e2e\usual.bin") + $same) ('"state":"same","steps":12', '"state":"measuring"')
           # What a wrong kernel writes is never shown
           $env:XEFG_ACO_UNET = "2"
           foreach ($wrong in 1, 2, 3) {
