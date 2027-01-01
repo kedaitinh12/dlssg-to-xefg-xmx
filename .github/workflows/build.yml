@@ -2661,7 +2661,10 @@ jobs:
           $performance = "-set", "HudTierMode=5", "-set", "NetworkPath=5", "-set", "FastNetworks=0", "-size", "320x180", "-parts"
           $coarse = "-set", "CoarseReuse=1", "-status", "The coarse motion network (Vulkan): For every 2nd | on: left out in "
           $inner = "-set", "DeepReuse=1", "-status", "The U-Net's inner layers (Vulkan): For every 2nd | on: left out in "
-          Run "DP4A Performance, 2x" $performance
+          Run "DP4A Performance, 2x" ($performance + ("-save", "e2e\game.bin"))
+          # A game that says it is RTX Remix, which the mod leaves alone as every DXVK otherwise
+          Run "The same by RTX Remix" ($performance + ("-engine", "DXVK_NvRemix", "-set", "RemixFrames=1", "-against", "e2e\game.bin", "-atmost", "0", "0"))
+          if (-not (Select-String -Quiet -SimpleMatch "Vulkan RTX Remix: its instance and device are prepared" (Get-ChildItem e2e\*.log))) { $failed += "the log says nothing of RTX Remix" }
           Run "The coarse motion network for every 2nd picture" ($performance + $coarse)
           Run "The U-Net's inner layers for every 2nd picture" ($performance + $inner)
           Run "Both at 4x" ($performance + $coarse + $inner + ("-frames", "3"))

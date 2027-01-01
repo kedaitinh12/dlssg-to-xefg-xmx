@@ -70,7 +70,7 @@ inline void SayWhatRuns()
 class Vulkan final : public Gpu
 {
 public:
-	explicit Vulkan(bool listening) : listen(listening) {}
+	explicit Vulkan(bool listening, std::string engineName = {}) : listen(listening), engine(std::move(engineName)) {}
 
 	// The mod's hooks have to be there before the game makes its device
 	HMODULE Start(const char* dll, const std::function<bool(HMODULE)>& init) override
@@ -88,6 +88,7 @@ public:
 		const auto createInstance = Export<PFN_vkCreateInstance>(loader, "vkCreateInstance");
 		VkApplicationInfo app{ VK_STRUCTURE_TYPE_APPLICATION_INFO };
 		app.apiVersion = VK_API_VERSION_1_3;
+		app.pEngineName = engine.empty() ? nullptr : engine.c_str();
 		VkInstanceCreateInfo ii{ VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
 		ii.pApplicationInfo = &app;
 		VkDebugUtilsMessengerCreateInfoEXT mi{ VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT };
@@ -382,6 +383,7 @@ private:
 	}
 
 	bool listen;
+	std::string engine;
 	VkInstance instance = VK_NULL_HANDLE;
 	VkPhysicalDevice physical = VK_NULL_HANDLE;
 	VkPhysicalDeviceMemoryProperties memory{};

@@ -181,7 +181,7 @@ constexpr const Setting* Find(std::string_view key) noexcept
 
 // What only Default Settings puts back, and counts from the game's next start
 inline constexpr std::string_view kOthersAtStart[] = {
-	"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "VkAmdAntiLag", "OwnRr", "RayReconstruction", "OpenRr", "XeFgHostMode", "NvDlss",
+	"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "VkAmdAntiLag", "RemixFrames", "OwnRr", "RayReconstruction", "OpenRr", "XeFgHostMode", "NvDlss",
 	"NvDlssDlls", "ForceDRED", "WmmaGpuBench", "CoopLayerBench", "CoopMatTune", "CoopRdna3RegMode",
 };
 

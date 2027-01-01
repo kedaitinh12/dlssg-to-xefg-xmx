@@ -54,6 +54,7 @@ namespace Plugin
 		std::atomic_bool vkAmdAntiLag = false;
 		// Opt-in: the game's compute shaders with ray queries run 32 lanes wide on AMD's cards that can do 32 and 64 (src/vulkan/RayQueryWave32.h), and
 		// RTX Remix's sparse rendering works there (src/vulkan/RemixRadeon.h). Overridden by XEFG_VK_RT_WAVE32
+		std::atomic_bool remixFrames = false;      // RTX Remix's instance and device as those of a Vulkan game (src/vulkan/VulkanHost.cpp). Overridden by XEFG_REMIX_FRAMES
 		std::atomic_bool vkRayQueryWave32 = false;
 		// Experimental D3D12->Vulkan VK_KHR_cooperative_matrix bridge (default on; disable in OptiScaler menu or via
 		// XEFG_D3D12_VULKAN_WMMA=0 to fall back to D3D12 cs_6_6 WMMA overrides if a game freezes or conflicts with hooks)

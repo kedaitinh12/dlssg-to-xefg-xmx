@@ -483,6 +483,10 @@ Portal with RTX the author of the layer that this comes from measured 38.8 frame
 at 4K with Ray Reconstruction. Nobody has tried it with this mod yet. The log says `Vulkan RTX Remix: the game is told 32 lanes` when it works; turn
 the setting off if the picture is wrong.
 
+RTX Remix draws with Vulkan and asks for DLSS Frame Generation itself. The mod leaves its instance and device alone as it does those of every DXVK. With **Frames in games with
+RTX Remix** (`RemixFrames=1`, off, or `XEFG_REMIX_FRAMES=1`) it gets ready for them as for a Vulkan game, and the two things for Radeon above aren't done. Only a made-up game that
+says it is Remix has run with it, nobody has tried a real one yet. It counts from the next start of the game.
+
 For slow cards on **DP4A Performance**, and on the XMX model with an RX 7000 or 9000 in DX12 games: **Size of the U-Net** (`UNetScale=1` or `2`) runs the largest part of XeFG's network on a
 picture of 3/4 or 1/2 of the size and enlarges what comes out. Use it where the game gives a picture without its interface (Cleaner UI's line says so):
 in the end-to-end test the frames are then as near to the real ones as with the whole size (3.0 of 1023 levels off for both, 3.6 at 1/2). Without such

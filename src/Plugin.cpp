@@ -998,7 +998,7 @@ namespace
 	// Every setting of the mod's, by its key in the ini
 	static const char* const kAllKeys[] = {
 		"AcoUNet", "AcoCompose", // on a line of its own: the others are changed often
-		"NetworkPath", "UNetScale", "UNetSideHalf", "DeepReuse", "CoarseReuse", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "VkRayQueryWave32",
+		"NetworkPath", "UNetScale", "UNetSideHalf", "DeepReuse", "CoarseReuse", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "RemixFrames", "VkRayQueryWave32",
 		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "CleanTrails", "PacingSpinlockSleep",
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
@@ -1034,6 +1034,7 @@ namespace
 		Plugin::options.autoVrrPacing = false;
 		Plugin::options.vkSourcePacing = false;
 		Plugin::options.vkAmdAntiLag = false;
+		Plugin::options.remixFrames = false;
 		Plugin::options.vkRayQueryWave32 = false;
 		Plugin::options.d3d12VulkanWmmaBridge = true;
 		Plugin::options.overlapMode = 2;
@@ -1215,6 +1216,7 @@ namespace
 		f("AutoVrrPacing", o.autoVrrPacing);
 		f("VulkanSourcePacing", o.vkSourcePacing);
 		f("VkAmdAntiLag", o.vkAmdAntiLag);
+		f("RemixFrames", o.remixFrames);
 		f("PacingSpinlockSleep", o.pacingSpinlockSleep);
 		f("VramGuard", o.vramGuard);
 		f("D3D12VulkanWmmaBridge", o.d3d12VulkanWmmaBridge);
@@ -1821,6 +1823,25 @@ namespace
 				HelpFor("VulkanWarpAnyAmd", "Lets \"Rewritten warp\", \"Warp colors in composition\" and \"Faster motion splat\" run in Vulkan games on\n"
 					  "Windows and on GPUs other than the RX 6700 series, NVIDIA's and Intel's too. Nobody has tested or measured them there.\n"
 					  "DP4A models only. If the game crashes, they stay off the next time. Applies after game restart.");
+			}
+
+			// 2b2. RTX Remix, which the mod leaves alone otherwise as every DXVK
+			{
+				int envRemix = 0;
+				const bool envLocked = readEnvOverride(L"XEFG_REMIX_FRAMES", envRemix);
+				bool remix = envLocked ? envRemix != 0 : Plugin::options.remixFrames.load(std::memory_order_relaxed);
+				{
+					ScopedDisable dis(envLocked);
+					if (api->Checkbox("Frames in games with RTX Remix (Vulkan, Experimental)", &remix))
+					{
+						Plugin::options.remixFrames.store(remix, std::memory_order_relaxed);
+						api->SetBool(self, "RemixFrames", remix);
+						NotifySettingChanged(NoticeKind::RestartGame, "Frames in games with RTX Remix");
+					}
+				}
+				HelpFor("RemixFrames", "RTX Remix (Portal with RTX, Half-Life 2 RTX) draws with Vulkan and asks for DLSS Frame Generation itself. The mod leaves it alone as it leaves\n"
+						   "every DXVK alone; with this it gets ready for it as for a Vulkan game. Nobody has tried it in such a game yet, only with a made-up one.\n"
+						   "If the game doesn't start any more, put RemixFrames=false into the ini file. Applies after game restart.");
 			}
 
 			// 2c. The game's own ray queries, not the frames
@@ -4818,6 +4839,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.autoVrrPacing = getBoolSetting("AutoVrrPacing", Plugin::options.autoVrrPacing);
 	Plugin::options.vkSourcePacing = getBoolSetting("VulkanSourcePacing", Plugin::options.vkSourcePacing);
 	Plugin::options.vkAmdAntiLag = getBoolSetting("VkAmdAntiLag", Plugin::options.vkAmdAntiLag);
+	Plugin::options.remixFrames = getBoolSetting("RemixFrames", false);
 	Plugin::options.vkRayQueryWave32 = getBoolSetting("VkRayQueryWave32", Plugin::options.vkRayQueryWave32);
 	Plugin::options.d3d12VulkanWmmaBridge = getBoolSetting("D3D12VulkanWmmaBridge", Plugin::options.d3d12VulkanWmmaBridge);
 	Plugin::options.rewrittenWarp = getBoolSetting("RewrittenWarp", Plugin::options.rewrittenWarp);
