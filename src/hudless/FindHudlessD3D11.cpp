@@ -474,7 +474,7 @@ namespace
 
 namespace find_hudless::d3d11
 {
-	void Watch() noexcept
+	bool Watch() noexcept
 	{
 		static std::once_flag once;
 		std::call_once(once, [] {
@@ -499,6 +499,7 @@ namespace find_hudless::d3d11
 			gActive.store(true, std::memory_order_relaxed);
 			Log::Info("The picture without HUD is looked for in what the game draws with Direct3D 11 too");
 		});
+		return gActive.load(std::memory_order_relaxed);
 	}
 
 	Kept Find(ID3D12Device* device, uint32_t width, uint32_t height, DXGI_FORMAT format, uint32_t source) noexcept

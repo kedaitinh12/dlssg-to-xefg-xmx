@@ -39,7 +39,7 @@ namespace find_hudless
 	namespace d3d11
 	{
 		struct Kept { ID3D12Resource* picture = nullptr; uint32_t copy = 0u; }; // in COMMON
-		void Watch() noexcept; // once, if the game has loaded Direct3D 11
+		bool Watch() noexcept; // once, if the game has loaded Direct3D 11. False: nothing is followed there
 		// The frame that was shown last. source: FindHudlessPolicy.h's
 		Kept Find(ID3D12Device* device, uint32_t width, uint32_t height, DXGI_FORMAT format, uint32_t source) noexcept;
 	}

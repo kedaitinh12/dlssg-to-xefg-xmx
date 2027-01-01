@@ -37,6 +37,8 @@ public:
 	// As a game does: the scene, which a texture has, and with's interface over it, both into the picture. Or, beside it, the scene into a picture of its own
 	// (side, of Kind::Hudless) and only then all of it into the shown one
 	virtual void Draw(uint32_t /*picture*/, uint32_t /*scene*/, uint32_t /*with*/, uint32_t /*side*/, bool /*beside*/) { Stop("this test doesn't draw", 0); }
+	// The same by a game on Direct3D 11, which is shown with Direct3D 12 as OptiScaler does it: from what the textures have in the CPU's memory
+	virtual void Draw11(uint32_t /*picture*/, const void* /*scene*/, const void* /*with*/, bool /*beside*/) { Stop("this test doesn't draw with Direct3D 11", 0); }
 	virtual void Run() = 0;
 	virtual void Wait() = 0; // until the queue is done
 

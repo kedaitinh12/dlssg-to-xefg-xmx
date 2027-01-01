@@ -1369,8 +1369,9 @@ namespace find_hudless
 			ID3D12Resource* shared = nullptr;
 			if (!all.trial.Rests())
 				picture = all.copies.Use(all.order.Copy(id, source));
-			if (!picture && ++all.without == 30u)
-				d3d11::Watch(); // the game may draw with that, and OptiScaler shows it with Direct3D 12
+			// The game may draw with that, and OptiScaler shows it with Direct3D 12. Then it's looked for from the beginning
+			if (!picture && ++all.without == 30u && d3d11::Watch())
+				all.trial.Clear();
 			// It is told of each frame, whatever comes of it
 			if (const auto kept = d3d11::Find(device, width, height, format, source); kept.picture && !picture && !all.trial.Rests())
 				if (uint32_t copy = 0u; const auto to = all.copies.Hand(device, copy))

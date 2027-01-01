@@ -1745,6 +1745,9 @@ jobs:
             $find = "-set", "FindHudless=1", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD", "-before", "12", "-against", "e2e\given.bin", "-atmost", "64", "0.5"
             Run "It's found before the interface is drawn" ($find + ("-drawn", "over", "-status", "[found: from before the HUD is drawn over it]"))
             Run "It's found beside the shown one" ($find + ("-drawn", "beside", "-status", "[found: a picture that the game finished before the shown one]"))
+            # A game on Direct3D 11 that is shown with Direct3D 12, as OptiScaler does it
+            Run "It's found in a Direct3D 11 game" ($find + ("-d3d11", "-drawn", "over", "-settle", "180", "-status", "[found: from before the HUD is drawn over it]"))
+            Run "Beside the shown one in a Direct3D 11 game" ($find + ("-d3d11", "-drawn", "beside", "-settle", "180", "-status", "[found: a picture that the game finished before the shown one]"))
             Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
             $env:XEFG_SPLAT_PAD = "off"
             Run "The same without the padded splat" ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "1023", "100")

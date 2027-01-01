@@ -6,6 +6,7 @@
 #include "draw_shaders.h"
 #include "gpu.h"
 
+#include <d3d11_4.h>
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
 #include <dxgi1_6.h>
@@ -245,6 +246,56 @@ public:
 		back(with, kRead);
 	}
 
+	void Draw11(uint32_t picture, const void* scene, const void* with, bool beside) override
+	{
+		const D3D12_RESOURCE_DESC d = textures[picture].resource->GetDesc();
+		const UINT w = static_cast<UINT>(d.Width), h = d.Height;
+		Eleven& e = eleven;
+		if (!e.device) MakeEleven(w, h, d.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R10G10B10A2_UNORM);
+		ID3D11DeviceContext* const c = e.context.Get();
+		c->UpdateSubresource(e.pictures[0].Get(), 0u, nullptr, scene, w * 4u, 0u);
+		c->UpdateSubresource(e.pictures[1].Get(), 0u, nullptr, with, w * 4u, 0u);
+		const D3D11_VIEWPORT view{ 0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f };
+		const D3D11_RECT cut{ 0, 0, static_cast<LONG>(w), static_cast<LONG>(h) };
+		const auto draw = [&](ID3D11RenderTargetView* into, int from, bool whole) {
+			c->ClearState();
+			c->OMSetRenderTargets(1u, &into, nullptr);
+			c->RSSetViewports(1u, &view);
+			c->RSSetScissorRects(1u, &cut);
+			c->RSSetState(e.raster.Get());
+			c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			c->VSSetShader(e.vertex[whole ? 0 : 1].Get(), nullptr, 0u);
+			c->PSSetShader(e.pixel.Get(), nullptr, 0u);
+			c->PSSetShaderResources(0u, 1u, e.reads[from].GetAddressOf());
+			if (whole) c->Draw(3u, 0u);
+			else c->DrawInstanced(6u, 2u, 0u, 0u);
+		};
+		if (beside)
+		{
+			draw(e.side.Get(), 0, true);
+			draw(e.back.Get(), 1, true);
+		}
+		else
+		{
+			draw(e.back.Get(), 0, true);
+			draw(e.back.Get(), 1, false);
+		}
+		// It's shown: over to Direct3D 12, whose queue waits for that
+		c->ClearState();
+		Ptr<ID3D11Texture2D> back;
+		Check(e.chain->GetBuffer(0u, IID_PPV_ARGS(&back)), "GetBuffer");
+		c->CopyResource(e.shared.Get(), back.Get());
+		Check(e.context->Signal(e.fence.Get(), ++e.value), "the Direct3D 11 fence");
+		c->Flush();
+		Check(e.chain->Present(0u, 0u), "Present");
+		Check(queue->Wait(e.fence12.Get(), e.value), "the queue's Wait");
+		const Tex& t = textures[picture];
+		const D3D12_TEXTURE_COPY_LOCATION to{ t.resource.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {} }, from{ e.shared12.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {} };
+		Go(t, t.state, D3D12_RESOURCE_STATE_COPY_DEST);
+		list->CopyTextureRegion(&to, 0u, 0u, 0u, &from, nullptr); // a shared one goes from COMMON to be read by itself
+		Go(t, D3D12_RESOURCE_STATE_COPY_DEST, t.state);
+	}
+
 	void Run() override
 	{
 		Check(list->Close(), "the list's Close");
@@ -447,6 +498,82 @@ private:
 		Check(device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&drawTargets)), "CreateDescriptorHeap");
 		h = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kDraws, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0u };
 		Check(device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&drawReads)), "CreateDescriptorHeap");
+	}
+
+	// A game's device, and its swap chain in a window that nobody sees
+	struct Eleven
+	{
+		Ptr<ID3D11Device5> device;
+		Ptr<ID3D11DeviceContext4> context;
+		Ptr<IDXGISwapChain1> chain;
+		Ptr<ID3D11RenderTargetView> back, side;
+		Ptr<ID3D11Texture2D> pictures[3], shared; // the scene, all of it, and the scene's own one
+		Ptr<ID3D11ShaderResourceView> reads[2];
+		Ptr<ID3D11VertexShader> vertex[2];
+		Ptr<ID3D11PixelShader> pixel;
+		Ptr<ID3D11RasterizerState> raster;
+		Ptr<ID3D11Fence> fence;
+		uint64_t value = 0u;
+		Ptr<ID3D12Resource> shared12;
+		Ptr<ID3D12Fence> fence12;
+	} eleven;
+	void MakeEleven(UINT w, UINT h, DXGI_FORMAT format)
+	{
+		Eleven& e = eleven;
+		const auto make = Export<PFN_D3D11_CREATE_DEVICE>(LoadLibraryA("d3d11.dll"), "D3D11CreateDevice");
+		Ptr<IDXGIFactory4> factory;
+		Ptr<IDXGIAdapter> on;
+		Check(CreateDXGIFactory2(0u, IID_PPV_ARGS(&factory)), "CreateDXGIFactory2");
+		Check(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&on)), "EnumAdapterByLuid");
+		Ptr<ID3D11Device> made;
+		Ptr<ID3D11DeviceContext> context;
+		Check(make(on.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0u, nullptr, 0u, D3D11_SDK_VERSION, &made, nullptr, &context), "D3D11CreateDevice");
+		Check(made.As(&e.device), "ID3D11Device5");
+		Check(context.As(&e.context), "ID3D11DeviceContext4");
+		const HWND window = CreateWindowExA(0u, "STATIC", "", WS_POPUP, 0, 0, static_cast<int>(w), static_cast<int>(h), nullptr, nullptr, nullptr, nullptr);
+		DXGI_SWAP_CHAIN_DESC1 s{};
+		s.Width = w;
+		s.Height = h;
+		s.Format = format;
+		s.SampleDesc.Count = 1u;
+		s.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+		s.BufferCount = 2u;
+		s.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+		Check(factory->CreateSwapChainForHwnd(e.device.Get(), window, &s, nullptr, nullptr, &e.chain), "CreateSwapChainForHwnd");
+		Ptr<ID3D11Texture2D> back;
+		Check(e.chain->GetBuffer(0u, IID_PPV_ARGS(&back)), "GetBuffer");
+		Check(e.device->CreateRenderTargetView(back.Get(), nullptr, &e.back), "CreateRenderTargetView");
+		D3D11_TEXTURE2D_DESC t{ w, h, 1u, 1u, format, { 1u, 0u }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0u, 0u };
+		for (Ptr<ID3D11Texture2D>& p : e.pictures) Check(e.device->CreateTexture2D(&t, nullptr, &p), "CreateTexture2D");
+		for (int i = 0; i < 2; ++i) Check(e.device->CreateShaderResourceView(e.pictures[i].Get(), nullptr, &e.reads[i]), "CreateShaderResourceView");
+		Check(e.device->CreateRenderTargetView(e.pictures[2].Get(), nullptr, &e.side), "CreateRenderTargetView");
+		D3D11_RASTERIZER_DESC r{};
+		r.FillMode = D3D11_FILL_SOLID;
+		r.CullMode = D3D11_CULL_NONE;
+		r.DepthClipEnable = TRUE;
+		Check(e.device->CreateRasterizerState(&r, &e.raster), "CreateRasterizerState");
+		using Compile = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
+		const auto compile = Export<Compile>(LoadLibraryA("d3dcompiler_47.dll"), "D3DCompile");
+		const char* const entries[3][2] = { { "WholeVS", "vs_5_0" }, { "PartsVS", "vs_5_0" }, { "TakePS", "ps_5_0" } };
+		for (int i = 0; i < 3; ++i)
+		{
+			Ptr<ID3DBlob> code;
+			Check(compile(DrawShaders::kHlsl, sizeof(DrawShaders::kHlsl) - 1u, nullptr, nullptr, nullptr, entries[i][0], entries[i][1], 0u, 0u, &code, nullptr), entries[i][0]);
+			Check(i < 2 ? e.device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &e.vertex[i]) :
+				e.device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &e.pixel), "a shader");
+		}
+		t.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+		Check(e.device->CreateTexture2D(&t, nullptr, &e.shared), "a shared texture");
+		Ptr<IDXGIResource1> surface;
+		HANDLE handle = nullptr;
+		Check(e.shared.As(&surface), "IDXGIResource1");
+		Check(surface->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &handle), "CreateSharedHandle");
+		Check(device->OpenSharedHandle(handle, IID_PPV_ARGS(&e.shared12)), "OpenSharedHandle");
+		CloseHandle(handle);
+		Check(e.device->CreateFence(0u, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(&e.fence)), "ID3D11Fence");
+		Check(e.fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &handle), "the fence's handle");
+		Check(device->OpenSharedHandle(handle, IID_PPV_ARGS(&e.fence12)), "the fence");
+		CloseHandle(handle);
 	}
 
 	static constexpr uint32_t kDraws = 64u; // far more than one frame has
