@@ -2287,16 +2287,23 @@ int main(int argc, char** argv)
 			period = 1.03 * limit;
 			std::printf("the limit is %.1f ms here\n", limit);
 			const auto given = [&] { return Count(Text(log), waits_checks::kGiven); };
+			const auto measure = [&](const char* name) {
+				for (const double share : { 0.75, 0.94 })
+					waits_checks::Measure(name, waiter, limit, share, [&] {
+						x = (x + kStep) % static_cast<int>(game->width - kBar);
+						(void)game->Frame(x);
+					});
+			};
 			if (waitsOff)
 			{
 				const bool goesOn = play(120, nullptr);
-				waits_checks::Measure("without one more", waiter, limit, show);
+				measure("without one more");
 				const int free = waiter.Free(show);
 				Check("switched off, the game keeps its own number", goesOn && given() == 0u && free == 1 && waiter.Most() == 1u, std::to_string(free) + " are free");
 				return finish();
 			}
 			if (until(30000.0, [&] { return given() >= 1u; }))
-				waits_checks::Measure("with one more", waiter, limit, show);
+				measure("with one more");
 		}
 		waits_checks::Run(window, waiter, [&] { return Text(log); }, until, [&](int pictures) { return play(pictures, nullptr); }, show);
 		return finish();

@@ -1020,6 +1020,8 @@ void Other(const std::string& name, const wchar_t* folder, xemfg_standalone::Sr 
 	}
 	if (end) // in the middle of its first pictures
 	{
+		// CI keeps the folder of the dlls for its next run, and with it what was tried there: a choice that has worked once is never marked again
+		DeleteFileW((which.folder + L"XeMFG-tried.txt").c_str());
 		Which short_ = which;
 		short_.endAt = 5;
 		(void)Upscaled(bench, 192u, 108u, 384u, 216u, 40, 0.0, 1.0, short_);
