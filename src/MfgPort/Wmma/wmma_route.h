@@ -103,6 +103,10 @@ void SetAcoUNet(bool on, bool byHand = false) noexcept;
 void SetAcoUNetMeasureSuspended(bool suspended) noexcept;
 void NoteAcoUNetCleanShutdown(bool deviceLost) noexcept;
 std::string AcoUNetStatus(); // for the menu. Begins with "on" while its frames are shown
+// And that network's last step together with the composition, as one of those kernels (Aco/AcoCompose.h), OptiScaler.ini AcoCompose. Off by default
+void SetAcoCompose(bool on, bool byHand = false) noexcept;
+void SetAcoComposeMeasureSuspended(bool suspended) noexcept;
+std::string AcoComposeStatus();
 // P3 (upstream FakeMichau): release padded splat PSO pairs owned by `device` (or all when nullptr).
 void ReleasePaddedSplats(ID3D12Device* device) noexcept;
 

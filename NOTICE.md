@@ -368,6 +368,11 @@ Fork arithmetic modifications in W1c (only two locations):
   `tools/aco/patch_mesa.py`, `compile_null.cpp` and `BuildAcoUNet.py` are after Valarck's `experiments/aco-win-rdna2` (`patch_mesa.py`, `dump.inc`,
   `compile_null.cpp`, `overclockers_objects.py`, GPL-3.0), and the code they make is the same.
 - `tests/aco/emulator.h` and the check in `aco_unet_test.cpp` are after `check_unet.cpp` and `check_overclockers.cpp` there (GPL-3.0).
+- `src/MfgPort/Aco/kernels/tail_compose.comp` (the last layer and the composition in one) is `experiments/native-aco/kernels/tail_compose_map.comp` of XeFG-Native-ACO
+  v14-preview by way of Valarck's `src/aco/overclockers/tail_compose.comp` (same commits, GPL-3.0), changed: it reads this mod's motion map, flow map and turn of the
+  camera, all of its buffers by address. That the step waits for the composition, is recorded late if another one comes (`src/MfgPort/Aco/AcoCompose.h`), and how both
+  pictures are compared, are after `DeferTail`, `LateTail` and `MeasureCompose` of Valarck's `src/TunedNative.inl` (GPL-3.0), `tests/aco/compose.h` after
+  `check_overclockers.cpp`.
 
 ### The U-Net in one chain on tensor cores (upstream dlssg-to-xefg after build 25)
 - `src/MfgPort/Cuda/xefg_cuda_chain.cu` (the kernels, how weights and tensors lie in memory), `xefg_cuda_chain_variants.inc` and

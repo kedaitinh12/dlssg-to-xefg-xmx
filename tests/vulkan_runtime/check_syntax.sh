@@ -76,6 +76,7 @@ sources=(
 	src/MfgPort/Wmma/MfgUNetChainPolicy.h
 	src/MfgPort/Aco/AcoUNetPolicy.h
 	src/MfgPort/Aco/AcoUNetD3d12.h
+	src/MfgPort/Aco/AcoCompose.h
 	src/MfgPort/Aco/AcoUNetRuntime.h
 	tests/vulkan_runtime/tensor_api_check.cpp
 	src/VulkanProvider.cpp

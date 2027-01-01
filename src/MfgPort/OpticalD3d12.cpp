@@ -16,6 +16,7 @@
 #include <Windows.h>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
+#include "Aco/AcoCompose.h"
 #endif
 
 #include <algorithm>
@@ -1644,6 +1645,66 @@ namespace
 		return kinds[0] == kinds[1] ? kinds[0] : HudPicture::None;
 	}
 
+	static_assert(xefg_provider_desc::kComposeDescriptors == 2u * xefg_aco::Compose::kOwnSets);
+
+	xefg_aco::ListCalls AcoCalls(const CmdListCallbacks& cb) noexcept
+	{
+		xefg_aco::ListCalls c{};
+		c.setRootSig = cb.setRootSig;
+		c.setPso = cb.setPso;
+		c.setRootTable = cb.setRootTable;
+		c.setRootConsts = cb.setRootConsts;
+		c.resourceBarrier = cb.resourceBarrier;
+		c.dispatch = cb.dispatch;
+		c.copyTextureRegion = cb.copyTextureRegion;
+		return c;
+	}
+
+	// What the composition by quads reads and writes, for the kernel that makes the U-Net's last step with it. False: they don't go together. t0: the texture that
+	// this composition reads from the network
+	bool AcoCompositionLocked(ID3D12GraphicsCommandList* list, ID3D12DescriptorHeap* heap, const D3D12_GPU_DESCRIPTOR_HANDLE (&cTbl)[8], const uint32_t (&numbers)[64],
+		uint64_t t0, const OpticalD3d12Policy::D3d12DescriptorInfo& picture, xefg_aco::Composition& c) noexcept
+	{
+		using Info = OpticalD3d12Policy::D3d12DescriptorInfo;
+		D3D12_GPU_DESCRIPTOR_HANDLE skip{}, made{};
+		if (!gRt.flowMap || !gRt.map0 || !gRt.map1 || !xefg_aco::TheCompose().Textures(list, skip, made))
+			return false;
+		const auto of = [&](D3D12_GPU_DESCRIPTOR_HANDLE table, uint32_t offset, Info& info) {
+			return xefg_provider_desc::ResolveGpuHandle(gRt.device, heap, table, offset, info) && info.resource != 0u;
+		};
+		Info s{}, m{}, still[2]{}, shown[2]{}, buffers[3]{};
+		if (!of(skip, 0u, s) || !of(made, 0u, m) || m.resource != t0)
+			return false;
+		// The kernel reads each frame once: where the camera's turn is taken out and where it isn't, it has to be the same picture
+		for (uint32_t i = 0; i < 2u; ++i)
+			if (!of(cTbl[6u + i], 0u, still[i]) || !of(gRt.armedShown[i], 0u, shown[i]) || still[i].resource != shown[i].resource || still[i].viewFormat != shown[i].viewFormat)
+				return false;
+		for (uint32_t i = 0; i < 3u; ++i)
+			if (!of(cTbl[1], i, buffers[i]) || buffers[i].gpuVa == 0u)
+				return false;
+		// Of 32 bits a pixel, which it can write without a conversion by hand
+		if (picture.viewFormat != static_cast<uint32_t>(DXGI_FORMAT_R10G10B10A2_UNORM) && picture.viewFormat != static_cast<uint32_t>(DXGI_FORMAT_R8G8B8A8_UNORM) &&
+		    picture.viewFormat != static_cast<uint32_t>(DXGI_FORMAT_B8G8R8A8_UNORM))
+			return false;
+		c.device = gRt.device;
+		std::memcpy(c.numbers, numbers, sizeof(c.numbers));
+		c.memory = { gRt.flowMap->GetGPUVirtualAddress(), gRt.map0->GetGPUVirtualAddress(), gRt.map1->GetGPUVirtualAddress(),
+			buffers[0].gpuVa, buffers[1].gpuVa, buffers[2].gpuVa };
+		c.picture = cTbl[2];
+		c.older = gRt.armedShown[0], c.newer = gRt.armedShown[1];
+		c.motion = gRt.armedWarpTables[3];
+		c.noise = { gRt.armedWarpTables[5].ptr + 4ull * gRt.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+		c.format = picture.viewFormat;
+		c.skip = s.resource;
+		c.user = heap;
+		c.own = [](void* user, uint32_t index, D3D12_CPU_DESCRIPTOR_HANDLE& cpu, D3D12_GPU_DESCRIPTOR_HANDLE& gpu) noexcept {
+			return index < xefg_provider_desc::kComposeDescriptors &&
+				xefg_provider_desc::OwnDescriptor(gRt.device, static_cast<ID3D12DescriptorHeap*>(user),
+					xefg_provider_desc::kShownDescriptors + xefg_provider_desc::kOutputDescriptors + index, cpu, gpu);
+		};
+		return true;
+	}
+
 	// Views of the shown pictures for this pair, in XeFG's heap and as XeFG makes them. There is room for those of many pairs, so the ones that
 	// the GPU still reads stay
 	bool ShownViewsLocked(ID3D12DescriptorHeap* heap, uint32_t w, uint32_t h) noexcept
@@ -2437,6 +2498,21 @@ void TagProviderComputePso(ID3D12PipelineState* pso, const void* bytecode, SIZE_
 bool IsTaggedPso(ID3D12PipelineState* pso) noexcept
 {
 	return QueryPsoTag(pso) != 0u;
+}
+
+bool IsCompositionPso(ID3D12PipelineState* pso) noexcept
+{
+	const uint32_t tag = QueryPsoTag(pso);
+	return tag == kPsoTagCompose || tag == kPsoTagComposePacked;
+}
+
+bool ComposesPlainly() noexcept
+{
+	std::lock_guard lock(gRt.mutex);
+	return gRt.enabled && gRt.device && gRt.armedKind.model16 && gRt.sm.State() == OpticalD3d12Policy::WindowState::Armed &&
+	       gRt.lastComposeKnown && gRt.lastComposeUseQuads && !gRt.armedHudActive && !gRt.armedFed &&
+	       (!gRt.lastComposeSharp || gRt.latchedSharpSuspend || gRt.latchedForceDisableSharp) &&
+	       !InterfaceShown::gOn.load(std::memory_order_relaxed);
 }
 
 void BeginExecute(
@@ -3894,8 +3970,20 @@ bool OnDispatch(
 			for (UINT i = 0; i < 8; ++i) cb.setRootTable(list, i, gRt.armedFed && i >= 6u ? gRt.armedShown[i - 6u] : cTbl[i]);
 		};
 
+		// The U-Net's last step and this one by one kernel, if that step was left out for it. Where another composition runs, the step is recorded here first
+		const auto acoCalls = AcoCalls(cb);
+		xefg_aco::Composition both{};
+		const bool plain = act.useQuads && !useHudCompose && !useSharpQuads && !useSharpHudless && !gRt.armedFed && !showsInterface && model16 &&
+		                   AcoCompositionLocked(list, heap, cTbl, cbComp, dT0.resource, dOutU0, both);
+		if (plain)
+			EmitMapUavBarrier(list, cb);
+		const bool byAco = xefg_aco::TheCompose().Record(list, acoCalls, plain ? &both : nullptr);
+
 		gRt.lastComposeHasWave32 = false;
-		if (useHudCompose)
+		if (byAco)
+		{
+		}
+		else if (useHudCompose)
 		{
 			const bool useSharpList = useSharpQuads && gRt.tier4SharpPsosReady.load(std::memory_order_acquire) &&
 			                          (byXefg ? gRt.hudComposeXefgRs && sharpXefg.list && sharpXefg.hud : gRt.psoSharpQuadsList && gRt.psoSharpQuadsHud);
@@ -4050,21 +4138,31 @@ bool OnDispatch(
 					}
 				}
 			}
-			cb.setRootSig(list, gRt.composeRs.Get());
-			setTables();
-			cb.setRootSrv(list, 8, gRt.armedFlowVa);           // t17 flow
-			cb.setRootTable(list, 9, gRt.armedShown[0]);       // t20 frame A
-			cb.setRootTable(list, 10, gRt.armedShown[1]);      // t21 frame B
-			cb.setRootTable(list, 11, gRt.armedWarpTables[3]); // t29 motion
-			cb.setRootTable(list, 12, gRt.armedWarpTables[5]); // t31 noise (offset 4)
-			cb.setRootCbv(list, 13, ringGpu + kOffCbvCompose);
-			cb.setRootUav(list, 14, gRt.map0->GetGPUVirtualAddress());
-			cb.setRootUav(list, 15, gRt.map1->GetGPUVirtualAddress());
-			cb.setPso(list, act.useQuads ? gRt.psoComposeQuads.Get() : gRt.psoComposeMap.Get());
+			const auto bind = [&](D3D12_GPU_DESCRIPTOR_HANDLE picture) {
+				cb.setRootSig(list, gRt.composeRs.Get());
+				setTables();
+				if (picture.ptr != cTbl[2].ptr)
+					cb.setRootTable(list, 2, picture);
+				cb.setRootSrv(list, 8, gRt.armedFlowVa);           // t17 flow
+				cb.setRootTable(list, 9, gRt.armedShown[0]);       // t20 frame A
+				cb.setRootTable(list, 10, gRt.armedShown[1]);      // t21 frame B
+				cb.setRootTable(list, 11, gRt.armedWarpTables[3]); // t29 motion
+				cb.setRootTable(list, 12, gRt.armedWarpTables[5]); // t31 noise (offset 4)
+				cb.setRootCbv(list, 13, ringGpu + kOffCbvCompose);
+				cb.setRootUav(list, 14, gRt.map0->GetGPUVirtualAddress());
+				cb.setRootUav(list, 15, gRt.map1->GetGPUVirtualAddress());
+				cb.setPso(list, act.useQuads ? gRt.psoComposeQuads.Get() : gRt.psoComposeMap.Get());
+			};
+			bind(cTbl[2]);
 
 			// 3. UAV barrier(map0, map1) + Dispatch new composition
 			EmitMapUavBarrier(list, cb);
 			cb.dispatch(list, act.composeArgs.x, act.composeArgs.y, act.composeArgs.z);
+			if (plain)
+				xefg_aco::TheCompose().Try(list, acoCalls, &both, [&](D3D12_GPU_DESCRIPTOR_HANDLE picture) {
+					bind(picture);
+					cb.dispatch(list, act.composeArgs.x, act.composeArgs.y, act.composeArgs.z);
+				});
 		}
 
 		if (model16)

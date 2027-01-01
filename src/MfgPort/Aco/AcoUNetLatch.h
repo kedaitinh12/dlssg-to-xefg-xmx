@@ -22,6 +22,7 @@ namespace xefg_aco
 class Latch
 {
 public:
+	explicit Latch(const wchar_t* file = L"aco_unet_crash_latch.txt") noexcept : file_(file) {}
 	void For(const LUID& adapter, uint32_t deviceId) noexcept
 	{
 		std::scoped_lock lock(mutex_);
@@ -44,7 +45,7 @@ public:
 			const CrashLatchKey key{ std::string(__DATE__) + " " + __TIME__, deviceId_, Driver(adapter_) };
 			if (session_.Begin(stored, key, force) == CrashLatchDecision::LatchedOff)
 			{
-				session_.CountFallback([](const CrashLatchRecord& r) { Write(r); });
+				session_.CountFallback([this](const CrashLatchRecord& r) { Write(r); });
 				return false;
 			}
 			Write(session_.Arm());
@@ -73,7 +74,7 @@ public:
 	}
 
 private:
-	static std::filesystem::path Path()
+	std::filesystem::path Path() const
 	{
 		wchar_t folder[MAX_PATH]{};
 		const DWORD n = ::GetEnvironmentVariableW(L"LOCALAPPDATA", folder, MAX_PATH);
@@ -82,9 +83,9 @@ private:
 		const auto path = std::filesystem::path(folder) / L"dlssg-to-xefg";
 		std::error_code ec;
 		std::filesystem::create_directories(path, ec);
-		return path / L"aco_unet_crash_latch.txt";
+		return path / file_;
 	}
-	static void Write(const xefg_crash_latch::CrashLatchRecord& record)
+	void Write(const xefg_crash_latch::CrashLatchRecord& record) const
 	{
 		if (const auto path = Path(); !path.empty())
 			std::ofstream(path, std::ios::trunc) << xefg_crash_latch::FormatCrashLatchRecord(record);
@@ -100,6 +101,7 @@ private:
 		return xefg_crash_latch::FormatDriverVersion(static_cast<uint64_t>(version.QuadPart));
 	}
 
+	const wchar_t* const file_;
 	std::mutex mutex_;
 	xefg_crash_latch::CrashLatchSession session_;
 	LUID adapter_{};

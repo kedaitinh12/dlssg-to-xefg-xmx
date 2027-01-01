@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // One SPIR-V kernel through the Mesa of BuildMesa.sh, without a graphics card: body.bin and config.json come into the folder that this runs in.
-// usage: compile_null <file.spv> <tables>
-// tables: a letter for each descriptor table that isn't the kernel's own buffers: b a buffer, t a texture to read, i one to write.
+// usage: compile_null <file.spv> <tables> [bytes of constants, 64]
+// tables: a letter for each descriptor table that isn't the kernel's own buffers: b a buffer, t a texture to read, i one to write, s a texture to read by the
+// sampler that XeFG's compositions have, which is part of the code.
 // Nothing is dispatched. After Valarck's experiments/aco-win-rdna2/compile_null.cpp (GPL-3.0), see NOTICE.md.
 #include <vulkan/vulkan.h>
 
@@ -16,7 +17,7 @@
 
 int main(int argc, char** argv)
 {
-	if (argc != 3)
+	if (argc != 3 && argc != 4)
 		return 2;
 	VkApplicationInfo app{ VK_STRUCTURE_TYPE_APPLICATION_INFO };
 	app.apiVersion = VK_API_VERSION_1_3;
@@ -36,9 +37,10 @@ int main(int argc, char** argv)
 	const float priority = 1.0f;
 	const VkDeviceQueueCreateInfo queue{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, 0, 1, &priority };
 	VkPhysicalDeviceFeatures features{};
-	features.shaderInt16 = VK_TRUE;
+	features.shaderInt16 = features.shaderInt64 = VK_TRUE;
 	VkPhysicalDeviceVulkan12Features f12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
 	f12.shaderInt8 = f12.vulkanMemoryModel = f12.storageBuffer8BitAccess = VK_TRUE;
+	f12.shaderFloat16 = f12.bufferDeviceAddress = VK_TRUE;
 	VkPhysicalDeviceCooperativeMatrixFeaturesKHR matrix{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR, &f12, VK_TRUE, VK_FALSE };
 	VkPhysicalDeviceVulkan13Features f13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &matrix };
 	f13.shaderIntegerDotProduct = f13.subgroupSizeControl = f13.computeFullSubgroups = f13.maintenance4 = VK_TRUE;
@@ -57,10 +59,23 @@ int main(int argc, char** argv)
 	for (uint32_t i = 0; i < 8u; ++i)
 		buffers.push_back({ i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr });
 	CHECK(set(buffers));
+	VkSamplerCreateInfo linear{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+	linear.magFilter = linear.minFilter = VK_FILTER_LINEAR;
+	linear.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+	linear.addressModeU = linear.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+	linear.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+	linear.maxLod = VK_LOD_CLAMP_NONE;
+	VkSampler sampler;
+	CHECK(vkCreateSampler(device, &linear, nullptr, &sampler));
 	for (const char* t = argv[2]; *t; ++t)
-		CHECK(set({ { 0, *t == 't' ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : *t == 'i' ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
-			VK_SHADER_STAGE_COMPUTE_BIT, nullptr } }));
-	const VkPushConstantRange constants{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 64 };
+	{
+		std::vector<VkDescriptorSetLayoutBinding> table{ { 0, *t == 't' || *t == 's' ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : *t == 'i' ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE :
+			VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr } };
+		if (*t == 's')
+			table.push_back({ 1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, &sampler });
+		CHECK(set(table));
+	}
+	const VkPushConstantRange constants{ VK_SHADER_STAGE_COMPUTE_BIT, 0, argc == 4 ? static_cast<uint32_t>(std::atoi(argv[3])) : 64u };
 	const VkPipelineLayoutCreateInfo pi{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, static_cast<uint32_t>(sets.size()), sets.data(), 1, &constants };
 	VkPipelineLayout layout;
 	CHECK(vkCreatePipelineLayout(device, &pi, nullptr, &layout));

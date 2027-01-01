@@ -174,6 +174,11 @@ namespace xefg_optical_d3d12
 
 	// True for XeFG's warp, composition, and splat PSOs, tagged above.
 	bool IsTaggedPso(ID3D12PipelineState* pso) noexcept;
+	bool IsCompositionPso(ID3D12PipelineState* pso) noexcept;
+
+	// Between the warp and the composition: whether the latter will most likely be the one by quads and nothing else, which can go with the U-Net's last step
+	// (Aco/AcoCompose.h). For model 16, without Cleaner UI, Sharper motion and the interface shown
+	bool ComposesPlainly() noexcept;
 
 	// Returns true while W1d is creating its own internal PSOs so mod hooks ignore them.
 	bool IsInternalPsoCreation() noexcept;

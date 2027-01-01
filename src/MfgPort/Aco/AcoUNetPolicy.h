@@ -64,6 +64,7 @@ enum class Kernel : uint8_t
 	Pool0Parity, Pool1Direct, Pool2Direct, Pool3Direct, // RDNA 4 up to 1440p, as TailRows
 	Pool0, Pool1, Pool2, Pool3, Conv4, Up5, Conv6, Up7, Conv8, Up9, Conv10,
 	TailRows, TailInterior,
+	TailCompose, // step 11 and the composition in one (ComposePass)
 	Count
 };
 inline constexpr size_t kKernels = static_cast<size_t>(Kernel::Count);
@@ -159,6 +160,101 @@ inline Pass LastPass(const Chip& chip, uint32_t inputWidth, uint32_t width, uint
 	return Make(KernelOf(chip.family, kLastStep, inputWidth), chip, { width, height, in.padded, 0u }, { in.memory, weights, params, in.memory }, Over(width, 32u), Over(height, 16u), 1u);
 }
 
+// ---- Step 11 and the composition in one ------------------------------------------------------------------------------------------------------
+
+// It writes the picture itself, without the network's output texture in between. After UNetCompose of Valarck's src/aco/Overclockers.h. The root signature is
+// another one: the same 48 constants, then six tables with one texture each: what step 11 adds, the picture to write, the older frame, the newer one, the motion
+// vectors and the threshold texture
+inline constexpr uint32_t kComposeTables = 6u, kComposeWritten = 1u, kComposeWords = 44u;
+
+// Where the composition's buffers are
+struct ComposeMemory
+{
+	uint64_t flow = 0u, map0 = 0u, map1 = 0u; // DeltaFlowMap.hlsl's and DeltaMotionMap.hlsl's
+	uint64_t weights = 0u, scales = 0u, biases = 0u; // XeFG's t5, t6 and t7
+};
+
+// width, height: of the network's output. numbers: the constants of D12ComposeQuads for model 16 (OpticalD3d12Policy.h, PackD3d12ComposeMapCbv), whose picture this
+// makes. Not valid where it can't
+inline Pass ComposePass(uint32_t width, uint32_t height, const Tensor& in, const Memory& weights, const Memory& params, const uint32_t (&numbers)[64], const ComposeMemory& m) noexcept
+{
+	constexpr uint32_t kTurn = 56u, kEdge = 58u;
+	Pass p;
+	p.kernel = Kernel::TailCompose;
+	const auto address = [&](uint32_t at, uint64_t va, uint64_t align) noexcept {
+		p.valid = p.valid && va != 0u && (va >> 48u) == 0u && va % align == 0u;
+		p.words[at] = static_cast<uint32_t>(va);
+		p.words[at + 1u] = static_cast<uint32_t>(va >> 32u);
+	};
+	const uint32_t fullW = numbers[12], fullH = numbers[13];
+	address(0u, in.memory.va, 16u);
+	address(2u, weights.va, 4u);
+	address(4u, params.va, 4u);
+	p.words[6] = in.padded;
+	p.words[7] = numbers[kEdge];
+	p.words[8] = width, p.words[9] = height;
+	p.words[10] = fullW, p.words[11] = fullH;
+	address(12u, m.flow, 8u);
+	address(14u, m.map0, 4u);
+	address(16u, m.map1, 8u);
+	address(18u, m.weights, 16u);
+	address(20u, m.scales, 4u);
+	address(22u, m.biases, 4u);
+	std::copy_n(numbers + 20, 4, p.words + 24);       // inverse
+	p.words[28] = numbers[27];                        // the time
+	p.words[29] = numbers[kTurn];
+	p.words[30] = numbers[28] + 1u, p.words[31] = numbers[29] + 1u; // the flow's cells
+	std::copy_n(numbers + 34, 2, p.words + 32);       // 1 / the size
+	std::copy_n(numbers + 38, 2, p.words + 34);       // cells.zw
+	std::copy_n(numbers + 40, 8, p.words + 36);       // motionScale, motionOrigin
+	p.used = kComposeWords;
+	p.x = Over(width, 16u), p.y = Over(height, 8u);
+
+	const auto is = [&](uint32_t at, uint32_t value) noexcept {
+		const float f = static_cast<float>(value);
+		uint32_t bits;
+		std::memcpy(&bits, &f, sizeof(bits));
+		return numbers[at] == bits;
+	};
+	p.valid = p.valid && fullW != 0u && fullH != 0u && width == Over(fullW, 2u) && height == Over(fullH, 2u) && in.width == Over(width, 2u) && in.height == Over(height, 2u) &&
+		numbers[6] == 0u && numbers[7] == 0u && numbers[8] == 0u && numbers[9] == 0u && // the frames and the picture from their first pixels on
+		(numbers[14] < 2u || numbers[14] > 5u) && numbers[15] == 0u &&                  // no interface of the game's, no debug squares
+		p.words[30] >= 2u && p.words[31] >= 1u && (numbers[30] & 0xffffu) == p.words[30] && (numbers[29] & 0xffff0000u) == 0u && // the flow has no gap between its rows
+		is(24u, fullW) && is(25u, fullH) && numbers[32] == fullW && numbers[33] == fullH && is(48u, fullW) && is(49u, fullH) && is(36u, numbers[46]) && is(37u, numbers[47]) &&
+		numbers[46] != 0u && numbers[47] != 0u;
+	return p;
+}
+
+// Whether the picture is the ordinary one: a piece of both, 10 or 8 bits a color, whose fourth one isn't compared. The kernel works in halves and leaves the colors
+// out that have a share of less than 1 of 2048, so that some are a little apart. After Valarck's CollectComposeCheck
+struct Likeness
+{
+	uint64_t pixels = 0u, apart = 0u; // apart: by more than kNear of 1023
+	uint32_t furthest = 0u, least = 1023u, most = 0u; // of 1023. The colors of the ordinary picture are between the last two
+	static constexpr uint32_t kNear = 5u;
+	bool Fine() const noexcept { return pixels != 0u && apart * 200u <= pixels; } // half a percent of the pixels
+	bool Says() const noexcept { return most >= least + 64u; } // an empty one says nothing
+};
+inline Likeness Alike(const uint32_t* ordinary, const uint32_t* one, size_t pixels, bool tenBits) noexcept
+{
+	Likeness l;
+	const uint32_t bits = tenBits ? 10u : 8u, mask = (1u << bits) - 1u;
+	for (size_t i = 0u; i < pixels; ++i)
+	{
+		uint32_t off = 0u;
+		for (uint32_t c = 0u; c < 3u; ++c)
+		{
+			const uint32_t a = (ordinary[i] >> (c * bits) & mask) * 1023u / mask, b = (one[i] >> (c * bits) & mask) * 1023u / mask;
+			off = (std::max)(off, a > b ? a - b : b - a);
+			l.least = (std::min)(l.least, a), l.most = (std::max)(l.most, a);
+		}
+		++l.pixels;
+		l.apart += off > Likeness::kNear;
+		l.furthest = (std::max)(l.furthest, off);
+	}
+	return l;
+}
+
 // ---- The file with the kernels --------------------------------------------------------------------------------------------------------------
 
 // Made by tools/aco/BuildAcoUNet.py: this head, its entries, then the ELF files. An ELF is there once for chips whose code is the same. All numbers are
@@ -225,7 +321,7 @@ public:
 				return { file_.subspan(e.at, e.bytes), e.threads };
 		return {};
 	}
-	// Whether a card of this family has all that it could need
+	// Whether a card of this family has all that the U-Net could need
 	bool Complete(const Chip& chip) const noexcept
 	{
 		for (const uint32_t width : { 1280u, 1920u })

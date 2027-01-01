@@ -619,6 +619,179 @@ constexpr U Ttmp0 = 108, Scc = 127; // where src_scc is put for an instruction t
 
 string Replaced(string s, const char* a, const char* b) { if (const auto at = s.find(a); at != string::npos) s.replace(at, strlen(a), b); return s; }
 
+// ---- What the kernel with the composition (TailCompose) has more: floats of 16 and 32 bits, the sampler and memory by address
+float FromHalf(U h) { const U e = h >> 10 & 31, m = h & 1023; if (e == 31) Fail("a half that isn't finite"); const float f = e ? ldexp(float(m | 1024), int(e) - 25) : ldexp(float(m), -24); return h >> 15 & 1 ? -f : f; }
+U ToHalf16(float f) // to the nearest, the even one of two
+{
+    const U sign = signbit(f) ? 0x8000 : 0;
+    const float a = fabs(f);
+    if (!(a < 65520.0f)) Fail("a half that isn't finite");
+    if (a < 0x1p-14f) return sign | U(nearbyint(a * 0x1p24f));
+    int e; const float m = frexp(a, &e); // 0.5 to 1
+    const U q = U(nearbyint(m * 2048.0f));
+    return sign | ((U(e + 14) << 10) + (q - 1024));
+}
+// Operand i as a float. half: 16 bits, high: of its upper half
+float FloatOf(const Wave& w, Operand o, U l, bool half, bool high)
+{
+    const bool neg = exchange(o.neg, false), abs = exchange(o.abs, false);
+    if (half && o.kind == Operand::Vector && o.value & 128) o.value &= 127, high = true;
+    const U x = Read(w, o, l);
+    // An inline constant is of the instruction's size, and Parse gives it as 32 bits
+    float f = !half || (o.kind == Operand::Constant && x > 0xFFFF) ? Fl(x) : FromHalf(high ? x >> 16 : x & 0xFFFF);
+    if (abs) f = fabs(f);
+    return neg ? -f : f;
+}
+bool Selected(const Op& o, const char* mod, U i, bool otherwise)
+{
+    const auto it = o.mods.find(mod);
+    return it == o.mods.end() ? otherwise : it->second.at(1 + 2 * i) == '1';
+}
+
+function<void(Wave&, const Op&)> FloatOps(Op& op, bool gfx12)
+{
+    string n = op.name;
+    if (n.ends_with("_e32") || n.ends_with("_e64")) n.resize(n.size() - 4);
+    if (n.starts_with("v_dual_")) n = "v_" + n.substr(7);
+    const bool clamped = op.mods.contains("clamp");
+    const auto each = [](auto f) { return [f](Wave& w, const Op& o) { for (U l = 0; l < Lanes; l++) if (w.s[Exec] >> l & 1) f(w, o, l); }; };
+    using F3 = float (*)(float, float, float);
+    static const map<string, pair<U, F3>> floats{
+        { "v_add_f32", { 2, [](float a, float b, float) { return a + b; } } }, { "v_sub_f32", { 2, [](float a, float b, float) { return a - b; } } },
+        { "v_subrev_f32", { 2, [](float a, float b, float) { return b - a; } } }, { "v_mul_f32", { 2, [](float a, float b, float) { return a * b; } } },
+        { "v_max_f32", { 2, [](float a, float b, float) { return fmax(a, b); } } }, { "v_max_num_f32", { 2, [](float a, float b, float) { return fmax(a, b); } } },
+        { "v_fma_f32", { 3, [](float a, float b, float c) { return fma(a, b, c); } } }, { "v_fmaak_f32", { 3, [](float a, float b, float c) { return fma(a, b, c); } } },
+        { "v_floor_f32", { 1, [](float a, float, float) { return floor(a); } } }, { "v_fract_f32", { 1, [](float a, float, float) { return min(a - floor(a), 0x1.fffffep-1f); } } },
+        { "v_exp_f32", { 1, [](float a, float, float) { return exp2(a); } } },
+        { "v_add_f16", { 2, [](float a, float b, float) { return a + b; } } }, { "v_sub_f16", { 2, [](float a, float b, float) { return a - b; } } },
+        { "v_mul_f16", { 2, [](float a, float b, float) { return a * b; } } }, { "v_fma_f16", { 3, [](float a, float b, float c) { return fma(a, b, c); } } } };
+    if (const auto it = floats.find(n); it != floats.end() && op.args.size() == it->second.first + 1)
+        return each([=, f = it->second.second, count = it->second.first, half = n.ends_with("16")](Wave& w, const Op& o, U l)
+            {
+                float x[3]{};
+                for (U i = 0; i < count; i++) x[i] = FloatOf(w, o.args[1 + i], l, half, Selected(o, "op_sel", i, false));
+                float r = f(x[0], x[1], x[2]);
+                if (clamped) r = r > 0.0f ? min(r, 1.0f) : 0.0f;
+                U at = o.args[0].value;
+                const bool high = half && ((at & 128) || Selected(o, "op_sel", count, false));
+                auto& d = w.v.at(half ? at & 127 : at)[l];
+                d = !half ? B(r) : high ? (d & 0xFFFF) | ToHalf16(r) << 16 : (d & 0xFFFF0000) | ToHalf16(r);
+            });
+    if (n == "v_fmac_f16") return each([=](Wave& w, const Op& o, U l)
+        {
+            auto& d = w.v.at(o.args[0].value & 127)[l];
+            const bool high = o.args[0].value & 128;
+            const U r = ToHalf16(fma(FloatOf(w, o.args[1], l, true, false), FloatOf(w, o.args[2], l, true, false), FromHalf(high ? d >> 16 : d & 0xFFFF)));
+            d = high ? (d & 0xFFFF) | r << 16 : (d & 0xFFFF0000) | r;
+        });
+    if (n == "v_cvt_f16_f32") return each([=](Wave& w, const Op& o, U l)
+        {
+            auto& d = w.v.at(o.args[0].value & 127)[l];
+            const bool high = o.args[0].value & 128 || Selected(o, "op_sel", 1, false);
+            const U r = ToHalf16(FloatOf(w, o.args[1], l, false, false));
+            d = high ? (d & 0xFFFF) | r << 16 : (d & 0xFFFF0000) | r;
+        });
+    if (n == "v_fma_mix_f32") return each([=](Wave& w, const Op& o, U l)
+        {
+            float x[3];
+            for (U i = 0; i < 3; i++) x[i] = FloatOf(w, o.args[1 + i], l, Selected(o, "op_sel_hi", i, false), Selected(o, "op_sel", i, false));
+            const float r = fma(x[0], x[1], x[2]);
+            w.v.at(o.args[0].value)[l] = B(clamped ? r > 0.0f ? min(r, 1.0f) : 0.0f : r);
+        });
+    if (n == "v_pk_fma_f16" || n == "v_pk_add_f16" || n == "v_pk_mul_f16") return each([=, count = op.args.size() - 1](Wave& w, const Op& o, U l)
+        {
+            U r[2];
+            for (U h = 0; h < 2; h++)
+            {
+                float x[3]{};
+                for (U i = 0; i < count; i++)
+                {
+                    x[i] = FloatOf(w, o.args[1 + i], l, true, Selected(o, h ? "op_sel_hi" : "op_sel", i, h != 0));
+                    if (Selected(o, h ? "neg_hi" : "neg_lo", i, false)) x[i] = -x[i];
+                }
+                r[h] = ToHalf16(n == "v_pk_fma_f16" ? fma(x[0], x[1], x[2]) : n == "v_pk_add_f16" ? x[0] + x[1] : x[0] * x[1]);
+            }
+            w.v.at(o.args[0].value)[l] = r[0] | r[1] << 16;
+        });
+    if (n == "v_pack_b32_f16") return each([=](Wave& w, const Op& o, U l)
+        { w.v.at(o.args[0].value)[l] = ToHalf16(FloatOf(w, o.args[1], l, true, Selected(o, "op_sel", 0, false))) | ToHalf16(FloatOf(w, o.args[2], l, true, Selected(o, "op_sel", 1, false))) << 16; });
+    if (n == "v_max_f32" || n == "v_max_num_f32") Fail(op.text);
+    if ((n.starts_with("v_cmp_") || n.starts_with("v_cmpx_")) && n.ends_with("_f32"))
+    {
+        const bool x = n.starts_with("v_cmpx_");
+        const string which = n.substr(x ? 7 : 6, n.size() - (x ? 7 : 6) - 4);
+        static const map<string, bool (*)(float, float)> known{ { "lt", [](float a, float b) { return a < b; } }, { "gt", [](float a, float b) { return a > b; } },
+            { "le", [](float a, float b) { return a <= b; } }, { "ge", [](float a, float b) { return a >= b; } }, { "nge", [](float a, float b) { return !(a >= b); } },
+            { "ngt", [](float a, float b) { return !(a > b); } }, { "nle", [](float a, float b) { return !(a <= b); } }, { "nlt", [](float a, float b) { return !(a < b); } } };
+        return [x, f = known.at(which)](Wave& w, const Op& o)
+            {
+                U mask = 0;
+                for (U l = 0; l < Lanes; l++)
+                    if (w.s[Exec] >> l & 1) mask |= U(f(FloatOf(w, o.args[x ? 0 : 1], l, false, false), FloatOf(w, o.args[x ? 1 : 2], l, false, false))) << l;
+                if (x) w.s[Exec] = mask;
+                else Scalar(w, o.args[0], mask);
+            };
+    }
+    if (n == "v_lshlrev_b64") return each([=](Wave& w, const Op& o, U l)
+        {
+            const uint64_t x = (uint64_t(Read(w, o.args[2], l, 1)) << 32 | Read(w, o.args[2], l)) << (Read(w, o.args[1], l) & 63);
+            w.v.at(o.args[0].value)[l] = U(x), w.v.at(o.args[0].value + 1)[l] = U(x >> 32);
+        });
+    if (n == "v_add_co_u32") return [](Wave& w, const Op& o)
+        {
+            U out = 0;
+            for (U l = 0; l < Lanes; l++)
+                if (w.s[Exec] >> l & 1)
+                {
+                    const uint64_t q = uint64_t(Read(w, o.args[2], l)) + Read(w, o.args[3], l);
+                    out |= U(q >> 32) << l, w.v.at(o.args[0].value)[l] = U(q);
+                }
+            Scalar(w, o.args[1], out);
+        };
+    if (n == "s_or_not1_b32" || n == "s_orn2_b32") return [](Wave& w, const Op& o) { const U x = Read(w, o.args[1], 0) | ~Read(w, o.args[2], 0); Scalar(w, o.args[0], x); w.scc = x != 0; };
+    if (n.starts_with("global_load_"))
+    {
+        const bool byte = n.find("u8") != string::npos || n.find("i8") != string::npos, high = n.find("_hi_") != string::npos;
+        const U count = byte ? 1 : U(stoul(n.substr(n.rfind('b') + 1))) / 32;
+        if (byte && n.find("u8") == string::npos) Fail(op.text);
+        return each([=, offset = op.mods.contains("offset") ? I(stol(op.mods.at("offset"))) : 0](Wave& w, const Op& o, U l)
+            {
+                const uint64_t va = (uint64_t(Read(w, o.args[1], l, 1)) << 32 | Read(w, o.args[1], l)) + offset;
+                const U* p = w.memory->At(va & ~3ull, count);
+                if (!p || (!byte && va & 3)) Fail("address of " + o.text);
+                auto& d = w.v.at(o.args[0].value)[l];
+                if (byte)
+                {
+                    const U x = *p >> (8 * (va & 3)) & 255;
+                    d = high ? (d & 0xFFFF) | x << 16 : (d & 0xFFFF0000) | x;
+                    return;
+                }
+                vector<U> x(p, p + count);
+                for (U i = 0; i < count; i++) w.v.at(o.args[0].value + i)[l] = x[i];
+            });
+    }
+    if (n == "image_sample_lz") return each([=](Wave& w, const Op& o, U l)
+        {
+            // args: data, one or two of coordinates, the image, the sampler: linear, and clamps at the edges (what it does in depth, bits 6 to 8, is all one)
+            const U sampler = o.args.back().value, view = o.args[o.args.size() - 2].value;
+            const U mask = Mod(o, "dmask");
+            if ((w.s[sampler] & ~0x1C0u) != 0x12 || w.s[sampler + 2] != 0x08500000 || (mask != 15 && mask != 7) || !o.mods.contains("d16"))
+                Fail("the sampler of " + o.text + ": " + to_string(w.s[sampler]) + " " + to_string(w.s[sampler + 2]));
+            const auto& t = Textures.at(w.s[view]);
+            const float u = Fl(Read(w, o.args[1], l)), v = o.args.size() == 5 ? Fl(Read(w, o.args[2], l)) : gfx12 && o.args[1].count == 1 ? Fl(w.v[0][l]) : Fl(Read(w, o.args[1], l, 1));
+            const float x = u * t.width - 0.5f, y = v * t.height - 0.5f, fx = x - floor(x), fy = y - floor(y);
+            const auto at = [&](I px, I py, U c) { return bit_cast<float>(t.data[(clamp(py, 0, I(t.height) - 1) * t.width + clamp(px, 0, I(t.width) - 1)) * 4 + c]); };
+            U out[4];
+            for (U c = 0; c < 4; c++)
+                out[c] = ToHalf16(lerp(lerp(at(I(floor(x)), I(floor(y)), c), at(I(floor(x)) + 1, I(floor(y)), c), fx),
+                    lerp(at(I(floor(x)), I(floor(y)) + 1, c), at(I(floor(x)) + 1, I(floor(y)) + 1, c), fx), fy));
+            w.v.at(o.args[0].value)[l] = out[0] | out[1] << 16;
+            auto& last = w.v.at(o.args[0].value + 1)[l];
+            last = out[2] | (mask == 15 ? out[3] << 16 : last & 0xFFFF0000);
+        });
+    return nullptr;
+}
+
 function<void(Wave&, const Op&)> MoreOps(Op& op, bool gfx12)
 {
     string& n = op.name;
@@ -647,6 +820,19 @@ function<void(Wave&, const Op&)> MoreOps(Op& op, bool gfx12)
                 const U x = Read(w, o.args[1], l), y = o.args.size() == 4 ? Read(w, o.args[2], l) : gfx12 && o.args[1].count == 1 ? w.v[0][l] : Read(w, o.args[1], l, 1);
                 const bool in = x < t.width && y < t.height;
                 if (store && !in) Fail("store outside the texture");
+                if (o.mods.contains("d16"))
+                {
+                    // Two channels in a register, as halves
+                    if (mask != 15 && mask != 7) Fail(o.text);
+                    for (U c = 0; c < (mask == 15 ? 4u : 3u); c++)
+                    {
+                        auto& r = w.v.at(o.args[0].value + c / 2)[l];
+                        const U s = c % 2 * 16, i = (y * t.width + x) * 4 + c;
+                        if (store) t.data[i] = bit_cast<U>(FromHalf(r >> s & 0xFFFF));
+                        else r = (r & ~(0xFFFFu << s)) | (in ? ToHalf16(bit_cast<float>(t.data[i])) : 0) << s;
+                    }
+                    continue;
+                }
                 for (U c = 0; c < 4; c++)
                     if (store) t.data[(y * t.width + x) * 4 + c] = w.v.at(o.args[0].value + c)[l];
                     else if (mask >> c & 1) w.v.at(o.args[0].value + popcount(mask & ((1u << c) - 1)))[l] = in ? t.data[(y * t.width + x) * 4 + c] : 0;
@@ -793,10 +979,13 @@ function<void(Wave&, const Op&)> MoreOps(Op& op, bool gfx12)
             const float f = e ? ldexp(float(m | 1024), int(e) - 25) : ldexp(float(m), -24);
             dst(w, o, l) = bit_cast<U>(h >> 15 ? -f : f);
         });
-    if (n == "v_mov_b16_e32") return each([=, from = op.text.ends_with(".h")](Wave& w, const Op& o, U l)
+    if (n == "v_mov_b16_e32") return each([=, from = op.text.ends_with(".h"), to = op.text.find(".h,") != string::npos](Wave& w, const Op& o, U l)
         {
-            if (o.text.find(".h,") != string::npos || o.args[1].kind != Operand::Vector) Fail(o.text);
-            dst(w, o, l) = (dst(w, o, l) & 0xFFFF0000) | (w.v.at(o.args[1].value)[l] >> (from ? 16 : 0) & 0xFFFF);
+            const Operand& a = o.args[1];
+            if (a.kind == Operand::Constant && a.value > 0xFFFF && a.value < 0xFFFF0000) Fail(o.text);
+            const U x = (a.kind == Operand::Constant ? a.value : w.v.at(a.value & 127)[l] >> (from ? 16 : 0)) & 0xFFFF;
+            U& d = w.v.at(o.args[0].value & 127)[l];
+            d = to ? (d & 0xFFFF) | x << 16 : (d & 0xFFFF0000) | x;
         });
     if (n == "v_mul_hi_i32") return each([=](Wave& w, const Op& o, U l) { dst(w, o, l) = U(int64_t(I(Read(w, o.args[1], l))) * I(Read(w, o.args[2], l)) >> 32); });
     if (n == "v_max3_u32") return each([=](Wave& w, const Op& o, U l) { dst(w, o, l) = max({ Read(w, o.args[1], l), Read(w, o.args[2], l), Read(w, o.args[3], l) }); });
@@ -808,7 +997,40 @@ function<void(Wave&, const Op&)> MoreOps(Op& op, bool gfx12)
     if (n == "s_cvt_f32_u32") return scalar([](U a, U) { return B(float(a)); });
     if (n == "s_cvt_u32_f32") return scalar([](U a, U) { return ToInt<U>(a); });
     if (n == "s_cmpk_gt_u32") return [](Wave& w, const Op& o) { w.scc = Read(w, o.args[0], 0) > (Read(w, o.args[1], 0) & 0xFFFF); };
-    return nullptr;
+    if (n == "s_add_f32") return scalar([](U a, U b) { return B(Fl(a) + Fl(b)); });
+    if (n == "s_sub_f32") return scalar([](U a, U b) { return B(Fl(a) - Fl(b)); });
+    if (n == "v_s_exp_f32") return scalar([](U a, U) { return B(exp2(Fl(a))); });
+    if (n == "s_cvt_f32_i32") return scalar([](U a, U) { return B(float(I(a))); });
+    if (n == "s_ashr_i32") return [](Wave& w, const Op& o) { const U x = U(I(Read(w, o.args[1], 0)) >> (Read(w, o.args[2], 0) & 31)); Scalar(w, o.args[0], x); w.scc = x != 0; };
+    if (n == "s_bfe_i32") return [](Wave& w, const Op& o)
+        {
+            const U at = Read(w, o.args[2], 0) & 31, bits = Read(w, o.args[2], 0) >> 16 & 127;
+            if (bits + at > 32 || !bits) Fail(o.text);
+            const U x = U(I(Read(w, o.args[1], 0) << (32 - at - bits)) >> (32 - bits));
+            Scalar(w, o.args[0], x), w.scc = x != 0;
+        };
+    if (n == "s_lshl_b64" || n == "s_add_nc_u64") return [add = n == "s_add_nc_u64"](Wave& w, const Op& o)
+        {
+            const auto wide = [&](U i) { return uint64_t(Read(w, o.args[i], 0, 1)) << 32 | Read(w, o.args[i], 0); };
+            const uint64_t x = add ? wide(1) + wide(2) : wide(1) << (Read(w, o.args[2], 0) & 63);
+            Scalar(w, o.args[0], U(x)), Scalar(w, o.args[0], U(x >> 32), 1);
+            if (!add) w.scc = x != 0;
+        };
+    return FloatOps(op, gfx12);
+}
+
+// What comes out times 2 or 4, or halved: of floats alone, whose result is rounded before
+function<void(Wave&, const Op&)> Scaled(Op& op, function<void(Wave&, const Op&)> run)
+{
+    if (!op.mods.contains("mul") && !op.mods.contains("div")) return run;
+    const float by = op.mods.contains("mul") ? stof(op.mods.at("mul")) : 1.0f / stof(op.mods.at("div"));
+    if (op.name.find("_f32") == string::npos || op.name.starts_with("v_cmp") || op.args.at(0).kind != Operand::Vector || op.mods.contains("clamp")) Fail(op.text);
+    return [run, by](Wave& w, const Op& o)
+        {
+            run(w, o);
+            for (U l = 0; l < Lanes; l++)
+                if (w.s[Exec] >> l & 1) w.v.at(o.args[0].value)[l] = B(Fl(w.v[o.args[0].value][l]) * by);
+        };
 }
 
 vector<Op> DecodeMatrix(const vector<unsigned char>& object)
@@ -850,7 +1072,7 @@ vector<Op> DecodeMatrix(const vector<unsigned char>& object)
                     const auto next = mods.find(' ');
                     const string m = mods.substr(0, next);
                     mods = next == string::npos ? "" : mods.substr(next + 1);
-                    static const vector<string> known{ "offset", "offset0", "offset1", "offen", "op_sel", "neg_lo", "quad_perm", "row_mask", "bank_mask", "bound_ctrl", "fi", "op_sel_hi", "dmask", "dim", "r128", "a16", "unorm", "gds", "clamp", "neg_hi" };
+                    static const vector<string> known{ "offset", "offset0", "offset1", "offen", "op_sel", "neg_lo", "quad_perm", "row_mask", "bank_mask", "bound_ctrl", "fi", "op_sel_hi", "dmask", "dim", "r128", "a16", "unorm", "gds", "clamp", "d16", "neg_hi", "mul", "div" };
                     const auto colon = m.find(':');
                     if (m.empty()) continue;
                     if (ranges::find(known, m.substr(0, colon)) == known.end()) Fail("modifier " + m + " of " + text);
@@ -894,7 +1116,7 @@ vector<Op> DecodeMatrix(const vector<unsigned char>& object)
                 if (ops[i].address == to) op.target = int(i);
             if (op.target < 0) Fail("target of " + op.text);
         }
-        op.run = Compile(op);
+        op.run = Scaled(op, Compile(op));
         if (op.text.find("src_scc") != string::npos)
             op.run = [run = op.run](Wave& w, const Op& o) { w.s[Scc] = w.scc; run(w, o); };
     }
