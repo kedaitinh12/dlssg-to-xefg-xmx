@@ -23,6 +23,7 @@ struct OptiPlugin
 	std::map<std::string, std::string> settings;
 	std::set<std::string> fixed; // that a button of the menu doesn't change, as in the standalone
 	std::string press;           // a button that is pressed once
+	std::map<std::string, int32_t> pick; // what is picked once in a list, by the list's name
 	OptiDrawTabFn draw = nullptr;
 	void* user = nullptr;
 	std::vector<std::string> shown; // what the tab says, a line for each widget. What is beside another one is on its line
@@ -79,8 +80,11 @@ inline OptiPluginApi MakeApi()
 	a.SliderFloat = [](const char*, float*, float, float, const char*) { return false; };
 	a.SliderInt = [](const char*, int32_t*, int32_t, int32_t, const char*) { return false; };
 	a.Combo = [](const char* t, int32_t* v, const char* const* items, int32_t n, const bool*) {
+		const auto picked = gPlugin.pick.find(t ? t : "");
+		const bool now = picked != gPlugin.pick.end() && picked->second >= 0 && picked->second < n;
+		if (now) { *v = picked->second; gPlugin.pick.erase(picked); }
 		Show((std::string(t) + ": " + (*v >= 0 && *v < n ? items[*v] : "?")).c_str());
-		return false;
+		return now;
 	};
 	a.InputText = [](const char*, char*, size_t) { return false; };
 	a.ColorEdit = [](const char*, float*, bool) { return false; };

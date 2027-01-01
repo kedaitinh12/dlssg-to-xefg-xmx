@@ -28,10 +28,27 @@ Intel's swap chain shows the frames, and the mod works inside of it. **XeFG outp
 - **The mod's passes in XeFG's XMX network**: Intel Arc, 3x and 4x.
 - Frame Warp: guide 06.
 
+## RX 9000: let AMD's driver time the frames
+
+AMD's driver can hold each frame until it is due, which is more even than any program and needs less waiting. It is OptiScaler's output *Flip Meter*, with this mod making the frames. For Direct3D 12
+games with their own DLSS Frame Generation.
+
+1. **FG Input**: `DLSSG via Streamline`.
+2. **FG Output**: `Flip Meter`, and `XeMFG XMX` as the replacement.
+3. **Low Latency**, the output: `FSR Anti-Lag 2.0`. With LatencyFleX the delay was twice as long.
+4. Press **Save Settings** and restart the game. Play in full screen or borderless, with V-Sync off and nothing over the game: with an overlay or a window on top the driver shows the game's own
+   frames only.
+5. For more than 2x, also press **Apply 6x FlipMeter (Admin)** in the mod's tab and restart the computer. Then choose the number of frames under OptiScaler's **Flip Meter Settings**.
+
+The mod's tab says which of these are saved already, and OptiScaler's **Flip Meter Settings** whether the driver times the frames.
+
+d4r's author measured it on an RX 9070 XT at 2x, with DLSS-G's frames: in Cyberpunk 2077 they were 2 % off even in place of 13 to 15 %, and on the screen after 53 ms in place of 61. More than 2x,
+and this mod's frames with it, nobody has measured yet.
+
 ## Memory and 6x
 
 - **Adaptive VRAM guard**, on: with little video memory left, 4x becomes 3x and then 2x, instead of a game that stutters. It goes up again when there is room.
-- **AMD RDNA 4 Flip Meter (6x)**: an RX 9000 needs a setting in Windows' registry for more than 2x by the driver. **Apply 6x FlipMeter (Admin)** sets it, **Revert** takes it back.
+- **AMD RDNA 4 Flip Meter**: an RX 9000 needs a setting in Windows' registry for more than 2x by the driver. **Apply 6x FlipMeter (Admin)** sets it, **Revert** takes it back.
   Restart the computer after it.
 
 New in test 18: the log says what a game was waiting for when it stands still for a moment, and frames of games that give no camera are no longer lost.

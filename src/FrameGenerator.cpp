@@ -6209,6 +6209,38 @@ FrameGenerator::RealSourceRef FrameGenerator::RealSourceForLaterEval(
 	return { gameBackbuffer, BackbufferState, false };
 }
 
+void FrameGenerator::TellSkip(ID3D12GraphicsCommandList* list, ID3D12Resource* buffer, bool skip, bool cut) noexcept
+{
+	if (vkd3dInterop || !list || !skipMarks.Needs(buffer, skip || cut))
+		return;
+	const auto desc = buffer->GetDesc();
+	D3D12_HEAP_PROPERTIES heap{};
+	ComPtr<ID3D12GraphicsCommandList2> list2;
+	if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width < sizeof(uint32_t) || list->GetType() == D3D12_COMMAND_LIST_TYPE_COPY ||
+		FAILED(buffer->GetHeapProperties(&heap, nullptr)) || heap.Type == D3D12_HEAP_TYPE_UPLOAD || FAILED(list->QueryInterface(IID_PPV_ARGS(&list2))))
+	{
+		if (!std::exchange(skipUnable, true))
+			Log::Warn("skip_hint \"state\":\"unable\",\"dimension\":{},\"bytes\":{},\"heap\":{}", static_cast<int>(desc.Dimension), desc.Width, static_cast<int>(heap.Type));
+		return;
+	}
+	// As the caller hands over its outputs. One that the CPU reads is always in COPY_DEST
+	const bool stays = heap.Type == D3D12_HEAP_TYPE_READBACK;
+	D3D12_RESOURCE_BARRIER b{};
+	b.Transition = { buffer, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST };
+	if (!stays)
+		list->ResourceBarrier(1u, &b);
+	if (!cut || !sceneCut.Tell(list, buffer))
+	{
+		const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER value{ buffer->GetGPUVirtualAddress(), skip ? 1u : 0u };
+		list2->WriteBufferImmediate(1u, &value, nullptr);
+	}
+	std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+	if (!stays)
+		list->ResourceBarrier(1u, &b);
+	if (skip && !std::exchange(skipTold, true))
+		Log::Info("skip_hint \"state\":\"told\",\"bytes\":{},\"heap\":{}", desc.Width, static_cast<int>(heap.Type));
+}
+
 NGXResult FrameGenerator::EvaluateFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
 {
 	// On vkd3d the lists are xvk's, the mod records no shaders of its own there
@@ -6365,8 +6397,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	};
 
 	const uint64_t evalNowMs = GetTickCount64();
-	const bool earlyInterpEnabled = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u &&
-		params.GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0u) == 0u;
+	const auto skipHint = skip_hint::Of<ID3D12Resource>(params);
+	const bool earlyInterpEnabled = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u && !skipHint.off;
 	if (!vkd3dInterop)
 	{
 		if (lastOverlapInterpEnabled && !earlyInterpEnabled)
@@ -6495,6 +6527,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				show(outputReal);
 			if (output)
 				logOutput(show(output) ? xefg_mfg_outputs::How::Real : xefg_mfg_outputs::How::Left);
+			if (earlyInterpEnabled)
+				TellSkip(cmdList, skipHint.buffer, /*skip=*/true, /*cut=*/false);
 			if (!pairGameReadsDoneDroppedLogged)
 			{
 				pairGameReadsDoneDroppedLogged = true;
@@ -6566,8 +6600,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			earlyIndex, earlyInterpEnabled, captureList != nullptr, hasDepthAndMvecsEarly);
 	if (outputReal && !deferOutputRealForCaptureList && !batchOutputRealInCapture)
 		recordOutputRealCopy(/*capturedOnSeparateList=*/false);
-	const bool enableInterpFlag = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u &&
-		params.GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0u) == 0u;
+	const bool enableInterpFlag = earlyInterpEnabled;
 	const bool resetFlag = params.GetOr<uint32_t>("DLSSG.Reset", 0u) != 0u;
 	const auto evalStartEv = evalDiag.OnEvalStart(GetTickCount64(), std::clamp(rawMultiCount, 1u, MaxFrames), enableInterpFlag, resetFlag);
 	evalInDiagWindow = evalStartEv.inDiagWindow;
@@ -6665,6 +6698,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		grdMiss.hasAllInputs = false;
 		recordGameReadsDone(game_reads_done::Decide(grdMiss), earlyIndex == 1u);
 		missedRealFrame();
+		TellSkip(cmdList, skipHint.buffer, /*skip=*/true, /*cut=*/false);
 		Log::Error("Missing depth or motion vectors");
 		return NGX_FAIL_INVALID_PARAMETER;
 	}
@@ -7343,6 +7377,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		logOutput(result != InterpolateResult::Interpolated ? How::Real :
 			currentExecRoute == ActiveExecRoute::VulkanWmma || context->lastUsedIntelBridge ? How::Later :
 			!context->directOutput ? How::Copied : composedIntoOutput ? How::Own : How::Xefg);
+		TellSkip(cmdList, skipHint.buffer, result != InterpolateResult::Interpolated,
+			result == InterpolateResult::Interpolated && context->frames[context->current].cutLooked);
 	}
 
 	if (profileThisFrame)

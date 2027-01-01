@@ -30,6 +30,7 @@ Use it in single-player games. Anti-cheat software can take any changed dll for 
 | --- | --- | --- |
 | Games with DLSS Frame Generation | `DLSSG via NVNGX`, or `DLSSG via Streamline` if that one isn't there | `XeMFG XMX` |
 | Games without frame generation, but with an upscaler | `OptiFG` | `DLSSG`, and `XeMFG XMX` as the replacement |
+| RX 9000, Direct3D 12 games with DLSS Frame Generation | `DLSSG via Streamline` | `Flip Meter`, and `XeMFG XMX` as the replacement. AMD's driver times the frames: guide 05 |
 | Any of them, by XeFG's own swap chain | as above | `XeFG`. The mod then works inside of Intel's swap chain, and guide 05 and 06 count |
 
 Press **Save Settings** and restart the game. Turn frame generation on in the game if it has the option.

@@ -384,11 +384,19 @@ Fork arithmetic modifications in W1c (only two locations):
   **Valarck**'s v22 (`PortCudaCopy.hlsl` with `HALF`, GPL-3.0); `chain_in_part` and `chain_out_part` are this mod's.
 - `src/MfgPort/Cuda/xefg_cuda_device.h` and `xefg_cuda_flow.h` are parts of MFG-Unlocker's `xefg_cuda_layers.cu` (MIT, above).
 
+## From d4r, for frame generation
+- `src/SkipHint.h` and what `FrameGenerator.cpp` and `VulkanRuntime.cpp` do with it: that a frame which couldn't be generated is told to the caller in
+  `DLSSG.OutputDisableInterpolation` is after the DLSS-G host in **d4r** (`fg/dlssg/host/dlssg_host.cpp`, `showRealFrame`, Copyright 2026 itchyfeetleech,
+  project **dlssg-amd**, and the d4r contributors, GPL-3.0-only). What the buffer is comes from NVIDIA's public header, none of which is here.
+- `src/AmdFlipMeterReg.h`, `RouteSteps`, and guide 05: the choices in OptiScaler with which AMD's driver times the frames, and the measurements, are from d4r
+  (`packaging/plugin.settings`, `packaging/windows/fg_install.py`, `docs/frame-generation.md`, Copyright 2026 countervolts and the d4r contributors, GPL-3.0-only).
+
 ## Ray reconstruction for Radeon
 - `src/rr`: how the inputs of DLSS Ray Reconstruction become those of AMD's denoiser, and what it is asked, is after **d4r** (`tools/windows/fsr_rr_backend.cpp`,
   `rr_ngx_snapshot.h`, `fsr_rr_prepare.hlsl`, `fsr_rr_compose.hlsl`, Copyright 2026 countervolts and the d4r contributors, GPL-3.0-only). The split of the
   light into two parts by their albedo comes from **Zach Hembree**'s OptiScaler branch `ffx-denoise-experimental` and **burak113**'s continuation of it
-  (GPL-3.0). `RayReconstruction.cpp` and `RrShaders.h` are GPL-3.0-only for that.
+  (GPL-3.0). `RayReconstruction.cpp` and `RrShaders.h` are GPL-3.0-only for that. `RrSwitches.h`, which of the game's inputs the denoiser gets and what is
+  known of Cyberpunk 2077, is after d4r's `tools/d4r_fsr_rr_backend.inl` and `kernels/support/fsr_rr_prepare.comp` (the same copyright, GPL-3.0-only).
 - `third_party/ffx_api/denoisers`: `ffx_denoiser.h` of the **AMD FidelityFX SDK** (MIT). AMD's dlls aren't in this repository. The
   packages of the build workflow have them, and Intel's XeSS, unchanged and with their licenses (`docs/PACKAGES.md`).
 

@@ -25,6 +25,7 @@
 #include "../LensInputs.h"
 #include "../MvEdgeFixPolicy.h"
 #include "../SceneCut.h"
+#include "../SkipHint.h"
 #include "../CurvedFrames.h"
 #include "../StillShadows.h"
 #include "../FineFlow.h"
@@ -171,7 +172,14 @@ namespace
 		offsetof(NgxResource, format) == 36 && offsetof(NgxResource, width) == 40 && offsetof(NgxResource, height) == 44 &&
 		offsetof(NgxResource, type) == 48 && sizeof(NgxResource) == 56);
 
-	constexpr uint32_t NgxResourceImageView = 0;
+	constexpr uint32_t NgxResourceImageView = 0, NgxResourceBuffer = 1;
+
+	// The other kind, which has its type at the same place
+	struct NgxBuffer
+	{
+		VkBuffer buffer;
+		uint32_t bytes;
+	};
 
 	// The device functions the runtime calls itself
 #define VULKAN_RUNTIME_FNS(X)                                                                                         \
@@ -594,6 +602,9 @@ namespace
 		const volatile uint32_t* cutFound = nullptr;
 		uint32_t cutTold = 0u;
 		bool cutLooked = false;   // for one between the last two real frames
+		// Frames that are only the real one again (SkipHint.h)
+		skip_hint::Marked skipMarks;
+		bool skipTold = false; // in the log
 		bool cameraMoved = false; // ever: some games give one that never does
 
 		// Tier 3/4 Tone-Map Matcher lazy buffers (1D LUT + 3D Bilateral Grid; 0 VRAM allocated unless active)
@@ -3250,6 +3261,30 @@ namespace
 			VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
 	}
 
+	// Tells the caller whether the frame is only the real one again: by what was made of it, or by whether the GPU found a cut in its pair (SkipHint.h)
+	void TellSkip(const Device& d, Feature& f, VkCommandBuffer command, const NgxResource* given, bool skip) noexcept
+	{
+		if (!given || given->type != NgxResourceBuffer)
+			return;
+		const auto& to = *reinterpret_cast<const NgxBuffer*>(given);
+		const bool cut = !skip && f.cutLooked && f.cutWordsBuf != VK_NULL_HANDLE;
+		if (to.buffer == VK_NULL_HANDLE || to.bytes < sizeof(uint32_t) || !f.skipMarks.Needs(to.buffer, skip || cut))
+			return;
+		StageBarrier(d, command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+			VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+		if (cut)
+		{
+			const VkBufferCopy verdict{ 0, 0, sizeof(uint32_t) }; // the shader's first word
+			d.vkCmdCopyBuffer(command, f.cutWordsBuf, to.buffer, 1, &verdict);
+		}
+		else
+			d.vkCmdFillBuffer(command, to.buffer, 0, sizeof(uint32_t), skip ? 1u : 0u);
+		StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+			VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+		if (skip && !std::exchange(f.skipTold, true))
+			Log::Info("skip_hint \"state\":\"told\",\"api\":\"vulkan\",\"bytes\":{}", to.bytes);
+	}
+
 	// XeFG records the outputs `range` names (from output 0 also the pair's shared work) with the batch's call, into the
 	// open recording
 	bool RecordOutputs(Device& d, Feature& f, VkCommandBuffer command, const VulkanPolicy::OutputRange& range)
@@ -5101,9 +5136,10 @@ namespace
 			RecordingCard card(d, command);
 			recording::EvaluateVulkan(card, *parameters);
 
-			// DLSSG.EnableInterp 0 or DLSSG.OutputDisableInterpolation 1 pauses generation for this frame
+			// DLSSG.EnableInterp 0, or a number in DLSSG.OutputDisableInterpolation (SkipHint.h), pauses generation for this frame
 			// (menu, cutscene, loading screen): copy the real frame cleanly without invoking XeFG (dlssg-0.4.2 M1).
-			const bool disableInterp = parameters->GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0) != 0;
+			const auto skipHint = skip_hint::Of<void>(*parameters);
+			const bool disableInterp = skipHint.off;
 			const bool ignoreGameResetEval = Plugin::options.ignoreGameReset.load(std::memory_order_relaxed);
 			const bool resetRequested = !ignoreGameResetEval && (parameters->GetOr<uint32_t>("DLSSG.Reset", 0) != 0);
 			const bool interpolate = parameters->GetOr<uint32_t>("DLSSG.EnableInterp", 1) != 0 && !disableInterp;
@@ -5435,6 +5471,9 @@ namespace
 					VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
 					VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
 			}
+
+			if (interpolate) // a pair across a reset gives the newer real frame
+				TellSkip(d, f, command, static_cast<const NgxResource*>(skipHint.buffer), !copied || f.exec.next.resetHistory != 0u);
 
 			xvk::EndRecording(d.d3d.Get());
 			recording = false;

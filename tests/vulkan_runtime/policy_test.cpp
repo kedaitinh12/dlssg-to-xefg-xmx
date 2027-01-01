@@ -18,6 +18,8 @@
 #include "ShutdownAdmission.h"
 #include "CadenceDiagnostics.h"
 #include "FgResetPolicy.h"
+#include "SkipHint.h"
+#include "rr/RrSwitches.h"
 
 #include <cmath>
 #include "XeFgEnabler.h"
@@ -13264,6 +13266,72 @@ int main()
 		CHECK(verdict(kAniso, kAddressWrap, kAddressWrap) == Verdict::eBias && verdict(kAniso, kAddressClamp, kAddressClamp) == Verdict::eBias); // a decal's or a leaf's
 		CHECK(verdict(kAniso, kAddressClamp, kAddressClamp, 0.0f) == Verdict::eNoMips && verdict(kAniso | 1u << kFilterReductionShift, kAddressClamp, kAddressClamp) == Verdict::eComparison);
 		CHECK(verdict(0u, kAddressWrap, kAddressWrap) == Verdict::ePoint);
+	}
+
+	{
+		// What of the game's the denoiser of ray reconstruction gets
+		using namespace rr;
+		const Guides all{ true, true, true }, none{}, reflections{ true, false, false };
+		const auto is = [](const Chosen& c, bool s, bool d, bool b, bool e, bool r) { return c.specularHit == s && c.diffuseHit == d && c.beforeParticles == b && c.estimated == e && c.fromReflections == r; };
+		CHECK(is(Choose({}, all, false), true, true, true, false, false) && is(Choose({}, none, false), false, false, false, false, false));
+		CHECK(GuidesMislead(L"cyberpunk2077.exe") && !GuidesMislead(L"witcher3.exe"));
+		CHECK(is(Choose({}, { true, false, true }, true), false, false, false, false, false)); // Cyberpunk 2077 by itself
+		CHECK(is(Choose({ 2, 0, 1 }, { true, false, true }, true), false, false, true, true, false)); // its zeros aren't what the estimate goes by
+		CHECK(is(Choose({ 1, 1, 2 }, all, false), false, false, false, false, false));
+		CHECK(is(Choose({ 2, 0, 0 }, all, false), true, true, true, false, false)); // the game's own is better than an estimate
+		CHECK(is(Choose({ 2, 0, 0 }, reflections, false), true, false, false, true, true) && is(Choose({ 2, 1, 0 }, reflections, false), false, false, false, true, false));
+	}
+
+	{
+		// A frame that is only the real one again: which of the caller's buffers get a word, and what a caller may have put there
+		char a = 0, b = 0;
+		skip_hint::Marked marks;
+		CHECK(!marks.Needs(nullptr, true) && !marks.Needs(&a, false));
+		CHECK(marks.Needs(&a, true) && marks.Needs(&a, true) && !marks.Needs(&b, false));
+		CHECK(marks.Needs(&a, false) && !marks.Needs(&a, false)); // a 0 once, and then nothing again
+		std::array<char, 40> many{};
+		for (char& c : many) CHECK(marks.Needs(&c, true));
+		uint32_t known = 0u;
+		for (char& c : many) known += marks.Needs(&c, false) ? 1u : 0u;
+		CHECK(known == 32u); // as many as it can tell apart
+
+		struct Given final : NGXParameter
+		{
+			void* at = nullptr;
+			bool isNumber = false;
+			unsigned number = 0u;
+			void Set(const char*, unsigned long long) override {}
+			void Set(const char*, float) override {}
+			void Set(const char*, double) override {}
+			void Set(const char*, unsigned int) override {}
+			void Set(const char*, int) override {}
+			void Set(const char*, ID3D11Resource*) override {}
+			void Set(const char*, ID3D12Resource*) override {}
+			void Set(const char*, void*) override {}
+			NGXResult Get(const char*, unsigned long long*) const override { return NGX_FAIL; }
+			NGXResult Get(const char*, float*) const override { return NGX_FAIL; }
+			NGXResult Get(const char*, double*) const override { return NGX_FAIL; }
+			NGXResult Get(const char*, unsigned int* v) const override
+			{
+				*v = isNumber ? number : static_cast<unsigned>(reinterpret_cast<uintptr_t>(at)); // the worst that a caller's own table can do
+				return NGX_SUCCESS;
+			}
+			NGXResult Get(const char*, int*) const override { return NGX_FAIL; }
+			NGXResult Get(const char*, ID3D11Resource**) const override { return NGX_FAIL; }
+			NGXResult Get(const char*, ID3D12Resource** v) const override { *v = static_cast<ID3D12Resource*>(at); return NGX_SUCCESS; }
+			NGXResult Get(const char*, void** v) const override { *v = at; return NGX_SUCCESS; }
+			void Reset() override {}
+		} given;
+		CHECK(!skip_hint::Of<void>(given).buffer && !skip_hint::Of<void>(given).off);
+		given.at = &marks; // an address isn't a number that says "off"
+		CHECK(skip_hint::Of<void>(given).buffer == &marks && !skip_hint::Of<void>(given).off);
+		CHECK(skip_hint::Of<ID3D12Resource>(given).buffer != nullptr && !skip_hint::Of<ID3D12Resource>(given).off);
+		given.at = reinterpret_cast<void*>(uintptr_t(1)); // a number, read as an address
+		CHECK(!skip_hint::Of<void>(given).buffer && skip_hint::Of<void>(given).off);
+		given.at = nullptr;
+		given.isNumber = true;
+		given.number = 1u;
+		CHECK(!skip_hint::Of<void>(given).buffer && skip_hint::Of<void>(given).off);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

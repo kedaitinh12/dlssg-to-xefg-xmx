@@ -32,6 +32,8 @@ public:
 	// Into each frame that is generated between the last two: the newer one, if there is a cut between them. frame: in UNORDERED_ACCESS before and after.
 	// The list has other descriptor heaps afterwards
 	void Stamp(ID3D12GraphicsCommandList* list, ID3D12Resource* frame) noexcept;
+	// 1 into this buffer if there is a cut between the last two, else 0 (SkipHint.h). buffer: in COPY_DEST. Whether there was anything to go by
+	bool Tell(ID3D12GraphicsCommandList* list, ID3D12Resource* buffer) noexcept;
 	void Reset() noexcept;
 
 	// For the menu and the log

@@ -252,8 +252,11 @@ Pacing and latency:
 - OptiScaler's FG Output = XeFG: the mod works inside of Intel's own swap chain, with its own pacing, low latency and settings.
 - Frame Warp: each frame is turned to where the mouse points right before it is shown, in both editions (experimental). New: the mouse is read as late as possible, for a full card.
 - Frames that come without the game's camera keep the view of the frame before instead of being lost.
+- RX 9000: the menu and guide 05 say what to choose for OptiScaler's Flip Meter, with which AMD's driver times the frames.
+- After a cut, and where a frame can't be made, the game is told not to show the generated one (games with DLSS Frame Generation by Streamline).
 New features for OptiScaler games (experimental):
 - Ray reconstruction on other cards: Open Image Denoise for any newer card, FSR Ray Regeneration for RX 9000, OpenRR for RX 9000 and 7000.
+- FSR Ray Regeneration: what it gets of the game's can be chosen for diffuse light, reflections and the picture before particles, and is by itself for Cyberpunk 2077.
 - Light from surface to surface and reflections on level ground, for games without ray tracing.
 - A newer NVIDIA DLSS dll and its presets in any game with DLSS (RTX).
 - RTX Remix: ray queries 32 lanes wide on Radeon cards, and frames for the frame generation that Remix asks for.

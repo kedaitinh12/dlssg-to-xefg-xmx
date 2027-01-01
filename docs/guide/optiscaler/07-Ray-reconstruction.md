@@ -23,6 +23,13 @@ there, and AMD's names come first in the alphabet.
 - **The denoiser's stability**: lower is sharper and follows changing light faster, higher flickers less. 50 at first.
 - **Detail that isn't denoised**: keeps hair, foliage and ripples, and some of the noise.
 - **Rain and sparks that aren't denoised**: only where the game marks them.
+- **The game's picture before particles**: *Don't use it* if the whole picture stays noisy. *Auto* does that in Cyberpunk 2077, whose picture before particles is far too dark.
+- **Reflections**: *Without their ray lengths* if reflections lag behind or are noisy. *Auto* does that in Cyberpunk 2077, which gives lengths that are all 0.
+- **Diffuse light**: *Estimated ray lengths* for games with path tracing that give none. *As direct light* leaves the game's own out. Try them if this light stays noisy or is smeared.
+
+The grey line under these three says what of the game's is used. What is known of Cyberpunk 2077 is from d4r's author, this mod hasn't run there yet.
+
+If the tab says that AMD's FSR Ray Regeneration doesn't see what your RX 9000 can do: set `Fsr4GpuSupport=auto` in `OptiScaler.ini`.
 
 ## OpenRR: RX 9000, and RX 7000 as an experiment
 

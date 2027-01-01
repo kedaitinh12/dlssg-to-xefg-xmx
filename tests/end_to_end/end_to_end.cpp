@@ -249,6 +249,9 @@ int main(int argc, char** argv)
 	const uint32_t lW = (W + 3u) / 4u, lH = (H + 3u) / 4u, lens = scene.lens != 0.0 ? gpu.Texture(lW, lH, Kind::Motion, eight) : 0u;
 	std::vector<uint32_t> outputs(frames);
 	for (uint32_t& o : outputs) o = gpu.Texture(W, H, Kind::Output, eight);
+	// Where the mod says that a frame is only the game's own again and isn't to be shown, as NVIDIA's header has it. Every run looks at it
+	std::vector<uint32_t> skips(frames);
+	for (uint32_t& s : skips) s = gpu.Word();
 
 	const auto half = [](float f) { // -2048 .. 2048 in steps that a pixel's motion has
 		uint32_t b;
@@ -290,9 +293,11 @@ int main(int argc, char** argv)
 			params.Set("DLSSG.MultiFrameIndex", i);
 			gpu.Give(params, "DLSSG.OutputInterpolated", outputs[i - 1u]);
 			gpu.Begin();
+			gpu.GiveWord(params, "DLSSG.OutputDisableInterpolation", skips[i - 1u]);
 			if (timed) gpu.Stamp();
 			const NGXResult r = gpu.Evaluate(params);
 			if (timed) gpu.Stamp();
+			gpu.TakeWord(skips[i - 1u]);
 			if (r != NGX_SUCCESS && failures++ < 4u) std::printf("  EvaluateFeature 0x%08x\n", r);
 			gpu.Run();
 		}
@@ -464,18 +469,23 @@ int main(int argc, char** argv)
 	// All of them first, and what they are like after that: that takes seconds for each on a slow machine, and more than three of them between two frames
 	// are half a second of the game's time (GameTime), a pause after which the mod forgets the frames before
 	std::vector<std::vector<uint32_t>> taken;
+	std::vector<uint32_t> skipped; // what the mod said of each of them
 	for (uint32_t k = 0; k <= before + kPairs; ++k)
 	{
 		scene.light = lit(k);
 		scene.look = look(k);
 		show(k, k == 0u);
-		for (uint32_t i = 0; k > before && i < frames; ++i) taken.push_back(gpu.Read(outputs[i]));
+		for (uint32_t i = 0; k > before && i < frames; ++i)
+		{
+			taken.push_back(gpu.Read(outputs[i]));
+			skipped.push_back(gpu.ReadWord(skips[i]));
+		}
 	}
 	// What the menu says is of now: what comes next can take a slow machine so long that the mod is idle after it
 	(void)MenuSays("");
 	std::vector<bool> said;
 	for (const std::string& s : statuses) said.push_back(MenuSays(s));
-	uint32_t old = 0u;
+	uint32_t old = 0u, skipsSaid = 0u, skipsWrong = 0u;
 	for (uint32_t k = 1u; k <= resets; ++k)
 	{
 		const double t = before + kPairs + 2.0 * k;
@@ -484,6 +494,9 @@ int main(int argc, char** argv)
 		for (uint32_t i = 0; i < frames; ++i)
 		{
 			const auto got = gpu.Read(outputs[i]);
+			const uint32_t skip = gpu.ReadWord(skips[i]);
+			skipsSaid += skip != 0u;
+			skipsWrong += skip != 1u;
 			size_t others = 0u;
 			for (size_t p = 0; p < now.size(); ++p) others += got[p] != now[p];
 			if (others == 0u) continue;
@@ -491,6 +504,24 @@ int main(int argc, char** argv)
 		}
 	}
 	if (resets > 0u) std::printf("after %u cuts: %u of %u pictures aren't the game's newest frame\n", resets, old, resets * frames);
+	// A frame is the game's newest one again exactly where the mod says so. One of a scene that stands still is it anyway
+	for (uint32_t k = before; k <= before + kPairs; ++k)
+	{
+		scene.light = lit(k);
+		scene.look = look(k);
+		static std::vector<uint32_t> last;
+		const auto now = Picture(scene, k, eight, true);
+		for (uint32_t i = 0; k > before && i < frames; ++i)
+		{
+			const size_t at = size_t(k - before - 1u) * frames + i;
+			const bool same = taken[at] == now;
+			skipsSaid += skipped[at] != 0u;
+			if (skipped[at] > 1u || (skipped[at] == 1u && !same) || (skipped[at] == 0u && same && now != last))
+				if (skipsWrong++ < 6u) std::printf("  pair %u, frame %u of %u: %s the game's newest frame, and the mod says %u\n", k - before, i + 1u, frames, same ? "it is" : "it isn't", skipped[at]);
+		}
+		last = now;
+	}
+	std::printf("frames that aren't to be shown: %u, wrong: %u\n", skipsSaid, skipsWrong);
 	for (uint32_t k = before + 1u; k <= before + kPairs; ++k)
 	{
 		scene.light = lit(k);
@@ -604,8 +635,9 @@ int main(int argc, char** argv)
 		}
 	}
 	for (int i = 0; i < 7; ++i) away[i] /= (std::max)(count[i], 1.0);
-	bool ok = failures == 0u && !late && old == 0u;
+	bool ok = failures == 0u && !late && old == 0u && skipsWrong == 0u;
 	if (old != 0u) std::printf("FAIL: old pictures after a cut\n");
+	if (skipsWrong != 0u) std::printf("FAIL: the mod doesn't tell rightly which frames aren't to be shown\n");
 	if (green > 0.0)
 	{
 		const double of = 100.0 * greens[0][1] / (std::max)(greens[0][0] + greens[0][1], 1.0), rest = 100.0 * greens[1][1] / (std::max)(greens[1][0] + greens[1][1], 1.0);

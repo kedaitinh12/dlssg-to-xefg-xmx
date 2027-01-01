@@ -252,6 +252,17 @@ public:
 	}
 
 	void Give(NGXParameter& parameters, const char* name, uint32_t texture) override { parameters.Set(name, static_cast<void*>(&textures[texture])); }
+	uint32_t Word() override
+	{
+		const Room r = Make(sizeof(uint32_t), VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+		std::memset(r.at, 0, sizeof(uint32_t));
+		words.push_back({ r.buffer, sizeof(uint32_t), {}, 1u, true });
+		wordsAt.push_back(static_cast<const volatile uint32_t*>(r.at));
+		return static_cast<uint32_t>(words.size() - 1u);
+	}
+	void GiveWord(NGXParameter& parameters, const char* name, uint32_t word) override { parameters.Set(name, static_cast<void*>(&words[word])); }
+	void TakeWord(uint32_t) override { Everything(); }
+	uint32_t ReadWord(uint32_t word) override { return *wordsAt[word]; }
 	NGXResult Create(NGXParameter& parameters) override
 	{
 		Begin();
@@ -337,6 +348,17 @@ private:
 		bool readWrite = false;
 	};
 	static_assert(sizeof(Tex) == 56);
+	// The same of a buffer
+	struct Buf
+	{
+		VkBuffer buffer = VK_NULL_HANDLE;
+		uint32_t bytes = 0u, rest[9]{};
+		uint32_t type = 1u;
+		bool readWrite = true;
+	};
+	static_assert(sizeof(Buf) == 56 && offsetof(Buf, type) == 48);
+	std::deque<Buf> words;
+	std::vector<const volatile uint32_t*> wordsAt;
 	struct Room
 	{
 		VkBuffer buffer = VK_NULL_HANDLE;

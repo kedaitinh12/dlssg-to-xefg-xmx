@@ -185,6 +185,7 @@
     <ClInclude Include="src\CleanTrailsPolicy.h" />
     <ClInclude Include="src\HudPanels.h" />
     <ClInclude Include="src\SceneCut.h" />
+    <ClInclude Include="src\SkipHint.h" />
     <ClInclude Include="src\EvenSteps.h" />
     <ClInclude Include="src\StepWatch.h" />
     <ClInclude Include="src\LastView.h" />
@@ -202,6 +203,7 @@
     <ClInclude Include="src\rr\EvenLight.h" />
     <ClInclude Include="src\rr\RrHost.h" />
     <ClInclude Include="src\rr\RrMath.h" />
+    <ClInclude Include="src\rr\RrSwitches.h" />
     <ClInclude Include="src\rr\RrShaders.h" />
     <ClInclude Include="src\CadenceDiagnostics.h" />
     <ClInclude Include="src\HudTierPolicy.h" />

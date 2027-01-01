@@ -102,7 +102,7 @@ void SceneCutJudgeCS()
 	words.Store(Fits * 4, asuint(tells ? fits : 1));
 	words.Store(Changed * 4, asuint(share));
 	words.Store(Cuts * 4, words.Load(Cuts * 4) + uint(cut));
-	words.Store3(0, cut ? uint3(uint2(size + 7) / 8, 1) : uint3(0, 0, 0));
+	words.Store3(0, cut ? uint3(uint2(size + 7) / 8, 1) : uint3(0, 0, 0)); // the third is what Tell hands on
 }
 
 [numthreads(8, 8, 1)]
@@ -439,4 +439,14 @@ void SceneCut::Stamp(ID3D12GraphicsCommandList* list, ID3D12Resource* frame) noe
 	list->ExecuteIndirect(dispatch_.Get(), 1u, words_.Get(), 0u, nullptr, 0u); // no groups at all without a cut
 	Transit(list, words_.Get(), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, D3D12_RESOURCE_STATE_COMMON);
 	Written(list, frame);
+}
+
+bool SceneCut::Tell(ID3D12GraphicsCommandList* list, ID3D12Resource* buffer) noexcept
+{
+	if (failed_ || !words_ || !list || !buffer || !last_.shown)
+		return false;
+	Transit(list, words_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	list->CopyBufferRegion(buffer, 0u, words_.Get(), 2u * sizeof(uint32_t), sizeof(uint32_t));
+	Transit(list, words_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+	return true;
 }
