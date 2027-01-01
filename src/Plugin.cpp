@@ -2061,54 +2061,63 @@ namespace
 					  "memory: 42 MB at 1080p, 71 at 1440p, 158 at 4K. Not measured on any card yet: compare FPS with it on and off. Applies at once.");
 			}
 
-			// 3f2. The same U-Net on machine code that ACO has made (DX12, RX 7000 and 9000)
-			if (isD3D12 && xefg_wmma::HasAmdMatrixCores())
+			// 3f2. The same U-Net on machine code that ACO has made (RX 7000 and 9000, on Vulkan with AMD's own driver alone)
+			if ((isD3D12 && xefg_wmma::HasAmdMatrixCores()) || (isVulkan && xefg_wmma::AcoVulkanHere()))
 			{
 				int envAco = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_ACO_UNET", envAco);
 				bool acoOn = envLocked ? envAco != 0 : Plugin::options.acoUNet.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Network by ACO's kernels (DX12, RX 7000/9000, Experimental)", &acoOn))
+					if (api->Checkbox(isVulkan ? "Network by ACO's kernels (Vulkan, RX 7000/9000, Experimental)" : "Network by ACO's kernels (DX12, RX 7000/9000, Experimental)", &acoOn))
 					{
 						Plugin::options.acoUNet.store(acoOn, std::memory_order_relaxed);
 						xefg_wmma::SetAcoUNet(acoOn, true);
 						api->SetBool(self, "AcoUNet", acoOn);
-						NotifySettingChanged(NoticeKind::LiveSaved, "Network by ACO's kernels (DX12)");
+						NotifySettingChanged(NoticeKind::LiveSaved, isVulkan ? "Network by ACO's kernels (Vulkan)" : "Network by ACO's kernels (DX12)");
 					}
 				}
 				api->SameLine();
 				api->Text(xefg_wmma::AcoUNetStatus().c_str());
 				HelpFor("AcoUNet", envLocked
 					? "Overridden by XEFG_ACO_UNET environment variable."
+					: isVulkan
+					? "For the XMX model in a Vulkan game with AMD's own driver for Windows. The largest part of the network runs on machine code that ACO, the\n"
+					  "compiler of Linux' driver, has made for these cards: the driver compiles a small shader, and the mod puts that code in its place. Same image:\n"
+					  "the mod compares what each step writes with what the usual one writes before it uses it, and now and then after that. Then both take turns for\n"
+					  "about 10 seconds, while the frame rate says nothing yet, and the mod keeps the quicker one. Nobody has tried it on a card yet: if the game\n"
+					  "crashes, it stays off the next time. Turned on in a running game, it begins with the next start of the game."
 					: "For the XMX model on matrix cores without Vulkan. The largest part of the network runs on machine code that ACO, the compiler of Linux' driver,\n"
 					  "has made for these cards, and AMD's own compiler is left out. Same image: the mod compares what each step writes with what the usual\n"
 					  "one writes before it uses it, and now and then after that. Then both take turns for about 10 seconds, while the frame rate says nothing yet, and\n"
 					  "the mod keeps the quicker one. Integrated chips of RDNA 3 and 3.5 (780M, 880M, 890M, 8060S) have kernels, too, if AMD's driver gives Direct3D 12 their\n"
 					  "matrix cores. Nobody has tried it on a card yet: if the game crashes, it stays off the next time. Applies at once.");
 
-				int envBoth = 0;
-				const bool bothLocked = readEnvOverride(L"XEFG_ACO_COMPOSE", envBoth);
-				bool bothOn = bothLocked ? envBoth != 0 : Plugin::options.acoCompose.load(std::memory_order_relaxed);
+				if (isD3D12)
 				{
-					ScopedDisable dis(bothLocked || !acoOn);
-					if (api->Checkbox("Its last step with the composition (DX12, RX 7000/9000, Experimental)", &bothOn))
+					int envBoth = 0;
+					const bool bothLocked = readEnvOverride(L"XEFG_ACO_COMPOSE", envBoth);
+					bool bothOn = bothLocked ? envBoth != 0 : Plugin::options.acoCompose.load(std::memory_order_relaxed);
 					{
-						Plugin::options.acoCompose.store(bothOn, std::memory_order_relaxed);
-						xefg_wmma::SetAcoCompose(bothOn, true);
-						api->SetBool(self, "AcoCompose", bothOn);
-						NotifySettingChanged(NoticeKind::LiveSaved, "Last step with the composition (DX12)");
+						ScopedDisable dis(bothLocked || !acoOn);
+						if (api->Checkbox("Its last step with the composition (DX12, RX 7000/9000, Experimental)", &bothOn))
+						{
+							Plugin::options.acoCompose.store(bothOn, std::memory_order_relaxed);
+							xefg_wmma::SetAcoCompose(bothOn, true);
+							api->SetBool(self, "AcoCompose", bothOn);
+							NotifySettingChanged(NoticeKind::LiveSaved, "Last step with the composition (DX12)");
+						}
 					}
+					api->SameLine();
+					api->Text(xefg_wmma::AcoComposeStatus().c_str());
+					HelpFor("AcoCompose", bothLocked
+						? "Overridden by XEFG_ACO_COMPOSE environment variable."
+						: "Needs the option above and Warp colors in composition (DX12). One of ACO's kernels does the network's last step and puts the picture together, instead\n"
+						  "of two passes with a texture in between. It doesn't run with Cleaner UI, Sharper motion or the smaller network. Nearly the same image: the mod first\n"
+						  "compares pieces of it with the usual one, and it stays off if they are apart by more than 5 of 1023. Then both take turns out of sight for about\n"
+						  "10 seconds, in which the frame rate is lower, and the mod keeps the quicker one. Nobody has tried it on a card yet: if the game crashes, it stays off\n"
+						  "the next time. Applies at once.");
 				}
-				api->SameLine();
-				api->Text(xefg_wmma::AcoComposeStatus().c_str());
-				HelpFor("AcoCompose", bothLocked
-					? "Overridden by XEFG_ACO_COMPOSE environment variable."
-					: "Needs the option above and Warp colors in composition (DX12). One of ACO's kernels does the network's last step and puts the picture together, instead\n"
-					  "of two passes with a texture in between. It doesn't run with Cleaner UI, Sharper motion or the smaller network. Nearly the same image: the mod first\n"
-					  "compares pieces of it with the usual one, and it stays off if they are apart by more than 5 of 1023. Then both take turns out of sight for about\n"
-					  "10 seconds, in which the frame rate is lower, and the mod keeps the quicker one. Nobody has tried it on a card yet: if the game crashes, it stays off\n"
-					  "the next time. Applies at once.");
 			}
 
 			// 3e. Faster networks (DX12): other kernels and waves of 64 on RDNA 2, waves of 64 on RDNA 3
