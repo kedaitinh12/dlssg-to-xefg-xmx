@@ -3,7 +3,7 @@
 Without help the interface is moved along with what is behind it in the frames between two pictures.
 
 - **Leave the game's interface out of the frames** (`FindInterface`): looks for the picture as it is before the game draws its interface over it. The interface then stands still. It
-  needs *The game's own depth and motion* or super resolution, in Direct3D 9 it works by itself.
+  needs *The game's own depth and motion* or super resolution, in Direct3D 9 and 10 and in OpenGL it works by itself.
   - Direct3D 11 and 12: also where the interface has a texture of its own.
   - Vulkan: only where it is drawn in a render pass of its own.
   - `XeMFG-Standalone.log` says when it is found.

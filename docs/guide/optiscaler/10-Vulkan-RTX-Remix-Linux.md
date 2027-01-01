@@ -14,6 +14,23 @@ Settings for Vulkan games:
 - **Vulkan warp options on any GPU**: lets the faster warp, *Warp colors in composition* and *Cleaner UI* run on Windows and on all cards. Experimental.
 - **Game's ray queries 32 lanes wide (AMD)**: can speed up ray tracing on Radeon cards. Compare the frame rate.
 
+### What works in them
+
+| | Direct3D 12 | Vulkan |
+|---|---|---|
+| Frames 2x to 6x, all network paths | yes | yes |
+| Sharper motion, Cleaner UI, HUD protection, frames along the camera's turn | yes | yes |
+| GhostBuster with MV edge fix | yes | yes |
+| Cuts told by the picture, HUD panels that slide, HUD by the frame's alpha, lens distortion | yes | yes, new |
+| Light and reflections | yes | yes, new |
+| Record 8 frames | yes | yes, new |
+| FG overlap, DRED | yes | no: Direct3D 12's own queues and reports |
+| Ray reconstruction of the mod | yes | not yet |
+| Network in one chain, ACO's kernels, constant warp weights | yes | no: they are made of Direct3D 12 drivers' own code |
+| Skip unneeded waits, Anti-Lag 2 by the mod | not needed | yes |
+
+What is new there was tested with a software renderer and a made-up game, not on a graphics card yet.
+
 ## RTX Remix (Portal with RTX, Half-Life 2 RTX)
 
 Two settings, both off, both count from the next start of the game:
