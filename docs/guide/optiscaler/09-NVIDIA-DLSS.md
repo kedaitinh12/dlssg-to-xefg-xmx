@@ -12,6 +12,8 @@ Double-click it and choose:
 4. All of them.
 5. Deletes what it has downloaded.
 
+A file that you have put there yourself stays as it is.
+
 If Windows warns about a file from the internet, choose *More info*, then *Run anyway*. The file is plain text: open it with Notepad to see what it does.
 
 ## A newer DLSS in any game: RTX cards

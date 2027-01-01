@@ -6,8 +6,8 @@ Frame generation with Intel's XeFG, up to 6x, for graphics cards of AMD, NVIDIA 
 
 | Download | For |
 | --- | --- |
-| **OptiScaler** | games that you play with OptiScaler. With FSR Ray Regeneration and OpenRR for ray reconstruction |
-| **Standalone** | games without OptiScaler. With XeSS, FSR, FSR 4 for RX 6000/7000, OpenSR, Odd DLSS and UnityUpscalerBridge for super resolution. Needs an ASI loader, for example [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) |
+| **OptiScaler** | games that you play with OptiScaler. With FSR Ray Regeneration and OpenRR for ray reconstruction. About 90 MB |
+| **Standalone** | games without OptiScaler. With XeSS, FSR, FSR 4 for RX 6000/7000, OpenSR, Odd DLSS and UnityUpscalerBridge for super resolution. Needs an ASI loader, for example [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader). About 420 MB, most of it FSR 4 for four kinds of cards |
 
 Take one of them for a game, never both.
 
