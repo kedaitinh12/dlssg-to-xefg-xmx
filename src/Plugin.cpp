@@ -1995,7 +1995,7 @@ namespace
 					  "memory: 42 MB at 1080p, 71 at 1440p, 158 at 4K. Not measured on any card yet: compare FPS with it on and off. Applies at once.");
 			}
 
-			// 3e. Faster networks (DX12): other kernels on RDNA 2, waves of 64 on RDNA 3
+			// 3e. Faster networks (DX12): other kernels and waves of 64 on RDNA 2, waves of 64 on RDNA 3
 			if (isD3D12 && (xefg_wmma::IsRdna2() || xefg_wmma::IsRdna3() || xefg_dp4a_port::IsTestingFastNetworks()))
 			{
 				const bool wide = xefg_dp4a_port::AreFastNetworksWide() || xefg_wmma::IsRdna3();
@@ -2030,7 +2030,8 @@ namespace
 					  "by side instead of 32. The frames stay the same: the mod compares what both write before it uses them. Then it times both in the game and\n"
 					  "keeps the quicker ones, for each of the three networks. Applies immediately."
 					: "For DP4A Performance, and for the XMX model with the setting below. The frames stay the same: the mod compares what each shader writes with\n"
-					  "what the usual one writes, before it uses it. Then it times both in the game and keeps the quicker ones. Applies immediately.");
+					  "what the usual one writes, before it uses it. Then it times them in the game and keeps the quickest, for each of the three networks: the\n"
+					  "usual ones, Valarck's, and the usual ones with 64 pixels side by side (lanes) instead of 32. Applies immediately.");
 			}
 
 			// 3e2. RDNA 3's matrix chain through Vulkan: each layer's sums in registers or in shared memory

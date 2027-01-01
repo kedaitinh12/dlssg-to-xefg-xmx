@@ -30,6 +30,7 @@ struct Kernels
 		{ nullptr, 0u, 16u, 2u, 32u, 4u, 1u, 1u, 16u, true, true }, {},
 		{ nullptr, 0u, 16u, 2u, 32u, 4u, 1u, 1u, 16u, true, true },
 	};
+	bool scaled = false; // its U-Net's first and last layers are those of a smaller U-Net, which have buffers where the others have XeFG's textures
 };
 
 struct Item
