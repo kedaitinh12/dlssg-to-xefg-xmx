@@ -8,6 +8,7 @@
 #include "standalone/MeasurePolicy.h"
 #include "standalone/PacerPolicy.h"
 #include "standalone/SceneTally.h"
+#include "standalone/front/FsrCards.h"
 #include "standalone/TestRunPolicy.h"
 #include "standalone/outside/OutsidePolicy.h"
 #include "standalone/scene/KnownTaa.h"
@@ -1507,6 +1508,15 @@ int main(int argc, char**)
 		zip.Add("frames.csv", lines);
 		const std::string all = zip.Finish();
 		CHECK(all.compare(0u, 4u, "PK\3\4") == 0 && all.compare(all.size() - 22u, 4u, "PK\5\6") == 0 && all.size() < lines.size() / 4u);
+	}
+
+	// Which of the four faster FSR 4 is for a graphics card
+	{
+		const auto is = [](const wchar_t* folder, std::wstring_view wanted) { return folder && wanted == folder; };
+		CHECK(is(Fsr4Folder(0x1002u, 3u, "AMD Radeon RX 7800 XT"), L"fsr4\\rx7000\\") && is(Fsr4Folder(0x1002u, 3u, "AMD Radeon 780M Graphics"), L"fsr4\\igpu-rdna3\\"));
+		CHECK(is(Fsr4Folder(0x1002u, 2u, "AMD Radeon RX 6600"), L"fsr4\\rx6000\\") && is(Fsr4Folder(0x1002u, 2u, "AMD Custom GPU 0405"), L"fsr4\\igpu-rdna2\\"));
+		CHECK(!Fsr4Folder(0x1002u, 4u, "AMD Radeon RX 9070 XT") && !Fsr4Folder(0x1002u, 0u, "AMD Radeon RX 5700 XT"));
+		CHECK(is(Fsr4Folder(0x10DEu, 0u, "NVIDIA GeForce GTX 1080"), L"fsr4\\igpu-rdna3\\") && is(Fsr4Folder(0x8086u, 0u, "Intel(R) Arc(TM) A770"), L"fsr4\\igpu-rdna3\\"));
 	}
 
 	// Which graphics card makes the frames
