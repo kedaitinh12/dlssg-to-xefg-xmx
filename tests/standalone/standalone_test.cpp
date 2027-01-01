@@ -1689,7 +1689,7 @@ int main(int argc, char** argv)
 	const bool never = api == "d3d12noxefg", fails = api == "d3d12xefgfails"; // XeFG: Frayxel takes over
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", never ? L"2" : fails ? L"3" : L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk", scene = vulkan || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow", laid = api == "d3d11overlaid",
+	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk", scene = vulkan || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera", latches = api == "d3d11looklate", looking = api == "d3d11look" || latches, twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow", laid = api == "d3d11overlaid",
 		overlaid = api == "d3d9interface" || api == "d3d9exinterface", waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
 	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
 	const UINT startWidth = scene || unity || within ? 800u : taa ? 576u : 320u, startHeight = scene || unity || within ? 450u : taa ? 324u : 200u;
@@ -1702,6 +1702,7 @@ int main(int argc, char** argv)
 	set(L"FindMovers", api == "d3d12camera" ? L"1" : L"0");
 	set(L"SsgiNormals", api == "d3d11scene" || api == "d3d12scene" ? L"2" : L"0"); // 2: whatever engine it is
 	set(L"FrameWarp", looking ? L"1" : L"0");
+	set(L"WarpLate", latches ? L"1" : L"0");
 	set(L"TargetFps", std::to_wstring(steady ? kSteadyFps : 0));
 	set(L"Multiplier", never ? L"4" : L"2"); // Frayxel's frames in pairs
 	set(L"FrayxelPairs", never ? L"2" : L"1");
@@ -2317,6 +2318,12 @@ int main(int argc, char** argv)
 		// As quick as it can be for a frame to be turned all the way
 		look->hand = std::make_unique<Hand>((std::min)(1.8, 0.1 / kLookPerCount / (kLookAge + median + period)));
 		LookChecks(window, *look, hostLog, record, until, [&](int pictures) { return play(pictures, nullptr); });
+		const std::string said = Text(hostLog);
+		const size_t at = said.find("the graphics card takes the turn by itself");
+		if (latches)
+			Check("the graphics card takes a newer turn", at != std::string::npos, at == std::string::npos ? "the host doesn't say so" : said.substr(at, said.find_first_of("\r\n", at) - at));
+		else
+			Check("the graphics card has the turn from the list", at == std::string::npos);
 		LatencyChecks(window, *look, hostLog, record, until);
 		TestChecks(window, *look, folder, hostLog, until);
 		ClipCursor(nullptr);

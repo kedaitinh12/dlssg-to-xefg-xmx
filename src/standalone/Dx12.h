@@ -22,7 +22,7 @@ inline D3D12_RESOURCE_BARRIER Transition(ID3D12Resource* r, D3D12_RESOURCE_STATE
 	return b;
 }
 
-// Constants in b0, one table with the views and a sampler that is linear and stops at the edges
+// Constants in b0, one table with the views and a sampler that is linear and stops at the edges. constants = 0: they come from memory instead, as a root CBV
 inline HRESULT MakeRootSignature(ID3D12Device* device, uint32_t constants, uint32_t srvs, uint32_t uavs, Microsoft::WRL::ComPtr<ID3D12RootSignature>& out) noexcept
 {
 	D3D12_DESCRIPTOR_RANGE ranges[2]{};
@@ -31,6 +31,11 @@ inline HRESULT MakeRootSignature(ID3D12Device* device, uint32_t constants, uint3
 	D3D12_ROOT_PARAMETER params[2]{};
 	params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 	params[0].Constants = { 0, 0, constants };
+	if (constants == 0u)
+	{
+		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+		params[0].Descriptor = { 0, 0 };
+	}
 	params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 	params[1].DescriptorTable = { uavs != 0u ? 2u : 1u, ranges };
 	D3D12_STATIC_SAMPLER_DESC sampler{};

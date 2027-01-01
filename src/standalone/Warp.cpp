@@ -49,7 +49,7 @@ const char* Pause(HWND window) noexcept
 }
 } // namespace
 
-Warp::Warp() noexcept : look(TicksPerSecond()) {}
+Warp::Warp() noexcept : look(TicksPerSecond()), late([this] { Again(); }) {}
 
 D3D12_CPU_DESCRIPTOR_HANDLE Warp::Cpu(uint32_t view) const noexcept
 {
@@ -109,6 +109,12 @@ bool Warp::Prepare(ID3D12Device* d, const wchar_t* ini, bool ownProcess, uint32_
 	if (!device && !Pipelines(d))
 		return false;
 	Listen(ini, ownProcess);
+	{
+		const std::lock_guard lock(turning);
+		follow.is = false;
+	}
+	if (format != f)
+		latePso.Reset(); // for the format, as drawPso below
 	HRESULT hr = S_OK;
 	const auto texture = [&](uint32_t tw, uint32_t th, DXGI_FORMAT tf, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES at, ComPtr<ID3D12Resource>& out) {
 		if (SUCCEEDED(hr))
@@ -215,6 +221,9 @@ void Warp::Next(uint32_t g, int64_t before, int64_t at) noexcept
 {
 	if (!ready.load(std::memory_order_acquire))
 		return;
+	const std::lock_guard lock(turning);
+	follow.is = false; // what comes now changes what it goes by
+	late.Rest();
 	group = g;
 	learn = false;
 	seen = {};
@@ -300,8 +309,55 @@ void Warp::Learn(ID3D12GraphicsCommandList* list, uint32_t slot) noexcept
 	learn = fresh = false;
 }
 
-ID3D12Resource* Warp::Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D12Resource* frame, double share, HWND window, bool wanted, int strength, int most) noexcept
+// Whether the graphics card can take the turn by itself
+bool Warp::Latches() noexcept
 {
+	if (latePso || cantLatch)
+		return !cantLatch;
+	HRESULT hr = late.Made() ? S_OK : late.Make(device.Get());
+	if (SUCCEEDED(hr) && !lateRoot) hr = MakeRootSignature(device.Get(), 0u, 4u, 0u, lateRoot);
+	if (SUCCEEDED(hr))
+		hr = MakeDrawPipeline(device.Get(), lateRoot.Get(), { g_XemfgShowVs, sizeof(g_XemfgShowVs) }, { g_XemfgWarpPs, sizeof(g_XemfgWarpPs) }, format, latePso);
+	cantLatch = FAILED(hr);
+	return !cantLatch;
+}
+
+// What a frame lacks by now, as far as it is turned
+xemfg_warp::Turn Warp::Lacks(double share, double strength, int most, int64_t now) const noexcept
+{
+	xemfg_warp::WarpLimits limits;
+	limits.strength = strength;
+	const xemfg_warp::Turn missing = look.Missing(share, now);
+	limits.most = xemfg_warp::MostOf(missing, most, width, height, focal);
+	return lens.OfView(xemfg_warp::Limited(missing, limits), seen, share);
+}
+
+// A lock that another one has isn't waited for: the next time is soon
+void Warp::Again() noexcept
+{
+	const std::unique_lock lock(turning, std::try_to_lock);
+	if (!lock.owns_lock() || !follow.is)
+		return;
+	mouse.Read(look.mouse, look.stick);
+	const int64_t now = Now();
+	const xemfg_warp::Turn turn = Lacks(follow.share, follow.strength, follow.most, now);
+	if (!turn.known)
+		return;
+	xemfg_warp::Turning(turn, follow.constants.turn);
+	late.Put(&follow.constants, sizeof(follow.constants), turn, now);
+}
+
+void Warp::Follow(ID3D12Fence* fence, uint64_t value) noexcept
+{
+	if (follow.is) // only this thread changes that
+		late.Follow(fence, value);
+}
+
+ID3D12Resource* Warp::Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D12Resource* frame, double share, HWND window, bool wanted, int strength, int most, bool latches) noexcept
+{
+	const std::lock_guard lock(turning);
+	follow.is = false;
+	late.Rest();
 	last = {};
 	if (!ready.load(std::memory_order_acquire))
 	{
@@ -323,11 +379,7 @@ ID3D12Resource* Warp::Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D1
 	if (part > 0.0)
 	{
 		mouse.Read(look.mouse, look.stick);
-		xemfg_warp::WarpLimits limits;
-		limits.strength = part * strength / 100.0;
-		const xemfg_warp::Turn missing = look.Missing(share, now);
-		limits.most = xemfg_warp::MostOf(missing, most, width, height, focal);
-		last = lens.OfView(xemfg_warp::Limited(missing, limits), seen, share);
+		last = Lacks(share, part * strength / 100.0, most, now);
 	}
 	std::snprintf(state, sizeof(state), "%s", !mouse.Listening() ? (mouse.Error() ? "The mouse can't be followed: XeMFG-Host.exe has to be beside the standalone" : "Starting") :
 		!known ? "Move the mouse or the right stick in the game: it is being found out how the view follows it" : !looks ? "Paused while there is a cursor" : "");
@@ -348,12 +400,20 @@ ID3D12Resource* Warp::Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D1
 	D3D12_RESOURCE_BARRIER b[4] = { Transition(frame, kCommon, kSample), Transition(target.Get(), kCommon, D3D12_RESOURCE_STATE_RENDER_TARGET),
 		Transition(pictures[0], kCommon, kSample), Transition(pictures[1], kCommon, kSample) };
 	list->ResourceBarrier(4, b);
+	latches = latches && Latches();
+	const D3D12_GPU_VIRTUAL_ADDRESS taken = latches ? late.Take(list, slot, &c, sizeof(c), last, now) : 0u;
 	const D3D12_CPU_DESCRIPTOR_HANDLE rtv = targetHeap->GetCPUDescriptorHandleForHeapStart();
 	const D3D12_VIEWPORT viewport{ 0.0f, 0.0f, c.size[0], c.size[1], 0.0f, 1.0f };
 	const D3D12_RECT rect{ 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
-	list->SetGraphicsRootSignature(drawRoot.Get());
-	list->SetPipelineState(drawPso.Get());
-	list->SetGraphicsRoot32BitConstants(0, sizeof(c) / 4u, &c, 0);
+	list->SetGraphicsRootSignature(latches ? lateRoot.Get() : drawRoot.Get());
+	list->SetPipelineState(latches ? latePso.Get() : drawPso.Get());
+	if (latches)
+	{
+		list->SetGraphicsRootConstantBufferView(0, taken);
+		follow = { true, share, part * strength / 100.0, most, c };
+	}
+	else
+		list->SetGraphicsRoot32BitConstants(0, sizeof(c) / 4u, &c, 0);
 	list->SetGraphicsRootDescriptorTable(1, Gpu(at));
 	list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
 	list->RSSetViewports(1, &viewport);
@@ -393,8 +453,13 @@ const char* Warp::News() noexcept
 	return nullptr;
 }
 
-void Warp::Stop() noexcept
+void Warp::Stop(bool passed) noexcept
 {
+	{
+		const std::lock_guard lock(turning);
+		follow.is = false;
+	}
+	late.Leave(passed);
 	listens.store(false, std::memory_order_release);
 	mouse.Stop();
 	mouseAsked = false;

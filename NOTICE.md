@@ -452,7 +452,8 @@ Fork arithmetic modifications in W1c (only two locations):
   **vodka** by skuza-oss (`crates/larp-gpu/src/framewarp.rs`, GPL-3.0), after **reflex2-framewarp-reshade** (MIT, Copyright (c) 2026
   chasmlol). `StickTrack::Pushed` in `src/warp/WarpPolicy.h`, a gamepad's stick without its middle and gently at first, is ported from **Darner**
   (`crates/darner-gpu/src/dlss/framewarp/predict.rs`, GPL-3.0). The rest of it (`src/warp/`, `src/standalone/Warp.cpp`, `Mouse.cpp` and the shaders)
-  is this mod's own.
+  is this mod's own. That the graphics card finds the mouse as it is when it gets to a frame (`src/warp/LateTurn.h`) is the idea of **AMDNR**'s Frame Warp
+  and of the late reprojection that comes with **ORBITA-FG**; nothing of their code is here.
 - `MomentPacer` in `src/standalone/PacerPolicy.h` (`PaceByGame`: every frame as long after the moment that it shows) is after `FgClock.h` of **ORBITA-FG**
   (GPL-3.0), and the idea of a test that is guided through its steps (`src/standalone/TestRunPolicy.h`, "Record a test") is ORBITA-FG's, too.
 - `Holder` in `src/standalone/PacerPolicy.h`, how long a game is kept from working ahead of the graphics card, follows **LarpSandwich Native**

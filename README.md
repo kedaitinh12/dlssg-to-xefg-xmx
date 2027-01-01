@@ -405,6 +405,10 @@ has next to none of the game's and of frame generation's delay then. It is off u
   with the mouse, so what is near moves less than the sky, and Frame Warp alone turns the ground and the walls too far. With this every place is turned by
   as much as it is far away, and what the camera goes around is found from the game's motion and depth in a second or two of looking around. The line
   below the box says how far ahead that is. A first-person game stays as it was. *Remember what was at the edges* rests while it is used.
+- **Read the mouse as late as possible** (`HostWarpLate=1`, experimental, off at first) is for frames that wait for the graphics card after their turn
+  was worked out. The tab says how long they do. With this the turn is worked out again about every half a millisecond until the graphics card gets to
+  the frame, which then takes the newest one, and the tab says by how much that is newer. It gains that wait and nothing else, so under half a
+  millisecond there is nothing to gain. Not tried on a real card so far.
 - **A frame is turned by at most** (`HostWarpMost`, 3 to 25 degrees, 15 at first) is for quick turns. With more the view follows a flick closer, and
   more of the edge that it goes to is stretched, as the game hasn't drawn that yet. Slow turns are the same with every one. Untried in games so far.
 - **Remember what was at the edges** (`HostWarpMemory=1`, experimental, off at first) is for a view that turns back. What the game's pictures showed in

@@ -7,6 +7,7 @@
 #include "HostSettings.h"
 #include "Mouse.h"
 
+#include "../warp/LateTurn.h"
 #include "../warp/WarpPolicy.h"
 
 #include <d3d12.h>
@@ -15,6 +16,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 
 namespace xemfg_standalone
 {
@@ -52,11 +54,18 @@ public:
 	void Next(uint32_t group, int64_t before, int64_t at) noexcept;
 	// Into the list that shows a frame: returns what to show instead, which is in COMMON like the frame is. share: where the frame is between
 	// the two pictures, 1 is the newer one. slot: of the lists that the graphics card may have at once, under kSlots
+	// late: the graphics card takes the turn right before it uses it, and Follow() has it kept new until then (src/warp/LateTurn.h)
 	static constexpr uint32_t kSlots = 4u;
-	ID3D12Resource* Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D12Resource* frame, double share, HWND window, bool wanted, int strength, int most) noexcept;
-	void Stop() noexcept;
+	static_assert(kSlots <= xemfg_warp::LateTurn::kSlots);
+	ID3D12Resource* Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D12Resource* frame, double share, HWND window, bool wanted, int strength, int most, bool late) noexcept;
+	// Right after the list with that was sent. fence: has this value once the list is done
+	void Follow(ID3D12Fence* fence, uint64_t value) noexcept;
+	void Stop(bool passed) noexcept; // passed: the graphics card is through with everything
 
-	const xemfg_warp::Turn& Last() const noexcept { return last; } // what the last frame was turned by
+	const xemfg_warp::Turn& Last() const noexcept { return last; } // what the last frame was turned by, when its list was recorded
+	bool FollowsLast() const noexcept { return follow.is; }        // with late: the graphics card took a newer one, which Took() has once it's done with the list
+	const xemfg_warp::LateTurn& Late() const noexcept { return late; }
+	xemfg_warp::LateTurn& Late() noexcept { return late; }
 	const xemfg_warp::Turn& Seen() const noexcept { return seen; } // how the game's view turned to the picture that is shown now
 	int64_t Clicked() noexcept { return listens.load(std::memory_order_acquire) ? mouse.Clicked() : 0; } // Mouse.h
 	const char* State() const noexcept { return state; }            // for the menu
@@ -66,6 +75,9 @@ private:
 	static constexpr uint32_t kGridX = 32u, kGridY = 18u, kPlaces = kGridX * kGridY;
 	static constexpr uint32_t kSlotViews = 9u, kViews = kGroups * 2u + kSlots * kSlotViews, kCopies = kGroups + 1u;
 	bool Pipelines(ID3D12Device* device) noexcept;
+	bool Latches() noexcept;
+	xemfg_warp::Turn Lacks(double share, double strength, int most, int64_t now) const noexcept;
+	void Again() noexcept; // from LateTurn's thread
 	void Learn(ID3D12GraphicsCommandList* list, uint32_t slot) noexcept;
 	D3D12_CPU_DESCRIPTOR_HANDLE Cpu(uint32_t view) const noexcept;
 	D3D12_GPU_DESCRIPTOR_HANDLE Gpu(uint32_t view) const noexcept;
@@ -106,6 +118,19 @@ private:
 	uint32_t changes = 0u;
 	int64_t drawnAt = 0;
 	char state[160]{}, news[200]{};
+
+	Microsoft::WRL::ComPtr<ID3D12RootSignature> lateRoot; // these two are only there once they are asked for
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> latePso;
+	bool cantLatch = false;
+	struct Following // the frame that was sent last, while its turn is still worked out anew
+	{
+		bool is = false;
+		double share = 0.0, strength = 0.0;
+		int most = 0;
+		xemfg_warp::PictureConstants constants{};
+	} follow;
+	std::mutex turning; // the thread that shows the frames has it while it changes what the turn goes by, and LateTurn's while it reads that
+	xemfg_warp::LateTurn late; // the last one: its thread uses the rest
 };
 
 } // namespace xemfg_standalone

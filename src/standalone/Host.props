@@ -31,6 +31,7 @@
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Edge.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\WarpGrid.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\WarpHold.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)..\warp\shaders\LateTurn.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\WarpPs.hlsl">
       <ShaderType>Pixel</ShaderType>
       <EntryPointName>PSMain</EntryPointName>

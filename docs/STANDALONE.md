@@ -302,6 +302,9 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   - `WarpMost`, 3 to 25 (in the menu: **Turned by at most**), is how many degrees a frame is turned by at most, 15 at first. It only matters in quick
     turns. With more the view follows a flick closer, and more of the edge that it goes to is stretched, as the game hasn't drawn that yet. Untried
     in games so far.
+  - `WarpLate=1` (in the menu: **Read the mouse as late as possible**, experimental, off at first) keeps the turn new until the graphics card gets to
+    the frame. Without it the turn is from when the graphics card was told, and a full one may only get to it later. It gains that wait and nothing
+    else; `XeMFG-Standalone.log` says how long it is, and by how much the turn is newer with this. Not tried on a real card so far.
   - A gamepad's right stick works as well: the frames are turned to where the view would be by now for how the stick was pushed. The one of the two
     that moved last counts. It takes a gamepad that Windows has as an Xbox controller (XInput); others need Steam Input or the like. Untried so far.
 - Turn off other overlays for the first try (RTSS, Steam, Discord, ReShade), and add them back one at a time.

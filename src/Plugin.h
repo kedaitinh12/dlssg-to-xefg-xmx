@@ -202,6 +202,7 @@ namespace Plugin
 		std::atomic_bool hostWarpMemory = false; // HostWarpMemory: SeenBefore there
 		std::atomic_bool hostWarpWeapon = false; // HostWarpWeapon: Weapon there finds that limit
 		std::atomic_bool hostWarpOrbit = false; // HostWarpOrbit: Orbit there
+		std::atomic_bool hostWarpLate = false; // HostWarpLate: src/warp/LateTurn.h
 		// NVIDIA's DLSS in the game (src/ngx/nv_dlss.h): a newer dll beside this one, and the presets. 0: the game's
 		std::atomic_bool nvDlss = false, nvDlssDlls = true;
 		std::atomic_int32_t nvDlssPreset = 0, nvDlssdPreset = 0;
