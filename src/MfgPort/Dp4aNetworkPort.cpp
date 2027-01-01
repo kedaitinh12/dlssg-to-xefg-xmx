@@ -3903,7 +3903,7 @@ void Begin(ID3D12GraphicsCommandList* list, const CmdListOrig& orig, const RunCo
 		if (const uint32_t test = TimesTest(); test != 0u && (own.software || IsSoftware(list, own)))
 		{
 			own.timed = true;
-			own.portTakes = test == 2u ? 16.0 : 1.0 / 16.0; // on lavapipe the port's U-Net can really take less than half the time
+			own.portTakes = test == 2u ? 4.0 : 0.25; // on lavapipe the port's U-Net can really take less than half the time. KernelTrial drops what is over a second
 		}
 		gRecording = &sRec;
 
