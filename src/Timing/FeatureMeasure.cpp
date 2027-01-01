@@ -18,6 +18,7 @@
 #include "../VulkanRuntime.h"
 #include "../MfgPort/CrashLatchPolicy.h"
 #include "../MfgPort/Cuda/cuda_route.h"
+#include "../MfgPort/Wmma/wmma_route.h"
 #include "../MfgPort/Dp4aNetworkPort.h"
 #include "../MfgPort/OpticalD3d12.h"
 
@@ -406,6 +407,20 @@ void CudaChainSuspend(bool off)
 	xefg_cuda::SetChainMeasureSuspended(off);
 }
 
+bool AcoUNetAvailable(std::string& reason)
+{
+	const std::string st = xefg_wmma::AcoUNetStatus();
+	if (st.starts_with("on"))
+		return true;
+	reason = st;
+	return false;
+}
+
+void AcoUNetSuspend(bool off)
+{
+	xefg_wmma::SetAcoUNetMeasureSuspended(off);
+}
+
 bool Model16UNetAvailable(std::string& reason)
 {
 	const bool on = Plugin::options.model16UNet.load(std::memory_order_relaxed);
@@ -468,6 +483,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	static const FeatureToggle kStillShadows{ "still_shadows", &StillShadowsAvailable, &StillShadowsSuspend };
 	static const FeatureToggle kCurvedFrames{ "curved_frames", &CurvedFramesAvailable, &CurvedFramesSuspend };
 	static const FeatureToggle kCudaChain{ "cuda_chain", &CudaChainAvailable, &CudaChainSuspend };
+	static const FeatureToggle kAcoUNet{ "aco_unet", &AcoUNetAvailable, &AcoUNetSuspend };
 	static const FeatureToggle kModel16UNet{ "model16_unet", &Model16UNetAvailable, &Model16UNetSuspend };
 	static const FeatureToggle kUNetScale{ "unet_scale", &UNetScaleAvailable, &UNetScaleSuspend };
 	static const FeatureToggle kComposeIntoOutput{ "compose_into_output", &ComposeIntoOutputAvailable, &ComposeIntoOutputSuspend };
@@ -498,6 +514,7 @@ const FeatureToggle* FindToggle(Route route, std::string_view name) noexcept
 	if (name == "curved_frames") return &kCurvedFrames;
 	if (name == "still_shadows") return &kStillShadows;
 	if (name == "cuda_chain") return &kCudaChain;
+	if (name == "aco_unet") return &kAcoUNet;
 	if (name == "model16_unet") return &kModel16UNet;
 	if (name == "unet_scale") return &kUNetScale;
 	if (name == "compose_into_output") return &kComposeIntoOutput;
@@ -582,6 +599,7 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 		xefg_optical_d3d12::SetIntoOutputMeasureSuspended(false);
 		xefg_dp4a_port::SetFastNetworksMeasureSuspended(false);
 		xefg_cuda::SetChainMeasureSuspended(false);
+		xefg_wmma::SetAcoUNetMeasureSuspended(false);
 		xefg_dp4a_port::SetModel16MeasureSuspended(false);
 		xefg_dp4a_port::SetUNetScaleMeasureSuspended(false);
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
@@ -614,6 +632,7 @@ void RestoreAllTogglesLocked(CoordinatorState& st) noexcept
 	CurvedFramesSuspend(false);
 	StillShadowsSuspend(false);
 	CudaChainSuspend(false);
+	AcoUNetSuspend(false);
 	Model16UNetSuspend(false);
 	UNetScaleSuspend(false);
 	RewrittenWarpSuspend(false);

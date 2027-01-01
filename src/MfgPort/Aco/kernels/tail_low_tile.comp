@@ -1,0 +1,212 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+#ifdef PIXEL_WINDOW
+#extension GL_GOOGLE_include_directive : require
+#endif
+
+// One interpolation cell generates the four high-resolution samples lying between
+// four low-resolution centres. Horizontal partials are shared by its two rows.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Tile { uint width, height, lowPitch, auditPitch; };
+layout(set=0,binding=0,std430) readonly buffer Source { uvec4 pixels[]; };
+layout(set=0,binding=1,std430) readonly buffer Filters { uint taps[]; };
+layout(set=0,binding=2,std430) readonly buffer Quant { float constants[]; };
+layout(set=0,binding=3,std430) writeonly buffer Boundary { uvec4 interpolated[]; };
+layout(set=1,binding=0) uniform utexture2D skipImage;
+layout(set=4,binding=0,rgba32ui) uniform writeonly uimage2D destination;
+
+#define InputTile coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define FilterTile coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define Accum coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+
+#ifndef TILE_HEIGHT
+#define TILE_HEIGHT 16
+#endif
+const int side=TILE_HEIGHT, extent=side+2, cells=extent/2;
+const int columns=CACHE_COLUMNS, span=columns+2, cellCols=span/2, outputRows=(side/4)*(columns/16);
+// All four interpolation corners come from this single, zero-extended load of the low tile.
+shared uvec4 lowTile[(cellCols+1)*(cells+1)];
+#ifdef COLUMN_LOAD
+shared uvec4 neighborhood[span*extent];
+#else
+shared uvec2 neighborhood[2][span*extent];
+#endif
+
+i16vec4 signedBytes(uint v) { return i16vec4(unpack8(int(v))); }
+
+uvec4 lowPixel(ivec2 p) {
+    ivec2 dim=(ivec2(width,height)+1)/2;
+#ifdef PADDED_READS
+    p=clamp(p,ivec2(-1),dim);
+#else
+    if(any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,dim))) return uvec4(0);
+#endif
+    return pixels[(p.y+1)*lowPitch+p.x+1];
+}
+
+#ifdef PIXEL_WINDOW
+#include "tail_pixels.glsl"
+#endif
+
+#ifndef PIXEL_WINDOW
+void fillCells(ivec2 base,int ix,bool interior) {
+    const int stride=cellCols+1;
+    for(int i=ix;i<cellCols*cells;i+=128) {
+        ivec2 cell=ivec2(i%cellCols,i/cellCols);
+        int corner=cell.y*stride+cell.x;
+        uvec4 a=lowTile[corner],b=lowTile[corner+1];
+        uvec4 c=lowTile[corner+stride],d=lowTile[corner+stride+1];
+        ivec2 hi=base+2*cell-1;
+        uvec4 encoded[4], residual[4];
+        bool valid[4];
+        [[unroll]] for(int j=0;j<4;++j) {
+            ivec2 pos=hi+ivec2(j%2,j/2);
+            valid[j]=interior || all(greaterThanEqual(pos,ivec2(0))) && all(lessThan(pos,ivec2(width,height)));
+#ifdef PADDED_READS
+            residual[j]=texelFetch(skipImage,interior ? pos : clamp(pos,ivec2(0),ivec2(width,height)-1),0);
+#else
+            residual[j]=valid[j]?texelFetch(skipImage,pos,0):uvec4(0);
+#endif
+        }
+        [[unroll]] for(int word=0;word<4;++word) {
+            i16vec4 tl=signedBytes(a[word]), tr=signedBytes(b[word]);
+            i16vec4 bl=signedBytes(c[word]), br=signedBytes(d[word]);
+            i16vec4 top[2]=i16vec4[2](tl*3s+tr,tl+tr*3s);
+            i16vec4 bottom[2]=i16vec4[2](bl*3s+br,bl+br*3s);
+            [[unroll]] for(int j=0;j<4;++j) {
+#ifdef BLEND_SHIFT
+                i16vec4 numerator=j<2 ? top[j%2]*3s+bottom[j%2] : top[j%2]+bottom[j%2]*3s;
+                // For negative numerators add 15 before the arithmetic shift to truncate toward zero.
+                i16vec4 blend=(numerator+i16vec4((u16vec4(numerator)>>15)*15us))>>4;
+#else
+                i16vec4 blend=(j<2 ? top[j%2]*3s+bottom[j%2] : top[j%2]+bottom[j%2]*3s)/16s;
+#endif
+                i16vec4 value=clamp(signedBytes(residual[j][word])+blend,0s,127s);
+                encoded[j][word]=valid[j]?pack32(u8vec4(value)):0u;
+            }
+        }
+        [[unroll]] for(int j=0;j<4;++j) {
+            ivec2 offset=2*cell+ivec2(j%2,j/2);
+            int n=span*offset.y+offset.x;
+#ifdef COLUMN_LOAD
+            neighborhood[n]=encoded[j];
+#else
+            neighborhood[0][n]=encoded[j].xy;
+            neighborhood[1][n]=encoded[j].zw;
+#endif
+            // Only the owner tile exports this pixel; halo entries are duplicated.
+            if(!interior && auditPitch!=0 && valid[j] && all(greaterThan(offset,ivec2(0))) && all(lessThanEqual(offset,ivec2(columns,side)))) {
+                ivec2 dst=base+offset;
+                interpolated[dst.y*auditPitch+dst.x]=encoded[j];
+            }
+        }
+    }
+}
+
+#endif
+
+void main() {
+    ivec2 base=ivec2(gl_WorkGroupID.xy)*ivec2(columns,side);
+    int ix=int(gl_LocalInvocationIndex);
+#ifdef PIXEL_WINDOW
+    preparePixels(base,ix);
+#else
+    const int stride=cellCols+1;
+    for(int i=ix;i<stride*(cells+1);i+=128)
+        lowTile[i]=lowPixel(base/2+ivec2(i%stride,i/stride)-1);
+    barrier();
+#ifdef INTERIOR_TILES
+    bool interior=auditPitch==0 && all(greaterThan(base,ivec2(0))) &&
+        all(lessThan(base+ivec2(columns,side),ivec2(width,height)));
+    if(interior) fillCells(base,ix,true);
+    else fillCells(base,ix,false);
+#else
+    fillCells(base,ix,false);
+#endif
+#endif
+    barrier();
+    uint lane=gl_SubgroupInvocationID, halfWave=lane/16;
+    int col=int(lane%16)+16*(int(gl_SubgroupID)%(columns/16));
+    int row=(int(gl_SubgroupID)/(columns/16))*outputRows;
+#ifdef PAIR_OUTPUT
+    // The two selected grids have 32-column and 8-row alignment. At 1080
+    // a final half tile can be inactive. All producers have passed the barrier.
+    if(base.y+row>=int(height)) return;
+#endif
+    Accum sums[outputRows];
+    [[unroll]] for(int r=0;r<outputRows;++r) sums[r]=Accum(0);
+#ifdef REUSE_INPUT_ROWS
+    int waveColumn=16*(int(gl_SubgroupID)%(columns/16));
+    [[unroll]] for(int dx=0;dx<3;++dx) {
+        FilterTile weights[3];
+        [[unroll]] for(int ky=0;ky<3;++ky)
+            coopMatLoad(weights[ky],taps,(ky*3+dx)*64,4,gl_CooperativeMatrixLayoutRowMajor);
+        // Each LDS row supplies up to three different output rows.
+        [[unroll]] for(int y=0;y<outputRows+2;++y) {
+            InputTile inputRow;
+            coopMatLoad(inputRow,neighborhood,span*(row+y)+waveColumn+dx,1,gl_CooperativeMatrixLayoutColumnMajor);
+            [[unroll]] for(int ky=0;ky<3;++ky) {
+                int outRow=y-ky;
+                if(outRow>=0 && outRow<outputRows)
+                    sums[outRow]=coopMatMulAdd(weights[ky],inputRow,sums[outRow]);
+            }
+        }
+    }
+#else
+    [[unroll]] for(int t=0;t<9;++t) {
+        FilterTile weights;
+        coopMatLoad(weights,taps,t*64,4,gl_CooperativeMatrixLayoutRowMajor);
+        [[unroll]] for(int r=0;r<outputRows;++r) {
+            InputTile inputs;
+#ifdef COLUMN_LOAD
+            // The 16 channels of one pixel form one matrix column.
+            int waveColumn=16*(int(gl_SubgroupID)%(columns/16));
+            coopMatLoad(inputs,neighborhood,span*(row+r+t/3)+waveColumn+t%3,1,gl_CooperativeMatrixLayoutColumnMajor);
+#else
+            uvec2 packed=neighborhood[halfWave][span*(row+r+t/3)+col+t%3];
+            [[unroll]] for(int n=0;n<8;++n) inputs[n]=int8_t(packed[n/4]>>(8*(n%4)));
+#endif
+            sums[r]=coopMatMulAdd(weights,inputs,sums[r]);
+        }
+    }
+#endif
+#ifdef PAIR_OUTPUT
+    [[unroll]] for(int r=0;r<outputRows;r+=2) {
+        uvec2 part[2];
+        [[unroll]] for(int j=0;j<2;++j) {
+            uvec2 bytes=uvec2(0);
+            [[unroll]] for(int i=0;i<8;++i) {
+                uint ch=halfWave*8+i;
+                int q=int(float(sums[r+j][i])*constants[ch]+constants[16+ch]);
+                bytes[i/4]|=uint(clamp(q,0,127))<<(8*(i%4));
+            }
+            part[j]=bytes;
+        }
+        // Lane x holds channels 0..7, lane x+16 holds 8..15 for both rows.
+        // Exchange one half-pixel in each direction to complete two rows.
+        bool upper=halfWave!=0;
+        uvec2 other=subgroupShuffleXor(upper ? part[0] : part[1],16);
+        uvec4 pixel=uvec4(upper ? other : part[0],upper ? part[1] : other);
+        imageStore(destination,base+ivec2(col,row+r+int(upper)),pixel);
+    }
+#else
+    [[unroll]] for(int r=0;r<outputRows;++r) {
+        uvec2 bytes=uvec2(0);
+        [[unroll]] for(int i=0;i<8;++i) {
+            uint ch=halfWave*8+i;
+            int q=int(float(sums[r][i])*constants[ch]+constants[16+ch]);
+            bytes[i/4]|=uint(clamp(q,0,127))<<(8*(i%4));
+        }
+        uvec2 other=subgroupShuffleXor(bytes,16);
+        ivec2 xy=base+ivec2(col,row+r);
+        if(halfWave==0 && all(lessThan(xy,ivec2(width,height))))
+            imageStore(destination,xy,uvec4(bytes,other));
+    }
+#endif
+}

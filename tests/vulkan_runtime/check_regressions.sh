@@ -1762,6 +1762,27 @@ assert helpers and helpers == set(re.findall(r"'(chain_\w+)'", chain_ps1)) == se
     "the chain's kernels: CudaChainPlan.h, xefg_cuda_chain.cu and GenerateXeFgCuda.ps1 have to name the same"
 assert "Build-Fatbin 'xefg_cuda_chain'" in chain_ps1, "GenerateXeFgCuda.ps1 has to build the chain's fatbin"
 
+# 12.5h The U-Net on ACO's machine code: off by default, in every list, given back by M1 and by both shutdowns, in the package, and each kernel's file is
+# named by the pack's builder in the order that the dll reads it in. aco.yml checks the kernels themselves
+aco_h, aco_py = ((root / p).read_text(encoding="utf-8") for p in ("src/MfgPort/Aco/AcoUNetPolicy.h", "tools/aco/BuildAcoUNet.py"))
+assert "std::atomic_bool acoUNet = false;" in (root / "src/Plugin.h").read_text(encoding="utf-8") and "Plugin::options.acoUNet = false;" in pl_cpp and '"AcoUNet", ' in pl_cpp \
+    and 'f("AcoUNet", o.acoUNet);' in pl_cpp and 'getBoolSetting("AcoUNet"' in pl_cpp and '{ "AcoUNet", "XEFG_ACO_UNET", 0, 0, 0, 0, ' in po_h, "AcoUNet: off by default, by every button, and in every list"
+assert '"aco_unet",' in (root / "src/Timing/AbPolicy.h").read_text(encoding="utf-8") and 'if (name == "aco_unet")' in fm_cs and "AcoUNetSuspend(false);" in fm_cs[fm_cs.index("void RestoreAllTogglesLocked("):][:1000], "M1: aco_unet"
+for f in ("src/FrameGenerator.cpp", "src/host/XeFgHost.cpp"):
+    assert "xefg_wmma::NoteAcoUNetCleanShutdown(" in (root / f).read_text(encoding="utf-8"), f"{f}: a game that ends as it should is taken for one that crashed on ACO's kernels"
+assert r'Copy-Item "src\MfgPort\Aco\aco_unet.bin" $aco' in (root / ".github/workflows/build.yml").read_text(encoding="utf-8"), "aco_unet.bin isn't in the package"
+names = re.findall(r"\b[A-Z]\w+", re.sub(r"//[^\n]*", "", re.search(r"enum class Kernel : uint8_t\s*\{(.*?)\};", aco_h, re.S).group(1)))[:-1]
+import hashlib
+import struct
+aco_bin = (root / "src/MfgPort/Aco/aco_unet.bin").read_bytes()
+aco_rows = [r.split("\t") for r in (root / "src/MfgPort/Aco/aco_unet.tsv").read_text(encoding="utf-8").splitlines()[1:]]
+assert len(names) == 17 and [n for i, n in enumerate(r[0] for r in aco_rows[:-1]) if i == 0 or aco_rows[i - 1][0] != n] == names, "AcoUNetPolicy.h and BuildAcoUNet.py have the kernels in another order"
+assert aco_bin[:8] == b"XEMFGACO" and hashlib.sha256(aco_bin[48:]).digest() == aco_bin[16:48] and hashlib.sha256(aco_bin).hexdigest() == aco_rows[-1][-1], "aco_unet.bin isn't the one that aco_unet.tsv lists"
+machines = {"gfx1100": 65, "gfx1101": 70, "gfx1102": 71, "gfx1103": 68, "gfx1200": 72, "gfx1201": 78}
+entries = [struct.unpack_from("<BBHII", aco_bin, 48 + 12 * i) for i in range(struct.unpack_from("<I", aco_bin, 12)[0])]
+listed = {(names.index(r[0]), machines[c]): r[-1] for r in aco_rows[:-1] for c in r[1].split(",")}
+assert {(e[0], e[1]) for e in entries} == set(listed) and all(hashlib.sha256(aco_bin[e[3]:e[3] + e[4]]).hexdigest() == listed[e[0], e[1]] for e in entries), "a kernel in aco_unet.bin has another sum than aco_unet.tsv says"
+
 # 12.6 windows.h defines near and far away: no member or variable of the code can have those names
 for f in (*(root / "src/MfgPort").glob("OpticalD3d12*"), *(root / "src/standalone").rglob("*.cpp"), *(root / "src/standalone").rglob("*.h"),
           *(root / "tests/standalone").glob("*.cpp"), root / "tools/D3D12ComposeCompare.cpp"):

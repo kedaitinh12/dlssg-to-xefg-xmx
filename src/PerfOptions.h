@@ -120,6 +120,7 @@ inline constexpr Setting kSettings[] = {
 	{ "DeepReuse", nullptr, 0, 0, 0, 0, Counts::AtOnce, kUnmeasuredGain },
 	// The smaller U-Net of model 16 needs this one or Model16UNet
 	{ "CudaChain", "XEFG_CUDA_CHAIN", 0, 0, 1, 0, Counts::AtOnce, kUnmeasuredGain },
+	{ "AcoUNet", "XEFG_ACO_UNET", 0, 0, 0, 0, Counts::AtOnce, kTimedInGame },
 	// A better picture
 	{ "SharperEdge", nullptr, 1, 1, 1, 1, Counts::AtOnce, "Performance: no difference" },
 	{ "HudTierMode", nullptr, 0, 0, 0, 0, Counts::AtOnce, nullptr },

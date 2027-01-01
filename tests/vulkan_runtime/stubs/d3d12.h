@@ -915,9 +915,14 @@ struct ID3D12Device : ID3D12Object
 	virtual HRESULT GetDeviceRemovedReason() { return S_OK; }
 };
 
-struct ID3DBlob;
+struct ID3DBlob : IUnknown
+{
+	virtual void* GetBufferPointer() = 0;
+	virtual SIZE_T GetBufferSize() = 0;
+};
 extern "C++" HRESULT D3D12SerializeRootSignature(const D3D12_ROOT_SIGNATURE_DESC* pRootSignature,
 	D3D_ROOT_SIGNATURE_VERSION Version, ID3DBlob** ppBlob, ID3DBlob** ppErrorBlob);
+using PFN_D3D12_SERIALIZE_VERSIONED_ROOT_SIGNATURE = HRESULT(WINAPI*)(const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* pRootSignature, ID3DBlob** ppBlob, ID3DBlob** ppErrorBlob);
 extern "C++" HRESULT D3D12CreateVersionedRootSignatureDeserializer(const void* pSrcData, SIZE_T SrcDataSizeInBytes,
 	REFIID pRootSignatureDeserializerInterface, void** ppRootSignatureDeserializer);
 
