@@ -363,6 +363,18 @@ inline void Motion(Bench& bench, const char* name, const Move& move, Off& ours, 
 	}
 }
 
+// To look at, where XEMFG_DUMP names a folder
+inline void Dump(const std::string& name, const Image& image, int w, int h)
+{
+	char to[260]{};
+	if (!GetEnvironmentVariableA("XEMFG_DUMP", to, sizeof(to)))
+		return;
+	std::ofstream file(std::string(to) + "\\" + name + ".ppm", std::ios::binary);
+	file << "P6\n" << w << " " << h << "\n255\n";
+	for (double v : image)
+		file.put(static_cast<char>(static_cast<BYTE>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0))));
+}
+
 // A texture of four bytes a texel, in the state that the host leaves the motion in
 template <class At>
 ComPtr<ID3D12Resource> Plain(Bench& bench, UINT w, UINT h, DXGI_FORMAT f, D3D12_RESOURCE_STATES is, const At& at)
@@ -695,18 +707,6 @@ inline std::pair<double, double> ApartAtInk(const Image& a, const Image& b, int 
 				++all[beside(x, y)];
 			}
 	return { sum[1] * 255.0 / all[1], sum[0] * 255.0 / all[0] };
-}
-
-// To look at, where XEMFG_DUMP names a folder
-inline void Dump(const std::string& name, const Image& image, int w, int h)
-{
-	char to[260]{};
-	if (!GetEnvironmentVariableA("XEMFG_DUMP", to, sizeof(to)))
-		return;
-	std::ofstream file(std::string(to) + "\\" + name + ".ppm", std::ios::binary);
-	file << "P6\n" << w << " " << h << "\n255\n";
-	for (double v : image)
-		file.put(static_cast<char>(static_cast<BYTE>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0))));
 }
 
 // How long the search and a frame take, as Frayxel has them and with each of what this mod adds. In turns, there and back
