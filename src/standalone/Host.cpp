@@ -1078,7 +1078,7 @@ private:
 		}
 		D3D12_RESOURCE_BARRIER b[2] = { Transition(from, kCommon, kRead), Transition(hudless.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kWrite) };
 		workList->ResourceBarrier(2, b);
-		const uint32_t take[4] = { width, height, !beside && (scene.flags & kSceneHudlessBottomUp) != 0u ? 1u : 0u, 0u };
+		const uint32_t take[4] = { width, height, (beside ? bottomUp : (scene.flags & kSceneHudlessBottomUp) != 0u) ? 1u : 0u, 0u };
 		Pass(takePso.Get(), from, read, hudless.Get(), take, width, height);
 		for (auto& t : b)
 			std::swap(t.Transition.StateBefore, t.Transition.StateAfter);

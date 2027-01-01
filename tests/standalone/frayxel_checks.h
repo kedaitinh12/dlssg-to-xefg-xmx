@@ -363,6 +363,18 @@ inline void Motion(Bench& bench, const char* name, const Move& move, Off& ours, 
 	}
 }
 
+// To look at, where XEMFG_DUMP names a folder
+inline void Dump(const std::string& name, const Image& image, int w, int h)
+{
+	char to[260]{};
+	if (!GetEnvironmentVariableA("XEMFG_DUMP", to, sizeof(to)))
+		return;
+	std::ofstream file(std::string(to) + "\\" + name + ".ppm", std::ios::binary);
+	file << "P6\n" << w << " " << h << "\n255\n";
+	for (double v : image)
+		file.put(static_cast<char>(static_cast<BYTE>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0))));
+}
+
 // A texture of four bytes a texel, in the state that the host leaves the motion in
 template <class At>
 ComPtr<ID3D12Resource> Plain(Bench& bench, UINT w, UINT h, DXGI_FORMAT f, D3D12_RESOURCE_STATES is, const At& at)
@@ -394,7 +406,7 @@ ComPtr<ID3D12Resource> Plain(Bench& bench, UINT w, UINT h, DXGI_FORMAT f, D3D12_
 
 // TwoMotions: what a game can say about the disc, and what can have happened to the pictures
 enum class Told { Right, Nothing, Wrong }; // Nothing: neither the depth nor the vectors know of it, as of a shadow. Wrong: it is in the depth, and stands still
-enum class Seen { Plain, Darker, Blurred };
+enum class Seen { Plain, Darker, Dimmed, Blurred }; // by a quarter, and by a twelfth
 struct Given
 {
 	Scene scene;
@@ -430,7 +442,7 @@ struct Given
 					sum[c] += one[c] / steps;
 			}
 			for (int c = 0; c < 3; ++c)
-				rgb[c] = seen == Seen::Darker ? sum[c] * (1.0 - 0.25 * t) : sum[c];
+				rgb[c] = sum[c] * (1.0 - (seen == Seen::Darker ? 0.25 : seen == Seen::Dimmed ? 0.08 : 0.0) * t);
 		});
 	}
 	ComPtr<ID3D12Resource> Vectors(Bench& bench, D3D12_RESOURCE_STATES is) const
@@ -521,7 +533,8 @@ inline void TwoMotions(Bench& bench)
 	for (const Case& one : { Case{ "a game that is right", usual, Told::Right }, Case{ "and a quick view", quick, Told::Right }, Case{ "and a view that turns", turning, Told::Right },
 			 Case{ "something that the game says nothing of", usual, Told::Nothing }, Case{ "the same, a quick view", quick, Told::Nothing },
 			 Case{ "something that is said to stand still", usual, Told::Wrong }, Case{ "the picture gets darker, the game is right", usual, Told::Right, Seen::Darker },
-			 Case{ "and says nothing of something", usual, Told::Nothing, Seen::Darker }, Case{ "motion blur, the game is right", quick, Told::Right, Seen::Blurred },
+			 Case{ "and says nothing of something", usual, Told::Nothing, Seen::Darker }, Case{ "a little darker, the game is right", usual, Told::Right, Seen::Dimmed },
+			 Case{ "a little darker, and says nothing of something", usual, Told::Nothing, Seen::Dimmed }, Case{ "motion blur, the game is right", quick, Told::Right, Seen::Blurred },
 			 Case{ "and says nothing of something", usual, Told::Nothing, Seen::Blurred } })
 	{
 		const Given given{ { w, h, one.move }, one.told, one.seen };
@@ -695,18 +708,6 @@ inline std::pair<double, double> ApartAtInk(const Image& a, const Image& b, int 
 				++all[beside(x, y)];
 			}
 	return { sum[1] * 255.0 / all[1], sum[0] * 255.0 / all[0] };
-}
-
-// To look at, where XEMFG_DUMP names a folder
-inline void Dump(const std::string& name, const Image& image, int w, int h)
-{
-	char to[260]{};
-	if (!GetEnvironmentVariableA("XEMFG_DUMP", to, sizeof(to)))
-		return;
-	std::ofstream file(std::string(to) + "\\" + name + ".ppm", std::ios::binary);
-	file << "P6\n" << w << " " << h << "\n255\n";
-	for (double v : image)
-		file.put(static_cast<char>(static_cast<BYTE>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0))));
 }
 
 // How long the search and a frame take, as Frayxel has them and with each of what this mod adds. In turns, there and back

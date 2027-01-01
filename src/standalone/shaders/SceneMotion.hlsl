@@ -78,6 +78,31 @@ float2 ChangeOfSurface(int2 id, float2 a, float2 b)
     return sum / max(count, 1.0);
 }
 
+// The same without how light the two pictures are on average there: a light that goes on, or a picture that fades, makes every motion look wrong alike
+float2 ChangeOfDetail(int2 id, float2 a, float2 b)
+{
+    const float2 toScene = float2(sceneSize) / float2(size);
+    const float here = Nearness(min(int2((float2(id) + 0.5) * toScene), int2(sceneSize) - 1));
+    float2 apart[25], sum = float2(0.0, 0.0);
+    float count = 0.0;
+    int i;
+    [unroll] for (i = 0; i < 25; ++i)
+    {
+        const int2 at = clamp(id + int2(i % 5, i / 5) - 2, 0, int2(size) - 1);
+        const float2 middle = float2(at) + 0.5;
+        const bool same = abs(Nearness(min(int2(middle * toScene), int2(sceneSize) - 1)) - here) <= 0.06 * here + 1e-6;
+        // What isn't of the surface counts for nothing, and is marked by more than two pictures can differ by
+        apart[i] = same ? Now[at] - float2(Before.SampleLevel(Smooth, (middle + a) / float2(size), 0), Before.SampleLevel(Smooth, (middle + b) / float2(size), 0)) : 1000.0;
+        sum += same ? apart[i] : 0.0;
+        count += same ? 1.0 : 0.0;
+    }
+    const float2 mean = sum / max(count, 1.0);
+    sum = float2(0.0, 0.0);
+    [unroll] for (i = 0; i < 25; ++i)
+        sum += apart[i].x < 500.0 ? min(abs(apart[i] - mean), 12.0 / 255.0) : 0.0;
+    return sum / max(count, 1.0);
+}
+
 // A game's vectors don't know of shadows, smoke and what is seen through a window, nor of what its shaders move without saying so. Nor does a vector lead to
 // anything where the place was hidden a picture ago. There the flow has found nothing that fits much better either, and the game's stays
 float2 GamesOrFound(uint2 id, float2 game, float2 found)
@@ -89,7 +114,7 @@ float2 GamesOrFound(uint2 id, float2 game, float2 found)
     const float2 apart = found - game;
     if (dot(apart, apart) < 1.0)
         return game;
-    const float2 change = ChangeOfSurface(int2(id), game * 0.5, found * 0.5);
+    const float2 change = ChangeOfDetail(int2(id), game * 0.5, found * 0.5);
     return change.y * 2.0 + 2.0 / 255.0 < change.x ? found : game;
 }
 

@@ -170,6 +170,13 @@ void WatchInput(HWND window, Block* block) noexcept; // Input.cpp, with every pi
 void MakeBorderless(HWND window) noexcept;
 bool KeepShared(HWND window) noexcept; // true: the window has another size soon
 
+// FindInterface, as it was when the game started: for the APIs whose front looks for the interface by itself
+inline bool WantsInterface() noexcept
+{
+	static const bool wants = GetPrivateProfileIntW(L"Standalone", L"FindInterface", 0, (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str()) != 0;
+	return wants;
+}
+
 // One file per API
 void InstallD3d9Front() noexcept;
 void InstallDxgiFront() noexcept; // Direct3D 10, 11 and 12
