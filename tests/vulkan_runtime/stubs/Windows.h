@@ -243,6 +243,7 @@ extern "C++"
 	BOOL IsDebuggerPresent();
 	void OutputDebugStringA(const char* lpOutputString);
 	DWORD GetLastError();
+	void SetLastError(DWORD error);
 	DWORD GetCurrentProcessId();
 	DWORD GetCurrentThreadId();
 	HANDLE GetCurrentThread();
@@ -395,6 +396,15 @@ extern "C++"
 // v17r56b: atomic CSV rename stub for Linux check_syntax
 #ifndef MOVEFILE_REPLACE_EXISTING
 #define MOVEFILE_REPLACE_EXISTING 0x1
+#endif
+#ifndef MOVEFILE_WRITE_THROUGH
+#define MOVEFILE_WRITE_THROUGH 0x8
+#endif
+#ifndef ERROR_SHARING_VIOLATION
+#define ERROR_SHARING_VIOLATION 32L
+#endif
+#ifndef ERROR_LOCK_VIOLATION
+#define ERROR_LOCK_VIOLATION 33L
 #endif
 inline BOOL MoveFileExW(LPCWSTR, LPCWSTR, DWORD) { return TRUE; }
 
@@ -562,6 +572,10 @@ inline PTP_TIMER CreateThreadpoolTimer(PTP_TIMER_CALLBACK, void*, void*) { retur
 inline void SetThreadpoolTimer(PTP_TIMER, FILETIME*, DWORD, DWORD) {}
 inline void WaitForThreadpoolTimerCallbacks(PTP_TIMER, BOOL) {}
 inline void CloseThreadpoolTimer(PTP_TIMER) {}
+using PTP_SIMPLE_CALLBACK = void(WINAPI*)(PTP_CALLBACK_INSTANCE, void*);
+inline BOOL TrySubmitThreadpoolCallback(PTP_SIMPLE_CALLBACK, void*, void*) { return 0; }
+inline BOOL CallbackMayRunLong(PTP_CALLBACK_INSTANCE) { return 1; }
+inline void FreeLibraryWhenCallbackReturns(PTP_CALLBACK_INSTANCE, HMODULE) {}
 template <size_t N> inline int strcpy_s(char (&dst)[N], const char* src) { return (dst && src) ? 0 : 1; }
 
 // v17r75: EAT auto-attach & LdrRegisterDllNotification stubs for Linux check_syntax

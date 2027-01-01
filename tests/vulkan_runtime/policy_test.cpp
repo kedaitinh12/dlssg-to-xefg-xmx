@@ -63,6 +63,7 @@
 #include "PluginDiagnostics.h"
 #include "FenceStatus.h"
 #include "Timing/MfgCopiesPolicy.h"
+#include "Timing/MfgOutputsPolicy.h"
 #include "InitTimingPolicy.h"
 #include "DlssgIdlePolicy.h"
 #include "LogDirPolicy.h"
@@ -70,7 +71,12 @@
 #include "OptiLogMirror.h"
 #include "HudShaderCache.h"
 #include "EvenSteps.h"
+#include "LastView.h"
 #include "LongFrames.h"
+#include "ShortFreeze.h"
+#include "KeptEntries.h"
+#include "WriteSoon.h"
+#include "WhyNotLoaded.h"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -144,6 +150,187 @@ namespace turn_shaders
 #undef INVERSE_SIZE
 }
 
+// A game that runs at `every` ms a frame and looks of the watchdog's, until `until`
+static void TestKeptEntries()
+{
+	struct Entry { int name; bool used; };
+	std::vector<Entry> entries{ { 1, false }, { 2, true }, { 3, false }, { 4, true } };
+	const auto names = [&] { int all = 0; for (const Entry& e : entries) all = all * 10 + e.name; return all; };
+	CHECK(KeptEntries::MakeRoom(entries, 5) && names() == 1234); // there is room
+	CHECK(KeptEntries::MakeRoom(entries, 4) && names() == 124); // the last of the unused ones
+	CHECK(KeptEntries::MakeRoom(entries, 3) && names() == 24);
+	CHECK(!KeptEntries::MakeRoom(entries, 2) && names() == 24); // all in use
+	entries = { { 1, false }, { 2, true }, { 3, false }, { 4, true } };
+	KeptEntries::UsedFirst(entries);
+	CHECK(names() == 2413);
+	// A hundred starts of two new ones each, among ten that every start has: those ten are there every time
+	entries.clear();
+	int next = 100;
+	for (int start = 0; start < 100; ++start)
+	{
+		for (Entry& e : entries)
+			e.used = false;
+		for (int i = 0; i < 12; ++i)
+		{
+			const int name = i < 10 ? i : next++;
+			const auto it = std::find_if(entries.begin(), entries.end(), [&](const Entry& e) { return e.name == name; });
+			CHECK((it != entries.end()) == (start > 0 && i < 10));
+			if (it != entries.end())
+				it->used = true;
+			else if (KeptEntries::MakeRoom(entries, 16))
+				entries.push_back({ name, true });
+		}
+		KeptEntries::UsedFirst(entries);
+		CHECK(entries.size() <= 16);
+	}
+}
+
+static void TestRootPart()
+{
+	const auto container = [](const std::vector<std::pair<const char*, std::vector<uint8_t>>>& parts) {
+		std::vector<uint8_t> all(32u + 4u * parts.size());
+		const auto put = [&](size_t at, uint32_t value) { std::memcpy(all.data() + at, &value, 4u); };
+		std::memcpy(all.data(), "DXBC", 4u);
+		put(28u, static_cast<uint32_t>(parts.size()));
+		for (size_t i = 0; i < parts.size(); ++i)
+		{
+			put(32u + 4u * i, static_cast<uint32_t>(all.size()));
+			const uint32_t size = static_cast<uint32_t>(parts[i].second.size());
+			all.insert(all.end(), parts[i].first, parts[i].first + 4);
+			all.insert(all.end(), reinterpret_cast<const uint8_t*>(&size), reinterpret_cast<const uint8_t*>(&size) + 4);
+			all.insert(all.end(), parts[i].second.begin(), parts[i].second.end());
+		}
+		return all;
+	};
+	const auto part = [](const std::vector<uint8_t>& bytes) { const auto p = KeptEntries::RootPart(bytes); return std::vector<uint8_t>(p.begin(), p.end()); };
+	const std::vector<uint8_t> root{ 1, 2, 3, 4, 5 };
+	const auto alone = container({ { "RTS0", root } }), shader = container({ { "SHEX", { 9, 9, 9 } }, { "RTS0", root }, { "STAT", { 7 } } });
+	CHECK(part(alone) == root && part(shader) == root);
+	const auto none = container({ { "SHEX", { 9, 9, 9 } } }), empty = container({ { "RTS0", {} } });
+	CHECK(part(none) == none && part(empty) == empty);
+	const std::vector<uint8_t> other{ 'D', 'X', 'B', 'D', 1, 2 };
+	CHECK(part(other) == other && part({}).empty());
+	// Cut short anywhere, or with any byte changed: never beyond the end
+	for (size_t n = 0; n < shader.size(); ++n)
+	{
+		const std::vector<uint8_t> cut(shader.begin(), shader.begin() + static_cast<std::ptrdiff_t>(n));
+		CHECK(part(cut).size() <= n);
+		auto wrong = shader;
+		wrong[n] = 0xFFu;
+		CHECK(part(wrong).size() <= wrong.size());
+	}
+}
+
+static void TestWriteSoon()
+{
+	// The newest wish for a file is the one that is written, whatever the order they come to their turn in. Another file has nothing to do with it
+	WriteSoon::Order order;
+	const uint64_t first = order.Next(L"a"), other = order.Next(L"b"), second = order.Next(L"a");
+	CHECK(!order.Newest(L"a", first));
+	CHECK(order.Newest(L"a", second));
+	CHECK(order.Newest(L"b", other));
+	CHECK(!order.Newest(L"c", second));
+}
+
+static void TestShortFreeze()
+{
+	using Do = ShortFreeze::Do;
+	struct Game
+	{
+		ShortFreeze f;
+		uint64_t now = 100000u, last = 100000u;
+		int takes = 0, tells = 0, drops = 0;
+		void Look()
+		{
+			const Do d = f.Look(now, last);
+			takes += d == Do::Take;
+			tells += d == Do::Tell;
+			drops += d == Do::Drop;
+		}
+		void Run(uint64_t ms, uint64_t every)
+		{
+			for (const uint64_t end = now + ms; now < end;)
+			{
+				now += ShortFreeze::kLook;
+				if (now - last >= every)
+					last = now - (now - last) % every;
+				Look();
+			}
+		}
+		void Stand(uint64_t ms) // and goes on
+		{
+			for (const uint64_t end = now + ms; now < end; Look())
+				now += ShortFreeze::kLook;
+			last = now;
+			now += ShortFreeze::kLook;
+			Look();
+		}
+	};
+	Game g;
+	g.Run(2000u, 16u);
+	g.Stand(400u); // soon after the start: it still loads
+	CHECK(g.takes == 0);
+	g.Run(8000u, 16u);
+	g.Stand(150u);
+	CHECK(g.takes == 0 && g.tells == 0);
+	g.Run(1000u, 16u);
+	g.Stand(450u);
+	CHECK(g.takes == 1 && g.tells == 1 && g.drops == 0 && g.f.Stood() >= 400u && g.f.Stood() <= 520u && g.f.Into() >= 200u && g.f.Into() <= 260u);
+	g.Run(3000u, 16u);
+	g.Stand(450u); // too soon after the one before
+	CHECK(g.takes == 1);
+	g.Run(12000u, 16u);
+	g.Stand(30000u); // a menu
+	CHECK(g.takes == 2 && g.tells == 1 && g.drops == 1);
+	g.Run(20000u, 240u); // four pictures a second are how this game runs
+	CHECK(g.takes == 2);
+	g.Run(20000u, 16u);
+	for (int i = 0; i < 30; ++i)
+	{
+		g.Run(12000u, 16u);
+		g.Stand(300u);
+	}
+	CHECK(g.tells == 10); // in a run
+	Game gone;
+	gone.Run(10000u, 16u);
+	for (int i = 0; i < 5; ++i)
+	{
+		gone.now += ShortFreeze::kLook;
+		gone.Look();
+	}
+	gone.last = 0u; // the context is gone while it stands
+	gone.now += ShortFreeze::kLook;
+	gone.Look();
+	CHECK(gone.takes == 1 && gone.tells == 0 && gone.drops == 1);
+}
+
+// A frame without its camera has the one before's, and nobody takes that for a camera that stood still
+static void TestLastView()
+{
+	const auto turned = [](float by, float (&m)[16]) { // about the upright axis
+		const float c = std::cos(by), s = std::sin(by), is[16] = { c, 0.0f, s, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, -s, 0.0f, c, 0.0f, 1.0f, 2.0f, 3.0f, 1.0f };
+		std::memcpy(m, is, sizeof(m));
+	};
+	const auto empty = [](const float (&m)[16]) { return std::all_of(std::begin(m), std::end(m), [](float v) { return v == 0.0f; }); };
+	LastView last;
+	float none[16]{}, a[16], b[16], kept[16]{};
+	CHECK(!last.Fill(none) && empty(none)); // a game that never gives it
+	turned(0.10f, a);
+	turned(0.14f, b);
+	float same[16];
+	std::memcpy(same, a, sizeof(a));
+	CHECK(!last.Fill(a) && std::memcmp(a, same, sizeof(a)) == 0);
+	CHECK(CurvedFrames::TurnOf(a, b).known);
+	CHECK(last.Fill(kept) && !empty(kept) && kept[12] == a[12] && kept[2] == a[2] * LastView::kLonger);
+	CHECK(!CurvedFrames::TurnOf(a, kept).known && !CurvedFrames::TurnOf(kept, b).known);
+	float broken[16]{ std::numeric_limits<float>::quiet_NaN() };
+	CHECK(last.Fill(broken) && std::memcmp(broken, kept, sizeof(kept)) == 0); // and not longer each time
+	CHECK(!last.Fill(b));
+	last.Reset();
+	float after[16]{};
+	CHECK(!last.Fill(after) && empty(after));
+}
+
 static void TestLongFrames()
 {
 	LongFrames f;
@@ -183,6 +370,13 @@ static void TestLongFrames()
 int main()
 {
 	TestLongFrames();
+	TestShortFreeze();
+	TestKeptEntries();
+	TestRootPart();
+	TestWriteSoon();
+	TestLastView();
+	CHECK(std::strstr(WhyNotLoaded::Text(225ul), "virus") && WhyNotLoaded::Text(225ul) == WhyNotLoaded::Text(226ul) && std::strstr(WhyNotLoaded::Text(4551ul), "Smart App Control"));
+	CHECK(std::strstr(WhyNotLoaded::Text(126ul), "isn't there") && std::strstr(WhyNotLoaded::Text(1455ul), "page file") && WhyNotLoaded::Text(0ul) == WhyNotLoaded::Text(999999ul));
 	{
 		CHECK(xefg_time::FitsImage(16, 16, 32));
 		CHECK(!xefg_time::FitsImage(16, 17, 32));
@@ -7139,6 +7333,25 @@ int main()
 			d = ResolveNetworkPortBackend(usableOnly);
 			CHECK(d.backend == NetworkPortBackend::None && std::string_view(d.reason) == "dot_usable_not_preferred");
 
+			// Model 16 with its setting: there, too, as on RDNA 3's integrated graphics, whose matrix cores the networks don't run by. The game's clock decides then
+			{
+				auto usable16 = usableOnly;
+				usable16.model = kPortedXmxModel;
+				CHECK(ResolveNetworkPortBackend(usable16).backend == NetworkPortBackend::None);
+				usable16.model16UNet = true;
+				for (const int32_t path : { 0, 4, 5 })
+				{
+					usable16.runtimePath = path;
+					d = ResolveNetworkPortBackend(usable16);
+					CHECK(d.backend == NetworkPortBackend::DotProduct && d.dotWaveSize == 32u && std::string_view(d.reason) == "dot_usable_timed");
+				}
+				usable16.pref = NetworkPortBackendPref::Off;
+				CHECK(ResolveNetworkPortBackend(usable16).backend == NetworkPortBackend::None);
+				usable16.pref = NetworkPortBackendPref::Auto;
+				usable16.dotLevel = DotSupportLevel::None;
+				CHECK(ResolveNetworkPortBackend(usable16).backend == NetworkPortBackend::None);
+			}
+
 			// Explicit Dot on Usable (Pascal/RTX) -> DotProduct ("dot_forced")
 			auto forceDot = usableOnly; forceDot.pref = NetworkPortBackendPref::Dot;
 			d = ResolveNetworkPortBackend(forceDot);
@@ -9270,6 +9483,86 @@ int main()
 			CHECK(j2.find("\"direct_first_reason\":\"env_off\"") != std::string::npos);
 			CHECK(j2.find("\"out_ptr_stable\":false") != std::string::npos);
 		}
+	}
+
+	// ---- Where the generated frames are written from 3x on: when the composition may write the game's picture, and the log of it (MfgOutputsPolicy.h)
+	{
+		using namespace xefg_mfg_outputs;
+		GameOutput ok{};
+		ok.frameCount = 2u;
+		ok.has = ok.uav = ok.sameFormat = ok.sameSize = true;
+		CHECK(std::strcmp(CheckGameOutput(ok), "ok") == 0);
+		const auto fails = [&](auto change, const char* reason) {
+			GameOutput in = ok;
+			change(in);
+			CHECK(std::strcmp(CheckGameOutput(in), reason) == 0);
+		};
+		fails([](GameOutput& i) { i.on = false; }, "off_in_menu");
+		fails([](GameOutput& i) { i.vulkan = true; }, "vulkan"); // that route stays as it is
+		fails([](GameOutput& i) { i.frameCount = 1u; }, "not_at_2x");
+		fails([](GameOutput& i) { i.xefgWritesIt = true; }, "xefg_writes_it");
+		fails([](GameOutput& i) { i.has = false; }, "no_uav");
+		fails([](GameOutput& i) { i.uav = false; }, "no_uav");
+		fails([](GameOutput& i) { i.sameFormat = false; }, "other_format");
+		fails([](GameOutput& i) { i.sameSize = false; }, "other_size");
+		fails([](GameOutput& i) { i.isTheRealOne = true; }, "used_otherwise");
+		fails([](GameOutput& i) { i.isAnInput = true; }, "used_otherwise");
+		fails([](GameOutput& i) { i.partOnly = true; }, "part_only");
+
+		// 2x says nothing. At 3x the first four sets are in the log, with the pictures by letters
+		Log log;
+		std::string line;
+		for (int i = 0; i < 5; ++i)
+			CHECK(!log.Frame(0x100u, 0u, 1u, 1u, How::Copied, line));
+		for (uint32_t set = 1u; set <= 6u; ++set)
+		{
+			CHECK(!log.Frame(0x100u, 0x900u, 1u, 2u, How::Copied, line));
+			const bool said = log.Frame(set == 2u ? 0x100u : 0x200u, 0u, 2u, 2u, How::Copied, line);
+			CHECK(said == (set <= kSets));
+			if (set == 1u)
+				CHECK(line == R"(mfg_outputs {"mult":3,"set":1,"whole":true,"frames":"1 A copied (real B), 2 C copied"})");
+			if (set == 2u) // the same picture twice
+				CHECK(line == R"(mfg_outputs {"mult":3,"set":2,"whole":true,"frames":"1 A copied (real B), 2 A copied"})");
+		}
+		// After that only one that was written in another way
+		CHECK(!log.Frame(0x100u, 0u, 1u, 2u, How::Real, line));
+		CHECK(log.Frame(0x200u, 0u, 2u, 2u, How::Left, line) && line == R"(mfg_outputs {"mult":3,"set":7,"whole":true,"frames":"1 A real, 2 C left"})");
+		CHECK(!log.Frame(0x100u, 0u, 1u, 2u, How::Real, line) && !log.Frame(0x200u, 0u, 2u, 2u, How::Left, line));
+		CHECK(!log.Frame(0x100u, 0u, 1u, 2u, How::Own, line));
+		CHECK(log.Frame(0x200u, 0u, 2u, 2u, How::Own, line) && line.find("1 A own, 2 C own") != std::string::npos);
+		// Another multiplier: four again, and letters from the start. A set that stops halfway is told when the next one begins
+		CHECK(!log.Frame(0x200u, 0u, 1u, 3u, How::Xefg, line) && !log.Frame(0x300u, 0u, 2u, 3u, How::Copied, line));
+		CHECK(log.Frame(0x200u, 0u, 1u, 3u, How::Later, line) && line == R"(mfg_outputs {"mult":4,"set":1,"whole":false,"frames":"1 A xefg, 2 B copied"})");
+		CHECK(!log.Frame(0u, 0u, 2u, 3u, How::Later, line));
+		CHECK(log.Frame(0x400u, 0u, 3u, 3u, How::Later, line) && line == R"(mfg_outputs {"mult":4,"set":2,"whole":true,"frames":"1 A later, 2 none later, 3 C later"})");
+		// And not without end, whatever a game does
+		uint32_t lines = 0u;
+		for (uint32_t i = 0; i < 10000u; ++i)
+		{
+			const uint32_t count = 2u + i / 10u % 2u;
+			for (uint32_t index = 1u; index <= count; ++index)
+				lines += log.Frame(0x100u, 0u, index, count, i % 2u ? How::Own : How::Real, line) ? 1u : 0u;
+		}
+		CHECK(lines > 0u && lines <= kChanges * kSets + kOthers);
+		Log steady;
+		lines = 0u;
+		for (uint32_t i = 0; i < 1000u; ++i)
+			for (uint32_t index = 1u; index <= 2u; ++index)
+				lines += steady.Frame(0x100u, 0u, index, 2u, i % 2u ? How::Own : How::Real, line) ? 1u : 0u;
+		CHECK(lines == kSets + kOthers);
+
+		// The count beside the copies
+		xefg_mfg_copies::MfgCopiesTracker copies;
+		xefg_mfg_copies::WindowSummary sum{};
+		xefg_mfg_copies::EvalSample sample{};
+		sample.frameCount = 2u;
+		sample.didCompose = true;
+		CHECK(!copies.RecordEval(sample, 1000ull, sum));
+		sample.frameIndex = 2u;
+		CHECK(copies.RecordEval(sample, 11000ull, sum) && sum.composedCount == 2u);
+		CHECK(xefg_mfg_copies::FormatSummaryJson(sum, "R10G10B10A2_UNORM", "none").find("\"composed\":2,") != std::string::npos);
+
+		CHECK(xefg_ab::IsKnownMeasureFeature("compose_into_output"));
 	}
 
 	// ---- v17r119 (O0): QueueProbePolicy env parsing, window bounds, classifier & JSON ----

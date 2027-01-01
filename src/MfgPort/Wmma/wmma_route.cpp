@@ -6,12 +6,15 @@
 #include "RecordingTableRegistry.h"
 #include "d3d12_native_wmma.h"
 #include "MfgUNetChainRuntime.h"
+#include "../Aco/AcoCompose.h"
+#include "../Aco/AcoUNetLatch.h"
 #include "DispatchGraphDumper.h"
 #include "../../Timing/AbPolicy.h"
 #include "VariantSelectionPolicy.h"
 #include "WmmaLayerMaskPolicy.h"
 #include "../../ShutdownAdmission.h"
 #include "../../Util.h"
+#include "../../WineCompat.h"
 #include "../../vulkan/VulkanPolicy.h"
 #include "../AdapterIdentity.h"
 #include "../Cuda/OverlayNative.h"
@@ -283,6 +286,9 @@ std::atomic<bool> gFallbackFlowShaderSetLogged{false};
 std::atomic<RetireResourceFn> gRetireResourceFn{nullptr};
 xefg_unet_chain::Runtime gUNetChain;
 xefg_dispatch_dump::Dumper gDispatchDump;
+xefg_aco::Latch gAcoLatch, gAcoComposeLatch{L"aco_compose_crash_latch.txt"};
+std::atomic<bool> gAcoWanted{false}, gAcoByHand{false}, gAcoSuspended{false};
+std::atomic<bool> gAcoComposeWanted{false}, gAcoComposeByHand{false}, gAcoComposeSuspended{false};
 
 void RetireUNetResource(ComPtr<ID3D12Resource>&& res) noexcept
 {
@@ -583,6 +589,63 @@ bool IsEnvOn(const wchar_t* name) noexcept
         (env[0] == L'1' || _wcsicmp(env, L"on") == 0 || _wcsicmp(env, L"true") == 0 || _wcsicmp(env, L"yes") == 0);
 }
 
+// XEFG_ACO_UNET over OptiScaler.ini [XeFG] AcoUNet, and XEFG_ACO_COMPOSE over AcoCompose: 0 or 1, and 2 uses the kernels once they are compared, whatever the
+// clock says. -1: not set
+int AcoEnv(const wchar_t* name) noexcept
+{
+    wchar_t v[8]{};
+    const DWORD n = GetEnvironmentVariableW(name, v, static_cast<DWORD>(std::size(v)));
+    return n == 1u && v[0] >= L'0' && v[0] <= L'2' ? v[0] - L'0' : -1;
+}
+
+void TellAco() noexcept
+{
+    static const int env = AcoEnv(L"XEFG_ACO_UNET");
+    const bool on = env >= 0 ? env != 0 : gAcoWanted.load(std::memory_order_acquire);
+    gUNetChain.WantAco(!on || gAcoSuspended.load(std::memory_order_acquire) ? xefg_aco::Mode::Off : env == 2 ? xefg_aco::Mode::Keep : xefg_aco::Mode::Trial);
+}
+
+bool BeginAco() noexcept
+{
+    return gAcoLatch.Begin(IsEnvOn(L"XEFG_ACO_UNET_FORCE") || gAcoByHand.exchange(false, std::memory_order_acq_rel));
+}
+
+void EndAco() noexcept
+{
+    gAcoLatch.End();
+}
+
+void TellAcoCompose() noexcept
+{
+    static const int env = AcoEnv(L"XEFG_ACO_COMPOSE");
+    const bool on = env >= 0 ? env != 0 : gAcoComposeWanted.load(std::memory_order_acquire);
+    xefg_aco::TheCompose().Want(!on || gAcoComposeSuspended.load(std::memory_order_acquire) ? xefg_aco::Mode::Off : env == 2 ? xefg_aco::Mode::Keep : xefg_aco::Mode::Trial);
+}
+
+bool BeginAcoCompose() noexcept
+{
+    return gAcoComposeLatch.Begin(IsEnvOn(L"XEFG_ACO_COMPOSE_FORCE") || gAcoComposeByHand.exchange(false, std::memory_order_acq_rel));
+}
+
+void EndAcoCompose() noexcept
+{
+    gAcoComposeLatch.End();
+}
+
+void InstallAcoCompose(const LUID& luid, uint32_t deviceId) noexcept
+{
+    gAcoComposeLatch.For(luid, deviceId);
+    xefg_aco::Compose::Hooks hooks{};
+    hooks.begin = &BeginAcoCompose;
+    hooks.settled = &EndAcoCompose;
+    hooks.retire = &RetireUNetResource;
+    hooks.log = &Log;
+    xefg_aco::TheCompose().Install(hooks);
+    wchar_t test[8]{};
+    const DWORD n = GetEnvironmentVariableW(L"XEFG_ACO_COMPOSE_TEST", test, static_cast<DWORD>(std::size(test)));
+    xefg_aco::TheCompose().TestLate(n == 4u && _wcsicmp(test, L"late") == 0);
+}
+
 std::vector<uint8_t> LoadDxbcFile(const std::filesystem::path& path) noexcept
 {
     try
@@ -621,6 +684,37 @@ std::mutex gInstallMutex;
 using ListRegistry = RecordingTableRegistry<ListVtableOrig, 8, kMaxCommandListVtableSlots>;
 ListRegistry gLists;
 
+// The list's own functions for AcoCompose.h
+xefg_aco::ListCalls AcoCalls(const ListVtableOrig& orig) noexcept
+{
+    xefg_aco::ListCalls c{};
+    c.setRootSig = orig.setRootSig;
+    c.setPso = orig.bind;
+    c.setRootTable = orig.setRootTable;
+    c.setRootConsts = orig.setConstants;
+    c.resourceBarrier = orig.resourceBarrier;
+    c.dispatch = orig.dispatch;
+    c.copyTextureRegion = &CallCopyTextureRegion;
+    return c;
+}
+
+// After commands of this mod's own: XeFG's root signature, its arguments and its shader are set again
+void SetXefgStateAgain(ID3D12GraphicsCommandList* list, const ListVtableOrig& orig, const Recording& recording) noexcept
+{
+    ReplayComputeRootState(list, orig, recording.hostRootState);
+    if (auto* const pso = recording.splatPaddedReplacement ? recording.splatPaddedReplacement.Get() : recording.currentPso; pso && orig.bind)
+        orig.bind(list, pso);
+}
+
+// The U-Net's last step was left to a composition, and something else comes next: it's recorded now
+void RecordLastStepLate(ID3D12GraphicsCommandList* list, const ListVtableOrig& orig, const Recording& recording, const char* why) noexcept
+{
+    if (!xefg_aco::TheCompose().LeftOut(list))
+        return;
+    xefg_aco::TheCompose().Late(list, AcoCalls(orig), why);
+    SetXefgStateAgain(list, orig, recording);
+}
+
 // TickBeforeExecute and the chain callbacks record synchronously. Latch their
 // forwarders once per Execute, including across nested calls on the same thread.
 thread_local const ListVtableOrig* gChainOriginal{};
@@ -635,6 +729,27 @@ template<auto Method, class... Args>
 void STDMETHODCALLTYPE ForwardChain(ID3D12GraphicsCommandList* list, Args... args)
 {
     (gChainOriginal->*Method)(list, args...);
+}
+
+// The warp by the rewritten program, by XeFG's or by the one with constant weights, whichever's turn it is
+bool WarpInTurn(ID3D12GraphicsCommandList* list, const ListVtableOrig& orig, const Recording& recording, UINT x, UINT y, UINT z) noexcept
+{
+    using Kind = xefg_unet_chain::ComputeRootState::Kind;
+    using xefg_warp_times::Root;
+    const auto& is = recording.hostRootState;
+    Root root;
+    root.Signature(is.rootSig);
+    for (UINT i = 0u; i < Root::kTables; ++i)
+        if (is.params[i].kind == Kind::Table)
+            root.Table(i, is.params[i].table);
+    if (const auto& p = is.params[Root::kConstants]; p.kind == Kind::Constants)
+    {
+        static_assert(xefg_unet_chain::ComputeRootState::kMaxConstWords == Root::kMost);
+        root.words = p.words;
+        root.wordsSet = p.validMask;
+    }
+    return xefg_warp_times::Dispatch(list, { orig.bind, orig.dispatch, orig.setRootSig, orig.setRootTable, orig.setConstants }, recording.currentPso, root,
+        x, y, z, !recording.abBeginPass, "d3d12");
 }
 
 template<size_t I>
@@ -830,6 +945,8 @@ void STDMETHODCALLTYPE HookResourceBarrier(ID3D12GraphicsCommandList* list, UINT
             gDispatchDump.OnResourceBarrier(numBarriers);
         if (gRecording->opticalD3d12)
             xefg_optical_d3d12::OnResourceBarrier(list, numBarriers, pBarriers);
+        if (const auto& orig = gLists.entries[I].original; xefg_aco::TheCompose().OnBarriers(list, AcoCalls(orig), numBarriers, pBarriers))
+            SetXefgStateAgain(list, orig, *gRecording);
     }
     gLists.entries[I].original.resourceBarrier(list, numBarriers, pBarriers);
 }
@@ -846,6 +963,10 @@ void STDMETHODCALLTYPE HookSetDescriptorHeaps(ID3D12GraphicsCommandList* list, U
         for (UINT h = 0; ppHeaps && h < numHeaps && !views; ++h)
             if (ppHeaps[h] && ppHeaps[h]->GetDesc().Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
                 views = ppHeaps[h];
+        // What step 11 needs is in the heap that is set now
+        if (const auto& orig = gLists.entries[I].original;
+            views && views != gRecording->hostRootState.heap && xefg_aco::TheCompose().End(list, AcoCalls(orig), "heap"))
+            SetXefgStateAgain(list, orig, *gRecording);
         gRecording->hostRootState.OnSetHeap(views);
         if (gRecording->opticalD3d12)
             xefg_optical_d3d12::OnSetDescriptorHeap(list, views); // nothing for null
@@ -895,6 +1016,8 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
     auto* recording = gRecording;
     if (recording && recording->list == list)
         recording->sawDispatch = true;
+    if (recording && recording->list == list && xefg_aco::TheCompose().LeftOut(list) && !xefg_optical_d3d12::IsCompositionPso(recording->currentPso))
+        RecordLastStepLate(list, gLists.entries[I].original, *recording, "other_pass");
     const bool dumpCap = recording && recording->list == list && gDispatchDump.IsCapturing();
     // v17r57c: unified pass timing helper covering every GPU dispatch branch without double-timing.
     struct ScopedAbPass
@@ -1087,21 +1210,39 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
         if (recording->abBeginPass && xefg_optical_d3d12::IsTaggedPso(recording->currentPso))
         {
             ScopedAbPass pass(recording, list, recording->passName ? recording->passName : "optical_d3d12");
-            if (!xefg_optical_d3d12::OnDispatch(list, ocb, recording->currentPso, recording->hostRootState, x, y, z, paddedSplatActive) &&
-                !(recording->dp4aDotPort && xefg_dp4a_port::OnDispatch(list, x, y, z)))
+            if (xefg_optical_d3d12::OnDispatch(list, ocb, recording->currentPso, recording->hostRootState, x, y, z, paddedSplatActive))
+                return;
+            RecordLastStepLate(list, orig, *recording, "xefg_composition");
+            if (!(recording->dp4aDotPort && xefg_dp4a_port::OnDispatch(list, x, y, z)))
                 orig.dispatch(list, x, y, z);
             return;
         }
         if (xefg_optical_d3d12::OnDispatch(list, ocb, recording->currentPso, recording->hostRootState, x, y, z, paddedSplatActive))
             return;
     }
+    if (recording && recording->list == list)
+        RecordLastStepLate(list, gLists.entries[I].original, *recording, "xefg_composition");
+    // The dispatches that the port leaves alone run below, and it may be timing them
+    struct BehindPort
+    {
+        bool asked{false};
+        ~BehindPort()
+        {
+            if (asked)
+                xefg_dp4a_port::AfterDispatch();
+        }
+    } behindPort;
     if (recording && recording->list == list && recording->dp4aDotPort)
     {
         if (xefg_dp4a_port::OnDispatch(list, x, y, z))
+        {
+            recording->dispatched |= recording->layer != 0; // else the route would be reported as one that never ran
             return;
+        }
+        behindPort.asked = true;
     }
     if (recording && recording->list == list && recording->warpTimes &&
-        xefg_warp_times::Dispatch(list, gLists.entries[I].original.bind, gLists.entries[I].original.dispatch, recording->currentPso, x, y, z, !recording->abBeginPass, "d3d12"))
+        WarpInTurn(list, gLists.entries[I].original, *recording, x, y, z))
         return;
     bool postDispatchAfterStock = false;
     if (recording && recording->list == list && recording->layer && !gNativeDegraded.load(std::memory_order_acquire))
@@ -1192,6 +1333,8 @@ void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* list, UINT x, UIN
             const bool isChainLaunch = recording->unetCap.skipping &&
                 (recording->unetCap.step + 1u == xefg_unet_chain::kUNetSteps);
             bool chainConsumed = false;
+            if (isChainLaunch && xefg_aco::TheCompose().Wanted() != xefg_aco::Mode::Off)
+                xefg_aco::TheCompose().Expect(list, recording->opticalD3d12 && xefg_optical_d3d12::ComposesPlainly());
             if (recording->unetCap.step == 0u && recording->layer == xefg_unet_chain::kUNetDefs[0].layerIdx)
                 xefg_dp4a_port::NextUNet();
             {
@@ -2379,6 +2522,13 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             chainCb.setRootSrv = &ForwardChain<&ListVtableOrig::setRootSrv>;
             chainCb.setRootUav = &ForwardChain<&ListVtableOrig::setRootUav>;
             chainCb.dispatch = &ForwardChain<&ListVtableOrig::dispatch>;
+            // By the card's own number. vkd3d-proton has no driver of AMD's to give the kernels to
+            if (!WineCompat::IsWineOrProton())
+                chainCb.aco.chip = xefg_aco::ChipOf(probe.vendorId, probe.deviceId);
+            chainCb.aco.begin = &BeginAco;
+            chainCb.aco.settled = &EndAco;
+            gAcoLatch.For(luid, probe.deviceId);
+            InstallAcoCompose(luid, probe.deviceId);
             const bool isNativeAmdExt = nativeWmmaActive &&
                 activeNativeBackend == VulkanPolicy::D3D12NativeWmmaBackend::AmdDriverExt;
             const auto chainGpuArch = arch == Arch::Rdna4 ? xefg_unet_chain::UNetArch::Rdna4
@@ -2739,6 +2889,11 @@ bool HasAmdMatrixCores() noexcept
     return arch == Arch::Rdna3 || arch == Arch::Rdna4;
 }
 
+bool MatrixNetworksRun() noexcept
+{
+    return HasAmdMatrixCores() && NativeWmmaActive() && !NativeWmmaDegraded();
+}
+
 bool IsRdna3() noexcept
 {
     return gArch.load(std::memory_order_acquire) == Arch::Rdna3;
@@ -2852,6 +3007,121 @@ uint32_t UNetChainKernelsDone() noexcept
 uint32_t UNetChainKernelsTotal() noexcept
 {
     return gUNetChain.KernelsTotal();
+}
+
+void SetAcoUNet(bool on, bool byHand) noexcept
+{
+    const bool was = gAcoWanted.exchange(on, std::memory_order_acq_rel);
+    if (byHand && on && !was)
+    {
+        gAcoByHand.store(true, std::memory_order_release);
+        gUNetChain.TryAcoAgain();
+    }
+    TellAco();
+}
+
+void SetAcoUNetMeasureSuspended(bool suspended) noexcept
+{
+    gAcoSuspended.store(suspended, std::memory_order_release);
+    TellAco();
+}
+
+void NoteAcoUNetCleanShutdown(bool deviceLost) noexcept
+{
+    if (deviceLost)
+        return;
+    gAcoLatch.End();
+    gAcoComposeLatch.End();
+}
+
+void SetAcoCompose(bool on, bool byHand) noexcept
+{
+    const bool was = gAcoComposeWanted.exchange(on, std::memory_order_acq_rel);
+    if (byHand && on && !was)
+    {
+        gAcoComposeByHand.store(true, std::memory_order_release);
+        xefg_aco::TheCompose().Again();
+    }
+    TellAcoCompose();
+}
+
+void SetAcoComposeMeasureSuspended(bool suspended) noexcept
+{
+    gAcoComposeSuspended.store(suspended, std::memory_order_release);
+    TellAcoCompose();
+}
+
+static std::string AcoPercent(float gain)
+{
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.1f %%", 100.0 * static_cast<double>(gain));
+    return text;
+}
+
+std::string AcoComposeStatus()
+{
+    using xefg_aco::Refusal;
+    using xefg_aco::Stage;
+    const auto s = xefg_aco::TheCompose().Is();
+    if (s.stage != Stage::Off && s.stage != Stage::Refused && gUNetChain.Aco().stage != Stage::On)
+        return "off: it needs the network by ACO's kernels, and those don't run now";
+    switch (s.stage)
+    {
+    case Stage::Off:       return "off";
+    case Stage::Waiting:   return "waiting for the composition of Direct3D 12. It doesn't go with Cleaner UI, Sharper motion, the smaller network or an output of 16 bits";
+    case Stage::Making:    return "getting ready";
+    case Stage::Comparing: return "not used yet: comparing its picture, piece " + std::to_string((std::min)(s.done + 1, int(s.of))) + " of " + std::to_string(s.of);
+    case Stage::Measuring: return "measuring both, for about 10 seconds. The frame rate is lower until then";
+    case Stage::On:        return s.gain > 0.0f ? "on, takes " + AcoPercent(s.gain) + " less time than the two apart" : "on, not timed";
+    case Stage::Slower:    return "off: the two apart are as fast on this card";
+    case Stage::NoTimes:   return "off: this card gave no times";
+    case Stage::Refused:   break;
+    }
+    switch (s.refusal)
+    {
+    case Refusal::Card:        return "off: no kernel for this card";
+    case Refusal::Files:       return "off: aco_unet.bin is missing or damaged";
+    case Refusal::Crashed:     return "off: the last game crashed with it. Untick and tick it to try again";
+    case Refusal::Driver:      return "off: AMD's driver doesn't take the kernel";
+    case Refusal::Memory:      return "off: not enough graphics memory";
+    case Refusal::Clock:       return "off: the comparison didn't come back";
+    case Refusal::Different:   return "off: it didn't give the same picture. Please send the log";
+    case Refusal::Composition: return "off: XeFG's composition isn't the one that it goes with. Please send the log";
+    case Refusal::None:        break;
+    }
+    return "off";
+}
+
+std::string AcoUNetStatus()
+{
+    using xefg_aco::Refusal;
+    using xefg_aco::Stage;
+    const auto s = gUNetChain.Aco();
+    switch (s.stage)
+    {
+    case Stage::Off:       return "off";
+    case Stage::Waiting:   return !HasAmdMatrixCores() ? "off: only for RX 7000 and RX 9000" : UNetChainReady() ? "waiting for the first frames" : "off: the U-Net's own chain doesn't run";
+    case Stage::Making:    return "getting ready, " + std::to_string(s.done) + " of " + std::to_string(s.of);
+    case Stage::Comparing: return "not used yet: comparing its picture, step " + std::to_string((std::min)(s.done + 1, int(s.of))) + " of " + std::to_string(s.of);
+    case Stage::Measuring: return "measuring both, for about 10 seconds";
+    case Stage::On:        return s.gain > 0.0f ? "on, same image, takes " + AcoPercent(s.gain) + " less time" : "on, same image, not timed";
+    case Stage::Slower:    return "off: the ordinary kernels are as fast on this card";
+    case Stage::NoTimes:   return "off: this card gave no times";
+    case Stage::Refused:   break;
+    }
+    switch (s.refusal)
+    {
+    case Refusal::Card:      return "off: no kernels for this card";
+    case Refusal::Files:     return "off: aco_unet.bin is missing or damaged";
+    case Refusal::Crashed:   return "off: the last game crashed with it. Untick and tick it to try again";
+    case Refusal::Driver:    return "off: AMD's driver doesn't take the kernels";
+    case Refusal::Memory:    return "off: not enough graphics memory";
+    case Refusal::Clock:     return "off: the comparison didn't come back";
+    case Refusal::Different: return "off: it didn't give the same picture. Please send the log";
+    case Refusal::Composition:
+    case Refusal::None:      break;
+    }
+    return "off";
 }
 
 void SetRetireResourceCallback(RetireResourceFn fn) noexcept
@@ -3856,6 +4126,9 @@ void EndDot4(xefgd_result_t result, bool& usedDot4, const char*& skipReason) noe
     if (!st.active)
         return;
     st.active = false;
+    if (st.recording.list && st.hooks.original &&
+        xefg_aco::TheCompose().End(st.recording.list, AcoCalls(*st.hooks.original), "no_composition"))
+        SetXefgStateAgain(st.recording.list, *st.hooks.original, st.recording);
     if (st.recording.opticalD3d12)
         xefg_optical_d3d12::EndExecute(st.recording.list, result == XEFGD_RESULT_SUCCESS, 0ull, 0ull);
     if (st.recording.dp4aDotPort)

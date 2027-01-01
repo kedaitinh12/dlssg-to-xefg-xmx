@@ -7,7 +7,9 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <new>
 
@@ -184,6 +186,28 @@ void NvmlIsGone() noexcept
 	gNvmlOver = true;
 }
 
+Promise Promised() noexcept
+{
+	MEMORYSTATUSEX m{ .dwLength = sizeof(m) };
+	if (!GlobalMemoryStatusEx(&m))
+		return {};
+	return { Megabytes(m.ullTotalPhys), Megabytes(m.ullTotalPageFile), Megabytes(m.ullAvailPageFile) }; // Windows' names for them mislead
+}
+
+// The last question, in ms of Sensors::Now(). While there is no answer yet it lasts for ever
+std::atomic<double> gAskedFrom{ 0.0 }, gAskedTo{ 0.0 };
+struct Asks
+{
+	Asks() noexcept
+	{
+		gAskedFrom.store(Sensors::Now(), std::memory_order_relaxed);
+		gAskedTo.store((std::numeric_limits<double>::max)(), std::memory_order_release);
+	}
+	~Asks() { gAskedTo.store(Sensors::Now(), std::memory_order_release); }
+	Asks(const Asks&) = delete;
+	Asks& operator=(const Asks&) = delete;
+};
+
 // How much of the process' memory should be on the card and had to go into the main memory, in MB
 double MovedOff(const LUID& card, HANDLE process) noexcept
 {
@@ -236,10 +260,16 @@ struct Sensors::Shared
 		if (s.what == Ask::Memory)
 			while (may && s.wake && !s.over.load(std::memory_order_acquire))
 			{
-				const double off = MovedOff(s.card, game);
+				double off = kUnknown;
+				{
+					const Asks asks;
+					off = MovedOff(s.card, game);
+				}
+				const Promise promise = Promised();
 				{
 					const std::scoped_lock lock(s.mutex);
 					s.last.inRamMB = off;
+					s.last.promise = promise;
 					++s.answers;
 				}
 				WaitForSingleObject(s.wake, 2u * kEvery);
@@ -251,12 +281,16 @@ struct Sensors::Shared
 			while (!s.over.load(std::memory_order_acquire))
 			{
 				Reading r;
-				const bool there = card.Read(game, r);
+				bool there = false;
+				{
+					const Asks asks;
+					there = card.Read(game, r);
+					if (there)
+						AskNvml(card.bus, r);
+				}
 				if (!may) // it would be this process' memory
 					r.gameMB = r.gameMayMB = r.inRamMB = kUnknown;
-				if (there)
-					AskNvml(card.bus, r);
-				else if (was)
+				if (!there && was)
 					NvmlIsGone(); // switched off, or its driver was: the same card has another LUID then
 				was = there;
 				{
@@ -275,6 +309,17 @@ struct Sensors::Shared
 		return 0u;
 	}
 };
+
+double Sensors::Now() noexcept
+{
+	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+double Sensors::Asking(double from, double to) noexcept
+{
+	const double until = gAskedTo.load(std::memory_order_acquire); // first: with a new end comes the beginning that belongs to it
+	return Overlap(from, to, gAskedFrom.load(std::memory_order_relaxed), until);
+}
 
 void Sensors::Start(const LUID& card, uint32_t process, Ask what) noexcept
 {

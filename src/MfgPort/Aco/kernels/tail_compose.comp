@@ -1,0 +1,287 @@
+#version 460
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Overclockers' XeFG-Native-ACO (https://github.com/Overclockers/XeFG-Native-ACO, GPL-3.0, derived from FakeMichau's dlssg-to-xefg): the U-Net's last layer
+// and the composition in one, experiments/native-aco/kernels/tail_compose_map.comp of v14-preview (commit 27b8489), by way of Valarck's builds
+// (src/aco/overclockers/tail_compose.comp, commit b7fb324, GPL-3.0). See NOTICE.md.
+// Changed for this mod. The composition is the one of third_party/delta_fg/DeltaCompositionQuads.hlsl for XeFG's model 16: the flow is DeltaFlowMap.hlsl's, the
+// motion map DeltaMotionMap.hlsl's, and the frames can go along the camera's turn. All of its buffers come by address, so that no kernel depends on how AMD's
+// driver writes the descriptor of a structured one. Only for outputs of 8 and 10 bits.
+#extension GL_EXT_spirv_intrinsics : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+
+// OpSDot of four packed bytes each, whose extension this glslang doesn't know
+spirv_instruction(extensions=["SPV_KHR_integer_dot_product"], capabilities=[6018, 6019], id=4450) int packedDot(int a, int b, spirv_literal int format);
+
+layout(local_size_x=128) in;
+layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Source { uvec4 pixels[]; };
+layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer Filters { uint taps[]; };
+layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer Quant { float constants[]; };
+layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Mixing { ivec4 mixing[]; };
+layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer Floats { float at[]; };
+layout(buffer_reference,std430,buffer_reference_align=8) readonly buffer Flow { vec2 cells[]; };
+layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer Map0 { uint near[]; };
+layout(buffer_reference,std430,buffer_reference_align=8) readonly buffer Map1 { uvec2 more[]; };
+
+// AcoUNetPolicy.h, ComposePass
+layout(push_constant,std430) uniform Args {
+    Source source;
+    Filters filters;
+    Quant quant;
+    uint lowPitch;
+    uint edge;           // SHARP_EDGE of DeltaMotionMap.hlsli
+    uvec2 halfSize;      // of the network's output
+    uvec2 fullSize;      // of the picture
+    Flow flow;
+    Map0 map0;
+    Map1 map1;
+    Mixing weights;      // of the five blends, for each pixel of a quad: XeFG's t5 to t7
+    Floats scales, biases;
+    vec4 inverse;        // 1 / the size of the older frame, and of the newer one
+    float time;
+    uint turn;           // DeltaTurn.hlsli
+    uvec2 flowCells;
+    vec2 inverseSize, move;
+    vec4 motionScale;
+    ivec2 motionOrigin, cells;
+} pc;
+#define source pc.source
+#define filters pc.filters
+#define quant pc.quant
+#define lowPitch pc.lowPitch
+#define width pc.halfSize.x
+#define height pc.halfSize.y
+
+const uint auditPitch = 0;
+
+layout(set=1,binding=0) uniform utexture2D skipImage;
+layout(set=2,binding=0) uniform writeonly image2D destination;
+layout(set=3,binding=0) uniform texture2D camera0;
+layout(set=3,binding=1) uniform sampler linearClamp;
+layout(set=4,binding=0) uniform texture2D camera1;
+layout(set=5,binding=0) uniform texture2D motion;
+layout(set=6,binding=0) uniform texture2D noise;
+
+#define HOLE 0x7FFE7FFFu
+#define TURN_TIME (pc.time / (1.0 - pc.time))
+
+// DeltaMotionMap.hlsli's: the vector of pixel q, here its centre, cell its cell of the map
+vec2 mapVector(ivec2 cell, uvec2 q, vec2 here) {
+    const ivec2 size = (pc.cells + 3) & ~1, c = clamp(cell, ivec2(0), size - 1);
+    const uint index = uint(c.y * size.x + c.x), near = pc.map0.near[index];
+    vec2 v = unpackHalf2x16(near);
+    [[branch]] if (int(near) >= int(HOLE)) {
+        const uvec2 more = pc.map1.more[index];
+        v = uintBitsToFloat(more);
+        [[branch]] if (near != HOLE) {
+            v = unpackHalf2x16(more.x);
+            bool projected = true;
+            const vec2 e1 = abs(pc.inverseSize * 2.0 * (here - pc.move * v) - 1.0);
+            const float m1 = max(e1.x, e1.y);
+            if (!(m1 <= 0.899999)) {
+                const vec2 e0 = abs(here * 2.0 * pc.inverseSize - 1.0);
+                const float e = clamp((max(e0.x, e0.y) - 0.800000011920928955078125) * 5.000000476837158203125 + 0.25, 0.0, 1.0) * 0.099000036716461181640625;
+                const float from = pc.edge != 0u ? 1.0 / 255.0 : texelFetch(noise, ivec2(q & 31u), 0).x;
+                projected = 1.0 - clamp(((-0.89999997615814208984375 - e) + m1) / (0.10000002384185791015625 - e), 0.0, 1.0) >= from;
+            }
+            [[branch]] if (!projected) {
+                const uint k = more.y * 2u;
+                const ivec2 n = clamp(cell - 2 + ivec2((0x188u >> k) & 3u, (0x1A0u >> k) & 3u), ivec2(0), pc.cells - 1);
+                v = pc.motionScale.xy * texelFetch(motion, pc.motionOrigin + n, 0).xy;
+            }
+        }
+    }
+    return v;
+}
+
+// DeltaTurn.hlsli
+vec2 turnedBy(vec2 here, vec2 to) {
+    const int word = int(pc.turn);
+    const vec3 turn = vec3(bitfieldExtract(word, 0, 10), bitfieldExtract(word, 10, 10), bitfieldExtract(word, 20, 6) * 16) * (0.4 / 511.0);
+    const float focal = 0.25 / pc.inverseSize.y * exp2(float(pc.turn >> 26) * (4.5 / 63.0)), share = 0.5 * TURN_TIME / ((1.0 + TURN_TIME) * (1.0 + TURN_TIME));
+    const vec2 p = (here - 0.5 / pc.inverseSize) / focal;
+    const vec2 own = focal * vec2(turn.y * (1.0 + p.x * p.x) - turn.x * p.x * p.y - turn.z * p.y, turn.y * p.x * p.y - turn.x * (1.0 + p.y * p.y) + turn.z * p.x);
+    const vec2 next = vec2((2.0 * p.x * turn.y - p.y * turn.x) * to.x - (p.x * turn.x + turn.z) * to.y,
+        (p.y * turn.y + turn.z) * to.x + (p.x * turn.y - 2.0 * p.y * turn.x) * to.y);
+    return share * clamp(2.0 * dot(to, own) / max(dot(own, own), 1e-6), 0.0, 1.0) * next;
+}
+
+// DeltaFlow.hlsli's flowMoved: where the older and the newer frame have the pixel, as the sampler takes it
+vec4 flowPlaces(vec2 here) {
+    const vec2 count = vec2(pc.flowCells), full = vec2(pc.fullSize);
+    precise vec2 at = max(fma(count / full, here, vec2(-0.5)), vec2(0.0));
+    uvec2 c = uvec2(at);
+    vec2 l = fract(at);
+    if (c.x >= pc.flowCells.x - 1u) { c.x = pc.flowCells.x - 2u; l.x = 1.0; }
+    const uint last = pc.flowCells.y - 1u, r0 = pc.flowCells.x * min(c.y, last) + c.x, r1 = pc.flowCells.x * min(c.y + 1u, last) + c.x;
+    const vec2 g = 1.0 - l;
+    const vec2 flow = ((pc.flow.cells[r0] * (g.y * g.x) + pc.flow.cells[r0 + 1u] * (g.y * l.x)) + pc.flow.cells[r1] * (g.x * l.y)) + pc.flow.cells[r1 + 1u] * (l.y * l.x);
+    const vec2 cellSize = full / count;
+    precise vec2 older = fma(-cellSize, flow, here), newer = fma((1.0 - pc.time) / pc.time * flow, cellSize, here);
+    return pc.inverse * vec4(older, newer);
+}
+
+// The colors in halves (d16 samples, v_pk_fma_f16): at most 2 of 1023 from the composition in floats, by Overclockers' measurements
+#define SAMPLE(tex, uv) f16vec4(textureLod(sampler2D(tex, linearClamp), uv, 0.0))
+#define FETCH(tex, p) f16vec4(texelFetch(tex, p, 0))
+#define BLEND(a, b, w) fma((a) - (b), f16vec4(float16_t(w)), b)
+
+f16vec4 color(ivec2 p, uint phase, uvec4 value) {
+    float factor[5];
+    [[unroll]] for (uint i = 0; i < 5; i++) {
+        const uint k = phase + 4u * i;
+        const ivec4 w = pc.weights.mixing[k];
+        int sum = 0;
+        [[unroll]] for (int j = 0; j < 4; j++)
+            sum += packedDot(int(value[j]), w[j], 0);
+        precise float affine = fma(pc.scales.at[k], float(sum), pc.biases.at[k]);
+        factor[i] = 1.0 / (1.0 + exp2(-1.44269502162933349609375 * affine));
+    }
+
+    // What has too small a share to be seen isn't read
+    const float EPS = 1.0 / 2048.0;
+    const float moves = factor[4], still = 1.0 - moves, byVectors = moves * factor[1], byFlow = moves * (1.0 - factor[1]);
+    const vec2 center = vec2(p) + 0.5;
+    const f16vec4 none = f16vec4(0.0hf);
+
+    f16vec4 c = none, d = none, a = none, b = none, old = none, next = none;
+    if (byVectors > EPS) {
+        precise vec2 place = pc.inverseSize * center * vec2(pc.cells) + pc.motionScale.zw;
+        const vec2 v = pc.move * mapVector(ivec2(floor(place)) + 1, uvec2(p), center);
+        vec2 here = center;
+        [[branch]] if (pc.turn != 0u) here += turnedBy(center, -(1.0 + TURN_TIME) * v);
+        if (byVectors * factor[0] > EPS) {
+            precise vec2 uv = (here + TURN_TIME * v) * pc.inverse.xy;
+            c = SAMPLE(camera0, uv);
+        }
+        if (byVectors * (1.0 - factor[0]) > EPS) {
+            precise vec2 uv = (here - v) * pc.inverse.zw;
+            d = SAMPLE(camera1, uv);
+        }
+    }
+    if (byFlow > EPS) {
+        vec4 at = flowPlaces(center);
+        [[branch]] if (pc.turn != 0u) at += pc.inverse * turnedBy(center, at.zw / pc.inverse.zw - at.xy / pc.inverse.xy).xyxy;
+        if (byFlow * factor[2] > EPS) a = SAMPLE(camera0, at.xy);
+        if (byFlow * (1.0 - factor[2]) > EPS) b = SAMPLE(camera1, at.zw);
+    }
+    if (still > EPS) {
+        if (still * factor[3] > EPS) old = FETCH(camera0, p);
+        if (still * (1.0 - factor[3]) > EPS) next = FETCH(camera1, p);
+    }
+    const f16vec4 moved = BLEND(BLEND(c, d, factor[0]), BLEND(a, b, factor[2]), factor[1]);
+    return f16vec4(BLEND(moved, BLEND(old, next, factor[3]), factor[4]).rgb, 1.0hf);
+}
+
+#define InputTile coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define FilterTile coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define Accum coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+
+const int side=TILE_HEIGHT, extent=side+2, cells=extent/2;
+const int columns=CACHE_COLUMNS, span=columns+2, cellCols=span/2, outputRows=(side/4)*(columns/16);
+shared uvec4 lowTile[(cellCols+1)*(cells+1)];
+shared uvec4 neighborhood[span*extent];
+
+i16vec4 signedBytes(uint v) { return i16vec4(unpack8(int(v))); }
+
+uvec4 lowPixel(ivec2 p) {
+    ivec2 dim=(ivec2(width,height)+1)/2;
+    p=clamp(p,ivec2(-1),dim);
+    return source.pixels[(p.y+1)*lowPitch+p.x+1];
+}
+
+void fillCells(ivec2 base,int ix,bool interior) {
+    const int stride=cellCols+1;
+    for(int i=ix;i<cellCols*cells;i+=128) {
+        ivec2 cell=ivec2(i%cellCols,i/cellCols);
+        int corner=cell.y*stride+cell.x;
+        uvec4 a=lowTile[corner],b=lowTile[corner+1];
+        uvec4 c=lowTile[corner+stride],d=lowTile[corner+stride+1];
+        ivec2 hi=base+2*cell-1;
+        uvec4 encoded[4], residual[4];
+        bool valid[4];
+        [[unroll]] for(int j=0;j<4;++j) {
+            ivec2 pos=hi+ivec2(j%2,j/2);
+            valid[j]=interior || all(greaterThanEqual(pos,ivec2(0))) && all(lessThan(pos,ivec2(width,height)));
+            residual[j]=texelFetch(skipImage,interior ? pos : clamp(pos,ivec2(0),ivec2(width,height)-1),0);
+        }
+        [[unroll]] for(int word=0;word<4;++word) {
+            i16vec4 tl=signedBytes(a[word]), tr=signedBytes(b[word]);
+            i16vec4 bl=signedBytes(c[word]), br=signedBytes(d[word]);
+            i16vec4 top[2]=i16vec4[2](tl*3s+tr,tl+tr*3s);
+            i16vec4 bottom[2]=i16vec4[2](bl*3s+br,bl+br*3s);
+            [[unroll]] for(int j=0;j<4;++j) {
+                i16vec4 numerator=j<2 ? top[j%2]*3s+bottom[j%2] : top[j%2]+bottom[j%2]*3s;
+                i16vec4 blend=(numerator+i16vec4((u16vec4(numerator)>>15)*15us))>>4;
+                i16vec4 value=clamp(signedBytes(residual[j][word])+blend,0s,127s);
+                encoded[j][word]=valid[j]?pack32(u8vec4(value)):0u;
+            }
+        }
+        [[unroll]] for(int j=0;j<4;++j) {
+            ivec2 offset=2*cell+ivec2(j%2,j/2);
+            int n=span*offset.y+offset.x;
+            neighborhood[n]=encoded[j];
+        }
+    }
+}
+
+void main() {
+    ivec2 base=ivec2(gl_WorkGroupID.xy)*ivec2(columns,side);
+    int ix=int(gl_LocalInvocationIndex);
+    const int stride=cellCols+1;
+    for(int i=ix;i<stride*(cells+1);i+=128)
+        lowTile[i]=lowPixel(base/2+ivec2(i%stride,i/stride)-1);
+    barrier();
+    bool interior=auditPitch==0 && all(greaterThan(base,ivec2(0))) &&
+        all(lessThan(base+ivec2(columns,side),ivec2(width,height)));
+    if(interior) fillCells(base,ix,true);
+    else fillCells(base,ix,false);
+    barrier();
+    uint lane=gl_SubgroupInvocationID, halfWave=lane/16;
+    int col=int(lane%16)+16*(int(gl_SubgroupID)%(columns/16));
+    int row=(int(gl_SubgroupID)/(columns/16))*outputRows;
+    Accum sums[outputRows];
+    [[unroll]] for(int r=0;r<outputRows;++r) sums[r]=Accum(0);
+    [[unroll]] for(int t=0;t<9;++t) {
+        FilterTile weights;
+        coopMatLoad(weights,filters.taps,t*64,4,gl_CooperativeMatrixLayoutRowMajor);
+        [[unroll]] for(int r=0;r<outputRows;++r) {
+            InputTile inputs;
+            int waveColumn=16*(int(gl_SubgroupID)%(columns/16));
+            coopMatLoad(inputs,neighborhood,span*(row+r+t/3)+waveColumn+t%3,1,gl_CooperativeMatrixLayoutColumnMajor);
+            sums[r]=coopMatMulAdd(weights,inputs,sums[r]);
+        }
+    }
+    uvec2 packed[outputRows];
+    [[unroll]] for(int r=0;r<outputRows;++r) {
+        uvec2 bytes=uvec2(0);
+        [[unroll]] for(int i=0;i<8;++i) {
+            uint ch=halfWave*8+i;
+            int q=int(float(sums[r][i])*quant.constants[ch]+quant.constants[16+ch]);
+            bytes[i/4]|=uint(clamp(q,0,127))<<(8*(i%4));
+        }
+        packed[r]=bytes;
+    }
+    // Distribute the 32 half-res pixels of this wave directly in registers (no tailTile LDS or 3rd barrier):
+    // halfWave==0 (lanes 0..15) gets row+0 (lo=packed[0], hi=shuffleXor(packed[0],16))
+    // halfWave==1 (lanes 16..31) gets row+1 (lo=shuffleXor(packed[1],16), hi=packed[1])
+    uvec2 p0Hi = subgroupShuffleXor(packed[0], 16);
+    uvec2 p1Lo = subgroupShuffleXor(packed[1], 16);
+    uvec4 myVal = (halfWave == 0u) ? uvec4(packed[0], p0Hi) : uvec4(p1Lo, packed[1]);
+    ivec2 myHalf = base + ivec2(col, row + int(halfWave));
+
+    ivec2 fullBase = 2 * myHalf;
+    if (all(lessThan(fullBase, ivec2(pc.fullSize)))) {
+        [[dont_unroll]] for (uint phase = 0u; phase < 4u; phase++) {
+            ivec2 xy = fullBase + ivec2(phase & 1u, phase >> 1);
+            if (all(lessThan(xy, ivec2(pc.fullSize))))
+                imageStore(destination, xy, vec4(color(xy, phase, myVal)));
+        }
+    }
+}

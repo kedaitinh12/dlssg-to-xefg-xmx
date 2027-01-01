@@ -1,0 +1,155 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+// The image-input stage has one block of 16 input and 16 output channels.
+#if defined(IMAGE) && defined(COLUMN_LOAD) && !defined(DIRECT_BUFFER) && CIN == 16 && COUT == 16
+#define UNIFORM_IMAGE_POOL
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#endif
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+
+// One matrix column is one pooled output. Its four convolution accumulators
+// stay on the same lane. The 4 x 4 receptive field serves all four positions.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Geometry {
+    uint width,height,pitch,rows,sourceWidth,sourceHeight,sourcePitch,sourceRows;
+};
+layout(set=0,binding=0,std430) readonly buffer Filters { uint weights[]; };
+layout(set=0,binding=1,std430) readonly buffer Parameters { float affine[]; };
+layout(set=0,binding=2,std430) writeonly buffer Result { uvec2 outputData[]; };
+#ifdef IMAGE
+layout(set=1,binding=0) uniform utexture2D sourceImage;
+#else
+layout(set=0,binding=3,std430) readonly buffer Input { uvec4 sourceData[]; };
+#endif
+
+#define A coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define B coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define C coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+const uint srcBlocks=CIN/16,dstBlocks=COUT/16,channelWaves=min(4u,dstBlocks);
+const uint tileRows=4/channelWaves,span=34,plane=(tileRows*2+2)*span;
+#ifdef COLUMN_LOAD
+shared uvec4 neighborhood[srcBlocks*plane];
+#else
+shared uvec2 neighborhood[2][srcBlocks*plane];
+#endif
+
+#ifdef PARITY_LDS
+// Separate even and odd input columns within each 34-pixel row. All 16
+// columns of a stride-two WMMA input then occupy successive LDS pixels.
+uint splitColumn(uint x) { return (x&1u)*(span/2)+x/2; }
+#endif
+
+#ifdef UNIFORM_IMAGE_POOL
+shared uvec4 waveRef[4];
+shared uint waveFlat[4];
+#endif
+void main() {
+    uvec2 base=gl_WorkGroupID.xy*uvec2(16,tileRows);
+#ifndef DIRECT_BUFFER
+#ifdef UNIFORM_IMAGE_POOL
+    uvec4 firstValue=uvec4(0),differences=uvec4(0);
+#endif
+    for(uint n=gl_LocalInvocationIndex;n<srcBlocks*plane;n+=128) {
+        uint b=n/plane,offset=n%plane;
+        uvec2 p=2*base+uvec2(offset%span,offset/span);
+        uvec4 packed=uvec4(0);
+#ifdef IMAGE
+        ivec2 xy=ivec2(p)-1;
+        if(all(greaterThanEqual(xy,ivec2(0))) && all(lessThan(xy,textureSize(sourceImage,0))))
+            packed=texelFetch(sourceImage,xy,0);
+        packed+=0x80808080u;
+#ifdef UNIFORM_IMAGE_POOL
+        if(n<128) firstValue=packed;
+        else differences|=packed^firstValue;
+#endif
+#else
+        if(p.x<=sourceWidth+1 && p.y<=sourceHeight+1)
+            packed=sourceData[(b*sourceRows+p.y)*sourcePitch+p.x];
+#endif
+#ifdef COLUMN_LOAD
+#ifdef PARITY_LDS
+        neighborhood[n-offset%span+splitColumn(offset%span)]=packed;
+#else
+        neighborhood[n]=packed;
+#endif
+#else
+        neighborhood[0][n]=packed.xy;
+        neighborhood[1][n]=packed.zw;
+#endif
+    }
+#ifdef UNIFORM_IMAGE_POOL
+    uvec4 reference=subgroupBroadcastFirst(firstValue);
+    bool uniformWave=subgroupAll(all(equal(differences | (firstValue^reference),uvec4(0))));
+    if(subgroupElect()) {
+        waveRef[gl_SubgroupID] = reference;
+        waveFlat[gl_SubgroupID] = uniformWave ? 1u : 0u;
+    }
+#endif
+    barrier();
+#endif
+    uint lane=gl_SubgroupInvocationID,halfWave=lane/16,wave=gl_SubgroupID;
+    uint block=gl_WorkGroupID.z*channelWaves+wave%channelWaves;
+    uint x=lane%16,y=wave/channelWaves;
+    C sums[4]; [[unroll]] for(uint j=0;j<4;j++) sums[j]=C(0);
+#ifdef UNIFORM_IMAGE_POOL
+    // All workgroup inputs, including the padded halo, must match before
+    // one convolution can supply all four positions of the maximum.
+    bool uniformTile=waveFlat[0]*waveFlat[1]*waveFlat[2]*waveFlat[3]!=0u &&
+        all(equal((waveRef[1]^waveRef[0])|(waveRef[2]^waveRef[0])|(waveRef[3]^waveRef[0]),uvec4(0)));
+    if(uniformTile) {
+        B one;
+        uvec2 words=halfWave==0u ? waveRef[0].xy : waveRef[0].zw;
+        [[unroll]] for(uint i=0;i<8;i++) one[i]=int8_t(words[i/4]>>(8*(i%4)));
+        [[unroll]] for(uint tap=0;tap<9;tap++) {
+            A w;
+            coopMatLoad(w,weights,tap*64,4,gl_CooperativeMatrixLayoutRowMajor);
+            sums[0]=coopMatMulAdd(w,one,sums[0]);
+        }
+        sums[1]=sums[0];
+        sums[2]=sums[0];
+        sums[3]=sums[0];
+    } else
+#endif
+    [[unroll]] for(uint b=0;b<srcBlocks;b++) {
+        B pixels[4][4];
+        [[unroll]] for(uint dy=0;dy<4;dy++) {
+            [[unroll]] for(uint dx=0;dx<4;dx++) {
+#ifdef COLUMN_LOAD
+#ifdef DIRECT_BUFFER
+                uint sy=min(2*(base.y+y)+dy,sourceHeight+1);
+                uint at=(b*sourceRows+sy)*sourcePitch+2*base.x+dx;
+                coopMatLoad(pixels[dy][dx],sourceData,at,2,gl_CooperativeMatrixLayoutColumnMajor);
+#elif defined(PARITY_LDS)
+                coopMatLoad(pixels[dy][dx],neighborhood,b*plane+(2*y+dy)*span+splitColumn(dx),1,gl_CooperativeMatrixLayoutColumnMajor);
+#else
+                coopMatLoad(pixels[dy][dx],neighborhood,b*plane+(2*y+dy)*span+dx,2,gl_CooperativeMatrixLayoutColumnMajor);
+#endif
+#else
+                uvec2 q=neighborhood[halfWave][b*plane+(2*y+dy)*span+2*x+dx];
+                [[unroll]] for(uint k=0;k<8;k++) pixels[dy][dx][k]=int8_t(q[k/4]>>(8*(k%4)));
+#endif
+            }
+        }
+        [[unroll]] for(uint tap=0;tap<9;tap++) {
+            A filterTile;
+            coopMatLoad(filterTile,weights,((block*9+tap)*srcBlocks+b)*64,4,gl_CooperativeMatrixLayoutRowMajor);
+            [[unroll]] for(uint j=0;j<4;j++)
+                sums[j]=coopMatMulAdd(filterTile,pixels[tap/3+j/2][tap%3+j%2],sums[j]);
+        }
+    }
+    uvec2 dst=base+uvec2(x,y);
+    if(dst.x>=width || dst.y>=height) return;
+    uvec2 packed=uvec2(0);
+    [[unroll]] for(uint j=0;j<8;j++) {
+        int peak=max(max(sums[0][j],sums[1][j]),max(sums[2][j],sums[3][j]));
+        uint c=block*16+halfWave*8+j;
+        int v=int(float(peak)*affine[c]+affine[COUT+c]);
+        packed[j/4]|=uint(clamp(v,0,127))<<(8*(j%4));
+    }
+    outputData[2*((block*rows+dst.y+1)*pitch+dst.x+1)+halfWave]=packed;
+}

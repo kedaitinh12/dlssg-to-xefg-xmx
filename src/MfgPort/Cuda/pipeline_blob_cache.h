@@ -3,7 +3,8 @@
 #pragma once
 
 #include "../Sha256.h"
-#include "../../FileReplace.h"
+#include "../../KeptEntries.h"
+#include "../../WriteSoon.h"
 
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -38,7 +39,8 @@ namespace xefg_cuda
 			return;
 		PipelineRootSignature signature{};
 		signature.nodeMask = nodeMask;
-		if (sha256_util::Compute(bytes, size, signature.digest))
+		const auto part = KeptEntries::RootPart({ static_cast<const uint8_t*>(bytes), size });
+		if (sha256_util::Compute(part.data(), part.size(), signature.digest))
 			root->SetPrivateData(kPipelineCacheRootSignature, sizeof(signature), &signature);
 	}
 
@@ -70,7 +72,9 @@ namespace xefg_cuda
 			dirty_ = false;
 		}
 
-		void LoadFromDisk(uint32_t vendorId, uint32_t deviceId) noexcept
+		// madeBy: whatever a compiled pipeline is only good for besides the card, as the driver and the Direct3D runtime. Games bring runtimes of their own, and
+		// each keeps its pipelines beside the others'
+		void LoadFromDisk(uint32_t vendorId, uint32_t deviceId, uint64_t madeBy) noexcept
 		{
 			try
 			{
@@ -94,6 +98,7 @@ namespace xefg_cuda
 				const std::filesystem::path path = cacheDir / fname;
 
 				std::lock_guard lock(mutex_);
+				madeBy_ = madeBy;
 				if (diskLoaded_ && cachePath_ == path)
 					return;
 				cachePath_ = path;
@@ -129,6 +134,7 @@ namespace xefg_cuda
 					std::memcpy(k.csDigest.data(), eh.csDigest, sizeof(eh.csDigest));
 					k.nodeMask = eh.nodeMask;
 					k.flags = static_cast<D3D12_PIPELINE_STATE_FLAGS>(eh.flags);
+					k.madeBy = eh.madeBy;
 					if (!Find(k))
 						entries_.push_back({ k, std::move(blob), 0ull });
 				}
@@ -138,7 +144,8 @@ namespace xefg_cuda
 			}
 		}
 
-		void SaveToDisk() noexcept
+		// What is new is kept for the next start. soon: by another thread, for a game that goes on; else before it returns
+		void SaveToDisk(bool soon = false) noexcept
 		{
 			try
 			{
@@ -155,6 +162,7 @@ namespace xefg_cuda
 					deviceId = deviceId_;
 					snapshot = entries_;
 				}
+				KeptEntries::UsedFirst(snapshot);
 
 				size_t totalBytes = sizeof(DiskHeader);
 				std::vector<const Entry*> toWrite;
@@ -170,30 +178,31 @@ namespace xefg_cuda
 					toWrite.push_back(&e);
 				}
 
-				std::filesystem::path tmpPath = path;
-				tmpPath += L".tmp";
+				std::vector<uint8_t> bytes;
+				bytes.reserve(totalBytes);
+				const auto put = [&](const void* from, size_t size) {
+					const auto* const b = static_cast<const uint8_t*>(from);
+					bytes.insert(bytes.end(), b, b + size);
+				};
+				const DiskHeader hdr{ kDiskMagic, kDiskVersion, vendorId, deviceId, static_cast<uint32_t>(toWrite.size()) };
+				put(&hdr, sizeof(hdr));
+				for (const Entry* e : toWrite)
 				{
-					std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
-					DiskHeader hdr{ kDiskMagic, kDiskVersion, vendorId, deviceId, static_cast<uint32_t>(toWrite.size()) };
-					if (!out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr)))
-						return;
-					for (const Entry* e : toWrite)
-					{
-						DiskEntryHeader eh{};
-						std::memcpy(eh.rootDigest, e->key.root.digest.data(), sizeof(eh.rootDigest));
-						eh.rootNodeMask = e->key.root.nodeMask;
-						std::memcpy(eh.csDigest, e->key.csDigest.data(), sizeof(eh.csDigest));
-						eh.nodeMask = e->key.nodeMask;
-						eh.flags = static_cast<uint32_t>(e->key.flags);
-						eh.blobSize = static_cast<uint32_t>(e->blob->size());
-						if (!out.write(reinterpret_cast<const char*>(&eh), sizeof(eh)) ||
-							!out.write(reinterpret_cast<const char*>(e->blob->data()), static_cast<std::streamsize>(e->blob->size())))
-							return;
-					}
+					DiskEntryHeader eh{};
+					std::memcpy(eh.rootDigest, e->key.root.digest.data(), sizeof(eh.rootDigest));
+					eh.rootNodeMask = e->key.root.nodeMask;
+					std::memcpy(eh.csDigest, e->key.csDigest.data(), sizeof(eh.csDigest));
+					eh.nodeMask = e->key.nodeMask;
+					eh.flags = static_cast<uint32_t>(e->key.flags);
+					eh.madeBy = e->key.madeBy;
+					eh.blobSize = static_cast<uint32_t>(e->blob->size());
+					put(&eh, sizeof(eh));
+					put(e->blob->data(), e->blob->size());
 				}
-				std::error_code ec;
-				if (!FileReplace::MoveRetrying(tmpPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-					std::filesystem::remove(tmpPath, ec);
+				if (soon)
+					WriteSoon::Later(path, std::move(bytes));
+				else
+					WriteSoon::Now(path, std::move(bytes));
 			}
 			catch (...)
 			{
@@ -214,10 +223,13 @@ namespace xefg_cuda
 			{
 				std::lock_guard lock(mutex_);
 				generation = generation_;
-				const Entry* entry = Find(key);
+				key.madeBy = madeBy_;
+				Entry* entry = Find(key);
+				if (entry)
+					entry->used = true;
 				if (entry && entry->generation < generation)
 					blob = entry->blob;
-				else if (!entry && entries_.size() < kMaxEntries)
+				else if (!entry)
 					remember = true;
 			}
 
@@ -231,14 +243,11 @@ namespace xefg_cuda
 					hits_.fetch_add(1, std::memory_order_relaxed);
 					return hr;
 				}
-				// Driver rejected stale blob (e.g. driver/flags change): fall back to cold compile.
-				{
-					std::lock_guard lock(mutex_);
-					Erase(key);
-					dirty_ = true;
-				}
-				misses_.fetch_add(1, std::memory_order_relaxed);
-				return create(desc, out);
+				// Driver rejected stale blob (e.g. driver/flags change): fall back to cold compile, and keep what comes of it.
+				std::lock_guard lock(mutex_);
+				Erase(key);
+				dirty_ = true;
+				remember = true;
 			}
 
 			misses_.fetch_add(1, std::memory_order_relaxed);
@@ -255,9 +264,9 @@ namespace xefg_cuda
 				auto copy = std::make_shared<std::vector<uint8_t>>(rawBlob->GetBufferSize());
 				std::memcpy(copy->data(), rawBlob->GetBufferPointer(), rawBlob->GetBufferSize());
 				std::lock_guard lock(mutex_);
-				if (entries_.size() < kMaxEntries && !Find(key))
+				if (!Find(key) && KeptEntries::MakeRoom(entries_, kMaxEntries))
 				{
-					entries_.push_back({ key, std::move(copy), generation });
+					entries_.push_back({ key, std::move(copy), generation, true });
 					dirty_ = true;
 				}
 			}
@@ -265,11 +274,11 @@ namespace xefg_cuda
 		}
 
 	private:
-		static constexpr size_t kMaxEntries = 256;
+		static constexpr size_t kMaxEntries = 512;
 		static constexpr size_t kMaxBlobBytes = 4u << 20;
 		static constexpr size_t kMaxDiskBytes = 32u << 20;
 		static constexpr uint32_t kDiskMagic = 0x4F535058u; // 'XPSO'
-		static constexpr uint32_t kDiskVersion = 1u;
+		static constexpr uint32_t kDiskVersion = 2u;
 
 		struct DiskHeader
 		{
@@ -288,6 +297,7 @@ namespace xefg_cuda
 			uint32_t nodeMask{};
 			uint32_t flags{};
 			uint32_t blobSize{};
+			uint64_t madeBy{};
 		};
 
 		using BlobPtr = std::shared_ptr<std::vector<uint8_t>>;
@@ -298,6 +308,7 @@ namespace xefg_cuda
 			sha256_util::Digest csDigest{};
 			UINT nodeMask{};
 			D3D12_PIPELINE_STATE_FLAGS flags{};
+			uint64_t madeBy{};
 			bool operator==(const Key&) const = default;
 		};
 
@@ -306,6 +317,7 @@ namespace xefg_cuda
 			Key key{};
 			BlobPtr blob;
 			uint64_t generation{};
+			bool used{}; // in this start
 		};
 
 		static bool Describe(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc,
@@ -331,9 +343,9 @@ namespace xefg_cuda
 			return true;
 		}
 
-		const Entry* Find(const Key& key) const noexcept
+		Entry* Find(const Key& key) noexcept
 		{
-			for (const auto& e : entries_)
+			for (auto& e : entries_)
 				if (e.key == key)
 					return &e;
 			return nullptr;
@@ -357,6 +369,7 @@ namespace xefg_cuda
 		std::filesystem::path cachePath_;
 		uint32_t vendorId_ = 0;
 		uint32_t deviceId_ = 0;
+		uint64_t madeBy_ = 0;
 		bool diskLoaded_ = false;
 		bool dirty_ = false;
 		std::atomic<uint64_t> hits_{ 0 };

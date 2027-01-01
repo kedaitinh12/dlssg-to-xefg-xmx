@@ -106,8 +106,13 @@ namespace xefg_provider_desc
 	void OnCreatePlacedResource(ID3D12Device* device, ID3D12Heap* heap, UINT64 heapOffset,
 		const D3D12_RESOURCE_DESC* desc, ID3D12Resource* created) noexcept;
 
-	// Places of this mod's own after XeFG's in its shader visible heap, which is made that much larger
-	inline constexpr uint32_t kOwnDescriptors = 64u;
+	// Places of this mod's own after XeFG's in its shader visible heap, which is made that much larger: first those for the shown pictures of a
+	// pair, then those for the game's output of one frame, then those of AcoCompose.h. The GPU still reads the last ones, so there are enough for a
+	// dozen pairs at 6x
+	inline constexpr uint32_t kShownDescriptors = 64u;
+	inline constexpr uint32_t kOutputDescriptors = 64u;
+	inline constexpr uint32_t kComposeDescriptors = 8u;
+	inline constexpr uint32_t kOwnDescriptors = kShownDescriptors + kOutputDescriptors + kComposeDescriptors;
 	void OnLargerDescriptorHeap(IUnknown* heap, uint32_t ownFrom) noexcept;
 	// One of them. False: this heap has none, as the game's or one from before the hooks
 	bool OwnDescriptor(ID3D12Device* device, ID3D12DescriptorHeap* heap, uint32_t index,

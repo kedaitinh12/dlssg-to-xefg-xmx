@@ -84,6 +84,8 @@ namespace xefg_optical_d3d12
 		bool composeWave32Usable = false; // the last composition had one; independent of M1 suspend flag (Spec §7.1)
 		uint64_t composeWave32Commits = 0;
 		std::string composeWave32Reason = "disabled";
+
+		uint64_t composedIntoOutput = 0; // compositions that wrote the game's picture (OfferOutput)
 	};
 
 	using LogFunction = void (*)(const char* stage, const std::string& fields) noexcept;
@@ -123,6 +125,7 @@ namespace xefg_optical_d3d12
 	bool IsCleanerUiMeasureSuspended() noexcept;
 	void SetForceDisableCleanerUiForMeasure(bool forceDisable) noexcept;
 	void SetComposeWave32MeasureSuspended(bool suspended) noexcept;
+	void SetIntoOutputMeasureSuspended(bool suspended) noexcept;
 	// Trigger lazy Tier 4 PSO compile where HudTier::Decision::wantsCleanerUi says that it's needed
 	void EnsureCleanerUiPsosStarted() noexcept;
 	// Whether it is so for the frames that come next (latched at BeginExecute on real-frame boundaries only). A composition that is on
@@ -171,6 +174,11 @@ namespace xefg_optical_d3d12
 
 	// True for XeFG's warp, composition, and splat PSOs, tagged above.
 	bool IsTaggedPso(ID3D12PipelineState* pso) noexcept;
+	bool IsCompositionPso(ID3D12PipelineState* pso) noexcept;
+
+	// Between the warp and the composition: whether the latter will most likely be the one by quads and nothing else, which can go with the U-Net's last step
+	// (Aco/AcoCompose.h). For model 16, without Cleaner UI, Sharper motion and the interface shown
+	bool ComposesPlainly() noexcept;
 
 	// Returns true while W1d is creating its own internal PSOs so mod hooks ignore them.
 	bool IsInternalPsoCreation() noexcept;
@@ -204,6 +212,12 @@ namespace xefg_optical_d3d12
 	// byAlpha: they aren't the game's, but made of the shown ones' alphas (src/HudByAlpha.h)
 	void SetCleanerUiPictures(ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* olderShown = nullptr,
 		ID3D12Resource* newerShown = nullptr, bool byAlpha = false) noexcept;
+
+	// The game's picture for the frame of this thread's next Execute, in UNORDERED_ACCESS, or none. XeFG doesn't know of it: a composition of this
+	// mod's writes it in place of XeFG's output, and TakeOutputWritten says so afterwards. Where it doesn't, XeFG's output has the frame. The caller
+	// makes sure that the two are alike and that nothing reads it (xefg_mfg_outputs::CheckGameOutput)
+	void OfferOutput(ID3D12Resource* output) noexcept;
+	bool TakeOutputWritten() noexcept;
 
 	void EndExecute(ID3D12GraphicsCommandList* list, bool succeeded, uint64_t completedFence, uint64_t signalFence) noexcept;
 	void OnSetDescriptorHeap(ID3D12GraphicsCommandList* list, ID3D12DescriptorHeap* cbvSrvUavHeap) noexcept;

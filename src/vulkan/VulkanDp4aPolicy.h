@@ -1417,8 +1417,8 @@ struct FastNetworksGateInput
 	bool envSet = false;
 	bool envValue = false;
 	bool isRdna2 = false;
-	bool isRdna3 = false;    // DX12: upstream's own kernels in waves of 64 against those in waves of 32
-	bool takesWave64 = false; // only asked with isRdna3
+	bool isRdna3 = false;    // DX12: upstream's own kernels in waves of 64 against those in waves of 32. On RDNA 2 they come after Delta-FG's
+	bool takesWave64 = false; // RDNA 3 has no others
 	uint32_t waveSize = 0u;
 	bool hasFastPayload = false;
 	bool pipelineFailed = false;

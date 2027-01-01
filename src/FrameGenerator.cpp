@@ -945,6 +945,7 @@ FrameGenerator::~FrameGenerator()
 	xefg_wave_matrix::Release(device.Get());
 	xefg_optical_d3d12::OnCleanShutdown(device && FAILED(device->GetDeviceRemovedReason()));
 	xefg_cuda::NoteDeltaWarpAllCleanShutdown(device && FAILED(device->GetDeviceRemovedReason()));
+	xefg_wmma::NoteAcoUNetCleanShutdown(device && FAILED(device->GetDeviceRemovedReason()));
 	std::lock_guard lock(gActiveFrameGenMutex);
 	if (gActiveFrameGen == this)
 		gActiveFrameGen = nullptr;
@@ -2651,6 +2652,7 @@ bool FrameGenerator::CreateContext()
 			createMs, initMs, createMs + initMs,
 			psoCacheAfter.hits - psoCacheBefore.hits,
 			psoCacheAfter.misses - psoCacheBefore.misses);
+		xefg_cuda::FlushBlobCache(true); // many a game never shuts DLSS-G down
 		{
 			const bool isRecreate = gFirstContextInitTimingLogged.exchange(true, std::memory_order_acq_rel);
 			init_timing::Fields tf{};
@@ -2791,7 +2793,7 @@ bool FrameGenerator::CreateContext()
 	return true;
 }
 
-void FrameGenerator::WatchMovedOff() noexcept
+void FrameGenerator::WatchMemory() noexcept
 {
 	if (!device)
 		return;
@@ -2800,7 +2802,23 @@ void FrameGenerator::WatchMovedOff() noexcept
 	const uint64_t answers = memoryWatch.Latest(r);
 	if (answers == movedOffAnswers)
 		return;
+	const bool first = movedOffAnswers == 0u;
 	movedOffAnswers = answers;
+	const xefg_card::Promise& p = r.promise;
+	if (first && p.allMB > 0.0)
+		Log::Info("Windows can promise {:.1f} GB to programs, RAM ({:.1f} GB) and page file together. {:.1f} GB of it are left", p.allMB / 1024.0, p.ramMB / 1024.0, p.leftMB / 1024.0);
+	switch (promised.Add(p))
+	{
+	case xefg_card::PromiseWatch::Says::Short:
+		Log::Warn("Windows has only {:.0f} MB left of the {:.1f} GB that it can promise to programs, RAM and page file together. When nothing is left, the game or its driver closes. "
+			"A page file that Windows sizes itself, on a drive with free space, or fewer open programs leave more", p.leftMB, p.allMB / 1024.0);
+		break;
+	case xefg_card::PromiseWatch::Says::Enough:
+		Log::Info("Windows has {:.1f} GB left for programs again", p.leftMB / 1024.0);
+		break;
+	default:
+		break;
+	}
 	const double mb = r.inRamMB;
 	movedOffAnew = xefg_card::Spills(mb);
 	switch (movedOff.Add(mb))
@@ -4271,6 +4289,9 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	std::ranges::fill(context->outputBases, xefgd_2d_t{ frame.outputInterpolatedSubrect.baseX, frame.outputInterpolatedSubrect.baseY });
 
 	GetViewMatrix(params, data.viewMatrix);
+	const bool viewKept = context->lastView.Fill(data.viewMatrix);
+	if (static bool said = false; viewKept && !std::exchange(said, true))
+		Log::Info("A frame came without the game's camera, which the ones before it had. Such frames keep the view of the one before, or XeFG would take them for another scene");
 	GetProjectionMatrix(params, depthInverted, allowDepthInference, (float)settings.width / (float)settings.height,
 		data.projectionMatrix);
 
@@ -4729,7 +4750,10 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (captured && previous.valid && context->resetLogTracker.Observe(context->pairValid, resetMask))
 		Log::Info("fg_reset \"reason\":\"{}\"", FgResetPolicy::FormatReasons(resetMask));
 	if (captured && warp_probe::IsEnabled())
-		warp_probe::ObserveFrame(data.viewMatrix, reset || !context->pairValid, nowTickMs);
+	{
+		static constexpr float none[16]{};
+		warp_probe::ObserveFrame(viewKept ? none : data.viewMatrix, reset || !context->pairValid, nowTickMs);
+	}
 	context->batchGeneratedThrough = 0;
 	context->directOutput = false;
 	frame.valid = captured;
@@ -4741,6 +4765,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	ID3D12Resource* outputReal, ID3D12Resource* backbuffer)
 {
 	interfaceMissing = false;
+	composedIntoOutput = false;
 	if (!context)
 		return InterpolateResult::NoContext;
 	if (context->deviceLostLatched)
@@ -5070,8 +5095,9 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			needsPostHudComposite, needsSplitCompare, envDirectQueueMode < 0, envDirectQueueMode > 0);
 	context->lastUsedIntelBridge = useIntelDirectBridge;
 
-	// C1b (FakeMichau / Delta-FG): default-ON MFG direct-write to game output at frameIndex == 1
-	// (XEFG_MFG_DIRECT_OUTPUT=0 disables). Decided once at frameIndex == 1 and held across the pair.
+	// C1b (FakeMichau / Delta-FG): MFG direct-write to game output at frameIndex == 1. Decided once at frameIndex == 1 and held across the pair.
+	// Off on Direct3D 12 (MfgDirectOutput, XEFG_MFG_DIRECT_OUTPUT=1 enables), as in Valarck's builds since 131: XeFG says nothing of whether it has
+	// written the picture, and where it hasn't, an old one stays there. Over vkd3d-proton it stays on (XEFG_MFG_DIRECT_OUTPUT=0 disables).
 	static const VulkanPolicy::MfgDirectEnvMode envMfgDirectMode = []() noexcept {
 		char buf[16]{};
 		const DWORD len = GetEnvironmentVariableA("XEFG_MFG_DIRECT_OUTPUT", buf, static_cast<DWORD>(std::size(buf)));
@@ -5079,6 +5105,16 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			return VulkanPolicy::MfgDirectEnvMode::Unset;
 		return VulkanPolicy::ParseMfgDirectOutputEnv(std::string_view(buf, len));
 	}();
+	const auto usedOtherwise = [&](const ID3D12Resource* picture) {
+		if (picture == backbuffer)
+			return true;
+		for (const Frame& frame : context->frames)
+			if (picture == frame.hudless.Get() || picture == frame.matchedHudless)
+				return true;
+		return std::any_of(std::begin(context->outputs), std::end(context->outputs), [&](const auto& own) { return picture == own.Get(); });
+	};
+	const bool partOnly = context->hasOutputInterpolatedSubrect && VulkanPolicy::IsStrictSubrect(context->outputInterpolatedSubrect,
+		static_cast<uint32_t>(rawOutputDesc.Width), rawOutputDesc.Height);
 	if (frameCount > 1)
 	{
 		if (frameIndex == 1)
@@ -5088,7 +5124,9 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			mfgIn.frameCount = frameCount;
 			mfgIn.frameIndex = frameIndex;
 			mfgIn.envMode = envMfgDirectMode;
-			mfgIn.defaultEnabled = true; // C1b (FakeMichau / Delta-FG): default ON; XEFG_MFG_DIRECT_OUTPUT=0 disables
+			mfgIn.defaultEnabled = true; // over vkd3d-proton
+			if (!vkd3dInterop)
+				mfgIn.defaultEnabled = Plugin::options.mfgDirectOutput.load(std::memory_order_relaxed);
 			mfgIn.allowDirectModel = VulkanPolicy::AllowDirectOutputForModel(settings.model, XeFGXmxModel, envForceIntelNativeDirect);
 			mfgIn.useVulkanWmma = useVulkanWmma;
 			mfgIn.customInterpTime = customInterpTime;
@@ -5105,27 +5143,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 				mfgIn.sizeMatchesSlot1 = (rawOutputDesc.Width == slot1Desc.Width && rawOutputDesc.Height == slot1Desc.Height);
 			}
 			mfgIn.aliasesOutputReal = (output != nullptr && outputReal != nullptr && output == outputReal);
-			if (output != nullptr)
-			{
-				bool aliasOther = (output == backbuffer);
-				for (uint32_t i = 0; !aliasOther && i < Context::kFrameSlots; ++i)
-				{
-					if (output == context->frames[i].hudless.Get() || output == context->frames[i].matchedHudless)
-						aliasOther = true;
-				}
-				for (uint32_t i = 0; !aliasOther && i < MaxFrames; ++i)
-				{
-					if (output == context->outputs[i].Get())
-						aliasOther = true;
-				}
-				mfgIn.aliasesOtherResource = aliasOther;
-			}
-			mfgIn.strictSubrect = context->hasOutputInterpolatedSubrect &&
-				VulkanPolicy::IsStrictSubrect(context->outputInterpolatedSubrect,
-					static_cast<uint32_t>(rawOutputDesc.Width), rawOutputDesc.Height);
+			mfgIn.aliasesOtherResource = output != nullptr && usedOtherwise(output);
+			mfgIn.strictSubrect = partOnly;
 
 			const auto mfgDec = VulkanPolicy::ShouldUseMfgDirectFirst(mfgIn);
-			context->mfgDirectReason = mfgDec.reason;
+			context->mfgDirectReason = envMfgDirectMode == VulkanPolicy::MfgDirectEnvMode::Unset && !mfgIn.defaultEnabled ? "off_in_menu" : mfgDec.reason;
 			if (mfgDec.use)
 			{
 				context->mfgDirectOut0 = output;
@@ -5155,6 +5177,25 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		context->ClearMfgDirectPair();
 		context->mfgDirectReason = "not_mfg_first";
 	}
+
+	// The mod's own composition may write the game's picture itself (OpticalD3d12), whatever XeFG was given
+	xefg_mfg_outputs::GameOutput into;
+	into.frameCount = frameCount;
+	into.vulkan = vkd3dInterop;
+	into.on = Plugin::options.composeIntoOutput.load(std::memory_order_relaxed);
+	into.xefgWritesIt = context->directOutput;
+	into.has = output != nullptr;
+	into.uav = rawOutputDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && (rawOutputDesc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0 &&
+		rawOutputDesc.SampleDesc.Count == 1 && rawOutputDesc.Layout == D3D12_TEXTURE_LAYOUT_UNKNOWN;
+	into.sameFormat = rawOutputDesc.Format == settings.format && HudTierPass::IsUavCompatibleFormat(rawOutputDesc.Format);
+	into.sameSize = rawOutputDesc.Width == settings.width && rawOutputDesc.Height == settings.height;
+	into.isTheRealOne = output != nullptr && output == outputReal;
+	into.isAnInput = output != nullptr && usedOtherwise(output);
+	into.partOnly = partOnly;
+	const char* const intoReason = xefg_mfg_outputs::CheckGameOutput(into);
+	const bool offerOutput = std::strcmp(intoReason, "ok") == 0;
+	if (frameIndex == frameCount) // with the old way the first one has another
+		xefg_mfg_outputs::gReason.store(intoReason, std::memory_order_relaxed);
 
 	// XeFG's XMX network: what of the mod's passes this frame gets
 	XmxPasses::Frame passesFrame;
@@ -5500,8 +5541,9 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		waveMatrixProbe.shapePref,
 		waveMatrixProbe.linAlgRtx50,
 		model16UNet,
-		model16UNet && xefg_wmma::HasAmdMatrixCores()
+		model16UNet && xefg_wmma::MatrixNetworksRun()
 	});
+	xefg_dp4a_port::SetTimed(netPortPref == xefg_network_port::NetworkPortBackendPref::Auto);
 	if ((settings.model == MfgKernels::Dp4aModel || model16UNet) && !loggedNetworkPort)
 	{
 		loggedNetworkPort = true;
@@ -5563,6 +5605,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		const uint64_t composedBefore = cleanerUiFeeds ? xefg_optical_d3d12::GetStatus().committed : 0ull;
 		const uint64_t cleanerCommitsBefore = guardCtx.runCleanerUi ? xefg_optical_d3d12::GetStatus().cleanerUiFrames : 0ull;
 		guardCtx.dot4SkipReason = dot4SkipReason;
+		guardCtx.gameOutput = offerOutput ? output : nullptr;
 		ExecuteGuard::CallScope guardScope(guardCtx, context->handle, execCmdList, params);
 		const auto res = [&]
 			{
@@ -5575,6 +5618,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		if (res == XEFGD_RESULT_SUCCESS)
 			xefg_cuda::NoteDeltaWarpD3d12Execute();
 		guardScope.Finish(res);
+		composedIntoOutput = guardCtx.wroteGameOutput && res == XEFGD_RESULT_SUCCESS;
 		// XeFG's own composition has no interface then: it gets the newer frame's
 		interfaceMissing = cleanerUiFeeds && xefg_optical_d3d12::GetStatus().committed <= composedBefore;
 		if (guardCtx.runCleanerUi && !xefg_measure::IsMeasuringOnRoute(xefg_measure::Route::DlssgD3D12))
@@ -5588,7 +5632,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			const bool actualShareFlows = useShareFlowsForDp4a && !xefg_wmma::ShareFlowsOff();
 			const bool actualPaddedSplat = dp4aFeat.allowPaddedSplat && xefg_wmma::PaddedSplatReadyFor(settings.model);
 			const bool dp4aPerfActive = (execRuntimePath == Plugin::Path::Dp4aPerformance);
-			const uint32_t actualDotParts = dp4aDotPortActive ? xefg_dp4a_port::PortedParts() : 0u;
+			const uint32_t actualDotParts = dp4aDotPortActive ? xefg_dp4a_port::RunningParts() : 0u;
 			const bool anyFeatureActive = actualShareFlows || actualFlowUp || actualPaddedSplat || dp4aDotPortActive;
 			if (dp4aPerfActive || dp4aPerfDegraded)
 				xefg_dp4a_perf::NoteExecuteOutcome(dp4aPerfActive, anyFeatureActive, res != XEFGD_RESULT_SUCCESS, guardCtx.guardException);
@@ -5658,6 +5702,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			Log::Info("XeFG Execute recovered (previous error {} repeated {}x)", rec.prevCode, rec.prevSuppressed);
 		if (const auto rec = execWarnDedup.OnSuccess(); rec.hasPrevSummary)
 			Log::Debug("XeFG Execute warnings cleared (previous warning {} repeated {}x)", rec.prevCode, rec.prevSuppressed);
+		if (composedIntoOutput)
+			context->directOutput = true;
 		return InterpolateResult::Interpolated;
 	}
 
@@ -6313,6 +6359,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		return len > 0 && len < std::size(buf) && VulkanPolicy::IsOnWord(std::wstring_view(buf, len));
 	}();
 	mfgCopiesTracker.SetVerifyEnabled(sMfgCopiesVerifyEnv);
+	const auto logOutput = [&](xefg_mfg_outputs::How how) {
+		if (std::string line; outputsLog.Frame(reinterpret_cast<uintptr_t>(output), reinterpret_cast<uintptr_t>(outputReal), earlyIndex, earlyCount, how, line))
+			Log::Info("{}", line);
+	};
 
 	const uint64_t evalNowMs = GetTickCount64();
 	const bool earlyInterpEnabled = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u &&
@@ -6428,6 +6478,23 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		{
 			if (queueProbeActive)
 				QueueHooks::SetEvalInputsCaptured(cmdList, false);
+			// There's no pair to generate them of, and the game may have taken its picture back. The copy of it is here: without that the output would
+			// keep what was there before, an old picture between the new ones, only from 3x on
+			const Frame* const shown = context && context->gameReadsDoneGen == pairGameReadsDoneGen ? &context->frames[context->current] : nullptr;
+			const auto show = [&](ID3D12Resource* to) {
+				if (!to || !shown || !shown->valid || !shown->backbuffer || to == shown->backbuffer.Get())
+					return false;
+				const auto from = shown->backbuffer->GetDesc(), into = to->GetDesc();
+				if (from.Width != into.Width || from.Height != into.Height || from.SampleDesc.Count != into.SampleDesc.Count ||
+					TypedFormat(from.Format) != TypedFormat(into.Format))
+					return false;
+				Copy(cmdList, to, OutputState, shown->backbuffer.Get(), XeFGInputState);
+				return true;
+			};
+			if (outputReal != output)
+				show(outputReal);
+			if (output)
+				logOutput(show(output) ? xefg_mfg_outputs::How::Real : xefg_mfg_outputs::How::Left);
 			if (!pairGameReadsDoneDroppedLogged)
 			{
 				pairGameReadsDoneDroppedLogged = true;
@@ -6625,7 +6692,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	{
 		HangWatchdog::Beat("DX12::CaptureRealFrame", true);
 		vramGuarded = PollVramGuard(requestedCount);
-		WatchMovedOff();
+		WatchMemory();
 		if (abProfiler.IsActive())
 			abProfiler.BeginStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::Capture);
 		bool batchedOutputRealDone = false;
@@ -7292,6 +7359,14 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		}
 	}
 
+	if (output)
+	{
+		using xefg_mfg_outputs::How;
+		logOutput(result != InterpolateResult::Interpolated ? How::Real :
+			currentExecRoute == ActiveExecRoute::VulkanWmma || context->lastUsedIntelBridge ? How::Later :
+			!context->directOutput ? How::Copied : composedIntoOutput ? How::Own : How::Xefg);
+	}
+
 	if (profileThisFrame)
 	{
 		hudPassProfiler.Mark(cmdList, 5);
@@ -7328,6 +7403,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		copySample.didDirectFirst = (context != nullptr && frameIndex == 1 && effectiveCount > 1 &&
 			context->mfgDirectPair && context->directOutput && result == InterpolateResult::Interpolated);
 		copySample.directFirstReason = (context != nullptr && context->mfgDirectReason) ? context->mfgDirectReason : "none";
+		copySample.didCompose = result == InterpolateResult::Interpolated && composedIntoOutput && context->directOutput;
 		copySample.gameReadsDoneReason = (lastGameReadsDoneReason && lastGameReadsDoneReason[0] != '\0')
 			? lastGameReadsDoneReason : "none";
 		xefg_mfg_copies::WindowSummary copySummary{};

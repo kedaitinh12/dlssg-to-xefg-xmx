@@ -8,6 +8,7 @@
 #include "../XeFG.h"
 #include "../standalone/Dx12.h"
 #include "../standalone/Mouse.h"
+#include "LateTurn.h"
 #include "QueueWait.h"
 
 #include <Windows.h>
@@ -20,6 +21,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <initializer_list>
 #include <mutex>
@@ -50,6 +52,7 @@ constexpr auto kFrom = D3D12_RESOURCE_STATE_COPY_SOURCE;
 constexpr auto kTo = D3D12_RESOURCE_STATE_COPY_DEST;
 constexpr uint32_t kGridX = 32u, kGridY = 18u, kPlaces = kGridX * kGridY;
 constexpr uint32_t kLists = 8u;
+static_assert(kLists <= LateTurn::kSlots && sizeof(OrbitConstants) <= LateTurn::kMost && sizeof(RecallConstants) <= LateTurn::kMost);
 constexpr uint32_t kCopyViews = 5u, kNearViews = 3u, kTakeViews = 9u + kCopyViews + kNearViews, kHoldViews = 5u, kDrawViews = 6u, kKeepViews = 3u;
 constexpr uint32_t kListViews = 2u * kHoldViews + kDrawViews + kKeepViews;
 constexpr uint32_t kViews = Pairs::kKept * kTakeViews + kLists * kListViews;
@@ -76,6 +79,17 @@ const char* Resting(HWND window) noexcept
 		return "Paused while there is a cursor";
 	const HWND front = GetForegroundWindow();
 	return front != nullptr && GetAncestor(front, GA_ROOT) == GetAncestor(window, GA_ROOT) ? nullptr : "Paused, another window has the mouse";
+}
+
+// XEFG_TEST_WARP_TURN: every frame is turned by so many thousandths of a radian, for the tests, which have no hand on a mouse. 0: as ever
+double TestTurn() noexcept
+{
+	static const double turn = [] {
+		char text[32]{};
+		const DWORD n = GetEnvironmentVariableA("XEFG_TEST_WARP_TURN", text, static_cast<DWORD>(sizeof(text)));
+		return n > 0u && n < sizeof(text) ? std::atof(text) / 1000.0 : 0.0;
+	}();
+	return turn;
 }
 
 // A texture that is sRGB can't be seen in another way
@@ -143,7 +157,7 @@ double VerticalFov(const float projection[16]) noexcept
 class HostWarp
 {
 public:
-	HostWarp() noexcept : look(TicksPerSecond()) {}
+	HostWarp() noexcept : look(TicksPerSecond()), late([this] { Again(); }) {}
 
 	void Attach(const void* handle, IDXGISwapChain* made, ID3D12CommandQueue* itsQueue, bool depthReversed) noexcept;
 	void Detach(const void* handle) noexcept;
@@ -182,8 +196,11 @@ private:
 	void Hold(ID3D12GraphicsCommandList* list, uint32_t views, Pair& p, bool learn) noexcept;
 	bool Remembers() noexcept;
 	bool Orbits() noexcept;
+	bool Latches() noexcept;
+	Turn Lacks(const Pair& p, double share, double part, int64_t now) const noexcept;
+	void Again() noexcept;
 	void Keep(ID3D12GraphicsCommandList* list, uint32_t views, const Pair& p) noexcept;
-	void Draw(ID3D12GraphicsCommandList* list, uint32_t views, ID3D12Resource* buffer, const Pair& p, const Pair* older, double share) noexcept;
+	void Draw(ID3D12GraphicsCommandList* list, uint32_t views, ID3D12Resource* buffer, const Pair& p, const Pair* older, double share, double part, bool latches, int64_t now) noexcept;
 	D3D12_CPU_DESCRIPTOR_HANDLE Cpu(uint32_t view) const noexcept;
 	D3D12_GPU_DESCRIPTOR_HANDLE Gpu(uint32_t view) const noexcept;
 	void Picture(ID3D12Resource* texture, uint32_t view) const noexcept;
@@ -212,6 +229,9 @@ private:
 	ComPtr<ID3D12RootSignature> nearRoot, aroundRoot, orbitRoot; // and these
 	ComPtr<ID3D12PipelineState> nearPso, aroundPso, orbitPso;
 	bool cantOrbit = false;
+	ComPtr<ID3D12RootSignature> lateDrawRoot, lateRecallRoot, lateOrbitRoot; // and these
+	ComPtr<ID3D12PipelineState> lateDrawPso, lateRecallPso, lateOrbitPso;
+	bool cantLatch = false, lateTold = false;
 	std::array<Slot, kLists> slots;
 	std::array<Kept, Pairs::kKept> kept;
 	uint32_t viewSize = 0u, next = 0u, width = 0u, height = 0u, mapWidth = 0u, mapHeight = 0u, turns = 0u;
@@ -240,6 +260,19 @@ private:
 	uint32_t doubt = 0u;                  // pictures for which what the game says of its interface isn't believed
 	int64_t drawnAt = 0;
 	bool told = false;
+
+	struct Following // the frame that was sent last, while its turn is still worked out anew
+	{
+		bool is = false, around = false;
+		Pair pair;
+		double share = 0.0, part = 0.0;
+		Way about;
+		RecallConstants constants{}; // or only the first of them
+		uint32_t bytes = 0u;
+	} follow;
+
+public:
+	LateTurn late; // its numbers are for any thread. The last one here: its thread uses the rest
 };
 
 HostWarp& The() noexcept
@@ -356,9 +389,12 @@ void HostWarp::Release() noexcept
 	}
 	for (Kept& k : kept)
 		drop(k.motion, k.grid, k.places, k.picture, k.deep);
+	follow.is = false;
+	late.Leave(passed);
+	drop(lateDrawPso, lateRecallPso, lateOrbitPso, lateDrawRoot, lateRecallRoot, lateOrbitRoot);
 	drop(held[0], held[1], wide, shown, heap, takePso, holdPso, drawPso, takeRoot, holdRoot, drawRoot, before, keepPso, recallPso, keepRoot, recallRoot, nearPso, aroundPso, orbitPso, nearRoot, aroundRoot, orbitRoot);
 	seen = {};
-	cantRemember = cantOrbit = false;
+	cantRemember = cantOrbit = cantLatch = false;
 	fence.Reset();
 	device.Reset();
 	signalled = 0u;
@@ -439,7 +475,7 @@ bool HostWarp::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT f) n
 		return false;
 	}
 	wait.Make(d, queue.Get());
-	waitTold = false;
+	waitTold = lateTold = false;
 	ready = true;
 	Log::Info("frame_warp \"state\":\"ready\",\"size\":\"{}x{}\",\"format\":{}", w, h, static_cast<uint32_t>(f));
 	return true;
@@ -860,7 +896,73 @@ void HostWarp::Keep(ID3D12GraphicsCommandList* list, uint32_t at, const Pair& p)
 	seen.Took();
 }
 
-void HostWarp::Draw(ID3D12GraphicsCommandList* list, uint32_t at, ID3D12Resource* buffer, const Pair& p, const Pair* older, double share) noexcept
+// Whether the graphics card is to take the turn right before it uses it, and can (LateTurn.h)
+bool HostWarp::Latches() noexcept
+{
+	if (!Plugin::options.hostWarpLate.load(std::memory_order_relaxed) || cantLatch)
+		return false;
+	HRESULT hr = S_OK;
+	const auto pipeline = [&](const void* code, size_t bytes, uint32_t views, ComPtr<ID3D12RootSignature>& root, ComPtr<ID3D12PipelineState>& out) {
+		if (out || FAILED(hr))
+			return;
+		D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
+		hr = xemfg_standalone::MakeRootSignature(device.Get(), 0u, views, 1u, root);
+		p.pRootSignature = root.Get();
+		p.CS = { code, bytes };
+		if (SUCCEEDED(hr)) hr = device->CreateComputePipelineState(&p, IID_PPV_ARGS(&out));
+	};
+	const bool had = late.Made();
+	if (!had)
+		hr = late.Make(device.Get());
+	pipeline(g_XemfgHostWarpDraw, sizeof(g_XemfgHostWarpDraw), 4u, lateDrawRoot, lateDrawPso);
+	if (recallPso)
+		pipeline(g_XemfgHostWarpRecall, sizeof(g_XemfgHostWarpRecall), 5u, lateRecallRoot, lateRecallPso);
+	if (orbitPso)
+		pipeline(g_XemfgHostWarpOrbit, sizeof(g_XemfgHostWarpOrbit), 5u, lateOrbitRoot, lateOrbitPso);
+	if (FAILED(hr))
+	{
+		cantLatch = true;
+		Log::Warn("frame_warp \"late\":\"failed\",\"hr\":\"0x{:08X}\"", static_cast<uint32_t>(hr));
+		return false;
+	}
+	if (!had)
+		Log::Info("frame_warp \"late\":\"ready\"");
+	return true;
+}
+
+// What a frame lacks by now, as far as it is turned
+Turn HostWarp::Lacks(const Pair& p, double share, double part, int64_t now) const noexcept
+{
+	WarpLimits limits;
+	limits.strength = part;
+	const Turn missing = TestTurn() != 0.0 ? Turn{ TestTurn(), 0.0, true } : observed == p.id ? look.Missing(share, now) : look.Ahead(p.before, p.at, share, now);
+	limits.most = MostOf(missing, Plugin::options.hostWarpMost.load(std::memory_order_relaxed), width, height, focal);
+	return lens.OfView(Limited(missing, limits), p.turn, share);
+}
+
+// From LateTurn's thread. A lock that another one has isn't waited for: the next time is soon
+void HostWarp::Again() noexcept
+{
+	const std::unique_lock lock(mutex, std::try_to_lock);
+	if (!lock.owns_lock() || !follow.is)
+		return;
+	if (listens.load(std::memory_order_acquire))
+		mouse.Read(look.mouse, look.stick);
+	const int64_t now = Now();
+	const Turn turn = Lacks(follow.pair, follow.share, follow.part, now);
+	if (!turn.known)
+		return;
+	Turning(turn, follow.constants.picture.turn);
+	if (follow.around)
+	{
+		const OrbitConstants o = OrbitOf(follow.constants.picture, turn, follow.pair.turn, follow.share, follow.about);
+		late.Put(&o, sizeof(o), turn, now);
+	}
+	else
+		late.Put(&follow.constants, follow.bytes, turn, now);
+}
+
+void HostWarp::Draw(ID3D12GraphicsCommandList* list, uint32_t at, ID3D12Resource* buffer, const Pair& p, const Pair* older, double share, double part, bool latches, int64_t now) noexcept
 {
 	const auto has = [&](const Pair& pair) { return kept[pairs.Slot(pair)].bare ? 2 : 1; };
 	PictureConstants c = ConstantsOf(width, height, focal, last, p.turn, share, has(p), older ? has(*older) : 0);
@@ -897,12 +999,22 @@ void HostWarp::Draw(ID3D12GraphicsCommandList* list, uint32_t at, ID3D12Resource
 	device->CreateUnorderedAccessView(shown.Get(), nullptr, nullptr, Cpu(at + (recalls || around ? 5u : 4u)));
 	D3D12_RESOURCE_BARRIER b[2] = { Transition(buffer, kCommon, kRead), {} };
 	list->ResourceBarrier(1u, b);
-	list->SetComputeRootSignature(around ? orbitRoot.Get() : recalls ? recallRoot.Get() : drawRoot.Get());
-	list->SetPipelineState(around ? orbitPso.Get() : recalls ? recallPso.Get() : drawPso.Get());
-	if (around)
-		list->SetComputeRoot32BitConstants(0u, sizeof(o) / 4u, &o, 0u);
+	const uint32_t bytes = static_cast<uint32_t>(around ? sizeof(o) : recalls ? sizeof(r) : sizeof(c));
+	const void* const constants = around ? static_cast<const void*>(&o) : &r;
+	const D3D12_GPU_VIRTUAL_ADDRESS taken = latches ? late.Take(list, next, constants, bytes, last, now) : 0u;
+	if (latches)
+	{
+		follow = { true, around, p, share, part, about, r, bytes };
+		list->SetComputeRootSignature(around ? lateOrbitRoot.Get() : recalls ? lateRecallRoot.Get() : lateDrawRoot.Get());
+		list->SetPipelineState(around ? lateOrbitPso.Get() : recalls ? lateRecallPso.Get() : lateDrawPso.Get());
+		list->SetComputeRootConstantBufferView(0u, taken);
+	}
 	else
-		list->SetComputeRoot32BitConstants(0u, (recalls ? sizeof(r) : sizeof(c)) / 4u, &r, 0u);
+	{
+		list->SetComputeRootSignature(around ? orbitRoot.Get() : recalls ? recallRoot.Get() : drawRoot.Get());
+		list->SetPipelineState(around ? orbitPso.Get() : recalls ? recallPso.Get() : drawPso.Get());
+		list->SetComputeRoot32BitConstants(0u, bytes / 4u, constants, 0u);
+	}
 	list->SetComputeRootDescriptorTable(1u, Gpu(at));
 	list->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
 	b[0] = Transition(buffer, kRead, kTo);
@@ -924,6 +1036,8 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 	const D3D12_RESOURCE_DESC desc = buffer->GetDesc();
 
 	const std::lock_guard lock(mutex);
+	follow.is = false; // what comes now changes what it goes by
+	late.Rest();
 	if (failed || !ready || desc.Width != width || desc.Height != height || TypedFormat(desc.Format) != format)
 		return;
 	const int64_t now = Now();
@@ -939,19 +1053,25 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 		waitTold = true;
 		Log::Info("frame_warp \"queue_wait_ms\":{:.2f},\"one_in_ten_ms\":{:.2f}", wait.Usual(), wait.Most());
 	}
+	late.Read(done);
+	if (!lateTold && late.Usual() >= 0.0)
+	{
+		lateTold = true;
+		Log::Info("frame_warp \"late_newer_ms\":{:.2f},\"one_in_ten_ms\":{:.2f}", late.Usual(), late.Most());
+	}
 	const bool hears = listens.load(std::memory_order_acquire);
 	if (hears)
 		mouse.Read(look.mouse, look.stick);
 	Pair* learn = nullptr;
-	const bool remembers = Remembers();
-	const auto follow = [&](const Pair& p) {
+	const bool remembers = Remembers(), latches = Wanted() && Latches();
+	const auto goOn = [&](const Pair& p) {
 		if (remembers)
 			seen.Next(p.id, p.before != 0 && p.before < p.at, p.turn, p.at, TicksPerSecond());
 	};
 	while (Pair* const p = pairs.Readable(done))
 	{
 		Read(*p);
-		follow(*p);
+		goOn(*p);
 		if (p->turn.known && !p->held)
 			learn = p;
 	}
@@ -965,26 +1085,21 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 	if (frame.pair && !frame.pair->read && frame.pair->turn.known && camera.Trusted())
 	{
 		Observe(*frame.pair, frame.pair->turn); // the game's camera is known at once
-		follow(*frame.pair);
+		goOn(*frame.pair);
 		if (!learn && !frame.pair->held)
 			learn = frame.pair;
 	}
 
 	const double ms = drawnAt != 0 ? static_cast<double>(now - drawnAt) * 1000.0 / static_cast<double>(TicksPerSecond()) : 0.0;
 	drawnAt = now;
-	const char* const resting = Resting(window);
-	const bool known = look.Ready(), heard = hears && mouse.Listening();
+	const char* const resting = TestTurn() != 0.0 ? nullptr : Resting(window);
+	const bool known = look.Ready() || TestTurn() != 0.0, heard = hears && mouse.Listening();
 	const double part = fade.Next(Wanted() && !resting && known && frame.pair, ms);
 	last = {};
 	if (part > 0.0 && frame.pair)
 	{
-		const Pair& p = *frame.pair;
 		focal = lens.Away(height);
-		WarpLimits limits;
-		limits.strength = part;
-		const Turn missing = observed == p.id ? look.Missing(frame.share, now) : look.Ahead(p.before, p.at, frame.share, now);
-		limits.most = MostOf(missing, Plugin::options.hostWarpMost.load(std::memory_order_relaxed), width, height, focal);
-		last = lens.OfView(Limited(missing, limits), p.turn, frame.share);
+		last = Lacks(*frame.pair, frame.share, part, now);
 	}
 	state.store(heard ? (!known ? "Move the mouse or the right stick in the game: it is being found out how the view follows it" : resting ? resting : look.ByStick() ? "The frames are turned with the right stick" : "The frames are turned with the mouse") :
 		deaf.load(std::memory_order_acquire) || (hears && mouse.Error() != 0u) ? "The mouse can't be followed: XeMFG-Host.exe has to be beside this dll or in the folder \"standalone\"" : "Starting", std::memory_order_release);
@@ -1020,7 +1135,7 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 		if (draws)
 		{
 			wait.Begin(s.list.Get(), next);
-			Draw(s.list.Get(), views + 2u * kHoldViews, buffer.Get(), *frame.pair, older, frame.share);
+			Draw(s.list.Get(), views + 2u * kHoldViews, buffer.Get(), *frame.pair, older, frame.share, part, latches, now);
 			++turned;
 		}
 		if (FAILED(s.list->Close()))
@@ -1043,7 +1158,11 @@ void HostWarp::BeforePresent(From from, uint64_t place) noexcept
 		next = (next + 1u) % kLists;
 	}
 	if (SUCCEEDED(queue->Signal(fence.Get(), signalled + 1u)))
+	{
 		pairs.Signalled(++signalled);
+		if (follow.is)
+			late.Follow(fence.Get(), signalled);
+	}
 	if (!Wanted() && part <= 0.0)
 	{
 		active.store(false, std::memory_order_release);
@@ -1075,5 +1194,6 @@ double Begins() noexcept { return The().begins.load(std::memory_order_relaxed); 
 double WeaponEnds() noexcept { return The().weaponEnds.load(std::memory_order_relaxed); }
 double OrbitAhead() noexcept { return The().orbitAhead.load(std::memory_order_relaxed); }
 double QueueWaitMs(bool oneInTen) noexcept { return oneInTen ? The().wait.Most() : The().wait.Usual(); }
+double LateMs(bool oneInTen) noexcept { return oneInTen ? The().late.Most() : The().late.Usual(); }
 
 } // namespace xemfg_warp::host

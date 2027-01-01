@@ -42,7 +42,7 @@ public:
     // Pre-compiles a cooperative-matrix VkPipeline ahead of first Dispatch (called during background XeFG::Init).
     void PrecompileLayer(Device& device, uint8_t layerIdx, PipelineState& basePso) noexcept;
     // Persists the VkPipelineCache to disk if new pipelines were compiled.
-    void SavePipelineCache() noexcept;
+    void SavePipelineCache(bool soon = false) noexcept; // soon: by another thread, WriteSoon.h
 
     bool TryLaunch(Device& device, VkCommandBuffer buffer, uint8_t layer, PipelineState& basePso,
                    const std::array<const Descriptor*, 64>& tables,

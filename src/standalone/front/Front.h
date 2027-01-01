@@ -70,6 +70,7 @@ class Front
 {
 public:
 	static Front& Get() noexcept;
+	int64_t LastCall() const noexcept { return cameBack.load(std::memory_order_relaxed); } // when the game last showed a picture, 0: never
 
 	bool Start(HMODULE self, bool fromOutside = false) noexcept; // reads the ini, false: stay out of this game
 	bool Active() const noexcept { return active; }

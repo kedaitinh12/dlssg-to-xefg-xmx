@@ -352,7 +352,7 @@ struct NetworkPortInputs
 	LinAlgShapePref shapePref = LinAlgShapePref::Auto;
 	bool linAlgRtx50 = false;
 	bool model16UNet = false;     // the setting for kPortedXmxModel
-	bool amdMatrixCores = false;  // RDNA 3 and 4 have a chain of their own for that (Wmma/MfgUNetChainRuntime.h)
+	bool amdMatrixCores = false;  // RDNA 3 and 4 have a chain of their own for that (Wmma/MfgUNetChainRuntime.h), and here it runs: not on RDNA 3's integrated graphics
 };
 
 struct NetworkPortDecision
@@ -481,7 +481,7 @@ constexpr DotGroups UNetDotGroups(const ConfigT& v, uint32_t outW, uint32_t outH
 //   3. pref == Off    -> None ("backend_off")
 //   4. pref == Dot    -> DotProduct whenever dotLevel >= Usable (Preferred or Usable), else None ("dot_unavailable")
 //   5. pref == LinAlg -> LinAlg when sm610 + self-test passes, else None ("linalg_no_sm610" | "linalg_selftest_failed")
-//   6. pref == Auto   -> LinAlg (K32 > K16, never K32Emu) -> DotProduct (Preferred only) -> None
+//   6. pref == Auto   -> LinAlg (K32 > K16, never K32Emu) -> DotProduct (Preferred only, model 16 Usable, too) -> None
 inline NetworkPortDecision ResolveNetworkPortBackend(const NetworkPortInputs& in) noexcept
 {
 	NetworkPortDecision out{};
@@ -586,6 +586,13 @@ inline NetworkPortDecision ResolveNetworkPortBackend(const NetworkPortInputs& in
 		{
 			out.backend = NetworkPortBackend::DotProduct;
 			out.reason = "dot_preferred";
+			return out;
+		}
+		// Its setting asks for the port, which stays only where it's quicker on this very card (Dp4aNetworkPort.cpp times it)
+		if (model16 && in.dotLevel == xefg_dp4a_perf::DotSupportLevel::Usable)
+		{
+			out.backend = NetworkPortBackend::DotProduct;
+			out.reason = "dot_usable_timed";
 			return out;
 		}
 		out.reason = (in.dotLevel == xefg_dp4a_perf::DotSupportLevel::Usable)

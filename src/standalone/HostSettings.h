@@ -87,6 +87,7 @@ struct HostSettings
 	int warpStrength = 100;     // of the way there, 10 to 100
 	int warpMost = xemfg_warp::kFirstTurn; // degrees that a frame is turned by at most
 	int warpNear = 0;           // what is nearer than this stays still, in hundredths of a meter for a picture that begins 0.1 m away. Needs sceneData. 0: off
+	bool warpLate = false;      // the graphics card takes the turn right before it uses it (src/warp/LateTurn.h)
 	uint32_t toggleKey = 0x23u; // End: generated frames on and off
 	uint32_t menuKey = 0x2Du;   // Insert, as OptiScaler's
 	uint32_t latencyKey = 0u;   // starts the latency test, as the button in the menu does
@@ -166,6 +167,7 @@ inline xefg_perf::PresetCounts Differences(const HostSettings& a, const HostSett
 	one(a.warpStrength != b.warpStrength);
 	one(a.warpMost != b.warpMost);
 	one(a.warpNear != b.warpNear);
+	one(a.warpLate != b.warpLate);
 	return n;
 }
 

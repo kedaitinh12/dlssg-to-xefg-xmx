@@ -12,6 +12,7 @@
 #include "../HudTierPolicy.h"
 #include "../HudByAlpha.h"
 #include "../HudlessMatch.h"
+#include "../LastView.h"
 #include "../Log.h"
 #include "../MfgKernels.h"
 #include "../MfgPort/AdapterIdentity.h"
@@ -1852,8 +1853,9 @@ bool PrepareHostExecute(xefgd_handle_t context, ID3D12GraphicsCommandList* cmdLi
 		static_cast<xefg_network_port::LinAlgShapePref>(gHostLinAlgShapePref.load(std::memory_order_acquire)),
 		gHostLinAlgRtx50.load(std::memory_order_acquire),
 		hostModel16UNet,
-		hostModel16UNet && xefg_wmma::HasAmdMatrixCores()
+		hostModel16UNet && xefg_wmma::MatrixNetworksRun()
 	});
+	xefg_dp4a_port::SetTimed(hostNetPortPref == xefg_network_port::NetworkPortBackendPref::Auto);
 	if ((model == MfgKernels::Dp4aModel || hostModel16UNet) && !gHostNetworkPortLogged.exchange(true, std::memory_order_acq_rel))
 	{
 		Log::Info("network_port {}", xefg_network_port::FormatNetworkPortLog(hostNetPortDecision, hostNetPortPref));
@@ -2038,6 +2040,8 @@ void ProbeHostHardwareRoutesLocked(HostState& s, ID3D12Device* device, uint32_t 
 	xefg_dp4a_port::SetUNetScale(Plugin::options.unetScale.load(std::memory_order_relaxed));
 	xefg_dp4a_port::SetUNetSideHalf(Plugin::options.unetSideHalf.load(std::memory_order_relaxed));
 	xefg_dp4a_port::SetDeepReuse(Plugin::options.deepReuse.load(std::memory_order_relaxed) + 1);
+	xefg_wmma::SetAcoUNet(Plugin::options.acoUNet.load(std::memory_order_relaxed));
+	xefg_wmma::SetAcoCompose(Plugin::options.acoCompose.load(std::memory_order_relaxed));
 	xefg_dp4a_port::ConfigureFastNetworks(Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed),
 		MfgKernels::ProgramsDirectory() / L"delta_fg");
 	if (!s.mfgPortInstalled)
@@ -2457,6 +2461,11 @@ void PostHostInitSuccess(xefg_swapchain_handle_t hSwapChain, ID3D12CommandQueue*
 	}
 	Log::NotifyDlssgIdleHostActive();
 	Pacing::HostPresentWait::SetFgEnabled(false);
+	{
+		const auto pipelines = xefg_cuda::PipelineCacheStats();
+		Log::Info("Host XeFG context: pipelines kept from before {}, compiled {}", pipelines.hits, pipelines.misses);
+		xefg_cuda::FlushBlobCache(true); // here nobody ever says that the game is over
+	}
 	const auto rsOv = xefg_wmma::GetRsOverrideStats();
 	Log::Info("rs_override \"applied\":{},\"skipped_route_off\":{}", rsOv.applied, rsOv.skippedRouteOff);
 	{
@@ -3258,6 +3267,7 @@ xefg_swapchain_result_t Impl_Destroy(const RealXeFgApi& api, xefg_swapchain_hand
 		xefg_measure::OnShutdown();
 		xefg_optical_d3d12::OnCleanShutdown(false);
 		xefg_cuda::NoteDeltaWarpAllCleanShutdown(false);
+		xefg_wmma::NoteAcoUNetCleanShutdown(false);
 		gHostAttached.store(false, std::memory_order_release);
 		gHostCudaEnabled.store(false, std::memory_order_release);
 		gHostWmmaEnabled.store(false, std::memory_order_release);
@@ -3516,23 +3526,34 @@ xefg_swapchain_result_t Detour_Destroy(xefg_swapchain_handle_t hSwapChain) noexc
 	return Impl_Destroy(gEatRealApi, hSwapChain);
 }
 
-// The time that Intel's swap chain is told, without the game's hitches (HostFrameTime.h). into: where the changed constants are kept
-const xefg_swapchain_frame_constant_data_t* SteadyConstants(const xefg_swapchain_frame_constant_data_t* told, xefg_swapchain_frame_constant_data_t& into) noexcept
+// What Intel's swap chain is told of a frame: the view of the one before where this one came without (LastView.h), and its time without the game's hitches
+// (HostFrameTime.h). into: where the changed constants are kept
+const xefg_swapchain_frame_constant_data_t* SteadyConstants(
+	xefg_swapchain_handle_t chain, const xefg_swapchain_frame_constant_data_t* told, xefg_swapchain_frame_constant_data_t& into) noexcept
 {
-	if (!told || !Plugin::options.hostSteadyFrameTime.load(std::memory_order_relaxed))
+	if (!told)
 		return told;
 	static std::mutex lock;
 	static xefg_host_frame_time::Smoother smoother;
+	static LastView view;
+	static xefg_swapchain_handle_t viewOf = nullptr;
 	static const double tick = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return 1000.0 / static_cast<double>(f.QuadPart); }();
 	LARGE_INTEGER now{};
 	QueryPerformanceCounter(&now);
 	std::scoped_lock hold(lock);
+	into = *told;
+	if (std::exchange(viewOf, chain) != chain)
+		view.Reset();
+	const bool kept = view.Fill(into.viewMatrix);
+	if (static bool said = false; kept && !std::exchange(said, true))
+		Log::Info("xefg_host: a frame came without the game's camera, which the ones before it had. Such frames keep the view of the one before, or XeFG would take them for another scene");
+	if (!Plugin::options.hostSteadyFrameTime.load(std::memory_order_relaxed))
+		return kept ? &into : told;
 	if (Pacing::HostPresentWait::Paces()) // the mod spaces the frames then, not Intel's code
 	{
 		smoother.Reset();
-		return told;
+		return kept ? &into : told;
 	}
-	into = *told;
 	into.frameRenderTime = smoother.Next(into.frameRenderTime, static_cast<double>(now.QuadPart) * tick);
 	return &into;
 }
@@ -3545,7 +3566,7 @@ xefg_swapchain_result_t Detour_TagFrameConstants(
 		warp_probe::ObserveFrame(pConstants->viewMatrix, pConstants->resetHistory != 0u, GetTickCount64());
 	xemfg_hold::Want(Plugin::options.hostLowLatency.load(std::memory_order_relaxed)); // turned on or off in the game
 	xefg_swapchain_frame_constant_data_t steady;
-	return gEatRealApi.TagFrameConstants ? gEatRealApi.TagFrameConstants(hSwapChain, frameId, SteadyConstants(pConstants, steady)) : XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	return gEatRealApi.TagFrameConstants ? gEatRealApi.TagFrameConstants(hSwapChain, frameId, SteadyConstants(hSwapChain, pConstants, steady)) : XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 }
 
 xefg_swapchain_result_t Detour_SetPresentId(xefg_swapchain_handle_t hSwapChain, uint32_t frameId) noexcept
@@ -4516,7 +4537,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainTagFrameConstants(
 	if (!EnsureProxyRealApi(api) || !api.TagFrameConstants)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 	xefg_swapchain_frame_constant_data_t steady;
-	return api.TagFrameConstants(hSwapChain, frameId, SteadyConstants(pConstants, steady));
+	return api.TagFrameConstants(hSwapChain, frameId, SteadyConstants(hSwapChain, pConstants, steady));
 }
 
 XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetPresentId(

@@ -179,6 +179,11 @@ Fork arithmetic modifications in W1c (only two locations):
   is derived in concept from **Delta-FG** (*Measure and save frames* and *Measure the FG overlap*,
   Valarck82/Delta-FG Build 62, GPL-3.0).
 
+### Constant weights for the rewritten warp (Valarck's dlssg-to-xefg)
+- That NVIDIA's driver may gain by a warp whose weights are declared to be constant (`WarpConstantWeights`, `src/MfgPort/WarpTimes.cpp`), and after how many
+  warps they can be, is from `src/TunedNative.inl` and `src/shaders/tuned/static_tables.py` of **Valarck's dlssg-to-xefg** (commit `b7fb324`, GPL-3.0). The code
+  is this mod's: the root signature is made while the game starts, and the mod times both.
+
 ### P1 Performance Menu, SkipWaits (W3), and FastNetworks (W2) (Delta-FG)
 - `src/vulkan/BarrierSkipper.h` (port of `DeltaWaits.h`) and the 6 RDNA 2 1440p SPIR-V network
   kernels in `third_party/delta_fg/networks/` (`DeltaCoarseStride2`, `DeltaRefineStride2`,
@@ -223,6 +228,13 @@ Fork arithmetic modifications in W1c (only two locations):
   `flowMoved()` in `DeltaFlow.hlsli`, which do the same for XeFG's model 16, are this mod's own; the rest of `DeltaFlow.hlsli` was in the compositions.
 - `third_party/delta_fg/DeltaTurn.glsl`, `DeltaTurn.hlsli` and what the other shaders do with `TURNS` or the word of a turn (generated frames along the
   camera's turn, `src/CurvedFrames.h`) are this mod's own. The `*Turn.spv` are the Vulkan shaders above with `TURNS`; those without it are unchanged.
+
+### Where the generated frames are written on D3D12 (xefg-FakeMichau-tuned-by-Valarck, build 131)
+- That XeFG doesn't get the game's picture from 3x on, that this mod's composition writes it itself instead and says so, with a copy where it hasn't, and the log of
+  which picture each frame goes to (`src/Timing/MfgOutputsPolicy.h`, `OfferedViewLocked` in `src/MfgPort/OpticalD3d12.cpp`, `src/FrameGenerator.cpp`) are after
+  `DirectOutputUsable`, `GameOutput`, `NetworkPort::Wrote` and `LogOutputs` of **Valarck82/xefg-FakeMichau-tuned-by-Valarck** (commit `b7fb324`, GPL-3.0). The
+  composition that says so is an idea of **Overclockers/XeFG-Native-ACO** (GPL-3.0). That it works with Cleaner UI's tiles as well, and that the later
+  frames after a cut show the game's newest one, are this mod's.
 
 ### ColumnSplat (Delta-FG)
 - `third_party/delta_fg/DeltaSplat.comp`, the `COLUMNS` path in `third_party/delta_fg/DeltaMotionMap.comp`,
@@ -346,6 +358,22 @@ Fork arithmetic modifications in W1c (only two locations):
   build 33. How that chain runs at a part of its size (step 0 on a tensor, step 11 by step 9's kernel) is after **Valarck**'s v22.1
   (`build_unet_wmma.py`, GPL-3.0), with the two passes named under *The U-Net at a part of its size*. The emulation for WARP and the check against plain sums (`tools/VerifyXeFgUNetChain.cpp`) are this mod's.
 
+### The U-Net's machine code from ACO for RDNA 3 and 4 (Overclockers' XeFG-Native-ACO)
+- `src/MfgPort/Aco/kernels` is `pool_stripe.comp`, `pool_pairs.comp`, `stripe_conv.comp`, `decoder_cells.comp`, `tail_low_tile.comp` and `layout.glsl` of
+  **XeFG-Native-ACO** by **Overclockers** (v14-preview, commit `27b8489`, GPL-3.0), unchanged. Which kernel runs which layer on which cards, what it is given and in
+  how many groups (`AcoUNetPolicy.h`), its root signature, and how AMD's driver is given the machine code (`AcoUNetD3d12.h`) are from there, too, by way of
+  **Valarck82/xefg-FakeMichau-tuned-by-Valarck** (commit `b7fb324`, `src/aco/Overclockers.h`, `OverclockersDirect.h`, `Direct22.h` and `Check.h`, GPL-3.0). So is the
+  idea to compare every step in the game before it is used. None of AMD's headers is here.
+- `src/MfgPort/Aco/aco_unet.bin` is what `tools/aco` makes of these files with the compiler of **Mesa** 25.2.8 (ACO, MIT), and nobody else's compiled kernels are in it.
+  `tools/aco/patch_mesa.py`, `compile_null.cpp` and `BuildAcoUNet.py` are after Valarck's `experiments/aco-win-rdna2` (`patch_mesa.py`, `dump.inc`,
+  `compile_null.cpp`, `overclockers_objects.py`, GPL-3.0), and the code they make is the same.
+- `tests/aco/emulator.h` and the check in `aco_unet_test.cpp` are after `check_unet.cpp` and `check_overclockers.cpp` there (GPL-3.0).
+- `src/MfgPort/Aco/kernels/tail_compose.comp` (the last layer and the composition in one) is `experiments/native-aco/kernels/tail_compose_map.comp` of XeFG-Native-ACO
+  v14-preview by way of Valarck's `src/aco/overclockers/tail_compose.comp` (same commits, GPL-3.0), changed: it reads this mod's motion map, flow map and turn of the
+  camera, all of its buffers by address. That the step waits for the composition, is recorded late if another one comes (`src/MfgPort/Aco/AcoCompose.h`), and how both
+  pictures are compared, are after `DeferTail`, `LateTail` and `MeasureCompose` of Valarck's `src/TunedNative.inl` (GPL-3.0), `tests/aco/compose.h` after
+  `check_overclockers.cpp`.
+
 ### The U-Net in one chain on tensor cores (upstream dlssg-to-xefg after build 25)
 - `src/MfgPort/Cuda/xefg_cuda_chain.cu` (the kernels, how weights and tensors lie in memory), `xefg_cuda_chain_variants.inc` and
   `xefg_cuda_chain_picks.inc` (which kernel at which resolution on which cards) are ported from `src/shaders/PortCuda.cu`,
@@ -424,7 +452,8 @@ Fork arithmetic modifications in W1c (only two locations):
   **vodka** by skuza-oss (`crates/larp-gpu/src/framewarp.rs`, GPL-3.0), after **reflex2-framewarp-reshade** (MIT, Copyright (c) 2026
   chasmlol). `StickTrack::Pushed` in `src/warp/WarpPolicy.h`, a gamepad's stick without its middle and gently at first, is ported from **Darner**
   (`crates/darner-gpu/src/dlss/framewarp/predict.rs`, GPL-3.0). The rest of it (`src/warp/`, `src/standalone/Warp.cpp`, `Mouse.cpp` and the shaders)
-  is this mod's own.
+  is this mod's own. That the graphics card finds the mouse as it is when it gets to a frame (`src/warp/LateTurn.h`) is the idea of **AMDNR**'s Frame Warp
+  and of the late reprojection that comes with **ORBITA-FG**; nothing of their code is here.
 - `MomentPacer` in `src/standalone/PacerPolicy.h` (`PaceByGame`: every frame as long after the moment that it shows) is after `FgClock.h` of **ORBITA-FG**
   (GPL-3.0), and the idea of a test that is guided through its steps (`src/standalone/TestRunPolicy.h`, "Record a test") is ORBITA-FG's, too.
 - `Holder` in `src/standalone/PacerPolicy.h`, how long a game is kept from working ahead of the graphics card, follows **LarpSandwich Native**

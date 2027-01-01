@@ -72,9 +72,11 @@ namespace Plugin
 		std::atomic_int32_t unetScale = 0;         // the U-Net of DP4A Performance and of model 16 (on RX 7000 and 9000, on RTX in cudaChain, elsewhere with the next one) on DX12: 0 whole, 1 three quarters, 2 half
 		std::atomic_bool unetSideHalf = false;    // from 3x on that U-Net at half its size for the frames of a pair away from its middle (xefg_dp4a_port::SetUNetSideHalf)
 		std::atomic_int32_t deepReuse = 0;        // the inner layers of that U-Net from the frame before of the same place: 0 never, 1 every second time, 2 and 3: twice and three times running (xefg_dp4a_port::SetDeepReuse)
-		std::atomic_bool model16UNet = false;      // model 16's networks by DP4A Performance's kernels
+		std::atomic_bool model16UNet = true;       // model 16's networks by DP4A Performance's kernels, each where it takes less time on the card
 		std::atomic_bool fastNetworksD3d12 = true; // Delta-FG's faster kernels for DP4A Performance on RDNA 2, upstream's in waves of 64 on RDNA 3. On, as in Valarck's builds since v19
 		std::atomic_bool cudaChain = false; // the U-Net of model 16 as one chain of tensor-core kernels (MfgPort/Cuda/CudaChain.h), DX12, RTX. Off until a card has compared it
+		std::atomic_bool acoUNet = false; // the U-Net of model 16 on machine code from ACO (MfgPort/Aco/AcoUNetRuntime.h), DX12, RX 7000 and 9000. Off until a card has tried it
+		std::atomic_bool acoCompose = false; // and its last step together with the composition of Direct3D 12 (MfgPort/Aco/AcoCompose.h). Needs acoUNet. Off until a card has tried it
 		std::atomic_bool sharpMotion = false;
 		std::atomic_bool sharpMotionOnAmd = false; // Vulkan, with AMD's Windows driver as well, in a form for it (VulkanPolicy::kStraightShaderNames). Off until a game has shown it clean
 		std::atomic_bool fineFlow = false; // FineFlow.h (FineFlow, env XEFG_FINE_FLOW)
@@ -104,6 +106,12 @@ namespace Plugin
 		std::atomic_bool shareFlows = true;
 		// True when ShareFlows was explicitly set via OptiScaler.ini, XEFG_SHARE_FLOWS, or UI toggle
 		std::atomic_bool shareFlowsExplicit = false;
+		// From 3x on Direct3D 12: this mod's composition writes a generated frame into the game's picture itself, which saves the copy. Any other is
+		// copied there (ComposeIntoOutput, XEFG_COMPOSE_INTO_OUTPUT; Timing/MfgOutputsPolicy.h)
+		std::atomic_bool composeIntoOutput = true;
+		// And the old way: XeFG gets the game's picture for the first one. Off, as in upstream and in Valarck's builds since 131, where a tester saw old
+		// pictures between the new ones from 3x on (MfgDirectOutput, XEFG_MFG_DIRECT_OUTPUT). Over vkd3d-proton it's on whatever this says
+		std::atomic_bool mfgDirectOutput = false;
 		// Opt-in (OFF by default): downsamples full-res depth + MVs to half resolution when padded splat is active.
 		std::atomic_bool halfInputs = false;
 		// Model 18 NetworkPort backend preference (INI NetworkPortBackend, overridden by XEFG_NETWORK_PORT_BACKEND):
@@ -194,6 +202,7 @@ namespace Plugin
 		std::atomic_bool hostWarpMemory = false; // HostWarpMemory: SeenBefore there
 		std::atomic_bool hostWarpWeapon = false; // HostWarpWeapon: Weapon there finds that limit
 		std::atomic_bool hostWarpOrbit = false; // HostWarpOrbit: Orbit there
+		std::atomic_bool hostWarpLate = false; // HostWarpLate: src/warp/LateTurn.h
 		// NVIDIA's DLSS in the game (src/ngx/nv_dlss.h): a newer dll beside this one, and the presets. 0: the game's
 		std::atomic_bool nvDlss = false, nvDlssDlls = true;
 		std::atomic_int32_t nvDlssPreset = 0, nvDlssdPreset = 0;
@@ -210,6 +219,7 @@ namespace Plugin
 		std::atomic_bool debugLines = false;
 		// W16: Rewritten warp for all models (7 additional M16/M18 variants; default OFF, env XEFG_DELTA_WARP_ALL).
 		std::atomic_bool rewrittenWarpAll = false;
+		std::atomic_bool warpConstantWeights = false; // MfgPort/WarpTimes.h, NVIDIA
 	};
 
 	inline Options options;
