@@ -107,7 +107,7 @@ struct Denoiser
 		const HMODULE dll = path.empty() ? GetModuleHandleW(kFile) : LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
 		if (!dll)
 		{
-			why = path.empty() ? "amd_fidelityfx_denoiser_dx12.dll isn't beside the mod or OptiScaler" : "amd_fidelityfx_denoiser_dx12.dll doesn't load";
+			why = path.empty() ? "amd_fidelityfx_denoiser_dx12.dll isn't in the mod's folder rr" : "amd_fidelityfx_denoiser_dx12.dll doesn't load";
 			return false;
 		}
 		const auto get = [&](auto& f, const char* name) { return (f = reinterpret_cast<std::decay_t<decltype(f)>>(reinterpret_cast<void*>(GetProcAddress(dll, name)))) != nullptr; };
@@ -165,7 +165,7 @@ std::wstring UpscalerDll(std::string& why)
 		const auto from = Find(L"amd_fidelityfx_upscaler_dx12.dll");
 		if (from.empty())
 		{
-			why = "amd_fidelityfx_upscaler_dx12.dll isn't beside the mod or OptiScaler";
+			why = "amd_fidelityfx_upscaler_dx12.dll isn't in the mod's folder rr";
 			return {};
 		}
 		path = from.parent_path() / L"amd_fidelityfx_upscaler_dx12_rr.dll";

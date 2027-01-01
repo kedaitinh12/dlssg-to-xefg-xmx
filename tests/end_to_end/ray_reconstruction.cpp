@@ -1201,8 +1201,12 @@ int main(int argc, char** argv)
 		gDetail = 0.2;
 	}
 	// amd.cpp by its other name. The nvngx_dlssd.dll that is found first is one that it doesn't take
+	std::filesystem::path theirs;
 	{
-		const auto folder = std::filesystem::absolute(argv[1]).parent_path();
+		auto folder = std::filesystem::absolute(argv[1]).parent_path();
+		if (std::filesystem::exists(folder / "rr" / "amd_fidelityfx_denoiser_dx12.dll")) // where the package has them
+			folder /= "rr";
+		theirs = folder;
 		std::filesystem::copy_file(folder / "amd_fidelityfx_denoiser_dx12.dll", folder / "OpenNrRrRuntime.dll", std::filesystem::copy_options::overwrite_existing);
 		std::filesystem::create_directories(folder / "opennr-rr");
 		std::ofstream(folder / "opennr-rr" / "nvngx_dlssd.dll") << "old";
@@ -1255,6 +1259,14 @@ int main(int argc, char** argv)
 	stop();
 	if (!OpenRr(gpu, argc == 3)) ++failures;
 	if (argc == 2 && !OwnRr(gpu)) ++failures; // it has no settings
+	for (const char* const name : { "amd_fidelityfx_denoiser_dx12.dll", "amd_fidelityfx_upscaler_dx12_rr.dll", "OpenNrRrRuntime.dll" })
+	{
+		char path[MAX_PATH]{};
+		GetModuleFileNameA(GetModuleHandleA(name), path, MAX_PATH);
+		std::error_code error;
+		std::printf("%s: %s\n", name, path);
+		Expect(std::filesystem::equivalent(std::filesystem::path(path).parent_path(), theirs, error), "where a dll of theirs was loaded from");
+	}
 	const uint64_t errors = gpu.Complaints();
 	std::printf("debug layer errors: %llu\n%s\n", static_cast<unsigned long long>(errors), errors == 0u && failures == 0 ? "OK" : "FAIL");
 	std::fflush(stdout);
