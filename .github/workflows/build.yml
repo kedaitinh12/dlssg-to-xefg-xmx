@@ -2761,6 +2761,13 @@ jobs:
             Run "Cuts, unseen" ("-set", "CameraCutDetection=0", "-cuts", "-frames", "3")
             Run "Cuts, seen" ("-cuts", "-frames", "3", "-status", "[by the picture, cuts so far: 2]", "-better", "4.4,13.6,36.0")
             Run "Cuts, 8 bits" ("-cuts", "-bits", "8", "-status", "[by the picture, cuts so far: 2]", "-better", "4.4,13.6,36.0")
+            # As on Direct3D 12: without the field the first is at 17.6 everywhere and 34.2 along the edge, the last number
+            $lens = "-set", "HudTierMode=5", "-lens", "0.03", "-pan", "16,4", "-before", "20"
+            $env:XEFG_LENS_FIELD = "0"
+            Run "A lens, without its field" $lens
+            Remove-Item env:XEFG_LENS_FIELD
+            Run "A lens" ($lens + ("-better", "10.0,29.0,30.0,1023,1023,1023,13.0")) "Lens distortion: the game gives a field"
+            Run "A lens, motion vectors of the output's size, MV edge fix" ($lens + ("-motion", "full", "-set", "MvEdgeFixMode=1", "-better", "10.0,29.0,30.0,1023,1023,1023,13.0")) $edged
             $silent = "-silent", "-disc", "-24,6", "-pan", "40,0", "-before", "4"
             Run "The vectors say that the scene stands still: nothing" ($silent + ("-save", "e2e\silent.bin"))
             Run "The vectors say that the scene stands still: GhostBuster" ($silent + $buster + ("-against", "e2e\silent.bin", "-atmost", "0", "0"))

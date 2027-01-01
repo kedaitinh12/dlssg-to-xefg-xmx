@@ -128,14 +128,19 @@ namespace
 	}
 } // namespace
 
-bool LensInputs::Needs(const NGXParameter& game) noexcept
+bool LensInputs::Allowed() noexcept
 {
 	static const bool off = []
 		{
 			char value[8]{};
 			return GetEnvironmentVariableA("XEFG_LENS_FIELD", value, sizeof(value)) == 1 && value[0] == '0';
 		}();
-	return !off && game.GetOr<ID3D12Resource*>(kField, nullptr) != nullptr;
+	return !off;
+}
+
+bool LensInputs::Needs(const NGXParameter& game) noexcept
+{
+	return Allowed() && game.GetOr<ID3D12Resource*>(kField, nullptr) != nullptr;
 }
 
 ID3D12Resource* LensInputs::Parameters::Own(const char* name) const noexcept

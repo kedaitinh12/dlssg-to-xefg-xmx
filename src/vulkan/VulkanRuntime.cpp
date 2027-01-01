@@ -19,6 +19,7 @@
 #include "../FgResetPolicy.h"
 #include "../CleanTrails.h"
 #include "../CleanTrailsPolicy.h"
+#include "../LensInputs.h"
 #include "../MvEdgeFixPolicy.h"
 #include "../SceneCut.h"
 #include "../CurvedFrames.h"
@@ -350,6 +351,9 @@ namespace
 		// Cuts that the game doesn't tell of (SceneCut.h): the cells and the judgement, then into a frame of rgba8/bgra8 or rgb10a2. With the same layout
 		VkPipeline cutPipelines[2] = {}, cutStampPipelines[2] = {};
 		bool cutReady = false;
+		// The depth and the vectors through the field of a game with lens distortion (LensInputs.h): the vectors with 16 bits, the same and the depth, with 32. Again the same layout
+		VkPipeline lensVectorPipelines[2] = {}, lensDepthPipelines[2] = {};
+		bool lensReady = false;
 
 		// Tier 3 Hybrid Tone-Map Matcher pipelines (clear, accumulate, median, fill, apply[rgba8/rgb10a2])
 		VkDescriptorSetLayout hudTmSetLayout = VK_NULL_HANDLE;
@@ -1135,6 +1139,10 @@ namespace
 			static constexpr const char* kStampNames[2] = { "scene_cut_stamp_rgba8.spv", "scene_cut_stamp_rgb10a2.spv" };
 			d.cutReady = d.trailPipelineLayout != VK_NULL_HANDLE && CreateHudPipelinePair(d, hudDir, kCutNames, d.trailPipelineLayout, d.cutPipelines) &&
 				CreateHudPipelinePair(d, hudDir, kStampNames, d.trailPipelineLayout, d.cutStampPipelines);
+			static constexpr const char* kLensVectorNames[2] = { "lens_vectors_rg16f.spv", "lens_vectors_rg32f.spv" };
+			static constexpr const char* kLensDepthNames[2] = { "lens_depth_r32f.spv", "lens_depth_r32f.spv" };
+			d.lensReady = d.trailPipelineLayout != VK_NULL_HANDLE && CreateHudPipelinePair(d, hudDir, kLensVectorNames, d.trailPipelineLayout, d.lensVectorPipelines) &&
+				CreateHudPipelinePair(d, hudDir, kLensDepthNames, d.trailPipelineLayout, d.lensDepthPipelines);
 			d.edgeFixReady = d.trailPipelineLayout != VK_NULL_HANDLE && CreateHudPipelinePair(d, hudDir, kEdgeNames, d.trailPipelineLayout, d.edgeFixPipelines);
 		}
 
@@ -2520,6 +2528,63 @@ namespace
 		frame.motionVectorScale[1] = slot.motionScaleY;
 	}
 
+	// The game's depth and motion vectors where its field for the lens puts them, in place of copies. The vectors are in pixels of the depth then. The game's images
+	// can be read by now
+	void RecordLensInputs(const Device& d, const Feature& f, VkCommandBuffer command, const NGXParameter& parameters, const NgxResource& field, const NgxResource& depth,
+		const NgxResource& motion, VkImageView depthTo, VkImageView motionTo) noexcept
+	{
+		struct Part
+		{
+			xefgd_2d_t base{}, size{};
+		};
+		struct
+		{
+			Part depth, vectors, field;
+			float fieldScale[2], fieldBias[2], vectorScale[2];
+		} constants{};
+		static_assert(sizeof(constants) == 72u);
+		ReadClampedSubrect(parameters, "DLSSG.DepthSubrectBaseX", "DLSSG.DepthSubrectBaseY", "DLSSG.DepthSubrectWidth", "DLSSG.DepthSubrectHeight", f.depthWidth, f.depthHeight,
+			constants.depth.base, constants.depth.size);
+		ReadClampedSubrect(parameters, "DLSSG.MVecsSubrectBaseX", "DLSSG.MVecsSubrectBaseY", "DLSSG.MVecsSubrectWidth", "DLSSG.MVecsSubrectHeight", motion.width, motion.height,
+			constants.vectors.base, constants.vectors.size);
+		ReadClampedSubrect(parameters, "DLSSG.BidirectionalDistortionFieldSubrectBaseX", "DLSSG.BidirectionalDistortionFieldSubrectBaseY",
+			"DLSSG.BidirectionalDistortionFieldSubrectWidth", "DLSSG.BidirectionalDistortionFieldSubrectHeight", field.width, field.height, constants.field.base, constants.field.size);
+		const auto number = [&](const char* name, float usual, bool zero) {
+			const float v = parameters.GetOr<float>(name, usual);
+			return std::isfinite(v) && (zero || v != 0.0f) ? v : usual;
+		};
+		// As LensInputs::Distort: the field is in the motion vectors' unit, and one of less precision comes with a formula
+		const bool coarse = parameters.GetOr<uint32_t>("DLSSG.BidirectionalDistortionFieldLowPrecision.IsLowPrecision", 0u) != 0u;
+		const float scale = coarse ? number("DLSSG.BidirectionalDistortionFieldLowPrecision.Scale", 1.0f, true) : 1.0f,
+			bias = coarse ? number("DLSSG.BidirectionalDistortionFieldLowPrecision.Bias", 0.0f, true) : 0.0f;
+		const float part[2] = { number("DLSSG.MvecScaleX", 1.0f, false) / static_cast<float>(constants.vectors.size.x),
+			number("DLSSG.MvecScaleY", 1.0f, false) / static_cast<float>(constants.vectors.size.y) };
+		for (int i = 0; i < 2; ++i)
+		{
+			constants.fieldScale[i] = scale * part[i];
+			constants.fieldBias[i] = bias * part[i];
+			constants.vectorScale[i] = part[i];
+		}
+
+		const VkDescriptorImageInfo read[3] = { { d.sampler, motion.imageView, GameLayout }, { d.sampler, depth.imageView, GameLayout }, { d.sampler, field.imageView, GameLayout } };
+		for (const bool vectors : { false, true })
+		{
+			const VkDescriptorImageInfo to{ VK_NULL_HANDLE, vectors ? motionTo : depthTo, VK_IMAGE_LAYOUT_GENERAL };
+			VkWriteDescriptorSet writes[4]{};
+			for (uint32_t i = 0; i < 4u; ++i)
+				writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, i == 0u ? 4u : i < 3u ? i + 5u : 9u, 0, 1,
+					i < 3u ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, i < 3u ? &read[i] : &to, nullptr, nullptr };
+			d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, vectors ? d.lensVectorPipelines[f.motionFormat == DXGI_FORMAT_R32G32_FLOAT ? 1 : 0] : d.lensDepthPipelines[0]);
+			d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.trailPipelineLayout, 0, 4, writes);
+			d.vkCmdPushConstants(command, d.trailPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
+			d.vkCmdDispatch(command, (constants.depth.size.x + 7u) / 8u, (constants.depth.size.y + 7u) / 8u, 1u);
+		}
+		static bool said = false;
+		if (!std::exchange(said, true))
+			Log::Info("Lens distortion: the game gives a field of {}x{} (format {}), for a depth of {}x{} and motion vectors of {}x{}", constants.field.size.x, constants.field.size.y,
+				static_cast<uint32_t>(field.format), constants.depth.size.x, constants.depth.size.y, constants.vectors.size.x, constants.vectors.size.y);
+	}
+
 	// Where the game's vectors go first if their edges are to be mended (the option "MV edge fix"). Null: they aren't
 	VkImageView EdgeMotion(const Device& d, Feature& f, uint32_t mode) noexcept
 	{
@@ -3459,12 +3524,6 @@ namespace
 		in.backbuffer = ImageParameter(parameters, "DLSSG.Backbuffer");
 		in.depth = ImageParameter(parameters, "DLSSG.Depth");
 		in.motion = ImageParameter(parameters, "DLSSG.MVecs");
-		if (ImageParameter(parameters, "DLSSG.BidirectionalDistortionField"))
-		{
-			static bool said = false; // LensInputs.h is for DirectX 12
-			if (!std::exchange(said, true))
-				Log::Info("Lens distortion: the game gives a field, which isn't used in Vulkan games");
-		}
 
 		const NgxResource* rawGameHudless = ImageParameter(parameters, "DLSSG.HUDLess");
 		if (!rawGameHudless && in.backbuffer &&
@@ -3977,12 +4036,18 @@ namespace
 		const auto& depth = *in.depth;
 		const auto& motion = *in.motion;
 
-		RecordSampledCopy(d, command, d.pipelines[0], depth.imageView, slot.depthView, f.depthWidth, f.depthHeight,
-			depth.width, depth.height);
+		const NgxResource* const field = d.lensReady && LensInputs::Allowed() ? ImageParameter(parameters, "DLSSG.BidirectionalDistortionField") : nullptr;
+		const bool lens = field && field->imageView;
+		if (!lens)
+			RecordSampledCopy(d, command, d.pipelines[0], depth.imageView, slot.depthView, f.depthWidth, f.depthHeight,
+				depth.width, depth.height);
 		const auto edgeMode = static_cast<uint32_t>(std::clamp(Plugin::options.mvEdgeFixMode.load(std::memory_order_relaxed), 0, 2));
 		const VkImageView edges = EdgeMotion(d, f, edgeMode);
-		RecordSampledCopy(d, command, d.pipelines[VulkanPolicy::MotionCopyShader(static_cast<uint32_t>(f.motionFormat))],
-			motion.imageView, edges ? edges : slot.motionView, f.depthWidth, f.depthHeight, motion.width, motion.height);
+		if (lens)
+			RecordLensInputs(d, f, command, parameters, *field, depth, motion, slot.depthView, edges ? edges : slot.motionView);
+		else
+			RecordSampledCopy(d, command, d.pipelines[VulkanPolicy::MotionCopyShader(static_cast<uint32_t>(f.motionFormat))],
+				motion.imageView, edges ? edges : slot.motionView, f.depthWidth, f.depthHeight, motion.width, motion.height);
 		if (edges)
 			RecordMvEdgeFix(d, f, command, slot, edgeMode);
 		StageBarrier(d, command,
@@ -4095,6 +4160,12 @@ namespace
 			if (slot.motionBase.y >= f.depthHeight) slot.motionBase.y = 0;
 			if (slot.motionSize.x == 0 || slot.motionBase.x + slot.motionSize.x > f.depthWidth) slot.motionSize.x = f.depthWidth - slot.motionBase.x;
 			if (slot.motionSize.y == 0 || slot.motionBase.y + slot.motionSize.y > f.depthHeight) slot.motionSize.y = f.depthHeight - slot.motionBase.y;
+		}
+		if (lens) // as RecordLensInputs left them
+		{
+			slot.motionBase = slot.depthBase;
+			slot.motionSize = slot.depthSize;
+			slot.motionScaleX = slot.motionScaleY = 1.0f;
 		}
 		if (slot.hasHudless)
 		{

@@ -1,0 +1,71 @@
+#version 450
+// The game's depth and motion vectors moved to where a distortion field puts them, for native Vulkan (VulkanRuntime.cpp): the same as src/MfgPort/Distort.hlsl
+// does for Direct3D 12, which says more (upstream dlssg-to-xefg by FakeMichau, GPL-3.0). Compiled by tools/GenerateXeFgCoopMat.py into coopmat/hud/*.spv, with
+// LENS_PASS as 0 (the depth) and 1 (the vectors, in pixels of the depth, of TARGET_FMT)
+
+#ifndef TARGET_FMT
+#define TARGET_FMT r32f
+#endif
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform Constants {
+	ivec2 depthBase, depthSize, vectorBase, vectorSize, fieldBase, fieldSize; // top left of the valid region in each source, and its size
+	vec2 fieldScale;  // the field's values * scale + bias are UVs
+	vec2 fieldBias;
+	vec2 vectorScale; // motion vectors to UVs
+};
+
+// The bindings are those of xefg_clean_trails.comp, whose layout this has
+layout(set = 0, binding = 4) uniform sampler2D vectors;
+layout(set = 0, binding = 6) uniform sampler2D depths;
+layout(set = 0, binding = 7) uniform sampler2D field;
+layout(set = 0, binding = 9, TARGET_FMT) uniform writeonly image2D target;
+
+vec2 Texel(ivec2 at) { return texelFetch(field, fieldBase + at, 0).xy; }
+// Bilinear, the field is often of a lower resolution
+vec2 Field(vec2 uv)
+{
+	const vec2 position = clamp(uv * vec2(fieldSize) - 0.5, vec2(0.0), vec2(fieldSize - 1));
+	const ivec2 first = ivec2(position), second = min(first + 1, fieldSize - 1);
+	const vec2 weight = position - vec2(first);
+	return mix(mix(Texel(first), Texel(ivec2(second.x, first.y)), weight.x), mix(Texel(ivec2(first.x, second.y)), Texel(second), weight.x), weight.y) * fieldScale + fieldBias;
+}
+
+// The distorted position that shows an undistorted one, by Newton's method
+vec2 FindDistorted(vec2 undistorted, vec2 distorted, int steps)
+{
+	for (int i = 0; i < steps; i++)
+	{
+		const vec2 offset = Field(distorted), error = distorted + offset - undistorted;
+		// Inwards, outside of the field it doesn't change
+		const vec2 texel = vec2(distorted.x < 0.5 ? 1.0 : -1.0, distorted.y < 0.5 ? 1.0 : -1.0) / vec2(fieldSize);
+		const vec2 dx = (Field(distorted + vec2(texel.x, 0.0)) - offset) / texel.x + vec2(1.0, 0.0);
+		const vec2 dy = (Field(distorted + vec2(0.0, texel.y)) - offset) / texel.y + vec2(0.0, 1.0);
+		const float determinant = dx.x * dy.y - dy.x * dx.y;
+		// A field that folds the image has no single answer
+		vec2 change = error;
+		if (determinant > 0.05)
+			change = vec2(dy.y * error.x - dy.x * error.y, dx.x * error.y - dx.y * error.x) / determinant;
+		distorted -= clamp(change, vec2(-0.25), vec2(0.25));
+	}
+	return distorted;
+}
+
+// The source pixel at a UV
+ivec2 Pixel(vec2 uv, ivec2 size) { return clamp(ivec2(floor(uv * vec2(size))), ivec2(0), size - 1); }
+
+void main()
+{
+	const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(at, depthSize)))
+		return;
+	const vec2 uv = (vec2(at) + 0.5) / vec2(depthSize), undistorted = uv + Field(uv);
+#if LENS_PASS == 0
+	imageStore(target, depthBase + at, vec4(texelFetch(depths, depthBase + Pixel(undistorted, depthSize), 0).r, 0.0, 0.0, 0.0));
+#else
+	// Both ends of the vector moved to where the distortion puts them
+	const vec2 motion = texelFetch(vectors, vectorBase + Pixel(undistorted, vectorSize), 0).xy * vectorScale;
+	imageStore(target, depthBase + at, vec4((FindDistorted(undistorted + motion, uv + motion, 3) - uv) * vec2(depthSize), 0.0, 0.0));
+#endif
+}

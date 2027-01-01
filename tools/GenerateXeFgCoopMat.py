@@ -383,6 +383,19 @@ def main() -> int:
                 print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
                 return 1
             print(f"ok   [scene cut] {out_spv.name} ({len(data)} bytes)")
+    lens_source = args.source.parent / "xefg_lens_inputs.comp"
+    if lens_source.is_file():
+        hud_dir = args.output / "hud"
+        hud_dir.mkdir(parents=True, exist_ok=True)
+        for fname, lens_pass, fmt in (("depth_r32f", 0, "r32f"), ("vectors_rg16f", 1, "rg16f"), ("vectors_rg32f", 1, "rg32f")):
+            out_spv = hud_dir / f"lens_{fname}.spv"
+            cmd = [str(args.glslang), "-V", "--target-env", "vulkan1.3", f"-DLENS_PASS={lens_pass}", f"-DTARGET_FMT={fmt}", "-o", str(out_spv), str(lens_source)]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            data = out_spv.read_bytes() if proc.returncode == 0 else b""
+            if len(data) < 20 or len(data) % 4 or struct.unpack_from("<I", data)[0] != 0x07230203:
+                print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+                return 1
+            print(f"ok   [lens] {out_spv.name} ({len(data)} bytes)")
     shown_source = args.source.parent / "xefg_interface_shown.comp"
     if shown_source.is_file():
         hud_dir = args.output / "hud"

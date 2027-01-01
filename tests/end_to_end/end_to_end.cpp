@@ -46,7 +46,7 @@
 // -turn      degrees that the camera turns in a frame, down and to the right, in place of the scene going by in a straight line. The disc and the
 //            interface stay as they are
 // -lens      the picture is seen through a lens, 0.03 or so, and the depth and the motion vectors are from before it, as in Monster Hunter Wilds. The
-//            field that leads from one to the other is given as well. Direct3D
+//            field that leads from one to the other is given as well
 // -shadow    a shadow that stands still on the screen while the ground goes through under it, as the one of a car that the camera follows. The motion
 //            vectors are the ground's. How far the frames are from the real ones within 24 pixels of its edge is told, too, and is -better's fourth
 // -scope     the lines of a scope, a ring and a cross through it, which the picture without interface has as well. How far the frames are from the
@@ -199,7 +199,6 @@ int main(int argc, char** argv)
 		else dll = a;
 	}
 
-	if (vulkan && scene.lens != 0.0) { std::printf("FAIL: -lens is for Direct3D\n"); return 2; }
 	gPlugin.settings["vulkanhooks"] = vulkan ? "true" : "false";
 	const OptiPluginApi api = MakeApi();
 	std::unique_ptr<Gpu> made;
