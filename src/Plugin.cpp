@@ -2584,10 +2584,10 @@ namespace
 					   "started without it, it needs a game restart.");
 
 			bool hudByAlpha = Plugin::options.hudByAlpha;
-			const bool byAlphaDisabled = isVulkan || !Plugin::CleanerUiMayRun();
+			const bool byAlphaDisabled = !Plugin::CleanerUiMayRun();
 			{
 				ScopedDisable dis(byAlphaDisabled);
-				if (api->Checkbox(isVulkan ? "HUD by the frame's alpha (experimental) (DX12 only)" : byAlphaDisabled ? "HUD by the frame's alpha (experimental) (needs Cleaner UI)"
+				if (api->Checkbox(byAlphaDisabled ? "HUD by the frame's alpha (experimental) (needs Cleaner UI)"
 					: "HUD by the frame's alpha (experimental)", &hudByAlpha))
 				{
 					Plugin::options.hudByAlpha = hudByAlpha;

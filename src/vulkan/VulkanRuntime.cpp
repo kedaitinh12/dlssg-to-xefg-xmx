@@ -19,6 +19,7 @@
 #include "../FgResetPolicy.h"
 #include "../CleanTrails.h"
 #include "../CleanTrailsPolicy.h"
+#include "../HudByAlpha.h"
 #include "../HudPanels.h"
 #include "../LensInputs.h"
 #include "../MvEdgeFixPolicy.h"
@@ -358,6 +359,12 @@ namespace
 		VkPipelineLayout panelPipelineLayout = VK_NULL_HANDLE;
 		VkPipeline panelPipelines[4] = {}, panelWritePipelines[2] = {}, panelStampPipelines[2] = {};
 		bool panelsReady = false;
+		// A picture without interface by the alpha of the shown one (HudByAlpha.h), by Direct3D 12's own text as well: counts the alphas, and makes it
+		VkSampler alphaSampler = VK_NULL_HANDLE;
+		VkDescriptorSetLayout alphaSetLayout = VK_NULL_HANDLE;
+		VkPipelineLayout alphaPipelineLayout = VK_NULL_HANDLE;
+		VkPipeline alphaPipelines[2] = {};
+		bool alphaReady = false;
 
 		// Tier 3 Hybrid Tone-Map Matcher pipelines (clear, accumulate, median, fill, apply[rgba8/rgb10a2])
 		VkDescriptorSetLayout hudTmSetLayout = VK_NULL_HANDLE;
@@ -452,6 +459,8 @@ namespace
 		ComPtr<ID3D12Resource> backbuffer, hudless, matchedHudless, ui, depth, motion;
 		ComPtr<ID3D12Resource> panelDepth, panelMotion; // the two with the panels that slide, for XeFG alone
 		bool panels = false;                            // and whether they are this frame's
+		ComPtr<ID3D12Resource> bare; // without interface by the shown one's alpha
+		bool byAlpha = false;        // and whether it's this frame's
 		VkImageView bbView = VK_NULL_HANDLE;
 		VkImageView hudlessView = VK_NULL_HANDLE;
 		VkImageView matchedHudlessView = VK_NULL_HANDLE;
@@ -509,6 +518,7 @@ namespace
 		// The game's pictures without interface that Cleaner UI goes by, of the pair's older frame and its newer one, or neither. Slots' own
 		ID3D12Resource* cleanerUiImages[2]{};
 		bool cleanerUiAlone = false; // by them or not at all
+		bool cleanerUiByAlpha = false; // they are made of the shown ones' alphas
 		OpticalD3d12Policy::HudBareWait cleanerUiWait;
 		bool cleanerUiWaits = false; // for the other one
 		ID3D12Resource* cleanerUiShown[2]{}; // the shown ones, if XeFG has the others in their place: then only the compositions get these
@@ -555,6 +565,14 @@ namespace
 		ComPtr<ID3D12Resource> panelWords, panelBack;
 		VkBuffer panelWordsBuf = VK_NULL_HANDLE, panelBackBuf = VK_NULL_HANDLE;
 		const volatile uint32_t* panelFound = nullptr;
+		// The picture by the frame's alpha: the counts of the alphas and behind them what each cell is believed, and the counts for the CPU
+		ComPtr<ID3D12Resource> alphaWords, alphaBack;
+		VkBuffer alphaWordsBuf = VK_NULL_HANDLE, alphaBackBuf = VK_NULL_HANDLE;
+		const volatile uint32_t* alphaCounted = nullptr;
+		HudAlphaBase alphaBase;
+		bool alphaFresh = false; // the base has changed since the last picture
+		uint32_t alphaFrame = 0u, alphaTold = 0u;
+		bool givesHudless = false; // the game does, or OptiScaler for it
 		uint32_t panelsTold = 0u;
 
 		// Cuts to another scene: what the passes tell each other, and its beginning for the CPU
@@ -1008,6 +1026,17 @@ namespace
 	};
 	static_assert(sizeof(PanelConstants) == 48u);
 
+	// Of HudByAlpha.cpp's
+	struct AlphaConstants
+	{
+		uint32_t size[2], vectorBase[2], vectorSize[2];
+		float vectorScale[2];
+		uint32_t rendered[2];
+		float base;
+		uint32_t history, frame;
+	};
+	static_assert(sizeof(AlphaConstants) == 52u);
+
 	bool CreateHudPipelinePair(Device& d, const std::filesystem::path& hudDir, const char* const (&names)[2],
 		VkPipelineLayout layout, VkPipeline (&pipelines)[2]) noexcept
 	{
@@ -1176,6 +1205,27 @@ namespace
 				CreateHudPipelinePair(d, hudDir, kPanelNames[3], d.panelPipelineLayout, d.panelStampPipelines);
 			for (int i = 0; i < 4; ++i)
 				d.panelPipelines[i] = pairs[i / 2][i % 2];
+		}
+
+		// Optional opt-in HUD by the frame's alpha: four pictures that are read, the one that is written, its words and a sampler
+		d.alphaReady = false;
+		VkDescriptorSetLayoutBinding bareBindings[7]{};
+		for (uint32_t i = 0; i < 7u; ++i)
+			bareBindings[i] = { i, i < 4u ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : i == 4u ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : i == 5u ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER :
+				VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+		const VkDescriptorSetLayoutCreateInfo bareSetInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr,
+			VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, 7, bareBindings };
+		const VkPushConstantRange barePush{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(AlphaConstants) };
+		VkSamplerCreateInfo bareSampling{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+		bareSampling.magFilter = bareSampling.minFilter = VK_FILTER_LINEAR;
+		bareSampling.addressModeU = bareSampling.addressModeV = bareSampling.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+		if (d.vkCreateDescriptorSetLayout(d.device, &bareSetInfo, nullptr, &d.alphaSetLayout) == VK_SUCCESS &&
+			d.vkCreateSampler(d.device, &bareSampling, nullptr, &d.alphaSampler) == VK_SUCCESS)
+		{
+			const VkPipelineLayoutCreateInfo bareLayoutInfo{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &d.alphaSetLayout, 1, &barePush };
+			static constexpr const char* kAlphaNames[2] = { "alpha_count.spv", "alpha_picture.spv" };
+			d.alphaReady = d.vkCreatePipelineLayout(d.device, &bareLayoutInfo, nullptr, &d.alphaPipelineLayout) == VK_SUCCESS &&
+				CreateHudPipelinePair(d, hudDir, kAlphaNames, d.alphaPipelineLayout, d.alphaPipelines);
 		}
 
 		// Optional opt-in HUD alpha blending: as Tier 2, with the real frame before in two more images
@@ -2012,6 +2062,11 @@ namespace
 		f.panelWordsBuf = f.panelBackBuf = VK_NULL_HANDLE;
 		f.panelFound = nullptr;
 		f.panelsTold = 0u;
+		f.alphaWords.Reset();
+		f.alphaBack.Reset();
+		f.alphaWordsBuf = f.alphaBackBuf = VK_NULL_HANDLE;
+		f.alphaCounted = nullptr;
+		f.alphaBase = {};
 		f.cutWords.Reset();
 		f.cutBack.Reset();
 		f.cutWordsBuf = f.cutBackBuf = VK_NULL_HANDLE;
@@ -2876,6 +2931,117 @@ namespace
 			}
 		}
 	}
+	// A picture without interface by the alpha of the shown one, in a game that gives none (HudByAlpha.h). With a real frame, once it's in its slot. before: the
+	// slot of the one that it goes on from, or none. rendered: the size that the game renders the scene at
+	void RecordAlpha(const Device& d, Feature& f, VkCommandBuffer command, Slot& now, const Slot* before, const xefgd_2d_t& rendered) noexcept
+	{
+		constexpr uint32_t kAlphas = 256u;
+		now.byAlpha = false;
+		if (!d.alphaReady || f.givesHudless || !f.hudDecision.runCleanerUi || !IsVkToneMapSupported(f.format) || !now.backbuffer || now.bbBase.x || now.bbBase.y ||
+			now.bbSize.x != f.width || now.bbSize.y != f.height || !now.motion || !now.motionSize.x || !now.motionSize.y)
+			return;
+		ID3D12Device* const d3d = d.d3d.Get();
+		if (!f.alphaWords)
+		{
+			D3D12_RESOURCE_DESC desc{};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			desc.Width = (kAlphas + uint64_t{ (f.width + 7u) / 8u } * ((f.height + 7u) / 8u) * 2u) * 4u; // this frame's cells and the one before's by turns
+			desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+			desc.SampleDesc.Count = 1;
+			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+			const D3D12_HEAP_PROPERTIES own{ D3D12_HEAP_TYPE_DEFAULT }, back{ D3D12_HEAP_TYPE_READBACK };
+			void* mapped = nullptr;
+			if (SUCCEEDED(d3d->CreateCommittedResource(&own, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&f.alphaWords))))
+				f.alphaWordsBuf = xvk::BufferOf(f.alphaWords.Get());
+			desc.Width = kAlphas * 4u;
+			desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+			if (SUCCEEDED(d3d->CreateCommittedResource(&back, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&f.alphaBack))) &&
+				SUCCEEDED(f.alphaBack->Map(0, nullptr, &mapped)) && mapped)
+			{
+				std::memset(mapped, 0, kAlphas * 4u);
+				f.alphaBackBuf = xvk::BufferOf(f.alphaBack.Get());
+				f.alphaCounted = static_cast<const volatile uint32_t*>(mapped);
+			}
+			if (f.alphaWordsBuf)
+				d.vkCmdFillBuffer(command, f.alphaWordsBuf, 0, VK_WHOLE_SIZE, 0u);
+			f.alphaFresh = true;
+			HudByAlpha::Say(-1);
+		}
+		// As the pictures are, not as the passes that write them see them: this one has its colors in the usual order
+		const VkFormat color = f.format == DXGI_FORMAT_R10G10B10A2_UNORM ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 :
+			f.format == DXGI_FORMAT_B8G8R8A8_UNORM ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+		constexpr VkFormat kBare = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+		const VkImageView shown = xvk::SampledImageView(now.backbuffer.Get(), color),
+			vectors = xvk::SampledImageView(now.motion.Get(), f.motionFormat == DXGI_FORMAT_R32G32_FLOAT ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16_SFLOAT);
+		if (!f.alphaWordsBuf || !f.alphaBackBuf || !f.alphaCounted || !shown || !vectors)
+			return;
+
+		AlphaConstants constants{ { f.width, f.height }, { now.motionBase.x, now.motionBase.y }, { now.motionSize.x, now.motionSize.y },
+			{ now.motionScaleX * static_cast<float>(f.width) / static_cast<float>(now.motionSize.x), now.motionScaleY * static_cast<float>(f.height) / static_cast<float>(now.motionSize.y) },
+			{ rendered.x, rendered.y }, 0.0f, 0u, 0u };
+		const auto run = [&](uint32_t pass, const VkImageView (&read)[4], VkImageView to, const VkDescriptorBufferInfo& words, uint32_t x, uint32_t y) {
+			VkDescriptorImageInfo images[6]{};
+			VkWriteDescriptorSet writes[7]{};
+			uint32_t count = 0u;
+			for (uint32_t i = 0; i < 4u; ++i)
+			{
+				images[i] = { VK_NULL_HANDLE, read[i], VK_IMAGE_LAYOUT_GENERAL };
+				writes[count++] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images[i], nullptr, nullptr };
+			}
+			if (to)
+			{
+				images[4] = { VK_NULL_HANDLE, to, VK_IMAGE_LAYOUT_GENERAL };
+				writes[count++] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 4u, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images[4], nullptr, nullptr };
+			}
+			writes[count++] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 5u, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &words, nullptr };
+			images[5] = { d.alphaSampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
+			writes[count++] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 6u, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER, &images[5], nullptr, nullptr };
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+				VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+			d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.alphaPipelines[pass]);
+			d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.alphaPipelineLayout, 0, count, writes);
+			d.vkCmdPushConstants(command, d.alphaPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
+			d.vkCmdDispatch(command, x, y, 1u);
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+				VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+		};
+
+		// Every frame's alphas are counted, also while they don't tell. The CPU reads what the GPU has got to by now
+		run(0u, { shown, shown, shown, vectors }, VK_NULL_HANDLE, { f.alphaWordsBuf, 0, kAlphas * 4u }, ((f.width + 3u) / 4u + 7u) / 8u, ((f.height + 3u) / 4u + 7u) / 8u);
+		const VkBufferCopy copy{ 0, 0, kAlphas * 4u };
+		d.vkCmdCopyBuffer(command, f.alphaWordsBuf, f.alphaBackBuf, 1, &copy);
+		if (f.alphaBase.Look(f.alphaCounted))
+		{
+			f.alphaFresh = true;
+			HudByAlpha::Say(f.alphaBase.Base());
+			if (f.alphaTold++ < 8u)
+			{
+				if (f.alphaBase.Base() < 0)
+					Log::Info("Vulkan Cleaner UI: the game gives no picture without HUD, and the frame's alpha doesn't tell where the HUD is");
+				else
+					Log::Info("Vulkan Cleaner UI: the game gives no picture without HUD, so the HUD is looked for by the frame's alpha ({} of 255 where there's none, more on "
+						"{:.1f} % of the frame)", f.alphaBase.Base(), f.alphaBase.Share() * 100.0f);
+			}
+		}
+		if (f.alphaBase.Base() < 0)
+			return;
+		if (!now.bare && FAILED(CreateTexture(d3d, f.width, f.height, DXGI_FORMAT_R10G10B10A2_UNORM, now.bare)))
+			return;
+		const VkImageView to = xvk::StorageImageView(now.bare.Get(), kBare);
+		// A picture made with another alpha has other things for interface
+		const bool goesOn = before && before != &now && before->byAlpha && before->bare && before->backbuffer && !std::exchange(f.alphaFresh, false);
+		const VkImageView shownBefore = goesOn ? xvk::SampledImageView(before->backbuffer.Get(), color) : shown,
+			bareBefore = goesOn ? xvk::SampledImageView(before->bare.Get(), kBare) : shown;
+		if (!to || !shownBefore || !bareBefore)
+			return;
+		constants.history = goesOn ? 1u : 0u;
+		constants.base = static_cast<float>(f.alphaBase.Base()) / 255.0f;
+		constants.frame = ++f.alphaFrame;
+		run(1u, { shown, shownBefore, bareBefore, vectors }, to, { f.alphaWordsBuf, kAlphas * 4u, VK_WHOLE_SIZE }, (f.width + 7u) / 8u, (f.height + 7u) / 8u);
+		now.byAlpha = true;
+	}
+
 	// A thin mark that stays while a panel slides, into the generated frames of a recording
 	void StampPanels(const Device& d, const Feature& f, VkCommandBuffer command, const VulkanPolicy::OutputRange& range) noexcept
 	{
@@ -3387,7 +3553,7 @@ namespace
 		if (d.d3d)
 		{
 			xvk::SetCleanerUiPair(d.d3d.Get(), cleanerUiPair ? f.cleanerUiRealPair : 0u, f.cleanerUiImages[0], f.cleanerUiImages[1], f.cleanerUiShown[0],
-				f.cleanerUiShown[1], f.cleanerUiAlone);
+				f.cleanerUiShown[1], f.cleanerUiAlone, f.cleanerUiByAlpha);
 			cleanerUiFrames = cleanerUi ? xvk::GetSharpHudStats(d.d3d.Get()).cleanerUiFrames : 0u;
 			composed = xvk::OpticalComposeCommitCount(d.d3d.Get());
 		}
@@ -3833,6 +3999,7 @@ namespace
 				toneMatchHudless = in.hudless;
 			}
 		}
+		f.givesHudless = rawGameHudless != nullptr;
 		f.cleanerUiAlone = f.onlyByHudless.Next(rawGameHudless != nullptr, in.hudless != nullptr, ImageParameter(parameters, "DLSSG.HUDLess") &&
 			Plugin::HudlessFromNvngx(parameters.GetOr<void*>("DLSSG.ClipToPrevClip", nullptr), parameters.GetOr<void*>("DLSSG.PrevClipToClip", nullptr)));
 		if (!usableUi(in.ui, false)) in.ui = nullptr;
@@ -4300,6 +4467,7 @@ namespace
 		// Motion vectors are resampled into f.depthWidth x f.depthHeight; scale motion subrect proportionally if present.
 		ReadClampedSubrect(parameters, "DLSSG.MVecsSubrectBaseX", "DLSSG.MVecsSubrectBaseY",
 			"DLSSG.MVecsSubrectWidth", "DLSSG.MVecsSubrectHeight", motion.width, motion.height, slot.motionBase, slot.motionSize);
+		const xefgd_2d_t rendered = slot.motionSize; // what the game renders the scene at
 		if (motion.width != f.depthWidth || motion.height != f.depthHeight)
 		{
 			slot.motionBase = { static_cast<uint32_t>((uint64_t(slot.motionBase.x) * f.depthWidth) / std::max(motion.width, 1u)),
@@ -4347,7 +4515,8 @@ namespace
 		}
 
 		// A reset, or the first frame, has no previous frame: the current one stands in for it
-		const Slot& previous = f.havePrevious && !reset ? f.slots[f.current ^ 1] : slot;
+		const bool goesOn = f.havePrevious && !reset;
+		const Slot& previous = goesOn ? f.slots[f.current ^ 1] : slot;
 
 		// Cleaner UI by the game's pictures without interface needs both, whole and of the output's size: it compares them pixel by pixel
 		const auto pictureOf = [&](const Slot& s) -> ID3D12Resource* {
@@ -4357,10 +4526,20 @@ namespace
 		f.cleanerUiImages[0] = pictureOf(previous);
 		f.cleanerUiImages[1] = pictureOf(slot);
 		f.cleanerUiWaits = f.cleanerUiWait.Wait(f.cleanerUiImages[0] != nullptr, f.cleanerUiImages[1] != nullptr);
+		// Where the game gives none, the shown one's alpha may tell where the interface is
+		slot.byAlpha = false;
+		if (Plugin::options.hudByAlpha.load(std::memory_order_relaxed))
+			RecordAlpha(d, f, command, slot, goesOn ? &previous : nullptr, rendered);
+		f.cleanerUiByAlpha = goesOn && !f.cleanerUiImages[0] && !f.cleanerUiImages[1] && slot.byAlpha && previous.byAlpha;
+		if (f.cleanerUiByAlpha)
+		{
+			f.cleanerUiImages[0] = previous.bare.Get();
+			f.cleanerUiImages[1] = slot.bare.Get();
+		}
 		// Once they are known to be of use, XeFG's networks work on them. An interface that stands still in a picture that moves puts the motion that
 		// they find beside it off, most of all beside something thin, as a crosshair
 		const auto seen = d.d3d ? xvk::GetSharpHudStats(d.d3d.Get()) : xvk::SharpHudStats{};
-		const bool feeds = f.cleanerUiImages[0] && f.cleanerUiImages[1] && !f.cleanerUiWaits && f.hudDecision.runCleanerUi && seen.cleanerUiActive &&
+		const bool feeds = f.cleanerUiImages[0] && f.cleanerUiImages[1] && !f.cleanerUiByAlpha && !f.cleanerUiWaits && f.hudDecision.runCleanerUi && seen.cleanerUiActive &&
 			seen.cleanerUiBy == HudTier::CleanerUiBy::Hudless && d.hudPipelinesReady && f.hudResourcesReady && slot.bbView && slot.hudlessView;
 		f.cleanerUiShown[0] = feeds ? previous.backbuffer.Get() : nullptr;
 		f.cleanerUiShown[1] = feeds ? slot.backbuffer.Get() : nullptr;

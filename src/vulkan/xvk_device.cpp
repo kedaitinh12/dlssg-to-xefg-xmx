@@ -3122,10 +3122,10 @@ void SetCleanerUiWanted(ID3D12Device* device, bool on) noexcept
 }
 
 void SetCleanerUiPair(ID3D12Device* device, uint32_t pair, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* olderShown,
-                      ID3D12Resource* newerShown, bool alone) noexcept
+                      ID3D12Resource* newerShown, bool alone, bool byAlpha) noexcept
 {
     if (auto* own = Own<Device>(device))
-        own->SetCleanerUiPair(pair, Own<Resource>(older), Own<Resource>(newer), Own<Resource>(olderShown), Own<Resource>(newerShown), alone);
+        own->SetCleanerUiPair(pair, Own<Resource>(older), Own<Resource>(newer), Own<Resource>(olderShown), Own<Resource>(newerShown), alone, byAlpha);
 }
 
 void SetSharpHudCrashLatched(ID3D12Device* device, bool latched) noexcept

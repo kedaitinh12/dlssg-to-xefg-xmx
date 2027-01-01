@@ -35,6 +35,7 @@ public:
 	void Reset() noexcept;
 
 	static int32_t Base() noexcept { return base.load(std::memory_order_relaxed); } // HudAlphaBase's, for the menu. -2: it hasn't been looked at
+	static void Say(int32_t found) noexcept { base.store(found, std::memory_order_relaxed); } // native Vulkan's own (VulkanRuntime::RecordAlpha)
 
 private:
 	template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;

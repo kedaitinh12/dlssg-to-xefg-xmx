@@ -795,6 +795,9 @@ TURN_SHADERS: list[dict] = [
 ]
 OPTICAL_SHADERS += TURN_SHADERS
 
+# The compositions by a picture without interface that is made here
+MADE_SHADERS: list[dict] = [spec for spec in OPTICAL_SHADERS if "MADE" in spec["defines"] and spec["source"].split("/")[-1] == "DeltaCompositionQuads.comp"]
+
 # Sharper motion's compositions in the form for AMD's Windows driver. Each one goes in place of the one with its name but for the Straight. What
 # the others have files of their own for goes in its specialization constants: 0 is COLUMNS and 1 is TURNS
 STRAIGHT_SHADERS: list[dict] = [
@@ -2105,6 +2108,7 @@ def main() -> int:
     parser.add_argument("--build-model16", action="store_true", help="Build only the SPIR-V shaders for XeFG's model 16")
     parser.add_argument("--build-turns", action="store_true", help="Build only the SPIR-V shaders that go along the camera's turn")
     parser.add_argument("--build-straight", action="store_true", help="Build only Sharper motion's SPIR-V shaders for AMD's Windows driver")
+    parser.add_argument("--build-made", action="store_true", help="Build only Cleaner UI's compositions by a picture that is made here")
     parser.add_argument("--sharp-hud-from", type=Path, default=None, metavar="XEFG_SRC",
                         help="Take Sharper motion's and Cleaner UI's SPIR-V shaders from the headers of a Delta-FG checkout (its xefg/src)")
     for kind, d3d12_set in D3D12_SETS.items():
@@ -2218,9 +2222,9 @@ def main() -> int:
         manifest_path.write_text(json.dumps(existing_manifest, indent=2) + "\n", encoding="utf-8")
         return verify_artifacts(delta_dir, orig_path=orig_path)
 
-    if args.build_optical or args.build_model16 or args.build_turns or args.build_straight or args.sharp_hud_from is not None:
+    if args.build_optical or args.build_model16 or args.build_turns or args.build_straight or args.build_made or args.sharp_hud_from is not None:
         opt_entries: dict[str, dict] = {} if args.build_optical else dict(existing_manifest.get("optical_shaders", {}))
-        compiled = OPTICAL_SHADERS if args.build_optical else MODEL16_SHADERS if args.build_model16 else TURN_SHADERS if args.build_turns else STRAIGHT_SHADERS if args.build_straight else None
+        compiled = OPTICAL_SHADERS if args.build_optical else MODEL16_SHADERS if args.build_model16 else TURN_SHADERS if args.build_turns else STRAIGHT_SHADERS if args.build_straight else MADE_SHADERS if args.build_made else None
         for spec in SHARP_HUD_SHADERS if compiled is None else compiled:
             if compiled is None and spec["name"] in SHARP_HUD_OLDER and spec["name"] in opt_entries:
                 continue  # these stay as they are

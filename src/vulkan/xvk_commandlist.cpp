@@ -955,20 +955,24 @@ bool CommandList::EnsureHudImages(uint32_t w, uint32_t h, uint32_t pair, bool ca
             hud_.counted = static_cast<const volatile uint32_t*>(mapped);
         }
     }
+    const bool byAlpha = given && device_->IsCleanerUiByAlpha();
+    if (given && std::exchange(hud_.watchedByAlpha, byAlpha) != byAlpha) hud_.watch.Restart();
     if (ok && given && hud_.watched != pair) {
         hud_.watched = pair;
         const auto& watch = hud_.watch;
-        if (hud_.watch.Pair(hud_.counted, tilesX * tilesY, /*matched=*/false, device_->IsCleanerUiAlone(), pair) && (!watch.Refused() || std::has_single_bit(watch.Refusals())))
+        if (hud_.watch.Pair(hud_.counted, tilesX * tilesY, /*matched=*/false, !byAlpha && device_->IsCleanerUiAlone(), pair) && (!watch.Refused() || std::has_single_bit(watch.Refusals())))
             Log("cleaner_ui_image {\"state\":\"%s\",\"differs\":%u,\"as_frame_before\":%u,\"as_frame_after\":%u,\"with_the_scene\":%u}",
-                HudTier::CleanerUiByName(watch.By()), watch.Share(), watch.Late(), watch.Early(), watch.Along());
+                HudTier::CleanerUiByName(byAlpha ? watch.ByAlpha() : watch.By()), watch.Share(), watch.Late(), watch.Early(), watch.Along());
     }
     // Where the game's picture is the only way, looking at one that wasn't of use goes the same way as using it: nothing is cleaned by it
-    const bool alone = device_->IsCleanerUiAlone();
-    hud_.byImage = ok && given && (hud_.watch.Use() || (alone && hud_.watch.Look()));
+    // By the shown one's alpha it's the other way around: until it's known to be of use, the interface is found without it
+    const bool alone = !byAlpha && device_->IsCleanerUiAlone();
+    hud_.byImage = ok && given && (byAlpha ? hud_.watch.Use() && hud_.watch.Known() : hud_.watch.Use() || (alone && hud_.watch.Look()));
+    hud_.byAlpha = byAlpha && hud_.byImage;
     hud_.nothing = ok && alone && !hud_.byImage;
     hud_.by = hud_.nothing || (alone && !hud_.watch.Use()) ? HudTier::CleanerUiBy::HudlessTurnedDown :
-        ok && given ? hud_.watch.By() : HudTier::CleanerUiBy::Itself;
-    hud_.look = ok && given && !hud_.byImage && hud_.watch.Look();
+        ok && byAlpha ? hud_.watch.ByAlpha() : ok && given ? hud_.watch.By() : HudTier::CleanerUiBy::Itself;
+    hud_.look = ok && given && !hud_.byImage && (hud_.watch.Look() || (byAlpha && hud_.watch.Use()));
     if (ok && !hud_.byImage && !hud_.nothing && !hud_.scenes) {
         for (uint32_t i = 0; i < 2u && ok; ++i)
             ok = make(hud_.masks[i], 2u, DXGI_FORMAT_R8G8_UNORM) && make(hud_.wides[i], 4u, DXGI_FORMAT_R8G8_UNORM) &&
@@ -1628,9 +1632,9 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
         passes.hasBare = true;
     }
     if (firstByImage && hud_.byImage) {
-        // What the game draws in its picture too, as the lines of a scope
-        if (!share(use, {20u, 21u, 27u, 28u, 192u}) || !addPictures(use) || !addLists(use, true) ||
-            !finishByImage(passes.passes[passes.passCount++], kHudDrawn, tilesX, DeltaHudGroups(tilesY, 4u)))
+        // What the game draws in its picture too, as the lines of a scope. The ones by the alpha have none: that one tells all of the interface
+        if (!hud_.byAlpha && (!share(use, {20u, 21u, 27u, 28u, 192u}) || !addPictures(use) || !addLists(use, true) ||
+                              !finishByImage(passes.passes[passes.passCount++], kHudDrawn, tilesX, DeltaHudGroups(tilesY, 4u))))
             return false;
         // How far the interface that moves went: roughly, to a part of a pixel, and by the tiles around
         auto& coarse = passes.passes[passes.passCount++];
@@ -1745,17 +1749,21 @@ bool CommandList::PrepareCleanerUi(ResolvedDispatch& pool, const PipelineState::
     }
     // By the game's pictures, the mask's list are the tiles that interface goes through on its way, and the layer's the ones where it stays, and
     // the ones without any that read from those are apart. The last two are the ones with what the game draws in both of its pictures
+    // The ones by the alpha say as well where the scene behind the interface isn't known
+    const bool tells = hud_.byAlpha && variants.cleanerUiMade;
     for (const auto [pipe, list] : {std::pair{&plain, uint32_t(kHudListPlain)},
                                     std::pair{hud_.byImage ? &variants.sharpHud[kQuadsSway] : &masked, uint32_t(kHudListMask)},
-                                    std::pair{&variants.sharpHud[hud_.byImage ? kQuadsBare : byMade ? kQuadsMade : kQuadsLayer], uint32_t(kHudListLayer)},
-                                    std::pair{&variants.sharpHud[hud_.byImage ? kQuadsReads : kQuadsReadsMade], uint32_t(kHudListReads)},
+                                    std::pair{&variants.sharpHud[tells ? kQuadsMade : hud_.byImage ? kQuadsBare : byMade ? kQuadsMade : kQuadsLayer], uint32_t(kHudListLayer)},
+                                    std::pair{&variants.sharpHud[hud_.byImage && !tells ? kQuadsReads : kQuadsReadsMade], uint32_t(kHudListReads)},
                                     std::pair{&variants.sharpHud[kQuadsDrawn], uint32_t(kHudListDrawn)},
                                     std::pair{&variants.sharpHud[kQuadsMarks], uint32_t(kHudListMarks)}}) {
         if (byMade && list == kHudListMask) continue;
         if (!hud_.byImage && (list == kHudListReads ? !byMade : list >= kHudListDrawn)) continue;
+        if (hud_.byAlpha && (list == kHudListDrawn || list == kHudListMarks)) continue;
         auto& c = passes.compositions[passes.composeCount++];
         if (!FillFrom(c, *pipe, pool)) return false;
         memcpy(c.push.data(), composition.push.data(), c.pushBytes);
+        if (list == kHudListLayer || list == kHudListReads) c.push[0] = tells ? 1u : 0u; // known for sure, which only the ones with MADE read
         c.x = c.y = c.z = 0u;
         c.indirect = (byMade ? hud_.madeLists : hud_.lists)->buffer();
         c.indirectOffset = DeltaHudListAt(list);

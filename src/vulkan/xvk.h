@@ -329,8 +329,9 @@ void SetCleanerUiWanted(ID3D12Device* device, bool on) noexcept;
 // game's pictures without interface for the two, whole and of the output's size, or null. olderShown, newerShown: the shown ones, if XeFG has
 // those without interface in their place: the compositions go on with these. They are only read until the next call.
 // alone: Cleaner UI goes by the game's pictures or not at all (OpticalD3d12Policy::HudColorsLink::SetAlone)
+// byAlpha: they aren't the game's, but made of the shown ones' alphas (src/HudByAlpha.h)
 void SetCleanerUiPair(ID3D12Device* device, uint32_t pair, ID3D12Resource* older = nullptr, ID3D12Resource* newer = nullptr,
-                      ID3D12Resource* olderShown = nullptr, ID3D12Resource* newerShown = nullptr, bool alone = false) noexcept;
+                      ID3D12Resource* olderShown = nullptr, ID3D12Resource* newerShown = nullptr, bool alone = false, bool byAlpha = false) noexcept;
 void SetSharpHudCrashLatched(ID3D12Device* device, bool latched) noexcept;
 // Before XeFG makes a context's pipelines: the bits of its output's colours, 1 if its depth is reversed, 0 if not, and its model. OpticalCompose
 // then only makes its own for that. 0 and -1: not known, all of them

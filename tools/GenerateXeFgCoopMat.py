@@ -433,6 +433,39 @@ def main() -> int:
                 print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
                 return 1
             print(f"ok   [panels] {out_spv.name} ({len(data)} bytes)")
+    # And so are the ones that make a picture without interface of the frame's alpha (src/HudByAlpha.cpp)
+    alpha_source = args.source.parents[2] / "HudByAlpha.cpp"
+    if alpha_source.is_file():
+        found = re.search(r'kHudByAlphaHlsl\[\] = R"\((.*?)\)";', alpha_source.read_text(encoding="utf-8"), re.S)
+        if not found:
+            print(f"error: no shader in {alpha_source}", file=sys.stderr)
+            return 1
+        hud_dir = args.output / "hud"
+        hud_dir.mkdir(parents=True, exist_ok=True)
+        text = found.group(1)
+        for old, new in (
+            ("cbuffer Constants : register(b0)", "[[vk::push_constant]] cbuffer Constants"),
+            ("RWTexture2D<unorm float4> bare : register(u0)", "[[spv::format_rgb10a2]] RWTexture2D<float4> bare : register(u4)"),
+            ("RWByteAddressBuffer words : register(u1)", "RWByteAddressBuffer words : register(u5)"),
+            ("SamplerState linearClamp : register(s0)", "SamplerState linearClamp : register(s6)"),
+            ("<< 2, 1, before)", "<< 2, 1u, before)"),
+        ):
+            if text.count(old) != 1:
+                print(f"error: HudByAlpha.cpp's shader has no \"{old}\"", file=sys.stderr)
+                return 1
+            text = text.replace(old, new)
+        for fname, entry in (("count", "AlphaCountCS"), ("picture", "AlphaPictureCS")):
+            hlsl = hud_dir / f"alpha_{fname}.hlsl"
+            out_spv = hud_dir / f"alpha_{fname}.spv"
+            hlsl.write_text(text, encoding="utf-8")
+            cmd = [str(args.glslang), "-D", "-V", "--target-env", "vulkan1.3", "-S", "comp", "-e", "main", "--source-entrypoint", entry, "-o", str(out_spv), str(hlsl)]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            hlsl.unlink()
+            data = out_spv.read_bytes() if proc.returncode == 0 else b""
+            if len(data) < 20 or len(data) % 4 or struct.unpack_from("<I", data)[0] != 0x07230203:
+                print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+                return 1
+            print(f"ok   [alpha] {out_spv.name} ({len(data)} bytes)")
     shown_source = args.source.parent / "xefg_interface_shown.comp"
     if shown_source.is_file():
         hud_dir = args.output / "hud"
