@@ -2271,7 +2271,9 @@ int main(int argc, char** argv)
 		{
 			const bool found = until(120000.0, [&] { return Count(Text(hostLog), "compared with what Frayxel finds") >= 1u; });
 			const size_t before = shownFrames();
-			Check("Frayxel gets the game's motion vectors, and its frames go on", found && play(24, nullptr) && shownFrames() > before + 24u, std::to_string(shownFrames() - before) + " frames");
+			const bool goesOn = found && play(24, nullptr);
+			const size_t more = shownFrames() - before;
+			Check("Frayxel gets the game's motion vectors, and its frames go on", goesOn && more > 24u, std::to_string(more) + " frames");
 			return finish();
 		}
 		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), kind) >= 1u; }) && anew(); }, [&](int pictures) { return play(pictures, nullptr); }, camera);

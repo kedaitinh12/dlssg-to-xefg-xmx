@@ -59,7 +59,8 @@ float Nearness(int2 at)
 }
 
 // How much the surface that the pixel is on changes around it with the motion a (x), and with b (y). Both are in half pixels of the picture
-float2 ChangeOfSurface(int2 id, float2 a, float2 b)
+// light: how much lighter the picture is than the one before
+float2 ChangeOfSurface(int2 id, float2 a, float2 b, float light)
 {
     const float2 toScene = float2(sceneSize) / float2(size);
     const float here = Nearness(min(int2((float2(id) + 0.5) * toScene), int2(sceneSize) - 1));
@@ -71,36 +72,36 @@ float2 ChangeOfSurface(int2 id, float2 a, float2 b)
         if (abs(Nearness(min(int2((float2(at) + 0.5) * toScene), int2(sceneSize) - 1)) - here) > 0.06 * here + 1e-6)
             continue;
         const float2 middle = float2(at) + 0.5;
-        const float2 was = float2(Before.SampleLevel(Smooth, (middle + a) / float2(size), 0), Before.SampleLevel(Smooth, (middle + b) / float2(size), 0));
+        const float2 was = light * float2(Before.SampleLevel(Smooth, (middle + a) / float2(size), 0), Before.SampleLevel(Smooth, (middle + b) / float2(size), 0));
         sum += min(abs(Now[at] - was), 12.0 / 255.0); // what was hidden has nothing to be compared with
         count += 1.0;
     }
     return sum / max(count, 1.0);
 }
 
-// The same without how light the two pictures are on average there: a light that goes on, or a picture that fades, makes every motion look wrong alike
-float2 ChangeOfDetail(int2 id, float2 a, float2 b)
+// How much lighter the picture has become around a place, by the game's vectors: a light that goes on, or a picture that fades, makes every motion look wrong alike.
+// The middle one of nine places, as some of them can be on what the game's vectors don't know of
+float Lighter(int2 id)
 {
     const float2 toScene = float2(sceneSize) / float2(size);
-    const float here = Nearness(min(int2((float2(id) + 0.5) * toScene), int2(sceneSize) - 1));
-    float2 apart[25], sum = float2(0.0, 0.0);
-    float count = 0.0;
-    int i;
-    [unroll] for (i = 0; i < 25; ++i)
+    float by[9];
+    int i, k;
+    [unroll] for (i = 0; i < 9; ++i)
     {
-        const int2 at = clamp(id + int2(i % 5, i / 5) - 2, 0, int2(size) - 1);
-        const float2 middle = float2(at) + 0.5;
-        const bool same = abs(Nearness(min(int2(middle * toScene), int2(sceneSize) - 1)) - here) <= 0.06 * here + 1e-6;
-        // What isn't of the surface counts for nothing, and is marked by more than two pictures can differ by
-        apart[i] = same ? Now[at] - float2(Before.SampleLevel(Smooth, (middle + a) / float2(size), 0), Before.SampleLevel(Smooth, (middle + b) / float2(size), 0)) : 1000.0;
-        sum += same ? apart[i] : 0.0;
-        count += same ? 1.0 : 0.0;
+        const int2 at = clamp(id + int2(i % 3 - 1, i / 3 - 1) * ((i & 1) != 0 ? 40 : 24) + int2(i == 4 ? 60 : 0, 0), 0, int2(size) - 1);
+        const float2 moved = Vectors.Load(int3(min(int2((float2(at) + 0.5) * toScene), int2(sceneSize) - 1), 0)) * toPicture * 0.5;
+        const float was = Before.SampleLevel(Smooth, (float2(at) + 0.5 + (all(isfinite(moved)) ? moved : 0.0)) / float2(size), 0);
+        by[i] = (Now[at] + 0.02) / (was + 0.02);
     }
-    const float2 mean = sum / max(count, 1.0);
-    sum = float2(0.0, 0.0);
-    [unroll] for (i = 0; i < 25; ++i)
-        sum += apart[i].x < 500.0 ? min(abs(apart[i] - mean), 12.0 / 255.0) : 0.0;
-    return sum / max(count, 1.0);
+    // As far as the fifth of them in order
+    [unroll] for (i = 0; i < 5; ++i)
+        [unroll] for (k = i + 1; k < 9; ++k)
+        {
+            const float less = min(by[i], by[k]), more = max(by[i], by[k]);
+            by[i] = less;
+            by[k] = more;
+        }
+    return clamp(by[4], 0.25, 4.0);
 }
 
 // A game's vectors don't know of shadows, smoke and what is seen through a window, nor of what its shaders move without saying so. Nor does a vector lead to
@@ -114,7 +115,7 @@ float2 GamesOrFound(uint2 id, float2 game, float2 found)
     const float2 apart = found - game;
     if (dot(apart, apart) < 1.0)
         return game;
-    const float2 change = ChangeOfDetail(int2(id), game * 0.5, found * 0.5);
+    const float2 change = ChangeOfSurface(int2(id), game * 0.5, found * 0.5, Lighter(int2(id)));
     return change.y * 2.0 + 2.0 / 255.0 < change.x ? found : game;
 }
 
@@ -158,7 +159,7 @@ void main(uint2 id : SV_DispatchThreadID)
                 v = expected;
             else if (all(isfinite(expected)))
             {
-                const float2 change = ChangeOfSurface(int2(id), expected * 0.5, v * 0.5);
+                const float2 change = ChangeOfSurface(int2(id), expected * 0.5, v * 0.5, 1.0);
                 if (change.x <= change.y * 1.25 + 0.5 / 255.0)
                     v = expected;
             }
