@@ -485,6 +485,9 @@ Fork arithmetic modifications in W1c (only two locations):
 - That the scene and the interface of a picture can be on several command lists, whose order is only known when they are handed over (`Between` in
   `third_party/scene_feed/scene_feed/layer_policy.h`), is after `nr_asi_hudcap.cpp` of **DLSSNR-RDNA3** (MIT, Copyright (c) 2026 mochizuki0323).
   So is that in Vulkan the picture is copied before a render pass that keeps what is in the window's image (`BackPicture` there).
+- That a game which waits for its swap chain is slowed by a picture that is held back, that one more on its way is enough, and that it is taken back by a wait
+  (`OneMore` in `src/standalone/PacerPolicy.h`, `GiveOneMore` in `src/standalone/front/DxgiFront.cpp`), is after `nr_frame_latency.hpp` of **DLSSNR-AMD** 0.1.2
+  (https://gitlab.com/mochizuki0323/DLSSNR-AMD, MIT, Copyright (c) 2026 mochizuki0323).
 - `src/standalone/QuietQueue.h`, a queue that overlays don't take for the game's, is after `DiscreetQueue` of the **mGPU-Optiscaler-Plugin**
   (`src/adapters/dxgi/discreet_queue.cpp`, GPL-3.0).
 - `src/standalone/TwoCards.cpp`, frames made on a second graphics card, goes the way of the **mGPU-Optiscaler-Plugin** (`src/adapters/d3d12_cross_adapter`,

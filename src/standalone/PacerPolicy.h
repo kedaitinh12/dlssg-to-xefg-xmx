@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <utility>
@@ -802,6 +803,43 @@ private:
 	std::array<int64_t, kPictures> left{};
 	int64_t second, due = 0, interval = 0, lead = 0;
 	size_t count = 0u;
+};
+
+// A game can wait before each picture until fewer than so many of its pictures are on their way to the display (DXGI's frame latency waitable object). With
+// room for a single one it begins a picture only when the display has taken the one before, and it takes them at its own moments. The standalone holds a
+// picture back until any moment between two of those, so what is left until the next one is lost to the game on top of that: the limit is missed now and
+// then, and the game is slower than the limit and uneven. With a second picture on its way it isn't, and a third changes nothing more.
+// When the game gets that one: with LowLatency at once, as the game can't work ahead by more than a picture there. Else when the limit holds some of its
+// pictures back and others miss it. A game that the limit never touches is as fast as it is by itself, and one that never misses it has nothing to win:
+// both stay as they are, as another picture on its way can be another picture of delay. Once it has it, it keeps it for as long as it is held.
+// That the game waits for a picture that is held back, and that one more is enough, is DLSSNR-AMD's (nr_frame_latency.hpp, mochizuki0323, MIT)
+class OneMore
+{
+public:
+	static constexpr uint32_t kRoom = 2u; // pictures on their way that a game has room for then
+
+	// With every picture that the front takes. limited: there is a shortest time for it. late: it came when that was over
+	void Next(bool limited, bool late, bool oneAhead) noexcept
+	{
+		ahead = oneAhead;
+		if (!limited)
+		{
+			misses = false;
+			known = lates = 0u;
+			return;
+		}
+		lates = lates << 1 | (late ? 1u : 0u);
+		if (known < kPictures)
+			++known;
+		const auto n = static_cast<uint32_t>(std::popcount(lates));
+		misses |= known == kPictures && n >= kSome && n <= kPictures - kSome;
+	}
+	bool Wanted() const noexcept { return ahead || misses; }
+
+private:
+	static constexpr uint32_t kPictures = 32u, kSome = 4u;
+	uint32_t lates = 0u, known = 0u; // a bit for each of the last pictures
+	bool ahead = false, misses = false;
 };
 
 // The game's side as well: a game whose pictures take short and long in turn, as with a shadow map in every second one, is shown evenly but moves

@@ -95,6 +95,13 @@ public:
 	// The host's surface covers the window: the game's own picture isn't seen, and needn't wait for the display
 	bool Covered() const noexcept { return covered; }
 	bool Taking() const noexcept { return taking; } // after Next(): the host is there and wants pictures, if not this one
+	// A game that waits for its own pictures is to have one more on its way, as it is held back (OneMore). On the thread that shows them
+	bool WantsOneMore() const noexcept { return covered && givesOneMore; }
+	void Waits(uint32_t how) noexcept // for the menu: kWaits...
+	{
+		if (block)
+			block->gameWaits.store(how, std::memory_order_relaxed);
+	}
 	Block& Shares() const noexcept { return *block; }
 	bool WantsScene() const noexcept { return scene; } // Scene.h
 	bool Borderless() const noexcept { return active && borderless; } // exclusive fullscreen is made a window as large as the screen
@@ -160,6 +167,8 @@ private:
 	std::optional<LimitStart> limitStart; // in the limiter's place, with limitAtStart
 	int64_t startHeld = 0;                // how long the game was held at the start of this picture
 	std::optional<Evener> evener; // with the first picture that is to be evened out
+	OneMore oneMore;
+	bool givesOneMore = false;
 	Thinner thinner;
 	uint64_t lastBeat = 0u;
 	int64_t lastBeatAt = 0;

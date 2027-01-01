@@ -5,6 +5,8 @@ Frame generation has to wait for the next picture, so it adds about half of one 
 - **Keep to what the display can show** (`LimitToDisplay`, on): slows the game down a little, so that no frame is lost. Without it, frames over the display's rate make the motion uneven.
 - **Keep the game from working ahead** (`LowLatency`): where the graphics card holds the game up, its pictures wait in line, and what you did with them. Less delay, hardly any fewer
   frames. Games with Reflex, Anti-Lag 2 or XeLL do better with those.
+- **One more picture on its way while the game is held back** (`OneMorePicture`, on): for games that wait until the display has taken their last picture. Without it they fall below
+  the limit and move unevenly. Other games aren't touched.
 - **Slow the game down before a picture, not after it** (`LimitAtStart`): a limited game waits before it reads your input. In made-up games the delay went from 25 to 11 ms.
 - **Even out the game's pictures** (`EvenPictures`): for games that take short and long in turn.
 - **Give a full graphics card some room** (`EaseOff`): for games that stutter because the card works all the time. Up to 15 % fewer pictures.

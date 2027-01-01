@@ -509,6 +509,11 @@ Step Front::Next(const Picture& picture, uint64_t taken, void (*drawn)(uint64_t 
 		FrontLog("the game has the display for itself (exclusive fullscreen), nothing can be shown over it. Use borderless or windowed, or Borderless=1 in the ini");
 	}
 	Cover(state == static_cast<uint32_t>(HostState::Showing) && alive && visible && !picture.exclusive, picture.window);
+	if (!covered)
+	{
+		oneMore = {};
+		givesOneMore = false;
+	}
 	WatchInput(picture.window, block);
 
 	if (state == static_cast<uint32_t>(HostState::Failed) || state == static_cast<uint32_t>(HostState::Passing) || !visible || picture.exclusive)
@@ -575,7 +580,10 @@ Step Front::Next(const Picture& picture, uint64_t taken, void (*drawn)(uint64_t 
 			limitStart.reset();
 		else if (!limitStart)
 			limitStart.emplace(TicksPerSecond());
-		int64_t at = limitStart ? limitStart->Shown(Now(), minimum) : limiter.Next(Now(), minimum);
+		const int64_t ready = Now();
+		int64_t at = limitStart ? limitStart->Shown(ready, minimum) : limiter.Next(ready, minimum);
+		oneMore.Next(minimum > 0, at <= ready, low);
+		givesOneMore = oneMore.Wanted() && block->oneMore.load(std::memory_order_relaxed) != 0u;
 		if (block->even.load(std::memory_order_relaxed) != 0u)
 		{
 			if (!evener)

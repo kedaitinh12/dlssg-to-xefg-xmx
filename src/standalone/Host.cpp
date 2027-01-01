@@ -170,6 +170,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.madeBy = static_cast<MadeBy>((std::max)(number(L"Generator", 0), 0));
 	s.frayxelPairs = static_cast<uint32_t>((std::max)(number(L"FrayxelPairs", static_cast<int>(s.frayxelPairs)), 0));
 	s.lowLatency = number(L"LowLatency", s.lowLatency) != 0;
+	s.oneMore = number(L"OneMorePicture", s.oneMore) != 0;
 	s.antiLagNotice = number(L"AntiLagNotice", s.antiLagNotice) != 0;
 	s.upscale = number(L"Upscale", s.upscale) != 0;
 	s.scaler = static_cast<Scaler>((std::max)(number(L"Scaler", 0), 0));
@@ -227,7 +228,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 	return number(L"Measurements", s.measure) && number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) && number(L"LeastFps", static_cast<int>(s.leastFps)) &&
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
 		number(L"EvenPictures", s.evenPictures) && number(L"EaseOff", s.easeOff) && number(L"LimitAtStart", s.limitAtStart) && number(L"CopyAhead", s.copyAhead) && number(L"PaceByGame", s.paceByGame) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) && number(L"FrayxelPairs", static_cast<int>(s.frayxelPairs)) &&
-		number(L"LowLatency", s.lowLatency) && number(L"AntiLagNotice", s.antiLagNotice) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) && number(L"FramesOn", static_cast<int>(s.framesOn)) &&
+		number(L"LowLatency", s.lowLatency) && number(L"OneMorePicture", s.oneMore) && number(L"AntiLagNotice", s.antiLagNotice) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) && number(L"FramesOn", static_cast<int>(s.framesOn)) &&
 		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"FindMovers", s.findMovers) && number(L"TwoMotions", s.twoMotions) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) && number(L"FsrShaders", static_cast<int>(s.fsrShaders)) &&
 		number(L"SrSharpness", s.srSharpness) && number(L"SrTrails", s.srTrails) && number(L"SrSteady", s.srSteady) && number(L"SharperTextures", s.sharperTextures) &&
 		number(L"Ssgi", s.light.on) && number(L"SsgiLight", s.light.light) && number(L"SsgiShade", s.light.shade) && number(L"SsgiReach", s.light.reach) &&
@@ -493,6 +494,7 @@ private:
 		block.oneAhead.store(s.lowLatency ? 1u : 0u, std::memory_order_relaxed);
 		block.even.store(s.evenPictures && on ? 1u : 0u, std::memory_order_relaxed);
 		block.limitAtStart.store(s.limitAtStart && on ? 1u : 0u, std::memory_order_relaxed);
+		block.oneMore.store(s.oneMore && on ? 1u : 0u, std::memory_order_relaxed);
 		if (s.targetFps != target)
 		{
 			target = s.targetFps;
@@ -2366,8 +2368,9 @@ private:
 			workFormat == DXGI_FORMAT_R16G16B16A16_FLOAT ? ", HDR (half floats)" : colorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ? ", HDR10" : "");
 		head.display = text;
 		head.frames = std::string(generatorName.load(std::memory_order_relaxed)) + (gamesOwn == 3u ? ", by the game's own depth and motion" : gamesOwn == 1u ? ", by the game's own depth" : ", by the motion found in the pictures");
-		std::snprintf(text, sizeof(text), "v-sync %d, limited to the display %d, low latency %d, Frame Warp %d, super resolution %u, upscale %d, copy ahead %d, by the game's pace %d, multiplier %u, steady rate %u", s.vsync,
-			s.limitToDisplay, s.lowLatency, s.warp, s.superResolution, s.upscale, s.copyAhead, s.paceByGame, s.multiplier, s.targetFps);
+		const uint32_t waits = block.gameWaits.load(std::memory_order_relaxed);
+		std::snprintf(text, sizeof(text), "v-sync %d, limited to the display %d, low latency %d, one more picture %d (%s), Frame Warp %d, super resolution %u, upscale %d, copy ahead %d, by the game's pace %d, multiplier %u, steady rate %u", s.vsync,
+			s.limitToDisplay, s.lowLatency, s.oneMore, waits == kWaitsOneMore ? "in use" : waits == kWaitsItsOwn ? "not in use" : "the game doesn't wait", s.warp, s.superResolution, s.upscale, s.copyAhead, s.paceByGame, s.multiplier, s.targetFps);
 		head.settings = text;
 
 		Zip zip;
