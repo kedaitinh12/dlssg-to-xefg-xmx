@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # the bar makes Windows PowerShell many times slower
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $edition = '@EDITION@' # OptiScaler or Standalone: the package's maker puts it here
-$here = Split-Path -Parent $env:XEMFG_SELF
+$here = [IO.Path]::GetDirectoryName($env:XEMFG_SELF)
 $mod = Join-Path $here 'custom\XeMFG XMX\dlssg'
 $list = Join-Path $here 'Get-files.list.txt' # what was downloaded, for "remove"
 
@@ -30,6 +30,14 @@ $xess = 'https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d8
 
 function Say([string]$text, [string]$color = 'Gray') { Write-Host $text -ForegroundColor $color }
 
+# By .NET, as some of PowerShell's own commands take the brackets in "a game [2024]" for a pattern
+function Get-File([string]$url, [string]$to) {
+    $client = New-Object Net.WebClient
+    $client.Headers['User-Agent'] = 'XeMFG'
+    try { $client.DownloadFile($url, $to) } finally { $client.Dispose() }
+}
+function Add-ToList([string]$name) { [IO.File]::AppendAllText($list, "$name`r`n") }
+
 function Get-Sha256([string]$file) {
     $stream = [IO.File]::OpenRead($file)
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -38,20 +46,21 @@ function Get-Sha256([string]$file) {
 
 # A file that somebody else has put there stays as it is
 function Get-One([string]$url, [string]$to, [string]$sha256) {
-    $name = Split-Path -Leaf $to
+    $name = [IO.Path]::GetFileName($to)
     $mine = (Test-Path -LiteralPath $list) -and (@(Get-Content -LiteralPath $list) -contains $to.Substring($here.Length + 1))
     if (Test-Path -LiteralPath $to) {
         if ($sha256 -and (Get-Sha256 $to) -eq $sha256) { Say "  $name is there already"; return }
         if (-not $mine) { Say "  There is a $name already, another version. It stays. Delete it first if you want this one"; return }
     }
     Say "  $name ..."
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
     $part = "$to.part"
-    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $part -Headers @{ 'User-Agent' = 'XeMFG' }
+    Get-File $url $part
     $is = Get-Sha256 $part
     if ($sha256 -and $is -ne $sha256) { Remove-Item -LiteralPath $part; throw "$name isn't the file that it should be (SHA-256 $is). Nothing was changed." }
-    Move-Item -LiteralPath $part -Destination $to -Force
-    if (-not $mine) { Add-Content -LiteralPath $list -Value $to.Substring($here.Length + 1) }
+    if (Test-Path -LiteralPath $to) { Remove-Item -LiteralPath $to -Force }
+    [IO.File]::Move($part, $to)
+    if (-not $mine) { Add-ToList $to.Substring($here.Length + 1) }
     Say "  $name is there" 'Green'
 }
 
@@ -92,7 +101,7 @@ function Get-Streamline {
     $zip = Join-Path ([IO.Path]::GetTempPath()) ('xemfg-' + [Guid]::NewGuid().ToString('N') + '.zip')
     try {
         Say "  $($found.Name), nearly 300 MB ..."
-        Invoke-WebRequest -UseBasicParsing -Uri $found.Url -OutFile $zip -Headers @{ 'User-Agent' = 'XeMFG' }
+        Get-File $found.Url $zip
         if ($found.Sha256 -and (Get-Sha256 $zip) -ne $found.Sha256) { throw "$($found.Name) didn't arrive whole. Try again." }
         Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
         $archive = [IO.Compression.ZipFile]::OpenRead($zip)
@@ -101,10 +110,10 @@ function Get-Streamline {
             $files = @($archive.Entries | Where-Object { ($_.FullName -replace '\\', '/') -match '(^|/)bin/x64/[^/]+\.(dll|license\.txt)$|(^|/)bin/x64/[^/]*license[^/]*\.txt$|^[^/]*license[^/]*\.txt$' })
             if (-not ($files.Name -contains 'sl.interposer.dll')) { throw "$($found.Name) hasn't got its dlls where they used to be" }
             $to = Join-Path $here 'streamline'
-            New-Item -ItemType Directory -Force -Path $to | Out-Null
+            [IO.Directory]::CreateDirectory($to) | Out-Null
             foreach ($file in $files) {
                 [IO.Compression.ZipFileExtensions]::ExtractToFile($file, (Join-Path $to $file.Name), $true)
-                Add-Content -LiteralPath $list -Value "streamline\$($file.Name)"
+                Add-ToList "streamline\$($file.Name)"
             }
         } finally { $archive.Dispose() }
         Say "  Streamline $($found.Tag): $(@($files | Where-Object { $_.Name -like '*.dll' }).Count) dlls are there" 'Green'

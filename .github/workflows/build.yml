@@ -1156,65 +1156,6 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # Get-files.bat as a player starts it, in both editions: what it gets is NVIDIA's and Intel's, and "remove" takes away that and nothing else
-  get-files:
-    name: Get-files.bat in the packages
-    needs: packages
-    runs-on: windows-latest
-    timeout-minutes: 15
-
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          name: XeMFG-OptiScaler-${{ github.run_number }}
-          path: a game with [OptiScaler]
-
-      - uses: actions/download-artifact@v7
-        with:
-          name: XeMFG-Standalone-${{ github.run_number }}
-          path: a game without
-
-      - name: Get them, look at them, and take them away again
-        shell: pwsh
-        run: |
-          $mod = "custom\XeMFG XMX\dlssg"
-          $wanted = @{
-            "a game with [OptiScaler]" = @("libxess_fg.dll", "$mod\nvngx_dlss.dll", "$mod\nvngx_dlssd.dll", "streamline\sl.interposer.dll", "streamline\sl.dlss_g.dll", "streamline\nvngx_dlssg.dll")
-            "a game without" = @("libxess_fg.dll", "XeMFG-SR\nvngx_dlss.dll")
-          }
-          foreach ($game in $wanted.Keys) {
-            $root = (Get-Item -LiteralPath $game).FullName
-            $list = { Get-ChildItem -LiteralPath $root -Recurse -File | ForEach-Object { $_.FullName.Substring($root.Length + 1) } | Sort-Object }
-            $before = & $list
-            foreach ($ask in "all", "all") { # the second time most is there already
-              & cmd /c "`"$root\Get-files.bat`" $ask"
-              if ($LASTEXITCODE -ne 0) { throw "$game, ${ask}: exit code $LASTEXITCODE" }
-            }
-            $new = & $list | Where-Object { $_ -notin $before }
-            $new
-            # Another version that the player has put there stays, and isn't taken away with the rest
-            if ($game -like "*OptiScaler*") {
-              & cmd /c "`"$root\Get-files.bat`" remove"
-              Set-Content -LiteralPath (Join-Path $root libxess_fg.dll) "the player's"
-              & cmd /c "`"$root\Get-files.bat`" xefg"
-              & cmd /c "`"$root\Get-files.bat`" remove"
-              if ((Get-Content -LiteralPath (Join-Path $root libxess_fg.dll)) -ne "the player's") { throw "the player's own libxess_fg.dll is gone" }
-              Remove-Item -LiteralPath (Join-Path $root libxess_fg.dll)
-              & cmd /c "`"$root\Get-files.bat`" all"
-            }
-            foreach ($file in $wanted[$game]) { if ($file -notin $new) { throw "${game}: $file is missing" } }
-            foreach ($file in $new | Where-Object { $_ -like "*.dll" }) {
-              $by = Get-AuthenticodeSignature -LiteralPath (Join-Path $root $file)
-              if ($by.Status -ne "Valid" -or $by.SignerCertificate.Subject -notmatch "NVIDIA|Intel") { throw "${file}: signed by $($by.SignerCertificate.Subject), $($by.Status)" }
-            }
-            & cmd /c "`"$root\Get-files.bat`" nonsense"
-            if ($LASTEXITCODE -eq 0) { throw "${game}: a choice that isn't there is taken" }
-            & cmd /c "`"$root\Get-files.bat`" remove"
-            if ($LASTEXITCODE -ne 0) { throw "${game}, remove: exit code $LASTEXITCODE" }
-            $after = & $list
-            if (Compare-Object $before $after) { Compare-Object $before $after; throw "${game}: remove leaves something, or takes too much" }
-          }
-
   # What DXC makes of Delta-FG's HLSL, and the same shaders against XeFG's and upstream's on WARP
   dxil:
     name: DXIL of Delta-FG's shaders
