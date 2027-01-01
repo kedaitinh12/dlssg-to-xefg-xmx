@@ -378,6 +378,14 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	ImGui::EndDisabled();
 	ImGui::Checkbox("V-Sync", &s.vsync);
 	Tip("No tearing without a variable refresh rate, for more latency.");
+	int framesOn = static_cast<int>(s.framesOn);
+	if (ImGui::Combo("Graphics card for the frames (Experimental)", &framesOn, "the game's\0the one the display is connected to\0another one\0"))
+		s.framesOn = static_cast<uint32_t>(framesOn);
+	Tip("For a computer with two graphics cards: the second one makes the frames and shows them, and the first has all of its time for the game. Every picture\n"
+		"goes through the computer's memory once, so it is seen some milliseconds later. Connect the display to the card that makes the frames, or Windows\n"
+		"has to bring every one of them back. Takes effect when the game starts the next time. Nobody has run it on two cards yet.");
+	if (news.twoCards)
+		ImGui::TextDisabled("The frames are made on another card than the game's. A picture gets out of the game's in %.1f ms", static_cast<double>(news.acrossMs));
 	const bool canHaveScene = !outside && (block.api == Api::D3D11 || block.api == Api::D3D12 || block.api == Api::Vulkan);
 	ImGui::BeginDisabled(!canHaveScene);
 	ImGui::Checkbox("The game's own depth and motion", &s.sceneData);

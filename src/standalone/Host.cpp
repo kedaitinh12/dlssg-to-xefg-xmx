@@ -6,6 +6,8 @@
 // Two queues and two threads. The worker records everything that makes frames on a compute queue. The other thread owns the surface: it
 // waits on the CPU for a frame to be done, until its time has come, then copies and presents it on a direct queue of its own. No queue ever
 // waits for another one on the GPU, and never for the game's.
+//
+// Both are on the card that the game draws with. With FramesOn they can be on another one, and the pictures go there first (TwoCards.h).
 
 #include "Host.h"
 
@@ -22,6 +24,7 @@
 #include "QuietQueue.h"
 #include "SceneTally.h"
 #include "TestRunPolicy.h"
+#include "TwoCards.h"
 #include "Warp.h"
 #include "../WineCompat.h"
 #include "../warp/QueueWait.h"
@@ -172,6 +175,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.scaler = static_cast<Scaler>((std::max)(number(L"Scaler", 0), 0));
 	s.sharpness = number(L"Sharpness", s.sharpness);
 	s.vsync = number(L"VSync", s.vsync) != 0;
+	s.framesOn = static_cast<uint32_t>((std::max)(number(L"FramesOn", static_cast<int>(s.framesOn)), 0));
 	s.sceneData = number(L"SceneData", s.sceneData) != 0;
 	s.findInterface = number(L"FindInterface", s.findInterface) != 0;
 	s.findMovers = number(L"FindMovers", s.findMovers) != 0;
@@ -222,7 +226,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 	return number(L"Measurements", s.measure) && number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) && number(L"LeastFps", static_cast<int>(s.leastFps)) &&
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
 		number(L"EvenPictures", s.evenPictures) && number(L"EaseOff", s.easeOff) && number(L"LimitAtStart", s.limitAtStart) && number(L"CopyAhead", s.copyAhead) && number(L"PaceByGame", s.paceByGame) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) && number(L"FrayxelPairs", static_cast<int>(s.frayxelPairs)) &&
-		number(L"LowLatency", s.lowLatency) && number(L"AntiLagNotice", s.antiLagNotice) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) &&
+		number(L"LowLatency", s.lowLatency) && number(L"AntiLagNotice", s.antiLagNotice) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) && number(L"FramesOn", static_cast<int>(s.framesOn)) &&
 		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"FindMovers", s.findMovers) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) && number(L"FsrShaders", static_cast<int>(s.fsrShaders)) &&
 		number(L"SrSharpness", s.srSharpness) && number(L"SrTrails", s.srTrails) && number(L"SrSteady", s.srSteady) && number(L"SharperTextures", s.sharperTextures) &&
 		number(L"Ssgi", s.light.on) && number(L"SsgiLight", s.light.light) && number(L"SsgiShade", s.light.shade) && number(L"SsgiReach", s.light.reach) &&
@@ -551,9 +555,35 @@ private:
 		hr = factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter));
 		if (FAILED(hr))
 			return Fail(Reason::NoAdapter, hr, "EnumAdapterByLuid");
-		hr = createDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device));
+		hr = createDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&gamesCard));
 		if (FAILED(hr))
 			return Fail(Reason::NoDevice, hr, "D3D12CreateDevice");
+		device = gamesCard;
+		// For a test: the way to another card, which ends on the same one
+		const bool there = test && GetEnvironmentVariableW(L"XEMFG_STANDALONE_TWO_CARDS", text, 8u) == 1u && text[0] == L'1';
+		if (const auto wanted = static_cast<FramesOn>(Settings().framesOn); there || wanted != FramesOn::Game)
+		{
+			const ComPtr<IDXGIAdapter1> other = there ? adapter : CardForFrames(factory.Get(), luid, GamesWindow(), wanted);
+			if (!other)
+				Say("info", wanted == FramesOn::Display ? "host: the display is connected to the game's graphics card, or Windows doesn't say to which: the frames are made there" :
+					"host: there is no other graphics card, the game's makes the frames");
+			else
+			{
+				ComPtr<ID3D12Device> second;
+				if (SUCCEEDED(hr = createDevice(other.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&second))))
+					hr = across.Start(gamesCard.Get(), second.Get());
+				if (SUCCEEDED(hr))
+				{
+					DXGI_ADAPTER_DESC1 games{};
+					adapter->GetDesc1(&games);
+					Say("info", "host: the game is on %ls, the frames are made on another graphics card", games.Description);
+					device = second;
+					adapter = other;
+				}
+				else
+					Say("warn", "host: the frames stay on the game's graphics card, its pictures can't go to the other one: 0x%08x", static_cast<unsigned>(hr));
+			}
+		}
 		DXGI_ADAPTER_DESC1 ad{};
 		adapter->GetDesc1(&ad);
 		dxgi = factory;
@@ -776,14 +806,27 @@ private:
 	// ---- What goes with the size and format of the game's picture ------------------------------------------------------------------
 
 	ComPtr<ID3D12Resource> Texture(uint32_t w, uint32_t h, DXGI_FORMAT f, D3D12_RESOURCE_FLAGS flags, D3D12_HEAP_FLAGS heapFlags,
-		D3D12_RESOURCE_STATES state, HRESULT& hr, uint64_t* bytes = nullptr) noexcept
+		D3D12_RESOURCE_STATES state, HRESULT& hr) noexcept
 	{
-		const D3D12_RESOURCE_DESC d = TextureDesc(w, h, f, flags);
-		if (bytes)
-			*bytes = device->GetResourceAllocationInfo(0, 1, &d).SizeInBytes;
 		ComPtr<ID3D12Resource> r;
-		hr = MakeResource(device.Get(), d, D3D12_HEAP_TYPE_DEFAULT, heapFlags, state, r);
+		hr = MakeResource(device.Get(), TextureDesc(w, h, f, flags), D3D12_HEAP_TYPE_DEFAULT, heapFlags, state, r);
 		return r;
+	}
+
+	// One that the front writes the game's picture to, on the game's card, and its handle. bytes: the size of its memory
+	HRESULT Slot(ComPtr<ID3D12Resource>& slot, uint64_t& theirs, uint64_t* bytes = nullptr) noexcept
+	{
+		const D3D12_RESOURCE_DESC d = TextureDesc(width, height, readFormat, D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+		HANDLE handle = nullptr;
+		HRESULT hr = MakeResource(gamesCard.Get(), d, D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_SHARED, kCommon, slot);
+		if (SUCCEEDED(hr))
+			hr = gamesCard->CreateSharedHandle(slot.Get(), nullptr, GENERIC_ALL, nullptr, &handle);
+		if (FAILED(hr))
+			return hr;
+		if (bytes)
+			*bytes = gamesCard->GetResourceAllocationInfo(0, 1, &d).SizeInBytes;
+		theirs = Give(handle);
+		return S_OK;
 	}
 
 	// A handle for the front. In the game's process it is the handle itself, which the front closes
@@ -826,37 +869,26 @@ private:
 		Reply& reply = block.reply;
 		for (uint32_t i = 0; i < kSlots; ++i)
 		{
-			uint64_t bytes = 0u;
-			slots[i] = Texture(w, h, readFormat, D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-				D3D12_HEAP_FLAG_SHARED, kCommon, hr, &bytes);
-			HANDLE handle = nullptr;
-			if (SUCCEEDED(hr))
-				hr = device->CreateSharedHandle(slots[i].Get(), nullptr, GENERIC_ALL, nullptr, &handle);
-			if (FAILED(hr))
+			if (FAILED(hr = Slot(slots[i], reply.slot[i], &reply.slotBytes[i])))
 				return Fail(Reason::NoShared, hr, "a slot");
-			reply.slot[i] = Give(handle);
-			reply.slotBytes[i] = bytes;
+			landed[i] = 0u;
 			withouts[i].Reset();
 			block.slotWithout[i] = 0u;
 			block.pictureWithout[i].store(0u, std::memory_order_relaxed);
 			if ((r.flags & kRequestWithout) == 0u)
 				continue;
-			handle = nullptr;
-			withouts[i] = Texture(w, h, readFormat, D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-				D3D12_HEAP_FLAG_SHARED, kCommon, hr);
-			if (SUCCEEDED(hr))
-				hr = device->CreateSharedHandle(withouts[i].Get(), nullptr, GENERIC_ALL, nullptr, &handle);
-			if (FAILED(hr))
+			if (FAILED(hr = Slot(withouts[i], block.slotWithout[i])))
 				return Fail(Reason::NoShared, hr, "a slot for the picture without the interface");
-			block.slotWithout[i] = Give(handle);
 		}
+		if (across.On() && (FAILED(hr = across.Take(TwoCards::kPicture, slots)) || FAILED(hr = across.Take(TwoCards::kWithout, withouts))))
+			return Fail(Reason::NoShared, hr, "the way to the other graphics card");
 		HANDLE ready = nullptr, taken = nullptr;
 		readyFence.Reset();
 		takenFence.Reset();
-		if (FAILED(hr = device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&readyFence))) ||
-			FAILED(hr = device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&takenFence))) ||
-			FAILED(hr = device->CreateSharedHandle(readyFence.Get(), nullptr, GENERIC_ALL, nullptr, &ready)) ||
-			FAILED(hr = device->CreateSharedHandle(takenFence.Get(), nullptr, GENERIC_ALL, nullptr, &taken)))
+		if (FAILED(hr = gamesCard->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&readyFence))) ||
+			FAILED(hr = gamesCard->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&takenFence))) ||
+			FAILED(hr = gamesCard->CreateSharedHandle(readyFence.Get(), nullptr, GENERIC_ALL, nullptr, &ready)) ||
+			FAILED(hr = gamesCard->CreateSharedHandle(takenFence.Get(), nullptr, GENERIC_ALL, nullptr, &taken)))
 			return Fail(Reason::NoShared, hr, "a shared fence");
 		reply.readyFence = Give(ready);
 		reply.takenFence = Give(taken);
@@ -986,7 +1018,7 @@ private:
 			if (start.game && SUCCEEDED(hr) && !DuplicateHandle(start.game, theirs, GetCurrentProcess(), &mine, 0, FALSE, DUPLICATE_SAME_ACCESS))
 				hr = HRESULT_FROM_WIN32(GetLastError());
 			if (SUCCEEDED(hr))
-				hr = device->OpenSharedHandle(start.game ? mine : theirs, IID_PPV_ARGS(&out));
+				hr = gamesCard->OpenSharedHandle(start.game ? mine : theirs, IID_PPV_ARGS(&out));
 			if (mine)
 				CloseHandle(mine);
 		};
@@ -999,6 +1031,8 @@ private:
 				open(shared.hudless[i], sceneHudless[i]);
 		}
 		open(shared.fence, sceneFence);
+		if (across.On() && SUCCEEDED(hr) && SUCCEEDED(hr = across.Take(TwoCards::kDepth, sceneDepth)) && SUCCEEDED(hr = across.Take(TwoCards::kMotion, sceneMotion)))
+			hr = across.Take(TwoCards::kHudless, sceneHudless);
 		sceneWidth = shared.width;
 		sceneHeight = shared.height;
 		if (FAILED(hr))
@@ -1220,7 +1254,7 @@ private:
 		workList->Close();
 		const uint64_t done = ExecuteWork();
 		if (!more)
-			workQueue->Signal(takenFence.Get(), number);
+			Free(number);
 		const D3D12_RANGE all{ 0, sizeof(uint32_t) }, nothing{};
 		void* data = nullptr;
 		uint32_t found = mark;
@@ -1282,6 +1316,33 @@ private:
 		return display;
 	}
 
+	// The front may write to this picture's slot again, once the queue is through with what it has. On the game's card it was free when the picture had left it
+	void Free(uint64_t number) noexcept
+	{
+		if (across.On())
+			across.Free(takenFence.Get(), number);
+		else
+			workQueue->Signal(takenFence.Get(), number);
+	}
+
+	// What the slot has for this picture to the card that makes the frames, as far as the computer's memory. kinds: for Land(). False: it didn't get there
+	bool Carry(uint64_t number, uint32_t slot, const SceneFrame& scene, uint32_t& kinds) noexcept
+	{
+		kinds = 1u << TwoCards::kPicture | (withoutThere ? 1u << TwoCards::kWithout : 0u) | ((scene.flags & kSceneDepth) != 0u ? 1u << TwoCards::kDepth : 0u) |
+			((scene.flags & kSceneMotion) != 0u ? 1u << TwoCards::kMotion : 0u) | ((scene.flags & kSceneHudless) != 0u && !withoutThere ? 1u << TwoCards::kHudless : 0u);
+		// The memory is still the picture's that was in this slot before
+		const HRESULT hr = WaitWork(landed[slot]) ? across.Carry(slot, kinds, takenFence.Get(), number) : DXGI_ERROR_DEVICE_HUNG;
+		if (FAILED(hr))
+		{
+			Say("warn", "host: a picture didn't get to the other graphics card: 0x%08x", static_cast<unsigned>(hr));
+			return false;
+		}
+		acrossMs.store(static_cast<float>(across.Ms()), std::memory_order_relaxed);
+		if (++carried == 120u)
+			Say("info", "host: a picture's way to the other graphics card: %.1f MB in %.2f ms, as far as the computer's memory", static_cast<double>(across.Bytes(kinds)) / 1048576.0, across.Ms());
+		return true;
+	}
+
 	void Take(uint64_t number) noexcept
 	{
 		const uint32_t slot = static_cast<uint32_t>(number % kSlots);
@@ -1294,7 +1355,7 @@ private:
 		{
 			block.late.fetch_add(1u, std::memory_order_relaxed);
 			restart = true;
-			workQueue->Signal(takenFence.Get(), number); // the front may write to its slot again
+			Free(number);
 			return;
 		}
 		if (readyFence->GetCompletedValue() == UINT64_MAX || FAILED(device->GetDeviceRemovedReason()))
@@ -1323,7 +1384,7 @@ private:
 			if (!groupFree.wait_for(guard, std::chrono::milliseconds(500), [&] { return !next.busy || quitShowing; }) || quitShowing)
 			{
 				restart = true;
-				workQueue->Signal(takenFence.Get(), number);
+				Free(number);
 				return;
 			}
 			group = &next;
@@ -1333,7 +1394,7 @@ private:
 		if (!WaitWork(g.last))
 		{
 			restart = true;
-			workQueue->Signal(takenFence.Get(), number);
+			Free(number);
 			return;
 		}
 		const HostSettings now = Settings();
@@ -1344,6 +1405,16 @@ private:
 		// is about a picture of three later
 		withoutThere = withouts[slot] && block.pictureWithout[slot].load(std::memory_order_relaxed) != 0u;
 
+		uint32_t kinds = 0u;
+		if (across.On() && !Carry(number, slot, scene, kinds))
+		{
+			if (FAILED(gamesCard->GetDeviceRemovedReason()))
+				Fail(Reason::DeviceLost, gamesCard->GetDeviceRemovedReason(), "the game's picture on its way");
+			restart = true;
+			Free(number);
+			return;
+		}
+
 		// The picture out of its slot, which is free again when this is done
 		if (!Begin(g, 0u))
 		{
@@ -1351,6 +1422,11 @@ private:
 			return;
 		}
 		Stamp(g, 0u);
+		if (kinds != 0u)
+		{
+			across.Land(workList.Get(), slot, kinds);
+			landed[slot] = workDone + 1u; // this list
+		}
 		D3D12_RESOURCE_BARRIER b[2] = { Transition(g.picture.Get(), kCommon, kWrite), Transition(slots[slot].Get(), kCommon, kRead) };
 		workList->ResourceBarrier(2, b);
 		const uint32_t take[4] = { width, height, bottomUp ? 1u : 0u, 0u };
@@ -1383,7 +1459,7 @@ private:
 				workList->Close();
 				if (!WaitWork(ExecuteWork())) // the next picture uses the same list
 					Fail(Reason::DeviceLost, device->GetDeviceRemovedReason(), "a picture that is the one before");
-				workQueue->Signal(takenFence.Get(), number);
+				Free(number);
 				return;
 			}
 			if (repeats.Looks())
@@ -1461,7 +1537,7 @@ private:
 			workList->ResourceBarrier(1, b);
 			workList->Close();
 			g.first = ExecuteWork();
-			workQueue->Signal(takenFence.Get(), number);
+			Free(number);
 		}
 		else if (!Make(g, number, scene, slot, first, alone, wanted, count, made))
 			return;
@@ -1676,7 +1752,7 @@ private:
 			if (i == 1u)
 			{
 				g.first = done;
-				workQueue->Signal(takenFence.Get(), number);
+				Free(number);
 			}
 			if (!ok)
 			{
@@ -2522,6 +2598,8 @@ private:
 		news.testing = latencyOn;
 		news.recording = testAlive;
 		news.radeon = radeon;
+		news.twoCards = across.On();
+		news.acrossMs = acrossMs.load(std::memory_order_relaxed);
 		menu.Draw(device.Get(), showQueue.Get(), showList.Get(), rtv, workFormat, surfaceWidth, surfaceHeight, colors, block, s, generated, news);
 		if (generated != before)
 			on = generated;
@@ -2636,7 +2714,11 @@ private:
 	uint64_t last = 0u, pictures = 0u;
 
 	ComPtr<IDXGIFactory4> dxgi;
-	ComPtr<ID3D12Device> device;
+	ComPtr<ID3D12Device> gamesCard, device; // where the front's textures are, and where the frames are made. Nearly always the same one
+	TwoCards across;                        // from the first to the second. Off when they are the same
+	uint64_t landed[kSlots]{};              // of the work fence: when the second is through with what it got by this slot
+	uint64_t carried = 0u;
+	std::atomic<float> acrossMs{ 0.0f }; // for the menu
 	ComPtr<ID3D12InfoQueue> messages;
 	UINT64 message = 0u;
 	ComPtr<ID3D12CommandQueue> workQueue, showQueue;

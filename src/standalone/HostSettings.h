@@ -70,6 +70,7 @@ struct HostSettings
 	Scaler scaler = Scaler::Fsr1;
 	int sharpness = 30;         // 0 to 100, after upscaling
 	bool vsync = false;
+	uint32_t framesOn = 0u;     // the graphics card that makes the frames: 0: the game's, 1: the display's, 2: another one than the game's (CardPolicy.h). Read at the start
 	bool sceneData = false;     // the game's own depth and motion vectors. The front reads it when the game starts
 	bool findInterface = false; // and the picture before the game's interface went over it. The front reads it
 	bool findMovers = true;     // with its depth and camera but no vectors: what moves by itself is searched for in the pictures (Movers.h)
@@ -150,6 +151,7 @@ inline xefg_perf::PresetCounts Differences(const HostSettings& a, const HostSett
 	one(a.scaler != b.scaler);
 	one(a.sharpness != b.sharpness);
 	one(a.vsync != b.vsync);
+	one(a.framesOn != b.framesOn, true);
 	one(a.sceneData != b.sceneData, true);
 	one(a.findInterface != b.findInterface);
 	one(a.findMovers != b.findMovers);
@@ -204,6 +206,7 @@ inline HostSettings Clamped(HostSettings s) noexcept
 	if (s.scaler != Scaler::Mako)
 		s.scaler = Scaler::Fsr1;
 	s.sharpness = std::clamp(s.sharpness, 0, 100);
+	s.framesOn = (std::min)(s.framesOn, 2u);
 	s.superResolution = (std::min)(s.superResolution, 4u);
 	s.dlssPreset = ClampedPreset(s.dlssPreset);
 	s.fsrShaders = (std::min)(s.fsrShaders, 2u);

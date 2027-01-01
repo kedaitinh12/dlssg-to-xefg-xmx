@@ -133,6 +133,14 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - `CopyAhead=1` (in the menu: **Get every frame ready before its moment**) copies a frame into the display's buffer 1 to 6 ms before its moment,
   by how long that took lately, and only hands it over at it. The frames come more evenly then. With Frame Warp a frame is turned by the mouse at
   the last moment, so it isn't done there.
+- `FramesOn=1` or `2` (in the menu: **Graphics card for the frames**, `0`) is for a computer with two graphics cards. The second one makes the frames and
+  shows them, and the first has all of its time and memory for the game. `1` is the card that the display is connected to, `2` another one than the
+  game's. Connect the display to the card that makes the frames: otherwise Windows brings every one of them back. Each picture, and the game's depth and
+  motion vectors where they are read, goes through the computer's memory once: 15 MB for a picture in 2560x1440, which can't take less than 2 ms on each side of
+  it over PCIe 4.0 x4, or 1 ms with eight lanes. The log has what the game's side takes on your computer. A card that is too slow for all pictures leaves some out. The
+  author of the mGPU plugin for OptiScaler, where the idea is from, saw 32 to 40 % more frames a second with an RTX 3080 and an RX 6600 at 3x than with the RTX
+  3080 alone, and 34 ms more latency than without generated frames. **Nobody has run this one on two cards yet**: it was tested with Windows' software
+  renderer in the place of both.
 - `LowLatency=1` (in the menu: **Keep the game from working ahead**) is for games that the graphics card holds up: their pictures wait for it,
   and with them what you did. The game goes on to its next picture later then, by a part of the time that its pictures wait, and by 150 ms at
   most. It is learned while you play and changes nothing where the processor is what holds the game up. When a scene gets lighter it lets go at

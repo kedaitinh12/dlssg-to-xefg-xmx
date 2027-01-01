@@ -482,6 +482,9 @@ Fork arithmetic modifications in W1c (only two locations):
   So is that in Vulkan the picture is copied before a render pass that keeps what is in the window's image (`BackPicture` there).
 - `src/standalone/QuietQueue.h`, a queue that overlays don't take for the game's, is after `DiscreetQueue` of the **mGPU-Optiscaler-Plugin**
   (`src/adapters/dxgi/discreet_queue.cpp`, GPL-3.0).
+- `src/standalone/TwoCards.cpp`, frames made on a second graphics card, goes the way of the **mGPU-Optiscaler-Plugin** (`src/adapters/d3d12_cross_adapter`,
+  GPL-3.0): one way only, through memory of the computer that both cards open by its address. That a heap shared by one of them costs the game's card more is
+  its author's measurement, and so is that `QueryDisplayConfig` knows which card a display hangs on where DXGI doesn't. No code of it is used.
 - That every command list can have a vtable of its own, and that one can come back without the hooks (`src/VtableHooks.h`), is from
   `terceros/parches/0005-una-clase-por-lista.patch` of the **mGPU-Optiscaler-Plugin** (GPL-3.0). That such a vtable is private memory inside of the list
   is how **MFG-Unlocker**'s `cuda_route.cpp` (MIT, above) knows one.
