@@ -150,7 +150,7 @@ using namespace xefg_aco;
 
 namespace
 {
-void Check(bool ok, const std::string& what)
+void Expect(bool ok, const std::string& what)
 {
 	if (ok)
 		return;
@@ -162,11 +162,11 @@ void Check(bool ok, const std::string& what)
 
 int wmain(int argc, wchar_t** argv)
 {
-	Check(argc == 2, "usage: aco_way_test <aco_unet.bin>");
+	Expect(argc == 2, "usage: aco_way_test <aco_unet.bin>");
 	std::ifstream in(argv[1], std::ios::binary);
 	const std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), {});
 	Pack pack;
-	Check(pack.Open(file), "aco_unet.bin");
+	Expect(pack.Open(file), "aco_unet.bin");
 
 	ComPtr<ID3D12Debug> debug;
 	ComPtr<IDXGIFactory4> dxgi;
@@ -174,28 +174,28 @@ int wmain(int argc, wchar_t** argv)
 	ComPtr<ID3D12Device> device;
 	ComPtr<ID3D12InfoQueue> messages;
 	const auto getDebug = reinterpret_cast<PFN_D3D12_GET_DEBUG_INTERFACE>(reinterpret_cast<void*>(d3d12dyn::Module() ? GetProcAddress(d3d12dyn::Module(), "D3D12GetDebugInterface") : nullptr));
-	Check(getDebug && SUCCEEDED(getDebug(IID_PPV_ARGS(debug.GetAddressOf()))), "the debug layer isn't there");
+	Expect(getDebug && SUCCEEDED(getDebug(IID_PPV_ARGS(debug.GetAddressOf()))), "the debug layer isn't there");
 	debug->EnableDebugLayer();
-	Check(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(dxgi.GetAddressOf()))) && SUCCEEDED(dxgi->EnumWarpAdapter(IID_PPV_ARGS(warp.GetAddressOf()))) &&
+	Expect(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(dxgi.GetAddressOf()))) && SUCCEEDED(dxgi->EnumWarpAdapter(IID_PPV_ARGS(warp.GetAddressOf()))) &&
 		SUCCEEDED(d3d12dyn::CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device.GetAddressOf()))), "the device");
-	Check(SUCCEEDED(device.As(&messages)), "the debug layer's messages");
+	Expect(SUCCEEDED(device.As(&messages)), "the debug layer's messages");
 
 	// Both root signatures with the empty shader, as Direct3D sees them
 	ComPtr<ID3D12RootSignature> root, composeRoot;
-	Check(SUCCEEDED(MakeRoot(device.Get(), root)) && SUCCEEDED(MakeRoot(device.Get(), composeRoot, kComposeTables, kComposeWritten)), "the root signatures");
+	Expect(SUCCEEDED(MakeRoot(device.Get(), root)) && SUCCEEDED(MakeRoot(device.Get(), composeRoot, kComposeTables, kComposeWritten)), "the root signatures");
 	for (ID3D12RootSignature* const r : { root.Get(), composeRoot.Get() })
 	{
 		D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
 		d.pRootSignature = r;
 		d.CS = { kShell, sizeof(kShell) };
 		ComPtr<ID3D12PipelineState> made;
-		Check(SUCCEEDED(device->CreateComputePipelineState(&d, IID_PPV_ARGS(made.GetAddressOf()))) && made, "Direct3D doesn't take the empty shader");
+		Expect(SUCCEEDED(device->CreateComputePipelineState(&d, IID_PPV_ARGS(made.GetAddressOf()))) && made, "Direct3D doesn't take the empty shader");
 	}
 	std::printf("PASS Direct3D takes the empty shader with both root signatures\n");
 
 	const auto make = [&](const Chip& chip, Way way, HRESULT& hr, Way* after = nullptr, uint32_t threads = 0u) {
 		const auto object = pack.Find(Kernel::Conv4, chip.machine);
-		Check(!object.elf.empty(), "a kernel");
+		Expect(!object.elf.empty(), "a kernel");
 		ComPtr<ID3D12PipelineState> made;
 		hr = way(device.Get(), chip, root.Get(), object.elf, threads ? threads : object.threads, made.GetAddressOf());
 		if (after)
@@ -205,11 +205,11 @@ int wmain(int argc, wchar_t** argv)
 	const Way both{ &MakeFromElf, &MakeWithRoot }, alone{ &MakeFromElf, nullptr };
 	HRESULT hr = S_OK;
 	Way after;
-	Check(!make(ChipOf(0x1002u, 0x7550u), both, hr, &after) && hr == E_NOINTERFACE && after.refused == E_NOINTERFACE, "a card that has no driver of AMD's");
+	Expect(!make(ChipOf(0x1002u, 0x7550u), both, hr, &after) && hr == E_NOINTERFACE && after.refused == E_NOINTERFACE, "a card that has no driver of AMD's");
 
 	const HMODULE dll = LoadLibraryW(L"amdxc64.dll");
 	const auto what = dll ? reinterpret_cast<Told* (*)()>(reinterpret_cast<void*>(GetProcAddress(dll, "WhatItWasTold"))) : nullptr;
-	Check(what != nullptr, "the dll in the driver's place isn't there");
+	Expect(what != nullptr, "the dll in the driver's place isn't there");
 	Told& told = *what();
 	const auto anew = [&](std::initializer_list<uint8_t> knows, bool withRoot = true, bool withoutRoot = true) {
 		told = {};
@@ -235,7 +235,7 @@ int wmain(int argc, wchar_t** argv)
 		anew({ chip.machine });
 		const auto made = make(chip, both, hr, &after);
 		const auto& c = told.calls[0];
-		Check(made && SUCCEEDED(hr) && told.count == 1u && c.root && c.signature == root.Get() && c.machine == chip.machine && c.threads == object.threads && c.bytes == object.elf.size() &&
+		Expect(made && SUCCEEDED(hr) && told.count == 1u && c.root && c.signature == root.Get() && c.machine == chip.machine && c.threads == object.threads && c.bytes == object.elf.size() &&
 			c.sum == SumOf(object.elf.data(), object.elf.size()) && after.withRoot != nullptr && gTakenAs.load() == chip.machine, std::string(chip.name) + ": " + calls());
 	}
 	std::printf("PASS ten chips: the driver gets the chip's own kernel with its root signature\n");
@@ -260,18 +260,18 @@ int wmain(int argc, wchar_t** argv)
 	{
 		anew({ c.knows }, c.root, c.alone);
 		const auto made = make(ChipOf(0x1002u, c.pci), both, hr, &after);
-		Check(calls() == c.asked && (made != nullptr) == c.made && SUCCEEDED(hr) == c.made && (after.withRoot != nullptr) == c.withRoot && FAILED(after.refused) == !c.withRoot,
+		Expect(calls() == c.asked && (made != nullptr) == c.made && SUCCEEDED(hr) == c.made && (after.withRoot != nullptr) == c.withRoot && FAILED(after.refused) == !c.withRoot,
 			std::string(c.name) + ": " + calls());
 		std::printf("PASS %s: %s\n", c.name, c.asked);
 	}
 
 	anew({ 0x4eu });
-	Check(make(ChipOf(0x1002u, 0x7550u), alone, hr) && calls() == "a4e", "only without the root signature: " + calls());
+	Expect(make(ChipOf(0x1002u, 0x7550u), alone, hr) && calls() == "a4e", "only without the root signature: " + calls());
 	anew({ 0x4eu });
-	Check(make(ChipOf(0x1002u, 0x7550u), both, hr, nullptr, 64u) && calls() == "a4e", "a kernel whose threads aren't the empty shader's: " + calls());
+	Expect(make(ChipOf(0x1002u, 0x7550u), both, hr, nullptr, 64u) && calls() == "a4e", "a kernel whose threads aren't the empty shader's: " + calls());
 	anew({ 0x4eu });
 	told.takesElf = false;
-	Check(!make(ChipOf(0x1002u, 0x7550u), both, hr) && hr == DXGI_ERROR_UNSUPPORTED && told.count == 0u, "a driver that takes no ELF files");
+	Expect(!make(ChipOf(0x1002u, 0x7550u), both, hr) && hr == DXGI_ERROR_UNSUPPORTED && told.count == 0u, "a driver that takes no ELF files");
 
 	for (UINT64 i = 0u, n = messages->GetNumStoredMessages(); i < n; ++i)
 	{
@@ -280,7 +280,7 @@ int wmain(int argc, wchar_t** argv)
 		std::vector<uint8_t> memory(bytes);
 		auto* const m = reinterpret_cast<D3D12_MESSAGE*>(memory.data());
 		if (SUCCEEDED(messages->GetMessage(i, m, &bytes)) && m->Severity <= D3D12_MESSAGE_SEVERITY_ERROR)
-			Check(false, std::string("Direct3D's debug layer: ") + m->pDescription);
+			Expect(false, std::string("Direct3D's debug layer: ") + m->pDescription);
 	}
 	std::printf("PASS all of it\n");
 	std::fflush(stdout);
