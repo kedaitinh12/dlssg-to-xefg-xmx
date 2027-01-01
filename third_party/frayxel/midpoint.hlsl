@@ -665,9 +665,32 @@ float difference(float3 a, float3 b) {
     return max(d.r, max(d.g, d.b));
 }
 
+#if (defined(FX_FLOW_ONLY) || defined(FX_PROBE_BLEND)) && !defined(FX_HALF_FLOW) && !defined(FX_PERFORMANCE)
+#define FX_STANDARD_FLOW
+#endif
+#if defined(FX_STANDARD_FLOW) && defined(FX_FLOW_ONLY) && (!defined(FX_HDR) || defined(FX_HDR_EDGES))
+#define FX_EDGE_VISIBILITY
+#ifndef FX_LEGACY_FUSION
+#define FX_FIXED_EDGES
+#endif
+#endif
+
+#ifdef FX_FIXED_EDGES
+// At fractional phases a fused multiply-add can put a projection just
+// outside the image. Keep the current fit in the rounding band, but don't
+// promote a longer trajectory whose start is on the ambiguous boundary.
+static const float borderEpsilon = 1e-4f;
+bool insideForReplacement(float2 p) {
+    return all(min(p, float2(size) - 1 - p) > borderEpsilon);
+}
+bool outside(float2 p) {
+    return any(p < -borderEpsilon) || any(p > float2(size) - 1 + borderEpsilon);
+}
+#else
 bool outside(float2 p) {
     return any(p < 0) || any(p > float2(size) - 1);
 }
+#endif
 
 float2 motion(float2 p, bool reverse) {
 #ifdef FX_HALF_FLOW
@@ -745,7 +768,12 @@ Candidate warp(float2 p, bool reverse) {
     // its squared trajectory error is within one pixel squared of the final fit.
     float2 firstError = start - next;
     float2 lastError = q + distanceToSource * v - p;
-    if (!outside(start) && length(start - p) > length(q - p) + 1 &&
+#ifdef FX_FIXED_EDGES
+    bool canReplace = insideForReplacement(start);
+#else
+    bool canReplace = !outside(start);
+#endif
+    if (canReplace && length(start - p) > length(q - p) + 1 &&
         dot(firstError, firstError) <= dot(lastError, lastError) + 1) {
         q = start;
         v = initial;
@@ -805,10 +833,6 @@ float repairWeight(float error, float otherError, float disagreement) {
     return saturate(16 * margin) * saturate(1 - 3 * error);
 #endif
 }
-
-#if (defined(FX_FLOW_ONLY) || defined(FX_PROBE_BLEND)) && !defined(FX_HALF_FLOW) && !defined(FX_PERFORMANCE)
-#define FX_STANDARD_FLOW
-#endif
 
 float2 repairPair(inout Candidate a, inout Candidate b, float delta) {
     float3 fromA = colorAt(a.opposite, true);
@@ -893,10 +917,12 @@ bool colorStroke(uint2 p, float3 left, float3 right, float delta) {
 }
 #endif
 
-#if defined(FX_STANDARD_FLOW) && defined(FX_FLOW_ONLY) && (!defined(FX_HDR) || defined(FX_HDR_EDGES))
-#define FX_EDGE_VISIBILITY
-#ifndef FX_LEGACY_FUSION
-#define FX_FIXED_EDGES
+#ifdef FX_FIXED_EDGES
+// A rounding difference in a stationary blend is not a new donor.
+bool needsBorderRepair(float3 a, float3 b, float3 raw) {
+    return any(max(abs(a - raw), abs(b - raw)) > 1e-6f);
+}
+
 // Edge differences must all be in the same metric, including the signed
 // spatial gradients. In particular, never decode a difference of PQ codes.
 float3 edgeMetric(float3 code) {
@@ -929,6 +955,7 @@ float fixedEdgeWeight(int2 p, float delta) {
 }
 #endif
 
+#ifdef FX_EDGE_VISIBILITY
 // A pan can move one source outside the image. Infer the visible side from
 // a three-point median in a strip that still has local motion support.
 float3 resolveBorder(float2 p, float3 base, float delta, float warped) {
@@ -1185,7 +1212,11 @@ void compose(uint2 id : SV_DispatchThreadID) {
     // Work after fixed-edge restoration, relative to the final standard RGB.
     // Respect protected strokes and the stationary shortcut.
     [branch] if (any(min(id, size-1-id) < 80) && all(size >= 192)) {
+#ifdef FX_FIXED_EDGES
+        [branch] if (needsBorderRepair(a.rgb, b.rgb, raw))
+#else
         [branch] if (any(a.rgb != raw) || any(b.rgb != raw))
+#endif
             rgb = resolveBorder(id, rgb, a.f1.z, a.f1.y);
     }
 #endif

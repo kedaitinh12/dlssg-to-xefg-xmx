@@ -9,6 +9,8 @@
 #include "../../src/standalone/Generator.h"
 #include "../../src/standalone/PacerPolicy.h"
 #include "../../third_party/optical_f5low/OpticalFlow_Dx12.h"
+#include "XemfgFrayxelEdge.h"
+#include "XemfgFrayxelEdgeHdr.h"
 #include "XemfgSceneMotion.h"
 
 namespace frayxel_checks
@@ -858,6 +860,59 @@ inline void Ranked(Bench& bench)
 	Check("Frayxel: all of them together are nearer to the scene", sum[1] < sum[0], text);
 }
 
+// A place a rounding away from the picture's edge: whether it's outside doesn't hang on the card's last bit, and what stands still isn't mended
+inline void Edges(Bench& bench)
+{
+	D3D12_DESCRIPTOR_RANGE range{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1u, 2u, 0u, 0u };
+	D3D12_ROOT_PARAMETER params[2]{};
+	params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+	params[0].Constants = { 0u, 0u, 4u };
+	params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+	params[1].DescriptorTable = { 1u, &range };
+	const D3D12_ROOT_SIGNATURE_DESC desc{ 2u, params, 0u, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+	const D3D12_DESCRIPTOR_HEAP_DESC h{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1u, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0u };
+	ComPtr<ID3DBlob> blob, error;
+	ComPtr<ID3D12RootSignature> root;
+	ComPtr<ID3D12DescriptorHeap> heap;
+	const auto told = bench.Make(D3D12_HEAP_TYPE_DEFAULT, 8u, 4u, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	bool ready = told && SUCCEEDED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) &&
+		SUCCEEDED(bench.device->CreateRootSignature(0u, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root))) && SUCCEEDED(bench.device->CreateDescriptorHeap(&h, IID_PPV_ARGS(&heap)));
+	if (ready)
+		bench.device->CreateUnorderedAccessView(told.Get(), nullptr, nullptr, heap->GetCPUDescriptorHandleForHeapStart());
+	for (const bool hdr : { false, true })
+	{
+		D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
+		p.pRootSignature = root.Get();
+		p.CS = hdr ? D3D12_SHADER_BYTECODE{ g_XemfgFrayxelEdgeHdr, sizeof(g_XemfgFrayxelEdgeHdr) } : D3D12_SHADER_BYTECODE{ g_XemfgFrayxelEdge, sizeof(g_XemfgFrayxelEdge) };
+		ComPtr<ID3D12PipelineState> state;
+		ready = ready && SUCCEEDED(bench.device->CreateComputePipelineState(&p, IID_PPV_ARGS(&state)));
+		std::string wrong = ready ? "" : "it can't be asked";
+		if (ready)
+		{
+			const UINT constants[4] = { 800u, 448u, 0u, 0u };
+			bench.list->SetDescriptorHeaps(1u, heap.GetAddressOf());
+			bench.list->SetComputeRootSignature(root.Get());
+			bench.list->SetPipelineState(state.Get());
+			bench.list->SetComputeRoot32BitConstants(0u, 4u, constants, 0u);
+			bench.list->SetComputeRootDescriptorTable(1u, heap->GetGPUDescriptorHandleForHeapStart());
+			bench.list->Dispatch(1u, 1u, 1u);
+			UINT pitch = 0u;
+			const std::vector<BYTE> bytes = Download(bench, told.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, pitch);
+			for (UINT y = 0u; y < 4u && !bytes.empty(); ++y)
+				for (UINT x = 0u; x < 8u; ++x)
+				{
+					const bool right[4] = { x < 2u, x >= 6u, x >= 4u, x >= 4u }; // outside, far enough inside, and two that differ enough to be mended
+					for (UINT c = 0u; c < 4u; ++c)
+						if ((bytes[static_cast<size_t>(y) * pitch + x * 4u + c] != 0u) != right[c])
+							wrong += " " + std::to_string(x) + "," + std::to_string(y) + "," + std::to_string(c);
+				}
+			if (bytes.empty())
+				wrong = "it didn't run";
+		}
+		Check(hdr ? "Frayxel: at the picture's edge, HDR" : "Frayxel: at the picture's edge", wrong.empty(), wrong);
+	}
+}
+
 inline void Run()
 {
 	Bench bench;
@@ -908,6 +963,7 @@ inline void Run()
 			with.size() == 1u && without.size() == 1u ? "off by " + std::to_string(Apart(with[0], without[0])) + " of 255" : "");
 	}
 
+	Edges(bench);
 	Extras(bench);
 	Ranked(bench);
 	TwoMotions(bench);
