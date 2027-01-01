@@ -89,12 +89,6 @@ int64_t TicksPerSecond() noexcept
 	return f;
 }
 
-bool WantsInterface() noexcept
-{
-	static const bool wants = GetPrivateProfileIntW(L"Standalone", L"FindInterface", 0, (Front::Get().Folder() + L"XeMFG-Standalone.ini").c_str()) != 0;
-	return wants;
-}
-
 // The picture as it was before the game drew its interface over it: InterfacePolicy.h says before which draw that is, and learns it from small
 // copies of both pictures, which come back a few pictures later
 class BeforeInterface

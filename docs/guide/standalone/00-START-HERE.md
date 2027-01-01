@@ -40,6 +40,18 @@ Can't a dll go beside the game? Guide 07 has a way from outside.
 
 If a game doesn't get to its first picture, the next start goes without the standalone. To remove it, delete the files again.
 
+## What works with which API
+
+| | Direct3D 9 | Direct3D 10 | Direct3D 11 | Direct3D 12 | OpenGL | Vulkan |
+|---|---|---|---|---|---|---|
+| Frames 2x to 6x, pacing, menu, Frame Warp | yes | yes | yes | yes | yes | yes |
+| The game's interface left out (04) | yes | yes, new | yes | yes | yes, new | yes |
+| The game's own depth and motion (01) | with DXVK | with DXVK | yes | yes | no | yes |
+| Super resolution, light and reflections (03, 06) | no | no | yes | yes | no | no |
+
+With [DXVK](https://github.com/doitsujin/dxvk) in its folder a Direct3D 8, 9, 10 or 11 game draws with Vulkan, and what is in that column works for it. Super resolution needs the picture back in
+the middle of the game's drawing, and a Vulkan game has no place for that: its commands are recorded as a whole.
+
 ## The other guides
 
 01 the frames, 02 pacing and latency, 03 super resolution, 04 the game's interface, 05 Frame Warp, 06 light and reflections, 07 from outside the game, 08 two graphics cards, 09 measuring and

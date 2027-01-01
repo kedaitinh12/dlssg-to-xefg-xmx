@@ -21,7 +21,8 @@ The game's own normals and roughness: `scene_feed/surfaces_hook.h` with `XEMFG_S
 game draws to and when it is done with that, and `src/standalone/front/Surfaces.cpp` copies them there.
 
 The texture bias (`scene_feed/mip_bias_policy.h`) is only for the feed's own DLSS in MFG-Unlocker, because OptiScaler has one itself. The standalone's
-super resolution comes in the way OptiScaler's does and has none: `opti::BiasTextures` lets it have the feed's.
+super resolution comes in the way OptiScaler's does and has none: `opti::BiasTextures` lets it have the feed's. Clamped textures are left alone there; here those
+that are filtered anisotropically are biased as well, which is what decals, leaves and glass have and no pass.
 
 For 32-bit games: `engine_module.h`, `overlay_native.h`, `overlay_slots.h`, `game_inputs/game_inputs_abi.h` and `scene_feed/game_files.h` have the places of
 fields and functions for either size of a pointer, and `scene_feed/creation_screen.cpp` and `scene_feed/ue3_screen.cpp`, which read 64-bit engine code, say

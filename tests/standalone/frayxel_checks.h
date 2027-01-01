@@ -9,6 +9,7 @@
 #include "../../src/standalone/Generator.h"
 #include "../../src/standalone/PacerPolicy.h"
 #include "../../third_party/optical_f5low/OpticalFlow_Dx12.h"
+#include "XemfgSceneMotion.h"
 
 namespace frayxel_checks
 {
@@ -233,7 +234,7 @@ inline Image Mixed(const Image& a, const Image& b, double share)
 
 // The frames between two pictures. restart: the generator is told that the second one is new. earlier: the pictures before the first one
 inline std::vector<Image> Frames(Bench& bench, const Image& first, const Image& second, UINT w, UINT h, DXGI_FORMAT f, uint32_t count, bool restart = false, bool rails = true,
-	bool parts = true, bool sharp = true, bool still = true, const std::vector<Image>& earlier = {}, bool rank = true)
+	bool parts = true, bool sharp = true, bool still = true, const std::vector<Image>& earlier = {}, bool rank = true, ID3D12Resource* games = nullptr)
 {
 	std::vector<Image> made;
 	const auto generator = xemfg_standalone::MakeFrayxelGenerator(bench.device.Get(), rails, parts, sharp, still, rank);
@@ -257,6 +258,8 @@ inline std::vector<Image> Frames(Bench& bench, const Image& first, const Image& 
 	}
 	in.picture = newer.Get();
 	in.restart = restart;
+	in.motion = games;
+	in.games = games != nullptr;
 	for (uint32_t i = 1u; i <= count; ++i)
 	{
 		if (!generator->Make(bench.list.Get(), in, frame.Get(), i, count, 0.0f))
@@ -357,6 +360,227 @@ inline void Motion(Bench& bench, const char* name, const Move& move, Off& ours, 
 		to->sum += from->sum;
 		to->all += from->all;
 		to->wrong += from->wrong;
+	}
+}
+
+// To look at, where XEMFG_DUMP names a folder
+inline void Dump(const std::string& name, const Image& image, int w, int h)
+{
+	char to[260]{};
+	if (!GetEnvironmentVariableA("XEMFG_DUMP", to, sizeof(to)))
+		return;
+	std::ofstream file(std::string(to) + "\\" + name + ".ppm", std::ios::binary);
+	file << "P6\n" << w << " " << h << "\n255\n";
+	for (double v : image)
+		file.put(static_cast<char>(static_cast<BYTE>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0))));
+}
+
+// A texture of four bytes a texel, in the state that the host leaves the motion in
+template <class At>
+ComPtr<ID3D12Resource> Plain(Bench& bench, UINT w, UINT h, DXGI_FORMAT f, D3D12_RESOURCE_STATES is, const At& at)
+{
+	const UINT pitch = (w * 4u + 255u) & ~255u;
+	const auto texture = bench.Make(D3D12_HEAP_TYPE_DEFAULT, w, h, f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+	const auto up = bench.Make(D3D12_HEAP_TYPE_UPLOAD, 0, 0, DXGI_FORMAT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, UINT64{ pitch } * h);
+	BYTE* bytes = nullptr;
+	if (!texture || !up || FAILED(up->Map(0, nullptr, reinterpret_cast<void**>(&bytes))))
+		return nullptr;
+	for (UINT y = 0u; y < h; ++y)
+		for (UINT x = 0u; x < w; ++x)
+		{
+			const uint32_t v = at(x, y);
+			std::memcpy(bytes + static_cast<size_t>(y) * pitch + x * 4u, &v, 4u);
+		}
+	up->Unmap(0, nullptr);
+	D3D12_TEXTURE_COPY_LOCATION to{};
+	to.pResource = texture.Get();
+	const D3D12_TEXTURE_COPY_LOCATION from = Place(up.Get(), f, w, h, pitch);
+	bench.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+	if (is != D3D12_RESOURCE_STATE_COPY_DEST)
+	{
+		const auto b = xemfg_standalone::Transition(texture.Get(), D3D12_RESOURCE_STATE_COPY_DEST, is);
+		bench.list->ResourceBarrier(1, &b);
+	}
+	return bench.Run() ? texture : nullptr;
+}
+
+// TwoMotions: what a game can say about the disc, and what can have happened to the pictures
+enum class Told { Right, Nothing, Wrong }; // Nothing: neither the depth nor the vectors know of it, as of a shadow. Wrong: it is in the depth, and stands still
+enum class Seen { Plain, Darker, Dimmed, Blurred }; // by a quarter, and by a twelfth
+struct Given
+{
+	Scene scene;
+	Told told;
+	Seen seen;
+	// Of the game's, at half the size: from the later picture to the earlier one, in pixels
+	void Vector(double x, double y, double& vx, double& vy) const
+	{
+		const bool disc = scene.Disc(x, y, 1.0);
+		Scene other = scene;
+		if (told == Told::Nothing)
+			other.move.radius = 0.0;
+		// The game's know nothing of the interface
+		const double to = scene.Interface(x, y) ? kSign[3] + 1.0 - y : 0.0;
+		other.Before(x, y + to, 1.0, vx, vy);
+		vx -= x;
+		vy -= y + to;
+		if (disc && told == Told::Wrong)
+			vx = vy = 0.0;
+	}
+	float Far(double x, double y) const { return told != Told::Nothing && scene.Disc(x, y, 1.0) ? 0.3f : 0.8f; }
+	Image At(double t) const
+	{
+		return Draw(scene.w, scene.h, [&](double x, double y, double* rgb) {
+			constexpr int kSteps = 9;
+			double sum[3]{};
+			const int steps = seen == Seen::Blurred ? kSteps : 1;
+			for (int i = 0; i < steps; ++i) // the shutter is open for half of the time
+			{
+				double one[3];
+				scene.Color(x, y, t + (steps > 1 ? 0.5 * ((i + 0.5) / steps - 0.5) : 0.0), one);
+				for (int c = 0; c < 3; ++c)
+					sum[c] += one[c] / steps;
+			}
+			for (int c = 0; c < 3; ++c)
+				rgb[c] = sum[c] * (1.0 - (seen == Seen::Darker ? 0.25 : seen == Seen::Dimmed ? 0.08 : 0.0) * t);
+		});
+	}
+	ComPtr<ID3D12Resource> Vectors(Bench& bench, D3D12_RESOURCE_STATES is) const
+	{
+		return Plain(bench, scene.w / 2u, scene.h / 2u, DXGI_FORMAT_R16G16_FLOAT, is, [&](UINT x, UINT y) {
+			double vx = 0.0, vy = 0.0;
+			Vector(x * 2 + 1.0, y * 2 + 1.0, vx, vy);
+			return static_cast<uint32_t>(ToHalf(vx)) | (static_cast<uint32_t>(ToHalf(vy)) << 16);
+		});
+	}
+	ComPtr<ID3D12Resource> Depth(Bench& bench) const
+	{
+		return Plain(bench, scene.w / 2u, scene.h / 2u, DXGI_FORMAT_R32_FLOAT, kRead, [&](UINT x, UINT y) {
+			const float z = Far(x * 2 + 1.0, y * 2 + 1.0);
+			uint32_t v;
+			std::memcpy(&v, &z, 4u);
+			return v;
+		});
+	}
+};
+
+// src/standalone/shaders/SceneMotion.hlsl as the host runs it for a game with vectors and depth. flow: null without TwoMotions
+inline std::vector<BYTE> SceneMotion(Bench& bench, uint32_t flags, UINT w, UINT h, OpticalFlowDx12& flow, ID3D12Resource* depth, ID3D12Resource* vectors, UINT& pitch)
+{
+	using Microsoft::WRL::ComPtr;
+	ComPtr<ID3D12RootSignature> root;
+	ComPtr<ID3D12PipelineState> pso;
+	ComPtr<ID3D12DescriptorHeap> heap;
+	const D3D12_DESCRIPTOR_HEAP_DESC hd{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 7u, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0u };
+	D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+	const auto motion = bench.Make(D3D12_HEAP_TYPE_DEFAULT, w, h, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+		near_ = bench.Make(D3D12_HEAP_TYPE_DEFAULT, w, h, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	if (!motion || !near_ || FAILED(xemfg_standalone::MakeRootSignature(bench.device.Get(), 24u, 5u, 2u, root)) || FAILED(bench.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap))))
+		return {};
+	pd.pRootSignature = root.Get();
+	pd.CS = { g_XemfgSceneMotion, sizeof(g_XemfgSceneMotion) };
+	if (FAILED(bench.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pso))))
+		return {};
+	struct
+	{
+		uint32_t size[2], sceneSize[2];
+		float toPicture[2];
+		uint32_t flags, unused;
+		float clipToPrevClip[16];
+	} const c{ { w, h }, { w, h }, { 1.0f, 1.0f }, flags, 0u, {} };
+	static_assert(sizeof(c) == 96u);
+	const UINT step = bench.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
+	for (const auto& [r, f] : { std::pair{ flow.Flow(), DXGI_FORMAT_R16G16B16A16_FLOAT }, std::pair{ depth, DXGI_FORMAT_R32_FLOAT }, std::pair{ vectors, DXGI_FORMAT_R16G16_FLOAT },
+			 std::pair{ flow.LumaOfLastFrame(), DXGI_FORMAT_R32_FLOAT }, std::pair{ flow.LumaOfFrameBefore(), DXGI_FORMAT_R32_FLOAT } })
+	{
+		D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+		v.Format = f;
+		v.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+		v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		v.Texture2D.MipLevels = 1;
+		bench.device->CreateShaderResourceView(r, &v, cpu);
+		cpu.ptr += step;
+	}
+	for (ID3D12Resource* const r : { motion.Get(), near_.Get() })
+	{
+		bench.device->CreateUnorderedAccessView(r, nullptr, nullptr, cpu);
+		cpu.ptr += step;
+	}
+	ID3D12DescriptorHeap* const heaps[] = { heap.Get() };
+	bench.list->SetDescriptorHeaps(1, heaps);
+	bench.list->SetComputeRootSignature(root.Get());
+	bench.list->SetPipelineState(pso.Get());
+	bench.list->SetComputeRoot32BitConstants(0, sizeof(c) / 4u, &c, 0);
+	bench.list->SetComputeRootDescriptorTable(1, heap->GetGPUDescriptorHandleForHeapStart());
+	bench.list->Dispatch((w + 7u) / 8u, (h + 7u) / 8u, 1u);
+	return Download(bench, motion.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, pitch);
+}
+
+// The game's vectors beside what is found in the pictures (TwoMotions): the host's optical flow in place of a vector that the pictures speak against, and a
+// game's vector in place of one of Frayxel's that fits them no better
+inline void TwoMotions(Bench& bench)
+{
+	constexpr int w = 1280, h = 720;
+	struct Case
+	{
+		const char* name;
+		Move move;
+		Told told;
+		Seen seen = Seen::Plain;
+	};
+	const Move usual{ { 14.0, -5.0 }, 0.0, { -18.0, 8.0 }, 90.0 }, quick{ { 46.0, 11.0 }, 0.0, { -10.0, 4.0 }, 90.0 }, turning{ { 0.0, 0.0 }, 3.0, { 20.0, 0.0 }, 90.0 };
+	for (const Case& one : { Case{ "a game that is right", usual, Told::Right }, Case{ "and a quick view", quick, Told::Right }, Case{ "and a view that turns", turning, Told::Right },
+			 Case{ "something that the game says nothing of", usual, Told::Nothing }, Case{ "the same, a quick view", quick, Told::Nothing },
+			 Case{ "something that is said to stand still", usual, Told::Wrong }, Case{ "the picture gets darker, the game is right", usual, Told::Right, Seen::Darker },
+			 Case{ "and says nothing of something", usual, Told::Nothing, Seen::Darker }, Case{ "a little darker, the game is right", usual, Told::Right, Seen::Dimmed },
+			 Case{ "a little darker, and says nothing of something", usual, Told::Nothing, Seen::Dimmed }, Case{ "motion blur, the game is right", quick, Told::Right, Seen::Blurred },
+			 Case{ "and says nothing of something", usual, Told::Nothing, Seen::Blurred } })
+	{
+		const Given given{ { w, h, one.move }, one.told, one.seen };
+		const Image a = given.At(0.0), b = given.At(1.0), right = given.At(0.5);
+		const auto older = Upload(bench, a, w, h, DXGI_FORMAT_R8G8B8A8_UNORM), newer = Upload(bench, b, w, h, DXGI_FORMAT_R8G8B8A8_UNORM);
+		const auto vectors = given.Vectors(bench, kRead), depth = given.Depth(bench), ahead = given.Vectors(bench, D3D12_RESOURCE_STATE_COPY_DEST);
+		OpticalFlowDx12 flow;
+		if (!older || !newer || !vectors || !depth || !ahead || !flow.Init(bench.device.Get()) ||
+			!flow.Dispatch(bench.list.Get(), older.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, depth.Get(), DXGI_FORMAT_R32_FLOAT, false, OpticalFlowDx12::Encoding::Srgb) || !bench.Run() ||
+			!flow.Dispatch(bench.list.Get(), newer.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, depth.Get(), DXGI_FORMAT_R32_FLOAT, false, OpticalFlowDx12::Encoding::Srgb) || !bench.Run())
+		{
+			Check((std::string("two motions: ") + one.name).c_str(), false, flow.Error());
+			continue;
+		}
+		// The host's: by the game's vectors, by the flow, by both. 2: what is there in both pictures, 1: what the disc laid bare
+		Off off[3][2];
+		for (int which = 0; which < 3; ++which)
+		{
+			UINT pitch = 0u;
+			const std::vector<BYTE> found = SceneMotion(bench, 2u | (which != 1 ? 4u : 0u) | (which != 0 ? 1u : 0u), w / 2, h / 2, flow, depth.Get(), vectors.Get(), pitch);
+			for (int y = 0; y < h / 2 && !found.empty(); ++y)
+				for (int x = 0; x < w / 2; ++x)
+				{
+					const double px = x * 2 + 1.0, py = y * 2 + 1.0;
+					double bx = 0.0, by = 0.0;
+					given.scene.Before(px, py, 1.0, bx, by);
+					if (bx < 0.0 || by < 0.0 || bx >= w || by >= h || given.scene.Interface(px, py) || given.scene.Interface(bx, by))
+						continue;
+					uint16_t v[2];
+					std::memcpy(v, &found[static_cast<size_t>(y) * pitch + x * 4u], 4u);
+					off[which][given.scene.Disc(bx, by, 0.0) != given.scene.Disc(px, py, 1.0)].Add(FromHalf(v[0]) - (bx - px), FromHalf(v[1]) - (by - py));
+				}
+		}
+		const Off &game = off[0][0], &flows = off[1][0], &both = off[2][0];
+		char text[260];
+		std::snprintf(text, sizeof(text), "off by %.3f pixels with both, %.3f by the game's alone, %.3f by the flow's; what was laid bare %.2f, %.2f and %.2f", both.Mean(), game.Mean(), flows.Mean(),
+			off[2][1].Mean(), off[0][1].Mean(), off[1][1].Mean());
+		const bool knows = one.told == Told::Right;
+		Check((std::string("two motions, the host's: ") + one.name).c_str(), game.all > 0 && (knows ? both.Mean() <= game.Mean() + 0.05 : both.Mean() <= 0.5 * game.Mean()), text);
+
+		// Frayxel's frame in the middle
+		const auto with = Frames(bench, a, b, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1u, false, true, true, true, true, {}, true, ahead.Get()), without = Frames(bench, a, b, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1u);
+		const double on = with.size() == 1u ? Apart(with[0], right) : 1000.0, before = without.size() == 1u ? Apart(without[0], right) : 1000.0;
+		std::snprintf(text, sizeof(text), "the frame is off by %.3f of 255 with the game's, %.3f without", on, before);
+		Dump(std::string("two_") + one.name + "_with", with.empty() ? a : with[0], w, h), Dump(std::string("two_") + one.name + "_without", without.empty() ? a : without[0], w, h);
+		Check((std::string("two motions, Frayxel's: ") + one.name).c_str(), on <= before * (knows ? 1.0 : 1.02) + 0.002, text);
 	}
 }
 
@@ -484,18 +708,6 @@ inline std::pair<double, double> ApartAtInk(const Image& a, const Image& b, int 
 				++all[beside(x, y)];
 			}
 	return { sum[1] * 255.0 / all[1], sum[0] * 255.0 / all[0] };
-}
-
-// To look at, where XEMFG_DUMP names a folder
-inline void Dump(const std::string& name, const Image& image, int w, int h)
-{
-	char to[260]{};
-	if (!GetEnvironmentVariableA("XEMFG_DUMP", to, sizeof(to)))
-		return;
-	std::ofstream file(std::string(to) + "\\" + name + ".ppm", std::ios::binary);
-	file << "P6\n" << w << " " << h << "\n255\n";
-	for (double v : image)
-		file.put(static_cast<char>(static_cast<BYTE>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0))));
 }
 
 // How long the search and a frame take, as Frayxel has them and with each of what this mod adds. In turns, there and back
@@ -698,6 +910,7 @@ inline void Run()
 
 	Extras(bench);
 	Ranked(bench);
+	TwoMotions(bench);
 	Costs(bench);
 
 	Off ours, flows;

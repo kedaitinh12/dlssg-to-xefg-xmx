@@ -3,6 +3,7 @@
 //
 // What the ray reconstructions in this folder share: where the player's dlls are, and reading what the game gives
 
+#include "../ChoiceTrial.h"
 #include "../NGX.h"
 
 #include <Windows.h>
@@ -43,6 +44,41 @@ inline std::filesystem::path Find(const wchar_t* file)
 			return folder / file;
 	return {};
 }
+
+// A dll in the folder rr that ended the last game isn't used until the player picks it anew (ChoiceTrial.h)
+enum : uint64_t { kTriedDenoiser = 1u, kTriedOpenRr = 2u };
+inline constexpr char kEndedLast[] = "it ended the last game. Untick it here and tick it again to let it try once more";
+inline choice_trial::Trial& Trial() noexcept
+{
+	static choice_trial::Trial& trial = []() noexcept -> choice_trial::Trial& {
+		static choice_trial::Trial& made = *new choice_trial::Trial; // the process may end in a call
+		try
+		{
+			uint64_t ended = 0u;
+			made.Open(PlayersFolders().front(), ended);
+		}
+		catch (...)
+		{
+		}
+		return made;
+	}();
+	return trial;
+}
+inline bool EndedLast(uint64_t which) noexcept { return Trial().Instead(which) != which; }
+// From before one is made. It counts as not tried where it couldn't be
+class Trying
+{
+public:
+	explicit Trying(uint64_t which) noexcept { Trial().Begin(which); }
+	~Trying()
+	{
+		if (!made)
+			Trial().End();
+	}
+	Trying(const Trying&) = delete;
+	Trying& operator=(const Trying&) = delete;
+	bool made = false;
+};
 
 inline ID3D12Resource* Resource(const NGXParameter& p, const char* name) noexcept
 {

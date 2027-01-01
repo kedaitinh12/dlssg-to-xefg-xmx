@@ -1,6 +1,6 @@
 # Light and reflections for games without ray tracing
 
-Under *Light and reflections (SSRTGI, SSR)*. Direct3D 12, any graphics card, by compute shaders. Both are off and can be used alone or together. No game has been tried with them yet.
+Under *Light and reflections (SSRTGI, SSR)*. Direct3D 12 and Vulkan, any graphics card, by compute shaders. Both are off and can be used alone or together. No game has been tried with them yet.
 
 They work on the picture right before the game's upscaler gets it, so **an upscaler has to be on in the game** (DLSS, FSR or XeSS). It also evens out the noise. Restart the game after you
 turn them on for the first time; after that the sliders work at once.
@@ -27,3 +27,4 @@ Floors, streets and still water mirror what stands on them, as if they were wet.
 
 - Blocks or wrong colors in an Unreal game: set `SsgiStates` to 1, then to 2, in the mod's section of `OptiScaler.ini`.
 - Leave it off where OptiScaler's `RestoreComputeSignature` is on.
+- The same in a Vulkan game: set `SsgiStates` to 2, for a game that leaves its textures in Vulkan's general layout.

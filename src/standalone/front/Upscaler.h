@@ -8,6 +8,7 @@
 // from OpenSR's.
 
 #include "../Dx12.h"
+#include "../../ChoiceTrial.h"
 #include "../../ssgi/Ssgi.h"
 
 #include "../../../third_party/scene_feed/optiscaler_plugin.h"
@@ -179,6 +180,10 @@ private:
 class Upscaler
 {
 public:
+	Upscaler() = default;
+	~Upscaler() { Close(); }
+	Upscaler(const Upscaler&) = delete;
+	Upscaler& operator=(const Upscaler&) = delete;
 	// kind: which of DLSS's networks, or which of FSR's shaders
 	void Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t kind = 0u, uint32_t sharpness = 0u, SrExtras extras = {}) noexcept;
 	void Close() noexcept; // the graphics card is through with it
@@ -191,7 +196,10 @@ public:
 		sharp.store(sharpness, std::memory_order_relaxed);
 		preset.store(kind, std::memory_order_relaxed);
 		asked.store(static_cast<uint32_t>(wanted), std::memory_order_relaxed);
+		if (trial)
+			trial->Wanted(ChoiceOf(wanted, kind));
 	}
+	static void ProcessEnds() noexcept; // by itself, and not in an upscaler
 	static bool Running() noexcept { return running; } // on this thread, so it isn't the game that calls an upscaler
 
 	// The attach's entry points. context: the Upscaler
@@ -199,6 +207,11 @@ public:
 	static void Release(void* context);
 
 private:
+	// For ChoiceTrial.h. 0: DittoSR, which is this mod's own
+	static uint64_t ChoiceOf(Sr sr, uint32_t kind) noexcept
+	{
+		return sr == Sr::Off || sr == Sr::Ditto ? 0u : static_cast<uint64_t>(sr) << 32u | (sr == Sr::Xess ? 0u : kind);
+	}
 	uint32_t Run(const OptiUpscale& u, std::string& why);
 	void Retire(std::shared_ptr<void> old) noexcept;
 	SrSteadier* Steadier(const OptiUpscale& u, const SrExtras& extras);
@@ -233,6 +246,8 @@ private:
 	uint32_t steadied = 0u, hasty = 0u; // calls since one was made, and how often in a row it didn't last for 30
 	uint64_t last = 0u;   // GetTickCount64() of the last call
 	std::string instead; // why DittoSR runs although another one was asked for
+	choice_trial::Trial* trial = nullptr; // one for each folder, for as long as the process lives
+	const char* ended = nullptr; // the one that was asked for, if it ended the last game
 	std::vector<std::pair<std::shared_ptr<void>, uint64_t>> retired;
 	uint64_t calls = 0u;
 };

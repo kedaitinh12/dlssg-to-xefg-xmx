@@ -367,7 +367,6 @@ i_opti = plg.find("bool OptiPluginInit(")
 assert i_opti != -1, "Plugin.cpp missing OptiPluginInit"
 opti_body = plg[i_opti:]
 assert 'GetEnvironmentVariableW(L"XEFG_SHARE_FLOWS"' not in opti_body, "OptiPluginInit must not read XEFG_SHARE_FLOWS directly (moved to ApplyEnvOverrides)"
-assert 'GetEnvironmentVariableW(L"XEFG_GHOST_CLAMP"' not in opti_body, "OptiPluginInit must not read XEFG_GHOST_CLAMP directly"
 assert 'GetEnvironmentVariableW(L"XEFG_HOST"' in opti_body, "OptiPluginInit must keep XEFG_HOST handling"
 
 i_net = opti_body.find('"NetworkPath"')

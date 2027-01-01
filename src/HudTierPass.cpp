@@ -565,157 +565,6 @@ void StaticHudCompositeCS(uint3 id : SV_DispatchThreadID)
 }
 )";
 
-
-	// Opt-in 3D Ghost Clamp compute shader (cs_5_0, shares hybridRootSig_: t0..t2, u0..u1, b0 4 constants).
-	// Combines HDR-safe perceptual YCoCg 5-point variance clamping with soft agree->near fallback
-	// (inspired by NotRexed Hookshot's fg_synth agree->near guard) and 10x10 LDS tile early-exit.
-	constexpr char kGhostClampHlsl[] = R"(
-bool IsFiniteF(float v) { return (asuint(v) & 0x7F800000u) != 0x7F800000u; }
-cbuffer Params : register(b0)
-{
-    uint Width;
-    uint Height;
-    float InterpT;
-    uint Flags;
-};
-
-Texture2D<float4> InterpTex : register(t0);
-Texture2D<float4> PrevReal  : register(t1);
-Texture2D<float4> CurrReal  : register(t2);
-RWTexture2D<float4> OutColor : register(u0);
-RWStructuredBuffer<uint> Counter : register(u1);
-
-float3 SanitizeGcRgb(float3 c)
-{
-    return float3(
-        (IsFiniteF(c.r) && c.r > 0.0f && c.r < 1e30f) ? c.r : 0.0f,
-        (IsFiniteF(c.g) && c.g > 0.0f && c.g < 1e30f) ? c.g : 0.0f,
-        (IsFiniteF(c.b) && c.b > 0.0f && c.b < 1e30f) ? c.b : 0.0f);
-}
-
-float3 RgbToYCoCgGc(float3 c)
-{
-    float co = 0.5f * (c.r - c.b);
-    float t  = c.b + co;
-    float cg = 0.5f * (c.g - t);
-    float y  = t + cg;
-    return float3(y, co, cg);
-}
-
-float3 YCoCgToRgbGc(float3 ycc)
-{
-    float t = ycc.x - ycc.z;
-    float g = ycc.x + ycc.z;
-    float r = t + ycc.y;
-    float b = t - ycc.y;
-    return max(float3(r, g, b), float3(0.0f, 0.0f, 0.0f));
-}
-
-groupshared float3 g_sNearYcc[100];
-groupshared uint   g_tileNeedsClamp;
-
-[numthreads(8, 8, 1)]
-void GhostClampCS(uint3 id : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID, uint gidx : SV_GroupIndex)
-{
-    if (gidx == 0u)
-        g_tileNeedsClamp = 0u;
-    GroupMemoryBarrierWithGroupSync();
-
-    float4 interpSample = float4(0.0f, 0.0f, 0.0f, 1.0f);
-    float3 yInterp = float3(0.0f, 0.0f, 0.0f);
-    float3 yPrev = float3(0.0f, 0.0f, 0.0f);
-    float3 yCurr = float3(0.0f, 0.0f, 0.0f);
-    float3 pairMin = float3(0.0f, 0.0f, 0.0f);
-    float3 pairMax = float3(0.0f, 0.0f, 0.0f);
-    float  scale = 0.05f;
-    bool   inBounds = (id.x < Width && id.y < Height);
-
-    if (inBounds)
-    {
-        int2 p = int2(id.xy);
-        interpSample = InterpTex[p];
-        yInterp = RgbToYCoCgGc(SanitizeGcRgb(interpSample.rgb));
-        yPrev   = RgbToYCoCgGc(SanitizeGcRgb(PrevReal[p].rgb));
-        yCurr   = RgbToYCoCgGc(SanitizeGcRgb(CurrReal[p].rgb));
-        scale   = max(max(yPrev.x, yCurr.x), yInterp.x) + 0.05f;
-
-        float3 dPair = abs(yPrev - yCurr);
-        float moveNorm = max(dPair.x, max(dPair.y, dPair.z) * 1.25f) / scale;
-        pairMin = min(yPrev, yCurr);
-        pairMax = max(yPrev, yCurr);
-        float3 outPair = max(max(float3(0.0f, 0.0f, 0.0f), pairMin - yInterp), max(float3(0.0f, 0.0f, 0.0f), yInterp - pairMax));
-        float outNorm = max(outPair.x, max(outPair.y, outPair.z) * 1.25f) / scale;
-        if (moveNorm > 0.04f && outNorm > 0.025f)
-            InterlockedOr(g_tileNeedsClamp, 1u);
-    }
-    GroupMemoryBarrierWithGroupSync();
-
-    // Uniform tile early-exit BEFORE halo load: static/clean tiles skip all 10x10 LDS work and UAV writes.
-    if (g_tileNeedsClamp == 0u)
-        return;
-
-    const bool usePrevAsNear = (InterpT <= 0.5f);
-    const int2 maxCoord = int2(Width - 1u, Height - 1u);
-    const int2 tileOrigin = int2(gid.xy * 8u) - int2(1, 1);
-
-    // Populate 8x8 interior of 10x10 LDS directly from registers (zero duplicate VRAM reads).
-    float3 c0;
-    if (inBounds)
-    {
-        c0 = usePrevAsNear ? yPrev : yCurr;
-    }
-    else
-    {
-        int2 qc = clamp(int2(id.xy), int2(0, 0), maxCoord);
-        c0 = RgbToYCoCgGc(SanitizeGcRgb(usePrevAsNear ? PrevReal[qc].rgb : CurrReal[qc].rgb));
-    }
-    const uint cIdx = (gtid.y + 1u) * 10u + (gtid.x + 1u);
-    g_sNearYcc[cIdx] = c0;
-
-    // Only 36 threads load the 1-pixel halo border (no loop, no integer div/mod).
-    if (gidx < 36u)
-    {
-        int hx, hy;
-        if (gidx < 10u)      { hx = int(gidx);        hy = 0; }
-        else if (gidx < 20u) { hx = int(gidx - 10u);  hy = 9; }
-        else if (gidx < 28u) { hx = 0;                hy = int(gidx - 20u) + 1; }
-        else                 { hx = 9;                hy = int(gidx - 28u) + 1; }
-        int2 hq = clamp(tileOrigin + int2(hx, hy), int2(0, 0), maxCoord);
-        g_sNearYcc[uint(hy) * 10u + uint(hx)] =
-            RgbToYCoCgGc(SanitizeGcRgb(usePrevAsNear ? PrevReal[hq].rgb : CurrReal[hq].rgb));
-    }
-    GroupMemoryBarrierWithGroupSync();
-
-    if (!inBounds)
-        return;
-
-    // 5-point cross neighborhood (+ shape) variance in YCoCg (c0 from register + 4 LDS neighbors).
-    float3 cL = g_sNearYcc[cIdx - 1u];
-    float3 cR = g_sNearYcc[cIdx + 1u];
-    float3 cU = g_sNearYcc[cIdx - 10u];
-    float3 cD = g_sNearYcc[cIdx + 10u];
-
-    float3 m1 = (c0 + cL + cR + cU + cD) * 0.2f;
-    float3 m2 = (c0 * c0 + cL * cL + cR * cR + cU * cU + cD * cD) * 0.2f;
-    float3 sigma = sqrt(max(m2 - m1 * m1, float3(0.0f, 0.0f, 0.0f)));
-
-    float3 boxMin = min(pairMin, m1 - 1.25f * sigma);
-    float3 boxMax = max(pairMax, m1 + 1.25f * sigma);
-
-    float3 excess = max(max(float3(0.0f, 0.0f, 0.0f), boxMin - yInterp), max(float3(0.0f, 0.0f, 0.0f), yInterp - boxMax));
-    float dev = max(excess.x, max(excess.y, excess.z) * 1.25f) / scale;
-    if (dev <= 0.02f)
-        return;
-
-    float3 clampedY = clamp(yInterp, boxMin, boxMax);
-    float wClamp = smoothstep(0.02f, 0.10f, dev);
-    float wNear  = smoothstep(0.18f, 0.35f, dev);
-    float3 finalY = lerp(lerp(yInterp, clampedY, wClamp), c0, wNear);
-    float3 finalRgb = YCoCgToRgbGc(finalY);
-    OutColor[id.xy] = float4(finalRgb, IsFiniteF(interpSample.a) ? interpSample.a : 1.0f);
-}
-)";
-
 	constexpr char kHybridHudCompositeHlsl[] = R"(
 bool IsFiniteF(float v) { return (asuint(v) & 0x7F800000u) != 0x7F800000u; }
 bool3 IsFiniteF3(float3 v) { return (asuint(v) & 0x7F800000u) != 0x7F800000u; }
@@ -1737,8 +1586,8 @@ void HudTierPass::ReleaseResources() noexcept
 		readbackHasStatic_[i] = false;
 	}
 	DeferRelease(staticCountTex_);
-	DeferRelease(ghostScratch_);
-	ghostScratchFormat_ = DXGI_FORMAT_UNKNOWN;
+	DeferRelease(copyScratch_);
+	copyScratchFormat_ = DXGI_FORMAT_UNKNOWN;
 	DeferRelease(counterGpu_);
 	DeferRelease(counterZeroUpload_);
 	DeferRelease(srvUavHeap_);
@@ -2028,15 +1877,6 @@ bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 			desc.CS.pShaderBytecode = cs.data;
 			desc.CS.BytecodeLength = cs.size;
 			device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&psoHybridComposite_));
-		}
-		ShaderBytecode gcCs;
-		if (ResolveCs(compile, kGhostClampHlsl, sizeof(kGhostClampHlsl) - 1, "GhostClampCS", gcCs, "cs_5_0", &precompiledCount, &fallbackCount))
-		{
-			D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
-			desc.pRootSignature = hybridRootSig_.Get();
-			desc.CS.pShaderBytecode = gcCs.data;
-			desc.CS.BytecodeLength = gcCs.size;
-			device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&psoGhostClamp_));
 		}
 	}
 
@@ -2412,10 +2252,10 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 
 	if (alphaPlan.useAlpha && alphaPlan.readMode == HudTier::HudAlphaReadMode::Copy)
 	{
-		if (!ghostScratch_ || ghostScratchFormat_ != outDesc.Format)
+		if (!copyScratch_ || copyScratchFormat_ != outDesc.Format)
 		{
-			DeferRelease(ghostScratch_);
-			ghostScratchFormat_ = DXGI_FORMAT_UNKNOWN;
+			DeferRelease(copyScratch_);
+			copyScratchFormat_ = DXGI_FORMAT_UNKNOWN;
 			D3D12_HEAP_PROPERTIES defaultHeap{ D3D12_HEAP_TYPE_DEFAULT };
 			D3D12_RESOURCE_DESC scratchDesc{};
 			scratchDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -2428,7 +2268,7 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 			scratchDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 			scratchDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
 			if (FAILED(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &scratchDesc,
-				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&ghostScratch_))) || !ghostScratch_)
+				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&copyScratch_))) || !copyScratch_)
 			{
 				alphaPlan.useAlpha = false;
 				alphaPlan.readMode = HudTier::HudAlphaReadMode::Off;
@@ -2437,7 +2277,7 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 			}
 			else
 			{
-				ghostScratchFormat_ = outDesc.Format;
+				copyScratchFormat_ = outDesc.Format;
 			}
 		}
 	}
@@ -2454,11 +2294,11 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 		if (byCopy)
 		{
 			AddTransition(pre, preCount, outputTex, outputState, D3D12_RESOURCE_STATE_COPY_SOURCE);
-			AddTransition(pre, preCount, ghostScratch_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+			AddTransition(pre, preCount, copyScratch_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
 			FlushBarriers(cmdList, pre, preCount);
-			cmdList->CopyResource(ghostScratch_.Get(), outputTex);
+			cmdList->CopyResource(copyScratch_.Get(), outputTex);
 			preCount = 0;
-			AddTransition(pre, preCount, ghostScratch_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			AddTransition(pre, preCount, copyScratch_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		}
 
 		const uint32_t block = AllocDescriptorBlock();
@@ -2471,7 +2311,7 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 		srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 		srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 		srv.Texture2D.MipLevels = 1;
-		ID3D12Resource* const read[5] = { realTex, hudlessTex, byCopy ? ghostScratch_.Get() : nullptr, prevRealTex, prevHudlessTex };
+		ID3D12Resource* const read[5] = { realTex, hudlessTex, byCopy ? copyScratch_.Get() : nullptr, prevRealTex, prevHudlessTex };
 		for (ID3D12Resource* tex : read)
 		{
 			srv.Format = SrvFormat(tex ? tex->GetDesc().Format : outDesc.Format);
@@ -2907,122 +2747,11 @@ void HudTierPass::RecordHybridHudComposite(ID3D12GraphicsCommandList* cmdList,
 
 bool HudTierPass::ReleaseTransientScratch() noexcept
 {
-	if (!ghostScratch_)
+	if (!copyScratch_)
 		return false;
-	DeferRelease(ghostScratch_);
-	ghostScratchFormat_ = DXGI_FORMAT_UNKNOWN;
+	DeferRelease(copyScratch_);
+	copyScratchFormat_ = DXGI_FORMAT_UNKNOWN;
 	return true;
-}
-
-void HudTierPass::RecordGhostClamp(ID3D12GraphicsCommandList* cmdList,
-	ID3D12Resource* prevRealTex, D3D12_RESOURCE_STATES prevRealState,
-	ID3D12Resource* currRealTex, D3D12_RESOURCE_STATES currRealState,
-	ID3D12Resource* outputTex, D3D12_RESOURCE_STATES outputState,
-	float interpolationTime) noexcept
-{
-	if (!Available() || !HasGhostClamp() || !cmdList || !prevRealTex || !currRealTex || !outputTex)
-		return;
-
-	const auto outDesc = outputTex->GetDesc();
-	if (outDesc.Width != width_ || outDesc.Height != height_)
-		return;
-	const DXGI_FORMAT outUavFmt = UavFormat(outDesc.Format);
-	const DXGI_FORMAT outSrvFmt = SrvFormat(outDesc.Format);
-	if (outUavFmt == DXGI_FORMAT_UNKNOWN || outSrvFmt == DXGI_FORMAT_UNKNOWN)
-		return;
-
-	if (!ghostScratch_ || ghostScratchFormat_ != outDesc.Format)
-	{
-		DeferRelease(ghostScratch_);
-		ghostScratchFormat_ = DXGI_FORMAT_UNKNOWN;
-		D3D12_HEAP_PROPERTIES defaultHeap{ D3D12_HEAP_TYPE_DEFAULT };
-		D3D12_RESOURCE_DESC scratchDesc{};
-		scratchDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-		scratchDesc.Width = width_;
-		scratchDesc.Height = height_;
-		scratchDesc.DepthOrArraySize = 1;
-		scratchDesc.MipLevels = 1;
-		scratchDesc.Format = outDesc.Format;
-		scratchDesc.SampleDesc.Count = 1;
-		scratchDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-		scratchDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
-		if (FAILED(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &scratchDesc,
-			D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&ghostScratch_))) || !ghostScratch_)
-			return;
-		ghostScratchFormat_ = outDesc.Format;
-	}
-
-	// Copy outputTex -> ghostScratch_ so GhostClampCS reads via SRV (never requires UAV_TYPED_LOAD).
-	D3D12_RESOURCE_BARRIER copyPre[2]{};
-	UINT copyPreCount = 0;
-	AddTransition(copyPre, copyPreCount, outputTex, outputState, D3D12_RESOURCE_STATE_COPY_SOURCE);
-	AddTransition(copyPre, copyPreCount, ghostScratch_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-	FlushBarriers(cmdList, copyPre, copyPreCount);
-	cmdList->CopyResource(ghostScratch_.Get(), outputTex);
-
-	const uint32_t block = AllocDescriptorBlock();
-	D3D12_CPU_DESCRIPTOR_HANDLE cpu = srvUavHeap_->GetCPUDescriptorHandleForHeapStart();
-	cpu.ptr += static_cast<SIZE_T>(block) * kDescriptorsPerBlock * descSize_;
-	D3D12_GPU_DESCRIPTOR_HANDLE gpu = srvUavHeap_->GetGPUDescriptorHandleForHeapStart();
-	gpu.ptr += static_cast<SIZE_T>(block) * kDescriptorsPerBlock * descSize_;
-
-	D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
-	srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-	srv.Texture2D.MipLevels = 1;
-
-	srv.Format = outSrvFmt;
-	device_->CreateShaderResourceView(ghostScratch_.Get(), &srv, cpu);
-	cpu.ptr += descSize_;
-
-	srv.Format = SrvFormat(prevRealTex->GetDesc().Format);
-	device_->CreateShaderResourceView(prevRealTex, &srv, cpu);
-	cpu.ptr += descSize_;
-
-	srv.Format = SrvFormat(currRealTex->GetDesc().Format);
-	device_->CreateShaderResourceView(currRealTex, &srv, cpu);
-	cpu.ptr += descSize_;
-
-	D3D12_UNORDERED_ACCESS_VIEW_DESC uavOut{};
-	uavOut.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-	uavOut.Format = outUavFmt;
-	device_->CreateUnorderedAccessView(outputTex, nullptr, &uavOut, cpu);
-	cpu.ptr += descSize_;
-
-	D3D12_UNORDERED_ACCESS_VIEW_DESC uavBuf{};
-	uavBuf.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-	uavBuf.Format = DXGI_FORMAT_UNKNOWN;
-	uavBuf.Buffer.NumElements = 4;
-	uavBuf.Buffer.StructureByteStride = 4;
-	uavBuf.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_NONE;
-	device_->CreateUnorderedAccessView(counterGpu_.Get(), nullptr, &uavBuf, cpu);
-
-	D3D12_RESOURCE_BARRIER pre[4]{};
-	UINT preCount = 0;
-	AddTransition(pre, preCount, ghostScratch_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-	AddTransition(pre, preCount, prevRealTex, prevRealState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-	AddTransition(pre, preCount, currRealTex, currRealState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-	AddTransition(pre, preCount, outputTex, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	FlushBarriers(cmdList, pre, preCount);
-
-	ID3D12DescriptorHeap* heaps[] = { srvUavHeap_.Get() };
-	cmdList->SetDescriptorHeaps(1, heaps);
-	cmdList->SetComputeRootSignature(hybridRootSig_.Get());
-	cmdList->SetPipelineState(psoGhostClamp_.Get());
-
-	const RootConstants rc{ width_, height_, std::clamp(interpolationTime, 0.0f, 1.0f), 0u };
-	cmdList->SetComputeRoot32BitConstants(0, 4, &rc, 0);
-	cmdList->SetComputeRootDescriptorTable(1, gpu);
-	cmdList->Dispatch((width_ + 7u) / 8u, (height_ + 7u) / 8u, 1u);
-
-	UavBarrier(cmdList, outputTex);
-
-	D3D12_RESOURCE_BARRIER post[3]{};
-	UINT postCount = 0;
-	AddTransition(post, postCount, prevRealTex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, prevRealState);
-	AddTransition(post, postCount, currRealTex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, currRealState);
-	AddTransition(post, postCount, outputTex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outputState);
-	FlushBarriers(cmdList, post, postCount);
 }
 
 bool HudTierPass::IsToneMapMatchSupported(DXGI_FORMAT backbufferFormat) noexcept

@@ -79,10 +79,10 @@ bool Usable(ID3D12Resource* r, uint32_t w, uint32_t h) noexcept
 }
 } // namespace
 
-std::unique_ptr<Ssgi> Ssgi::Make(ID3D12Device* device, const Inputs& first, std::string& why)
+std::unique_ptr<Ssgi> Ssgi::Make(ID3D12Device* device, const Inputs& first, std::string& why, const std::vector<std::vector<uint32_t>>* spirv)
 {
 	auto s = std::make_unique<Ssgi>();
-	return s->Open(device, first, why) ? std::move(s) : nullptr;
+	return s->Open(device, first, why, spirv) ? std::move(s) : nullptr;
 }
 
 bool Ssgi::Fits(const Inputs& in) const noexcept
@@ -93,7 +93,7 @@ bool Ssgi::Fits(const Inputs& in) const noexcept
 	return d.Width == made.Width && d.Height == made.Height && d.Format == made.Format && in.width <= made.Width && in.height <= made.Height;
 }
 
-bool Ssgi::Open(ID3D12Device* d, const Inputs& first, std::string& why)
+bool Ssgi::Open(ID3D12Device* d, const Inputs& first, std::string& why, const std::vector<std::vector<uint32_t>>* spirv)
 {
 	if (first.width < kLeast || first.height < kLeast || !Usable(first.color, first.width, first.height))
 	{
@@ -112,7 +112,7 @@ bool Ssgi::Open(ID3D12Device* d, const Inputs& first, std::string& why)
 		return false;
 	}
 
-	const HMODULE runtime = GetModuleHandleW(L"d3d12.dll");
+	const HMODULE runtime = spirv ? LoadLibraryW(L"d3d12.dll") : GetModuleHandleW(L"d3d12.dll"); // a game on Vulkan hasn't loaded it
 	const auto serialize = runtime ? reinterpret_cast<decltype(&D3D12SerializeRootSignature)>(GetProcAddress(runtime, "D3D12SerializeRootSignature")) : nullptr;
 	const D3D12_DESCRIPTOR_RANGE ranges[2]{ { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvs, 0, 0, 0 }, { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavs, 0, 0, kSrvs } };
 	D3D12_ROOT_PARAMETER params[2]{};
@@ -133,11 +133,17 @@ bool Ssgi::Open(ID3D12Device* d, const Inputs& first, std::string& why)
 	HRESULT hr = serialize ? serialize(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error) : E_NOINTERFACE;
 	if (SUCCEEDED(hr))
 		hr = device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root));
-	const D3D12_SHADER_BYTECODE code[] = { { g_XemfgSsgiPrepare, sizeof(g_XemfgSsgiPrepare) }, { g_XemfgSsgiShrink, sizeof(g_XemfgSsgiShrink) },
+	D3D12_SHADER_BYTECODE code[] = { { g_XemfgSsgiPrepare, sizeof(g_XemfgSsgiPrepare) }, { g_XemfgSsgiShrink, sizeof(g_XemfgSsgiShrink) },
 		{ g_XemfgSsgiGather, sizeof(g_XemfgSsgiGather) }, { g_XemfgSsgiKeep, sizeof(g_XemfgSsgiKeep) }, { g_XemfgSsgiSmooth, sizeof(g_XemfgSsgiSmooth) },
 		{ g_XemfgSsgiCompose, sizeof(g_XemfgSsgiCompose) }, { g_XemfgSsgiMirror, sizeof(g_XemfgSsgiMirror) },
 		{ g_XemfgSsgiTurn, sizeof(g_XemfgSsgiTurn) }, { g_XemfgSsgiRelief, sizeof(g_XemfgSsgiRelief) } };
-	static_assert(std::size(code) == std::extent_v<decltype(programs)>);
+	static_assert(std::size(code) == std::extent_v<decltype(programs)> && std::size(code) == std::size(kProgramNames));
+	for (size_t i = 0; spirv && i < std::size(code); ++i)
+	{
+		code[i] = i < spirv->size() ? D3D12_SHADER_BYTECODE{ (*spirv)[i].data(), (*spirv)[i].size() * sizeof(uint32_t) } : D3D12_SHADER_BYTECODE{};
+		if (code[i].BytecodeLength == 0u)
+			hr = E_NOINTERFACE;
+	}
 	for (size_t i = 0; i < std::size(code) && SUCCEEDED(hr); ++i)
 	{
 		D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
@@ -168,6 +174,9 @@ bool Ssgi::Open(ID3D12Device* d, const Inputs& first, std::string& why)
 		texture(L"Ssgi keptFar", DXGI_FORMAT_R32_FLOAT, keptFar[i]);
 		texture(L"Ssgi keptAge", DXGI_FORMAT_R16_FLOAT, keptAge[i]);
 	}
+	for (auto& one : spare)
+		if (spirv && SUCCEEDED(hr))
+			hr = Texture(L"Ssgi spare", kSome, one, 1u, D3D12_RESOURCE_FLAG_NONE, 8u, 8u);
 	if (SUCCEEDED(hr))
 		return true;
 	char text[96];
@@ -443,7 +452,9 @@ void Ssgi::Pass(ID3D12GraphicsCommandList* list, uint32_t which, const Constants
 	gpu.ptr += static_cast<UINT64>(first) * step;
 	for (UINT i = 0u; i < kSrvs; ++i, cpu.ptr += step)
 	{
-		const View v = i < read.size() ? read.begin()[i] : View{ nullptr, DXGI_FORMAT_R8G8B8A8_UNORM };
+		View v = i < read.size() ? read.begin()[i] : View{ nullptr, DXGI_FORMAT_R8G8B8A8_UNORM };
+		if (!v.resource && spare[0])
+			v = { spare[0].Get(), kSome };
 		D3D12_SHADER_RESOURCE_VIEW_DESC s{};
 		s.Format = v.format;
 		s.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -454,7 +465,9 @@ void Ssgi::Pass(ID3D12GraphicsCommandList* list, uint32_t which, const Constants
 	}
 	for (UINT i = 0u; i < kUavs; ++i, cpu.ptr += step)
 	{
-		const View v = i < write.size() ? write.begin()[i] : View{ nullptr, DXGI_FORMAT_R8G8B8A8_UNORM };
+		View v = i < write.size() ? write.begin()[i] : View{ nullptr, DXGI_FORMAT_R8G8B8A8_UNORM };
+		if (!v.resource && spare[1])
+			v = { spare[1].Get(), kSome };
 		D3D12_UNORDERED_ACCESS_VIEW_DESC s{};
 		s.Format = v.format;
 		s.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;

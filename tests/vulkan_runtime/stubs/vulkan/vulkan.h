@@ -216,6 +216,7 @@ typedef enum VkImageLayout
 {
 	VK_IMAGE_LAYOUT_UNDEFINED = 0,
 	VK_IMAGE_LAYOUT_GENERAL = 1,
+	VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL = 5,
 } VkImageLayout;
 
 typedef enum VkImageAspectFlagBits

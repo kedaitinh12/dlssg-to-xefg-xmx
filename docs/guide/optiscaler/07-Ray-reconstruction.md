@@ -37,3 +37,8 @@ NVIDIA's own ray reconstruction network, run on a Radeon by OpenRR.
 - **The game's mask for rain and sparks**: what the game marks is held on to for a shorter time.
 - **The game's guide for skin**: try 1 or 2 if there is noise on glass and in reflections, as in Resident Evil Requiem.
 - **Less slow flicker**: evens out light that wanders over walls in path traced games.
+
+## If the game ends with one of them
+
+FSR Ray Regeneration and OpenRR are left out at the next start if the game ended while one was new to it. The tab says so. Untick it and tick it again to let it try once more, and restart the
+game. A newer file in the folder `rr` is tried by itself.

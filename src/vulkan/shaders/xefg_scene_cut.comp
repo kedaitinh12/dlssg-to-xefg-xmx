@@ -1,0 +1,110 @@
+#version 450
+// Cuts to another scene in a game that tells neither of them nor of its camera, for native Vulkan (VulkanRuntime.cpp): the same as src/SceneCut.cpp has for
+// Direct3D 12, which says more. Compiled by tools/GenerateXeFgCoopMat.py into coopmat/hud/*.spv, with CUT_PASS as 0 (the cells), 1 (whether it is a cut) and 2
+// (into a generated frame, of COLOR_FMT: the newer real one, if it is)
+
+#ifndef COLOR_FMT
+#define COLOR_FMT rgba8
+#endif
+#if CUT_PASS == 1
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+#else
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+#endif
+
+layout(push_constant) uniform Constants {
+	ivec2 size, vectorBase, vectorSize;
+	vec2 vectorScale; // of a vector, in pixels of the picture
+};
+
+// The bindings are those of xefg_clean_trails.comp, whose layout this has
+layout(set = 0, binding = 0) uniform sampler2D shown;
+layout(set = 0, binding = 1) uniform sampler2D before;
+layout(set = 0, binding = 4) uniform sampler2D vectors;
+layout(set = 0, binding = 8, std430) buffer Words { uint words[]; };
+#if CUT_PASS == 2
+layout(set = 0, binding = 9, COLOR_FMT) uniform writeonly image2D made;
+#endif
+
+const ivec2 Cells = ivec2(128, 72), Groups = ivec2(16, 9);
+const int Taps = 4; // of a cell, each way
+// In words, as src/SceneCut.cpp has them: whether this is a cut, how well the last pair that could tell fitted, then this one, for the log, and how many cuts there were
+const uint Cut = 0u, Kept = 3u, Fits = 4u, Changed = 5u, Cuts = 6u, Sums = 8u, Each = 8u;
+
+#if CUT_PASS == 0
+float Luma(sampler2D of_, vec2 at) { return max(dot(texelFetch(of_, clamp(ivec2(floor(at * vec2(size))), ivec2(0), size - 1), 0).rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0); }
+
+shared vec4 some[64], more[64];
+
+// What there is in each cell, what was there before, and what was where the vectors lead
+void main()
+{
+	const uint index = gl_LocalInvocationIndex;
+	const vec2 at = (vec2(gl_GlobalInvocationID.xy) + 0.5) / vec2(Cells);
+	const vec2 way = texelFetch(vectors, vectorBase + min(ivec2(at * vec2(vectorSize)), vectorSize - 1), 0).xy * vectorScale / vec2(size);
+	const vec2 from = at + way;
+	float now = 0.0, was = 0.0, came = 0.0;
+	for (int i = 0; i < Taps * Taps; i++)
+	{
+		const vec2 to = ((vec2(i % Taps, i / Taps) + 0.5) / float(Taps) - 0.5) / vec2(Cells);
+		now += Luma(shown, at + to);
+		was += Luma(before, at + to);
+		came += Luma(before, from + to);
+	}
+	now /= float(Taps * Taps);
+	was /= float(Taps * Taps);
+	came /= float(Taps * Taps);
+	// The black bars of a film would fit in any case, and so would an interface
+	const bool counts = max(now, was) >= 0.01, changed = counts && abs(now - was) > 0.04;
+	const bool there = changed && all(greaterThan(from, vec2(0.0))) && all(lessThan(from, vec2(1.0)));
+	some[index] = vec4(counts ? 1.0 : 0.0, changed ? 1.0 : 0.0, there ? 1.0 : 0.0, there ? now : 0.0);
+	more[index] = there ? vec4(came, now * now, came * came, now * came) : vec4(0.0);
+	memoryBarrierShared();
+	barrier();
+	if (index != 0u)
+		return;
+	vec4 a = vec4(0.0), b = vec4(0.0);
+	for (int j = 0; j < 64; j++)
+	{
+		a += some[j];
+		b += more[j];
+	}
+	const uint to = Sums + (gl_WorkGroupID.y * uint(Groups.x) + gl_WorkGroupID.x) * Each;
+	for (int k = 0; k < 4; k++)
+	{
+		words[to + uint(k)] = floatBitsToUint(a[k]);
+		words[to + 4u + uint(k)] = floatBitsToUint(b[k]);
+	}
+}
+#elif CUT_PASS == 1
+void main()
+{
+	vec4 a = vec4(0.0), b = vec4(0.0);
+	for (uint i = 0u; i < uint(Groups.x * Groups.y); i++)
+		for (int k = 0; k < 4; k++)
+		{
+			a[k] += uintBitsToFloat(words[Sums + i * Each + uint(k)]);
+			b[k] += uintBitsToFloat(words[Sums + i * Each + 4u + uint(k)]);
+		}
+	const float whole = float(Cells.x * Cells.y), n = max(a.z, 1.0), share = a.y / max(a.x, 1.0);
+	const vec2 mean = vec2(a.w, b.x) / n, spread = max(b.yz / n - mean * mean, vec2(0.0));
+	const float fits = (b.w / n - mean.x * mean.y) / sqrt((spread.x + 1e-6) * (spread.y + 1e-6));
+	const float kept = uintBitsToFloat(words[Kept]);
+	// Too little of the scene is in both after the fastest turns, or it stands still
+	const bool tells = a.x >= 0.1 * whole && a.z >= 0.1 * whole;
+	const bool cut = tells && share > 0.6 && fits < 0.5 && kept > 0.6 && kept - fits > 0.25;
+	if (tells && spread.x > 1e-5 && spread.y > 1e-5) // one that is black, or white, says nothing of the vectors
+		words[Kept] = floatBitsToUint(fits);
+	words[Fits] = floatBitsToUint(tells ? fits : 1.0);
+	words[Changed] = floatBitsToUint(share);
+	words[Cuts] += cut ? 1u : 0u;
+	words[Cut] = cut ? 1u : 0u;
+}
+#else
+void main()
+{
+	const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+	if (words[Cut] != 0u && all(lessThan(at, size)))
+		imageStore(made, at, texelFetch(shown, at, 0));
+}
+#endif

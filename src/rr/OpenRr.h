@@ -40,6 +40,7 @@ struct Status
 	bool ready = false;
 };
 Status GetStatus();
+void TryAgain() noexcept; // the player picked it, so it may although it ended a game (ChoiceTrial.h)
 
 // NVSDK_NGX_D3D12_* for OptiScaler's RegisterProvider, nullptr for those that it can do without
 void* GetProc(void*, const char* name) noexcept;

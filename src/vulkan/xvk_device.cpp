@@ -1011,6 +1011,20 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
             return E_INVALIDARG;
         }
         const std::string spvSha = Sha256(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+        // One of the mod's own that reads with a static sampler (src/ssgi). Its bindings are its registers, as those of XeFG's programs, and it has
+        // textures, images and samplers alone
+        if (const RootLayout& layout = Own<RootSignature>(desc->pRootSignature)->layout(); !layout.samplers.empty()) {
+            Program program;
+            program.sha256 = spvSha;
+            const auto* const words = static_cast<const uint32_t*>(desc->CS.pShaderBytecode);
+            program.spirv.assign(words, words + desc->CS.BytecodeLength / sizeof(uint32_t));
+            for (const auto& b : VulkanDp4aPolicy::InspectSpirvInterface(program.spirv.data(), program.spirv.size()).bindings)
+                program.bindings.push_back({b.binding, b.binding >= kSamplerBase ? VK_DESCRIPTOR_TYPE_SAMPLER
+                                                     : b.binding >= kUavBase     ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+                                                                                 : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE});
+            auto* own = new PipelineState(this);
+            return Hand(own, own->Init(Own<RootSignature>(desc->pRootSignature), program), riid, out);
+        }
         uint32_t requiredSubgroup = 0u;
         const bool isManifestDot = programs_.FindDotKernelLanes(spvSha, requiredSubgroup);
         const bool requireFullSubgroups = isManifestDot;
@@ -3122,10 +3136,10 @@ void SetCleanerUiWanted(ID3D12Device* device, bool on) noexcept
 }
 
 void SetCleanerUiPair(ID3D12Device* device, uint32_t pair, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* olderShown,
-                      ID3D12Resource* newerShown, bool alone) noexcept
+                      ID3D12Resource* newerShown, bool alone, bool byAlpha) noexcept
 {
     if (auto* own = Own<Device>(device))
-        own->SetCleanerUiPair(pair, Own<Resource>(older), Own<Resource>(newer), Own<Resource>(olderShown), Own<Resource>(newerShown), alone);
+        own->SetCleanerUiPair(pair, Own<Resource>(older), Own<Resource>(newer), Own<Resource>(olderShown), Own<Resource>(newerShown), alone, byAlpha);
 }
 
 void SetSharpHudCrashLatched(ID3D12Device* device, bool latched) noexcept

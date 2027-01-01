@@ -28,5 +28,5 @@ keeps the interface where it is.
 ## Something is wrong?
 
 - Turn on **Color what Cleaner UI takes for interface** under *Diagnostics*: what turns green is taken for interface. If half of the scene is green, choose *Tier 1* or *Tier 3*.
-- Parts of the interface get torn beside something that moves: turn off *Cleaner trails* (guide 04).
+- Parts of the interface get torn beside something that moves: turn off *GhostBuster* (guide 04).
 - **Hide HUD-less (diagnostic)**: the mod goes on as if the game gave no such picture. If that is better, the game's is wrong: leave it on and report the game.

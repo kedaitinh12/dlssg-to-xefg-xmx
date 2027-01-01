@@ -71,6 +71,7 @@
 #include "OptiLogMirror.h"
 #include "HudShaderCache.h"
 #include "EvenSteps.h"
+#include "../third_party/scene_feed/scene_feed/mip_bias_policy.h"
 #include "LastView.h"
 #include "LongFrames.h"
 #include "ShortFreeze.h"
@@ -3261,22 +3262,14 @@ int main()
 		CHECK(!ComputeUNetDims(9000, 540, outW, outH));
 	}
 
-	// Opt-in Vulkan 3D Ghost Clamp gating & interpolation time
+	// When a generated frame is
 	{
-		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(false, true, true, true, 1u));
-		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, false, true, true, 1u));
-		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, true, false, true, 1u));
-		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, false, 1u));
-		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, true, 0u));
-		CHECK(VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, true, 1u));
-		CHECK(VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, true, 3u));
-
-		CHECK(VulkanPolicy::GhostClampInterpT(0u, 0u) == 0.5f);
-		CHECK(VulkanPolicy::GhostClampInterpT(0u, 1u) == 0.5f);
-		CHECK(VulkanPolicy::GhostClampInterpT(0u, 3u) == 0.25f);
-		CHECK(VulkanPolicy::GhostClampInterpT(1u, 3u) == 0.50f);
-		CHECK(VulkanPolicy::GhostClampInterpT(2u, 3u) == 0.75f);
-		CHECK(VulkanPolicy::GhostClampInterpT(9u, 3u) == 0.75f);
+		CHECK(VulkanPolicy::TimeOfOutput(0u, 0u) == 0.5f);
+		CHECK(VulkanPolicy::TimeOfOutput(0u, 1u) == 0.5f);
+		CHECK(VulkanPolicy::TimeOfOutput(0u, 3u) == 0.25f);
+		CHECK(VulkanPolicy::TimeOfOutput(1u, 3u) == 0.50f);
+		CHECK(VulkanPolicy::TimeOfOutput(2u, 3u) == 0.75f);
+		CHECK(VulkanPolicy::TimeOfOutput(9u, 3u) == 0.75f);
 	}
 
 	// Cleaner trails: 1 / distance by the depth, up to a factor, by the planes and by a projection of either hand and direction
@@ -3284,6 +3277,8 @@ int main()
 		using namespace CleanTrailsPolicy;
 		CHECK(TileOf(360u) == 8u && TileOf(720u) == 8u && TileOf(1080u) == 16u && TileOf(1440u) == 24u && TileOf(2160u) == 32u);
 		CHECK(WordsBytes(641u, 361u) == 81u * 46u * 32u);
+		CHECK(BufferBytes(641u, 361u) == WordsBytes(641u, 361u) + 16u);
+		CHECK(ShownParts(0) == 0u && ShownParts(1) == kColored && ShownParts(2) == kHalf && ShownParts(3) == 0u);
 		const uint32_t none[2]{}, size[2]{ 960u, 540u };
 		const float scale[2]{ 960.0f, -540.0f };
 		const Side side = SideOf(none, size, none, scale, 1920u, 1080u);
@@ -13250,6 +13245,18 @@ int main()
 		CHECK(near(EvenSteps::Light(24u, white), 1.0, 1e-5) && near(EvenSteps::Light(28u, white), 1.0, 1e-5) && near(EvenSteps::Light(87u, white), 1.0, 1e-5));
 		CHECK(near(EvenSteps::Light(28u, red), 0.2126, 1e-5) && near(EvenSteps::Light(87u, red), 0.0722, 1e-5) && near(EvenSteps::Light(10u, one), 0.5, 1e-5) && EvenSteps::Light(10u, white) == 0.0f);
 		CHECK(EvenSteps::Light(2u, white) < 0.0f && EvenSteps::Bytes(2u) == 0u && EvenSteps::Bytes(10u) == 8u && EvenSteps::Bytes(24u) == 4u);
+	}
+
+	{
+		// Which of a game's textures are read sharper behind the standalone's upscaler
+		using namespace scene_feed::mip_bias;
+		const auto verdict = [](uint32_t filter, uint32_t u, uint32_t v, float most = 1000.0f) { return Classify({ filter, u, v, kAddressWrap, 0u, 0.0f, 0.0f, most }); };
+		constexpr uint32_t kTrilinear = kFilterMipLinear | kFilterMagLinear | kFilterMinLinear, kAniso = kTrilinear | kFilterAnisotropic;
+		CHECK(verdict(kTrilinear, kAddressWrap, kAddressWrap) == Verdict::eBias && verdict(kTrilinear, kAddressClamp, kAddressMirror) == Verdict::eBias);
+		CHECK(verdict(kTrilinear, kAddressClamp, kAddressClamp) == Verdict::eClamped && verdict(kTrilinear, kAddressBorder, kAddressClamp) == Verdict::eClamped); // a pass's
+		CHECK(verdict(kAniso, kAddressWrap, kAddressWrap) == Verdict::eBias && verdict(kAniso, kAddressClamp, kAddressClamp) == Verdict::eBias); // a decal's or a leaf's
+		CHECK(verdict(kAniso, kAddressClamp, kAddressClamp, 0.0f) == Verdict::eNoMips && verdict(kAniso | 1u << kFilterReductionShift, kAddressClamp, kAddressClamp) == Verdict::eComparison);
+		CHECK(verdict(0u, kAddressWrap, kAddressWrap) == Verdict::ePoint);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

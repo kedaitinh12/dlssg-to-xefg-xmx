@@ -280,6 +280,37 @@ public:
 		return out;
 	}
 
+	// For a test of an upscaler's calls (tests/ssgi/ssgi_vulkan_test.cpp): the open list, a texture as NGX has it, and its layout for being read alone or back
+	void* List() const { return list; }
+	void* Given(uint32_t texture) { return &textures[texture]; }
+	void Turn(uint32_t texture, bool toRead)
+	{
+		const Tex& t = textures[texture];
+		Turn(t.image, t.range, toRead ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, toRead ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL);
+	}
+	// What an upscaler would get, which is in that layout: four halves or 32 bits a pixel
+	void Keep(const void* resource, bool general)
+	{
+		Tex t;
+		std::memcpy(static_cast<void*>(&t), resource, sizeof(t));
+		const VkImageLayout is = general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		const uint32_t each = t.format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8u : 4u;
+		if (got.at) Free(got);
+		got = Make(uint64_t(t.width) * t.height * each, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+		gotBytes = size_t(t.width) * t.height * each;
+		if (!general) Turn(t.image, t.range, is, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+		Everything();
+		const VkBufferImageCopy c = Whole(t);
+		vkCmdCopyImageToBuffer(list, t.image, general ? is : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, got.buffer, 1u, &c);
+		Everything();
+		if (!general) Turn(t.image, t.range, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, is);
+	}
+	std::vector<uint8_t> Kept() const // after Wait
+	{
+		const auto* const from = static_cast<const uint8_t*>(got.at);
+		return from ? std::vector<uint8_t>(from, from + gotBytes) : std::vector<uint8_t>();
+	}
+
 	uint64_t Complaints() override
 	{
 		const std::lock_guard one(speaking);
@@ -373,6 +404,18 @@ private:
 		c.imageExtent = { t.width, t.height, 1u };
 		return c;
 	}
+	void Turn(VkImage image, const VkImageSubresourceRange& range, VkImageLayout from, VkImageLayout to)
+	{
+		VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+		b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+		b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+		b.oldLayout = from;
+		b.newLayout = to;
+		b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		b.image = image;
+		b.subresourceRange = range;
+		vkCmdPipelineBarrier(list, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0u, 0u, nullptr, 0u, nullptr, 1u, &b);
+	}
 	// All that was before is done and can be read, by the CPU as well
 	void Everything()
 	{
@@ -395,6 +438,8 @@ private:
 	size_t used = 0u;
 	VkCommandBuffer list = VK_NULL_HANDLE;
 	std::vector<Room> kept; // until the queue is empty
+	Room got;               // Keep's
+	size_t gotBytes = 0u;
 	std::deque<Tex> textures; // the mod gets their addresses
 	std::mutex speaking; // the mod's threads make pipelines
 	std::map<std::string, uint32_t> complaints;

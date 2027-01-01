@@ -42,6 +42,8 @@ public:
 	enum class State : uint32_t { Waiting, NotHere, Looking, Unreadable, Failed };
 	static State Now() noexcept { return state.load(std::memory_order_relaxed); }
 	static void NotHere() noexcept { state.store(State::NotHere, std::memory_order_relaxed); } // these frames can't have it
+	static void Say(State now) noexcept { state.store(now, std::memory_order_relaxed); }        // Vulkan's own (VulkanRuntime.cpp), and the next one
+	static void Slid() noexcept { frames.fetch_add(1u, std::memory_order_relaxed); }
 	static uint64_t Frames() noexcept { return frames.load(std::memory_order_relaxed); } // real frames with a panel that slid
 
 private:

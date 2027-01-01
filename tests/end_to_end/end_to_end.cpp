@@ -34,18 +34,22 @@
 // -disc      how far the disc goes, in place of -16,4. 0,0 is a car that the camera follows, with the road going by behind it: how far the scene that
 //            it hides and lets go of is from the real one is told, too, up to 16 pixels more than the scene goes in a frame. It's -better's fifth
 // -untold    the motion vectors have the scene's where the disc is, as in a game that writes none for it. The depth has it
+// -silent    the motion vectors say that the scene stands still, as where a game leaves its camera's motion out without telling. The disc has its own
+// -rim       so many pixels inside of the disc's edge the motion vectors have the scene's, as where a game's are of fewer pixels or a frame late
 // -slide     how far the two panels go by themselves with each frame of the game's, in pixels: even numbers. After twelve frames they come back
 // -told      the motion vectors and the depth have the panels, too, as if something had found out how they go
 // -icons     as -scope, with something wide in the place of its lines
 // -tinted    as -scope, with a red mark too that is brighter in the shown frame, as with a mod that changes the interface's colors
 // -sight     as -scope, with a wide ring in the place of its lines that the scene shows through a bit, as a gun's sight
 // -border    as -scope, with a soft dark rim around it, as in binoculars
+// -record    presses the menu's "Record 8 frames" once the menu says what it should, and keeps in this folder what it gives the mod until that has its eight,
+//            for recording_test.py. The name of the mod's own folder goes into a file beside it, with .txt behind its name
 // -cuts      two cuts in the part that is looked at, where only the new scene's real frame is right, and a flash of light before. The camera isn't given
 // -parts     how far each part of the interface and what is beside it are from the real picture, and from what else could be there
 // -turn      degrees that the camera turns in a frame, down and to the right, in place of the scene going by in a straight line. The disc and the
 //            interface stay as they are
 // -lens      the picture is seen through a lens, 0.03 or so, and the depth and the motion vectors are from before it, as in Monster Hunter Wilds. The
-//            field that leads from one to the other is given as well. Direct3D
+//            field that leads from one to the other is given as well
 // -shadow    a shadow that stands still on the screen while the ground goes through under it, as the one of a car that the camera follows. The motion
 //            vectors are the ground's. How far the frames are from the real ones within 24 pixels of its edge is told, too, and is -better's fourth
 // -scope     the lines of a scope, a ring and a cross through it, which the picture without interface has as well. How far the frames are from the
@@ -113,14 +117,14 @@ bool MenuSays(const std::string& text)
 int main(int argc, char** argv)
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
-	std::string dll, save, against, engine;
+	std::string dll, save, against, engine, record;
 	std::vector<std::string> statuses, presses;
 	Scene scene;
 	double green = 0.0;
 	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
 	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u, same = 0u, lists = 0u, resets = 0u;
 	double evenMost = -1.0;
-	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
+	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, atLeast = -1.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
 	bool cuts = false; // to other scenes, of which the game tells neither by a reset nor by its camera
 	bool gaps = false; // every third of the game's frames comes without its camera
@@ -165,15 +169,19 @@ int main(int argc, char** argv)
 		else if (a == "-cuts") cuts = true;
 		else if (a == "-gaps") gaps = true;
 		else if (a == "-untold") scene.untold = true;
+		else if (a == "-silent") scene.silent = true;
+		else if (a == "-rim") scene.rim = std::atof(next());
 		else if (a == "-settle") settle = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-before") before = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-screen") { screen = static_cast<uint32_t>(std::atoi(next())); mostAfter = static_cast<uint32_t>(std::atoi(next())); }
 		else if (a == "-save") save = next();
 		else if (a == "-against") against = next();
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
+		else if (a == "-atleast") atLeast = std::atof(next()); // hundredths of the pixels that differ by two levels or more from those of -against
 		else if (a == "-same") same = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3], &better[4], &better[5], &better[6]);
 		else if (a == "-status") statuses.push_back(next());
+		else if (a == "-record") record = next();
 		else if (a == "-press") presses.push_back(next()); // a button or a box of the menu, before the game starts, so that what waits for a start counts
 		else if (a == "-resets") resets = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-even") evenMost = std::atof(next());
@@ -196,7 +204,6 @@ int main(int argc, char** argv)
 		else dll = a;
 	}
 
-	if (vulkan && scene.lens != 0.0) { std::printf("FAIL: -lens is for Direct3D\n"); return 2; }
 	gPlugin.settings["vulkanhooks"] = vulkan ? "true" : "false";
 	const OptiPluginApi api = MakeApi();
 	std::unique_ptr<Gpu> made;
@@ -250,7 +257,8 @@ int main(int argc, char** argv)
 		return static_cast<uint16_t>(e < 113u ? (b >> 16) & 0x8000u : ((b >> 16) & 0x8000u) | ((e - 112u) << 10) | ((b >> 13) & 1023u));
 	};
 	// One of the game's frames at t, and the generated ones to the one before
-	uint32_t ring = 0u, failures = 0u;
+	uint32_t ring = 0u, failures = 0u, kept_ = 0u;
+	bool recording = false;
 	const auto generate = [&](const Inputs& f, double t, bool restart, bool timed) {
 		params.Reset();
 		gpu.Give(params, "DLSSG.Backbuffer", f.picture);
@@ -305,9 +313,10 @@ int main(int argc, char** argv)
 			{
 				const size_t i = size_t(y) * mW + x;
 				const double px = (x + 0.5) * W / mW, py = (y + 0.5) * H / mH;
-				const bool own = scene.InDisc(px, py, t) && !scene.untold;
+				const bool own = scene.InDisc(px, py, t, scene.rim) && !scene.untold;
 				double by[2];
 				scene.Motion(px, py, by);
+				if (scene.silent) by[0] = by[1] = 0.0;
 				if (const int part = scene.told ? scene.Part(static_cast<int>(px), static_cast<int>(py), t) : 0; part == 1 || part == 2)
 					for (int k = 0; k < 2; ++k) by[k] = (part == 1 ? 1.0 : -1.0) * scene.slide[k] * (Scene::Away(t) - Scene::Away(t - 1.0));
 				else if (own)
@@ -336,6 +345,19 @@ int main(int argc, char** argv)
 		gpu.Upload(f.motion, motion.data());
 		gpu.Upload(f.depth, depth.data());
 		gpu.Run();
+		if (recording && kept_ < 8u) // as recording.cpp reads it
+		{
+			const auto keep = [&](const char* what, const void* data, size_t bytes) {
+				std::ofstream(record + "/" + std::to_string(kept_) + what, std::ios::binary).write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
+			};
+			const std::vector<uint32_t> with = Picture(seen, t, eight, true), without = Picture(scene, t, eight, false, /*shown=*/false);
+			keep(".picture", with.data(), with.size() * 4u);
+			keep(".hudless", without.data(), without.size() * 4u);
+			keep(".motion", motion.data(), motion.size() * 2u);
+			keep(".depth", depth.data(), depth.size() * 4u);
+			std::ofstream(record + "/recording.txt", std::ios::app) << "frame " << (restart ? 1 : 0) << ' ' << (normal ? 0 : 1) << " 0 0.1 1000 1\n";
+			++kept_;
+		}
 
 		generate(f, t, restart, false);
 		gpu.Wait();
@@ -399,6 +421,26 @@ int main(int argc, char** argv)
 		std::printf("%s\n", ok ? "OK" : "FAIL");
 		std::fflush(stdout);
 		TerminateProcess(GetCurrentProcess(), ok ? 0u : 1u); // the mod's threads may still be at it
+	}
+
+	if (!record.empty())
+	{
+		// The mod keeps the next eight of them, and so does this
+		std::filesystem::create_directories(record);
+		std::filesystem::remove(record + "/recording.txt");
+		gPlugin.press = "Record 8 frames##Recording";
+		if (!MenuSays("it begins with the next frame")) { std::printf("FAIL: the menu doesn't take the press\n"); ++failures; }
+		recording = true;
+		for (uint32_t k = 0u; k < 10u; ++k) show(k, k == 0u);
+		recording = false;
+		for (int i = 0; i < 600 && !MenuSays("recorded, ") && !MenuSays("nothing was recorded"); ++i) Sleep(100);
+		std::string folder;
+		for (const std::string& line : gPlugin.shown)
+			if (const size_t at = line.find(" MB in "); line.rfind("recorded, ", 0) == 0 && at != std::string::npos) folder = line.substr(at + 7);
+			else if (line.rfind("nothing was recorded", 0) == 0) std::printf("  %s\n", line.c_str());
+		std::printf("recorded in \"%s\"\n", folder.c_str());
+		std::ofstream(record + ".txt", std::ios::binary) << folder;
+		if (folder.empty()) ++failures;
 	}
 
 	// The part that is looked at
@@ -696,6 +738,7 @@ int main(int argc, char** argv)
 			const double percent = 100.0 * double(two) / double(all.size());
 			std::printf("against %s: at most %.0f levels, %.3f %% of the pixels differ, %.4f %% by two or more\n", against.c_str(), most, 100.0 * double(different) / double(all.size()), percent);
 			if (atMostLevels >= 0.0 && (most > atMostLevels || percent > atMostPercent)) ok = false;
+			if (percent < atLeast) { std::printf("FAIL: fewer than %.2f %%\n", atLeast); ok = false; }
 		}
 		if (f) std::fclose(f);
 	}

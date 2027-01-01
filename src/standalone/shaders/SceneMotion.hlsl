@@ -2,6 +2,8 @@
 // Motion vectors and depth for the generator, at half the picture's size, from the game's own textures (front/Scene.h). Where the game has no
 // motion vectors they are the camera's where that explains the picture, and the optical flow's where it doesn't, for what moves by itself. Without
 // the camera they are the flow's, as in Motion.hlsl. In the depth that goes out 1 is near.
+// Where it has both the game's vectors and the optical flow (TwoMotions), the flow goes in place of a vector that the pictures speak against: FSR 3.1's frame
+// interpolation (AMD FidelityFX SDK 1.1, MIT) weighs the two by how alike what each of them leads to is, and so does this, but it takes one or the other.
 // With Movers.h it runs twice: it makes the motion that the search for what moves by itself starts from, and takes what that has found for the game's.
 Texture2D<float4> Flow : register(t0);
 Texture2D<float> Depth : register(t1);
@@ -57,7 +59,8 @@ float Nearness(int2 at)
 }
 
 // How much the surface that the pixel is on changes around it with the motion a (x), and with b (y). Both are in half pixels of the picture
-float2 ChangeOfSurface(int2 id, float2 a, float2 b)
+// light: how much lighter the picture is than the one before
+float2 ChangeOfSurface(int2 id, float2 a, float2 b, float light)
 {
     const float2 toScene = float2(sceneSize) / float2(size);
     const float here = Nearness(min(int2((float2(id) + 0.5) * toScene), int2(sceneSize) - 1));
@@ -69,11 +72,51 @@ float2 ChangeOfSurface(int2 id, float2 a, float2 b)
         if (abs(Nearness(min(int2((float2(at) + 0.5) * toScene), int2(sceneSize) - 1)) - here) > 0.06 * here + 1e-6)
             continue;
         const float2 middle = float2(at) + 0.5;
-        const float2 was = float2(Before.SampleLevel(Smooth, (middle + a) / float2(size), 0), Before.SampleLevel(Smooth, (middle + b) / float2(size), 0));
+        const float2 was = light * float2(Before.SampleLevel(Smooth, (middle + a) / float2(size), 0), Before.SampleLevel(Smooth, (middle + b) / float2(size), 0));
         sum += min(abs(Now[at] - was), 12.0 / 255.0); // what was hidden has nothing to be compared with
         count += 1.0;
     }
     return sum / max(count, 1.0);
+}
+
+// How much lighter the picture has become around a place, by the game's vectors: a light that goes on, or a picture that fades, makes every motion look wrong alike.
+// The middle one of nine places, as some of them can be on what the game's vectors don't know of
+float Lighter(int2 id)
+{
+    const float2 toScene = float2(sceneSize) / float2(size);
+    float by[9];
+    int i, k;
+    [unroll] for (i = 0; i < 9; ++i)
+    {
+        const int2 at = clamp(id + int2(i % 3 - 1, i / 3 - 1) * ((i & 1) != 0 ? 40 : 24) + int2(i == 4 ? 60 : 0, 0), 0, int2(size) - 1);
+        const float2 moved = Vectors.Load(int3(min(int2((float2(at) + 0.5) * toScene), int2(sceneSize) - 1), 0)) * toPicture * 0.5;
+        const float was = Before.SampleLevel(Smooth, (float2(at) + 0.5 + (all(isfinite(moved)) ? moved : 0.0)) / float2(size), 0);
+        by[i] = (Now[at] + 0.02) / (was + 0.02);
+    }
+    // As far as the fifth of them in order
+    [unroll] for (i = 0; i < 5; ++i)
+        [unroll] for (k = i + 1; k < 9; ++k)
+        {
+            const float less = min(by[i], by[k]), more = max(by[i], by[k]);
+            by[i] = less;
+            by[k] = more;
+        }
+    return clamp(by[4], 0.25, 4.0);
+}
+
+// A game's vectors don't know of shadows, smoke and what is seen through a window, nor of what its shaders move without saying so. Nor does a vector lead to
+// anything where the place was hidden a picture ago. There the flow has found nothing that fits much better either, and the game's stays
+float2 GamesOrFound(uint2 id, float2 game, float2 found)
+{
+    if (!all(isfinite(found)))
+        return game;
+    if (!all(isfinite(game)))
+        return found;
+    const float2 apart = found - game;
+    if (dot(apart, apart) < 1.0)
+        return game;
+    const float2 change = ChangeOfSurface(int2(id), game * 0.5, found * 0.5, Lighter(int2(id)));
+    return change.y * 2.0 + 2.0 / 255.0 < change.x ? found : game;
 }
 
 [numthreads(8, 8, 1)]
@@ -106,6 +149,8 @@ void main(uint2 id : SV_DispatchThreadID)
             v = expected = Vectors.Load(int3(best, 0)) * toPicture;
             if ((flags & kSearched) != 0) // the interface was found to stand still, too: what is behind it moves as the camera says
                 ByCamera(id, near, expected);
+            else if ((flags & kFlow) != 0)
+                v = GamesOrFound(id, v, Flow.Load(int3(id, 0)).xy);
         }
         else if ((flags & kCamera) != 0 && ByCamera(id, near, expected))
         {
@@ -114,7 +159,7 @@ void main(uint2 id : SV_DispatchThreadID)
                 v = expected;
             else if (all(isfinite(expected)))
             {
-                const float2 change = ChangeOfSurface(int2(id), expected * 0.5, v * 0.5);
+                const float2 change = ChangeOfSurface(int2(id), expected * 0.5, v * 0.5, 1.0);
                 if (change.x <= change.y * 1.25 + 0.5 / 255.0)
                     v = expected;
             }

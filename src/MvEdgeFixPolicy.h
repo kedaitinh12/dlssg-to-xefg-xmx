@@ -14,6 +14,15 @@ namespace MvEdgeFixPolicy
 		DilateAndEdge = 2u, // 3x3 nearest-depth MV dilation followed by the 2-texel depth-edge replacement (larp pass 1).
 	};
 
+	// The menu's choice (MvEdgeFixMode). GhostBuster goes by the game's motion vectors, so it brings the first one with it. In a scene whose vectors end
+	// inside of a car's edge 20.2 of 1023 beside the car became 15.7 with GhostBuster, 17.8 with this and 7.6 with both, and where they are right nothing
+	// changes (runs 53120883909 and 53115557029)
+	constexpr int32_t kNever = 3;
+	constexpr Mode Chosen(int32_t setting, bool ghostBuster) noexcept
+	{
+		return setting == 1 || setting == 2 ? static_cast<Mode>(setting) : setting == 0 && ghostBuster ? Mode::EdgeOnly : Mode::Off;
+	}
+
 	enum class SkipReason : uint32_t
 	{
 		None = 0u,

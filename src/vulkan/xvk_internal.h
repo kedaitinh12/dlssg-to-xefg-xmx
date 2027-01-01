@@ -958,6 +958,8 @@ private:
         uint32_t bareCurrent = 0, barePair = 0; // as current and pair
         uint32_t watched = 0;  // the last pair that the watch was told of
         bool byImage = false;  // this pair goes by it
+        bool byAlpha = false;  // which is made of the shown one's alpha
+        bool watchedByAlpha = false; // and whether the watch was told of one like that
         HudTier::CleanerUiBy by = HudTier::CleanerUiBy::Itself; // and what was seen of it
         bool look = false;     // or only counts whether it could
 
@@ -1102,7 +1104,7 @@ public:
             !sharpHudForcedOff_.load(std::memory_order_acquire);
     }
     void SetCleanerUiWanted(bool on) noexcept { cleanerUiWanted_.store(on, std::memory_order_release); }
-    void SetCleanerUiPair(uint32_t pair, Resource* older, Resource* newer, Resource* olderShown, Resource* newerShown, bool alone) noexcept
+    void SetCleanerUiPair(uint32_t pair, Resource* older, Resource* newer, Resource* olderShown, Resource* newerShown, bool alone, bool byAlpha) noexcept
     {
         cleanerUiAlone_.store(alone, std::memory_order_release);
         const bool both = pair && older && newer, shown = olderShown && newerShown;
@@ -1110,6 +1112,7 @@ public:
         cleanerUiImages_[1].store(both ? newer : nullptr, std::memory_order_release);
         cleanerUiShown_[0].store(shown ? olderShown : nullptr, std::memory_order_release);
         cleanerUiShown_[1].store(shown ? newerShown : nullptr, std::memory_order_release);
+        cleanerUiByAlpha_.store(both && byAlpha, std::memory_order_release);
         cleanerUiPair_.store(pair, std::memory_order_release);
     }
     Resource* CleanerUiImage(uint32_t which) const noexcept { return cleanerUiImages_[which].load(std::memory_order_acquire); }
@@ -1117,6 +1120,7 @@ public:
     Resource* CleanerUiShown(uint32_t which) const noexcept { return cleanerUiShown_[which].load(std::memory_order_acquire); }
     bool IsCleanerUiMade() const noexcept { return cleanerUiMade_.load(std::memory_order_acquire); } // it makes them where the game gives none
     bool IsCleanerUiAlone() const noexcept { return cleanerUiAlone_.load(std::memory_order_acquire); } // by those pictures or not at all
+    bool IsCleanerUiByAlpha() const noexcept { return cleanerUiByAlpha_.load(std::memory_order_acquire); } // they are made of the shown ones' alphas
     bool IsCleanerUiByImageReady() const noexcept { return cleanerUiByImage_.load(std::memory_order_acquire); }
     bool IsCleanerUiReady() const noexcept { return cleanerUiReady_.load(std::memory_order_acquire); }
     uint32_t CleanerUiPair() const noexcept
@@ -1442,6 +1446,7 @@ private:
     std::atomic<Resource*> cleanerUiShown_[2]{};  // and with it, if XeFG has those
     std::atomic<bool> cleanerUiByImage_{false};   // the pipelines for those
     std::atomic<bool> cleanerUiMade_{false};      // and the ones that make them
+    std::atomic<bool> cleanerUiByAlpha_{false};
     std::mutex interfaceShownMutex_;
     Program interfaceShownProgram_;
     PipelineState::OpticalPipeline interfaceShown_[2]{}; // for an output of 10 bits and for others

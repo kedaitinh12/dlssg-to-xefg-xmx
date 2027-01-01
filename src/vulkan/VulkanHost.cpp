@@ -3531,6 +3531,20 @@ bool VulkanHost::Find(VkDevice device, DeviceRecord& out)
 	return true;
 }
 
+VkDevice VulkanHost::DeviceOf(VkCommandBuffer commandBuffer, DeviceRecord& out)
+{
+	State& s = S();
+	std::lock_guard lock(s.mutex);
+
+	for (const auto& [device, record] : s.devices)
+		if (*reinterpret_cast<const void* const*>(device) == *reinterpret_cast<const void* const*>(commandBuffer))
+		{
+			out = record;
+			return device;
+		}
+	return VK_NULL_HANDLE;
+}
+
 std::string VulkanHost::RefusalFor(VkPhysicalDevice physical)
 {
 	State& s = S();

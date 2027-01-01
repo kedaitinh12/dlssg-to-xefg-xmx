@@ -22,6 +22,7 @@ public:
 
 	// Whether the game gives a field. XEFG_LENS_FIELD=0 says no for all
 	static bool Needs(const NGXParameter& game) noexcept;
+	static bool Allowed() noexcept; // by that. Native Vulkan has a pass of its own (VulkanRuntime.cpp)
 
 	// Before the generator's evaluation, on the same lists. Null: it can't be done, the generator gets the game's own
 	const NGXParameter* Begin(ID3D12Device* device, ID3D12GraphicsCommandList* list, const NGXParameter& game);

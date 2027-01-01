@@ -51,7 +51,6 @@ SHADER_TABLE: tuple[ShaderSpec, ...] = (
     ShaderSpec("src/HudTierPass.cpp", "kMvEdgeFixHlsl", "MvEdgeFix2CS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     ShaderSpec("src/HudTierPass.cpp", "kMvEdgeFixHlsl", "MvEdgeFix4CS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     ShaderSpec("src/HudTierPass.cpp", "kHybridHudCompositeHlsl", "HybridHudCompositeCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
-    ShaderSpec("src/HudTierPass.cpp", "kGhostClampHlsl", "GhostClampCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     # src/HudTierPass.cpp — Tier 4 Bilateral-Grid Tone-Map Matcher (async)
     ShaderSpec("src/HudTierPass.cpp", "kBilateralToneMatchHlsl", "BilateralClearCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),
     ShaderSpec("src/HudTierPass.cpp", "kBilateralToneMatchHlsl", "BilateralAccumCS", "cs_5_0", "D3DCOMPILE_OPTIMIZATION_LEVEL3", D3DCOMPILE_OPTIMIZATION_LEVEL3),

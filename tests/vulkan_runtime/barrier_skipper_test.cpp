@@ -218,7 +218,7 @@ int main()
 			Check(of("Model16UNet", p) == 1, "the same picture in less time");
 			Check(of("StillShadows", p) == 0 || (of("SharpMotion", p) == 1 && of("CleanTrails", p) == 1), "shadows that stand still are worse without both of these");
 			Check(of("ColumnSplatD3D12", p) == 0 || of("SharpMotion", p) == 0, "either the faster splat or the finer one");
-			for (const char* key : { "FineFlow", "GhostClamp", "GhostBuster", "UiTransitionCooldown", "HudPanels", "MvEdgeFixMode", "OverlapPacing" })
+			for (const char* key : { "FineFlow", "GhostBuster", "UiTransitionCooldown", "HudPanels", "MvEdgeFixMode", "OverlapPacing" })
 				Check(of(key, p) == 0, "what is in none of the three");
 		}
 		Check(of("UNetScale", Preset::Performance) == 1, "3/4, not 1/2");

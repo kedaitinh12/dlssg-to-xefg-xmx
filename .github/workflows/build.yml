@@ -615,7 +615,7 @@ jobs:
           path: |
             bin/Release/xefg_mfg_programs/vulkan/coopmat
             obj/Release/coopmat_replacements
-          key: coopmat-${{ hashFiles('src/vulkan/shaders/**', 'tools/BuildXeFgCoopMat.ps1', 'tools/GenerateXeFgCoopMat.py', 'third_party/glslang/**') }}
+          key: coopmat-${{ hashFiles('src/vulkan/shaders/**', 'src/HudPanels.cpp', 'src/HudByAlpha.cpp', 'src/recording/FrameRecordPack.hlsl', 'src/ssgi/shaders/**', 'tools/BuildXeFgCoopMat.ps1', 'tools/GenerateXeFgCoopMat.py', 'third_party/glslang/**') }}
 
       - name: Build Vulkan cooperative-matrix shaders (required)
         id: coopmat
@@ -1859,7 +1859,7 @@ jobs:
             # The road that only one real frame has, behind the car and at the picture's edge, from that one (src/CleanTrails.h). Without it the first of these
             # is the second of the above: 14.3 beside the car, 6.6 along the edge. What is behind a translucent panel can't be told from it without
             # the game's picture: near the interface it is at 25.2 instead of 23.8 (run 52681125113)
-            $trails = "-set", "CleanTrails=1", "-status", "Cleaner trails (experimental) | [on]"
+            $trails = "-set", "CleanTrails=1", "-status", "GhostBuster (experimental) | [on]"
             Run "It follows a car, Cleaner trails" ($sharp + $trails + ("-set", "HudTierMode=5", "-disc", "0,0", "-pan", "40,0", "-before", "20", "-better", "2.9,25.7,1.3,1023,3.8,1023,1.9"))
             Run "The same by the game's picture without HUD" ($byPicture + $trails + ("-disc", "0,0", "-pan", "40,0", "-before", "20", "-better", "3.1,1.9,1.3,1023,7.3,1023,2.3"))
             Run "A car goes by, Cleaner trails, 4x" ($sharp + $trails + ("-set", "HudTierMode=5", "-disc", "-24,6", "-pan", "20,4", "-before", "4", "-frames", "3", "-better", "3.2,20.1,8.8,1023,4.5,1023,3.0"))
@@ -1882,7 +1882,7 @@ jobs:
             Run "Default Settings" ("-press", "Default Settings", "-status", "Default Settings: 4 settings changed.", "-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.4,9.0,28.3")
             Run "Default Settings, the camera turns" ("-press", "Default Settings", "-turn", "0,-6", "-status", "Generated frames along the camera's turn (experimental) | on", "-better", "14.0,30.5,17.8")
             Run "Quality" ("-press", "Quality", "-turn", "0,-6", "-status", "Sharper motion | on", "-status", "Generated frames along the camera's turn (experimental) | on",
-              "-status", "Cleaner trails (experimental) | [on]", "-status", "HUD T4: Cleaner UI", "-status", "[x] Shadows that stand still", "-parts", "-better", "7.2,26.5,10.2")
+              "-status", "GhostBuster (experimental) | [on]", "-status", "HUD T4: Cleaner UI", "-status", "[x] Shadows that stand still", "-parts", "-better", "7.2,26.5,10.2")
             Run "Max Performance" ("-press", "Max Performance", "-set", "NetworkPath=2", "-status", "Faster motion splat (DX12, DP4A models) | on", "-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.6,8.0,35.6")
             # Half inputs and Faster motion splat are both on: the half inputs run, and the splat gives way to the padded one
             Run "Max Performance, motion vectors of the output's size" ("-press", "Max Performance", "-set", "NetworkPath=2", "-motion", "full", "-status", "Faster motion splat (DX12, DP4A models) | rests while Half-res MVs and depth runs", "-parts", "-better", "4.6,8.0,35.6")
@@ -1893,6 +1893,50 @@ jobs:
             Remove-Item env:XEFG_NETWORK_PORT_BACKEND
             Run "Quality, and Undo" ("-press", "Quality", "-press", "Undo##Presets", "-set", "HudTierMode=5", "-save", "e2e\undone.bin", "-status", "Undo: ", "-better", "5.0,13.4,29.7")
           }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+      # GhostBuster (src/CleanTrails.h) and what else the menu has for trails, in the same scenes: a car that the camera follows, one that goes by, one that
+      # the vectors don't have, and vectors that say that the scene stands still
+      - name: GhostBuster
+        if: ${{ !cancelled() && matrix.part == 5 }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "mv_edge_fix" } | Select-Object -First 2
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $buster = "-set", "CleanTrails=1", "-status", "GhostBuster (experimental) | [on]"
+          # Without it these are at 7.6 everywhere, 18.2 beside the car and 8.8 along the picture's edge, the fifth and the last number (run 53115557029)
+          $follows = "-disc", "0,0", "-pan", "40,0", "-before", "20"
+          Run "It follows a car: nothing" ($follows + ("-save", "e2e\without.bin"))
+          Run "It follows a car: GhostBuster" ($follows + $buster + ("-save", "e2e\with.bin", "-better", "5.3,25.4,1.2,1023,7.5,1023,3.6"))
+          $env:XEFG_GHOST_BUSTER_SHOW = "1"
+          Run "It follows a car: GhostBuster in color" ($follows + $buster + ("-against", "e2e\with.bin", "-atleast", "1"))
+          $env:XEFG_GHOST_BUSTER_SHOW = "2"
+          Run "It follows a car: GhostBuster, the right half" ($follows + $buster + ("-against", "e2e\without.bin", "-atleast", "0.3"))
+          Remove-Item env:XEFG_GHOST_BUSTER_SHOW
+          # 8.2, 27.7 around the car, 18.0 beside it and 9.0 without
+          Run "A car goes by, 4x: GhostBuster" (@("-disc", "-24,6", "-pan", "20,4", "-before", "4", "-frames", "3") + $buster + ("-better", "6.2,20.4,10.6,1023,8.9,1023,5.6"))
+          # The car's vectors end inside of its edge
+          $rim = $follows + ("-rim", "5")
+          # 7.9 everywhere, 20.3 beside it and 9.0 along the edge without, 17.7 beside it with MV edge fix 1 alone (run 53120883909)
+          Run "Vectors wrong at the rim: GhostBuster without MV edge fix" ($rim + $buster + ("-set", "MvEdgeFixMode=3", "-better", "6.8,25.4,2.2,1023,17.4,1023,3.9"))
+          Run "Vectors wrong at the rim: GhostBuster" ($rim + $buster + ("-better", "5.5,25.4,1.2,1023,8.3,1023,3.6"))
+          # Nothing that it takes by such vectors would be right: it leaves all as it is
+          $silent = "-silent", "-disc", "-24,6", "-pan", "40,0", "-before", "4"
+          Run "The vectors say that the scene stands still: nothing" ($silent + ("-save", "e2e\silent.bin"))
+          Run "The vectors say that the scene stands still: GhostBuster" ($silent + $buster + ("-against", "e2e\silent.bin", "-atmost", "0", "0"))
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # What came later than the runs above, as a step of its own: the script of that one is as long as GitHub lets one be that has an expression in it
@@ -2038,7 +2082,7 @@ jobs:
           Run "3x, XeFG alone, the first one by itself, from the environment" "1 A xefg, 2 B copied" ("-set", "HudTierMode=5", "-frames", "2", "-against", "e2e\copied.bin", "-atmost", "0", "0")
           Remove-Item env:XEFG_MFG_DIRECT_OUTPUT
           # What is drawn on the frames later goes on the game's picture then: 8 bits, and Cleaner UI by the tiles
-          $later = $quads + ("-set", "SharpMotion=1", "-set", "CleanTrails=1", "-set", "HudPanels=1", "-set", "GhostClamp=1", "-frames", "2", "-bits", "8")
+          $later = $quads + ("-set", "SharpMotion=1", "-set", "CleanTrails=1", "-set", "HudPanels=1", "-frames", "2", "-bits", "8")
           Run "3x, 8 bits, with what comes after, copied" "1 A copied, 2 B copied" ($later + $copied + ("-save", "e2e\copied.bin"))
           Run "The same, written by the mod's composition" "1 A own, 2 B own" ($later + $own + ("-against", "e2e\copied.bin", "-atmost", "0", "0"))
           $tiles = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD", "-frames", "3"
@@ -2456,14 +2500,14 @@ jobs:
 
   # The same on Vulkan, with Mesa's software renderer and Vulkan's validation
   end-to-end-vulkan:
-    name: Generated frames on lavapipe ${{ matrix.part }}/9
+    name: Generated frames on lavapipe ${{ matrix.part }}/11
     needs: windows
     runs-on: windows-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
 
     steps:
       - uses: actions/checkout@v5
@@ -2566,7 +2610,7 @@ jobs:
             # The menu's three buttons, as on WARP. Whether the warp and the composition may run on this driver stays as it was, except with Default Settings
             $any = "-set", "VulkanWarpAnyAmd=1", "-status", "Warp colors in composition (Vulkan) | on"
             Run "Quality" ($any + ("-press", "Quality", "-turn", "0,-6", "-status", "Sharper motion | on", "-status", "Generated frames along the camera's turn (experimental) | on",
-              "-status", "Cleaner trails (experimental) | [on]", "-status", "[x] Shadows that stand still", "-parts", "-better", "7.2,26.5,10.2"))
+              "-status", "GhostBuster (experimental) | [on]", "-status", "[x] Shadows that stand still", "-parts", "-better", "7.2,26.5,10.2"))
             Run "Max Performance" ($any + ("-press", "Max Performance", "-set", "NetworkPath=2", "-status", "Faster motion splat (Vulkan) | on (", "-parts", "-better", "4.6,8.0,35.6"))
             Run "Default Settings" ("-press", "Default Settings", "-status", "Skip unneeded waits (Vulkan) | on (", "-better", "4.9,13.4,28.9")
           }
@@ -2636,7 +2680,7 @@ jobs:
             # Cleaner UI takes only what is an interface for sure since v17, and in a scene that goes this fast little of it is: without CurvedFrames, too
             Run "It turns, DP4A, Cleaner UI" ($quads + $cleaner + $curved + ("-set", "NetworkPath=2", "-turn", "0,-6", "-better", "10.0,32.3,20.7"))
             # As on WARP
-            $trails = "-set", "CleanTrails=1", "-status", "Cleaner trails (experimental) | [on]"
+            $trails = "-set", "CleanTrails=1", "-status", "GhostBuster (experimental) | [on]"
             Run "It follows a car, Cleaner trails" ($sharp + $trails + ("-set", "HudTierMode=5", "-disc", "0,0", "-pan", "40,0", "-before", "20", "-better", "3.1,26.5,1.4,1023,4.2,1023,2.1"))
             Run "The same by the game's picture without HUD" ($byPicture + $trails + ("-disc", "0,0", "-pan", "40,0", "-before", "20", "-better", "3.3,2.2,1.4,1023,8.0,1023,2.6"))
           }
@@ -2674,6 +2718,88 @@ jobs:
           $files = @(Get-ChildItem "$env:LOCALAPPDATA\dlssg-to-xefg\vk_base_cache_v1_*.bin" -ErrorAction SilentlyContinue)
           $files | ForEach-Object { Write-Host "$($_.Name): $($_.Length) bytes, $($_.LastWriteTime)" }
           if (-not $files -or $files[0].Length -lt 32) { throw "No file was kept" }
+
+      # What came to Direct3D 12 first: GhostBuster's look at the pictures, the motion vectors at edges and the cuts that a game doesn't tell of
+      - name: Generated frames, what Direct3D 12 had before
+        if: ${{ !cancelled() && matrix.part >= 10 }}
+        shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments, [string]$says = "") {
+            Write-Host "=== $name"
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "scene_cut|mv_edge_fix|clean_trails" } | Select-Object -First 8
+            if ($code -eq 0 -and $says -and -not (Select-String -Quiet -SimpleMatch $says (Get-ChildItem e2e\*.log))) { Write-Host "the log doesn't say: $says"; $code = 1 }
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $buster = "-set", "CleanTrails=1", "-status", "GhostBuster (experimental) | [on]"
+          $edged = '"api":"vulkan","mode":'
+          # A run takes up to 3 minutes on GitHub's slowest computer: at most eight in a part
+          if ($env:PART -eq "10") {
+            $rim = "-disc", "0,0", "-pan", "40,0", "-before", "20", "-rim", "5"
+            Run "Vectors wrong at the rim" $rim
+            # Beside the disc, the fifth number, this is at 17.8 with MV edge fix 1 alone, 15.7 with GhostBuster alone and 7.6 with both (run 53120883909)
+            Run "The same, GhostBuster without MV edge fix" ($rim + $buster + ("-set", "MvEdgeFixMode=3", "-better", "7.0,27.0,1.1,1023,17.5,1023,4.1"))
+            Run "The same, GhostBuster" ($rim + $buster + ("-better", "5.8,27.0,1.1,1023,8.5,1023,3.8")) $edged
+            # Panels that slide by themselves, found: as on Direct3D 12
+            $panels = "-set", "HudPanels=1", "-parts"
+            Run "Panels slide by 8,4, found" ($panels + ("-set", "HudTierMode=5", "-before", "30", "-slide", "8,4", "-status", "panels slid in", "-better", "4.0,22.0,30.0"))
+            Run "Panels slide by 24,8, found, 8 bits" ($panels + ("-set", "HudTierMode=5", "-bits", "8", "-motion", "full", "-before", "30", "-slide", "24,8", "-status", "panels slid in", "-better", "4.5,27.0,30.0"))
+            Run "No panel slides" ($panels + ("-set", "HudTierMode=5", "-status", "no panel slid yet", "-better", "4.9,13.4,28.9"))
+          }
+          if ($env:PART -eq "11") {
+            # Unseen, the first is at 22.3 everywhere, 14.0 near the interface and 39.0 around the disc (run 53115557029)
+            Run "Cuts, seen" ("-cuts", "-frames", "3", "-status", "[by the picture, cuts so far: 2]", "-better", "2.7,7.0,16.0")
+            Run "Cuts, 8 bits" ("-cuts", "-bits", "8", "-status", "[by the picture, cuts so far: 2]", "-better", "3.0,7.6,20.3")
+            # As on Direct3D 12: without the field it is at 17.6 everywhere and 34.2 along the edge, the last number
+            $lens = "-set", "HudTierMode=5", "-lens", "0.03", "-pan", "16,4", "-before", "20"
+            Run "A lens" ($lens + ("-better", "9.7,28.5,29.5,1023,1023,1023,12.8")) "Lens distortion: the game gives a field"
+            Run "A lens, motion vectors of the output's size, MV edge fix" ($lens + ("-motion", "full", "-set", "MvEdgeFixMode=2", "-better", "9.5,28.3,28.6,1023,1023,1023,12.5")) $edged
+            $silent = "-silent", "-disc", "-24,6", "-pan", "40,0", "-before", "4"
+            Run "The vectors say that the scene stands still: nothing" ($silent + ("-save", "e2e\silent.bin"))
+            Run "The vectors say that the scene stands still: GhostBuster" ($silent + $buster + ("-against", "e2e\silent.bin", "-atmost", "0", "0"))
+            # As on Direct3D 12 as well: 4.5, 9.3 and 29.4 there. Cleaner UI needs the port's composition on
+            Run "The interface by the frame's alpha" ("-alpha", "-set", "HudByAlpha=1", "-set", "HudTierMode=4", "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-status", "HUD T4: Cleaner UI", "-status", "on, by the frame's alpha", "-before", "12", "-parts", "-better", "4.5,9.3,29.4") "the HUD is looked for by the frame's alpha"
+            # "Record 8 frames": every bit of what the game gives, as on Direct3D 12
+            Run "Eight frames are recorded" ("-record", "e2e\given", "-hudless", "-motion", "full", "-before", "2")
+            python -m pip install --quiet numpy zstandard
+            python tests\end_to_end\recording_test.py e2e\given e2e\given.txt
+            if ($LASTEXITCODE -ne 0) { $failed += "what was recorded" }
+          }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+      # Light and reflections through OptiScaler's calls on Vulkan, which ssgi.yml has on Direct3D 12
+      - name: Light and reflections
+        if: ${{ !cancelled() && matrix.part == 10 }}
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force light | Out-Null
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /I `"${{ steps.vulkan.outputs.include }}`" /Fo:light\ tests\ssgi\ssgi_vulkan_test.cpp /Fe:light\ssgi_vulkan_test.exe"
+          if ($LASTEXITCODE -ne 0) { throw "tests\ssgi\ssgi_vulkan_test.cpp doesn't build" }
+          $failed = @()
+          foreach ($layout in "", "general") {
+            Write-Host "=== $(if ($layout) { "The game's textures in the general layout" } else { "The game's textures as they are for being read" })"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            & light\ssgi_vulkan_test.exe e2e\dlssg_to_xefg_intel_is_better.dll $layout
+            $code = $LASTEXITCODE
+            Get-Content e2e\*.log | Where-Object { $_ -match "Light and reflections" } | Select-Object -First 8
+            if ($code -eq 0) { continue }
+            $failed += "$layout ($code)"
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # The networks that go by what they found for an earlier picture, as on WARP
       - name: Generated frames, networks now and then

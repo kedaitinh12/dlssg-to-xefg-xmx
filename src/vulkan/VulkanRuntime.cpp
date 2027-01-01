@@ -19,6 +19,11 @@
 #include "../FgResetPolicy.h"
 #include "../CleanTrails.h"
 #include "../CleanTrailsPolicy.h"
+#include "../HudByAlpha.h"
+#include "../HudPanels.h"
+#include "../LensInputs.h"
+#include "../MvEdgeFixPolicy.h"
+#include "../SceneCut.h"
 #include "../CurvedFrames.h"
 #include "../StillShadows.h"
 #include "../FineFlow.h"
@@ -33,6 +38,8 @@
 #include "../MfgPort/SplatPaddedPolicy.h"
 #include "../NGX.h"
 #include "../Plugin.h"
+#include "../recording/Recording.h"
+#include "../ssgi/SsgiRoute.h"
 #include "../XeFgEnabler.h"
 #include "../VulkanPrograms.h"
 #include "../XeFG.h"
@@ -331,8 +338,6 @@ namespace
 		VkPipelineLayout hudHybridPipelineLayout = VK_NULL_HANDLE;
 		VkPipeline hudHybridPipelines[2] = {};
 		bool hudHybridReady = false;
-		VkPipeline hudGhostClampPipelines[2] = {};
-		bool hudGhostClampReady = false;
 		VkDescriptorSetLayout hudAlphaSetLayout = VK_NULL_HANDLE;
 		VkPipelineLayout hudAlphaPipelineLayout = VK_NULL_HANDLE;
 		VkPipeline hudAlphaPipelines[2] = {};
@@ -342,6 +347,36 @@ namespace
 		VkPipelineLayout trailPipelineLayout = VK_NULL_HANDLE;
 		VkPipeline trailTilePipelines[2] = {}, trailFillPipelines[2] = {};
 		bool trailsReady = false;
+		// The vectors at the rim of what is in front (MvEdgeFixPolicy.h), for vectors of 16 and of 32 bits. With the layout above
+		VkPipeline edgeFixPipelines[2] = {};
+		bool edgeFixReady = false;
+		// Cuts that the game doesn't tell of (SceneCut.h): the cells and the judgement, then into a frame of rgba8/bgra8 or rgb10a2. With the same layout
+		VkPipeline cutPipelines[2] = {}, cutStampPipelines[2] = {};
+		bool cutReady = false;
+		// The depth and the vectors through the field of a game with lens distortion (LensInputs.h): the vectors with 16 bits, the same and the depth, with 32. Again the same layout
+		VkPipeline lensVectorPipelines[2] = {}, lensDepthPipelines[2] = {};
+		bool lensReady = false;
+		// Panels of the interface that slide (HudPanels.h), by Direct3D 12's own text: what it reads, its words, and the vectors, the depth and the frame that it writes
+		VkDescriptorSetLayout panelSetLayout = VK_NULL_HANDLE;
+		VkPipelineLayout panelPipelineLayout = VK_NULL_HANDLE;
+		VkPipeline panelPipelines[4] = {}, panelWritePipelines[2] = {}, panelStampPipelines[2] = {};
+		bool panelsReady = false;
+		// A picture without interface by the alpha of the shown one (HudByAlpha.h), by Direct3D 12's own text as well: counts the alphas, and makes it
+		VkSampler alphaSampler = VK_NULL_HANDLE;
+		VkDescriptorSetLayout alphaSetLayout = VK_NULL_HANDLE;
+		VkPipelineLayout alphaPipelineLayout = VK_NULL_HANDLE;
+		VkPipeline alphaPipelines[2] = {};
+		bool alphaReady = false;
+		// Packs a texture of the game's for a recording (recording/Recording.h)
+		VkDescriptorSetLayout packSetLayout = VK_NULL_HANDLE;
+		VkPipelineLayout packPipelineLayout = VK_NULL_HANDLE;
+		VkPipeline packPipelines[2] = {}; // the same one
+		// Light and reflections (src/ssgi): a list for its passes, and a copy of the game's picture
+		ComPtr<ID3D12CommandAllocator> lightAllocator;
+		ComPtr<ID3D12GraphicsCommandList> lightList;
+		VkPipeline lightCopyPipelines[2] = {}; // the same one
+		bool anyFormatWrites = false; // what its last pass needs of the device
+		ComPtr<ID3D12Resource> recordedCounts; // the last recording's, which its last command buffer may still write
 
 		// Tier 3 Hybrid Tone-Map Matcher pipelines (clear, accumulate, median, fill, apply[rgba8/rgb10a2])
 		VkDescriptorSetLayout hudTmSetLayout = VK_NULL_HANDLE;
@@ -434,6 +469,10 @@ namespace
 	struct Slot
 	{
 		ComPtr<ID3D12Resource> backbuffer, hudless, matchedHudless, ui, depth, motion;
+		ComPtr<ID3D12Resource> panelDepth, panelMotion; // the two with the panels that slide, for XeFG alone
+		bool panels = false;                            // and whether they are this frame's
+		ComPtr<ID3D12Resource> bare; // without interface by the shown one's alpha
+		bool byAlpha = false;        // and whether it's this frame's
 		VkImageView bbView = VK_NULL_HANDLE;
 		VkImageView hudlessView = VK_NULL_HANDLE;
 		VkImageView matchedHudlessView = VK_NULL_HANDLE;
@@ -491,6 +530,7 @@ namespace
 		// The game's pictures without interface that Cleaner UI goes by, of the pair's older frame and its newer one, or neither. Slots' own
 		ID3D12Resource* cleanerUiImages[2]{};
 		bool cleanerUiAlone = false; // by them or not at all
+		bool cleanerUiByAlpha = false; // they are made of the shown ones' alphas
 		OpticalD3d12Policy::HudBareWait cleanerUiWait;
 		bool cleanerUiWaits = false; // for the other one
 		ID3D12Resource* cleanerUiShown[2]{}; // the shown ones, if XeFG has the others in their place: then only the compositions get these
@@ -528,6 +568,32 @@ namespace
 		VkBuffer trailWordsBuf = VK_NULL_HANDLE;
 		float cameraNear = 0.0f, cameraFar = 0.0f;
 		bool vectorsWhole = true; // they have the camera's motion
+		// The game's vectors as they came, while the ones that XeFG gets are mended at edges. Made when that's wanted
+		ComPtr<ID3D12Resource> edgeMotion;
+		VkImageView edgeMotionView = VK_NULL_HANDLE;
+		uint32_t edgeLogged = 0u; // the last mode that the log told of
+
+		// Panels that slide: what the passes tell each other, and the ways that they found for the CPU
+		ComPtr<ID3D12Resource> panelWords, panelBack;
+		VkBuffer panelWordsBuf = VK_NULL_HANDLE, panelBackBuf = VK_NULL_HANDLE;
+		const volatile uint32_t* panelFound = nullptr;
+		// The picture by the frame's alpha: the counts of the alphas and behind them what each cell is believed, and the counts for the CPU
+		ComPtr<ID3D12Resource> alphaWords, alphaBack;
+		VkBuffer alphaWordsBuf = VK_NULL_HANDLE, alphaBackBuf = VK_NULL_HANDLE;
+		const volatile uint32_t* alphaCounted = nullptr;
+		HudAlphaBase alphaBase;
+		bool alphaFresh = false; // the base has changed since the last picture
+		uint32_t alphaFrame = 0u, alphaTold = 0u;
+		bool givesHudless = false; // the game does, or OptiScaler for it
+		uint32_t panelsTold = 0u;
+
+		// Cuts to another scene: what the passes tell each other, and its beginning for the CPU
+		ComPtr<ID3D12Resource> cutWords, cutBack;
+		VkBuffer cutWordsBuf = VK_NULL_HANDLE, cutBackBuf = VK_NULL_HANDLE;
+		const volatile uint32_t* cutFound = nullptr;
+		uint32_t cutTold = 0u;
+		bool cutLooked = false;   // for one between the last two real frames
+		bool cameraMoved = false; // ever: some games give one that never does
 
 		// Tier 3/4 Tone-Map Matcher lazy buffers (1D LUT + 3D Bilateral Grid; 0 VRAM allocated unless active)
 		ComPtr<ID3D12Resource> hudTmHistogram;
@@ -821,11 +887,11 @@ namespace
 
 	// The target's width x height from the source's top left sourceWidth x sourceHeight, point sampled when they differ
 	void RecordSampledCopy(const Device& d, VkCommandBuffer command, VkPipeline pipeline, VkImageView source,
-		VkImageView target, uint32_t width, uint32_t height, uint32_t sourceWidth, uint32_t sourceHeight)
+		VkImageView target, uint32_t width, uint32_t height, uint32_t sourceWidth, uint32_t sourceHeight, VkImageLayout sourceLayout = GameLayout)
 	{
 		d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
 
-		VkDescriptorImageInfo sourceInfo{ d.sampler, source, GameLayout };
+		VkDescriptorImageInfo sourceInfo{ d.sampler, source, sourceLayout };
 		VkDescriptorImageInfo targetInfo{ VK_NULL_HANDLE, target, VK_IMAGE_LAYOUT_GENERAL };
 		VkWriteDescriptorSet writes[2] = {
 			{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1,
@@ -963,6 +1029,26 @@ namespace
 	}
 
 	// One of the shaders that only some options need, for 8 and for 10 bits
+	// Of HudPanels.cpp's shader, as it takes them
+	struct PanelConstants
+	{
+		uint32_t size[2], vectorBase[2], vectorSize[2], depthBase[2];
+		float vectorScale[2];
+		float nearest, time;
+	};
+	static_assert(sizeof(PanelConstants) == 48u);
+
+	// Of HudByAlpha.cpp's
+	struct AlphaConstants
+	{
+		uint32_t size[2], vectorBase[2], vectorSize[2];
+		float vectorScale[2];
+		uint32_t rendered[2];
+		float base;
+		uint32_t history, frame;
+	};
+	static_assert(sizeof(AlphaConstants) == 52u);
+
 	bool CreateHudPipelinePair(Device& d, const std::filesystem::path& hudDir, const char* const (&names)[2],
 		VkPipelineLayout layout, VkPipeline (&pipelines)[2]) noexcept
 	{
@@ -1082,17 +1168,6 @@ namespace
 			}
 		}
 
-		// Optional opt-in 3D Ghost Clamp pipelines (2 SPIR-V files in hud/ directory; reuses hudPipelineLayout).
-		d.hudGhostClampReady = false;
-		{
-			static constexpr const char* kGhostClampNames[2] = {
-				"hud_ghost_clamp_rgba8.spv", "hud_ghost_clamp_rgb10a2.spv"
-			};
-			d.hudGhostClampReady = CreateHudPipelinePair(d, hudDir, kGhostClampNames, d.hudPipelineLayout, d.hudGhostClampPipelines);
-			if (d.hudGhostClampReady)
-				Log::Info("Vulkan 3D Ghost Clamp compute pipelines ready (2/2 SPIR-V)");
-		}
-
 		// Optional opt-in Cleaner trails (3 SPIR-V files, one of them for each of two formats)
 		d.trailsReady = false;
 		VkDescriptorSetLayoutBinding trailBindings[10]{};
@@ -1110,7 +1185,80 @@ namespace
 			d.trailsReady = d.vkCreatePipelineLayout(d.device, &trailLayoutInfo, nullptr, &d.trailPipelineLayout) == VK_SUCCESS &&
 				CreateHudPipelinePair(d, hudDir, kTileNames, d.trailPipelineLayout, d.trailTilePipelines) &&
 				CreateHudPipelinePair(d, hudDir, kFillNames, d.trailPipelineLayout, d.trailFillPipelines);
+			static constexpr const char* kEdgeNames[2] = { "mv_edge_fix_rg16f.spv", "mv_edge_fix_rg32f.spv" };
+			static constexpr const char* kCutNames[2] = { "scene_cut_cells.spv", "scene_cut_judge.spv" };
+			static constexpr const char* kStampNames[2] = { "scene_cut_stamp_rgba8.spv", "scene_cut_stamp_rgb10a2.spv" };
+			d.cutReady = d.trailPipelineLayout != VK_NULL_HANDLE && CreateHudPipelinePair(d, hudDir, kCutNames, d.trailPipelineLayout, d.cutPipelines) &&
+				CreateHudPipelinePair(d, hudDir, kStampNames, d.trailPipelineLayout, d.cutStampPipelines);
+			static constexpr const char* kLensVectorNames[2] = { "lens_vectors_rg16f.spv", "lens_vectors_rg32f.spv" };
+			static constexpr const char* kLensDepthNames[2] = { "lens_depth_r32f.spv", "lens_depth_r32f.spv" };
+			d.lensReady = d.trailPipelineLayout != VK_NULL_HANDLE && CreateHudPipelinePair(d, hudDir, kLensVectorNames, d.trailPipelineLayout, d.lensVectorPipelines) &&
+				CreateHudPipelinePair(d, hudDir, kLensDepthNames, d.trailPipelineLayout, d.lensDepthPipelines);
+			d.edgeFixReady = d.trailPipelineLayout != VK_NULL_HANDLE && CreateHudPipelinePair(d, hudDir, kEdgeNames, d.trailPipelineLayout, d.edgeFixPipelines);
 		}
+
+		d.panelsReady = false;
+		VkDescriptorSetLayoutBinding panelBindings[8]{};
+		for (uint32_t i = 0; i < 8u; ++i)
+			panelBindings[i] = { i, i < 4u ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : i == 4u ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
+				VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+		const VkDescriptorSetLayoutCreateInfo panelSetInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr,
+			VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, 8, panelBindings };
+		const VkPushConstantRange panelPush{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PanelConstants) };
+		if (d.vkCreateDescriptorSetLayout(d.device, &panelSetInfo, nullptr, &d.panelSetLayout) == VK_SUCCESS)
+		{
+			const VkPipelineLayoutCreateInfo panelLayoutInfo{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &d.panelSetLayout, 1, &panelPush };
+			static constexpr const char* kPanelNames[4][2] = { { "panels_seek.spv", "panels_pick.spv" }, { "panels_match.spv", "panels_join.spv" },
+				{ "panels_write_rg16f.spv", "panels_write_rg32f.spv" }, { "panels_stamp_rgba8.spv", "panels_stamp_rgb10a2.spv" } };
+			VkPipeline pairs[2][2] = {};
+			d.panelsReady = d.vkCreatePipelineLayout(d.device, &panelLayoutInfo, nullptr, &d.panelPipelineLayout) == VK_SUCCESS &&
+				CreateHudPipelinePair(d, hudDir, kPanelNames[0], d.panelPipelineLayout, pairs[0]) && CreateHudPipelinePair(d, hudDir, kPanelNames[1], d.panelPipelineLayout, pairs[1]) &&
+				CreateHudPipelinePair(d, hudDir, kPanelNames[2], d.panelPipelineLayout, d.panelWritePipelines) &&
+				CreateHudPipelinePair(d, hudDir, kPanelNames[3], d.panelPipelineLayout, d.panelStampPipelines);
+			for (int i = 0; i < 4; ++i)
+				d.panelPipelines[i] = pairs[i / 2][i % 2];
+		}
+
+		// Optional opt-in HUD by the frame's alpha: four pictures that are read, the one that is written, its words and a sampler
+		d.alphaReady = false;
+		VkDescriptorSetLayoutBinding bareBindings[7]{};
+		for (uint32_t i = 0; i < 7u; ++i)
+			bareBindings[i] = { i, i < 4u ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : i == 4u ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : i == 5u ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER :
+				VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+		const VkDescriptorSetLayoutCreateInfo bareSetInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr,
+			VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, 7, bareBindings };
+		const VkPushConstantRange barePush{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(AlphaConstants) };
+		VkSamplerCreateInfo bareSampling{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+		bareSampling.magFilter = bareSampling.minFilter = VK_FILTER_LINEAR;
+		bareSampling.addressModeU = bareSampling.addressModeV = bareSampling.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+		if (d.vkCreateDescriptorSetLayout(d.device, &bareSetInfo, nullptr, &d.alphaSetLayout) == VK_SUCCESS &&
+			d.vkCreateSampler(d.device, &bareSampling, nullptr, &d.alphaSampler) == VK_SUCCESS)
+		{
+			const VkPipelineLayoutCreateInfo bareLayoutInfo{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &d.alphaSetLayout, 1, &barePush };
+			static constexpr const char* kAlphaNames[2] = { "alpha_count.spv", "alpha_picture.spv" };
+			d.alphaReady = d.vkCreatePipelineLayout(d.device, &bareLayoutInfo, nullptr, &d.alphaPipelineLayout) == VK_SUCCESS &&
+				CreateHudPipelinePair(d, hudDir, kAlphaNames, d.alphaPipelineLayout, d.alphaPipelines);
+		}
+
+		// For the menu's "Record 8 frames": a texture and another one, and what is kept of it
+		const VkDescriptorSetLayoutBinding packBindings[3] = { { 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+			{ 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr }, { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr } };
+		const VkDescriptorSetLayoutCreateInfo packSetInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr,
+			VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, 3, packBindings };
+		const VkPushConstantRange packPush{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 36u };
+		if (d.vkCreateDescriptorSetLayout(d.device, &packSetInfo, nullptr, &d.packSetLayout) == VK_SUCCESS)
+		{
+			const VkPipelineLayoutCreateInfo packLayoutInfo{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &d.packSetLayout, 1, &packPush };
+			static constexpr const char* kPackNames[2] = { "record_pack.spv", "record_pack.spv" };
+			if (d.vkCreatePipelineLayout(d.device, &packLayoutInfo, nullptr, &d.packPipelineLayout) != VK_SUCCESS ||
+				!CreateHudPipelinePair(d, hudDir, kPackNames, d.packPipelineLayout, d.packPipelines))
+				d.packPipelines[0] = VK_NULL_HANDLE;
+		}
+
+		// For light and reflections, with the layout of the copies of the game's depth and motion vectors
+		static constexpr const char* kLightCopyNames[2] = { "light_copy.spv", "light_copy.spv" };
+		if (!d.pipelineLayout || !CreateHudPipelinePair(d, hudDir, kLightCopyNames, d.pipelineLayout, d.lightCopyPipelines))
+			d.lightCopyPipelines[0] = VK_NULL_HANDLE;
 
 		// Optional opt-in HUD alpha blending: as Tier 2, with the real frame before in two more images
 		d.hudAlphaReady = false;
@@ -1530,6 +1678,7 @@ namespace
 		desc.computeFullSubgroupsEnabled = record.coopComputeFullSubgroups;
 		desc.shaderInt16Enabled = record.shaderInt16;
 		desc.storageImageWriteWithoutFormatEnabled = record.storageImageWriteWithoutFormat;
+		d.anyFormatWrites = record.storageImageWriteWithoutFormat;
 		desc.storageImageExtendedFormatsEnabled = record.storageImageExtendedFormats;
 		desc.rewrittenWarpEnabled = Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);
 		desc.rewrittenWarpAllEnabled = Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed);
@@ -1938,6 +2087,25 @@ namespace
 		f.hudTmLutBuf = VK_NULL_HANDLE;
 		f.trailWords.Reset();
 		f.trailWordsBuf = VK_NULL_HANDLE;
+		f.edgeMotion.Reset();
+		f.edgeMotionView = VK_NULL_HANDLE;
+		f.edgeLogged = 0u;
+		f.panelWords.Reset();
+		f.panelBack.Reset();
+		f.panelWordsBuf = f.panelBackBuf = VK_NULL_HANDLE;
+		f.panelFound = nullptr;
+		f.panelsTold = 0u;
+		f.alphaWords.Reset();
+		f.alphaBack.Reset();
+		f.alphaWordsBuf = f.alphaBackBuf = VK_NULL_HANDLE;
+		f.alphaCounted = nullptr;
+		f.alphaBase = {};
+		f.cutWords.Reset();
+		f.cutBack.Reset();
+		f.cutWordsBuf = f.cutBackBuf = VK_NULL_HANDLE;
+		f.cutFound = nullptr;
+		f.cutTold = 0u;
+		f.cutLooked = false;
 
 		// Allocate 3-tier HUD compute resources (R8_UINT static map + 16-byte GPU counter + 2-slot mapped readback)
 		f.hudResourcesReady = false;
@@ -2441,8 +2609,8 @@ namespace
 		const bool useHudlessScene = (f.hudDecision.useHudlessAsSceneSource || f.cleanerUiShown[1]) && effectiveHudless != nullptr;
 		frame.backBuffer = Region(useHudlessScene ? effectiveHudless : slot.backbuffer.Get(),
 			f.width, f.height, slot.bbBase, slot.bbSize);
-		frame.depth = Region(slot.depth.Get(), f.depthWidth, f.depthHeight, slot.depthBase, slot.depthSize);
-		frame.motionVectors = Region(slot.motion.Get(), f.depthWidth, f.depthHeight, slot.motionBase, slot.motionSize);
+		frame.depth = Region((slot.panels ? slot.panelDepth : slot.depth).Get(), f.depthWidth, f.depthHeight, slot.depthBase, slot.depthSize);
+		frame.motionVectors = Region((slot.panels ? slot.panelMotion : slot.motion).Get(), f.depthWidth, f.depthHeight, slot.motionBase, slot.motionSize);
 
 		if (effectiveHudless && f.hudDecision.useXeFgNativeUi)
 		{
@@ -2485,6 +2653,102 @@ namespace
 		frame.motionVectorScale[1] = slot.motionScaleY;
 	}
 
+	// The game's depth and motion vectors where its field for the lens puts them, in place of copies. The vectors are in pixels of the depth then. The game's images
+	// can be read by now
+	void RecordLensInputs(const Device& d, const Feature& f, VkCommandBuffer command, const NGXParameter& parameters, const NgxResource& field, const NgxResource& depth,
+		const NgxResource& motion, VkImageView depthTo, VkImageView motionTo) noexcept
+	{
+		struct Part
+		{
+			xefgd_2d_t base{}, size{};
+		};
+		struct
+		{
+			Part depth, vectors, field;
+			float fieldScale[2], fieldBias[2], vectorScale[2];
+		} constants{};
+		static_assert(sizeof(constants) == 72u);
+		ReadClampedSubrect(parameters, "DLSSG.DepthSubrectBaseX", "DLSSG.DepthSubrectBaseY", "DLSSG.DepthSubrectWidth", "DLSSG.DepthSubrectHeight", f.depthWidth, f.depthHeight,
+			constants.depth.base, constants.depth.size);
+		ReadClampedSubrect(parameters, "DLSSG.MVecsSubrectBaseX", "DLSSG.MVecsSubrectBaseY", "DLSSG.MVecsSubrectWidth", "DLSSG.MVecsSubrectHeight", motion.width, motion.height,
+			constants.vectors.base, constants.vectors.size);
+		ReadClampedSubrect(parameters, "DLSSG.BidirectionalDistortionFieldSubrectBaseX", "DLSSG.BidirectionalDistortionFieldSubrectBaseY",
+			"DLSSG.BidirectionalDistortionFieldSubrectWidth", "DLSSG.BidirectionalDistortionFieldSubrectHeight", field.width, field.height, constants.field.base, constants.field.size);
+		const auto number = [&](const char* name, float usual, bool zero) {
+			const float v = parameters.GetOr<float>(name, usual);
+			return std::isfinite(v) && (zero || v != 0.0f) ? v : usual;
+		};
+		// As LensInputs::Distort: the field is in the motion vectors' unit, and one of less precision comes with a formula
+		const bool coarse = parameters.GetOr<uint32_t>("DLSSG.BidirectionalDistortionFieldLowPrecision.IsLowPrecision", 0u) != 0u;
+		const float scale = coarse ? number("DLSSG.BidirectionalDistortionFieldLowPrecision.Scale", 1.0f, true) : 1.0f,
+			bias = coarse ? number("DLSSG.BidirectionalDistortionFieldLowPrecision.Bias", 0.0f, true) : 0.0f;
+		const float part[2] = { number("DLSSG.MvecScaleX", 1.0f, false) / static_cast<float>(constants.vectors.size.x),
+			number("DLSSG.MvecScaleY", 1.0f, false) / static_cast<float>(constants.vectors.size.y) };
+		for (int i = 0; i < 2; ++i)
+		{
+			constants.fieldScale[i] = scale * part[i];
+			constants.fieldBias[i] = bias * part[i];
+			constants.vectorScale[i] = part[i];
+		}
+
+		const VkDescriptorImageInfo read[3] = { { d.sampler, motion.imageView, GameLayout }, { d.sampler, depth.imageView, GameLayout }, { d.sampler, field.imageView, GameLayout } };
+		for (const bool vectors : { false, true })
+		{
+			const VkDescriptorImageInfo to{ VK_NULL_HANDLE, vectors ? motionTo : depthTo, VK_IMAGE_LAYOUT_GENERAL };
+			VkWriteDescriptorSet writes[4]{};
+			for (uint32_t i = 0; i < 4u; ++i)
+				writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, i == 0u ? 4u : i < 3u ? i + 5u : 9u, 0, 1,
+					i < 3u ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, i < 3u ? &read[i] : &to, nullptr, nullptr };
+			d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, vectors ? d.lensVectorPipelines[f.motionFormat == DXGI_FORMAT_R32G32_FLOAT ? 1 : 0] : d.lensDepthPipelines[0]);
+			d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.trailPipelineLayout, 0, 4, writes);
+			d.vkCmdPushConstants(command, d.trailPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
+			d.vkCmdDispatch(command, (constants.depth.size.x + 7u) / 8u, (constants.depth.size.y + 7u) / 8u, 1u);
+		}
+		static bool said = false;
+		if (!std::exchange(said, true))
+			Log::Info("Lens distortion: the game gives a field of {}x{} (format {}), for a depth of {}x{} and motion vectors of {}x{}", constants.field.size.x, constants.field.size.y,
+				static_cast<uint32_t>(field.format), constants.depth.size.x, constants.depth.size.y, constants.vectors.size.x, constants.vectors.size.y);
+	}
+
+	// Where the game's vectors go first if their edges are to be mended (the option "MV edge fix"). Null: they aren't
+	VkImageView EdgeMotion(const Device& d, Feature& f, uint32_t mode) noexcept
+	{
+		if (mode == 0u || !d.edgeFixReady)
+			return VK_NULL_HANDLE;
+		if (!f.edgeMotion && SUCCEEDED(CreateTexture(d.d3d.Get(), f.depthWidth, f.depthHeight, f.motionFormat, f.edgeMotion)))
+			f.edgeMotionView = xvk::StorageImageView(f.edgeMotion.Get(), f.motionFormat == DXGI_FORMAT_R32G32_FLOAT ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16_SFLOAT);
+		return f.edgeMotionView;
+	}
+
+	// From there into the slot's. The depth is there by then, and both may still be being written
+	void RecordMvEdgeFix(const Device& d, Feature& f, VkCommandBuffer command, const Slot& slot, uint32_t mode) noexcept
+	{
+		const bool wide = f.motionFormat == DXGI_FORMAT_R32G32_FLOAT;
+		const VkFormat format = wide ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16_SFLOAT;
+		const VkDescriptorImageInfo images[3] = { { d.sampler, xvk::SampledImageView(f.edgeMotion.Get(), format), VK_IMAGE_LAYOUT_GENERAL },
+			{ d.sampler, xvk::SampledImageView(slot.depth.Get(), VK_FORMAT_R32_SFLOAT), VK_IMAGE_LAYOUT_GENERAL }, { VK_NULL_HANDLE, slot.motionView, VK_IMAGE_LAYOUT_GENERAL } };
+		VkWriteDescriptorSet writes[3]{};
+		for (uint32_t i = 0; i < 3u; ++i)
+			writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, i == 0u ? 4u : i == 1u ? 6u : 9u, 0, 1,
+				i < 2u ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images[i], nullptr, nullptr };
+		const auto planes = MvEdgeFixPolicy::ResolvePlanesForMeters(f.cameraNear, f.cameraFar); // the last frame's: this one's aren't read yet
+		const struct
+		{
+			uint32_t size[2], flags, mode;
+			float planes[2];
+		} constants{ { f.depthWidth, f.depthHeight }, (f.inverted ? MvEdgeFixPolicy::kFlagDepthInverted : 0u) | (planes.ratioOnly ? MvEdgeFixPolicy::kFlagRatioOnly : 0u), mode,
+			{ planes.nearPlane, planes.farPlane } };
+		static_assert(sizeof(constants) == 24u);
+		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+		d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.edgeFixPipelines[wide ? 1 : 0]);
+		d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.trailPipelineLayout, 0, 3, writes);
+		d.vkCmdPushConstants(command, d.trailPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
+		d.vkCmdDispatch(command, (f.depthWidth + 7u) / 8u, (f.depthHeight + 7u) / 8u, 1u);
+		if (std::exchange(f.edgeLogged, mode) != mode)
+			Log::Info("mv_edge_fix \"state\":\"active\",\"api\":\"vulkan\",\"mode\":{},\"size\":\"{}x{}\",\"depth_inverted\":{},\"near\":{:.4f},\"far\":{:.4f}", mode, f.depthWidth, f.depthHeight,
+				f.inverted, planes.nearPlane, planes.farPlane);
+	}
+
 	// Behind something that moves, and at the picture's edges, into the generated frames of a recording: what only one of the two real ones has (CleanTrails.h).
 	// The frames are written by then, and are read or written again after it
 	void RecordCleanTrails(const Device& d, Feature& f, VkCommandBuffer command, const VulkanPolicy::OutputRange& range) noexcept
@@ -2508,7 +2772,7 @@ namespace
 			D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
 			D3D12_RESOURCE_DESC desc{};
 			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-			desc.Width = CleanTrailsPolicy::WordsBytes(f.width, f.height);
+			desc.Width = CleanTrailsPolicy::BufferBytes(f.width, f.height);
 			desc.Height = 1;
 			desc.DepthOrArraySize = 1;
 			desc.MipLevels = 1;
@@ -2551,7 +2815,7 @@ namespace
 				{ s.motionScaleX, s.motionScaleY }, f.width, f.height);
 		};
 		auto constants = CleanTrailsPolicy::Make(f.width, f.height, side(now), side(before), f.inverted, f.cameraNear, f.cameraFar,
-			(alone ? CleanTrailsPolicy::kWhole : 0u) | CleanTrailsPolicy::kVectorsThen, 0.0f);
+			(alone ? CleanTrailsPolicy::kWhole : 0u) | CleanTrailsPolicy::kVectorsThen | CleanTrailsPolicy::ShownParts(Plugin::options.ghostBusterShow.load(std::memory_order_relaxed)), 0.0f);
 		const auto run = [&](VkPipeline pipeline, uint32_t descriptors, uint32_t each) {
 			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 				VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
@@ -2568,7 +2832,7 @@ namespace
 			if (outIdx >= f.outputViews.size() || !f.outputViews[outIdx])
 				continue;
 			images[8] = { VK_NULL_HANDLE, f.outputViews[outIdx], VK_IMAGE_LAYOUT_GENERAL };
-			constants.time = VulkanPolicy::GhostClampInterpT(outIdx, f.exec.numInterpolatedFrames);
+			constants.time = VulkanPolicy::TimeOfOutput(outIdx, f.exec.numInterpolatedFrames);
 			run(d.trailFillPipelines[f.format == DXGI_FORMAT_R10G10B10A2_UNORM ? 1 : 0], 10u, 8u);
 		}
 		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -2577,6 +2841,380 @@ namespace
 			Log::Info("clean_trails \"state\":\"on\",\"api\":\"vulkan\",\"size\":\"{}x{}\",\"vectors\":\"{}x{}\",\"scale\":\"{:.3f} {:.3f}\",\"inverted\":{},\"tile\":{},\"hudless\":{}", f.width, f.height,
 				constants.now.vectorSize[0], constants.now.vectorSize[1], constants.now.vectorScale[0], constants.now.vectorScale[1], f.inverted, constants.tile, alone);
 		CleanTrails::Say(CleanTrails::State::On);
+	}
+
+	PanelConstants PanelsOf(const Feature& f, const Slot& now, float time) noexcept
+	{
+		return { { f.width, f.height }, { now.motionBase.x, now.motionBase.y }, { now.motionSize.x, now.motionSize.y }, { now.depthBase.x, now.depthBase.y },
+			{ now.motionScaleX * static_cast<float>(f.width) / static_cast<float>(now.motionSize.x), now.motionScaleY * static_cast<float>(f.height) / static_cast<float>(now.motionSize.y) },
+			f.inverted ? 0.98f : 0.02f, time };
+	}
+	// What its passes have bound: the two pictures, the vectors and the depth, the words, and what is written. Null: nothing for that
+	bool BindPanels(const Device& d, const Feature& f, VkCommandBuffer command, const Slot& now, const Slot& before, const PanelConstants& constants, VkImageView motionTo,
+		VkImageView depthTo, VkImageView frame) noexcept
+	{
+		const auto color = static_cast<VkFormat>(VulkanPolicy::ColorStorageViewFormat(static_cast<uint32_t>(f.format), gDevice.bgra8StorageSupported));
+		const VkFormat motion = f.motionFormat == DXGI_FORMAT_R32G32_FLOAT ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16_SFLOAT;
+		const VkImageView views[7] = { xvk::SampledImageView(now.backbuffer.Get(), color), xvk::SampledImageView(before.backbuffer.Get(), color),
+			xvk::SampledImageView(now.motion.Get(), motion), xvk::SampledImageView(now.depth.Get(), VK_FORMAT_R32_SFLOAT), motionTo, depthTo, frame };
+		const VkDescriptorBufferInfo words{ f.panelWordsBuf, 0, VK_WHOLE_SIZE };
+		VkDescriptorImageInfo images[7]{};
+		VkWriteDescriptorSet writes[8]{};
+		uint32_t count = 0u;
+		for (uint32_t i = 0; i < 7u; ++i)
+		{
+			if (!views[i] && i < 4u)
+				return false;
+			if (!views[i])
+				continue;
+			images[i] = { VK_NULL_HANDLE, views[i], VK_IMAGE_LAYOUT_GENERAL };
+			writes[count++] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, i < 4u ? i : i + 1u, 0, 1,
+				i < 4u ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images[i], nullptr, nullptr };
+		}
+		writes[count++] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 4u, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &words, nullptr };
+		d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.panelPipelineLayout, 0, count, writes);
+		d.vkCmdPushConstants(command, d.panelPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
+		return true;
+	}
+
+	// Panels of the interface that slide, in a game that gives no picture without it: XeFG gets vectors and a depth that have them (HudPanels.h). With a real frame, once
+	// all of it is known. possible: XeFG's picture has the interface
+	void RecordPanels(const Device& d, Feature& f, VkCommandBuffer command, Slot& now, const Slot& before, bool possible) noexcept
+	{
+		constexpr uint32_t kReach = 40u, kSide = 2u * kReach + 1u, kChosen = 2u * kSide * kSide, kKept = 8u, kCounts = 6u; // as the shader has them
+		now.panels = false;
+		const auto whole = [&](const Slot& s) { return s.backbuffer && !s.bbBase.x && !s.bbBase.y && s.bbSize.x == f.width && s.bbSize.y == f.height; };
+		if (!possible || !d.panelsReady || !IsVkToneMapSupported(f.format) || !whole(now) || !whole(before) || !now.motionSize.x || !now.motionSize.y ||
+			now.depthSize.x != now.motionSize.x || now.depthSize.y != now.motionSize.y || now.motionScaleX == 0.0f || now.motionScaleY == 0.0f)
+		{
+			HudPanels::Say(d.panelsReady ? HudPanels::State::NotHere : HudPanels::State::Failed);
+			return;
+		}
+		ID3D12Device* const d3d = d.d3d.Get();
+		if (!now.panelMotion && (FAILED(CreateTexture(d3d, f.depthWidth, f.depthHeight, f.motionFormat, now.panelMotion)) ||
+			FAILED(CreateTexture(d3d, f.depthWidth, f.depthHeight, DXGI_FORMAT_R32_FLOAT, now.panelDepth))))
+			now.panelMotion.Reset();
+		bool fresh = false;
+		if (!f.panelWords)
+		{
+			const uint64_t tiles = uint64_t{ (f.width + 7u) / 8u } * ((f.height + 7u) / 8u);
+			D3D12_RESOURCE_DESC desc{};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			desc.Width = (kChosen + kKept + kCounts + 2u * tiles) * 4u;
+			desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+			desc.SampleDesc.Count = 1;
+			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+			const D3D12_HEAP_PROPERTIES own{ D3D12_HEAP_TYPE_DEFAULT }, back{ D3D12_HEAP_TYPE_READBACK };
+			void* mapped = nullptr;
+			if (SUCCEEDED(d3d->CreateCommittedResource(&own, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&f.panelWords))))
+				f.panelWordsBuf = xvk::BufferOf(f.panelWords.Get());
+			desc.Width = (kKept + kCounts) * 4u;
+			desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+			if (SUCCEEDED(d3d->CreateCommittedResource(&back, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&f.panelBack))) &&
+				SUCCEEDED(f.panelBack->Map(0, nullptr, &mapped)) && mapped)
+			{
+				std::memset(mapped, 0, (kKept + kCounts) * 4u);
+				f.panelBackBuf = xvk::BufferOf(f.panelBack.Get());
+				f.panelFound = static_cast<const volatile uint32_t*>(mapped);
+			}
+			fresh = true;
+		}
+		const bool wide = f.motionFormat == DXGI_FORMAT_R32G32_FLOAT;
+		const VkImageView motionTo = now.panelMotion ? xvk::StorageImageView(now.panelMotion.Get(), wide ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16_SFLOAT) : VK_NULL_HANDLE,
+			depthTo = now.panelDepth ? xvk::StorageImageView(now.panelDepth.Get(), VK_FORMAT_R32_SFLOAT) : VK_NULL_HANDLE;
+		const PanelConstants constants = PanelsOf(f, now, 0.0f);
+		if (!motionTo || !depthTo || !f.panelWordsBuf || !f.panelBackBuf || !f.panelFound || !BindPanels(d, f, command, now, before, constants, motionTo, depthTo, VK_NULL_HANDLE))
+		{
+			HudPanels::Say(HudPanels::State::Failed);
+			return;
+		}
+		if (fresh)
+			d.vkCmdFillBuffer(command, f.panelWordsBuf, 0, VK_WHOLE_SIZE, 0u);
+		const auto run = [&](VkPipeline pipeline, uint32_t x, uint32_t y) {
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+				VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+			d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+			d.vkCmdDispatch(command, x, y, 1u);
+		};
+		const auto groups = [](uint32_t pixels, uint32_t each) { return (pixels + each * 8u - 1u) / (each * 8u); };
+		run(d.panelPipelines[0], groups(f.width, 16u), groups(f.height, 16u));
+		run(d.panelPipelines[1], 1u, 1u);
+		run(d.panelPipelines[2], groups(f.width, 8u), groups(f.height, 8u));
+		run(d.panelPipelines[3], groups(f.width, 8u), groups(f.height, 8u));
+		run(d.panelWritePipelines[wide ? 1 : 0], groups(now.motionSize.x, 1u), groups(now.motionSize.y, 1u));
+		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+			VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+		const VkBufferCopy copy{ kChosen * 4u, 0, (kKept + kCounts) * 4u };
+		d.vkCmdCopyBuffer(command, f.panelWordsBuf, f.panelBackBuf, 1, &copy);
+		now.panels = true;
+		if (HudPanels::Now() != HudPanels::State::Looking)
+			Log::Info("hud_panels \"state\":\"looking\",\"api\":\"vulkan\",\"size\":\"{}x{}\",\"vectors\":\"{}x{}\",\"scale\":\"{:.3f} {:.3f}\",\"inverted\":{}", f.width, f.height, now.motionSize.x,
+				now.motionSize.y, constants.vectorScale[0], constants.vectorScale[1], f.inverted);
+		HudPanels::Say(HudPanels::State::Looking);
+		// Of a frame that the GPU has got to by now
+		if (const uint32_t way = f.panelFound[0]; way != 0u && way <= kSide * kSide)
+		{
+			HudPanels::Slid();
+			if (f.panelsTold < 5u)
+			{
+				++f.panelsTold;
+				Log::Info("hud_panels \"state\":\"found\",\"api\":\"vulkan\",\"x\":{},\"y\":{}", static_cast<int32_t>(kReach) - static_cast<int32_t>((way - 1u) % kSide),
+					static_cast<int32_t>(kReach) - static_cast<int32_t>((way - 1u) / kSide));
+			}
+		}
+	}
+	// A picture without interface by the alpha of the shown one, in a game that gives none (HudByAlpha.h). With a real frame, once it's in its slot. before: the
+	// slot of the one that it goes on from, or none. rendered: the size that the game renders the scene at
+	void RecordAlpha(const Device& d, Feature& f, VkCommandBuffer command, Slot& now, const Slot* before, const xefgd_2d_t& rendered) noexcept
+	{
+		constexpr uint32_t kAlphas = 256u;
+		now.byAlpha = false;
+		if (!d.alphaReady || f.givesHudless || !f.hudDecision.runCleanerUi || !IsVkToneMapSupported(f.format) || !now.backbuffer || now.bbBase.x || now.bbBase.y ||
+			now.bbSize.x != f.width || now.bbSize.y != f.height || !now.motion || !now.motionSize.x || !now.motionSize.y)
+			return;
+		ID3D12Device* const d3d = d.d3d.Get();
+		if (!f.alphaWords)
+		{
+			D3D12_RESOURCE_DESC desc{};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			desc.Width = (kAlphas + uint64_t{ (f.width + 7u) / 8u } * ((f.height + 7u) / 8u) * 2u) * 4u; // this frame's cells and the one before's by turns
+			desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+			desc.SampleDesc.Count = 1;
+			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+			const D3D12_HEAP_PROPERTIES own{ D3D12_HEAP_TYPE_DEFAULT }, back{ D3D12_HEAP_TYPE_READBACK };
+			void* mapped = nullptr;
+			if (SUCCEEDED(d3d->CreateCommittedResource(&own, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&f.alphaWords))))
+				f.alphaWordsBuf = xvk::BufferOf(f.alphaWords.Get());
+			desc.Width = kAlphas * 4u;
+			desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+			if (SUCCEEDED(d3d->CreateCommittedResource(&back, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&f.alphaBack))) &&
+				SUCCEEDED(f.alphaBack->Map(0, nullptr, &mapped)) && mapped)
+			{
+				std::memset(mapped, 0, kAlphas * 4u);
+				f.alphaBackBuf = xvk::BufferOf(f.alphaBack.Get());
+				f.alphaCounted = static_cast<const volatile uint32_t*>(mapped);
+			}
+			if (f.alphaWordsBuf)
+				d.vkCmdFillBuffer(command, f.alphaWordsBuf, 0, VK_WHOLE_SIZE, 0u);
+			f.alphaFresh = true;
+			HudByAlpha::Say(-1);
+		}
+		// As the pictures are, not as the passes that write them see them: this one has its colors in the usual order
+		const VkFormat color = f.format == DXGI_FORMAT_R10G10B10A2_UNORM ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 :
+			f.format == DXGI_FORMAT_B8G8R8A8_UNORM ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+		constexpr VkFormat kBare = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+		const VkImageView shown = xvk::SampledImageView(now.backbuffer.Get(), color),
+			vectors = xvk::SampledImageView(now.motion.Get(), f.motionFormat == DXGI_FORMAT_R32G32_FLOAT ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16_SFLOAT);
+		if (!f.alphaWordsBuf || !f.alphaBackBuf || !f.alphaCounted || !shown || !vectors)
+			return;
+
+		AlphaConstants constants{ { f.width, f.height }, { now.motionBase.x, now.motionBase.y }, { now.motionSize.x, now.motionSize.y },
+			{ now.motionScaleX * static_cast<float>(f.width) / static_cast<float>(now.motionSize.x), now.motionScaleY * static_cast<float>(f.height) / static_cast<float>(now.motionSize.y) },
+			{ rendered.x, rendered.y }, 0.0f, 0u, 0u };
+		const auto run = [&](uint32_t pass, const VkImageView (&read)[4], VkImageView to, const VkDescriptorBufferInfo& words, uint32_t x, uint32_t y) {
+			VkDescriptorImageInfo images[6]{};
+			VkWriteDescriptorSet writes[7]{};
+			uint32_t count = 0u;
+			for (uint32_t i = 0; i < 4u; ++i)
+			{
+				images[i] = { VK_NULL_HANDLE, read[i], VK_IMAGE_LAYOUT_GENERAL };
+				writes[count++] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, i, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images[i], nullptr, nullptr };
+			}
+			if (to)
+			{
+				images[4] = { VK_NULL_HANDLE, to, VK_IMAGE_LAYOUT_GENERAL };
+				writes[count++] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 4u, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images[4], nullptr, nullptr };
+			}
+			writes[count++] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 5u, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &words, nullptr };
+			images[5] = { d.alphaSampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
+			writes[count++] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 6u, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLER, &images[5], nullptr, nullptr };
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+				VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+			d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.alphaPipelines[pass]);
+			d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.alphaPipelineLayout, 0, count, writes);
+			d.vkCmdPushConstants(command, d.alphaPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
+			d.vkCmdDispatch(command, x, y, 1u);
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+				VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+		};
+
+		// Every frame's alphas are counted, also while they don't tell. The CPU reads what the GPU has got to by now
+		run(0u, { shown, shown, shown, vectors }, VK_NULL_HANDLE, { f.alphaWordsBuf, 0, kAlphas * 4u }, ((f.width + 3u) / 4u + 7u) / 8u, ((f.height + 3u) / 4u + 7u) / 8u);
+		const VkBufferCopy copy{ 0, 0, kAlphas * 4u };
+		d.vkCmdCopyBuffer(command, f.alphaWordsBuf, f.alphaBackBuf, 1, &copy);
+		if (f.alphaBase.Look(f.alphaCounted))
+		{
+			f.alphaFresh = true;
+			HudByAlpha::Say(f.alphaBase.Base());
+			if (f.alphaTold++ < 8u)
+			{
+				if (f.alphaBase.Base() < 0)
+					Log::Info("Vulkan Cleaner UI: the game gives no picture without HUD, and the frame's alpha doesn't tell where the HUD is");
+				else
+					Log::Info("Vulkan Cleaner UI: the game gives no picture without HUD, so the HUD is looked for by the frame's alpha ({} of 255 where there's none, more on "
+						"{:.1f} % of the frame)", f.alphaBase.Base(), f.alphaBase.Share() * 100.0f);
+			}
+		}
+		if (f.alphaBase.Base() < 0)
+			return;
+		if (!now.bare && FAILED(CreateTexture(d3d, f.width, f.height, DXGI_FORMAT_R10G10B10A2_UNORM, now.bare)))
+			return;
+		const VkImageView to = xvk::StorageImageView(now.bare.Get(), kBare);
+		// A picture made with another alpha has other things for interface
+		const bool goesOn = before && before != &now && before->byAlpha && before->bare && before->backbuffer && !std::exchange(f.alphaFresh, false);
+		const VkImageView shownBefore = goesOn ? xvk::SampledImageView(before->backbuffer.Get(), color) : shown,
+			bareBefore = goesOn ? xvk::SampledImageView(before->bare.Get(), kBare) : shown;
+		if (!to || !shownBefore || !bareBefore)
+			return;
+		constants.history = goesOn ? 1u : 0u;
+		constants.base = static_cast<float>(f.alphaBase.Base()) / 255.0f;
+		constants.frame = ++f.alphaFrame;
+		run(1u, { shown, shownBefore, bareBefore, vectors }, to, { f.alphaWordsBuf, kAlphas * 4u, VK_WHOLE_SIZE }, (f.width + 7u) / 8u, (f.height + 7u) / 8u);
+		now.byAlpha = true;
+	}
+
+	// A thin mark that stays while a panel slides, into the generated frames of a recording
+	void StampPanels(const Device& d, const Feature& f, VkCommandBuffer command, const VulkanPolicy::OutputRange& range) noexcept
+	{
+		const Slot& now = f.slots[f.activeBatchSlot];
+		const Slot& before = f.slots[f.activeBatchSlot ^ 1u];
+		if (!now.panels || f.exec.next.resetHistory != 0u)
+			return;
+		for (uint32_t k = 0; k < range.count; ++k)
+		{
+			const uint32_t outIdx = range.first + k;
+			if (outIdx >= f.outputViews.size() || !f.outputViews[outIdx] ||
+				!BindPanels(d, f, command, now, before, PanelsOf(f, now, VulkanPolicy::TimeOfOutput(outIdx, f.exec.numInterpolatedFrames)), VK_NULL_HANDLE, VK_NULL_HANDLE, f.outputViews[outIdx]))
+				continue;
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+				VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+			d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.panelStampPipelines[f.format == DXGI_FORMAT_R10G10B10A2_UNORM ? 1 : 0]);
+			d.vkCmdDispatch(command, (f.width + 7u) / 8u, (f.height + 7u) / 8u, 1u);
+		}
+		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+			VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+	}
+
+	// A cut between the two real frames that neither the game nor its camera tells of: the generated frames of a recording are the newer real one then
+	// (SceneCut.h). It's looked for once for a pair, with its first output. The frames are written by then, and are read or written again after it
+	void RecordSceneCut(const Device& d, Feature& f, VkCommandBuffer command, const VulkanPolicy::OutputRange& range) noexcept
+	{
+		constexpr uint32_t kFits = 4u, kChanged = 5u, kCuts = 6u, kTold = 8u, kWords = 8u + 16u * 9u * 8u; // as the shader has them
+		const Slot& now = f.slots[f.activeBatchSlot];
+		const Slot& before = f.slots[f.activeBatchSlot ^ 1u];
+		if (range.first == 0u)
+		{
+			f.cutLooked = false;
+			if (f.exec.next.resetHistory != 0u)
+				return; // no pair
+			if (f.cameraMoved)
+			{
+				SceneCut::Say(SceneCut::State::CameraTells);
+				return;
+			}
+			const auto whole = [&](const Slot& s) { return s.backbuffer && !s.bbBase.x && !s.bbBase.y && s.bbSize.x == f.width && s.bbSize.y == f.height; };
+			if (!d.cutReady || !f.vectorsWhole || !IsVkToneMapSupported(f.format) || !whole(now) || !whole(before) || !now.motion || !now.motionSize.x || !now.motionSize.y ||
+				now.motionScaleX == 0.0f || now.motionScaleY == 0.0f)
+			{
+				SceneCut::Say(d.cutReady ? SceneCut::State::NotHere : SceneCut::State::Failed);
+				return;
+			}
+		}
+		else if (!f.cutLooked)
+			return;
+		bool fresh = false;
+		if (!f.cutWords)
+		{
+			D3D12_RESOURCE_DESC desc{};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			desc.Width = kWords * 4u;
+			desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+			desc.SampleDesc.Count = 1;
+			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+			const D3D12_HEAP_PROPERTIES own{ D3D12_HEAP_TYPE_DEFAULT }, back{ D3D12_HEAP_TYPE_READBACK };
+			void* mapped = nullptr;
+			if (SUCCEEDED(d.d3d->CreateCommittedResource(&own, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&f.cutWords))))
+				f.cutWordsBuf = xvk::BufferOf(f.cutWords.Get());
+			desc.Width = kTold * 4u;
+			desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+			if (SUCCEEDED(d.d3d->CreateCommittedResource(&back, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&f.cutBack))) &&
+				SUCCEEDED(f.cutBack->Map(0, nullptr, &mapped)) && mapped)
+			{
+				std::memset(mapped, 0, kTold * 4u);
+				f.cutBackBuf = xvk::BufferOf(f.cutBack.Get());
+				f.cutFound = static_cast<const volatile uint32_t*>(mapped);
+			}
+			fresh = true;
+		}
+
+		const auto color = static_cast<VkFormat>(VulkanPolicy::ColorStorageViewFormat(static_cast<uint32_t>(f.format), gDevice.bgra8StorageSupported));
+		const VkFormat motion = f.motionFormat == DXGI_FORMAT_R32G32_FLOAT ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16_SFLOAT;
+		VkDescriptorImageInfo images[4] = { { d.sampler, xvk::SampledImageView(now.backbuffer.Get(), color), VK_IMAGE_LAYOUT_GENERAL },
+			{ d.sampler, xvk::SampledImageView(before.backbuffer.Get(), color), VK_IMAGE_LAYOUT_GENERAL },
+			{ d.sampler, xvk::SampledImageView(now.motion.Get(), motion), VK_IMAGE_LAYOUT_GENERAL }, {} };
+		if (!f.cutWordsBuf || !f.cutBackBuf || !f.cutFound || !images[0].imageView || !images[1].imageView || !images[2].imageView)
+		{
+			SceneCut::Say(SceneCut::State::Failed);
+			return;
+		}
+		const VkDescriptorBufferInfo words{ f.cutWordsBuf, 0, VK_WHOLE_SIZE };
+		VkWriteDescriptorSet writes[5]{};
+		for (uint32_t i = 0; i < 5u; ++i)
+			writes[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, i < 2u ? i : i == 2u ? 4u : i == 3u ? 8u : 9u, 0, 1,
+				i < 3u ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : i == 3u ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+				i == 3u ? nullptr : &images[i < 3u ? i : 3u], i == 3u ? &words : nullptr, nullptr };
+		const struct
+		{
+			uint32_t size[2], vectorBase[2], vectorSize[2];
+			float vectorScale[2];
+		} constants{ { f.width, f.height }, { now.motionBase.x, now.motionBase.y }, { now.motionSize.x, now.motionSize.y },
+			{ now.motionScaleX * static_cast<float>(f.width) / static_cast<float>(now.motionSize.x), now.motionScaleY * static_cast<float>(f.height) / static_cast<float>(now.motionSize.y) } };
+		static_assert(sizeof(constants) == 32u);
+		const auto run = [&](VkPipeline pipeline, uint32_t descriptors, uint32_t x, uint32_t y) {
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+				VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+			d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+			d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.trailPipelineLayout, 0, descriptors, writes);
+			d.vkCmdPushConstants(command, d.trailPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
+			d.vkCmdDispatch(command, x, y, 1u);
+		};
+		if (fresh)
+			d.vkCmdFillBuffer(command, f.cutWordsBuf, 0, VK_WHOLE_SIZE, 0u);
+		if (range.first == 0u)
+		{
+			run(d.cutPipelines[0], 4u, 16u, 9u);
+			run(d.cutPipelines[1], 4u, 1u, 1u);
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+			const VkBufferCopy copy{ 0, 0, kTold * 4u };
+			d.vkCmdCopyBuffer(command, f.cutWordsBuf, f.cutBackBuf, 1, &copy);
+			f.cutLooked = true;
+			if (SceneCut::Now() != SceneCut::State::Looking)
+				Log::Info("scene_cut \"state\":\"looking\",\"api\":\"vulkan\",\"size\":\"{}x{}\",\"vectors\":\"{}x{}\",\"scale\":\"{:.3f} {:.3f}\",\"format\":{}", f.width, f.height, now.motionSize.x,
+					now.motionSize.y, constants.vectorScale[0], constants.vectorScale[1], static_cast<uint32_t>(f.format));
+			SceneCut::Say(SceneCut::State::Looking);
+			// Of a frame that the GPU has got to by now
+			if (const uint32_t seen = f.cutFound[kCuts]; seen > f.cutTold)
+			{
+				SceneCut::Count(seen - f.cutTold);
+				if (f.cutTold < 8u)
+					Log::Info("scene_cut \"state\":\"cut\",\"api\":\"vulkan\",\"count\":{},\"fits\":{:.2f},\"changed\":{:.2f}", seen, std::bit_cast<float>(static_cast<uint32_t>(f.cutFound[kFits])),
+						std::bit_cast<float>(static_cast<uint32_t>(f.cutFound[kChanged])));
+				f.cutTold = seen;
+			}
+		}
+		for (uint32_t k = 0; k < range.count; ++k)
+		{
+			const uint32_t outIdx = range.first + k;
+			if (outIdx >= f.outputViews.size() || !f.outputViews[outIdx])
+				continue;
+			images[3] = { VK_NULL_HANDLE, f.outputViews[outIdx], VK_IMAGE_LAYOUT_GENERAL };
+			run(d.cutStampPipelines[f.format == DXGI_FORMAT_R10G10B10A2_UNORM ? 1 : 0], 5u, (f.width + 7u) / 8u, (f.height + 7u) / 8u);
+		}
+		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+			VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
 	}
 
 	// XeFG records the outputs `range` names (from output 0 also the pair's shared work) with the batch's call, into the
@@ -2948,7 +3586,7 @@ namespace
 		if (d.d3d)
 		{
 			xvk::SetCleanerUiPair(d.d3d.Get(), cleanerUiPair ? f.cleanerUiRealPair : 0u, f.cleanerUiImages[0], f.cleanerUiImages[1], f.cleanerUiShown[0],
-				f.cleanerUiShown[1], f.cleanerUiAlone);
+				f.cleanerUiShown[1], f.cleanerUiAlone, f.cleanerUiByAlpha);
 			cleanerUiFrames = cleanerUi ? xvk::GetSharpHudStats(d.d3d.Get()).cleanerUiFrames : 0u;
 			composed = xvk::OpticalComposeCommitCount(d.d3d.Get());
 		}
@@ -3058,38 +3696,8 @@ namespace
 		if (const auto rec = f.execErrDedup.OnSuccess(); rec.hasPrevSummary)
 			Log::Info("Vulkan: XeFG Execute recovered (previous code {} repeated {}x)", rec.prevCode, rec.prevSuppressed);
 
-		// Opt-in 3D Ghost Clamp (YCoCg 5-point variance clamping + soft agree->near, deferred-halo in-place)
-		// runs BEFORE HUD composite so HUD pixels stay razor-sharp on top while fast-moving 3D edges lose ghosting halos.
-		if (VulkanPolicy::ShouldRunVkGhostClamp(
-			Plugin::options.ghostClamp.load(std::memory_order_relaxed),
-			d.hudGhostClampReady, f.hudResourcesReady, f.havePrevious, f.exec.numInterpolatedFrames))
-		{
-			const int fmtIdx = (f.format == DXGI_FORMAT_R10G10B10A2_UNORM) ? 1 : 0;
-			const Slot& curSlot = f.slots[f.activeBatchSlot];
-			const Slot& prevSlot = f.slots[f.activeBatchSlot ^ 1u];
-			if (curSlot.bbView && prevSlot.bbView)
-			{
-				bool gcDispatched = false;
-				for (uint32_t k = 0; k < range.count; ++k)
-				{
-					const uint32_t outIdx = range.first + k;
-					if (outIdx >= f.outputViews.size() || !f.outputViews[outIdx])
-						continue;
-					const float interpT = VulkanPolicy::GhostClampInterpT(outIdx, f.exec.numInterpolatedFrames);
-					RecordHudDispatch(d, command, d.hudGhostClampPipelines[fmtIdx],
-						prevSlot.bbView, curSlot.bbView, f.outputViews[outIdx], f.hudCounterGpuBuf,
-						f.width, f.height, interpT, 0u);
-					gcDispatched = true;
-				}
-				if (gcDispatched)
-				{
-					StageBarrier(d, command,
-						VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-						VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-						VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
-				}
-			}
-		}
+		// A crosshair, which XeFG tears while a panel slides
+		StampPanels(d, f, command, range);
 
 		if (Plugin::options.cleanTrails.load(std::memory_order_relaxed))
 			RecordCleanTrails(d, f, command, range);
@@ -3207,6 +3815,10 @@ namespace
 			}
 		}
 
+		// Nothing that XeFG and what follows it make of two scenes is of any use: the new one's real frame
+		if (Plugin::options.cameraCutDetection.load(std::memory_order_relaxed))
+			RecordSceneCut(d, f, command, range);
+
 		if (profActive)
 		{
 			d.vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, f.profPool, profBase + 3u);
@@ -3261,12 +3873,6 @@ namespace
 		in.backbuffer = ImageParameter(parameters, "DLSSG.Backbuffer");
 		in.depth = ImageParameter(parameters, "DLSSG.Depth");
 		in.motion = ImageParameter(parameters, "DLSSG.MVecs");
-		if (ImageParameter(parameters, "DLSSG.BidirectionalDistortionField"))
-		{
-			static bool said = false; // LensInputs.h is for DirectX 12
-			if (!std::exchange(said, true))
-				Log::Info("Lens distortion: the game gives a field, which isn't used in Vulkan games");
-		}
 
 		const NgxResource* rawGameHudless = ImageParameter(parameters, "DLSSG.HUDLess");
 		if (!rawGameHudless && in.backbuffer &&
@@ -3426,6 +4032,7 @@ namespace
 				toneMatchHudless = in.hudless;
 			}
 		}
+		f.givesHudless = rawGameHudless != nullptr;
 		f.cleanerUiAlone = f.onlyByHudless.Next(rawGameHudless != nullptr, in.hudless != nullptr, ImageParameter(parameters, "DLSSG.HUDLess") &&
 			Plugin::HudlessFromNvngx(parameters.GetOr<void*>("DLSSG.ClipToPrevClip", nullptr), parameters.GetOr<void*>("DLSSG.PrevClipToClip", nullptr)));
 		if (!usableUi(in.ui, false)) in.ui = nullptr;
@@ -3688,6 +4295,7 @@ namespace
 					};
 					sustainedTurn = f.cameraTurnGuard.ObserveAndCheckSustainedTurn(curFwdArr, prevFwdArr, fwdDot);
 				}
+				f.cameraMoved = f.cameraMoved || distSq > 0.0f || fwdDot < 0.999999f;
 				const float cutThresholdSq = f.cameraMotionScale.CutThresholdSq();
 				const float hardTeleportSq = f.cameraMotionScale.HardTeleportThresholdSq();
 				const bool quietActive = f.syntheticResetQuietFrames > 0u;
@@ -3778,10 +4386,21 @@ namespace
 		const auto& depth = *in.depth;
 		const auto& motion = *in.motion;
 
-		RecordSampledCopy(d, command, d.pipelines[0], depth.imageView, slot.depthView, f.depthWidth, f.depthHeight,
-			depth.width, depth.height);
-		RecordSampledCopy(d, command, d.pipelines[VulkanPolicy::MotionCopyShader(static_cast<uint32_t>(f.motionFormat))],
-			motion.imageView, slot.motionView, f.depthWidth, f.depthHeight, motion.width, motion.height);
+		const NgxResource* const field = d.lensReady && LensInputs::Allowed() ? ImageParameter(parameters, "DLSSG.BidirectionalDistortionField") : nullptr;
+		const bool lens = field && field->imageView;
+		if (!lens)
+			RecordSampledCopy(d, command, d.pipelines[0], depth.imageView, slot.depthView, f.depthWidth, f.depthHeight,
+				depth.width, depth.height);
+		const auto edgeMode = static_cast<uint32_t>(MvEdgeFixPolicy::Chosen(Plugin::options.mvEdgeFixMode.load(std::memory_order_relaxed),
+			Plugin::options.cleanTrails.load(std::memory_order_relaxed)));
+		const VkImageView edges = EdgeMotion(d, f, edgeMode);
+		if (lens)
+			RecordLensInputs(d, f, command, parameters, *field, depth, motion, slot.depthView, edges ? edges : slot.motionView);
+		else
+			RecordSampledCopy(d, command, d.pipelines[VulkanPolicy::MotionCopyShader(static_cast<uint32_t>(f.motionFormat))],
+				motion.imageView, edges ? edges : slot.motionView, f.depthWidth, f.depthHeight, motion.width, motion.height);
+		if (edges)
+			RecordMvEdgeFix(d, f, command, slot, edgeMode);
 		StageBarrier(d, command,
 			VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 			VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
@@ -3882,6 +4501,7 @@ namespace
 		// Motion vectors are resampled into f.depthWidth x f.depthHeight; scale motion subrect proportionally if present.
 		ReadClampedSubrect(parameters, "DLSSG.MVecsSubrectBaseX", "DLSSG.MVecsSubrectBaseY",
 			"DLSSG.MVecsSubrectWidth", "DLSSG.MVecsSubrectHeight", motion.width, motion.height, slot.motionBase, slot.motionSize);
+		const xefgd_2d_t rendered = slot.motionSize; // what the game renders the scene at
 		if (motion.width != f.depthWidth || motion.height != f.depthHeight)
 		{
 			slot.motionBase = { static_cast<uint32_t>((uint64_t(slot.motionBase.x) * f.depthWidth) / std::max(motion.width, 1u)),
@@ -3892,6 +4512,12 @@ namespace
 			if (slot.motionBase.y >= f.depthHeight) slot.motionBase.y = 0;
 			if (slot.motionSize.x == 0 || slot.motionBase.x + slot.motionSize.x > f.depthWidth) slot.motionSize.x = f.depthWidth - slot.motionBase.x;
 			if (slot.motionSize.y == 0 || slot.motionBase.y + slot.motionSize.y > f.depthHeight) slot.motionSize.y = f.depthHeight - slot.motionBase.y;
+		}
+		if (lens) // as RecordLensInputs left them
+		{
+			slot.motionBase = slot.depthBase;
+			slot.motionSize = slot.depthSize;
+			slot.motionScaleX = slot.motionScaleY = 1.0f;
 		}
 		if (slot.hasHudless)
 		{
@@ -3911,6 +4537,7 @@ namespace
 		VulkanPolicy::Projection(aspect, cameraNear, cameraFar, fov, inverted, slot.projection);
 		f.cameraNear = cameraNear;
 		f.cameraFar = cameraFar;
+		xemfg_ssgi::route::TellFov(fov);
 		f.vectorsWhole = parameters.GetOr<uint32_t>("DLSSG.CameraMotionIncluded", 1) != 0;
 
 		if (!f.cameraLogged)
@@ -3923,7 +4550,8 @@ namespace
 		}
 
 		// A reset, or the first frame, has no previous frame: the current one stands in for it
-		const Slot& previous = f.havePrevious && !reset ? f.slots[f.current ^ 1] : slot;
+		const bool goesOn = f.havePrevious && !reset;
+		const Slot& previous = goesOn ? f.slots[f.current ^ 1] : slot;
 
 		// Cleaner UI by the game's pictures without interface needs both, whole and of the output's size: it compares them pixel by pixel
 		const auto pictureOf = [&](const Slot& s) -> ID3D12Resource* {
@@ -3933,13 +4561,26 @@ namespace
 		f.cleanerUiImages[0] = pictureOf(previous);
 		f.cleanerUiImages[1] = pictureOf(slot);
 		f.cleanerUiWaits = f.cleanerUiWait.Wait(f.cleanerUiImages[0] != nullptr, f.cleanerUiImages[1] != nullptr);
+		// Where the game gives none, the shown one's alpha may tell where the interface is
+		slot.byAlpha = false;
+		if (Plugin::options.hudByAlpha.load(std::memory_order_relaxed))
+			RecordAlpha(d, f, command, slot, goesOn ? &previous : nullptr, rendered);
+		f.cleanerUiByAlpha = goesOn && !f.cleanerUiImages[0] && !f.cleanerUiImages[1] && slot.byAlpha && previous.byAlpha;
+		if (f.cleanerUiByAlpha)
+		{
+			f.cleanerUiImages[0] = previous.bare.Get();
+			f.cleanerUiImages[1] = slot.bare.Get();
+		}
 		// Once they are known to be of use, XeFG's networks work on them. An interface that stands still in a picture that moves puts the motion that
 		// they find beside it off, most of all beside something thin, as a crosshair
 		const auto seen = d.d3d ? xvk::GetSharpHudStats(d.d3d.Get()) : xvk::SharpHudStats{};
-		const bool feeds = f.cleanerUiImages[0] && f.cleanerUiImages[1] && !f.cleanerUiWaits && f.hudDecision.runCleanerUi && seen.cleanerUiActive &&
+		const bool feeds = f.cleanerUiImages[0] && f.cleanerUiImages[1] && !f.cleanerUiByAlpha && !f.cleanerUiWaits && f.hudDecision.runCleanerUi && seen.cleanerUiActive &&
 			seen.cleanerUiBy == HudTier::CleanerUiBy::Hudless && d.hudPipelinesReady && f.hudResourcesReady && slot.bbView && slot.hudlessView;
 		f.cleanerUiShown[0] = feeds ? previous.backbuffer.Get() : nullptr;
 		f.cleanerUiShown[1] = feeds ? slot.backbuffer.Get() : nullptr;
+		slot.panels = false;
+		if (Plugin::options.hudPanels.load(std::memory_order_relaxed) && f.havePrevious && !reset)
+			RecordPanels(d, f, command, slot, previous, !feeds);
 
 		// The batch's call, kept for its later evaluations (the slots it names stay until the next batch)
 		f.exec = {};
@@ -4085,6 +4726,253 @@ namespace
 		}
 	}
 
+	// What the recorder of a game's frames wants done on this device (recording/Recording.h)
+	class RecordingCard final : public recording::VulkanCard
+	{
+	public:
+		RecordingCard(Device& device, VkCommandBuffer commands) : d(device), command(commands) {}
+
+		recording::VulkanTexture Given(const NGXParameter& params, const char* name) override
+		{
+			const NgxResource* const is = ImageParameter(params, name);
+			if (!is || !is->imageView)
+				return {};
+			return { is, static_cast<uint32_t>(is->format), is->width, is->height };
+		}
+
+		std::shared_ptr<recording::VulkanMemory> Make(uint64_t bytes, uint32_t frames) override
+		{
+			const auto made = std::make_shared<Memory>();
+			const auto buffer = [&](uint64_t size, D3D12_HEAP_TYPE where, ComPtr<ID3D12Resource>& out) {
+				const D3D12_HEAP_PROPERTIES heap{ where };
+				D3D12_RESOURCE_DESC desc{};
+				desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+				desc.Width = size;
+				desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+				desc.SampleDesc.Count = 1;
+				desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+				desc.Flags = where == D3D12_HEAP_TYPE_DEFAULT ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
+				return SUCCEEDED(d.d3d->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+					where == D3D12_HEAP_TYPE_DEFAULT ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&out)));
+			};
+			void *all = nullptr, *counts = nullptr;
+			if (!d.packPipelines[0] || !buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, made->card) || !buffer(bytes * frames, D3D12_HEAP_TYPE_READBACK, made->all) ||
+				!buffer(256u, D3D12_HEAP_TYPE_READBACK, made->counts) || FAILED(made->all->Map(0, nullptr, &all)) || FAILED(made->counts->Map(0, nullptr, &counts)) || !all || !counts)
+				return nullptr;
+			std::memset(counts, 0, 256u);
+			made->words = static_cast<uint32_t*>(all);
+			made->told = static_cast<const uint32_t*>(counts);
+			made->cardBuf = xvk::BufferOf(made->card.Get());
+			made->allBuf = xvk::BufferOf(made->all.Get());
+			made->countsBuf = xvk::BufferOf(made->counts.Get());
+			return made->cardBuf && made->allBuf && made->countsBuf ? made : nullptr;
+		}
+
+		void Begin(recording::VulkanMemory& memory) override
+		{
+			// The frame before was copied from it
+			StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+			d.vkCmdFillBuffer(command, Of(memory).cardBuf, 0, VK_WHOLE_SIZE, 0u);
+			StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+				VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+		}
+
+		bool Pack(recording::VulkanMemory& memory, const recording::VulkanTexture& from, const recording::VulkanTexture* other, const uint32_t (&constants)[9], uint32_t x, uint32_t y) override
+		{
+			const VkImageView views[2] = { static_cast<const NgxResource*>(from.image)->imageView, static_cast<const NgxResource*>((other ? *other : from).image)->imageView };
+			const VkDescriptorImageInfo images[2] = { { VK_NULL_HANDLE, views[0], GameLayout }, { VK_NULL_HANDLE, views[1], GameLayout } };
+			const VkDescriptorBufferInfo words{ Of(memory).cardBuf, 0, VK_WHOLE_SIZE };
+			const VkWriteDescriptorSet writes[3] = {
+				{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0u, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images[0], nullptr, nullptr },
+				{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1u, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images[1], nullptr, nullptr },
+				{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2u, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &words, nullptr } };
+			d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.packPipelines[0]);
+			d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.packPipelineLayout, 0, 3, writes);
+			d.vkCmdPushConstants(command, d.packPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), constants);
+			d.vkCmdDispatch(command, x, y, 1u);
+			return true;
+		}
+
+		void Keep(recording::VulkanMemory& memory, uint32_t frame, uint64_t bytes) override
+		{
+			const Memory& m = Of(memory);
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+			const VkBufferCopy whole{ 0, frame * bytes, bytes }, count{ 0, frame * 4u, 4u };
+			d.vkCmdCopyBuffer(command, m.cardBuf, m.allBuf, 1, &whole);
+			d.vkCmdCopyBuffer(command, m.cardBuf, m.countsBuf, 1, &count);
+			StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+				VK_ACCESS_HOST_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+		}
+
+		void Mark(recording::VulkanMemory& memory, uint32_t place, uint32_t value) override
+		{
+			StageBarrier(d, command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+			d.vkCmdFillBuffer(command, Of(memory).countsBuf, place * 4u, 4u, value);
+			StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+			d.recordedCounts = Of(memory).counts; // this very command buffer still has it
+		}
+
+	private:
+		struct Memory final : recording::VulkanMemory
+		{
+			ComPtr<ID3D12Resource> card, all, counts;
+			VkBuffer cardBuf = VK_NULL_HANDLE, allBuf = VK_NULL_HANDLE, countsBuf = VK_NULL_HANDLE;
+		};
+		static Memory& Of(recording::VulkanMemory& memory) { return static_cast<Memory&>(memory); }
+
+		Device& d;
+		VkCommandBuffer command;
+	};
+
+	// ------------------------------------------------------------------------------- light and reflections (src/ssgi)
+
+	// The game's three as its upscaler gets them, and what it is to get in place of the first. An upscaler reads them as they are for being read, which
+	// OptiScaler's take for granted as well
+	constexpr VkImageLayout LightLayout(bool general) { return general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
+
+	struct LightCopies
+	{
+		ComPtr<ID3D12Resource> of[3];
+		uint32_t width[3]{}, height[3]{};
+		DXGI_FORMAT motion = DXGI_FORMAT_UNKNOWN;
+	};
+
+	void TurnLight(const Device& d, VkCommandBuffer command, VkImage image, VkImageLayout from, VkImageLayout to, bool toUpscaler)
+	{
+		VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+		b.srcAccessMask = toUpscaler ? VK_ACCESS_SHADER_WRITE_BIT : 0;
+		b.dstAccessMask = toUpscaler ? VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+		b.oldLayout = from;
+		b.newLayout = to;
+		b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		b.image = image;
+		b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+		d.vkCmdPipelineBarrier(command, toUpscaler ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+			toUpscaler ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+	}
+
+	bool RecordLight(void* commandBuffer, const void* const (&images)[3], bool general, std::shared_ptr<void>& kept,
+		const std::function<ID3D12Resource*(const xemfg_ssgi::route::VulkanGuest&)>& work, unsigned char (&out)[xemfg_ssgi::route::kVulkanResource], std::string& why)
+	{
+		static_assert(sizeof(NgxResource) == xemfg_ssgi::route::kVulkanResource);
+		const auto command = reinterpret_cast<VkCommandBuffer>(commandBuffer);
+		std::scoped_lock lock(gDevice.mutex);
+		Device& d = gDevice;
+		if (!d.initialized)
+		{
+			// The game's upscaler comes before its frame generation, or there is none
+			VulkanHost::DeviceRecord record;
+			if (const VkDevice device = VulkanHost::DeviceOf(command, record))
+			{
+				d.initialized = true;
+				d.device = device;
+				d.instance = record.instance;
+				d.physical = record.physical;
+				if (d.reason == "not_initialized")
+					d.reason = "pending";
+			}
+		}
+		if (IsDeviceAbandonedLocked(d, "light") || !EnsureDevice(d) || *reinterpret_cast<const void* const*>(command) != *reinterpret_cast<const void* const*>(d.device))
+		{
+			why = "the mod has no part of this game's Vulkan device";
+			return false;
+		}
+		if (!d.anyFormatWrites || !d.lightCopyPipelines[0])
+		{
+			why = d.anyFormatWrites ? "its shaders for Vulkan aren't in the mod's folder" : "this graphics card's Vulkan driver can't write a picture of any format";
+			return false;
+		}
+		const NgxResource* given[3]{};
+		for (uint32_t i = 0; i < 3u; ++i)
+		{
+			given[i] = static_cast<const NgxResource*>(images[i]);
+			if (given[i]->type != NgxResourceImageView || !given[i]->imageView || !given[i]->width || !given[i]->height)
+			{
+				why = "the game's picture, depth or motion vectors aren't ones that can be read";
+				return false;
+			}
+		}
+		if (!kept)
+			kept = std::make_shared<LightCopies>();
+		LightCopies& copies = *static_cast<LightCopies*>(kept.get());
+		const DXGI_FORMAT motion = given[2]->format == VK_FORMAT_R32G32_SFLOAT || given[2]->format == VK_FORMAT_R32G32B32A32_SFLOAT ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT;
+		const DXGI_FORMAT formats[3] = { DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT, motion };
+		const VkFormat views[3] = { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_SFLOAT, motion == DXGI_FORMAT_R32G32_FLOAT ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16_SFLOAT };
+		const VkPipeline pipelines[3] = { d.lightCopyPipelines[0], d.pipelines[0], d.pipelines[motion == DXGI_FORMAT_R32G32_FLOAT ? 2 : 1] };
+		ID3D12Device* const d3d = d.d3d.Get();
+		for (uint32_t i = 0; i < 3u; ++i)
+			if (!copies.of[i] || copies.width[i] != given[i]->width || copies.height[i] != given[i]->height || (i == 2u && copies.motion != motion))
+			{
+				if (FAILED(CreateTexture(d3d, given[i]->width, given[i]->height, formats[i], copies.of[i])))
+				{
+					why = "there isn't enough free video memory";
+					return false;
+				}
+				copies.width[i] = given[i]->width;
+				copies.height[i] = given[i]->height;
+			}
+		copies.motion = motion;
+		if (!d.lightAllocator && FAILED(d3d->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&d.lightAllocator))))
+			return false;
+		if (!xvk::BeginRecording(d3d, command))
+			return false;
+		struct Ends { ID3D12Device* d3d; ~Ends() { xvk::EndRecording(d3d); } } ends{ d3d };
+		if (!d.lightList ? FAILED(d3d->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, d.lightAllocator.Get(), nullptr, IID_PPV_ARGS(&d.lightList)))
+			: FAILED(d.lightAllocator->Reset()) || FAILED(d.lightList->Reset(d.lightAllocator.Get(), nullptr)))
+			return false;
+
+		// The passes of the frame before may still read what is written now
+		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+		for (uint32_t i = 0; i < 3u; ++i)
+			RecordSampledCopy(d, command, pipelines[i], given[i]->imageView, xvk::StorageImageView(copies.of[i].Get(), views[i]), given[i]->width, given[i]->height, given[i]->width,
+				given[i]->height, LightLayout(general));
+		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+
+		ID3D12Resource* const lit = work({ d3d, d.lightList.Get(), copies.of[0].Get(), copies.of[1].Get(), copies.of[2].Get() });
+		if (FAILED(d.lightList->Close()) || !lit)
+			return false;
+		NgxResource is{};
+		is.image = xvk::ImageOf(lit);
+		is.imageView = xvk::SampledImageView(lit, VK_FORMAT_R16G16B16A16_SFLOAT);
+		is.range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+		is.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+		is.width = given[0]->width;
+		is.height = given[0]->height;
+		is.type = NgxResourceImageView;
+		is.readWrite = true;
+		if (!is.image || !is.imageView)
+			return false;
+		TurnLight(d, command, is.image, VK_IMAGE_LAYOUT_GENERAL, LightLayout(general), true);
+		std::memcpy(out, &is, sizeof(is));
+		return true;
+	}
+
+	void LightDone(void* commandBuffer, const unsigned char (&out)[xemfg_ssgi::route::kVulkanResource], bool general)
+	{
+		NgxResource is{};
+		std::memcpy(&is, out, sizeof(is));
+		std::scoped_lock lock(gDevice.mutex);
+		TurnLight(gDevice, reinterpret_cast<VkCommandBuffer>(commandBuffer), is.image, LightLayout(general), VK_IMAGE_LAYOUT_GENERAL, false);
+	}
+
+	bool LightPrograms(const char* const* names, size_t count, std::vector<std::vector<uint32_t>>& spirv)
+	{
+		wchar_t path[MAX_PATH]{};
+		if (!GetModuleFileNameW(SelfModule(), path, MAX_PATH))
+			return false;
+		const std::filesystem::path mod = std::filesystem::path(path).parent_path();
+		spirv.assign(count, {});
+		for (const std::filesystem::path& folder : { mod / L"xefg_mfg_programs" / L"vulkan" / L"coopmat" / L"hud", mod / L"coopmat" / L"hud" })
+		{
+			size_t read = 0u;
+			while (read < count && LoadSpirvFileBytes(folder / (std::string("light_") + names[read] + ".spv"), spirv[read]))
+				++read;
+			if (read == count)
+				return true;
+		}
+		return false;
+	}
+
 	NGXResult Evaluate(void* commandBuffer, void* handle, NGXParameter* parameters)
 	{
 		if (!commandBuffer || !handle || !parameters)
@@ -4136,6 +5024,8 @@ namespace
 
 			recording = true;
 			f.evaluations++;
+			RecordingCard card(d, command);
+			recording::EvaluateVulkan(card, *parameters);
 
 			// DLSSG.EnableInterp 0 or DLSSG.OutputDisableInterpolation 1 pauses generation for this frame
 			// (menu, cutscene, loading screen): copy the real frame cleanly without invoking XeFG (dlssg-0.4.2 M1).
@@ -4742,6 +5632,12 @@ void VulkanRuntime::AbandonInstance(const void* instance) noexcept
 	catch (...)
 	{
 	}
+}
+
+const xemfg_ssgi::route::Vulkan* VulkanRuntime::ForLight() noexcept
+{
+	static constexpr xemfg_ssgi::route::Vulkan kLight{ &RecordLight, &LightDone, &LightPrograms };
+	return &kLight;
 }
 
 VulkanRuntime::Status VulkanRuntime::GetStatus()

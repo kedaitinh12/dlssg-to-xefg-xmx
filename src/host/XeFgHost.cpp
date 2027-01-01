@@ -1527,6 +1527,7 @@ void CleanHostTrails(HostHudTierRuntime& rt, ID3D12GraphicsCommandList* cmdList,
 	in.farPlane = CleanTrailsPolicy::FarOf(params.next.projectionMatrix, in.inverted);
 	in.width = width;
 	in.height = height;
+	in.show = Plugin::options.ghostBusterShow.load(std::memory_order_relaxed);
 	if (!rt.trails.Record(device.Get(), cmdList, in))
 		return;
 	const uint32_t total = params.numInterpolatedFrames, end = params.frameCount ? std::min<uint32_t>(params.firstFrameIndex + params.frameCount, total) : total;

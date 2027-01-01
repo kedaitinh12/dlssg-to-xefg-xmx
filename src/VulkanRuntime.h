@@ -18,6 +18,7 @@
 #include <string>
 
 struct ID3D12Device;
+namespace xemfg_ssgi::route { struct Vulkan; }
 
 namespace VulkanRuntime
 {
@@ -180,4 +181,7 @@ namespace VulkanRuntime
 	void SetSharpUiForcedOffForMeasure(bool off) noexcept; // both, while M1 measures what they go in
 	bool HasStockWarpFallback() noexcept;
 	bool IsXvkDevice(ID3D12Device* device) noexcept;
+
+	// What light and reflections (ssgi/SsgiRoute.h) need of a game's Vulkan device. Null in a build without the runtime
+	const xemfg_ssgi::route::Vulkan* ForLight() noexcept;
 } // namespace VulkanRuntime

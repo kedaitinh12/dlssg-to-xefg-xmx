@@ -999,7 +999,7 @@ namespace
 	static const char* const kAllKeys[] = {
 		"AcoUNet", "AcoCompose", // on a line of its own: the others are changed often
 		"NetworkPath", "UNetScale", "UNetSideHalf", "DeepReuse", "CoarseReuse", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "RemixFrames", "VkRayQueryWave32",
-		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "CleanTrails", "PacingSpinlockSleep",
+		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "CleanTrails", "PacingSpinlockSleep",
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "SsgiAway", "SsgiMost", "SsgiBright", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
@@ -1101,8 +1101,8 @@ namespace
 		VulkanPolicy::SetWmmaLdsStrideMode(0);
 		Plugin::options.uiTransitionCooldown = false;
 		Plugin::options.ghostBuster = false;
-		Plugin::options.ghostClamp = false;
 		Plugin::options.cleanTrails = false;
+		Plugin::options.ghostBusterShow = 0;
 		Plugin::options.pacingSpinlockSleep = false;
 		Plugin::options.depthInvertedOverride = 0;
 		Plugin::options.jitteredMvOverride = 0;
@@ -1183,9 +1183,9 @@ namespace
 		f("SharpMotionOnAmd", o.sharpMotionOnAmd);
 		f("FineFlow", o.fineFlow);
 		f("GhostBuster", o.ghostBuster);
-		f("GhostClamp", o.ghostClamp);
 		f("MvEdgeFixMode", o.mvEdgeFixMode);
 		f("CleanTrails", o.cleanTrails);
+		f("GhostBusterShow", o.ghostBusterShow);
 		f("CameraCutDetection", o.cameraCutDetection);
 		f("DepthInvertedOverride", o.depthInvertedOverride);
 		f("JitteredMvOverride", o.jitteredMvOverride);
@@ -2584,10 +2584,10 @@ namespace
 					   "started without it, it needs a game restart.");
 
 			bool hudByAlpha = Plugin::options.hudByAlpha;
-			const bool byAlphaDisabled = isVulkan || !Plugin::CleanerUiMayRun();
+			const bool byAlphaDisabled = !Plugin::CleanerUiMayRun();
 			{
 				ScopedDisable dis(byAlphaDisabled);
-				if (api->Checkbox(isVulkan ? "HUD by the frame's alpha (experimental) (DX12 only)" : byAlphaDisabled ? "HUD by the frame's alpha (experimental) (needs Cleaner UI)"
+				if (api->Checkbox(byAlphaDisabled ? "HUD by the frame's alpha (experimental) (needs Cleaner UI)"
 					: "HUD by the frame's alpha (experimental)", &hudByAlpha))
 				{
 					Plugin::options.hudByAlpha = hudByAlpha;
@@ -2608,14 +2608,13 @@ namespace
 
 			bool hudPanels = Plugin::options.hudPanels;
 			{
-				ScopedDisable dis(isVulkan);
-				if (api->Checkbox(isVulkan ? "HUD panels that slide (experimental) (DX12 only)" : "HUD panels that slide (experimental)", &hudPanels))
+				if (api->Checkbox("HUD panels that slide (experimental)", &hudPanels))
 				{
 					Plugin::options.hudPanels = hudPanels;
 					api->SetBool(self, "HudPanels", hudPanels);
 				}
 			}
-			if (hudPanels && !isVulkan)
+			if (hudPanels)
 			{
 				const uint64_t frames = HudPanels::Frames();
 				api->SameLine();
@@ -2823,7 +2822,7 @@ namespace
 			HelpFor("StillShadows", "The shadow of a car that the camera follows stands still on the screen while the road goes through under it, and the generated\n"
 					   "frames have its edge twice. This puts the edge where the game's own frames have it, only where the picture goes fast. In a\n"
 					   "test scene the edge comes out 15 to 24 % nearer to the real picture. A scene without such a shadow is 3 to 4 % farther off,\n"
-					   "but not with \"Cleaner trails\" beside it. Only with \"Sharper motion\". Not tried in a game yet.");
+					   "but not with \"GhostBuster\" beside it. Only with \"Sharper motion\". Not tried in a game yet.");
 
 			bool curved = CurvedFrames::gOn.load(std::memory_order_relaxed);
 			if (api->Checkbox("Generated frames along the camera's turn (experimental)", &curved))
@@ -2863,59 +2862,13 @@ namespace
 					   "generated frames got about a fifth closer to the real ones, for half as much more work on the networks.\n"
 					   "\"Measure in game\" says what it costs here.");
 
-			bool ghostBuster = Plugin::options.ghostBuster;
-			if (api->Checkbox("GhostBuster anti-ghosting", &ghostBuster))
-			{
-				Plugin::options.ghostBuster = ghostBuster;
-				api->SetBool(self, "GhostBuster", ghostBuster);
-				NotifySettingChanged(NoticeKind::LiveSaved, "GhostBuster anti-ghosting");
-			}
-			HelpFor("GhostBuster", "Opt-in (OFF by default for max smoothness): resets history on rapid\n"
-					   "camera snaps (>45 deg/frame, or >30 deg if camera MV is missing) and\n"
-					   "sudden scope/ADS FOV jumps (>14 deg), skipping 1 FG beat each time.\n"
-					   "Avoid in fast-paced shooters/esports or high-speed action games with\n"
-					   "frequent quick-scoping or fast mouse flicks (can cause brief 1-frame\n"
-					   "hitches). Best reserved for single-player games with heavy ghosting.");
-
-			bool ghostClamp = Plugin::options.ghostClamp;
-			if (api->Checkbox("3D Ghost Clamp (YCoCg, opt-in)", &ghostClamp))
-			{
-				Plugin::options.ghostClamp = ghostClamp;
-				api->SetBool(self, "GhostClamp", ghostClamp);
-				NotifySettingChanged(NoticeKind::LiveSaved, "3D Ghost Clamp");
-			}
-			HelpFor("GhostClamp", "Opt-in (OFF by default): per-pixel YCoCg variance clamping + soft\n"
-					   "nearest-frame fallback on fast-moving 3D edges and disocclusions at high\n"
-					   "MFG multipliers (3x-6x). Reduces local ghosting halos without dropping\n"
-					   "frames or hitching (0% cost when off; tiny ~0.05-0.15ms GPU cost when on).\n"
-					   "It doesn't follow what moves: in this mod's own test a scene with fine detail got much\n"
-					   "worse with it. Try 'Cleaner trails' first. It only runs while HUD protection isn't off.");
-
-			static const char* const MvEdgeFixNames[] = { "Off", "1 (Edge-only)", "2 (Dilate 3x3 + Edge)" };
-			int32_t mvEdgeFix = std::clamp(Plugin::options.mvEdgeFixMode.load(), 0, 2);
-			{
-				ScopedDisable dis(!isD3D12);
-				if (api->Combo("MV edge fix", &mvEdgeFix, MvEdgeFixNames, 3, nullptr))
-				{
-					Plugin::options.mvEdgeFixMode = mvEdgeFix;
-					api->SetInt(self, "MvEdgeFixMode", mvEdgeFix);
-					NotifySettingChanged(NoticeKind::LiveSaved, "MV edge fix");
-				}
-			}
-			HelpFor("MvEdgeFixMode", "Repairs missing or background-bleeding motion vectors at foreground silhouettes\n"
-					   "(e.g. car trails or ghosting behind fast-moving objects over scrolling roads/backgrounds).\n"
-					   "Leave on 'Off' unless you see ghosting trails behind moving objects:\n"
-					   "  - 1 (Edge-only): cleans silhouette edge pixels only (recommended to try first).\n"
-					   "  - 2 (Dilate 3x3 + Edge): dilates foreground MVs across a 3x3 neighborhood first;\n"
-					   "    try if mode 1 still leaves faint trails, though it can over-dilate thin details.\n"
-					   "D3D12 only. XEFG_MV_EDGE_FIX overrides this at startup.");
-
+			// Two settings of one thing. Their keys are older than that: CleanTrails is the item itself, GhostBuster what it does after a very quick turn
 			bool cleanTrails = Plugin::options.cleanTrails;
-			if (api->Checkbox("Cleaner trails (experimental)", &cleanTrails))
+			if (api->Checkbox("GhostBuster (experimental)", &cleanTrails))
 			{
 				Plugin::options.cleanTrails = cleanTrails;
 				api->SetBool(self, "CleanTrails", cleanTrails);
-				NotifySettingChanged(NoticeKind::LiveSaved, "Cleaner trails");
+				NotifySettingChanged(NoticeKind::LiveSaved, "GhostBuster");
 			}
 			if (cleanTrails)
 			{
@@ -2932,9 +2885,56 @@ namespace
 			HelpFor("CleanTrails", "Off by default. For the blurred trail behind something that moves in front of a scene, as a car on a road,\n"
 					   "and for the picture's edges while the camera turns. Only one of the two real frames has what is there: this\n"
 					   "takes it from that one, by the game's depth and motion vectors, instead of a blend of both.\n"
-					   "Where a game's motion vectors are wrong at the rim of what moves, 'MV edge fix' 1 mends them for it.\n"
+					   "Each place is held against the two real frames first: where the game's motion vectors don't fit them, it\n"
+					   "stays as it was. No frame is left out for it.\n"
+					   "Where a game's motion vectors are wrong at the rim of what moves, 'MV edge fix' below mends them for it.\n"
 					   "If the HUD gets torn near a moving object, turn it off: a see-through HUD can't be told from the scene in a\n"
 					   "game that gives no picture without it. New, not tried in a game yet.");
+			bool ghostBuster = Plugin::options.ghostBuster;
+			if (cleanTrails)
+			{
+				static const char* const ShowNames[] = { "Nothing", "What is mended, in color", "Only the right half is mended" };
+				int32_t show = std::clamp(Plugin::options.ghostBusterShow.load(std::memory_order_relaxed), 0, 2);
+				if (api->Combo("GhostBuster: show", &show, ShowNames, 3, nullptr)) // not kept for the next start
+					Plugin::options.ghostBusterShow.store(show, std::memory_order_relaxed);
+				HelpMarker("To see what it does. In color: red is what it mends behind something that moves, blue at the picture's edges,\n"
+						   "and yellow is where it does nothing, as the game's motion vectors don't fit the pictures there.\n"
+						   "Off again at the game's next start. A screenshot with the colors helps when you report a game.");
+			}
+			// What it mends by is the game's motion vectors. This mends those, before XeFG reads them
+			if (int32_t mvEdgeFix = std::clamp(Plugin::options.mvEdgeFixMode.load(), 0, MvEdgeFixPolicy::kNever); cleanTrails || mvEdgeFix != 0)
+			{
+				const char* const MvEdgeFixNames[] = { cleanTrails ? "1, with GhostBuster" : "Off", "1 (Edge-only)", "2 (Dilate 3x3 + Edge)", "Never" };
+				{
+					ScopedDisable dis(!isD3D12 && !isVulkan);
+					if (api->Combo("MV edge fix", &mvEdgeFix, MvEdgeFixNames, 4, nullptr))
+					{
+						Plugin::options.mvEdgeFixMode = mvEdgeFix;
+						api->SetInt(self, "MvEdgeFixMode", mvEdgeFix);
+						NotifySettingChanged(NoticeKind::LiveSaved, "MV edge fix");
+					}
+				}
+				HelpFor("MvEdgeFixMode", "Repairs missing or background-bleeding motion vectors at foreground silhouettes\n"
+						   "(e.g. car trails or ghosting behind fast-moving objects over scrolling roads/backgrounds).\n"
+						   "GhostBuster brings the first one with it, as it goes by these vectors. In this mod's own test what was\n"
+						   "left beside a car halved again with both. Where a game's vectors are right it changes nothing.\n"
+						   "  - 1 (Edge-only): cleans silhouette edge pixels only.\n"
+						   "  - 2 (Dilate 3x3 + Edge): dilates foreground MVs across a 3x3 neighborhood first;\n"
+						   "    try if mode 1 still leaves faint trails, though it can over-dilate thin details.\n"
+						   "XEFG_MV_EDGE_FIX overrides this at startup.");
+			}
+			if (cleanTrails || ghostBuster)
+			{
+				if (api->Checkbox("GhostBuster: start anew after a very quick turn", &ghostBuster))
+				{
+					Plugin::options.ghostBuster = ghostBuster;
+					api->SetBool(self, "GhostBuster", ghostBuster);
+					NotifySettingChanged(NoticeKind::LiveSaved, "GhostBuster: start anew after a very quick turn");
+				}
+				HelpFor("GhostBuster", "Off by default. When the camera turns by more than 45 degrees within a frame (30 where the game's motion\n"
+						   "vectors leave the camera out), or a scope zooms by more than 14 degrees, one frame isn't generated\n"
+						   "instead of a smeared one. Not for shooters: quick flicks and scopes would stutter each time.");
+			}
 
 			bool cameraCut = Plugin::options.cameraCutDetection;
 			if (api->Checkbox("Camera cut detection", &cameraCut))
@@ -2943,7 +2943,7 @@ namespace
 				api->SetBool(self, "CameraCutDetection", cameraCut);
 				NotifySettingChanged(NoticeKind::LiveSaved, "Camera cut detection");
 			}
-			if (cameraCut && !isVulkan)
+			if (cameraCut)
 			{
 				const uint64_t cuts = SceneCut::Cuts();
 				switch (SceneCut::Now())
@@ -2955,7 +2955,7 @@ namespace
 			}
 			HelpMarker("Stops brief image smearing or warping when a cutscene switches\n"
 					   "camera angles or when your character teleports.\n"
-					   "With DirectX 12, cuts are seen in the picture in games that don't tell where their camera is.");
+					   "In games that don't tell where their camera is, cuts are seen in the picture.");
 
 			int32_t depthOv = Plugin::options.depthInvertedOverride.load();
 			if (api->Combo("Depth inverted", &depthOv, TriStateNames, 3, nullptr))
@@ -3020,6 +3020,8 @@ namespace
 			if (api->Checkbox("FSR Ray Regeneration (Experimental, DX12, RX 9000)", &on))
 			{
 				api->SetBool(self, "RayReconstruction", on);
+				if (on)
+					rr::TryAgain();
 				NotifySettingChanged(NoticeKind::RestartGame, "FSR Ray Regeneration");
 			}
 			HelpMarker("For games with DLSS Ray Reconstruction: AMD's FSR Ray Regeneration takes the noise out, then FSR upscales.\n"
@@ -3079,6 +3081,8 @@ namespace
 			if (api->Checkbox("OpenRR (Experimental, DX12, RX 9000 and RX 7000)", &openRr))
 			{
 				api->SetBool(self, "OpenRr", openRr);
+				if (openRr)
+					open_rr::TryAgain();
 				NotifySettingChanged(NoticeKind::RestartGame, "OpenRR");
 			}
 			HelpMarker("For games with DLSS Ray Reconstruction: OpenRR runs NVIDIA's own network on the Radeon. It does the upscaling too.\n"
@@ -3148,7 +3152,7 @@ namespace
 			auto light = xemfg_ssgi::Choice::Unpack(xemfg_ssgi::route::choice.load(std::memory_order_relaxed));
 			const auto now = xemfg_ssgi::route::Read();
 			const auto keep = [&] { xemfg_ssgi::route::choice.store(light.Pack(), std::memory_order_relaxed); };
-			if (api->Checkbox("Light and shade between what is on the screen (Experimental, DX12)", &light.on))
+			if (api->Checkbox("Light and shade between what is on the screen (Experimental)", &light.on))
 			{
 				keep();
 				api->SetBool(self, "Ssgi", light.on);
@@ -3158,7 +3162,7 @@ namespace
 					   "and its depth, right before the game's DLSS, FSR or XeSS gets them, on any graphics card. Only what is on the screen gives\n"
 					   "light. Fog and glass get the light of what is behind them (see Less of it in the distance). It takes the graphics card's time for every pixel that the game draws.\n"
 					   "Turn ambient occlusion off in the game, or the shade down here, if corners get too dark. (new, no game has been tried with it)");
-			if (api->Checkbox("Reflections on level ground (SSR, experimental, DX12)", &light.mirrors))
+			if (api->Checkbox("Reflections on level ground (SSR, experimental)", &light.mirrors))
 			{
 				keep();
 				api->SetBool(self, "Ssr", light.mirrors);
@@ -3959,14 +3963,14 @@ namespace
 			}
 
 			{
-				ScopedDisable dis(!isD3D12 || recording::Busy());
+				ScopedDisable dis((!isD3D12 && !isVulkan) || recording::Busy());
 				if (api->Button("Record 8 frames##Recording"))
 					recording::Start();
 			}
 			HelpMarker("For bug reports: keeps eight of the game's frames in a row with everything the game gives\n"
 					   "frame generation (pictures, interface, depth, motion vectors, camera), without loss.\n"
 					   "They can be replayed outside of the game to compare two versions on the same frames.\n"
-					   "The game stutters for a moment, and at 4K the folder is a few hundred MB. DirectX 12 only.");
+					   "The game stutters for a moment, and at 4K the folder is a few hundred MB.");
 			if (recording::RayReconstructionRuns())
 			{
 				{
@@ -4450,20 +4454,6 @@ void Plugin::ApplyEnvOverrides() noexcept
 		}
 	}
 
-	if (readEnvAscii(L"XEFG_GHOST_CLAMP", raw))
-	{
-		bool invalid = false;
-		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
-		{
-			Plugin::options.ghostClamp.store(*parsed, std::memory_order_relaxed);
-			appendField("ghost_clamp", *parsed ? "on" : "off");
-		}
-		else if (invalid)
-		{
-			appendInvalid("XEFG_GHOST_CLAMP", raw);
-		}
-	}
-
 	if (readEnvAscii(L"XEFG_CLEAN_TRAILS", raw))
 	{
 		bool invalid = false;
@@ -4475,6 +4465,20 @@ void Plugin::ApplyEnvOverrides() noexcept
 		else if (invalid)
 		{
 			appendInvalid("XEFG_CLEAN_TRAILS", raw);
+		}
+	}
+
+	// To look at only, so there is no key for it: the next start is without
+	if (readEnvAscii(L"XEFG_GHOST_BUSTER_SHOW", raw))
+	{
+		if (raw == "0" || raw == "1" || raw == "2")
+		{
+			Plugin::options.ghostBusterShow.store(raw[0] - '0', std::memory_order_relaxed);
+			appendField("ghost_buster_show", raw);
+		}
+		else
+		{
+			appendInvalid("XEFG_GHOST_BUSTER_SHOW", raw);
 		}
 	}
 
@@ -4644,7 +4648,7 @@ void Plugin::ApplyEnvOverrides() noexcept
 		if (mefLen > 0 && mefLen < std::size(mefEnv))
 		{
 			const int32_t mode = static_cast<int32_t>(MvEdgeFixPolicy::ParseModeWide(std::wstring_view(mefEnv, mefLen)));
-			Plugin::options.mvEdgeFixMode.store(mode, std::memory_order_relaxed);
+			Plugin::options.mvEdgeFixMode.store(mode == 0 ? MvEdgeFixPolicy::kNever : mode, std::memory_order_relaxed);
 			const char* label = (mode == 2) ? "dilate_edge" : (mode == 1 ? "edge" : "off");
 			appendField("mv_edge_fix", label);
 		}
@@ -4900,7 +4904,6 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	initialVkWmmaCaptured = true;
 	Plugin::options.uiTransitionCooldown = getBoolSetting("UiTransitionCooldown", Plugin::options.uiTransitionCooldown);
 	Plugin::options.ghostBuster = getBoolSetting("GhostBuster", Plugin::options.ghostBuster);
-	Plugin::options.ghostClamp = getBoolSetting("GhostClamp", Plugin::options.ghostClamp);
 	Plugin::options.cleanTrails = getBoolSetting("CleanTrails", Plugin::options.cleanTrails);
 	Plugin::options.xefgHostMode.store(std::clamp(getIntSetting("XeFgHostMode", 0), 0, 2), std::memory_order_relaxed);
 	if (wchar_t hostEnv[16]{}; GetEnvironmentVariableW(L"XEFG_HOST", hostEnv, 16) > 0)
@@ -4950,7 +4953,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.xmxUploads = std::clamp(getIntSetting("XmxUploads", 2), 0, 3);
 	Plugin::options.xmxPasses = getBoolSetting("XmxPasses", true);
 	Plugin::options.hostXmxPasses = getBoolSetting("HostXmxPasses", false);
-	Plugin::options.mvEdgeFixMode = std::clamp(getIntSetting("MvEdgeFixMode", 0), 0, 2);
+	Plugin::options.mvEdgeFixMode = std::clamp(getIntSetting("MvEdgeFixMode", 0), 0, MvEdgeFixPolicy::kNever);
 	Plugin::options.uiAlphaMode = std::clamp(getIntSetting("UiAlphaMode", 0), 0, 2);
 	{
 		const int32_t rawHudTierMode = getIntSetting("HudTierMode", 0);
@@ -5048,7 +5051,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		if (light.Any())
 			xemfg_ssgi::route::Start(reinterpret_cast<const void*>(api->GetInt), [](bool warning, const std::string& text) {
 				warning ? Log::Warn("{}", text) : Log::Info("{}", text);
-			});
+			}, VulkanRuntime::ForLight());
 	}
 
 	// Off in OptiScaler.ini, the Vulkan hooks aren't installed. Said before they are, and a copy started by

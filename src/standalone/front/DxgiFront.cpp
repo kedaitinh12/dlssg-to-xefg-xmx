@@ -4,6 +4,7 @@
 // is noted where the game makes it. Windows' Direct3D 10 is Direct3D 11 underneath: its device takes Direct3D 11's calls while a context
 // state made for them is set.
 
+#include "D3d10Interface.h"
 #include "Front.h"
 #include "Hooks.h"
 #include "Scene.h"
@@ -63,7 +64,7 @@ struct Copier11
 	ComPtr<ID3D11Device> device;
 	ComPtr<ID3D11DeviceContext4> context;
 	ComPtr<ID3DDeviceContextState> eleven; // of a Direct3D 10 game: what its context is while it takes Direct3D 11's calls
-	ComPtr<ID3D11Texture2D> slots[kSlots];
+	ComPtr<ID3D11Texture2D> slots[kSlots], withouts[kSlots]; // the second: for the pictures without the interface of a Direct3D 10 game
 	ComPtr<ID3D11Fence> ready, taken;
 
 	bool Open(ID3D11Device* d, const Shared& s, bool ten)
@@ -84,7 +85,11 @@ struct Copier11
 			hr = d1->CreateDeviceContextState(flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &eleven);
 		}
 		for (uint32_t i = 0; SUCCEEDED(hr) && i < kSlots; ++i)
+		{
 			hr = d1->OpenSharedResource1(s.slot[i], IID_PPV_ARGS(&slots[i]));
+			if (SUCCEEDED(hr) && s.without[i])
+				hr = d1->OpenSharedResource1(s.without[i], IID_PPV_ARGS(&withouts[i]));
+		}
 		if (SUCCEEDED(hr)) hr = d5->OpenSharedFence(s.readyFence, IID_PPV_ARGS(&ready));
 		if (SUCCEEDED(hr)) hr = d5->OpenSharedFence(s.takenFence, IID_PPV_ARGS(&taken));
 		if (FAILED(hr))
@@ -113,9 +118,11 @@ struct Copier11
 		WaitForFence(ready.Get(), number, ms);
 	}
 
-	bool Copy(IDXGISwapChain* chain, uint32_t slot, uint64_t number)
+	// before: the picture as it was before the game's interface, or null. without: whether it went along
+	bool Copy(IDXGISwapChain* chain, uint32_t slot, uint64_t number, ID3D10Texture2D* before, bool& without)
 	{
-		ComPtr<ID3D11Texture2D> back;
+		ComPtr<ID3D11Texture2D> back, early;
+		without = before && withouts[slot] && SUCCEEDED(before->QueryInterface(IID_PPV_ARGS(&early)));
 		if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&back))))
 			return false;
 		D3D11_TEXTURE2D_DESC d{}, s{};
@@ -130,6 +137,8 @@ struct Copier11
 			context->ResolveSubresource(slots[slot].Get(), 0, back.Get(), 0, s.Format);
 		else
 			context->CopySubresourceRegion(slots[slot].Get(), 0, 0, 0, 0, back.Get(), 0, nullptr);
+		if (without)
+			context->CopySubresourceRegion(withouts[slot].Get(), 0, 0, 0, 0, early.Get(), 0, nullptr);
 		context->Signal(ready.Get(), number);
 		context->Flush();
 		if (eleven)
@@ -361,6 +370,7 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 	BOOL exclusive = FALSE;
 	const auto fullscreen = gGetFullscreen ? gGetFullscreen(chain, &exclusive, nullptr) : E_FAIL;
 	p.exclusive = SUCCEEDED(fullscreen) && exclusive;
+	p.flags = ten && WantsInterface() && Interface10::Takes(d.BufferDesc.Format) ? kRequestWithout : 0u;
 
 	bool copy = false;
 	{
@@ -372,7 +382,12 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 		if (step == Step::Open)
 			SayHowItWaits(chain, d);
 		if (step == Step::Open)
+		{
+			ComPtr<ID3D10Device> d10;
+			if (front.Handles().without[0] && SUCCEEDED(d11.As(&d10)))
+				Interface10::Open(d10.Get(), chain);
 			front.Opened(d11 ? gCopier11.Open(d11.Get(), front.Handles(), ten) : gCopier12.Open(d12.Get(), queue.Get(), front.Handles()));
+		}
 		copy = step == Step::Copy;
 	}
 	// Before the picture is copied: the feed goes by what the game does with its context. And without the lock: it asks the game's engine
@@ -383,9 +398,14 @@ void OnPresent(IDXGISwapChain* chain) noexcept
 	if (!copy)
 		return;
 	std::scoped_lock lock(gMutex);
-	if (d11 ? gCopier11.device == d11 && gCopier11.Copy(chain, front.Slot(), front.Number()) :
+	bool without = false;
+	if (d11 ? gCopier11.device == d11 && gCopier11.Copy(chain, front.Slot(), front.Number(), gCopier11.withouts[0] ? Interface10::Shown(chain) : nullptr, without) :
 			gCopier12.device == d12 && gCopier12.Copy(chain, front.Slot(), front.Number()))
+	{
+		if (gCopier11.withouts[0])
+			front.Without(without);
 		front.Handed();
+	}
 	else
 		SceneMissed();
 }
@@ -399,6 +419,8 @@ void OnResize(IDXGISwapChain* chain) noexcept
 	std::scoped_lock lock(gMutex);
 	Front::Get().Leave();
 	gCopier12.Idle();
+	if (gCopier11.withouts[0])
+		Interface10::Drop();
 	gCopier11 = {};
 	gCopier12 = {};
 }

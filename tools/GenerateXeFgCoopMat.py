@@ -304,8 +304,6 @@ def main() -> int:
             ("hud_static_composite_rgb10a2.spv", 3, "rgb10_a2"),
             ("hud_hybrid_composite_rgba8.spv", 4, "rgba8"),
             ("hud_hybrid_composite_rgb10a2.spv", 4, "rgb10_a2"),
-            ("hud_ghost_clamp_rgba8.spv", 5, "rgba8"),
-            ("hud_ghost_clamp_rgb10a2.spv", 5, "rgb10_a2"),
             ("hud_alpha_composite_rgba8.spv", 6, "rgba8"),
             ("hud_alpha_composite_rgb10a2.spv", 6, "rgb10_a2"),
         ]
@@ -357,11 +355,181 @@ def main() -> int:
                 print(f"error: invalid SPIR-V output: {out_spv}", file=sys.stderr)
                 return 1
             print(f"ok   [trails] {out_spv.name} ({len(data)} bytes)")
-    shown_source = args.source.parent / "xefg_interface_shown.comp"
-    if shown_source.is_file():
+    edge_source = args.source.parent / "xefg_mv_edge_fix.comp"
+    if edge_source.is_file():
         hud_dir = args.output / "hud"
         hud_dir.mkdir(parents=True, exist_ok=True)
-        out_spv = hud_dir / "interface_shown.spv"
+        for fmt in ("rg16f", "rg32f"):
+            out_spv = hud_dir / f"mv_edge_fix_{fmt}.spv"
+            cmd = [str(args.glslang), "-V", "--target-env", "vulkan1.3", f"-DMOTION_FMT={fmt}", "-o", str(out_spv), str(edge_source)]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            data = out_spv.read_bytes() if proc.returncode == 0 else b""
+            if len(data) < 20 or len(data) % 4 or struct.unpack_from("<I", data)[0] != 0x07230203:
+                print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+                return 1
+            print(f"ok   [edge fix] {out_spv.name} ({len(data)} bytes)")
+    cut_source = args.source.parent / "xefg_scene_cut.comp"
+    if cut_source.is_file():
+        hud_dir = args.output / "hud"
+        hud_dir.mkdir(parents=True, exist_ok=True)
+        for fname, cut_pass, fmt in (("cells", 0, "rgba8"), ("judge", 1, "rgba8"), ("stamp_rgba8", 2, "rgba8"), ("stamp_rgb10a2", 2, "rgb10_a2")):
+            out_spv = hud_dir / f"scene_cut_{fname}.spv"
+            cmd = [str(args.glslang), "-V", "--target-env", "vulkan1.3", f"-DCUT_PASS={cut_pass}", f"-DCOLOR_FMT={fmt}", "-o", str(out_spv), str(cut_source)]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            data = out_spv.read_bytes() if proc.returncode == 0 else b""
+            if len(data) < 20 or len(data) % 4 or struct.unpack_from("<I", data)[0] != 0x07230203:
+                print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+                return 1
+            print(f"ok   [scene cut] {out_spv.name} ({len(data)} bytes)")
+    lens_source = args.source.parent / "xefg_lens_inputs.comp"
+    if lens_source.is_file():
+        hud_dir = args.output / "hud"
+        hud_dir.mkdir(parents=True, exist_ok=True)
+        for fname, lens_pass, fmt in (("depth_r32f", 0, "r32f"), ("vectors_rg16f", 1, "rg16f"), ("vectors_rg32f", 1, "rg32f")):
+            out_spv = hud_dir / f"lens_{fname}.spv"
+            cmd = [str(args.glslang), "-V", "--target-env", "vulkan1.3", f"-DLENS_PASS={lens_pass}", f"-DTARGET_FMT={fmt}", "-o", str(out_spv), str(lens_source)]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            data = out_spv.read_bytes() if proc.returncode == 0 else b""
+            if len(data) < 20 or len(data) % 4 or struct.unpack_from("<I", data)[0] != 0x07230203:
+                print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+                return 1
+            print(f"ok   [lens] {out_spv.name} ({len(data)} bytes)")
+    # The panels' passes are Direct3D 12's own text (src/HudPanels.cpp): the registers that are read and the ones that are written share Vulkan's bindings, so the
+    # second ones come behind the first, and the formats of what is written have to be said
+    panels_source = args.source.parents[2] / "HudPanels.cpp"
+    if panels_source.is_file():
+        found = re.search(r'kHudPanelsHlsl\[\] = R"\((.*?)\)";', panels_source.read_text(encoding="utf-8"), re.S)
+        if not found:
+            print(f"error: no shader in {panels_source}", file=sys.stderr)
+            return 1
+        hud_dir = args.output / "hud"
+        hud_dir.mkdir(parents=True, exist_ok=True)
+        for fname, entry, motion, color in (
+            ("seek", "SlideSeekCS", "rg16f", "rgba8"), ("pick", "SlidePickCS", "rg16f", "rgba8"), ("match", "SlideMatchCS", "rg16f", "rgba8"),
+            ("join", "SlideJoinCS", "rg16f", "rgba8"), ("write_rg16f", "SlideWriteCS", "rg16f", "rgba8"), ("write_rg32f", "SlideWriteCS", "rg32f", "rgba8"),
+            ("stamp_rgba8", "SlideStampCS", "rg16f", "rgba8"), ("stamp_rgb10a2", "SlideStampCS", "rg16f", "rgb10a2"),
+        ):
+            text = found.group(1)
+            for old, new in (
+                ("cbuffer Constants : register(b0)", "[[vk::push_constant]] cbuffer Constants"),
+                ("RWByteAddressBuffer words : register(u0)", "RWByteAddressBuffer words : register(u4)"),
+                ("RWTexture2D<float2> vectorsOut : register(u1)", f"[[spv::format_{motion}]] RWTexture2D<float2> vectorsOut : register(u5)"),
+                ("RWTexture2D<float> depthsOut : register(u2)", "[[spv::format_r32f]] RWTexture2D<float> depthsOut : register(u6)"),
+                ("RWTexture2D<float4> made : register(u3)", f"[[spv::format_{color}]] RWTexture2D<float4> made : register(u7)"),
+            ):
+                if text.count(old) != 1:
+                    print(f"error: HudPanels.cpp's shader has no \"{old}\"", file=sys.stderr)
+                    return 1
+                text = text.replace(old, new)
+            text = text.replace(", 1, was)", ", 1u, was)")  # glslang takes the type of what is added from the number
+            hlsl = hud_dir / f"panels_{fname}.hlsl"
+            out_spv = hud_dir / f"panels_{fname}.spv"
+            hlsl.write_text(text, encoding="utf-8")
+            cmd = [str(args.glslang), "-D", "-V", "--target-env", "vulkan1.3", "-S", "comp", "-e", "main", "--source-entrypoint", entry, "-o", str(out_spv), str(hlsl)]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            hlsl.unlink()
+            data = out_spv.read_bytes() if proc.returncode == 0 else b""
+            if len(data) < 20 or len(data) % 4 or struct.unpack_from("<I", data)[0] != 0x07230203:
+                print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+                return 1
+            print(f"ok   [panels] {out_spv.name} ({len(data)} bytes)")
+    # And so are the ones that make a picture without interface of the frame's alpha (src/HudByAlpha.cpp)
+    alpha_source = args.source.parents[2] / "HudByAlpha.cpp"
+    if alpha_source.is_file():
+        found = re.search(r'kHudByAlphaHlsl\[\] = R"\((.*?)\)";', alpha_source.read_text(encoding="utf-8"), re.S)
+        if not found:
+            print(f"error: no shader in {alpha_source}", file=sys.stderr)
+            return 1
+        hud_dir = args.output / "hud"
+        hud_dir.mkdir(parents=True, exist_ok=True)
+        text = found.group(1)
+        for old, new in (
+            ("cbuffer Constants : register(b0)", "[[vk::push_constant]] cbuffer Constants"),
+            ("RWTexture2D<unorm float4> bare : register(u0)", "[[spv::format_rgb10a2]] RWTexture2D<float4> bare : register(u4)"),
+            ("RWByteAddressBuffer words : register(u1)", "RWByteAddressBuffer words : register(u5)"),
+            ("SamplerState linearClamp : register(s0)", "SamplerState linearClamp : register(s6)"),
+            ("<< 2, 1, before)", "<< 2, 1u, before)"),
+        ):
+            if text.count(old) != 1:
+                print(f"error: HudByAlpha.cpp's shader has no \"{old}\"", file=sys.stderr)
+                return 1
+            text = text.replace(old, new)
+        for fname, entry in (("count", "AlphaCountCS"), ("picture", "AlphaPictureCS")):
+            hlsl = hud_dir / f"alpha_{fname}.hlsl"
+            out_spv = hud_dir / f"alpha_{fname}.spv"
+            hlsl.write_text(text, encoding="utf-8")
+            cmd = [str(args.glslang), "-D", "-V", "--target-env", "vulkan1.3", "-S", "comp", "-e", "main", "--source-entrypoint", entry, "-o", str(out_spv), str(hlsl)]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            hlsl.unlink()
+            data = out_spv.read_bytes() if proc.returncode == 0 else b""
+            if len(data) < 20 or len(data) % 4 or struct.unpack_from("<I", data)[0] != 0x07230203:
+                print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+                return 1
+            print(f"ok   [alpha] {out_spv.name} ({len(data)} bytes)")
+    # The one that packs a texture for a recording is Direct3D 12's own file
+    pack_source = args.source.parents[2] / "recording" / "FrameRecordPack.hlsl"
+    if pack_source.is_file():
+        hud_dir = args.output / "hud"
+        hud_dir.mkdir(parents=True, exist_ok=True)
+        text = pack_source.read_text(encoding="utf-8")
+        for old, new in (("cbuffer Of : register(b0)", "[[vk::push_constant]] cbuffer Of"), ("RWByteAddressBuffer Kept : register(u0)", "RWByteAddressBuffer Kept : register(u2)"),
+                         ("[RootSignature(ROOT)]\n", "")):
+            if text.count(old) != 1:
+                print(f"error: FrameRecordPack.hlsl has no \"{old}\"", file=sys.stderr)
+                return 1
+            text = text.replace(old, new)
+        hlsl, out_spv = hud_dir / "record_pack.hlsl", hud_dir / "record_pack.spv"
+        hlsl.write_text(text, encoding="utf-8")
+        proc = subprocess.run([str(args.glslang), "-D", "-V", "--target-env", "vulkan1.3", "-S", "comp", "-e", "main", "-o", str(out_spv), str(hlsl)], capture_output=True, text=True)
+        hlsl.unlink()
+        data = out_spv.read_bytes() if proc.returncode == 0 else b""
+        if len(data) < 20 or len(data) % 4 or struct.unpack_from("<I", data)[0] != 0x07230203:
+            print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+            return 1
+        print(f"ok   [record] {out_spv.name} ({len(data)} bytes)")
+    # Light and reflections (src/ssgi), for the mod's own Direct3D 12 on a game's Vulkan device: a texture's binding is its register, what is written comes from 64
+    # on and the samplers from 192 on (xvk_internal.h). The formats of what is written are Ssgi.cpp's. The picture's own can be any, which a device has to allow
+    light_source = args.source.parents[2] / "ssgi" / "shaders"
+    if light_source.is_dir():
+        hud_dir = args.output / "hud"
+        hud_dir.mkdir(parents=True, exist_ok=True)
+        shared = (light_source / "Ssgi.hlsli").read_text(encoding="utf-8").replace("cbuffer Constants : register(b0)", "[[vk::push_constant]] cbuffer Constants")
+        for name, formats in (("Prepare", ("r32f", "rgb10a2", "rgba16f")), ("Shrink", ("r32f", "rgba16f")), ("Gather", ("rgba16f", "rgba16f")), ("Keep", ("rgba16f", "r32f", "r16f", "rgba16f")),
+                              ("Smooth", ("rgba16f", "rgba16f")), ("Mirror", ("rgba16f",)), ("Turn", ("rgba32f",)), ("Relief", ("rgba16f",)), ("Compose", ("rgba32f",))):
+            text = (light_source / f"Ssgi{name}.hlsl").read_text(encoding="utf-8").replace('#include "Ssgi.hlsli"', shared)
+            text, samplers = re.subn(r"register\(s(\d+)\)", lambda m: f"register(s{192 + int(m.group(1))})", text)
+            text, written = re.subn(r"RWTexture2D<(\w+)> (\w+) : register\(u(\d+)\)", lambda m: f"[[spv::format_{formats[int(m.group(3))]}]] RWTexture2D<{m.group(1)}> {m.group(2)} : register(u{64 + int(m.group(3))})", text)
+            if samplers != 2 or written != len(formats) or "register(b0)" in text:
+                print(f"error: Ssgi{name}.hlsl has other registers than it had", file=sys.stderr)
+                return 1
+            hlsl, out_spv = hud_dir / f"light_{name.lower()}.hlsl", hud_dir / f"light_{name.lower()}.spv"
+            hlsl.write_text(text, encoding="utf-8")
+            proc = subprocess.run([str(args.glslang), "-D", "-V", "--target-env", "vulkan1.3", "-S", "comp", "-e", "main", "-o", str(out_spv), str(hlsl)], capture_output=True, text=True)
+            hlsl.unlink()
+            data = out_spv.read_bytes() if proc.returncode == 0 else b""
+            if len(data) < 20 or len(data) % 4 or struct.unpack_from("<I", data)[0] != 0x07230203:
+                print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+                return 1
+            if name == "Compose":  # a word for the format can't be said in HLSL for any: that is OpTypeImage's 8th, and OpCapability StorageImageWriteWithoutFormat
+                words, at, changed = list(struct.unpack(f"<{len(data) // 4}I", data)), 5, 0
+                while at < len(words):
+                    if words[at] & 0xFFFF == 25 and words[at + 7] == 2:
+                        words[at + 8] = 0
+                        changed += 1
+                    at += words[at] >> 16
+                if changed != 1:
+                    print("error: SsgiCompose.hlsl writes more than one image", file=sys.stderr)
+                    return 1
+                words[5:5] = [2 << 16 | 17, 56]
+                data = struct.pack(f"<{len(words)}I", *words)
+                out_spv.write_bytes(data)
+            print(f"ok   [light] {out_spv.name} ({len(data)} bytes)")
+    for shown_source, out_name in ((args.source.parent / "xefg_light_copy.comp", "light_copy.spv"), (args.source.parent / "xefg_interface_shown.comp", "interface_shown.spv")):
+        if not shown_source.is_file():
+            continue
+        hud_dir = args.output / "hud"
+        hud_dir.mkdir(parents=True, exist_ok=True)
+        out_spv = hud_dir / out_name
         proc = subprocess.run([str(args.glslang), "-V", "--target-env", "vulkan1.3", "-o", str(out_spv), str(shown_source)], capture_output=True, text=True)
         data = out_spv.read_bytes() if proc.returncode == 0 else b""
         if len(data) < 20 or len(data) % 4 or struct.unpack_from("<I", data)[0] != 0x07230203:

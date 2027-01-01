@@ -2997,8 +2997,7 @@ static bool EnsureHalfTexture(ID3D12Device* dev, ComPtr<ID3D12Resource>& target,
 
 static MvEdgeFixPolicy::Mode ReadMvEdgeFixMode() noexcept
 {
-	return static_cast<MvEdgeFixPolicy::Mode>(
-		std::clamp(Plugin::options.mvEdgeFixMode.load(std::memory_order_relaxed), 0, 2));
+	return MvEdgeFixPolicy::Chosen(Plugin::options.mvEdgeFixMode.load(std::memory_order_relaxed), Plugin::options.cleanTrails.load(std::memory_order_relaxed));
 }
 
 // Whether HalfInputs.hlsl can read them: plain 2D textures of formats with a view
@@ -4717,6 +4716,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		ResolveCameraNearFar(params, depthInverted, allowDepthInference, in.nearPlane, in.farPlane, fov);
 		in.width = settings.width;
 		in.height = settings.height;
+		in.show = Plugin::options.ghostBusterShow.load(std::memory_order_relaxed);
 		frame.trails = cleanTrails.Record(device.Get(), cmdList, in);
 	}
 	// A cut that neither the game nor its camera tells of is seen in the pictures
@@ -7189,28 +7189,6 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		{
 			if (abProfiler.IsActive())
 				abProfiler.BeginStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::Hud);
-			// Opt-in 3D Ghost Clamp (YCoCg variance clamping + soft agree->near) runs BEFORE HUD composite
-			// so HUD pixels stay razor-sharp on top while fast-moving 3D edges lose ghosting halos.
-			if (Plugin::options.ghostClamp.load(std::memory_order_relaxed) && hudTierPass.Available() && hudTierPass.HasGhostClamp())
-			{
-				const Frame& curFrame = context->frames[context->current];
-				const Frame& prevFrame = context->frames[context->PrevIndex()];
-				ID3D12Resource* clampTarget = context->directOutput
-					? (HudTierPass::IsUavCompatibleFormat(output->GetDesc().Format) ? output : nullptr)
-					: (context->outputs[frameIndex - 1] != nullptr
-						? context->outputs[frameIndex - 1].Get()
-						: (HudTierPass::IsUavCompatibleFormat(output->GetDesc().Format) ? output : nullptr));
-				if (clampTarget && curFrame.backbuffer && prevFrame.valid && prevFrame.backbuffer)
-				{
-					hudTierPass.RecordGhostClamp(cmdList,
-						prevFrame.backbuffer.Get(), XeFGInputState,
-						curFrame.backbuffer.Get(), XeFGInputState,
-						clampTarget, OutputState, interpolationTime);
-					if (clampTarget != output)
-						context->directOutput = false;
-				}
-			}
-
 			// A crosshair, which XeFG tears while a panel slides. The Vulkan bridge, which writes its frames later than this, has no panels
 			if (context->frames[context->current].panels.vectors)
 				hudPanels.Stamp(cmdList, context->directOutput || !context->outputs[frameIndex - 1] ? output : context->outputs[frameIndex - 1].Get(),

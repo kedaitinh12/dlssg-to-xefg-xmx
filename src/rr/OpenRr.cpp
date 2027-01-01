@@ -136,6 +136,8 @@ std::vector<std::filesystem::path> Networks()
 
 bool Ready(ID3D12Device* device, std::string& why)
 {
+	if (rr::EndedLast(rr::kTriedOpenRr))
+		return why = rr::kEndedLast, false;
 	if (!runtime.Load(why))
 		return false;
 	const LUID card = device->GetAdapterLuid();
@@ -497,6 +499,7 @@ NGXResult CreateFeature(ID3D12GraphicsCommandList* list, uint32_t feature, NGXPa
 			return NGX_FAIL_INVALID_PARAMETER;
 		if (!Told(made->device.Get()))
 			return NGX_FAIL_FEATURE_NOT_SUPPORTED;
+		rr::Trying trying(rr::kTriedOpenRr);
 		if (options.even.load(std::memory_order_relaxed))
 			(void)LightOf(made->device.Get());
 		OnrRrCreateInfo info{};
@@ -520,6 +523,7 @@ NGXResult CreateFeature(ID3D12GraphicsCommandList* list, uint32_t feature, NGXPa
 		all.status = {};
 		*handle = made.get();
 		all.features.push_back(std::move(made));
+		trying.made = true;
 		return NGX_SUCCESS;
 	}
 	catch (...)
@@ -539,7 +543,10 @@ NGXResult EvaluateFeature(ID3D12GraphicsCommandList* list, const NGXHandle* hand
 			return NGX_FAIL_FEATURE_NOT_FOUND;
 		Feature& f = **it;
 		recording::EvaluateRayReconstruction(list, *parameters, { f.width, f.height, f.outWidth, f.outHeight, f.flags, f.hardwareDepth, f.packedRoughness });
-		return f.Evaluate(list, *parameters);
+		const NGXResult r = f.Evaluate(list, *parameters);
+		if (r == NGX_SUCCESS)
+			rr::Trial().Ran(rr::kTriedOpenRr);
+		return r;
 	}
 	catch (...)
 	{
@@ -557,6 +564,7 @@ NGXResult ReleaseFeature(NGXHandle* handle)
 		all.gone.push_back({ GetTickCount64(), std::move(*it) });
 		all.features.erase(it);
 		all.status = {};
+		rr::Trial().End();
 		// Nothing may be asked of this any more, and it is much video memory
 		PinThisModule();
 		if (PTP_TIMER const timer = CreateThreadpoolTimer(&TidyLater, nullptr, nullptr))
@@ -587,6 +595,8 @@ NGXResult Shutdown()
 }
 NGXResult Shutdown1(ID3D12Device*) { return Shutdown(); }
 } // namespace
+
+void TryAgain() noexcept { rr::Trial().Again(rr::kTriedOpenRr); }
 
 Status GetStatus()
 {

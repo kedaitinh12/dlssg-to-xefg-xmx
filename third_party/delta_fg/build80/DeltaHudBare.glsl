@@ -183,9 +183,11 @@ float byKnown(inout float w[5], vec4 has)
     return 1.0 - (w[1] * left.x + (1.0 - w[1]) * left.y);
 }
 // Interface that wasn't told, or was taken for the scene, leaves a hole: what is made is none of the colors that there are here in the real
-// frames, nor in between, and XeFG's is
+// frames, nor in between, and XeFG's is. pc.unused.x is this mod's own: the interface is told by the frame's alpha (src/HudByAlpha.cpp), and none can have
+// been missed
 float hole(vec3 color, vec3 own, vec3 stillA, vec3 stillB)
 {
+    if (pc.unused.x != 0u) return 0.0;
     const vec3 lo = min(stillA, stillB), hi = max(stillA, stillB);
     return LINEAR(1.0, 2.0, most(max(lo - color, color - hi)) / (max(most(max(lo - own, own - hi)), 0.0) + 0.03));
 }

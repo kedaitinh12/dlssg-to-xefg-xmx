@@ -7,7 +7,7 @@
 // Windows' own WARP can crash in its shader compiler on the optical flow (OptiScaler-F5's nr_flow_motion_fill_gpu.cpp saw it too), so a
 // newer one is used when there is one: warp\x64 and warp\win32 beside this, from the NuGet package Microsoft.Direct3D.WARP.
 //
-//   standalone_test64.exe <d3d9|d3d9ex|d3d10|d3d11|d3d12|opengl> [seconds]      next to the standalone's files
+//   standalone_test64.exe <d3d9|d3d9ex|d3d10|d3d10interface|d3d11|d3d12|opengl|openglinterface> [seconds]      next to the standalone's files
 //   standalone_test64.exe <d3d11scene|d3d12scene>                               the search for a game's depth and motion vectors
 //   UnityUpscalerBridge-test.exe <unity11|unity12>                               a game that calls for DLSS as that bridge does: a copy of the same program
 //
@@ -517,6 +517,8 @@ private:
 class Game10 final : public Game
 {
 public:
+	// overlay: as Game9's
+	explicit Game10(bool o = false) : overlay(o) {}
 	bool Start(HWND window, UINT w, UINT h) override
 	{
 		width = w;
@@ -530,7 +532,7 @@ public:
 		d.Windowed = TRUE;
 		d.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
 		return SUCCEEDED(D3D10CreateDeviceAndSwapChain1(nullptr, D3D10_DRIVER_TYPE_WARP, nullptr, D3D10_CREATE_DEVICE_BGRA_SUPPORT, D3D10_FEATURE_LEVEL_10_1,
-			D3D10_1_SDK_VERSION, &d, &chain, &device));
+			D3D10_1_SDK_VERSION, &d, &chain, &device)) && (!overlay || Make());
 	}
 	bool Frame(int x) override
 	{
@@ -542,6 +544,8 @@ public:
 		for (UINT i = 0; i < static_cast<UINT>(pixels.size()); ++i)
 			pixels[i] = color(static_cast<int>(i % width) >= x && static_cast<int>(i % width) < x + kBar ? kLight : kDark);
 		device->UpdateSubresource(back.Get(), 0, nullptr, pixels.data(), width * 4u, 0);
+		if (overlay && !Over(back.Get()))
+			return false;
 		return SUCCEEDED(Came(chain->Present(0, 0), x));
 	}
 	bool Resize(UINT w, UINT h) override
@@ -552,6 +556,15 @@ public:
 	}
 
 private:
+	bool Make();
+	bool Over(ID3D10Texture2D* back);
+	const bool overlay;
+	ComPtr<ID3D10VertexShader> corners;
+	ComPtr<ID3D10PixelShader> plain;
+	ComPtr<ID3D10BlendState> blended;
+	ComPtr<ID3D10DepthStencilState> flat;
+	ComPtr<ID3D10RasterizerState> both;
+	ComPtr<ID3D10Buffer> box;
 	ComPtr<ID3D10Device1> device;
 	ComPtr<IDXGISwapChain> chain;
 	std::vector<DWORD> pixels;
@@ -663,9 +676,81 @@ private:
 	ComPtr<IDirect3DDevice9> device;
 };
 
+bool Game10::Make()
+{
+	using Compile = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
+	const auto compile = reinterpret_cast<Compile>(GetProcAddress(LoadLibraryW(L"d3dcompiler_47.dll"), "D3DCompile"));
+	static constexpr char kCode[] = "cbuffer Box : register(b0) { float4 box, color; };"
+		"float4 Corners(uint i : SV_VertexID) : SV_Position { return float4(i & 1 ? box.z : box.x, i >> 1 ? box.w : box.y, 0.5, 1); }"
+		"float4 Plain() : SV_Target { return color; }";
+	ComPtr<ID3DBlob> vs, ps;
+	if (!compile || FAILED(compile(kCode, sizeof(kCode) - 1u, nullptr, nullptr, nullptr, "Corners", "vs_4_0", 0u, 0u, &vs, nullptr)) ||
+		FAILED(compile(kCode, sizeof(kCode) - 1u, nullptr, nullptr, nullptr, "Plain", "ps_4_0", 0u, 0u, &ps, nullptr)))
+		return false;
+	D3D10_BLEND_DESC b{};
+	b.BlendEnable[0] = TRUE;
+	b.SrcBlend = b.SrcBlendAlpha = D3D10_BLEND_SRC_ALPHA;
+	b.DestBlend = b.DestBlendAlpha = D3D10_BLEND_INV_SRC_ALPHA;
+	b.BlendOp = b.BlendOpAlpha = D3D10_BLEND_OP_ADD;
+	b.RenderTargetWriteMask[0] = D3D10_COLOR_WRITE_ENABLE_ALL;
+	D3D10_DEPTH_STENCIL_DESC z{};
+	z.DepthFunc = D3D10_COMPARISON_ALWAYS;
+	z.FrontFace = z.BackFace = { D3D10_STENCIL_OP_KEEP, D3D10_STENCIL_OP_KEEP, D3D10_STENCIL_OP_KEEP, D3D10_COMPARISON_ALWAYS };
+	D3D10_RASTERIZER_DESC r{};
+	r.FillMode = D3D10_FILL_SOLID;
+	r.CullMode = D3D10_CULL_NONE;
+	r.DepthClipEnable = TRUE;
+	D3D10_BUFFER_DESC c{};
+	c.ByteWidth = 32u;
+	c.BindFlags = D3D10_BIND_CONSTANT_BUFFER;
+	return SUCCEEDED(device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), &corners)) &&
+		SUCCEEDED(device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), &plain)) && SUCCEEDED(device->CreateBlendState(&b, &blended)) &&
+		SUCCEEDED(device->CreateDepthStencilState(&z, &flat)) && SUCCEEDED(device->CreateRasterizerState(&r, &both)) && SUCCEEDED(device->CreateBuffer(&c, nullptr, &box));
+}
+// The last thing of the scene, a tint over everything and an interface over a part
+bool Game10::Over(ID3D10Texture2D* back)
+{
+	ComPtr<ID3D10RenderTargetView> target;
+	if (FAILED(device->CreateRenderTargetView(back, nullptr, &target)))
+		return false;
+	const D3D10_VIEWPORT viewport{ 0, 0, width, height, 0.0f, 1.0f };
+	device->OMSetRenderTargets(1u, target.GetAddressOf(), nullptr);
+	device->RSSetViewports(1u, &viewport);
+	device->RSSetState(both.Get());
+	device->OMSetDepthStencilState(flat.Get(), 0u);
+	device->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+	device->IASetInputLayout(nullptr);
+	device->VSSetShader(corners.Get());
+	device->PSSetShader(plain.Get());
+	device->VSSetConstantBuffers(0u, 1u, box.GetAddressOf());
+	device->PSSetConstantBuffers(0u, 1u, box.GetAddressOf());
+	const auto over = [&](float left, float top, float right, float bottom, std::array<float, 4> color, bool mixed, bool instanced) {
+		const auto x = [&](float v) { return 2.0f * v / static_cast<float>(width) - 1.0f; };
+		const auto y = [&](float v) { return 1.0f - 2.0f * v / static_cast<float>(height); };
+		const float all[8] = { x(left), y(top), x(right), y(bottom), color[0], color[1], color[2], color[3] };
+		device->UpdateSubresource(box.Get(), 0u, nullptr, all, 0u, 0u);
+		static constexpr FLOAT kOnes[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+		device->OMSetBlendState(mixed ? blended.Get() : nullptr, kOnes, 0xFFFFFFFFu);
+		if (instanced)
+			device->DrawInstanced(4u, 1u, 0u, 0u);
+		else
+			device->Draw(4u, 0u);
+	};
+	over(0.0f, 0.0f, 10.0f, 10.0f, { 0.1f, 0.2f, 0.3f, 1.0f }, false, false);
+	over(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), { 1.0f, 0.0f, 0.0f, 0.25f }, true, false);
+	over(static_cast<float>(Game9::kInterface[0]), static_cast<float>(Game9::kInterface[1]), static_cast<float>(Game9::kInterface[2]), static_cast<float>(Game9::kInterface[3]),
+		{ 0.0f, 1.0f, 0.0f, 0.75f }, true, true);
+	// The game's state is the game's: what was set is still there
+	ComPtr<ID3D10VertexShader> shader;
+	device->VSGetShader(&shader);
+	return shader == corners;
+}
+
 class GameGl final : public Game
 {
 public:
+	// overlay: as Game9's
+	explicit GameGl(bool o = false) : overlay(o) {}
 	~GameGl() override
 	{
 		wglMakeCurrent(nullptr, nullptr);
@@ -687,7 +772,22 @@ public:
 		if (!format || !SetPixelFormat(dc, format, &d) || !(context = wglCreateContext(dc)) || !wglMakeCurrent(dc, context))
 			return false;
 		std::printf("OpenGL %s, %s\n", glGetString(GL_VERSION), glGetString(GL_RENDERER));
-		return true;
+		if (!overlay)
+			return true;
+		const auto driver = [](auto& function, const char* name) { return (function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(wglGetProcAddress(name))) != nullptr; };
+		missing = !driver(bindFramebuffer, "glBindFramebuffer") || !driver(genFramebuffers, "glGenFramebuffers") || !driver(framebufferTexture, "glFramebufferTexture2D") ||
+			!driver(drawRange, "glDrawRangeElements");
+		if (missing)
+			return false;
+		glGenTextures(1, &texture);
+		glBindTexture(GL_TEXTURE_2D, texture);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		glBindTexture(GL_TEXTURE_2D, 0);
+		genFramebuffers(1, &aside);
+		bindFramebuffer(kBoth, aside);
+		framebufferTexture(kBoth, 0x8CE0, GL_TEXTURE_2D, texture, 0);
+		bindFramebuffer(kBoth, 0);
+		return glGetError() == GL_NO_ERROR;
 	}
 	bool Frame(int x) override
 	{
@@ -700,7 +800,12 @@ public:
 		glEnable(GL_SCISSOR_TEST);
 		glScissor(x, 0, kBar, static_cast<GLsizei>(height));
 		clear(kLight);
-		return Came(SwapBuffers(dc), x) != FALSE && glIsEnabled(GL_SCISSOR_TEST) && glGetError() == GL_NO_ERROR; // the game's state is the game's
+		if (overlay)
+			Over();
+		GLint bound = 0;
+		if (overlay)
+			glGetIntegerv(0x8CA6, &bound); // GL_DRAW_FRAMEBUFFER_BINDING
+		return Came(SwapBuffers(dc), x) != FALSE && glIsEnabled(GL_SCISSOR_TEST) && glGetError() == GL_NO_ERROR && bound == 0; // the game's state is the game's
 	}
 	bool Resize(UINT w, UINT h) override
 	{
@@ -710,10 +815,58 @@ public:
 		return true;
 	}
 	bool Stretches() const override { return false; }
+	bool missing = false; // the driver is too old for the interface to be found
 
 private:
+	static constexpr GLenum kBoth = 0x8D40; // GL_FRAMEBUFFER
+	// The last thing of the scene, a tint over everything and an interface over a part, each drawn by other functions. In between something is blended into a texture,
+	// which isn't the picture
+	void Over()
+	{
+		struct Corner { float x, y; GLubyte color[4]; };
+		const auto corners = [&](float left, float top, float right, float bottom, GLubyte red, GLubyte green, GLubyte blue, GLubyte alpha) {
+			const auto at = [&](float x, float y) { return Corner{ 2.0f * x / width - 1.0f, 1.0f - 2.0f * y / height, { red, green, blue, alpha } }; };
+			return std::array<Corner, 4>{ at(left, top), at(right, top), at(right, bottom), at(left, bottom) };
+		};
+		const auto begun = [](const std::array<Corner, 4>& all) {
+			glBegin(GL_QUADS);
+			for (const Corner& c : all)
+			{
+				glColor4ubv(c.color);
+				glVertex2f(c.x, c.y);
+			}
+			glEnd();
+		};
+		glDisable(GL_SCISSOR_TEST);
+		glDisable(GL_DEPTH_TEST);
+		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		glDisable(GL_BLEND);
+		begun(corners(0.0f, 0.0f, 10.0f, 10.0f, 0x10, 0x20, 0x30, 0xFF));
+		glEnable(GL_BLEND);
+		begun(corners(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0xFF, 0x00, 0x00, 0x40));
+		bindFramebuffer(kBoth, aside);
+		begun(corners(0.0f, 0.0f, 50.0f, 50.0f, 0xFF, 0xFF, 0xFF, 0x80));
+		bindFramebuffer(kBoth, 0);
+		const auto panel = corners(static_cast<float>(Game9::kInterface[0]), static_cast<float>(Game9::kInterface[1]), static_cast<float>(Game9::kInterface[2]),
+			static_cast<float>(Game9::kInterface[3]), 0x00, 0xFF, 0x00, 0xC0);
+		static constexpr GLushort kOrder[] = { 0, 1, 2, 3 };
+		glEnableClientState(GL_VERTEX_ARRAY);
+		glEnableClientState(GL_COLOR_ARRAY);
+		glVertexPointer(2, GL_FLOAT, sizeof(Corner), &panel[0].x);
+		glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(Corner), panel[0].color);
+		drawRange(GL_QUADS, 0, 3, 4, GL_UNSIGNED_SHORT, kOrder);
+		glDisableClientState(GL_COLOR_ARRAY);
+		glDisableClientState(GL_VERTEX_ARRAY);
+		glEnable(GL_SCISSOR_TEST);
+	}
+	const bool overlay;
 	HDC dc = nullptr;
 	HGLRC context = nullptr;
+	GLuint texture = 0u, aside = 0u;
+	void(APIENTRY* bindFramebuffer)(GLenum, GLuint) = nullptr;
+	void(APIENTRY* genFramebuffers)(GLsizei, GLuint*) = nullptr;
+	void(APIENTRY* framebufferTexture)(GLenum, GLenum, GLenum, GLuint, GLint) = nullptr;
+	void(APIENTRY* drawRange)(GLenum, GLuint, GLuint, GLsizei, GLenum, const void*) = nullptr;
 };
 
 #include "scene_games.h"
@@ -1671,7 +1824,7 @@ int main(int argc, char** argv)
 	if (api == "d3d11scene" && sizeof(void*) == 8u && !cards)
 		gFailed += Another(L"d3d11scene_cards", seconds) + Another(L"d3d11taa", seconds) + Another(L"unity11", seconds, L"UnityUpscalerBridge-test.exe");
 	if (api == "d3d12scene" && sizeof(void*) == 8u && !cards)
-		gFailed += Another(L"d3d12scene_cards", seconds) + Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe") + Another(L"d3d12built", seconds) + Another(L"d3d12queues", seconds) + Another(L"d3d12camera", seconds) +
+		gFailed += Another(L"d3d12scene_cards", seconds) + Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe") + Another(L"d3d12built", seconds) + Another(L"d3d12queues", seconds) + Another(L"d3d12two", seconds) + Another(L"d3d12camera", seconds) +
 			Another(L"vulkan", seconds) + Another(L"dxvk", seconds);
 	if (api == "d3d12" && sizeof(void*) == 8u && !cards)
 		for (const wchar_t* const other : { L"d3d12noxefg", L"d3d12xefgfails", L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
@@ -1696,11 +1849,11 @@ int main(int argc, char** argv)
 	for (const auto& f : { record, log, hostLog }) // the host of the game before this one may still be at its last lines
 		for (int i = 0; i < 100 && !DeleteFileW(f.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND; ++i)
 			Sleep(100);
-	const bool never = api == "d3d12noxefg", fails = api == "d3d12xefgfails"; // XeFG: Frayxel takes over
+	const bool two = api == "d3d12two", never = api == "d3d12noxefg" || two, fails = api == "d3d12xefgfails"; // XeFG: Frayxel takes over
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", never ? L"2" : fails ? L"3" : L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk", scene = vulkan || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera", latches = api == "d3d11looklate", looking = api == "d3d11look" || latches, twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow", laid = api == "d3d11overlaid",
-		overlaid = api == "d3d9interface" || api == "d3d9exinterface", waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
+	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk", scene = vulkan || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera" || two, latches = api == "d3d11looklate", looking = api == "d3d11look" || latches, twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow", laid = api == "d3d11overlaid",
+		overlaid = api == "d3d9interface" || api == "d3d9exinterface" || api == "d3d10interface" || api == "openglinterface", waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
 	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
 	const UINT startWidth = scene || unity || within ? 800u : taa ? 576u : 320u, startHeight = scene || unity || within ? 450u : taa ? 324u : 200u;
 	const auto set = [&](const wchar_t* key, const std::wstring& value) { WritePrivateProfileStringW(L"Standalone", key, value.c_str(), (folder + L"XeMFG-Standalone.ini").c_str()); };
@@ -1710,6 +1863,8 @@ int main(int argc, char** argv)
 	set(L"HideQueue", api == "d3d12" || api == "d3d9exinterface" ? L"1" : L"0"); // an overlay looks for the game's queue there
 	// Before a game's vectors are proven the search would take WARP so long that the time for that runs out
 	set(L"FindMovers", api == "d3d12camera" ? L"1" : L"0");
+	// The game's vectors are checked by what the host finds in the pictures, and by what Frayxel does
+	set(L"TwoMotions", api == "d3d12queues" || two ? L"1" : L"0");
 	set(L"SsgiNormals", api == "d3d11scene" || api == "d3d12scene" ? L"2" : L"0"); // 2: whatever engine it is
 	set(L"FrameWarp", looking ? L"1" : L"0");
 	set(L"WarpLate", latches ? L"1" : L"0");
@@ -1767,11 +1922,16 @@ int main(int argc, char** argv)
 #ifdef _M_X64
 	if (api.rfind("sr_", 0) == 0)
 	{
+		const bool ends = api.size() > 5u && api.compare(api.size() - 5u, 5u, "_ends") == 0;
+		if (ends)
+			api.resize(api.size() - 5u);
+		else // the game before this one, which ends with that upscaler
+			(void)Another((std::wstring(api.begin(), api.end()) + L"_ends").c_str(), seconds);
 		if (api == "sr_xess")
-			upscale_checks::Other("XeSS", L"xess", xemfg_standalone::Sr::Xess);
+			upscale_checks::Other("XeSS", L"xess", xemfg_standalone::Sr::Xess, ends);
 		else
 			upscale_checks::Other(api == "sr_fsr3" ? "FSR 3" : api == "sr_fsr4" ? "FSR 4" : "FSR 4 with replaced shaders",
-				api == "sr_fsr3" ? L"fsr3" : api == "sr_fsr4" ? L"fsr4" : L"fsr4shaders", xemfg_standalone::Sr::Fsr);
+				api == "sr_fsr3" ? L"fsr3" : api == "sr_fsr4" ? L"fsr4" : L"fsr4shaders", xemfg_standalone::Sr::Fsr, ends);
 		std::printf("== %d failed\n", gFailed);
 		return gFailed;
 	}
@@ -1841,16 +2001,17 @@ int main(int argc, char** argv)
 	DebugMessages* twelve = nullptr;
 	Game12* plain = nullptr;
 	Game9* nine = nullptr;
+	GameGl* gl = nullptr;
 	LookGame11* look = nullptr;
 	SceneGame11* smoothed = nullptr;
 	const char* missing = nullptr;
-	if (api == "d3d12" || waits || never || fails)
+	if (api == "d3d12" || waits || (never && !two) || fails)
 	{
 		auto g = std::make_unique<Game12>();
 		twelve = plain = g.get();
 		game = std::move(g);
 	}
-	else if (api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera")
+	else if (api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera" || two)
 	{
 		auto g = std::make_unique<SceneGame12>(api == "d3d12queues", camera);
 		twelve = g.get();
@@ -1897,16 +2058,20 @@ int main(int argc, char** argv)
 		look = g.get();
 		game = std::move(g);
 	}
-	else if (api == "d3d10")
-		game = std::make_unique<Game10>();
+	else if (api == "d3d10" || api == "d3d10interface")
+		game = std::make_unique<Game10>(overlaid);
+	else if (api == "opengl" || api == "openglinterface")
+	{
+		auto g = std::make_unique<GameGl>(overlaid);
+		gl = g.get();
+		game = std::move(g);
+	}
 	else if (api == "d3d9" || api == "d3d9ex" || overlaid)
 	{
 		auto g = std::make_unique<Game9>(api.rfind("d3d9ex", 0) == 0, overlaid);
 		nine = g.get();
 		game = std::move(g);
 	}
-	else if (api == "opengl")
-		game = std::make_unique<GameGl>();
 	if (vulkan && (!game || missing))
 	{
 		NotRun("the game starts", missing ? missing : "built without Vulkan's headers");
@@ -1917,6 +2082,11 @@ int main(int argc, char** argv)
 		if (nine && nine->missing)
 		{
 			NotRun("the game starts", "there is no Direct3D 9 device here");
+			return gFailed;
+		}
+		if (gl && gl->missing)
+		{
+			NotRun("the game starts", "this OpenGL is too old");
 			return gFailed;
 		}
 		Check("the game starts", false, api);
@@ -2102,9 +2272,20 @@ int main(int argc, char** argv)
 		period = std::clamp(1.35 * median, 33.0, 2000.0);
 		std::printf("a picture takes the host %.0f ms here, so the game shows one every %.0f ms\n", median, period);
 		const char* const kind = camera ? "what moves by itself is searched for" : "motion is the game's";
+		if (two) // what the generator gets is written by XeFG's stand-in alone
+		{
+			const bool found = until(120000.0, [&] { return Count(Text(hostLog), "compared with what Frayxel finds") >= 1u; });
+			const size_t before = shownFrames();
+			const bool goesOn = found && play(24, nullptr);
+			const size_t more = shownFrames() - before;
+			Check("Frayxel gets the game's motion vectors, and its frames go on", goesOn && more > 24u, std::to_string(more) + " frames");
+			return finish();
+		}
 		SceneChecks(motion, [&] { return until(120000.0, [&] { return Count(Text(hostLog), kind) >= 1u; }) && anew(); }, [&](int pictures) { return play(pictures, nullptr); }, camera);
 		if (!camera)
 			Check("the log says how many pictures had the game's motion vectors", until(60000.0, [&] { return Count(Text(hostLog), "had the game's motion vectors and depth") >= 1u; }));
+		if (api == "d3d12queues")
+			Check("the game's motion vectors are checked by the pictures", Count(Text(hostLog), "compared with what is found in the pictures") >= 1u);
 		if (api == "d3d12queues" || camera)
 			return finish();
 #ifdef VULKAN_GAME

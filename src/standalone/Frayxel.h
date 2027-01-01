@@ -33,8 +33,9 @@ public:
 		bool rank = true;
 	};
 	void Use(const Extras& extras) noexcept { use = extras; }
-	// The motion between two pictures, both to be read by a compute shader
-	void Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer) noexcept;
+	// The motion between two pictures, both to be read by a compute shader. games: the game's own vectors for half of the size, to the older picture in pixels, to be read
+	// by one as well. Null: there are none
+	void Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* games = nullptr) noexcept;
 	// Behind Search(), with the same pictures. frame: in UNORDERED_ACCESS. share: how far it is from the older picture to the newer one, between 0 and 1
 	void Frame(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* frame, float share) noexcept;
 	// Frame() for share and for 1 - share in one pass, which reads the two pictures once
@@ -45,7 +46,7 @@ public:
 	static constexpr float kCut = 16384.0f;
 
 private:
-	enum Kernel : uint32_t { Luma, Cut, Middle, Between, Two, Shrink, Coarse, Wide, Full, Sparse, Fine, Profiles, Consensus, Lines, Settle, Still, Cells, Behind, Hold, RankSearch, Rank, RankCheck, Smooth, Kernels };
+	enum Kernel : uint32_t { Luma, Cut, Middle, Between, Two, Shrink, Coarse, Wide, Full, Sparse, Fine, Profiles, Consensus, Lines, Settle, Still, Cells, Behind, Hold, RankSearch, Rank, RankCheck, Smooth, Games, Kernels };
 	struct Level
 	{
 		uint32_t width, height;
@@ -57,7 +58,7 @@ private:
 		float weights[124];
 	};
 	static_assert(sizeof(Constants) == 512u);
-	static constexpr uint32_t kViews = 10u, kRuns = 256u; // of a pass; passes that the graphics card may have at once: 35 at most for a picture
+	static constexpr uint32_t kViews = 10u, kRuns = 256u; // of a pass; passes that the graphics card may have at once: 36 at most for a picture
 
 	void Run(ID3D12GraphicsCommandList* list, Kernel kernel, const Constants& c, const std::array<ID3D12Resource*, 5>& in, uint32_t at, ID3D12Resource* out,
 		uint32_t x, uint32_t y, ID3D12Resource* second = nullptr) noexcept;

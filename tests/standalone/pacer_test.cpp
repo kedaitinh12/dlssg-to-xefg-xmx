@@ -1555,6 +1555,9 @@ int main(int argc, char**)
 		CHECK(fast.scaler == Scaler::Mako && Differences(plain, fast).changed == 1u);
 		CHECK(fine.scaler == Scaler::Fsr1 && fine.sceneData && fine.findMovers && fine.findInterface && fine.mendEdges); // nothing is left of the other one
 		CHECK(Differences(WithPreset(fine, Preset::Performance), fast).changed == 0u);
+		HostSettings both;
+		both.twoMotions = true;
+		CHECK(!plain.twoMotions && Differences(plain, both).changed == 1u && Differences(plain, both).atStart == 0u);
 		const HostSettings kept = WithPreset(mine, Preset::Performance);
 		CHECK(kept.multiplier == 4u && kept.vsync && kept.superResolution == 3u && kept.warp && kept.sceneData); // Frame Warp needs the depth
 	}
