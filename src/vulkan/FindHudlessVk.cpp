@@ -952,7 +952,7 @@ namespace
 					const bool goesOn = (info->flags & VK_RENDERING_RESUMING_BIT) != 0u;
 					r->inPass = goesOn;
 					Enter(command, *r, picture, info->pDepthAttachment && info->pDepthAttachment->imageView, goesOn ? VK_ATTACHMENT_LOAD_OP_LOAD : a.loadOp, a.imageLayout,
-						uint64_t{ a.loadOp } << 32u ^ info->colorAttachmentCount ^ (info->pDepthAttachment ? 1ull << 40u : 0u));
+						static_cast<uint64_t>(a.loadOp) << 32u ^ info->colorAttachmentCount ^ (info->pDepthAttachment ? 1ull << 40u : 0u));
 				}
 				catch (...)
 				{
