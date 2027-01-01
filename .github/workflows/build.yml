@@ -125,7 +125,6 @@ jobs:
           $row = "Network by ACO's kernels (Vulkan, RX 7000/9000, Experimental) |"
           $same = "-atmost", "0", "0"
           $quads = "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-status", "Warp colors in composition (Vulkan) | on"
-          $folder = (Resolve-Path e2e\aco).Path
           Run "Without" @("-settle", "300", "-save", "e2e\usual.bin")
           $env:XEFG_ACO_UNET = "2"
           foreach ($way in 2, 1, 0) {
