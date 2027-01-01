@@ -325,6 +325,10 @@ struct SharpHudStats
 void SetSharperMotionEnabled(ID3D12Device* device, bool on, bool forced) noexcept;
 bool SharperMotionIsRight(ID3D12Device* device, bool forced) noexcept; // whether its driver makes the right thing of it, or that doesn't matter
 void SetCleanerUiWanted(ID3D12Device* device, bool on) noexcept;
+// The game's own picture for the one frame that the next Execute generates, by a view that a shader may write through: a composition of this mod's own
+// writes there and not into XeFG's output. Null: none. TakeOffered tells whether one did, and that the picture isn't offered any more
+void OfferOutput(ID3D12Device* device, VkImageView view, VkFormat format, uint32_t width, uint32_t height) noexcept;
+bool TakeOffered(ID3D12Device* device) noexcept;
 // The pair of real frames that the next recordings are for, as OpticalD3d12Policy::NextHudPair counts them. 0: no Cleaner UI. older, newer: the
 // game's pictures without interface for the two, whole and of the output's size, or null. olderShown, newerShown: the shown ones, if XeFG has
 // those without interface in their place: the compositions go on with these. They are only read until the next call.

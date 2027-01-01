@@ -22,6 +22,7 @@ They don't change the picture. In the first seconds of a game the old and the ne
 - **Share flow nets between fake frames**, on: from 3x on the motion is searched for once for all frames.
 - **Faster 3x and 4x, cleaner edges (XMX native)**, on, Intel Arc: the same, and for two of the game's pictures at a time.
 - **Skip the last copy of generated frames (DX12, 3x and up)**, on: the last step writes into the game's picture at once. Turn it off if old pictures flash.
+- **Skip the last copy of generated frames (Vulkan, Experimental)**, off: the same for Vulkan games, at 2x too. Turn it off again if the game crashes or its picture stays black.
 - **Skip unneeded waits (Vulkan)** and **Warp colors in composition**: turned on by *Default Settings*.
 
 ## Faster, with a slightly other picture

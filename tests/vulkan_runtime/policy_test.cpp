@@ -9552,6 +9552,13 @@ int main()
 		ok.frameCount = 2u;
 		ok.has = ok.uav = ok.sameFormat = ok.sameSize = true;
 		CHECK(std::strcmp(CheckGameOutput(ok), "ok") == 0);
+		{
+			GameOutput native = ok; // native Vulkan: at 2x as well
+			native.frameCount = 1u;
+			CHECK(std::strcmp(CheckGameOutput(native), "not_at_2x") == 0);
+			native.at2x = true;
+			CHECK(std::strcmp(CheckGameOutput(native), "ok") == 0);
+		}
 		const auto fails = [&](auto change, const char* reason) {
 			GameOutput in = ok;
 			change(in);

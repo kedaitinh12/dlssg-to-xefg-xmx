@@ -1003,7 +1003,7 @@ namespace
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "SsgiAway", "SsgiMost", "SsgiBright", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "ComposeIntoOutput", "MfgDirectOutput", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "WarpConstantWeights", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpLate", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "ComposeIntoOutput", "ComposeIntoOutputVulkan", "MfgDirectOutput", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "WarpConstantWeights", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpLate", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 	};
 
 	// "Default Settings", before it turns on what the table in PerfOptions.h says. Nothing is written into the ini file
@@ -1018,6 +1018,7 @@ namespace
 		Plugin::options.shareFlows = true;
 		Plugin::options.shareFlowsExplicit = false;
 		Plugin::options.composeIntoOutput = true;
+		Plugin::options.composeIntoOutputVulkan = false;
 		Plugin::options.mfgDirectOutput = false;
 		Plugin::options.path = Plugin::PreferredPathForGpu(
 			Plugin::gpuVendorId.load(std::memory_order_relaxed),
@@ -1175,6 +1176,7 @@ namespace
 		f("FastNetworksD3D12", o.fastNetworksD3d12);
 		f("ShareFlows", o.shareFlows);
 		f("ComposeIntoOutput", o.composeIntoOutput);
+		f("ComposeIntoOutputVulkan", o.composeIntoOutputVulkan);
 		f("MfgDirectOutput", o.mfgDirectOutput);
 		f("XmxPasses", o.xmxPasses);
 		f("HostXmxPasses", o.hostXmxPasses);
@@ -2365,6 +2367,26 @@ namespace
 				HelpFor("SkipWaits", envLocked
 					? "Overridden by XEFG_SKIP_WAITS environment variable. (new, untested) Applies immediately."
 					: "Defers barriers between independent XeFG passes on Vulkan native. (new, untested) Applies immediately.");
+			}
+
+			// The generated frames go into the game's picture at once (Vulkan)
+			{
+				bool into = Plugin::options.composeIntoOutputVulkan.load(std::memory_order_relaxed);
+				if (api->Checkbox("Skip the last copy of generated frames (Vulkan, Experimental)", &into))
+				{
+					Plugin::options.composeIntoOutputVulkan.store(into, std::memory_order_relaxed);
+					api->SetBool(self, "ComposeIntoOutputVulkan", into);
+					NotifySettingChanged(NoticeKind::LiveSaved, "Skip the last copy of generated frames (Vulkan)");
+				}
+				const std::string reason = xefg_mfg_outputs::gVulkanReason.load(std::memory_order_relaxed);
+				const uint64_t frames = xefg_mfg_outputs::gVulkanFrames.load(std::memory_order_relaxed);
+				api->SameLine();
+				api->Text(!into ? "off" : reason == "not_run" || reason == "off_in_menu" ? "waiting" : reason != "ok" ? ("off: " + reason).c_str() :
+					frames == 0u ? "waiting for the mod's own composition" : std::format("on, {} frames without the copy", frames).c_str());
+				HelpFor("ComposeIntoOutputVulkan", "Same image. Where the mod does the last step itself (Cleaner UI and \"Warp colors in composition\"), that step writes into the\n"
+					"game's picture at once and nothing has to be copied. Every other frame is copied as before. Turn it off if the game\n"
+					"crashes or its picture stays black: only the game says whether its picture can be written to. Not tried in a game\n"
+					"yet. Applies immediately.");
 			}
 
 			// 6. Faster networks (Vulkan, RDNA 2)
@@ -4943,6 +4965,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		}
 	}
 	Plugin::options.composeIntoOutput = getBoolSetting("ComposeIntoOutput", Plugin::options.composeIntoOutput);
+	Plugin::options.composeIntoOutputVulkan = getBoolSetting("ComposeIntoOutputVulkan", Plugin::options.composeIntoOutputVulkan);
 	Plugin::options.mfgDirectOutput = getBoolSetting("MfgDirectOutput", Plugin::options.mfgDirectOutput);
 	Plugin::options.halfInputs = getBoolSetting("HalfInputs", Plugin::options.halfInputs);
 	Plugin::options.networkPortBackend.store(

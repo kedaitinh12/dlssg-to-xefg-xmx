@@ -3135,6 +3135,18 @@ void SetCleanerUiWanted(ID3D12Device* device, bool on) noexcept
         own->SetCleanerUiWanted(on);
 }
 
+void OfferOutput(ID3D12Device* device, VkImageView view, VkFormat format, uint32_t width, uint32_t height) noexcept
+{
+    if (auto* own = Own<Device>(device))
+        own->OfferOutput(view, format, width, height);
+}
+
+bool TakeOffered(ID3D12Device* device) noexcept
+{
+    auto* own = Own<Device>(device);
+    return own && own->TakeOffered();
+}
+
 void SetCleanerUiPair(ID3D12Device* device, uint32_t pair, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* olderShown,
                       ID3D12Resource* newerShown, bool alone, bool byAlpha) noexcept
 {

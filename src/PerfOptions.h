@@ -103,6 +103,7 @@ inline constexpr Setting kSettings[] = {
 	// composition write it there, the second lets XeFG, which can't be told whether it has: off since a tester of another mod saw old pictures
 	{ "ComposeIntoOutput", "XEFG_COMPOSE_INTO_OUTPUT", 1, 1, 1, 1, Counts::AtOnce,
 		"Performance: at 3x and 1440p 1.30 instead of 1.34 ms for each of the game's frames on an RX 9070 XT in another mod, next to nothing at 4x and 4K" },
+	{ "ComposeIntoOutputVulkan", nullptr, 0, 0, 0, 0, Counts::AtOnce, "Performance: one copy less for each generated frame, which was 3 % at most on Direct3D 12. Not measured on Vulkan" },
 	{ "MfgDirectOutput", "XEFG_MFG_DIRECT_OUTPUT", 0, 0, 0, 0, Counts::AtOnce, "Performance: one copy less for each of the game's frames from 3x on, not measured" },
 	{ "Model16UNet", nullptr, 1, 1, 1, 1, Counts::AtOnce, kTimedInGame },
 	{ "RewrittenWarpD3D12", "XEFG_DELTA_WARP", 0, 1, 1, 1, Counts::NextStart, kTimedInGame },

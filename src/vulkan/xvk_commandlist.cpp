@@ -1933,6 +1933,15 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         addImg(dst, bind, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, false, optWin_.stepsSrv, edgeSteps_);
         return true;
     };
+    // The game's picture in the place of XeFG's output, where the caller has offered one of the same kind. It's no resource of this device's, and no
+    // pass of XeFG's reads what its composition wrote
+    const VkImageView gamePicture = device_->OfferedFor(rd.bindings[iOut].viewFormat, rd.resources[iOut]->desc().Width, rd.resources[iOut]->desc().Height);
+    const auto intoGame = [&](ResolvedDispatch& to) {
+        if (const int idx = gamePicture ? FindBindingIndex(to, 64) : -1; idx >= 0) {
+            to.bindings[idx].image = {VK_NULL_HANDLE, gamePicture, VK_IMAGE_LAYOUT_GENERAL};
+            to.resources[idx] = nullptr;
+        }
+    };
     // The optical flow, for a pass that reads it: XeFG's own, or what DeltaFlowMap made of model 16's
     auto addFlow = [&](ResolvedDispatch& dst, uint32_t bind, bool write = false) -> bool {
         if (!mode.model16) return copyFrom(dst, origWarp, 0, bind);
@@ -2115,6 +2124,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         for (uint32_t b : {0u, 5u, 6u, 7u, 11u, 12u, 64u}) {
             if (!copyFrom(rep.compose, rd, b, b)) return false;
         }
+        intoGame(rep.compose);
         if (!isQuads) {
             for (uint32_t b : {8u, 9u, 10u}) {
                 if (!copyFrom(rep.compose, rd, b, b)) return false;
@@ -2209,6 +2219,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         for (uint32_t b : {0u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 64u}) {
             if (!copyFrom(rep.compose, rd, b, b)) return false;
         }
+        intoGame(rep.compose);
         if (!copyFrom(rep.compose, origWarp, 0, 17) ||
             !copyFrom(rep.compose, origWarp, 2, 20) ||
             !copyFrom(rep.compose, origWarp, 3, 21) ||
@@ -2238,6 +2249,7 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
         void EmitHudCounts() { self->CopyHudCounts(); }
     } sink{this};
     window_.Commit(sink, rep);
+    if (gamePicture) device_->NoteOfferedWritten();
     if (cleanerUi && firstOfPair) {
         hud_.remembered = OpticalD3d12Policy::HudHistoryValid(uiPair, hud_.pair, true, true);
         hud_.current ^= 1u;
