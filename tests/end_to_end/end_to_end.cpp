@@ -35,6 +35,7 @@
 //            it hides and lets go of is from the real one is told, too, up to 16 pixels more than the scene goes in a frame. It's -better's fifth
 // -untold    the motion vectors have the scene's where the disc is, as in a game that writes none for it. The depth has it
 // -silent    the motion vectors say that the scene stands still, as where a game leaves its camera's motion out without telling. The disc has its own
+// -rim       so many pixels inside of the disc's edge the motion vectors have the scene's, as where a game's are of fewer pixels or a frame late
 // -slide     how far the two panels go by themselves with each frame of the game's, in pixels: even numbers. After twelve frames they come back
 // -told      the motion vectors and the depth have the panels, too, as if something had found out how they go
 // -icons     as -scope, with something wide in the place of its lines
@@ -167,6 +168,7 @@ int main(int argc, char** argv)
 		else if (a == "-gaps") gaps = true;
 		else if (a == "-untold") scene.untold = true;
 		else if (a == "-silent") scene.silent = true;
+		else if (a == "-rim") scene.rim = std::atof(next());
 		else if (a == "-settle") settle = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-before") before = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-screen") { screen = static_cast<uint32_t>(std::atoi(next())); mostAfter = static_cast<uint32_t>(std::atoi(next())); }
@@ -307,7 +309,7 @@ int main(int argc, char** argv)
 			{
 				const size_t i = size_t(y) * mW + x;
 				const double px = (x + 0.5) * W / mW, py = (y + 0.5) * H / mH;
-				const bool own = scene.InDisc(px, py, t) && !scene.untold;
+				const bool own = scene.InDisc(px, py, t, scene.rim) && !scene.untold;
 				double by[2];
 				scene.Motion(px, py, by);
 				if (scene.silent) by[0] = by[1] = 0.0;

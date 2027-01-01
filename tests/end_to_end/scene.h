@@ -19,6 +19,7 @@ struct Scene
 	bool told = false; // the motion vectors and the depth know of the panels
 	bool untold = false; // the motion vectors have the scene's where the disc is
 	bool silent = false; // and say that the scene stands still, which goes by all the same
+	double rim = 0.0;    // so many pixels inside of the disc's edge they have the scene's
 	bool names = false, colors = false, alpha = false, shadow = false, scope = false, icons = false;
 	bool tinted = false, sight = false, border = false; // with a mark of another color than in the picture without the interface; a see-through ring instead; with a soft dark rim
 	double turn[2] = {}; // radians in a frame around the camera's axes to the right and down
@@ -72,10 +73,10 @@ struct Scene
 	}
 
 	double Radius() const { return H / 6.0; }
-	bool InDisc(double x, double y, double t) const
+	bool InDisc(double x, double y, double t, double within = 0.0) const
 	{
-		const double cx = W * 0.82 + disc[0] * t, cy = H * 0.42 + disc[1] * t;
-		return (x - cx) * (x - cx) + (y - cy) * (y - cy) < Radius() * Radius();
+		const double cx = W * 0.82 + disc[0] * t, cy = H * 0.42 + disc[1] * t, r = Radius() - within;
+		return (x - cx) * (x - cx) + (y - cy) * (y - cy) < r * r;
 	}
 	// The scene that the disc has just let go of or is about to hide, and a little more
 	bool BesideDisc(double x, double y, double t) const
