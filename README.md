@@ -620,10 +620,13 @@ To compare, stand still in one scene, wait until the menu says `on`, then note t
 
 ### Trying ACO's kernels (RX 7000 and RX 9000)
 
-For AMD's own driver on Windows, a DX12 game and the XMX model on matrix cores without Vulkan. Turn on **Network by ACO's kernels** in the menu while frames are generated.
+For AMD's own driver on Windows, a DX12 game and the XMX model on matrix cores without Vulkan. There are kernels for RX 7000 and RX 9000 cards and for the integrated
+chips of RDNA 3 (740M to 780M) and RDNA 3.5 (820M to 890M, 8040S to 8060S). The integrated ones only run them if AMD's driver gives Direct3D 12 their matrix cores,
+which nobody has looked at yet: if it doesn't, the line says *off: this card doesn't run the networks by Direct3D 12's matrix cores*. Turn on **Network by ACO's kernels** in the menu while frames are generated.
 The line beside it says what it is doing, and the picture is the ordinary one until the end:
 
-1. *getting ready*: AMD's driver takes the 12 kernels, one a picture. If it refuses one, all of the network stays on the ordinary kernels.
+1. *getting ready*: AMD's driver takes the 12 kernels, one a picture, with the root signature that they go with. A driver that doesn't take that gets them without it. If it
+   refuses one both ways, all of the network stays on the ordinary kernels.
 2. *comparing its picture, step 1 of 12*: each step also runs on the new kernel beside the ordinary one, and every byte of what both wrote is compared. Where a scale is
    rounded, 1 byte of 256 may be 1 apart. Any other difference, and it stays off. This needs a picture that isn't empty, so not a loading screen.
 3. *measuring both, for about 10 seconds*: both take turns, and the frame rate doesn't say anything yet.
@@ -632,12 +635,13 @@ The line beside it says what it is doing, and the picture is the ordinary one un
 At another resolution 2 to 4 begin again. With **Size of the U-Net** or **Side frames' U-Net at 1/2** the first and the last of the 12 steps stay on the ordinary kernels, and with
 **The U-Net's inner layers** the steps that are left out stay so.
 
-What helps us: the name of the card, the driver's version, what the line said in the end, and the log (`dlssg_to_xefg_intel_is_better.log`, the lines with `aco_unet`). If the game crashes
-or hangs, start it once more so that the next log has it: the option then stays off by itself, until you untick and tick it or set `XEFG_ACO_UNET_FORCE=1`. To see the
+What helps us: the name of the card, the driver's version, what the line said in the end, and the log (`dlssg_to_xefg_intel_is_better.log`, the lines with `aco_unet` and `d3d12_native_wmma`). If the game crashes
+or hangs, start it once more so that the next log has it: the option then stays off by itself, until you untick and tick it or set `XEFG_ACO_UNET_FORCE=1`. That time
+the driver gets the kernels without their root signature; `XEFG_ACO_ROOT=0` does so from the start, and `1` never. To see the
 new kernels whatever the clock says, set `XEFG_ACO_UNET=2`. **Measure features** lists it as `aco_unet`.
 
 `tools/aco` makes the file with the kernels, `xefg_mfg_programs\wmma\unet_chain\aco\aco_unet.bin`, out of `src/MfgPort/Aco/kernels` with Mesa 25.2.8, and `aco.yml` checks on every
-change that the committed one is exactly that and that each kernel does on all six chips (gfx1100 to gfx1103, gfx1200 and gfx1201) what the layer has to.
+change that the committed one is exactly that and that each kernel does on all ten chips (gfx1100 to gfx1103, gfx1150 to gfx1153, gfx1200 and gfx1201) what the layer has to.
 
 ### Trying the tensor-core path
 

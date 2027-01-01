@@ -107,6 +107,25 @@ HRESULT Make(ID3D12Device* d, const xefg_aco::Chip& chip, std::span<const uint8_
 	return both.CopyTo(pipeline);
 }
 
+// With the root signature (AcoUNetD3d12.h, Way): a driver that makes a pipeline of the empty shader, without the kernel
+ComPtr<ID3D12PipelineState> shell;
+uint32_t rooted = 0u;
+bool ignores = false;
+HRESULT MakeRooted(ID3D12Device* d, const xefg_aco::Chip& chip, ID3D12RootSignature* root, std::span<const uint8_t> elf, uint32_t threads, ID3D12PipelineState** pipeline) noexcept
+{
+	Check(root != nullptr, "a kernel without its root signature");
+	++rooted;
+	if (!ignores)
+		return Make(d, chip, elf, threads, pipeline);
+	D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+	desc.pRootSignature = root;
+	desc.CS = { xefg_aco::kShell, sizeof(xefg_aco::kShell) };
+	Ok(d->CreateComputePipelineState(&desc, IID_PPV_ARGS(shell.ReleaseAndGetAddressOf())), "the empty shader");
+	return shell.CopyTo(pipeline);
+}
+const xefg_aco::Way kBothWays{ &Make, &MakeRooted };
+bool ways = false;
+
 // The list's own functions, as wmma_route.cpp hands them over
 ID3D12PipelineState* current = nullptr;
 uint32_t stepRuns = 0u, bothRuns = 0u; // of the picture that is recorded
@@ -122,6 +141,8 @@ void STDMETHODCALLTYPE SetPipeline(ID3D12GraphicsCommandList* l, ID3D12PipelineS
 void STDMETHODCALLTYPE SetTable(ID3D12GraphicsCommandList* l, UINT i, D3D12_GPU_DESCRIPTOR_HANDLE h) { l->SetComputeRootDescriptorTable(i, h); }
 void STDMETHODCALLTYPE SetConstants(ID3D12GraphicsCommandList* l, UINT i, UINT n, const void* data, UINT at)
 {
+	if (shell && current == shell.Get())
+		return l->SetComputeRoot32BitConstants(i, n, data, at);
 	Check(i == 0u && at == 0u && n <= 48u && (current == both.Get() || current == step.Get()), "the constants' place");
 	uint32_t words[48]{};
 	std::memcpy(words, data, n * 4u);
@@ -134,6 +155,8 @@ void STDMETHODCALLTYPE SetConstants(ID3D12GraphicsCommandList* l, UINT i, UINT n
 void STDMETHODCALLTYPE Barrier(ID3D12GraphicsCommandList* l, UINT n, const D3D12_RESOURCE_BARRIER* b) { l->ResourceBarrier(n, b); }
 void STDMETHODCALLTYPE Dispatch(ID3D12GraphicsCommandList* l, UINT x, UINT y, UINT z)
 {
+	if (shell && current == shell.Get())
+		return l->Dispatch(x, y, z);
 	const bool one = current == both.Get();
 	++(one ? bothRuns : stepRuns);
 	Check(z == 1u, "groups");
@@ -473,7 +496,8 @@ Shown Picture(uint32_t size = 0u, After after = After::Composition, bool expecte
 		Check(tail.pass.Valid(), "step 11's pass");
 		tail.root = stepRoot.Get(), tail.pipeline = step.Get();
 		tail.skip = Gpu(s.views), tail.made = Gpu(s.views + 1u);
-		shown.leftOut = compose.Offer(device.Get(), kChip, &Make, xefg_aco::Pack::Object{ std::span<const uint8_t>(kElf), 128u }, tail);
+		const xefg_aco::Pack::Object object{ std::span<const uint8_t>(kElf), 128u };
+		shown.leftOut = ways ? compose.Offer(device.Get(), kChip, kBothWays, object, tail) : compose.Offer(device.Get(), kChip, &Make, object, tail);
 	}
 	Check(shown.leftOut == compose.LeftOut(list.Get()), "whether the step was left out");
 	if (!shown.leftOut)
@@ -697,15 +721,41 @@ void Times()
 	std::printf("PASS it's slower: %u pictures, %s\n", after, lastLog.c_str());
 }
 
+// With the root signature, and back to without it
+void Ways()
+{
+	ways = true;
+	compose.Want(Mode::Keep);
+	Install();
+	Until(Stage::On, 400u, "with the root signature");
+	Together(3u, "with the root signature");
+	Check(rooted == 1u && made == 1u && logs.find("\"with_root_signature\":true") != std::string::npos && logs.find("different") == std::string::npos, "with the root signature: " + logs);
+	std::printf("PASS with the root signature\n");
+
+	Install();
+	ignores = true, rooted = 0u;
+	const uint32_t after = Until(Stage::On, 600u, "a driver that makes a pipeline of the empty shader");
+	Together(3u, "a driver that makes a pipeline of the empty shader");
+	Check(rooted == 1u && made == 1u && logs.find("\"state\":\"different_with_root_signature\"") != std::string::npos && logs.find("\"with_root_signature\":false") != std::string::npos,
+		"what the empty shader didn't write: " + logs);
+	std::printf("PASS a driver that makes a pipeline of the empty shader: in use without the root signature after %u pictures\n", after);
+
+	Install();
+	wrong = 2u, rooted = 0u;
+	Refuses(Refusal::Different, 120u, "wrong both ways");
+	Check(rooted == 1u && made == 1u, "wrong both ways, more than once: " + logs);
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv)
 {
-	Check(argc >= 2, "usage: aco_compose_test <compose_stand_in.hlsl> [answers|times]");
+	Check(argc >= 2, "usage: aco_compose_test <compose_stand_in.hlsl> [answers|times|ways]");
 	const std::wstring group = argc > 2 ? argv[2] : L"";
 	MakeEverything(argv[1]);
 	if (group.empty() || group == L"answers") Answers();
 	if (group.empty() || group == L"times") Times();
+	if (group.empty() || group == L"ways") Ways();
 	std::printf("PASS all of it\n");
 	std::fflush(stdout);
 	std::_Exit(0);
