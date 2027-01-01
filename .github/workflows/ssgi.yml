@@ -31,13 +31,24 @@ jobs:
           Expand-Archive $zip $dir -Force
           New-Item -ItemType Directory -Force t | Out-Null
           Copy-Item "$dir\build\native\bin\x64\d3d10warp.dll" t
+      # For "Through OptiScaler" alone (route.exe): Windows' own debug layer finds mistakes there that aren't any, now and then
+      - name: Direct3D 12 1.621 and its debug layer
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "agility-1.621.0.zip"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "560fb6b1904812529fb505a71840674ec1f34bbe48fba47729170370cdaf0141") { throw "Unexpected Agility SDK package hash" }
+          $dir = Join-Path $env:RUNNER_TEMP "agility-1.621.0"
+          Expand-Archive $zip $dir -Force
+          New-Item -ItemType Directory -Force t\D3D12 | Out-Null
+          Copy-Item "$dir\build\native\bin\x64\D3D12Core.dll", "$dir\build\native\bin\x64\d3d12SDKLayers.dll" t\D3D12
       - name: Build
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul
           for %%f in (Prepare Shrink Gather Keep Smooth Mirror Compose Turn Relief) do fxc /nologo /T cs_5_0 /E main /O3 /Vn g_XemfgSsgi%%f /Fh t\XemfgSsgi%%f.h src\ssgi\shaders\Ssgi%%f.hlsl || exit /b 1
           cl /nologo /std:c++20 /O2 /W4 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DUNICODE /D_UNICODE /I t /Fo:t\ tests\ssgi\ssgi_gpu_test.cpp src\ssgi\Ssgi.cpp /Fe:t\ssgi.exe /link d3d12.lib dxgi.lib || exit /b 1
-          cl /nologo /std:c++20 /O2 /W4 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DUNICODE /D_UNICODE /I t /I third_party\minhook\include /Fo:t\ tests\ssgi\ssgi_route_test.cpp src\ssgi\Ssgi.cpp src\ssgi\SsgiRoute.cpp third_party\minhook\src\buffer.c third_party\minhook\src\hook.c third_party\minhook\src\trampoline.c third_party\minhook\src\hde\hde64.c /Fe:t\route.exe /link d3d12.lib dxgi.lib || exit /b 1
+          cl /nologo /std:c++20 /O2 /W4 /EHsc /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DUNICODE /D_UNICODE /DAGILITY=621 /I t /I third_party\minhook\include /Fo:t\ tests\ssgi\ssgi_route_test.cpp src\ssgi\Ssgi.cpp src\ssgi\SsgiRoute.cpp third_party\minhook\src\buffer.c third_party\minhook\src\hook.c third_party\minhook\src\trampoline.c third_party\minhook\src\hde\hde64.c /Fe:t\route.exe /link d3d12.lib dxgi.lib || exit /b 1
       - name: Run
         shell: cmd
         run: t\ssgi.exe
@@ -49,3 +60,7 @@ jobs:
         if: ${{ !cancelled() }}
         shell: cmd
         run: t\route.exe
+      - name: The debug layer finds a game's texture in the wrong state
+        if: ${{ !cancelled() }}
+        shell: cmd
+        run: t\route.exe wrong

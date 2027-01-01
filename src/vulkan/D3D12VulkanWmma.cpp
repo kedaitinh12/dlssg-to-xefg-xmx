@@ -3874,7 +3874,7 @@ bool EnsureContext(const ContextSettings& settings) noexcept
 		gBridge.benchRegressionMonitor.Reset();
 		gBridge.vramLoggedFirstWindow.store(false, std::memory_order_release);
 	}
-	xvk::FlushCoopMatrixCache(gBridge.xvkDevice.Get());
+	xvk::FlushPipelineCaches(gBridge.xvkDevice.Get());
 	gBridge.hookAdmission.Open();
 	gBridge.contextReady.store(true, std::memory_order_release);
 	Log::Info("D3D12->Vulkan WMMA bridge context ready ({} ms): {}x{}, format {}, model {}, {}x{}x{} hardware WMMA",

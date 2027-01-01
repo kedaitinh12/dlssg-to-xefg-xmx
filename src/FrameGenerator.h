@@ -11,6 +11,7 @@
 #include "FineFlow.h"
 #include "ContextLifecycle.h"
 #include "DriverOptimize.h"
+#include "LastView.h"
 #include "Timing/CardPolicy.h"
 #include "Timing/CardSensors.h"
 #include "Timing/GpuProfiler.h"
@@ -187,6 +188,7 @@ private:
 		float prevCameraFwd[3]{};
 		float prevCameraFov = 0.0f;
 		bool hasPrevCamera = false;
+		LastView lastView; // for a frame that comes without its camera
 		bool cameraMoved = false; // ever: some games give one that never does
 		bool hasPrevFov = false;
 		// Cooldown window (kQuiet) preventing back-to-back synthetic CameraCut/GhostBuster resets on flashes/shake
@@ -276,7 +278,7 @@ private:
 		const D3D12_RESOURCE_DESC& mvDesc, bool wantShared, Frame& frame);
 	bool CreateContext();
 	bool PollVramGuard(uint32_t requestedCount) noexcept;
-	void WatchMovedOff() noexcept; // the game's memory, for the log
+	void WatchMemory() noexcept; // the game's on the card, and what Windows has left for programs, for the log
 	bool CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params,
 		ID3D12GraphicsCommandList* captureList = nullptr,
 		ID3D12Resource* batchedOutputReal = nullptr,
@@ -326,6 +328,7 @@ private:
 	VulkanPolicy::VramGuardState vramGuard;
 	uint32_t vramPollCounter = 0;
 	xefg_card::SpillWatch movedOff;
+	xefg_card::PromiseWatch promised;
 	xefg_card::Sensors memoryWatch;
 	uint64_t movedOffAnswers = 0u; // of memoryWatch, that were looked at
 	bool movedOffAnew = false; // that look has found some, and the guard hasn't heard of it

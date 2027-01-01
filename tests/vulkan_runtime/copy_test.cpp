@@ -37,6 +37,7 @@ namespace xvk
 {
     void SetTensorCoresEnabled(ID3D12Device*, bool) noexcept {}
     void SetCoopMatrixEnabled(ID3D12Device*, bool) noexcept {}
+    void FlushPipelineCaches(ID3D12Device*) noexcept {}
     uint64_t MissingProgramCount() noexcept { return gFakeMissingProgramCount; }
     VkImageView StorageImageView(ID3D12Resource*, VkFormat) noexcept
     {

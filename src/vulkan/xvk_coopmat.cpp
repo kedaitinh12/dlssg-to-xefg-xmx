@@ -2,6 +2,7 @@
 #include "xvk_internal.h"
 #include "VulkanPolicy.h"
 #include "../WineCompat.h"
+#include "../WriteSoon.h"
 #include "../MfgPort/Cuda/cuda_layers.h"
 #include "../MfgPort/Sha256.h"
 #include <algorithm>
@@ -1429,7 +1430,7 @@ void CoopMatrixRoute::PrecompileLayer(Device& device, uint8_t layerIdx, Pipeline
         (void)EnsureLayerPipeline(device, layerIdx, basePso, false, 0u, false, 0u, true);
 }
 
-void CoopMatrixRoute::SavePipelineCache() noexcept
+void CoopMatrixRoute::SavePipelineCache(bool soon) noexcept
 {
     if (!device_ || !pipelineCache_ || !getPipelineCacheData_ || cachePath_.empty())
         return;
@@ -1443,17 +1444,11 @@ void CoopMatrixRoute::SavePipelineCache() noexcept
         std::vector<uint8_t> blob(bytes);
         if (getPipelineCacheData_(device_, pipelineCache_, &bytes, blob.data()) != VK_SUCCESS || !bytes)
             return;
-        std::filesystem::path tmpPath = cachePath_;
-        tmpPath += L".tmp";
-        {
-            std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
-            if (!out.write(reinterpret_cast<const char*>(blob.data()), static_cast<std::streamsize>(bytes)))
-                return;
-        }
-        std::error_code ec;
-        std::filesystem::rename(tmpPath, cachePath_, ec);
-        if (ec)
-            std::filesystem::remove(tmpPath, ec);
+        blob.resize(bytes);
+        if (soon)
+            WriteSoon::Later(cachePath_, std::move(blob));
+        else
+            WriteSoon::Now(cachePath_, std::move(blob));
     }
     catch (...)
     {

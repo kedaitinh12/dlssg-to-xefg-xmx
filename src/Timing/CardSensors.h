@@ -23,13 +23,17 @@ public:
 	enum class Ask : uint8_t
 	{
 		All,
-		Memory, // only Reading::inRamMB, every two seconds: for as long as a game runs
+		Memory, // only Reading::inRamMB and Reading::promise, every two seconds: for as long as a game runs
 	};
 	// The card, and the game's process, 0: this one. Again for the same: nothing
 	void Start(const LUID& card, uint32_t process, Ask what = Ask::All) noexcept;
 	void Stop() noexcept; // doesn't wait for the thread
 	// How often there was an answer since Start. The last one, nothing known before the first
 	uint64_t Latest(Reading& r) const noexcept;
+	// How many of the ms between two moments of Now() Windows or the driver needed for the last question that one of these threads had. A driver that is
+	// asked may hold up the game meanwhile
+	static double Asking(double from, double to) noexcept;
+	static double Now() noexcept;
 
 private:
 	struct Shared;

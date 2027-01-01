@@ -26,6 +26,13 @@ enum Slowed : uint32_t
 	kSlowedUnknown = 0x80000000u,
 };
 
+// What Windows can promise to programs: the RAM and the page file together. Memory on the card counts there, too. Where nothing is left, a game or its
+// driver is refused memory and closes, although neither the RAM nor the card's memory has to be full
+struct Promise
+{
+	double ramMB = kUnknown, allMB = kUnknown, leftMB = kUnknown;
+};
+
 struct Reading
 {
 	double clockMHz = kUnknown, memoryMHz = kUnknown;
@@ -34,6 +41,7 @@ struct Reading
 	uint32_t slowed = kSlowedUnknown;
 	double gameMB = kUnknown, gameMayMB = kUnknown; // the game's own memory on the card, and how much Windows lets it have
 	double inRamMB = kUnknown;                      // of the game: what should be on the card and had to go into the main memory
+	Promise promise{};                              // only with Ask::Memory
 };
 
 // ---- What Windows answers, or kUnknown for nothing and for nonsense
@@ -175,5 +183,38 @@ private:
 	double said = 0.0;
 	uint32_t calm = 0u;
 };
+
+// Whether there is little left of what Windows can promise, for the log: when it begins, and when there is room again. Windows makes a page file larger by
+// itself while it may, so that there is less than this for long only where it may not, or its drive is full
+class PromiseWatch
+{
+public:
+	enum class Says : uint8_t { Nothing, Short, Enough };
+	Says Add(const Promise& p) noexcept
+	{
+		if (!(p.leftMB >= 0.0) || !(p.allMB > 0.0))
+			return Says::Nothing;
+		const double little = std::clamp(p.allMB * 0.05, 512.0, 1536.0);
+		const bool other = isShort ? p.leftMB >= 2.0 * little : p.leftMB < little;
+		looks = other ? looks + 1u : 0u;
+		if (looks < (isShort ? kCalm : kShort) || (!isShort && told >= kMostTold))
+			return Says::Nothing;
+		looks = 0u;
+		isShort = !isShort;
+		told += isShort ? 1u : 0u;
+		return isShort ? Says::Short : Says::Enough;
+	}
+
+private:
+	static constexpr uint32_t kShort = 2u, kCalm = 5u, kMostTold = 10u; // looks in a row, and how often in a run
+	uint32_t looks = 0u, told = 0u;
+	bool isShort = false;
+};
+
+// How much of the time between two moments another one took. 0 where they don't touch
+inline double Overlap(double from, double to, double otherFrom, double otherTo) noexcept
+{
+	return (std::max)((std::min)(to, otherTo) - (std::max)(from, otherFrom), 0.0);
+}
 
 } // namespace xefg_card

@@ -34,6 +34,7 @@
 #include "WineCompat.h"
 #include "Log.h"
 #include "Util.h"
+#include "WhyNotLoaded.h"
 #include "VulkanPrograms.h"
 #include "VulkanProvider.h"
 #include "VulkanRuntime.h"
@@ -3674,8 +3675,9 @@ namespace
 				api->SetBool(self, "FreezeStacks", freezeStacks);
 				NotifySettingChanged(NoticeKind::LiveSaved, "Log every thread when the game freezes");
 			}
-			HelpMarker("Off by default. For a game that stops and doesn't go on: the log then says where each of its threads is, in the game, a driver,\n"
-					   "OptiScaler or this mod. Each thread is held for a moment for that. Leave it off in games with anti-cheat.");
+			HelpMarker("Off by default. For a game that stops, for good or for a moment of a fifth of a second and more: the log then says where each of\n"
+					   "its threads was, in the game, a driver, OptiScaler or this mod. Each thread is held for a moment for that. Leave it off in games\n"
+					   "with anti-cheat.");
 
 			{
 				const auto mSt = xefg_measure::GetUiStatus();
@@ -4040,7 +4042,8 @@ namespace
 
 		if (!module)
 		{
-			Log::Error("Can't load {} ({})", Log::PathToUtf8(main), GetLastError());
+			const DWORD error = GetLastError();
+			Log::Error("Can't load {} ({}): {}", Log::PathToUtf8(main), error, WhyNotLoaded::Text(error));
 			return;
 		}
 

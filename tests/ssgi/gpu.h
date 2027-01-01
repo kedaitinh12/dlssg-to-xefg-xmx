@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -96,7 +97,7 @@ struct Gpu
 		t.Transition = { r, 0, a, b };
 		list->ResourceBarrier(1, &t);
 	}
-	size_t Errors(bool print)
+	size_t Errors(bool print, const char* with = nullptr) // with: only those that say so
 	{
 		if (!says)
 			return 0;
@@ -107,7 +108,7 @@ struct Gpu
 			says->GetMessage(i, nullptr, &bytes);
 			std::vector<char> room(bytes);
 			auto* const m = reinterpret_cast<D3D12_MESSAGE*>(room.data());
-			if (FAILED(says->GetMessage(i, m, &bytes)) || m->Severity > D3D12_MESSAGE_SEVERITY_ERROR)
+			if (FAILED(says->GetMessage(i, m, &bytes)) || m->Severity > D3D12_MESSAGE_SEVERITY_ERROR || (with && !std::strstr(m->pDescription, with)))
 				continue;
 			if (++errors <= 5 && print)
 				std::printf("  %s\n", m->pDescription);

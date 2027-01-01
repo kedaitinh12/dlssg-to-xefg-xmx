@@ -2652,6 +2652,7 @@ bool FrameGenerator::CreateContext()
 			createMs, initMs, createMs + initMs,
 			psoCacheAfter.hits - psoCacheBefore.hits,
 			psoCacheAfter.misses - psoCacheBefore.misses);
+		xefg_cuda::FlushBlobCache(true); // many a game never shuts DLSS-G down
 		{
 			const bool isRecreate = gFirstContextInitTimingLogged.exchange(true, std::memory_order_acq_rel);
 			init_timing::Fields tf{};
@@ -2792,7 +2793,7 @@ bool FrameGenerator::CreateContext()
 	return true;
 }
 
-void FrameGenerator::WatchMovedOff() noexcept
+void FrameGenerator::WatchMemory() noexcept
 {
 	if (!device)
 		return;
@@ -2801,7 +2802,23 @@ void FrameGenerator::WatchMovedOff() noexcept
 	const uint64_t answers = memoryWatch.Latest(r);
 	if (answers == movedOffAnswers)
 		return;
+	const bool first = movedOffAnswers == 0u;
 	movedOffAnswers = answers;
+	const xefg_card::Promise& p = r.promise;
+	if (first && p.allMB > 0.0)
+		Log::Info("Windows can promise {:.1f} GB to programs, RAM ({:.1f} GB) and page file together. {:.1f} GB of it are left", p.allMB / 1024.0, p.ramMB / 1024.0, p.leftMB / 1024.0);
+	switch (promised.Add(p))
+	{
+	case xefg_card::PromiseWatch::Says::Short:
+		Log::Warn("Windows has only {:.0f} MB left of the {:.1f} GB that it can promise to programs, RAM and page file together. When nothing is left, the game or its driver closes. "
+			"A page file that Windows sizes itself, on a drive with free space, or fewer open programs leave more", p.leftMB, p.allMB / 1024.0);
+		break;
+	case xefg_card::PromiseWatch::Says::Enough:
+		Log::Info("Windows has {:.1f} GB left for programs again", p.leftMB / 1024.0);
+		break;
+	default:
+		break;
+	}
 	const double mb = r.inRamMB;
 	movedOffAnew = xefg_card::Spills(mb);
 	switch (movedOff.Add(mb))
@@ -4272,6 +4289,9 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	std::ranges::fill(context->outputBases, xefgd_2d_t{ frame.outputInterpolatedSubrect.baseX, frame.outputInterpolatedSubrect.baseY });
 
 	GetViewMatrix(params, data.viewMatrix);
+	const bool viewKept = context->lastView.Fill(data.viewMatrix);
+	if (static bool said = false; viewKept && !std::exchange(said, true))
+		Log::Info("A frame came without the game's camera, which the ones before it had. Such frames keep the view of the one before, or XeFG would take them for another scene");
 	GetProjectionMatrix(params, depthInverted, allowDepthInference, (float)settings.width / (float)settings.height,
 		data.projectionMatrix);
 
@@ -4730,7 +4750,10 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (captured && previous.valid && context->resetLogTracker.Observe(context->pairValid, resetMask))
 		Log::Info("fg_reset \"reason\":\"{}\"", FgResetPolicy::FormatReasons(resetMask));
 	if (captured && warp_probe::IsEnabled())
-		warp_probe::ObserveFrame(data.viewMatrix, reset || !context->pairValid, nowTickMs);
+	{
+		static constexpr float none[16]{};
+		warp_probe::ObserveFrame(viewKept ? none : data.viewMatrix, reset || !context->pairValid, nowTickMs);
+	}
 	context->batchGeneratedThrough = 0;
 	context->directOutput = false;
 	frame.valid = captured;
@@ -6669,7 +6692,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	{
 		HangWatchdog::Beat("DX12::CaptureRealFrame", true);
 		vramGuarded = PollVramGuard(requestedCount);
-		WatchMovedOff();
+		WatchMemory();
 		if (abProfiler.IsActive())
 			abProfiler.BeginStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::Capture);
 		bool batchedOutputRealDone = false;

@@ -215,6 +215,7 @@ namespace StallWatchdog
 	using LogFn = void (*)(const std::string& jsonFields) noexcept;
 	using StallNotifyFn = void (*)() noexcept;
 	using StacksFn = bool (*)(const char* stage) noexcept;
+	using LookFn = uint32_t (*)(uint64_t nowMs, uint64_t lastFrameMs) noexcept;
 	using RouteFn = const char* (*)() noexcept;
 	using WrappedFn = std::string (*)();
 
@@ -257,6 +258,7 @@ namespace StallWatchdog
 			std::atomic<StallNotifyFn> stallNotifyFn{ nullptr };
 			std::atomic<StallNotifyFn> pollFn{ nullptr };
 			std::atomic<StacksFn> stacksFn{ nullptr };
+			std::atomic<LookFn> lookFn{ nullptr };
 
 			std::mutex threadMutex;
 			std::condition_variable cv;
@@ -344,9 +346,14 @@ namespace StallWatchdog
 			const char* standing = nullptr; // the stall that is in the log, and what the threads do in it isn't yet
 			for (;;)
 			{
+				for (uint64_t left = kPollIntervalMs; left != 0u;)
 				{
+					const auto lookFn = s.lookFn.load(std::memory_order_acquire);
+					const uint64_t wanted = lookFn ? lookFn(SteadyNowMs(), s.contextActive.load(std::memory_order_acquire) ? s.lastEvalActivityMs.load(std::memory_order_acquire) : 0u) : 0u;
+					const uint64_t wait = wanted != 0u && wanted < left ? wanted : left;
 					std::unique_lock lock(s.threadMutex);
-					s.cv.wait_for(lock, std::chrono::milliseconds(kPollIntervalMs));
+					s.cv.wait_for(lock, std::chrono::milliseconds(wait));
+					left -= wait;
 				}
 				if (const auto pollFn = s.pollFn.load(std::memory_order_acquire))
 					pollFn();
@@ -433,6 +440,13 @@ namespace StallWatchdog
 	inline void SetStacksCallback(StacksFn fn) noexcept
 	{
 		detail::State().stacksFn.store(fn, std::memory_order_release);
+	}
+
+	// Called between two looks, with when the game last had a frame made, 0 for never: for what is over before the watchdog minds it (ShortFreeze.h). It says
+	// in how many ms it wants to be called again, 0: with the watchdog's next look
+	inline void SetLookCallback(LookFn fn) noexcept
+	{
+		detail::State().lookFn.store(fn, std::memory_order_release);
 	}
 
 	inline void OnContextReady(LogFn logFn, RouteFn routeFn, WrappedFn wrappedFn) noexcept

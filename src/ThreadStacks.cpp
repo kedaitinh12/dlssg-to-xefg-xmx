@@ -3,9 +3,12 @@
 
 #include "Log.h"
 #include "Plugin.h"
+#include "ShortFreeze.h"
 #include "StallWatchdog.h"
 
 #include <cstring>
+#include <string>
+#include <vector>
 
 namespace
 {
@@ -33,10 +36,43 @@ namespace
 		}
 		return true;
 	}
+
+	// The same for a game that stands still for a moment only
+	uint32_t OnLook(uint64_t now, uint64_t last) noexcept
+	{
+		static ShortFreeze freeze;
+		static std::vector<std::string> kept;
+		if (!Plugin::options.freezeStacks.load(std::memory_order_relaxed))
+			return 0u;
+		try
+		{
+			switch (freeze.Look(now, last))
+			{
+			case ShortFreeze::Do::Take:
+				kept = ThreadStacks::Take();
+				break;
+			case ShortFreeze::Do::Tell:
+				Log::Info("freeze: the game made no frame for about {} ms and went on. After {} ms of them:", freeze.Stood(), freeze.Into());
+				for (const std::string& line : kept)
+					Log::Info("freeze {}", line);
+				[[fallthrough]];
+			case ShortFreeze::Do::Drop:
+				kept.clear();
+				break;
+			default:
+				break;
+			}
+		}
+		catch (...)
+		{
+		}
+		return ShortFreeze::kLook;
+	}
 } // namespace
 
 void ThreadStacks::WatchStalls() noexcept
 {
 	Prepare();
 	StallWatchdog::SetStacksCallback(&OnStall);
+	StallWatchdog::SetLookCallback(&OnLook);
 }

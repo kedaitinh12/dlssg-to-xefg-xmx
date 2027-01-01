@@ -261,6 +261,78 @@ private:
 	ComPtr<ID3D11RenderTargetView> target;
 };
 
+// Another mod's window over the game: the mouse goes through it, and it has a larger picture than the game's and more of them. It lies beside the display
+// here, or it would be in the way of the looks at the game
+class LaidOverIt
+{
+public:
+	~LaidOverIt() { Stop(); }
+	void Start()
+	{
+		thread = std::thread([this] {
+			WNDCLASSW wc{};
+			wc.lpfnWndProc = DefWindowProcW;
+			wc.hInstance = GetModuleHandleW(nullptr);
+			wc.lpszClassName = L"StandaloneTestOverlay";
+			RegisterClassW(&wc);
+			const HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, wc.lpszClassName, L"overlay", WS_POPUP, -4000, -4000, 1280, 800, nullptr,
+				nullptr, wc.hInstance, nullptr);
+			SetLayeredWindowAttributes(window, 0, 200, LWA_ALPHA);
+			ShowWindow(window, SW_SHOWNOACTIVATE);
+			ComPtr<IDXGIFactory4> factory;
+			ComPtr<ID3D11Device> device;
+			ComPtr<ID3D11DeviceContext> context;
+			ComPtr<IDXGISwapChain> chain;
+			ComPtr<ID3D11Texture2D> back;
+			ComPtr<ID3D11RenderTargetView> target;
+			DXGI_SWAP_CHAIN_DESC d{};
+			d.BufferDesc = { 1280, 800, {}, DXGI_FORMAT_R8G8B8A8_UNORM, {}, {} };
+			d.SampleDesc.Count = 1;
+			d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+			d.BufferCount = 1; // the older kind: the newer one can't be transparent
+			d.OutputWindow = window;
+			d.Windowed = TRUE;
+			const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+			if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))))
+				return;
+			const auto adapter = Warp(factory.Get());
+			if (FAILED(D3D11CreateDevice(adapter.Get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context)) ||
+				FAILED(factory->CreateSwapChain(device.Get(), &d, &chain)) || FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&back))) ||
+				FAILED(device->CreateRenderTargetView(back.Get(), nullptr, &target)))
+				return;
+			while (!over.load())
+			{
+				MSG m{};
+				while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
+					DispatchMessageW(&m);
+				// Its menu is open for half of the time, and it takes the mouse then
+				SetWindowLongPtrW(window, GWL_EXSTYLE, (GetWindowLongPtrW(window, GWL_EXSTYLE) & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT)) | (shown % 100u < 50u ? WS_EX_TRANSPARENT : 0));
+				const float red[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+				context->ClearRenderTargetView(target.Get(), red);
+				if (FAILED(chain->Present(0, 0)))
+					break;
+				++shown;
+				Sleep(10);
+			}
+			target.Reset();
+			back.Reset();
+			chain.Reset();
+			DestroyWindow(window);
+		});
+	}
+	void Stop()
+	{
+		over = true;
+		if (thread.joinable())
+			thread.join();
+	}
+	std::atomic<uint32_t> shown{ 0u };
+
+private:
+	std::atomic<bool> over{ false };
+	std::thread thread;
+};
+
 // The debug layer sees what the standalone does with the game's queue and buffers
 // Says which call of a game failed, a check only tells that the game didn't go on
 bool Went(HRESULT hr, const char* call, ID3D12Device* device)
@@ -1589,7 +1661,7 @@ int main(int argc, char** argv)
 	const std::string api = argc > 1 ? argv[1] : "d3d11";
 	const double seconds = argc > 2 ? std::atof(argv[2]) : 6.0;
 	if (api == "d3d11" && sizeof(void*) == 8u)
-		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds) + Another(L"d3d11slow", seconds) + Another(L"outside", seconds);
+		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds) + Another(L"d3d11slow", seconds) + Another(L"d3d11overlaid", seconds) + Another(L"outside", seconds);
 	if (api == "d3d11scene" && sizeof(void*) == 8u)
 		gFailed += Another(L"d3d11taa", seconds) + Another(L"unity11", seconds, L"UnityUpscalerBridge-test.exe");
 	if (api == "d3d12scene" && sizeof(void*) == 8u)
@@ -1617,7 +1689,7 @@ int main(int argc, char** argv)
 	const bool never = api == "d3d12noxefg", fails = api == "d3d12xefgfails"; // XeFG: Frayxel takes over
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", never ? L"2" : fails ? L"3" : L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk", scene = vulkan || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow",
+	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk", scene = vulkan || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera", looking = api == "d3d11look", twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow", laid = api == "d3d11overlaid",
 		overlaid = api == "d3d9interface" || api == "d3d9exinterface", waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
 	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
 	const UINT startWidth = scene || unity || within ? 800u : taa ? 576u : 320u, startHeight = scene || unity || within ? 450u : taa ? 324u : 200u;
@@ -1747,6 +1819,13 @@ int main(int argc, char** argv)
 	const HWND window = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"standalone_test", WS_POPUP | WS_VISIBLE, 40, 40, static_cast<int>(startWidth), static_cast<int>(startHeight),
 		nullptr, nullptr, wc.hInstance, nullptr);
 	SetForegroundWindow(window);
+	LaidOverIt overlay;
+	if (laid) // it is there before the game's first picture
+	{
+		overlay.Start();
+		for (int i = 0; i < 200 && overlay.shown < 5u; ++i)
+			Sleep(50);
+	}
 	std::unique_ptr<Game> game;
 	DebugMessages* twelve = nullptr;
 	Game12* plain = nullptr;
@@ -1766,7 +1845,7 @@ int main(int argc, char** argv)
 		twelve = g.get();
 		game = std::move(g);
 	}
-	else if (api == "d3d11" || twice || steady || slowly || outside)
+	else if (api == "d3d11" || twice || steady || slowly || outside || laid)
 		game = std::make_unique<Game11>();
 	else if (api == "d3d11scene")
 		game = std::make_unique<SceneGame11>();
@@ -1906,6 +1985,12 @@ int main(int argc, char** argv)
 	constexpr int kAfterResize = 12;
 	PROCESS_INFORMATION other{}; // XeMFG-Host.exe, from outside
 	const auto finish = [&] {
+		if (laid)
+		{
+			Check("another mod's window over the game isn't taken for the game's", overlay.shown > 20u && Count(Text(log), "a window that the mouse goes through") == 1u,
+				std::to_string(overlay.shown) + " pictures of its own");
+			overlay.Stop();
+		}
 		if (twelve)
 		{
 			std::string message;
@@ -1972,6 +2057,13 @@ int main(int argc, char** argv)
 	const bool started = until(scene || taa || unity || within ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene || taa || unity || within ? 12u : 24u); });
 	Check("the host shows its frames", started && Count(Text(log), "host: showing") >= 1u && Count(Text(hostLog), "host: showing") >= 1u, std::to_string(shownFrames()) + " frames, " +
 		std::to_string(n) + " pictures");
+	if (laid)
+	{
+		const size_t before = shownFrames();
+		Check("its frames are the game's, and go on being that", started && play(24, nullptr) && shownFrames() > before + 12u && Count(Text(log) + Text(hostLog), "1280x800") == 0u &&
+			Count(Text(log) + Text(hostLog), "320x200") >= 1u, std::to_string(shownFrames() - before) + " frames for 24 pictures");
+		return finish();
+	}
 	if (api == "d3d12")
 		Check("the log says how the game waits", Count(Text(log), "the game's swap chain: 3 buffers, the game doesn't wait for it") == 1u);
 	if (api == "d3d12" && started && game->Queue())

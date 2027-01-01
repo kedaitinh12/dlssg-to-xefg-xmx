@@ -122,6 +122,8 @@ int main(int argc, char** argv)
 	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
 	bool cuts = false; // to other scenes, of which the game tells neither by a reset nor by its camera
+	bool gaps = false; // every third of the game's frames comes without its camera
+	uint32_t given = 0u;
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
 	gPlugin.settings = { { "overlap", "0" }, { "xefghostmode", "1" }, { "hudtiermodeversion", "2" } };
 	for (int i = 1; i < argc; ++i)
@@ -160,6 +162,7 @@ int main(int argc, char** argv)
 		else if (a == "-slide") { if (std::sscanf(next(), "%lf,%lf", &scene.slide[0], &scene.slide[1]) != 2) return 2; }
 		else if (a == "-told") scene.told = true;
 		else if (a == "-cuts") cuts = true;
+		else if (a == "-gaps") gaps = true;
 		else if (a == "-untold") scene.untold = true;
 		else if (a == "-settle") settle = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-before") before = static_cast<uint32_t>(std::atoi(next()));
@@ -260,9 +263,10 @@ int main(int argc, char** argv)
 		params.Set("DLSSG.EnableInterp", 1u);
 		params.Set("DLSSG.Reset", restart ? 1u : 0u);
 		params.Set("DLSSG.MultiFrameCount", frames);
-		params.Set("DLSSG.CameraNear", 0.1f);
-		params.Set("DLSSG.CameraFar", 1000.0f);
-		params.Set("DLSSG.CameraFOV", static_cast<float>(Scene::kFov));
+		const bool lacks = gaps && ++given % 3u == 0u;
+		params.Set("DLSSG.CameraNear", lacks ? 0.0f : 0.1f);
+		params.Set("DLSSG.CameraFar", lacks ? 0.0f : 1000.0f);
+		params.Set("DLSSG.CameraFOV", lacks ? 0.0f : static_cast<float>(Scene::kFov));
 		params.Set("DLSSG.CameraAspectRatio", static_cast<float>(W) / static_cast<float>(H));
 		const char* const axes[4] = { "Pos", "Up", "Right", "Fwd" };
 		// In the game's world y goes up
@@ -270,7 +274,7 @@ int main(int argc, char** argv)
 		const double vectors[4][3] = { { 0, 0, 0 }, { -m[1][0], m[1][1], -m[1][2] }, { m[0][0], -m[0][1], m[0][2] }, { m[2][0], -m[2][1], m[2][2] } };
 		for (int a = 0; a < 4; ++a)
 			for (int c = 0; c < 3; ++c)
-				params.Set((std::string("DLSSG.Camera") + axes[a] + "XYZ"[c]).c_str(), cuts ? 0.0f : static_cast<float>(vectors[a][c]));
+				params.Set((std::string("DLSSG.Camera") + axes[a] + "XYZ"[c]).c_str(), cuts || lacks ? 0.0f : static_cast<float>(vectors[a][c]));
 		for (uint32_t i = 1u; i <= frames; ++i)
 		{
 			params.Set("DLSSG.MultiFrameIndex", i);

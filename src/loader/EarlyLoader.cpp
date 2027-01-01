@@ -1,5 +1,6 @@
 #include "EarlyLoaderCore.h"
 #include "../LogDirPolicy.h"
+#include "../WhyNotLoaded.h"
 #include "SessionMarkerWin.h"
 #include "../optiscaler_plugin.h"
 
@@ -217,8 +218,9 @@ namespace
 		HMODULE module = LoadLibraryW(selected.path.c_str());
 		if (!module)
 		{
-			WriteLog("error", std::format("LoadLibraryW failed for {} (error {})",
-				EarlyLoader::PathToUtf8(selected.path), GetLastError()));
+			const DWORD error = GetLastError();
+			WriteLog("error", std::format("LoadLibraryW failed for {} (error {}): {}",
+				EarlyLoader::PathToUtf8(selected.path), error, WhyNotLoaded::Text(error)));
 			FlushLogNextToDll(selected.path);
 			return;
 		}

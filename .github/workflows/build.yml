@@ -2200,6 +2200,71 @@ jobs:
           Remove-Item env:XEFG_XMX_PASSES, env:XEFG_SPLAT_PAD
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
+      # Every third of the game's frames comes without its camera: XeFG took the others for another scene and showed an old picture once more instead of one in
+      # between, 8 of 23 (src/LastView.h). The made-up game's picture doesn't depend on what it tells of its camera, so every byte is the same
+      - name: Frames that come without the game's camera
+        if: ${{ !cancelled() && matrix.part == 3 }}
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxell.dll" -OutFile e2e\libxell.dll
+          if ((Get-FileHash e2e\libxell.dll).Hash -ne "D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7") { throw "Unexpected hash of libxell.dll" }
+          $failed = @()
+          function Run([string]$name, [string]$program, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & "e2e\$program.exe" e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 60
+          }
+          Run "DLSS-G's frames" "end_to_end" @("-save", "e2e\camera.bin")
+          Run "The same without the camera in every third" "end_to_end" @("-gaps", "-against", "e2e\camera.bin", "-atmost", "0", "0")
+          Run "XeFG's own swap chain" "host_route" @("-frames", "1", "-games", "24", "-save", "e2e\camera_host.bin")
+          Run "The same without the camera in every third" "host_route" @("-frames", "1", "-games", "24", "-gaps", "-against", "e2e\camera_host.bin", "-atmost", "0", "0")
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+      # Neither of the two test programs shuts anything down, as many a game doesn't: what was compiled has to be there again all the same
+      # (src/WriteSoon.h), and the frames made with it are the same
+      - name: Compiled pipelines are kept for the next start
+        if: ${{ !cancelled() && matrix.part == 3 }}
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          if (-not (Test-Path e2e\libxell.dll)) {
+            Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxell.dll" -OutFile e2e\libxell.dll
+          }
+          if ((Get-FileHash e2e\libxell.dll).Hash -ne "D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7") { throw "Unexpected hash of libxell.dll" }
+          $kept = "$env:LOCALAPPDATA\dlssg-to-xefg\d3d12_pso_cache_v1_*.bin"
+          $failed = @()
+          function Run([string]$name, [string]$program, [string]$line, [bool]$again, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            if (-not $again) { Remove-Item $kept -ErrorAction SilentlyContinue }
+            & "e2e\$program.exe" e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            $code = $LASTEXITCODE
+            $told = @(Get-Content e2e\*.log | Where-Object { $_ -match $line })
+            $told | Select-Object -First 4
+            $files = @(Get-ChildItem $kept -ErrorAction SilentlyContinue)
+            $files | ForEach-Object { Write-Host "$($_.Name): $($_.Length) bytes" }
+            $found = if ($told -and $told[0] -match $line) { [int]$Matches[1] } else { -1 }
+            if ($code -eq 0 -and $files -and $files[0].Length -gt 1000 -and $(if ($again) { $found -gt 0 } else { $found -eq 0 })) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, {1} pipelines from before, the mod's log:" -f $code, $found)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 60
+          }
+          $line = "context timing: .*pso_cache_hits=(\d+)"
+          Run "DLSS-G, the first start" "end_to_end" $line $false @("-save", "e2e\kept.bin")
+          Run "DLSS-G, the next one" "end_to_end" $line $true @("-against", "e2e\kept.bin", "-atmost", "0", "0")
+          $line = "Host XeFG context: pipelines kept from before (\d+)"
+          Run "XeFG's own swap chain, the first start" "host_route" $line $false @("-frames", "1", "-games", "24", "-save", "e2e\kept_host.bin")
+          Run "XeFG's own swap chain, the next one" "host_route" $line $true @("-frames", "1", "-games", "24", "-against", "e2e\kept_host.bin", "-atmost", "0", "0")
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
       # Part 4 is at its time limit as it is
       - name: Frames of XeFG's own swap chain, one more
         if: ${{ !cancelled() && matrix.part == 1 }}
@@ -2443,6 +2508,11 @@ jobs:
             Run "It follows a car, Cleaner trails" ($sharp + $trails + ("-set", "HudTierMode=5", "-disc", "0,0", "-pan", "40,0", "-before", "20", "-better", "3.1,26.5,1.4,1023,4.2,1023,2.1"))
             Run "The same by the game's picture without HUD" ($byPicture + $trails + ("-disc", "0,0", "-pan", "40,0", "-before", "20", "-better", "3.3,2.2,1.4,1023,8.0,1023,2.6"))
           }
+          # Every third of the game's frames without its camera (src/LastView.h), as on WARP
+          Part 7 {
+            Run "With the game's camera" @("-save", "e2e\camera.bin")
+            Run "Without it in every third frame" @("-gaps", "-against", "e2e\camera.bin", "-atmost", "0", "0")
+          }
           # The kernels for an RX 6000. lavapipe has neither its lanes nor its products: XEFG_FAST_NETWORKS_TEST lets a device that is the CPU take them
           Part 9 {
             $performance = "-set", "HudTierMode=5", "-set", "NetworkPath=5"
@@ -2462,6 +2532,16 @@ jobs:
               "-against", "e2e\usual.bin", "-atmost", "0", "0"))
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+      # The test program doesn't shut anything down, as many a game doesn't: what was compiled is kept all the same (src/WriteSoon.h), and every run above
+      # but the first has started with it. lavapipe itself keeps nothing there, its file has the 32 bytes of Vulkan's header alone
+      - name: Compiled pipelines are kept for the next start
+        if: ${{ !cancelled() && matrix.part == 7 }}
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem "$env:LOCALAPPDATA\dlssg-to-xefg\vk_base_cache_v1_*.bin" -ErrorAction SilentlyContinue)
+          $files | ForEach-Object { Write-Host "$($_.Name): $($_.Length) bytes, $($_.LastWriteTime)" }
+          if (-not $files -or $files[0].Length -lt 32) { throw "No file was kept" }
 
       # DP4A Performance with the U-Net at a part of its size, as on WARP. Every kind of kernels makes the same frames at the smaller size, too, and the frame
       # in the middle stays what it is while only the side frames have the smaller one. lavapipe takes the kernels with XEFG_FAST_NETWORKS_TEST alone.

@@ -130,6 +130,26 @@ static void TestCard()
 			CHECK(w.Add(0.0) == Says::Nothing);
 		CHECK(w.Add(0.0) == Says::Back && w.Add(0.0) == Says::Nothing && w.Add(70.0) == Says::Off);
 	}
+	// What Windows has left for programs: not for a moment, once, and again only after there was room
+	{
+		PromiseWatch w;
+		using Says = PromiseWatch::Says;
+		const auto left = [](double mb, double all = 24576.0) { return Promise{ 16384.0, all, mb }; };
+		CHECK(w.Add({}) == Says::Nothing && w.Add(left(9000.0)) == Says::Nothing && w.Add(left(700.0)) == Says::Nothing && w.Add(left(5000.0)) == Says::Nothing);
+		CHECK(w.Add(left(700.0)) == Says::Nothing && w.Add(left(600.0)) == Says::Short && w.Add(left(100.0)) == Says::Nothing && w.Add(left(1500.0)) == Says::Nothing);
+		for (int i = 0; i < 4; ++i)
+			CHECK(w.Add(left(4000.0)) == Says::Nothing);
+		CHECK(w.Add(left(4000.0)) == Says::Enough && w.Add(left(4000.0)) == Says::Nothing);
+		int told = 0;
+		for (int i = 0; i < 400; ++i)
+			told += w.Add(left(i / 8 % 2 ? 9000.0 : 300.0)) == Says::Short;
+		CHECK(told == 9); // ten in a run
+		PromiseWatch large; // of much, a twentieth would be a lot
+		CHECK(large.Add(left(3000.0, 131072.0)) == Says::Nothing && large.Add(left(3000.0, 131072.0)) == Says::Nothing);
+		CHECK(large.Add(left(1500.0, 131072.0)) == Says::Nothing && large.Add(left(1500.0, 131072.0)) == Says::Short);
+	}
+	CHECK(Overlap(100.0, 160.0, 90.0, 104.0) == 4.0 && Overlap(100.0, 160.0, 120.0, 123.0) == 3.0 && Overlap(100.0, 160.0, 150.0, 1e300) == 10.0);
+	CHECK(Overlap(100.0, 160.0, 20.0, 24.0) == 0.0 && Overlap(100.0, 160.0, 161.0, 170.0) == 0.0 && Overlap(100.0, 160.0, 120.0, 24.0) == 0.0);
 	CHECK(!Spills(kUnknown) && !Spills(12.0) && Spills(700.0));
 	CHECK(SlowedText(kSlowedUnknown, "+") == "unknown" && SlowedText(SlowedBy(0u), "+") == "no" && SlowedText(SlowedBy(0x1u), "+") == "no"); // idle
 	CHECK(SlowedText(SlowedBy(0x4u), "+") == "power" && SlowedText(SlowedBy(0x8u | 0x40u), "+") == "heat" && SlowedText(SlowedBy(0x4u | 0x20u), "+") == "power+heat");

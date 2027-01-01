@@ -120,7 +120,8 @@ void SetTensorCoresEnabled(ID3D12Device*, bool enabled) noexcept;
 
 bool InstallCoopMatrix(ID3D12Device*, const wchar_t* moduleDir, const CoopMatrixOptions&, std::string& reason) noexcept;
 void SetCoopMatrixEnabled(ID3D12Device*, bool enabled) noexcept;
-void FlushCoopMatrixCache(ID3D12Device*) noexcept;
+// The pipelines that are new are kept for the next start, by another thread (WriteSoon.h). Where all of a context's are made
+void FlushPipelineCaches(ID3D12Device*) noexcept;
 bool HasCoopMatrixStride5(ID3D12Device*) noexcept;
 void ResetCoopMatrixBatchStride(ID3D12Device*) noexcept;
 void ConsumeCoopMatrixBatchStride(ID3D12Device*, uint32_t& outStride4, uint32_t& outStride5, uint32_t& outFallbacks) noexcept;
