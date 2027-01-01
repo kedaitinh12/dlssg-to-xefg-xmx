@@ -27,6 +27,7 @@ struct GameOutput
 {
 	uint32_t frameCount = 1u;    // generated ones between two of the game's
 	bool vulkan = false;         // vkd3d-proton's device, where the mod's lists are others
+	bool at2x = false;           // at 2x as well: on native Vulkan, where XeFG itself never writes the game's picture
 	bool on = true;              // the option
 	bool xefgWritesIt = false;   // the old way, for this frame
 	bool has = false;
@@ -44,7 +45,7 @@ constexpr const char* CheckGameOutput(const GameOutput& in) noexcept
 		return "off_in_menu";
 	if (in.vulkan)
 		return "vulkan";
-	if (in.frameCount <= 1u)
+	if (in.frameCount <= 1u && !in.at2x)
 		return "not_at_2x";
 	if (in.xefgWritesIt)
 		return "xefg_writes_it";
@@ -62,6 +63,8 @@ constexpr const char* CheckGameOutput(const GameOutput& in) noexcept
 }
 
 inline std::atomic<const char*> gReason{ "not_run" }; // CheckGameOutput's for the last generated frame, for the menu
+inline std::atomic<const char*> gVulkanReason{ "not_run" }; // native Vulkan's own (VulkanRuntime.cpp), and how many went without the copy
+inline std::atomic<uint64_t> gVulkanFrames{ 0u };
 
 // ---- The log -------------------------------------------------------------------------------------------------------------------------------
 

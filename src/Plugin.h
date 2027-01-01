@@ -110,6 +110,8 @@ namespace Plugin
 		// From 3x on Direct3D 12: this mod's composition writes a generated frame into the game's picture itself, which saves the copy. Any other is
 		// copied there (ComposeIntoOutput, XEFG_COMPOSE_INTO_OUTPUT; Timing/MfgOutputsPolicy.h)
 		std::atomic_bool composeIntoOutput = true;
+		// The same on native Vulkan, at 2x too (ComposeIntoOutputVulkan). Off: only the game's word says that a shader may write its picture
+		std::atomic_bool composeIntoOutputVulkan = false;
 		// And the old way: XeFG gets the game's picture for the first one. Off, as in upstream and in Valarck's builds since 131, where a tester saw old
 		// pictures between the new ones from 3x on (MfgDirectOutput, XEFG_MFG_DIRECT_OUTPUT). Over vkd3d-proton it's on whatever this says
 		std::atomic_bool mfgDirectOutput = false;

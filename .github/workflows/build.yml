@@ -2706,6 +2706,14 @@ jobs:
             $env:XEFG_FAST_NETWORKS_TEST = "2"
             Run "Faster networks, one of which writes something else" ($performance + ("-set", "FastNetworks=1", "-settle", "300", "-status", "Faster networks (Vulkan, RDNA 2) | off: pipeline_failed",
               "-against", "e2e\usual.bin", "-atmost", "0", "0"))
+            Remove-Item env:XEFG_FAST_NETWORKS_TEST
+            # The composition writes into the game's picture, which has to be the same as by a copy: at 4x, and at 2x with what is drawn over it behind XeFG
+            $into = "-set", "ComposeIntoOutputVulkan=1", "-status", "Skip the last copy of generated frames (Vulkan, Experimental) | on, "
+            Run "Copied, 4x" ($quads + ("-set", "HudTierMode=5", "-frames", "3", "-save", "e2e\copied.bin"))
+            Run "Into the game's picture, 4x" ($quads + $into + ("-set", "HudTierMode=5", "-frames", "3", "-against", "e2e\copied.bin", "-atmost", "0", "0"))
+            $over = $quads + $cleaner + ("-set", "CleanTrails=1", "-bits", "8", "-motion", "full")
+            Run "Copied, Cleaner UI and GhostBuster, 8 bits" ($over + ("-save", "e2e\copied.bin"))
+            Run "Into the game's picture, Cleaner UI and GhostBuster, 8 bits" ($over + $into + ("-against", "e2e\copied.bin", "-atmost", "0", "0"))
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 

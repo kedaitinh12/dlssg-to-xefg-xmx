@@ -1104,6 +1104,15 @@ public:
             !sharpHudForcedOff_.load(std::memory_order_acquire);
     }
     void SetCleanerUiWanted(bool on) noexcept { cleanerUiWanted_.store(on, std::memory_order_release); }
+    // Only from the thread that records, between two calls of XeFG's
+    void OfferOutput(VkImageView view, VkFormat format, uint32_t width, uint32_t height) noexcept { offered_ = {view, format, width, height, false}; }
+    bool TakeOffered() noexcept { return std::exchange(offered_, {}).written; }
+    // In place of an output that is seen in this format and has this size
+    VkImageView OfferedFor(VkFormat format, uint64_t width, uint32_t height) const noexcept
+    {
+        return offered_.view && offered_.format == format && offered_.width == width && offered_.height == height ? offered_.view : VK_NULL_HANDLE;
+    }
+    void NoteOfferedWritten() noexcept { offered_.written = true; }
     void SetCleanerUiPair(uint32_t pair, Resource* older, Resource* newer, Resource* olderShown, Resource* newerShown, bool alone, bool byAlpha) noexcept
     {
         cleanerUiAlone_.store(alone, std::memory_order_release);
@@ -1447,6 +1456,7 @@ private:
     std::atomic<bool> cleanerUiByImage_{false};   // the pipelines for those
     std::atomic<bool> cleanerUiMade_{false};      // and the ones that make them
     std::atomic<bool> cleanerUiByAlpha_{false};
+    struct Offered { VkImageView view = VK_NULL_HANDLE; VkFormat format = VK_FORMAT_UNDEFINED; uint32_t width = 0, height = 0; bool written = false; } offered_;
     std::mutex interfaceShownMutex_;
     Program interfaceShownProgram_;
     PipelineState::OpticalPipeline interfaceShown_[2]{}; // for an output of 10 bits and for others

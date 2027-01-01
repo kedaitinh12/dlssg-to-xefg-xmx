@@ -14,6 +14,7 @@
 #include "../VulkanRuntime.h"
 #include "../PerfOptions.h"
 #include "../Timing/FeatureMeasure.h"
+#include "../Timing/MfgOutputsPolicy.h"
 
 #include "../FrameGenerator.h"
 #include "../FgResetPolicy.h"
@@ -704,6 +705,38 @@ namespace
 		std::array<ID3D12Resource*, MaxGenerated> execOutputs{};
 		std::array<xefgd_2d_t, MaxGenerated> execBases{};
 		uint32_t generatedThrough = 0; // the batch's outputs recorded so far
+
+		// The game's picture for the frame that is being generated, where a composition of this mod's own may write into it (ComposeIntoOutputVulkan)
+		struct
+		{
+			VkImageView view = VK_NULL_HANDLE;
+			VkImage image = VK_NULL_HANDLE;
+			VkFormat format = VK_FORMAT_UNDEFINED;
+		} gamePicture;
+		bool wroteGamePicture = false; // one did: nothing is left to copy
+	};
+
+	// What goes over a generated frame behind XeFG goes where that one is: in the game's picture, or in the mod's own
+	class InGamePicture
+	{
+	public:
+		InGamePicture(Feature& f, uint32_t output) noexcept : f_(f), output_(output)
+		{
+			if (f.wroteGamePicture && output < f.outputViews.size())
+				own_ = std::exchange(f.outputViews[output], f.gamePicture.view);
+		}
+		~InGamePicture()
+		{
+			if (own_)
+				f_.outputViews[output_] = own_;
+		}
+		InGamePicture(const InGamePicture&) = delete;
+		InGamePicture& operator=(const InGamePicture&) = delete;
+
+	private:
+		Feature& f_;
+		uint32_t output_;
+		VkImageView own_ = VK_NULL_HANDLE;
 	};
 
 	// v17r74 (H): one line per overlay exit, after the state machine reported it (logged only if its entry was).
@@ -3590,12 +3623,15 @@ namespace
 			cleanerUiFrames = cleanerUi ? xvk::GetSharpHudStats(d.d3d.Get()).cleanerUiFrames : 0u;
 			composed = xvk::OpticalComposeCommitCount(d.d3d.Get());
 		}
+		if (d.d3d)
+			xvk::OfferOutput(d.d3d.Get(), range.count == 1u ? f.gamePicture.view : VK_NULL_HANDLE, f.gamePicture.format, f.width, f.height);
 		xvk::SetPairFrames(range.first + 1u, f.exec.numInterpolatedFrames);
 		xvk::DescribePair(f.context, f.exec.prev.viewMatrix, f.exec.next.viewMatrix, f.exec.next.resetHistory != 0u);
 		const bool dotPortBegan = vkDotGate.active && xvk::BeginDotPort(f.list.Get(), vkDotGate.waveSize, f.model);
 		CurvedFrames::Begin(f.exec.prev.viewMatrix, f.exec.next.viewMatrix, f.exec.next.projectionMatrix, f.exec.next.resetHistory != 0u);
 		const xefgd_result_t result = CallXeFG("Execute", [&] { return XeFG::Execute(f.context, f.list.Get(), f.exec); });
 		CurvedFrames::End();
+		f.wroteGamePicture = d.d3d && xvk::TakeOffered(d.d3d.Get()) && result == XEFGD_RESULT_SUCCESS;
 		if (d.d3d)
 			xvk::SetCleanerUiPair(d.d3d.Get(), 0u); // the slots can go before the next recording
 		// XeFG's own composition has no interface then: it gets the newer frame's below
@@ -3695,6 +3731,10 @@ namespace
 		}
 		if (const auto rec = f.execErrDedup.OnSuccess(); rec.hasPrevSummary)
 			Log::Info("Vulkan: XeFG Execute recovered (previous code {} repeated {}x)", rec.prevCode, rec.prevSuppressed);
+
+		const InGamePicture inGame(f, range.first);
+		if (f.wroteGamePicture && xefg_mfg_outputs::gVulkanFrames.fetch_add(1u, std::memory_order_relaxed) == 0u)
+			Log::Info("compose_into_output \"state\":\"on\",\"api\":\"vulkan\"");
 
 		// A crosshair, which XeFG tears while a panel slides
 		StampPanels(d, f, command, range);
@@ -3849,7 +3889,7 @@ namespace
 					const uint32_t outIdx = range.first + k;
 					if (outIdx >= f.outputs.size() || !f.outputs[outIdx])
 						continue;
-					const VkImage outImg = xvk::ImageOf(f.outputs[outIdx].Get());
+					const VkImage outImg = f.wroteGamePicture ? f.gamePicture.image : xvk::ImageOf(f.outputs[outIdx].Get());
 					if (outImg)
 						d.vkCmdCopyImage(command, bbImg, VK_IMAGE_LAYOUT_GENERAL, outImg, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
 				}
@@ -3862,6 +3902,39 @@ namespace
 
 		f.generatedThrough = range.through;
 		return true;
+	}
+
+	// Into f.gamePicture, where a shader may write this frame's picture of the game: NGX says so for each. It's in the general layout, as for a copy
+	void OfferGamePicture(Feature& f, const NGXParameter& parameters, uint32_t count)
+	{
+		f.gamePicture = {};
+		const NgxResource* const given = ImageParameter(parameters, "DLSSG.OutputInterpolated");
+		if (!given)
+			return;
+		const NgxResource& output = *given;
+		xefg_mfg_outputs::GameOutput into;
+		into.frameCount = count;
+		into.at2x = true;
+		into.on = Plugin::options.composeIntoOutputVulkan.load(std::memory_order_relaxed);
+		into.has = output.imageView && output.image;
+		into.uav = output.readWrite && output.range.baseMipLevel == 0u && output.range.baseArrayLayer == 0u;
+		into.sameFormat = IsVkToneMapSupported(f.format) &&
+			static_cast<uint32_t>(output.format) == VulkanPolicy::ColorStorageViewFormat(static_cast<uint32_t>(f.format), gDevice.bgra8StorageSupported);
+		into.sameSize = output.width == f.width && output.height == f.height;
+		const NgxResource* const real = ImageParameter(parameters, "DLSSG.OutputReal");
+		into.isTheRealOne = real && real->image == output.image;
+		for (const char* const name : { "DLSSG.Backbuffer", "DLSSG.HUDLess", "DLSSG.UI", "Opti.Hudless" })
+			if (const NgxResource* const in = ImageParameter(parameters, name); in && in->image == output.image)
+				into.isAnInput = true;
+		into.partOnly = f.hasOutputInterpolatedSubrect && VulkanPolicy::IsStrictSubrect(f.outputInterpolatedSubrect, output.width, output.height);
+		const char* const reason = xefg_mfg_outputs::CheckGameOutput(into);
+		xefg_mfg_outputs::gVulkanReason.store(reason, std::memory_order_relaxed);
+		if (std::strcmp(reason, "ok") == 0)
+		{
+			f.gamePicture.view = output.imageView;
+			f.gamePicture.image = output.image;
+			f.gamePicture.format = output.format;
+		}
 	}
 
 	// The batch's first evaluation: the inputs into the current slot, XeFG's call for the batch, then the outputs `range`
@@ -4604,6 +4677,7 @@ namespace
 		f.exec.networkScales = FineFlow::Scales(Plugin::options.fineFlow.load(std::memory_order_relaxed), f.model);
 		f.exec.uiCompositionEnabled = (f.hudDecision.useXeFgNativeUi && (slot.hasHudless || slot.hasUi)) ? 1u : 0u;
 
+		OfferGamePicture(f, parameters, count);
 		if (!RecordOutputs(d, f, command, range))
 		{
 			f.havePrevious = false;
@@ -5058,6 +5132,8 @@ namespace
 				Log::Info("eval_gap [Vulkan] resumed after {} ms", evalStartEv.gapMs);
 			bool didExecute = false;
 			f.lastExecResult = 0;
+			f.wroteGamePicture = false;
+			f.gamePicture = {};
 
 			if (!interpolate)
 			{
@@ -5237,6 +5313,7 @@ namespace
 
 				if (range.record && f.context)
 				{
+					OfferGamePicture(f, *parameters, f.batchCount);
 					if (!RecordOutputs(d, f, command, range))
 					{
 						f.batchReady = false;
@@ -5291,7 +5368,8 @@ namespace
 				(real->image != f.lastCopiedRealImage);
 			const bool copyFallback = !copied && backbuffer && !SameSubresource(*output, *backbuffer) &&
 				VulkanPolicy::CopyCompatible(output->format, backbuffer->format);
-			const bool anyCopy = copyReal || copied || copyFallback;
+			const bool inPlace = copied && f.wroteGamePicture; // the frame is in the game's picture already
+			const bool anyCopy = copyReal || (copied && !inPlace) || copyFallback;
 
 			// RecordOutputs already emits a COMPUTE -> TRANSFER barrier; only emit a pre-copy barrier when
 			// no execute ran in this evaluation (paused, fallback, or pre-generated cache hit).
@@ -5319,7 +5397,9 @@ namespace
 				f.realCopies++;
 			}
 
-			if (copied)
+			if (inPlace)
+				f.generatedThrough = index - 1u; // the mod's own has nothing of it: asked for the same one again, it's made again
+			else if (copied)
 			{
 				if (f.hasOutputInterpolatedSubrect &&
 					VulkanPolicy::IsStrictSubrect(f.outputInterpolatedSubrect, output->width, output->height))
@@ -5348,10 +5428,10 @@ namespace
 					std::min(backbuffer->width, output->width), std::min(backbuffer->height, output->height), backbuffer, output);
 			}
 
-			if (anyCopy)
+			if (anyCopy || inPlace)
 			{
 				StageBarrier(d, command,
-					VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+					VK_PIPELINE_STAGE_TRANSFER_BIT | (inPlace ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : 0u), VK_ACCESS_TRANSFER_WRITE_BIT | (inPlace ? VK_ACCESS_SHADER_WRITE_BIT : 0u),
 					VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
 					VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
 			}
