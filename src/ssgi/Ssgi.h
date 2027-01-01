@@ -3,7 +3,8 @@
 //
 // Light that bounces from one surface to another, and the shade where they hide each other, for games that have neither: from the picture and its
 // depth, before the game's upscaler gets them. The upscaler then evens out what is left of the noise, and the interface isn't in the picture yet.
-// Only what is on the screen gives light and shade. It takes compute shaders and nothing else, so it runs on every Direct3D 12 graphics card.
+// Only what is on the screen gives light and shade. It takes compute shaders and nothing else, so it runs on every Direct3D 12 graphics card. On
+// native Vulkan it runs on the mod's own Direct3D 12 there (src/vulkan/xvk.h), with its shaders as SPIR-V.
 //
 // The search is after two papers, see SsgiGather.hlsl.
 
@@ -16,6 +17,7 @@
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace xemfg_ssgi
 {
@@ -42,8 +44,9 @@ struct Inputs
 class Ssgi
 {
 public:
-	// For pictures like these and smaller ones in the same texture. nullptr, and why: not here
-	static std::unique_ptr<Ssgi> Make(ID3D12Device* device, const Inputs& first, std::string& why);
+	// For pictures like these and smaller ones in the same texture. nullptr, and why: not here. spirv: for native Vulkan, one for each of kProgramNames
+	static std::unique_ptr<Ssgi> Make(ID3D12Device* device, const Inputs& first, std::string& why, const std::vector<std::vector<uint32_t>>* spirv = nullptr);
+	static constexpr const char* kProgramNames[] = { "prepare", "shrink", "gather", "keep", "smooth", "compose", "mirror", "turn", "relief" };
 	bool Fits(const Inputs& in) const noexcept;
 	// Onto the open list. The picture with the light, of the size and format that the game's has, in kState. It is written again by the next call.
 	// The caller lets go of this only when the graphics card is through with its lists
@@ -80,7 +83,7 @@ private:
 	};
 	static_assert(sizeof(Constants) == 29u * 4u);
 
-	bool Open(ID3D12Device* d, const Inputs& first, std::string& why);
+	bool Open(ID3D12Device* d, const Inputs& first, std::string& why, const std::vector<std::vector<uint32_t>>* spirv);
 	HRESULT Texture(const wchar_t* name, DXGI_FORMAT f, Microsoft::WRL::ComPtr<ID3D12Resource>& out, UINT16 levels = 1u, D3D12_RESOURCE_FLAGS more = D3D12_RESOURCE_FLAG_NONE, UINT w = 0u, UINT h = 0u) noexcept;
 	bool Relief(bool bounce) noexcept; // its textures are there
 	void Tell(ID3D12GraphicsCommandList* list) noexcept;
@@ -92,6 +95,7 @@ private:
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> programs[9];
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;
+	Microsoft::WRL::ComPtr<ID3D12Resource> spare[2]; // native Vulkan: what is bound where nothing is, to be read and to be written
 	Microsoft::WRL::ComPtr<ID3D12Resource> distance, light, facing, found, smooth, lit, kept[2], keptFar[2], keptAge[2];
 	uint32_t turn = 0u, pass = 0u;
 	Microsoft::WRL::ComPtr<ID3D12Resource> mirrored; // from the first time that it is asked for

@@ -3147,7 +3147,7 @@ namespace
 			auto light = xemfg_ssgi::Choice::Unpack(xemfg_ssgi::route::choice.load(std::memory_order_relaxed));
 			const auto now = xemfg_ssgi::route::Read();
 			const auto keep = [&] { xemfg_ssgi::route::choice.store(light.Pack(), std::memory_order_relaxed); };
-			if (api->Checkbox("Light and shade between what is on the screen (Experimental, DX12)", &light.on))
+			if (api->Checkbox("Light and shade between what is on the screen (Experimental)", &light.on))
 			{
 				keep();
 				api->SetBool(self, "Ssgi", light.on);
@@ -3157,7 +3157,7 @@ namespace
 					   "and its depth, right before the game's DLSS, FSR or XeSS gets them, on any graphics card. Only what is on the screen gives\n"
 					   "light. Fog and glass get the light of what is behind them (see Less of it in the distance). It takes the graphics card's time for every pixel that the game draws.\n"
 					   "Turn ambient occlusion off in the game, or the shade down here, if corners get too dark. (new, no game has been tried with it)");
-			if (api->Checkbox("Reflections on level ground (SSR, experimental, DX12)", &light.mirrors))
+			if (api->Checkbox("Reflections on level ground (SSR, experimental)", &light.mirrors))
 			{
 				keep();
 				api->SetBool(self, "Ssr", light.mirrors);
@@ -5046,7 +5046,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		if (light.Any())
 			xemfg_ssgi::route::Start(reinterpret_cast<const void*>(api->GetInt), [](bool warning, const std::string& text) {
 				warning ? Log::Warn("{}", text) : Log::Info("{}", text);
-			});
+			}, VulkanRuntime::ForLight());
 	}
 
 	// Off in OptiScaler.ini, the Vulkan hooks aren't installed. Said before they are, and a copy started by

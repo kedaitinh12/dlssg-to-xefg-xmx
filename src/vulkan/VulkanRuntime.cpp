@@ -39,6 +39,7 @@
 #include "../NGX.h"
 #include "../Plugin.h"
 #include "../recording/Recording.h"
+#include "../ssgi/SsgiRoute.h"
 #include "../XeFgEnabler.h"
 #include "../VulkanPrograms.h"
 #include "../XeFG.h"
@@ -370,6 +371,11 @@ namespace
 		VkDescriptorSetLayout packSetLayout = VK_NULL_HANDLE;
 		VkPipelineLayout packPipelineLayout = VK_NULL_HANDLE;
 		VkPipeline packPipelines[2] = {}; // the same one
+		// Light and reflections (src/ssgi): a list for its passes, and a copy of the game's picture
+		ComPtr<ID3D12CommandAllocator> lightAllocator;
+		ComPtr<ID3D12GraphicsCommandList> lightList;
+		VkPipeline lightCopyPipelines[2] = {}; // the same one
+		bool anyFormatWrites = false; // what its last pass needs of the device
 		ComPtr<ID3D12Resource> recordedCounts; // the last recording's, which its last command buffer may still write
 
 		// Tier 3 Hybrid Tone-Map Matcher pipelines (clear, accumulate, median, fill, apply[rgba8/rgb10a2])
@@ -881,11 +887,11 @@ namespace
 
 	// The target's width x height from the source's top left sourceWidth x sourceHeight, point sampled when they differ
 	void RecordSampledCopy(const Device& d, VkCommandBuffer command, VkPipeline pipeline, VkImageView source,
-		VkImageView target, uint32_t width, uint32_t height, uint32_t sourceWidth, uint32_t sourceHeight)
+		VkImageView target, uint32_t width, uint32_t height, uint32_t sourceWidth, uint32_t sourceHeight, VkImageLayout sourceLayout = GameLayout)
 	{
 		d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
 
-		VkDescriptorImageInfo sourceInfo{ d.sampler, source, GameLayout };
+		VkDescriptorImageInfo sourceInfo{ d.sampler, source, sourceLayout };
 		VkDescriptorImageInfo targetInfo{ VK_NULL_HANDLE, target, VK_IMAGE_LAYOUT_GENERAL };
 		VkWriteDescriptorSet writes[2] = {
 			{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1,
@@ -1248,6 +1254,11 @@ namespace
 				!CreateHudPipelinePair(d, hudDir, kPackNames, d.packPipelineLayout, d.packPipelines))
 				d.packPipelines[0] = VK_NULL_HANDLE;
 		}
+
+		// For light and reflections, with the layout of the copies of the game's depth and motion vectors
+		static constexpr const char* kLightCopyNames[2] = { "light_copy.spv", "light_copy.spv" };
+		if (!d.pipelineLayout || !CreateHudPipelinePair(d, hudDir, kLightCopyNames, d.pipelineLayout, d.lightCopyPipelines))
+			d.lightCopyPipelines[0] = VK_NULL_HANDLE;
 
 		// Optional opt-in HUD alpha blending: as Tier 2, with the real frame before in two more images
 		d.hudAlphaReady = false;
@@ -1667,6 +1678,7 @@ namespace
 		desc.computeFullSubgroupsEnabled = record.coopComputeFullSubgroups;
 		desc.shaderInt16Enabled = record.shaderInt16;
 		desc.storageImageWriteWithoutFormatEnabled = record.storageImageWriteWithoutFormat;
+		d.anyFormatWrites = record.storageImageWriteWithoutFormat;
 		desc.storageImageExtendedFormatsEnabled = record.storageImageExtendedFormats;
 		desc.rewrittenWarpEnabled = Plugin::options.rewrittenWarp.load(std::memory_order_relaxed);
 		desc.rewrittenWarpAllEnabled = Plugin::options.rewrittenWarpAll.load(std::memory_order_relaxed);
@@ -4524,6 +4536,7 @@ namespace
 		VulkanPolicy::Projection(aspect, cameraNear, cameraFar, fov, inverted, slot.projection);
 		f.cameraNear = cameraNear;
 		f.cameraFar = cameraFar;
+		xemfg_ssgi::route::TellFov(fov);
 		f.vectorsWhole = parameters.GetOr<uint32_t>("DLSSG.CameraMotionIncluded", 1) != 0;
 
 		if (!f.cameraLogged)
@@ -4809,6 +4822,155 @@ namespace
 		Device& d;
 		VkCommandBuffer command;
 	};
+
+	// ------------------------------------------------------------------------------- light and reflections (src/ssgi)
+
+	// The game's three as its upscaler gets them, and what it is to get in place of the first. An upscaler reads them as they are for being read, which
+	// OptiScaler's take for granted as well
+	constexpr VkImageLayout LightLayout(bool general) { return general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; }
+
+	struct LightCopies
+	{
+		ComPtr<ID3D12Resource> of[3];
+		uint32_t width[3]{}, height[3]{};
+		DXGI_FORMAT motion = DXGI_FORMAT_UNKNOWN;
+	};
+
+	void TurnLight(const Device& d, VkCommandBuffer command, VkImage image, VkImageLayout from, VkImageLayout to, bool toUpscaler)
+	{
+		VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+		b.srcAccessMask = toUpscaler ? VK_ACCESS_SHADER_WRITE_BIT : 0;
+		b.dstAccessMask = toUpscaler ? VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+		b.oldLayout = from;
+		b.newLayout = to;
+		b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		b.image = image;
+		b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+		d.vkCmdPipelineBarrier(command, toUpscaler ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+			toUpscaler ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+	}
+
+	bool RecordLight(void* commandBuffer, const void* const (&images)[3], bool general, std::shared_ptr<void>& kept,
+		const std::function<ID3D12Resource*(const xemfg_ssgi::route::VulkanGuest&)>& work, unsigned char (&out)[xemfg_ssgi::route::kVulkanResource], std::string& why)
+	{
+		static_assert(sizeof(NgxResource) == xemfg_ssgi::route::kVulkanResource);
+		const auto command = reinterpret_cast<VkCommandBuffer>(commandBuffer);
+		std::scoped_lock lock(gDevice.mutex);
+		Device& d = gDevice;
+		if (!d.initialized)
+		{
+			// The game's upscaler comes before its frame generation, or there is none
+			VulkanHost::DeviceRecord record;
+			if (const VkDevice device = VulkanHost::DeviceOf(command, record))
+			{
+				d.initialized = true;
+				d.device = device;
+				d.instance = record.instance;
+				d.physical = record.physical;
+				if (d.reason == "not_initialized")
+					d.reason = "pending";
+			}
+		}
+		if (IsDeviceAbandonedLocked(d, "light") || !EnsureDevice(d) || *reinterpret_cast<const void* const*>(command) != *reinterpret_cast<const void* const*>(d.device))
+		{
+			why = "the mod has no part of this game's Vulkan device";
+			return false;
+		}
+		if (!d.anyFormatWrites || !d.lightCopyPipelines[0])
+		{
+			why = d.anyFormatWrites ? "its shaders for Vulkan aren't in the mod's folder" : "this graphics card's Vulkan driver can't write a picture of any format";
+			return false;
+		}
+		const NgxResource* given[3]{};
+		for (uint32_t i = 0; i < 3u; ++i)
+		{
+			given[i] = static_cast<const NgxResource*>(images[i]);
+			if (given[i]->type != NgxResourceImageView || !given[i]->imageView || !given[i]->width || !given[i]->height)
+			{
+				why = "the game's picture, depth or motion vectors aren't ones that can be read";
+				return false;
+			}
+		}
+		if (!kept)
+			kept = std::make_shared<LightCopies>();
+		LightCopies& copies = *static_cast<LightCopies*>(kept.get());
+		const DXGI_FORMAT motion = given[2]->format == VK_FORMAT_R32G32_SFLOAT || given[2]->format == VK_FORMAT_R32G32B32A32_SFLOAT ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT;
+		const DXGI_FORMAT formats[3] = { DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT, motion };
+		const VkFormat views[3] = { VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_SFLOAT, motion == DXGI_FORMAT_R32G32_FLOAT ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16_SFLOAT };
+		const VkPipeline pipelines[3] = { d.lightCopyPipelines[0], d.pipelines[0], d.pipelines[motion == DXGI_FORMAT_R32G32_FLOAT ? 2 : 1] };
+		ID3D12Device* const d3d = d.d3d.Get();
+		for (uint32_t i = 0; i < 3u; ++i)
+			if (!copies.of[i] || copies.width[i] != given[i]->width || copies.height[i] != given[i]->height || (i == 2u && copies.motion != motion))
+			{
+				if (FAILED(CreateTexture(d3d, given[i]->width, given[i]->height, formats[i], copies.of[i])))
+				{
+					why = "there isn't enough free video memory";
+					return false;
+				}
+				copies.width[i] = given[i]->width;
+				copies.height[i] = given[i]->height;
+			}
+		copies.motion = motion;
+		if (!d.lightAllocator && FAILED(d3d->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&d.lightAllocator))))
+			return false;
+		if (!xvk::BeginRecording(d3d, command))
+			return false;
+		struct Ends { ID3D12Device* d3d; ~Ends() { xvk::EndRecording(d3d); } } ends{ d3d };
+		if (!d.lightList ? FAILED(d3d->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, d.lightAllocator.Get(), nullptr, IID_PPV_ARGS(&d.lightList)))
+			: FAILED(d.lightAllocator->Reset()) || FAILED(d.lightList->Reset(d.lightAllocator.Get(), nullptr)))
+			return false;
+
+		// The passes of the frame before may still read what is written now
+		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+		for (uint32_t i = 0; i < 3u; ++i)
+			RecordSampledCopy(d, command, pipelines[i], given[i]->imageView, xvk::StorageImageView(copies.of[i].Get(), views[i]), given[i]->width, given[i]->height, given[i]->width,
+				given[i]->height, LightLayout(general));
+		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+
+		ID3D12Resource* const lit = work({ d3d, d.lightList.Get(), copies.of[0].Get(), copies.of[1].Get(), copies.of[2].Get() });
+		if (FAILED(d.lightList->Close()) || !lit)
+			return false;
+		NgxResource is{};
+		is.image = xvk::ImageOf(lit);
+		is.imageView = xvk::SampledImageView(lit, VK_FORMAT_R16G16B16A16_SFLOAT);
+		is.range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+		is.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+		is.width = given[0]->width;
+		is.height = given[0]->height;
+		is.type = NgxResourceImageView;
+		is.readWrite = true;
+		if (!is.image || !is.imageView)
+			return false;
+		TurnLight(d, command, is.image, VK_IMAGE_LAYOUT_GENERAL, LightLayout(general), true);
+		std::memcpy(out, &is, sizeof(is));
+		return true;
+	}
+
+	void LightDone(void* commandBuffer, const unsigned char (&out)[xemfg_ssgi::route::kVulkanResource], bool general)
+	{
+		NgxResource is{};
+		std::memcpy(&is, out, sizeof(is));
+		std::scoped_lock lock(gDevice.mutex);
+		TurnLight(gDevice, reinterpret_cast<VkCommandBuffer>(commandBuffer), is.image, LightLayout(general), VK_IMAGE_LAYOUT_GENERAL, false);
+	}
+
+	bool LightPrograms(const char* const* names, size_t count, std::vector<std::vector<uint32_t>>& spirv)
+	{
+		wchar_t path[MAX_PATH]{};
+		if (!GetModuleFileNameW(SelfModule(), path, MAX_PATH))
+			return false;
+		const std::filesystem::path mod = std::filesystem::path(path).parent_path();
+		spirv.assign(count, {});
+		for (const std::filesystem::path& folder : { mod / L"xefg_mfg_programs" / L"vulkan" / L"coopmat" / L"hud", mod / L"coopmat" / L"hud" })
+		{
+			size_t read = 0u;
+			while (read < count && LoadSpirvFileBytes(folder / (std::string("light_") + names[read] + ".spv"), spirv[read]))
+				++read;
+			if (read == count)
+				return true;
+		}
+		return false;
+	}
 
 	NGXResult Evaluate(void* commandBuffer, void* handle, NGXParameter* parameters)
 	{
@@ -5469,6 +5631,12 @@ void VulkanRuntime::AbandonInstance(const void* instance) noexcept
 	catch (...)
 	{
 	}
+}
+
+const xemfg_ssgi::route::Vulkan* VulkanRuntime::ForLight() noexcept
+{
+	static constexpr xemfg_ssgi::route::Vulkan kLight{ &RecordLight, &LightDone, &LightPrograms };
+	return &kLight;
 }
 
 VulkanRuntime::Status VulkanRuntime::GetStatus()

@@ -53,3 +53,8 @@ VulkanRuntime::DeltaWarpStatus VulkanRuntime::GetDeltaWarpStatus()
 {
 	return {};
 }
+
+const xemfg_ssgi::route::Vulkan* VulkanRuntime::ForLight() noexcept
+{
+	return nullptr;
+}

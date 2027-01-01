@@ -68,6 +68,8 @@ namespace VulkanHost
 	// A device the hooks prepared, false for any other: the game created it before the hooks, or the hooks turned it
 	// down (RefusalFor says why)
 	bool Find(VkDevice device, DeviceRecord& out);
+	// The one that a command buffer is of, by the loader's table that both begin with. Null: none of them
+	VkDevice DeviceOf(VkCommandBuffer commandBuffer, DeviceRecord& out);
 
 	// The reason code (VulkanPolicy::Describe) the hooks turned this physical device down for, empty when they didn't
 	std::string RefusalFor(VkPhysicalDevice physical);

@@ -615,7 +615,7 @@ jobs:
           path: |
             bin/Release/xefg_mfg_programs/vulkan/coopmat
             obj/Release/coopmat_replacements
-          key: coopmat-${{ hashFiles('src/vulkan/shaders/**', 'src/HudPanels.cpp', 'src/HudByAlpha.cpp', 'src/recording/FrameRecordPack.hlsl', 'tools/BuildXeFgCoopMat.ps1', 'tools/GenerateXeFgCoopMat.py', 'third_party/glslang/**') }}
+          key: coopmat-${{ hashFiles('src/vulkan/shaders/**', 'src/HudPanels.cpp', 'src/HudByAlpha.cpp', 'src/recording/FrameRecordPack.hlsl', 'src/ssgi/shaders/**', 'tools/BuildXeFgCoopMat.ps1', 'tools/GenerateXeFgCoopMat.py', 'third_party/glslang/**') }}
 
       - name: Build Vulkan cooperative-matrix shaders (required)
         id: coopmat
@@ -2777,6 +2777,30 @@ jobs:
             python -m pip install --quiet numpy zstandard
             python tests\end_to_end\recording_test.py e2e\given e2e\given.txt
             if ($LASTEXITCODE -ne 0) { $failed += "what was recorded" }
+          }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+      # Light and reflections through OptiScaler's calls on Vulkan, which ssgi.yml has on Direct3D 12
+      - name: Light and reflections
+        if: ${{ !cancelled() && matrix.part == 10 }}
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force light | Out-Null
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /I `"${{ steps.vulkan.outputs.include }}`" /Fo:light\ tests\ssgi\ssgi_vulkan_test.cpp /Fe:light\ssgi_vulkan_test.exe"
+          if ($LASTEXITCODE -ne 0) { throw "tests\ssgi\ssgi_vulkan_test.cpp doesn't build" }
+          $failed = @()
+          foreach ($layout in "", "general") {
+            Write-Host "=== $(if ($layout) { "The game's textures in the general layout" } else { "The game's textures as they are for being read" })"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            & light\ssgi_vulkan_test.exe e2e\dlssg_to_xefg_intel_is_better.dll $layout
+            $code = $LASTEXITCODE
+            Get-Content e2e\*.log | Where-Object { $_ -match "Light and reflections" } | Select-Object -First 8
+            if ($code -eq 0) { continue }
+            $failed += "$layout ($code)"
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
