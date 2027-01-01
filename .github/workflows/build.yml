@@ -615,7 +615,7 @@ jobs:
           path: |
             bin/Release/xefg_mfg_programs/vulkan/coopmat
             obj/Release/coopmat_replacements
-          key: coopmat-${{ hashFiles('src/vulkan/shaders/**', 'tools/BuildXeFgCoopMat.ps1', 'tools/GenerateXeFgCoopMat.py', 'third_party/glslang/**') }}
+          key: coopmat-${{ hashFiles('src/vulkan/shaders/**', 'src/HudPanels.cpp', 'tools/BuildXeFgCoopMat.ps1', 'tools/GenerateXeFgCoopMat.py', 'third_party/glslang/**') }}
 
       - name: Build Vulkan cooperative-matrix shaders (required)
         id: coopmat
@@ -2755,6 +2755,11 @@ jobs:
             Run "The same, MV edge fix 1" ($unknown + ("-set", "MvEdgeFixMode=1")) $edged
             Run "The same, GhostBuster" ($unknown + $buster)
             Run "The same, GhostBuster, MV edge fix 1" ($unknown + $buster + ("-set", "MvEdgeFixMode=1")) $edged
+            # Panels that slide by themselves, found: as on Direct3D 12
+            $panels = "-set", "HudPanels=1", "-parts"
+            Run "Panels slide by 8,4, found" ($panels + ("-set", "HudTierMode=5", "-before", "30", "-slide", "8,4", "-status", "panels slid in", "-better", "4.0,22.0,30.0"))
+            Run "Panels slide by 24,8, found, 8 bits" ($panels + ("-set", "HudTierMode=5", "-bits", "8", "-motion", "full", "-before", "30", "-slide", "24,8", "-status", "panels slid in", "-better", "4.5,27.0,30.0"))
+            Run "No panel slides" ($panels + ("-set", "HudTierMode=5", "-status", "no panel slid yet", "-better", "4.9,13.4,28.9"))
             Run "The same, large motion vectors, MV edge fix 2" ($unknown + $buster + ("-motion", "full", "-depth", "normal", "-set", "MvEdgeFixMode=2")) $edged
           }
           if ($env:PART -eq "6") {

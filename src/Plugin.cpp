@@ -2610,14 +2610,13 @@ namespace
 
 			bool hudPanels = Plugin::options.hudPanels;
 			{
-				ScopedDisable dis(isVulkan);
-				if (api->Checkbox(isVulkan ? "HUD panels that slide (experimental) (DX12 only)" : "HUD panels that slide (experimental)", &hudPanels))
+				if (api->Checkbox("HUD panels that slide (experimental)", &hudPanels))
 				{
 					Plugin::options.hudPanels = hudPanels;
 					api->SetBool(self, "HudPanels", hudPanels);
 				}
 			}
-			if (hudPanels && !isVulkan)
+			if (hudPanels)
 			{
 				const uint64_t frames = HudPanels::Frames();
 				api->SameLine();

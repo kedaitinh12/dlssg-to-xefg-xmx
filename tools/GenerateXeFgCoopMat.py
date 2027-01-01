@@ -396,6 +396,45 @@ def main() -> int:
                 print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
                 return 1
             print(f"ok   [lens] {out_spv.name} ({len(data)} bytes)")
+    # The panels' passes are Direct3D 12's own text (src/HudPanels.cpp): the registers that are read and the ones that are written share Vulkan's bindings, so the
+    # second ones come behind the first, and the formats of what is written have to be said
+    panels_source = args.source.parents[2] / "HudPanels.cpp"
+    if panels_source.is_file():
+        found = re.search(r'kHudPanelsHlsl\[\] = R"\((.*?)\)";', panels_source.read_text(encoding="utf-8"), re.S)
+        if not found:
+            print(f"error: no shader in {panels_source}", file=sys.stderr)
+            return 1
+        hud_dir = args.output / "hud"
+        hud_dir.mkdir(parents=True, exist_ok=True)
+        for fname, entry, motion, color in (
+            ("seek", "SlideSeekCS", "rg16f", "rgba8"), ("pick", "SlidePickCS", "rg16f", "rgba8"), ("match", "SlideMatchCS", "rg16f", "rgba8"),
+            ("join", "SlideJoinCS", "rg16f", "rgba8"), ("write_rg16f", "SlideWriteCS", "rg16f", "rgba8"), ("write_rg32f", "SlideWriteCS", "rg32f", "rgba8"),
+            ("stamp_rgba8", "SlideStampCS", "rg16f", "rgba8"), ("stamp_rgb10a2", "SlideStampCS", "rg16f", "rgb10a2"),
+        ):
+            text = found.group(1)
+            for old, new in (
+                ("cbuffer Constants : register(b0)", "[[vk::push_constant]] cbuffer Constants"),
+                ("RWByteAddressBuffer words : register(u0)", "RWByteAddressBuffer words : register(u4)"),
+                ("RWTexture2D<float2> vectorsOut : register(u1)", f"[[spv::format_{motion}]] RWTexture2D<float2> vectorsOut : register(u5)"),
+                ("RWTexture2D<float> depthsOut : register(u2)", "[[spv::format_r32f]] RWTexture2D<float> depthsOut : register(u6)"),
+                ("RWTexture2D<float4> made : register(u3)", f"[[spv::format_{color}]] RWTexture2D<float4> made : register(u7)"),
+            ):
+                if text.count(old) != 1:
+                    print(f"error: HudPanels.cpp's shader has no \"{old}\"", file=sys.stderr)
+                    return 1
+                text = text.replace(old, new)
+            text = text.replace(", 1, was)", ", 1u, was)")  # glslang takes the type of what is added from the number
+            hlsl = hud_dir / f"panels_{fname}.hlsl"
+            out_spv = hud_dir / f"panels_{fname}.spv"
+            hlsl.write_text(text, encoding="utf-8")
+            cmd = [str(args.glslang), "-D", "-V", "--target-env", "vulkan1.3", "-S", "comp", "-e", "main", "--source-entrypoint", entry, "-o", str(out_spv), str(hlsl)]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            hlsl.unlink()
+            data = out_spv.read_bytes() if proc.returncode == 0 else b""
+            if len(data) < 20 or len(data) % 4 or struct.unpack_from("<I", data)[0] != 0x07230203:
+                print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+                return 1
+            print(f"ok   [panels] {out_spv.name} ({len(data)} bytes)")
     shown_source = args.source.parent / "xefg_interface_shown.comp"
     if shown_source.is_file():
         hud_dir = args.output / "hud"

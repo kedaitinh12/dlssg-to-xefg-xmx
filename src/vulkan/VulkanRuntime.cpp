@@ -19,6 +19,7 @@
 #include "../FgResetPolicy.h"
 #include "../CleanTrails.h"
 #include "../CleanTrailsPolicy.h"
+#include "../HudPanels.h"
 #include "../LensInputs.h"
 #include "../MvEdgeFixPolicy.h"
 #include "../SceneCut.h"
@@ -354,6 +355,11 @@ namespace
 		// The depth and the vectors through the field of a game with lens distortion (LensInputs.h): the vectors with 16 bits, the same and the depth, with 32. Again the same layout
 		VkPipeline lensVectorPipelines[2] = {}, lensDepthPipelines[2] = {};
 		bool lensReady = false;
+		// Panels of the interface that slide (HudPanels.h), by Direct3D 12's own text: what it reads, its words, and the vectors, the depth and the frame that it writes
+		VkDescriptorSetLayout panelSetLayout = VK_NULL_HANDLE;
+		VkPipelineLayout panelPipelineLayout = VK_NULL_HANDLE;
+		VkPipeline panelPipelines[4] = {}, panelWritePipelines[2] = {}, panelStampPipelines[2] = {};
+		bool panelsReady = false;
 
 		// Tier 3 Hybrid Tone-Map Matcher pipelines (clear, accumulate, median, fill, apply[rgba8/rgb10a2])
 		VkDescriptorSetLayout hudTmSetLayout = VK_NULL_HANDLE;
@@ -446,6 +452,8 @@ namespace
 	struct Slot
 	{
 		ComPtr<ID3D12Resource> backbuffer, hudless, matchedHudless, ui, depth, motion;
+		ComPtr<ID3D12Resource> panelDepth, panelMotion; // the two with the panels that slide, for XeFG alone
+		bool panels = false;                            // and whether they are this frame's
 		VkImageView bbView = VK_NULL_HANDLE;
 		VkImageView hudlessView = VK_NULL_HANDLE;
 		VkImageView matchedHudlessView = VK_NULL_HANDLE;
@@ -544,6 +552,12 @@ namespace
 		ComPtr<ID3D12Resource> edgeMotion;
 		VkImageView edgeMotionView = VK_NULL_HANDLE;
 		uint32_t edgeLogged = 0u; // the last mode that the log told of
+
+		// Panels that slide: what the passes tell each other, and the ways that they found for the CPU
+		ComPtr<ID3D12Resource> panelWords, panelBack;
+		VkBuffer panelWordsBuf = VK_NULL_HANDLE, panelBackBuf = VK_NULL_HANDLE;
+		const volatile uint32_t* panelFound = nullptr;
+		uint32_t panelsTold = 0u;
 
 		// Cuts to another scene: what the passes tell each other, and its beginning for the CPU
 		ComPtr<ID3D12Resource> cutWords, cutBack;
@@ -987,6 +1001,15 @@ namespace
 	}
 
 	// One of the shaders that only some options need, for 8 and for 10 bits
+	// Of HudPanels.cpp's shader, as it takes them
+	struct PanelConstants
+	{
+		uint32_t size[2], vectorBase[2], vectorSize[2], depthBase[2];
+		float vectorScale[2];
+		float nearest, time;
+	};
+	static_assert(sizeof(PanelConstants) == 48u);
+
 	bool CreateHudPipelinePair(Device& d, const std::filesystem::path& hudDir, const char* const (&names)[2],
 		VkPipelineLayout layout, VkPipeline (&pipelines)[2]) noexcept
 	{
@@ -1144,6 +1167,28 @@ namespace
 			d.lensReady = d.trailPipelineLayout != VK_NULL_HANDLE && CreateHudPipelinePair(d, hudDir, kLensVectorNames, d.trailPipelineLayout, d.lensVectorPipelines) &&
 				CreateHudPipelinePair(d, hudDir, kLensDepthNames, d.trailPipelineLayout, d.lensDepthPipelines);
 			d.edgeFixReady = d.trailPipelineLayout != VK_NULL_HANDLE && CreateHudPipelinePair(d, hudDir, kEdgeNames, d.trailPipelineLayout, d.edgeFixPipelines);
+		}
+
+		d.panelsReady = false;
+		VkDescriptorSetLayoutBinding panelBindings[8]{};
+		for (uint32_t i = 0; i < 8u; ++i)
+			panelBindings[i] = { i, i < 4u ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : i == 4u ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
+				VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+		const VkDescriptorSetLayoutCreateInfo panelSetInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr,
+			VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, 8, panelBindings };
+		const VkPushConstantRange panelPush{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PanelConstants) };
+		if (d.vkCreateDescriptorSetLayout(d.device, &panelSetInfo, nullptr, &d.panelSetLayout) == VK_SUCCESS)
+		{
+			const VkPipelineLayoutCreateInfo panelLayoutInfo{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &d.panelSetLayout, 1, &panelPush };
+			static constexpr const char* kPanelNames[4][2] = { { "panels_seek.spv", "panels_pick.spv" }, { "panels_match.spv", "panels_join.spv" },
+				{ "panels_write_rg16f.spv", "panels_write_rg32f.spv" }, { "panels_stamp_rgba8.spv", "panels_stamp_rgb10a2.spv" } };
+			VkPipeline pairs[2][2] = {};
+			d.panelsReady = d.vkCreatePipelineLayout(d.device, &panelLayoutInfo, nullptr, &d.panelPipelineLayout) == VK_SUCCESS &&
+				CreateHudPipelinePair(d, hudDir, kPanelNames[0], d.panelPipelineLayout, pairs[0]) && CreateHudPipelinePair(d, hudDir, kPanelNames[1], d.panelPipelineLayout, pairs[1]) &&
+				CreateHudPipelinePair(d, hudDir, kPanelNames[2], d.panelPipelineLayout, d.panelWritePipelines) &&
+				CreateHudPipelinePair(d, hudDir, kPanelNames[3], d.panelPipelineLayout, d.panelStampPipelines);
+			for (int i = 0; i < 4; ++i)
+				d.panelPipelines[i] = pairs[i / 2][i % 2];
 		}
 
 		// Optional opt-in HUD alpha blending: as Tier 2, with the real frame before in two more images
@@ -1975,6 +2020,11 @@ namespace
 		f.edgeMotion.Reset();
 		f.edgeMotionView = VK_NULL_HANDLE;
 		f.edgeLogged = 0u;
+		f.panelWords.Reset();
+		f.panelBack.Reset();
+		f.panelWordsBuf = f.panelBackBuf = VK_NULL_HANDLE;
+		f.panelFound = nullptr;
+		f.panelsTold = 0u;
 		f.cutWords.Reset();
 		f.cutBack.Reset();
 		f.cutWordsBuf = f.cutBackBuf = VK_NULL_HANDLE;
@@ -2484,8 +2534,8 @@ namespace
 		const bool useHudlessScene = (f.hudDecision.useHudlessAsSceneSource || f.cleanerUiShown[1]) && effectiveHudless != nullptr;
 		frame.backBuffer = Region(useHudlessScene ? effectiveHudless : slot.backbuffer.Get(),
 			f.width, f.height, slot.bbBase, slot.bbSize);
-		frame.depth = Region(slot.depth.Get(), f.depthWidth, f.depthHeight, slot.depthBase, slot.depthSize);
-		frame.motionVectors = Region(slot.motion.Get(), f.depthWidth, f.depthHeight, slot.motionBase, slot.motionSize);
+		frame.depth = Region((slot.panels ? slot.panelDepth : slot.depth).Get(), f.depthWidth, f.depthHeight, slot.depthBase, slot.depthSize);
+		frame.motionVectors = Region((slot.panels ? slot.panelMotion : slot.motion).Get(), f.depthWidth, f.depthHeight, slot.motionBase, slot.motionSize);
 
 		if (effectiveHudless && f.hudDecision.useXeFgNativeUi)
 		{
@@ -2716,6 +2766,149 @@ namespace
 			Log::Info("clean_trails \"state\":\"on\",\"api\":\"vulkan\",\"size\":\"{}x{}\",\"vectors\":\"{}x{}\",\"scale\":\"{:.3f} {:.3f}\",\"inverted\":{},\"tile\":{},\"hudless\":{}", f.width, f.height,
 				constants.now.vectorSize[0], constants.now.vectorSize[1], constants.now.vectorScale[0], constants.now.vectorScale[1], f.inverted, constants.tile, alone);
 		CleanTrails::Say(CleanTrails::State::On);
+	}
+
+	PanelConstants PanelsOf(const Feature& f, const Slot& now, float time) noexcept
+	{
+		return { { f.width, f.height }, { now.motionBase.x, now.motionBase.y }, { now.motionSize.x, now.motionSize.y }, { now.depthBase.x, now.depthBase.y },
+			{ now.motionScaleX * static_cast<float>(f.width) / static_cast<float>(now.motionSize.x), now.motionScaleY * static_cast<float>(f.height) / static_cast<float>(now.motionSize.y) },
+			f.inverted ? 0.98f : 0.02f, time };
+	}
+	// What its passes have bound: the two pictures, the vectors and the depth, the words, and what is written. Null: nothing for that
+	bool BindPanels(const Device& d, const Feature& f, VkCommandBuffer command, const Slot& now, const Slot& before, const PanelConstants& constants, VkImageView motionTo,
+		VkImageView depthTo, VkImageView frame) noexcept
+	{
+		const auto color = static_cast<VkFormat>(VulkanPolicy::ColorStorageViewFormat(static_cast<uint32_t>(f.format), gDevice.bgra8StorageSupported));
+		const VkFormat motion = f.motionFormat == DXGI_FORMAT_R32G32_FLOAT ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16_SFLOAT;
+		const VkImageView views[7] = { xvk::SampledImageView(now.backbuffer.Get(), color), xvk::SampledImageView(before.backbuffer.Get(), color),
+			xvk::SampledImageView(now.motion.Get(), motion), xvk::SampledImageView(now.depth.Get(), VK_FORMAT_R32_SFLOAT), motionTo, depthTo, frame };
+		const VkDescriptorBufferInfo words{ f.panelWordsBuf, 0, VK_WHOLE_SIZE };
+		VkDescriptorImageInfo images[7]{};
+		VkWriteDescriptorSet writes[8]{};
+		uint32_t count = 0u;
+		for (uint32_t i = 0; i < 7u; ++i)
+		{
+			if (!views[i] && i < 4u)
+				return false;
+			if (!views[i])
+				continue;
+			images[i] = { VK_NULL_HANDLE, views[i], VK_IMAGE_LAYOUT_GENERAL };
+			writes[count++] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, i < 4u ? i : i + 1u, 0, 1,
+				i < 4u ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &images[i], nullptr, nullptr };
+		}
+		writes[count++] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 4u, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &words, nullptr };
+		d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.panelPipelineLayout, 0, count, writes);
+		d.vkCmdPushConstants(command, d.panelPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
+		return true;
+	}
+
+	// Panels of the interface that slide, in a game that gives no picture without it: XeFG gets vectors and a depth that have them (HudPanels.h). With a real frame, once
+	// all of it is known. possible: XeFG's picture has the interface
+	void RecordPanels(const Device& d, Feature& f, VkCommandBuffer command, Slot& now, const Slot& before, bool possible) noexcept
+	{
+		constexpr uint32_t kReach = 40u, kSide = 2u * kReach + 1u, kChosen = 2u * kSide * kSide, kKept = 8u, kCounts = 6u; // as the shader has them
+		now.panels = false;
+		const auto whole = [&](const Slot& s) { return s.backbuffer && !s.bbBase.x && !s.bbBase.y && s.bbSize.x == f.width && s.bbSize.y == f.height; };
+		if (!possible || !d.panelsReady || !IsVkToneMapSupported(f.format) || !whole(now) || !whole(before) || !now.motionSize.x || !now.motionSize.y ||
+			now.depthSize.x != now.motionSize.x || now.depthSize.y != now.motionSize.y || now.motionScaleX == 0.0f || now.motionScaleY == 0.0f)
+		{
+			HudPanels::Say(d.panelsReady ? HudPanels::State::NotHere : HudPanels::State::Failed);
+			return;
+		}
+		ID3D12Device* const d3d = d.d3d.Get();
+		if (!now.panelMotion && (FAILED(CreateTexture(d3d, f.depthWidth, f.depthHeight, f.motionFormat, now.panelMotion)) ||
+			FAILED(CreateTexture(d3d, f.depthWidth, f.depthHeight, DXGI_FORMAT_R32_FLOAT, now.panelDepth))))
+			now.panelMotion.Reset();
+		bool fresh = false;
+		if (!f.panelWords)
+		{
+			const uint64_t tiles = uint64_t{ (f.width + 7u) / 8u } * ((f.height + 7u) / 8u);
+			D3D12_RESOURCE_DESC desc{};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			desc.Width = (kChosen + kKept + kCounts + 2u * tiles) * 4u;
+			desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+			desc.SampleDesc.Count = 1;
+			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+			desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+			const D3D12_HEAP_PROPERTIES own{ D3D12_HEAP_TYPE_DEFAULT }, back{ D3D12_HEAP_TYPE_READBACK };
+			void* mapped = nullptr;
+			if (SUCCEEDED(d3d->CreateCommittedResource(&own, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&f.panelWords))))
+				f.panelWordsBuf = xvk::BufferOf(f.panelWords.Get());
+			desc.Width = (kKept + kCounts) * 4u;
+			desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+			if (SUCCEEDED(d3d->CreateCommittedResource(&back, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&f.panelBack))) &&
+				SUCCEEDED(f.panelBack->Map(0, nullptr, &mapped)) && mapped)
+			{
+				std::memset(mapped, 0, (kKept + kCounts) * 4u);
+				f.panelBackBuf = xvk::BufferOf(f.panelBack.Get());
+				f.panelFound = static_cast<const volatile uint32_t*>(mapped);
+			}
+			fresh = true;
+		}
+		const bool wide = f.motionFormat == DXGI_FORMAT_R32G32_FLOAT;
+		const VkImageView motionTo = now.panelMotion ? xvk::StorageImageView(now.panelMotion.Get(), wide ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16_SFLOAT) : VK_NULL_HANDLE,
+			depthTo = now.panelDepth ? xvk::StorageImageView(now.panelDepth.Get(), VK_FORMAT_R32_SFLOAT) : VK_NULL_HANDLE;
+		const PanelConstants constants = PanelsOf(f, now, 0.0f);
+		if (!motionTo || !depthTo || !f.panelWordsBuf || !f.panelBackBuf || !f.panelFound || !BindPanels(d, f, command, now, before, constants, motionTo, depthTo, VK_NULL_HANDLE))
+		{
+			HudPanels::Say(HudPanels::State::Failed);
+			return;
+		}
+		if (fresh)
+			d.vkCmdFillBuffer(command, f.panelWordsBuf, 0, VK_WHOLE_SIZE, 0u);
+		const auto run = [&](VkPipeline pipeline, uint32_t x, uint32_t y) {
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+				VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+			d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+			d.vkCmdDispatch(command, x, y, 1u);
+		};
+		const auto groups = [](uint32_t pixels, uint32_t each) { return (pixels + each * 8u - 1u) / (each * 8u); };
+		run(d.panelPipelines[0], groups(f.width, 16u), groups(f.height, 16u));
+		run(d.panelPipelines[1], 1u, 1u);
+		run(d.panelPipelines[2], groups(f.width, 8u), groups(f.height, 8u));
+		run(d.panelPipelines[3], groups(f.width, 8u), groups(f.height, 8u));
+		run(d.panelWritePipelines[wide ? 1 : 0], groups(now.motionSize.x, 1u), groups(now.motionSize.y, 1u));
+		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+			VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+		const VkBufferCopy copy{ kChosen * 4u, 0, (kKept + kCounts) * 4u };
+		d.vkCmdCopyBuffer(command, f.panelWordsBuf, f.panelBackBuf, 1, &copy);
+		now.panels = true;
+		if (HudPanels::Now() != HudPanels::State::Looking)
+			Log::Info("hud_panels \"state\":\"looking\",\"api\":\"vulkan\",\"size\":\"{}x{}\",\"vectors\":\"{}x{}\",\"scale\":\"{:.3f} {:.3f}\",\"inverted\":{}", f.width, f.height, now.motionSize.x,
+				now.motionSize.y, constants.vectorScale[0], constants.vectorScale[1], f.inverted);
+		HudPanels::Say(HudPanels::State::Looking);
+		// Of a frame that the GPU has got to by now
+		if (const uint32_t way = f.panelFound[0]; way != 0u && way <= kSide * kSide)
+		{
+			HudPanels::Slid();
+			if (f.panelsTold < 5u)
+			{
+				++f.panelsTold;
+				Log::Info("hud_panels \"state\":\"found\",\"api\":\"vulkan\",\"x\":{},\"y\":{}", static_cast<int32_t>(kReach) - static_cast<int32_t>((way - 1u) % kSide),
+					static_cast<int32_t>(kReach) - static_cast<int32_t>((way - 1u) / kSide));
+			}
+		}
+	}
+	// A thin mark that stays while a panel slides, into the generated frames of a recording
+	void StampPanels(const Device& d, const Feature& f, VkCommandBuffer command, const VulkanPolicy::OutputRange& range) noexcept
+	{
+		const Slot& now = f.slots[f.activeBatchSlot];
+		const Slot& before = f.slots[f.activeBatchSlot ^ 1u];
+		if (!now.panels || f.exec.next.resetHistory != 0u)
+			return;
+		for (uint32_t k = 0; k < range.count; ++k)
+		{
+			const uint32_t outIdx = range.first + k;
+			if (outIdx >= f.outputViews.size() || !f.outputViews[outIdx] ||
+				!BindPanels(d, f, command, now, before, PanelsOf(f, now, VulkanPolicy::GhostClampInterpT(outIdx, f.exec.numInterpolatedFrames)), VK_NULL_HANDLE, VK_NULL_HANDLE, f.outputViews[outIdx]))
+				continue;
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+				VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+			d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.panelStampPipelines[f.format == DXGI_FORMAT_R10G10B10A2_UNORM ? 1 : 0]);
+			d.vkCmdDispatch(command, (f.width + 7u) / 8u, (f.height + 7u) / 8u, 1u);
+		}
+		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+			VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
 	}
 
 	// A cut between the two real frames that neither the game nor its camera tells of: the generated frames of a recording are the newer real one then
@@ -3349,6 +3542,9 @@ namespace
 				}
 			}
 		}
+
+		// A crosshair, which XeFG tears while a panel slides
+		StampPanels(d, f, command, range);
 
 		if (Plugin::options.cleanTrails.load(std::memory_order_relaxed))
 			RecordCleanTrails(d, f, command, range);
@@ -4214,6 +4410,9 @@ namespace
 			seen.cleanerUiBy == HudTier::CleanerUiBy::Hudless && d.hudPipelinesReady && f.hudResourcesReady && slot.bbView && slot.hudlessView;
 		f.cleanerUiShown[0] = feeds ? previous.backbuffer.Get() : nullptr;
 		f.cleanerUiShown[1] = feeds ? slot.backbuffer.Get() : nullptr;
+		slot.panels = false;
+		if (Plugin::options.hudPanels.load(std::memory_order_relaxed) && f.havePrevious && !reset)
+			RecordPanels(d, f, command, slot, previous, !feeds);
 
 		// The batch's call, kept for its later evaluations (the slots it names stay until the next batch)
 		f.exec = {};
