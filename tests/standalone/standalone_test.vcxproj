@@ -80,6 +80,8 @@
   <Import Project="..\..\src\standalone\front\Upscaler.props" Condition="'$(Platform)'=='x64'" />
   <ItemGroup Condition="'$(Platform)'=='x64'">
     <FxCompile Include="..\..\src\standalone\shaders\Edge.hlsl" />
+    <FxCompile Include="FrayxelEdge.hlsl" />
+    <FxCompile Include="FrayxelEdgeHdr.hlsl" />
     <FxCompile Include="..\..\src\standalone\shaders\SceneMotion.hlsl" />
     <FxCompile Include="..\..\src\standalone\shaders\WarpHold.hlsl" />
     <FxCompile Include="..\..\src\warp\shaders\HostWarpDraw.hlsl" />
