@@ -3063,6 +3063,25 @@ jobs:
             vk_test.cpp ../../src/ExportsVulkan.cpp ../../src/VulkanProvider.cpp ../../src/VulkanRuntimeOff.cpp -o vk_test
           ./vk_test
 
+  menu-languages:
+    name: The menus' languages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Allow the sanitizers
+        run: sudo sysctl vm.mmap_rnd_bits=28 || true
+
+      # Texts that nobody has translated are only counted here, a translation that can't be used fails
+      - name: The menus' languages
+        run: |
+          python3 tools/menu_language.py check languages/*.po
+          g++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -g -o /tmp/menu_language_test \
+            tests/menu_language/menu_language_test.cpp third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp
+          /tmp/menu_language_test languages
+
   # What the Vulkan runtime decides without Vulkan or Windows (VulkanPolicy.h), that every reason it can give has a text, that
   # the D3D12 and Vulkan tensor-core routes have the same layer table, and a syntax check of its Windows-only sources against
   # stand-ins for the Win32, D3D12 and Vulkan APIs with clang++ and g++. The real compile is the Windows job's.
@@ -3089,14 +3108,6 @@ jobs:
           g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
             -I stubs -I ../../src policy_test.cpp -o policy_test
           ./policy_test
-
-      # Texts that nobody has translated are only counted here, a translation that can't be used fails
-      - name: The menus' languages
-        run: |
-          python3 tools/menu_language.py check languages/*.po
-          g++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -g -o /tmp/menu_language_test \
-            tests/menu_language/menu_language_test.cpp third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp
-          /tmp/menu_language_test languages
 
       - name: Optical D3D12 test
         working-directory: tests/vulkan_runtime
