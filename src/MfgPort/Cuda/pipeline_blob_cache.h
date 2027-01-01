@@ -39,7 +39,8 @@ namespace xefg_cuda
 			return;
 		PipelineRootSignature signature{};
 		signature.nodeMask = nodeMask;
-		if (sha256_util::Compute(bytes, size, signature.digest))
+		const auto part = KeptEntries::RootPart({ static_cast<const uint8_t*>(bytes), size });
+		if (sha256_util::Compute(part.data(), part.size(), signature.digest))
 			root->SetPrivateData(kPipelineCacheRootSignature, sizeof(signature), &signature);
 	}
 

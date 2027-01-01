@@ -181,7 +181,7 @@ int main(int argc, char** argv)
 		else if (a == "-parts") parts = true;
 		else if (a == "-debug") listen = true;
 		else if (a == "-gbv") gpuBased = true;
-		else if (a == "-addon") addon = true;
+		else if (a == "-addon") addon = SetEnvironmentVariableA("XEFG_DISABLE_PSO_DISK_CACHE", "1") != 0; // the other runs' pipelines have shorter root signatures
 		else if (a == "-card") card = true;
 		else if (a == "-lists") lists = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-time") seconds = std::atof(next()); // how long the generated frames take the GPU, in place of how they look

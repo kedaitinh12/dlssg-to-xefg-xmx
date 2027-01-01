@@ -2254,7 +2254,7 @@ jobs:
       # Every third of the game's frames comes without its camera: XeFG took the others for another scene and showed an old picture once more instead of one in
       # between, 8 of 23 (src/LastView.h). The made-up game's picture doesn't depend on what it tells of its camera, so every byte is the same
       - name: Frames that come without the game's camera
-        if: ${{ !cancelled() && matrix.part == 3 }}
+        if: ${{ !cancelled() && matrix.part == 4 }}
         shell: pwsh
         run: |
           $ProgressPreference = "SilentlyContinue"
@@ -2282,7 +2282,7 @@ jobs:
       # Neither of the two test programs shuts anything down, as many a game doesn't: what was compiled has to be there again all the same
       # (src/WriteSoon.h), and the frames made with it are the same
       - name: Compiled pipelines are kept for the next start
-        if: ${{ !cancelled() && matrix.part == 3 }}
+        if: ${{ !cancelled() && matrix.part == 4 }}
         shell: pwsh
         run: |
           $ProgressPreference = "SilentlyContinue"
@@ -2646,7 +2646,7 @@ jobs:
 
       # As on WARP. lavapipe takes these kernels only with XEFG_FAST_NETWORKS_TEST
       - name: Networks timed against the way without the port
-        if: ${{ !cancelled() && matrix.part == 7 }}
+        if: ${{ !cancelled() && (matrix.part == 4 || matrix.part == 5) }}
         shell: pwsh
         run: |
           $failed = @()
@@ -2668,10 +2668,14 @@ jobs:
           $line = "Faster networks for the XMX model | on"
           Run "The XMX model without the port" ("-set", "Model16UNet=0", "-save", "e2e\without.bin")
           $same = "-against", "e2e\without.bin", "-atmost", "0", "0", "-set", "FastNetworks=0", "-status"
-          $env:XEFG_NETWORK_TIMES_TEST = "1"
-          Run "The port takes less time" ($same + ("$line, less time on this card: coarse motion"))
-          $env:XEFG_NETWORK_TIMES_TEST = "2"
-          Run "The port takes more time" ($same + ("$line, but not faster on this card: left out for coarse motion, fine motion, U-Net"))
+          # Together they take 24 minutes on GitHub's slower machines, so each has a part of its own
+          if (${{ matrix.part }} -eq 4) {
+            $env:XEFG_NETWORK_TIMES_TEST = "1"
+            Run "The port takes less time" ($same + ("$line, less time on this card: coarse motion"))
+          } else {
+            $env:XEFG_NETWORK_TIMES_TEST = "2"
+            Run "The port takes more time" ($same + ("$line, but not faster on this card: left out for coarse motion, fine motion, U-Net"))
+          }
           Remove-Item env:XEFG_FAST_NETWORKS_TEST, env:XEFG_NETWORK_TIMES_TEST
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 

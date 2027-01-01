@@ -185,6 +185,42 @@ static void TestKeptEntries()
 	}
 }
 
+static void TestRootPart()
+{
+	const auto container = [](const std::vector<std::pair<const char*, std::vector<uint8_t>>>& parts) {
+		std::vector<uint8_t> all(32u + 4u * parts.size());
+		const auto put = [&](size_t at, uint32_t value) { std::memcpy(all.data() + at, &value, 4u); };
+		std::memcpy(all.data(), "DXBC", 4u);
+		put(28u, static_cast<uint32_t>(parts.size()));
+		for (size_t i = 0; i < parts.size(); ++i)
+		{
+			put(32u + 4u * i, static_cast<uint32_t>(all.size()));
+			const uint32_t size = static_cast<uint32_t>(parts[i].second.size());
+			all.insert(all.end(), parts[i].first, parts[i].first + 4);
+			all.insert(all.end(), reinterpret_cast<const uint8_t*>(&size), reinterpret_cast<const uint8_t*>(&size) + 4);
+			all.insert(all.end(), parts[i].second.begin(), parts[i].second.end());
+		}
+		return all;
+	};
+	const auto part = [](const std::vector<uint8_t>& bytes) { const auto p = KeptEntries::RootPart(bytes); return std::vector<uint8_t>(p.begin(), p.end()); };
+	const std::vector<uint8_t> root{ 1, 2, 3, 4, 5 };
+	const auto alone = container({ { "RTS0", root } }), shader = container({ { "SHEX", { 9, 9, 9 } }, { "RTS0", root }, { "STAT", { 7 } } });
+	CHECK(part(alone) == root && part(shader) == root);
+	const auto none = container({ { "SHEX", { 9, 9, 9 } } }), empty = container({ { "RTS0", {} } });
+	CHECK(part(none) == none && part(empty) == empty);
+	const std::vector<uint8_t> other{ 'D', 'X', 'B', 'D', 1, 2 };
+	CHECK(part(other) == other && part({}).empty());
+	// Cut short anywhere, or with any byte changed: never beyond the end
+	for (size_t n = 0; n < shader.size(); ++n)
+	{
+		const std::vector<uint8_t> cut(shader.begin(), shader.begin() + static_cast<std::ptrdiff_t>(n));
+		CHECK(part(cut).size() <= n);
+		auto wrong = shader;
+		wrong[n] = 0xFFu;
+		CHECK(part(wrong).size() <= wrong.size());
+	}
+}
+
 static void TestWriteSoon()
 {
 	// The newest wish for a file is the one that is written, whatever the order they come to their turn in. Another file has nothing to do with it
@@ -336,6 +372,7 @@ int main()
 	TestLongFrames();
 	TestShortFreeze();
 	TestKeptEntries();
+	TestRootPart();
 	TestWriteSoon();
 	TestLastView();
 	CHECK(std::strstr(WhyNotLoaded::Text(225ul), "virus") && WhyNotLoaded::Text(225ul) == WhyNotLoaded::Text(226ul) && std::strstr(WhyNotLoaded::Text(4551ul), "Smart App Control"));
