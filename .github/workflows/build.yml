@@ -1917,25 +1917,22 @@ jobs:
             Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
           }
           $buster = "-set", "CleanTrails=1", "-status", "GhostBuster (experimental) | [on]"
-          $edge = "-set", "MvEdgeFixMode=1"
           # Without it these are at 7.6 everywhere, 18.2 beside the car and 8.8 along the picture's edge, the fifth and the last number (run 53115557029)
           $follows = "-disc", "0,0", "-pan", "40,0", "-before", "20"
           Run "It follows a car: nothing" ($follows + ("-save", "e2e\without.bin"))
-          Run "It follows a car: GhostBuster" ($follows + $buster + ("-save", "e2e\with.bin", "-better", "5.7,25.7,1.3,1023,7.9,1023,5.0"))
+          Run "It follows a car: GhostBuster" ($follows + $buster + ("-save", "e2e\with.bin", "-better", "5.3,25.4,1.2,1023,7.5,1023,3.6"))
           $env:XEFG_GHOST_BUSTER_SHOW = "1"
           Run "It follows a car: GhostBuster in color" ($follows + $buster + ("-against", "e2e\with.bin", "-atleast", "1"))
           $env:XEFG_GHOST_BUSTER_SHOW = "2"
           Run "It follows a car: GhostBuster, the right half" ($follows + $buster + ("-against", "e2e\without.bin", "-atleast", "0.3"))
           Remove-Item env:XEFG_GHOST_BUSTER_SHOW
           # 8.2, 27.7 around the car, 18.0 beside it and 9.0 without
-          Run "A car goes by, 4x: GhostBuster" (@("-disc", "-24,6", "-pan", "20,4", "-before", "4", "-frames", "3") + $buster + ("-better", "6.5,21.5,11.5,1023,9.5,1023,6.7"))
+          Run "A car goes by, 4x: GhostBuster" (@("-disc", "-24,6", "-pan", "20,4", "-before", "4", "-frames", "3") + $buster + ("-better", "6.2,20.4,10.6,1023,8.9,1023,5.6"))
           # The car's vectors end inside of its edge
           $rim = $follows + ("-rim", "5")
-          Run "Vectors wrong at the rim: nothing" $rim
-          Run "Vectors wrong at the rim: MV edge fix 1" ($rim + $edge)
-          Run "Vectors wrong at the rim: MV edge fix 2" ($rim + ("-set", "MvEdgeFixMode=2"))
-          Run "Vectors wrong at the rim: GhostBuster" ($rim + $buster)
-          Run "Vectors wrong at the rim: GhostBuster, MV edge fix 1" ($rim + $buster + $edge)
+          # 7.9 everywhere, 20.3 beside it and 9.0 along the edge without, 17.7 beside it with MV edge fix 1 alone (run 53120883909)
+          Run "Vectors wrong at the rim: GhostBuster without MV edge fix" ($rim + $buster + ("-set", "MvEdgeFixMode=3", "-better", "6.8,25.4,2.2,1023,17.4,1023,3.9"))
+          Run "Vectors wrong at the rim: GhostBuster" ($rim + $buster + ("-better", "5.5,25.4,1.2,1023,8.3,1023,3.6"))
           # Nothing that it takes by such vectors would be right: it leaves all as it is
           $silent = "-silent", "-disc", "-24,6", "-pan", "40,0", "-before", "4"
           Run "The vectors say that the scene stands still: nothing" ($silent + ("-save", "e2e\silent.bin"))

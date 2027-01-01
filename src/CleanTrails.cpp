@@ -82,6 +82,7 @@ float Light(float3 c) { const float l = dot(max(c, 0.0), float3(0.3, 0.6, 0.1));
 
 // Whether the game's vector at a texel leads to what is there, by the two pictures: a game's vectors can leave something out, or the camera's own motion.
 // What is taken by such a vector is from the wrong place, and XeFG's blend is better. How light both are doesn't count. What was hidden can't be told: it fits
+// It goes by how alike the two change from look to look, not by how far apart they are: under a see-through panel the scene is the same, only weaker
 bool Fits(int2 t, inout uint2 votes)
 {
 	const bool moves = max(abs(Way(t).x), abs(Way(t).y)) >= 1.0;
@@ -142,16 +143,18 @@ bool Fits(int2 t, inout uint2 votes)
 	}
 	aside /= all;
 	bside /= all;
-	float apart = 0.0, detail = 0.0;
+	float both = 0.0, detail = 0.0;
+	float2 each = 0.0;
 	[unroll] for (i = 0; i < 16; i++)
 	{
 		const float one = weight[i] * (a[i] - aside), other = weight[i] * (b[i] - bside);
-		apart += abs(one - other);
+		both += one * other;
+		each += float2(one * one, other * other);
 		detail += 0.5 * (abs(one) + abs(other));
 	}
 	if (detail < 0.01 * all) // too plain to say anything
 		return true;
-	const bool fits = apart <= 0.75 * detail;
+	const bool fits = both >= 0.3 * sqrt(each.x * each.y);
 	votes += uint2(1, fits ? 0 : 1);
 	return fits;
 }

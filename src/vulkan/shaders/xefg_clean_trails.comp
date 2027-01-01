@@ -174,16 +174,18 @@ bool Fits(ivec2 t, inout uvec2 votes)
 	}
 	aside /= all_;
 	bside /= all_;
-	float apart = 0.0, detail = 0.0;
+	float both = 0.0, detail = 0.0;
+	vec2 each = vec2(0.0);
 	for (i = 0; i < 16; i++)
 	{
 		const float one = weight[i] * (a[i] - aside), other = weight[i] * (b[i] - bside);
-		apart += abs(one - other);
+		both += one * other;
+		each += vec2(one * one, other * other);
 		detail += 0.5 * (abs(one) + abs(other));
 	}
 	if (detail < 0.01 * all_)
 		return true;
-	const bool fits = apart <= 0.75 * detail;
+	const bool fits = both >= 0.3 * sqrt(each.x * each.y);
 	votes += uvec2(1u, fits ? 0u : 1u);
 	return fits;
 }
