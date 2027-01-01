@@ -2218,7 +2218,6 @@ jobs:
           Remove-Item env:XEFG_WARP_TIMES_TEST, env:XEFG_NETWORK_PORT_BACKEND
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
-      # tools/measure: the same program on a tester's own graphics card, with its time. Here it only has to get through, on WARP. Intel's dll isn't in it
       # The motion networks' coarse one from an earlier picture (CoarseReuse), alone and next to the U-Net's inner layers
       - name: Generated frames, the coarse motion network now and then
         if: ${{ !cancelled() && matrix.part == 2 }}
@@ -2252,13 +2251,13 @@ jobs:
             if (-not (Select-String -Quiet "`"part`":`"$part`",`"state`":`"timed`",`"runs`":`"faster`",`"kernels`":`"loops`"" (Get-ChildItem e2e\*.log))) { $failed += "the kernels with loops don't run the $part network" }
           }
           $env:XEFG_FAST_NETWORKS_TEST = "1"
-          Run "The coarse network for every 2nd picture" ($performance + ("-set", "CoarseReuse=1", "-status", "$says 2nd | on: left out in ", "-parts"))
-          Run "For every 6th" ($performance + ("-set", "CoarseReuse=5", "-status", "$says 6th | on: left out in ", "-parts"))
-          Run "For every 2nd, next to the U-Net's inner layers" ($performance + ("-set", "CoarseReuse=1", "-set", "DeepReuse=1", "-status", "$says 2nd | on: left out in ", "-status", "The U-Net's inner layers (DX12): For every 2nd | on: left out in ", "-parts"))
+          Run "The coarse network for every 2nd picture" ($performance + ("-set", "CoarseReuse=1", "-status", "$says 2nd | on: left out in ", "-parts", "-better", "4.5,12.2,28.9"))
+          Run "For every 6th" ($performance + ("-set", "CoarseReuse=5", "-status", "$says 6th | on: left out in ", "-parts", "-better", "4.5,12.2,28.9"))
+          Run "For every 2nd, next to the U-Net's inner layers" ($performance + ("-set", "CoarseReuse=1", "-set", "DeepReuse=1", "-status", "$says 2nd | on: left out in ", "-status", "The U-Net's inner layers (DX12): For every 2nd | on: left out in ", "-parts", "-better", "4.5,12.3,28.9"))
           $turning = "-turn", "0,-3", "-before", "30", "-hudless", "-set", "NetworkPath=5", "-set", "FastNetworksD3D12=0"
           Run "The camera turns" ($turning + "-parts")
-          Run "The camera turns, for every 6th" ($turning + ("-set", "CoarseReuse=5", "-status", "$says 6th | on: left out in ", "-parts"))
-          Run "In the XMX model" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-set", "FastNetworksD3D12=0", "-set", "CoarseReuse=1", "-status", "$says 2nd | on: left out in ", "-parts")
+          Run "The camera turns, for every 6th" ($turning + ("-set", "CoarseReuse=5", "-status", "$says 6th | on: left out in ", "-parts", "-better", "3.9,1.9,9.7"))
+          Run "In the XMX model" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-set", "FastNetworksD3D12=0", "-set", "CoarseReuse=1", "-status", "$says 2nd | on: left out in ", "-parts", "-better", "4.7,12.7,28.0")
           # Motion of its own for each frame: it's never left out, and nothing changes
           $own = $performance + ("-frames", "3", "-set", "ShareFlows=0")
           Run "4x, each frame with motion of its own" ($own + ("-save", "e2e\own.bin"))
@@ -2266,6 +2265,7 @@ jobs:
           Remove-Item env:XEFG_NETWORK_PORT_BACKEND, env:XEFG_FAST_NETWORKS_TEST
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
+      # tools/measure: the same program on a tester's own graphics card, with its time. Here it only has to get through, on WARP. Intel's dll isn't in it
       - name: The kit that measures a real card
         if: ${{ !cancelled() && matrix.part == 4 }}
         shell: pwsh
@@ -2691,7 +2691,7 @@ jobs:
 
       # The networks that go by what they found for an earlier picture, as on WARP
       - name: Generated frames, networks now and then
-        if: ${{ !cancelled() && matrix.part == 7 }}
+        if: ${{ !cancelled() && matrix.part == 8 }}
         shell: pwsh
         run: |
           $failed = @()
@@ -2716,8 +2716,8 @@ jobs:
           # A game that says it is RTX Remix, which the mod leaves alone as every DXVK otherwise
           Run "The same by RTX Remix" ($performance + ("-engine", "DXVK_NvRemix", "-set", "RemixFrames=1", "-against", "e2e\game.bin", "-atmost", "0", "0"))
           if (-not (Select-String -Quiet -SimpleMatch "Vulkan RTX Remix: its instance and device are prepared" (Get-ChildItem e2e\*.log))) { $failed += "the log says nothing of RTX Remix" }
-          Run "The coarse motion network for every 2nd picture" ($performance + $coarse)
-          Run "The U-Net's inner layers for every 2nd picture" ($performance + $inner)
+          Run "The coarse motion network for every 2nd picture" ($performance + $coarse + ("-better", "8.0,16.5,35.0"))
+          Run "The U-Net's inner layers for every 2nd picture" ($performance + $inner + ("-better", "8.4,16.9,35.4"))
           Run "Both at 4x" ($performance + $coarse + $inner + ("-frames", "3"))
           Remove-Item env:XEFG_FAST_NETWORKS_TEST
           if ($failed) { throw "Failed: $($failed -join '; ')" }

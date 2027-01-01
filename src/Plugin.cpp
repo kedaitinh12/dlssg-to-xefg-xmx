@@ -1043,7 +1043,7 @@ namespace
 		Plugin::options.vulkanWarpAnyAmd = false;
 		Plugin::options.rewrittenWarpD3d12 = false;
 		Plugin::options.rewrittenWarpAll = false;
-		Plugin::options.warpConstantWeights = false;
+		Plugin::options.warpConstantWeights = true;
 		Plugin::options.opticalCompose = false;
 		Plugin::options.opticalComposeD3d12 = false;
 		Plugin::options.xefgHostMode = 0;

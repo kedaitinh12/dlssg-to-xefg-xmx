@@ -91,8 +91,12 @@ void TwoCards::Release::operator()(void* p) const noexcept { VirtualFree(p, 0, M
 void TwoCards::Lane::Clear() noexcept
 {
 	for (uint32_t i = 0u; i < kSlots; ++i)
-		for (Texture* const t : { &from[i], &sent[i], &landed[i], &to[i] })
-			t->Reset();
+	{
+		from[i].Reset();
+		sent[i].Reset();
+		landed[i].Reset();
+		to[i].Reset();
+	}
 	heaps[0].Reset();
 	heaps[1].Reset();
 	memory.reset();

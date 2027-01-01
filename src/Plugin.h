@@ -221,7 +221,7 @@ namespace Plugin
 		std::atomic_bool debugLines = false;
 		// W16: Rewritten warp for all models (7 additional M16/M18 variants; default OFF, env XEFG_DELTA_WARP_ALL).
 		std::atomic_bool rewrittenWarpAll = false;
-		std::atomic_bool warpConstantWeights = false; // MfgPort/WarpTimes.h, NVIDIA
+		std::atomic_bool warpConstantWeights = true; // MfgPort/WarpTimes.h, NVIDIA. Where the rewritten warp is on, and only if it takes less time there
 	};
 
 	inline Options options;
