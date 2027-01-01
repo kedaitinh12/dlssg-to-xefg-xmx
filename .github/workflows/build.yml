@@ -1177,6 +1177,8 @@ jobs:
           $quads = "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-status", "Warp colors in composition (Vulkan) | on"
           $folder = (Resolve-Path e2e\aco).Path
           Run "Without" @("-settle", "300", "-save", "e2e\usual.bin")
+          Run "Without, for longer" (@("-settle", "90", "-status", "never said", "-save", "e2e\longer.bin", "-against", "e2e\usual.bin") + $same)
+          python tests\aco\where.py e2e\usual.bin e2e\longer.bin 192 108
           $env:XEFG_ACO_UNET = "2"
           foreach ($way in "", "|8") {
             $env:XEFG_ACO_VULKAN_TEST = "$folder$way"
