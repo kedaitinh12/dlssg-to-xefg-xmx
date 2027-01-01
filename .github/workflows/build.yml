@@ -2085,7 +2085,7 @@ jobs:
           Run "3x, XeFG alone, the first one by itself, from the environment" "1 A xefg, 2 B copied" ("-set", "HudTierMode=5", "-frames", "2", "-against", "e2e\copied.bin", "-atmost", "0", "0")
           Remove-Item env:XEFG_MFG_DIRECT_OUTPUT
           # What is drawn on the frames later goes on the game's picture then: 8 bits, and Cleaner UI by the tiles
-          $later = $quads + ("-set", "SharpMotion=1", "-set", "CleanTrails=1", "-set", "HudPanels=1", "-set", "GhostClamp=1", "-frames", "2", "-bits", "8")
+          $later = $quads + ("-set", "SharpMotion=1", "-set", "CleanTrails=1", "-set", "HudPanels=1", "-frames", "2", "-bits", "8")
           Run "3x, 8 bits, with what comes after, copied" "1 A copied, 2 B copied" ($later + $copied + ("-save", "e2e\copied.bin"))
           Run "The same, written by the mod's composition" "1 A own, 2 B own" ($later + $own + ("-against", "e2e\copied.bin", "-atmost", "0", "0"))
           $tiles = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD", "-frames", "3"
@@ -2503,14 +2503,14 @@ jobs:
 
   # The same on Vulkan, with Mesa's software renderer and Vulkan's validation
   end-to-end-vulkan:
-    name: Generated frames on lavapipe ${{ matrix.part }}/9
+    name: Generated frames on lavapipe ${{ matrix.part }}/11
     needs: windows
     runs-on: windows-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
 
     steps:
       - uses: actions/checkout@v5
@@ -2724,7 +2724,7 @@ jobs:
 
       # What came to Direct3D 12 first: GhostBuster's look at the pictures, the motion vectors at edges and the cuts that a game doesn't tell of
       - name: Generated frames, what Direct3D 12 had before
-        if: ${{ !cancelled() && (matrix.part == 1 || matrix.part == 6) }}
+        if: ${{ !cancelled() && matrix.part >= 10 }}
         shell: pwsh
         env:
           PART: ${{ matrix.part }}
@@ -2746,31 +2746,27 @@ jobs:
           }
           $buster = "-set", "CleanTrails=1", "-status", "GhostBuster (experimental) | [on]"
           $edged = '"api":"vulkan","mode":'
-          if ($env:PART -eq "1") {
+          # A run takes up to 3 minutes on GitHub's slowest computer: at most eight in a part
+          if ($env:PART -eq "10") {
             $rim = "-disc", "0,0", "-pan", "40,0", "-before", "20", "-rim", "5"
             Run "Vectors wrong at the rim" $rim
             Run "The same, MV edge fix 1" ($rim + ("-set", "MvEdgeFixMode=1")) $edged
             Run "The same, GhostBuster" ($rim + $buster)
             Run "The same, GhostBuster, MV edge fix 1" ($rim + $buster + ("-set", "MvEdgeFixMode=1")) $edged
-            Run "The same, large motion vectors, MV edge fix 2" ($rim + $buster + ("-motion", "full", "-depth", "normal", "-set", "MvEdgeFixMode=2")) $edged
             # Panels that slide by themselves, found: as on Direct3D 12
             $panels = "-set", "HudPanels=1", "-parts"
             Run "Panels slide by 8,4, found" ($panels + ("-set", "HudTierMode=5", "-before", "30", "-slide", "8,4", "-status", "panels slid in", "-better", "4.0,22.0,30.0"))
             Run "Panels slide by 24,8, found, 8 bits" ($panels + ("-set", "HudTierMode=5", "-bits", "8", "-motion", "full", "-before", "30", "-slide", "24,8", "-status", "panels slid in", "-better", "4.5,27.0,30.0"))
             Run "No panel slides" ($panels + ("-set", "HudTierMode=5", "-status", "no panel slid yet", "-better", "4.9,13.4,28.9"))
-            Run "The same, large motion vectors, MV edge fix 2" ($unknown + $buster + ("-motion", "full", "-depth", "normal", "-set", "MvEdgeFixMode=2")) $edged
           }
-          if ($env:PART -eq "6") {
-            Run "Cuts, unseen" ("-set", "CameraCutDetection=0", "-cuts", "-frames", "3")
-            Run "Cuts, seen" ("-cuts", "-frames", "3", "-status", "[by the picture, cuts so far: 2]", "-better", "4.4,13.6,36.0")
-            Run "Cuts, 8 bits" ("-cuts", "-bits", "8", "-status", "[by the picture, cuts so far: 2]", "-better", "4.4,13.6,36.0")
-            # As on Direct3D 12: without the field the first is at 17.6 everywhere and 34.2 along the edge, the last number
+          if ($env:PART -eq "11") {
+            # Unseen, the first is at 22.3 everywhere, 14.0 near the interface and 39.0 around the disc (run 53115557029)
+            Run "Cuts, seen" ("-cuts", "-frames", "3", "-status", "[by the picture, cuts so far: 2]", "-better", "2.7,7.0,16.0")
+            Run "Cuts, 8 bits" ("-cuts", "-bits", "8", "-status", "[by the picture, cuts so far: 2]", "-better", "3.0,7.6,20.3")
+            # As on Direct3D 12: without the field it is at 17.6 everywhere and 34.2 along the edge, the last number
             $lens = "-set", "HudTierMode=5", "-lens", "0.03", "-pan", "16,4", "-before", "20"
-            $env:XEFG_LENS_FIELD = "0"
-            Run "A lens, without its field" $lens
-            Remove-Item env:XEFG_LENS_FIELD
-            Run "A lens" ($lens + ("-better", "10.0,29.0,30.0,1023,1023,1023,13.0")) "Lens distortion: the game gives a field"
-            Run "A lens, motion vectors of the output's size, MV edge fix" ($lens + ("-motion", "full", "-set", "MvEdgeFixMode=1", "-better", "10.0,29.0,30.0,1023,1023,1023,13.0")) $edged
+            Run "A lens" ($lens + ("-better", "9.7,28.5,29.5,1023,1023,1023,12.8")) "Lens distortion: the game gives a field"
+            Run "A lens, motion vectors of the output's size, MV edge fix" ($lens + ("-motion", "full", "-set", "MvEdgeFixMode=2", "-better", "9.5,28.3,28.6,1023,1023,1023,12.5")) $edged
             $silent = "-silent", "-disc", "-24,6", "-pan", "40,0", "-before", "4"
             Run "The vectors say that the scene stands still: nothing" ($silent + ("-save", "e2e\silent.bin"))
             Run "The vectors say that the scene stands still: GhostBuster" ($silent + $buster + ("-against", "e2e\silent.bin", "-atmost", "0", "0"))

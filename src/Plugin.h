@@ -99,9 +99,6 @@ namespace Plugin
 		std::atomic_bool uiTransitionCooldown = false;
 		// A part of the menu's GhostBuster, which is cleanTrails: resets history on sharp snaps (>45 deg), sudden FOV/ADS jumps, or missing camera MV
 		std::atomic_bool ghostBuster = false;
-		// 3D Ghost Clamp (opt-in): perceptual YCoCg 5-point variance clamping + soft agree->near fallback
-		// on moving 3D edges without dropping frames (0% overhead when OFF).
-		std::atomic_bool ghostClamp = false;
 		// Behind something that moves, and at the picture's edges: from the one real frame that has it, not blended of both (CleanTrails, XEFG_CLEAN_TRAILS)
 		// The menu's GhostBuster. Before 2027 that was the name of the reset above alone, and this was called Cleaner trails
 		std::atomic_bool cleanTrails = false;

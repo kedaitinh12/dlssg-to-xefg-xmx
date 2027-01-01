@@ -999,7 +999,7 @@ namespace
 	static const char* const kAllKeys[] = {
 		"AcoUNet", "AcoCompose", // on a line of its own: the others are changed often
 		"NetworkPath", "UNetScale", "UNetSideHalf", "DeepReuse", "CoarseReuse", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "RemixFrames", "VkRayQueryWave32",
-		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "GhostClamp", "CleanTrails", "PacingSpinlockSleep",
+		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "CleanTrails", "PacingSpinlockSleep",
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "SsgiAway", "SsgiMost", "SsgiBright", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
@@ -1101,7 +1101,6 @@ namespace
 		VulkanPolicy::SetWmmaLdsStrideMode(0);
 		Plugin::options.uiTransitionCooldown = false;
 		Plugin::options.ghostBuster = false;
-		Plugin::options.ghostClamp = false;
 		Plugin::options.cleanTrails = false;
 		Plugin::options.ghostBusterShow = 0;
 		Plugin::options.pacingSpinlockSleep = false;
@@ -1184,7 +1183,6 @@ namespace
 		f("SharpMotionOnAmd", o.sharpMotionOnAmd);
 		f("FineFlow", o.fineFlow);
 		f("GhostBuster", o.ghostBuster);
-		f("GhostClamp", o.ghostClamp);
 		f("MvEdgeFixMode", o.mvEdgeFixMode);
 		f("CleanTrails", o.cleanTrails);
 		f("GhostBusterShow", o.ghostBusterShow);
@@ -2864,20 +2862,6 @@ namespace
 					   "generated frames got about a fifth closer to the real ones, for half as much more work on the networks.\n"
 					   "\"Measure in game\" says what it costs here.");
 
-			bool ghostClamp = Plugin::options.ghostClamp;
-			if (api->Checkbox("3D Ghost Clamp (YCoCg, opt-in)", &ghostClamp))
-			{
-				Plugin::options.ghostClamp = ghostClamp;
-				api->SetBool(self, "GhostClamp", ghostClamp);
-				NotifySettingChanged(NoticeKind::LiveSaved, "3D Ghost Clamp");
-			}
-			HelpFor("GhostClamp", "Opt-in (OFF by default): per-pixel YCoCg variance clamping + soft\n"
-					   "nearest-frame fallback on fast-moving 3D edges and disocclusions at high\n"
-					   "MFG multipliers (3x-6x). Reduces local ghosting halos without dropping\n"
-					   "frames or hitching (0% cost when off; tiny ~0.05-0.15ms GPU cost when on).\n"
-					   "It doesn't follow what moves: in this mod's own test a scene with fine detail got much\n"
-					   "worse with it. Try 'GhostBuster' first. It only runs while HUD protection isn't off.");
-
 			// Two settings of one thing. Their keys are older than that: CleanTrails is the item itself, GhostBuster what it does after a very quick turn
 			bool cleanTrails = Plugin::options.cleanTrails;
 			if (api->Checkbox("GhostBuster (experimental)", &cleanTrails))
@@ -4465,20 +4449,6 @@ void Plugin::ApplyEnvOverrides() noexcept
 		}
 	}
 
-	if (readEnvAscii(L"XEFG_GHOST_CLAMP", raw))
-	{
-		bool invalid = false;
-		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
-		{
-			Plugin::options.ghostClamp.store(*parsed, std::memory_order_relaxed);
-			appendField("ghost_clamp", *parsed ? "on" : "off");
-		}
-		else if (invalid)
-		{
-			appendInvalid("XEFG_GHOST_CLAMP", raw);
-		}
-	}
-
 	if (readEnvAscii(L"XEFG_CLEAN_TRAILS", raw))
 	{
 		bool invalid = false;
@@ -4929,7 +4899,6 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	initialVkWmmaCaptured = true;
 	Plugin::options.uiTransitionCooldown = getBoolSetting("UiTransitionCooldown", Plugin::options.uiTransitionCooldown);
 	Plugin::options.ghostBuster = getBoolSetting("GhostBuster", Plugin::options.ghostBuster);
-	Plugin::options.ghostClamp = getBoolSetting("GhostClamp", Plugin::options.ghostClamp);
 	Plugin::options.cleanTrails = getBoolSetting("CleanTrails", Plugin::options.cleanTrails);
 	Plugin::options.xefgHostMode.store(std::clamp(getIntSetting("XeFgHostMode", 0), 0, 2), std::memory_order_relaxed);
 	if (wchar_t hostEnv[16]{}; GetEnvironmentVariableW(L"XEFG_HOST", hostEnv, 16) > 0)

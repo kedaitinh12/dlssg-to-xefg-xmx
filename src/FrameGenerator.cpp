@@ -7190,28 +7190,6 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		{
 			if (abProfiler.IsActive())
 				abProfiler.BeginStage(cmdList, frameIndex - 1u, xefg_ab::StageSpan::Hud);
-			// Opt-in 3D Ghost Clamp (YCoCg variance clamping + soft agree->near) runs BEFORE HUD composite
-			// so HUD pixels stay razor-sharp on top while fast-moving 3D edges lose ghosting halos.
-			if (Plugin::options.ghostClamp.load(std::memory_order_relaxed) && hudTierPass.Available() && hudTierPass.HasGhostClamp())
-			{
-				const Frame& curFrame = context->frames[context->current];
-				const Frame& prevFrame = context->frames[context->PrevIndex()];
-				ID3D12Resource* clampTarget = context->directOutput
-					? (HudTierPass::IsUavCompatibleFormat(output->GetDesc().Format) ? output : nullptr)
-					: (context->outputs[frameIndex - 1] != nullptr
-						? context->outputs[frameIndex - 1].Get()
-						: (HudTierPass::IsUavCompatibleFormat(output->GetDesc().Format) ? output : nullptr));
-				if (clampTarget && curFrame.backbuffer && prevFrame.valid && prevFrame.backbuffer)
-				{
-					hudTierPass.RecordGhostClamp(cmdList,
-						prevFrame.backbuffer.Get(), XeFGInputState,
-						curFrame.backbuffer.Get(), XeFGInputState,
-						clampTarget, OutputState, interpolationTime);
-					if (clampTarget != output)
-						context->directOutput = false;
-				}
-			}
-
 			// A crosshair, which XeFG tears while a panel slides. The Vulkan bridge, which writes its frames later than this, has no panels
 			if (context->frames[context->current].panels.vectors)
 				hudPanels.Stamp(cmdList, context->directOutput || !context->outputs[frameIndex - 1] ? output : context->outputs[frameIndex - 1].Get(),

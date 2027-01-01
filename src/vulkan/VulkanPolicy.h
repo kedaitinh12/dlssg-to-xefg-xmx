@@ -2244,15 +2244,8 @@ namespace VulkanPolicy
 		return hasReclaimableResources && idleOffFrames >= kIdleReclaimFrames;
 	}
 
-	// Opt-in Vulkan 3D Ghost Clamp (HUD_MODE == 5) gating and interpolation time calculation.
-	// 0% overhead when optInEnabled is false; requires both prev & curr real frames and ready SPIR-V pipelines.
-	inline bool ShouldRunVkGhostClamp(bool optInEnabled, bool pipelinesReady, bool hudResourcesReady,
-		bool havePrevious, uint32_t numInterpolatedFrames) noexcept
-	{
-		return optInEnabled && pipelinesReady && hudResourcesReady && havePrevious && numInterpolatedFrames > 0u;
-	}
-
-	inline float GhostClampInterpT(uint32_t outIdx, uint32_t numInterpolatedFrames) noexcept
+	// When a generated frame is, between the two real ones
+	inline float TimeOfOutput(uint32_t outIdx, uint32_t numInterpolatedFrames) noexcept
 	{
 		if (numInterpolatedFrames == 0u)
 			return 0.5f;

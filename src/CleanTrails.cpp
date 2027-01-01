@@ -44,6 +44,7 @@ static const float Least = 2.0; // pixels between the ways of two surfaces, for 
 static const int Reach = 3;     // tiles around something that moves that its trail may be in
 static const uint None = 0xffffffff;
 static const uint Wrong = 0xfffffffe; // in place of a texel: the game's vectors don't fit the pictures here
+static const int Aside = 4;           // of the sixteen looks at a place, those that fit worst don't count: a part of it can be interface
 
 int2 Tiles() { return (size + tile - 1) / tile; }
 // For each tile: the farthest and the nearest thing in it, and for each one again: what is around it (Spread)
@@ -75,12 +76,15 @@ float NearestThen(int2 t)
 
 // Behind the tiles: how many places the vectors were held against the pictures at, and how many didn't fit
 uint Votes() { return Place(int2(0, 0), 2); }
+// Interface, where there is no picture without it
+bool Still(int2 p) { return Alike(shown.Load(int3(p, 0)).rgb, before.Load(int3(p, 0)).rgb); }
 float Light(float3 c) { const float l = dot(max(c, 0.0), float3(0.3, 0.6, 0.1)); return l / (0.3 + l); }
 
 // Whether the game's vector at a texel leads to what is there, by the two pictures: a game's vectors can leave something out, or the camera's own motion.
 // What is taken by such a vector is from the wrong place, and XeFG's blend is better. How light both are doesn't count. What was hidden can't be told: it fits
 bool Fits(int2 t, inout uint2 votes)
 {
+	const bool moves = max(abs(Way(t).x), abs(Way(t).y)) >= 1.0;
 	const float2 p = (t + 0.5) * size / vectorSize, q = p + Way(t);
 	const float z = Away(t);
 	float a[16], b[16], weight[16], all = 0.0, aside = 0.0, bside = 0.0;
@@ -95,17 +99,47 @@ bool Fits(int2 t, inout uint2 votes)
 			const float now = Away(Texel(here)), then = AwayThen(TexelThen(there));
 			if (max(max(now, then), z) <= min(min(now, then), z) * Same)
 			{
-				weight[i] = 1.0;
-				a[i] = Light(shown.Load(int3(int2(here), 0)).rgb);
-				b[i] = Light(before.SampleLevel(between, there / size, 0.0).rgb);
+				if ((parts & 1) != 0)
+				{
+					weight[i] = 1.0;
+					a[i] = Light(alone.Load(int3(int2(here), 0)).rgb);
+					b[i] = Light(aloneThen.SampleLevel(between, there / size, 0.0).rgb);
+				}
+				else if (!moves || !(Still(int2(here)) || Still(int2(there))))
+				{
+					weight[i] = 1.0;
+					a[i] = Light(shown.Load(int3(int2(here), 0)).rgb);
+					b[i] = Light(before.SampleLevel(between, there / size, 0.0).rgb);
+				}
 			}
 		}
 		all += weight[i];
-		aside += a[i];
-		bside += b[i];
 	}
 	if (all < 8.0)
 		return true;
+	[loop] for (int left = 0; left < Aside && all > 8.0; left++)
+	{
+		int worst = 0;
+		float most = -1.0;
+		[unroll] for (i = 0; i < 16; i++)
+		{
+			const float off = abs(a[i] - b[i]);
+			if (weight[i] > 0.0 && off > most)
+			{
+				most = off;
+				worst = i;
+			}
+		}
+		[unroll] for (i = 0; i < 16; i++)
+			if (i == worst)
+				weight[i] = 0.0;
+		all -= 1.0;
+	}
+	[unroll] for (i = 0; i < 16; i++)
+	{
+		aside += weight[i] * a[i];
+		bside += weight[i] * b[i];
+	}
 	aside /= all;
 	bside /= all;
 	float apart = 0.0, detail = 0.0;

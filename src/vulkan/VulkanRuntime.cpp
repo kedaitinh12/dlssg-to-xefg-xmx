@@ -335,8 +335,6 @@ namespace
 		VkPipelineLayout hudHybridPipelineLayout = VK_NULL_HANDLE;
 		VkPipeline hudHybridPipelines[2] = {};
 		bool hudHybridReady = false;
-		VkPipeline hudGhostClampPipelines[2] = {};
-		bool hudGhostClampReady = false;
 		VkDescriptorSetLayout hudAlphaSetLayout = VK_NULL_HANDLE;
 		VkPipelineLayout hudAlphaPipelineLayout = VK_NULL_HANDLE;
 		VkPipeline hudAlphaPipelines[2] = {};
@@ -1127,17 +1125,6 @@ namespace
 				};
 				d.hudHybridReady = CreateHudPipelinePair(d, hudDir, kHybridNames, d.hudHybridPipelineLayout, d.hudHybridPipelines);
 			}
-		}
-
-		// Optional opt-in 3D Ghost Clamp pipelines (2 SPIR-V files in hud/ directory; reuses hudPipelineLayout).
-		d.hudGhostClampReady = false;
-		{
-			static constexpr const char* kGhostClampNames[2] = {
-				"hud_ghost_clamp_rgba8.spv", "hud_ghost_clamp_rgb10a2.spv"
-			};
-			d.hudGhostClampReady = CreateHudPipelinePair(d, hudDir, kGhostClampNames, d.hudPipelineLayout, d.hudGhostClampPipelines);
-			if (d.hudGhostClampReady)
-				Log::Info("Vulkan 3D Ghost Clamp compute pipelines ready (2/2 SPIR-V)");
 		}
 
 		// Optional opt-in Cleaner trails (3 SPIR-V files, one of them for each of two formats)
@@ -2757,7 +2744,7 @@ namespace
 			if (outIdx >= f.outputViews.size() || !f.outputViews[outIdx])
 				continue;
 			images[8] = { VK_NULL_HANDLE, f.outputViews[outIdx], VK_IMAGE_LAYOUT_GENERAL };
-			constants.time = VulkanPolicy::GhostClampInterpT(outIdx, f.exec.numInterpolatedFrames);
+			constants.time = VulkanPolicy::TimeOfOutput(outIdx, f.exec.numInterpolatedFrames);
 			run(d.trailFillPipelines[f.format == DXGI_FORMAT_R10G10B10A2_UNORM ? 1 : 0], 10u, 8u);
 		}
 		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -2900,7 +2887,7 @@ namespace
 		{
 			const uint32_t outIdx = range.first + k;
 			if (outIdx >= f.outputViews.size() || !f.outputViews[outIdx] ||
-				!BindPanels(d, f, command, now, before, PanelsOf(f, now, VulkanPolicy::GhostClampInterpT(outIdx, f.exec.numInterpolatedFrames)), VK_NULL_HANDLE, VK_NULL_HANDLE, f.outputViews[outIdx]))
+				!BindPanels(d, f, command, now, before, PanelsOf(f, now, VulkanPolicy::TimeOfOutput(outIdx, f.exec.numInterpolatedFrames)), VK_NULL_HANDLE, VK_NULL_HANDLE, f.outputViews[outIdx]))
 				continue;
 			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 				VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
@@ -3509,39 +3496,6 @@ namespace
 		}
 		if (const auto rec = f.execErrDedup.OnSuccess(); rec.hasPrevSummary)
 			Log::Info("Vulkan: XeFG Execute recovered (previous code {} repeated {}x)", rec.prevCode, rec.prevSuppressed);
-
-		// Opt-in 3D Ghost Clamp (YCoCg 5-point variance clamping + soft agree->near, deferred-halo in-place)
-		// runs BEFORE HUD composite so HUD pixels stay razor-sharp on top while fast-moving 3D edges lose ghosting halos.
-		if (VulkanPolicy::ShouldRunVkGhostClamp(
-			Plugin::options.ghostClamp.load(std::memory_order_relaxed),
-			d.hudGhostClampReady, f.hudResourcesReady, f.havePrevious, f.exec.numInterpolatedFrames))
-		{
-			const int fmtIdx = (f.format == DXGI_FORMAT_R10G10B10A2_UNORM) ? 1 : 0;
-			const Slot& curSlot = f.slots[f.activeBatchSlot];
-			const Slot& prevSlot = f.slots[f.activeBatchSlot ^ 1u];
-			if (curSlot.bbView && prevSlot.bbView)
-			{
-				bool gcDispatched = false;
-				for (uint32_t k = 0; k < range.count; ++k)
-				{
-					const uint32_t outIdx = range.first + k;
-					if (outIdx >= f.outputViews.size() || !f.outputViews[outIdx])
-						continue;
-					const float interpT = VulkanPolicy::GhostClampInterpT(outIdx, f.exec.numInterpolatedFrames);
-					RecordHudDispatch(d, command, d.hudGhostClampPipelines[fmtIdx],
-						prevSlot.bbView, curSlot.bbView, f.outputViews[outIdx], f.hudCounterGpuBuf,
-						f.width, f.height, interpT, 0u);
-					gcDispatched = true;
-				}
-				if (gcDispatched)
-				{
-					StageBarrier(d, command,
-						VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-						VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-						VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
-				}
-			}
-		}
 
 		// A crosshair, which XeFG tears while a panel slides
 		StampPanels(d, f, command, range);

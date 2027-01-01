@@ -20,8 +20,7 @@ Try them in this order, one at a time:
 
 1. **GhostBuster**.
 2. **MV edge fix** below it at 1, then at 2. GhostBuster goes by the game's motion vectors, and this mends those at the rim of what is in front.
-3. **3D Ghost Clamp**. Scenes with fine detail can get worse with it.
-4. **GhostBuster: start anew after a very quick turn**. Costs a frame each time, so not for shooters.
+3. **GhostBuster: start anew after a very quick turn**. Costs a frame each time, so not for shooters.
 
 ## If a game flashes or smears after a cut
 

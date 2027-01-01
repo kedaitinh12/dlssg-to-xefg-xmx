@@ -3261,22 +3261,14 @@ int main()
 		CHECK(!ComputeUNetDims(9000, 540, outW, outH));
 	}
 
-	// Opt-in Vulkan 3D Ghost Clamp gating & interpolation time
+	// When a generated frame is
 	{
-		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(false, true, true, true, 1u));
-		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, false, true, true, 1u));
-		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, true, false, true, 1u));
-		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, false, 1u));
-		CHECK(!VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, true, 0u));
-		CHECK(VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, true, 1u));
-		CHECK(VulkanPolicy::ShouldRunVkGhostClamp(true, true, true, true, 3u));
-
-		CHECK(VulkanPolicy::GhostClampInterpT(0u, 0u) == 0.5f);
-		CHECK(VulkanPolicy::GhostClampInterpT(0u, 1u) == 0.5f);
-		CHECK(VulkanPolicy::GhostClampInterpT(0u, 3u) == 0.25f);
-		CHECK(VulkanPolicy::GhostClampInterpT(1u, 3u) == 0.50f);
-		CHECK(VulkanPolicy::GhostClampInterpT(2u, 3u) == 0.75f);
-		CHECK(VulkanPolicy::GhostClampInterpT(9u, 3u) == 0.75f);
+		CHECK(VulkanPolicy::TimeOfOutput(0u, 0u) == 0.5f);
+		CHECK(VulkanPolicy::TimeOfOutput(0u, 1u) == 0.5f);
+		CHECK(VulkanPolicy::TimeOfOutput(0u, 3u) == 0.25f);
+		CHECK(VulkanPolicy::TimeOfOutput(1u, 3u) == 0.50f);
+		CHECK(VulkanPolicy::TimeOfOutput(2u, 3u) == 0.75f);
+		CHECK(VulkanPolicy::TimeOfOutput(9u, 3u) == 0.75f);
 	}
 
 	// Cleaner trails: 1 / distance by the depth, up to a factor, by the planes and by a projection of either hand and direction
