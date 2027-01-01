@@ -40,6 +40,7 @@ struct Status
 	uint64_t mended = 0u, resets = 0u;  // points that the denoiser broke, and how often its history was emptied for it
 };
 Status GetStatus();
+void TryAgain() noexcept; // the player picked it, so it may although it ended a game (ChoiceTrial.h)
 
 // NVSDK_NGX_D3D12_* for OptiScaler's RegisterProvider, nullptr for those that it can do without
 void* GetProc(void*, const char* name) noexcept;

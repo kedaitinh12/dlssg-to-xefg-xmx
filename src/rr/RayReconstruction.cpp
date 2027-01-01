@@ -727,7 +727,9 @@ bool Ready(ID3D12Device* device, uint64_t& id, std::string& name)
 {
 	std::string why;
 	const AsItIs graphicsCard(device);
-	if (denoiser.Load(why) && denoiser.Offers(device, id, name, why))
+	if (EndedLast(kTriedDenoiser))
+		why = kEndedLast;
+	else if (denoiser.Load(why) && denoiser.Offers(device, id, name, why))
 		return true;
 	if (all.status.why != why)
 		Log::Warn("Ray reconstruction: {}", why);
@@ -833,6 +835,7 @@ NGXResult Create(ID3D12GraphicsCommandList* list, const NGXParameter& p, NGXHand
 			return NGX_FAIL_INVALID_PARAMETER;
 		if (!Ready(made->device.Get(), made->denoiserId, made->denoiserName))
 			return NGX_FAIL_FEATURE_NOT_SUPPORTED;
+		Trying trying(kTriedDenoiser);
 		BeginOurs(made->device.Get());
 		const std::shared_ptr<const Ours> ours = all.ours.get();
 		std::string why = ours->why;
@@ -850,6 +853,7 @@ NGXResult Create(ID3D12GraphicsCommandList* list, const NGXParameter& p, NGXHand
 		all.status = {};
 		*handle = made.get();
 		all.features.push_back(std::move(made));
+		trying.made = true;
 		return NGX_SUCCESS;
 	}
 	catch (...)
@@ -869,7 +873,10 @@ NGXResult Evaluate(ID3D12GraphicsCommandList* list, const NGXHandle* handle, con
 			return NGX_FAIL_FEATURE_NOT_FOUND;
 		Feature& f = **it;
 		recording::EvaluateRayReconstruction(list, p, { f.width, f.height, f.outWidth, f.outHeight, f.flags, static_cast<int>(f.hardwareDepth), static_cast<int>(f.roughnessMode) });
-		return f.Evaluate(list, p);
+		const NGXResult r = f.Evaluate(list, p);
+		if (r == NGX_SUCCESS)
+			Trial().Ran(kTriedDenoiser);
+		return r;
 	}
 	catch (...)
 	{
@@ -888,6 +895,7 @@ NGXResult Release(NGXHandle* handle)
 		LetGo(std::move(*it));
 		all.features.erase(it);
 		all.status = {};
+		Trial().End();
 		// Nothing may be asked of this any more, and it is much video memory
 		PinThisModule();
 		if (PTP_TIMER const timer = CreateThreadpoolTimer(&TidyLater, nullptr, nullptr))
@@ -904,6 +912,8 @@ NGXResult Release(NGXHandle* handle)
 		return NGX_FAIL;
 	}
 }
+
+void TryAgain() noexcept { Trial().Again(kTriedDenoiser); }
 
 Status GetStatus()
 {

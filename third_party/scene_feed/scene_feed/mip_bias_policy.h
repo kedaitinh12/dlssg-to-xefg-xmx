@@ -28,7 +28,8 @@
 // would read another one. Those passes clamp their addressing; a material's texture repeats. So a sampler is biased
 // when it minifies with a linear or anisotropic filter, has mips to choose from (MaxLOD above MinLOD), repeats on U or
 // V (wrap, mirror or mirror once) and reduces as usual. Comparison (shadow maps), minimum/maximum, point, fixed-LOD,
-// clamped and unnormalized samplers are left alone, as is any shape this file cannot read (fail closed).
+// clamped and unnormalized samplers are left alone, as is any shape this file cannot read (fail closed). XeMFG: a clamped one
+// that filters anisotropically is a material's as well.
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -256,7 +257,8 @@ inline Verdict Classify(const Sampler& s) noexcept
     if (s.flags & kFlagUnnormalized) return Verdict::eUnnormalized;
     if (!minLinear) return Verdict::ePoint;
     if (!(s.maxLod > s.minLod)) return Verdict::eNoMips;
-    if (!Repeats(s.addressU) && !Repeats(s.addressV)) return Verdict::eClamped;
+    // XeMFG: no pass reads a pyramid with an anisotropic filter, but decals, leaves, faces and glass have a clamped one of that kind
+    if (!anisotropic && !Repeats(s.addressU) && !Repeats(s.addressV)) return Verdict::eClamped;
     return Verdict::eBias;
 }
 

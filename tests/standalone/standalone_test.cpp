@@ -1922,11 +1922,16 @@ int main(int argc, char** argv)
 #ifdef _M_X64
 	if (api.rfind("sr_", 0) == 0)
 	{
+		const bool ends = api.size() > 5u && api.compare(api.size() - 5u, 5u, "_ends") == 0;
+		if (ends)
+			api.resize(api.size() - 5u);
+		else // the game before this one, which ends with that upscaler
+			(void)Another((std::wstring(api.begin(), api.end()) + L"_ends").c_str(), seconds);
 		if (api == "sr_xess")
-			upscale_checks::Other("XeSS", L"xess", xemfg_standalone::Sr::Xess);
+			upscale_checks::Other("XeSS", L"xess", xemfg_standalone::Sr::Xess, ends);
 		else
 			upscale_checks::Other(api == "sr_fsr3" ? "FSR 3" : api == "sr_fsr4" ? "FSR 4" : "FSR 4 with replaced shaders",
-				api == "sr_fsr3" ? L"fsr3" : api == "sr_fsr4" ? L"fsr4" : L"fsr4shaders", xemfg_standalone::Sr::Fsr);
+				api == "sr_fsr3" ? L"fsr3" : api == "sr_fsr4" ? L"fsr4" : L"fsr4shaders", xemfg_standalone::Sr::Fsr, ends);
 		std::printf("== %d failed\n", gFailed);
 		return gFailed;
 	}

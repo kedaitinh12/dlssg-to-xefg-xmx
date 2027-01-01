@@ -5,6 +5,7 @@
 
 #include "Front.h"
 #include "Scene.h"
+#include "Upscaler.h"
 
 #include "../../../third_party/minhook/include/MinHook.h"
 
@@ -58,6 +59,9 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
 		gThread = CreateThread(nullptr, 0, &Begin, nullptr, 0, nullptr);
 	}
 	else if (reason == DLL_PROCESS_DETACH && reserved)
+	{
 		xemfg_standalone::Front::Get().Stop(); // the process ends: the host's own process has to know, a thread here is gone already
+		xemfg_standalone::Upscaler::ProcessEnds();
+	}
 	return TRUE;
 }

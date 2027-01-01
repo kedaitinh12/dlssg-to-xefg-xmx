@@ -16,6 +16,9 @@ have been tried.
 
 NVIDIA's license doesn't let this mod hand on its dll, so `Get-files.bat` gets it from NVIDIA's own page and checks it.
 
+If the game ends while an upscaler is new to it, the next start leaves that one out and takes the one that worked last, or DittoSR. The menu's line says so. To try it once more, pick another
+one in the menu and then it again. A newer dll in `XeMFG-SR` is tried by itself. What has been tried is in `XeMFG-SR\XeMFG-tried.txt`.
+
 ## FSR 4 on an RX 6000, RX 7000 and integrated graphics
 
 This package has fsr4-shader-performance-overrides (folder `XeMFG-SR\fsr4`), AMD's FSR 4.1.2 with faster shaders, for all four kinds of cards. The mod takes the one for yours. Choose FSR, and
@@ -40,7 +43,7 @@ here, and pick TAA in the game's settings. Games: https://github.com/cdozdil/Uni
 
 - **Sharpen what it makes** (`SrSharpness`).
 - **Less of a trail behind what moves fast** (`SrTrails`), **Fewer blinking dots** (`SrSteady`).
-- **Sharper textures** (`SharperTextures`): the game takes its textures as for the full size.
+- **Sharper textures** (`SharperTextures`): the game takes its textures as for the full size, on decals, leaves and glass too.
 - **In place of the game's own anti-aliasing (TAA)** (`GameTaa=0`): leave the game's on in its settings, the mod takes its place.
 - `SrClean` (on, ini only): pixels that are no number don't make black squares any more.
 

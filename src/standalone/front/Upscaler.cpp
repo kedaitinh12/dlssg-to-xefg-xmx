@@ -7,20 +7,66 @@
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
+#include <memory>
+#include <mutex>
 
 namespace xemfg_standalone
 {
+namespace
+{
+struct Trials
+{
+	std::mutex mutex;
+	std::vector<std::pair<std::wstring, std::unique_ptr<choice_trial::Trial>>> all;
+}& gTrials = *new Trials; // the process may end in a call
+
+choice_trial::Trial* TrialOf(const std::wstring& folder) noexcept
+{
+	try
+	{
+		std::scoped_lock lock(gTrials.mutex);
+		for (const auto& [of, trial] : gTrials.all)
+			if (of == folder)
+				return trial.get();
+		auto made = std::make_unique<choice_trial::Trial>();
+		uint64_t ended = 0u;
+		made->Open(folder, ended);
+		if (ended != 0u)
+			FrontLog("super resolution: the last game ended with %s, which hadn't worked before", NameOf(static_cast<Sr>((std::min)(static_cast<uint32_t>(ended >> 32u), kSrs - 1u))));
+		return gTrials.all.emplace_back(folder, std::move(made)).second.get();
+	}
+	catch (...)
+	{
+		return nullptr;
+	}
+}
+} // namespace
+
+void Upscaler::ProcessEnds() noexcept
+{
+	if (!gTrials.mutex.try_lock())
+		return;
+	for (const auto& one : gTrials.all)
+		one.second->ProcessEnds();
+	gTrials.mutex.unlock();
+}
 
 void Upscaler::Open(ID3D12Device* d, std::wstring dlls, Sr wanted, uint32_t kind, uint32_t sharpness, SrExtras extras) noexcept
 {
 	Close();
 	device = d;
 	folder = std::move(dlls);
+	trial = TrialOf(folder);
 	Select(wanted, kind, sharpness, extras);
 }
 
 void Upscaler::Close() noexcept
 {
+	if (backend && trial)
+	{
+		backend.reset();
+		trial->End();
+	}
 	backend.reset();
 	sharpener.reset();
 	steadier.reset();
@@ -35,6 +81,7 @@ void Upscaler::Close() noexcept
 	retired.clear();
 	made = Sr::Off;
 	instead.clear();
+	ended = nullptr;
 	sizesChange = false;
 	std::fill(std::begin(before), std::end(before), 0u);
 }
@@ -188,7 +235,7 @@ uint32_t Upscaler::Run(const OptiUpscale& asIs, std::string& why)
 		why = "a texture or a size is missing";
 		return OptiUpscaleResult_Failed;
 	}
-	const auto wanted = static_cast<Sr>((std::min)(asked.load(std::memory_order_relaxed), kSrs - 1u));
+	auto wanted = static_cast<Sr>((std::min)(asked.load(std::memory_order_relaxed), kSrs - 1u));
 	if (wanted == Sr::Off)
 	{
 		why = "it is off";
@@ -198,12 +245,25 @@ uint32_t Upscaler::Run(const OptiUpscale& asIs, std::string& why)
 	if (std::equal(sizes, sizes + 2, before) && !std::equal(sizes + 2, sizes + 4, before + 2))
 		sizesChange = true;
 	std::copy(sizes, sizes + 4, before);
-	const uint32_t kind = wanted == Sr::Dlss || wanted == Sr::Fsr ? preset.load(std::memory_order_relaxed) : 0u;
+	uint32_t kind = wanted == Sr::Dlss || wanted == Sr::Fsr ? preset.load(std::memory_order_relaxed) : 0u;
+	uint64_t choice = ChoiceOf(wanted, kind);
+	const char* const refused = trial && trial->Instead(choice) != choice ? NameOf(wanted) : nullptr;
+	if (refused)
+	{
+		choice = trial->Instead(choice);
+		wanted = choice == 0u ? Sr::Ditto : static_cast<Sr>((std::min)(static_cast<uint32_t>(choice >> 32u), kSrs - 1u));
+		kind = static_cast<uint32_t>(choice);
+	}
+	if (refused && !ended)
+		FrontLog("super resolution: %s ended the last game, so %s does it instead. Pick another one in the menu and then it again for another try", refused, NameOf(wanted));
+	ended = refused;
 	if (backend && (made != wanted || madePreset != kind || !backend->Fits(u)))
 		Retire(std::move(backend));
 	if (!backend)
 	{
 		std::string reason;
+		if (trial)
+			trial->Begin(choice);
 #ifdef _WIN64
 		if (wanted == Sr::Xess)
 			backend = MakeXess(device, u, folder, reason);
@@ -219,7 +279,11 @@ uint32_t Upscaler::Run(const OptiUpscale& asIs, std::string& why)
 			FrontLog("super resolution: %s: %s. DittoSR does it instead", NameOf(wanted), reason.c_str());
 		instead = reason;
 		if (!backend)
+		{
+			if (trial)
+				trial->End();
 			backend = MakeDittoSr(device, u, reason);
+		}
 		made = wanted;
 		madePreset = kind;
 		if (!backend)
@@ -248,6 +312,8 @@ uint32_t Upscaler::Run(const OptiUpscale& asIs, std::string& why)
 	const uint32_t result = backend->Record(given, why);
 	if (result == OptiUpscaleResult_Evaluated)
 	{
+		if (trial)
+			trial->Ran(choice);
 		if (around)
 			around->Behind(u, extras.trails, static_cast<float>(extras.steady) / 100.0f);
 		Sharpen(u);
@@ -275,7 +341,11 @@ uint32_t Upscaler::Upscale(void* context, const OptiUpscale* upscale, OptiUpscal
 	running = false;
 	if (info && info->size >= sizeof(OptiUpscaleInfo))
 	{
-		std::snprintf(info->upscaler, sizeof(info->upscaler), "%s", self.backend ? self.backend->Name() : "");
+		const char* const name = self.backend ? self.backend->Name() : "";
+		if (self.ended)
+			std::snprintf(info->upscaler, sizeof(info->upscaler), "%s (%s ended the last game)", name, self.ended);
+		else
+			std::snprintf(info->upscaler, sizeof(info->upscaler), "%s", name);
 		std::snprintf(info->why, sizeof(info->why), "%s", why.c_str());
 	}
 	return result;

@@ -3020,6 +3020,8 @@ namespace
 			if (api->Checkbox("FSR Ray Regeneration (Experimental, DX12, RX 9000)", &on))
 			{
 				api->SetBool(self, "RayReconstruction", on);
+				if (on)
+					rr::TryAgain();
 				NotifySettingChanged(NoticeKind::RestartGame, "FSR Ray Regeneration");
 			}
 			HelpMarker("For games with DLSS Ray Reconstruction: AMD's FSR Ray Regeneration takes the noise out, then FSR upscales.\n"
@@ -3079,6 +3081,8 @@ namespace
 			if (api->Checkbox("OpenRR (Experimental, DX12, RX 9000 and RX 7000)", &openRr))
 			{
 				api->SetBool(self, "OpenRr", openRr);
+				if (openRr)
+					open_rr::TryAgain();
 				NotifySettingChanged(NoticeKind::RestartGame, "OpenRR");
 			}
 			HelpMarker("For games with DLSS Ray Reconstruction: OpenRR runs NVIDIA's own network on the Radeon. It does the upscaling too.\n"
