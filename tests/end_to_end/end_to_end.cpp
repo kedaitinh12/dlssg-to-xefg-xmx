@@ -42,6 +42,8 @@
 // -tinted    as -scope, with a red mark too that is brighter in the shown frame, as with a mod that changes the interface's colors
 // -sight     as -scope, with a wide ring in the place of its lines that the scene shows through a bit, as a gun's sight
 // -border    as -scope, with a soft dark rim around it, as in binoculars
+// -record    presses the menu's "Record 8 frames" once the menu says what it should, and keeps in this folder what it gives the mod until that has its eight,
+//            for recording_test.py. The name of the mod's own folder goes into a file beside it, with .txt behind its name
 // -cuts      two cuts in the part that is looked at, where only the new scene's real frame is right, and a flash of light before. The camera isn't given
 // -parts     how far each part of the interface and what is beside it are from the real picture, and from what else could be there
 // -turn      degrees that the camera turns in a frame, down and to the right, in place of the scene going by in a straight line. The disc and the
@@ -115,7 +117,7 @@ bool MenuSays(const std::string& text)
 int main(int argc, char** argv)
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
-	std::string dll, save, against, engine;
+	std::string dll, save, against, engine, record;
 	std::vector<std::string> statuses, presses;
 	Scene scene;
 	double green = 0.0;
@@ -179,6 +181,7 @@ int main(int argc, char** argv)
 		else if (a == "-same") same = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3], &better[4], &better[5], &better[6]);
 		else if (a == "-status") statuses.push_back(next());
+		else if (a == "-record") record = next();
 		else if (a == "-press") presses.push_back(next()); // a button or a box of the menu, before the game starts, so that what waits for a start counts
 		else if (a == "-resets") resets = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-even") evenMost = std::atof(next());
@@ -254,7 +257,8 @@ int main(int argc, char** argv)
 		return static_cast<uint16_t>(e < 113u ? (b >> 16) & 0x8000u : ((b >> 16) & 0x8000u) | ((e - 112u) << 10) | ((b >> 13) & 1023u));
 	};
 	// One of the game's frames at t, and the generated ones to the one before
-	uint32_t ring = 0u, failures = 0u;
+	uint32_t ring = 0u, failures = 0u, kept_ = 0u;
+	bool recording = false;
 	const auto generate = [&](const Inputs& f, double t, bool restart, bool timed) {
 		params.Reset();
 		gpu.Give(params, "DLSSG.Backbuffer", f.picture);
@@ -341,6 +345,19 @@ int main(int argc, char** argv)
 		gpu.Upload(f.motion, motion.data());
 		gpu.Upload(f.depth, depth.data());
 		gpu.Run();
+		if (recording && kept_ < 8u) // as recording.cpp reads it
+		{
+			const auto keep = [&](const char* what, const void* data, size_t bytes) {
+				std::ofstream(record + "/" + std::to_string(kept_) + what, std::ios::binary).write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
+			};
+			const std::vector<uint32_t> with = Picture(seen, t, eight, true), without = Picture(scene, t, eight, false, /*shown=*/false);
+			keep(".picture", with.data(), with.size() * 4u);
+			keep(".hudless", without.data(), without.size() * 4u);
+			keep(".motion", motion.data(), motion.size() * 2u);
+			keep(".depth", depth.data(), depth.size() * 4u);
+			std::ofstream(record + "/recording.txt", std::ios::app) << "frame " << (restart ? 1 : 0) << ' ' << (normal ? 0 : 1) << " 0 0.1 1000 1\n";
+			++kept_;
+		}
 
 		generate(f, t, restart, false);
 		gpu.Wait();
@@ -404,6 +421,26 @@ int main(int argc, char** argv)
 		std::printf("%s\n", ok ? "OK" : "FAIL");
 		std::fflush(stdout);
 		TerminateProcess(GetCurrentProcess(), ok ? 0u : 1u); // the mod's threads may still be at it
+	}
+
+	if (!record.empty())
+	{
+		// The mod keeps the next eight of them, and so does this
+		std::filesystem::create_directories(record);
+		std::filesystem::remove(record + "/recording.txt");
+		gPlugin.press = "Record 8 frames##Recording";
+		if (!MenuSays("it begins with the next frame")) { std::printf("FAIL: the menu doesn't take the press\n"); ++failures; }
+		recording = true;
+		for (uint32_t k = 0u; k < 10u; ++k) show(k, k == 0u);
+		recording = false;
+		for (int i = 0; i < 600 && !MenuSays("recorded, ") && !MenuSays("nothing was recorded"); ++i) Sleep(100);
+		std::string folder;
+		for (const std::string& line : gPlugin.shown)
+			if (const size_t at = line.find(" MB in "); line.rfind("recorded, ", 0) == 0 && at != std::string::npos) folder = line.substr(at + 7);
+			else if (line.rfind("nothing was recorded", 0) == 0) std::printf("  %s\n", line.c_str());
+		std::printf("recorded in \"%s\"\n", folder.c_str());
+		std::ofstream(record + ".txt", std::ios::binary) << folder;
+		if (folder.empty()) ++failures;
 	}
 
 	// The part that is looked at

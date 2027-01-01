@@ -3958,14 +3958,14 @@ namespace
 			}
 
 			{
-				ScopedDisable dis(!isD3D12 || recording::Busy());
+				ScopedDisable dis((!isD3D12 && !isVulkan) || recording::Busy());
 				if (api->Button("Record 8 frames##Recording"))
 					recording::Start();
 			}
 			HelpMarker("For bug reports: keeps eight of the game's frames in a row with everything the game gives\n"
 					   "frame generation (pictures, interface, depth, motion vectors, camera), without loss.\n"
 					   "They can be replayed outside of the game to compare two versions on the same frames.\n"
-					   "The game stutters for a moment, and at 4K the folder is a few hundred MB. DirectX 12 only.");
+					   "The game stutters for a moment, and at 4K the folder is a few hundred MB.");
 			if (recording::RayReconstructionRuns())
 			{
 				{

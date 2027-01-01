@@ -163,7 +163,31 @@ namespace
 		Kept as{};
 		int against = -1; // which one of those before it is taken off
 		uint32_t tables = 0u;
+		uint32_t given = 0u; // native Vulkan: its VkFormat
 	};
+
+	// The same for a VkFormat, and the DXGI_FORMAT that the files name for it: a depth of 24 bits comes back as a float
+	bool VulkanKeptAs(uint32_t format, Kept& as, DXGI_FORMAT& dxgi)
+	{
+		switch (format)
+		{
+		case 37u: case 51u: dxgi = DXGI_FORMAT_R8G8B8A8_UNORM; break;      // R8G8B8A8, A8B8G8R8_PACK32
+		case 43u: case 57u: dxgi = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB; break;
+		case 44u: dxgi = DXGI_FORMAT_B8G8R8A8_UNORM; break;
+		case 50u: dxgi = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB; break;
+		case 58u: case 64u: dxgi = DXGI_FORMAT_R10G10B10A2_UNORM; break;   // A2R10G10B10, A2B10G10R10
+		case 91u: dxgi = DXGI_FORMAT_R16G16B16A16_UNORM; break;
+		case 97u: dxgi = DXGI_FORMAT_R16G16B16A16_FLOAT; break;
+		case 109u: dxgi = DXGI_FORMAT_R32G32B32A32_FLOAT; break;
+		case 122u: dxgi = DXGI_FORMAT_R11G11B10_FLOAT; break;              // B10G11R11
+		case 83u: dxgi = DXGI_FORMAT_R16G16_FLOAT; break;
+		case 103u: dxgi = DXGI_FORMAT_R32G32_FLOAT; break;
+		case 70u: case 124u: dxgi = DXGI_FORMAT_R16_UNORM; break;          // R16, D16
+		case 100u: case 125u: case 126u: case 129u: case 130u: dxgi = DXGI_FORMAT_R32_FLOAT; break; // R32, and the depths of 24 and 32 bits
+		default: return false;
+		}
+		return KeptAs(dxgi, as);
+	}
 
 	struct Row { uint32_t index, count, frame; std::vector<uint32_t> values; };
 
@@ -177,6 +201,7 @@ namespace
 		ComPtr<ID3D12DescriptorHeap> heap;
 		ComPtr<ID3D12Resource> words, told; // what the card packs, a frame after the other, and how much of it each frame took
 		const uint32_t* read = nullptr;
+		std::shared_ptr<recording::VulkanMemory> vulkan; // in place of all of that
 		std::vector<Texture> textures;
 		std::vector<Row> rows;
 		uint32_t begins = 0u, room = 0u, step = 0u, frames = 0u;
@@ -242,6 +267,27 @@ namespace
 	uint32_t Tiles(uint64_t texels) { return static_cast<uint32_t>((texels + 7u) / 8u); }
 	uint32_t Groups(const Texture& t) { return (Tiles(t.desc.Width) + 31u) / 32u; }
 
+	// A texture that is kept, after the ones before it. most: how many words it can take
+	void Add(Take& t, const Role& role, Texture& one, uint64_t& most)
+	{
+		for (size_t i = 0u; role.like && i < t.textures.size(); ++i)
+		{
+			const Texture& before = t.textures[i];
+			if (std::strcmp(before.role, role.like) == 0 && before.desc.Width == one.desc.Width && before.desc.Height == one.desc.Height && before.as.kinds == one.as.kinds)
+				one.against = static_cast<int>(i);
+		}
+		one.tables = t.begins;
+		t.begins += 2u * Groups(one) * Tiles(one.desc.Height);
+		const uint64_t tiles = uint64_t(Tiles(one.desc.Width)) * Tiles(one.desc.Height);
+		for (uint32_t c = 0u; c < one.as.channels; ++c)
+		{
+			const uint32_t kind = one.as.kinds >> (8u * c) & 255u;
+			most += tiles * 2u * (kind >> 5 == 2u ? 32u : kind >> 5 == 1u ? 16u : kind);
+		}
+		most += tiles + uint64_t(Groups(one)) * Tiles(one.desc.Height); // how wide each tile is
+		t.textures.push_back(one);
+	}
+
 	D3D12_RESOURCE_BARRIER Change(ID3D12Resource* of, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
 	{
 		D3D12_RESOURCE_BARRIER b{};
@@ -275,22 +321,7 @@ namespace
 				return is ? "one of the game's textures can't be read" : layout.lacks;
 			if (!can)
 				continue;
-			for (size_t i = 0u; role.like && i < t.textures.size(); ++i)
-			{
-				const Texture& before = t.textures[i];
-				if (std::strcmp(before.role, role.like) == 0 && before.desc.Width == one.desc.Width && before.desc.Height == one.desc.Height && before.as.kinds == one.as.kinds)
-					one.against = static_cast<int>(i);
-			}
-			one.tables = t.begins;
-			t.begins += 2u * Groups(one) * Tiles(one.desc.Height);
-			const uint64_t tiles = uint64_t(Tiles(one.desc.Width)) * Tiles(one.desc.Height);
-			for (uint32_t c = 0u; c < one.as.channels; ++c)
-			{
-				const uint32_t kind = one.as.kinds >> (8u * c) & 255u;
-				most += tiles * 2u * (kind >> 5 == 2u ? 32u : kind >> 5 == 1u ? 16u : kind);
-			}
-			most += tiles + uint64_t(Groups(one)) * Tiles(one.desc.Height); // how wide each tile is
-			t.textures.push_back(one);
+			Add(t, role, one, most);
 		}
 
 		// The most a frame can take is what it takes unpacked. Half of the free memory is given at most, and more than a frame packs to it isn't likely to be
@@ -412,6 +443,65 @@ namespace
 		t.marked = true;
 	}
 
+	// The two for native Vulkan
+	const char* BeginVulkan(Side& side, recording::VulkanCard& card, const NGXParameter& params)
+	{
+		side.take = std::make_unique<Take>();
+		Take& t = *side.take;
+		t.layout = &side.layout;
+		t.begins = 4u;
+		uint64_t most = 0u;
+		for (const Role& role : side.layout.roles)
+		{
+			const recording::VulkanTexture is = card.Given(params, role.parameter);
+			Texture one{ role.role, role.parameter };
+			if (!is.image || !VulkanKeptAs(is.format, one.as, one.desc.Format))
+			{
+				if (role.needed)
+					return is.image ? "one of the game's textures can't be read" : side.layout.lacks;
+				continue;
+			}
+			one.desc.Width = is.width;
+			one.desc.Height = is.height;
+			one.given = is.format;
+			Add(t, role, one, most);
+		}
+		most += t.begins;
+		uint64_t each = (std::min)(most * 4u, uint64_t(256u) << 20) & ~uint64_t(255u);
+		for (; each > most; each = each / 2u & ~uint64_t(255u))
+			if (t.vulkan = card.Make(each, Frames); t.vulkan)
+				break;
+		if (!t.vulkan)
+			return "there isn't enough free memory";
+		t.read = t.vulkan->told;
+		t.room = static_cast<uint32_t>(each / 4u);
+		Log::Info("Recording: {} KB for a frame, {} KB unpacked, {} textures, native Vulkan", each >> 10, most >> 8, t.textures.size());
+		Say("the next eight frames are being recorded");
+		return nullptr;
+	}
+	bool PackVulkan(Take& t, recording::VulkanCard& card, const NGXParameter& params)
+	{
+		recording::VulkanTexture given[MostTextures];
+		for (size_t i = 0u; i < t.textures.size(); ++i)
+		{
+			given[i] = card.Given(params, t.textures[i].parameter);
+			const D3D12_RESOURCE_DESC& was = t.textures[i].desc;
+			if (!given[i].image || given[i].width != was.Width || given[i].height != was.Height || given[i].format != t.textures[i].given)
+				return false;
+		}
+		card.Begin(*t.vulkan);
+		for (size_t i = 0u; i < t.textures.size(); ++i)
+		{
+			const Texture& one = t.textures[i];
+			const uint32_t of[9] = { given[i].width, given[i].height, one.as.channels, one.as.kinds, one.tables, t.begins, t.room, one.against < 0 ? 0u : 1u, one.as.light ? 1u : 0u };
+			if (!card.Pack(*t.vulkan, given[i], one.against < 0 ? nullptr : &given[one.against], of, Groups(one), Tiles(one.desc.Height)))
+				return false;
+		}
+		card.Keep(*t.vulkan, t.frames, uint64_t(t.room) * 4u);
+		t.when[t.frames++] = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+		return true;
+	}
+
 	// made: what the first numbers are where the parameters don't have them, negative where nothing is known
 	void Keep(Take& t, const NGXParameter& params, uint32_t index, std::span<const int64_t> made)
 	{
@@ -469,7 +559,7 @@ namespace
 		const volatile uint32_t* const mark = t.read + Frames;
 		while (*mark != Marker)
 		{
-			if (FAILED(t.device->GetDeviceRemovedReason()))
+			if (t.device && FAILED(t.device->GetDeviceRemovedReason()))
 				return "the graphics device was lost";
 			if (std::chrono::steady_clock::now() > until)
 				return "the game never ran the command lists";
@@ -490,9 +580,11 @@ namespace
 		ComPtr<ID3D12GraphicsCommandList> list;
 		ComPtr<ID3D12Fence> fence;
 		const D3D12_COMMAND_QUEUE_DESC desc{ D3D12_COMMAND_LIST_TYPE_COPY };
-		const ComPtr<ID3D12Resource> back = Buffer(t.device.Get(), largest, D3D12_HEAP_TYPE_READBACK);
+		const ComPtr<ID3D12Resource> back = t.device ? Buffer(t.device.Get(), largest, D3D12_HEAP_TYPE_READBACK) : nullptr;
 		void* at = nullptr;
-		if (!back || FAILED(back->Map(0u, nullptr, &at)) || FAILED(t.device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue))) ||
+		if (t.vulkan)
+			; // the command buffers have copied it
+		else if (!back || FAILED(back->Map(0u, nullptr, &at)) || FAILED(t.device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue))) ||
 			FAILED(t.device->CreateCommandAllocator(desc.Type, IID_PPV_ARGS(&allocator))) || FAILED(t.device->CreateCommandList(0u, desc.Type, allocator.Get(), nullptr, IID_PPV_ARGS(&list))) ||
 			FAILED(list->Close()) || FAILED(t.device->CreateFence(0u, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
 			return "it couldn't be copied from the graphics card";
@@ -510,15 +602,20 @@ namespace
 		for (uint32_t n = 0u; n < whole; ++n)
 		{
 			const uint32_t words = t.begins + t.read[n], size = words * 4u;
-			if (FAILED(allocator->Reset()) || FAILED(list->Reset(allocator.Get(), nullptr)))
-				return "it couldn't be copied from the graphics card";
-			list->CopyBufferRegion(back.Get(), 0u, t.words.Get(), uint64_t(n) * t.room * 4u, size);
-			ID3D12CommandList* const lists[] = { list.Get() };
-			if (FAILED(list->Close()))
-				return "it couldn't be copied from the graphics card";
-			queue->ExecuteCommandLists(1u, lists);
-			if (FAILED(queue->Signal(fence.Get(), n + 1u)) || FAILED(fence->SetEventOnCompletion(n + 1u, nullptr)) || FAILED(t.device->GetDeviceRemovedReason()))
-				return "the graphics device was lost";
+			if (t.vulkan)
+				at = t.vulkan->words + size_t(n) * t.room;
+			else
+			{
+				if (FAILED(allocator->Reset()) || FAILED(list->Reset(allocator.Get(), nullptr)))
+					return "it couldn't be copied from the graphics card";
+				list->CopyBufferRegion(back.Get(), 0u, t.words.Get(), uint64_t(n) * t.room * 4u, size);
+				ID3D12CommandList* const lists[] = { list.Get() };
+				if (FAILED(list->Close()))
+					return "it couldn't be copied from the graphics card";
+				queue->ExecuteCommandLists(1u, lists);
+				if (FAILED(queue->Signal(fence.Get(), n + 1u)) || FAILED(fence->SetEventOnCompletion(n + 1u, nullptr)) || FAILED(t.device->GetDeviceRemovedReason()))
+					return "the graphics device was lost";
+			}
 			std::memcpy(at, &words, 4u);
 
 			// In one block that isn't packed any further
@@ -606,7 +703,7 @@ namespace
 			catch (...)
 			{
 			}
-			const bool through = t->read[Frames] == Marker || FAILED(t->device->GetDeviceRemovedReason());
+			const bool through = t->read[Frames] == Marker || (t->device && FAILED(t->device->GetDeviceRemovedReason()));
 			Say(why ? std::format("nothing was recorded, {}", why) : std::format("recorded, {} MB in {}", (bytes + (1u << 19)) >> 20, Narrow(folder)));
 			if (through)
 				delete t; // else the card may still get to it
@@ -642,8 +739,8 @@ std::string recording::Status()
 
 namespace
 {
-	// index: from 1 on, of the frames that are generated between two of the game's
-	void Evaluate(Side& side, ID3D12GraphicsCommandList* list, const NGXParameter& params, uint32_t index, std::span<const int64_t> made) noexcept
+	// index: from 1 on, of the frames that are generated between two of the game's. card: native Vulkan's, in place of the list
+	void Evaluate(Side& side, ID3D12GraphicsCommandList* list, const NGXParameter& params, uint32_t index, std::span<const int64_t> made, recording::VulkanCard* card = nullptr) noexcept
 	{
 		try
 		{
@@ -653,11 +750,15 @@ namespace
 				if (take && take->frames == Frames)
 				{
 					side.wanted = false;
-					Mark(*take, list);
+					if (card)
+						card->Mark(*take->vulkan, Frames, Marker);
+					else
+						Mark(*take, list);
+					take->marked = take->marked || card;
 					return Finish(side);
 				}
-				const char* const why = take ? nullptr : Begin(side, list, params);
-				if (why || !Pack(*take, list, params))
+				const char* const why = take ? nullptr : card ? BeginVulkan(side, *card, params) : Begin(side, list, params);
+				if (why || !(card ? PackVulkan(*take, *card, params) : Pack(*take, list, params)))
 				{
 					side.wanted = false;
 					if (take && take->frames)
@@ -682,6 +783,12 @@ void recording::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter& pa
 {
 	if (gFg.wanted.load(std::memory_order_relaxed))
 		::Evaluate(gFg, list, params, params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u), {});
+}
+
+void recording::EvaluateVulkan(VulkanCard& card, const NGXParameter& params) noexcept
+{
+	if (gFg.wanted.load(std::memory_order_relaxed))
+		::Evaluate(gFg, nullptr, params, params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u), {}, &card);
 }
 
 void recording::EvaluateRayReconstruction(ID3D12GraphicsCommandList* list, const NGXParameter& params, const Made& made) noexcept

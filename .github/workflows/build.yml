@@ -615,7 +615,7 @@ jobs:
           path: |
             bin/Release/xefg_mfg_programs/vulkan/coopmat
             obj/Release/coopmat_replacements
-          key: coopmat-${{ hashFiles('src/vulkan/shaders/**', 'src/HudPanels.cpp', 'src/HudByAlpha.cpp', 'tools/BuildXeFgCoopMat.ps1', 'tools/GenerateXeFgCoopMat.py', 'third_party/glslang/**') }}
+          key: coopmat-${{ hashFiles('src/vulkan/shaders/**', 'src/HudPanels.cpp', 'src/HudByAlpha.cpp', 'src/recording/FrameRecordPack.hlsl', 'tools/BuildXeFgCoopMat.ps1', 'tools/GenerateXeFgCoopMat.py', 'third_party/glslang/**') }}
 
       - name: Build Vulkan cooperative-matrix shaders (required)
         id: coopmat
@@ -2772,6 +2772,11 @@ jobs:
             Run "The vectors say that the scene stands still: GhostBuster" ($silent + $buster + ("-against", "e2e\silent.bin", "-atmost", "0", "0"))
             # As on Direct3D 12 as well: 4.5, 9.3 and 29.4 there
             Run "The interface by the frame's alpha" ("-alpha", "-set", "HudByAlpha=1", "-status", "HUD T4: Cleaner UI", "-status", "on, by the frame's alpha", "-before", "12", "-parts", "-better", "4.5,9.3,29.4") "the HUD is looked for by the frame's alpha"
+            # "Record 8 frames": every bit of what the game gives, as on Direct3D 12
+            Run "Eight frames are recorded" ("-record", "e2e\given", "-hudless", "-motion", "full", "-before", "2")
+            python -m pip install --quiet numpy zstandard
+            python tests\end_to_end\recording_test.py e2e\given e2e\given.txt
+            if ($LASTEXITCODE -ne 0) { $failed += "what was recorded" }
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 

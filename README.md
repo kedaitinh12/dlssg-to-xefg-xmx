@@ -688,7 +688,7 @@ with the setting off, on, on and off, and compare the files with
 
 **Record 8 frames** in the menu's **Diagnostics** section keeps eight of the game's frames in a row, with all that the game gives frame generation: the
 picture, the one without the interface, the interface where the game gives it, the depth, the motion vectors, the camera and DLSS-G's other numbers. A frame
-that looks wrong in a game can be made again outside of it that way, and two versions of this mod can be compared on the very same frames. Direct3D 12 only.
+that looks wrong in a game can be made again outside of it that way, and two versions of this mod can be compared on the very same frames.
 
 Nothing is kept until the button is pressed. The textures are packed without loss on the graphics card, which stutters the game for a moment, and are written
 to a new folder in `recordings` beside the log, whose place the menu then shows. The files show what was on the screen: look at them before you pass them on.

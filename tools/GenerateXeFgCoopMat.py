@@ -466,6 +466,27 @@ def main() -> int:
                 print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
                 return 1
             print(f"ok   [alpha] {out_spv.name} ({len(data)} bytes)")
+    # The one that packs a texture for a recording is Direct3D 12's own file
+    pack_source = args.source.parents[2] / "recording" / "FrameRecordPack.hlsl"
+    if pack_source.is_file():
+        hud_dir = args.output / "hud"
+        hud_dir.mkdir(parents=True, exist_ok=True)
+        text = pack_source.read_text(encoding="utf-8")
+        for old, new in (("cbuffer Of : register(b0)", "[[vk::push_constant]] cbuffer Of"), ("RWByteAddressBuffer Kept : register(u0)", "RWByteAddressBuffer Kept : register(u2)"),
+                         ("[RootSignature(ROOT)]\n", "")):
+            if text.count(old) != 1:
+                print(f"error: FrameRecordPack.hlsl has no \"{old}\"", file=sys.stderr)
+                return 1
+            text = text.replace(old, new)
+        hlsl, out_spv = hud_dir / "record_pack.hlsl", hud_dir / "record_pack.spv"
+        hlsl.write_text(text, encoding="utf-8")
+        proc = subprocess.run([str(args.glslang), "-D", "-V", "--target-env", "vulkan1.3", "-S", "comp", "-e", "main", "-o", str(out_spv), str(hlsl)], capture_output=True, text=True)
+        hlsl.unlink()
+        data = out_spv.read_bytes() if proc.returncode == 0 else b""
+        if len(data) < 20 or len(data) % 4 or struct.unpack_from("<I", data)[0] != 0x07230203:
+            print(f"error: glslangValidator failed for {out_spv.name}\n{proc.stdout}\n{proc.stderr}", file=sys.stderr)
+            return 1
+        print(f"ok   [record] {out_spv.name} ({len(data)} bytes)")
     shown_source = args.source.parent / "xefg_interface_shown.comp"
     if shown_source.is_file():
         hud_dir = args.output / "hud"

@@ -38,6 +38,7 @@
 #include "../MfgPort/SplatPaddedPolicy.h"
 #include "../NGX.h"
 #include "../Plugin.h"
+#include "../recording/Recording.h"
 #include "../XeFgEnabler.h"
 #include "../VulkanPrograms.h"
 #include "../XeFG.h"
@@ -365,6 +366,11 @@ namespace
 		VkPipelineLayout alphaPipelineLayout = VK_NULL_HANDLE;
 		VkPipeline alphaPipelines[2] = {};
 		bool alphaReady = false;
+		// Packs a texture of the game's for a recording (recording/Recording.h)
+		VkDescriptorSetLayout packSetLayout = VK_NULL_HANDLE;
+		VkPipelineLayout packPipelineLayout = VK_NULL_HANDLE;
+		VkPipeline packPipelines[2] = {}; // the same one
+		ComPtr<ID3D12Resource> recordedCounts; // the last recording's, which its last command buffer may still write
 
 		// Tier 3 Hybrid Tone-Map Matcher pipelines (clear, accumulate, median, fill, apply[rgba8/rgb10a2])
 		VkDescriptorSetLayout hudTmSetLayout = VK_NULL_HANDLE;
@@ -1226,6 +1232,21 @@ namespace
 			static constexpr const char* kAlphaNames[2] = { "alpha_count.spv", "alpha_picture.spv" };
 			d.alphaReady = d.vkCreatePipelineLayout(d.device, &bareLayoutInfo, nullptr, &d.alphaPipelineLayout) == VK_SUCCESS &&
 				CreateHudPipelinePair(d, hudDir, kAlphaNames, d.alphaPipelineLayout, d.alphaPipelines);
+		}
+
+		// For the menu's "Record 8 frames": a texture and another one, and what is kept of it
+		const VkDescriptorSetLayoutBinding packBindings[3] = { { 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr },
+			{ 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr }, { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr } };
+		const VkDescriptorSetLayoutCreateInfo packSetInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr,
+			VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, 3, packBindings };
+		const VkPushConstantRange packPush{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 36u };
+		if (d.vkCreateDescriptorSetLayout(d.device, &packSetInfo, nullptr, &d.packSetLayout) == VK_SUCCESS)
+		{
+			const VkPipelineLayoutCreateInfo packLayoutInfo{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &d.packSetLayout, 1, &packPush };
+			static constexpr const char* kPackNames[2] = { "record_pack.spv", "record_pack.spv" };
+			if (d.vkCreatePipelineLayout(d.device, &packLayoutInfo, nullptr, &d.packPipelineLayout) != VK_SUCCESS ||
+				!CreateHudPipelinePair(d, hudDir, kPackNames, d.packPipelineLayout, d.packPipelines))
+				d.packPipelines[0] = VK_NULL_HANDLE;
 		}
 
 		// Optional opt-in HUD alpha blending: as Tier 2, with the real frame before in two more images
@@ -4691,6 +4712,104 @@ namespace
 		}
 	}
 
+	// What the recorder of a game's frames wants done on this device (recording/Recording.h)
+	class RecordingCard final : public recording::VulkanCard
+	{
+	public:
+		RecordingCard(Device& device, VkCommandBuffer commands) : d(device), command(commands) {}
+
+		recording::VulkanTexture Given(const NGXParameter& params, const char* name) override
+		{
+			const NgxResource* const is = ImageParameter(params, name);
+			if (!is || !is->imageView)
+				return {};
+			return { is, static_cast<uint32_t>(is->format), is->width, is->height };
+		}
+
+		std::shared_ptr<recording::VulkanMemory> Make(uint64_t bytes, uint32_t frames) override
+		{
+			const auto made = std::make_shared<Memory>();
+			const auto buffer = [&](uint64_t size, D3D12_HEAP_TYPE where, ComPtr<ID3D12Resource>& out) {
+				const D3D12_HEAP_PROPERTIES heap{ where };
+				D3D12_RESOURCE_DESC desc{};
+				desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+				desc.Width = size;
+				desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+				desc.SampleDesc.Count = 1;
+				desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+				desc.Flags = where == D3D12_HEAP_TYPE_DEFAULT ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
+				return SUCCEEDED(d.d3d->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+					where == D3D12_HEAP_TYPE_DEFAULT ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&out)));
+			};
+			void *all = nullptr, *counts = nullptr;
+			if (!d.packPipelines[0] || !buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, made->card) || !buffer(bytes * frames, D3D12_HEAP_TYPE_READBACK, made->all) ||
+				!buffer(256u, D3D12_HEAP_TYPE_READBACK, made->counts) || FAILED(made->all->Map(0, nullptr, &all)) || FAILED(made->counts->Map(0, nullptr, &counts)) || !all || !counts)
+				return nullptr;
+			std::memset(counts, 0, 256u);
+			made->words = static_cast<uint32_t*>(all);
+			made->told = static_cast<const uint32_t*>(counts);
+			made->cardBuf = xvk::BufferOf(made->card.Get());
+			made->allBuf = xvk::BufferOf(made->all.Get());
+			made->countsBuf = xvk::BufferOf(made->counts.Get());
+			return made->cardBuf && made->allBuf && made->countsBuf ? made : nullptr;
+		}
+
+		void Begin(recording::VulkanMemory& memory) override
+		{
+			// The frame before was copied from it
+			StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+			d.vkCmdFillBuffer(command, Of(memory).cardBuf, 0, VK_WHOLE_SIZE, 0u);
+			StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+				VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+		}
+
+		bool Pack(recording::VulkanMemory& memory, const recording::VulkanTexture& from, const recording::VulkanTexture* other, const uint32_t (&constants)[9], uint32_t x, uint32_t y) override
+		{
+			const VkImageView views[2] = { static_cast<const NgxResource*>(from.image)->imageView, static_cast<const NgxResource*>((other ? *other : from).image)->imageView };
+			const VkDescriptorImageInfo images[2] = { { VK_NULL_HANDLE, views[0], GameLayout }, { VK_NULL_HANDLE, views[1], GameLayout } };
+			const VkDescriptorBufferInfo words{ Of(memory).cardBuf, 0, VK_WHOLE_SIZE };
+			const VkWriteDescriptorSet writes[3] = {
+				{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0u, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images[0], nullptr, nullptr },
+				{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1u, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &images[1], nullptr, nullptr },
+				{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 2u, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &words, nullptr } };
+			d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.packPipelines[0]);
+			d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.packPipelineLayout, 0, 3, writes);
+			d.vkCmdPushConstants(command, d.packPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), constants);
+			d.vkCmdDispatch(command, x, y, 1u);
+			return true;
+		}
+
+		void Keep(recording::VulkanMemory& memory, uint32_t frame, uint64_t bytes) override
+		{
+			const Memory& m = Of(memory);
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+			const VkBufferCopy whole{ 0, frame * bytes, bytes }, count{ 0, frame * 4u, 4u };
+			d.vkCmdCopyBuffer(command, m.cardBuf, m.allBuf, 1, &whole);
+			d.vkCmdCopyBuffer(command, m.cardBuf, m.countsBuf, 1, &count);
+			StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+				VK_ACCESS_HOST_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+		}
+
+		void Mark(recording::VulkanMemory& memory, uint32_t place, uint32_t value) override
+		{
+			StageBarrier(d, command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+			d.vkCmdFillBuffer(command, Of(memory).countsBuf, place * 4u, 4u, value);
+			StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+			d.recordedCounts = Of(memory).counts; // this very command buffer still has it
+		}
+
+	private:
+		struct Memory final : recording::VulkanMemory
+		{
+			ComPtr<ID3D12Resource> card, all, counts;
+			VkBuffer cardBuf = VK_NULL_HANDLE, allBuf = VK_NULL_HANDLE, countsBuf = VK_NULL_HANDLE;
+		};
+		static Memory& Of(recording::VulkanMemory& memory) { return static_cast<Memory&>(memory); }
+
+		Device& d;
+		VkCommandBuffer command;
+	};
+
 	NGXResult Evaluate(void* commandBuffer, void* handle, NGXParameter* parameters)
 	{
 		if (!commandBuffer || !handle || !parameters)
@@ -4742,6 +4861,8 @@ namespace
 
 			recording = true;
 			f.evaluations++;
+			RecordingCard card(d, command);
+			recording::EvaluateVulkan(card, *parameters);
 
 			// DLSSG.EnableInterp 0 or DLSSG.OutputDisableInterpolation 1 pauses generation for this frame
 			// (menu, cutscene, loading screen): copy the real frame cleanly without invoking XeFG (dlssg-0.4.2 M1).
