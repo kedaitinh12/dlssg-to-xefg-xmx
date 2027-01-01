@@ -2522,6 +2522,7 @@ jobs:
           $failed = @()
           function Run([string]$name, [string[]]$arguments, [string]$says = "") {
             Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
             $clock = [Diagnostics.Stopwatch]::StartNew()
             & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug -before 20 @arguments
@@ -2543,7 +2544,7 @@ jobs:
           Run "A game's menu" ($four + ("-menus", "8", "-status", "No generated frames in the game's menus | [on]")) "The game shows its own frames again"
           Run "A game's menu, with PauseInMenus off" ($four + ("-menus", "8", "-set", "PauseInMenus=0"))
           # More of the mod's own passes, each with pipelines of its own, and the smaller model
-          $more = "-set", "NetworkPath=5", "-set", "SharpMotion=1", "-set", "CleanTrails=1", "-set", "HudPanels=1", "-set", "HudTierMode=4", "-set", "OpticalComposeD3D12=1"
+          $more = "-set", "NetworkPath=5", "-set", "SharpMotion=1", "-set", "CleanTrails=1", "-set", "HudPanels=1", "-set", "HudTierMode=4", "-set", "OpticalComposeD3D12=1", "-status", "Sharper motion | on", "-status", "GhostBuster (experimental) | [on]"
           Run "More passes" ($more + ("-save", "e2e\more.bin"))
           Run "More passes, a thread with 192 KB of stack" ($more + ("-stack", "192", "-against", "e2e\more.bin", "-atmost", "0", "0")) "too little for XeFG's start"
           if ($failed) { throw "Failed: $($failed -join '; ')" }
@@ -2553,6 +2554,7 @@ jobs:
           & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -before 20 -stack 192 @four | Select-Object -Last 2
           Write-Host ("192 KB and nothing done about it: exit code 0x{0:x8}" -f $LASTEXITCODE)
           Remove-Item env:XEFG_STACK_ROOM
+          Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
           Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
           exit 0
 
@@ -2851,6 +2853,7 @@ jobs:
           $failed = @()
           function Run([string]$name, [string[]]$arguments, [string]$says = "") {
             Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
             $clock = [Diagnostics.Stopwatch]::StartNew()
             & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug -before 20 @arguments
