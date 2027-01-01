@@ -1981,6 +1981,62 @@ jobs:
           Remove-Item env:XEFG_XMX_PASSES, env:XEFG_SPLAT_PAD
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
+      # The rewritten warp in model 16 with 10 bits, where its picture is XeFG's bit for bit, goes by RewrittenWarpD3D12 as the DP4A model's does. By the
+      # hooks of the CUDA path too, without NVIDIA's driver (XEFG_CUDA_HOOKS_TEST): there are the same turns to be taken. What is asked of the log says
+      # that it was the rewritten one that ran, or XeFG's after both had their turns. Those by the CUDA path's hooks are without the debug layer: its lists
+      # pass every call on to a second list, in which the route's hooks are as well, and what is bound in the first is forgotten each time
+      - name: Generated frames, the rewritten warp in model 16
+        if: ${{ !cancelled() && matrix.part == 3 }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string]$logged, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $debug = @(if (-not $env:XEFG_CUDA_HOOKS_TEST) { "-debug" })
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll @debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            $said = @(Get-Content e2e\*.log)
+            $said | Where-Object { $_ -match "delta_warp|cuda_" } | Select-Object -First 24
+            $there = @($said | Where-Object { $_ -match $logged }).Count -gt 0
+            if (-not $there) { Write-Host "the log lacks: $logged" }
+            if ($code -eq 0 -and $there) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            $said | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $env:XEFG_NETWORK_PORT_BACKEND = "dot"
+          $on = "-set", "HudTierMode=5", "-set", "RewrittenWarpD3D12=1"
+          $faster = "-settle", "100", "-status", "Rewritten warp (DX12, AMD) | on, less time on this card", "-atmost", "0", "0"
+          $slower = "-settle", "100", "-status", "Rewritten warp (DX12, AMD) | on, but not faster on this card: XeFG's own runs", "-atmost", "0", "0"
+          foreach ($of in @(@("inverted", 7472), @("normal", 7445))) {
+            $depth = "-depth", $of[0]
+            $alone = "e2e\warp16$($of[0]).bin"
+            $env:XEFG_WARP_TIMES_TEST = "1"
+            Run "XeFG alone, $($of[0]) depth" "`"program`":$($of[1]),.*`"state`":`"off`",`"reason`":`"off_in_menu`"" ($depth + ("-set", "HudTierMode=5", "-save", $alone))
+            Run "The rewritten warp, $($of[0]) depth" "delta_warp_timed .*`"program`":$($of[1]),`"runs`":`"rewritten`".*`"route`":`"d3d12`"" ($on + $depth + $faster + ("-against", $alone))
+            $env:XEFG_CUDA_HOOKS_TEST = "1"
+            Run "By the CUDA path's hooks, $($of[0]) depth" "delta_warp_timed .*`"program`":$($of[1]),`"runs`":`"rewritten`".*`"route`":`"cuda`"" ($on + $depth + $faster + ("-set", "NetworkPath=1", "-against", $alone))
+            Remove-Item env:XEFG_CUDA_HOOKS_TEST
+          }
+          # Where XeFG's own takes less time it stays, on both
+          $alone = "e2e\warp16inverted.bin"
+          $env:XEFG_WARP_TIMES_TEST = "2"
+          Run "Where XeFG's own takes less time" "delta_warp_timed .*`"program`":7472,`"runs`":`"xefg`".*`"route`":`"d3d12`"" ($on + $slower + ("-against", $alone))
+          $env:XEFG_CUDA_HOOKS_TEST = "1"
+          Run "The same by the CUDA path's hooks" "delta_warp_timed .*`"program`":7472,`"runs`":`"xefg`".*`"route`":`"cuda`"" ($on + $slower + ("-set", "NetworkPath=1", "-against", $alone))
+          # Cleaner UI has a warp of its own, with hooks over the CUDA path's
+          $env:XEFG_WARP_TIMES_TEST = "1"
+          Run "Cleaner UI over the CUDA path's hooks" "cuda_route .*hooks_only" ("-set", "NetworkPath=1", "-set", "RewrittenWarpD3D12=1", "-status", "HUD T4: Cleaner UI", "-parts", "-better", "4.6,9.7,28.8")
+          Remove-Item env:XEFG_CUDA_HOOKS_TEST
+          # 8 bits stay with XeFG's until RewrittenWarpAll is on: their picture would be another
+          Run "8 bits, by the setting for 10" "`"program`":7440,.*`"state`":`"off`",`"reason`":`"off_in_menu`"" ($on + ("-bits", "8", "-status", "Rewritten warp (DX12, AMD) | off"))
+          Remove-Item env:XEFG_WARP_TIMES_TEST, env:XEFG_NETWORK_PORT_BACKEND
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
       # tools/measure: the same program on a tester's own graphics card, with its time. Here it only has to get through, on WARP. Intel's dll isn't in it
       - name: The kit that measures a real card
         if: ${{ !cancelled() && matrix.part == 4 }}
