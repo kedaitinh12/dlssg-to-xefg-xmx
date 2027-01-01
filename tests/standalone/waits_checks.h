@@ -137,7 +137,7 @@ void Run(HWND window, Waiter& waiter, Log&& log, Until&& until, Play&& play, Sho
 	// A scene that is too much for the machine: the limit is still there, and holds nothing
 	if (byLimit)
 	{
-		const bool own = slowly(150) && count(kBack) == ++backs && count(kTaken) == backs;
+		const bool own = slowly(280) && count(kBack) == ++backs && count(kTaken) == backs;
 		free = waiter.Free(show);
 		Check("it has its own number again when the limit holds none of its pictures", own && free == 1 && waiter.Most() == 1u && count(kGiven) == gives, numbers(free));
 		const bool more = until(30000.0, [&] { return count(kGiven) > gives; });

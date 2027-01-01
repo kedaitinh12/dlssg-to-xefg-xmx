@@ -153,7 +153,7 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - `OneMorePicture=1` (in the menu: **One more picture on its way while the game is held back**, on) is for games that begin a picture only when the display
   has taken the one before: DirectX games with a waitable swap chain and room for a single picture, and Vulkan games that wait for the last picture they
   showed. Held back for `LimitToDisplay`, `EaseOff` or `LowLatency`, such a game waits twice, misses the limit again and again and moves unevenly. It may have a
-  second picture on its way then, and has its own number back, exactly, once it isn't held any more, or once the limit has held none of 128 pictures in a row, as in
+  second picture on its way then, and has its own number back, exactly, once it isn't held any more, or once the limit holds fewer than 4 of 128 pictures, as in
   a scene that is too much for the graphics card. What the game itself asks for always goes before. Games
   that don't wait, that have room for two or more, or that never miss the limit aren't touched, as one more picture can also be one more of delay. In made-up
   games (`tests/standalone/pacer_test.cpp`) 44.8 to 55.2 pictures a second became the 46.1 and 58.0 of the limit, and their distance, off by 1.2 to 3.3 ms

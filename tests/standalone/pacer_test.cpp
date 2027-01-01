@@ -1390,7 +1390,7 @@ int main(int argc, char**)
 		// A scene that is too much for the graphics card: the limit holds nothing any more, and the game has its own delay again
 		{
 			const Three t = all("144 Hz 3x, then the card 30", Game{ 8.0, 16.0, 144.0, 3u, 0.03, 30.0 }, true, false);
-			CHECK(t.ours.given > 0 && t.ours.given < 64 && t.ours.back > 3000 && t.ours.back < 3200);
+			CHECK(t.ours.given > 0 && t.ours.given < 64 && t.ours.back > 3000 && t.ours.back < 3300);
 			CHECK(std::fabs(t.ours.delay - t.own.delay) < 0.5 && t.ours.delay < t.more.delay - 5.0);
 		}
 		// LowLatency keeps the game from working ahead by itself, so that it costs hardly any delay there
@@ -1409,17 +1409,21 @@ int main(int argc, char**)
 		for (int i = 0; i < 100; ++i)
 			one.Next(true, i % 3 == 0 || i > 50, false);
 		CHECK(one.Wanted()); // for as long as it is held now and then
-		one.Next(true, false, false);
-		for (int i = 0; i < 127; ++i)
-			one.Next(true, true, false);
-		CHECK(one.Wanted());
-		one.Next(true, true, false);
-		CHECK(!one.Wanted()); // 128 in a row weren't
-		for (int i = 0; i < 4; ++i)
+		for (int i = 0; i < 1000; ++i)
 		{
-			CHECK(!one.Wanted());
-			one.Next(true, false, false);
+			one.Next(true, i % 32 != 0, false);
+			CHECK(one.Wanted());
 		}
+		for (int i = 0; i < 256; ++i)
+			one.Next(true, i % 50 != 0, false);
+		CHECK(!one.Wanted()); // hardly ever
+		for (int i = 0; i < 1000; ++i)
+		{
+			one.Next(true, i % 50 != 0, false);
+			CHECK(!one.Wanted());
+		}
+		for (int i = 0; i < 4; ++i)
+			one.Next(true, false, false);
 		CHECK(one.Wanted());
 		one.Next(false, false, false);
 		CHECK(!one.Wanted());

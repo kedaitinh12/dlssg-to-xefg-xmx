@@ -2294,11 +2294,19 @@ int main(int argc, char** argv)
 				return finish();
 			}
 		}
-		const auto slowly = [&](int pictures) {
-			const double before = std::exchange(period, 2.0 * period);
-			const bool ok = play(pictures, nullptr);
-			period = before;
-			return ok;
+		const auto slowly = [&](int pictures) { // the pause comes behind each, however long it takes itself
+			for (int i = 0; i < pictures; ++i)
+			{
+				MSG m{};
+				while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
+					DispatchMessageW(&m);
+				x = (x + kStep) % static_cast<int>(game->width - kBar);
+				waiter.Before();
+				if (!game->Frame(x))
+					return false;
+				WaitTill(Now() + 1.4 * period);
+			}
+			return true;
 		};
 		waits_checks::Run(window, waiter, [&] { return Text(log); }, until, [&](int pictures) { return play(pictures, nullptr); }, show, slowly, api != "d3d12waits");
 		return finish();
