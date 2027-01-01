@@ -75,9 +75,9 @@ và kết quả thử game vẫn chưa có.
 
 ## Cài artifact
 
-Có hai gói trong cùng một lần build. `dlssg-to-xefg-<run number>` là gói thường. `dlssg-to-xefg-<run number>-full` có sẵn thêm dll của
-AMD (FSR Ray Regeneration, FSR), `libxess.dll` của Intel và OpenRR, kèm giấy phép; xem [FULL_PACKAGE.md](FULL_PACKAGE.md). DLL của NVIDIA và
-`libxess_fg.dll` không nằm trong gói vì giấy phép không cho.
+Mỗi lần build có ba gói cho người dùng: `XeMFG-OptiScaler-<run number>`, `XeMFG-Standalone-<run number>` và `XeMFG-Full-<run number>`; xem
+[PACKAGES.md](PACKAGES.md). Trong mỗi gói có `XeMFG-Guide\00-START-HERE.txt` và hướng dẫn cho từng tính năng. `dlssg-to-xefg-<run number>` là gói mà các
+bài kiểm của CI dùng. DLL của NVIDIA và `libxess_fg.dll` không nằm trong gói vì giấy phép không cho: nhấp đúp `Get-files.bat` để tải.
 
 Giải nén artifact vào **thư mục OptiScaler thực tế có `OptiScaler.ini` và `custom`**:
 

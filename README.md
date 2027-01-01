@@ -22,7 +22,11 @@ runs go next to the dll, in `xefg_mfg_programs\vulkan`, see [Vulkan](#vulkan).
 
 ## Installation
 
-For the updated GitHub build artifact (already includes `custom` and the Vulkan early loader), follow [build/install and OptiScaler compatibility notes](docs/OPTISCALER_BUILD_VI.md).
+The packages of this fork are on its [releases page](https://github.com/kedaitinh12/dlssg-to-xefg-xmx/releases), in three editions: for OptiScaler, standalone, and full
+([what is in them](docs/PACKAGES.md)). Each has a folder `XeMFG-Guide` with the steps and a guide for every feature ([docs/guide](docs/guide)), and `Get-files.bat`, which gets NVIDIA's and Intel's dlls.
+Notes in Vietnamese on building and on what OptiScaler asks of the mod: [docs/OPTISCALER_BUILD_VI.md](docs/OPTISCALER_BUILD_VI.md).
+
+Upstream's own package:
 
 1. Download dlssg-to-xefg-#.zip from the [latest release](https://github.com/realdody/dlssg-to-xefg/releases/latest).
 2. Make sure you're using OptiScaler v10 https://github.com/optiscaler/OptiScaler-nightly/releases/latest.
