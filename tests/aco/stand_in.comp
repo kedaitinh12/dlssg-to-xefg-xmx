@@ -111,8 +111,14 @@ void main()
 	for (uint oc = 0u; oc < 16u; oc++)
 	{
 		const uint c = id.z * 16u + oc;
+#if ROUND == 0
 		precise float scaled = float(best[oc]) * uintBitsToFloat(PARAMS.w[c]);
 		precise float moved = scaled + uintBitsToFloat(PARAMS.w[COUT + c]);
+#elif ROUND == 1
+		const float moved = fma(float(best[oc]), uintBitsToFloat(PARAMS.w[c]), uintBitsToFloat(PARAMS.w[COUT + c]));
+#else
+		const float moved = float(best[oc]) * uintBitsToFloat(PARAMS.w[c]) + uintBitsToFloat(PARAMS.w[COUT + c]);
+#endif
 		made[oc / 4u] |= (uint(clamp(int(moved), LO, 127)) & 0xFFu) << (8u * (oc % 4u));
 	}
 	if (WRONG == 2u && id.x == w - 1u && id.y == h - 1u && id.z == 0u)
