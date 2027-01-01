@@ -1742,7 +1742,7 @@ jobs:
           Part 1 {
             # The game draws the scene and the interface itself and gives no picture without it: what is found has to be as good as the one that a game gives
             Run "A picture without interface is given" ($byPicture + ("-before", "12", "-save", "e2e\given.bin"))
-            $find = "-set", "FindHudless=1", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD", "-before", "12", "-against", "e2e\given.bin", "-atmost", "64", "0.5"
+            $find = "-set", "FindHudless=1", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD", "-before", "12", "-against", "e2e\given.bin", "-atmost", "0", "0"
             Run "It's found before the interface is drawn" ($find + ("-drawn", "over", "-status", "[found: from before the HUD is drawn over it]"))
             Run "It's found beside the shown one" ($find + ("-drawn", "beside", "-status", "[found: a picture that the game finished before the shown one]"))
             # A game on Direct3D 11 that is shown with Direct3D 12, as OptiScaler does it

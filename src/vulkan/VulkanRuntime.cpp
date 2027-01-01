@@ -5069,6 +5069,7 @@ namespace
 		auto& f = *static_cast<Feature*>(handle);
 		const auto command = reinterpret_cast<VkCommandBuffer>(commandBuffer);
 		bool recording = false;
+		find_hudless::vk::Skip(command);
 
 		try
 		{

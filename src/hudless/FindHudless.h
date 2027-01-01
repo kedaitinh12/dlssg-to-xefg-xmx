@@ -24,6 +24,8 @@ namespace find_hudless
 	// Next, on the list that generates the frames to this one: what was found is compared with shown, in state, which it stays in. The list has other
 	// descriptor heaps afterwards, if it says so
 	bool Judge(ID3D12GraphicsCommandList* list, ID3D12Resource* shown, D3D12_RESOURCE_STATES state) noexcept;
+	// What the list does from here on is for the generated frames, and none of the game's. The lists that this dll begins itself don't count either
+	void Skip(ID3D12GraphicsCommandList* list) noexcept;
 	// The game gives one itself, or nobody would use one
 	void NotNeeded(bool given) noexcept;
 
@@ -32,7 +34,7 @@ namespace find_hudless
 
 	// ---- Between the parts --------------------------------------------------------------------------------------------------------------------
 
-	enum class State : int { Waiting, Given, Looking, Found, NotFound, NotHere, NextStart };
+	enum class State : int { Waiting, Given, Looking, Found, Covered, NotFound, NotHere, NextStart };
 	void Say(State state, uint32_t source = 0u) noexcept;
 	void Tell(bool found, uint32_t source); // to the log
 	// What is drawn on Direct3D 11, for a game that OptiScaler shows with Direct3D 12

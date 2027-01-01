@@ -10,6 +10,13 @@
 #include <MinHook.h>
 #include <windows.h>
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+#define XEFG_RETURN_ADDRESS() _ReturnAddress()
+#else
+#define XEFG_RETURN_ADDRESS() __builtin_return_address(0)
+#endif
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -764,12 +771,19 @@ namespace
 	{
 		using Was = R(VKAPI_PTR*)(A...);
 		static inline Was was[2]{};
-		template <int I> static VKAPI_ATTR R VKAPI_CALL Call(A... a) { return T::On(was[I], a...); }
+		template <int I> static VKAPI_ATTR R VKAPI_CALL Call(A... a)
+		{
+			if constexpr (requires { T::kCaller; })
+				return T::On(was[I], XEFG_RETURN_ADDRESS(), a...);
+			else
+				return T::On(was[I], a...);
+		}
 	};
 
 	struct Begin
 	{
-		static VkResult On(PFN_vkBeginCommandBuffer next, VkCommandBuffer command, const VkCommandBufferBeginInfo* info)
+		static constexpr bool kCaller = true;
+		static VkResult On(PFN_vkBeginCommandBuffer next, const void* caller, VkCommandBuffer command, const VkCommandBufferBeginInfo* info)
 		{
 			const VkResult result = next(command, info);
 			if (tOwn || result != VK_SUCCESS)
@@ -778,6 +792,7 @@ namespace
 			{
 				Record& r = *Everything().records.Of(command, true);
 				r.Begin();
+				r.own = Ours(caller);
 				if (info && info->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT && info->pInheritanceInfo)
 				{
 					r.inherits = true;
@@ -1597,6 +1612,14 @@ namespace find_hudless::vk
 		}
 	}
 
+	void Skip(VkCommandBuffer command) noexcept
+	{
+		if (!command || !Active())
+			return;
+		if (Record* const r = Everything().records.Of(command, false))
+			r->own = true;
+	}
+
 	void NotNeeded(bool given) noexcept
 	{
 		if (!gSize.exchange(0u, std::memory_order_relaxed) && !given)
@@ -1653,12 +1676,10 @@ namespace find_hudless::vk
 			gSize.store(Packed(width, height, kind), std::memory_order_relaxed);
 			gSource.store(all.trial.Rests() ? kNoSource : all.trial.Source(), std::memory_order_relaxed);
 			gUntil.store(GetTickCount64() + 1000u, std::memory_order_relaxed);
-			const bool good = all.trial.Sure();
-			Say(good ? State::Found : all.trial.Rounds() ? State::NotFound : State::Looking, all.trial.Source());
+			const bool good = all.trial.Sure() && !all.trial.Doubts();
+			Say(good ? State::Found : all.trial.Sure() ? State::Covered : all.trial.Rounds() ? State::NotFound : State::Looking, all.trial.Source());
 
-			// What follows on this command buffer is for the generated frames
-			if (Record* const r = all.records.Of(command, false))
-				r->own = true;
+			Skip(command);
 			if (!picture.image)
 				all.comparison.Skipped();
 			else if (!all.comparison.Record(all.gpu, command, picture.image, shown, width, height, source))

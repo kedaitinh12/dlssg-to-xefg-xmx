@@ -332,12 +332,15 @@ public:
 	static constexpr uint32_t kMissing = 12u, kWrong = 30u, kSame = 120u; // frames in a row, and then the next source has its turn
 	static constexpr uint32_t kLost = 60u, kCovered = 600u;               // the same for one that was believed
 	static constexpr uint32_t kRest = 300u;                               // none of them: after so many frames all over again
+	static constexpr uint32_t kDoubts = 4u;                               // wrong frames in a row after which a believed one isn't used, and good ones to be used again
 
 	void Clear() noexcept { *this = {}; }
 
 	uint32_t Source() const noexcept { return source_; }
 	bool Rests() const noexcept { return rest_ != 0u; } // nothing is to be copied
 	bool Sure() const noexcept { return sure_; }
+	// It was believed, and is another picture altogether now: a menu over all of the scene, or the game does things in another order
+	bool Doubts() const noexcept { return doubts_; }
 	uint32_t Good() const noexcept { return good_; }
 	uint32_t Rounds() const noexcept { return rounds_; } // through all of them
 
@@ -368,7 +371,11 @@ public:
 		if (sure_)
 		{
 			// A menu over the whole picture says nothing about what is behind it. For as long as this it's asked again
-			wrong_ = some || (possible && c.changed < 3u) ? 0u : wrong_ + 1u;
+			const bool right = some || (possible && c.changed < 3u);
+			wrong_ = right ? 0u : wrong_ + 1u;
+			good_ = right ? good_ + 1u : 0u;
+			if (doubts_ ? good_ >= kDoubts : wrong_ >= kDoubts)
+				doubts_ = !doubts_;
 			if (wrong_ >= kCovered)
 				Start(source_);
 			return;
@@ -395,7 +402,7 @@ private:
 	void Start(uint32_t source) noexcept
 	{
 		source_ = source;
-		sure_ = false;
+		sure_ = doubts_ = false;
 		good_ = missing_ = wrong_ = same_ = 0u;
 		last_ = 0u;
 	}
@@ -412,7 +419,7 @@ private:
 
 	uint32_t source_ = 0u, good_ = 0u, missing_ = 0u, wrong_ = 0u, same_ = 0u, rest_ = 0u, rounds_ = 0u;
 	uint64_t last_ = 0u;
-	bool sure_ = false;
+	bool sure_ = false, doubts_ = false;
 };
 
 } // namespace find_hudless

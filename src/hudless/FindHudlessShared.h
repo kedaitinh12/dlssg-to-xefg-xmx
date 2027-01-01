@@ -9,6 +9,7 @@
 namespace find_hudless
 {
 	bool Wanted() noexcept;
+	bool Ours(const void* code) noexcept; // of this dll
 	inline constexpr uint32_t kNoSource = ~0u;
 	uint32_t SourceNow() noexcept; // FindHudlessPolicy.h's, where the picture is looked for now
 

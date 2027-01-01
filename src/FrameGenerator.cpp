@@ -6219,6 +6219,7 @@ FrameGenerator::RealSourceRef FrameGenerator::RealSourceForLaterEval(
 
 NGXResult FrameGenerator::EvaluateFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
 {
+	find_hudless::Skip(cmdList);
 	// On vkd3d the lists are xvk's, the mod records no shaders of its own there
 	const bool lens = !vkd3dInterop && LensInputs::Needs(params);
 	const bool convert = !vkd3dInterop && Hdr16::Needs(params.GetOr<ID3D12Resource*>("DLSSG.Backbuffer", nullptr));

@@ -167,6 +167,20 @@ void Believing()
 		t.Compared({ 10u, 30u, 3u, 1u }, ++frame, kOver);
 		Check("numbers that can't be count as wrong", !t.Sure() && t.Good() == 0u);
 	}
+	{
+		Trial t;
+		uint64_t frame = 0u;
+		for (uint32_t i = 0u; i < 20u; ++i) { t.Shown(true); t.Compared(Good, ++frame, kOver); }
+		for (uint32_t i = 0u; i < Trial::kDoubts - 1u; ++i) t.Compared(Other, ++frame, kOver);
+		Check("a few frames that are another picture are let pass", t.Sure() && !t.Doubts());
+		t.Compared(Other, ++frame, kOver);
+		Check("then it isn't used any more, but still believed", t.Sure() && t.Doubts());
+		for (uint32_t i = 0u; i < Trial::kDoubts - 1u; ++i) t.Compared(Good, ++frame, kOver);
+		t.Compared(Other, ++frame, kOver);
+		Check("until it's right for some frames in a row", t.Doubts());
+		for (uint32_t i = 0u; i < Trial::kDoubts; ++i) t.Compared(Same, ++frame, kOver);
+		Check("and then it is used again", t.Sure() && !t.Doubts());
+	}
 }
 
 // As the GPU counts on Direct3D, for Vulkan

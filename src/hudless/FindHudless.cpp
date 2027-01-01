@@ -15,6 +15,12 @@
 
 #include <d3dcompiler.h>
 #include <wrl/client.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#define XEFG_RETURN_ADDRESS() _ReturnAddress()
+#else
+#define XEFG_RETURN_ADDRESS() __builtin_return_address(0)
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -332,7 +338,7 @@ void CompareCS(uint3 id : SV_GroupThreadID, uint i : SV_GroupIndex)
 		static constexpr uint32_t kTouched = 8u, kCopies = 4u;
 		struct Touched { ID3D12Resource* picture = nullptr; bool over = false; }; // something is drawn over its scene already, as far as this list goes
 
-		bool direct = false, own = false; // own: the generated frames are made on it
+		bool direct = false, own = false; // own: what it does is for the generated frames
 		bool inPass = false, hasDepth = false, wants = false, views = false, cuts = false;
 		ID3D12PipelineState* pipeline = nullptr;
 		ID3D12Resource* target = nullptr; // that is drawn into, if it counts
@@ -344,10 +350,10 @@ void CompareCS(uint3 id : SV_GroupThreadID, uint i : SV_GroupIndex)
 		std::vector<Note> notes;
 		std::vector<uint32_t> handed; // the mod's copies that it makes
 
-		void Begin(ID3D12PipelineState* first) noexcept
+		void Begin(ID3D12PipelineState* first, bool ours) noexcept
 		{
 			Clear(first);
-			own = false;
+			own = ours;
 			touchedCount = copies = 0u;
 			notes.clear();
 			handed.clear();
@@ -526,6 +532,7 @@ void CompareCS(uint3 id : SV_GroupThreadID, uint i : SV_GroupIndex)
 		DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
 		struct { ID3D12Resource* picture = nullptr; ID3D12Resource* shared = nullptr; uint32_t source = 0u; } judged; // what was found last. shared: it is still to be copied from there
 		uint32_t toldTimes = 0u, without = 0u; // without: frames that Direct3D 12 had nothing for
+		bool eleven = false; // the last one came from Direct3D 11
 
 		Targets targets;
 		Records records;
@@ -923,13 +930,14 @@ void CompareCS(uint3 id : SV_GroupThreadID, uint i : SV_GroupIndex)
 
 	HRESULT STDMETHODCALLTYPE HookReset(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* allocator, ID3D12PipelineState* first)
 	{
+		const void* const caller = XEFG_RETURN_ADDRESS();
 		const HRESULT r = Was<decltype(&HookReset)>(list, Reset)(list, allocator, first);
 		if (SUCCEEDED(r))
 			try
 			{
 				Record* const record = Everything().records.Of(list, true);
 				record->direct = list->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT;
-				record->Begin(first);
+				record->Begin(first, Ours(caller));
 			}
 			catch (...)
 			{
@@ -1170,7 +1178,7 @@ void CompareCS(uint3 id : SV_GroupThreadID, uint i : SV_GroupIndex)
 #endif
 		return true;
 	}
-	void OnList(void* made, ID3D12PipelineState* first) noexcept
+	void OnList(void* made, ID3D12PipelineState* first, bool ours) noexcept
 	{
 		try
 		{
@@ -1179,7 +1187,7 @@ void CompareCS(uint3 id : SV_GroupThreadID, uint i : SV_GroupIndex)
 				return;
 			Record* const r = Everything().records.Of(list.Get(), true);
 			r->direct = list->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT;
-			r->Begin(first);
+			r->Begin(first, ours);
 		}
 		catch (...)
 		{
@@ -1188,16 +1196,18 @@ void CompareCS(uint3 id : SV_GroupThreadID, uint i : SV_GroupIndex)
 	HRESULT STDMETHODCALLTYPE HookMakeList(ID3D12Device* device, UINT nodes, D3D12_COMMAND_LIST_TYPE type, ID3D12CommandAllocator* allocator, ID3D12PipelineState* first, REFIID iid,
 		void** out)
 	{
+		const void* const caller = XEFG_RETURN_ADDRESS();
 		const HRESULT r = Was<decltype(&HookMakeList)>(device, MakeList)(device, nodes, type, allocator, first, iid, out);
 		if (SUCCEEDED(r) && out && *out && type == D3D12_COMMAND_LIST_TYPE_DIRECT)
-			OnList(*out, first);
+			OnList(*out, first, Ours(caller));
 		return r;
 	}
 	HRESULT STDMETHODCALLTYPE HookMakeClosedList(ID3D12Device4* device, UINT nodes, D3D12_COMMAND_LIST_TYPE type, D3D12_COMMAND_LIST_FLAGS flags, REFIID iid, void** out)
 	{
+		const void* const caller = XEFG_RETURN_ADDRESS();
 		const HRESULT r = Was<decltype(&HookMakeClosedList)>(device, MakeClosedList)(device, nodes, type, flags, iid, out);
 		if (SUCCEEDED(r) && out && *out && type == D3D12_COMMAND_LIST_TYPE_DIRECT)
-			OnList(*out, nullptr);
+			OnList(*out, nullptr, Ours(caller));
 		return r;
 	}
 
@@ -1260,6 +1270,22 @@ namespace find_hudless
 {
 	bool Wanted() noexcept { return Plugin::options.findHudless.load(std::memory_order_relaxed); }
 	uint32_t SourceNow() noexcept { return gSource.load(std::memory_order_relaxed); }
+	bool Ours(const void* code) noexcept
+	{
+		static const auto range = []() noexcept {
+			std::pair<uintptr_t, uintptr_t> r{};
+			HMODULE module = nullptr;
+			if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&Ours), &module) && module)
+			{
+				const auto base = reinterpret_cast<uintptr_t>(module);
+				const auto* const dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+				r = { base, base + reinterpret_cast<const IMAGE_NT_HEADERS*>(base + static_cast<uintptr_t>(dos->e_lfanew))->OptionalHeader.SizeOfImage };
+			}
+			return r;
+		}();
+		const auto at = reinterpret_cast<uintptr_t>(code);
+		return at >= range.first && at < range.second;
+	}
 
 	void Say(State state, uint32_t source) noexcept
 	{
@@ -1285,6 +1311,7 @@ namespace find_hudless
 		case State::Looking: return "looking for it";
 		case State::Found:
 			return gFoundBy.load(std::memory_order_relaxed) < kSide ? "found: from before the HUD is drawn over it" : "found: a picture that the game finished before the shown one";
+		case State::Covered: return "found: not used while something covers the scene";
 		case State::NotFound: return "not found, it looks again now and then";
 		case State::NotHere: return "not possible here";
 		case State::NextStart: return "from the game's next start";
@@ -1320,6 +1347,14 @@ namespace find_hudless
 			return;
 		gSource.store(kNoSource, std::memory_order_relaxed);
 		Say(given ? State::Given : State::Waiting);
+	}
+
+	void Skip(ID3D12GraphicsCommandList* list) noexcept
+	{
+		if (!list || !Active())
+			return;
+		if (Record* const r = Everything().records.Of(list, false))
+			r->own = true;
 	}
 
 	ID3D12Resource* Find(ID3D12Device* device, ID3D12Resource* shown) noexcept
@@ -1372,13 +1407,18 @@ namespace find_hudless
 			// The game may draw with that, and OptiScaler shows it with Direct3D 12. Then it's looked for from the beginning
 			if (!picture && ++all.without == 30u && d3d11::Watch())
 				all.trial.Clear();
-			// It is told of each frame, whatever comes of it
-			if (const auto kept = d3d11::Find(device, width, height, format, source); kept.picture && !picture && !all.trial.Rests())
+			// It is told of each frame, whatever comes of it. Once one is believed, it isn't taken for what the other one of the two has
+			const auto kept = d3d11::Find(device, width, height, format, source);
+			if (all.trial.Sure() && all.eleven)
+				picture = nullptr;
+			if (kept.picture && !picture && !all.trial.Rests() && (!all.trial.Sure() || all.eleven))
 				if (uint32_t copy = 0u; const auto to = all.copies.Hand(device, copy))
 				{
 					picture = to.Get();
 					shared = kept.picture;
 				}
+			if (picture && !all.trial.Sure())
+				all.eleven = shared != nullptr;
 			all.order.Shown(id);
 			all.copies.Shown();
 			all.trial.Shown(picture != nullptr);
@@ -1389,8 +1429,8 @@ namespace find_hudless
 			gSize.store(Packed(width, height, format), std::memory_order_relaxed);
 			gSource.store(all.trial.Rests() ? kNoSource : all.trial.Source(), std::memory_order_relaxed);
 			gUntil.store(GetTickCount64() + 1000u, std::memory_order_relaxed);
-			const bool found = all.trial.Sure();
-			Say(found ? State::Found : all.trial.Rounds() ? State::NotFound : State::Looking, all.trial.Source());
+			const bool found = all.trial.Sure() && !all.trial.Doubts();
+			Say(found ? State::Found : all.trial.Sure() ? State::Covered : all.trial.Rounds() ? State::NotFound : State::Looking, all.trial.Source());
 			return found ? picture : nullptr;
 		}
 		catch (...)
@@ -1410,8 +1450,7 @@ namespace find_hudless
 			const auto judged = std::exchange(all.judged, {});
 			if (!judged.picture || !all.device || !Fits(shown->GetDesc()))
 				return false;
-			if (Record* const r = all.records.Of(list, false))
-				r->own = true;
+			Skip(list);
 			constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 			if (judged.shared)
 			{

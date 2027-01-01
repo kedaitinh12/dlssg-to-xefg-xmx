@@ -42,6 +42,8 @@ namespace find_hudless::vk
 	// A real frame is shown, in the general layout, and the game gives no picture without interface for it. False: there is none that is known to be right. On the
 	// command buffer that generates the frames to it
 	bool Find(VkDevice device, VkCommandBuffer command, VkImage shown, VkFormat format, uint32_t width, uint32_t height, Picture& found) noexcept;
+	// What is recorded from here on is for the generated frames, and none of the game's. What this dll begins itself doesn't count either
+	void Skip(VkCommandBuffer command) noexcept;
 	// The game gives one itself, or nobody would use one
 	void NotNeeded(bool given) noexcept;
 }
