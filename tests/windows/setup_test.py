@@ -42,9 +42,9 @@ def package(folder: Path, edition: str) -> dict:
     for name in 'Setup.bat', 'Get-files.bat':
         text = (ROOT / 'tools/package' / name).read_bytes().replace(b'\r\n', b'\n').replace(b'@EDITION@', edition.encode()).replace(b'\n', b'\r\n')
         put(folder / name, text)
-    made = files(folder)
-    put(folder / 'XeMFG-Guide/files.txt', ''.join(f'{len(data)}\t{name}\r\n'.replace('/', '\\') for name, data in made.items()).encode())
-    return files(folder)
+    made = {name: (folder / name).read_bytes() for name in names + ['Setup.bat', 'Get-files.bat']}  # and not what the folder has beside them
+    lists = put(folder / 'XeMFG-Guide/files.txt', ''.join(f'{len(data)}\t{name}\r\n'.replace('/', '\\') for name, data in made.items()).encode())
+    return made | {'XeMFG-Guide/files.txt': lists.read_bytes()}
 
 
 def start(bat: Path, *what: str, code: int = 0, says: str = '') -> str:
@@ -75,7 +75,7 @@ def expect(game: Path, **wanted: str) -> None:
         assert is_.get(key) == value, f'{key} is {is_.get(key)}, not {value}'
 
 
-def plugin(work: Path) -> None:
+def new_layout(work: Path) -> None:
     # The newer layout: OptiScaler's own folder is beside its dll. The package is unpacked beside OptiScaler.ini, and the game has no frame generation
     game = work / "a game's [folder], with & in it"
     put(game / 'game.exe', exe(64))
@@ -123,6 +123,8 @@ def plugin(work: Path) -> None:
     before.pop('OptiScaler.ini')
     assert left == before, f'undo leaves {sorted(set(left) ^ set(before))}'
 
+
+def old_layout(work: Path) -> None:
     # The older layout, an Unreal game with DLSS Frame Generation of its own, the package unpacked elsewhere, and a player who has chosen something
     game = work / 'Unreal/Project/Binaries/Win64'
     put(game / 'winmm.dll', NEW)
@@ -139,7 +141,11 @@ def plugin(work: Path) -> None:
     expect(game, FrameGen__FGInput='dlssg', FrameGen__FGNvngxReplacement='Nukems', Plugins__LoadAsiPlugins='auto')
     assert (game / MOD.replace('.dll', '.log')).exists() and not (game / MOD).exists() and not (game / 'plugins').exists() and not (game / 'XeMFG-Setup.txt').exists()
 
+
+def short_ini(work: Path) -> None:
     # An ini that has next to nothing in it, with the line ends of Linux
+    zip_ = work / 'unpacked zip'
+    package(zip_, 'OptiScaler')
     game = work / 'short'
     put(game / 'dxgi.dll', NEW)
     put(game / 'OptiScaler.ini', b'[FrameGen]\nEnabled=auto\n[Log]\nLogLevel=2')
@@ -149,7 +155,11 @@ def plugin(work: Path) -> None:
     start(zip_ / 'Setup.bat', 'undo', str(game))
     assert keys(game) == {'FrameGen.Enabled': 'auto', 'Log.LogLevel': '2'}, keys(game)
 
+
+def nothing_changed(work: Path) -> None:
     # What can't work changes nothing
+    zip_ = work / 'unpacked zip'
+    package(zip_, 'OptiScaler')
     for name, data, why in ('none', b'MZ nobody', 'no OptiScaler'), ('old', OLD, 'too old'):
         game = work / name
         put(game / 'dxgi.dll', data)
@@ -160,7 +170,11 @@ def plugin(work: Path) -> None:
     start(zip_ / 'Setup.bat', 'install', code=1, says='Install OptiScaler into the game first')
     start(zip_ / 'Setup.bat', 'nonsense', code=1, says='There is no choice')
 
+
+def running(work: Path) -> None:
     # The game runs: its dll can't be written
+    zip_ = work / 'unpacked zip'
+    package(zip_, 'OptiScaler')
     game = work / 'running'
     put(game / 'dxgi.dll', NEW)
     put(game / 'OptiScaler.ini', INI)
@@ -205,11 +219,16 @@ def alone(work: Path) -> None:
 
 def run() -> None:
     work = Path(tempfile.mkdtemp(prefix='xemfg-setup-')).resolve()
-    try:
-        plugin(work)
-        alone(work)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    wrong = []
+    for part in new_layout, old_layout, short_ini, nothing_changed, running, alone:  # each to its end, so that one run tells of all
+        try:
+            part(work / part.__name__)
+        except Exception as e:
+            wrong.append(f'{part.__name__}: {e}')
+            print(f'FAIL: {wrong[-1]}', flush=True)
+    shutil.rmtree(work, ignore_errors=True)
+    if wrong:
+        sys.exit('FAIL: Setup.bat\n' + '\n'.join(wrong))
     print('PASS: Setup.bat')
 
 

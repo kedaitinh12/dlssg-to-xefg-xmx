@@ -437,7 +437,7 @@ try {
     if ($ask -in 'install', 'driver') { if ($alone) { Install-Alone $game } else { Install-Plugin $game ($ask -eq 'driver') }; Say '' }
     if ($ask -eq 'undo') { if ($alone) { Undo-Alone $game } else { Undo-Plugin $game }; return }
     if ($alone) { Test-Alone $game } else { Test-Plugin $game }
-    if (-not $script:missing) { Say 'Nothing is missing.' 'Green' } else { Say "$($script:missing) of them are still to do." 'Yellow'; if ($ask -eq 'check') { exit 1 } }
+    if (-not $script:missing) { Say 'Nothing is missing.' 'Green' } else { Say "Still missing: $($script:missing)." 'Yellow'; if ($ask -eq 'check') { exit 1 } }
 } catch [UnauthorizedAccessException] {
     Say "Windows doesn't let this be written: $($_.Exception.Message) Right-click Setup.bat and choose 'Run as administrator'." 'Red'
     exit 1
