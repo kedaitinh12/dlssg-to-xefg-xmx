@@ -142,6 +142,7 @@ private:
     uint8_t* staged_ = nullptr;
     uint64_t stagedBytes_ = 0; // the marker is behind them
     uint32_t waited_ = 0, rests_ = 0;
+    uint32_t told_ = 0; // lines in the log about a U-Net that couldn't be followed
     xefg_aco::Size size_;
 
     // The picture that is being recorded

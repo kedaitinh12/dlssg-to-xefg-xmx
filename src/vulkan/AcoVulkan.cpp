@@ -381,7 +381,7 @@ xefg_aco::Tensor AcoChain::TensorOf(uint32_t step, uint64_t at) const noexcept
 bool AcoChain::Prepare(const Call& call) noexcept
 {
     const auto refuse = [&](const char* why) {
-        Say(std::string("\"state\":\"not_followed\",\"reason\":\"") + why + "\"");
+        if (told_ < 8u) ++told_, Say(std::string("\"state\":\"not_followed\",\"reason\":\"") + why + "\"");
         Forget();
         rests_ = kWatchAgain;
         return false;
@@ -551,7 +551,7 @@ void AcoChain::Break(const Call* call, const char* why) noexcept
         }
         Hazard(call->buffer);
     }
-    Say(std::string("\"state\":\"order\",\"reason\":\"") + why + "\",\"step\":" + std::to_string(next_) + ",\"in_use\":" + (turn_.fast ? "true" : "false"));
+    if (told_ < 8u) ++told_, Say(std::string("\"state\":\"order\",\"reason\":\"") + why + "\",\"step\":" + std::to_string(next_) + ",\"in_use\":" + (turn_.fast ? "true" : "false"));
     Forget();
     rests_ = kWatchAgain;
 }
@@ -665,7 +665,8 @@ bool AcoChain::Before(const Call& call) noexcept
         }
         if (turn_.compare != step) return false;
 
-        // What it reads, as the ordinary kernels made it, and a place that shows what isn't written
+        // What it reads, as the ordinary kernels made it, and a place that shows what isn't written. XeFG's own barriers don't know of copies, before or after
+        Hazard(call.buffer);
         const auto& def = kUNetDefs[step];
         const auto& vk = device_.vk();
         const uint64_t bytes = step == kLast ? uint64_t(outW_[step]) * outH_[step] * 16u : tensors_[step].bytes;
@@ -714,6 +715,7 @@ void AcoChain::After(const Call& call) noexcept
             vk.vkCmdCopyBuffer(call.buffer, net_.buffer, back, 2, regions);
             route_.EndTime(&call.list, place);
             call.list.PublishCopiesToHost();
+            Hazard(call.buffer);
         }
         if (next_ < kSteps) return;
         if (learning_) {
