@@ -278,9 +278,9 @@ int main(int argc, char** argv)
 		MenuSays("");
 		for (int i = 0; i < 600 && !MenuSays("the report is written, ") && !MenuSays("no report: "); ++i) Sleep(100);
 		std::string file;
-		for (const std::string& line : gPlugin.shown)
-			if (const size_t at = line.find(": "); line.rfind("the report is written, ", 0) == 0 && at != std::string::npos) file = line.substr(at + 2);
-			else if (line.rfind("no report: ", 0) == 0) std::printf("  %s\n", line.c_str());
+		for (const std::string& line : gPlugin.shown) // it's the last on its line
+			if (const size_t written = line.find("the report is written, "); written != std::string::npos) file = line.substr(line.find(": ", written) + 2);
+			else if (const size_t none = line.find("no report: "); none != std::string::npos) std::printf("  %s\n", line.c_str() + none);
 		std::printf("the report is \"%s\"\n", file.c_str());
 		std::ofstream(report, std::ios::binary) << file;
 		ok = ok && !file.empty() && gPlugin.press.empty();
