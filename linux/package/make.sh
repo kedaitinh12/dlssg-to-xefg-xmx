@@ -31,6 +31,7 @@ cp "$root/package/vulkan_requirements.ini" "$folder/dlssg/"
 python3 "$root/package/programs.py" "$folder/dlssg/xefg_mfg_programs" "$root/bin"
 cp "$root/../LICENSE" "$root/NOTICE.md" "$root/README.md" "$folder/"
 cp "$root/third_party/zstd/LICENSE" "$folder/LICENSE.zstd"
+cp "$root/../third_party/dxil_spirv/LICENSE.txt" "$folder/LICENSE.dxil-spirv"
 zip=$root/bin/XeMFG-Linux${number:+-$number}.zip; rm -f "$zip"
 (cd "$work" && python3 -m zipfile -c "$zip" custom)
 echo "$zip, needs glibc $newest"
