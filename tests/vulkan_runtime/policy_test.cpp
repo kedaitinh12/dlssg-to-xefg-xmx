@@ -25,6 +25,7 @@
 #include "rr/RrSwitches.h"
 #include "rr/RrSizes.h"
 #include "rr/RrCamera.h"
+#include "rr/VkRecordings.h"
 
 #include <cmath>
 #include "XeFgEnabler.h"
@@ -13773,6 +13774,121 @@ int main()
 		CHECK(Take({ 1920u, 1088u }, same.out, taken) && (taken == same.out) && Take({ 1951u, 1111u }, same.out, taken) && (taken == same.out));
 		CHECK(!Take({ 1952u, 1080u }, same.out, taken) && !Take({ 1920u, 1112u }, same.out, taken) && !Take({ 3840u, 2160u }, same.out, taken));
 		CHECK(Take({ 1280u, 720u }, same.out, taken) && (taken == Size{ 1280u, 720u }));
+	}
+
+	{
+		// When the graphics card is done with what ray reconstruction recorded in a Vulkan game (rr/VkRecordings.h). Events are numbers here, and set holds
+		// those that the graphics card has been at
+		using namespace rr;
+		std::set<int> set;
+		std::vector<int> over;
+		int made = 0;
+		const int lists[8]{};
+		const auto isSet = [&](int e) { return set.contains(e); };
+		const auto tell = [&](const void* of) { over.push_back(static_cast<int>(static_cast<const int*>(of) - lists)); };
+		const auto record = [&](Recordings<int>& r, int list) {
+			int e = r.Take();
+			if (!e)
+				e = ++made;
+			set.erase(e);
+			r.Add(lists + list, e);
+			return e;
+		};
+		// Three pictures ahead of the graphics card, in command buffers that take turns
+		{
+			Recordings<int> r;
+			std::vector<int> events;
+			for (int i = 0; i < 60; ++i)
+			{
+				if (i >= 3)
+					set.insert(events[static_cast<size_t>(i) - 3u]);
+				r.Next(lists + i % 4, isSet, tell);
+				events.push_back(record(r, i % 4));
+				CHECK(r.Count() <= 4u);
+			}
+			CHECK(over.size() == 57u && made <= 5); // each once, and its event is used again
+			for (size_t i = 0u; i < over.size(); ++i)
+				CHECK(over[i] == static_cast<int>(i % 4u));
+			CHECK(r.Clear().size() == static_cast<size_t>(made) && r.Count() == 0u);
+		}
+		// Nothing is over before the graphics card has been there, and a few pictures after it: what else is in that command buffer is then done as well
+		{
+			Recordings<int> r;
+			over.clear();
+			set.clear();
+			r.Next(lists, isSet, tell);
+			const int e = record(r, 0);
+			for (int i = 1; i <= 5; ++i)
+			{
+				r.Next(lists + i, isSet, tell);
+				record(r, i);
+			}
+			CHECK(over.empty());
+			set.insert(e);
+			r.Next(lists + 6, isSet, tell);
+			CHECK((over == std::vector<int>{ 0 }) && r.Count() == 5u);
+			// Two pictures in one command buffer: it is over with the second one
+			over.clear();
+			const int first = record(r, 7);
+			const int second = record(r, 7);
+			set.insert(first);
+			for (int i = 0; i < 4; ++i)
+				r.Next(lists + 6, isSet, tell);
+			CHECK(over.empty());
+			set.insert(second);
+			r.Next(lists + 6, isSet, tell);
+			CHECK((over == std::vector<int>{ 7 }));
+			// Recorded into once more: whatever was in it ran, if any of it did
+			over.clear();
+			const int third = record(r, 7);
+			record(r, 7);
+			set.insert(third);
+			r.Next(lists + 7, isSet, tell);
+			CHECK((over == std::vector<int>{ 7 }));
+		}
+		// A command buffer that is never handed in
+		{
+			Recordings<int> r;
+			over.clear();
+			set.clear();
+			r.Next(lists, isSet, tell);
+			record(r, 0);
+			for (uint64_t i = 1u; i < Recordings<int>::kNever; ++i)
+				r.Next(lists + 1, isSet, tell);
+			CHECK(over.empty());
+			r.Rest(isSet, tell);
+			CHECK(over.empty() && r.Count() == 1u);
+			r.Next(lists + 1, isSet, tell);
+			CHECK((over == std::vector<int>{ 0 }) && r.Count() == 0u);
+			// The same one again soon: more can be recorded into it behind the first, and much later it is another use of it
+			over.clear();
+			record(r, 2);
+			for (uint64_t i = 1u; i < Recordings<int>::kAgain; ++i)
+				r.Next(lists + 2, isSet, tell);
+			CHECK(over.empty());
+			r.Next(lists + 2, isSet, tell);
+			CHECK((over == std::vector<int>{ 2 }));
+			// After the last picture
+			over.clear();
+			const int ran = record(r, 3);
+			record(r, 4);
+			set.insert(ran);
+			r.Rest(isSet, tell);
+			CHECK((over == std::vector<int>{ 3 }) && r.Count() == 1u);
+			// No event could be made: by its age alone
+			over.clear();
+			Recordings<int> old;
+			old.Next(lists + 5, isSet, tell);
+			old.Add(lists + 5, 0);
+			old.Next(lists + 6, isSet, tell);
+			old.Next(lists + 6, isSet, tell);
+			CHECK(over.empty());
+			old.Next(lists + 6, isSet, tell);
+			CHECK((over == std::vector<int>{ 5 }) && old.Clear().empty());
+		}
+		// The queues that a game leaves: an RX 9000 with its four for computing, a game that takes them all, and a card with one in all
+		const QueueFamily card[]{ { true, 1u, 1u }, { true, 4u, 1u }, { false, 2u, 0u } }, full[]{ { true, 1u, 1u }, { true, 4u, 4u }, { false, 2u, 0u } }, one[]{ { true, 1u, 1u } };
+		CHECK(HasQueueLeft(card) && !HasQueueLeft(full) && !HasQueueLeft(one) && !HasQueueLeft({}));
 	}
 
 	{
