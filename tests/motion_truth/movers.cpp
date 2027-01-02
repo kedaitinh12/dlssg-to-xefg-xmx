@@ -191,7 +191,7 @@ struct Made
 			shader.Record(g, flow, scene | kHalves | start, depth, nullptr, kWidth, kHeight, 0, m, movers.Motion(), movers.Near());
 			float model[11];
 			if (!xemfg_standalone::CameraModel(m, true, model)) { std::printf("no camera\n"); std::exit(1); }
-			movers.Record(g.list.Get(), 0, number, last + 1 == number, flow.LumaOfLastFrame(), camera ? &model : nullptr);
+			movers.Record(g.list.Get(), 0, number, last + 1 == number, flow.LumaOfLastFrame(), DXGI_FORMAT_R32_FLOAT, camera ? &model : nullptr);
 			last = number;
 			shader.Record(g, flow, scene | kBefore | kVectors | kSearched, movers.Near(), movers.Motion(), W, H, 2, m, motion.Get(), near_.Get());
 		}
