@@ -32,6 +32,8 @@ else
         done
         # The library's kernels on int8 dot products in the place of XeFG's shaders: every texel has to be the same
         file=$(mktemp)
+        # Where the kernels are made for the first time that takes longer than the runs behind it wait. Mesa keeps them
+        run 8 DLSSG_TO_XEFG_MODEL=$model DLSSG_TO_XEFG_VARIANT=5 -size 320x180 -frames 2 -warm 60
         for size in 320x180 500x300; do
             run 8 DLSSG_TO_XEFG_MODEL=$model DLSSG_TO_XEFG_VARIANT=0 -size $size -frames 2 -warm 20 -save "$file"
             run 8 DLSSG_TO_XEFG_MODEL=$model DLSSG_TO_XEFG_VARIANT=5 -size $size -frames 2 -warm 20 -against "$file" -same
