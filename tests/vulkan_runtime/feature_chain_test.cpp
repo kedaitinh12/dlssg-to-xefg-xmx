@@ -72,5 +72,23 @@ int main()
         outCm->cooperativeMatrix = VK_TRUE;
         assert(f16i8.shaderInt8 == VK_FALSE && ssc.subgroupSizeControl == VK_FALSE && cm.cooperativeMatrix == VK_FALSE);
     }
-    std::puts("feature chain: immutable input, copied prefix, borrowed tail, unknown nodes, cycle, coopmat: PASS");
+    {
+        // What ACO's kernels need is raised in a copy, and only while they are wanted
+        VkPhysicalDevicePipelineBinaryFeaturesKHR binaries{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR, &tail, VK_FALSE};
+        VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR, &binaries, VK_FALSE};
+        VkPhysicalDeviceBufferDeviceAddressFeatures address{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, &maintenance5, VK_FALSE, VK_TRUE, VK_FALSE};
+        assert(chain.Copy(&address) && chain.Head() == &address);
+        assert(chain.Copy(&address, false, false, true) && chain.Head() != &address);
+        auto* a = static_cast<VkPhysicalDeviceBufferDeviceAddressFeatures*>(const_cast<void*>(chain.Head()));
+        auto* m = static_cast<VkPhysicalDeviceMaintenance5FeaturesKHR*>(a->pNext);
+        auto* b = static_cast<VkPhysicalDevicePipelineBinaryFeaturesKHR*>(m->pNext);
+        assert(a->bufferDeviceAddressCaptureReplay == VK_TRUE && m != &maintenance5 && b != &binaries && b->pNext == &tail);
+        VkPhysicalDeviceVulkan12Features both{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &tail};
+        both.timelineSemaphore = VK_TRUE;
+        assert(chain.Copy(&both) && chain.Head() == &both);
+        assert(chain.Copy(&both, false, false, true) && chain.Head() != &both);
+        both.bufferDeviceAddress = VK_TRUE;
+        assert(chain.Copy(&both, false, false, true) && chain.Head() == &both);
+    }
+    std::puts("feature chain: immutable input, copied prefix, borrowed tail, unknown nodes, cycle, coopmat, ACO: PASS");
 }

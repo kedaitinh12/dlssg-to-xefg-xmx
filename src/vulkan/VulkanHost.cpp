@@ -13,6 +13,7 @@
 #include "RayQueryWave32.h"
 #include "RemixRadeon.h"
 #include "VulkanTensor.h"
+#include "../MfgPort/Wmma/wmma_route.h"
 
 #include <MinHook.h>
 #ifdef _MSC_VER
@@ -1149,6 +1150,10 @@ namespace
 		VkPhysicalDeviceAntiLagFeaturesAMD antiLag{
 			kVkStructureTypePhysicalDeviceAntiLagFeaturesAMD, nullptr, VK_FALSE
 		};
+		// ACO's kernels (AcoVulkan.h)
+		VkPhysicalDeviceBufferDeviceAddressFeatures address{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES };
+		VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR };
+		VkPhysicalDevicePipelineBinaryFeaturesKHR binaries{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR };
 		static constexpr VkStructureType kVkStructureTypePhysicalDevicePresentMeteringFeaturesNV =
 			static_cast<VkStructureType>(1000613001);
 		static constexpr VkStructureType kVkStructureTypeSetPresentConfigNV =
@@ -1176,6 +1181,7 @@ namespace
 		// How many of the last entries of `extensions` are the tensor-core route's NVX or cooperative-matrix extensions
 		// this edit added (none the game asked for itself): the part of the edit XeFG can do without
 		size_t tensorAdded = 0;
+		bool acoBinaries = false; // VK_KHR_pipeline_binary and VK_KHR_maintenance5 for record.aco, too
 
 		// The device the driver takes without the NVX / cooperative-matrix extensions: XeFG's features and push descriptors
 		// stay, the hardware matrix route doesn't exist and the SPIR-V programs run every layer
@@ -1279,7 +1285,7 @@ namespace
 
 	// What XeFG's programs need from a device, and the game's device edited to have it. Null (the game's request goes
 	// through as it is) when the device can't have it
-	std::unique_ptr<DeviceEdit> PrepareDevice(VkPhysicalDevice physical, const VkDeviceCreateInfo* info) noexcept
+	std::unique_ptr<DeviceEdit> PrepareDevice(VkPhysicalDevice physical, const VkDeviceCreateInfo* info, bool acoAllowed = true) noexcept
 	{
 		State& s = S();
 
@@ -1372,7 +1378,12 @@ namespace
 			VkPhysicalDeviceCooperativeMatrixFeaturesKHR coopSupported{
 				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR, &antiLagSupported
 			};
-			VkPhysicalDeviceVulkan13Features v13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &coopSupported };
+			// Of extensions: a driver without them leaves these as they are
+			VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5Supported{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR, &coopSupported, VK_FALSE };
+			VkPhysicalDevicePipelineBinaryFeaturesKHR binariesSupported{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR, &maintenance5Supported, VK_FALSE };
+			const bool acoWanted = acoAllowed && xefg_wmma::AcoVulkanWanted();
+			VkPhysicalDeviceVulkan13Features v13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+				acoWanted ? static_cast<void*>(&binariesSupported) : &coopSupported };
 			VkPhysicalDeviceVulkan12Features v12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &v13 };
 			VkPhysicalDeviceFeatures2 supported{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &v12 };
 			features2(physical, &supported);
@@ -1648,6 +1659,35 @@ namespace
 				Log::Info("vk_present_metering \"state\":\"off\",\"reason\":\"unsupported\"");
 			}
 
+			// ACO's kernels for the U-Net: off by default, and then the game's request is what it was
+			if (!acoAllowed)
+				edit->record.acoReason = "refused";
+			else
+			{
+				constexpr auto kVulkan14Features = static_cast<VkStructureType>(55);
+				VulkanPolicy::AcoOnVulkanInput aco;
+				aco.test = properties.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU && xefg_wmma::AcoVulkanTest();
+				aco.amdDriver = edit->record.vendor == 0x1002 && driverProps.driverID == VK_DRIVER_ID_AMD_PROPRIETARY;
+				aco.matrixCard = allowCoopMat && !isRdna2Gpu;
+				aco.extensions = offered(VK_KHR_PIPELINE_BINARY_EXTENSION_NAME) && offered(VK_KHR_MAINTENANCE_5_EXTENSION_NAME) &&
+					binariesSupported.pipelineBinaries == VK_TRUE && maintenance5Supported.maintenance5 == VK_TRUE;
+				aco.address = v12.bufferDeviceAddress == VK_TRUE;
+				aco.wave32 = gpuSubgroupSizeControl;
+				// Two requests that don't go with what would be added
+				aco.gameOwns = enabled("VK_EXT_buffer_device_address") || FindStruct<VkBaseInStructure>(info->pNext, kVulkan14Features) != nullptr;
+				edit->record.acoReason = VulkanPolicy::AcoOnVulkan(aco, acoWanted);
+				edit->record.aco = edit->record.acoReason[0] == '\0';
+				if (edit->record.aco && !aco.test)
+				{
+					for (const char* name : { VK_KHR_MAINTENANCE_5_EXTENSION_NAME, VK_KHR_PIPELINE_BINARY_EXTENSION_NAME })
+						if (!enabled(name))
+							edit->extensions.push_back(name);
+				}
+				edit->acoBinaries = edit->record.aco && !aco.test;
+				if (acoWanted)
+					Log::Info("aco_unet_vulkan \"state\":\"{}\",\"reason\":\"{}\"", edit->record.aco ? "device" : "not_on_device", edit->record.acoReason);
+			}
+
 			edit->info = *info;
 			edit->info.enabledExtensionCount = static_cast<uint32_t>(edit->extensions.size());
 			edit->info.ppEnabledExtensionNames = edit->extensions.data();
@@ -1657,8 +1697,8 @@ namespace
 			const bool wantSubgroupControl = (gpuSubgroupSizeControl || gpuComputeFullSubgroups) &&
 				(properties.properties.apiVersion >= VK_API_VERSION_1_3 ||
 				 enabled(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME));
-			if (!edit->chain.Copy(info->pNext, wantCoopMat, wantSubgroupControl))
-				return Refuse(physical, "feature_chain_unsupported");
+			if (!edit->chain.Copy(info->pNext, wantCoopMat, wantSubgroupControl, edit->record.aco))
+				return edit->record.aco ? PrepareDevice(physical, info, false) : Refuse(physical, "feature_chain_unsupported");
 			const void* chain = edit->chain.Head();
 
 			if (auto* f2 = FindStruct<VkPhysicalDeviceFeatures2>(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2))
@@ -1854,6 +1894,36 @@ namespace
 				{
 					edit->presentMetering.presentMetering = VK_TRUE;
 					prepend(edit->presentMetering);
+				}
+			}
+
+			if (edit->record.aco)
+			{
+				if (auto* f12 = FindStruct<VkPhysicalDeviceVulkan12Features>(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES))
+					edit->Raise(f12->bufferDeviceAddress);
+				else if (auto* a = FindStruct<VkPhysicalDeviceBufferDeviceAddressFeatures>(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES))
+					edit->Raise(a->bufferDeviceAddress);
+				else
+				{
+					edit->address.bufferDeviceAddress = VK_TRUE;
+					prepend(edit->address);
+				}
+			}
+			if (edit->acoBinaries)
+			{
+				if (auto* m = FindStruct<VkPhysicalDeviceMaintenance5FeaturesKHR>(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR))
+					edit->Raise(m->maintenance5);
+				else
+				{
+					edit->maintenance5.maintenance5 = VK_TRUE;
+					prepend(edit->maintenance5);
+				}
+				if (auto* b = FindStruct<VkPhysicalDevicePipelineBinaryFeaturesKHR>(chain, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR))
+					edit->Raise(b->pipelineBinaries);
+				else
+				{
+					edit->binaries.pipelineBinaries = VK_TRUE;
+					prepend(edit->binaries);
 				}
 			}
 
@@ -2281,6 +2351,17 @@ namespace
 
 		TryHookLoadedIcd(s);
 		VkResult result = next(physical, edit ? &edit->info : info, allocator, device);
+
+		if (result != VK_SUCCESS && edit && edit->record.aco)
+		{
+			// As it would have been with the option off
+			Log::Warn("The driver refused the device with what ACO's kernels need ({}), trying again without", static_cast<int>(result));
+			edit = PrepareDevice(physical, info, false);
+			if (edit)
+				result = next(physical, &edit->info, allocator, device);
+			else
+				result = next(physical, info, allocator, device);
+		}
 
 		if (result != VK_SUCCESS && edit && edit->tensorAdded)
 		{

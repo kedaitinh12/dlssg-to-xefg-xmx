@@ -132,6 +132,15 @@ typedef enum VkStructureType
 	VK_STRUCTURE_TYPE_IMAGE_VIEW_HANDLE_INFO_NVX = 1000030000,
 	VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES = 1000071004,
 	VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES = 1000196000,
+	VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES = 1000257000,
+	VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR = 1000470000,
+	VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR = 1000470005,
+	VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR = 1000483000,
+	VK_STRUCTURE_TYPE_PIPELINE_BINARY_CREATE_INFO_KHR = 1000483001,
+	VK_STRUCTURE_TYPE_PIPELINE_BINARY_INFO_KHR = 1000483002,
+	VK_STRUCTURE_TYPE_PIPELINE_BINARY_KEY_KHR = 1000483003,
+	VK_STRUCTURE_TYPE_PIPELINE_BINARY_DATA_INFO_KHR = 1000483006,
+	VK_STRUCTURE_TYPE_PIPELINE_BINARY_HANDLES_INFO_KHR = 1000483009,
 	VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 = 1000314000,
 	VK_STRUCTURE_TYPE_DEPENDENCY_INFO = 1000314003,
 	VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES = 50,
@@ -1804,3 +1813,104 @@ typedef struct VkPhysicalDeviceDriverProperties
 	char driverInfo[256];
 	VkConformanceVersion conformanceVersion;
 } VkPhysicalDeviceDriverProperties;
+
+#define VK_KHR_MAINTENANCE_5_EXTENSION_NAME "VK_KHR_maintenance5"
+typedef VkFlags64 VkPipelineCreateFlags2KHR;
+static const VkPipelineCreateFlags2KHR VK_PIPELINE_CREATE_2_CAPTURE_DATA_BIT_KHR = 0x80000000ULL;
+
+typedef struct VkPhysicalDeviceBufferDeviceAddressFeatures
+{
+	VkStructureType sType;
+	void* pNext;
+	VkBool32 bufferDeviceAddress;
+	VkBool32 bufferDeviceAddressCaptureReplay;
+	VkBool32 bufferDeviceAddressMultiDevice;
+} VkPhysicalDeviceBufferDeviceAddressFeatures;
+
+typedef struct VkPhysicalDeviceMaintenance5FeaturesKHR
+{
+	VkStructureType sType;
+	void* pNext;
+	VkBool32 maintenance5;
+} VkPhysicalDeviceMaintenance5FeaturesKHR;
+
+typedef struct VkPipelineCreateFlags2CreateInfoKHR
+{
+	VkStructureType sType;
+	const void* pNext;
+	VkPipelineCreateFlags2KHR flags;
+} VkPipelineCreateFlags2CreateInfoKHR;
+
+#define VK_KHR_PIPELINE_BINARY_EXTENSION_NAME "VK_KHR_pipeline_binary"
+#define VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR 32U
+VK_DEFINE_NON_DISPATCHABLE_HANDLE(VkPipelineBinaryKHR)
+
+typedef struct VkPhysicalDevicePipelineBinaryFeaturesKHR
+{
+	VkStructureType sType;
+	void* pNext;
+	VkBool32 pipelineBinaries;
+} VkPhysicalDevicePipelineBinaryFeaturesKHR;
+
+typedef struct VkPipelineBinaryKeyKHR
+{
+	VkStructureType sType;
+	void* pNext;
+	uint32_t keySize;
+	uint8_t key[VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR];
+} VkPipelineBinaryKeyKHR;
+
+typedef struct VkPipelineBinaryDataKHR
+{
+	size_t dataSize;
+	void* pData;
+} VkPipelineBinaryDataKHR;
+
+typedef struct VkPipelineBinaryKeysAndDataKHR
+{
+	uint32_t binaryCount;
+	const VkPipelineBinaryKeyKHR* pPipelineBinaryKeys;
+	const VkPipelineBinaryDataKHR* pPipelineBinaryData;
+} VkPipelineBinaryKeysAndDataKHR;
+
+typedef struct VkPipelineCreateInfoKHR
+{
+	VkStructureType sType;
+	void* pNext;
+} VkPipelineCreateInfoKHR;
+
+typedef struct VkPipelineBinaryCreateInfoKHR
+{
+	VkStructureType sType;
+	const void* pNext;
+	const VkPipelineBinaryKeysAndDataKHR* pKeysAndDataInfo;
+	VkPipeline pipeline;
+	const VkPipelineCreateInfoKHR* pPipelineCreateInfo;
+} VkPipelineBinaryCreateInfoKHR;
+
+typedef struct VkPipelineBinaryInfoKHR
+{
+	VkStructureType sType;
+	const void* pNext;
+	uint32_t binaryCount;
+	const VkPipelineBinaryKHR* pPipelineBinaries;
+} VkPipelineBinaryInfoKHR;
+
+typedef struct VkPipelineBinaryDataInfoKHR
+{
+	VkStructureType sType;
+	void* pNext;
+	VkPipelineBinaryKHR pipelineBinary;
+} VkPipelineBinaryDataInfoKHR;
+
+typedef struct VkPipelineBinaryHandlesInfoKHR
+{
+	VkStructureType sType;
+	const void* pNext;
+	uint32_t pipelineBinaryCount;
+	VkPipelineBinaryKHR* pPipelineBinaries;
+} VkPipelineBinaryHandlesInfoKHR;
+
+typedef VkResult(VKAPI_PTR* PFN_vkCreatePipelineBinariesKHR)(VkDevice device, const VkPipelineBinaryCreateInfoKHR* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkPipelineBinaryHandlesInfoKHR* pBinaries);
+typedef void(VKAPI_PTR* PFN_vkDestroyPipelineBinaryKHR)(VkDevice device, VkPipelineBinaryKHR pipelineBinary, const VkAllocationCallbacks* pAllocator);
+typedef VkResult(VKAPI_PTR* PFN_vkGetPipelineBinaryDataKHR)(VkDevice device, const VkPipelineBinaryDataInfoKHR* pInfo, VkPipelineBinaryKeyKHR* pPipelineBinaryKey, size_t* pPipelineBinaryDataSize, void* pPipelineBinaryData);

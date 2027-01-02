@@ -2277,6 +2277,44 @@ namespace VulkanPolicy
 			std::equal(exe.begin(), exe.end(), kGame.begin(), [](wchar_t a, wchar_t b) { return (a >= L'A' && a <= L'Z' ? static_cast<wchar_t>(a + 32) : a) == b; });
 	}
 
+	// Whether a game's device gets what ACO's kernels for the U-Net need (AcoVulkan.h). Empty: it does
+	struct AcoOnVulkanInput
+	{
+		bool test = false;       // a device that is the CPU, with stand-ins for the kernels
+		bool amdDriver = false;  // AMD's own for Windows: what it compiles is what its Direct3D 12 driver does
+		bool matrixCard = false; // RDNA 3 and later
+		bool extensions = false; // VK_KHR_pipeline_binary and VK_KHR_maintenance5, with their features
+		bool address = false;    // bufferDeviceAddress
+		bool wave32 = false;     // subgroupSizeControl
+		bool gameOwns = false;   // the game asks for these in a way that nothing can be added to
+	};
+	// wanted: the option is on. Cards that it isn't for say so either way: the menu leaves it out there
+	inline constexpr const char* AcoOnVulkan(const AcoOnVulkanInput& in, bool wanted) noexcept
+	{
+		if (!in.test && !in.amdDriver)
+			return "driver";
+		if (!in.test && !in.matrixCard)
+			return "card";
+		if (!wanted)
+			return "option_off";
+		if (in.gameOwns)
+			return "game";
+		if (!in.address)
+			return "address";
+		return in.test ? "" : !in.extensions ? "extension" : !in.wave32 ? "wave32" : "";
+	}
+	// For the menu, behind "off: ". The codes of AcoChain::Install, too
+	inline std::string_view DescribeAcoOnVulkan(std::string_view code) noexcept
+	{
+		if (code == "option_off") return "it starts with the next start of the game";
+		if (code == "driver") return "only with AMD's own driver for Windows";
+		if (code == "card") return "only for RX 7000 and RX 9000";
+		if (code == "extension" || code == "address" || code == "wave32" || code == "pipeline_binary" || code == "functions") return "this driver is too old for it on Vulkan";
+		if (code == "game") return "the game asks the driver for something that it doesn't go with";
+		if (code == "refused") return "the driver refused the device that it needs";
+		return "the driver gave it no memory";
+	}
+
 	inline bool AllowVulkanCoopMatrix(uint32_t vendorId, uint32_t deviceId, std::string_view deviceName,
 		bool rdna2OptIn = false) noexcept
 	{

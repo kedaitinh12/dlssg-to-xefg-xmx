@@ -50,6 +50,7 @@
 #include "VulkanPolicy.h"
 #include "VulkanDp4aPolicy.h"
 #include "../MfgPort/Dp4aPort.h"
+#include "../MfgPort/Wmma/wmma_route.h"
 #include "../EvalDiagnosticsPolicy.h"
 #include "../HudTierPolicy.h"
 #include "VulkanTensor.h"
@@ -301,6 +302,7 @@ namespace
 		uint32_t family = 0;
 		uint32_t vendor = 0;
 		ComPtr<ID3D12Device> d3d; // the layer's recorded device on `device`
+		bool driverIsCpu = false;
 		bool portInstalled = false;
 		// The tensor-core route (VulkanTensor.h) is installed on the layer's device. When it isn't, tensorReason is the
 		// VulkanPolicy::DescribeTensor code
@@ -1565,6 +1567,39 @@ namespace
 			d.coopInstalled ? Plugin::WmmaSupport::Supported : Plugin::WmmaSupport::Unsupported);
 	}
 
+	// ACO's kernels for the U-Net: there where the option was on when the game made its device, and idle until a picture with the XMX model. With gDevice.mutex held
+	void InstallAcoRoute(Device& d, const VulkanHost::DeviceRecord& record, const LUID& adapter, uint32_t deviceId)
+	{
+		const char* why = record.acoReason;
+		if (record.aco)
+		{
+			xvk::AcoOptions options;
+			options.pack = MfgKernels::ProgramsDirectory() / L"wmma" / L"unet_chain" / L"aco" / L"aco_unet.bin";
+			options.log = +[](const char* stage, const std::string& fields) noexcept {
+				try { Log::Info("{} {},\"api\":\"vulkan\"", stage, fields); } catch (...) {}
+			};
+			options.begin = &xefg_wmma::ArmAcoVulkan;
+			options.settled = &xefg_wmma::DisarmAcoVulkan;
+			wchar_t test[MAX_PATH]{};
+			if (const DWORD n = GetEnvironmentVariableW(L"XEFG_ACO_VULKAN_TEST", test, MAX_PATH);
+				n != 0u && n < MAX_PATH && d.driverIsCpu)
+			{
+				// The folder, and behind a | the fault that its kernels make
+				std::wstring folder(test, n);
+				if (const auto bar = folder.find(L'|'); bar != std::wstring::npos)
+				{
+					options.wrong = bar + 1u < folder.size() ? static_cast<uint32_t>(folder[bar + 1u] - L'0') : 0u;
+					folder.resize(bar);
+				}
+				options.standIns = folder;
+			}
+			why = xvk::InstallAco(d.d3d.Get(), options);
+		}
+		if (why && (record.aco || xefg_wmma::AcoVulkanWanted()))
+			Log::Info("aco_unet_vulkan \"state\":\"not_here\",\"reason\":\"{}\"", why);
+		xefg_wmma::BeginAcoVulkan(adapter, deviceId, why);
+	}
+
 	// The layer's device on the game's, XeFG with its model, and the copy pipelines. With gDevice.mutex held
 	bool PrepareDevice(Device& d)
 	{
@@ -1621,7 +1656,8 @@ namespace
 			getProps2(d.physical, &p2);
 			d.timestampPeriodNs = p2.properties.limits.timestampPeriod;
 			dp4aDeviceId = p2.properties.deviceID;
-			if (dp4aDeviceId == 0u && p2.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+			d.driverIsCpu = p2.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+			if (dp4aDeviceId == 0u && d.driverIsCpu)
 				dp4aDeviceId = 1u; // Mesa's software one has no number, and without one there's no crash latch
 			vkDriverVersion = p2.properties.driverVersion;
 			d.gpuName = p2.properties.deviceName;
@@ -1764,6 +1800,7 @@ namespace
 		{
 			InstallTensorRoute(d, record);
 			InstallCoopMatrixRoute(d, record);
+			InstallAcoRoute(d, record, dp4aAdapterLuid, dp4aDeviceId);
 		}
 
 		{
@@ -5559,6 +5596,8 @@ namespace
 			if (gDevice.d3d)
 			{
 				xvk::WaitRecordedIdle(gDevice.d3d.Get(), 2'000'000'000ull);
+				xvk::ForgetAco(gDevice.d3d.Get());
+				xefg_wmma::DisarmAcoVulkan();
 				xefg_dp4a_port::Release(gDevice.d3d.Get());
 				xefg_wmma::ReleasePaddedSplats(gDevice.d3d.Get());
 			}

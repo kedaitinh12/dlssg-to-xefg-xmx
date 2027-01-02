@@ -7,6 +7,7 @@
 #include "d3d12_native_wmma.h"
 #include "MfgUNetChainRuntime.h"
 #include "../Aco/AcoCompose.h"
+#include "../Aco/AcoVulkanSide.h"
 #include "../Aco/AcoUNetLatch.h"
 #include "DispatchGraphDumper.h"
 #include "../../Timing/AbPolicy.h"
@@ -286,7 +287,7 @@ std::atomic<bool> gFallbackFlowShaderSetLogged{false};
 std::atomic<RetireResourceFn> gRetireResourceFn{nullptr};
 xefg_unet_chain::Runtime gUNetChain;
 xefg_dispatch_dump::Dumper gDispatchDump;
-xefg_aco::Latch gAcoLatch, gAcoComposeLatch{L"aco_compose_crash_latch.txt"};
+xefg_aco::Latch gAcoLatch, gAcoComposeLatch{L"aco_compose_crash_latch.txt"}, gAcoVulkanLatch{L"aco_unet_vulkan_crash_latch.txt"};
 std::atomic<bool> gAcoWanted{false}, gAcoByHand{false}, gAcoSuspended{false};
 std::atomic<bool> gAcoComposeWanted{false}, gAcoComposeByHand{false}, gAcoComposeSuspended{false};
 
@@ -602,7 +603,9 @@ void TellAco() noexcept
 {
     static const int env = AcoEnv(L"XEFG_ACO_UNET");
     const bool on = env >= 0 ? env != 0 : gAcoWanted.load(std::memory_order_acquire);
-    gUNetChain.WantAco(!on || gAcoSuspended.load(std::memory_order_acquire) ? xefg_aco::Mode::Off : env == 2 ? xefg_aco::Mode::Keep : xefg_aco::Mode::Trial);
+    const auto mode = !on || gAcoSuspended.load(std::memory_order_acquire) ? xefg_aco::Mode::Off : env == 2 ? xefg_aco::Mode::Keep : xefg_aco::Mode::Trial;
+    gUNetChain.WantAco(mode);
+    xefg_aco::TheVulkan().wanted.store(mode, std::memory_order_release);
 }
 
 bool BeginAco() noexcept
@@ -3025,6 +3028,8 @@ void SetAcoUNet(bool on, bool byHand) noexcept
     {
         gAcoByHand.store(true, std::memory_order_release);
         gUNetChain.TryAcoAgain();
+        xefg_aco::TheVulkan().byHand.store(true, std::memory_order_release);
+        xefg_aco::TheVulkan().again.store(true, std::memory_order_release);
     }
     TellAco();
 }
@@ -3041,6 +3046,43 @@ void NoteAcoUNetCleanShutdown(bool deviceLost) noexcept
         return;
     gAcoLatch.End();
     gAcoComposeLatch.End();
+}
+
+bool AcoVulkanWanted() noexcept
+{
+    static const int env = AcoEnv(L"XEFG_ACO_UNET");
+    return env >= 0 ? env != 0 : gAcoWanted.load(std::memory_order_acquire);
+}
+
+bool AcoVulkanTest() noexcept
+{
+    return GetEnvironmentVariableW(L"XEFG_ACO_VULKAN_TEST", nullptr, 0) != 0;
+}
+
+void BeginAcoVulkan(const LUID& adapter, uint32_t deviceId, const char* whyNot) noexcept
+{
+    auto& side = xefg_aco::TheVulkan();
+    gAcoVulkanLatch.For(adapter, deviceId);
+    side.why.store(whyNot, std::memory_order_release);
+    side.here.store(true, std::memory_order_release);
+    TellAco();
+}
+
+bool AcoVulkanHere() noexcept
+{
+    const auto& side = xefg_aco::TheVulkan();
+    const char* const why = side.why.load(std::memory_order_acquire);
+    return side.here.load(std::memory_order_acquire) && !(why && (std::string_view(why) == "driver" || std::string_view(why) == "card"));
+}
+
+bool ArmAcoVulkan() noexcept
+{
+    return gAcoVulkanLatch.Begin(IsEnvOn(L"XEFG_ACO_UNET_FORCE") || xefg_aco::TheVulkan().byHand.exchange(false, std::memory_order_acq_rel));
+}
+
+void DisarmAcoVulkan() noexcept
+{
+    gAcoVulkanLatch.End();
 }
 
 void SetAcoCompose(bool on, bool byHand) noexcept
@@ -3105,7 +3147,16 @@ std::string AcoUNetStatus()
 {
     using xefg_aco::Refusal;
     using xefg_aco::Stage;
-    const auto s = gUNetChain.Aco();
+    const auto& vulkan = xefg_aco::TheVulkan();
+    const bool byVulkan = vulkan.here.load(std::memory_order_acquire);
+    const auto s = byVulkan ? vulkan.Is() : gUNetChain.Aco();
+    if (byVulkan && s.stage != Stage::Off)
+    {
+        if (const char* const why = vulkan.why.load(std::memory_order_acquire))
+            return "off: " + std::string(VulkanPolicy::DescribeAcoOnVulkan(why));
+        if (s.stage == Stage::Waiting)
+            return "waiting for the first frames of the XMX model";
+    }
     switch (s.stage)
     {
     case Stage::Off:       return "off";
