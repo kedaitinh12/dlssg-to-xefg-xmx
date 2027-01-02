@@ -656,6 +656,21 @@ msgid ""
 "every frame's times, the logs and the settings. Your name and your computer's aren't in it. Nothing is sent: that is up to you."
 msgstr "Hai phút để có một báo cáo. Sau khi đóng menu, game được hiện lần lượt không có khung tạo thêm, rồi ở 2x, 3x và 4x, rồi ngược lại. Hãy đứng một chỗ và nhìn quanh chậm rãi, hoặc đi lại đúng một đường: hình đứng yên thì không được tạo khung. Kết quả gom vào một file cạnh XeMFG-Standalone.ini, tên XeMFG-Test-<ngày>.zip, gồm thời gian của từng khung, log và thiết lập. Không có tên bạn hay tên máy. Mod không gửi gì đi cả, gửi hay không là tuỳ bạn."
 
+msgid "This menu"
+msgstr "Menu này"
+
+msgid "Both sticks of the gamepad open it"
+msgstr "Mở bằng hai cần của tay cầm"
+
+msgid ""
+"Pressed down together for a second, they open and close this menu. Once it is open a gamepad always works in it: the arrows or the left stick, A to take,\n"
+"B to go back, LB and RB for the tabs. Meanwhile the game gets neither the keys nor the gamepad. It has to be one that Windows has as an Xbox controller.\n"
+"Off: a few games use both sticks themselves."
+msgstr ""
+"Nhấn hai cần xuống cùng lúc trong một giây để mở và đóng menu này. Khi menu đã mở thì tay cầm luôn dùng được: phím mũi tên hoặc cần trái để di chuyển, A để chọn,\n"
+"B để quay lại, LB và RB để đổi thẻ. Trong lúc đó game không nhận phím lẫn tay cầm. Tay cầm phải là loại mà Windows nhận như tay cầm Xbox.\n"
+"Mặc định tắt vì vài game dùng cả hai cần."
+
 msgid "Picture"
 msgstr "Hình ảnh"
 
