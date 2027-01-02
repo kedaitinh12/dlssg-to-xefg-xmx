@@ -350,6 +350,11 @@ jobs:
           Copy-Item (Join-Path $wmma "unet_chain\amd_ext_rdna3\*") (Join-Path $relUnet "amd_ext_rdna3") -Force
           python tools/CheckXeFgUNetChain.py $relUnet --backends amd_ext amd_ext_early amd_ext_rdna3
           if ($LASTEXITCODE -ne 0) { throw "Staged release U-Net chain payload validation failed" }
+          # RDNA 3's second set, in small tiles: the mod times the two in the game
+          New-Item -ItemType Directory -Force -Path (Join-Path $relUnet "amd_ext_rdna3_small") | Out-Null
+          Copy-Item (Join-Path $wmma "unet_chain\amd_ext_rdna3_small\*") (Join-Path $relUnet "amd_ext_rdna3_small") -Force
+          python tools/CheckXeFgUNetChain.py $relUnet --backends amd_ext_rdna3_small
+          if ($LASTEXITCODE -ne 0) { throw "RDNA 3's small tiles are not complete" }
 
           # Compile standalone --verify-chain unet harness with MSVC x64
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -1621,6 +1626,29 @@ jobs:
                 & obj\unet_emu\verify.exe --verify-chain unet --backend $set --class $class --res $res --cpu-reference --dump-step all --wmma-dir $wmma
                 if ($LASTEXITCODE -ne 0) { throw "$set, class $class at $res makes other bytes" }
                 # What a U-Net at a part of its size has beside the others' kernels, at the whole size, where it has to make the same bytes
+                & obj\unet_emu\verify.exe --verify-chain unet --backend $set --class $class --res $res --cpu-reference --through-buffers --wmma-dir $wmma
+                if ($LASTEXITCODE -ne 0) { throw "$set, class $class at $res makes other bytes through buffers" }
+              }
+            }
+          }
+
+      # The same for RDNA 3, whose two sets have other tiles
+      - name: Verify model 16's U-Net kernels for RDNA 3 (emulated, WARP)
+        if: ${{ !cancelled() && steps.dxc110.outputs.exe != '' }}
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $wmma = "obj\unet_emu\wmma"
+          ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $env:DXC110 -Backend amd_ext_rdna3_emu
+          python tools/CheckXeFgUNetChain.py (Join-Path $wmma "unet_chain") --backends amd_ext_rdna3_emu amd_ext_rdna3_small_emu
+          if ($LASTEXITCODE -ne 0) { throw "The emulated U-Net kernels are not complete" }
+          foreach ($set in "amd_ext_rdna3_emu", "amd_ext_rdna3_small_emu") {
+            foreach ($class in 0..2) {
+              foreach ($res in "192x104", "187x107") {
+                & obj\unet_emu\verify.exe --verify-chain unet --backend $set --class $class --res $res --cpu-reference --dump-step all --wmma-dir $wmma
+                if ($LASTEXITCODE -ne 0) { throw "$set, class $class at $res makes other bytes" }
                 & obj\unet_emu\verify.exe --verify-chain unet --backend $set --class $class --res $res --cpu-reference --through-buffers --wmma-dir $wmma
                 if ($LASTEXITCODE -ne 0) { throw "$set, class $class at $res makes other bytes through buffers" }
               }

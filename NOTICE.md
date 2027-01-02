@@ -357,7 +357,8 @@ Fork arithmetic modifications in W1c (only two locations):
 ### The U-Net in one chain on AMD's matrix cores (upstream dlssg-to-xefg)
 - `src/MfgPort/Wmma/unet_chain` is `PortUNetConv.hlsl`, `PortUNetUp.hlsl` and `PortCoarse.hlsl` of **dlssg-to-xefg** by **FakeMichau** (GPL-3.0), whose
   kernels run model 18. RDNA 4's second set (`amd_ext_early`: `BLOCKS`, `LOAD4`, `POOL_REGS`, `WT_BASE`, `LANE_XOR` and which layer has which) is that of
-  build 33. How that chain runs at a part of its size (step 0 on a tensor, step 11 by step 9's kernel) is after **Valarck**'s v22.1
+  build 33. RDNA 3's second set (`amd_ext_rdna3_small`: its tiles, `BLOCKS` and `POOL_REGS` for that layout) is that of his
+  **dlssg-to-xefg-linux** (commit `1a0c593`, `PortUNetConv.comp` and `build.py`, GPL-3.0). That the two take turns in the game (`TileTrials.h`) is this mod's. How that chain runs at a part of its size (step 0 on a tensor, step 11 by step 9's kernel) is after **Valarck**'s v22.1
   (`build_unet_wmma.py`, GPL-3.0), with the two passes named under *The U-Net at a part of its size*. The emulation for WARP and the check against plain sums (`tools/VerifyXeFgUNetChain.cpp`) are this mod's.
 
 ### The U-Net's machine code from ACO for RDNA 3, 3.5 and 4 (Overclockers' XeFG-Native-ACO)

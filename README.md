@@ -630,6 +630,13 @@ crashes during its first launches, the whole CUDA path is off at the next start,
 To compare, stand still in one scene, wait until the menu says `on`, then note the FPS with the option on, off, off and on again.
 **Measure features** in the menu does this by itself and lists it as `cuda_chain`, see [Measuring features in-game (M1)](#measuring-features-in-game-m1).
 
+### Small tiles on RX 7000
+
+For the XMX model on matrix cores in DX12 (*D3D12 Native WMMA*), RX 7000 cards have a second set of kernels (`wmma\unet_chain\amd_ext_rdna3_small`). A matrix multiply takes them 32 cycles and an RX 9000 8, so
+what counts is how many waves the registers leave room for, and smaller tiles leave more. Both sets write the same bytes. In the game they take turns for some seconds, for each size of the network by
+itself, and the one that takes less time on your card stays. Nobody has timed them on an RX 7000 yet. The log says what came of it: `"state":"small_tiles"`, with `"runs":"small"` or `"usual"`. To compare by hand set
+`XEFG_UNET_SMALL_TILES`: `0` never, `2` always. On Vulkan the mod has a choice of its own for these cards, *Time both matrix shaders (RX 7000)*.
+
 ### Trying ACO's kernels (RX 7000 and RX 9000)
 
 For AMD's own driver on Windows, a DX12 game and the XMX model on matrix cores without Vulkan. There are kernels for RX 7000 and RX 9000 cards and for the integrated

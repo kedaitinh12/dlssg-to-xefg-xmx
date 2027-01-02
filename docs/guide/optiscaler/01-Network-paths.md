@@ -19,6 +19,8 @@ doesn't run there it takes another and says so in yellow. It counts at once.
 
 - **Hardware WMMA acceleration (D3D12)**, on: an RX 7000 or 9000 in a Direct3D 12 game may use Vulkan's matrix shaders where Direct3D 12 has none.
 - **D3D12 Native WMMA**: the matrix shaders of Direct3D 12 itself. On by default on RX 7000 and 9000.
+  An RX 7000 has two sets of them, with the same picture: the second one works in smaller pieces, which suits these cards' slower matrix units. In the first seconds of a game both take
+  turns, and the quicker one stays. Nobody has measured it on a card yet; the log says what came of it (`small_tiles`).
 - **WMMA GPU queue**: leave it at *Auto*. *Async Compute* and *Graphics* are for comparing.
 - **Retry next launch**: after a crash the mod leaves out the part that it crashed in, and says which one. This button tries it again.
 

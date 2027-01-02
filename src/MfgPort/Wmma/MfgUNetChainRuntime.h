@@ -349,6 +349,7 @@ enum class CompileItemKind : uint8_t
     VerifySnap,
     VerifyCmp,
     ChainKernel,
+    SmallKernel, // of RDNA 3's second set (TileTrials.h): without one of them the first set stays
 };
 
 struct CompileItem
@@ -383,7 +384,7 @@ public:
 
     bool Install(ID3D12Device* device, const std::filesystem::path& wmmaDir,
                  UNetArch gpuArch, bool isNativeAmdExt, UNetArch amdExtLayout,
-                 UNetChainEnvMode envMode, bool envVerify, int envQuadUps, int envEarlyLoads,
+                 UNetChainEnvMode envMode, bool envVerify, int envQuadUps, int envEarlyLoads, int envSmallTiles,
                  const RuntimeCallbacks& cbs,
                  uint32_t preferredWidth = 0, uint32_t preferredHeight = 0) noexcept
     {
@@ -435,8 +436,12 @@ public:
 
             // v17r54: RDNA 3 builds the full chain by default (XEFG_NATIVE_CHAIN=0 turns it off above).
             optInProbeOnly_ = false;
-            const auto earlyDir = chainRoot / L"amd_ext_early";
+            const auto earlyDir = chainRoot / L"amd_ext_early", smallDir = chainRoot / L"amd_ext_rdna3_small";
             Manifest early{};
+            tiles_.Reset(SmallTilesMode(amdExtLayout, envSmallTiles));
+            smallLeft_ = 0u;
+            if (tiles_.Is() != TileTrials::Mode::Off && !LoadManifest(smallDir / L"unet_chain.tsv", small_))
+                tiles_.Reset(TileTrials::Mode::Off);
             earlyLoads_ = false;
             if (!optInProbeOnly_)
             {
@@ -517,6 +522,20 @@ public:
             }
 
             const uint32_t total = static_cast<uint32_t>(job.items.size());
+            // Behind all of the others, which don't wait for them
+            if (tiles_.Is() != TileTrials::Mode::Off)
+            {
+                std::set<std::string> seen;
+                for (auto& sizeClass : small_)
+                    for (auto& step : sizeClass)
+                    {
+                        const std::string fn = step.file;
+                        step.file = "small/" + fn;
+                        if (seen.insert(fn).second)
+                            job.items.push_back({ CompileItemKind::SmallKernel, smallDir / fn, step.file });
+                    }
+                smallLeft_ = static_cast<uint32_t>(seen.size());
+            }
             kernelsDone_.store(0u, std::memory_order_release);
             kernelsTotal_.store(total, std::memory_order_release);
             logged50_ = false;
@@ -529,7 +548,7 @@ public:
             {
                 LogMsg(std::string("\"state\":\"compiling\",\"arch\":\"") + archTag +
                        "\",\"done\":0,\"total\":" + std::to_string(total) + ",\"quad_ups\":" + (quadUps_ ? "1" : "0") +
-                       ",\"early_loads\":" + (earlyLoads_ ? "1" : "0"));
+                       ",\"early_loads\":" + (earlyLoads_ ? "1" : "0") + ",\"small_tiles\":" + std::to_string(smallLeft_));
             }
             shouldEnqueue = true;
         }
@@ -876,7 +895,11 @@ public:
                 }
             }
             const xefg_aco::Turn aco = TakeAcoTurnUnlocked(at, deep);
+            const uint32_t tilesTimed = TakeTilesUnlocked(list, at, deep, aco);
             RecordUNetChainUnlocked(list, ctx, at, deep, inTexH, skipTexH, outTexH, aco, &at.aco);
+            smallNow_ = false;
+            if (tileTimes_)
+                tileTimes_->End(list, tilesTimed);
             RestoreHostState(list, hostRootState, stockPso);
             if (cb_.ranAt)
                 cb_.ranAt(at.pictureW, at.pictureH, at.outW[kUNetSteps - 1u], at.outH[kUNetSteps - 1u]);
@@ -1306,6 +1329,18 @@ private:
         std::lock_guard lock(mutex_);
         if (!IsChainGenerationCurrent(jobGen, installGen_.load(std::memory_order_acquire)))
             return false;
+        if (item.kind == CompileItemKind::SmallKernel)
+        {
+            if (tiles_.Is() == TileTrials::Mode::Off)
+                return true; // one of the others is missing
+            if (ok)
+                kernels_[item.kernelKey] = std::move(k);
+            else
+                tiles_.Reset(TileTrials::Mode::Off);
+            if (!ok || --smallLeft_ == 0u)
+                LogMsg(std::string("\"state\":\"small_tiles\",\"kernels\":\"") + (ok ? "ready" : "refused") + "\",\"file\":\"" + item.kernelKey + "\"");
+            return true;
+        }
         if (stoodIn && ok)
             LogMsg("\"state\":\"early_loads_stand_in\",\"file\":\"" + item.kernelKey + "\"");
 
@@ -1362,6 +1397,7 @@ private:
             case CompileItemKind::VerifySnap:    kVerifySnap_ = std::move(k); break;
             case CompileItemKind::VerifyCmp:     kVerifyCmp_ = std::move(k); break;
             case CompileItemKind::ChainKernel:   kernels_[item.kernelKey] = std::move(k); break;
+            case CompileItemKind::SmallKernel:   break; // above
             }
         }
 
@@ -1623,7 +1659,43 @@ private:
     // How step i's kernel is built. At a part of the size step 11 writes a tensor, as step 9 does, and runs its kernel
     const ManifestEntry& TilesOf(const ChainTensors& at, uint32_t i) const noexcept
     {
-        return manifest_[at.sizeClass][at.scale && i == kUNetSteps - 1u ? kUNetSteps - 3u : i];
+        return (smallNow_ ? small_ : manifest_)[at.sizeClass][at.scale && i == kUNetSteps - 1u ? kUNetSteps - 3u : i];
+    }
+
+    // Which of RDNA 3's two sets this picture runs on. The place of its time, or none
+    uint32_t TakeTilesUnlocked(ID3D12GraphicsCommandList* list, const ChainTensors& at, const xefg_deep_reuse::Layers& deep, const xefg_aco::Turn& aco) noexcept
+    {
+        constexpr uint32_t none = xefg_dp4a_perf::KernelTimes::kNone;
+        smallNow_ = false;
+        if (tiles_.Is() == TileTrials::Mode::Off || smallLeft_ != 0u || verifyRequested_)
+            return none;
+        if (tiles_.Is() == TileTrials::Mode::Timed && !tileTimes_)
+        {
+            // Only for its clock. The lists go to the game's
+            D3D12_COMMAND_QUEUE_DESC desc{};
+            ComPtr<ID3D12CommandQueue> queue;
+            tileTimes_.reset(new (std::nothrow) xefg_dp4a_perf::KernelTimes);
+            if (!tileTimes_ || FAILED(device_->CreateCommandQueue(&desc, IID_PPV_ARGS(queue.GetAddressOf()))) || !tileTimes_->Start(device_, queue.Get()))
+            {
+                LogMsg("\"state\":\"small_tiles\",\"kernels\":\"not_timed\"");
+                tiles_.Reset(TileTrials::Mode::Off);
+                return none;
+            }
+        }
+        if (tileTimes_)
+            for (const auto& time : tileTimes_->Read())
+                if (tiles_.Took(time.tag, time.seconds))
+                {
+                    const auto is = tiles_.Settled();
+                    char text[160];
+                    std::snprintf(text, sizeof(text), "\"state\":\"small_tiles\",\"size\":\"%ux%u\",\"runs\":\"%s\",\"times\":%s,\"less_time\":%.4f", is.width, is.height,
+                                  is.small ? "small" : "usual", is.times ? "true" : "false", is.gain);
+                    LogMsg(text);
+                }
+        // While ACO's kernels are compared and timed the ones that they stand against stay what they are
+        const auto turn = tiles_.Next(at.inW, at.inH, !deep.taken && !aco.fast && aco.tag == 0u && aco.compare >= kUNetSteps);
+        smallNow_ = turn.small;
+        return turn.tag != 0u ? tileTimes_->Begin(list, turn.tag) : none;
     }
 
     static xefg_aco::Tensor AcoTensor(const PrivateTensor& t, ID3D12Resource* memory) noexcept
@@ -2066,6 +2138,9 @@ private:
             RetireContextUnlocked(kv.second);
         contexts_.clear();
         aco_.Reset();
+        tiles_.Reset(TileTrials::Mode::Off);
+        tileTimes_.reset();
+        smallLeft_ = 0u;
         xefg_aco::TheCompose().Reset();
         kernels_.clear();
         kSelfTest_ = {};
@@ -2137,6 +2212,11 @@ private:
     Kernel kRepackP_{};
     bool quadUps_ = false;
     bool earlyLoads_ = false; // manifest_ is the second set's
+    TileTrials tiles_;        // RDNA 3's second set, which has tiles of its own
+    Manifest small_{};
+    uint32_t smallLeft_ = 0u; // of its kernels, those that aren't there yet
+    bool smallNow_ = false;   // the picture that is being recorded runs on it
+    std::unique_ptr<xefg_dp4a_perf::KernelTimes> tileTimes_;
     Kernel kUp_{}; // the QUAD ones of these two with quadUps_
     Kernel kUpTex_{};
     Kernel kScaleDown_{};
