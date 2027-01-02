@@ -2169,6 +2169,7 @@ namespace VulkanPolicy
 			deviceId == 0x73F0u ||
 			deviceId == 0x15BFu || deviceId == 0x15C8u || deviceId == 0x150Eu ||
 			deviceId == 0x1586u || deviceId == 0x1114u ||
+			deviceId == 0x1900u || deviceId == 0x1901u || deviceId == 0x1902u || // Hawk Point 1 and 2 (780M to 740M), Krackan 2 (820M, 840M)
 			(!isLegacyHd && (
 				up.find("RX 7") != std::string_view::npos ||
 				up.find("PRO W7") != std::string_view::npos ||
@@ -2179,6 +2180,7 @@ namespace VulkanPolicy
 				up.find("880M") != std::string_view::npos ||
 				up.find("860M") != std::string_view::npos ||
 				up.find("840M") != std::string_view::npos ||
+				up.find("820M") != std::string_view::npos ||
 				up.find("8060") != std::string_view::npos ||
 				up.find("8050") != std::string_view::npos ||
 				up.find("8040") != std::string_view::npos ||
@@ -2425,7 +2427,8 @@ namespace VulkanPolicy
 		if (isUma)
 			return true;
 		if (deviceId == 0x15BFu || deviceId == 0x15C8u || deviceId == 0x150Eu ||
-		    deviceId == 0x1586u || deviceId == 0x1114u)
+		    deviceId == 0x1586u || deviceId == 0x1114u ||
+		    deviceId == 0x1900u || deviceId == 0x1901u || deviceId == 0x1902u)
 			return true;
 
 		char upBuf[128]{};
@@ -2451,6 +2454,7 @@ namespace VulkanPolicy
 		       up.find("880M") != std::string_view::npos ||
 		       up.find("860M") != std::string_view::npos ||
 		       up.find("840M") != std::string_view::npos ||
+		       up.find("820M") != std::string_view::npos ||
 		       up.find("8060") != std::string_view::npos ||
 		       up.find("8050") != std::string_view::npos ||
 		       up.find("8040") != std::string_view::npos ||
@@ -2460,7 +2464,8 @@ namespace VulkanPolicy
 		       up.find("GFX1103") != std::string_view::npos ||
 		       up.find("GFX1150") != std::string_view::npos ||
 		       up.find("GFX1151") != std::string_view::npos ||
-		       up.find("GFX1152") != std::string_view::npos;
+		       up.find("GFX1152") != std::string_view::npos ||
+		       up.find("GFX1153") != std::string_view::npos;
 	}
 
 	inline bool IsRdna3Igpu(uint32_t vendorId, uint32_t deviceId, std::wstring_view description, bool isUma = false) noexcept

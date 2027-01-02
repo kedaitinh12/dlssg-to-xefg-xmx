@@ -57,6 +57,14 @@ public:
 		return true;
 	}
 
+	// Once Begin was true: whether a game crashed on them before, and this is another try
+	bool Retries() noexcept
+	{
+		using xefg_crash_latch::CrashLatchDecision;
+		std::scoped_lock lock(mutex_);
+		return armed_ && (session_.decision == CrashLatchDecision::ForceOverride || session_.decision == CrashLatchDecision::AutoRetry);
+	}
+
 	void End() noexcept
 	{
 		std::scoped_lock lock(mutex_);

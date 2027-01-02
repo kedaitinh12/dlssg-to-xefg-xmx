@@ -2084,7 +2084,8 @@ namespace
 					: "For the XMX model on matrix cores without Vulkan. The largest part of the network runs on machine code that ACO, the compiler of Linux' driver,\n"
 					  "has made for these cards, and AMD's own compiler is left out. Same image: the mod compares what each step writes with what the usual\n"
 					  "one writes before it uses it, and now and then after that. Then both take turns for about 10 seconds, while the frame rate says nothing yet, and\n"
-					  "the mod keeps the quicker one. Nobody has tried it on a card yet: if the game crashes, it stays off the next time. Applies at once.");
+					  "the mod keeps the quicker one. Integrated chips of RDNA 3 and 3.5 (780M, 880M, 890M, 8060S) have kernels, too, if AMD's driver gives Direct3D 12 their\n"
+					  "matrix cores. Nobody has tried it on a card yet: if the game crashes, it stays off the next time. Applies at once.");
 
 				int envBoth = 0;
 				const bool bothLocked = readEnvOverride(L"XEFG_ACO_COMPOSE", envBoth);

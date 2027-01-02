@@ -6,6 +6,7 @@
 // aco_unet_test.cpp runs the machine code itself.
 //
 // usage: aco_chain_test <folder with unet_chain\, which it adds to> <aco_unet.bin> <stand_in.hlsl> [group]
+// "ways" is not among the groups without that name: there the driver takes the kernels with their root signature, too.
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -132,6 +133,26 @@ HRESULT Make(ID3D12Device* d, const xefg_aco::Chip& chip, std::span<const uint8_
 		return S_OK;
 	}
 	Fail("an ELF that isn't in the file");
+}
+
+// With the root signature (AcoUNetD3d12.h, Way). The others don't have this one: there amdxc64.dll is asked, which isn't here
+enum class Root { Takes, Refuses, Ignores }; // Ignores: a pipeline of the empty shader, without the kernel
+Root rootWay = Root::Takes;
+uint32_t rooted = 0u;
+bool alone = false;
+HRESULT MakeRooted(ID3D12Device* d, const xefg_aco::Chip& chip, ID3D12RootSignature* root, std::span<const uint8_t> elf, uint32_t threads, ID3D12PipelineState** made) noexcept
+{
+	Check(root != nullptr && threads == xefg_aco::kShellThreads, "a kernel without its root signature");
+	++rooted;
+	*made = nullptr;
+	if (rootWay == Root::Refuses)
+		return E_INVALIDARG;
+	if (rootWay == Root::Takes)
+		return Make(d, chip, elf, threads, made);
+	D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+	desc.pRootSignature = root;
+	desc.CS = { xefg_aco::kShell, sizeof(xefg_aco::kShell) };
+	return d->CreateComputePipelineState(&desc, IID_PPV_ARGS(made));
 }
 
 // The list's calls, as the chain makes them. While one of the kernels is set, its constants are read as the machine code reads them
@@ -464,7 +485,7 @@ bool Picture(std::vector<uint8_t>* shown = nullptr)
 
 std::vector<uint8_t> ordinary; // the picture that every one has to be
 
-void Install(const std::filesystem::path& folder)
+void Install(const std::filesystem::path& folder, bool ways = false)
 {
 	RuntimeCallbacks cb;
 	cb.log = [](const char* stage, const std::string& fields) noexcept {
@@ -477,6 +498,9 @@ void Install(const std::filesystem::path& folder)
 	cb.setRootUav = &SetUav, cb.dispatch = &Dispatch;
 	cb.aco.chip = kChip;
 	cb.aco.make = &Make;
+	if (ways)
+		cb.aco.withRoot = &MakeRooted;
+	cb.aco.alone = []() noexcept { return alone; };
 	cb.aco.begin = []() noexcept { return mayBegin; };
 	cb.aco.settled = []() noexcept { ++settled; };
 	Check(runtime.Install(device.Get(), folder, UNetArch::Rdna4, true, UNetArch::Rdna4, UNetChainEnvMode::Default, false, 0, 0, cb, kPictureW * 2u, kPictureH * 2u), "Install");
@@ -656,11 +680,48 @@ void Times()
 	std::printf("PASS they are slower: %u pictures, %s\n", after, lastLog.c_str());
 }
 
+// With the root signature or without, and back to without it
+void Ways(const std::filesystem::path& folder)
+{
+	const auto start = [&](Root how, bool withoutIt) {
+		Want(Mode::Off);
+		rootWay = how, alone = withoutIt, rooted = 0u;
+		handedOut.clear(), logs.clear();
+		Install(folder, true);
+		Anew();
+		Want(Mode::Keep);
+	};
+	const auto says = [](const char* what) { return logs.find(what) != std::string::npos; };
+
+	start(Root::Takes, false);
+	Uses(0xFFFu, 200u, "with the root signature");
+	Check(rooted == 12u && handedOut.size() == 12u && says("\"with_root_signature\":true") && !says("different"), "with the root signature: " + logs);
+
+	start(Root::Refuses, false);
+	Uses(0xFFFu, 200u, "a driver that doesn't take the root signature");
+	Check(rooted == 1u && handedOut.size() == 12u && says("\"state\":\"without_root_signature\",\"kernel\":0,\"hr\":\"0x80070057\"") && says("\"with_root_signature\":false"),
+		"it's asked once: " + logs);
+
+	start(Root::Ignores, false);
+	Uses(0xFFFu, 300u, "a driver that makes a pipeline of the empty shader");
+	Check(rooted == 12u && handedOut.size() == 12u && says("\"state\":\"different_with_root_signature\"") && !says("\"not_written\":0,") && says("\"with_root_signature\":false"),
+		"what the empty shader didn't write: " + logs);
+
+	start(Root::Ignores, false);
+	wrong = 2u, wrongStep = 4u;
+	Refuses(Refusal::Different, 400u, "wrong both ways");
+	Check(rooted == 12u && handedOut.size() == 12u && lastLog.find("\"step\":4,") != std::string::npos, "wrong both ways: " + logs);
+
+	start(Root::Takes, true);
+	Uses(0xFFFu, 200u, "after a crash");
+	Check(rooted == 0u && handedOut.size() == 12u && says("\"with_root_signature\":false"), "after a crash the root signature stays away: " + logs);
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv)
 {
-	Check(argc >= 4, "usage: aco_chain_test <folder with unet_chain> <aco_unet.bin> <stand_in.hlsl> [answers|sizes|times]");
+	Check(argc >= 4, "usage: aco_chain_test <folder with unet_chain> <aco_unet.bin> <stand_in.hlsl> [answers|sizes|times|ways]");
 	const std::filesystem::path folder = argv[1];
 	const std::wstring group = argc > 4 ? argv[4] : L"";
 	std::ifstream in(argv[2], std::ios::binary);
@@ -673,6 +734,7 @@ int wmain(int argc, wchar_t** argv)
 	if (group.empty() || group == L"answers") Answers(folder);
 	if (group.empty() || group == L"sizes") Sizes();
 	if (group.empty() || group == L"times") Times();
+	if (group == L"ways") Ways(folder);
 	std::printf("PASS all of it\n");
 	std::fflush(stdout);
 	std::_Exit(0); // the compile worker's thread never ends

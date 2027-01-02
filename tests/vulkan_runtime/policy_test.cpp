@@ -1874,6 +1874,13 @@ int main()
 		CHECK(ClassifyAmdArch(0x1002u, 0x150Eu, "AMD Radeon 890M Graphics") == AmdArch::Rdna3);
 		CHECK(ClassifyAmdArch(0x1002u, 0x1586u, "AMD Radeon 8060S Graphics") == AmdArch::Rdna3);
 		CHECK(ClassifyAmdArch(0x1002u, 0x1114u, "AMD Radeon 860M Graphics") == AmdArch::Rdna3);
+		for (const uint32_t device : { 0x1900u, 0x1901u, 0x1902u }) // Hawk Point 1 and 2, Krackan 2, by the number alone
+		{
+			CHECK(ClassifyAmdArch(0x1002u, device, "") == AmdArch::Rdna3);
+			CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, device, ""));
+		}
+		CHECK(ClassifyAmdArch(0x1002u, 0x0000u, "AMD Radeon 820M Graphics") == AmdArch::Rdna3);
+		CHECK(VulkanPolicy::IsRdna3Igpu(0x1002u, 0x0000u, "AMD Radeon Graphics (RADV GFX1153)"));
 		// RADV uppercase device strings (case-insensitive matching)
 		CHECK(ClassifyAmdArch(0x1002u, 0x0000u, "AMD Radeon Graphics (RADV GFX1103_R1)") == AmdArch::Rdna3);
 		CHECK(ClassifyAmdArch(0x1002u, 0x0000u, "AMD Radeon PRO W7900") == AmdArch::Rdna3);

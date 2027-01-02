@@ -610,6 +610,13 @@ bool BeginAco() noexcept
     return gAcoLatch.Begin(IsEnvOn(L"XEFG_ACO_UNET_FORCE") || gAcoByHand.exchange(false, std::memory_order_acq_rel));
 }
 
+// Without the root signature: what has crashed once is tried again in the other way (AcoUNetD3d12.h, Way). XEFG_ACO_ROOT=0 is without, 1 with it, whatever happened
+bool AcoAlone(xefg_aco::Latch& latch) noexcept
+{
+    static const int env = AcoEnv(L"XEFG_ACO_ROOT");
+    return env >= 0 ? env == 0 : latch.Retries();
+}
+
 void EndAco() noexcept
 {
     gAcoLatch.End();
@@ -637,6 +644,7 @@ void InstallAcoCompose(const LUID& luid, uint32_t deviceId) noexcept
     gAcoComposeLatch.For(luid, deviceId);
     xefg_aco::Compose::Hooks hooks{};
     hooks.begin = &BeginAcoCompose;
+    hooks.alone = []() noexcept { return AcoAlone(gAcoComposeLatch); };
     hooks.settled = &EndAcoCompose;
     hooks.retire = &RetireUNetResource;
     hooks.log = &Log;
@@ -2526,6 +2534,7 @@ bool Install(ID3D12Device* device, HMODULE providerModule, const std::filesystem
             if (!WineCompat::IsWineOrProton())
                 chainCb.aco.chip = xefg_aco::ChipOf(probe.vendorId, probe.deviceId);
             chainCb.aco.begin = &BeginAco;
+            chainCb.aco.alone = []() noexcept { return AcoAlone(gAcoLatch); };
             chainCb.aco.settled = &EndAco;
             gAcoLatch.For(luid, probe.deviceId);
             InstallAcoCompose(luid, probe.deviceId);
@@ -3100,7 +3109,8 @@ std::string AcoUNetStatus()
     switch (s.stage)
     {
     case Stage::Off:       return "off";
-    case Stage::Waiting:   return !HasAmdMatrixCores() ? "off: only for RX 7000 and RX 9000" : UNetChainReady() ? "waiting for the first frames" : "off: the U-Net's own chain doesn't run";
+    case Stage::Waiting:   return !HasAmdMatrixCores() ? "off: only for RX 7000 and RX 9000" : UNetChainReady() ? "waiting for the first frames" :
+        NativeWmmaActive() ? "off: the U-Net's own chain doesn't run" : "off: this card doesn't run the networks by Direct3D 12's matrix cores";
     case Stage::Making:    return "getting ready, " + std::to_string(s.done) + " of " + std::to_string(s.of);
     case Stage::Comparing: return "not used yet: comparing its picture, step " + std::to_string((std::min)(s.done + 1, int(s.of))) + " of " + std::to_string(s.of);
     case Stage::Measuring: return "measuring both, for about 10 seconds";
