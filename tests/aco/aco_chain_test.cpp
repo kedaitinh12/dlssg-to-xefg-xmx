@@ -729,14 +729,14 @@ void Tiles(const std::filesystem::path& folder)
 	std::filesystem::copy_file(folder / L"unet_chain" / L"WaveMatrixSelfTest_rdna4.dxil", folder / L"unet_chain" / L"WaveMatrixSelfTest_rdna3.dxil",
 		std::filesystem::copy_options::overwrite_existing);
 	const auto ready = [] { return chainLogs.find("\"state\":\"small_tiles\",\"kernels\":\"ready\"") != std::string::npos; };
-	const auto start = [&](int small) {
+	const auto start = [&](int tiles) {
 		chainLogs.clear();
-		Install(folder, false, UNetArch::Rdna3, small);
+		Install(folder, false, UNetArch::Rdna3, tiles);
 		runtime.OnContextDestroyed(context);
 		for (uint32_t i = 0u; i < 4u && !Picture(); ++i) {}
-		for (uint32_t i = 0u; i < 6000u && small != 0 && !ready(); ++i)
+		for (uint32_t i = 0u; i < 6000u && tiles != 0 && !ready(); ++i)
 			Sleep(20u);
-		Check(ready() == (small != 0), "the small tiles' kernels: " + chainLogs);
+		Check(ready() == (tiles != 0), "the small tiles' kernels: " + chainLogs);
 	};
 	std::vector<uint8_t> shown;
 	start(0);
@@ -746,9 +746,9 @@ void Tiles(const std::filesystem::path& folder)
 
 	start(2);
 	Check(Picture(&shown) && shown == ordinary, "small tiles make another picture");
-	const uint64_t small = ordinaryGroups;
-	Check(small != usual, "small tiles aren't what ran");
-	std::printf("PASS small tiles make the same picture, in %llu groups instead of %llu\n", static_cast<unsigned long long>(small), static_cast<unsigned long long>(usual));
+	const uint64_t other = ordinaryGroups;
+	Check(other != usual, "small tiles aren't what ran");
+	std::printf("PASS small tiles make the same picture, in %llu groups instead of %llu\n", static_cast<unsigned long long>(other), static_cast<unsigned long long>(usual));
 	// At a part of the size step 11 runs step 9's kernel, of the set that is on
 	scale = 1;
 	runtime.OnContextDestroyed(context);
@@ -766,8 +766,8 @@ void Tiles(const std::filesystem::path& folder)
 	for (; pictures < 900u && at == std::string::npos; ++pictures)
 	{
 		Check(Picture(&shown) && shown == ordinary, "picture " + std::to_string(pictures) + " of the contest is another one");
-		others += ordinaryGroups == small;
-		Check(ordinaryGroups == small || ordinaryGroups == usual, "a picture of both sets");
+		others += ordinaryGroups == other;
+		Check(ordinaryGroups == other || ordinaryGroups == usual, "a picture of both sets");
 		at = chainLogs.find("\"state\":\"small_tiles\",\"size\"");
 	}
 	Check(at != std::string::npos, "the clock didn't say anything: " + chainLogs);
@@ -775,7 +775,7 @@ void Tiles(const std::filesystem::path& folder)
 	const std::string said = chainLogs.substr(at, chainLogs.find('\n', at) - at);
 	const bool won = said.find("\"runs\":\"small\"") != std::string::npos;
 	for (uint32_t i = 0u; i < 5u; ++i)
-		Check(Picture(&shown) && shown == ordinary && ordinaryGroups == (won ? small : usual), "what runs after " + said);
+		Check(Picture(&shown) && shown == ordinary && ordinaryGroups == (won ? other : usual), "what runs after " + said);
 	std::printf("PASS the two took turns for %u pictures: %s\n", pictures, said.c_str());
 }
 

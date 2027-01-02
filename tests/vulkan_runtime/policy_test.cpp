@@ -3415,9 +3415,9 @@ int main()
 		{
 			Tiles tiles;
 			tiles.Reset(Tiles::Mode::Off);
-			CHECK(!tiles.Next(960u, 540u, true).small);
+			CHECK(!tiles.Next(960u, 540u, true).inSmall);
 			tiles.Reset(Tiles::Mode::Always);
-			CHECK(tiles.Next(960u, 540u, true).small && tiles.Next(960u, 540u, true).tag == 0u && tiles.Next(960u, 540u, false).small);
+			CHECK(tiles.Next(960u, 540u, true).inSmall && tiles.Next(960u, 540u, true).tag == 0u && tiles.Next(960u, 540u, false).inSmall);
 
 			// Small tiles are faster at one size and slower at the other, which take turns. The times come three pictures late
 			tiles.Reset(Tiles::Mode::Timed);
@@ -3430,27 +3430,27 @@ int main()
 				const bool whole = i % 2 == 0;
 				const auto turn = whole ? tiles.Next(1280u, 720u, true) : tiles.Next(640u, 360u, true);
 				const double noise = 1.0 + 0.004 * ((i * 7919) % 11 - 5) / 5.0;
-				late.push_back({ turn.tag, (whole ? turn.small ? 0.9e-3 : 1.0e-3 : turn.small ? 0.33e-3 : 0.3e-3) * noise });
+				late.push_back({ turn.tag, (whole ? turn.inSmall ? 0.9e-3 : 1.0e-3 : turn.inSmall ? 0.33e-3 : 0.3e-3) * noise });
 				if (late.size() > 3u)
 				{
 					if (tiles.Took(late.front().tag, late.front().seconds))
 					{
 						const auto is = tiles.Settled();
 						++settled;
-						answers[is.width == 1280u ? 0 : 1] = is.small;
+						answers[is.width == 1280u ? 0 : 1] = is.inSmall;
 						CHECK(is.times && (is.width == 1280u ? is.height == 720u && std::abs(is.gain - 0.1) < 0.01 : is.width == 640u && is.height == 360u && is.gain < 0.0));
 					}
 					late.erase(late.begin());
 				}
 			}
 			CHECK(settled == 2 && answers[0] && !answers[1]);
-			CHECK(tiles.Next(1280u, 720u, true).small && tiles.Next(1280u, 720u, true).tag == 0u && !tiles.Next(640u, 360u, true).small && tiles.Next(1280u, 720u, false).small);
+			CHECK(tiles.Next(1280u, 720u, true).inSmall && tiles.Next(1280u, 720u, true).tag == 0u && !tiles.Next(640u, 360u, true).inSmall && tiles.Next(1280u, 720u, false).inSmall);
 
 			// A card without times: the first set
 			tiles.Reset(Tiles::Mode::Timed);
 			for (int i = 0; i < 2000; ++i)
 				tiles.Took(tiles.Next(1920u, 1080u, true).tag, 0.0);
-			CHECK(!tiles.Next(1920u, 1080u, true).small && !tiles.Settled().times);
+			CHECK(!tiles.Next(1920u, 1080u, true).inSmall && !tiles.Settled().times);
 			// A picture with other work isn't timed, and neither is one whose time was given up
 			tiles.Reset(Tiles::Mode::Timed);
 			CHECK(tiles.Next(1920u, 1080u, false).tag == 0u && !tiles.Took(0u, 1.0) && !tiles.Took(77u, 1.0));

@@ -1689,12 +1689,12 @@ private:
                     const auto is = tiles_.Settled();
                     char text[160];
                     std::snprintf(text, sizeof(text), "\"state\":\"small_tiles\",\"size\":\"%ux%u\",\"runs\":\"%s\",\"times\":%s,\"less_time\":%.4f", is.width, is.height,
-                                  is.small ? "small" : "usual", is.times ? "true" : "false", is.gain);
+                                  is.inSmall ? "small" : "usual", is.times ? "true" : "false", is.gain);
                     LogMsg(text);
                 }
         // While ACO's kernels are compared and timed the ones that they stand against stay what they are
         const auto turn = tiles_.Next(at.inW, at.inH, !deep.taken && !aco.fast && aco.tag == 0u && aco.compare >= kUNetSteps);
-        smallNow_ = turn.small;
+        smallNow_ = turn.inSmall;
         return turn.tag != 0u ? tileTimes_->Begin(list, turn.tag) : none;
     }
 

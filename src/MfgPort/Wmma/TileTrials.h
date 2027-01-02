@@ -25,7 +25,7 @@ public:
     };
     struct Turn
     {
-        bool small = false;
+        bool inSmall = false; // not "small": Windows has a macro of that name
         uint32_t tag = 0u; // for KernelTimes, 0: it isn't timed
     };
     static constexpr uint32_t kSizes = 4u;
@@ -88,7 +88,7 @@ public:
     struct Result
     {
         uint32_t width = 0u, height = 0u;
-        bool small = false, times = false;
+        bool inSmall = false, times = false;
         double gain = 0.0; // 0.1: small tiles take a tenth less
     };
     Result Settled() const noexcept
