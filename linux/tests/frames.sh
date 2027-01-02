@@ -37,7 +37,7 @@ else
         for size in 320x180 500x300; do
             run 8 DLSSG_TO_XEFG_MODEL=$model DLSSG_TO_XEFG_VARIANT=0 -size $size -frames 2 -warm 20 -save "$file"
             run 8 DLSSG_TO_XEFG_MODEL=$model DLSSG_TO_XEFG_VARIANT=5 -size $size -frames 2 -warm 20 -against "$file" -same
-            grep "on the port's kernels" "$(dirname "$library")/XeMFG.log" || { echo "no kernel of the library's ran"; failed=1; }
+            grep "on the port's kernels" "$(dirname "$library")/XeMFG.log" || { echo "no kernel of the library's ran"; tail -40 "$(dirname "$library")/XeMFG.log"; failed=1; }
         done
         rm -f "$file"
         run 8 DLSSG_TO_XEFG_MODEL=$model -size 640x360 -frames 3
