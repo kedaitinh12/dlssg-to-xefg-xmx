@@ -45,6 +45,7 @@
 #include "host/XeFgHost.h"
 #include "ngx/nv_dlss.h"
 #include "recording/Recording.h"
+#include "report/Report.h"
 #include "pacing/HostPresentWait.h"
 #include "loader/EarlyLoaderCore.h"
 #include "loader/SessionMarkerWin.h"
@@ -60,6 +61,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <mutex>
@@ -1424,6 +1426,42 @@ namespace
 		xefg_perf::gPresetUndo = back ? nullptr : xefg_perf::kPresetTexts[pressed].name;
 		unsavedSettings = unsavedSettings || counts.changed != 0u;
 		lastNoticeKind = NoticeKind::None;
+	}
+
+	// What the Status section and Vulkan's say now, a line for each of their texts, for the report. They draw as ever, into an OptiScaler that writes it down
+	std::string StatusAsText()
+	{
+		static std::string lines;
+		static bool beside = false;
+		static OptiPluginApi writer{}; // it stays: another thread may ask for a setting by it meanwhile
+		static const auto text = [](const char* t) {
+			lines.append(lines.empty() ? "" : beside ? " | " : "\n").append(t ? t : "");
+			beside = false;
+		};
+		lines.clear();
+		beside = false;
+		std::memcpy(&writer, api, (std::min)(static_cast<size_t>(api->size), sizeof(writer))); // an older OptiScaler has a shorter one
+		writer.Section = writer.Text = writer.TextDisabled = [](const char* t) { text(t); };
+		writer.TextColored = [](float, float, float, float, const char* t) { text(t); };
+		writer.Separator = writer.Spacing = [] {};
+		writer.SameLine = [] { beside = true; };
+		writer.Disabled = [](bool) {};
+		writer.ItemTooltip = [](const char*) {};
+		writer.Button = [](const char*) { return false; };
+		writer.Checkbox = [](const char* label, bool* on) { text((std::string(label ? label : "") + (*on ? ": on" : ": off")).c_str()); return false; };
+		{
+			struct Drawing
+			{
+				const OptiPluginApi* const menu = std::exchange(api, &writer);
+				~Drawing() { api = menu; }
+			} drawing;
+			DrawStatus();
+			if (VulkanRuntime::Built() && Plugin::activeApi.load(std::memory_order_acquire) != Plugin::ActiveApi::D3D12)
+				DrawVulkanRuntime();
+		}
+		if (unsavedSettings)
+			text("Settings were changed in the menu and not saved, so the ini doesn't have them");
+		return lines;
 	}
 
 	void DrawSettings()
@@ -3797,6 +3835,24 @@ namespace
 
 		if (Group("diag", "Diagnostics", false))
 		{
+			{
+				ScopedDisable dis(report::Busy());
+				if (api->Button("Make a report to send##Report"))
+					report::Start(StatusAsText());
+			}
+			HelpMarker("For a bug report: one zip with the logs of this start and of the one before, OptiScaler's log and ini, the newest crash\n"
+					   "dumps, your graphics card and driver, and the version and checksum of the mod's files and of what is loaded in the game.\n"
+					   "Your name and the computer's are taken out. A dump has pieces of the game's memory: your name is written over in it,\n"
+					   "but something else of yours can still be in there, as the name of an account.");
+			if (const std::string file = report::File(); !file.empty())
+			{
+				api->SameLine();
+				if (api->Button("Copy where it is##Report"))
+					CopyToClipboard(file);
+			}
+			if (const std::string says = report::Status(); !says.empty())
+				api->TextDisabled(says.c_str());
+
 			bool debugLines = Plugin::options.debugLines;
 			if (api->Checkbox("Debug lines", &debugLines))
 			{
