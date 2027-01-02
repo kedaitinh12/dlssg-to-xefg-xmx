@@ -4,7 +4,7 @@
 // is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
-//              [-hudless] [-drawn over|beside [-d3d11]] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-same 2] [-better 4.5,12,30] [-resets 6] [-menu] [-parts]
+//              [-hudless] [-drawn over|beside [-d3d11]] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 120] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-same 2] [-better 4.5,12,30] [-resets 6] [-menu] [-parts]
 //              [-debug] [-gbv] [-even 0.2] [-turn 0,-6] [-shadow] [-scope] [-icons] [-tinted] [-sight] [-border] [-addon] [-card] [-lists 23] [-time 6]
 //              [-stack 192] [-menus 6] [-always] [-overlay] [-grain 6]
 //
@@ -160,8 +160,9 @@ int main(int argc, char** argv)
 	std::vector<std::string> statuses, presses;
 	Scene scene;
 	double green = 0.0;
+	bool exact = false; // with -against: every frame is the other run's, bit for bit
 	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
-	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u, same = 0u, lists = 0u, resets = 0u;
+	uint32_t frames = 1u, settle = 120u, before = 10u, screen = 0u, mostAfter = 0u, same = 0u, lists = 0u, resets = 0u;
 	double evenMost = -1.0;
 	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, atLeast = -1.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
@@ -224,6 +225,7 @@ int main(int argc, char** argv)
 		else if (a == "-against") against = next();
 		else if (a == "-atmost") { atMostLevels = std::atof(next()); atMostPercent = std::atof(next()); }
 		else if (a == "-atleast") atLeast = std::atof(next()); // hundredths of the pixels that differ by two levels or more from those of -against
+		else if (a == "-exact") exact = true;
 		else if (a == "-same") same = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-better") std::sscanf(next(), "%lf,%lf,%lf,%lf,%lf,%lf,%lf", &better[0], &better[1], &better[2], &better[3], &better[4], &better[5], &better[6]);
 		else if (a == "-status") statuses.push_back(next());
@@ -308,6 +310,9 @@ int main(int argc, char** argv)
 	const uint32_t lW = (W + 3u) / 4u, lH = (H + 3u) / 4u, lens = scene.lens != 0.0 ? gpu.Texture(lW, lH, Kind::Motion, eight) : 0u;
 	std::vector<uint32_t> outputs(frames);
 	for (uint32_t& o : outputs) o = gpu.Texture(W, H, Kind::Output, eight);
+	// Where the mod says that a frame is only the game's own again and isn't to be shown, as NVIDIA's header has it. Every run looks at it
+	std::vector<uint32_t> skips(frames);
+	for (uint32_t& s : skips) s = gpu.Word();
 
 	const auto half = [](float f) { // -2048 .. 2048 in steps that a pixel's motion has
 		uint32_t b;
@@ -350,10 +355,12 @@ int main(int argc, char** argv)
 			params.Set("DLSSG.MultiFrameIndex", i);
 			gpu.Give(params, "DLSSG.OutputInterpolated", outputs[i - 1u]);
 			gpu.Begin();
+			gpu.GiveWord(params, "DLSSG.OutputDisableInterpolation", skips[i - 1u]);
 			if (timed) gpu.Stamp();
 			NGXResult r = NGX_FAIL;
 			there([&] { r = gpu.Evaluate(params); });
 			if (timed) gpu.Stamp();
+			gpu.TakeWord(skips[i - 1u]);
 			if (r != NGX_SUCCESS && failures++ < 4u) std::printf("  EvaluateFeature 0x%08x\n", r);
 			gpu.Run();
 		}
@@ -531,18 +538,23 @@ int main(int argc, char** argv)
 	// All of them first, and what they are like after that: that takes seconds for each on a slow machine, and more than three of them between two frames
 	// are half a second of the game's time (GameTime), a pause after which the mod forgets the frames before
 	std::vector<std::vector<uint32_t>> taken;
+	std::vector<uint32_t> skipped; // what the mod said of each of them
 	for (uint32_t k = 0; k <= before + kPairs; ++k)
 	{
 		scene.light = lit(k);
 		scene.look = look(k);
 		show(k, k == 0u);
-		for (uint32_t i = 0; k > before && i < frames; ++i) taken.push_back(gpu.Read(outputs[i]));
+		for (uint32_t i = 0; k > before && i < frames; ++i)
+		{
+			taken.push_back(gpu.Read(outputs[i]));
+			skipped.push_back(gpu.ReadWord(skips[i]));
+		}
 	}
 	// What the menu says is of now: what comes next can take a slow machine so long that the mod is idle after it
 	(void)MenuSays("");
 	std::vector<bool> said;
 	for (const std::string& s : statuses) said.push_back(MenuSays(s));
-	uint32_t old = 0u;
+	uint32_t old = 0u, skipsSaid = 0u, skipsWrong = 0u;
 	for (uint32_t k = 1u; k <= resets; ++k)
 	{
 		const double t = before + kPairs + 2.0 * k;
@@ -551,6 +563,9 @@ int main(int argc, char** argv)
 		for (uint32_t i = 0; i < frames; ++i)
 		{
 			const auto got = gpu.Read(outputs[i]);
+			const uint32_t skip = gpu.ReadWord(skips[i]);
+			skipsSaid += skip != 0u;
+			skipsWrong += skip != 1u;
 			size_t others = 0u;
 			for (size_t p = 0; p < now.size(); ++p) others += got[p] != now[p];
 			if (others == 0u) continue;
@@ -558,6 +573,24 @@ int main(int argc, char** argv)
 		}
 	}
 	if (resets > 0u) std::printf("after %u cuts: %u of %u pictures aren't the game's newest frame\n", resets, old, resets * frames);
+	// A frame is the game's newest one again exactly where the mod says so. One of a scene that stands still is it anyway
+	for (uint32_t k = before; k <= before + kPairs; ++k)
+	{
+		scene.light = lit(k);
+		scene.look = look(k);
+		static std::vector<uint32_t> last;
+		const auto now = Picture(scene, k, eight, true);
+		for (uint32_t i = 0; k > before && i < frames; ++i)
+		{
+			const size_t at = size_t(k - before - 1u) * frames + i;
+			const bool same = taken[at] == now;
+			skipsSaid += skipped[at] != 0u;
+			if (skipped[at] > 1u || (skipped[at] == 1u && !same) || (skipped[at] == 0u && same && now != last))
+				if (skipsWrong++ < 6u) std::printf("  pair %u, frame %u of %u: %s the game's newest frame, and the mod says %u\n", k - before, i + 1u, frames, same ? "it is" : "it isn't", skipped[at]);
+		}
+		last = now;
+	}
+	std::printf("frames that aren't to be shown: %u, wrong: %u\n", skipsSaid, skipsWrong);
 	uint32_t unlike = 0u; // pictures of the game's menu, and after it, that aren't what they should be
 	if (menus > 0u)
 	{
@@ -697,9 +730,10 @@ int main(int argc, char** argv)
 		}
 	}
 	for (int i = 0; i < 7; ++i) away[i] /= (std::max)(count[i], 1.0);
-	bool ok = failures == 0u && !late && old == 0u && unlike == 0u;
+	bool ok = failures == 0u && !late && old == 0u && unlike == 0u && skipsWrong == 0u;
 	if (unlike != 0u) std::printf("FAIL: the game's menu\n");
 	if (old != 0u) std::printf("FAIL: old pictures after a cut\n");
+	if (skipsWrong != 0u) std::printf("FAIL: the mod doesn't tell rightly which frames aren't to be shown\n");
 	if (green > 0.0)
 	{
 		const double of = 100.0 * greens[0][1] / (std::max)(greens[0][0] + greens[0][1], 1.0), rest = 100.0 * greens[1][1] / (std::max)(greens[1][0] + greens[1][1], 1.0);
@@ -822,6 +856,12 @@ int main(int argc, char** argv)
 				two += d > 1.5;
 				bits[p / pixels % frames] += all[p] != other[p];
 			}
+			for (uint32_t i = 0; exact && i < frames; ++i)
+				if (bits[i] != 0u)
+				{
+					std::printf("FAIL: %llu pixels of place %u have other bits\n", static_cast<unsigned long long>(bits[i]), i + 1u);
+					ok = false;
+				}
 			for (uint32_t i = 0; same != 0u && i < frames; ++i)
 			{
 				std::printf("place %u: %.3f %% of the pixels have other bits\n", i + 1u, 100.0 * double(bits[i]) / (double(pixels) * kPairs));
@@ -865,8 +905,69 @@ int main(int argc, char** argv)
 	if (!ok || menu)
 		for (const std::string& line : gPlugin.shown) std::printf("  menu: %s\n", line.c_str());
 
+	if (!vulkan) // how XeFG's waits lie between its kernels: what it would bring to put them together (src/MfgPort/Wmma/BarrierCount.h)
+		for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::absolute(dll).parent_path()))
+			if (entry.path().extension() == ".log")
+			{
+				std::ifstream f(entry.path());
+				std::string last;
+				for (std::string line; std::getline(f, line);)
+					if (const size_t at = line.find("d3d12_barriers "); at != std::string::npos) last = line.substr(at);
+				if (!last.empty()) std::printf("the mod's log: %s\n", last.c_str());
+				if (const auto on = gPlugin.settings.find("skipwaits"); on != gPlugin.settings.end() && on->second == "1" && exact && last.find("\"collected\":true") == std::string::npos)
+				{
+					std::printf("FAIL: the barriers weren't put together\n");
+					ok = false;
+				}
+			}
+
+	if (scene.Turns()) // the scene's camera is right, and the mod has looked (src/CameraFit.h)
+	{
+		std::string last;
+		for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::absolute(dll).parent_path()))
+			if (entry.path().extension() == ".log")
+			{
+				std::ifstream f(entry.path());
+				for (std::string line; std::getline(f, line);)
+					if (const size_t at = line.find("The game's camera "); at != std::string::npos && line.find("camera_fit: of ", at) != std::string::npos) last = line.substr(at);
+			}
+		float seen = 0.0f, left = 0.0f;
+		const size_t of = last.find("camera_fit: of ");
+		const bool is = of != std::string::npos && std::sscanf(last.c_str() + of, "camera_fit: of %f pixels of motion its turn leaves %f", &seen, &left) == 2 && left < 0.1f * seen &&
+			last.find("wrong way") == std::string::npos && last.find("isn't") == std::string::npos;
+		std::printf("the mod's log: %s%s\n", last.empty() ? "nothing of the game's camera" : last.c_str(), is ? "" : ": FAIL, it turns as the picture does");
+		ok = ok && is;
+	}
+
 	gpu.Release();
 	gpu.Wait();
+	// The same once more with XeFG's barriers put together (SkipWaits): not a bit of the picture may change. After two of the workflow's runs, which save what they made
+	if (const std::string kept = std::filesystem::path(save).filename().string(); ok && !vulkan && (kept == "usual.bin" || kept == "four.bin"))
+	{
+		std::wstring line = std::wstring(GetCommandLineW()) + L" -set SkipWaits=1 -save nul -exact -against \"" + std::filesystem::path(save).wstring() + L"\"";
+		STARTUPINFOW start{ sizeof(start) };
+		PROCESS_INFORMATION child{};
+		DWORD code = 1u;
+		// This run was short, and the mod would take it for one that crashed: DP4A Performance then stays off. The workflow takes the notes of it away before each of its runs, too
+		std::vector<std::filesystem::path> notes;
+		std::error_code none;
+		for (const auto& entry : std::filesystem::recursive_directory_iterator(std::filesystem::absolute(dll).parent_path(), none)) notes.push_back(entry.path());
+		if (const wchar_t* const local = _wgetenv(L"LOCALAPPDATA"))
+			for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(local) / L"dlssg-to-xefg", none)) notes.push_back(entry.path());
+		for (const auto& note : notes)
+			if (note.filename().wstring().find(L"latch") != std::wstring::npos && std::filesystem::is_regular_file(note, none)) std::filesystem::remove(note, none);
+		std::printf("once more, with fewer waits:\n");
+		std::fflush(stdout);
+		if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0u, nullptr, nullptr, &start, &child))
+		{
+			if (WaitForSingleObject(child.hProcess, 600000u) != WAIT_OBJECT_0) TerminateProcess(child.hProcess, 1u);
+			GetExitCodeProcess(child.hProcess, &code);
+			CloseHandle(child.hThread);
+			CloseHandle(child.hProcess);
+		}
+		ok = code == 0u;
+		std::printf("once more, with fewer waits: %s\n", ok ? "the same bits" : "FAIL");
+	}
 	std::printf("%s\n", ok ? "OK" : "FAIL");
 	std::fflush(stdout);
 	TerminateProcess(GetCurrentProcess(), ok ? 0u : 1u); // the mod's threads may still be at it

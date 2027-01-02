@@ -82,18 +82,20 @@ struct StandIn
 	ComPtr<ID3D12PipelineState> pipeline;
 	uint32_t step = 0u;
 };
-StandIn standIns[xefg_aco::kSteps];
+StandIn standIns[xefg_aco::kSteps + xefg_aco::kSwept.size()]; // the last ones for the steps' other kernels (SweepOf), which write the same
 std::map<ID3D12PipelineState*, xefg_aco::Kernel> kernels; // the pipelines that were handed out
 std::vector<ComPtr<ID3D12PipelineState>> handedOut;
 
 int refuseAt = -1;               // the pipeline that isn't made
 uint32_t wrong = 0u, wrongStep = 99u; // stand_in.hlsl's WRONG, and of which step
-uint32_t slowOrdinary = 1u;
+uint32_t wrongSweep = 0u;        // as wrong, of the other kernels of kSwept
+uint32_t slowOrdinary = 1u, slowSwept = 1u; // how often a kernel runs: XeFG's, and those of kSwept that aren't the other ones
+bool refuseSweep = false;
 bool mayBegin = true;
 uint32_t settled = 0u;
 // Of the picture that is recorded
 uint32_t acoRuns = 0u, ordinaryRuns = 0u;
-uint32_t acoSteps = 0u; // a bit for each
+uint32_t acoSteps = 0u, sweptSteps = 0u; // a bit for each
 // No list may have two kernels' first runs in it (AcoFirstRun.h). A pipeline that is made again is new
 std::set<xefg_aco::Kernel> through;
 std::vector<xefg_aco::Kernel> firstRuns; // in this list
@@ -102,10 +104,12 @@ std::string lastLog, logs;
 uint32_t StepOf(xefg_aco::Kernel kernel)
 {
 	for (uint32_t step = 0u; step < xefg_aco::kSteps; ++step)
-		if (xefg_aco::KernelOf(kChip.family, step, kBaseW) == kernel)
+		if (xefg_aco::KernelOf(kChip.family, step, kBaseW) == kernel || xefg_aco::SweepOf(step) == kernel)
 			return step;
 	Fail("a kernel that this size doesn't use");
 }
+
+bool Sweeps(xefg_aco::Kernel kernel) { return xefg_aco::SweepOf(StepOf(kernel)) == kernel; }
 
 ComPtr<ID3DBlob> Compile(const std::wstring& file, const std::vector<D3D_SHADER_MACRO>& defines)
 {
@@ -129,7 +133,9 @@ HRESULT Make(ID3D12Device* d, const xefg_aco::Chip& chip, std::span<const uint8_
 		if (static_cast<int>(handedOut.size()) == refuseAt)
 			return E_FAIL;
 		const auto kernel = static_cast<xefg_aco::Kernel>(k);
-		auto& pipeline = standIns[StepOf(kernel)].pipeline;
+		if (Sweeps(kernel) && refuseSweep)
+			return E_FAIL;
+		auto& pipeline = standIns[!Sweeps(kernel) ? StepOf(kernel) : StepOf(kernel) == xefg_aco::kSwept[0] ? xefg_aco::kSteps : xefg_aco::kSteps + 1u].pipeline;
 		kernels[pipeline.Get()] = kernel;
 		through.erase(kernel);
 		handedOut.push_back(pipeline);
@@ -190,7 +196,7 @@ void STDMETHODCALLTYPE SetConstants(ID3D12GraphicsCommandList* l, UINT i, UINT n
 	uint32_t words[48]{};
 	std::copy_n(given, n, words);
 	Check(words[47] == 0u, "a constant that has no meaning");
-	words[47] = step == wrongStep ? wrong : 0u;
+	words[47] = Sweeps(current) ? wrongSweep : step == wrongStep ? wrong : 0u;
 	l->SetComputeRoot32BitConstants(0u, 48u, words, 0u);
 	const bool last = step == xefg_aco::kLastStep, up = step == 5u || step == 7u || step == 9u;
 	const auto none = nothing->GetGPUVirtualAddress();
@@ -207,6 +213,7 @@ void STDMETHODCALLTYPE Dispatch(ID3D12GraphicsCommandList* l, UINT x, UINT y, UI
 {
 	const bool aco = current != xefg_aco::Kernel::Count;
 	aco ? ++acoRuns : ++ordinaryRuns;
+	uint32_t times = slowOrdinary;
 	if (aco)
 	{
 		// The stand-in has other groups than the machine code
@@ -214,9 +221,11 @@ void STDMETHODCALLTYPE Dispatch(ID3D12GraphicsCommandList* l, UINT x, UINT y, UI
 		acoSteps |= 1u << step;
 		if (!through.contains(current))
 			firstRuns.push_back(current);
+		sweptSteps |= Sweeps(current) ? 1u << step : 0u;
+		times = xefg_aco::SweepOf(step) != xefg_aco::Kernel::Count && !Sweeps(current) ? slowSwept : 1u;
 		x = (kBaseW + 7u) / 8u, y = (kBaseH + 7u) / 8u, z = kUNetDefs[step].cout / 16u;
 	}
-	for (uint32_t i = 0u; i < (aco ? 1u : slowOrdinary); ++i)
+	for (uint32_t i = 0u; i < times; ++i)
 		l->Dispatch(x, y, z);
 }
 
@@ -349,14 +358,15 @@ void MakeEverything(const std::filesystem::path& folder, const std::wstring& hls
 		make(10u, p, standInRoot);
 		make(0u, nullptr, hostRoot);
 	}
-	for (uint32_t step = 0u; step < kUNetSteps; ++step)
+	for (uint32_t place = 0u; place < std::size(standIns); ++place)
 	{
+		const uint32_t step = place < kUNetSteps ? place : xefg_aco::kSwept[place - kUNetSteps];
 		const std::string s = std::to_string(step), in = std::to_string(kUNetDefs[step].cin), out = std::to_string(kUNetDefs[step].cout), lo = "(" + std::to_string(kUNetDefs[step].lo) + ")";
 		const auto code = Compile(hlsl, { { "STEP", s.c_str() }, { "CIN", in.c_str() }, { "COUT", out.c_str() }, { "LO", lo.c_str() }, { nullptr, nullptr } });
 		D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
 		d.pRootSignature = standInRoot.Get();
 		d.CS = { code->GetBufferPointer(), code->GetBufferSize() };
-		Ok(device->CreateComputePipelineState(&d, IID_PPV_ARGS(standIns[step].pipeline.GetAddressOf())), "a stand-in");
+		Ok(device->CreateComputePipelineState(&d, IID_PPV_ARGS(standIns[place].pipeline.GetAddressOf())), "a stand-in");
 	}
 	{
 		const auto code = Compile(hlsl, { { "SELF_TEST", "1" }, { nullptr, nullptr } });
@@ -481,7 +491,7 @@ bool UNet(int32_t atScale, bool side)
 // A picture. True: the chain made it
 bool Picture(std::vector<uint8_t>* shown = nullptr)
 {
-	acoRuns = ordinaryRuns = acoSteps = 0u;
+	acoRuns = ordinaryRuns = acoSteps = sweptSteps = 0u;
 	Open();
 	runtime.TickBeforeExecute(list.Get());
 	bool taken = true;
@@ -546,7 +556,7 @@ void Anew(int32_t atScale = 0, bool deep = false)
 {
 	runtime.OnContextDestroyed(context);
 	scale = atScale, deepReuse = deep, deepTaken = false;
-	wrong = 0u, wrongStep = 99u, slowOrdinary = 1u;
+	wrong = wrongSweep = 0u, wrongStep = 99u, slowOrdinary = slowSwept = 1u, refuseSweep = false;
 	for (uint32_t i = 0u; i < 4u && !Picture(); ++i) {}
 	Check(Picture(&ordinary) && acoRuns == 0u, "the ordinary picture");
 }
@@ -591,6 +601,19 @@ void Uses(uint32_t steps, uint32_t most, const std::string& what)
 	std::printf("PASS %s: in use after %u pictures\n", what.c_str(), after);
 }
 void Want(Mode mode) { runtime.WantAco(mode); }
+// Until the log says it, from that place in it on, while every picture is the ordinary one and ACO's kernels stay in use
+void Says(const char* what, uint32_t most, const std::string& why, size_t from = logs.size())
+{
+	std::vector<uint8_t> shown;
+	uint32_t i = 0u;
+	for (; i < most && logs.find(what, from) == std::string::npos; ++i)
+	{
+		Check(Picture(&shown) && shown == ordinary, why + ": picture " + std::to_string(i) + " is another one");
+		Check((acoSteps & 0xFFFu) == 0xFFFu && runtime.Aco().stage == Stage::On, why + ": they aren't in use any more, " + lastLog);
+	}
+	Check(i < most, why + ": not after " + std::to_string(most) + " pictures, " + lastLog);
+	std::printf("PASS %s: after %u pictures\n", why.c_str(), i);
+}
 
 void Answers(const std::filesystem::path& folder)
 {
@@ -627,7 +650,7 @@ void Answers(const std::filesystem::path& folder)
 	refuseAt = -1;
 	runtime.TryAcoAgain();
 	Uses(0xFFFu, 200u, "the same kernels");
-	Check(handedOut.size() == 12u, "a pipeline was made twice");
+	Check(handedOut.size() == 13u, "a pipeline was made twice"); // and the first of the two that go row by row
 
 	// Off and on again while it runs
 	Want(Mode::Off);
@@ -650,6 +673,22 @@ void Answers(const std::filesystem::path& folder)
 		"a step that goes wrong later isn't found: " + lastLog);
 	Same(3u, 0u, "after it went wrong");
 	std::printf("PASS a step that goes wrong later: found after %u pictures\n", after);
+
+	// The steps' other kernels: one that is wrong, or that the driver doesn't take, and only these are given up
+	for (const bool refused : { false, true })
+	{
+		if (refused)
+			Install(folder);
+		Anew();
+		wrongSweep = refused ? 0u : 2u, refuseSweep = refused;
+		const size_t from = logs.size(); // a refusal comes with the first picture that they are in use for
+		runtime.TryAcoAgain();
+		Uses(0xFFFu, 200u, "before the other kernels");
+		Says(refused ? "\"row_by_row_off\",\"reason\":\"driver\",\"step\":1" : "\"row_by_row_off\",\"reason\":\"different\",\"step\":1", 200u, refused ? "another kernel that the driver doesn't take" : "another kernel that is wrong", from);
+		Same(50u, 0xFFFu, "without the other kernels");
+		Check(sweptSteps == 0u && runtime.Aco().done == 0u, "another kernel is in use after it was given up");
+	}
+	Install(folder);
 
 	const auto differs = [&](uint32_t how, uint32_t step, const std::string& what, const char* says) {
 		Anew();
@@ -711,6 +750,12 @@ void Times()
 	Until(Stage::Measuring, 200u, "the comparison before the race");
 	Uses(0xFFFu, 900u, "they are faster");
 	Check(runtime.Aco().gain > 0.2f, "by how much: " + lastLog);
+	// Then two steps' other kernels, one behind the other: these are faster here, and stay
+	slowSwept = 3u;
+	Says("\"row_by_row\",\"step\":1,\"answer\":\"faster\"", 900u, "step 1 row by row is faster");
+	Says("\"row_by_row\",\"step\":10,\"answer\":\"faster\"", 900u, "step 10 row by row is faster");
+	Same(20u, 0xFFFu, "both are in use");
+	Check(sweptSteps == (1u << 1u | 1u << 10u) && runtime.Aco().done == 2u, "two steps go row by row: " + std::to_string(sweptSteps));
 	Want(Mode::Off);
 	Anew();
 	// The stand-in takes Windows' software renderer about twice as long as XeFG's own kernels as it is. Four times that is more than a second, which
@@ -737,16 +782,16 @@ void Ways(const std::filesystem::path& folder)
 
 	start(Root::Takes, false);
 	Uses(0xFFFu, 200u, "with the root signature");
-	Check(rooted == 12u && handedOut.size() == 12u && says("\"with_root_signature\":true") && !says("different"), "with the root signature: " + logs);
+	Check(rooted == 13u && handedOut.size() == 13u && says("\"with_root_signature\":true") && !says("different"), "with the root signature: " + logs);
 
 	start(Root::Refuses, false);
 	Uses(0xFFFu, 200u, "a driver that doesn't take the root signature");
-	Check(rooted == 1u && handedOut.size() == 12u && says("\"state\":\"without_root_signature\",\"kernel\":0,\"hr\":\"0x80070057\"") && says("\"with_root_signature\":false"),
+	Check(rooted == 1u && handedOut.size() == 13u && says("\"state\":\"without_root_signature\",\"kernel\":0,\"hr\":\"0x80070057\"") && says("\"with_root_signature\":false"),
 		"it's asked once: " + logs);
 
 	start(Root::Ignores, false);
 	Uses(0xFFFu, 300u, "a driver that makes a pipeline of the empty shader");
-	Check(rooted == 12u && handedOut.size() == 12u && says("\"state\":\"different_with_root_signature\"") && !says("\"not_written\":0,") && says("\"with_root_signature\":false"),
+	Check(rooted == 12u && handedOut.size() == 13u && says("\"state\":\"different_with_root_signature\"") && !says("\"not_written\":0,") && says("\"with_root_signature\":false"),
 		"what the empty shader didn't write: " + logs);
 
 	start(Root::Ignores, false);
@@ -756,7 +801,7 @@ void Ways(const std::filesystem::path& folder)
 
 	start(Root::Takes, true);
 	Uses(0xFFFu, 200u, "after a crash");
-	Check(rooted == 0u && handedOut.size() == 12u && says("\"with_root_signature\":false"), "after a crash the root signature stays away: " + logs);
+	Check(rooted == 0u && handedOut.size() == 13u && says("\"with_root_signature\":false"), "after a crash the root signature stays away: " + logs);
 }
 
 } // namespace

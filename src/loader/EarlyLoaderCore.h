@@ -28,6 +28,7 @@ namespace EarlyLoader
 		std::string fgNvngxReplacement;
 		std::string fgOutput;
 		std::string fgInput;
+		std::string lowLatencyOutput;
 		bool hasVulkanHooks = false;
 		bool vulkanHooks = true;
 		bool hasForceDred = false;
@@ -325,6 +326,10 @@ namespace EarlyLoader
 			else if (key == "fginput" && section == "framegen")
 			{
 				config.fgInput = detail::TrimAscii(value);
+			}
+			else if (key == "lowlatencyoutput" && section == "fakenvapi")
+			{
+				config.lowLatencyOutput = detail::TrimAscii(value);
 			}
 			else if (key == "vulkanhooks")
 			{

@@ -1,0 +1,60 @@
+#version 460
+// SPDX-License-Identifier: GPL-3.0-only
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_control_flow_attributes : require
+
+// stripe_conv.comp's layers another way: a wave walks down ROWS rows of a strip of 16 pixels with all its weights in registers, and reads every row of the input
+// once, for the three rows of the output that it belongs to. stripe_conv reads each row one and a half times, and the weights anew for every four rows.
+// The idea is d4r's (fg/dlssg/translator/rdna3_sweep.py and fg/dlssg/t1/_sweep.py, Copyright 2026 itchyfeetleech, project dlssg-amd, GPL-3.0-only), this code isn't.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Geometry { uint width,height,dstPitch,dstRows,inputWidth,inputHeight,srcPitch,srcRows; };
+layout(set=0,binding=0,std430) readonly buffer Coefficients { uint weights[]; };
+layout(set=0,binding=1,std430) readonly buffer Activation { float affine[]; };
+layout(set=0,binding=2,std430) writeonly buffer Destination { uvec2 outBytes[]; };
+layout(set=0,binding=3,std430) readonly buffer Source { uvec2 inBytes[]; };
+
+#define Filter coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define Pixels coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define Sum coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+
+const uint inputBlocks=CIN/16,outputBlocks=COUT/16,channelWaves=min(4u,outputBlocks),strips=4/channelWaves,tiles=3*inputBlocks;
+
+void main() {
+    uint lane=gl_SubgroupInvocationID,halfWave=lane/16;
+    uint block=gl_WorkGroupID.z*channelWaves+gl_SubgroupID%channelWaves;
+    uint x=gl_WorkGroupID.x*16+lane%16,top=(gl_WorkGroupID.y*strips+gl_SubgroupID/channelWaves)*ROWS;
+    if(top>=height) return;
+    Filter filters[tiles*3];
+    [[unroll]] for(uint t=0;t<tiles*3;t++)
+        coopMatLoad(filters[t],weights,((block*9+t/inputBlocks)*inputBlocks+t%inputBlocks)*64,4,gl_CooperativeMatrixLayoutRowMajor);
+    Sum sums[3];
+    Pixels now[tiles],next[tiles];
+    [[unroll]] for(uint r=0;r<ROWS+3;r++) {
+        // A row ahead, so that the memory has its time
+        if(r<ROWS+2)
+            [[unroll]] for(uint t=0;t<tiles;t++)
+                coopMatLoad(next[t],inBytes,2*((t%inputBlocks*srcRows+min(top+r,inputHeight+1))*srcPitch+gl_WorkGroupID.x*16+t/inputBlocks),2,gl_CooperativeMatrixLayoutColumnMajor);
+        if(r>0) {
+            uint row=r-1;
+            if(row<ROWS) sums[row%3]=Sum(0);
+            [[unroll]] for(uint t=0;t<tiles;t++)
+                [[unroll]] for(uint dy=0;dy<3;dy++)
+                    if(row>=dy && row-dy<ROWS) sums[(row-dy)%3]=coopMatMulAdd(filters[dy*tiles+t],now[t],sums[(row-dy)%3]);
+            if(row>=2) {
+                uint y=row-2;
+                Sum done=sums[y%3];
+                uvec2 packed=uvec2(0);
+                [[unroll]] for(uint j=0;j<8;j++) {
+                    uint ch=16*block+8*halfWave+j;
+                    int q=int(float(done[j])*affine[ch]+affine[COUT+ch]);
+                    packed[j/4]|=(uint(clamp(q,LOWER,127))&255)<<(8*(j%4));
+                }
+                if(x<width && top+y<height) outBytes[2*((block*dstRows+top+y+1)*dstPitch+x+1)+halfWave]=packed;
+            }
+        }
+        now=next;
+    }
+}

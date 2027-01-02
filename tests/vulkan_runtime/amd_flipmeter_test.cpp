@@ -62,6 +62,16 @@ int main()
 	// 7. Invalid / malformed MatchingDeviceId => fails cleanly
 	CHECK(!ParsePciVendorDevice(L"ROOT\\BASICDISPLAY", ven, dev));
 
+	// 8. What OptiScaler.ini has to have for the driver to time this mod's frames
+	{
+		const auto set = [](const std::array<RouteStep, 4>& s) { return (s[0].set ? 1 : 0) | (s[1].set ? 2 : 0) | (s[2].set ? 4 : 0) | (s[3].set ? 8 : 0); };
+		CHECK(set(RouteSteps("dlssg", "FlipMeter", "XeMFG XMX", "3", "xemfg xmx")) == 15);
+		CHECK(set(RouteSteps("", "", "", "", "")) == 0); // nothing read, and no name of its own either
+		CHECK(set(RouteSteps("auto", "auto", "auto", "auto", "XeMFG XMX")) == 0);
+		CHECK(set(RouteSteps("nvngxfg", "flipmeter", "D4R", "2", "XeMFG XMX")) == 2);
+		CHECK(set(RouteSteps("dlssg", "dlssg", "XeMFG XMX 2", "3", "XeMFG XMX")) == 9);
+	}
+
 	std::printf("amd_flipmeter_test: %d checks, %d failed\n", gChecks, gFailures);
 	return gFailures == 0 ? 0 : 1;
 }

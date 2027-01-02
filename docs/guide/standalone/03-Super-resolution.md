@@ -34,6 +34,13 @@ On an RX 9000 leave it at *AMD's*. An RX 5000 or older only gets a black picture
 OpenSR is in this package (`XeMFG-SR\OpenSrRuntime.dll`). It runs NVIDIA's network on an RX 9000, and as an experiment on an RX 7000 and RX 6000. It reads the network from
 `nvngx_dlss.dll`, so run `Get-files.bat` first. Then choose DLSS, and **DLSS preset** K, L or M: K is the fastest, and the only one for an RX 6000. The first start takes a while.
 
+**d4r** is another way, by countervolts (https://github.com/countervolts/d4r), and isn't in this package. It is made for OptiScaler, and hasn't been tried here. To try it, take its full release for Windows:
+
+1. Unpack it into an empty folder, and run its `install.cmd` there. It gets NVIDIA's files, about 1 GB, and makes its networks from them on your computer.
+2. Copy its **whole** folder `d4r` into `XeMFG-SR`, so that there is `XeMFG-SR\d4r\nvngx.dll`, with `nvngx_dlss.dll`, `gx` and `engine` beside it. Its `nvngx.dll` alone isn't enough any more. Leave its
+   `dxgi.dll` and its folder `OptiScaler` out.
+3. Take `OpenSrRuntime.dll` out of `XeMFG-SR` for the test: it is asked first. Then choose DLSS.
+
 ## Unity games
 
 `UnityUpscalerBridge` (its own folder in this package) finds the place in a Unity game where an upscaler belongs. Put its `.asi` and `.ini` beside `XeMFG-Standalone64.asi`, choose an upscaler

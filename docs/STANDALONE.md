@@ -309,7 +309,7 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
     has only K, and so do `nvngx_dlss.dll` 310.2.1 and 310.3.0: K goes instead of L or M then. OpenSR 0.1.5 is the version that this was written for.
     Untried so far: only the calls to it are tested.
   - DLSS on a Radeon with a replacement of NVIDIA's NGX, such as [d4r](https://github.com/countervolts/d4r)'s `nvngx.dll`, with `nvngx_dlss.dll` and
-    what else it needs beside it, in `XeMFG-SR` or in `XeMFG-SR\d4r`. Untried: such replacements are made for OptiScaler.
+    what else it needs beside it, in `XeMFG-SR` or in `XeMFG-SR\d4r` (of d4r the whole folder `d4r`, with the networks that its installer makes). Untried: such replacements are made for OptiScaler.
   - In a Unity game (64-bit, Direct3D 11 or 12), [UnityUpscalerBridge](https://github.com/cdozdil/UnityUpscalerBridge) can say where it goes: put its
     `UnityUpscalerBridge.asi` and `UnityUpscalerBridge.ini` beside the standalone's `.asi`, where the same ASI loader finds them, set `SuperResolution` to
     1, 2, 3 or 4 before the game starts, and pick TAA in the game's settings. The bridge takes the place of the game's anti-aliasing and calls DLSS, and

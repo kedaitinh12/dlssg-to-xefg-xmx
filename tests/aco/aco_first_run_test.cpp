@@ -207,15 +207,20 @@ struct Game
 				Free();
 			const auto turn = route.Take(&device, *n.size, n.width, n.first, n.last, 0u, false, 0u, 0u, true);
 			const auto run = [&](uint32_t step) {
-				auto* const p = static_cast<Pipeline*>(route.Pipeline(aco::KernelOf(aco::Family::Rdna4, step, n.width)));
-				Expect(p != nullptr && p->kernel == aco::KernelOf(aco::Family::Rdna4, step, n.width), "a step without its kernel");
+				const aco::Kernel kernel = (turn.swept >> step & 1u) != 0u ? aco::SweepOf(step) : aco::KernelOf(aco::Family::Rdna4, step, n.width);
+				auto* const p = static_cast<Pipeline*>(route.Pipeline(kernel));
+				Expect(p != nullptr && p->kernel == kernel, "a step without its kernel");
 				list->runs.insert(p);
 				kept.emplace_back(p);
 				return p;
 			};
+			const uint32_t timed = turn.tag != 0u ? route.BeginTime(list, *n.size, turn.tag, turn.timed) : 0u;
 			if (turn.fast)
 				for (uint32_t step = n.first; step <= n.last; ++step)
-					Expect(through.contains(run(step)), "the whole U-Net goes by them before each of them has run");
+					if (!(turn.proving && step == turn.compare)) // the ordinary kernel makes that one
+						Expect(through.contains(run(step)), "the whole U-Net goes by them before each of them has run");
+			if (turn.tag != 0u)
+				route.EndTime(list, timed);
 			if (turn.compare < aco::kSteps)
 			{
 				++compared;
@@ -253,7 +258,9 @@ struct Game
 		for (uint32_t i = 1u; i <= most; ++i)
 		{
 			Picture(nets);
-			if (std::all_of(nets.begin(), nets.end(), [](const UNet& n) { return n.size->status.stage == aco::Stage::On; }))
+			if (std::all_of(nets.begin(), nets.end(), [](const UNet& n) {
+					return n.size->status.stage == aco::Stage::On && std::all_of(n.size->sweeps.begin(), n.size->sweeps.end(), [](const auto& w) { return w.over; });
+				}))
 				return i;
 		}
 		Fail(what + ": not in use after " + std::to_string(most) + " pictures");
@@ -308,12 +315,12 @@ void Runs(const std::filesystem::path& path)
 		std::printf("PASS %s: in use after %u pictures\n", what.c_str(), after);
 	};
 	anew({});
-	fine("one size", game.Until(whole, "one size"), 12u);
+	fine("one size", game.Until(whole, "one size"), 12u + 2u);
 
 	anew(whole);
 	uint32_t after = game.Until(three, "three in a list");
 	Expect(game.both > 0u, "the sizes aren't compared beside each other any more"); // a kernel that has run doesn't wait
-	fine("three in a list, of two sizes", after, 12u + 3u);
+	fine("three in a list, of two sizes", after, 12u + 3u + 2u);
 
 	// What the test sees without it. Whether two sizes get to a new kernel in the same picture goes by how long the first one has been there, as where the game
 	// goes from 2x to 4x
@@ -339,7 +346,7 @@ void Runs(const std::filesystem::path& path)
 	game.behind = 0u;
 	game.Until(whole, "not behind");
 	after = game.Until({ whole[0], three[1] }, "a second size later on");
-	fine("a second size later on", after, 12u + 3u);
+	fine("a second size later on", after, 12u + 3u + 2u);
 
 	// Lists that are never carried out: their kernels are still new, and the next one comes only once they are given up
 	anew({ whole[0], three[1] });
@@ -355,7 +362,7 @@ void Runs(const std::filesystem::path& path)
 	for (uint32_t i = 0u; i < 12u + aco::FirstRun::kMostAsks / 2u; ++i)
 		game.Picture(whole);
 	Expect(game.mostInList == 0u && made == 12u, "a kernel runs beside the composition's");
-	fine("after another one's that never ends", game.Until(whole, "after another one's that never ends"), 12u);
+	fine("after another one's that never ends", game.Until(whole, "after another one's that never ends"), 12u + 2u);
 }
 } // namespace
 

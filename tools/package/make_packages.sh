@@ -19,7 +19,7 @@ for f in "$mod/dlssg_to_xefg_intel_is_better.dll" "$mod/xefg_mfg_programs/build_
   [ -s "$base/$f" ] || { echo "The build's package has no $f"; exit 1; }
 done
 
-# What both have: the mod, the guides, the licenses, and the file that gets NVIDIA's and Intel's dlls
+# What both have: the mod, the guides, the licenses, the file that gets NVIDIA's and Intel's dlls, and the one that puts it all into a game
 start() { # <folder> <edition>
   mkdir -p "$1/$guide/licenses"
   cp -r "$base/custom" "$1/"
@@ -27,8 +27,10 @@ start() { # <folder> <edition>
   cp "$others/amd-license.md" "$1/$guide/licenses/AMD-FSR-SDK.md"
   cp "$others/amd-others.md" "$1/$guide/licenses/AMD-FSR-SDK-third-party.md"
   python3 "$here/make_guides.py" "$repo" "$2" "$1/$guide"
-  sed "s/@EDITION@/$2/; s/\$/\r/" "$here/Get-files.bat" > "$1/Get-files.bat"
-  grep -q "'$2' # OptiScaler or Standalone" "$1/Get-files.bat"
+  for bat in Get-files.bat Setup.bat; do
+    sed "s/@EDITION@/$2/; s/\$/\r/" "$here/$bat" > "$1/$bat"
+    grep -q "'$2' # OptiScaler or Standalone" "$1/$bat"
+  done
 }
 
 opti="$out/OptiScaler"
@@ -89,6 +91,12 @@ for f in XeMFG-SR/{OpenSrRuntime.dll,opensr,opensr-gfx11,opensr-gfx103,odd-dlss/
 for d in "$opti" "$alone"; do [ "$(find "$d/$mod" -maxdepth 1 -iname "*.dll" -printf "%f ")" = "dlssg_to_xefg_intel_is_better.dll " ]; done
 # What may not be handed on: NVIDIA's, and XeFG. Get-files.bat gets those
 if find "$out" -iname "nvngx_*.dll" -o -iname "sl.*.dll" -o -iname "libxess_fg.dll" | grep .; then echo "These may not be in a package"; exit 1; fi
+
+# By this Setup.bat knows which files are the package's own, and whether one is missing or not whole
+list=$(mktemp)
+for edition in OptiScaler Standalone; do
+  (cd "$out/$edition" && find . -type f -printf '%s\t%P\r\n' | LC_ALL=C sort -t "$(printf '\t')" -k 2 | tr / '\\' > "$list" && cp "$list" "$guide/files.txt")
+done
 
 for edition in OptiScaler Standalone; do
   du -sh "$out/$edition"

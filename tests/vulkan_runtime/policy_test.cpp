@@ -19,6 +19,10 @@
 #include "ShutdownAdmission.h"
 #include "CadenceDiagnostics.h"
 #include "FgResetPolicy.h"
+#include "CameraFit.h"
+#include "SkipHint.h"
+#include "MfgPort/Wmma/BarrierCount.h"
+#include "rr/RrSwitches.h"
 
 #include <cmath>
 #include "XeFgEnabler.h"
@@ -371,6 +375,226 @@ static void TestShortFreeze()
 }
 
 // A frame without its camera has the one before's, and nobody takes that for a camera that stood still
+// Put together, XeFG's barriers leave every resource in the state that they did one by one whenever something is recorded, and wait for everything that was written
+static void TestHeldBarriers()
+{
+	using namespace xefg_barriers;
+	int r[4] = {};
+	const uint32_t states[] = { kUnorderedAccess, kNonPixelShader, kNonPixelShader | kPixelShader };
+	uint32_t seed = 1u, fewer = 0u;
+	const auto next = [&](uint32_t of) { seed = seed * 1664525u + 1013904223u; return (seed >> 16) % of; };
+	for (int round = 0; round < 400; ++round)
+	{
+		uint32_t real[4][2], sent[4][2]; // by the calls themselves, and by what went out
+		for (auto& a : real) for (uint32_t& b : a) b = kUnorderedAccess;
+		std::memcpy(sent, real, sizeof(sent));
+		bool waited[4] = {}, wants[4] = {}; // for what was written into each
+		Held held;
+		uint32_t calls = 0u, out = 0u;
+		const auto flush = [&] {
+			if (held.Empty()) return;
+			++out;
+			for (size_t i = 0; i < held.Size(); ++i)
+			{
+				const Change& c = held.At(i);
+				if (!c.resource)
+				{
+					for (int k = 0; k < 4; ++k) waited[k] = waited[k] || !c.access || c.access == &r[k];
+					continue;
+				}
+				const int k = static_cast<int>(static_cast<const int*>(c.resource) - r);
+				for (uint32_t part = 0u; part < 2u; ++part)
+					if (c.part == ~0u || c.part == part)
+					{
+						CHECK(sent[k][part] == c.before); // D3D12 asks for the right state before
+						sent[k][part] = c.after;
+					}
+				waited[k] = true;
+				for (size_t j = 0; j < i; ++j) CHECK(held.At(j).resource != c.resource); // and for one change of a resource in a call
+			}
+			held.Clear();
+		};
+		for (int step = 0; step < 30; ++step)
+		{
+			if (next(3u) == 0u)
+			{
+				flush();
+				for (int k = 0; k < 4; ++k)
+				{
+					CHECK(real[k][0] == sent[k][0] && real[k][1] == sent[k][1] && (!wants[k] || waited[k]));
+					wants[k] = waited[k] = false;
+				}
+				continue;
+			}
+			Change c;
+			const uint32_t k = next(4u);
+			if (next(2u) == 0u)
+			{
+				c.access = next(4u) == 0u ? nullptr : &r[k];
+				for (uint32_t a = 0u; a < 4u; ++a) wants[a] = wants[a] || !c.access || a == k;
+			}
+			else
+			{
+				c.resource = &r[k];
+				c.part = real[k][0] == real[k][1] && next(3u) ? ~0u : next(2u);
+				c.before = real[k][c.part == ~0u ? 0u : c.part];
+				c.after = states[next(3u)];
+				if (c.after == c.before) continue;
+				for (uint32_t part = 0u; part < 2u; ++part)
+					if (c.part == ~0u || c.part == part) real[k][part] = c.after;
+				wants[k] = true;
+			}
+			CHECK(ShaderOnly(c));
+			++calls;
+			if (!held.Fits(c)) flush();
+			held.Add(c);
+		}
+		flush();
+		CHECK(std::memcmp(real, sent, sizeof(real)) == 0 && out <= calls);
+		fewer += calls - out;
+	}
+	CHECK(fewer > 1000u);
+	Held full;
+	std::array<int, Held::kMost> many{};
+	for (int& one : many)
+	{
+		const Change c{ &one, nullptr, 0u, kUnorderedAccess, kNonPixelShader };
+		CHECK(full.Fits(c));
+		full.Add(c);
+	}
+	CHECK(!full.Fits(Change{}) && full.Size() == Held::kMost);
+}
+
+// The turn of the game's camera against the motion in its picture: right, mirrored, upside down, another one's, and where a picture says nothing
+static void TestCameraFit()
+{
+	using namespace CameraFit;
+	using View = std::array<float, 16>;
+	// The axes to the right, up and ahead are the columns. Around the axis up, then around the one to the right
+	const auto look = [](double across, double up, bool mirrored = false, bool over = false) {
+		const double cy = std::cos(across), sy = std::sin(across), cp = std::cos(up), sp = std::sin(up), r = mirrored ? -1.0 : 1.0, u = over ? -1.0 : 1.0;
+		const double right[3] = { cy, 0.0, -sy }, ahead[3] = { sy * cp, sp, cy * cp }, top[3] = { -sy * sp, cp, -cy * sp };
+		View v{};
+		for (int i = 0; i < 3; ++i)
+		{
+			v[i * 4] = static_cast<float>(r * right[i]);
+			v[i * 4 + 1] = static_cast<float>(u * top[i]);
+			v[i * 4 + 2] = static_cast<float>(ahead[i]);
+		}
+		v[15] = 1.0f;
+		return v;
+	};
+	float projection[16]{};
+	projection[0] = 1.0f;
+	projection[5] = 16.0f / 9.0f;
+	projection[11] = 1.0f;
+	constexpr float W = 1280.0f, H = 720.0f;
+	// What a picture shows that turned like this, with something that is added to every vector
+	const auto picture = [&](const View& before, const View& now, double walk) {
+		double m[3][3];
+		CHECK(Axes(before.data(), now.data(), m));
+		return [=](uint32_t column, uint32_t row, float& x, float& y) {
+			double tx = 0.0, ty = 0.0;
+			if (!Moved(m, 0u, projection, (column + 0.5) / kColumns, (row + 0.5) / kRows, W, H, tx, ty)) return false;
+			x = static_cast<float>(tx + walk * (static_cast<double>(column) - 23.5) / 24.0);
+			y = static_cast<float>(ty + walk * (static_cast<double>(row) - 13.0) / 24.0);
+			return true;
+		};
+	};
+	const View a = look(0.1, 0.05), b = look(0.14, 0.02);
+	// To the right, and the scene goes to the left: a pixel was further to the right before
+	{
+		double m[3][3], x = 0.0, y = 0.0;
+		CHECK(Axes(look(0.0, 0.0).data(), look(0.05, 0.0).data(), m) && Moved(m, 0u, projection, 0.5, 0.5, W, H, x, y) && x > 25.0 && x < 40.0 && std::fabs(y) < 0.01);
+		CHECK(Axes(look(0.0, 0.0).data(), look(0.0, 0.05).data(), m) && Moved(m, 0u, projection, 0.5, 0.5, W, H, x, y) && y < -25.0 && y > -40.0 && std::fabs(x) < 0.01);
+	}
+	CHECK(Worth(a.data(), b.data(), projection, W, H) && !Worth(a.data(), a.data(), projection, W, H) && !Worth(a.data(), View{}.data(), projection, W, H));
+	const auto after = [&](const View& before, const View& now, const View& saidBefore, const View& saidNow, double walk, int pictures) {
+		Trust trust;
+		for (int i = 0; i < pictures; ++i)
+			trust.Judge(Compare(saidBefore.data(), saidNow.data(), projection, W, H, picture(before, now, walk)));
+		return trust.Is();
+	};
+	CHECK(after(a, b, a, b, 0.0, 1) == Camera::Unknown && after(a, b, a, b, 0.0, 2) == Camera::Fits && after(a, b, a, b, 3.0, 2) == Camera::Fits);
+	for (const int how : { 1, 2, 3 })
+	{
+		const View saidBefore = look(0.1, 0.05, how & 1, how & 2), saidNow = look(0.14, 0.02, how & 1, how & 2);
+		CHECK(after(a, b, saidBefore, saidNow, 0.0, 2) == Camera::Unknown && after(a, b, saidBefore, saidNow, 0.0, 3) == Camera::TurnedRound && after(a, b, saidBefore, saidNow, 3.0, 3) == Camera::TurnedRound);
+	}
+	// One that goes the other way altogether, as where the axes are rows in place of columns
+	CHECK(after(a, b, look(0.0, 0.0), look(-0.03, 0.09), 0.0, 7) == Camera::Unknown && after(a, b, look(0.0, 0.0), look(-0.03, 0.09), 0.0, 8) == Camera::Another);
+	// A walk straight ahead while the camera turns a little says nothing, and neither does a picture without vectors
+	CHECK(after(a, look(0.11, 0.05), a, look(0.11, 0.05), 40.0, 20) == Camera::Unknown);
+	CHECK(Compare(a.data(), b.data(), projection, W, H, [](uint32_t, uint32_t, float& x, float& y) { x = y = 0.0f; return true; }).places == 0u);
+
+	// As it is stored, and when it is looked at. The rows have the vectors of the picture's part alone, with a scale of their own
+	const auto half = [](float v) {
+		uint32_t w;
+		std::memcpy(&w, &v, 4u);
+		const int e = static_cast<int>((w >> 23) & 255u) - 112;
+		return static_cast<uint16_t>(((w >> 16) & 0x8000u) | (e <= 0 ? 0u : (static_cast<uint32_t>(e) << 10) | ((w >> 13) & 1023u)));
+	};
+	for (const bool wrong : { false, true })
+	{
+		CameraWatch watch;
+		CameraWatch::Vectors of;
+		of.format = 34u;
+		of.base[0] = 16u;
+		of.base[1] = 8u;
+		of.size[0] = static_cast<uint32_t>(W);
+		of.size[1] = static_cast<uint32_t>(H);
+		of.scale[0] = 2.0f;
+		of.scale[1] = -2.0f;
+		of.usable = true;
+		std::vector<uint8_t> rows;
+		uint32_t taken = 0u, told = 0u;
+		for (int frame = 0; frame < 60; ++frame)
+		{
+			const View before = look(0.03 * (frame - 1), 0.01 * (frame - 1)), now = look(0.03 * frame, 0.01 * frame), says = look(0.03 * frame, 0.01 * frame, wrong);
+			if (watch.Due())
+				told += watch.Look(rows.data(), watch.RowBytes());
+			float given[16];
+			std::copy(says.begin(), says.end(), given);
+			if (!watch.Next(given, projection, of, frame != 0))
+				continue;
+			++taken;
+			rows.assign(size_t{ watch.RowBytes() } * kRows, 0u);
+			const auto shows = picture(before, now, 0.0);
+			for (uint32_t row = 0u; row < kRows; ++row)
+				for (uint32_t column = 0u; column < kColumns; ++column)
+				{
+					float x = 0.0f, y = 0.0f;
+					shows(column, row, x, y);
+					const uint16_t stored[2] = { half(x / 2.0f), half(y / -2.0f) };
+					std::memcpy(rows.data() + size_t{ row } * watch.RowBytes() + size_t{ Place(column, kColumns, of.size[0]) } * 4u, stored, 4u);
+				}
+			CHECK(watch.Left() == 16u && watch.Top(0) == 8u + 13u && watch.Top(kRows - 1u) < 8u + of.size[1]);
+		}
+		CHECK(told == 2u && watch.Wrong() == wrong && watch.Is() == (wrong ? Camera::TurnedRound : Camera::Fits));
+		CHECK(taken == (wrong ? 4u : 3u)); // and then seldom
+	}
+}
+
+// What collecting XeFG's barriers would save: calls one after another, and changes that are taken back
+static void TestBarrierCount()
+{
+	using namespace xefg_barriers;
+	int a = 0, b = 0;
+	const Change access{}, toRead{&a, nullptr, 0u, kUnorderedAccess, kNonPixelShader}, toWrite{&a, nullptr, 0u, kNonPixelShader, kUnorderedAccess}, other{&b, nullptr, 0u, kNonPixelShader, kUnorderedAccess}, toCopy{&a, nullptr, 0u, kNonPixelShader, 0x400u};
+	Count c;
+	c.Work();
+	c.Call({access});
+	c.Call({toRead});
+	c.Call({toWrite}); // back again, and nothing has read it
+	c.Work();
+	c.Call({toRead, other});
+	c.Work();
+	c.Call({toCopy}); // has to stay, and a copy may follow
+	c.Call({access});
+	c.Work();
+	CHECK(c.Kernels() == 4u && c.Calls() == 6u && c.Saved() == 2u && c.Back() == 1u && c.Fixed() == 1u);
+}
+
 static void TestLastView()
 {
 	const auto turned = [](float by, float (&m)[16]) { // about the upright axis
@@ -442,6 +666,9 @@ int main()
 	TestRootPart();
 	TestWriteSoon();
 	TestLastView();
+	TestBarrierCount();
+	TestHeldBarriers();
+	TestCameraFit();
 	CHECK(std::strstr(WhyNotLoaded::Text(225ul), "virus") && WhyNotLoaded::Text(225ul) == WhyNotLoaded::Text(226ul) && std::strstr(WhyNotLoaded::Text(4551ul), "Smart App Control"));
 	CHECK(std::strstr(WhyNotLoaded::Text(126ul), "isn't there") && std::strstr(WhyNotLoaded::Text(1455ul), "page file") && WhyNotLoaded::Text(0ul) == WhyNotLoaded::Text(999999ul));
 	{
@@ -13302,6 +13529,72 @@ int main()
 		CHECK(verdict(kAniso, kAddressWrap, kAddressWrap) == Verdict::eBias && verdict(kAniso, kAddressClamp, kAddressClamp) == Verdict::eBias); // a decal's or a leaf's
 		CHECK(verdict(kAniso, kAddressClamp, kAddressClamp, 0.0f) == Verdict::eNoMips && verdict(kAniso | 1u << kFilterReductionShift, kAddressClamp, kAddressClamp) == Verdict::eComparison);
 		CHECK(verdict(0u, kAddressWrap, kAddressWrap) == Verdict::ePoint);
+	}
+
+	{
+		// What of the game's the denoiser of ray reconstruction gets
+		using namespace rr;
+		const Guides all{ true, true, true }, none{}, reflections{ true, false, false };
+		const auto is = [](const Chosen& c, bool s, bool d, bool b, bool e, bool r) { return c.specularHit == s && c.diffuseHit == d && c.beforeParticles == b && c.estimated == e && c.fromReflections == r; };
+		CHECK(is(Choose({}, all, false), true, true, true, false, false) && is(Choose({}, none, false), false, false, false, false, false));
+		CHECK(GuidesMislead(L"cyberpunk2077.exe") && !GuidesMislead(L"witcher3.exe"));
+		CHECK(is(Choose({}, { true, false, true }, true), false, false, false, false, false)); // Cyberpunk 2077 by itself
+		CHECK(is(Choose({ 2, 0, 1 }, { true, false, true }, true), false, false, true, true, false)); // its zeros aren't what the estimate goes by
+		CHECK(is(Choose({ 1, 1, 2 }, all, false), false, false, false, false, false));
+		CHECK(is(Choose({ 2, 0, 0 }, all, false), true, true, true, false, false)); // the game's own is better than an estimate
+		CHECK(is(Choose({ 2, 0, 0 }, reflections, false), true, false, false, true, true) && is(Choose({ 2, 1, 0 }, reflections, false), false, false, false, true, false));
+	}
+
+	{
+		// A frame that is only the real one again: which of the caller's buffers get a word, and what a caller may have put there
+		char a = 0, b = 0;
+		skip_hint::Marked marks;
+		CHECK(!marks.Needs(nullptr, true) && !marks.Needs(&a, false));
+		CHECK(marks.Needs(&a, true) && marks.Needs(&a, true) && !marks.Needs(&b, false));
+		CHECK(marks.Needs(&a, false) && !marks.Needs(&a, false)); // a 0 once, and then nothing again
+		std::array<char, 40> many{};
+		for (char& c : many) CHECK(marks.Needs(&c, true));
+		uint32_t known = 0u;
+		for (char& c : many) known += marks.Needs(&c, false) ? 1u : 0u;
+		CHECK(known == 32u); // as many as it can tell apart
+
+		struct Given final : NGXParameter
+		{
+			void* at = nullptr;
+			bool isNumber = false;
+			unsigned number = 0u;
+			void Set(const char*, unsigned long long) override {}
+			void Set(const char*, float) override {}
+			void Set(const char*, double) override {}
+			void Set(const char*, unsigned int) override {}
+			void Set(const char*, int) override {}
+			void Set(const char*, ID3D11Resource*) override {}
+			void Set(const char*, ID3D12Resource*) override {}
+			void Set(const char*, void*) override {}
+			NGXResult Get(const char*, unsigned long long*) const override { return NGX_FAIL; }
+			NGXResult Get(const char*, float*) const override { return NGX_FAIL; }
+			NGXResult Get(const char*, double*) const override { return NGX_FAIL; }
+			NGXResult Get(const char*, unsigned int* v) const override
+			{
+				*v = isNumber ? number : static_cast<unsigned>(reinterpret_cast<uintptr_t>(at)); // the worst that a caller's own table can do
+				return NGX_SUCCESS;
+			}
+			NGXResult Get(const char*, int*) const override { return NGX_FAIL; }
+			NGXResult Get(const char*, ID3D11Resource**) const override { return NGX_FAIL; }
+			NGXResult Get(const char*, ID3D12Resource** v) const override { *v = static_cast<ID3D12Resource*>(at); return NGX_SUCCESS; }
+			NGXResult Get(const char*, void** v) const override { *v = at; return NGX_SUCCESS; }
+			void Reset() override {}
+		} given;
+		CHECK(!skip_hint::Of<void>(given).buffer && !skip_hint::Of<void>(given).off);
+		given.at = &marks; // an address isn't a number that says "off"
+		CHECK(skip_hint::Of<void>(given).buffer == &marks && !skip_hint::Of<void>(given).off);
+		CHECK(skip_hint::Of<ID3D12Resource>(given).buffer != nullptr && !skip_hint::Of<ID3D12Resource>(given).off);
+		given.at = reinterpret_cast<void*>(uintptr_t(1)); // a number, read as an address
+		CHECK(!skip_hint::Of<void>(given).buffer && skip_hint::Of<void>(given).off);
+		given.at = nullptr;
+		given.isNumber = true;
+		given.number = 1u;
+		CHECK(!skip_hint::Of<void>(given).buffer && skip_hint::Of<void>(given).off);
 	}
 
 	{

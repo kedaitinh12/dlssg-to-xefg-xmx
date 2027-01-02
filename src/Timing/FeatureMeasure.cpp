@@ -18,6 +18,7 @@
 #include "../VulkanRuntime.h"
 #include "../MfgPort/CrashLatchPolicy.h"
 #include "../MfgPort/Cuda/cuda_route.h"
+#include "../MfgPort/Wmma/BarrierCount.h"
 #include "../MfgPort/Wmma/wmma_route.h"
 #include "../MfgPort/Dp4aNetworkPort.h"
 #include "../MfgPort/OpticalD3d12.h"
@@ -176,7 +177,7 @@ void RewrittenWarpSuspend(bool off)
 bool SkipWaitsAvailable(std::string& reason)
 {
 	const auto st = VulkanRuntime::GetSkipWaitsStatus();
-	if (st.active)
+	if (st.active || xefg_barriers::gAsked.load(std::memory_order_relaxed) != 0u)
 		return true;
 	reason = "skip_waits_off";
 	return false;
@@ -185,6 +186,7 @@ bool SkipWaitsAvailable(std::string& reason)
 void SkipWaitsSuspend(bool off)
 {
 	VulkanRuntime::SetSkipWaitsMeasureSuspended(off);
+	xefg_barriers::gSuspended.store(off, std::memory_order_relaxed);
 }
 
 bool FastNetworksAvailable(std::string& reason)
@@ -621,6 +623,7 @@ void ApplyToggleSuspendLocked(CoordinatorState& st, const FeatureToggle* toggle,
 		xefg_dp4a_port::SetUNetScaleMeasureSuspended(false);
 		VulkanRuntime::SetDeltaWarpMeasureSuspended(false);
 		VulkanRuntime::SetSkipWaitsMeasureSuspended(false);
+		xefg_barriers::gSuspended.store(false, std::memory_order_relaxed);
 		VulkanRuntime::SetFastNetworksMeasureSuspended(false);
 		VulkanRuntime::SetSharpMotionMeasureSuspended(false);
 		VulkanRuntime::SetCleanerUiMeasureSuspended(false);

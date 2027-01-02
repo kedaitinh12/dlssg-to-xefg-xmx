@@ -43,6 +43,11 @@ public:
 	virtual void Wait() = 0; // until the queue is done
 
 	virtual void Give(NGXParameter& parameters, const char* name, uint32_t texture) = 0;
+	// Four bytes, 0 at first, that the mod writes into: DLSSG.OutputDisableInterpolation. Given to it within a list and taken back in the same one
+	virtual uint32_t Word() = 0;
+	virtual void GiveWord(NGXParameter& parameters, const char* name, uint32_t word) = 0;
+	virtual void TakeWord(uint32_t word) = 0;
+	virtual uint32_t ReadWord(uint32_t word) = 0; // after Wait
 	virtual NGXResult Create(NGXParameter& parameters) = 0;
 	virtual NGXResult Evaluate(NGXParameter& parameters) = 0;
 	virtual void Release() = 0;

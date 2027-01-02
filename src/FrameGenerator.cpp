@@ -4323,6 +4323,11 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	std::ranges::fill(context->outputBases, xefgd_2d_t{ frame.outputInterpolatedSubrect.baseX, frame.outputInterpolatedSubrect.baseY });
 
 	GetViewMatrix(params, data.viewMatrix);
+	float givenView[16];
+	std::memcpy(givenView, data.viewMatrix, sizeof(givenView));
+	const bool cameraWrong = cameraRows.Wrong();
+	if (cameraWrong)
+		LastView::NoTurn(data.viewMatrix);
 	const bool viewKept = context->lastView.Fill(data.viewMatrix);
 	if (static bool said = false; viewKept && !std::exchange(said, true))
 		Log::Info("A frame came without the game's camera, which the ones before it had. Such frames keep the view of the one before, or XeFG would take them for another scene");
@@ -4754,6 +4759,18 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		in.show = Plugin::options.ghostBusterShow.load(std::memory_order_relaxed);
 		frame.trails = cleanTrails.Record(device.Get(), cmdList, in);
 	}
+	// Now and then, whether the game's camera turns as its picture does
+	{
+		CameraWatch::Vectors of{};
+		of.base[0] = data.motionVectors.base.x;
+		of.base[1] = data.motionVectors.base.y;
+		of.size[0] = data.motionVectors.size.x;
+		of.size[1] = data.motionVectors.size.y;
+		of.scale[0] = data.motionVectorScale[0];
+		of.scale[1] = data.motionVectorScale[1];
+		of.usable = captured && !vkd3dInterop && !wantShared && params.GetOr<uint32_t>("DLSSG.CameraMotionIncluded", 1) != 0u;
+		cameraRows.Frame(device.Get(), cmdList, of.usable ? frame.mvecs.Get() : nullptr, givenView, data.projectionMatrix, of, context->pairValid && !reset);
+	}
 	// A cut that neither the game nor its camera tells of is seen in the pictures
 	frame.cutLooked = false;
 	if (!camCutOn || !context->pairValid)
@@ -4787,7 +4804,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (captured && warp_probe::IsEnabled())
 	{
 		static constexpr float none[16]{};
-		warp_probe::ObserveFrame(viewKept ? none : data.viewMatrix, reset || !context->pairValid, nowTickMs);
+		warp_probe::ObserveFrame(viewKept || cameraWrong ? none : data.viewMatrix, reset || !context->pairValid, nowTickMs);
 	}
 	context->batchGeneratedThrough = 0;
 	context->directOutput = false;
@@ -6248,6 +6265,38 @@ FrameGenerator::RealSourceRef FrameGenerator::RealSourceForLaterEval(
 	return { gameBackbuffer, BackbufferState, false };
 }
 
+void FrameGenerator::TellSkip(ID3D12GraphicsCommandList* list, ID3D12Resource* buffer, bool skip, bool cut) noexcept
+{
+	if (vkd3dInterop || !list || !skipMarks.Needs(buffer, skip || cut))
+		return;
+	const auto desc = buffer->GetDesc();
+	D3D12_HEAP_PROPERTIES heap{};
+	ComPtr<ID3D12GraphicsCommandList2> list2;
+	if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width < sizeof(uint32_t) || list->GetType() == D3D12_COMMAND_LIST_TYPE_COPY ||
+		FAILED(buffer->GetHeapProperties(&heap, nullptr)) || heap.Type == D3D12_HEAP_TYPE_UPLOAD || FAILED(list->QueryInterface(IID_PPV_ARGS(&list2))))
+	{
+		if (!std::exchange(skipUnable, true))
+			Log::Warn("skip_hint \"state\":\"unable\",\"dimension\":{},\"bytes\":{},\"heap\":{}", static_cast<int>(desc.Dimension), desc.Width, static_cast<int>(heap.Type));
+		return;
+	}
+	// As the caller hands over its outputs. One that the CPU reads is always in COPY_DEST
+	const bool stays = heap.Type == D3D12_HEAP_TYPE_READBACK;
+	D3D12_RESOURCE_BARRIER b{};
+	b.Transition = { buffer, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST };
+	if (!stays)
+		list->ResourceBarrier(1u, &b);
+	if (!cut || !sceneCut.Tell(list, buffer))
+	{
+		const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER value{ buffer->GetGPUVirtualAddress(), skip ? 1u : 0u };
+		list2->WriteBufferImmediate(1u, &value, nullptr);
+	}
+	std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+	if (!stays)
+		list->ResourceBarrier(1u, &b);
+	if (skip && !std::exchange(skipTold, true))
+		Log::Info("skip_hint \"state\":\"told\",\"bytes\":{},\"heap\":{}", desc.Width, static_cast<int>(heap.Type));
+}
+
 // Streamline and OptiScaler name the queue that will run the list (DLSSG.CmdQueue, which DLSSNR-AMD's nr_asi_main.cpp goes by as well). The mod
 // otherwise learns of queues from two that it makes itself. Those of an overlay, of ReShade or of Streamline itself can be of another kind, and then
 // nothing tells when the GPU is done with this list: what it uses was only kept for some frames more, by counting
@@ -6434,8 +6483,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	};
 
 	const uint64_t evalNowMs = GetTickCount64();
-	const bool interpAsked = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u &&
-		params.GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0u) == 0u;
+	const auto skipHint = skip_hint::Of<ID3D12Resource>(params);
+	const bool interpAsked = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u && !skipHint.off;
 	// The game shows a menu or a film (GamePause.h)
 	const bool wasPaused = gamePause.paused;
 	if (earlyIndex == 1u)
@@ -6576,6 +6625,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 				show(outputReal);
 			if (output)
 				logOutput(show(output) ? xefg_mfg_outputs::How::Real : xefg_mfg_outputs::How::Left);
+			if (earlyInterpEnabled)
+				TellSkip(cmdList, skipHint.buffer, /*skip=*/true, /*cut=*/false);
 			if (!pairGameReadsDoneDroppedLogged)
 			{
 				pairGameReadsDoneDroppedLogged = true;
@@ -6745,6 +6796,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		grdMiss.hasAllInputs = false;
 		recordGameReadsDone(game_reads_done::Decide(grdMiss), earlyIndex == 1u);
 		missedRealFrame();
+		TellSkip(cmdList, skipHint.buffer, /*skip=*/true, /*cut=*/false);
 		Log::Error("Missing depth or motion vectors");
 		return NGX_FAIL_INVALID_PARAMETER;
 	}
@@ -7423,6 +7475,8 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		logOutput(result != InterpolateResult::Interpolated ? How::Real :
 			currentExecRoute == ActiveExecRoute::VulkanWmma || context->lastUsedIntelBridge ? How::Later :
 			!context->directOutput ? How::Copied : composedIntoOutput ? How::Own : How::Xefg);
+		TellSkip(cmdList, skipHint.buffer, result != InterpolateResult::Interpolated,
+			result == InterpolateResult::Interpolated && context->frames[context->current].cutLooked);
 	}
 
 	if (profileThisFrame)

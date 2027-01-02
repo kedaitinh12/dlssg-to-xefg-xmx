@@ -635,8 +635,12 @@ The line beside it says what it is doing, and the picture is the ordinary one un
    rounded, 1 byte of 256 may be 1 apart. Any other difference, and it stays off. This needs a picture that isn't empty, so not a loading screen.
 3. *measuring both, for about 10 seconds*: both take turns, and the frame rate doesn't say anything yet.
 4. *on, same image, takes 8.0 % less time*, or *off: the ordinary kernels are as fast on this card*. While it's on, a step is compared again now and then.
+5. Two of the steps, 2 and 11 of the 12, have a second kernel that goes down the picture row by row: it keeps its weights in registers and reads each row once, where the
+   first one reads some of them again. Each of the two is compared and timed by itself, about 10 seconds for each, and runs only if it is faster. The line then ends
+   with *1 layer row by row* or *2 layers row by row*. In the log: `row_by_row`, and `row_by_row_off` if the driver refuses one or it writes something else. The other
+   kernels stay in use then. By its instructions this is for 1440p and up; whether a card gains anything isn't known yet.
 
-At another resolution 2 to 4 begin again. With **Size of the U-Net** or **Side frames' U-Net at 1/2** the first and the last of the 12 steps stay on the ordinary kernels, and with
+At another resolution 2 to 5 begin again. With **Size of the U-Net** or **Side frames' U-Net at 1/2** the first and the last of the 12 steps stay on the ordinary kernels, and with
 **The U-Net's inner layers** the steps that are left out stay so.
 
 What helps us: the name of the card, the driver's version, what the line said in the end, and the log (`dlssg_to_xefg_intel_is_better.log`, the lines with `aco_unet` and `d3d12_native_wmma`). If the game crashes
