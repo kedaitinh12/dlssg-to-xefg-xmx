@@ -3198,11 +3198,12 @@ namespace
 
 	// Cleaner UI takes each pixel that isn't as in the shown picture for interface, and with a film grain over that one it's all of them: nothing would be
 	// of use. So where the grain has been seen, the slot's picture without interface gets it, as all that isn't interface is the shown one's there
-	void RecordGrained(const Device& d, Feature& f, VkCommandBuffer command, Slot& slot) noexcept
+	// False if it isn't looked for
+	bool RecordGrained(const Device& d, Feature& f, VkCommandBuffer command, Slot& slot) noexcept
 	{
 		slot.grained = false;
 		if (!f.hudDecision.runCleanerUi || !f.hudDecision.cleanerUiByImage || !slot.hasHudless || !slot.bbView || !slot.hudlessView || !d.hudGrainedReady || !LooksForGrain(d))
-			return;
+			return false;
 		const int format = f.format == DXGI_FORMAT_R10G10B10A2_UNORM ? 1 : 0;
 		ZeroHudDiff(d, f, command, true);
 		StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
@@ -3234,6 +3235,7 @@ namespace
 			CopyImage(d, command, xvk::ImageOf(f.grained.Get()), VK_IMAGE_LAYOUT_GENERAL, xvk::ImageOf(slot.hudless.Get()), VK_IMAGE_LAYOUT_GENERAL, f.width, f.height);
 		StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
 			VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+		return true;
 	}
 
 	// A thin mark that stays while a panel slides, into the generated frames of a recording
@@ -4648,7 +4650,7 @@ namespace
 			++f.hudRealFrameCount;
 			f.hudReadbackSlot = VulkanPolicy::VkHudReadbackWriteSlot(f.hudRealFrameCount);
 			const int fmtIdx = (f.format == DXGI_FORMAT_R10G10B10A2_UNORM) ? 1 : 0;
-			RecordGrained(d, f, command, slot);
+			const bool lookedForCleanerUi = RecordGrained(d, f, command, slot);
 
 			if (f.hudDecision.runToneMapMatch && toneMatchHudless && toneMatchHudless->imageView && in.backbuffer->imageView)
 			{
@@ -4687,8 +4689,8 @@ namespace
 						RecordGrainLook(d, f, command, fmtIdx, slot.bbView, slot.hudlessView);
 					f.hudReadbackHasDiff[f.hudReadbackSlot] = true;
 					f.hudReadbackDiffFromToneMatch[f.hudReadbackSlot] = false;
-					f.hudReadbackLooked[f.hudReadbackSlot] = mayHaveGrain;
-					f.hudReadbackByGrain[f.hudReadbackSlot] = grain;
+					f.hudReadbackLooked[f.hudReadbackSlot] = mayHaveGrain || lookedForCleanerUi;
+					f.hudReadbackByGrain[f.hudReadbackSlot] = grain || slot.grained; // and the guard has measured that picture then
 				}
 				if (doStaticUpdate)
 				{
