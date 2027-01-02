@@ -47,7 +47,7 @@ struct RunConfig
 	// XEFG_FAST_NETWORKS_TEST, by the numbers of the faster sets of kernels (KernelContest): those that write something else, a bit for each, and how many
 	// times what they were their times are taken for, so that it's known who wins
 	uint32_t trialFails = 0u;
-	std::array<double, xefg_dp4a_perf::KernelContest::kMost> takes{ 1.0, 1.0, 1.0, 1.0 };
+	std::array<double, xefg_dp4a_perf::KernelContest::kMost> takes{ 1.0, 1.0, 1.0, 1.0, 1.0 };
 	bool timed = true;        // each part is timed against the way without the port, and stays where it takes less time
 	bool software = false;    // Vulkan by the CPU
 	double portTakes = 1.0;   // XEFG_NETWORK_TIMES_TEST: for the port's times
@@ -126,6 +126,9 @@ std::string GetPortSpeed() noexcept;
 // The faster kernels on DX12: Delta-FG's in waves of 32 on RDNA 2 (Dp4aFastKernels.h), and the usual ones in waves of 64 there and on RDNA 3. dir is the
 // delta_fg folder; an empty one keeps the folder that was given before. The switch works while the game runs.
 void ConfigureFastNetworks(bool enabled, const std::filesystem::path& dir) noexcept;
+// Direct3D 12 on RDNA 2: ACO's machine code is among the faster networks (the option AcoUNet)
+void SetAcoKernels(bool on) noexcept;
+std::string GetAcoStatus();
 void SetFastNetworksMeasureSuspended(bool suspended) noexcept;
 
 // The fusion U-Net at a part of its size, on DX12 with the dot product kernels and in AMD's and CUDA's chains for model 16: 0 whole, 1 three quarters, 2 half

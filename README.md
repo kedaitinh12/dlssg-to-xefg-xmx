@@ -526,6 +526,12 @@ own (`ShareFlows=0`). Meant for 2x and 3x. How much time it saves on a graphics 
 model on machine code that ACO, the compiler of Linux' driver for AMD, has made of Overclockers' kernels for these cards. **It is off, and nobody has run it on a real
 card yet**: the machine code has only run on an emulated processor. See [Trying ACO's kernels](#trying-acos-kernels-rx-7000-and-rx-9000).
 
+**Networks by ACO's kernels (DX12, RX 6000, Experimental)** is the same option on RX 6000 and the integrated graphics of RDNA 2 (the Steam Deck's, 680M, 610M). There are kernels for all
+three networks, for DP4A Performance and, with the setting below, for the XMX model: 29 of them, for every layer but those that read or write XeFG's textures. They are
+one more set for *Faster networks (DX12, RDNA 2)*, which has to be on: the mod compares every byte of what they write with the usual ones' output, then times them in the game against the
+other sets, and each network keeps the quickest. **Off, and nobody has run it on a real card yet.** The line beside it says what came of it, and the log has the lines with
+`dp4a_aco` and `dp4a_fast_networks`.
+
 **Faster networks for the XMX model** (`Model16UNet=1`, DX12 and Vulkan): the paths that run XeFG's XMX model on graphics cards without Intel's matrix cores (RX 6000,
 RTX and others) take the kernels of DP4A Performance for its U-Net and its two motion networks, too. The U-Net is the same network there with other
 weights, the motion networks have two layers more and a last layer of their own. The picture stays the same. On RX 6000 cards
@@ -652,6 +658,8 @@ rest on Mesa's software renderer with stand-ins for them. The log has the lines 
 
 `tools/aco` makes the file with the kernels, `xefg_mfg_programs\wmma\unet_chain\aco\aco_unet.bin`, out of `src/MfgPort/Aco/kernels` with Mesa 25.2.8, and `aco.yml` checks on every
 change that the committed one is exactly that and that each kernel does on all ten chips (gfx1100 to gfx1103, gfx1150 to gfx1153, gfx1200 and gfx1201) what the layer has to.
+`aco_rdna2.bin` beside it has RX 6000's, which are the DP4A kernels of this mod, Valarck and Delta-FG by the same compiler (`BuildAcoRdna2.py`). `aco.yml` checks these on an emulated
+processor, too: they write what the SPIR-V they are made of has to, byte for byte.
 
 ### Trying the tensor-core path
 

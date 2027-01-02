@@ -184,7 +184,7 @@ class KernelContest
 {
 public:
 	using State = KernelTrial::State;
-	static constexpr uint32_t kMost = 4u; // with the ordinary one
+	static constexpr uint32_t kMost = 5u; // with the ordinary one
 	struct Turn
 	{
 		uint32_t kernel;

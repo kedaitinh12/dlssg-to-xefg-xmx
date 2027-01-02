@@ -1530,6 +1530,19 @@ msgstr "Chạy mạng bằng kernel của ACO (Vulkan, RX 7000/9000, Thử nghi�
 msgid "Network by ACO's kernels (DX12, RX 7000/9000, Experimental)"
 msgstr "Chạy mạng bằng kernel của ACO (DX12, RX 7000/9000, Thử nghiệm)"
 
+msgid "Networks by ACO's kernels (DX12, RX 6000, Experimental)"
+msgstr "Chạy các mạng bằng kernel của ACO (DX12, RX 6000, Thử nghiệm)"
+
+msgid "Networks by ACO's kernels (DX12)"
+msgstr "Chạy các mạng bằng kernel của ACO (DX12)"
+
+msgid ""
+"Needs the faster networks above, and takes part in what they do. All three networks also come as machine code that ACO, the compiler of Linux'\n"
+"driver, has made for the RX 6000 and the graphics of processors with RDNA 2, and AMD's own compiler is left out. Same image: the mod compares what\n"
+"they write with what the usual ones write before it uses them. Then they are timed like the others, and each network keeps the quickest. Nobody has\n"
+"tried it on a card yet: if the game crashes with one of them, that one stays off the next time. Applies at once."
+msgstr "Cần bật Mạng chạy nhanh hơn ở trên và cùng tham gia phần so sánh của mục đó. Cả ba mạng có thêm bản mã máy do ACO, trình biên dịch của driver Linux, tạo sẵn cho RX 6000 và card tích hợp RDNA 2, không qua trình biên dịch của AMD. Hình y hệt: trước khi dùng, mod so những gì chúng ghi ra với shader thường. Sau đó chúng được đo thời gian như các bộ khác, mỗi mạng giữ bộ nhanh nhất. Chưa ai thử trên card thật: nếu game văng vì một kernel thì lần sau kernel đó sẽ tắt. Áp dụng ngay."
+
 msgid "Network by ACO's kernels (Vulkan)"
 msgstr "Chạy mạng bằng kernel của ACO (Vulkan)"
 

@@ -32,3 +32,5 @@ Both are off, both leave the picture as it is, and nobody has run them on a card
   driver gives Direct3D 12 their matrix cores. The mod compares every step with the usual one, then times both for
   about ten seconds and keeps the faster one. **Its last step with the composition** goes further, and needs *Warp colors in composition (DX12)*.
   In a Vulkan game the same option works with AMD's own driver for Windows, from the next start of the game on, without the last step. No card has tried it yet.
+  On RX 6000 and the graphics of processors with RDNA 2 it is called **Networks by ACO's kernels (DX12, RX 6000)** and covers all three networks. It needs
+  *Faster networks (DX12, RDNA 2)*, which compares and times it with the other sets and keeps the fastest for each network.

@@ -1141,6 +1141,7 @@ namespace
 		Plugin::options.cudaChain = false;
 		Plugin::options.acoUNet = false;
 		xefg_wmma::SetAcoUNet(false);
+		xefg_dp4a_port::SetAcoKernels(false);
 		Plugin::options.acoCompose = false;
 		xefg_wmma::SetAcoCompose(false);
 		Plugin::options.sharpMotion = false;
@@ -1397,6 +1398,7 @@ namespace
 		xefg_dp4a_port::SetDeepReuse(Plugin::options.deepReuse.load(std::memory_order_relaxed) + 1);
 		xefg_dp4a_port::SetCoarseReuse(Plugin::options.coarseReuse.load(std::memory_order_relaxed) + 1);
 		xefg_wmma::SetAcoUNet(Plugin::options.acoUNet.load(std::memory_order_relaxed));
+		xefg_dp4a_port::SetAcoKernels(Plugin::options.acoUNet.load(std::memory_order_relaxed));
 		xefg_wmma::SetAcoCompose(Plugin::options.acoCompose.load(std::memory_order_relaxed));
 		xefg_dp4a_port::ConfigureFastNetworks(Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed), {});
 		CurvedFrames::gCamera.store(CurvedFrames::Camera::Unknown, std::memory_order_relaxed);
@@ -2159,6 +2161,13 @@ namespace
 					  "memory: 42 MB at 1080p, 71 at 1440p, 158 at 4K. Not measured on any card yet: compare FPS with it on and off. Applies at once.");
 			}
 
+			const auto keepAco = [&](bool on) { // one option for all cards: RX 6000 has its line below
+				Plugin::options.acoUNet.store(on, std::memory_order_relaxed);
+				xefg_wmma::SetAcoUNet(on, true);
+				xefg_dp4a_port::SetAcoKernels(on);
+				api->SetBool(self, "AcoUNet", on);
+			};
+
 			// 3f2. The same U-Net on machine code that ACO has made (RX 7000 and 9000, on Vulkan with AMD's own driver alone)
 			if ((isD3D12 && xefg_wmma::HasAmdMatrixCores()) || (isVulkan && xefg_wmma::AcoVulkanHere()))
 			{
@@ -2169,9 +2178,7 @@ namespace
 					ScopedDisable dis(envLocked);
 					if (api->Checkbox(isVulkan ? "Network by ACO's kernels (Vulkan, RX 7000/9000, Experimental)" : "Network by ACO's kernels (DX12, RX 7000/9000, Experimental)", &acoOn))
 					{
-						Plugin::options.acoUNet.store(acoOn, std::memory_order_relaxed);
-						xefg_wmma::SetAcoUNet(acoOn, true);
-						api->SetBool(self, "AcoUNet", acoOn);
+						keepAco(acoOn);
 						NotifySettingChanged(NoticeKind::LiveSaved, isVulkan ? "Network by ACO's kernels (Vulkan)" : "Network by ACO's kernels (DX12)");
 					}
 				}
@@ -2255,6 +2262,29 @@ namespace
 					: "For DP4A Performance, and for the XMX model with the setting below. The frames stay the same: the mod compares what each shader writes with\n"
 					  "what the usual one writes, before it uses it. Then it times them in the game and keeps the quickest, for each of the three networks: the\n"
 					  "usual ones, Valarck's, and the usual ones with 64 pixels side by side (lanes) instead of 32. Applies immediately.");
+
+				if (!xefg_wmma::IsRdna3())
+				{
+					int envAco = 0;
+					const bool acoLocked = readEnvOverride(L"XEFG_ACO_UNET", envAco);
+					bool acoOn = acoLocked ? envAco != 0 : Plugin::options.acoUNet.load(std::memory_order_relaxed);
+					{
+						ScopedDisable dis(acoLocked || !fnOn);
+						if (api->Checkbox("Networks by ACO's kernels (DX12, RX 6000, Experimental)", &acoOn))
+						{
+							keepAco(acoOn);
+							NotifySettingChanged(NoticeKind::LiveSaved, "Networks by ACO's kernels (DX12)");
+						}
+					}
+					api->SameLine();
+					api->Text(xefg_dp4a_port::GetAcoStatus().c_str());
+					HelpFor("AcoUNet", acoLocked
+						? "Overridden by XEFG_ACO_UNET environment variable."
+						: "Needs the faster networks above, and takes part in what they do. All three networks also come as machine code that ACO, the compiler of Linux'\n"
+						  "driver, has made for the RX 6000 and the graphics of processors with RDNA 2, and AMD's own compiler is left out. Same image: the mod compares what\n"
+						  "they write with what the usual ones write before it uses them. Then they are timed like the others, and each network keeps the quickest. Nobody has\n"
+						  "tried it on a card yet: if the game crashes with one of them, that one stays off the next time. Applies at once.");
+				}
 			}
 
 			// 3e2. RDNA 3's matrix chain through Vulkan: each layer's sums in registers or in shared memory
@@ -5092,6 +5122,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.cudaChain = getBoolSetting("CudaChain", Plugin::options.cudaChain);
 	Plugin::options.acoUNet = getBoolSetting("AcoUNet", Plugin::options.acoUNet);
 	xefg_wmma::SetAcoUNet(Plugin::options.acoUNet);
+	xefg_dp4a_port::SetAcoKernels(Plugin::options.acoUNet);
 	Plugin::options.acoCompose = getBoolSetting("AcoCompose", Plugin::options.acoCompose);
 	xefg_wmma::SetAcoCompose(Plugin::options.acoCompose);
 	Plugin::options.sharpMotion = getBoolSetting("SharpMotion", Plugin::options.sharpMotion);

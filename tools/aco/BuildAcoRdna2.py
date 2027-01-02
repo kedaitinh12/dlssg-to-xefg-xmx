@@ -34,16 +34,30 @@ need = rdna3.need
 # Mesa's name, clang's, the machine in the ELF's header (LLVM's EF_AMDGPU_MACH_AMDGCN_*): Navi 21 to 24, Steam Deck, Rembrandt, Raphael and Mendocino
 chips = [('navi21', 'gfx1030', 0x36), ('navi22', 'gfx1031', 0x37), ('navi23', 'gfx1032', 0x38), ('vangogh', 'gfx1033', 0x39), ('navi24', 'gfx1034', 0x3e),
          ('rembrandt', 'gfx1035', 0x3d), ('raphael_mendocino', 'gfx1036', 0x45)]
-# Valarck's, which have no source here, and their shapes (check_dp4a_vulkan_manifest.py)
-ready = {name: repo / f'third_party/delta_fg/networks/{name}.spv' for name in ('DeltaUNetLayer7', 'DeltaUNetLayer9')}
-shaped = {name: {'layer': layer, 'OC': 16, 'PX': 2, 'WAVES': 4, 'OSPLIT': 1, 'BSPLIT': 1, 'TW': 16, 'patch': True} for name, layer in zip(ready, (7, 9))}
+# Delta-FG's and Valarck's, which have no source here, and their shapes (check_dp4a_vulkan_manifest.py)
+shaped = {'DeltaCoarseStride2': {'layer_name': 'Stride2In112', 'OC': 32, 'PX': 1, 'WAVES': 6, 'KSPLIT': 3},
+          'DeltaRefineStride2': {'layer_name': 'Stride2In32', 'OC': 32, 'PX': 1, 'WAVES': 1, 'KSPLIT': 1},
+          **{f'DeltaUNetLayer{layer}': {'layer': layer, 'OC': 16, 'PX': 2, 'WAVES': 4, 'OSPLIT': 1, 'BSPLIT': 1, 'TW': 16, 'patch': True} for layer in (7, 9)}}
+ready = {name: repo / f'third_party/delta_fg/networks/{name}.spv' for name in shaped}
+others = (1, 2, 10) # the U-Net's layers that have the usual kernels' shapes on Vulkan, by size
+
+
+def other_layers():
+    """Those, by the name that they have here"""
+    found = {}
+    for line in vulkan.UNET_DOT_CONFIGS[32]:
+        for layer in others:
+            config = line.split()[layer]
+            defines, meta = vulkan.unet_dot_pick(layer, config, 32)
+            found[f'AcoUNet{layer}_{config}'] = {'name': f'AcoUNet{layer}_{config}', 'source': 'PortUNetConvDot.comp', 'defines': [f'-D{k}={v}' for k, v in defines.items()], 'meta': {**meta, 'layer': layer}}
+    return found
 
 
 def jobs():
     """Every kernel that reads and writes buffers alone. The first and the last layer have XeFG's textures: those stay the driver's. The sums by which
     kernels are compared (PortTensorSums.comp) aren't the network's"""
     compiled = {j['name']: j for j in vulkan.aco_variants()[0] if j['source'] != 'PortTensorSums.comp'}
-    return {**compiled, **{name: None for name in ready}}
+    return {**compiled, **other_layers(), **{name: None for name in ready}}
 
 
 def made_from():
@@ -72,7 +86,7 @@ def make_spirv():
 
 def header(kernels, shapes):
     """What the mod has to know of each: what it computes, and how many groups that takes (NetworkPortPolicy.h, ConvDotGroups and UNetDotGroups)"""
-    known = dict(shaped)
+    known = {**shaped, **{name: job['meta'] for name, job in other_layers().items()}}
     for size in vulkan.aco_variants()[1]:
         for row in size['conv'] + size['unet']:
             known[row['variant']] = row
@@ -85,6 +99,14 @@ def header(kernels, shapes):
         lines.append('\t{{ "{}", AcoRdna2Kernel::{}, {}u, {}u, 32u, {}u, {}u, {}u, {}u, {}u, {}u, {}u, {}, {} }},'.format(
             name, what, n('layer', 0), shapes[name][0], n('WAVES', 2), n('OC', 16), n('PX', 1), n('KSPLIT', 1), n('OSPLIT', 1), n('BSPLIT', 1), n('TW', 0),
             str(n('patch', False)).lower(), str(n('channels_first', False)).lower()))
+    # Which one runs where
+    place = {name: i for i, name in enumerate(kernels)}
+    sizes = []
+    for index, size in enumerate(vulkan.aco_variants()[1]):
+        layers = {row['layer']: place[row['variant']] for row in size['unet']}
+        layers.update({layer: place[f'AcoUNet{layer}_{vulkan.UNET_DOT_CONFIGS[32][index].split()[layer]}'] for layer in others})
+        layers.update({v['layer']: place[name] for name, v in shaped.items() if 'layer' in v})
+        sizes.append('\t{ %d, { %s } },' % (place[size['conv'][0]['variant']], ', '.join(str(layers.get(i, -1)) for i in range(12))))
     return """#pragma once
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -108,6 +130,16 @@ inline constexpr AcoRdna2Kernel kAcoRdna2Kernels[]{
 """ + '\n'.join(lines) + """
 };
 
+// Which of them runs where, for a small picture, a medium one and a large one. -1: the layer has XeFG's textures, and none
+struct AcoRdna2Size
+{
+	int8_t coarse, unet[12];
+};
+inline constexpr AcoRdna2Size kAcoRdna2Sizes[]{
+""" + '\n'.join(sizes) + f"""
+}};
+inline constexpr int8_t kAcoRdna2CoarseDown = {place['DeltaCoarseStride2']}, kAcoRdna2Refine = {place['AcoRefine']}, kAcoRdna2RefineDown = {place['DeltaRefineStride2']}, kAcoRdna2Up = {place['AcoUNetUp']};
+""" + """
 } // namespace xefg_aco
 """
 

@@ -1817,6 +1817,17 @@ assert 0 < vh_cs.index("if (result != VK_SUCCESS && edit && edit->record.aco)") 
 assert "wanted.load(std::memory_order_acquire) != xefg_aco::Mode::Off" in ac_vk, "ACO on Vulkan: off, no dispatch is looked at"
 assert r"src\vulkan\AcoVulkan.cpp" in (root / "dlssg-to-xefg.vcxproj").read_text(encoding="utf-8"), "AcoVulkan.cpp isn't built"
 
+# RX 6000 has machine code for all three networks, as one more set of the DP4A port's faster kernels: the same option, one file in the package, a byte of it that is another one and
+# none is used, and nothing of it is handed to AMD's driver unless the option is on
+r2_bin, r2_h, dp_cs = (root / "src/MfgPort/Aco/aco_rdna2.bin").read_bytes(), *((root / p).read_text(encoding="utf-8") for p in ("src/MfgPort/Aco/AcoRdna2Kernels.h", "src/MfgPort/Dp4aNetworkPort.cpp"))
+r2_rows = [r.split("\t") for r in (root / "src/MfgPort/Aco/aco_rdna2.tsv").read_text(encoding="utf-8").splitlines()[1:]]
+r2_names = re.findall(r'^\t\{ "(\w+)", AcoRdna2Kernel::', r2_h, re.M)
+assert len(r2_names) == 29 and r2_names == [r[0] for r in r2_rows[:-1]], "AcoRdna2Kernels.h and aco_rdna2.tsv have the kernels in another order"
+assert r2_bin[:8] == b"XEMFGACO" and hashlib.sha256(r2_bin[48:]).digest() == r2_bin[16:48] and hashlib.sha256(r2_bin).hexdigest() == r2_rows[-1][-1], "aco_rdna2.bin isn't the one that aco_rdna2.tsv lists"
+assert r'Copy-Item "src\MfgPort\Aco\aco_rdna2.bin"' in (root / ".github/workflows/build.yml").read_text(encoding="utf-8"), "aco_rdna2.bin isn't in the package"
+assert "(test == 9u || (test == 0u && AcoWanted())) ? ReadAcoKernels(" in dp_cs and "std::memcmp(sum.data(), head.sha256, sum.size()) == 0)" in dp_cs, "RX 6000's ACO kernels: only with the option, and only the file of this build"
+assert pl_cpp.count("xefg_dp4a_port::SetAcoKernels(") == 4 and "xefg_dp4a_port::SetAcoKernels(" in (root / "src/host/XeFgHost.cpp").read_text(encoding="utf-8"), "RX 6000's ACO kernels: the option doesn't get there from everywhere"
+
 # 12.5i The U-Net's last step with the composition: off by default, in every list, given back by M1 and by both shutdowns. A step that was left out is recorded before
 # any other pass, before barriers that give its textures' memory away, before another heap and at the end of the list. The interface shown and Cleaner UI keep theirs
 ac_h, wr_cs = ((root / p).read_text(encoding="utf-8") for p in ("src/MfgPort/Aco/AcoCompose.h", "src/MfgPort/Wmma/wmma_route.cpp"))

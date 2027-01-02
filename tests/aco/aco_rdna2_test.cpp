@@ -159,14 +159,15 @@ void UNet(const aco::AcoRdna2Kernel& k, U outW, U outH)
 	Same(k, b, output, expected, outW, outH, groups.x, groups.y);
 }
 
-// PortConvDot.comp's, for the two motion networks: 224 channels, or 64
+// PortConvDot.comp's, for the two motion networks: 224 channels, or 64, and the layers before them that halve the picture
 void Motion(const aco::AcoRdna2Kernel& k, U w, U h, bool other)
 {
-	const U channels = string(k.name) == "AcoRefine" ? 64 : 224, blocks = channels / 16;
+	const string name = k.name;
+	const U channels = name.find("Refine") != string::npos ? 64 : 224, stride = name.ends_with("Stride2") ? 2 : 1, from = channels / stride, blocks = from / 16;
 	Bench b(channels * 100 + w + other);
-	const U padded = (w + 15) / 16 * 16 + 18, inPadded = padded + (other ? 16 : 0);
-	const size_t bytes = size_t{ blocks } * (h + 2) * padded * 16 + 65536, inBytes = size_t{ blocks } * (h + 2) * inPadded * 16 + 65536;
-	auto &input = b.Add(VaA, inBytes), &weights = b.Add(VaB, channels * channels * 9), &params = b.Add(VaC, channels * 8), &output = b.Add(VaD, bytes);
+	const U padded = (w + 15) / 16 * 16 + 18, inW = stride * w, inH = stride * h, inPadded = (inW + 15) / 16 * 16 + 18 + (other ? 16 : 0);
+	const size_t bytes = size_t{ channels / 16 } * (h + 2) * padded * 16 + 65536, inBytes = size_t{ blocks } * (inH + 2) * inPadded * 16 + 65536;
+	auto &input = b.Add(VaA, inBytes), &weights = b.Add(VaB, channels * from * 9), &params = b.Add(VaC, channels * 8), &output = b.Add(VaD, bytes);
 	for (U i = 0; i < channels; i++)
 	{
 		params[2 * i] = U(I(b.random() % 100001) - 50000);
@@ -176,7 +177,7 @@ void Motion(const aco::AcoRdna2Kernel& k, U w, U h, bool other)
 	auto groups = xefg_network_port::ConvDotGroups(k, w, h, channels);
 	if (k.channelsFirst) swap(groups.x, groups.y);
 	const auto before = output;
-	Dispatch(b, k, { w, h, padded, positive, shiftP | shiftN << 8, 0, h, inPadded, limit },
+	Dispatch(b, k, { w, h, padded, positive, shiftP | shiftN << 8, 0, inH, inPadded, limit },
 		{ { 1, { VaA, inBytes } }, { 2, { VaB, weights.size() * 4 } }, { 3, { VaC, params.size() * 4 } }, { 4, { VaD, bytes } } }, groups.x, groups.y);
 	auto expected = before;
 	for (U oc = 0; oc < channels; oc++)
@@ -187,7 +188,7 @@ void Motion(const aco::AcoRdna2Kernel& k, U w, U h, bool other)
 				for (U tap = 0; tap < 9; tap++)
 					for (U cb = 0; cb < blocks; cb++)
 						for (U d = 0; d < 4; d++)
-							sum += I(Dot(input[((size_t{ cb } * (h + 2) + y + tap / 3) * inPadded + x + tap % 3) * 4 + d], weights[oc / 16 * (9 * blocks * 64) + oc % 16 * 4 + (tap * blocks + cb) * 64 + d]));
+							sum += I(Dot(input[((size_t{ cb } * (inH + 2) + y * stride + tap / 3) * inPadded + x * stride + tap % 3) * 4 + d], weights[oc / 16 * (9 * blocks * 64) + oc % 16 * 4 + (tap * blocks + cb) * 64 + d]));
 				const I v = clamp(sum + I(params[2 * oc]), -I(limit), I(limit) - 1), negative = I(params[2 * oc + 1]);
 				const I result = ((I(positive) * max(v, 0) + I(1u << (shiftP - 1))) >> shiftP) + ((min(v, 0) * negative + I(1u << (shiftN - 1))) >> shiftN);
 				Put(expected, ((size_t{ oc / 16 } * (h + 2) + y + 1) * padded + x + 1) * 4 + oc % 16 / 4, oc % 4, U(clamp(result, -128, 127)));
@@ -249,7 +250,7 @@ int main(int argc, char** argv)
 	{
 		if (argc > 2 && string(argv[2]) != k.name) continue;
 		if (k.what == aco::AcoRdna2Kernel::Motion)
-			for (const auto& [w, h] : string(k.name) == "AcoRefine" ? vector<pair<U, U>>{ { 37, 11 }, { 61, 34 } } : vector<pair<U, U>>{ { 30, 17 }, { 7, 3 } })
+			for (const auto& [w, h] : string(k.name).find("Refine") != string::npos ? vector<pair<U, U>>{ { 37, 11 }, { 61, 34 } } : vector<pair<U, U>>{ { 30, 17 }, { 7, 3 } })
 				for (const bool other : { false, true }) Motion(k, w, h, other);
 		else // an odd size, one of whole tiles, and one smaller than a tile
 			for (const auto& [w, h] : { pair<U, U>{ 37, 11 }, { 64, 16 }, { 5, 3 } })
