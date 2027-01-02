@@ -5,6 +5,7 @@
 // without an administrator's rights. And every frame says what it is to a PresentMon that is running.
 
 #include "MeasurePolicy.h"
+#include "../Timing/CardHolders.h"
 #include "../Timing/CardSensors.h"
 
 #include <dxgi1_4.h>

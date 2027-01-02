@@ -32,6 +32,8 @@ python3 "$root/package/programs.py" "$folder/dlssg/xefg_mfg_programs" "$root/bin
 cp "$root/../LICENSE" "$root/NOTICE.md" "$root/README.md" "$folder/"
 cp "$root/third_party/zstd/LICENSE" "$folder/LICENSE.zstd"
 cp "$root/../third_party/dxil_spirv/LICENSE.txt" "$folder/LICENSE.dxil-spirv"
+sed "s/@EDITION@/Linux/" "$root/../tools/package/Get-files.sh" > "$work/Get-files.sh" # for libxess_fg.dll, which isn't in the package
+chmod +x "$work/Get-files.sh"
 zip=$root/bin/XeMFG-Linux${number:+-$number}.zip; rm -f "$zip"
-(cd "$work" && python3 -m zipfile -c "$zip" custom)
+(cd "$work" && python3 -m zipfile -c "$zip" custom Get-files.sh)
 echo "$zip, needs glibc $newest"

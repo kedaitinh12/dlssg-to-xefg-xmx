@@ -14,6 +14,7 @@
 #include "DriverOptimize.h"
 #include "LastView.h"
 #include "Timing/CardPolicy.h"
+#include "Timing/CardHolders.h"
 #include "Timing/CardSensors.h"
 #include "Timing/GpuProfiler.h"
 #include "GameReadsDonePolicy.h"

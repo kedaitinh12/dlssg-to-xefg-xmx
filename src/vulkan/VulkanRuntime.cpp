@@ -13,6 +13,7 @@
 // game's output. Nothing is submitted here: the game submits its command buffer.
 #include "../VulkanRuntime.h"
 #include "../PerfOptions.h"
+#include "../Timing/CardHolders.h"
 #include "../Timing/FeatureMeasure.h"
 #include "../Timing/MfgOutputsPolicy.h"
 
@@ -1472,6 +1473,8 @@ namespace
 		default:
 			break;
 		}
+		if (f.vramGuard.active)
+			xefg_card::AskForHolders(d.d3d->GetAdapterLuid(), 0u, [](size_t programs, double mb) { Log::Info("Vulkan: {} other programs have {:.0f} MB of the graphics card's memory. The menu names the largest", programs, mb); });
 		return f.vramGuard.active;
 	}
 

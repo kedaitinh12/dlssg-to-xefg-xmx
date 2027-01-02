@@ -27,8 +27,9 @@ Everything goes beside the game's `.exe`. In Unreal games that is the one in `<G
    has 32 or 64 bits, copies what belongs there, and says what is still missing. By hand that is:
    - 64-bit game: `XeMFG-Standalone64.asi`
    - 32-bit game: `XeMFG-Standalone32.asi`
-   - for both: `XeMFG-Host.exe`, `XeMFG-Standalone.ini`, `Get-files.bat`, and the folders `custom` and `XeMFG-SR`
-3. Double-click `Get-files.bat` beside the game and choose **Intel XeFG**. On an RTX card you can take **NVIDIA DLSS** as well, for guide 03.
+   - for both: `XeMFG-Host.exe`, `XeMFG-Standalone.ini`, `Get-files.bat` (Linux: `Get-files.sh`), and the folders `custom` and `XeMFG-SR`
+3. Double-click `Get-files.bat` beside the game and choose **Intel XeFG**. On an RTX card you can take **NVIDIA DLSS** as well, for guide 03. On Linux it is
+   `bash Get-files.sh`, in a terminal in that folder.
 4. Set the game to **borderless** or **windowed**, and start it.
 
 Can't a dll go beside the game? Guide 07 has a way from outside.

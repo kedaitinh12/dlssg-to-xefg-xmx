@@ -10,6 +10,7 @@
 #include "standalone/SceneTally.h"
 #include "standalone/front/FsrCards.h"
 #include "standalone/TestRunPolicy.h"
+#include "Timing/HolderPolicy.h"
 #include "standalone/outside/OutsidePolicy.h"
 #include "standalone/scene/KnownTaa.h"
 
@@ -1014,6 +1015,24 @@ int main(int argc, char**)
 			r.inRamMB = 700.0;
 			CHECK(CardLines(0.97, r) == "Graphics card  97 %, 2715 MHz, 71 C, 98 % of its power\n   the game has 9210 MB on it, and may have 11300\n   its clock is held back: power, heat\n"
 				"   its memory is full: 700 MB of the game went into RAM, which stutters\n");
+			CHECK(CardLines(-1.0, r, "chrome.exe 612 MB").ends_with("which stutters\n   also in its memory: chrome.exe 612 MB\n"));
+			r.inRamMB = 0.0; // and not while there is room
+			CHECK(CardLines(-1.0, r, "chrome.exe 612 MB").find("chrome") == std::string::npos);
+		}
+		{
+			// Whose memory a counter of Windows' is about, and what is said of them
+			using xefg_card::ProcessOf;
+			CHECK(ProcessOf(L"pid_1234_luid_0x00000000_0x0000D2F1_phys_0", 0u, 0xD2F1u) == 1234u && ProcessOf(L"pid_7_luid_0xFFFFFFFF_0xfffffffe_phys_1", 0xFFFFFFFFu, 0xFFFFFFFEu) == 7u);
+			CHECK(ProcessOf(L"pid_1234_luid_0x00000000_0x0000D2F1_phys_0", 0u, 0xD2F2u) == 0u && ProcessOf(L"pid_1234_luid_0x00000001_0x0000D2F1_phys_0", 0u, 0xD2F1u) == 0u); // another card's
+			for (const wchar_t* const bad : { L"", L"pid_", L"pid__luid_0x0_0x0_phys_0", L"pid_12", L"pid_99999999999_luid_0x0_0x0_phys_0", L"pid_1_luid_0x_0x0_phys_0", L"pid_1_luid_0x0_0x0",
+					 L"pid_1_luid_0x000000000000000_0x1FFFFFFFF_phys_0", L"pid_12a_luid_0x0_0x0_phys_0", L"_Total" })
+				CHECK(ProcessOf(bad, 0u, 0u) == 0u);
+			xefg_card::HolderList list;
+			CHECK(list.Text().empty() && list.Sum().first == 0u);
+			for (const auto& [name, mb] : { std::pair{ "chrome.exe", 300.0 }, { "a.exe", 49.0 }, { "Discord.exe", 210.4 }, { "chrome.exe", 312.0 }, { "", 900.0 }, { "b.exe", 90.0 }, { "c.exe", 51.0 }, { "d.exe", -1.0 } })
+				list.Add(name, mb);
+			CHECK(list.Text() == "chrome.exe 612 MB, Discord.exe 210 MB, b.exe 90 MB" && list.Text(1u) == "chrome.exe 612 MB");
+			CHECK(list.Sum().first == 4u && std::fabs(list.Sum().second - 963.4) < 1e-9);
 		}
 		{
 			// How busy the graphics card is: a part of it that doesn't answer isn't idle

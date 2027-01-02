@@ -21,9 +21,11 @@ generates with the scene.
 1. You need a GPU and driver with Vulkan 1.3, glibc 2.38 or newer (Ubuntu 24.04, Debian 13, Fedora 39, Arch), and a native Vulkan game that works with NativeScaler's frame generation.
 2. Unpack the zip into the `OptiScaler` folder next to the game's executable (create it if there is none), or into `~/.local/lib/nativescaler` for all games.
 3. Put `libxess_fg.dll` from XeFG 1.3.1 or 1.3.4 next to the `custom` folder. OptiScaler comes with it, and so does Intel's [XeSS SDK](https://github.com/intel/xess). The network and XeFG's
-   shaders are read from this file on your computer. None of its code runs, and nothing of it is in this package.
+   shaders are read from this file on your computer. None of its code runs, and nothing of it is in this package. `bash Get-files.sh`, in a terminal in that folder, gets it from Intel's page and puts
+   it there.
 
    ```
+   Get-files.sh
    libxess_fg.dll
    custom/
      XeMFG/

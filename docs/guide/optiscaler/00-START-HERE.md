@@ -23,6 +23,9 @@ Use it in single-player games. Anti-cheat software can take any changed dll for 
    - NVIDIA's DLSS dlls, for guide 09.
    - Intel's `libxess_fg.dll`, if it is missing.
    - On an Intel Arc: FSR 4, DLSS and ray reconstruction on its matrix units, for guides 07 and 09.
+
+   On Linux it is `bash Get-files.sh`, in a terminal in that folder, with the same choices. `Setup.bat` is for Windows: there you copy `custom` and `plugins` into the folder in which your OptiScaler looks
+   (`OptiScaler`, beside the game's `.exe`) and set the lines below by hand.
 4. Start the game and press **Insert**.
 
 `Setup.bat` changes only these lines of `OptiScaler.ini`, and keeps the file as it was in `OptiScaler.ini.before-XeMFG`:

@@ -41,6 +41,7 @@
 #include "VulkanPrograms.h"
 #include "VulkanProvider.h"
 #include "VulkanRuntime.h"
+#include "Timing/CardHolders.h"
 #include "Timing/FeatureMeasure.h"
 #include "Timing/MfgOutputsPolicy.h"
 #include "XeFG.h"
@@ -474,6 +475,12 @@ namespace
 					"Local VRAM usage reached the Adaptive VRAM guard threshold (budget - 200 MiB).\n"
 					"Multi-Frame Generation is temporarily stepped down to prevent VRAM swap stutter.\n"
 					"Turn off 'Adaptive VRAM guard' below or reduce VRAM usage to restore the full multiplier.");
+				if (const std::string others = xefg_card::HoldersText(); !others.empty())
+				{
+					api->Text(std::format("Also in the card's memory: {}", others).c_str());
+					api->ItemTooltip("Other programs that Windows counts on this graphics card. Close what you don't need, and there is more room for the game.\n"
+									 "They are only named here, never in the log.");
+				}
 			}
 			else if (current.requestedFrames > current.generatedFrames)
 			{

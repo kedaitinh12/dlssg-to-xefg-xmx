@@ -1735,6 +1735,12 @@ for folder in re.findall(r'L"fsr4\\\\([a-z0-9-]+)\\\\"', (root / "src/standalone
     assert folder in re.search(r"for card in ([^;]+); do", make)[1].split(), f"make_packages.sh: FsrCards.h looks for fsr4\\{folder}"
 get_files = (pack / "Get-files.bat").read_text(encoding="ascii")
 assert get_files.count("#SCRIPT#") == 2 and get_files.index("exit /b") < get_files.rindex("#SCRIPT#") and "$edition = '@EDITION@'" in get_files, "Get-files.bat: the batch part has to end before the script"
+# The one for Linux gets the same files, and is in each of the three packages
+get_sh = (pack / "Get-files.sh").read_text(encoding="ascii")
+assert subprocess.run(["bash", "-n", pack / "Get-files.sh"]).returncode == 0 and "edition='@EDITION@'" in get_sh and "\r" not in get_sh, "Get-files.sh"
+hashes = lambda text: {h.lower() for h in re.findall(r"\b[0-9a-fA-F]{64}\b", text)}
+assert len(hashes(get_sh)) == 4 and hashes(get_sh) < hashes(get_files) and set(re.findall(r"/(?:DLSS|xess)/([0-9a-f]{40})", get_sh)) < set(re.findall(r"/(?:DLSS|xess)/([0-9a-f]{40})", get_files)), "Get-files.sh gets other files than Get-files.bat"
+assert '"$here/Get-files.sh" > "$1/Get-files.sh"' in make and "custom Get-files.sh" in (root / "linux/package/make.sh").read_text(encoding="utf-8"), "Get-files.sh isn't in the packages"
 with tempfile.TemporaryDirectory() as there:
     for edition in ("OptiScaler", "Standalone"):
         to = Path(there) / edition

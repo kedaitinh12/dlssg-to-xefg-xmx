@@ -323,7 +323,7 @@ function Test-Plugin([string]$game) {
         $first = [IO.Directory]::GetFiles($dir, '*.dll') | ForEach-Object { [IO.Path]::GetFileName($_) } | Sort-Object | Select-Object -First 1
         if ($first -and $first -ne $dll) { Bad "the mod as the first dll in $dir. OptiScaler takes the first one, and that is $first. Move it away" }
         $pack = @(Read-Pack $main)
-        Test-Pack $pack $main @('Setup.bat', 'Get-files.bat')
+        Test-Pack $pack $main @('Setup.bat', 'Get-files.bat', 'Get-files.sh')
     }
     if ($folder -eq $name) { Ok "FGNvngxReplacement=$name" } else { Bad "FGNvngxReplacement=$name in [FrameGen]. It is '$folder', so OptiScaler takes another mod, or none" }
     $plugins = Get-Key $lines 'Plugins.Path'
@@ -399,7 +399,7 @@ function Test-Alone([string]$game) {
         $is = Get-Bits $loads
         if ($is -and $bits -and $is -ne $bits) { Bad "an ASI loader with $bits bits. $([IO.Path]::GetFileName($loads)) has $is" } else { Ok "the ASI loader ($([IO.Path]::GetFileName($loads)))" }
     }
-    Test-Pack @(Read-Pack $game) $game @($wrong, 'Setup.bat', 'Get-files.bat')
+    Test-Pack @(Read-Pack $game) $game @($wrong, 'Setup.bat', 'Get-files.bat', 'Get-files.sh')
     if (Is-File (At $game 'libxess_fg.dll')) { Ok 'libxess_fg.dll' } else { Note "Intel's libxess_fg.dll isn't there, so Frayxel makes the frames. Get-files.bat gets it" }
 }
 

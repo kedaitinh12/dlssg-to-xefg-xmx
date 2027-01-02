@@ -372,8 +372,9 @@ private:
 	int64_t last = 0;
 };
 
-// What the graphics card says of itself, for the table. busy: 0 to 1, below 0 when it isn't known, as with everything here: then it isn't there
-inline std::string CardLines(double busy, const xefg_card::Reading& r)
+// What the graphics card says of itself, for the table. busy: 0 to 1, below 0 when it isn't known, as with everything here: then it isn't there.
+// others: HoldersText, for when the game lacks memory
+inline std::string CardLines(double busy, const xefg_card::Reading& r, const std::string& others = {})
 {
 	std::string s;
 	const auto add = [&s](double v, const char* format) {
@@ -392,6 +393,8 @@ inline std::string CardLines(double busy, const xefg_card::Reading& r)
 		s += "   its clock is held back: " + xefg_card::SlowedText(r.slowed, ", ") + "\n";
 	if (xefg_card::Spills(r.inRamMB))
 		s += "   its memory is full: " + xefg_card::Number(r.inRamMB, "%.0f") + " MB of the game went into RAM, which stutters\n";
+	if (xefg_card::Spills(r.inRamMB) && !others.empty())
+		s += "   also in its memory: " + others + "\n";
 	return s;
 }
 

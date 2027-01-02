@@ -10,7 +10,7 @@ build's own tests run with, without guides and without the files of others.)
 
 In both the menus' languages are in `custom\XeMFG XMX\dlssg\languages`, from the folder [languages](../languages) of this repository, with a `template.pot` that the build makes from the code.
 
-Each has `XeMFG-Guide` with a guide for every feature that it has ([docs/guide](guide)), the changelog and the licenses, `Get-files.bat`, and `Setup.bat`.
+Each has `XeMFG-Guide` with a guide for every feature that it has ([docs/guide](guide)), the changelog and the licenses, `Get-files.bat`, `Get-files.sh`, which is the same for Linux, and `Setup.bat`.
 
 `Setup.bat` puts the package into a game, says what is missing, and takes it out again. In the edition for OptiScaler it goes where OptiScaler looks (`[Libraries] OptiDllPath`, the folder `OptiScaler`, or
 beside its dll), and the few lines of `OptiScaler.ini` that it needs are set: `LoadAsiPlugins` always, the choice of frame generation only where the player has made none. A backup and a record make

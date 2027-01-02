@@ -31,6 +31,9 @@ start() { # <folder> <edition>
     sed "s/@EDITION@/$2/; s/\$/\r/" "$here/$bat" > "$1/$bat"
     grep -q "'$2' # OptiScaler or Standalone" "$1/$bat"
   done
+  sed "s/@EDITION@/$2/" "$here/Get-files.sh" > "$1/Get-files.sh" # the same for Linux
+  grep -q "^edition='$2' # OptiScaler or Standalone" "$1/Get-files.sh"
+  chmod +x "$1/Get-files.sh"
 }
 
 # One of the two for Intel's Arc graphics, in a folder of its own

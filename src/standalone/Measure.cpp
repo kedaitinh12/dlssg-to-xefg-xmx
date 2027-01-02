@@ -168,8 +168,11 @@ void Meter::Look(const LUID& adapter, uint32_t process) noexcept
 {
 	busy.store(load.Next(adapter, Now()), std::memory_order_relaxed);
 	std::scoped_lock guard(mutex);
-	if (On())
-		sensors.Start(adapter, process);
+	if (!On())
+		return;
+	sensors.Start(adapter, process);
+	if (xefg_card::Spills(source.card.inRamMB))
+		xefg_card::AskForHolders(adapter, process);
 }
 
 void Meter::Rest() noexcept
@@ -276,7 +279,7 @@ const char* Meter::Text(double makeMs, uint32_t frames, double waitsMs, double w
 			line("   %u generated in %.1f ms\n", frames, makeMs);
 		if (waitsMs >= 0.0)
 			line("   turned %.2f ms after the mouse was read, %.2f ms one time in ten\n", waitsMs, waitsMostMs);
-		line("%s", CardLines(card, source.card).c_str());
+		line("%s", CardLines(card, source.card, xefg_card::HoldersText()).c_str());
 		if (used != 0u && text[used - 1u] == '\n')
 			text[used - 1u] = 0;
 	}

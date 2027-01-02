@@ -917,6 +917,14 @@ msgid ""
 "Turn off 'Adaptive VRAM guard' below or reduce VRAM usage to restore the full multiplier."
 msgstr "VRAM đã dùng tới ngưỡng của Canh VRAM tự động (mức cho phép trừ 200 MiB). Tạo nhiều khung tạm được giảm bậc để tránh giật do tràn VRAM. Hãy tắt 'Canh VRAM tự động' bên dưới hoặc dùng ít VRAM hơn để có lại đủ bội số."
 
+msgid "Also in the card's memory: {}"
+msgstr "Cũng đang nằm trong bộ nhớ card: {}"
+
+msgid ""
+"Other programs that Windows counts on this graphics card. Close what you don't need, and there is more room for the game.\n"
+"They are only named here, never in the log."
+msgstr "Các chương trình khác mà Windows tính trên card này. Đóng cái nào không cần thì game có thêm chỗ. Tên của chúng chỉ hiện ở đây, không bao giờ ghi vào log."
+
 msgid "Generating {}x (context cap, requested {}x)"
 msgstr "Đang tạo {}x (giới hạn của context, yêu cầu {}x)"
 

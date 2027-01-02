@@ -2929,6 +2929,8 @@ bool FrameGenerator::PollVramGuard(uint32_t requestedCount) noexcept
 	default:
 		break;
 	}
+	if (vramGuard.active)
+		xefg_card::AskForHolders(device->GetAdapterLuid(), 0u, [](size_t programs, double mb) { Log::Info("{} other programs have {:.0f} MB of the graphics card's memory. The menu names the largest", programs, mb); });
 
 	return vramGuard.active;
 }
