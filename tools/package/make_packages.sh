@@ -33,6 +33,14 @@ start() { # <folder> <edition>
   done
 }
 
+# One of the two for Intel's Arc graphics, in a folder of its own
+arc() { # <its name> <SHA-256> <folder> <the package>
+  mkdir -p "$3"
+  7z x -y -bso0 -bsp0 "-o$3" "$others/arc-${1%.dll}.7z" "$1"
+  echo "$2  $3/$1" | sha256sum -c --quiet
+  cp "$others/arc-readme.md" "$4/$guide/licenses/Intel-Arc-files.md"
+}
+
 opti="$out/OptiScaler"
 start "$opti" OptiScaler
 mkdir "$opti/plugins"
@@ -49,6 +57,11 @@ unzip -q "$others/openrr-gfx11.zip" "opennr-rr/*" -d "$rr"
 mkdir "$opti/$guide/licenses/OpenRR"
 unzip -q "$others/openrr.zip" LICENSE "*.md" -x "opennr-rr/*" -d "$opti/$guide/licenses/OpenRR"
 cp "$others/openrr-source.zip" "$opti/$guide/licenses/OpenRR/openrr-0.2.4-source.zip"
+
+# For Intel's Arc graphics. Not in the folder custom: OptiScaler takes the first dll for ray reconstruction there on every card that isn't NVIDIA's, and a Radeon can't
+# run this one. Get-files.bat puts them there
+arc nvngx.dll b0bdc9b4914f6b56415ddb9886b26644e8b77cca7cd060664af6afa5ce5abfaa "$opti/Intel-Arc/dlss" "$opti"
+arc nvngx_dlssd.dll 76d1da665747562496e1d14fbeae07d06cad78ce27a88c2238199e83e27c52e7 "$opti/Intel-Arc/dlssd" "$opti"
 
 alone="$out/Standalone"
 start "$alone" Standalone
@@ -74,6 +87,7 @@ unzip -q "$others/opensr.zip" OpenSrRuntime.dll "opensr/*" "opensr-gfx11/*" "ope
 mkdir "$alone/$guide/licenses/OpenSR"
 unzip -q "$others/opensr.zip" LICENSE "*.md" -d "$alone/$guide/licenses/OpenSR"
 cp "$others/opensr-source.zip" "$alone/$guide/licenses/OpenSR/opensr-0.1.6-source.zip"
+arc nvngx.dll b0bdc9b4914f6b56415ddb9886b26644e8b77cca7cd060664af6afa5ce5abfaa "$sr/arc" "$alone" # taken on Intel's cards with matrix units only (FsrCards.h)
 unzip -q "$others/odd-dlss.zip" nvngx.dll -d "$sr/odd-dlss" # not beside nvngx_dlss.dll: there it would be taken on every card (UpscalerDlss.cpp)
 mkdir "$alone/$guide/licenses/Odd-DLSS"
 unzip -q -j "$others/odd-dlss-source.zip" odd-dlss/LICENSE -d "$alone/$guide/licenses/Odd-DLSS"
@@ -86,11 +100,12 @@ for kernels in shaders shaders-aco shaders-gfx11 aco; do need "$rr/opennr-rr/$ke
 for card in rx7000 rx6000 igpu-rdna3 igpu-rdna2; do
   for kind in exact lossy; do need "$sr/fsr4/$card/$kind/amd_fidelityfx_upscaler_dx12.dll"; done
 done
-for f in XeMFG-SR/{OpenSrRuntime.dll,opensr,opensr-gfx11,opensr-gfx103,odd-dlss/nvngx.dll} UnityUpscalerBridge/UnityUpscalerBridge.{asi,ini}; do need "$alone/$f"; done
+for f in XeMFG-SR/{OpenSrRuntime.dll,opensr,opensr-gfx11,opensr-gfx103,odd-dlss/nvngx.dll,arc/nvngx.dll} UnityUpscalerBridge/UnityUpscalerBridge.{asi,ini}; do need "$alone/$f"; done
 # The mod's dll is the only one beside itself
 for d in "$opti" "$alone"; do [ "$(find "$d/$mod" -maxdepth 1 -iname "*.dll" -printf "%f ")" = "dlssg_to_xefg_intel_is_better.dll " ]; done
-# What may not be handed on: NVIDIA's, and XeFG. Get-files.bat gets those
-if find "$out" -iname "nvngx_*.dll" -o -iname "sl.*.dll" -o -iname "libxess_fg.dll" | grep .; then echo "These may not be in a package"; exit 1; fi
+for f in dlss/nvngx.dll dlssd/nvngx_dlssd.dll; do need "$opti/Intel-Arc/$f"; done
+# What may not be handed on: NVIDIA's, and XeFG. Get-files.bat gets those. The one for Arc graphics has the name of NVIDIA's for OptiScaler, and arc() has compared its hash
+if find "$out" -iname "nvngx_*.dll" -o -iname "sl.*.dll" -o -iname "libxess_fg.dll" | grep -vxF "$opti/Intel-Arc/dlssd/nvngx_dlssd.dll" | grep .; then echo "These may not be in a package"; exit 1; fi
 
 # By this Setup.bat knows which files are the package's own, and whether one is missing or not whole
 list=$(mktemp)

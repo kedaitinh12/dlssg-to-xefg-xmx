@@ -369,6 +369,7 @@ struct FastNetworksStats
 {
     bool active = false;
     std::string reason = "off_in_menu";
+    bool others = false; // a card that isn't RDNA 2
 };
 void SetFastNetworksEnabled(ID3D12Device* device, bool on) noexcept;
 void SetFastNetworksEnvOverride(ID3D12Device* device, bool set, bool val) noexcept;

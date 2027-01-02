@@ -94,6 +94,8 @@ bool mayBegin = true;
 uint32_t settled = 0u;
 // Of the picture that is recorded
 uint32_t acoRuns = 0u, ordinaryRuns = 0u;
+uint64_t ordinaryGroups = 0u; // of a picture, which tells one set of tiles from another
+std::string chainLogs;
 uint32_t acoSteps = 0u, sweptSteps = 0u; // a bit for each
 std::string lastLog, logs;
 
@@ -208,6 +210,8 @@ void STDMETHODCALLTYPE Dispatch(ID3D12GraphicsCommandList* l, UINT x, UINT y, UI
 {
 	const bool aco = current != xefg_aco::Kernel::Count;
 	aco ? ++acoRuns : ++ordinaryRuns;
+	if (!aco)
+		ordinaryGroups += uint64_t{ x } * y * z;
 	uint32_t times = slowOrdinary;
 	if (aco)
 	{
@@ -451,7 +455,7 @@ xefg_deep_reuse::Layers TakeDeep(uint32_t, uint32_t) noexcept
 // A picture. True: the chain made it
 bool Picture(std::vector<uint8_t>* shown = nullptr)
 {
-	acoRuns = ordinaryRuns = acoSteps = sweptSteps = 0u;
+	acoRuns = ordinaryRuns = acoSteps = sweptSteps = 0u, ordinaryGroups = 0u;
 	Open();
 	runtime.TickBeforeExecute(list.Get());
 	ComputeRootState host;
@@ -495,13 +499,15 @@ bool Picture(std::vector<uint8_t>* shown = nullptr)
 
 std::vector<uint8_t> ordinary; // the picture that every one has to be
 
-void Install(const std::filesystem::path& folder, bool ways = false)
+void Install(const std::filesystem::path& folder, bool ways = false, UNetArch arch = UNetArch::Rdna4, int smallTiles = 0)
 {
 	RuntimeCallbacks cb;
 	cb.log = [](const char* stage, const std::string& fields) noexcept {
 		std::printf("  %s {%s}\n", stage, fields.c_str());
 		if (std::strcmp(stage, "aco_unet") == 0)
 			lastLog = fields, logs += fields + "\n";
+		else
+			chainLogs += fields + "\n";
 	};
 	cb.takeDeepLayers = &TakeDeep;
 	cb.setRootSig = &SetRoot, cb.setPso = &SetPipeline, cb.setRootTable = &SetTable, cb.setRootConsts = &SetConstants, cb.setRootCbv = &SetCbv, cb.setRootSrv = &SetSrv,
@@ -513,7 +519,7 @@ void Install(const std::filesystem::path& folder, bool ways = false)
 	cb.aco.alone = []() noexcept { return alone; };
 	cb.aco.begin = []() noexcept { return mayBegin; };
 	cb.aco.settled = []() noexcept { ++settled; };
-	Check(runtime.Install(device.Get(), folder, UNetArch::Rdna4, true, UNetArch::Rdna4, UNetChainEnvMode::Default, false, 0, 0, cb, kPictureW * 2u, kPictureH * 2u), "Install");
+	Check(runtime.Install(device.Get(), folder, arch, true, arch, UNetChainEnvMode::Default, false, 0, 0, smallTiles, cb, kPictureW * 2u, kPictureH * 2u), "Install");
 	for (uint32_t i = 0u; i < 6000u && !runtime.Ready(); ++i)
 	{
 		Picture();
@@ -762,11 +768,131 @@ void Ways(const std::filesystem::path& folder)
 	Check(rooted == 0u && handedOut.size() == 13u && says("\"with_root_signature\":false"), "after a crash the root signature stays away: " + logs);
 }
 
+std::string Differs(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b)
+{
+	size_t count = 0u, first = a.size();
+	int most = 0;
+	for (size_t i = 0u; i < a.size(); ++i)
+		if (a[i] != b[i])
+		{
+			++count, first = (std::min)(first, i);
+			most = (std::max)(most, std::abs(int(int8_t(a[i])) - int(int8_t(b[i]))));
+		}
+	if (count == 0u)
+		return "the same";
+	return std::to_string(count) + " of " + std::to_string(a.size()) + " bytes, by " + std::to_string(most) + " at most, the first at " + std::to_string(first / 16u % kPictureW) +
+		", " + std::to_string(first / 16u / kPictureW) + " channel " + std::to_string(first % 16u);
+}
+
+// The small set is another picture: with which of its steps? A set that has one of them, and the first set's kernels for the others
+template <class F>
+void WhichStep(const std::filesystem::path& folder, F&& start)
+{
+	const auto tiny = folder / L"unet_chain" / L"amd_ext_rdna3_small", usual = folder / L"unet_chain" / L"amd_ext_rdna3";
+	const auto read = [](const std::filesystem::path& p) {
+		std::ifstream in(p);
+		std::vector<std::string> lines;
+		for (std::string line; std::getline(in, line);)
+			lines.push_back(line);
+		return lines;
+	};
+	const auto ofSmall = read(tiny / L"unet_chain.tsv");
+	auto ofUsual = read(usual / L"unet_chain.tsv");
+	for (size_t i = 1u; i < ofUsual.size(); ++i)
+		if (const size_t at = ofUsual[i].find("unet_"); at != std::string::npos)
+		{
+			const std::string file = ofUsual[i].substr(at, ofUsual[i].find('\t', at) - at);
+			std::filesystem::copy_file(usual / file, tiny / ("usual_" + file), std::filesystem::copy_options::overwrite_existing);
+			ofUsual[i].insert(at, "usual_");
+		}
+	for (size_t step = 0u; step < kUNetSteps; ++step)
+	{
+		std::ofstream out(tiny / L"unet_chain.tsv", std::ios::binary);
+		for (size_t i = 0u; i < ofSmall.size(); ++i)
+			out << (i == step + 1u ? ofSmall[i] : ofUsual[i]) << '\n';
+		out.close();
+		start(2);
+		std::vector<uint8_t> shown;
+		const bool made = Picture(&shown);
+		std::printf("  step %zu alone in small tiles: %s\n", step, made ? Differs(shown, ordinary).c_str() : "no picture");
+	}
+}
+
+// RDNA 3's two sets of ordinary kernels, in the tiles of RDNA 4 and in small ones, which take turns until the clock has said which stays. Both are emulated
+void Tiles(const std::filesystem::path& folder)
+{
+	std::filesystem::copy_file(folder / L"unet_chain" / L"WaveMatrixSelfTest_rdna4.dxil", folder / L"unet_chain" / L"WaveMatrixSelfTest_rdna3.dxil",
+		std::filesystem::copy_options::overwrite_existing);
+	const auto ready = [] { return chainLogs.find("\"state\":\"small_tiles\",\"kernels\":\"ready\"") != std::string::npos; };
+	const auto start = [&](int tiles) {
+		chainLogs.clear();
+		Install(folder, false, UNetArch::Rdna3, tiles);
+		runtime.OnContextDestroyed(context);
+		for (uint32_t i = 0u; i < 4u && !Picture(); ++i) {}
+		for (uint32_t i = 0u; i < 6000u && tiles != 0 && !ready(); ++i)
+			Sleep(20u);
+		Check(ready() == (tiles != 0), "the small tiles' kernels: " + chainLogs);
+	};
+	std::vector<uint8_t> shown;
+	start(0);
+	Check(Picture(&ordinary), "the first set");
+	const uint64_t usual = ordinaryGroups;
+	Check(Picture(&shown) && shown == ordinary && ordinaryGroups == usual, "the first set, once more");
+	// The first picture of the process against the same set's, made anew: what differs there isn't the tiles' doing
+	for (int again = 0; again < 2; ++again)
+	{
+		start(0);
+		const bool made = Picture(&shown);
+		std::printf("  the first set, made anew: %s, %llu groups\n", made ? Differs(shown, ordinary).c_str() : "no picture", static_cast<unsigned long long>(ordinaryGroups));
+		ordinary = shown;
+	}
+
+	start(2);
+	const bool made = Picture(&shown);
+	const uint64_t other = ordinaryGroups;
+	if (!made || shown != ordinary)
+	{
+		std::printf("  small tiles: %s\n", made ? Differs(shown, ordinary).c_str() : "no picture");
+		WhichStep(folder, start);
+		Check(false, "small tiles make another picture");
+	}
+	Check(other != usual, "small tiles aren't what ran");
+	std::printf("PASS small tiles make the same picture, in %llu groups instead of %llu\n", static_cast<unsigned long long>(other), static_cast<unsigned long long>(usual));
+	// At a part of the size step 11 runs step 9's kernel, of the set that is on
+	scale = 1;
+	runtime.OnContextDestroyed(context);
+	for (uint32_t i = 0u; i < 4u && !Picture(); ++i) {}
+	std::vector<uint8_t> part;
+	Check(Picture(&part), "small tiles at a part of the size");
+	start(0);
+	Check(Picture(&shown) && shown == part, "small tiles at a part of the size make another picture");
+	std::printf("PASS the same at a part of the size\n");
+	scale = 0;
+
+	start(-1);
+	uint32_t pictures = 0u, others = 0u;
+	size_t at = std::string::npos;
+	for (; pictures < 900u && at == std::string::npos; ++pictures)
+	{
+		Check(Picture(&shown) && shown == ordinary, "picture " + std::to_string(pictures) + " of the contest is another one");
+		others += ordinaryGroups == other;
+		Check(ordinaryGroups == other || ordinaryGroups == usual, "a picture of both sets");
+		at = chainLogs.find("\"state\":\"small_tiles\",\"size\"");
+	}
+	Check(at != std::string::npos, "the clock didn't say anything: " + chainLogs);
+	Check(others * 3u > pictures && others * 3u < pictures * 2u, "they don't take turns");
+	const std::string said = chainLogs.substr(at, chainLogs.find('\n', at) - at);
+	const bool won = said.find("\"runs\":\"small\"") != std::string::npos;
+	for (uint32_t i = 0u; i < 5u; ++i)
+		Check(Picture(&shown) && shown == ordinary && ordinaryGroups == (won ? other : usual), "what runs after " + said);
+	std::printf("PASS the two took turns for %u pictures: %s\n", pictures, said.c_str());
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv)
 {
-	Check(argc >= 4, "usage: aco_chain_test <folder with unet_chain> <aco_unet.bin> <stand_in.hlsl> [answers|sizes|times|ways]");
+	Check(argc >= 4, "usage: aco_chain_test <folder with unet_chain> <aco_unet.bin> <stand_in.hlsl> [answers|sizes|times|ways|tiles]");
 	const std::filesystem::path folder = argv[1];
 	const std::wstring group = argc > 4 ? argv[4] : L"";
 	std::ifstream in(argv[2], std::ios::binary);
@@ -775,6 +901,13 @@ int wmain(int argc, wchar_t** argv)
 	std::filesystem::create_directories(folder / L"unet_chain" / L"aco");
 	std::filesystem::copy_file(argv[2], folder / L"unet_chain" / L"aco" / L"aco_unet.bin", std::filesystem::copy_options::overwrite_existing);
 	MakeEverything(folder, argv[3]);
+	if (group == L"tiles")
+	{
+		Tiles(folder);
+		std::printf("PASS all of it\n");
+		std::fflush(stdout);
+		std::_Exit(0);
+	}
 	Install(folder);
 	if (group.empty() || group == L"answers") Answers(folder);
 	if (group.empty() || group == L"sizes") Sizes();

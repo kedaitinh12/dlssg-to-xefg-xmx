@@ -59,6 +59,13 @@ jobs:
           [ "$(grep -c '^PASS ' chip*.txt | grep -c ':1$')" = 10 ] || failed=1
           exit $failed
 
+      # RX 6000 and the other chips of RDNA 2, which have kernels on dot products. Their code is the same on all seven
+      - name: Every kernel of RDNA 2, against plain sums
+        if: ${{ !cancelled() }}
+        run: |
+          g++ -std=c++23 -O2 -Wall -Wextra -o "$RUNNER_TEMP/aco_rdna2_test" tests/aco/aco_rdna2_test.cpp
+          "$RUNNER_TEMP/aco_rdna2_test" src/MfgPort/Aco/aco_rdna2.bin
+
       # The same kernels inside the binaries that AMD's Vulkan driver gives out (AcoPalBinary.h): on the same emulator, with the registers from the new metadata
       - name: Every kernel in a Vulkan driver's binary, on ten chips
         if: ${{ !cancelled() }}
@@ -110,6 +117,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 -I tools/aco/BuildAcoUNet.py ~/aco-mesa --check
 
+      - name: RDNA 2's as well
+        if: ${{ !cancelled() }}
+        run: python3 -I tools/aco/BuildAcoRdna2.py ~/aco-mesa --check
+
   chain:
     name: In the U-Net's chain (WARP)
     runs-on: windows-latest
@@ -154,6 +165,36 @@ jobs:
             if (-not ($text -contains "PASS all of it")) { $failed = $true }
           }
           if ($failed) { throw "The chain with ACO's kernels does something else" }
+
+  tiles:
+    name: RDNA 3's two sets of tiles (WARP)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: DXC 1.10
+        id: dxc110
+        uses: ./.github/actions/delta-fg-dxil
+
+      # Not ACO's: the ordinary kernels of the chain, emulated. The same test has what it takes to run it
+      - name: They take turns and make the same picture
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $wmma = "obj\aco\tiles"
+          ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $env:DXC110 -Backend amd_ext_rdna3_emu
+          Rename-Item "$wmma\unet_chain\amd_ext_rdna3_emu" "amd_ext_rdna3"
+          Rename-Item "$wmma\unet_chain\amd_ext_rdna3_small_emu" "amd_ext_rdna3_small"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "call `"$vcvars`" >nul && cl /nologo /O2 /EHsc /std:c++20 /W4 /utf-8 /D UNICODE /D _UNICODE /I src tests\aco\aco_chain_test.cpp /Foobj\aco\ /Fe:obj\aco\aco_chain_test.exe /link dxgi.lib d3dcompiler.lib bcrypt.lib"
+          if ($LASTEXITCODE -ne 0) { throw "tests/aco/aco_chain_test.cpp doesn't compile" }
+          $text = & obj\aco\aco_chain_test.exe $wmma src\MfgPort\Aco\aco_unet.bin tests\aco\stand_in.hlsl tiles
+          $text | Write-Host
+          if (-not ($text -contains "PASS all of it")) { throw "RDNA 3's two sets of tiles do something else" }
 
   compose:
     name: With the composition (WARP)

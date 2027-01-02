@@ -2907,6 +2907,7 @@ bool BeginDotPort(ID3D12GraphicsCommandList* list, uint32_t waveSize, int32_t mo
     fnIn.envSet = dev->IsFastNetworksEnvSet();
     fnIn.envValue = dev->IsFastNetworksEnvVal();
     fnIn.isRdna2 = dev->IsRdna2() || dev->DotKernelTest() != 0u;
+    fnIn.others = !fnIn.isRdna2;
     fnIn.waveSize = waveSize;
     fnIn.hasFastPayload = dev->programs().FastDotTables().valid;
     fnIn.pipelineFailed = dev->IsFastNetworksPipelineFailed();

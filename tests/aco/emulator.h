@@ -1072,7 +1072,8 @@ vector<Op> DecodeMatrix(const vector<unsigned char>& object)
                     const auto next = mods.find(' ');
                     const string m = mods.substr(0, next);
                     mods = next == string::npos ? "" : mods.substr(next + 1);
-                    static const vector<string> known{ "offset", "offset0", "offset1", "offen", "op_sel", "neg_lo", "quad_perm", "row_mask", "bank_mask", "bound_ctrl", "fi", "op_sel_hi", "dmask", "dim", "r128", "a16", "unorm", "gds", "clamp", "d16", "neg_hi", "mul", "div" };
+                    static const vector<string> known{ "offset", "offset0", "offset1", "offen", "op_sel", "neg_lo", "quad_perm", "row_mask", "bank_mask", "bound_ctrl", "fi", "op_sel_hi", "dmask", "dim", "r128", "a16", "unorm", "gds", "clamp", "d16", "neg_hi", "mul", "div",
+                        "dst_sel", "dst_unused", "src0_sel", "src1_sel" }; // RDNA 2 alone has these
                     const auto colon = m.find(':');
                     if (m.empty()) continue;
                     if (ranges::find(known, m.substr(0, colon)) == known.end()) Fail("modifier " + m + " of " + text);

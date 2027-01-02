@@ -1143,6 +1143,7 @@ namespace
 		Plugin::options.cudaChain = false;
 		Plugin::options.acoUNet = false;
 		xefg_wmma::SetAcoUNet(false);
+		xefg_dp4a_port::SetAcoKernels(false);
 		Plugin::options.acoCompose = false;
 		xefg_wmma::SetAcoCompose(false);
 		Plugin::options.sharpMotion = false;
@@ -1404,6 +1405,7 @@ namespace
 		xefg_dp4a_port::SetDeepReuse(Plugin::options.deepReuse.load(std::memory_order_relaxed) + 1);
 		xefg_dp4a_port::SetCoarseReuse(Plugin::options.coarseReuse.load(std::memory_order_relaxed) + 1);
 		xefg_wmma::SetAcoUNet(Plugin::options.acoUNet.load(std::memory_order_relaxed));
+		xefg_dp4a_port::SetAcoKernels(Plugin::options.acoUNet.load(std::memory_order_relaxed));
 		xefg_wmma::SetAcoCompose(Plugin::options.acoCompose.load(std::memory_order_relaxed));
 		xefg_dp4a_port::ConfigureFastNetworks(Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed), {});
 		CurvedFrames::gCamera.store(CurvedFrames::Camera::Unknown, std::memory_order_relaxed);
@@ -2166,6 +2168,13 @@ namespace
 					  "memory: 42 MB at 1080p, 71 at 1440p, 158 at 4K. Not measured on any card yet: compare FPS with it on and off. Applies at once.");
 			}
 
+			const auto keepAco = [&](bool on) { // one option for all cards: RX 6000 has its line below
+				Plugin::options.acoUNet.store(on, std::memory_order_relaxed);
+				xefg_wmma::SetAcoUNet(on, true);
+				xefg_dp4a_port::SetAcoKernels(on);
+				api->SetBool(self, "AcoUNet", on);
+			};
+
 			// 3f2. The same U-Net on machine code that ACO has made (RX 7000 and 9000, on Vulkan with AMD's own driver alone)
 			if ((isD3D12 && xefg_wmma::HasAmdMatrixCores()) || (isVulkan && xefg_wmma::AcoVulkanHere()))
 			{
@@ -2176,9 +2185,7 @@ namespace
 					ScopedDisable dis(envLocked);
 					if (api->Checkbox(isVulkan ? "Network by ACO's kernels (Vulkan, RX 7000/9000, Experimental)" : "Network by ACO's kernels (DX12, RX 7000/9000, Experimental)", &acoOn))
 					{
-						Plugin::options.acoUNet.store(acoOn, std::memory_order_relaxed);
-						xefg_wmma::SetAcoUNet(acoOn, true);
-						api->SetBool(self, "AcoUNet", acoOn);
+						keepAco(acoOn);
 						NotifySettingChanged(NoticeKind::LiveSaved, isVulkan ? "Network by ACO's kernels (Vulkan)" : "Network by ACO's kernels (DX12)");
 					}
 				}
@@ -2226,7 +2233,8 @@ namespace
 			}
 
 			// 3e. Faster networks (DX12): other kernels and waves of 64 on RDNA 2, waves of 64 on RDNA 3
-			if (isD3D12 && (xefg_wmma::IsRdna2() || xefg_wmma::IsRdna3() || xefg_dp4a_port::IsTestingFastNetworks()))
+			const bool fnOthers = xefg_dp4a_port::AreFastNetworksForOthers(); // only once these networks run
+			if (isD3D12 && (xefg_wmma::IsRdna2() || xefg_wmma::IsRdna3() || xefg_dp4a_port::IsTestingFastNetworks() || fnOthers))
 			{
 				const bool wide = xefg_dp4a_port::AreFastNetworksWide() || xefg_wmma::IsRdna3();
 				int envFn = 0;
@@ -2234,7 +2242,7 @@ namespace
 				bool fnOn = envLocked ? envFn != 0 : Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox(wide ? "Faster networks (DX12, RDNA 3)" : "Faster networks (DX12, RDNA 2)", &fnOn))
+					if (api->Checkbox(fnOthers ? "Faster networks (DX12)" : wide ? "Faster networks (DX12, RDNA 3)" : "Faster networks (DX12, RDNA 2)", &fnOn))
 					{
 						Plugin::options.fastNetworksD3d12.store(fnOn, std::memory_order_relaxed);
 						xefg_dp4a_port::ConfigureFastNetworks(fnOn, {});
@@ -2255,13 +2263,40 @@ namespace
 				api->Text(fnLabel.c_str());
 				HelpFor("FastNetworksD3D12", envLocked
 					? "Overridden by XEFG_FAST_NETWORKS_D3D12 environment variable. Same image. Applies immediately."
+					: fnOthers
+					? "For DP4A Performance, and for the XMX model with the setting below. The same networks in the shapes that were made for the RX 6000. The frames\n"
+					  "stay the same: the mod compares what each shader writes with what the usual one writes, before it uses it. Then it times them in the game and\n"
+					  "keeps the quickest, for each of the three networks. Nobody has measured them on a card like this yet. Applies immediately."
 					: wide
 					? "For DP4A Performance, and for the XMX model with the setting below where these cards run it by DP4A. The same shaders with 64 pixels side\n"
-					  "by side instead of 32. The frames stay the same: the mod compares what both write before it uses them. Then it times both in the game and\n"
-					  "keeps the quicker ones, for each of the three networks. Applies immediately."
+					  "by side instead of 32, and those that were made for the RX 6000. The frames stay the same: the mod compares what they write before it uses\n"
+					  "them. Then it times them in the game and keeps the quickest, for each of the three networks. Applies immediately."
 					: "For DP4A Performance, and for the XMX model with the setting below. The frames stay the same: the mod compares what each shader writes with\n"
 					  "what the usual one writes, before it uses it. Then it times them in the game and keeps the quickest, for each of the three networks: the\n"
 					  "usual ones, Valarck's, and the usual ones with 64 pixels side by side (lanes) instead of 32. Applies immediately.");
+
+				if (xefg_wmma::IsRdna2() || (xefg_dp4a_port::IsTestingFastNetworks() && !fnOthers))
+				{
+					int envAco = 0;
+					const bool acoLocked = readEnvOverride(L"XEFG_ACO_UNET", envAco);
+					bool acoOn = acoLocked ? envAco != 0 : Plugin::options.acoUNet.load(std::memory_order_relaxed);
+					{
+						ScopedDisable dis(acoLocked || !fnOn);
+						if (api->Checkbox("Networks by ACO's kernels (DX12, RX 6000, Experimental)", &acoOn))
+						{
+							keepAco(acoOn);
+							NotifySettingChanged(NoticeKind::LiveSaved, "Networks by ACO's kernels (DX12)");
+						}
+					}
+					api->SameLine();
+					api->Text(xefg_dp4a_port::GetAcoStatus().c_str());
+					HelpFor("AcoUNet", acoLocked
+						? "Overridden by XEFG_ACO_UNET environment variable."
+						: "Needs the faster networks above, and takes part in what they do. All three networks also come as machine code that ACO, the compiler of Linux'\n"
+						  "driver, has made for the RX 6000 and the graphics of processors with RDNA 2, and AMD's own compiler is left out. Same image: the mod compares what\n"
+						  "they write with what the usual ones write before it uses them. Then they are timed like the others, and each network keeps the quickest. Nobody has\n"
+						  "tried it on a card yet: if the game crashes with one of them, that one stays off the next time. Applies at once.");
+				}
 			}
 
 			// 3e2. RDNA 3's matrix chain through Vulkan: each layer's sums in registers or in shared memory
@@ -2509,14 +2544,15 @@ namespace
 					"yet. Applies immediately.");
 			}
 
-			// 6. Faster networks (Vulkan, RDNA 2)
+			// 6. Faster networks (Vulkan)
 			{
+				const auto fnHere = VulkanRuntime::GetFastNetworksStatus();
 				int envFn = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_FAST_NETWORKS", envFn);
 				bool fnOn = envLocked ? envFn != 0 : Plugin::options.fastNetworks.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Faster networks (Vulkan, RDNA 2)", &fnOn))
+					if (api->Checkbox(fnHere.others ? "Faster networks (Vulkan)" : "Faster networks (Vulkan, RDNA 2)", &fnOn))
 					{
 						auto next = ReadPerfOptions();
 						next.fastNetworks = fnOn;
@@ -2526,7 +2562,7 @@ namespace
 				}
 				api->SameLine();
 				{
-					const auto fnSt = VulkanRuntime::GetFastNetworksStatus();
+					const auto& fnSt = fnHere;
 					if (fnSt.active)
 					{
 						const auto kernels = xefg_dp4a_port::GetVulkanFastKernels();
@@ -2540,6 +2576,10 @@ namespace
 				}
 				HelpFor("FastNetworks", envLocked
 					? "Overridden by XEFG_FAST_NETWORKS environment variable. (new, untested) Applies immediately."
+					: fnHere.others
+					? "For DP4A Performance. The networks' shaders in the shapes that Valarck measured as the fastest on RDNA 2 on Linux. The frames stay the same: the mod\n"
+						"compares what each shader writes with what the usual one writes, before it uses it. Then it times both in the game and keeps the quicker ones.\n"
+						"Nobody has measured them on a card like this yet. Applies immediately."
 					: "RDNA 2 on Linux (RADV): the networks' shaders in the shapes that Valarck measured as the fastest there. The frames stay the same: the mod compares\n"
 						"what each shader writes with what the usual one writes, before it uses it. Then it times both in the game and keeps the quicker ones.\n(new, untested) Applies immediately.");
 			}
@@ -3498,6 +3538,15 @@ namespace
 						: std::format("XeFG host: {} (v{}, unlock: {}, model {}, route: {}, contexts: {})",
 							label, hs.version.empty() ? "?" : hs.version, hs.unlockState, hs.activeModel, hs.execRoute, hs.activeContexts);
 					Green(line.c_str());
+					if (hs.shownOf != 0u)
+					{
+						const std::string shown = std::format("Shown by Intel's swap chain: {:.2f}x{}", hs.shownEach,
+							hs.shownAlone ? std::format(", {} of {} pictures without a generated frame", hs.shownAlone, hs.shownOf) : "");
+						if (hs.shownAlone * 10u >= hs.shownOf)
+							Yellow(shown.c_str());
+						else
+							api->Text(shown.c_str());
+					}
 				}
 				else if (hs.state == "intel_native")
 				{
@@ -3809,7 +3858,8 @@ namespace
 				NotifySettingChanged(NoticeKind::LiveSaved, "Adaptive VRAM guard");
 			}
 			HelpMarker("Watches your graphics card memory. When memory is almost full,\n"
-					   "it temporarily lowers 3x-6x down to 2x to prevent heavy stuttering.");
+					   "it temporarily lowers 3x-6x down to 2x to prevent heavy stuttering.\n"
+					   "Clicking on another screen doesn't count: Windows promises the game less then.");
 
 			// AMD RDNA 4+ Flip Meter (6x) multi-GPU registry section (shown only on AMD D3D12 when an RDNA 4+ GPU is detected)
 			if (uiVis.showAmdFlipMeter)
@@ -3973,7 +4023,9 @@ namespace
 			if (preset("Ray Reconstruction preset", RrNames, RrValues, 4, Plugin::options.nvDlssdPreset))
 				api->SetInt(self, "NvDlssdPreset", Plugin::options.nvDlssdPreset.load(std::memory_order_relaxed));
 			HelpMarker("The networks of NVIDIA's dll. Which ones it has depends on its version: one that is missing leaves the game's. A change counts at once in\n"
-					   "most games.");
+					   "most games.\n\n"
+					   "Ray reconstruction: if a car or a figure that the camera follows leaves a ghost behind it, try D or F. Tequila measured that on an RTX 4080 with a\n"
+					   "made-up road: E kept 55 % of the vehicle where it had been, F 2.5 % and D 0.3 %.");
 			if (on)
 			{
 				const NvDlss::State state = NvDlss::Read();
@@ -5172,6 +5224,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.cudaChain = getBoolSetting("CudaChain", Plugin::options.cudaChain);
 	Plugin::options.acoUNet = getBoolSetting("AcoUNet", Plugin::options.acoUNet);
 	xefg_wmma::SetAcoUNet(Plugin::options.acoUNet);
+	xefg_dp4a_port::SetAcoKernels(Plugin::options.acoUNet);
 	Plugin::options.acoCompose = getBoolSetting("AcoCompose", Plugin::options.acoCompose);
 	xefg_wmma::SetAcoCompose(Plugin::options.acoCompose);
 	Plugin::options.sharpMotion = getBoolSetting("SharpMotion", Plugin::options.sharpMotion);

@@ -45,10 +45,25 @@ NVIDIA's own ray reconstruction network, run on a Radeon by OpenRR.
 - **The game's guide for skin**: try 1 or 2 if there is noise on glass and in reflections, as in Resident Evil Requiem.
 - **Less slow flicker**: evens out light that wanders over walls in path traced games.
 
+## Intel Arc
+
+Open Image Denoise above runs on an Arc. The package also has an `nvngx_dlssd.dll` that runs NVIDIA's own network on the matrix units of an Arc A or B card, or of a processor's graphics that has them
+(Arc 130T, 140T, 130V, 140V and newer). OptiScaler runs it, not this mod:
+
+1. Double-click `Get-files.bat`, choice *Intel Arc*. It copies the folder `Intel-Arc` to `custom\Arc`, where OptiScaler looks, and gets NVIDIA's files that the networks are in.
+2. Restart the game, turn its ray reconstruction on, and choose `Arc` in OptiScaler's menu as the upscaler for it.
+
+Don't do this on other cards: OptiScaler takes what is in `custom` for ray reconstruction on every card that isn't NVIDIA's, and a Radeon can't run this one. It isn't made by this mod's author, has no
+signature, so a virus scanner may ask about it, and hasn't been tried here on a card. NVIDIA's file has to be 310.9.1 (`dlssd-def.dll`), or 310.3.0 (`dlssd-abc.dll`) for the older networks.
+
 ## d4r: RX 9000 and RX 7000, a mod of its own
 
 d4r runs NVIDIA's ray reconstruction on a Radeon too, and its frames can come from this mod. It isn't in this package. Guide 09 says how to put both into one game. Then pick *D4R* in OptiScaler's list of
 upscalers for ray reconstruction, and leave the three ways above off: only one is asked for a picture, and each takes video memory.
+
+## If a picture looks wrong
+
+The log has a line *the game gives ...* for each of them, with every texture that the game handed over and how it was taken. Send it with a picture of what is wrong.
 
 ## If the game ends with one of them
 

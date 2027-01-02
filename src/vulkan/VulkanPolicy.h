@@ -1538,6 +1538,26 @@ namespace VulkanPolicy
 		}
 	};
 
+	// Windows promises a program less of the card while its window isn't in front: on a card of 8 GB 6.3 in place of 7.1 GB, with all of it free and nothing
+	// moved off (measured by Tequila, limit.rs). A game that is looked at on one screen while something is clicked on the other would lose generated
+	// frames for that. So what was promised in front goes on counting, unless Windows has moved something off the card, or promises so much less that
+	// somebody else must need it
+	struct FrontBudget
+	{
+		static constexpr uint64_t kLeastShare = 85u; // percent of what it was in front. The two that were measured are 87 and 90
+
+		uint64_t inFront = 0u;
+
+		uint64_t Of(uint64_t budgetBytes, bool front, bool movedOff) noexcept
+		{
+			if (front)
+				inFront = budgetBytes;
+			else if (movedOff || budgetBytes < inFront / 100u * kLeastShare)
+				inFront = 0u; // until it is in front again
+			return std::max(budgetBytes, inFront);
+		}
+	};
+
 	// Matches known GPU Vulkan ICD DLL basenames (case-insensitive ASCII) so the internal D3D12->Vulkan WMMA bridge
 	// only resolves direct ICD device procs when a probe confirms the VkDevice is not wrapped by a Vulkan layer.
 	inline bool IsKnownVulkanIcdName(std::wstring_view path) noexcept
@@ -2345,6 +2365,12 @@ namespace VulkanPolicy
 		case IntelArch::Xe3:           return "intel_xe3";
 		default:                       return "unknown";
 		}
+	}
+
+	// Whether it has matrix units (XMX). One that isn't known by its number or name counts as without
+	inline constexpr bool HasMatrixUnits(IntelArch arch) noexcept
+	{
+		return arch == IntelArch::AlchemistDg2 || arch == IntelArch::XeLpgPlus || arch == IntelArch::BattlemageXe2 || arch == IntelArch::Xe3;
 	}
 
 	inline IntelArch ClassifyIntelArch(uint32_t vendorId, uint32_t deviceId, std::string_view name = {}) noexcept

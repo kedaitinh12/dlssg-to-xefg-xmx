@@ -350,6 +350,11 @@ jobs:
           Copy-Item (Join-Path $wmma "unet_chain\amd_ext_rdna3\*") (Join-Path $relUnet "amd_ext_rdna3") -Force
           python tools/CheckXeFgUNetChain.py $relUnet --backends amd_ext amd_ext_early amd_ext_rdna3
           if ($LASTEXITCODE -ne 0) { throw "Staged release U-Net chain payload validation failed" }
+          # RDNA 3's second set, in small tiles: the mod times the two in the game
+          New-Item -ItemType Directory -Force -Path (Join-Path $relUnet "amd_ext_rdna3_small") | Out-Null
+          Copy-Item (Join-Path $wmma "unet_chain\amd_ext_rdna3_small\*") (Join-Path $relUnet "amd_ext_rdna3_small") -Force
+          python tools/CheckXeFgUNetChain.py $relUnet --backends amd_ext_rdna3_small
+          if ($LASTEXITCODE -ne 0) { throw "RDNA 3's small tiles are not complete" }
 
           # Compile standalone --verify-chain unet harness with MSVC x64
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -371,6 +376,11 @@ jobs:
           $aco = "bin\Release\xefg_mfg_programs\wmma\unet_chain\aco"
           New-Item -ItemType Directory -Force -Path $aco | Out-Null
           Copy-Item "src\MfgPort\Aco\aco_unet.bin" $aco -Force
+
+      # And for RX 6000, the motion networks' as well. Off by default, too
+      - name: ACO's kernels for RDNA 2
+        shell: pwsh
+        run: Copy-Item "src\MfgPort\Aco\aco_rdna2.bin" "bin\Release\xefg_mfg_programs\wmma\unet_chain\aco" -Force
 
       # The extractor fails when the program set of the asi doesn't check out against the hashes the asi lists itself, the
       # inspector when the asi isn't one this dll can use.
@@ -1622,6 +1632,29 @@ jobs:
             }
           }
 
+      # The same for RDNA 3, whose two sets have other tiles
+      - name: Verify model 16's U-Net kernels for RDNA 3 (emulated, WARP)
+        if: ${{ !cancelled() && steps.dxc110.outputs.exe != '' }}
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $wmma = "obj\unet_emu\wmma"
+          ./tools/GenerateXeFgUNetChain.ps1 -Output $wmma -DxcPath $env:DXC110 -Backend amd_ext_rdna3_emu
+          python tools/CheckXeFgUNetChain.py (Join-Path $wmma "unet_chain") --backends amd_ext_rdna3_emu amd_ext_rdna3_small_emu
+          if ($LASTEXITCODE -ne 0) { throw "The emulated U-Net kernels are not complete" }
+          foreach ($set in "amd_ext_rdna3_emu", "amd_ext_rdna3_small_emu") {
+            foreach ($class in 0..2) {
+              foreach ($res in "192x104", "187x107") {
+                & obj\unet_emu\verify.exe --verify-chain unet --backend $set --class $class --res $res --cpu-reference --dump-step all --wmma-dir $wmma
+                if ($LASTEXITCODE -ne 0) { throw "$set, class $class at $res makes other bytes" }
+                & obj\unet_emu\verify.exe --verify-chain unet --backend $set --class $class --res $res --cpu-reference --through-buffers --wmma-dir $wmma
+                if ($LASTEXITCODE -ne 0) { throw "$set, class $class at $res makes other bytes through buffers" }
+              }
+            }
+          }
+
   # Beside the build, which it doesn't need
   ngx:
     name: DLSS dll and presets
@@ -2129,6 +2162,64 @@ jobs:
           Run "The same once more" "1 A copied, 2 B copied, 3 C copied" ($tiles + $copied + ("-against", "e2e\copied.bin", "-atmost", "0", "0"))
           Run "The same, written by the mod's composition" "1 A own, 2 B own, 3 C own" ($tiles + $own + ("-against", "e2e\copied.bin", "-atmost", "0", "0"))
           Run "4x, as it comes" "1 A own, 2 B own, 3 C own" (("-status", "HUD T4: Cleaner UI", "-frames", "3") + $own)
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+      # An RX 6000 with ACO's kernels (AcoUNet), which are machine code that only AMD's driver takes. Here the usual kernel of each layer stands in for its one,
+      # and gets its constants, its buffers' addresses and nothing else out of the 48 words that the machine code would have
+      - name: Generated frames, ACO's kernels for RDNA 2 with stand-ins
+        if: ${{ !cancelled() && matrix.part == 2 }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "dp4a_aco|dp4a_fast_networks" } | Select-Object -Last 24
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $env:XEFG_NETWORK_PORT_BACKEND = "dot"
+          $performance = "-set", "HudTierMode=5", "-set", "NetworkPath=5"
+          $menu = "Networks by ACO's kernels (DX12, RX 6000, Experimental) |"
+          $on = "-set", "FastNetworksD3D12=1", "-settle", "500", "-status", "$menu on for 3 of the 3 networks, same image", "-atmost", "0", "0"
+          $file = "e2e\xefg_mfg_programs\wmma\unet_chain\aco\aco_rdna2.bin"
+          foreach ($size in "", "1") {
+            $set = if ($size) { "-set", "UNetScale=$size" } else { @() }
+            Remove-Item env:XEFG_FAST_NETWORKS_TEST -ErrorAction SilentlyContinue
+            Run "DP4A Performance $size" ($performance + $set + ("-set", "FastNetworksD3D12=0", "-save", "e2e\usual.bin"))
+            $env:XEFG_FAST_NETWORKS_TEST = "9"
+            Run "ACO's kernels $size" ($performance + $set + $on + ("-against", "e2e\usual.bin"))
+            foreach ($part in "coarse", "refine", "unet") {
+              if (-not (Select-String -Quiet "`"part`":`"$part`",`"state`":`"timed`",`"runs`":`"faster`",`"kernels`":`"aco`"" (Get-ChildItem e2e\*.log))) { $failed += "ACO's kernels don't run the $part network $size" }
+            }
+          }
+          Remove-Item env:XEFG_FAST_NETWORKS_TEST
+          Run "The XMX model" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-set", "FastNetworksD3D12=0", "-save", "e2e\usual.bin")
+          $env:XEFG_FAST_NETWORKS_TEST = "9"
+          Run "ACO's kernels in the XMX model" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-against", "e2e\usual.bin" + $on)
+          # A card that is neither RDNA 2 nor RDNA 3 may try the kernels that were made for the RX 6000, too, and has no line for ACO's
+          Remove-Item env:XEFG_FAST_NETWORKS_TEST
+          Run "DP4A Performance" ($performance + ("-set", "FastNetworksD3D12=0", "-save", "e2e\usual.bin"))
+          $env:XEFG_FAST_NETWORKS_TEST = "10"
+          Run "Another card" ($performance + ("-set", "FastNetworksD3D12=1", "-settle", "500", "-status", "Faster networks (DX12) | on, same image, less time on this card", "-against", "e2e\usual.bin", "-atmost", "0", "0"))
+          foreach ($part in "coarse", "refine", "unet") {
+            if (-not (Select-String -Quiet "`"part`":`"$part`",`"state`":`"timed`",`"runs`":`"faster`",`"kernels`":`"delta_fg`"" (Get-ChildItem e2e\*.log))) { $failed += "the faster kernels don't run the $part network on another card" }
+          }
+          $env:XEFG_FAST_NETWORKS_TEST = "9"
+          # One byte of the file is another one: none of it gets to the driver, and the other sets go on
+          $bytes = [IO.File]::ReadAllBytes($file)
+          $bytes[100000] = $bytes[100000] -bxor 1
+          [IO.File]::WriteAllBytes($file, $bytes)
+          Run "A damaged file" ($performance + ("-set", "FastNetworksD3D12=1", "-status", "$menu off: aco_rdna2.bin is missing or damaged"))
+          Copy-Item src\MfgPort\Aco\aco_rdna2.bin $file -Force
+          Remove-Item env:XEFG_NETWORK_PORT_BACKEND, env:XEFG_FAST_NETWORKS_TEST
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # From Direct3D 12's 1.619 on each command list has a vtable of its own, and the passes for the XMX network are hooks in them (src/VtableHooks.h). A

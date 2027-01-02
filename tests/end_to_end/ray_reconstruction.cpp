@@ -1297,6 +1297,33 @@ int main(int argc, char** argv)
 		std::printf("%s: %s\n", name, path);
 		Expect(std::filesystem::equivalent(std::filesystem::path(path).parent_path(), theirs, error), "where a dll of theirs was loaded from");
 	}
+	// What each game gave, once for each and as it was taken
+	{
+		int fsr = 0, others = 0;
+		bool linear = false, hardware = false, distance = false;
+		std::error_code error;
+		for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::absolute(argv[1]).parent_path(), error))
+		{
+			if (entry.path().extension() != ".log")
+				continue;
+			std::ifstream f(entry.path());
+			for (std::string line; std::getline(f, line);)
+			{
+				if (line.find(": the game gives the picture ") == std::string::npos)
+					continue;
+				const bool is = line.find(" Ray reconstruction: ") != std::string::npos;
+				fsr += is;
+				others += !is;
+				if (fsr + others <= 3)
+					std::printf("%s\n", line.c_str());
+				linear = linear || (is && line.find("Depth is linear, 0 is near, roughness is with the normals") != std::string::npos);
+				hardware = hardware || (is && line.find("Depth is the hardware's, 1 is near, roughness has its own texture") != std::string::npos);
+				distance = distance || line.find("reflections' direction and distance ") != std::string::npos;
+			}
+		}
+		std::printf("told what a game gives: %d times, and %d by the other two\n", fsr, others);
+		Expect(fsr >= 8 && others > 0 && linear && hardware && distance, "the log with what the game gives");
+	}
 	const uint64_t errors = gpu.Complaints();
 	std::printf("debug layer errors: %llu\n%s\n", static_cast<unsigned long long>(errors), errors == 0u && failures == 0 ? "OK" : "FAIL");
 	std::fflush(stdout);

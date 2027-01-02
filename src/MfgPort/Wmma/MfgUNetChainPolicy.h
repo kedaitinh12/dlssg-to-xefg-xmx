@@ -3,6 +3,8 @@
 // (12 dispatches across 11 unique shaders, matching upstream PortUNetConv.hlsl / PortUNetUp.hlsl).
 // Zero Win32/D3D12 dependencies so both the verification harness and Linux CI unit tests share the exact table.
 
+#include "TileTrials.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -371,6 +373,12 @@ inline constexpr bool UseQuadUps(UNetArch gpuArch, int env) noexcept
 inline constexpr bool UseEarlyLoads(UNetArch layout, int env) noexcept
 {
     return layout == UNetArch::Rdna4 && env != 0;
+}
+
+// RDNA 3's second set (amd_ext_rdna3_small), against the first one in the game. env: XEFG_UNET_SMALL_TILES, 0 without it, 2 whatever the clock says, -1 when it isn't set
+inline constexpr TileTrials::Mode SmallTilesMode(UNetArch layout, int env) noexcept
+{
+    return layout != UNetArch::Rdna3 || env == 0 ? TileTrials::Mode::Off : env == 2 ? TileTrials::Mode::Always : TileTrials::Mode::Timed;
 }
 
 // Groups along x of an up pass (64 threads each), for an output of w x h

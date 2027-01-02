@@ -97,8 +97,12 @@
 #ifndef LANE_XOR
 #define LANE_XOR 0
 #endif
-#if (BLOCKS || POOL_REGS || WT_BASE || LOAD4 || LANE_XOR) && (LINALG || RDNA3 || KSPLIT > 1)
-#error The second set is for RDNA 4's layout, and KSPLIT 1
+// RDNA 3's small tiles have BLOCKS, POOL_REGS and LOAD4 as well, after FakeMichau's kernels for its layout on Vulkan (dlssg-to-xefg-linux, 1a0c593)
+#if (BLOCKS || POOL_REGS || WT_BASE || LOAD4 || LANE_XOR) && (LINALG || KSPLIT > 1)
+#error The second set is for the layouts of AMD's intrinsics, and KSPLIT 1
+#endif
+#if RDNA3 && (WT_BASE || LANE_XOR || (LOAD4 && !POOL))
+#error RDNA 3's small tiles have LOAD4 with POOL alone, and neither WT_BASE nor LANE_XOR
 #endif
 #if POOL_REGS && !(POOL && LOAD4)
 #error POOL_REGS needs POOL and LOAD4
@@ -109,6 +113,9 @@
 // EMULATE_RDNA4: RDNA 4's matrix intrinsics through groupshared memory and no waves of 32, for the check on WARP
 #ifndef EMULATE_RDNA4
 #define EMULATE_RDNA4 0
+#endif
+#ifndef EMULATE_RDNA3
+#define EMULATE_RDNA3 0
 #endif
 #define VERT (POOL || UP)
 #define STAGE (IN_TEX || UP)
@@ -322,9 +329,21 @@ uint4 Input(uint cb, int x, int y)
 #else
 #define LOADX(s_, m_) In.Load4(A_OFF(s_, m_) + loX)
 #endif
+#if BY_BLOCK
+#if VERT
+#define TILE_OFF(m) ((m) * pitch)
+#else
+#define TILE_OFF(m) ((m) * 256)
+#endif
+#define LOAD(dst, s_) [unroll] for (uint u_ = 0; u_ < BATCH; u_++) { \
+	[unroll] for (uint n_ = 0; n_ < NT; n_++) dst##W[u_][n_] = Wt.Load4(wtBase + block * 256 + (n_ * TAPS + (s_) + u_) * (CB * 256)); \
+	[unroll] for (uint m_ = 0; m_ < MT; m_++) dst##X[u_][m_] = In.Load4(inBase + block * plane + (((s_) + u_) / KS) * pitch + \
+		(((s_) + u_) % KS) * 16 + TILE_OFF(m_)); }
+#else
 #define LOAD(dst, s_) [unroll] for (uint u_ = 0; u_ < BATCH; u_++) { \
 	[unroll] for (uint n_ = 0; n_ < NT; n_++) dst##W[u_][n_] = Wt.Load4(W_OFF(STEP(s_, u_), n_) + lo); \
 	[unroll] for (uint m_ = 0; m_ < MT; m_++) dst##X[u_][m_] = LOADX(STEP(s_, u_), m_); }
+#endif
 #define DECL(name) uint4 name##W[BATCH][NT]; uint4 name##X[BATCH][MT];
 #else
 #if STAGE
@@ -363,12 +382,12 @@ struct Acc { uint v[8]; };
 
 [RootSignature(RS)]
 [numthreads(32 * WAVES, 1, 1)]
-#if !EMULATE_RDNA4
+#if !EMULATE_RDNA4 && !EMULATE_RDNA3
 [WaveSize(32)]
 #endif
 void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 {
-#if EMULATE_RDNA4
+#if EMULATE_RDNA4 || EMULATE_RDNA3
 	emuTid = tid;
 #endif
 	const uint wave = tid / 32, lane = tid % 32;
@@ -488,12 +507,26 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 	{
 		const uint oc4 = (lane / 16) * 8 + (lane & 1) * 4, x = ux * 8 + (lane % 16) / 2;
 		int4 s;
+#if RDNA3
+		// A lane has every other channel of its pixel. The max first, so that half as much goes to the other half of the wave
+		uint best[8];
+		[unroll] for (uint b = 0; b < 8; b++)
+		{
+			const int own = max(int(c[0][n].v[b]), int(c[1][n].v[b]));
+			best[b] = uint(max(own, QuadReadAcrossX(own)));
+		}
+		int s8[8];
+		Channels8(best, s8);
+		[unroll] for (uint r = 0; r < 4; r++)
+			s[r] = lane & 1 ? s8[r + 4] : s8[r];
+#else
 		[unroll] for (uint r = 0; r < 4; r++)
 		{
 			const int low = max(int(c[0][n].v[r]), int(c[1][n].v[r])), high = max(int(c[0][n].v[r + 4]), int(c[1][n].v[r + 4]));
 			const int lowMax = max(low, QuadReadAcrossX(low)), highMax = max(high, QuadReadAcrossX(high));
 			s[r] = lane & 1 ? highMax : lowMax;
 		}
+#endif
 		const uint o = Requant4(s, (ng * NT + n) * 16 + oc4);
 		const bool inside = unitInside && x < outW && row < outH;
 		Out.Store(inside ? OutOffset(ng * NT + n, x, row) + oc4 : NB * outHB * WP * 16 + lane * 4, o);
@@ -538,7 +571,7 @@ void main(uint3 gid : SV_GroupID, uint tid : SV_GroupIndex)
 			o[r / 4] |= Requant(int(c[m][0].v[r]), (lane / 16) * 8 + r) << (8 * (r % 4));
 #endif
 #endif
-#if EMULATE_RDNA4
+#if EMULATE_RDNA4 || EMULATE_RDNA3
 		EMU[tid * 4] = o.x;
 		EMU[tid * 4 + 1] = o.y;
 		GroupMemoryBarrierWithGroupSync();

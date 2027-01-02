@@ -30,6 +30,7 @@ DWORD WaitForSingleObject(HANDLE, DWORD) { return 0u; }
 BOOL CloseHandle(HANDLE) { return TRUE; }
 bool Log::IsEnabled() noexcept { return true; }
 void Log::Write(std::string_view, std::string_view) {}
+void Log::DriverEventsNow() noexcept {}
 
 namespace Plugin
 {

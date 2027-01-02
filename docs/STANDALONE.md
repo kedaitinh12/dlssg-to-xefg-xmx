@@ -287,6 +287,10 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
       is another one: leave `FsrShaders` at 0 there.
     - Tested with the archive for graphics built into the processor (2026-11-22), on Windows' software renderer: both are loaded, and exact's picture was
       31.2 dB from the scene drawn at the full size, FSR 3.1's 25.1. The two archives for the RX 6000 and RX 7000 are untried here.
+  - FSR 4 and DLSS's networks on Intel's Arc graphics: an `nvngx.dll` that runs them on the matrix units (XMX), made for OptiScaler. Its properties say
+    "FSR 4 and DLSS on Intel XMX", and the package has it in `XeMFG-SR\arc`. It is taken on Intel's cards with these units only. With `SuperResolution=3` and
+    `FsrShaders` at 1 or 2 it is tried before the package's FSR 4, which takes over where it doesn't run. With `SuperResolution=4` it does DLSS, which needs
+    an `nvngx_dlss.dll` from NVIDIA beside it in `arc` (`Get-files.bat arc`). Only in single-player games. Untried here, by what it exports only.
   - Older cards, as the RX 5000 and the GTX 10 and 16: [HelixSR](https://github.com/lonewolf0622/HelixSR)'s `amd_fidelityfx_dx12.dll`, with the files that its
     setup puts beside it, in place of AMD's two dlls, and `SuperResolution=3`. It answers as AMD's SDK 1 does, with its own upscaler as the first one.
     Untried here, by its texts and by how the standalone calls it only.

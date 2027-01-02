@@ -58,6 +58,8 @@
 #include "MfgPort/SplatPaddedPolicy.h"
 #include "host/XeFgHostPolicy.h"
 #include "host/HostFrameTime.h"
+#include "host/HostShown.h"
+#include "DriverEvents.h"
 #include "ContextLifecycle.h"
 #include "pacing/PacingPolicy.h"
 #include "pacing/HostPresentWaitPolicy.h"
@@ -1883,6 +1885,49 @@ int main()
 					m.Update(between, budget, 3u, t, t % 2000ull == 0u);
 				CHECK(m.EffectiveCount(3u) == 2u);
 			}
+			// A window that isn't in front: Windows promises less, and nothing is short
+			{
+				FrontBudget b;
+				CHECK(b.Of(6309ull * kMiB, false, false) == 6309ull * kMiB); // never in front: what Windows says
+				CHECK(b.Of(7249ull * kMiB, true, false) == 7249ull * kMiB);
+				CHECK(b.Of(6309ull * kMiB, false, false) == 7249ull * kMiB);
+				CHECK(b.Of(7300ull * kMiB, false, false) == 7300ull * kMiB);
+				VramGuardState in, out;
+				FrontBudget c;
+				const uint64_t used = 6250ull * kMiB;
+				CHECK(in.Update(used, c.Of(7249ull * kMiB, true, false), 3u, 1000ull) == VramGuardState::Transition::None);
+				CHECK(in.Update(used, c.Of(6309ull * kMiB, false, false), 3u, 2000ull) == VramGuardState::Transition::None && !in.active);
+				CHECK(out.Update(used, 6309ull * kMiB, 3u, 2000ull) == VramGuardState::Transition::Engaged);
+				// Somebody does need it: something was moved off, or much less is promised. That lasts until the game is in front again
+				CHECK(b.Of(6309ull * kMiB, false, true) == 6309ull * kMiB && b.Of(6309ull * kMiB, false, false) == 6309ull * kMiB);
+				CHECK(b.Of(7249ull * kMiB, true, true) == 7249ull * kMiB && b.Of(6309ull * kMiB, false, false) == 7249ull * kMiB);
+				CHECK(b.Of(5000ull * kMiB, false, false) == 5000ull * kMiB && b.Of(6309ull * kMiB, false, false) == 6309ull * kMiB);
+			}
+			// What Intel's swap chain says that it showed
+			{
+				using Counter = xefg_host_shown::Counter;
+				Counter c;
+				for (uint32_t i = 0u; i + 1u < Counter::kFirst; ++i)
+					CHECK(c.Add(i == 0u ? 1u : 2u, 0, true) == Counter::Says::Nothing && c.Last().pictures == 0u);
+				CHECK(c.Add(1u, 0, false) == Counter::Says::Nothing && c.Add(0u, 0, true) == Counter::Says::Nothing && c.Last().pictures == 0u); // off, or nothing was shown
+				CHECK(c.Add(2u, 0, true) == Counter::Says::First);
+				CHECK(c.Last().pictures == Counter::kFirst && c.Last().alone == 1u && c.Last().shown == 2u * Counter::kFirst - 1u);
+				const auto window = [&](uint32_t alone) {
+					Counter::Says says = Counter::Says::Nothing;
+					for (uint32_t i = 0u; i < Counter::kWindow; ++i)
+						says = c.Add(i < alone ? 1u : 4u, i < alone ? -9 : 0, true);
+					return says;
+				};
+				CHECK(window(0u) == Counter::Says::Nothing && c.Last().Each() == 4.0 && c.Last().alone == 0u);
+				CHECK(window(Counter::kWindow / 10u - 1u) == Counter::Says::Nothing); // now and then is nothing to say
+				CHECK(window(Counter::kWindow / 3u) == Counter::Says::Gaps && c.Last().why == -9 && c.Last().Each() == 3.0);
+				uint32_t lines = 2u;
+				for (int i = 0; i < 40; ++i)
+					lines += window(Counter::kWindow) == Counter::Says::Gaps;
+				CHECK(lines == Counter::kMostLines);
+				c.Reset();
+				CHECK(c.Last().pictures == 0u);
+			}
 			// Adaptive WMMA wait timeout: clamp(1.5 * realFrameEma, 8 ms, 50 ms)
 			CHECK(WmmaAdaptiveWaitTimeoutNs(0u) == 25'000'000ull);       // warmup default 25 ms
 			CHECK(WmmaAdaptiveWaitTimeoutNs(4'000u) == 8'000'000ull);    // 250 fps -> 8 ms floor
@@ -2594,6 +2639,25 @@ int main()
 		CHECK((BilateralGridSpan(14, 15) == std::pair<int, int>{ 14, 14 }));
 	}
 
+	// What Windows' log says of the graphics driver, as one line
+	{
+		using namespace DriverEvents;
+		CHECK(Query({ L"Display", L"nvlddmkm" }, 15000u) == L"*[System[Provider[@Name='Display' or @Name='nvlddmkm'] and TimeCreated[timediff(@SystemTime) <= 15000]]]");
+		const std::string nv = Line("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='nvlddmkm'/><EventID Qualifiers='49322'>153</EventID>"
+			"<Level>2</Level><TimeCreated SystemTime='2027-01-02T03:04:05.1234567Z'/><Computer>private</Computer><Security UserID='S-1-5'/></System><EventData>"
+			"<Data>\\Device\\Video3</Data><Data/><Data Name='why'>a &lt;reset&gt;\r\n&amp;lt;</Data><Binary>00</Binary></EventData></Event>");
+		CHECK(nv == "2027-01-02T03:04:05 UTC, nvlddmkm 153: \\Device\\Video3; a <reset>  &lt;");
+		CHECK(nv.find("private") == std::string::npos && nv.find("S-1-5") == std::string::npos);
+		CHECK(Line("<Provider Name=\"Display\"/><EventID>4101</EventID><EventData><Data>nvlddmkm</Data></EventData>") ==
+			"? UTC, Display 4101 (the driver stopped answering, and Windows started it again): nvlddmkm");
+		CHECK(Line("") == "? UTC, ? ?" && Line("<Provider Name='/><EventID>2") == "? UTC, ? ?" && Line("<EventIDs>7</EventIDs>") == "? UTC, ? ?");
+		std::string much = "<EventData><Data>";
+		for (int i = 0; i < 400; ++i)
+			much += "\xC3\xA9";
+		const std::string cut = Line(much + "</Data></EventData>");
+		CHECK(cut.size() <= 400u && cut.size() >= 399u && cut.ends_with("\xC3\xA9"));
+	}
+
 	// ClassifyIntelArch (Meteor Lake / Arrow Lake-U/S no-XMX, Arrow Lake-H Xe-LPG+ XMX, Alchemist DG2, Battlemage/Lunar Lake Xe2, Panther Lake Xe3)
 	{
 		using namespace VulkanPolicy;
@@ -2621,6 +2685,10 @@ int main()
 		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) 140V GPU") == IntelArch::BattlemageXe2);
 		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) 140T GPU") == IntelArch::XeLpgPlus);
 		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) 130T GPU") == IntelArch::XeLpgPlus);
+
+		for (const IntelArch with : { IntelArch::AlchemistDg2, IntelArch::XeLpgPlus, IntelArch::BattlemageXe2, IntelArch::Xe3 })
+			CHECK(HasMatrixUnits(with));
+		CHECK(!HasMatrixUnits(IntelArch::NoXmxIgpu) && !HasMatrixUnits(IntelArch::Unknown));
 
 		CHECK(std::string_view(IntelArchName(IntelArch::NoXmxIgpu)) == "intel_no_xmx_igpu");
 		CHECK(std::string_view(IntelArchName(IntelArch::AlchemistDg2)) == "intel_dg2");
@@ -3635,6 +3703,53 @@ int main()
 		// The second set of kernels, which waits less for memory: RDNA 4's layout has one, and it is used unless the setting says no
 		CHECK(UseEarlyLoads(UNetArch::Rdna4, -1) && UseEarlyLoads(UNetArch::Rdna4, 1) && !UseEarlyLoads(UNetArch::Rdna4, 0));
 		CHECK(!UseEarlyLoads(UNetArch::Rdna3, -1) && !UseEarlyLoads(UNetArch::Rdna3, 1) && !UseEarlyLoads(UNetArch::None, 1));
+		// RDNA 3's small tiles: against its first set in the game, for each size by itself
+		using Tiles = TileTrials;
+		CHECK(SmallTilesMode(UNetArch::Rdna3, -1) == Tiles::Mode::Timed && SmallTilesMode(UNetArch::Rdna3, 1) == Tiles::Mode::Timed && SmallTilesMode(UNetArch::Rdna3, 0) == Tiles::Mode::Off &&
+			SmallTilesMode(UNetArch::Rdna3, 2) == Tiles::Mode::Always && SmallTilesMode(UNetArch::Rdna4, 2) == Tiles::Mode::Off && SmallTilesMode(UNetArch::None, -1) == Tiles::Mode::Off);
+		{
+			Tiles tiles;
+			tiles.Reset(Tiles::Mode::Off);
+			CHECK(!tiles.Next(960u, 540u, true).inSmall);
+			tiles.Reset(Tiles::Mode::Always);
+			CHECK(tiles.Next(960u, 540u, true).inSmall && tiles.Next(960u, 540u, true).tag == 0u && tiles.Next(960u, 540u, false).inSmall);
+
+			// Small tiles are faster at one size and slower at the other, which take turns. The times come three pictures late
+			tiles.Reset(Tiles::Mode::Timed);
+			struct Late { uint32_t tag; double seconds; };
+			std::vector<Late> late;
+			int settled = 0;
+			bool answers[2]{};
+			for (int i = 0; i < 4000; ++i)
+			{
+				const bool whole = i % 2 == 0;
+				const auto turn = whole ? tiles.Next(1280u, 720u, true) : tiles.Next(640u, 360u, true);
+				const double noise = 1.0 + 0.004 * ((i * 7919) % 11 - 5) / 5.0;
+				late.push_back({ turn.tag, (whole ? turn.inSmall ? 0.9e-3 : 1.0e-3 : turn.inSmall ? 0.33e-3 : 0.3e-3) * noise });
+				if (late.size() > 3u)
+				{
+					if (tiles.Took(late.front().tag, late.front().seconds))
+					{
+						const auto is = tiles.Settled();
+						++settled;
+						answers[is.width == 1280u ? 0 : 1] = is.inSmall;
+						CHECK(is.times && (is.width == 1280u ? is.height == 720u && std::abs(is.gain - 0.1) < 0.01 : is.width == 640u && is.height == 360u && is.gain < 0.0));
+					}
+					late.erase(late.begin());
+				}
+			}
+			CHECK(settled == 2 && answers[0] && !answers[1]);
+			CHECK(tiles.Next(1280u, 720u, true).inSmall && tiles.Next(1280u, 720u, true).tag == 0u && !tiles.Next(640u, 360u, true).inSmall && tiles.Next(1280u, 720u, false).inSmall);
+
+			// A card without times: the first set
+			tiles.Reset(Tiles::Mode::Timed);
+			for (int i = 0; i < 2000; ++i)
+				tiles.Took(tiles.Next(1920u, 1080u, true).tag, 0.0);
+			CHECK(!tiles.Next(1920u, 1080u, true).inSmall && !tiles.Settled().times);
+			// A picture with other work isn't timed, and neither is one whose time was given up
+			tiles.Reset(Tiles::Mode::Timed);
+			CHECK(tiles.Next(1920u, 1080u, false).tag == 0u && !tiles.Took(0u, 1.0) && !tiles.Took(77u, 1.0));
+		}
 		CHECK(UpPassGroups(960u, 540u, false) == 8100u && UpPassGroups(960u, 540u, true) == 2025u);
 		CHECK(UpPassGroups(121u, 69u, false) == 131u && UpPassGroups(121u, 69u, true) == 34u); // 61 x 35 threads
 		CHECK(UpPassGroups(1u, 1u, true) == 1u);
@@ -12561,6 +12676,11 @@ int main()
 		{ auto g = base; g.isRdna2 = false; g.isRdna3 = true; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "no_wave64"); }
 		{ auto g = base; g.isRdna2 = false; g.isRdna3 = g.takesWave64 = true; d = ResolveFastNetworksGate(g); CHECK(d.enabled && std::string_view(d.reason) == "on"); }
 		{ auto g = base; g.isRdna2 = false; g.isRdna3 = g.takesWave64 = true; g.waveSize = 64u; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "not_wave32"); }
+		// Any other card, for which the clock decides: only its waves matter
+		{ auto g = base; g.isRdna2 = false; g.others = true; d = ResolveFastNetworksGate(g); CHECK(d.enabled && std::string_view(d.reason) == "on"); }
+		{ auto g = base; g.isRdna2 = false; g.others = true; g.waveSize = 64u; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "not_wave32"); }
+		{ auto g = base; g.isRdna2 = false; g.others = true; g.hasFastPayload = false; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "no_payload"); }
+		{ auto g = base; g.isRdna2 = false; g.others = g.llpcKernels = true; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "amd_driver_has_its_own"); }
 		{ auto g = base; g.hasFastPayload = false; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "no_payload"); }
 		{ auto g = base; g.pipelineFailed = true; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "pipeline_failed"); }
 

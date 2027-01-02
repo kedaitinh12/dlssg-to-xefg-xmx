@@ -1824,6 +1824,8 @@ int Another(const wchar_t* api, double seconds, const wchar_t* name = nullptr)
 #include "warp_checks.h"
 #include "hold_checks.h"
 #include "trial_checks.h"
+#include "target_checks.h"
+#include "driver_events_checks.h"
 #endif
 
 int main(int argc, char** argv)
@@ -1976,6 +1978,8 @@ int main(int argc, char** argv)
 		warp_checks::Run();
 		hold_checks::Run();
 		trial_checks::Run();
+		target_checks::Run();
+		driver_events_checks::Run();
 	}
 #endif
 

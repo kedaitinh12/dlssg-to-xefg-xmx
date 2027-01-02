@@ -42,6 +42,8 @@ Known beside OptiScaler, and not by this mod:
 - The game, its API, your card and driver, the multiplier and the network path.
 - For a game that stops for a moment: turn on **Log every thread when the game freezes** first. The log then says what each part of the game was waiting for.
 - For a crash: **Crash minidump**, and in Direct3D 12 **Force DRED crash diagnostics**.
+- If the whole screen froze or went black: start the game once more before you send the log. It then has what Windows wrote of the graphics driver in the last 30 minutes, in the lines with
+  *Windows' log*. The names of your computer and account aren't in them.
 
 ## A frame looks wrong
 

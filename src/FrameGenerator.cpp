@@ -2910,7 +2910,8 @@ bool FrameGenerator::PollVramGuard(uint32_t requestedCount) noexcept
 
 	const uint64_t nowMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
 		std::chrono::steady_clock::now().time_since_epoch()).count());
-	switch (vramGuard.Update(memInfo.CurrentUsage, memInfo.Budget, requestedCount, nowMs, std::exchange(movedOffAnew, false)))
+	const bool moved = std::exchange(movedOffAnew, false);
+	switch (vramGuard.Update(memInfo.CurrentUsage, frontBudget.Of(memInfo.Budget, IsGameInFront(), moved), requestedCount, nowMs, moved))
 	{
 	case VulkanPolicy::VramGuardState::Transition::Engaged:
 		DropParkedContext("vram_guard");
@@ -6902,11 +6903,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		if (abToggleVk != 0u)
 		{
 			bool keyDown = false;
-			DWORD fgPid = 0;
-			const HWND fgWnd = GetForegroundWindow();
-			if (fgWnd)
-				GetWindowThreadProcessId(fgWnd, &fgPid);
-			if (fgPid == GetCurrentProcessId())
+			if (IsGameInFront())
 				keyDown = (GetAsyncKeyState(static_cast<int>(abToggleVk)) & 0x8000) != 0;
 			if (keyDown && !abKeyWasDown)
 			{

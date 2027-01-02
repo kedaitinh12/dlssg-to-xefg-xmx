@@ -130,6 +130,7 @@ struct Feature final : NGXHandle
 	uint32_t width = 0u, height = 0u, outWidth = 0u, outHeight = 0u, flags = 0u;
 	int hardwareDepth = -1, packedRoughness = -1; // -1: the game hasn't said
 	uint64_t pictures = 0u, last = 0u;            // and when the last one was
+	bool told = false;                            // the log what the game gives
 	rr::Matrix view{};                            // of the picture before
 	bool hasView = false, failed = false, ready = false, picked = false;
 	float jitter[2]{};
@@ -368,6 +369,8 @@ NGXResult EvaluateFeature(ID3D12GraphicsCommandList* list, const NGXHandle* hand
 			return NGX_FAIL_FEATURE_NOT_FOUND;
 		Feature& f = **it;
 		recording::EvaluateRayReconstruction(list, *parameters, { f.width, f.height, f.outWidth, f.outHeight, f.flags, f.hardwareDepth, f.packedRoughness });
+		if (!std::exchange(f.told, true))
+			Log::Info("Own ray reconstruction: the game gives {}", rr::Given(*parameters, f.flags, f.hardwareDepth, f.packedRoughness));
 		return f.Evaluate(list, *parameters);
 	}
 	catch (...)
