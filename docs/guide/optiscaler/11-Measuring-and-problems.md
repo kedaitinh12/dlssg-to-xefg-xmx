@@ -10,6 +10,10 @@
 
 A result that says *not_sure* had two sides with different clocks. Measure again.
 
+## It isn't there, or does nothing
+
+Double-click `Setup.bat` and choose **Check**. It looks at the files and at `OptiScaler.ini`, changes nothing, and says what is missing and how to get it.
+
 ## The game crashes, freezes or looks wrong
 
 1. Set **Network path** to *Fallback (DP4a)*. If that helps, the other path is the problem: say which one.
@@ -50,4 +54,5 @@ Known beside OptiScaler, and not by this mod:
 
 ## Take it out again
 
-Delete `custom\XeMFG XMX`, `plugins\dlssg_to_xefg_loader.asi` and the files that `Get-files.bat` brought (its choice 5 does that), and choose another FG Output in OptiScaler.
+Double-click `Setup.bat` and choose **Undo**: the mod's files go, and the lines of `OptiScaler.ini` that Setup wrote become what they were. Your logs and recordings stay in
+`custom\XeMFG XMX`. By hand: delete `custom\XeMFG XMX`, `plugins\dlssg_to_xefg_loader.asi` and the files that `Get-files.bat` brought (its choice 5 does that), and choose another FG Output in OptiScaler.

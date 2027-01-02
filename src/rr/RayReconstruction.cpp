@@ -6,6 +6,7 @@
 #include "RrHost.h"
 #include "RrMath.h"
 #include "RrShaders.h"
+#include "RrSwitches.h"
 
 #include "../D3DCompilerLoader.h"
 #include "../HudShaderCache.h"
@@ -16,6 +17,7 @@
 #include "../RealVendorPolicy.h"
 #include "../StackRoom.h"
 #include "../Util.h"
+#include "../WineCompat.h"
 #include "../recording/Recording.h"
 #include "../standalone/front/Upscaler.h"
 
@@ -143,6 +145,12 @@ struct Denoiser
 			}
 		}
 		why = "AMD has no FSR Ray Regeneration for this graphics card and driver: it takes an RX 9000";
+		// The denoiser asks AMD's driver whether it has 8-bit floats. OptiScaler answers in its place when the player has told it which FSR 4 the card can
+		// do, and under Proton always, and says that it has them to FSR alone (found by d4r, patches/optiscaler-windows/0008)
+		if (const auto ids = adapter_identity::Probe(device->GetAdapterLuid()); ids.vendorId == RealVendorPolicy::kAmdVendorId && ids.deviceId >= 0x7550u && ids.deviceId <= 0x75FFu)
+			why = WineCompat::IsWineOrProton() ?
+				"AMD's FSR Ray Regeneration doesn't see what this RX 9000 can do. Under Proton OptiScaler answers for the driver" :
+				"AMD's FSR Ray Regeneration doesn't see what this RX 9000 can do. Set Fsr4GpuSupport=auto in OptiScaler.ini, or get a newer driver";
 		return false;
 	}
 };
@@ -365,6 +373,8 @@ struct Feature final : NGXHandle
 	int stability = -1;      // what the context has been told
 	std::string broken;      // why it doesn't denoise any more
 	HudTier::SteadyInput steadySpecularHit, steadyDiffuseHit;
+	Chosen chosen;           // of the game's, for the last picture
+	bool saidChosen = false; // in the log
 
 	std::unique_ptr<xemfg_standalone::SrBackend> upscaler;
 	std::wstring upscalerDll;
@@ -393,6 +403,23 @@ bool MatrixOf(const NGXParameter& p, const char* name, Matrix& to) noexcept
 		return false;
 	to = ToMatrix(static_cast<const float*>(from));
 	return std::all_of(to.begin(), to.end(), [](double v) { return std::isfinite(v); }) && std::any_of(to.begin(), to.end(), [](double v) { return v != 0.0; });
+}
+
+// Whether this is a game of which it is known that what it gives isn't to be used as it is
+bool InMisleadingGame() noexcept
+{
+	static const bool is = []() noexcept {
+		wchar_t path[MAX_PATH]{};
+		const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+		if (length == 0u || length >= MAX_PATH)
+			return false;
+		std::wstring_view name(path, length);
+		name.remove_prefix((std::min)(name.find_last_of(L"\\/") + 1u, name.size()));
+		for (wchar_t& c : path)
+			if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+		return GuidesMislead(name);
+	}();
+	return is;
 }
 
 NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter& p)
@@ -461,7 +488,19 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	const bool reset = p.GetOr<uint32_t>("Reset", 0u) != 0u || pictures == 0u;
 	const Matrix previousView = hasView && !reset ? worldToView : view;
 
-	const bool specularHit = steadySpecularHit.Use(in[SpecularHit] != nullptr), diffuseHit = steadyDiffuseHit.Use(in[DiffuseHit] != nullptr);
+	const Guides given{ steadySpecularHit.Use(in[SpecularHit] != nullptr), steadyDiffuseHit.Use(in[DiffuseHit] != nullptr), in[BeforeParticles] != nullptr };
+	const Chosen use = Choose({ options.diffuse.load(std::memory_order_relaxed), options.reflections.load(std::memory_order_relaxed), options.particles.load(std::memory_order_relaxed) },
+		given, InMisleadingGame());
+	if (!std::exchange(saidChosen, true) || !(use == chosen))
+	{
+		chosen = use;
+		const auto part = [](const char* what, bool gives, bool used) { return std::string(what) + (used ? ": the game's" : gives ? ": not used" : ": none"); };
+		all.status.guides = part("reflections' lengths", given.specularHit, use.specularHit) + ", " +
+			(use.estimated ? std::string("diffuse light's: ") + (use.fromReflections ? "the reflections'" : "by the distance") : part("diffuse light's", given.diffuseHit, use.diffuseHit)) + ", " +
+			part("picture before particles", given.beforeParticles, use.beforeParticles);
+		Log::Info("Ray reconstruction: {}", all.status.guides);
+	}
+	const bool specularHit = use.specularHit, diffuseHit = use.diffuseHit;
 	const bool inNormals = p.GetOr<uint32_t>("DLSS.Roughness.Mode", roughnessMode) == 1u && !in[Roughness];
 	const bool inverted = (flags & 8u) != 0u;
 	const Camera camera = hasClip ? CameraOf(viewToClip, inverted) : Camera{};
@@ -497,7 +536,8 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	c.flags = (p.GetOr<uint32_t>("DLSS.Use.HW.Depth", hardwareDepth) ? HardwareDepth : 0u) | (inNormals ? RoughnessInNormals : 0u) |
 		(specularHit ? HasSpecularHit : 0u) | (rayDirection[SpecularHit] ? SpecularHitInW : 0u) | (diffuseHit ? HasDiffuseHit : 0u) |
 		(rayDirection[DiffuseHit] ? DiffuseHitInW : 0u) | (in[Normals] && IsUnorm(in[Normals]->GetDesc().Format) ? NormalsUnorm : 0u) |
-		(in[BeforeParticles] ? HasBeforeParticles : 0u) | (why.empty() ? 0u : NothingToDenoise);
+		(use.beforeParticles ? HasBeforeParticles : 0u) | (use.estimated ? DiffuseHitEstimated : 0u) | (use.fromReflections ? DiffuseHitFromReflections : 0u) |
+		(why.empty() ? 0u : NothingToDenoise);
 
 	const uint32_t slot = static_cast<uint32_t>(pictures++ % kSlots);
 	// How many points the denoiser gave as no number, or without an end, kSlots pictures ago. The picture has the light from before the denoiser there.
@@ -539,7 +579,7 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	bool denoised = false;
 	if (why.empty())
 	{
-		const uint32_t wanted = (diffuseHit ? FFX_DENOISER_SIGNAL_INDIRECT_DIFFUSE : FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE) |
+		const uint32_t wanted = (diffuseHit || use.estimated ? FFX_DENOISER_SIGNAL_INDIRECT_DIFFUSE : FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE) |
 			(specularHit ? FFX_DENOISER_SIGNAL_INDIRECT_SPECULAR : FFX_DENOISER_SIGNAL_DIRECT_SPECULAR);
 		denoised = Denoise(list, w, h, wanted, c, view, viewToClip, viewToWorld, previousView, reset || empty, why);
 		if (!denoised)

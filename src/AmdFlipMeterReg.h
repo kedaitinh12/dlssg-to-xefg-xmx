@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdint>
 #include <cwctype>
@@ -100,6 +101,28 @@ namespace AmdFlipMeterReg
 			up.find(L"RDNA 5") != std::wstring::npos ||
 			up.find(L"GFX12") != std::wstring::npos ||
 			up.find(L"GFX13") != std::wstring::npos;
+	}
+
+	// What OptiScaler has to be told for AMD's driver to hold this mod's frames until each one's time, and whether its ini says so. The four choices, and
+	// that the older LatencyFleX doesn't go with it, are after d4r (packaging/plugin.settings, "driver", and docs/frame-generation.md, Copyright 2026
+	// countervolts and the d4r contributors, GPL-3.0-only)
+	struct RouteStep
+	{
+		const char* choose; // as OptiScaler's menu has it
+		bool set = false;
+	};
+	inline std::array<RouteStep, 4> RouteSteps(std::string_view fgInput, std::string_view fgOutput, std::string_view replacement, std::string_view lowLatencyOutput,
+		std::string_view ownName)
+	{
+		const auto same = [](std::string_view a, std::string_view b) {
+			return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+				return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+			});
+		};
+		return { { { "FG Input: DLSSG via Streamline", same(fgInput, "dlssg") },
+			{ "FG Output: Flip Meter", same(fgOutput, "flipmeter") },
+			{ "FG Nvngx Replacement: this mod", !ownName.empty() && same(replacement, ownName) },
+			{ "Low Latency, the output: FSR Anti-Lag 2.0", same(lowLatencyOutput, "3") } } };
 	}
 
 	struct AdapterEntry

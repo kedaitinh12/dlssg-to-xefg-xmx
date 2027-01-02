@@ -220,6 +220,7 @@ Packages:
 - Two editions: OptiScaler and Standalone. Each has everything that its features need.
 - A guide for each feature in the folder XeMFG-Guide.
 - Get-files.bat downloads NVIDIA Streamline, NVIDIA's DLSS dlls and Intel's libxess_fg.dll from NVIDIA's and Intel's own pages and checks them. Their licenses don't let the mod include them.
+- Setup.bat puts the mod into a game, sets what OptiScaler.ini needs and leaves what you chose, says what is missing, and takes it all out again. In both editions.
 - Standalone: XeMFG-SR comes filled with XeSS, FSR, FSR 4 for RX 6000/7000, OpenSR (DLSS's networks on a Radeon) and Odd DLSS (quicker DLSS on RTX 50 and 40), and UnityUpscalerBridge is beside it.
 - OptiScaler: AMD's FSR Ray Regeneration and OpenRR are included.
 - They have a folder of their own (custom\XeMFG XMX\dlssg\rr). Beside the mod's dll OptiScaler could load AMD's in its place: if you have put amd_*.dll there, delete them.
@@ -238,10 +239,10 @@ Performance:
 - RTX: the rewritten warp tries weights that NVIDIA's driver can build in, and keeps them if that is faster. The network in one chain (experimental).
 - Intel Arc: the motion is searched for once for all frames from 3x on.
 - The generator's work overlaps with the game's next picture, and the last copy of a frame is left out from 3x on.
-- Rewritten warp, colors warped in the composition, fewer waits in Vulkan games: the same picture in less time.
+- Rewritten warp, colors warped in the composition, fewer waits in Vulkan games: the same picture in less time. New: fewer waits in Direct3D 12 as well, with DP4A and WMMA.
 - For slow cards: the U-Net at 3/4 or 1/2 of its size, its inner layers and the coarse motion network only for every few pictures, a faster motion splat, half-size inputs (all off at first).
 - What XeFG compiled is kept for the next start, so that games begin with less stutter.
-- RX 7000 and 9000: the network by machine code from Linux' ACO compiler (experimental).
+- RX 7000 and 9000: the network by machine code from Linux' ACO compiler (experimental). New: two of its layers can run row by row, if your card is faster that way.
 Picture quality:
 - Cleaner UI (HUD protection tier 4): the interface is separated from the scene. It learns the game's colors, finds the interface where the game gives no picture without it, and keeps crosshairs, scopes, markers and film grain.
 - Sharper motion, Sharper edge, Cleaner trails, Shadows that stand still, and frames along the camera's turn.
@@ -253,8 +254,13 @@ Pacing and latency:
 - OptiScaler's FG Output = XeFG: the mod works inside of Intel's own swap chain, with its own pacing, low latency and settings.
 - Frame Warp: each frame is turned to where the mouse points right before it is shown, in both editions (experimental). New: the mouse is read as late as possible, for a full card.
 - Frames that come without the game's camera keep the view of the frame before instead of being lost.
+- RX 9000: the menu and guide 05 say what to choose for OptiScaler's Flip Meter, with which AMD's driver times the frames.
+- A game's camera that doesn't turn as its picture does is found out and no longer used for frames along the turn and shadows that stand still.
+- After a cut, and where a frame can't be made, the game is told not to show the generated one (games with DLSS Frame Generation by Streamline).
 New features for OptiScaler games (experimental):
 - Ray reconstruction on other cards: Open Image Denoise for any newer card, FSR Ray Regeneration for RX 9000, OpenRR for RX 9000 and 7000.
+- FSR Ray Regeneration: what it gets of the game's can be chosen for diffuse light, reflections and the picture before particles, and is by itself for Cyberpunk 2077.
+- The mod d4r (NVIDIA's DLSS and ray reconstruction on a Radeon) can run beside this one: guide 09 says how, and the log says when it is there.
 - Light from surface to surface and reflections on level ground, for games without ray tracing.
 - A newer NVIDIA DLSS dll and its presets in any game with DLSS (RTX).
 - RTX Remix: ray queries 32 lanes wide on Radeon cards, and frames for the frame generation that Remix asks for.

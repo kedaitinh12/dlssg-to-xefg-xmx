@@ -1807,20 +1807,29 @@ msgstr "Đang bị biến môi trường XEFG_COLUMN_SPLAT ghi đè. Dời vecto
 msgid "Moves the game's motion vectors with half the writes. Quicker, but the edges of what moves are less clean: they get no padding. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\"."
 msgstr "Dời vector chuyển động của game với một nửa số lần ghi. Nhanh hơn, nhưng viền của vật di chuyển kém sạch hơn vì không được đệm. Có ích nhất khi camera di chuyển. Dùng cho model DP4A. Cần \"Warp viết lại\" và \"Dời màu ở bước ghép hình\"."
 
+msgid "Skip unneeded waits (DX12)"
+msgstr "Bỏ các lần chờ không cần thiết (DX12)"
+
 msgid "Skip unneeded waits (Vulkan)"
 msgstr "Bỏ các lần chờ không cần thiết (Vulkan)"
-
-msgid "Skip unneeded waits"
-msgstr "Bỏ các lần chờ không cần thiết"
 
 msgid "on ({} passes per recording)"
 msgstr "bật ({} bước mỗi lần ghi lệnh)"
 
+msgid "on ({} waits a frame in place of {})"
+msgstr "đang chạy (mỗi khung chờ {} lần thay vì {})"
+
+msgid "off: waiting for a network path that it knows"
+msgstr "tắt: đang chờ một cách chạy mạng mà mục này biết"
+
 msgid "Overridden by XEFG_SKIP_WAITS environment variable. (new, untested) Applies immediately."
 msgstr "Đang bị biến môi trường XEFG_SKIP_WAITS ghi đè. (mới, chưa thử) Áp dụng ngay."
 
-msgid "Defers barriers between independent XeFG passes on Vulkan native. (new, untested) Applies immediately."
-msgstr "Hoãn các barrier giữa những bước XeFG không phụ thuộc nhau trên Vulkan. (mới, chưa thử) Áp dụng ngay."
+msgid ""
+"XeFG lets the graphics card wait about twice for each of its passes. In Direct3D 12 this puts the two together, and in Vulkan\n"
+"it leaves out those that no later pass needs. Same picture. In Direct3D 12 with DP4A and WMMA. Made to be faster, not\n"
+"measured on a card. Applies immediately."
+msgstr "XeFG bắt card đồ hoạ chờ khoảng hai lần cho mỗi bước của nó. Trong Direct3D 12, mục này gộp hai lần làm một; trong Vulkan, nó bỏ những lần chờ mà không bước nào về sau cần. Hình y hệt. Trong Direct3D 12 chỉ chạy với DP4A và WMMA. Làm ra để nhanh hơn, chưa đo trên card. Áp dụng ngay."
 
 msgid "Skip the last copy of generated frames (Vulkan, Experimental)"
 msgstr "Bỏ lần chép cuối của khung tạo thêm (Vulkan, Thử nghiệm)"
@@ -2247,6 +2256,9 @@ msgstr "Khung tạo thêm đi theo đường quay của camera (thử nghiệm)"
 msgid "Generated frames along the camera's turn"
 msgstr "Khung tạo thêm đi theo đường quay của camera"
 
+msgid "off: the camera that the game gives turns otherwise than its picture"
+msgstr "tắt: camera mà game đưa quay không khớp với hình"
+
 msgid "off: the game doesn't give its camera"
 msgstr "tắt: game không cho biết camera"
 
@@ -2257,8 +2269,9 @@ msgid ""
 "While the camera turns, the scene moves along curves, but XeFG goes in straight lines from one real frame to the next one.\n"
 "With 90 degrees of view and 6 degrees a frame that is 2 pixels at 1080p, between the middle and the edge: the generated\n"
 "frames seem to shake against the real ones. This puts them on the curve. Only while the camera turns, and only with\n"
-"\"Warp colors in composition\". A game that doesn't give its camera stays as it is. Not tried in a game yet."
-msgstr "Khi camera quay, cảnh di chuyển theo đường cong, nhưng XeFG đi theo đường thẳng từ khung thật này tới khung thật kế. Với góc nhìn 90 độ và 6 độ mỗi khung thì lệch 2 pixel ở 1080p, ở quãng giữa tâm và mép: khung tạo thêm như bị rung so với khung thật. Mục này đặt chúng lên đường cong. Chỉ chạy khi camera quay, và chỉ cùng \"Dời màu ở bước ghép hình\". Game không cho biết camera thì vẫn như cũ. Chưa thử trong game."
+"\"Warp colors in composition\". A game that doesn't give its camera stays as it is, and so does one\n"
+"whose camera doesn't fit the motion in its picture: that is looked at now and then. Not tried in a game yet."
+msgstr "Khi camera quay, cảnh di chuyển theo đường cong, nhưng XeFG đi theo đường thẳng từ khung thật này tới khung thật kế. Với góc nhìn 90 độ và 6 độ mỗi khung thì lệch 2 pixel ở 1080p, ở quãng giữa tâm và mép: khung tạo thêm như bị rung so với khung thật. Mục này đặt chúng lên đường cong. Chỉ chạy khi camera quay, và chỉ cùng \"Dời màu ở bước ghép hình\". Game không cho biết camera thì vẫn như cũ, và game có camera không khớp với chuyển động trong hình cũng vậy: mod thỉnh thoảng kiểm tra điều đó. Chưa thử trong game."
 
 msgid "Finer optical flow (DP4A models)"
 msgstr "Luồng quang học mịn hơn (model DP4A)"
@@ -2486,6 +2499,48 @@ msgid ""
 "would drag them along, and it gets the light from beside them. Some noise stays there. Off by default, and\n"
 "without effect in games that mark nothing. (new, never run on such a card)"
 msgstr "Game có thể đánh dấu mưa, tia lửa và texture chuyển động cho DLSS. Bấy nhiêu phần của chúng đi vòng qua bộ khử nhiễu, nếu không thì bị kéo thành vệt, và bộ khử nhiễu lấy ánh sáng từ chỗ bên cạnh. Ở đó còn lại một ít nhiễu. Mặc định tắt, và không có tác dụng ở game không đánh dấu gì. (mới, chưa chạy trên card như vậy)"
+
+msgid "As direct light"
+msgstr "Như ánh sáng trực tiếp"
+
+msgid "Estimated ray lengths"
+msgstr "Ước lượng độ dài tia"
+
+msgid "Without their ray lengths"
+msgstr "Không dùng độ dài tia"
+
+msgid "Use the game's"
+msgstr "Dùng của game"
+
+msgid "Don't use it"
+msgstr "Không dùng"
+
+msgid "Diffuse light"
+msgstr "Ánh sáng khuếch tán"
+
+msgid ""
+"How the denoiser takes light that isn't a reflection. Auto goes by whether the game gives the lengths of its rays.\n"
+"Estimated: for games with path tracing that give none, as Cyberpunk 2077. Try the others if this light stays noisy\n"
+"or is smeared. It costs nothing. (new, never run on such a card)"
+msgstr "Bộ khử nhiễu xử lý ánh sáng không phải phản chiếu như thế nào. Tự động: tuỳ game có cho biết độ dài tia hay không. Ước lượng: dành cho game path tracing không cho biết, như Cyberpunk 2077. Hãy thử các lựa chọn khác nếu loại ánh sáng này vẫn nhiễu hoặc bị nhoè. Không tốn thêm hiệu năng. (mới, chưa chạy trên card loại này)"
+
+msgid "Reflections"
+msgstr "Phản chiếu"
+
+msgid ""
+"Some games give lengths of the reflections' rays that are all 0. Without them the denoiser takes reflections as\n"
+"direct light. Auto does that in Cyberpunk 2077. Try it if reflections lag behind or are noisy.\n"
+"It costs nothing. (new, never run on such a card)"
+msgstr "Một số game đưa độ dài tia phản chiếu toàn số 0. Không có độ dài tia thì bộ khử nhiễu coi phản chiếu như ánh sáng trực tiếp. Ở Cyberpunk 2077, Tự động làm như vậy. Hãy thử nếu phản chiếu bị trễ hoặc nhiễu. Không tốn thêm hiệu năng. (mới, chưa chạy trên card loại này)"
+
+msgid "The game's picture before particles"
+msgstr "Hình của game trước khi vẽ hạt"
+
+msgid ""
+"With it smoke and sparks go round the denoiser. In Cyberpunk 2077 it is much darker than the finished picture, and\n"
+"all of the noise would stay: Auto doesn't use it there. Choose \"Don't use it\" if the whole picture stays noisy.\n"
+"It costs nothing. (new, never run on such a card)"
+msgstr "Nhờ hình này, khói và tia lửa đi vòng qua bộ khử nhiễu. Trong Cyberpunk 2077 nó tối hơn nhiều so với hình hoàn chỉnh nên toàn bộ nhiễu sẽ còn lại: ở đó Tự động không dùng nó. Hãy chọn \"Không dùng\" nếu cả hình vẫn nhiễu. Không tốn thêm hiệu năng. (mới, chưa chạy trên card loại này)"
 
 msgid "Points mended after the denoiser: {}, its history begun anew {} times"
 msgstr "Điểm được sửa sau bộ khử nhiễu: {}, lịch sử của nó làm lại {} lần"
@@ -2937,8 +2992,22 @@ msgid ""
 "it temporarily lowers 3x-6x down to 2x to prevent heavy stuttering."
 msgstr "Theo dõi bộ nhớ của card đồ hoạ. Khi gần đầy, nó tạm hạ 3x-6x xuống 2x để tránh giật nặng."
 
-msgid "AMD RDNA 4 Flip Meter (6x)"
-msgstr "AMD RDNA 4 Flip Meter (6x)"
+msgid "AMD RDNA 4 Flip Meter"
+msgstr "AMD RDNA 4 Flip Meter"
+
+msgid "AMD's driver is to time the frames. OptiScaler's Flip Meter Settings say whether it does"
+msgstr "Driver AMD sẽ canh giờ cho các khung hình. Flip Meter Settings của OptiScaler cho biết nó có đang làm vậy không"
+
+msgid "AMD's driver can time the frames. Choose in OptiScaler, save and restart the game:"
+msgstr "Driver AMD có thể canh giờ cho các khung hình. Hãy chọn trong OptiScaler, lưu rồi khởi động lại game:"
+
+msgid ""
+"The driver of an RX 9000 can hold each frame until its time. In d4r's author's measurements at 2x on an\n"
+"RX 9070 XT the frames were 2 % off even in place of 13 to 15 %, and 8 ms sooner on the screen, at the same\n"
+"frame rate. For games with their own DLSS Frame Generation, in full screen or borderless, with V-Sync off and\n"
+"no overlay over the game: otherwise the driver shows the game's own frames only. Take FSR Anti-Lag 2.0, with\n"
+"LatencyFleX the delay was twice as long. 3x and more need the setting below. (this mod hasn't been measured with it)"
+msgstr "Driver của RX 9000 có thể giữ từng khung hình tới đúng giờ của nó. Theo số đo của tác giả d4r ở 2x trên RX 9070 XT, các khung chỉ lệch 2 % thay vì 13 tới 15 %, và lên màn hình sớm hơn 8 ms, ở cùng tốc độ khung hình. Dành cho game có sẵn DLSS Frame Generation, chạy toàn màn hình hoặc không viền, tắt V-Sync và không có overlay nào đè lên game: nếu không, driver chỉ hiện khung của chính game. Hãy chọn FSR Anti-Lag 2.0, vì với LatencyFleX độ trễ dài gấp đôi. Từ 3x trở lên cần mục ở dưới. (chưa đo cùng mod này)"
 
 msgid "6x unlocked ({})"
 msgstr "đã mở 6x ({})"
@@ -2955,14 +3024,11 @@ msgstr "Hãy khởi động lại máy (Windows) để driver AMD nhận thay đ
 msgid "Apply 6x FlipMeter (Admin)"
 msgstr "Áp dụng FlipMeter 6x (quyền Admin)"
 
-msgid "AMD RDNA 4 Flip Meter"
-msgstr "AMD RDNA 4 Flip Meter"
-
 msgid ""
-"Unlocks smoother 3x-6x frame pacing in the AMD driver for your RX 9000 card.\n"
+"2x needs none of this. Unlocks 3x-6x for the Flip Meter of the AMD driver for your RX 9000 card.\n"
 "Automatically selects your AMD RDNA 4 card and ignores integrated graphics.\n"
 "Requires Admin permission and restarting Windows afterwards."
-msgstr "Mở nhịp khung 3x-6x mượt hơn trong driver AMD cho card RX 9000. Tự chọn card AMD RDNA 4 và bỏ qua đồ hoạ tích hợp. Cần quyền Admin và phải khởi động lại Windows sau đó."
+msgstr "2x không cần mục này. Mở 3x-6x cho Flip Meter của driver AMD trên card RX 9000. Tự chọn card AMD RDNA 4 và bỏ qua đồ hoạ tích hợp. Cần quyền Admin và phải khởi động lại Windows sau đó."
 
 msgid "Revert to 2x default (Admin)"
 msgstr "Trả về mặc định 2x (quyền Admin)"
@@ -2975,8 +3041,8 @@ msgstr "Trả lại giới hạn nhịp khung 2x ban đầu của driver AMD tr�
 msgid "Recheck"
 msgstr "Kiểm tra lại"
 
-msgid "Checks Windows settings again to confirm whether 6x Flip Meter is active."
-msgstr "Đọc lại thiết lập của Windows để xem Flip Meter 6x đã chạy chưa."
+msgid "Checks Windows' settings and what is saved in OptiScaler.ini again."
+msgstr "Kiểm tra lại thiết lập của Windows và những gì đã lưu trong OptiScaler.ini."
 
 msgid "NVIDIA DLSS: dll and presets"
 msgstr "NVIDIA DLSS: dll và preset"
@@ -3369,3 +3435,30 @@ msgstr "{}: đã đổi {} thiết lập. Bấm 'Lưu thiết lập' để giữ
 
 msgid "{}: {} settings changed. Click 'Save Settings' to keep {} for the next start of the game. {} of them only count after a restart."
 msgstr "{}: đã đổi {} thiết lập. Bấm 'Lưu thiết lập' để giữ {} cho lần mở game sau. {} thiết lập trong số đó chỉ có tác dụng sau khi mở lại."
+
+# ---- No longer in the menus ----
+
+#~ msgid "Skip unneeded waits"
+#~ msgstr "Bỏ các lần chờ không cần thiết"
+
+#~ msgid "Defers barriers between independent XeFG passes on Vulkan native. (new, untested) Applies immediately."
+#~ msgstr "Hoãn các barrier giữa những bước XeFG không phụ thuộc nhau trên Vulkan. (mới, chưa thử) Áp dụng ngay."
+
+#~ msgid ""
+#~ "While the camera turns, the scene moves along curves, but XeFG goes in straight lines from one real frame to the next one.\n"
+#~ "With 90 degrees of view and 6 degrees a frame that is 2 pixels at 1080p, between the middle and the edge: the generated\n"
+#~ "frames seem to shake against the real ones. This puts them on the curve. Only while the camera turns, and only with\n"
+#~ "\"Warp colors in composition\". A game that doesn't give its camera stays as it is. Not tried in a game yet."
+#~ msgstr "Khi camera quay, cảnh di chuyển theo đường cong, nhưng XeFG đi theo đường thẳng từ khung thật này tới khung thật kế. Với góc nhìn 90 độ và 6 độ mỗi khung thì lệch 2 pixel ở 1080p, ở quãng giữa tâm và mép: khung tạo thêm như bị rung so với khung thật. Mục này đặt chúng lên đường cong. Chỉ chạy khi camera quay, và chỉ cùng \"Dời màu ở bước ghép hình\". Game không cho biết camera thì vẫn như cũ. Chưa thử trong game."
+
+#~ msgid "AMD RDNA 4 Flip Meter (6x)"
+#~ msgstr "AMD RDNA 4 Flip Meter (6x)"
+
+#~ msgid ""
+#~ "Unlocks smoother 3x-6x frame pacing in the AMD driver for your RX 9000 card.\n"
+#~ "Automatically selects your AMD RDNA 4 card and ignores integrated graphics.\n"
+#~ "Requires Admin permission and restarting Windows afterwards."
+#~ msgstr "Mở nhịp khung 3x-6x mượt hơn trong driver AMD cho card RX 9000. Tự chọn card AMD RDNA 4 và bỏ qua đồ hoạ tích hợp. Cần quyền Admin và phải khởi động lại Windows sau đó."
+
+#~ msgid "Checks Windows settings again to confirm whether 6x Flip Meter is active."
+#~ msgstr "Đọc lại thiết lập của Windows để xem Flip Meter 6x đã chạy chưa."

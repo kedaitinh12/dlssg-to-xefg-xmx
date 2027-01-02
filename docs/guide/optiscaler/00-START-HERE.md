@@ -15,15 +15,27 @@ Use it in single-player games. Anti-cheat software can take any changed dll for 
 ## Install
 
 1. Install OptiScaler into the game and start the game once, so that its menu opens with **Insert**. Then close the game.
-2. Copy everything from this zip into the folder that has `OptiScaler.ini` and the folder `custom`. Say yes when Windows asks to merge folders.
-   The mod is then in `custom\XeMFG XMX\dlssg`. Don't rename the files there, and don't put other dlls beside them that you weren't told to.
-3. In `OptiScaler.ini`, in the section `[Plugins]`, set `LoadAsiPlugins=true`. Vulkan games and OptiScaler's output `XeFG` need it.
-4. Double-click `Get-files.bat` and choose what you want. It downloads from NVIDIA's and Intel's own pages and checks every file:
+2. Unpack the whole zip beside `OptiScaler.ini`, or anywhere else. Double-click `Setup.bat` in it and choose **Install**. If it asks for the game, drag the folder with `OptiScaler.ini` into its
+   window. It puts the mod where your OptiScaler looks for it, sets what has to be set in `OptiScaler.ini`, and says what is still missing. With an RX 9000 you can choose the second install
+   instead: guide 05 says for which games.
+3. Double-click `Get-files.bat`, in the folder that Setup named, and choose what you want. It downloads from NVIDIA's and Intel's own pages and checks every file:
    - NVIDIA Streamline, into the folder `streamline`: for games with DLSS Frame Generation by Streamline.
    - NVIDIA's DLSS dlls, for guide 09.
    - Intel's `libxess_fg.dll`, if it is missing.
    - On an Intel Arc: FSR 4, DLSS and ray reconstruction on its matrix units, for guides 07 and 09.
-5. Start the game and press **Insert**.
+4. Start the game and press **Insert**.
+
+`Setup.bat` changes only these lines of `OptiScaler.ini`, and keeps the file as it was in `OptiScaler.ini.before-XeMFG`:
+
+- `LoadAsiPlugins=true`: Vulkan games and OptiScaler's output `XeFG` need it.
+- `FGNvngxReplacement`, `FGInput`, `FGOutput` and `Enabled` in `[FrameGen]`, only where you haven't chosen anything: for a game with DLSS Frame Generation the first line of the table below, for another
+  one the second.
+
+Its **Check** says what is missing at any time, and **Undo** takes everything out again. What you changed yourself after it stays.
+
+**By hand:** newer versions of OptiScaler keep their files in a folder `OptiScaler` beside `OptiScaler.ini`. If yours has one, everything from this zip goes in there, otherwise beside
+`OptiScaler.ini`. The mod is then in `custom\XeMFG XMX\dlssg` of that folder, and so are all the paths in these guides. Set `LoadAsiPlugins=true` in the section `[Plugins]` yourself. Don't rename the
+mod's files, and don't put other dlls beside them that you weren't told to.
 
 ## Choose the frame generation in OptiScaler's menu
 
@@ -31,6 +43,7 @@ Use it in single-player games. Anti-cheat software can take any changed dll for 
 | --- | --- | --- |
 | Games with DLSS Frame Generation | `DLSSG via NVNGX`, or `DLSSG via Streamline` if that one isn't there | `XeMFG XMX` |
 | Games without frame generation, but with an upscaler | `OptiFG` | `DLSSG`, and `XeMFG XMX` as the replacement |
+| RX 9000, Direct3D 12 games with DLSS Frame Generation | `DLSSG via Streamline` | `Flip Meter`, and `XeMFG XMX` as the replacement. AMD's driver times the frames: guide 05 |
 | Any of them, by XeFG's own swap chain | as above | `XeFG`. The mod then works inside of Intel's swap chain, and guide 05 and 06 count |
 
 Press **Save Settings** and restart the game. Turn frame generation on in the game if it has the option.
@@ -38,6 +51,7 @@ Press **Save Settings** and restart the game. Turn frame generation on in the ga
 ## Is it running?
 
 - OptiScaler says *Current DLSSG state: ON* with the number of frames that you chose.
+- `Setup.bat`, **Check**, says that nothing is missing.
 - **Language** under *Settings* in the mod's tab: English or Vietnamese (Tiếng Việt). OptiScaler's font lacks some Vietnamese letters, so they are shown with fewer marks. For all of them
   set `TTFFontPath=C:\Windows\Fonts\segoeui.ttf` under `[Menu]` in `OptiScaler.ini`. How to add a language: `README.txt` in `custom\XeMFG XMX\dlssg\languages`.
 - The mod's own tab under **PLUGINS** says which network path runs, and every setting has a line beside it that says what it does right now.

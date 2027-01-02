@@ -10,7 +10,12 @@ build's own tests run with, without guides and without the files of others.)
 
 In both the menus' languages are in `custom\XeMFG XMX\dlssg\languages`, from the folder [languages](../languages) of this repository, with a `template.pot` that the build makes from the code.
 
-Each has `XeMFG-Guide` with a guide for every feature that it has ([docs/guide](guide)), the changelog and the licenses, and `Get-files.bat`.
+Each has `XeMFG-Guide` with a guide for every feature that it has ([docs/guide](guide)), the changelog and the licenses, `Get-files.bat`, and `Setup.bat`.
+
+`Setup.bat` puts the package into a game, says what is missing, and takes it out again. In the edition for OptiScaler it goes where OptiScaler looks (`[Libraries] OptiDllPath`, the folder `OptiScaler`, or
+beside its dll), and the few lines of `OptiScaler.ini` that it needs are set: `LoadAsiPlugins` always, the choice of frame generation only where the player has made none. A backup and a record make
+**Undo** put back what it wrote, unless the player has changed it since. In the standalone edition it picks the `.asi` by the bits of the game's `.exe`. `XeMFG-Guide\files.txt`, which `make_packages.sh`
+writes, tells it which files are the package's own. `tests/windows/setup_test.py` plays it through on made-up games in the build.
 
 `tools/package` makes them: `fetch_others.sh` gets the files of others from their makers' own pages (the two for Arc graphics have none) and compares each with the SHA-256 in `others.tsv`, `make_packages.sh` puts them where the mod looks, and
 `make_guides.py` writes the guides. None of these files is in the source here, and nothing in them is changed. Everything that uses them is off until you turn it on.

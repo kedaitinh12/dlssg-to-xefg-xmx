@@ -84,6 +84,7 @@ enum class Kernel : uint8_t
 	Pool0, Pool1, Pool2, Pool3, Conv4, Up5, Conv6, Up7, Conv8, Up9, Conv10,
 	TailRows, TailInterior,
 	TailCompose, // step 11 and the composition in one (ComposePass)
+	Pool1Sweep, Conv10Sweep, // steps 1 and 10 row by row (SweepOf)
 	Count
 };
 inline constexpr size_t kKernels = static_cast<size_t>(Kernel::Count);
@@ -96,6 +97,12 @@ constexpr Kernel KernelOf(Family family, uint32_t step, uint32_t width) noexcept
 	const bool narrow = family == Family::Rdna4 && width <= 1280u;
 	return narrow && step == kLastStep ? Kernel::TailRows : narrow && step < 4u ? static_cast<Kernel>(step) : large[step < kSteps ? step : 0u];
 }
+
+// Another kernel for a step, which walks down the picture with its weights in registers and reads each row of it once. Faster where the memory is what a card
+// waits for, and where the picture is large enough: each of its waves has SweepRows rows to do. Count: the step has none
+constexpr Kernel SweepOf(uint32_t step) noexcept { return step == 1u ? Kernel::Pool1Sweep : step == 10u ? Kernel::Conv10Sweep : Kernel::Count; }
+constexpr uint32_t SweepRows(uint32_t step) noexcept { return step < 4u ? 8u : 16u; } // as tools/aco/BuildAcoUNet.py builds them
+inline constexpr std::array<uint32_t, 2> kSwept{ 1u, 10u };
 
 // ---- What a kernel is given -----------------------------------------------------------------------------------------------------------------
 
@@ -153,15 +160,16 @@ inline Pass Make(Kernel kernel, const Chip& chip, std::initializer_list<uint32_t
 // Steps 0 to 10. in: what the step before made, null for step 0, whose input is XeFG's texture in table 1. skip: of the steps that enlarge, which put the
 // two together themselves. width, height: of the U-Net's input
 inline Pass StepPass(const Chip& chip, uint32_t step, uint32_t width, uint32_t height, const Tensor* in, const Tensor* skip, const Tensor& out,
-	const Memory& weights, const Memory& params) noexcept
+	const Memory& weights, const Memory& params, bool sweep = false) noexcept
 {
 	const bool pool = step < 4u;
+	sweep = sweep && SweepOf(step) != Kernel::Count;
 	// Output channels of a wave, waves side by side for more of them, rows of a group
 	const uint32_t channels = step == 2u || step == 3u ? 32u : 16u, waves = std::clamp(out.channels / channels, 1u, 4u);
-	Pass p = Make(KernelOf(chip.family, step, width), chip,
+	Pass p = Make(sweep ? SweepOf(step) : KernelOf(chip.family, step, width), chip,
 		{ out.width, out.height, out.padded, out.rows, in ? in->width : width, in ? in->height : height, in ? in->padded : 0u, in ? in->rows : 0u,
 			skip ? skip->padded : 0u, skip ? skip->rows : 0u, 0u, 0u },
-		{ weights, params, out.memory }, Over(out.width, 16u), Over(out.height, (pool ? 4u : 16u) / waves), out.channels / (channels * waves));
+		{ weights, params, out.memory }, Over(out.width, 16u), Over(out.height, (sweep ? 4u * SweepRows(step) : pool ? 4u : 16u) / waves), out.channels / (channels * waves));
 	if (in)
 		p.Buffer(3u, chip, in->memory);
 	if (skip)

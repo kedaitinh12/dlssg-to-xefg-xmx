@@ -58,6 +58,13 @@ struct Case
 	bool particles = false, noCamera = false;
 	int marked = 0;                            // rain and sparks. 1: in the mask that DLSS has for it, 2: in the newer one, which goes from -1 to 1
 	bool holes = false;                        // points that aren't numbers, or have no end
+	int diffuse = 0, reflections = 0, before = 0; // what is picked in the menu for the diffuse light, the reflections and the picture before particles
+
+	// What the denoiser is to get of the game's (src/rr/RrSwitches.h)
+	bool UsesReflections() const { return hits && reflections != 1; }
+	bool UsesDiffuse() const { return hits && diffuse != 1; }
+	bool Estimates() const { return diffuse == 2 && !UsesDiffuse(); }
+	bool UsesBefore() const { return particles && before != 2; }
 };
 double gDetail = 0.0; // of the light that goes round the denoiser
 double gMarked = 0.0; // of what the game marks
@@ -288,7 +295,7 @@ void Run(Direct3D& gpu, const Case& c, Create create, Evaluate evaluate, Release
 			for (size_t i = 0; i < mot.size(); ++i)
 				if (dice(0.0f, 1.0f) < 0.01f) mot[i] = kNone3[i % 3u];
 		}
-		const Seeing seeing{ col, c.particles ? cle : col, dif, spe, marks, w, s };
+		const Seeing seeing{ col, c.UsesBefore() ? cle : col, dif, spe, marks, w, s };
 		gpu.Begin();
 		if (c.marked == 2) gpu.Upload(marked, marksOfHalves.data());
 		else gpu.Upload(marked, marksOfBytes.data());
@@ -399,8 +406,8 @@ void Run(Direct3D& gpu, const Case& c, Create create, Evaluate evaluate, Release
 		// What the denoiser got
 		const auto& d = denoiser->denoise;
 		Expect(denoiser->denoised == denoisedBefore + uint32_t(frame) + 1u, "it didn't denoise");
-		const uint64_t types[2] = { uint64_t(c.hits ? FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_DIFFUSE : FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_DIFFUSE),
-			uint64_t(c.hits ? FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_SPECULAR : FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_SPECULAR) };
+		const uint64_t types[2] = { uint64_t(c.UsesDiffuse() || c.Estimates() ? FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_DIFFUSE : FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_DIFFUSE),
+			uint64_t(c.UsesReflections() ? FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_SPECULAR : FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_SPECULAR) };
 		Expect(denoiser->signalType[0] == types[0] && denoiser->signalType[1] == types[1], "the denoiser's signals");
 		Expect(d.renderSize.width == kW && d.renderSize.height == kH && denoiser->denoiser.maxRenderSize.width == kW, "the denoiser's sizes");
 		Expect(((d.flags & FFX_DENOISER_DISPATCH_RESET) != 0u) == (frame == 0), "the denoiser's reset");
@@ -458,11 +465,14 @@ void Run(Direct3D& gpu, const Case& c, Create create, Evaluate evaluate, Release
 					light(Real(lightS[o * 4 + k]), (std::min)(bright / (std::max)(sp, 0.1), 65000.0) * through, 0.01 + all * 10.0, x, y);
 				}
 				const int wide = c.hits == 2 ? 3 : 0;
-				if (c.hits)
-				{
-					hitsAt(Real(lightS[o * 4 + 3]), Real(sHit[i * 4 + wide]), 50.0, x, y);
-					hitsAt(Real(lightD[o * 4 + 3]), Real(dHit[i * 4 + wide]), 50.0, x, y);
-				}
+				const double ofReflections = c.UsesReflections() ? Real(sHit[i * 4 + wide]) : 0.0;
+				hitsAt(Real(lightS[o * 4 + 3]), ofReflections, 50.0, x, y);
+				if (!c.Estimates())
+					hitsAt(Real(lightD[o * 4 + 3]), c.UsesDiffuse() ? Real(dHit[i * 4 + wide]) : 0.0, 50.0, x, y);
+				else if (c.UsesReflections())
+					hitsAt(Real(lightD[o * 4 + 3]), ofReflections, 50.0, x, y);
+				else
+					hitsAt(Real(lightD[o * 4 + 3]), distance[i], distance[i] * 4.0 + 1.0, x, y);
 			}
 		depths.Within(2e-3, "the denoiser's depth"); // what a float's hardware depth has at 150 of 500
 		nearer.Within(3e-3, "how much nearer or farther it was");
@@ -1251,6 +1261,26 @@ int main(int argc, char** argv)
 	c = { "Sparks in the newer mask, parts of larger textures, particles, points that aren't numbers, jitter in the motion vectors" };
 	c.marked = 2; c.holes = c.particles = c.jittered = true; c.shift = 9u;
 	Run(gpu, c, create, evaluate, release);
+	// What of the game's is used, picked in the menu
+	const auto pick = [](int diffuse, int reflections, int particles) {
+		gPlugin.pick = { { "Diffuse light##Rr", diffuse }, { "Reflections##Rr", reflections }, { "The game's picture before particles##Rr", particles } };
+		for (int i = 0; i < 3 && !gPlugin.pick.empty(); ++i) // the first one opens what is folded up
+			if (gPlugin.draw) gPlugin.draw(gPlugin.user);
+		Expect(gPlugin.pick.empty(), "the menu doesn't have the three lists");
+	};
+	c = { "No rays' lengths, picked: diffuse light with estimated ones, by the distance" };
+	c.diffuse = 2;
+	pick(c.diffuse, c.reflections, c.before);
+	Run(gpu, c, create, evaluate, release);
+	c = { "The rays' lengths and particles, picked: none of it" };
+	c.hits = 1; c.particles = true; c.diffuse = 1; c.reflections = 1; c.before = 2;
+	pick(c.diffuse, c.reflections, c.before);
+	Run(gpu, c, create, evaluate, release);
+	c = { "The rays' lengths and particles, picked: estimated where there are none, the game's picture before particles" };
+	c.hits = 2; c.particles = true; c.diffuse = 2; c.before = 1;
+	pick(c.diffuse, c.reflections, c.before);
+	Run(gpu, c, create, evaluate, release);
+	pick(0, 0, 0);
 	RunSpoiled(gpu, true, create, evaluate, release);
 	RunSpoiled(gpu, false, create, evaluate, release);
 	if (argc == 2)

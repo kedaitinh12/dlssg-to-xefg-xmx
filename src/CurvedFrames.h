@@ -71,6 +71,7 @@ namespace CurvedFrames
 	inline std::atomic_bool gOn{ false };        // CurvedFrames of the ini and the menu
 	inline std::atomic_bool gSuspended{ false }; // the A/B measurement's side without it
 	inline std::atomic<Camera> gCamera{ Camera::Unknown };
+	inline std::atomic_bool gWrong{ false };     // the game's camera turns otherwise than its picture (CameraFit.h)
 	inline std::atomic_uint64_t gFrames{ 0u };   // generated frames that went along a turn
 	inline thread_local uint32_t tWord = 0u;     // of the frames that XeFG is making right now, on the thread that asked it to
 

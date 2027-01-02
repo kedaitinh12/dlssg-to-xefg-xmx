@@ -30,7 +30,8 @@ Settings for Vulkan games:
 | Ray reconstruction of the mod | yes | not yet |
 | ACO's kernels (RX 7000/9000) | yes | yes, new: on Windows with AMD's own driver, from the next start of the game |
 | Network in one chain, constant warp weights | yes | no: they are made of Direct3D 12 drivers' own code |
-| Skip unneeded waits, Anti-Lag 2 by the mod | not needed | yes |
+| Skip unneeded waits | yes, with DP4A and WMMA | yes |
+| Anti-Lag 2 by the mod | not needed | yes |
 
 What is new there was tested with a software renderer and a made-up game, not on a graphics card yet.
 

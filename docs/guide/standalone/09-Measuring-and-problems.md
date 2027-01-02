@@ -10,6 +10,7 @@
 
 ## Nothing happens
 
+- Double-click `Setup.bat` beside the game and choose **Check**: it says which file is missing, or whether the ASI loader has the wrong number of bits.
 - No `XeMFG-Standalone.log` beside the game's `.exe`: the ASI loader doesn't run. Give its dll another name (guide 00, step 1), or check 32 and 64 bits.
 - The log says *anti-cheat* or *OptiScaler*: it stays off there.
 - Only some frames a second: *No frames under* (guide 01), or the graphics card can't keep up (guide 02).

@@ -1575,9 +1575,18 @@ void TestChecks(HWND window, LookGame11& game, const std::wstring& folder, const
 		sscanf_s(report.c_str() + (std::min)(report.find("\noff ", both), report.size() - 1u), "\noff %lf", &off);
 		sscanf_s(report.c_str() + (std::min)(report.find("\n4x ", both), report.size() - 1u), "\n4x %lf", &four);
 	}
+	// "1x in fact" is right where the processor couldn't keep up and every other picture went without its frames. It's wrong where they were shown
+	size_t untrue = 0u;
+	for (size_t place = report.find(" in fact)"); place != std::string::npos; place = report.find(" in fact)", place + 1u))
+	{
+		unsigned asked = 1u;
+		double shown = 0.0, played = 0.0;
+		const std::string row = report.substr(report.rfind('\n', place) + 1u, 60u);
+		untrue += sscanf_s(row.c_str(), "%ux %lf %lf", &asked, &shown, &played) != 3 || shown > (asked - 0.4) * played ? 1u : 0u;
+	}
 	char detail[200];
 	std::snprintf(detail, sizeof(detail), "tar says %lu, %zu of 4 kinds of rows, %.1f frames a second at 4x and %.1f without, %zu bytes of frames, %zu of the log", code, rows, four, off, frames.size(), log.size());
-	Check(name, code == 0u && rows == 4u && report.find("in fact") == std::string::npos && four > off && off > 1.0 && Count(frames, "\n") > 50u && ini.find("[Standalone]") != std::string::npos &&
+	Check(name, code == 0u && rows == 4u && untrue == 0u && four > off && off > 1.0 && Count(frames, "\n") > 50u && ini.find("[Standalone]") != std::string::npos &&
 		log.find("XeMFG standalone") != std::string::npos, detail); // the front's: the host's lines are in a file of their own here
 	char user[256]{};
 	GetEnvironmentVariableA("USERNAME", user, sizeof(user));
@@ -1698,7 +1707,10 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 			continue;
 		}
 		const double took = one + 1u < gPlayed.size() ? gPlayed[one + 1u].back - gPlayed[one].back : -1.0;
-		wrong(took < 0.0 || std::fabs(starts[i].frame - took) > 2.0 * furthest + 0.01, next == one + 1u ? "a picture's time" : "the time of a picture before one that isn't shown", starts[i].frame, took);
+		// The game looks at its clock behind the front. For how long is known where a line of the file starts, but not at the end of a picture that isn't shown, so
+		// that may be later by as much as Windows takes for something else: 0.03 ms in Standalone 332, and 10 ms in 242
+		const double near_ = 2.0 * furthest + 0.01, late = next == one + 1u ? near_ : near_ + 10.0;
+		wrong(took < 0.0 || starts[i].frame - took > near_ || took - starts[i].frame > late, next == one + 1u ? "a picture's time" : "the time of a picture before one that isn't shown", starts[i].frame, took);
 		if (next == one + 1u)
 			wrong(std::fabs(starts[i].start + starts[i].frame - starts[i + 1u].start) > 0.001, "the next start", starts[i].start + starts[i].frame, starts[i + 1u].start);
 		else // is[] counts by the call before, so the picture that is missing is one further

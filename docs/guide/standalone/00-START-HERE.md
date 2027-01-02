@@ -23,11 +23,12 @@ Everything goes beside the game's `.exe`. In Unreal games that is the one in `<G
 
 1. **The ASI loader**: unzip it and put its `dinput8.dll` beside the game's `.exe`. If the game doesn't load that one, rename it to `version.dll`, `winmm.dll`, `winhttp.dll` or
    `dxgi.dll` and try again.
-2. **From this package**:
+2. **From this package**: unpack the whole zip anywhere, double-click `Setup.bat` and choose **Install**. When it asks, drag the folder with the game's `.exe` into its window. It sees whether the game
+   has 32 or 64 bits, copies what belongs there, and says what is still missing. By hand that is:
    - 64-bit game: `XeMFG-Standalone64.asi`
    - 32-bit game: `XeMFG-Standalone32.asi`
    - for both: `XeMFG-Host.exe`, `XeMFG-Standalone.ini`, `Get-files.bat`, and the folders `custom` and `XeMFG-SR`
-3. Double-click `Get-files.bat` there and choose **Intel XeFG**. On an RTX card you can take **NVIDIA DLSS** as well, for guide 03.
+3. Double-click `Get-files.bat` beside the game and choose **Intel XeFG**. On an RTX card you can take **NVIDIA DLSS** as well, for guide 03.
 4. Set the game to **borderless** or **windowed**, and start it.
 
 Can't a dll go beside the game? Guide 07 has a way from outside.
@@ -39,7 +40,8 @@ Can't a dll go beside the game? Guide 07 has a way from outside.
 - **Language** at the top of the menu: English or Vietnamese (Tiếng Việt). The files are in `custom\XeMFG XMX\dlssg\languages`, and `README.txt` there says how to add another one.
 - Settings are kept when the menu is closed. The ini file explains every one.
 
-If a game doesn't get to its first picture, the next start goes without the standalone. To remove it, delete the files again.
+If a game doesn't get to its first picture, the next start goes without the standalone. To remove it, use `Setup.bat`, **Undo**: your settings
+and the ASI loader stay.
 
 ## What works with which API
 

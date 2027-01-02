@@ -1,0 +1,64 @@
+#version 460
+// SPDX-License-Identifier: GPL-3.0-only
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_control_flow_attributes : require
+
+// pool_stripe.comp's layers in the way of sweep_conv.comp: a wave makes ROWS rows of 16 pooled pixels. Two rows of the input come for each, where pool_stripe
+// reads four, and the weights are read once
+layout(local_size_x=128) in;
+layout(push_constant) uniform Geometry { uint width,height,pitch,rows,sourceWidth,sourceHeight,sourcePitch,sourceRows; };
+layout(set=0,binding=0,std430) readonly buffer Filters { uint weights[]; };
+layout(set=0,binding=1,std430) readonly buffer Parameters { float affine[]; };
+layout(set=0,binding=2,std430) writeonly buffer Result { uvec2 outputData[]; };
+layout(set=0,binding=3,std430) readonly buffer Input { uvec4 sourceData[]; };
+
+#define A coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define B coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define C coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+const uint srcBlocks=CIN/16,dstBlocks=COUT/16,channelWaves=min(4u,dstBlocks),strips=4/channelWaves,tiles=4*srcBlocks;
+
+void main() {
+    uint lane=gl_SubgroupInvocationID,halfWave=lane/16;
+    uint block=gl_WorkGroupID.z*channelWaves+gl_SubgroupID%channelWaves;
+    uint x=gl_WorkGroupID.x*16+lane%16,top=(gl_WorkGroupID.y*strips+gl_SubgroupID/channelWaves)*ROWS;
+    if(top>=height) return;
+    A filters[9*srcBlocks];
+    [[unroll]] for(uint t=0;t<9*srcBlocks;t++)
+        coopMatLoad(filters[t],weights,((block*9+t/srcBlocks)*srcBlocks+t%srcBlocks)*64,4,gl_CooperativeMatrixLayoutRowMajor);
+    C sums[6],peak; // of the convolution's row r and its even or odd pixels: r % 3 * 2 + odd
+    B now[tiles],next[tiles];
+    [[unroll]] for(uint r=0;r<2*ROWS+3;r++) {
+        if(r<2*ROWS+2)
+            [[unroll]] for(uint t=0;t<tiles;t++)
+                coopMatLoad(next[t],sourceData,(t%srcBlocks*sourceRows+min(2*top+r,sourceHeight+1))*sourcePitch+2*(gl_WorkGroupID.x*16)+t/srcBlocks,2,gl_CooperativeMatrixLayoutColumnMajor);
+        if(r>0) {
+            uint row=r-1;
+            if(row<2*ROWS) sums[row%3*2]=sums[row%3*2+1]=C(0);
+            [[unroll]] for(uint t=0;t<3*srcBlocks;t++)
+                [[unroll]] for(uint dy=0;dy<3;dy++)
+                    if(row>=dy && row-dy<2*ROWS)
+                        [[unroll]] for(uint odd=0;odd<2;odd++)
+                            sums[(row-dy)%3*2+odd]=coopMatMulAdd(filters[dy*3*srcBlocks+t],now[t+odd*srcBlocks],sums[(row-dy)%3*2+odd]);
+            if(row>=2) {
+                uint of=(row-2)%3*2,y=(row-2)/2;
+                [[unroll]] for(uint i=0;i<8;i++) { // in whatever order the card has them
+                    int larger=max(sums[of][i],sums[of+1][i]);
+                    peak[i]=row%2==0 ? larger : max(larger,peak[i]);
+                }
+                if(row%2==1) {
+                    uvec2 packed=uvec2(0);
+                    [[unroll]] for(uint j=0;j<8;j++) {
+                        uint c=block*16+halfWave*8+j;
+                        int v=int(float(peak[j])*affine[c]+affine[COUT+c]);
+                        packed[j/4]|=uint(clamp(v,0,127))<<(8*(j%4));
+                    }
+                    if(x<width && top+y<height) outputData[2*((block*rows+top+y+1)*pitch+x+1)+halfWave]=packed;
+                }
+            }
+        }
+        now=next;
+    }
+}

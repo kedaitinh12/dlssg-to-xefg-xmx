@@ -11,9 +11,9 @@ Frame generation with Intel's XeFG, up to 6x, for graphics cards of AMD, NVIDIA 
 
 Take one of them for a game, never both.
 
-Unzip it, open `XeMFG-Guide\00-START-HERE.txt`, and follow the steps. There is a guide for each feature beside it.
+Unzip it, double-click `Setup.bat` and choose **Install**: it puts the mod into the game and says what is missing. `XeMFG-Guide\00-START-HERE.txt` has the steps in full. There is a guide for each feature beside it.
 
-**Double-click `Get-files.bat`** in the game's folder for what may not be included: NVIDIA Streamline (into the folder `streamline`), NVIDIA's DLSS dlls and Intel's `libxess_fg.dll`. It takes them from NVIDIA's and
+**Double-click `Get-files.bat`** in the folder that Setup names for what may not be included: NVIDIA Streamline (into the folder `streamline`), NVIDIA's DLSS dlls and Intel's `libxess_fg.dll`. It takes them from NVIDIA's and
 Intel's own pages.
 
 Single-player games only: anti-cheat software can take a changed dll for tampering.

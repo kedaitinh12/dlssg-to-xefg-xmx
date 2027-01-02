@@ -129,6 +129,8 @@ enum Flags : uint32_t
 	NormalsUnorm = 64u,  // 0 .. 1 stands for -1 .. 1
 	HasBeforeParticles = 128u,
 	NothingToDenoise = 256u, // all of the picture goes round the denoiser
+	DiffuseHitEstimated = 512u,        // the game gives no length of the diffuse light's rays: as far as the camera is away
+	DiffuseHitFromReflections = 1024u, // or as far as the reflections' rays go
 };
 
 } // namespace rr
