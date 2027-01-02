@@ -15,6 +15,7 @@
 #include "RemixRadeon.h"
 #include "VulkanTensor.h"
 #include "../MfgPort/Wmma/wmma_route.h"
+#include "../rr/OpenRrVk.h"
 
 #include <MinHook.h>
 #ifdef _MSC_VER
@@ -2176,7 +2177,7 @@ namespace
 		return next(device, info, allocator, image);
 	}
 
-	VkResult RemixDevice(PFN_vkCreateDevice next, VkPhysicalDevice physical, const VkDeviceCreateInfo* info, const VkAllocationCallbacks* allocator, VkDevice* device)
+	template <class Next> VkResult RemixDevice(const Next& next, VkPhysicalDevice physical, const VkDeviceCreateInfo* info, const VkAllocationCallbacks* allocator, VkDevice* device)
 	{
 		RemixGames& r = Remix();
 		VulkanHost::RemixRadeon::Adapter card;
@@ -2307,15 +2308,53 @@ namespace
 		}
 	}
 
-	VkResult CreateDeviceImpl(PFN_vkCreateDevice next, VkPhysicalDevice physical, const VkDeviceCreateInfo* info,
+	// For OpenRR in Vulkan games (src/rr/OpenRrVk.h): the game's instance, also RTX Remix's. None: it isn't wanted, or this is no device of the game's
+	open_rr::VulkanGame GameOf(State& s, VkPhysicalDevice physical) noexcept
+	{
+		open_rr::VulkanGame game;
+		if (!s.enabled || !open_rr::WantsVulkan() || !physical || !s.loaderGipa)
+			return game;
+		try
+		{
+			std::shared_lock lifecycleLock(s.instanceLifecycleMutex);
+			std::vector<std::pair<VkInstance, uint32_t>> known;
+			{
+				RemixGames& r = Remix();
+				std::lock_guard lock(r.mutex);
+				for (const VkInstance instance : r.instances)
+					known.emplace_back(instance, 0u);
+			}
+			{
+				std::lock_guard lock(s.mutex);
+				known.insert(known.end(), s.instances.begin(), s.instances.end());
+			}
+			for (auto it = known.rbegin(); it != known.rend(); ++it)
+				if (ProbeInstanceHasPhysical(s.loaderGipa, it->first, physical))
+				{
+					game = { it->first, it->second, s.loaderGipa };
+					break;
+				}
+		}
+		catch (...)
+		{
+		}
+		return game;
+	}
+
+	VkResult CreateDeviceImpl(PFN_vkCreateDevice create, VkPhysicalDevice physical, const VkDeviceCreateInfo* info,
 		const VkAllocationCallbacks* allocator, VkDevice* device, const void* caller)
 	{
-		if (!next)
+		if (!create)
 			return VK_ERROR_INITIALIZATION_FAILED;
 
 		static thread_local bool inCreateDevice = false;
 		if (inCreateDevice)
-			return next(physical, info, allocator, device);
+			return create(physical, info, allocator, device);
+
+		open_rr::VulkanGame game;
+		const auto next = [&](VkPhysicalDevice on, const VkDeviceCreateInfo* with, const VkAllocationCallbacks* by, VkDevice* made) {
+			return game.instance ? open_rr::CreateVulkanDevice(create, game, on, with, by, made) : create(on, with, by, made);
+		};
 
 		ReentryGuard guard(inCreateDevice);
 
@@ -2326,6 +2365,7 @@ namespace
 				Log::Info("Vulkan hooks: bypassing internal D3D12->Vulkan WMMA bridge instance/device");
 			return next(physical, info, allocator, device);
 		}
+		game = GameOf(s, physical);
 		if (!IsPhysicalDeviceOf(s, s.remixInstances, physical) && (IsTranslationLayerCaller(caller) || IsIgnoredPhysicalDevice(s, physical)))
 		{
 			if (!s.translationSkipLogged.exchange(true, std::memory_order_relaxed))

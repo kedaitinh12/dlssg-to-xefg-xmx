@@ -5393,8 +5393,11 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		open_rr::options.skin = std::clamp(api->GetInt(self, "OpenRrSkin", 0), 0, 2);
 		open_rr::options.even = getBoolSetting("OpenRrEven", false);
 		openRrOffered = OPTI_API_HAS(api, RegisterProvider) && api->RegisterProvider(self, open_rr::kName, OptiProvider_Dlssd, &open_rr::GetProc, nullptr);
+		open_rr::options.offered = openRrOffered;
 		Log::Info("OpenRR: {}", openRrOffered ? "offered to OptiScaler" : "this OptiScaler doesn't take it from a plugin");
 	}
+	else
+		open_rr::options.offered = 0;
 
 	if (getBoolSetting("OwnRr", false))
 	{
