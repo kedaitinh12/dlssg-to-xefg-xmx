@@ -22,6 +22,7 @@ struct GeneratorInputs
 	uint32_t motionWidth = 0u, motionHeight = 0u;
 	bool restart = false; // the older picture has nothing to do with this one
 	bool games = false;   // motion has the game's own vectors
+	ID3D12Resource* found = nullptr; // VMotion::Pairs(), for a generator that finds the motion by itself otherwise
 	bool pq = false;      // the picture is HDR10's. One in half floats is scRGB
 	float nearPlane = 0.1f, farPlane = 1000.0f, verticalFov = 1.0f; // of the depth, in which 1 is near
 };

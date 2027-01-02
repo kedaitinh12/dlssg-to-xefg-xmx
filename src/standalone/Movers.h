@@ -97,9 +97,9 @@ public:
 	ID3D12Resource* Motion() const noexcept { return motion_.Get(); }
 	ID3D12Resource* Near() const noexcept { return near_.Get(); }
 
-	// After Ensure, with both textures written. luma: the picture's, R32_FLOAT. number: the picture's. follows: the one before it is the last one that was
+	// After Ensure, with both textures written. luma: the picture's, in the red channel. number: the picture's. follows: the one before it is the last one that was
 	// given here. It has a descriptor heap and a root signature of its own
-	void Record(ID3D12GraphicsCommandList* list, uint32_t block, uint64_t number, bool follows, ID3D12Resource* luma, const float (*camera)[11]) noexcept
+	void Record(ID3D12GraphicsCommandList* list, uint32_t block, uint64_t number, bool follows, ID3D12Resource* luma, DXGI_FORMAT lumaFormat, const float (*camera)[11]) noexcept
 	{
 		uint32_t words[kCameraWords]{};
 		if (camera)
@@ -117,7 +117,7 @@ public:
 		in.depth = near_.Get();
 		in.motion = motion_.Get();
 		in.luma = luma;
-		in.lumaFormat = DXGI_FORMAT_R32_FLOAT;
+		in.lumaFormat = lumaFormat;
 		in.models = cameras_.Get();
 		in.modelWords = kCameraWords;
 		in.width = in.lumaWidth = width_;

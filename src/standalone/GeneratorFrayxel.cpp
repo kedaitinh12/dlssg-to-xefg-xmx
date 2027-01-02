@@ -86,7 +86,7 @@ private:
 		D3D12_RESOURCE_BARRIER b = Transition(in.motion, D3D12_RESOURCE_STATE_COPY_DEST, kRead);
 		if (in.games)
 			list->ResourceBarrier(1u, &b);
-		frayxel.Search(list, own[turn ^ 1u].Get(), own[turn].Get(), in.games ? in.motion : nullptr);
+		frayxel.Search(list, own[turn ^ 1u].Get(), own[turn].Get(), in.games ? in.motion : nullptr, in.found);
 		std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
 		if (in.games)
 			list->ResourceBarrier(1u, &b);

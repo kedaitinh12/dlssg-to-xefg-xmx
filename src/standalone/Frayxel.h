@@ -34,8 +34,8 @@ public:
 	};
 	void Use(const Extras& extras) noexcept { use = extras; }
 	// The motion between two pictures, both to be read by a compute shader. games: the game's own vectors for half of the size, to the older picture in pixels, to be read
-	// by one as well. Null: there are none
-	void Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* games = nullptr) noexcept;
+	// by one as well. Null: there are none. found: what something else found already (VMotion::Pairs()), as Vectors() has it and readable. It's taken instead of a search
+	void Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* games = nullptr, ID3D12Resource* found = nullptr) noexcept;
 	// Behind Search(), with the same pictures. frame: in UNORDERED_ACCESS. share: how far it is from the older picture to the newer one, between 0 and 1
 	void Frame(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* frame, float share) noexcept;
 	// Frame() for share and for 1 - share in one pass, which reads the two pictures once
@@ -46,7 +46,7 @@ public:
 	static constexpr float kCut = 16384.0f;
 
 private:
-	enum Kernel : uint32_t { Luma, Cut, Middle, Between, Two, Shrink, Coarse, Wide, Full, Sparse, Fine, Profiles, Consensus, Lines, Settle, Still, Cells, Behind, Hold, RankSearch, Rank, RankCheck, Smooth, Games, Kernels };
+	enum Kernel : uint32_t { Luma, Cut, Middle, Between, Two, Shrink, Coarse, Wide, Full, Sparse, Fine, Profiles, Consensus, Lines, Settle, Still, Cells, Behind, Hold, RankSearch, Rank, RankCheck, Smooth, Games, Adopt, Kernels };
 	struct Level
 	{
 		uint32_t width, height;
@@ -77,6 +77,7 @@ private:
 	bool hdr = false;      // what the pipelines are for
 	Extras use;
 	bool followed = false; // still[0] is of the pair before
+	bool holds = false;    // the frames of this pair get the interface from it
 };
 
 } // namespace xemfg_standalone

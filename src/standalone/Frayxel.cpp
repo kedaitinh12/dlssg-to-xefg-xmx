@@ -13,6 +13,7 @@
 #include <memory>
 #include <utility>
 
+#include "XemfgFrayxelAdopt.h"
 #include "XemfgFrayxelBehind.h"
 #include "XemfgFrayxelBetween.h"
 #include "XemfgFrayxelBetweenHdr.h"
@@ -96,7 +97,7 @@ bool Frayxel::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT forma
 			code(g_XemfgFrayxelFine), code(g_XemfgFrayxelProfiles), code(g_XemfgFrayxelConsensus), code(g_XemfgFrayxelLines),
 			code(g_XemfgFrayxelSettle), code(g_XemfgFrayxelStill), code(g_XemfgFrayxelCells), code(g_XemfgFrayxelBehind), code(g_XemfgFrayxelHold),
 			code(g_XemfgFrayxelRankSearch), code(g_XemfgFrayxelRank), code(g_XemfgFrayxelRankCheck), code(g_XemfgFrayxelSmooth),
-			code(g_XemfgFrayxelGames) };
+			code(g_XemfgFrayxelGames), code(g_XemfgFrayxelAdopt) };
 		what = "its shaders";
 		for (uint32_t i = 0u; i < Kernels && SUCCEEDED(hr); ++i)
 		{
@@ -232,7 +233,7 @@ void Frayxel::Refine(ID3D12GraphicsCommandList* list, size_t at) noexcept
 	std::swap(level.vectors, checked);
 }
 
-void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* games) noexcept
+void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* games, ID3D12Resource* found) noexcept
 {
 	ID3D12DescriptorHeap* const heaps[] = { heap.Get() };
 	list->SetDescriptorHeaps(1u, heaps);
@@ -254,7 +255,7 @@ void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3
 	Run(list, Cut, whole, { older, newer, larger, nullptr }, 0u, cut.Get(), 1u, 1u);
 
 	ID3D12Resource* prior = nullptr;
-	for (auto level = levels.rbegin(); level != levels.rend(); ++level)
+	for (auto level = levels.rbegin(); level != levels.rend() && !found; ++level)
 	{
 		const bool large = (std::max)(level->width, level->height) > 400u;
 		const Kernel kernel = !prior ? (levels.size() == 6u ? Wide : Coarse) : !large ? Full : level->width == width && level->height == height ? Fine : Sparse;
@@ -267,6 +268,8 @@ void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3
 	}
 	Level& full = levels.front();
 	const uint32_t across = (width + 31u) / 32u, down = (height + 31u) / 32u; // of 8 x 8 vectors
+	if (found)
+		Run(list, Adopt, whole, { cut.Get(), nullptr, nullptr, found }, 1u, full.vectors.Get(), across, down);
 	if (use.rails)
 	{
 		const Constants c{ { width, height }, 0u, 0u, {} };
@@ -285,8 +288,13 @@ void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3
 		Run(list, Games, whole, { nullptr, nullptr, full.luma.Get(), full.vectors.Get(), games }, 1u, corrected.Get(), across, down);
 		std::swap(full.vectors, corrected);
 	}
-	if (!still[0])
+	// What was found from elsewhere has the interface stand still already, and the search for it goes by what Frayxel's own vectors do around letters
+	holds = still[0] && !found;
+	if (!holds)
+	{
+		followed = false;
 		return;
+	}
 	whole.first = !std::exchange(followed, true);
 	Run(list, Still, whole, { older, newer, scene.Get(), full.vectors.Get(), still[0].Get() }, 1u, still[1].Get(), (width + 7u) / 8u, (height + 7u) / 8u);
 	std::swap(still[0], still[1]);
@@ -298,7 +306,7 @@ void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3
 // The interface of a frame that was just made
 void Frayxel::HoldStill(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* frame, float share) noexcept
 {
-	if (!still[0])
+	if (!holds)
 		return;
 	D3D12_RESOURCE_BARRIER made{};
 	made.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
