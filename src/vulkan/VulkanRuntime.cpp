@@ -2054,7 +2054,10 @@ namespace
 			else if (uiAlpha == 2)
 				wantedUiMode = XEFGD_UI_MODE_UI_TEXTURE_PREMULTIPLIED;
 		}
-		const int32_t model = WantedModel(d);
+		// The ported model's shaders have no way to take the jitter out of motion vectors: XeFG made no context for them, and the game got no frame at all
+		const int32_t asked = WantedModel(d), model = jittered ? MfgKernels::Dp4aModel : asked;
+		if (static bool said = false; model != asked && !std::exchange(said, true))
+			Log::Warn("Vulkan: the game's motion vectors have the jitter in them, which model {} can't take out, so model {} runs", asked, model);
 		const uint32_t sharpUi = d.d3d && xvk::IsOpticalComposeActive(d.d3d.Get()) &&
 			d.sharpUiLatch.decision != xefg_crash_latch::CrashLatchDecision::LatchedOff ? WantedSharpUi(d.d3d.Get()) : 0u;
 

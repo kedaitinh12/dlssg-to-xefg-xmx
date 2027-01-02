@@ -2973,6 +2973,8 @@ jobs:
           Part 7 {
             Run "With the game's camera" @("-save", "e2e\camera.bin")
             Run "Without it in every third frame" @("-gaps", "-against", "e2e\camera.bin", "-atmost", "0", "0")
+            # A game whose motion vectors have the jitter in them: the ported model can't take it out, and made no frames
+            Run "Motion vectors with the jitter in them" @("-set", "HudTierMode=5", "-set", "JitteredMvOverride=2", "-better", "5.0,13.4,36.0")
           }
           # The kernels for an RX 6000. lavapipe has neither its lanes nor its products: XEFG_FAST_NETWORKS_TEST lets a device that is the CPU take them
           Part 9 {
