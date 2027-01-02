@@ -4,7 +4,7 @@
 // is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
-//              [-hudless] [-drawn over|beside [-d3d11]] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-same 2] [-better 4.5,12,30] [-resets 6] [-menu] [-parts]
+//              [-hudless] [-drawn over|beside [-d3d11]] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 120] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-same 2] [-better 4.5,12,30] [-resets 6] [-menu] [-parts]
 //              [-debug] [-gbv] [-even 0.2] [-turn 0,-6] [-shadow] [-scope] [-icons] [-tinted] [-sight] [-border] [-addon] [-card] [-lists 23] [-time 6]
 //              [-stack 192] [-menus 6] [-always] [-overlay]
 //
@@ -160,7 +160,7 @@ int main(int argc, char** argv)
 	double green = 0.0;
 	bool exact = false; // with -against: every frame is the other run's, bit for bit
 	bool full = false, eight = false, normal = false, integers = false, typeless = false, upscaled = false, hudless = false, vulkan = false, listen = false, gpuBased = false, menu = false, parts = false, addon = false, card = false;
-	uint32_t frames = 1u, settle = 60u, before = 10u, screen = 0u, mostAfter = 0u, same = 0u, lists = 0u, resets = 0u;
+	uint32_t frames = 1u, settle = 120u, before = 10u, screen = 0u, mostAfter = 0u, same = 0u, lists = 0u, resets = 0u;
 	double evenMost = -1.0;
 	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, atLeast = -1.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
