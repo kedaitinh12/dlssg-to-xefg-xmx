@@ -27,6 +27,7 @@
 #include "TestRunPolicy.h"
 #include "TwoCards.h"
 #include "Warp.h"
+#include "../DriverEvents.h"
 #include "../WineCompat.h"
 #include "../warp/QueueWait.h"
 #include "../../third_party/optical_f5low/OpticalFlow_Dx12.h"
@@ -314,6 +315,17 @@ public:
 			settings.multiplier == 0u ? " (automatic)" : "", settings.limitToDisplay, settings.upscale, static_cast<unsigned>(settings.scaler), settings.sharpness,
 			settings.toggleKey, settings.menuKey);
 		SetState(working ? HostState::Starting : HostState::Passing);
+		// What Windows' log has of the graphics driver from before: a game that hung the card seldom lived long enough to say so
+		try
+		{
+			eventsThread = std::thread([this] {
+				for (const std::string& line : DriverEvents::Recent(DriverEvents::kBefore))
+					Say("warn", "host: Windows' log, graphics driver, within the 30 minutes before this start: %s", line.c_str());
+			});
+		}
+		catch (...) // no thread: nobody is told
+		{
+		}
 		Follow();
 		for (const uint32_t key : { settings.toggleKey, settings.latencyKey, settings.testKey, settings.menuKey })
 			(void)GetAsyncKeyState(static_cast<int>(key)); // what was pressed before says nothing
@@ -404,6 +416,9 @@ private:
 		block.reason.store(static_cast<uint32_t>(r), std::memory_order_release);
 		SetState(HostState::Failed);
 		Say("error", "host: off for this session: %s at %s (0x%08x). The game shows its own frames", ReasonName(r), where, static_cast<unsigned>(hr));
+		if (r == Reason::DeviceLost)
+			for (const std::string& line : DriverEvents::Recent(DriverEvents::kJustNow))
+				Say("error", "host: Windows' log, graphics driver: %s", line.c_str());
 		return false;
 	}
 
@@ -2722,6 +2737,8 @@ private:
 			latencyThread.join();
 		if (testThread.joinable())
 			testThread.join();
+		if (eventsThread.joinable())
+			eventsThread.join();
 		const bool idle = WaitWork(workDone) && Idle();
 		if (generator)
 			generator->Destroy();
@@ -2870,7 +2887,7 @@ private:
 	double unshown[2]{};
 	std::atomic<bool> latencyOn{ false }, latencyQuit{ false };
 	std::atomic<int64_t> latencyUntil{ 0 };
-	std::thread latencyThread;
+	std::thread latencyThread, eventsThread;
 	std::mutex latencyMutex; // the next ones, but for latencySays
 	LatencyTest latency{ TicksPerSecond() };
 	double toDisplay = 0.0;

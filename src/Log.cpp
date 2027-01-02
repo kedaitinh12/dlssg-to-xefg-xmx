@@ -2,6 +2,7 @@
 #include "BridgeFaultTest.h"
 #include "QueueHooks.h"
 #include "DlssgIdlePolicy.h"
+#include "DriverEvents.h"
 #include "LogDirPolicy.h"
 #include "DredAttribution.h"
 #include "OptiLogMirror.h"
@@ -536,6 +537,35 @@ bool Log::IsEnabled() noexcept
 	return gLoggingEnabled.load(std::memory_order_relaxed);
 }
 
+void Log::DriverEventsBefore() noexcept
+{
+	static std::atomic_flag asked = ATOMIC_FLAG_INIT;
+	if (!Log::IsEnabled() || Log::IsProcessShuttingDown() || asked.test_and_set(std::memory_order_acq_rel))
+		return;
+	// The dll stays where it is for as long as the thread has to do with it, and longer
+	HMODULE self = nullptr;
+	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&Log::DriverEventsNow), &self))
+		return;
+	const auto look = [](PTP_CALLBACK_INSTANCE, void*) {
+		const std::vector<std::string> lines = DriverEvents::Recent(DriverEvents::kBefore);
+		if (lines.empty())
+			return;
+		Log::Warn("Windows' log has messages of the graphics driver from the last 30 minutes, newest first. The game before this one may have ended by it:");
+		for (const std::string& line : lines)
+			Log::Warn("  {}", line);
+	};
+	TrySubmitThreadpoolCallback(look, nullptr, nullptr);
+}
+
+void Log::DriverEventsNow() noexcept
+{
+	static std::atomic_flag asked = ATOMIC_FLAG_INIT;
+	if (!Log::IsEnabled() || Log::IsProcessShuttingDown() || asked.test_and_set(std::memory_order_acq_rel))
+		return;
+	for (const std::string& line : DriverEvents::Recent(DriverEvents::kJustNow))
+		Log::Error("Windows' log, graphics driver: {}", line);
+}
+
 void Log::NotifyDlssgIdleInit() noexcept
 {
 	if (Log::IsProcessShuttingDown())
@@ -676,6 +706,7 @@ void Log::WarnForeignFgMods(bool isVulkan, bool usingExternalVulkanProvider, uin
 	static std::atomic_flag scanned = ATOMIC_FLAG_INIT;
 	if (scanned.test_and_set(std::memory_order_acq_rel))
 		return;
+	DriverEventsBefore();
 
 	try
 	{
@@ -1098,6 +1129,7 @@ void Log::DumpDred(ID3D12Device* device) noexcept
 		return;
 	if (!sDumpedDevice.compare_exchange_strong(prev, devKey, std::memory_order_acq_rel))
 		return;
+	DriverEventsNow();
 
 	try
 	{

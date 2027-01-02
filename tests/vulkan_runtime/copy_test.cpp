@@ -20,6 +20,7 @@ DWORD GetEnvironmentVariableW(LPCWSTR, LPWSTR, DWORD) { return 0; }
 BOOL DeleteFileW(const char*) { return FALSE; }
 bool Log::IsEnabled() noexcept { return true; }
 void Log::Write(std::string_view, std::string_view) {}
+void Log::DriverEventsNow() noexcept {}
 
 namespace Plugin
 {

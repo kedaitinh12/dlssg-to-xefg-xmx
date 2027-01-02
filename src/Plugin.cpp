@@ -3758,7 +3758,9 @@ namespace
 			if (preset("Ray Reconstruction preset", RrNames, RrValues, 4, Plugin::options.nvDlssdPreset))
 				api->SetInt(self, "NvDlssdPreset", Plugin::options.nvDlssdPreset.load(std::memory_order_relaxed));
 			HelpMarker("The networks of NVIDIA's dll. Which ones it has depends on its version: one that is missing leaves the game's. A change counts at once in\n"
-					   "most games.");
+					   "most games.\n\n"
+					   "Ray reconstruction: if a car or a figure that the camera follows leaves a ghost behind it, try D or F. Tequila measured that on an RTX 4080 with a\n"
+					   "made-up road: E kept 55 % of the vehicle where it had been, F 2.5 % and D 0.3 %.");
 			if (on)
 			{
 				const NvDlss::State state = NvDlss::Read();

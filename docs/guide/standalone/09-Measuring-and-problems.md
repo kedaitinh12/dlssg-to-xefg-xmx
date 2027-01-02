@@ -26,3 +26,6 @@
 
 The game, 32 or 64-bit, its API, your card and driver, and the file of *Record a test*, or `XeMFG-Standalone.log` and `custom\XeMFG XMX\dlssg\dlssg_to_xefg_intel_is_better.log`. If the game went
 down and you started it again, `XeMFG-Standalone.previous.log` is the one to send.
+
+If the whole screen froze or went black, start the game once more before you send the log: it then has what Windows wrote of the graphics driver in the last 30 minutes, in the lines with *Windows' log*.
+The names of your computer and account aren't in them.

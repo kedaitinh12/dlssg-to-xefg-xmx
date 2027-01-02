@@ -4754,7 +4754,10 @@ namespace
 		if (d.d3d && FAILED(d.d3d->GetDeviceRemovedReason()))
 		{
 			if (!d.abandoned.exchange(true, std::memory_order_acq_rel))
+			{
 				Log::Warn("Vulkan: device lost/removed detected at {}; abandoning further ICD calls", site);
+				Log::DriverEventsNow();
+			}
 			xvk::AbandonDevice(d.d3d.Get());
 			return true;
 		}
