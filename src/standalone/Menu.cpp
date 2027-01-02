@@ -399,6 +399,8 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	}
 	if (s.targetFps != 0u && news.evenSteps)
 		ImGui::TextDisabled("Not possible here: %s. The multiplier is picked by itself instead", news.evenSteps);
+	if (s.targetFps != 0u && news.byItself)
+		ImGui::TextDisabled("The game reaches this rate by itself, so no frames are made");
 	int least = static_cast<int>(s.leastFps);
 	if (ImGui::SliderInt("No frames under", &least, 0, 30, least == 0 ? "never" : "%d pictures a second", ImGuiSliderFlags_AlwaysClamp))
 		s.leastFps = static_cast<uint32_t>(least);

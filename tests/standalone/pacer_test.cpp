@@ -281,6 +281,38 @@ Loop Around(double periodMs, double frameMs, double firstMs, uint32_t multiplier
 	}
 	return loop;
 }
+// A game that is quick enough for a steady rate by itself
+void Alone()
+{
+	constexpr double kStep = 1000.0 / 144.0;
+	const auto after = [](OwnPace& pace, double own, double interval, double ms) { // how long until it changes its mind, in ms
+		const bool was = pace.Alone();
+		for (double t = interval; t <= ms; t += interval)
+			if (pace.Next(own, kStep, interval) != was)
+				return t;
+		return -1.0;
+	};
+	OwnPace pace;
+	CHECK(after(pace, 1000.0 / 100.0, 10.0, 60000.0) < 0.0 && after(pace, 1000.0 / 144.0, kStep, 60000.0) < 0.0); // not by a hair
+	const double in = after(pace, 1000.0 / 160.0, kStep, 60000.0);
+	CHECK(pace.Alone() && in > 1400.0 && in < 1600.0);
+	CHECK(after(pace, 1000.0 / 146.0, kStep, 60000.0) < 0.0); // and it stays while it's enough
+	for (int i = 0; i < 20; ++i)
+		pace.Next(15.0, kStep, 15.0);
+	CHECK(!pace.Alone()); // 0.3 s of slow pictures
+	OwnPace back;
+	double last = 0.0;
+	for (int i = 0; i < 4; ++i) // it goes back and forth: each time it is waited for longer
+	{
+		const double waits = after(back, 1000.0 / 160.0, kStep, 60000.0);
+		CHECK(waits > last * 1.5);
+		last = waits;
+		CHECK(after(back, 1000.0 / 130.0, 1000.0 / 130.0, 1000.0) > 0.0);
+	}
+	OwnPace none;
+	CHECK(!none.Next(0.0, kStep, 7.0) && !none.Next(5.0, 0.0, 7.0) && !none.Next(5.0, kStep, 0.0));
+}
+
 void Stops()
 {
 	{
@@ -1853,6 +1885,7 @@ int main(int argc, char**)
 		CHECK(ClampedPreset(2u) == 0u && ClampedPreset(16u) == 0u);
 	}
 
+	Alone();
 	Stops();
 
 	std::printf("pacer_test: %d checks, %d failed\n", gChecks, gFailed);

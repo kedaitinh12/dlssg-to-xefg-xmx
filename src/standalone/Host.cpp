@@ -509,8 +509,11 @@ private:
 			evenSteps = why;
 		}
 		const uint32_t test = testAsks.load(std::memory_order_relaxed); // "Record a test" goes before all of them
-		const bool rate = on && s.targetFps != 0u && !evenSteps && test == 0u;
-		const uint32_t asked = s.targetFps != 0u ? 0u : s.multiplier, wanted = test != 0u ? test : !on ? 1u : rate ? 2u : asked == 0u ? automatic.Current() : asked;
+		const bool asksRate = on && s.targetFps != 0u && !evenSteps && test == 0u;
+		if (!asksRate || s.targetFps != target)
+			ownPace.Reset();
+		const bool byItself = asksRate && ownPace.Alone() && !s.warp && !latencyOn.load(std::memory_order_relaxed), rate = asksRate && !byItself;
+		const uint32_t asked = s.targetFps != 0u ? 0u : s.multiplier, wanted = test != 0u ? test : !on || byItself ? 1u : rate ? 2u : asked == 0u ? automatic.Current() : asked;
 		block.oneAhead.store(s.lowLatency ? 1u : 0u, std::memory_order_relaxed);
 		block.even.store(s.evenPictures && on ? 1u : 0u, std::memory_order_relaxed);
 		block.limitAtStart.store(s.limitAtStart && on ? 1u : 0u, std::memory_order_relaxed);
@@ -522,6 +525,9 @@ private:
 		}
 		if (wanted != multiplier || rate != steady)
 		{
+			if (byItself != passes)
+				Say("info", byItself ? "host: the game reaches the rate by itself, no frames are made" : "host: the game doesn't reach the rate any more");
+			passes = byItself;
 			if (multiplier != 0u && rate)
 				Say("info", s.targetFps == 1u ? "host: as many frames a second as the display shows" : "host: %u frames a second", s.targetFps);
 			else if (multiplier != 0u)
@@ -1887,14 +1893,21 @@ private:
 		block.gameMs.store(static_cast<float>(gameMs), std::memory_order_relaxed);
 		if ((pictures & 63u) == 1u || limitStale)
 			refreshHz = RefreshRate(Window());
-		else if (!steady && repeats.Times() == repeatTimes)
+		else if (!steady && !passes && repeats.Times() == repeatTimes)
 			return;
+		const double toMs = 1000.0 / static_cast<double>(TicksPerSecond());
+		int64_t flash = 0;
+		const double wanted = steady || passes ? Step(Settings(), flash) : 0.0;
+		if (wanted > 0.0)
+			ownPace.Next(ownMs, wanted * toMs, ms);
 		limitStale = false;
 		repeatTimes = repeats.Times();
 		int64_t least = 0;
 		if (Settings().limitToDisplay && multiplier > 1u)
 			least = !steady ? MinimumInterval(refreshHz, multiplier, TicksPerSecond()) :
 				step > 0.0 ? static_cast<int64_t>(SteadyInterval(step, ownMs * static_cast<double>(TicksPerSecond()) / 1000.0)) : 0;
+		else if (Settings().limitToDisplay && passes)
+			least = static_cast<int64_t>(wanted); // it may not be quicker than the rate, as before
 		least = (std::max)(least, static_cast<int64_t>(easedMs * static_cast<double>(TicksPerSecond()) / 1000.0));
 		block.minimumInterval.store(least / static_cast<int64_t>(repeatTimes), std::memory_order_release);
 	}
@@ -2676,6 +2689,7 @@ private:
 		news.tooMuch = tooMuch;
 		news.easedTo = eased.load(std::memory_order_relaxed);
 		news.evenSteps = evenSteps;
+		news.byItself = passes;
 		news.standsIn = standsIn;
 		news.repeated = repeated.load(std::memory_order_relaxed);
 		news.notice = Now() < noticeUntil ? "XeMFG: the graphics card can't make the frames in time. Fewer frames, lower settings or a limit to the game's frame rate help" : nullptr;
@@ -2898,6 +2912,8 @@ private:
 	// Frames at a steady rate
 	SteadyPacer steadyPacer{ TicksPerSecond() };
 	bool steady = false;
+	OwnPace ownPace;
+	bool passes = false; // the game reaches the rate by itself
 	std::atomic<const char*> evenSteps{ nullptr }; // why the generator can't make a frame for any share
 	uint32_t target = 0u;
 	double step = 0.0, ownMs = 0.0; // ownMs: what the game needs for a picture when nothing holds it back

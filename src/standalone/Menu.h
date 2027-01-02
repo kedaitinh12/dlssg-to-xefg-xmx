@@ -36,6 +36,7 @@ struct MenuNews
 	bool tooMuch = false;         // the graphics card can't keep up
 	float easedTo = 0.0f;         // pictures a second that the game is held to, to give it room. 0: it isn't
 	const char* evenSteps = nullptr; // why a steady rate isn't possible
+	bool byItself = false;           // the game reaches the steady rate alone, so no frames are made
 	bool standsIn = false;           // Frayxel makes the frames because XeFG can't
 	uint64_t repeated = 0u;       // pictures that were left out
 	const char* table = nullptr;  // the measurements, in a corner of the screen

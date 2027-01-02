@@ -4,6 +4,7 @@
   - *A multiple of the game's*: 2x to 6x.
   - *A multiple, picked by itself* (`Multiplier=0`): 2x to 4x, as many as the display can show, and fewer when the graphics card can't keep up.
   - *As many as the display shows* (`TargetFps=1`), or *A number a second* (`TargetFps=144`, for example): frames at a steady rate, whatever the game manages.
+    While the game reaches that rate by itself no frames are made, which is quicker and leaves the graphics card more room.
 - **No frames under** (`LeastFps`, 10): a game that shows fewer pictures a second than this is shown as it is.
 - **Leave out repeated pictures** (`SkipRepeats`, on): for games that show every picture twice, as many do that are held to 30.
 - **Fill in the frames' edges** (`MendEdges`): what comes into the view while it turns is taken from the picture that has it.

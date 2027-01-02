@@ -619,6 +619,36 @@ inline double SteadyInterval(double step, double own) noexcept
 	return whole > 1.0 && whole * step <= own * 1.04 ? whole * step : step;
 }
 
+// At a steady rate (TargetFps): a game that is quick enough by itself needs no frames, which would take the graphics card's time and a whole picture of delay for nothing. It's
+// told by what the game needs for a picture when nothing holds it, so the limit of the display doesn't hide it. A little to spare, for a while: each change back and forth is a small jolt
+class OwnPace
+{
+public:
+	// own: what the game needs for a picture. step: from one wanted frame to the next. interval: between the last two pictures. All in ms. True: the game does it alone
+	bool Next(double own, double step, double interval) noexcept
+	{
+		if (!(own > 0.0) || !(step > 0.0) || !(interval > 0.0))
+			return alone;
+		const double quick = step / own;
+		waited = (alone ? quick < kLeave : quick > kEnter) ? waited + interval : 0.0;
+		lasted += interval;
+		if (waited < (alone ? kLeaveMs : kEnterMs * patience))
+			return alone;
+		if (alone) // it was wrong soon: the next time it takes longer to be believed
+			patience = lasted < kSoonMs ? (std::min)(patience * 2.0, kMostPatience) : 1.0;
+		alone = !alone;
+		waited = lasted = 0.0;
+		return alone;
+	}
+	bool Alone() const noexcept { return alone; }
+	void Reset() noexcept { *this = {}; }
+
+private:
+	static constexpr double kEnter = 1.03, kLeave = 0.99, kEnterMs = 1500.0, kLeaveMs = 250.0, kSoonMs = 15000.0, kMostPatience = 16.0;
+	double waited = 0.0, lasted = 0.0, patience = 1.0;
+	bool alone = false;
+};
+
 // Which pictures are compared with the one before. A game that is held to 30 pictures a second often shows each of them twice, and frames
 // between two that are the same stand still, then the next ones jump. Looking at every picture costs a wait for the graphics card, so it is only
 // done all the time while there are such pictures: 16 in a row without one, and it looks for a few now and then. The rule is Magpie's dynamic

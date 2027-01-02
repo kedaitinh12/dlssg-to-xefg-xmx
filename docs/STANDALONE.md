@@ -120,7 +120,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   other number is taken as it is, for example 144 from a game that runs between 50 and 70. The frames are made for exactly the moments they
   are shown at, so they stay even while the game's rate goes up and down. Up to five are made for a picture. Compared with a multiple it costs
   a little more delay, and fewer of the frames are the game's own. An older `libxess_fg.dll` can't do it; the number of frames is
-  automatic then, and the menu says so.
+  automatic then, and the menu says so. Where the game is quick enough for the rate by itself, with 3 % to spare for a second and a half, no frames are made:
+  the graphics card has less to do, and the delay of a picture is gone. They are back a quarter of a second after the game gets slower. Not with Frame Warp on.
 - `LeastFps=10` (in the menu: **No frames under**) is the number of pictures a second under which the game is shown without frames between its
   pictures, because too much has moved from one to the next. `0` makes them always.
 - `SkipRepeats=1` leaves out pictures that the game shows more than once, as many do that are held to 30: the frames go between those that
