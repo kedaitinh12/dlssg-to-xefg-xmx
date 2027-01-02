@@ -793,6 +793,14 @@ void Tiles(const std::filesystem::path& folder)
 	Check(Picture(&ordinary), "the first set");
 	const uint64_t usual = ordinaryGroups;
 	Check(Picture(&shown) && shown == ordinary && ordinaryGroups == usual, "the first set, once more");
+	// The first picture of the process against the same set's, made anew: what differs there isn't the tiles' doing
+	for (int again = 0; again < 2; ++again)
+	{
+		start(0);
+		const bool made = Picture(&shown);
+		std::printf("  the first set, made anew: %s, %llu groups\n", made ? Differs(shown, ordinary).c_str() : "no picture", static_cast<unsigned long long>(ordinaryGroups));
+		ordinary = shown;
+	}
 
 	start(2);
 	const bool made = Picture(&shown);
