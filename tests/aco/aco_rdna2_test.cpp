@@ -34,14 +34,16 @@ struct Bench
 	}
 };
 
-// LLVM doesn't take two things apart that the hardware has and ACO uses: a load into s[92:107], the last scalar registers and vcc, and a third operand of an
-// instruction that has two. The first is shown to it with s[0:15] and gets its registers back, the second without that operand. After Valarck's Decode()
+// LLVM doesn't take three things apart that the hardware has and ACO uses: a load into s[92:107], the last scalar registers and vcc, a descriptor in s[104:107],
+// and a third operand of an instruction that has two. The first two are shown to it with s[0:15] or s[0:3] and get their registers back, the third without that
+// operand. After Valarck's Decode()
 vector<Op> Decoded(vector<unsigned char> bytes)
 {
 	constexpr size_t kText = 256u; // the builder's .p2align 8
 	if (const U first = 0xBE8C0306; memcmp(&bytes.at(kText), &first, 4) != 0) Fail("where the code begins");
 	const string file = "/tmp/aco_rdna2_test_" + to_string(getpid()) + ".elf";
 	map<U, U> loads;
+	vector<U> buffers, bases;
 	for (bool again = true; again;)
 	{
 		FILE* f = fopen(file.c_str(), "wb");
@@ -49,6 +51,7 @@ vector<Op> Decoded(vector<unsigned char> bytes)
 		again = false;
 		for (const auto& l : Disassemble(file))
 		{
+			// Behind one that it doesn't know LLVM may be out of step, so that only what is surely one of these is put right in the same pass
 			if (!l.text.starts_with(".long")) continue;
 			auto* const at = &bytes.at(kText + l.address);
 			U words[2];
@@ -58,21 +61,46 @@ vector<Op> Decoded(vector<unsigned char> bytes)
 				if ((words[1] >> 18 & 511) != 128) Fail("a third operand");
 				words[1] &= ~(511u << 18);
 			}
+			else if (words[0] >> 26 == 0x38 && (words[1] >> 16 & 31) == 26u) // a descriptor in s104 to s107, where vcc is the last two
+			{
+				buffers.push_back(l.address);
+				words[1] &= ~(31u << 16);
+			}
+			else if (words[0] >> 24 == 0xF4 && (words[0] & 63) == 52u)
+			{
+				bases.push_back(l.address);
+				words[0] &= ~63u;
+			}
 			else
 			{
-				if ((words[0] & 0xFFFFFFC0u & ~(127u << 6)) != 0xF4300000u || (words[0] >> 6 & 127) + 15 > Vcc + 1) Fail("unknown instruction " + l.text);
+				if ((words[0] & 0xFFFFFFC0u & ~(127u << 6)) != 0xF4300000u || (words[0] >> 6 & 127) + 15 > Vcc + 1)
+				{
+					if (again) continue;
+					Fail("unknown instruction " + l.text);
+				}
 				loads[l.address] = words[0] >> 6 & 127;
 				words[0] &= ~(127u << 6);
 			}
 			memcpy(at, words, 8);
 			again = true;
-			break;
 		}
 	}
 	remove(file.c_str());
 	auto ops = DecodeMatrix(bytes);
 	for (auto& op : ops)
 		if (const auto it = loads.find(op.address); it != loads.end()) op.args.at(0).value = it->second;
+	for (auto& op : ops)
+		if (ranges::find(buffers, op.address) != buffers.end())
+		{
+			if (!op.name.starts_with("buffer_") || op.args.at(2).kind != Operand::Scalar || op.args[2].value != 0u || op.args[2].count != 4u) Fail("the descriptor of " + op.text);
+			op.args[2].value = 104u;
+		}
+	for (auto& op : ops)
+		if (ranges::find(bases, op.address) != bases.end())
+		{
+			if (!op.name.starts_with("s_buffer_load") || op.args.at(1).kind != Operand::Scalar || op.args[1].value != 0u || op.args[1].count != 4u) Fail("the descriptor of " + op.text);
+			op.args[1].value = 104u;
+		}
 	return ops;
 }
 

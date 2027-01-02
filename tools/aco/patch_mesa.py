@@ -1,4 +1,4 @@
-"""Patch Mesa 25.2.8 so that its Vulkan driver for AMD, without a graphics card, writes a compute kernel's machine code for BuildAcoUNet.py.
+"""Patch Mesa 26.3.2 so that its Vulkan driver for AMD, without a graphics card, writes a compute kernel's machine code for BuildAcoUNet.py.
 
 usage: patch_mesa.py <mesa source>, then BuildMesa.sh's commands
 
@@ -9,49 +9,78 @@ From Valarck's builds of dlssg-to-xefg (experiments/aco-win-rdna2/patch_mesa.py 
 import sys
 from pathlib import Path
 
-vulkan = Path(sys.argv[1]) / 'src/amd/vulkan'
-if (Path(sys.argv[1]) / 'VERSION').read_text().strip() != '25.2.8':
-    raise SystemExit('not Mesa 25.2.8')
+mesa = Path(sys.argv[1])
+if (mesa / 'VERSION').read_text().strip() != '26.3.2':
+    raise SystemExit('not Mesa 26.3.2')
 
 
 def replace(name, old, new):
-    path = vulkan / name
+    path = mesa / name
     text = path.read_text()
     if text.count(old) != 1:
         raise SystemExit(f'{name}: found {text.count(old)} times: {old}')
     path.write_text(text.replace(old, new))
 
 
-replace('nir/radv_nir_apply_pipeline_layout.c', 'nir_imm_int(b, state->address32_hi));',
-        'get_scalar_arg(b, 1, state->args->descriptor_sets[31]));')
-replace('radv_shader_args.c', '   if (!info->inline_push_constant_mask)\n',
+replace('src/amd/vulkan/nir/radv_nir_lower_descriptors.c', '   return nir_pack_64_2x32_split(b, ptr, nir_imm_int(b, state->address32_hi));\n',
+        '   return nir_pack_64_2x32_split(b, ptr, get_scalar_arg(b, 1, state->args->descriptors[31]));\n')
+replace('src/amd/vulkan/radv_shader_args.c', '   if (!info->inline_push_constant_mask)\n',
         '   if (info->stage == MESA_SHADER_COMPUTE || !info->inline_push_constant_mask)\n')
-replace('radv_shader_args.c', '         uint32_t mask = info->desc_set_used_mask;\n', '''\
-         if (info->stage == MESA_SHADER_COMPUTE) {
-            ac_add_arg(&args->ac, AC_ARG_SGPR, 1, AC_ARG_INT, NULL);
-            ac_add_arg(&args->ac, AC_ARG_SGPR, 1, AC_ARG_INT, &args->descriptor_sets[31]);
-            args->num_user_sgprs += 2;
-         }
-         uint32_t mask = info->desc_set_used_mask;
+# RDNA 3 and later have no s0 and s1 for the scratch memory any more. The kernels' shells (BuildAcoUNet.py) count them, and RDNA 2 still has them
+replace('src/amd/vulkan/radv_shader_args.c', '            uint32_t mask = info->desc_set_used_mask;\n', '''\
+            if (info->stage == MESA_SHADER_COMPUTE) {
+               for (unsigned i = gfx_level >= GFX11 ? 0 : 2; i < 3; i++)
+                  ac_add_arg(&state->args->ac, AC_ARG_SGPR, 1, AC_ARG_VALUE, NULL);
+               ac_add_arg(&state->args->ac, AC_ARG_SGPR, 1, AC_ARG_VALUE, &state->args->descriptors[31]);
+               state->args->num_user_sgprs += gfx_level >= GFX11 ? 4 : 2;
+            }
+            uint32_t mask = info->desc_set_used_mask;
 ''')
 
-# The chips of RDNA 3, 3.5 and 4 that Mesa's own list for a run without a card doesn't have
-replace('winsys/null/radv_null_winsys.c', '   [CHIP_GFX1201] = {0x7550, 16, true},\n', '''\
-   [CHIP_GFX1201] = {0x7550, 16, true},
-   [CHIP_NAVI32] = {0x747E, 16, true},
-   [CHIP_NAVI33] = {0x7480, 8, true},
-   [CHIP_PHOENIX] = {0x15BF, 4, false},
-   [CHIP_GFX1200] = {0x7590, 8, true},
-   [CHIP_GFX1150] = {0x150E, 4, false},
-   [CHIP_GFX1151] = {0x1586, 8, false},
-   [CHIP_GFX1152] = {0x1114, 2, false},
-   [CHIP_GFX1153] = {0x1902, 2, false},
-''')
-# There it takes RDNA 3.5 for RDNA 3, whose code needs other waits. With a card, ac_gpu_info.c sets this
-replace('winsys/null/radv_null_winsys.c', '         else if (gpu_info->family >= CHIP_NAVI31)\n', '''\
-         else if (gpu_info->family >= CHIP_GFX1150)
-            gpu_info->gfx_level = GFX11_5;
-         else if (gpu_info->family >= CHIP_NAVI31)
+# What it asks a newer libdrm than Ubuntu 24.04's for is one number of a card, for what it does to every address where a program may have left memory out on
+# purpose. The mod's buffers are whole, and their addresses are Windows' own, whose bits nobody may clear
+replace('meson.build', "    'version': '2.4.133',\n", "    'version': '2.4.125',\n")
+replace('src/amd/common/ac_gpu_info.c', '      r = ac_drm_query_sw_info(dev, amdgpu_sw_info_address_prt_wa_control_bit, &info->address_prt_wa_control_bit);\n',
+        '      r = -1;\n')
+replace('src/amd/common/ac_gpu_info.c', '   out->has_smem_with_null_prt_bug = info->gfx_level <= GFX12 && info->gfx_level != GFX9 && info->family != CHIP_GFX1156;\n',
+        '   out->has_smem_with_null_prt_bug = false;\n')
+
+# The chips of RDNA 2, 3, 3.5 and 4 that Mesa's own list for a run without a card doesn't have, each from the one in it that is the most like it. The compiler
+# asks for the family, the version, and how many vector registers there are
+replace('src/amd/drm-shim/amdgpu_noop_drm_shim.c', '   if (gpu_id) {\n', '''\
+   static const struct {
+      const char *name, *like;
+      uint32_t external_rev, device_id, version, vgprs;
+   } more[] = {
+      {"navi22", "navi21", 0x32, 0x73DF, 0xa0302, 1024},
+      {"navi23", "navi21", 0x3C, 0x73FF, 0xa0304, 1024},
+      {"navi24", "navi21", 0x46, 0x743F, 0xa0305, 1024},
+      {"navi32", "navi31", 0x20, 0x747E, 0xb0003, 1536},
+      {"strix_halo", "strix1", 0xC0, 0x1586, 0xb0501, 1536},
+      {"krackan1", "strix1", 0x40, 0x1114, 0xb0502, 1024},
+      {"gfx1153", "strix1", 0x50, 0x1902, 0xb0503, 1024},
+      {"gfx1200", "gfx1201", 0x40, 0x7590, 0xc0000, 1536},
+   };
+   for (uint32_t i = 0; gpu_id && i < ARRAY_SIZE(more); i++) {
+      if (strcasecmp(more[i].name, gpu_id))
+         continue;
+      static struct amdgpu_device made;
+      for (uint32_t k = 0; k < num_amdgpu_devices; k++) {
+         if (!strcmp(amdgpu_devices[k].name, more[i].like))
+            memcpy(&made, &amdgpu_devices[k], sizeof(made));
+      }
+      if (!made.name)
+         break;
+      made.name = more[i].name;
+      made.dev.external_rev = more[i].external_rev;
+      made.dev.device_id = more[i].device_id;
+      made.dev.num_shader_visible_vgprs = more[i].vgprs;
+      made.hw_ip_gfx.ip_discovery_version = made.hw_ip_compute.ip_discovery_version = more[i].version;
+      amdgpu_dev = &made;
+      return;
+   }
+
+   if (gpu_id) {
 ''')
 
 # body.bin and config.json into the folder that the process runs in
@@ -68,12 +97,24 @@ dump = '''\
          abort();
       fprintf(fp, "{\\"sgprs\\":%u,\\"vgprs\\":%u,\\"lds\\":%u,\\"scratch\\":%u,\\"spills\\":%u,\\"code_bytes\\":%u,\\"wave\\":%u,"
                   "\\"float_mode\\":%u,\\"wgp\\":%u,\\"ordered\\":%u,\\"user_sgprs\\":%u,\\"input_sgprs\\":%u}\\n",
-              c->num_sgprs, c->num_vgprs, c->lds_size, c->scratch_bytes_per_wave, c->spilled_vgprs + c->spilled_sgprs, bin->code_size, info->wave_size,
-              c->float_mode, (c->rsrc1 >> 29) & 1, (c->rsrc1 >> 30) & 1, args->num_user_sgprs, args->ac.num_sgprs_used);
+              c->num_sgprs, c->num_vgprs, DIV_ROUND_UP(c->lds_size, 512), c->scratch_bytes_per_wave, c->spilled_vgprs + c->spilled_sgprs, bin->code_size,
+              info->wave_size, c->float_mode, c->wgp_mode, c->mem_ordered, args->num_user_sgprs, args->ac.num_sgprs_used);
       fclose(fp);
    }
 '''
-path = vulkan / 'radv_shader.c'
-text = path.read_text()
-at = text.index('   return binary;', text.index('if (!radv_postprocess_binary_config(device, binary, args)) {'))
-path.write_text(text[:at] + dump + text[at:])
+replace('src/amd/vulkan/radv_shader.c', '''\
+   if (!radv_postprocess_binary_config(compiler_info, binary, args)) {
+      free(binary);
+      return NULL;
+   }
+
+   return binary;
+''', '''\
+   if (!radv_postprocess_binary_config(compiler_info, binary, args)) {
+      free(binary);
+      return NULL;
+   }
+
+''' + dump + '''
+   return binary;
+''')

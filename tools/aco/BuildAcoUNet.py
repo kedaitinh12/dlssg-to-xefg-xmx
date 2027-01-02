@@ -19,7 +19,7 @@ sources = folder / 'kernels'
 # Chips of a family: Mesa's name, LLVM's, the machine in the ELF's header (EF_AMDGPU_MACH_AMDGCN_*). A wave of RDNA 3.5 holds a matrix as one of RDNA 3 does
 families = {
     'Rdna3': [('navi31', 'gfx1100', 0x41), ('navi32', 'gfx1101', 0x46), ('navi33', 'gfx1102', 0x47), ('phoenix', 'gfx1103', 0x44),
-              ('gfx1150', 'gfx1150', 0x43), ('gfx1151', 'gfx1151', 0x4a), ('gfx1152', 'gfx1152', 0x55), ('gfx1153', 'gfx1153', 0x58)],
+              ('strix1', 'gfx1150', 0x43), ('strix_halo', 'gfx1151', 0x4a), ('krackan1', 'gfx1152', 0x55), ('gfx1153', 'gfx1153', 0x58)],
     'Rdna4': [('gfx1200', 'gfx1200', 0x48), ('gfx1201', 'gfx1201', 0x4e)],
 }
 # Ubuntu 24.04's clang 18 doesn't know these two yet. It only assembles the few lines before Mesa's code, which are the same on all of RDNA 3.5
@@ -108,13 +108,21 @@ def metadata(c, ident, family, tables=4):
         '.api': 'DX12'}]}
 
 
+def null_card(mesa, work, chip):
+    """What compile_null runs with: Mesa's driver alone, and its stand-in for the kernel's (drm-shim) with that chip. Of the driver's own options two are about
+    the composition's sampler: without the first a kernel gets one more register, which nobody fills here, and the second is for how Linux sets up RDNA 3"""
+    shim = mesa / 'mesa/build/src/amd/drm-shim/libamdgpu_noop_drm_shim.so'
+    need(shim.is_file(), f'{shim} is missing: run BuildMesa.sh first')
+    return dict(os.environ, LD_PRELOAD=str(shim), AMDGPU_GPU_ID=chip, VK_DRIVER_FILES=str(work / 'icd.json'), MESA_SHADER_CACHE_DISABLE='true',
+                VK_LOADER_LAYERS_DISABLE='~implicit~', radv_enable_custom_border_on_compute_queue='true', radv_disable_trunc_coord='true')
+
+
 class Builder:
     def __init__(self, mesa, work):
-        self.work = work
+        self.work, self.mesa = work, mesa
         driver = mesa / 'mesa/build/src/amd/vulkan/libvulkan_radeon.so'
         need(driver.is_file(), f'{driver} is missing: run BuildMesa.sh first')
-        self.icd = work / 'icd.json'
-        self.icd.write_text(json.dumps({'file_format_version': '1.0.1', 'ICD': {'api_version': '1.4.318', 'library_path': str(driver)}}))
+        (work / 'icd.json').write_text(json.dumps({'file_format_version': '1.0.1', 'ICD': {'api_version': '1.4.318', 'library_path': str(driver)}}))
         self.compiler = work / 'compile_null'
         sp.run(['g++', '-O1', '-std=c++20', here / 'compile_null.cpp', '-o', self.compiler, '-lvulkan'], check=True)
 
@@ -134,7 +142,7 @@ class Builder:
         compose = name == 'TailCompose'
         path = self.work / gfx / name
         path.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, RADV_FORCE_FAMILY=chip, VK_DRIVER_FILES=str(self.icd), MESA_SHADER_CACHE_DISABLE='true', VK_LOADER_LAYERS_DISABLE='~implicit~')
+        env = null_card(self.mesa, self.work, chip)
         card = sp.run([self.compiler, self.work / f'{family}{name}.spv', *([compose_tables, str(compose_constants)] if compose else ['tbbi'])], cwd=path, env=env, check=True, stdout=sp.PIPE, stderr=sp.DEVNULL).stdout
         need(chip.upper().encode() in card.upper(), f'{gfx}: compiled for {card}')
         c = json.loads((path / 'config.json').read_text())

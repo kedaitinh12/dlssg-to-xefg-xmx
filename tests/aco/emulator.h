@@ -7,6 +7,7 @@
 //
 // From Valarck's experiments/aco-win-rdna2 (check_unet.cpp and check_overclockers.cpp, GPL-3.0), without what other kernels need. See NOTICE.md.
 #pragma once
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdio>
@@ -15,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <random>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -164,6 +166,7 @@ const map<string, pair<U, Fn>> Vector{
 const map<string, pair<U, Fn>> Packed{
     { "v_pk_add_u16", { 2, [](U a, U b, U) { return a + b; } } },
     { "v_pk_mad_u16", { 3, [](U a, U b, U c) { return a * b + c; } } },
+    { "v_pk_mad_i16", { 3, [](U a, U b, U c) { return a * b + c; } } },
     { "v_pk_ashrrev_i16", { 2, [](U a, U b, U) { return U(I(int16_t(b)) >> (a & 15)); } } },
     { "v_pk_lshrrev_b16", { 2, [](U a, U b, U) { return (b & 0xFFFF) >> (a & 15); } } },
     { "v_pk_min_i16", { 2, [](U a, U b, U) { return U(min(I(int16_t(a)), I(int16_t(b)))); } } },
@@ -199,6 +202,8 @@ const map<string, ScalarFn> Scalars{
     { "s_andn2_b32", [](U a, U b, bool) { return pair{ a & ~b, (a & ~b) != 0 }; } },
     { "s_lshl_b32", [](U a, U b, bool) { return pair{ a << (b & 31), a << (b & 31) != 0 }; } },
     { "s_lshr_b32", [](U a, U b, bool) { return pair{ a >> (b & 31), a >> (b & 31) != 0 }; } },
+    { "s_nand_b32", [](U a, U b, bool) { return pair{ ~(a & b), ~(a & b) != 0 }; } },
+    { "s_absdiff_i32", [](U a, U b, bool) { const U x = I(a) < I(b) ? b - a : a - b; return pair{ x, x != 0 }; } },
     { "s_mul_i32", [](U a, U b, bool c) { return pair{ a * b, c }; } },
     { "s_mul_hi_u32", [](U a, U b, bool c) { return pair{ U(uint64_t(a) * b >> 32), c }; } },
     { "s_min_u32", [](U a, U b, bool) { return pair{ min(a, b), a < b }; } },
@@ -489,7 +494,7 @@ Operand Parse(string t, const string& text)
 }
 
 struct Line { U address; string text; };
-vector<Line> Disassemble(const string& file)
+vector<Line> DisassembleAsItIs(const string& file)
 {
     vector<Line> lines;
     FILE* p = popen(("llvm-objdump -d --mcpu=" + Cpu + " " + file).c_str(), "r");
@@ -506,6 +511,53 @@ vector<Line> Disassemble(const string& file)
     }
     if (pclose(p) || lines.empty()) Fail("llvm-objdump of " + file);
     return lines;
+}
+
+// Where an instruction has no second or third operand, Mesa 26 writes the constant 0 (0x80), which the graphics card doesn't read. Ubuntu 24.04's LLVM knows the
+// instruction only with 0 bits there, so it gets them: the file is changed until every instruction is known, and a change that isn't in one of those is taken back
+vector<Line> Disassemble(const string& file)
+{
+    vector<unsigned char> bytes;
+    if (FILE* f = fopen(file.c_str(), "rb"))
+    {
+        for (int c; (c = fgetc(f)) != EOF;) bytes.push_back(static_cast<unsigned char>(c));
+        fclose(f);
+    }
+    const auto get = [&](size_t at) { U x = 0; if (at + 4 > bytes.size()) Fail("the end of " + file); memcpy(&x, &bytes[at], 4); return x; };
+    // The code is the one section that runs (ELF64)
+    size_t from = 0, size = 0;
+    for (U i = 0; i < (get(60) & 0xFFFF); i++)
+        if (const size_t section = get(40) + i * 64ull; get(section + 8) & 4) from = get(section + 24), size = get(section + 32);
+    static map<string, map<U, int>> all; // the instructions' numbers, and how many operands they don't have
+    auto& without = all[Cpu];
+    map<U, U> changed; // where, and what was there
+    set<U> others;     // the same number inside another instruction
+    const auto number = [](U x) { return x >> 26 == 0x35 ? x >> 16 : x >> 24 == 0xCC ? x >> 16 & 0xFF7F : 0; };
+    for (;;)
+    {
+        for (size_t at = from; at + 8 <= from + size; at += 4)
+        {
+            const auto it = without.find(number(get(at)));
+            if (it == without.end() || others.contains(U(at - from))) continue;
+            U x = get(at + 4);
+            const U before = x;
+            if ((x >> 18 & 0x1FF) == 0x80) x &= ~(0x1FFu << 18);
+            if (it->second >= 2 && !(x >> 18 & 0x1FF) && (x >> 9 & 0x1FF) == 0x80) x &= ~(0x1FFu << 9);
+            if (x == before) continue;
+            memcpy(&bytes[at + 4], &x, 4);
+            changed.insert({ U(at - from), before });
+        }
+        FILE* const f = fopen(file.c_str(), "wb");
+        if (!f || fwrite(bytes.data(), 1, bytes.size(), f) != bytes.size() || fclose(f)) Fail("writing " + file);
+        auto lines = DisassembleAsItIs(file);
+        const auto unknown = ranges::find_if(lines, [&](const Line& l) { return l.text.starts_with(".long") && number(get(from + l.address)); });
+        if (unknown != lines.end() && ++without[number(get(from + unknown->address))] <= 2) continue;
+        // Behind RDNA 2's loads that aco_rdna2_test.cpp has to put right first, LLVM may be out of step
+        if (!ranges::any_of(lines, [](const Line& l) { return l.text.starts_with(".long 0xf4") || l.text.starts_with(".long 0xe0"); }))
+            for (const auto& [at, before] : changed)
+                if (!ranges::any_of(lines, [&](const Line& l) { return l.address == at; })) memcpy(&bytes[from + at + 4], &before, 4), others.insert(at);
+        if (!erase_if(changed, [&](const auto& c) { return others.contains(c.first); })) return lines;
+    }
 }
 
 struct Program { vector<Op> ops; U threads, vgprs, lds; };
@@ -756,7 +808,11 @@ function<void(Wave&, const Op&)> FloatOps(Op& op, bool gfx12)
         if (byte && n.find("u8") == string::npos) Fail(op.text);
         return each([=, offset = op.mods.contains("offset") ? I(stol(op.mods.at("offset"))) : 0](Wave& w, const Op& o, U l)
             {
-                const uint64_t va = (uint64_t(Read(w, o.args[1], l, 1)) << 32 | Read(w, o.args[1], l)) + offset;
+                // Either a 64-bit address, or one in scalar registers and 32 bits beside it
+                const bool two = o.args.size() > 2 && o.args[2].kind == Operand::Scalar;
+                const auto& base = o.args[two ? 2 : 1];
+                if (base.count != 2 || (two && o.args[1].count != 1)) Fail("address of " + o.text);
+                const uint64_t va = (uint64_t(Read(w, base, l, 1)) << 32 | Read(w, base, l)) + (two ? Read(w, o.args[1], l) : 0u) + offset;
                 const U* p = w.memory->At(va & ~3ull, count);
                 if (!p || (!byte && va & 3)) Fail("address of " + o.text);
                 auto& d = w.v.at(o.args[0].value)[l];
@@ -1024,6 +1080,8 @@ function<void(Wave&, const Op&)> Scaled(Op& op, function<void(Wave&, const Op&)>
 {
     if (!op.mods.contains("mul") && !op.mods.contains("div")) return run;
     const float by = op.mods.contains("mul") ? stof(op.mods.at("mul")) : 1.0f / stof(op.mods.at("div"));
+    if (op.name.starts_with("v_s_") && op.name.ends_with("_f32") && op.args.at(0).kind == Operand::Scalar && !op.mods.contains("clamp"))
+        return [run, by](Wave& w, const Op& o) { run(w, o); Scalar(w, o.args[0], B(Fl(Read(w, o.args[0], 0)) * by)); };
     if (op.name.find("_f32") == string::npos || op.name.starts_with("v_cmp") || op.args.at(0).kind != Operand::Vector || op.mods.contains("clamp")) Fail(op.text);
     return [run, by](Wave& w, const Op& o)
         {
