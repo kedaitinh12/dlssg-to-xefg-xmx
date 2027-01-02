@@ -6,7 +6,8 @@
 //   own_rr.exe -size 1920 1080 for this one
 //   own_rr.exe -warp -check f weights.vkoidnw
 //                              whether it gives what tests/own_rr/reference.py wrote to f: the network's features, all of them the same, and the pictures of a
-//                              short sequence, from the filter's own inputs and from what a game has
+//                              short sequence, from the filter's own inputs and from what a game has. And whether a filter that made room for larger
+//                              pictures on the way gives what one gives that had it from the start
 //   own_rr.exe -play f weights.vkoidnw out.bin [-against other.bin [-atmost 0.01]]
 //                              what it makes of a game's frames, which the mod recorded and tools/ReadRecording.py export wrote to f. out.bin: the width, the
 //                              height and the count of the pictures, then three floats for each pixel. -against: how far they are from those of another version
@@ -716,6 +717,101 @@ int CheckSequence(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights
 	return failed;
 }
 
+// A game that draws larger pictures than it said, and smaller ones again: the filter that made room for them on the way gives to the bit what one gives that
+// had it from the start, with what both know of the pictures before. One that forgets them where the first grows shows that this is seen here
+int CheckGrowing(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights& w)
+{
+	constexpr uint32_t outW = 96, outH = 54;
+	constexpr struct { uint32_t width, height; } sizes[] = { { 48, 27 }, { 60, 34 }, { 40, 22 }, { 80, 45 }, { 48, 27 } };
+	struct One { const char* name; uint32_t width, height; kpu::Filter filter; Picture out; };
+	One all[3] = { { "grows", 48, 27 }, { "has room", outW, outH }, { "forgets", outW, outH } };
+	std::string why;
+	for (One& one : all)
+	{
+		if (!one.filter.Make(d.device.Get(), w, one.width, one.height, outW, outH, why))
+		{
+			Say("a filter for pictures of other sizes: %s\n", why.c_str());
+			return 1;
+		}
+		one.out = Make(d, outW, outH, DXGI_FORMAT_R32G32B32A32_FLOAT, 16, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	}
+	int failed = 0;
+	std::mt19937 random(5);
+	std::uniform_real_distribution<float> dice(0.0f, 2.0f);
+	for (uint32_t i = 0; i < std::size(sizes); ++i)
+	{
+		const auto [width, height] = sizes[i];
+		const size_t n = size_t{ width } * height;
+		std::vector<float> noisy(n * 4, 1.0f), distant(n), moved(n * 2, 0.25f), facing(n * 4), paint(n * 4, 0.5f), gloss(n * 4, 0.04f);
+		for (size_t p = 0; p < n; ++p)
+		{
+			for (size_t c = 0; c < 3; ++c)
+				noisy[p * 4 + c] = dice(random);
+			distant[p] = p % width * 3 < width ? 0.05f : 0.01f; // something near in front of a wall
+			facing[p * 4 + 2] = 1.0f;
+			facing[p * 4 + 3] = 0.8f;
+		}
+		const Picture color = Upload(d, width, height, 4, noisy), depth = Upload(d, width, height, 1, distant), motion = Upload(d, width, height, 2, moved);
+		const Picture normals = Upload(d, width, height, 4, facing), diffuse = Upload(d, width, height, 4, paint), specular = Upload(d, width, height, 4, gloss);
+		const auto part = [](const Picture& p) { return kpu::Filter::Part{ p.texture.Get(), p.texture->GetDesc().Format }; };
+		kpu::Filter::Game g;
+		g.color = part(color);
+		g.depth = part(depth);
+		g.motion = part(motion);
+		g.normals = part(normals);
+		g.diffuse = part(diffuse);
+		g.specular = part(specular);
+		g.width = g.motionWidth = width;
+		g.height = g.motionHeight = height;
+		g.roughnessInNormals = true;
+		std::vector<float> made[3];
+		for (uint32_t k = 0; k < 3; ++k)
+		{
+			if (k == 2 && i > 1)
+				break;
+			One& one = all[k];
+			kpu::Filter::Frame f;
+			f.width = width;
+			f.height = height;
+			f.jitter[0] = i % 2 ? 0.25f : -0.25f;
+			f.reset = i == 0 || k == 2;
+			f.out = { one.out.texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT };
+			std::vector<ComPtr<ID3D12Resource>> old;
+			d.Open();
+			if (width > one.width || height > one.height)
+			{
+				one.width = std::max(one.width, width);
+				one.height = std::max(one.height, height);
+				if (!one.filter.Grow(d.list.Get(), one.width, one.height, old, why))
+				{
+					Say("larger pictures: %s\n", why.c_str());
+					return failed + 1;
+				}
+			}
+			one.filter.Take(d.list.Get(), pipelines, g);
+			one.filter.Run(d.list.Get(), pipelines, f);
+			d.Run();
+			made[k] = Download(d, one.out);
+		}
+		const auto others = [&](uint32_t k) {
+			size_t count = 0;
+			for (size_t p = 0; p < made[1].size(); ++p)
+				count += std::memcmp(&made[k][p], &made[1][p], 4) != 0;
+			return count;
+		};
+		const bool any = std::any_of(made[1].begin(), made[1].end(), [](float v) { return std::isfinite(v) && v > 0.0f && v != 1.0f; });
+		const size_t off = others(0);
+		const bool good = any && !off && (i != 1 || others(2));
+		failed += !good;
+		Say("picture %u of %u x %u, after smaller and larger ones: %zu numbers are others%s  %s\n", i, width, height, off,
+			!any ? ", but there is no picture" : i == 1 && !others(2) ? ", but so they are without what was before" : "", good ? "passed" : "FAILED");
+	}
+	kpu::Filter same;
+	const bool good = same.Make(d.device.Get(), w, all[0].width, all[0].height, outW, outH, why) && same.Memory() == all[0].filter.Memory();
+	Say("it has as much video memory then as one that was made for %u x %u  %s\n", all[0].width, all[0].height, good ? "passed" : "FAILED");
+	return failed + !good;
+}
+
 // What a game gave, as src/rr/OwnRr.cpp hands it to the filter
 int Play(Device& d, const kpu::Pipelines& pipelines, const kpu::Weights& w, const char* from, const char* to, const char* against, double atMost)
 {
@@ -945,6 +1041,7 @@ int main(int argc, char** argv)
 		Wanted wanted(check);
 		int failed = CheckFeatures(d, pipelines, w, wanted);
 		failed += CheckSequence(d, pipelines, w, wanted);
+		failed += CheckGrowing(d, pipelines, w);
 		if (debug)
 		{
 			ComPtr<ID3D12InfoQueue> said;
