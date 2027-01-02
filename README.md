@@ -640,6 +640,12 @@ or hangs, start it once more so that the next log has it: the option then stays 
 the driver gets the kernels without their root signature; `XEFG_ACO_ROOT=0` does so from the start, and `1` never. To see the
 new kernels whatever the clock says, set `XEFG_ACO_UNET=2`. **Measure features** lists it as `aco_unet`.
 
+**In a Vulkan game** it's the same option, for the same cards with AMD's own driver for Windows. Turn it on, then start the game again: the driver has to give what it needs
+when the game begins. It compiles three small shaders, the mod puts the kernels into what came out (`VK_KHR_pipeline_binary`) and hands that back. The line then goes
+through the same steps. A driver that refuses any part of it, or is too old, leaves the ordinary kernels, and if the game crashes, it stays off the next time. The smaller network
+and the last step with the composition aren't there on Vulkan. **No card has tried this yet**: the kernels have run inside made-up driver files on an emulated processor, and the
+rest on Mesa's software renderer with stand-ins for them. The log has the lines with `aco_unet_vulkan`, too.
+
 `tools/aco` makes the file with the kernels, `xefg_mfg_programs\wmma\unet_chain\aco\aco_unet.bin`, out of `src/MfgPort/Aco/kernels` with Mesa 25.2.8, and `aco.yml` checks on every
 change that the committed one is exactly that and that each kernel does on all ten chips (gfx1100 to gfx1103, gfx1150 to gfx1153, gfx1200 and gfx1201) what the layer has to.
 

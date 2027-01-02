@@ -159,6 +159,7 @@
     <ClCompile Include="src\vulkan\VulkanRuntime.cpp" />
     <ClCompile Include="src\vulkan\VulkanTensor.cpp" />
     <ClCompile Include="src\vulkan\xvk_commandlist.cpp" />
+    <ClCompile Include="src\vulkan\AcoVulkan.cpp" />
     <ClCompile Include="src\vulkan\xvk_coopmat.cpp" />
     <ClCompile Include="src\vulkan\xvk_device.cpp" />
     <ClCompile Include="src\vulkan\xvk_dxgi.cpp" />

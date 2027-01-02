@@ -1,4 +1,5 @@
 #include "xvk_internal.h"
+#include "AcoVulkan.h"
 #include "../Timing/FeatureMeasure.h"
 #include "../CurvedFrames.h"
 #include "../StillShadows.h"
@@ -60,6 +61,8 @@ VkSamplerCreateInfo SamplerInfo(D3D12_FILTER filter, D3D12_TEXTURE_ADDRESS_MODE 
     info.maxLod = maxLod;
     return info;
 }
+
+void Device::SetAco(std::unique_ptr<AcoChain> chain) noexcept { aco_ = std::move(chain); }
 
 Device::~Device()
 {
@@ -1763,6 +1766,24 @@ bool InstallCoopMatrix(ID3D12Device* device, const wchar_t* moduleDir, const Coo
 void SetCoopMatrixEnabled(ID3D12Device* device, bool enabled) noexcept
 {
     if (auto* own = Own<Device>(device)) own->coopmat().Enable(enabled);
+}
+const char* InstallAco(ID3D12Device* device, const AcoOptions& options) noexcept
+{
+    auto* own = Own<Device>(device);
+    if (!own) return "device";
+    try {
+        auto chain = std::make_unique<AcoChain>(*own);
+        const char* const why = chain->Install(options);
+        if (!why) own->SetAco(std::move(chain));
+        return why;
+    }
+    catch (...) {
+        return "memory";
+    }
+}
+void ForgetAco(ID3D12Device* device) noexcept
+{
+    if (auto* own = Own<Device>(device); own && own->aco()) own->aco()->Rest();
 }
 void FlushPipelineCaches(ID3D12Device* device) noexcept
 {

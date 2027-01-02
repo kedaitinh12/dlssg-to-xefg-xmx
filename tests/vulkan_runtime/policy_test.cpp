@@ -954,6 +954,36 @@ int main()
 		CHECK(VulkanPolicy::DescribeTensor("dispatch_shape") == "dispatch_shape"); // a layer's, not the route's
 	}
 
+	// ---- ACO's kernels: what a game's device has to have, and that the menu leaves them out on other cards whether they are on or not
+	{
+		using VulkanPolicy::AcoOnVulkan;
+		const auto is = [](const VulkanPolicy::AcoOnVulkanInput& in, bool wanted, std::string_view code) { return AcoOnVulkan(in, wanted) == code; };
+		VulkanPolicy::AcoOnVulkanInput in;
+		CHECK(is(in, true, "driver") && is(in, false, "driver"));
+		in.amdDriver = true;
+		CHECK(is(in, true, "card") && is(in, false, "card"));
+		in.matrixCard = true;
+		CHECK(is(in, false, "option_off") && is(in, true, "address"));
+		in.address = true;
+		CHECK(is(in, true, "extension"));
+		in.extensions = true;
+		CHECK(is(in, true, "wave32"));
+		in.wave32 = true;
+		CHECK(is(in, true, "") && is(in, false, "option_off"));
+		in.gameOwns = true;
+		CHECK(is(in, true, "game"));
+		VulkanPolicy::AcoOnVulkanInput test;
+		test.test = true;
+		CHECK(is(test, true, "address") && is(test, false, "option_off"));
+		test.address = true;
+		CHECK(is(test, true, ""));
+		for (const char* code : { "option_off", "driver", "card", "extension", "address", "wave32", "game", "refused", "memory", "layout", "descriptors", "push_constants" })
+		{
+			const auto text = VulkanPolicy::DescribeAcoOnVulkan(code);
+			CHECK(text.find(' ') != std::string_view::npos && text.back() != '.');
+		}
+	}
+
 	// ---- the VK_KHR_cooperative_matrix route: when it replaces the layers and what its reasons mean
 	{
 		using VulkanPolicy::UseCoopMatrix;

@@ -173,6 +173,7 @@ protected:
 };
 
 class Device;
+class AcoChain;
 
 template <class Base>
 class DeviceChild : public D3D12Object<Base>
@@ -857,6 +858,9 @@ private:
     void DispatchRaw(UINT x, UINT y, UINT z);
     bool ResolveDispatch(UINT x, UINT y, UINT z, ResolvedDispatch& out);
     void EmitDispatch(const ResolvedDispatch& rd, bool forceState = false);
+    // A layer of the U-Net that ACO's kernels could run, or that is watched or compared for them (AcoVulkan.h). Afterwards is the ordinary one's
+    template <class Ordinary> bool WithAco(const SkippedDispatch& layer, Ordinary&& ordinary);
+    bool withAco_ = false;
     bool Launch(PipelineState& pso, const std::array<const Descriptor*, 64>& tables, const std::array<std::array<uint32_t, 64>, 16>& constants,
                 const std::array<uint32_t, 16>& constantMasks, UINT x, UINT y, UINT z);
     void EmitBarrier(const VkMemoryBarrier2& memory, bool lockRecording = false, bool settle = false);
@@ -1018,6 +1022,9 @@ public:
     Device() = default;
     TensorRoute& tensor() noexcept { return tensor_; }
     CoopMatrixRoute& coopmat() noexcept { return coopmat_; }
+    // ACO's kernels for the U-Net (AcoVulkan.h). Null: not in this game. It goes before the device does, for it has things of the device's
+    AcoChain* aco() const noexcept { return aco_.get(); }
+    void SetAco(std::unique_ptr<AcoChain> chain) noexcept;
     PassTimestamps* passTimestamps() const noexcept { return passTimestamps_; }
     void SetPassTimestamps(PassTimestamps* timestamps) noexcept { passTimestamps_ = timestamps; }
     bool flowUpReady() const noexcept { return flowUpReady_.load(std::memory_order_acquire); }
@@ -1366,6 +1373,7 @@ private:
                                   const std::vector<uint32_t>& unetSpv, const std::vector<uint8_t>& unetRs);
     TensorRoute tensor_;
     CoopMatrixRoute coopmat_;
+    std::unique_ptr<AcoChain> aco_;
     PassTimestamps* passTimestamps_ = nullptr; // recording thread only
     DeviceDesc tensorDesc_;
     VkFns vk_;

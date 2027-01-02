@@ -17,6 +17,7 @@
 #endif
 #include <vulkan/vulkan.h>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include "../MfgPort/FallbackFlowScalePolicy.h"
@@ -120,6 +121,19 @@ void SetTensorCoresEnabled(ID3D12Device*, bool enabled) noexcept;
 
 bool InstallCoopMatrix(ID3D12Device*, const wchar_t* moduleDir, const CoopMatrixOptions&, std::string& reason) noexcept;
 void SetCoopMatrixEnabled(ID3D12Device*, bool enabled) noexcept;
+// ACO's kernels for the model-16 U-Net (AcoVulkan.h), where the game's device has what they need. null, or why they can't be had. Nothing runs until the
+// option is on. Forget: their memory and pipelines go, and the next picture starts from the beginning
+struct AcoOptions
+{
+    std::filesystem::path pack;     // aco_unet.bin
+    std::filesystem::path standIns; // only on a device that is the CPU: a folder with step0.spv to step11.spv, which run in place of the machine code
+    uint32_t wrong = 0;             // and a fault that those make
+    void (*log)(const char*, const std::string&) noexcept = nullptr;
+    bool (*begin)() noexcept = nullptr;   // before the driver gets anything of this. False: a game crashed on it before
+    void (*settled)() noexcept = nullptr; // it has run for a while
+};
+const char* InstallAco(ID3D12Device*, const AcoOptions&) noexcept;
+void ForgetAco(ID3D12Device*) noexcept;
 // The pipelines that are new are kept for the next start, by another thread (WriteSoon.h). Where all of a context's are made
 void FlushPipelineCaches(ID3D12Device*) noexcept;
 bool HasCoopMatrixStride5(ID3D12Device*) noexcept;
