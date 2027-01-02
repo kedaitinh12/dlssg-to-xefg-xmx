@@ -2401,6 +2401,10 @@ int main()
 		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) 140T GPU") == IntelArch::XeLpgPlus);
 		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) 130T GPU") == IntelArch::XeLpgPlus);
 
+		for (const IntelArch with : { IntelArch::AlchemistDg2, IntelArch::XeLpgPlus, IntelArch::BattlemageXe2, IntelArch::Xe3 })
+			CHECK(HasMatrixUnits(with));
+		CHECK(!HasMatrixUnits(IntelArch::NoXmxIgpu) && !HasMatrixUnits(IntelArch::Unknown));
+
 		CHECK(std::string_view(IntelArchName(IntelArch::NoXmxIgpu)) == "intel_no_xmx_igpu");
 		CHECK(std::string_view(IntelArchName(IntelArch::AlchemistDg2)) == "intel_dg2");
 		CHECK(std::string_view(IntelArchName(IntelArch::XeLpgPlus)) == "intel_xelpg_plus");

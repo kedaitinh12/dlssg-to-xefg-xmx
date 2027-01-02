@@ -11,6 +11,7 @@ Double-click it and choose:
 3. **Intel XeFG**: `libxess_fg.dll`, if OptiScaler's folder has none.
 4. All of them.
 5. Deletes what it has downloaded.
+6. **Intel Arc**: FSR 4, DLSS and ray reconstruction on the Arc's matrix units, see below. Not for other cards.
 
 A file that you have put there yourself stays as it is.
 
@@ -26,3 +27,12 @@ If Windows warns about a file from the internet, choose *More info*, then *Run a
 The line below says which version runs and with which preset, or why not.
 
 Games with an online anti-cheat may not allow a changed dll.
+
+## FSR 4 and DLSS on Intel Arc
+
+The folder `Intel-Arc` has an `nvngx.dll` for OptiScaler that runs FSR 4 and DLSS's networks on the matrix units of an Arc A or B card, or of a processor's graphics that has them (Arc 130T, 140T, 130V,
+140V and newer). Run `Get-files.bat`, choice 6, restart the game, and choose `Arc` among the upscalers in OptiScaler's menu. It adds a tab of its own there. Guide 07 has ray reconstruction, which the
+same choice puts there.
+
+XeSS is made for an Arc: compare with it. This file isn't made by this mod's author, has no signature, so a virus scanner may ask about it, and hasn't been tried here on a card. Only in games without
+anti-cheat.

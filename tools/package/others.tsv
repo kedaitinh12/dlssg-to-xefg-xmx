@@ -1,4 +1,4 @@
-# The files of others that the packages have, from their makers' own pages: SHA-256, name here, address. docs/PACKAGES.md says whose they are, under what license, and
+# The files of others that the packages have, from their makers' own pages where they have one: SHA-256, name here, address. docs/PACKAGES.md says whose they are, under what license, and
 # which package has them. A file with another hash stops the build.
 # AMD FSR SDK 2.4.0
 4ca5182d5c8a855441e0c82673716e4776f9afcfadfdb4225d2fc6113b0f853c denoiser.dll https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin/amd_fidelityfx_denoiser_dx12.dll
@@ -25,3 +25,7 @@ d56a5c473b33ad7197beb52a09ee6a664abe6d84c29044068564c27962912e7d fsr4-igpu-rdna3
 907200e6e9cb5430c0fee8f3e2852a0ffca3bacf6470b80c8864b9d021c20616 unity-upscaler-bridge.zip https://github.com/cdozdil/UnityUpscalerBridge/releases/download/v0.5.2/UnityUpscalerBridge-0.5.2-fc63235.zip
 # Odd DLSS 1.2
 2f5482e17859525d7d30466ff09d91f481f0a610f763433a818a2c290abae828 odd-dlss.zip https://github.com/Oddalliance204/Odd-DLSS/releases/download/v1.2/Odd-DLSS-v1.2.zip
+# FSR 4, DLSS and ray reconstruction on Intel's Arc graphics. They have no page of their own: this repository's branch files/intel-arc has them
+d578989a3885894826ef37a834443f4355f5f14ee66630b7d5f0273d2dda3e02 arc-nvngx.7z https://raw.githubusercontent.com/kedaitinh12/dlssg-to-xefg-xmx/b549d1d18a712e5153e1841d10975ef30461ff6b/nvngx.7z
+baec14a19ba7ef965691a58b40e33a654aa33c0c4bf5f2e005aa7e6d13bbf14e arc-nvngx_dlssd.7z https://raw.githubusercontent.com/kedaitinh12/dlssg-to-xefg-xmx/b549d1d18a712e5153e1841d10975ef30461ff6b/nvngx_dlssd.7z
+b40a840b460ff6cd05520384c557d2339b92d20395085d67156a3f5b6c146ca8 arc-readme.md https://raw.githubusercontent.com/kedaitinh12/dlssg-to-xefg-xmx/b549d1d18a712e5153e1841d10975ef30461ff6b/README.md

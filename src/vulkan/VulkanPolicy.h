@@ -2327,6 +2327,12 @@ namespace VulkanPolicy
 		}
 	}
 
+	// Whether it has matrix units (XMX). One that isn't known by its number or name counts as without
+	inline constexpr bool HasMatrixUnits(IntelArch arch) noexcept
+	{
+		return arch == IntelArch::AlchemistDg2 || arch == IntelArch::XeLpgPlus || arch == IntelArch::BattlemageXe2 || arch == IntelArch::Xe3;
+	}
+
 	inline IntelArch ClassifyIntelArch(uint32_t vendorId, uint32_t deviceId, std::string_view name = {}) noexcept
 	{
 		if (vendorId != 0x8086u)

@@ -23,14 +23,14 @@ inline constexpr const wchar_t* Fsr4Folder(uint32_t vendor, uint32_t rdna, std::
 	return rdna == 3u && own ? L"fsr4\\rx7000\\" : L"fsr4\\igpu-rdna3\\"; // the second one is also the one for every other maker's
 }
 
-// The upscalers with FSR 4 that are tried one after the other, below XeMFG-SR: what somebody has put there, on an Intel card one for the matrix units of its
-// Arc graphics, which isn't in the package (it is made for OptiScaler and may still have the name that it has there), and the package's for this card.
-// known: whose card it is
-inline std::vector<std::wstring> Fsr4Files(uint32_t vendor, uint32_t rdna, std::string_view name, bool lossy, bool known = true)
+// The upscalers with FSR 4 that are tried one after the other, below XeMFG-SR: what somebody has put there, the one for the matrix units of Intel's Arc graphics
+// (it is made for OptiScaler and has the name that it has there), and the one for this card.
+// matrixUnits: an Intel card that has them. On one without, that file shows magenta in place of the picture. known: whose card it is
+inline std::vector<std::wstring> Fsr4Files(uint32_t vendor, uint32_t rdna, std::string_view name, bool lossy, bool matrixUnits = false, bool known = true)
 {
 	const std::wstring file = L"amd_fidelityfx_upscaler_dx12.dll", kind = lossy ? L"lossy\\" : L"exact\\";
 	std::vector<std::wstring> all{ kind + file };
-	if (vendor == 0x8086u)
+	if (matrixUnits)
 	{
 		all.push_back(L"arc\\" + file);
 		all.push_back(L"arc\\nvngx.dll");

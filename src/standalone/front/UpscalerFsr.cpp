@@ -5,6 +5,7 @@
 
 #include "FsrCards.h"
 #include "Upscaler.h"
+#include "UpscalerOpenSr.h"
 
 #include "../../vulkan/VulkanPolicy.h"
 
@@ -28,16 +29,8 @@ namespace
 // Fsr4Files for the card of this device. Only what somebody has put there where Windows doesn't say which one it is
 std::vector<std::wstring> ForCard(ID3D12Device* device, bool lossy)
 {
-	Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
-	Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-	DXGI_ADAPTER_DESC1 d{};
-	const HMODULE dxgi = GetModuleHandleW(L"dxgi.dll"); // the front doesn't import it
-	const auto make = reinterpret_cast<HRESULT(WINAPI*)(REFIID, void**)>(dxgi ? reinterpret_cast<void*>(GetProcAddress(dxgi, "CreateDXGIFactory1")) : nullptr);
-	if (!make || FAILED(make(IID_PPV_ARGS(&factory))) || FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) || FAILED(adapter->GetDesc1(&d)))
-		return Fsr4Files(0u, 0u, {}, lossy, false);
-	char name[160]{};
-	WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, name, static_cast<int>(sizeof(name) - 1u), nullptr, nullptr);
-	return Fsr4Files(d.VendorId, static_cast<uint32_t>(VulkanPolicy::ClassifyAmdArch(d.VendorId, d.DeviceId, name)), name, lossy);
+	const Card card = CardOf(device);
+	return Fsr4Files(card.vendor, static_cast<uint32_t>(VulkanPolicy::ClassifyAmdArch(card.vendor, card.device, card.name)), card.name, lossy, HasMatrixUnits(card), card.vendor != 0u);
 }
 
 struct Api
@@ -101,10 +94,14 @@ public:
 		}
 		std::string none = shaders == 1u ? "amd_fidelityfx_upscaler_dx12.dll isn't in the folder XeMFG-SR\\exact, nor one for this graphics card in XeMFG-SR\\fsr4" :
 										   "amd_fidelityfx_upscaler_dx12.dll isn't in the folder XeMFG-SR\\lossy, nor one for this graphics card in XeMFG-SR\\fsr4";
-		// One that doesn't run on this card, as the one for an Arc's matrix units on Intel's graphics without them, leaves it to the next
+		// One that doesn't run on this card leaves it to the next
 		for (const std::wstring& file : ForCard(device, shaders == 2u))
+		{
+			if (file.starts_with(L"arc\\"))
+				NoMessageBoxes();
 			if (api.Load(folder + file, true) && Create(device, first, sizesChange, none))
 				return true;
+		}
 		why = none;
 		return false;
 	}

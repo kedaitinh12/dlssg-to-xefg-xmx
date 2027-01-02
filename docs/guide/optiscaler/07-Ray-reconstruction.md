@@ -40,9 +40,14 @@ NVIDIA's own ray reconstruction network, run on a Radeon by OpenRR.
 
 ## Intel Arc
 
-Open Image Denoise above runs on an Arc. There is also an `nvngx_dlssd.dll` that runs NVIDIA's own network on the Arc's matrix units. Its properties say *DLSS Ray Reconstruction on Intel XMX*.
-It is a plugin for OptiScaler by itself and needs nothing of this mod: it goes into `custom\Arc\dlssd` beside OptiScaler, and NVIDIA's own file beside it, renamed to `dlssd-def.dll` (310.9.1)
-or `dlssd-abc.dll` (310.3.0). It isn't in this package, and hasn't been tried here.
+Open Image Denoise above runs on an Arc. The package also has an `nvngx_dlssd.dll` that runs NVIDIA's own network on the matrix units of an Arc A or B card, or of a processor's graphics that has them
+(Arc 130T, 140T, 130V, 140V and newer). OptiScaler runs it, not this mod:
+
+1. Double-click `Get-files.bat`, choice *Intel Arc*. It copies the folder `Intel-Arc` to `custom\Arc`, where OptiScaler looks, and gets NVIDIA's files that the networks are in.
+2. Restart the game, turn its ray reconstruction on, and choose `Arc` in OptiScaler's menu as the upscaler for it.
+
+Don't do this on other cards: OptiScaler takes what is in `custom` for ray reconstruction on every card that isn't NVIDIA's, and a Radeon can't run this one. It isn't made by this mod's author, has no
+signature, so a virus scanner may ask about it, and hasn't been tried here on a card. NVIDIA's file has to be 310.9.1 (`dlssd-def.dll`), or 310.3.0 (`dlssd-abc.dll`) for the older networks.
 
 ## If a picture looks wrong
 

@@ -31,14 +31,13 @@ On an RX 9000 leave it at *AMD's*. An RX 5000 or older only gets a black picture
 
 ## FSR 4 and DLSS on Intel Arc
 
-XeSS is made for an Arc and is in this package: try it first. For FSR 4 or DLSS there is an `nvngx.dll` made for OptiScaler that runs them on the Arc's matrix units. Its properties say *FSR 4
-and DLSS on Intel XMX*. It isn't in this package.
+XeSS is made for an Arc: try it first. The package also has an `nvngx.dll` (`XeMFG-SR\arc`) that runs FSR 4 and DLSS's networks on the Arc's matrix units. It is for the Arc A and B cards and for the
+graphics of processors that have these units (Arc 130T, 140T, 130V, 140V and newer). The mod takes it on those only. An *Arc Graphics* of a Core Ultra 100 has none.
 
-1. Put it into a new folder `XeMFG-SR\arc`.
-2. For FSR 4 choose FSR, and **FSR's shaders** *Exact*. If it doesn't run on your graphics, the package's own FSR 4 does it.
-3. For DLSS choose DLSS, and put NVIDIA's `nvngx_dlss.dll` into `XeMFG-SR\arc`, too (`Get-files.bat` gets it into `XeMFG-SR`).
+- FSR 4: choose FSR, and **FSR's shaders** *Exact*. If it doesn't run, the package's own FSR 4 does it.
+- DLSS: double-click `Get-files.bat`, choice *Intel Arc*, and choose DLSS. It reads the networks from NVIDIA's `nvngx_dlss.dll`, which has to be beside it in `XeMFG-SR\arc`.
 
-Not tried here on a card.
+It isn't made by this mod's author and hasn't been tried with this mod on a card yet. It has no signature, so a virus scanner may ask about it. Only in games without anti-cheat.
 
 ## DLSS on a Radeon
 
