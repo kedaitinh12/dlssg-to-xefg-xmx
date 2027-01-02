@@ -3,6 +3,7 @@
 #include "HostHold.h"
 #include "HostReadsDonePolicy.h"
 #include "HostShown.h"
+#include "ReflexQueue.h"
 #include "XeFgHostPolicy.h"
 #include "XeFgPatchTransaction.h"
 
@@ -36,6 +37,7 @@
 #include "../FineFlow.h"
 #include "../Plugin.h"
 #include "../Util.h"
+#include "../WineCompat.h"
 #include "../WarpProbe.h"
 #include "../XeFG.h"
 #include "../pacing/HostPresentWait.h"
@@ -2836,6 +2838,24 @@ bool ShouldProbeSwapChain(xefg_swapchain_handle_t hSwapChain) noexcept
 	return vendorId == 0x1002u;
 }
 
+// ReflexQueue.h: only on NVIDIA's cards, and not where the game runs by Wine, whose NVAPI goes to Vulkan
+bool WantsReflexQueue(xefg_swapchain_handle_t hSwapChain) noexcept
+{
+	if (!Plugin::options.hostReflexQueue.load(std::memory_order_relaxed) || WineCompat::IsWineOrProton())
+		return false;
+	auto& s = State();
+	std::lock_guard lock(s.mutex);
+	const auto it = s.contexts.find(hSwapChain);
+	return (it != s.contexts.end() ? it->second.vendorId : s.lastVendorId) == 0x10DEu;
+}
+void TellReflex(ID3D12CommandQueue* shows, ID3D12CommandQueue* games) noexcept
+{
+	int32_t error = 0;
+	const auto told = xemfg_reflex::TellOfQueue(shows, games, error);
+	Log::Info("host_reflex \"queue\":\"{}\",\"error\":{}", told == xemfg_reflex::Told::Yes ? "told" : told == xemfg_reflex::Told::NotHere ? "no_nvapi" :
+		told == xemfg_reflex::Told::GamesOwn ? "the_games_own" : "refused", error);
+}
+
 void LogRealSwapChainProbe(
 	const RealXeFgApi& api,
 	xefg_swapchain_handle_t hSwapChain,
@@ -2945,7 +2965,8 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChainDesc(
 		xefg_cuda::ScopedXeFgInit initScope(hostAttached);
 		const bool probe = ShouldProbeSwapChain(hSwapChain);
 		const bool warp = hostAttached && xemfg_warp::host::Wanted();
-		ScopedSwapChainCapture scCapture(probe || warp);
+		const bool reflex = hostAttached && WantsReflexQueue(hSwapChain);
+		ScopedSwapChainCapture scCapture(probe || warp || reflex);
 		res = api.D3D12InitFromSwapChainDesc(
 			hSwapChain, hWnd, pDesc, pFullscreenDesc, pApplicationSwapChainCommandQueue, pDxgiFactory, pInitParams);
 		scCapture.Disarm();
@@ -2953,6 +2974,8 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChainDesc(
 			LogRealSwapChainProbe(api, hSwapChain, "desc", scCapture.hookStatus, scCapture.state, SwapChainSnapshot{});
 		if (warp && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 			xemfg_warp::host::Attach(hSwapChain, scCapture.state.captured.Get(), scCapture.state.queue.Get(), DepthReversed(pInitParams));
+		if (reflex && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+			TellReflex(scCapture.state.queue.Get(), pApplicationSwapChainCommandQueue);
 	}
 	ClearHostAsyncPipelineBuild(hSwapChain);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
@@ -2996,7 +3019,8 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChain(
 		const SwapChainSnapshot appInput = probe && pInitParams
 			? SnapshotSwapChain(pInitParams->pApplicationSwapChain) : SwapChainSnapshot{};
 		const bool warp = hostAttached && xemfg_warp::host::Wanted();
-		ScopedSwapChainCapture scCapture(probe || warp);
+		const bool reflex = hostAttached && WantsReflexQueue(hSwapChain);
+		ScopedSwapChainCapture scCapture(probe || warp || reflex);
 		res = api.D3D12InitFromSwapChain(
 			hSwapChain, pApplicationSwapChainCommandQueue, pInitParams);
 		scCapture.Disarm();
@@ -3004,6 +3028,8 @@ xefg_swapchain_result_t Impl_D3D12InitFromSwapChain(
 			LogRealSwapChainProbe(api, hSwapChain, "swapchain", scCapture.hookStatus, scCapture.state, appInput);
 		if (warp && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
 			xemfg_warp::host::Attach(hSwapChain, scCapture.state.captured.Get(), scCapture.state.queue.Get(), DepthReversed(pInitParams));
+		if (reflex && res == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+			TellReflex(scCapture.state.queue.Get(), pApplicationSwapChainCommandQueue);
 	}
 	ClearHostAsyncPipelineBuild(hSwapChain);
 	if (res == XEFG_SWAPCHAIN_RESULT_SUCCESS)

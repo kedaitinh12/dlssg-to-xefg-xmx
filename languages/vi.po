@@ -2821,6 +2821,18 @@ msgstr "Độ trễ thấp: đang chờ hình kế tiếp của game"
 msgid "Low latency: the game was held for {} ms"
 msgstr "Độ trễ thấp: game được giữ lại {} ms"
 
+msgid "Tell Reflex which frames are generated (NVIDIA)"
+msgstr "Báo cho Reflex biết khung nào là khung tạo thêm (NVIDIA)"
+
+msgid "Reflex"
+msgstr "Reflex"
+
+msgid ""
+"XeFG shows its frames by itself, and Reflex takes them for the game's: with the graphics card at its limit it doesn't hold the game back as it\n"
+"should. With this NVIDIA's driver is told which frames are generated. The author of mGPU-Optiscaler-Plugin measured about 50 ms in place of 75 in\n"
+"a test program on an RTX 3080. DirectX 12, with OptiScaler's FGOutput = XeFG and a game that has Reflex on. Counts from the next start."
+msgstr "XeFG tự đưa khung ra màn hình, và Reflex tưởng đó là khung của game: khi card đồ hoạ chạy hết sức, nó không kìm game lại như đáng lẽ phải làm. Bật mục này thì driver NVIDIA được báo khung nào là khung tạo thêm. Tác giả mGPU-Optiscaler-Plugin đo được khoảng 50 ms thay vì 75 trong chương trình thử trên RTX 3080. DirectX 12, với FGOutput = XeFG của OptiScaler và game có bật Reflex. Có hiệu lực từ lần mở game sau."
+
 msgid "The mod's passes in XeFG's XMX network (experimental)"
 msgstr "Các bước của mod trong mạng XMX của XeFG (thử nghiệm)"
 

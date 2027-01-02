@@ -444,8 +444,9 @@ Fork arithmetic modifications in W1c (only two locations):
   for a cut, which `VMotionCut.hlsl` has (MIT, Copyright (c) 2026 shiquc). **Laminar** 0.5.0 (MPL-2.0, https://mozilla.org/MPL/2.0/): that votes of the places around decide at an edge, and that each pixel
   takes the vector of the thing it is of. None of its files is in here. **AeonSR** (MIT, Copyright (c) 2026 Barbatos AWLS): more rounds at each size, smaller pictures that are softer, and a model of
   the whole picture's motion where there is nothing to compare.
-- `src/standalone/AfterPresent.h` is after the **mGPU-Optiscaler-Plugin** 0.12 (Alan Horta, GPL-3.0, `src/adapters/dxgi/frame_presenter.cpp`): that a time stamp behind each
-  present makes the frames more even on NVIDIA's cards.
+- `src/host/ReflexQueue.h` and `src/standalone/AfterPresent.h` are after the **mGPU-Optiscaler-Plugin** 0.12 (Alan Horta, GPL-3.0, `src/adapters/d3d12/reflex_queue.cpp` and
+  `src/adapters/dxgi/frame_presenter.cpp`): that NVIDIA's driver is told which queue shows generated frames, and that a time stamp behind each present makes them more even. The
+  numbers of the two functions are of NVIDIA's NVAPI (`nvapi_interface.h`, MIT, Copyright (c) 2019-2024 NVIDIA Corporation).
 - `src/SceneCut.cpp`: the grid of cells, the share of them that changes in a cut and by how much are from a scene cut policy that is used with its author's
   permission.
 - `third_party/frayxel`: **Frayxel**'s shaders (shiquc, 0.9.2 as of 2027-01-01, MIT, Copyright (c) 2026 shiquc). In `midpoint.hlsl` two places for a sharper
