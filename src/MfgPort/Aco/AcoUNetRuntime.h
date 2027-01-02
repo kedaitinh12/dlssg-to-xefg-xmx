@@ -7,7 +7,7 @@
 //      whole U-Net stays on the ordinary kernels for the session.
 //   2. The ordinary kernels make the picture. Beside them ACO's run one step a picture, into a buffer of their own, and a piece of what both wrote is
 //      compared on the CPU once the graphics card is through with it, until every byte of every step was (AcoUNetPolicy.h, Check). A difference: once more from 1
-//      without the root signature if they had it, or else as 1.
+//      without the root signature if they had it, or else as 1. A kernel's first run is only ever in a list without another one's (AcoFirstRun.h).
 //   3. They take turns, and the graphics card's clock says which are faster (KernelTrialPolicy.h).
 //   4. ACO's make the picture where they are faster. A step is compared again now and then.
 //
@@ -15,6 +15,7 @@
 // records the commands, and calls this with its mutex held.
 
 #include "AcoCompose.h" // Mode, Status
+#include "AcoFirstRun.h"
 #include "AcoUNetD3d12.h"
 #include "../KernelTimes.h"
 #include "../KernelTrialPolicy.h"
@@ -94,6 +95,8 @@ public:
 		times_.reset();
 		poison_.Reset();
 		pipelines_ = {};
+		EndFirst(false);
+		ran_ = {};
 		given_.clear();
 		way_ = {};
 		rooted_ = 0u;
@@ -152,6 +155,7 @@ public:
 		if (Refused())
 			return;
 		refusal_ = why;
+		EndFirst(false);
 		Say("\"state\":\"refused\",\"reason\":\"" + std::string(NameOf(why)) + "\",\"chip\":\"" + hooks_.chip.name + "\"" + more);
 		if (why != Refusal::Crashed)
 			Settle();
@@ -183,6 +187,8 @@ public:
 		s.seen = pictures_;
 		for (const auto& time : times_->Read())
 			Arrive(time);
+		if (first_.who != 0u && first_.serial == 0u)
+			EndFirst(false); // nothing was recorded after all
 		if (!Make(device, s, width, first, last, snap, t) || !Buffers(device, s, scratch) || !Judge(s))
 			return t;
 
@@ -191,7 +197,7 @@ public:
 		if (!s.sent.on && (!passed || used))
 		{
 			s.due = s.due || s.check.Due(used);
-			if (s.due && !(taken && s.check.Step() >= takenFirst && s.check.Step() <= takenLast))
+			if (s.due && !(taken && s.check.Step() >= takenFirst && s.check.Step() <= takenLast) && MayRun(s.check.Step(), width))
 				t.compare = s.check.Step();
 		}
 		t.fast = used;
@@ -214,6 +220,8 @@ public:
 			++serial_;
 		const uint32_t place = times_->Begin(list, serial_);
 		tickets_[serial_ % tickets_.size()] = { s.id, serial_, trialTag };
+		if (trialTag == 0u && first_.who != 0u && first_.serial == 0u)
+			first_.serial = serial_;
 		return place;
 	}
 	void EndTime(ID3D12GraphicsCommandList* list, uint32_t place) noexcept { times_->End(list, place); }
@@ -329,6 +337,8 @@ private:
 			return false;
 		}
 		pipelines_ = {};
+		EndFirst(false);
+		ran_ = {};
 		hooks_.withRoot = way_.withRoot = nullptr;
 		rooted_ = 0u;
 		for (Size* const s : live_)
@@ -407,11 +417,37 @@ private:
 		return true;
 	}
 
+	// Whether this step's kernel can be recorded in this picture: it has run before, or no other one runs for the first time
+	bool MayRun(uint32_t step, uint32_t width) noexcept
+	{
+		const Kernel kernel = KernelOf(hooks_.chip.family, step, width);
+		if (ran_[static_cast<size_t>(kernel)])
+			return true;
+		const uint32_t who = TheFirstRun().Begin();
+		if (who == 0u)
+			return false;
+		first_ = { who, 0u, kernel };
+		// Should the graphics card hang in it, this is the log's last line of these
+		Say("\"state\":\"first_run\",\"kernel\":" + std::to_string(static_cast<uint32_t>(kernel)) + ",\"step\":" + std::to_string(step) + ",\"width\":" + std::to_string(width));
+		return true;
+	}
+	void EndFirst(bool ran) noexcept
+	{
+		if (first_.who == 0u)
+			return;
+		if (ran)
+			ran_[static_cast<size_t>(first_.kernel)] = true;
+		TheFirstRun().Done(first_.who);
+		first_ = {};
+	}
+
 	void Arrive(const xefg_dp4a_perf::KernelTimes::Time& time) noexcept
 	{
 		const Ticket ticket = tickets_[time.tag % tickets_.size()];
 		if (ticket.serial != time.tag)
 			return;
+		if (first_.who != 0u && ticket.serial == first_.serial)
+			EndFirst(time.seconds > 0.0); // whatever became of its size
 		for (Size* const s : live_)
 		{
 			if (s->id != ticket.size)
@@ -511,6 +547,12 @@ private:
 	Pack pack_;
 	ComPtr<ID3D12RootSignature> root_;
 	std::array<ComPtr<ID3D12PipelineState>, kKernels> pipelines_;
+	std::array<bool, kKernels> ran_{}; // the graphics card has been through with each at least once
+	struct
+	{
+		uint32_t who = 0u, serial = 0u; // FirstRun's number, 0: none is on its way. Its ticket, 0: not recorded yet
+		Kernel kernel = Kernel::Count;
+	} first_;
 	std::vector<ComPtr<ID3D12PipelineState>> given_; // up: kept until the device goes
 	Way way_;
 	uint32_t rooted_ = 0u; // pipelines that the driver has with their root signature

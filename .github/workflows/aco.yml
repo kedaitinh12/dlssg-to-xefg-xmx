@@ -82,6 +82,13 @@ jobs:
           g++ -std=c++23 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -I tests/vulkan_runtime/stubs -o "$RUNNER_TEMP/aco_vulkan_driver_test" tests/aco/aco_vulkan_driver_test.cpp
           "$RUNNER_TEMP/aco_vulkan_driver_test" src/MfgPort/Aco/aco_unet.bin
 
+      - name: One new kernel at a time
+        if: ${{ !cancelled() }}
+        run: |
+          g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Wno-missing-field-initializers -I tests/vulkan_runtime/stubs \
+            -o "$RUNNER_TEMP/aco_first_run_test" tests/aco/aco_first_run_test.cpp
+          "$RUNNER_TEMP/aco_first_run_test" src/MfgPort/Aco/aco_unet.bin
+
       # Those of the made-up Vulkan game (build.yml, aco-vulkan)
       - name: The stand-ins for Vulkan compile
         if: ${{ !cancelled() }}
