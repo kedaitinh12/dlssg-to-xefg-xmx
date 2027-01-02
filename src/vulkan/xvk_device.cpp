@@ -3300,7 +3300,7 @@ void Device::RecordFastNetworksState(bool active, const char* reason) noexcept
 FastNetworksStats Device::GetFastNetworksStats() const noexcept
 {
     std::lock_guard lock(fastNetworksMutex_);
-    return { fastNetworksLastActive_, fastNetworksLastReason_ };
+    return { fastNetworksLastActive_, fastNetworksLastReason_, !IsRdna2() && DotKernelTest() == 0u };
 }
 
 // The faster kernels run only after the usual ones gave the same bytes, so both are there then

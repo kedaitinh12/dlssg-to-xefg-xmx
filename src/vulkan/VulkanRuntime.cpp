@@ -5962,7 +5962,7 @@ VulkanRuntime::FastNetworksStatus VulkanRuntime::GetFastNetworksStatus() noexcep
 	}
 	if (!dev) return { false, "no_device" };
 	const auto st = xvk::GetFastNetworksStats(dev.Get());
-	return { st.active, st.reason };
+	return { st.active, st.reason, st.others };
 }
 
 void VulkanRuntime::SetSkipWaitsMeasureSuspended(bool off) noexcept

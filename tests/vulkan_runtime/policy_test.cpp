@@ -12334,6 +12334,11 @@ int main()
 		{ auto g = base; g.isRdna2 = false; g.isRdna3 = true; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "no_wave64"); }
 		{ auto g = base; g.isRdna2 = false; g.isRdna3 = g.takesWave64 = true; d = ResolveFastNetworksGate(g); CHECK(d.enabled && std::string_view(d.reason) == "on"); }
 		{ auto g = base; g.isRdna2 = false; g.isRdna3 = g.takesWave64 = true; g.waveSize = 64u; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "not_wave32"); }
+		// Any other card, for which the clock decides: only its waves matter
+		{ auto g = base; g.isRdna2 = false; g.others = true; d = ResolveFastNetworksGate(g); CHECK(d.enabled && std::string_view(d.reason) == "on"); }
+		{ auto g = base; g.isRdna2 = false; g.others = true; g.waveSize = 64u; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "not_wave32"); }
+		{ auto g = base; g.isRdna2 = false; g.others = true; g.hasFastPayload = false; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "no_payload"); }
+		{ auto g = base; g.isRdna2 = false; g.others = g.llpcKernels = true; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "amd_driver_has_its_own"); }
 		{ auto g = base; g.hasFastPayload = false; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "no_payload"); }
 		{ auto g = base; g.pipelineFailed = true; d = ResolveFastNetworksGate(g); CHECK(!d.enabled && std::string_view(d.reason) == "pipeline_failed"); }
 

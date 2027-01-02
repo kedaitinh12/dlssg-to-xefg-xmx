@@ -538,6 +538,7 @@ struct FastNetworks
 	std::atomic<uint8_t> partsReady[kSets]{};  // parts whose kernels are all compiled on the current device
 	std::atomic<uint8_t> partsProven[kSets]{}; // and those whose kernels gave the usual ones' bytes there
 	std::atomic<uint32_t> test{ 0u };          // XEFG_FAST_NETWORKS_TEST, see KernelTest
+	std::atomic<bool> others{ false };         // the last recording's card is neither RDNA 2 nor RDNA 3
 	std::atomic<const char*> reason{ "off_in_menu" };
 	std::mutex mutex;                          // the members below; taken before nothing else
 	std::filesystem::path dir;
@@ -3787,12 +3788,14 @@ const xefg_dp4a_fast::Kernels* ReadAcoKernels(ID3D12Device* device, bool standIn
 
 // XEFG_FAST_NETWORKS_TEST, only on Windows' software renderer: it takes the kernels for RDNA 2, as a device that is the CPU does on Vulkan. With 1 to 3 those
 // are Delta-FG's alone, with 4 it takes those for RDNA 3. From 5 on it's an RX 6000 as they are, which has waves of 64, too: these are the quickest, Delta-FG's
-// are, or with 7 the ones in waves of 64 write something else. With 8 the ones with loops are the quickest, with 9 ACO's are, for which the usual kernels stand in
+// are, or with 7 the ones in waves of 64 write something else. With 8 the ones with loops are the quickest, with 9 ACO's are, for which the usual kernels stand in.
+// With 10 it's a card that is neither RDNA 2 nor RDNA 3, whose waves are of 32
 uint32_t KernelTest(ID3D12Device* device) noexcept
 {
 	static const uint32_t sAsked = []() noexcept {
 		wchar_t buf[8]{};
-		return GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS_TEST", buf, 8u) == 1u && buf[0] >= L'1' && buf[0] <= L'9' ? static_cast<uint32_t>(buf[0] - L'0') : 0u;
+		const DWORD n = GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS_TEST", buf, 8u);
+		return n == 1u && buf[0] >= L'1' && buf[0] <= L'9' ? static_cast<uint32_t>(buf[0] - L'0') : n == 2u && std::wcscmp(buf, L"10") == 0 ? 10u : 0u;
 	}();
 	return sAsked != 0u && adapter_arch::ClassifyAdapterInfo(device->GetAdapterLuid()).vendorId == 0x1414u ? sAsked : 0u;
 }
@@ -3850,18 +3853,21 @@ void FindFastKernels(Recording& r) noexcept
 				cfg.takes[kLoops] = test == 8u ? 0.25 : 1.0;
 				cfg.takes[kAco] = test == 9u ? 0.25 : 1.0;
 			}
-			const auto arch = test == 0u ? adapter_arch::ClassifyAdapter(device->GetAdapterLuid()) : test == 4u ? VulkanPolicy::AmdArch::Rdna3 : VulkanPolicy::AmdArch::Rdna2;
+			const auto arch = test == 0u ? adapter_arch::ClassifyAdapter(device->GetAdapterLuid()) : test == 4u ? VulkanPolicy::AmdArch::Rdna3 : test == 10u ?
+				VulkanPolicy::AmdArch::Unknown : VulkanPolicy::AmdArch::Rdna2;
 			in.isRdna2 = arch == VulkanPolicy::AmdArch::Rdna2;
 			in.isRdna3 = arch == VulkanPolicy::AmdArch::Rdna3;
+			in.others = !in.isRdna2 && !in.isRdna3; // NVIDIA's, Intel's and AMD's older and newer ones
+			gFast.others.store(in.others, std::memory_order_release);
 			D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
-			in.takesWave64 = (test == 0u || test >= 4u) && SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves))) &&
+			in.takesWave64 = (test == 0u || (test >= 4u && test != 10u)) && SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves))) &&
 				waves.WaveLaneCountMin <= 64u && waves.WaveLaneCountMax >= 64u;
 		}
 		if (in.waveSize == 32u)
 		{
-			sets[kDeltaFg] = in.isRdna2 ? ReadFastKernels() : nullptr;
+			sets[kDeltaFg] = in.isRdna2 || in.others || (in.isRdna3 && test == 0u) ? ReadFastKernels() : nullptr;
 			sets[kLoops] = sets[kDeltaFg] && gFast.hasLoops && (test == 0u || test == 8u) ? &gFast.loops : nullptr;
-			sets[kWave64] = (in.isRdna2 || in.isRdna3) && in.takesWave64 ? &gPort.wide : nullptr;
+			sets[kWave64] = in.takesWave64 ? &gPort.wide : nullptr;
 			sets[kAco] = in.isRdna2 && sets[kDeltaFg] && (test == 9u || (test == 0u && AcoWanted())) ? ReadAcoKernels(device.Get(), test == 9u) : nullptr;
 		}
 		const uint32_t has = (sets[kDeltaFg] ? SetBit(kDeltaFg) : 0u) | (sets[kWave64] ? SetBit(kWave64) : 0u) | (sets[kLoops] ? SetBit(kLoops) : 0u) | (sets[kAco] ? SetBit(kAco) : 0u);
@@ -4085,6 +4091,11 @@ void SetFastNetworksMeasureSuspended(bool suspended) noexcept
 bool IsTestingFastNetworks() noexcept
 {
 	return gFast.test.load(std::memory_order_acquire) != 0u;
+}
+
+bool AreFastNetworksForOthers() noexcept
+{
+	return gFast.others.load(std::memory_order_acquire);
 }
 
 bool AreFastNetworksWide() noexcept

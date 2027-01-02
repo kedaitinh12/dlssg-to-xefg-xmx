@@ -545,7 +545,9 @@ less time on your card. On DX12 the two motion networks have a third kind in thi
 them less than half as long that way, and the longest of the others doesn't fit into these cards' instruction cache. The line beside the setting says what came of it, and the log has the numbers (`dp4a_fast_networks`, `"state":"timed"`).
 On RX 7000 cards with DX12 the setting is called **Faster networks (DX12, RDNA 3)**: there DP4A Performance runs its shaders with 32 pixels side by side,
 and these cards can also take 64. Which is quicker isn't known beforehand, so the mod compares and times both in the same way. Vulkan takes 64 on
-these cards already. Nobody has measured it yet.
+these cards already. Nobody has measured it yet. The kernels that were made for the RX 6000 take part there, too.
+Every other card, NVIDIA's, Intel's and AMD's older ones, can run those kernels as well, and there the setting is called **Faster networks (DX12)** or **(Vulkan)**. They only
+need waves of 32. Nobody has measured them there, so it goes as above: compared byte for byte first, then timed in your game, and where they aren't faster the usual ones stay.
 RX 7000 and 9000 have a version of their own already, and on Vulkan it is only for cards without matrix cores. It is off by default until somebody has measured it: write `model16_unet` into
 `dlssg_to_xefg_measure.txt`.
 

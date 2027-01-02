@@ -2176,6 +2176,15 @@ jobs:
           Run "The XMX model" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-set", "FastNetworksD3D12=0", "-save", "e2e\usual.bin")
           $env:XEFG_FAST_NETWORKS_TEST = "9"
           Run "ACO's kernels in the XMX model" ("-set", "HudTierMode=5", "-set", "Model16UNet=1", "-against", "e2e\usual.bin" + $on)
+          # A card that is neither RDNA 2 nor RDNA 3 may try the kernels that were made for the RX 6000, too, and has no line for ACO's
+          Remove-Item env:XEFG_FAST_NETWORKS_TEST
+          Run "DP4A Performance" ($performance + ("-set", "FastNetworksD3D12=0", "-save", "e2e\usual.bin"))
+          $env:XEFG_FAST_NETWORKS_TEST = "10"
+          Run "Another card" ($performance + ("-set", "FastNetworksD3D12=1", "-settle", "500", "-status", "Faster networks (DX12) | on, same image, less time on this card", "-against", "e2e\usual.bin", "-atmost", "0", "0"))
+          foreach ($part in "coarse", "refine", "unet") {
+            if (-not (Select-String -Quiet "`"part`":`"$part`",`"state`":`"timed`",`"runs`":`"faster`",`"kernels`":`"delta_fg`"" (Get-ChildItem e2e\*.log))) { $failed += "the faster kernels don't run the $part network on another card" }
+          }
+          $env:XEFG_FAST_NETWORKS_TEST = "9"
           # One byte of the file is another one: none of it gets to the driver, and the other sets go on
           $bytes = [IO.File]::ReadAllBytes($file)
           $bytes[100000] = $bytes[100000] -bxor 1

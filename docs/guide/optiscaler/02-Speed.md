@@ -9,8 +9,10 @@ They don't change the picture. In the first seconds of a game the old and the ne
 - **Faster networks (DX12, RDNA 2)**, for RX 6000: four kinds of shaders compete, each of the three networks keeps its fastest. Before one is used, the mod compares
   what it writes with what the usual one writes, byte for byte. New in test 18: kernels in waves of 64, and kernels with their loops left as loops, which fit into these cards'
   instruction cache.
-- **Faster networks (DX12, RDNA 3)**, for RX 7000 with *DP4A Performance*: 32 or 64 pixels side by side.
-- **Faster networks (Vulkan, RDNA 2)**: the same in Vulkan games.
+- **Faster networks (DX12, RDNA 3)**, for RX 7000 with *DP4A Performance*: 32 or 64 pixels side by side, and the kernels that were made for the RX 6000.
+- **Faster networks (DX12)**, for every other card once *DP4A Performance* or the setting below runs: the kernels that were made for the RX 6000, compared and timed in the same way.
+  Nobody has measured them on NVIDIA's or Intel's cards yet. Where they aren't faster, the usual ones stay.
+- **Faster networks (Vulkan, RDNA 2)** and **Faster networks (Vulkan)**: the same in Vulkan games.
 - **Faster networks for the XMX model**: the large model on RX 6000, RTX and integrated graphics goes through buffers instead of textures. Each of its three networks is timed.
 - **Rewritten warp (DX12, AMD)**: the pass that moves both pictures, written anew. Turned on by *Default Settings*. **Rewritten warp for all models** is for games with an
   8-bit picture as well.

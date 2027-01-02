@@ -1605,9 +1605,24 @@ msgstr "Đang bị biến môi trường XEFG_FAST_NETWORKS_D3D12 ghi đè. Hìn
 
 msgid ""
 "For DP4A Performance, and for the XMX model with the setting below where these cards run it by DP4A. The same shaders with 64 pixels side\n"
-"by side instead of 32. The frames stay the same: the mod compares what both write before it uses them. Then it times both in the game and\n"
-"keeps the quicker ones, for each of the three networks. Applies immediately."
-msgstr "Dành cho DP4A Performance, và cho model XMX cùng với mục bên dưới khi card này chạy model đó bằng DP4A. Vẫn là các shader cũ nhưng xử lý 64 pixel cạnh nhau thay vì 32. Khung hình không đổi: mod so những gì hai bên ghi ra trước khi dùng. Sau đó mod đo cả hai trong game và giữ bên nhanh hơn, riêng cho từng mạng trong ba mạng. Áp dụng ngay."
+"by side instead of 32, and those that were made for the RX 6000. The frames stay the same: the mod compares what they write before it uses\n"
+"them. Then it times them in the game and keeps the quickest, for each of the three networks. Applies immediately."
+msgstr "Dành cho DP4A Performance, và cho model XMX với mục bên dưới khi card này chạy nó bằng DP4A. Vẫn các shader đó nhưng xử lý 64 điểm ảnh cạnh nhau thay vì 32, cùng với bộ làm cho RX 6000. Khung hình không đổi: mod so những gì chúng ghi ra trước khi dùng. Sau đó mod đo giờ trong game và giữ bộ nhanh nhất cho từng mạng trong ba mạng. Áp dụng ngay."
+
+msgid ""
+"For DP4A Performance, and for the XMX model with the setting below. The same networks in the shapes that were made for the RX 6000. The frames\n"
+"stay the same: the mod compares what each shader writes with what the usual one writes, before it uses it. Then it times them in the game and\n"
+"keeps the quickest, for each of the three networks. Nobody has measured them on a card like this yet. Applies immediately."
+msgstr "Dành cho DP4A Performance, và cho model XMX với mục bên dưới. Vẫn các mạng đó ở dạng làm cho RX 6000. Khung hình không đổi: trước khi dùng, mod so những gì mỗi shader ghi ra với shader thường. Sau đó mod đo giờ trong game và giữ bộ nhanh nhất cho từng mạng trong ba mạng. Chưa ai đo trên loại card này. Áp dụng ngay."
+
+msgid "Faster networks (Vulkan)"
+msgstr "Mạng chạy nhanh hơn (Vulkan)"
+
+msgid ""
+"For DP4A Performance. The networks' shaders in the shapes that Valarck measured as the fastest on RDNA 2 on Linux. The frames stay the same: the mod\n"
+"compares what each shader writes with what the usual one writes, before it uses it. Then it times both in the game and keeps the quicker ones.\n"
+"Nobody has measured them on a card like this yet. Applies immediately."
+msgstr "Dành cho DP4A Performance. Shader của các mạng ở dạng mà Valarck đo là nhanh nhất trên RDNA 2 chạy Linux. Khung hình không đổi: trước khi dùng, mod so những gì mỗi shader ghi ra với shader thường. Sau đó mod đo cả hai trong game và giữ cái nhanh hơn. Chưa ai đo trên loại card này. Áp dụng ngay."
 
 msgid ""
 "For DP4A Performance, and for the XMX model with the setting below. The frames stay the same: the mod compares what each shader writes with\n"

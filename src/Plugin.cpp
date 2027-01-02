@@ -2226,7 +2226,8 @@ namespace
 			}
 
 			// 3e. Faster networks (DX12): other kernels and waves of 64 on RDNA 2, waves of 64 on RDNA 3
-			if (isD3D12 && (xefg_wmma::IsRdna2() || xefg_wmma::IsRdna3() || xefg_dp4a_port::IsTestingFastNetworks()))
+			const bool fnOthers = xefg_dp4a_port::AreFastNetworksForOthers(); // only once these networks run
+			if (isD3D12 && (xefg_wmma::IsRdna2() || xefg_wmma::IsRdna3() || xefg_dp4a_port::IsTestingFastNetworks() || fnOthers))
 			{
 				const bool wide = xefg_dp4a_port::AreFastNetworksWide() || xefg_wmma::IsRdna3();
 				int envFn = 0;
@@ -2234,7 +2235,7 @@ namespace
 				bool fnOn = envLocked ? envFn != 0 : Plugin::options.fastNetworksD3d12.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox(wide ? "Faster networks (DX12, RDNA 3)" : "Faster networks (DX12, RDNA 2)", &fnOn))
+					if (api->Checkbox(fnOthers ? "Faster networks (DX12)" : wide ? "Faster networks (DX12, RDNA 3)" : "Faster networks (DX12, RDNA 2)", &fnOn))
 					{
 						Plugin::options.fastNetworksD3d12.store(fnOn, std::memory_order_relaxed);
 						xefg_dp4a_port::ConfigureFastNetworks(fnOn, {});
@@ -2255,15 +2256,19 @@ namespace
 				api->Text(fnLabel.c_str());
 				HelpFor("FastNetworksD3D12", envLocked
 					? "Overridden by XEFG_FAST_NETWORKS_D3D12 environment variable. Same image. Applies immediately."
+					: fnOthers
+					? "For DP4A Performance, and for the XMX model with the setting below. The same networks in the shapes that were made for the RX 6000. The frames\n"
+					  "stay the same: the mod compares what each shader writes with what the usual one writes, before it uses it. Then it times them in the game and\n"
+					  "keeps the quickest, for each of the three networks. Nobody has measured them on a card like this yet. Applies immediately."
 					: wide
 					? "For DP4A Performance, and for the XMX model with the setting below where these cards run it by DP4A. The same shaders with 64 pixels side\n"
-					  "by side instead of 32. The frames stay the same: the mod compares what both write before it uses them. Then it times both in the game and\n"
-					  "keeps the quicker ones, for each of the three networks. Applies immediately."
+					  "by side instead of 32, and those that were made for the RX 6000. The frames stay the same: the mod compares what they write before it uses\n"
+					  "them. Then it times them in the game and keeps the quickest, for each of the three networks. Applies immediately."
 					: "For DP4A Performance, and for the XMX model with the setting below. The frames stay the same: the mod compares what each shader writes with\n"
 					  "what the usual one writes, before it uses it. Then it times them in the game and keeps the quickest, for each of the three networks: the\n"
 					  "usual ones, Valarck's, and the usual ones with 64 pixels side by side (lanes) instead of 32. Applies immediately.");
 
-				if (!xefg_wmma::IsRdna3())
+				if (xefg_wmma::IsRdna2() || (xefg_dp4a_port::IsTestingFastNetworks() && !fnOthers))
 				{
 					int envAco = 0;
 					const bool acoLocked = readEnvOverride(L"XEFG_ACO_UNET", envAco);
@@ -2527,14 +2532,15 @@ namespace
 					"yet. Applies immediately.");
 			}
 
-			// 6. Faster networks (Vulkan, RDNA 2)
+			// 6. Faster networks (Vulkan)
 			{
+				const auto fnHere = VulkanRuntime::GetFastNetworksStatus();
 				int envFn = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_FAST_NETWORKS", envFn);
 				bool fnOn = envLocked ? envFn != 0 : Plugin::options.fastNetworks.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Faster networks (Vulkan, RDNA 2)", &fnOn))
+					if (api->Checkbox(fnHere.others ? "Faster networks (Vulkan)" : "Faster networks (Vulkan, RDNA 2)", &fnOn))
 					{
 						auto next = ReadPerfOptions();
 						next.fastNetworks = fnOn;
@@ -2544,7 +2550,7 @@ namespace
 				}
 				api->SameLine();
 				{
-					const auto fnSt = VulkanRuntime::GetFastNetworksStatus();
+					const auto& fnSt = fnHere;
 					if (fnSt.active)
 					{
 						const auto kernels = xefg_dp4a_port::GetVulkanFastKernels();
@@ -2558,6 +2564,10 @@ namespace
 				}
 				HelpFor("FastNetworks", envLocked
 					? "Overridden by XEFG_FAST_NETWORKS environment variable. (new, untested) Applies immediately."
+					: fnHere.others
+					? "For DP4A Performance. The networks' shaders in the shapes that Valarck measured as the fastest on RDNA 2 on Linux. The frames stay the same: the mod\n"
+						"compares what each shader writes with what the usual one writes, before it uses it. Then it times both in the game and keeps the quicker ones.\n"
+						"Nobody has measured them on a card like this yet. Applies immediately."
 					: "RDNA 2 on Linux (RADV): the networks' shaders in the shapes that Valarck measured as the fastest there. The frames stay the same: the mod compares\n"
 						"what each shader writes with what the usual one writes, before it uses it. Then it times both in the game and keeps the quicker ones.\n(new, untested) Applies immediately.");
 			}
