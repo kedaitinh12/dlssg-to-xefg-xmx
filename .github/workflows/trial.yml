@@ -1,0 +1,71 @@
+# Trial, not to be merged: ray reconstruction alone, on WARP
+name: Trial of ray reconstruction
+on:
+  push:
+    branches: ["trial/duet-rr-sizes"]
+permissions:
+  contents: read
+concurrency:
+  group: trial-rr-sizes
+  cancel-in-progress: true
+jobs:
+  rr:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: microsoft/setup-msbuild@v3
+      - id: vulkan
+        uses: ./.github/actions/vulkan-headers
+      - name: Build
+        shell: pwsh
+        run: |
+          python tools/BuildHudShaders.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          msbuild dlssg-to-xefg.vcxproj -p:Configuration=Release -p:Platform=x64 -m "-p:SolutionDir=$pwd\" "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" "-p:XefgBuildId=trial" "-p:XefgRequirePrecompiledHud=1" -nologo -v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - id: dxc110
+        uses: ./.github/actions/delta-fg-dxil
+      - name: The mod's own shaders
+        shell: pwsh
+        env:
+          DXC110: ${{ steps.dxc110.outputs.exe }}
+        run: ./tools/BuildOwnRr.ps1 -Output own_rr -Dxc $env:DXC110
+      - name: Build the test
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force e2e\rr\xefg_mfg_programs | Out-Null
+          $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /Fo:e2e\"
+          $sl = if (Test-Path tests\end_to_end\streamline.cpp) { " && $cl /LD tests\end_to_end\streamline.cpp /Fe:e2e\sl.interposer.dll" } else { "" }
+          cmd /c "call `"$vcvars`" && $cl tests\end_to_end\ray_reconstruction.cpp /Fe:e2e\ray_reconstruction.exe d3d12.lib dxgi.lib user32.lib && $cl /LD tests\end_to_end\amd.cpp /Fe:e2e\rr\amd_fidelityfx_denoiser_dx12.dll$sl"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
+          $ProgressPreference = "SilentlyContinue"
+          $zip = Join-Path $env:RUNNER_TEMP "warp-1.0.23.zip"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "700769C2BEEEA43561F0A0E4337532FBD712BE37DB8A005AB72F17823F34F3F5") { throw "Unexpected WARP package hash" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\warp" -Force
+          Copy-Item "$env:RUNNER_TEMP\warp\build\native\bin\x64\d3d10warp.dll" e2e
+          Copy-Item bin\Release\dlssg_to_xefg_intel_is_better.dll e2e\rr
+          Copy-Item own_rr e2e\rr\xefg_mfg_programs\own_rr -Recurse
+          Copy-Item e2e\rr\amd_fidelityfx_denoiser_dx12.dll e2e\rr\amd_fidelityfx_upscaler_dx12.dll
+      - name: Ray reconstruction
+        shell: pwsh
+        run: |
+          foreach ($set in @(), @("set")) {
+            if ($set.Count) {
+              New-Item -ItemType Directory -Force e2e\rr\rr | Out-Null
+              Move-Item e2e\rr\amd_fidelityfx_denoiser_dx12.dll, e2e\rr\amd_fidelityfx_upscaler_dx12.dll e2e\rr\rr
+              Remove-Item e2e\rr\amd_fidelityfx_upscaler_dx12_rr.dll, e2e\rr\OpenNrRrRuntime.dll
+            }
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\ray_reconstruction.exe e2e\rr\dlssg_to_xefg_intel_is_better.dll @set
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\rr\*.log | Where-Object { $_ -match "more than the|other way round|camera" } | Select-Object -First 40
+            if ($code -ne 0) {
+              Get-Content e2e\rr\*.log | Select-Object -Last 60
+              throw ("Ray reconstruction: exit code 0x{0:x8}" -f $code)
+            }
+          }
