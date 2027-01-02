@@ -1,0 +1,4 @@
+/bin/
+/third_party/DirectX-Headers/
+/third_party/Vulkan-Headers/
+/third_party/dxil-spirv/

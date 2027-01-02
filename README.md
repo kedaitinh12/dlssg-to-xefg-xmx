@@ -154,6 +154,10 @@ tab says `Vulkan models: 83 programs`, or `Vulkan models: not installed` without
 `tools/InspectMfgUnlockerAsi.py MFGUnlocker.asi` says whether an asi has what this dll relies on. The models are Intel derived
 program data, so they aren't in the repository, see [NOTICE.md](NOTICE.md).
 
+### Games that run on Linux by themselves
+Vulkan games without Wine or Proton have an edition of their own, `XeMFG-Linux`: a library for [NativeScaler](https://github.com/optiscaler/NativeScaler), with models 16 and 18. What it does and how
+it is installed is in [linux/README.md](linux/README.md). Nobody has run it in a game yet. A Windows game with Proton takes this edition.
+
 ### Proton: Direct3D 12 games with vkd3d-proton 3.2
 
 With model 16, a Direct3D 12 game under Proton has its frames generated in vkd3d-proton's own Vulkan command buffer. From version 3.2 on,

@@ -1,0 +1,131 @@
+// The network port's fusion U-Net on Vulkan: PortUNetUp.hlsl, an up layer's input (skip + the previous layer's output
+// upsampled), for D3D12OnVk, where storage buffers beat the texel buffers its translated HLSL gets. Same constants and
+// dispatch, see there; bindings are the root parameters of the HLSL kernel's root signature.
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+
+#ifndef SKIP_TEX
+#define SKIP_TEX 0
+#endif
+#ifndef QUAD
+#define QUAD 0
+#endif
+// Two bytes at once in 16-bit halves, a thread per pixel as without. The arithmetic is Valarck's, for RDNA2
+// (dlssg-to-xefg-vlck, AcoUp.comp)
+#ifndef PACKED
+#define PACKED 0
+#endif
+#if PACKED
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#endif
+
+layout(local_size_x = 64) in;
+
+// Hi-res W x H; buffers: output WP x HB, low-res lowWP x lowHB, skip skipWP x skipHB (rows / columns with the halo)
+layout(push_constant) uniform Constants { uint W, H, WP, HB, lowWP, lowHB, skipWP, skipHB; };
+layout(set = 0, binding = 1) readonly buffer LowBuffer { uvec4 Low[]; };
+#if SKIP_TEX
+layout(set = 0, binding = 4) uniform utexture2D SkipTex; // XeFG's own view
+#else
+layout(set = 0, binding = 2) readonly buffer SkipBuffer { uvec4 Skip[]; };
+#endif
+layout(set = 0, binding = 3) writeonly buffer DstBuffer { uvec4 Dst[]; };
+
+#if QUAD
+// Every other byte of a dword in the 16-bit halves of another
+uvec4 Even(uvec4 v) { return v & 0x00FF00FFu; }
+uvec4 Odd(uvec4 v) { return (v >> 8) & 0x00FF00FFu; }
+
+// The four outputs' weighted sums + 2048 of one half of the bytes, h: the 3x3 low-res pixels, every byte + 128
+uvec4[4] Sums(uvec4 h[9])
+{
+	const uvec4 near = h[4] * 9, top = near + h[1] * 3, bottom = near + h[7] * 3, left = h[3] * 3, right = h[5] * 3;
+	return uvec4[4](top + left + h[0], top + right + h[2], bottom + left + h[6], bottom + right + h[8]);
+}
+
+// Output bytes from their sums + 2048 (12 bits a half) and the skip's bytes + 128
+uvec4 Bytes(uvec4 sum, uvec4 skip)
+{
+	// / 16 towards zero: 15 more for a negative sum, whose bit 11 is clear under the 2048
+	const uvec4 negative = (~sum >> 11) & 0x00010001u;
+	// 256 + the value: bit 8 says it isn't negative, bit 7 that it's over 127
+	const uvec4 biased = (((sum + negative * 15) >> 4) & 0x00FF00FFu) + skip;
+	const uvec4 positive = (biased >> 8) & 0x00010001u, over = (biased >> 7) & 0x00010001u;
+	return (biased | (over * 127)) & 0x007F007Fu & (positive * 255);
+}
+
+void main()
+{
+	const uint lowW = (W + 1) / 2, lowH = (H + 1) / 2;
+	if (gl_GlobalInvocationID.x >= lowW * lowH)
+		return;
+	const uint X = gl_GlobalInvocationID.x % lowW, Y = gl_GlobalInvocationID.x / lowW, cb = gl_GlobalInvocationID.y;
+
+	uvec4 even[9], odd[9];
+	for (uint k = 0; k < 9; k++)
+	{
+		const uvec4 v = Low[(cb * lowHB + Y + k / 3) * lowWP + X + k % 3] ^ 0x80808080u;
+		even[k] = Even(v), odd[k] = Odd(v);
+	}
+	const uvec4 evenSums[4] = Sums(even), oddSums[4] = Sums(odd);
+
+	for (uint q = 0; q < 4; q++)
+	{
+		const uint x = 2 * X + (q & 1), y = 2 * Y + (q >> 1);
+		if (x >= W || y >= H)
+			continue;
+#if SKIP_TEX
+		const uvec4 skip = texelFetch(SkipTex, ivec2(x, y), 0) ^ 0x80808080u;
+#else
+		const uvec4 skip = Skip[(cb * skipHB + y + 1) * skipWP + x + 1] ^ 0x80808080u;
+#endif
+		Dst[(cb * HB + y + 1) * WP + x + 1] = Bytes(evenSums[q], Even(skip)) | (Bytes(oddSums[q], Odd(skip)) << 8);
+	}
+}
+#else
+#if PACKED
+// Bytes 0 and 2, 1 and 3 of a dword, signed
+i16vec2 Even(uint v) { return unpack16(int(v << 8)) >> int16_t(8); }
+i16vec2 Odd(uint v) { return unpack16(int(v)) >> int16_t(8); }
+
+// Two output bytes in 16-bit halves: skip + (9 nn + 3 (nf + fn) + ff) / 16. The sum is -2048 .. 2032, so the top 4 of a
+// half's 16 bits are the 15 that a negative one needs more to round towards zero, and 0 for the others
+uint Pair(i16vec2 nn, i16vec2 nf, i16vec2 fn, i16vec2 ff, i16vec2 skip)
+{
+	const i16vec2 sum = (nn * int16_t(3) + nf + fn) * int16_t(3) + ff;
+	const i16vec2 v = (sum + i16vec2(u16vec2(sum) >> uint16_t(12))) >> int16_t(4);
+	return uint(pack32(clamp(skip + v, int16_t(0), int16_t(127))));
+}
+#endif
+
+ivec4 Bytes(uint v) { return ivec4(int(v << 24) >> 24, int(v << 16) >> 24, int(v << 8) >> 24, int(v) >> 24); }
+
+uvec4 LowAt(uint cb, int x, int y) { return Low[(cb * lowHB + uint(y + 1)) * lowWP + uint(x + 1)]; }
+
+void main()
+{
+	if (gl_GlobalInvocationID.x >= W * H)
+		return;
+	const uint X = gl_GlobalInvocationID.x % W, Y = gl_GlobalInvocationID.x / W, cb = gl_GlobalInvocationID.y;
+	const int nx = int(X / 2), ny = int(Y / 2), fx = (X & 1) != 0 ? nx + 1 : nx - 1, fy = (Y & 1) != 0 ? ny + 1 : ny - 1;
+	const uvec4 nn = LowAt(cb, nx, ny), ff = LowAt(cb, fx, fy), nf = LowAt(cb, nx, fy), fn = LowAt(cb, fx, ny);
+#if SKIP_TEX
+	const uvec4 skip = texelFetch(SkipTex, ivec2(X, Y), 0);
+#else
+	const uvec4 skip = Skip[(cb * skipHB + Y + 1) * skipWP + X + 1];
+#endif
+	uvec4 o;
+	for (uint k = 0; k < 4; k++)
+	{
+#if PACKED
+		o[k] = Pair(Even(nn[k]), Even(nf[k]), Even(fn[k]), Even(ff[k]), Even(skip[k])) |
+			Pair(Odd(nn[k]), Odd(nf[k]), Odd(fn[k]), Odd(ff[k]), Odd(skip[k])) << 8;
+#else
+		const ivec4 v = (Bytes(nn[k]) * 9 + Bytes(ff[k]) + (Bytes(nf[k]) + Bytes(fn[k])) * 3) / 16;
+		const uvec4 u = uvec4(clamp(Bytes(skip[k]) + v, 0, 127));
+		o[k] = u.x | (u.y << 8) | (u.z << 16) | (u.w << 24);
+#endif
+	}
+	Dst[(cb * HB + Y + 1) * WP + X + 1] = o;
+}
+#endif
