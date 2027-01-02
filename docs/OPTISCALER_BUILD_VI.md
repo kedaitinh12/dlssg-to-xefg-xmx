@@ -79,7 +79,9 @@ Mỗi lần build có hai gói cho người dùng, gói nào cũng đủ file: `
 [PACKAGES.md](PACKAGES.md). Trong mỗi gói có `XeMFG-Guide\00-START-HERE.txt` và hướng dẫn cho từng tính năng. `dlssg-to-xefg-<run number>` là gói mà các
 bài kiểm của CI dùng. DLL của NVIDIA và `libxess_fg.dll` không nằm trong gói vì giấy phép không cho: nhấp đúp `Get-files.bat` để tải.
 
-Giải nén artifact vào **thư mục OptiScaler thực tế có `OptiScaler.ini` và `custom`**:
+Cách dễ nhất: giải nén ở đâu cũng được, nhấp đúp `Setup.bat` và chọn **Install**. Nó tìm đúng thư mục mà OptiScaler đọc, ghi các dòng cần có trong `OptiScaler.ini`, và nói còn thiếu gì.
+
+Làm tay thì giải nén artifact vào **thư mục OptiScaler thực tế**: thư mục `OptiScaler` nếu game có, không thì thư mục có `OptiScaler.ini`:
 
 ```text
 <OptiScaler root>/

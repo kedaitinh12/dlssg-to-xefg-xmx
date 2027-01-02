@@ -119,9 +119,9 @@ void Put(vector<U>& expected, U dword, U k, U b)
 
 // full: the U-Net's input width, by which the kernels are picked. wider: the encoder's tensors are larger than what the decoder makes of them, as XeFG's are,
 // whose width is a multiple of 256 and whose height is one of 32
-void Step(const aco::Chip& chip, U step, U full, U outW, U outH, bool wider)
+void Step(const aco::Chip& chip, U step, U full, U outW, U outH, bool wider, bool sweep = false)
 {
-	const string what = string(chip.name) + " step " + to_string(step) + " of " + to_string(full) + ", " + to_string(outW) + "x" + to_string(outH) + (wider ? ", wider input" : "");
+	const string what = string(chip.name) + " step " + to_string(step) + " of " + to_string(full) + ", " + to_string(outW) + "x" + to_string(outH) + (wider ? ", wider input" : "") + (sweep ? ", row by row" : "");
 	::Shape s = Layers[step];
 	const bool pool = step < 4, up = step == 5 || step == 7 || step == 9, first = step == 0, last = step == aco::kLastStep;
 	if (up) s.kind = 'u';
@@ -157,7 +157,7 @@ void Step(const aco::Chip& chip, U step, U full, U outW, U outH, bool wider)
 			Textures[0].data[(y * w + x) * 4 + k] = skips[((y + 1) * skip.padded + x + 1) * 4 + k];
 	}
 	const aco::Memory w{ VaWeights, weights.size() * 4 }, p{ VaParams, params.size() * 4 };
-	const auto pass = last ? aco::LastPass(chip, full, outW, outH, in, w, p) : aco::StepPass(chip, step, full, inH, first ? nullptr : &in, up ? &skip : nullptr, out, w, p);
+	const auto pass = last ? aco::LastPass(chip, full, outW, outH, in, w, p) : aco::StepPass(chip, step, full, inH, first ? nullptr : &in, up ? &skip : nullptr, out, w, p, sweep);
 	auto expected = last ? vector<U>(outW * outH * 4) : output;
 	const auto source = input;
 	Run(chip, pass, b, first ? vector<pair<U, View>>{ { 1, TextureView(0) } } : last ? vector<pair<U, View>>{ { 1, TextureView(0) }, { 4, TextureView(1) } } : vector<pair<U, View>>{}, what);
@@ -347,6 +347,8 @@ int main(int argc, char** argv)
 				if (full == 1920u && aco::KernelOf(chip.family, step, 1280u) == aco::KernelOf(chip.family, step, 1920u)) continue;
 				for (const auto& [w, h] : { pair<U, U>{ 37, 11 }, { 64, 16 }, { 5, 3 }, { 100, 50 } }) Step(chip, step, full, w, h, false);
 				Step(chip, step, full, 53, 21, true);
+				if (full == 1280u && aco::SweepOf(step) != aco::Kernel::Count) // also pictures that end in the middle of a wave's rows
+					for (const auto& [w, h] : { pair<U, U>{ 37, 11 }, { 64, 32 }, { 5, 3 }, { 100, 50 }, { 17, 65 } }) Step(chip, step, full, w, h, false, true);
 			}
 		// How the camera turned: src/CurvedFrames.h, TurnWord
 		constexpr U kTurn = 30u | (1024u - 45u) << 10 | 2u << 20 | 24u << 26;

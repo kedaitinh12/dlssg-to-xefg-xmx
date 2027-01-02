@@ -768,6 +768,13 @@ void Log::WarnForeignFgMods(bool isVulkan, bool usingExternalVulkanProvider, uin
 				kind = "dlssg_sm86";
 			else if (name.find(L"dlssg_to_xefg_intel_is_better") != std::wstring::npos)
 				kind = "duplicate_xefg_mod";
+			else if (name == L"d4r.asi" || (name == L"nvngx.dll" && toLower(p.parent_path().filename().wstring()) == L"d4r"))
+			{
+				// No other frame generation at the same time: OptiScaler asks the one in FGNvngxReplacement, and that is this mod here
+				Info("d4r is in the game ({}, PE FileVersion={}): its DLSS and ray reconstruction run beside this mod, which makes the frames. Both put work on the graphics card, so a report says that it was there",
+					displayName, PeVersion::QueryModuleFileVersionString(mod));
+				continue;
+			}
 			else if (name.find(L"rtsshooks") != std::wstring::npos)
 			{
 				const uint32_t resolvedVendor = (adapterVendorId != 0u)

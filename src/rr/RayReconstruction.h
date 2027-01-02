@@ -28,6 +28,7 @@ struct Options
 	std::atomic<int> stability{ kStability }; // 0 .. 100 %: how much the denoiser holds on to what was there before. Less than 0: AMD's own
 	std::atomic<int> detail{ 0 };     // 0 .. 50 %: how much of the light goes round the denoiser
 	std::atomic<int> marked{ 0 };     // 0 .. 100 %: how much of what the game marks (rain, sparks) goes round it
+	std::atomic<int> diffuse{ 0 }, reflections{ 0 }, particles{ 0 }; // what of the game's is used (RrSwitches.h)
 };
 inline Options options;
 
@@ -38,6 +39,7 @@ struct Status
 	uint32_t width = 0u, height = 0u, outWidth = 0u, outHeight = 0u;
 	uint64_t denoised = 0u, plain = 0u; // pictures
 	uint64_t mended = 0u, resets = 0u;  // points that the denoiser broke, and how often its history was emptied for it
+	std::string guides;                 // what of the game's is used, and what it gives but isn't
 };
 Status GetStatus();
 void TryAgain() noexcept; // the player picked it, so it may although it ended a game (ChoiceTrial.h)

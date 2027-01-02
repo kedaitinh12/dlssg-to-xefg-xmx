@@ -1789,7 +1789,8 @@ private:
             UavBarrier(list);
         }
 
-        const uint32_t timed = aco.tag != 0u ? aco_.BeginTime(list, *size, aco.tag) : 0u;
+        const bool all = aco.tag != 0u && aco.timed == xefg_aco::kSteps; // all steps are timed, not one of them
+        const uint32_t timed = all ? aco_.BeginTime(list, *size, aco.tag) : 0u;
         ManifestEntry first{};
         first.mt = UNetFirstTiles::mt;
         first.nt = UNetFirstTiles::nt;
@@ -1810,7 +1811,7 @@ private:
                 const xefg_aco::Memory w{ ctx.repackedW[i]->GetGPUVirtualAddress(), ctx.repackedW[i]->GetDesc().Width },
                     p{ ctx.repackedP[i]->GetGPUVirtualAddress(), ctx.repackedP[i]->GetDesc().Width };
                 const xefg_aco::Tensor from = in ? AcoTensor(*in, in->buf.Get()) : xefg_aco::Tensor{}, other = skip ? AcoTensor(*skip, skip->buf.Get()) : xefg_aco::Tensor{};
-                const auto pass = out ? xefg_aco::StepPass(aco_.Card(), i, at.inW, at.inH, in ? &from : nullptr, skip ? &other : nullptr, AcoTensor(*out, to), w, p)
+                const auto pass = out ? xefg_aco::StepPass(aco_.Card(), i, at.inW, at.inH, in ? &from : nullptr, skip ? &other : nullptr, AcoTensor(*out, to), w, p, (aco.swept >> i & 1u) != 0u)
                                       : xefg_aco::LastPass(aco_.Card(), at.inW, at.outW[i], at.outH[i], from, w, p);
                 if (!pass.Valid() || !aco_.Pipeline(pass.kernel))
                 {
@@ -1821,7 +1822,7 @@ private:
                 return true;
             };
             // Step 11 may be left to the composition (AcoCompose.h)
-            if (!out && aco.fast && !look && aco.tag == 0u && xefg_aco::TheCompose().Expected(list))
+            if (!out && aco.fast && !look && !all && xefg_aco::TheCompose().Expected(list))
             {
                 xefg_aco::Tail tail;
                 tail.list = list;
@@ -1835,7 +1836,11 @@ private:
                 if (tail.pass.Valid() && tail.pipeline && aco_.Offer(device_, *size, tail))
                     break;
             }
-            const bool fast = aco.fast && i >= aco.first && i <= aco.last && (out || !look) && recordAco(out ? out->buf.Get() : nullptr);
+            const bool alone = aco.tag != 0u && aco.timed == i;
+            const uint32_t began = alone ? aco_.BeginTime(list, *size, aco.tag, i) : 0u;
+            const bool fast = aco.fast && i >= aco.first && i <= aco.last && (out || !look) && !(look && aco.proving) && recordAco(out ? out->buf.Get() : nullptr);
+            if (alone)
+                aco_.EndTime(list, began);
             if (fast && !look)
                 continue;
 
@@ -1939,7 +1944,7 @@ private:
                     RecordAcoPiece(list, *size, i, xefg_aco::ShapeOf(AcoTensor(*out, target)), fast ? scratch : target, 0u, fast ? target : scratch, 0u);
             }
         }
-        if (aco.tag != 0u)
+        if (all)
             aco_.EndTime(list, timed);
 
         if (scaled)

@@ -321,6 +321,41 @@ public:
 	}
 
 	void Give(NGXParameter& parameters, const char* name, uint32_t texture) override { parameters.Set(name, textures[texture].resource.Get()); }
+	uint32_t Word() override
+	{
+		WordRoom& w = words.emplace_back();
+		D3D12_HEAP_PROPERTIES own{ D3D12_HEAP_TYPE_DEFAULT }, back{ D3D12_HEAP_TYPE_READBACK };
+		D3D12_RESOURCE_DESC d{};
+		d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+		d.Width = sizeof(uint32_t);
+		d.Height = d.DepthOrArraySize = d.MipLevels = 1u;
+		d.SampleDesc.Count = 1u;
+		d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		Check(device->CreateCommittedResource(&back, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&w.back)), "a buffer");
+		d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+		Check(device->CreateCommittedResource(&own, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&w.own)), "a buffer");
+		return static_cast<uint32_t>(words.size() - 1u);
+	}
+	void GiveWord(NGXParameter& parameters, const char* name, uint32_t word) override
+	{
+		parameters.Set(name, words[word].own.Get());
+		Go({ words[word].own, {} }, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	}
+	void TakeWord(uint32_t word) override
+	{
+		const WordRoom& w = words[word];
+		Go({ w.own, {} }, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		list->CopyBufferRegion(w.back.Get(), 0u, w.own.Get(), 0u, sizeof(uint32_t));
+		Go({ w.own, {} }, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+	}
+	uint32_t ReadWord(uint32_t word) override
+	{
+		const uint32_t* p = nullptr;
+		Check(words[word].back->Map(0u, nullptr, reinterpret_cast<void**>(const_cast<uint32_t**>(&p))), "Map");
+		const uint32_t value = *p;
+		words[word].back->Unmap(0u, nullptr);
+		return value;
+	}
 	NGXResult Create(NGXParameter& parameters) override
 	{
 		Begin();
@@ -422,6 +457,8 @@ public:
 	}
 
 private:
+	struct WordRoom { Ptr<ID3D12Resource> own, back; };
+	std::vector<WordRoom> words;
 	struct Tex
 	{
 		Ptr<ID3D12Resource> resource;

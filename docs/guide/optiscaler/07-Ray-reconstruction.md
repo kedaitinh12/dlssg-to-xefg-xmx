@@ -1,7 +1,7 @@
 # Ray reconstruction on every card
 
 For Direct3D 12 games with DLSS Ray Reconstruction. It takes the noise out of ray tracing and makes the picture larger. Three ways, all experimental and off. None has run on a real card
-in this mod yet.
+in this mod yet. A fourth, the mod d4r, works beside this one.
 
 They need an OptiScaler that takes ray reconstruction from plugins (plugin API 3, the nightly builds). The steps are the same for all:
 
@@ -23,6 +23,13 @@ there, and AMD's names come first in the alphabet.
 - **The denoiser's stability**: lower is sharper and follows changing light faster, higher flickers less. 50 at first.
 - **Detail that isn't denoised**: keeps hair, foliage and ripples, and some of the noise.
 - **Rain and sparks that aren't denoised**: only where the game marks them.
+- **The game's picture before particles**: *Don't use it* if the whole picture stays noisy. *Auto* does that in Cyberpunk 2077, whose picture before particles is far too dark.
+- **Reflections**: *Without their ray lengths* if reflections lag behind or are noisy. *Auto* does that in Cyberpunk 2077, which gives lengths that are all 0.
+- **Diffuse light**: *Estimated ray lengths* for games with path tracing that give none. *As direct light* leaves the game's own out. Try them if this light stays noisy or is smeared.
+
+The grey line under these three says what of the game's is used. What is known of Cyberpunk 2077 is from d4r's author, this mod hasn't run there yet.
+
+If the tab says that AMD's FSR Ray Regeneration doesn't see what your RX 9000 can do: set `Fsr4GpuSupport=auto` in `OptiScaler.ini`.
 
 ## OpenRR: RX 9000, and RX 7000 as an experiment
 
@@ -48,6 +55,11 @@ Open Image Denoise above runs on an Arc. The package also has an `nvngx_dlssd.dl
 
 Don't do this on other cards: OptiScaler takes what is in `custom` for ray reconstruction on every card that isn't NVIDIA's, and a Radeon can't run this one. It isn't made by this mod's author, has no
 signature, so a virus scanner may ask about it, and hasn't been tried here on a card. NVIDIA's file has to be 310.9.1 (`dlssd-def.dll`), or 310.3.0 (`dlssd-abc.dll`) for the older networks.
+
+## d4r: RX 9000 and RX 7000, a mod of its own
+
+d4r runs NVIDIA's ray reconstruction on a Radeon too, and its frames can come from this mod. It isn't in this package. Guide 09 says how to put both into one game. Then pick *D4R* in OptiScaler's list of
+upscalers for ray reconstruction, and leave the three ways above off: only one is asked for a picture, and each takes video memory.
 
 ## If a picture looks wrong
 

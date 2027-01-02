@@ -37,3 +37,21 @@ same choice puts there.
 
 XeSS is made for an Arc: compare with it. This file isn't made by this mod's author, has no signature, so a virus scanner may ask about it, and hasn't been tried here on a card. Only in games without
 anti-cheat.
+
+## DLSS on a Radeon: d4r beside this mod
+
+d4r, a mod by countervolts, runs NVIDIA's DLSS and ray reconstruction on an RX 7000 or 9000. Its plugin package works in the same OptiScaler as this mod: d4r makes the picture larger, and XeMFG makes the
+frames. It isn't in this package, as its networks are made from NVIDIA's files on your own computer: https://github.com/countervolts/d4r
+
+1. Take a current nightly build of OptiScaler. Older ones don't load d4r as a plugin.
+2. Install the newest `d4r-<version>-windows-asi.zip` first: unpack it anywhere, run its `install.cmd`, and choose the game. It downloads about 1 GB from NVIDIA once. Say **no** to *DLSS Frame Generation*, or
+   start it as `install.cmd -NoFrameGeneration`. Two mods can't make the frames.
+3. Then `Setup.bat` of this package, **Install**.
+4. In the game choose DLSS. In OptiScaler's menu the upscaler is *D4R*, and the FG Output *XeMFG XMX*.
+
+Did you say yes to its frame generation before? Then `FGNvngxReplacement` is `D4R`, and **Check** of `Setup.bat` says so. Choose *XeMFG XMX* in OptiScaler's menu.
+
+- Direct3D 12 games only. In Vulkan games on Windows d4r's DLSS still lacks something in OptiScaler.
+- Both need time on the graphics card. If the frame rate falls, take d4r's network K, or a smaller one here (guide 02).
+- d4r's log is `plugins\d4r\d4r_nvngx.log` in OptiScaler's folder. This mod's log has a line *d4r is in the game*.
+- By d4r's author few people have played with the plugin yet. The two together haven't been tried on a card here: please tell how it went.

@@ -17,6 +17,7 @@
 #include "PluginStatusPolicy.h"
 #include "MfgKernels.h"
 #include "D3D12VulkanWmma.h"
+#include "MfgPort/Wmma/BarrierCount.h"
 #include "MfgPort/Wmma/wmma_route.h"
 #include "MfgPort/Cuda/cuda_route.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
@@ -1033,6 +1034,7 @@ namespace
 		if (next.skipWaits != cur.skipWaits)
 		{
 			Plugin::options.skipWaits.store(next.skipWaits, std::memory_order_relaxed);
+			xefg_barriers::gOn.store(next.skipWaits, std::memory_order_relaxed);
 			api->SetBool(self, "SkipWaits", next.skipWaits);
 		}
 		if (next.fastNetworks != cur.fastNetworks)
@@ -1059,7 +1061,7 @@ namespace
 		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "CleanTrails", "PacingSpinlockSleep",
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "FindHudless", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "PauseInMenus", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
-		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "SsgiAway", "SsgiMost", "SsgiBright", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
+		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "RayReconstructionDiffuse", "RayReconstructionReflections", "RayReconstructionParticles", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "SsgiAway", "SsgiMost", "SsgiBright", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "ComposeIntoOutput", "ComposeIntoOutputVulkan", "MfgDirectOutput", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "WarpConstantWeights", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpLate", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 	};
 
@@ -1152,6 +1154,7 @@ namespace
 		SharperEdge::gOn = true;
 		Plugin::options.halfInputs = false;
 		Plugin::options.skipWaits = false;
+		xefg_barriers::gOn = false;
 		Plugin::options.fastNetworks = true;
 		Plugin::options.columnSplat = false;
 		Plugin::options.d3d12NativeWmmaMode.store(-1, std::memory_order_relaxed);
@@ -1197,6 +1200,7 @@ namespace
 		rr::options.stability = rr::Options::kStability;
 		rr::options.detail = 0;
 		rr::options.marked = 0;
+		rr::options.diffuse = rr::options.reflections = rr::options.particles = 0;
 		open_rr::options.mode = 0;
 		xemfg_ssgi::route::choice.store(xemfg_ssgi::Choice{}.Pack(), std::memory_order_relaxed);
 		xemfg_ssgi::route::states.store(0, std::memory_order_relaxed);
@@ -1304,6 +1308,9 @@ namespace
 		f("RayReconstructionStability", rr::options.stability);
 		f("RayReconstructionDetail", rr::options.detail);
 		f("RayReconstructionMarked", rr::options.marked);
+		f("RayReconstructionDiffuse", rr::options.diffuse);
+		f("RayReconstructionReflections", rr::options.reflections);
+		f("RayReconstructionParticles", rr::options.particles);
 		f("OpenRrMode", open_rr::options.mode);
 		f("OpenRrMarked", open_rr::options.marked);
 		f("OpenRrSkin", open_rr::options.skin);
@@ -2484,32 +2491,37 @@ namespace
 					: "Moves the game's motion vectors with half the writes. Quicker, but the edges of what moves are less clean: they get no padding. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\".");
 			}
 
-			// 5. Skip unneeded waits (Vulkan)
+			// 5. Skip unneeded waits
 			{
 				int envSw = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_SKIP_WAITS", envSw);
 				bool swOn = envLocked ? envSw != 0 : Plugin::options.skipWaits.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Skip unneeded waits (Vulkan)", &swOn))
+					if (api->Checkbox(isD3D12 ? "Skip unneeded waits (DX12)" : "Skip unneeded waits (Vulkan)", &swOn))
 					{
 						auto next = ReadPerfOptions();
 						next.skipWaits = swOn;
 						StorePerfOptions(next);
-						NotifySettingChanged(NoticeKind::LiveSaved, "Skip unneeded waits");
+						NotifySettingChanged(NoticeKind::LiveSaved, isD3D12 ? "Skip unneeded waits (DX12)" : "Skip unneeded waits (Vulkan)");
 					}
 				}
 				api->SameLine();
 				{
 					const auto swSt = VulkanRuntime::GetSkipWaitsStatus();
+					const uint32_t asked = xefg_barriers::gAsked.load(std::memory_order_relaxed), made = xefg_barriers::gRecorded.load(std::memory_order_relaxed);
 					if (swSt.active)
 						api->Text(std::format("on ({} passes per recording)", swSt.lastSkipped).c_str());
+					else if (swOn && asked)
+						api->Text(std::format("on ({} waits a frame in place of {})", made, asked).c_str());
 					else
-						api->Text(swOn ? "off: waiting_for_vulkan" : "off: off_in_menu");
+						api->Text(swOn ? "off: waiting for a network path that it knows" : "off: off_in_menu");
 				}
 				HelpFor("SkipWaits", envLocked
 					? "Overridden by XEFG_SKIP_WAITS environment variable. (new, untested) Applies immediately."
-					: "Defers barriers between independent XeFG passes on Vulkan native. (new, untested) Applies immediately.");
+					: "XeFG lets the graphics card wait about twice for each of its passes. In Direct3D 12 this puts the two together, and in Vulkan\n"
+					  "it leaves out those that no later pass needs. Same picture. In Direct3D 12 with DP4A and WMMA. Made to be faster, not\n"
+					  "measured on a card. Applies immediately.");
 			}
 
 			// The generated frames go into the game's picture at once (Vulkan)
@@ -3026,13 +3038,15 @@ namespace
 			if (curved)
 			{
 				api->SameLine();
-				api->TextDisabled(CurvedFrames::gCamera.load(std::memory_order_relaxed) == CurvedFrames::Camera::None ? "off: the game doesn't give its camera" :
+				api->TextDisabled(CurvedFrames::gCamera.load(std::memory_order_relaxed) == CurvedFrames::Camera::None ? (CurvedFrames::gWrong.load(std::memory_order_relaxed)
+					? "off: the camera that the game gives turns otherwise than its picture" : "off: the game doesn't give its camera") :
 					CurvedFrames::gFrames.load(std::memory_order_relaxed) != 0u ? "on" : "waiting for the camera to turn");
 			}
 			HelpFor("CurvedFrames", "While the camera turns, the scene moves along curves, but XeFG goes in straight lines from one real frame to the next one.\n"
 					   "With 90 degrees of view and 6 degrees a frame that is 2 pixels at 1080p, between the middle and the edge: the generated\n"
 					   "frames seem to shake against the real ones. This puts them on the curve. Only while the camera turns, and only with\n"
-					   "\"Warp colors in composition\". A game that doesn't give its camera stays as it is. Not tried in a game yet.");
+					   "\"Warp colors in composition\". A game that doesn't give its camera stays as it is, and so does one\n"
+					   "whose camera doesn't fit the motion in its picture: that is looked at now and then. Not tried in a game yet.");
 
 			bool fineFlow = Plugin::options.fineFlow;
 			if (api->Checkbox("Finer optical flow (DP4A models)", &fineFlow))
@@ -3278,6 +3292,37 @@ namespace
 				HelpMarker("Games can mark rain, sparks and textures that move for DLSS. That much of them goes round the denoiser, which\n"
 						   "would drag them along, and it gets the light from beside them. Some noise stays there. Off by default, and\n"
 						   "without effect in games that mark nothing. (new, never run on such a card)");
+				const auto chose = [&](const char* label, std::atomic<int>& of, const char* const* names, int32_t count, const char* help) {
+					int32_t v = std::clamp(of.load(std::memory_order_relaxed), 0, count - 1);
+					const bool now = api->Combo(label, &v, names, count, nullptr);
+					if (now)
+					{
+						of = v;
+						NotifySettingChanged(NoticeKind::LiveSaved, std::string(label, std::string_view(label).find("##")).c_str());
+					}
+					HelpMarker(help);
+					return now;
+				};
+				static const char* const kDiffuse[] = { "Auto", "As direct light", "Estimated ray lengths" };
+				static const char* const kReflections[] = { "Auto", "Without their ray lengths" };
+				static const char* const kParticles[] = { "Auto", "Use the game's", "Don't use it" };
+				if (chose("Diffuse light##Rr", rr::options.diffuse, kDiffuse, 3,
+					"How the denoiser takes light that isn't a reflection. Auto goes by whether the game gives the lengths of its rays.\n"
+					"Estimated: for games with path tracing that give none, as Cyberpunk 2077. Try the others if this light stays noisy\n"
+					"or is smeared. It costs nothing. (new, never run on such a card)"))
+					api->SetInt(self, "RayReconstructionDiffuse", rr::options.diffuse.load(std::memory_order_relaxed));
+				if (chose("Reflections##Rr", rr::options.reflections, kReflections, 2,
+					"Some games give lengths of the reflections' rays that are all 0. Without them the denoiser takes reflections as\n"
+					"direct light. Auto does that in Cyberpunk 2077. Try it if reflections lag behind or are noisy.\n"
+					"It costs nothing. (new, never run on such a card)"))
+					api->SetInt(self, "RayReconstructionReflections", rr::options.reflections.load(std::memory_order_relaxed));
+				if (chose("The game's picture before particles##Rr", rr::options.particles, kParticles, 3,
+					"With it smoke and sparks go round the denoiser. In Cyberpunk 2077 it is much darker than the finished picture, and\n"
+					"all of the noise would stay: Auto doesn't use it there. Choose \"Don't use it\" if the whole picture stays noisy.\n"
+					"It costs nothing. (new, never run on such a card)"))
+					api->SetInt(self, "RayReconstructionParticles", rr::options.particles.load(std::memory_order_relaxed));
+				if (!now.guides.empty())
+					api->TextDisabled(now.guides.c_str());
 				if (now.mended != 0u)
 					api->Text(std::format("Points mended after the denoiser: {}, its history begun anew {} times", now.mended, now.resets).c_str());
 			}
@@ -3819,6 +3864,7 @@ namespace
 			// AMD RDNA 4+ Flip Meter (6x) multi-GPU registry section (shown only on AMD D3D12 when an RDNA 4+ GPU is detected)
 			if (uiVis.showAmdFlipMeter)
 			{
+				static bool flipMeterRecheck = false;
 				AmdFlipMeterReg::ScanResult snap;
 				bool scanned = false;
 				{
@@ -3834,7 +3880,38 @@ namespace
 				}
 				if (!snap.rdna4Adapters.empty())
 				{
-					api->Section("AMD RDNA 4 Flip Meter (6x)");
+					api->Section("AMD RDNA 4 Flip Meter");
+					// OptiScaler lets a plugin write its own section only, so this is said and not set
+					static bool routeRead = false;
+					static std::array<AmdFlipMeterReg::RouteStep, 4> route{};
+					if (!std::exchange(routeRead, true) || flipMeterRecheck)
+					{
+						flipMeterRecheck = false;
+						try
+						{
+							const auto ini = EarlyLoader::ParseOptiScalerIni(EarlyLoader::ResolveOptiScalerIniFromMainDll(ThisModulePath()));
+							const std::string own = Log::PathToUtf8(ThisModulePath().parent_path().parent_path().filename());
+							route = AmdFlipMeterReg::RouteSteps(ini.fgInput, ini.fgOutput, ini.fgNvngxReplacement, ini.lowLatencyOutput, own);
+						}
+						catch (...)
+						{
+							route = AmdFlipMeterReg::RouteSteps({}, {}, {}, {}, {});
+						}
+						Log::Info("flip_meter_route \"input\":{},\"output\":{},\"replacement\":{},\"latency\":{}", route[0].set, route[1].set, route[2].set, route[3].set);
+					}
+					if (std::all_of(route.begin(), route.end(), [](const auto& step) { return step.set; }))
+						Green("AMD's driver is to time the frames. OptiScaler's Flip Meter Settings say whether it does");
+					else
+					{
+						api->Text("AMD's driver can time the frames. Choose in OptiScaler, save and restart the game:");
+						for (const auto& step : route)
+							(step.set ? Green : Yellow)(std::format("  {} {}", step.set ? "[x]" : "[ ]", step.choose).c_str());
+					}
+					HelpMarker("The driver of an RX 9000 can hold each frame until its time. In d4r's author's measurements at 2x on an\n"
+							   "RX 9070 XT the frames were 2 % off even in place of 13 to 15 %, and 8 ms sooner on the screen, at the same\n"
+							   "frame rate. For games with their own DLSS Frame Generation, in full screen or borderless, with V-Sync off and\n"
+							   "no overlay over the game: otherwise the driver shows the game's own frames only. Take FSR Anti-Lag 2.0, with\n"
+							   "LatencyFleX the delay was twice as long. 3x and more need the setting below. (this mod hasn't been measured with it)");
 					for (const auto& a : snap.rdna4Adapters)
 					{
 						const bool ok = a.valuePresent && a.currentValue >= AmdFlipMeterReg::kTargetMaxGenFrames;
@@ -3867,7 +3944,7 @@ namespace
 								}
 							}
 						}
-						HelpMarker("Unlocks smoother 3x-6x frame pacing in the AMD driver for your RX 9000 card.\n"
+						HelpMarker("2x needs none of this. Unlocks 3x-6x for the Flip Meter of the AMD driver for your RX 9000 card.\n"
 								   "Automatically selects your AMD RDNA 4 card and ignores integrated graphics.\n"
 								   "Requires Admin permission and restarting Windows afterwards.");
 					}
@@ -3892,8 +3969,11 @@ namespace
 					}
 					api->SameLine();
 					if (api->Button("Recheck##AmdFlipMeter"))
+					{
 						RefreshAmdFlipMeterState(false);
-					HelpMarker("Checks Windows settings again to confirm whether 6x Flip Meter is active.");
+						flipMeterRecheck = true;
+					}
+					HelpMarker("Checks Windows' settings and what is saved in OptiScaler.ini again.");
 				}
 			}
 		}
@@ -5156,6 +5236,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	if (wchar_t flowEnv[8]{}; GetEnvironmentVariableW(L"XEFG_FINE_FLOW", flowEnv, 8) == 1 && (flowEnv[0] == L'0' || flowEnv[0] == L'1'))
 		Plugin::options.fineFlow = flowEnv[0] == L'1';
 	Plugin::options.skipWaits = getBoolSetting("SkipWaits", Plugin::options.skipWaits);
+	xefg_barriers::gOn = Plugin::options.skipWaits.load();
 	Plugin::options.fastNetworks = getBoolSetting("FastNetworks", Plugin::options.fastNetworks);
 	Plugin::options.columnSplat = getBoolSetting("ColumnSplat", Plugin::options.columnSplat);
 	initialVkWmmaBridge = Plugin::options.d3d12VulkanWmmaBridge.load(std::memory_order_relaxed);
@@ -5299,6 +5380,9 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		rr::options.stability = std::clamp(api->GetInt(self, "RayReconstructionStability", rr::Options::kStability), -1, 100);
 		rr::options.detail = std::clamp(api->GetInt(self, "RayReconstructionDetail", 0), 0, 50);
 		rr::options.marked = std::clamp(api->GetInt(self, "RayReconstructionMarked", 0), 0, 100);
+		rr::options.diffuse = std::clamp(api->GetInt(self, "RayReconstructionDiffuse", 0), 0, 2);
+		rr::options.reflections = std::clamp(api->GetInt(self, "RayReconstructionReflections", 0), 0, 1);
+		rr::options.particles = std::clamp(api->GetInt(self, "RayReconstructionParticles", 0), 0, 2);
 		rayReconstructionOffered = OPTI_API_HAS(api, RegisterProvider) && api->RegisterProvider(self, rr::kName, OptiProvider_Dlssd, &rr::GetProc, nullptr);
 		Log::Info("Ray reconstruction: {}", rayReconstructionOffered ? "offered to OptiScaler" : "this OptiScaler doesn't take it from a plugin");
 	}

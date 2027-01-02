@@ -11,6 +11,7 @@ Press **Quality** in the mod's tab to get what is worth its time. These are the 
   - **GhostBuster: start anew after a very quick turn** (`GhostBuster`, off): one frame less after a turn of more than 45 degrees or a scope, instead of a smeared one. Not for shooters.
 - **Shadows that stand still**: the shadow of a car that the camera follows has one edge instead of two. Only beside *Sharper motion*.
 - **Generated frames along the camera's turn**: while the camera turns, the scene moves along curves, and the frames are put on them. Costs nothing. For games that hand over their camera.
+  The mod compares that camera with the motion in the picture now and then. If it is mirrored or another one's, it isn't used, and the menu says so.
 - **Finer optical flow (DP4A models)**: motion is searched for at half of the picture's size instead of a quarter. For small, thin things that move by themselves. Half as much more work
   for the networks.
 

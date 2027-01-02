@@ -135,6 +135,12 @@ namespace
 		for (const char* other : { "DLSSG", "Upscaler", "FSRFG", "fsrfg30", "XeFG" })
 			assert(!EarlyLoader::HudlessFromNvngx(other, false));
 
+		// What the menu says of the Flip Meter (AmdFlipMeterReg.h)
+		const fs::path meterPath = root / "OptiScaler_meter.ini";
+		WriteText(meterPath, "[FrameGen]\r\nFGInput=dlssg\r\nFGOutput=flipmeter\r\nFGNvngxReplacement=XeMFG XMX\r\n[fakenvapi]\r\nLowLatencyOutput=3\r\n[Other]\r\nLowLatencyOutput=2\r\n");
+		const auto meter = EarlyLoader::ParseOptiScalerIni(meterPath);
+		assert(meter.fgInput == "dlssg" && meter.fgOutput == "flipmeter" && meter.fgNvngxReplacement == "XeMFG XMX" && meter.lowLatencyOutput == "3");
+
 		// FGOutput in wrong section must be ignored
 		const fs::path wrongSecPath = root / "OptiScaler_wrong_sec.ini";
 		WriteText(wrongSecPath,

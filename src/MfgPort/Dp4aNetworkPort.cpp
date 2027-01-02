@@ -3857,7 +3857,8 @@ void FindFastKernels(Recording& r) noexcept
 				VulkanPolicy::AmdArch::Unknown : VulkanPolicy::AmdArch::Rdna2;
 			in.isRdna2 = arch == VulkanPolicy::AmdArch::Rdna2;
 			in.isRdna3 = arch == VulkanPolicy::AmdArch::Rdna3;
-			in.others = !in.isRdna2 && !in.isRdna3; // NVIDIA's, Intel's and AMD's older and newer ones
+			// NVIDIA's, Intel's and AMD's older and newer ones. Windows' software renderer has nothing to gain, and each set that it tries costs it minutes
+			in.others = !in.isRdna2 && !in.isRdna3 && (test != 0u || adapter_arch::ClassifyAdapterInfo(device->GetAdapterLuid()).vendorId != 0x1414u);
 			gFast.others.store(in.others, std::memory_order_release);
 			D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
 			in.takesWave64 = (test == 0u || (test >= 4u && test != 10u)) && SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves))) &&

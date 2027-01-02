@@ -210,6 +210,8 @@ void PrepareCS(uint3 id : SV_DispatchThreadID)
 		const float4 hit = InDiffuseHit.Load(At(8, p));
 		diffuseHit = Light((flags & 32u) ? hit.www : hit.xxx).x;
 	}
+	else if (flags & 512u) // estimated (RrSwitches.h)
+		diffuseHit = (flags & 1024u) ? specularHit : min(abs(position.z), kMost);
 	OutDiffuse[p] = float4(diffuse, diffuseHit);
 	OutSpecular[p] = float4(specular, specularHit);
 	OutRest[p] = float4(before - diffuse * diffuseAlbedo - specular * specularAlbedo + particles, 0.0);

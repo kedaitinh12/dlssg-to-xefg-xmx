@@ -24,7 +24,9 @@
 #include "../HudPanels.h"
 #include "../LensInputs.h"
 #include "../MvEdgeFixPolicy.h"
+#include "../CameraRows.h"
 #include "../SceneCut.h"
+#include "../SkipHint.h"
 #include "../StackRoom.h"
 #include "../CurvedFrames.h"
 #include "../StillShadows.h"
@@ -175,14 +177,21 @@ namespace
 		offsetof(NgxResource, format) == 36 && offsetof(NgxResource, width) == 40 && offsetof(NgxResource, height) == 44 &&
 		offsetof(NgxResource, type) == 48 && sizeof(NgxResource) == 56);
 
-	constexpr uint32_t NgxResourceImageView = 0;
+	constexpr uint32_t NgxResourceImageView = 0, NgxResourceBuffer = 1;
+
+	// The other kind, which has its type at the same place
+	struct NgxBuffer
+	{
+		VkBuffer buffer;
+		uint32_t bytes;
+	};
 
 	// The device functions the runtime calls itself
 #define VULKAN_RUNTIME_FNS(X)                                                                                         \
 	X(vkCmdCopyImage) X(vkCmdPipelineBarrier) X(vkCmdBindPipeline) X(vkCmdPushDescriptorSetKHR) X(vkCmdPushConstants) \
 	X(vkCmdDispatch) X(vkCreateSampler) X(vkDestroySampler) X(vkCreateDescriptorSetLayout)                            \
 	X(vkDestroyDescriptorSetLayout) X(vkCreatePipelineLayout) X(vkDestroyPipelineLayout) X(vkCreateShaderModule)      \
-	X(vkDestroyShaderModule) X(vkCreateComputePipelines) X(vkDestroyPipeline) X(vkCmdCopyBuffer) X(vkCmdFillBuffer)
+	X(vkDestroyShaderModule) X(vkCreateComputePipelines) X(vkDestroyPipeline) X(vkCmdCopyBuffer) X(vkCmdFillBuffer) X(vkCmdCopyImageToBuffer)
 
 	// A crash latch of this route: its file, and what gets past it
 	struct LatchFile
@@ -600,6 +609,9 @@ namespace
 		const volatile uint32_t* cutFound = nullptr;
 		uint32_t cutTold = 0u;
 		bool cutLooked = false;   // for one between the last two real frames
+		// Frames that are only the real one again (SkipHint.h)
+		skip_hint::Marked skipMarks;
+		bool skipTold = false; // in the log
 		bool cameraMoved = false; // ever: some games give one that never does
 
 		// Tier 3/4 Tone-Map Matcher lazy buffers (1D LUT + 3D Bilateral Grid; 0 VRAM allocated unless active)
@@ -690,6 +702,10 @@ namespace
 		float prevCameraFov = 0.0f;
 		bool hasPrevCamera = false;
 		LastView lastView; // for a frame that comes without its camera
+		CameraWatch cameraWatch; // whether the game's camera is its picture's
+		ComPtr<ID3D12Resource> cameraRows;
+		const uint8_t* cameraMapped = nullptr;
+		uint64_t cameraBytes = 0;
 		bool hasPrevFov = false;
 		uint32_t syntheticResetQuietFrames = 0;
 		XeFgEnabler::CameraMotionScale cameraMotionScale;
@@ -2187,6 +2203,10 @@ namespace
 		f.hudResourcesReady = false;
 		f.staticCountTex.Reset();
 		f.staticCountView = VK_NULL_HANDLE;
+		f.cameraWatch.Drop();
+		f.cameraRows.Reset();
+		f.cameraMapped = nullptr;
+		f.cameraBytes = 0;
 		f.hudCounterGpu.Reset();
 		f.hudCounterGpuBuf = VK_NULL_HANDLE;
 		for (uint32_t i = 0; i < VulkanPolicy::kVkHudReadbackSlots; ++i)
@@ -2955,6 +2975,65 @@ namespace
 		return true;
 	}
 
+	// Now and then, whether the game's camera turns as its picture does (CameraFit.h). With a real frame, once its motion vectors are in its slot. view: as the game gave it
+	void WatchCamera(const Device& d, Feature& f, VkCommandBuffer command, const Slot& slot, const float (&view)[16], bool goesOn) noexcept
+	{
+		try
+		{
+			const uint32_t old = CameraRows::Pitch(f.cameraWatch.RowBytes());
+			if (f.cameraWatch.Due())
+			{
+				if (!f.cameraMapped)
+					f.cameraWatch.Drop();
+				else if (f.cameraWatch.Look(f.cameraMapped, old))
+					CameraRows::Tell(f.cameraWatch);
+			}
+			CameraWatch::Vectors of{};
+			of.format = static_cast<uint32_t>(f.motionFormat);
+			of.base[0] = slot.motionBase.x;
+			of.base[1] = slot.motionBase.y;
+			of.size[0] = slot.motionSize.x;
+			of.size[1] = slot.motionSize.y;
+			of.scale[0] = slot.motionScaleX;
+			of.scale[1] = slot.motionScaleY;
+			const VkImage image = slot.motion ? xvk::ImageOf(slot.motion.Get()) : VK_NULL_HANDLE;
+			of.usable = f.vectorsWhole && d.d3d && image != VK_NULL_HANDLE && slot.motionBase.x + slot.motionSize.x <= f.depthWidth && slot.motionBase.y + slot.motionSize.y <= f.depthHeight;
+			if (!f.cameraWatch.Next(view, slot.projection, of, goesOn))
+				return;
+			const uint32_t pitch = CameraRows::Pitch(f.cameraWatch.RowBytes());
+			const uint64_t bytes = uint64_t{ pitch } * CameraFit::kRows;
+			if (f.cameraBytes != bytes) // nothing writes into the old one: a copy is looked at before the next one is wanted
+			{
+				f.cameraMapped = nullptr;
+				f.cameraRows = CameraRows::Readback(d.d3d.Get(), bytes);
+				void* mapped = nullptr;
+				const D3D12_RANGE range{ 0, static_cast<SIZE_T>(bytes) };
+				if (f.cameraRows && SUCCEEDED(f.cameraRows->Map(0, &range, &mapped)))
+					f.cameraMapped = static_cast<const uint8_t*>(mapped);
+				f.cameraBytes = f.cameraMapped ? bytes : 0;
+			}
+			const VkBuffer buffer = f.cameraMapped ? xvk::BufferOf(f.cameraRows.Get()) : VK_NULL_HANDLE;
+			if (buffer == VK_NULL_HANDLE)
+				return f.cameraWatch.Drop();
+			StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+				VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+			VkBufferImageCopy rows[CameraFit::kRows]{};
+			for (uint32_t i = 0; i < CameraFit::kRows; ++i)
+			{
+				rows[i].bufferOffset = uint64_t{ pitch } * i;
+				rows[i].imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+				rows[i].imageOffset = { static_cast<int32_t>(f.cameraWatch.Left()), static_cast<int32_t>(f.cameraWatch.Top(i)), 0 };
+				rows[i].imageExtent = { f.cameraWatch.Width(), 1, 1 };
+			}
+			d.vkCmdCopyImageToBuffer(command, image, VK_IMAGE_LAYOUT_GENERAL, buffer, CameraFit::kRows, rows);
+			StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+		}
+		catch (...)
+		{
+			f.cameraWatch.Drop();
+		}
+	}
+
 	// Panels of the interface that slide, in a game that gives no picture without it: XeFG gets vectors and a depth that have them (HudPanels.h). With a real frame, once
 	// all of it is known. possible: XeFG's picture has the interface
 	void RecordPanels(const Device& d, Feature& f, VkCommandBuffer command, Slot& now, const Slot& before, bool possible) noexcept
@@ -3293,6 +3372,30 @@ namespace
 		}
 		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
 			VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+	}
+
+	// Tells the caller whether the frame is only the real one again: by what was made of it, or by whether the GPU found a cut in its pair (SkipHint.h)
+	void TellSkip(const Device& d, Feature& f, VkCommandBuffer command, const NgxResource* given, bool skip) noexcept
+	{
+		if (!given || given->type != NgxResourceBuffer)
+			return;
+		const auto& to = *reinterpret_cast<const NgxBuffer*>(given);
+		const bool cut = !skip && f.cutLooked && f.cutWordsBuf != VK_NULL_HANDLE;
+		if (to.buffer == VK_NULL_HANDLE || to.bytes < sizeof(uint32_t) || !f.skipMarks.Needs(to.buffer, skip || cut))
+			return;
+		StageBarrier(d, command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+			VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+		if (cut)
+		{
+			const VkBufferCopy verdict{ 0, 0, sizeof(uint32_t) }; // the shader's first word
+			d.vkCmdCopyBuffer(command, f.cutWordsBuf, to.buffer, 1, &verdict);
+		}
+		else
+			d.vkCmdFillBuffer(command, to.buffer, 0, sizeof(uint32_t), skip ? 1u : 0u);
+		StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+			VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+		if (skip && !std::exchange(f.skipTold, true))
+			Log::Info("skip_hint \"state\":\"told\",\"api\":\"vulkan\",\"bytes\":{}", to.bytes);
 	}
 
 	// XeFG records the outputs `range` names (from output 0 also the pair's shared work) with the batch's call, into the
@@ -4621,6 +4724,10 @@ namespace
 		f.hudTierState.NotifyCleanerUiRealPair(reset, GetTickCount64()); // for the next pair
 
 		BuildViewMatrix(parameters, slot.view);
+		float givenView[16];
+		std::memcpy(givenView, slot.view, sizeof(givenView));
+		if (f.cameraWatch.Wrong())
+			LastView::NoTurn(slot.view);
 		f.lastView.Fill(slot.view);
 		ReadClampedSubrect(parameters, "DLSSG.BackbufferSubrectBaseX", "DLSSG.BackbufferSubrectBaseY",
 			"DLSSG.BackbufferSubrectWidth", "DLSSG.BackbufferSubrectHeight", f.width, f.height, slot.bbBase, slot.bbSize);
@@ -4681,6 +4788,7 @@ namespace
 
 		// A reset, or the first frame, has no previous frame: the current one stands in for it
 		const bool goesOn = f.havePrevious && !reset;
+		WatchCamera(d, f, command, slot, givenView, goesOn);
 		const Slot& previous = goesOn ? f.slots[f.current ^ 1] : slot;
 
 		// Cleaner UI by the game's pictures without interface needs both, whole and of the output's size: it compares them pixel by pixel
@@ -5162,9 +5270,10 @@ namespace
 			RecordingCard card(d, command);
 			recording::EvaluateVulkan(card, *parameters);
 
-			// DLSSG.EnableInterp 0 or DLSSG.OutputDisableInterpolation 1 pauses generation for this frame
+			// DLSSG.EnableInterp 0, or a number in DLSSG.OutputDisableInterpolation (SkipHint.h), pauses generation for this frame
 			// (menu, cutscene, loading screen): copy the real frame cleanly without invoking XeFG (dlssg-0.4.2 M1).
-			const bool disableInterp = parameters->GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0) != 0;
+			const auto skipHint = skip_hint::Of<void>(*parameters);
+			const bool disableInterp = skipHint.off;
 			const bool ignoreGameResetEval = Plugin::options.ignoreGameReset.load(std::memory_order_relaxed);
 			const bool resetRequested = !ignoreGameResetEval && (parameters->GetOr<uint32_t>("DLSSG.Reset", 0) != 0);
 			// The same where the game only says that it shows a menu or a film (GamePause.h)
@@ -5429,16 +5538,19 @@ namespace
 
 			const bool copied = f.batchReady && index <= f.generatedThrough && index <= f.batchCount &&
 				f.outputs[index - 1];
+			const bool canRepeat = backbuffer && !SameSubresource(*output, *backbuffer) && VulkanPolicy::CopyCompatible(output->format, backbuffer->format);
+			// A pair across a reset has nothing between its frames: XeFG only repeats the newer one, and with the interface put on it again it isn't quite that one.
+			// The caller is told that it is (TellSkip), so it gets the frame itself, as on Direct3D 12
+			const bool repeated = copied && interpolate && f.exec.next.resetHistory != 0u && canRepeat;
 			const bool copyReal = real && !SameSubresource(*real, *backbuffer) &&
 				(real->image != f.lastCopiedRealImage);
-			const bool copyFallback = !copied && backbuffer && !SameSubresource(*output, *backbuffer) &&
-				VulkanPolicy::CopyCompatible(output->format, backbuffer->format);
+			const bool copyFallback = (!copied || repeated) && canRepeat;
 			const bool inPlace = copied && f.wroteGamePicture; // the frame is in the game's picture already
 			const bool anyCopy = copyReal || (copied && !inPlace) || copyFallback;
 
 			// RecordOutputs already emits a COMPUTE -> TRANSFER barrier; only emit a pre-copy barrier when
-			// no execute ran in this evaluation (paused, fallback, or pre-generated cache hit).
-			if (anyCopy && !didExecute)
+			// no execute ran in this evaluation (paused, fallback, or pre-generated cache hit), or what ran wrote where the copy goes.
+			if (anyCopy && (!didExecute || (inPlace && repeated)))
 			{
 				StageBarrier(d, command,
 					VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -5464,7 +5576,7 @@ namespace
 
 			if (inPlace)
 				f.generatedThrough = index - 1u; // the mod's own has nothing of it: asked for the same one again, it's made again
-			else if (copied)
+			else if (copied && !repeated)
 			{
 				if (f.hasOutputInterpolatedSubrect &&
 					VulkanPolicy::IsStrictSubrect(f.outputInterpolatedSubrect, output->width, output->height))
@@ -5486,9 +5598,9 @@ namespace
 						GameLayout, std::min(output->width, f.width), std::min(output->height, f.height), nullptr, output);
 				}
 			}
-			else if (copyFallback)
+			if (copyFallback)
 			{
-				// Paused, or the batch failed: the real frame takes the output's place, never its stale content
+				// Paused, the batch failed, or there is no pair: the real frame takes the output's place, never its stale content
 				CopyImage(d, command, backbuffer->image, GameLayout, output->image, GameLayout,
 					std::min(backbuffer->width, output->width), std::min(backbuffer->height, output->height), backbuffer, output);
 			}
@@ -5500,6 +5612,9 @@ namespace
 					VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
 					VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
 			}
+
+			if (interpolate) // a pair across a reset gives the newer real frame
+				TellSkip(d, f, command, static_cast<const NgxResource*>(skipHint.buffer), !copied || f.exec.next.resetHistory != 0u);
 
 			xvk::EndRecording(d.d3d.Get());
 			recording = false;

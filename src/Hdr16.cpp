@@ -5,6 +5,7 @@
 #include "Log.h"
 #include "MfgPort/HdrConvert.h"
 #include "Plugin.h"
+#include "SkipHint.h"
 #include "StackRoom.h"
 #include "Util.h"
 
@@ -238,7 +239,7 @@ const NGXParameter* Hdr16::Begin(ID3D12Device* d, ID3D12GraphicsCommandList* lis
 	if (captureList && captureList->GetType() == D3D12_COMMAND_LIST_TYPE_COPY)
 		captureList = nullptr;
 	index = std::clamp(game.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1u), 1u, MaxFrames);
-	interpolates = game.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u && game.GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0u) == 0u;
+	interpolates = game.GetOr<uint32_t>("DLSSG.EnableInterp", 1u) != 0u && !skip_hint::Of<ID3D12Resource>(game).off;
 
 	const D3D12_RESOURCE_DESC size = gameBackbuffer->GetDesc();
 	constexpr DXGI_FORMAT Hdr10 = DXGI_FORMAT_R10G10B10A2_UNORM;

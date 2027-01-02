@@ -51,6 +51,9 @@ kernels = {
     'TailInterior': ('tail_low_tile', tail + '-DINTERIOR_TILES=1', (0, 1, 4), both),
     # Step 11 and the composition in one. Its buffers come by address in the constants, and it has a root signature of its own with these tables
     'TailCompose': ('tail_compose', '-DCACHE_COLUMNS=16 -DTILE_HEIGHT=8', (1, 2, 3, 4, 5, 6), both),
+    # Row by row. ROWS: SweepRows in AcoUNetPolicy.h
+    'Pool1Sweep': ('sweep_pool', '-DCIN=16 -DCOUT=32 -DROWS=8', (0,), both),
+    'Conv10Sweep': ('sweep_conv', '-DCIN=16 -DCOUT=16 -DLOWER=-128 -DROWS=16', (0,), both),
 }
 compose_tables, compose_constants = 'tisttt', 48 * 4  # compile_null.cpp
 
@@ -70,6 +73,7 @@ def adapt(name, src):
     patterns = {
         'stripe_conv': r'(sums\[r\])\[(j)\]', 'decoder_cells': r'(sums\[r\])\[(j)\]', 'pool_stripe': r'(sums\[[0-3]\])\[(j)\]',
         'pool_pairs': r'(sums\[o\]\[[0-3]\])\[(j)\]', 'tail_low_tile': r'(sums\[r(?:\+j)?\])\[(i)\]', 'tail_compose': r'(sums\[r\])\[(i)\]',
+        'sweep_conv': r'(done)\[(j)\]', 'sweep_pool': r'(peak)\[(j)\]',
     }
     start = src.index('    uvec2 packed=uvec2(0);') if name == 'stripe_conv' else 0
     rest, n = re.subn(patterns[name], r'P0_READ(\1,\2)', src[start:])
