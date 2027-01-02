@@ -1667,14 +1667,14 @@ jobs:
   # The Windows job's package with Intel's public libxess_fg.dll on WARP, Windows' software renderer. A scene that is known at every moment goes in
   # as Streamline would give it, and the generated frames are compared with it: tests/end_to_end.
   end-to-end:
-    name: Generated frames on WARP ${{ matrix.part }}/6
+    name: Generated frames on WARP ${{ matrix.part }}/7
     needs: windows
     runs-on: windows-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1, 2, 3, 4, 5, 6, 7]
 
     steps:
       - uses: actions/checkout@v5
@@ -1922,7 +1922,7 @@ jobs:
             Remove-Item env:XEFG_NETWORK_PORT_BACKEND
             Run "Quality, and Undo" ("-press", "Quality", "-press", "Undo##Presets", "-set", "HudTierMode=5", "-save", "e2e\undone.bin", "-status", "Undo: ", "-better", "5.0,13.4,29.7")
           }
-          Part 6 {
+          Part 7 {
             # The game draws the scene and the interface itself and gives no picture without it: what is found has to be as good as the one that a game gives
             Run "A picture without interface is given" ($byPicture + ("-before", "12", "-save", "e2e\given.bin"))
             $find = "-set", "FindHudless=1", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD", "-before", "12", "-against", "e2e\given.bin", "-atmost", "0", "0"
@@ -2541,7 +2541,7 @@ jobs:
       # A game that calls from a thread with 192 KB of stack, one whose queue is an overlay's, and one that tells when it shows its menu. The frames have
       # to be those of the plain game, bit for bit, and the log has to say that the other way was gone
       - name: A game's small stack, its queue and its menus
-        if: ${{ !cancelled() && matrix.part == 6 }}
+        if: ${{ !cancelled() && matrix.part == 7 }}
         shell: pwsh
         run: |
           $failed = @()
