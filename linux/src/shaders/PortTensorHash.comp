@@ -1,0 +1,46 @@
+// A hash of a tensor of the port's, or of the U-Net's output texture (TEX), for ../NetworkPort.cpp's CompareSets: whether two
+// kernels gave the same bytes. The image alone counts, what kernels leave around it is their own affair
+#version 460
+
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform Constants { uint W, H, padded, rows, blocks, at; };
+
+#if TEX
+layout(set = 0, binding = 6, rgba32ui) uniform readonly uimage2D In;
+layout(set = 0, binding = 5) buffer OutBuffer { uint Out[]; };
+#else
+layout(set = 0, binding = 1) readonly buffer InBuffer { uvec4 In[]; };
+layout(set = 0, binding = 3) buffer OutBuffer { uint Out[]; };
+#endif
+
+uint Mix(uint v)
+{
+	v = (v ^ (v >> 16)) * 0x7FEB352Du;
+	v = (v ^ (v >> 15)) * 0x846CA68Bu;
+	return v ^ (v >> 16);
+}
+
+void main()
+{
+	const uint pixel = gl_GlobalInvocationID.x, block = gl_WorkGroupID.y;
+	if (pixel >= W * H)
+		return;
+
+	const uint x = pixel % W, y = pixel / W;
+#if TEX
+	const uvec4 v = imageLoad(In, ivec2(x, y));
+#else
+	const uvec4 v = In[(block * rows + y + 1) * padded + x + 1];
+#endif
+	uint a = 0, b = 0;
+	for (uint k = 0; k < 4; k++)
+	{
+		const uint place = Mix((block * W * H + pixel) * 4 + k + 1);
+		a += Mix(v[k] ^ place);
+		b += Mix(v[k] * 0x9E3779B1u + place);
+	}
+	atomicAdd(Out[at], a);
+	atomicAdd(Out[at + 1], b);
+	atomicAdd(Out[at + 2], 1);
+}
