@@ -188,9 +188,7 @@ HRESULT AcoChain::MakePipeline(const xefg_aco::Chip& chip, std::span<const uint8
                 return E_FAIL;
             }
         } else {
-            // The route makes them in the steps' order
-            uint32_t step = 0;
-            while (step < kLast && route_.Pipeline(xefg_aco::KernelOf(chip.family, step, baseW_))) ++step;
+            const uint32_t step = route_.Making() & 0xFFFFu;
             std::ifstream in(options_.standIns / ("step" + std::to_string(step) + ".spv"), std::ios::binary);
             const std::vector<char> bytes{ std::istreambuf_iterator<char>(in), {} };
             std::vector<uint32_t> code(bytes.size() / 4u);
@@ -527,7 +525,7 @@ void AcoChain::Begin(const Call& call) noexcept
             turn_ = route_.Take(&device_, size_, baseW_, 0, kLast, 0, false, 0, 0, true);
             // What is compared is shown by the ordinary kernels
             if (turn_.compare < kSteps) turn_.fast = false, turn_.tag = 0;
-            if (turn_.tag != 0u) timed_ = route_.BeginTime(&call.list, size_, turn_.tag);
+            if (turn_.tag != 0u && turn_.timed == kSteps) timed_ = route_.BeginTime(&call.list, size_, turn_.tag);
             open_ = turn_.fast || turn_.compare < kSteps || turn_.tag != 0u;
         }
     }
@@ -558,7 +556,7 @@ void AcoChain::Break(const Call* call, const char* why) noexcept
 
 void AcoChain::Finish(const Call& call) noexcept
 {
-    if (turn_.tag != 0u) route_.EndTime(&call.list, timed_);
+    if (turn_.tag != 0u && turn_.timed == kSteps) route_.EndTime(&call.list, timed_);
     open_ = false;
 }
 
@@ -585,7 +583,7 @@ bool AcoChain::Record(VkCommandBuffer buffer, uint32_t step, uint64_t out) noexc
     const xefg_aco::Memory w{ net_.address + weights_[step].at, weights_[step].bytes }, p{ net_.address + params_[step].at, params_[step].bytes };
     const auto in = step > 0u ? TensorOf(step - 1u, tensors_[step - 1u].at) : xefg_aco::Tensor{};
     const auto skip = def.skip >= 0 && def.kind == UNetKind::Up ? TensorOf(def.skip, tensors_[def.skip].at) : xefg_aco::Tensor{};
-    const auto pass = step < kLast ? xefg_aco::StepPass(chip_, step, baseW_, baseH_, step > 0u ? &in : nullptr, skip.memory.va ? &skip : nullptr, TensorOf(step, out), w, p)
+    const auto pass = step < kLast ? xefg_aco::StepPass(chip_, step, baseW_, baseH_, step > 0u ? &in : nullptr, skip.memory.va ? &skip : nullptr, TensorOf(step, out), w, p, (turn_.swept >> step & 1u) != 0u)
                                    : xefg_aco::LastPass(chip_, baseW_, outW_[step], outH_[step], in, w, p);
     auto* const pipeline = static_cast<AcoPipeline*>(route_.Pipeline(pass.kernel));
     if (!pass.Valid() || !pipeline) return false;
@@ -658,7 +656,10 @@ bool AcoChain::Before(const Call& call) noexcept
             return false;
         };
         if (turn_.fast) {
+            const bool alone = turn_.tag != 0u && turn_.timed == step;
+            if (alone) timed_ = route_.BeginTime(&call.list, size_, turn_.tag, step);
             if (!Record(call.buffer, step, step < kLast ? tensors_[step].at : 0)) return failed();
+            if (alone) route_.EndTime(&call.list, timed_);
             if (step == kLast) s.written.resource->NoteWrite();
             if (++next_ == kSteps) Finish(call);
             return true;

@@ -242,7 +242,7 @@ Performance:
 - Rewritten warp, colors warped in the composition, fewer waits in Vulkan games: the same picture in less time. New: fewer waits in Direct3D 12 as well, with DP4A and WMMA.
 - For slow cards: the U-Net at 3/4 or 1/2 of its size, its inner layers and the coarse motion network only for every few pictures, a faster motion splat, half-size inputs (all off at first).
 - What XeFG compiled is kept for the next start, so that games begin with less stutter.
-- RX 7000 and 9000: the network by machine code from Linux' ACO compiler (experimental).
+- RX 7000 and 9000: the network by machine code from Linux' ACO compiler (experimental). New: two of its layers can run row by row, if your card is faster that way.
 Picture quality:
 - Cleaner UI (HUD protection tier 4): the interface is separated from the scene. It learns the game's colors, finds the interface where the game gives no picture without it, and keeps crosshairs, scopes, markers and film grain.
 - Sharper motion, Sharper edge, Cleaner trails, Shadows that stand still, and frames along the camera's turn.

@@ -3382,7 +3382,8 @@ std::string AcoUNetStatus()
     case Stage::Making:    return "getting ready, " + std::to_string(s.done) + " of " + std::to_string(s.of);
     case Stage::Comparing: return "not used yet: comparing its picture, step " + std::to_string((std::min)(s.done + 1, int(s.of))) + " of " + std::to_string(s.of);
     case Stage::Measuring: return "measuring both, for about 10 seconds";
-    case Stage::On:        return s.gain > 0.0f ? "on, same image, takes " + AcoPercent(s.gain) + " less time" : "on, same image, not timed";
+    case Stage::On:        return (s.gain > 0.0f ? "on, same image, takes " + AcoPercent(s.gain) + " less time" : std::string("on, same image, not timed")) +
+        (s.done ? ", " + std::to_string(s.done) + (s.done == 1u ? " layer" : " layers") + " row by row" : "");
     case Stage::Slower:    return "off: the ordinary kernels are as fast on this card";
     case Stage::NoTimes:   return "off: this card gave no times";
     case Stage::Refused:   break;

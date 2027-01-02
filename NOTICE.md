@@ -370,6 +370,9 @@ Fork arithmetic modifications in W1c (only two locations):
   `tools/aco/patch_mesa.py`, `compile_null.cpp` and `BuildAcoUNet.py` are after Valarck's `experiments/aco-win-rdna2` (`patch_mesa.py`, `dump.inc`,
   `compile_null.cpp`, `overclockers_objects.py`, GPL-3.0), and the code they make is the same. RDNA 3.5's four chips are this mod's. Which card's number is which chip is from
   the **PCI ID Repository** (`pci.ids`, GPL-2.0-or-later or BSD-3-Clause) and Mesa, and a chip's number in an ELF from **LLVM** (`ELF.h`, Apache-2.0 with LLVM exceptions).
+- `src/MfgPort/Aco/kernels/sweep_conv.comp` and `sweep_pool.comp` (GPL-3.0-only) do the work of `stripe_conv.comp` and `pool_stripe.comp`, whose bindings, constants and scales
+  they have. That a wave walks down the picture with its weights in registers and reads each row once for the three rows that it belongs to is after **d4r**
+  (`fg/dlssg/translator/rdna3_sweep.py`, `fg/dlssg/t1/_sweep.py`, Copyright 2026 itchyfeetleech, project **dlssg-amd**, and the d4r contributors, GPL-3.0-only).
 - That AMD's Vulkan driver for Windows takes the same machine code inside a binary of `VK_KHR_pipeline_binary` (`src/MfgPort/Aco/AcoPalBinary.h`, `src/vulkan/AcoVulkanDriver.h`)
   is the method of **d4r** by **countervolts** (GPL-3.0-only). The code for it is this mod's own, and none of d4r's shaders or compiled kernels is here.
 - `tests/aco/emulator.h` and the check in `aco_unet_test.cpp` are after `check_unet.cpp` and `check_overclockers.cpp` there (GPL-3.0).
