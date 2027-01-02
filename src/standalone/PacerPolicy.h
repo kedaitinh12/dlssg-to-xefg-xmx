@@ -633,13 +633,16 @@ inline double SteadyInterval(double step, double own) noexcept
 class OwnPace
 {
 public:
-	// own: what the game needs for a picture. step: from one wanted frame to the next. interval: between the last two pictures. All in ms. True: the game does it alone
-	bool Next(double own, double step, double interval) noexcept
+	// own: what the game needs for a picture, on average. step: from one wanted frame to the next. interval: between the last two pictures. last: what the game needed for the last one,
+	// 0 when it isn't known. All in ms. True: the game does it alone
+	bool Next(double own, double step, double interval, double last = 0.0) noexcept
 	{
 		if (!(own > 0.0) || !(step > 0.0) || !(interval > 0.0))
 			return alone;
-		const double quick = step / own;
-		waited = (alone ? quick < kLeave : quick > kEnter) ? waited + interval : 0.0;
+		// An average takes dozens of pictures to follow a game that is slower all at once, at 5 of them a second that's for seconds. So pictures that are too slow one after another
+		// count too, where one long one by itself is only a hitch
+		const double quick = step / (alone ? (std::max)(own, last) : own);
+		waited = (alone ? quick < kLeave : quick > kEnter) ? waited + (alone ? (std::min)(interval, kLeaveMs * 0.5) : interval) : 0.0;
 		lasted += interval;
 		if (waited < (alone ? kLeaveMs : kEnterMs * patience))
 			return alone;

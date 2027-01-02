@@ -334,6 +334,16 @@ public:
 		Follow();
 		for (const uint32_t key : { settings.toggleKey, settings.latencyKey, settings.testKey, settings.menuKey })
 			(void)GetAsyncKeyState(static_cast<int>(key)); // what was pressed before says nothing
+		try
+		{
+			keysThread = std::thread([this] {
+				for (; !keysEnd.load(std::memory_order_relaxed); Sleep(10))
+					LookAtKeys();
+			});
+		}
+		catch (...) // no thread: Keys looks, once a picture
+		{
+		}
 
 		bool ok = true;
 		while (!Stopping())
@@ -462,22 +472,41 @@ private:
 		return front == nullptr || GetAncestor(front, GA_ROOT) == GetAncestor(GamesWindow(), GA_ROOT);
 	}
 
-	void Keys() noexcept
+	// On a thread of its own: a picture can take longer than two taps, or the menu's first one, and then the second tap can't be told from a key that is held (KeyWatch)
+	void LookAtKeys() noexcept
 	{
 		const HostSettings s = Settings();
 		const int64_t look = Now();
 		const double later = keysAt != 0 ? static_cast<double>(look - keysAt) / static_cast<double>(TicksPerSecond()) : 0.0;
 		keysAt = look;
-		if (Pressed(s.toggleKey, toggleKey, later))
+		const uint32_t which[] = { s.toggleKey, s.latencyKey, s.testKey, s.menuKey };
+		static_assert(std::size(which) == std::extent_v<decltype(keyTimes)>);
+		for (size_t i = 0u; i < std::size(which); ++i)
+			if (Pressed(which[i], keyWatches[i], later))
+				keyTimes[i].fetch_add(1u, std::memory_order_relaxed);
+	}
+
+	void Keys() noexcept
+	{
+		if (!keysThread.joinable())
+			LookAtKeys();
+		const auto pressed = [this](size_t i) { // one at a time, the next one with the next look
+			const bool is = keyTimes[i].load(std::memory_order_relaxed) != 0u;
+			if (is)
+				keyTimes[i].fetch_sub(1u, std::memory_order_relaxed);
+			return is;
+		};
+		const HostSettings s = Settings();
+		if (pressed(0u))
 			on = !on;
-		if (Pressed(s.latencyKey, latencyKey, later))
+		if (pressed(1u))
 			TestLatency();
-		if (Pressed(s.testKey, testKey, later))
+		if (pressed(2u))
 			RecordTest();
 		const uint32_t times = block.menuAsked.load(std::memory_order_acquire);
 		const bool asked = times != menuAsked;
 		menuAsked = times;
-		if (!(Outside() ? asked : Pressed(s.menuKey, menuKey, later)))
+		if (!(Outside() ? asked : pressed(3u)))
 			return;
 		const bool open = !menuOpen;
 		menuOpen = open;
@@ -1899,7 +1928,12 @@ private:
 		int64_t flash = 0;
 		const double wanted = steady || passes ? Step(Settings(), flash) : 0.0;
 		if (wanted > 0.0)
-			ownPace.Next(ownMs, wanted * toMs, ms);
+		{
+			const double own = (std::max)(ms - HeldMs(), 1.0);
+			const bool was = ownPace.Alone();
+			if (!ownPace.Next(ownMs, wanted * toMs, ms, own) && was)
+				ownMs = (std::max)(ownMs, own); // the average would take seconds to get there, and say until then that the game is quick
+		}
 		limitStale = false;
 		repeatTimes = repeats.Times();
 		int64_t least = 0;
@@ -2783,6 +2817,9 @@ private:
 			testThread.join();
 		if (eventsThread.joinable())
 			eventsThread.join();
+		keysEnd.store(true, std::memory_order_relaxed);
+		if (keysThread.joinable())
+			keysThread.join();
 		const bool idle = WaitWork(workDone) && Idle();
 		if (generator)
 			generator->Destroy();
@@ -2813,8 +2850,11 @@ private:
 	HostSettings settings{}, saved{}; // the menu changes the first one, on the thread that shows
 	std::atomic<bool> on{ false }, menuOpen{ false }, failed{ false };
 	bool working = false, savedOn = false, limitStale = true, restart = true, stopped = false;
-	KeyWatch toggleKey, latencyKey, testKey, menuKey;
+	KeyWatch keyWatches[4]; // the generated frames' key, the latency test's, the test's and the menu's
+	std::atomic<uint32_t> keyTimes[4]{}; // pressed, and not yet seen to
 	int64_t keysAt = 0;
+	std::atomic_bool keysEnd = false;
+	std::thread keysThread;
 	uint32_t menuAsked = 0u; // of the block's, answered
 	uint32_t multiplier = 0u; // of the next picture. 1: nothing is generated. 2 at a steady rate, where the number changes
 	uint32_t generation = 0u, failures = 0u;

@@ -309,6 +309,14 @@ void Alone()
 		last = waits;
 		CHECK(after(back, 1000.0 / 130.0, 1000.0 / 130.0, 1000.0) > 0.0);
 	}
+	{
+		OwnPace sudden; // 7 frames a second are wanted, and a game that needed 41 ms for a picture needs 200 from one to the next: the average is far behind
+		for (int i = 0; i < 30; ++i)
+			sudden.Next(41.0, 1000.0 / 7.0, 1000.0 / 7.0, 41.0);
+		CHECK(sudden.Alone());
+		CHECK(sudden.Next(49.0, 1000.0 / 7.0, 200.0, 200.0) && sudden.Next(47.0, 1000.0 / 7.0, 143.0, 41.0) && sudden.Next(55.0, 1000.0 / 7.0, 200.0, 200.0)); // a hitch now and then
+		CHECK(!sudden.Next(62.0, 1000.0 / 7.0, 200.0, 200.0));                                                                                                  // two in a row aren't one
+	}
 	OwnPace none;
 	CHECK(!none.Next(0.0, kStep, 7.0) && !none.Next(5.0, 0.0, 7.0) && !none.Next(5.0, kStep, 0.0));
 }
