@@ -5534,16 +5534,19 @@ namespace
 
 			const bool copied = f.batchReady && index <= f.generatedThrough && index <= f.batchCount &&
 				f.outputs[index - 1];
+			const bool canRepeat = backbuffer && !SameSubresource(*output, *backbuffer) && VulkanPolicy::CopyCompatible(output->format, backbuffer->format);
+			// A pair across a reset has nothing between its frames: XeFG only repeats the newer one, and with the interface put on it again it isn't quite that one.
+			// The caller is told that it is (TellSkip), so it gets the frame itself, as on Direct3D 12
+			const bool repeated = copied && interpolate && f.exec.next.resetHistory != 0u && canRepeat;
 			const bool copyReal = real && !SameSubresource(*real, *backbuffer) &&
 				(real->image != f.lastCopiedRealImage);
-			const bool copyFallback = !copied && backbuffer && !SameSubresource(*output, *backbuffer) &&
-				VulkanPolicy::CopyCompatible(output->format, backbuffer->format);
+			const bool copyFallback = (!copied || repeated) && canRepeat;
 			const bool inPlace = copied && f.wroteGamePicture; // the frame is in the game's picture already
 			const bool anyCopy = copyReal || (copied && !inPlace) || copyFallback;
 
 			// RecordOutputs already emits a COMPUTE -> TRANSFER barrier; only emit a pre-copy barrier when
-			// no execute ran in this evaluation (paused, fallback, or pre-generated cache hit).
-			if (anyCopy && !didExecute)
+			// no execute ran in this evaluation (paused, fallback, or pre-generated cache hit), or what ran wrote where the copy goes.
+			if (anyCopy && (!didExecute || (inPlace && repeated)))
 			{
 				StageBarrier(d, command,
 					VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -5569,7 +5572,7 @@ namespace
 
 			if (inPlace)
 				f.generatedThrough = index - 1u; // the mod's own has nothing of it: asked for the same one again, it's made again
-			else if (copied)
+			else if (copied && !repeated)
 			{
 				if (f.hasOutputInterpolatedSubrect &&
 					VulkanPolicy::IsStrictSubrect(f.outputInterpolatedSubrect, output->width, output->height))
@@ -5591,9 +5594,9 @@ namespace
 						GameLayout, std::min(output->width, f.width), std::min(output->height, f.height), nullptr, output);
 				}
 			}
-			else if (copyFallback)
+			if (copyFallback)
 			{
-				// Paused, or the batch failed: the real frame takes the output's place, never its stale content
+				// Paused, the batch failed, or there is no pair: the real frame takes the output's place, never its stale content
 				CopyImage(d, command, backbuffer->image, GameLayout, output->image, GameLayout,
 					std::min(backbuffer->width, output->width), std::min(backbuffer->height, output->height), backbuffer, output);
 			}

@@ -12,6 +12,7 @@
 
 // Half a second without a frame is a pause in the game to the mod, and a software renderer can need that long for one. So it gets the game's time:
 // 300 ms for each frame, which gets it over the two seconds that it waits here and there, and a little of what really passes, for whoever waits.
+// Less yet from two seconds on: one of CI's machines stood still for 18 s while it made programs, and that was a pause after all.
 class GameTime
 {
 public:
@@ -58,7 +59,8 @@ private:
 	{
 		LARGE_INTEGER real;
 		QueryPerformanceCounter(&real);
-		return time + (real.QuadPart - began.QuadPart) / 16;
+		const LONGLONG passed = real.QuadPart - began.QuadPart, two = second.QuadPart * 2;
+		return time + (passed < two ? passed / 16 : two / 16 + (passed - two) / 256);
 	}
 	static BOOL WINAPI Counter(LARGE_INTEGER* to)
 	{
