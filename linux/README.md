@@ -12,6 +12,8 @@ generates with the scene.
 
 - Up to 6x frame generation, SDR and HDR (10 and 16 bits).
 - Kernels of its own where the GPU has what they need: int8 matrices on RX 7000 and 9000, int8 dot products on RX 6000, tensor cores on NVIDIA RTX. Other GPUs run XeFG's own shaders.
+- Two networks, chosen in the tab. **Model 18** is what XeFG runs on other GPUs than Intel's, and the default. **Model 16** is what it runs on Intel's XMX, made for 3x and 4x: better in
+  most of our tests, and slower. Try both in your game. A game whose motion vectors have the jitter in them gets model 18 either way.
 - Cleaner UI, sharper edges, and the test that measures each part on your GPU.
 
 ## Installing
@@ -28,6 +30,7 @@ generates with the scene.
        dlssg/
          libnvidia-ngx-dlssg.so
          vulkan_requirements.ini
+         xefg_mfg_programs/
    ```
 
 4. Start the game with NativeScaler (`NATIVESCALER=1 %command%` in Steam), open its menu with Insert, go to **Frame Gen**, turn it on and pick `XeMFG` as the provider. Save and restart the game.
@@ -48,5 +51,5 @@ The test needs `libxess_fg.dll` where the library looks for it, and any Vulkan d
 
 ```sh
 cmake --build linux/bin/build --target frames
-linux/bin/build/frames custom/XeMFG/dlssg/libnvidia-ngx-dlssg.so -frames 3 -atmost 6
+linux/bin/build/frames custom/XeMFG/dlssg/libnvidia-ngx-dlssg.so -frames 3 -atmost 8
 ```

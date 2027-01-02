@@ -1,4 +1,4 @@
-// XeFG's frame interpolation with its default network, model 18. libxess_fg.dll is a file here that two things are read from: the
+// XeFG's frame interpolation with its default network, model 18, or with its multi-frame one, model 16. libxess_fg.dll is a file here that two things are read from: the
 // network's numbers (Weights.h) and XeFG's own shaders (StockShaders.h). The dll is never loaded. What its code would do, sizes,
 // constants, bindings and the order of the passes, is done here instead, the same way: the network port (NetworkPort.h) knows XeFG's
 // passes by their shaders and takes the place of most of them. The ones it can't run are XeFG's own.
@@ -35,6 +35,7 @@ struct xefgd_init_params_t
 	uint32_t initFlags;          // XEFGD_INIT_FLAG_*
 	uint32_t maxInterpolatedFrames;
 	uint32_t uiMode;             // XEFGD_UI_MODE_*, only applied when xefgd_exec_params_t::uiCompositionEnabled is set
+	bool multiFrame;             // model 16. Not with XEFGD_INIT_FLAG_JITTERED_MV, and only when WithoutMultiFrame has nothing to say
 };
 
 // One input texture, in D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE during Execute
@@ -99,9 +100,12 @@ namespace XeFG
 	LoadState State();
 	const LibraryInfo& Library();
 
+	// Why model 16 can't run, empty where it can: its shaders for other GPUs than Intel's are in a folder xefg_mfg_programs next to this library
+	std::string WithoutMultiFrame();
+
 	// Creates the pipelines every context on device takes, which are kept until Release. For a thread that nobody waits for: the
 	// first context creates what isn't there yet
-	void Prepare(ID3D12Device* device);
+	void Prepare(ID3D12Device* device, bool multiFrame);
 	// Before device goes, when no context is left
 	void Release(ID3D12Device* device);
 

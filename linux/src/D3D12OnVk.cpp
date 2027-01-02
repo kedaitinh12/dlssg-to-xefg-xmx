@@ -321,6 +321,7 @@ namespace
 		bool vulkanMemoryModel = false; // assumed enabled, DXIL shaders using Device scope are translated to it
 		bool cooperativeMatrices = false; // see D3D12OnVk::CooperativeMatrices
 		D3D12OnVk::DotSupport dots;       // see D3D12OnVk::IntegerDotProducts and DotSubgroupSize
+		uint32_t partSubgroups = 0;       // Mesa's software renderer: its subgroups are a whole part of the kernels'
 		bool fuseDots = false;          // see FuseDotAccumulate
 		bool depthColorCopies = false;  // see DeviceInfo::depthColorCopies
 		bool halfFloats = false;        // see D3D12OnVk::HalfFloats
@@ -2454,7 +2455,7 @@ namespace
 			// dot product kernels' own
 			VkPipelineShaderStageRequiredSubgroupSizeCreateInfo subgroupSize{
 				VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, nullptr,
-				own ? NetworkPort::SubgroupSize(desc->CS.pShaderBytecode) : 0 };
+				!own ? 0 : self->partSubgroups ? self->partSubgroups : NetworkPort::SubgroupSize(desc->CS.pShaderBytecode) };
 
 			VkComputePipelineCreateInfo pipelineInfo{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
 			pipelineInfo.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, own ? &subgroupSize : nullptr,
@@ -3037,6 +3038,21 @@ ID3D12Device* D3D12OnVk::CreateDevice(const DeviceInfo& info)
 	const bool commands = vk.vkCreateCuModuleNVX && vk.vkCreateCuFunctionNVX && vk.vkDestroyCuFunctionNVX &&
 		vk.vkDestroyCuModuleNVX && vk.vkCmdCuLaunchKernelNVX && vk.vkGetBufferDeviceAddress;
 	device->cudaKernels = nvidia && listed && features12.bufferDeviceAddress && commands;
+
+	// For tests on a computer without a graphics card (tests/frames.cpp). The dot product kernels only ask that a subgroup is in one of
+	// their parts, which smaller ones are as well
+	if (device->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU && device->dots.dots == DotProducts::None && device->integerDotProduct)
+	{
+		VkPhysicalDeviceVulkan13Properties properties13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES };
+		VkPhysicalDeviceProperties2 sizes{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &properties13 };
+		vk.vkGetPhysicalDeviceProperties2(info.physicalDevice, &sizes);
+		constexpr uint32_t Kernels = 32;
+		if (const uint32_t size = properties13.maxSubgroupSize; size >= 4 && Kernels % size == 0)
+		{
+			device->dots = { DotProducts::Usable, Kernels };
+			device->partSubgroups = size < Kernels ? size : 0;
+		}
+	}
 
 	const auto dots = device->dots.dots;
 	Log::Info("D3D12OnVk: device on {}, integer dot product: {}, int8 cooperative matrices: {}, the network port's int8 "

@@ -60,6 +60,7 @@ namespace SpeedTest
 		uint32_t frames = 0; // generated
 		WaveMatrix::Path path = WaveMatrix::Path::None;
 		bool hdr16 = false;
+		bool multiFrame = false; // model 16
 	};
 	void Captured(const void* generator, const Situation& situation);
 

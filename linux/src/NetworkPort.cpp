@@ -616,6 +616,7 @@ namespace
 
 	struct Port
 	{
+		uint32_t model = 18; // whose weights the parts hold
 		ID3D12Device* device = nullptr;
 		UINT increment = 0;
 		std::map<const uint8_t*, Kernel> kernels; // the created ones, by blob
@@ -1127,10 +1128,13 @@ namespace
 		generation++;
 	}
 
-	// Moves the port to a device. Its kernels come from the worker as they're needed (Ready)
+	uint32_t model = 18; // whose weights the parts get, see Begin
+
+	// Moves the port to a device, or to another model there: the weights it has repacked are of one. Its kernels come from the worker as
+	// they're needed (Ready)
 	void Prepare(ID3D12Device* device)
 	{
-		if (port.device == device)
+		if (port.device == device && port.model == model)
 		{
 			port.done = DeferredDestroy::currentDone;
 			port.tracked = DeferredDestroy::currentTracked;
@@ -1139,6 +1143,7 @@ namespace
 
 		LeaveDevice();
 		port.device = device;
+		port.model = model;
 		port.failures = FailuresOf(device);
 		port.done = DeferredDestroy::currentDone;
 		port.tracked = DeferredDestroy::currentTracked;
@@ -2505,6 +2510,7 @@ namespace
 		auto& t = part.tensors;
 		uint32_t widths[UNetLayers], heights[UNetLayers];
 		uint32_t w = W, h = H;
+		bool cropped = false;
 		for (uint32_t i = 0; i < UNetLayers; i++)
 		{
 			const auto& d = UNetDefs[i];
@@ -2513,12 +2519,21 @@ namespace
 			if (d.kind == UNetKind::Pool)
 				w = (w + 1) / 2, h = (h + 1) / 2;
 			else if (d.kind == UNetKind::Up)
-				w = d.skip < 0 ? W : widths[d.skip], h = d.skip < 0 ? H : heights[d.skip];
+			{
+				// Model 16's layers down have rounded up sizes, those after them the image's: a corner of what they add
+				w = (*k[i])[0], h = (*k[i])[1];
+				const uint32_t skipW = d.skip < 0 ? W : widths[d.skip], skipH = d.skip < 0 ? H : heights[d.skip];
+				if (w > skipW || h > skipH || (w + 1) / 2 > widths[i - 1] || (h + 1) / 2 > heights[i - 1])
+					return Result::Mismatch;
+				cropped |= w != skipW || h != skipH;
+			}
 			if (d.kind != UNetKind::Pool && ((*k[i])[0] != w || (*k[i])[1] != h))
 				return Result::Mismatch;
 			widths[i] = w, heights[i] = h;
 		}
 
+		if (r.path == Path::Cuda && cropped)
+			return Result::Mismatch;
 		if (r.path == Path::Cuda)
 			return RecordCudaUNet(r, device.Get(), c, input, output, W, H, widths, heights, sizeClass);
 
@@ -2659,7 +2674,7 @@ namespace
 				for (uint32_t i = 0; i < UNetLayers && port.sets.checking; i++)
 				{
 					const bool last = i == UNetLayers - 1;
-					HashTensor(list, 2, i, last ? Tensor{ nullptr, W, H, 16 } : t[i], last ? output : D3D12_GPU_DESCRIPTOR_HANDLE{});
+					HashTensor(list, 2, i, last ? Tensor{ nullptr, widths[i], heights[i], 16 } : t[i], last ? output : D3D12_GPU_DESCRIPTOR_HANDLE{});
 				}
 			};
 		auto& sets = port.sets;
@@ -3902,7 +3917,7 @@ void NetworkPort::ReplacementFailed(ID3D12Device* device, const char* why)
 }
 
 void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, Pair pair, bool paddedSplat, bool sharp,
-	bool motionMap, bool quarters, bool xefgUpsample, StillUi stillUi, Choice choice)
+	bool motionMap, bool quarters, bool xefgUpsample, StillUi stillUi, Choice choice, uint32_t ofModel)
 {
 	ran = 0;
 	for (uint32_t part = 0; part < Parts; part++)
@@ -3970,7 +3985,14 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 	std::scoped_lock guard(lock);
 	if (path == Path::DotProduct && port.device == device.Get())
 		r.kernels = BeginSets(choice, pair.first || !pair.key);
-	r.without = failed->mismatched | failed->refused | (port.device == device.Get() && WaitsForMemory() ? port.starved : 0);
+	model = ofModel;
+	// Model 16 has flow nets of its own, which have no kernels here
+	constexpr uint32_t FlowNets = 1u << 0 | 1u << 1;
+	if (model != 18)
+		for (uint32_t part = 0; part < Parts; part++)
+			if (FlowNets & 1u << part)
+				partPorted[part] = false;
+	r.without = (model != 18 ? FlowNets : 0) | failed->mismatched | failed->refused | (port.device == device.Get() && WaitsForMemory() ? port.starved : 0);
 	if (time > 0.0f && !failed->share)
 	{
 		r.pair = pair.key;

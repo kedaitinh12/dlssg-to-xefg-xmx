@@ -30,14 +30,6 @@ namespace
 	};
 	constexpr uint32_t Largest = 1 << 22; // of what is unpacked
 
-	uint64_t Fnv(Bytes data)
-	{
-		uint64_t hash = 0xCBF29CE484222325;
-		for (const uint8_t byte : data)
-			hash = (hash ^ byte) * 0x100000001B3;
-		return hash;
-	}
-
 	struct Zstd
 	{
 		void operator()(ZSTD_DCtx* context) const { ZSTD_freeDCtx(context); }
@@ -56,6 +48,14 @@ namespace
 		return ZSTD_isError(written) || written != size ? std::vector<uint8_t>() : result;
 	}
 } // namespace
+
+uint64_t StockShaders::HashOf(Bytes shader)
+{
+	uint64_t hash = 0xCBF29CE484222325;
+	for (const uint8_t byte : shader)
+		hash = (hash ^ byte) * 0x100000001B3;
+	return hash;
+}
 
 StockShaders::Shaders StockShaders::Unpack(Bytes file, std::span<const Id> wanted, std::string& error)
 {
@@ -102,7 +102,7 @@ StockShaders::Shaders StockShaders::Unpack(Bytes file, std::span<const Id> wante
 			}
 
 			auto shader = Decompress(context.get(), data, size, dictionary.get(), Dxbc);
-			const Id id{ uint32_t(shader.size()), Fnv(shader) };
+			const Id id{ uint32_t(shader.size()), HashOf(shader) };
 			if (std::ranges::find(wanted, id) != wanted.end())
 				shaders.try_emplace(id, std::move(shader));
 		}

@@ -22,7 +22,7 @@ jobs:
     name: Build
     runs-on: ubuntu-24.04
     container: almalinux:9
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - name: Tools
         run: |
@@ -59,7 +59,7 @@ jobs:
     name: Loads on four systems, and its frames
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
 

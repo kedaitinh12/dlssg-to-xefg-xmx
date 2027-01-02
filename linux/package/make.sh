@@ -28,6 +28,7 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 folder=$work/custom/XeMFG; mkdir -p "$folder/dlssg"
 strip -o "$folder/dlssg/libnvidia-ngx-dlssg.so" "$library"
 cp "$root/package/vulkan_requirements.ini" "$folder/dlssg/"
+python3 "$root/package/programs.py" "$folder/dlssg/xefg_mfg_programs" "$root/bin"
 cp "$root/../LICENSE" "$root/NOTICE.md" "$root/README.md" "$folder/"
 cp "$root/third_party/zstd/LICENSE" "$folder/LICENSE.zstd"
 zip=$root/bin/XeMFG-Linux${number:+-$number}.zip; rm -f "$zip"

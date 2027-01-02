@@ -26,6 +26,9 @@ namespace Plugin
 	{
 		// What the dll's own kernels for whole parts of the default network (NetworkPort) run on, where the GPU has it
 		std::atomic<WaveMatrices> waveMatrices = WaveMatrices::Auto;
+		// Model 16, XeFG's multi-frame network, in the place of model 18. Only where its shaders are (XeFG::WithoutMultiFrame), and not for
+		// motion vectors with the jitter in them. Sharper edges and Cleaner UI are model 18's
+		std::atomic_bool multiFrame = false;
 		// XeFG interpolates the UI with the scene. Off lets it composite the UI from the game's HUDless color, where
 		// the game gives one
 		std::atomic_bool uiInterpolation = true;
@@ -83,6 +86,7 @@ namespace Plugin
 		uint32_t generatedFrames = 0; // between two real frames
 		bool hudless = false;
 		WaveMatrix::Path waveMatrix = WaveMatrix::Path::None;
+		uint32_t model = 18;
 		bool failed = false; // no XeFG context
 		bool hdr16 = false;  // 16-bit HDR (scRGB) back buffer, XeFG gets it as HDR10
 		// Why the last real frame's generated ones aren't all there, the real frame is shown in their place. Empty: they are

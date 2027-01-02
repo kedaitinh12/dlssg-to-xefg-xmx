@@ -197,9 +197,9 @@ namespace
 		const uint32_t ids = D3D12OnVk::PciIds(situation.device);
 		// Whatever the user's environment holds is in every number
 		const std::string variables = Short(::Settings::Variables(), 120);
-		return std::format("XeMFG for Linux {} | {:04x}:{:04x} {} | {}x{} {}X{} | {}{}{}", Build::Name(), ids >> 16, ids & 0xFFFF,
+		return std::format("XeMFG for Linux {} | {:04x}:{:04x} {} | {}x{} {}X{}, model {} | {}{}{}", Build::Name(), ids >> 16, ids & 0xFFFF,
 			D3D12OnVk::DeviceName(situation.device), situation.width, situation.height, situation.frames + 1,
-			situation.hdr16 ? ", 16-bit HDR" : "", Kernels(ran), variables.empty() ? "" : " | variables: ", variables);
+			situation.hdr16 ? ", 16-bit HDR" : "", situation.multiFrame ? 16 : 18, Kernels(ran), variables.empty() ? "" : " | variables: ", variables);
 	}
 
 	// The variants that may differ here, Preparing finds out which of them do. None needs another XeFG context

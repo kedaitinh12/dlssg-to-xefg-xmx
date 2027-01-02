@@ -20,6 +20,9 @@ namespace StockShaders
 
 	using Shaders = std::map<Id, std::vector<uint8_t>>;
 
+	// Id's
+	uint64_t HashOf(std::span<const uint8_t> shader);
+
 	// The ones asked for. Empty where one is missing, error then says what
 	Shaders Unpack(std::span<const uint8_t> file, std::span<const Id> wanted, std::string& error);
 } // namespace StockShaders

@@ -1,6 +1,7 @@
-// The numbers of XeFG's default network (model 18), read out of a libxess_fg.dll as a file: its int8 weights, biases and scales and
-// the pattern the stem dithers with. None of the dll's code runs for it, and nothing of the numbers is in this dll: it knows the
-// layers' sizes and a hash of each block, so another network or another way to store it is refused, never misread.
+// The numbers of XeFG's networks, read out of a libxess_fg.dll as a file: their int8 weights, biases and scales and the pattern the
+// stem dithers with. Model 18 is XeFG's default one, model 16 the multi-frame one that it runs on Intel's XMX. None of the dll's code
+// runs for it, and nothing of the numbers is in this dll: it knows the layers' sizes and a hash of each block, so another network or
+// another way to store it is refused, never misread.
 #pragma once
 
 #include <array>
@@ -12,11 +13,11 @@
 
 namespace Weights
 {
-	// In the order they run
+	// In the order they run. Model 18's flow nets have no 7 and 8
 	enum Layer : uint32_t
 	{
-		CoarseIn, CoarseDown, Coarse1, Coarse2, Coarse3, Coarse4, Coarse5, Coarse6, CoarseHead,
-		RefineIn, RefineDown, Refine1, Refine2, Refine3, Refine4, Refine5, Refine6, RefineHead,
+		CoarseIn, CoarseDown, Coarse1, Coarse2, Coarse3, Coarse4, Coarse5, Coarse6, Coarse7, Coarse8, CoarseHead,
+		RefineIn, RefineDown, Refine1, Refine2, Refine3, Refine4, Refine5, Refine6, Refine7, Refine8, RefineHead,
 		Stem,
 		UNet0, UNet1, UNet2, UNet3, UNet4, UNet5, UNet6, UNet7, UNet8, UNet9, UNet10, UNet11,
 		Blend,
@@ -37,6 +38,16 @@ namespace Weights
 		int32_t shift = 0;
 	};
 
+	enum class Model : uint32_t
+	{
+		Default = 18,
+		MultiFrame = 16,
+	};
+
+	constexpr uint32_t MostFlowLayers = CoarseHead - CoarseIn;
+	// Of each of the two flow nets, without the head
+	constexpr uint32_t FlowLayers(Model model) { return model == Model::MultiFrame ? 10 : 8; }
+
 	struct Network
 	{
 		std::array<Numbers, LayerCount> layers;
@@ -44,5 +55,5 @@ namespace Weights
 	};
 
 	// Nothing where error then says what is missing in the file
-	std::optional<Network> Read(std::span<const uint8_t> file, std::string& error);
+	std::optional<Network> Read(std::span<const uint8_t> file, Model model, std::string& error);
 } // namespace Weights

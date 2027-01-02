@@ -39,9 +39,16 @@ namespace
 	constexpr D3D12_RESOURCE_STATES ReadState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE; // the game's inputs too
 	constexpr D3D12_RESOURCE_STATES WrittenState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS; // the outputs too
 
-	// Set once by Load
-	Weights::Network network;
-	StockShaders::Shaders stock;
+	// A network and the shaders that run it. Set once by Load, model 16 only where its shaders are
+	struct Network
+	{
+		Weights::Model model = Weights::Model::Default;
+		Weights::Network numbers;
+		StockShaders::Shaders shaders;
+	};
+	Network defaultNetwork;
+	std::unique_ptr<Network> multiFrameNetwork;
+	std::string noMultiFrame = "no libxess_fg.dll"; // why it isn't there
 	XeFG::LibraryInfo library;
 	std::atomic<XeFG::LoadState> state = XeFG::LoadState::NotTried;
 
@@ -66,6 +73,9 @@ namespace
 	Size DivideUp(Size size, uint32_t by) { return { DivideUp(size.x, by), DivideUp(size.y, by) }; }
 	Size DivideUp(Size size, Size by) { return { DivideUp(size.x, by.x), DivideUp(size.y, by.y) }; }
 	Size RoundUp(Size size, uint32_t to) { return DivideUp(size, to) * to; }
+
+	// What the input of model 16's U-Net is as large as, and with it all before its first layer up. What is behind the image is 0
+	Size Padded(Size half) { return { RoundUp(half.x, 256), RoundUp(half.y, 32) }; }
 
 	// The flow nets' grids for an image. A cell of the 1/16 one is 16x16 pixels, and so on
 	struct Grids
@@ -138,6 +148,21 @@ namespace
 			{ { 39712, 0x7bb536579e57cbf5 }, { 42492, 0x4ec234063b4d0ce8 }, { 42492, 0xfdf4f4f4df41139c } } },
 	};
 
+	// Model 16 is for Intel's XMX, and only its layers that model 18 has alike have shaders for other GPUs in the dll. The rest are
+	// MFG-Unlocker's port of XeFG's to DP4a (MIT), from the folder xefg_mfg_programs next to this library
+	namespace Port
+	{
+		constexpr Id CoarseIn{ 9204, 0x5e189d8a81460728 }, CoarseDown{ 15788, 0x7f4199616a67be6d }, Coarse13{ 15948, 0x81e9a5303a944296 },
+			Coarse12{ 15948, 0xf50bdd3c5aa3bb06 }, CoarseHead{ 7332, 0x497868e3a255bc4a }, CoarseUp1{ 5272, 0x3248ccebf1f3348a },
+			CoarseUp2{ 5520, 0x7822168b9f9a7ae2 }, Warp{ 4824, 0xb378f114847dc0ab }, RefineIn{ 20372, 0x5cf8f2083ee5c33e },
+			Refine13{ 26164, 0xee61bd0be41f0940 }, RefineHead{ 6848, 0xe534f9caaeda6089 }, FlowUp{ 5284, 0x1968fd9d24ef4d3d };
+		// [10-bit outputs][inverted depth]. They have no way to take the jitter out of vectors: model 18 runs where a game has such
+		constexpr Id Stems[2][2] = { { { 49372, 0x7feec29f5ac7f6cf }, { 49372, 0xc14dea3f45b1db1a } },
+			{ { 49580, 0xf1e5db71833d2fe0 }, { 49580, 0x9bdd1bb4d7a4af1e } } };
+	}
+	// Model 16's own in the dll: the depth on a quarter of the image's size, and what the flows uncover, which its stem gets too
+	constexpr Id LowerDepth{ 2552, 0x3506cd9d4c16f5db }, Uncovered{ 3852, 0x53091b0d695b930e };
+
 	constexpr uint32_t UNetLayers = 12;
 	constexpr uint32_t UNetScales = 5; // half the output's size, then half of that, and so on
 
@@ -149,6 +174,7 @@ namespace
 		Size pixels;  // to a group: of the input on the way down, else of the output
 	};
 
+	constexpr uint32_t UNetFirstUp = 5;
 	constexpr int32_t NoSkip = -2, StemSkip = -1;
 	constexpr UNetLayer UNet[UNetLayers] = {
 		{ { 47728, 0xe1baf9b34c7b55d1 }, 0, 1, NoSkip, { 32, 32 } },
@@ -173,31 +199,65 @@ namespace
 
 	const Id& StemFor(const Variant& v, bool small) { return Stems[v.tenBit][v.jittered][small ? 1 + v.inverted : 0]; }
 
-	std::vector<Id> AllShaders()
+	// All that a model can run, out of the dll
+	std::vector<Id> StockShadersOf(Weights::Model model)
 	{
-		std::vector<Id> all{ Features, CoarseHead, CoarseUp1, CoarseUp2, Warp, RefineHead, FlowUp };
-		for (const auto& set : { AmdFlow, OtherFlow })
-			all.insert(all.end(), std::begin(set.coarse), std::end(set.coarse)), all.insert(all.end(), std::begin(set.refine), std::end(set.refine));
-		all.insert(all.end(), std::begin(Splats), std::end(Splats));
-		all.insert(all.end(), std::begin(Blends), std::end(Blends));
-		for (const auto& bits : Stems)
-			for (const auto& jitter : bits)
-				all.insert(all.end(), std::begin(jitter), std::end(jitter));
+		const bool multiFrame = model == Weights::Model::MultiFrame;
+		std::vector<Id> all{ Features };
+		const auto add = [&all](const auto& ids) { all.insert(all.end(), std::begin(ids), std::end(ids)); };
+		if (multiFrame)
+			add(std::array{ LowerDepth, Uncovered, OtherFlow.coarse[2], OtherFlow.refine[1], OtherFlow.refine[3] });
+		else
+		{
+			add(std::array{ CoarseHead, CoarseUp1, CoarseUp2, Warp, RefineHead, FlowUp });
+			for (const auto& set : { AmdFlow, OtherFlow })
+				add(set.coarse), add(set.refine);
+			for (const auto& bits : Stems)
+				for (const auto& jitter : bits)
+					add(jitter);
+		}
+		add(Splats), add(Blends);
 		for (const auto& layer : UNet)
 			all.push_back(layer.shader);
+		return all;
+	}
+
+	// And out of xefg_mfg_programs
+	std::vector<Id> PortShaders()
+	{
+		std::vector<Id> all{ Port::CoarseIn, Port::CoarseDown, Port::Coarse13, Port::Coarse12, Port::CoarseHead, Port::CoarseUp1, Port::CoarseUp2,
+			Port::Warp, Port::RefineIn, Port::Refine13, Port::RefineHead, Port::FlowUp };
+		for (const auto& bits : Port::Stems)
+			all.insert(all.end(), std::begin(bits), std::end(bits));
 		return all;
 	}
 
 	bool IsAmd(ID3D12Device* device) { return D3D12OnVk::VendorId(device) == D3D12OnVk::Amd; }
 
 	// What a context with this variant can run
-	std::vector<Id> ShadersFor(ID3D12Device* device, const Variant& variant)
+	std::vector<Id> ShadersFor(ID3D12Device* device, Weights::Model model, const Variant& variant)
 	{
-		const auto& flow = IsAmd(device) ? AmdFlow : OtherFlow;
-		std::vector<Id> ids{ Features, CoarseHead, CoarseUp1, CoarseUp2, Warp, RefineHead, FlowUp, Splats[variant.inverted],
-			StemFor(variant, false), StemFor(variant, true), Blends[variant.tenBit] };
-		ids.insert(ids.end(), std::begin(flow.coarse), std::end(flow.coarse));
-		ids.insert(ids.end(), std::begin(flow.refine), std::end(flow.refine));
+		std::vector<Id> ids{ Features, Splats[variant.inverted], Blends[variant.tenBit] };
+		if (model == Weights::Model::MultiFrame)
+		{
+			const auto stock = StockShadersOf(model), port = PortShaders();
+			const auto wanted = [&](const Id& id)
+				{
+					const auto in = [&id](const auto& all) { return std::ranges::find(all, id) != std::end(all); };
+					return !in(Splats) && !in(Blends) && !in(Port::Stems[0]) && !in(Port::Stems[1]);
+				};
+			std::ranges::copy_if(stock, std::back_inserter(ids), wanted);
+			std::ranges::copy_if(port, std::back_inserter(ids), wanted);
+			ids.push_back(Port::Stems[variant.tenBit][variant.inverted]);
+		}
+		else
+		{
+			const auto& flow = IsAmd(device) ? AmdFlow : OtherFlow;
+			for (const Id& id : { CoarseHead, CoarseUp1, CoarseUp2, Warp, RefineHead, FlowUp, StemFor(variant, false), StemFor(variant, true) })
+				ids.push_back(id);
+			ids.insert(ids.end(), std::begin(flow.coarse), std::end(flow.coarse));
+			ids.insert(ids.end(), std::begin(flow.refine), std::end(flow.refine));
+		}
 		for (const auto& layer : UNet)
 			ids.push_back(layer.shader);
 		std::ranges::sort(ids);
@@ -251,9 +311,9 @@ namespace
 		return false;
 	}
 
-	std::optional<Pipeline> CreatePipeline(ID3D12Device* device, const Id& id)
+	std::optional<Pipeline> CreatePipeline(ID3D12Device* device, const StockShaders::Shaders& shaders, const Id& id)
 	{
-		const auto& shader = stock.at(id);
+		const auto& shader = shaders.at(id);
 		const auto what = std::format("creating the pipeline of its shader {}", id.size);
 		Pipeline made;
 		ComPtr<ID3D12VersionedRootSignatureDeserializer> deserializer;
@@ -300,7 +360,7 @@ namespace
 		return made;
 	}
 
-	bool CreatePipelines(ID3D12Device* device, Pipelines& of, const std::vector<Id>& ids)
+	bool CreatePipelines(ID3D12Device* device, Pipelines& of, const StockShaders::Shaders& shaders, const std::vector<Id>& ids)
 	{
 		std::scoped_lock guard(of.mutex);
 		std::vector<Id> missing;
@@ -315,7 +375,7 @@ namespace
 		const auto work = [&]
 			{
 				for (size_t i; (i = next++) < missing.size();)
-					made[i] = CreatePipeline(device, missing[i]);
+					made[i] = CreatePipeline(device, shaders, missing[i]);
 			};
 		{
 			// The game has the other cores
@@ -389,6 +449,7 @@ namespace
 		ComPtr<ID3D12Device> device;
 		std::shared_ptr<Pipelines> pipelines;
 		xefgd_init_params_t params{};
+		const Network* network = nullptr;
 		Variant variant;
 		const FlowSet* flowShaders = nullptr;
 
@@ -404,17 +465,28 @@ namespace
 
 		std::vector<ComPtr<ID3D12Heap>> heaps; // the tensors'
 
-		Tensor coarseFeatures, fineFeatures;
-		Tensor coarse[8], coarseHead, coarseUp1, coarseUp2;
+		bool MultiFrame() const { return network->model == Weights::Model::MultiFrame; }
+		uint32_t FlowLayers() const { return Weights::FlowLayers(network->model); }
+
+		Tensor coarseFeatures, fineFeatures, lowDepth; // the third is model 16's
+		Tensor coarse[Weights::MostFlowLayers], coarseHead, coarseUp1, coarseUp2;
 		Tensor warp;
-		Tensor refine[8], refineHead;
+		Tensor refine[Weights::MostFlowLayers], refineHead;
 		Tensor flow;
 		Tensor splat;
+		Tensor uncovered; // model 16's
 		Tensor stem, warped[4];
 		Tensor unet[UNetLayers];
 		std::vector<Tensor*> perFrame; // all but the features
-		Size unetSizes[UNetScales];
+		Size unetSizes[UNetScales]; // of the layers' outputs from the first one up on, and for model 18 of all
+		Size unetPadded[UNetScales]; // of the layers' inputs before that
 		DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+
+		// What a layer of the U-Net writes, or reads
+		Size UNetSize(uint32_t layer, bool written) const
+		{
+			return (layer < UNetFirstUp ? unetPadded : unetSizes)[written ? UNet[layer].outputScale : UNet[layer].inputScale];
+		}
 
 		// The real frames the features are from, for the pair's later frames
 		struct Pair
@@ -516,37 +588,47 @@ namespace
 		const auto withRow = [](uint32_t x, uint32_t y) { return Size{ x, y + EmptyRow }; };
 
 		context.unetSizes[0] = DivideUp(output, 2);
+		context.unetPadded[0] = context.MultiFrame() ? Padded(context.unetSizes[0]) : context.unetSizes[0];
 		for (uint32_t i = 1; i < UNetScales; i++)
-			context.unetSizes[i] = DivideUp(context.unetSizes[i - 1], 2);
+			for (Size* const sizes : { context.unetSizes, context.unetPadded })
+				sizes[i] = DivideUp(sizes[i - 1], 2);
 
 		// As large as XeFG has them: it can run the flow nets on other scales too, so the flow side's are larger than what is used
 		std::vector<Planned> textures{ Texture(context.coarseFeatures, eighth, 0, DXGI_FORMAT_R8G8_SINT),
 			Texture(context.fineFeatures, fine, 0, DXGI_FORMAT_R8G8_SINT) };
+		if (context.MultiFrame())
+			textures.push_back(Texture(context.lowDepth, fine, 0, DXGI_FORMAT_R32_FLOAT));
 
-		for (uint32_t i = 0; i < 8; i++)
+		for (uint32_t i = 0; i < context.FlowLayers(); i++)
 			textures.push_back(Texture(context.coarse[i], i == 0 ? withRow(RoundUp(coarse.x, 8), coarse.y)
 				: withRow(RoundUp(coarsest.x, i == 1 ? 8 : 16), coarsest.y), i == 0 ? 16 : 28, Narrow));
-		for (uint32_t i = 0; i < 8; i++)
+		for (uint32_t i = 0; i < context.FlowLayers(); i++)
 			textures.push_back(Texture(context.refine[i], i == 0 ? withRow(RoundUp(fine.x / 2, 8), fine.y / 2)
 				: withRow(RoundUp(fine.x / 4, i == 1 ? 8 : 16), fine.y / 4), i == 0 ? 2 : 4, Wide));
 
-		textures.push_back(Texture(context.stem, context.unetSizes[0], 1, Wide));
+		textures.push_back(Texture(context.stem, context.unetPadded[0], 1, Wide));
 		for (auto& warped : context.warped)
 			textures.push_back(Texture(warped, output, 0, context.format));
 		for (uint32_t i = 0; i < UNetLayers; i++)
-			textures.push_back(Texture(context.unet[i], context.unetSizes[UNet[i].outputScale], network.layers[Weights::UNet0 + i].outputs / 16, Wide));
+			textures.push_back(Texture(context.unet[i], context.UNetSize(i, true), context.network->numbers.layers[Weights::UNet0 + i].outputs / 16, Wide));
 
-		const std::vector<Planned> buffers{ Buffer(context.coarseHead, RoundUp(coarse.x, 16) * coarse.y * 8),
-			Buffer(context.coarseUp1, RoundUp(eighth.x, 8) * eighth.y * 16),
-			Buffer(context.coarseUp2, RoundUp(fine.x, 8) * (fine.y + EmptyRow) * 16),
+		// A flow with its confidence, and the motion between the two real frames beside it only in model 18
+		const uint32_t flowBytes = context.MultiFrame() ? 4 : 8;
+		std::vector<Planned> buffers{ Buffer(context.coarseHead, RoundUp(coarse.x, 16) * coarse.y * flowBytes),
+			Buffer(context.coarseUp1, RoundUp(eighth.x, 8) * eighth.y * flowBytes * 2),
+			Buffer(context.coarseUp2, RoundUp(fine.x, 8) * (fine.y + EmptyRow) * flowBytes * 2),
 			Buffer(context.warp, RoundUp(fine.x, 8) * (fine.y + EmptyRow) * 4),
 			Buffer(context.refineHead, RoundUp(fine.x / 2, 16) * (fine.y / 2) * 4),
 			Buffer(context.flow, RoundUp(fine.x, 8) * fine.y * 8) };
+		if (context.MultiFrame())
+			buffers.push_back(Buffer(context.uncovered, RoundUp(fine.x, 8) * fine.y * 8));
 
 		context.perFrame = { &context.coarseHead, &context.coarseUp1, &context.coarseUp2, &context.warp, &context.refineHead, &context.flow,
 			&context.splat, &context.stem };
+		if (context.MultiFrame())
+			context.perFrame.push_back(&context.uncovered);
 		for (auto* tensors : { &context.coarse, &context.refine })
-			for (auto& tensor : *tensors)
+			for (auto& tensor : std::span(*tensors).first(context.FlowLayers()))
 				context.perFrame.push_back(&tensor);
 		for (auto& tensor : context.warped)
 			context.perFrame.push_back(&tensor);
@@ -697,6 +779,7 @@ namespace
 
 	bool UploadNumbers(Context& context)
 	{
+		const auto& network = context.network->numbers;
 		Bytes data;
 
 		const auto add = [&data](const void* from, size_t size, uint32_t stride)
@@ -720,7 +803,7 @@ namespace
 		// The coarse net's first layer has 16 more outputs in XeFG's shader than the network, which are 0 and nobody reads
 		constexpr struct { uint32_t slices, perSlice, dwords; } FirstLayers[] = { { 16, 8, 1 }, { 2, 16, 2 } }, Others[] = { { 28, 8, 4 }, { 4, 16, 4 } };
 		for (uint32_t net = 0; net < 2; net++)
-			for (uint32_t i = 0; i < 8; i++)
+			for (uint32_t i = 0; i < context.FlowLayers(); i++)
 			{
 				const uint32_t layer = (net == 0 ? Weights::CoarseIn : Weights::RefineIn) + i;
 				const auto& shape = i == 0 ? FirstLayers[net] : Others[net];
@@ -753,7 +836,8 @@ namespace
 			return false;
 
 		for (auto& layer : context.layers)
-			layer.weights.resource = layer.biases.resource = layer.scales.resource = context.numbers.Get();
+			if (layer.weights.count)
+				layer.weights.resource = layer.biases.resource = layer.scales.resource = context.numbers.Get();
 		context.zeros.resource = context.numbers.Get();
 		return true;
 	}
@@ -954,76 +1038,108 @@ namespace
 	// The motion from both real frames to the generated one, without the game's vectors: a coarse flow net on 1/16 of the image's size, then
 	// a second net that corrects it on 1/4
 	void RecordFlow(Context& context, Recorder& recorder, const Grids& grids, const xefgd_resource_t& previous,
-		const xefgd_resource_t& nextFrame, uint32_t splatWords, float time)
+		const xefgd_resource_t& nextFrame, const xefgd_resource_t& depth, uint32_t splatWords, float time)
 	{
-		constexpr uint32_t CoarseCell = 4, RefineCell = 8, Cells = 32; // no shader but the refinement net's first reads these
+		const bool multiFrame = context.MultiFrame();
+		const auto& network = context.network->numbers;
+		const uint32_t layers = context.FlowLayers();
+		const uint32_t coarseCell = multiFrame ? 2 : 4, refineCell = multiFrame ? 4 : 8;
+		constexpr uint32_t Cells = 32; // no shader but the refinement net's first reads these
 		const uint32_t timeByte = uint32_t(time * 127.0f);
 
 		// For all frames of the pair. The state follows what is recorded: a list that never runs leaves it wrong, as XeFG's own does
 		const Context::Pair pair{ previous.pResource, nextFrame.pResource, SizeOf(previous.base), SizeOf(nextFrame.base), SizeOf(nextFrame.size) };
 		if (context.features != pair)
 		{
-			const Tensor* const features[] = { &context.coarseFeatures, &context.fineFeatures };
+			const Tensor* const features[] = { &context.coarseFeatures, &context.fineFeatures, &context.lowDepth };
 			if (context.features.next)
-				recorder.Transition(features, ReadState, WrittenState);
+				recorder.Transition({ features, multiFrame ? 3u : 2u }, ReadState, WrittenState);
 			context.features = pair;
 			recorder.Dispatch(Features, Words() << previous.base << previous.size << nextFrame.base << nextFrame.size << grids.padding,
 				{ { T(0), Texture(previous) }, { T(1), Texture(nextFrame) } }, { &context.coarseFeatures, &context.fineFeatures },
 				DivideUp(grids.quarter, 8));
+			if (multiFrame)
+				recorder.Dispatch(LowerDepth, Words() << depth.base << depth.size << grids.quarter,
+					{ { T(0), Texture(depth) } }, { &context.lowDepth }, DivideUp(grids.quarter, 8));
 		}
 
 		// For the splat, which comes later. XeFG does it here, and between two passes it costs least
 		recorder.Clear(context.splat, splatWords);
+		if (multiFrame)
+			recorder.Clear(context.uncovered, grids.rowQuarter * grids.quarter.y * 2);
 
+		// A convolution's shader. For model 18 by the power of two its sums are divided by, model 16 has more of them
+		const auto shaderOf = [&](bool refine, uint32_t i, int32_t shift) -> const Id&
+			{
+				const auto& set = refine ? context.flowShaders->refine : context.flowShaders->coarse;
+				if (!multiFrame)
+					return set[i < 2 ? i : shift == 15 ? 2 : 3];
+				if (i == 0)
+					return refine ? Port::RefineIn : Port::CoarseIn;
+				if (i == 1)
+					return refine ? set[1] : Port::CoarseDown;
+				if (refine)
+					return shift == 14 ? set[3] : Port::Refine13;
+				return shift == 15 ? set[2] : shift == 13 ? Port::Coarse13 : Port::Coarse12;
+			};
 		// Convolution i of a net from source, whose texture has inputTexture pixels
-		const auto conv = [&](const Id (&shaders)[4], uint32_t firstLayer, const Tensor (&net)[8], uint32_t i, const View& source, const View& second,
+		using Net = Tensor[Weights::MostFlowLayers];
+		const auto conv = [&](bool refine, const Net& net, uint32_t i, const View& source, const View& second,
 			Size inputTexture, Size inputSize, Size outputSize, Size offset, uint32_t cell)
 			{
-				const auto& numbers = network.layers[firstLayer + i];
-				const auto& views = context.layers[firstLayer + i];
-				const Id& shader = shaders[i < 2 ? i : numbers.shift == 15 ? 2 : 3];
-				recorder.Dispatch(shader, Words() << inputTexture << inputSize << outputSize << offset << cell << numbers.positive
-					<< (numbers.shift | numbers.shift << 8) << timeByte, { { T(0), source }, { T(1), views.weights }, { T(2), views.biases },
-					{ T(3), views.scales }, { T(4), second } }, { &net[i] }, DivideUp(outputSize, 8), net[i].view.count);
+				const uint32_t layer = (refine ? Weights::RefineIn : Weights::CoarseIn) + i;
+				const auto& numbers = network.layers[layer];
+				const auto& views = context.layers[layer];
+				recorder.Dispatch(shaderOf(refine, i, numbers.shift), Words() << inputTexture << inputSize << outputSize << offset << cell
+					<< numbers.positive << (numbers.shift | numbers.shift << 8) << timeByte, { { T(0), source }, { T(1), views.weights },
+					{ T(2), views.biases }, { T(3), views.scales }, { T(4), second } }, { &net[i] }, DivideUp(outputSize, 8), net[i].view.count);
 			};
 		// A net's layers after the first, which is as large as before
-		const auto rest = [&](const Id (&shaders)[4], uint32_t firstLayer, const Tensor (&net)[8], Size before, Size size)
+		const auto rest = [&](bool refine, const Net& net, Size before, Size size)
 			{
 				const auto texture = [](Size s, uint32_t rows) { return Size{ RoundUp(s.x, rows), s.y + 1 }; };
-				conv(shaders, firstLayer, net, 1, net[0], {}, texture(before, 8), before, size, {}, Cells);
-				for (uint32_t i = 2; i < 8; i++)
-					conv(shaders, firstLayer, net, i, net[i - 1], {}, texture(size, i == 2 ? 8 : 16), size, size, {}, Cells);
+				conv(refine, net, 1, net[0], {}, texture(before, 8), before, size, {}, Cells);
+				for (uint32_t i = 2; i < layers; i++)
+					conv(refine, net, i, net[i - 1], {}, texture(size, i == 2 ? 8 : 16), size, size, {}, Cells);
 			};
-		const auto head = [&](const Id& shader, Weights::Layer layer, const Tensor (&net)[8], Size size, uint32_t cells, Size target, const Tensor& output)
+		const auto head = [&](const Id& shader, Weights::Layer layer, const Net& net, Size size, uint32_t cells, Size target, const Tensor& output)
 			{
 				const auto& numbers = network.layers[layer];
 				const auto& views = context.layers[layer];
-				recorder.Dispatch(shader, Words() << RoundUp(size.x, 16) << size.y + 1 << cells << target.y << target << Cells << numbers.positive
-					<< numbers.shift, { { T(0), net[7] }, { T(1), net[1] }, { T(2), views.weights }, { T(3), views.biases } }, { &output },
-					DivideUp(size, 8));
+				const Words words = Words() << RoundUp(size.x, 16) << size.y + 1 << cells << target.y << target << Cells << numbers.positive
+					<< numbers.shift;
+				// Model 18's adds the net's second layer
+				if (multiFrame)
+					recorder.Dispatch(shader, words, { { T(0), net[layers - 1] }, { T(1), views.weights }, { T(2), views.biases } }, { &output },
+						DivideUp(size, 8));
+				else
+					recorder.Dispatch(shader, words, { { T(0), net[layers - 1] }, { T(1), net[1] }, { T(2), views.weights }, { T(3), views.biases } },
+						{ &output }, DivideUp(size, 8));
 			};
 
-		const auto& shaders = *context.flowShaders;
-		conv(shaders.coarse, Weights::CoarseIn, context.coarse, 0, context.coarseFeatures, {}, grids.sixteenth, grids.sixteenth,
-			grids.thirtySecond, grids.coarsePadding, CoarseCell);
-		rest(shaders.coarse, Weights::CoarseIn, context.coarse, grids.thirtySecond, grids.sixtyFourth);
-		head(CoarseHead, Weights::CoarseHead, context.coarse, grids.sixtyFourth, grids.rowThirtySecond, grids.thirtySecond, context.coarseHead);
-		recorder.Dispatch(CoarseUp1, (Words() << grids.rowThirtySecond << grids.thirtySecond.y << grids.thirtySecond << grids.rowSixteenth
-			<< grids.sixteenth.y << grids.sixteenth).Ratio(grids.thirtySecond, grids.sixteenth).Ratio(grids.sixteenth, grids.thirtySecond)
-			<< grids.rowThirtySecond, { { T(0), context.coarseHead } }, { &context.coarseUp1 }, DivideUp(grids.sixteenth, 8));
-		recorder.Dispatch(CoarseUp2, (Words() << grids.rowSixteenth << grids.sixteenth.y << grids.sixteenth << grids.rowQuarter << grids.quarter.y + 1
-			<< grids.quarter << Size()).Ratio(grids.sixteenth, grids.quarter).Ratio(grids.quarter, grids.sixteenth),
-			{ { T(0), context.coarseUp1 } }, { &context.coarseUp2 }, DivideUp(grids.quarter, 8));
+		conv(false, context.coarse, 0, context.coarseFeatures, {}, grids.sixteenth, grids.sixteenth, grids.thirtySecond, grids.coarsePadding,
+			coarseCell);
+		rest(false, context.coarse, grids.thirtySecond, grids.sixtyFourth);
+		head(multiFrame ? Port::CoarseHead : CoarseHead, Weights::CoarseHead, context.coarse, grids.sixtyFourth, grids.rowThirtySecond,
+			grids.thirtySecond, context.coarseHead);
+		recorder.Dispatch(multiFrame ? Port::CoarseUp1 : CoarseUp1, (Words() << grids.rowThirtySecond << grids.thirtySecond.y << grids.thirtySecond
+			<< grids.rowSixteenth << grids.sixteenth.y << grids.sixteenth).Ratio(grids.thirtySecond, grids.sixteenth)
+			.Ratio(grids.sixteenth, grids.thirtySecond) << grids.rowThirtySecond, { { T(0), context.coarseHead } }, { &context.coarseUp1 },
+			DivideUp(grids.sixteenth, 8));
+		recorder.Dispatch(multiFrame ? Port::CoarseUp2 : CoarseUp2, (Words() << grids.rowSixteenth << grids.sixteenth.y << grids.sixteenth
+			<< grids.rowQuarter << grids.quarter.y + 1 << grids.quarter << Size()).Ratio(grids.sixteenth, grids.quarter)
+			.Ratio(grids.quarter, grids.sixteenth), { { T(0), context.coarseUp1 } }, { &context.coarseUp2 }, DivideUp(grids.quarter, 8));
 
-		recorder.Dispatch(Warp, Words() << grids.quarter << grids.rowQuarter << grids.quarter.y + 1,
+		recorder.Dispatch(multiFrame ? Port::Warp : Warp, Words() << grids.quarter << grids.rowQuarter << grids.quarter.y + 1,
 			{ { T(0), context.fineFeatures }, { T(1), context.coarseUp2 } }, { &context.warp }, DivideUp(grids.quarter, 8));
 
-		conv(shaders.refine, Weights::RefineIn, context.refine, 0, context.coarseUp2, context.warp, { grids.rowQuarter, grids.quarter.y + 1 },
-			grids.quarter, grids.eighth, {}, RefineCell);
-		rest(shaders.refine, Weights::RefineIn, context.refine, grids.eighth, grids.sixteenth);
-		head(RefineHead, Weights::RefineHead, context.refine, grids.sixteenth, grids.rowEighth, grids.eighth, context.refineHead);
-		recorder.Dispatch(FlowUp, (Words() << grids.rowEighth << grids.eighth.y << grids.eighth << grids.rowQuarter << grids.quarter.y << grids.quarter)
-			.Ratio(grids.eighth, grids.quarter).Ratio(grids.quarter, grids.eighth) << grids.rowQuarter,
+		conv(true, context.refine, 0, context.coarseUp2, context.warp, { grids.rowQuarter, grids.quarter.y + 1 }, grids.quarter, grids.eighth, {},
+			refineCell);
+		rest(true, context.refine, grids.eighth, grids.sixteenth);
+		head(multiFrame ? Port::RefineHead : RefineHead, Weights::RefineHead, context.refine, grids.sixteenth, grids.rowEighth, grids.eighth,
+			context.refineHead);
+		recorder.Dispatch(multiFrame ? Port::FlowUp : FlowUp, (Words() << grids.rowEighth << grids.eighth.y << grids.eighth << grids.rowQuarter
+			<< grids.quarter.y << grids.quarter).Ratio(grids.eighth, grids.quarter).Ratio(grids.quarter, grids.eighth) << grids.rowQuarter,
 			{ { T(0), context.refineHead }, { T(1), context.coarseUp2 } }, { &context.flow }, DivideUp(grids.quarter, 8));
 	}
 
@@ -1065,11 +1181,17 @@ namespace
 
 		if (index == 0)
 			context.features.size = {}; // a new pair, even if its textures are the ones of the pair before the last
-		RecordFlow(context, recorder, grids, previousImage, nextImage, cells.Count() * 2, time);
+		const bool multiFrame = context.MultiFrame();
+		RecordFlow(context, recorder, grids, previousImage, nextImage, next.depth, cells.Count() * 2, time);
 
 		// The game's vectors at the frame's time
 		recorder.Dispatch(Splats[context.variant.inverted], Words() << vectorSize << cells << vectorScale << next.motionVectors.base << next.depth.base,
 			{ { T(0), vectors }, { T(1), depth } }, { &context.splat }, DivideUp(vectorSize, 8));
+		// What of the scene the flows uncover between the two real frames
+		constexpr float QuarterCell = 4.0f;
+		if (multiFrame)
+			recorder.Dispatch(Uncovered, (Words() << grids.quarter).Ratio(grids.eighth, image) << grids.rowQuarter << QuarterCell,
+				{ { T(0), context.lowDepth }, { T(1), context.flow } }, { &context.uncovered }, DivideUp(grids.quarter, 8));
 
 		// The candidates, and the U-Net's input
 		constexpr Size One{ 1, 1 };
@@ -1078,23 +1200,34 @@ namespace
 				const auto desc = texture.pResource->GetDesc();
 				return Size{ uint32_t(desc.Width), desc.Height };
 			};
-		const Size half = context.unetSizes[0];
+		const Size half = context.unetSizes[0], padded = context.unetPadded[0];
 		const bool small = vectorSize.x < image.x && vectorSize.y < image.y;
 		Words stem;
 		stem << previousImage.base << previousImage.size << nextImage.base << nextImage.size;
 		for (const Size size : { image, vectorSize, cells })
 			(stem << size).Ratio(One, size);
-		(stem << vectorScale << next.jitterOffset << previous.jitterOffset).Ratio(image, vectorSize) << DivideUp(image, 2) << half
-			<< next.motionVectors.base << next.depth.base << grids.quarter;
+		(stem << vectorScale << next.jitterOffset << previous.jitterOffset).Ratio(image, vectorSize) << DivideUp(image, 2)
+			<< (multiFrame ? Size{ padded.x + 2, padded.y + 2 } : half) << next.motionVectors.base << next.depth.base << grids.quarter;
 		(stem << image).Ratio(One, image).Ratio(One, textureOf(previousImage)).Ratio(One, textureOf(nextImage));
-		stem << grids.rowQuarter << 4.0f << 0u << uint32_t(vectorSize == image) << time;
+		const auto sameSize = uint32_t(vectorSize == image);
+		if (multiFrame)
+			stem << grids.rowQuarter << 0u << sameSize << time << QuarterCell;
+		else
+			stem << grids.rowQuarter << QuarterCell << 0u << sameSize << time;
 
 		const auto& stemLayer = context.layers[Weights::Stem];
 		const auto& warped = context.warped;
-		recorder.Dispatch(StemFor(context.variant, small), stem, { { T(0), context.flow }, { T(8), context.splat }, { T(2), Texture(previousImage) },
-			{ T(3), Texture(nextImage) }, { T(4), vectors }, { T(5), depth }, { T(6), { context.dither.Get(), View::Texture, DXGI_FORMAT_R8_UNORM } },
-			{ B(1), context.zeros }, { B(2), stemLayer.weights }, { B(3), stemLayer.scales }, { B(4), stemLayer.biases } },
-			{ &context.stem, &warped[0], &warped[1], &warped[2], &warped[3] }, DivideUp(half, Size{ 8, 16 }));
+		if (multiFrame)
+			// It writes zeros behind the image
+			recorder.Dispatch(Port::Stems[context.variant.tenBit][context.variant.inverted], stem, { { T(0), context.flow }, { T(8), context.splat },
+				{ T(9), context.uncovered }, { T(2), Texture(previousImage) }, { T(3), Texture(nextImage) }, { T(4), vectors }, { T(6), depth },
+				{ T(7), { context.dither.Get(), View::Texture, DXGI_FORMAT_R8_UNORM } }, { B(1), context.zeros }, { B(2), stemLayer.weights }, { B(3), stemLayer.scales },
+				{ B(4), stemLayer.biases } }, { &context.stem, &warped[0], &warped[1], &warped[2], &warped[3] }, DivideUp(padded, Size{ 8, 16 }));
+		else
+			recorder.Dispatch(StemFor(context.variant, small), stem, { { T(0), context.flow }, { T(8), context.splat }, { T(2), Texture(previousImage) },
+				{ T(3), Texture(nextImage) }, { T(4), vectors }, { T(5), depth }, { T(6), { context.dither.Get(), View::Texture, DXGI_FORMAT_R8_UNORM } },
+				{ B(1), context.zeros }, { B(2), stemLayer.weights }, { B(3), stemLayer.scales }, { B(4), stemLayer.biases } },
+				{ &context.stem, &warped[0], &warped[1], &warped[2], &warped[3] }, DivideUp(half, Size{ 8, 16 }));
 
 		// The U-Net
 		for (uint32_t i = 0; i < UNetLayers; i++)
@@ -1103,7 +1236,7 @@ namespace
 			const auto& views = context.layers[Weights::UNet0 + i];
 			const Tensor& before = i == 0 ? context.stem : context.unet[i - 1];
 			const Tensor& skip = layer.skip == NoSkip ? before : layer.skip == StemSkip ? context.stem : context.unet[layer.skip];
-			const Size size = context.unetSizes[layer.outputScale > layer.inputScale ? layer.inputScale : layer.outputScale];
+			const Size size = context.UNetSize(i, layer.outputScale <= layer.inputScale);
 			// The last two words aren't read
 			recorder.Dispatch(layer.shader, Words() << size << Size(), { { T(0), before }, { T(1), views.weights }, { T(2), views.scales },
 				{ T(3), views.biases }, { T(4), skip } }, { &context.unet[i] }, DivideUp(size, layer.pixels));
@@ -1252,6 +1385,50 @@ namespace
 	}
 } // namespace
 
+// The shaders of xefg_mfg_programs that are wanted, whatever their files are called. Fewer where some aren't there
+static StockShaders::Shaders ReadPrograms(const std::filesystem::path& folder, const std::vector<Id>& wanted)
+{
+	StockShaders::Shaders found;
+	std::error_code error;
+	for (auto entry = std::filesystem::directory_iterator(folder, error); !error && entry != std::filesystem::directory_iterator(); entry.increment(error))
+	{
+		std::error_code unknown;
+		const auto size = entry->file_size(unknown);
+		if (unknown || std::ranges::none_of(wanted, [&](const Id& id) { return id.size == size; }))
+			continue;
+		auto shader = ReadFile(entry->path());
+		const Id id{ uint32_t(shader.size()), StockShaders::HashOf(shader) };
+		if (std::ranges::find(wanted, id) != wanted.end())
+			found.try_emplace(id, std::move(shader));
+	}
+	return found;
+}
+
+static std::unique_ptr<Network> ReadMultiFrame(std::span<const uint8_t> file, std::string& error)
+{
+	constexpr auto Model = Weights::Model::MultiFrame;
+	const auto folder = ThisModulePath().parent_path() / "xefg_mfg_programs";
+	const auto wanted = PortShaders();
+	auto read = std::make_unique<Network>();
+	read->model = Model;
+	read->shaders = ReadPrograms(folder, wanted);
+	if (read->shaders.size() < wanted.size())
+	{
+		error = std::format("{} of its {} shaders are in {}", read->shaders.size(), wanted.size(), folder.string());
+		return nullptr;
+	}
+
+	auto numbers = Weights::Read(file, Model, error);
+	if (!numbers)
+		return nullptr;
+	read->numbers = std::move(*numbers);
+	auto stock = StockShaders::Unpack(file, StockShadersOf(Model), error);
+	if (stock.empty())
+		return nullptr;
+	read->shaders.merge(stock);
+	return read;
+}
+
 bool XeFG::Load()
 {
 	static const bool loaded = []
@@ -1262,16 +1439,20 @@ bool XeFG::Load()
 				Log::Info("Reading XeFG from {}", path.string());
 				const auto bytes = ReadFile(path);
 				std::string error = "can't read the file";
-				auto read = bytes.empty() ? std::nullopt : Weights::Read(bytes, error);
+				auto read = bytes.empty() ? std::nullopt : Weights::Read(bytes, Weights::Model::Default, error);
 				if (read)
 				{
-					stock = StockShaders::Unpack(bytes, AllShaders(), error);
-					if (!stock.empty())
+					defaultNetwork.shaders = StockShaders::Unpack(bytes, StockShadersOf(Weights::Model::Default), error);
+					if (!defaultNetwork.shaders.empty())
 					{
-						network = std::move(*read);
+						defaultNetwork.numbers = std::move(*read);
 						library.path = path;
 						ReadVersion(bytes, library);
-						Log::Info("XeFG {}.{}.{}: its network and {} shaders", library.major, library.minor, library.patch, stock.size());
+						Log::Info("XeFG {}.{}.{}: its network and {} shaders", library.major, library.minor, library.patch, defaultNetwork.shaders.size());
+						multiFrameNetwork = ReadMultiFrame(bytes, noMultiFrame);
+						if (multiFrameNetwork)
+							noMultiFrame.clear();
+						Log::Info("Model 16: {}", multiFrameNetwork ? "there" : noMultiFrame);
 						state = LoadState::Loaded;
 						return true;
 					}
@@ -1293,15 +1474,17 @@ bool XeFG::Load()
 
 XeFG::LoadState XeFG::State() { return state; }
 const XeFG::LibraryInfo& XeFG::Library() { return library; }
+std::string XeFG::WithoutMultiFrame() { return state == LoadState::Loaded ? noMultiFrame : "XeFG isn't loaded yet"; }
 void XeFG::SetDebugLines(bool enable) { debugLines = enable; }
 
-void XeFG::Prepare(ID3D12Device* device)
+void XeFG::Prepare(ID3D12Device* device, bool multiFrame)
 {
 	if (!Load())
 		return;
 	const ULONGLONG start = GetTickCount64();
 	// The most usual ones: no jitter in the vectors, near is 1
-	CreatePipelines(device, *PipelinesOf(device), ShadersFor(device, { false, true, false }));
+	const auto& network = multiFrame && multiFrameNetwork ? *multiFrameNetwork : defaultNetwork;
+	CreatePipelines(device, *PipelinesOf(device), network.shaders, ShadersFor(device, network.model, { false, true, false }));
 	Log::Info("XeFG: pipelines created in {} ms", GetTickCount64() - start);
 }
 
@@ -1319,10 +1502,11 @@ xefgd_result_t XeFG::CreateContext(ID3D12Device* device, const xefgd_init_params
 	const DXGI_FORMAT format = TypedFormat(DXGI_FORMAT(params.backBufferFormat));
 	if (params.maxInterpolatedFrames == 0 || params.maxInterpolatedFrames > MaxFrames || params.uiMode > BackBufferHudlessUi ||
 		(format != DXGI_FORMAT_R8G8B8A8_UNORM && format != DXGI_FORMAT_B8G8R8A8_UNORM && format != DXGI_FORMAT_R10G10B10A2_UNORM) ||
-		(params.initFlags & ~(XEFGD_INIT_FLAG_INVERTED_DEPTH | XEFGD_INIT_FLAG_JITTERED_MV)))
+		(params.initFlags & ~(XEFGD_INIT_FLAG_INVERTED_DEPTH | XEFGD_INIT_FLAG_JITTERED_MV)) ||
+		(params.multiFrame && (!multiFrameNetwork || (params.initFlags & XEFGD_INIT_FLAG_JITTERED_MV))))
 	{
-		Log::Error("XeFG: can't be created with format {}, flags {:X}, UI mode {}, {} frames", params.backBufferFormat, params.initFlags,
-			params.uiMode, params.maxInterpolatedFrames);
+		Log::Error("XeFG: can't be created with format {}, flags {:X}, UI mode {}, {} frames, model {}", params.backBufferFormat, params.initFlags,
+			params.uiMode, params.maxInterpolatedFrames, params.multiFrame ? 16 : 18);
 		return InvalidArgument;
 	}
 
@@ -1330,13 +1514,14 @@ xefgd_result_t XeFG::CreateContext(ID3D12Device* device, const xefgd_init_params
 	context->device = device;
 	context->params = params;
 	context->format = format;
+	context->network = params.multiFrame ? multiFrameNetwork.get() : &defaultNetwork;
 	context->variant = { format == DXGI_FORMAT_R10G10B10A2_UNORM, (params.initFlags & XEFGD_INIT_FLAG_INVERTED_DEPTH) != 0,
 		(params.initFlags & XEFGD_INIT_FLAG_JITTERED_MV) != 0 };
-	context->flowShaders = IsAmd(device) ? &AmdFlow : &OtherFlow;
+	context->flowShaders = IsAmd(device) && !params.multiFrame ? &AmdFlow : &OtherFlow;
 	context->pipelines = PipelinesOf(device);
 
 	if (params.outputResolution.x == 0 || params.outputResolution.y == 0 ||
-		!CreatePipelines(device, *context->pipelines, ShadersFor(device, context->variant)) || !CreateHeaps(*context) ||
+		!CreatePipelines(device, *context->pipelines, context->network->shaders, ShadersFor(device, context->network->model, context->variant)) || !CreateHeaps(*context) ||
 		!CreateTensors(*context) || !UploadNumbers(*context))
 		return Failed;
 

@@ -92,7 +92,7 @@ static NGXResult Init(VkInstance instance, VkPhysicalDevice physicalDevice, VkDe
 	if (!vulkanDevice)
 		return NGX_FAIL_PLATFORM_ERROR;
 
-	XeFG::Prepare(vulkanDevice.Get());
+	XeFG::Prepare(vulkanDevice.Get(), Plugin::options.multiFrame);
 	return NGX_SUCCESS;
 }
 

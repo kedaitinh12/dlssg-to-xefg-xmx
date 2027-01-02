@@ -43,6 +43,7 @@ private:
 		uint32_t initFlags = 0;
 		uint32_t uiMode = XEFGD_UI_MODE_AUTO;
 		WaveMatrix::Path waveMatrix = WaveMatrix::Path::None; // int8 wave matrices for the default network
+		bool multiFrame = false; // model 16
 
 		bool operator==(const Settings&) const = default;
 	};

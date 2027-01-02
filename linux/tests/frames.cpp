@@ -3,8 +3,9 @@
 // Generated frames of the Linux library, without a game: a scene that is known at every moment goes in the way NativeScaler gives it (its plugin_sdk/DLSSG.md), and what comes
 // out is compared with the scene at that moment. Runs on any Vulkan driver, Mesa's software renderer too, and needs libxess_fg.dll where the library looks for it.
 //
-//   frames LIBRARY [-size WxH] [-frames N] [-pairs N] [-bits 8|10] [-hudless] [-inverted] [-save FILE] [-against FILE] [-atmost MEAN] [-same] [-quiet]
+//   frames LIBRARY [-size WxH] [-frames N] [-pairs N] [-warm SECONDS] [-bits 8|10] [-hudless] [-inverted] [-save FILE] [-against FILE] [-atmost MEAN] [-same] [-quiet]
 //     -frames   generated ones between two of the game's, 1 to 5
+//     -warm     pairs that don't count, for so long: the library's own kernels are made on a thread, and XeFG's shaders run until they are there
 //     -save     what was generated, as raw texels. -against compares with such a file, and with -same every texel has to be it
 //     -atmost   how far the frames may be from the scene, on average, in parts of 1023
 
@@ -238,8 +239,9 @@ uint32_t Half(float v)
 int main(int argc, char** argv)
 {
 	if (argc < 2)
-		Fail("usage: frames LIBRARY [-size WxH] [-frames N] [-pairs N] [-bits 8|10] [-hudless] [-inverted] [-save FILE] [-against FILE] [-atmost MEAN] [-same] [-quiet]");
+		Fail("usage: frames LIBRARY [-size WxH] [-frames N] [-pairs N] [-warm SECONDS] [-bits 8|10] [-hudless] [-inverted] [-save FILE] [-against FILE] [-atmost MEAN] [-same] [-quiet]");
 	uint32_t count = 1u, pairs = 4u;
+	double warm = 0.0;
 	bool hudless = false, inverted = false, same = false, quiet = false;
 	double atMost = 1e9;
 	std::string save, against;
@@ -250,6 +252,7 @@ int main(int argc, char** argv)
 		if (a == "-size") { if (std::sscanf(next(), "%ux%u", &W, &H) != 2) Fail("-size WxH"); }
 		else if (a == "-frames") count = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-pairs") pairs = static_cast<uint32_t>(std::atoi(next()));
+		else if (a == "-warm") warm = std::atof(next());
 		else if (a == "-bits") tenBit = std::atoi(next()) == 10;
 		else if (a == "-hudless") hudless = true;
 		else if (a == "-inverted") inverted = true;
@@ -401,7 +404,7 @@ int main(int argc, char** argv)
 
 	std::vector<uint32_t> made;
 	double worst = 0.0;
-	for (uint32_t pair = 0u; pair <= pairs; ++pair)
+	const auto show = [&](uint32_t pair, bool counts)
 	{
 		const float t = float(pair);
 		for (uint32_t y = 0u; y < H; ++y)
@@ -440,7 +443,7 @@ int main(int argc, char** argv)
 				const VkBufferImageCopy c = Whole();
 				vkCmdCopyImageToBuffer(list, outputs[i].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, down.buffer, 1u, &c);
 			});
-			if (pair == 0u)
+			if (pair == 0u || !counts)
 				continue;
 			const float moment = float(pair - 1u) + float(i + 1u) / float(count + 1u);
 			double sum = 0.0, nearest = 0.0;
@@ -461,7 +464,13 @@ int main(int argc, char** argv)
 				Fail("it's the game's picture once more, and not a generated one");
 			made.insert(made.end(), down.texels, down.texels + size_t(W) * H);
 		}
-	}
+	};
+	const auto start = std::chrono::steady_clock::now();
+	while (std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < warm)
+		for (uint32_t pair = 0u; pair < 2u; ++pair)
+			show(pair, false);
+	for (uint32_t pair = 0u; pair <= pairs; ++pair)
+		show(pair, true);
 	good(release(handle), "ReleaseFeature");
 	good(shutdown(device), "Shutdown");
 

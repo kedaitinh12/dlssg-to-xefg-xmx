@@ -798,9 +798,11 @@ bool FrameGenerator::CreateContext()
 	initParams.initFlags = settings.initFlags;
 	initParams.maxInterpolatedFrames = MaxFrames;
 	initParams.uiMode = settings.uiMode;
+	initParams.multiFrame = settings.multiFrame;
 
-	Log::Info("Creating XeFG context: {}x{}, format: {}{}, flags: {:X}, ui mode: {}", settings.width, settings.height,
-		(uint32_t)XeFGFormat(), Hdr16() ? " (HDR10, converted from and to 16-bit HDR)" : "", settings.initFlags, settings.uiMode);
+	Log::Info("Creating XeFG context: {}x{}, format: {}{}, flags: {:X}, ui mode: {}, model {}", settings.width, settings.height,
+		(uint32_t)XeFGFormat(), Hdr16() ? " (HDR10, converted from and to 16-bit HDR)" : "", settings.initFlags, settings.uiMode,
+		settings.multiFrame ? 16 : 18);
 
 	if (auto result = XeFG::CreateContext(device.Get(), initParams, &newContext->handle); result != XEFGD_RESULT_SUCCESS)
 	{
@@ -822,6 +824,19 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	auto backbuffer = params.GetOr<ID3D12Resource*>("DLSSG.Backbuffer", nullptr);
 	auto hudless = params.GetOr<ID3D12Resource*>("DLSSG.HUDLess", nullptr);
 	Plugin::hudlessProvided = hudless != nullptr;
+
+	// Model 16's shaders for other GPUs have no way to take the jitter out of motion vectors
+	const bool jittered = params.GetOr<uint32_t>("DLSSG.MvecJittered", 0) != 0;
+	const bool multiFrame = Plugin::options.multiFrame && XeFG::WithoutMultiFrame().empty() && !jittered;
+	static bool warnedJittered = false;
+	if (Plugin::options.multiFrame && jittered && !std::exchange(warnedJittered, true))
+		Log::Warn("The game's motion vectors have the jitter in them, which model 16 can't take out: model 18 runs");
+	// The motion map, the blend and the scaled flows of the port are made for model 18's stem and flow nets
+	if (multiFrame)
+	{
+		tweaks.sharpBlend = tweaks.cleanUi = tweaks.motionMap = tweaks.shareFlows = tweaks.share = false;
+		tweaks.ownFlows = true;
+	}
 
 	const bool cleanUi = Plugin::options.uiInterpolation && tweaks.cleanUi && tweaks.sharpBlend && Plugin::options.cleanUiStrength > 0;
 
@@ -852,7 +867,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	}
 
 	wanted.initFlags = (depthInverted ? XEFGD_INIT_FLAG_INVERTED_DEPTH : 0) |
-		(params.GetOr<uint32_t>("DLSSG.MvecJittered", 0) ? XEFGD_INIT_FLAG_JITTERED_MV : 0);
+		(jittered ? XEFGD_INIT_FLAG_JITTERED_MV : 0);
+	wanted.multiFrame = multiFrame;
 	wanted.uiMode = hudless ? XEFGD_UI_MODE_BACKBUFFER_HUDLESS : XEFGD_UI_MODE_AUTO;
 	wanted.waveMatrix = PickWaveMatrix(device.Get());
 
@@ -1022,7 +1038,7 @@ void FrameGenerator::Repeats(std::string why, bool failed)
 void FrameGenerator::Report(uint32_t frameCount, const std::string& why) const
 {
 	Plugin::Report({ settings.width, settings.height, frameCount, settings.uiMode != XEFGD_UI_MODE_AUTO,
-		settings.waveMatrix, context == nullptr && createFailed, Hdr16(), why });
+		settings.waveMatrix, settings.multiFrame ? 16u : 18u, context == nullptr && createFailed, Hdr16(), why });
 }
 
 FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsCommandList* cmdList, D3D12_RESOURCE_DESC outputDesc,
@@ -1100,7 +1116,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		tweaks.sharpBlend, tweaks.motionMap, newer.quarters, tweaks.ownFlows,
 		{ tweaks.cleanUi && Plugin::options.uiInterpolation && Plugin::options.cleanUiStrength > 0, frameIndex == 1,
 			uint32_t(Plugin::options.cleanUiStrength), Plugin::options.cleanUiOverlay, centre },
-		tweaks.choice);
+		tweaks.choice, settings.multiFrame ? 16 : 18);
 
 	const auto result = XeFG::Execute(context->handle, cmdList, params, time);
 	ran |= NetworkPort::End();
@@ -1253,7 +1269,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	{
 		CaptureRealFrame(cmdList, params);
 		Report(frameCount, lastRepeated);
-		SpeedTest::Captured(this, { device.Get(), context.get(), settings.width, settings.height, frameCount, settings.waveMatrix, Hdr16() });
+		SpeedTest::Captured(this, { device.Get(), context.get(), settings.width, settings.height, frameCount, settings.waveMatrix, Hdr16(), settings.multiFrame });
 	}
 
 	const auto result = Interpolate(cmdList, output->GetDesc(), frameIndex, frameCount, time);

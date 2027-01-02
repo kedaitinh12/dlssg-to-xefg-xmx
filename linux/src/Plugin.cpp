@@ -83,6 +83,8 @@ namespace
 		SetTweak(options.shareFlows, true, "SHARE_FLOWS");
 		options.uiInterpolation = Start("UI_INTERPOLATION", "UiInterpolation", true);
 
+		options.multiFrame = Settings::Number("MODEL").value_or(Saved("Model", 18)) == 16;
+
 		const auto variant = WaveMatrices(Settings::Number("VARIANT").value_or(Saved("WaveMatrices", int32_t(WaveMatrices::Auto))));
 		if (options.stock)
 			options.waveMatrices = WaveMatrices::Off;
@@ -185,7 +187,7 @@ namespace
 
 		if (active && !current.failed)
 		{
-			line += std::format(" \xC2\xB7 {}", VariantName(current.waveMatrix));
+			line += std::format(" \xC2\xB7 model {} \xC2\xB7 {}", current.model, VariantName(current.waveMatrix));
 			// XeFG's own shaders run the other parts, all of them until the kernels are compiled
 			if (const uint32_t ported = NetworkPort::PortedParts();
 				current.waveMatrix != WaveMatrix::Path::None && ported < NetworkPort::Parts && !testing)
@@ -220,6 +222,31 @@ namespace
 		const bool noCoop = Plugin::cooperativeMatrices != Plugin::Support::Yes, noDot = Plugin::dotProducts != Plugin::Support::Yes,
 			noCuda = Plugin::cuda != Plugin::Support::Yes, none = noCoop && noDot && noCuda;
 
+		const bool defaultModel = []
+			{
+				std::scoped_lock lock(mutex);
+				return status.model == 18;
+			}();
+		const std::string without = XeFG::WithoutMultiFrame();
+		const char* const models[] = { "18 (default)", "16 (multi-frame)" };
+		const bool missing[] = { false, !without.empty() };
+		const std::string heldModel = Held("MODEL");
+		int32_t model = Plugin::options.multiFrame && without.empty();
+		api->Disabled(!heldModel.empty() || !without.empty());
+
+		if (api->Combo("Model", &model, models, int32_t(std::size(models)), missing))
+		{
+			Plugin::options.multiFrame = model == 1;
+			api->SetInt(self, "Model", model == 1 ? 16 : 18);
+		}
+
+		api->ItemTooltip((Fixed(heldModel) + "The network that makes the frames. Both are Intel's.\n"
+			"18: what XeFG runs on other GPUs than Intel's. Faster, and the only one with Cleaner UI and Sharper edge.\n"
+			"16: what XeFG runs on Intel's XMX, made for 3X and 4X. Takes longer, compare the two in your game.\n"
+			"Games whose motion vectors have the jitter in them get 18 whatever is picked."
+			+ (without.empty() ? "" : "\n  16 isn't there: " + without)).c_str());
+		api->Disabled(false);
+
 		const char* const items[] = { StockName, "Auto", DotName, CoopName, CudaName };
 		constexpr WaveMatrices values[] = { WaveMatrices::Off, WaveMatrices::Auto, WaveMatrices::DotProduct, WaveMatrices::CooperativeMatrix,
 			WaveMatrices::Cuda };
@@ -253,7 +280,7 @@ namespace
 			  "Changing it recreates XeFG's context.")).c_str());
 		api->Disabled(false);
 
-		const std::string cleanUi = !Plugin::options.uiInterpolation ? "Only for interpolated UI, turn on UI interpolation."
+		const std::string cleanUi = !defaultModel ? "Only for model 18." : !Plugin::options.uiInterpolation ? "Only for interpolated UI, turn on UI interpolation."
 			: !Plugin::options.cleanUi ? "Off by an environment variable."
 			: Plugin::options.cleanUiStrength == 0 ? "Off, its strength is 0."
 			: Plugin::cleanUiRan ? "It ran in the last fake frame."
@@ -261,7 +288,7 @@ namespace
 
 		int32_t strength = Plugin::options.cleanUiStrength;
 		held = HeldByStock().empty() ? Held("CLEAN_UI_STRENGTH") : HeldByStock();
-		const bool cleans = Plugin::options.cleanUi && Plugin::options.uiInterpolation;
+		const bool cleans = Plugin::options.cleanUi && Plugin::options.uiInterpolation && defaultModel;
 		api->Disabled(!cleans || !held.empty());
 
 		if (api->SliderInt("Cleaner UI strength", &strength, 0, 200, "%d%%"))
@@ -290,7 +317,7 @@ namespace
 
 		bool sharperEdge = Plugin::options.sharperEdge;
 		held = HeldByStock().empty() ? Held("SHARPER_EDGE") : HeldByStock();
-		api->Disabled(!held.empty());
+		api->Disabled(!held.empty() || !defaultModel);
 
 		if (api->Checkbox("Sharper edge", &sharperEdge))
 		{

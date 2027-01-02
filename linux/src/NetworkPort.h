@@ -106,6 +106,8 @@ namespace NetworkPort
 		Centre centre;
 	};
 	//
+	// model: 16 is XeFG's multi-frame network. Only its U-Net runs on the port's kernels, and sharp and the scaled flows aren't for it
+	//
 	// choice: what runs in the place of what always does, any real frame can have another. All give the same frames. A kernel that
 	// isn't there yet or can't be created leaves what always runs
 	struct Choice
@@ -118,7 +120,8 @@ namespace NetworkPort
 		bool operator==(const Choice&) const = default;
 	};
 	void Begin(ID3D12GraphicsCommandList* list, WaveMatrix::Path path, float time, Pair pair = {}, bool paddedSplat = false,
-		bool sharp = false, bool motionMap = true, bool quarters = false, bool xefgUpsample = false, StillUi stillUi = {}, Choice choice = {});
+		bool sharp = false, bool motionMap = true, bool quarters = false, bool xefgUpsample = false, StillUi stillUi = {}, Choice choice = {},
+		uint32_t model = 18);
 
 	// Whether Choice::newPasses is known to be faster on the device's GPU: on AMD's RDNA2, RDNA3 and RDNA4 and NVIDIA's RTX 50. By
 	// 0.7 to 1.7% in six tests on an RX 6700M, an RX 6650 XT and an RX 7900 XT, 1 to 2% on an RX 9070 XT, and 2.2% in one test on an

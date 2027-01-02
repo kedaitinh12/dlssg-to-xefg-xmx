@@ -14,18 +14,31 @@ run() {
 }
 if [ -n "$validate" ]; then
     export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
-    run 6 -size 320x180 -frames 3
-    run 6 -size 320x180 -frames 2 -bits 10 -inverted
-    run 15 -size 320x180 -frames 2 -hudless
-else
-    for stock in 0 1; do
-        run 6 DLSSG_TO_XEFG_STOCK=$stock -size 320x180 -frames 1
-        run 6 DLSSG_TO_XEFG_STOCK=$stock -size 320x180 -frames 3
-        run 6 DLSSG_TO_XEFG_STOCK=$stock -size 320x180 -frames 3 -bits 10
-        run 6 DLSSG_TO_XEFG_STOCK=$stock -size 320x180 -frames 5
-        run 6 DLSSG_TO_XEFG_STOCK=$stock -size 320x180 -frames 2 -inverted
-        run 15 DLSSG_TO_XEFG_STOCK=$stock -size 320x180 -frames 2 -hudless
+    for model in 18 16; do
+        run 8 DLSSG_TO_XEFG_MODEL=$model -size 320x180 -frames 3
+        run 8 DLSSG_TO_XEFG_MODEL=$model -size 320x180 -frames 2 -bits 10 -inverted
+        run 15 DLSSG_TO_XEFG_MODEL=$model -size 320x180 -frames 2 -hudless
+        run 8 DLSSG_TO_XEFG_MODEL=$model DLSSG_TO_XEFG_VARIANT=5 -size 320x180 -frames 1 -warm 20
     done
-    run 6 -size 640x360 -frames 3
+else
+    for model in 18 16; do
+        for stock in 0 1; do
+            run 8 DLSSG_TO_XEFG_MODEL=$model DLSSG_TO_XEFG_STOCK=$stock -size 320x180 -frames 1
+            run 8 DLSSG_TO_XEFG_MODEL=$model DLSSG_TO_XEFG_STOCK=$stock -size 320x180 -frames 3
+            run 8 DLSSG_TO_XEFG_MODEL=$model DLSSG_TO_XEFG_STOCK=$stock -size 320x180 -frames 3 -bits 10
+            run 8 DLSSG_TO_XEFG_MODEL=$model DLSSG_TO_XEFG_STOCK=$stock -size 320x180 -frames 5
+            run 8 DLSSG_TO_XEFG_MODEL=$model DLSSG_TO_XEFG_STOCK=$stock -size 320x180 -frames 2 -inverted
+            run 15 DLSSG_TO_XEFG_MODEL=$model DLSSG_TO_XEFG_STOCK=$stock -size 320x180 -frames 2 -hudless
+        done
+        # The library's kernels on int8 dot products in the place of XeFG's shaders: every texel has to be the same
+        file=$(mktemp)
+        for size in 320x180 500x300; do
+            run 8 DLSSG_TO_XEFG_MODEL=$model DLSSG_TO_XEFG_VARIANT=0 -size $size -frames 2 -warm 20 -save "$file"
+            run 8 DLSSG_TO_XEFG_MODEL=$model DLSSG_TO_XEFG_VARIANT=5 -size $size -frames 2 -warm 20 -against "$file" -same
+            grep "on the port's kernels" "$(dirname "$library")/XeMFG.log" || { echo "no kernel of the library's ran"; failed=1; }
+        done
+        rm -f "$file"
+        run 8 DLSSG_TO_XEFG_MODEL=$model -size 640x360 -frames 3
+    done
 fi
 exit $failed
