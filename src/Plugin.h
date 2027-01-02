@@ -147,6 +147,8 @@ namespace Plugin
 		std::atomic_bool hudAlphaComposite = false;
 		// Cleaner UI in a game that gives no picture without interface: by the shown one's alpha, where that tells (HudByAlpha, XEFG_HUD_BY_ALPHA)
 		std::atomic_bool hudByAlpha = false;
+		// The picture without interface is looked for in what the game draws, where the game gives none (src/hudless/FindHudless.h, FindHudless, XEFG_FIND_HUDLESS)
+		std::atomic_bool findHudless = false;
 		// Panels that slide, where the game gives no picture without interface: they go as a whole (HudPanels, XEFG_HUD_PANELS)
 		std::atomic_bool hudPanels = false;
 		// Debug overlay (not saved): paints detected Tier 2 / Tier 3 HUD mask pixels magenta
@@ -211,6 +213,7 @@ namespace Plugin
 		std::atomic_int32_t nvDlssPreset = 0, nvDlssdPreset = 0;
 		// Ignores game-supplied DLSSG.Reset (fixes games that spam Reset=1 every frame; internal safety resets still apply)
 		std::atomic_bool ignoreGameReset = false;
+		std::atomic_bool pauseInMenus = true; // PauseInMenus, GamePause.h
 		// O1a D3D12 queue overlap: 0 = Off (Overlap=0 / XEFG_OVERLAP=0), 1 = Host only (Overlap=1 / XEFG_OVERLAP=1),
 		// 2 = Host + DLSS-G (default). It only arms when the queue pattern allows it.
 		std::atomic_int32_t overlapMode = 2;

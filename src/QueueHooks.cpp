@@ -239,6 +239,7 @@ namespace
 
 		std::atomic<ExecuteBridgeHandlerFn> bridgeHandler{ nullptr };
 		std::atomic<bool> bridgeActive{ false };
+		std::atomic<ExecuteObserverFn> executeObserver{ nullptr };
 
 		std::atomic<bool> probeInstalled{ false };
 		std::atomic<bool> probeRecording{ false };
@@ -907,8 +908,8 @@ namespace
 		s.queueWaitHook.UnpatchAll(&HookQueueWait);
 		s.fenceSetEventHook.UnpatchAll(&HookFenceSetEventOnCompletion);
 		s.fenceSignalHook.UnpatchAll(&HookFenceSignal);
-		// Keep ExecuteCommandLists hooked if the Intel DIRECT bridge is using it.
-		if (!s.bridgeActive.load(std::memory_order_acquire))
+		// Keep ExecuteCommandLists hooked if the Intel DIRECT bridge is using it, or somebody is told of the lists.
+		if (!s.bridgeActive.load(std::memory_order_acquire) && !s.executeObserver.load(std::memory_order_acquire))
 			s.execHook.UnpatchAll(&HookExecuteCommandLists);
 	}
 
@@ -1084,6 +1085,8 @@ namespace
 		}
 		ScopedInside insideGuard;
 		void* const caller = XEFG_RETURN_ADDRESS();
+		if (const auto observer = s.executeObserver.load(std::memory_order_acquire); observer && ppCommandLists)
+			observer(self, numCommandLists, ppCommandLists);
 
 		const bool recording = s.probeRecording.load(std::memory_order_acquire);
 		const bool ovArmed = s.overlap.armed.load(std::memory_order_acquire);
@@ -1436,6 +1439,14 @@ bool HookQueueExecuteForBridge(ID3D12CommandQueue* queue) noexcept
 {
 	if (!queue)
 		return false;
+	return State().execHook.Patch(queue, &HookExecuteCommandLists);
+}
+
+bool ObserveExecute(ID3D12CommandQueue* queue, ExecuteObserverFn observer) noexcept
+{
+	if (!queue || !observer)
+		return false;
+	State().executeObserver.store(observer, std::memory_order_release);
 	return State().execHook.Patch(queue, &HookExecuteCommandLists);
 }
 

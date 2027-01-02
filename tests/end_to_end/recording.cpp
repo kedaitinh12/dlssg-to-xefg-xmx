@@ -11,6 +11,7 @@
 // -save    the generated frames one after the other, 32 bits for a pixel
 // -card    on the machine's graphics card in place of WARP
 // -record  presses the menu's "Record 8 frames" before the last round, and waits until that is written. The folder's name goes into this file
+// -report  presses the menu's "Make a report to send" behind the last round, and waits until that is written. Where it is goes into this file (report_test.py)
 //
 // Not every frame can be told: where the game's frames came unevenly the one between wasn't in the middle, and a generated one always is.
 
@@ -156,7 +157,7 @@ bool MenuSays(const std::string& text)
 int main(int argc, char** argv)
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
-	std::string dll, folder, save, record;
+	std::string dll, folder, save, record, report;
 	std::vector<std::string> statuses;
 	double most[2] = { -1.0, -1.0 };
 	int rounds = 3;
@@ -179,6 +180,7 @@ int main(int argc, char** argv)
 		else if (a == "-save") save = next();
 		else if (a == "-card") card = true;
 		else if (a == "-record") record = next();
+		else if (a == "-report") report = next();
 		else if (a == "-debug") listen = true;
 		else if (a[0] == '-') { std::printf("FAIL: %s?\n", a.c_str()); return 2; }
 		else (dll.empty() ? dll : folder) = a;
@@ -269,6 +271,19 @@ int main(int argc, char** argv)
 		std::printf("recorded in \"%s\"\n", in.c_str());
 		std::ofstream(record, std::ios::binary) << in;
 		ok = ok && !in.empty();
+	}
+	if (!report.empty())
+	{
+		gPlugin.press = "Make a report to send##Report";
+		MenuSays("");
+		for (int i = 0; i < 600 && !MenuSays("the report is written, ") && !MenuSays("no report: "); ++i) Sleep(100);
+		std::string file;
+		for (const std::string& line : gPlugin.shown) // it's the last on its line
+			if (const size_t written = line.find("the report is written, "); written != std::string::npos) file = line.substr(line.find(": ", written) + 2);
+			else if (const size_t none = line.find("no report: "); none != std::string::npos) std::printf("  %s\n", line.c_str() + none);
+		std::printf("the report is \"%s\"\n", file.c_str());
+		std::ofstream(report, std::ios::binary) << file;
+		ok = ok && !file.empty() && gPlugin.press.empty();
 	}
 	for (const std::string& s : statuses)
 	{

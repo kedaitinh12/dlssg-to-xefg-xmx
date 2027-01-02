@@ -28,5 +28,7 @@ Both are off, both leave the picture as it is, and nobody has run them on a card
 
 - **Network in one chain (DX12, RTX)**: the largest part of the network goes from layer to layer in memory of its own. Your card's result is compared with the usual one first;
   one different pixel, and it stays off. Needs 42 MB at 1080p, 71 at 1440p, 158 at 4K.
-- **Network by ACO's kernels (DX12, RX 7000/9000)**: machine code from the compiler of Linux' AMD driver. The mod compares every step with the usual one, then times both for
+- **Network by ACO's kernels (DX12, RX 7000/9000)**: machine code from the compiler of Linux' AMD driver. Integrated chips of RDNA 3 and 3.5 (780M, 880M, 890M, 8060S) have it, too, if AMD's
+  driver gives Direct3D 12 their matrix cores. The mod compares every step with the usual one, then times both for
   about ten seconds and keeps the faster one. **Its last step with the composition** goes further, and needs *Warp colors in composition (DX12)*.
+  In a Vulkan game the same option works with AMD's own driver for Windows, from the next start of the game on, without the last step. No card has tried it yet.

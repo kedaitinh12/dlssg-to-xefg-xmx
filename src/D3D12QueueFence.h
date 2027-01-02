@@ -372,6 +372,17 @@ namespace D3D12QueueFence
 		return patchedAny;
 	}
 
+	// A queue that the game's side named, which can be of another kind than the two above (an overlay's, or Streamline's own)
+	enum class Watched : uint8_t { No, Already, New };
+	inline Watched Watch(ID3D12CommandQueue* queue) noexcept
+	{
+		if (!queue || !detail::S().installed.load(std::memory_order_acquire))
+			return Watched::No;
+		if (detail::FindOriginal(queue))
+			return Watched::Already;
+		return !detail::PatchQueueVtable(queue) ? Watched::No : detail::FindOriginal(queue) ? Watched::New : Watched::Already;
+	}
+
 	// Best-effort retry for any retained queues whose Signal() previously failed, followed by a bounded wait for all
 	// tracked per-queue fences during shutdown before DeferredDestroy::Collect(true).
 	inline void WaitAllPending(DWORD timeoutMs = 1000) noexcept

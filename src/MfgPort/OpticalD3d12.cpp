@@ -8,6 +8,7 @@
 #include "KernelCreate.h"
 #include "../CurvedFrames.h"
 #include "../SharperEdge.h"
+#include "../StackRoom.h"
 #include "../StillShadows.h"
 #include "../InterfaceShown.h"
 #include "XemfgInterfaceShown.h"
@@ -1130,7 +1131,7 @@ namespace
 			D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
 			desc.pRootSignature = gRt.hudComposeRs.Get();
 			desc.CS = { g_XemfgInterfaceShown, sizeof(g_XemfgInterfaceShown) };
-			const HRESULT hr = gRt.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&gRt.psoInterfaceShown));
+			const HRESULT hr = stack_room::ComputePipeline(gRt.device, &desc, IID_PPV_ARGS(&gRt.psoInterfaceShown));
 			gRt.interfaceShownFailed = FAILED(hr);
 			EmitLog("interface_shown", std::format(R"({{"state":"{}","hr":"{:#010x}"}})", FAILED(hr) ? "off" : "on", static_cast<uint32_t>(hr)));
 		}

@@ -51,6 +51,8 @@ Press **Save Settings** and restart the game. Turn frame generation on in the ga
 
 - OptiScaler says *Current DLSSG state: ON* with the number of frames that you chose.
 - `Setup.bat`, **Check**, says that nothing is missing.
+- **Language** under *Settings* in the mod's tab: English or Vietnamese (Tiếng Việt). OptiScaler's font lacks some Vietnamese letters, so they are shown with fewer marks. For all of them
+  set `TTFFontPath=C:\Windows\Fonts\segoeui.ttf` under `[Menu]` in `OptiScaler.ini`. How to add a language: `README.txt` in `custom\XeMFG XMX\dlssg\languages`.
 - The mod's own tab under **PLUGINS** says which network path runs, and every setting has a line beside it that says what it does right now.
 - `custom\XeMFG XMX\dlssg\dlssg_to_xefg_intel_is_better.log` has a line *Creating XeFG context* with the size and the model.
 

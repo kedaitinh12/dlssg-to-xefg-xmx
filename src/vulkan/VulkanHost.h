@@ -56,6 +56,9 @@ namespace VulkanHost
 		bool storageImageExtendedFormats = false;
 		// Vulkan 1.0 shaderInt16, the game's own or added
 		bool shaderInt16 = false;
+		// What ACO's kernels need (AcoVulkan.h) is on the device. Otherwise why not: VulkanPolicy::AcoOnVulkan's answer
+		bool aco = false;
+		const char* acoReason = "driver";
 	};
 
 	// Installs the hooks, or arranges for them to be installed when vulkan-1.dll is loaded. Later calls do nothing. Not

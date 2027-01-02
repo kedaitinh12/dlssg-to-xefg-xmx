@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Menu.h"
 
+#include "MenuWords.h"
 #include "PluginBridge.h"
+#include "../Log.h"
 #include "../PerfOptions.h"
 #include "../../third_party/imgui/imgui.h"
 #include "../../third_party/imgui/imgui_impl_dx12.h"
@@ -11,11 +13,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <iterator>
 #include <string>
 
 namespace xemfg_standalone
 {
+namespace ImGui = menu_words; // Dear ImGui, in the menu's language
+
 namespace
 {
 constexpr uint32_t kDescriptors = 64u;
@@ -157,6 +162,74 @@ void PresetButtons()
 	else if (xefg_perf::gPresetUndo != nullptr)
 		ImGui::NewLine();
 }
+
+void LanguageRow()
+{
+	if (menu_language::Languages().size() < 2u)
+		return; // no files: there is nothing to pick
+	std::string names;
+	for (const std::string& name : menu_language::Names())
+		names.append(name).push_back('\0');
+	int chosen = menu_language::ChosenIndex();
+	if (::ImGui::Combo(menu_language::Label("Language").c_str(), &chosen, names.c_str()))
+	{
+		menu_language::Choose(menu_language::Languages()[static_cast<size_t>(chosen)].code);
+		KeepPluginSetting("Language", menu_language::Chosen());
+	}
+	Tip("Of this menu and of the mod's own tab. What a language's file doesn't have stays in English. The files are in the folder languages beside the mod's\n"
+		"dll, and README.txt there says how to add one.");
+	if (menu_language::FontSays() == menu_language::Font::Lacks)
+		ImGui::TextDisabled("None of Windows' fonts here has the letters of this language");
+}
+
+std::filesystem::path FontFile(const wchar_t* name)
+{
+	wchar_t windows[MAX_PATH]{};
+	return GetWindowsDirectoryW(windows, MAX_PATH) != 0u ? std::filesystem::path(windows) / L"Fonts" / name : std::filesystem::path();
+}
+
+ImFont* AddFont(const std::filesystem::path& file, bool onTop)
+{
+	const std::u8string name = file.u8string();
+	ImFontConfig config;
+	config.MergeMode = onTop;
+	return ImGui::GetIO().Fonts->AddFontFromFileTTF(reinterpret_cast<const char*>(name.c_str()), 18.0f, &config);
+}
+
+// Segoe UI has what is written with Latin, Greek or Cyrillic letters, Vietnamese too. For the others, and where Segoe UI isn't there (Wine), the
+// first of Windows' fonts that has the rest is laid over it. Between two pictures
+void FontFor(const std::string& code)
+{
+	static constexpr struct
+	{
+		const char* code; // whose font it is. The three write some of the same letters in other ways
+		const wchar_t* file;
+	} kFonts[] = { { "ja", L"YuGothR.ttc" }, { "ja", L"msgothic.ttc" }, { "ko", L"malgun.ttf" }, { "", L"tahoma.ttf" }, { "", L"arial.ttf" }, { "zh", L"msyh.ttc" }, { "zh", L"msjh.ttc" },
+		{ "", L"msyh.ttc" }, { "", L"LeelawUI.ttf" } };
+	const auto segoe = FontFile(L"segoeui.ttf");
+	menu_language::Ranges letters = menu_language::LettersOfFile(segoe);
+	if (letters.empty())
+		letters = menu_language::LettersOfImGui();
+	if (!code.empty() && !menu_language::Shows(code, letters))
+		for (const auto& font : kFonts)
+		{
+			if (font.code[0] != '\0' && code.compare(0u, 2u, font.code) != 0)
+				continue;
+			const auto file = FontFile(font.file);
+			menu_language::Ranges both = menu_language::LettersOfFile(file);
+			both.insert(both.end(), letters.begin(), letters.end());
+			if (menu_language::Shows(code, both) && AddFont(file, true))
+			{
+				letters = std::move(both);
+				break;
+			}
+		}
+	menu_language::SetLetters(std::move(letters));
+	if (!code.empty())
+		Log::Write("info", "standalone: the menu's language is " + code + ", " + std::to_string(menu_language::Lines()) + " lines, " +
+			(menu_language::FontSays() == menu_language::Font::Fits ? "and the font has all of its letters" :
+			menu_language::FontSays() == menu_language::Font::WithoutMarks ? "some letters without a mark" : "but the font hasn't its letters"));
+}
 } // namespace
 
 bool Menu::Start(ID3D12Device* device, ID3D12CommandQueue* queue, DXGI_FORMAT format) noexcept
@@ -181,14 +254,9 @@ bool Menu::Start(ID3D12Device* device, ID3D12CommandQueue* queue, DXGI_FORMAT fo
 	ImGui::StyleColorsDark();
 	ImGui::GetStyle().WindowRounding = 6.0f;
 	ImGui::GetStyle().FrameRounding = 3.0f;
-	wchar_t windows[MAX_PATH]{};
-	char font[MAX_PATH * 3]{};
-	if (GetWindowsDirectoryW(windows, MAX_PATH) != 0u &&
-		WideCharToMultiByte(CP_UTF8, 0, (std::wstring(windows) + L"\\Fonts\\segoeui.ttf").c_str(), -1, font, static_cast<int>(sizeof(font)), nullptr, nullptr) > 0 &&
-		GetFileAttributesA(font) != INVALID_FILE_ATTRIBUTES)
-		io.Fonts->AddFontFromFileTTF(font, 18.0f);
-	else
+	if (std::error_code ec; !std::filesystem::exists(FontFile(L"segoeui.ttf"), ec) || !AddFont(FontFile(L"segoeui.ttf"), false))
 		io.Fonts->AddFontDefault();
+	fontFor.reset();
 
 	ImGui_ImplDX12_InitInfo info{};
 	info.Device = device;
@@ -275,6 +343,8 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	if (news.tooMuch)
 		ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "The graphics card can't make the frames in time. Fewer frames, lower settings or a limit\nto the game's frame rate make room");
 
+	LanguageRow();
+
 	ImGui::SeparatorText("Everything at once, in the other tab too");
 	PresetButtons();
 
@@ -359,6 +429,12 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	Tip("Where the graphics card is what holds the game up, its pictures wait for it, and with them what you did. The game goes on to its next picture\n"
 		"later then. Less delay, and hardly any frames a second for it. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside\n"
 		"the game.");
+	ImGui::Checkbox("One more picture on its way while the game is held back", &s.oneMore);
+	Tip("Some games begin a picture only when the display has taken the one before. While they're held back, for the display or to keep them from working\n"
+		"ahead, that wait comes on top, and the game gets slower and uneven. With this such a game may have a second picture on its way, where that helps,\n"
+		"and has its own number back as soon as it isn't held any more. Other games aren't touched. DirectX 10 to 12 and Vulkan, not from outside the game.");
+	if (const uint32_t waits = block.gameWaits.load(std::memory_order_relaxed); waits != kWaitsNot)
+		ImGui::TextDisabled(waits == kWaitsOneMore ? "This game waits for its pictures, and may have one more on its way now" : "This game waits for its pictures, and has its own number on their way");
 	ImGui::EndDisabled();
 	if (news.radeon)
 	{
@@ -622,6 +698,11 @@ bool Menu::Draw(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12GraphicsC
 		last = now.QuadPart;
 		ImGui::GetStyle().FontScaleMain = std::clamp(static_cast<float>(height) / 1080.0f, 0.75f, 3.0f);
 		Feed(block, width, height);
+		if (fontFor != menu_language::Chosen())
+		{
+			fontFor = menu_language::Chosen();
+			FontFor(*fontFor);
+		}
 
 		ImGui_ImplDX12_NewFrame();
 		ImGui::NewFrame();

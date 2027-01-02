@@ -360,7 +360,7 @@ Fork arithmetic modifications in W1c (only two locations):
   build 33. How that chain runs at a part of its size (step 0 on a tensor, step 11 by step 9's kernel) is after **Valarck**'s v22.1
   (`build_unet_wmma.py`, GPL-3.0), with the two passes named under *The U-Net at a part of its size*. The emulation for WARP and the check against plain sums (`tools/VerifyXeFgUNetChain.cpp`) are this mod's.
 
-### The U-Net's machine code from ACO for RDNA 3 and 4 (Overclockers' XeFG-Native-ACO)
+### The U-Net's machine code from ACO for RDNA 3, 3.5 and 4 (Overclockers' XeFG-Native-ACO)
 - `src/MfgPort/Aco/kernels` is `pool_stripe.comp`, `pool_pairs.comp`, `stripe_conv.comp`, `decoder_cells.comp`, `tail_low_tile.comp` and `layout.glsl` of
   **XeFG-Native-ACO** by **Overclockers** (v14-preview, commit `27b8489`, GPL-3.0), unchanged. Which kernel runs which layer on which cards, what it is given and in
   how many groups (`AcoUNetPolicy.h`), its root signature, and how AMD's driver is given the machine code (`AcoUNetD3d12.h`) are from there, too, by way of
@@ -368,7 +368,10 @@ Fork arithmetic modifications in W1c (only two locations):
   idea to compare every step in the game before it is used. None of AMD's headers is here.
 - `src/MfgPort/Aco/aco_unet.bin` is what `tools/aco` makes of these files with the compiler of **Mesa** 25.2.8 (ACO, MIT), and nobody else's compiled kernels are in it.
   `tools/aco/patch_mesa.py`, `compile_null.cpp` and `BuildAcoUNet.py` are after Valarck's `experiments/aco-win-rdna2` (`patch_mesa.py`, `dump.inc`,
-  `compile_null.cpp`, `overclockers_objects.py`, GPL-3.0), and the code they make is the same.
+  `compile_null.cpp`, `overclockers_objects.py`, GPL-3.0), and the code they make is the same. RDNA 3.5's four chips are this mod's. Which card's number is which chip is from
+  the **PCI ID Repository** (`pci.ids`, GPL-2.0-or-later or BSD-3-Clause) and Mesa, and a chip's number in an ELF from **LLVM** (`ELF.h`, Apache-2.0 with LLVM exceptions).
+- That AMD's Vulkan driver for Windows takes the same machine code inside a binary of `VK_KHR_pipeline_binary` (`src/MfgPort/Aco/AcoPalBinary.h`, `src/vulkan/AcoVulkanDriver.h`)
+  is the method of **d4r** by **countervolts** (GPL-3.0-only). The code for it is this mod's own, and none of d4r's shaders or compiled kernels is here.
 - `tests/aco/emulator.h` and the check in `aco_unet_test.cpp` are after `check_unet.cpp` and `check_overclockers.cpp` there (GPL-3.0).
 - `src/MfgPort/Aco/kernels/tail_compose.comp` (the last layer and the composition in one) is `experiments/native-aco/kernels/tail_compose_map.comp` of XeFG-Native-ACO
   v14-preview by way of Valarck's `src/aco/overclockers/tail_compose.comp` (same commits, GPL-3.0), changed: it reads this mod's motion map, flow map and turn of the
@@ -499,11 +502,20 @@ Fork arithmetic modifications in W1c (only two locations):
 - That the scene and the interface of a picture can be on several command lists, whose order is only known when they are handed over (`Between` in
   `third_party/scene_feed/scene_feed/layer_policy.h`), is after `nr_asi_hudcap.cpp` of **DLSSNR-RDNA3** (MIT, Copyright (c) 2026 mochizuki0323).
   So is that in Vulkan the picture is copied before a render pass that keeps what is in the window's image (`BackPicture` there).
+- That a game which waits for its swap chain is slowed by a picture that is held back, that one more on its way is enough, and that it is taken back by a wait
+  (`OneMore` in `src/standalone/PacerPolicy.h`, `GiveOneMore` in `src/standalone/front/DxgiFront.cpp`), is after `nr_frame_latency.hpp` of **DLSSNR-AMD** 0.1.2
+  (https://gitlab.com/mochizuki0323/DLSSNR-AMD, MIT, Copyright (c) 2026 mochizuki0323).
+- `src/hudless/`, which finds the picture without interface in what the game draws, is after `nr_hud_capture.hpp` and `nr_asi_hudcap.cpp` of **DLSSNR-AMD** 0.1.2
+  (https://gitlab.com/mochizuki0323/DLSSNR-AMD, commit `abefa73`, MIT, Copyright (c) 2026 mochizuki0323): which draws are interface, that what is done to the
+  pictures is noted for each command list and applied when the lists are handed over, and that a picture of the same size which was finished before the shown one
+  can be it. When a picture is believed follows `Proof` in this mod's own `third_party/scene_feed/scene_feed/layer_policy.h`.
 - `src/standalone/QuietQueue.h`, a queue that overlays don't take for the game's, is after `DiscreetQueue` of the **mGPU-Optiscaler-Plugin**
   (`src/adapters/dxgi/discreet_queue.cpp`, GPL-3.0).
 - `src/standalone/TwoCards.cpp`, frames made on a second graphics card, goes the way of the **mGPU-Optiscaler-Plugin** (`src/adapters/d3d12_cross_adapter`,
   GPL-3.0): one way only, through memory of the computer that both cards open by its address. That a heap shared by one of them costs the game's card more is
   its author's measurement, and so is that `QueryDisplayConfig` knows which card a display hangs on where DXGI doesn't. No code of it is used.
+- That the game's side says which queue runs its lists and when it shows a menu (`DLSSG.CmdQueue` and `DLSSG.NotRenderingGameFrames`; `src/GamePause.h` and
+  `TakeSaidQueue` in `src/FrameGenerator.cpp`) is after `nr_asi_main.cpp` of **DLSSNR-AMD** (MIT, Copyright (c) 2026 mochizuki0323). No code of it is used.
 - That every command list can have a vtable of its own, and that one can come back without the hooks (`src/VtableHooks.h`), is from
   `terceros/parches/0005-una-clase-por-lista.patch` of the **mGPU-Optiscaler-Plugin** (GPL-3.0). That such a vtable is private memory inside of the list
   is how **MFG-Unlocker**'s `cuda_route.cpp` (MIT, above) knows one.

@@ -9,6 +9,7 @@
 #include "EvalDiagnosticsPolicy.h"
 #include "FgResetPolicy.h"
 #include "FineFlow.h"
+#include "GamePause.h"
 #include "ContextLifecycle.h"
 #include "DriverOptimize.h"
 #include "LastView.h"
@@ -28,6 +29,7 @@
 #include "SkipHint.h"
 #include "StepWatch.h"
 #include "HudlessMatch.h"
+#include "hudless/FindHudless.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
 #include "MfgPort/OpticalD3d12Policy.h"
@@ -279,6 +281,7 @@ private:
 		const xefgd_resource_t& depthSub, const xefgd_resource_t& mvSub,
 		const D3D12_RESOURCE_DESC& mvDesc, bool wantShared, Frame& frame);
 	bool CreateContext();
+	bool CreateContextWithRoom(); // on a thread of its own where the game's has too little stack for it
 	bool PollVramGuard(uint32_t requestedCount) noexcept;
 	void WatchMemory() noexcept; // the game's on the card, and what Windows has left for programs, for the log
 	bool CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params,
@@ -424,7 +427,7 @@ private:
 				readback->Unmap(0, nullptr);
 		}
 
-		bool EnsureReady(ID3D12Device* dev) noexcept;
+		bool EnsureReady(ID3D12Device* dev, uint64_t clock) noexcept; // clock: the ticks per second of the queue that runs the lists, 0 where it isn't known
 		float PollAndAdvance() noexcept; // the generated frame's time, in ms, where a new one is there
 		void Mark(ID3D12GraphicsCommandList* cmdList, uint32_t idx) noexcept;
 		void ResolveSlot(ID3D12GraphicsCommandList* cmdList) noexcept;
@@ -491,6 +494,12 @@ private:
 	bool pairGameReadsDoneDroppedLogged = false;
 	const char* lastGameReadsDoneReason = nullptr;
 	bool lastOverlapInterpEnabled = false;
+	game_pause::Watch gamePause;
+	// The queue that the lists of this feature go to, where the game's side names it (DLSSG.CmdQueue). The address is only for telling whether it's
+	// another one than before: a queue isn't held, and not used past the evaluation that named it
+	uintptr_t saidQueue = 0u;
+	uint64_t saidQueueClock = 0u; // its ticks per second
+	ID3D12CommandQueue* TakeSaidQueue(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params) noexcept;
 	uint32_t lastOverlapMultiCount = 0u;
 	game_reads_done::SummaryTracker gameReadsDoneTracker;
 	struct MfgCopiesVerifier

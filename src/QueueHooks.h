@@ -19,6 +19,11 @@ namespace QueueHooks
 	void SetExecuteBridgeHandler(ExecuteBridgeHandlerFn handler) noexcept;
 	bool HookQueueExecuteForBridge(ID3D12CommandQueue* queue) noexcept;
 
+	// Is told of the game's command lists in the order in which the GPU gets them, just before each call goes on (src/hudless/FindHudless.cpp). It stays,
+	// whatever else the hook is for, and never submits anything itself. False: queue can't be hooked
+	using ExecuteObserverFn = void (*)(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) noexcept;
+	bool ObserveExecute(ID3D12CommandQueue* queue, ExecuteObserverFn observer) noexcept;
+
 	// O0 Queue Probe (env-gated via XEFG_QUEUE_PROBE=1, default off).
 	bool IsProbeEnabled() noexcept;
 	bool IsProbeCapturing() noexcept;

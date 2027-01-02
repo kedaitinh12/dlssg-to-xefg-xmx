@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Ssgi.h"
+#include "../StackRoom.h"
 
 #include "XemfgSsgiCompose.h"
 #include "XemfgSsgiGather.h"
@@ -149,7 +150,7 @@ bool Ssgi::Open(ID3D12Device* d, const Inputs& first, std::string& why, const st
 		D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
 		p.pRootSignature = root.Get();
 		p.CS = code[i];
-		hr = device->CreateComputePipelineState(&p, IID_PPV_ARGS(&programs[i]));
+		hr = stack_room::ComputePipeline(device, &p, IID_PPV_ARGS(&programs[i]));
 	}
 	D3D12_DESCRIPTOR_HEAP_DESC h{};
 	h.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;

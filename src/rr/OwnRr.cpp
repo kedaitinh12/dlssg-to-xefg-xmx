@@ -5,6 +5,7 @@
 #include "RrMath.h"
 
 #include "../Log.h"
+#include "../StackRoom.h"
 #include "../Util.h"
 #include "../recording/Recording.h"
 
@@ -307,7 +308,7 @@ NGXResult InitExt(unsigned long long, const wchar_t*, ID3D12Device* device, uint
 		return NGX_FAIL;
 	}
 }
-NGXResult CreateFeature(ID3D12GraphicsCommandList* list, uint32_t feature, NGXParameter* parameters, NGXHandle** handle)
+NGXResult CreateHere(ID3D12GraphicsCommandList* list, uint32_t feature, NGXParameter* parameters, NGXHandle** handle)
 {
 	if (feature != kRayReconstruction)
 		return NGX_FAIL_FEATURE_NOT_SUPPORTED;
@@ -350,6 +351,10 @@ NGXResult CreateFeature(ID3D12GraphicsCommandList* list, uint32_t feature, NGXPa
 	{
 		return NGX_FAIL;
 	}
+}
+NGXResult CreateFeature(ID3D12GraphicsCommandList* list, uint32_t feature, NGXParameter* parameters, NGXHandle** handle)
+{
+	return stack_room::Do("ray reconstruction's start", [&] { return CreateHere(list, feature, parameters, handle); });
 }
 NGXResult EvaluateFeature(ID3D12GraphicsCommandList* list, const NGXHandle* handle, const NGXParameter* parameters, void*)
 {

@@ -1,0 +1,3436 @@
+# A language of XeMFG's menus. README.txt beside it says how this works.
+# SPDX-License-Identifier: GPL-3.0-or-later
+msgid ""
+msgstr ""
+"Language: vi\n"
+"X-Menu-Name: Tiếng Việt\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+""
+
+# ---- standalone/Menu.cpp ----
+
+msgid "Undo"
+msgstr "Hoàn tác"
+
+msgid "Language"
+msgstr "Ngôn ngữ (Language)"
+
+msgid ""
+"Of this menu and of the mod's own tab. What a language's file doesn't have stays in English. The files are in the folder languages beside the mod's\n"
+"dll, and README.txt there says how to add one."
+msgstr "Ngôn ngữ của menu này và của thẻ riêng của mod. Câu nào file ngôn ngữ chưa có thì vẫn hiện tiếng Anh. Các file nằm trong thư mục languages cạnh dll của mod, README.txt ở đó chỉ cách thêm một ngôn ngữ."
+
+msgid "None of Windows' fonts here has the letters of this language"
+msgstr "Không font nào của Windows trên máy này có đủ chữ của ngôn ngữ này"
+
+msgid "Game {} FPS, shown {} FPS"
+msgstr "Game {} FPS, hiện ra {} FPS"
+
+msgid "Picture ready after {} ms, unevenness {} %"
+msgstr "Hình xong sau {} ms, độ lệch nhịp {} %"
+
+msgid "{} frames shown, {} generated, {} of the game's skipped"
+msgstr "Đã hiện {} khung, tạo thêm {}, bỏ qua {} khung của game"
+
+msgid "{} pictures were the one before once more and left out"
+msgstr "{} hình trùng với hình trước nên được bỏ ra"
+
+msgid ""
+"The graphics card can't make the frames in time. Fewer frames, lower settings or a limit\n"
+"to the game's frame rate make room"
+msgstr "Card đồ hoạ không tạo kịp khung hình. Hãy giảm số khung, hạ thiết lập hoặc giới hạn tốc độ khung hình của game để có chỗ trống"
+
+msgid "Everything at once, in the other tab too"
+msgstr "Chỉnh tất cả một lượt, cả ở thẻ bên kia"
+
+msgid "Frame generation"
+msgstr "Tạo khung hình"
+
+msgid "Generated frames"
+msgstr "Khung hình tạo thêm"
+
+msgid "Made by"
+msgstr "Tạo bằng"
+
+msgid "Frayxel"
+msgstr "Frayxel"
+
+msgid ""
+"XeFG: Intel's network, with the most quality.\n"
+"Frayxel: a search for the motion in the pictures and a blend, without a network. It runs on every graphics card and needs no\n"
+"libxess_fg.dll. Things that move in front of others have rougher edges. It also takes over where XeFG can't run."
+msgstr ""
+"XeFG: mạng của Intel, chất lượng cao nhất.\n"
+"Frayxel: dò chuyển động trong hình rồi trộn lại, không dùng mạng. Chạy trên mọi card đồ hoạ và không cần libxess_fg.dll. Viền của vật di chuyển phía trước vật khác sẽ kém mịn hơn. Nó cũng làm thay khi XeFG không chạy được."
+
+msgid "Two frames at once"
+msgstr "Tạo hai khung cùng lúc"
+
+msgid "Never"
+msgstr "Không bao giờ"
+
+msgid "But not the first one"
+msgstr "Trừ khung đầu tiên"
+
+msgid "Always"
+msgstr "Luôn luôn"
+
+msgid ""
+"Frayxel makes two frames that lie opposite each other, as a quarter of the way and three quarters, in one go. It takes the graphics card\n"
+"less time than one after the other, and the picture stays the same. The first frame is what everything waits for, and is ready a little later\n"
+"when it is made together with another one: that is only done with \"Always\", from 3x on. Without it, from 5x on."
+msgstr "Frayxel tạo một lượt hai khung nằm đối xứng nhau, ví dụ ở một phần tư và ba phần tư quãng. Card đồ hoạ tốn ít thời gian hơn so với làm từng khung, hình vẫn như cũ. Mọi thứ đều chờ khung đầu tiên, và khung này xong trễ hơn một chút nếu làm chung với khung khác: chỉ \"Luôn luôn\" mới làm vậy, từ 3x trở lên. Nếu không thì từ 5x trở lên."
+
+msgid "XeFG can't run here, so Frayxel makes the frames. The log says why"
+msgstr "XeFG không chạy được ở đây nên Frayxel tạo khung hình. Log có ghi lý do"
+
+msgid "How many"
+msgstr "Số lượng"
+
+msgid "A multiple of the game's"
+msgstr "Theo bội số của game"
+
+msgid "A multiple, picked by itself"
+msgstr "Theo bội số, tự chọn"
+
+msgid "As many as the display shows"
+msgstr "Bằng tần số màn hình"
+
+msgid "A number a second"
+msgstr "Một con số mỗi giây"
+
+msgid ""
+"A multiple: so many frames for each picture of the game. Every second to sixth frame is the game's own.\n"
+"Picked by itself: 2x to 4x, as many as the display can show, and fewer when the graphics card can't make them in time.\n"
+"As many as the display shows, or a number: evenly at that rate, whatever the game manages, for example 144 from a game between 50 and 70. Up\n"
+"to five for a picture. It costs a little more latency, and most frames are generated ones unless the rate is a multiple of the game's."
+msgstr ""
+"Bội số: mỗi hình của game ra bấy nhiêu khung. Cứ hai tới sáu khung thì có một khung của chính game.\n"
+"Tự chọn: 2x tới 4x, vừa đủ cho màn hình, và ít hơn khi card đồ hoạ không làm kịp.\n"
+"Bằng tần số màn hình, hoặc một con số: luôn đều ở tốc độ đó dù game chạy thế nào, ví dụ 144 từ một game chạy 50 tới 70. Tối đa năm khung cho một hình. Cách này thêm một chút độ trễ, và phần lớn khung là khung tạo thêm, trừ khi tốc độ đó là bội số của game."
+
+msgid "Multiplier"
+msgstr "Bội số"
+
+msgid "Frames a second"
+msgstr "Số khung mỗi giây"
+
+msgid "Not possible here: {}. The multiplier is picked by itself instead"
+msgstr "Ở đây không làm được: {}. Bội số sẽ được tự chọn thay vào đó"
+
+msgid "No frames under"
+msgstr "Không tạo khung khi dưới"
+
+#, c-format
+msgid "never"
+msgstr "không bao giờ"
+
+#, c-format
+msgid "%d pictures a second"
+msgstr "%d hình mỗi giây"
+
+msgid "A game that shows so few pictures moves too far from one to the next for a frame between them. It is shown as it is then."
+msgstr "Game hiện quá ít hình thì mọi thứ di chuyển quá xa giữa hai hình để chèn thêm khung. Lúc đó game được hiện nguyên như vậy."
+
+msgid "Leave out repeated pictures"
+msgstr "Bỏ các hình lặp lại"
+
+msgid ""
+"Some games show every picture twice, for example when they are held to 30. Frames between two pictures that are the same stand still, and the\n"
+"next ones jump. This finds such pictures and makes the frames between those that differ."
+msgstr "Một số game hiện mỗi hình hai lần, ví dụ khi bị khoá ở 30. Khung chèn giữa hai hình giống nhau thì đứng yên, còn khung kế tiếp lại nhảy. Mục này tìm các hình đó và chỉ tạo khung giữa những hình khác nhau."
+
+msgid "Fill in the frames' edges"
+msgstr "Lấp mép của khung hình"
+
+msgid ""
+"What comes into the view when it turns is only in the newer of two pictures, and what leaves it only in the older one, so the edges of the frames\n"
+"between them flicker. This takes them from the picture that has them. Best where the game's motion vectors are read."
+msgstr "Khi quay góc nhìn, phần vừa vào hình chỉ có ở hình mới, phần vừa ra chỉ có ở hình cũ, nên mép của các khung ở giữa bị nhấp nháy. Mục này lấy phần mép từ hình nào có nó. Tốt nhất khi đọc được vector chuyển động của game."
+
+msgid "Keep to what the display can show"
+msgstr "Giữ trong mức màn hình hiện được"
+
+msgid ""
+"The game can't be slowed down from outside. When it shows much more than the display has room for, only every second or third picture is\n"
+"taken. A limit in the game to half the display's rate, for 2x, is better."
+msgstr "Không thể làm game chậm lại từ bên ngoài. Khi game hiện nhiều hơn hẳn mức màn hình chứa được thì chỉ lấy một trong hai hoặc ba hình. Nên giới hạn ngay trong game ở một nửa tần số màn hình nếu dùng 2x."
+
+msgid ""
+"Slows the game down a little so that the display shows every frame. Without it, frames over the refresh rate are lost and the\n"
+"motion is uneven."
+msgstr "Làm game chậm lại một chút để màn hình hiện được mọi khung. Không bật thì các khung vượt tần số quét bị mất và chuyển động không đều."
+
+msgid "Even out the game's pictures"
+msgstr "Làm đều các hình của game"
+
+msgid ""
+"Some games need short and long for a picture in turn, for example with a shadow drawn in every second one, and then move unevenly although the\n"
+"frames come evenly. The short ones are held back a little, which costs up to two in a hundred pictures. Other games aren't touched. Not from\n"
+"outside the game."
+msgstr "Một số game vẽ hình lúc nhanh lúc chậm xen kẽ, ví dụ cứ hai hình mới vẽ bóng một lần, nên chuyển động không đều dù khung ra đều. Các hình nhanh được giữ lại một chút, tốn tối đa hai trên một trăm hình. Game khác không bị đụng tới. Không dùng được khi chạy từ ngoài game."
+
+msgid "Give a full graphics card some room"
+msgstr "Chừa chỗ trống cho card đồ hoạ đang đầy tải"
+
+msgid ""
+"When the graphics card works all the time, a picture that takes it longer comes late, and the game stutters. When both happen, the game is slowed\n"
+"down by 5 in 100, up to three times, until it runs smoothly, and gets them back bit by bit. A full card alone changes nothing. If it doesn't help,\n"
+"the game is left alone. Not from outside the game."
+msgstr "Khi card đồ hoạ chạy hết công suất, hình nào nặng hơn sẽ ra trễ và game bị khựng. Khi có cả hai điều này, game được giảm 5 phần trăm, tối đa ba lần, cho tới khi chạy mượt, rồi được trả lại dần. Chỉ đầy tải thôi thì không đổi gì. Nếu không có tác dụng thì game được để yên. Không dùng được khi chạy từ ngoài game."
+
+msgid "Held to {} pictures a second"
+msgstr "Đang giữ ở {} hình mỗi giây"
+
+msgid "Slow the game down before a picture, not after it"
+msgstr "Làm chậm game trước mỗi hình thay vì sau đó"
+
+msgid ""
+"A game that is slowed down for the display or for some room waits with a picture that is finished, and what you did waits in it. With this it\n"
+"begins each picture later instead, so late that it is only just finished in time: less delay for the same frames a second. A picture that\n"
+"takes much longer than the others is seen a little more. Does nothing for a game that isn't slowed down. Not from outside the game."
+msgstr "Game bị làm chậm để hợp màn hình hoặc để chừa chỗ trống sẽ giữ một hình đã xong để chờ, và thao tác của bạn cũng chờ theo. Bật mục này thì game bắt đầu mỗi hình trễ hơn, vừa kịp lúc cần: độ trễ thấp hơn với cùng số khung mỗi giây. Hình nào nặng hơn hẳn sẽ dễ thấy hơn một chút. Không có tác dụng với game không bị làm chậm. Không dùng được khi chạy từ ngoài game."
+
+msgid "Keep the game from working ahead"
+msgstr "Không cho game làm trước quá nhiều"
+
+msgid ""
+"Where the graphics card is what holds the game up, its pictures wait for it, and with them what you did. The game goes on to its next picture\n"
+"later then. Less delay, and hardly any frames a second for it. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside\n"
+"the game."
+msgstr "Khi card đồ hoạ là chỗ nghẽn, các hình phải xếp hàng chờ nó, và thao tác của bạn cũng chờ theo. Mục này cho game sang hình kế tiếp trễ hơn. Giảm độ trễ mà hầu như không mất khung hình nào. Game có Reflex, Anti-Lag 2 hoặc XeLL thì nên dùng các tính năng đó. Không dùng được khi chạy từ ngoài game."
+
+msgid "One more picture on its way while the game is held back"
+msgstr "Cho thêm một hình chờ sẵn khi game bị giữ lại"
+
+msgid ""
+"Some games begin a picture only when the display has taken the one before. While they're held back, for the display or to keep them from working\n"
+"ahead, that wait comes on top, and the game gets slower and uneven. With this such a game may have a second picture on its way, where that helps,\n"
+"and has its own number back as soon as it isn't held any more. Other games aren't touched. DirectX 10 to 12 and Vulkan, not from outside the game."
+msgstr "Một số game chỉ bắt đầu dựng hình mới khi màn hình đã nhận hình trước đó. Khi game bị giữ lại để khớp màn hình hoặc để không chạy quá xa, lần chờ đó cộng thêm vào, nên game chậm đi và không đều. Với mục này, game như vậy được có thêm hình thứ hai chờ sẵn ở chỗ có ích, và trở lại số hình của nó ngay khi không còn bị giữ. Game khác giữ nguyên. Dùng cho DirectX 10 tới 12 và Vulkan, không dùng được khi chạy từ ngoài game."
+
+msgid "This game waits for its pictures, and may have one more on its way now"
+msgstr "Game này chờ hình của nó, và hiện được có thêm một hình chờ sẵn"
+
+msgid "This game waits for its pictures, and has its own number on their way"
+msgstr "Game này chờ hình của nó, và đang dùng số hình chờ của chính nó"
+
+msgid "Tell Radeon Anti-Lag about the frames (Experimental)"
+msgstr "Báo cho Radeon Anti-Lag về các khung tạo thêm (Thử nghiệm)"
+
+msgid ""
+"For when Anti-Lag is on in AMD's software and the picture stops again and again at four frames for a picture and more: the driver then waits for\n"
+"the wrong frame. Changes nothing else. No Radeon has run it yet."
+msgstr "Dùng khi Anti-Lag đang bật trong phần mềm AMD và hình cứ đứng lại ở mức bốn khung cho một hình trở lên: lúc đó driver chờ nhầm khung. Không đổi gì khác. Chưa có card Radeon nào chạy thử."
+
+msgid "Show the frames at the game's own pace (experimental)"
+msgstr "Hiện khung theo nhịp riêng của game (thử nghiệm)"
+
+msgid ""
+"Usually the frames come at an even beat. With this each one comes as long after the moment of the game's time that it shows as every other one.\n"
+"Where the game's pictures take long and short in turn the motion is more even then, though the frames aren't. In games that even out their own\n"
+"time, or whose pictures are begun long before, it can be the other way round: look at a slow turn of the camera with and without it. Not for a\n"
+"steady rate. On made-up games the motion was off by a fifth to a tenth of what it is without, and the latency the same."
+msgstr "Bình thường các khung ra đều nhịp. Bật mục này thì mỗi khung ra sau thời điểm của game mà nó thể hiện một khoảng bằng nhau. Game vẽ hình lúc nhanh lúc chậm thì chuyển động sẽ đều hơn, dù các khung không đều. Với game tự làm đều thời gian, hoặc bắt đầu vẽ hình từ rất sớm, kết quả có thể ngược lại: hãy quay camera chậm khi bật và khi tắt để so. Không dùng với tốc độ cố định. Trên game mẫu, độ lệch chuyển động còn một phần năm tới một phần mười, độ trễ giữ nguyên."
+
+msgid "Get every frame ready before its moment"
+msgstr "Chuẩn bị xong khung trước thời điểm hiện"
+
+msgid ""
+"A frame is copied into the display's buffer a little early, and only handed over at its moment, so that the time the copy takes doesn't move it.\n"
+"Turn it off if the frames come less evenly with it. Not together with Frame Warp."
+msgstr "Khung được chép sớm vào bộ đệm của màn hình và chỉ giao ra đúng thời điểm, nên thời gian chép không làm lệch nhịp. Hãy tắt nếu khung ra kém đều hơn. Không dùng chung với Frame Warp."
+
+msgid "V-Sync"
+msgstr "V-Sync"
+
+msgid "No tearing without a variable refresh rate, for more latency."
+msgstr "Không xé hình khi màn hình không có tần số quét thay đổi, đổi lại độ trễ cao hơn."
+
+msgid "Graphics card for the frames (Experimental)"
+msgstr "Card đồ hoạ để tạo khung (Thử nghiệm)"
+
+msgid "the game's"
+msgstr "card của game"
+
+msgid "the one the display is connected to"
+msgstr "card đang nối với màn hình"
+
+msgid "another one"
+msgstr "một card khác"
+
+msgid ""
+"For a computer with two graphics cards: the second one makes the frames and shows them, and the first has all of its time for the game. Every picture\n"
+"goes through the computer's memory once, so it is seen some milliseconds later. Connect the display to the card that makes the frames, or Windows\n"
+"has to bring every one of them back. Takes effect when the game starts the next time. Nobody has run it on two cards yet."
+msgstr "Dành cho máy có hai card đồ hoạ: card thứ hai tạo và hiện khung, card thứ nhất dành trọn cho game. Mỗi hình phải đi qua bộ nhớ máy một lần nên hiện ra trễ hơn vài mili giây. Hãy nối màn hình vào card tạo khung, nếu không Windows phải chép ngược từng khung. Có tác dụng từ lần mở game sau. Chưa ai chạy thử trên hai card."
+
+msgid "The frames are made on another card than the game's. A picture gets out of the game's in {} ms"
+msgstr "Khung được tạo trên card khác với card của game. Một hình rời card của game mất {} ms"
+
+msgid "The game's own depth and motion"
+msgstr "Độ sâu và chuyển động của chính game"
+
+msgid ""
+"Looks for the depth, the motion vectors and the camera that the game draws with, instead of estimating the motion from the picture alone.\n"
+"Cleaner edges and less work for the graphics card where it finds them. Unity, Unreal and most other engines, and games that call an\n"
+"upscaler. Direct3D 11, 12 and Vulkan, and older games on DXVK."
+msgstr "Tìm độ sâu, vector chuyển động và camera mà game dùng để vẽ, thay vì chỉ đoán chuyển động từ hình. Tìm được thì viền sạch hơn và card đồ hoạ đỡ việc. Có với Unity, Unreal và phần lớn engine khác, cùng các game có gọi upscaler. Direct3D 11, 12 và Vulkan, và game cũ chạy qua DXVK."
+
+msgid "Takes effect when the game starts the next time. It hooks the game's drawing: turn it off if the game crashes or draws something wrong."
+msgstr "Có tác dụng từ lần mở game sau. Mục này can thiệp vào phần vẽ của game: hãy tắt nếu game văng hoặc vẽ sai."
+
+msgid "Search for what moves by itself"
+msgstr "Tìm những vật tự di chuyển"
+
+msgid ""
+"For a game that has depth and a camera, but no motion vectors. The camera says how everything that stands still moves on the screen; people,\n"
+"cars and other things that move by themselves are searched for in the two pictures. By MFG-Unlocker. Off: the optical flow finds them."
+msgstr "Dành cho game có độ sâu và camera nhưng không có vector chuyển động. Camera cho biết vật đứng yên di chuyển thế nào trên màn hình; còn người, xe và những vật tự di chuyển thì được tìm trong hai hình. Lấy từ MFG-Unlocker. Tắt: dùng luồng quang học để tìm."
+
+msgid "Check the game's motion vectors (experimental)"
+msgstr "Kiểm tra vector chuyển động của game (thử nghiệm)"
+
+msgid ""
+"A game's motion vectors leave out shadows, smoke, what is seen through glass, and things that only its shaders move. Those are dragged along with what is\n"
+"behind them in the frames. With this the motion is looked for in the pictures as well, and each place goes by the one of the two that fits them. Frayxel, which\n"
+"always looks for it, gets the game's vectors beside its own: cleaner edges."
+msgstr "Vector chuyển động của game không tính bóng đổ, khói, những gì nhìn qua kính và những vật chỉ do shader làm di chuyển. Trong các khung, chúng bị kéo theo những gì ở phía sau. Bật mục này thì chuyển động còn được dò trong hình, và mỗi chỗ dùng cái nào khớp hơn. Frayxel vốn luôn tự dò, nay có thêm vector của game: viền sạch hơn."
+
+msgid "Performance: one more search for each of the game's pictures with XeFG, next to nothing with Frayxel. Not measured on a graphics card yet."
+msgstr "Hiệu năng: XeFG tốn thêm một lần dò cho mỗi hình của game, Frayxel gần như không tốn thêm. Chưa đo trên card đồ hoạ nào."
+
+msgid "Leave the game's interface out of the frames"
+msgstr "Giữ giao diện của game đứng yên trong các khung"
+
+msgid ""
+"Looks for the picture as it is before the game draws its interface over it, so that the interface stands still in the frames that are made\n"
+"between the game's, instead of being drawn along with what moves behind it. For games that draw it over the finished picture, or into a\n"
+"picture of its own that the last step lays over the scene. It goes on when the two pictures only differ in some places that\n"
+"stay where they are. In Vulkan games only where the game draws its interface in a render pass of its own. Needs the depth and motion above, or super resolution, but not in Direct3D 9 and 10 and\n"
+"in OpenGL, where a change takes effect when the game starts the next time. Turn it off if things flicker or an outline is left behind."
+msgstr "Tìm hình ở thời điểm trước khi game vẽ giao diện lên, để giao diện đứng yên trong các khung chèn giữa thay vì bị kéo theo những gì phía sau. Dành cho game vẽ giao diện lên hình đã xong, hoặc vào một hình riêng rồi bước cuối mới đặt lên cảnh. Chỉ chạy khi hai hình chỉ khác nhau ở vài chỗ cố định. Với game Vulkan thì chỉ khi game vẽ giao diện trong một render pass riêng. Cần độ sâu và chuyển động ở trên, hoặc siêu phân giải. Direct3D 9, 10 và OpenGL thì không cần, nhưng thay đổi chỉ có tác dụng từ lần mở game sau. Hãy tắt nếu có chỗ nhấp nháy hoặc còn sót đường viền."
+
+msgid "Super resolution"
+msgstr "Siêu phân giải"
+
+msgid "Off"
+msgstr "Tắt"
+
+msgid ""
+"For games that have none: the game draws fewer pixels, or as many with the smoother edges, and this makes the whole picture out of them and of\n"
+"the ones before. It needs the game's own depth and motion vectors, and is there once they are found. Unity, Unreal, FromSoftware's and some\n"
+"other engines take another size by themselves; in the others it only smooths the edges."
+msgstr "Dành cho game không có sẵn: game vẽ ít pixel hơn, hoặc vẽ đủ pixel để có viền mịn hơn, rồi mục này dựng hình đầy đủ từ đó và từ các hình trước. Cần độ sâu và vector chuyển động của game, tìm được là chạy. Unity, Unreal, game của FromSoftware và vài engine khác tự đổi kích thước; với engine còn lại thì chỉ làm mịn viền."
+
+msgid ""
+"DittoSR is part of this. XeSS, FSR and DLSS need their dlls in the folder XeMFG-SR beside the standalone (see docs/STANDALONE.md). DLSS is\n"
+"for RTX graphics cards; on a Radeon RX 9000 OpenSR runs it from there, and others need a replacement of NVIDIA's NGX."
+msgstr "DittoSR có sẵn. XeSS, FSR và DLSS cần dll của chúng trong thư mục XeMFG-SR cạnh bản standalone (xem docs/STANDALONE.md). DLSS dành cho card RTX; trên Radeon RX 9000 thì OpenSR trong thư mục đó chạy nó, card khác cần một bản thay cho NGX của NVIDIA."
+
+msgid ""
+"A change counts when this menu is closed. If neither this nor the depth and motion above was on when the game started, it takes the next\n"
+"start."
+msgstr "Thay đổi được áp dụng khi đóng menu này. Nếu lúc mở game chưa bật mục này lẫn mục độ sâu và chuyển động ở trên thì phải đợi lần mở game sau."
+
+msgid "The game draws"
+msgstr "Game vẽ"
+
+msgid "All pixels (anti-aliasing)"
+msgstr "Đủ pixel (khử răng cưa)"
+
+msgid "Two thirds each way (quality)"
+msgstr "Hai phần ba mỗi chiều (chất lượng)"
+
+msgid "A little over half each way (balanced)"
+msgstr "Hơn một nửa mỗi chiều (cân bằng)"
+
+msgid "Half each way (performance)"
+msgstr "Một nửa mỗi chiều (hiệu năng)"
+
+msgid "A third each way (ultra performance)"
+msgstr "Một phần ba mỗi chiều (siêu hiệu năng)"
+
+msgid "In place of the game's own anti-aliasing (TAA)"
+msgstr "Thay cho khử răng cưa của game (TAA)"
+
+msgid ""
+"Leave the game's temporal anti-aliasing on in its settings. Its pass is looked for and left out, and super resolution does its work at that\n"
+"point of the picture: sharper, less smearing, and the interface isn't touched. Until the pass is found, or where it isn't, the game's stays.\n"
+"Unity and Unreal, and a few games that are known by their shaders (docs/STANDALONE.md). Turn it off if things in motion shake."
+msgstr "Cứ để bật khử răng cưa theo thời gian trong thiết lập của game. Mod tìm bước đó, bỏ nó ra và cho siêu phân giải làm ngay tại đó: nét hơn, ít nhoè hơn, và giao diện không bị đụng tới. Khi chưa tìm thấy, hoặc không có, thì vẫn dùng của game. Dùng được với Unity, Unreal và vài game nhận ra qua shader (docs/STANDALONE.md). Hãy tắt nếu vật chuyển động bị rung."
+
+msgid "Sharpen what it makes"
+msgstr "Làm nét hình siêu phân giải"
+
+msgid ""
+"FSR 1's sharpening (RCAS) over the picture that super resolution makes. 0: none. XeSS and FSR 2 to 4 are a little soft, DLSS seldom needs it.\n"
+"The other slider, Sharpness, is for a picture that is scaled up to the window."
+msgstr "Làm nét bằng FSR 1 (RCAS) trên hình mà siêu phân giải tạo ra. 0: không làm. XeSS và FSR 2 tới 4 hơi mềm, DLSS thì ít khi cần. Thanh còn lại, Độ nét, là cho hình được phóng lên bằng cửa sổ."
+
+msgid "Less of a trail behind what moves fast"
+msgstr "Bớt vệt sau vật di chuyển nhanh"
+
+msgid ""
+"What a thing in front has just uncovered starts anew instead of keeping some of its color, and next to where something quick was the picture stays\n"
+"within the colors that the game draws there now. Off: as the upscaler makes it. Turn it off if places behind moving things get rough."
+msgstr "Phần vừa lộ ra sau một vật phía trước được dựng mới thay vì giữ lại một phần màu của vật đó, và chỗ kề bên nơi vừa có vật chạy nhanh chỉ dùng màu mà game đang vẽ ở đó. Tắt: để nguyên như upscaler làm. Hãy tắt nếu chỗ sau vật di chuyển bị sạn."
+
+msgid "Fewer blinking dots"
+msgstr "Bớt chấm nhấp nháy"
+
+msgid ""
+"Evens out the pattern of every other pixel that shadows and reflections at half the size leave, and mixes the picture with the one before along\n"
+"the motion. 0: none. Fine things in motion get a little softer with it."
+msgstr "Làm phẳng kiểu chấm xen kẽ từng pixel do bóng đổ và phản chiếu vẽ ở nửa kích thước để lại, và trộn hình với hình trước theo chuyển động. 0: không làm. Chi tiết nhỏ đang chuyển động sẽ mềm đi một chút."
+
+msgid "Sharper textures"
+msgstr "Texture nét hơn"
+
+msgid ""
+"A game that draws fewer pixels takes smaller versions of its textures. This has it take those for the whole size, as an engine with an upscaler\n"
+"of its own does. For textures that repeat, on top of what the game sets. Not in Unreal, which does it itself."
+msgstr "Game vẽ ít pixel hơn thì lấy bản texture nhỏ hơn. Mục này cho game lấy bản dành cho kích thước đầy đủ, như engine có sẵn upscaler vẫn làm. Áp dụng cho texture lặp, cộng thêm vào thiết lập của game. Không dùng với Unreal vì engine này tự làm."
+
+msgid "Light from surface to surface (SSRTGI, experimental)"
+msgstr "Ánh sáng hắt giữa các bề mặt (SSRTGI, thử nghiệm)"
+
+msgid ""
+"A lit red wall makes the floor beside it red, and corners get darker. For games that have no ray tracing. It is found in the picture and its\n"
+"depth, before super resolution, so only what is on the screen gives light, and no graphics card needs ray tracing for it. It costs the graphics\n"
+"card time for every pixel the game draws. Fog and glass get the light of what is behind them."
+msgstr "Tường đỏ được chiếu sáng sẽ hắt đỏ xuống sàn bên cạnh, và các góc tối hơn. Dành cho game không có ray tracing. Nó tính từ hình và độ sâu, trước siêu phân giải, nên chỉ những gì có trên màn hình mới hắt sáng, và card không cần hỗ trợ ray tracing. Card đồ hoạ tốn thời gian cho từng pixel game vẽ. Sương mù và kính nhận ánh sáng của những gì ở phía sau."
+
+msgid "Light"
+msgstr "Ánh sáng"
+
+msgid "Shade"
+msgstr "Độ tối ở góc"
+
+msgid "How dark corners get. The game may have some of its own: ambient occlusion in its settings. Turn that off or this down if it's too much."
+msgstr "Các góc tối tới mức nào. Game có thể đã có sẵn: ambient occlusion trong thiết lập. Nếu tối quá thì tắt mục đó hoặc giảm thanh này."
+
+msgid "How far it looks"
+msgstr "Tầm dò"
+
+msgid "In parts of the picture's height."
+msgstr "Tính theo phần của chiều cao hình."
+
+msgid "Less of it in the distance"
+msgstr "Giảm dần ở xa"
+
+msgid "For fog, which gets the light of what is behind it: the more, the nearer it ends, reflections too. 0 %: it is the same everywhere."
+msgstr "Dành cho sương mù, vì nó nhận ánh sáng của những gì ở phía sau: càng cao thì hiệu ứng, cả phản chiếu, dừng ở càng gần. 0 %: chỗ nào cũng như nhau."
+
+msgid "Most light that a surface gets"
+msgstr "Ánh sáng tối đa một bề mặt nhận"
+
+#, c-format
+msgid "whatever comes"
+msgstr "không giới hạn"
+
+#, c-format
+msgid "%d x its own"
+msgstr "%d x màu của nó"
+
+msgid "In times of its own color. For dark things that look veiled beside something bright."
+msgstr "Tính theo số lần màu của chính nó. Dành cho vật tối trông như phủ sương khi ở cạnh vật sáng."
+
+msgid "No shade on what is bright"
+msgstr "Không làm tối chỗ sáng"
+
+msgid "Lamps, and what the sun shines on."
+msgstr "Đèn, và những chỗ được nắng chiếu."
+
+msgid "Reflections on level ground (SSR, experimental)"
+msgstr "Phản chiếu trên mặt phẳng ngang (SSR, thử nghiệm)"
+
+msgid ""
+"Floors, streets and still water mirror what stands on them, as if they were wet. A game doesn't say how smooth its surfaces are, so whatever is\n"
+"flat and faces up does it. Only what is on the screen is mirrored. Turn it off where the ground is meant to be dry."
+msgstr "Sàn, đường và mặt nước lặng phản chiếu những gì đứng trên đó, như thể đang ướt. Game không cho biết bề mặt nhẵn tới đâu, nên chỗ nào phẳng và hướng lên đều phản chiếu. Chỉ phản chiếu được những gì có trên màn hình. Hãy tắt ở nơi mặt đất vốn khô."
+
+msgid "How strong"
+msgstr "Độ mạnh"
+
+msgid "100 %: as much as water does, which is little from above and a lot far away."
+msgstr "100 %: bằng mặt nước, tức là ít khi nhìn từ trên xuống và nhiều khi nhìn ra xa."
+
+msgid "How blurred"
+msgstr "Độ mờ"
+
+msgid "How much it looks"
+msgstr "Số lần dò"
+
+msgid "Little (fast)"
+msgstr "Ít (nhanh)"
+
+msgid "Usual"
+msgstr "Vừa"
+
+msgid "Much (slow)"
+msgstr "Nhiều (chậm)"
+
+msgid "Relief"
+msgstr "Độ nổi"
+
+msgid ""
+"Joints between bricks, grain and folds, which the depth doesn't have: light and reflections go by them, too. It is guessed from the picture, where\n"
+"darker counts as deeper, so painted patterns get a little of it as well. 0 %: off."
+msgstr "Khe gạch, hạt sần và nếp gấp, những thứ độ sâu không có: ánh sáng và phản chiếu cũng theo chúng. Phần này được đoán từ hình, chỗ tối hơn coi như sâu hơn, nên hoa văn vẽ phẳng cũng nổi lên một chút. 0 %: tắt."
+
+msgid "The game's own relief (Unreal Engine)"
+msgstr "Độ nổi của chính game (Unreal Engine)"
+
+msgid ""
+"An Unreal game draws which way its surfaces face, with their relief, and how rough they are. Where that is found and agrees with the depth, it goes\n"
+"before what is guessed, and reflections are on whatever is smooth, walls too, instead of on all level ground. After a restart of the game."
+msgstr "Game Unreal có ghi bề mặt hướng về đâu, kèm độ nổi, và nhám tới mức nào. Nơi nào tìm được và khớp với độ sâu thì dùng nó thay cho phần đoán, và phản chiếu nằm trên mọi chỗ nhẵn, cả tường, thay vì trên mọi mặt phẳng ngang. Có tác dụng sau khi mở lại game."
+
+msgid "Show"
+msgstr "Hiện"
+
+msgid "The picture"
+msgstr "Hình đầy đủ"
+
+msgid "Only the shade"
+msgstr "Chỉ phần tối"
+
+msgid "Only the light"
+msgstr "Chỉ ánh sáng"
+
+msgid "Only the reflections"
+msgstr "Chỉ phản chiếu"
+
+msgid "Which way everything faces"
+msgstr "Hướng của các bề mặt"
+
+msgid "FSR's shaders"
+msgstr "Shader của FSR"
+
+msgid "AMD's"
+msgstr "Của AMD"
+
+msgid "Exact (FSR 4 for RX 6000 and RX 7000)"
+msgstr "Exact (FSR 4 cho RX 6000 và RX 7000)"
+
+msgid "Lossy (FSR 4 for RX 6000 and RX 7000)"
+msgstr "Lossy (FSR 4 cho RX 6000 và RX 7000)"
+
+msgid ""
+"AMD's dll has FSR 4 for the RX 9000 and FSR 3.1 for the others. fsr4-shader-performance-overrides has FSR 4 with rewritten, quicker shaders for the\n"
+"older ones. The package has it for all of them; else put the folders exact and lossy of its archive for your card into XeMFG-SR. Exact makes AMD's own\n"
+"picture. Lossy is quicker and a little softer, and what gets brighter follows a few frames late. Leave it at AMD's with an RX 9000."
+msgstr "Dll của AMD có FSR 4 cho RX 9000 và FSR 3.1 cho card khác. fsr4-shader-performance-overrides có FSR 4 với shader viết lại nhanh hơn cho card cũ hơn. Gói tải về có sẵn cho mọi dòng; nếu không thì chép thư mục exact và lossy dành cho card của bạn vào XeMFG-SR. Exact cho ra hình y như của AMD. Lossy nhanh hơn, hơi mềm hơn, và chỗ vừa sáng lên sẽ theo kịp trễ vài khung. Với RX 9000 thì cứ để của AMD."
+
+msgid "These are changed files: only for games without anti-cheat."
+msgstr "Đây là các file đã bị sửa: chỉ dùng cho game không có anti-cheat."
+
+msgid "Performance: not measured here. Its author says 3.14 ms for exact in place of 4.83 ms (RX 7800 XT, 3840x2160)."
+msgstr "Hiệu năng: chưa đo ở đây. Tác giả ghi exact mất 3,14 ms thay vì 4,83 ms (RX 7800 XT, 3840x2160)."
+
+msgid "DLSS preset"
+msgstr "Preset DLSS"
+
+msgid ""
+"Which of the networks in nvngx_dlss.dll. E is the older and quicker one. J, K, L and M are transformers: steadier and sharper, and slower.\n"
+"L and M came with DLSS 4.5 and are quick on the RTX 40 and 50 only. A dll that doesn't have one takes its own choice."
+msgstr "Chọn mạng nào trong nvngx_dlss.dll. E là mạng cũ và nhanh hơn. J, K, L và M là transformer: ổn định và nét hơn, nhưng chậm hơn. L và M có từ DLSS 4.5 và chỉ nhanh trên RTX 40 và 50. Dll nào không có mạng đã chọn thì tự chọn theo ý nó."
+
+msgid ""
+"A, N and O are for Odd DLSS, which runs K and M with kernels of its own on the RTX 50, and on the RTX 40 as a trial. The package has it in\n"
+"XeMFG-SR\\odd-dlss, and it needs NVIDIA's nvngx_dlss.dll 310.5 or newer (Get-files.bat). Without it they are what NVIDIA's dll makes of them. Only for games without anti-cheat."
+msgstr "A, N và O dành cho Odd DLSS, bản này chạy K và M bằng kernel riêng trên RTX 50, và chạy thử trên RTX 40. Gói tải về có nó trong XeMFG-SR\\odd-dlss, và cần nvngx_dlss.dll 310.5 trở lên của NVIDIA (Get-files.bat). Không có nó thì dll của NVIDIA tự hiểu các preset này. Chỉ dùng cho game không có anti-cheat."
+
+msgid "Performance: not measured here. Its author says 1.4 to 1.5 times as fast for A, 1.2 for N and 1.35 for O (RTX 5060 for laptops, 1920x1200)."
+msgstr "Hiệu năng: chưa đo ở đây. Tác giả ghi nhanh gấp 1,4 tới 1,5 lần với A, 1,2 với N và 1,35 với O (RTX 5060 laptop, 1920x1200)."
+
+msgid "Frame Warp"
+msgstr "Frame Warp"
+
+msgid "Turn the frames with the mouse"
+msgstr "Xoay khung hình theo chuột"
+
+msgid ""
+"Every frame, the game's own and the generated ones, is turned to where the mouse points right before it is shown. Looking around then has\n"
+"next to none of the delay of the game and of frame generation. Only turning: walking, aiming assistance and hits stay the game's."
+msgstr "Mỗi khung, cả của game lẫn khung tạo thêm, được xoay theo hướng chuột ngay trước khi hiện. Nhờ vậy khi nhìn quanh hầu như không còn độ trễ của game và của việc tạo khung. Chỉ xoay góc nhìn: đi lại, hỗ trợ ngắm và trúng đạn vẫn theo game."
+
+msgid ""
+"It finds out by itself how the view follows the mouse, in a few seconds of looking around. The interface and the weapon stay in place. What\n"
+"comes in at an edge is taken from the game's own pictures, and stretched a little in a quick turn. A gamepad's right stick works as well\n"
+"(XInput)."
+msgstr "Mod tự tìm ra góc nhìn đi theo chuột thế nào sau vài giây bạn nhìn quanh. Giao diện và vũ khí đứng yên tại chỗ. Phần mới vào ở mép được lấy từ hình của chính game, và bị kéo giãn một chút khi quay nhanh. Cần phải của tay cầm cũng dùng được (XInput)."
+
+msgid "Strength"
+msgstr "Mức áp dụng"
+
+msgid "Less leaves more of the delay and has less to stretch at the edges."
+msgstr "Giảm xuống thì còn lại nhiều độ trễ hơn nhưng mép ít bị kéo giãn hơn."
+
+msgid "Turned by at most"
+msgstr "Xoay tối đa"
+
+#, c-format
+msgid "%d degrees"
+msgstr "%d độ"
+
+msgid ""
+"In a quick turn a frame would have to be turned further than there is picture for. More follows the hand closer then, and shows more of the\n"
+"edge that the turn goes to stretched, as the game hasn't drawn that yet. 15 is the usual one. Slow turns are the same with every one."
+msgstr "Khi quay nhanh, khung có thể phải xoay xa hơn phần hình đang có. Tăng lên thì bám tay hơn, nhưng mép phía quay tới bị kéo giãn nhiều hơn vì game chưa vẽ tới đó. 15 là mức thường dùng. Quay chậm thì mức nào cũng như nhau."
+
+msgid "What is nearer stays still"
+msgstr "Vật gần hơn mức này đứng yên"
+
+msgid ""
+"For a weapon or hands that come along when the view turns, as they sway: by itself it sees only what stands still on the screen. It needs\n"
+"the game's own depth (above). It is in meters if the game's picture begins 0.1 m away, as many do: start with 0.75, and take less or more\n"
+"until the weapon stays and the scene turns. A wall that is as near stays still as well."
+msgstr "Dành cho vũ khí hoặc bàn tay đung đưa theo khi quay góc nhìn: tự nó chỉ nhận ra những gì đứng yên trên màn hình. Cần độ sâu của game (ở trên). Tính bằng mét nếu hình của game bắt đầu từ 0,1 m, như nhiều game: hãy bắt đầu với 0,75 rồi tăng giảm cho tới khi vũ khí đứng yên và cảnh vẫn xoay. Bức tường ở gần như vậy cũng sẽ đứng yên."
+
+msgid "Read the mouse as late as possible (experimental)"
+msgstr "Đọc chuột trễ nhất có thể (thử nghiệm)"
+
+msgid ""
+"A frame may wait for the graphics card after its turn was worked out. With this the turn is kept new until the graphics card gets to the\n"
+"frame, which then takes the newest one. It gains what the frame would have waited: with \"Measurements\" on the screen, the line \"turned ... ms\n"
+"after the mouse was read\" says how long that is. Under half a millisecond there is nothing to gain."
+msgstr "Khung có thể phải chờ card đồ hoạ sau khi đã tính góc xoay. Mục này cập nhật góc xoay cho tới khi card làm tới khung đó, rồi dùng góc mới nhất. Bạn được lợi đúng bằng thời gian chờ: khi bật \"Đo đạc\" trên màn hình, dòng \"turned ... ms after the mouse was read\" cho biết bao lâu. Dưới nửa mili giây thì không có gì để lợi."
+
+msgid "Measurements"
+msgstr "Đo đạc"
+
+msgid "On the screen"
+msgstr "Trên màn hình"
+
+msgid ""
+"How long the processor and the call that shows a picture take, when the graphics card is through with it, how evenly the frames come, and how long it\n"
+"takes from the game's start of a picture, or from a mouse click, to the display."
+msgstr "Bộ xử lý và lệnh hiện hình mất bao lâu, khi nào card đồ hoạ làm xong, các khung ra đều tới đâu, và mất bao lâu từ lúc game bắt đầu một hình, hoặc từ lúc bấm chuột, tới khi lên màn hình."
+
+msgid "Into a file"
+msgstr "Vào file"
+
+msgid ""
+"Every frame with PresentMon's columns, beside XeMFG-Standalone.ini. What only Windows knows says NA there. A PresentMon that runs at the same time\n"
+"(--track_frame_type) is told which frames are generated."
+msgstr "Mọi khung, với các cột của PresentMon, nằm cạnh XeMFG-Standalone.ini. Những gì chỉ Windows biết thì ghi NA. Nếu PresentMon đang chạy cùng lúc (--track_frame_type) thì nó được báo khung nào là khung tạo thêm."
+
+msgid "Stop the latency test"
+msgstr "Dừng đo độ trễ"
+
+msgid "Test the latency"
+msgstr "Đo độ trễ"
+
+msgid ""
+"Moves the mouse to and fro a few times after this menu is closed, and measures how long it takes until the view turns. In a game that is looked\n"
+"around in with the mouse, at a place where nothing happens. Let go of the mouse meanwhile."
+msgstr "Sau khi đóng menu, chuột được đưa qua lại vài lần và mod đo bao lâu thì góc nhìn quay theo. Dùng trong game nhìn bằng chuột, ở chỗ không có gì xảy ra. Hãy buông chuột trong lúc đo."
+
+msgid "Stop the test"
+msgstr "Dừng bài thử"
+
+msgid "Record a test"
+msgstr "Ghi một bài thử"
+
+msgid ""
+"Two minutes for a report. After this menu is closed the game is shown without generated frames, at 2x, 3x and 4x, and the same back again. Stay in\n"
+"one place and look around slowly, or walk the same way over and over: a picture that stands still gets no frames. What was measured goes into one file beside XeMFG-Standalone.ini, XeMFG-Test-<date>.zip, with\n"
+"every frame's times, the logs and the settings. Your name and your computer's aren't in it. Nothing is sent: that is up to you."
+msgstr "Hai phút để có một báo cáo. Sau khi đóng menu, game được hiện lần lượt không có khung tạo thêm, rồi ở 2x, 3x và 4x, rồi ngược lại. Hãy đứng một chỗ và nhìn quanh chậm rãi, hoặc đi lại đúng một đường: hình đứng yên thì không được tạo khung. Kết quả gom vào một file cạnh XeMFG-Standalone.ini, tên XeMFG-Test-<ngày>.zip, gồm thời gian của từng khung, log và thiết lập. Không có tên bạn hay tên máy. Mod không gửi gì đi cả, gửi hay không là tuỳ bạn."
+
+msgid "Picture"
+msgstr "Hình ảnh"
+
+msgid "Upscale"
+msgstr "Phóng hình"
+
+msgid "When the game draws fewer pixels than its window has: pick a lower resolution in the game, this fills the window."
+msgstr "Dành cho lúc game vẽ ít pixel hơn cửa sổ của nó: hãy chọn độ phân giải thấp hơn trong game, mục này phóng lên cho đầy cửa sổ."
+
+msgid "Upscaler"
+msgstr "Cách phóng"
+
+msgid "FSR 1: cleaner edges. MAKO: crisper and cheaper, one pass. In HDR with half floats it is always MAKO."
+msgstr "FSR 1: viền sạch hơn. MAKO: nét hơn và nhẹ hơn, chỉ một bước. Với HDR dùng số thực 16 bit thì luôn là MAKO."
+
+msgid "Sharpness"
+msgstr "Độ nét"
+
+msgid "Standalone"
+msgstr "Standalone"
+
+# ---- standalone/HostSettings.h ----
+
+msgid "NVIDIA's choice"
+msgstr "NVIDIA tự chọn"
+
+msgid "A (Odd DLSS: K, quicker)"
+msgstr "A (Odd DLSS: K, nhanh hơn)"
+
+msgid "N (Odd DLSS: M, a little quicker)"
+msgstr "N (Odd DLSS: M, nhanh hơn một chút)"
+
+msgid "O (Odd DLSS: M, quicker)"
+msgstr "O (Odd DLSS: M, nhanh hơn)"
+
+# ---- PerfOptions.h ----
+
+msgid "Default Settings"
+msgstr "Thiết lập mặc định"
+
+msgid "Faster, and the picture stays as good or gets better. Puts all other settings back to their defaults."
+msgstr "Nhanh hơn, và hình đẹp bằng hoặc hơn trước. Đưa mọi thiết lập khác về mặc định."
+
+msgid "Max Performance"
+msgstr "Hiệu năng tối đa"
+
+msgid "The fastest. Generated frames look slightly worse."
+msgstr "Nhanh nhất. Khung hình tạo thêm trông kém hơn một chút."
+
+msgid "The best generated frames, with fewer errors. A little slower than Default Settings."
+msgstr "Khung hình tạo thêm đẹp nhất, ít lỗi hơn. Chậm hơn Thiết lập mặc định một chút."
+
+msgid "Performance: made to be faster, not measured"
+msgstr "Hiệu năng: viết ra để nhanh hơn, chưa đo"
+
+msgid "Performance: not measured"
+msgstr "Hiệu năng: chưa đo"
+
+msgid "Performance: the mod times both in the game and keeps the faster one"
+msgstr "Hiệu năng: mod đo cả hai ngay trong game và giữ cái nhanh hơn"
+
+msgid "Performance: no difference, but some frames aren't generated"
+msgstr "Hiệu năng: không đổi, nhưng một số khung không được tạo"
+
+msgid "Performance: faster on an RX 6700 on Linux, not measured elsewhere"
+msgstr "Hiệu năng: nhanh hơn trên RX 6700 chạy Linux, nơi khác chưa đo"
+
+msgid "Performance: made to be faster from 3x on, not measured. No difference at 2x"
+msgstr "Hiệu năng: viết ra để nhanh hơn từ 3x trở lên, chưa đo. Ở 2x không đổi"
+
+msgid "Performance: made to be faster from 3x on, not measured"
+msgstr "Hiệu năng: viết ra để nhanh hơn từ 3x trở lên, chưa đo"
+
+msgid "Performance: at 3x and 1440p 1.30 instead of 1.34 ms for each of the game's frames on an RX 9070 XT in another mod, next to nothing at 4x and 4K"
+msgstr "Hiệu năng: ở 3x và 1440p mất 1,30 thay vì 1,34 ms cho mỗi khung của game trên RX 9070 XT trong một mod khác, gần như không đổi ở 4x và 4K"
+
+msgid "Performance: one copy less for each generated frame, which was 3 % at most on Direct3D 12. Not measured on Vulkan"
+msgstr "Hiệu năng: bớt một lần chép cho mỗi khung tạo thêm, trên Direct3D 12 được nhiều nhất 3 %. Chưa đo trên Vulkan"
+
+msgid "Performance: one copy less for each of the game's frames from 3x on, not measured"
+msgstr "Hiệu năng: bớt một lần chép cho mỗi khung của game từ 3x trở lên, chưa đo"
+
+msgid "Performance: about 10 % faster where the game draws at the output's size"
+msgstr "Hiệu năng: nhanh hơn khoảng 10 % khi game vẽ đúng kích thước đầu ra"
+
+msgid "Performance: no difference"
+msgstr "Hiệu năng: không đổi"
+
+msgid "Performance: slower. At 4x and 1440p about 0.5 ms for each of the game's frames on an RX 6700M, and 4.53 instead of 4.09 ms on an Arc B580"
+msgstr "Hiệu năng: chậm hơn. Ở 4x và 1440p thêm khoảng 0,5 ms cho mỗi khung của game trên RX 6700M, và 4,53 thay vì 4,09 ms trên Arc B580"
+
+msgid "Performance: slower, not measured on a graphics card. Windows' software renderer takes three times as long for it as for Sharper motion"
+msgstr "Hiệu năng: chậm hơn, chưa đo trên card đồ hoạ. Trình vẽ bằng phần mềm của Windows mất gấp ba thời gian so với Chuyển động nét hơn"
+
+msgid "Performance: no difference on Windows' software renderer, not measured on a graphics card"
+msgstr "Hiệu năng: không đổi trên trình vẽ bằng phần mềm của Windows, chưa đo trên card đồ hoạ"
+
+msgid "Performance: a copy of the picture for each of the game's frames, not measured"
+msgstr "Hiệu năng: chép thêm một hình cho mỗi khung của game, chưa đo"
+
+msgid "Performance: slower, half as much more work for the networks"
+msgstr "Hiệu năng: chậm hơn, các mạng phải làm thêm một nửa việc"
+
+msgid "Performance: slower, not measured on a graphics card. Windows' software renderer takes eight times as long for it as for Sharper motion"
+msgstr "Hiệu năng: chậm hơn, chưa đo trên card đồ hoạ. Trình vẽ bằng phần mềm của Windows mất gấp tám thời gian so với Chuyển động nét hơn"
+
+msgid "Performance: slower, as Sharper motion, not measured with this driver"
+msgstr "Hiệu năng: chậm hơn, như Chuyển động nét hơn, chưa đo với driver này"
+
+msgid "Performance: depends on the game, not measured with this mod"
+msgstr "Hiệu năng: tuỳ game, chưa đo với mod này"
+
+msgid "Performance: may be a little slower, not measured"
+msgstr "Hiệu năng: có thể chậm hơn một chút, chưa đo"
+
+# ---- standalone/Host.cpp ----
+
+msgid "The latency is tested once the menu is closed"
+msgstr "Sẽ đo độ trễ khi bạn đóng menu"
+
+msgid "Testing the latency, leave the mouse alone: {} of {}"
+msgstr "Đang đo độ trễ, đừng đụng vào chuột: {} trên {}"
+
+msgid "Latency {} ms from the mouse to the {}, {} to {} in {} moves. The game shows the picture after {} ms{}"
+msgstr "Độ trễ {} ms từ chuột tới {}, từ {} tới {} trong {} lần đưa chuột. Game hiện hình sau {} ms{}"
+
+msgid "The latency can't be tested here: {}"
+msgstr "Không đo được độ trễ ở đây: {}"
+
+msgid "The test begins once the menu is closed"
+msgstr "Bài thử bắt đầu khi bạn đóng menu"
+
+msgid "Recording a test, {} of {}: {}, {} seconds left. Look around slowly. The menu ends it"
+msgstr "Đang ghi bài thử, {} trên {}: {}, còn {} giây. Hãy nhìn quanh chậm rãi. Mở menu để dừng"
+
+msgid "The test is being written"
+msgstr "Đang ghi kết quả bài thử ra file"
+
+msgid "The test is in {} beside XeMFG-Standalone.ini. That is the file to send"
+msgstr "Bài thử nằm trong {}, cạnh XeMFG-Standalone.ini. Đó là file để gửi đi"
+
+msgid "The test couldn't be written into the folder of XeMFG-Standalone.ini"
+msgstr "Không ghi được bài thử vào thư mục của XeMFG-Standalone.ini"
+
+msgid "The test is over before its end: {}"
+msgstr "Bài thử dừng giữa chừng: {}"
+
+msgid "XeMFG: the graphics card can't make the frames in time. Fewer frames, lower settings or a limit to the game's frame rate help"
+msgstr "XeMFG: card đồ hoạ không tạo kịp khung hình. Hãy giảm số khung, hạ thiết lập hoặc giới hạn tốc độ khung hình của game"
+
+# ---- standalone/Warp.cpp ----
+
+msgid "The mouse can't be followed: XeMFG-Host.exe has to be beside the standalone"
+msgstr "Không theo dõi được chuột: XeMFG-Host.exe phải nằm cạnh bản standalone"
+
+msgid "Move the mouse or the right stick in the game: it is being found out how the view follows it"
+msgstr "Hãy di chuột hoặc gạt cần phải trong game: mod đang tìm xem góc nhìn đi theo thế nào"
+
+msgid "Paused while there is a cursor"
+msgstr "Tạm dừng khi có con trỏ chuột"
+
+msgid "The view shows the {} of {} ms ago, frames are turned by the rest"
+msgstr "Góc nhìn đang theo {} của {} ms trước, khung hình được xoay bù phần còn lại"
+
+# ---- Plugin.cpp ----
+
+msgid ""
+"Of this tab. What a language's file doesn't have stays in English. The files are in the folder languages beside the mod's dll, and\n"
+"README.txt there says how to add one. 'Save Settings' keeps the choice."
+msgstr "Ngôn ngữ của thẻ này. Câu nào file ngôn ngữ chưa có thì vẫn hiện tiếng Anh. Các file nằm trong thư mục languages cạnh dll của mod, README.txt ở đó chỉ cách thêm một ngôn ngữ. Bấm 'Lưu thiết lập' để giữ lựa chọn này."
+
+msgid "OptiScaler's menu font lacks letters of this language. To see all of them, set TTFFontPath=C:\\Windows\\Fonts\\segoeui.ttf under [Menu] in OptiScaler.ini and restart the game."
+msgstr "Font menu của OptiScaler thiếu một số chữ của ngôn ngữ này. Để hiện đủ dấu, đặt TTFFontPath=C:\\Windows\\Fonts\\segoeui.ttf trong mục [Menu] của OptiScaler.ini rồi mở lại game."
+
+msgid "motion once for a pair"
+msgstr "một lần tính chuyển động cho mỗi cặp"
+
+msgid "motion scaled to each frame"
+msgstr "chuyển động chia theo từng khung"
+
+msgid "edges padded"
+msgstr "viền được đệm thêm"
+
+msgid "XeFG's own passes run"
+msgstr "Đang chạy các bước của chính XeFG"
+
+msgid "Super Resolution"
+msgstr "Super Resolution"
+
+msgid "Ray Reconstruction"
+msgstr "Ray Reconstruction"
+
+msgid "{}: the game hasn't started it"
+msgstr "{}: game chưa khởi động nó"
+
+msgid "from the mod's folder"
+msgstr "từ thư mục của mod"
+
+msgid "the game's or the driver's"
+msgstr "của game hoặc của driver"
+
+msgid "XMX Port"
+msgstr "XMX Port"
+
+msgid "Fallback (DP4a)"
+msgstr "Dự phòng (DP4a)"
+
+msgid "DP4A Performance"
+msgstr "DP4A Performance"
+
+msgid "Unknown"
+msgstr "Không rõ"
+
+msgid "Status"
+msgstr "Trạng thái"
+
+msgid "No compatible libxess_fg.dll"
+msgstr "Không có libxess_fg.dll phù hợp"
+
+msgid "16-bit HDR couldn't be converted"
+msgstr "Không chuyển đổi được HDR 16 bit"
+
+msgid "XeFG only takes SDR and HDR10, switch the game to one of them"
+msgstr "XeFG chỉ nhận SDR và HDR10, hãy chuyển game sang một trong hai"
+
+msgid "XeFG couldn't start (duplicating real frames)"
+msgstr "XeFG không khởi động được (đang lặp lại khung thật)"
+
+msgid "No interpolation active; FPS overlay counts duplicated real frames. Check log for details"
+msgstr "Không có nội suy; số FPS đang đếm cả khung thật bị lặp. Xem log để biết thêm"
+
+msgid "Generating {}x (VRAM guard, requested {}x)"
+msgstr "Đang tạo {}x (canh VRAM, yêu cầu {}x)"
+
+msgid "VRAM near limit ({} / {} MiB) · MFG clamped to {}x"
+msgstr "VRAM gần đầy ({} / {} MiB) · MFG giảm còn {}x"
+
+msgid "VRAM near limit · MFG clamped to {}x"
+msgstr "VRAM gần đầy · MFG giảm còn {}x"
+
+msgid ""
+"Local VRAM usage reached the Adaptive VRAM guard threshold (budget - 200 MiB).\n"
+"Multi-Frame Generation is temporarily stepped down to prevent VRAM swap stutter.\n"
+"Turn off 'Adaptive VRAM guard' below or reduce VRAM usage to restore the full multiplier."
+msgstr "VRAM đã dùng tới ngưỡng của Canh VRAM tự động (mức cho phép trừ 200 MiB). Tạo nhiều khung tạm được giảm bậc để tránh giật do tràn VRAM. Hãy tắt 'Canh VRAM tự động' bên dưới hoặc dùng ít VRAM hơn để có lại đủ bội số."
+
+msgid "Generating {}x (context cap, requested {}x)"
+msgstr "Đang tạo {}x (giới hạn của context, yêu cầu {}x)"
+
+msgid ""
+"The active XeFG context was initialized with a lower max-frame cap (e.g. via XEFG_INTEL_NATIVE_MAX_FRAMES).\n"
+"Extra requested frames duplicate the real frame."
+msgstr "Context XeFG đang chạy được tạo với mức khung tối đa thấp hơn (ví dụ do XEFG_INTEL_NATIVE_MAX_FRAMES). Các khung yêu cầu thêm chỉ lặp lại khung thật."
+
+msgid "Generating {}x"
+msgstr "Đang tạo {}x"
+
+msgid "HUD T1: Native"
+msgstr "HUD T1: của game"
+
+msgid "UI interpolated"
+msgstr "Giao diện bị nội suy"
+
+msgid ""
+"XeFG gets 16-bit HDR as HDR10 and its frames are converted back.\n"
+"Real frames stay as the game made them."
+msgstr "XeFG nhận HDR 16 bit dưới dạng HDR10 rồi khung của nó được chuyển ngược lại. Khung thật giữ nguyên như game tạo ra."
+
+msgid "GPU: {} ms total (Interp {} ms · HUD {} ms)"
+msgstr "GPU: tổng {} ms (Nội suy {} ms · HUD {} ms)"
+
+msgid "Cadence: {} ms base ({} FPS, wait-filtered)"
+msgstr "Nhịp: gốc {} ms ({} FPS, đã lọc thời gian chờ)"
+
+msgid "Idle"
+msgstr "Đang nghỉ"
+
+msgid ""
+"Path shows which AI mode is currently running on your graphics card.\n"
+"If a game freezes, switch 'Network path' below to 'Fallback (DP4a)'."
+msgstr "Path cho biết chế độ AI nào đang chạy trên card đồ hoạ của bạn. Nếu game bị treo, hãy đổi 'Đường chạy mạng' bên dưới sang 'Dự phòng (DP4a)'."
+
+msgid "Known build"
+msgstr "Bản build đã biết"
+
+msgid "Functions found by scanning"
+msgstr "Tìm hàm bằng cách dò"
+
+msgid "XeFG DLL: {}"
+msgstr "DLL XeFG: {}"
+
+msgid "D3D12 4d0dee8a warp shader ({})"
+msgstr "Shader warp D3D12 4d0dee8a ({})"
+
+msgid "xefg_mfg_programs is from another build, copy the whole folder"
+msgstr "xefg_mfg_programs là của bản build khác, hãy chép cả thư mục"
+
+msgid ""
+"Another DLSS Frame Generation mod is loaded in this game process.\n"
+"Running two FG hook mods together can cause black frames, stutter, or crashes.\n"
+"Remove or disable the other FG mod if Frame Generation does not work."
+msgstr "Một mod DLSS Frame Generation khác đang được nạp trong game này. Chạy hai mod FG cùng lúc có thể gây hình đen, giật hoặc văng game. Hãy gỡ hoặc tắt mod FG kia nếu tạo khung hình không hoạt động."
+
+msgid "Notice: last game session did not close cleanly."
+msgstr "Lưu ý: lần chơi trước không đóng bình thường."
+
+msgid ""
+"This appears if the game crashed, froze, or was force-closed last time\n"
+"(some games also close fast and trigger this harmlessly).\n"
+"If the game froze while playing:\n"
+"1. Switch 'Network path' below to 'Fallback (DP4a)' (no need to rename or delete folders).\n"
+"2. On AMD DX12 games, you can also turn OFF 'Hardware WMMA acceleration (D3D12)' and restart."
+msgstr ""
+"Dòng này hiện khi lần trước game bị văng, treo hoặc bị tắt ngang (vài game đóng quá nhanh cũng làm hiện dòng này, không sao cả).\n"
+"Nếu game bị treo lúc đang chơi:\n"
+"1. Đổi 'Đường chạy mạng' bên dưới sang 'Dự phòng (DP4a)' (không cần đổi tên hay xoá thư mục nào).\n"
+"2. Với game DX12 trên AMD, bạn cũng có thể TẮT 'Tăng tốc WMMA bằng phần cứng (D3D12)' rồi mở lại game."
+
+msgid "off"
+msgstr "tắt"
+
+msgid "waiting for vulkan-1.dll"
+msgstr "đang chờ vulkan-1.dll"
+
+msgid "installed"
+msgstr "đã gắn"
+
+msgid "failed"
+msgstr "lỗi"
+
+msgid "not started"
+msgstr "chưa bắt đầu"
+
+msgid "Tensor cores: on · {}"
+msgstr "Nhân tensor: bật · {}"
+
+msgid "Tensor cores: idle · {}"
+msgstr "Nhân tensor: đang nghỉ · {}"
+
+msgid ""
+"The ported model's int8 layers run as CUDA kernels on this GPU's tensor cores, in the\n"
+"game's own command buffers.\n"
+"Layers launched on the tensor cores: {}\n"
+"Layers left to their SPIR-V program: {}\n"
+"A layer the route doesn't take (a shape or an image view it doesn't know) keeps its SPIR-V program in the same\n"
+"frame, the log says which. While both counts are 0 no layer has gone through the route yet: no frame was\n"
+"generated, or none of this XeFG build's programs is in the route's layer table (the same in libxess_fg.dll\n"
+"1.3.1 and 1.3.4.95; another build may not have them).\n"
+"XEFG_TENSOR_CORES=off in the environment turns the route off."
+msgstr ""
+"Các lớp int8 của model đã port chạy dạng kernel CUDA trên nhân tensor của GPU này, ngay trong command buffer của game.\n"
+"Số lớp đã chạy trên nhân tensor: {}\n"
+"Số lớp còn dùng chương trình SPIR-V: {}\n"
+"Lớp nào đường này không nhận (kích thước hoặc image view lạ) thì vẫn dùng chương trình SPIR-V trong cùng khung, log ghi rõ lớp nào. Khi cả hai số đều là 0 thì chưa lớp nào đi qua đường này: chưa có khung nào được tạo, hoặc bảng lớp không có chương trình nào của bản XeFG này (libxess_fg.dll 1.3.1 và 1.3.4.95 giống nhau; bản khác có thể không có).\n"
+"Đặt biến môi trường XEFG_TENSOR_CORES=off để tắt đường này."
+
+msgid "Tensor cores: ready · {}"
+msgstr "Nhân tensor: sẵn sàng · {}"
+
+msgid ""
+"Installed on this GPU, but the layers run as SPIR-V programs now: the XMX Port or Fallback (DP4a)\n"
+"network path is selected. The CUDA path (and XMX (native), which runs as CUDA on Vulkan) puts them on the\n"
+"tensor cores."
+msgstr "Đã cài trên GPU này, nhưng hiện các lớp đang chạy bằng chương trình SPIR-V vì đường chạy mạng là XMX Port hoặc Dự phòng (DP4a). Đường CUDA (và XMX (gốc), trên Vulkan chạy như CUDA) sẽ đưa chúng lên nhân tensor."
+
+msgid "Tensor cores: NVIDIA RTX GPUs only"
+msgstr "Nhân tensor: chỉ có trên GPU NVIDIA RTX"
+
+msgid "Tensor cores: the driver faulted"
+msgstr "Nhân tensor: driver bị lỗi"
+
+msgid "Tensor cores: off"
+msgstr "Nhân tensor: tắt"
+
+msgid "Tensor cores: unavailable"
+msgstr "Nhân tensor: không dùng được"
+
+msgid "The layers run as SPIR-V programs instead."
+msgstr "Các lớp chạy bằng chương trình SPIR-V thay vào đó."
+
+msgid "Coop matrix (WMMA/XMX): on · {}"
+msgstr "Ma trận hợp tác (WMMA/XMX): bật · {}"
+
+msgid "Coop matrix (WMMA/XMX): idle · {}"
+msgstr "Ma trận hợp tác (WMMA/XMX): đang nghỉ · {}"
+
+msgid ""
+"The ported model's int8 layers run on VK_KHR_cooperative_matrix hardware units\n"
+"(AMD RDNA3/RDNA4 WMMA or Intel Arc/Battlemage XMX) in the game's command buffers.\n"
+"Layers launched on cooperative matrix: {}\n"
+"Layers left to their DP4a SPIR-V program: {}\n"
+"XEFG_COOP_MATRIX=off in the environment turns the route off."
+msgstr ""
+"Các lớp int8 của model đã port chạy trên phần cứng VK_KHR_cooperative_matrix (WMMA của AMD RDNA3/RDNA4 hoặc XMX của Intel Arc/Battlemage) trong command buffer của game.\n"
+"Số lớp đã chạy trên ma trận hợp tác: {}\n"
+"Số lớp còn dùng chương trình SPIR-V DP4a: {}\n"
+"Đặt biến môi trường XEFG_COOP_MATRIX=off để tắt đường này."
+
+msgid "Coop matrix (WMMA/XMX): ready · {}"
+msgstr "Ma trận hợp tác (WMMA/XMX): sẵn sàng · {}"
+
+msgid "Installed on this GPU, ready for the WMMA, XMX Port and XMX (native) paths."
+msgstr "Đã cài trên GPU này, sẵn sàng cho các đường WMMA, XMX Port và XMX (gốc)."
+
+msgid "Coop matrix: off"
+msgstr "Ma trận hợp tác: tắt"
+
+msgid "Coop matrix: unavailable"
+msgstr "Ma trận hợp tác: không dùng được"
+
+msgid "The layers run as DP4a SPIR-V programs instead."
+msgstr "Các lớp chạy bằng chương trình SPIR-V DP4a thay vào đó."
+
+msgid "Unavailable"
+msgstr "Không dùng được"
+
+msgid "Active"
+msgstr "Đang chạy"
+
+msgid "Ready"
+msgstr "Sẵn sàng"
+
+msgid "Waiting for a Vulkan game to start frame generation. DX12 games don't use this."
+msgstr "Đang chờ một game Vulkan bắt đầu tạo khung hình. Game DX12 không dùng phần này."
+
+msgid "Up to {}x"
+msgstr "Tới {}x"
+
+msgid ""
+"port / WMMA: the ported MFG model, the WMMA, XMX Port, XMX (native) and CUDA network paths\n"
+"DP4a: XeFG's own model, the Fallback (DP4a) network path\n"
+"XeFG's own XMX network isn't used on Vulkan, XMX (native) and WMMA run the port. The WMMA path puts the port's\n"
+"int8 layers on VK_KHR_cooperative_matrix (AMD RDNA 4 / RDNA 3 WMMA), CUDA puts them on NVIDIA tensor cores."
+msgstr ""
+"port / WMMA: model MFG đã port, cho các đường WMMA, XMX Port, XMX (gốc) và CUDA\n"
+"DP4a: model của chính XeFG, đường Dự phòng (DP4a)\n"
+"Mạng XMX của chính XeFG không dùng trên Vulkan, XMX (gốc) và WMMA chạy bản port. Đường WMMA đưa các lớp int8 của bản port lên VK_KHR_cooperative_matrix (WMMA của AMD RDNA 4 / RDNA 3), CUDA đưa chúng lên nhân tensor của NVIDIA."
+
+msgid ""
+"Program 7423 warp shader ({})\n"
+"OpticalCompose: {} (path: {}, compose: {}, last_flush: {})\n"
+"Most pixels are identical or within 1/1023; on RDNA 2 a few pixels on high-contrast edges can differ by up to 4/1023."
+msgstr ""
+"Shader warp của chương trình 7423 ({})\n"
+"OpticalCompose: {} (path: {}, compose: {}, last_flush: {})\n"
+"Phần lớn pixel giống hệt hoặc lệch trong 1/1023; trên RDNA 2 vài pixel ở viền tương phản cao có thể lệch tới 4/1023."
+
+msgid "unknown"
+msgstr "không rõ"
+
+msgid "on"
+msgstr "bật"
+
+msgid "Program 7423 warp shader ({})"
+msgstr "Shader warp của chương trình 7423 ({})"
+
+msgid "Hooks: {}"
+msgstr "Hook: {}"
+
+msgid ""
+"The hooks add what XeFG's programs need (Vulkan 1.3 features, VK_KHR_push_descriptor) to the game's\n"
+"VkDevice when it creates it. They have to be in before that: with this dll as an .asi in OptiScaler's\n"
+"plugins folder (see the README), or a game that creates its device after OptiScaler loaded this dll."
+msgstr "Các hook thêm những gì chương trình của XeFG cần (tính năng Vulkan 1.3, VK_KHR_push_descriptor) vào VkDevice của game lúc game tạo nó. Chúng phải có mặt trước đó: nhờ dll này đặt dưới dạng .asi trong thư mục plugins của OptiScaler (xem README), hoặc nhờ game tạo thiết bị sau khi OptiScaler đã nạp dll này."
+
+msgid "Vulkan hooks"
+msgstr "Hook Vulkan"
+
+msgid ""
+"Enables or disables Vulkan frame generation hooks (Vulkan games only).\n"
+"Off: leaves the game's Vulkan device untouched (no Vulkan FG).\n"
+"Requires clicking 'Save Settings' and restarting the game when changing."
+msgstr "Bật hoặc tắt hook tạo khung hình cho Vulkan (chỉ với game Vulkan). Tắt: không đụng tới thiết bị Vulkan của game (không có FG trên Vulkan). Khi đổi phải bấm 'Lưu thiết lập' rồi mở lại game."
+
+msgid "MFGUnlocker.asi isn't loaded"
+msgstr "MFGUnlocker.asi chưa được nạp"
+
+msgid ""
+"This build of the dll has no Vulkan runtime, Vulkan games need MFG-Unlocker's MFGUnlocker.asi, it\n"
+"runs XeFG on Vulkan. DX12 games don't need it."
+msgstr "Bản build này của dll không có phần chạy Vulkan, game Vulkan cần MFGUnlocker.asi của MFG-Unlocker để chạy XeFG. Game DX12 không cần."
+
+msgid ""
+"port: the ported MFG model, used unless XeFGModel says otherwise\n"
+"2X: XeFG's own 2x model, XeFGModel = default\n"
+"CUDA-port: the port with its int8 layers on tensor cores, XeFGTensorCores = off turns it off\n"
+"XeFGModel is in [XeFG] of OptiScaler.ini, restart the game after changing it."
+msgstr ""
+"port: model MFG đã port, được dùng trừ khi XeFGModel chỉ định khác\n"
+"2X: model 2x của chính XeFG, XeFGModel = default\n"
+"CUDA-port: bản port với các lớp int8 trên nhân tensor, XeFGTensorCores = off để tắt\n"
+"XeFGModel nằm trong mục [XeFG] của OptiScaler.ini, đổi xong hãy mở lại game."
+
+msgid "Vulkan"
+msgstr "Vulkan"
+
+msgid "Vulkan models: deferred (loads on demand)"
+msgstr "Model Vulkan: chưa nạp (khi cần mới nạp)"
+
+msgid ""
+"Vulkan models are only read and verified when vulkan-1.dll or the D3D12-Vulkan WMMA bridge is used.\n"
+"Pure DX12 games skip loading them to avoid start-up I/O overhead."
+msgstr "Model Vulkan chỉ được đọc và kiểm tra khi dùng tới vulkan-1.dll hoặc cầu WMMA D3D12-Vulkan. Game chỉ dùng DX12 thì bỏ qua để mở game nhanh hơn."
+
+msgid "Vulkan models: not installed"
+msgstr "Model Vulkan: chưa cài"
+
+msgid ""
+"The models XeFG runs on Vulkan. tools/ExtractXeFgVulkanPrograms.py makes this folder from MFGUnlocker.asi.\n"
+"DX12 games don't need it."
+msgstr "Các model XeFG chạy trên Vulkan. tools/ExtractXeFgVulkanPrograms.py tạo thư mục này từ MFGUnlocker.asi. Game DX12 không cần."
+
+msgid "Vulkan models: can't be used"
+msgstr "Model Vulkan: không dùng được"
+
+msgid "Vulkan models: {} programs"
+msgstr "Model Vulkan: {} chương trình"
+
+msgid "Every program was checked against its SHA-256 when loaded.{}"
+msgstr "Mọi chương trình đều được đối chiếu SHA-256 khi nạp.{}"
+
+msgid "nothing had to be changed."
+msgstr "không có gì phải đổi."
+
+msgid "Kept when you close this menu."
+msgstr "Được giữ lại khi bạn đóng menu này."
+
+msgid "Click 'Save Settings' to keep {} for the next start of the game."
+msgstr "Bấm 'Lưu thiết lập' để giữ {} cho lần mở game sau."
+
+msgid "it"
+msgstr "nó"
+
+msgid "them"
+msgstr "chúng"
+
+msgid "Settings"
+msgstr "Thiết lập"
+
+msgid "{}: applied immediately! Click 'Save Settings' to keep for next launch."
+msgstr "{}: đã áp dụng ngay! Bấm 'Lưu thiết lập' để giữ cho lần mở sau."
+
+msgid "{}: applied immediately (temporary test mode, not saved)."
+msgstr "{}: đã áp dụng ngay (chế độ thử tạm thời, không lưu)."
+
+msgid "Hardware WMMA acceleration (D3D12)"
+msgstr "Tăng tốc WMMA bằng phần cứng (D3D12)"
+
+msgid "D3D12 Native WMMA"
+msgstr "WMMA gốc trên D3D12"
+
+msgid "WMMA GPU queue (D3D12)"
+msgstr "Hàng đợi GPU cho WMMA (D3D12)"
+
+msgid "WMMA GPU bench (log)"
+msgstr "Đo GPU cho WMMA (log)"
+
+msgid "Per-layer AI timing (Benchmark)"
+msgstr "Đo thời gian từng lớp AI (Benchmark)"
+
+msgid "{}: click 'Save Settings' and restart the game to apply."
+msgstr "{}: bấm 'Lưu thiết lập' rồi mở lại game để áp dụng."
+
+msgid "AMD RDNA 4 Flip Meter: updated — restart your PC (Windows) to activate."
+msgstr "AMD RDNA 4 Flip Meter: đã cập nhật, hãy khởi động lại máy (Windows) để kích hoạt."
+
+msgid "XMX (native)"
+msgstr "XMX (gốc)"
+
+msgid "Network & routes"
+msgstr "Mạng và đường chạy"
+
+msgid "Network path"
+msgstr "Đường chạy mạng"
+
+msgid "Network path is checked when frame generation starts."
+msgstr "Đường chạy mạng được kiểm tra khi bắt đầu tạo khung hình."
+
+msgid "Model '{}' is not supported on this GPU; automatically switched to '{}'."
+msgstr "GPU này không hỗ trợ model '{}'; đã tự chuyển sang '{}'."
+
+msgid ""
+"Picks which AI engine on your graphics card creates extra frames.\n"
+"- WMMA: Recommended on AMD. RDNA 3 & 4 use D3D12 Native WMMA (Cooperative Matrix cores: YES)\n"
+"  with the Vulkan bridge as fallback; RDNA 2 uses D3D12 DP4a / dot4 (Cooperative Matrix cores: NO).\n"
+"- CUDA: Fastest on NVIDIA RTX cards.\n"
+"  WMMA on NVIDIA RTX: SM 6.10 LinAlg 16x32x8 (Cooperative Matrix cores: YES); needs Agility SDK 1.621+\n"
+"  and a driver with LinAlg; used when chosen, or when CUDA is unavailable.\n"
+"- XMX (native): Best on Intel Arc cards.\n"
+"- Fallback (DP4a): Safest backup if a game freezes or crashes (no need to delete folders).\n"
+"- XMX Port: Stock D3D12 DXIL ported model (original shaders, no WMMA or dot4 override).\n"
+"- DP4A Performance: Model 18 with ShareFlows, FlowUp, and padded splat (no matrix cores; recommended for RDNA 2)."
+msgstr ""
+"Chọn bộ máy AI nào trên card đồ hoạ tạo ra các khung thêm.\n"
+"- WMMA: nên dùng trên AMD. RDNA 3 và 4 dùng WMMA gốc trên D3D12 (nhân ma trận: CÓ), cầu Vulkan làm dự phòng; RDNA 2 dùng DP4a / dot4 trên D3D12 (nhân ma trận: KHÔNG).\n"
+"- CUDA: nhanh nhất trên card NVIDIA RTX. WMMA trên NVIDIA RTX: SM 6.10 LinAlg 16x32x8 (nhân ma trận: CÓ); cần Agility SDK 1.621+ và driver có LinAlg; được dùng khi bạn chọn, hoặc khi không có CUDA.\n"
+"- XMX (gốc): tốt nhất trên card Intel Arc.\n"
+"- Dự phòng (DP4a): an toàn nhất khi game treo hoặc văng (không cần xoá thư mục nào).\n"
+"- XMX Port: model port dạng DXIL D3D12 nguyên bản (shader gốc, không có WMMA hay dot4).\n"
+"- DP4A Performance: model 18 với ShareFlows, FlowUp và padded splat (không cần nhân ma trận; nên dùng cho RDNA 2)."
+
+msgid "Retry next launch"
+msgstr "Thử lại ở lần mở sau"
+
+msgid "DP4A networks: on"
+msgstr "Mạng DP4A: bật"
+
+msgid "Retry"
+msgstr "Thử lại"
+
+msgid ""
+"Clears the DP4A Performance crash latch and retries immediately.\n"
+"If the game crashes again within the first ~120 frames, it will pause again."
+msgstr "Xoá khoá an toàn của DP4A Performance và thử lại ngay. Nếu game lại văng trong khoảng 120 khung đầu thì nó sẽ tạm dừng lần nữa."
+
+msgid "The game closed while the driver was at these shaders, so they are left out: {}"
+msgstr "Game đã đóng trong lúc driver đang xử lý các shader này nên chúng bị bỏ ra: {}"
+
+msgid "Try them again at the next start"
+msgstr "Thử lại chúng ở lần mở sau"
+
+msgid ""
+"The rest of DP4A Performance runs. For what is left out, the usual shaders or XeFG's own do the work, with the same picture and a little slower.\n"
+"After two starts without them the mod tries them again by itself, one at each start."
+msgstr "Phần còn lại của DP4A Performance vẫn chạy. Phần bị bỏ ra do shader thường hoặc của chính XeFG làm thay, hình vẫn như cũ và chậm hơn một chút. Sau hai lần mở không có chúng, mod tự thử lại, mỗi lần mở một cái."
+
+msgid "WMMA backend: D3D12 native primary (Cooperative Matrix cores: YES)"
+msgstr "WMMA chạy bằng: D3D12 gốc là chính (nhân ma trận: CÓ)"
+
+msgid "WMMA backend: Vulkan bridge fallback (Cooperative Matrix cores: YES)"
+msgstr "WMMA chạy bằng: cầu Vulkan dự phòng (nhân ma trận: CÓ)"
+
+msgid "WMMA backend: stock (rdna2_default; XEFG_RDNA2_DOT4=1 to enable dot4)"
+msgstr "WMMA chạy bằng: bản nguyên gốc (rdna2_default; XEFG_RDNA2_DOT4=1 để bật dot4)"
+
+msgid "WMMA backend: D3D12 DP4a / dot4 (Cooperative Matrix cores: NO)"
+msgstr "WMMA chạy bằng: D3D12 DP4a / dot4 (nhân ma trận: KHÔNG)"
+
+msgid ""
+"Lets DirectX 12 games use faster hardware AI acceleration (WMMA) on AMD cards.\n"
+"Keep ON for best speed; turn OFF if a specific game freezes or crashes.\n"
+"Requires clicking 'Save Settings' and restarting the game."
+msgstr "Cho game DirectX 12 dùng phần cứng tăng tốc AI (WMMA) trên card AMD. Nên BẬT để nhanh nhất; TẮT nếu một game nào đó bị treo hoặc văng. Phải bấm 'Lưu thiết lập' rồi mở lại game."
+
+msgid "(Save Settings & restart game)"
+msgstr "(Lưu thiết lập và mở lại game)"
+
+msgid "D3D12 Native WMMA (RDNA 3 & 4 Default)"
+msgstr "WMMA gốc trên D3D12 (mặc định cho RDNA 3 và 4)"
+
+msgid ""
+"Primary WMMA backend on AMD RDNA 3 & RDNA 4 (ON by default, runs directly on D3D12).\n"
+"RDNA 4: AMD Driver Ext (wmma\\amd_ext) -> SM 6.10 LinAlg (wmma\\linalg) -> Vulkan bridge fallback.\n"
+"RDNA 3: AMD Driver Ext (wmma\\amd_ext_rdna3) -> Vulkan bridge fallback.\n"
+"Turn OFF, 'Save Settings' and restart the game to force the Vulkan WMMA bridge fallback."
+msgstr ""
+"Cách chạy WMMA chính trên AMD RDNA 3 và RDNA 4 (mặc định BẬT, chạy thẳng trên D3D12).\n"
+"RDNA 4: phần mở rộng của driver AMD (wmma\\amd_ext) -> SM 6.10 LinAlg (wmma\\linalg) -> cầu Vulkan dự phòng.\n"
+"RDNA 3: phần mở rộng của driver AMD (wmma\\amd_ext_rdna3) -> cầu Vulkan dự phòng.\n"
+"TẮT, bấm 'Lưu thiết lập' và mở lại game để buộc dùng cầu Vulkan."
+
+msgid "SM 6.10 LinAlg, then Vulkan bridge"
+msgstr "SM 6.10 LinAlg, rồi tới cầu Vulkan"
+
+msgid "Vulkan bridge"
+msgstr "cầu Vulkan"
+
+msgid ""
+"Native D3D12 WMMA requires all 17 compiled layer shaders in xefg_mfg_programs\\wmma\\.\n"
+"Copy the matching amd_ext (RDNA 4) or amd_ext_rdna3 (RDNA 3) folder from the release zip."
+msgstr "WMMA gốc trên D3D12 cần đủ 17 shader lớp đã biên dịch trong xefg_mfg_programs\\wmma\\. Hãy chép đúng thư mục amd_ext (RDNA 4) hoặc amd_ext_rdna3 (RDNA 3) từ file zip phát hành."
+
+msgid "Auto (Recommended)"
+msgstr "Tự động (nên dùng)"
+
+msgid "Async Compute (Family 1)"
+msgstr "Async Compute (Family 1)"
+
+msgid "Graphics (Family 0)"
+msgstr "Đồ hoạ (Family 0)"
+
+msgid ""
+"Chooses which lane on your AMD graphics card runs the AI frames in DX12 games.\n"
+"- Auto (Recommended): Picks the fastest tested setting for your GPU\n"
+"  (Graphics on RX 9000 / RDNA 4; Async Compute on RX 7000 / RDNA 3).\n"
+"- Async Compute (Family 1): Runs AI work on a separate background lane.\n"
+"- Graphics (Family 0): Runs AI work on the main graphics lane (faster on some setups).\n"
+"Requires clicking 'Save Settings' and restarting the game."
+msgstr ""
+"Chọn làn nào trên card AMD chạy các khung AI trong game DX12.\n"
+"- Tự động (nên dùng): chọn cách nhanh nhất đã thử cho GPU của bạn (Đồ hoạ trên RX 9000 / RDNA 4; Async Compute trên RX 7000 / RDNA 3).\n"
+"- Async Compute (Family 1): chạy phần AI trên một làn nền riêng.\n"
+"- Đồ hoạ (Family 0): chạy phần AI trên làn đồ hoạ chính (nhanh hơn trên một số máy).\n"
+"Phải bấm 'Lưu thiết lập' rồi mở lại game."
+
+msgid "Performance"
+msgstr "Hiệu năng"
+
+msgid "FG overlap (DX12)"
+msgstr "FG gối đầu (DX12)"
+
+msgid "inactive"
+msgstr "không chạy"
+
+msgid "Overridden by XEFG_OVERLAP environment variable. Applies after game restart."
+msgstr "Đang bị biến môi trường XEFG_OVERLAP ghi đè. Có tác dụng sau khi mở lại game."
+
+msgid "Lets the game start its next frame while XeFG finishes generating the previous one (DX12). Applies after game restart."
+msgstr "Cho game bắt đầu khung kế tiếp trong lúc XeFG làm xong khung trước (DX12). Có tác dụng sau khi mở lại game."
+
+msgid "Even frame pacing with FG overlap (Experimental)"
+msgstr "Nhịp khung đều khi FG gối đầu (Thử nghiệm)"
+
+msgid "Even frame pacing with FG overlap"
+msgstr "Nhịp khung đều khi FG gối đầu"
+
+msgid "Overridden by XEFG_OVERLAP_PACING environment variable. Keeps the game from queueing more than one frame while FG overlap is on. Not tested in games yet."
+msgstr "Đang bị biến môi trường XEFG_OVERLAP_PACING ghi đè. Không cho game xếp hàng quá một khung khi FG gối đầu đang bật. Chưa thử trong game."
+
+msgid "Keeps the game from queueing more than one frame while FG overlap is on. Smoother frame times, may cost a little FPS. Not tested in games yet."
+msgstr "Không cho game xếp hàng quá một khung khi FG gối đầu đang bật. Thời gian khung đều hơn, có thể mất một chút FPS. Chưa thử trong game."
+
+msgid "Rewritten warp (Vulkan)"
+msgstr "Warp viết lại (Vulkan)"
+
+msgid "Overridden by XEFG_DELTA_WARP environment variable. Applies after game restart."
+msgstr "Đang bị biến môi trường XEFG_DELTA_WARP ghi đè. Có tác dụng sau khi mở lại game."
+
+msgid ""
+"Replaces XeFG's warp in Vulkan games, DP4A models only. Measured on RDNA 2 on Linux (RADV); for Windows and\n"
+"other GPUs also turn on the option below. Applies after game restart."
+msgstr "Thay bước warp của XeFG trong game Vulkan, chỉ với model DP4A. Đã đo trên RDNA 2 chạy Linux (RADV); với Windows và GPU khác thì bật thêm tuỳ chọn bên dưới. Có tác dụng sau khi mở lại game."
+
+msgid "Vulkan warp options on any GPU (Experimental)"
+msgstr "Các tuỳ chọn warp Vulkan trên mọi GPU (Thử nghiệm)"
+
+msgid "Vulkan warp options on any GPU"
+msgstr "Các tuỳ chọn warp Vulkan trên mọi GPU"
+
+msgid ""
+"Lets \"Rewritten warp\", \"Warp colors in composition\" and \"Faster motion splat\" run in Vulkan games on\n"
+"Windows and on GPUs other than the RX 6700 series, NVIDIA's and Intel's too. Nobody has tested or measured them there.\n"
+"DP4A models only. If the game crashes, they stay off the next time. Applies after game restart."
+msgstr "Cho \"Warp viết lại\", \"Dời màu ở bước ghép hình\" và \"Rải chuyển động nhanh hơn\" chạy trong game Vulkan trên Windows và trên GPU ngoài dòng RX 6700, kể cả NVIDIA và Intel. Chưa ai thử hay đo ở đó. Chỉ với model DP4A. Nếu game văng thì lần sau chúng sẽ tắt. Có tác dụng sau khi mở lại game."
+
+msgid "Frames in games with RTX Remix (Vulkan, Experimental)"
+msgstr "Tạo khung trong game có RTX Remix (Vulkan, Thử nghiệm)"
+
+msgid "Frames in games with RTX Remix"
+msgstr "Tạo khung trong game có RTX Remix"
+
+msgid ""
+"RTX Remix (Portal with RTX, Half-Life 2 RTX) draws with Vulkan and asks for DLSS Frame Generation itself. The mod leaves it alone as it leaves\n"
+"every DXVK alone; with this it gets ready for it as for a Vulkan game. Nobody has tried it in such a game yet, only with a made-up one.\n"
+"If the game doesn't start any more, put RemixFrames=false into the ini file. Applies after game restart."
+msgstr "RTX Remix (Portal with RTX, Half-Life 2 RTX) vẽ bằng Vulkan và tự gọi DLSS Frame Generation. Mod không đụng tới nó, như với mọi DXVK; bật mục này thì mod chuẩn bị như cho game Vulkan. Chưa ai thử trong game như vậy, mới thử với một game mẫu. Nếu game không mở được nữa, hãy ghi RemixFrames=false vào file ini. Có tác dụng sau khi mở lại game."
+
+msgid "Game's ray queries 32 lanes wide (Vulkan, AMD, Experimental)"
+msgstr "Ray query của game rộng 32 làn (Vulkan, AMD, Thử nghiệm)"
+
+msgid "Ray queries 32 lanes wide"
+msgstr "Ray query rộng 32 làn"
+
+msgid ""
+"For Vulkan games with ray tracing in compute shaders, on RX 5000 and newer. The picture is the same; whether it is faster depends on\n"
+"the game: most new ones run that way already. Compare the frame rate with and without it.\n"
+"In games with RTX Remix (Portal with RTX) it lets Remix trace rays for only a part of the pixels, as on RTX cards: faster. Far textures\n"
+"that are black on Radeon are repaired too. Not tried with this mod yet. Applies after game restart."
+msgstr "Dành cho game Vulkan có ray tracing trong compute shader, trên RX 5000 trở lên. Hình không đổi; nhanh hơn hay không là tuỳ game: phần lớn game mới đã chạy kiểu này. Hãy so tốc độ khung hình khi bật và tắt. Trong game có RTX Remix (Portal with RTX), nó cho Remix chỉ dò tia cho một phần pixel như trên card RTX: nhanh hơn. Các texture ở xa bị đen trên Radeon cũng được sửa. Chưa thử với mod này. Có tác dụng sau khi mở lại game."
+
+msgid "Rewritten warp (DX12, AMD)"
+msgstr "Warp viết lại (DX12, AMD)"
+
+msgid "Rewritten warp (DX12)"
+msgstr "Warp viết lại (DX12)"
+
+msgid "Overridden by XEFG_DELTA_WARP environment variable. (new, untested) Applies after game restart."
+msgstr "Đang bị biến môi trường XEFG_DELTA_WARP ghi đè. (mới, chưa thử) Có tác dụng sau khi mở lại game."
+
+msgid ""
+"XeFG's pass that moves both pictures to the time of the frame, written anew. In the first seconds the mod times it against XeFG's own\n"
+"in the game, and the one that takes less time stays. With the DP4A models on AMD a pixel in 250 is another, nearly always by 1 of 1023:\n"
+"nobody sees that. With the CUDA, WMMA and XMX Port models it runs on AMD and NVIDIA, in games with a 10-bit picture: same image.\n"
+"Applies after game restart."
+msgstr "Bước của XeFG dời hai hình tới thời điểm của khung, được viết lại. Trong vài giây đầu mod đo nó với bước gốc ngay trong game và giữ cái nhanh hơn. Với model DP4A trên AMD, cứ 250 pixel có một pixel khác, gần như luôn là 1 trên 1023: mắt không thấy được. Với model CUDA, WMMA và XMX Port, nó chạy trên AMD và NVIDIA trong game có hình 10 bit: hình y hệt. Có tác dụng sau khi mở lại game."
+
+msgid "Rewritten warp for all models (Experimental)"
+msgstr "Warp viết lại cho mọi model (Thử nghiệm)"
+
+msgid "Rewritten warp for all models"
+msgstr "Warp viết lại cho mọi model"
+
+msgid "Overridden by XEFG_DELTA_WARP_ALL environment variable. Applies after game restart."
+msgstr "Đang bị biến môi trường XEFG_DELTA_WARP_ALL ghi đè. Có tác dụng sau khi mở lại game."
+
+msgid ""
+"Also replaces XeFG's warp in games with an 8-bit picture and, with the DP4A models, in those with a standard depth. In Vulkan games also in the CUDA and WMMA\n"
+"models. Nearly the same image. New, untested. In DX12 games the mod times it as the one above and keeps the faster one; in Vulkan games it may not be faster.\n"
+"Applies after game restart."
+msgstr "Thay bước warp của XeFG cả trong game có hình 8 bit và, với model DP4A, trong game có độ sâu kiểu thường. Với game Vulkan thì cả ở model CUDA và WMMA. Hình gần như y hệt. Mới, chưa thử. Trong game DX12 mod đo như mục trên và giữ cái nhanh hơn; trong game Vulkan có thể không nhanh hơn. Có tác dụng sau khi mở lại game."
+
+msgid "Constant warp weights (DX12, RTX, Experimental)"
+msgstr "Trọng số warp cố định (DX12, RTX, Thử nghiệm)"
+
+msgid "Constant warp weights (DX12)"
+msgstr "Trọng số warp cố định (DX12)"
+
+msgid "Overridden by XEFG_WARP_CONSTANT_WEIGHTS environment variable. Applies after game restart."
+msgstr "Đang bị biến môi trường XEFG_WARP_CONSTANT_WEIGHTS ghi đè. Có tác dụng sau khi mở lại game."
+
+msgid ""
+"Tells NVIDIA's driver that the weights of the rewritten warp never change, so that it can build them into the program. The same image.\n"
+"It needs one of the two settings above, and that one's warp to be on. New, not tried on an RTX card yet. The mod times it in the game\n"
+"against the warp that runs otherwise, and the one that takes less time stays. Applies after game restart."
+msgstr "Báo cho driver NVIDIA rằng trọng số của warp viết lại không bao giờ đổi, để driver đưa thẳng vào chương trình. Hình y hệt. Cần một trong hai mục ở trên, và warp đó phải đang chạy. Mới, chưa thử trên card RTX nào. Mod đo nó trong game với warp đang chạy và giữ cái nhanh hơn. Có tác dụng sau khi mở lại game."
+
+msgid "Warp colors in composition (DX12)"
+msgstr "Dời màu ở bước ghép hình (DX12)"
+
+msgid "off: only on where Cleaner UI needs it"
+msgstr "tắt: chỉ bật ở nơi Cleaner UI cần"
+
+msgid "on for Cleaner UI (map, quads)"
+msgstr "bật cho Cleaner UI (map, quads)"
+
+msgid "on (map, quads)"
+msgstr "bật (map, quads)"
+
+msgid "waiting"
+msgstr "đang chờ"
+
+msgid "Moves the colors of the game's two frames in the last pass, instead of storing them for it. Cleaner UI (Tier 4) turns it on for itself, where it runs, even if this is off. For all DX12 models, 8-bit and 10-bit output, any GPU. New, untested. Most pixels match or differ by 1/1023. Up to 4/1023 was seen on a few high-contrast edges on RDNA 2. Other GPUs have not been measured. Applies after game restart."
+msgstr "Dời màu của hai khung thật ngay ở bước cuối thay vì lưu sẵn cho bước đó. Cleaner UI (Tier 4) tự bật mục này ở nơi nó chạy, dù ở đây đang tắt. Dùng cho mọi model DX12, đầu ra 8 bit và 10 bit, mọi GPU. Mới, chưa thử. Phần lớn pixel giống hệt hoặc lệch 1/1023. Trên RDNA 2 từng thấy lệch tới 4/1023 ở vài viền tương phản cao. GPU khác chưa đo. Có tác dụng sau khi mở lại game."
+
+msgid "Faster motion splat (DX12, DP4A models)"
+msgstr "Rải chuyển động nhanh hơn (DX12, model DP4A)"
+
+msgid "Faster motion splat (DX12)"
+msgstr "Rải chuyển động nhanh hơn (DX12)"
+
+msgid "rests while Half-res MVs and depth runs"
+msgstr "nghỉ trong lúc Vector và độ sâu nửa kích thước đang chạy"
+
+msgid "learning"
+msgstr "đang học"
+
+msgid "Overridden by XEFG_COLUMN_SPLAT_D3D12 environment variable. Writes half as many motion cells. Quicker, but the edges of what moves are less clean: they get no padding. Needs \"Warp colors in composition (DX12)\" and DP4A models. New, untested. Applies after game restart."
+msgstr "Đang bị biến môi trường XEFG_COLUMN_SPLAT_D3D12 ghi đè. Ghi một nửa số ô chuyển động. Nhanh hơn, nhưng viền của vật di chuyển kém sạch hơn vì không được đệm. Cần \"Dời màu ở bước ghép hình (DX12)\" và model DP4A. Mới, chưa thử. Có tác dụng sau khi mở lại game."
+
+msgid "Writes half as many motion cells. Quicker, but the edges of what moves are less clean: they get no padding. Needs \"Warp colors in composition (DX12)\" and DP4A models. New, untested. Applies after game restart."
+msgstr "Ghi một nửa số ô chuyển động. Nhanh hơn, nhưng viền của vật di chuyển kém sạch hơn vì không được đệm. Cần \"Dời màu ở bước ghép hình (DX12)\" và model DP4A. Mới, chưa thử. Có tác dụng sau khi mở lại game."
+
+msgid "Composition in waves of 32 (DX12, RDNA 2)"
+msgstr "Ghép hình theo đợt 32 (DX12, RDNA 2)"
+
+msgid "Composition in waves of 32 (DX12)"
+msgstr "Ghép hình theo đợt 32 (DX12)"
+
+msgid "disabled"
+msgstr "đã tắt"
+
+msgid "Overridden by XEFG_COMPOSE_WAVE32 environment variable. Same image. Only for Sharper motion and Tier 4. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies after game restart."
+msgstr "Đang bị biến môi trường XEFG_COMPOSE_WAVE32 ghi đè. Hình y hệt. Chỉ dùng cho Chuyển động nét hơn và Tier 4. Nhanh hơn trên Vulkan theo bài đo của Delta-FG, chưa đo trên DX12. Có tác dụng sau khi mở lại game."
+
+msgid "Same image. Only for Sharper motion and Tier 4. Faster on Vulkan in Delta-FG's tests, not measured on DX12. Applies after game restart."
+msgstr "Hình y hệt. Chỉ dùng cho Chuyển động nét hơn và Tier 4. Nhanh hơn trên Vulkan theo bài đo của Delta-FG, chưa đo trên DX12. Có tác dụng sau khi mở lại game."
+
+msgid "Network in one chain (DX12, RTX, Experimental)"
+msgstr "Gộp mạng thành một chuỗi (DX12, RTX, Thử nghiệm)"
+
+msgid "Network in one chain (DX12)"
+msgstr "Gộp mạng thành một chuỗi (DX12)"
+
+msgid "Overridden by XEFG_CUDA_CHAIN environment variable."
+msgstr "Đang bị biến môi trường XEFG_CUDA_CHAIN ghi đè."
+
+msgid ""
+"For the CUDA path. The largest part of the network goes from layer to layer in memory of its own instead of XeFG's\n"
+"textures. Same image: your card's result is compared first, and if one pixel differs it stays off. Needs more\n"
+"memory: 42 MB at 1080p, 71 at 1440p, 158 at 4K. Not measured on any card yet: compare FPS with it on and off. Applies at once."
+msgstr "Dành cho đường CUDA. Phần lớn nhất của mạng truyền từ lớp này sang lớp kia trong bộ nhớ riêng thay vì qua texture của XeFG. Hình y hệt: kết quả trên card của bạn được so trước, lệch một pixel là tắt. Cần thêm bộ nhớ: 42 MB ở 1080p, 71 ở 1440p, 158 ở 4K. Chưa đo trên card nào: hãy so FPS khi bật và tắt. Áp dụng ngay."
+
+msgid "Network by ACO's kernels (Vulkan, RX 7000/9000, Experimental)"
+msgstr "Chạy mạng bằng kernel của ACO (Vulkan, RX 7000/9000, Thử nghiệm)"
+
+msgid "Network by ACO's kernels (DX12, RX 7000/9000, Experimental)"
+msgstr "Chạy mạng bằng kernel của ACO (DX12, RX 7000/9000, Thử nghiệm)"
+
+msgid "Network by ACO's kernels (Vulkan)"
+msgstr "Chạy mạng bằng kernel của ACO (Vulkan)"
+
+msgid "Network by ACO's kernels (DX12)"
+msgstr "Chạy mạng bằng kernel của ACO (DX12)"
+
+msgid "Overridden by XEFG_ACO_UNET environment variable."
+msgstr "Đang bị biến môi trường XEFG_ACO_UNET ghi đè."
+
+msgid ""
+"For the XMX model in a Vulkan game with AMD's own driver for Windows. The largest part of the network runs on machine code that ACO, the\n"
+"compiler of Linux' driver, has made for these cards: the driver compiles a small shader, and the mod puts that code in its place. Same image:\n"
+"the mod compares what each step writes with what the usual one writes before it uses it, and now and then after that. Then both take turns for\n"
+"about 10 seconds, while the frame rate says nothing yet, and the mod keeps the quicker one. Nobody has tried it on a card yet: if the game\n"
+"crashes, it stays off the next time. Turned on in a running game, it begins with the next start of the game."
+msgstr "Dành cho model XMX trong game Vulkan dùng driver Windows của chính AMD. Phần lớn nhất của mạng chạy bằng mã máy do ACO, trình biên dịch của driver Linux, tạo cho các card này: driver biên dịch một shader nhỏ, rồi mod đặt mã đó vào chỗ của nó. Hình y hệt: trước khi dùng, mod so những gì mỗi bước ghi ra với bước thường, và thỉnh thoảng so lại. Sau đó hai bên thay phiên nhau khoảng 10 giây, lúc này tốc độ khung hình chưa nói lên gì, rồi mod giữ bên nhanh hơn. Chưa ai thử trên card thật: nếu game văng thì lần sau nó sẽ tắt. Nếu bật khi game đang chạy thì có tác dụng từ lần mở game sau."
+
+msgid ""
+"For the XMX model on matrix cores without Vulkan. The largest part of the network runs on machine code that ACO, the compiler of Linux' driver,\n"
+"has made for these cards, and AMD's own compiler is left out. Same image: the mod compares what each step writes with what the usual\n"
+"one writes before it uses it, and now and then after that. Then both take turns for about 10 seconds, while the frame rate says nothing yet, and\n"
+"the mod keeps the quicker one. Integrated chips of RDNA 3 and 3.5 (780M, 880M, 890M, 8060S) have kernels, too, if AMD's driver gives Direct3D 12 their\n"
+"matrix cores. Nobody has tried it on a card yet: if the game crashes, it stays off the next time. Applies at once."
+msgstr "Dành cho model XMX chạy trên nhân ma trận mà không qua Vulkan. Phần lớn nhất của mạng chạy bằng mã máy do ACO, trình biên dịch của driver Linux, tạo cho các card này, không qua trình biên dịch của AMD. Hình y hệt: trước khi dùng, mod so những gì mỗi bước ghi ra với bước thường, và thỉnh thoảng so lại. Sau đó hai bên thay phiên nhau khoảng 10 giây, lúc này tốc độ khung hình chưa nói lên gì, rồi mod giữ bên nhanh hơn. Chip tích hợp RDNA 3 và 3.5 (780M, 880M, 890M, 8060S) cũng có kernel, nếu driver AMD cho Direct3D 12 dùng nhân ma trận của chúng. Chưa ai thử trên card thật: nếu game văng thì lần sau nó sẽ tắt. Áp dụng ngay."
+
+msgid "Its last step with the composition (DX12, RX 7000/9000, Experimental)"
+msgstr "Gộp bước cuối của mạng với bước ghép hình (DX12, RX 7000/9000, Thử nghiệm)"
+
+msgid "Last step with the composition (DX12)"
+msgstr "Gộp bước cuối với bước ghép hình (DX12)"
+
+msgid "Overridden by XEFG_ACO_COMPOSE environment variable."
+msgstr "Đang bị biến môi trường XEFG_ACO_COMPOSE ghi đè."
+
+msgid ""
+"Needs the option above and Warp colors in composition (DX12). One of ACO's kernels does the network's last step and puts the picture together, instead\n"
+"of two passes with a texture in between. It doesn't run with Cleaner UI, Sharper motion or the smaller network. Nearly the same image: the mod first\n"
+"compares pieces of it with the usual one, and it stays off if they are apart by more than 5 of 1023. Then both take turns out of sight for about\n"
+"10 seconds, in which the frame rate is lower, and the mod keeps the quicker one. Nobody has tried it on a card yet: if the game crashes, it stays off\n"
+"the next time. Applies at once."
+msgstr "Cần mục ở trên và Dời màu ở bước ghép hình (DX12). Một kernel của ACO vừa làm bước cuối của mạng vừa ghép hình, thay cho hai bước với một texture ở giữa. Không chạy cùng Cleaner UI, Chuyển động nét hơn hoặc mạng nhỏ. Hình gần như y hệt: mod so từng mảng với cách thường trước, và tắt nếu lệch quá 5 trên 1023. Sau đó hai bên thay phiên chạy ngầm khoảng 10 giây, lúc này tốc độ khung hình thấp hơn, rồi mod giữ bên nhanh hơn. Chưa ai thử trên card thật: nếu game văng thì lần sau nó sẽ tắt. Áp dụng ngay."
+
+msgid "Faster networks (DX12, RDNA 3)"
+msgstr "Mạng chạy nhanh hơn (DX12, RDNA 3)"
+
+msgid "Faster networks (DX12, RDNA 2)"
+msgstr "Mạng chạy nhanh hơn (DX12, RDNA 2)"
+
+msgid "Faster networks (DX12)"
+msgstr "Mạng chạy nhanh hơn (DX12)"
+
+msgid "on, same image"
+msgstr "bật, hình y hệt"
+
+msgid "on, being compared with the usual shaders"
+msgstr "bật, đang được so với shader thường"
+
+msgid "Overridden by XEFG_FAST_NETWORKS_D3D12 environment variable. Same image. Applies immediately."
+msgstr "Đang bị biến môi trường XEFG_FAST_NETWORKS_D3D12 ghi đè. Hình y hệt. Áp dụng ngay."
+
+msgid ""
+"For DP4A Performance, and for the XMX model with the setting below where these cards run it by DP4A. The same shaders with 64 pixels side\n"
+"by side instead of 32. The frames stay the same: the mod compares what both write before it uses them. Then it times both in the game and\n"
+"keeps the quicker ones, for each of the three networks. Applies immediately."
+msgstr "Dành cho DP4A Performance, và cho model XMX cùng với mục bên dưới khi card này chạy model đó bằng DP4A. Vẫn là các shader cũ nhưng xử lý 64 pixel cạnh nhau thay vì 32. Khung hình không đổi: mod so những gì hai bên ghi ra trước khi dùng. Sau đó mod đo cả hai trong game và giữ bên nhanh hơn, riêng cho từng mạng trong ba mạng. Áp dụng ngay."
+
+msgid ""
+"For DP4A Performance, and for the XMX model with the setting below. The frames stay the same: the mod compares what each shader writes with\n"
+"what the usual one writes, before it uses it. Then it times them in the game and keeps the quickest, for each of the three networks: the\n"
+"usual ones, Valarck's, and the usual ones with 64 pixels side by side (lanes) instead of 32. Applies immediately."
+msgstr "Dành cho DP4A Performance, và cho model XMX cùng với mục bên dưới. Khung hình không đổi: mod so những gì mỗi shader ghi ra với shader thường trước khi dùng. Sau đó mod đo chúng trong game và giữ bên nhanh nhất, riêng cho từng mạng trong ba mạng: shader thường, shader của Valarck, và shader thường xử lý 64 pixel cạnh nhau (làn) thay vì 32. Áp dụng ngay."
+
+msgid "Time both matrix shaders (RX 7000)"
+msgstr "Đo cả hai loại shader ma trận (RX 7000)"
+
+msgid "Time both matrix shaders"
+msgstr "Đo cả hai loại shader ma trận"
+
+msgid ""
+"Same image. For the XMX model by matrix cores through Vulkan. Each of the network's 17 layers has two shaders, one that adds up in\n"
+"registers and one that does it in shared memory. Which is quicker differs between an RX 7000 and the chips of handhelds. The mod compares\n"
+"what both write, times them in the game and keeps the quicker one for each layer. Off: registers. Nobody has tried it on a card yet.\n"
+"Counts from the next start."
+msgstr "Hình y hệt. Dành cho model XMX chạy bằng nhân ma trận qua Vulkan. Mỗi lớp trong 17 lớp của mạng có hai shader, một cái cộng dồn trong thanh ghi và một cái trong bộ nhớ dùng chung. Cái nào nhanh hơn thì RX 7000 và chip của máy cầm tay không giống nhau. Mod so những gì hai bên ghi ra, đo trong game và giữ cái nhanh hơn cho từng lớp. Tắt: dùng thanh ghi. Chưa ai thử trên card thật. Có tác dụng từ lần mở sau."
+
+msgid "Faster networks for the XMX model"
+msgstr "Mạng chạy nhanh hơn cho model XMX"
+
+msgid "on, the U-Net alone"
+msgstr "bật, chỉ riêng U-Net"
+
+msgid "off: no frame yet, or this graphics card can't"
+msgstr "tắt: chưa có khung nào, hoặc card này không làm được"
+
+msgid ""
+"Same image. For the paths that run XeFG's XMX model (16) on RX 6000, RTX and other graphics cards: its two motion networks and\n"
+"its U-Net go through buffers, by the kernels that DP4A Performance has, instead of XeFG's 34 steps through textures. The\n"
+"mod times each of the three in the game against the way without them and keeps the quicker one. A smaller U-Net (below) always\n"
+"runs by them. RX 7000 and 9000 cards have their own, and so has every card with matrix cores on Vulkan. The integrated graphics\n"
+"of handhelds (780M, Z1 Extreme) don't on DX12, and take these. Applies at once."
+msgstr "Hình y hệt. Dành cho các đường chạy model XMX (16) của XeFG trên RX 6000, RTX và card khác: hai mạng chuyển động và U-Net của nó đi qua buffer, bằng các kernel của DP4A Performance, thay cho 34 bước qua texture của XeFG. Mod đo từng mạng trong game so với cách không dùng mục này và giữ bên nhanh hơn. U-Net thu nhỏ (bên dưới) luôn chạy bằng các kernel này. Card RX 7000 và 9000 có kernel riêng, và mọi card có nhân ma trận trên Vulkan cũng vậy. Đồ hoạ tích hợp của máy cầm tay (780M, Z1 Extreme) thì không có trên DX12 nên dùng các kernel này. Áp dụng ngay."
+
+msgid "Whole"
+msgstr "Đầy đủ"
+
+msgid "Size of the U-Net (DX12)"
+msgstr "Kích thước U-Net (DX12)"
+
+msgid "Size of the U-Net (Vulkan)"
+msgstr "Kích thước U-Net (Vulkan)"
+
+msgid "Size of the U-Net"
+msgstr "Kích thước U-Net"
+
+msgid "off: whole on this path"
+msgstr "tắt: đường này chạy ở kích thước đầy đủ"
+
+msgid "on: {}x{} of {}x{}"
+msgstr "bật: {}x{} trên {}x{}"
+
+msgid ""
+"For DP4A Performance. The largest part of the network, which puts the two moved pictures together, runs on a smaller\n"
+"picture: at 3/4 it has about half the pixels, at 1/2 a quarter. For slow graphics cards, in games that give a picture\n"
+"without their interface (Cleaner UI's line says so). In others thin lines and letters of the interface waver.\n"
+"Cards that run the XMX model by matrix cores can't use it on Vulkan yet. Nobody has tried it in a game yet. Applies at once."
+msgstr "Dành cho DP4A Performance. Phần lớn nhất của mạng, phần ghép hai hình đã dời lại với nhau, chạy trên hình nhỏ hơn: ở 3/4 còn khoảng một nửa số pixel, ở 1/2 còn một phần tư. Dành cho card yếu, trong game có đưa hình không có giao diện (dòng của Cleaner UI có ghi). Với game khác, nét mảnh và chữ trên giao diện sẽ bị rung. Card chạy model XMX bằng nhân ma trận chưa dùng được mục này trên Vulkan. Chưa ai thử trong game. Áp dụng ngay."
+
+msgid ""
+"For DP4A Performance, and for the XMX model: on RX 7000 and 9000, on RTX with Network in one chain, and on other cards with the setting above. The largest part of the network, which puts the two moved pictures together, runs on a\n"
+"smaller picture: at 3/4 it has about half the pixels, at 1/2 a quarter. For slow graphics cards, in\n"
+"games that give a picture without their interface (Cleaner UI's line says so): the frames stay as good at 3/4 there.\n"
+"In others thin lines and letters of the interface waver. Applies at once."
+msgstr "Dành cho DP4A Performance, và cho model XMX: trên RX 7000 và 9000, trên RTX khi bật Gộp mạng thành một chuỗi, và trên card khác khi bật mục ở trên. Phần lớn nhất của mạng, phần ghép hai hình đã dời lại với nhau, chạy trên hình nhỏ hơn: ở 3/4 còn khoảng một nửa số pixel, ở 1/2 còn một phần tư. Dành cho card yếu, trong game có đưa hình không có giao diện (dòng của Cleaner UI có ghi): ở 3/4 khung hình vẫn đẹp như cũ. Với game khác, nét mảnh và chữ trên giao diện sẽ bị rung. Áp dụng ngay."
+
+msgid "Side frames' U-Net at 1/2 (DX12, 3x and up)"
+msgstr "U-Net của khung phụ ở 1/2 (DX12, 3x trở lên)"
+
+msgid "Side frames' U-Net at 1/2 (Vulkan, 3x and up)"
+msgstr "U-Net của khung phụ ở 1/2 (Vulkan, 3x trở lên)"
+
+msgid "Side frames' U-Net at 1/2"
+msgstr "U-Net của khung phụ ở 1/2"
+
+msgid "off: all of them are at 1/2"
+msgstr "tắt: mọi khung đều đã ở 1/2"
+
+msgid "off: at 2x, or where the setting above can't run either"
+msgstr "tắt: đang ở 2x, hoặc mục ở trên cũng không chạy được"
+
+msgid ""
+"As the setting above, but only for some of the frames between two of the game's: at 4x and up those further from the middle,\n"
+"which are nearer to one of the game's frames, and at 3x the second one. The one in the middle keeps the size above.\n"
+"Less work than \"Whole\", and a better picture than 1/2 for all of them. Only for games that give a picture without their interface, too:\n"
+"in others its lines and letters are sharp in one frame and not in the next. Applies at once."
+msgstr "Như mục ở trên nhưng chỉ cho một số khung nằm giữa hai hình của game: ở 4x trở lên là các khung xa điểm giữa, tức là gần một khung thật, ở 3x là khung thứ hai. Khung ở giữa giữ kích thước đã chọn ở trên. Nhẹ hơn \"Đầy đủ\" và đẹp hơn so với để mọi khung ở 1/2. Cũng chỉ dành cho game có đưa hình không có giao diện: với game khác, nét và chữ của giao diện sẽ nét ở khung này mà mờ ở khung kia. Áp dụng ngay."
+
+msgid "For every picture"
+msgstr "Cho mọi hình"
+
+msgid "For every 2nd"
+msgstr "Cách 2 hình một lần"
+
+msgid "For every 3rd"
+msgstr "Cách 3 hình một lần"
+
+msgid "For every 4th"
+msgstr "Cách 4 hình một lần"
+
+msgid "For every 5th"
+msgstr "Cách 5 hình một lần"
+
+msgid "For every 6th"
+msgstr "Cách 6 hình một lần"
+
+msgid "off: as the size of the U-Net above, it can't run on this path"
+msgstr "tắt: giống kích thước U-Net ở trên, đường này không chạy được"
+
+msgid "on: left out in {} of {} frames"
+msgstr "bật: bỏ qua ở {} trên {} khung"
+
+msgid "The U-Net's inner layers (DX12)"
+msgstr "Các lớp trong của U-Net (DX12)"
+
+msgid "The U-Net's inner layers (Vulkan)"
+msgstr "Các lớp trong của U-Net (Vulkan)"
+
+msgid "The U-Net's inner layers"
+msgstr "Các lớp trong của U-Net"
+
+msgid ""
+"On the same paths as the two settings above. Five of the U-Net's twelve layers see the picture at a quarter of its width and less, and what they\n"
+"find there hardly changes from one of the game's pictures to the next. \"For every 2nd\" lets them run for every other picture: the frames of the one between\n"
+"go by what the frame of the same place found before. That is 15 % less arithmetic for the U-Net, 23 % with \"For every 4th\".\n"
+"They always run when the scene changes and when the camera begins or ends a turn. The frames differ a little from the usual ones, and\n"
+"in made-up scenes they were about as good. Nobody has tried it in a game yet. Applies at once."
+msgstr "Dùng trên cùng các đường như hai mục ở trên. Năm trong mười hai lớp của U-Net chỉ nhìn hình ở một phần tư bề ngang trở xuống, và những gì chúng tìm được hầu như không đổi giữa hai hình liền nhau của game. \"Cách 2 hình một lần\" cho chúng chạy ở mỗi hình thứ hai: khung của hình ở giữa dùng lại kết quả của khung cùng vị trí trước đó. U-Net bớt được 15 % phép tính, hoặc 23 % với \"Cách 4 hình một lần\". Chúng luôn chạy khi đổi cảnh và khi camera bắt đầu hoặc ngừng quay. Khung hình khác bình thường một chút, và trong cảnh mẫu thì đẹp ngang nhau. Chưa ai thử trong game. Áp dụng ngay."
+
+msgid "The coarse motion network (DX12)"
+msgstr "Mạng dò chuyển động thô (DX12)"
+
+msgid "The coarse motion network (Vulkan)"
+msgstr "Mạng dò chuyển động thô (Vulkan)"
+
+msgid "The coarse motion network"
+msgstr "Mạng dò chuyển động thô"
+
+msgid ""
+"Where the port runs XeFG's motion networks by dot products (DP4A Performance, and model 16 where they're the faster ones). The first of the two\n"
+"looks for motion at a 64th of the picture's width, and the second one corrects what it finds. \"For every 2nd\" lets the first one run for every other\n"
+"picture, and the one between goes by the motion before. Made for 2x and 3x: with more frames the two networks are a smaller part of the work.\n"
+"It always runs when the scene changes, when the camera begins or ends a turn, and where each frame has motion of its own (Share flows off).\n"
+"On another mod's RX 6600 \"For every 6th\" took half a millisecond off. Nobody has tried it here in a game yet. Applies at once."
+msgstr "Dùng ở nơi bản port chạy các mạng chuyển động của XeFG bằng tích vô hướng (DP4A Performance, và model 16 khi chúng nhanh hơn). Mạng thứ nhất dò chuyển động ở 1/64 bề ngang hình, mạng thứ hai sửa lại kết quả đó. \"Cách 2 hình một lần\" cho mạng thứ nhất chạy ở mỗi hình thứ hai, hình ở giữa dùng chuyển động trước đó. Dành cho 2x và 3x: càng nhiều khung thì hai mạng này càng chiếm ít phần việc. Nó luôn chạy khi đổi cảnh, khi camera bắt đầu hoặc ngừng quay, và khi mỗi khung có chuyển động riêng (tắt Dùng chung luồng chuyển động). Trên RX 6600 của một mod khác, \"Cách 6 hình một lần\" bớt được nửa mili giây. Ở mod này chưa ai thử trong game. Áp dụng ngay."
+
+msgid "Warp colors in composition (Vulkan)"
+msgstr "Dời màu ở bước ghép hình (Vulkan)"
+
+msgid "Warp colors in composition"
+msgstr "Dời màu ở bước ghép hình"
+
+msgid "Overridden by XEFG_OPTICAL_COMPOSE environment variable. (new, untested) Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023. Applies after game restart."
+msgstr "Đang bị biến môi trường XEFG_OPTICAL_COMPOSE ghi đè. (mới, chưa thử) Phần lớn pixel giống hệt hoặc lệch trong 1/1023; trên RDNA 2 vài pixel ở viền tương phản cao có thể lệch tới 4/1023. Có tác dụng sau khi mở lại game."
+
+msgid ""
+"Skips the warp's images and samples the frames in the composition instead. All models, 8-bit and 10-bit output.\n"
+"Cleaner UI (Tier 4) goes in it: it's on for that one even if this is off.\n"
+"RX 6700 series on Linux; elsewhere also turn on \"Vulkan warp options on any GPU\". (new, untested)\n"
+"Most pixels match or are within 1/1023; on RDNA 2 a few high-contrast edge pixels can differ by up to 4/1023.\n"
+"Applies after game restart."
+msgstr "Bỏ các hình trung gian của bước warp và lấy mẫu khung ngay ở bước ghép hình. Dùng cho mọi model, đầu ra 8 bit và 10 bit. Cleaner UI (Tier 4) nằm trong bước này: với nó thì mục này luôn bật dù ở đây đang tắt. Dùng cho dòng RX 6700 trên Linux; nơi khác thì bật thêm \"Các tuỳ chọn warp Vulkan trên mọi GPU\". (mới, chưa thử) Phần lớn pixel giống hệt hoặc lệch trong 1/1023; trên RDNA 2 vài pixel ở viền tương phản cao có thể lệch tới 4/1023. Có tác dụng sau khi mở lại game."
+
+msgid "Faster motion splat (Vulkan)"
+msgstr "Rải chuyển động nhanh hơn (Vulkan)"
+
+msgid "Faster motion splat"
+msgstr "Rải chuyển động nhanh hơn"
+
+msgid "on ({}x{})"
+msgstr "bật ({}x{})"
+
+msgid "off: {}"
+msgstr "tắt: {}"
+
+msgid "Overridden by XEFG_COLUMN_SPLAT environment variable. Moves the game's motion vectors with half the writes. Quicker, but the edges of what moves are less clean: they get no padding. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\"."
+msgstr "Đang bị biến môi trường XEFG_COLUMN_SPLAT ghi đè. Dời vector chuyển động của game với một nửa số lần ghi. Nhanh hơn, nhưng viền của vật di chuyển kém sạch hơn vì không được đệm. Có ích nhất khi camera di chuyển. Dùng cho model DP4A. Cần \"Warp viết lại\" và \"Dời màu ở bước ghép hình\"."
+
+msgid "Moves the game's motion vectors with half the writes. Quicker, but the edges of what moves are less clean: they get no padding. Helps most when the camera moves. DP4A models. Needs \"Rewritten warp\" and \"Warp colors in composition\"."
+msgstr "Dời vector chuyển động của game với một nửa số lần ghi. Nhanh hơn, nhưng viền của vật di chuyển kém sạch hơn vì không được đệm. Có ích nhất khi camera di chuyển. Dùng cho model DP4A. Cần \"Warp viết lại\" và \"Dời màu ở bước ghép hình\"."
+
+msgid "Skip unneeded waits (DX12)"
+msgstr "Bỏ các lần chờ không cần thiết (DX12)"
+
+msgid "Skip unneeded waits (Vulkan)"
+msgstr "Bỏ các lần chờ không cần thiết (Vulkan)"
+
+msgid "on ({} passes per recording)"
+msgstr "bật ({} bước mỗi lần ghi lệnh)"
+
+msgid "on ({} waits a frame in place of {})"
+msgstr "đang chạy (mỗi khung chờ {} lần thay vì {})"
+
+msgid "off: waiting for a network path that it knows"
+msgstr "tắt: đang chờ một cách chạy mạng mà mục này biết"
+
+msgid "Overridden by XEFG_SKIP_WAITS environment variable. (new, untested) Applies immediately."
+msgstr "Đang bị biến môi trường XEFG_SKIP_WAITS ghi đè. (mới, chưa thử) Áp dụng ngay."
+
+msgid ""
+"XeFG lets the graphics card wait about twice for each of its passes. In Direct3D 12 this puts the two together, and in Vulkan\n"
+"it leaves out those that no later pass needs. Same picture. In Direct3D 12 with DP4A and WMMA. Made to be faster, not\n"
+"measured on a card. Applies immediately."
+msgstr "XeFG bắt card đồ hoạ chờ khoảng hai lần cho mỗi bước của nó. Trong Direct3D 12, mục này gộp hai lần làm một; trong Vulkan, nó bỏ những lần chờ mà không bước nào về sau cần. Hình y hệt. Trong Direct3D 12 chỉ chạy với DP4A và WMMA. Làm ra để nhanh hơn, chưa đo trên card. Áp dụng ngay."
+
+msgid "Skip the last copy of generated frames (Vulkan, Experimental)"
+msgstr "Bỏ lần chép cuối của khung tạo thêm (Vulkan, Thử nghiệm)"
+
+msgid "Skip the last copy of generated frames (Vulkan)"
+msgstr "Bỏ lần chép cuối của khung tạo thêm (Vulkan)"
+
+msgid "ok"
+msgstr "được"
+
+msgid "waiting for the mod's own composition"
+msgstr "đang chờ bước ghép hình riêng của mod"
+
+msgid "on, {} frames without the copy"
+msgstr "bật, {} khung không cần chép"
+
+msgid ""
+"Same image. Where the mod does the last step itself (Cleaner UI and \"Warp colors in composition\"), that step writes into the\n"
+"game's picture at once and nothing has to be copied. Every other frame is copied as before. Turn it off if the game\n"
+"crashes or its picture stays black: only the game says whether its picture can be written to. Not tried in a game\n"
+"yet. Applies immediately."
+msgstr "Hình y hệt. Khi mod tự làm bước cuối (Cleaner UI và \"Dời màu ở bước ghép hình\"), bước đó ghi thẳng vào hình của game nên không phải chép gì. Các khung khác vẫn được chép như trước. Hãy tắt nếu game văng hoặc hình cứ đen: chỉ game mới biết hình của nó có ghi được hay không. Chưa thử trong game. Áp dụng ngay."
+
+msgid "Faster networks (Vulkan, RDNA 2)"
+msgstr "Mạng chạy nhanh hơn (Vulkan, RDNA 2)"
+
+msgid "Faster networks"
+msgstr "Mạng chạy nhanh hơn"
+
+msgid "on, same image, fewer products in the U-Net"
+msgstr "bật, hình y hệt, U-Net ít phép nhân hơn"
+
+msgid "Overridden by XEFG_FAST_NETWORKS environment variable. (new, untested) Applies immediately."
+msgstr "Đang bị biến môi trường XEFG_FAST_NETWORKS ghi đè. (mới, chưa thử) Áp dụng ngay."
+
+msgid ""
+"RDNA 2 on Linux (RADV): the networks' shaders in the shapes that Valarck measured as the fastest there. The frames stay the same: the mod compares\n"
+"what each shader writes with what the usual one writes, before it uses it. Then it times both in the game and keeps the quicker ones.\n"
+"(new, untested) Applies immediately."
+msgstr "RDNA 2 trên Linux (RADV): shader của các mạng ở dạng mà Valarck đo là nhanh nhất tại đó. Khung hình không đổi: mod so những gì mỗi shader ghi ra với shader thường trước khi dùng. Sau đó mod đo cả hai trong game và giữ cái nhanh hơn. (mới, chưa thử) Áp dụng ngay."
+
+msgid "Share flow nets between fake frames"
+msgstr "Các khung tạo thêm dùng chung luồng chuyển động"
+
+msgid "Share flow nets"
+msgstr "Dùng chung luồng chuyển động"
+
+msgid ""
+"On DX12 Fallback (model 18) at 3x+ frame generation, runs the optical flow\n"
+"networks once at t=0.5 on generated frame 1 and reuses the scaled flows for\n"
+"frames 2..N instead of recomputing them. Boosts 3x/4x FPS; no effect on 2x.\n"
+"XMX (native) goes by it too, with the box below on."
+msgstr "Với đường Dự phòng (model 18) trên DX12 ở 3x trở lên, các mạng luồng quang học chỉ chạy một lần tại t=0.5 ở khung tạo thêm thứ 1, rồi khung 2..N dùng lại luồng đó theo tỉ lệ thay vì tính lại. Tăng FPS ở 3x/4x; không ảnh hưởng tới 2x. XMX (gốc) cũng theo mục này khi bật ô bên dưới."
+
+msgid "Skip the last copy of generated frames (DX12, 3x and up)"
+msgstr "Bỏ lần chép cuối của khung tạo thêm (DX12, 3x trở lên)"
+
+msgid "Skip the last copy of generated frames"
+msgstr "Bỏ lần chép cuối của khung tạo thêm"
+
+msgid "Overridden by XEFG_COMPOSE_INTO_OUTPUT environment variable. Same image. Applies immediately."
+msgstr "Đang bị biến môi trường XEFG_COMPOSE_INTO_OUTPUT ghi đè. Hình y hệt. Áp dụng ngay."
+
+msgid ""
+"Same image. XeFG always writes into a picture of the mod's own. Where the mod does the last step itself (Cleaner UI and \"Warp colors in\n"
+"composition\"), that step writes into the game's picture at once and nothing has to be copied. Every other frame is copied as before.\n"
+"Turn it off if old pictures flash between the new ones. Not tried in a game yet. Applies immediately."
+msgstr "Hình y hệt. XeFG luôn ghi vào hình riêng của mod. Khi mod tự làm bước cuối (Cleaner UI và \"Dời màu ở bước ghép hình\"), bước đó ghi thẳng vào hình của game nên không phải chép gì. Các khung khác vẫn được chép như trước. Hãy tắt nếu hình cũ chớp xen giữa các hình mới. Chưa thử trong game. Áp dụng ngay."
+
+msgid "XeFG writes the first generated frame into the game's picture (DX12, 3x and up)"
+msgstr "XeFG ghi khung tạo thêm đầu tiên vào hình của game (DX12, 3x trở lên)"
+
+msgid "XeFG writes the first generated frame into the game's picture"
+msgstr "XeFG ghi khung tạo thêm đầu tiên vào hình của game"
+
+msgid "Overridden by XEFG_MFG_DIRECT_OUTPUT environment variable. Same image. Applies immediately."
+msgstr "Đang bị biến môi trường XEFG_MFG_DIRECT_OUTPUT ghi đè. Hình y hệt. Áp dụng ngay."
+
+msgid ""
+"How this mod did it until now. Same image, and one copy less, but nothing tells whether XeFG has written the frame: where it hasn't, an old\n"
+"picture stays on the screen. Another mod turned it off because a player saw that in a game from 3x on. Only to compare the two.\n"
+"Applies immediately."
+msgstr "Đây là cách mod này làm trước giờ. Hình y hệt và bớt một lần chép, nhưng không có gì cho biết XeFG đã ghi khung hay chưa: nếu chưa thì hình cũ nằm lại trên màn hình. Một mod khác đã tắt cách này vì có người chơi gặp như vậy trong một game từ 3x trở lên. Chỉ dùng để so hai cách. Áp dụng ngay."
+
+msgid "Faster 3x and 4x, cleaner edges (XMX native)"
+msgstr "3x và 4x nhanh hơn, viền sạch hơn (XMX gốc)"
+
+msgid "XMX passes"
+msgstr "Các bước XMX"
+
+msgid ""
+"Intel Arc cards on the network path XMX (native), DirectX 12. XeFG's motion networks run once for two real frames, and each generated\n"
+"frame takes its share of the motion they found. Where the game renders below the output's size, the edges of what moves are padded.\n"
+"Where XeFG does something that the mod doesn't know, XeFG's own passes run. Turn it off if the picture or the driver misbehaves."
+msgstr "Card Intel Arc dùng đường XMX (gốc), DirectX 12. Các mạng chuyển động của XeFG chạy một lần cho hai khung thật, và mỗi khung tạo thêm lấy phần của mình từ chuyển động tìm được. Khi game vẽ nhỏ hơn kích thước đầu ra, viền của vật di chuyển được đệm thêm. Nếu XeFG làm điều gì mod không biết thì các bước của chính XeFG sẽ chạy. Hãy tắt nếu hình hoặc driver có vấn đề."
+
+msgid "XMX native: {}"
+msgstr "XMX gốc: {}"
+
+msgid "Half-res MVs and depth"
+msgstr "Vector và độ sâu nửa kích thước"
+
+msgid ""
+"For games without an upscaler, or with one that renders at more than half the output's\n"
+"size per axis (Quality, Balanced): gives XeFG depth and motion vectors of half the output's\n"
+"size (~10% faster at native size). Requires padded splat on the active route;\n"
+"automatically stays off otherwise. Faster motion splat (DX12) rests while this runs."
+msgstr "Dành cho game không có upscaler, hoặc có upscaler vẽ ở hơn một nửa kích thước đầu ra mỗi chiều (Chất lượng, Cân bằng): đưa cho XeFG độ sâu và vector chuyển động ở nửa kích thước đầu ra (nhanh hơn khoảng 10 % ở độ phân giải gốc). Đường đang chạy phải có padded splat; nếu không thì mục này tự tắt. Rải chuyển động nhanh hơn (DX12) sẽ nghỉ trong lúc này."
+
+msgid "HUD & UI"
+msgstr "HUD và giao diện"
+
+msgid "HUDless UI"
+msgstr "Giữ HUD sắc nét (HUDless)"
+
+msgid ""
+"Keeps on-screen menus, health bars, and crosshairs sharp instead of blurry.\n"
+"Turn OFF only if FPS feels stuck or the HUD looks glitched."
+msgstr "Giữ menu, thanh máu và tâm ngắm trên màn hình sắc nét thay vì bị mờ. Chỉ TẮT nếu FPS như bị kẹt hoặc HUD trông bị lỗi."
+
+msgid "Auto (3-Tier)"
+msgstr "Tự động (3 bậc)"
+
+msgid "Tier 1 (Native HUDless)"
+msgstr "Tier 1 (HUDless của game)"
+
+msgid "Tier 2 (HUD-Diff Composite)"
+msgstr "Tier 2 (ghép theo phần HUD khác nhau)"
+
+msgid "Tier 3 (Hybrid: Tone-Match + Static)"
+msgstr "Tier 3 (kết hợp: khớp tông màu + vùng tĩnh)"
+
+msgid "Tier 4 (Cleaner UI, Experimental)"
+msgstr "Tier 4 (Cleaner UI, Thử nghiệm)"
+
+msgid "Off (Pure XeFG / Max FPS)"
+msgstr "Tắt (XeFG thuần / FPS cao nhất)"
+
+msgid "HUD protection tier"
+msgstr "Bậc bảo vệ HUD"
+
+msgid ""
+"Controls how the mod keeps your crosshair and game HUD clean:\n"
+"- Auto (3-Tier): Recommended. Uses Tier 4. If that can't run, or is turned\n"
+"  off for Auto below: fast Tier 1 where the game gives a picture without\n"
+"  its HUD (zero extra cost), and Tier 3 where it doesn't.\n"
+"- Tier 1: Uses only the game's built-in HUD data.\n"
+"- Tier 2: Separates HUD manually (helps if Tier 1 flickers).\n"
+"- Tier 3 (Hybrid): Combines Tone-Map Matching (fixes HDR/dynamic UI)\n"
+"  with Static Mask (protects fixed crosshairs & text) on DX12 & Vulkan.\n"
+"- Tier 4 (Cleaner UI): stops the game's HUD from being dragged along with\n"
+"  the scene. It turns on \"Warp colors in composition\" for itself. All\n"
+"  models. In Vulkan games on the RX 6700 series on Linux, and elsewhere\n"
+"  with \"Vulkan warp options on any GPU\". Falls back to Tier 3 when it\n"
+"  can't run.\n"
+"- Off (Pure XeFG / Max FPS): Disables all extra HUD compute passes\n"
+"  for maximum DX12/Vulkan FPS and lowest frametime overhead."
+msgstr ""
+"Chọn cách mod giữ tâm ngắm và HUD của game sạch:\n"
+"- Tự động (3 bậc): nên dùng. Dùng Tier 4. Nếu nó không chạy được, hoặc bị tắt cho Tự động ở bên dưới: dùng Tier 1 rất nhẹ ở game có đưa hình không có HUD (không tốn thêm gì), và Tier 3 ở game không đưa.\n"
+"- Tier 1: chỉ dùng dữ liệu HUD có sẵn của game.\n"
+"- Tier 2: tự tách HUD (có ích khi Tier 1 nhấp nháy).\n"
+"- Tier 3: kết hợp khớp tông màu (sửa HDR và giao diện động) với vùng tĩnh (giữ tâm ngắm và chữ đứng yên) trên DX12 và Vulkan.\n"
+"- Tier 4 (Cleaner UI): không để HUD của game bị kéo theo cảnh. Nó tự bật \"Dời màu ở bước ghép hình\". Dùng cho mọi model. Với game Vulkan thì trên dòng RX 6700 chạy Linux, nơi khác cần \"Các tuỳ chọn warp Vulkan trên mọi GPU\". Không chạy được thì lùi về Tier 3.\n"
+"- Tắt (XeFG thuần / FPS cao nhất): bỏ mọi bước tính HUD để có FPS cao nhất trên DX12/Vulkan và tốn ít thời gian khung nhất."
+
+msgid "Allow Tier 4 in Auto (Experimental)"
+msgstr "Cho phép Tier 4 trong Tự động (Thử nghiệm)"
+
+msgid "off: XeFG goes by the game's picture without HUD itself"
+msgstr "tắt: XeFG tự dùng hình không có HUD của game"
+
+msgid "unavailable"
+msgstr "không dùng được"
+
+msgid "off: restart the game"
+msgstr "tắt: hãy mở lại game"
+
+msgid ""
+"On by default: Auto uses Tier 4 (Cleaner UI) instead of Tier 1 and Tier 3. It stops the HUD from being\n"
+"dragged along with the scene, and turns on \"Warp colors in composition\" for itself.\n"
+"Where the game gives a picture without its HUD, it looks at that one first, while the camera moves. If it's a\n"
+"good one, the HUD is found by it, and a HUD that sways with the camera moves at the full frame rate too.\n"
+"If not, what is next to the option says why, and the HUD is found without it, by a picture without HUD that\n"
+"this mod makes from what it has seen in the frames before. A picture that the game gives to nvngx itself is\n"
+"the only one that is used: while it isn't of use, nothing is cleaned. With OptiScaler's HUDfix: if\n"
+"the picture lacks a part of the scene try a higher HUDFix Limit, and a lower one if it has the HUD in it.\n"
+"It takes GPU time: up to 0.9 ms per real frame at 1440p on an RX 6700M in Delta-FG's tests, not measured in\n"
+"this mod. If the game crashes while it's in use, it stays off the next time. Turned on after the game was\n"
+"started without it, it needs a game restart."
+msgstr ""
+"Mặc định bật: Tự động dùng Tier 4 (Cleaner UI) thay cho Tier 1 và Tier 3. Nó không để HUD bị kéo theo cảnh, và tự bật \"Dời màu ở bước ghép hình\".\n"
+"Nếu game có đưa hình không có HUD thì mod xem hình đó trước, trong lúc camera di chuyển. Hình tốt thì HUD được tìm theo nó, và HUD đung đưa theo camera cũng chuyển động ở đủ tốc độ khung hình. Hình không tốt thì dòng bên cạnh tuỳ chọn ghi lý do, và HUD được tìm theo hình không có HUD do mod tự dựng từ các khung trước. Nếu game đưa hình cho chính nvngx thì chỉ dùng hình đó: khi nó chưa dùng được thì không làm sạch gì cả. Với HUDfix của OptiScaler: nếu hình thiếu một phần cảnh thì thử tăng HUDFix Limit, nếu hình có lẫn HUD thì giảm xuống.\n"
+"Mục này tốn thời gian GPU: tới 0,9 ms mỗi khung thật ở 1440p trên RX 6700M theo bài đo của Delta-FG, ở mod này chưa đo. Nếu game văng lúc đang dùng thì lần sau nó sẽ tắt. Nếu bật sau khi đã mở game mà lúc mở chưa bật thì phải mở lại game."
+
+msgid "Find the picture without HUD (experimental)"
+msgstr "Tìm hình không có HUD (thử nghiệm)"
+
+msgid ""
+"Off by default. For games that give no picture without their HUD: it's looked for in what the game draws, as what was\n"
+"there before the HUD, or a picture that the game finished just before. It is compared with the frames until it's\n"
+"known to be the right one, which takes a moment of moving around. From then on it's used as if the game gave it:\n"
+"by Cleaner UI, the other HUD protections and the networks. Until then, and where there's none, all is as without it.\n"
+"Best turned on before the game starts: what the game has made before that isn't seen. It copies one picture per real\n"
+"frame, up to four while it looks. For DirectX 12, Vulkan, and DirectX 11 games that OptiScaler shows with DirectX 12.\n"
+"Not with OptiScaler's FG Output = XeFG. In Vulkan only where the game draws its HUD in a pass of its own.\n"
+"Turn it off if the game or another mod misbehaves."
+msgstr "Mặc định tắt. Dành cho game không đưa hình không có HUD: mod tìm hình đó trong những gì game vẽ, tức là hình lúc chưa vẽ HUD, hoặc một hình game vừa làm xong ngay trước đó. Mod so nó với các khung cho tới khi chắc là đúng hình, việc này cần bạn di chuyển một lúc. Từ đó nó được dùng như thể game đưa: cho Cleaner UI, các cách bảo vệ HUD khác và các mạng. Trước lúc đó, và ở chỗ không tìm thấy, mọi thứ như khi không bật. Nên bật trước khi mở game: những gì game tạo trước đó thì mod không thấy. Mỗi khung thật tốn một lần chép hình, tới bốn lần trong lúc tìm. Dùng cho DirectX 12, Vulkan, và game DirectX 11 mà OptiScaler hiển thị bằng DirectX 12. Không dùng chung với FG Output = XeFG của OptiScaler. Trên Vulkan chỉ được khi game vẽ HUD trong một pass riêng. Hãy tắt nếu game hoặc mod khác chạy sai."
+
+msgid "HUD by the frame's alpha (experimental) (needs Cleaner UI)"
+msgstr "Tìm HUD theo alpha của khung (thử nghiệm) (cần Cleaner UI)"
+
+msgid "HUD by the frame's alpha (experimental)"
+msgstr "Tìm HUD theo alpha của khung (thử nghiệm)"
+
+msgid "[waiting: only for a game that gives no picture without HUD]"
+msgstr "[đang chờ: chỉ dành cho game không đưa hình không có HUD]"
+
+msgid "[the alpha doesn't tell where the HUD is]"
+msgstr "[alpha không cho biết HUD nằm ở đâu]"
+
+msgid "[the alpha tells where the HUD is]"
+msgstr "[alpha cho biết HUD nằm ở đâu]"
+
+msgid ""
+"Off by default. For games that give no picture without their HUD: some, as many with Unreal Engine, leave in\n"
+"the frame's alpha how much of each pixel the HUD covers. Cleaner UI then finds the HUD by that, once it has seen\n"
+"that it's right, and what is next to the option above says so. It costs a bit more GPU time per real frame.\n"
+"Where the alpha doesn't tell, Cleaner UI goes on as without it."
+msgstr "Mặc định tắt. Dành cho game không đưa hình không có HUD: một số game, trong đó nhiều game Unreal Engine, để lại trong alpha của khung mức HUD che mỗi pixel. Cleaner UI sẽ tìm HUD theo đó sau khi thấy là đúng, và dòng bên cạnh tuỳ chọn ở trên có ghi. Tốn thêm một chút thời gian GPU cho mỗi khung thật. Nếu alpha không cho biết gì thì Cleaner UI chạy như khi không có mục này."
+
+msgid "HUD panels that slide (experimental)"
+msgstr "Bảng HUD trượt vào (thử nghiệm)"
+
+msgid "[waiting for the game's frames]"
+msgstr "[đang chờ khung của game]"
+
+msgid "[not needed or not possible here]"
+msgstr "[không cần hoặc không làm được ở đây]"
+
+msgid "[off: the game's pictures have a format it can't read]"
+msgstr "[tắt: hình của game có định dạng nó không đọc được]"
+
+msgid "[off: it couldn't be created, the log says more]"
+msgstr "[tắt: không tạo được, log ghi rõ hơn]"
+
+msgid "[no panel slid yet]"
+msgstr "[chưa có bảng nào trượt]"
+
+msgid ""
+"Off by default. For games that give no picture without their HUD: a panel of a menu that slides in is torn in\n"
+"generated frames otherwise, as the game's motion vectors know nothing of it. This finds solid panels that slide and\n"
+"moves them as a whole, if they go by whole pixels, up to 40 in a frame. Panels that the scene shows through, or\n"
+"that fade or grow, stay as they are without it. A thin crosshair that stays meanwhile is drawn from the real frames.\n"
+"Not needed, and not used, where Cleaner UI goes by the game's picture without HUD: that moves them already.\n"
+"It costs GPU time per real frame, more in fast scenes, so none of the three buttons turns it on."
+msgstr "Mặc định tắt. Dành cho game không đưa hình không có HUD: bảng menu đang trượt vào sẽ bị xé trong các khung tạo thêm, vì vector chuyển động của game không biết tới nó. Mục này tìm các bảng đặc đang trượt và dời nguyên cả bảng, nếu chúng đi theo số pixel chẵn, tới 40 pixel mỗi khung. Bảng nhìn xuyên qua được, hoặc đang mờ dần hay lớn dần, thì giữ như khi không có mục này. Tâm ngắm mảnh đứng yên lúc đó được vẽ từ khung thật. Không cần và không dùng khi Cleaner UI đang theo hình không có HUD của game vì cách đó đã dời chúng rồi. Tốn thời gian GPU cho mỗi khung thật, nhiều hơn ở cảnh nhanh, nên không nút nào trong ba nút bật nó."
+
+msgid "HUD alpha blending (experimental) (needs HUDless UI)"
+msgstr "Trộn HUD theo alpha (thử nghiệm) (cần Giữ HUD sắc nét)"
+
+msgid "HUD alpha blending (experimental)"
+msgstr "Trộn HUD theo alpha (thử nghiệm)"
+
+msgid "HUD alpha blending"
+msgstr "Trộn HUD theo alpha"
+
+msgid "not used: needs Tier 2, and the game's picture without its HUD"
+msgstr "không dùng: cần Tier 2 và hình không có HUD của game"
+
+msgid ""
+"For games that give a picture without their HUD. What is behind a translucent panel, a vignette or a glow of\n"
+"the HUD stands still in the generated frames otherwise, and only moves with the game's own ones: with this\n"
+"it moves in all of them. Auto uses Tier 2 for it then, and there's no fringe of old picture around the HUD.\n"
+"Off by default (XEFG_HUD_ALPHA=1). New, not tried in a game yet."
+msgstr "Dành cho game có đưa hình không có HUD. Bình thường những gì ở sau bảng trong mờ, viền tối hoặc quầng sáng của HUD đứng yên trong khung tạo thêm và chỉ di chuyển ở khung của game: bật mục này thì chúng di chuyển ở mọi khung. Khi đó Tự động dùng Tier 2, và quanh HUD không còn viền hình cũ. Mặc định tắt (XEFG_HUD_ALPHA=1). Mới, chưa thử trong game."
+
+msgid "HUD mask debug (magenta) (needs HUDless UI)"
+msgstr "Xem vùng HUD (màu hồng) (cần Giữ HUD sắc nét)"
+
+msgid "HUD mask debug (magenta)"
+msgstr "Xem vùng HUD (màu hồng)"
+
+msgid "HUD mask debug"
+msgstr "Xem vùng HUD"
+
+msgid ""
+"Test mode: highlights detected HUD areas in bright pink so you can\n"
+"check if Tier 2 or Tier 3 is protecting your crosshair and UI accurately."
+msgstr "Chế độ thử: tô hồng các vùng HUD tìm được để bạn kiểm tra Tier 2 hoặc Tier 3 có giữ đúng tâm ngắm và giao diện không."
+
+msgid "HUD alpha debug (grayscale) (needs HUD alpha)"
+msgstr "Xem alpha của HUD (thang xám) (cần Trộn HUD theo alpha)"
+
+msgid "HUD alpha debug (grayscale)"
+msgstr "Xem alpha của HUD (thang xám)"
+
+msgid "HUD alpha debug"
+msgstr "Xem alpha của HUD"
+
+msgid ""
+"Test mode: shows how opaque the HUD is taken for with HUD alpha blending\n"
+"(black = no HUD, gray = translucent, white = opaque)."
+msgstr "Chế độ thử: cho thấy Trộn HUD theo alpha coi HUD đục tới mức nào (đen = không có HUD, xám = trong mờ, trắng = đục hẳn)."
+
+msgid "UI / HUDless transition guard (10 frames)"
+msgstr "Canh lúc chuyển giao diện / HUDless (10 khung)"
+
+msgid "UI transition guard"
+msgstr "Canh lúc chuyển giao diện"
+
+msgid ""
+"Opt-in (OFF by default for max smoothness): briefly pauses extra frames\n"
+"when opening or closing in-game menus if the screen flashes or glitches."
+msgstr "Tự chọn bật (mặc định TẮT để mượt nhất): tạm ngừng khung tạo thêm trong chốc lát khi mở hoặc đóng menu trong game, nếu màn hình bị chớp hoặc lỗi."
+
+msgid "Auto"
+msgstr "Tự động"
+
+msgid "Straight"
+msgstr "Alpha thẳng"
+
+msgid "Premultiplied"
+msgstr "Alpha nhân sẵn"
+
+msgid "UI alpha mode"
+msgstr "Kiểu alpha của giao diện"
+
+msgid ""
+"Fixes dark borders or glowing halos around HUD icons in HDR Vulkan games.\n"
+"Leave on 'Auto' unless HUD edges look dark or washed out."
+msgstr "Sửa viền tối hoặc quầng sáng quanh biểu tượng HUD trong game Vulkan HDR. Cứ để 'Tự động' trừ khi viền HUD trông tối hoặc bạc màu."
+
+msgid "Auto (1D -> 3D Bilateral)"
+msgstr "Tự động (1D -> 3D Bilateral)"
+
+msgid "1D LUT (Fastest)"
+msgstr "LUT 1D (nhanh nhất)"
+
+msgid "3D Bilateral Grid (Local)"
+msgstr "Lưới Bilateral 3D (theo vùng)"
+
+msgid "Tone-Map Matcher"
+msgstr "Khớp tông màu"
+
+msgid ""
+"Matches HUD-less colors to HDR/ReShade/RenoDX backbuffers when Tier 4 activates.\n"
+"Auto starts with the fast 1D LUT and promotes asynchronously to 3D Bilateral Grid\n"
+"(amortized every 4 frames) if spatial vignette/local exposure mismatch persists."
+msgstr "Khớp màu hình không có HUD với hình cuối của HDR/ReShade/RenoDX khi Tier 4 chạy. Tự động bắt đầu với LUT 1D nhanh, rồi chuyển dần sang lưới Bilateral 3D (chia ra, mỗi 4 khung một lần) nếu độ tối ở rìa hoặc phơi sáng từng vùng vẫn còn lệch."
+
+msgid "Hide HUD-less (diagnostic)"
+msgstr "Ẩn hình HUD-less (chẩn đoán)"
+
+msgid "Hide HUD-less"
+msgstr "Ẩn hình HUD-less"
+
+msgid ""
+"Diagnostic toggle (not saved): temporarily hides the game's HUD-less texture\n"
+"from Frame Generation to isolate pre-FG judder vs HUD-less compositing issues."
+msgstr "Công tắc chẩn đoán (không lưu): tạm giấu texture HUD-less của game với Frame Generation để tách lỗi giật có từ trước FG khỏi lỗi ghép HUD-less."
+
+msgid "Image quality"
+msgstr "Chất lượng hình"
+
+msgid "Auto (Game)"
+msgstr "Tự động (theo game)"
+
+msgid "Force Off"
+msgstr "Buộc tắt"
+
+msgid "Force On"
+msgstr "Buộc bật"
+
+msgid "Sharper motion"
+msgstr "Chuyển động nét hơn"
+
+msgid "on, in the form for AMD's Windows driver"
+msgstr "bật, ở dạng dành cho driver Windows của AMD"
+
+msgid "Overridden by XEFG_SHARP_MOTION environment variable. Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\", but not on XMX (native). In Vulkan games it stays off with AMD's Windows driver, which leaves columns of black pixels with it (amd_driver)."
+msgstr "Đang bị biến môi trường XEFG_SHARP_MOTION ghi đè. Giữ texture đang chuyển động nét hơn, cả khi bật Giữ HUD sắc nét. Dùng cho mọi model. Làm đổi hình và tốn thời gian GPU (khoảng 0,5 ms mỗi khung thật ở 4x, 1440p trên RX 6700M với bản Vulkan của Delta-FG). Cần \"Dời màu ở bước ghép hình\", trừ khi dùng XMX (gốc). Trong game Vulkan, mục này tắt với driver Windows của AMD vì driver đó để lại các cột pixel đen (amd_driver)."
+
+msgid "Keeps moving textures sharper, with HUDless UI as well. All models. Changes the image and costs GPU time (about 0.5 ms per real frame at 4x, 1440p on an RX 6700M in Delta-FG's Vulkan version). Needs \"Warp colors in composition\", but not on XMX (native). In Vulkan games it stays off with AMD's Windows driver, which leaves columns of black pixels with it (amd_driver)."
+msgstr "Giữ texture đang chuyển động nét hơn, cả khi bật Giữ HUD sắc nét. Dùng cho mọi model. Làm đổi hình và tốn thời gian GPU (khoảng 0,5 ms mỗi khung thật ở 4x, 1440p trên RX 6700M với bản Vulkan của Delta-FG). Cần \"Dời màu ở bước ghép hình\", trừ khi dùng XMX (gốc). Trong game Vulkan, mục này tắt với driver Windows của AMD vì driver đó để lại các cột pixel đen (amd_driver)."
+
+msgid "Sharper motion with AMD's Windows driver (experimental)"
+msgstr "Chuyển động nét hơn với driver Windows của AMD (thử nghiệm)"
+
+msgid "Sharper motion with AMD's Windows driver"
+msgstr "Chuyển động nét hơn với driver Windows của AMD"
+
+msgid "Sharper motion's shaders in another form, after FakeMichau's own pass, because the usual one leaves columns of black pixels with this driver. Not seen in a game yet: turn it off if there are black pixels where something moves."
+msgstr "Shader của Chuyển động nét hơn ở dạng khác, theo bước của chính FakeMichau, vì dạng thường để lại các cột pixel đen với driver này. Chưa thấy chạy trong game: hãy tắt nếu có pixel đen ở chỗ vật di chuyển."
+
+msgid "Sharper edge"
+msgstr "Mép hình nét hơn"
+
+msgid ""
+"Where the scene goes fast, the generated frames are softer and full of specks near the edges of the screen. This keeps them clear\n"
+"there. The line where the picture ends can be easier to see then. Only with \"Warp colors in composition\", for all models but\n"
+"XMX (native). Costs nothing. Not tried in a game yet."
+msgstr "Khi cảnh chạy nhanh, khung tạo thêm bị mềm và lấm tấm gần mép màn hình. Mục này giữ chúng rõ ở đó. Đổi lại, ranh giới nơi hết hình có thể dễ thấy hơn. Chỉ dùng cùng \"Dời màu ở bước ghép hình\", cho mọi model trừ XMX (gốc). Không tốn gì. Chưa thử trong game."
+
+msgid "Shadows that stand still (Sharper motion, experimental)"
+msgstr "Bóng đổ đứng yên (Chuyển động nét hơn, thử nghiệm)"
+
+msgid "Shadows that stand still"
+msgstr "Bóng đổ đứng yên"
+
+msgid "off: Sharper motion is off"
+msgstr "tắt: Chuyển động nét hơn đang tắt"
+
+msgid ""
+"The shadow of a car that the camera follows stands still on the screen while the road goes through under it, and the generated\n"
+"frames have its edge twice. This puts the edge where the game's own frames have it, only where the picture goes fast. In a\n"
+"test scene the edge comes out 15 to 24 % nearer to the real picture. A scene without such a shadow is 3 to 4 % farther off,\n"
+"but not with \"GhostBuster\" beside it. Only with \"Sharper motion\". Not tried in a game yet."
+msgstr "Bóng của chiếc xe mà camera bám theo đứng yên trên màn hình trong khi mặt đường chạy bên dưới, nên trong khung tạo thêm viền bóng bị hai lần. Mục này đặt viền đúng chỗ như khung của game, chỉ ở nơi hình chạy nhanh. Trong cảnh thử, viền gần hình thật hơn 15 tới 24 %. Cảnh không có bóng như vậy thì lệch thêm 3 tới 4 %, nhưng không bị khi bật \"GhostBuster\" cùng lúc. Chỉ dùng với \"Chuyển động nét hơn\". Chưa thử trong game."
+
+msgid "Generated frames along the camera's turn (experimental)"
+msgstr "Khung tạo thêm đi theo đường quay của camera (thử nghiệm)"
+
+msgid "Generated frames along the camera's turn"
+msgstr "Khung tạo thêm đi theo đường quay của camera"
+
+msgid "off: the camera that the game gives turns otherwise than its picture"
+msgstr "tắt: camera mà game đưa quay không khớp với hình"
+
+msgid "off: the game doesn't give its camera"
+msgstr "tắt: game không cho biết camera"
+
+msgid "waiting for the camera to turn"
+msgstr "đang chờ camera quay"
+
+msgid ""
+"While the camera turns, the scene moves along curves, but XeFG goes in straight lines from one real frame to the next one.\n"
+"With 90 degrees of view and 6 degrees a frame that is 2 pixels at 1080p, between the middle and the edge: the generated\n"
+"frames seem to shake against the real ones. This puts them on the curve. Only while the camera turns, and only with\n"
+"\"Warp colors in composition\". A game that doesn't give its camera stays as it is, and so does one\n"
+"whose camera doesn't fit the motion in its picture: that is looked at now and then. Not tried in a game yet."
+msgstr "Khi camera quay, cảnh di chuyển theo đường cong, nhưng XeFG đi theo đường thẳng từ khung thật này tới khung thật kế. Với góc nhìn 90 độ và 6 độ mỗi khung thì lệch 2 pixel ở 1080p, ở quãng giữa tâm và mép: khung tạo thêm như bị rung so với khung thật. Mục này đặt chúng lên đường cong. Chỉ chạy khi camera quay, và chỉ cùng \"Dời màu ở bước ghép hình\". Game không cho biết camera thì vẫn như cũ, và game có camera không khớp với chuyển động trong hình cũng vậy: mod thỉnh thoảng kiểm tra điều đó. Chưa thử trong game."
+
+msgid "Finer optical flow (DP4A models)"
+msgstr "Luồng quang học mịn hơn (model DP4A)"
+
+msgid "Finer optical flow"
+msgstr "Luồng quang học mịn hơn"
+
+msgid ""
+"XeFG looks for motion at half of the picture's size instead of a quarter: for small and thin things that move\n"
+"by themselves, which the game's motion vectors miss. Only with the network paths \"Fallback (DP4a)\" and\n"
+"\"DP4A Performance\", on all APIs: the model of the other paths doesn't have the choice. In a test scene the\n"
+"generated frames got about a fifth closer to the real ones, for half as much more work on the networks.\n"
+"\"Measure in game\" says what it costs here."
+msgstr "XeFG dò chuyển động ở nửa kích thước hình thay vì một phần tư: dành cho vật nhỏ và mảnh tự di chuyển mà vector của game bỏ sót. Chỉ với đường \"Dự phòng (DP4a)\" và \"DP4A Performance\", trên mọi API: model của các đường khác không có lựa chọn này. Trong cảnh thử, khung tạo thêm gần khung thật hơn khoảng một phần năm, đổi lại các mạng phải làm thêm một nửa việc. \"Đo các tính năng\" cho biết nó tốn bao nhiêu trên máy này."
+
+msgid "GhostBuster (experimental)"
+msgstr "GhostBuster (thử nghiệm)"
+
+msgid "[not possible here]"
+msgstr "[không làm được ở đây]"
+
+msgid "[on]"
+msgstr "[bật]"
+
+msgid ""
+"Off by default. For the blurred trail behind something that moves in front of a scene, as a car on a road,\n"
+"and for the picture's edges while the camera turns. Only one of the two real frames has what is there: this\n"
+"takes it from that one, by the game's depth and motion vectors, instead of a blend of both.\n"
+"Each place is held against the two real frames first: where the game's motion vectors don't fit them, it\n"
+"stays as it was. No frame is left out for it.\n"
+"Where a game's motion vectors are wrong at the rim of what moves, 'MV edge fix' below mends them for it.\n"
+"If the HUD gets torn near a moving object, turn it off: a see-through HUD can't be told from the scene in a\n"
+"game that gives no picture without it. New, not tried in a game yet."
+msgstr "Mặc định tắt. Dành cho vệt mờ sau vật di chuyển trước cảnh, như xe trên đường, và cho mép hình khi camera quay. Chỉ một trong hai khung thật có phần nền ở đó: mục này lấy từ đúng khung đó, theo độ sâu và vector chuyển động của game, thay vì trộn cả hai. Mỗi chỗ đều được so với hai khung thật trước: nếu vector của game không khớp thì giữ như cũ. Không khung nào bị bỏ vì nó. Nếu vector của game sai ở rìa vật di chuyển thì 'Sửa viền vector' bên dưới sửa giúp. Nếu HUD bị xé gần vật di chuyển thì hãy tắt: ở game không đưa hình không có HUD, không phân biệt được HUD trong suốt với cảnh. Mới, chưa thử trong game."
+
+msgid "Nothing"
+msgstr "Không hiện"
+
+msgid "What is mended, in color"
+msgstr "Tô màu chỗ được sửa"
+
+msgid "Only the right half is mended"
+msgstr "Chỉ sửa nửa bên phải"
+
+msgid "GhostBuster: show"
+msgstr "GhostBuster: hiện"
+
+msgid ""
+"To see what it does. In color: red is what it mends behind something that moves, blue at the picture's edges,\n"
+"and yellow is where it does nothing, as the game's motion vectors don't fit the pictures there.\n"
+"Off again at the game's next start. A screenshot with the colors helps when you report a game."
+msgstr "Để xem nó làm gì. Khi tô màu: đỏ là phần sửa phía sau vật di chuyển, xanh dương là ở mép hình, vàng là chỗ nó không làm gì vì vector chuyển động của game không khớp với hình. Lần mở game sau sẽ tự tắt. Ảnh chụp có các màu này rất có ích khi bạn báo lỗi một game."
+
+msgid "1, with GhostBuster"
+msgstr "1, cùng GhostBuster"
+
+msgid "1 (Edge-only)"
+msgstr "1 (chỉ ở viền)"
+
+msgid "2 (Dilate 3x3 + Edge)"
+msgstr "2 (nới 3x3 + viền)"
+
+msgid "MV edge fix"
+msgstr "Sửa viền vector"
+
+msgid ""
+"Repairs missing or background-bleeding motion vectors at foreground silhouettes\n"
+"(e.g. car trails or ghosting behind fast-moving objects over scrolling roads/backgrounds).\n"
+"GhostBuster brings the first one with it, as it goes by these vectors. In this mod's own test what was\n"
+"left beside a car halved again with both. Where a game's vectors are right it changes nothing.\n"
+"  - 1 (Edge-only): cleans silhouette edge pixels only.\n"
+"  - 2 (Dilate 3x3 + Edge): dilates foreground MVs across a 3x3 neighborhood first;\n"
+"    try if mode 1 still leaves faint trails, though it can over-dilate thin details.\n"
+"XEFG_MV_EDGE_FIX overrides this at startup."
+msgstr ""
+"Sửa vector chuyển động bị thiếu hoặc lẫn nền ở viền vật phía trước (ví dụ vệt sau xe hoặc bóng ma sau vật chạy nhanh trên nền đang cuộn). GhostBuster tự kèm mức 1 vì nó dựa vào các vector này. Trong bài thử của mod, bật cả hai thì phần vệt còn lại cạnh xe giảm thêm một nửa. Nếu vector của game đã đúng thì không đổi gì.\n"
+"- 1 (chỉ ở viền): chỉ làm sạch pixel ở viền.\n"
+"- 2 (nới 3x3 + viền): nới vector của vật phía trước ra vùng 3x3 trước; thử khi mức 1 vẫn còn vệt mờ, nhưng có thể làm dày chi tiết mảnh.\n"
+"XEFG_MV_EDGE_FIX ghi đè mục này lúc khởi động."
+
+msgid "GhostBuster: start anew after a very quick turn"
+msgstr "GhostBuster: làm mới sau cú quay rất nhanh"
+
+msgid ""
+"Off by default. When the camera turns by more than 45 degrees within a frame (30 where the game's motion\n"
+"vectors leave the camera out), or a scope zooms by more than 14 degrees, one frame isn't generated\n"
+"instead of a smeared one. Not for shooters: quick flicks and scopes would stutter each time."
+msgstr "Mặc định tắt. Khi camera quay hơn 45 độ trong một khung (30 nếu vector của game không tính camera), hoặc ống ngắm phóng hơn 14 độ, thì một khung không được tạo thay vì tạo ra khung nhoè. Không hợp với game bắn súng: mỗi lần vẩy chuột và mở ống ngắm sẽ bị khựng."
+
+msgid "Camera cut detection"
+msgstr "Nhận biết cắt cảnh"
+
+msgid "[by the game's camera]"
+msgstr "[theo camera của game]"
+
+msgid ""
+"Stops brief image smearing or warping when a cutscene switches\n"
+"camera angles or when your character teleports.\n"
+"In games that don't tell where their camera is, cuts are seen in the picture."
+msgstr "Chặn hình nhoè hoặc méo trong chốc lát khi đoạn phim đổi góc máy hoặc khi nhân vật dịch chuyển tức thời. Với game không cho biết camera ở đâu thì nhận biết cắt cảnh từ hình."
+
+msgid "Depth inverted"
+msgstr "Độ sâu đảo ngược"
+
+msgid ""
+"Fixes broken background/foreground blurring if a game sends depth backwards.\n"
+"Leave on 'Auto (Game)' unless generated frames look heavily distorted."
+msgstr "Sửa tiền cảnh và hậu cảnh bị nhoè sai khi game gửi độ sâu ngược. Cứ để 'Tự động (theo game)' trừ khi khung tạo thêm méo nặng."
+
+msgid "Jittered motion vectors"
+msgstr "Vector chuyển động có rung (jitter)"
+
+msgid ""
+"Fixes shaky or vibrating edges in games that send jittered motion data.\n"
+"Leave on 'Auto (Game)' unless thin edges shimmer during motion."
+msgstr "Sửa viền rung ở game gửi dữ liệu chuyển động có jitter. Cứ để 'Tự động (theo game)' trừ khi viền mảnh lấp lánh lúc di chuyển."
+
+msgid "Ignore game Reset signals"
+msgstr "Bỏ qua tín hiệu Reset của game"
+
+msgid ""
+"Fixes rare games where frame generation stutters or turns itself off\n"
+"every frame because the game keeps sending false reset signals."
+msgstr "Sửa một số ít game mà tạo khung hình bị giật hoặc tự tắt ở mỗi khung vì game cứ gửi tín hiệu reset sai."
+
+msgid "No generated frames in the game's menus"
+msgstr "Không tạo khung trong menu của game"
+
+msgid "[the game is in one now]"
+msgstr "[game đang ở trong menu]"
+
+msgid "[this game always says so, not gone by]"
+msgstr "[game này lúc nào cũng báo vậy nên không tính]"
+
+msgid ""
+"On by default. Many games tell DLSS when they show a menu or a film instead of their own frames. Nothing is\n"
+"generated then: the pointer and the text stay sharp, and the graphics card has less to do.\n"
+"Turn it off if a game's films or menus should run with generated frames. Without effect in games that say nothing."
+msgstr "Mặc định bật. Nhiều game báo cho DLSS khi chúng hiện menu hoặc đoạn phim thay cho khung của mình. Lúc đó mod không tạo khung: con trỏ và chữ vẫn nét, card đồ hoạ đỡ việc. Hãy tắt nếu bạn muốn phim hoặc menu của game vẫn có khung tạo thêm. Không có tác dụng với game không báo gì."
+
+msgid "Ray reconstruction"
+msgstr "Ray Reconstruction"
+
+msgid "Open Image Denoise (Experimental, DX12, any newer card)"
+msgstr "Open Image Denoise (Thử nghiệm, DX12, mọi card đời mới)"
+
+msgid "Open Image Denoise"
+msgstr "Open Image Denoise"
+
+msgid ""
+"For games with DLSS Ray Reconstruction: the network of Intel's Open Image Denoise 3.0 takes the noise out and\n"
+"upscales, with kernels for any card that has Shader Model 6.4. All of it is in the package. Turn ray\n"
+"reconstruction on in the game, and pick Open Image Denoise (dlssg-to-xefg) in OptiScaler. It takes about\n"
+"0.3 GB of video memory at 1080p, 0.6 GB at 1440p and 1.3 GB at 4K, and nobody has measured how long a\n"
+"picture takes: the time is here once it runs. (new, never run on a graphics card)"
+msgstr "Dành cho game có DLSS Ray Reconstruction: mạng của Intel Open Image Denoise 3.0 khử nhiễu và nâng hình, với kernel cho mọi card có Shader Model 6.4. Gói tải về có đủ mọi thứ. Hãy bật ray reconstruction trong game rồi chọn Open Image Denoise (dlssg-to-xefg) trong OptiScaler. Nó tốn khoảng 0,3 GB VRAM ở 1080p, 0,6 GB ở 1440p và 1,3 GB ở 4K, và chưa ai đo một hình mất bao lâu: khi chạy thì thời gian hiện ở đây. (mới, chưa chạy trên card đồ hoạ nào)"
+
+msgid "Waiting for a game with ray reconstruction"
+msgstr "Đang chờ game có ray reconstruction"
+
+msgid "Only made larger so far: the driver is at the network's kernels"
+msgstr "Mới chỉ phóng to: driver đang xử lý các kernel của mạng"
+
+msgid "{}x{} to {}x{}: {} ms, {} MB{}"
+msgstr "{}x{} lên {}x{}: {} ms, {} MB{}"
+
+msgid "Off: restart the game"
+msgstr "Tắt: hãy mở lại game"
+
+msgid "Off: this OptiScaler doesn't take ray reconstruction from a plugin, it needs a newer one"
+msgstr "Tắt: bản OptiScaler này không nhận ray reconstruction từ plugin, cần bản mới hơn"
+
+msgid "FSR Ray Regeneration (Experimental, DX12, RX 9000)"
+msgstr "FSR Ray Regeneration (Thử nghiệm, DX12, RX 9000)"
+
+msgid "FSR Ray Regeneration"
+msgstr "FSR Ray Regeneration"
+
+msgid ""
+"For games with DLSS Ray Reconstruction: AMD's FSR Ray Regeneration takes the noise out, then FSR upscales.\n"
+"Needs amd_fidelityfx_denoiser_dx12.dll and amd_fidelityfx_upscaler_dx12.dll from AMD's FidelityFX SDK, in a\n"
+"folder rr beside this mod's dll. The package has them. AMD offers the denoiser for the RX 9000 series only.\n"
+"Turn ray reconstruction on in the game as well. (new, never run on such a card)"
+msgstr "Dành cho game có DLSS Ray Reconstruction: FSR Ray Regeneration của AMD khử nhiễu rồi FSR nâng hình. Cần amd_fidelityfx_denoiser_dx12.dll và amd_fidelityfx_upscaler_dx12.dll từ FidelityFX SDK của AMD, trong thư mục rr cạnh dll của mod. Gói tải về có sẵn. AMD chỉ cho dùng bộ khử nhiễu này trên dòng RX 9000. Hãy bật cả ray reconstruction trong game. (mới, chưa chạy trên card như vậy)"
+
+msgid "not denoised"
+msgstr "chưa khử nhiễu"
+
+msgid "not upscaled"
+msgstr "chưa nâng hình"
+
+msgid "The denoiser's stability"
+msgstr "Độ ổn định của bộ khử nhiễu"
+
+#, c-format
+msgid "AMD's own"
+msgstr "AMD tự chọn"
+
+msgid "Ray reconstruction's stability"
+msgstr "Độ ổn định của ray reconstruction"
+
+msgid ""
+"How much the denoiser holds on to what was there before. 50 % by default. All the way left: AMD's own\n"
+"choice, 100 %, with which moving signs and changing light lag behind. Lower keeps reflections and fine\n"
+"detail sharper, higher flickers less."
+msgstr "Bộ khử nhiễu giữ lại những gì có trước đó nhiều tới đâu. Mặc định 50 %. Kéo hết về bên trái: theo AMD, 100 %, khi đó biển hiệu đang chạy và ánh sáng thay đổi bị trễ. Thấp hơn thì phản chiếu và chi tiết nhỏ nét hơn, cao hơn thì ít nhấp nháy hơn."
+
+msgid "Detail that isn't denoised"
+msgstr "Phần chi tiết không khử nhiễu"
+
+msgid "Ray reconstruction's detail"
+msgstr "Chi tiết của ray reconstruction"
+
+msgid "A share of the light goes round the denoiser: hair, foliage and ripples stay, and so does some noise."
+msgstr "Một phần ánh sáng đi vòng qua bộ khử nhiễu: tóc, lá cây và gợn nước được giữ lại, và một ít nhiễu cũng vậy."
+
+msgid "Rain and sparks that aren't denoised (Experimental)"
+msgstr "Mưa và tia lửa không khử nhiễu (Thử nghiệm)"
+
+msgid "Rain and sparks that aren't denoised"
+msgstr "Mưa và tia lửa không khử nhiễu"
+
+msgid ""
+"Games can mark rain, sparks and textures that move for DLSS. That much of them goes round the denoiser, which\n"
+"would drag them along, and it gets the light from beside them. Some noise stays there. Off by default, and\n"
+"without effect in games that mark nothing. (new, never run on such a card)"
+msgstr "Game có thể đánh dấu mưa, tia lửa và texture chuyển động cho DLSS. Bấy nhiêu phần của chúng đi vòng qua bộ khử nhiễu, nếu không thì bị kéo thành vệt, và bộ khử nhiễu lấy ánh sáng từ chỗ bên cạnh. Ở đó còn lại một ít nhiễu. Mặc định tắt, và không có tác dụng ở game không đánh dấu gì. (mới, chưa chạy trên card như vậy)"
+
+msgid "As direct light"
+msgstr "Như ánh sáng trực tiếp"
+
+msgid "Estimated ray lengths"
+msgstr "Ước lượng độ dài tia"
+
+msgid "Without their ray lengths"
+msgstr "Không dùng độ dài tia"
+
+msgid "Use the game's"
+msgstr "Dùng của game"
+
+msgid "Don't use it"
+msgstr "Không dùng"
+
+msgid "Diffuse light"
+msgstr "Ánh sáng khuếch tán"
+
+msgid ""
+"How the denoiser takes light that isn't a reflection. Auto goes by whether the game gives the lengths of its rays.\n"
+"Estimated: for games with path tracing that give none, as Cyberpunk 2077. Try the others if this light stays noisy\n"
+"or is smeared. It costs nothing. (new, never run on such a card)"
+msgstr "Bộ khử nhiễu xử lý ánh sáng không phải phản chiếu như thế nào. Tự động: tuỳ game có cho biết độ dài tia hay không. Ước lượng: dành cho game path tracing không cho biết, như Cyberpunk 2077. Hãy thử các lựa chọn khác nếu loại ánh sáng này vẫn nhiễu hoặc bị nhoè. Không tốn thêm hiệu năng. (mới, chưa chạy trên card loại này)"
+
+msgid "Reflections"
+msgstr "Phản chiếu"
+
+msgid ""
+"Some games give lengths of the reflections' rays that are all 0. Without them the denoiser takes reflections as\n"
+"direct light. Auto does that in Cyberpunk 2077. Try it if reflections lag behind or are noisy.\n"
+"It costs nothing. (new, never run on such a card)"
+msgstr "Một số game đưa độ dài tia phản chiếu toàn số 0. Không có độ dài tia thì bộ khử nhiễu coi phản chiếu như ánh sáng trực tiếp. Ở Cyberpunk 2077, Tự động làm như vậy. Hãy thử nếu phản chiếu bị trễ hoặc nhiễu. Không tốn thêm hiệu năng. (mới, chưa chạy trên card loại này)"
+
+msgid "The game's picture before particles"
+msgstr "Hình của game trước khi vẽ hạt"
+
+msgid ""
+"With it smoke and sparks go round the denoiser. In Cyberpunk 2077 it is much darker than the finished picture, and\n"
+"all of the noise would stay: Auto doesn't use it there. Choose \"Don't use it\" if the whole picture stays noisy.\n"
+"It costs nothing. (new, never run on such a card)"
+msgstr "Nhờ hình này, khói và tia lửa đi vòng qua bộ khử nhiễu. Trong Cyberpunk 2077 nó tối hơn nhiều so với hình hoàn chỉnh nên toàn bộ nhiễu sẽ còn lại: ở đó Tự động không dùng nó. Hãy chọn \"Không dùng\" nếu cả hình vẫn nhiễu. Không tốn thêm hiệu năng. (mới, chưa chạy trên card loại này)"
+
+msgid "Points mended after the denoiser: {}, its history begun anew {} times"
+msgstr "Điểm được sửa sau bộ khử nhiễu: {}, lịch sử của nó làm lại {} lần"
+
+msgid "OpenRR (Experimental, DX12, RX 9000 and RX 7000)"
+msgstr "OpenRR (Thử nghiệm, DX12, RX 9000 và RX 7000)"
+
+msgid ""
+"For games with DLSS Ray Reconstruction: OpenRR runs NVIDIA's own network on the Radeon. It does the upscaling too.\n"
+"Needs OpenNrRrRuntime.dll and the folder opennr-rr from OpenRR's release, in a folder rr beside this mod's dll, and an\n"
+"nvngx_dlssd.dll that it takes (310.7.128, 310.9.0, 310.9.1 or 310.9.16), the game's own or one beside the mod.\n"
+"The package has the first two. The first start makes the network ready for the graphics card, which can take a while.\n"
+"Then pick OpenRR (dlssg-to-xefg) in OptiScaler. (new, never run on such a card)"
+msgstr "Dành cho game có DLSS Ray Reconstruction: OpenRR chạy chính mạng của NVIDIA trên Radeon, và nâng hình luôn. Cần OpenNrRrRuntime.dll và thư mục opennr-rr từ bản phát hành của OpenRR, trong thư mục rr cạnh dll của mod, và một nvngx_dlssd.dll mà nó nhận (310.7.128, 310.9.0, 310.9.1 hoặc 310.9.16), của game hoặc đặt cạnh mod. Gói tải về có hai thứ đầu. Lần mở đầu tiên phải chuẩn bị mạng cho card đồ hoạ nên có thể lâu. Sau đó chọn OpenRR (dlssg-to-xefg) trong OptiScaler. (mới, chưa chạy trên card như vậy)"
+
+msgid "New"
+msgstr "Mới"
+
+msgid "Fast (experimental)"
+msgstr "Nhanh (thử nghiệm)"
+
+msgid "Legacy"
+msgstr "Kiểu cũ"
+
+msgid "OpenRR's kernels"
+msgstr "Kernel của OpenRR"
+
+msgid ""
+"OpenRR's own choice. New: quick, and the default. Fast: quicker still, with more loss in motion and on very\n"
+"bright points. Legacy: the closest to NVIDIA's, and the slowest."
+msgstr "Lựa chọn của chính OpenRR. Mới: nhanh, và là mặc định. Nhanh: nhanh hơn nữa, nhưng hụt nhiều hơn khi chuyển động và ở điểm rất sáng. Kiểu cũ: gần với của NVIDIA nhất, và chậm nhất."
+
+msgid "The game's mask for rain and sparks (Experimental)"
+msgstr "Vùng mưa và tia lửa do game đánh dấu (Thử nghiệm)"
+
+msgid "The game's mask for rain and sparks"
+msgstr "Vùng mưa và tia lửa do game đánh dấu"
+
+msgid ""
+"Games can mark what changes fast, and the network holds on to it for a shorter time then. OpenRR has it off by\n"
+"default as well. Without effect in games that mark nothing. (new, never run on such a card)"
+msgstr "Game có thể đánh dấu những gì thay đổi nhanh, và mạng sẽ giữ chúng trong thời gian ngắn hơn. OpenRR cũng mặc định tắt. Không có tác dụng ở game không đánh dấu gì. (mới, chưa chạy trên card như vậy)"
+
+msgid "As the game has it"
+msgstr "Để như game"
+
+msgid "Nothing under 0"
+msgstr "Không dưới 0"
+
+msgid "From 0 to 1"
+msgstr "Từ 0 tới 1"
+
+msgid "The game's guide for skin (Experimental)"
+msgstr "Dữ liệu về da của game (Thử nghiệm)"
+
+msgid "The game's guide for skin"
+msgstr "Dữ liệu về da của game"
+
+msgid ""
+"Some games write more than skin into it: Resident Evil Requiem has values under 0 on glass, and the network makes noise\n"
+"of them there and in reflections. Nothing under 0 makes it weaker. As the game has it is what DLSS does, and the default.\n"
+"(new, never run on such a card)"
+msgstr "Một số game ghi vào đó nhiều hơn là da: Resident Evil Requiem có giá trị dưới 0 trên kính, và mạng biến chúng thành nhiễu ở đó và trong phản chiếu. Không dưới 0 làm nhẹ bớt. Để như game là cách DLSS làm, và là mặc định. (mới, chưa chạy trên card như vậy)"
+
+msgid "Less slow flicker (Experimental)"
+msgstr "Bớt nhấp nháy chậm (Thử nghiệm)"
+
+msgid "Less slow flicker"
+msgstr "Bớt nhấp nháy chậm"
+
+msgid ""
+"Path traced light that wanders over walls and floors for a few frames is evened out before the network sees it: each\n"
+"8x8 pixels are compared with themselves in up to 14 frames before. Light that really changes comes a frame later.\n"
+"Turn it off if signs or screens that move lag behind. (new, never run on such a card)"
+msgstr "Ánh sáng path tracing trôi trên tường và sàn trong vài khung được làm đều trước khi mạng nhìn thấy: mỗi ô 8x8 pixel được so với chính nó trong tối đa 14 khung trước. Ánh sáng thay đổi thật sẽ tới trễ một khung. Hãy tắt nếu biển hiệu hoặc màn hình đang chạy bị trễ. (mới, chưa chạy trên card như vậy)"
+
+msgid "Light and reflections (SSRTGI, SSR)"
+msgstr "Ánh sáng và phản chiếu (SSRTGI, SSR)"
+
+msgid "Light and shade between what is on the screen (Experimental)"
+msgstr "Ánh sáng và độ tối giữa những gì trên màn hình (Thử nghiệm)"
+
+msgid "Light from surface to surface"
+msgstr "Ánh sáng hắt giữa các bề mặt"
+
+msgid ""
+"For games without ray tracing: a lit red wall makes the floor beside it red, and corners get darker. It is found in the picture\n"
+"and its depth, right before the game's DLSS, FSR or XeSS gets them, on any graphics card. Only what is on the screen gives\n"
+"light. Fog and glass get the light of what is behind them (see Less of it in the distance). It takes the graphics card's time for every pixel that the game draws.\n"
+"Turn ambient occlusion off in the game, or the shade down here, if corners get too dark. (new, no game has been tried with it)"
+msgstr "Dành cho game không có ray tracing: tường đỏ được chiếu sáng sẽ hắt đỏ xuống sàn bên cạnh, và các góc tối hơn. Nó tính từ hình và độ sâu, ngay trước khi DLSS, FSR hoặc XeSS của game nhận hình, trên mọi card đồ hoạ. Chỉ những gì có trên màn hình mới hắt sáng. Sương mù và kính nhận ánh sáng của những gì ở phía sau (xem Giảm dần ở xa). Card đồ hoạ tốn thời gian cho từng pixel game vẽ. Nếu góc quá tối thì tắt ambient occlusion trong game, hoặc giảm Độ tối ở góc tại đây. (mới, chưa thử với game nào)"
+
+msgid "Reflections on level ground"
+msgstr "Phản chiếu trên mặt phẳng ngang"
+
+msgid ""
+"Floors, streets and still water mirror what stands on them, as if they were wet. A game doesn't say how smooth its surfaces are,\n"
+"so whatever is flat and faces up does it. Only what is on the screen is mirrored. Turn it off where the ground is meant to be dry.\n"
+"(new, no game has been tried with it)"
+msgstr "Sàn, đường và mặt nước lặng phản chiếu những gì đứng trên đó, như thể đang ướt. Game không cho biết bề mặt nhẵn tới đâu, nên chỗ nào phẳng và hướng lên đều phản chiếu. Chỉ phản chiếu được những gì có trên màn hình. Hãy tắt ở nơi mặt đất vốn khô. (mới, chưa thử với game nào)"
+
+msgid "Waiting for a Direct3D 12 game's DLSS, FSR or XeSS"
+msgstr "Đang chờ DLSS, FSR hoặc XeSS của một game Direct3D 12"
+
+msgid "Readable"
+msgstr "Đọc được"
+
+msgid "As Unreal does"
+msgstr "Như Unreal làm"
+
+msgid "How much of the light that comes from other surfaces is added. 100 %: as much as would come."
+msgstr "Thêm bao nhiêu ánh sáng hắt từ các bề mặt khác. 100 %: đúng bằng lượng đáng lẽ hắt tới."
+
+msgid "How dark corners get."
+msgstr "Các góc tối tới mức nào."
+
+msgid "For fog, which gets the light of what is behind it: the more, the nearer it ends. 0 %: it is the same everywhere."
+msgstr "Dành cho sương mù, vì nó nhận ánh sáng của những gì ở phía sau: càng cao thì hiệu ứng dừng ở càng gần. 0 %: chỗ nào cũng như nhau."
+
+msgid "Whatever comes"
+msgstr "Không giới hạn"
+
+msgid "1 x its own"
+msgstr "1 x màu của nó"
+
+msgid "How strong the reflections are"
+msgstr "Độ mạnh của phản chiếu"
+
+msgid "How blurred the reflections are"
+msgstr "Độ mờ của phản chiếu"
+
+msgid "0 %: as a mirror."
+msgstr "0 %: như gương."
+
+msgid "More has less noise."
+msgstr "Càng nhiều càng ít nhiễu."
+
+msgid "To see what it does by itself."
+msgstr "Để xem riêng phần nó tạo ra."
+
+msgid "How the game leaves its textures"
+msgstr "Cách game để lại texture của nó"
+
+msgid ""
+"Leave it on Auto unless blocks or wrong colors show up with the light on: then try the others. Auto takes an Unreal game by its\n"
+"file's name."
+msgstr "Cứ để Tự động trừ khi bật ánh sáng lên mà thấy khối vuông hoặc sai màu: lúc đó hãy thử các mục khác. Tự động nhận ra game Unreal qua tên file."
+
+msgid "Pacing & latency"
+msgstr "Nhịp khung và độ trễ"
+
+msgid "On"
+msgstr "Bật"
+
+msgid "XeFG output host"
+msgstr "Máy chủ xuất hình của XeFG"
+
+msgid ""
+"Automatically attaches to Intel's libxess_fg.dll when OptiScaler uses FGOutput=XeFG (no XeFGPath needed),\n"
+"and also supports [Libraries] XeFGPath proxy mode. Unlocks MFG + model 16 + CUDA/WMMA on non-Intel GPUs\n"
+"and yields to foreign FG mods. Off takes effect after restarting the game. Overridden by XEFG_HOST."
+msgstr "Tự gắn vào libxess_fg.dll của Intel khi OptiScaler dùng FGOutput=XeFG (không cần XeFGPath), và hỗ trợ cả kiểu proxy qua [Libraries] XeFGPath. Mở MFG + model 16 + CUDA/WMMA trên GPU không phải Intel, và nhường cho mod FG khác. Tắt có tác dụng sau khi mở lại game. XEFG_HOST ghi đè mục này."
+
+msgid "XeFG host: poisoned (restart game)"
+msgstr "Máy chủ XeFG: bị lỗi (hãy mở lại game)"
+
+msgid "proxy"
+msgstr "proxy"
+
+msgid "active (auto)"
+msgstr "đang chạy (tự động)"
+
+msgid "XeFG host: {} (v{}, unlock: {}, model {}, contexts: {})"
+msgstr "Máy chủ XeFG: {} (v{}, mở khoá: {}, model {}, context: {})"
+
+msgid "XeFG host: {} (v{}, unlock: {}, model {}, route: {}, contexts: {})"
+msgstr "Máy chủ XeFG: {} (v{}, mở khoá: {}, model {}, đường chạy: {}, context: {})"
+
+msgid "XeFG host: intel_native (v{}, contexts: {})"
+msgstr "Máy chủ XeFG: intel_native (v{}, context: {})"
+
+msgid "XeFG host: armed (auto, v{})"
+msgstr "Máy chủ XeFG: đã chuẩn bị (tự động, v{})"
+
+msgid "XeFG host: off"
+msgstr "Máy chủ XeFG: tắt"
+
+msgid "XeFG host: {}"
+msgstr "Máy chủ XeFG: {}"
+
+msgid "XeFG host: {} ({})"
+msgstr "Máy chủ XeFG: {} ({})"
+
+msgid "XeFG host: {} (unlock: {})"
+msgstr "Máy chủ XeFG: {} (mở khoá: {})"
+
+msgid "XeFG host: inactive (nvngx route)"
+msgstr "Máy chủ XeFG: không chạy (đi đường nvngx)"
+
+msgid "Auto (HostPresentWait)"
+msgstr "Tự động (HostPresentWait)"
+
+msgid "XeFG Native"
+msgstr "Của chính XeFG"
+
+msgid "Host pacing"
+msgstr "Chia nhịp của máy chủ"
+
+msgid ""
+"Controls frame pacing on the DX12 XeFG host route (3x+; 2x uses XeFG native pacing).\n"
+"Overridden by XEFG_PACING_MODE=auto|hostwait|xefg."
+msgstr "Điều khiển nhịp khung trên đường máy chủ XeFG DX12 (3x trở lên; 2x dùng cách chia nhịp của chính XeFG). XEFG_PACING_MODE=auto|hostwait|xefg ghi đè mục này."
+
+msgid "Host NV flip metering"
+msgstr "Flip metering của NVIDIA cho máy chủ"
+
+msgid ""
+"Uses NVIDIA NvAPI_D3D12_SetFlipConfig on the DX12 host route when available.\n"
+"Overridden by XEFG_FLIP_METERING=auto|on|off."
+msgstr "Dùng NvAPI_D3D12_SetFlipConfig của NVIDIA trên đường máy chủ DX12 khi có. XEFG_FLIP_METERING=auto|on|off ghi đè mục này."
+
+msgid "Don't hold the game back (3x and more, experimental)"
+msgstr "Không ghìm game lại (3x trở lên, thử nghiệm)"
+
+msgid ""
+"XeFG makes a picture's frames only after the last frame before it was shown. Where the graphics card needs longer for the first one\n"
+"than one frame's share, even spacing slows the game itself down. With this the frames follow each other a little quicker then:\n"
+"the game keeps its rate, and one gap in each group is a little longer. Not with NVIDIA's flip metering."
+msgstr "XeFG chỉ tạo các khung của một hình sau khi khung cuối trước đó đã hiện. Khi card đồ hoạ cần nhiều thời gian cho khung đầu hơn phần của một khung, việc chia đều sẽ làm chậm chính game. Bật mục này thì các khung nối nhau nhanh hơn một chút: game giữ được tốc độ, và một quãng trong mỗi nhóm dài hơn chút ít. Không dùng cùng flip metering của NVIDIA."
+
+msgid "Tell XeFG a steady frame time (experimental)"
+msgstr "Báo cho XeFG thời gian khung ổn định (thử nghiệm)"
+
+msgid "Steady frame time"
+msgstr "Thời gian khung ổn định"
+
+msgid ""
+"Where XeFG spaces the frames itself (2x, or \"XeFG Native\"), it goes by the time that the game took for its last picture on cards\n"
+"that aren't Intel's, so one hitch puts the frames after it out of step. With this it's told that time without the hitches.\n"
+"It does nothing while the host pacing above spaces the frames, or where OptiScaler is set to say no frame time."
+msgstr "Khi XeFG tự chia nhịp (2x, hoặc \"Của chính XeFG\"), trên card không phải của Intel nó dựa vào thời gian game làm hình vừa rồi, nên một lần khựng làm lệch nhịp các khung sau. Bật mục này thì nó được báo thời gian đã bỏ các lần khựng. Không có tác dụng khi Chia nhịp của máy chủ ở trên đang chia nhịp, hoặc khi OptiScaler được đặt không báo thời gian khung."
+
+msgid "Keep the game from working ahead (experimental)"
+msgstr "Không cho game làm trước quá nhiều (thử nghiệm)"
+
+msgid "Low latency"
+msgstr "Độ trễ thấp"
+
+msgid ""
+"Where the graphics card is the slow part, a game works up to three pictures ahead of it, and what you did waits in between. With this\n"
+"the game begins its next picture only when that picture is about to be needed. It helps games without Reflex, XeLL or Anti-Lag 2;\n"
+"next to one of those there's nothing left for it to do. DirectX 12, with OptiScaler's FGOutput = XeFG. The frame rate can drop a little."
+msgstr "Khi card đồ hoạ là phần chậm, game làm trước nó tới ba hình, và thao tác của bạn phải chờ ở giữa. Bật mục này thì game chỉ bắt đầu hình kế tiếp khi sắp cần tới nó. Có ích cho game không có Reflex, XeLL hay Anti-Lag 2; nếu đã có một trong số đó thì nó không còn gì để làm. DirectX 12, với FGOutput = XeFG của OptiScaler. Tốc độ khung hình có thể giảm một chút."
+
+msgid "Low latency: off, {}"
+msgstr "Độ trễ thấp: tắt, {}"
+
+msgid "Low latency: waits for the game's next picture"
+msgstr "Độ trễ thấp: đang chờ hình kế tiếp của game"
+
+msgid "Low latency: the game was held for {} ms"
+msgstr "Độ trễ thấp: game được giữ lại {} ms"
+
+msgid "The mod's passes in XeFG's XMX network (experimental)"
+msgstr "Các bước của mod trong mạng XMX của XeFG (thử nghiệm)"
+
+msgid ""
+"Intel Arc cards with XMX: at 3x and 4x XeFG's motion networks run once for two real frames, the edges of what moves are padded where the\n"
+"game renders below the output's size, and Sharper motion works where it's on. As with DLSS-G games, but here nobody has tried it on a card\n"
+"yet. Where XeFG does something that the mod doesn't know, XeFG's own passes run. If it was off when the game started, restart the game."
+msgstr "Card Intel Arc có XMX: ở 3x và 4x, các mạng chuyển động của XeFG chạy một lần cho hai khung thật, viền của vật di chuyển được đệm thêm khi game vẽ nhỏ hơn kích thước đầu ra, và Chuyển động nét hơn có tác dụng nếu đang bật. Giống như với game DLSS-G, nhưng ở đây chưa ai thử trên card. Nếu XeFG làm điều gì mod không biết thì các bước của chính XeFG sẽ chạy. Nếu lúc mở game chưa bật thì hãy mở lại game."
+
+msgid "XMX network: {}"
+msgstr "Mạng XMX: {}"
+
+msgid "Turn the frames with the mouse (Frame Warp, experimental)"
+msgstr "Xoay khung hình theo chuột (Frame Warp, thử nghiệm)"
+
+msgid ""
+"Every frame, the game's own and the generated ones, is turned to where the mouse points right before XeFG shows it, so looking around\n"
+"feels like the higher frame rate. Moving and shooting get no quicker. It needs OptiScaler's FGOutput = XeFG and XeMFG-Host.exe (in the\n"
+"package's folder \"standalone\"), and finds out by itself how the view follows the mouse. A gamepad's right stick works as well (XInput).\n"
+"If it was off when the game started, restart the game."
+msgstr "Mỗi khung, cả của game lẫn khung tạo thêm, được xoay theo hướng chuột ngay trước khi XeFG hiện nó, nên khi nhìn quanh có cảm giác như tốc độ khung hình cao hơn. Đi lại và bắn không nhanh hơn. Cần FGOutput = XeFG của OptiScaler và XeMFG-Host.exe (trong thư mục \"standalone\" của gói), và mod tự tìm ra góc nhìn đi theo chuột thế nào. Cần phải của tay cầm cũng dùng được (XInput). Nếu lúc mở game chưa bật thì hãy mở lại game."
+
+msgid "A frame is turned by at most"
+msgstr "Khung được xoay tối đa"
+
+msgid "Frame Warp, the furthest turn"
+msgstr "Frame Warp, góc xoay tối đa"
+
+msgid "Remember what was at the edges (experimental)"
+msgstr "Nhớ những gì từng ở mép (thử nghiệm)"
+
+msgid "Frame Warp, what was at the edges"
+msgstr "Frame Warp, những gì từng ở mép"
+
+msgid ""
+"When the view turns back, the edge of a frame is filled with what the game showed there in the last second, where it would be stretched\n"
+"otherwise. It takes 32 MB of video memory."
+msgstr "Khi góc nhìn quay ngược lại, mép khung được lấp bằng những gì game đã hiện ở đó trong giây vừa rồi, thay vì bị kéo giãn. Tốn 32 MB VRAM."
+
+msgid "What is nearer than this stays still"
+msgstr "Vật gần hơn mức này đứng yên"
+
+msgid "Frame Warp, what is near"
+msgstr "Frame Warp, vật ở gần"
+
+msgid ""
+"For a weapon or hands that come along when the view turns, as they sway: Frame Warp sees by itself only what stands still on the screen.\n"
+"It is in the game's own unit. Most engines count in meters, where 0.75 is a good start, Unreal Engine in centimeters, where it is 75.\n"
+"A wall that is as near stays still as well."
+msgstr "Dành cho vũ khí hoặc bàn tay đung đưa theo khi quay góc nhìn: tự Frame Warp chỉ nhận ra những gì đứng yên trên màn hình. Con số tính theo đơn vị của game. Phần lớn engine tính bằng mét, nên bắt đầu với 0.75; Unreal Engine tính bằng xentimét, khi đó là 75. Bức tường ở gần như vậy cũng sẽ đứng yên."
+
+msgid "Measure how near the weapon is (experimental)"
+msgstr "Tự đo vũ khí ở gần tới đâu (thử nghiệm)"
+
+msgid "Frame Warp, the weapon's distance"
+msgstr "Frame Warp, khoảng cách của vũ khí"
+
+msgid ""
+"Finds that limit by itself: while the view turns, a weapon or hands go along with the screen and are nearer than all of the scene. It\n"
+"takes a second or two of looking around, and follows when the weapon is another one. Where nothing is found, the limit above counts."
+msgstr "Tự tìm mức đó: khi góc nhìn quay, vũ khí hoặc bàn tay đi theo màn hình và ở gần hơn toàn bộ cảnh. Mất một hai giây nhìn quanh, và tự cập nhật khi đổi vũ khí. Nếu không tìm thấy gì thì dùng mức ở trên."
+
+msgid "Something that stands still ends before {}"
+msgstr "Vật đứng yên nằm trong khoảng {}"
+
+msgid "No weapon found so far"
+msgstr "Chưa tìm thấy vũ khí nào"
+
+msgid "Turn around the hero in third-person games (experimental)"
+msgstr "Xoay quanh nhân vật trong game góc nhìn thứ ba (thử nghiệm)"
+
+msgid "Frame Warp, around the hero"
+msgstr "Frame Warp, xoay quanh nhân vật"
+
+msgid ""
+"Where the camera is behind the hero, it goes around the hero with the mouse, and what is near moves less than what is far away. With this\n"
+"each place of a frame is turned by as much as it is far away. It takes a second or two of looking around until it's found what the camera\n"
+"goes around, and needs the game's depth. In first-person games nothing changes. \"Remember what was at the edges\" rests while it is used."
+msgstr "Khi camera ở sau nhân vật, nó đi vòng quanh nhân vật theo chuột, và vật ở gần di chuyển ít hơn vật ở xa. Bật mục này thì mỗi chỗ trong khung được xoay theo đúng khoảng cách của nó. Mất một hai giây nhìn quanh để tìm ra camera quay quanh điểm nào, và cần độ sâu của game. Với game góc nhìn thứ nhất thì không đổi gì. \"Nhớ những gì từng ở mép\" sẽ nghỉ trong lúc dùng mục này."
+
+msgid "The camera goes around something {} ahead of it"
+msgstr "Camera quay quanh một điểm cách nó {} về phía trước"
+
+msgid "The game doesn't say how far away things are, so this does nothing"
+msgstr "Game không cho biết mọi thứ ở xa bao nhiêu nên mục này không làm gì"
+
+msgid "Nothing found so far that the camera goes around"
+msgstr "Chưa tìm thấy điểm nào mà camera quay quanh"
+
+msgid "Frame Warp, the mouse as late as possible"
+msgstr "Frame Warp, đọc chuột trễ nhất có thể"
+
+msgid ""
+"A frame may wait for the graphics card after its turn was worked out: the line below says how long. With this the turn is kept new until\n"
+"the graphics card gets to the frame, which then takes the newest one. It gains that wait and nothing else. Under half a millisecond\n"
+"there is nothing to gain."
+msgstr "Khung có thể phải chờ card đồ hoạ sau khi đã tính góc xoay: dòng bên dưới cho biết bao lâu. Mục này cập nhật góc xoay cho tới khi card làm tới khung đó, rồi dùng góc mới nhất. Bạn được lợi đúng khoảng chờ đó, không hơn. Dưới nửa mili giây thì không có gì để lợi."
+
+msgid "The game's picture begins at {}"
+msgstr "Hình của game bắt đầu từ {}"
+
+msgid "Frame Warp: {}"
+msgstr "Frame Warp: {}"
+
+msgid "waits for generated frames"
+msgstr "đang chờ khung tạo thêm"
+
+msgid "this version of XeFG isn't known"
+msgstr "chưa biết phiên bản XeFG này"
+
+msgid "The graphics card turns a frame {} ms after it's told to, {} ms one time in ten"
+msgstr "Card đồ hoạ xoay khung sau khi được lệnh {} ms, cứ mười lần có một lần {} ms"
+
+msgid "It takes the turn by itself, {} ms newer than that, {} ms one time in ten"
+msgstr "Nó tự lấy góc xoay, mới hơn lúc đó {} ms, cứ mười lần có một lần {} ms"
+
+msgid "Host pacing: {} ({}x, rate {} ms, p50/p95 {}/{} ms, late {})"
+msgstr "Chia nhịp: {} ({}x, nhịp {} ms, p50/p95 {}/{} ms, trễ {})"
+
+msgid "Host pacing: poisoned (restart game)"
+msgstr "Chia nhịp: bị lỗi (hãy mở lại game)"
+
+msgid "Host pacing: {}"
+msgstr "Chia nhịp: {}"
+
+msgid "RivaTuner (RTSS) is in this game. It can hold generated frames back: close it if they come unevenly"
+msgstr "RivaTuner (RTSS) đang chạy trong game này. Nó có thể ghìm khung tạo thêm: hãy đóng nó nếu khung ra không đều"
+
+msgid "Auto VRR pacing (Hz - 3)"
+msgstr "Nhịp VRR tự động (Hz - 3)"
+
+msgid "Auto VRR pacing"
+msgstr "Nhịp VRR tự động"
+
+msgid ""
+"Keeps Vulkan frame pacing just under your monitor refresh rate (Hz - 3)\n"
+"so FreeSync / G-Sync stays smooth without V-Sync input lag.\n"
+"Avoid combining with RTSS / NVCP / AMD Chill FPS caps to prevent double-limiting stutter."
+msgstr "Giữ nhịp khung Vulkan ngay dưới tần số quét của màn hình (Hz - 3) để FreeSync / G-Sync mượt mà không có độ trễ của V-Sync. Đừng dùng cùng giới hạn FPS của RTSS / NVCP / AMD Chill để tránh giật do giới hạn hai lần."
+
+msgid "Vulkan MFG 3x+ source pacing"
+msgstr "Làm đều khung gốc cho Vulkan MFG 3x trở lên"
+
+msgid ""
+"Opt-in (OFF by default, Vulkan only): gently pads the short half of persistent\n"
+"short/long source-frame alternation at 3x-6x MFG (<= 4% FPS budget, <= 2.5 ms).\n"
+"Stays idle on steady frames, 2x FG, V-Sync FIFO, hitches, and D3D12."
+msgstr "Tự chọn bật (mặc định TẮT, chỉ cho Vulkan): chêm nhẹ vào nửa ngắn khi khung gốc cứ ngắn dài xen kẽ ở MFG 3x-6x (tối đa 4 % FPS, tối đa 2,5 ms). Không làm gì khi khung đã đều, với FG 2x, V-Sync FIFO, lúc bị khựng, và với D3D12."
+
+msgid "AMD Anti-Lag 2 (Vulkan, experimental)"
+msgstr "AMD Anti-Lag 2 (Vulkan, thử nghiệm)"
+
+msgid "AMD Anti-Lag 2 (Vulkan)"
+msgstr "AMD Anti-Lag 2 (Vulkan)"
+
+msgid ""
+"Opt-in (OFF by default; requires game restart): enables VK_AMD_anti_lag\n"
+"on AMD GPUs in Vulkan games to reduce input latency during Frame Generation.\n"
+"On Linux with Mesa's RADV it rests while frames are generated: RADV takes each of\n"
+"them for a frame of the game's, and would wait for the wrong time.\n"
+"WARNING: Keep OFF if the game or OptiScaler already enables Anti-Lag 2 or\n"
+"Reflex, as running two low-latency pacers together can cause stutter or hangs."
+msgstr ""
+"Tự chọn bật (mặc định TẮT; phải mở lại game): bật VK_AMD_anti_lag trên GPU AMD trong game Vulkan để giảm độ trễ khi tạo khung hình. Trên Linux với RADV của Mesa, nó nghỉ trong lúc có khung tạo thêm: RADV coi mỗi khung đó là khung của game nên sẽ chờ sai lúc.\n"
+"CẢNH BÁO: hãy để TẮT nếu game hoặc OptiScaler đã bật Anti-Lag 2 hoặc Reflex, vì chạy hai bộ giảm độ trễ cùng lúc có thể gây giật hoặc treo."
+
+msgid "Anti-Lag 2 rests while frames are generated (RADV)"
+msgstr "Anti-Lag 2 nghỉ trong lúc có khung tạo thêm (RADV)"
+
+msgid "Pacing spinlock sleep (lower CPU)"
+msgstr "Cho CPU nghỉ khi chờ nhịp (bớt tải CPU)"
+
+msgid "Pacing spinlock sleep"
+msgstr "Cho CPU nghỉ khi chờ nhịp"
+
+msgid ""
+"Lets your processor rest briefly between frames on Vulkan games to reduce\n"
+"CPU usage and heat. Turn OFF if frame timing feels less steady."
+msgstr "Cho bộ xử lý nghỉ trong chốc lát giữa các khung ở game Vulkan để bớt tải và nhiệt. TẮT nếu thấy nhịp khung kém ổn định."
+
+msgid "Adaptive VRAM guard"
+msgstr "Canh VRAM tự động"
+
+msgid ""
+"Watches your graphics card memory. When memory is almost full,\n"
+"it temporarily lowers 3x-6x down to 2x to prevent heavy stuttering."
+msgstr "Theo dõi bộ nhớ của card đồ hoạ. Khi gần đầy, nó tạm hạ 3x-6x xuống 2x để tránh giật nặng."
+
+msgid "AMD RDNA 4 Flip Meter"
+msgstr "AMD RDNA 4 Flip Meter"
+
+msgid "AMD's driver is to time the frames. OptiScaler's Flip Meter Settings say whether it does"
+msgstr "Driver AMD sẽ canh giờ cho các khung hình. Flip Meter Settings của OptiScaler cho biết nó có đang làm vậy không"
+
+msgid "AMD's driver can time the frames. Choose in OptiScaler, save and restart the game:"
+msgstr "Driver AMD có thể canh giờ cho các khung hình. Hãy chọn trong OptiScaler, lưu rồi khởi động lại game:"
+
+msgid ""
+"The driver of an RX 9000 can hold each frame until its time. In d4r's author's measurements at 2x on an\n"
+"RX 9070 XT the frames were 2 % off even in place of 13 to 15 %, and 8 ms sooner on the screen, at the same\n"
+"frame rate. For games with their own DLSS Frame Generation, in full screen or borderless, with V-Sync off and\n"
+"no overlay over the game: otherwise the driver shows the game's own frames only. Take FSR Anti-Lag 2.0, with\n"
+"LatencyFleX the delay was twice as long. 3x and more need the setting below. (this mod hasn't been measured with it)"
+msgstr "Driver của RX 9000 có thể giữ từng khung hình tới đúng giờ của nó. Theo số đo của tác giả d4r ở 2x trên RX 9070 XT, các khung chỉ lệch 2 % thay vì 13 tới 15 %, và lên màn hình sớm hơn 8 ms, ở cùng tốc độ khung hình. Dành cho game có sẵn DLSS Frame Generation, chạy toàn màn hình hoặc không viền, tắt V-Sync và không có overlay nào đè lên game: nếu không, driver chỉ hiện khung của chính game. Hãy chọn FSR Anti-Lag 2.0, vì với LatencyFleX độ trễ dài gấp đôi. Từ 3x trở lên cần mục ở dưới. (chưa đo cùng mod này)"
+
+msgid "6x unlocked ({})"
+msgstr "đã mở 6x ({})"
+
+msgid "value={} (below 5)"
+msgstr "giá trị={} (dưới 5)"
+
+msgid "2x default"
+msgstr "mặc định 2x"
+
+msgid "Restart your PC (Windows) so the AMD driver activates this change."
+msgstr "Hãy khởi động lại máy (Windows) để driver AMD nhận thay đổi này."
+
+msgid "Apply 6x FlipMeter (Admin)"
+msgstr "Áp dụng FlipMeter 6x (quyền Admin)"
+
+msgid ""
+"2x needs none of this. Unlocks 3x-6x for the Flip Meter of the AMD driver for your RX 9000 card.\n"
+"Automatically selects your AMD RDNA 4 card and ignores integrated graphics.\n"
+"Requires Admin permission and restarting Windows afterwards."
+msgstr "2x không cần mục này. Mở 3x-6x cho Flip Meter của driver AMD trên card RX 9000. Tự chọn card AMD RDNA 4 và bỏ qua đồ hoạ tích hợp. Cần quyền Admin và phải khởi động lại Windows sau đó."
+
+msgid "Revert to 2x default (Admin)"
+msgstr "Trả về mặc định 2x (quyền Admin)"
+
+msgid ""
+"Restores the AMD driver's original 2x frame pacing limit on your RX 9000 card.\n"
+"Requires Admin permission and restarting Windows afterwards."
+msgstr "Trả lại giới hạn nhịp khung 2x ban đầu của driver AMD trên card RX 9000. Cần quyền Admin và phải khởi động lại Windows sau đó."
+
+msgid "Recheck"
+msgstr "Kiểm tra lại"
+
+msgid "Checks Windows' settings and what is saved in OptiScaler.ini again."
+msgstr "Kiểm tra lại thiết lập của Windows và những gì đã lưu trong OptiScaler.ini."
+
+msgid "NVIDIA DLSS: dll and presets"
+msgstr "NVIDIA DLSS: dll và preset"
+
+msgid "Change the game's DLSS (experimental)"
+msgstr "Đổi DLSS của game (thử nghiệm)"
+
+msgid ""
+"For NVIDIA cards, in games that have DLSS Super Resolution or Ray Reconstruction. If it was off when the game started, restart the game\n"
+"once. Games with an online anti-cheat may not allow a changed dll."
+msgstr "Dành cho card NVIDIA, trong game có DLSS Super Resolution hoặc Ray Reconstruction. Nếu lúc mở game chưa bật thì hãy mở lại game một lần. Game có anti-cheat trực tuyến có thể không cho đổi dll."
+
+msgid "Use the newer dll from the mod's folder"
+msgstr "Dùng dll mới hơn trong thư mục của mod"
+
+msgid "NVIDIA DLSS dll"
+msgstr "Dll NVIDIA DLSS"
+
+msgid ""
+"Put nvngx_dlss.dll (Super Resolution) or nvngx_dlssd.dll (Ray Reconstruction) beside dlssg_to_xefg_intel_is_better.dll. Each is used when it\n"
+"is newer than the game's and signed by NVIDIA. This mod brings none. It counts from the next start of the game."
+msgstr "Đặt nvngx_dlss.dll (Super Resolution) hoặc nvngx_dlssd.dll (Ray Reconstruction) cạnh dlssg_to_xefg_intel_is_better.dll. File nào mới hơn của game và có chữ ký của NVIDIA thì được dùng. Mod này không kèm file nào. Có tác dụng từ lần mở game sau."
+
+msgid "The game's"
+msgstr "Của game"
+
+msgid "Super Resolution preset"
+msgstr "Preset Super Resolution"
+
+msgid "Ray Reconstruction preset"
+msgstr "Preset Ray Reconstruction"
+
+msgid ""
+"The networks of NVIDIA's dll. Which ones it has depends on its version: one that is missing leaves the game's. A change counts at once in\n"
+"most games."
+msgstr "Các mạng trong dll của NVIDIA. Có những mạng nào là tuỳ phiên bản: mạng không có thì giữ của game. Ở phần lớn game, thay đổi có tác dụng ngay."
+
+msgid "NVIDIA's DLSS runtime isn't there yet: the game starts it with DLSS"
+msgstr "Phần chạy DLSS của NVIDIA chưa có: game khởi động nó cùng với DLSS"
+
+msgid "Diagnostics"
+msgstr "Chẩn đoán"
+
+msgid "Make a report to send"
+msgstr "Tạo báo cáo để gửi"
+
+msgid ""
+"For a bug report: one zip with the logs of this start and of the one before, OptiScaler's log and ini, the newest crash\n"
+"dumps, your graphics card and driver, and the version and checksum of the mod's files and of what is loaded in the game.\n"
+"Your name and the computer's are taken out. A dump has pieces of the game's memory: your name is written over in it,\n"
+"but something else of yours can still be in there, as the name of an account."
+msgstr "Để báo lỗi: một file zip gồm log của lần mở này và lần trước, log và ini của OptiScaler, các file dump mới nhất khi game văng, tên card đồ hoạ và driver, cùng phiên bản và mã kiểm của các file của mod và của những gì game đã nạp. Tên của bạn và tên máy được xoá đi. File dump chứa một phần bộ nhớ của game: tên của bạn trong đó được ghi đè, nhưng vẫn có thể còn thứ khác của bạn, ví dụ tên một tài khoản."
+
+msgid "Copy where it is"
+msgstr "Chép đường dẫn"
+
+msgid "Debug lines"
+msgstr "Vạch kiểm tra"
+
+msgid ""
+"Test mode: draws Intel's built-in indicator lines on generated frames\n"
+"so you can visually confirm frame generation is running.\n"
+"Only XeFG's own last pass draws them, so while this is on that one makes the frames, without Cleaner UI, Sharper motion and\n"
+"Warp colors in composition."
+msgstr "Chế độ thử: vẽ vạch đánh dấu có sẵn của Intel lên khung tạo thêm để bạn thấy tận mắt là tạo khung hình đang chạy. Chỉ bước cuối của chính XeFG vẽ được chúng, nên khi bật mục này thì bước đó tạo khung, không có Cleaner UI, Chuyển động nét hơn và Dời màu ở bước ghép hình."
+
+msgid "Enable logging"
+msgstr "Ghi log"
+
+msgid ""
+"Writes startup diagnostics, HUD tier switches, and crash/TDR records to\n"
+"dlssg_to_xefg_intel_is_better.log. Turn OFF for zero disk I/O."
+msgstr "Ghi thông tin chẩn đoán lúc mở, lúc đổi bậc HUD và lúc văng/TDR vào dlssg_to_xefg_intel_is_better.log. TẮT để không đụng tới ổ đĩa."
+
+msgid "Crash minidump (.dmp)"
+msgstr "Minidump khi văng (.dmp)"
+
+msgid "Crash minidump"
+msgstr "Minidump khi văng"
+
+msgid ""
+"Off by default. Writes a compact .dmp next to the mod on unhandled crash,\n"
+"DX12 TDR/DRED, or in-flight hang (or set XEFG_CRASH_MINIDUMP=1).\n"
+"For fastfails/external hangs that skip app filters, use Windows WER LocalDumps."
+msgstr "Mặc định tắt. Ghi một file .dmp nhỏ gọn cạnh mod khi game văng, khi DX12 bị TDR/DRED hoặc khi treo giữa chừng (hoặc đặt XEFG_CRASH_MINIDUMP=1). Với lỗi fastfail hoặc treo bên ngoài mà bộ lọc của chương trình không bắt được thì dùng WER LocalDumps của Windows."
+
+msgid "Log every thread when the game freezes"
+msgstr "Ghi log mọi luồng khi game đứng hình"
+
+msgid ""
+"Off by default. For a game that stops, for good or for a moment of a fifth of a second and more: the log then says where each of\n"
+"its threads was, in the game, a driver, OptiScaler or this mod. Each thread is held for a moment for that. Leave it off in games\n"
+"with anti-cheat."
+msgstr "Mặc định tắt. Dành cho game bị đứng, đứng hẳn hoặc trong chốc lát từ một phần năm giây trở lên: log sẽ ghi từng luồng đang ở đâu, trong game, driver, OptiScaler hay mod này. Mỗi luồng bị giữ lại một chút để làm việc đó. Để tắt ở game có anti-cheat."
+
+msgid "Stop"
+msgstr "Dừng"
+
+msgid "Starting in {}s... (close menu, stand still)"
+msgstr "Bắt đầu sau {}s... (đóng menu, đứng yên)"
+
+msgid "Measuring {} ({}%)"
+msgstr "Đang đo {} ({}%)"
+
+msgid "Measure features (about 1 minute)"
+msgstr "Đo các tính năng (khoảng 1 phút)"
+
+msgid "Disabled while route A/B (dlssg_to_xefg_ab.txt) is active."
+msgstr "Không dùng được khi đang so hai đường chạy (dlssg_to_xefg_ab.txt)."
+
+msgid ""
+"Measures each active feature in-game (off-on-on-off, 16 pairs).\n"
+"Starts after a 5-second countdown so you can close the menu.\n"
+"Stand still and turn OFF V-Sync and any FPS cap.\n"
+"Results are written to dlssg_to_xefg_measure_result.txt."
+msgstr "Đo từng tính năng đang bật ngay trong game (tắt-bật-bật-tắt, 16 cặp). Bắt đầu sau 5 giây đếm ngược để bạn đóng menu. Hãy đứng yên và TẮT V-Sync cùng mọi giới hạn FPS. Kết quả được ghi vào dlssg_to_xefg_measure_result.txt."
+
+msgid "Copy the results"
+msgstr "Chép kết quả"
+
+msgid "Copied"
+msgstr "Đã chép"
+
+msgid "One line with the graphics card, the driver and the results, to paste in a message."
+msgstr "Một dòng gồm card đồ hoạ, driver và kết quả, để dán vào tin nhắn."
+
+msgid "Force DRED crash diagnostics (DX12)"
+msgstr "Buộc bật chẩn đoán DRED khi văng (DX12)"
+
+msgid "Force DRED crash diagnostics"
+msgstr "Buộc bật chẩn đoán DRED khi văng"
+
+msgid ""
+"DirectX 12 only (opt-in; 0% overhead when OFF): enables D3D12 DRED\n"
+"AutoBreadcrumbs + GPU Page Fault tracking so TDR crashes log the exact\n"
+"unfinished command list and faulting resource. Adds slight GPU overhead\n"
+"while ON; click 'Save Settings' and restart the game to apply."
+msgstr "Chỉ cho DirectX 12 (tự chọn bật; TẮT thì không tốn gì): bật DRED AutoBreadcrumbs và theo dõi Page Fault của GPU trong D3D12, để khi văng vì TDR thì log ghi đúng command list dang dở và tài nguyên gây lỗi. Khi BẬT thì GPU tốn thêm một chút; bấm 'Lưu thiết lập' rồi mở lại game để áp dụng."
+
+msgid "Per-stage GPU profiler"
+msgstr "Đo thời gian GPU từng bước"
+
+msgid ""
+"Measures real GPU time per stage (Total / Interp / HUD) in Status above.\n"
+"Set XEFG_GPU_PROFILER=1 to log 60-frame averages (D3D12, native Vulkan, and vkd3d interop).\n"
+"Zero overhead when OFF (allocates no query heap or readback buffer)."
+msgstr "Đo thời gian GPU thật của từng bước (Tổng / Nội suy / HUD), hiện ở Trạng thái phía trên. Đặt XEFG_GPU_PROFILER=1 để ghi trung bình mỗi 60 khung vào log (D3D12, Vulkan và vkd3d interop). TẮT thì không tốn gì (không tạo query heap hay bộ đệm đọc về)."
+
+msgid ""
+"For testing & A/B benchmarks (OFF by default; 0% overhead when OFF).\n"
+"Logs periodic GPU batch timing (exec_p50 / stall) to the log file.\n"
+"On the native D3D12 route it times each XeFG::Execute on the game's queue\n"
+"(same wmma_gpu_bench line, with \"route\" and \"queue\" fields).\n"
+"Applies live on Vulkan and native D3D12; on DX12->Vulkan WMMA click 'Save Settings' and restart."
+msgstr "Dành cho thử nghiệm và so sánh A/B (mặc định TẮT; TẮT thì không tốn gì). Định kỳ ghi thời gian các đợt lệnh GPU (exec_p50 / stall) vào file log. Trên đường D3D12 gốc, nó đo từng XeFG::Execute trên hàng đợi của game (cùng dòng wmma_gpu_bench, có trường \"route\" và \"queue\"). Áp dụng ngay trên Vulkan và D3D12 gốc; với WMMA DX12->Vulkan thì bấm 'Lưu thiết lập' rồi mở lại game."
+
+msgid ""
+"For testing & bug reports only (OFF by default; 0% performance cost when OFF).\n"
+"Logs how fast each step of the AMD AI model runs so developers can tune your GPU.\n"
+"Leave OFF for normal gaming. Click 'Save Settings' and restart the game to apply."
+msgstr "Chỉ dành cho thử nghiệm và báo lỗi (mặc định TẮT; TẮT thì không tốn hiệu năng). Ghi từng bước của model AI trên AMD chạy nhanh tới đâu để người làm mod tinh chỉnh cho GPU của bạn. Chơi bình thường thì để TẮT. Bấm 'Lưu thiết lập' rồi mở lại game để áp dụng."
+
+msgid "Split-screen compare"
+msgstr "So sánh chia đôi màn hình"
+
+msgid ""
+"Debug split view: left = original real frame, right = generated/HUD-protected output.\n"
+"Zero overhead when OFF."
+msgstr "Chia đôi để kiểm tra: bên trái là khung thật ban đầu, bên phải là khung tạo thêm hoặc đã bảo vệ HUD. TẮT thì không tốn gì."
+
+msgid "Split position"
+msgstr "Vị trí đường chia"
+
+msgid ""
+"Moves the vertical split divider between the original frame (left)\n"
+"and the generated/HUD-protected output (right). Applies immediately."
+msgstr "Dời đường chia dọc giữa khung ban đầu (trái) và khung tạo thêm hoặc đã bảo vệ HUD (phải). Áp dụng ngay."
+
+msgid "Record 8 frames"
+msgstr "Ghi 8 khung"
+
+msgid ""
+"For bug reports: keeps eight of the game's frames in a row with everything the game gives\n"
+"frame generation (pictures, interface, depth, motion vectors, camera), without loss.\n"
+"They can be replayed outside of the game to compare two versions on the same frames.\n"
+"The game stutters for a moment, and at 4K the folder is a few hundred MB."
+msgstr "Dùng để báo lỗi: giữ lại tám khung liền nhau của game cùng mọi thứ game đưa cho việc tạo khung hình (hình, giao diện, độ sâu, vector chuyển động, camera), không mất dữ liệu. Có thể chạy lại chúng bên ngoài game để so hai phiên bản trên cùng các khung. Game khựng lại một lúc, và ở 4K thư mục nặng vài trăm MB."
+
+msgid "Record 8 frames of ray reconstruction"
+msgstr "Ghi 8 khung của ray reconstruction"
+
+msgid ""
+"The same with what the game gives ray reconstruction: the noisy picture, depth, motion vectors, normals,\n"
+"how rough and of what color everything is. For bug reports about ray reconstruction."
+msgstr "Tương tự, với những gì game đưa cho ray reconstruction: hình còn nhiễu, độ sâu, vector chuyển động, pháp tuyến, độ nhám và màu của mọi thứ. Dùng để báo lỗi về ray reconstruction."
+
+msgid "Color what Cleaner UI takes for interface"
+msgstr "Tô màu phần Cleaner UI coi là giao diện"
+
+msgid ""
+"For a screenshot in a bug report, only until the game ends. On the generated frames:\n"
+"green is interface that stays, yellow is interface that changes or moves, and violet is what\n"
+"the game draws over the scene in both of its pictures, as the lines of a scope.\n"
+"Only while Status says HUD T4: Cleaner UI, and in DirectX 12 without the Vulkan WMMA bridge."
+msgstr "Để chụp màn hình khi báo lỗi, chỉ tới khi đóng game. Trên khung tạo thêm: xanh lá là giao diện đứng yên, vàng là giao diện thay đổi hoặc di chuyển, tím là những gì game vẽ đè lên cảnh ở cả hai hình, như vạch của ống ngắm. Chỉ khi Trạng thái ghi HUD T4: Cleaner UI, và với DirectX 12 thì không qua cầu WMMA Vulkan."
+
+msgid "Color what Cleaner UI takes for interface: on, until the game ends"
+msgstr "Tô màu phần Cleaner UI coi là giao diện: bật, tới khi đóng game"
+
+msgid "Developer A/B"
+msgstr "So sánh A/B cho người làm mod"
+
+msgid "Auto / Double (Default)"
+msgstr "Tự động / Double (mặc định)"
+
+msgid "Single Window (~12.1 KB)"
+msgstr "Single Window (~12.1 KB)"
+
+msgid "Single Weight (~10.4 KB)"
+msgstr "Single Weight (~10.4 KB)"
+
+msgid "Single Both (~7.5 KB)"
+msgstr "Single Both (~7.5 KB)"
+
+msgid "Flow LDS buffering (A/B test)"
+msgstr "Bộ đệm LDS cho Flow (thử A/B)"
+
+msgid ""
+"Session-only A/B toggle for AMD WMMA Flow layers.\n"
+"Auto uses Double for IN=14 and Single Both for IN=4 on RDNA 3 dGPU, and Double elsewhere.\n"
+"Switches live without restarting the game. Not saved across restarts."
+msgstr "Công tắc A/B cho các lớp Flow WMMA của AMD, chỉ trong lần chơi này. Tự động dùng Double cho IN=14 và Single Both cho IN=4 trên card rời RDNA 3, còn lại dùng Double. Đổi ngay không cần mở lại game. Không được lưu cho lần mở sau."
+
+msgid "UpSkip 10x10 LDS cache (A/B test)"
+msgstr "Bộ đệm LDS 10x10 cho UpSkip (thử A/B)"
+
+msgid ""
+"Session-only A/B toggle (default OFF): caches 10x10 half-res inputs in 1.6 KB LDS\n"
+"for UpSkip decoders 3ed03daf (IN=1) and cb391582 (IN=2) to cut redundant VMEM fetches.\n"
+"Switches live without restarting. Not saved across restarts."
+msgstr "Công tắc A/B chỉ trong lần chơi này (mặc định TẮT): giữ đầu vào 10x10 nửa độ phân giải trong 1,6 KB LDS cho bộ giải mã UpSkip 3ed03daf (IN=1) và cb391582 (IN=2) để bớt các lần đọc VMEM thừa. Đổi ngay không cần mở lại. Không được lưu cho lần mở sau."
+
+msgid "Save Settings"
+msgstr "Lưu thiết lập"
+
+msgid "Puts back what the settings were before \"{}\"."
+msgstr "Trả các thiết lập về như trước khi bấm \"{}\"."
+
+msgid "(Unsaved)"
+msgstr "(Chưa lưu)"
+
+# ---- hudless/FindHudless.cpp ----
+
+msgid "[not needed: the game gives one]"
+msgstr "[không cần: game đã đưa hình này]"
+
+msgid "[looking for it]"
+msgstr "[đang tìm]"
+
+msgid "[found: from before the HUD is drawn over it]"
+msgstr "[đã tìm thấy: hình lúc chưa vẽ HUD lên]"
+
+msgid "[found: a picture that the game finished before the shown one]"
+msgstr "[đã tìm thấy: hình game làm xong trước hình hiển thị]"
+
+msgid "[found: not used while something covers the scene]"
+msgstr "[đã tìm thấy: tạm không dùng khi có thứ che cảnh]"
+
+msgid "[not found, it looks again now and then]"
+msgstr "[không tìm thấy, thỉnh thoảng sẽ tìm lại]"
+
+msgid "[from the game's next start]"
+msgstr "[có tác dụng từ lần mở game sau]"
+
+# ---- report/Report.cpp ----
+
+msgid "no report: there is no folder that the mod can write to"
+msgstr "không có báo cáo: không có thư mục nào mod ghi được"
+
+msgid "the report: the checksums of the files"
+msgstr "báo cáo: đang tính mã kiểm của các file"
+
+msgid "the report: the logs"
+msgstr "báo cáo: đang lấy log"
+
+msgid "the report: the dumps"
+msgstr "báo cáo: đang lấy file dump"
+
+msgid "the report: it's being written"
+msgstr "báo cáo: đang ghi"
+
+msgid "no report: it couldn't be written beside the log"
+msgstr "không có báo cáo: không ghi được vào cạnh file log"
+
+msgid "the report is written, {}: {}"
+msgstr "đã ghi báo cáo, {}: {}"
+
+msgid "no report: something went wrong on the way"
+msgstr "không có báo cáo: có lỗi giữa chừng"
+
+# ---- QueueHooks.cpp ----
+
+msgid "Overlap paused (crashed again, press Retry)"
+msgstr "FG gối đầu tạm dừng (lại bị văng, hãy bấm Thử lại)"
+
+msgid "Overlap paused (retrying after 2 sessions)"
+msgstr "FG gối đầu tạm dừng (sẽ thử lại sau 2 lần chơi)"
+
+# ---- MfgPort/Dp4aPerformancePolicy.h ----
+
+msgid "DP4A Performance paused after previous crash; running Fallback (DP4a) (XEFG_DP4A_PERFORMANCE_FORCE=1 to retry)"
+msgstr "DP4A Performance tạm dừng vì lần trước bị văng; đang chạy Dự phòng (DP4a) (đặt XEFG_DP4A_PERFORMANCE_FORCE=1 để thử lại)"
+
+msgid "DP4A Performance fell back to Fallback (DP4a)"
+msgstr "DP4A Performance đã lùi về Dự phòng (DP4a)"
+
+msgid "Padded splat: not available with this XeFG version"
+msgstr "Padded splat: phiên bản XeFG này không có"
+
+# ---- put together ----
+
+msgid "Off: {}"
+msgstr "Tắt: {}"
+
+msgid "timed: {} of 17 layers run the other one"
+msgstr "đã đo: {} trên 17 lớp chạy cái còn lại"
+
+msgid "timing, {} of 17 layers done"
+msgstr "đang đo, xong {} trên 17 lớp"
+
+msgid "[off: {}]"
+msgstr "[tắt: {}]"
+
+msgid "DP4A networks: on{}"
+msgstr "Mạng DP4A: bật{}"
+
+msgid "[panels slid in {} frames]"
+msgstr "[bảng trượt trong {} khung]"
+
+msgid "[by the picture, cuts so far: {}]"
+msgstr "[theo hình, số lần cắt cảnh tới giờ: {}]"
+
+msgid "Without it: {}"
+msgstr "Không có nó: {}"
+
+msgid "Only upscaled: {}"
+msgstr "Chỉ nâng hình: {}"
+
+msgid "Only upscaled so far: {}"
+msgstr "Tới giờ chỉ nâng hình: {}"
+
+msgid "The game's picture without HUD doesn't match the frame, maybe because of {}"
+msgstr "Hình không có HUD của game không khớp với khung, có thể vì {}"
+
+msgid "{}: {}, from the mod's folder"
+msgstr "{}: {}, từ thư mục của mod"
+
+msgid "{}: {}, the game's or the driver's"
+msgstr "{}: {}, của game hoặc của driver"
+
+msgid "DP4A Performance fell back to Fallback (DP4a) ({})"
+msgstr "DP4A Performance đã lùi về Dự phòng (DP4a) ({})"
+
+msgid "Padded splat: not available with XeFG {}"
+msgstr "Padded splat: không có với XeFG {}"
+
+msgid "{}: nothing had to be changed."
+msgstr "{}: không có gì phải đổi."
+
+msgid "{}: {} setting changed. Kept when you close this menu."
+msgstr "{}: đã đổi {} thiết lập. Được giữ lại khi bạn đóng menu này."
+
+msgid "{}: {} setting changed. Kept when you close this menu. {} of them only count after a restart."
+msgstr "{}: đã đổi {} thiết lập. Được giữ lại khi bạn đóng menu này. {} thiết lập trong số đó chỉ có tác dụng sau khi mở lại."
+
+msgid "{}: {} setting changed. Click 'Save Settings' to keep {} for the next start of the game."
+msgstr "{}: đã đổi {} thiết lập. Bấm 'Lưu thiết lập' để giữ {} cho lần mở game sau."
+
+msgid "{}: {} setting changed. Click 'Save Settings' to keep {} for the next start of the game. {} of them only count after a restart."
+msgstr "{}: đã đổi {} thiết lập. Bấm 'Lưu thiết lập' để giữ {} cho lần mở game sau. {} thiết lập trong số đó chỉ có tác dụng sau khi mở lại."
+
+msgid "{}: {} settings changed. Kept when you close this menu."
+msgstr "{}: đã đổi {} thiết lập. Được giữ lại khi bạn đóng menu này."
+
+msgid "{}: {} settings changed. Kept when you close this menu. {} of them only count after a restart."
+msgstr "{}: đã đổi {} thiết lập. Được giữ lại khi bạn đóng menu này. {} thiết lập trong số đó chỉ có tác dụng sau khi mở lại."
+
+msgid "{}: {} settings changed. Click 'Save Settings' to keep {} for the next start of the game."
+msgstr "{}: đã đổi {} thiết lập. Bấm 'Lưu thiết lập' để giữ {} cho lần mở game sau."
+
+msgid "{}: {} settings changed. Click 'Save Settings' to keep {} for the next start of the game. {} of them only count after a restart."
+msgstr "{}: đã đổi {} thiết lập. Bấm 'Lưu thiết lập' để giữ {} cho lần mở game sau. {} thiết lập trong số đó chỉ có tác dụng sau khi mở lại."
+
+# ---- No longer in the menus ----
+
+#~ msgid "Skip unneeded waits"
+#~ msgstr "Bỏ các lần chờ không cần thiết"
+
+#~ msgid "Defers barriers between independent XeFG passes on Vulkan native. (new, untested) Applies immediately."
+#~ msgstr "Hoãn các barrier giữa những bước XeFG không phụ thuộc nhau trên Vulkan. (mới, chưa thử) Áp dụng ngay."
+
+#~ msgid ""
+#~ "While the camera turns, the scene moves along curves, but XeFG goes in straight lines from one real frame to the next one.\n"
+#~ "With 90 degrees of view and 6 degrees a frame that is 2 pixels at 1080p, between the middle and the edge: the generated\n"
+#~ "frames seem to shake against the real ones. This puts them on the curve. Only while the camera turns, and only with\n"
+#~ "\"Warp colors in composition\". A game that doesn't give its camera stays as it is. Not tried in a game yet."
+#~ msgstr "Khi camera quay, cảnh di chuyển theo đường cong, nhưng XeFG đi theo đường thẳng từ khung thật này tới khung thật kế. Với góc nhìn 90 độ và 6 độ mỗi khung thì lệch 2 pixel ở 1080p, ở quãng giữa tâm và mép: khung tạo thêm như bị rung so với khung thật. Mục này đặt chúng lên đường cong. Chỉ chạy khi camera quay, và chỉ cùng \"Dời màu ở bước ghép hình\". Game không cho biết camera thì vẫn như cũ. Chưa thử trong game."
+
+#~ msgid "AMD RDNA 4 Flip Meter (6x)"
+#~ msgstr "AMD RDNA 4 Flip Meter (6x)"
+
+#~ msgid ""
+#~ "Unlocks smoother 3x-6x frame pacing in the AMD driver for your RX 9000 card.\n"
+#~ "Automatically selects your AMD RDNA 4 card and ignores integrated graphics.\n"
+#~ "Requires Admin permission and restarting Windows afterwards."
+#~ msgstr "Mở nhịp khung 3x-6x mượt hơn trong driver AMD cho card RX 9000. Tự chọn card AMD RDNA 4 và bỏ qua đồ hoạ tích hợp. Cần quyền Admin và phải khởi động lại Windows sau đó."
+
+#~ msgid "Checks Windows settings again to confirm whether 6x Flip Meter is active."
+#~ msgstr "Đọc lại thiết lập của Windows để xem Flip Meter 6x đã chạy chưa."

@@ -22,11 +22,14 @@ Settings for Vulkan games:
 | Sharper motion, Cleaner UI, HUD protection, frames along the camera's turn | yes | yes |
 | GhostBuster with MV edge fix | yes | yes |
 | Cuts told by the picture, HUD panels that slide, HUD by the frame's alpha, lens distortion | yes | yes, new |
+| Find the picture without HUD | yes | yes, where the game draws its HUD in a pass of its own |
 | Light and reflections | yes | yes, new |
 | Record 8 frames | yes | yes, new |
+| Make a report to send | yes, new | yes, new |
 | FG overlap, DRED | yes | no: Direct3D 12's own queues and reports |
 | Ray reconstruction of the mod | yes | not yet |
-| Network in one chain, ACO's kernels, constant warp weights | yes | no: they are made of Direct3D 12 drivers' own code |
+| ACO's kernels (RX 7000/9000) | yes | yes, new: on Windows with AMD's own driver, from the next start of the game |
+| Network in one chain, constant warp weights | yes | no: they are made of Direct3D 12 drivers' own code |
 | Skip unneeded waits | yes, with DP4A and WMMA | yes |
 | Anti-Lag 2 by the mod | not needed | yes |
 

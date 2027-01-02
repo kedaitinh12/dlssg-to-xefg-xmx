@@ -18,6 +18,16 @@ static void VKAPI_CALL Capture(VkCommandBuffer, VkImage source, VkImageLayout, V
 ULONGLONG GetTickCount64() { return 0; }
 DWORD GetEnvironmentVariableW(LPCWSTR, LPWSTR, DWORD) { return 0; }
 BOOL DeleteFileW(const char*) { return FALSE; }
+// StackRoom.h: nothing is known of the stack here, so all work is done where it is asked for
+SIZE_T WINAPI VirtualQuery(LPCVOID, MEMORY_BASIC_INFORMATION*, SIZE_T) { return 0u; }
+HMODULE GetModuleHandleW(LPCWSTR) { return nullptr; }
+FARPROC GetProcAddress(HMODULE, const char*) { return nullptr; }
+HANDLE GetCurrentThread() { return nullptr; }
+int GetThreadPriority(HANDLE) { return THREAD_PRIORITY_NORMAL; }
+BOOL SetThreadPriority(HANDLE, int) { return TRUE; }
+HANDLE CreateThread(SECURITY_ATTRIBUTES*, SIZE_T, LPTHREAD_START_ROUTINE, LPVOID, DWORD, DWORD*) { assert(false); return nullptr; }
+DWORD WaitForSingleObject(HANDLE, DWORD) { return 0u; }
+BOOL CloseHandle(HANDLE) { return TRUE; }
 bool Log::IsEnabled() noexcept { return true; }
 void Log::Write(std::string_view, std::string_view) {}
 

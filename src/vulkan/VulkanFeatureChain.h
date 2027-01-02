@@ -14,7 +14,7 @@ class FeatureChain
     std::vector<std::unique_ptr<std::max_align_t[]>> copies;
     const void* head = nullptr;
 
-    static bool NeedsEdit(const VkBaseInStructure* node, bool wantCoopMat, bool wantSubgroupControl = false)
+    static bool NeedsEdit(const VkBaseInStructure* node, bool wantCoopMat, bool wantSubgroupControl = false, bool wantAco = false)
     {
         const bool needSubgroup = wantCoopMat || wantSubgroupControl;
         switch (node->sType)
@@ -23,7 +23,7 @@ class FeatureChain
             return reinterpret_cast<const VkPhysicalDeviceFeatures2*>(node)->features.shaderStorageImageExtendedFormats != VK_TRUE;
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES: {
             const auto* f = reinterpret_cast<const VkPhysicalDeviceVulkan12Features*>(node);
-            return f->timelineSemaphore != VK_TRUE || (wantCoopMat && f->shaderInt8 != VK_TRUE);
+            return f->timelineSemaphore != VK_TRUE || (wantCoopMat && f->shaderInt8 != VK_TRUE) || (wantAco && f->bufferDeviceAddress != VK_TRUE);
         }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES: {
             const auto* f = reinterpret_cast<const VkPhysicalDeviceVulkan13Features*>(node);
@@ -46,6 +46,13 @@ class FeatureChain
         }
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR:
             return wantCoopMat && reinterpret_cast<const VkPhysicalDeviceCooperativeMatrixFeaturesKHR*>(node)->cooperativeMatrix != VK_TRUE;
+        // ACO's kernels (AcoVulkan.h)
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES:
+            return wantAco && reinterpret_cast<const VkPhysicalDeviceBufferDeviceAddressFeatures*>(node)->bufferDeviceAddress != VK_TRUE;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR:
+            return wantAco && reinterpret_cast<const VkPhysicalDeviceMaintenance5FeaturesKHR*>(node)->maintenance5 != VK_TRUE;
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR:
+            return wantAco && reinterpret_cast<const VkPhysicalDevicePipelineBinaryFeaturesKHR*>(node)->pipelineBinaries != VK_TRUE;
         default: return false;
         }
     }
@@ -64,6 +71,9 @@ class FeatureChain
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, VkPhysicalDeviceShaderFloat16Int8Features);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES, VkPhysicalDeviceSubgroupSizeControlFeatures);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR, VkPhysicalDeviceCooperativeMatrixFeaturesKHR);
+        X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, VkPhysicalDeviceBufferDeviceAddressFeatures);
+        X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR, VkPhysicalDeviceMaintenance5FeaturesKHR);
+        X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR, VkPhysicalDevicePipelineBinaryFeaturesKHR);
 #ifdef VK_VERSION_1_1
         X(VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO, VkDeviceGroupDeviceCreateInfo);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES, VkPhysicalDevice16BitStorageFeatures);
@@ -75,7 +85,6 @@ class FeatureChain
 #ifdef VK_VERSION_1_2
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, VkPhysicalDeviceVulkan11Features);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES, VkPhysicalDeviceDescriptorIndexingFeatures);
-        X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, VkPhysicalDeviceBufferDeviceAddressFeatures);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES, VkPhysicalDeviceScalarBlockLayoutFeatures);
         X(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES, VkPhysicalDeviceVulkanMemoryModelFeatures);
 #endif
@@ -174,7 +183,7 @@ class FeatureChain
 #undef X
     }
 public:
-    bool Copy(const void* chain, bool wantCoopMat = false, bool wantSubgroupControl = false)
+    bool Copy(const void* chain, bool wantCoopMat = false, bool wantSubgroupControl = false, bool wantAco = false)
     {
         copies.clear();
         head = chain;
@@ -183,7 +192,7 @@ public:
         for (auto* n = static_cast<const VkBaseInStructure*>(chain); n; n = n->pNext)
         {
             if (++links > 64) return false;
-            if (NeedsEdit(n, wantCoopMat, wantSubgroupControl)) last = n;
+            if (NeedsEdit(n, wantCoopMat, wantSubgroupControl, wantAco)) last = n;
         }
         if (!last) return true;
         VkBaseOutStructure* previous = nullptr;

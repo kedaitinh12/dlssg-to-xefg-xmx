@@ -356,7 +356,10 @@ extern "C++"
 	HANDLE SetClipboardData(UINT, HANDLE);
 	BOOL CloseClipboard();
 	BOOL SetThreadPriority(HANDLE, int);
+	int GetThreadPriority(HANDLE);
 	constexpr int THREAD_PRIORITY_BELOW_NORMAL = -1;
+	constexpr int THREAD_PRIORITY_NORMAL = 0;
+	constexpr int THREAD_PRIORITY_ERROR_RETURN = 0x7FFFFFFF;
 	HMONITOR MonitorFromWindow(HWND hwnd, DWORD dwFlags);
 	BOOL GetMonitorInfoW(HMONITOR hMonitor, MONITORINFOEXW* lpmi);
 	BOOL EnumDisplaySettingsW(LPCWSTR lpszDeviceName, DWORD iModeNum, DEVMODEW* lpDevMode);

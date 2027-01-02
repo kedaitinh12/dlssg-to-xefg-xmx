@@ -20,6 +20,8 @@ Double-click `Setup.bat` and choose **Check**. It looks at the files and at `Opt
 2. Press **Default Settings**, save, restart.
 3. Take other overlays and mods out (RTSS, ReShade, Steam's overlay) and put them back one at a time.
 4. After a crash the mod leaves out what it crashed in at the next start, and the tab names it.
+5. If the game closes at once when frame generation starts and no log says why, start it with the environment variable `XEFG_STACK_ROOM=1`: all of the mod's start then
+   runs on threads with a large stack of their own. By itself it does that only where the game's thread has too little left, and the log says so (*Room on the stack*).
 
 Known beside OptiScaler, and not by this mod:
 
@@ -30,7 +32,13 @@ Known beside OptiScaler, and not by this mod:
 
 ## What to send
 
-- The log: `custom\XeMFG XMX\dlssg\dlssg_to_xefg_intel_is_better.log`. Its first lines say which build it is.
+- **Make a report to send** under *Diagnostics* makes one zip, `XeMFG-Report-<date>.zip`, beside the log in `custom\XeMFG XMX\dlssg`. The line below the button says where it is, and **Copy where it is**
+  copies that. After a crash or a freeze start the game once more and press it then: the log of the start before is in it. It has the mod's logs, `OptiScaler.ini`, OptiScaler's log (with
+  `LogToFile=true` below `[Log]` in the ini), the newest crash dumps of the mod, your card and driver, and the version and checksum of the mod's files and of what is loaded in the game.
+  - Your name and the computer's are taken out of all of it. A crash dump has pieces of the game's memory. Your name is written over in it, but something else of yours, as the name of an
+    account, can still be in there: take the folder `dumps` out of the zip if you don't want to send that.
+  - OptiScaler's own dumps (`CreateDumps`) and what *Record 8 frames* wrote stay out. Its `report.txt` names them.
+- Without the menu, the log itself: `custom\XeMFG XMX\dlssg\dlssg_to_xefg_intel_is_better.log`. Its first lines say which build it is.
 - The game, its API, your card and driver, the multiplier and the network path.
 - For a game that stops for a moment: turn on **Log every thread when the game freezes** first. The log then says what each part of the game was waiting for.
 - For a crash: **Crash minidump**, and in Direct3D 12 **Force DRED crash diagnostics**.

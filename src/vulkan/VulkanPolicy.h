@@ -2169,6 +2169,7 @@ namespace VulkanPolicy
 			deviceId == 0x73F0u ||
 			deviceId == 0x15BFu || deviceId == 0x15C8u || deviceId == 0x150Eu ||
 			deviceId == 0x1586u || deviceId == 0x1114u ||
+			deviceId == 0x1900u || deviceId == 0x1901u || deviceId == 0x1902u || // Hawk Point 1 and 2 (780M to 740M), Krackan 2 (820M, 840M)
 			(!isLegacyHd && (
 				up.find("RX 7") != std::string_view::npos ||
 				up.find("PRO W7") != std::string_view::npos ||
@@ -2179,6 +2180,7 @@ namespace VulkanPolicy
 				up.find("880M") != std::string_view::npos ||
 				up.find("860M") != std::string_view::npos ||
 				up.find("840M") != std::string_view::npos ||
+				up.find("820M") != std::string_view::npos ||
 				up.find("8060") != std::string_view::npos ||
 				up.find("8050") != std::string_view::npos ||
 				up.find("8040") != std::string_view::npos ||
@@ -2273,6 +2275,44 @@ namespace VulkanPolicy
 		constexpr std::wstring_view kGame = L"rdr2.exe";
 		return (driverId == 1u || driverId == 2u) && rdna4 && exe.size() == kGame.size() && // VK_DRIVER_ID_AMD_PROPRIETARY, VK_DRIVER_ID_AMD_OPEN_SOURCE
 			std::equal(exe.begin(), exe.end(), kGame.begin(), [](wchar_t a, wchar_t b) { return (a >= L'A' && a <= L'Z' ? static_cast<wchar_t>(a + 32) : a) == b; });
+	}
+
+	// Whether a game's device gets what ACO's kernels for the U-Net need (AcoVulkan.h). Empty: it does
+	struct AcoOnVulkanInput
+	{
+		bool test = false;       // a device that is the CPU, with stand-ins for the kernels
+		bool amdDriver = false;  // AMD's own for Windows: what it compiles is what its Direct3D 12 driver does
+		bool matrixCard = false; // RDNA 3 and later
+		bool extensions = false; // VK_KHR_pipeline_binary and VK_KHR_maintenance5, with their features
+		bool address = false;    // bufferDeviceAddress
+		bool wave32 = false;     // subgroupSizeControl
+		bool gameOwns = false;   // the game asks for these in a way that nothing can be added to
+	};
+	// wanted: the option is on. Cards that it isn't for say so either way: the menu leaves it out there
+	inline constexpr const char* AcoOnVulkan(const AcoOnVulkanInput& in, bool wanted) noexcept
+	{
+		if (!in.test && !in.amdDriver)
+			return "driver";
+		if (!in.test && !in.matrixCard)
+			return "card";
+		if (!wanted)
+			return "option_off";
+		if (in.gameOwns)
+			return "game";
+		if (!in.address)
+			return "address";
+		return in.test ? "" : !in.extensions ? "extension" : !in.wave32 ? "wave32" : "";
+	}
+	// For the menu, behind "off: ". The codes of AcoChain::Install, too
+	inline std::string_view DescribeAcoOnVulkan(std::string_view code) noexcept
+	{
+		if (code == "option_off") return "it starts with the next start of the game";
+		if (code == "driver") return "only with AMD's own driver for Windows";
+		if (code == "card") return "only for RX 7000 and RX 9000";
+		if (code == "extension" || code == "address" || code == "wave32" || code == "pipeline_binary" || code == "functions") return "this driver is too old for it on Vulkan";
+		if (code == "game") return "the game asks the driver for something that it doesn't go with";
+		if (code == "refused") return "the driver refused the device that it needs";
+		return "the driver gave it no memory";
 	}
 
 	inline bool AllowVulkanCoopMatrix(uint32_t vendorId, uint32_t deviceId, std::string_view deviceName,
@@ -2425,7 +2465,8 @@ namespace VulkanPolicy
 		if (isUma)
 			return true;
 		if (deviceId == 0x15BFu || deviceId == 0x15C8u || deviceId == 0x150Eu ||
-		    deviceId == 0x1586u || deviceId == 0x1114u)
+		    deviceId == 0x1586u || deviceId == 0x1114u ||
+		    deviceId == 0x1900u || deviceId == 0x1901u || deviceId == 0x1902u)
 			return true;
 
 		char upBuf[128]{};
@@ -2451,6 +2492,7 @@ namespace VulkanPolicy
 		       up.find("880M") != std::string_view::npos ||
 		       up.find("860M") != std::string_view::npos ||
 		       up.find("840M") != std::string_view::npos ||
+		       up.find("820M") != std::string_view::npos ||
 		       up.find("8060") != std::string_view::npos ||
 		       up.find("8050") != std::string_view::npos ||
 		       up.find("8040") != std::string_view::npos ||
@@ -2460,7 +2502,8 @@ namespace VulkanPolicy
 		       up.find("GFX1103") != std::string_view::npos ||
 		       up.find("GFX1150") != std::string_view::npos ||
 		       up.find("GFX1151") != std::string_view::npos ||
-		       up.find("GFX1152") != std::string_view::npos;
+		       up.find("GFX1152") != std::string_view::npos ||
+		       up.find("GFX1153") != std::string_view::npos;
 	}
 
 	inline bool IsRdna3Igpu(uint32_t vendorId, uint32_t deviceId, std::wstring_view description, bool isUma = false) noexcept

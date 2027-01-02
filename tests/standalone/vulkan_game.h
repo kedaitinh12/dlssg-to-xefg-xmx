@@ -18,7 +18,8 @@
 class SceneGameVk final : public Game, public DebugMessages
 {
 public:
-	explicit SceneGameVk(bool dynamic) : newer(dynamic)
+	// waits: it numbers its pictures, and waits for the last one before it begins the next
+	explicit SceneGameVk(bool dynamic, bool waits = false) : newer(dynamic), numbered(waits)
 	{
 		if (!loader)
 			missing = "there is no Vulkan loader here";
@@ -81,14 +82,18 @@ public:
 		VkDeviceQueueCreateInfo line{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
 		line.queueCount = 1u;
 		line.pQueuePriorities = &priority;
-		const char* const shows = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+		const char* const shows[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PRESENT_ID_EXTENSION_NAME, VK_KHR_PRESENT_WAIT_EXTENSION_NAME };
+		VkPhysicalDevicePresentIdFeaturesKHR ids{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR };
+		VkPhysicalDevicePresentWaitFeaturesKHR waiting{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, &ids };
+		ids.presentId = waiting.presentWait = VK_TRUE;
 		VkPhysicalDeviceVulkan13Features thirteen{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
 		thirteen.dynamicRendering = thirteen.synchronization2 = VK_TRUE;
 		const VkPhysicalDeviceFeatures2 features{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &thirteen };
-		VkDeviceCreateInfo d{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, newer ? &features : nullptr };
-		d.queueCreateInfoCount = d.enabledExtensionCount = 1u;
+		VkDeviceCreateInfo d{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, newer ? &features : numbered ? static_cast<const void*>(&waiting) : nullptr };
+		d.queueCreateInfoCount = 1u;
+		d.enabledExtensionCount = numbered ? static_cast<uint32_t>(std::size(shows)) : 1u;
 		d.pQueueCreateInfos = &line;
-		d.ppEnabledExtensionNames = &shows;
+		d.ppEnabledExtensionNames = shows;
 		d.pEnabledFeatures = newer ? nullptr : &features.features;
 		if (!Ok(Loaded<PFN_vkCreateDevice>("vkCreateDevice")(physical, &d, nullptr, &device), "vkCreateDevice"))
 			return false;
@@ -104,7 +109,9 @@ public:
 #define X(name) vk.name = reinterpret_cast<PFN_vk##name>(ofDevice(device, "vk" #name));
 		SCENE_VK_NEWER(X)
 #undef X
-		if (!all || (newer && !vk.QueueSubmit2))
+		if (numbered)
+			waitFor = reinterpret_cast<PFN_vkWaitForPresentKHR>(ofDevice(device, "vkWaitForPresentKHR"));
+		if (!all || (newer && !vk.QueueSubmit2) || (numbered && !waitFor))
 			return Ok(VK_ERROR_EXTENSION_NOT_PRESENT, "a function");
 		vk.GetDeviceQueue(device, 0u, 0u, &queue);
 		return Own() && Targets(w, h);
@@ -112,6 +119,8 @@ public:
 	bool Frame(int x) override
 	{
 		pan += kPan;
+		if (numbered && number != 0u && waitFor(device, chain, number, 1'000'000'000ull) != VK_SUCCESS)
+			return false;
 		const InFlight& f = frames[count++ % std::size(frames)];
 		uint32_t i = 0u;
 		if (vk.WaitForFences(device, 1u, &f.done, VK_TRUE, 5'000'000'000ull) != VK_SUCCESS || vk.ResetFences(device, 1u, &f.done) != VK_SUCCESS ||
@@ -170,6 +179,14 @@ public:
 		p.pWaitSemaphores = &f.drawn;
 		p.pSwapchains = &chain;
 		p.pImageIndices = &i;
+		VkPresentIdKHR id{ VK_STRUCTURE_TYPE_PRESENT_ID_KHR };
+		id.swapchainCount = 1u;
+		id.pPresentIds = &number;
+		if (numbered)
+		{
+			++number;
+			p.pNext = &id;
+		}
 		return vk.QueuePresentKHR(queue, &p) == VK_SUCCESS;
 	}
 	bool Resize(UINT w, UINT h) override
@@ -505,7 +522,9 @@ private:
 		vk.CmdDraw(commands, 4u, 1u, 0u, 0u);
 	}
 
-	const bool newer;
+	const bool newer, numbered;
+	PFN_vkWaitForPresentKHR waitFor = nullptr;
+	uint64_t number = 0u; // of the last picture
 	const HMODULE loader = LoadLibraryW(L"vulkan-1.dll");
 	struct
 	{

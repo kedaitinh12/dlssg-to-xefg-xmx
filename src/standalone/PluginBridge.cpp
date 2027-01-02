@@ -2,6 +2,7 @@
 #include "PluginBridge.h"
 
 #include "../Log.h"
+#include "../MenuLanguage.h"
 #include "../loader/EarlyLoaderCore.h"
 #include "../optiscaler_plugin.h"
 #include "../../third_party/imgui/imgui.h"
@@ -293,6 +294,17 @@ const OptiPluginApi kApi = [] {
 }();
 } // namespace
 
+namespace
+{
+std::filesystem::path OwnFolder()
+{
+	HMODULE self = nullptr;
+	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&gPlugin), &self);
+	wchar_t path[32768]{};
+	return GetModuleFileNameW(self, path, static_cast<DWORD>(std::size(path))) != 0u ? std::filesystem::path(path).parent_path() : std::filesystem::path();
+}
+} // namespace
+
 bool StartPluginBridge(const wchar_t* ini) noexcept
 {
 	try
@@ -304,6 +316,7 @@ bool StartPluginBridge(const wchar_t* ini) noexcept
 			gPlugin.values = EarlyLoader::ParseIniSection(gPlugin.ini, kSection);
 			for (const Fixed& f : kFixed)
 				gPlugin.values.entries[f.key] = f.value;
+			menu_language::Start(OwnFolder() / L"languages", gPlugin.values.entries.contains("language") ? gPlugin.values.entries["language"] : "", {});
 			ok = OptiPluginInit(&kApi, &gPlugin);
 		});
 		return ok;
@@ -337,6 +350,17 @@ bool DrawPluginTabs() noexcept
 		ImGui::EndTabItem();
 	}
 	return any;
+}
+
+void KeepPluginSetting(const char* key, const std::string& value) noexcept
+{
+	try
+	{
+		Store(key, value);
+	}
+	catch (...)
+	{
+	}
 }
 
 void SavePluginSettings() noexcept

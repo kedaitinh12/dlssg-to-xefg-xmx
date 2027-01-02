@@ -103,6 +103,13 @@ void SetAcoUNet(bool on, bool byHand = false) noexcept;
 void SetAcoUNetMeasureSuspended(bool suspended) noexcept;
 void NoteAcoUNetCleanShutdown(bool deviceLost) noexcept;
 std::string AcoUNetStatus(); // for the menu. Begins with "on" while its frames are shown
+// The same option in a Vulkan game (src/vulkan/AcoVulkan.h). Wanted: when the game makes its device, for then is when the driver has to give what it needs
+bool AcoVulkanWanted() noexcept;
+bool AcoVulkanTest() noexcept; // XEFG_ACO_VULKAN_TEST: stand-ins for the kernels, only on a device that is the CPU
+void BeginAcoVulkan(const LUID& adapter, uint32_t deviceId, const char* whyNot) noexcept; // the game's device is there. whyNot: a string that stays, or null
+bool AcoVulkanHere() noexcept; // and its card is one that the menu has it for
+bool ArmAcoVulkan() noexcept;  // false: a game crashed on it before
+void DisarmAcoVulkan() noexcept;
 // And that network's last step together with the composition, as one of those kernels (Aco/AcoCompose.h), OptiScaler.ini AcoCompose. Off by default
 void SetAcoCompose(bool on, bool byHand = false) noexcept;
 void SetAcoComposeMeasureSuspended(bool suspended) noexcept;

@@ -92,6 +92,8 @@
     <ClCompile Include="src\FrameGenerator.cpp" />
     <ClCompile Include="src\HudTierPass.cpp" />
     <ClCompile Include="src\HudByAlpha.cpp" />
+    <ClCompile Include="src\hudless\FindHudless.cpp" />
+    <ClCompile Include="src\hudless\FindHudlessD3D11.cpp" />
     <ClCompile Include="src\CleanTrails.cpp" />
     <ClCompile Include="src\HudPanels.cpp" />
     <ClCompile Include="src\CameraRows.cpp" />
@@ -126,6 +128,7 @@
     <ClCompile Include="src\Hdr16.cpp" />
     <ClCompile Include="src\LensInputs.cpp" />
     <ClCompile Include="src\recording\Recording.cpp" />
+    <ClCompile Include="src\report\Report.cpp" />
     <ClCompile Include="src\Timing\FeatureMeasure.cpp" />
     <ClCompile Include="src\Timing\GpuProfiler.cpp" />
     <ClCompile Include="src\VulkanPrograms.cpp" />
@@ -154,12 +157,14 @@
        MinHook for the hooks -->
   <ItemGroup Condition="'$(VulkanRuntime)' == 'true'">
     <ClCompile Include="src\vulkan\D3D12VulkanWmma.cpp" />
+    <ClCompile Include="src\vulkan\FindHudlessVk.cpp" />
     <ClCompile Include="src\vulkan\Vkd3dInterop.cpp" />
     <ClCompile Include="src\vulkan\VulkanCoopMat.cpp" />
     <ClCompile Include="src\vulkan\VulkanHost.cpp" />
     <ClCompile Include="src\vulkan\VulkanRuntime.cpp" />
     <ClCompile Include="src\vulkan\VulkanTensor.cpp" />
     <ClCompile Include="src\vulkan\xvk_commandlist.cpp" />
+    <ClCompile Include="src\vulkan\AcoVulkan.cpp" />
     <ClCompile Include="src\vulkan\xvk_coopmat.cpp" />
     <ClCompile Include="src\vulkan\xvk_device.cpp" />
     <ClCompile Include="src\vulkan\xvk_dxgi.cpp" />
@@ -195,9 +200,14 @@
     <ClInclude Include="src\ShortFreeze.h" />
     <ClInclude Include="src\WriteSoon.h" />
     <ClInclude Include="src\KeptEntries.h" />
+    <ClInclude Include="src\StackRoom.h" />
+    <ClInclude Include="src\GamePause.h" />
     <ClInclude Include="src\ThreadStacks.h" />
     <ClInclude Include="src\WhyNotLoaded.h" />
     <ClInclude Include="src\HudByAlphaPolicy.h" />
+    <ClInclude Include="src\hudless\FindHudless.h" />
+    <ClInclude Include="src\hudless\FindHudlessPolicy.h" />
+    <ClInclude Include="src\hudless\FindHudlessShared.h" />
     <ClInclude Include="src\HudlessMatch.h" />
     <ClInclude Include="src\rr\KpuFilter.h" />
     <ClInclude Include="src\rr\OpenRr.h" />
@@ -228,6 +238,8 @@
     <ClInclude Include="src\InterfaceShown.h" />
     <ClInclude Include="src\LensInputs.h" />
     <ClInclude Include="src\recording\Recording.h" />
+    <ClInclude Include="src\report\Report.h" />
+    <ClInclude Include="src\report\ReportPolicy.h" />
     <ClInclude Include="src\FgResetPolicy.h" />
     <ClInclude Include="src\AmdFlipMeterReg.h" />
     <ClInclude Include="src\AmdLinAlgUnlock.h" />
@@ -347,6 +359,7 @@
     <ClInclude Include="src\vulkan\RayQueryWave32.h" />
     <ClInclude Include="src\vulkan\RemixRadeon.h" />
     <ClInclude Include="src\vulkan\SpirvDotFuse.h" />
+    <ClInclude Include="src\vulkan\FindHudlessVk.h" />
     <ClInclude Include="src\vulkan\Vkd3dInterop.h" />
     <ClInclude Include="src\vulkan\Vkd3dInteropPolicy.h" />
     <ClInclude Include="src\vulkan\VulkanCoopMat.h" />

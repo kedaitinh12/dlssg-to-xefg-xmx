@@ -3,9 +3,11 @@
 //
 // ACO's kernels in MfgUNetChainRuntime.h: what each picture does with them. The option is off by default, and then nothing here runs.
 //
-//   1. The pipelines are made, one a picture. One that the driver refuses, and the whole U-Net stays on the ordinary kernels for the session.
+//   1. The pipelines are made, one a picture, with their root signature if the driver takes that (AcoUNetD3d12.h, Way). One that it refuses both ways, and the
+//      whole U-Net stays on the ordinary kernels for the session.
 //   2. The ordinary kernels make the picture. Beside them ACO's run one step a picture, into a buffer of their own, and a piece of what both wrote is
-//      compared on the CPU once the graphics card is through with it, until every byte of every step was (AcoUNetPolicy.h, Check). A difference: as 1.
+//      compared on the CPU once the graphics card is through with it, until every byte of every step was (AcoUNetPolicy.h, Check). A difference: once more from 1
+//      without the root signature if they had it, or else as 1.
 //   3. They take turns, and the graphics card's clock says which are faster (KernelTrialPolicy.h).
 //   4. ACO's make the picture where they are faster. A step is compared again now and then.
 //
@@ -34,8 +36,11 @@ struct Hooks
 {
 	Chip chip{};
 	HRESULT (*make)(ID3D12Device*, const Chip&, std::span<const uint8_t>, uint32_t, ID3D12PipelineState**) noexcept = &MakeFromElf;
+	HRESULT (*withRoot)(ID3D12Device*, const Chip&, ID3D12RootSignature*, std::span<const uint8_t>, uint32_t, ID3D12PipelineState**) noexcept = &MakeWithRoot;
 	bool (*begin)() noexcept = nullptr;   // before the first pipeline. False: a game crashed on them before
+	bool (*alone)() noexcept = nullptr;   // after it. True: the pipelines are made without their root signature, as after such a crash
 	void (*settled)() noexcept = nullptr; // they have run for a while
+	bool bare = false;                    // Vulkan's (src/vulkan/AcoVulkan.h): no root signature, and nothing that has to be written over
 };
 
 // What a picture does. compare: the step whose output is compared, kSteps for none
@@ -89,6 +94,9 @@ public:
 		times_.reset();
 		poison_.Reset();
 		pipelines_ = {};
+		given_.clear();
+		way_ = {};
+		rooted_ = 0u;
 		root_.Reset();
 		live_.clear();
 		pack_ = {};
@@ -133,7 +141,7 @@ public:
 	// Step 11 of this picture may go with the composition (AcoCompose.h): all steps are these kernels' and stay it. True: it's left out
 	bool Offer(ID3D12Device* device, const Size& s, const Tail& tail) const noexcept
 	{
-		return s.status.stage == Stage::On && TheCompose().Offer(device, hooks_.chip, hooks_.make, pack_.Find(Kernel::TailCompose, hooks_.chip.machine), tail);
+		return s.status.stage == Stage::On && TheCompose().Offer(device, hooks_.chip, way_, pack_.Find(Kernel::TailCompose, hooks_.chip.machine), tail);
 	}
 	// Parameters with which every byte that an ordinary kernel writes is kUnwritten: the scales, then the biases
 	D3D12_GPU_VIRTUAL_ADDRESS PoisonScales() const noexcept { return poison_->GetGPUVirtualAddress(); }
@@ -150,7 +158,7 @@ public:
 		Publish({ Stage::Refused, why });
 	}
 
-	// Once a picture, with the U-Net's input width, the steps that they'd run, the bytes that a comparison needs, and whether the inner layers come from
+	// Once a picture, with the U-Net's input width, the steps that they'd run, the bytes that a comparison needs (0: the caller has them), and whether the inner layers come from
 	// another picture (DeepReusePolicy.h)
 	Turn Take(ID3D12Device* device, Size& s, uint32_t width, uint32_t first, uint32_t last, uint64_t scratch, bool taken, uint32_t takenFirst, uint32_t takenLast,
 		bool snap) noexcept
@@ -281,6 +289,8 @@ private:
 		ComPtr<ID3D12CommandQueue> queue;
 		if (FAILED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(queue.GetAddressOf()))) || !times_->Start(device, queue.Get()))
 			return Refuse(Refusal::Clock), false;
+		if (hooks_.bare)
+			return opened_ = true;
 		if (FAILED(MakeRoot(device, root_)))
 			return Refuse(Refusal::Driver, ",\"kernel\":\"root\""), false;
 		void* at = nullptr;
@@ -290,6 +300,40 @@ private:
 			static_cast<float*>(at)[i] = i < kMostChannels ? 0.0f : static_cast<float>(kUnwritten);
 		poison_->Unmap(0u, nullptr);
 		opened_ = true;
+		return true;
+	}
+
+	static std::string Number(HRESULT hr)
+	{
+		char number[16];
+		std::snprintf(number, sizeof(number), "0x%08lX", static_cast<unsigned long>(hr));
+		return number;
+	}
+
+	// Their output is another one, and the driver had them with their root signature: it may have made something of the empty shader. Once more without. True: so it is
+	bool Alone() noexcept
+	{
+		if (rooted_ == 0u)
+			return false;
+		for (const Size* const s : live_)
+			if (s->check.Passed())
+				return false; // at another size they were right
+		try
+		{
+			for (auto& p : pipelines_) // the graphics card may not be through with them
+				if (p)
+					given_.push_back(std::move(p));
+		}
+		catch (...)
+		{
+			return false;
+		}
+		pipelines_ = {};
+		hooks_.withRoot = way_.withRoot = nullptr;
+		rooted_ = 0u;
+		for (Size* const s : live_)
+			s->id = 0u;
+		live_.clear();
 		return true;
 	}
 
@@ -331,17 +375,21 @@ private:
 			if (hooks_.begin && !hooks_.begin())
 				return Refuse(Refusal::Crashed), false;
 			begun_ = true;
+			way_ = { hooks_.make, hooks_.alone && hooks_.alone() ? nullptr : hooks_.withRoot };
 			Say("\"state\":\"making\",\"chip\":\"" + std::string(hooks_.chip.name) + "\"");
 		}
 		const Kernel kernel = KernelOf(hooks_.chip.family, missing, width);
 		const auto object = pack_.Find(kernel, hooks_.chip.machine);
-		const HRESULT hr = hooks_.make(device, hooks_.chip, object.elf, object.threads, pipelines_[static_cast<size_t>(kernel)].ReleaseAndGetAddressOf());
+		const bool asked = way_.withRoot != nullptr;
+		const HRESULT hr = way_(device, hooks_.chip, root_.Get(), object.elf, object.threads, pipelines_[static_cast<size_t>(kernel)].ReleaseAndGetAddressOf());
+		if (asked && way_.withRoot == nullptr)
+			hooks_.withRoot = nullptr, Say("\"state\":\"without_root_signature\",\"kernel\":" + std::to_string(static_cast<uint32_t>(kernel)) + ",\"hr\":\"" + Number(way_.refused) + "\"");
 		if (FAILED(hr) || Pipeline(kernel) == nullptr)
-		{
-			char number[16];
-			std::snprintf(number, sizeof(number), "0x%08lX", static_cast<unsigned long>(hr));
-			return Refuse(Refusal::Driver, ",\"kernel\":" + std::to_string(static_cast<uint32_t>(kernel)) + ",\"hr\":\"" + number + "\""), false;
-		}
+			return Refuse(Refusal::Driver, ",\"kernel\":" + std::to_string(static_cast<uint32_t>(kernel)) + ",\"hr\":\"" + Number(hr) + "\""), false;
+		rooted_ += way_.withRoot != nullptr;
+		if (done + 1u == of)
+			Say("\"state\":\"made\",\"pipelines\":" + std::to_string(of) + ",\"with_root_signature\":" + (way_.withRoot ? "true" : "false") + ",\"machine\":" +
+				std::to_string(gTakenAs.load(std::memory_order_relaxed)) + ",\"own_machine\":" + std::to_string(hooks_.chip.machine));
 		s.status = { Stage::Making, Refusal::None, static_cast<uint8_t>(done + 1u), static_cast<uint8_t>(of) };
 		Show();
 		return false;
@@ -352,7 +400,7 @@ private:
 		if (s.read)
 			return true;
 		void* at = nullptr;
-		if (!Buffer(device, scratch, D3D12_HEAP_TYPE_DEFAULT, L"xefg_aco_scratch", s.scratch) ||
+		if ((scratch != 0u && !Buffer(device, scratch, D3D12_HEAP_TYPE_DEFAULT, L"xefg_aco_scratch", s.scratch)) ||
 			!Buffer(device, 2u * Check::kPiece, D3D12_HEAP_TYPE_READBACK, L"xefg_aco_back", s.back) || FAILED(s.back->Map(0u, nullptr, &at)))
 			return Refuse(Refusal::Memory), false;
 		s.read = static_cast<const uint8_t*>(at);
@@ -401,6 +449,8 @@ private:
 				std::to_string(f.missing) + ",\"of\":" + std::to_string(f.bytes) + ",\"x\":" + std::to_string(static_cast<int32_t>(f.x)) + ",\"y\":" +
 				std::to_string(static_cast<int32_t>(f.y)) + ",\"channel\":" + std::to_string(f.channel) + ",\"ordinary\":" + std::to_string(f.ordinary) + ",\"aco\":" + std::to_string(f.aco) +
 				",\"in_use\":" + (was ? "true" : "false");
+			if (answer == Check::Answer::Wrong && !was && Alone())
+				return Say("\"state\":\"different_with_root_signature\"" + more), false;
 			if (answer == Check::Answer::Wrong)
 				return Refuse(Refusal::Different, more), false;
 			s.due = true;
@@ -461,6 +511,9 @@ private:
 	Pack pack_;
 	ComPtr<ID3D12RootSignature> root_;
 	std::array<ComPtr<ID3D12PipelineState>, kKernels> pipelines_;
+	std::vector<ComPtr<ID3D12PipelineState>> given_; // up: kept until the device goes
+	Way way_;
+	uint32_t rooted_ = 0u; // pipelines that the driver has with their root signature
 	ComPtr<ID3D12Resource> poison_;
 	std::unique_ptr<xefg_dp4a_perf::KernelTimes> times_;
 	std::array<Ticket, 128> tickets_{};

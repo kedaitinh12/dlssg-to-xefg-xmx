@@ -1,4 +1,5 @@
 #include "xvk_internal.h"
+#include "AcoVulkan.h"
 #include "../Log.h"
 #include "../MfgPort/Dp4aNetworkPort.h"
 #include "../MfgPort/OpticalD3d12Policy.h"
@@ -516,8 +517,40 @@ bool CommandList::ResolveDispatch(UINT x, UINT y, UINT z, ResolvedDispatch& out)
     return true;
 }
 
+// True: it's recorded, one way or the other
+template <class Ordinary>
+bool CommandList::WithAco(const SkippedDispatch& layer, Ordinary&& ordinary)
+{
+    AcoChain* const aco = device_->aco();
+    if (withAco_ || !aco || !aco->Watches(layer.pso->tensorLayer())) return false;
+    const AcoChain::Call call{*this, buffer_, *layer.pso, layer.tables, layer.constants, layer.constantMasks};
+    auto recLock = device_->LockRecording();
+    const auto settle = [this] {
+        SettleSkipper();
+        MarkSkipperUnknown();
+        boundPipeline_ = VK_NULL_HANDLE;
+        constantsDirty_ = 0xFFFFu;
+    };
+    settle();
+    const bool done = aco->Before(call);
+    settle();
+    if (done) return true;
+    withAco_ = true;
+    ordinary();
+    withAco_ = false;
+    settle();
+    aco->After(call);
+    settle();
+    return true;
+}
+
 void CommandList::EmitDispatch(const ResolvedDispatch& rd, bool forceState)
 {
+    if (!withAco_ && device_->aco() && rd.launch != 0u && rd.launch <= launches_.size() &&
+        WithAco(launches_[rd.launch - 1u], [&] { EmitDispatch(rd, /*forceState=*/true); })) {
+        CheckAndUpdateStaleOnDispatch(rd);
+        return;
+    }
     CheckColumnSplatConflictOnDispatch(rd);
     if (rd.launch != 0u && rd.launch <= launches_.size()) {
         const SkippedDispatch& s = launches_[rd.launch - 1u];
@@ -2284,6 +2317,11 @@ bool CommandList::TryCommitOpticalComposition(const ResolvedDispatch& rd)
 void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
 {
     const uint8_t layer = pso_->tensorLayer();
+    const bool aco = device_->aco() && device_->aco()->Watches(layer);
+    // Inside a window it waits with the rest of it, until EmitDispatch
+    if (aco && !withAco_ && !window_.IsOpen() &&
+        WithAco({pso_, tables_, rootVa_, constants_, constantMasks_, x, y, z}, [&] { DispatchRaw(x, y, z); }))
+        return;
     const bool cuda = device_->tensor().active() && xefg_cuda::LayerEnabled(layer);
     const bool launches = cuda || (device_->coopmat().active() && xefg_cuda::CoopMatrixLayerEnabled(layer));
     if (launches && !window_.IsOpen()) {
@@ -2327,7 +2365,7 @@ void CommandList::DispatchRaw(UINT x, UINT y, UINT z)
             EmitDispatch(rd, /*forceState=*/false);
             return;
         }
-        if (launches) {
+        if (launches || aco) {
             // Put off like the rest of the window, and launched where its shader would be recorded
             launches_.push_back({pso_, tables_, rootVa_, constants_, constantMasks_, x, y, z});
             rd.launch = static_cast<uint32_t>(launches_.size());

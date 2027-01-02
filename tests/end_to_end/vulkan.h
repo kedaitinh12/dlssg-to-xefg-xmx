@@ -3,6 +3,7 @@
 //
 // Vulkan for end_to_end.cpp, on a software renderer if there is one
 
+#include "draw_shaders.h"
 #include "gpu.h"
 
 #define VK_NO_PROTOTYPES
@@ -20,7 +21,10 @@
 	X(vkGetDeviceQueue) X(vkCreateCommandPool) X(vkAllocateCommandBuffers) X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCreateFence)                \
 	X(vkResetFences) X(vkWaitForFences) X(vkQueueSubmit) X(vkCreateImage) X(vkGetImageMemoryRequirements) X(vkBindImageMemory) X(vkCreateImageView)     \
 	X(vkCreateBuffer) X(vkGetBufferMemoryRequirements) X(vkBindBufferMemory) X(vkDestroyBuffer) X(vkAllocateMemory) X(vkFreeMemory) X(vkMapMemory)      \
-	X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer)
+	X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCreateRenderPass) X(vkCreateFramebuffer) X(vkCreateShaderModule)       \
+	X(vkCreateSampler) X(vkCreateDescriptorSetLayout) X(vkCreateDescriptorPool) X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets)                     \
+	X(vkCreatePipelineLayout) X(vkCreateGraphicsPipelines) X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets)  \
+	X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdDraw)
 
 // A software renderer that doesn't get done is making a shader (its own code, or LLVM's in it) or is in one (code that no module has). Which threads
 // use the processor during a second, and where each of them is at five moments of it
@@ -228,6 +232,63 @@ public:
 		const VkBufferImageCopy c = Whole(t);
 		vkCmdCopyBufferToImage(list, from.buffer, t.image, VK_IMAGE_LAYOUT_GENERAL, 1u, &c);
 		Everything();
+	}
+
+	void Draw(uint32_t picture, uint32_t scene, uint32_t with, uint32_t side, bool beside) override
+	{
+		const VkFormat format = textures[picture].format;
+		if (!drawLayout) MakeDraws(format);
+		// The interface has a pass of its own, as games have it
+		const auto pass = [&](uint32_t into, uint32_t from, bool whole) {
+			const Tex& t = textures[into];
+			VkFramebuffer& frame = drawFrames[into];
+			if (!frame)
+			{
+				const VkFramebufferCreateInfo fi{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, nullptr, 0u, drawPasses[0], 1u, &t.view, t.width, t.height, 1u };
+				Check(vkCreateFramebuffer(device, &fi, nullptr, &frame), "vkCreateFramebuffer");
+			}
+			VkDescriptorSet& set = drawSets[from];
+			if (!set)
+			{
+				const VkDescriptorSetAllocateInfo ai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, drawPool, 1u, &drawSetLayout };
+				Check(vkAllocateDescriptorSets(device, &ai, &set), "vkAllocateDescriptorSets");
+				const VkDescriptorImageInfo image{ drawSampler, textures[from].view, VK_IMAGE_LAYOUT_GENERAL };
+				const VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0u, 0u, 1u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &image, nullptr, nullptr };
+				vkUpdateDescriptorSets(device, 1u, &write, 0u, nullptr);
+			}
+			Everything();
+			const VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, drawPasses[whole ? 0 : 1], frame, { {}, { t.width, t.height } }, 0u, nullptr };
+			vkCmdBeginRenderPass(list, &bi, VK_SUBPASS_CONTENTS_INLINE);
+			const VkViewport view{ 0.0f, 0.0f, static_cast<float>(t.width), static_cast<float>(t.height), 0.0f, 1.0f };
+			const VkRect2D cut{ {}, { t.width, t.height } };
+			vkCmdSetViewport(list, 0u, 1u, &view);
+			vkCmdSetScissor(list, 0u, 1u, &cut);
+			vkCmdBindPipeline(list, VK_PIPELINE_BIND_POINT_GRAPHICS, drawPipelines[whole ? 0 : 1]);
+			vkCmdBindDescriptorSets(list, VK_PIPELINE_BIND_POINT_GRAPHICS, drawLayout, 0u, 1u, &set, 0u, nullptr);
+			vkCmdDraw(list, whole ? 3u : 6u, whole ? 1u : 2u, 0u, 0u);
+			vkCmdEndRenderPass(list);
+			Everything();
+		};
+		// What is drawn into is in the layout for that in between
+		const auto turn = [&](uint32_t texture, bool drawn) {
+			const Tex& t = textures[texture];
+			Turn(t.image, t.range, drawn ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, drawn ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL);
+		};
+		if (beside)
+		{
+			turn(side, true);
+			pass(side, scene, true);
+			turn(side, false);
+			turn(picture, true);
+			pass(picture, with, true);
+		}
+		else
+		{
+			turn(picture, true);
+			pass(picture, scene, true);
+			pass(picture, with, false);
+		}
+		turn(picture, false);
 	}
 
 	void Run() override
@@ -446,6 +507,78 @@ private:
 		b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
 		vkCmdPipelineBarrier(list, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0u, 1u, &b, 0u, nullptr, 0u, nullptr);
 	}
+
+	void MakeDraws(VkFormat format)
+	{
+		for (int i = 0; i < 2; ++i) // all of it is drawn over, or what was there stays
+		{
+			const VkAttachmentDescription a{ 0u, format, VK_SAMPLE_COUNT_1_BIT, i ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE,
+				VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+			const VkAttachmentReference to{ 0u, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+			VkSubpassDescription s{};
+			s.colorAttachmentCount = 1u;
+			s.pColorAttachments = &to;
+			const VkRenderPassCreateInfo pi{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, nullptr, 0u, 1u, &a, 1u, &s, 0u, nullptr };
+			Check(vkCreateRenderPass(device, &pi, nullptr, &drawPasses[i]), "vkCreateRenderPass");
+		}
+		const VkSamplerCreateInfo si{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+		Check(vkCreateSampler(device, &si, nullptr, &drawSampler), "vkCreateSampler");
+		const VkDescriptorSetLayoutBinding binding{ 0u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+		const VkDescriptorSetLayoutCreateInfo li{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0u, 1u, &binding };
+		Check(vkCreateDescriptorSetLayout(device, &li, nullptr, &drawSetLayout), "vkCreateDescriptorSetLayout");
+		const VkDescriptorPoolSize size{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16u };
+		const VkDescriptorPoolCreateInfo oi{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0u, 16u, 1u, &size };
+		Check(vkCreateDescriptorPool(device, &oi, nullptr, &drawPool), "vkCreateDescriptorPool");
+		const VkPipelineLayoutCreateInfo yi{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0u, 1u, &drawSetLayout, 0u, nullptr };
+		Check(vkCreatePipelineLayout(device, &yi, nullptr, &drawLayout), "vkCreatePipelineLayout");
+		VkShaderModule modules[3]{};
+		const VkShaderModuleCreateInfo mi[3]{ { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0u, sizeof(DrawShaders::kWholeVert), DrawShaders::kWholeVert },
+			{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0u, sizeof(DrawShaders::kPartsVert), DrawShaders::kPartsVert },
+			{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0u, sizeof(DrawShaders::kTakeFrag), DrawShaders::kTakeFrag } };
+		for (int i = 0; i < 3; ++i) Check(vkCreateShaderModule(device, &mi[i], nullptr, &modules[i]), "vkCreateShaderModule");
+		for (int i = 0; i < 2; ++i)
+		{
+			const VkPipelineShaderStageCreateInfo stages[2]{ { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0u, VK_SHADER_STAGE_VERTEX_BIT, modules[i], "main", nullptr },
+				{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0u, VK_SHADER_STAGE_FRAGMENT_BIT, modules[2], "main", nullptr } };
+			const VkPipelineVertexInputStateCreateInfo in{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+			VkPipelineInputAssemblyStateCreateInfo assembly{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+			assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+			const VkPipelineViewportStateCreateInfo views{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, nullptr, 0u, 1u, nullptr, 1u, nullptr };
+			VkPipelineRasterizationStateCreateInfo raster{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+			raster.lineWidth = 1.0f;
+			VkPipelineMultisampleStateCreateInfo samples{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+			samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+			VkPipelineColorBlendAttachmentState color{};
+			color.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+			VkPipelineColorBlendStateCreateInfo blend{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+			blend.attachmentCount = 1u;
+			blend.pAttachments = &color;
+			const VkDynamicState later[2]{ VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+			const VkPipelineDynamicStateCreateInfo dynamic{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0u, 2u, later };
+			VkGraphicsPipelineCreateInfo gi{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+			gi.stageCount = 2u;
+			gi.pStages = stages;
+			gi.pVertexInputState = &in;
+			gi.pInputAssemblyState = &assembly;
+			gi.pViewportState = &views;
+			gi.pRasterizationState = &raster;
+			gi.pMultisampleState = &samples;
+			gi.pColorBlendState = &blend;
+			gi.pDynamicState = &dynamic;
+			gi.layout = drawLayout;
+			gi.renderPass = drawPasses[0];
+			Check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1u, &gi, nullptr, &drawPipelines[i]), "vkCreateGraphicsPipelines");
+		}
+	}
+
+	VkRenderPass drawPasses[2]{};
+	VkSampler drawSampler = VK_NULL_HANDLE;
+	VkDescriptorSetLayout drawSetLayout = VK_NULL_HANDLE;
+	VkDescriptorPool drawPool = VK_NULL_HANDLE;
+	VkPipelineLayout drawLayout = VK_NULL_HANDLE;
+	VkPipeline drawPipelines[2]{};
+	std::map<uint32_t, VkFramebuffer> drawFrames;
+	std::map<uint32_t, VkDescriptorSet> drawSets;
 
 	bool listen;
 	std::string engine;

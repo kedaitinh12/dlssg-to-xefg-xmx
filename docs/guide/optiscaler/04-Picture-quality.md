@@ -27,4 +27,6 @@ Try them in this order, one at a time:
 
 - **Camera cut detection**, on: no frames between two scenes that have nothing to do with each other.
 - **Ignore game Reset signals**: for games that ask for a new start with every picture. The frames then never get going without it.
+- **No generated frames in the game's menus** (`PauseInMenus`), on: a game can tell DLSS that it shows a menu or a film. Nothing is generated then, so the
+  pointer and the text stay sharp. Turn it off if a game's films should run with generated frames. It does nothing in a game that says nothing.
 - **Depth inverted** and **Jittered motion vectors**: *Auto* goes by what the game says. Try *On* and *Off* if everything that moves is torn.
