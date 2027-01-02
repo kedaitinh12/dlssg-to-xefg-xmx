@@ -15,6 +15,8 @@ for url in https://archive.mesa3d.org/mesa-26.3.2.tar.xz http://archive.ubuntu.c
 	[ -f mesa.tar.xz ] || curl -fsSL --retry 5 --retry-delay 5 -o mesa.tar.xz "$url" || rm -f mesa.tar.xz
 	if [ -f mesa.tar.xz ] && ! echo "$sum  mesa.tar.xz" | sha256sum -c --quiet; then
 		rm -f mesa.tar.xz
+	elif [ -f mesa.tar.xz ]; then
+		echo "Mesa's source: $url" && break
 	fi
 done
 [ -f mesa.tar.xz ] || { echo "Mesa's source isn't there, or isn't the one that is expected" >&2; exit 1; }

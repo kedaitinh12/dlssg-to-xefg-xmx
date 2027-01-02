@@ -101,7 +101,7 @@ jobs:
             i=$((i + 1))
           done
 
-      - name: Mesa 25.2.8's compiler
+      - name: Mesa 26.3.2's compiler
         id: mesa
         if: ${{ !cancelled() }}
         uses: actions/cache@v5

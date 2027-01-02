@@ -100,7 +100,8 @@ uvec4 source(uint b,uvec2 padded) {
     return low[(b*lowRows+padded.y)*lowPitch+padded.x];
 }
 void fillWindow(uvec2 base) {
-    for(uint n=gl_LocalInvocationIndex;n<blocks*cells;n+=128) {
+    // Once at most: a second turn that Mesa unrolls would be code for nothing
+    [[dont_unroll]] for(uint n=gl_LocalInvocationIndex;n<blocks*cells;n+=128) {
         uint b=n/cells;
         uvec2 cell=uvec2((n%cells)%9,(n%cells)/9);
         uvec2 lo=base/2+cell;

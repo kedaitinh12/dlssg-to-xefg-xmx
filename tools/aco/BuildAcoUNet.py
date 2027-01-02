@@ -6,7 +6,7 @@ No graphics card is needed, and nothing is dispatched.
 
 The kernels are Overclockers' (XeFG-Native-ACO v14-preview, commit 27b8489, GPL-3.0). So are, from its experiments/native-aco: adapt(), what each kernel is
 built with (build.py, rdna3/build.py), and how a kernel's code gets into an ELF that AMD's driver takes and finds there what it is given (pal.py). This comes by
-way of Valarck's overclockers_objects.py (GPL-3.0), whose code this makes byte for byte. None of their compiled files is used. See NOTICE.md."""
+way of Valarck's overclockers_objects.py (GPL-3.0), whose code this made byte for byte with Mesa 25.2.8. None of their compiled files is used. See NOTICE.md."""
 import argparse, hashlib, json, os, re, struct, subprocess as sp, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
