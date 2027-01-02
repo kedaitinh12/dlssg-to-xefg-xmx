@@ -2107,6 +2107,26 @@ msgid ""
 "Off by default (XEFG_HUD_ALPHA=1). New, not tried in a game yet."
 msgstr "Dành cho game có đưa hình không có HUD. Bình thường những gì ở sau bảng trong mờ, viền tối hoặc quầng sáng của HUD đứng yên trong khung tạo thêm và chỉ di chuyển ở khung của game: bật mục này thì chúng di chuyển ở mọi khung. Khi đó Tự động dùng Tier 2, và quanh HUD không còn viền hình cũ. Mặc định tắt (XEFG_HUD_ALPHA=1). Mới, chưa thử trong game."
 
+msgid "Film grain isn't HUD (needs HUDless UI)"
+msgstr "Hạt phim không phải HUD (cần Giữ HUD sắc nét)"
+
+msgid "Film grain isn't HUD"
+msgstr "Hạt phim không phải HUD"
+
+msgid "[on: the game has a grain of up to {} steps]"
+msgstr "[bật: game có hạt phim mạnh tới {} bậc màu]"
+
+msgid "[waiting: only for a game with film grain over its picture without HUD]"
+msgstr "[đang chờ: chỉ dành cho game có hạt phim phủ lên hình không có HUD]"
+
+msgid ""
+"On by default. For games that give a picture without their HUD, and add film grain or dithering after it. Tier 2 and\n"
+"Tier 3 take those small differences for HUD otherwise, and the generated frames are dotted with pixels of the\n"
+"old one. Cleaner UI (Tier 4) can't use the picture at all then. With this they move along with the scene, and only what\n"
+"differs more stays as HUD. It looks for a grain all over the picture first, and without one nothing changes. A very\n"
+"faint HUD goes by it too, and may shimmer a little. Turn it off if parts of the HUD get see-through (XEFG_HUD_GRAIN=0)."
+msgstr "Mặc định bật. Dành cho game có đưa hình không có HUD rồi mới thêm hạt phim hoặc nhiễu hạt lên hình. Nếu không có mục này, Tier 2 và Tier 3 tưởng những khác biệt nhỏ đó là HUD, và khung tạo thêm bị lấm tấm pixel của khung cũ, còn Cleaner UI (Tier 4) thì không dùng được hình đó. Bật mục này thì hạt phim di chuyển theo cảnh, chỉ chỗ nào khác nhiều hơn mới được giữ như HUD. Mod xem có hạt phim trên khắp hình không đã, không có thì mọi thứ y như cũ. HUD rất mờ cũng bị tính theo cách này nên có thể hơi lung linh. Hãy tắt nếu có chỗ của HUD bị nhìn xuyên qua (XEFG_HUD_GRAIN=0)."
+
 msgid "HUD mask debug (magenta) (needs HUDless UI)"
 msgstr "Xem vùng HUD (màu hồng) (cần Giữ HUD sắc nét)"
 

@@ -9,13 +9,14 @@
 //
 //   1. The pipeline is made, as the U-Net's are (AcoUNetD3d12.h, Way). If AMD's driver refuses it, the two stay apart for the session.
 //   2. Step 11 and the composition are recorded as ever. After that both ways make the picture once more in images of their own, and pieces of the two are compared
-//      on the CPU, at first the corners and the middle.
+//      on the CPU, at first the corners and the middle. The first time is in a list where no kernel of the U-Net's runs for the first time (AcoFirstRun.h).
 //   3. The two ways take turns in those images, and the graphics card's clock says which is faster (KernelTrialPolicy.h). None of it is shown.
 //   4. Where it's the one, step 11 is left out and the kernel makes the picture. If what comes after isn't the composition that was expected, step 11 is recorded
 //      then and there, before anything can read what it writes, with the textures back in the states that it had (Late).
 //
 // All of the commands of one Execute are recorded by one thread. Others only ask for the state.
 
+#include "AcoFirstRun.h"
 #include "AcoUNetD3d12.h"
 #include "../KernelTimes.h"
 #include "../KernelTrialPolicy.h"
@@ -329,7 +330,7 @@ public:
 		{
 			if (pause_ != 0u)
 				--pause_;
-			else if (!sent_ && Images(*c))
+			else if (!sent_ && MayRun() && Images(*c))
 			{
 				Uav(calls);
 				ordinary(gpu_[0]);
@@ -365,7 +366,8 @@ private:
 		root_.Reset();
 		pipeline_.Reset();
 		given_.Reset();
-		rooted_ = alone_ = false;
+		EndFirst(false);
+		ran_ = rooted_ = alone_ = false;
 		if (back_ && read_)
 			back_->Unmap(0u, nullptr);
 		read_ = nullptr;
@@ -418,6 +420,7 @@ private:
 			return;
 		refusal_ = why;
 		on_ = false;
+		EndFirst(false);
 		Say("\"state\":\"refused\",\"reason\":\"" + std::string(NameOf(why)) + "\"" + more);
 		if (why != Refusal::Crashed)
 			Settle();
@@ -619,6 +622,8 @@ private:
 		const uint32_t x = at == 4u ? w / 2u : at & 1u ? w : 0u, y = at == 4u ? h / 2u : at & 2u ? h : 0u;
 		const D3D12_BOX box{ x, y, 0u, x + kPieceW, y + kPieceH, 1u };
 		const uint32_t place = Begin(kPiece);
+		if (first_ != 0u && firstSerial_ == 0u)
+			firstSerial_ = serial_;
 		for (uint32_t i = 0u; i < 2u; ++i)
 		{
 			D3D12_RESOURCE_BARRIER b{};
@@ -661,9 +666,29 @@ private:
 		tickets_[serial_ % tickets_.size()] = { key_, serial_, tag };
 		return times_->Begin(tail_.list, serial_);
 	}
+	// Whether the kernel can be recorded in this picture: it has run before, or no other one runs for the first time
+	bool MayRun() noexcept
+	{
+		if (ran_)
+			return true;
+		const uint32_t who = TheFirstRun().Begin();
+		if (who == 0u)
+			return false;
+		first_ = who, firstSerial_ = 0u;
+		Say("\"state\":\"first_run\"");
+		return true;
+	}
+	void EndFirst(bool ran) noexcept
+	{
+		ran_ = ran_ || (ran && first_ != 0u);
+		TheFirstRun().Done(first_);
+		first_ = firstSerial_ = 0u;
+	}
 	void Arrive(const xefg_dp4a_perf::KernelTimes::Time& time) noexcept
 	{
 		const Ticket t = tickets_[time.tag % tickets_.size()];
+		if (first_ != 0u && t.serial == time.tag && t.serial == firstSerial_)
+			EndFirst(time.seconds > 0.0); // whatever became of its size
 		if (t.serial != time.tag || t.key != key_)
 			return;
 		if (t.tag != kPiece)
@@ -706,7 +731,8 @@ private:
 			Say("\"state\":\"different_with_root_signature\"" + more);
 			given_ = std::move(pipeline_); // the graphics card may not be through with it
 			pipeline_.Reset();
-			rooted_ = false;
+			EndFirst(false);
+			ran_ = rooted_ = false;
 			alone_ = true;
 			AnewLocked(0u);
 			return false;
@@ -756,6 +782,8 @@ private:
 	ComPtr<ID3D12RootSignature> root_;
 	ComPtr<ID3D12PipelineState> pipeline_, given_; // given_: the one with the root signature, which made another picture
 	bool rooted_ = false, alone_ = false;
+	bool ran_ = false;                       // the graphics card has been through with it at least once
+	uint32_t first_ = 0u, firstSerial_ = 0u; // FirstRun's number, 0: it isn't on its way. Its ticket, 0: not recorded yet
 	// Of the picture that is recorded
 	ID3D12GraphicsCommandList* expects_ = nullptr;
 	Tail tail_;

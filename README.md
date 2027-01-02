@@ -673,10 +673,15 @@ through the same steps. A driver that refuses any part of it, or is too old, lea
 and the last step with the composition aren't there on Vulkan. **No card has tried this yet**: the kernels have run inside made-up driver files on an emulated processor, and the
 rest on Mesa's software renderer with stand-ins for them. The log has the lines with `aco_unet_vulkan`, too.
 
-`tools/aco` makes the file with the kernels, `xefg_mfg_programs\wmma\unet_chain\aco\aco_unet.bin`, out of `src/MfgPort/Aco/kernels` with Mesa 25.2.8, and `aco.yml` checks on every
+`tools/aco` makes the file with the kernels, `xefg_mfg_programs\wmma\unet_chain\aco\aco_unet.bin`, out of `src/MfgPort/Aco/kernels` with Mesa 26.3.2, and `aco.yml` checks on every
 change that the committed one is exactly that and that each kernel does on all ten chips (gfx1100 to gfx1103, gfx1150 to gfx1153, gfx1200 and gfx1201) what the layer has to.
 `aco_rdna2.bin` beside it has RX 6000's, which are the DP4A kernels of this mod, Valarck and Delta-FG by the same compiler (`BuildAcoRdna2.py`). `aco.yml` checks these on an emulated
 processor, too: they write what the SPIR-V they are made of has to, byte for byte.
+
+Until January 2, 2027 the compiler was Mesa 25.2.8. On the emulated processor the kernels of 26.3.2 write the same bytes with fewer instructions: 1 to 16 % fewer on RX 7000 and 3 to
+16 % on RX 9000, where the matrix multiplies, which take most of the time, are as many as before. On RX 6000 it's between 7 % fewer and 12 % more, the more being scalar ones that
+run beside the others. Many of RX 7000's take more registers, which is what the new compiler is after: fewer waves at once, each with fewer waits. **Whether a card is faster with them nobody has
+measured yet.** To find out, compare what the line says with a build from before that day, in the same game at the same settings: *takes 8.0 % less time* is always against the same ordinary kernels.
 
 ### Trying the tensor-core path
 

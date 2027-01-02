@@ -68,6 +68,15 @@ public:
 		return true;
 	}
 
+	// Whether so many more can begin now. For what has to know when it's through, which one without a place never would
+	bool Room(uint32_t many) const noexcept
+	{
+		uint32_t free = 0u;
+		for (const Place& p : places_)
+			free += p.tag == 0u && p.rests == 0u;
+		return free >= many;
+	}
+
 	// kNone: it isn't timed, or every place is still waited for
 	uint32_t Begin(ID3D12GraphicsCommandList* list, uint32_t tag) noexcept
 	{

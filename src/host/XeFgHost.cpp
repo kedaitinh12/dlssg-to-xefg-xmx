@@ -1243,6 +1243,7 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		{
 			float diffFrac = 0.0f;
 			bool fromToneMatched = false;
+			rt.pass.LetGrainPass(Plugin::options.hudGrain.load(std::memory_order_relaxed));
 			if (rt.pass.PollDiffFraction(diffFrac, fromToneMatched))
 				rt.state.FeedHudDiffFraction(diffFrac, fromToneMatched, false, nowMs);
 			float staticFrac = 0.0f;
@@ -1438,7 +1439,7 @@ void PrepareHostHudPreExecute(xefgd_handle_t context, ID3D12GraphicsCommandList*
 		}
 		else if (plan.runHudDiffGuard && rawHudless && !hideHudless && rt.state.ShouldRunDiffGuard(++rt.diffGuardCounter))
 		{
-			rt.pass.RecordHudDiffGuard(cmdList, bbRes, kInputState, rawHudless, kInputState);
+			rt.pass.RecordHudDiffGuard(cmdList, bbRes, kInputState, rawHudless, kInputState, rt.lastDecision.activeTier == HudTier::ActiveTier::Tier2DiffComposite);
 			recordedPreCompute = true;
 		}
 		if (plan.runStaticHudUpdate)

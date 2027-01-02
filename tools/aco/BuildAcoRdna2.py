@@ -146,11 +146,10 @@ inline constexpr int8_t kAcoRdna2CoarseDown = {place['DeltaCoarseStride2']}, kAc
 
 class Builder:
     def __init__(self, mesa, work):
-        self.work = work
+        self.work, self.mesa = work, mesa
         driver = mesa / 'mesa/build/src/amd/vulkan/libvulkan_radeon.so'
         need(driver.is_file(), f'{driver} is missing: run BuildMesa.sh first')
-        self.icd = work / 'icd.json'
-        self.icd.write_text(json.dumps({'file_format_version': '1.0.1', 'ICD': {'api_version': '1.4.318', 'library_path': str(driver)}}))
+        (work / 'icd.json').write_text(json.dumps({'file_format_version': '1.0.1', 'ICD': {'api_version': '1.4.318', 'library_path': str(driver)}}))
         self.compiler = work / 'compile_null'
         sp.run(['g++', '-O1', '-std=c++20', here / 'compile_null.cpp', '-o', self.compiler, '-lvulkan'], check=True)
 
@@ -175,7 +174,7 @@ class Builder:
         name, (chip, gfx, _) = job
         path = self.work / gfx / name
         path.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, RADV_FORCE_FAMILY=chip, VK_DRIVER_FILES=str(self.icd), MESA_SHADER_CACHE_DISABLE='true', VK_LOADER_LAYERS_DISABLE='~implicit~')
+        env = rdna3.null_card(self.mesa, self.work, chip)
         card = sp.run([self.compiler, ready.get(name, kept / f'{name}.spv'), ''], cwd=path, env=env, check=True, stdout=sp.PIPE, stderr=sp.DEVNULL).stdout
         need(chip.upper().encode() in card.upper(), f'{gfx}: compiled for {card}')
         return json.loads((path / 'config.json').read_text()), (path / 'body.bin').read_bytes()
