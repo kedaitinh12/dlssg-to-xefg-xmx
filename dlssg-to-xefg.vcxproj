@@ -216,6 +216,7 @@
     <ClInclude Include="src\rr\EvenLight.h" />
     <ClInclude Include="src\rr\RrHost.h" />
     <ClInclude Include="src\rr\RrMath.h" />
+    <ClInclude Include="src\rr\RrSizes.h" />
     <ClInclude Include="src\rr\RrSwitches.h" />
     <ClInclude Include="src\rr\RrShaders.h" />
     <ClInclude Include="src\CadenceDiagnostics.h" />

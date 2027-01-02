@@ -23,6 +23,8 @@
 #include <cstdint>
 #include <iterator>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace rr
 {
@@ -60,21 +62,31 @@ public:
 		if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap))))
 			return why = "out of memory", false;
 		step = device->GetDescriptorHandleIncrementSize(hd.Type);
-		const D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
-		for (uint32_t i = 0; i < kTextures; ++i)
-		{
-			D3D12_RESOURCE_DESC d{};
-			d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-			d.Width = i == Out ? width : (width + 7u) / 8u;
-			d.Height = i == Out ? height : (height + 7u) / 8u;
-			d.DepthOrArraySize = d.MipLevels = 1u;
-			d.Format = i == Out ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R32G32B32A32_UINT;
-			d.SampleDesc.Count = 1u;
-			d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-			if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, kRead, nullptr, IID_PPV_ARGS(&texture[i]))))
-				return why = "out of video memory", false;
-			texture[i]->SetName(L"dlssg-to-xefg even light");
-		}
+		return Textures(device, width, height, why);
+	}
+	// For larger pictures. What is known of the light goes on. old: what the graphics card may still be at
+	bool Grow(ID3D12Device* device, ID3D12GraphicsCommandList* list, uint32_t width, uint32_t height, std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>>& old, std::string& why)
+	{
+		const Texture held = pictures & 1u ? HeldB : HeldA; // what the next one compares with
+		const Microsoft::WRL::ComPtr<ID3D12Resource> before = texture[held];
+		for (auto& t : texture)
+			old.push_back(std::move(t));
+		if (!Textures(device, width, height, why))
+			return false;
+		if (!knows)
+			return true;
+		const auto go = [&](ID3D12Resource* of, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
+			D3D12_RESOURCE_BARRIER b{};
+			b.Transition = { of, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to };
+			list->ResourceBarrier(1u, &b);
+		};
+		ID3D12Resource *const from = before.Get(), *const to = texture[held].Get();
+		go(from, kRead, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		go(to, kRead, D3D12_RESOURCE_STATE_COPY_DEST);
+		const D3D12_TEXTURE_COPY_LOCATION source{ from, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, target{ to, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+		list->CopyTextureRegion(&target, 0u, 0u, 0u, &source, nullptr);
+		go(from, D3D12_RESOURCE_STATE_COPY_SOURCE, kRead);
+		go(to, D3D12_RESOURCE_STATE_COPY_DEST, kRead);
 		return true;
 	}
 
@@ -133,6 +145,26 @@ public:
 	}
 
 private:
+	bool Textures(ID3D12Device* device, uint32_t width, uint32_t height, std::string& why)
+	{
+		const D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
+		for (uint32_t i = 0; i < kTextures; ++i)
+		{
+			D3D12_RESOURCE_DESC d{};
+			d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+			d.Width = i == Out ? width : (width + 7u) / 8u;
+			d.Height = i == Out ? height : (height + 7u) / 8u;
+			d.DepthOrArraySize = d.MipLevels = 1u;
+			d.Format = i == Out ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R32G32B32A32_UINT;
+			d.SampleDesc.Count = 1u;
+			d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+			if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, kRead, nullptr, IID_PPV_ARGS(&texture[i]))))
+				return why = "out of video memory", false;
+			texture[i]->SetName(L"dlssg-to-xefg even light");
+		}
+		return true;
+	}
+
 	enum Texture : uint32_t { Cells, HeldA, HeldB, Out, kTextures };
 	static constexpr uint32_t kInputs = 7u, kReads = kInputs + 3u, kWrites = 3u;
 	static constexpr uint32_t kSlots = 16u; // pictures until the graphics card can't be at one any more

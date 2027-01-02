@@ -23,6 +23,7 @@
 #include "SkipHint.h"
 #include "MfgPort/Wmma/BarrierCount.h"
 #include "rr/RrSwitches.h"
+#include "rr/RrSizes.h"
 
 #include <cmath>
 #include "XeFgEnabler.h"
@@ -13742,6 +13743,35 @@ int main()
 		CHECK(run(always, 30u, false) == News::None && run(always, 2u, true) == News::Paused); // once it shows its own, its word counts
 		for (const News n : { News::Paused, News::Resumed, News::NotGoneBy }) CHECK(game_pause::Say(n) != nullptr);
 		CHECK(game_pause::Say(News::None) == nullptr);
+	}
+
+	{
+		// How large a game's pictures are for ray reconstruction (rr/RrSizes.h)
+		using namespace rr;
+		const Said usual = SizesOf(2258u, 1270u, 3840u, 2160u), turned = SizesOf(3840u, 2160u, 1920u, 1080u), same = SizesOf(1920u, 1080u, 1920u, 1080u);
+		CHECK((usual.drawn == Size{ 2258u, 1270u }) && (usual.out == Size{ 3840u, 2160u }) && !usual.turned && CanBe(usual));
+		CHECK((turned.drawn == Size{ 1920u, 1080u }) && (turned.out == Size{ 3840u, 2160u }) && turned.turned && CanBe(turned));
+		CHECK((same.drawn == same.out) && !same.turned && CanBe(same));
+		CHECK(!CanBe(SizesOf(1920u, 1080u, 0u, 0u)) && !CanBe(SizesOf(4u, 1080u, 3840u, 2160u)) && !CanBe(SizesOf(1920u, 1080u, 16385u, 2160u)) && !CanBe(SizesOf(0u, 0u, 0u, 0u)));
+
+		// Crimson Desert: 14 and 10 more than it said. It gets those and no more
+		Size taken;
+		Room room{ usual.drawn };
+		CHECK(room.Takes(usual.drawn) && Take({ 2272u, 1280u }, usual.out, taken) && (taken == Size{ 2272u, 1280u }) && !room.Takes(taken));
+		CHECK((room.Grow(taken, usual.out) == Size{ 2272u, 1280u }) && room.Takes(taken) && room.Takes({ 1u, 1u }) && !room.Takes({ 2273u, 1280u }) && !room.Takes({ 2272u, 1281u }));
+		// A resolution that goes on rising: a quarter more each time, never more than the output, and a smaller one takes nothing away
+		CHECK((room.Grow({ 2400u, 1200u }, usual.out) == Size{ 3000u, 1280u }) && (room.Grow({ 3200u, 1800u }, usual.out) == Size{ 3840u, 2160u }) && room.grown == 3u);
+		{
+			Room rising{ { 960u, 540u } };
+			for (uint32_t w = 960u; w <= 3840u; w += 16u)
+				if (const Size s{ w, w * 9u / 16u }; !rising.Takes(s))
+					rising.Grow(s, usual.out);
+			CHECK(rising.Takes(usual.out) && rising.grown <= 8u && (rising.has == usual.out));
+		}
+		// Whole blocks in the output's own size: 1088 lines for 1080. What is beside the output is left out. Far more than the output isn't a picture for it
+		CHECK(Take({ 1920u, 1088u }, same.out, taken) && (taken == same.out) && Take({ 1951u, 1111u }, same.out, taken) && (taken == same.out));
+		CHECK(!Take({ 1952u, 1080u }, same.out, taken) && !Take({ 1920u, 1112u }, same.out, taken) && !Take({ 3840u, 2160u }, same.out, taken));
+		CHECK(Take({ 1280u, 720u }, same.out, taken) && (taken == Size{ 1280u, 720u }));
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

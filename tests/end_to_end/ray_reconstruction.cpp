@@ -1006,6 +1006,147 @@ void RunRecorded(Direct3D& gpu, const std::filesystem::path& folder, Create crea
 	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
 }
 
+// A game that doesn't keep to the sizes that it gave (src/rr/RrSizes.h). Three of the same feature see the same pictures: one that was made for much less than
+// is drawn then, and has to grow twice, one that had room for all of them from the start, and one that was given the screen's size and the drawn one the other
+// way round. Their pictures have to be the same bit for bit: what a feature knows of the pictures before has to outlive its growing
+enum class Way { Fsr, OpenRr, Own };
+void RunSizes(Direct3D& gpu, Way way, SeenOpenRr* openRr, Create create, Evaluate evaluate, Release release)
+{
+	std::printf("%s: pictures of other sizes than the game said\n", way == Way::Fsr ? "FSR Ray Regeneration" : way == Way::OpenRr ? "OpenRR" : "The mod's own");
+	const int before = failures;
+	constexpr uint32_t kOutW = 128u, kOutH = 72u, kSaidW = 64u, kSaidH = 36u;
+	constexpr struct { uint32_t w, h, roomW, roomH; } kPictures[] = { { 64u, 36u, 64u, 36u }, { 72u, 40u, 72u, 40u }, { 56u, 32u, 72u, 40u }, { 96u, 54u, 120u, 67u }, { 104u, 60u, 120u, 67u },
+		{ 64u, 36u, 120u, 67u }, { 104u, 60u, 120u, 67u } };
+	constexpr auto kNone = D3D12_RESOURCE_FLAG_NONE;
+	constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	const DXGI_FORMAT half4 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	constexpr size_t n = size_t(kOutW) * kOutH;
+	const uint32_t color = gpu.Texture(kOutW, kOutH, half4, kNone, kRead), depth = gpu.Texture(kOutW, kOutH, DXGI_FORMAT_R32_FLOAT, kNone, kRead);
+	const uint32_t motion = gpu.Texture(kOutW, kOutH, DXGI_FORMAT_R16G16_FLOAT, kNone, kRead), normals = gpu.Texture(kOutW, kOutH, half4, kNone, kRead);
+	const uint32_t roughness = gpu.Texture(kOutW, kOutH, DXGI_FORMAT_R16_FLOAT, kNone, kRead), diffuse = gpu.Texture(kOutW, kOutH, half4, kNone, kRead), specular = gpu.Texture(kOutW, kOutH, half4, kNone, kRead);
+	Dice dice;
+	std::vector<uint16_t> col(n * 4), moved(n * 2, Half(0.5f)), direction(n * 4), rough(n, Half(0.8f)), paint(n * 4, Half(0.5f)), gloss(n * 4, Half(0.04f));
+	const std::vector<float> near_(n, 0.02f);
+	for (size_t i = 0; i < n; ++i) direction[i * 4 + 2] = Half(-1.0f);
+	gpu.Begin();
+	gpu.Upload(depth, near_.data());
+	gpu.Upload(motion, moved.data());
+	gpu.Upload(normals, direction.data());
+	gpu.Upload(roughness, rough.data());
+	gpu.Upload(diffuse, paint.data());
+	gpu.Upload(specular, gloss.data());
+	gpu.Run();
+	gpu.Wait();
+	const Matrix view = View(0.3, 4.0, 1.5, -7.0), clip{ 1, 0, 0, 0, 0, 1.7f, 0, 0, 0, 0, 0, 1, 0, 0, 0.1f, 0 };
+	auto* const denoiser = way == Way::Fsr ? reinterpret_cast<Seen* (*)()>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("amd_fidelityfx_denoiser_dx12.dll"), "WhatWasAsked")))() : nullptr;
+
+	struct One { const char* name; uint32_t w, h, outW, outH; Parameters p{}; NGXHandle* feature = nullptr; ID3D12Resource* out = nullptr; };
+	One all[3] = { { "one that grows", kSaidW, kSaidH, kOutW, kOutH }, { "one with room for all", kOutW, kOutH, kOutW, kOutH }, { "one with its sizes the other way round", kOutW, kOutH, kSaidW, kSaidH } };
+	const uint32_t madeBefore = openRr ? openRr->made : 0u;
+	const auto give = [&](One& one, uint32_t w, uint32_t h) {
+		one.p.Set("DLSS.Render.Subrect.Dimensions.Width", w);
+		one.p.Set("DLSS.Render.Subrect.Dimensions.Height", h);
+	};
+	for (One& one : all)
+	{
+		Parameters& p = one.p;
+		p.Set("Width", one.w);
+		p.Set("Height", one.h);
+		p.Set("OutWidth", one.outW);
+		p.Set("OutHeight", one.outH);
+		p.Set("DLSS.Feature.Create.Flags", 1 | 2 | 8 | 64);
+		p.Set("DLSS.Use.HW.Depth", 1);
+		p.Set("DLSS.Roughness.Mode", 0);
+		const struct { const char* name; uint32_t texture; } kGiven[] = { { "Color", color }, { "Depth", depth }, { "MotionVectors", motion }, { "GBuffer.Normals", normals },
+			{ "GBuffer.Roughness", roughness }, { "DLSS.Input.DiffuseAlbedo", diffuse }, { "DLSS.Input.SpecularAlbedo", specular },
+			{ "Output", gpu.Texture(kOutW, kOutH, half4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) } };
+		for (const auto& g : kGiven) gpu.Give(p, g.name, g.texture);
+		p.Get("Output", &one.out);
+		p.Set("WorldToViewMatrix", const_cast<void*>(static_cast<const void*>(view.data())));
+		p.Set("ViewToClipMatrix", const_cast<void*>(static_cast<const void*>(clip.data())));
+		gpu.Begin();
+		const NGXResult made = create(gpu.List(), 13u, &p, &one.feature);
+		gpu.Run();
+		gpu.Wait();
+		Expect(made == NGX_SUCCESS && one.feature && one.out, one.name);
+		if (!one.feature || !one.out) return;
+		if (openRr)
+			Expect(openRr->create.max_render_width == (one.outW < one.w ? one.outW : one.w) && openRr->create.max_render_height == (one.outH < one.h ? one.outH : one.h) &&
+				openRr->create.output_width == kOutW && openRr->create.output_height == kOutH, "the sizes that the runtime is made for");
+	}
+
+	bool slow = true;
+	for (int attempt = 0; attempt < 3 && slow; ++attempt)
+	{
+		slow = false; // a pause between two pictures, and what was before is forgotten, which would prove nothing: once more
+		uint64_t last = 0u;
+		int frame = 0;
+		for (const auto& size : kPictures)
+		{
+			for (size_t i = 0; i < n; ++i)
+				for (size_t k = 0; k < 4u; ++k) col[i * 4 + k] = k == 3u ? Half(1.0f) : Half(std::exp(dice(-2.0f, 2.0f)));
+			gpu.Begin();
+			gpu.Upload(color, col.data());
+			gpu.Run();
+			gpu.Wait();
+			const uint64_t now = GetTickCount64();
+			if (frame && now - last > 200u) slow = true;
+			last = now;
+			gpu.Begin(); // all three into one list, so that as much time goes by for each
+			for (One& one : all)
+			{
+				give(one, size.w, size.h);
+				one.p.Set("Reset", frame == 0 ? 1 : 0);
+				one.p.Set("Jitter.Offset.X", frame % 2 ? 0.25f : -0.25f);
+				one.p.Set("Jitter.Offset.Y", frame % 4 < 2 ? 0.125f : -0.125f);
+				Expect(evaluate(gpu.List(), one.feature, &one.p, nullptr) == NGX_SUCCESS, one.name);
+				if (openRr)
+					Expect(openRr->frame.render_width == size.w && openRr->frame.render_height == size.h, "the size that the runtime is told");
+				if (!denoiser) continue;
+				Expect(denoiser->denoise.renderSize.width == size.w && denoiser->denoise.renderSize.height == size.h, "the size that the denoiser is told");
+				// It was made anew for it when there was no room, and only then
+				if (&one == &all[0] && attempt == 0 && (frame == 0 || size.roomW != kPictures[frame - 1].roomW))
+					Expect(denoiser->denoiser.maxRenderSize.width == size.roomW && denoiser->denoiser.maxRenderSize.height == size.roomH && (denoiser->denoise.flags & FFX_DENOISER_DISPATCH_RESET),
+						"the size that the denoiser has room for");
+				else if (frame)
+					Expect(!(denoiser->denoise.flags & FFX_DENOISER_DISPATCH_RESET), "the denoiser's history begins anew");
+			}
+			gpu.Run();
+			gpu.Wait();
+			const auto wanted = gpu.Read<uint16_t>(all[1].out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bool any = false;
+			for (const uint16_t v : wanted) any = any || v;
+			Expect(any, "there is no picture");
+			for (const One* const one : { &all[0], &all[2] })
+			{
+				const auto is = gpu.Read<uint16_t>(one->out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				size_t other = 0u;
+				for (size_t i = 0; i < is.size(); ++i) other += is[i] != wanted[i];
+				if (other) std::printf("  FAIL: %s, picture %d, %ux%u: %zu of %zu numbers are others\n", one->name, frame, size.w, size.h, other, is.size()), ++failures;
+			}
+			++frame;
+		}
+	}
+	Expect(!slow, "the pictures came too slowly three times");
+	// Rounded up to whole blocks it may be a little more than the output, and the output's part of it is taken. More than that is no picture for it
+	const auto draw = [&](One& one, uint32_t w, uint32_t h) {
+		give(one, w, h);
+		gpu.Begin();
+		const NGXResult r = evaluate(gpu.List(), one.feature, &one.p, nullptr);
+		gpu.Run();
+		gpu.Wait();
+		return r;
+	};
+	Expect(draw(all[0], kOutW, kOutH + 8u) == NGX_SUCCESS, "a few lines more than the output has");
+	if (openRr) Expect(openRr->frame.render_width == kOutW && openRr->frame.render_height == kOutH, "what of it is taken");
+	Expect(draw(all[0], kOutW * 2u, kOutH) != NGX_SUCCESS, "twice as wide as the output");
+	Expect(draw(all[0], kSaidW, kSaidH) == NGX_SUCCESS, "the size that was said, after that");
+	if (openRr) Expect(openRr->made == madeBefore + 3u, "the runtime is made anew, and would have to make its kernels again");
+	if (denoiser) Expect(!denoiser->wrong, denoiser->wrong ? denoiser->wrong : "");
+	for (const One& one : all) Expect(release(one.feature) == NGX_SUCCESS, "ReleaseFeature");
+	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
+}
+
 bool OpenRr(Direct3D& gpu, bool set)
 {
 	const OptiGetProcFn get = gPlugin.named["OpenRR (dlssg-to-xefg)"];
@@ -1044,6 +1185,7 @@ bool OpenRr(Direct3D& gpu, bool set)
 	for (int i = 0; i < 80 && seen.gone != seen.made; ++i) Sleep(100);
 	const uint32_t made = gEven ? 9u : 4u; // one for each scene
 	Expect(seen.made == made && seen.gone == made, "what the game let go isn't ended");
+	RunSizes(gpu, Way::OpenRr, &seen, create, evaluate, release);
 	return true;
 }
 // The mod's own (src/rr/OwnRr.cpp), with the package's shaders and weights. A wall whose light is known, with noise in it that is another one in each
@@ -1188,6 +1330,7 @@ bool OwnRr(Direct3D& gpu)
 	Expect(without == NGX_FAIL, "without an albedo");
 	Expect(release(feature) == NGX_SUCCESS, "ReleaseFeature");
 	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
+	RunSizes(gpu, Way::Own, nullptr, create, evaluate, release);
 	return true;
 }
 } // namespace
@@ -1283,6 +1426,7 @@ int main(int argc, char** argv)
 	pick(0, 0, 0);
 	RunSpoiled(gpu, true, create, evaluate, release);
 	RunSpoiled(gpu, false, create, evaluate, release);
+	RunSizes(gpu, Way::Fsr, nullptr, create, evaluate, release);
 	if (argc == 2)
 		RunRecorded(gpu, std::filesystem::absolute(argv[1]).parent_path() / "given", create, evaluate, release);
 
