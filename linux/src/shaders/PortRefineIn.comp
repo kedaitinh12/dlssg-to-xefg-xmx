@@ -1,0 +1,152 @@
+// The network port's refinement flow net input on Vulkan cooperative matrices: PortRefine.hlsl's KIND 1 (XeFG's
+// 16432, stride-2 3x3 conv of (warped features, 1/4 flow as int8, t) -> 32 channels, free layout out), for
+// D3D12OnVk. Same constants and dispatch; bindings are the root parameters of the HLSL kernel's root signature.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "PortMatrix.glsl"
+
+#define WAVES 4
+layout(local_size_x = LANES * WAVES) in;
+
+// XeFG: c0.x flow / feature row stride in pixels, c0.zw input size, c1.xy output size, c1.zw input offset, c2.x halfs
+// per flow pixel, c2.y / c2.z requantization, c2.w t. Ours: k0 output buffer width WP, k1 pixel tiles per row
+layout(push_constant) uniform Constants { uvec4 c0, c1, c2; uint k0, k1, k2, k3; };
+layout(set = 0, binding = 1) readonly buffer FlowBuffer { uint Flow[]; };        // XeFG's 1/4 flow, halfs
+layout(set = 0, binding = 2) readonly buffer FeatureBuffer { uint Features[]; }; // XeFG's warped features
+layout(set = 0, binding = 3) readonly buffer WeightBuffer { uint Wt[]; };        // [oc][10 taps][8 bytes], tap 9 zero
+layout(set = 0, binding = 4) readonly buffer ParamBuffer { ivec2 Params[]; };    // (bias, negative scale) per oc
+layout(set = 0, binding = 5) buffer OutBuffer { uint Out[]; };
+
+// Per wave: the 5 activation tiles, 16 pixels x 16 bytes each
+shared uint Stage[WAVES * 320];
+
+int RequantPosNeg(int v, int negScale, int clampV, uint posScale, uint shifts)
+{
+	v = clamp(v, -clampV, clampV - 1);
+	uint shiftPos = shifts & 31, shiftNeg = (shifts >> 8) & 31;
+	int roundPos = int(1u << ((shifts + 31) & 31)), roundNeg = int(1u << (((shifts >> 8) + 31) & 31));
+	int r = ((int(posScale) * max(v, 0) + roundPos) >> shiftPos) + ((min(v, 0) * negScale + roundNeg) >> shiftNeg);
+	return clamp(r, -128, 127);
+}
+
+uint Int8OfHalf(uint h) { return uint(clamp(int(unpackHalf2x16(h).x), -128, 127)) & 0xFF; }
+
+// The 8 input bytes of output pixel (x, y) at tap (dy * 3 + dx): warped features, 5 flow halfs as int8, t. Zero
+// outside the input and for the padding tap 9
+uvec2 Input16432(uint x, uint y, uint tap)
+{
+	const int X = int(2 * x) - 1 + int(tap % 3) - int(c1.z), Y = int(2 * y) + int(tap / 3) - int(c1.w);
+	uvec2 v = uvec2(0);
+	if (tap < 9 && X >= 0 && X < int(c0.z) && Y >= 1 && Y <= int(c0.w))
+	{
+		const uint p = c0.x * uint(Y) + uint(X);
+		const uint at = (2 * c2.x * p) >> 2;
+		const uvec3 h = uvec3(Flow[at], Flow[at + 1], Flow[at + 2]);
+		const uint f = Features[p] & 0xFFFF;
+		v.x = f | (Int8OfHalf(h.x) << 16) | (Int8OfHalf(h.x >> 16) << 24);
+		v.y = Int8OfHalf(h.y) | (Int8OfHalf(h.y >> 16) << 8) | (Int8OfHalf(h.z) << 16) | ((c2.w & 0xFF) << 24);
+	}
+	return v;
+}
+
+uint OW, OH, unitAll, tx, y, chan0, pixel;
+
+// The sums this invocation owns of output channel tile n -> their bytes of the output tensor
+#if RDNA3
+void Finish(uint n, int sums[OWNED])
+{
+	const uint x = tx * 16 + pixel, upper = gl_SubgroupInvocationID / 16;
+	uint b[OWNED];
+	for (uint r = 0; r < OWNED; r++)
+	{
+		const ivec2 p = Params[n * 16 + upper + 2 * r];
+		b[r] = uint(RequantPosNeg(sums[r] + p.x, p.y, 131072, c2.y, c2.z)) & 0xFF;
+	}
+
+	const uvec4 o = PixelDwords(b);
+	if (unitAll < k1 * OH && x < OW)
+	{
+		const uint at = ((n * (OH + 2) + y + 1) * k0 + x + 1) * 4 + 2 * upper;
+		Out[at] = upper == 0 ? o.x : o.z;
+		Out[at + 1] = upper == 0 ? o.y : o.w;
+	}
+}
+#else
+void Finish(uint n, int sums[OWNED])
+{
+	const uint x = tx * 16 + pixel;
+	uint o[OWNED / 4];
+	for (uint q = 0; q < OWNED / 4; q++)
+	{
+		o[q] = 0;
+		for (uint k = 0; k < 4; k++)
+		{
+			const ivec2 p = Params[n * 16 + chan0 + 4 * q + k];
+			o[q] |= (uint(RequantPosNeg(sums[4 * q + k] + p.x, p.y, 131072, c2.y, c2.z)) & 0xFF) << (8 * k);
+		}
+	}
+
+	if (unitAll < k1 * OH && x < OW)
+	{
+		const uint at = ((n * (OH + 2) + y + 1) * k0 + x + 1) * 4 + chan0 / 4;
+		for (uint q = 0; q < OWNED / 4; q++)
+			Out[at + q] = o[q];
+	}
+}
+#endif
+
+// A wave makes 16 pixels of a row x 32 channels (two 16x16 tiles), K = 5 steps of taps (2k, 2k + 1) x 8 bytes, tap 9
+// zero. Invocation l stages its pixel l % 16's bytes of tap 2k + l / 16 (with 64 lanes (LANES, PortMatrix.glsl) of tap
+// 2k + (l / 16) % 2 for k = l / 32 and l / 32 + 2 ..); A rows are the weights, 80 bytes per output channel. Dispatch
+// ceil(k1 * OH / WAVES) groups at either subgroup size
+void main()
+{
+	OW = c1.x, OH = c1.y;
+	const uint wave = gl_SubgroupID, lane = gl_SubgroupInvocationID;
+	unitAll = gl_WorkGroupID.x * WAVES + wave;
+	const uint unit = min(unitAll, k1 * OH - 1);
+	tx = unit % k1, y = unit / k1;
+
+	const uint base = wave * 320;
+#if LANES == 64
+	for (uint k = lane / 32; k < 5; k += 2)
+	{
+		const uint half_ = (lane / 16) % 2;
+		const uvec2 b = Input16432(tx * 16 + lane % 16, y, 2 * k + half_);
+		Stage[base + k * 64 + (lane % 16) * 4 + half_ * 2] = b.x;
+		Stage[base + k * 64 + (lane % 16) * 4 + half_ * 2 + 1] = b.y;
+	}
+#else
+	for (uint k = 0; k < 5; k++)
+	{
+		const uvec2 b = Input16432(tx * 16 + lane % 16, y, 2 * k + lane / 16);
+		Stage[base + k * 64 + (lane % 16) * 4 + (lane / 16) * 2] = b.x;
+		Stage[base + k * 64 + (lane % 16) * 4 + (lane / 16) * 2 + 1] = b.y;
+	}
+#endif
+	barrier();
+
+	MatB x0, x1, x2, x3, x4;
+	coopMatLoad(x0, Stage, base, 4, gl_CooperativeMatrixLayoutColumnMajor);
+	coopMatLoad(x1, Stage, base + 64, 4, gl_CooperativeMatrixLayoutColumnMajor);
+	coopMatLoad(x2, Stage, base + 128, 4, gl_CooperativeMatrixLayoutColumnMajor);
+	coopMatLoad(x3, Stage, base + 192, 4, gl_CooperativeMatrixLayoutColumnMajor);
+	coopMatLoad(x4, Stage, base + 256, 4, gl_CooperativeMatrixLayoutColumnMajor);
+
+	MatC c0n = MatC(0), c1n = MatC(0);
+	MatA w;
+#define STEP(c, n, k, x) \
+	coopMatLoad(w, Wt, ((n) * 160 + 2 * (k)) * 2, 20, gl_CooperativeMatrixLayoutRowMajor); \
+	c = coopMatMulAdd(w, x, c);
+	STEP(c0n, 0, 0, x0) STEP(c0n, 0, 1, x1) STEP(c0n, 0, 2, x2) STEP(c0n, 0, 3, x3) STEP(c0n, 0, 4, x4)
+	STEP(c1n, 1, 0, x0) STEP(c1n, 1, 1, x1) STEP(c1n, 1, 2, x2) STEP(c1n, 1, 3, x3) STEP(c1n, 1, 4, x4)
+
+#if RDNA3
+	pixel = lane % 16;
+#else
+	const uvec2 first = coopMatGetCoordinateEXT(c0n, 0);
+	chan0 = first.x, pixel = first.y;
+#endif
+	Finish(0, OWNED_SUMS(c0n));
+	Finish(1, OWNED_SUMS(c1n));
+}

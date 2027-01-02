@@ -1,0 +1,452 @@
+// The network port's fusion U-Net on Vulkan cooperative matrices: PortUNetConv.hlsl's 3x3 int8 convolutions with XeFG's
+// U-Net epilogue, for D3D12OnVk. Same tensors, weights, constants, variants (POOL, IN_TEX, UP, SKIP_TEX, OUT_TEX, LO)
+// and dispatch, see there; bindings are the root parameters of the HLSL kernel's root signature: In 1, Wt 2, Scale 3,
+// Bias 4, Out 5, then XeFG's input texture or the skip tensor, then XeFG's output texture.
+//
+// Inputs that aren't a plain tensor (IN_TEX, UP) are staged per wave in shared memory, which the activation matrices
+// load from. The sums leave the accumulators through the elements each invocation owns (PortMatrix.glsl): OUT_TEX
+// gets the rest of a texel from the invocations that have it, and only the pooled layers (2x2 max of sums of other
+// pixels) of 32-lane subgroups read them from shared memory. With 64 lanes (LANES, PortMatrix.glsl) or POOL_REGS they
+// pool in registers instead: an invocation's sums of the unit's two conv rows are its own (pixel tiles 0 and 1) and
+// the next pixel's are invocation l ^ 1's. The dispatch doesn't depend on the subgroup size.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+#include "PortMatrix.glsl"
+// UNROLL_K: the K loop marked for unrolling, which RADV only does by itself while it's short
+#ifndef UNROLL_K
+#define UNROLL_K 0
+#endif
+#extension GL_EXT_control_flow_attributes : require
+
+#ifndef POOL
+#define POOL 0
+#endif
+#ifndef IN_TEX
+#define IN_TEX 0
+#endif
+#ifndef OUT_TEX
+#define OUT_TEX 0
+#endif
+#ifndef UP
+#define UP 0
+#endif
+#ifndef SKIP_TEX
+#define SKIP_TEX 0
+#endif
+#ifndef LO
+#define LO 0
+#endif
+#ifndef BATCH
+#define BATCH 1
+#endif
+#define KS 3
+#define CB (CIN / 16)
+#define NB (COUT / 16)
+#define TAPS 9
+#define KSTEPS (TAPS * CB)
+#if KSTEPS % BATCH
+#error BATCH must divide the K steps
+#endif
+#if POOL && MT != 2
+#error POOL needs MT 2 (the two conv rows of an output row)
+#endif
+#if OUT_TEX && (COUT != 16 || NT != 1)
+#error OUT_TEX needs COUT 16 and NT 1
+#endif
+#if IN_TEX && (CIN != 16 || !POOL)
+#error IN_TEX needs CIN 16 and POOL
+#endif
+#define VERT (POOL || UP)
+#define STAGE (IN_TEX || UP)
+// POOL_REGS: the 32-lane kernels pool in registers too
+#ifndef POOL_REGS
+#define POOL_REGS 0
+#endif
+#define USE_LDS (POOL && LANES == 32 && !POOL_REGS)
+// BY_BLOCK: the K loop goes over the channel blocks with the 9 taps unrolled (the same sums in another order), so an
+// offset is a few constants added to the unit's first one. For the layers it measured no slower on with RADV, 4 to 7:
+// the pooled ones and those with 16 output channels lost up to 11%
+#define BY_BLOCK (CIN > 16 && COUT > 16 && !VERT && TAPS % BATCH == 0)
+
+layout(local_size_x = LANES * WAVES) in;
+
+// W x H conv positions; output buffer WP pixels wide, outHB rows per channel block, outW x outH pixels stored;
+// input buffer inWP x inHB (UP: the low-res one; skip buffer skipWP x skipHB); unitsX x unitsY units
+layout(push_constant) uniform Constants { uint W, H, WP, unitsX, inHB, inWP, outW, outH, outHB, unitsY, skipWP, skipHB; };
+#if !IN_TEX
+layout(set = 0, binding = 1) readonly buffer InBuffer { uint In[]; };
+#endif
+layout(set = 0, binding = 2) readonly buffer WeightBuffer { uint Wt[]; };
+layout(set = 0, binding = 3) readonly buffer ScaleBuffer { float Scale[]; };
+layout(set = 0, binding = 4) readonly buffer BiasBuffer { float Bias[]; };
+#if !OUT_TEX
+layout(set = 0, binding = 5) buffer OutBuffer { uint Out[]; };
+#endif
+#if IN_TEX || SKIP_TEX
+layout(set = 0, binding = 6) uniform utexture2D InTex; // XeFG's own view
+#define OUT_TEX_BINDING 7
+#elif UP
+layout(set = 0, binding = 6) readonly buffer SkipBuffer { uint Skip[]; };
+#define OUT_TEX_BINDING 7
+#else
+#define OUT_TEX_BINDING 6
+#endif
+#if OUT_TEX
+layout(set = 0, binding = OUT_TEX_BINDING, rgba32ui) uniform writeonly uimage2D OutTex; // XeFG's own view
+#endif
+
+uint Requant(int s, uint oc)
+{
+	const float f = float(s) * Scale[oc] + Bias[oc];
+	return uint(clamp(int(f), LO, 127)) & 0xFF;
+}
+
+// Word offsets
+uint OutOffset(uint cb, uint x, uint y) { return ((cb * outHB + y + 1) * WP + x + 1) * 4; }
+uint InOffset(uint cb, uint bx, uint by) { return ((cb * inHB + by) * inWP + bx) * 4; }
+
+#if USE_LDS
+shared int LDS[WAVES * MT * NT * 256];
+#endif
+
+#if STAGE
+// Per wave: the unit's input pixels [CB][MT + 2 rows][18 columns] x 16 bytes
+#define SROWS (MT + 2)
+#define SCOLS 18
+#define SWORDS (CB * SROWS * SCOLS * 4)
+shared uint Stage[WAVES * SWORDS];
+
+ivec4 Bytes(uint v) { return ivec4(int(v << 24) >> 24, int(v << 16) >> 24, int(v << 8) >> 24, int(v) >> 24); }
+
+#if UP
+uvec4 LowAt(uint cb, int x, int y)
+{
+	const uint at = ((cb * inHB + uint(y + 1)) * inWP + uint(x + 1)) * 4;
+	return uvec4(In[at], In[at + 1], In[at + 2], In[at + 3]);
+}
+#endif
+
+// Input pixel (x, y) of channel block cb as XeFG's layer reads it
+uvec4 Input(uint cb, int x, int y)
+{
+#if IN_TEX
+	// Texels outside read 0, so XeFG's padding is -128
+	const ivec2 size = textureSize(InTex, 0);
+	uvec4 t = uvec4(0);
+	if (x >= 0 && y >= 0 && x < size.x && y < size.y)
+		t = texelFetch(InTex, ivec2(x, y), 0);
+	return t + 0x80808080u;
+#else
+	if (x < 0 || y < 0 || x >= int(W) || y >= int(H))
+		return uvec4(0);
+	const int nx = x / 2, ny = y / 2, fx = (x & 1) != 0 ? nx + 1 : nx - 1, fy = (y & 1) != 0 ? ny + 1 : ny - 1;
+	const uvec4 nn = LowAt(cb, nx, ny), ff = LowAt(cb, fx, fy), nf = LowAt(cb, nx, fy), fn = LowAt(cb, fx, ny);
+#if SKIP_TEX
+	const uvec4 skip = texelFetch(InTex, ivec2(x, y), 0);
+#else
+	const uint at = ((cb * skipHB + uint(y + 1)) * skipWP + uint(x + 1)) * 4;
+	const uvec4 skip = uvec4(Skip[at], Skip[at + 1], Skip[at + 2], Skip[at + 3]);
+#endif
+	uvec4 o;
+	for (uint k = 0; k < 4; k++)
+	{
+		const ivec4 v = (Bytes(nn[k]) * 9 + Bytes(ff[k]) + (Bytes(nf[k]) + Bytes(fn[k])) * 3) / 16;
+		const uvec4 u = uvec4(clamp(Bytes(skip[k]) + v, 0, 127));
+		o[k] = u.x | (u.y << 8) | (u.z << 16) | (u.w << 24);
+	}
+	return o;
+#endif
+}
+#endif
+
+// Conv position of pixel tile m of a unit: x of its first pixel, row
+#if VERT
+#define TILE_X(m) (ux * 16)
+#define TILE_Y(m) (row * MT + (m))
+#else
+#define TILE_X(m) ((ux * MT + (m)) * 16)
+#define TILE_Y(m) (row)
+#endif
+
+// Operand word offsets of K step s_: weight tile of oc tile n; activation tile of pixel tile m (its first pixel with the
+// tap's shift: the halo makes conv position x read buffer column x + dx), in the tensor or among the staged pixels.
+// BY_BLOCK: of tap s_ of channel block `block`, from the unit's first offsets
+#if BY_BLOCK
+#define W_OFF(s_, n) (wtBase + block * 64 + ((n) * TAPS + (s_)) * (CB * 64))
+#define A_OFF(s_, m) (inBase + block * plane + ((s_) / KS) * pitch + ((s_) % KS + (m) * 16) * 4)
+#else
+#define W_OFF(s_, n) ((((ng * NT + (n)) * TAPS + (s_) / CB) * CB + (s_) % CB) * 64)
+#define A_OFF(s_, m) InOffset((s_) % CB, TILE_X(m) + ((s_) / CB) % KS, TILE_Y(m) + ((s_) / CB) / KS)
+#define S_OFF(s_, m) (wave * SWORDS + ((((s_) % CB) * SROWS + (m) + ((s_) / CB) / KS) * SCOLS + ((s_) / CB) % KS) * 4)
+#endif
+
+#define STEP(s_, u_) min((s_) + (u_), uint(KSTEPS - 1))
+// Matrices of a batch p: weights p<u>W<n>, activations p<u>X<m>; accumulators c<m><n>
+#define DECL_W(p, z, n) MatA p##W##n;
+#define DECL_X(p, z, m) MatB p##X##m;
+#define DECL_U(p, z, u) ALL_N(DECL_W, p##u, 0) ALL_M(DECL_X, p##u, 0)
+#define DECL(p) ALL_U(DECL_U, p, 0)
+#define LOAD_W(p, s_, n) coopMatLoad(p##W##n, Wt, W_OFF(s_, n), 4, gl_CooperativeMatrixLayoutRowMajor);
+#if STAGE
+#define LOAD_X(p, s_, m) coopMatLoad(p##X##m, Stage, S_OFF(s_, m), 4, gl_CooperativeMatrixLayoutColumnMajor);
+#else
+#define LOAD_X(p, s_, m) coopMatLoad(p##X##m, In, A_OFF(s_, m), 4, gl_CooperativeMatrixLayoutColumnMajor);
+#endif
+#define LOAD_U(p, s_, u) ALL_N(LOAD_W, p##u, STEP(s_, u)) ALL_M(LOAD_X, p##u, STEP(s_, u))
+#define LOAD(p, s_) ALL_U(LOAD_U, p, s_)
+#define MMA_N(p, m, n) c##m##n = coopMatMulAdd(p##W##n, p##X##m, c##m##n);
+#define MMA_M(p, z, m) ALL_N(MMA_N, p, m)
+#define MMA_U(p, z, u) ALL_M(MMA_M, p##u, 0)
+#define MMA(p) ALL_U(MMA_U, p, 0)
+#define ZERO_N(z, m, n) MatC c##m##n = MatC(0);
+#define ZERO_M(z, y, m) ALL_N(ZERO_N, 0, m)
+
+uint ng, ux, row, chan0, pixel;
+bool unitInside;
+
+#if RDNA3 && !USE_LDS
+// The other layout's: the sums are of channels 2 * r + l / 16
+uvec4 PixelOf(uint oc0, int sums[OWNED])
+{
+	const uint upper = gl_SubgroupInvocationID / 16;
+	uint b[OWNED];
+	for (uint r = 0; r < OWNED; r++)
+		b[r] = Requant(sums[r], oc0 + upper + 2 * r);
+	return PixelDwords(b);
+}
+#endif
+
+#if OUT_TEX && RDNA3
+// The sums this invocation owns of pixel tile m -> its pixel's texel (invocation ^ 16 stores the same one)
+void FinishTexel(uint m, int sums[OWNED])
+{
+	const uvec4 o = PixelOf(0, sums);
+	const uint x = TILE_X(m) + pixel, y = TILE_Y(m);
+	if (unitInside && x < outW && y < outH)
+		imageStore(OutTex, ivec2(x, y), o);
+}
+#elif OUT_TEX && LANES == 64
+// The sums this invocation owns of pixel tile m -> one dword of its pixel's texel. Invocations l ^ 16, l ^ 32, l ^ 48
+// have the others (PortMatrix.glsl), the first 16 (dword 0) store the texel
+void FinishTexel(uint m, int sums[OWNED])
+{
+	uint o = 0;
+	for (uint r = 0; r < OWNED; r++)
+		o |= Requant(sums[r], chan0 + r) << (8 * r);
+	const uint p16 = subgroupShuffleXor(o, 16), p32 = subgroupShuffleXor(o, 32), p48 = subgroupShuffleXor(o, 48);
+	const uint x = TILE_X(m) + pixel, y = TILE_Y(m);
+	if (unitInside && gl_SubgroupInvocationID < 16 && x < outW && y < outH)
+		imageStore(OutTex, ivec2(x, y), uvec4(o, p32, p16, p48));
+}
+#elif OUT_TEX
+// The sums this invocation owns of pixel tile m -> its pixel's texel, with the other 8 channels from invocation ^ 16
+// (which stores the same texel)
+void FinishTexel(uint m, int sums[OWNED])
+{
+	uvec2 o = uvec2(0);
+	for (uint r = 0; r < OWNED; r++)
+		o[r / 4] |= Requant(sums[r], chan0 + r) << (8 * (r % 4));
+	const uvec2 p = subgroupShuffleXor(o, 16);
+	const uint x = TILE_X(m) + pixel, y = TILE_Y(m);
+	if (unitInside && x < outW && y < outH)
+		imageStore(OutTex, ivec2(x, y), chan0 == 0 ? uvec4(o, p) : uvec4(p, o));
+}
+#elif !POOL && RDNA3
+// The sums this invocation owns of pixel tile m, output channel tile n -> their bytes of the output tensor
+void Finish(uint m, uint n, int sums[OWNED])
+{
+	const uint x = TILE_X(m) + pixel, y = TILE_Y(m), upper = gl_SubgroupInvocationID / 16;
+	const uvec4 o = PixelOf((ng * NT + n) * 16, sums);
+	if (unitInside && x < outW && y < outH)
+	{
+		const uint at = OutOffset(ng * NT + n, x, y) + 2 * upper;
+		Out[at] = upper == 0 ? o.x : o.z;
+		Out[at + 1] = upper == 0 ? o.y : o.w;
+	}
+}
+#elif !USE_LDS
+// The sums this invocation owns of pixel tile m, output channel tile n -> their bytes of the output tensor
+void Finish(uint m, uint n, int sums[OWNED])
+{
+	const uint x = TILE_X(m) + pixel, y = TILE_Y(m);
+	const uint oc0 = (ng * NT + n) * 16 + chan0;
+	uint o[OWNED / 4];
+	for (uint q = 0; q < OWNED / 4; q++)
+	{
+		o[q] = 0;
+		for (uint k = 0; k < 4; k++)
+			o[q] |= Requant(sums[4 * q + k], oc0 + 4 * q + k) << (8 * k);
+	}
+
+	if (unitInside && x < outW && y < outH)
+	{
+		const uint at = OutOffset(ng * NT + n, x, y) + chan0 / 4;
+		for (uint q = 0; q < OWNED / 4; q++)
+			Out[at + q] = o[q];
+	}
+}
+#endif
+
+#if POOL && !USE_LDS && RDNA3
+// As the other layout's below, each half of the pixel's invocations stores two of its dwords
+void FinishPool(uint n, int top[OWNED], int bottom[OWNED])
+{
+	int best[OWNED];
+	for (uint r = 0; r < OWNED; r++)
+	{
+		const int v = max(top[r], bottom[r]);
+		best[r] = max(v, subgroupShuffleXor(v, 1));
+	}
+	const uvec4 o = PixelOf((ng * NT + n) * 16, best);
+	const uint x = ux * 8 + pixel / 2, upper = gl_SubgroupInvocationID / 16;
+	if (unitInside && pixel % 2 == 0 && x < outW && row < outH)
+	{
+		const uint at = OutOffset(ng * NT + n, x, row) + 2 * upper;
+		Out[at] = upper == 0 ? o.x : o.z;
+		Out[at + 1] = upper == 0 ? o.y : o.w;
+	}
+}
+#elif POOL && !USE_LDS
+// The sums this invocation owns of output channel tile n in the unit's two conv rows (pixel tiles 0 and 1), 2x2 max with
+// the next pixel's (invocation l ^ 1) -> the pooled pixel's bytes, stored by the even pixels
+void FinishPool(uint n, int top[OWNED], int bottom[OWNED])
+{
+	const uint oc0 = (ng * NT + n) * 16 + chan0;
+	uint o[OWNED / 4];
+	for (uint q = 0; q < OWNED / 4; q++)
+	{
+		o[q] = 0;
+		for (uint k = 0; k < 4; k++)
+		{
+			const int v = max(top[4 * q + k], bottom[4 * q + k]);
+			o[q] |= Requant(max(v, subgroupShuffleXor(v, 1)), oc0 + 4 * q + k) << (8 * k);
+		}
+	}
+	const uint x = ux * 8 + pixel / 2;
+	if (unitInside && pixel % 2 == 0 && x < outW && row < outH)
+	{
+		const uint at = OutOffset(ng * NT + n, x, row) + chan0 / 4;
+		for (uint q = 0; q < OWNED / 4; q++)
+			Out[at + q] = o[q];
+	}
+}
+#endif
+
+void main()
+{
+	const uint wave = gl_SubgroupID, lane = gl_SubgroupInvocationID;
+	ng = gl_WorkGroupID.y;
+	const uint unitAll = gl_WorkGroupID.x * WAVES + wave;
+	const uint unit = min(unitAll, unitsX * unitsY - 1);
+	ux = unit % unitsX, row = unit / unitsX;
+	unitInside = unitAll < unitsX * unitsY;
+
+#if STAGE
+	// Stage the unit's input pixels: rows TILE_Y(0) - 1 .., columns TILE_X(0) - 1 ..
+	for (uint j = 0; j < (CB * SROWS * SCOLS + LANES - 1) / LANES; j++)
+	{
+		const uint i = min(j * LANES + lane, uint(CB * SROWS * SCOLS - 1));
+		const uint p = i % (SROWS * SCOLS);
+		const int x = int(TILE_X(0)) - 1 + int(p % SCOLS), y = int(TILE_Y(0)) - 1 + int(p / SCOLS);
+		const uvec4 t = Input(i / (SROWS * SCOLS), x, y);
+		const uint at = wave * SWORDS + i * 4;
+		Stage[at] = t.x;
+		Stage[at + 1] = t.y;
+		Stage[at + 2] = t.z;
+		Stage[at + 3] = t.w;
+	}
+	barrier();
+#endif
+
+	ALL_M(ZERO_M, 0, 0)
+
+	// Batches of BATCH steps, double buffered: the next batch's loads go out before this one's multiplies
+	DECL(b0) DECL(b1)
+#if BY_BLOCK
+	const uint plane = inHB * inWP * 4, pitch = inWP * 4;
+	const uint wtBase = ng * NT * KSTEPS * 64, inBase = TILE_Y(0) * pitch + TILE_X(0) * 4;
+	uint block = 0;
+	LOAD(b0, 0)
+#if UNROLL_K
+	[[unroll]]
+#endif
+	for (uint next = 1; next <= CB; next++)
+	{
+		[[unroll]]
+		for (uint t = 0; t + 2 * BATCH <= TAPS; t += 2 * BATCH)
+		{
+			LOAD(b1, t + BATCH)
+			MMA(b0)
+			LOAD(b0, t + 2 * BATCH)
+			MMA(b1)
+		}
+		// The block's last batch, after the loads of the next one's first
+		block = min(next, uint(CB - 1));
+		LOAD(b1, 0)
+		MMA(b0)
+#define MOVE_W(z, u, n) b0##u##W##n = b1##u##W##n;
+#define MOVE_X(z, u, m) b0##u##X##m = b1##u##X##m;
+#define MOVE_U(z, y, u) ALL_N(MOVE_W, 0, u) ALL_M(MOVE_X, 0, u)
+		ALL_U(MOVE_U, 0, 0)
+	}
+#else
+	LOAD(b0, 0)
+#if UNROLL_K
+	[[unroll]]
+#endif
+	for (uint s = 0; s + 2 * BATCH <= KSTEPS; s += 2 * BATCH)
+	{
+		LOAD(b1, s + BATCH)
+		MMA(b0)
+		LOAD(b0, s + 2 * BATCH)
+		MMA(b1)
+	}
+#if (KSTEPS / BATCH) % 2
+	MMA(b0)
+#endif
+#endif
+
+#if USE_LDS
+	// All tiles to shared memory, column major (word pixel * 16 + channel)
+#define STORE_N(z, m, n) coopMatStore(c##m##n, LDS, (wave * MT * NT + m * NT + n) * 256, 16, gl_CooperativeMatrixLayoutColumnMajor);
+#define STORE_M(z, y, m) ALL_N(STORE_N, 0, m)
+	ALL_M(STORE_M, 0, 0)
+	barrier();
+#define SUM(m, n, px, oc) LDS[(wave * MT * NT + (m) * NT + (n)) * 256 + (px) * 16 + (oc)]
+#endif
+
+#if USE_LDS
+	// Invocation: pooled pixel q = lane % 8 of the unit, channels (lane / 8) * 4 .. + 3 of every oc tile
+	const uint q = lane % 8, oc4 = (lane / 8) * 4;
+	const uint x = ux * 8 + q;
+	for (uint n = 0; n < NT; n++)
+	{
+		uint o = 0;
+		for (uint k = 0; k < 4; k++)
+		{
+			const int best = max(max(SUM(0, n, 2 * q, oc4 + k), SUM(0, n, 2 * q + 1, oc4 + k)),
+				max(SUM(1, n, 2 * q, oc4 + k), SUM(1, n, 2 * q + 1, oc4 + k)));
+			o |= Requant(best, (ng * NT + n) * 16 + oc4 + k) << (8 * k);
+		}
+		if (unitInside && x < outW && row < outH)
+			Out[OutOffset(ng * NT + n, x, row) + oc4 / 4] = o;
+	}
+#elif RDNA3
+	pixel = lane % 16;
+#else
+	const uvec2 first = coopMatGetCoordinateEXT(c00, 0);
+	chan0 = first.x, pixel = first.y;
+#endif
+#if OUT_TEX
+#define TEXEL_M(z, y, m) FinishTexel(m, OWNED_SUMS(c##m##0));
+	ALL_M(TEXEL_M, 0, 0)
+#elif POOL && !USE_LDS
+#define POOL_N(z, y, n) FinishPool(n, OWNED_SUMS(c0##n), OWNED_SUMS(c1##n));
+	ALL_N(POOL_N, 0, 0)
+#elif !POOL
+#define FINISH_N(z, m, n) Finish(m, n, OWNED_SUMS(c##m##n));
+#define FINISH_M(z, y, m) ALL_N(FINISH_N, 0, m)
+	ALL_M(FINISH_M, 0, 0)
+#endif
+}
