@@ -1,0 +1,31 @@
+name: dgVoodoo2 trial
+on:
+  push:
+    branches: ["trial/chat-dgvoodoo"]
+permissions:
+  contents: read
+jobs:
+  look:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - shell: pwsh
+        run: |
+          foreach ($v in '2_87_8', '2_87_6') {
+            $tag = 'v' + $v.Replace('_', '.')
+            foreach ($t in $tag, $tag.Substring(1)) {
+              $u = "https://github.com/dege-diosg/dgVoodoo2/releases/download/$t/dgVoodoo$v.zip"
+              try { Invoke-WebRequest $u -OutFile "$v.zip" -ErrorAction Stop; "GOT $u"; break } catch { "no $u $($_.Exception.Message)" }
+            }
+          }
+          $rel = Invoke-RestMethod https://api.github.com/repos/dege-diosg/dgVoodoo2/releases?per_page=3 -Headers @{ Authorization = "Bearer ${{ github.token }}" }
+          $rel | ForEach-Object { "== $($_.tag_name) $($_.published_at)"; $_.assets | ForEach-Object { "$($_.name) $($_.size) $($_.digest) $($_.updated_at) $($_.browser_download_url)" } }
+          foreach ($z in Get-ChildItem *.zip) { (Get-FileHash $z).Hash + ' ' + $z.Name; Expand-Archive $z "x_$($z.BaseName)" -Force; Get-ChildItem "x_$($z.BaseName)" -Recurse -File | ForEach-Object { "$($_.Length) $((Get-FileHash $_).Hash) $($_.FullName)" } }
+          Get-ChildItem x_* -Recurse -Filter dgVoodoo.conf | Select-Object -First 1 | Get-Content
+          Get-ChildItem x_* -Recurse -Include *icense*, *eadme*.htm*, *.txt | ForEach-Object { "### $($_.FullName)"; (Get-Content $_ -Raw) -replace '<[^>]+>', ' ' | Select-String -Pattern '(?i)(redistribut|licen|free to|permission).{0,300}' -AllMatches | ForEach-Object { $_.Matches.Value } | Select-Object -First 12 }
+          Get-Item C:\Windows\SysWOW64\d3d8.dll, C:\Windows\SysWOW64\ddraw.dll -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName) $($_.VersionInfo.FileVersion)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: got
+          path: "*.zip"
+          retention-days: 3
