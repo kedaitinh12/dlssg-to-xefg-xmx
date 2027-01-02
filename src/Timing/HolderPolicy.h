@@ -29,8 +29,8 @@ inline uint32_t ProcessOf(std::wstring_view counter, uint32_t luidHigh, uint32_t
 		size_t digits = 0u;
 		for (; !counter.empty() && v <= UINT32_MAX; counter.remove_prefix(1u), ++digits)
 		{
-			const wchar_t c = counter.front(), small = static_cast<wchar_t>(c | 32);
-			const uint32_t d = c >= L'0' && c <= L'9' ? static_cast<uint32_t>(c - L'0') : base == 16u && small >= L'a' && small <= L'f' ? static_cast<uint32_t>(small - L'a') + 10u : base;
+			const wchar_t c = counter.front(), letter = static_cast<wchar_t>(c | 32);
+			const uint32_t d = c >= L'0' && c <= L'9' ? static_cast<uint32_t>(c - L'0') : base == 16u && letter >= L'a' && letter <= L'f' ? static_cast<uint32_t>(letter - L'a') + 10u : base;
 			if (d >= base)
 				break;
 			v = v * base + d;

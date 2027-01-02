@@ -1,6 +1,12 @@
 // Just enough of the Win32 API to syntax check the Windows-only sources on Linux (tests/vulkan_runtime/check_syntax.sh).
 // Nothing here runs, the declarations are the real ones' shapes.
 #pragma once
+
+// Names that Windows' own headers take (rpcndr.h, minwindef.h): a variable of such a name builds everywhere but there
+#define small char
+#define near
+#define far
+#define hyper __int64
 #include <cstddef>
 #include <cstdint>
 #include <cwchar>
