@@ -373,7 +373,7 @@ namespace HudlessColors
 		// mostly does. What is of another moment does neither
 		if (mayHaveGrain && flat >= MostNoise && flat < MostGrain)
 		{
-			size_t lighter = 0, darker = 0, far = 0;
+			size_t lighter = 0, darker = 0, beyond = 0;
 			for (size_t i = 0; i < count; i++)
 			{
 				if (samples[i].around >= 0.02f || weight[i] == 0.0f)
@@ -381,9 +381,9 @@ namespace HudlessColors
 				const Color y = map(own[i]);
 				const float by = seen[i][0] - y[0] + seen[i][1] - y[1] + seen[i][2] - y[2];
 				(by > 0.0f ? lighter : darker)++;
-				far += off[i] > 2.5f * flat;
+				beyond += off[i] > 2.5f * flat;
 			}
-			map.grain = lighter + darker >= 256 && (std::min)(lighter, darker) * 5 >= (lighter + darker) * 2 && far * 20 <= lighter + darker;
+			map.grain = lighter + darker >= 256 && (std::min)(lighter, darker) * 5 >= (lighter + darker) * 2 && beyond * 20 <= lighter + darker;
 		}
 		map.slack = std::clamp(3.5f * flat, 0.03f, map.grain ? 0.065f : 0.05f);
 		map.slackAround = std::clamp(2.5f * most(0.04f, 1.0f, flat), 0.02f, MostAround);
