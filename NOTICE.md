@@ -378,6 +378,10 @@ Fork arithmetic modifications in W1c (only two locations):
   camera, all of its buffers by address. That the step waits for the composition, is recorded late if another one comes (`src/MfgPort/Aco/AcoCompose.h`), and how both
   pictures are compared, are after `DeferTail`, `LateTail` and `MeasureCompose` of Valarck's `src/TunedNative.inl` (GPL-3.0), `tests/aco/compose.h` after
   `check_overclockers.cpp`.
+- `src/MfgPort/Aco/aco_rdna2.bin`, for RX 6000 and the other chips of RDNA 2, is what `tools/aco/BuildAcoRdna2.py` makes with the same compiler of this mod's kernels for these cards on Vulkan
+  (see above, in shapes of Valarck's) and of his layers 7 and 9 (`third_party/delta_fg/networks`). That ACO's code for such kernels can be given to AMD's Direct3D 12 driver, the metadata that an
+  RX 6000's driver takes, and the layers in plain sums of `tests/aco/aco_rdna2_test.cpp` are from `experiments/aco-win-rdna2` and `src/aco` of **Valarck's dlssg-to-xefg** (GPL-3.0). None of his
+  compiled objects is used.
 
 ### The U-Net in one chain on tensor cores (upstream dlssg-to-xefg after build 25)
 - `src/MfgPort/Cuda/xefg_cuda_chain.cu` (the kernels, how weights and tensors lie in memory), `xefg_cuda_chain_variants.inc` and
