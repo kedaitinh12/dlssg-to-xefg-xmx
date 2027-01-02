@@ -192,7 +192,9 @@ bool FollowTheEnd(const VulkanGame& game, PFN_vkGetDeviceProcAddr function, VkDe
 		const auto own = [code](auto hook) { using H = decltype(hook); return code == H::at || code == reinterpret_cast<void*>(&H::Call); };
 		if (own(DestroyHook<0>{}) || own(DestroyHook<1>{}) || own(DestroyHook<2>{}))
 			any = true;
-		else if (game.canBeHooked && !game.canBeHooked(code))
+		// The functions of Vulkan's loader that only pass a call on are too short for it. This one isn't one of them, but it can begin with a jump to where it
+		// is, which is as long as the one that is put there
+		else if (*static_cast<const uint8_t*>(code) != 0xE9u && game.canBeHooked && !game.canBeHooked(code))
 			continue;
 		else if (!DestroyHook<0>::at)
 			any = DestroyHook<0>::Put(code) || any;
