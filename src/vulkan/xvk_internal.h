@@ -964,6 +964,7 @@ private:
         bool byImage = false;  // this pair goes by it
         bool byAlpha = false;  // which is made of the shown one's alpha
         bool watchedByAlpha = false; // and whether the watch was told of one like that
+        bool watchedGrained = false; // and of ones with the shown ones' film grain
         HudTier::CleanerUiBy by = HudTier::CleanerUiBy::Itself; // and what was seen of it
         bool look = false;     // or only counts whether it could
 
@@ -1120,7 +1121,7 @@ public:
         return offered_.view && offered_.format == format && offered_.width == width && offered_.height == height ? offered_.view : VK_NULL_HANDLE;
     }
     void NoteOfferedWritten() noexcept { offered_.written = true; }
-    void SetCleanerUiPair(uint32_t pair, Resource* older, Resource* newer, Resource* olderShown, Resource* newerShown, bool alone, bool byAlpha) noexcept
+    void SetCleanerUiPair(uint32_t pair, Resource* older, Resource* newer, Resource* olderShown, Resource* newerShown, bool alone, bool byAlpha, bool grained) noexcept
     {
         cleanerUiAlone_.store(alone, std::memory_order_release);
         const bool both = pair && older && newer, shown = olderShown && newerShown;
@@ -1129,6 +1130,7 @@ public:
         cleanerUiShown_[0].store(shown ? olderShown : nullptr, std::memory_order_release);
         cleanerUiShown_[1].store(shown ? newerShown : nullptr, std::memory_order_release);
         cleanerUiByAlpha_.store(both && byAlpha, std::memory_order_release);
+        cleanerUiGrained_.store(both && grained, std::memory_order_release);
         cleanerUiPair_.store(pair, std::memory_order_release);
     }
     Resource* CleanerUiImage(uint32_t which) const noexcept { return cleanerUiImages_[which].load(std::memory_order_acquire); }
@@ -1136,6 +1138,7 @@ public:
     Resource* CleanerUiShown(uint32_t which) const noexcept { return cleanerUiShown_[which].load(std::memory_order_acquire); }
     bool IsCleanerUiMade() const noexcept { return cleanerUiMade_.load(std::memory_order_acquire); } // it makes them where the game gives none
     bool IsCleanerUiAlone() const noexcept { return cleanerUiAlone_.load(std::memory_order_acquire); } // by those pictures or not at all
+    bool IsCleanerUiGrained() const noexcept { return cleanerUiGrained_.load(std::memory_order_acquire); } // they have the shown ones' film grain
     bool IsCleanerUiByAlpha() const noexcept { return cleanerUiByAlpha_.load(std::memory_order_acquire); } // they are made of the shown ones' alphas
     bool IsCleanerUiByImageReady() const noexcept { return cleanerUiByImage_.load(std::memory_order_acquire); }
     bool IsCleanerUiReady() const noexcept { return cleanerUiReady_.load(std::memory_order_acquire); }
@@ -1464,6 +1467,7 @@ private:
     std::atomic<bool> cleanerUiByImage_{false};   // the pipelines for those
     std::atomic<bool> cleanerUiMade_{false};      // and the ones that make them
     std::atomic<bool> cleanerUiByAlpha_{false};
+    std::atomic<bool> cleanerUiGrained_{false};
     struct Offered { VkImageView view = VK_NULL_HANDLE; VkFormat format = VK_FORMAT_UNDEFINED; uint32_t width = 0, height = 0; bool written = false; } offered_;
     std::mutex interfaceShownMutex_;
     Program interfaceShownProgram_;

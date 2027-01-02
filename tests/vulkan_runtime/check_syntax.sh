@@ -85,6 +85,7 @@ sources=(
 	src/MfgPort/Wmma/MfgUNetChainPolicy.h
 	src/MfgPort/Aco/AcoUNetPolicy.h
 	src/MfgPort/Aco/AcoUNetD3d12.h
+	src/MfgPort/Aco/AcoFirstRun.h
 	src/MfgPort/Aco/AcoCompose.h
 	src/MfgPort/Aco/AcoUNetRuntime.h
 	tests/vulkan_runtime/tensor_api_check.cpp
@@ -106,6 +107,7 @@ sources=(
 	src/BridgeFaultTest.h
 	src/Log.cpp
 	src/MvEdgeFixPolicy.h
+	src/HudGrain.h
 	src/HudTierPass.cpp
 	src/HudByAlpha.cpp
 	src/CleanTrails.cpp

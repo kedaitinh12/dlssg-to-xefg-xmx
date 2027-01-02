@@ -10,7 +10,10 @@
 //   2 = Tier 3 Static HUD Update (compare CurrReal vs PrevReal -> update r8ui StaticCount + groupshared reduction)
 //   3 = Tier 3 Static HUD Composite (copy CurrReal where StaticCount >= 4 -> OutColor)
 //   4 = Tier 3 Hybrid Fused Composite (3x3 dilated |Real - Hudless| > Tolerance OR StaticCount >= 4 -> OutColor in 1 pass)
-//   6 = Opt-in HUD alpha blending (Tier 2 with what is behind a translucent interface, by both real frames; in-place on OutColor)
+//   6 = Opt-in HUD alpha blending (Tier 2 with what is behind a translucent interface, by both real frames; in-place on OutColor). With a film grain in
+//       the picture (src/HudGrain.h, flag 16) Tier 2 for an opaque interface, too (flag 32: the two textures of the frame before aren't read)
+//   7 = Whether there is such a grain: of one tile in sixteen (HudGrainTile in src/HudGrain.h)
+//   8 = The picture without interface with that grain, for Cleaner UI: Real but where there is interface, and Hudless there -> OutColor
 
 #ifndef HUD_MODE
 #define HUD_MODE 0
@@ -46,7 +49,7 @@ layout(set = 0, binding = 2, COLOR_FMT) uniform writeonly image2D OutColor;
 #endif
 
 layout(set = 0, binding = 3, std430) buffer CounterBuf {
-    uint Counts[4]; // [0] = diffCount (1/16 sample), [1] = staticCount (1/16 sample)
+    uint Counts[4]; // [0] = diffCount (1/16 sample), [1] = staticCount (1/16 sample), [2] = tiles with a film grain, [3] = how strong it is in them
 };
 
 #if HUD_MODE == 4
@@ -283,9 +286,75 @@ void main() {
         }
     }
 }
+#elif HUD_MODE == 7
+// As HudGrainLookCS in HudTierPass.cpp. Tolerance: a larger difference is none of a grain
+shared uint sAbove;
+shared uint sBelow;
+shared uint sAmount;
+shared uint sOf;
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) {
+        sAbove = 0u;
+        sBelow = 0u;
+        sAmount = 0u;
+        sOf = 0u;
+    }
+    memoryBarrierShared();
+    barrier();
+
+    uvec2 at = gl_WorkGroupID.xy * 32u + gl_LocalInvocationID.xy + 12u;
+    if (at.x < Width && at.y < Height) {
+        vec3 apart = imageLoad(TexA, ivec2(at)).rgb - imageLoad(TexB, ivec2(at)).rgb;
+        float most = max(abs(apart.r), max(abs(apart.g), abs(apart.b)));
+        if (most <= Tolerance) {
+            atomicAdd(sOf, 1u);
+            atomicAdd(sAmount, uint(most * 4096.0 + 0.5));
+            if (most > ((Flags & 64u) != 0u ? 0.004 : 3.5 / 255.0)) {
+                if (apart.r + apart.g + apart.b > 0.0) atomicAdd(sAbove, 1u);
+                else atomicAdd(sBelow, 1u);
+            }
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+
+    // An interface is lighter or darker than the scene, a grain is both
+    uint less = min(sAbove, sBelow);
+    if (gl_LocalInvocationIndex == 0u && less >= 2u && less * 4u >= sAbove + sBelow) {
+        atomicAdd(Counts[2], 1u);
+        atomicAdd(Counts[3], (sAmount + sOf / 2u) / sOf);
+    }
+}
+#elif HUD_MODE == 8
+// Tolerance: how large the grain is
+shared float sApart[100];
+
+void main() {
+    ivec2 maxCoord = ivec2(int(Width) - 1, int(Height) - 1);
+    ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy * 8u) - ivec2(1, 1);
+    for (uint i = gl_LocalInvocationIndex; i < 100u; i += 64u) {
+        ivec2 q = clamp(tileOrigin + ivec2(int(i % 10u), int(i / 10u)), ivec2(0), maxCoord);
+        vec3 apart = abs(imageLoad(TexA, q).rgb - imageLoad(TexB, q).rgb);
+        sApart[i] = max(apart.r, max(apart.g, apart.b));
+    }
+    memoryBarrierShared();
+    barrier();
+
+    uvec2 id = gl_GlobalInvocationID.xy;
+    if (id.x < Width && id.y < Height) {
+        // HudStays in HudGrain.h
+        uint middle = (gl_LocalInvocationID.y + 1u) * 10u + gl_LocalInvocationID.x + 1u, n = 0u;
+        for (uint i = 0u; i < 9u; ++i)
+            n += sApart[middle - 11u + i / 3u * 10u + i % 3u] > Tolerance ? 1u : 0u;
+        bool stays = sApart[middle] > 2.0 * Tolerance || n >= (sApart[middle] > Tolerance ? 2u : 5u);
+        imageStore(OutColor, ivec2(id), stays ? imageLoad(TexB, ivec2(id)) : imageLoad(TexA, ivec2(id)));
+    }
+}
 #elif HUD_MODE == 6
 // As kHudAlphaHlsl in HudTierPass.cpp, and SumHudAlpha, HudThrough and BlendHudAlpha in HudTierPolicy.h.
-// Of the tile and a pixel around it: the scene's change squared, that times the picture's, the picture's squared, how sure the interface is
+// Of the tile and a pixel around it: the scene's change squared, that times the picture's, the picture's squared, how sure the interface is. With a grain
+// the last one is how far the two pictures are apart, and Tolerance is how large that may be and still go along
 shared vec4 sSums[100];
 shared uint sAny;
 shared uint sCount;
@@ -301,7 +370,19 @@ float through() {
                     sSums[middle + 1u].xy + sSums[middle + 9u].xy + sSums[middle + 10u].xy + sSums[middle + 11u].xy);
     float t = clamp(sums.y / (sums.x + 0.0001038), 0.0, 1.0);
     float unexplained = max(own.z - 2.0 * t * own.y + t * t * own.x, 0.0);
-    return t * (1.0 - smoothstep(1.0, 4.0, unexplained / (0.0004152 + 0.02 * own.x)));
+    // Two grains are in the picture's change
+    float grain = (Flags & 16u) != 0u ? Tolerance * Tolerance : 0.0;
+    return t * (1.0 - smoothstep(1.0, 4.0, unexplained / (0.0004152 + 0.02 * own.x + grain)));
+}
+
+// With a grain: whether this is interface all the same, by how many are further apart than that around it (HudStays in HudGrain.h)
+bool stays() {
+    uint middle = (gl_LocalInvocationID.y + 1u) * 10u + gl_LocalInvocationID.x + 1u;
+    float own = sSums[middle].w;
+    uint n = 0u;
+    for (uint i = 0u; i < 9u; ++i)
+        n += sSums[middle - 11u + i / 3u * 10u + i % 3u].w > Tolerance ? 1u : 0u;
+    return own > 2.0 * Tolerance || n >= (own > Tolerance ? 2u : 5u);
 }
 
 void main() {
@@ -317,7 +398,8 @@ void main() {
     for (uint i = gl_LocalInvocationIndex; i < 100u; i += 64u) {
         ivec2 q = clamp(tileOrigin + ivec2(int(i % 10u), int(i / 10u)), ivec2(0), maxCoord);
         vec3 apart = abs(imageLoad(TexA, q).rgb - imageLoad(TexB, q).rgb);
-        float sure = smoothstep(1.5 / 255.0, 4.0 / 255.0, max(apart.r, max(apart.g, apart.b)));
+        float most = max(apart.r, max(apart.g, apart.b));
+        float sure = (Flags & 16u) != 0u ? most : smoothstep(1.5 / 255.0, 4.0 / 255.0, most);
         sSums[i] = vec4(0.0, 0.0, 0.0, sure);
         if (sure > 0.0) atomicOr(sAny, 1u);
     }
@@ -327,8 +409,9 @@ void main() {
     // Uniform across all 64 threads
     if (sAny == 0u && (Flags & 8u) == 0u) return;
 
+    const bool grain = (Flags & 16u) != 0u, before = (Flags & 32u) == 0u;
     for (uint j = gl_LocalInvocationIndex; j < 100u; j += 64u) {
-        if (sSums[j].w > 0.0) {
+        if (before && sSums[j].w > (grain ? Tolerance : 0.0)) {
             ivec2 q = clamp(tileOrigin + ivec2(int(j % 10u), int(j / 10u)), ivec2(0), maxCoord);
             vec3 scene = imageLoad(TexB, q).rgb - imageLoad(HudlessBefore, q).rgb;
             vec3 picture = imageLoad(TexA, q).rgb - imageLoad(RealBefore, q).rgb;
@@ -341,18 +424,20 @@ void main() {
     uvec2 id = gl_GlobalInvocationID.xy;
     if (id.x < Width && id.y < Height) {
         ivec2 p = ivec2(id);
-        float sure = sSums[(gl_LocalInvocationID.y + 1u) * 10u + gl_LocalInvocationID.x + 1u].w;
-        if (sure > 0.0 && (id.x & 3u) == 0u && (id.y & 3u) == 0u) atomicAdd(sCount, 1u);
+        float sure = grain ? 1.0 : sSums[(gl_LocalInvocationID.y + 1u) * 10u + gl_LocalInvocationID.x + 1u].w;
+        bool ui = grain ? stays() : sure > 0.0;
+        if (ui && (id.x & 3u) == 0u && (id.y & 3u) == 0u) atomicAdd(sCount, 1u);
         if ((Flags & 8u) != 0u) {
-            float opaque = sure > 0.0 ? sure * (1.0 - through()) : 0.0;
+            float opaque = ui ? sure * (1.0 - (before ? through() : 0.0)) : 0.0;
             imageStore(OutColor, p, vec4(vec3(opaque), 1.0));
-        } else if (sure > 0.0) {
+        } else if (ui || (grain && (Flags & 2u) == 0u)) {
             if ((Flags & 2u) != 0u) {
                 imageStore(OutColor, p, vec4(1.0, 0.0, 1.0, 1.0));
             } else {
                 vec4 real = imageLoad(TexA, p);
                 vec3 scene = imageLoad(OutColor, p).rgb;
-                vec3 shown = real.rgb + through() * (scene - imageLoad(TexB, p).rgb);
+                float shows = !ui ? 1.0 : before ? through() : 0.0;
+                vec3 shown = real.rgb + shows * (scene - imageLoad(TexB, p).rgb);
                 imageStore(OutColor, p, vec4(mix(scene, shown, sure), real.a));
             }
         }

@@ -4,8 +4,10 @@
 #include "HudlessMatch.h"
 
 #include "D3DCompilerLoader.h"
+#include "HudGrain.h"
 #include "HudShaderCache.h"
 #include "Log.h"
+#include "Plugin.h"
 #include "StackRoom.h"
 #include "Util.h"
 
@@ -341,11 +343,11 @@ bool HudlessMatch::Learn()
 	try
 	{
 		PinThisModule();
-		std::thread([started] {
+		std::thread([started, mayHaveGrain = mayHaveGrain_] {
 			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 			try
 			{
-				started->map = HudlessColors::Learn(started->samples);
+				started->map = HudlessColors::Learn(started->samples, mayHaveGrain);
 			}
 			catch (...)
 			{
@@ -426,8 +428,8 @@ bool HudlessMatch::TakeLearnt(ID3D12Device* device, ID3D12GraphicsCommandList* l
 	right_ = 0u;
 	if (tells)
 		Log::Info("Cleaner UI: something changes the colors after the picture without HUD, by {:.1f} % in the mean. Learnt from {} pixels, {:.0f} % of them "
-			"are as expected within {:.1f} %, and {:.0f} % of the detail around", map.moves * 100.0f, job->samples.size(), map.fits * 100.0f,
-			map.slack * 100.0f, map.slackAround * 100.0f);
+			"are as expected within {:.1f} %, and {:.0f} % of the detail around{}", map.moves * 100.0f, job->samples.size(), map.fits * 100.0f,
+			map.slack * 100.0f, map.slackAround * 100.0f, map.grain ? ". There's a film grain over the frame" : "");
 	if (learning_)
 		since_ = frame_;
 	learning_ = unasked_ = false;
@@ -482,6 +484,10 @@ Microsoft::WRL::ComPtr<ID3D12Resource> HudlessMatch::Record(ID3D12Device* device
 		if (!device || !list || !shown || !bare || !width || !height)
 			return nullptr;
 		if (device_ && (device_.Get() != device || width_ != width || height_ != height))
+			Reset(&link);
+		// The option in the menu: one turned off takes back what was learnt with a grain, and one turned on may find what there was nothing to learn from
+		const bool grain = Plugin::options.hudGrain.load(std::memory_order_relaxed);
+		if (std::exchange(mayHaveGrain_, grain) != grain && (matching_ ? map_.grain : grain && link.Waits()))
 			Reset(&link);
 		const State told = link.Now();
 		++frame_;
@@ -627,6 +633,8 @@ Microsoft::WRL::ComPtr<ID3D12Resource> HudlessMatch::Record(ID3D12Device* device
 		Transit(list, picture.Get(), kInput, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		Dispatch(device, list, kMatch, shown, bare, picture.Get(), constants, (width + 7u) / 8u, (height + 7u) / 8u);
 		Transit(list, picture.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kInput);
+		if (map_.grain)
+			HudTier::NoteHudGrain(GetTickCount64(), static_cast<int32_t>(map_.slack * 255.0f));
 		recorded = true;
 		return picture;
 	}
