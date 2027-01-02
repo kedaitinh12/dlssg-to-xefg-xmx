@@ -3014,7 +3014,7 @@ jobs:
               $plain = "-set", "HudTierMode=5", "-set", "NetworkPath=$($model.path)"
               Run "XeFG's shaders from the files, $($model.name)" ($plain + ("-save", "e2e\files.bin"))
               Rename-Item "$files\programs.tsv" "programs.off"
-              Run "XeFG's shaders translated by the mod, $($model.name)" ($plain + ("-against", "e2e\files.bin", "-atmost", "2", "0.05"))
+              Run "XeFG's shaders translated by the mod, $($model.name)" ($plain + ("-against", "e2e\files.bin", "-atmost", "0", "0"))
               Rename-Item "$files\programs.off" "programs.tsv"
               $made = @(Get-ChildItem e2e\*.log | Select-String "translated `"dxil`"")
               $made | Select-Object -Last 3 | ForEach-Object { Write-Host $_.Line }

@@ -1,5 +1,6 @@
 #include "xvk_internal.h"
 #include "DxilSpirv.h"
+#include "SpirvFuse.h"
 
 #ifdef XEMFG_DXIL_SPIRV
 #include <dxil_spirv_c.h>
@@ -152,11 +153,12 @@ std::unique_ptr<Program> TranslateDxil(const std::string& sha256, const void* dx
 	dxil_spv_converter_set_root_constant_word_count(converter.it, words);
 
 	// As the files have it: the products of the GPU, buffers from wherever their first element is, and Vulkan's first memory model, since the game's device may not have
-	// the other one
+	// the other one. And sums as they are written, where the driver would be free to round once instead of twice: FuseProducts says where it is once
 	const dxil_spv_option_shader_i8_dot products{ { DXIL_SPV_OPTION_SHADER_I8_DOT }, DXIL_SPV_TRUE };
 	const dxil_spv_option_ssbo_alignment alignment{ { DXIL_SPV_OPTION_SSBO_ALIGNMENT }, 1 };
 	const dxil_spv_option_vulkan_memory_model memory{ { DXIL_SPV_OPTION_VULKAN_MEMORY_MODEL }, DXIL_SPV_FALSE };
-	for (const dxil_spv_option_base* option : { &products.base, &alignment.base, &memory.base })
+	const dxil_spv_option_precise_control sums{ { DXIL_SPV_OPTION_PRECISE_CONTROL }, DXIL_SPV_TRUE, DXIL_SPV_FALSE };
+	for (const dxil_spv_option_base* option : { &products.base, &alignment.base, &memory.base, &sums.base })
 		if (dxil_spv_converter_add_option(converter.it, option) != DXIL_SPV_SUCCESS)
 			return fail("an option that it doesn't know");
 
@@ -167,6 +169,7 @@ std::unique_ptr<Program> TranslateDxil(const std::string& sha256, const void* dx
 	auto program = std::make_unique<Program>();
 	program->sha256 = sha256;
 	program->spirv.assign(static_cast<const uint32_t*>(made.data), static_cast<const uint32_t*>(made.data) + made.size / 4);
+	FuseProducts(program->spirv);
 	program->pushConstantBytes = asked.constants ? words * 4 : 0;
 	const auto shape = VulkanDp4aPolicy::InspectSpirvInterface(program->spirv.data(), program->spirv.size());
 	if (!shape.valid)

@@ -367,6 +367,7 @@
     <ClInclude Include="src\vulkan\RayQueryWave32.h" />
     <ClInclude Include="src\vulkan\RemixRadeon.h" />
     <ClInclude Include="src\vulkan\DxilSpirv.h" />
+    <ClInclude Include="src\vulkan\SpirvFuse.h" />
     <ClInclude Include="src\vulkan\SpirvDotFuse.h" />
     <ClInclude Include="src\vulkan\FindHudlessVk.h" />
     <ClInclude Include="src\vulkan\Vkd3dInterop.h" />
