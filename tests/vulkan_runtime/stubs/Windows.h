@@ -3,10 +3,12 @@
 #pragma once
 
 // Names that Windows' own headers take (rpcndr.h, minwindef.h): a variable of such a name builds everywhere but there
+#ifdef XEMFG_NAMES_OF_WINDOWS // check_syntax.sh
 #define small char
 #define near
 #define far
 #define hyper __int64
+#endif
 #include <cstddef>
 #include <cstdint>
 #include <cwchar>
