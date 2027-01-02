@@ -87,6 +87,8 @@ jobs:
       # The limits are a little over what the same driver gave when they were written: a picture that is wrong is off by tens
       - name: Generated frames
         run: |
+          # The containers before wrote it as root, and nobody else can write into that one
+          rm -f try/custom/XeMFG/dlssg/XeMFG.log
           export MESA_SHADER_CACHE_DIR="$PWD/cache"
           bash linux/tests/frames.sh got/linux-tests/frames try/custom/XeMFG/dlssg/libnvidia-ngx-dlssg.so
 
