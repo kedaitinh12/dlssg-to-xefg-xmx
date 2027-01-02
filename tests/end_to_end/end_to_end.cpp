@@ -4,8 +4,9 @@
 // is a made-up scene that is known at every moment, so what a generated frame should have been is known, too.
 //
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
-//              [-hudless] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-same 2] [-better 4.5,12,30] [-resets 6] [-menu] [-parts]
+//              [-hudless] [-drawn over|beside [-d3d11]] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-same 2] [-better 4.5,12,30] [-resets 6] [-menu] [-parts]
 //              [-debug] [-gbv] [-even 0.2] [-turn 0,-6] [-shadow] [-scope] [-icons] [-tinted] [-sight] [-border] [-addon] [-card] [-lists 23] [-time 6]
+//              [-stack 192] [-menus 6] [-always] [-overlay]
 //
 // It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
 // dark in turn, as the game's own frames around it are right. A detail that is a pixel off isn't seen like that, and the patch's average leaves it out.
@@ -16,6 +17,9 @@
 // -screen    once -status is met, another screen over the scene for so many frames, as a menu, with the game's picture without interface still the
 //            scene's. Fails if the menu needs more than so many frames after it to say -status again
 // -save      the frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
+// -drawn     over or beside: the game draws the scene and the interface over it into the shown picture, or the scene into a picture of its own first, and
+//            hands over none without interface unless -hudless is there as well (src/hudless/FindHudless.h)
+// -d3d11     with -drawn: it draws with Direct3D 11 into a swap chain's back buffer, which goes to Direct3D 12 as OptiScaler does it
 // -same      with -against: fails unless this one of the generated frames between two of the game's is the other run's, bit for bit, and none of the rest is
 // -better    fails unless they are nearer to the real ones than this: everywhere, near the interface, around the disc
 // -resets    after the part that is looked at, so many of the game's frames that each tell of a cut. There's nothing between two scenes, so every picture
@@ -61,6 +65,12 @@
 //            built with /DAGILITY=621 the Direct3D 12 in the folder D3D12 beside this program runs, whose lists have one each, but not with -debug
 // -time      for so many seconds the same pictures over and over, how long the generated frames take the GPU, and all that the menu says. Nothing is
 //            said about how they look then
+// -stack     the mod is called from a thread of the game's whose stack has so many KB, as in games that have a small one for each of their jobs
+// -menus     after the part that is looked at, so many of the game's frames of which it says that they aren't its own (DLSSG.NotRenderingGameFrames), as
+//            in a menu. From the second on every picture that it gets back has to be its own newest frame, bit for bit, and a few frames after the last
+//            one of them generated ones again. With -set PauseInMenus=0 none of them may be just that
+// -always    the game says so of all of its frames, which the mod isn't to go by
+// -overlay   the game's queue is one that an overlay has around the device's. Direct3D
 // -debug     Direct3D's debug layer or Vulkan's validation listens, and fails for its errors. -gbv: with Direct3D's checks on the GPU as well
 
 #include "clock.h"
@@ -82,6 +92,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -102,6 +113,7 @@ namespace
 struct Inputs
 {
 	uint32_t picture = 0u, hudless = 0u, motion = 0u, depth = 0u; // Gpu::Texture's
+	uint32_t with = 0u, side = 0u; // for -drawn: what the picture is to be, and the scene's own one
 };
 
 // Whether the mod's menu has it now
@@ -112,6 +124,31 @@ bool MenuSays(const std::string& text)
 	if (gPlugin.draw) gPlugin.draw(gPlugin.user);
 	return std::any_of(gPlugin.shown.begin(), gPlugin.shown.end(), [&](const std::string& line) { return line.find(text) != std::string::npos; });
 }
+
+// A thread of the game's with a stack of this many KB, and what is done on it one after the other. 0: there's none, and all is done where it's asked for
+class SmallThread
+{
+public:
+	explicit SmallThread(uint32_t kilobytes)
+	{
+		if (kilobytes) thread = CreateThread(nullptr, size_t(kilobytes) * 1024u, [](void* p) -> DWORD {
+			auto& t = *static_cast<SmallThread*>(p);
+			while (WaitForSingleObject(t.asked, INFINITE) == WAIT_OBJECT_0) { (*t.work)(); SetEvent(t.done); }
+			return 0u;
+		}, this, 0x00010000u /* STACK_SIZE_PARAM_IS_A_RESERVATION */, nullptr);
+	}
+	void operator()(const std::function<void()>& what)
+	{
+		if (!thread) return what();
+		work = &what;
+		SetEvent(asked);
+		WaitForSingleObject(done, INFINITE);
+	}
+
+private:
+	HANDLE asked = CreateEventW(nullptr, FALSE, FALSE, nullptr), done = CreateEventW(nullptr, FALSE, FALSE, nullptr), thread = nullptr;
+	const std::function<void()>* work = nullptr;
+};
 } // namespace
 
 int main(int argc, char** argv)
@@ -127,8 +164,12 @@ int main(int argc, char** argv)
 	double seconds = 0.0, atMostLevels = -1.0, atMostPercent = 0.0, atLeast = -1.0, better[7] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	bool own = false; // the disc goes its own way
 	bool cuts = false; // to other scenes, of which the game tells neither by a reset nor by its camera
+	bool eleven = false; // and with Direct3D 11
+	std::string drawn; // the game draws its frames, in place of having them from the CPU
 	bool gaps = false; // every third of the game's frames comes without its camera
-	uint32_t given = 0u;
+	uint32_t given = 0u, stack = 0u, menus = 0u;
+	bool always = false, overlay = false;
+	bool gone = false; // the game says that it doesn't show its own frames
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
 	gPlugin.settings = { { "overlap", "0" }, { "xefghostmode", "1" }, { "hudtiermodeversion", "2" } };
 	for (int i = 1; i < argc; ++i)
@@ -152,6 +193,8 @@ int main(int argc, char** argv)
 		else if (a == "-upscaled") upscaled = true;
 		else if (a == "-frames") frames = static_cast<uint32_t>(std::clamp(std::atoi(next()), 1, 3));
 		else if (a == "-hudless") hudless = true;
+		else if (a == "-d3d11") eleven = true;
+		else if (a == "-drawn") drawn = next(); // over: the scene and then the interface into the picture. beside: the scene into one of its own first
 		else if (a == "-alpha") scene.alpha = true;
 		else if (a == "-colors") scene.colors = true;
 		else if (a == "-names") scene.names = true;
@@ -186,6 +229,10 @@ int main(int argc, char** argv)
 		else if (a == "-resets") resets = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-even") evenMost = std::atof(next());
 		else if (a == "-menu") menu = true;
+		else if (a == "-stack") stack = static_cast<uint32_t>(std::atoi(next()));
+		else if (a == "-menus") menus = static_cast<uint32_t>(std::atoi(next()));
+		else if (a == "-always") always = gone = true;
+		else if (a == "-overlay") overlay = true;
 		else if (a == "-green") green = std::atof(next()); // so many hundredths of the interface at least, and nearly nothing else, are colored green (InterfaceShown.hlsl)
 		else if (a == "-parts") parts = true;
 		else if (a == "-debug") listen = true;
@@ -210,7 +257,7 @@ int main(int argc, char** argv)
 #ifdef END_TO_END_VULKAN
 	if (vulkan) made = std::make_unique<Vulkan>(listen, engine);
 #endif
-	if (!vulkan) made = std::make_unique<Direct3D>(listen, gpuBased, addon, card, typeless, lists);
+	if (!vulkan) made = std::make_unique<Direct3D>(listen, gpuBased, addon, card, typeless, lists, overlay);
 	if (!made) { std::printf("FAIL: built without Vulkan\n"); return 2; }
 	Gpu& gpu = *made;
 	const HMODULE mod = gpu.Start(dll.c_str(), [&](HMODULE module) {
@@ -236,13 +283,21 @@ int main(int argc, char** argv)
 	Parameters params;
 	params.Set("Width", W);
 	params.Set("Height", H);
-	if (const NGXResult r = gpu.Create(params); r != NGX_SUCCESS) { std::printf("FAIL: CreateFeature 0x%08x\n", r); return 3; }
+	SmallThread there(stack);
+	NGXResult begun = NGX_FAIL;
+	there([&] { begun = gpu.Create(params); });
+	if (begun != NGX_SUCCESS) { std::printf("FAIL: CreateFeature 0x%08x\n", begun); return 3; }
 
 	Inputs in[3];
 	for (Inputs& f : in)
 	{
 		f.picture = gpu.Texture(W, H, Kind::Picture, eight);
 		f.hudless = gpu.Texture(W, H, Kind::Hudless, eight);
+		if (!drawn.empty())
+		{
+			f.with = gpu.Texture(W, H, Kind::Hudless, eight);
+			f.side = gpu.Texture(W, H, Kind::Hudless, eight);
+		}
 		f.motion = gpu.Texture(mW, mH, Kind::Motion, eight);
 		f.depth = gpu.Texture(dW, dH, integers ? Kind::DepthBits : Kind::Depth, eight);
 	}
@@ -272,6 +327,7 @@ int main(int argc, char** argv)
 		params.Set("DLSSG.CameraMotionIncluded", 1u);
 		params.Set("DLSSG.EnableInterp", 1u);
 		params.Set("DLSSG.Reset", restart ? 1u : 0u);
+		params.Set("DLSSG.NotRenderingGameFrames", gone ? 1u : 0u);
 		params.Set("DLSSG.MultiFrameCount", frames);
 		const bool lacks = gaps && ++given % 3u == 0u;
 		params.Set("DLSSG.CameraNear", lacks ? 0.0f : 0.1f);
@@ -291,7 +347,8 @@ int main(int argc, char** argv)
 			gpu.Give(params, "DLSSG.OutputInterpolated", outputs[i - 1u]);
 			gpu.Begin();
 			if (timed) gpu.Stamp();
-			const NGXResult r = gpu.Evaluate(params);
+			NGXResult r = NGX_FAIL;
+			there([&] { r = gpu.Evaluate(params); });
 			if (timed) gpu.Stamp();
 			if (r != NGX_SUCCESS && failures++ < 4u) std::printf("  EvaluateFeature 0x%08x\n", r);
 			gpu.Run();
@@ -304,8 +361,12 @@ int main(int argc, char** argv)
 		gpu.Begin();
 		Scene seen = scene;
 		if (menuOver) seen.look = 1;
-		gpu.Upload(f.picture, Picture(seen, t, eight, true).data());
-		if (hudless) gpu.Upload(f.hudless, Picture(scene, t, eight, false, /*shown=*/false).data());
+		const std::vector<uint32_t> whole = Picture(seen, t, eight, true);
+		const std::vector<uint32_t> bare = hudless || !drawn.empty() ? Picture(scene, t, eight, false, /*shown=*/false) : std::vector<uint32_t>();
+		if (!eleven) gpu.Upload(drawn.empty() ? f.picture : f.with, whole.data());
+		if (!eleven && !bare.empty()) gpu.Upload(f.hudless, bare.data());
+		if (!drawn.empty() && eleven) gpu.Draw11(f.picture, bare.data(), whole.data(), drawn == "beside");
+		else if (!drawn.empty()) gpu.Draw(f.picture, f.hudless, f.with, f.side, drawn == "beside");
 		std::vector<uint16_t> motion(size_t(mW) * mH * 2u);
 		std::vector<float> depth(size_t(dW) * dH);
 		for (uint32_t y = 0; y < mH; ++y)
@@ -361,6 +422,7 @@ int main(int argc, char** argv)
 
 		generate(f, t, restart, false);
 		gpu.Wait();
+		if (!drawn.empty() && ring <= 3u && gpu.Read(f.picture) != Picture(seen, t, eight, true)) { std::printf("FAIL: what the game drew isn't its picture\n"); std::exit(3); }
 	};
 
 	// Until the menu says what it should, and it has seen something of the game
@@ -491,6 +553,32 @@ int main(int argc, char** argv)
 		}
 	}
 	if (resets > 0u) std::printf("after %u cuts: %u of %u pictures aren't the game's newest frame\n", resets, old, resets * frames);
+	uint32_t unlike = 0u; // pictures of the game's menu, and after it, that aren't what they should be
+	if (menus > 0u)
+	{
+		constexpr uint32_t kBack = 5u;
+		const std::string* const setting = Setting("PauseInMenus");
+		const bool waits = !setting || *setting != "0";
+		for (uint32_t k = 1u; k <= menus + kBack; ++k)
+		{
+			gone = k <= menus;
+			const double t = before + kPairs + double(k);
+			show(t, false);
+			const auto now = Picture(scene, t, eight, true);
+			// One frame alone that says so is no menu. The first one after it has none before it to go by, and the one after that is the first with a pair
+			if (k == 1u || (k > menus && k <= menus + 2u)) continue;
+			for (uint32_t i = 0; i < frames; ++i)
+			{
+				const auto got = gpu.Read(outputs[i]);
+				size_t others = 0u;
+				for (size_t p = 0; p < now.size(); ++p) others += got[p] != now[p];
+				if ((others == 0u) == (gone && waits)) continue;
+				if (unlike++ < 6u) std::printf("  %s %u, frame %u of %u: %.2f %% of the pixels aren't the game's newest frame's\n", gone ? "menu" : "after the menu", gone ? k : k - menus, i + 1u, frames, 100.0 * double(others) / double(now.size()));
+			}
+		}
+		gone = always;
+		std::printf("a menu for %u frames, where %s: %u of %u pictures aren't that\n", menus, waits ? "only the game's own are to be seen, and generated ones after it" : "the generated ones go on", unlike, (menus - 1u + kBack - 2u) * frames);
+	}
 	for (uint32_t k = before + 1u; k <= before + kPairs; ++k)
 	{
 		scene.light = lit(k);
@@ -604,7 +692,8 @@ int main(int argc, char** argv)
 		}
 	}
 	for (int i = 0; i < 7; ++i) away[i] /= (std::max)(count[i], 1.0);
-	bool ok = failures == 0u && !late && old == 0u;
+	bool ok = failures == 0u && !late && old == 0u && unlike == 0u;
+	if (unlike != 0u) std::printf("FAIL: the game's menu\n");
 	if (old != 0u) std::printf("FAIL: old pictures after a cut\n");
 	if (green > 0.0)
 	{

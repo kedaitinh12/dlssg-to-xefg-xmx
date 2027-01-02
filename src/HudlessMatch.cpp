@@ -6,6 +6,7 @@
 #include "D3DCompilerLoader.h"
 #include "HudShaderCache.h"
 #include "Log.h"
+#include "StackRoom.h"
 #include "Util.h"
 
 #include <d3dcompiler.h>
@@ -321,7 +322,7 @@ bool HudlessMatch::EnsurePasses(ID3D12Device* device)
 				return false;
 			pd.CS = { code->GetBufferPointer(), code->GetBufferSize() };
 		}
-		if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(pipelines_[i].ReleaseAndGetAddressOf()))))
+		if (FAILED(stack_room::ComputePipeline(device, &pd, IID_PPV_ARGS(pipelines_[i].ReleaseAndGetAddressOf()))))
 			return false;
 	}
 	D3D12_DESCRIPTOR_HEAP_DESC hd{};

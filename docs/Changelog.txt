@@ -248,6 +248,7 @@ Picture quality:
 - Finer optical flow for small things that move by themselves.
 - Cuts are also found by the picture. 16-bit HDR, and games with lens distortion, work.
 - HUD alpha blending, HUD by the frame's alpha, and interface panels that slide (off at first).
+- Find the picture without HUD: in games that give none it is taken from what the game draws (off at first, experimental).
 Pacing and latency:
 - OptiScaler's FG Output = XeFG: the mod works inside of Intel's own swap chain, with its own pacing, low latency and settings.
 - Frame Warp: each frame is turned to where the mouse points right before it is shown, in both editions (experimental). New: the mouse is read as late as possible, for a full card.
@@ -258,6 +259,7 @@ New features for OptiScaler games (experimental):
 - A newer NVIDIA DLSS dll and its presets in any game with DLSS (RTX).
 - RTX Remix: ray queries 32 lanes wide on Radeon cards, and frames for the frame generation that Remix asks for.
 Menu:
+- In Vietnamese, or any language that somebody writes a file for (Language, in both editions). What a file lacks stays in English.
 - Default Settings, Max Performance and Quality set everything at once, and Undo takes it back.
 - Each setting says beside it whether it runs, what it brings, or why not.
 - "Measure features" turns each one off and on for a minute and gives a line to copy.

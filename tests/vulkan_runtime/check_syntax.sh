@@ -48,6 +48,8 @@ sources=(
 	src/MfgPort/HagsPolicy.h
 	src/MfgPort/KernelCreate.h
 	src/GameReadsDonePolicy.h
+	src/GamePause.h
+	src/StackRoom.h
 	src/WarpProbePolicy.h
 	src/WarpProbe.h
 	src/QueueProbePolicy.h

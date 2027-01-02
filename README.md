@@ -251,6 +251,10 @@ Loaded by OptiScaler from `custom\<name>\dlssg`, the dll adds a **dlssg-to-xefg*
 and its settings, kept in `[Plugin.<name>]` of `OptiScaler.ini`. Its **Vulkan** block shows the runtime's state (idle, ready, active
 or unavailable and why), the hooks, and the Vulkan models found next to the dll.
 
+**Language** under *Settings* (`Language=vi`) shows the tab in Vietnamese. The words are in `languages\vi.po` beside the dll, and another language is one more file
+there ([languages/README.txt](languages/README.txt)); what a file doesn't have stays in English. OptiScaler's own menu font has no letters with two marks, which Vietnamese
+needs, so those are shown with one. For all of them set `TTFFontPath=C:\Windows\Fonts\segoeui.ttf` under `[Menu]` in `OptiScaler.ini`.
+
 ### Ray reconstruction by Open Image Denoise, for any newer graphics card
 
 In DX12 games with DLSS Ray Reconstruction, **Open Image Denoise (Experimental, DX12, any newer card)** under *Ray reconstruction* (`OwnRr=true`) takes
@@ -620,10 +624,13 @@ To compare, stand still in one scene, wait until the menu says `on`, then note t
 
 ### Trying ACO's kernels (RX 7000 and RX 9000)
 
-For AMD's own driver on Windows, a DX12 game and the XMX model on matrix cores without Vulkan. Turn on **Network by ACO's kernels** in the menu while frames are generated.
+For AMD's own driver on Windows, a DX12 game and the XMX model on matrix cores without Vulkan. There are kernels for RX 7000 and RX 9000 cards and for the integrated
+chips of RDNA 3 (740M to 780M) and RDNA 3.5 (820M to 890M, 8040S to 8060S). The integrated ones only run them if AMD's driver gives Direct3D 12 their matrix cores,
+which nobody has looked at yet: if it doesn't, the line says *off: this card doesn't run the networks by Direct3D 12's matrix cores*. Turn on **Network by ACO's kernels** in the menu while frames are generated.
 The line beside it says what it is doing, and the picture is the ordinary one until the end:
 
-1. *getting ready*: AMD's driver takes the 12 kernels, one a picture. If it refuses one, all of the network stays on the ordinary kernels.
+1. *getting ready*: AMD's driver takes the 12 kernels, one a picture, with the root signature that they go with. A driver that doesn't take that gets them without it. If it
+   refuses one both ways, all of the network stays on the ordinary kernels.
 2. *comparing its picture, step 1 of 12*: each step also runs on the new kernel beside the ordinary one, and every byte of what both wrote is compared. Where a scale is
    rounded, 1 byte of 256 may be 1 apart. Any other difference, and it stays off. This needs a picture that isn't empty, so not a loading screen.
 3. *measuring both, for about 10 seconds*: both take turns, and the frame rate doesn't say anything yet.
@@ -632,12 +639,19 @@ The line beside it says what it is doing, and the picture is the ordinary one un
 At another resolution 2 to 4 begin again. With **Size of the U-Net** or **Side frames' U-Net at 1/2** the first and the last of the 12 steps stay on the ordinary kernels, and with
 **The U-Net's inner layers** the steps that are left out stay so.
 
-What helps us: the name of the card, the driver's version, what the line said in the end, and the log (`dlssg_to_xefg_intel_is_better.log`, the lines with `aco_unet`). If the game crashes
-or hangs, start it once more so that the next log has it: the option then stays off by itself, until you untick and tick it or set `XEFG_ACO_UNET_FORCE=1`. To see the
+What helps us: the name of the card, the driver's version, what the line said in the end, and the log (`dlssg_to_xefg_intel_is_better.log`, the lines with `aco_unet` and `d3d12_native_wmma`). If the game crashes
+or hangs, start it once more so that the next log has it: the option then stays off by itself, until you untick and tick it or set `XEFG_ACO_UNET_FORCE=1`. That time
+the driver gets the kernels without their root signature; `XEFG_ACO_ROOT=0` does so from the start, and `1` never. To see the
 new kernels whatever the clock says, set `XEFG_ACO_UNET=2`. **Measure features** lists it as `aco_unet`.
 
+**In a Vulkan game** it's the same option, for the same cards with AMD's own driver for Windows. Turn it on, then start the game again: the driver has to give what it needs
+when the game begins. It compiles three small shaders, the mod puts the kernels into what came out (`VK_KHR_pipeline_binary`) and hands that back. The line then goes
+through the same steps. A driver that refuses any part of it, or is too old, leaves the ordinary kernels, and if the game crashes, it stays off the next time. The smaller network
+and the last step with the composition aren't there on Vulkan. **No card has tried this yet**: the kernels have run inside made-up driver files on an emulated processor, and the
+rest on Mesa's software renderer with stand-ins for them. The log has the lines with `aco_unet_vulkan`, too.
+
 `tools/aco` makes the file with the kernels, `xefg_mfg_programs\wmma\unet_chain\aco\aco_unet.bin`, out of `src/MfgPort/Aco/kernels` with Mesa 25.2.8, and `aco.yml` checks on every
-change that the committed one is exactly that and that each kernel does on all six chips (gfx1100 to gfx1103, gfx1200 and gfx1201) what the layer has to.
+change that the committed one is exactly that and that each kernel does on all ten chips (gfx1100 to gfx1103, gfx1150 to gfx1153, gfx1200 and gfx1201) what the layer has to.
 
 ### Trying the tensor-core path
 
@@ -683,6 +697,20 @@ say how even they come out: `uneven_off` and `uneven_on` (percent, 0 is perfectl
 (`out=not_observed`): record with [PresentMon](https://github.com/GameTechDev/PresentMon) instead, about 30 seconds each
 with the setting off, on, on and off, and compare the files with
 `python tools/present_cadence.py --mult 4 off1.csv on1.csv on2.csv off2.csv`.
+
+## A report to send
+
+**Make a report to send** in the menu's **Diagnostics** section makes one zip, `XeMFG-Report-<date>.zip`, beside the log. It is for a tester who has found something wrong, in games on Direct3D 12 and
+on Vulkan, on Windows and on Linux. After a crash, start the game once more and press it then. In it are
+
+- `report.txt`: what the menu's status says, the graphics cards with their drivers (from the registry: OptiScaler can name another card to the game), Windows or Proton, the environment variables that
+  count, and what is in the zip and what isn't,
+- `files.txt`: version, size and SHA-256 of what is loaded in the game, and of the files in `xefg_mfg_programs` and `rr`, for copies that aren't whole,
+- the mod's logs of this start and of the one before, its measurements, `OptiScaler.ini` and OptiScaler's log. Of a log of more than 6 MB the beginning and the end,
+- the newest three dumps that this mod wrote (*Crash minidump*).
+
+The names of the player and of the computer are taken out of every text, and written over in the dumps, where everything keeps its place. A dump has the stacks of the game's threads. What else of the
+player's lies there can't be told, and the menu and `report.txt` say so. OptiScaler's own dumps have all of the game's variables in them and stay out, and so do recordings; they are named.
 
 ## Recording a game's frames
 

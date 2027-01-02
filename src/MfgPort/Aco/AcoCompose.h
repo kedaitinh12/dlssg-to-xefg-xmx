@@ -7,7 +7,7 @@
 // The two are recorded in different places. The U-Net's chain (MfgUNetChainRuntime.h) gets to step 11 first and offers it here. The composition by quads
 // (OpticalD3d12.cpp) comes some barriers later:
 //
-//   1. The pipeline is made. If AMD's driver refuses it, the two stay apart for the session.
+//   1. The pipeline is made, as the U-Net's are (AcoUNetD3d12.h, Way). If AMD's driver refuses it, the two stay apart for the session.
 //   2. Step 11 and the composition are recorded as ever. After that both ways make the picture once more in images of their own, and pieces of the two are compared
 //      on the CPU, at first the corners and the middle.
 //   3. The two ways take turns in those images, and the graphics card's clock says which is faster (KernelTrialPolicy.h). None of it is shown.
@@ -26,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace xefg_aco
@@ -111,6 +112,7 @@ public:
 	struct Hooks
 	{
 		bool (*begin)() noexcept = nullptr;   // before the pipeline. False: a game crashed on it before
+		bool (*alone)() noexcept = nullptr;   // after it. True: the pipeline is made without its root signature, as after such a crash
 		void (*settled)() noexcept = nullptr; // it has run for a while
 		void (*retire)(ComPtr<ID3D12Resource>&&) noexcept = nullptr;
 		void (*log)(const char*, const std::string&) noexcept = nullptr;
@@ -155,7 +157,8 @@ public:
 		return list != nullptr && expects_ == list;
 	}
 
-	// ACO's kernels run the U-Net and have got to step 11. make, object: the driver's way and the kernel, for the first time. True: the step isn't to be recorded
+	// ACO's kernels run the U-Net and have got to step 11. make, object: the driver's way (Way, or a function as its make) and the kernel, for the first time.
+	// True: the step isn't to be recorded
 	template<typename Make>
 	bool Offer(ID3D12Device* device, const Chip& chip, Make make, const Pack::Object& object, const Tail& tail) noexcept
 	{
@@ -361,6 +364,8 @@ private:
 	{
 		root_.Reset();
 		pipeline_.Reset();
+		given_.Reset();
+		rooted_ = alone_ = false;
 		if (back_ && read_)
 			back_->Unmap(0u, nullptr);
 		read_ = nullptr;
@@ -444,8 +449,16 @@ private:
 		}
 		if (object.elf.empty())
 			return Refuse(Refusal::Files), false;
-		HRESULT hr = MakeRoot(device, root_, kComposeTables, kComposeWritten);
-		if (SUCCEEDED(hr))
+		HRESULT hr = root_ ? S_OK : MakeRoot(device, root_, kComposeTables, kComposeWritten);
+		if constexpr (std::is_same_v<Make, Way>)
+		{
+			if (alone_ || (hooks_.alone && hooks_.alone()))
+				make.withRoot = nullptr;
+			if (SUCCEEDED(hr))
+				hr = make(device, chip, root_.Get(), object.elf, object.threads, pipeline_.ReleaseAndGetAddressOf());
+			rooted_ = make.withRoot != nullptr;
+		}
+		else if (SUCCEEDED(hr))
 			hr = make(device, chip, object.elf, object.threads, pipeline_.ReleaseAndGetAddressOf());
 		if (FAILED(hr) || !pipeline_)
 		{
@@ -453,6 +466,7 @@ private:
 			std::snprintf(number, sizeof(number), "0x%08lX", static_cast<unsigned long>(hr));
 			return Refuse(Refusal::Driver, ",\"hr\":\"" + std::string(number) + "\""), false;
 		}
+		Say(std::string("\"state\":\"made\",\"with_root_signature\":") + (rooted_ ? "true" : "false"));
 		return false; // that was enough for one picture
 	}
 
@@ -684,8 +698,17 @@ private:
 		++looks_;
 		if (!all.Fine())
 		{
-			Refuse(Refusal::Different, ",\"size\":\"" + std::to_string(imageW_) + "x" + std::to_string(imageH_) + "\",\"x\":" + std::to_string(sentX_) + ",\"y\":" + std::to_string(sentY_) +
-				",\"apart\":" + std::to_string(all.apart) + ",\"of\":" + std::to_string(all.pixels) + ",\"furthest\":" + std::to_string(all.furthest));
+			const std::string more = ",\"size\":\"" + std::to_string(imageW_) + "x" + std::to_string(imageH_) + "\",\"x\":" + std::to_string(sentX_) + ",\"y\":" + std::to_string(sentY_) +
+				",\"apart\":" + std::to_string(all.apart) + ",\"of\":" + std::to_string(all.pixels) + ",\"furthest\":" + std::to_string(all.furthest);
+			if (!rooted_ || given_)
+				return Refuse(Refusal::Different, more), false;
+			// The driver may have made something of the empty shader that the root signature came with. Once more without, from the start
+			Say("\"state\":\"different_with_root_signature\"" + more);
+			given_ = std::move(pipeline_); // the graphics card may not be through with it
+			pipeline_.Reset();
+			rooted_ = false;
+			alone_ = true;
+			AnewLocked(0u);
 			return false;
 		}
 		furthest_ = (std::max)(furthest_, all.furthest);
@@ -731,7 +754,8 @@ private:
 	std::atomic<Status> status_{};
 	std::atomic<bool> again_{ false }, testLate_{ false }, leftOut_{ false };
 	ComPtr<ID3D12RootSignature> root_;
-	ComPtr<ID3D12PipelineState> pipeline_;
+	ComPtr<ID3D12PipelineState> pipeline_, given_; // given_: the one with the root signature, which made another picture
+	bool rooted_ = false, alone_ = false;
 	// Of the picture that is recorded
 	ID3D12GraphicsCommandList* expects_ = nullptr;
 	Tail tail_;

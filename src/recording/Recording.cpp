@@ -2,6 +2,7 @@
 #include "Recording.h"
 
 #include "../Log.h"
+#include "../StackRoom.h"
 #include "../Util.h"
 #include "../rr/RrHost.h"
 #include "XemfgFrameRecordPack.h"
@@ -346,7 +347,7 @@ namespace
 		if (FAILED(t.device->CreateRootSignature(0u, desc.CS.pShaderBytecode, desc.CS.BytecodeLength, IID_PPV_ARGS(&t.root))))
 			return "the pass has no root signature";
 		desc.pRootSignature = t.root.Get();
-		if (FAILED(t.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&t.pipeline))) || FAILED(t.device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&t.heap))))
+		if (FAILED(stack_room::ComputePipeline(t.device, &desc, IID_PPV_ARGS(&t.pipeline))) || FAILED(t.device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&t.heap))))
 			return "the pass couldn't be made";
 		t.step = t.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		// The counts begin with 0. A new buffer isn't always all zero: on WARP it had what was in that memory before

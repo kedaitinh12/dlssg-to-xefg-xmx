@@ -1,7 +1,7 @@
 #pragma once
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Model 16's fusion U-Net on kernels that ACO, Mesa's compiler, has made for RDNA 3 and 4: which kernel runs a layer, what it is given, the file that
+// Model 16's fusion U-Net on kernels that ACO, Mesa's compiler, has made for RDNA 3, 3.5 and 4: which kernel runs a layer, what it is given, the file that
 // the kernels come in, and whether they write what the ordinary ones do. No Windows and no Direct3D here: AcoUNetD3d12.h hands them to AMD's driver,
 // tests/aco runs all of this on Linux.
 //
@@ -23,7 +23,7 @@ namespace xefg_aco
 
 inline constexpr uint32_t kSteps = 12u, kLastStep = kSteps - 1u;
 
-// How a wave holds a matrix, which the kernels are written for
+// How a wave holds a matrix, which the kernels are written for. RDNA 3.5 does as RDNA 3
 enum class Family : uint8_t { None, Rdna3, Rdna4 };
 
 struct Chip
@@ -38,17 +38,22 @@ struct Chip
 	constexpr explicit operator bool() const noexcept { return machine != 0u; }
 };
 
-// Only by the card's own number, never by its name. RDNA 3.5 has none
+// Only by the card's own number, never by its name. Which number is which chip: pci.ids and Mesa. The machines: LLVM's EF_AMDGPU_MACH_AMDGCN_*
 constexpr Chip ChipOf(uint32_t vendor, uint32_t device) noexcept
 {
 	if (vendor != 0x1002u)
 		return {};
 	switch (device)
 	{
-	case 0x7448u: case 0x7449u: case 0x744au: case 0x744cu: case 0x745eu: return { 0x41u, Family::Rdna3, "gfx1100" };
+	case 0x7448u: case 0x7449u: case 0x744au: case 0x744bu: case 0x744cu: case 0x745eu: return { 0x41u, Family::Rdna3, "gfx1100" };
 	case 0x7460u: case 0x7461u: case 0x7470u: case 0x747eu: return { 0x46u, Family::Rdna3, "gfx1101" };
-	case 0x7480u: case 0x7481u: case 0x7483u: case 0x7489u: case 0x7499u: return { 0x47u, Family::Rdna3, "gfx1102" };
+	case 0x73f0u: case 0x7480u: case 0x7481u: case 0x7483u: case 0x7487u: case 0x7489u: case 0x748bu: case 0x7499u: case 0x749fu: return { 0x47u, Family::Rdna3, "gfx1102" };
 	case 0x15bfu: case 0x15c8u: case 0x1900u: case 0x1901u: return { 0x44u, Family::Rdna3, "gfx1103" };
+	// RDNA 3.5: Strix (880M, 890M), Strix Halo (8040S to 8060S), Krackan (840M, 860M), Krackan 2 (820M, 840M)
+	case 0x150eu: return { 0x43u, Family::Rdna3, "gfx1150" };
+	case 0x1586u: return { 0x4au, Family::Rdna3, "gfx1151" };
+	case 0x1114u: return { 0x55u, Family::Rdna3, "gfx1152" };
+	case 0x1902u: return { 0x58u, Family::Rdna3, "gfx1153" };
 	default: break;
 	}
 	if (device >= 0x7590u && device <= 0x759fu)
@@ -56,6 +61,20 @@ constexpr Chip ChipOf(uint32_t vendor, uint32_t device) noexcept
 	if (device >= 0x7550u && device <= 0x755fu)
 		return { 0x4eu, Family::Rdna4, "gfx1201" };
 	return {};
+}
+
+// What else a driver may take a chip's kernel as: an older one can know only the first chip of a line, whose instructions are the same. The code stays the one that
+// was made for the chip. 0: nothing more
+constexpr std::array<uint8_t, 2> AlsoTakenAs(uint8_t machine) noexcept
+{
+	switch (machine)
+	{
+	case 0x48u: return { 0x4eu };        // Navi 44 as Navi 48
+	case 0x4au: return { 0x43u };        // Strix Halo as Strix
+	case 0x55u: return { 0x43u };        // Krackan as Strix
+	case 0x58u: return { 0x55u, 0x43u }; // Krackan 2 as Krackan, or as Strix
+	default: return {};
+	}
 }
 
 // tools/aco/BuildAcoUNet.py has the same order

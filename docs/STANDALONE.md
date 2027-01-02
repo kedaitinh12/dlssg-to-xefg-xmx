@@ -54,7 +54,7 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 - There is more delay than with the dll in the game: the picture comes when Windows has composed it.
 - The game can't be slowed down from there. Limit it in the game to half the display's rate for 2x, a third for 3x. When it shows much more than the
   display has room for, only every second or third picture is taken.
-- `SceneData`, `SuperResolution`, `LowLatency`, `EaseOff`, `LimitAtStart` and `EvenPictures` need the dll in the game. HDR works when it is on in Windows.
+- `SceneData`, `SuperResolution`, `LowLatency`, `OneMorePicture`, `EaseOff`, `LimitAtStart` and `EvenPictures` need the dll in the game. HDR works when it is on in Windows.
 - It works for 32 and 64-bit games of any API. A game that runs as administrator needs `XeMFG-Host.exe` started as administrator, too.
 - Whether an online game's anti-cheat minds a window over it is up to that game. Nobody has asked them: don't use it there.
 
@@ -62,6 +62,8 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 
 - **End** turns generated frames on and off. **Insert** opens the menu: how many frames, limit to the display, upscaling, and the same settings
   as this mod's tab in OptiScaler.
+- **Language** at the top of the menu (`Language=vi` under `[XeMFG XMX]`) shows it in Vietnamese, or in another language that has a file in the folder
+  `languages` beside the mod's dll. What the file doesn't have stays in English. `README.txt` there says how to add a language or mend a translation.
 - Play in **borderless or windowed** mode. Exclusive fullscreen of Direct3D games is turned into a borderless window (`Borderless=1`), choose
   the desktop's resolution in the game then.
 - With `Upscale=1` a game that runs at a lower resolution than its window is scaled up, with FSR 1 or MAKO (`Scaler=1`).
@@ -150,6 +152,16 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   most. It is learned while you play and changes nothing where the processor is what holds the game up. When a scene gets lighter it lets go at
   once. The game's pictures begin more evenly with it, too: it keeps to the beat of the last ones instead of following every picture that the graphics
   card is through with a little sooner or later. Games with Reflex, Anti-Lag 2 or XeLL do better with those.
+- `OneMorePicture=1` (in the menu: **One more picture on its way while the game is held back**, on) is for games that begin a picture only when the display
+  has taken the one before: DirectX games with a waitable swap chain and room for a single picture, and Vulkan games that wait for the last picture they
+  showed. Held back for `LimitToDisplay`, `EaseOff` or `LowLatency`, such a game waits twice, misses the limit again and again and moves unevenly. It may have a
+  second picture on its way then, and has its own number back, exactly, once it isn't held any more, or once the limit holds fewer than 4 of 128 pictures, as in
+  a scene that is too much for the graphics card. What the game itself asks for always goes before. Games
+  that don't wait, that have room for two or more, or that never miss the limit aren't touched, as one more picture can also be one more of delay. In made-up
+  games (`tests/standalone/pacer_test.cpp`) 44.8 to 55.2 pictures a second became the 46.1 and 58.0 of the limit, and their distance, off by 1.2 to 3.3 ms
+  before, even, for 0.3 to 2.1 ms more delay. With `LowLatency` 29 became 40 and 51 became 76, for about 1 ms. The menu and the log say what such a game has.
+  The idea is DLSSNR-AMD's (MIT). Direct3D 9 and OpenGL have nothing that a game could wait for this way. Nobody has tried it on a graphics card yet, and not
+  from outside the game.
 - `AntiLagNotice=1` (in the menu on a Radeon: **Tell Radeon Anti-Lag about the frames**, off) is for when Anti-Lag is on in AMD's software and the
   picture stops again and again at four frames for a picture and more. The driver's Anti-Lag then waits for the wrong frame, up to 200 ms; before every
   frame it hears that frames are generated. OpenNR-OptiScaler found that. Whether it happens here, where a frame is only a copy, isn't known: no

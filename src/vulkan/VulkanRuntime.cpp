@@ -25,9 +25,11 @@
 #include "../LensInputs.h"
 #include "../MvEdgeFixPolicy.h"
 #include "../SceneCut.h"
+#include "../StackRoom.h"
 #include "../CurvedFrames.h"
 #include "../StillShadows.h"
 #include "../FineFlow.h"
+#include "../GamePause.h"
 #include "../LastView.h"
 #include "../Log.h"
 #include "../MfgKernels.h"
@@ -44,12 +46,14 @@
 #include "../XeFgEnabler.h"
 #include "../VulkanPrograms.h"
 #include "../XeFG.h"
+#include "FindHudlessVk.h"
 #include "VulkanCoopMat.h"
 #include "VulkanHost.h"
 #include "VulkanInputCopy.h"
 #include "VulkanPolicy.h"
 #include "VulkanDp4aPolicy.h"
 #include "../MfgPort/Dp4aPort.h"
+#include "../MfgPort/Wmma/wmma_route.h"
 #include "../EvalDiagnosticsPolicy.h"
 #include "../HudTierPolicy.h"
 #include "VulkanTensor.h"
@@ -301,6 +305,7 @@ namespace
 		uint32_t family = 0;
 		uint32_t vendor = 0;
 		ComPtr<ID3D12Device> d3d; // the layer's recorded device on `device`
+		bool driverIsCpu = false;
 		bool portInstalled = false;
 		// The tensor-core route (VulkanTensor.h) is installed on the layer's device. When it isn't, tensorReason is the
 		// VulkanPolicy::DescribeTensor code
@@ -525,6 +530,7 @@ namespace
 		// 3-Tier Adaptive HUD Protection (zero-PCL-overhead inline compute + 4-slot non-blocking readback)
 		HudTier::StateMachine hudTierState;
 		HudTier::SteadyInput hudlessSteady, uiSteady;
+		NgxResource foundHudless{}; // the picture without interface that was found in what the game draws (FindHudlessVk.h)
 		HudTier::OnlyByPicture onlyByHudless;
 		HudTier::Decision hudDecision{};
 		uint32_t cleanerUiRealPair = 0;
@@ -621,6 +627,7 @@ namespace
 		uint64_t profSlot = 0;
 		uint32_t coopParitySeq = 0;
 		FgResetPolicy::GameResetStormDetector resetStormDetector;
+		game_pause::Watch gamePause;
 		bool profWritten[kProfRing]{};
 		bool profNotReadyCounted[kProfRing]{};
 		uint32_t profGenFrames[kProfRing]{};
@@ -1565,6 +1572,39 @@ namespace
 			d.coopInstalled ? Plugin::WmmaSupport::Supported : Plugin::WmmaSupport::Unsupported);
 	}
 
+	// ACO's kernels for the U-Net: there where the option was on when the game made its device, and idle until a picture with the XMX model. With gDevice.mutex held
+	void InstallAcoRoute(Device& d, const VulkanHost::DeviceRecord& record, const LUID& adapter, uint32_t deviceId)
+	{
+		const char* why = record.acoReason;
+		if (record.aco)
+		{
+			xvk::AcoOptions options;
+			options.pack = MfgKernels::ProgramsDirectory() / L"wmma" / L"unet_chain" / L"aco" / L"aco_unet.bin";
+			options.log = +[](const char* stage, const std::string& fields) noexcept {
+				try { Log::Info("{} {},\"api\":\"vulkan\"", stage, fields); } catch (...) {}
+			};
+			options.begin = &xefg_wmma::ArmAcoVulkan;
+			options.settled = &xefg_wmma::DisarmAcoVulkan;
+			wchar_t test[MAX_PATH]{};
+			if (const DWORD n = GetEnvironmentVariableW(L"XEFG_ACO_VULKAN_TEST", test, MAX_PATH);
+				n != 0u && n < MAX_PATH && d.driverIsCpu)
+			{
+				// The folder, and behind a | the fault that its kernels make
+				std::wstring folder(test, n);
+				if (const auto bar = folder.find(L'|'); bar != std::wstring::npos)
+				{
+					options.wrong = bar + 1u < folder.size() ? static_cast<uint32_t>(folder[bar + 1u] - L'0') : 0u;
+					folder.resize(bar);
+				}
+				options.standIns = folder;
+			}
+			why = xvk::InstallAco(d.d3d.Get(), options);
+		}
+		if (why && (record.aco || xefg_wmma::AcoVulkanWanted()))
+			Log::Info("aco_unet_vulkan \"state\":\"not_here\",\"reason\":\"{}\"", why);
+		xefg_wmma::BeginAcoVulkan(adapter, deviceId, why);
+	}
+
 	// The layer's device on the game's, XeFG with its model, and the copy pipelines. With gDevice.mutex held
 	bool PrepareDevice(Device& d)
 	{
@@ -1621,7 +1661,8 @@ namespace
 			getProps2(d.physical, &p2);
 			d.timestampPeriodNs = p2.properties.limits.timestampPeriod;
 			dp4aDeviceId = p2.properties.deviceID;
-			if (dp4aDeviceId == 0u && p2.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+			d.driverIsCpu = p2.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+			if (dp4aDeviceId == 0u && d.driverIsCpu)
 				dp4aDeviceId = 1u; // Mesa's software one has no number, and without one there's no crash latch
 			vkDriverVersion = p2.properties.driverVersion;
 			d.gpuName = p2.properties.deviceName;
@@ -1764,6 +1805,7 @@ namespace
 		{
 			InstallTensorRoute(d, record);
 			InstallCoopMatrixRoute(d, record);
+			InstallAcoRoute(d, record, dp4aAdapterLuid, dp4aDeviceId);
 		}
 
 		{
@@ -1814,7 +1856,7 @@ namespace
 		if (d.reason != "not_initialized" && d.reason != "pending")
 			return false;
 
-		const bool prepared = PrepareDevice(d);
+		const bool prepared = stack_room::Do("the Vulkan runtime's start", [&d] { return PrepareDevice(d); });
 		Publish(d);
 
 		return prepared;
@@ -2228,7 +2270,7 @@ namespace
 			gDevice.opticalLatchArmed = false;
 		};
 		xvk::SetOpticalOutput(d3d, VulkanPolicy::OpticalOutputBits(static_cast<uint32_t>(format)), inverted ? 1 : 0, model);
-		xefgd_result_t result = CallXeFG("CreateContext", [&] { return XeFG::CreateContext(d3d, &context); });
+		xefgd_result_t result = stack_room::Do("XeFG's context", [&] { return CallXeFG("CreateContext", [&] { return XeFG::CreateContext(d3d, &context); }); });
 
 		if (result != XEFGD_RESULT_SUCCESS || !context)
 		{
@@ -2249,6 +2291,8 @@ namespace
 		// Automatic: from the inputs given, the HUDless color and the UI texture
 		init.uiMode = wantedUiMode;
 
+		// The bypass is kept per thread, so it's set where XeFG runs
+		stack_room::Do("XeFG's start", [&]
 		{
 			MfgKernels::ScopedBypassNativeReplacements bypassNativeReplacements;
 			if (VulkanPolicy::NeedsHdrBootstrapReinit(static_cast<uint32_t>(format), MaxGenerated, d.hdrBootstrapped))
@@ -2267,7 +2311,7 @@ namespace
 				}
 			}
 			result = CallXeFG("Init", [&] { return XeFG::Init(context, init); });
-		}
+		});
 
 		if (result != XEFGD_RESULT_SUCCESS)
 		{
@@ -3962,6 +4006,18 @@ namespace
 					Log::Info("Vulkan UnityUpscalerBridge: using Opti.Hudless as HUD-less source (SDR)");
 			}
 		}
+		// None: it's looked for in what the game draws
+		if (rawGameHudless || !in.backbuffer)
+			find_hudless::vk::NotNeeded(rawGameHudless != nullptr);
+		else if (find_hudless::vk::Picture found; find_hudless::vk::Find(d.device, command, in.backbuffer->image, in.backbuffer->format, in.backbuffer->width, in.backbuffer->height, found))
+		{
+			f.foundHudless = *in.backbuffer;
+			f.foundHudless.image = found.image;
+			f.foundHudless.imageView = found.view;
+			f.foundHudless.range = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+			f.foundHudless.readWrite = false;
+			rawGameHudless = &f.foundHudless;
+		}
 		if (!f.hudlessSteady.Use(rawGameHudless != nullptr))
 			rawGameHudless = nullptr;
 		const NgxResource* rawGameUi = ImageParameter(parameters, "DLSSG.UI");
@@ -5055,6 +5111,7 @@ namespace
 		auto& f = *static_cast<Feature*>(handle);
 		const auto command = reinterpret_cast<VkCommandBuffer>(commandBuffer);
 		bool recording = false;
+		find_hudless::vk::Skip(command);
 
 		try
 		{
@@ -5106,7 +5163,11 @@ namespace
 			const bool disableInterp = parameters->GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0) != 0;
 			const bool ignoreGameResetEval = Plugin::options.ignoreGameReset.load(std::memory_order_relaxed);
 			const bool resetRequested = !ignoreGameResetEval && (parameters->GetOr<uint32_t>("DLSSG.Reset", 0) != 0);
-			const bool interpolate = parameters->GetOr<uint32_t>("DLSSG.EnableInterp", 1) != 0 && !disableInterp;
+			// The same where the game only says that it shows a menu or a film (GamePause.h)
+			if (index == 1u)
+				game_pause::First(f.gamePause, Plugin::options.pauseInMenus.load(std::memory_order_relaxed),
+					parameters->GetOr<uint32_t>("DLSSG.NotRenderingGameFrames", 0u) != 0u, [](const char* line) { Log::Info("{}", line); });
+			const bool interpolate = parameters->GetOr<uint32_t>("DLSSG.EnableInterp", 1) != 0 && !disableInterp && !f.gamePause.paused;
 			if (index == 1u && xefg_measure::WantsRealFrames())
 			{
 				++f.measureRealFrameId;
@@ -5559,6 +5620,8 @@ namespace
 			if (gDevice.d3d)
 			{
 				xvk::WaitRecordedIdle(gDevice.d3d.Get(), 2'000'000'000ull);
+				xvk::ForgetAco(gDevice.d3d.Get());
+				xefg_wmma::DisarmAcoVulkan();
 				xefg_dp4a_port::Release(gDevice.d3d.Get());
 				xefg_wmma::ReleasePaddedSplats(gDevice.d3d.Get());
 			}

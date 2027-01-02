@@ -3,6 +3,7 @@
 #include "SharperEdge.h"
 #include "StillShadows.h"
 #include "FineFlow.h"
+#include "GamePause.h"
 #include "PerfOptions.h"
 #include "MfgPort/OpticalD3d12.h"
 #include "MfgPort/Dp4aNetworkPort.h"
@@ -23,6 +24,7 @@
 #include "HudByAlpha.h"
 #include "CleanTrails.h"
 #include "HudPanels.h"
+#include "hudless/FindHudless.h"
 #include "InterfaceShown.h"
 #include "SceneCut.h"
 #include "StallWatchdog.h"
@@ -44,10 +46,12 @@
 #include "host/XeFgHost.h"
 #include "ngx/nv_dlss.h"
 #include "recording/Recording.h"
+#include "report/Report.h"
 #include "pacing/HostPresentWait.h"
 #include "loader/EarlyLoaderCore.h"
 #include "loader/SessionMarkerWin.h"
 #include "optiscaler_plugin.h"
+#include "TranslatedApi.h"
 #include "rr/OpenRr.h"
 #include "rr/OwnRr.h"
 #include "rr/RayReconstruction.h"
@@ -59,6 +63,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <mutex>
@@ -74,6 +79,33 @@ namespace
 {
 	const OptiPluginApi* api = nullptr;
 	OptiPlugin* self = nullptr;
+
+	bool inOptiScalersFont = false; // and not in the standalone's menu, which picks a font for its language itself
+
+	// The tab's language, with the letters that the menu's font has (MenuLanguage.h). OptiScaler doesn't say which font it is, but its ini does
+	void StartMenuLanguage(const std::string& code)
+	{
+		try
+		{
+			auto menu = EarlyLoader::ParseIniSection(EarlyLoader::ResolveOptiScalerIniFromMainDll(ThisModulePath()), "Menu");
+			const auto is = [&menu](const char* key, std::string_view value) {
+				const std::string& own = menu.entries[key];
+				return std::equal(own.begin(), own.end(), value.begin(), value.end(), [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == b; });
+			};
+			const std::string& file = menu.entries["ttffontpath"];
+			menu_language::Ranges letters;
+			if (is("usehqfont", "false"))
+				letters = menu_language::LettersOfImGui();
+			else if (!file.empty() && !is("ttffontpath", "auto") && !is("theme", "modern")) // which has a font of its own
+				letters = menu_language::LettersOfFile(std::filesystem::path(std::u8string(file.begin(), file.end())));
+			inOptiScalersFont = menu_language::Start(ThisModulePath().parent_path() / L"languages", code, letters.empty() ? menu_language::LettersOfHack() : std::move(letters));
+			if (!code.empty())
+				Log::Info("menu_language \"chosen\":\"{}\",\"lines\":{},\"font\":{}", menu_language::Chosen(), menu_language::Lines(), static_cast<int>(menu_language::FontSays()));
+		}
+		catch (...)
+		{
+		}
+	}
 
 	std::mutex amdFlipMeterMutex;
 	AmdFlipMeterReg::ScanResult amdFlipMeterState;
@@ -226,7 +258,7 @@ namespace
 		static std::unordered_map<std::string, bool> groupOpen;
 		auto [it, inserted] = groupOpen.emplace(id, defaultOpen);
 		(void)inserted;
-		const std::string label = std::format("{}  {}##grp_{}", it->second ? "v" : ">", title, id);
+		const std::string label = std::format("{}  {}##grp_{}", it->second ? "v" : ">", menu_language::Words(title), id);
 		if (api->Button(label.c_str()))
 			it->second = !it->second;
 		return it->second;
@@ -293,6 +325,31 @@ namespace
 				Log::Warn("nv_dlss: {}", why);
 		}
 		NvDlss::Choose(c);
+	}
+
+	void DrawLanguage()
+	{
+		if (menu_language::Languages().size() < 2u)
+			return; // no files: there is nothing to pick
+		const std::vector<std::string> names = menu_language::Names();
+		std::vector<const char*> shown;
+		for (const std::string& name : names)
+			shown.push_back(name.c_str());
+		int32_t chosen = menu_language::ChosenIndex();
+		if (api->Combo("Language", &chosen, shown.data(), static_cast<int32_t>(shown.size()), nullptr))
+		{
+			menu_language::Choose(menu_language::Languages()[static_cast<size_t>(chosen)].code);
+			if (menu_language::Chosen().empty())
+				api->ResetValue(self, "Language");
+			else
+				api->SetString(self, "Language", menu_language::Chosen().c_str());
+			unsavedSettings = true;
+		}
+		HelpMarker("Of this tab. What a language's file doesn't have stays in English. The files are in the folder languages beside the mod's dll, and\n"
+				   "README.txt there says how to add one. 'Save Settings' keeps the choice.");
+		if (inOptiScalersFont && menu_language::FontSays() != menu_language::Font::Fits)
+			api->TextDisabled("OptiScaler's menu font lacks letters of this language. To see all of them, set TTFFontPath=C:\\Windows\\Fonts\\segoeui.ttf under [Menu] in OptiScaler.ini and "
+							  "restart the game.");
 	}
 
 	// What of the mod's ran in the XMX network's last frame, and why something didn't
@@ -1000,8 +1057,8 @@ namespace
 		"AcoUNet", "AcoCompose", // on a line of its own: the others are changed often
 		"NetworkPath", "UNetScale", "UNetSideHalf", "DeepReuse", "CoarseReuse", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "RemixFrames", "VkRayQueryWave32",
 		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "CleanTrails", "PacingSpinlockSleep",
-		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
-		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
+		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "FindHudless", "HudPanels",
+		"ToneMapMatchMode", "IgnoreGameReset", "PauseInMenus", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "SsgiAway", "SsgiMost", "SsgiBright", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "ComposeIntoOutput", "ComposeIntoOutputVulkan", "MfgDirectOutput", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "WarpConstantWeights", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpLate", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 	};
@@ -1114,6 +1171,7 @@ namespace
 		Plugin::options.cleanerUiLayer = true;
 		Plugin::options.toneMapMatchMode = 0;
 		Plugin::options.ignoreGameReset = false;
+		Plugin::options.pauseInMenus = true;
 		Plugin::options.logging = true;
 		Plugin::options.forceDred = false;
 		Plugin::options.crashMiniDump = false;
@@ -1122,6 +1180,7 @@ namespace
 		Log::SetCrashMiniDumpEnabled(false);
 		Plugin::options.hudAlphaComposite = false;
 		Plugin::options.hudByAlpha = false;
+		Plugin::options.findHudless = false;
 		Plugin::options.hudPanels = false;
 		Plugin::options.hudDebugMagenta = false;
 		Plugin::options.hudDebugAlphaGray = false;
@@ -1192,12 +1251,14 @@ namespace
 		f("DepthInvertedOverride", o.depthInvertedOverride);
 		f("JitteredMvOverride", o.jitteredMvOverride);
 		f("IgnoreGameReset", o.ignoreGameReset);
+		f("PauseInMenus", o.pauseInMenus);
 		f("HudlessUi", o.hudlessUi);
 		f("HudTierMode", o.hudTierMode);
 		f("HudTier4Auto", o.hudTier4Auto);
 		f("CleanerUiLayer", o.cleanerUiLayer);
 		f("HudAlphaComposite", o.hudAlphaComposite);
 		f("HudByAlpha", o.hudByAlpha);
+		f("FindHudless", o.findHudless);
 		f("HudPanels", o.hudPanels);
 		f("ToneMapMatchMode", o.toneMapMatchMode);
 		f("UiAlphaMode", o.uiAlphaMode);
@@ -1423,6 +1484,42 @@ namespace
 		lastNoticeKind = NoticeKind::None;
 	}
 
+	// What the Status section and Vulkan's say now, a line for each of their texts, for the report. They draw as ever, into an OptiScaler that writes it down
+	std::string StatusAsText()
+	{
+		static std::string lines;
+		static bool beside = false;
+		static OptiPluginApi writer{}; // it stays: another thread may ask for a setting by it meanwhile
+		static const auto text = [](const char* t) {
+			lines.append(lines.empty() ? "" : beside ? " | " : "\n").append(t ? t : "");
+			beside = false;
+		};
+		lines.clear();
+		beside = false;
+		std::memcpy(&writer, api, (std::min)(static_cast<size_t>(api->size), sizeof(writer))); // an older OptiScaler has a shorter one
+		writer.Section = writer.Text = writer.TextDisabled = [](const char* t) { text(t); };
+		writer.TextColored = [](float, float, float, float, const char* t) { text(t); };
+		writer.Separator = writer.Spacing = [] {};
+		writer.SameLine = [] { beside = true; };
+		writer.Disabled = [](bool) {};
+		writer.ItemTooltip = [](const char*) {};
+		writer.Button = [](const char*) { return false; };
+		writer.Checkbox = [](const char* label, bool* on) { text((std::string(label ? label : "") + (*on ? ": on" : ": off")).c_str()); return false; };
+		{
+			struct Drawing
+			{
+				const OptiPluginApi* const menu = std::exchange(api, &writer);
+				~Drawing() { api = menu; }
+			} drawing;
+			DrawStatus();
+			if (VulkanRuntime::Built() && Plugin::activeApi.load(std::memory_order_acquire) != Plugin::ActiveApi::D3D12)
+				DrawVulkanRuntime();
+		}
+		if (unsavedSettings)
+			text("Settings were changed in the menu and not saved, so the ini doesn't have them");
+		return lines;
+	}
+
 	void DrawSettings()
 	{
 		const auto readEnvOverride = [](const wchar_t* name, int& outVal) noexcept -> bool {
@@ -1445,6 +1542,7 @@ namespace
 		};
 
 		api->Section("Settings");
+		DrawLanguage();
 
 		const auto curApi = Plugin::activeApi.load(std::memory_order_acquire);
 		const bool isD3D12 = (curApi == Plugin::ActiveApi::D3D12);
@@ -2061,53 +2159,63 @@ namespace
 					  "memory: 42 MB at 1080p, 71 at 1440p, 158 at 4K. Not measured on any card yet: compare FPS with it on and off. Applies at once.");
 			}
 
-			// 3f2. The same U-Net on machine code that ACO has made (DX12, RX 7000 and 9000)
-			if (isD3D12 && xefg_wmma::HasAmdMatrixCores())
+			// 3f2. The same U-Net on machine code that ACO has made (RX 7000 and 9000, on Vulkan with AMD's own driver alone)
+			if ((isD3D12 && xefg_wmma::HasAmdMatrixCores()) || (isVulkan && xefg_wmma::AcoVulkanHere()))
 			{
 				int envAco = 0;
 				const bool envLocked = readEnvOverride(L"XEFG_ACO_UNET", envAco);
 				bool acoOn = envLocked ? envAco != 0 : Plugin::options.acoUNet.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Network by ACO's kernels (DX12, RX 7000/9000, Experimental)", &acoOn))
+					if (api->Checkbox(isVulkan ? "Network by ACO's kernels (Vulkan, RX 7000/9000, Experimental)" : "Network by ACO's kernels (DX12, RX 7000/9000, Experimental)", &acoOn))
 					{
 						Plugin::options.acoUNet.store(acoOn, std::memory_order_relaxed);
 						xefg_wmma::SetAcoUNet(acoOn, true);
 						api->SetBool(self, "AcoUNet", acoOn);
-						NotifySettingChanged(NoticeKind::LiveSaved, "Network by ACO's kernels (DX12)");
+						NotifySettingChanged(NoticeKind::LiveSaved, isVulkan ? "Network by ACO's kernels (Vulkan)" : "Network by ACO's kernels (DX12)");
 					}
 				}
 				api->SameLine();
 				api->Text(xefg_wmma::AcoUNetStatus().c_str());
 				HelpFor("AcoUNet", envLocked
 					? "Overridden by XEFG_ACO_UNET environment variable."
+					: isVulkan
+					? "For the XMX model in a Vulkan game with AMD's own driver for Windows. The largest part of the network runs on machine code that ACO, the\n"
+					  "compiler of Linux' driver, has made for these cards: the driver compiles a small shader, and the mod puts that code in its place. Same image:\n"
+					  "the mod compares what each step writes with what the usual one writes before it uses it, and now and then after that. Then both take turns for\n"
+					  "about 10 seconds, while the frame rate says nothing yet, and the mod keeps the quicker one. Nobody has tried it on a card yet: if the game\n"
+					  "crashes, it stays off the next time. Turned on in a running game, it begins with the next start of the game."
 					: "For the XMX model on matrix cores without Vulkan. The largest part of the network runs on machine code that ACO, the compiler of Linux' driver,\n"
 					  "has made for these cards, and AMD's own compiler is left out. Same image: the mod compares what each step writes with what the usual\n"
 					  "one writes before it uses it, and now and then after that. Then both take turns for about 10 seconds, while the frame rate says nothing yet, and\n"
-					  "the mod keeps the quicker one. Nobody has tried it on a card yet: if the game crashes, it stays off the next time. Applies at once.");
+					  "the mod keeps the quicker one. Integrated chips of RDNA 3 and 3.5 (780M, 880M, 890M, 8060S) have kernels, too, if AMD's driver gives Direct3D 12 their\n"
+					  "matrix cores. Nobody has tried it on a card yet: if the game crashes, it stays off the next time. Applies at once.");
 
-				int envBoth = 0;
-				const bool bothLocked = readEnvOverride(L"XEFG_ACO_COMPOSE", envBoth);
-				bool bothOn = bothLocked ? envBoth != 0 : Plugin::options.acoCompose.load(std::memory_order_relaxed);
+				if (isD3D12)
 				{
-					ScopedDisable dis(bothLocked || !acoOn);
-					if (api->Checkbox("Its last step with the composition (DX12, RX 7000/9000, Experimental)", &bothOn))
+					int envBoth = 0;
+					const bool bothLocked = readEnvOverride(L"XEFG_ACO_COMPOSE", envBoth);
+					bool bothOn = bothLocked ? envBoth != 0 : Plugin::options.acoCompose.load(std::memory_order_relaxed);
 					{
-						Plugin::options.acoCompose.store(bothOn, std::memory_order_relaxed);
-						xefg_wmma::SetAcoCompose(bothOn, true);
-						api->SetBool(self, "AcoCompose", bothOn);
-						NotifySettingChanged(NoticeKind::LiveSaved, "Last step with the composition (DX12)");
+						ScopedDisable dis(bothLocked || !acoOn);
+						if (api->Checkbox("Its last step with the composition (DX12, RX 7000/9000, Experimental)", &bothOn))
+						{
+							Plugin::options.acoCompose.store(bothOn, std::memory_order_relaxed);
+							xefg_wmma::SetAcoCompose(bothOn, true);
+							api->SetBool(self, "AcoCompose", bothOn);
+							NotifySettingChanged(NoticeKind::LiveSaved, "Last step with the composition (DX12)");
+						}
 					}
+					api->SameLine();
+					api->Text(xefg_wmma::AcoComposeStatus().c_str());
+					HelpFor("AcoCompose", bothLocked
+						? "Overridden by XEFG_ACO_COMPOSE environment variable."
+						: "Needs the option above and Warp colors in composition (DX12). One of ACO's kernels does the network's last step and puts the picture together, instead\n"
+						  "of two passes with a texture in between. It doesn't run with Cleaner UI, Sharper motion or the smaller network. Nearly the same image: the mod first\n"
+						  "compares pieces of it with the usual one, and it stays off if they are apart by more than 5 of 1023. Then both take turns out of sight for about\n"
+						  "10 seconds, in which the frame rate is lower, and the mod keeps the quicker one. Nobody has tried it on a card yet: if the game crashes, it stays off\n"
+						  "the next time. Applies at once.");
 				}
-				api->SameLine();
-				api->Text(xefg_wmma::AcoComposeStatus().c_str());
-				HelpFor("AcoCompose", bothLocked
-					? "Overridden by XEFG_ACO_COMPOSE environment variable."
-					: "Needs the option above and Warp colors in composition (DX12). One of ACO's kernels does the network's last step and puts the picture together, instead\n"
-					  "of two passes with a texture in between. It doesn't run with Cleaner UI, Sharper motion or the smaller network. Nearly the same image: the mod first\n"
-					  "compares pieces of it with the usual one, and it stays off if they are apart by more than 5 of 1023. Then both take turns out of sight for about\n"
-					  "10 seconds, in which the frame rate is lower, and the mod keeps the quicker one. Nobody has tried it on a card yet: if the game crashes, it stays off\n"
-					  "the next time. Applies at once.");
 			}
 
 			// 3e. Faster networks (DX12): other kernels and waves of 64 on RDNA 2, waves of 64 on RDNA 3
@@ -2605,6 +2713,26 @@ namespace
 					   "this mod. If the game crashes while it's in use, it stays off the next time. Turned on after the game was\n"
 					   "started without it, it needs a game restart.");
 
+			bool findHudless = Plugin::options.findHudless;
+			if (api->Checkbox("Find the picture without HUD (experimental)", &findHudless))
+			{
+				Plugin::options.findHudless = findHudless;
+				api->SetBool(self, "FindHudless", findHudless);
+			}
+			if (findHudless)
+			{
+				api->SameLine();
+				api->TextDisabled(("[" + find_hudless::Says() + "]").c_str());
+			}
+			HelpFor("FindHudless", "Off by default. For games that give no picture without their HUD: it's looked for in what the game draws, as what was\n"
+					   "there before the HUD, or a picture that the game finished just before. It is compared with the frames until it's\n"
+					   "known to be the right one, which takes a moment of moving around. From then on it's used as if the game gave it:\n"
+					   "by Cleaner UI, the other HUD protections and the networks. Until then, and where there's none, all is as without it.\n"
+					   "Best turned on before the game starts: what the game has made before that isn't seen. It copies one picture per real\n"
+					   "frame, up to four while it looks. For DirectX 12, Vulkan, and DirectX 11 games that OptiScaler shows with DirectX 12.\n"
+					   "Not with OptiScaler's FG Output = XeFG. In Vulkan only where the game draws its HUD in a pass of its own.\n"
+					   "Turn it off if the game or another mod misbehaves.");
+
 			bool hudByAlpha = Plugin::options.hudByAlpha;
 			const bool byAlphaDisabled = !Plugin::CleanerUiMayRun();
 			{
@@ -3008,6 +3136,23 @@ namespace
 			}
 			HelpMarker("Fixes rare games where frame generation stutters or turns itself off\n"
 					   "every frame because the game keeps sending false reset signals.");
+
+			bool pauseInMenus = Plugin::options.pauseInMenus;
+			if (api->Checkbox("No generated frames in the game's menus", &pauseInMenus))
+			{
+				Plugin::options.pauseInMenus = pauseInMenus;
+				api->SetBool(self, "PauseInMenus", pauseInMenus);
+				NotifySettingChanged(NoticeKind::LiveSaved, "No generated frames in the game's menus");
+			}
+			if (pauseInMenus)
+			{
+				api->SameLine();
+				api->TextDisabled(game_pause::gPaused.load(std::memory_order_relaxed) ? "[the game is in one now]"
+					: game_pause::gNotGoneBy.load(std::memory_order_relaxed) ? "[this game always says so, not gone by]" : "[on]");
+			}
+			HelpMarker("On by default. Many games tell DLSS when they show a menu or a film instead of their own frames. Nothing is\n"
+					   "generated then: the pointer and the text stay sharp, and the graphics card has less to do.\n"
+					   "Turn it off if a game's films or menus should run with generated frames. Without effect in games that say nothing.");
 		}
 
 		if (Group("rr", "Ray reconstruction", false))
@@ -3767,6 +3912,24 @@ namespace
 
 		if (Group("diag", "Diagnostics", false))
 		{
+			{
+				ScopedDisable dis(report::Busy());
+				if (api->Button("Make a report to send##Report"))
+					report::Start(StatusAsText());
+			}
+			HelpMarker("For a bug report: one zip with the logs of this start and of the one before, OptiScaler's log and ini, the newest crash\n"
+					   "dumps, your graphics card and driver, and the version and checksum of the mod's files and of what is loaded in the game.\n"
+					   "Your name and the computer's are taken out. A dump has pieces of the game's memory: your name is written over in it,\n"
+					   "but something else of yours can still be in there, as the name of an account.");
+			if (const std::string file = report::File(); !file.empty())
+			{
+				api->SameLine();
+				if (api->Button("Copy where it is##Report"))
+					CopyToClipboard(file);
+			}
+			if (const std::string says = report::Status(); !says.empty())
+				api->TextDisabled(says.c_str());
+
 			bool debugLines = Plugin::options.debugLines;
 			if (api->Checkbox("Debug lines", &debugLines))
 			{
@@ -4504,6 +4667,20 @@ void Plugin::ApplyEnvOverrides() noexcept
 		}
 	}
 
+	if (readEnvAscii(L"XEFG_PAUSE_IN_MENUS", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.pauseInMenus.store(*parsed, std::memory_order_relaxed);
+			appendField("pause_in_menus", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_PAUSE_IN_MENUS", raw);
+		}
+	}
+
 	if (readEnvAscii(L"XEFG_COMPOSE_INTO_OUTPUT", raw))
 	{
 		bool invalid = false;
@@ -4543,6 +4720,20 @@ void Plugin::ApplyEnvOverrides() noexcept
 		else if (invalid)
 		{
 			appendInvalid("XEFG_HUD_BY_ALPHA", raw);
+		}
+	}
+
+	if (readEnvAscii(L"XEFG_FIND_HUDLESS", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.findHudless.store(*parsed, std::memory_order_relaxed);
+			appendField("find_hudless", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_FIND_HUDLESS", raw);
 		}
 	}
 
@@ -4771,6 +4962,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	}
 
 	api = optiApi;
+	api = menu_language::Translated(api);
 	self = plugin;
 	xefg_perf::gPress = PressPreset;
 	Log::SetOptiScalerLogSink(api, self);
@@ -4856,6 +5048,16 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 			Plugin::options.path = (Plugin::Path)pathVal;
 			Plugin::options.pathExplicit = true;
 		}
+	}
+
+	{
+		char saved[32]{};
+		std::string language;
+		if (api->GetString(self, "Language", saved, sizeof(saved), ""))
+			language = saved;
+		else if (const auto it = fallbackIni.entries.find("language"); it != fallbackIni.entries.end())
+			language = it->second;
+		StartMenuLanguage(language);
 	}
 
 	Plugin::options.hudlessUi = getBoolSetting("HudlessUi", Plugin::options.hudlessUi);
@@ -5008,9 +5210,11 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	}
 	Plugin::options.hudAlphaComposite = getBoolSetting("HudAlphaComposite", false);
 	Plugin::options.hudByAlpha = getBoolSetting("HudByAlpha", false);
+	Plugin::options.findHudless = getBoolSetting("FindHudless", false);
 	Plugin::options.hudPanels = getBoolSetting("HudPanels", false);
 	Plugin::options.toneMapMatchMode = std::clamp(getIntSetting("ToneMapMatchMode", 0), 0, 2);
 	Plugin::options.ignoreGameReset = getBoolSetting("IgnoreGameReset", Plugin::options.ignoreGameReset);
+	Plugin::options.pauseInMenus = getBoolSetting("PauseInMenus", Plugin::options.pauseInMenus);
 	{
 		bool overlapIntExplicit = false;
 		const int32_t ovInt = getIntSetting("Overlap", -1, &overlapIntExplicit);

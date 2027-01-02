@@ -3,6 +3,7 @@
 #include "D3DCompilerLoader.h"
 #include "HudShaderCache.h"
 #include "Log.h"
+#include "StackRoom.h"
 #include "vulkan/VulkanPolicy.h"
 #include "Util.h"
 #include "D3D12VulkanWmma.h"
@@ -2027,7 +2028,7 @@ bool HudTierPass::EnsureInitialized(ID3D12Device* device, uint32_t width, uint32
 	if (!initAttempted_)
 	{
 		initAttempted_ = true;
-		pipelinesReady_ = CreatePipelines(device);
+		pipelinesReady_ = stack_room::Do("the interface's passes", [&] { return CreatePipelines(device); });
 	}
 
 	if (!pipelinesReady_)

@@ -63,6 +63,7 @@ struct HostSettings
 	bool easeOff = false;       // a graphics card that is full gets a little room when the game stutters (EaseOff)
 	bool limitAtStart = false;  // a game that is slowed down waits at the start of a picture, and not with a finished one (LimitStart)
 	bool lowLatency = false;    // the game doesn't work ahead of the graphics card by more than a picture
+	bool oneMore = true;        // a game that waits for its own pictures may have one more on its way while it is held back (OneMore)
 	bool antiLagNotice = false; // a Radeon's driver is told that frames are generated (AntiLag.h)
 	bool measure = false;       // a table on the screen (Measure.h)
 	bool measureFile = false;   // and a file. The menu doesn't keep it, or every start would leave one
@@ -145,6 +146,7 @@ inline xefg_perf::PresetCounts Differences(const HostSettings& a, const HostSett
 	one(a.easeOff != b.easeOff);
 	one(a.limitAtStart != b.limitAtStart);
 	one(a.lowLatency != b.lowLatency);
+	one(a.oneMore != b.oneMore);
 	one(a.antiLagNotice != b.antiLagNotice);
 	one(a.measure != b.measure);
 	one(a.measureFile != b.measureFile);

@@ -4,6 +4,7 @@
 
 #include "../Log.h"
 #include "../Plugin.h"
+#include "../StackRoom.h"
 #include "../Util.h"
 #include "../XeFG.h"
 #include "../standalone/Dx12.h"
@@ -435,7 +436,7 @@ bool HostWarp::Prepare(ID3D12Device* d, uint32_t w, uint32_t h, DXGI_FORMAT f) n
 		D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
 		p.pRootSignature = root;
 		p.CS = { code, bytes };
-		if (SUCCEEDED(hr)) hr = d->CreateComputePipelineState(&p, IID_PPV_ARGS(&out));
+		if (SUCCEEDED(hr)) hr = stack_room::ComputePipeline(d, &p, IID_PPV_ARGS(&out));
 	};
 	if (SUCCEEDED(hr)) hr = xemfg_standalone::MakeRootSignature(d, 22u, 7u, 2u, takeRoot);
 	if (SUCCEEDED(hr)) hr = xemfg_standalone::MakeRootSignature(d, 52u, 3u, 2u, holdRoot);
@@ -801,7 +802,7 @@ bool HostWarp::Remembers() noexcept
 		D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
 		p.pRootSignature = root;
 		p.CS = { code, bytes };
-		if (SUCCEEDED(hr)) hr = device->CreateComputePipelineState(&p, IID_PPV_ARGS(&out));
+		if (SUCCEEDED(hr)) hr = stack_room::ComputePipeline(device, &p, IID_PPV_ARGS(&out));
 	};
 	pipeline(g_XemfgHostWarpKeep, sizeof(g_XemfgHostWarpKeep), keepRoot.Get(), keepPso);
 	pipeline(g_XemfgHostWarpRecall, sizeof(g_XemfgHostWarpRecall), recallRoot.Get(), recallPso);
@@ -832,7 +833,7 @@ bool HostWarp::Orbits() noexcept
 		D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
 		p.pRootSignature = root;
 		p.CS = { code, bytes };
-		if (SUCCEEDED(hr)) hr = device->CreateComputePipelineState(&p, IID_PPV_ARGS(&out));
+		if (SUCCEEDED(hr)) hr = stack_room::ComputePipeline(device, &p, IID_PPV_ARGS(&out));
 	};
 	for (Kept& k : kept)
 		if (SUCCEEDED(hr))
@@ -909,7 +910,7 @@ bool HostWarp::Latches() noexcept
 		hr = xemfg_standalone::MakeRootSignature(device.Get(), 0u, views, 1u, root);
 		p.pRootSignature = root.Get();
 		p.CS = { code, bytes };
-		if (SUCCEEDED(hr)) hr = device->CreateComputePipelineState(&p, IID_PPV_ARGS(&out));
+		if (SUCCEEDED(hr)) hr = stack_room::ComputePipeline(device, &p, IID_PPV_ARGS(&out));
 	};
 	const bool had = late.Made();
 	if (!had)

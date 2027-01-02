@@ -35,13 +35,23 @@ replace('radv_shader_args.c', '         uint32_t mask = info->desc_set_used_mask
          uint32_t mask = info->desc_set_used_mask;
 ''')
 
-# The chips of RDNA 3 and 4 that Mesa's own list for a run without a card doesn't have
+# The chips of RDNA 3, 3.5 and 4 that Mesa's own list for a run without a card doesn't have
 replace('winsys/null/radv_null_winsys.c', '   [CHIP_GFX1201] = {0x7550, 16, true},\n', '''\
    [CHIP_GFX1201] = {0x7550, 16, true},
    [CHIP_NAVI32] = {0x747E, 16, true},
    [CHIP_NAVI33] = {0x7480, 8, true},
    [CHIP_PHOENIX] = {0x15BF, 4, false},
    [CHIP_GFX1200] = {0x7590, 8, true},
+   [CHIP_GFX1150] = {0x150E, 4, false},
+   [CHIP_GFX1151] = {0x1586, 8, false},
+   [CHIP_GFX1152] = {0x1114, 2, false},
+   [CHIP_GFX1153] = {0x1902, 2, false},
+''')
+# There it takes RDNA 3.5 for RDNA 3, whose code needs other waits. With a card, ac_gpu_info.c sets this
+replace('winsys/null/radv_null_winsys.c', '         else if (gpu_info->family >= CHIP_NAVI31)\n', '''\
+         else if (gpu_info->family >= CHIP_GFX1150)
+            gpu_info->gfx_level = GFX11_5;
+         else if (gpu_info->family >= CHIP_NAVI31)
 ''')
 
 # body.bin and config.json into the folder that the process runs in

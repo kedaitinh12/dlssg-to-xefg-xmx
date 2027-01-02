@@ -792,6 +792,21 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "The $bits-bit test failed" }
           }
 
+      # src/StackRoom.h with threads and fibers that have as little of it as in some games, and with both values of XEFG_STACK_ROOM
+      - name: A game's thread with little stack
+        shell: pwsh
+        run: |
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          New-Item -ItemType Directory -Path obj\stack_room_test -Force | Out-Null
+          cmd /c "call `"$vsPath\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl /nologo /O2 /EHsc /std:c++20 /W4 /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE tests\windows\stack_room_test.cpp /Fe:obj\stack_room_test\stack_room_test.exe /Fo:obj\stack_room_test\"
+          if ($LASTEXITCODE -ne 0) { throw "tests\windows\stack_room_test.cpp doesn't build" }
+          foreach ($mode in "", "0", "1") {
+            Write-Host "=== XEFG_STACK_ROOM=$mode"
+            $arguments = @(if ($mode) { $mode })
+            & obj\stack_room_test\stack_room_test.exe @arguments
+            if ($LASTEXITCODE -ne 0) { throw "The test failed, 0x$('{0:x8}' -f $LASTEXITCODE)" }
+          }
+
       # The checks of the DXIL run beside this job, on files made by the same DXC from the same HLSL
       - name: All of Delta-FG's shaders are in the package
         shell: pwsh
@@ -841,6 +856,10 @@ jobs:
             Copy-Item third_party\libxess_fg.dll staging\libxess_fg.dll
           }
           Copy-Item bin\Release\xefg_mfg_programs\* $programs -Recurse
+          # The menus' languages, and the start of a new one
+          Copy-Item languages (Join-Path $dlssg "languages") -Recurse
+          python tools/menu_language.py template (Join-Path $dlssg "languages\template.pot")
+          if ($LASTEXITCODE -ne 0) { throw "The menus' texts couldn't be read from the code" }
 
           # Frame generation without OptiScaler goes into the game's folder, so it has one of its own here
           $alone = (New-Item -ItemType Directory -Path staging\standalone -Force).FullName
@@ -1648,14 +1667,14 @@ jobs:
   # The Windows job's package with Intel's public libxess_fg.dll on WARP, Windows' software renderer. A scene that is known at every moment goes in
   # as Streamline would give it, and the generated frames are compared with it: tests/end_to_end.
   end-to-end:
-    name: Generated frames on WARP ${{ matrix.part }}/6
+    name: Generated frames on WARP ${{ matrix.part }}/7
     needs: windows
     runs-on: windows-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1, 2, 3, 4, 5, 6, 7]
 
     steps:
       - uses: actions/checkout@v5
@@ -1707,10 +1726,20 @@ jobs:
           python tests\end_to_end\recording_test.py e2e\recording e2e\recorded.txt
           if ($LASTEXITCODE -ne 0) { throw "What the mod recorded isn't what it was given" }
 
+      # The menu's "Make a report to send", in a folder as a player has it: everything has to be in the zip, and nobody's name
+      - name: A report to send
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        shell: pwsh
+        run: |
+          python tests\end_to_end\report_test.py e2e
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end\report_test.py failed" }
+
       # The limits are a little above what each run has: how far the generated frames may be from the scene's own, in levels of 1023, everywhere,
       # near the interface and around the disc, which moves by itself
       - name: Generated frames
         shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
         run: |
           $failed = @()
           function Run([string]$name, [string[]]$arguments) {
@@ -1736,7 +1765,7 @@ jobs:
           $byPicture = "-hudless", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
           $curved = "-set", "CurvedFrames=1", "-status", "Generated frames along the camera's turn (experimental) | on"
           # Beside each other, each in a job: a run that goes by another's frames has to be in its part
-          function Part([int]$number, [scriptblock]$runs) { if ($number -eq ${{ matrix.part }}) { & $runs } }
+          function Part([int]$number, [scriptblock]$runs) { if ("$number" -eq $env:PART) { & $runs } }
           Part 1 {
             Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
             $env:XEFG_SPLAT_PAD = "off"
@@ -1892,6 +1921,16 @@ jobs:
               "-status", "Sharper motion | on", "-parts", "-better", "1.8,8.3,10.4")
             Remove-Item env:XEFG_NETWORK_PORT_BACKEND
             Run "Quality, and Undo" ("-press", "Quality", "-press", "Undo##Presets", "-set", "HudTierMode=5", "-save", "e2e\undone.bin", "-status", "Undo: ", "-better", "5.0,13.4,29.7")
+          }
+          Part 7 {
+            # The game draws the scene and the interface itself and gives no picture without it: what is found has to be as good as the one that a game gives
+            Run "A picture without interface is given" ($byPicture + ("-before", "12", "-save", "e2e\given.bin"))
+            $find = "-set", "FindHudless=1", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD", "-before", "12", "-against", "e2e\given.bin", "-atmost", "0", "0"
+            Run "It's found before the interface is drawn" ($find + ("-drawn", "over", "-status", "[found: from before the HUD is drawn over it]"))
+            Run "It's found beside the shown one" ($find + ("-drawn", "beside", "-status", "[found: a picture that the game finished before the shown one]"))
+            # A game on Direct3D 11 that is shown with Direct3D 12, as OptiScaler does it
+            Run "It's found in a Direct3D 11 game" ($find + ("-d3d11", "-drawn", "over", "-settle", "180", "-status", "[found: from before the HUD is drawn over it]"))
+            Run "Beside the shown one in a Direct3D 11 game" ($find + ("-d3d11", "-drawn", "beside", "-settle", "180", "-status", "[found: a picture that the game finished before the shown one]"))
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
@@ -2499,16 +2538,170 @@ jobs:
           python tests\end_to_end\recording_test.py -rr e2e\rr\given
           if ($LASTEXITCODE -ne 0) { throw "What the mod recorded isn't what it was given" }
 
+      # A game that calls from a thread with 192 KB of stack, one whose queue is an overlay's, and one that tells when it shows its menu. The frames have
+      # to be those of the plain game, bit for bit, and the log has to say that the other way was gone
+      - name: A game's small stack, its queue and its menus
+        if: ${{ !cancelled() && matrix.part == 7 }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments, [string]$says = "") {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug -before 20 @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "Room on the stack|game_queue|The game (says|shows|has said)" } | Select-Object -First 16
+            if ($code -eq 0 -and $says -and -not (Select-String -Quiet -SimpleMatch $says (Get-ChildItem e2e\*.log))) { Write-Host "the log doesn't say: $says"; $code = 1 }
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $four = "-set", "HudTierMode=5", "-frames", "3"
+          $same = "-against", "e2e\stack.bin", "-atmost", "0", "0"
+          Run "As usual" ($four + ("-save", "e2e\stack.bin")) '"runs_the_list":true'
+          Run "A thread with 192 KB of stack" ($four + $same + ("-stack", "192")) "too little for XeFG's start"
+          Run "An overlay's queue" ($four + $same + "-overlay") '"watched":"from_now"'
+          Run "A game that always says that it shows something else" ($four + $same + "-always")
+          Run "A game's menu" ($four + ("-menus", "8", "-status", "No generated frames in the game's menus | [on]")) "The game shows its own frames again"
+          Run "A game's menu, with PauseInMenus off" ($four + ("-menus", "8", "-set", "PauseInMenus=0"))
+          # More of the mod's own passes, each with pipelines of its own, and the smaller model
+          $more = "-set", "NetworkPath=5", "-set", "SharpMotion=1", "-set", "CleanTrails=1", "-set", "HudPanels=1", "-set", "HudTierMode=4", "-set", "OpticalComposeD3D12=1", "-status", "Sharper motion | on", "-status", "GhostBuster (experimental) | [on]"
+          Run "More passes" ($more + ("-save", "e2e\more.bin"))
+          Run "More passes, a thread with 192 KB of stack" ($more + ("-stack", "192", "-against", "e2e\more.bin", "-atmost", "0", "0")) "too little for XeFG's start"
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+          # To see, not to pass: what becomes of the same thread without it. Microsoft's renderer may get by with what it has, a graphics driver need not
+          Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+          $env:XEFG_STACK_ROOM = "0"
+          & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -before 20 -stack 192 @four | Select-Object -Last 2
+          Write-Host ("192 KB and nothing done about it: exit code 0x{0:x8}" -f $LASTEXITCODE)
+          Remove-Item env:XEFG_STACK_ROOM
+          Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+          Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+          exit 0
+
+  # src/vulkan/AcoVulkan.cpp with XeFG's own U-Net: lavapipe can't run AMD's machine code, so the kernels are tests/aco/stand_in.comp. What is compared, used and given up is
+  # what an RX 7000 would have, and so are the memory and the images around it, for Vulkan's validation. How AMD's driver takes the kernels, this doesn't show (aco.yml has
+  # a made-up one)
+  aco-vulkan:
+    name: ACO's kernels on Vulkan, with stand-ins (lavapipe)
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: vulkan
+        uses: ./.github/actions/vulkan-headers
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: dlssg-to-xefg-${{ github.run_number }}
+          path: package
+
+      - name: Build the test
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force e2e | Out-Null
+          cmd /c "call `"$vcvars`" && cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /D END_TO_END_VULKAN /I `"${{ steps.vulkan.outputs.include }}`" /Fo:e2e\ tests\end_to_end\end_to_end.cpp /Fe:e2e\end_to_end.exe d3d12.lib dxgi.lib user32.lib"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
+
+      - name: Vulkan's loader and validation, lavapipe, XeFG
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $sdk = Join-Path $env:RUNNER_TEMP "vulkan-sdk.exe"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe" -OutFile $sdk
+          if ((Get-FileHash $sdk).Hash -ne "05B984F7279C82B5E4CEE9DB326ADE1F759230FA07A37F5F1F486F158F3A4102") { throw "Unexpected hash of the Vulkan SDK" }
+          $p = Start-Process -Wait -PassThru $sdk -ArgumentList "--accept-licenses --default-answer --confirm-command install"
+          if ($p.ExitCode -ne 0) { throw "The Vulkan SDK's installer: $($p.ExitCode)" }
+
+          $zip = Join-Path $env:RUNNER_TEMP "mesa.7z"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "13E1EAC06EAE95235D9FC539479E76249AAE620073DB2A9F3724C25A4D92F48C") { throw "Unexpected hash of Mesa" }
+          $mesa = Join-Path $env:RUNNER_TEMP "mesa"
+          7z x $zip "-o$mesa" "x64\*" -y | Select-Object -Last 3
+          $icd = Get-ChildItem $mesa -Recurse -Filter "lvp_icd*.json" | Select-Object -First 1
+          New-Item "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Force | Out-Null
+          New-ItemProperty "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Name $icd.FullName -Value 0 -PropertyType DWord -Force | Out-Null
+
+          $dll = Get-ChildItem package -Recurse -Filter dlssg_to_xefg_intel_is_better.dll | Select-Object -First 1
+          Copy-Item "$($dll.DirectoryName)\*" e2e -Recurse -Force
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/bin/libxess_fg.dll" -OutFile e2e\libxess_fg.dll
+          if ((Get-FileHash e2e\libxess_fg.dll).Hash -ne "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27") { throw "Unexpected hash of libxess_fg.dll" }
+
+      - name: The stand-ins
+        shell: pwsh
+        run: |
+          $glslang = (Get-ChildItem C:\VulkanSDK -Recurse -Filter glslangValidator.exe | Select-Object -First 1).FullName
+          New-Item -ItemType Directory -Force e2e\aco | Out-Null
+          # kUNetDefs of MfgUNetChainPolicy.h: channels in, channels out, the lowest number
+          $steps = (16, 16, 0), (16, 32, 0), (32, 64, 0), (64, 128, 0), (128, 64, 0), (64, 64, 0), (64, 32, -128), (32, 32, 0), (32, 16, -128), (16, 16, 0), (16, 16, -128), (16, 16, 0)
+          for ($i = 0; $i -lt 12; $i++) {
+            $cin, $cout, $lo = $steps[$i]
+            & $glslang -V --target-env vulkan1.3 "-DSTEP=$i" "-DCIN=$cin" "-DCOUT=$cout" "-DLO=$lo" -o "e2e\aco\step$i.spv" tests\aco\stand_in.comp
+            if ($LASTEXITCODE -ne 0) { throw "stand_in.comp, step $i" }
+          }
+
+      - name: Compared, used, given up
+        shell: pwsh
+        run: |
+          $failed = @()
+          # says: what the mod's log has to have
+          function Run([string]$name, [string[]]$arguments, [string[]]$says = @()) {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug -size 192x108 -set HudTierMode=5 @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            $log = Get-Content e2e\*.log
+            $log | Where-Object { $_ -match "aco_unet" } | Select-Object -First 30
+            $missing = $says | Where-Object { -not ($log | Select-String -SimpleMatch -Quiet $_) }
+            if ($code -eq 0 -and -not $missing) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, not in the log: $($missing -join ', '). The mod's log:" -f $code)
+            $log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 220
+          }
+          $row = "Network by ACO's kernels (Vulkan, RX 7000/9000, Experimental) |"
+          $same = "-atmost", "0", "0"
+          $quads = "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-status", "Warp colors in composition (Vulkan) | on"
+          $folder = (Resolve-Path e2e\aco).Path
+          Run "Without" @("-settle", "300", "-save", "e2e\usual.bin")
+          Run "Without, with the colors warped in the composition" ($quads + ("-settle", "300", "-save", "e2e\quads.bin"))
+          $env:XEFG_ACO_VULKAN_TEST = $folder
+          $env:XEFG_ACO_UNET = "0"
+          Run "Off" (@("-settle", "300", "-against", "e2e\usual.bin") + $same)
+          # 2: used once every step was compared, whatever the clock says
+          $env:XEFG_ACO_UNET = "2"
+          Run "Used" (@("-settle", "300", "-status", "$row on, same image", "-against", "e2e\usual.bin") + $same) ('"state":"followed"', '"state":"same","steps":12', '"state":"on"')
+          Run "Used, inside the window of the composition" ($quads + ("-settle", "300", "-status", "$row on, same image", "-against", "e2e\quads.bin") + $same) ('"state":"same","steps":12')
+          $env:XEFG_ACO_UNET = "1"
+          Run "Timed" (@("-settle", "600", "-status", "$row measuring both", "-against", "e2e\usual.bin") + $same) ('"state":"same","steps":12', '"state":"measuring"')
+          # What a wrong kernel writes is never shown
+          $env:XEFG_ACO_UNET = "2"
+          foreach ($wrong in 1, 2, 3) {
+            $env:XEFG_ACO_VULKAN_TEST = "$folder|$wrong"
+            Run "Wrong, in way $wrong" (@("-settle", "300", "-status", "$row off: it didn't give the same picture", "-against", "e2e\usual.bin") + $same) ('"reason":"different"')
+          }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
   # The same on Vulkan, with Mesa's software renderer and Vulkan's validation
   end-to-end-vulkan:
-    name: Generated frames on lavapipe ${{ matrix.part }}/12
+    name: Generated frames on lavapipe ${{ matrix.part }}/13
     needs: windows
     runs-on: windows-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
 
     steps:
       - uses: actions/checkout@v5
@@ -2739,6 +2932,7 @@ jobs:
           $failed = @()
           function Run([string]$name, [string[]]$arguments, [string]$says = "") {
             Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
             Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
             $clock = [Diagnostics.Stopwatch]::StartNew()
             & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug @arguments
@@ -2789,6 +2983,43 @@ jobs:
             python tests\end_to_end\recording_test.py e2e\given e2e\given.txt
             if ($LASTEXITCODE -ne 0) { $failed += "what was recorded" }
           }
+          # As on Direct3D 12: a game that draws its frames and gives no picture without interface
+          if ($env:PART -eq "13") {
+            $cleaner = "-set", "HudTierMode=4", "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-status", "HUD T4: Cleaner UI", "-before", "12"
+            Run "A picture without interface is given" ($cleaner + ("-hudless", "-save", "e2e\given.bin"))
+            $find = $cleaner + ("-set", "FindHudless=1", "-against", "e2e\given.bin", "-atmost", "0", "0")
+            Run "It's found before the interface is drawn" ($find + ("-drawn", "over", "-status", "[found: from before the HUD is drawn over it]"))
+            Run "It's found beside the shown one" ($find + ("-drawn", "beside", "-status", "[found: a picture that the game finished before the shown one]"))
+          }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+      # As on Direct3D 12, where a queue is named as well. Vulkan's are all seen by the mod as they are
+      - name: A game's small stack and its menus
+        if: ${{ !cancelled() && matrix.part == 13 }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments, [string]$says = "") {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug -before 20 @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "Room on the stack|game_queue|The game (says|shows|has said)" } | Select-Object -First 16
+            if ($code -eq 0 -and $says -and -not (Select-String -Quiet -SimpleMatch $says (Get-ChildItem e2e\*.log))) { Write-Host "the log doesn't say: $says"; $code = 1 }
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $four = "-set", "HudTierMode=5", "-frames", "3"
+          $same = "-against", "e2e\stack.bin", "-atmost", "0", "0"
+          Run "As usual" ($four + ("-save", "e2e\stack.bin"))
+          Run "A thread with 192 KB of stack" ($four + $same + ("-stack", "192")) "too little for XeFG's start"
+          Run "A game that always says that it shows something else" ($four + $same + "-always")
+          Run "A game's menu" ($four + ("-menus", "8", "-status", "No generated frames in the game's menus | [on]")) "The game shows its own frames again"
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # Light and reflections through OptiScaler's calls on Vulkan, which ssgi.yml has on Direct3D 12
@@ -3065,6 +3296,25 @@ jobs:
             vk_test.cpp ../../src/ExportsVulkan.cpp ../../src/VulkanProvider.cpp ../../src/VulkanRuntimeOff.cpp -o vk_test
           ./vk_test
 
+  menu-languages:
+    name: The menus' languages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Allow the sanitizers
+        run: sudo sysctl vm.mmap_rnd_bits=28 || true
+
+      # Texts that nobody has translated are only counted here, a translation that can't be used fails
+      - name: The menus' languages
+        run: |
+          python3 tools/menu_language.py check languages/*.po
+          g++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -g -o /tmp/menu_language_test \
+            tests/menu_language/menu_language_test.cpp third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp
+          /tmp/menu_language_test languages
+
   # What the Vulkan runtime decides without Vulkan or Windows (VulkanPolicy.h), that every reason it can give has a text, that
   # the D3D12 and Vulkan tensor-core routes have the same layer table, and a syntax check of its Windows-only sources against
   # stand-ins for the Win32, D3D12 and Vulkan APIs with clang++ and g++. The real compile is the Windows job's.
@@ -3225,6 +3475,14 @@ jobs:
             -I ../../src plugin_diagnostics_test.cpp -o plugin_diagnostics_test
           ./plugin_diagnostics_test
 
+      # What the menu's "Make a report to send" is made of: nobody's name, whole lines, and dumps that can be read as before
+      - name: Report policy test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I ../../src report_policy_test.cpp -o report_policy_test
+          ./report_policy_test
+
       - name: Fallback flow scale test
         working-directory: tests/vulkan_runtime
         run: |
@@ -3245,6 +3503,14 @@ jobs:
           g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
             -I ../../src eval_diagnostics_test.cpp -o eval_diagnostics_test
           ./eval_diagnostics_test
+
+      # Which picture goes for the one without interface, and when it's believed: as the GPU gets to what games do, with ones that are wrong
+      - name: Find the picture without HUD test
+        working-directory: tests/vulkan_runtime
+        run: |
+          g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -g \
+            -I ../../src find_hudless_test.cpp -o find_hudless_test
+          ./find_hudless_test
 
       - name: Vulkan regression tests
         run: bash tests/vulkan_runtime/check_regressions.sh

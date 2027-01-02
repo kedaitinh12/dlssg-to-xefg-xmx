@@ -14,7 +14,7 @@ mod="custom/XeMFG XMX/dlssg"
 guide=XeMFG-Guide
 
 if [ -e "$out" ]; then echo "$out is there already"; exit 1; fi
-for f in "$mod/dlssg_to_xefg_intel_is_better.dll" "$mod/xefg_mfg_programs/build_id.txt" "$mod/LICENSE" "$mod/NOTICE.md" plugins/dlssg_to_xefg_loader.asi \
+for f in "$mod/dlssg_to_xefg_intel_is_better.dll" "$mod/xefg_mfg_programs/build_id.txt" "$mod/LICENSE" "$mod/NOTICE.md" "$mod/languages/vi.po" "$mod/languages/template.pot" "$mod/languages/README.txt" plugins/dlssg_to_xefg_loader.asi \
   standalone/XeMFG-Standalone64.asi standalone/XeMFG-Standalone32.asi standalone/XeMFG-Host.exe standalone/XeMFG-Standalone.ini; do
   [ -s "$base/$f" ] || { echo "The build's package has no $f"; exit 1; }
 done
