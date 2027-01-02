@@ -11,7 +11,10 @@
 //   3. HudStays: what is interface all the same. The rest is the generated scene and what the real frame has more than its picture without interface
 //      (BlendHudAlpha with everything shown through; kHudAlphaHlsl and HUD_MODE 6 with kHudFlagGrain).
 //
-// Without a grain nothing here changes a pixel. hud_tier_test.cpp and hud_grain_gpu_test.cpp go by these numbers, and the shaders have the same.
+// Cleaner UI takes every pixel for interface that isn't as in the picture without it, so that picture gets the grain first: on Vulkan by 1 to 3 (HUD_MODE 8),
+// on Direct3D 12 by what HudlessMatch.cpp learns of it (HudlessColors.h, Map::grain).
+//
+// Without a grain nothing here changes a pixel. hud_tier_test.cpp and hud_alpha_gpu_test.cpp go by these numbers, and the shaders have the same.
 
 #include "HudTierPolicy.h"
 
@@ -24,9 +27,12 @@ namespace HudTier
 	inline constexpr uint32_t kHudFlagGrain = 16u;
 	// The same: there's no frame before, so that an interface is opaque
 	inline constexpr uint32_t kHudFlagOneFrame = 32u;
+	// Of HUD_MODE 7: for Cleaner UI, which a grain of two steps is too much for already
+	inline constexpr uint32_t kHudFlagFine = 64u;
 
 	inline constexpr float kGrainFrom = 3.5f / 255.0f;  // from here on Tier 2 would take a difference for interface
-	inline constexpr float kGrainLeast = 6.0f / 255.0f; // what is taken for grain once there is one, at least and at most
+	inline constexpr float kGrainFromFine = 0.004f;       // and Cleaner UI (DeltaHudApart.hlsli)
+	inline constexpr float kGrainLeast = 6.5f / 255.0f; // what is taken for grain once there is one, at least and at most
 	inline constexpr float kGrainMost = 16.5f / 255.0f;
 	inline constexpr float kGrainUnit = 4096.0f;        // the shaders count in whole numbers
 
@@ -36,7 +42,7 @@ namespace HudTier
 		uint32_t above = 0u, below = 0u; // lighter and darker than without the interface
 		uint32_t amount = 0u, of = 0u;   // all of them together, and of how many pixels
 
-		void Add(const float (&real)[3], const float (&hudless)[3], bool scRgb = false) noexcept
+		void Add(const float (&real)[3], const float (&hudless)[3], bool scRgb = false, float from = kGrainFrom) noexcept
 		{
 			float most = 0.0f, sum = 0.0f;
 			for (int i = 0; i < 3; ++i)
@@ -50,7 +56,7 @@ namespace HudTier
 				return;
 			++of;
 			amount += static_cast<uint32_t>(most * kGrainUnit + 0.5f);
-			if (most > kGrainFrom)
+			if (most > from)
 				++(sum > 0.0f ? above : below);
 		}
 		bool IsGrain() const noexcept
@@ -107,7 +113,7 @@ namespace HudTier
 		}
 		bool On() const noexcept { return on_; }
 		float Limit() const noexcept { return limit_; }
-		int32_t Steps() const noexcept { return static_cast<int32_t>(limit_ * 255.0f + 0.5f); } // of 255
+		int32_t Steps() const noexcept { return static_cast<int32_t>(limit_ * 255.0f); } // of 255
 		// What was counted as interface in the frame that Look has just had, without regard to the grain (by: with regard to it), says nothing of whether the
 		// game's picture without interface is of use: the grain was counted with it
 		bool Spoils(bool by) const noexcept { return !by && (on_ || seen_); }

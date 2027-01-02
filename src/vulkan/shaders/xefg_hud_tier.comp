@@ -13,6 +13,7 @@
 //   6 = Opt-in HUD alpha blending (Tier 2 with what is behind a translucent interface, by both real frames; in-place on OutColor). With a film grain in
 //       the picture (src/HudGrain.h, flag 16) Tier 2 for an opaque interface, too (flag 32: the two textures of the frame before aren't read)
 //   7 = Whether there is such a grain: of one tile in sixteen (HudGrainTile in src/HudGrain.h)
+//   8 = The picture without interface with that grain, for Cleaner UI: Real but where there is interface, and Hudless there -> OutColor
 
 #ifndef HUD_MODE
 #define HUD_MODE 0
@@ -309,7 +310,7 @@ void main() {
         if (most <= Tolerance) {
             atomicAdd(sOf, 1u);
             atomicAdd(sAmount, uint(most * 4096.0 + 0.5));
-            if (most > 3.5 / 255.0) {
+            if (most > ((Flags & 64u) != 0u ? 0.004 : 3.5 / 255.0)) {
                 if (apart.r + apart.g + apart.b > 0.0) atomicAdd(sAbove, 1u);
                 else atomicAdd(sBelow, 1u);
             }
@@ -323,6 +324,31 @@ void main() {
     if (gl_LocalInvocationIndex == 0u && less >= 2u && less * 4u >= sAbove + sBelow) {
         atomicAdd(Counts[2], 1u);
         atomicAdd(Counts[3], (sAmount + sOf / 2u) / sOf);
+    }
+}
+#elif HUD_MODE == 8
+// Tolerance: how large the grain is
+shared float sApart[100];
+
+void main() {
+    ivec2 maxCoord = ivec2(int(Width) - 1, int(Height) - 1);
+    ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy * 8u) - ivec2(1, 1);
+    for (uint i = gl_LocalInvocationIndex; i < 100u; i += 64u) {
+        ivec2 q = clamp(tileOrigin + ivec2(int(i % 10u), int(i / 10u)), ivec2(0), maxCoord);
+        vec3 apart = abs(imageLoad(TexA, q).rgb - imageLoad(TexB, q).rgb);
+        sApart[i] = max(apart.r, max(apart.g, apart.b));
+    }
+    memoryBarrierShared();
+    barrier();
+
+    uvec2 id = gl_GlobalInvocationID.xy;
+    if (id.x < Width && id.y < Height) {
+        // HudStays in HudGrain.h
+        uint middle = (gl_LocalInvocationID.y + 1u) * 10u + gl_LocalInvocationID.x + 1u, n = 0u;
+        for (uint i = 0u; i < 9u; ++i)
+            n += sApart[middle - 11u + i / 3u * 10u + i % 3u] > Tolerance ? 1u : 0u;
+        bool stays = sApart[middle] > 2.0 * Tolerance || n >= (sApart[middle] > Tolerance ? 2u : 5u);
+        imageStore(OutColor, ivec2(id), stays ? imageLoad(TexB, ivec2(id)) : imageLoad(TexA, ivec2(id)));
     }
 }
 #elif HUD_MODE == 6

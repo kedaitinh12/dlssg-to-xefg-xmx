@@ -2816,7 +2816,7 @@ namespace
 			bool hudGrain = Plugin::options.hudGrain;
 			{
 				ScopedDisable dis(!hudlessUi);
-				if (api->Checkbox(!hudlessUi ? "Film grain isn't HUD (Tier 2 and 3) (needs HUDless UI)" : "Film grain isn't HUD (Tier 2 and 3)", &hudGrain))
+				if (api->Checkbox(!hudlessUi ? "Film grain isn't HUD (needs HUDless UI)" : "Film grain isn't HUD", &hudGrain))
 				{
 					Plugin::options.hudGrain = hudGrain;
 					api->SetBool(self, "HudGrain", hudGrain);
@@ -2828,13 +2828,13 @@ namespace
 				const bool now = GetTickCount64() - HudTier::gHudGrainAtMs.load(std::memory_order_relaxed) < 2000u;
 				api->SameLine();
 				api->TextDisabled(now ? std::format("[on: the game has a grain of up to {} steps]", HudTier::gHudGrainSteps.load(std::memory_order_relaxed)).c_str() :
-					"[waiting: only for a game with film grain in Tier 2 or 3]");
+					"[waiting: only for a game with film grain over its picture without HUD]");
 			}
-			HelpFor("HudGrain", "On by default. For games that give a picture without their HUD, and add film grain or dithering after it: Tier 2 and\n"
+			HelpFor("HudGrain", "On by default. For games that give a picture without their HUD, and add film grain or dithering after it. Tier 2 and\n"
 					   "Tier 3 take those small differences for HUD otherwise, and the generated frames are dotted with pixels of the\n"
-					   "old one. With this they move along with the scene, and only what differs more stays as HUD. It looks for a grain all\n"
-					   "over the picture first, and without one nothing changes. A very faint HUD goes by it too, and may\n"
-					   "shimmer a little. Turn it off if parts of the HUD get see-through (XEFG_HUD_GRAIN=0).");
+					   "old one. Cleaner UI (Tier 4) can't use the picture at all then. With this they move along with the scene, and only what\n"
+					   "differs more stays as HUD. It looks for a grain all over the picture first, and without one nothing changes. A very\n"
+					   "faint HUD goes by it too, and may shimmer a little. Turn it off if parts of the HUD get see-through (XEFG_HUD_GRAIN=0).");
 
 			bool hudDebug = Plugin::options.hudDebugMagenta;
 			const bool hudDebugDisabled = !hudlessUi;

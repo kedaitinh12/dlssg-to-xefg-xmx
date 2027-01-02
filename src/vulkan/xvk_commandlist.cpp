@@ -989,7 +989,8 @@ bool CommandList::EnsureHudImages(uint32_t w, uint32_t h, uint32_t pair, bool ca
         }
     }
     const bool byAlpha = given && device_->IsCleanerUiByAlpha();
-    if (given && std::exchange(hud_.watchedByAlpha, byAlpha) != byAlpha) hud_.watch.Restart();
+    const bool grained = given && device_->IsCleanerUiGrained();
+    if (given && (std::exchange(hud_.watchedByAlpha, byAlpha) != byAlpha) | (std::exchange(hud_.watchedGrained, grained) != grained)) hud_.watch.Restart();
     if (ok && given && hud_.watched != pair) {
         hud_.watched = pair;
         const auto& watch = hud_.watch;

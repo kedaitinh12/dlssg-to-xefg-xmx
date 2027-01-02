@@ -26,8 +26,8 @@ keeps the interface where it is.
 ## For games with one
 
 - **HUD alpha blending**: what is behind a translucent panel moves in all frames.
-- **Film grain isn't HUD**, on: where the game adds film grain or dithering after that picture, Tier 2 and 3 would take the dots for interface. The grain moves with the
-  scene then. Without a grain nothing changes. Turn it off if parts of the interface get see-through.
+- **Film grain isn't HUD**, on: where the game adds film grain or dithering after that picture, Tier 2 and 3 would take the dots for interface, and Cleaner UI couldn't
+  use the picture. The grain moves with the scene then. Without a grain nothing changes. Turn it off if parts of the interface get see-through.
 - **UI alpha mode** and **Tone-Map Matcher**: leave them at *Auto*. Change them if the interface has wrong colors or dark rims.
 
 ## Something is wrong?

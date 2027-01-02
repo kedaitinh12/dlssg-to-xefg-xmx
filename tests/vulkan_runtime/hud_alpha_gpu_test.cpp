@@ -3,10 +3,11 @@
 // HUD alpha blending of the Vulkan route (src/vulkan/shaders/xefg_hud_tier.comp, HUD_MODE 6) on a Vulkan device, llvmpipe in CI, against the same
 // in HudTierPolicy.h, which policy_test.cpp looks at.
 //
-//   hud_alpha_gpu_test <hud_alpha_composite_rgba8.spv> <hud_alpha_composite_rgb10a2.spv> [<hud_grain_look_rgba8.spv> <hud_grain_look_rgb10a2.spv>]
+//   hud_alpha_gpu_test <hud_alpha_composite_rgba8.spv> <hud_alpha_composite_rgb10a2.spv> [<hud_grain_look_rgba8.spv> <hud_grain_look_rgb10a2.spv>
+//     <hud_grained_rgba8.spv> <hud_grained_rgb10a2.spv>]
 //
-// With the last two also what both make of a film grain (src/HudGrain.h, HUD_MODE 7), which the game adds after its picture without interface: that it's
-// found, the same as by HudGrain.h, and that the generated scene isn't dotted with the old one's pixels.
+// With the last four also what they make of a film grain (src/HudGrain.h, HUD_MODE 7 and 8), which the game adds after its picture without interface:
+// that it's found, the same as by HudGrain.h, that the generated scene isn't dotted with the old one's pixels, and that Cleaner UI can use that picture.
 
 #include "HudGrain.h"
 #include "HudTierPolicy.h"
@@ -428,7 +429,7 @@ struct GrainFrames
 	}
 };
 
-void LookForGrain(Gpu& gpu, const char* path, const char* lookPath, bool ten, Grain grain, float steps)
+void LookForGrain(Gpu& gpu, const char* path, const char* lookPath, const char* grainedPath, bool ten, Grain grain, float steps)
 {
 	using namespace HudTier;
 	static constexpr const char* kNames[] = { "even", "bell", "colored" };
@@ -437,7 +438,7 @@ void LookForGrain(Gpu& gpu, const char* path, const char* lookPath, bool ten, Gr
 	const std::array<const Image*, 5> images{ &real, &hudless, &out, &realBefore, &hudlessBefore };
 	Buffer upload(gpu, VkDeviceSize(W) * H * 4 * 5, VK_BUFFER_USAGE_TRANSFER_SRC_BIT), back(gpu, VkDeviceSize(W) * H * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
 	Buffer counter(gpu, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-	const Shader shader(gpu, path, images, counter), look(gpu, lookPath, images, counter);
+	const Shader shader(gpu, path, images, counter), look(gpu, lookPath, images, counter), grained(gpu, grainedPath, images, counter);
 	const GrainFrames f(ten, grain, steps);
 	const std::array<const Picture*, 5> pictures{ &f.real, &f.hudless, &f.generated, &f.realBefore, &f.hudlessBefore };
 	for (size_t i = 0; i < 5u; ++i) std::memcpy(upload.data + i * W * H, pictures[i]->data(), size_t(W) * H * 4u);
@@ -503,9 +504,7 @@ void LookForGrain(Gpu& gpu, const char* path, const char* lookPath, bool ten, Gr
 	std::printf("%s bits, %s grain of %.0f steps: in %u of %u tiles (%u), strength %u (%u), %s up to %d steps: %s\n", ten ? "10" : "8", kNames[static_cast<int>(grain)],
 		steps, got[2], HudGrainWatch::Tiles(W, H), tiles, got[3], amount, watch.On() ? "goes along" : "none, or", watch.Steps(), ok ? "ok" : "FAIL");
 	failures += !ok;
-	if (!there || !watch.On()) return;
 
-	const float limit = watch.Limit();
 	const auto apart = [&](int x, int y) {
 		float r[3], b[3], most = 0.0f;
 		texel(f.real, x, y, r);
@@ -513,6 +512,37 @@ void LookForGrain(Gpu& gpu, const char* path, const char* lookPath, bool ten, Gr
 		for (int i = 0; i < 3; ++i) most = (std::max)(most, std::abs(r[i] - b[i]));
 		return most;
 	};
+
+	// The picture without interface with the real frame's grain on it, for Cleaner UI: that takes every pixel for interface that is more than a step apart
+	// (DeltaHudApart.hlsli), which the whole scene is before. It can't have two steps either
+	run(look, (W + kCell - 1) / kCell, (H + kCell - 1) / kCell, kGrainMost, kHudFlagFine);
+	HudGrainWatch fine;
+	for (int i = 0; i < 2; ++i) fine.Look(counter.data[2], counter.data[3], W, H);
+	run(grained, (W + 7) / 8, (H + 7) / 8, fine.Limit(), 0u);
+	uint32_t wrong = 0u, sceneApart[2]{}, scene = 0u, panelApart[2]{};
+	for (int y = 0; y < H; ++y)
+		for (int x = 0; x < W; ++x)
+		{
+			float around[9], r[3], b[3], g[3];
+			for (int i = 0; i < 9; ++i) around[i] = apart(std::clamp(x + i % 3 - 1, 0, W - 1), std::clamp(y + i / 3 - 1, 0, H - 1));
+			const uint32_t is = back.data[size_t(y) * W + x];
+			wrong += is != at(HudStays(around, fine.Limit()) ? f.hudless : f.real, x, y);
+			texel(f.real, x, y, r);
+			texel(f.hudless, x, y, b);
+			for (int i = 0; i < 3; ++i) g[i] = Channel(is, i, ten);
+			const auto differ = [&](const float (&c)[3]) { return std::abs(c[0] - r[0]) > 0.004f || std::abs(c[1] - r[1]) > 0.004f || std::abs(c[2] - r[2]) > 0.004f; };
+			const int k = f.kind[size_t(y) * W + x];
+			if (k == 0) ++scene, sceneApart[0] += differ(b), sceneApart[1] += differ(g);
+			if (k == 1) panelApart[0] += differ(b), panelApart[1] += differ(g);
+		}
+	ok = fine.On() && wrong == 0u && sceneApart[0] > scene / 20u && sceneApart[1] < scene / 50u && panelApart[1] > panelApart[0] * 98u / 100u;
+	std::printf("  the picture without interface with the grain on it (up to %d steps): %u wrong. Taken for interface: %u of the scene's %u pixels (%u before), %u of the opaque panel's (%u before): %s\n",
+		fine.Steps(), wrong, sceneApart[1], scene, sceneApart[0], panelApart[1], panelApart[0], ok ? "ok" : "FAIL");
+	failures += !ok;
+
+	if (!there || !watch.On()) return;
+
+	const float limit = watch.Limit();
 	// What Tier 2 makes of it without regard to the grain: the real frame's pixel wherever one around it differs
 	const auto differs = [&](int x, int y) {
 		float r[3], b[3];
@@ -604,9 +634,9 @@ void LookForGrain(Gpu& gpu, const char* path, const char* lookPath, bool ten, Gr
 
 int main(int argc, char** argv)
 {
-	if (argc != 3 && argc != 5)
+	if (argc != 3 && argc != 7)
 	{
-		std::printf("hud_alpha_gpu_test <hud_alpha_composite_rgba8.spv> <hud_alpha_composite_rgb10a2.spv> [<hud_grain_look_rgba8.spv> <hud_grain_look_rgb10a2.spv>]\n");
+		std::printf("hud_alpha_gpu_test <hud_alpha_composite_rgba8.spv> <hud_alpha_composite_rgb10a2.spv> [<hud_grain_look_rgba8.spv> <hud_grain_look_rgb10a2.spv> <hud_grained_rgba8.spv> <hud_grained_rgb10a2.spv>]\n");
 		return 2;
 	}
 	Gpu gpu;
@@ -615,8 +645,8 @@ int main(int argc, char** argv)
 	for (const bool ten : { false, true })
 		for (const Grain grain : { Grain::Even, Grain::Bell, Grain::Colored })
 			for (const float steps : { 2.0f, 6.0f, 12.0f })
-				if (argc == 5)
-					LookForGrain(gpu, argv[ten ? 2 : 1], argv[ten ? 4 : 3], ten, grain, steps);
+				if (argc == 7)
+					LookForGrain(gpu, argv[ten ? 2 : 1], argv[ten ? 4 : 3], argv[ten ? 6 : 5], ten, grain, steps);
 	std::printf("hud_alpha_gpu_test: %d failed\n", failures);
 	return failures != 0;
 }

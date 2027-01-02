@@ -308,6 +308,8 @@ def main() -> int:
             ("hud_alpha_composite_rgb10a2.spv", 6, "rgb10_a2"),
             ("hud_grain_look_rgba8.spv", 7, "rgba8"),
             ("hud_grain_look_rgb10a2.spv", 7, "rgb10_a2"),
+            ("hud_grained_rgba8.spv", 8, "rgba8"),
+            ("hud_grained_rgb10a2.spv", 8, "rgb10_a2"),
         ]
         for fname, mode, fmt in hud_variants:
             out_spv = hud_dir / fname

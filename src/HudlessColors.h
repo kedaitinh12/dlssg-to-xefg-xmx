@@ -19,6 +19,8 @@ namespace HudlessColors
 	constexpr uint32_t Head = 4, CurveWords = Steps * 3, Words = Head + CurveWords + Cells;
 	constexpr float Range = 0.25f; // of the cube's values, both ways
 	constexpr float MostAround = 0.6f; // of Map::slackAround
+	constexpr float MostNoise = 0.0115f; // of Map::noise, for another reason than a film grain, and with one
+	constexpr float MostGrain = 0.05f;
 
 	// A pixel of the picture without interface and of the shown one, and how much the first one changes around it. 10 bits for each channel
 	struct Sample { uint32_t bare, shown; float around; };
@@ -58,10 +60,11 @@ namespace HudlessColors
 		bool varied = false; // there were enough colors to learn from
 		float noise = 0.0f; // how different the same thing is where nothing changes around it
 		bool over = false;  // the interface was seen over the image: the same color shown over different ones
+		bool grain = false; // the noise is a film grain over the shown one (HudGrain.h)
 
 		// Whether it's a change of colors at all. The interface may be a good part of the pixels. With more noise it's also something else, as
 		// a dark border would be, and with as much where anything changes as there can be, the image is of a moment before or after
-		bool Known() const { return varied && fits >= 0.75f && noise < 0.0115f && slackAround < MostAround * 0.95f; }
+		bool Known() const { return varied && fits >= 0.75f && (noise < MostNoise || grain) && slackAround < MostAround * 0.95f; }
 		// The colors are the same ones: the image is of use as it is
 		bool Plain() const { return moves < 0.004f && noise < 0.002f && slackAround < 0.1f; }
 
@@ -115,8 +118,8 @@ namespace HudlessColors
 	};
 
 	// The map that the most of the samples agree with: the interface doesn't, and is left out. A few tens of ms: not for a thread that anything
-	// waits for
-	inline Map Learn(const std::vector<Sample>& samples)
+	// waits for. mayHaveGrain: a noise that goes both ways is taken for a film grain
+	inline Map Learn(const std::vector<Sample>& samples, bool mayHaveGrain = true)
 	{
 		const size_t count = samples.size();
 		Map map;
@@ -366,7 +369,23 @@ namespace HudlessColors
 			return values[values.size() * 3 / 4];
 		};
 		const float flat = map.noise = most(0.0f, 0.02f, 0.0f);
-		map.slack = std::clamp(3.5f * flat, 0.03f, 0.05f);
+		// A film grain, which the game adds after this image, makes the shown one lighter as often as darker, and hardly ever by far more than it
+		// mostly does. What is of another moment does neither
+		if (mayHaveGrain && flat >= MostNoise && flat < MostGrain)
+		{
+			size_t lighter = 0, darker = 0, far = 0;
+			for (size_t i = 0; i < count; i++)
+			{
+				if (samples[i].around >= 0.02f || weight[i] == 0.0f)
+					continue;
+				const Color y = map(own[i]);
+				const float by = seen[i][0] - y[0] + seen[i][1] - y[1] + seen[i][2] - y[2];
+				(by > 0.0f ? lighter : darker)++;
+				far += off[i] > 2.5f * flat;
+			}
+			map.grain = lighter + darker >= 256 && (std::min)(lighter, darker) * 5 >= (lighter + darker) * 2 && far * 20 <= lighter + darker;
+		}
+		map.slack = std::clamp(3.5f * flat, 0.03f, map.grain ? 0.065f : 0.05f);
 		map.slackAround = std::clamp(2.5f * most(0.04f, 1.0f, flat), 0.02f, MostAround);
 		double moved = 0.0;
 		for (size_t i = 0; i < count; i++)
