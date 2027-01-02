@@ -312,7 +312,7 @@ std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& fir
 		return nullptr;
 	}
 	// One for the matrix units of Intel's Arc graphics is made for that folder of OptiScaler's as well. It has FSR 4 in it, too (FsrCards.h), so it has one place
-	if (const std::wstring arc = folder + L"arc\\"; GetFileAttributesW((arc + L"nvngx.dll").c_str()) != INVALID_FILE_ATTRIBUTES && HasMatrixUnits(CardOf(device)))
+	if (const std::wstring arc = folder + L"arc\\"; GetFileAttributesW((arc + L"nvngx.dll").c_str()) != INVALID_FILE_ATTRIBUTES && RunsArcFile(CardOf(device)))
 	{
 		if (GetFileAttributesW((arc + L"nvngx_dlss.dll").c_str()) == INVALID_FILE_ATTRIBUTES)
 		{

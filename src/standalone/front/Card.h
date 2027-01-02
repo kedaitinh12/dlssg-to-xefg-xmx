@@ -3,6 +3,7 @@
 //
 // Which graphics card a game's Direct3D 12 device is on, for the upscalers that are for some cards only.
 
+#include "../../WineCompat.h"
 #include "../../vulkan/VulkanPolicy.h"
 
 #include <d3d12.h>
@@ -38,6 +39,12 @@ inline Card CardOf(ID3D12Device* device) noexcept
 
 // Intel's with matrix units (XMX): the Arc cards, and the graphics of some processors
 inline bool HasMatrixUnits(const Card& card) noexcept { return VulkanPolicy::HasMatrixUnits(VulkanPolicy::ClassifyIntelArch(card.vendor, card.device, card.name)); }
+
+// Whether the file for those can run. In a Direct3D game it needs a part of Intel's driver for Windows, igdext64.dll. Wine and Proton have none, and the picture would be magenta
+inline bool RunsArcFile(const Card& card) noexcept
+{
+	return HasMatrixUnits(card) && (!WineCompat::IsWineOrProton() || SearchPathW(nullptr, L"igdext64.dll", nullptr, 0u, nullptr, nullptr) != 0u);
+}
 
 // Before a file for those is loaded: it asks by a message box where it thinks that there are none, and nobody sees that one behind a game
 inline void NoMessageBoxes() noexcept

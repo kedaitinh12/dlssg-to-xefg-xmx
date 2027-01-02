@@ -37,6 +37,8 @@ graphics of processors that have these units (Arc 130T, 140T, 130V, 140V and new
 - FSR 4: choose FSR, and **FSR's shaders** *Exact*. If it doesn't run, the package's own FSR 4 does it.
 - DLSS: double-click `Get-files.bat`, choice *Intel Arc*, and choose DLSS. It reads the networks from NVIDIA's `nvngx_dlss.dll`, which has to be beside it in `XeMFG-SR\arc`.
 
+On Linux (Proton) the mod leaves this file out and takes the package's own FSR 4: it needs a part of Intel's driver for Windows.
+
 It isn't made by this mod's author and hasn't been tried with this mod on a card yet. It has no signature, so a virus scanner may ask about it. Only in games without anti-cheat.
 
 ## DLSS on a Radeon

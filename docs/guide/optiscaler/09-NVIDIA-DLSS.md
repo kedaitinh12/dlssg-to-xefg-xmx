@@ -35,6 +35,9 @@ The folder `Intel-Arc` has an `nvngx.dll` for OptiScaler that runs FSR 4 and DLS
 140V and newer). Run `Get-files.bat`, choice 6, restart the game, and choose `Arc` among the upscalers in OptiScaler's menu. It adds a tab of its own there. Guide 07 has ray reconstruction, which the
 same choice puts there.
 
+In Direct3D 11 and Vulkan games the file is new (test build 6): it asks the game's own device what the card has, so that Luma no longer complains. `OptiScaler.log` has the answer in the line with `[XMX NGX]`.
+On Linux it is for Vulkan games only, see guide 10.
+
 XeSS is made for an Arc: compare with it. This file isn't made by this mod's author, has no signature, so a virus scanner may ask about it, and hasn't been tried here on a card. Only in games without
 anti-cheat.
 

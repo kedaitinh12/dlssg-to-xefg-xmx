@@ -30,7 +30,7 @@ namespace
 std::vector<std::wstring> ForCard(ID3D12Device* device, bool lossy)
 {
 	const Card card = CardOf(device);
-	return Fsr4Files(card.vendor, static_cast<uint32_t>(VulkanPolicy::ClassifyAmdArch(card.vendor, card.device, card.name)), card.name, lossy, HasMatrixUnits(card), card.vendor != 0u);
+	return Fsr4Files(card.vendor, static_cast<uint32_t>(VulkanPolicy::ClassifyAmdArch(card.vendor, card.device, card.name)), card.name, lossy, RunsArcFile(card), card.vendor != 0u);
 }
 
 struct Api

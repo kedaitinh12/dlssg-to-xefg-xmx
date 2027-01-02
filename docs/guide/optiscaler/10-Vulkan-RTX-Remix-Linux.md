@@ -49,3 +49,22 @@ Two settings, both off, both count from the next start of the game:
 - Direct3D 12 games with vkd3d-proton 3.2 or later: if one crashes, start it with `VKD3D_CONFIG=no_descriptor_heap %command%`. If that doesn't help, with
   `XEFG_VKD3D_INTEROP=0 %command%`. Please send the log of both.
 - FSR Ray Regeneration, OpenRR and ACO's kernels are for AMD's Windows driver.
+- A game that is made for Linux has an edition of its own, `XeMFG-Linux`. It can't load a Windows dll, so nothing of this package goes into it.
+
+### FSR 4 and DLSS on an Arc under Proton
+
+New, and nobody has told us yet how it runs. The `nvngx.dll` in the folder `Intel-Arc` (test build 6) is for **Vulkan** games here: there it asks for `VK_KHR_cooperative_matrix`, which Mesa's driver has for the
+Arc A and B cards. In Direct3D 11 and 12 games it needs a part of Intel's Windows driver, so leave it out of those: by its own messages it stops there, and the picture can turn magenta.
+
+`Get-files.bat` doesn't run on Linux. In a terminal, in the folder where `Intel-Arc` is:
+
+```
+mkdir -p custom/Arc/dlss
+cp Intel-Arc/dlss/nvngx.dll custom/Arc/dlss/
+curl -Lo custom/Arc/dlss/nvngx_dlss.dll https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlss.dll
+sha256sum custom/Arc/dlss/nvngx_dlss.dll
+```
+
+The last line has to say `d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e`. That file is NVIDIA's, and by downloading it you accept NVIDIA's license. Restart the game and choose `Arc` among
+the upscalers in OptiScaler's menu. `OptiScaler.log` then has a line with `[XMX NGX] Vulkan:`: "XMX, 16 lanes" on a B-series card, "XMX, 8 lanes" on an A-series. Please send the log if it says anything else.
+To undo it, delete `custom/Arc`.
