@@ -1932,7 +1932,7 @@ jobs:
             Run "It's found in a Direct3D 11 game" ($find + ("-d3d11", "-drawn", "over", "-settle", "180", "-status", "[found: from before the HUD is drawn over it]"))
             Run "Beside the shown one in a Direct3D 11 game" ($find + ("-d3d11", "-drawn", "beside", "-settle", "180", "-status", "[found: a picture that the game finished before the shown one]"))
             # A film grain that the game adds after the picture without its interface (src/HudGrain.h). What it does to Tier 2 is told by the first run with one,
-            # without regard to it. The real picture has another one than a generated frame can have, so that at 6 steps none is nearer to it than some 11.5
+            # without regard to it: dots of the old frame, or, once the guard has given the picture up, no Tier 2 at all. The real picture has another one than a generated frame can have, so that at 6 steps none is nearer to it than some 11.5
             $grain = "-hudless", "-before", "12"
             $seen = "-status", "Film grain isn't HUD | [on: the game has a grain of up to"
             Run "Tier 2, without a grain" ($grain + ("-set", "HudTierMode=2", "-status", "HUD T2: Diff-Comp", "-status", "| [waiting: only for a game with film grain over its picture without HUD]", "-save", "e2e\clean.bin"))
@@ -2934,12 +2934,12 @@ jobs:
             Run "Tier 3, a grain of 6 steps" ($grain + ("-set", "HudTierMode=3", "-grain", "6", "-better", "15.9,27.6,39.2") + $seen)
           }
           Part 10 {
-            # Cleaner UI with a film grain over the picture, as on WARP. It needs the port's composition
+            # Cleaner UI with a film grain over the picture, as on WARP, and with its limits. It needs the port's composition
             $grain = $quads + $cleaner + ("-hudless", "-before", "12")
             $seen = "-settle", "300", "-status", "on, by the game's picture without HUD", "-status", "Film grain isn't HUD | [on: the game has a grain of up to"
             Run "Cleaner UI, a grain of 6 steps without regard to it" ($grain + ("-grain", "6", "-set", "HudGrain=0"))
-            Run "Cleaner UI, a grain of 6 steps" ($grain + $seen + ("-grain", "6"))
-            Run "Cleaner UI, a grain of 12 steps, 8 bits" ($grain + $seen + ("-grain", "12", "-bits", "8"))
+            Run "Cleaner UI, a grain of 6 steps" ($grain + $seen + ("-grain", "6", "-better", "12.9,4.6,36.0"))
+            Run "Cleaner UI, a grain of 12 steps, 8 bits" ($grain + $seen + ("-grain", "12", "-bits", "8", "-better", "20.2,8.5,41.4"))
           }
           Part 12 {
             # The composition writes into the game's picture, which has to be the same as by a copy: at 4x, and at 2x with what is drawn over it behind XeFG
