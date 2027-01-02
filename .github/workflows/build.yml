@@ -2785,14 +2785,14 @@ jobs:
 
   # The same on Vulkan, with Mesa's software renderer and Vulkan's validation
   end-to-end-vulkan:
-    name: Generated frames on lavapipe ${{ matrix.part }}/12
+    name: Generated frames on lavapipe ${{ matrix.part }}/13
     needs: windows
     runs-on: windows-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
 
     steps:
       - uses: actions/checkout@v5
@@ -3075,7 +3075,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $failed += "what was recorded" }
           }
           # As on Direct3D 12: a game that draws its frames and gives no picture without interface
-          if ($env:PART -eq "12") {
+          if ($env:PART -eq "13") {
             $cleaner = "-set", "HudTierMode=4", "-set", "OpticalCompose=1", "-set", "VulkanWarpAnyAmd=1", "-status", "HUD T4: Cleaner UI", "-before", "12"
             Run "A picture without interface is given" ($cleaner + ("-hudless", "-save", "e2e\given.bin"))
             $find = $cleaner + ("-set", "FindHudless=1", "-against", "e2e\given.bin", "-atmost", "0", "0")
@@ -3086,7 +3086,7 @@ jobs:
 
       # As on Direct3D 12, where a queue is named as well. Vulkan's are all seen by the mod as they are
       - name: A game's small stack and its menus
-        if: ${{ !cancelled() && matrix.part == 11 }}
+        if: ${{ !cancelled() && matrix.part == 13 }}
         shell: pwsh
         run: |
           $failed = @()
