@@ -2452,13 +2452,13 @@ namespace
 			vk.vkCreateShaderModule(self->handle, &moduleInfo, nullptr, &module);
 
 			// The dll's kernels are written for a subgroup size: the 32 invocations a 16x16x16 matrix is spread over, the
-			// dot product kernels' own
+			// dot product kernels' own. Mesa's software renderer has one size only, and groups of more subgroups than it would be asked for
 			VkPipelineShaderStageRequiredSubgroupSizeCreateInfo subgroupSize{
 				VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, nullptr,
-				!own ? 0 : self->partSubgroups ? self->partSubgroups : NetworkPort::SubgroupSize(desc->CS.pShaderBytecode) };
+				!own || self->partSubgroups ? 0 : NetworkPort::SubgroupSize(desc->CS.pShaderBytecode) };
 
 			VkComputePipelineCreateInfo pipelineInfo{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
-			pipelineInfo.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, own ? &subgroupSize : nullptr,
+			pipelineInfo.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, subgroupSize.requiredSubgroupSize ? &subgroupSize : nullptr,
 				own ? VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT : 0u,
 				VK_SHADER_STAGE_COMPUTE_BIT, module, "main" }; // dxil-spirv's entry point, whatever the DXIL called it
 			pipelineInfo.layout = pso->layout;
