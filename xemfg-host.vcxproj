@@ -54,6 +54,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="src\standalone\HostMain.cpp" />
+    <ClCompile Include="src\standalone\MenuPad.cpp" />
     <ClCompile Include="src\standalone\Mouse.cpp" />
     <ClCompile Include="src\standalone\front\Bridge11.cpp" />
     <ClCompile Include="src\standalone\front\Front.cpp" />

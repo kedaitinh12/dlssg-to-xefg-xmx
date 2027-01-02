@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Menu.h"
 
+#include "MenuPad.h"
 #include "MenuWords.h"
 #include "PluginBridge.h"
 #include "../Log.h"
 #include "../PerfOptions.h"
 #include "../../third_party/imgui/imgui.h"
+#include "../../third_party/imgui/imgui_internal.h"
 #include "../../third_party/imgui/imgui_impl_dx12.h"
 
 #include <Windows.h>
@@ -250,7 +252,7 @@ bool Menu::Start(ID3D12Device* device, ID3D12CommandQueue* queue, DXGI_FORMAT fo
 	io.IniFilename = nullptr;
 	io.LogFilename = nullptr;
 	io.BackendPlatformName = "XeMFG standalone";
-	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
 	ImGui::StyleColorsDark();
 	ImGui::GetStyle().WindowRounding = 6.0f;
 	ImGui::GetStyle().FrameRounding = 3.0f;
@@ -328,6 +330,18 @@ void Menu::Feed(const Block& block, uint32_t width, uint32_t height) noexcept
 		default: break;
 		}
 	}
+}
+
+// The tab beside the open one, with a gamepad's LB and RB. Which there are is only known to the bar itself, from its last frame
+static void NextTab() noexcept
+{
+	const int by = (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) ? 1 : 0) - (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) ? 1 : 0);
+	ImGuiTabBar* const bar = by != 0 ? ImGui::GetCurrentContext()->CurrentTabBar : nullptr;
+	if (!bar || bar->Tabs.Size < 2)
+		return;
+	for (int i = 0; i < bar->Tabs.Size; ++i)
+		if (bar->Tabs[i].ID == bar->SelectedTabId)
+			return ImGui::TabBarQueueFocus(bar, &bar->Tabs[(i + by + bar->Tabs.Size) % bar->Tabs.Size]);
 }
 
 // The standalone's own settings
@@ -669,6 +683,12 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 		"one place and look around slowly, or walk the same way over and over: a picture that stands still gets no frames. What was measured goes into one file beside XeMFG-Standalone.ini, XeMFG-Test-<date>.zip, with\n"
 		"every frame's times, the logs and the settings. Your name and your computer's aren't in it. Nothing is sent: that is up to you.");
 
+	ImGui::SeparatorText("This menu");
+	ImGui::Checkbox("Both sticks of the gamepad open it", &s.menuPad);
+	Tip("Pressed down together for a second, they open and close this menu. Once it is open a gamepad always works in it: the arrows or the left stick, A to take,\n"
+		"B to go back, LB and RB for the tabs. Meanwhile the game gets neither the keys nor the gamepad. It has to be one that Windows has as an Xbox controller.\n"
+		"Off: a few games use both sticks themselves.");
+
 	ImGui::SeparatorText("Picture");
 	ImGui::Checkbox("Upscale", &s.upscale);
 	Tip("When the game draws fewer pixels than its window has: pick a lower resolution in the game, this fills the window.");
@@ -706,6 +726,8 @@ bool Menu::Draw(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12GraphicsC
 		last = now.QuadPart;
 		ImGui::GetStyle().FontScaleMain = std::clamp(static_cast<float>(height) / 1080.0f, 0.75f, 3.0f);
 		Feed(block, width, height);
+		if (news.pad && news.open)
+			news.pad->Feed(io);
 		if (fontFor != menu_language::Chosen())
 		{
 			fontFor = menu_language::Chosen();
@@ -756,6 +778,7 @@ bool Menu::Draw(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12GraphicsC
 			{
 				gPressed = &settings;
 				xefg_perf::gPressHere = PressHere;
+				NextTab();
 				if (ImGui::BeginTabItem("Standalone"))
 				{
 					Own(block, settings, on, news);

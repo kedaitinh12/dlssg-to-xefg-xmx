@@ -1824,6 +1824,7 @@ int Another(const wchar_t* api, double seconds, const wchar_t* name = nullptr)
 #include "vmotion_checks.h"
 #include "warp_checks.h"
 #include "hold_checks.h"
+#include "held_checks.h"
 #include "trial_checks.h"
 #include "target_checks.h"
 #include "driver_events_checks.h"
@@ -1980,6 +1981,7 @@ int main(int argc, char** argv)
 		vmotion_checks::Run();
 		warp_checks::Run();
 		hold_checks::Run();
+		held_checks::Run();
 		trial_checks::Run();
 		target_checks::Run();
 		driver_events_checks::Run();
@@ -2829,8 +2831,30 @@ int main(int argc, char** argv)
 		const bool on = off && still && until(10000.0, [&] { return shownFrames() > before + 8u; });
 		key("the key turns it off and on", on, on ? "" : InFront(window));
 
+		// A game that asks for the keys instead of waiting for them: before the menu, in it and after it
+		held_checks::Asker asks(window);
+		const auto holds = [&](double ms) {
+			INPUT in{};
+			in.type = INPUT_KEYBOARD;
+			in.ki.wVk = 'K';
+			in.ki.wScan = static_cast<WORD>(MapVirtualKeyW('K', MAPVK_VK_TO_VSC));
+			SendInput(1, &in, sizeof(in));
+			int down = 0;
+			const double end = Now() + ms;
+			for (int pictures = 0; pictures < 3 || Now() < end; ++pictures)
+			{
+				play(1, nullptr);
+				down |= asks.Down();
+			}
+			in.ki.dwFlags = KEYEVENTF_KEYUP;
+			SendInput(1, &in, sizeof(in));
+			play(3, nullptr);
+			return down;
+		};
+		const int askedBefore = outside ? 0 : holds(200.0);
 		press(VK_INSERT);
 		const bool opened = until(3000.0, [&] { return Count(Text(hostLog), "menu open") == 1u; }) && play(6, nullptr);
+		const int askedOpen = outside || !opened ? 0 : holds(300.0);
 		if (outside)
 			Check("the menu has the mouse while it is open", at() != window);
 		std::vector<DWORD> row;
@@ -2841,6 +2865,16 @@ int main(int argc, char** argv)
 		press(VK_INSERT);
 		key("the menu opens and closes", opened && until(3000.0, [&] { return Count(Text(hostLog), "menu closed") == 1u; }), std::to_string(panel) + " of " +
 			std::to_string(row.size()) + " pixels of a row aren't the game's, " + InFront(window));
+		if (!outside && opened)
+		{
+			play(4, nullptr);
+			const int askedAfter = holds(200.0);
+			const std::string who = std::to_string(askedBefore) + " before, " + std::to_string(askedOpen) + " while it is open and " + std::to_string(askedAfter) + " after (1 GetAsyncKeyState, 2 GetKeyState, 4 GetKeyboardState, 8 DirectInput), " + InFront(window);
+			if ((askedBefore & 1) == 0)
+				NotRun("a game that asks for the keys gets none while the menu is open", who);
+			else
+				key("a game that asks for the keys gets none while the menu is open", askedOpen == 0 && (askedAfter & askedBefore) == askedBefore, who);
+		}
 		press(VK_INSERT, 5.0);
 		const bool tapped = until(3000.0, [&] { return Count(Text(hostLog), "menu open") == 2u; });
 		press(VK_INSERT, 5.0);

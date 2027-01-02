@@ -19,6 +19,7 @@
 #include "HostSettings.h"
 #include "Measure.h"
 #include "Menu.h"
+#include "MenuPad.h"
 #include "Movers.h"
 #include "PacerPolicy.h"
 #include "PictureMotion.h"
@@ -218,6 +219,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.testKey = static_cast<uint32_t>((std::max)(number(L"TestKey", static_cast<int>(s.testKey)), 0));
 	s.toggleKey = static_cast<uint32_t>((std::max)(number(L"ToggleKey", static_cast<int>(s.toggleKey)), 0));
 	s.menuKey = static_cast<uint32_t>((std::max)(number(L"MenuKey", static_cast<int>(s.menuKey)), 0));
+	s.menuPad = number(L"MenuPad", s.menuPad) != 0;
 	return Clamped(s);
 }
 
@@ -232,7 +234,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 		return WritePrivateProfileStringW(L"Standalone", key, text, ini) != FALSE;
 	};
 	return number(L"Measurements", s.measure) && number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) && number(L"LeastFps", static_cast<int>(s.leastFps)) &&
-		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
+		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"MenuPad", s.menuPad) && number(L"LimitToDisplay", s.limitToDisplay) &&
 		number(L"EvenPictures", s.evenPictures) && number(L"EaseOff", s.easeOff) && number(L"LimitAtStart", s.limitAtStart) && number(L"CopyAhead", s.copyAhead) && number(L"PaceByGame", s.paceByGame) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) && number(L"VMotion", s.vMotion) && number(L"FrayxelPairs", static_cast<int>(s.frayxelPairs)) &&
 		number(L"LowLatency", s.lowLatency) && number(L"OneMorePicture", s.oneMore) && number(L"AntiLagNotice", s.antiLagNotice) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) && number(L"FramesOn", static_cast<int>(s.framesOn)) &&
 		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"FindMovers", s.findMovers) && number(L"TwoMotions", s.twoMotions) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) && number(L"FsrShaders", static_cast<int>(s.fsrShaders)) &&
@@ -477,7 +479,9 @@ private:
 		const uint32_t times = block.menuAsked.load(std::memory_order_acquire);
 		const bool asked = times != menuAsked;
 		menuAsked = times;
-		if (!(Outside() ? asked : Pressed(s.menuKey, menuKey, later)))
+		pad.Want(menuOpen, s.menuPad && !Outside());
+		const bool sticks = pad.Asked() && InFront();
+		if (!(Outside() ? asked : Pressed(s.menuKey, menuKey, later) || sticks))
 			return;
 		const bool open = !menuOpen;
 		menuOpen = open;
@@ -2685,6 +2689,7 @@ private:
 		const bool before = generated;
 		MenuNews news{};
 		news.open = menuOpen;
+		news.pad = &pad;
 		news.warp = warp.State();
 		news.tooMuch = tooMuch;
 		news.easedTo = eased.load(std::memory_order_relaxed);
@@ -2814,6 +2819,7 @@ private:
 	std::atomic<bool> on{ false }, menuOpen{ false }, failed{ false };
 	bool working = false, savedOn = false, limitStale = true, restart = true, stopped = false;
 	KeyWatch toggleKey, latencyKey, testKey, menuKey;
+	MenuPad pad;
 	int64_t keysAt = 0;
 	uint32_t menuAsked = 0u; // of the block's, answered
 	uint32_t multiplier = 0u; // of the next picture. 1: nothing is generated. 2 at a steady rate, where the number changes

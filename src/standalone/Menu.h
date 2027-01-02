@@ -47,6 +47,7 @@ struct MenuNews
 	bool radeon = false;           // whose driver can be told of the generated frames
 	bool twoCards = false;         // the frames are made on another card than the game's
 	float acrossMs = 0.0f;         // and this is how long a picture needs to get out of the game's
+	const class MenuPad* pad = nullptr; // the gamepad, for the menu itself
 };
 
 class Menu

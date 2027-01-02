@@ -60,6 +60,9 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
 
 ## Use
 
+- While the menu is open the game gets no input: no messages, and nothing from `GetAsyncKeyState`, `GetKeyState`, `GetKeyboardState`, `GetRawInputBuffer`, XInput, or the keyboard and the mouse
+  of DirectInput 8 (`src/standalone/front/HeldInput.h`). What a game reads from the device itself (a PlayStation gamepad without Steam Input, GameInput) still reaches it. A gamepad works in the
+  menu (`src/standalone/MenuPad.h`), and with `MenuPad=1` both sticks, pressed for a second, open it. With a real gamepad nobody has tried it yet.
 - **End** turns generated frames on and off. **Insert** opens the menu: how many frames, limit to the display, upscaling, and the same settings
   as this mod's tab in OptiScaler.
 - **Language** at the top of the menu (`Language=vi` under `[XeMFG XMX]`) shows it in Vietnamese, or in another language that has a file in the folder

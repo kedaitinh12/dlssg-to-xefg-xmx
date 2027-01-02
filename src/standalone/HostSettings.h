@@ -96,6 +96,7 @@ struct HostSettings
 	bool warpLate = false;      // the graphics card takes the turn right before it uses it (src/warp/LateTurn.h)
 	uint32_t toggleKey = 0x23u; // End: generated frames on and off
 	uint32_t menuKey = 0x2Du;   // Insert, as OptiScaler's
+	bool menuPad = false;       // and both sticks of a gamepad, pressed for a second (MenuPad.h)
 	uint32_t latencyKey = 0u;   // starts the latency test, as the button in the menu does
 	uint32_t testKey = 0u;      // and "Record a test"
 };

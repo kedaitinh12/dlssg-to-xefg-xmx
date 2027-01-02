@@ -36,6 +36,9 @@ Can't a dll go beside the game? Guide 07 has a way from outside.
 ## Use
 
 - **End** turns the frames on and off. **Insert** opens the menu. Both can be changed in `XeMFG-Standalone.ini` (`ToggleKey`, `MenuKey`).
+- With a gamepad: in the menu the arrows or the left stick, **A** to take, **B** to go back, **LB** and **RB** for the tabs. To open it with the gamepad as well, turn on *Both sticks of the
+  gamepad open it* in the menu (`MenuPad=1`) and press both sticks down for a second. It has to be one that Windows has as an Xbox controller, or that Steam Input makes one of.
+- While the menu is open the game gets neither the keys nor the gamepad. A PlayStation gamepad that the game reads by itself, without Steam Input, still reaches it.
 - Start with **Default Settings** at the top of the menu's own tab. **Max Performance** and **Quality** are beside it, **Undo** takes the last one back.
 - **Language** at the top of the menu: English or Vietnamese (Tiếng Việt). The files are in `custom\XeMFG XMX\dlssg\languages`, and `README.txt` there says how to add another one.
 - Settings are kept when the menu is closed. The ini file explains every one.
