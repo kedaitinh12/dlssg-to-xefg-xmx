@@ -1,0 +1,7 @@
+{
+global:
+	NVSDK_NGX_*;
+	OptiPluginInit;
+local:
+	*;
+};
