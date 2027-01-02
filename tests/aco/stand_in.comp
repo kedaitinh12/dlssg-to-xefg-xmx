@@ -111,8 +111,8 @@ void main()
 	for (uint oc = 0u; oc < 16u; oc++)
 	{
 		const uint c = id.z * 16u + oc;
-		precise float scaled = float(best[oc]) * uintBitsToFloat(PARAMS.w[c]);
-		precise float moved = scaled + uintBitsToFloat(PARAMS.w[COUT + c]);
+		// Rounded once, as XeFG's own layers are on Vulkan. Rounded twice, a byte in some millions is 1 apart, and one in an inner layer is seen in the picture
+		const float moved = fma(float(best[oc]), uintBitsToFloat(PARAMS.w[c]), uintBitsToFloat(PARAMS.w[COUT + c]));
 		made[oc / 4u] |= (uint(clamp(int(moved), LO, 127)) & 0xFFu) << (8u * (oc % 4u));
 	}
 	if (WRONG == 2u && id.x == w - 1u && id.y == h - 1u && id.z == 0u)
