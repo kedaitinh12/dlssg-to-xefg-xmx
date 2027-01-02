@@ -1,0 +1,71 @@
+# Trial, not to be merged: OpenRR in a Vulkan game alone, on lavapipe
+name: Trial of ray reconstruction on Vulkan
+on:
+  push:
+    branches: ["trial/duet-rr-vulkan"]
+permissions:
+  contents: read
+concurrency:
+  group: trial-rr-vulkan
+  cancel-in-progress: true
+jobs:
+  rr:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: microsoft/setup-msbuild@v3
+      - id: vulkan
+        uses: ./.github/actions/vulkan-headers
+      - name: Build
+        shell: pwsh
+        run: |
+          python tools/BuildHudShaders.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          msbuild dlssg-to-xefg.vcxproj -p:Configuration=Release -p:Platform=x64 -m "-p:SolutionDir=$pwd\" "-p:VulkanIncludeDir=${{ steps.vulkan.outputs.include }}" "-p:XefgBuildId=trial" "-p:XefgRequirePrecompiledHud=1" -nologo -v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build the test
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force rrvk | Out-Null
+          $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /D END_TO_END_VULKAN /I `"${{ steps.vulkan.outputs.include }}`" /Fo:rrvk\"
+          cmd /c "call `"$vcvars`" && $cl tests\end_to_end\ray_reconstruction_vulkan.cpp /Fe:rrvk\ray_reconstruction_vulkan.exe user32.lib && $cl /LD tests\end_to_end\amd.cpp /Fe:rrvk\OpenNrRrRuntime.dll"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end doesn't build" }
+          Copy-Item bin\Release\dlssg_to_xefg_intel_is_better.dll rrvk
+      - name: Vulkan's loader and validation, lavapipe, XeFG
+        shell: pwsh
+        run: |
+          $ProgressPreference = "SilentlyContinue"
+          $sdk = Join-Path $env:RUNNER_TEMP "vulkan-sdk.exe"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe" -OutFile $sdk
+          if ((Get-FileHash $sdk).Hash -ne "05B984F7279C82B5E4CEE9DB326ADE1F759230FA07A37F5F1F486F158F3A4102") { throw "Unexpected hash of the Vulkan SDK" }
+          $p = Start-Process -Wait -PassThru $sdk -ArgumentList "--accept-licenses --default-answer --confirm-command install"
+          if ($p.ExitCode -ne 0) { throw "The Vulkan SDK's installer: $($p.ExitCode)" }
+
+          $zip = Join-Path $env:RUNNER_TEMP "mesa.7z"
+          Invoke-WebRequest -MaximumRetryCount 12 -RetryIntervalSec 15 "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne "13E1EAC06EAE95235D9FC539479E76249AAE620073DB2A9F3724C25A4D92F48C") { throw "Unexpected hash of Mesa" }
+          $mesa = Join-Path $env:RUNNER_TEMP "mesa"
+          7z x $zip "-o$mesa" "x64\*" -y | Select-Object -Last 3
+          $icd = Get-ChildItem $mesa -Recurse -Filter "lvp_icd*.json" | Select-Object -First 1
+          New-Item "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Force | Out-Null
+          New-ItemProperty "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers" -Name $icd.FullName -Value 0 -PropertyType DWord -Force | Out-Null
+      - name: OpenRR in a Vulkan game
+        shell: pwsh
+        run: |
+          $bad = $null
+          foreach ($way in @(), @("alone"), @("early")) {
+            Get-ChildItem rrvk -Recurse -File | Where-Object Name -match "\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & rrvk\ray_reconstruction_vulkan.exe rrvk\dlssg_to_xefg_intel_is_better.dll @way
+            $code = $LASTEXITCODE
+            Write-Host "$way $([int]$clock.Elapsed.TotalSeconds) s, $code"
+            Get-ChildItem rrvk -Recurse -Filter *.log | Get-Content | Select-String "OpenRR" | Select-Object -First 30
+            if ($code -ne 0) {
+              Get-ChildItem rrvk -Recurse -Filter *.log | Get-Content | Select-Object -Last 120
+              $bad = "OpenRR on Vulkan: exit code 0x{0:x8}" -f $code
+            }
+          }
+          if ($bad) { throw $bad }
