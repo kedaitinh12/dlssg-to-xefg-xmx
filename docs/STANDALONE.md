@@ -76,6 +76,11 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   it, without a network, so it runs on every graphics card and needs no `libxess_fg.dll`. It searches once for all frames of a pair, and where the scene
   is cut it shows the nearer picture instead of a blend. Things that move in front of others have rougher edges than with XeFG, and `FindInterface` does
   nothing for it. It also takes over by itself where XeFG doesn't start or fails eight times in a row; the menu says so then, and the log says why.
+- `CatchUp=1`, on by default and only in the ini, is for the time after a game stood still for a moment. Its pictures came faster than they could be shown then,
+  and where the graphics card only just keeps up with the frames the line behind the display stayed: at 60 pictures a second and 4x the delay went from 20 to
+  over 100 ms after a stop of 0.2 s, and was there for half a minute (`tests/standalone/pacer_test.cpp` plays it through). Now a picture that has a newer one
+  behind it already is shown without frames, never two in a row, and the display is up with the game again within a few seconds. With a card that is too slow all the time
+  no picture of the game is left out any more, and the delay is a third shorter. `0` is as it was.
 - `PresentMark=1`, on by default and only in the ini, puts a time stamp that nobody reads behind each frame that is shown, on NVIDIA's cards. The author of
   mGPU-Optiscaler-Plugin found that frames from a queue of their own on the game's card come out more evenly with it: 0.3 to 0.4 ms off the beat in place of
   1.0 to 1.5, by PresentMon on an RTX 3080. `2` does it on every card, `0` never.

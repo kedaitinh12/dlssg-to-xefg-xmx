@@ -66,6 +66,7 @@ struct HostSettings
 	bool lowLatency = false;    // the game doesn't work ahead of the graphics card by more than a picture
 	bool oneMore = true;        // a game that waits for its own pictures may have one more on its way while it is held back (OneMore)
 	bool antiLagNotice = false; // a Radeon's driver is told that frames are generated (AntiLag.h)
+	bool catchUp = true;        // a picture that a newer one waits behind is shown without frames (CatchUp). Only in the file
 	int presentMark = 1;        // a time stamp behind each present (AfterPresent.h). 0: never, 1: on NVIDIA's cards, 2: on every card. Read at the start, only in the file
 	bool measure = false;       // a table on the screen (Measure.h)
 	bool measureFile = false;   // and a file. The menu doesn't keep it, or every start would leave one
@@ -114,7 +115,8 @@ inline HostSettings WithPreset(const HostSettings& now, xefg_perf::Preset preset
 		s.latencyKey = now.latencyKey;
 		s.testKey = now.testKey;
 		s.notices = now.notices;
-		s.presentMark = now.presentMark; // the menu doesn't have it
+		s.presentMark = now.presentMark; // the menu doesn't have these two
+		s.catchUp = now.catchUp;
 		return s;
 	}
 	const bool quality = preset == xefg_perf::Preset::Quality;

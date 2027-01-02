@@ -181,6 +181,127 @@ Steady RunSteady(double fps, double jitter, double wander, double workMs, double
 	r.ownPercent = 100.0 * own / n;
 	return r;
 }
+// The host as it goes around: a game with three slots for its pictures, two groups that the host works on, a graphics card that does one thing after another, and a display that shows
+// the frames in their turn. After ten seconds the game stands still, and what it does then comes late for 0.4 s, as a card that loads something does
+struct Loop
+{
+	double latencyBefore = 0.0, latencyAfter = 0.0; // ms from a picture to the moment that it's shown itself: 5 s before the stop, and 10 to 15 s behind it
+	double shownAfter = 0.0;                        // frames a second then
+	double uneven[2]{};                             // ms from one frame to the next, off from their mean on average: 1 to 10 s behind it, and the last of the times above
+	uint32_t lostBefore = 0u, lostAfter = 0u;       // the game's pictures that had no slot, in the same times
+};
+Loop Around(double periodMs, double frameMs, double firstMs, uint32_t multiplier, double stopMs, bool catches)
+{
+	constexpr double kMs = kSecond / 1000.0;
+	constexpr size_t kPictures = 2100u, kStop = 600u, kSlots = 3u;
+	std::mt19937 rng(3);
+	std::vector<int64_t> pictures;
+	double t = 100.0 * kMs;
+	for (size_t i = 0u; i < kPictures; ++i)
+	{
+		t += periodMs * kMs * (1.0 + 0.02 * (static_cast<double>(rng() % 200u) / 100.0 - 1.0)) + (i == kStop ? stopMs * kMs : 0.0);
+		pictures.push_back(static_cast<int64_t>(t));
+	}
+	struct Handed
+	{
+		size_t picture;
+		int64_t slotFree = INT64_MAX;
+	};
+	std::vector<Handed> handed;
+	Pacer pacer(kSecond);
+	Hitch hitch;
+	CatchUp catchUp;
+	Loop loop{};
+	double late[2]{};
+	uint32_t shown[2]{}, all[2]{};
+	std::vector<double> gaps[2];
+	const auto when = [&](size_t picture) { return picture >= kStop - 300u && picture < kStop ? 0 : picture >= kStop + 600u && picture < kStop + 900u ? 1 : -1; };
+	int64_t workerFree = 0, cardFree = 0, shownLast = 0, lastAt = 0, groupFree[2]{};
+	size_t next = 0u, taken = 0u;
+	while (taken < handed.size() || next < kPictures)
+	{
+		const auto take = [&] { return taken < handed.size() ? (std::max)({ workerFree, pictures[handed[taken].picture], groupFree[taken % 2u] }) : INT64_MAX; };
+		for (; next < kPictures && pictures[next] <= take(); ++next)
+		{
+			const size_t n = handed.size();
+			if (n < kSlots || (n - kSlots < taken && handed[n - kSlots].slotFree <= pictures[next]))
+				handed.push_back({ next });
+			else if (const int w = when(next); w >= 0)
+				++(w ? loop.lostAfter : loop.lostBefore);
+		}
+		if (taken >= handed.size())
+			continue;
+		const size_t picture = handed[taken].picture;
+		const int64_t at = pictures[picture], begins = take();
+		const double slower = begins > pictures[kStop] && begins < pictures[kStop] + static_cast<int64_t>(400.0 * kMs) && stopMs > 0.0 ? 3.0 : 1.0;
+		const bool alone = hitch.Is(lastAt ? static_cast<double>(at - lastAt) / kMs : 0.0), behind = catches && catchUp.Is(static_cast<uint32_t>(handed.size() - taken - 1u));
+		lastAt = at;
+		const uint32_t frames = taken == 0u || alone || behind ? 1u : multiplier;
+		int64_t card = (std::max)(cardFree, begins) + static_cast<int64_t>(firstMs * slower * kMs);
+		handed[taken].slotFree = (std::max)(cardFree, begins) + static_cast<int64_t>(0.3 * kMs);
+		std::vector<int64_t> done; // the game's own picture needs no work, but the generator sees every one: one frame is made where none is shown
+		for (uint32_t i = 1u; i <= frames; ++i)
+		{
+			card += i < frames || frames == 1u ? static_cast<int64_t>(frameMs * slower * kMs) : 0;
+			done.push_back(frames == 1u ? (std::max)(cardFree, begins) : card);
+		}
+		cardFree = card;
+		const int64_t ready = (std::max)(done[0], shownLast);
+		if (frames == 1u)
+			pacer.Reset();
+		const GroupPlan plan = pacer.Plan(at, ready, frames, !catches || done[0] > shownLast);
+		int64_t last = ready;
+		for (uint32_t i = 0u; i < frames; ++i)
+		{
+			const int64_t before = last;
+			last = (std::max)({ last, plan.first + plan.step * static_cast<int64_t>(i), done[i] });
+			if (const int part = picture >= kStop + 60u && picture < kStop + 600u ? 0 : picture >= kStop + 600u && picture < kStop + 900u ? 1 : -1; part >= 0)
+				gaps[part].push_back(static_cast<double>(last - (i == 0u ? shownLast : before)) / kMs);
+		}
+		if (const int w = when(picture); w >= 0)
+		{
+			late[w] += static_cast<double>(last - at) / kMs;
+			shown[w] += frames;
+			++all[w];
+		}
+		shownLast = groupFree[taken % 2u] = last;
+		workerFree = begins + static_cast<int64_t>(0.5 * kMs);
+		++taken;
+	}
+	loop.latencyBefore = late[0] / (std::max)(all[0], 1u);
+	loop.latencyAfter = late[1] / (std::max)(all[1], 1u);
+	loop.shownAfter = shown[1] / (300.0 * periodMs / 1000.0);
+	for (int part = 0; part < 2; ++part)
+	{
+		double mean = 0.0;
+		for (const double g : gaps[part])
+			mean += g / static_cast<double>(gaps[part].size());
+		for (const double g : gaps[part])
+			loop.uneven[part] += std::fabs(g - mean) / static_cast<double>(gaps[part].size());
+	}
+	return loop;
+}
+void Stops()
+{
+	{
+		CatchUp c;
+		CHECK(!c.Is(0u) && c.Is(1u) && !c.Is(2u) && c.Is(1u) && !c.Is(0u) && c.Is(1u)); // never two in a row
+		c.Reset();
+		CHECK(c.Is(1u));
+	}
+	std::printf("\nA stop of 0.2 s: the delay before it and ten seconds after it, in ms, without and with CatchUp\n");
+	for (const auto& [name, period, frame, first, multiplier] : { std::tuple{ "60 pictures, 4x, a card with room", 16.7, 1.0, 1.5, 4u }, std::tuple{ "60 pictures, 4x, a card that just keeps up", 16.7, 3.0, 4.0, 4u },
+			 std::tuple{ "60 pictures, 4x, a card that is too slow", 16.7, 4.5, 5.0, 4u }, std::tuple{ "100 pictures, 3x", 10.0, 1.0, 1.5, 3u } })
+	{
+		const Loop was = Around(period, frame, first, multiplier, 200.0, false), is = Around(period, frame, first, multiplier, 200.0, true);
+		std::printf("  %-44s without %5.1f %5.1f, %5.1f shown a second, %3u lost, uneven by %.2f and %.2f ms   with %5.1f %5.1f, %5.1f, %3u, %.2f and %.2f\n", name, was.latencyBefore, was.latencyAfter,
+			was.shownAfter, was.lostAfter, was.uneven[0], was.uneven[1], is.latencyBefore, is.latencyAfter, is.shownAfter, is.lostAfter, is.uneven[0], is.uneven[1]);
+		CHECK(is.latencyAfter <= was.latencyAfter + 0.5 && is.latencyBefore <= was.latencyBefore + 0.5);
+		CHECK(is.latencyAfter < is.latencyBefore * 1.3 + 1.0); // the stop is over and done with
+		CHECK(is.lostAfter <= was.lostAfter && is.shownAfter > was.shownAfter * 0.93);
+	}
+}
+
 } // namespace
 
 int main(int argc, char**)
@@ -1731,6 +1852,8 @@ int main(int argc, char**)
 		CHECK(kDlssPresets[0].number == 0u && ClampedPreset(1u) == 1u && ClampedPreset(14u) == 14u && ClampedPreset(15u) == 15u);
 		CHECK(ClampedPreset(2u) == 0u && ClampedPreset(16u) == 0u);
 	}
+
+	Stops();
 
 	std::printf("pacer_test: %d checks, %d failed\n", gChecks, gFailed);
 	return gFailed ? 1 : 0;

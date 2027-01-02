@@ -138,13 +138,14 @@ class Lead
 {
 public:
 	void Set(double needed) noexcept { lead = needed; }
-	void Follow(double needed) noexcept { lead += (needed - lead) * (needed > lead ? kUp : kDown); }
+	// most: no more than this is needed, and likely less
+	void Follow(double needed, bool most = false) noexcept { lead += (needed - lead) * (needed > lead ? kUp : most ? kDownQuick : kDown); }
 	double Get() const noexcept { return lead; }
 	// To copy a frame and hand it to the display
 	static double Margin(int64_t ticksPerSecond) noexcept { return static_cast<double>(ticksPerSecond) * 0.0004; }
 
 private:
-	static constexpr double kUp = 0.2, kDown = 0.005;
+	static constexpr double kUp = 0.2, kDown = 0.005, kDownQuick = 0.06;
 	double lead = 0.0;
 };
 
@@ -204,8 +205,9 @@ public:
 		lead.Set(0.0);
 	}
 
-	// The game showed the newer picture of a group at `at`, the group's first frame can be shown from `ready` on
-	GroupPlan Plan(int64_t at, int64_t ready, uint32_t frames) noexcept
+	// The game showed the newer picture of a group at `at`, the group's first frame can be shown from `ready` on. waited: it was waited for. Else it was there already when the last group
+	// was through, nobody knows since when, and what is shown is later than it has to be: after a game's hitch that went on for half a minute
+	GroupPlan Plan(int64_t at, int64_t ready, uint32_t frames, bool waited = true) noexcept
 	{
 		frames = frames ? frames : 1u;
 		ready = (std::max)(ready, at);
@@ -227,7 +229,7 @@ public:
 		else if ((std::min)(needed, neededBefore) > lead.Get() + beat.Period() * kFar)
 			lead.Set((std::min)(needed, neededBefore)); // more than the first few were that quick, or the work has become heavier: two in a row are believed
 		else
-			lead.Follow(needed);
+			lead.Follow(needed, !waited);
 		neededBefore = needed;
 		fresh -= fresh != 0u;
 
@@ -498,6 +500,21 @@ private:
 	static constexpr uint32_t kMostInARow = 2u;
 	double usual = 0.0;
 	uint32_t inARow = 0u;
+};
+
+// A game that stood still for a moment has more pictures ready than can be shown behind it, and every one of them gets its frames and its place in the line: where the graphics card only
+// just keeps up, the line never gets shorter, and what the player does is seen a tenth of a second late from then on. So a picture that has a newer one behind it already is shown by
+// itself, and the time that its frames would have had brings the next ones forward. Never two in a row, so that there is motion between the pictures meanwhile.
+// Where the card is too slow all the time it does the same, and then the game's pictures are all shown instead of some being left out
+class CatchUp
+{
+public:
+	// waiting: pictures that the game has finished since this one
+	bool Is(uint32_t waiting) noexcept { return last = waiting != 0u && !last; }
+	void Reset() noexcept { last = false; }
+
+private:
+	bool last = false;
 };
 
 // Under so many pictures a second, ten if nothing else is asked for, nothing is made between them. What moved is somewhere else entirely by then, and a frame would show it for longer

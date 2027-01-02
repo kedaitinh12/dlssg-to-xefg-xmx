@@ -177,6 +177,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.oneMore = number(L"OneMorePicture", s.oneMore) != 0;
 	s.antiLagNotice = number(L"AntiLagNotice", s.antiLagNotice) != 0;
 	s.presentMark = number(L"PresentMark", s.presentMark);
+	s.catchUp = number(L"CatchUp", s.catchUp) != 0;
 	s.upscale = number(L"Upscale", s.upscale) != 0;
 	s.scaler = static_cast<Scaler>((std::max)(number(L"Scaler", 0), 0));
 	s.sharpness = number(L"Sharpness", s.sharpness);
@@ -1522,11 +1523,17 @@ private:
 		{
 			wasInFront = front;
 			hitch.Reset();
+			catchUp.Reset();
 			crawl.Reset();
 			overload.Reset();
 			budget.Reset();
 		}
-		const bool late = !still && hitch.Is(sinceLast), slow = !still && crawl.Is(sinceLast, now.leastFps), alone = still || late || slow;
+		const bool late = !still && hitch.Is(sinceLast), slow = !still && crawl.Is(sinceLast, now.leastFps);
+		const uint64_t newest = block.picture.load(std::memory_order_acquire);
+		const bool behind = now.catchUp && !still && multiplier > 1u && catchUp.Is(newest > number ? static_cast<uint32_t>((std::min)(newest - number, uint64_t{ 8u })) : 0u);
+		if (behind && caughtUp++ == 0u)
+			Say("info", "host: the game is ahead, so picture %llu is shown without frames. Others like it aren't in the log", static_cast<unsigned long long>(number));
+		const bool alone = still || late || slow || behind;
 		if (late)
 			hitches.fetch_add(1u, std::memory_order_relaxed);
 		const double usual = !still && skipped <= repeats.Times() ? sinceLast : 0.0; // not one in which the game stood still
@@ -2066,7 +2073,7 @@ private:
 					pacer.Reset();
 				if (!byGame)
 					moments.Reset();
-				const GroupPlan plan = g->steady ? GroupPlan{} : byGame ? moments.Plan(g->momentBefore, g->moment, ready, g->frames) : pacer.Plan(g->at, ready, g->frames);
+				const GroupPlan plan = g->steady ? GroupPlan{} : byGame ? moments.Plan(g->momentBefore, g->moment, ready, g->frames) : pacer.Plan(g->at, ready, g->frames, early || !now.catchUp);
 				for (uint32_t i = 0; i < g->frames && !quitShowing; ++i)
 				{
 					const Frame& f = g->list[i];
@@ -2873,6 +2880,8 @@ private:
 	bool warpFailed = false;
 	bool wasInFront = true;
 	Hitch hitch;
+	CatchUp catchUp;
+	uint64_t caughtUp = 0u; // pictures
 	EaseOff easeOff;
 	CardLoad cardLoad;    // for it
 	double easedMs = 0.0; // what it asks for
