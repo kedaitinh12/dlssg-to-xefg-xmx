@@ -27,7 +27,7 @@ void main(uint2 id : SV_DispatchThreadID)
     const float2 own = result.xy, at = Middle(id);
     const float3 look = HereAt(at);
     const bool returns = Returns(at, own);
-    [branch] if (!returns && (flags & kFill) != 0)
+    [branch] if (!returns && (flags & (kFill | kOutside)) != 0)
     {
         const float4 a = Whole[uint2(0, 0)], b = Whole[uint2(1, 0)], c = Whole[uint2(2, 0)];
         const bool holds = a.w > 0.2;
@@ -36,7 +36,7 @@ void main(uint2 id : SV_DispatchThreadID)
         if (outside)
             result.xy = whole;
         const float gain = holds ? 3.0 : 0.0;
-        float least = 1e9;
+        float least = (flags & kFill) != 0 ? 1e9 : -1e9;
         [loop] for (uint k = 0; k < 7 && !outside && kFar[k] - gain <= least; ++k)
             [loop] for (uint i = 0; i < 8; ++i)
             {

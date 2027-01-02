@@ -288,16 +288,15 @@ void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3
 		Run(list, Games, whole, { nullptr, nullptr, full.luma.Get(), full.vectors.Get(), games }, 1u, corrected.Get(), across, down);
 		std::swap(full.vectors, corrected);
 	}
-	// What was found from elsewhere has the interface stand still already, and the search for it goes by what Frayxel's own vectors do around letters
-	holds = still[0] && !found;
-	if (!holds)
-	{
-		followed = false;
+	if (!still[0])
 		return;
-	}
 	whole.first = !std::exchange(followed, true);
+	told = found != nullptr;
+	whole.plain = told ? 1u : 0u;
 	Run(list, Still, whole, { older, newer, scene.Get(), full.vectors.Get(), still[0].Get() }, 1u, still[1].Get(), (width + 7u) / 8u, (height + 7u) / 8u);
 	std::swap(still[0], still[1]);
+	if (told) // these know how the scene goes beside a letter
+		return;
 	Run(list, Cells, whole, { nullptr, nullptr, nullptr, nullptr, still[0].Get() }, 1u, cells.Get(), across, down);
 	Run(list, Behind, whole, { nullptr, nullptr, nullptr, full.vectors.Get(), cells.Get() }, 1u, scene.Get(), across, down, where.Get());
 	std::swap(full.vectors, scene);
@@ -306,13 +305,13 @@ void Frayxel::Search(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3
 // The interface of a frame that was just made
 void Frayxel::HoldStill(ID3D12GraphicsCommandList* list, ID3D12Resource* older, ID3D12Resource* newer, ID3D12Resource* frame, float share) noexcept
 {
-	if (!holds)
+	if (!still[0])
 		return;
 	D3D12_RESOURCE_BARRIER made{};
 	made.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
 	made.UAV.pResource = frame;
 	list->ResourceBarrier(1u, &made);
-	Constants c{ { width, height }, 0u, 0u, {} };
+	Constants c{ { width, height }, 0u, told ? 1u : 0u, {} };
 	c.weights[121] = share;
 	c.weights[122] = 1.0f - share;
 	c.weights[123] = encoding;

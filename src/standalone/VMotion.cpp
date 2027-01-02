@@ -28,7 +28,7 @@ namespace
 constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr DXGI_FORMAT kVectors = DXGI_FORMAT_R16G16B16A16_FLOAT;
-constexpr uint32_t kHistory = 1u, kFill = 2u; // VMotion.hlsli
+constexpr uint32_t kHistory = 1u, kFill = 2u, kOutside = 4u; // VMotion.hlsli
 constexpr uint32_t Cells(uint32_t pixels) noexcept { return (pixels + 3u) / 4u; }
 } // namespace
 
@@ -242,36 +242,32 @@ bool VMotion::Dispatch(ID3D12GraphicsCommandList* list, ID3D12Resource* picture,
 			HandOn(list, i);
 	}
 
-	if (wantFlow)
-	{
-		const Both& found = vectors.front();
-		Turn(list, { &whole[0], &whole[1] }, kWrite);
-		for (uint32_t way = 0u; way < 2u; ++way)
-			Run(list, Whole, Between<Constants>(newer.front(), whole[way], &found[way], 0u), { nullptr, nullptr, found[way].texture.Get() }, whole[way], 64u);
-		Turn(list, { &whole[0], &whole[1] }, kRead);
-	}
-	// What the next pair starts from is the last of the two, which has the holes filled if anyone wants that
+	const Both& found = vectors.front();
+	Turn(list, { &whole[0], &whole[1] }, kWrite);
+	for (uint32_t way = 0u; way < 2u; ++way)
+		Run(list, Whole, Between<Constants>(newer.front(), whole[way], &found[way], 0u), { nullptr, nullptr, found[way].texture.Get() }, whole[way], 64u);
+	Turn(list, { &whole[0], &whole[1] }, kRead);
+	// The one with the holes filled is what the next pair starts from as well, so it's always made
 	for (const bool flows : { false, true })
 	{
-		if (flows ? !wantFlow : !wantPairs)
+		if (!flows && !wantPairs)
 			continue;
-		const Both& found = vectors.front();
 		Both& mended = flows ? before : other.front();
 		Turn(list, { &mended[0], &mended[1] }, kWrite);
 		for (uint32_t way = 0u; way < 2u; ++way)
 		{
 			Constants c = Between<Constants>(newer.front(), mended[way], &found[way], 0u);
-			c.flags = flows ? kFill : 0u;
-			Run(list, Mend, c, { of(way, 0u), nullptr, found[way].texture.Get(), nullptr, found[way ^ 1u].texture.Get(), flows ? whole[way].texture.Get() : nullptr }, mended[way]);
+			c.flags = flows ? kFill : kOutside;
+			Run(list, Mend, c, { of(way, 0u), nullptr, found[way].texture.Get(), nullptr, found[way ^ 1u].texture.Get(), whole[way].texture.Get() }, mended[way]);
 		}
 		Turn(list, { &mended[0], &mended[1] }, kRead);
+		if (flows && !wantFlow)
+			break;
 		Tex& out = flows ? flow : pairs;
 		Turn(list, { &out }, kWrite);
 		Run(list, flows ? Widen : Pair, Between<Constants>(newer.front(), out, &mended[0], 0u),
 			{ of(0u, 0u), of(1u, 0u), mended[0].texture.Get(), nullptr, mended[1].texture.Get(), cut.texture.Get() }, out);
 		Turn(list, { &out }, kRead);
-		if (!flows)
-			std::swap(before, other.front());
 	}
 	followed = valid = true;
 	return true;

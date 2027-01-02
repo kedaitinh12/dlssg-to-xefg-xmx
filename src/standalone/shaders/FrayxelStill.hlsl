@@ -30,7 +30,18 @@ void main(uint2 p : SV_DispatchThreadID)
         // The scene's way: this place's own, or what went on behind it, or that of what is around it
         const bool known = own.x < kCut && (dot(own.xy, own.xy) > kMoves * kMoves || (scene.x < kCut && dot(scene, scene) > kMoves * kMoves));
         bool stays = false;
-        [loop] for (uint i = 0; i < (own.x >= kCut ? 0u : known ? 2u : 6u) && !stays; ++i)
+        // V Motion's vectors (found) stand still on a letter by themselves, while everything around goes by
+        [branch] if (found && min(dot(own.xy, own.xy), dot(own.zw, own.zw)) < 1.0)
+        {
+            uint moves = scene.x < kCut && dot(scene, scene) > kMoves * kMoves ? 2 : 0;
+            [unroll] for (uint a = 0; a < 4; ++a)
+            {
+                const float2 way = VectorAt(p + 48.0 * kAround[a]).xy;
+                moves += way.x < kCut && dot(way, way) > kMoves * kMoves ? 1 : 0;
+            }
+            stays = moves >= 2;
+        }
+        [loop] for (uint i = 0; i < (own.x >= kCut || found ? 0u : known ? 2u : 6u) && !stays; ++i)
         {
             const float2 way = i == 0 ? own.xy : i == 1 ? (scene.x < kCut ? scene : 0.0) : VectorAt(p + 48.0 * kAround[(i + 2) % 4]).xy, to = p + way, from = p - way;
             const bool ahead = Inside(to), behind = Inside(from);

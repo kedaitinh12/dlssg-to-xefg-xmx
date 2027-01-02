@@ -14,11 +14,11 @@ namespace xemfg_standalone
 class PictureMotion
 {
 public:
-	// False: neither can be made. why: V Motion's reason where only that can't
+	// False: Optical F5Low can't be made, which everything falls back on. why: V Motion's reason where that can't, or nothing
 	bool Init(ID3D12Device* device, std::string& why)
 	{
 		made = vMotion.Init(device, why);
-		return f5Low.Init(device) || made;
+		return f5Low.Init(device);
 	}
 	// Which of them it is from the next picture on. False: it can't be
 	bool Use(bool v) noexcept

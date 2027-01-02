@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- VMotion.cpp and its shaders: for the host (Host.props) and the test (tests\standalone\standalone_test.vcxproj). How a shader is compiled, and into which folder's
+     header, is up to who imports this -->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\VMotionLight.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\VMotionShrink.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\VMotionCut.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\VMotionCoarse.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\VMotionStep.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\VMotionFine.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\VMotionSpread.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\VMotionWhole.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\VMotionMend.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\VMotionWiden.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\VMotionPair.hlsl" />
+    <None Include="$(MSBuildThisFileDirectory)shaders\VMotion.hlsli" />
+    <None Include="$(MSBuildThisFileDirectory)shaders\VMotionWhole.hlsli" />
+    <None Include="$(MSBuildThisFileDirectory)shaders\VMotionWiden.hlsli" />
+    <ClCompile Include="$(MSBuildThisFileDirectory)VMotion.cpp">
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\obj\generated\;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemGroup>
+</Project>

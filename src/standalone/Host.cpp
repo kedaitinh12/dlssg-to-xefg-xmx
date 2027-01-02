@@ -20,6 +20,7 @@
 #include "Menu.h"
 #include "Movers.h"
 #include "PacerPolicy.h"
+#include "PictureMotion.h"
 #include "PluginBridge.h"
 #include "QuietQueue.h"
 #include "SceneTally.h"
@@ -30,7 +31,6 @@
 #include "../DriverEvents.h"
 #include "../WineCompat.h"
 #include "../warp/QueueWait.h"
-#include "../../third_party/optical_f5low/OpticalFlow_Dx12.h"
 
 #include <d3d12.h>
 #include <dcomp.h>
@@ -170,6 +170,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.limitAtStart = number(L"LimitAtStart", s.limitAtStart) != 0;
 	s.mendEdges = number(L"MendEdges", s.mendEdges) != 0;
 	s.madeBy = static_cast<MadeBy>((std::max)(number(L"Generator", 0), 0));
+	s.vMotion = number(L"VMotion", s.vMotion) != 0;
 	s.frayxelPairs = static_cast<uint32_t>((std::max)(number(L"FrayxelPairs", static_cast<int>(s.frayxelPairs)), 0));
 	s.lowLatency = number(L"LowLatency", s.lowLatency) != 0;
 	s.oneMore = number(L"OneMorePicture", s.oneMore) != 0;
@@ -229,7 +230,7 @@ bool WriteSettings(const wchar_t* ini, const HostSettings& s, bool off) noexcept
 	};
 	return number(L"Measurements", s.measure) && number(L"Multiplier", off ? 1 : static_cast<int>(s.multiplier)) && number(L"TargetFps", static_cast<int>(s.targetFps)) && number(L"LeastFps", static_cast<int>(s.leastFps)) &&
 		number(L"SkipRepeats", s.skipRepeats) && number(L"Notices", s.notices) && number(L"LimitToDisplay", s.limitToDisplay) &&
-		number(L"EvenPictures", s.evenPictures) && number(L"EaseOff", s.easeOff) && number(L"LimitAtStart", s.limitAtStart) && number(L"CopyAhead", s.copyAhead) && number(L"PaceByGame", s.paceByGame) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) && number(L"FrayxelPairs", static_cast<int>(s.frayxelPairs)) &&
+		number(L"EvenPictures", s.evenPictures) && number(L"EaseOff", s.easeOff) && number(L"LimitAtStart", s.limitAtStart) && number(L"CopyAhead", s.copyAhead) && number(L"PaceByGame", s.paceByGame) && number(L"MendEdges", s.mendEdges) && number(L"Generator", static_cast<int>(s.madeBy)) && number(L"VMotion", s.vMotion) && number(L"FrayxelPairs", static_cast<int>(s.frayxelPairs)) &&
 		number(L"LowLatency", s.lowLatency) && number(L"OneMorePicture", s.oneMore) && number(L"AntiLagNotice", s.antiLagNotice) && number(L"Upscale", s.upscale) && number(L"Scaler", static_cast<int>(s.scaler)) && number(L"Sharpness", s.sharpness) && number(L"VSync", s.vsync) && number(L"FramesOn", static_cast<int>(s.framesOn)) &&
 		number(L"SceneData", s.sceneData) && number(L"FindInterface", s.findInterface) && number(L"FindMovers", s.findMovers) && number(L"TwoMotions", s.twoMotions) && number(L"SuperResolution", static_cast<int>(s.superResolution)) && number(L"DlssPreset", static_cast<int>(s.dlssPreset)) && number(L"FsrShaders", static_cast<int>(s.fsrShaders)) &&
 		number(L"SrSharpness", s.srSharpness) && number(L"SrTrails", s.srTrails) && number(L"SrSteady", s.srSteady) && number(L"SharperTextures", s.sharperTextures) &&
@@ -653,11 +654,14 @@ private:
 		static_assert(std::size(programs) == scene_feed::movers::Stage::kCodes); // in the order of its kEntries
 		movers.Offer(device.Get(), kGroups, programs); // they are made when a game first needs them
 		MakeTimers();
-		if (!flow.Init(device.Get()))
+		std::string why;
+		if (!flow.Init(device.Get(), why))
 		{
 			Say("error", "host: optical flow: %s", flow.Error().c_str());
 			return Fail(Reason::NoDevice, E_FAIL, "the optical flow");
 		}
+		if (!why.empty())
+			Say("warn", "host: V Motion can't be made here, so Optical F5Low or Frayxel searches for the motion: %s", why.c_str());
 
 		{
 			char text[200]{}, name[160]{};
@@ -1195,7 +1199,7 @@ private:
 			ID3D12Resource* resource;
 			DXGI_FORMAT format;
 		} const in[5] = { { (flags & kFlow) != 0u ? flow.Flow() : nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT }, { nearness, DXGI_FORMAT_R32_FLOAT }, { vectors, DXGI_FORMAT_R16G16_FLOAT },
-			{ flow.LumaOfLastFrame(), DXGI_FORMAT_R32_FLOAT }, { flow.LumaOfFrameBefore(), DXGI_FORMAT_R32_FLOAT } };
+			{ flow.LumaOfLastFrame(), flow.LumaFormat() }, { flow.LumaOfFrameBefore(), flow.LumaFormat() } };
 		for (uint32_t i = 0; i < 5u; ++i)
 		{
 			D3D12_SHADER_RESOURCE_VIEW_DESC v{};
@@ -1230,7 +1234,7 @@ private:
 		{
 			// The camera's motion, and what the search writes over it
 			SceneShader(scene | kHalves | (camera ? kCamera : 0u), s, z, nullptr, sceneWidth, sceneHeight, 0.0f, 0.0f, movers.Motion(), movers.Near(), Movers::kRest);
-			movers.Record(workList.Get(), group, pictures + 1u, camera != nullptr, flow.LumaOfLastFrame(), camera);
+			movers.Record(workList.Get(), group, pictures + 1u, camera != nullptr, flow.LumaOfLastFrame(), flow.LumaFormat(), camera);
 		}
 		if (camera)
 			SceneShader(kDepth | kReversed | kVectors | kSearched | ((s.flags & kSceneReversed) != 0u ? 0u : kCameraFar) | before, s, movers.Near(), movers.Motion(), motionWidth, motionHeight, 2.0f, 2.0f, motion.Get(), depth.Get(),
@@ -1641,7 +1645,15 @@ private:
 		// What finds the motion by itself needs none here, unless something else does. But it can have the game's beside its own
 		const bool both = Settings().twoMotions && (scene.flags & kSceneMotion) != 0u;
 		const bool finds = generator->FindsMotion(), moves = !finds || both || Settings().warp || latencyOn.load(std::memory_order_relaxed) || Settings().mendEdges;
-		if (first || !moves)
+		// Frayxel's frames go by V Motion's vectors, too, in place of a search of its own
+		const bool quick = flow.Use(Settings().vMotion) && flow.IsVMotion(), pairs = finds && quick, looks = moves || pairs;
+		if (static_cast<int>(quick) != quickWas)
+		{
+			quickWas = quick;
+			if (++quickTimes <= 5u)
+				Say("info", "host: the motion is searched for by %s", quick ? "V Motion" : "Optical F5Low, and by Frayxel for its own frames");
+		}
+		if (first || !looks)
 			flow.Reset();
 		const bool sceneHere = moves && (scene.flags & kSceneDepth) != 0u, vectors = moves && (scene.flags & kSceneMotion) != 0u;
 		gamesOwn.store((sceneHere ? 1u : 0u) | (vectors ? 2u : 0u), std::memory_order_relaxed);
@@ -1671,8 +1683,9 @@ private:
 		}
 		// Both are better than it. The picture is kept for the one after a frame without. But the game's vectors can be checked by it (SceneMotion.hlsl), unless the
 		// generator has a motion of its own for that
-		const bool checks = both && !finds;
-		flow.KeepOnly((vectors && !checks) || searched);
+		const bool checks = both && !finds, keeps = (vectors && !checks) || searched;
+		flow.KeepOnly(keeps && !pairs);
+		flow.Want(moves && !keeps, pairs);
 		if (both != bothOn)
 		{
 			bothOn = both;
@@ -1686,16 +1699,16 @@ private:
 		D3D12_RESOURCE_BARRIER bare = Transition(seen, D3D12_RESOURCE_STATE_COPY_DEST, kRead);
 		if (seen == without)
 			workList->ResourceBarrier(1, &bare);
-		const bool dispatched = moves && flow.Dispatch(workList.Get(), seen, workFormat, sceneHere ? sceneDepth[slot].Get() : nullptr,
+		const bool dispatched = looks && flow.Dispatch(workList.Get(), seen, workFormat, sceneHere ? sceneDepth[slot].Get() : nullptr,
 			sceneHere ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_UNKNOWN, !sceneHere || (scene.flags & kSceneReversed) != 0u, encoding);
 		if (seen == without)
 		{
 			std::swap(bare.Transition.StateBefore, bare.Transition.StateAfter);
 			workList->ResourceBarrier(1, &bare);
 		}
-		const bool flowed = dispatched && flow.FlowValid(), known = flowed || (dispatched && (vectors || searched)), valid = finds || known;
+		const bool flowed = moves && !keeps && dispatched && flow.FlowValid(), known = flowed || (dispatched && (vectors || searched)), valid = finds || known;
 		D3D12_RESOURCE_BARRIER b{};
-		if ((sceneHere || !depthFlat) && dispatched)
+		if (moves && (sceneHere || !depthFlat) && dispatched)
 		{
 			ScenePass(scene, slot, flowed, first, without != nullptr, moversFind, searched ? &model : nullptr, static_cast<uint32_t>(&g - groups.data()));
 			moversAt = moversFind ? pictures + 1u : 0u;
@@ -1754,6 +1767,7 @@ private:
 		in.motionHeight = motionHeight;
 		in.restart = first;
 		in.games = both && vectors && dispatched && !first;
+		in.found = pairs && dispatched && !first ? flow.Pairs() : nullptr;
 		in.pq = encoding == OpticalFlowDx12::Encoding::Pq;
 		if (sceneHere)
 		{
@@ -2821,7 +2835,9 @@ private:
 	ComPtr<ID3D12Fence> sceneFence;
 	uint32_t sceneGeneration = 0u, sceneWidth = 0u, sceneHeight = 0u, sceneKind = 0u, sceneChanges = 0u;
 	SceneTally sceneTally;
-	OpticalFlowDx12 flow;
+	PictureMotion flow;
+	int quickWas = -1; // V Motion, as the log has it
+	uint32_t quickTimes = 0u;
 	Movers movers;
 	uint64_t moversAt = 0u; // pictures, when the last one it has seen is the last one there was. 0: none
 	uint32_t moversTimes = 0u;

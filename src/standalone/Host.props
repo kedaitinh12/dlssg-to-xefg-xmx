@@ -22,6 +22,7 @@
     </Link>
   </ItemDefinitionGroup>
   <Import Project="$(MSBuildThisFileDirectory)Frayxel.props" />
+  <Import Project="$(MSBuildThisFileDirectory)VMotion.props" />
   <ItemGroup>
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Take.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\Same.hlsl" />

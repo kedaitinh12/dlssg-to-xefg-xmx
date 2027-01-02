@@ -56,6 +56,7 @@ struct HostSettings
 	uint32_t leastFps = 10u;    // no frames where the game shows fewer pictures a second than this (Crawl). 0: always
 	bool mendEdges = false;     // the frames' edges, from the one picture that has what is there (Edges)
 	MadeBy madeBy = MadeBy::XeFg; // the frames
+	bool vMotion = true;        // the motion is searched for by V Motion (VMotion.h). false: by Optical F5Low for XeFG, and by Frayxel for its own frames
 	uint32_t frayxelPairs = 1u; // two of Frayxel's frames in one pass (PartnerOf). 0: never, 1: where the first frame isn't one of them, 2: always
 	bool paceByGame = false;    // every frame as long after the moment of the game's time that it shows as every other one, not at an even beat (MomentPacer)
 	bool copyAhead = true;      // a frame is copied into the display's buffer before its moment, not at it (CopyRoom)
@@ -120,6 +121,7 @@ inline HostSettings WithPreset(const HostSettings& now, xefg_perf::Preset preset
 	s.findMovers = quality || usual.findMovers;
 	s.findInterface = quality || usual.findInterface;
 	s.mendEdges = quality || usual.mendEdges;
+	s.vMotion = usual.vMotion; // it is both the better one and the quicker one
 	return s;
 }
 
@@ -139,6 +141,7 @@ inline xefg_perf::PresetCounts Differences(const HostSettings& a, const HostSett
 	one(a.leastFps != b.leastFps);
 	one(a.mendEdges != b.mendEdges);
 	one(a.madeBy != b.madeBy);
+	one(a.vMotion != b.vMotion);
 	one(a.frayxelPairs != b.frayxelPairs);
 	one(a.paceByGame != b.paceByGame);
 	one(a.copyAhead != b.copyAhead);

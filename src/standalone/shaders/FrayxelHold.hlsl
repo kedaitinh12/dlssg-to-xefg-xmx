@@ -16,6 +16,12 @@ void main(uint2 p : SV_DispatchThreadID)
 {
     if (any(p >= size))
         return;
+    [branch] if (found)
+    {
+        if (On(p))
+            Frame[p] = float4(Older[p].rgb * weights[30].z + Newer[p].rgb * weights[30].y, 1.0);
+        return;
+    }
     const uint where_ = Where[p / 4];
     const float4 v = VectorAt(p);
     [branch] if (!where_ || v.x >= kCut)

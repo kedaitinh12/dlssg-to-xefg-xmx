@@ -97,6 +97,7 @@
     </ClCompile>
   </ItemGroup>
   <Import Project="..\..\src\standalone\Frayxel.props" Condition="'$(Platform)'=='x64'" />
+  <Import Project="..\..\src\standalone\VMotion.props" Condition="'$(Platform)'=='x64'" />
   <ItemGroup Condition="'$(Platform)'=='x64'">
     <ClCompile Include="..\..\src\standalone\GeneratorFrayxel.cpp" />
     <ClCompile Include="..\..\third_party\optical_f5low\OpticalFlow_Dx12.cpp" />

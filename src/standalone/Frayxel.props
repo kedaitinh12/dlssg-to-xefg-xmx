@@ -65,6 +65,7 @@
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelRankCheck.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelSmooth.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelGames.hlsl" />
+    <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelAdopt.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelSettle.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelStill.hlsl" />
     <FxCompile Include="$(MSBuildThisFileDirectory)shaders\FrayxelCells.hlsl" />

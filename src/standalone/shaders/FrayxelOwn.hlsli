@@ -4,7 +4,7 @@ cbuffer Settings : register(b0)
 {
     uint2 size;
     uint fresh; // FrayxelStill: there is nothing of the pair before
-    uint unused;
+    uint found; // FrayxelStill: the vectors are V Motion's
     float4 weights[31]; // as in midpoint.hlsl. [30].yz: how far the frame is from the older and from the newer picture, .w: 1 for scRGB, 2 for PQ
 };
 Texture2D<float4> Older : register(t0);

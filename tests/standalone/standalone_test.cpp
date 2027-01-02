@@ -1821,6 +1821,7 @@ int Another(const wchar_t* api, double seconds, const wchar_t* name = nullptr)
 #include "clean_checks.h"
 #include "edge_checks.h"
 #include "frayxel_checks.h"
+#include "vmotion_checks.h"
 #include "warp_checks.h"
 #include "hold_checks.h"
 #include "trial_checks.h"
@@ -1965,6 +1966,7 @@ int main(int argc, char** argv)
 	if (api == "frayxel") // by itself, to try something
 	{
 		frayxel_checks::Run();
+		vmotion_checks::Run();
 		std::printf("== %d failed\n", gFailed);
 		return gFailed;
 	}
@@ -1975,6 +1977,7 @@ int main(int argc, char** argv)
 		clean_checks::Run();
 		edge_checks::Run();
 		frayxel_checks::Run();
+		vmotion_checks::Run();
 		warp_checks::Run();
 		hold_checks::Run();
 		trial_checks::Run();

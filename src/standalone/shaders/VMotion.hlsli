@@ -20,7 +20,7 @@ cbuffer Settings : register(b0)
     uint flags;
     uint encoding; // VMotion::Encoding
 };
-static const uint kHistory = 1, kFill = 2;
+static const uint kHistory = 1, kFill = 2, kOutside = 4; // kFill: what was hidden, too. kOutside: only what came in from outside
 SamplerState Linear : register(s0);
 Texture2D<float3> Here : register(t0);    // brightness, and the color in two parts. The picture that the motion is for
 Texture2D<float3> There : register(t1);   // the other one

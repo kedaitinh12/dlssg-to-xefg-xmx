@@ -77,7 +77,7 @@ private:
 	bool hdr = false;      // what the pipelines are for
 	Extras use;
 	bool followed = false; // still[0] is of the pair before
-	bool holds = false;    // the frames of this pair get the interface from it
+	bool told = false;     // the vectors were found by something else, which has the interface stand still
 };
 
 } // namespace xemfg_standalone
