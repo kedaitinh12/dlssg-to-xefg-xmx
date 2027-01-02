@@ -111,6 +111,8 @@ def menu_texts():
     plugin = part('src/Plugin.cpp', 'void DrawLanguage()', 'void DrawTab(void*)')
     keys = plugin.index('kAllKeys[] = {')
     plugin = plugin[:keys] + plugin[plugin.index('};', keys):]
+    report = plugin.index('std::string StatusAsText()') # the report is in English, whatever the menu is in
+    plugin = plugin[:report] + plugin[plugin.index('void DrawSettings()', report):]
     sources = [
         ('standalone/Menu.cpp', part('src/standalone/Menu.cpp'), lambda c, n, t: True),
         ('standalone/HostSettings.h', part('src/standalone/HostSettings.h', 'kDlssPresets', '};'), lambda c, n, t: True),
@@ -119,6 +121,8 @@ def menu_texts():
             or t.startswith('XeMFG: ')),
         ('standalone/Warp.cpp', part('src/standalone/Warp.cpp'), lambda c, n, t: t.startswith(("The mouse can't", 'Move the mouse', 'Paused while', 'The view shows'))),
         ('Plugin.cpp', plugin, lambda c, n, t: True),
+        ('hudless/FindHudless.cpp', re.sub(r'(return|\?|:) "([^"]*)"', r'\1 "[\2]"', part('src/hudless/FindHudless.cpp', 'std::string Says()', 'void Watch(')), lambda c, n, t: True),
+        ('report/Report.cpp', part('src/report/Report.cpp', 'return Say('), lambda c, n, t: c == 'Say' or t.startswith('the report is written')),
         ('QueueHooks.cpp', part('src/QueueHooks.cpp'), lambda c, n, t: c == 'ov.latchHint.store'),
         ('MfgPort/Dp4aPerformancePolicy.h', part('src/MfgPort/Dp4aPerformancePolicy.h'), lambda c, n, t: t.startswith(('DP4A Performance paused', 'DP4A Performance fell',
             'Padded splat: not available with this'))),

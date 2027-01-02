@@ -202,6 +202,21 @@ msgid ""
 "the game."
 msgstr "Khi card đồ hoạ là chỗ nghẽn, các hình phải xếp hàng chờ nó, và thao tác của bạn cũng chờ theo. Mục này cho game sang hình kế tiếp trễ hơn. Giảm độ trễ mà hầu như không mất khung hình nào. Game có Reflex, Anti-Lag 2 hoặc XeLL thì nên dùng các tính năng đó. Không dùng được khi chạy từ ngoài game."
 
+msgid "One more picture on its way while the game is held back"
+msgstr "Cho thêm một hình chờ sẵn khi game bị giữ lại"
+
+msgid ""
+"Some games begin a picture only when the display has taken the one before. While they're held back, for the display or to keep them from working\n"
+"ahead, that wait comes on top, and the game gets slower and uneven. With this such a game may have a second picture on its way, where that helps,\n"
+"and has its own number back as soon as it isn't held any more. Other games aren't touched. DirectX 10 to 12 and Vulkan, not from outside the game."
+msgstr "Một số game chỉ bắt đầu dựng hình mới khi màn hình đã nhận hình trước đó. Khi game bị giữ lại để khớp màn hình hoặc để không chạy quá xa, lần chờ đó cộng thêm vào, nên game chậm đi và không đều. Với mục này, game như vậy được có thêm hình thứ hai chờ sẵn ở chỗ có ích, và trở lại số hình của nó ngay khi không còn bị giữ. Game khác giữ nguyên. Dùng cho DirectX 10 tới 12 và Vulkan, không dùng được khi chạy từ ngoài game."
+
+msgid "This game waits for its pictures, and may have one more on its way now"
+msgstr "Game này chờ hình của nó, và hiện được có thêm một hình chờ sẵn"
+
+msgid "This game waits for its pictures, and has its own number on their way"
+msgstr "Game này chờ hình của nó, và đang dùng số hình chờ của chính nó"
+
 msgid "Tell Radeon Anti-Lag about the frames (Experimental)"
 msgstr "Báo cho Radeon Anti-Lag về các khung tạo thêm (Thử nghiệm)"
 
@@ -723,6 +738,9 @@ msgstr "Hiệu năng: chậm hơn, chưa đo trên card đồ hoạ. Trình vẽ
 
 msgid "Performance: no difference on Windows' software renderer, not measured on a graphics card"
 msgstr "Hiệu năng: không đổi trên trình vẽ bằng phần mềm của Windows, chưa đo trên card đồ hoạ"
+
+msgid "Performance: a copy of the picture for each of the game's frames, not measured"
+msgstr "Hiệu năng: chép thêm một hình cho mỗi khung của game, chưa đo"
 
 msgid "Performance: slower, half as much more work for the networks"
 msgstr "Hiệu năng: chậm hơn, các mạng phải làm thêm một nửa việc"
@@ -1506,8 +1524,14 @@ msgid ""
 "memory: 42 MB at 1080p, 71 at 1440p, 158 at 4K. Not measured on any card yet: compare FPS with it on and off. Applies at once."
 msgstr "Dành cho đường CUDA. Phần lớn nhất của mạng truyền từ lớp này sang lớp kia trong bộ nhớ riêng thay vì qua texture của XeFG. Hình y hệt: kết quả trên card của bạn được so trước, lệch một pixel là tắt. Cần thêm bộ nhớ: 42 MB ở 1080p, 71 ở 1440p, 158 ở 4K. Chưa đo trên card nào: hãy so FPS khi bật và tắt. Áp dụng ngay."
 
+msgid "Network by ACO's kernels (Vulkan, RX 7000/9000, Experimental)"
+msgstr "Chạy mạng bằng kernel của ACO (Vulkan, RX 7000/9000, Thử nghiệm)"
+
 msgid "Network by ACO's kernels (DX12, RX 7000/9000, Experimental)"
 msgstr "Chạy mạng bằng kernel của ACO (DX12, RX 7000/9000, Thử nghiệm)"
+
+msgid "Network by ACO's kernels (Vulkan)"
+msgstr "Chạy mạng bằng kernel của ACO (Vulkan)"
 
 msgid "Network by ACO's kernels (DX12)"
 msgstr "Chạy mạng bằng kernel của ACO (DX12)"
@@ -1516,11 +1540,20 @@ msgid "Overridden by XEFG_ACO_UNET environment variable."
 msgstr "Đang bị biến môi trường XEFG_ACO_UNET ghi đè."
 
 msgid ""
+"For the XMX model in a Vulkan game with AMD's own driver for Windows. The largest part of the network runs on machine code that ACO, the\n"
+"compiler of Linux' driver, has made for these cards: the driver compiles a small shader, and the mod puts that code in its place. Same image:\n"
+"the mod compares what each step writes with what the usual one writes before it uses it, and now and then after that. Then both take turns for\n"
+"about 10 seconds, while the frame rate says nothing yet, and the mod keeps the quicker one. Nobody has tried it on a card yet: if the game\n"
+"crashes, it stays off the next time. Turned on in a running game, it begins with the next start of the game."
+msgstr "Dành cho model XMX trong game Vulkan dùng driver Windows của chính AMD. Phần lớn nhất của mạng chạy bằng mã máy do ACO, trình biên dịch của driver Linux, tạo cho các card này: driver biên dịch một shader nhỏ, rồi mod đặt mã đó vào chỗ của nó. Hình y hệt: trước khi dùng, mod so những gì mỗi bước ghi ra với bước thường, và thỉnh thoảng so lại. Sau đó hai bên thay phiên nhau khoảng 10 giây, lúc này tốc độ khung hình chưa nói lên gì, rồi mod giữ bên nhanh hơn. Chưa ai thử trên card thật: nếu game văng thì lần sau nó sẽ tắt. Nếu bật khi game đang chạy thì có tác dụng từ lần mở game sau."
+
+msgid ""
 "For the XMX model on matrix cores without Vulkan. The largest part of the network runs on machine code that ACO, the compiler of Linux' driver,\n"
 "has made for these cards, and AMD's own compiler is left out. Same image: the mod compares what each step writes with what the usual\n"
 "one writes before it uses it, and now and then after that. Then both take turns for about 10 seconds, while the frame rate says nothing yet, and\n"
-"the mod keeps the quicker one. Nobody has tried it on a card yet: if the game crashes, it stays off the next time. Applies at once."
-msgstr "Dành cho model XMX chạy trên nhân ma trận mà không qua Vulkan. Phần lớn nhất của mạng chạy bằng mã máy do ACO, trình biên dịch của driver Linux, tạo cho các card này, không qua trình biên dịch của AMD. Hình y hệt: trước khi dùng, mod so những gì mỗi bước ghi ra với bước thường, và thỉnh thoảng so lại. Sau đó hai bên thay phiên nhau khoảng 10 giây, lúc này tốc độ khung hình chưa nói lên gì, rồi mod giữ bên nhanh hơn. Chưa ai thử trên card thật: nếu game văng thì lần sau nó sẽ tắt. Áp dụng ngay."
+"the mod keeps the quicker one. Integrated chips of RDNA 3 and 3.5 (780M, 880M, 890M, 8060S) have kernels, too, if AMD's driver gives Direct3D 12 their\n"
+"matrix cores. Nobody has tried it on a card yet: if the game crashes, it stays off the next time. Applies at once."
+msgstr "Dành cho model XMX chạy trên nhân ma trận mà không qua Vulkan. Phần lớn nhất của mạng chạy bằng mã máy do ACO, trình biên dịch của driver Linux, tạo cho các card này, không qua trình biên dịch của AMD. Hình y hệt: trước khi dùng, mod so những gì mỗi bước ghi ra với bước thường, và thỉnh thoảng so lại. Sau đó hai bên thay phiên nhau khoảng 10 giây, lúc này tốc độ khung hình chưa nói lên gì, rồi mod giữ bên nhanh hơn. Chip tích hợp RDNA 3 và 3.5 (780M, 880M, 890M, 8060S) cũng có kernel, nếu driver AMD cho Direct3D 12 dùng nhân ma trận của chúng. Chưa ai thử trên card thật: nếu game văng thì lần sau nó sẽ tắt. Áp dụng ngay."
 
 msgid "Its last step with the composition (DX12, RX 7000/9000, Experimental)"
 msgstr "Gộp bước cuối của mạng với bước ghép hình (DX12, RX 7000/9000, Thử nghiệm)"
@@ -1955,6 +1988,20 @@ msgstr ""
 "Nếu game có đưa hình không có HUD thì mod xem hình đó trước, trong lúc camera di chuyển. Hình tốt thì HUD được tìm theo nó, và HUD đung đưa theo camera cũng chuyển động ở đủ tốc độ khung hình. Hình không tốt thì dòng bên cạnh tuỳ chọn ghi lý do, và HUD được tìm theo hình không có HUD do mod tự dựng từ các khung trước. Nếu game đưa hình cho chính nvngx thì chỉ dùng hình đó: khi nó chưa dùng được thì không làm sạch gì cả. Với HUDfix của OptiScaler: nếu hình thiếu một phần cảnh thì thử tăng HUDFix Limit, nếu hình có lẫn HUD thì giảm xuống.\n"
 "Mục này tốn thời gian GPU: tới 0,9 ms mỗi khung thật ở 1440p trên RX 6700M theo bài đo của Delta-FG, ở mod này chưa đo. Nếu game văng lúc đang dùng thì lần sau nó sẽ tắt. Nếu bật sau khi đã mở game mà lúc mở chưa bật thì phải mở lại game."
 
+msgid "Find the picture without HUD (experimental)"
+msgstr "Tìm hình không có HUD (thử nghiệm)"
+
+msgid ""
+"Off by default. For games that give no picture without their HUD: it's looked for in what the game draws, as what was\n"
+"there before the HUD, or a picture that the game finished just before. It is compared with the frames until it's\n"
+"known to be the right one, which takes a moment of moving around. From then on it's used as if the game gave it:\n"
+"by Cleaner UI, the other HUD protections and the networks. Until then, and where there's none, all is as without it.\n"
+"Best turned on before the game starts: what the game has made before that isn't seen. It copies one picture per real\n"
+"frame, up to four while it looks. For DirectX 12, Vulkan, and DirectX 11 games that OptiScaler shows with DirectX 12.\n"
+"Not with OptiScaler's FG Output = XeFG. In Vulkan only where the game draws its HUD in a pass of its own.\n"
+"Turn it off if the game or another mod misbehaves."
+msgstr "Mặc định tắt. Dành cho game không đưa hình không có HUD: mod tìm hình đó trong những gì game vẽ, tức là hình lúc chưa vẽ HUD, hoặc một hình game vừa làm xong ngay trước đó. Mod so nó với các khung cho tới khi chắc là đúng hình, việc này cần bạn di chuyển một lúc. Từ đó nó được dùng như thể game đưa: cho Cleaner UI, các cách bảo vệ HUD khác và các mạng. Trước lúc đó, và ở chỗ không tìm thấy, mọi thứ như khi không bật. Nên bật trước khi mở game: những gì game tạo trước đó thì mod không thấy. Mỗi khung thật tốn một lần chép hình, tới bốn lần trong lúc tìm. Dùng cho DirectX 12, Vulkan, và game DirectX 11 mà OptiScaler hiển thị bằng DirectX 12. Không dùng chung với FG Output = XeFG của OptiScaler. Trên Vulkan chỉ được khi game vẽ HUD trong một pass riêng. Hãy tắt nếu game hoặc mod khác chạy sai."
+
 msgid "HUD by the frame's alpha (experimental) (needs Cleaner UI)"
 msgstr "Tìm HUD theo alpha của khung (thử nghiệm) (cần Cleaner UI)"
 
@@ -2308,6 +2355,21 @@ msgid ""
 "Fixes rare games where frame generation stutters or turns itself off\n"
 "every frame because the game keeps sending false reset signals."
 msgstr "Sửa một số ít game mà tạo khung hình bị giật hoặc tự tắt ở mỗi khung vì game cứ gửi tín hiệu reset sai."
+
+msgid "No generated frames in the game's menus"
+msgstr "Không tạo khung trong menu của game"
+
+msgid "[the game is in one now]"
+msgstr "[game đang ở trong menu]"
+
+msgid "[this game always says so, not gone by]"
+msgstr "[game này lúc nào cũng báo vậy nên không tính]"
+
+msgid ""
+"On by default. Many games tell DLSS when they show a menu or a film instead of their own frames. Nothing is\n"
+"generated then: the pointer and the text stay sharp, and the graphics card has less to do.\n"
+"Turn it off if a game's films or menus should run with generated frames. Without effect in games that say nothing."
+msgstr "Mặc định bật. Nhiều game báo cho DLSS khi chúng hiện menu hoặc đoạn phim thay cho khung của mình. Lúc đó mod không tạo khung: con trỏ và chữ vẫn nét, card đồ hoạ đỡ việc. Hãy tắt nếu bạn muốn phim hoặc menu của game vẫn có khung tạo thêm. Không có tác dụng với game không báo gì."
 
 msgid "Ray reconstruction"
 msgstr "Ray Reconstruction"
@@ -2930,6 +2992,19 @@ msgstr "Phần chạy DLSS của NVIDIA chưa có: game khởi động nó cùng
 msgid "Diagnostics"
 msgstr "Chẩn đoán"
 
+msgid "Make a report to send"
+msgstr "Tạo báo cáo để gửi"
+
+msgid ""
+"For a bug report: one zip with the logs of this start and of the one before, OptiScaler's log and ini, the newest crash\n"
+"dumps, your graphics card and driver, and the version and checksum of the mod's files and of what is loaded in the game.\n"
+"Your name and the computer's are taken out. A dump has pieces of the game's memory: your name is written over in it,\n"
+"but something else of yours can still be in there, as the name of an account."
+msgstr "Để báo lỗi: một file zip gồm log của lần mở này và lần trước, log và ini của OptiScaler, các file dump mới nhất khi game văng, tên card đồ hoạ và driver, cùng phiên bản và mã kiểm của các file của mod và của những gì game đã nạp. Tên của bạn và tên máy được xoá đi. File dump chứa một phần bộ nhớ của game: tên của bạn trong đó được ghi đè, nhưng vẫn có thể còn thứ khác của bạn, ví dụ tên một tài khoản."
+
+msgid "Copy where it is"
+msgstr "Chép đường dẫn"
+
 msgid "Debug lines"
 msgstr "Vạch kiểm tra"
 
@@ -3124,6 +3199,55 @@ msgstr "Trả các thiết lập về như trước khi bấm \"{}\"."
 
 msgid "(Unsaved)"
 msgstr "(Chưa lưu)"
+
+# ---- hudless/FindHudless.cpp ----
+
+msgid "[not needed: the game gives one]"
+msgstr "[không cần: game đã đưa hình này]"
+
+msgid "[looking for it]"
+msgstr "[đang tìm]"
+
+msgid "[found: from before the HUD is drawn over it]"
+msgstr "[đã tìm thấy: hình lúc chưa vẽ HUD lên]"
+
+msgid "[found: a picture that the game finished before the shown one]"
+msgstr "[đã tìm thấy: hình game làm xong trước hình hiển thị]"
+
+msgid "[found: not used while something covers the scene]"
+msgstr "[đã tìm thấy: tạm không dùng khi có thứ che cảnh]"
+
+msgid "[not found, it looks again now and then]"
+msgstr "[không tìm thấy, thỉnh thoảng sẽ tìm lại]"
+
+msgid "[from the game's next start]"
+msgstr "[có tác dụng từ lần mở game sau]"
+
+# ---- report/Report.cpp ----
+
+msgid "no report: there is no folder that the mod can write to"
+msgstr "không có báo cáo: không có thư mục nào mod ghi được"
+
+msgid "the report: the checksums of the files"
+msgstr "báo cáo: đang tính mã kiểm của các file"
+
+msgid "the report: the logs"
+msgstr "báo cáo: đang lấy log"
+
+msgid "the report: the dumps"
+msgstr "báo cáo: đang lấy file dump"
+
+msgid "the report: it's being written"
+msgstr "báo cáo: đang ghi"
+
+msgid "no report: it couldn't be written beside the log"
+msgstr "không có báo cáo: không ghi được vào cạnh file log"
+
+msgid "the report is written, {}: {}"
+msgstr "đã ghi báo cáo, {}: {}"
+
+msgid "no report: something went wrong on the way"
+msgstr "không có báo cáo: có lỗi giữa chừng"
 
 # ---- QueueHooks.cpp ----
 
