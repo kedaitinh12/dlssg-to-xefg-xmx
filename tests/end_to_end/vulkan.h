@@ -75,6 +75,8 @@ class Vulkan final : public Gpu
 {
 public:
 	explicit Vulkan(bool listening, std::string engineName = {}) : listen(listening), engine(std::move(engineName)) {}
+	// For ray_reconstruction_vulkan.cpp, before Start: without the mod's frame generation, which needs Intel's dll, and with every queue that there is
+	bool generates = true, takesAll = false;
 
 	// The mod's hooks have to be there before the game makes its device
 	HMODULE Start(const char* dll, const std::function<bool(HMODULE)>& init) override
@@ -141,13 +143,27 @@ public:
 		std::printf("Vulkan %u.%u.%u on %s\n", VK_API_VERSION_MAJOR(p.apiVersion), VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion), p.deviceName);
 		Of<PFN_vkGetPhysicalDeviceMemoryProperties>(gipa, "vkGetPhysicalDeviceMemoryProperties")(physical, &memory);
 
-		const float first = 1.0f;
+		const std::vector<float> ones(64u, 1.0f);
 		VkDeviceQueueCreateInfo qi{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO }; // family 0, which can do everything on what this is meant for
 		qi.queueCount = 1u;
-		qi.pQueuePriorities = &first;
+		qi.pQueuePriorities = ones.data();
+		std::vector<VkDeviceQueueCreateInfo> queues{ qi };
+		if (takesAll)
+		{
+			const auto families = Of<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(gipa, "vkGetPhysicalDeviceQueueFamilyProperties");
+			families(physical, &n, nullptr);
+			std::vector<VkQueueFamilyProperties> has(n);
+			families(physical, &n, has.data());
+			queues.assign(n, qi);
+			for (uint32_t i = 0u; i < n; ++i)
+			{
+				queues[i].queueFamilyIndex = i;
+				queues[i].queueCount = (std::min)(has[i].queueCount, 64u);
+			}
+		}
 		VkDeviceCreateInfo di{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
-		di.queueCreateInfoCount = 1u;
-		di.pQueueCreateInfos = &qi;
+		di.queueCreateInfoCount = static_cast<uint32_t>(queues.size());
+		di.pQueueCreateInfos = queues.data();
 		Check(Of<PFN_vkCreateDevice>(gipa, "vkCreateDevice")(physical, &di, nullptr, &device), "vkCreateDevice");
 		const auto gdpa = Of<PFN_vkGetDeviceProcAddr>(gipa, "vkGetDeviceProcAddr");
 #define X(name)                                                                  \
@@ -161,7 +177,7 @@ public:
 		const VkFenceCreateInfo fi{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
 		Check(vkCreateFence(device, &fi, nullptr, &fence), "vkCreateFence");
 
-		const NGXResult r = start(0u, L".", instance, physical, device, reinterpret_cast<void*>(gipa), reinterpret_cast<void*>(gdpa), nullptr, 0x15u);
+		const NGXResult r = !generates ? NGX_SUCCESS : start(0u, L".", instance, physical, device, reinterpret_cast<void*>(gipa), reinterpret_cast<void*>(gdpa), nullptr, 0x15u);
 		if (r != NGX_SUCCESS) Stop("NVSDK_NGX_VULKAN_Init", static_cast<long>(r));
 		return mod;
 	}

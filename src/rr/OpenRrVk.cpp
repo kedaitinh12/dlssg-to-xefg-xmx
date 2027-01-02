@@ -192,6 +192,8 @@ bool FollowTheEnd(const VulkanGame& game, PFN_vkGetDeviceProcAddr function, VkDe
 		const auto own = [code](auto hook) { using H = decltype(hook); return code == H::at || code == reinterpret_cast<void*>(&H::Call); };
 		if (own(DestroyHook<0>{}) || own(DestroyHook<1>{}) || own(DestroyHook<2>{}))
 			any = true;
+		else if (game.canBeHooked && !game.canBeHooked(code))
+			continue;
 		else if (!DestroyHook<0>::at)
 			any = DestroyHook<0>::Put(code) || any;
 		else if (!DestroyHook<1>::at)
@@ -372,7 +374,7 @@ constexpr uint32_t kRayReconstruction = 13u;
 std::shared_ptr<Device> Usable(VkDevice device)
 {
 	const auto d = Of(device);
-	std::string why = !d ? "the game made its Vulkan device before the mod was there: dlssg_to_xefg_loader.asi has to be in OptiScaler's folder plugins, with LoadAsiPlugins=true" : d->why;
+	std::string why = !d ? "the game made its Vulkan device without the mod: dlssg_to_xefg_loader.asi has to be in OptiScaler's folder plugins, with LoadAsiPlugins=true, and VulkanHooks on" : d->why;
 	if (why.empty())
 		return shared::Told(&d->card) ? d : nullptr;
 	if (shared::Now().why != why)

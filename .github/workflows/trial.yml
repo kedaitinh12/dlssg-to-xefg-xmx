@@ -62,7 +62,7 @@ jobs:
             & rrvk\ray_reconstruction_vulkan.exe rrvk\dlssg_to_xefg_intel_is_better.dll @way
             $code = $LASTEXITCODE
             Write-Host "$way $([int]$clock.Elapsed.TotalSeconds) s, $code"
-            Get-ChildItem rrvk -Recurse -Filter *.log | Get-Content | Select-String "OpenRR" | Select-Object -First 30
+            Get-ChildItem rrvk -Recurse -Filter *.log | Get-Content | Where-Object { $_ -match "OpenRR" } | Select-Object -First 30
             if ($code -ne 0) {
               Get-ChildItem rrvk -Recurse -Filter *.log | Get-Content | Select-Object -Last 120
               $bad = "OpenRR on Vulkan: exit code 0x{0:x8}" -f $code

@@ -92,7 +92,7 @@ NOT_SHOWN_ARGUMENT = {('HelpFor', 0), ('Group', 0), ('add', 1), ('xefg_card::Num
 # Put together from pieces in the code
 TOGETHER = [
     'off: {}', 'Off: {}', 'timed: {} of 17 layers run the other one', 'timing, {} of 17 layers done', '[off: {}]', 'DP4A networks: on{}',
-    "[panels slid in {} frames]", '[by the picture, cuts so far: {}]', 'Without it: {}', 'Only upscaled: {}', 'Only upscaled so far: {}',
+    "[panels slid in {} frames]", '[by the picture, cuts so far: {}]', 'Without it: {}', 'Only upscaled: {}', 'Only upscaled so far: {}', "Not on this game's Vulkan device: {}",
     "The game's picture without HUD doesn't match the frame, maybe because of {}",
     "{}: the game hasn't started it", "{}: {}, from the mod's folder", "{}: {}, the game's or the driver's",
     'DP4A Performance fell back to Fallback (DP4a) ({})', 'Padded splat: not available with XeFG {}',

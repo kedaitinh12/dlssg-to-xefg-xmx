@@ -546,6 +546,15 @@ namespace
 		return false;
 	}
 
+	// A function that MinHook can be put on. In Vulkan's loader not all of them are
+	bool CanBeHooked(const void* code) noexcept
+	{
+		HMODULE module = nullptr;
+		const bool loaders = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(code), &module) &&
+			module == S().loaderModule;
+		return !loaders || !IsUnsafeShortStub(code);
+	}
+
 	// Reads VkLayerDispatchTable::GetDeviceProcAddr (slot 0 of the dispatch table stored at *(void***)device).
 	// This bypasses OptiScaler's Detours hooks on vulkan-1.dll exports so device-level hooks attach downstream of
 	// OptiScaler and Streamline (sl.dlss_g), directly on the ICD / bottom Vulkan layer.
@@ -2331,7 +2340,7 @@ namespace
 			for (auto it = known.rbegin(); it != known.rend(); ++it)
 				if (ProbeInstanceHasPhysical(s.loaderGipa, it->first, physical))
 				{
-					game = { it->first, it->second, s.loaderGipa };
+					game = { it->first, it->second, s.loaderGipa, &CanBeHooked };
 					break;
 				}
 		}
@@ -3118,12 +3127,7 @@ namespace
 			if (hookedPresent)
 				s.presentHooked.store(true, std::memory_order_relaxed);
 
-			find_hudless::vk::Start({ device, record.physical, record.instance, record.gipa, gdpa }, [](void* code) {
-				HMODULE module = nullptr;
-				const bool loaders = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(code), &module) &&
-					module == S().loaderModule;
-				return !loaders || !IsUnsafeShortStub(code);
-			});
+			find_hudless::vk::Start({ device, record.physical, record.instance, record.gipa, gdpa }, [](void* code) { return CanBeHooked(code); });
 			if (StartRayQueries(record, device, gdpa))
 			{
 				RayQueries& r = Rays();

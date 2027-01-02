@@ -1,6 +1,6 @@
 # Ray reconstruction on every card
 
-For Direct3D 12 games with DLSS Ray Reconstruction. It takes the noise out of ray tracing and makes the picture larger. Three ways, all experimental and off. None has run on a real card
+For games with DLSS Ray Reconstruction: Direct3D 12 with all three ways, Vulkan with OpenRR. It takes the noise out of ray tracing and makes the picture larger. Three ways, all experimental and off. None has run on a real card
 in this mod yet. Two mods of other authors, d4r and OtterRR, can do it beside this one.
 
 They need an OptiScaler that takes ray reconstruction from plugins (plugin API 3, the nightly builds). The steps are the same for all:
@@ -43,7 +43,24 @@ NVIDIA's own ray reconstruction network, run on a Radeon by OpenRR.
 - **OpenRR's kernels**: *New*, *Fast* or *Legacy*.
 - **The game's mask for rain and sparks**: what the game marks is held on to for a shorter time.
 - **The game's guide for skin**: try 1 or 2 if there is noise on glass and in reflections, as in Resident Evil Requiem.
-- **Less slow flicker**: evens out light that wanders over walls in path traced games.
+- **Less slow flicker**: evens out light that wanders over walls in path traced games. Direct3D 12 only.
+
+### In Vulkan games, and RTX Remix
+
+New, and only run on a software renderer so far. OpenRR works on the game's own Vulkan device, and what it needs can only be asked for while the game makes that device:
+
+1. `dlssg_to_xefg_loader.asi` has to be in OptiScaler's folder `plugins`, and `LoadAsiPlugins=true` in `OptiScaler.ini`. `Setup.bat` does both.
+2. Use an OptiScaler from November 10, 2026 or later. An older one only offers ray reconstruction from plugins in Direct3D 12 games.
+3. Turn OpenRR on, save, and restart the game. Turning it on while the game runs is too late for it.
+
+OpenRR needs a queue of the graphics card for itself. The driver has only so many, and some games take them all. The game then runs as always, without OpenRR, and the tab says
+*Not on this game's Vulkan device: the graphics card's driver has no queue left for OpenRR*. Nothing can be set against that.
+
+The log has one of these lines:
+
+- *OpenRR: the game's Vulkan device on ... has what it needs, and queue ... of family ... for itself*: it can run. *OpenRR: ready* comes once the game's ray reconstruction is on.
+- *OpenRR: not on the game's Vulkan device: ...*: why not.
+- Neither of them: the mod wasn't there when the game made its device. See step 1.
 
 ## Intel Arc
 
