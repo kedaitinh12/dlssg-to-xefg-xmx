@@ -4,7 +4,7 @@
 // and shows them, and the mod sits in its functions (src/host). On Windows' software renderer. Every picture that gets to the display is looked at.
 //
 //   host_route <the mod's dll> [-set Key=Value]... [-size 640x360] [-games 16] [-frames 3] [-count 3] [-uint] [-save file] [-against file]
-//              [-atmost levels percent] [-better 12] [-log text]... [-debug]
+//              [-atmost levels percent] [-better 12] [-log text]... [-hudless] [-grain 6] [-debug]
 //
 // libxess_fg.dll and libxell.dll of Intel's XeSS go beside the mod's dll.
 //
@@ -15,6 +15,8 @@
 // -save      the generated frames, for another run's -against, which says how far they are apart, and with -atmost fails when it is more
 // -better    fails unless they are nearer to the real ones than this, in levels of 1023
 // -log       fails unless the mod's log has this
+// -hudless   there's an interface, and the game gives its picture without it, too
+// -grain     as in end_to_end.cpp: a film grain over the shown picture, which the one without interface doesn't have
 // -nosleep   XeLL is on, as XeFG wants it, but the game never sleeps with it
 // -debug     Direct3D's debug layer listens, and fails for its errors
 
@@ -244,7 +246,8 @@ int main(int argc, char** argv)
 	scene.W = 320;
 	scene.H = 180;
 	uint32_t games = 16u, frames = 1u, count = 0u;
-	bool integers = false, listen = false, sleeps = true;
+	bool integers = false, listen = false, sleeps = true, hudless = false;
+	double grain = 0.0;
 	double atMostLevels = -1.0, atMostPercent = 0.0, better = -1.0;
 	gPlugin.settings = { { "overlap", "0" }, { "xefghostmode", "2" }, { "hudtiermodeversion", "2" }, { "vulkanhooks", "false" } };
 	bool gaps = false; // every third of the game's frames comes without its camera
@@ -272,6 +275,8 @@ int main(int argc, char** argv)
 		else if (a == "-debug") listen = true;
 		else if (a == "-nosleep") sleeps = false;
 		else if (a == "-gaps") gaps = true;
+		else if (a == "-hudless") hudless = true;
+		else if (a == "-grain") grain = std::atof(next());
 		else if (a[0] == '-') { std::printf("FAIL: %s?\n", a.c_str()); return 2; }
 		else dll = a;
 	}
@@ -356,7 +361,7 @@ int main(int argc, char** argv)
 	struct Kept
 	{
 		ComPtr<ID3D12CommandAllocator> allocator;
-		ComPtr<ID3D12Resource> motion, depth, upload[3];
+		ComPtr<ID3D12Resource> motion, depth, alone, upload[4];
 		uint64_t done = 0u;
 	} kept[3];
 	ComPtr<ID3D12GraphicsCommandList> list;
@@ -382,6 +387,7 @@ int main(int argc, char** argv)
 		Check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&k.allocator)), "CreateCommandAllocator");
 		k.motion = texture(DXGI_FORMAT_R16G16_FLOAT);
 		k.depth = texture(integers ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R32_FLOAT);
+		if (hudless) k.alone = texture(DXGI_FORMAT_R10G10B10A2_UNORM);
 	}
 	Check(device->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, kept[0].allocator.Get(), nullptr, IID_PPV_ARGS(&list)), "CreateCommandList");
 	list->Close();
@@ -418,6 +424,8 @@ int main(int argc, char** argv)
 		return static_cast<uint16_t>(e < 113u ? (b >> 16) & 0x8000u : ((b >> 16) & 0x8000u) | ((e - 112u) << 10) | ((b >> 13) & 1023u));
 	};
 
+	Scene seen = scene;
+	seen.grain = grain;
 	Display::looks = true;
 	for (uint32_t k = 0; k < games; ++k)
 	{
@@ -440,9 +448,15 @@ int main(int argc, char** argv)
 				for (int c = 0; c < 2; ++c) motion[i * 2u + c] = half(static_cast<float>(-(own ? scene.disc : scene.pan)[c]));
 				depth[i] = own ? 0.6f : 0.2f;
 			}
-		put(back.Get(), D3D12_RESOURCE_STATE_PRESENT, Picture(scene, k, false, false).data(), now.upload[0]);
+		put(back.Get(), D3D12_RESOURCE_STATE_PRESENT, Picture(seen, k, false, hudless).data(), now.upload[0]);
 		put(now.motion.Get(), kRead, motion.data(), now.upload[1]);
 		put(now.depth.Get(), kRead, depth.data(), now.upload[2]);
+		if (hudless)
+		{
+			put(now.alone.Get(), kRead, Picture(scene, k, false, false).data(), now.upload[3]);
+			const Tagged alone{ kHudless, 0u, { 0u, 0u }, { W, H }, now.alone.Get(), kRead };
+			xefg("xefgSwapChainD3D12TagFrameResource", chain, static_cast<ID3D12CommandList*>(list.Get()), id, &alone);
+		}
 		const Tagged tags[2] = { { kMotion, 0u, { 0u, 0u }, { W, H }, now.motion.Get(), kRead }, { kDepth, 0u, { 0u, 0u }, { W, H }, now.depth.Get(), kRead } };
 		for (const Tagged& t : tags) xefg("xefgSwapChainD3D12TagFrameResource", chain, static_cast<ID3D12CommandList*>(list.Get()), id, &t);
 		FrameConstants f{};
@@ -479,9 +493,9 @@ int main(int argc, char** argv)
 	const std::lock_guard lock(Display::mutex);
 	bool ok = true;
 	std::vector<std::vector<uint32_t>> real(games), between((games - 1u) * count);
-	for (uint32_t k = 0; k < games; ++k) real[k] = Picture(scene, k, false, false);
+	for (uint32_t k = 0; k < games; ++k) real[k] = Picture(scene, k, false, hudless);
 	const auto when = [&](size_t i) { return static_cast<double>(i / count) + static_cast<double>(i % count + 1u) / (count + 1.0); };
-	for (size_t i = 0; i < between.size(); ++i) between[i] = Picture(scene, when(i), false, false);
+	for (size_t i = 0; i < between.size(); ++i) between[i] = Picture(scene, when(i), false, hudless);
 	const auto apart = [&](const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) {
 		double all = 0.0;
 		if (a.size() != b.size()) return 1.0e9;

@@ -2514,6 +2514,11 @@ jobs:
           Run "Frame Warp turns the frames" ($warp + ("-log", "frame_warp `"state`":`"knows`""))
           Run "The same with the mouse as late as possible" ($warp + ("-set", "HostWarpLate=1", "-log", "frame_warp `"late`":`"ready`"", "-log", "`"late_newer_ms`":"))
           Remove-Item env:XEFG_TEST_WARP_TURN
+          # Tier 2 with a film grain over the game's picture, which the one without interface doesn't have (src/HudGrain.h)
+          $tier2 = $host_ + ("-frames", "1", "-games", "24", "-hudless", "-set", "HudTierMode=2")
+          Run "An interface, Tier 2" $tier2
+          Run "An interface and a grain of 6 steps, Tier 2 without regard to it" ($tier2 + ("-grain", "6", "-set", "HudGrain=0"))
+          Run "An interface and a grain of 6 steps, Tier 2" ($tier2 + ("-grain", "6", "-log", "hud_grain `"state`":`"seen`""))
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # AMD's denoiser only runs on an RX 9000. Two dlls of the test's own stand in for AMD's: what they are given is looked at, and the picture has to
