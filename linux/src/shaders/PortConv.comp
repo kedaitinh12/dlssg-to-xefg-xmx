@@ -1,0 +1,256 @@
+// The network port's int8 3x3 convolutions on Vulkan cooperative matrices: PortConv.hlsl's kernel with the same
+// tensors, weights, params, constants and dispatch (see there), for D3D12OnVk. Bindings are the root parameters of the
+// HLSL kernel's root signature.
+//
+// C (16 oc x 16 px) += A (weights, 16 oc x 16 ic, row major) x B (activations, 16 ic x 16 px, column major), both loaded
+// straight from the buffers. The sums leave the accumulators through the elements each invocation owns
+// (VK_KHR_cooperative_matrix) and their coordinates (VK_EXT_cooperative_matrix_maintenance1): PortMatrix.glsl.
+// A wave is a subgroup of LANES invocations (PortMatrix.glsl) and makes the same tiles at either size, so the dispatch
+// doesn't depend on it
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "PortMatrix.glsl"
+// UNROLL_K: the K loop marked for unrolling, which RADV only does by itself while it's short
+#ifndef UNROLL_K
+#define UNROLL_K 0
+#endif
+#if UNROLL_K
+#extension GL_EXT_control_flow_attributes : require
+#endif
+
+#ifndef KS
+#define KS 3
+#endif
+#define CB (CIN / 16)
+#define NB (COUT / 16)
+#define TAPS (KS * KS)
+#define KSTEPS (TAPS * CB)
+#ifndef KSPLIT
+#define KSPLIT 1
+#endif
+#define KPART (KSTEPS / KSPLIT)
+#ifndef BATCH
+#define BATCH 1
+#endif
+#if KPART % BATCH
+#error BATCH must divide the K steps of a part
+#endif
+#ifndef STRIDE
+#define STRIDE 1
+#endif
+// Batches of a row of taps: the K loop goes over the input channel blocks then and divides no index, which the linear one
+// does per load
+#define TAP_ROWS (BATCH == KS && KSPLIT == 1)
+
+layout(local_size_x = LANES * WAVES) in;
+
+// Output size W x H in a buffer WP pixels wide; the input buffer is inH + 2 rows of inWP pixels; sums are clamped to
+// [-clampV, clampV - 1] before requantizing
+layout(push_constant) uniform Constants { uint W, H, WP, posScale, shifts, unitsX, inH, inWP, clampV; };
+layout(set = 0, binding = 1) readonly buffer InBuffer { uint In[]; };
+layout(set = 0, binding = 2) readonly buffer WeightBuffer { uint Wt[]; };
+layout(set = 0, binding = 3) readonly buffer ParamBuffer { ivec2 Params[]; };
+layout(set = 0, binding = 4) buffer OutBuffer { uint Out[]; };
+
+int Requant(int v, int negScale)
+{
+	v = clamp(v, -int(clampV), int(clampV) - 1);
+	uint shiftPos = shifts & 31, shiftNeg = (shifts >> 8) & 31;
+	int roundPos = int(1u << ((shifts + 31) & 31)), roundNeg = int(1u << (((shifts >> 8) + 31) & 31));
+	int r = ((int(posScale) * max(v, 0) + roundPos) >> shiftPos) + ((min(v, 0) * negScale + roundNeg) >> shiftNeg);
+	return clamp(r, -128, 127);
+}
+
+// Word offset of pixel (bx, by) of the halo'd buffer, channel block cb
+uint PixelOffset(uint cb, uint bx, uint by) { return ((cb * (H + 2) + by) * WP + bx) * 4; }
+uint InOffset(uint cb, uint bx, uint by) { return ((cb * (inH + 2) + by) * inWP + bx) * 4; }
+
+// 4 requantized output channels oc0 .. + 3 packed in a dword, from their sums
+uint Pack4(ivec4 s, uint oc0)
+{
+	uint r = 0;
+	for (uint k = 0; k < 4; k++)
+	{
+		ivec2 p = Params[oc0 + k];
+		r |= (uint(Requant(s[k] + p.x, p.y)) & 0xFF) << (8 * k);
+	}
+	return r;
+}
+
+#if KSPLIT > 1
+shared int LDS[WAVES * MT * NT * 256];
+#endif
+
+#if TAP_ROWS
+// Operand word offsets of tap u_ of the loaded row: weight tile of oc tile n, activation tile of pixel tile m
+#define W_OFF(u_, n) (wRow + ((u_) * CB + (n) * KSTEPS) * 64)
+#define A_OFF(u_, m) (xRow + ((u_) + STRIDE * (m) * 16) * 4)
+#define STEP(s_, u_) u_
+#else
+// Operand word offsets of K step s_: weight tile of oc tile n, activation tile of pixel tile m
+#define W_OFF(s_, n) ((((ng * NT + (n)) * TAPS + (s_) / CB) * CB + (s_) % CB) * 64)
+#define A_OFF(s_, m) InOffset((s_) % CB, STRIDE * (ux * MT + (m)) * 16 + ((s_) / CB) % KS + 1 - KS / 2, \
+	STRIDE * row + ((s_) / CB) / KS + 1 - KS / 2)
+
+#define STEP(s_, u_) min((s_) + (u_), k1 - 1)
+#endif
+// Matrices of a batch p: weights p<u>W<n>, activations p<u>X<m>; accumulators c<m><n>
+#define DECL_W(p, z, n) MatA p##W##n;
+#define DECL_X(p, z, m) MatB p##X##m;
+#define DECL_U(p, z, u) ALL_N(DECL_W, p##u, 0) ALL_M(DECL_X, p##u, 0)
+#define DECL(p) ALL_U(DECL_U, p, 0)
+#define LOAD_W(p, s_, n) coopMatLoad(p##W##n, Wt, W_OFF(s_, n), 4, gl_CooperativeMatrixLayoutRowMajor);
+#define LOAD_X(p, s_, m) coopMatLoad(p##X##m, In, A_OFF(s_, m), 4 * STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
+#define LOAD_U(p, s_, u) ALL_N(LOAD_W, p##u, STEP(s_, u)) ALL_M(LOAD_X, p##u, STEP(s_, u))
+#define LOAD(p, s_) ALL_U(LOAD_U, p, s_)
+#define MMA_N(p, m, n) c##m##n = coopMatMulAdd(p##W##n, p##X##m, c##m##n);
+#define MMA_M(p, z, m) ALL_N(MMA_N, p, m)
+#define MMA_U(p, z, u) ALL_M(MMA_M, p##u, 0)
+#define MMA(p) ALL_U(MMA_U, p, 0)
+#if TAP_ROWS
+// Batch p from tap row ty of input channel block cb
+#define LOAD_ROW(p, cb, ty) \
+	wRow = wBase + ((ty) * KS * CB + (cb)) * 64, xRow = xBase + (cb) * xBlock + (ty) * xPitch; \
+	LOAD(p, 0)
+#define COPY_W(z, u, n) b0##u##W##n = b1##u##W##n;
+#define COPY_X(z, u, m) b0##u##X##m = b1##u##X##m;
+#define COPY_U(z, y, u) ALL_N(COPY_W, 0, u) ALL_M(COPY_X, 0, u)
+#endif
+#define ZERO_N(z, m, n) MatC c##m##n = MatC(0);
+#define ZERO_M(z, y, m) ALL_N(ZERO_N, 0, m)
+
+uint ng, unitAll, ux, row, chan0, pixel;
+
+// The sums this invocation owns of pixel tile m, output channel tile n -> their bytes of the output tensor
+void Finish(uint m, uint n, int sums[OWNED], bool tileInside)
+{
+	const uint x = (ux * MT + m) * 16 + pixel;
+	const uint oc0 = (ng * NT + n) * 16 + chan0;
+	uint o[OWNED / 4];
+	for (uint q = 0; q < OWNED / 4; q++)
+		o[q] = Pack4(ivec4(sums[4 * q], sums[4 * q + 1], sums[4 * q + 2], sums[4 * q + 3]), oc0 + 4 * q);
+
+	if (unitAll < unitsX * H && x < W && tileInside)
+	{
+		const uint at = PixelOffset(ng * NT + n, x + 1, row + 1) + chan0 / 4;
+		for (uint q = 0; q < OWNED / 4; q++)
+			Out[at + q] = o[q];
+	}
+}
+
+#if RDNA3
+// The same from the sums of the other layout: channels 2 * r + l / 16 of the tile
+void FinishAlternate(uint m, uint n, int sums[OWNED])
+{
+	const uint x = (ux * MT + m) * 16 + pixel, upper = gl_SubgroupInvocationID / 16;
+	const uint oc0 = (ng * NT + n) * 16 + upper;
+	uint b[OWNED];
+	for (uint r = 0; r < OWNED; r++)
+	{
+		const ivec2 p = Params[oc0 + 2 * r];
+		b[r] = uint(Requant(sums[r] + p.x, p.y)) & 0xFF;
+	}
+
+	const uvec4 o = PixelDwords(b);
+	if (unitAll < unitsX * H && x < W)
+	{
+		const uint at = PixelOffset(ng * NT + n, x + 1, row + 1) + 2 * upper;
+		Out[at] = upper == 0 ? o.x : o.z;
+		Out[at + 1] = upper == 0 ? o.y : o.w;
+	}
+}
+#endif
+
+void main()
+{
+	const uint wave = gl_SubgroupID;
+	// KSPLIT waves share a work unit, each summing KSTEPS / KSPLIT of its K steps
+	const uint part = wave % KSPLIT, slot = wave / KSPLIT;
+	ng = gl_WorkGroupID.y;
+	unitAll = gl_WorkGroupID.x * (WAVES / KSPLIT) + slot;
+	const uint unit = min(unitAll, unitsX * H - 1);
+	ux = unit % unitsX, row = unit / unitsX;
+
+	ALL_M(ZERO_M, 0, 0)
+
+	// Batches of BATCH steps, double buffered: the next batch's loads go out before this one's multiplies
+	DECL(b0) DECL(b1)
+#if TAP_ROWS
+	const uint xPitch = inWP * 4, xBlock = (inH + 2) * xPitch;
+	const uint wBase = ng * NT * KSTEPS * 64;
+	const uint xBase = InOffset(0, STRIDE * ux * MT * 16 + 1 - KS / 2, STRIDE * row + 1 - KS / 2);
+	uint wRow, xRow;
+	LOAD_ROW(b0, 0, 0)
+#if UNROLL_K
+	[[unroll]]
+#endif
+	for (uint cb = 0; cb < CB; cb++)
+	{
+		LOAD_ROW(b1, cb, 1)
+		MMA(b0)
+		LOAD_ROW(b0, cb, 2)
+		MMA(b1)
+		if (cb == CB - 1)
+			break;
+		LOAD_ROW(b1, cb + 1, 0)
+		MMA(b0)
+		ALL_U(COPY_U, 0, 0)
+	}
+	MMA(b0)
+#else
+	const uint k0 = part * KPART, k1 = k0 + KPART;
+	LOAD(b0, k0)
+#if UNROLL_K
+	[[unroll]]
+#endif
+	for (uint s = k0; s + 2 * BATCH <= k1; s += 2 * BATCH)
+	{
+		LOAD(b1, s + BATCH)
+		MMA(b0)
+		LOAD(b0, s + 2 * BATCH)
+		MMA(b1)
+	}
+#if (KPART / BATCH) % 2
+	MMA(b0)
+#endif
+#endif
+
+	// The elements this invocation owns of every accumulator: OWNED sums of one pixel, output channels chan0 .. + OWNED - 1
+#if RDNA3
+	// What the sums read back from LDS are taken by; the accumulators' own elements go by FinishAlternate
+	chan0 = (gl_SubgroupInvocationID / 16) * OWNED, pixel = gl_SubgroupInvocationID % 16;
+#else
+	const uvec2 first = coopMatGetCoordinateEXT(c00, 0);
+	chan0 = first.x, pixel = first.y;
+#endif
+
+#if KSPLIT > 1
+	// All tiles to LDS, column major (word pixel * 16 + channel), then each wave of the unit finishes some of them
+#define STORE_N(z, m, n) coopMatStore(c##m##n, LDS, (wave * MT * NT + m * NT + n) * 256, 16, gl_CooperativeMatrixLayoutColumnMajor);
+#define STORE_M(z, y, m) ALL_N(STORE_N, 0, m)
+	ALL_M(STORE_M, 0, 0)
+	barrier();
+
+	for (uint t = 0; t < (MT * NT + KSPLIT - 1) / KSPLIT; t++)
+	{
+		const uint tile = t * KSPLIT + part;
+		const uint m = min(tile / NT, MT - 1), n = tile % NT;
+		int sums[OWNED];
+		for (uint r = 0; r < OWNED; r++)
+		{
+			sums[r] = 0;
+			for (uint p = 0; p < KSPLIT; p++)
+				sums[r] += LDS[((slot * KSPLIT + p) * MT * NT + m * NT + n) * 256 + pixel * 16 + chan0 + r];
+		}
+		Finish(m, n, sums, tile < MT * NT);
+	}
+#else
+#if RDNA3
+#define FINISH_N(z, m, n) FinishAlternate(m, n, OWNED_SUMS(c##m##n));
+#else
+#define FINISH_N(z, m, n) Finish(m, n, OWNED_SUMS(c##m##n), true);
+#endif
+#define FINISH_M(z, y, m) ALL_N(FINISH_N, 0, m)
+	ALL_M(FINISH_M, 0, 0)
+#endif
+}
