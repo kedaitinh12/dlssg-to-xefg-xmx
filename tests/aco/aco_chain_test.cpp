@@ -716,10 +716,16 @@ void Sizes(const std::filesystem::path& folder)
 	Want(Mode::Keep);
 	Uses(0xFFFu, 400u, "the whole U-Net and one at a part of the size in one list");
 	Check(acoRuns >= 22u, "the one at a part of the size doesn't use them: " + std::to_string(acoRuns) + " runs");
-	uint32_t first = 0u;
-	for (size_t at = 0u; (at = logs.find("\"first_run\"", at)) != std::string::npos; ++at)
-		++first;
-	Check(first == 12u && handedOut.size() == 12u, "each kernel's first run is waited for once: " + std::to_string(first));
+	const auto firsts = [] {
+		size_t n = 0u;
+		for (size_t at = 0u; (at = logs.find("\"first_run\"", at)) != std::string::npos; ++at)
+			++n;
+		return n;
+	};
+	// One of the steps' other kernels (SweepOf) may just have been made
+	for (uint32_t i = 0u; i < 50u && firsts() != handedOut.size(); ++i)
+		(void)Picture();
+	Check(firsts() == handedOut.size() && handedOut.size() >= 12u, "each kernel's first run is waited for once: " + std::to_string(firsts()) + " of " + std::to_string(handedOut.size()));
 	sideScale = 0;
 	// At a part of the size the first and the last step stay XeFG's own shaders
 	for (const int32_t s : { 1, 2 })
