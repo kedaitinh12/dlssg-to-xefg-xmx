@@ -31,6 +31,7 @@ Intel's swap chain shows the frames, and the mod works inside of it. **XeFG outp
 ## Memory and 6x
 
 - **Adaptive VRAM guard**, on: with little video memory left, 4x becomes 3x and then 2x, instead of a game that stutters. It goes up again when there is room.
+  Windows promises a game less memory while you click on another screen. That alone doesn't lower it any more.
 - **AMD RDNA 4 Flip Meter (6x)**: an RX 9000 needs a setting in Windows' registry for more than 2x by the driver. **Apply 6x FlipMeter (Admin)** sets it, **Revert** takes it back.
   Restart the computer after it.
 

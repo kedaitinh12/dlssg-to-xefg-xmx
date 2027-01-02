@@ -38,6 +38,16 @@ NVIDIA's own ray reconstruction network, run on a Radeon by OpenRR.
 - **The game's guide for skin**: try 1 or 2 if there is noise on glass and in reflections, as in Resident Evil Requiem.
 - **Less slow flicker**: evens out light that wanders over walls in path traced games.
 
+## Intel Arc
+
+Open Image Denoise above runs on an Arc. There is also an `nvngx_dlssd.dll` that runs NVIDIA's own network on the Arc's matrix units. Its properties say *DLSS Ray Reconstruction on Intel XMX*.
+It is a plugin for OptiScaler by itself and needs nothing of this mod: it goes into `custom\Arc\dlssd` beside OptiScaler, and NVIDIA's own file beside it, renamed to `dlssd-def.dll` (310.9.1)
+or `dlssd-abc.dll` (310.3.0). It isn't in this package, and hasn't been tried here.
+
+## If a picture looks wrong
+
+The log has a line *the game gives ...* for each of them, with every texture that the game handed over and how it was taken. Send it with a picture of what is wrong.
+
 ## If the game ends with one of them
 
 FSR Ray Regeneration and OpenRR are left out at the next start if the game ended while one was new to it. The tab says so. Untick it and tick it again to let it try once more, and restart the

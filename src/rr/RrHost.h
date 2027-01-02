@@ -13,6 +13,8 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <format>
+#include <string>
 #include <vector>
 
 namespace rr
@@ -138,4 +140,37 @@ inline bool HasHardwareDepth(ID3D12Resource* depth, int told) noexcept
 	return told >= 0 ? told != 0 : !(d.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
 }
 inline float Finite(float v, float instead) noexcept { return std::isfinite(v) ? v : instead; }
+
+// What a game gives and how it is taken, in one line for the log: where a picture comes out wrong it is mostly here that a game does it another way.
+// flags, hardwareDepth and packedRoughness are those from when it was made
+inline std::string Given(const NGXParameter& p, uint32_t flags, int hardwareDepth, int packedRoughness)
+{
+	struct { const char *name, *said; } constexpr kAll[] = {
+		{ "Color", "the picture" }, { "Depth", "depth" }, { "MotionVectors", "motion" }, { "GBuffer.Normals", "normals" }, { "GBuffer.Roughness", "roughness" },
+		{ "DLSS.Input.DiffuseAlbedo", "diffuse color" }, { "DLSS.Input.SpecularAlbedo", "specular color" }, { "DLSSD.SpecularHitDistance", "reflections' distance" },
+		{ "DLSSD.SpecularRayDirectionHitDistance", "reflections' direction and distance" }, { "DLSSD.DiffuseHitDistance", "light's distance" },
+		{ "DLSSD.DiffuseRayDirectionHitDistance", "light's direction and distance" }, { "GBuffer.SpecularMvec", "reflections' motion" }, { "DLSS.DisocclusionMask", "what came into view" },
+		{ "DLSSD.ResponsivityMask", "mask of what changes" }, { "DLSS.Input.Bias.Current.Color.Mask", "older mask of what changes" }, { "DLSSD.ColorBeforeParticles", "picture before particles" },
+		{ "DLSSD.ColorBeforeFog", "picture before fog" }, { "DLSS.TransparencyLayer", "layer of glass" }, { "DLSSD.ScreenSpaceSubsurfaceScatteringGuide", "guide for skin" },
+	};
+	std::string line;
+	for (const auto& one : kAll)
+	{
+		ID3D12Resource* const r = Resource(p, one.name);
+		if (!r)
+			continue;
+		const D3D12_RESOURCE_DESC d = r->GetDesc();
+		line += std::format("{}{} {}x{} format {}", line.empty() ? "" : ", ", one.said, d.Width, d.Height, static_cast<uint32_t>(d.Format));
+	}
+	ID3D12Resource *const depth = Resource(p, "Depth"), *const roughness = Resource(p, "GBuffer.Roughness");
+	const int packed = p.GetOr<int>("DLSS.Roughness.Mode", packedRoughness);
+	void* matrix = nullptr;
+	const bool hasCamera = p.Get("WorldToViewMatrix", &matrix) == NGX_SUCCESS && matrix;
+	line += std::format(". Depth is {}{}, roughness {}, motion {}{}, {}, scale {:g} {:g}, pre-exposure {:g}",
+		depth && HasHardwareDepth(depth, p.GetOr<int>("DLSS.Use.HW.Depth", hardwareDepth)) ? "the hardware's" : "linear", flags & 8u ? ", 1 is near" : ", 0 is near",
+		packed == 1 || (packed < 0 && !roughness) ? "is with the normals" : roughness ? "has its own texture" : "isn't there", flags & 2u ? "has the drawn size" : "has the output's size",
+		flags & 4u ? " and the jitter in it" : "", hasCamera ? "a camera" : "no camera", p.GetOr<float>("MV.Scale.X", 1.0f), p.GetOr<float>("MV.Scale.Y", 1.0f),
+		p.GetOr<float>("DLSS.Pre.Exposure", 1.0f));
+	return line;
+}
 } // namespace rr

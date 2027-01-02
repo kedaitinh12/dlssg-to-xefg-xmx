@@ -210,6 +210,7 @@ struct Feature final : NGXHandle
 	int hardwareDepth = -1, packedRoughness = -1; // -1: the game hasn't said
 	int mode = -1;
 	uint64_t pictures = 0u, last = 0u; // and when the last one was
+	bool told = false; // the log what the game gives
 	bool failed = false;
 	std::unique_ptr<rr::EvenLight> even; // once it has been asked for
 	bool cantEven = false;
@@ -543,6 +544,8 @@ NGXResult EvaluateFeature(ID3D12GraphicsCommandList* list, const NGXHandle* hand
 			return NGX_FAIL_FEATURE_NOT_FOUND;
 		Feature& f = **it;
 		recording::EvaluateRayReconstruction(list, *parameters, { f.width, f.height, f.outWidth, f.outHeight, f.flags, f.hardwareDepth, f.packedRoughness });
+		if (!std::exchange(f.told, true))
+			Log::Info("OpenRR: the game gives {}", rr::Given(*parameters, f.flags, f.hardwareDepth, f.packedRoughness));
 		const NGXResult r = f.Evaluate(list, *parameters);
 		if (r == NGX_SUCCESS)
 			rr::Trial().Ran(rr::kTriedOpenRr);

@@ -13,6 +13,9 @@
 namespace xemfg_standalone
 {
 
+// The maker of the graphics card, as PCI counts them. 0: Windows doesn't say
+uint32_t VendorOf(ID3D12Device* device) noexcept;
+
 // preset: as NVIDIA counts them, 11 to 13. Another one, or 0: K
 std::unique_ptr<SrBackend> MakeOpenSr(ID3D12Device* device, const OptiUpscale& first, const OsrApi& api, const std::wstring& folder, uint32_t preset, std::string& why);
 // null and no why: it isn't there, or not for this graphics card

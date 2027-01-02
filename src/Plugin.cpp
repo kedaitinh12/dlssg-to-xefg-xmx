@@ -3619,7 +3619,8 @@ namespace
 				NotifySettingChanged(NoticeKind::LiveSaved, "Adaptive VRAM guard");
 			}
 			HelpMarker("Watches your graphics card memory. When memory is almost full,\n"
-					   "it temporarily lowers 3x-6x down to 2x to prevent heavy stuttering.");
+					   "it temporarily lowers 3x-6x down to 2x to prevent heavy stuttering.\n"
+					   "Clicking on another screen doesn't count: Windows promises the game less then.");
 
 			// AMD RDNA 4+ Flip Meter (6x) multi-GPU registry section (shown only on AMD D3D12 when an RDNA 4+ GPU is detected)
 			if (uiVis.showAmdFlipMeter)

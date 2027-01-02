@@ -1517,6 +1517,13 @@ int main(int argc, char**)
 		CHECK(is(Fsr4Folder(0x1002u, 2u, "AMD Radeon RX 6600"), L"fsr4\\rx6000\\") && is(Fsr4Folder(0x1002u, 2u, "AMD Custom GPU 0405"), L"fsr4\\igpu-rdna2\\"));
 		CHECK(!Fsr4Folder(0x1002u, 4u, "AMD Radeon RX 9070 XT") && !Fsr4Folder(0x1002u, 0u, "AMD Radeon RX 5700 XT"));
 		CHECK(is(Fsr4Folder(0x10DEu, 0u, "NVIDIA GeForce GTX 1080"), L"fsr4\\igpu-rdna3\\") && is(Fsr4Folder(0x8086u, 0u, "Intel(R) Arc(TM) A770"), L"fsr4\\igpu-rdna3\\"));
+		// And in which order they are tried: what somebody has put there, one for the Arc's matrix units, the package's
+		using Files = std::vector<std::wstring>;
+		CHECK((Fsr4Files(0x1002u, 3u, "AMD Radeon RX 7800 XT", false) == Files{ L"exact\\amd_fidelityfx_upscaler_dx12.dll", L"fsr4\\rx7000\\exact\\amd_fidelityfx_upscaler_dx12.dll" }));
+		CHECK((Fsr4Files(0x1002u, 4u, "AMD Radeon RX 9070 XT", true) == Files{ L"lossy\\amd_fidelityfx_upscaler_dx12.dll" }));
+		CHECK((Fsr4Files(0u, 0u, {}, false, false) == Files{ L"exact\\amd_fidelityfx_upscaler_dx12.dll" }));
+		CHECK((Fsr4Files(0x8086u, 0u, "Intel(R) Arc(TM) B580 Graphics", true) == Files{ L"lossy\\amd_fidelityfx_upscaler_dx12.dll", L"arc\\amd_fidelityfx_upscaler_dx12.dll",
+			L"arc\\nvngx.dll", L"fsr4\\igpu-rdna3\\lossy\\amd_fidelityfx_upscaler_dx12.dll" }));
 	}
 
 	// Which graphics card makes the frames

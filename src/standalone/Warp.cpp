@@ -2,7 +2,7 @@
 
 #include "Warp.h"
 
-#include "Dx12.h"
+#include "TargetMemory.h"
 
 #include <algorithm>
 #include <cmath>
@@ -133,7 +133,8 @@ bool Warp::Prepare(ID3D12Device* d, const wchar_t* ini, bool ownProcess, uint32_
 	for (auto& t : copies)
 		texture(w, h, f, D3D12_RESOURCE_FLAG_NONE, kCommon, t);
 	target.Reset();
-	texture(w, h, f, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, kCommon, target);
+	if (SUCCEEDED(hr))
+		hr = MakeTarget(d, TextureDesc(w, h, f, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), kCommon, heapTarget, target);
 	if (SUCCEEDED(hr) && (format != f || !drawPso))
 		hr = MakeDrawPipeline(d, drawRoot.Get(), { g_XemfgShowVs, sizeof(g_XemfgShowVs) }, { g_XemfgWarpPs, sizeof(g_XemfgWarpPs) }, f, drawPso);
 	failed = hr;
@@ -400,6 +401,8 @@ ID3D12Resource* Warp::Draw(ID3D12GraphicsCommandList* list, uint32_t slot, ID3D1
 	D3D12_RESOURCE_BARRIER b[4] = { Transition(frame, kCommon, kSample), Transition(target.Get(), kCommon, D3D12_RESOURCE_STATE_RENDER_TARGET),
 		Transition(pictures[0], kCommon, kSample), Transition(pictures[1], kCommon, kSample) };
 	list->ResourceBarrier(4, b);
+	if (heapTarget)
+		list->DiscardResource(target.Get(), nullptr); // all of it is drawn anew
 	latches = latches && Latches();
 	const D3D12_GPU_VIRTUAL_ADDRESS taken = latches ? late.Take(list, slot, &c, sizeof(c), last, now) : 0u;
 	const D3D12_CPU_DESCRIPTOR_HANDLE rtv = targetHeap->GetCPUDescriptorHandleForHeapStart();

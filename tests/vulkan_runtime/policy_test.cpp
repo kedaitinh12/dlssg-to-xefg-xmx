@@ -1625,6 +1625,24 @@ int main()
 					m.Update(between, budget, 3u, t, t % 2000ull == 0u);
 				CHECK(m.EffectiveCount(3u) == 2u);
 			}
+			// A window that isn't in front: Windows promises less, and nothing is short
+			{
+				FrontBudget b;
+				CHECK(b.Of(6309ull * kMiB, false, false) == 6309ull * kMiB); // never in front: what Windows says
+				CHECK(b.Of(7249ull * kMiB, true, false) == 7249ull * kMiB);
+				CHECK(b.Of(6309ull * kMiB, false, false) == 7249ull * kMiB);
+				CHECK(b.Of(7300ull * kMiB, false, false) == 7300ull * kMiB);
+				VramGuardState in, out;
+				FrontBudget c;
+				const uint64_t used = 6250ull * kMiB;
+				CHECK(in.Update(used, c.Of(7249ull * kMiB, true, false), 3u, 1000ull) == VramGuardState::Transition::None);
+				CHECK(in.Update(used, c.Of(6309ull * kMiB, false, false), 3u, 2000ull) == VramGuardState::Transition::None && !in.active);
+				CHECK(out.Update(used, 6309ull * kMiB, 3u, 2000ull) == VramGuardState::Transition::Engaged);
+				// Somebody does need it: something was moved off, or much less is promised. That lasts until the game is in front again
+				CHECK(b.Of(6309ull * kMiB, false, true) == 6309ull * kMiB && b.Of(6309ull * kMiB, false, false) == 6309ull * kMiB);
+				CHECK(b.Of(7249ull * kMiB, true, true) == 7249ull * kMiB && b.Of(6309ull * kMiB, false, false) == 7249ull * kMiB);
+				CHECK(b.Of(5000ull * kMiB, false, false) == 5000ull * kMiB && b.Of(6309ull * kMiB, false, false) == 6309ull * kMiB);
+			}
 			// Adaptive WMMA wait timeout: clamp(1.5 * realFrameEma, 8 ms, 50 ms)
 			CHECK(WmmaAdaptiveWaitTimeoutNs(0u) == 25'000'000ull);       // warmup default 25 ms
 			CHECK(WmmaAdaptiveWaitTimeoutNs(4'000u) == 8'000'000ull);    // 250 fps -> 8 ms floor

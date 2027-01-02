@@ -192,8 +192,9 @@ private:
 	bool used = false, failed = false;
 	char name[48]{}, until[48]{};
 };
+} // namespace
 
-bool OnAmd(ID3D12Device* device) noexcept
+uint32_t VendorOf(ID3D12Device* device) noexcept
 {
 	const HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
 	const auto make = reinterpret_cast<HRESULT(WINAPI*)(REFIID, void**)>(dxgi ? GetProcAddress(dxgi, "CreateDXGIFactory1") : nullptr);
@@ -201,9 +202,8 @@ bool OnAmd(ID3D12Device* device) noexcept
 	ComPtr<IDXGIAdapter> adapter;
 	DXGI_ADAPTER_DESC d{};
 	return make && SUCCEEDED(make(IID_PPV_ARGS(&factory))) && SUCCEEDED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) &&
-		SUCCEEDED(adapter->GetDesc(&d)) && d.VendorId == kAmd;
+		SUCCEEDED(adapter->GetDesc(&d)) ? d.VendorId : 0u;
 }
-} // namespace
 
 std::unique_ptr<SrBackend> MakeOpenSr(ID3D12Device* device, const OptiUpscale& first, const OsrApi& api, const std::wstring& folder, uint32_t preset, std::string& why)
 {
@@ -214,7 +214,7 @@ std::unique_ptr<SrBackend> MakeOpenSr(ID3D12Device* device, const OptiUpscale& f
 std::unique_ptr<SrBackend> MakeOpenSr(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, uint32_t preset, std::string& why)
 {
 	const std::wstring file = folder + L"OpenSrRuntime.dll";
-	if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES || !OnAmd(device))
+	if (GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES || VendorOf(device) != kAmd)
 		return nullptr;
 	if (GetFileAttributesW((folder + L"nvngx_dlss.dll").c_str()) == INVALID_FILE_ATTRIBUTES)
 	{
