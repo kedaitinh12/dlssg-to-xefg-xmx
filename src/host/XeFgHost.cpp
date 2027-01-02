@@ -2,6 +2,7 @@
 #include "HostFrameTime.h"
 #include "HostHold.h"
 #include "HostReadsDonePolicy.h"
+#include "HostShown.h"
 #include "XeFgHostPolicy.h"
 #include "XeFgPatchTransaction.h"
 
@@ -139,7 +140,13 @@ struct xefg_swapchain_frame_constant_data_t
 static_assert(offsetof(xefg_swapchain_frame_constant_data_t, viewMatrix) == 0x00);
 static_assert(offsetof(xefg_swapchain_frame_constant_data_t, resetHistory) == 0x90);
 static_assert(sizeof(xefg_swapchain_frame_constant_data_t) == 152);
-struct xefg_swapchain_present_status_t;
+struct xefg_swapchain_present_status_t
+{
+	uint32_t framesPresented;
+	xefg_swapchain_result_t frameGenResult;
+	uint32_t isFrameGenEnabled;
+};
+static_assert(sizeof(xefg_swapchain_present_status_t) == 12);
 // Exact ABI mirror of Intel XeSS SDK 3.0.1 inc/xess_fg/xefg_swapchain.h & xefg_swapchain_d3d12.h
 enum xefg_swapchain_resource_type_t : uint32_t
 {
@@ -3571,9 +3578,41 @@ xefg_swapchain_result_t Detour_TagFrameConstants(
 	return gEatRealApi.TagFrameConstants ? gEatRealApi.TagFrameConstants(hSwapChain, frameId, SteadyConstants(hSwapChain, pConstants, steady)) : XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 }
 
+// Before the next picture is shown: what Intel's swap chain made of the one before (HostShown.h)
+struct Shown
+{
+	std::mutex mutex;
+	xefg_host_shown::Counter counter;
+	xefg_swapchain_handle_t of = nullptr;
+}& gShown = *new Shown; // the process may end in a call
+
+void CountShown(const RealXeFgApi& api, xefg_swapchain_handle_t chain) noexcept
+{
+	xefg_swapchain_present_status_t status{};
+	if (!api.GetLastPresentStatus || static_cast<int32_t>(api.GetLastPresentStatus(chain, &status)) != 0)
+		return;
+	try
+	{
+		const std::scoped_lock lock(gShown.mutex);
+		if (std::exchange(gShown.of, chain) != chain)
+			gShown.counter.Reset();
+		using Says = xefg_host_shown::Counter::Says;
+		const Says says = gShown.counter.Add(status.framesPresented, static_cast<int32_t>(status.frameGenResult), status.isFrameGenEnabled != 0u);
+		const auto& last = gShown.counter.Last();
+		if (says == Says::First)
+			Log::Info("XeFG host: Intel's swap chain showed {} frames for the first {} pictures of the game's, {} of them alone", last.shown, last.pictures, last.alone);
+		else if (says == Says::Gaps)
+			Log::Warn("XeFG host: {} of the last {} pictures of the game's were shown without generated frames (Intel's library gave {})", last.alone, last.pictures, last.why);
+	}
+	catch (...)
+	{
+	}
+}
+
 xefg_swapchain_result_t Detour_SetPresentId(xefg_swapchain_handle_t hSwapChain, uint32_t frameId) noexcept
 {
 	CallbackScope cb;
+	CountShown(gEatRealApi, hSwapChain);
 	return gEatRealApi.SetPresentId ? gEatRealApi.SetPresentId(hSwapChain, frameId) : XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
 }
 
@@ -4240,6 +4279,12 @@ StatusSnapshot GetStatusSnapshot() noexcept
 	FlushPendingAttachLog();
 
 	StatusSnapshot snap{};
+	{
+		const std::scoped_lock lock(gShown.mutex);
+		snap.shownEach = gShown.counter.Last().Each();
+		snap.shownAlone = gShown.counter.Last().alone;
+		snap.shownOf = gShown.counter.Last().pictures;
+	}
 	auto& s = State();
 	std::lock_guard lock(s.mutex);
 
@@ -4549,6 +4594,7 @@ XEFG_HOST_EXPORT xefg_swapchain_result_t xefgSwapChainSetPresentId(
 	RealXeFgApi api{};
 	if (!EnsureProxyRealApi(api) || !api.SetPresentId)
 		return XEFG_SWAPCHAIN_RESULT_ERROR_UNINITIALIZED;
+	CountShown(api, hSwapChain);
 	return api.SetPresentId(hSwapChain, frameId);
 }
 

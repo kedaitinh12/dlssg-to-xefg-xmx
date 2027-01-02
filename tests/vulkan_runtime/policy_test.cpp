@@ -53,6 +53,7 @@
 #include "MfgPort/SplatPaddedPolicy.h"
 #include "host/XeFgHostPolicy.h"
 #include "host/HostFrameTime.h"
+#include "host/HostShown.h"
 #include "ContextLifecycle.h"
 #include "pacing/PacingPolicy.h"
 #include "pacing/HostPresentWaitPolicy.h"
@@ -1642,6 +1643,31 @@ int main()
 				CHECK(b.Of(6309ull * kMiB, false, true) == 6309ull * kMiB && b.Of(6309ull * kMiB, false, false) == 6309ull * kMiB);
 				CHECK(b.Of(7249ull * kMiB, true, true) == 7249ull * kMiB && b.Of(6309ull * kMiB, false, false) == 7249ull * kMiB);
 				CHECK(b.Of(5000ull * kMiB, false, false) == 5000ull * kMiB && b.Of(6309ull * kMiB, false, false) == 6309ull * kMiB);
+			}
+			// What Intel's swap chain says that it showed
+			{
+				using Counter = xefg_host_shown::Counter;
+				Counter c;
+				for (uint32_t i = 0u; i + 1u < Counter::kFirst; ++i)
+					CHECK(c.Add(i == 0u ? 1u : 2u, 0, true) == Counter::Says::Nothing && c.Last().pictures == 0u);
+				CHECK(c.Add(1u, 0, false) == Counter::Says::Nothing && c.Add(0u, 0, true) == Counter::Says::Nothing && c.Last().pictures == 0u); // off, or nothing was shown
+				CHECK(c.Add(2u, 0, true) == Counter::Says::First);
+				CHECK(c.Last().pictures == Counter::kFirst && c.Last().alone == 1u && c.Last().shown == 2u * Counter::kFirst - 1u);
+				const auto window = [&](uint32_t alone) {
+					Counter::Says says = Counter::Says::Nothing;
+					for (uint32_t i = 0u; i < Counter::kWindow; ++i)
+						says = c.Add(i < alone ? 1u : 4u, i < alone ? -9 : 0, true);
+					return says;
+				};
+				CHECK(window(0u) == Counter::Says::Nothing && c.Last().Each() == 4.0 && c.Last().alone == 0u);
+				CHECK(window(Counter::kWindow / 10u - 1u) == Counter::Says::Nothing); // now and then is nothing to say
+				CHECK(window(Counter::kWindow / 3u) == Counter::Says::Gaps && c.Last().why == -9 && c.Last().Each() == 3.0);
+				uint32_t lines = 2u;
+				for (int i = 0; i < 40; ++i)
+					lines += window(Counter::kWindow) == Counter::Says::Gaps;
+				CHECK(lines == Counter::kMostLines);
+				c.Reset();
+				CHECK(c.Last().pictures == 0u);
 			}
 			// Adaptive WMMA wait timeout: clamp(1.5 * realFrameEma, 8 ms, 50 ms)
 			CHECK(WmmaAdaptiveWaitTimeoutNs(0u) == 25'000'000ull);       // warmup default 25 ms

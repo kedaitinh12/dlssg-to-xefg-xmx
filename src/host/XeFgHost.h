@@ -28,6 +28,8 @@ struct StatusSnapshot
 	std::string version;     // e.g. "1.3.1.78"
 	std::string unlockState; // "ok", "skipped", "rejected", "rolled_back", "poisoned", "none"
 	std::string execRoute;   // "cuda", "wmma", "dxil", "dp4a", "dp4a_share_flows", "intel_native", ""
+	double shownEach = 0.0;  // frames that Intel's swap chain showed for a picture of the game's, by its own count, over the last shownOf pictures (0: not yet)
+	uint32_t shownAlone = 0u, shownOf = 0u; // of those pictures the ones without a generated frame
 };
 
 // Registers LdrRegisterDllNotification for libxess_fg.dll and checks for an already-loaded copy.

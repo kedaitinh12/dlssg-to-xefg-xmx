@@ -3308,6 +3308,15 @@ namespace
 						: std::format("XeFG host: {} (v{}, unlock: {}, model {}, route: {}, contexts: {})",
 							label, hs.version.empty() ? "?" : hs.version, hs.unlockState, hs.activeModel, hs.execRoute, hs.activeContexts);
 					Green(line.c_str());
+					if (hs.shownOf != 0u)
+					{
+						const std::string shown = std::format("Shown by Intel's swap chain: {:.2f}x{}", hs.shownEach,
+							hs.shownAlone ? std::format(", {} of {} pictures without a generated frame", hs.shownAlone, hs.shownOf) : "");
+						if (hs.shownAlone * 10u >= hs.shownOf)
+							Yellow(shown.c_str());
+						else
+							api->Text(shown.c_str());
+					}
 				}
 				else if (hs.state == "intel_native")
 				{

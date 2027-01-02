@@ -28,6 +28,9 @@ Intel's swap chain shows the frames, and the mod works inside of it. **XeFG outp
 - **The mod's passes in XeFG's XMX network**: Intel Arc, 3x and 4x.
 - Frame Warp: guide 06.
 
+With OptiScaler's **FG Output = XeFG** the mod's tab has a line *Shown by Intel's swap chain*, by that swap chain's own count. A yellow one with pictures without a generated frame is worth
+sending with the log.
+
 ## Memory and 6x
 
 - **Adaptive VRAM guard**, on: with little video memory left, 4x becomes 3x and then 2x, instead of a game that stutters. It goes up again when there is room.
