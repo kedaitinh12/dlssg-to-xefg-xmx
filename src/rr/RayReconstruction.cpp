@@ -8,6 +8,7 @@
 #include "RrShaders.h"
 #include "RrSizes.h"
 #include "RrSwitches.h"
+#include "StreamlineCamera.h"
 
 #include "../D3DCompilerLoader.h"
 #include "../HudShaderCache.h"
@@ -397,6 +398,7 @@ struct Feature final : NGXHandle
 	bool told = false; // the log what the game gives
 	Matrix worldToView{};
 	bool hasView = false;
+	CameraNews cameraNews;
 	float jitter[2]{};
 	uint32_t brokenBefore = 0u, brokenInARow = 0u; // where the count stood, and the pictures one after the other in which it rose
 	uint64_t emptied = 0u;                         // the picture at which the denoiser's history was let go for it
@@ -407,15 +409,6 @@ struct Feature final : NGXHandle
 		const Matrix& viewToWorld, const Matrix& before, bool reset, std::string& why);
 	bool Upscale(ID3D12GraphicsCommandList* list, const NGXParameter& p, uint32_t w, uint32_t h, const Camera& camera, bool reset, std::string& why);
 };
-
-bool MatrixOf(const NGXParameter& p, const char* name, Matrix& to) noexcept
-{
-	void* from = nullptr;
-	if (p.Get(name, &from) != NGX_SUCCESS || !from)
-		return false;
-	to = ToMatrix(static_cast<const float*>(from));
-	return std::all_of(to.begin(), to.end(), [](double v) { return std::isfinite(v); }) && std::any_of(to.begin(), to.end(), [](double v) { return v != 0.0; });
-}
 
 // Whether this is a game of which it is known that what it gives isn't to be used as it is
 bool InMisleadingGame() noexcept
@@ -513,11 +506,15 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 
 	// What the denoiser needs beside the light
 	std::string why = broken;
-	Matrix view{}, viewToClip{}, viewToWorld{}, clipToView{};
-	const bool hasClip = MatrixOf(p, "ViewToClipMatrix", viewToClip) && Invert(viewToClip, clipToView);
-	const bool hasMatrices = MatrixOf(p, "WorldToViewMatrix", view) && Invert(view, viewToWorld) && hasClip;
+	const FoundCamera found = CameraOfPicture(p, (flags & 8u) != 0u, w, h);
+	if (const char* const news = cameraNews.Next(found))
+		Log::Info("Ray reconstruction: {}", news);
+	const Matrix &view = found.worldToView, &viewToClip = found.viewToClip;
+	Matrix viewToWorld{}, clipToView{};
+	const bool hasClip = found.clip != CameraFrom::Nowhere && Invert(viewToClip, clipToView);
+	const bool hasMatrices = found.view != CameraFrom::Nowhere && Invert(view, viewToWorld) && hasClip;
 	if (why.empty() && !hasMatrices)
-		why = "the game doesn't give its camera";
+		why = Say(found);
 	else if (why.empty() && (!in[Normals] || !in[DiffuseAlbedo] || !in[SpecularAlbedo]))
 		why = "the game doesn't give normals and albedos";
 	const bool reset = p.GetOr<uint32_t>("Reset", 0u) != 0u || pictures == 0u;

@@ -121,6 +121,7 @@
     <ClCompile Include="src\rr\OpenRr.cpp" />
     <ClCompile Include="src\rr\OwnRr.cpp" />
     <ClCompile Include="src\rr\RayReconstruction.cpp" />
+    <ClCompile Include="src\rr\StreamlineCamera.cpp" />
     <ClCompile Include="src\ssgi\SsgiRoute.cpp" />
     <ClCompile Include="src\standalone\front\UpscalerFsr.cpp" />
     <ClCompile Include="src\XmxUploads.cpp" />
@@ -214,11 +215,13 @@
     <ClInclude Include="src\rr\OwnRr.h" />
     <ClInclude Include="src\rr\RayReconstruction.h" />
     <ClInclude Include="src\rr\EvenLight.h" />
+    <ClInclude Include="src\rr\RrCamera.h" />
     <ClInclude Include="src\rr\RrHost.h" />
     <ClInclude Include="src\rr\RrMath.h" />
     <ClInclude Include="src\rr\RrSizes.h" />
     <ClInclude Include="src\rr\RrSwitches.h" />
     <ClInclude Include="src\rr\RrShaders.h" />
+    <ClInclude Include="src\rr\StreamlineCamera.h" />
     <ClInclude Include="src\CadenceDiagnostics.h" />
     <ClInclude Include="src\HudTierPolicy.h" />
     <ClInclude Include="src\MvEdgeFixPolicy.h" />

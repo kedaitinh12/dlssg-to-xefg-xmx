@@ -1,7 +1,7 @@
 # Ray reconstruction on every card
 
 For Direct3D 12 games with DLSS Ray Reconstruction. It takes the noise out of ray tracing and makes the picture larger. Three ways, all experimental and off. None has run on a real card
-in this mod yet. A fourth, the mod d4r, works beside this one.
+in this mod yet. Two mods of other authors, d4r and OtterRR, can do it beside this one.
 
 They need an OptiScaler that takes ray reconstruction from plugins (plugin API 3, the nightly builds). The steps are the same for all:
 
@@ -61,9 +61,20 @@ signature, so a virus scanner may ask about it, and hasn't been tried here on a 
 d4r runs NVIDIA's ray reconstruction on a Radeon too, and its frames can come from this mod. It isn't in this package. Guide 09 says how to put both into one game. Then pick *D4R* in OptiScaler's list of
 upscalers for ray reconstruction, and leave the three ways above off: only one is asked for a picture, and each takes video memory.
 
+## OtterRR: RX 9000 and RX 7000, a plugin of its own
+
+The same for OtterRR, which does ray reconstruction and nothing else. It isn't in this package either. Guide 09 says how to put both into one game.
+
 ## If a picture looks wrong
 
 The log has a line *the game gives ...* for each of them, with every texture that the game handed over and how it was taken. Send it with a picture of what is wrong.
+
+Two more lines say what was done about a game that gives something else than it should:
+
+- *the game draws 2272x1280, more than the 2258x1270 that there was room for*: it said less when it started. That is taken as it is. Before, ray reconstruction didn't run in such a game, Crimson Desert
+  by another author's notes.
+- *the camera is from what the game tells Streamline*: it didn't give its camera with the picture. *The game doesn't give its camera* means that there is none there either. FSR Ray Regeneration can't take
+  the noise out then, and the other two do it less well when the view moves.
 
 ## If the game ends with one of them
 
