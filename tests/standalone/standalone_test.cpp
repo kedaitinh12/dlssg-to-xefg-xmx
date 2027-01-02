@@ -1824,11 +1824,11 @@ int Another(const wchar_t* api, double seconds, const wchar_t* name = nullptr)
 #include "vmotion_checks.h"
 #include "warp_checks.h"
 #include "hold_checks.h"
-#include "held_checks.h"
 #include "trial_checks.h"
 #include "target_checks.h"
 #include "driver_events_checks.h"
 #endif
+#include "held_checks.h"
 
 int main(int argc, char** argv)
 {
