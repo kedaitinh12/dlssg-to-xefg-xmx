@@ -2022,8 +2022,9 @@ namespace
 	// The images of one feature: back buffer size and format, depth size (the motion vectors are resampled to it). XeFG's
 	// context is destroyed and created again when any of them changes. Inside the recording: XeFG creates its resources and
 	// uploads at Init
+	// ownModel: XeFG's own model runs, whatever the network path asks for
 	bool EnsureFeature(Device& d, Feature& f, const Inputs& in, bool inverted, bool jittered,
-		const NgxResource* contextHudless = nullptr, const NgxResource* contextUi = nullptr)
+		const NgxResource* contextHudless = nullptr, const NgxResource* contextUi = nullptr, bool ownModel = false)
 	{
 		const auto& bb = *in.backbuffer;
 		const auto& depth = *in.depth;
@@ -2054,8 +2055,7 @@ namespace
 			else if (uiAlpha == 2)
 				wantedUiMode = XEFGD_UI_MODE_UI_TEXTURE_PREMULTIPLIED;
 		}
-		// The ported model's shaders have no way to take the jitter out of motion vectors: XeFG made no context for them, and the game got no frame at all
-		const int32_t asked = WantedModel(d), model = jittered ? MfgKernels::Dp4aModel : asked;
+		const int32_t asked = WantedModel(d), model = ownModel ? MfgKernels::Dp4aModel : asked;
 		if (static bool said = false; model != asked && !std::exchange(said, true))
 			Log::Warn("Vulkan: the game's motion vectors have the jitter in them, which model {} can't take out, so model {} runs", asked, model);
 		const uint32_t sharpUi = d.d3d && xvk::IsOpticalComposeActive(d.d3d.Get()) &&
@@ -4391,7 +4391,8 @@ namespace
 			Plugin::options.jitteredMvOverride.load(std::memory_order_relaxed),
 			parameters.GetOr<uint32_t>("DLSSG.MvecJittered", 0) != 0);
 
-		if (!EnsureFeature(d, f, in, inverted, jittered, contextHudless, contextUi))
+		// The ported model's shaders have no way to take the jitter out of motion vectors: XeFG made no context for them, and the game got no frame at all
+		if (!EnsureFeature(d, f, in, inverted, jittered, contextHudless, contextUi, jittered))
 			return false;
 
 		// Takes effect from XeFG's next Execute on; only call into libxess_fg.dll when the toggle changes
