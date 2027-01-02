@@ -156,13 +156,17 @@ jobs:
       - name: When they are used, and that no other picture is shown
         shell: pwsh
         run: |
-          $jobs = foreach ($group in "answers", "sizes", "times", "ways") {
-            Copy-Item obj\aco\wmma "obj\aco\$group" -Recurse
-            Start-Process obj\aco\aco_chain_test.exe -ArgumentList "obj\aco\$group", "src\MfgPort\Aco\aco_unet.bin", "tests\aco\stand_in.hlsl", $group `
-              -NoNewWindow -PassThru -RedirectStandardOutput "obj\aco\$group.txt" -RedirectStandardError "obj\aco\$group.err"
+          # In "times" the clock decides, so nothing else runs beside it: on a slow computer a picture took more than a second that way, which the mod takes
+          # for no time at all
+          foreach ($together in @(@("answers", "sizes", "ways"), @("times"))) {
+            $jobs = foreach ($group in $together) {
+              Copy-Item obj\aco\wmma "obj\aco\$group" -Recurse
+              Start-Process obj\aco\aco_chain_test.exe -ArgumentList "obj\aco\$group", "src\MfgPort\Aco\aco_unet.bin", "tests\aco\stand_in.hlsl", $group `
+                -NoNewWindow -PassThru -RedirectStandardOutput "obj\aco\$group.txt" -RedirectStandardError "obj\aco\$group.err"
+            }
+            $jobs | ForEach-Object { $null = $_.Handle }
+            $jobs | Wait-Process -Timeout 1200
           }
-          $jobs | ForEach-Object { $null = $_.Handle }
-          $jobs | Wait-Process -Timeout 1500
           $failed = $false
           foreach ($group in "answers", "sizes", "times", "ways") {
             Write-Host "== $group"
