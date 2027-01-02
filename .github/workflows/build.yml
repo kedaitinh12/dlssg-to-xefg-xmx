@@ -1667,14 +1667,14 @@ jobs:
   # The Windows job's package with Intel's public libxess_fg.dll on WARP, Windows' software renderer. A scene that is known at every moment goes in
   # as Streamline would give it, and the generated frames are compared with it: tests/end_to_end.
   end-to-end:
-    name: Generated frames on WARP ${{ matrix.part }}/5
+    name: Generated frames on WARP ${{ matrix.part }}/6
     needs: windows
     runs-on: windows-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5]
+        part: [1, 2, 3, 4, 5, 6]
 
     steps:
       - uses: actions/checkout@v5
@@ -1767,14 +1767,6 @@ jobs:
           # Beside each other, each in a job: a run that goes by another's frames has to be in its part
           function Part([int]$number, [scriptblock]$runs) { if ("$number" -eq $env:PART) { & $runs } }
           Part 1 {
-            # The game draws the scene and the interface itself and gives no picture without it: what is found has to be as good as the one that a game gives
-            Run "A picture without interface is given" ($byPicture + ("-before", "12", "-save", "e2e\given.bin"))
-            $find = "-set", "FindHudless=1", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD", "-before", "12", "-against", "e2e\given.bin", "-atmost", "0", "0"
-            Run "It's found before the interface is drawn" ($find + ("-drawn", "over", "-status", "[found: from before the HUD is drawn over it]"))
-            Run "It's found beside the shown one" ($find + ("-drawn", "beside", "-status", "[found: a picture that the game finished before the shown one]"))
-            # A game on Direct3D 11 that is shown with Direct3D 12, as OptiScaler does it
-            Run "It's found in a Direct3D 11 game" ($find + ("-d3d11", "-drawn", "over", "-settle", "180", "-status", "[found: from before the HUD is drawn over it]"))
-            Run "Beside the shown one in a Direct3D 11 game" ($find + ("-d3d11", "-drawn", "beside", "-settle", "180", "-status", "[found: a picture that the game finished before the shown one]"))
             Run "XeFG alone" ("-set", "HudTierMode=5", "-save", "e2e\alone.bin", "-better", "5.0,13.4,29.7")
             $env:XEFG_SPLAT_PAD = "off"
             Run "The same without the padded splat" ("-set", "HudTierMode=5", "-against", "e2e\alone.bin", "-atmost", "1023", "100")
@@ -1929,6 +1921,16 @@ jobs:
               "-status", "Sharper motion | on", "-parts", "-better", "1.8,8.3,10.4")
             Remove-Item env:XEFG_NETWORK_PORT_BACKEND
             Run "Quality, and Undo" ("-press", "Quality", "-press", "Undo##Presets", "-set", "HudTierMode=5", "-save", "e2e\undone.bin", "-status", "Undo: ", "-better", "5.0,13.4,29.7")
+          }
+          Part 6 {
+            # The game draws the scene and the interface itself and gives no picture without it: what is found has to be as good as the one that a game gives
+            Run "A picture without interface is given" ($byPicture + ("-before", "12", "-save", "e2e\given.bin"))
+            $find = "-set", "FindHudless=1", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD", "-before", "12", "-against", "e2e\given.bin", "-atmost", "0", "0"
+            Run "It's found before the interface is drawn" ($find + ("-drawn", "over", "-status", "[found: from before the HUD is drawn over it]"))
+            Run "It's found beside the shown one" ($find + ("-drawn", "beside", "-status", "[found: a picture that the game finished before the shown one]"))
+            # A game on Direct3D 11 that is shown with Direct3D 12, as OptiScaler does it
+            Run "It's found in a Direct3D 11 game" ($find + ("-d3d11", "-drawn", "over", "-settle", "180", "-status", "[found: from before the HUD is drawn over it]"))
+            Run "Beside the shown one in a Direct3D 11 game" ($find + ("-d3d11", "-drawn", "beside", "-settle", "180", "-status", "[found: a picture that the game finished before the shown one]"))
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
@@ -2538,7 +2540,7 @@ jobs:
       # A game that calls from a thread with 192 KB of stack, one whose queue is an overlay's, and one that tells when it shows its menu. The frames have
       # to be those of the plain game, bit for bit, and the log has to say that the other way was gone
       - name: A game's small stack, its queue and its menus
-        if: ${{ !cancelled() && matrix.part == 1 }}
+        if: ${{ !cancelled() && matrix.part == 6 }}
         shell: pwsh
         run: |
           $failed = @()

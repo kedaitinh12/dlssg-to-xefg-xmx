@@ -10,6 +10,7 @@
 #include "../Log.h"
 #include "../Plugin.h"
 #include "../QueueHooks.h"
+#include "../StackRoom.h"
 #include "../Util.h"
 #include "../VtableHooks.h"
 
@@ -252,7 +253,7 @@ void CompareCS(uint3 id : SV_GroupThreadID, uint i : SV_GroupIndex)
 			step_ = device->GetDescriptorHandleIncrementSize(hd.Type);
 			back_ = Buffer(device, kFlights * 32u, true);
 			void* mapped = nullptr;
-			if (FAILED(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(pipeline_.ReleaseAndGetAddressOf()))) ||
+			if (FAILED(stack_room::ComputePipeline(device, &pd, IID_PPV_ARGS(pipeline_.ReleaseAndGetAddressOf()))) ||
 				FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(heap_.ReleaseAndGetAddressOf()))) || !back_ || FAILED(back_->Map(0u, nullptr, &mapped)))
 				return false;
 			std::memset(mapped, 0, kFlights * 32u);
