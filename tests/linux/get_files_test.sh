@@ -22,7 +22,14 @@ ask() { # <exit code> <choice>
   [ "$code" = "$1" ] || wrong "$2: exit code $code"
 }
 before=$(files)
-if [ "$edition" = OptiScaler ] && [ "${2:-}" = small ]; then ask 0 xefg; ask 0 dlss; else if [ "$edition" = Linux ]; then ask 0 xefg; else ask 0 all; fi; fi
+if [ "$edition" = OptiScaler ] && [ "${2:-}" = small ]; then
+  ask 0 xefg
+  ask 0 dlss
+elif [ "$edition" = Linux ]; then
+  ask 0 xefg
+else
+  ask 0 all
+fi
 new=$(comm -13 <(echo "$before") <(files))
 echo "$new"
 case $edition in
