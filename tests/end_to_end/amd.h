@@ -40,3 +40,18 @@ struct SeenOpenRr
 	uint32_t backend = ONR_RR_BACKEND_D3D12; // for the test to set
 	const char* wrong = nullptr;
 };
+// The same for a Vulkan game, where amd.cpp is built with END_TO_END_VULKAN (ray_reconstruction_vulkan.cpp)
+struct SeenOpenRrVk
+{
+	// For the test to set: the game's only queue is given out as the runtime's, which a software renderer with a single one needs. It isn't used
+	bool share = true;
+	uint32_t asked = 0u, prepared = 0u, finished = 0u, failed = 0u; // devices. failed: finished without one
+	uint32_t recorded = 0u, over = 0u, ended = 0u; // pictures, command buffers that are said to be over, devices that end
+	uint32_t madeAtEnd = 0u, goneAtEnd = 0u;       // contexts, when the device did
+	void* device = nullptr;  // that ended
+	void* command = nullptr; // the last one that was over
+	OnrRrVkDevice given{};
+	OnrRrFrame frame{};
+	OnrRrVkImage color{}, depth{}, motion{}, normals{}, diffuse{}, specular{}, output{};
+	const char* wrong = nullptr;
+};

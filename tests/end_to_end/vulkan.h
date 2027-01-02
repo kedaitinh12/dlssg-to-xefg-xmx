@@ -360,6 +360,33 @@ public:
 		const Tex& t = textures[texture];
 		Turn(t.image, t.range, toRead ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, toRead ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL);
 	}
+	// For ray_reconstruction_vulkan.cpp: the game's own, and a function of its device. Null: the device doesn't have it
+	void* Instance() const { return instance; }
+	void* Physical() const { return physical; }
+	void* Device() const { return device; }
+	void* Function(const char* name)
+	{
+		const auto gipa = Export<PFN_vkGetInstanceProcAddr>(GetModuleHandleA("vulkan-1.dll"), "vkGetInstanceProcAddr");
+		return reinterpret_cast<void*>(Of<PFN_vkGetDeviceProcAddr>(gipa, "vkGetDeviceProcAddr")(device, name));
+	}
+	// Ends the device, with all of this game's things still on it, which the validation has to say something of. How often it speaks of this name then, or of
+	// something else than what wasn't ended
+	uint32_t End(const char* name)
+	{
+		reinterpret_cast<PFN_vkDeviceWaitIdle>(Function("vkDeviceWaitIdle"))(device);
+		reinterpret_cast<PFN_vkDestroyDevice>(Function("vkDestroyDevice"))(device, nullptr);
+		device = VK_NULL_HANDLE;
+		const std::lock_guard one(speaking);
+		uint32_t of = 0u;
+		for (const auto& [text, n] : complaints)
+			if (text.find("VUID-vkDestroyDevice-device-05137") == text.npos || text.find(name) != text.npos)
+			{
+				std::printf("  validation, %u times: %s\n", n, text.c_str());
+				of += n;
+			}
+		complaints.clear();
+		return of;
+	}
 	// What an upscaler would get, which is in that layout: four halves or 32 bits a pixel
 	void Keep(const void* resource, bool general)
 	{

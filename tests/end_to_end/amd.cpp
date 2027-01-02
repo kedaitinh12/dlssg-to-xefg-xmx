@@ -8,9 +8,14 @@
 #include "amd.h"
 
 #include <d3d12.h>
+#ifdef END_TO_END_VULKAN
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
+#endif
 
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 namespace
 {
@@ -126,6 +131,9 @@ FFX_API_ENTRY ffxReturnCode_t ffxDispatch(ffxContext* context, const ffxDispatch
 namespace
 {
 SeenOpenRr openRr;
+#ifdef END_TO_END_VULKAN
+void TakeDevice(const OnrRrVkDevice& device);
+#endif
 
 int32_t OrCheck(const void* card, const wchar_t* network)
 {
@@ -142,6 +150,9 @@ int32_t OrCheck(const void* card, const wchar_t* network)
 }
 int32_t OrCreate(const OnrRrCreateInfo* info, void** context)
 {
+#ifdef END_TO_END_VULKAN
+	if (info->vk_device) TakeDevice(*info->vk_device);
+#endif
 	openRr.create = *info;
 	wcsncpy_s(openRr.network, info->dlssd_path, _TRUNCATE);
 	++openRr.made;
@@ -183,9 +194,137 @@ int32_t OrRecord(void* context, const OnrRrFrame* frame, void* list, uint32_t ed
 } // namespace
 
 extern "C" __declspec(dllexport) SeenOpenRr* WhatOpenRrWasAsked() { return &openRr; }
+
+#ifdef END_TO_END_VULKAN
+// In a Vulkan game. What the real one asks of the device is much more than here: one extension, by which the test sees that the game's device has what was
+// asked for, and a queue for itself
+namespace
+{
+SeenOpenRrVk vk;
+struct Setup
+{
+	std::vector<const char*> extensions;
+};
+
+template <class F> F InLoader(const char* name) { return reinterpret_cast<F>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("vulkan-1.dll"), name))); }
+
+int32_t OrPrepare(void* physical, const void* info, void* out, void** setup)
+{
+	++vk.asked;
+	const auto& game = *static_cast<const VkDeviceCreateInfo*>(info);
+	auto& with = *static_cast<VkDeviceCreateInfo*>(out) = game;
+	*setup = nullptr;
+	const auto families = InLoader<PFN_vkGetPhysicalDeviceQueueFamilyProperties>("vkGetPhysicalDeviceQueueFamilyProperties");
+	uint32_t n = 0u;
+	families(static_cast<VkPhysicalDevice>(physical), &n, nullptr);
+	std::vector<VkQueueFamilyProperties> has(n);
+	families(static_cast<VkPhysicalDevice>(physical), &n, has.data());
+	uint32_t taken = 0u;
+	for (uint32_t i = 0u; i < game.queueCreateInfoCount; ++i) taken += game.pQueueCreateInfos[i].queueCount;
+	if (n != 1u || has[0].queueCount != 1u || taken != 1u) vk.wrong = "the renderer has more queues than this is written for";
+	if (!vk.share) return ONR_RR_UNSUPPORTED;
+	auto* const s = new Setup;
+	s->extensions.assign(game.ppEnabledExtensionNames, game.ppEnabledExtensionNames + game.enabledExtensionCount);
+	s->extensions.push_back(VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME);
+	with.enabledExtensionCount = static_cast<uint32_t>(s->extensions.size());
+	with.ppEnabledExtensionNames = s->extensions.data();
+	*setup = s;
+	++vk.prepared;
+	return ONR_RR_OK;
+}
+int32_t OrFinish(void* setup, void* device, uint32_t* family, uint32_t* index)
+{
+	delete static_cast<Setup*>(setup);
+	++vk.finished;
+	if (!device) return ++vk.failed, ONR_RR_UNSUPPORTED;
+	*family = 0u;
+	*index = 0u;
+	return ONR_RR_OK;
+}
+void TakeDevice(const OnrRrVkDevice& device) { vk.given = device; }
+
+int32_t OrRecordVk(void* context, const OnrRrFrame* frame, void* command)
+{
+	if (context != &openRr || !frame || !command || frame->size != sizeof(OnrRrFrame)) return ONR_RR_INVALID_ARGUMENT;
+	const OnrRrFrame& f = vk.frame = *frame;
+	const auto keep = [](OnrRrVkImage& to, const OnrRrTexture& from) { to = from.resource ? *static_cast<const OnrRrVkImage*>(from.resource) : OnrRrVkImage{}; };
+	keep(vk.color, f.color);
+	keep(vk.depth, f.depth);
+	keep(vk.motion, f.motion);
+	keep(vk.normals, f.normals);
+	keep(vk.diffuse, f.diffuse_albedo);
+	keep(vk.specular, f.specular_albedo);
+	keep(vk.output, f.output);
+	const auto of = InLoader<PFN_vkGetDeviceProcAddr>("vkGetDeviceProcAddr");
+	const auto device = static_cast<VkDevice>(vk.given.device);
+	const auto barrier = reinterpret_cast<PFN_vkCmdPipelineBarrier>(of(device, "vkCmdPipelineBarrier"));
+	const auto copy = reinterpret_cast<PFN_vkCmdCopyImage>(of(device, "vkCmdCopyImage"));
+	const auto list = static_cast<VkCommandBuffer>(command);
+	const VkImage from = reinterpret_cast<VkImage>(vk.color.image), to = reinterpret_cast<VkImage>(vk.output.image);
+	const auto was = static_cast<VkImageLayout>(f.color.state), then = static_cast<VkImageLayout>(f.output.state);
+	// The layouts are those that the mod has to say it has them in; Vulkan's validation hears it if they aren't
+	const auto turn = [&](bool back) {
+		VkImageMemoryBarrier b[2]{};
+		for (auto& one : b)
+		{
+			one.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			one.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+			one.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+			one.srcQueueFamilyIndex = one.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			one.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+		}
+		b[0].image = from;
+		b[0].oldLayout = back ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : was;
+		b[0].newLayout = back ? was : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+		b[1].image = to;
+		b[1].oldLayout = back ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : then;
+		b[1].newLayout = back ? then : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+		barrier(list, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0u, 0u, nullptr, 0u, nullptr, 2u, b);
+	};
+	turn(false);
+	VkImageCopy c{};
+	c.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, vk.color.mip, vk.color.layer, 1u };
+	c.srcOffset = { static_cast<int32_t>(f.color.x), static_cast<int32_t>(f.color.y), 0 };
+	c.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, vk.output.mip, vk.output.layer, 1u };
+	c.dstOffset = { static_cast<int32_t>(f.output.x), static_cast<int32_t>(f.output.y), 0 };
+	c.extent = { f.render_width, f.render_height, 1u };
+	copy(list, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &c);
+	turn(true);
+	++vk.recorded;
+	++openRr.recorded;
+	return ONR_RR_OK;
+}
+} // namespace
+extern "C" __declspec(dllexport) SeenOpenRrVk* WhatOpenRrWasAskedOnVulkan() { return &vk; }
+#pragma comment(linker, "/EXPORT:OnrRrNotifyVkCommandBufferReset /EXPORT:OnrRrNotifyVkDeviceDestroyed")
+void OnrRrNotifyVkCommandBufferReset(void* command)
+{
+	++vk.over;
+	vk.command = command;
+}
+void OnrRrNotifyVkDeviceDestroyed(void* device)
+{
+	++vk.ended;
+	vk.device = device;
+	vk.madeAtEnd = openRr.made;
+	vk.goneAtEnd = openRr.gone;
+}
+#endif
 #pragma comment(linker, "/EXPORT:OnrRrGetApi /EXPORT:OnrRrSetFastMode")
 int32_t OnrRrGetApi(uint32_t version, OnrRrApi* api)
 {
+#ifdef END_TO_END_VULKAN
+	if (version == ONR_RR_ABI_VERSION_5)
+	{
+		auto& five = *reinterpret_cast<OnrRrApi5*>(api);
+		five = {};
+		(void)OnrRrGetApi(ONR_RR_ABI_VERSION_4, api);
+		five.PrepareVkDevice = &OrPrepare;
+		five.FinishVkDevice = &OrFinish;
+		five.RecordVk = &OrRecordVk;
+		return ONR_RR_OK;
+	}
+#endif
 	if (version != ONR_RR_ABI_VERSION_4) return ONR_RR_UNSUPPORTED;
 	auto& a = *reinterpret_cast<OnrRrApi4*>(api);
 	a = {};
