@@ -296,9 +296,9 @@ It has only been run on Windows' software renderer with stand-ins for AMD's dlls
   *Rain and sparks that aren't denoised* (`RayReconstructionMarked`, 0 to 100, off by default) does so only where the game marks them for DLSS. They count at once.
 - A game that doesn't give its camera, normals or albedos gets an upscaled picture without a denoiser, and the tab says so.
 
-**OpenRR (Experimental, DX12, RX 9000 and RX 7000)** in the same place (`OpenRr=true`) runs NVIDIA's own ray reconstruction network on the Radeon, with
+**OpenRR (Experimental, RX 9000 and RX 7000)** in the same place (`OpenRr=true`) runs NVIDIA's own ray reconstruction network on the Radeon, with
 [OpenRR](https://github.com/OpenNeuralRendering/OpenRR). It does the upscaling too. It is off until you turn it on, and here it has only been run on Windows'
-software renderer with a stand-in for OpenRR's dll.
+software renderer, and on Mesa's for Vulkan, with a stand-in for OpenRR's dll.
 
 - It needs an RX 9000; an RX 7000 is an experiment of OpenRR's own. The OptiScaler has to take ray reconstruction from plugins, as above.
 - From OpenRR's release, `OpenNrRrRuntime.dll` and its folder `opennr-rr` go into the same folder `rr`. The
@@ -314,8 +314,13 @@ software renderer with a stand-in for OpenRR's dll.
 - *Less slow flicker* (`OpenRrEven=true`, off by default) evens out path traced light that wanders over walls and floors for a few frames, before the
   network sees it. Light that really changes comes a frame later, and so does a shadow that goes by, where the noise lets it be seen. What shines by itself and clear reflections are left as they are. The idea is from
   VIPT, the code is this mod's own.
-- Where OpenRR would have to turn from Direct3D 12 to Vulkan, it doesn't run here, and the tab says why. OpenRR's own plugin for OptiScaler
-  (`openrr-amd.asi`) can do that, and Vulkan games. The two have different names in OptiScaler's list.
+  It is for Direct3D 12 alone.
+- Vulkan games: OpenRR needs Vulkan 1.3, some of the driver's features, and a queue for itself, all of which a game's device only gets when it is made. So
+  `dlssg_to_xefg_loader.asi` has to be in OptiScaler's folder `plugins` with `LoadAsiPlugins=true`, as for frame generation in such games, `VulkanHooks` has to be
+  on, and the game has to be started again after `OpenRr=true`. The driver has only so many queues: where the game takes all that can compute, the game runs as it
+  would and the tab and the log say so. The OptiScaler has to be one from November 10, 2026 or later. RTX Remix counts as a Vulkan game.
+- Where OpenRR would have to turn from Direct3D 12 to Vulkan in a Direct3D 12 game, it doesn't run here, and the tab says why. OpenRR's own plugin for
+  OptiScaler (`openrr-amd.asi`) can do that. The two have different names in OptiScaler's list.
 
 ### Light and reflections (SSRTGI, SSR), for games without ray tracing
 

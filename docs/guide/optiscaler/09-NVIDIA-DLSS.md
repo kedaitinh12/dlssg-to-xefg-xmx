@@ -55,3 +55,19 @@ Did you say yes to its frame generation before? Then `FGNvngxReplacement` is `D4
 - Both need time on the graphics card. If the frame rate falls, take d4r's network K, or a smaller one here (guide 02).
 - d4r's log is `plugins\d4r\d4r_nvngx.log` in OptiScaler's folder. This mod's log has a line *d4r is in the game*.
 - By d4r's author few people have played with the plugin yet. The two together haven't been tried on a card here: please tell how it went.
+
+## Ray reconstruction on a Radeon: OtterRR beside this mod
+
+OtterRR is a plugin for OptiScaler by another author. It runs NVIDIA's ray reconstruction on an RX 7000 or 9000, and nothing else, so the frames can come from this mod. It isn't in this package, and its
+licence doesn't allow commercial use.
+
+1. Put OptiScaler and this mod into the game as guide 00 says, and see that the frames work.
+2. Then add OtterRR as its own readme says. Its file is `OtterRR.asi`.
+3. In this mod's tab, under *Ray reconstruction*, leave all three ways off: *Open Image Denoise*, *FSR Ray Regeneration* and *OpenRR*. Only one is asked for a picture, and each takes video memory.
+4. Turn ray reconstruction on in the game, and pick OtterRR in OptiScaler's list of upscalers for ray reconstruction. The FG Output stays *XeMFG XMX*.
+
+- Both need time on the graphics card. By OtterRR's author a picture takes 4.87 ms in Cyberpunk 2077 at 4K Performance and 6.39 ms in Crimson Desert at 4K Balanced, on an RX 9070 XT. If the frame rate
+  falls, take a smaller network for the frames (guide 02).
+- This mod's log has a line *OtterRR is in the game*. Send both logs if something is wrong.
+- d4r has ray reconstruction too. Take one of the two.
+- The two together haven't been tried on a card here: please tell how it went.

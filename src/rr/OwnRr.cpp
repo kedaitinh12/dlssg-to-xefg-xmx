@@ -3,6 +3,8 @@
 #include "KpuFilter.h"
 #include "RrHost.h"
 #include "RrMath.h"
+#include "RrSizes.h"
+#include "StreamlineCamera.h"
 
 #include "../Log.h"
 #include "../StackRoom.h"
@@ -40,7 +42,7 @@ struct Feature;
 struct Gone
 {
 	uint64_t at = 0u;
-	std::unique_ptr<Feature> what;
+	std::shared_ptr<void> what;
 };
 // Never taken down: Direct3D may be gone by the time that a dll's own things are
 struct All
@@ -112,13 +114,37 @@ bool Told(ID3D12Device* device)
 	return false;
 }
 
-bool MatrixOf(const NGXParameter& p, const char* name, rr::Matrix& to) noexcept
+// Ends what has been let go long enough
+void CALLBACK TidyLater(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER timer)
 {
-	void* from = nullptr;
-	if (p.Get(name, &from) != NGX_SUCCESS || !from)
-		return false;
-	to = rr::ToMatrix(static_cast<const float*>(from));
-	return std::all_of(to.begin(), to.end(), [](double v) { return std::isfinite(v); }) && std::any_of(to.begin(), to.end(), [](double v) { return v != 0.0; });
+	try
+	{
+		std::vector<Gone> over;
+		{
+			const std::lock_guard lock(all.mutex);
+			const uint64_t now = GetTickCount64();
+			const auto from = std::partition(all.gone.begin(), all.gone.end(), [&](const Gone& g) { return now - g.at <= kStillInUse; });
+			over.assign(std::make_move_iterator(from), std::make_move_iterator(all.gone.end()));
+			all.gone.erase(from, all.gone.end());
+		}
+	}
+	catch (...)
+	{
+	}
+	CloseThreadpoolTimer(timer);
+}
+// What the graphics card may still be at. Nothing may be asked of this any more by the time that it isn't, and it is much video memory
+void LetGo(std::shared_ptr<void> what)
+{
+	all.gone.push_back({ GetTickCount64(), std::move(what) });
+	PinThisModule();
+	if (PTP_TIMER const timer = CreateThreadpoolTimer(&TidyLater, nullptr, nullptr))
+	{
+		ULARGE_INTEGER at;
+		at.QuadPart = static_cast<ULONGLONG>(-static_cast<LONGLONG>((kStillInUse + 500u) * 10000u));
+		FILETIME when{ at.LowPart, at.HighPart };
+		SetThreadpoolTimer(timer, &when, 0u, 0u);
+	}
 }
 
 // ---- One of the game's ray reconstructions --------------------------------------------------------------------------------------------------
@@ -127,11 +153,15 @@ struct Feature final : NGXHandle
 {
 	std::shared_ptr<Kit> kit;
 	kpu::Filter filter;
-	uint32_t width = 0u, height = 0u, outWidth = 0u, outHeight = 0u, flags = 0u;
+	rr::Size said, out; // what the game draws by its own word when it made this, and the output
+	rr::Room room;      // what the filter has room for
+	bool lost = false;  // there was no video memory for more
+	uint32_t flags = 0u;
 	int hardwareDepth = -1, packedRoughness = -1; // -1: the game hasn't said
 	uint64_t pictures = 0u, last = 0u;            // and when the last one was
 	bool told = false;                            // the log what the game gives
 	rr::Matrix view{};                            // of the picture before
+	rr::CameraNews cameraNews;
 	bool hasView = false, failed = false, ready = false, picked = false;
 	float jitter[2]{};
 
@@ -150,10 +180,12 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 {
 	const auto size = [&](const char* name, uint32_t whole) { const uint32_t v = p.GetOr<uint32_t>(name, 0u); return v ? v : whole; };
 	kpu::Filter::Game g;
-	g.width = size("DLSS.Render.Subrect.Dimensions.Width", width);
-	g.height = size("DLSS.Render.Subrect.Dimensions.Height", height);
-	if (g.width > width || g.height > height)
-		return Not("the game draws more than it said it would");
+	const rr::Size drawn{ size("DLSS.Render.Subrect.Dimensions.Width", said.width), size("DLSS.Render.Subrect.Dimensions.Height", said.height) };
+	rr::Size taken;
+	if (!rr::Take(drawn, out, taken))
+		return Not(rr::TooLarge(drawn, out));
+	g.width = taken.width;
+	g.height = taken.height;
 
 	const auto texture = [&](const char* name, const char* corner, uint32_t w, uint32_t h) {
 		kpu::Filter::Part to;
@@ -183,17 +215,28 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	g.diffuse = either("DLSS.Input.DiffuseAlbedo", "GBuffer.DiffuseAlbedo");
 	g.specular = either("DLSS.Input.SpecularAlbedo", "GBuffer.SpecularAlbedo");
 	// In the size that is drawn, or in that of the output. A game that says the second and has no room for it means the first
-	g.motionWidth = flags & 2u ? g.width : outWidth;
-	g.motionHeight = flags & 2u ? g.height : outHeight;
+	g.motionWidth = flags & 2u ? g.width : out.width;
+	g.motionHeight = flags & 2u ? g.height : out.height;
 	g.motion = texture("MotionVectors", "DLSS.Input.MV", g.motionWidth, g.motionHeight);
 	if (!g.motion.of && !(flags & 2u))
 		g.motion = texture("MotionVectors", "DLSS.Input.MV", g.motionWidth = g.width, g.motionHeight = g.height);
 	kpu::Filter::Frame f;
-	f.out = texture("Output", "DLSS.Output", outWidth, outHeight);
+	f.out = texture("Output", "DLSS.Output", out.width, out.height);
 	if (!g.color.of || !g.depth.of || !g.motion.of || !f.out.of)
 		return Not("a texture is missing, or has another size than the game said");
 	if (!g.normals.of || !g.diffuse.of || !g.specular.of)
 		return Not("the game doesn't give normals and albedos");
+	if (!room.Takes(taken) && !lost)
+	{
+		const rr::Size had = room.has, is = room.Grow(taken, out);
+		auto old = std::make_shared<std::vector<ComPtr<ID3D12Resource>>>();
+		std::string why;
+		lost = !filter.Grow(list, is.width, is.height, *old, why);
+		LetGo(std::move(old));
+		Log::Info("Own ray reconstruction: {}{}", rr::Larger(taken, had, is), lost ? ", but there is no video memory for it" : "");
+	}
+	if (lost)
+		return Not("out of video memory for the larger pictures that the game draws now");
 
 	const uint64_t now = GetTickCount64();
 	f.width = g.width;
@@ -202,12 +245,12 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	last = now;
 	const char* const jitters[2] = { "Jitter.Offset.X", "Jitter.Offset.Y" };
 	const char* const scales[2] = { "MV.Scale.X", "MV.Scale.Y" };
-	const uint32_t drawn[2] = { g.width, g.height }, vectors[2] = { g.motionWidth, g.motionHeight };
+	const uint32_t inside[2] = { g.width, g.height }, vectors[2] = { g.motionWidth, g.motionHeight };
 	for (int i = 0; i < 2; ++i)
 	{
 		f.jitter[i] = rr::Finite(p.GetOr<float>(jitters[i], 0.0f), 0.0f);
 		const float scale = rr::Finite(p.GetOr<float>(scales[i], 1.0f), 1.0f);
-		g.motionScale[i] = (scale != 0.0f ? scale : 1.0f) * static_cast<float>(drawn[i]) / static_cast<float>(vectors[i]);
+		g.motionScale[i] = (scale != 0.0f ? scale : 1.0f) * static_cast<float>(inside[i]) / static_cast<float>(vectors[i]);
 		g.motionOffset[i] = (flags & 4u) && !f.reset ? f.jitter[i] - jitter[i] : 0.0f; // the vectors have the jitter in them
 		jitter[i] = f.jitter[i];
 	}
@@ -226,8 +269,12 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	};
 	g.normalsUnorm = unorm(g.normals.as);
 
-	rr::Matrix worldToView{}, viewToClip{}, viewToWorld{}, clipToView{};
-	g.camera = MatrixOf(p, "ViewToClipMatrix", viewToClip) && rr::Invert(viewToClip, clipToView) && MatrixOf(p, "WorldToViewMatrix", worldToView) && rr::Invert(worldToView, viewToWorld);
+	const rr::FoundCamera found = rr::CameraOfPicture(p, g.inverted, g.width, g.height);
+	if (const char* const news = cameraNews.Next(found))
+		Log::Info("Own ray reconstruction: {}", news);
+	const rr::Matrix &worldToView = found.worldToView, &viewToClip = found.viewToClip;
+	rr::Matrix viewToWorld{}, clipToView{};
+	g.camera = found.Whole() && rr::Invert(viewToClip, clipToView) && rr::Invert(worldToView, viewToWorld);
 	if (g.camera)
 	{
 		const rr::Matrix toPrevious = rr::Multiply(viewToWorld, hasView && !f.reset ? view : worldToView);
@@ -254,8 +301,8 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	s.why = kit->broken ? "the driver doesn't take the network's kernels: the picture is only made larger" : "";
 	s.width = f.width;
 	s.height = f.height;
-	s.outWidth = outWidth;
-	s.outHeight = outHeight;
+	s.outWidth = out.width;
+	s.outHeight = out.height;
 	s.megabytes = static_cast<uint32_t>(filter.Memory() >> 20);
 	s.ms = filter.Milliseconds();
 	s.ready = network;
@@ -269,26 +316,6 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 			filter.Tried(2u));
 	}
 	return NGX_SUCCESS;
-}
-
-// Ends what has been let go long enough
-void CALLBACK TidyLater(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER timer)
-{
-	try
-	{
-		std::vector<Gone> over;
-		{
-			const std::lock_guard lock(all.mutex);
-			const uint64_t now = GetTickCount64();
-			const auto from = std::partition(all.gone.begin(), all.gone.end(), [&](const Gone& g) { return now - g.at <= kStillInUse; });
-			over.assign(std::make_move_iterator(from), std::make_move_iterator(all.gone.end()));
-			all.gone.erase(from, all.gone.end());
-		}
-	}
-	catch (...)
-	{
-	}
-	CloseThreadpoolTimer(timer);
 }
 
 // ---- NGX ------------------------------------------------------------------------------------------------------------------------------------
@@ -321,28 +348,29 @@ NGXResult CreateHere(ID3D12GraphicsCommandList* list, uint32_t feature, NGXParam
 		const NGXParameter& p = *parameters;
 		const std::lock_guard lock(all.mutex);
 		auto made = std::make_unique<Feature>();
-		made->width = p.GetOr<uint32_t>("Width", 0u);
-		made->height = p.GetOr<uint32_t>("Height", 0u);
-		made->outWidth = p.GetOr<uint32_t>("OutWidth", 0u);
-		made->outHeight = p.GetOr<uint32_t>("OutHeight", 0u);
+		const rr::Said said = rr::SizesOf(p);
+		made->said = said.drawn;
+		made->out = said.out;
 		made->flags = p.GetOr<uint32_t>("DLSS.Feature.Create.Flags", 0u);
 		made->hardwareDepth = p.GetOr<int>("DLSS.Use.HW.Depth", -1);
 		made->packedRoughness = p.GetOr<int>("DLSS.Roughness.Mode", -1);
 		ComPtr<ID3D12Device> device;
-		if (made->width < 8u || made->height < 8u || made->outWidth < made->width || made->outHeight < made->height || made->outWidth > 16384u || made->outHeight > 16384u ||
+		if (!rr::CanBe(said) ||
 			FAILED(list->GetDevice(IID_PPV_ARGS(&device))))
 			return NGX_FAIL_INVALID_PARAMETER;
 		if (!Told(device.Get()))
 			return NGX_FAIL_FEATURE_NOT_SUPPORTED;
 		made->kit = all.kit;
 		std::string why;
-		if (!made->filter.Make(device.Get(), made->kit->weights, made->width, made->height, made->outWidth, made->outHeight, why))
+		if (!made->filter.Make(device.Get(), made->kit->weights, said.drawn.width, said.drawn.height, said.out.width, said.out.height, why))
 		{
 			(void)made->Not("it can't be made: " + why);
 			return NGX_FAIL;
 		}
+		made->room.has = said.drawn;
 		made->Id = AllocateSharedNGXHandleId();
-		Log::Info("Own ray reconstruction: {}x{} to {}x{}, flags 0x{:X}, {} MB", made->width, made->height, made->outWidth, made->outHeight, made->flags, made->filter.Memory() >> 20);
+		Log::Info("Own ray reconstruction: {}x{} to {}x{}{}, flags 0x{:X}, {} MB", said.drawn.width, said.drawn.height, said.out.width, said.out.height, said.turned ? rr::kTurned : "",
+			made->flags, made->filter.Memory() >> 20);
 		all.status = {};
 		*handle = made.get();
 		all.features.push_back(std::move(made));
@@ -368,7 +396,7 @@ NGXResult EvaluateFeature(ID3D12GraphicsCommandList* list, const NGXHandle* hand
 		if (it == all.features.end())
 			return NGX_FAIL_FEATURE_NOT_FOUND;
 		Feature& f = **it;
-		recording::EvaluateRayReconstruction(list, *parameters, { f.width, f.height, f.outWidth, f.outHeight, f.flags, f.hardwareDepth, f.packedRoughness });
+		recording::EvaluateRayReconstruction(list, *parameters, { f.said.width, f.said.height, f.out.width, f.out.height, f.flags, f.hardwareDepth, f.packedRoughness });
 		if (!std::exchange(f.told, true))
 			Log::Info("Own ray reconstruction: the game gives {}", rr::Given(*parameters, f.flags, f.hardwareDepth, f.packedRoughness));
 		return f.Evaluate(list, *parameters);
@@ -386,18 +414,9 @@ NGXResult ReleaseFeature(NGXHandle* handle)
 		const auto it = std::find_if(all.features.begin(), all.features.end(), [&](const auto& f) { return f.get() == handle; });
 		if (it == all.features.end())
 			return NGX_SUCCESS;
-		all.gone.push_back({ GetTickCount64(), std::move(*it) });
+		LetGo(std::shared_ptr<Feature>(std::move(*it)));
 		all.features.erase(it);
 		all.status = {};
-		// Nothing may be asked of this any more, and it is much video memory
-		PinThisModule();
-		if (PTP_TIMER const timer = CreateThreadpoolTimer(&TidyLater, nullptr, nullptr))
-		{
-			ULARGE_INTEGER at;
-			at.QuadPart = static_cast<ULONGLONG>(-static_cast<LONGLONG>((kStillInUse + 500u) * 10000u));
-			FILETIME when{ at.LowPart, at.HighPart };
-			SetThreadpoolTimer(timer, &when, 0u, 0u);
-		}
 		return NGX_SUCCESS;
 	}
 	catch (...)

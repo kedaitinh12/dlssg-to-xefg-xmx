@@ -3177,6 +3177,33 @@ jobs:
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
+      # OpenRR needs an RX 9000. A dll of the test's own stands in for its runtime: whether it gets what it asks for when the game makes its device, what it is
+      # given of each picture, and that it is gone before the device is. And a game that takes every queue, so that there is none for it
+      - name: Ray reconstruction by OpenRR
+        if: ${{ !cancelled() && matrix.part == 10 }}
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vcvars = Join-Path (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) "VC\Auxiliary\Build\vcvars64.bat"
+          New-Item -ItemType Directory -Force rrvk | Out-Null
+          $cl = "cl /nologo /O2 /EHsc /std:c++20 /W3 /D NOMINMAX /D _CRT_SECURE_NO_WARNINGS /D END_TO_END_VULKAN /I `"${{ steps.vulkan.outputs.include }}`" /Fo:rrvk\"
+          cmd /c "call `"$vcvars`" && $cl tests\end_to_end\ray_reconstruction_vulkan.cpp /Fe:rrvk\ray_reconstruction_vulkan.exe user32.lib && $cl /LD tests\end_to_end\amd.cpp /Fe:rrvk\OpenNrRrRuntime.dll"
+          if ($LASTEXITCODE -ne 0) { throw "tests\end_to_end\ray_reconstruction_vulkan.cpp doesn't build" }
+          Copy-Item e2e\dlssg_to_xefg_intel_is_better.dll rrvk
+          $failed = @()
+          foreach ($way in "", "alone", "early") {
+            Write-Host "=== $(@{ "" = "OpenRR in a Vulkan game"; "alone" = "The game takes every queue"; "early" = "OptiScaler starts the mod after the game has made its device" }[$way])"
+            Get-ChildItem rrvk -Recurse -File | Where-Object Name -match "\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & rrvk\ray_reconstruction_vulkan.exe rrvk\dlssg_to_xefg_intel_is_better.dll $way
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            if ($code -eq 0) { continue }
+            $failed += "$way ($code)"
+            Get-ChildItem rrvk -Recurse -Filter *.log | Get-Content | Select-Object -Last 120
+          }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
       # The networks that go by what they found for an earlier picture, as on WARP
       - name: Generated frames, networks now and then
         if: ${{ !cancelled() && (matrix.part == 7 || matrix.part == 8) }}

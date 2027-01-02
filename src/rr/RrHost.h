@@ -5,6 +5,7 @@
 
 #include "../ChoiceTrial.h"
 #include "../NGX.h"
+#include "RrSizes.h"
 
 #include <Windows.h>
 #include <d3d12.h>
@@ -82,6 +83,19 @@ public:
 	bool made = false;
 };
 
+inline Said SizesOf(const NGXParameter& p)
+{
+	return SizesOf(p.GetOr<uint32_t>("Width", 0u), p.GetOr<uint32_t>("Height", 0u), p.GetOr<uint32_t>("OutWidth", 0u), p.GetOr<uint32_t>("OutHeight", 0u));
+}
+// For the log
+inline constexpr char kTurned[] = " (the game gave the screen's size as the one that it draws in, and the other way round)";
+inline std::string TooLarge(Size drawn, Size out) { return std::format("the game draws {}x{}, more than the {}x{} of its output", drawn.width, drawn.height, out.width, out.height); }
+inline std::string Larger(Size drawn, Size had, Size has)
+{
+	std::string line = std::format("the game draws {}x{}, more than the {}x{} that there was room for", drawn.width, drawn.height, had.width, had.height);
+	return has == drawn ? line : line + std::format(". It has {}x{} from here on", has.width, has.height);
+}
+
 inline ID3D12Resource* Resource(const NGXParameter& p, const char* name) noexcept
 {
 	ID3D12Resource* r = nullptr;
@@ -141,9 +155,15 @@ inline bool HasHardwareDepth(ID3D12Resource* depth, int told) noexcept
 }
 inline float Finite(float v, float instead) noexcept { return std::isfinite(v) ? v : instead; }
 
+struct GivenTexture
+{
+	bool is = false, hardwareDepth = false;
+	uint64_t width = 0u;
+	uint32_t height = 0u, format = 0u;
+};
 // What a game gives and how it is taken, in one line for the log: where a picture comes out wrong it is mostly here that a game does it another way.
-// flags, hardwareDepth and packedRoughness are those from when it was made
-inline std::string Given(const NGXParameter& p, uint32_t flags, int hardwareDepth, int packedRoughness)
+// flags, hardwareDepth and packedRoughness are those from when it was made. look(a texture's name, what the game says of depth): what it is
+template <class Look> std::string Given(const NGXParameter& p, uint32_t flags, int hardwareDepth, int packedRoughness, Look&& look)
 {
 	struct { const char *name, *said; } constexpr kAll[] = {
 		{ "Color", "the picture" }, { "Depth", "depth" }, { "MotionVectors", "motion" }, { "GBuffer.Normals", "normals" }, { "GBuffer.Roughness", "roughness" },
@@ -156,21 +176,30 @@ inline std::string Given(const NGXParameter& p, uint32_t flags, int hardwareDept
 	std::string line;
 	for (const auto& one : kAll)
 	{
-		ID3D12Resource* const r = Resource(p, one.name);
-		if (!r)
-			continue;
-		const D3D12_RESOURCE_DESC d = r->GetDesc();
-		line += std::format("{}{} {}x{} format {}", line.empty() ? "" : ", ", one.said, d.Width, d.Height, static_cast<uint32_t>(d.Format));
+		if (const GivenTexture t = look(one.name, -1); t.is)
+			line += std::format("{}{} {}x{} format {}", line.empty() ? "" : ", ", one.said, t.width, t.height, t.format);
 	}
-	ID3D12Resource *const depth = Resource(p, "Depth"), *const roughness = Resource(p, "GBuffer.Roughness");
+	const bool hardware = look("Depth", p.GetOr<int>("DLSS.Use.HW.Depth", hardwareDepth)).hardwareDepth, roughness = look("GBuffer.Roughness", -1).is;
 	const int packed = p.GetOr<int>("DLSS.Roughness.Mode", packedRoughness);
 	void* matrix = nullptr;
 	const bool hasCamera = p.Get("WorldToViewMatrix", &matrix) == NGX_SUCCESS && matrix;
 	line += std::format(". Depth is {}{}, roughness {}, motion {}{}, {}, scale {:g} {:g}, pre-exposure {:g}",
-		depth && HasHardwareDepth(depth, p.GetOr<int>("DLSS.Use.HW.Depth", hardwareDepth)) ? "the hardware's" : "linear", flags & 8u ? ", 1 is near" : ", 0 is near",
+		hardware ? "the hardware's" : "linear", flags & 8u ? ", 1 is near" : ", 0 is near",
 		packed == 1 || (packed < 0 && !roughness) ? "is with the normals" : roughness ? "has its own texture" : "isn't there", flags & 2u ? "has the drawn size" : "has the output's size",
 		flags & 4u ? " and the jitter in it" : "", hasCamera ? "a camera" : "no camera", p.GetOr<float>("MV.Scale.X", 1.0f), p.GetOr<float>("MV.Scale.Y", 1.0f),
 		p.GetOr<float>("DLSS.Pre.Exposure", 1.0f));
 	return line;
+}
+inline std::string Given(const NGXParameter& p, uint32_t flags, int hardwareDepth, int packedRoughness)
+{
+	return Given(p, flags, hardwareDepth, packedRoughness, [&p](const char* name, int told) {
+		GivenTexture t;
+		if (ID3D12Resource* const r = Resource(p, name))
+		{
+			const D3D12_RESOURCE_DESC d = r->GetDesc();
+			t = { true, HasHardwareDepth(r, told), d.Width, d.Height, static_cast<uint32_t>(d.Format) };
+		}
+		return t;
+	});
 }
 } // namespace rr

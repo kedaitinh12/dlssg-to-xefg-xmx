@@ -3356,7 +3356,7 @@ namespace
 				api->Text(OPTI_API_HAS(api, RegisterProvider) ? "Off: restart the game" : "Off: this OptiScaler doesn't take ray reconstruction from a plugin, it needs a newer one");
 
 			bool openRr = api->GetBool(self, "OpenRr", false);
-			if (api->Checkbox("OpenRR (Experimental, DX12, RX 9000 and RX 7000)", &openRr))
+			if (api->Checkbox("OpenRR (Experimental, RX 9000 and RX 7000)", &openRr))
 			{
 				api->SetBool(self, "OpenRr", openRr);
 				if (openRr)
@@ -3367,12 +3367,17 @@ namespace
 					   "Needs OpenNrRrRuntime.dll and the folder opennr-rr from OpenRR's release, in a folder rr beside this mod's dll, and an\n"
 					   "nvngx_dlssd.dll that it takes (310.7.128, 310.9.0, 310.9.1 or 310.9.16), the game's own or one beside the mod.\n"
 					   "The package has the first two. The first start makes the network ready for the graphics card, which can take a while.\n"
-					   "Then pick OpenRR (dlssg-to-xefg) in OptiScaler. (new, never run on such a card)");
+					   "Then pick OpenRR (dlssg-to-xefg) in OptiScaler.\n"
+					   "Direct3D 12 and Vulkan. In a Vulkan game it needs one of the driver's queues for itself. The mod asks for it when the game\n"
+					   "starts, so dlssg_to_xefg_loader.asi has to be in OptiScaler's folder plugins, with LoadAsiPlugins=true. If the game takes\n"
+					   "them all, it says so here. (new, never run on such a card)");
 			if (openRrOffered)
 			{
 				const auto now = open_rr::GetStatus();
 				if (!now.why.empty())
 					Yellow(("Off: " + now.why).c_str());
+				else if (now.width == 0u && !now.vulkan.empty())
+					Yellow(("Not on this game's Vulkan device: " + now.vulkan).c_str());
 				else if (now.width == 0u)
 					api->Text("Waiting for a game with ray reconstruction");
 				else if (now.ready)
@@ -3419,7 +3424,7 @@ namespace
 				}
 				HelpMarker("Path traced light that wanders over walls and floors for a few frames is evened out before the network sees it: each\n"
 						   "8x8 pixels are compared with themselves in up to 14 frames before. Light that really changes comes a frame later.\n"
-						   "Turn it off if signs or screens that move lag behind. (new, never run on such a card)");
+						   "Turn it off if signs or screens that move lag behind. Direct3D 12 only. (new, never run on such a card)");
 			}
 			else if (openRr)
 				api->Text(OPTI_API_HAS(api, RegisterProvider) ? "Off: restart the game" : "Off: this OptiScaler doesn't take ray reconstruction from a plugin, it needs a newer one");
@@ -5434,8 +5439,11 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		open_rr::options.skin = std::clamp(api->GetInt(self, "OpenRrSkin", 0), 0, 2);
 		open_rr::options.even = getBoolSetting("OpenRrEven", false);
 		openRrOffered = OPTI_API_HAS(api, RegisterProvider) && api->RegisterProvider(self, open_rr::kName, OptiProvider_Dlssd, &open_rr::GetProc, nullptr);
+		open_rr::options.offered = openRrOffered;
 		Log::Info("OpenRR: {}", openRrOffered ? "offered to OptiScaler" : "this OptiScaler doesn't take it from a plugin");
 	}
+	else
+		open_rr::options.offered = 0;
 
 	if (getBoolSetting("OwnRr", false))
 	{

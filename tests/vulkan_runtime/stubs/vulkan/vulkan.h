@@ -194,6 +194,7 @@ typedef enum VkFormat
 	VK_FORMAT_UNDEFINED = 0,
 	VK_FORMAT_R8_UNORM = 9,
 	VK_FORMAT_R8_UINT = 13,
+	VK_FORMAT_R8_SINT = 14,
 	VK_FORMAT_R8G8B8A8_UNORM = 37,
 	VK_FORMAT_R8G8B8A8_SRGB = 43,
 	VK_FORMAT_B8G8R8A8_UNORM = 44,
@@ -202,6 +203,7 @@ typedef enum VkFormat
 	VK_FORMAT_A2B10G10R10_UNORM_PACK32 = 64,
 	VK_FORMAT_R16_UNORM = 70,
 	VK_FORMAT_R16_UINT = 74,
+	VK_FORMAT_R16_SINT = 75,
 	VK_FORMAT_R16_SFLOAT = 76,
 	VK_FORMAT_R16G16_UNORM = 77,
 	VK_FORMAT_R16G16_SNORM = 78,
@@ -209,6 +211,7 @@ typedef enum VkFormat
 	VK_FORMAT_R16G16B16A16_UNORM = 91,
 	VK_FORMAT_R16G16B16A16_SFLOAT = 97,
 	VK_FORMAT_R32_UINT = 98,
+	VK_FORMAT_R32_SINT = 99,
 	VK_FORMAT_R32_SFLOAT = 100,
 	VK_FORMAT_R32G32_SFLOAT = 103,
 	VK_FORMAT_R32G32B32A32_SFLOAT = 109,
@@ -216,6 +219,7 @@ typedef enum VkFormat
 	VK_FORMAT_D16_UNORM = 124,
 	VK_FORMAT_X8_D24_UNORM_PACK32 = 125,
 	VK_FORMAT_D32_SFLOAT = 126,
+	VK_FORMAT_S8_UINT = 127,
 	VK_FORMAT_D16_UNORM_S8_UINT = 128,
 	VK_FORMAT_D24_UNORM_S8_UINT = 129,
 	VK_FORMAT_D32_SFLOAT_S8_UINT = 130,
@@ -1277,6 +1281,7 @@ typedef VkResult(VKAPI_PTR* PFN_vkGetPipelineExecutableStatisticsKHR)(
 typedef struct VkDeviceMemory_T* VkDeviceMemory;
 typedef struct VkCommandPool_T* VkCommandPool;
 typedef struct VkFence_T* VkFence;
+typedef struct VkEvent_T* VkEvent;
 typedef VkFlags VkMemoryPropertyFlags;
 typedef VkFlags VkMemoryHeapFlags;
 typedef VkFlags VkBufferUsageFlags;
@@ -1290,6 +1295,7 @@ typedef VkFlags VkSubmitFlags;
 static constexpr VkStructureType VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO = static_cast<VkStructureType>(12);
 static constexpr VkStructureType VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO = static_cast<VkStructureType>(5);
 static constexpr VkStructureType VK_STRUCTURE_TYPE_FENCE_CREATE_INFO = static_cast<VkStructureType>(8);
+static constexpr VkStructureType VK_STRUCTURE_TYPE_EVENT_CREATE_INFO = static_cast<VkStructureType>(10);
 static constexpr VkStructureType VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO = static_cast<VkStructureType>(39);
 static constexpr VkStructureType VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO = static_cast<VkStructureType>(40);
 static constexpr VkStructureType VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO = static_cast<VkStructureType>(42);
@@ -1389,6 +1395,12 @@ typedef struct VkFenceCreateInfo
 	const void* pNext;
 	VkFenceCreateFlags flags;
 } VkFenceCreateInfo;
+typedef struct VkEventCreateInfo
+{
+	VkStructureType sType;
+	const void* pNext;
+	VkFlags flags;
+} VkEventCreateInfo;
 
 typedef struct VkCommandBufferBeginInfo
 {
@@ -1438,6 +1450,11 @@ typedef VkResult(VKAPI_PTR* PFN_vkCreateFence)(VkDevice, const VkFenceCreateInfo
 typedef void(VKAPI_PTR* PFN_vkDestroyFence)(VkDevice, VkFence, const VkAllocationCallbacks*);
 typedef VkResult(VKAPI_PTR* PFN_vkWaitForFences)(VkDevice, uint32_t, const VkFence*, VkBool32, uint64_t);
 typedef VkResult(VKAPI_PTR* PFN_vkGetFenceStatus)(VkDevice, VkFence);
+typedef VkResult(VKAPI_PTR* PFN_vkCreateEvent)(VkDevice, const VkEventCreateInfo*, const VkAllocationCallbacks*, VkEvent*);
+typedef void(VKAPI_PTR* PFN_vkDestroyEvent)(VkDevice, VkEvent, const VkAllocationCallbacks*);
+typedef VkResult(VKAPI_PTR* PFN_vkGetEventStatus)(VkDevice, VkEvent);
+typedef VkResult(VKAPI_PTR* PFN_vkResetEvent)(VkDevice, VkEvent);
+typedef void(VKAPI_PTR* PFN_vkCmdSetEvent)(VkCommandBuffer, VkEvent, VkPipelineStageFlags);
 typedef VkResult(VKAPI_PTR* PFN_vkQueueSubmit2)(VkQueue, uint32_t, const VkSubmitInfo2*, VkFence);
 
 typedef VkFlags VkFormatFeatureFlags;

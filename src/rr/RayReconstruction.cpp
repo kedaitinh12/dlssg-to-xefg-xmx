@@ -6,7 +6,9 @@
 #include "RrHost.h"
 #include "RrMath.h"
 #include "RrShaders.h"
+#include "RrSizes.h"
 #include "RrSwitches.h"
+#include "StreamlineCamera.h"
 
 #include "../D3DCompilerLoader.h"
 #include "../HudShaderCache.h"
@@ -295,10 +297,18 @@ struct Passes
 		d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 		if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&count))))
 			return why = "out of video memory", false;
+		return Textures(device, width, height, why);
+	}
+	// For pictures of up to this size. None of them has anything in it that the next picture needs
+	bool Textures(ID3D12Device* device, uint32_t width, uint32_t height, std::string& why)
+	{
+		const D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
+		D3D12_RESOURCE_DESC d{};
 		d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
 		d.Width = width;
 		d.Height = height;
-		d.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+		d.DepthOrArraySize = d.MipLevels = 1u;
+		d.SampleDesc.Count = 1u;
 		d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 		for (uint32_t i = 0; i < kTextures; ++i)
 		{
@@ -364,7 +374,10 @@ struct Feature final : NGXHandle
 {
 	ComPtr<ID3D12Device> device;
 	Passes passes;
-	uint32_t width = 0u, height = 0u, outWidth = 0u, outHeight = 0u, flags = 0u, hardwareDepth = 0u, roughnessMode = 0u;
+	Size said, out;    // what the game draws by its own word when it made this, and the output
+	Room room;         // what there is room for
+	bool lost = false; // there was no video memory for more
+	uint32_t flags = 0u, hardwareDepth = 0u, roughnessMode = 0u;
 	uint64_t denoiserId = 0u;
 	std::string denoiserName;
 
@@ -385,6 +398,7 @@ struct Feature final : NGXHandle
 	bool told = false; // the log what the game gives
 	Matrix worldToView{};
 	bool hasView = false;
+	CameraNews cameraNews;
 	float jitter[2]{};
 	uint32_t brokenBefore = 0u, brokenInARow = 0u; // where the count stood, and the pictures one after the other in which it rose
 	uint64_t emptied = 0u;                         // the picture at which the denoiser's history was let go for it
@@ -395,15 +409,6 @@ struct Feature final : NGXHandle
 		const Matrix& viewToWorld, const Matrix& before, bool reset, std::string& why);
 	bool Upscale(ID3D12GraphicsCommandList* list, const NGXParameter& p, uint32_t w, uint32_t h, const Camera& camera, bool reset, std::string& why);
 };
-
-bool MatrixOf(const NGXParameter& p, const char* name, Matrix& to) noexcept
-{
-	void* from = nullptr;
-	if (p.Get(name, &from) != NGX_SUCCESS || !from)
-		return false;
-	to = ToMatrix(static_cast<const float*>(from));
-	return std::all_of(to.begin(), to.end(), [](double v) { return std::isfinite(v); }) && std::any_of(to.begin(), to.end(), [](double v) { return v != 0.0; });
-}
 
 // Whether this is a game of which it is known that what it gives isn't to be used as it is
 bool InMisleadingGame() noexcept
@@ -440,7 +445,14 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	};
 	const float marked = static_cast<float>(std::clamp(options.marked.load(std::memory_order_relaxed), 0, 100)) / 100.0f;
 	const auto size = [&](const char* name, uint32_t whole) { const uint32_t v = p.GetOr<uint32_t>(name, 0u); return v ? v : whole; };
-	const uint32_t w = size("DLSS.Render.Subrect.Dimensions.Width", width), h = size("DLSS.Render.Subrect.Dimensions.Height", height);
+	const Size drawn{ size("DLSS.Render.Subrect.Dimensions.Width", said.width), size("DLSS.Render.Subrect.Dimensions.Height", said.height) };
+	Size taken;
+	if (!Take(drawn, out, taken))
+	{
+		all.status.why = TooLarge(drawn, out);
+		return NGX_FAIL_INVALID_PARAMETER;
+	}
+	const uint32_t w = taken.width, h = taken.height;
 
 	Constants c{};
 	ID3D12Resource* in[kInputs]{};
@@ -464,25 +476,45 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 		const D3D12_RESOURCE_DESC d = in[i]->GetDesc();
 		const bool wide = i == Motion && !(flags & 2u);
 		if (d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.SampleDesc.Count != 1u || (d.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) ||
-			uint64_t{ x } + (wide ? outWidth : w) > d.Width || uint64_t{ y } + (wide ? outHeight : h) > d.Height || x > 0xFFFFu || y > 0xFFFFu || (i == Marked && IsWhole(d.Format)))
+			uint64_t{ x } + (wide ? out.width : w) > d.Width || uint64_t{ y } + (wide ? out.height : h) > d.Height || x > 0xFFFFu || y > 0xFFFFu || (i == Marked && IsWhole(d.Format)))
 			in[i] = nullptr;
 		c.base[i] = x | y << 16;
 	}
 	ID3D12Resource* const output = Resource(p, "Output");
-	if (!in[Color] || !in[Depth] || !in[Motion] || !output || w > width || h > height || p.GetOr<uint32_t>("DLSS.Output.Subrect.Base.X", 0u) ||
+	if (!in[Color] || !in[Depth] || !in[Motion] || !output || p.GetOr<uint32_t>("DLSS.Output.Subrect.Base.X", 0u) ||
 		p.GetOr<uint32_t>("DLSS.Output.Subrect.Base.Y", 0u))
 	{
 		all.status.why = "a texture is missing, or has another size than the game said";
 		return NGX_FAIL_INVALID_PARAMETER;
 	}
+	if (!room.Takes(taken) && !lost)
+	{
+		const Size had = room.has, is = room.Grow(taken, out);
+		auto old = std::to_array(passes.texture);
+		std::string why;
+		lost = !passes.Textures(device.Get(), is.width, is.height, why);
+		LetGo(std::move(old));
+		if (context.of)
+			LetGo(std::exchange(context, Context{})); // it was made for the size before, and its history goes with it
+		Log::Info("Ray reconstruction: {}{}", Larger(taken, had, is), lost ? ", but there is no video memory for it" : "");
+	}
+	if (lost)
+	{
+		all.status.why = "out of video memory for the larger pictures that the game draws now";
+		return NGX_FAIL;
+	}
 
 	// What the denoiser needs beside the light
 	std::string why = broken;
-	Matrix view{}, viewToClip{}, viewToWorld{}, clipToView{};
-	const bool hasClip = MatrixOf(p, "ViewToClipMatrix", viewToClip) && Invert(viewToClip, clipToView);
-	const bool hasMatrices = MatrixOf(p, "WorldToViewMatrix", view) && Invert(view, viewToWorld) && hasClip;
+	const FoundCamera found = CameraOfPicture(p, (flags & 8u) != 0u, w, h);
+	if (const char* const news = cameraNews.Next(found))
+		Log::Info("Ray reconstruction: {}", news);
+	const Matrix &view = found.worldToView, &viewToClip = found.viewToClip;
+	Matrix viewToWorld{}, clipToView{};
+	const bool hasClip = found.clip != CameraFrom::Nowhere && Invert(viewToClip, clipToView);
+	const bool hasMatrices = found.view != CameraFrom::Nowhere && Invert(view, viewToWorld) && hasClip;
 	if (why.empty() && !hasMatrices)
-		why = "the game doesn't give its camera";
+		why = Say(found);
 	else if (why.empty() && (!in[Normals] || !in[DiffuseAlbedo] || !in[SpecularAlbedo]))
 		why = "the game doesn't give normals and albedos";
 	const bool reset = p.GetOr<uint32_t>("Reset", 0u) != 0u || pictures == 0u;
@@ -515,8 +547,8 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	c.size[1] = static_cast<float>(h);
 	c.size[2] = 1.0f / c.size[0];
 	c.size[3] = 1.0f / c.size[1];
-	c.motionSize[0] = flags & 2u ? w : outWidth;
-	c.motionSize[1] = flags & 2u ? h : outHeight;
+	c.motionSize[0] = flags & 2u ? w : out.width;
+	c.motionSize[1] = flags & 2u ? h : out.height;
 	const float now[2] = { Finite(p.GetOr<float>("Jitter.Offset.X", 0.0f), 0.0f), Finite(p.GetOr<float>("Jitter.Offset.Y", 0.0f), 0.0f) };
 	const float scale[2] = { Finite(p.GetOr<float>("MV.Scale.X", 1.0f), 1.0f), Finite(p.GetOr<float>("MV.Scale.Y", 1.0f), 1.0f) };
 	for (int i = 0; i < 2; ++i)
@@ -611,8 +643,8 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	status.why = upscaled ? why : whyNot;
 	status.width = w;
 	status.height = h;
-	status.outWidth = outWidth;
-	status.outHeight = outHeight;
+	status.outWidth = out.width;
+	status.outHeight = out.height;
 	++(denoised ? status.denoised : status.plain);
 	return upscaled ? NGX_SUCCESS : NGX_FAIL;
 }
@@ -636,7 +668,7 @@ bool Feature::Denoise(ID3D12GraphicsCommandList* list, uint32_t w, uint32_t h, u
 		d.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_DENOISER;
 		d.header.pNext = &backend.header;
 		d.version = FFX_DENOISER_VERSION;
-		d.maxRenderSize = { width, height };
+		d.maxRenderSize = { room.has.width, room.has.height };
 		d.signalFlags = signals = wanted;
 		const AsItIs graphicsCard(device.Get());
 		if (const auto r = denoiser.create(&context.of, &d.header, nullptr); r != FFX_API_RETURN_OK)
@@ -646,7 +678,7 @@ bool Feature::Denoise(ID3D12GraphicsCommandList* list, uint32_t w, uint32_t h, u
 		}
 		stability = -1;
 		reset = true;
-		Log::Info("Ray reconstruction: {} at {}x{}, diffuse light {}, specular light {}", denoiserName, width, height,
+		Log::Info("Ray reconstruction: {} at {}x{}, diffuse light {}, specular light {}", denoiserName, room.has.width, room.has.height,
 			wanted & FFX_DENOISER_SIGNAL_INDIRECT_DIFFUSE ? "with its rays' lengths" : "without its rays' lengths",
 			wanted & FFX_DENOISER_SIGNAL_INDIRECT_SPECULAR ? "with its rays' lengths" : "without its rays' lengths");
 	}
@@ -721,7 +753,7 @@ bool Feature::Denoise(ID3D12GraphicsCommandList* list, uint32_t w, uint32_t h, u
 bool Feature::Upscale(ID3D12GraphicsCommandList* list, const NGXParameter& p, uint32_t w, uint32_t h, const Camera& camera, bool reset, std::string& why)
 {
 	constexpr uint32_t kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-	const auto ours = [&](uint32_t which) { return OptiFgTexture{ passes.texture[which].Get(), kRead, width, height }; };
+	const auto ours = [&](uint32_t which) { return OptiFgTexture{ passes.texture[which].Get(), kRead, room.has.width, room.has.height }; };
 	OptiUpscale u{};
 	u.size = sizeof(u);
 	u.commandList = list;
@@ -730,7 +762,7 @@ bool Feature::Upscale(ID3D12GraphicsCommandList* list, const NGXParameter& p, ui
 	u.motion = ours(Moved);
 	if (ID3D12Resource* const exposure = Resource(p, "ExposureTexture"); exposure && !(flags & 64u))
 		u.exposure = { exposure, kRead, 1u, 1u };
-	u.output = { Resource(p, "Output"), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outWidth, outHeight };
+	u.output = { Resource(p, "Output"), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, out.width, out.height };
 	u.flags = (flags & 1u ? OptiUpscale_Hdr : 0u) | (flags & 8u ? OptiUpscale_InvertedDepth : 0u) | (u.exposure.resource ? 0u : OptiUpscale_AutoExposure) | (reset ? OptiUpscale_Reset : 0u);
 	u.renderWidth = w;
 	u.renderHeight = h;
@@ -761,7 +793,7 @@ bool Feature::Upscale(ID3D12GraphicsCommandList* list, const NGXParameter& p, ui
 		upscaler = xemfg_standalone::MakeFsr(device.Get(), u, upscalerDll, sizesChange, why);
 		if (!upscaler)
 			return false;
-		Log::Info("Ray reconstruction: {} from {}x{} to {}x{}", upscaler->Name(), w, h, outWidth, outHeight);
+		Log::Info("Ray reconstruction: {} from {}x{} to {}x{}", upscaler->Name(), w, h, out.width, out.height);
 	}
 	return upscaler->Record(u, why) == OptiUpscaleResult_Evaluated;
 }
@@ -866,14 +898,13 @@ NGXResult Create(ID3D12GraphicsCommandList* list, const NGXParameter& p, NGXHand
 		const std::lock_guard lock(all.mutex);
 		Tidy();
 		auto made = std::make_unique<Feature>();
-		made->width = p.GetOr<uint32_t>("Width", 0u);
-		made->height = p.GetOr<uint32_t>("Height", 0u);
-		made->outWidth = p.GetOr<uint32_t>("OutWidth", 0u);
-		made->outHeight = p.GetOr<uint32_t>("OutHeight", 0u);
+		const Said said = SizesOf(p);
+		made->said = made->room.has = said.drawn;
+		made->out = said.out;
 		made->flags = p.GetOr<uint32_t>("DLSS.Feature.Create.Flags", 0u);
 		made->hardwareDepth = p.GetOr<uint32_t>("DLSS.Use.HW.Depth", 0u);
 		made->roughnessMode = p.GetOr<uint32_t>("DLSS.Roughness.Mode", 0u);
-		if (made->width < 8u || made->height < 8u || made->outWidth < made->width || made->outHeight < made->height || made->outWidth > 16384u || made->outHeight > 16384u ||
+		if (!CanBe(said) ||
 			FAILED(list->GetDevice(IID_PPV_ARGS(&made->device))))
 			return NGX_FAIL_INVALID_PARAMETER;
 		if (!Ready(made->device.Get(), made->denoiserId, made->denoiserName))
@@ -884,14 +915,14 @@ NGXResult Create(ID3D12GraphicsCommandList* list, const NGXParameter& p, NGXHand
 		std::string why = ours->why;
 		if (!why.empty())
 			all.oursOf.Reset(); // the next one tries again
-		if (!why.empty() || !made->passes.Make(made->device.Get(), ours->shaders, made->width, made->height, why))
+		if (!why.empty() || !made->passes.Make(made->device.Get(), ours->shaders, said.drawn.width, said.drawn.height, why))
 		{
 			Log::Error("Ray reconstruction: {}", why);
 			all.status.why = why;
 			return NGX_FAIL;
 		}
 		made->Id = AllocateSharedNGXHandleId();
-		Log::Info("Ray reconstruction: {}x{} to {}x{}, flags 0x{:X}, {} depth", made->width, made->height, made->outWidth, made->outHeight, made->flags,
+		Log::Info("Ray reconstruction: {}x{} to {}x{}{}, flags 0x{:X}, {} depth", said.drawn.width, said.drawn.height, said.out.width, said.out.height, said.turned ? kTurned : "", made->flags,
 			made->hardwareDepth ? "hardware" : "linear");
 		all.status = {};
 		*handle = made.get();
@@ -915,7 +946,7 @@ NGXResult Evaluate(ID3D12GraphicsCommandList* list, const NGXHandle* handle, con
 		if (it == all.features.end())
 			return NGX_FAIL_FEATURE_NOT_FOUND;
 		Feature& f = **it;
-		recording::EvaluateRayReconstruction(list, p, { f.width, f.height, f.outWidth, f.outHeight, f.flags, static_cast<int>(f.hardwareDepth), static_cast<int>(f.roughnessMode) });
+		recording::EvaluateRayReconstruction(list, p, { f.said.width, f.said.height, f.out.width, f.out.height, f.flags, static_cast<int>(f.hardwareDepth), static_cast<int>(f.roughnessMode) });
 		if (!std::exchange(f.told, true))
 			Log::Info("Ray reconstruction: the game gives {}", Given(p, f.flags, static_cast<int>(f.hardwareDepth), static_cast<int>(f.roughnessMode)));
 		const NGXResult r = f.Evaluate(list, p);

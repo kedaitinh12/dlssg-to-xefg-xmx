@@ -50,6 +50,13 @@ sources=(
 	src/GameReadsDonePolicy.h
 	src/GamePause.h
 	src/StackRoom.h
+	src/rr/RrSizes.h
+	src/rr/RrCamera.h
+	src/rr/StreamlineCamera.cpp
+	src/rr/VkRecordings.h
+	src/rr/OpenRrShared.h
+	src/rr/OpenRrVk.h
+	src/rr/OpenRrVk.cpp
 	src/WarpProbePolicy.h
 	src/WarpProbe.h
 	src/QueueProbePolicy.h

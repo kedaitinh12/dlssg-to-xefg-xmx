@@ -10,7 +10,7 @@ standalone package has OpenSR's release 0.1.6 with its license and its source (`
 ## OpenRR
 
 `third_party/openrr/opennr_rr_api.h` is the C API of [OpenRR](https://github.com/OpenNeuralRendering/OpenRR) (`runtime/include/opennr_rr_api.h` at commit `19e9e2e`),
-Copyright (c) 2026 OpenNR, GPL-3.0-or-later (`third_party/openrr/LICENSE`). `src/rr/OpenRr.cpp` calls the player's own `OpenNrRrRuntime.dll` through it, and
+Copyright (c) 2026 OpenNR, GPL-3.0-or-later (`third_party/openrr/LICENSE`). `src/rr/OpenRr.cpp` and `src/rr/OpenRrVk.cpp` call the player's own `OpenNrRrRuntime.dll` through it, and
 which of NGX's inputs it gives as what is after `asi/src/rr_asi_main.cpp` of the same commit. Neither that dll nor NVIDIA's `nvngx_dlssd.dll` is in this
 repository. The package for OptiScaler has OpenRR's release 0.2.4 with its license and its source (`docs/PACKAGES.md`).
 

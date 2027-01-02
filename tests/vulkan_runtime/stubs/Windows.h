@@ -81,6 +81,7 @@ struct LUID
 #define SUCCEEDED(hr) (((HRESULT)(hr)) >= 0)
 
 #define LOAD_LIBRARY_AS_DATAFILE 0x00000002
+#define LOAD_WITH_ALTERED_SEARCH_PATH 0x00000008
 #define LOAD_LIBRARY_AS_IMAGE_RESOURCE 0x00000020
 #define LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE 0x00000040
 #define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
@@ -181,6 +182,7 @@ using WAITORTIMERCALLBACK = void(CALLBACK*)(PVOID, BOOLEAN);
 #define GENERIC_ALL 0x10000000u
 #define FILE_APPEND_DATA 0x0004u
 #define FILE_SHARE_READ 0x00000001u
+#define SYNCHRONIZE 0x00100000u
 #define FILE_SHARE_WRITE 0x00000002u
 #define FILE_SHARE_DELETE 0x00000004u
 #define FILE_READ_ATTRIBUTES 0x0080u
@@ -305,6 +307,7 @@ extern "C++"
 	};
 	HANDLE CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode,
 		void* lpSecurityAttributes, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile);
+	BOOL ReadFile(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead, DWORD* lpNumberOfBytesRead, void* lpOverlapped);
 	BOOL WriteFile(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
 	BOOL DeleteFileW(LPCWSTR lpFileName);
 	BOOL GetFileInformationByHandle(HANDLE hFile, BY_HANDLE_FILE_INFORMATION* lpFileInformation);

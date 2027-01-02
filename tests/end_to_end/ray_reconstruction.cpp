@@ -1006,6 +1006,301 @@ void RunRecorded(Direct3D& gpu, const std::filesystem::path& folder, Create crea
 	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
 }
 
+// A game that doesn't keep to the sizes that it gave (src/rr/RrSizes.h). Three of the same feature see the same pictures: one that was made for much less than
+// is drawn then, and has to grow twice, one that had room for all of them from the start, and one that was given the screen's size and the drawn one the other
+// way round. Their pictures have to be the same bit for bit: what a feature knows of the pictures before has to outlive its growing
+enum class Way { Fsr, OpenRr, Own };
+void RunSizes(Direct3D& gpu, Way way, SeenOpenRr* openRr, Create create, Evaluate evaluate, Release release)
+{
+	std::printf("%s: pictures of other sizes than the game said\n", way == Way::Fsr ? "FSR Ray Regeneration" : way == Way::OpenRr ? "OpenRR" : "The mod's own");
+	const int before = failures;
+	constexpr uint32_t kOutW = 128u, kOutH = 72u, kSaidW = 64u, kSaidH = 36u;
+	constexpr struct { uint32_t w, h, roomW, roomH; } kPictures[] = { { 64u, 36u, 64u, 36u }, { 72u, 40u, 72u, 40u }, { 56u, 32u, 72u, 40u }, { 96u, 54u, 120u, 67u }, { 104u, 60u, 120u, 67u },
+		{ 64u, 36u, 120u, 67u }, { 104u, 60u, 120u, 67u } };
+	constexpr auto kNone = D3D12_RESOURCE_FLAG_NONE;
+	constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	const DXGI_FORMAT half4 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	constexpr size_t n = size_t(kOutW) * kOutH;
+	const uint32_t color = gpu.Texture(kOutW, kOutH, half4, kNone, kRead), depth = gpu.Texture(kOutW, kOutH, DXGI_FORMAT_R32_FLOAT, kNone, kRead);
+	const uint32_t motion = gpu.Texture(kOutW, kOutH, DXGI_FORMAT_R16G16_FLOAT, kNone, kRead), normals = gpu.Texture(kOutW, kOutH, half4, kNone, kRead);
+	const uint32_t roughness = gpu.Texture(kOutW, kOutH, DXGI_FORMAT_R16_FLOAT, kNone, kRead), diffuse = gpu.Texture(kOutW, kOutH, half4, kNone, kRead), specular = gpu.Texture(kOutW, kOutH, half4, kNone, kRead);
+	Dice dice;
+	std::vector<uint16_t> col(n * 4), moved(n * 2, Half(0.5f)), direction(n * 4), rough(n, Half(0.8f)), paint(n * 4, Half(0.5f)), gloss(n * 4, Half(0.04f));
+	const std::vector<float> near_(n, 0.02f);
+	for (size_t i = 0; i < n; ++i) direction[i * 4 + 2] = Half(-1.0f);
+	gpu.Begin();
+	gpu.Upload(depth, near_.data());
+	gpu.Upload(motion, moved.data());
+	gpu.Upload(normals, direction.data());
+	gpu.Upload(roughness, rough.data());
+	gpu.Upload(diffuse, paint.data());
+	gpu.Upload(specular, gloss.data());
+	gpu.Run();
+	gpu.Wait();
+	const Matrix view = View(0.3, 4.0, 1.5, -7.0), clip{ 1, 0, 0, 0, 0, 1.7f, 0, 0, 0, 0, 0, 1, 0, 0, 0.1f, 0 };
+	auto* const denoiser = way == Way::Fsr ? reinterpret_cast<Seen* (*)()>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("amd_fidelityfx_denoiser_dx12.dll"), "WhatWasAsked")))() : nullptr;
+
+	struct One { const char* name; uint32_t w, h, outW, outH; Parameters p{}; NGXHandle* feature = nullptr; ID3D12Resource* out = nullptr; };
+	One all[3] = { { "one that grows", kSaidW, kSaidH, kOutW, kOutH }, { "one with room for all", kOutW, kOutH, kOutW, kOutH }, { "one with its sizes the other way round", kOutW, kOutH, kSaidW, kSaidH } };
+	const uint32_t madeBefore = openRr ? openRr->made : 0u;
+	const auto give = [&](One& one, uint32_t w, uint32_t h) {
+		one.p.Set("DLSS.Render.Subrect.Dimensions.Width", w);
+		one.p.Set("DLSS.Render.Subrect.Dimensions.Height", h);
+	};
+	for (One& one : all)
+	{
+		Parameters& p = one.p;
+		p.Set("Width", one.w);
+		p.Set("Height", one.h);
+		p.Set("OutWidth", one.outW);
+		p.Set("OutHeight", one.outH);
+		p.Set("DLSS.Feature.Create.Flags", 1 | 2 | 8 | 64);
+		p.Set("DLSS.Use.HW.Depth", 1);
+		p.Set("DLSS.Roughness.Mode", 0);
+		const struct { const char* name; uint32_t texture; } kGiven[] = { { "Color", color }, { "Depth", depth }, { "MotionVectors", motion }, { "GBuffer.Normals", normals },
+			{ "GBuffer.Roughness", roughness }, { "DLSS.Input.DiffuseAlbedo", diffuse }, { "DLSS.Input.SpecularAlbedo", specular },
+			{ "Output", gpu.Texture(kOutW, kOutH, half4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) } };
+		for (const auto& g : kGiven) gpu.Give(p, g.name, g.texture);
+		p.Get("Output", &one.out);
+		p.Set("WorldToViewMatrix", const_cast<void*>(static_cast<const void*>(view.data())));
+		p.Set("ViewToClipMatrix", const_cast<void*>(static_cast<const void*>(clip.data())));
+		gpu.Begin();
+		const NGXResult made = create(gpu.List(), 13u, &p, &one.feature);
+		gpu.Run();
+		gpu.Wait();
+		Expect(made == NGX_SUCCESS && one.feature && one.out, one.name);
+		if (!one.feature || !one.out) return;
+		if (openRr)
+			Expect(openRr->create.max_render_width == (one.outW < one.w ? one.outW : one.w) && openRr->create.max_render_height == (one.outH < one.h ? one.outH : one.h) &&
+				openRr->create.output_width == kOutW && openRr->create.output_height == kOutH, "the sizes that the runtime is made for");
+	}
+
+	// The mod's own takes seconds for a picture here, so that it always forgets what was before. tests/own_rr has what it knows in pictures that grow
+	const int attempts = way == Way::Own ? 1 : 3;
+	bool slow = true;
+	for (int attempt = 0; attempt < attempts && slow; ++attempt)
+	{
+		slow = false; // a pause between two pictures, and what was before is forgotten, which would prove nothing: once more
+		uint64_t last = 0u;
+		int frame = 0;
+		for (const auto& size : kPictures)
+		{
+			for (size_t i = 0; i < n; ++i)
+				for (size_t k = 0; k < 4u; ++k) col[i * 4 + k] = k == 3u ? Half(1.0f) : Half(std::exp(dice(-2.0f, 2.0f)));
+			gpu.Begin();
+			gpu.Upload(color, col.data());
+			gpu.Run();
+			gpu.Wait();
+			const uint64_t now = GetTickCount64();
+			if (frame && now - last > 200u) slow = true;
+			last = now;
+			gpu.Begin(); // all three into one list, so that as much time goes by for each
+			for (One& one : all)
+			{
+				give(one, size.w, size.h);
+				one.p.Set("Reset", frame == 0 ? 1 : 0);
+				one.p.Set("Jitter.Offset.X", frame % 2 ? 0.25f : -0.25f);
+				one.p.Set("Jitter.Offset.Y", frame % 4 < 2 ? 0.125f : -0.125f);
+				Expect(evaluate(gpu.List(), one.feature, &one.p, nullptr) == NGX_SUCCESS, one.name);
+				if (openRr)
+					Expect(openRr->frame.render_width == size.w && openRr->frame.render_height == size.h, "the size that the runtime is told");
+				if (!denoiser) continue;
+				Expect(denoiser->denoise.renderSize.width == size.w && denoiser->denoise.renderSize.height == size.h, "the size that the denoiser is told");
+				// It was made anew for it when there was no room, and only then
+				if (&one != &all[1] && attempt == 0 && (frame == 0 || size.roomW != kPictures[frame - 1].roomW))
+					Expect(denoiser->denoiser.maxRenderSize.width == size.roomW && denoiser->denoiser.maxRenderSize.height == size.roomH && (denoiser->denoise.flags & FFX_DENOISER_DISPATCH_RESET),
+						"the size that the denoiser has room for");
+				else if (frame)
+					Expect(!(denoiser->denoise.flags & FFX_DENOISER_DISPATCH_RESET), "the denoiser's history begins anew");
+			}
+			gpu.Run();
+			gpu.Wait();
+			const auto wanted = gpu.Read<uint16_t>(all[1].out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			bool any = false;
+			for (const uint16_t v : wanted) any = any || v;
+			Expect(any, "there is no picture");
+			for (const One* const one : { &all[0], &all[2] })
+			{
+				const auto is = gpu.Read<uint16_t>(one->out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				size_t other = 0u;
+				for (size_t i = 0; i < is.size(); ++i) other += is[i] != wanted[i];
+				if (other) std::printf("  FAIL: %s, picture %d, %ux%u: %zu of %zu numbers are others\n", one->name, frame, size.w, size.h, other, is.size()), ++failures;
+			}
+			++frame;
+		}
+	}
+	Expect(!slow || way == Way::Own, "the pictures came too slowly three times");
+	// Rounded up to whole blocks it may be a little more than the output, and the output's part of it is taken. More than that is no picture for it
+	const auto draw = [&](One& one, uint32_t w, uint32_t h) {
+		give(one, w, h);
+		gpu.Begin();
+		const NGXResult r = evaluate(gpu.List(), one.feature, &one.p, nullptr);
+		gpu.Run();
+		gpu.Wait();
+		return r;
+	};
+	Expect(draw(all[0], kOutW, kOutH + 8u) == NGX_SUCCESS, "a few lines more than the output has");
+	if (openRr) Expect(openRr->frame.render_width == kOutW && openRr->frame.render_height == kOutH, "what of it is taken");
+	Expect(draw(all[0], kOutW * 2u, kOutH) != NGX_SUCCESS, "twice as wide as the output");
+	Expect(draw(all[0], kSaidW, kSaidH) == NGX_SUCCESS, "the size that was said, after that");
+	if (openRr) Expect(openRr->made == madeBefore + 3u, "the runtime is made anew, and would have to make its kernels again");
+	if (denoiser) Expect(!denoiser->wrong, denoiser->wrong ? denoiser->wrong : "");
+	for (const One& one : all) Expect(release(one.feature) == NGX_SUCCESS, "ReleaseFeature");
+	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
+}
+
+// Games that don't give their camera with the picture but tell Streamline of it (src/rr/StreamlineCamera.h). amd.cpp by the name of Streamline's interposer is
+// what they tell it to. Streamline's public header sl_consts.h has where each of the constants lies
+struct Streamline
+{
+	using SetConstants = uint32_t (*)(const void* values, const void* frame, const void* viewport);
+	SetConstants set = nullptr;
+	SeenStreamline* seen = nullptr;
+	static constexpr float kNone = 3.40282347e38f;
+
+	bool Load(const std::filesystem::path& folder)
+	{
+		if (set) return true;
+		std::error_code error;
+		const auto path = folder / "sl.interposer.dll";
+		std::filesystem::copy_file(folder / "amd_fidelityfx_denoiser_dx12.dll", path, std::filesystem::copy_options::overwrite_existing, error);
+		const HMODULE dll = LoadLibraryW(path.c_str());
+		if (!dll) return false;
+		set = reinterpret_cast<SetConstants>(reinterpret_cast<void*>(GetProcAddress(dll, "slSetConstants")));
+		seen = reinterpret_cast<SeenStreamline* (*)()>(reinterpret_cast<void*>(GetProcAddress(dll, "WhatStreamlineWasTold")))();
+		return set != nullptr;
+	}
+	// clip: nullptr for a game that only gives the angles. old: as in Streamline 1, where the matrices begin at once
+	void Tell(double turn, double x, double y, double z, const Matrix* clip, const float (&jitter)[2], bool old = false)
+	{
+		alignas(8) uint8_t c[456]{};
+		const auto put = [&](size_t at, std::initializer_list<double> v) {
+			for (const double one : v)
+			{
+				const float f = static_cast<float>(one);
+				std::memcpy(c + at, &f, 4u);
+				at += 4u;
+			}
+		};
+		constexpr uint32_t kKind[4] = { 0xDCD35AD7u, 0x4BAD4E4Au, 0xC4E00CA9u, 0xFE3AB29Eu };
+		const size_t version = 2u;
+		if (!old)
+		{
+			std::memcpy(c + 8, kKind, 16u);
+			std::memcpy(c + 24, &version, 8u);
+		}
+		const size_t from = old ? 0u : 32u;
+		for (size_t i = 0; i < 80u; ++i) put(from + i * 4u, { kNone });
+		if (clip) std::memcpy(c + from, clip->data(), 64u);
+		put(from + 320u, { jitter[0], jitter[1] });
+		const double k = std::cos(turn), s = std::sin(turn);
+		put(from + 344u, { x, y, z, 0.0, 1.0, 0.0, k, 0.0, -s, -s, 0.0, -k }); // where it is, up, right and, in a right-handed view space, forward
+		put(from + 392u, { 0.1, 500.0, 1.0, double(kW) / kH, kNone });
+		std::memset(c + from + 412u, 2, 4u);
+		const uint32_t told = seen->told;
+		const int frame = 0, viewport = 0;
+		const uint32_t answer = set(c, &frame, &viewport);
+		Expect(answer == SeenStreamline::kAnswer && seen->told == told + 1u && seen->values == c && seen->frame == &frame && seen->viewport == &viewport, "Streamline gets all that it is told, and its answer comes back");
+	}
+};
+Streamline gStreamline;
+
+void RunStreamline(Direct3D& gpu, Way way, SeenOpenRr* openRr, const std::filesystem::path& folder, Create create, Evaluate evaluate, Release release)
+{
+	std::printf("%s: the camera that Streamline is told\n", way == Way::Fsr ? "FSR Ray Regeneration" : way == Way::OpenRr ? "OpenRR" : "The mod's own");
+	const int before = failures;
+	constexpr auto kNone = D3D12_RESOURCE_FLAG_NONE;
+	constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	const DXGI_FORMAT half4 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	constexpr size_t n = size_t(kW) * kH;
+	std::vector<uint16_t> col(n * 4, Half(0.5f)), direction(n * 4), rough(n, Half(0.8f)), moved(n * 2);
+	const std::vector<float> near_(n, 0.02f);
+	for (size_t i = 0; i < n; ++i) direction[i * 4 + 2] = Half(1.0f);
+	Parameters p;
+	p.Set("Width", kW);
+	p.Set("Height", kH);
+	p.Set("OutWidth", kW);
+	p.Set("OutHeight", kH);
+	p.Set("DLSS.Feature.Create.Flags", 1 | 2 | 8 | 64);
+	p.Set("DLSS.Use.HW.Depth", 1);
+	p.Set("DLSS.Roughness.Mode", 0);
+	const struct { const char* name; DXGI_FORMAT format; const void* data; } kInputs[] = { { "Color", half4, col.data() }, { "Depth", DXGI_FORMAT_R32_FLOAT, near_.data() },
+		{ "MotionVectors", DXGI_FORMAT_R16G16_FLOAT, moved.data() }, { "GBuffer.Normals", half4, direction.data() }, { "GBuffer.Roughness", DXGI_FORMAT_R16_FLOAT, rough.data() },
+		{ "DLSS.Input.DiffuseAlbedo", half4, col.data() }, { "DLSS.Input.SpecularAlbedo", half4, col.data() } };
+	gpu.Begin();
+	for (const auto& i : kInputs)
+	{
+		const uint32_t t = gpu.Texture(kW, kH, i.format, kNone, kRead);
+		gpu.Upload(t, i.data);
+		gpu.Give(p, i.name, t);
+	}
+	gpu.Give(p, "Output", gpu.Texture(kW, kH, half4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+	NGXHandle* feature = nullptr;
+	const NGXResult made = create(gpu.List(), 13u, &p, &feature);
+	gpu.Run();
+	gpu.Wait();
+	Expect(made == NGX_SUCCESS && feature, "CreateFeature");
+	if (!feature) return;
+	// Games that don't fill in their matrices hand on Streamline's "not given"
+	Matrix never;
+	never.fill(Streamline::kNone);
+	p.Set("WorldToViewMatrix", static_cast<void*>(never.data()));
+	p.Set("ViewToClipMatrix", static_cast<void*>(never.data()));
+	auto* const denoiser = way == Way::Fsr ? reinterpret_cast<Seen* (*)()>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("amd_fidelityfx_denoiser_dx12.dll"), "WhatWasAsked")))() : nullptr;
+	const float tall = 1.0f / std::tan(0.5f), a = 0.1f / (0.1f - 500.0f);
+	const Matrix angles{ tall * kH / kW, 0, 0, 0, 0, tall, 0, 0, 0, 0, -a, -1, 0, 0, -a * 500.0f, 0 }, lens{ 1.25f, 0, 0, 0, 0, 2.0f, 0, 0, 0, 0, 0, -1, 0, 0, 0.25f, 0 }, none{};
+	const auto close = [](const float* is, const Matrix& wanted) {
+		for (size_t i = 0; i < 16u; ++i)
+			if (std::abs(is[i] - wanted[i]) > 1e-4f) return false;
+		return true;
+	};
+	// view, clip: what the picture is to be made with, nullptr: without a camera
+	const auto draw = [&](const float (&jitter)[2], const Matrix* view, const Matrix* clip, const char* what) {
+		p.Set("Jitter.Offset.X", jitter[0]);
+		p.Set("Jitter.Offset.Y", jitter[1]);
+		const uint32_t denoised = denoiser ? denoiser->denoised : 0u;
+		gpu.Begin();
+		const NGXResult r = evaluate(gpu.List(), feature, &p, nullptr);
+		gpu.Run();
+		gpu.Wait();
+		bool right = r == NGX_SUCCESS;
+		if (denoiser)
+		{
+			right = right && denoiser->denoised == denoised + (view ? 1u : 0u);
+			if (view) right = right && close(reinterpret_cast<const float*>(&denoiser->denoise.view), *view) && close(reinterpret_cast<const float*>(&denoiser->denoise.projection), *clip);
+		}
+		if (openRr) right = right && close(openRr->frame.world_to_view, view ? *view : none) && close(openRr->frame.view_to_clip, clip ? *clip : none);
+		Expect(right, what);
+	};
+	const float first[2] = { 0.25f, -0.125f }, second[2] = { -0.375f, 0.3125f }, third[2] = { 0.125f, 0.0f };
+	const Matrix here = View(0.3, 4.0, 1.5, -7.0), there = View(0.34, 4.25, 1.4, -6.5);
+	if (!gStreamline.set)
+	{
+		draw(first, nullptr, nullptr, "a game without Streamline");
+		Expect(gStreamline.Load(folder), "the stand-in for Streamline");
+		if (!gStreamline.set) return;
+		draw(first, nullptr, nullptr, "the picture before it has told anything");
+		gStreamline.Tell(0.3, 4.0, 1.5, -7.0, &lens, first, true);
+		draw(first, nullptr, nullptr, "Streamline 1 has other constants, which aren't read");
+	}
+	gStreamline.Tell(0.3, 4.0, 1.5, -7.0, &lens, first);
+	gStreamline.Tell(0.34, 4.25, 1.4, -6.5, &lens, second); // the game's thread is at the next picture already
+	draw(first, &here, &lens, "the camera of the picture with this jitter");
+	draw(second, &there, &lens, "and of the next one");
+	draw(third, &there, &lens, "the last one that there is, when no jitter is the same");
+	gStreamline.Tell(0.3, 4.0, 1.5, -7.0, nullptr, third);
+	draw(third, &here, &angles, "a projection by the field of view and the planes");
+	p.Set("WorldToViewMatrix", const_cast<void*>(static_cast<const void*>(there.data())));
+	p.Set("ViewToClipMatrix", const_cast<void*>(static_cast<const void*>(lens.data())));
+	draw(third, &there, &lens, "the game's own camera counts more");
+	p.Set("WorldToViewMatrix", static_cast<void*>(nullptr));
+	p.Set("ViewToClipMatrix", static_cast<void*>(nullptr));
+	Sleep(1200);
+	draw(third, nullptr, nullptr, "what was told long ago isn't of this picture");
+	Expect(release(feature) == NGX_SUCCESS, "ReleaseFeature");
+	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
+}
+
 bool OpenRr(Direct3D& gpu, bool set)
 {
 	const OptiGetProcFn get = gPlugin.named["OpenRR (dlssg-to-xefg)"];
@@ -1044,6 +1339,8 @@ bool OpenRr(Direct3D& gpu, bool set)
 	for (int i = 0; i < 80 && seen.gone != seen.made; ++i) Sleep(100);
 	const uint32_t made = gEven ? 9u : 4u; // one for each scene
 	Expect(seen.made == made && seen.gone == made, "what the game let go isn't ended");
+	RunSizes(gpu, Way::OpenRr, &seen, create, evaluate, release);
+	RunStreamline(gpu, Way::OpenRr, &seen, {}, create, evaluate, release);
 	return true;
 }
 // The mod's own (src/rr/OwnRr.cpp), with the package's shaders and weights. A wall whose light is known, with noise in it that is another one in each
@@ -1188,6 +1485,8 @@ bool OwnRr(Direct3D& gpu)
 	Expect(without == NGX_FAIL, "without an albedo");
 	Expect(release(feature) == NGX_SUCCESS, "ReleaseFeature");
 	std::printf("  %s\n", failures == before ? "OK" : "FAIL");
+	RunSizes(gpu, Way::Own, nullptr, create, evaluate, release);
+	RunStreamline(gpu, Way::Own, nullptr, {}, create, evaluate, release);
 	return true;
 }
 } // namespace
@@ -1283,6 +1582,8 @@ int main(int argc, char** argv)
 	pick(0, 0, 0);
 	RunSpoiled(gpu, true, create, evaluate, release);
 	RunSpoiled(gpu, false, create, evaluate, release);
+	RunSizes(gpu, Way::Fsr, nullptr, create, evaluate, release);
+	RunStreamline(gpu, Way::Fsr, nullptr, theirs, create, evaluate, release);
 	if (argc == 2)
 		RunRecorded(gpu, std::filesystem::absolute(argv[1]).parent_path() / "given", create, evaluate, release);
 
@@ -1300,6 +1601,8 @@ int main(int argc, char** argv)
 	// What each game gave, once for each and as it was taken
 	{
 		int fsr = 0, others = 0;
+		constexpr const char* kTold = ": the camera is from what the game tells Streamline (slSetConstants)";
+		bool told[3]{}; // by FSR Ray Regeneration, OpenRR and the mod's own
 		bool linear = false, hardware = false, distance = false;
 		std::error_code error;
 		for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::absolute(argv[1]).parent_path(), error))
@@ -1309,6 +1612,12 @@ int main(int argc, char** argv)
 			std::ifstream f(entry.path());
 			for (std::string line; std::getline(f, line);)
 			{
+				if (line.find(kTold) != std::string::npos)
+				{
+					told[0] = told[0] || line.find(" Ray reconstruction: the") != std::string::npos;
+					told[1] = told[1] || line.find(" OpenRR: the") != std::string::npos;
+					told[2] = told[2] || line.find(" Own ray reconstruction: the") != std::string::npos;
+				}
 				if (line.find(": the game gives the picture ") == std::string::npos)
 					continue;
 				const bool is = line.find(" Ray reconstruction: ") != std::string::npos;
@@ -1323,6 +1632,7 @@ int main(int argc, char** argv)
 		}
 		std::printf("told what a game gives: %d times, and %d by the other two\n", fsr, others);
 		Expect(fsr >= 8 && others > 0 && linear && hardware && distance, "the log with what the game gives");
+		Expect(told[0] && told[1] && (told[2] || argc == 3), "the log with where the camera comes from");
 	}
 	const uint64_t errors = gpu.Complaints();
 	std::printf("debug layer errors: %llu\n%s\n", static_cast<unsigned long long>(errors), errors == 0u && failures == 0 ? "OK" : "FAIL");
