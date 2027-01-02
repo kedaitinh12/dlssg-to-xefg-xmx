@@ -943,6 +943,14 @@ int main(int argc, char** argv)
 		STARTUPINFOW start{ sizeof(start) };
 		PROCESS_INFORMATION child{};
 		DWORD code = 1u;
+		// This run was short, and the mod would take it for one that crashed: DP4A Performance then stays off. The workflow takes the notes of it away before each of its runs, too
+		std::vector<std::filesystem::path> notes;
+		std::error_code none;
+		for (const auto& entry : std::filesystem::recursive_directory_iterator(std::filesystem::absolute(dll).parent_path(), none)) notes.push_back(entry.path());
+		if (const wchar_t* const local = _wgetenv(L"LOCALAPPDATA"))
+			for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::path(local) / L"dlssg-to-xefg", none)) notes.push_back(entry.path());
+		for (const auto& note : notes)
+			if (note.filename().wstring().find(L"latch") != std::wstring::npos && std::filesystem::is_regular_file(note, none)) std::filesystem::remove(note, none);
 		std::printf("once more, with fewer waits:\n");
 		std::fflush(stdout);
 		if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0u, nullptr, nullptr, &start, &child))
