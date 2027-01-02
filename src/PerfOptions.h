@@ -131,6 +131,8 @@ inline constexpr Setting kSettings[] = {
 	{ "HudTierMode", nullptr, 0, 0, 0, 0, Counts::AtOnce, nullptr },
 	{ "HudTier4Auto", nullptr, 1, 1, 1, 1, Counts::AtOnce, nullptr },
 	{ "CameraCutDetection", nullptr, 1, 1, 1, 1, Counts::AtOnce, nullptr },
+	// It looks at a sixteenth of the picture, and only does more in a game that has such a grain
+	{ "HudGrain", "XEFG_HUD_GRAIN", 1, 1, 1, 1, Counts::AtOnce, kUnmeasured },
 	{ "VramGuard", nullptr, 1, 1, 1, 1, Counts::AtOnce, nullptr },
 	{ "SharpMotion", "XEFG_SHARP_MOTION", 0, 0, 0, 1, Counts::NextStartOnD3d12,
 		"Performance: slower. At 4x and 1440p about 0.5 ms for each of the game's frames on an RX 6700M, and 4.53 instead of 4.09 ms on an Arc B580" },

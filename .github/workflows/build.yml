@@ -1931,6 +1931,18 @@ jobs:
             # A game on Direct3D 11 that is shown with Direct3D 12, as OptiScaler does it
             Run "It's found in a Direct3D 11 game" ($find + ("-d3d11", "-drawn", "over", "-settle", "180", "-status", "[found: from before the HUD is drawn over it]"))
             Run "Beside the shown one in a Direct3D 11 game" ($find + ("-d3d11", "-drawn", "beside", "-settle", "180", "-status", "[found: a picture that the game finished before the shown one]"))
+            # A film grain that the game adds after the picture without its interface (src/HudGrain.h). What it does to Tier 2 and 3 is told by the first runs
+            # of both, without regard to it
+            $grain = "-hudless", "-before", "12"
+            $seen = "-status", "Film grain isn't HUD (Tier 2 and 3) | [on: the game has a grain of up to"
+            Run "Tier 2, without a grain" ($grain + ("-set", "HudTierMode=2", "-status", "HUD T2: Diff-Comp", "-status", "| [waiting: only for a game with film grain in Tier 2 or 3]", "-save", "e2e\clean.bin"))
+            Run "The same without looking for one" ($grain + ("-set", "HudTierMode=2", "-set", "HudGrain=0", "-status", "HUD T2: Diff-Comp", "-against", "e2e\clean.bin", "-atmost", "0", "0"))
+            Run "Tier 2, a grain of 6 steps without regard to it" ($grain + ("-set", "HudTierMode=2", "-grain", "6", "-set", "HudGrain=0"))
+            Run "Tier 2, a grain of 6 steps" ($grain + ("-set", "HudTierMode=2", "-grain", "6", "-status", "HUD T2: Diff-Comp") + $seen)
+            Run "Tier 2, a grain of 12 steps, 8 bits" ($grain + ("-set", "HudTierMode=2", "-grain", "12", "-bits", "8", "-status", "HUD T2: Diff-Comp") + $seen)
+            Run "HUD alpha blending, a grain of 6 steps" ($grain + $alpha + ("-set", "HudTierMode=2", "-grain", "6") + $seen)
+            Run "Tier 3, a grain of 6 steps without regard to it" ($grain + ("-set", "HudTierMode=3", "-grain", "6", "-set", "HudGrain=0"))
+            Run "Tier 3, a grain of 6 steps" ($grain + ("-set", "HudTierMode=3", "-grain", "6") + $seen)
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
@@ -2900,6 +2912,19 @@ jobs:
             $env:XEFG_FAST_NETWORKS_TEST = "2"
             Run "Faster networks, one of which writes something else" ($performance + ("-set", "FastNetworks=1", "-settle", "300", "-status", "Faster networks (Vulkan, RDNA 2) | off: pipeline_failed",
               "-against", "e2e\usual.bin", "-atmost", "0", "0"))
+            Remove-Item env:XEFG_FAST_NETWORKS_TEST
+            # A film grain that the game adds after the picture without its interface (src/HudGrain.h). What it does to Tier 2 and 3 is told by the first runs
+            # of both, without regard to it
+            $grain = "-hudless", "-before", "12"
+            $seen = "-status", "Film grain isn't HUD (Tier 2 and 3) | [on: the game has a grain of up to"
+            Run "Tier 2, without a grain" ($grain + ("-set", "HudTierMode=2", "-status", "HUD T2: Diff-Comp", "-status", "| [waiting: only for a game with film grain in Tier 2 or 3]", "-save", "e2e\clean.bin"))
+            Run "The same without looking for one" ($grain + ("-set", "HudTierMode=2", "-set", "HudGrain=0", "-status", "HUD T2: Diff-Comp", "-against", "e2e\clean.bin", "-atmost", "0", "0"))
+            Run "Tier 2, a grain of 6 steps without regard to it" ($grain + ("-set", "HudTierMode=2", "-grain", "6", "-set", "HudGrain=0"))
+            Run "Tier 2, a grain of 6 steps" ($grain + ("-set", "HudTierMode=2", "-grain", "6", "-status", "HUD T2: Diff-Comp") + $seen)
+            Run "Tier 2, a grain of 12 steps, 8 bits" ($grain + ("-set", "HudTierMode=2", "-grain", "12", "-bits", "8", "-status", "HUD T2: Diff-Comp") + $seen)
+            Run "HUD alpha blending, a grain of 6 steps" ($grain + $alpha + ("-set", "HudTierMode=2", "-grain", "6") + $seen)
+            Run "Tier 3, a grain of 6 steps without regard to it" ($grain + ("-set", "HudTierMode=3", "-grain", "6", "-set", "HudGrain=0"))
+            Run "Tier 3, a grain of 6 steps" ($grain + ("-set", "HudTierMode=3", "-grain", "6") + $seen)
           }
           Part 12 {
             # The composition writes into the game's picture, which has to be the same as by a copy: at 4x, and at 2x with what is drawn over it behind XeFG
@@ -3615,9 +3640,11 @@ jobs:
           for format in rgba8 rgb10_a2; do
             glslangValidator -V --target-env vulkan1.3 -DHUD_MODE=6 "-DCOLOR_FMT=$format" -o "/tmp/hud_alpha_$format.spv" ../../src/vulkan/shaders/xefg_hud_tier.comp
             spirv-val --target-env vulkan1.3 "/tmp/hud_alpha_$format.spv"
+            glslangValidator -V --target-env vulkan1.3 -DHUD_MODE=7 "-DCOLOR_FMT=$format" -o "/tmp/hud_grain_$format.spv" ../../src/vulkan/shaders/xefg_hud_tier.comp
+            spirv-val --target-env vulkan1.3 "/tmp/hud_grain_$format.spv"
           done
           g++ -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers -I ../../src hud_alpha_gpu_test.cpp -lvulkan -o /tmp/hud_alpha_gpu_test
-          /tmp/hud_alpha_gpu_test /tmp/hud_alpha_rgba8.spv /tmp/hud_alpha_rgb10_a2.spv
+          /tmp/hud_alpha_gpu_test /tmp/hud_alpha_rgba8.spv /tmp/hud_alpha_rgb10_a2.spv /tmp/hud_grain_rgba8.spv /tmp/hud_grain_rgb10_a2.spv
 
       - name: Order of the products in the DXIL (CheckDxilOrder)
         if: ${{ !cancelled() }}

@@ -6,6 +6,8 @@
 //     * Temporal per-pixel stability map + static-HUD composite for fixed UI (crosshairs, static HUD bars/text)
 #pragma once
 
+#include "HudGrain.h"
+
 #include <d3d12.h>
 #include <wrl/client.h>
 
@@ -36,18 +38,24 @@ public:
 	static bool IsToneMapMatchSupported(DXGI_FORMAT backbufferFormat) noexcept;
 
 	// Polls the 2-frame-old ring-buffered readback slot (non-blocking, zero GPU flush/stall).
-	// Returns true and writes fraction in [0, 1] and whether it came from Tier 4 tone-matched HUDless.
+	// Returns true and writes fraction in [0, 1] and whether it came from Tier 4 tone-matched HUDless. Not for a frame whose film grain was counted as
+	// interface: with one the next frames go by HudGrain.h, if LetGrainPass has it on
 	bool PollDiffFraction(float& outFraction, bool& outFromToneMatched) noexcept;
 	bool PollStaticFraction(float& outFraction) noexcept;
 
 	// Advances the ring-buffer slot once per real frame (call at start of CaptureRealFrame).
 	void BeginRealFrame() noexcept;
 
+	// Whether a film grain that the game adds after its picture without interface goes along with the generated scene in Tier 2 and 3, in place of being
+	// taken for interface. Once a real frame, before PollDiffFraction
+	void LetGrainPass(bool on) noexcept;
+
 	// Tier 1 Guard (analyze-only): counts 1/16 sampled pixels where |Real - Hudless| > tolerance.
+	// forComposite: it stands in for Tier 2's pass, which would leave a film grain alone, so that isn't counted either.
 	// Preserves resource states (realState / hudlessState).
 	void RecordHudDiffGuard(ID3D12GraphicsCommandList* cmdList,
 		ID3D12Resource* realTex, D3D12_RESOURCE_STATES realState,
-		ID3D12Resource* hudlessTex, D3D12_RESOURCE_STATES hudlessState) noexcept;
+		ID3D12Resource* hudlessTex, D3D12_RESOURCE_STATES hudlessState, bool forComposite = false) noexcept;
 
 	// Tier 2 Composite: runs 3x3 dilated |Real - Hudless| > tolerance and writes HUD pixels from Real onto Output
 	// (or magenta when debugMagenta is true). Also updates the 1/16 diff counter when updateCounter is true.
@@ -171,6 +179,14 @@ private:
 	void ReleaseToneMapMatchResources() noexcept;
 	void ReleaseResources() noexcept;
 	uint32_t AllocDescriptorBlock() noexcept;
+	// The copy of a generated frame, for a pass that can't read the frame itself. The formats and sizes are the output's
+	bool EnsureCopyScratch(const D3D12_RESOURCE_DESC& outDesc) noexcept;
+	// Around a pass that counts what differs, and looks for a film grain: to the counter in COPY_DEST, and from it in COPY_SOURCE to this frame's slot
+	void ZeroDiffCounter(ID3D12GraphicsCommandList* cmdList, bool look) noexcept;
+	void KeepDiffCounter(ID3D12GraphicsCommandList* cmdList, bool fromToneMatched, bool look, bool byGrain) noexcept;
+	// Whether the real frame has a film grain, as part of a pass that counts: both textures are in NON_PIXEL_SHADER_RESOURCE, the counter is a UAV
+	void DispatchGrainLook(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* realTex, ID3D12Resource* hudlessTex) noexcept;
+	bool LooksForGrain(DXGI_FORMAT outputFormat) const noexcept { return grainOn_ && !grainRefused_ && psoGrainLook_ && CanBlendAlpha(outputFormat); }
 
 	Microsoft::WRL::ComPtr<ID3D12Device> device_;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSig_;
@@ -182,6 +198,10 @@ private:
 	bool typedUavLoadAdditionalFormats_ = false;
 	bool typedUavLoadFmtSupported_[4]{}; // RGBA8_UNORM, BGRA8_UNORM, R10G10B10A2_UNORM, R16G16B16A16_FLOAT
 	uint64_t lastHudAlphaLogKey_ = 0;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoGrainLook_;
+	HudTier::HudGrainWatch grain_;
+	bool grainOn_ = false;      // the option
+	bool grainRefused_ = false; // this output can't be read, so there's no going by it
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoStaticUpdate_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> psoStaticComposite_;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> unjitterRootSig_;
@@ -210,6 +230,8 @@ private:
 	const uint32_t* mappedReadback_[kReadbackSlots]{};
 	bool readbackHasDiff_[kReadbackSlots]{};
 	bool readbackDiffFromToneMatch_[kReadbackSlots]{};
+	bool readbackLooked_[kReadbackSlots]{};   // for a film grain
+	bool readbackByGrain_[kReadbackSlots]{};  // it was left alone there
 	bool readbackHasStatic_[kReadbackSlots]{};
 
 	// Tier 4 Tone-Map Match lazy resources (allocated only if Tier 4 actually activates; 0 VRAM on normal games)

@@ -6,7 +6,7 @@
 //   end_to_end <the mod's dll> [-vulkan] [-set Key=Value]... [-size 640x360] [-motion half|full] [-bits 10|8] [-depth inverted|normal] [-uint] [-typeless] [-upscaled] [-frames 1]
 //              [-hudless] [-drawn over|beside [-d3d11]] [-alpha] [-colors] [-names] [-pan 12,4] [-slide 8,4] [-told] [-cuts] [-status text]... [-settle 60] [-screen frames most] [-before 10] [-save file] [-against file] [-atmost levels percent] [-same 2] [-better 4.5,12,30] [-resets 6] [-menu] [-parts]
 //              [-debug] [-gbv] [-even 0.2] [-turn 0,-6] [-shadow] [-scope] [-icons] [-tinted] [-sight] [-border] [-addon] [-card] [-lists 23] [-time 6]
-//              [-stack 192] [-menus 6] [-always] [-overlay]
+//              [-stack 192] [-menus 6] [-always] [-overlay] [-grain 6]
 //
 // It also tells how the frames blink: where a whole patch of a generated frame is lighter or darker than the scene is there, the display shows it light and
 // dark in turn, as the game's own frames around it are right. A detail that is a pixel off isn't seen like that, and the patch's average leaves it out.
@@ -71,6 +71,8 @@
 //            one of them generated ones again. With -set PauseInMenus=0 none of them may be just that
 // -always    the game says so of all of its frames, which the mod isn't to go by
 // -overlay   the game's queue is one that an overlay has around the device's. Direct3D
+// -grain     the game adds a film grain of so many steps of 255 after its picture without interface, another one in each frame (src/HudGrain.h). How far the
+//            generated frames are from the real ones is told without it
 // -debug     Direct3D's debug layer or Vulkan's validation listens, and fails for its errors. -gbv: with Direct3D's checks on the GPU as well
 
 #include "clock.h"
@@ -169,6 +171,7 @@ int main(int argc, char** argv)
 	bool gaps = false; // every third of the game's frames comes without its camera
 	uint32_t given = 0u, stack = 0u, menus = 0u;
 	bool always = false, overlay = false;
+	double grain = 0.0;
 	bool gone = false; // the game says that it doesn't show its own frames
 	// As the standalone: there's no swap chain here. The version says that HudTierMode has the meaning of today's menu
 	gPlugin.settings = { { "overlap", "0" }, { "xefghostmode", "1" }, { "hudtiermodeversion", "2" } };
@@ -233,6 +236,7 @@ int main(int argc, char** argv)
 		else if (a == "-menus") menus = static_cast<uint32_t>(std::atoi(next()));
 		else if (a == "-always") always = gone = true;
 		else if (a == "-overlay") overlay = true;
+		else if (a == "-grain") grain = std::atof(next());
 		else if (a == "-green") green = std::atof(next()); // so many hundredths of the interface at least, and nearly nothing else, are colored green (InterfaceShown.hlsl)
 		else if (a == "-parts") parts = true;
 		else if (a == "-debug") listen = true;
@@ -360,6 +364,7 @@ int main(int argc, char** argv)
 		const Inputs& f = in[ring++ % 3u];
 		gpu.Begin();
 		Scene seen = scene;
+		seen.grain = grain;
 		if (menuOver) seen.look = 1;
 		const std::vector<uint32_t> whole = Picture(seen, t, eight, true);
 		const std::vector<uint32_t> bare = hudless || !drawn.empty() ? Picture(scene, t, eight, false, /*shown=*/false) : std::vector<uint32_t>();

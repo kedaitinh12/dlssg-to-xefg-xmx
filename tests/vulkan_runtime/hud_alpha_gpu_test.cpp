@@ -3,8 +3,12 @@
 // HUD alpha blending of the Vulkan route (src/vulkan/shaders/xefg_hud_tier.comp, HUD_MODE 6) on a Vulkan device, llvmpipe in CI, against the same
 // in HudTierPolicy.h, which policy_test.cpp looks at.
 //
-//   hud_alpha_gpu_test <hud_alpha_composite_rgba8.spv> <hud_alpha_composite_rgb10a2.spv>
+//   hud_alpha_gpu_test <hud_alpha_composite_rgba8.spv> <hud_alpha_composite_rgb10a2.spv> [<hud_grain_look_rgba8.spv> <hud_grain_look_rgb10a2.spv>]
+//
+// With the last two also what both make of a film grain (src/HudGrain.h, HUD_MODE 7), which the game adds after its picture without interface: that it's
+// found, the same as by HudGrain.h, and that the generated scene isn't dotted with the old one's pixels.
 
+#include "HudGrain.h"
 #include "HudTierPolicy.h"
 
 #include <vulkan/vulkan.h>
@@ -369,18 +373,250 @@ void Look(Gpu& gpu, const char* path, bool ten)
 		failures += !ok;
 	}
 }
+
+// ---- A film grain ------------------------------------------------------------------------------------------------------------------------------
+
+enum class Grain { Even, Bell, Colored }; // every dot up to so many steps, most of them small and a few large, and that for each color by itself
+
+// A scene that moves, with a grain that is another one in each frame, under an opaque panel with letters, one that is hardly there and a translucent one
+struct GrainFrames
+{
+	Picture real, hudless, realBefore, hudlessBefore, generated, want; // want: the scene in between under the same interface, without a grain
+	std::vector<int> kind;                                            // 0 the scene, 1 the opaque panel, 2 the faint one, 3 the translucent one
+
+	GrainFrames(bool ten, Grain grain, float steps)
+	{
+		std::mt19937 random(static_cast<uint32_t>(steps) * 7u + static_cast<uint32_t>(grain) + (ten ? 100u : 0u));
+		const auto any = [&] { return static_cast<float>(random() % 20001u) / 10000.0f - 1.0f; };
+		const auto dot = [&] { return grain == Grain::Even ? any() * steps : (any() + any() + any()) * steps / 3.0f; }; // the bell has steps / 3 as its deviation
+		const auto scene = [&](int x, int y, float t, float (&c)[3]) {
+			for (int i = 0; i < 3; ++i)
+				c[i] = 0.5f + 0.3f * std::sin((static_cast<float>(x) - 9.0f * t) * (0.21f + 0.05f * static_cast<float>(i)) + static_cast<float>(y) * 0.13f);
+		};
+		const auto over = [&](int x, int y, const float (&s)[3], float (&c)[3]) {
+			int k = 0;
+			if (y >= 8 && y < 24 && x >= 8 && x < 56) k = 1;
+			else if (y >= 40 && y < 56 && x >= 8 && x < 40) k = 2;
+			else if (y >= 72 && y < 88 && x >= 100 && x < 148) k = 3;
+			const bool text = y / 3 % 2 && x / 3 % 3;
+			for (int i = 0; i < 3; ++i)
+				c[i] = k == 1 ? (text ? 0.98f : 0.02f) : k == 2 ? s[i] + (0.95f - s[i]) * 0.03f : k == 3 ? 0.4f * s[i] + 0.06f : s[i];
+			return k;
+		};
+		const uint32_t most = ten ? 3u : 255u;
+		for (int y = 0; y < H; ++y)
+			for (int x = 0; x < W; ++x)
+			{
+				const auto add = [&](float t, Picture& with, Picture& bare) {
+					float s[3], c[3];
+					scene(x, y, t, s);
+					bare.push_back(Pack(s, most, ten));
+					const float all = dot() / 255.0f;
+					for (float& v : s) v += grain == Grain::Colored ? dot() / 255.0f : all;
+					const int k = over(x, y, s, c);
+					with.push_back(Pack(c, most, ten));
+					return k;
+				};
+				kind.push_back(add(1.0f, real, hudless));
+				(void)add(0.0f, realBefore, hudlessBefore);
+				float s[3], c[3];
+				scene(x, y, 0.5f, s);
+				generated.push_back(Pack(s, most, ten));
+				(void)over(x, y, s, c);
+				want.push_back(Pack(c, most, ten));
+			}
+	}
+};
+
+void LookForGrain(Gpu& gpu, const char* path, const char* lookPath, bool ten, Grain grain, float steps)
+{
+	using namespace HudTier;
+	static constexpr const char* kNames[] = { "even", "bell", "colored" };
+	const VkFormat format = ten ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM;
+	const Image real(gpu, format), hudless(gpu, format), out(gpu, format), realBefore(gpu, format), hudlessBefore(gpu, format);
+	const std::array<const Image*, 5> images{ &real, &hudless, &out, &realBefore, &hudlessBefore };
+	Buffer upload(gpu, VkDeviceSize(W) * H * 4 * 5, VK_BUFFER_USAGE_TRANSFER_SRC_BIT), back(gpu, VkDeviceSize(W) * H * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+	Buffer counter(gpu, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+	const Shader shader(gpu, path, images, counter), look(gpu, lookPath, images, counter);
+	const GrainFrames f(ten, grain, steps);
+	const std::array<const Picture*, 5> pictures{ &f.real, &f.hudless, &f.generated, &f.realBefore, &f.hudlessBefore };
+	for (size_t i = 0; i < 5u; ++i) std::memcpy(upload.data + i * W * H, pictures[i]->data(), size_t(W) * H * 4u);
+	const auto at = [](const Picture& p, int x, int y) { return p[size_t(std::clamp(y, 0, H - 1)) * W + size_t(std::clamp(x, 0, W - 1))]; };
+	const auto texel = [&](const Picture& p, int x, int y, float (&c)[3]) { for (int i = 0; i < 3; ++i) c[i] = Channel(at(p, x, y), i, ten); };
+
+	const auto run = [&](const Shader& s, uint32_t tx, uint32_t ty, float tolerance, uint32_t flags) {
+		std::memset(counter.data, 0, 16);
+		gpu.Run([&] {
+			for (size_t i = 0; i < 5u; ++i)
+			{
+				VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+				b.dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+				b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+				b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+				b.image = images[i]->image;
+				b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+				vkCmdPipelineBarrier(gpu.list, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+				VkBufferImageCopy copy = kWhole;
+				copy.bufferOffset = VkDeviceSize(i) * W * H * 4;
+				vkCmdCopyBufferToImage(gpu.list, upload.buffer, images[i]->image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+			}
+			gpu.Barrier();
+			vkCmdBindPipeline(gpu.list, VK_PIPELINE_BIND_POINT_COMPUTE, s.pipeline);
+			vkCmdBindDescriptorSets(gpu.list, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.set, 0, nullptr);
+			const struct { uint32_t w, h; float tolerance; uint32_t flags; } constants{ W, H, tolerance, flags };
+			vkCmdPushConstants(gpu.list, s.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
+			vkCmdDispatch(gpu.list, tx, ty, 1);
+			gpu.Barrier();
+			vkCmdCopyImageToBuffer(gpu.list, out.image, VK_IMAGE_LAYOUT_GENERAL, back.buffer, 1, &kWhole);
+			gpu.Barrier(VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+		});
+	};
+
+	// Whether there is one
+	constexpr int kCell = static_cast<int>(HudGrainWatch::kCell);
+	uint32_t tiles = 0u, amount = 0u;
+	for (int ty = 0; ty < (H + kCell - 1) / kCell; ++ty)
+		for (int tx = 0; tx < (W + kCell - 1) / kCell; ++tx)
+		{
+			HudGrainTile tile;
+			for (int y = ty * kCell + 12; y < (std::min)(ty * kCell + 20, H); ++y)
+				for (int x = tx * kCell + 12; x < (std::min)(tx * kCell + 20, W); ++x)
+				{
+					float r[3], b[3];
+					texel(f.real, x, y, r);
+					texel(f.hudless, x, y, b);
+					tile.Add(r, b);
+				}
+			if (!tile.IsGrain()) continue;
+			++tiles;
+			amount += tile.Mean();
+		}
+	run(look, (W + kCell - 1) / kCell, (H + kCell - 1) / kCell, kGrainMost, 0u);
+	const uint32_t got[4] = { counter.data[0], counter.data[1], counter.data[2], counter.data[3] };
+	HudGrainWatch watch;
+	watch.Look(got[2], got[3], W, H);
+	const bool first = watch.On();
+	watch.Look(got[2], got[3], W, H);
+	// Every pixel of a grain of 2 steps is too small for Tier 2 to see
+	const bool there = steps > 4.0f;
+	bool ok = got[0] == 0u && got[1] == 0u && got[2] == tiles && std::abs(int(got[3]) - int(amount)) <= int(tiles) && !first && watch.On() == there;
+	std::printf("%s bits, %s grain of %.0f steps: in %u of %u tiles (%u), strength %u (%u), %s up to %d steps: %s\n", ten ? "10" : "8", kNames[static_cast<int>(grain)],
+		steps, got[2], HudGrainWatch::Tiles(W, H), tiles, got[3], amount, watch.On() ? "goes along" : "none, or", watch.Steps(), ok ? "ok" : "FAIL");
+	failures += !ok;
+	if (!there || !watch.On()) return;
+
+	const float limit = watch.Limit();
+	const auto apart = [&](int x, int y) {
+		float r[3], b[3], most = 0.0f;
+		texel(f.real, x, y, r);
+		texel(f.hudless, x, y, b);
+		for (int i = 0; i < 3; ++i) most = (std::max)(most, std::abs(r[i] - b[i]));
+		return most;
+	};
+	// What Tier 2 makes of it without regard to the grain: the real frame's pixel wherever one around it differs
+	const auto differs = [&](int x, int y) {
+		float r[3], b[3];
+		texel(f.real, x, y, r);
+		texel(f.hudless, x, y, b);
+		return IsYCoCgHudDiff(r[0], r[1], r[2], b[0], b[1], b[2], 0.02f);
+	};
+	Picture old = f.generated;
+	for (int y = 0; y < H; ++y)
+		for (int x = 0; x < W; ++x)
+			for (int i = 0; i < 9; ++i)
+				if (differs(std::clamp(x + i % 3 - 1, 0, W - 1), std::clamp(y + i / 3 - 1, 0, H - 1))) { old[size_t(y) * W + x] = at(f.real, x, y); break; }
+	// How far a picture is from the one that it should be, in steps, for the scene and for each of the panels
+	const auto away = [&](const Picture& p, double (&of)[4]) {
+		double n[4]{};
+		for (double& v : of) v = 0.0;
+		for (size_t i = 0; i < p.size(); ++i)
+		{
+			for (int c = 0; c < 3; ++c) of[f.kind[i]] += std::abs(Channel(p[i], c, ten) - Channel(f.want[i], c, ten)) * 255.0 / 3.0;
+			n[f.kind[i]] += 1.0;
+		}
+		for (int k = 0; k < 4; ++k) of[k] /= n[k];
+	};
+	double before[4], none[4];
+	away(old, before);
+	away(f.generated, none);
+
+	for (const bool both : { false, true })
+	{
+		const uint32_t flags = 1u | kHudFlagGrain | (both ? 0u : kHudFlagOneFrame);
+		run(shader, (W + 7) / 8, (H + 7) / 8, limit, flags);
+		uint32_t counted = 0u, most = 0u, wrong = 0u, stayed = 0u;
+		for (int y = 0; y < H; ++y)
+			for (int x = 0; x < W; ++x)
+			{
+				float around[9];
+				for (int i = 0; i < 9; ++i) around[i] = apart(std::clamp(x + i % 3 - 1, 0, W - 1), std::clamp(y + i / 3 - 1, 0, H - 1));
+				const bool stays = HudStays(around, limit);
+				float through = 1.0f;
+				if (stays)
+				{
+					through = 0.0f;
+					if (both)
+					{
+						HudAlphaSums s[9];
+						for (int i = 0; i < 9; ++i)
+						{
+							HudAlphaTexel t{};
+							const int px = x + i % 3 - 1, py = y + i / 3 - 1;
+							texel(f.real, px, py, t.real);
+							texel(f.hudless, px, py, t.hudless);
+							texel(f.realBefore, px, py, t.realBefore);
+							texel(f.hudlessBefore, px, py, t.hudlessBefore);
+							s[i] = SumHudAlpha(t);
+							if (around[i] <= limit) s[i] = {};
+						}
+						through = HudThrough(s, limit);
+					}
+				}
+				float c[3];
+				for (int i = 0; i < 3; ++i)
+					c[i] = BlendHudAlpha(Channel(at(f.real, x, y), i, ten), Channel(at(f.hudless, x, y), i, ten), Channel(at(f.generated, x, y), i, ten), through, 1.0f);
+				const uint32_t want = Pack(c, at(f.real, x, y) >> (ten ? 30 : 24), ten), is = back.data[size_t(y) * W + x];
+				uint32_t d = 0u;
+				for (int i = 0; i < 3; ++i)
+				{
+					const int bits = ten ? 10 : 8, mask = (1 << bits) - 1;
+					d = (std::max)(d, static_cast<uint32_t>(std::abs(int((is >> (i * bits)) & mask) - int((want >> (i * bits)) & mask))));
+				}
+				most = (std::max)(most, d);
+				wrong += d > 1u;
+				stayed += stays;
+				counted += stays && x % 4 == 0 && y % 4 == 0;
+			}
+		const Picture made(back.data, back.data + size_t(W) * H);
+		double now[4];
+		away(made, now);
+		const double strength = double(got[3]) / got[2] / kGrainUnit * 255.0;
+		// The scene is the generated one with the real frame's grain on it. An opaque panel is as it was, a faint one moves with the scene behind it
+		const bool fine = wrong == 0u && counter.data[0] == counted && now[0] < before[0] * 0.35 && now[0] < strength * 1.3 + 0.5 &&
+			now[1] < 2.0 && now[2] < before[2] * 0.5 && (!both || now[3] < before[3] * 0.75);
+		std::printf("  %s: %u pixels stay, at most %u apart, %u wrong, counted %u of %u. From what it should be: the scene %.2f steps (%.2f without regard to the grain, %.2f with "
+			"nothing done), the opaque panel %.2f (%.2f), the faint one %.2f (%.2f), the translucent one %.2f (%.2f): %s\n", both ? "both frames" : "one frame  ", stayed, most, wrong,
+			counter.data[0], counted, now[0], before[0], none[0], now[1], before[1], now[2], before[2], now[3], before[3], fine ? "ok" : "FAIL");
+		failures += !fine;
+	}
+}
 } // namespace
 
 int main(int argc, char** argv)
 {
-	if (argc != 3)
+	if (argc != 3 && argc != 5)
 	{
-		std::printf("hud_alpha_gpu_test <hud_alpha_composite_rgba8.spv> <hud_alpha_composite_rgb10a2.spv>\n");
+		std::printf("hud_alpha_gpu_test <hud_alpha_composite_rgba8.spv> <hud_alpha_composite_rgb10a2.spv> [<hud_grain_look_rgba8.spv> <hud_grain_look_rgb10a2.spv>]\n");
 		return 2;
 	}
 	Gpu gpu;
 	Look(gpu, argv[1], false);
 	Look(gpu, argv[2], true);
+	for (const bool ten : { false, true })
+		for (const Grain grain : { Grain::Even, Grain::Bell, Grain::Colored })
+			for (const float steps : { 2.0f, 6.0f, 12.0f })
+				if (argc == 5)
+					LookForGrain(gpu, argv[ten ? 2 : 1], argv[ten ? 4 : 3], ten, grain, steps);
 	std::printf("hud_alpha_gpu_test: %d failed\n", failures);
 	return failures != 0;
 }

@@ -1,8 +1,12 @@
 #include <cstring>
 #include "CadenceDiagnostics.h"
+#include "HudGrain.h"
 #include "HudTierPolicy.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <initializer_list>
 #include <string_view>
 
 namespace
@@ -1461,6 +1465,101 @@ int main()
 			CHECK(by.Next(false, false, true)); // left out for a moment
 		CHECK(!by.Next(false, false, true) && !by.Next(false, false, true)); // it's gone
 		CHECK(by.Next(true, true, true));
+	}
+
+	// A film grain goes both ways, an interface only one (HudGrain.h)
+	{
+		const auto tile = [](auto&& of) {
+			HudGrainTile t;
+			for (int i = 0; i < 64; ++i)
+			{
+				const float bare[3] = { 0.5f, 0.4f, 0.3f }, by = of(i) / 255.0f, with[3] = { bare[0] + by, bare[1] + by, bare[2] + by };
+				t.Add(with, bare);
+			}
+			return t;
+		};
+		const auto grain = [](float steps) { return [steps](int i) { return static_cast<float>(i * 29 % 64) / 31.5f * steps - steps; }; };
+		CHECK(!tile(grain(0.0f)).IsGrain() && !tile(grain(2.0f)).IsGrain() && !tile(grain(3.0f)).IsGrain()); // Tier 2 doesn't see that one at all
+		CHECK(tile(grain(6.0f)).IsGrain() && tile(grain(12.0f)).IsGrain() && tile(grain(16.0f)).IsGrain());
+		CHECK(!tile([](int) { return 6.0f; }).IsGrain() && !tile([](int) { return -10.0f; }).IsGrain()); // a panel that's hardly there, a vignette
+		CHECK(!tile([](int i) { return i % 5 == 0 ? 9.0f : 0.0f; }).IsGrain());                         // faint letters
+		CHECK(!tile([](int i) { return i % 2 == 0 ? 60.0f : -60.0f; }).IsGrain());                      // letters with a shadow: far more than a grain
+		CHECK(tile([&](int i) { return i < 32 ? 90.0f : grain(8.0f)(i); }).IsGrain());                  // a panel over half of it, with a grain beside it
+		const HudGrainTile six = tile(grain(6.0f));
+		CHECK(six.of == 64u && six.Mean() > 3u * 4096u / 255u - 4u && six.Mean() < 3u * 4096u / 255u + 4u); // half of the steps on average
+		CHECK(HudGrainTile{}.Mean() == 0u && !HudGrainTile{}.IsGrain());
+
+		// It takes two frames that have it all over the picture, and eight without to forget it
+		const uint32_t w = 1920u, h = 1080u, all = HudGrainWatch::Tiles(w, h), mean = six.Mean();
+		CHECK(all == 60u * 34u);
+		HudGrainWatch watch;
+		CHECK(!watch.On() && !watch.Spoils(false));
+		watch.Look(all / 5u, all / 5u * mean, w, h); // in a part of it: a noisy television in the game, or a panel with a pattern
+		watch.Look(all / 5u, all / 5u * mean, w, h);
+		watch.Look(all / 5u, all / 5u * mean, w, h);
+		CHECK(!watch.On() && !watch.Spoils(false));
+		watch.Look(all / 2u, all / 2u * mean, w, h);
+		CHECK(!watch.On() && watch.Spoils(false)); // what was counted in this frame is the grain's already
+		watch.Look(0u, 0u, w, h);
+		CHECK(!watch.Spoils(false));
+		watch.Look(all / 2u, all / 2u * mean, w, h);
+		watch.Look(all / 2u, all / 2u * mean, w, h);
+		CHECK(watch.On() && watch.Spoils(false) && !watch.Spoils(true));
+		CHECK(watch.Steps() == 11 && watch.Limit() > 6.0f / 255.0f); // all of the grain's dots, and not much more
+		for (int i = 0; i < 7; ++i) watch.Look(0u, 0u, w, h);
+		CHECK(watch.On());
+		watch.Look(all / 5u, all / 5u * mean, w, h); // a little is enough to go on, as in a dark scene
+		for (int i = 0; i < 7; ++i) watch.Look(0u, 0u, w, h);
+		CHECK(watch.On() && watch.Spoils(false));
+		watch.Look(0u, 0u, w, h);
+		CHECK(!watch.On() && !watch.Spoils(false));
+		for (const float steps : { 0.5f, 40.0f }) // never less than it takes, and never so much that an interface goes along
+		{
+			HudGrainWatch other;
+			for (int i = 0; i < 2; ++i) other.Look(all, all * static_cast<uint32_t>(steps * 4096.0f / 255.0f), w, h);
+			CHECK(other.On() && other.Limit() >= kGrainLeast && other.Limit() <= kGrainMost);
+		}
+		HudGrainWatch none;
+		none.Look(0u, 0u, 0u, 0u);
+		CHECK(!none.On());
+
+		// What is interface all the same
+		const float limit = 10.0f / 255.0f, dot = 11.0f / 255.0f, far = 30.0f / 255.0f, grainy = 5.0f / 255.0f;
+		const auto stays = [&](std::initializer_list<float> v) {
+			float a[9];
+			std::copy(v.begin(), v.end(), a);
+			return HudStays(a, limit);
+		};
+		CHECK(!stays({ grainy, grainy, grainy, grainy, grainy, grainy, grainy, grainy, grainy }));
+		CHECK(!stays({ grainy, grainy, grainy, grainy, dot, grainy, grainy, grainy, grainy }));  // a grain's largest dot, by itself
+		CHECK(stays({ grainy, grainy, grainy, grainy, far, grainy, grainy, grainy, grainy }));   // a crosshair of one pixel
+		CHECK(stays({ grainy, dot, grainy, grainy, dot, grainy, grainy, dot, grainy }));         // a thin line
+		CHECK(!stays({ far, far, far, grainy, grainy, grainy, grainy, grainy, grainy }));        // beside a panel: no fringe of the old scene
+		CHECK(stays({ far, far, far, far, grainy, far, far, far, far }));                        // in a panel, where it has the scene's color
+
+		// With nothing but a grain the generated scene gets what the real frame has more, and the picture is Tier 2's as ever without one
+		const float real = 0.52f, bare = 0.5f, made = 0.8f;
+		CHECK(std::fabs(BlendHudAlpha(real, bare, made, 1.0f, 1.0f) - 0.82f) < 1e-6f && BlendHudAlpha(bare, bare, made, 1.0f, 1.0f) == made);
+
+		// The state machine: a game with a grain of 6 steps, whose HUDLess is of use all the same. Without regard to the grain it would be given up
+		for (const bool regard : { false, true })
+		{
+			StateMachine sm;
+			HudGrainWatch w2;
+			for (int frame = 0; frame < 20; ++frame)
+			{
+				const bool by = regard && w2.On();
+				w2.Look(all, all * mean, w, h);
+				if (!regard || !w2.Spoils(by))
+					sm.FeedHudDiffFraction(by ? 0.03f : 0.60f, false, false, 1000ull + static_cast<uint64_t>(frame) * 16ull);
+			}
+			Inputs in{};
+			in.mode = Mode::Tier2DiffComposite;
+			in.hasGameHudless = in.hudlessStructurallyValid = true;
+			const auto d = sm.Evaluate(in);
+			CHECK((d.activeTier == ActiveTier::Tier2DiffComposite && d.runHudDiffComposite) == regard);
+			CHECK(sm.IsGpuMarkedBroken() != regard);
+		}
 	}
 
 	std::printf("hud_tier_test: %d checks, %d failed\n", gChecks, gFailures);

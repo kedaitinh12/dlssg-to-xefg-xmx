@@ -99,6 +99,7 @@ sources=(
 	src/BridgeFaultTest.h
 	src/Log.cpp
 	src/MvEdgeFixPolicy.h
+	src/HudGrain.h
 	src/HudTierPass.cpp
 	src/HudByAlpha.cpp
 	src/CleanTrails.cpp
