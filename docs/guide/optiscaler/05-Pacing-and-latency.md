@@ -25,6 +25,8 @@ Intel's swap chain shows the frames, and the mod works inside of it. **XeFG outp
 - **Don't hold the game back (3x and more)**: if the game itself gets slower at 3x and more. One gap in each group gets a little longer then.
 - **Tell XeFG a steady frame time**: if the frames come unevenly although the game runs evenly.
 - **Keep the game from working ahead**: for games without Reflex, XeLL or Anti-Lag 2 that the graphics card holds up. Less delay, about 1 % fewer frames.
+- **Tell Reflex which frames are generated**, on, for NVIDIA's cards: with the card at its limit Reflex holds the game back as it should again. Another mod's author measured about 50 ms in
+  place of 75 in a test program on an RTX 3080. If the delay gets longer with it, turn it off and tell us.
 - **The mod's passes in XeFG's XMX network**: Intel Arc, 3x and 4x.
 - Frame Warp: guide 06.
 

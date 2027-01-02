@@ -201,6 +201,7 @@ namespace Plugin
 		std::atomic_bool hostSteadyFrameTime = false;
 		// Frame Warp on the host route (src/warp/HostWarp.h): each frame is turned to where the mouse points right before XeFG shows it
 		std::atomic_bool hostLowLatency = false; // HostLowLatency, src/host/HostHold.h
+		std::atomic_bool hostReflexQueue = true; // HostReflexQueue, src/host/ReflexQueue.h. Counts when XeFG's swap chain is made
 		std::atomic_bool hostFrameWarp = false;
 		std::atomic_int hostWarpMost = 15; // HostWarpMost, degrees: kFirstTurn in src/warp/WarpPolicy.h
 		std::atomic_int hostWarpNear = 0; // HostWarpNear, kNearLimits in src/warp/WarpPolicy.h

@@ -5,6 +5,7 @@
 // Included by standalone_test.cpp, after upscale_checks.h.
 
 #include "../../src/host/HostHold.h"
+#include "../../src/host/ReflexQueue.h"
 #include "../../src/standalone/AfterPresent.h"
 
 #include <thread>
@@ -210,12 +211,35 @@ inline Played Play(Bench& bench, IDXGISwapChain1& chain, ID3D12Fence* gate, ID3D
 	return p;
 }
 
+// NVIDIA's driver, as far as it's asked which queue shows generated frames
+inline ID3D12CommandQueue* gTold = nullptr;
+inline int32_t gInitialized = 0, gAnswers = 0, gKind = 0;
+inline void* Nvapi(const wchar_t* module, const char* name) noexcept
+{
+	static const auto query = +[](uint32_t id) -> void* {
+		if (id == 0x0150e828u)
+			return reinterpret_cast<void*>(+[]() -> int32_t { ++gInitialized; return 0; });
+		if (id == 0x03d6e8cbu)
+			return reinterpret_cast<void*>(+[](ID3D12CommandQueue* queue, int32_t kind) -> int32_t { gTold = queue, gKind = kind; return gAnswers; });
+		return nullptr;
+	};
+	return std::wstring(module) == L"nvapi64.dll" && std::string(name) == "nvapi_QueryInterface" ? reinterpret_cast<void*>(query) : nullptr;
+}
 inline void Presents(Bench& bench)
 {
+	using xemfg_reflex::Told;
 	ComPtr<ID3D12CommandQueue> shows;
 	const D3D12_COMMAND_QUEUE_DESC q{};
 	if (FAILED(bench.device->CreateCommandQueue(&q, IID_PPV_ARGS(&shows))))
-		return Check("A time stamp behind each present", false);
+		return Check("Reflex: a second queue", false);
+	int32_t error = 0;
+	const bool games = xemfg_reflex::TellOfQueue(shows.Get(), shows.Get(), error, &Nvapi) == Told::GamesOwn && xemfg_reflex::TellOfQueue(nullptr, shows.Get(), error, &Nvapi) == Told::GamesOwn && !gTold;
+	const bool told = xemfg_reflex::TellOfQueue(shows.Get(), bench.queue.Get(), error, &Nvapi) == Told::Yes && gTold == shows.Get() && gKind == 1 && gInitialized == 1 && error == 0;
+	gAnswers = -3;
+	const bool refused = xemfg_reflex::TellOfQueue(shows.Get(), bench.queue.Get(), error, &Nvapi) == Told::Refused && error == -3;
+	const bool without = xemfg_reflex::TellOfQueue(shows.Get(), bench.queue.Get(), error, +[](const wchar_t*, const char*) noexcept -> void* { return nullptr; }) == Told::NotHere;
+	Check("Reflex: only XeFG's own queue is said to show generated frames", games && told && refused && without, std::to_string(games) + std::to_string(told) + std::to_string(refused) + std::to_string(without));
+
 	xemfg_standalone::AfterPresent after;
 	const bool off = !after.On();
 	after.Send(shows.Get(), 0u); // nothing yet

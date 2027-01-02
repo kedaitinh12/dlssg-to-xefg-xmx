@@ -1062,7 +1062,7 @@ namespace
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "FindHudless", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "PauseInMenus", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "RayReconstructionDiffuse", "RayReconstructionReflections", "RayReconstructionParticles", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "SsgiAway", "SsgiMost", "SsgiBright", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
-		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "ComposeIntoOutput", "ComposeIntoOutputVulkan", "MfgDirectOutput", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "WarpConstantWeights", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpLate", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
+		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "ComposeIntoOutput", "ComposeIntoOutputVulkan", "MfgDirectOutput", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "WarpConstantWeights", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "HostReflexQueue", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpLate", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 	};
 
 	// "Default Settings", before it turns on what the table in PerfOptions.h says. Nothing is written into the ini file
@@ -1111,6 +1111,7 @@ namespace
 		Plugin::options.nvFlipMeteringMode = 0;
 		Pacing::HostPresentWait::RefreshPolicy();
 		Plugin::options.hostLowLatency = false;
+		Plugin::options.hostReflexQueue = true;
 		Plugin::options.xmxPasses = true;
 		Plugin::options.hostXmxPasses = false;
 		Plugin::options.hostFrameWarp = false;
@@ -1274,6 +1275,7 @@ namespace
 		f("HostPacingYields", o.hostPacingYields);
 		f("HostSteadyFrameTime", o.hostSteadyFrameTime);
 		f("HostLowLatency", o.hostLowLatency);
+		f("HostReflexQueue", o.hostReflexQueue);
 		f("HostFrameWarp", o.hostFrameWarp);
 		f("HostWarpMost", o.hostWarpMost);
 		f("HostWarpNear", o.hostWarpNear);
@@ -3641,6 +3643,16 @@ namespace
 					api->TextDisabled(why ? std::format("Low latency: off, {}", why).c_str() : held < 0.0 ? "Low latency: waits for the game's next picture" :
 						std::format("Low latency: the game was held for {:.1f} ms", held).c_str());
 				}
+				bool reflexQueue = Plugin::options.hostReflexQueue.load(std::memory_order_relaxed);
+				if (api->Checkbox("Tell Reflex which frames are generated (NVIDIA)", &reflexQueue))
+				{
+					Plugin::options.hostReflexQueue.store(reflexQueue, std::memory_order_relaxed);
+					api->SetBool(self, "HostReflexQueue", reflexQueue);
+					NotifySettingChanged(NoticeKind::RestartGame, "Reflex");
+				}
+				HelpMarker("XeFG shows its frames by itself, and Reflex takes them for the game's: with the graphics card at its limit it doesn't hold the game back as it\n"
+						   "should. With this NVIDIA's driver is told which frames are generated. The author of mGPU-Optiscaler-Plugin measured about 50 ms in place of 75 in\n"
+						   "a test program on an RTX 3080. DirectX 12, with OptiScaler's FGOutput = XeFG and a game that has Reflex on. Counts from the next start.");
 				if (hs.state == "intel_native" || XmxPasses::StandIn())
 				{
 					bool hostPasses = Plugin::options.hostXmxPasses.load(std::memory_order_relaxed);
@@ -5276,6 +5288,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.hostPacingMode.store(std::clamp(getIntSetting("HostPacingMode", 0), 0, 1), std::memory_order_relaxed);
 	Plugin::options.nvFlipMeteringMode.store(std::clamp(getIntSetting("HostFlipMetering", 0), 0, 2), std::memory_order_relaxed);
 	Plugin::options.hostLowLatency = getBoolSetting("HostLowLatency", false);
+	Plugin::options.hostReflexQueue = getBoolSetting("HostReflexQueue", true);
 	Plugin::options.hostFrameWarp = getBoolSetting("HostFrameWarp", false);
 	Plugin::options.hostWarpMost = xemfg_warp::ClampedTurn(getIntSetting("HostWarpMost", xemfg_warp::kFirstTurn));
 	Plugin::options.hostWarpNear = xemfg_warp::ClampedNear(getIntSetting("HostWarpNear", 0));
