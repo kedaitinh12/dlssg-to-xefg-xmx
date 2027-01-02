@@ -53,6 +53,7 @@ jobs:
       - name: Ray reconstruction
         shell: pwsh
         run: |
+          $bad = $null
           foreach ($set in @(), @("set")) {
             if ($set.Count) {
               New-Item -ItemType Directory -Force e2e\rr\rr | Out-Null
@@ -66,6 +67,7 @@ jobs:
             Get-Content e2e\rr\*.log | Where-Object { $_ -match "more than the|other way round|camera" } | Select-Object -First 40
             if ($code -ne 0) {
               Get-Content e2e\rr\*.log | Select-Object -Last 60
-              throw ("Ray reconstruction: exit code 0x{0:x8}" -f $code)
+              $bad = "Ray reconstruction: exit code 0x{0:x8}" -f $code
             }
           }
+          if ($bad) { throw $bad }
