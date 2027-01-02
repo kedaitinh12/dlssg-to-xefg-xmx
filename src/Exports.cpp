@@ -14,6 +14,7 @@
 #include "MfgPort/Cuda/cuda_route.h"
 #include "StackRoom.h"
 #include "Util.h"
+#include "hudless/FindHudless.h"
 #include "vulkan/Vkd3dInterop.h"
 #include "vulkan/xvk.h"
 #include "recording/Recording.h"
@@ -237,6 +238,9 @@ static NGXResult InitHere(ID3D12Device* device)
 	}
 
 	Log::NotifyDlssgIdleInit();
+
+	// What the game makes from here on is seen. Nothing while the option is off
+	find_hudless::Watch(device);
 
 	// Probe XMX (native) and CUDA support now, so the menu can disable paths that would fail before the first FG
 	// context. The device is the earliest reliable one, and a null one leaves the probe to CreateContext.

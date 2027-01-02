@@ -143,6 +143,7 @@ inline constexpr Setting kSettings[] = {
 	{ "HudByAlpha", "XEFG_HUD_BY_ALPHA", 0, 0, 0, 1, Counts::AtOnce, kUnmeasured },
 	// In none of the three: too slow, worse in a test, without generated frames for a while, or nobody has measured it where it could be slower.
 	// One says where the others may run, and one is about the game's own drawing: only Default Settings turns those two off
+	{ "FindHudless", "XEFG_FIND_HUDLESS", 0, 0, 0, 0, Counts::AtOnce, "Performance: a copy of the picture for each of the game's frames, not measured" },
 	{ "FineFlow", "XEFG_FINE_FLOW", 0, 0, 0, 0, Counts::AtOnce, "Performance: slower, half as much more work for the networks" },
 	{ "GhostBuster", nullptr, 0, 0, 0, 0, Counts::AtOnce, kSkips },
 	{ "UiTransitionCooldown", nullptr, 0, 0, 0, 0, Counts::AtOnce, kSkips },

@@ -491,6 +491,10 @@ Fork arithmetic modifications in W1c (only two locations):
 - That a game which waits for its swap chain is slowed by a picture that is held back, that one more on its way is enough, and that it is taken back by a wait
   (`OneMore` in `src/standalone/PacerPolicy.h`, `GiveOneMore` in `src/standalone/front/DxgiFront.cpp`), is after `nr_frame_latency.hpp` of **DLSSNR-AMD** 0.1.2
   (https://gitlab.com/mochizuki0323/DLSSNR-AMD, MIT, Copyright (c) 2026 mochizuki0323).
+- `src/hudless/`, which finds the picture without interface in what the game draws, is after `nr_hud_capture.hpp` and `nr_asi_hudcap.cpp` of **DLSSNR-AMD** 0.1.2
+  (https://gitlab.com/mochizuki0323/DLSSNR-AMD, commit `abefa73`, MIT, Copyright (c) 2026 mochizuki0323): which draws are interface, that what is done to the
+  pictures is noted for each command list and applied when the lists are handed over, and that a picture of the same size which was finished before the shown one
+  can be it. When a picture is believed follows `Proof` in this mod's own `third_party/scene_feed/scene_feed/layer_policy.h`.
 - `src/standalone/QuietQueue.h`, a queue that overlays don't take for the game's, is after `DiscreetQueue` of the **mGPU-Optiscaler-Plugin**
   (`src/adapters/dxgi/discreet_queue.cpp`, GPL-3.0).
 - `src/standalone/TwoCards.cpp`, frames made on a second graphics card, goes the way of the **mGPU-Optiscaler-Plugin** (`src/adapters/d3d12_cross_adapter`,

@@ -47,7 +47,7 @@ namespace VtableHooks
 	inline Vtable vtables[512];
 	inline size_t vtableCount = 0;
 	// Every function of the dll's that was put into one
-	inline void* installed[32];
+	inline void* installed[64];
 	inline size_t installedCount = 0;
 
 	// Whether a method is Direct3D 12's own or the graphics card's driver's. Such a one never calls a hook of the dll's, as another mod's may, which
@@ -123,12 +123,12 @@ namespace VtableHooks
 
 	// Count methods of one interface and what they were in every class that was hooked. Entries are filled before count
 	// covers them, readers need no lock. After that only the originals of a vtable change that has come back for a new object
-	template <size_t Count> class Classes
+	template <size_t Count, size_t Most = 128> class Classes
 	{
 	public:
 		using Hooks = std::pair<size_t, void*>[Count]; // slot and hook
 
-		static constexpr size_t Max = 128;
+		static constexpr size_t Max = Most;
 
 		size_t Size() const { return count; }
 

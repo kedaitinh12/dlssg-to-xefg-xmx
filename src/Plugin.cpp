@@ -24,6 +24,7 @@
 #include "HudByAlpha.h"
 #include "CleanTrails.h"
 #include "HudPanels.h"
+#include "hudless/FindHudless.h"
 #include "InterfaceShown.h"
 #include "SceneCut.h"
 #include "StallWatchdog.h"
@@ -1003,7 +1004,7 @@ namespace
 		"AcoUNet", "AcoCompose", // on a line of its own: the others are changed often
 		"NetworkPath", "UNetScale", "UNetSideHalf", "DeepReuse", "CoarseReuse", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "RemixFrames", "VkRayQueryWave32",
 		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "CleanTrails", "PacingSpinlockSleep",
-		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
+		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "FindHudless", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "PauseInMenus", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "SsgiAway", "SsgiMost", "SsgiBright", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "ComposeIntoOutput", "ComposeIntoOutputVulkan", "MfgDirectOutput", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "WarpConstantWeights", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpLate", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
@@ -1126,6 +1127,7 @@ namespace
 		Log::SetCrashMiniDumpEnabled(false);
 		Plugin::options.hudAlphaComposite = false;
 		Plugin::options.hudByAlpha = false;
+		Plugin::options.findHudless = false;
 		Plugin::options.hudPanels = false;
 		Plugin::options.hudDebugMagenta = false;
 		Plugin::options.hudDebugAlphaGray = false;
@@ -1203,6 +1205,7 @@ namespace
 		f("CleanerUiLayer", o.cleanerUiLayer);
 		f("HudAlphaComposite", o.hudAlphaComposite);
 		f("HudByAlpha", o.hudByAlpha);
+		f("FindHudless", o.findHudless);
 		f("HudPanels", o.hudPanels);
 		f("ToneMapMatchMode", o.toneMapMatchMode);
 		f("UiAlphaMode", o.uiAlphaMode);
@@ -2655,6 +2658,26 @@ namespace
 					   "It takes GPU time: up to 0.9 ms per real frame at 1440p on an RX 6700M in Delta-FG's tests, not measured in\n"
 					   "this mod. If the game crashes while it's in use, it stays off the next time. Turned on after the game was\n"
 					   "started without it, it needs a game restart.");
+
+			bool findHudless = Plugin::options.findHudless;
+			if (api->Checkbox("Find the picture without HUD (experimental)", &findHudless))
+			{
+				Plugin::options.findHudless = findHudless;
+				api->SetBool(self, "FindHudless", findHudless);
+			}
+			if (findHudless)
+			{
+				api->SameLine();
+				api->TextDisabled(("[" + find_hudless::Says() + "]").c_str());
+			}
+			HelpFor("FindHudless", "Off by default. For games that give no picture without their HUD: it's looked for in what the game draws, as what was\n"
+					   "there before the HUD, or a picture that the game finished just before. It is compared with the frames until it's\n"
+					   "known to be the right one, which takes a moment of moving around. From then on it's used as if the game gave it:\n"
+					   "by Cleaner UI, the other HUD protections and the networks. Until then, and where there's none, all is as without it.\n"
+					   "Best turned on before the game starts: what the game has made before that isn't seen. It copies one picture per real\n"
+					   "frame, up to four while it looks. For DirectX 12, Vulkan, and DirectX 11 games that OptiScaler shows with DirectX 12.\n"
+					   "Not with OptiScaler's FG Output = XeFG. In Vulkan only where the game draws its HUD in a pass of its own.\n"
+					   "Turn it off if the game or another mod misbehaves.");
 
 			bool hudByAlpha = Plugin::options.hudByAlpha;
 			const bool byAlphaDisabled = !Plugin::CleanerUiMayRun();
@@ -4646,6 +4669,20 @@ void Plugin::ApplyEnvOverrides() noexcept
 		}
 	}
 
+	if (readEnvAscii(L"XEFG_FIND_HUDLESS", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.findHudless.store(*parsed, std::memory_order_relaxed);
+			appendField("find_hudless", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_FIND_HUDLESS", raw);
+		}
+	}
+
 	if (readEnvAscii(L"XEFG_HUD_PANELS", raw))
 	{
 		bool invalid = false;
@@ -5108,6 +5145,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	}
 	Plugin::options.hudAlphaComposite = getBoolSetting("HudAlphaComposite", false);
 	Plugin::options.hudByAlpha = getBoolSetting("HudByAlpha", false);
+	Plugin::options.findHudless = getBoolSetting("FindHudless", false);
 	Plugin::options.hudPanels = getBoolSetting("HudPanels", false);
 	Plugin::options.toneMapMatchMode = std::clamp(getIntSetting("ToneMapMatchMode", 0), 0, 2);
 	Plugin::options.ignoreGameReset = getBoolSetting("IgnoreGameReset", Plugin::options.ignoreGameReset);

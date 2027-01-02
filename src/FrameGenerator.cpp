@@ -3355,6 +3355,14 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 				Log::Info("UnityUpscalerBridge: using Opti.Hudless as HUD-less source (SDR)");
 		}
 	}
+	// Neither the game nor OptiScaler has one: it may be in what the game drew
+	if (rawHudless || vkd3dInterop)
+		find_hudless::NotNeeded(rawHudless != nullptr);
+	else
+	{
+		rawHudless = find_hudless::Find(device.Get(), backbuffer);
+		find_hudless::Judge(captureList ? captureList : cmdList, backbuffer, BackbufferState);
+	}
 	if (!hudlessSteady.Use(rawHudless != nullptr))
 		rawHudless = nullptr;
 	const bool hudlessUiEnabled = Plugin::options.hudlessUi.load(std::memory_order_relaxed);
@@ -6269,6 +6277,7 @@ ID3D12CommandQueue* FrameGenerator::TakeSaidQueue(ID3D12GraphicsCommandList* cmd
 
 NGXResult FrameGenerator::EvaluateFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
 {
+	find_hudless::Skip(cmdList);
 	// On vkd3d the lists are xvk's, the mod records no shaders of its own there
 	const bool lens = !vkd3dInterop && LensInputs::Needs(params);
 	const bool convert = !vkd3dInterop && Hdr16::Needs(params.GetOr<ID3D12Resource*>("DLSSG.Backbuffer", nullptr));
