@@ -186,8 +186,10 @@ public:
 	virtual bool Resize(UINT w, UINT h) = 0;
 	virtual bool Stretches() const { return true; } // the picture can have another size than the window
 	virtual ID3D12CommandQueue* Queue() const { return nullptr; }
+	virtual IDXGISwapChain* Chain() const { return nullptr; }
 	UINT width = 0u, height = 0u;
 };
+UINT gChainFlags = 0u; // of the games' swap chains
 
 DXGI_SWAP_CHAIN_DESC1 ChainDesc(UINT w, UINT h)
 {
@@ -199,6 +201,7 @@ DXGI_SWAP_CHAIN_DESC1 ChainDesc(UINT w, UINT h)
 	d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
 	d.BufferCount = 3u;
 	d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+	d.Flags = gChainFlags;
 	return d;
 }
 
@@ -212,6 +215,7 @@ ComPtr<IDXGIAdapter> Warp(IDXGIFactory4* factory)
 class Game11 final : public Game
 {
 public:
+	IDXGISwapChain* Chain() const override { return chain.Get(); }
 	bool Start(HWND window, UINT w, UINT h) override
 	{
 		width = w;
@@ -402,6 +406,7 @@ class Game12 final : public Game, public DebugMessages
 public:
 	~Game12() override { Wait(done); }
 	ID3D12CommandQueue* Queue() const override { return queue.Get(); }
+	IDXGISwapChain* Chain() const override { return chain.Get(); }
 	bool Start(HWND window, UINT w, UINT h) override
 	{
 		width = w;
@@ -1795,6 +1800,7 @@ int Another(const wchar_t* api, double seconds, const wchar_t* name = nullptr)
 	return code > 100u ? 1 : static_cast<int>(code);
 }
 
+#include "waits_checks.h"
 } // namespace
 
 #ifdef _M_X64
@@ -1820,14 +1826,14 @@ int main(int argc, char** argv)
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TWO_CARDS", nullptr);
 	const double seconds = argc > 2 ? std::atof(argv[2]) : 6.0;
 	if (api == "d3d11" && sizeof(void*) == 8u && !cards)
-		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds) + Another(L"d3d11slow", seconds) + Another(L"d3d11overlaid", seconds) + Another(L"outside", seconds);
+		gFailed += Another(L"d3d11twice", seconds) + Another(L"d3d11steady", seconds) + Another(L"d3d11slow", seconds) + Another(L"d3d11overlaid", seconds) + Another(L"outside", seconds) + Another(L"d3d11waits", seconds) + Another(L"d3d11waitsoff", seconds);
 	if (api == "d3d11scene" && sizeof(void*) == 8u && !cards)
 		gFailed += Another(L"d3d11scene_cards", seconds) + Another(L"d3d11taa", seconds) + Another(L"unity11", seconds, L"UnityUpscalerBridge-test.exe");
 	if (api == "d3d12scene" && sizeof(void*) == 8u && !cards)
 		gFailed += Another(L"d3d12scene_cards", seconds) + Another(L"unity12", seconds, L"UnityUpscalerBridge-test.exe") + Another(L"d3d12built", seconds) + Another(L"d3d12queues", seconds) + Another(L"d3d12two", seconds) + Another(L"d3d12camera", seconds) +
-			Another(L"vulkan", seconds) + Another(L"dxvk", seconds);
+			Another(L"vulkan", seconds) + Another(L"dxvk", seconds) + Another(L"vulkanwaits", seconds);
 	if (api == "d3d12" && sizeof(void*) == 8u && !cards)
-		for (const wchar_t* const other : { L"d3d12noxefg", L"d3d12xefgfails", L"d3d12ahead", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
+		for (const wchar_t* const other : { L"d3d12noxefg", L"d3d12xefgfails", L"d3d12ahead", L"d3d12waits", L"sr_xess", L"sr_fsr3", L"sr_fsr4", L"sr_fsr4shaders" })
 			gFailed += Another(other, seconds);
 	if ((api == "d3d9" || api == "d3d9ex") && !cards)
 		gFailed += Another(api == "d3d9" ? L"d3d9interface" : L"d3d9exinterface", seconds);
@@ -1852,7 +1858,10 @@ int main(int argc, char** argv)
 	const bool two = api == "d3d12two", never = api == "d3d12noxefg" || two, fails = api == "d3d12xefgfails"; // XeFG: Frayxel takes over
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST", never ? L"2" : fails ? L"3" : L"1");
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_RECORD", record.c_str());
-	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk", scene = vulkan || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera" || two, latches = api == "d3d11looklate", looking = api == "d3d11look" || latches, twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow", laid = api == "d3d11overlaid",
+	// A game that waits for its swap chain (waits_checks.h): held to the display's rate in Direct3D 11, by LowLatency in the others
+	const bool vulkanWaits = api == "vulkanwaits", waitsOff = api == "d3d11waitsoff", queues = api == "d3d11waits" || waitsOff || api == "d3d12waits", kept = api == "d3d12waits" || vulkanWaits;
+	gChainFlags = queues ? static_cast<UINT>(DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) : 0u;
+	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk" || vulkanWaits, scene = (vulkan && !vulkanWaits) || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera" || two, latches = api == "d3d11looklate", looking = api == "d3d11look" || latches, twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow", laid = api == "d3d11overlaid",
 		overlaid = api == "d3d9interface" || api == "d3d9exinterface" || api == "d3d10interface" || api == "openglinterface", waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
 	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
 	const UINT startWidth = scene || unity || within ? 800u : taa ? 576u : 320u, startHeight = scene || unity || within ? 450u : taa ? 324u : 200u;
@@ -1883,7 +1892,9 @@ int main(int argc, char** argv)
 	const std::wstring told = folder + L"jitter.csv";
 	DeleteFileW(told.c_str());
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_JITTER", taa ? told.c_str() : nullptr);
-	set(L"LowLatency", waits ? L"1" : L"0");
+	set(L"LowLatency", waits || kept ? L"1" : L"0");
+	set(L"LimitToDisplay", api == "d3d11waits" || waitsOff ? L"1" : L"0");
+	set(L"OneMorePicture", waitsOff ? L"0" : L"1");
 	set(L"LatencyKey", std::to_wstring(looking ? kLatencyKey : 0));
 	set(L"TestKey", std::to_wstring(looking ? kTestKey : 0));
 	SetEnvironmentVariableW(L"XEMFG_STANDALONE_TEST_TIME", L"0.2");
@@ -2005,7 +2016,7 @@ int main(int argc, char** argv)
 	LookGame11* look = nullptr;
 	SceneGame11* smoothed = nullptr;
 	const char* missing = nullptr;
-	if (api == "d3d12" || waits || (never && !two) || fails)
+	if (api == "d3d12" || api == "d3d12waits" || waits || (never && !two) || fails)
 	{
 		auto g = std::make_unique<Game12>();
 		twelve = plain = g.get();
@@ -2017,7 +2028,7 @@ int main(int argc, char** argv)
 		twelve = g.get();
 		game = std::move(g);
 	}
-	else if (api == "d3d11" || twice || steady || slowly || outside || laid)
+	else if (api == "d3d11" || api == "d3d11waits" || waitsOff || twice || steady || slowly || outside || laid)
 		game = std::make_unique<Game11>();
 	else if (api == "d3d11scene")
 		game = std::make_unique<SceneGame11>();
@@ -2046,7 +2057,7 @@ int main(int argc, char** argv)
 #ifdef VULKAN_GAME
 	else if (vulkan)
 	{
-		auto g = std::make_unique<SceneGameVk>(api == "dxvk");
+		auto g = std::make_unique<SceneGameVk>(api == "dxvk", vulkanWaits);
 		twelve = g.get();
 		missing = g->missing;
 		game = std::move(g);
@@ -2093,6 +2104,13 @@ int main(int argc, char** argv)
 		return gFailed;
 	}
 
+	waits_checks::Waiter waiter;
+	if (queues && !waiter.Open(game->Chain()))
+	{
+		Check("the game can wait for its swap chain", false);
+		return gFailed;
+	}
+
 	// How fast the host is on WARP depends on the machine. So the game first goes on until frames come, then as slow as the host needs it
 	int n = 0, x = 0;
 	double period = scene || taa || unity || within ? 250.0 : 33.0; // both of a scene's sides are at work on the same processor
@@ -2111,6 +2129,7 @@ int main(int argc, char** argv)
 		random = random * 1664525u + 1013904223u;
 		if (!twice || n % 2 == 0)
 			x = (x + kStep) % static_cast<int>(game->width - kBar);
+		waiter.Before();
 		if (!game->Frame(x))
 			return false;
 		const double start = Now(), wait = period * (1.0 + unsteady * (static_cast<double>((random >> 16) % 15u) - 7.0) / 7.0);
@@ -2181,6 +2200,7 @@ int main(int argc, char** argv)
 			else
 				Check("Direct3D 12's debug layer has nothing to say", errors == 0, errors ? std::to_string(errors) + ", the first: " + message : "");
 		}
+		waiter.Close();
 		game.reset();
 		if (cards)
 		{
@@ -2252,6 +2272,69 @@ int main(int argc, char** argv)
 			Count(Text(log) + Text(hostLog), "320x200") >= 1u, std::to_string(shownFrames() - before) + " frames for 24 pictures");
 		return finish();
 	}
+	if (queues)
+	{
+		const auto show = [&] { return game->Frame(x); };
+		if (api != "d3d12waits")
+		{
+			// As long as the limit, with some too early and some too late
+			const double limit = waits_checks::LimitMs(window, 2.0);
+			if (limit == 0.0)
+			{
+				NotRun("a game that is held back may have one more picture on its way", "the display's rate isn't known here");
+				return finish();
+			}
+			period = 1.03 * limit;
+			std::printf("the limit is %.1f ms here\n", limit);
+			if (waitsOff)
+			{
+				const bool goesOn = play(120, nullptr);
+				const int free = waiter.Free(show);
+				Check("switched off, the game keeps its own number", goesOn && Count(Text(log), waits_checks::kGiven) == 0u && free == 1 && waiter.Most() == 1u, std::to_string(free) + " are free");
+				return finish();
+			}
+		}
+		const auto slowly = [&](int pictures) { // the pause comes behind each, however long it takes itself
+			for (int i = 0; i < pictures; ++i)
+			{
+				MSG m{};
+				while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
+					DispatchMessageW(&m);
+				x = (x + kStep) % static_cast<int>(game->width - kBar);
+				waiter.Before();
+				if (!game->Frame(x))
+					return false;
+				WaitTill(Now() + 1.4 * period);
+			}
+			return true;
+		};
+		waits_checks::Run(window, waiter, [&] { return Text(log); }, until, [&](int pictures) { return play(pictures, nullptr); }, show, slowly, api != "d3d12waits");
+		return finish();
+	}
+#ifdef VULKAN_GAME
+	if (vulkanWaits)
+	{
+		const auto& driver = stand_in::It();
+		const auto count = [&](const char* text) { return Count(Text(log), text); };
+		const auto detail = [&] { return "picture " + std::to_string(driver.waitedFor) + " was waited for, the last one is " + std::to_string(driver.shown); };
+		waits_checks::Changes changes;
+		const bool given = changes.Settle(count, until) && play(4, nullptr);
+		Check("a Vulkan game that is held back may have one more picture on its way", given && count("the game waits until its pictures are shown, each before the next one") == 1u &&
+			driver.waitedFor + 2u == driver.shown && count(waits_checks::kGiven) == changes.gives, detail());
+		if (waits_checks::Press(window, until))
+		{
+			const bool back = until(5000.0, [&] { return count(waits_checks::kBack) > changes.backs; }) && play(4, nullptr);
+			Check("and waits for its last one again when it isn't held any more", back && driver.waitedFor + 1u == driver.shown && count(waits_checks::kBack) == changes.backs + 1u, detail());
+		}
+		else
+			NotRun("and waits for its last one again when it isn't held any more", "the window can't have the focus here");
+		std::string wrong;
+		for (const std::string& w : driver.wrong)
+			wrong += (wrong.empty() ? "" : "; ") + w;
+		Check("Vulkan is used as it has to be", wrong.empty(), wrong);
+		return finish();
+	}
+#endif
 	if (api == "d3d12")
 		Check("the log says how the game waits", Count(Text(log), "the game's swap chain: 3 buffers, the game doesn't wait for it") == 1u);
 	if (api == "d3d12" && started && game->Queue())

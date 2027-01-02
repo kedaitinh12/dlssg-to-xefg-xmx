@@ -359,6 +359,12 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	Tip("Where the graphics card is what holds the game up, its pictures wait for it, and with them what you did. The game goes on to its next picture\n"
 		"later then. Less delay, and hardly any frames a second for it. Games with Reflex, Anti-Lag 2 or XeLL do better with those. Not from outside\n"
 		"the game.");
+	ImGui::Checkbox("One more picture on its way while the game is held back", &s.oneMore);
+	Tip("Some games begin a picture only when the display has taken the one before. While they're held back, for the display or to keep them from working\n"
+		"ahead, that wait comes on top, and the game gets slower and uneven. With this such a game may have a second picture on its way, where that helps,\n"
+		"and has its own number back as soon as it isn't held any more. Other games aren't touched. DirectX 10 to 12 and Vulkan, not from outside the game.");
+	if (const uint32_t waits = block.gameWaits.load(std::memory_order_relaxed); waits != kWaitsNot)
+		ImGui::TextDisabled(waits == kWaitsOneMore ? "This game waits for its pictures, and may have one more on its way now" : "This game waits for its pictures, and has its own number on their way");
 	ImGui::EndDisabled();
 	if (news.radeon)
 	{

@@ -47,6 +47,11 @@ PFN_vkDestroySwapchainKHR gDestroySwapchain = nullptr;
 PFN_vkGetDeviceQueue gGetDeviceQueue = nullptr;
 PFN_vkGetDeviceQueue2 gGetDeviceQueue2 = nullptr;
 PFN_vkQueuePresentKHR gQueuePresent = nullptr;
+// Extensions: the loader doesn't export them, so there is nothing to hook. Ours go to the game where it asks for theirs, and these are for a device that isn't known
+std::atomic<PFN_vkWaitForPresentKHR> gWaitForPresent = nullptr;
+#ifdef VK_KHR_present_wait2
+std::atomic<PFN_vkWaitForPresent2KHR> gWaitForPresent2 = nullptr;
+#endif
 // Not hooked
 PFN_vkEnumerateInstanceExtensionProperties gInstanceExtensions = nullptr;
 PFN_vkEnumerateDeviceExtensionProperties gDeviceExtensions = nullptr;
@@ -72,6 +77,11 @@ struct Device
 #define X(name) PFN_vk##name name = nullptr;
 	XEMFG_VK_DEVICE(X)
 #undef X
+	// Only if the game has the extension
+	PFN_vkWaitForPresentKHR WaitForPresentKHR = nullptr;
+#ifdef VK_KHR_present_wait2
+	PFN_vkWaitForPresent2KHR WaitForPresent2KHR = nullptr;
+#endif
 };
 struct Queue
 {
@@ -88,6 +98,10 @@ struct Chain
 	DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
 	DXGI_COLOR_SPACE_TYPE colorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
 	std::vector<VkImage> images;
+	uint64_t newest = 0u, before = 0u; // the numbers that the game gave its last two pictures (VK_KHR_present_id)
+	DWORD thread = 0u;                 // that showed them
+	bool waited = false;               // the game has waited for one
+	uint32_t waits = kWaitsNot;        // what was last said of it
 };
 struct Instance
 {
@@ -457,18 +471,21 @@ private:
 Copier& gCopier = *new Copier; // its thread runs until the process ends
 
 PFN_vkVoidFunction Ours(const char* name, bool instanceToo) noexcept;
+PFN_vkVoidFunction OursToWait(const char* name, PFN_vkVoidFunction there) noexcept;
 
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL MyGetInstanceProcAddr(VkInstance instance, const char* name)
 {
 	const PFN_vkVoidFunction there = gGetInstanceProcAddr(instance, name);
 	const PFN_vkVoidFunction ours = there && name ? Ours(name, true) : nullptr;
-	return ours ? ours : VulkanSceneCall(name, there);
+	const PFN_vkVoidFunction waits = there && name && !ours ? OursToWait(name, there) : nullptr;
+	return ours ? ours : waits ? waits : VulkanSceneCall(name, there);
 }
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL MyGetDeviceProcAddr(VkDevice device, const char* name)
 {
 	const PFN_vkVoidFunction there = gGetDeviceProcAddr(device, name);
 	const PFN_vkVoidFunction ours = there && name ? Ours(name, false) : nullptr;
-	return ours ? ours : VulkanSceneCall(name, there);
+	const PFN_vkVoidFunction waits = there && name && !ours ? OursToWait(name, there) : nullptr;
+	return ours ? ours : waits ? waits : VulkanSceneCall(name, there);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL MyCreateInstance(const VkInstanceCreateInfo* info, const VkAllocationCallbacks* allocator, VkInstance* instance)
@@ -591,6 +608,10 @@ VKAPI_ATTR VkResult VKAPI_CALL MyCreateDevice(VkPhysicalDevice physical, const V
 	XEMFG_VK_DEVICE(X)
 #undef X
 	d->usable = d->usable && all;
+	d->WaitForPresentKHR = reinterpret_cast<PFN_vkWaitForPresentKHR>(gGetDeviceProcAddr(*device, "vkWaitForPresentKHR"));
+#ifdef VK_KHR_present_wait2
+	d->WaitForPresent2KHR = reinterpret_cast<PFN_vkWaitForPresent2KHR>(gGetDeviceProcAddr(*device, "vkWaitForPresent2KHR"));
+#endif
 	auto properties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(gGetInstanceProcAddr(instance, core ? "vkGetPhysicalDeviceProperties2" : "vkGetPhysicalDeviceProperties2KHR"));
 	if (properties2)
 	{
@@ -815,6 +836,96 @@ bool OnPresent(VkQueue queue, const Queue& q, VkPresentInfoKHR& present) noexcep
 	return true;
 }
 
+// The numbers that the game gives its pictures, to wait for them by
+void NoteNumbers(const VkPresentInfoKHR& present) noexcept
+{
+	const uint64_t* numbers = nullptr;
+	if (const auto* const ids = reinterpret_cast<const VkPresentIdKHR*>(InChain(present.pNext, VK_STRUCTURE_TYPE_PRESENT_ID_KHR)); ids && ids->swapchainCount == present.swapchainCount)
+		numbers = ids->pPresentIds;
+#ifdef VK_KHR_present_id2
+	if (const auto* const ids = reinterpret_cast<const VkPresentId2KHR*>(InChain(present.pNext, VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR)); ids && ids->swapchainCount == present.swapchainCount)
+		numbers = ids->pPresentIds;
+#endif
+	if (!numbers)
+		return;
+	std::scoped_lock lock(gMutex);
+	for (uint32_t i = 0; i < present.swapchainCount; ++i)
+		if (const auto it = numbers[i] != 0u ? gChains.find(present.pSwapchains[i]) : gChains.end(); it != gChains.end())
+		{
+			Chain& c = *it->second;
+			c.before = c.newest;
+			c.newest = numbers[i];
+			c.thread = GetCurrentThreadId();
+		}
+}
+
+// Which picture a game that waits for `number` is to wait for. Vulkan has no number of pictures on their way that could be one higher: the game waits until the
+// display has taken a certain one. Where that is the last one that it showed, there is room for a single picture, and while it is held back (OneMore) it is made
+// to wait for the one before that instead. Nothing is left of this afterwards. Another thread that waits isn't the game's beat: DXVK has one for its own
+// bookkeeping, and the pictures that its game may have on their way are counted elsewhere
+uint64_t WaitsFor(VkSwapchainKHR chain, uint64_t number) noexcept
+{
+	std::scoped_lock lock(gMutex);
+	const auto it = gChains.find(chain);
+	if (it == gChains.end() || !Front::Get().IsMine(it->second))
+		return number;
+	Chain& c = *it->second;
+	if (!c.waited)
+	{
+		c.waited = true;
+		FrontLog("Vulkan: the game waits until its pictures are shown%s", c.thread != GetCurrentThreadId() ? ", on another thread" : number == c.newest ? ", each before the next one" : "");
+	}
+	if (number == 0u || number != c.newest || c.thread != GetCurrentThreadId())
+		return number;
+	const bool more = c.before != 0u && Front::Get().WantsOneMore();
+	if (const uint32_t now = more ? kWaitsOneMore : kWaitsItsOwn; c.waits != now)
+	{
+		if (const bool says = Front::Get().SaysWaits(); more && says)
+			FrontLog("the game waits for its pictures and is held back: it may have one more on its way, 2 instead of 1");
+		else if (c.waits == kWaitsOneMore && says)
+			FrontLog("the game isn't held back any more: it has its own number of pictures on their way again, 1");
+		c.waits = now;
+		Front::Get().Waits(now);
+	}
+	return more ? c.before : number;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL MyWaitForPresent(VkDevice device, VkSwapchainKHR chain, uint64_t number, uint64_t timeout)
+{
+	Device* const d = Find(device);
+	const PFN_vkWaitForPresentKHR next = d && d->WaitForPresentKHR ? d->WaitForPresentKHR : gWaitForPresent.load(std::memory_order_acquire);
+	return next(device, chain, WaitsFor(chain, number), timeout);
+}
+#ifdef VK_KHR_present_wait2
+VKAPI_ATTR VkResult VKAPI_CALL MyWaitForPresent2(VkDevice device, VkSwapchainKHR chain, const VkPresentWait2InfoKHR* info)
+{
+	Device* const d = Find(device);
+	const PFN_vkWaitForPresent2KHR next = d && d->WaitForPresent2KHR ? d->WaitForPresent2KHR : gWaitForPresent2.load(std::memory_order_acquire);
+	if (!info)
+		return next(device, chain, info);
+	VkPresentWait2InfoKHR mine = *info;
+	mine.presentId = WaitsFor(chain, info->presentId);
+	return next(device, chain, &mine);
+}
+#endif
+// For what the game asked for and has. there: what it would have got
+PFN_vkVoidFunction OursToWait(const char* name, PFN_vkVoidFunction there) noexcept
+{
+	if (std::strcmp(name, "vkWaitForPresentKHR") == 0)
+	{
+		gWaitForPresent.store(reinterpret_cast<PFN_vkWaitForPresentKHR>(there), std::memory_order_release);
+		return reinterpret_cast<PFN_vkVoidFunction>(&MyWaitForPresent);
+	}
+#ifdef VK_KHR_present_wait2
+	if (std::strcmp(name, "vkWaitForPresent2KHR") == 0)
+	{
+		gWaitForPresent2.store(reinterpret_cast<PFN_vkWaitForPresent2KHR>(there), std::memory_order_release);
+		return reinterpret_cast<PFN_vkVoidFunction>(&MyWaitForPresent2);
+	}
+#endif
+	return nullptr;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL MyQueuePresent(VkQueue queue, const VkPresentInfoKHR* info)
 {
 	Queue q{};
@@ -830,6 +941,8 @@ VKAPI_ATTR VkResult VKAPI_CALL MyQueuePresent(VkQueue queue, const VkPresentInfo
 	VkPresentInfoKHR mine = *info;
 	const bool followed = OnPresent(queue, q, mine);
 	const VkResult r = next(queue, &mine);
+	if (r >= VK_SUCCESS)
+		NoteNumbers(*info);
 	if (followed)
 		VulkanSceneShown(r >= VK_SUCCESS);
 	return r;

@@ -35,6 +35,8 @@ using CreateForHwndFn = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, H
 using SetFullscreenFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, BOOL, IDXGIOutput*);
 using GetFullscreenFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, BOOL*, IDXGIOutput**);
 using SetColorSpaceFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain3*, DXGI_COLOR_SPACE_TYPE);
+using SetLatencyFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain2*, UINT);
+using GetLatencyFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain2*, UINT*);
 
 PresentFn gPresent = nullptr;
 Present1Fn gPresent1 = nullptr;
@@ -45,6 +47,8 @@ CreateForHwndFn gCreateForHwnd = nullptr;
 SetFullscreenFn gSetFullscreen = nullptr;
 GetFullscreenFn gGetFullscreen = nullptr;
 SetColorSpaceFn gSetColorSpace = nullptr;
+SetLatencyFn gSetLatency = nullptr; // these two only together
+GetLatencyFn gGetLatency = nullptr;
 
 std::mutex gMutex; // the members below. Never held over a call into DXGI that shows or resizes
 
@@ -294,18 +298,160 @@ bool DeviceBelow12(IDXGISwapChain* chain, ComPtr<ID3D11Device>& d11, bool& isTen
 	return true;
 }
 
+// One more picture on its way for a game that waits for its swap chain. What the game waits for is a semaphore: DXGI counts it up when the display has
+// taken a picture, and by the difference when the number of pictures goes up. When the number goes down it leaves the count as it is, and whoever did that
+// has to wait for the difference. So the one that is given is taken back by a wait of this one's own, or the game would have it for good.
+// The game's own number stays what it set and what it is told. Where it asks for more pictures by itself, the one that was given is a part of those, and
+// there is nothing to take back. That the count is taken back this way is DLSSNR-AMD's (nr_frame_latency.hpp, mochizuki0323, MIT)
+struct Given
+{
+	UINT own = 0u;      // the game's number
+	bool more = false;  // it has one more now
+	bool owes = false;  // the number is the game's again, but what it waits for still has the one that was given
+	uint32_t tries = 0u;
+	HANDLE object = nullptr; // what the game waits for, by a handle of this one's own. Only while one of the two is true
+	bool failed = false;
+};
+std::recursive_mutex gGivenMutex; // the next two. Never held while waiting. Another mod's hook of the same calls can come back to these ones
+auto& gGiven = *new std::unordered_map<IDXGISwapChain*, Given>; // by its address
+std::atomic<uint32_t> gGivenNow{ 0u }; // how many of them have more or owe
+// On a swap chain that was given one more: another one can have the same address later
+constexpr GUID kGivenMark = { 0x5c1f6f0e, 0x8a0b, 0x4d5d, { 0x9b, 0x0e, 0x3d, 0x52, 0x71, 0x6c, 0x2a, 0x94 } };
+
+void Settle(Given& g) noexcept // nothing is given and nothing is owed any more
+{
+	if (g.more || g.owes)
+		gGivenNow.fetch_sub(1u, std::memory_order_relaxed);
+	if (g.object)
+		CloseHandle(g.object);
+	g.object = nullptr;
+	g.more = g.owes = false;
+}
+
+void ForgetGiven(IDXGISwapChain* chain) noexcept // the address is another swap chain's now
+{
+	std::scoped_lock lock(gGivenMutex);
+	if (const auto it = gGiven.find(chain); it != gGiven.end())
+	{
+		Settle(it->second);
+		gGiven.erase(it);
+	}
+}
+
+// What a swap chain was given, null: nothing that is still with it. With the mutex held
+Given* FindGiven(IDXGISwapChain* chain) noexcept
+{
+	const auto it = gGiven.find(chain);
+	if (it == gGiven.end() || (!it->second.more && !it->second.owes))
+		return nullptr;
+	uint32_t mark = 0u;
+	UINT bytes = sizeof(mark);
+	if (SUCCEEDED(chain->GetPrivateData(kGivenMark, &bytes, &mark)))
+		return &it->second;
+	ForgetGiven(chain);
+	return nullptr;
+}
+
+// Behind the game's call to show a picture: the one before it is taken by then, or soon, so that there is something to take back
+void GiveOneMore(IDXGISwapChain* chain, bool wanted) noexcept
+{
+	if (!gSetLatency || !gGetLatency || (!wanted && gGivenNow.load(std::memory_order_relaxed) == 0u))
+		return;
+	HANDLE object = nullptr;
+	DWORD patience = 0u;
+	{
+		std::scoped_lock lock(gGivenMutex);
+		Given* const has = FindGiven(chain);
+		if (!has && !wanted)
+			return;
+		auto it = gGiven.find(chain);
+		if (it == gGiven.end())
+		{
+			it = gGiven.emplace(chain, Given{}).first;
+			DXGI_SWAP_CHAIN_DESC d{};
+			it->second.failed = FAILED(chain->GetDesc(&d)) || !(d.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
+		}
+		Given& g = it->second;
+		if (g.failed || (wanted && g.more))
+			return;
+		ComPtr<IDXGISwapChain2> two;
+		UINT now = 0u;
+		if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&two))) || FAILED(gGetLatency(two.Get(), &now)))
+		{
+			Settle(g);
+			g.failed = true;
+			return;
+		}
+		if (wanted && !g.owes)
+		{
+			g.own = now;
+			if (now == 0u || now >= OneMore::kRoom)
+				return;
+			g.object = two->GetFrameLatencyWaitableObject();
+			HRESULT hr = g.object ? chain->SetPrivateData(kGivenMark, sizeof(g.own), &g.own) : E_HANDLE;
+			if (SUCCEEDED(hr))
+				hr = gSetLatency(two.Get(), OneMore::kRoom);
+			if (FAILED(hr))
+			{
+				FrontLog("the game can't have one more picture on its way (0x%08lx)", static_cast<unsigned long>(hr));
+				Settle(g);
+				g.failed = true;
+				return;
+			}
+			g.more = true;
+			gGivenNow.fetch_add(1u, std::memory_order_relaxed);
+			if (Front::Get().SaysWaits())
+				FrontLog("the game waits for its pictures and is held back: it may have one more on its way, %u instead of %u", OneMore::kRoom, g.own);
+			Front::Get().Waits(kWaitsOneMore);
+			return;
+		}
+		if (g.more)
+		{
+			// Somebody has changed it behind the hooks: it isn't this one's any more
+			if (now != OneMore::kRoom || FAILED(gSetLatency(two.Get(), g.own)))
+			{
+				FrontLog("the game's number of pictures on their way is %u and stays that", now);
+				Settle(g);
+				return;
+			}
+			g.more = false;
+			g.owes = true;
+			g.tries = 0u;
+			if (Front::Get().SaysWaits())
+				FrontLog("the game isn't held back any more: it has its own number of pictures on their way again, %u", g.own);
+			Front::Get().Waits(kWaitsItsOwn);
+		}
+		// A game that works ahead on another thread takes each one as it comes, so this one waits for it, too, but only at a few pictures
+		object = g.object;
+		patience = g.tries++ < 4u ? 40u : 0u;
+	}
+	if (WaitForSingleObject(object, patience) != WAIT_OBJECT_0) // only the thread that shows this swap chain's pictures closes it
+		return;
+	std::scoped_lock lock(gGivenMutex);
+	if (Given* const g = FindGiven(chain); g && g->owes)
+	{
+		if (Front::Get().SaysWaits())
+			FrontLog("what was given to the game is taken back, at picture %u", g->tries);
+		Settle(*g);
+	}
+}
+
 // How a game is kept from working ahead of the display. One that waits for its swap chain begins a picture only when the ones before it are taken, and with
-// room for a single one it goes slower while the standalone holds a picture back (LimitToDisplay, LowLatency). So far this is only said, nothing is changed
+// room for a single one it goes slower while the standalone holds a picture back (OneMore in PacerPolicy.h)
 void SayHowItWaits(IDXGISwapChain* chain, const DXGI_SWAP_CHAIN_DESC& d) noexcept
 {
 	ComPtr<IDXGISwapChain2> two;
 	UINT most = 0u;
-	if (!(d.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT))
+	const bool can = (d.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) != 0u;
+	if (!can)
 		FrontLog("the game's swap chain: %u buffers, the game doesn't wait for it", d.BufferCount);
 	else if (SUCCEEDED(chain->QueryInterface(IID_PPV_ARGS(&two))) && SUCCEEDED(two->GetMaximumFrameLatency(&most)))
 		FrontLog("the game's swap chain: %u buffers, the game can wait until fewer than %u pictures are on their way", d.BufferCount, most);
 	else
 		FrontLog("the game's swap chain: %u buffers, the game can wait for it", d.BufferCount);
+	std::scoped_lock lock(gGivenMutex);
+	const Given* const g = FindGiven(chain);
+	Front::Get().Waits(!can ? kWaitsNot : g && g->more ? kWaitsOneMore : kWaitsItsOwn);
 }
 
 void OnPresent(IDXGISwapChain* chain) noexcept
@@ -436,6 +582,7 @@ HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* chain, UINT sync, UINT fla
 		sync = 0u; // nobody sees this one: it needn't wait for the display
 	const HRESULT hr = gPresent(chain, sync, flags);
 	SceneShown(chain, hr);
+	GiveOneMore(chain, Front::Get().IsMine(chain) && Front::Get().WantsOneMore());
 	return hr;
 }
 
@@ -449,6 +596,7 @@ HRESULT STDMETHODCALLTYPE HookPresent1(IDXGISwapChain1* chain, UINT sync, UINT f
 		sync = 0u;
 	const HRESULT hr = gPresent1(chain, sync, flags, params);
 	SceneShown(chain, hr);
+	GiveOneMore(chain, Front::Get().IsMine(chain) && Front::Get().WantsOneMore());
 	return hr;
 }
 
@@ -523,11 +671,45 @@ HRESULT STDMETHODCALLTYPE HookSetColorSpace(IDXGISwapChain3* chain, DXGI_COLOR_S
 	return hr;
 }
 
+// The game's own number of pictures on their way. While it has one more, that goes along
+HRESULT STDMETHODCALLTYPE HookSetLatency(IDXGISwapChain2* chain, UINT most)
+{
+	std::scoped_lock lock(gGivenMutex);
+	Given* const g = gGivenNow.load(std::memory_order_relaxed) != 0u ? FindGiven(chain) : nullptr;
+	if (!g || !g->more || most == 0u)
+		return gSetLatency(chain, most);
+	if (most < OneMore::kRoom)
+	{
+		g->own = most;
+		return gSetLatency(chain, OneMore::kRoom);
+	}
+	const HRESULT hr = gSetLatency(chain, most);
+	if (SUCCEEDED(hr))
+	{
+		FrontLog("the game wants up to %u pictures on their way by itself now", most);
+		g->own = most;
+		Settle(*g);
+		Front::Get().Waits(kWaitsItsOwn);
+	}
+	return hr;
+}
+
+HRESULT STDMETHODCALLTYPE HookGetLatency(IDXGISwapChain2* chain, UINT* most)
+{
+	std::scoped_lock lock(gGivenMutex);
+	const HRESULT hr = gGetLatency(chain, most);
+	if (SUCCEEDED(hr) && most && *most == OneMore::kRoom && gGivenNow.load(std::memory_order_relaxed) != 0u)
+		if (const Given* const g = FindGiven(chain); g && g->more)
+			*most = g->own;
+	return hr;
+}
+
 void NoteQueue(IUnknown* device, IDXGISwapChain* chain) noexcept
 {
 	ComPtr<ID3D12CommandQueue> q;
 	if (!chain)
 		return;
+	ForgetGiven(chain);
 	if (device)
 		device->QueryInterface(IID_PPV_ARGS(&q));
 	std::scoped_lock lock(gMutex);
@@ -597,7 +779,7 @@ void Install() noexcept
 	if (SUCCEEDED(hr))
 	{
 		// IDXGISwapChain: Present 8, SetFullscreenState 10, GetFullscreenState 11, ResizeBuffers 13. IDXGISwapChain1: Present1 22.
-		// IDXGISwapChain3: SetColorSpace1 38, ResizeBuffers1 39. IDXGIFactory: CreateSwapChain 10. IDXGIFactory2: CreateSwapChainForHwnd 15
+		// IDXGISwapChain2: SetMaximumFrameLatency 31, GetMaximumFrameLatency 32. IDXGISwapChain3: SetColorSpace1 38, ResizeBuffers1 39. IDXGIFactory: CreateSwapChain 10. IDXGIFactory2: CreateSwapChainForHwnd 15
 		IDXGISwapChain3* const c = chain3.Get();
 		const bool ok = HookMethod(c, 8u, &HookPresent, gPresent, "Present") && HookMethod(c, 22u, &HookPresent1, gPresent1, "Present1") &&
 			HookMethod(c, 13u, &HookResizeBuffers, gResizeBuffers, "ResizeBuffers") && HookMethod(c, 39u, &HookResizeBuffers1, gResizeBuffers1, "ResizeBuffers1") &&
@@ -605,6 +787,9 @@ void Install() noexcept
 			HookMethod(c, 38u, &HookSetColorSpace, gSetColorSpace, "SetColorSpace1") &&
 			HookMethod(factory.Get(), 10u, &HookCreateChain, gCreateChain, "CreateSwapChain") &&
 			HookMethod(factory.Get(), 15u, &HookCreateForHwnd, gCreateForHwnd, "CreateSwapChainForHwnd");
+		// Without these two a game that waits for its pictures stays as it is, and nothing else is lost
+		if (!HookMethod(c, 32u, &HookGetLatency, gGetLatency, "GetMaximumFrameLatency") || !HookMethod(c, 31u, &HookSetLatency, gSetLatency, "SetMaximumFrameLatency"))
+			gSetLatency = nullptr;
 		FrontLog("DXGI: %s", ok ? "ready" : "not all hooks are in");
 	}
 	else

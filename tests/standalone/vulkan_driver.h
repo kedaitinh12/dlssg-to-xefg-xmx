@@ -83,6 +83,7 @@ struct Driver
 	std::set<std::string> enabled;
 	bool formats = false; // the feature shaderStorageImageExtendedFormats
 	int computes = 0, draws = 0, copies = 0, dispatches = 0;
+	uint64_t shown = 0u, waitedFor = 0u; // the last picture by its number (VK_KHR_present_id), and the last one that was waited for (VK_KHR_present_wait)
 };
 inline Driver& It() noexcept
 {
@@ -189,7 +190,7 @@ inline VKAPI_ATTR VkResult VKAPI_CALL EnumerateInstanceExtensionProperties(const
 inline VKAPI_ATTR VkResult VKAPI_CALL EnumerateDeviceExtensionProperties(VkPhysicalDevice, const char*, uint32_t* count, VkExtensionProperties* all)
 {
 	return Listed({ VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
-		VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME }, count, all);
+		VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, VK_KHR_PRESENT_ID_EXTENSION_NAME, VK_KHR_PRESENT_WAIT_EXTENSION_NAME }, count, all);
 }
 inline VKAPI_ATTR VkResult VKAPI_CALL EnumerateInstanceVersion(uint32_t* version)
 {
@@ -800,6 +801,19 @@ inline VKAPI_ATTR VkResult VKAPI_CALL QueuePresentKHR(VkQueue, const VkPresentIn
 		Wrong(image.layout != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, "an image is shown in another layout");
 		image.shown = It().value;
 	}
+	if (const auto* const numbers = Next<VkPresentIdKHR>(const_cast<void*>(p->pNext), VK_STRUCTURE_TYPE_PRESENT_ID_KHR))
+	{
+		Wrong(!It().enabled.contains(VK_KHR_PRESENT_ID_EXTENSION_NAME), "a picture has a number without the extension");
+		Wrong(numbers->pPresentIds[0] <= It().shown, "the pictures' numbers don't go up");
+		It().shown = numbers->pPresentIds[0];
+	}
+	return VK_SUCCESS;
+}
+inline VKAPI_ATTR VkResult VKAPI_CALL WaitForPresentKHR(VkDevice, VkSwapchainKHR, uint64_t number, uint64_t)
+{
+	Wrong(!It().enabled.contains(VK_KHR_PRESENT_WAIT_EXTENSION_NAME), "a picture was waited for without the extension");
+	Wrong(number > It().shown, "a picture was waited for that wasn't shown yet");
+	It().waitedFor = number;
 	return VK_SUCCESS;
 }
 
@@ -834,7 +848,7 @@ inline VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice, cons
 		{ "vkDestroyShaderModule", reinterpret_cast<PFN_vkVoidFunction>(&DestroyNothing<VkShaderModule>) }, N(Semaphore, VkSemaphoreCreateInfo, VkSemaphore), N(CommandPool, VkCommandPoolCreateInfo, VkCommandPool),
 		N(Sampler, VkSamplerCreateInfo, VkSampler), N(DescriptorSetLayout, VkDescriptorSetLayoutCreateInfo, VkDescriptorSetLayout), N(PipelineLayout, VkPipelineLayoutCreateInfo, VkPipelineLayout),
 		X(AllocateCommandBuffers), X(BeginCommandBuffer), X(EndCommandBuffer), X(CmdPipelineBarrier), X(CmdPipelineBarrier2), X(CmdCopyImage), X(CmdBindPipeline), X(CmdPushConstants), X(CmdPushDescriptorSetKHR), X(CmdDispatch),
-		X(CmdBeginRenderPass), X(CmdEndRenderPass), X(CmdBeginRendering), X(CmdEndRendering), X(CmdSetViewport), X(CmdSetScissor), X(CmdDraw), X(QueueSubmit), X(QueueSubmit2), X(CreateSwapchainKHR), X(DestroySwapchainKHR), X(GetSwapchainImagesKHR), X(AcquireNextImageKHR), X(QueuePresentKHR) };
+		X(CmdBeginRenderPass), X(CmdEndRenderPass), X(CmdBeginRendering), X(CmdEndRendering), X(CmdSetViewport), X(CmdSetScissor), X(CmdDraw), X(QueueSubmit), X(QueueSubmit2), X(CreateSwapchainKHR), X(DestroySwapchainKHR), X(GetSwapchainImagesKHR), X(AcquireNextImageKHR), X(QueuePresentKHR), X(WaitForPresentKHR) };
 #undef N
 #undef X
 	for (const auto& [has, function] : kAll)
