@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -97,6 +98,9 @@ uint32_t acoRuns = 0u, ordinaryRuns = 0u;
 uint64_t ordinaryGroups = 0u; // of a picture, which tells one set of tiles from another
 std::string chainLogs;
 uint32_t acoSteps = 0u, sweptSteps = 0u; // a bit for each
+// No list may have two kernels' first runs in it (AcoFirstRun.h). A pipeline that is made again is new
+std::set<xefg_aco::Kernel> through;
+std::vector<xefg_aco::Kernel> firstRuns; // in this list
 std::string lastLog, logs;
 
 uint32_t StepOf(xefg_aco::Kernel kernel)
@@ -135,6 +139,7 @@ HRESULT Make(ID3D12Device* d, const xefg_aco::Chip& chip, std::span<const uint8_
 			return E_FAIL;
 		auto& pipeline = standIns[!Sweeps(kernel) ? StepOf(kernel) : StepOf(kernel) == xefg_aco::kSwept[0] ? xefg_aco::kSteps : xefg_aco::kSteps + 1u].pipeline;
 		kernels[pipeline.Get()] = kernel;
+		through.erase(kernel);
 		handedOut.push_back(pipeline);
 		*made = pipeline.Get();
 		(*made)->AddRef();
@@ -218,6 +223,8 @@ void STDMETHODCALLTYPE Dispatch(ID3D12GraphicsCommandList* l, UINT x, UINT y, UI
 		// The stand-in has other groups than the machine code
 		const uint32_t step = StepOf(current);
 		acoSteps |= 1u << step;
+		if (!through.contains(current))
+			firstRuns.push_back(current);
 		sweptSteps |= Sweeps(current) ? 1u << step : 0u;
 		times = xefg_aco::SweepOf(step) != xefg_aco::Kernel::Count && !Sweeps(current) ? slowSwept : 1u;
 		x = (kBaseW + 7u) / 8u, y = (kBaseH + 7u) / 8u, z = kUNetDefs[step].cout / 16u;
@@ -286,6 +293,9 @@ void Run()
 	Ok(fence->SetEventOnCompletion(fenceValue, event), "SetEventOnCompletion");
 	Check(WaitForSingleObject(event, 60000u) == WAIT_OBJECT_0, "the graphics card hangs");
 	Ok(device->GetDeviceRemovedReason(), "the device was removed");
+	Check(firstRuns.size() <= 1u, std::to_string(firstRuns.size()) + " kernels in one list that never ran before");
+	through.insert(firstRuns.begin(), firstRuns.end());
+	firstRuns.clear();
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE Cpu(UINT i) { auto h = heap->GetCPUDescriptorHandleForHeapStart(); h.ptr += SIZE_T(i) * increment; return h; }
@@ -452,12 +462,12 @@ xefg_deep_reuse::Layers TakeDeep(uint32_t, uint32_t) noexcept
 	return l;
 }
 
-// A picture. True: the chain made it
-bool Picture(std::vector<uint8_t>* shown = nullptr)
+// Beside the whole U-Net, in the same list and before it, one at this part of the size, as for a frame at the side (SetUNetSideHalf). Its picture is written over
+int32_t sideScale = 0;
+
+// The U-Net's twelve steps. True: the chain made them
+bool UNet(int32_t atScale, bool side)
 {
-	acoRuns = ordinaryRuns = acoSteps = sweptSteps = 0u, ordinaryGroups = 0u;
-	Open();
-	runtime.TickBeforeExecute(list.Get());
 	ComputeRootState host;
 	host.rootSig = hostRoot.Get();
 	FrameCapture cap;
@@ -471,7 +481,7 @@ bool Picture(std::vector<uint8_t>* shown = nullptr)
 			w = (kPictureW + by - 1u) / by, h = (kPictureH + by - 1u) / by;
 		}
 		const uint64_t in = Gpu(i == 11u ? 4u : 0u), parameters = Gpu(40u + i * 3u);
-		if (runtime.OnPreDispatch(context, 16, list.Get(), d.layerIdx, w, h, in, parameters, host, nullptr, scale, false, cap))
+		if (runtime.OnPreDispatch(context, 16, list.Get(), d.layerIdx, w, h, in, parameters, host, nullptr, atScale, side, cap))
 			++taken;
 		else
 			runtime.OnPostDispatch(context, 16, list.Get(), host, nullptr, cap);
@@ -479,6 +489,24 @@ bool Picture(std::vector<uint8_t>* shown = nullptr)
 			w = (w + 1u) / 2u, h = (h + 1u) / 2u;
 	}
 	Check(taken == 0u || taken == kUNetSteps, "half a U-Net");
+	return taken != 0u;
+}
+
+// A picture. True: the chain made it
+bool Picture(std::vector<uint8_t>* shown = nullptr)
+{
+	acoRuns = ordinaryRuns = acoSteps = sweptSteps = 0u, ordinaryGroups = 0u;
+	Open();
+	runtime.TickBeforeExecute(list.Get());
+	bool taken = true;
+	if (sideScale != 0)
+	{
+		taken = UNet(sideScale, true);
+		D3D12_RESOURCE_BARRIER b{};
+		b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+		list->ResourceBarrier(1u, &b);
+	}
+	taken = UNet(scale, false) && taken;
 	Move(output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
 	D3D12_TEXTURE_COPY_LOCATION src{ output.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, dst{ outputBack.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
 	dst.PlacedFootprint = print;
@@ -494,7 +522,7 @@ bool Picture(std::vector<uint8_t>* shown = nullptr)
 			std::memcpy(shown->data() + size_t(y) * kPictureW * 16u, at + size_t(y) * print.Footprint.RowPitch, size_t(kPictureW) * 16u);
 		outputBack->Unmap(0u, nullptr);
 	}
-	return taken != 0u;
+	return taken;
 }
 
 std::vector<uint8_t> ordinary; // the picture that every one has to be
@@ -683,8 +711,28 @@ void Answers(const std::filesystem::path& folder)
 	differs(3u, 8u, "step 8 writes beside the picture", "\"outside\":0,");
 }
 
-void Sizes()
+void Sizes(const std::filesystem::path& folder)
 {
+	// Two sizes in one list, whose kernels are all new: no list has the first run of two (Run)
+	Want(Mode::Off);
+	handedOut.clear(), logs.clear();
+	Install(folder);
+	sideScale = 1;
+	Anew();
+	Want(Mode::Keep);
+	Uses(0xFFFu, 400u, "the whole U-Net and one at a part of the size in one list");
+	Check(acoRuns >= 22u, "the one at a part of the size doesn't use them: " + std::to_string(acoRuns) + " runs");
+	const auto firsts = [] {
+		size_t n = 0u;
+		for (size_t at = 0u; (at = logs.find("\"first_run\"", at)) != std::string::npos; ++at)
+			++n;
+		return n;
+	};
+	// One of the steps' other kernels (SweepOf) may just have been made
+	for (uint32_t i = 0u; i < 50u && firsts() != handedOut.size(); ++i)
+		(void)Picture();
+	Check(firsts() == handedOut.size() && handedOut.size() >= 12u, "each kernel's first run is waited for once: " + std::to_string(firsts()) + " of " + std::to_string(handedOut.size()));
+	sideScale = 0;
 	// At a part of the size the first and the last step stay XeFG's own shaders
 	for (const int32_t s : { 1, 2 })
 	{
@@ -910,7 +958,7 @@ int wmain(int argc, wchar_t** argv)
 	}
 	Install(folder);
 	if (group.empty() || group == L"answers") Answers(folder);
-	if (group.empty() || group == L"sizes") Sizes();
+	if (group.empty() || group == L"sizes") Sizes(folder);
 	if (group.empty() || group == L"times") Times();
 	if (group == L"ways") Ways(folder);
 	std::printf("PASS all of it\n");

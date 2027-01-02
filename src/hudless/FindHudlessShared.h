@@ -12,6 +12,9 @@ namespace find_hudless
 	bool Ours(const void* code) noexcept; // of this dll
 	inline constexpr uint32_t kNoSource = ~0u;
 	uint32_t SourceNow() noexcept; // FindHudlessPolicy.h's, where the picture is looked for now
+	// What the game draws is followed for so long after a frame of it was asked for. A frame that takes longer comes without its picture, and the HUD is another
+	// one's for a moment: that was so with one second on a slow machine
+	inline constexpr uint32_t kFollowsMs = 5000u;
 
 	// A shown picture's, as it is compared and copied. UNKNOWN: not one of those
 	constexpr DXGI_FORMAT PictureFormat(DXGI_FORMAT f) noexcept

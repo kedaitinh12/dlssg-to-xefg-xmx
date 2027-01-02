@@ -21,6 +21,7 @@
 #include "MfgPort/Wmma/wmma_route.h"
 #include "MfgPort/Cuda/cuda_route.h"
 #include "MfgPort/Wmma/MfgUNetChainPolicy.h"
+#include "HudGrain.h"
 #include "HudTierPolicy.h"
 #include "HudByAlpha.h"
 #include "CleanTrails.h"
@@ -1059,7 +1060,7 @@ namespace
 		"AcoUNet", "AcoCompose", // on a line of its own: the others are changed often
 		"NetworkPath", "UNetScale", "UNetSideHalf", "DeepReuse", "CoarseReuse", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "RemixFrames", "VkRayQueryWave32",
 		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "CleanTrails", "PacingSpinlockSleep",
-		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "FindHudless", "HudPanels",
+		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudGrain", "HudByAlpha", "FindHudless", "HudPanels",
 		"ToneMapMatchMode", "IgnoreGameReset", "PauseInMenus", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "RayReconstructionDiffuse", "RayReconstructionReflections", "RayReconstructionParticles", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "SsgiAway", "SsgiMost", "SsgiBright", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "ComposeIntoOutput", "ComposeIntoOutputVulkan", "MfgDirectOutput", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "WarpConstantWeights", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpLate", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
@@ -1183,6 +1184,7 @@ namespace
 		Log::SetEnabled(true);
 		Log::SetCrashMiniDumpEnabled(false);
 		Plugin::options.hudAlphaComposite = false;
+		Plugin::options.hudGrain = true;
 		Plugin::options.hudByAlpha = false;
 		Plugin::options.findHudless = false;
 		Plugin::options.hudPanels = false;
@@ -1262,6 +1264,7 @@ namespace
 		f("HudTier4Auto", o.hudTier4Auto);
 		f("CleanerUiLayer", o.cleanerUiLayer);
 		f("HudAlphaComposite", o.hudAlphaComposite);
+		f("HudGrain", o.hudGrain);
 		f("HudByAlpha", o.hudByAlpha);
 		f("FindHudless", o.findHudless);
 		f("HudPanels", o.hudPanels);
@@ -2861,6 +2864,29 @@ namespace
 					   "the HUD stands still in the generated frames otherwise, and only moves with the game's own ones: with this\n"
 					   "it moves in all of them. Auto uses Tier 2 for it then, and there's no fringe of old picture around the HUD.\n"
 					   "Off by default (XEFG_HUD_ALPHA=1). New, not tried in a game yet.");
+
+			bool hudGrain = Plugin::options.hudGrain;
+			{
+				ScopedDisable dis(!hudlessUi);
+				if (api->Checkbox(!hudlessUi ? "Film grain isn't HUD (needs HUDless UI)" : "Film grain isn't HUD", &hudGrain))
+				{
+					Plugin::options.hudGrain = hudGrain;
+					api->SetBool(self, "HudGrain", hudGrain);
+					NotifySettingChanged(NoticeKind::LiveSaved, "Film grain isn't HUD");
+				}
+			}
+			if (hudGrain && hudlessUi)
+			{
+				const bool now = GetTickCount64() - HudTier::gHudGrainAtMs.load(std::memory_order_relaxed) < 2000u;
+				api->SameLine();
+				api->TextDisabled(now ? std::format("[on: the game has a grain of up to {} steps]", HudTier::gHudGrainSteps.load(std::memory_order_relaxed)).c_str() :
+					"[waiting: only for a game with film grain over its picture without HUD]");
+			}
+			HelpFor("HudGrain", "On by default. For games that give a picture without their HUD, and add film grain or dithering after it. Tier 2 and\n"
+					   "Tier 3 take those small differences for HUD otherwise, and the generated frames are dotted with pixels of the\n"
+					   "old one. Cleaner UI (Tier 4) can't use the picture at all then. With this they move along with the scene, and only what\n"
+					   "differs more stays as HUD. It looks for a grain all over the picture first, and without one nothing changes. A very\n"
+					   "faint HUD goes by it too, and may shimmer a little. Turn it off if parts of the HUD get see-through (XEFG_HUD_GRAIN=0).");
 
 			bool hudDebug = Plugin::options.hudDebugMagenta;
 			const bool hudDebugDisabled = !hudlessUi;
@@ -4897,6 +4923,20 @@ void Plugin::ApplyEnvOverrides() noexcept
 		}
 	}
 
+	if (readEnvAscii(L"XEFG_HUD_GRAIN", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.hudGrain.store(*parsed, std::memory_order_relaxed);
+			appendField("hud_grain", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_HUD_GRAIN", raw);
+		}
+	}
+
 	if (readEnvAscii(L"XEFG_PACING_MODE", raw))
 	{
 		bool invalid = false;
@@ -5343,6 +5383,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 		Plugin::options.cleanerUiLayer = cleanerUiLayer;
 	}
 	Plugin::options.hudAlphaComposite = getBoolSetting("HudAlphaComposite", false);
+	Plugin::options.hudGrain = getBoolSetting("HudGrain", true);
 	Plugin::options.hudByAlpha = getBoolSetting("HudByAlpha", false);
 	Plugin::options.findHudless = getBoolSetting("FindHudless", false);
 	Plugin::options.hudPanels = getBoolSetting("HudPanels", false);

@@ -2828,6 +2828,9 @@ int main(int argc, char** argv)
 
 		press(VK_INSERT);
 		const bool opened = until(3000.0, [&] { return Count(Text(hostLog), "menu open") == 1u; }) && play(6, nullptr);
+		// It says what language it's in with its first picture. Where the display stands still for seconds that one comes late, and none at all once it's closed again
+		if (opened && !outside)
+			until(20000.0, [&] { return Count(Text(hostLog), "the menu's language is") >= 1u; });
 		if (outside)
 			Check("the menu has the mouse while it is open", at() != window);
 		std::vector<DWORD> row;

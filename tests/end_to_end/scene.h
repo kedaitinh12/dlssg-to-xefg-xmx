@@ -26,6 +26,7 @@ struct Scene
 	float light = 1.0f;  // on the whole scene
 	int look = 0;        // which scene it is, for a cut from one to another
 	double lens = 0.0;   // the picture is seen through a lens, but for the interface: more and more of it towards the corners
+	double grain = 0.0;  // a film grain over the scene in the shown picture, of so many steps of 255 at most: another one in each picture, under the interface
 	static constexpr double kFov = 1.0; // from the top to the bottom
 
 	using Axes = std::array<std::array<double, 3>, 3>; // to the right, down and ahead
@@ -123,6 +124,14 @@ struct Scene
 		const uint32_t letter = static_cast<uint32_t>(nx / 8 + 1) * 2654435761u + static_cast<uint32_t>(std::floor(u / 352.0) * 31.0 + std::floor(v / 176.0) * 17.0) * 40503u;
 		return ((letter >> 9u) >> (nx % 8 / 2 + ny / 2 * 3)) & 1u;
 	}
+	// -1 to 1, for a pixel of the picture at t
+	static float Dot(int x, int y, double t)
+	{
+		uint32_t h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(y) * 668265263u + static_cast<uint32_t>(std::lround(t * 64.0)) * 2246822519u;
+		h = (h ^ (h >> 13)) * 1274126177u;
+		h = (h ^ (h >> 16)) * 2654435761u;
+		return static_cast<float>(h >> 12) / 524287.5f - 1.0f;
+	}
 	static double Away(double t) { const double in = t - 24.0 * std::floor(t / 24.0); return in < 12.0 ? in : 24.0 - in; }
 	// The lines of a scope, which a game draws in its picture without the interface as well: a ring, and two lines through it. Or icons there, which are wide
 	bool Scope(double x, double y) const
@@ -216,6 +225,8 @@ inline std::vector<uint32_t> Picture(const Scene& s, double t, bool eight, bool 
 			float c[3], ui[3];
 			s.Seen(x + 0.5, y + 0.5, t, c);
 			s.Marks(x + 0.5, y + 0.5, c, withInterface);
+			if (s.grain > 0.0 && withInterface)
+				for (float& v : c) v += Scene::Dot(x, y, t) * static_cast<float>(s.grain / 255.0);
 			const float a = withInterface ? s.Interface(x, y, t, ui) : 0.0f;
 			if (a > 0.0f)
 				for (int i = 0; i < 3; ++i) c[i] += (ui[i] - c[i]) * a;
