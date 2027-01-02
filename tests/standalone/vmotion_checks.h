@@ -158,12 +158,12 @@ inline void Frames(Bench& bench)
 // What the host does between: a picture that is only kept, a pause, another size, the other search. And how long one takes
 inline void Turns(Bench& bench)
 {
-	const Scene scene{ 640, 360, {} }, small{ 64, 66, { { 3.0, 1.0 }, 0.0, { 0.0, 0.0 }, 5.0 } };
+	const Scene scene{ 640, 360, {} }, tiny{ 64, 66, { { 3.0, 1.0 }, 0.0, { 0.0, 0.0 }, 5.0 } };
 	constexpr DXGI_FORMAT f = DXGI_FORMAT_R8G8B8A8_UNORM;
 	const auto at = [&](const Scene& s, double t) {
 		return Upload(bench, Draw(s.w, s.h, [&](double x, double y, double* rgb) { s.Color(x, y, t, rgb); }), static_cast<UINT>(s.w), static_cast<UINT>(s.h), f);
 	};
-	const auto one = at(scene, 0.0), two = at(scene, 1.0), three = at(small, 0.0), four = at(small, 1.0);
+	const auto one = at(scene, 0.0), two = at(scene, 1.0), three = at(tiny, 0.0), four = at(tiny, 1.0);
 	PictureMotion motion;
 	std::string why, wrong;
 	if (!one || !two || !three || !four || !motion.Init(bench.device.Get(), why) || !motion.Use(true))

@@ -75,7 +75,7 @@ Patch Take(float2 at, float reach, float range)
         p.here[i] = HereAt(at + kTap[i] * reach);
     [unroll] for (i = 0; i < kTaps; ++i)
     {
-        const float d = range > 0.0 ? Unlike(p.here[i], p.here[0]) / range : 0.0;
+        const float d = range > 0.0 ? Unlike(p.here[i], p.here[0]) / max(range, 1e-6) : 0.0;
         p.weight[i] = max(exp(-d * d), 0.05);
         p.total += p.weight[i];
     }
