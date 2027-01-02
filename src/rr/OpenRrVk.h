@@ -30,6 +30,7 @@ struct VulkanGame
 	VkInstance instance = VK_NULL_HANDLE;
 	uint32_t version = 0u; // that the instance was made for. 0: not known
 	PFN_vkGetInstanceProcAddr function = nullptr;
+	bool (*canBeHooked)(const void* code) noexcept = nullptr; // whether there is room for it in a function of Vulkan's. Null: in all of them
 };
 // In the place of next: with what OpenRR needs, and as the game asked where that can't be. Whatever the reason, the game gets its device
 VkResult CreateVulkanDevice(PFN_vkCreateDevice next, const VulkanGame& game, VkPhysicalDevice physical, const VkDeviceCreateInfo* info, const VkAllocationCallbacks* allocator,

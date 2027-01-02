@@ -204,6 +204,8 @@ SeenOpenRrVk vk;
 struct Setup
 {
 	std::vector<const char*> extensions;
+	std::vector<VkDeviceQueueCreateInfo> queues;
+	std::vector<float> ones = std::vector<float>(64u, 1.0f);
 };
 
 template <class F> F InLoader(const char* name) { return reinterpret_cast<F>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleA("vulkan-1.dll"), name))); }
@@ -219,11 +221,32 @@ int32_t OrPrepare(void* physical, const void* info, void* out, void** setup)
 	families(static_cast<VkPhysicalDevice>(physical), &n, nullptr);
 	std::vector<VkQueueFamilyProperties> has(n);
 	families(static_cast<VkPhysicalDevice>(physical), &n, has.data());
-	uint32_t taken = 0u;
-	for (uint32_t i = 0u; i < game.queueCreateInfoCount; ++i) taken += game.pQueueCreateInfos[i].queueCount;
-	if (n != 1u || has[0].queueCount != 1u || taken != 1u) vk.wrong = "the renderer has more queues than this is written for";
-	if (!vk.share) return ONR_RR_UNSUPPORTED;
 	auto* const s = new Setup;
+	s->queues.assign(game.pQueueCreateInfos, game.pQueueCreateInfos + game.queueCreateInfoCount);
+	bool found = false;
+	for (uint32_t i = 0u; i < n && !found; ++i)
+	{
+		VkDeviceQueueCreateInfo* takes = nullptr;
+		for (auto& q : s->queues)
+			if (q.queueFamilyIndex == i) takes = &q;
+		const uint32_t taken = takes ? takes->queueCount : 0u;
+		std::printf("queue family %u: %u of %u taken%s\n", i, taken, has[i].queueCount, has[i].queueFlags & VK_QUEUE_COMPUTE_BIT ? "" : ", can't compute");
+		if (!(has[i].queueFlags & VK_QUEUE_COMPUTE_BIT) || taken >= has[i].queueCount) continue;
+		if (!takes)
+		{
+			s->queues.push_back({ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO });
+			takes = &s->queues.back();
+			takes->queueFamilyIndex = i;
+		}
+		takes->queueCount = taken + 1u;
+		takes->pQueuePriorities = s->ones.data();
+		vk.family = i;
+		vk.index = taken;
+		found = true;
+	}
+	if (!found && !vk.share) return delete s, ONR_RR_UNSUPPORTED;
+	with.queueCreateInfoCount = static_cast<uint32_t>(s->queues.size());
+	with.pQueueCreateInfos = s->queues.data();
 	s->extensions.assign(game.ppEnabledExtensionNames, game.ppEnabledExtensionNames + game.enabledExtensionCount);
 	s->extensions.push_back(VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME);
 	with.enabledExtensionCount = static_cast<uint32_t>(s->extensions.size());
@@ -237,8 +260,8 @@ int32_t OrFinish(void* setup, void* device, uint32_t* family, uint32_t* index)
 	delete static_cast<Setup*>(setup);
 	++vk.finished;
 	if (!device) return ++vk.failed, ONR_RR_UNSUPPORTED;
-	*family = 0u;
-	*index = 0u;
+	*family = vk.family;
+	*index = vk.index;
 	return ONR_RR_OK;
 }
 void TakeDevice(const OnrRrVkDevice& device) { vk.given = device; }

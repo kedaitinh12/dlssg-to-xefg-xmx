@@ -43,8 +43,10 @@ struct SeenOpenRr
 // The same for a Vulkan game, where amd.cpp is built with END_TO_END_VULKAN (ray_reconstruction_vulkan.cpp)
 struct SeenOpenRrVk
 {
-	// For the test to set: the game's only queue is given out as the runtime's, which a software renderer with a single one needs. It isn't used
+	// For the test to set: where the game has taken every queue, one of its own is given out as the runtime's, which a software renderer with a single one
+	// needs. It isn't used
 	bool share = true;
+	uint32_t family = 0u, index = 0u; // what was given
 	uint32_t asked = 0u, prepared = 0u, finished = 0u, failed = 0u; // devices. failed: finished without one
 	uint32_t recorded = 0u, over = 0u, ended = 0u; // pictures, command buffers that are said to be over, devices that end
 	uint32_t madeAtEnd = 0u, goneAtEnd = 0u;       // contexts, when the device did
@@ -53,5 +55,4 @@ struct SeenOpenRrVk
 	OnrRrVkDevice given{};
 	OnrRrFrame frame{};
 	OnrRrVkImage color{}, depth{}, motion{}, normals{}, diffuse{}, specular{}, output{};
-	const char* wrong = nullptr;
 };

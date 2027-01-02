@@ -192,6 +192,8 @@ bool FollowTheEnd(const VulkanGame& game, PFN_vkGetDeviceProcAddr function, VkDe
 		const auto own = [code](auto hook) { using H = decltype(hook); return code == H::at || code == reinterpret_cast<void*>(&H::Call); };
 		if (own(DestroyHook<0>{}) || own(DestroyHook<1>{}) || own(DestroyHook<2>{}))
 			any = true;
+		else if (game.canBeHooked && !game.canBeHooked(code))
+			continue;
 		else if (!DestroyHook<0>::at)
 			any = DestroyHook<0>::Put(code) || any;
 		else if (!DestroyHook<1>::at)

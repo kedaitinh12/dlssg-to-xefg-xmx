@@ -5,7 +5,7 @@
 // the graphics card is done.
 //
 //   ray_reconstruction_vulkan <the mod's dll> [alone|early], with OpenNrRrRuntime.dll beside it, built from amd.cpp with END_TO_END_VULKAN
-//   alone: the game has taken the only queue, as on this renderer, and the runtime gets none
+//   alone: the game takes every queue, and the runtime gets none
 //   early: OptiScaler starts the plugin after the game has made its device. The mod's early loader was there, and OptiScaler.ini says that OpenRR is on
 
 #include "amd.h"
@@ -95,7 +95,7 @@ NGXHandle* Scene(Vulkan& gpu, const Functions& ngx, const SeenOpenRr& seen, Seen
 	if (!feature) return nullptr;
 	Expect(seen.create.max_render_width == kW && seen.create.max_render_height == kH && seen.create.output_width == kOutW && seen.create.output_height == kOutH, "the sizes that it is made for");
 	Expect(!seen.create.d3d12_device && vk.given.size == sizeof(vk.given) && vk.given.api_version >= VK_API_VERSION_1_3 && vk.given.instance == gpu.Instance() &&
-			vk.given.physical_device == gpu.Physical() && vk.given.device == gpu.Device() && vk.given.queue_family == 0u && vk.given.queue_index == 0u, "the game's own device is given");
+			vk.given.physical_device == gpu.Physical() && vk.given.device == gpu.Device() && vk.given.queue_family == vk.family && vk.given.queue_index == vk.index, "the game's own device is given");
 
 	const uint32_t w = kW + shift, h = kH + shift;
 	const uint32_t color = gpu.Texture(w, h, Kind::Picture, false), depth = gpu.Texture(w, h, Kind::Depth, false), motion = gpu.Texture(w, h, Kind::Motion, false),
@@ -214,6 +214,8 @@ int main(int argc, char** argv)
 		return f && f(&api, &gPlugin);
 	};
 	Vulkan gpu(true);
+	gpu.generates = false;
+	gpu.takesAll = alone;
 	const HMODULE mod = gpu.Start(dll.string().c_str(), [&](HMODULE module) {
 		if (!early) return init(module);
 		const auto loader = reinterpret_cast<void (*)(const char*)>(reinterpret_cast<void*>(GetProcAddress(module, "XeFgEarlyBootstrap")));
@@ -222,8 +224,7 @@ int main(int argc, char** argv)
 	});
 	if (!mod || (early && !init(mod))) return std::printf("FAIL: the mod doesn't start\n"), 3;
 
-	Expect(vk.asked == 1u && !vk.wrong, "the runtime is asked when the game makes its device");
-	if (vk.wrong) std::printf("  %s\n", vk.wrong);
+	Expect(vk.asked == 1u, "the runtime is asked when the game makes its device");
 	const bool has = gpu.Function("vkCmdSetLineStippleEXT") != nullptr;
 
 	const OptiGetProcFn get = gPlugin.named["OpenRR (dlssg-to-xefg)"];
@@ -236,7 +237,7 @@ int main(int argc, char** argv)
 	if (alone)
 	{
 		Expect(!has && vk.prepared == 0u && vk.finished == 0u, "the game's device is as the game wants it");
-		Expect(MenuSays("has no queue left for OpenRR, the game takes all that can compute (1 of 1)"), "the menu says why, before the game asks for ray reconstruction");
+		Expect(MenuSays("has no queue left for OpenRR, the game takes all that can compute ("), "the menu says why, before the game asks for ray reconstruction");
 		Expect(start(gpu.Device()) != NGX_SUCCESS, "OptiScaler hears that it can't be used");
 		NGXHandle* feature = nullptr;
 		Parameters p;
@@ -264,7 +265,7 @@ int main(int argc, char** argv)
 		NGXHandle* const second = Scene(gpu, ngx, seen, vk, 9u, true);
 		if (second) Expect(ngx.release(second) == NGX_SUCCESS, "ReleaseFeature");
 		(void)Scene(gpu, ngx, seen, vk, 0u, false);
-		Expect(LogSays(folder, "has what it needs, and queue 0 of family 0 for itself"), "the log says that the game's device is ready");
+		Expect(LogSays(folder, "has what it needs, and queue "), "the log says that the game's device is ready");
 		Expect(LogSays(folder, "OpenRR: the game gives on Vulkan "), "the log says what the game gives");
 		if (early) Expect(LogSays(folder, "OpenRR: on in OptiScaler.ini"), "the log says that OptiScaler.ini was read");
 	}
