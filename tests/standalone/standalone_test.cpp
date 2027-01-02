@@ -1693,7 +1693,10 @@ void MeasureChecks(const std::wstring& folder, const std::vector<Shown>& all)
 			continue;
 		}
 		const double took = one + 1u < gPlayed.size() ? gPlayed[one + 1u].back - gPlayed[one].back : -1.0;
-		wrong(took < 0.0 || std::fabs(starts[i].frame - took) > 2.0 * furthest + 0.01, next == one + 1u ? "a picture's time" : "the time of a picture before one that isn't shown", starts[i].frame, took);
+		// The game looks at its clock behind the front. For how long is known where a line of the file starts, but not at the end of a picture that isn't shown, so
+		// that may be later by as much as Windows takes for something else: 0.03 ms in Standalone 332, and 10 ms in 242
+		const double near_ = 2.0 * furthest + 0.01, late = next == one + 1u ? near_ : near_ + 10.0;
+		wrong(took < 0.0 || starts[i].frame - took > near_ || took - starts[i].frame > late, next == one + 1u ? "a picture's time" : "the time of a picture before one that isn't shown", starts[i].frame, took);
 		if (next == one + 1u)
 			wrong(std::fabs(starts[i].start + starts[i].frame - starts[i + 1u].start) > 0.001, "the next start", starts[i].start + starts[i].frame, starts[i + 1u].start);
 		else // is[] counts by the call before, so the picture that is missing is one further
