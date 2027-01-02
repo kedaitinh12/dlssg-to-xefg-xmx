@@ -6,6 +6,7 @@
 #include "HudTierPass.h"
 #include "Log.h"
 #include "MfgPort/OpticalD3d12Policy.h"
+#include "StackRoom.h"
 #include "Util.h"
 
 #include <d3dcompiler.h>
@@ -505,7 +506,7 @@ bool HudPanels::EnsurePasses()
 				return false;
 			pd.CS = { code->GetBufferPointer(), code->GetBufferSize() };
 		}
-		if (badResult_ = device_->CreateComputePipelineState(&pd, IID_PPV_ARGS(pipelines_[i].ReleaseAndGetAddressOf())); FAILED(badResult_))
+		if (badResult_ = stack_room::ComputePipeline(device_, &pd, IID_PPV_ARGS(pipelines_[i].ReleaseAndGetAddressOf())); FAILED(badResult_))
 		{
 			badEntry_ = pass.entry;
 			return false;

@@ -792,6 +792,21 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "The $bits-bit test failed" }
           }
 
+      # src/StackRoom.h with threads and fibers that have as little of it as in some games, and with both values of XEFG_STACK_ROOM
+      - name: A game's thread with little stack
+        shell: pwsh
+        run: |
+          $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          New-Item -ItemType Directory -Path obj\stack_room_test -Force | Out-Null
+          cmd /c "call `"$vsPath\VC\Auxiliary\Build\vcvars64.bat`" >nul && cl /nologo /O2 /EHsc /std:c++20 /W4 /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE tests\windows\stack_room_test.cpp /Fe:obj\stack_room_test\stack_room_test.exe /Fo:obj\stack_room_test\"
+          if ($LASTEXITCODE -ne 0) { throw "tests\windows\stack_room_test.cpp doesn't build" }
+          foreach ($mode in "", "0", "1") {
+            Write-Host "=== XEFG_STACK_ROOM=$mode"
+            $arguments = @(if ($mode) { $mode })
+            & obj\stack_room_test\stack_room_test.exe @arguments
+            if ($LASTEXITCODE -ne 0) { throw "The test failed, 0x$('{0:x8}' -f $LASTEXITCODE)" }
+          }
+
       # The checks of the DXIL run beside this job, on files made by the same DXC from the same HLSL
       - name: All of Delta-FG's shaders are in the package
         shell: pwsh
@@ -2498,6 +2513,51 @@ jobs:
           python tests\end_to_end\recording_test.py -rr e2e\rr\given
           if ($LASTEXITCODE -ne 0) { throw "What the mod recorded isn't what it was given" }
 
+      # A game that calls from a thread with 192 KB of stack, one whose queue is an overlay's, and one that tells when it shows its menu. The frames have
+      # to be those of the plain game, bit for bit, and the log has to say that the other way was gone
+      - name: A game's small stack, its queue and its menus
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments, [string]$says = "") {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -debug -before 20 @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "Room on the stack|game_queue|The game (says|shows|has said)" } | Select-Object -First 16
+            if ($code -eq 0 -and $says -and -not (Select-String -Quiet -SimpleMatch $says (Get-ChildItem e2e\*.log))) { Write-Host "the log doesn't say: $says"; $code = 1 }
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $four = "-set", "HudTierMode=5", "-frames", "3"
+          $same = "-against", "e2e\stack.bin", "-atmost", "0", "0"
+          Run "As usual" ($four + ("-save", "e2e\stack.bin")) '"runs_the_list":true'
+          Run "A thread with 192 KB of stack" ($four + $same + ("-stack", "192")) "too little for XeFG's start"
+          Run "An overlay's queue" ($four + $same + "-overlay") '"watched":"from_now"'
+          Run "A game that always says that it shows something else" ($four + $same + "-always")
+          Run "A game's menu" ($four + ("-menus", "8", "-status", "No generated frames in the game's menus | [on]")) "The game shows its own frames again"
+          Run "A game's menu, with PauseInMenus off" ($four + ("-menus", "8", "-set", "PauseInMenus=0"))
+          # More of the mod's own passes, each with pipelines of its own, and the smaller model
+          $more = "-set", "NetworkPath=5", "-set", "SharpMotion=1", "-set", "CleanTrails=1", "-set", "HudPanels=1", "-set", "HudTierMode=4", "-set", "OpticalComposeD3D12=1", "-status", "Sharper motion | on", "-status", "GhostBuster (experimental) | [on]"
+          Run "More passes" ($more + ("-save", "e2e\more.bin"))
+          Run "More passes, a thread with 192 KB of stack" ($more + ("-stack", "192", "-against", "e2e\more.bin", "-atmost", "0", "0")) "too little for XeFG's start"
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+          # To see, not to pass: what becomes of the same thread without it. Microsoft's renderer may get by with what it has, a graphics driver need not
+          Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+          $env:XEFG_STACK_ROOM = "0"
+          & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -before 20 -stack 192 @four | Select-Object -Last 2
+          Write-Host ("192 KB and nothing done about it: exit code 0x{0:x8}" -f $LASTEXITCODE)
+          Remove-Item env:XEFG_STACK_ROOM
+          Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+          Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+          exit 0
+
   # src/vulkan/AcoVulkan.cpp with XeFG's own U-Net: lavapipe can't run AMD's machine code, so the kernels are tests/aco/stand_in.comp. What is compared, used and given up is
   # what an RX 7000 would have, and so are the memory and the images around it, for Vulkan's validation. How AMD's driver takes the kernels, this doesn't show (aco.yml has
   # a made-up one)
@@ -2892,6 +2952,35 @@ jobs:
             python tests\end_to_end\recording_test.py e2e\given e2e\given.txt
             if ($LASTEXITCODE -ne 0) { $failed += "what was recorded" }
           }
+          if ($failed) { throw "Failed: $($failed -join '; ')" }
+
+      # As on Direct3D 12, where a queue is named as well. Vulkan's are all seen by the mod as they are
+      - name: A game's small stack and its menus
+        if: ${{ !cancelled() && matrix.part == 11 }}
+        shell: pwsh
+        run: |
+          $failed = @()
+          function Run([string]$name, [string[]]$arguments, [string]$says = "") {
+            Write-Host "=== $name"
+            Remove-Item "$env:LOCALAPPDATA\dlssg-to-xefg\*latch*" -ErrorAction SilentlyContinue
+            Get-ChildItem e2e -Recurse -File | Where-Object Name -match "latch|\.log$|\.session$" | Remove-Item
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & e2e\end_to_end.exe e2e\dlssg_to_xefg_intel_is_better.dll -vulkan -debug -before 20 @arguments
+            $code = $LASTEXITCODE
+            Write-Host "$([int]$clock.Elapsed.TotalSeconds) s"
+            Get-Content e2e\*.log | Where-Object { $_ -match "Room on the stack|game_queue|The game (says|shows|has said)" } | Select-Object -First 16
+            if ($code -eq 0 -and $says -and -not (Select-String -Quiet -SimpleMatch $says (Get-ChildItem e2e\*.log))) { Write-Host "the log doesn't say: $says"; $code = 1 }
+            if ($code -eq 0) { return }
+            $script:failed += $name
+            Write-Host ("exit code 0x{0:x8}, the mod's log:" -f $code)
+            Get-Content e2e\*.log | Where-Object { $_ -notmatch "MfgPort shader_|tex_alloc|vram_snapshot|pso_role" } | Select-Object -Last 100
+          }
+          $four = "-set", "HudTierMode=5", "-frames", "3"
+          $same = "-against", "e2e\stack.bin", "-atmost", "0", "0"
+          Run "As usual" ($four + ("-save", "e2e\stack.bin"))
+          Run "A thread with 192 KB of stack" ($four + $same + ("-stack", "192")) "too little for XeFG's start"
+          Run "A game that always says that it shows something else" ($four + $same + "-always")
+          Run "A game's menu" ($four + ("-menus", "8", "-status", "No generated frames in the game's menus | [on]")) "The game shows its own frames again"
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # Light and reflections through OptiScaler's calls on Vulkan, which ssgi.yml has on Direct3D 12

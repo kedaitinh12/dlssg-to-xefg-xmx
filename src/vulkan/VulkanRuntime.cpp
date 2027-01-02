@@ -25,9 +25,11 @@
 #include "../LensInputs.h"
 #include "../MvEdgeFixPolicy.h"
 #include "../SceneCut.h"
+#include "../StackRoom.h"
 #include "../CurvedFrames.h"
 #include "../StillShadows.h"
 #include "../FineFlow.h"
+#include "../GamePause.h"
 #include "../LastView.h"
 #include "../Log.h"
 #include "../MfgKernels.h"
@@ -623,6 +625,7 @@ namespace
 		uint64_t profSlot = 0;
 		uint32_t coopParitySeq = 0;
 		FgResetPolicy::GameResetStormDetector resetStormDetector;
+		game_pause::Watch gamePause;
 		bool profWritten[kProfRing]{};
 		bool profNotReadyCounted[kProfRing]{};
 		uint32_t profGenFrames[kProfRing]{};
@@ -1851,7 +1854,7 @@ namespace
 		if (d.reason != "not_initialized" && d.reason != "pending")
 			return false;
 
-		const bool prepared = PrepareDevice(d);
+		const bool prepared = stack_room::Do("the Vulkan runtime's start", [&d] { return PrepareDevice(d); });
 		Publish(d);
 
 		return prepared;
@@ -2265,7 +2268,7 @@ namespace
 			gDevice.opticalLatchArmed = false;
 		};
 		xvk::SetOpticalOutput(d3d, VulkanPolicy::OpticalOutputBits(static_cast<uint32_t>(format)), inverted ? 1 : 0, model);
-		xefgd_result_t result = CallXeFG("CreateContext", [&] { return XeFG::CreateContext(d3d, &context); });
+		xefgd_result_t result = stack_room::Do("XeFG's context", [&] { return CallXeFG("CreateContext", [&] { return XeFG::CreateContext(d3d, &context); }); });
 
 		if (result != XEFGD_RESULT_SUCCESS || !context)
 		{
@@ -2286,6 +2289,8 @@ namespace
 		// Automatic: from the inputs given, the HUDless color and the UI texture
 		init.uiMode = wantedUiMode;
 
+		// The bypass is kept per thread, so it's set where XeFG runs
+		stack_room::Do("XeFG's start", [&]
 		{
 			MfgKernels::ScopedBypassNativeReplacements bypassNativeReplacements;
 			if (VulkanPolicy::NeedsHdrBootstrapReinit(static_cast<uint32_t>(format), MaxGenerated, d.hdrBootstrapped))
@@ -2304,7 +2309,7 @@ namespace
 				}
 			}
 			result = CallXeFG("Init", [&] { return XeFG::Init(context, init); });
-		}
+		});
 
 		if (result != XEFGD_RESULT_SUCCESS)
 		{
@@ -5143,7 +5148,11 @@ namespace
 			const bool disableInterp = parameters->GetOr<uint32_t>("DLSSG.OutputDisableInterpolation", 0) != 0;
 			const bool ignoreGameResetEval = Plugin::options.ignoreGameReset.load(std::memory_order_relaxed);
 			const bool resetRequested = !ignoreGameResetEval && (parameters->GetOr<uint32_t>("DLSSG.Reset", 0) != 0);
-			const bool interpolate = parameters->GetOr<uint32_t>("DLSSG.EnableInterp", 1) != 0 && !disableInterp;
+			// The same where the game only says that it shows a menu or a film (GamePause.h)
+			if (index == 1u)
+				game_pause::First(f.gamePause, Plugin::options.pauseInMenus.load(std::memory_order_relaxed),
+					parameters->GetOr<uint32_t>("DLSSG.NotRenderingGameFrames", 0u) != 0u, [](const char* line) { Log::Info("{}", line); });
+			const bool interpolate = parameters->GetOr<uint32_t>("DLSSG.EnableInterp", 1) != 0 && !disableInterp && !f.gamePause.paused;
 			if (index == 1u && xefg_measure::WantsRealFrames())
 			{
 				++f.measureRealFrameId;

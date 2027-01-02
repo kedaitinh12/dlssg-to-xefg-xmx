@@ -211,6 +211,7 @@ namespace Plugin
 		std::atomic_int32_t nvDlssPreset = 0, nvDlssdPreset = 0;
 		// Ignores game-supplied DLSSG.Reset (fixes games that spam Reset=1 every frame; internal safety resets still apply)
 		std::atomic_bool ignoreGameReset = false;
+		std::atomic_bool pauseInMenus = true; // PauseInMenus, GamePause.h
 		// O1a D3D12 queue overlap: 0 = Off (Overlap=0 / XEFG_OVERLAP=0), 1 = Host only (Overlap=1 / XEFG_OVERLAP=1),
 		// 2 = Host + DLSS-G (default). It only arms when the queue pattern allows it.
 		std::atomic_int32_t overlapMode = 2;

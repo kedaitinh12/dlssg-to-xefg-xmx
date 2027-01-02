@@ -16,6 +16,8 @@ A result that says *not_sure* had two sides with different clocks. Measure again
 2. Press **Default Settings**, save, restart.
 3. Take other overlays and mods out (RTSS, ReShade, Steam's overlay) and put them back one at a time.
 4. After a crash the mod leaves out what it crashed in at the next start, and the tab names it.
+5. If the game closes at once when frame generation starts and no log says why, start it with the environment variable `XEFG_STACK_ROOM=1`: all of the mod's start then
+   runs on threads with a large stack of their own. By itself it does that only where the game's thread has too little left, and the log says so (*Room on the stack*).
 
 Known beside OptiScaler, and not by this mod:
 

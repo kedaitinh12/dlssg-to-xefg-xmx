@@ -5,6 +5,7 @@
 #include "Log.h"
 #include "MfgPort/HdrConvert.h"
 #include "Plugin.h"
+#include "StackRoom.h"
 #include "Util.h"
 
 #include <Windows.h>
@@ -133,7 +134,7 @@ bool Hdr16::CreatePass(ID3D12Device* d)
 	if (SUCCEEDED(hr))
 		hr = d->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&heap));
 	if (SUCCEEDED(hr))
-		hr = d->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pipeline));
+		hr = stack_room::ComputePipeline(d, &desc, IID_PPV_ARGS(&pipeline));
 	failed = FAILED(hr);
 	if (failed)
 		Log::Error("16-bit HDR: the pass that converts it for XeFG couldn't be created ({:#010x})", static_cast<uint32_t>(hr));

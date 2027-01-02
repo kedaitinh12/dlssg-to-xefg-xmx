@@ -10,6 +10,7 @@
 #include <fstream>
 #include "HudTierPolicy.h"
 #include "CleanTrailsPolicy.h"
+#include "GamePause.h"
 #include "CurvedFrames.h"
 #include "InterpolationTimePolicy.h"
 #include <string_view>
@@ -13301,6 +13302,33 @@ int main()
 		CHECK(verdict(kAniso, kAddressWrap, kAddressWrap) == Verdict::eBias && verdict(kAniso, kAddressClamp, kAddressClamp) == Verdict::eBias); // a decal's or a leaf's
 		CHECK(verdict(kAniso, kAddressClamp, kAddressClamp, 0.0f) == Verdict::eNoMips && verdict(kAniso | 1u << kFilterReductionShift, kAddressClamp, kAddressClamp) == Verdict::eComparison);
 		CHECK(verdict(0u, kAddressWrap, kAddressWrap) == Verdict::ePoint);
+	}
+
+	{
+		// What a game says of its menus and films (GamePause.h)
+		using game_pause::News;
+		const auto run = [](game_pause::Watch& w, uint32_t frames, bool gone, bool wanted = true) {
+			News last = News::None;
+			for (uint32_t i = 0u; i < frames; ++i)
+				if (const News n = w.Next(wanted, gone); n != News::None) last = n;
+			return last;
+		};
+		game_pause::Watch w;
+		CHECK(run(w, 29u, false) == News::None && run(w, 5u, true) == News::None && !w.paused); // not shown for long enough
+		CHECK(run(w, 30u, false) == News::None && run(w, 1u, true) == News::None && !w.paused); // one frame alone is no menu
+		CHECK(run(w, 1u, false) == News::None && run(w, 1u, true) == News::None && !w.paused && run(w, 1u, true) == News::Paused && w.paused);
+		CHECK(run(w, 5000u, true) == News::None && w.paused); // a menu as long as it takes
+		CHECK(run(w, 1u, false) == News::Resumed && !w.paused); // at once
+		CHECK(run(w, 10u, false) == News::None && run(w, 10u, true) == News::None && !w.paused); // it comes and goes: not gone by
+		CHECK(run(w, 30u, false) == News::None && run(w, 2u, true) == News::Paused);
+		CHECK(run(w, 1u, true, false) == News::None && !w.paused); // the setting turned off in the menu
+		CHECK(run(w, 100u, true, true) == News::None && !w.paused); // and on again: from the next menu on
+		for (uint32_t i = 0u; i < 300u; ++i) CHECK(w.Next(true, i % 3u != 0u) == News::None && !w.paused); // every third frame only
+		game_pause::Watch always;
+		CHECK(run(always, 599u, true) == News::None && run(always, 1u, true) == News::NotGoneBy && run(always, 5000u, true) == News::None && !always.paused);
+		CHECK(run(always, 30u, false) == News::None && run(always, 2u, true) == News::Paused); // once it shows its own, its word counts
+		for (const News n : { News::Paused, News::Resumed, News::NotGoneBy }) CHECK(game_pause::Say(n) != nullptr);
+		CHECK(game_pause::Say(News::None) == nullptr);
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

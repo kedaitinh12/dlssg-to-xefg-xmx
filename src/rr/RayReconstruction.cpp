@@ -14,6 +14,7 @@
 #include "../MfgPort/AdapterIdentity.h"
 #include "../RealVendor.h"
 #include "../RealVendorPolicy.h"
+#include "../StackRoom.h"
 #include "../Util.h"
 #include "../recording/Recording.h"
 #include "../standalone/front/Upscaler.h"
@@ -794,7 +795,7 @@ NGXResult CreateFeature(ID3D12GraphicsCommandList* list, uint32_t feature, NGXPa
 {
 	if (feature != kRayReconstruction)
 		return NGX_FAIL_FEATURE_NOT_SUPPORTED;
-	return list && parameters && handle ? Create(list, *parameters, handle) : NGX_FAIL_INVALID_PARAMETER;
+	return list && parameters && handle ? stack_room::Do("ray reconstruction's start", [&] { return Create(list, *parameters, handle); }) : NGX_FAIL_INVALID_PARAMETER;
 }
 NGXResult EvaluateFeature(ID3D12GraphicsCommandList* list, const NGXHandle* handle, const NGXParameter* parameters, void*)
 {

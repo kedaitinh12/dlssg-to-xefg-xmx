@@ -6,6 +6,7 @@
 #include "HudShaderCache.h"
 #include "Log.h"
 #include "MfgPort/OpticalD3d12Policy.h"
+#include "StackRoom.h"
 #include "Util.h"
 
 #include <d3dcompiler.h>
@@ -390,7 +391,7 @@ bool HudByAlpha::EnsurePasses()
 				return false;
 			pd.CS = { code->GetBufferPointer(), code->GetBufferSize() };
 		}
-		if (FAILED(device_->CreateComputePipelineState(&pd, IID_PPV_ARGS(pipelines_[i].ReleaseAndGetAddressOf()))))
+		if (FAILED(stack_room::ComputePipeline(device_, &pd, IID_PPV_ARGS(pipelines_[i].ReleaseAndGetAddressOf()))))
 			return false;
 	}
 	D3D12_DESCRIPTOR_HEAP_DESC hd{};

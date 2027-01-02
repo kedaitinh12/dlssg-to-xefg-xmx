@@ -3,6 +3,7 @@
 #include "SharperEdge.h"
 #include "StillShadows.h"
 #include "FineFlow.h"
+#include "GamePause.h"
 #include "PerfOptions.h"
 #include "MfgPort/OpticalD3d12.h"
 #include "MfgPort/Dp4aNetworkPort.h"
@@ -1001,7 +1002,7 @@ namespace
 		"NetworkPath", "UNetScale", "UNetSideHalf", "DeepReuse", "CoarseReuse", "Model16UNet", "HudlessUi", "CameraCutDetection", "VramGuard", "AutoVrrPacing", "VulkanSourcePacing", "VkAmdAntiLag", "RemixFrames", "VkRayQueryWave32",
 		"D3D12VulkanWmmaBridge", "D3D12NativeWmma", "D3D12VulkanWmmaQueue", "UiTransitionCooldown", "GhostBuster", "CleanTrails", "PacingSpinlockSleep",
 		"DepthInvertedOverride", "JitteredMvOverride", "MvEdgeFixMode", "UiAlphaMode", "HudTierMode", "HudTierModeVersion", "HudTier4Auto", "CleanerUiLayer", "HudAlphaComposite", "HudByAlpha", "HudPanels",
-		"ToneMapMatchMode", "IgnoreGameReset", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
+		"ToneMapMatchMode", "IgnoreGameReset", "PauseInMenus", "Logging", "CrashMiniDump", "FreezeStacks", "ForceDRED", "WmmaGpuBench", "CoopLayerBench",
 		"RayReconstruction", "RayReconstructionStability", "RayReconstructionDetail", "RayReconstructionMarked", "OwnRr", "OpenRr", "OpenRrMode", "OpenRrMarked", "OpenRrSkin", "OpenRrEven", "Ssgi", "SsgiLight", "SsgiShade", "SsgiReach", "SsgiQuality", "SsgiShow", "SsgiStates", "SsgiRelief", "SsgiAway", "SsgiMost", "SsgiBright", "Ssr", "SsrStrength", "SsrBlur", "NvDlss", "NvDlssDlls", "NvDlssPreset", "NvDlssdPreset",
 		"XeFgHostMode", "HostPacingMode", "HostFlipMetering", "HalfInputs", "CoopRdna3RegMode", "CoopMatTune", "ShareFlows", "ComposeIntoOutput", "ComposeIntoOutputVulkan", "MfgDirectOutput", "Overlap", "OverlapPacing", "RewrittenWarp", "VulkanWarpAnyAmd", "RewrittenWarpD3D12", "RewrittenWarpAll", "WarpConstantWeights", "OpticalCompose", "OpticalComposeD3D12", "HostLowLatency", "XmxPasses", "HostXmxPasses", "HostFrameWarp", "HostWarpMost", "HostWarpNear", "HostWarpWeapon", "HostWarpOrbit", "HostWarpLate", "HostWarpMemory", "HostPacingYields", "HostSteadyFrameTime", "ColumnSplatD3D12", "ComposeWave32", "FastNetworksD3D12", "SharpMotion", "SharpMotionOnAmd", "FineFlow", "CurvedFrames", "StillShadows", "SharperEdge", "SkipWaits", "FastNetworks", "ColumnSplat", "CudaChain"
 	};
@@ -1114,6 +1115,7 @@ namespace
 		Plugin::options.cleanerUiLayer = true;
 		Plugin::options.toneMapMatchMode = 0;
 		Plugin::options.ignoreGameReset = false;
+		Plugin::options.pauseInMenus = true;
 		Plugin::options.logging = true;
 		Plugin::options.forceDred = false;
 		Plugin::options.crashMiniDump = false;
@@ -1192,6 +1194,7 @@ namespace
 		f("DepthInvertedOverride", o.depthInvertedOverride);
 		f("JitteredMvOverride", o.jitteredMvOverride);
 		f("IgnoreGameReset", o.ignoreGameReset);
+		f("PauseInMenus", o.pauseInMenus);
 		f("HudlessUi", o.hudlessUi);
 		f("HudTierMode", o.hudTierMode);
 		f("HudTier4Auto", o.hudTier4Auto);
@@ -3018,6 +3021,23 @@ namespace
 			}
 			HelpMarker("Fixes rare games where frame generation stutters or turns itself off\n"
 					   "every frame because the game keeps sending false reset signals.");
+
+			bool pauseInMenus = Plugin::options.pauseInMenus;
+			if (api->Checkbox("No generated frames in the game's menus", &pauseInMenus))
+			{
+				Plugin::options.pauseInMenus = pauseInMenus;
+				api->SetBool(self, "PauseInMenus", pauseInMenus);
+				NotifySettingChanged(NoticeKind::LiveSaved, "No generated frames in the game's menus");
+			}
+			if (pauseInMenus)
+			{
+				api->SameLine();
+				api->TextDisabled(game_pause::gPaused.load(std::memory_order_relaxed) ? "[the game is in one now]"
+					: game_pause::gNotGoneBy.load(std::memory_order_relaxed) ? "[this game always says so, not gone by]" : "[on]");
+			}
+			HelpMarker("On by default. Many games tell DLSS when they show a menu or a film instead of their own frames. Nothing is\n"
+					   "generated then: the pointer and the text stay sharp, and the graphics card has less to do.\n"
+					   "Turn it off if a game's films or menus should run with generated frames. Without effect in games that say nothing.");
 		}
 
 		if (Group("rr", "Ray reconstruction", false))
@@ -4514,6 +4534,20 @@ void Plugin::ApplyEnvOverrides() noexcept
 		}
 	}
 
+	if (readEnvAscii(L"XEFG_PAUSE_IN_MENUS", raw))
+	{
+		bool invalid = false;
+		if (const auto parsed = EnvOverridePolicy::ParseBoolEnv(raw, &invalid); parsed.has_value())
+		{
+			Plugin::options.pauseInMenus.store(*parsed, std::memory_order_relaxed);
+			appendField("pause_in_menus", *parsed ? "on" : "off");
+		}
+		else if (invalid)
+		{
+			appendInvalid("XEFG_PAUSE_IN_MENUS", raw);
+		}
+	}
+
 	if (readEnvAscii(L"XEFG_COMPOSE_INTO_OUTPUT", raw))
 	{
 		bool invalid = false;
@@ -5021,6 +5055,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.hudPanels = getBoolSetting("HudPanels", false);
 	Plugin::options.toneMapMatchMode = std::clamp(getIntSetting("ToneMapMatchMode", 0), 0, 2);
 	Plugin::options.ignoreGameReset = getBoolSetting("IgnoreGameReset", Plugin::options.ignoreGameReset);
+	Plugin::options.pauseInMenus = getBoolSetting("PauseInMenus", Plugin::options.pauseInMenus);
 	{
 		bool overlapIntExplicit = false;
 		const int32_t ovInt = getIntSetting("Overlap", -1, &overlapIntExplicit);
