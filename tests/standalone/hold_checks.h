@@ -5,6 +5,7 @@
 // Included by standalone_test.cpp, after upscale_checks.h.
 
 #include "../../src/host/HostHold.h"
+#include "../../src/standalone/AfterPresent.h"
 
 #include <thread>
 
@@ -209,6 +210,29 @@ inline Played Play(Bench& bench, IDXGISwapChain1& chain, ID3D12Fence* gate, ID3D
 	return p;
 }
 
+inline void Presents(Bench& bench)
+{
+	ComPtr<ID3D12CommandQueue> shows;
+	const D3D12_COMMAND_QUEUE_DESC q{};
+	if (FAILED(bench.device->CreateCommandQueue(&q, IID_PPV_ARGS(&shows))))
+		return Check("A time stamp behind each present", false);
+	xemfg_standalone::AfterPresent after;
+	const bool off = !after.On();
+	after.Send(shows.Get(), 0u); // nothing yet
+	bool sent = after.Make(bench.device.Get()) && after.On();
+	ComPtr<ID3D12Fence> fence;
+	sent = sent && SUCCEEDED(bench.device->CreateFence(0u, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
+	for (uint64_t turn = 0u; sent && turn < 12u; ++turn)
+	{
+		if (turn >= after.kLists && fence->GetCompletedValue() < turn - after.kLists + 1u)
+			sent = SUCCEEDED(fence->SetEventOnCompletion(turn - after.kLists + 1u, bench.event)) && WaitForSingleObject(bench.event, 5000u) == WAIT_OBJECT_0;
+		after.Send(shows.Get(), turn);
+		sent = sent && SUCCEEDED(shows->Signal(fence.Get(), turn + 1u));
+	}
+	sent = sent && SUCCEEDED(fence->SetEventOnCompletion(12u, bench.event)) && WaitForSingleObject(bench.event, 5000u) == WAIT_OBJECT_0 && SUCCEEDED(bench.device->GetDeviceRemovedReason());
+	Check("A time stamp behind each present", off && sent);
+}
+
 inline void Run()
 {
 	Bench bench;
@@ -218,6 +242,7 @@ inline void Run()
 		Check("Low latency: the bench opens", false);
 		return;
 	}
+	Presents(bench);
 	Chain chain(drawn.Get());
 	IDXGISwapChain1* volatile seen = &chain; // called through its table, as a game does
 	uint64_t number = 0u;

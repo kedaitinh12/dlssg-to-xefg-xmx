@@ -356,6 +356,11 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	Tip("XeFG: Intel's network, with the most quality.\n"
 		"Frayxel: a search for the motion in the pictures and a blend, without a network. It runs on every graphics card and needs no\n"
 		"libxess_fg.dll. Things that move in front of others have rougher edges. It also takes over where XeFG can't run.");
+	ImGui::Checkbox("V Motion", &s.vMotion);
+	Tip("How the motion between two of the game's pictures is found, for XeFG's frames and for Frayxel's. It puts together what the searches of Optical F5Low,\n"
+		"Frayxel, Laminar and AeonSR each do best: fewer wrong places at edges, behind things that move and where the view turns, and it takes less time.\n"
+		"Without it Optical F5Low does it for XeFG, and Frayxel for its own frames. A game's own motion vectors go before both.\n"
+		"Measured on drawn scenes on a processor, not on a graphics card yet. Turn it off and on in a game to compare.");
 	if (s.madeBy == MadeBy::Frayxel || news.standsIn)
 	{
 		int pairs = static_cast<int>(s.frayxelPairs);

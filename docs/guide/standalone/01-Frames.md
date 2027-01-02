@@ -24,6 +24,15 @@ extras are on and in the ini only:
 
 Frayxel is a little slower with each of them. On a slow card set the last ones to 0.
 
+## V Motion
+
+**V Motion** (`VMotion`, on) finds how everything moved between two of the game's pictures, for XeFG's frames and for Frayxel's. It is put together from the best of four searches, Optical
+F5Low, Frayxel, Laminar and AeonSR, and takes less time than F5Low or Frayxel's search. With it there is less torn and smeared at the edges of things, behind what moves and at the picture's rim in
+a quick turn. It works in every game and needs nothing from it. Where the game's own motion vectors are found (below) XeFG goes by those.
+
+It was measured on drawn scenes on a processor, not on a graphics card yet. If something looks wrong, turn it off in the menu while you play: then Optical F5Low does it for XeFG, and Frayxel for
+itself. Please tell which one looks better.
+
 ## The game's own depth and motion
 
 **The game's own depth and motion** (`SceneData=1`, counts from the next start) looks for what the game draws with, in Direct3D 11, 12 and Vulkan games. Cleaner edges, and less work where it

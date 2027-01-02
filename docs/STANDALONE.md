@@ -76,6 +76,23 @@ picture of its window, and the frames are shown on a window of XeMFG's own that 
   it, without a network, so it runs on every graphics card and needs no `libxess_fg.dll`. It searches once for all frames of a pair, and where the scene
   is cut it shows the nearer picture instead of a blend. Things that move in front of others have rougher edges than with XeFG, and `FindInterface` does
   nothing for it. It also takes over by itself where XeFG doesn't start or fails eight times in a row; the menu says so then, and the log says why.
+- `PresentMark=1`, on by default and only in the ini, puts a time stamp that nobody reads behind each frame that is shown, on NVIDIA's cards. The author of
+  mGPU-Optiscaler-Plugin found that frames from a queue of their own on the game's card come out more evenly with it: 0.3 to 0.4 ms off the beat in place of
+  1.0 to 1.5, by PresentMon on an RTX 3080. `2` does it on every card, `0` never.
+- `VMotion=1`, on by default (in the menu: **V Motion**), has V Motion find the motion between two pictures, for XeFG's frames and for Frayxel's. `0`: Optical F5Low
+  for XeFG, and Frayxel's own search for its frames, as before. Where the game's own vectors are known, XeFG goes by those.
+  Each place has one vector, the one that fits it, and what is taken from where is in `src/standalone/shaders/VMotion.hlsli` and `NOTICE.md`.
+  Measured with 14 drawn scenes and 8 pairs of the Middlebury set, whose motion is known, on a processor (1280 x 720, Direct3D 12 by vkd3d-proton). No graphics card
+  has measured it yet:
+
+  | | V Motion | Optical F5Low | Frayxel | Laminar, its best |
+  | --- | --- | --- | --- | --- |
+  | Places that are off by more than a pixel | 11.7 % | 23.3 % | 25.4 % | 20.6 % |
+  | XeFG's frame against the scene at that moment | 37.1 dB | 34.1 dB | 34.3 dB | 35.5 dB |
+  | Time for a pair of pictures | 60 to 80 ms | 306 ms | 158 ms | 242 ms and more |
+
+  XeFG's frame with the true motion is at 38.2 dB, so that is the most there is to get. Frayxel's frames are at 36.9 dB with it and 34.1 with Frayxel's own search. A fence whose bars are all
+  alike is where the others are still better.
 - `FrayxelPairs` (in the menu: **Two frames at once**) is for Frayxel with three frames for a picture or more. Two frames that lie opposite each
   other, as a quarter of the way and three quarters, are made in one pass, which reads the two pictures once. They are the same frames to the last
   bit. On the processor (WARP, 1280 x 720) the two take 4 to 7 % less time than one after the other; no graphics card has measured it yet. The first

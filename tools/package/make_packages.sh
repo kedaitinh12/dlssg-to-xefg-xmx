@@ -60,7 +60,7 @@ cp "$others/openrr-source.zip" "$opti/$guide/licenses/OpenRR/openrr-0.2.4-source
 
 # For Intel's Arc graphics. Not in the folder custom: OptiScaler takes the first dll for ray reconstruction there on every card that isn't NVIDIA's, and a Radeon can't
 # run this one. Get-files.bat puts them there
-arc nvngx.dll b0bdc9b4914f6b56415ddb9886b26644e8b77cca7cd060664af6afa5ce5abfaa "$opti/Intel-Arc/dlss" "$opti"
+arc nvngx.dll c24bad743d6061ee58002cc9638e01866737f5d86bc52b74c084c311f2e4570f "$opti/Intel-Arc/dlss" "$opti"
 arc nvngx_dlssd.dll 76d1da665747562496e1d14fbeae07d06cad78ce27a88c2238199e83e27c52e7 "$opti/Intel-Arc/dlssd" "$opti"
 
 alone="$out/Standalone"
@@ -87,7 +87,7 @@ unzip -q "$others/opensr.zip" OpenSrRuntime.dll "opensr/*" "opensr-gfx11/*" "ope
 mkdir "$alone/$guide/licenses/OpenSR"
 unzip -q "$others/opensr.zip" LICENSE "*.md" -d "$alone/$guide/licenses/OpenSR"
 cp "$others/opensr-source.zip" "$alone/$guide/licenses/OpenSR/opensr-0.1.6-source.zip"
-arc nvngx.dll b0bdc9b4914f6b56415ddb9886b26644e8b77cca7cd060664af6afa5ce5abfaa "$sr/arc" "$alone" # taken on Intel's cards with matrix units only (FsrCards.h)
+arc nvngx.dll c24bad743d6061ee58002cc9638e01866737f5d86bc52b74c084c311f2e4570f "$sr/arc" "$alone" # taken on Intel's cards with matrix units only (FsrCards.h)
 unzip -q "$others/odd-dlss.zip" nvngx.dll -d "$sr/odd-dlss" # not beside nvngx_dlss.dll: there it would be taken on every card (UpscalerDlss.cpp)
 mkdir "$alone/$guide/licenses/Odd-DLSS"
 unzip -q -j "$others/odd-dlss-source.zip" odd-dlss/LICENSE -d "$alone/$guide/licenses/Odd-DLSS"

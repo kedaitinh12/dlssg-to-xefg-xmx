@@ -11,6 +11,7 @@
 
 #include "Host.h"
 
+#include "AfterPresent.h"
 #include "AntiLag.h"
 #include "Dx12.h"
 #include "Edges.h"
@@ -175,6 +176,7 @@ HostSettings ReadSettings(const wchar_t* ini) noexcept
 	s.lowLatency = number(L"LowLatency", s.lowLatency) != 0;
 	s.oneMore = number(L"OneMorePicture", s.oneMore) != 0;
 	s.antiLagNotice = number(L"AntiLagNotice", s.antiLagNotice) != 0;
+	s.presentMark = number(L"PresentMark", s.presentMark);
 	s.upscale = number(L"Upscale", s.upscale) != 0;
 	s.scaler = static_cast<Scaler>((std::max)(number(L"Scaler", 0), 0));
 	s.sharpness = number(L"Sharpness", s.sharpness);
@@ -677,6 +679,9 @@ private:
 		}
 		radeon = ad.VendorId == 0x1002u && !WineCompat::IsWineOrProton(); // Wine's driver has no Anti-Lag of its own
 		Say("info", "host: on %ls (0x%04x:0x%04x), %s process", ad.Description, ad.VendorId, ad.DeviceId, OwnProcess() ? "own" : "the game's");
+		static_assert(AfterPresent::kLists == std::extent_v<decltype(showAllocators)>);
+		if (const int asked = Settings().presentMark; (asked == 2 || (asked == 1 && ad.VendorId == 0x10DEu && !WineCompat::IsWineOrProton())) && afterPresent.Make(device.Get()))
+			Say("info", "host: a time stamp goes behind each present");
 		return true;
 	}
 
@@ -1646,7 +1651,7 @@ private:
 		const bool both = Settings().twoMotions && (scene.flags & kSceneMotion) != 0u;
 		const bool finds = generator->FindsMotion(), moves = !finds || both || Settings().warp || latencyOn.load(std::memory_order_relaxed) || Settings().mendEdges;
 		// Frayxel's frames go by V Motion's vectors, too, in place of a search of its own
-		const bool quick = flow.Use(Settings().vMotion) && flow.IsVMotion(), pairs = finds && quick, looks = moves || pairs;
+		const bool quick = flow.Use(Settings().vMotion) && flow.IsVMotion(), gives = finds && quick, looks = moves || gives;
 		if (static_cast<int>(quick) != quickWas)
 		{
 			quickWas = quick;
@@ -1684,8 +1689,8 @@ private:
 		// Both are better than it. The picture is kept for the one after a frame without. But the game's vectors can be checked by it (SceneMotion.hlsl), unless the
 		// generator has a motion of its own for that
 		const bool checks = both && !finds, keeps = (vectors && !checks) || searched;
-		flow.KeepOnly(keeps && !pairs);
-		flow.Want(moves && !keeps, pairs);
+		flow.KeepOnly(keeps && !gives);
+		flow.Want(moves && !keeps, gives);
 		if (both != bothOn)
 		{
 			bothOn = both;
@@ -1767,7 +1772,7 @@ private:
 		in.motionHeight = motionHeight;
 		in.restart = first;
 		in.games = both && vectors && dispatched && !first;
-		in.found = pairs && dispatched && !first ? flow.Pairs() : nullptr;
+		in.found = gives && dispatched && !first ? flow.Pairs() : nullptr;
 		in.pq = encoding == OpticalFlowDx12::Encoding::Pq;
 		if (sceneHere)
 		{
@@ -2638,6 +2643,7 @@ private:
 	bool HandOver() noexcept
 	{
 		const HRESULT hr = surface->Present(Settings().vsync ? 1u : 0u, 0u);
+		afterPresent.Send(showQueue.Get(), showDone);
 		showQueue->Signal(showFence.Get(), ++showDone);
 		if (FAILED(hr))
 			return Fail(Reason::DeviceLost, hr, "Present");
@@ -2872,6 +2878,7 @@ private:
 	double easedMs = 0.0; // what it asks for
 	AntiLagNotice antiLag; // for the thread that shows
 	bool radeon = false;
+	AfterPresent afterPresent;
 	Crawl crawl;
 	AutoMultiplier automatic;
 	Overload overload;

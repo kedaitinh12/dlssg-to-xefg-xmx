@@ -438,6 +438,14 @@ Fork arithmetic modifications in W1c (only two locations):
   commit `f8d6cc3f`; whose ideas it uses is in that repository's `docs/CREDITS.md`). Changed here: no debug view, no state that a
   compute queue can't use, at the rims of what moves the smoothing keeps what a pixel measured by itself where that fits much better, and the last search
   reads each pixel once.
+- `src/standalone/VMotion.cpp` and `src/standalone/shaders/VMotion*`: **V Motion** is written for this mod. It was made by comparing four searches, and these are the ideas that are
+  theirs: **Optical F5Low** (janblade, GPL-3.0, above): a search through sizes with the last pair's motion among the candidates, the test there and back, that what was hidden is filled by what
+  looks like it, and the camera's motion at the picture's rim. **Frayxel** (shiquc, MIT, below): one vector for 4 x 4 pixels both ways, whole steps first and least squares behind them, and its test
+  for a cut, which `VMotionCut.hlsl` has (MIT, Copyright (c) 2026 shiquc). **Laminar** 0.5.0 (MPL-2.0, https://mozilla.org/MPL/2.0/): that votes of the places around decide at an edge, and that each pixel
+  takes the vector of the thing it is of. None of its files is in here. **AeonSR** (MIT, Copyright (c) 2026 Barbatos AWLS): more rounds at each size, smaller pictures that are softer, and a model of
+  the whole picture's motion where there is nothing to compare.
+- `src/standalone/AfterPresent.h` is after the **mGPU-Optiscaler-Plugin** 0.12 (Alan Horta, GPL-3.0, `src/adapters/dxgi/frame_presenter.cpp`): that a time stamp behind each
+  present makes the frames more even on NVIDIA's cards.
 - `src/SceneCut.cpp`: the grid of cells, the share of them that changes in a cut and by how much are from a scene cut policy that is used with its author's
   permission.
 - `third_party/frayxel`: **Frayxel**'s shaders (shiquc, 0.9.2 as of 2027-01-01, MIT, Copyright (c) 2026 shiquc). In `midpoint.hlsl` two places for a sharper

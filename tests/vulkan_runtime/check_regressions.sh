@@ -1725,7 +1725,7 @@ pack = root / "tools/package"
 others = [line.split() for line in (pack / "others.tsv").read_text(encoding="utf-8").splitlines() if line and line[0] != "#"]
 assert len(others) > 10 and all(len(o) == 3 and re.fullmatch("[0-9a-f]{64}", o[0]) and o[2].startswith("https://") for o in others), "others.tsv: SHA-256, name, address"
 # The two for Intel's Arc graphics have the names of NVIDIA's, as OptiScaler asks for them, and aren't NVIDIA's. Only these two archives, by their hash
-for_arc = {"arc-nvngx.7z": "d578989a3885894826ef37a834443f4355f5f14ee66630b7d5f0273d2dda3e02", "arc-nvngx_dlssd.7z": "baec14a19ba7ef965691a58b40e33a654aa33c0c4bf5f2e005aa7e6d13bbf14e"}
+for_arc = {"arc-nvngx.7z": "d40f8fbcb209260aed771f1956a8ec6491a611259c03cc37ed982f9e6d89f135", "arc-nvngx_dlssd.7z": "baec14a19ba7ef965691a58b40e33a654aa33c0c4bf5f2e005aa7e6d13bbf14e"}
 assert not any(re.search(r"xess_fg|nvngx|streamline|github.*/NVIDIA", o[2], re.I) for o in others if for_arc.get(o[1]) != o[0]), "others.tsv: NVIDIA's dlls and XeFG may not be in a package"
 make = (pack / "make_packages.sh").read_text(encoding="utf-8")
 assert '-iname "nvngx_*.dll" -o -iname "sl.*.dll" -o -iname "libxess_fg.dll"' in make and 'rr="$opti/$mod/rr"' in make, "make_packages.sh: NVIDIA's and XeFG stay out, and AMD's dlls stay out of the folder in which OptiScaler looks for the mod's"

@@ -66,6 +66,7 @@ struct HostSettings
 	bool lowLatency = false;    // the game doesn't work ahead of the graphics card by more than a picture
 	bool oneMore = true;        // a game that waits for its own pictures may have one more on its way while it is held back (OneMore)
 	bool antiLagNotice = false; // a Radeon's driver is told that frames are generated (AntiLag.h)
+	int presentMark = 1;        // a time stamp behind each present (AfterPresent.h). 0: never, 1: on NVIDIA's cards, 2: on every card. Read at the start, only in the file
 	bool measure = false;       // a table on the screen (Measure.h)
 	bool measureFile = false;   // and a file. The menu doesn't keep it, or every start would leave one
 	bool upscale = true;        // fill the window when the game draws fewer pixels than it has
@@ -113,6 +114,7 @@ inline HostSettings WithPreset(const HostSettings& now, xefg_perf::Preset preset
 		s.latencyKey = now.latencyKey;
 		s.testKey = now.testKey;
 		s.notices = now.notices;
+		s.presentMark = now.presentMark; // the menu doesn't have it
 		return s;
 	}
 	const bool quality = preset == xefg_perf::Preset::Quality;
@@ -214,6 +216,7 @@ inline HostSettings Clamped(HostSettings s) noexcept
 		s.scaler = Scaler::Fsr1;
 	s.sharpness = std::clamp(s.sharpness, 0, 100);
 	s.framesOn = (std::min)(s.framesOn, 2u);
+	s.presentMark = std::clamp(s.presentMark, 0, 2);
 	s.superResolution = (std::min)(s.superResolution, 4u);
 	s.dlssPreset = ClampedPreset(s.dlssPreset);
 	s.fsrShaders = (std::min)(s.fsrShaders, 2u);
