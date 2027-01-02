@@ -372,7 +372,7 @@ constexpr uint32_t kRayReconstruction = 13u;
 std::shared_ptr<Device> Usable(VkDevice device)
 {
 	const auto d = Of(device);
-	std::string why = !d ? "the game made its Vulkan device before the mod was there: dlssg_to_xefg_loader.asi has to be in OptiScaler's folder plugins, with LoadAsiPlugins=true" : d->why;
+	std::string why = !d ? "the game made its Vulkan device without the mod: dlssg_to_xefg_loader.asi has to be in OptiScaler's folder plugins, with LoadAsiPlugins=true, and VulkanHooks on" : d->why;
 	if (why.empty())
 		return shared::Told(&d->card) ? d : nullptr;
 	if (shared::Now().why != why)
