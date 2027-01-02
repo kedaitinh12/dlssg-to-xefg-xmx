@@ -251,6 +251,10 @@ Loaded by OptiScaler from `custom\<name>\dlssg`, the dll adds a **dlssg-to-xefg*
 and its settings, kept in `[Plugin.<name>]` of `OptiScaler.ini`. Its **Vulkan** block shows the runtime's state (idle, ready, active
 or unavailable and why), the hooks, and the Vulkan models found next to the dll.
 
+**Language** under *Settings* (`Language=vi`) shows the tab in Vietnamese. The words are in `languages\vi.po` beside the dll, and another language is one more file
+there ([languages/README.txt](languages/README.txt)); what a file doesn't have stays in English. OptiScaler's own menu font has no letters with two marks, which Vietnamese
+needs, so those are shown with one. For all of them set `TTFFontPath=C:\Windows\Fonts\segoeui.ttf` under `[Menu]` in `OptiScaler.ini`.
+
 ### Ray reconstruction by Open Image Denoise, for any newer graphics card
 
 In DX12 games with DLSS Ray Reconstruction, **Open Image Denoise (Experimental, DX12, any newer card)** under *Ray reconstruction* (`OwnRr=true`) takes

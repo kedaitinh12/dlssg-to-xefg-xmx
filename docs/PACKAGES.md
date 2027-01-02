@@ -8,6 +8,8 @@ build's own tests run with, without guides and without the files of others.)
 | OptiScaler | games played with OptiScaler | the mod (`custom`), the early loader for Vulkan games (`plugins`), `XeMFG-Host.exe` for Frame Warp, and the files for ray reconstruction |
 | Standalone | games without OptiScaler | the standalone for 64 and 32-bit games, the mod (`custom`), and the files for super resolution (`XeMFG-SR`, `UnityUpscalerBridge`) |
 
+In both the menus' languages are in `custom\XeMFG XMX\dlssg\languages`, from the folder [languages](../languages) of this repository, with a `template.pot` that the build makes from the code.
+
 Each has `XeMFG-Guide` with a guide for every feature that it has ([docs/guide](guide)), the changelog and the licenses, and `Get-files.bat`.
 
 `tools/package` makes them: `fetch_others.sh` gets the files of others from their makers' own pages and compares each with the SHA-256 in `others.tsv`, `make_packages.sh` puts them where the mod looks, and

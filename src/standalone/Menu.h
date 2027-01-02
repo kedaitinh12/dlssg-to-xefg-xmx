@@ -11,6 +11,8 @@
 #include <wrl/client.h>
 
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <utility>
 
 struct ImGuiContext;
@@ -67,6 +69,7 @@ private:
 	DXGI_FORMAT madeFor = DXGI_FORMAT_UNKNOWN;
 	uint32_t taken = 0u; // the inputs that were read
 	int64_t last = 0;
+	std::optional<std::string> fontFor; // the language that the font was picked for
 	bool failed = false, wantsLatency = false, wantsTest = false;
 };
 

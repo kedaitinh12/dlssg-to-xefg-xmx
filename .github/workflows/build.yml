@@ -856,6 +856,10 @@ jobs:
             Copy-Item third_party\libxess_fg.dll staging\libxess_fg.dll
           }
           Copy-Item bin\Release\xefg_mfg_programs\* $programs -Recurse
+          # The menus' languages, and the start of a new one
+          Copy-Item languages (Join-Path $dlssg "languages") -Recurse
+          python tools/menu_language.py template (Join-Path $dlssg "languages\template.pot")
+          if ($LASTEXITCODE -ne 0) { throw "The menus' texts couldn't be read from the code" }
 
           # Frame generation without OptiScaler goes into the game's folder, so it has one of its own here
           $alone = (New-Item -ItemType Directory -Path staging\standalone -Force).FullName
@@ -3283,6 +3287,25 @@ jobs:
             -fsanitize=address,undefined -g -D'__declspec(x)=' -I stubs -I ../../src \
             vk_test.cpp ../../src/ExportsVulkan.cpp ../../src/VulkanProvider.cpp ../../src/VulkanRuntimeOff.cpp -o vk_test
           ./vk_test
+
+  menu-languages:
+    name: The menus' languages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Allow the sanitizers
+        run: sudo sysctl vm.mmap_rnd_bits=28 || true
+
+      # Texts that nobody has translated are only counted here, a translation that can't be used fails
+      - name: The menus' languages
+        run: |
+          python3 tools/menu_language.py check languages/*.po
+          g++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -g -o /tmp/menu_language_test \
+            tests/menu_language/menu_language_test.cpp third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp
+          /tmp/menu_language_test languages
 
   # What the Vulkan runtime decides without Vulkan or Windows (VulkanPolicy.h), that every reason it can give has a text, that
   # the D3D12 and Vulkan tensor-core routes have the same layer table, and a syntax check of its Windows-only sources against

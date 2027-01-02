@@ -1908,6 +1908,8 @@ int main(int argc, char** argv)
 			FindClose(find);
 	}
 	set(L"Notices", L"0"); // the pictures are looked at
+	// The menu in another language, with Windows' own font (src/MenuLanguage.h). From outside the folder languages isn't there, as in an older package
+	WritePrivateProfileStringW(L"XeMFG XMX", L"Language", L"vi", (folder + L"XeMFG-Standalone.ini").c_str());
 	set(L"OutsideGpuPriority", outside ? L"1" : L"0");
 	const std::wstring motion = folder + L"motion.csv";
 	DeleteFileW(motion.c_str());
@@ -2824,6 +2826,10 @@ int main(int argc, char** argv)
 		const bool tapped = until(3000.0, [&] { return Count(Text(hostLog), "menu open") == 2u; });
 		press(VK_INSERT, 5.0);
 		key("a tap that is shorter than a picture counts too", tapped && until(3000.0, [&] { return Count(Text(hostLog), "menu closed") == 2u; }), InFront(window));
+		if (opened && !outside)
+			Check("the menu is in the language of the ini, and the font has its letters", Count(Text(hostLog), "the menu's language is vi") >= 1u && Count(Text(hostLog), "has all of its letters") >= 1u);
+		if (outside)
+			Check("the menu is there without the languages' files", Count(Text(hostLog), "the menu's language is") == 0u);
 		if (outside)
 			Check("the game has the mouse and the keyboard back", until(3000.0, [&] { return at() == window && GetForegroundWindow() == window; }));
 	}
