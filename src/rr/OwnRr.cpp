@@ -4,6 +4,7 @@
 #include "RrHost.h"
 #include "RrMath.h"
 #include "RrSizes.h"
+#include "StreamlineCamera.h"
 
 #include "../Log.h"
 #include "../StackRoom.h"
@@ -113,15 +114,6 @@ bool Told(ID3D12Device* device)
 	return false;
 }
 
-bool MatrixOf(const NGXParameter& p, const char* name, rr::Matrix& to) noexcept
-{
-	void* from = nullptr;
-	if (p.Get(name, &from) != NGX_SUCCESS || !from)
-		return false;
-	to = rr::ToMatrix(static_cast<const float*>(from));
-	return std::all_of(to.begin(), to.end(), [](double v) { return std::isfinite(v); }) && std::any_of(to.begin(), to.end(), [](double v) { return v != 0.0; });
-}
-
 // Ends what has been let go long enough
 void CALLBACK TidyLater(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER timer)
 {
@@ -169,6 +161,7 @@ struct Feature final : NGXHandle
 	uint64_t pictures = 0u, last = 0u;            // and when the last one was
 	bool told = false;                            // the log what the game gives
 	rr::Matrix view{};                            // of the picture before
+	rr::CameraNews cameraNews;
 	bool hasView = false, failed = false, ready = false, picked = false;
 	float jitter[2]{};
 
@@ -276,8 +269,12 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	};
 	g.normalsUnorm = unorm(g.normals.as);
 
-	rr::Matrix worldToView{}, viewToClip{}, viewToWorld{}, clipToView{};
-	g.camera = MatrixOf(p, "ViewToClipMatrix", viewToClip) && rr::Invert(viewToClip, clipToView) && MatrixOf(p, "WorldToViewMatrix", worldToView) && rr::Invert(worldToView, viewToWorld);
+	const rr::FoundCamera found = rr::CameraOfPicture(p, g.inverted, g.width, g.height);
+	if (const char* const news = cameraNews.Next(found))
+		Log::Info("Own ray reconstruction: {}", news);
+	const rr::Matrix &worldToView = found.worldToView, &viewToClip = found.viewToClip;
+	rr::Matrix viewToWorld{}, clipToView{};
+	g.camera = found.Whole() && rr::Invert(viewToClip, clipToView) && rr::Invert(worldToView, viewToWorld);
 	if (g.camera)
 	{
 		const rr::Matrix toPrevious = rr::Multiply(viewToWorld, hasView && !f.reset ? view : worldToView);

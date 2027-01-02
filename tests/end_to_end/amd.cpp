@@ -2,7 +2,8 @@
 //
 // In place of AMD's dlls, for ray_reconstruction.cpp: a denoiser that gives the light back as it is, and an upscaler that copies the picture into the
 // output's corner. Through the FidelityFX API (third_party/ffx_api, MIT). It notes what it is asked, for the test to look at.
-// By the name OpenNrRrRuntime.dll it is OpenRR's runtime (third_party/openrr), which gives the picture as it is too.
+// By the name OpenNrRrRuntime.dll it is OpenRR's runtime (third_party/openrr), which gives the picture as it is too, and by the name sl.interposer.dll it is
+// the one function of Streamline's that says something of the camera.
 
 #include "amd.h"
 
@@ -194,3 +195,19 @@ int32_t OnrRrGetApi(uint32_t version, OnrRrApi* api)
 	return ONR_RR_OK;
 }
 int32_t OnrRrSetFastMode(void*, int32_t on) { return openRr.mode = on, ONR_RR_OK; }
+
+// ---- Streamline's interposer ----------------------------------------------------------------------------------------------------------------
+
+namespace
+{
+SeenStreamline streamline;
+}
+extern "C" __declspec(dllexport) SeenStreamline* WhatStreamlineWasTold() { return &streamline; }
+extern "C" __declspec(dllexport) uint32_t slSetConstants(const void* values, const void* frame, const void* viewport)
+{
+	++streamline.told;
+	streamline.values = values;
+	streamline.frame = frame;
+	streamline.viewport = viewport;
+	return SeenStreamline::kAnswer;
+}

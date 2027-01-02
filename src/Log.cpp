@@ -775,6 +775,12 @@ void Log::WarnForeignFgMods(bool isVulkan, bool usingExternalVulkanProvider, uin
 					displayName, PeVersion::QueryModuleFileVersionString(mod));
 				continue;
 			}
+			else if (name == L"otterrr.asi")
+			{
+				Info("OtterRR is in the game ({}, PE FileVersion={}): its ray reconstruction runs beside this mod, which makes the frames. This mod's own ways of ray reconstruction are best left off then. Both put work on the graphics card, so a report says that it was there",
+					displayName, PeVersion::QueryModuleFileVersionString(mod));
+				continue;
+			}
 			else if (name.find(L"rtsshooks") != std::wstring::npos)
 			{
 				const uint32_t resolvedVendor = (adapterVendorId != 0u)

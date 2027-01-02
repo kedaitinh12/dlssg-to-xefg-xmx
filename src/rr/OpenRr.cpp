@@ -7,6 +7,7 @@
 #include "EvenLight.h"
 #include "RrHost.h"
 #include "RrSizes.h"
+#include "StreamlineCamera.h"
 
 #include "../Log.h"
 #include "../StackRoom.h"
@@ -252,6 +253,7 @@ struct Feature final : NGXHandle
 	int mode = -1;
 	uint64_t pictures = 0u, last = 0u; // and when the last one was
 	bool told = false; // the log what the game gives
+	rr::CameraNews cameraNews;
 	bool failed = false;
 	std::unique_ptr<rr::EvenLight> even; // once it has been asked for
 	rr::Room evenRoom;
@@ -274,16 +276,6 @@ struct Feature final : NGXHandle
 		return NGX_FAIL;
 	}
 };
-
-void Camera(const NGXParameter& p, const char* name, float (&to)[16]) noexcept
-{
-	void* from = nullptr;
-	if (p.Get(name, &from) != NGX_SUCCESS || !from)
-		return;
-	std::memcpy(to, from, sizeof(to));
-	if (!std::all_of(std::begin(to), std::end(to), [](float v) { return std::isfinite(v); }))
-		std::fill(std::begin(to), std::end(to), 0.0f); // none
-}
 
 NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter& p)
 {
@@ -364,8 +356,14 @@ NGXResult Feature::Evaluate(ID3D12GraphicsCommandList* list, const NGXParameter&
 	const auto scale = [&](const char* name) { const float v = rr::Finite(p.GetOr<float>(name, 1.0f), 1.0f); return v != 0.0f ? v : 1.0f; };
 	f.mv_scale_x = scale("MV.Scale.X");
 	f.mv_scale_y = scale("MV.Scale.Y");
-	Camera(p, "WorldToViewMatrix", f.world_to_view);
-	Camera(p, "ViewToClipMatrix", f.view_to_clip);
+	const rr::FoundCamera found = rr::CameraOfPicture(p, (flags & 8u) != 0u, f.render_width, f.render_height);
+	if (const char* const news = cameraNews.Next(found))
+		Log::Info("OpenRR: {}", news);
+	for (size_t i = 0; i < 16u; ++i) // one that there isn't is all 0
+	{
+		f.world_to_view[i] = static_cast<float>(found.worldToView[i]);
+		f.view_to_clip[i] = static_cast<float>(found.viewToClip[i]);
+	}
 
 	const uint64_t now = GetTickCount64();
 	const bool anew = pictures == 0u || now - last > kPause || p.GetOr<uint32_t>("Reset", 0u) != 0u;
