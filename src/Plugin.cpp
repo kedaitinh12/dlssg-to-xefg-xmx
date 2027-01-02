@@ -2356,12 +2356,12 @@ namespace
 				bool swOn = envLocked ? envSw != 0 : Plugin::options.skipWaits.load(std::memory_order_relaxed);
 				{
 					ScopedDisable dis(envLocked);
-					if (api->Checkbox("Skip unneeded waits", &swOn))
+					if (api->Checkbox(isD3D12 ? "Skip unneeded waits (DX12)" : "Skip unneeded waits (Vulkan)", &swOn))
 					{
 						auto next = ReadPerfOptions();
 						next.skipWaits = swOn;
 						StorePerfOptions(next);
-						NotifySettingChanged(NoticeKind::LiveSaved, "Skip unneeded waits");
+						NotifySettingChanged(NoticeKind::LiveSaved, isD3D12 ? "Skip unneeded waits (DX12)" : "Skip unneeded waits (Vulkan)");
 					}
 				}
 				api->SameLine();
