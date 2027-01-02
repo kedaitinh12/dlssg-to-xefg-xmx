@@ -1575,9 +1575,18 @@ void TestChecks(HWND window, LookGame11& game, const std::wstring& folder, const
 		sscanf_s(report.c_str() + (std::min)(report.find("\noff ", both), report.size() - 1u), "\noff %lf", &off);
 		sscanf_s(report.c_str() + (std::min)(report.find("\n4x ", both), report.size() - 1u), "\n4x %lf", &four);
 	}
+	// "1x in fact" is right where the processor couldn't keep up and every other picture went without its frames. It's wrong where they were shown
+	size_t untrue = 0u;
+	for (size_t place = report.find(" in fact)"); place != std::string::npos; place = report.find(" in fact)", place + 1u))
+	{
+		unsigned asked = 1u;
+		double shown = 0.0, played = 0.0;
+		const std::string row = report.substr(report.rfind('\n', place) + 1u, 60u);
+		untrue += sscanf_s(row.c_str(), "%ux %lf %lf", &asked, &shown, &played) != 3 || shown > (asked - 0.4) * played ? 1u : 0u;
+	}
 	char detail[200];
 	std::snprintf(detail, sizeof(detail), "tar says %lu, %zu of 4 kinds of rows, %.1f frames a second at 4x and %.1f without, %zu bytes of frames, %zu of the log", code, rows, four, off, frames.size(), log.size());
-	Check(name, code == 0u && rows == 4u && report.find("in fact") == std::string::npos && four > off && off > 1.0 && Count(frames, "\n") > 50u && ini.find("[Standalone]") != std::string::npos &&
+	Check(name, code == 0u && rows == 4u && untrue == 0u && four > off && off > 1.0 && Count(frames, "\n") > 50u && ini.find("[Standalone]") != std::string::npos &&
 		log.find("XeMFG standalone") != std::string::npos, detail); // the front's: the host's lines are in a file of their own here
 	char user[256]{};
 	GetEnvironmentVariableA("USERNAME", user, sizeof(user));
