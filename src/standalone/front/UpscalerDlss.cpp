@@ -5,6 +5,7 @@
 // (Odd DLSS's on an RTX 50 or 40), or a package that is made for OptiScaler. NVIDIA's SDK isn't needed to build this.
 
 #include "UpscalerDlss.h"
+#include "Card.h"
 #include "UpscalerOpenSr.h"
 
 #include "../NgxParameters.h"
@@ -310,6 +311,20 @@ std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& fir
 		why = "the package in XeMFG-SR\\custom doesn't load, or it isn't one of DLSS";
 		return nullptr;
 	}
+	// One for the matrix units of Intel's Arc graphics is made for that folder of OptiScaler's as well. It has FSR 4 in it, too (FsrCards.h), so it has one place
+	if (const std::wstring arc = folder + L"arc\\"; GetFileAttributesW((arc + L"nvngx.dll").c_str()) != INVALID_FILE_ATTRIBUTES && HasMatrixUnits(CardOf(device)))
+	{
+		if (GetFileAttributesW((arc + L"nvngx_dlss.dll").c_str()) == INVALID_FILE_ATTRIBUTES)
+		{
+			why = "nvngx_dlss.dll isn't in the folder XeMFG-SR\\arc. Get-files.bat gets it, choice Intel Arc";
+			return nullptr;
+		}
+		NoMessageBoxes();
+		if (LoadPackage(arc + L"nvngx.dll", calls))
+			return MakeDlss(device, first, calls, arc, preset, why);
+		why = "the nvngx.dll in XeMFG-SR\\arc doesn't load, or it isn't one of DLSS";
+		return nullptr;
+	}
 	for (const wchar_t* const place : { L"", L"d4r\\" })
 		if (Load(folder + place + L"nvngx.dll", calls))
 		{
@@ -319,7 +334,7 @@ std::unique_ptr<SrBackend> MakeDlss(ID3D12Device* device, const OptiUpscale& fir
 		}
 	if (!LoadDrivers(calls))
 	{
-		why = "it needs an RTX graphics card with NVIDIA's driver, or OpenSR or d4r's nvngx.dll in the folder XeMFG-SR for a Radeon";
+		why = "it needs an RTX graphics card with NVIDIA's driver, OpenSR or d4r's nvngx.dll in the folder XeMFG-SR for a Radeon, or an Intel card with matrix units";
 		return nullptr;
 	}
 	if (GetFileAttributesW((folder + L"nvngx_dlss.dll").c_str()) == INVALID_FILE_ATTRIBUTES)

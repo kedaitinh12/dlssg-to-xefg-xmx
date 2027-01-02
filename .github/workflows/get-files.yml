@@ -73,3 +73,24 @@ jobs:
           Ask xefg
           Ask remove
           if ([IO.File]::ReadAllText("$root\libxess_fg.dll") -ne "the player's") { throw "the player's own libxess_fg.dll is gone" }
+          # For an Arc: what the package has for it goes where OptiScaler looks, NVIDIA's files go beside it, and all of it goes away again
+          $optiscaler = $env:EDITION -eq "OptiScaler"
+          foreach ($file in $(if ($optiscaler) { "Intel-Arc\dlss\nvngx.dll", "Intel-Arc\dlssd\nvngx_dlssd.dll" } else { "XeMFG-SR\arc\nvngx.dll" })) {
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName("$root\$file")) | Out-Null
+            [IO.File]::WriteAllText("$root\$file", "the package's $file")
+          }
+          $before = Files
+          Ask arc
+          Ask arc
+          $new = Files | Where-Object { $_ -notin $before -and $_ -notlike "*.txt" }
+          $new
+          $wanted = if ($optiscaler) { "custom\Arc\dlss\nvngx.dll", "custom\Arc\dlss\nvngx_dlss.dll", "custom\Arc\dlssd\dlssd-def.dll", "custom\Arc\dlssd\nvngx_dlssd.dll" } else { "XeMFG-SR\arc\nvngx_dlss.dll" }
+          if (Compare-Object $wanted @($new)) { throw "arc gets something else" }
+          if ($optiscaler -and [IO.File]::ReadAllText("$root\custom\Arc\dlssd\nvngx_dlssd.dll") -ne "the package's Intel-Arc\dlssd\nvngx_dlssd.dll") { throw "the package's file isn't what OptiScaler gets" }
+          foreach ($file in $new | Where-Object { $_ -match "nvngx_dlss\.dll$|dlssd-def\.dll$" }) {
+            $by = Get-AuthenticodeSignature -LiteralPath (Join-Path $root $file)
+            if ($by.Status -ne "Valid" -or $by.SignerCertificate.Subject -notmatch "NVIDIA") { throw "${file}: signed by $($by.SignerCertificate.Subject), $($by.Status)" }
+          }
+          Ask remove
+          if (Compare-Object $before @(Files)) { Files; throw "remove leaves something of arc's, or takes too much" }
+          if (Test-Path -LiteralPath "$root\custom\Arc") { throw "remove leaves the folder custom\Arc" }

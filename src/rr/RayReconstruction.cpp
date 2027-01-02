@@ -34,6 +34,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -371,6 +372,7 @@ struct Feature final : NGXHandle
 	bool sizesChange = false;
 
 	uint64_t pictures = 0u;
+	bool told = false; // the log what the game gives
 	Matrix worldToView{};
 	bool hasView = false;
 	float jitter[2]{};
@@ -874,6 +876,8 @@ NGXResult Evaluate(ID3D12GraphicsCommandList* list, const NGXHandle* handle, con
 			return NGX_FAIL_FEATURE_NOT_FOUND;
 		Feature& f = **it;
 		recording::EvaluateRayReconstruction(list, p, { f.width, f.height, f.outWidth, f.outHeight, f.flags, static_cast<int>(f.hardwareDepth), static_cast<int>(f.roughnessMode) });
+		if (!std::exchange(f.told, true))
+			Log::Info("Ray reconstruction: the game gives {}", Given(p, f.flags, static_cast<int>(f.hardwareDepth), static_cast<int>(f.roughnessMode)));
 		const NGXResult r = f.Evaluate(list, p);
 		if (r == NGX_SUCCESS)
 			Trial().Ran(kTriedDenoiser);

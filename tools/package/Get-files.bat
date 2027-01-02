@@ -2,7 +2,7 @@
 rem SPDX-License-Identifier: GPL-3.0-or-later
 rem
 rem Gets the files that XeMFG may not hand on itself, from NVIDIA's and Intel's own pages on GitHub, and puts them where they belong.
-rem Double-click it and choose. Or from a console: Get-files.bat streamline | dlss | xefg | all | remove
+rem Double-click it and choose. Or from a console: Get-files.bat streamline | dlss | xefg | all | remove | arc
 rem
 rem The rest of this file is the PowerShell script that does it. It starts only what is in this file, and checks every download by its SHA-256.
 setlocal
@@ -72,6 +72,34 @@ function Get-Dlss {
     Get-One 'https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt' (Join-Path $here 'XeMFG-Guide\licenses\NVIDIA-DLSS.txt') ''
 }
 
+# What the package has for the matrix units of Intel's Arc graphics, with the files of NVIDIA's that it reads the networks from
+function Copy-One([string]$from, [string]$to) {
+    $name = [IO.Path]::GetFileName($to)
+    $source = Join-Path $here $from
+    if (-not (Test-Path -LiteralPath $source)) { throw "$from isn't here. Copy it from the package first." }
+    if (Test-Path -LiteralPath $to) {
+        if ((Get-Sha256 $to) -eq (Get-Sha256 $source)) { Say "  $name is there already" } else { Say "  There is a $name already, another version. It stays. Delete it first if you want this one" }
+        return
+    }
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
+    [IO.File]::Copy($source, $to)
+    Add-ToList $to.Substring($here.Length + 1)
+    Say "  $name is there" 'Green'
+}
+
+function Get-Arc {
+    Say "For Intel Arc: NVIDIA DLSS 310.9.16 and 310.9.1, from github.com/NVIDIA/DLSS. By downloading it you accept NVIDIA's license, which is put beside it." 'Cyan'
+    $to = if ($edition -eq 'Standalone') { Join-Path $here 'XeMFG-SR\arc' } else { Join-Path $here 'custom\Arc\dlss' }
+    if ($edition -ne 'Standalone') {
+        Copy-One 'Intel-Arc\dlss\nvngx.dll' (Join-Path $to 'nvngx.dll')
+        Copy-One 'Intel-Arc\dlssd\nvngx_dlssd.dll' (Join-Path $here 'custom\Arc\dlssd\nvngx_dlssd.dll')
+        # Ray reconstruction asks for this version, and for this name beside it
+        Get-One 'https://raw.githubusercontent.com/NVIDIA/DLSS/374959484e79a640feaba44c93ac8cfb0a03f5b5/lib/Windows_x86_64/rel/nvngx_dlssd.dll' (Join-Path $here 'custom\Arc\dlssd\dlssd-def.dll') '4BC7EA5FCB2F32CF86BC2CB072E8D2860914A0BE511CBDCB2FC206C1D9D83B80'
+    }
+    Get-One "$dlss/nvngx_dlss.dll" (Join-Path $to 'nvngx_dlss.dll') 'D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E'
+    Get-One 'https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt' (Join-Path $here 'XeMFG-Guide\licenses\NVIDIA-DLSS.txt') ''
+}
+
 function Get-XeFg {
     Say "Intel XeFG 1.3.1, from github.com/intel/xess. By downloading it you accept Intel's license, which is put beside it." 'Cyan'
     Get-One "$xess/bin/libxess_fg.dll" (Join-Path $here 'libxess_fg.dll') 'EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27'
@@ -129,16 +157,19 @@ function Remove-All {
         if ($file.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $file -PathType Leaf)) { Remove-Item -LiteralPath $file -Force; Say "  deleted $line" }
     }
     Remove-Item -LiteralPath $list
-    $streamline = Join-Path $here 'streamline'
-    if ((Test-Path -LiteralPath $streamline) -and -not (Get-ChildItem -LiteralPath $streamline)) { Remove-Item -LiteralPath $streamline }
+    foreach ($folder in 'streamline', 'custom\Arc\dlss', 'custom\Arc\dlssd', 'custom\Arc') {
+        $empty = Join-Path $here $folder
+        if ((Test-Path -LiteralPath $empty) -and -not (Get-ChildItem -LiteralPath $empty)) { Remove-Item -LiteralPath $empty }
+    }
 }
 
-$choices = if ($edition -eq 'Standalone') { [ordered]@{ '1' = 'xefg'; '2' = 'dlss'; '3' = 'all'; '4' = 'remove' } } else { [ordered]@{ '1' = 'streamline'; '2' = 'dlss'; '3' = 'xefg'; '4' = 'all'; '5' = 'remove' } }
+$choices = if ($edition -eq 'Standalone') { [ordered]@{ '1' = 'xefg'; '2' = 'dlss'; '3' = 'all'; '4' = 'remove'; '5' = 'arc' } } else { [ordered]@{ '1' = 'streamline'; '2' = 'dlss'; '3' = 'xefg'; '4' = 'all'; '5' = 'remove'; '6' = 'arc' } }
 $says = @{
     streamline = "NVIDIA Streamline    for games with DLSS Frame Generation by Streamline"
     dlss       = if ($edition -eq 'Standalone') { "NVIDIA DLSS          for super resolution by DLSS: RTX cards, and a Radeon with OpenSR" } else { "NVIDIA DLSS          to change a game's DLSS, and for OpenRR" }
     xefg       = if ($edition -eq 'Standalone') { "Intel XeFG           makes the frames. Take this one" } else { "Intel XeFG           only if libxess_fg.dll is missing beside OptiScaler" }
-    all        = "All of them"
+    all        = "All of the above"
+    arc        = if ($edition -eq 'Standalone') { "Intel Arc            what DLSS needs on an Arc" } else { "Intel Arc            FSR 4, DLSS and ray reconstruction on an Arc, for OptiScaler's menu. Not for other cards" }
     remove     = "Delete what was downloaded here"
 }
 $ask = "$env:XEMFG_ASK".ToLowerInvariant()
@@ -155,6 +186,7 @@ try {
     if ($ask -eq 'remove') { Remove-All }
     if ($ask -in 'xefg', 'all') { Get-XeFg }
     if ($ask -in 'dlss', 'all') { Get-Dlss }
+    if ($ask -eq 'arc') { Get-Arc }
     if ($ask -in 'streamline', 'all' -and $edition -ne 'Standalone') { Get-Streamline }
     Say 'Done.' 'Green'
 } catch {

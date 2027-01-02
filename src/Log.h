@@ -82,6 +82,10 @@ namespace Log
 	};
 	// One-shot startup scan after first CreateFeature: logs competing FG mods/ReShade FG add-ons without blocking.
 	void WarnForeignFgMods(bool isVulkan, bool usingExternalVulkanProvider, uint32_t adapterVendorId = 0u) noexcept;
+	// What Windows' own log says of the graphics driver (DriverEvents.h). Before: once, for the last half hour, by a thread of its own: a game that hung the card
+	// seldom lived long enough to say so itself. Now: the card was lost
+	void DriverEventsBefore() noexcept;
+	void DriverEventsNow() noexcept;
 	// v17r123: Diagnostic log if NGX Init succeeded but DLSS-G CreateFeature was never called.
 	void NotifyDlssgIdleInit() noexcept;
 	void NotifyDlssgIdleFeatureCreated() noexcept;

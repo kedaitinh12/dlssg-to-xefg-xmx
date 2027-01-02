@@ -482,6 +482,15 @@ Fork arithmetic modifications in W1c (only two locations):
 - `src/LongFrames.h`, the few frames that took far longer than usual and whose work that was, is after `render/slow.rs` of **Bloody** 1.0.8 (GPL-3.0-or-later).
   That Direct3D's memory usage still counts what Windows has moved off the card (`VramGuardState` in `src/vulkan/VulkanPolicy.h`) is what **LarpSandwich
   Native**'s `render/residency.rs` found (GPL-3.0-or-later). No code of either is used.
+- `FrontBudget` in `src/vulkan/VulkanPolicy.h`, that Windows promises a program less of the card while its window isn't in front, and by how much, is what
+  **Tequila** 1.2.0-rc2 measured (`native/crates/tequila-pc/src/render/limit.rs`, GPL-3.0-or-later). No code of it is used.
+- `src/DriverEvents.h`, what Windows' System log says of the graphics driver after it was lost, is after **Tequila** 2.0.0-rc1
+  (`native/crates/tequila-pc/src/system/event_log.rs`, GPL-3.0-or-later), written anew in C++.
+- `src/host/HostShown.h`, that what Intel's swap chain showed is counted by its own status and not by the multiplier that was asked for, is after the XeFG
+  route of **OrangTua**'s EngineHook (`orangtua_xefg/timeline.rs`, GPL-3.0-or-later). No code of it is used.
+- `src/standalone/TargetMemory.h`, textures that are drawn to in heaps of their own on cards whose driver takes more memory for them otherwise, is after
+  **Pint**'s `placed.rs` by way of nv_placed_rt (`src/placed.rs`, GPL-3.0-or-later), which comes with a patch for Tequila. That the host looks at what they
+  take first is its own.
 - `src/EvenSteps.h` and `src/StepWatch.cpp`, how evenly the picture moves through the generated frames, follow **Darner** (`render/steps.rs`, GPL-3.0):
   some rows of a pair now and then, and the share that each step has of what all of them change. No code of it is used.
 - The names that the anti-cheat check looks for are from **MFG-Unlocker** (`census_policy.h`, dashdogy, MIT). The start guard follows the

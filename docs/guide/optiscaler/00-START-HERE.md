@@ -22,6 +22,7 @@ Use it in single-player games. Anti-cheat software can take any changed dll for 
    - NVIDIA Streamline, into the folder `streamline`: for games with DLSS Frame Generation by Streamline.
    - NVIDIA's DLSS dlls, for guide 09.
    - Intel's `libxess_fg.dll`, if it is missing.
+   - On an Intel Arc: FSR 4, DLSS and ray reconstruction on its matrix units, for guides 07 and 09.
 5. Start the game and press **Insert**.
 
 ## Choose the frame generation in OptiScaler's menu

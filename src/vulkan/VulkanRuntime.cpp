@@ -664,6 +664,7 @@ namespace
 		ComPtr<IDXGIAdapter3> vramAdapter;
 		bool vramAdapterChecked = false;
 		VulkanPolicy::VramGuardState vramGuard;
+		VulkanPolicy::FrontBudget frontBudget;
 		uint32_t vramPollCounter = 0;
 		uint32_t vramClampHoldFrames = 0;
 		uint32_t idleOffFrames = 0;
@@ -1437,7 +1438,7 @@ namespace
 
 		const uint64_t nowMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
 			std::chrono::steady_clock::now().time_since_epoch()).count());
-		switch (f.vramGuard.Update(memInfo.CurrentUsage, memInfo.Budget, requestedCount, nowMs))
+		switch (f.vramGuard.Update(memInfo.CurrentUsage, f.frontBudget.Of(memInfo.Budget, IsGameInFront(), false), requestedCount, nowMs))
 		{
 		case VulkanPolicy::VramGuardState::Transition::Engaged:
 			Log::Warn("Vulkan: Adaptive VRAM guard engaged ({} MiB / {} MiB budget): stepping down MFG by {} to prevent swap stutter",
@@ -4809,7 +4810,10 @@ namespace
 		if (d.d3d && FAILED(d.d3d->GetDeviceRemovedReason()))
 		{
 			if (!d.abandoned.exchange(true, std::memory_order_acq_rel))
+			{
 				Log::Warn("Vulkan: device lost/removed detected at {}; abandoning further ICD calls", site);
+				Log::DriverEventsNow();
+			}
 			xvk::AbandonDevice(d.d3d.Get());
 			return true;
 		}

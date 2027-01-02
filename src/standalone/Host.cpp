@@ -23,9 +23,11 @@
 #include "PluginBridge.h"
 #include "QuietQueue.h"
 #include "SceneTally.h"
+#include "TargetMemory.h"
 #include "TestRunPolicy.h"
 #include "TwoCards.h"
 #include "Warp.h"
+#include "../DriverEvents.h"
 #include "../WineCompat.h"
 #include "../warp/QueueWait.h"
 #include "../../third_party/optical_f5low/OpticalFlow_Dx12.h"
@@ -314,6 +316,17 @@ public:
 			settings.multiplier == 0u ? " (automatic)" : "", settings.limitToDisplay, settings.upscale, static_cast<unsigned>(settings.scaler), settings.sharpness,
 			settings.toggleKey, settings.menuKey);
 		SetState(working ? HostState::Starting : HostState::Passing);
+		// What Windows' log has of the graphics driver from before: a game that hung the card seldom lived long enough to say so
+		try
+		{
+			eventsThread = std::thread([this] {
+				for (const std::string& line : DriverEvents::Recent(DriverEvents::kBefore))
+					Say("warn", "host: Windows' log, graphics driver, within the 30 minutes before this start: %s", line.c_str());
+			});
+		}
+		catch (...) // no thread: nobody is told
+		{
+		}
 		Follow();
 		for (const uint32_t key : { settings.toggleKey, settings.latencyKey, settings.testKey, settings.menuKey })
 			(void)GetAsyncKeyState(static_cast<int>(key)); // what was pressed before says nothing
@@ -404,6 +417,9 @@ private:
 		block.reason.store(static_cast<uint32_t>(r), std::memory_order_release);
 		SetState(HostState::Failed);
 		Say("error", "host: off for this session: %s at %s (0x%08x). The game shows its own frames", ReasonName(r), where, static_cast<unsigned>(hr));
+		if (r == Reason::DeviceLost)
+			for (const std::string& line : DriverEvents::Recent(DriverEvents::kJustNow))
+				Say("error", "host: Windows' log, graphics driver: %s", line.c_str());
 		return false;
 	}
 
@@ -819,7 +835,9 @@ private:
 	// One that the front writes the game's picture to, on the game's card, and its handle. bytes: the size of its memory
 	HRESULT Slot(ComPtr<ID3D12Resource>& slot, uint64_t& theirs, uint64_t* bytes = nullptr) noexcept
 	{
-		const D3D12_RESOURCE_DESC d = TextureDesc(width, height, readFormat, D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+		// Direct3D 11 only opens one that can be drawn to. Nobody draws to it, and it may take more memory (TargetMemory.h)
+		const auto drawn = block.api == Api::D3D12 ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+		const D3D12_RESOURCE_DESC d = TextureDesc(width, height, readFormat, D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | drawn);
 		HANDLE handle = nullptr;
 		HRESULT hr = MakeResource(gamesCard.Get(), d, D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_SHARED, kCommon, slot);
 		if (SUCCEEDED(hr))
@@ -830,6 +848,25 @@ private:
 			*bytes = gamesCard->GetResourceAllocationInfo(0, 1, &d).SizeInBytes;
 		theirs = Give(handle);
 		return S_OK;
+	}
+
+	// Once, with the first picture of a format that a display takes: what such a texture takes on this card, and whether the host's own go into heaps
+	void LookAtTargets() noexcept
+	{
+		ComPtr<IDXGIAdapter3> adapter;
+		if (targetsSeen || !ForDisplays(workFormat) || !dxgi || FAILED(dxgi->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))))
+			return;
+		targetsSeen = true;
+		const TargetMemory t = SeeTargets(device.Get(), adapter.Get(), width, height, workFormat);
+		const auto mb = [](uint64_t bytes) { return static_cast<double>(bytes) / 1048576.0; };
+		if (t.seen)
+			Say("info", "host: a texture of %ux%u, format %u, should take %.1f MB. It takes %.1f to be read, %.1f to be drawn to, %.1f in a heap of its own, and shared %.1f and %.1f (0: not seen)",
+				width, height, static_cast<uint32_t>(workFormat), mb(t.asked), mb(t.plain), mb(t.target), mb(t.heap), mb(t.shared), mb(t.sharedTarget));
+		wchar_t text[8]{};
+		const bool test = GetEnvironmentVariableW(L"XEMFG_STANDALONE_HEAP_TARGETS", text, 8u) == 1u && text[0] == L'1';
+		warp.heapTarget = heapTargets = test || LessMemory(t.heap, t.target, t.asked);
+		if (heapTargets)
+			Say("info", "host: what it draws to goes into heaps of its own%s", test ? ", for a test" : "");
 	}
 
 	// A handle for the front. In the game's process it is the handle itself, which the front closes
@@ -868,6 +905,7 @@ private:
 		readFormat = ReadFormat(format);
 		colorSpace = static_cast<DXGI_COLOR_SPACE_TYPE>(r.colorSpace);
 		bottomUp = (r.flags & kRequestBottomUp) != 0u;
+		LookAtTargets();
 		HRESULT hr = S_OK;
 		Reply& reply = block.reply;
 		for (uint32_t i = 0; i < kSlots; ++i)
@@ -1923,8 +1961,8 @@ private:
 		}
 		if (surfaceWidth != width || surfaceHeight != height)
 		{
-			scaled = Texture(surfaceWidth, surfaceHeight, workFormat, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_HEAP_FLAG_NONE,
-				D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, hr);
+			hr = MakeTarget(device.Get(), TextureDesc(surfaceWidth, surfaceHeight, workFormat, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET),
+				D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, heapTargets, scaled);
 			if (FAILED(hr))
 				return Fail(Reason::NoSurface, hr, "the scaled picture");
 			device->CreateRenderTargetView(scaled.Get(), nullptr, at);
@@ -2545,6 +2583,8 @@ private:
 			D3D12_RESOURCE_BARRIER b[2] = { Transition(frame, kCommon, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
 				Transition(scaled.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET) };
 			showList->ResourceBarrier(2, b);
+			if (heapTargets)
+				showList->DiscardResource(scaled.Get(), nullptr); // all of it is drawn anew
 			DrawPass(easuPso.Get(), frame, kBackBuffers, turn * 2u, 0);
 			b[0] = Transition(scaled.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 			b[1] = Transition(back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -2700,6 +2740,8 @@ private:
 			latencyThread.join();
 		if (testThread.joinable())
 			testThread.join();
+		if (eventsThread.joinable())
+			eventsThread.join();
 		const bool idle = WaitWork(workDone) && Idle();
 		if (generator)
 			generator->Destroy();
@@ -2793,6 +2835,7 @@ private:
 
 	ComPtr<IDXGISwapChain3> surface;
 	ComPtr<ID3D12Resource> backBuffers[kBackBuffers], scaled;
+	bool targetsSeen = false, heapTargets = false; // LookAtTargets
 	uint32_t surfaceWidth = 0u, surfaceHeight = 0u;
 
 	std::array<Group, kGroups> groups;
@@ -2847,7 +2890,7 @@ private:
 	double unshown[2]{};
 	std::atomic<bool> latencyOn{ false }, latencyQuit{ false };
 	std::atomic<int64_t> latencyUntil{ 0 };
-	std::thread latencyThread;
+	std::thread latencyThread, eventsThread;
 	std::mutex latencyMutex; // the next ones, but for latencySays
 	LatencyTest latency{ TicksPerSecond() };
 	double toDisplay = 0.0;

@@ -54,6 +54,8 @@
 #include "MfgPort/SplatPaddedPolicy.h"
 #include "host/XeFgHostPolicy.h"
 #include "host/HostFrameTime.h"
+#include "host/HostShown.h"
+#include "DriverEvents.h"
 #include "ContextLifecycle.h"
 #include "pacing/PacingPolicy.h"
 #include "pacing/HostPresentWaitPolicy.h"
@@ -1656,6 +1658,49 @@ int main()
 					m.Update(between, budget, 3u, t, t % 2000ull == 0u);
 				CHECK(m.EffectiveCount(3u) == 2u);
 			}
+			// A window that isn't in front: Windows promises less, and nothing is short
+			{
+				FrontBudget b;
+				CHECK(b.Of(6309ull * kMiB, false, false) == 6309ull * kMiB); // never in front: what Windows says
+				CHECK(b.Of(7249ull * kMiB, true, false) == 7249ull * kMiB);
+				CHECK(b.Of(6309ull * kMiB, false, false) == 7249ull * kMiB);
+				CHECK(b.Of(7300ull * kMiB, false, false) == 7300ull * kMiB);
+				VramGuardState in, out;
+				FrontBudget c;
+				const uint64_t used = 6250ull * kMiB;
+				CHECK(in.Update(used, c.Of(7249ull * kMiB, true, false), 3u, 1000ull) == VramGuardState::Transition::None);
+				CHECK(in.Update(used, c.Of(6309ull * kMiB, false, false), 3u, 2000ull) == VramGuardState::Transition::None && !in.active);
+				CHECK(out.Update(used, 6309ull * kMiB, 3u, 2000ull) == VramGuardState::Transition::Engaged);
+				// Somebody does need it: something was moved off, or much less is promised. That lasts until the game is in front again
+				CHECK(b.Of(6309ull * kMiB, false, true) == 6309ull * kMiB && b.Of(6309ull * kMiB, false, false) == 6309ull * kMiB);
+				CHECK(b.Of(7249ull * kMiB, true, true) == 7249ull * kMiB && b.Of(6309ull * kMiB, false, false) == 7249ull * kMiB);
+				CHECK(b.Of(5000ull * kMiB, false, false) == 5000ull * kMiB && b.Of(6309ull * kMiB, false, false) == 6309ull * kMiB);
+			}
+			// What Intel's swap chain says that it showed
+			{
+				using Counter = xefg_host_shown::Counter;
+				Counter c;
+				for (uint32_t i = 0u; i + 1u < Counter::kFirst; ++i)
+					CHECK(c.Add(i == 0u ? 1u : 2u, 0, true) == Counter::Says::Nothing && c.Last().pictures == 0u);
+				CHECK(c.Add(1u, 0, false) == Counter::Says::Nothing && c.Add(0u, 0, true) == Counter::Says::Nothing && c.Last().pictures == 0u); // off, or nothing was shown
+				CHECK(c.Add(2u, 0, true) == Counter::Says::First);
+				CHECK(c.Last().pictures == Counter::kFirst && c.Last().alone == 1u && c.Last().shown == 2u * Counter::kFirst - 1u);
+				const auto window = [&](uint32_t alone) {
+					Counter::Says says = Counter::Says::Nothing;
+					for (uint32_t i = 0u; i < Counter::kWindow; ++i)
+						says = c.Add(i < alone ? 1u : 4u, i < alone ? -9 : 0, true);
+					return says;
+				};
+				CHECK(window(0u) == Counter::Says::Nothing && c.Last().Each() == 4.0 && c.Last().alone == 0u);
+				CHECK(window(Counter::kWindow / 10u - 1u) == Counter::Says::Nothing); // now and then is nothing to say
+				CHECK(window(Counter::kWindow / 3u) == Counter::Says::Gaps && c.Last().why == -9 && c.Last().Each() == 3.0);
+				uint32_t lines = 2u;
+				for (int i = 0; i < 40; ++i)
+					lines += window(Counter::kWindow) == Counter::Says::Gaps;
+				CHECK(lines == Counter::kMostLines);
+				c.Reset();
+				CHECK(c.Last().pictures == 0u);
+			}
 			// Adaptive WMMA wait timeout: clamp(1.5 * realFrameEma, 8 ms, 50 ms)
 			CHECK(WmmaAdaptiveWaitTimeoutNs(0u) == 25'000'000ull);       // warmup default 25 ms
 			CHECK(WmmaAdaptiveWaitTimeoutNs(4'000u) == 8'000'000ull);    // 250 fps -> 8 ms floor
@@ -2367,6 +2412,25 @@ int main()
 		CHECK((BilateralGridSpan(14, 15) == std::pair<int, int>{ 14, 14 }));
 	}
 
+	// What Windows' log says of the graphics driver, as one line
+	{
+		using namespace DriverEvents;
+		CHECK(Query({ L"Display", L"nvlddmkm" }, 15000u) == L"*[System[Provider[@Name='Display' or @Name='nvlddmkm'] and TimeCreated[timediff(@SystemTime) <= 15000]]]");
+		const std::string nv = Line("<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='nvlddmkm'/><EventID Qualifiers='49322'>153</EventID>"
+			"<Level>2</Level><TimeCreated SystemTime='2027-01-02T03:04:05.1234567Z'/><Computer>private</Computer><Security UserID='S-1-5'/></System><EventData>"
+			"<Data>\\Device\\Video3</Data><Data/><Data Name='why'>a &lt;reset&gt;\r\n&amp;lt;</Data><Binary>00</Binary></EventData></Event>");
+		CHECK(nv == "2027-01-02T03:04:05 UTC, nvlddmkm 153: \\Device\\Video3; a <reset>  &lt;");
+		CHECK(nv.find("private") == std::string::npos && nv.find("S-1-5") == std::string::npos);
+		CHECK(Line("<Provider Name=\"Display\"/><EventID>4101</EventID><EventData><Data>nvlddmkm</Data></EventData>") ==
+			"? UTC, Display 4101 (the driver stopped answering, and Windows started it again): nvlddmkm");
+		CHECK(Line("") == "? UTC, ? ?" && Line("<Provider Name='/><EventID>2") == "? UTC, ? ?" && Line("<EventIDs>7</EventIDs>") == "? UTC, ? ?");
+		std::string much = "<EventData><Data>";
+		for (int i = 0; i < 400; ++i)
+			much += "\xC3\xA9";
+		const std::string cut = Line(much + "</Data></EventData>");
+		CHECK(cut.size() <= 400u && cut.size() >= 399u && cut.ends_with("\xC3\xA9"));
+	}
+
 	// ClassifyIntelArch (Meteor Lake / Arrow Lake-U/S no-XMX, Arrow Lake-H Xe-LPG+ XMX, Alchemist DG2, Battlemage/Lunar Lake Xe2, Panther Lake Xe3)
 	{
 		using namespace VulkanPolicy;
@@ -2394,6 +2458,10 @@ int main()
 		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) 140V GPU") == IntelArch::BattlemageXe2);
 		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) 140T GPU") == IntelArch::XeLpgPlus);
 		CHECK(ClassifyIntelArch(0x8086u, 0x0000u, "Intel(R) Arc(TM) 130T GPU") == IntelArch::XeLpgPlus);
+
+		for (const IntelArch with : { IntelArch::AlchemistDg2, IntelArch::XeLpgPlus, IntelArch::BattlemageXe2, IntelArch::Xe3 })
+			CHECK(HasMatrixUnits(with));
+		CHECK(!HasMatrixUnits(IntelArch::NoXmxIgpu) && !HasMatrixUnits(IntelArch::Unknown));
 
 		CHECK(std::string_view(IntelArchName(IntelArch::NoXmxIgpu)) == "intel_no_xmx_igpu");
 		CHECK(std::string_view(IntelArchName(IntelArch::AlchemistDg2)) == "intel_dg2");

@@ -3,6 +3,7 @@
 // Super resolution with AMD's FSR, through the FidelityFX API (third_party/ffx_api, MIT) of the dlls that AMD gives out: the loader and the
 // upscaler of SDK 2, or the one dll of SDK 1.
 
+#include "Card.h"
 #include "FsrCards.h"
 #include "Upscaler.h"
 
@@ -18,25 +19,18 @@
 #include <cstdio>
 #include <cwchar>
 #include <initializer_list>
+#include <string>
+#include <vector>
 
 namespace xemfg_standalone
 {
 namespace
 {
-// The folder with the faster FSR 4 for the card of this device, in XeMFG-SR. Empty: there is none for it
-std::wstring ForCard(ID3D12Device* device) noexcept
+// Fsr4Files for the card of this device. Only what somebody has put there where Windows doesn't say which one it is
+std::vector<std::wstring> ForCard(ID3D12Device* device, bool lossy)
 {
-	Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
-	Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-	DXGI_ADAPTER_DESC1 d{};
-	const HMODULE dxgi = GetModuleHandleW(L"dxgi.dll"); // the front doesn't import it
-	const auto make = reinterpret_cast<HRESULT(WINAPI*)(REFIID, void**)>(dxgi ? reinterpret_cast<void*>(GetProcAddress(dxgi, "CreateDXGIFactory1")) : nullptr);
-	if (!make || FAILED(make(IID_PPV_ARGS(&factory))) || FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) || FAILED(adapter->GetDesc1(&d)))
-		return {};
-	char name[160]{};
-	WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, name, static_cast<int>(sizeof(name) - 1u), nullptr, nullptr);
-	const wchar_t* const folder = Fsr4Folder(d.VendorId, static_cast<uint32_t>(VulkanPolicy::ClassifyAmdArch(d.VendorId, d.DeviceId, name)), name);
-	return folder ? folder : L"";
+	const Card card = CardOf(device);
+	return Fsr4Files(card.vendor, static_cast<uint32_t>(VulkanPolicy::ClassifyAmdArch(card.vendor, card.device, card.name)), card.name, lossy, HasMatrixUnits(card), card.vendor != 0u);
 }
 
 struct Api
@@ -91,16 +85,28 @@ public:
 
 	bool Open(ID3D12Device* device, const OptiUpscale& first, const std::wstring& folder, bool sizesChange, uint32_t shaders, std::string& why)
 	{
-		static constexpr const wchar_t* kFolders[kFsrShaders] = { L"", L"exact\\", L"lossy\\" };
-		// What somebody has put there goes before the package's four
-		const std::wstring own = shaders != 0u ? ForCard(device) : std::wstring{};
-		if (!api.Load(folder + kFolders[shaders], shaders != 0u) && (own.empty() || !api.Load(folder + own + kFolders[shaders], true)))
+		if (shaders == 0u)
 		{
-			why = shaders == 0u ? "amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll aren't in the folder XeMFG-SR" :
-				  shaders == 1u ? "amd_fidelityfx_upscaler_dx12.dll isn't in the folder XeMFG-SR\\exact, nor one for this graphics card in XeMFG-SR\\fsr4" :
-								  "amd_fidelityfx_upscaler_dx12.dll isn't in the folder XeMFG-SR\\lossy, nor one for this graphics card in XeMFG-SR\\fsr4";
+			if (api.Load(folder, false))
+				return Create(device, first, sizesChange, why);
+			why = "amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll aren't in the folder XeMFG-SR";
 			return false;
 		}
+		std::string none = shaders == 1u ? "amd_fidelityfx_upscaler_dx12.dll isn't in the folder XeMFG-SR\\exact, nor one for this graphics card in XeMFG-SR\\fsr4" :
+										   "amd_fidelityfx_upscaler_dx12.dll isn't in the folder XeMFG-SR\\lossy, nor one for this graphics card in XeMFG-SR\\fsr4";
+		// One that doesn't run on this card leaves it to the next
+		for (const std::wstring& file : ForCard(device, shaders == 2u))
+		{
+			if (file.starts_with(L"arc\\"))
+				NoMessageBoxes();
+			if (api.Load(folder + file, true) && Create(device, first, sizesChange, none))
+				return true;
+		}
+		why = none;
+		return false;
+	}
+	bool Create(ID3D12Device* device, const OptiUpscale& first, bool sizesChange, std::string& why)
+	{
 		ffxCreateBackendDX12Desc backend{};
 		backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
 		backend.device = device;
