@@ -5,6 +5,7 @@
 // (Odd DLSS's on an RTX 50 or 40), or a package that is made for OptiScaler. NVIDIA's SDK isn't needed to build this.
 
 #include "UpscalerDlss.h"
+#include "Card.h"
 #include "UpscalerOpenSr.h"
 
 #include "../NgxParameters.h"

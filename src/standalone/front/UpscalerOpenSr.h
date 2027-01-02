@@ -13,18 +13,6 @@
 namespace xemfg_standalone
 {
 
-// The graphics card of this device. All 0: Windows doesn't say
-struct Card
-{
-	uint32_t vendor = 0u, device = 0u; // as PCI counts them
-	char name[160]{};
-};
-Card CardOf(ID3D12Device* device) noexcept;
-// Intel's with matrix units (XMX): the Arc cards, and the graphics of some processors
-bool HasMatrixUnits(const Card& card) noexcept;
-// Before a file for those is loaded: it asks by a message box where it thinks that there are none, and nobody sees that one behind a game
-void NoMessageBoxes() noexcept;
-
 // preset: as NVIDIA counts them, 11 to 13. Another one, or 0: K
 std::unique_ptr<SrBackend> MakeOpenSr(ID3D12Device* device, const OptiUpscale& first, const OsrApi& api, const std::wstring& folder, uint32_t preset, std::string& why);
 // null and no why: it isn't there, or not for this graphics card

@@ -3,9 +3,9 @@
 // Super resolution with AMD's FSR, through the FidelityFX API (third_party/ffx_api, MIT) of the dlls that AMD gives out: the loader and the
 // upscaler of SDK 2, or the one dll of SDK 1.
 
+#include "Card.h"
 #include "FsrCards.h"
 #include "Upscaler.h"
-#include "UpscalerOpenSr.h"
 
 #include "../../vulkan/VulkanPolicy.h"
 

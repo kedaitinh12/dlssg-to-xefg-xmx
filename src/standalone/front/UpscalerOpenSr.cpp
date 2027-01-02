@@ -4,9 +4,8 @@
 // and DittoSR upscales until it is there.
 #include "UpscalerOpenSr.h"
 
+#include "Card.h"
 #include "Front.h"
-
-#include "../../vulkan/VulkanPolicy.h"
 
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -195,30 +194,6 @@ private:
 	char name[48]{}, until[48]{};
 };
 } // namespace
-
-Card CardOf(ID3D12Device* device) noexcept
-{
-	const HMODULE dxgi = GetModuleHandleW(L"dxgi.dll"); // the front doesn't import it
-	const auto make = reinterpret_cast<HRESULT(WINAPI*)(REFIID, void**)>(dxgi ? GetProcAddress(dxgi, "CreateDXGIFactory1") : nullptr);
-	ComPtr<IDXGIFactory4> factory;
-	ComPtr<IDXGIAdapter> adapter;
-	DXGI_ADAPTER_DESC d{};
-	Card card;
-	if (!make || FAILED(make(IID_PPV_ARGS(&factory))) || FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) || FAILED(adapter->GetDesc(&d)))
-		return card;
-	card.vendor = d.VendorId;
-	card.device = d.DeviceId;
-	WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, card.name, static_cast<int>(sizeof(card.name) - 1u), nullptr, nullptr);
-	return card;
-}
-
-bool HasMatrixUnits(const Card& card) noexcept { return VulkanPolicy::HasMatrixUnits(VulkanPolicy::ClassifyIntelArch(card.vendor, card.device, card.name)); }
-
-void NoMessageBoxes() noexcept
-{
-	if (!GetEnvironmentVariableW(L"FSR4_XMX_NO_DIALOG", nullptr, 0u))
-		SetEnvironmentVariableW(L"FSR4_XMX_NO_DIALOG", L"1");
-}
 
 std::unique_ptr<SrBackend> MakeOpenSr(ID3D12Device* device, const OptiUpscale& first, const OsrApi& api, const std::wstring& folder, uint32_t preset, std::string& why)
 {
