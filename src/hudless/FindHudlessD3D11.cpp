@@ -508,7 +508,7 @@ namespace find_hudless::d3d11
 			return {};
 		All& all = Everything();
 		std::scoped_lock guard(all.lock);
-		gUntil.store(GetTickCount64() + 1000u, std::memory_order_relaxed);
+		gUntil.store(GetTickCount64() + find_hudless::kFollowsMs, std::memory_order_relaxed);
 		gLook.store(true, std::memory_order_relaxed);
 		if (all.width != width || all.height != height || all.format != format)
 		{

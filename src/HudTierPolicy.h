@@ -1389,8 +1389,8 @@ namespace HudTier
 		return s;
 	}
 
-	// Of the middle one of 3x3 pixels: 0 opaque, 1 nothing there but what the interface adds
-	inline float HudThrough(const HudAlphaSums (&s)[9]) noexcept
+	// Of the middle one of 3x3 pixels: 0 opaque, 1 nothing there but what the interface adds. grain: how large a film grain's dots are (HudGrain.h)
+	inline float HudThrough(const HudAlphaSums (&s)[9], float grain = 0.0f) noexcept
 	{
 		const HudAlphaSums& own = s[4];
 		const float share = 0.0022145f / (0.0022145f + 4.0f * own.scene);
@@ -1404,7 +1404,7 @@ namespace HudTier
 		const float through = HudSaturate(both / (scene + 0.0001038f));
 		const float left = own.picture - 2.0f * through * own.both + through * through * own.scene;
 		const float unexplained = left > 0.0f ? left : 0.0f;
-		return through * (1.0f - HudSmoothstep(1.0f, 4.0f, unexplained / (0.0004152f + 0.02f * own.scene)));
+		return through * (1.0f - HudSmoothstep(1.0f, 4.0f, unexplained / (0.0004152f + 0.02f * own.scene + grain * grain)));
 	}
 
 	inline float BlendHudAlpha(float real, float hudless, float generated, float through, float sure, bool scRgb = false) noexcept

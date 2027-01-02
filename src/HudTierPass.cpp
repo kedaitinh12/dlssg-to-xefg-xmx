@@ -1,4 +1,5 @@
 #include "HudTierPass.h"
+#include "HudGrain.h"
 #include "HudTierPolicy.h"
 #include "D3DCompilerLoader.h"
 #include "HudShaderCache.h"
@@ -291,14 +292,15 @@ void SplitCompareCS(uint3 id : SV_DispatchThreadID)
 	// gets the later picture, with that much of what its own scene is apart from that one's. An opaque interface shows none of the change and stays as
 	// it is, a vignette or a glow shows nearly all of it. The numbers are HudTierPolicy.h's (HudThrough), where the tests get at them.
 	// By a typed load of the output, or by a copy of it where the driver can't do those (cs_5_1; root signature: 4 constants, t0 to t4, u0, u1).
+	// With a film grain in the picture (HudGrain.h, flag 16) it's Tier 2's pass for an opaque interface, too (flag 32, without t3 and t4).
 	constexpr char kHudAlphaHlsl[] = R"(
 bool IsFiniteF(float v) { return (asuint(v) & 0x7F800000u) != 0x7F800000u; }
 cbuffer Params : register(b0)
 {
     uint Width;
     uint Height;
-    float Tolerance;
-    uint Flags; // 1: count, 2: in magenta, 4: scRGB, 8: how opaque it is, in gray
+    float Tolerance; // with 16: how large a difference may be and still go along
+    uint Flags; // 1: count, 2: in magenta, 4: scRGB, 8: how opaque it is, in gray, 16: there's a grain in Real, 32: no frame before
 };
 
 Texture2D<float4> Real : register(t0);          // the later one of the two real frames
@@ -317,7 +319,8 @@ float3 Code(float3 c)
 }
 float3 Decode(float3 c) { return (Flags & 4u) != 0u ? c * abs(c) : max(c, 0.0f); }
 
-// Of the tile and a pixel around it: the scene's change squared, that times the picture's, the picture's squared, how sure the interface is
+// Of the tile and a pixel around it: the scene's change squared, that times the picture's, the picture's squared, how sure the interface is. With a grain
+// the last one is how far the two pictures are apart
 groupshared float4 gSums[100];
 groupshared uint gAny;
 groupshared uint gCount;
@@ -336,7 +339,8 @@ void LookAtTile(uint3 gid, uint gidx)
     {
         const int3 at = int3(clamp(first + int2(i % 10u, i / 10u), int2(0, 0), last), 0);
         const float3 apart = abs(Code(Real.Load(at).rgb) - Code(Hudless.Load(at).rgb));
-        const float sure = smoothstep(1.5f / 255.0f, 4.0f / 255.0f, max(apart.r, max(apart.g, apart.b)));
+        const float most = max(apart.r, max(apart.g, apart.b));
+        const float sure = (Flags & 16u) != 0u ? most : smoothstep(1.5f / 255.0f, 4.0f / 255.0f, most);
         gSums[i] = float4(0.0f, 0.0f, 0.0f, sure);
         if (sure > 0.0f)
         {
@@ -346,11 +350,11 @@ void LookAtTile(uint3 gid, uint gidx)
     }
     GroupMemoryBarrierWithGroupSync();
 
-    if (gAny != 0u)
+    if (gAny != 0u && (Flags & 32u) == 0u)
     {
         for (uint j = gidx; j < 100u; j += 64u)
         {
-            if (gSums[j].w > 0.0f)
+            if (gSums[j].w > ((Flags & 16u) != 0u ? Tolerance : 0.0f))
             {
                 const int3 at = int3(clamp(first + int2(j % 10u, j / 10u), int2(0, 0), last), 0);
                 const float3 scene = Code(Hudless.Load(at).rgb) - Code(HudlessBefore.Load(at).rgb);
@@ -374,24 +378,38 @@ float Through(uint2 inTile)
                     gSums[middle + 1u].xy + gSums[middle + 9u].xy + gSums[middle + 10u].xy + gSums[middle + 11u].xy);
     const float through = saturate(sums.y / (sums.x + 0.0001038f));
     const float unexplained = max(own.z - 2.0f * through * own.y + through * through * own.x, 0.0f);
-    return through * (1.0f - smoothstep(1.0f, 4.0f, unexplained / (0.0004152f + 0.02f * own.x)));
+    // Two grains are in the picture's change
+    const float grain = (Flags & 16u) != 0u ? Tolerance * Tolerance : 0.0f;
+    return through * (1.0f - smoothstep(1.0f, 4.0f, unexplained / (0.0004152f + 0.02f * own.x + grain)));
+}
+
+// With a grain: whether this is interface all the same, by how many are further apart than that around it (HudStays in HudGrain.h)
+bool Stays(uint2 inTile)
+{
+    const uint middle = (inTile.y + 1u) * 10u + inTile.x + 1u;
+    const float own = gSums[middle].w;
+    uint n = 0u;
+    [unroll] for (uint i = 0u; i < 9u; ++i)
+        n += gSums[middle - 11u + i / 3u * 10u + i % 3u].w > Tolerance ? 1u : 0u;
+    return own > 2.0f * Tolerance || n >= (own > Tolerance ? 2u : 5u);
 }
 
 void Put(uint2 at, uint2 inTile, float4 generated)
 {
-    const float sure = gSums[(inTile.y + 1u) * 10u + inTile.x + 1u].w;
-    const bool gray = (Flags & 8u) != 0u;
-    if (sure <= 0.0f)
+    const bool gray = (Flags & 8u) != 0u, grain = (Flags & 16u) != 0u;
+    const bool stays = grain ? Stays(inTile) : gSums[(inTile.y + 1u) * 10u + inTile.x + 1u].w > 0.0f;
+    const float sure = grain ? 1.0f : gSums[(inTile.y + 1u) * 10u + inTile.x + 1u].w;
+    if (!stays && (!grain || (Flags & 10u) != 0u))
     {
         if (gray) OutColor[at] = float4(0.0f, 0.0f, 0.0f, 1.0f);
         return;
     }
-    if ((at.x & 3u) == 0u && (at.y & 3u) == 0u)
+    if (stays && (at.x & 3u) == 0u && (at.y & 3u) == 0u)
     {
         uint ignored;
         InterlockedAdd(gCount, 1u, ignored);
     }
-    const float through = Through(inTile);
+    const float through = !stays ? 1.0f : (Flags & 32u) != 0u ? 0.0f : Through(inTile);
     if (gray)
     {
         OutColor[at] = float4((sure * (1.0f - through)).xxx, 1.0f);
@@ -437,6 +455,76 @@ void HudAlphaCopyCS(uint3 id : SV_DispatchThreadID, uint3 inTile : SV_GroupThrea
     if (id.x < Width && id.y < Height && (gAny != 0u || (Flags & 8u) != 0u))
         Put(id.xy, inTile.xy, Generated.Load(int3(id.xy, 0)));
     CountTile(gidx);
+}
+)";
+
+	// Whether the game adds a film grain or a dither after its picture without the interface (HudGrain.h, HudGrainTile): of one tile in sixteen, 8x8 pixels
+	// of every 32x32. With the root signature of the tiers' passes.
+	constexpr char kHudGrainHlsl[] = R"(
+bool IsFiniteF(float v) { return (asuint(v) & 0x7F800000u) != 0x7F800000u; }
+cbuffer Params : register(b0)
+{
+    uint Width;
+    uint Height;
+    float Most;  // a larger difference is none of a grain
+    uint Flags;  // 4: scRGB
+};
+
+Texture2D<float4> Real : register(t0);
+Texture2D<float4> Hudless : register(t1);
+RWStructuredBuffer<uint> Counter : register(u1); // 2: tiles with a grain, 3: how strong it is in them
+
+float3 Code(float3 c)
+{
+    c = float3(IsFiniteF(c.r) ? c.r : 0.0f, IsFiniteF(c.g) ? c.g : 0.0f, IsFiniteF(c.b) ? c.b : 0.0f);
+    return (Flags & 4u) != 0u ? sign(c) * sqrt(abs(c)) : saturate(c);
+}
+
+groupshared uint gAbove;
+groupshared uint gBelow;
+groupshared uint gAmount;
+groupshared uint gOf;
+
+[numthreads(8, 8, 1)]
+void HudGrainLookCS(uint3 inTile : SV_GroupThreadID, uint3 gid : SV_GroupID, uint gidx : SV_GroupIndex)
+{
+    if (gidx == 0u)
+    {
+        gAbove = 0u;
+        gBelow = 0u;
+        gAmount = 0u;
+        gOf = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    const uint2 at = gid.xy * 32u + inTile.xy + 12u;
+    uint ignored;
+    if (at.x < Width && at.y < Height)
+    {
+        const float3 apart = Code(Real.Load(int3(at, 0)).rgb) - Code(Hudless.Load(int3(at, 0)).rgb);
+        const float most = max(abs(apart.r), max(abs(apart.g), abs(apart.b)));
+        if (most <= Most)
+        {
+            InterlockedAdd(gOf, 1u, ignored);
+            InterlockedAdd(gAmount, uint(most * 4096.0f + 0.5f), ignored);
+            if (most > 3.5f / 255.0f)
+            {
+                if (apart.r + apart.g + apart.b > 0.0f)
+                    InterlockedAdd(gAbove, 1u, ignored);
+                else
+                    InterlockedAdd(gBelow, 1u, ignored);
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    // An interface is lighter or darker than the scene, a grain is both
+    const uint less = min(gAbove, gBelow);
+    if (gidx == 0u && less >= 2u && less * 4u >= gAbove + gBelow)
+    {
+        InterlockedAdd(Counter[2], 1u, ignored);
+        InterlockedAdd(Counter[3], (gAmount + gOf / 2u) / gOf, ignored);
+    }
 }
 )";
 
@@ -1584,8 +1672,11 @@ void HudTierPass::ReleaseResources() noexcept
 		DeferRelease(counterReadback_[i]);
 		readbackHasDiff_[i] = false;
 		readbackDiffFromToneMatch_[i] = false;
+		readbackLooked_[i] = readbackByGrain_[i] = false;
 		readbackHasStatic_[i] = false;
 	}
+	grain_ = {};
+	grainRefused_ = false;
 	DeferRelease(staticCountTex_);
 	DeferRelease(copyScratch_);
 	copyScratchFormat_ = DXGI_FORMAT_UNKNOWN;
@@ -1672,6 +1763,7 @@ bool HudTierPass::CreatePipelines(ID3D12Device* device) noexcept
 		return false;
 	}
 	(void)makePso(kHudTierHlsl, sizeof(kHudTierHlsl) - 1, "SplitCompareCS", psoSplitCompare_);
+	(void)makePso(kHudGrainHlsl, sizeof(kHudGrainHlsl) - 1, "HudGrainLookCS", psoGrainLook_);
 
 	// Query TypedUAVLoadAdditionalFormats + per-format UAV_TYPED_LOAD for Tier 2 continuous alpha composite (v17r108 H1).
 	typedUavLoadAdditionalFormats_ = false;
@@ -2008,6 +2100,7 @@ bool HudTierPass::EnsureInitialized(ID3D12Device* device, uint32_t width, uint32
 		typedUavLoadAdditionalFormats_ = false;
 		for (bool& s : typedUavLoadFmtSupported_) s = false;
 		lastHudAlphaLogKey_ = 0;
+		psoGrainLook_.Reset();
 		psoStaticUpdate_.Reset();
 		psoStaticComposite_.Reset();
 		psoSplitCompare_.Reset();
@@ -2071,6 +2164,23 @@ bool HudTierPass::PollDiffFraction(float& outFraction, bool& outFromToneMatched)
 	if (sampledTotal == 0)
 		return false;
 
+	if (readbackLooked_[slot])
+	{
+		readbackLooked_[slot] = false;
+		const bool was = grain_.On();
+		if (grainOn_)
+			grain_.Look(mappedReadback_[slot][2], mappedReadback_[slot][3], width_, height_);
+		if (grain_.On() != was)
+			Log::Info("hud_grain \"state\":\"{}\",\"steps\":{},\"tiles\":{},\"of\":{}", was ? "gone" : "seen", grain_.Steps(), mappedReadback_[slot][2],
+				HudTier::HudGrainWatch::Tiles(width_, height_));
+		if (grainOn_ && grain_.Spoils(readbackByGrain_[slot]))
+		{
+			readbackHasDiff_[slot] = false;
+			readbackDiffFromToneMatch_[slot] = false;
+			return false;
+		}
+	}
+
 	const uint32_t diffPixels = mappedReadback_[slot][0];
 	outFraction = std::clamp(static_cast<float>(diffPixels) / static_cast<float>(sampledTotal), 0.0f, 1.0f);
 	outFromToneMatched = readbackDiffFromToneMatch_[slot];
@@ -2114,9 +2224,99 @@ bool HudTierPass::PollStaticFraction(float& outFraction) noexcept
 	return true;
 }
 
+void HudTierPass::LetGrainPass(bool on) noexcept
+{
+	if (on != grainOn_)
+		grain_ = {};
+	grainOn_ = on;
+}
+
+bool HudTierPass::EnsureCopyScratch(const D3D12_RESOURCE_DESC& outDesc) noexcept
+{
+	if (copyScratch_ && copyScratchFormat_ == outDesc.Format)
+		return true;
+	DeferRelease(copyScratch_);
+	copyScratchFormat_ = DXGI_FORMAT_UNKNOWN;
+	D3D12_HEAP_PROPERTIES defaultHeap{ D3D12_HEAP_TYPE_DEFAULT };
+	D3D12_RESOURCE_DESC scratchDesc{};
+	scratchDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+	scratchDesc.Width = width_;
+	scratchDesc.Height = height_;
+	scratchDesc.DepthOrArraySize = 1;
+	scratchDesc.MipLevels = 1;
+	scratchDesc.Format = outDesc.Format;
+	scratchDesc.SampleDesc.Count = 1;
+	scratchDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+	scratchDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
+	if (FAILED(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &scratchDesc,
+		D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&copyScratch_))) || !copyScratch_)
+		return false;
+	copyScratchFormat_ = outDesc.Format;
+	return true;
+}
+
+void HudTierPass::ZeroDiffCounter(ID3D12GraphicsCommandList* cmdList, bool look) noexcept
+{
+	cmdList->CopyBufferRegion(counterGpu_.Get(), 0, counterZeroUpload_.Get(), 0, 4);
+	if (look)
+		cmdList->CopyBufferRegion(counterGpu_.Get(), 8, counterZeroUpload_.Get(), 8, 8);
+}
+
+void HudTierPass::KeepDiffCounter(ID3D12GraphicsCommandList* cmdList, bool fromToneMatched, bool look, bool byGrain) noexcept
+{
+	ID3D12Resource* const to = counterReadback_[readbackSlot_].Get();
+	cmdList->CopyBufferRegion(to, 0, counterGpu_.Get(), 0, 4);
+	if (look)
+		cmdList->CopyBufferRegion(to, 8, counterGpu_.Get(), 8, 8);
+	readbackHasDiff_[readbackSlot_] = true;
+	readbackDiffFromToneMatch_[readbackSlot_] = fromToneMatched;
+	readbackLooked_[readbackSlot_] = look;
+	readbackByGrain_[readbackSlot_] = byGrain;
+}
+
+void HudTierPass::DispatchGrainLook(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* realTex, ID3D12Resource* hudlessTex) noexcept
+{
+	const SIZE_T block = static_cast<SIZE_T>(AllocDescriptorBlock()) * kDescriptorsPerBlock * descSize_;
+	D3D12_CPU_DESCRIPTOR_HANDLE cpu = srvUavHeap_->GetCPUDescriptorHandleForHeapStart();
+	cpu.ptr += block;
+	D3D12_GPU_DESCRIPTOR_HANDLE gpu = srvUavHeap_->GetGPUDescriptorHandleForHeapStart();
+	gpu.ptr += block;
+
+	D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+	srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+	srv.Texture2D.MipLevels = 1;
+	for (ID3D12Resource* tex : { realTex, hudlessTex })
+	{
+		srv.Format = SrvFormat(tex->GetDesc().Format);
+		device_->CreateShaderResourceView(tex, &srv, cpu);
+		cpu.ptr += descSize_;
+	}
+	D3D12_UNORDERED_ACCESS_VIEW_DESC none{}; // u0, which nothing writes
+	none.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+	none.Format = DXGI_FORMAT_R8_UINT;
+	device_->CreateUnorderedAccessView(nullptr, nullptr, &none, cpu);
+	cpu.ptr += descSize_;
+	D3D12_UNORDERED_ACCESS_VIEW_DESC uavBuf{};
+	uavBuf.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+	uavBuf.Format = DXGI_FORMAT_UNKNOWN;
+	uavBuf.Buffer.NumElements = 4;
+	uavBuf.Buffer.StructureByteStride = 4;
+	device_->CreateUnorderedAccessView(counterGpu_.Get(), nullptr, &uavBuf, cpu);
+
+	cmdList->SetComputeRootSignature(rootSig_.Get());
+	cmdList->SetPipelineState(psoGrainLook_.Get());
+	const bool fp16ScRgb = IsFp16ScRgbFormat(realTex->GetDesc().Format) || IsFp16ScRgbFormat(hudlessTex->GetDesc().Format);
+	const RootConstants rc{ width_, height_, HudTier::kGrainMost, fp16ScRgb ? HudTier::kHudFlagFp16ScRgb : 0u };
+	cmdList->SetComputeRoot32BitConstants(0, 4, &rc, 0);
+	cmdList->SetComputeRootDescriptorTable(1, gpu);
+	constexpr uint32_t kCell = HudTier::HudGrainWatch::kCell;
+	cmdList->Dispatch((width_ + kCell - 1u) / kCell, (height_ + kCell - 1u) / kCell, 1u);
+}
+
 void HudTierPass::RecordHudDiffGuard(ID3D12GraphicsCommandList* cmdList,
 	ID3D12Resource* realTex, D3D12_RESOURCE_STATES realState,
-	ID3D12Resource* hudlessTex, D3D12_RESOURCE_STATES hudlessState) noexcept
+	ID3D12Resource* hudlessTex, D3D12_RESOURCE_STATES hudlessState, bool forComposite) noexcept
 {
 	if (!Available() || !cmdList || !realTex || !hudlessTex)
 		return;
@@ -2155,9 +2355,10 @@ void HudTierPass::RecordHudDiffGuard(ID3D12GraphicsCommandList* cmdList,
 	uavBuf.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_NONE;
 	device_->CreateUnorderedAccessView(counterGpu_.Get(), nullptr, &uavBuf, cpu);
 
+	const bool look = forComposite && LooksForGrain(realTex->GetDesc().Format);
 	// Zero counter[0] via CopyBufferRegion, batching texture transitions with counter transition
 	TransitionBarrier(cmdList, counterGpu_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
-	cmdList->CopyBufferRegion(counterGpu_.Get(), 0, counterZeroUpload_.Get(), 0, 4);
+	ZeroDiffCounter(cmdList, look);
 	D3D12_RESOURCE_BARRIER pre[3]{};
 	UINT preCount = 0;
 	AddTransition(pre, preCount, counterGpu_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -2172,18 +2373,19 @@ void HudTierPass::RecordHudDiffGuard(ID3D12GraphicsCommandList* cmdList,
 
 	const bool fp16ScRgb = IsFp16ScRgbFormat(realTex->GetDesc().Format) || IsFp16ScRgbFormat(hudlessTex->GetDesc().Format);
 	const uint32_t flags = 1u | (fp16ScRgb ? HudTier::kHudFlagFp16ScRgb : 0u);
-	const RootConstants rc{ width_, height_, 0.02f, flags };
+	// The shader takes 0.65 of it for how much lighter or darker a pixel may be
+	const RootConstants rc{ width_, height_, look && grain_.On() ? grain_.Limit() / 0.65f : 0.02f, flags };
 	cmdList->SetComputeRoot32BitConstants(0, 4, &rc, 0);
 	cmdList->SetComputeRootDescriptorTable(1, gpu);
 	const uint32_t sampleW = (width_ + 3u) / 4u;
 	const uint32_t sampleH = (height_ + 3u) / 4u;
 	cmdList->Dispatch((sampleW + 7u) / 8u, (sampleH + 7u) / 8u, 1u);
+	if (look)
+		DispatchGrainLook(cmdList, realTex, hudlessTex);
 
 	// UAV -> COPY_SOURCE already flushes UAV writes (no redundant UavBarrier needed).
 	TransitionBarrier(cmdList, counterGpu_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-	cmdList->CopyBufferRegion(counterReadback_[readbackSlot_].Get(), 0, counterGpu_.Get(), 0, 4);
-	readbackHasDiff_[readbackSlot_] = true;
-	readbackDiffFromToneMatch_[readbackSlot_] = false;
+	KeepDiffCounter(cmdList, false, look, look && grain_.On());
 
 	D3D12_RESOURCE_BARRIER post[3]{};
 	UINT postCount = 0;
@@ -2251,44 +2453,43 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 		}
 	};
 
-	if (alphaPlan.useAlpha && alphaPlan.readMode == HudTier::HudAlphaReadMode::Copy)
-	{
-		if (!copyScratch_ || copyScratchFormat_ != outDesc.Format)
+	const auto withScratch = [&](HudTier::HudAlphaPlan& plan) noexcept {
+		if (plan.useAlpha && plan.readMode == HudTier::HudAlphaReadMode::Copy && !EnsureCopyScratch(outDesc))
 		{
-			DeferRelease(copyScratch_);
-			copyScratchFormat_ = DXGI_FORMAT_UNKNOWN;
-			D3D12_HEAP_PROPERTIES defaultHeap{ D3D12_HEAP_TYPE_DEFAULT };
-			D3D12_RESOURCE_DESC scratchDesc{};
-			scratchDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-			scratchDesc.Width = width_;
-			scratchDesc.Height = height_;
-			scratchDesc.DepthOrArraySize = 1;
-			scratchDesc.MipLevels = 1;
-			scratchDesc.Format = outDesc.Format;
-			scratchDesc.SampleDesc.Count = 1;
-			scratchDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-			scratchDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
-			if (FAILED(device_->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &scratchDesc,
-				D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&copyScratch_))) || !copyScratch_)
-			{
-				alphaPlan.useAlpha = false;
-				alphaPlan.readMode = HudTier::HudAlphaReadMode::Off;
-				alphaPlan.state = "fallback_binary";
-				alphaPlan.reason = "scratch_alloc_failed";
-			}
-			else
-			{
-				copyScratchFormat_ = outDesc.Format;
-			}
+			plan.useAlpha = false;
+			plan.readMode = HudTier::HudAlphaReadMode::Off;
+			plan.state = "fallback_binary";
+			plan.reason = "scratch_alloc_failed";
 		}
-	}
+	};
+	withScratch(alphaPlan);
 
 	logHudAlphaOnce(alphaPlan);
 	if (useAlpha)
 		HudTier::NoteHudAlpha(GetTickCount64(), alphaPlan);
 
+	// With a film grain the same pass is Tier 2's for an opaque interface: it reads the generated frame, which what differs little goes along with
+	const bool oneFrame = !alphaPlan.useAlpha;
+	bool grain = grain_.On() && LooksForGrain(outDesc.Format);
+	if (grain && oneFrame)
+	{
+		alphaPlan = HudTier::EvaluateHudAlphaPlan(true, false, true, fmtKind, canTypedUavLoad, psoDiffAlphaUav_.Get() != nullptr, copyReady);
+		withScratch(alphaPlan);
+		if (!alphaPlan.useAlpha)
+		{
+			Log::Warn("hud_grain \"state\":\"off\",\"reason\":\"{}\"", alphaPlan.reason);
+			grainRefused_ = true;
+			grain = false;
+		}
+	}
+	const bool look = updateCounter && LooksForGrain(outDesc.Format);
+	if (grain)
+		HudTier::NoteHudGrain(GetTickCount64(), grain_.Steps());
+
 	if (alphaPlan.useAlpha)
 	{
+		if (oneFrame)
+			prevRealTex = prevHudlessTex = nullptr;
 		const bool byCopy = alphaPlan.readMode == HudTier::HudAlphaReadMode::Copy;
 		D3D12_RESOURCE_BARRIER pre[7]{};
 		UINT preCount = 0;
@@ -2334,7 +2535,7 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 		if (updateCounter)
 		{
 			TransitionBarrier(cmdList, counterGpu_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
-			cmdList->CopyBufferRegion(counterGpu_.Get(), 0, counterZeroUpload_.Get(), 0, 4);
+			ZeroDiffCounter(cmdList, look);
 			AddTransition(pre, preCount, counterGpu_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		}
 		AddTransition(pre, preCount, realTex, realState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -2352,11 +2553,14 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 		cmdList->SetPipelineState(byCopy ? psoDiffAlphaCopy_.Get() : psoDiffAlphaUav_.Get());
 		const uint32_t flags = (updateCounter ? 1u : 0u) | (debugMagenta ? 2u : 0u) |
 			(alphaPlan.fp16ScRgb ? HudTier::kHudFlagFp16ScRgb : 0u) |
-			(debugAlphaGray ? HudTier::kHudFlagDebugAlphaGray : 0u);
-		const RootConstants rc{ width_, height_, 0.02f, flags };
+			(debugAlphaGray && useAlpha ? HudTier::kHudFlagDebugAlphaGray : 0u) |
+			(grain ? HudTier::kHudFlagGrain : 0u) | (oneFrame ? HudTier::kHudFlagOneFrame : 0u);
+		const RootConstants rc{ width_, height_, grain ? grain_.Limit() : 0.02f, flags };
 		cmdList->SetComputeRoot32BitConstants(0, 4, &rc, 0);
 		cmdList->SetComputeRootDescriptorTable(1, gpu);
 		cmdList->Dispatch((width_ + 7u) / 8u, (height_ + 7u) / 8u, 1u);
+		if (look)
+			DispatchGrainLook(cmdList, realTex, hudlessTex);
 
 		UavBarrier(cmdList, outputTex);
 		D3D12_RESOURCE_BARRIER post[6]{};
@@ -2364,9 +2568,7 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 		if (updateCounter)
 		{
 			TransitionBarrier(cmdList, counterGpu_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-			cmdList->CopyBufferRegion(counterReadback_[readbackSlot_].Get(), 0, counterGpu_.Get(), 0, 4);
-			readbackHasDiff_[readbackSlot_] = true;
-			readbackDiffFromToneMatch_[readbackSlot_] = fromToneMatched;
+			KeepDiffCounter(cmdList, fromToneMatched, look, grain);
 			AddTransition(post, postCount, counterGpu_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		}
 		AddTransition(post, postCount, realTex, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, realState);
@@ -2416,7 +2618,7 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 	if (updateCounter)
 	{
 		TransitionBarrier(cmdList, counterGpu_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
-		cmdList->CopyBufferRegion(counterGpu_.Get(), 0, counterZeroUpload_.Get(), 0, 4);
+		ZeroDiffCounter(cmdList, look);
 		AddTransition(pre, preCount, counterGpu_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	}
 	AddTransition(pre, preCount, realTex, realState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -2438,6 +2640,8 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 	cmdList->SetComputeRoot32BitConstants(0, 4, &rc, 0);
 	cmdList->SetComputeRootDescriptorTable(1, gpu);
 	cmdList->Dispatch((width_ + 7u) / 8u, (height_ + 7u) / 8u, 1u);
+	if (look)
+		DispatchGrainLook(cmdList, realTex, hudlessTex);
 
 	if (updateCounter)
 	{
@@ -2448,9 +2652,7 @@ void HudTierPass::RecordHudDiffComposite(ID3D12GraphicsCommandList* cmdList,
 		++midCount;
 		AddTransition(mid, midCount, counterGpu_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		FlushBarriers(cmdList, mid, midCount);
-		cmdList->CopyBufferRegion(counterReadback_[readbackSlot_].Get(), 0, counterGpu_.Get(), 0, 4);
-		readbackHasDiff_[readbackSlot_] = true;
-		readbackDiffFromToneMatch_[readbackSlot_] = fromToneMatched;
+		KeepDiffCounter(cmdList, fromToneMatched, look, false);
 	}
 	else
 	{
@@ -2650,6 +2852,13 @@ void HudTierPass::RecordHybridHudComposite(ID3D12GraphicsCommandList* cmdList,
 	const DXGI_FORMAT outUavFmt = UavFormat(outputTex->GetDesc().Format);
 	if (outUavFmt == DXGI_FORMAT_UNKNOWN)
 		return;
+	if (grain_.On() && LooksForGrain(outUavFmt)) // that has a pass of its own, and the two as one have none
+	{
+		RecordHudDiffComposite(cmdList, realTex, realState, hudlessTex, hudlessState, outputTex, outputState, updateCounter, debugMagenta, fromToneMatched);
+		RecordStaticHudComposite(cmdList, realTex, realState, outputTex, outputState, debugMagenta);
+		return;
+	}
+	const bool look = updateCounter && LooksForGrain(outUavFmt);
 
 	const uint32_t block = AllocDescriptorBlock();
 	D3D12_CPU_DESCRIPTOR_HANDLE cpu = srvUavHeap_->GetCPUDescriptorHandleForHeapStart();
@@ -2693,7 +2902,7 @@ void HudTierPass::RecordHybridHudComposite(ID3D12GraphicsCommandList* cmdList,
 	if (updateCounter)
 	{
 		TransitionBarrier(cmdList, counterGpu_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
-		cmdList->CopyBufferRegion(counterGpu_.Get(), 0, counterZeroUpload_.Get(), 0, 4);
+		ZeroDiffCounter(cmdList, look);
 		AddTransition(pre, preCount, counterGpu_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	}
 	AddTransition(pre, preCount, realTex, realState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -2715,6 +2924,8 @@ void HudTierPass::RecordHybridHudComposite(ID3D12GraphicsCommandList* cmdList,
 	cmdList->SetComputeRoot32BitConstants(0, 4, &rc, 0);
 	cmdList->SetComputeRootDescriptorTable(1, gpu);
 	cmdList->Dispatch((width_ + 7u) / 8u, (height_ + 7u) / 8u, 1u);
+	if (look)
+		DispatchGrainLook(cmdList, realTex, hudlessTex);
 
 	if (updateCounter)
 	{
@@ -2725,9 +2936,7 @@ void HudTierPass::RecordHybridHudComposite(ID3D12GraphicsCommandList* cmdList,
 		++midCount;
 		AddTransition(mid, midCount, counterGpu_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		FlushBarriers(cmdList, mid, midCount);
-		cmdList->CopyBufferRegion(counterReadback_[readbackSlot_].Get(), 0, counterGpu_.Get(), 0, 4);
-		readbackHasDiff_[readbackSlot_] = true;
-		readbackDiffFromToneMatch_[readbackSlot_] = fromToneMatched;
+		KeepDiffCounter(cmdList, fromToneMatched, look, false);
 	}
 	else
 	{

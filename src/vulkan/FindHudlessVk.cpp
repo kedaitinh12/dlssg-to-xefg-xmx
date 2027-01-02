@@ -1688,7 +1688,7 @@ namespace find_hudless::vk
 
 			gSize.store(Packed(width, height, kind), std::memory_order_relaxed);
 			gSource.store(all.trial.Rests() ? kNoSource : all.trial.Source(), std::memory_order_relaxed);
-			gUntil.store(GetTickCount64() + 1000u, std::memory_order_relaxed);
+			gUntil.store(GetTickCount64() + find_hudless::kFollowsMs, std::memory_order_relaxed);
 			const bool good = all.trial.Sure() && !all.trial.Doubts();
 			Say(good ? State::Found : all.trial.Sure() ? State::Covered : all.trial.Rounds() ? State::NotFound : State::Looking, all.trial.Source());
 

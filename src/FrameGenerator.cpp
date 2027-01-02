@@ -3501,6 +3501,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	{
 		float diffFrac = 0.0f;
 		bool fromToneMatched = false;
+		hudTierPass.LetGrainPass(Plugin::options.hudGrain.load(std::memory_order_relaxed));
 		if (hudTierPass.PollDiffFraction(diffFrac, fromToneMatched))
 			hudTierState.FeedHudDiffFraction(diffFrac, fromToneMatched, false, GetTickCount64());
 		float staticFrac = 0.0f;
@@ -4241,7 +4242,7 @@ bool FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			// RecordHudDiffGuard always measures the raw game/HUDFix HUDless resource (frame.hudless),
 			// never the backbuffer-substituted input handed to XeFG during an overlay, so overlay exit cannot ping-pong.
 			hudTierPass.RecordHudDiffGuard(cmdList, frame.backbuffer.Get(), XeFGInputState,
-				frame.hudless.Get(), XeFGInputState);
+				frame.hudless.Get(), XeFGInputState, !runRawRecheck && hudDecision.activeTier == HudTier::ActiveTier::Tier2DiffComposite);
 			frame.rawHudRecheckRecorded = runRawRecheck;
 		}
 		// Tier 3 Static HUD Mask: update per-pixel temporal stability map across consecutive real frames.

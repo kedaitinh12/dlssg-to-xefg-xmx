@@ -79,6 +79,7 @@ private:
 	uint32_t unseen_ = 0u; // times that it was learnt, but no interface was over it
 	uint32_t tries_ = 0u;  // times that it was learnt with the game's own in use
 	bool learning_ = false, matching_ = false, grown_ = false;
+	bool mayHaveGrain_ = true; // HudGrain.h
 	bool unasked_ = false; // once it has been in vain it's learnt aside, while something else protects the HUD, and only told if it's found
 	std::deque<std::vector<HudlessColors::Sample>> frames_;
 	std::shared_ptr<Job> job_;

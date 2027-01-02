@@ -145,6 +145,8 @@ namespace Plugin
 		std::atomic<int32_t> toneMapMatchMode = 0;
 		// Opt-in Tier 2 continuous HUD alpha blending (v17r108 H1, OFF by default; overridden by XEFG_HUD_ALPHA)
 		std::atomic_bool hudAlphaComposite = false;
+		// A film grain that the game adds after its picture without interface isn't taken for interface by Tier 2 and 3 (src/HudGrain.h, HudGrain, XEFG_HUD_GRAIN)
+		std::atomic_bool hudGrain = true;
 		// Cleaner UI in a game that gives no picture without interface: by the shown one's alpha, where that tells (HudByAlpha, XEFG_HUD_BY_ALPHA)
 		std::atomic_bool hudByAlpha = false;
 		// The picture without interface is looked for in what the game draws, where the game gives none (src/hudless/FindHudless.h, FindHudless, XEFG_FIND_HUDLESS)
