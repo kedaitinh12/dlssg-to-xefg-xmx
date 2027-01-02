@@ -343,7 +343,7 @@ bool HudlessMatch::Learn()
 	try
 	{
 		PinThisModule();
-		std::thread([started, mayHaveGrain = Plugin::options.hudGrain.load(std::memory_order_relaxed)] {
+		std::thread([started, mayHaveGrain = mayHaveGrain_] {
 			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 			try
 			{
@@ -484,6 +484,10 @@ Microsoft::WRL::ComPtr<ID3D12Resource> HudlessMatch::Record(ID3D12Device* device
 		if (!device || !list || !shown || !bare || !width || !height)
 			return nullptr;
 		if (device_ && (device_.Get() != device || width_ != width || height_ != height))
+			Reset(&link);
+		// The option in the menu: one turned off takes back what was learnt with a grain, and one turned on may find what there was nothing to learn from
+		const bool grain = Plugin::options.hudGrain.load(std::memory_order_relaxed);
+		if (std::exchange(mayHaveGrain_, grain) != grain && (matching_ ? map_.grain : grain && link.Waits()))
 			Reset(&link);
 		const State told = link.Now();
 		++frame_;
