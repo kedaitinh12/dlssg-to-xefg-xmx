@@ -4,3 +4,5 @@ third_party/glslang/*.exe -text
 
 third_party/delta_fg/networks/** -text
 src/MfgPort/Aco/rdna2/** -text
+
+.github/actions/dxil-spirv/*.patch -text

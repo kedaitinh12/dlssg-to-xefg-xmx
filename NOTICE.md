@@ -58,6 +58,11 @@ That program data is derived from programs in Intel's XeSS SDK and is not covere
 remains subject to Intel's license terms for the XeSS SDK. MFG-Unlocker's own description of it is in
 `source/native/xess/XEFG-PROGRAMS-NOTICE.txt`.
 
+## dxil-spirv
+`src/vulkan/DxilSpirv.cpp` translates XeFG's shaders for Vulkan with **[dxil-spirv](https://github.com/HansKristian-Work/dxil-spirv)** (MIT, Copyright (c) 2019-2022 Hans-Kristian Arntzen for
+Valve Corporation), which is linked into the dll at the commit in `.github/actions/dxil-spirv`, with the changes in `xemfg.patch` there. Its license and those of its parts are in
+`third_party/dxil_spirv/LICENSE.txt`. How XeFG's programs are translated with it is after **[dlssg-to-xefg-linux](https://github.com/FakeMichau/dlssg-to-xefg-linux)** (`D3D12OnVk.cpp`, FakeMichau, GPL-3.0).
+
 ## NVIDIA and the tensor-core kernels
 
 `src/MfgPort/Cuda/` contains MFG-Unlocker's XeFG tensor-core route and kernels, covered by the MIT text above. The

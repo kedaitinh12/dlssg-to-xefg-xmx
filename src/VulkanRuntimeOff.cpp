@@ -7,6 +7,11 @@ bool VulkanRuntime::Built()
 	return false;
 }
 
+bool VulkanRuntime::TranslatesShaders()
+{
+	return false;
+}
+
 const VulkanProvider::Api* VulkanRuntime::Table()
 {
 	return nullptr;

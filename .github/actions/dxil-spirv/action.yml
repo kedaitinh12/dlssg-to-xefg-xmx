@@ -1,0 +1,52 @@
+# Builds dxil-spirv (Hans-Kristian Arntzen for Valve, MIT) as static libraries and sets DXIL_SPIRV_DIR, by which dlssg-to-xefg.vcxproj finds it. With it the dll translates
+# XeFG's shaders for Vulkan by itself (src/vulkan/DxilSpirv.cpp). It isn't part of this repository. xemfg.patch: no 8-bit types and the memory model that is asked for,
+# since a game's Vulkan device may have neither
+name: dxil-spirv
+description: Builds dxil-spirv as static libraries and sets DXIL_SPIRV_DIR
+
+inputs:
+  commit:
+    description: The commit of dxil-spirv, the one that the Linux edition has (linux/package/fetch.sh)
+    default: 7ce4a2d2aae92fd4a078c10a59178bafa0668af0
+
+runs:
+  using: composite
+  steps:
+    - id: cache
+      uses: actions/cache@v5
+      with:
+        path: ${{ runner.temp }}\dxil-spirv-built
+        key: dxil-spirv-${{ inputs.commit }}-${{ hashFiles('.github/actions/dxil-spirv/**') }}-${{ runner.os }}
+
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: pwsh
+      env:
+        COMMIT: ${{ inputs.commit }}
+      run: |
+        $from = Join-Path $env:RUNNER_TEMP "dxil-spirv"
+        $to = Join-Path $env:RUNNER_TEMP "dxil-spirv-built"
+        $patch = Join-Path $pwd ".github\actions\dxil-spirv\xemfg.patch"
+        git -c init.defaultBranch=main init -q $from
+        git -C $from config core.autocrlf false
+        git -C $from fetch -q --depth 1 https://github.com/HansKristian-Work/dxil-spirv.git $env:COMMIT
+        if ($LASTEXITCODE) { throw "dxil-spirv can't be fetched" }
+        git -C $from checkout -q FETCH_HEAD
+        git -C $from submodule update -q --init --depth 1 third_party/spirv-headers subprojects/dxbc-spirv
+        if ($LASTEXITCODE) { throw "dxil-spirv's own parts can't be fetched" }
+        git -C $from apply --ignore-whitespace $patch
+        if ($LASTEXITCODE) { throw "xemfg.patch doesn't fit" }
+
+        # The C runtime in the dll, as the dll is built
+        cmake -S $from -B "$from\built" -A x64 -DDXIL_SPIRV_CLI=OFF -DCMAKE_POLICY_VERSION_MINIMUM="3.5" -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded *> "$from\configure.txt"
+        if ($LASTEXITCODE) { Get-Content "$from\configure.txt" -Tail 30; throw "dxil-spirv can't be configured" }
+        cmake --build "$from\built" --config Release --target dxil-spirv-c-static --parallel *> "$from\built.txt"
+        if ($LASTEXITCODE) { Select-String "error" "$from\built.txt" | Select-Object -First 30; throw "dxil-spirv can't be built" }
+
+        New-Item -ItemType Directory -Force "$to\lib" | Out-Null
+        Get-ChildItem "$from\built" -Recurse -Filter *.lib | Copy-Item -Destination "$to\lib"
+        Copy-Item "$from\dxil_spirv_c.h", "$from\LICENSE.MIT" $to
+        Get-ChildItem $to -Recurse -File | Select-Object Name, Length | Format-Table
+
+    - shell: pwsh
+      run: |
+        "DXIL_SPIRV_DIR=$(Join-Path $env:RUNNER_TEMP 'dxil-spirv-built')" >> $env:GITHUB_ENV

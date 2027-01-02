@@ -25,6 +25,9 @@ namespace VulkanRuntime
 	// This build carries the runtime
 	bool Built();
 
+	// It translates XeFG's shaders by itself where xefg_mfg_programs\vulkan has none (src/vulkan/DxilSpirv.h)
+	bool TranslatesShaders();
+
 	// The provider table of the runtime, null when it isn't built. The same shape as MFG-Unlocker's, so the exports
 	// call either the same way
 	const VulkanProvider::Api* Table();

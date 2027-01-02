@@ -60,6 +60,7 @@
 #include "../HudTierPolicy.h"
 #include "VulkanTensor.h"
 #include "xvk_extra.h"
+#include "DxilSpirv.h"
 
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -1737,7 +1738,7 @@ namespace
 				Log::Info("Vulkan HUD: BGRA8_UNORM lacks STORAGE_IMAGE_BIT; using zero-copy RGBA8_UNORM mutable view fallback");
 		}
 
-		if (!VulkanPrograms::Installed().Usable())
+		if (!VulkanPrograms::Installed().Usable() && !xvk::CanTranslateDxil())
 		{
 			d.reason = "no_vulkan_models";
 			return false;
@@ -5766,7 +5767,7 @@ namespace
 	// Why XeMFG can't run on Vulkan here, a VulkanPolicy::Describe code, empty when it can
 	std::string Blocker()
 	{
-		if (!VulkanPrograms::Installed().Usable())
+		if (!VulkanPrograms::Installed().Usable() && !xvk::CanTranslateDxil())
 			return "no_vulkan_models";
 
 		if (XeFG::State() == XeFG::LoadState::Failed)
@@ -5837,6 +5838,11 @@ namespace
 bool VulkanRuntime::Built()
 {
 	return true;
+}
+
+bool VulkanRuntime::TranslatesShaders()
+{
+	return xvk::CanTranslateDxil();
 }
 
 const VulkanProvider::Api* VulkanRuntime::Table()

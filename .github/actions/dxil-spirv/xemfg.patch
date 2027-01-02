@@ -1,0 +1,101 @@
+diff -ru a/dxil_converter.cpp b/dxil_converter.cpp
+--- a/dxil_converter.cpp
++++ b/dxil_converter.cpp
+@@ -9244,7 +9244,7 @@
+ 	{
+ 		// New code, just finally go with SPIR-V 1.6 + VkMM by default.
+ 		spirv_module.set_override_spirv_version(0x10600);
+-		execution_mode_meta.memory_model = spv::MemoryModelVulkan;
++		// XeMFG: the memory model is the one that the option says, the game's device may not have Vulkan's
+ 	}
+ 
+ 	if (execution_model_lib_target && execution_model == spv::ExecutionModelGLCompute)
+diff -ru a/opcodes/dxil/dxil_arithmetic.cpp b/opcodes/dxil/dxil_arithmetic.cpp
+--- a/opcodes/dxil/dxil_arithmetic.cpp
++++ b/opcodes/dxil/dxil_arithmetic.cpp
+@@ -1368,11 +1368,6 @@
+ bool emit_unpack4x8_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
+ {
+ 	auto &builder = impl.builder();
+-	builder.addCapability(spv::CapabilityInt8);
+-
+-	auto *bitcast_op = impl.allocate(spv::OpBitcast, builder.makeVectorType(builder.makeUintType(8), 4));
+-	bitcast_op->add_id(impl.get_id_for_value(instruction->getOperand(2)));
+-	impl.add(bitcast_op);
+ 
+ 	uint32_t signed_expand;
+ 	if (!get_constant_operand(instruction, 1, &signed_expand))
+@@ -1381,6 +1376,23 @@
+ 	auto *element_type = get_composite_element_type(instruction->getType());
+ 	spv::Id result_type = builder.makeVectorType(impl.get_type_id(element_type), 4);
+ 
++	// XeMFG: without shaderInt8, which the game's device may not have
++	if (element_type->getIntegerBitWidth() == 32)
++	{
++		spv::Id packed_id = impl.get_id_for_value(instruction->getOperand(2));
++		auto *construct_op = impl.allocate(spv::OpCompositeConstruct, instruction, result_type);
++		for (unsigned i = 0; i < 4; i++)
++			construct_op->add_id(build_bfe(impl, packed_id, 8 * i, 8, signed_expand != 0));
++		impl.add(construct_op);
++		return true;
++	}
++
++	builder.addCapability(spv::CapabilityInt8);
++
++	auto *bitcast_op = impl.allocate(spv::OpBitcast, builder.makeVectorType(builder.makeUintType(8), 4));
++	bitcast_op->add_id(impl.get_id_for_value(instruction->getOperand(2)));
++	impl.add(bitcast_op);
++
+ 	auto *expand_op = impl.allocate(signed_expand ? spv::OpSConvert : spv::OpUConvert,
+ 	                                instruction, result_type);
+ 	expand_op->add_id(bitcast_op->id);
+@@ -1392,7 +1404,6 @@
+ bool emit_pack4x8_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
+ {
+ 	auto &builder = impl.builder();
+-	builder.addCapability(spv::CapabilityInt8);
+ 
+ 	auto *element_type = instruction->getOperand(2)->getType();
+ 	spv::Id uint_type = impl.get_type_id(element_type);
+@@ -1442,6 +1453,41 @@
+ 		vec_id = clamp_op->id;
+ 	}
+ 
++	// XeMFG: without shaderInt8. What is above the first byte of each goes away under the next
++	if (element_type->getIntegerBitWidth() == 32)
++	{
++		spv::Id component_type = clamp_op_literal != 0 ? builder.makeIntType(32) : uint_type;
++		spv::Id bytes_id = 0;
++		for (unsigned i = 0; i < 4; i++)
++		{
++			auto *extract_op = impl.allocate(spv::OpCompositeExtract, component_type);
++			extract_op->add_id(vec_id);
++			extract_op->add_literal(i);
++			impl.add(extract_op);
++			spv::Id component_id = extract_op->id;
++			if (clamp_op_literal != 0)
++			{
++				auto *cast_op = impl.allocate(spv::OpBitcast, uint_type);
++				cast_op->add_id(component_id);
++				impl.add(cast_op);
++				component_id = cast_op->id;
++			}
++
++			if (i == 0)
++			{
++				bytes_id = component_id;
++				continue;
++			}
++
++			auto *insert_op = i == 3 ? impl.allocate(spv::OpBitFieldInsert, instruction) : impl.allocate(spv::OpBitFieldInsert, uint_type);
++			insert_op->add_ids({ bytes_id, component_id, builder.makeUintConstant(8 * i), builder.makeUintConstant(8) });
++			impl.add(insert_op);
++			bytes_id = insert_op->id;
++		}
++		return true;
++	}
++
++	builder.addCapability(spv::CapabilityInt8);
+ 	auto *narrow_op = impl.allocate(spv::OpUConvert, builder.makeVectorType(builder.makeUintType(8), 4));
+ 	narrow_op->add_id(vec_id);
+ 	impl.add(narrow_op);

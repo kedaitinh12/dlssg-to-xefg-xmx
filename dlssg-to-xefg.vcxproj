@@ -47,6 +47,9 @@
     <VulkanIncludeDir Condition="'$(VulkanIncludeDir)' == '' and '$(VULKAN_SDK)' != ''">$(VULKAN_SDK)\Include</VulkanIncludeDir>
     <VulkanRuntime Condition="'$(VulkanIncludeDir)' != '' and Exists('$(VulkanIncludeDir)\vulkan\vulkan.h')">true</VulkanRuntime>
     <VulkanRuntime Condition="'$(VulkanRuntime)' != 'true'">false</VulkanRuntime>
+    <!-- dxil-spirv as static libraries (DXIL_SPIRV_DIR, made by .github\actions\dxil-spirv: dxil_spirv_c.h and lib\*.lib): the dll then translates XeFG's shaders for
+         Vulkan by itself and runs without the files of xefg_mfg_programs\vulkan, or with a libxess_fg.dll that they aren't made for -->
+    <DxilSpirv Condition="'$(VulkanRuntime)' == 'true' and '$(DXIL_SPIRV_DIR)' != '' and Exists('$(DXIL_SPIRV_DIR)\dxil_spirv_c.h')">true</DxilSpirv>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -157,6 +160,11 @@
        MinHook for the hooks -->
   <ItemGroup Condition="'$(VulkanRuntime)' == 'true'">
     <ClCompile Include="src\vulkan\D3D12VulkanWmma.cpp" />
+    <ClCompile Include="src\vulkan\DxilSpirv.cpp">
+      <PreprocessorDefinitions Condition="'$(DxilSpirv)' == 'true'">XEMFG_DXIL_SPIRV;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories Condition="'$(DxilSpirv)' == 'true'">$(DXIL_SPIRV_DIR);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Library Condition="'$(DxilSpirv)' == 'true'" Include="$(DXIL_SPIRV_DIR)\lib\*.lib" />
     <ClCompile Include="src\vulkan\FindHudlessVk.cpp" />
     <ClCompile Include="src\vulkan\Vkd3dInterop.cpp" />
     <ClCompile Include="src\vulkan\VulkanCoopMat.cpp" />
@@ -358,6 +366,7 @@
     <ClInclude Include="src\XeFG.h" />
     <ClInclude Include="src\vulkan\RayQueryWave32.h" />
     <ClInclude Include="src\vulkan\RemixRadeon.h" />
+    <ClInclude Include="src\vulkan\DxilSpirv.h" />
     <ClInclude Include="src\vulkan\SpirvDotFuse.h" />
     <ClInclude Include="src\vulkan\FindHudlessVk.h" />
     <ClInclude Include="src\vulkan\Vkd3dInterop.h" />
@@ -427,6 +436,8 @@
   <!-- Says whether the Vulkan runtime is in this build, so that a build without the Vulkan headers doesn't pass for one with it -->
   <Target Name="ReportVulkanRuntime" BeforeTargets="ClCompile" Condition="'$(DesignTimeBuild)' != 'true'">
     <Message Condition="'$(VulkanRuntime)' == 'true'" Importance="high" Text="Vulkan runtime: built in (Vulkan headers from $(VulkanIncludeDir))." />
+    <Message Condition="'$(DxilSpirv)' == 'true'" Importance="high" Text="XeFG's shaders for Vulkan: translated by the dll too (dxil-spirv from $(DXIL_SPIRV_DIR))." />
+    <Message Condition="'$(DxilSpirv)' != 'true'" Importance="high" Text="XeFG's shaders for Vulkan: only from xefg_mfg_programs\vulkan, DXIL_SPIRV_DIR has no dxil-spirv." />
     <Warning Condition="'$(VulkanRuntime)' != 'true'" Text="Vulkan runtime: NOT built, no Vulkan headers were found (VulkanIncludeDir is '$(VulkanIncludeDir)'). Vulkan games then need MFGUnlocker.asi. Pass -p:VulkanIncludeDir=&lt;folder that has vulkan\vulkan.h&gt;, see README.md." />
   </Target>
   <!-- The Vulkan models, the SPIR-V programs XeFG runs on a VkDevice, are MFG-Unlocker (and Intel derived) data too, so they

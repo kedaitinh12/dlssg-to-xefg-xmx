@@ -1,5 +1,6 @@
 // Root signature (RTS0) parsing and the embedded SPIR-V program set (generate_xvk_programs.py).
 #include "xvk_internal.h"
+#include "DxilSpirv.h"
 #include "SpirvDotFuse.h"
 #include "VulkanPolicy.h"
 #include "VulkanProgramLookup.h"
@@ -282,7 +283,9 @@ void ProgramSet::Load(HMODULE module)
     // index_ maps the SHA-256 of the DXIL XeFG creates to the row of that set
     module_ = module;
     const auto& set = VulkanPrograms::Installed();
-    if (set.Usable())
+    wchar_t all[4]{};
+    translateAll_ = CanTranslateDxil() && GetEnvironmentVariableW(L"XEFG_VULKAN_TRANSLATE", all, 4) == 1 && all[0] == L'1';
+    if (set.Usable() && !translateAll_)
         for (const auto& [dxil, row] : set.byDxil) index_.emplace(std::string(dxil), row);
     dynamicAliases_.clear();
     try {
@@ -556,18 +559,16 @@ bool ProgramSet::InstallDeltaWarpFromDisk(
             std::lock_guard lock(mutex_);
             const std::string key(spec.dxilSha256);
             auto rowIt = index_.find(key);
-            if (rowIt == index_.end()) {
-                reasonOut = (idx == 0u) ? "missing_program_7423" : "missing_program";
-                return false;
-            }
             const auto& set = VulkanPrograms::Installed();
-            if (!set.Usable() || rowIt->second >= set.programs.size()) {
+            const bool listed = rowIt != index_.end() && set.Usable() && rowIt->second < set.programs.size();
+            // XeFG's own, which it goes in place of, is translated here then
+            if (!listed && !CanTranslateDxil()) {
                 reasonOut = (idx == 0u) ? "missing_program_7423" : "missing_program";
                 return false;
             }
-            const auto& asset = set.programs[rowIt->second];
-            if (asset.id != spec.program ||
-                asset.pushBytes != VulkanPolicy::kDeltaWarpPushConstantBytes) {
+            const auto* asset = listed ? &set.programs[rowIt->second] : nullptr;
+            if (asset && (asset->id != spec.program ||
+                asset->pushBytes != VulkanPolicy::kDeltaWarpPushConstantBytes)) {
                 reasonOut = (idx == 0u) ? "program_7423_mismatch" : "program_mismatch";
                 return false;
             }
@@ -575,7 +576,7 @@ bool ProgramSet::InstallDeltaWarpFromDisk(
             auto prog = std::make_unique<Program>();
             prog->sha256 = key;
             prog->spirv = std::move(words);
-            prog->pushConstantBytes = asset.pushBytes;
+            prog->pushConstantBytes = VulkanPolicy::kDeltaWarpPushConstantBytes;
             prog->isDeltaWarp = true;
             static constexpr VkDescriptorType types[] = {
                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -584,8 +585,14 @@ bool ProgramSet::InstallDeltaWarpFromDisk(
                 VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                 VK_DESCRIPTOR_TYPE_SAMPLER,
             };
-            for (const auto& b : asset.bindingRows)
-                prog->bindings.push_back({b.binding, types[static_cast<size_t>(b.type)]});
+            if (asset) {
+                for (const auto& b : asset->bindingRows)
+                    prog->bindings.push_back({b.binding, types[static_cast<size_t>(b.type)]});
+            } else {
+                for (const auto& b : VulkanDp4aPolicy::InspectSpirvInterface(prog->spirv.data(), prog->spirv.size()).bindings)
+                    if (const VkDescriptorType type = ToVkDescriptorType(b.type); type != VK_DESCRIPTOR_TYPE_MAX_ENUM)
+                        prog->bindings.push_back({b.binding, type});
+            }
 
             if (auto prev = overridePrograms_.find(key); prev != overridePrograms_.end() && prev->second)
                 retiredOverrides_.push_back(std::move(prev->second));
@@ -917,6 +924,36 @@ const Program* ProgramSet::FindForRoot(const std::string& requested, const RootL
     // Descriptor compatibility cannot establish shader identity. Never substitute
     // a neighbouring program: different computations often share a root layout.
     return nullptr;
+}
+
+const Program* ProgramSet::Translated(const std::string& sha256, const void* dxil, size_t bytes, const RootLayout& root)
+{
+    if (!CanTranslateDxil()) return nullptr;
+    std::lock_guard lock(mutex_);
+    auto known = translated_.find(sha256);
+    if (known == translated_.end()) {
+        std::string error;
+        std::unique_ptr<Program> program;
+        LARGE_INTEGER frequency{}, from{}, to{};
+        QueryPerformanceFrequency(&frequency);
+        QueryPerformanceCounter(&from);
+        try {
+            program = TranslateDxil(sha256, dxil, bytes, root, error);
+        } catch (...) {
+            error = "out of memory";
+        }
+        QueryPerformanceCounter(&to);
+        if (program) {
+            const size_t fused = fuseDots_ ? FuseDotAccumulate(program->spirv) : 0;
+            const size_t count = translations_.fetch_add(1, std::memory_order_relaxed) + 1;
+            Log("translated \"dxil\":\"%.16s\",\"bytes\":%zu,\"spirv\":%zu,\"bindings\":%zu,\"constants\":%u,\"fused\":%zu,\"ms\":%.1f,\"count\":%zu", sha256.c_str(), bytes,
+                program->spirv.size() * 4, program->bindings.size(), program->pushConstantBytes, fused, double(to.QuadPart - from.QuadPart) * 1000.0 / double(frequency.QuadPart), count);
+        } else {
+            Log("not translated \"dxil\":\"%.16s\",\"bytes\":%zu: %s", sha256.c_str(), bytes, error.c_str());
+        }
+        known = translated_.emplace(sha256, std::move(program)).first;
+    }
+    return known->second && MatchesRootLayout(*known->second, root) ? known->second.get() : nullptr;
 }
 
 const Program* ProgramSet::FindStockForRoot(const std::string& requested, const RootLayout& root)

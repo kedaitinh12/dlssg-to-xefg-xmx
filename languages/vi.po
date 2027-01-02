@@ -522,8 +522,9 @@ msgstr "Lossy (FSR 4 cho RX 6000 và RX 7000)"
 msgid ""
 "AMD's dll has FSR 4 for the RX 9000 and FSR 3.1 for the others. fsr4-shader-performance-overrides has FSR 4 with rewritten, quicker shaders for the\n"
 "older ones. The package has it for all of them; else put the folders exact and lossy of its archive for your card into XeMFG-SR. Exact makes AMD's own\n"
-"picture. Lossy is quicker and a little softer, and what gets brighter follows a few frames late. Leave it at AMD's with an RX 9000."
-msgstr "Dll của AMD có FSR 4 cho RX 9000 và FSR 3.1 cho card khác. fsr4-shader-performance-overrides có FSR 4 với shader viết lại nhanh hơn cho card cũ hơn. Gói tải về có sẵn cho mọi dòng; nếu không thì chép thư mục exact và lossy dành cho card của bạn vào XeMFG-SR. Exact cho ra hình y như của AMD. Lossy nhanh hơn, hơi mềm hơn, và chỗ vừa sáng lên sẽ theo kịp trễ vài khung. Với RX 9000 thì cứ để của AMD."
+"picture. Lossy is quicker and a little softer, and what gets brighter follows a few frames late. Leave it at AMD's with an RX 9000.\n"
+"On an Intel card with matrix units (Arc A and B, 130T, 140V and the like) the one in XeMFG-SR\\arc goes before them."
+msgstr ""
 
 msgid "These are changed files: only for games without anti-cheat."
 msgstr "Đây là các file đã bị sửa: chỉ dùng cho game không có anti-cheat."
@@ -1146,6 +1147,12 @@ msgid ""
 "Pure DX12 games skip loading them to avoid start-up I/O overhead."
 msgstr "Model Vulkan chỉ được đọc và kiểm tra khi dùng tới vulkan-1.dll hoặc cầu WMMA D3D12-Vulkan. Game chỉ dùng DX12 thì bỏ qua để mở game nhanh hơn."
 
+msgid "Vulkan models: made on this PC from libxess_fg.dll"
+msgstr "Model Vulkan: tạo ngay trên máy này từ libxess_fg.dll"
+
+msgid "XeFG's shaders are translated for Vulkan when it asks for them. That takes a fraction of a second, once per start."
+msgstr "Shader của XeFG được dịch sang Vulkan khi cần tới. Mỗi lần mở game mất chưa tới một giây."
+
 msgid "Vulkan models: not installed"
 msgstr "Model Vulkan: chưa cài"
 
@@ -1530,19 +1537,6 @@ msgstr "Chạy mạng bằng kernel của ACO (Vulkan, RX 7000/9000, Thử nghi�
 msgid "Network by ACO's kernels (DX12, RX 7000/9000, Experimental)"
 msgstr "Chạy mạng bằng kernel của ACO (DX12, RX 7000/9000, Thử nghiệm)"
 
-msgid "Networks by ACO's kernels (DX12, RX 6000, Experimental)"
-msgstr "Chạy các mạng bằng kernel của ACO (DX12, RX 6000, Thử nghiệm)"
-
-msgid "Networks by ACO's kernels (DX12)"
-msgstr "Chạy các mạng bằng kernel của ACO (DX12)"
-
-msgid ""
-"Needs the faster networks above, and takes part in what they do. All three networks also come as machine code that ACO, the compiler of Linux'\n"
-"driver, has made for the RX 6000 and the graphics of processors with RDNA 2, and AMD's own compiler is left out. Same image: the mod compares what\n"
-"they write with what the usual ones write before it uses them. Then they are timed like the others, and each network keeps the quickest. Nobody has\n"
-"tried it on a card yet: if the game crashes with one of them, that one stays off the next time. Applies at once."
-msgstr "Cần bật Mạng chạy nhanh hơn ở trên và cùng tham gia phần so sánh của mục đó. Cả ba mạng có thêm bản mã máy do ACO, trình biên dịch của driver Linux, tạo sẵn cho RX 6000 và card tích hợp RDNA 2, không qua trình biên dịch của AMD. Hình y hệt: trước khi dùng, mod so những gì chúng ghi ra với shader thường. Sau đó chúng được đo thời gian như các bộ khác, mỗi mạng giữ bộ nhanh nhất. Chưa ai thử trên card thật: nếu game văng vì một kernel thì lần sau kernel đó sẽ tắt. Áp dụng ngay."
-
 msgid "Network by ACO's kernels (Vulkan)"
 msgstr "Chạy mạng bằng kernel của ACO (Vulkan)"
 
@@ -1585,14 +1579,14 @@ msgid ""
 "the next time. Applies at once."
 msgstr "Cần mục ở trên và Dời màu ở bước ghép hình (DX12). Một kernel của ACO vừa làm bước cuối của mạng vừa ghép hình, thay cho hai bước với một texture ở giữa. Không chạy cùng Cleaner UI, Chuyển động nét hơn hoặc mạng nhỏ. Hình gần như y hệt: mod so từng mảng với cách thường trước, và tắt nếu lệch quá 5 trên 1023. Sau đó hai bên thay phiên chạy ngầm khoảng 10 giây, lúc này tốc độ khung hình thấp hơn, rồi mod giữ bên nhanh hơn. Chưa ai thử trên card thật: nếu game văng thì lần sau nó sẽ tắt. Áp dụng ngay."
 
+msgid "Faster networks (DX12)"
+msgstr "Mạng chạy nhanh hơn (DX12)"
+
 msgid "Faster networks (DX12, RDNA 3)"
 msgstr "Mạng chạy nhanh hơn (DX12, RDNA 3)"
 
 msgid "Faster networks (DX12, RDNA 2)"
 msgstr "Mạng chạy nhanh hơn (DX12, RDNA 2)"
-
-msgid "Faster networks (DX12)"
-msgstr "Mạng chạy nhanh hơn (DX12)"
 
 msgid "on, same image"
 msgstr "bật, hình y hệt"
@@ -1604,31 +1598,35 @@ msgid "Overridden by XEFG_FAST_NETWORKS_D3D12 environment variable. Same image. 
 msgstr "Đang bị biến môi trường XEFG_FAST_NETWORKS_D3D12 ghi đè. Hình y hệt. Áp dụng ngay."
 
 msgid ""
+"For DP4A Performance, and for the XMX model with the setting below. The same networks in the shapes that were made for the RX 6000. The frames\n"
+"stay the same: the mod compares what each shader writes with what the usual one writes, before it uses it. Then it times them in the game and\n"
+"keeps the quickest, for each of the three networks. Nobody has measured them on a card like this yet. Applies immediately."
+msgstr "Dành cho DP4A Performance, và cho model XMX với mục bên dưới. Vẫn các mạng đó ở dạng làm cho RX 6000. Khung hình không đổi: trước khi dùng, mod so những gì mỗi shader ghi ra với shader thường. Sau đó mod đo giờ trong game và giữ bộ nhanh nhất cho từng mạng trong ba mạng. Chưa ai đo trên loại card này. Áp dụng ngay."
+
+msgid ""
 "For DP4A Performance, and for the XMX model with the setting below where these cards run it by DP4A. The same shaders with 64 pixels side\n"
 "by side instead of 32, and those that were made for the RX 6000. The frames stay the same: the mod compares what they write before it uses\n"
 "them. Then it times them in the game and keeps the quickest, for each of the three networks. Applies immediately."
 msgstr "Dành cho DP4A Performance, và cho model XMX với mục bên dưới khi card này chạy nó bằng DP4A. Vẫn các shader đó nhưng xử lý 64 điểm ảnh cạnh nhau thay vì 32, cùng với bộ làm cho RX 6000. Khung hình không đổi: mod so những gì chúng ghi ra trước khi dùng. Sau đó mod đo giờ trong game và giữ bộ nhanh nhất cho từng mạng trong ba mạng. Áp dụng ngay."
 
 msgid ""
-"For DP4A Performance, and for the XMX model with the setting below. The same networks in the shapes that were made for the RX 6000. The frames\n"
-"stay the same: the mod compares what each shader writes with what the usual one writes, before it uses it. Then it times them in the game and\n"
-"keeps the quickest, for each of the three networks. Nobody has measured them on a card like this yet. Applies immediately."
-msgstr "Dành cho DP4A Performance, và cho model XMX với mục bên dưới. Vẫn các mạng đó ở dạng làm cho RX 6000. Khung hình không đổi: trước khi dùng, mod so những gì mỗi shader ghi ra với shader thường. Sau đó mod đo giờ trong game và giữ bộ nhanh nhất cho từng mạng trong ba mạng. Chưa ai đo trên loại card này. Áp dụng ngay."
-
-msgid "Faster networks (Vulkan)"
-msgstr "Mạng chạy nhanh hơn (Vulkan)"
-
-msgid ""
-"For DP4A Performance. The networks' shaders in the shapes that Valarck measured as the fastest on RDNA 2 on Linux. The frames stay the same: the mod\n"
-"compares what each shader writes with what the usual one writes, before it uses it. Then it times both in the game and keeps the quicker ones.\n"
-"Nobody has measured them on a card like this yet. Applies immediately."
-msgstr "Dành cho DP4A Performance. Shader của các mạng ở dạng mà Valarck đo là nhanh nhất trên RDNA 2 chạy Linux. Khung hình không đổi: trước khi dùng, mod so những gì mỗi shader ghi ra với shader thường. Sau đó mod đo cả hai trong game và giữ cái nhanh hơn. Chưa ai đo trên loại card này. Áp dụng ngay."
-
-msgid ""
 "For DP4A Performance, and for the XMX model with the setting below. The frames stay the same: the mod compares what each shader writes with\n"
 "what the usual one writes, before it uses it. Then it times them in the game and keeps the quickest, for each of the three networks: the\n"
 "usual ones, Valarck's, and the usual ones with 64 pixels side by side (lanes) instead of 32. Applies immediately."
 msgstr "Dành cho DP4A Performance, và cho model XMX cùng với mục bên dưới. Khung hình không đổi: mod so những gì mỗi shader ghi ra với shader thường trước khi dùng. Sau đó mod đo chúng trong game và giữ bên nhanh nhất, riêng cho từng mạng trong ba mạng: shader thường, shader của Valarck, và shader thường xử lý 64 pixel cạnh nhau (làn) thay vì 32. Áp dụng ngay."
+
+msgid "Networks by ACO's kernels (DX12, RX 6000, Experimental)"
+msgstr "Chạy các mạng bằng kernel của ACO (DX12, RX 6000, Thử nghiệm)"
+
+msgid "Networks by ACO's kernels (DX12)"
+msgstr "Chạy các mạng bằng kernel của ACO (DX12)"
+
+msgid ""
+"Needs the faster networks above, and takes part in what they do. All three networks also come as machine code that ACO, the compiler of Linux'\n"
+"driver, has made for the RX 6000 and the graphics of processors with RDNA 2, and AMD's own compiler is left out. Same image: the mod compares what\n"
+"they write with what the usual ones write before it uses them. Then they are timed like the others, and each network keeps the quickest. Nobody has\n"
+"tried it on a card yet: if the game crashes with one of them, that one stays off the next time. Applies at once."
+msgstr "Cần bật Mạng chạy nhanh hơn ở trên và cùng tham gia phần so sánh của mục đó. Cả ba mạng có thêm bản mã máy do ACO, trình biên dịch của driver Linux, tạo sẵn cho RX 6000 và card tích hợp RDNA 2, không qua trình biên dịch của AMD. Hình y hệt: trước khi dùng, mod so những gì chúng ghi ra với shader thường. Sau đó chúng được đo thời gian như các bộ khác, mỗi mạng giữ bộ nhanh nhất. Chưa ai thử trên card thật: nếu game văng vì một kernel thì lần sau kernel đó sẽ tắt. Áp dụng ngay."
 
 msgid "Time both matrix shaders (RX 7000)"
 msgstr "Đo cả hai loại shader ma trận (RX 7000)"
@@ -1853,6 +1851,9 @@ msgid ""
 "yet. Applies immediately."
 msgstr "Hình y hệt. Khi mod tự làm bước cuối (Cleaner UI và \"Dời màu ở bước ghép hình\"), bước đó ghi thẳng vào hình của game nên không phải chép gì. Các khung khác vẫn được chép như trước. Hãy tắt nếu game văng hoặc hình cứ đen: chỉ game mới biết hình của nó có ghi được hay không. Chưa thử trong game. Áp dụng ngay."
 
+msgid "Faster networks (Vulkan)"
+msgstr "Mạng chạy nhanh hơn (Vulkan)"
+
 msgid "Faster networks (Vulkan, RDNA 2)"
 msgstr "Mạng chạy nhanh hơn (Vulkan, RDNA 2)"
 
@@ -1864,6 +1865,12 @@ msgstr "bật, hình y hệt, U-Net ít phép nhân hơn"
 
 msgid "Overridden by XEFG_FAST_NETWORKS environment variable. (new, untested) Applies immediately."
 msgstr "Đang bị biến môi trường XEFG_FAST_NETWORKS ghi đè. (mới, chưa thử) Áp dụng ngay."
+
+msgid ""
+"For DP4A Performance. The networks' shaders in the shapes that Valarck measured as the fastest on RDNA 2 on Linux. The frames stay the same: the mod\n"
+"compares what each shader writes with what the usual one writes, before it uses it. Then it times both in the game and keeps the quicker ones.\n"
+"Nobody has measured them on a card like this yet. Applies immediately."
+msgstr "Dành cho DP4A Performance. Shader của các mạng ở dạng mà Valarck đo là nhanh nhất trên RDNA 2 chạy Linux. Khung hình không đổi: trước khi dùng, mod so những gì mỗi shader ghi ra với shader thường. Sau đó mod đo cả hai trong game và giữ cái nhanh hơn. Chưa ai đo trên loại card này. Áp dụng ngay."
 
 msgid ""
 "RDNA 2 on Linux (RADV): the networks' shaders in the shapes that Valarck measured as the fastest there. The frames stay the same: the mod compares\n"
@@ -2719,6 +2726,9 @@ msgstr "Máy chủ XeFG: {} (v{}, mở khoá: {}, model {}, context: {})"
 msgid "XeFG host: {} (v{}, unlock: {}, model {}, route: {}, contexts: {})"
 msgstr "Máy chủ XeFG: {} (v{}, mở khoá: {}, model {}, đường chạy: {}, context: {})"
 
+msgid "Shown by Intel's swap chain: {}x{}"
+msgstr ""
+
 msgid "XeFG host: intel_native (v{}, contexts: {})"
 msgstr "Máy chủ XeFG: intel_native (v{}, context: {})"
 
@@ -2989,8 +2999,9 @@ msgstr "Canh VRAM tự động"
 
 msgid ""
 "Watches your graphics card memory. When memory is almost full,\n"
-"it temporarily lowers 3x-6x down to 2x to prevent heavy stuttering."
-msgstr "Theo dõi bộ nhớ của card đồ hoạ. Khi gần đầy, nó tạm hạ 3x-6x xuống 2x để tránh giật nặng."
+"it temporarily lowers 3x-6x down to 2x to prevent heavy stuttering.\n"
+"Clicking on another screen doesn't count: Windows promises the game less then."
+msgstr ""
 
 msgid "AMD RDNA 4 Flip Meter"
 msgstr "AMD RDNA 4 Flip Meter"
@@ -3079,6 +3090,11 @@ msgid ""
 "The networks of NVIDIA's dll. Which ones it has depends on its version: one that is missing leaves the game's. A change counts at once in\n"
 "most games."
 msgstr "Các mạng trong dll của NVIDIA. Có những mạng nào là tuỳ phiên bản: mạng không có thì giữ của game. Ở phần lớn game, thay đổi có tác dụng ngay."
+
+msgid ""
+"Ray reconstruction: if a car or a figure that the camera follows leaves a ghost behind it, try D or F. Tequila measured that on an RTX 4080 with a\n"
+"made-up road: E kept 55 % of the vehicle where it had been, F 2.5 % and D 0.3 %."
+msgstr ""
 
 msgid "NVIDIA's DLSS runtime isn't there yet: the game starts it with DLSS"
 msgstr "Phần chạy DLSS của NVIDIA chưa có: game khởi động nó cùng với DLSS"
@@ -3438,27 +3454,13 @@ msgstr "{}: đã đổi {} thiết lập. Bấm 'Lưu thiết lập' để giữ
 
 # ---- No longer in the menus ----
 
-#~ msgid "Skip unneeded waits"
-#~ msgstr "Bỏ các lần chờ không cần thiết"
-
-#~ msgid "Defers barriers between independent XeFG passes on Vulkan native. (new, untested) Applies immediately."
-#~ msgstr "Hoãn các barrier giữa những bước XeFG không phụ thuộc nhau trên Vulkan. (mới, chưa thử) Áp dụng ngay."
+#~ msgid ""
+#~ "AMD's dll has FSR 4 for the RX 9000 and FSR 3.1 for the others. fsr4-shader-performance-overrides has FSR 4 with rewritten, quicker shaders for the\n"
+#~ "older ones. The package has it for all of them; else put the folders exact and lossy of its archive for your card into XeMFG-SR. Exact makes AMD's own\n"
+#~ "picture. Lossy is quicker and a little softer, and what gets brighter follows a few frames late. Leave it at AMD's with an RX 9000."
+#~ msgstr "Dll của AMD có FSR 4 cho RX 9000 và FSR 3.1 cho card khác. fsr4-shader-performance-overrides có FSR 4 với shader viết lại nhanh hơn cho card cũ hơn. Gói tải về có sẵn cho mọi dòng; nếu không thì chép thư mục exact và lossy dành cho card của bạn vào XeMFG-SR. Exact cho ra hình y như của AMD. Lossy nhanh hơn, hơi mềm hơn, và chỗ vừa sáng lên sẽ theo kịp trễ vài khung. Với RX 9000 thì cứ để của AMD."
 
 #~ msgid ""
-#~ "While the camera turns, the scene moves along curves, but XeFG goes in straight lines from one real frame to the next one.\n"
-#~ "With 90 degrees of view and 6 degrees a frame that is 2 pixels at 1080p, between the middle and the edge: the generated\n"
-#~ "frames seem to shake against the real ones. This puts them on the curve. Only while the camera turns, and only with\n"
-#~ "\"Warp colors in composition\". A game that doesn't give its camera stays as it is. Not tried in a game yet."
-#~ msgstr "Khi camera quay, cảnh di chuyển theo đường cong, nhưng XeFG đi theo đường thẳng từ khung thật này tới khung thật kế. Với góc nhìn 90 độ và 6 độ mỗi khung thì lệch 2 pixel ở 1080p, ở quãng giữa tâm và mép: khung tạo thêm như bị rung so với khung thật. Mục này đặt chúng lên đường cong. Chỉ chạy khi camera quay, và chỉ cùng \"Dời màu ở bước ghép hình\". Game không cho biết camera thì vẫn như cũ. Chưa thử trong game."
-
-#~ msgid "AMD RDNA 4 Flip Meter (6x)"
-#~ msgstr "AMD RDNA 4 Flip Meter (6x)"
-
-#~ msgid ""
-#~ "Unlocks smoother 3x-6x frame pacing in the AMD driver for your RX 9000 card.\n"
-#~ "Automatically selects your AMD RDNA 4 card and ignores integrated graphics.\n"
-#~ "Requires Admin permission and restarting Windows afterwards."
-#~ msgstr "Mở nhịp khung 3x-6x mượt hơn trong driver AMD cho card RX 9000. Tự chọn card AMD RDNA 4 và bỏ qua đồ hoạ tích hợp. Cần quyền Admin và phải khởi động lại Windows sau đó."
-
-#~ msgid "Checks Windows settings again to confirm whether 6x Flip Meter is active."
-#~ msgstr "Đọc lại thiết lập của Windows để xem Flip Meter 6x đã chạy chưa."
+#~ "Watches your graphics card memory. When memory is almost full,\n"
+#~ "it temporarily lowers 3x-6x down to 2x to prevent heavy stuttering."
+#~ msgstr "Theo dõi bộ nhớ của card đồ hoạ. Khi gần đầy, nó tạm hạ 3x-6x xuống 2x để tránh giật nặng."
