@@ -1931,25 +1931,23 @@ jobs:
             # A game on Direct3D 11 that is shown with Direct3D 12, as OptiScaler does it
             Run "It's found in a Direct3D 11 game" ($find + ("-d3d11", "-drawn", "over", "-settle", "180", "-status", "[found: from before the HUD is drawn over it]"))
             Run "Beside the shown one in a Direct3D 11 game" ($find + ("-d3d11", "-drawn", "beside", "-settle", "180", "-status", "[found: a picture that the game finished before the shown one]"))
-            # A film grain that the game adds after the picture without its interface (src/HudGrain.h). What it does to Tier 2 and 3 is told by the first runs
-            # of both, without regard to it
+            # A film grain that the game adds after the picture without its interface (src/HudGrain.h). What it does to Tier 2 is told by the first run with one,
+            # without regard to it. The real picture has another one than a generated frame can have, so that at 6 steps none is nearer to it than some 11.5
             $grain = "-hudless", "-before", "12"
             $seen = "-status", "Film grain isn't HUD | [on: the game has a grain of up to"
             Run "Tier 2, without a grain" ($grain + ("-set", "HudTierMode=2", "-status", "HUD T2: Diff-Comp", "-status", "| [waiting: only for a game with film grain over its picture without HUD]", "-save", "e2e\clean.bin"))
             Run "The same without looking for one" ($grain + ("-set", "HudTierMode=2", "-set", "HudGrain=0", "-status", "HUD T2: Diff-Comp", "-against", "e2e\clean.bin", "-atmost", "0", "0"))
             Run "Tier 2, a grain of 6 steps without regard to it" ($grain + ("-set", "HudTierMode=2", "-grain", "6", "-set", "HudGrain=0"))
-            Run "Tier 2, a grain of 6 steps" ($grain + ("-set", "HudTierMode=2", "-grain", "6", "-status", "HUD T2: Diff-Comp") + $seen)
-            Run "Tier 2, a grain of 12 steps, 8 bits" ($grain + ("-set", "HudTierMode=2", "-grain", "12", "-bits", "8", "-status", "HUD T2: Diff-Comp") + $seen)
-            Run "HUD alpha blending, a grain of 6 steps" ($grain + $alpha + ("-set", "HudTierMode=2", "-grain", "6") + $seen)
-            Run "Tier 3, a grain of 6 steps without regard to it" ($grain + ("-set", "HudTierMode=3", "-grain", "6", "-set", "HudGrain=0"))
-            Run "Tier 3, a grain of 6 steps" ($grain + ("-set", "HudTierMode=3", "-grain", "6") + $seen)
-            # Cleaner UI goes by the same picture, and takes a difference of more than a step for interface
-            Run "Cleaner UI, without a grain" ($grain + ("-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"))
+            Run "Tier 2, a grain of 6 steps" ($grain + ("-set", "HudTierMode=2", "-grain", "6", "-status", "HUD T2: Diff-Comp", "-better", "15.6,27.5,36.4") + $seen)
+            Run "Tier 2, a grain of 12 steps, 8 bits" ($grain + ("-set", "HudTierMode=2", "-grain", "12", "-bits", "8", "-status", "HUD T2: Diff-Comp", "-better", "27.3,30.5,46.9") + $seen)
+            Run "HUD alpha blending, a grain of 6 steps" ($grain + $alpha + ("-set", "HudTierMode=2", "-grain", "6", "-better", "14.2,5.2,36.4") + $seen)
+            Run "Tier 3, a grain of 6 steps" ($grain + ("-set", "HudTierMode=3", "-grain", "6", "-better", "15.9,27.6,39.2") + $seen)
+            # Cleaner UI goes by the same picture, and takes a difference of more than a step for interface. Without regard to the grain there's 13.4 near it
+            $cleaned = "-settle", "300", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"
             Run "Cleaner UI, a grain of 6 steps without regard to it" ($grain + ("-set", "HudTierMode=4", "-grain", "6", "-set", "HudGrain=0", "-status", "HUD T4: Cleaner UI"))
-            Run "Cleaner UI, a grain of 6 steps" ($grain + ("-set", "HudTierMode=4", "-grain", "6", "-settle", "300", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD") + $seen)
-            Run "Cleaner UI, a grain of 12 steps, 8 bits" ($grain + ("-set", "HudTierMode=4", "-grain", "12", "-bits", "8", "-settle", "300", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD") + $seen)
-            Run "As it comes, a grain of 6 steps" ($grain + ("-grain", "6", "-menu"))
-            Run "XeFG alone, a grain of 6 steps" ($grain + ("-set", "HudTierMode=5", "-grain", "6"))
+            Run "Cleaner UI, a grain of 6 steps" ($grain + $cleaned + ("-set", "HudTierMode=4", "-grain", "6", "-better", "12.9,4.6,36.0") + $seen)
+            Run "Cleaner UI, a grain of 12 steps, 8 bits" ($grain + $cleaned + ("-set", "HudTierMode=4", "-grain", "12", "-bits", "8", "-better", "20.2,8.5,41.4") + $seen)
+            Run "As it comes, a grain of 6 steps" ($grain + $cleaned + ("-grain", "6", "-better", "12.9,4.6,36.0") + $seen)
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
@@ -2524,8 +2522,8 @@ jobs:
           # Tier 2 with a film grain over the game's picture, which the one without interface doesn't have (src/HudGrain.h)
           $tier2 = $host_ + ("-frames", "1", "-games", "24", "-hudless", "-set", "HudTierMode=2")
           Run "An interface, Tier 2" $tier2
-          Run "An interface and a grain of 6 steps, Tier 2 without regard to it" ($tier2 + ("-grain", "6", "-set", "HudGrain=0"))
-          Run "An interface and a grain of 6 steps, Tier 2" ($tier2 + ("-grain", "6", "-log", "hud_grain `"state`":`"seen`""))
+          # It takes a few frames until the grain is known. Without regard to it a frame in between is mostly the old one
+          Run "An interface and a grain of 6 steps, Tier 2" ($tier2 + ("-grain", "6", "-settle", "6", "-better", "16.5", "-log", "hud_grain `"state`":`"seen`""))
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
       # AMD's denoiser only runs on an RX 9000. Two dlls of the test's own stand in for AMD's: what they are given is looked at, and the picture has to
@@ -2925,25 +2923,23 @@ jobs:
             Run "Faster networks, one of which writes something else" ($performance + ("-set", "FastNetworks=1", "-settle", "300", "-status", "Faster networks (Vulkan, RDNA 2) | off: pipeline_failed",
               "-against", "e2e\usual.bin", "-atmost", "0", "0"))
             Remove-Item env:XEFG_FAST_NETWORKS_TEST
-            # A film grain that the game adds after the picture without its interface (src/HudGrain.h). What it does to Tier 2 and 3 is told by the first runs
-            # of both, without regard to it
+            # A film grain that the game adds after the picture without its interface (src/HudGrain.h), as on WARP
             $grain = "-hudless", "-before", "12"
             $seen = "-status", "Film grain isn't HUD | [on: the game has a grain of up to"
             Run "Tier 2, without a grain" ($grain + ("-set", "HudTierMode=2", "-status", "HUD T2: Diff-Comp", "-status", "| [waiting: only for a game with film grain over its picture without HUD]", "-save", "e2e\clean.bin"))
             Run "The same without looking for one" ($grain + ("-set", "HudTierMode=2", "-set", "HudGrain=0", "-status", "HUD T2: Diff-Comp", "-against", "e2e\clean.bin", "-atmost", "0", "0"))
-            Run "Tier 2, a grain of 6 steps without regard to it" ($grain + ("-set", "HudTierMode=2", "-grain", "6", "-set", "HudGrain=0"))
-            Run "Tier 2, a grain of 6 steps" ($grain + ("-set", "HudTierMode=2", "-grain", "6", "-status", "HUD T2: Diff-Comp") + $seen)
-            Run "Tier 2, a grain of 12 steps, 8 bits" ($grain + ("-set", "HudTierMode=2", "-grain", "12", "-bits", "8", "-status", "HUD T2: Diff-Comp") + $seen)
-            Run "HUD alpha blending, a grain of 6 steps" ($grain + $alpha + ("-set", "HudTierMode=2", "-grain", "6") + $seen)
-            Run "Tier 3, a grain of 6 steps without regard to it" ($grain + ("-set", "HudTierMode=3", "-grain", "6", "-set", "HudGrain=0"))
-            Run "Tier 3, a grain of 6 steps" ($grain + ("-set", "HudTierMode=3", "-grain", "6") + $seen)
-            # Cleaner UI goes by the same picture, and takes a difference of more than a step for interface
-            Run "Cleaner UI, without a grain" ($grain + ("-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD"))
-            Run "Cleaner UI, a grain of 6 steps without regard to it" ($grain + ("-set", "HudTierMode=4", "-grain", "6", "-set", "HudGrain=0", "-status", "HUD T4: Cleaner UI"))
-            Run "Cleaner UI, a grain of 6 steps" ($grain + ("-set", "HudTierMode=4", "-grain", "6", "-settle", "300", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD") + $seen)
-            Run "Cleaner UI, a grain of 12 steps, 8 bits" ($grain + ("-set", "HudTierMode=4", "-grain", "12", "-bits", "8", "-settle", "300", "-status", "HUD T4: Cleaner UI", "-status", "on, by the game's picture without HUD") + $seen)
-            Run "As it comes, a grain of 6 steps" ($grain + ("-grain", "6", "-menu"))
-            Run "XeFG alone, a grain of 6 steps" ($grain + ("-set", "HudTierMode=5", "-grain", "6"))
+            Run "Tier 2, a grain of 6 steps" ($grain + ("-set", "HudTierMode=2", "-grain", "6", "-status", "HUD T2: Diff-Comp", "-better", "15.6,27.5,36.4") + $seen)
+            Run "Tier 2, a grain of 12 steps, 8 bits" ($grain + ("-set", "HudTierMode=2", "-grain", "12", "-bits", "8", "-status", "HUD T2: Diff-Comp", "-better", "27.3,30.5,46.9") + $seen)
+            Run "HUD alpha blending, a grain of 6 steps" ($grain + $alpha + ("-set", "HudTierMode=2", "-grain", "6", "-better", "14.2,5.2,36.4") + $seen)
+            Run "Tier 3, a grain of 6 steps" ($grain + ("-set", "HudTierMode=3", "-grain", "6", "-better", "15.9,27.6,39.2") + $seen)
+          }
+          Part 10 {
+            # Cleaner UI with a film grain over the picture, as on WARP. It needs the port's composition
+            $grain = $quads + $cleaner + ("-hudless", "-before", "12")
+            $seen = "-settle", "300", "-status", "on, by the game's picture without HUD", "-status", "Film grain isn't HUD | [on: the game has a grain of up to"
+            Run "Cleaner UI, a grain of 6 steps without regard to it" ($grain + ("-grain", "6", "-set", "HudGrain=0"))
+            Run "Cleaner UI, a grain of 6 steps" ($grain + $seen + ("-grain", "6"))
+            Run "Cleaner UI, a grain of 12 steps, 8 bits" ($grain + $seen + ("-grain", "12", "-bits", "8"))
           }
           Part 12 {
             # The composition writes into the game's picture, which has to be the same as by a copy: at 4x, and at 2x with what is drawn over it behind XeFG

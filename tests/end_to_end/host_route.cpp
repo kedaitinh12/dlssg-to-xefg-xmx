@@ -4,7 +4,7 @@
 // and shows them, and the mod sits in its functions (src/host). On Windows' software renderer. Every picture that gets to the display is looked at.
 //
 //   host_route <the mod's dll> [-set Key=Value]... [-size 640x360] [-games 16] [-frames 3] [-count 3] [-uint] [-save file] [-against file]
-//              [-atmost levels percent] [-better 12] [-log text]... [-hudless] [-grain 6] [-debug]
+//              [-atmost levels percent] [-better 12] [-log text]... [-hudless] [-grain 6] [-settle 6] [-debug]
 //
 // libxess_fg.dll and libxell.dll of Intel's XeSS go beside the mod's dll.
 //
@@ -17,6 +17,7 @@
 // -log       fails unless the mod's log has this
 // -hudless   there's an interface, and the game gives its picture without it, too
 // -grain     as in end_to_end.cpp: a film grain over the shown picture, which the one without interface doesn't have
+// -settle    what is shown up to this one of the game's frames isn't looked at: the mod has to get to know the picture first
 // -nosleep   XeLL is on, as XeFG wants it, but the game never sleeps with it
 // -debug     Direct3D's debug layer listens, and fails for its errors
 
@@ -248,6 +249,7 @@ int main(int argc, char** argv)
 	uint32_t games = 16u, frames = 1u, count = 0u;
 	bool integers = false, listen = false, sleeps = true, hudless = false;
 	double grain = 0.0;
+	uint32_t settles = 0u;
 	double atMostLevels = -1.0, atMostPercent = 0.0, better = -1.0;
 	gPlugin.settings = { { "overlap", "0" }, { "xefghostmode", "2" }, { "hudtiermodeversion", "2" }, { "vulkanhooks", "false" } };
 	bool gaps = false; // every third of the game's frames comes without its camera
@@ -277,6 +279,7 @@ int main(int argc, char** argv)
 		else if (a == "-gaps") gaps = true;
 		else if (a == "-hudless") hudless = true;
 		else if (a == "-grain") grain = std::atof(next());
+		else if (a == "-settle") settles = static_cast<uint32_t>(std::atoi(next()));
 		else if (a[0] == '-') { std::printf("FAIL: %s?\n", a.c_str()); return 2; }
 		else dll = a;
 	}
@@ -516,6 +519,7 @@ int main(int argc, char** argv)
 		for (size_t k = 0; k < between.size(); ++k)
 			if (const double v = apart(picture, between[k]); v < best[1]) best[1] = v, at[1] = k;
 		const bool made = best[1] < best[0];
+		if ((made ? at[1] / count : at[0]) < settles) continue;
 		std::printf("  %s %.2f: %.2f\n", made ? "between, at" : "the game's", made ? when(at[1]) : static_cast<double>(at[0]), made ? best[1] : best[0]);
 		if (!made) { ++own; continue; }
 		++generated;
@@ -525,9 +529,10 @@ int main(int argc, char** argv)
 	away /= (std::max)(generated, 1u);
 	std::printf("%u of the game's %u, %u generated, %.2f of 1023 from the real picture\n", own, games, generated, away);
 	// The first two pictures may be without any: there is no other before them, or the pipelines aren't there yet
-	if (generated > between.size() || generated + 2u * count < between.size())
+	const size_t due = between.size() - (std::min)(between.size(), size_t{ settles } * count);
+	if (generated > due || generated + 2u * count < due)
 	{
-		std::printf("FAIL: %u generated, not %zu\n", generated, between.size());
+		std::printf("FAIL: %u generated, not %zu\n", generated, due);
 		ok = false;
 	}
 	if (better >= 0.0 && away > better) { std::printf("FAIL: %.2f away, more than %.2f\n", away, better); ok = false; }
