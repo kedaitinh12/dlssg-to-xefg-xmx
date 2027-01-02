@@ -1943,6 +1943,11 @@ jobs:
             Run "HUD alpha blending, a grain of 6 steps" ($grain + $alpha + ("-set", "HudTierMode=2", "-grain", "6") + $seen)
             Run "Tier 3, a grain of 6 steps without regard to it" ($grain + ("-set", "HudTierMode=3", "-grain", "6", "-set", "HudGrain=0"))
             Run "Tier 3, a grain of 6 steps" ($grain + ("-set", "HudTierMode=3", "-grain", "6") + $seen)
+            # Cleaner UI goes by the same picture, and takes a difference of more than a step for interface
+            Run "Cleaner UI, without a grain" ($grain + ("-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"))
+            Run "Cleaner UI, a grain of 6 steps" ($grain + ("-set", "HudTierMode=4", "-grain", "6", "-settle", "120", "-status", "HUD T4: Cleaner UI"))
+            Run "As it comes, a grain of 6 steps" ($grain + ("-grain", "6", "-menu"))
+            Run "XeFG alone, a grain of 6 steps" ($grain + ("-set", "HudTierMode=5", "-grain", "6"))
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 
@@ -2930,6 +2935,11 @@ jobs:
             Run "HUD alpha blending, a grain of 6 steps" ($grain + $alpha + ("-set", "HudTierMode=2", "-grain", "6") + $seen)
             Run "Tier 3, a grain of 6 steps without regard to it" ($grain + ("-set", "HudTierMode=3", "-grain", "6", "-set", "HudGrain=0"))
             Run "Tier 3, a grain of 6 steps" ($grain + ("-set", "HudTierMode=3", "-grain", "6") + $seen)
+            # Cleaner UI goes by the same picture, and takes a difference of more than a step for interface
+            Run "Cleaner UI, without a grain" ($grain + ("-set", "HudTierMode=4", "-status", "HUD T4: Cleaner UI"))
+            Run "Cleaner UI, a grain of 6 steps" ($grain + ("-set", "HudTierMode=4", "-grain", "6", "-settle", "120", "-status", "HUD T4: Cleaner UI"))
+            Run "As it comes, a grain of 6 steps" ($grain + ("-grain", "6", "-menu"))
+            Run "XeFG alone, a grain of 6 steps" ($grain + ("-set", "HudTierMode=5", "-grain", "6"))
           }
           Part 12 {
             # The composition writes into the game's picture, which has to be the same as by a copy: at 4x, and at 2x with what is drawn over it behind XeFG
