@@ -320,6 +320,10 @@ void Stops()
 		CHECK(!c.Is(0u) && c.Is(1u) && !c.Is(2u) && c.Is(1u) && !c.Is(0u) && c.Is(1u)); // never two in a row
 		c.Reset();
 		CHECK(c.Is(1u));
+		uint32_t first = 0u, later = 0u; // one is always waiting: what a stop leaves is caught up with, and then nearly every picture has its frames
+		for (uint32_t i = 0u; i < 600u; ++i)
+			(i < 60u ? first : later) += c.Is(1u) ? 1u : 0u;
+		CHECK(first >= 8u && later <= 20u);
 	}
 	std::printf("\nA stop of 0.2 s: the delay before it and ten seconds after it, in ms, without and with CatchUp\n");
 	for (const auto& [name, period, frame, first, multiplier] : { std::tuple{ "60 pictures, 4x, a card with room", 16.7, 1.0, 1.5, 4u }, std::tuple{ "60 pictures, 4x, a card that just keeps up", 16.7, 3.0, 4.0, 4u },

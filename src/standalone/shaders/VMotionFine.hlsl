@@ -82,6 +82,9 @@ void main(uint2 id : SV_DispatchThreadID)
         }
         const float weak = max(0.5 * (s.x + s.y - sqrt((s.x - s.y) * (s.x - s.y) + 4.0 * s.z * s.z)), 0.0) / p.total;
         sure = weak / (weak + 0.0001);
+        // What a patch has become lighter by counts for a part only, in the slopes as in what is off: with the whole slopes each step went a fraction of its way
+        const float less = (1.0 - 0.3) / p.total;
+        s -= less * float3(middle * middle, middle.x * middle.y);
         s.xy += 0.000004 * p.total;
         float2 v = best;
         [loop] for (uint n = 0; n < 3; ++n)
@@ -94,7 +97,7 @@ void main(uint2 id : SV_DispatchThreadID)
                 r += off * slope[i];
                 mean += off;
             }
-            r -= middle * mean / p.total;
+            r -= less * mean * middle;
             const float2 by = float2(s.y * r.x - s.z * r.y, s.x * r.y - s.z * r.x) / (s.x * s.y - s.z * s.z);
             v += by / max(length(by), 1.0);
             if (dot(by, by) < 0.0004)

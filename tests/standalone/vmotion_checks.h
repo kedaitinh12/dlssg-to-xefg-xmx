@@ -70,6 +70,44 @@ inline Found Find(Bench& bench, bool v, const Scene& scene, DXGI_FORMAT f, std::
 	return found;
 }
 
+// A hand on the mouse turns the view one way and then the other: what the pair before did is no help then, and a vector that only comes part of the way is off by the same
+// everywhere. What is measured is the middle one of all the errors along the way, in pixels. The pair before went as far, the other way
+inline double Back(Bench& bench, double way, std::string& why)
+{
+	const Scene scene{ 640, 360, Move{ { way, 0.0 }, 0.0, { way, 0.0 }, 0.0 } };
+	PictureMotion motion;
+	if (!motion.Init(bench.device.Get(), why) || !motion.Use(true) || !motion.IsVMotion())
+		return 100.0;
+	for (const double t : { 2.0, 1.0, 0.0, 1.0 })
+	{
+		const auto picture = Upload(bench, Draw(scene.w, scene.h, [&](double x, double y, double* rgb) { scene.Color(x, y, t, rgb); }), 640u, 360u, DXGI_FORMAT_R8G8B8A8_UNORM);
+		if (!picture || !Show(bench, motion, picture.Get(), DXGI_FORMAT_R8G8B8A8_UNORM))
+		{
+			why = motion.Error();
+			return 100.0;
+		}
+	}
+	UINT pitch = 0u;
+	const std::vector<BYTE> flow = motion.FlowValid() ? Download(bench, motion.Flow(), kRead, pitch) : std::vector<BYTE>{};
+	std::vector<double> off;
+	for (int y = 4; y < 176 && !flow.empty(); ++y)
+		for (int x = 12; x < 308; ++x)
+		{
+			const double px = x * 2 + 1.0, py = y * 2 + 1.0;
+			double bx = 0.0, by = 0.0;
+			scene.Before(px, py, 1.0, bx, by);
+			if (scene.Interface(px, py) || scene.Interface(bx, by))
+				continue;
+			uint16_t t = 0u;
+			std::memcpy(&t, &flow[static_cast<size_t>(y) * pitch + x * 8u], 2u);
+			off.push_back(FromHalf(t) - (bx - px));
+		}
+	if (off.empty())
+		return 100.0;
+	std::nth_element(off.begin(), off.begin() + static_cast<ptrdiff_t>(off.size() / 2u), off.end());
+	return std::fabs(off[off.size() / 2u]);
+}
+
 inline void Motion(Bench& bench)
 {
 	Off ours, theirs, oursHidden, theirsHidden;
@@ -97,6 +135,17 @@ inline void Motion(Bench& bench)
 	std::snprintf(text, sizeof(text), "%.1f %% off by more than a pixel, Optical F5Low %.1f. What was hidden: %.1f and %.1f. Of the interface %.1f and %.1f %% move", ours.Wrong(), theirs.Wrong(),
 		oursHidden.Wrong(), theirsHidden.Wrong(), oursSign / scenes, theirsSign / scenes);
 	Check("V Motion is nearer to the scenes' motion", ours.Wrong() < theirs.Wrong() && oursHidden.Wrong() < theirsHidden.Wrong(), text);
+
+	double worst = 0.0;
+	std::string ways;
+	for (const double way : { 0.7, 1.3, 2.6, 6.0, 15.0 })
+	{
+		const double off = Back(bench, way, ways);
+		worst = (std::max)(worst, off);
+		std::snprintf(text, sizeof(text), " %.3f at %.1f", off, way);
+		ways += text;
+	}
+	Check("V Motion: a view that turns back", worst < 0.06, "the middle one is off by" + ways + " pixels");
 }
 
 // Frayxel's frame between two pictures, from its own vectors and from V Motion's, with the pictures before them

@@ -1535,8 +1535,8 @@ private:
 			budget.Reset();
 		}
 		const bool late = !still && hitch.Is(sinceLast), slow = !still && crawl.Is(sinceLast, now.leastFps);
-		const uint64_t newest = block.picture.load(std::memory_order_acquire);
-		const bool behind = now.catchUp && !still && multiplier > 1u && catchUp.Is(newest > number ? static_cast<uint32_t>((std::min)(newest - number, uint64_t{ 8u })) : 0u);
+		const uint64_t newest = block.picture.load(std::memory_order_acquire); // at a steady rate there is always a newer one: what is shown is from between two
+		const bool behind = now.catchUp && !still && !steady && multiplier > 1u && catchUp.Is(newest > number ? static_cast<uint32_t>((std::min)(newest - number, uint64_t{ 8u })) : 0u);
 		if (behind && caughtUp++ == 0u)
 			Say("info", "host: the game is ahead, so picture %llu is shown without frames. Others like it aren't in the log", static_cast<unsigned long long>(number));
 		const bool alone = still || late || slow || behind;

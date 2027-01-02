@@ -505,15 +505,24 @@ private:
 // A game that stood still for a moment has more pictures ready than can be shown behind it, and every one of them gets its frames and its place in the line: where the graphics card only
 // just keeps up, the line never gets shorter, and what the player does is seen a tenth of a second late from then on. So a picture that has a newer one behind it already is shown by
 // itself, and the time that its frames would have had brings the next ones forward. Never two in a row, so that there is motion between the pictures meanwhile.
-// Where the card is too slow all the time it does the same, and then the game's pictures are all shown instead of some being left out
+// It's for what a stop leaves behind, so there are only so many of them, and a new one every now and then: a card that is too slow all the time has one waiting behind every picture, and
+// half of them would have no frames
 class CatchUp
 {
 public:
 	// waiting: pictures that the game has finished since this one
-	bool Is(uint32_t waiting) noexcept { return last = waiting != 0u && !last; }
+	bool Is(uint32_t waiting) noexcept
+	{
+		left = (std::min)(left + kBack, kMost);
+		last = waiting != 0u && !last && left >= 1.0;
+		left -= last ? 1.0 : 0.0;
+		return last;
+	}
 	void Reset() noexcept { last = false; }
 
 private:
+	static constexpr double kMost = 12.0, kBack = 1.0 / 30.0; // for each picture
+	double left = kMost;
 	bool last = false;
 };
 
