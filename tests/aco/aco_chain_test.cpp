@@ -743,7 +743,7 @@ std::string Differs(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b
 template <class F>
 void WhichStep(const std::filesystem::path& folder, F&& start)
 {
-	const auto small = folder / L"unet_chain" / L"amd_ext_rdna3_small", usual = folder / L"unet_chain" / L"amd_ext_rdna3";
+	const auto tiny = folder / L"unet_chain" / L"amd_ext_rdna3_small", usual = folder / L"unet_chain" / L"amd_ext_rdna3";
 	const auto read = [](const std::filesystem::path& p) {
 		std::ifstream in(p);
 		std::vector<std::string> lines;
@@ -751,18 +751,18 @@ void WhichStep(const std::filesystem::path& folder, F&& start)
 			lines.push_back(line);
 		return lines;
 	};
-	const auto ofSmall = read(small / L"unet_chain.tsv");
+	const auto ofSmall = read(tiny / L"unet_chain.tsv");
 	auto ofUsual = read(usual / L"unet_chain.tsv");
 	for (size_t i = 1u; i < ofUsual.size(); ++i)
 		if (const size_t at = ofUsual[i].find("unet_"); at != std::string::npos)
 		{
 			const std::string file = ofUsual[i].substr(at, ofUsual[i].find('\t', at) - at);
-			std::filesystem::copy_file(usual / file, small / ("usual_" + file), std::filesystem::copy_options::overwrite_existing);
+			std::filesystem::copy_file(usual / file, tiny / ("usual_" + file), std::filesystem::copy_options::overwrite_existing);
 			ofUsual[i].insert(at, "usual_");
 		}
 	for (size_t step = 0u; step < kUNetSteps; ++step)
 	{
-		std::ofstream out(small / L"unet_chain.tsv", std::ios::binary);
+		std::ofstream out(tiny / L"unet_chain.tsv", std::ios::binary);
 		for (size_t i = 0u; i < ofSmall.size(); ++i)
 			out << (i == step + 1u ? ofSmall[i] : ofUsual[i]) << '\n';
 		out.close();
