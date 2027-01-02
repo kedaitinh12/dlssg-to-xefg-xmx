@@ -32,6 +32,30 @@ bool HookMethod(void* object, size_t index, Fn hook, Fn& original, const char* n
 	return HookFunction(Method(object, index), hook, original, name);
 }
 
+// Hooked where a function is first seen, by its address. Devices of two kinds may have functions of their own, so there can be two
+template <class Fn>
+struct Twice
+{
+	void* at[2]{};
+	Fn original[2]{};
+};
+
+template <class Fn>
+bool Learn(Twice<Fn>& known, void* object, size_t index, Fn first, Fn second, const char* name) noexcept
+{
+	void* const function = Method(object, index);
+	for (int i = 0; function && i < 2; ++i)
+	{
+		if (known.at[i] == function)
+			return true;
+		if (known.at[i])
+			continue;
+		known.at[i] = function;
+		return HookFunction(function, i ? second : first, known.original[i], name);
+	}
+	return false;
+}
+
 inline HMODULE SystemDll(const wchar_t* name) noexcept
 {
 	wchar_t folder[MAX_PATH]{};

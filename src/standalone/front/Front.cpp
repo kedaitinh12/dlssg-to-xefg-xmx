@@ -47,6 +47,7 @@ const char* ApiName(Api a) noexcept
 	{
 	case Api::D3D11: return "Direct3D 11";
 	case Api::D3D12: return "Direct3D 12";
+	case Api::D3D8: return "Direct3D 8";
 	case Api::D3D9: return "Direct3D 9";
 	case Api::D3D10: return "Direct3D 10";
 	case Api::OpenGL: return "OpenGL";

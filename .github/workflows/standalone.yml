@@ -186,7 +186,7 @@ jobs:
           (Get-Content $bin\XeMFG-Standalone.ini) -replace '^LimitToDisplay=1', 'LimitToDisplay=0' | Set-Content $bin\XeMFG-Standalone.ini
           $total = 0
           $parts = @(
-            @(@(64, 'd3d11'), @(32, 'd3d11'), @(32, 'd3d11waits'), @(32, 'd3d12'), @(64, 'd3d10'), @(64, 'd3d10interface'), @(32, 'd3d10interface'), @(32, 'd3d9'), @(64, 'd3d9ex'), @(32, 'opengl'), @(64, 'opengl'), @(64, 'openglinterface'), @(64, 'd3d11look'), @(32, 'd3d11look')),
+            @(@(64, 'd3d11'), @(32, 'd3d11'), @(32, 'd3d11waits'), @(32, 'd3d12'), @(64, 'd3d10'), @(64, 'd3d10interface'), @(32, 'd3d10interface'), @(32, 'd3d8'), @(32, 'd3d9'), @(64, 'd3d9ex'), @(32, 'opengl'), @(64, 'opengl'), @(64, 'openglinterface'), @(64, 'd3d11look'), @(32, 'd3d11look')),
             @(, @(64, 'd3d12')),
             @(@(64, 'd3d11scene'), @(64, 'd3d11looklate')),
             @(, @(64, 'd3d12scene')))

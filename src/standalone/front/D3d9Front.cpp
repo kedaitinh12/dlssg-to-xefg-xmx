@@ -47,13 +47,6 @@ using CreateExFn = HRESULT(WINAPI*)(UINT, IDirect3D9Ex**);
 using CreateOn12Fn = IDirect3D9*(WINAPI*)(UINT, void*, UINT);
 using CreateOn12ExFn = HRESULT(WINAPI*)(UINT, void*, UINT, IDirect3D9Ex**);
 
-// Hooked where a function is first seen, by its address. A plain device and an Ex one may have functions of their own, so there can be two
-template <class Fn>
-struct Twice
-{
-	void* at[2]{};
-	Fn original[2]{};
-};
 Twice<CreateDeviceFn> gCreateDevice;
 Twice<CreateDeviceExFn> gCreateDeviceEx;
 Twice<ReleaseFn> gRelease;
@@ -801,22 +794,6 @@ HRESULT STDMETHODCALLTYPE HookDrawIndexedUp(IDirect3DDevice9* device, D3DPRIMITI
 {
 	OnDraw(device);
 	return gDrawIndexedUp.original[I](device, type, least, vertices, count, indices, format, data, stride);
-}
-
-template <class Fn>
-bool Learn(Twice<Fn>& known, void* object, size_t index, Fn first, Fn second, const char* name) noexcept
-{
-	void* const function = Method(object, index);
-	for (int i = 0; function && i < 2; ++i)
-	{
-		if (known.at[i] == function)
-			return true;
-		if (known.at[i])
-			continue;
-		known.at[i] = function;
-		return HookFunction(function, i ? second : first, known.original[i], name);
-	}
-	return false;
 }
 
 // IDirect3DDevice9: Release 2, Reset 16, Present 17, SetRenderTarget 37, SetRenderState 57, DrawPrimitive 81, DrawIndexedPrimitive 82,

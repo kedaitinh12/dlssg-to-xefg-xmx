@@ -190,6 +190,7 @@ inline bool WantsInterface() noexcept
 }
 
 // One file per API
+void InstallD3d8Front() noexcept;
 void InstallD3d9Front() noexcept;
 void InstallDxgiFront() noexcept; // Direct3D 10, 11 and 12
 void InstallOpenGlFront() noexcept;

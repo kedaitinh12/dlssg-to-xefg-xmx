@@ -502,7 +502,7 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 	ImGui::EndDisabled();
 	ImGui::EndDisabled();
 	const bool intoPicture = canHaveScene && block.api != Api::Vulkan; // nothing goes back into the game's picture there
-	const bool byItself = block.api == Api::D3D9 || block.api == Api::D3D10 || block.api == Api::OpenGL; // the front finds it without the scene feed
+	const bool byItself = block.api == Api::D3D8 || block.api == Api::D3D9 || block.api == Api::D3D10 || block.api == Api::OpenGL; // the front finds it without the scene feed
 	ImGui::BeginDisabled(!canHaveScene && (outside || !byItself));
 	ImGui::Checkbox("Leave the game's interface out of the frames", &s.findInterface);
 	Tip("Looks for the picture as it is before the game draws its interface over it, so that the interface stands still in the frames that are made\n"

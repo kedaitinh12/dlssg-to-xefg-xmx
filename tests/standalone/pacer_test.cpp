@@ -9,6 +9,7 @@
 #include "standalone/PacerPolicy.h"
 #include "standalone/SceneTally.h"
 #include "standalone/front/FsrCards.h"
+#include "standalone/front/OldPixels.h"
 #include "standalone/TestRunPolicy.h"
 #include "Timing/HolderPolicy.h"
 #include "standalone/outside/OutsidePolicy.h"
@@ -1018,6 +1019,26 @@ int main(int argc, char**)
 			CHECK(CardLines(-1.0, r, "chrome.exe 612 MB").ends_with("which stutters\n   also in its memory: chrome.exe 612 MB\n"));
 			r.inRamMB = 0.0; // and not while there is room
 			CHECK(CardLines(-1.0, r, "chrome.exe 612 MB").find("chrome") == std::string::npos);
+		}
+		{
+			// Pictures from before Direct3D 9: the darkest and the lightest of every format stay that, each channel is at its place, and no step is lost
+			using enum OldPixels;
+			const auto one = [](OldPixels pixels, uint32_t v) {
+				uint32_t out = 0u;
+				Widen(pixels, &v, &out, 1u); // little endian here, as the games are
+				return out;
+			};
+			for (const auto& [pixels, white] : { std::pair{ Bits32, 0x00FFFFFFu }, std::pair{ Bits24, 0xFFFFFFu }, std::pair{ Bits565, 0xFFFFu }, std::pair{ Bits555, 0x7FFFu } })
+				CHECK(one(pixels, 0u) == 0xFF000000u && one(pixels, white) == 0xFFFFFFFFu);
+			CHECK(one(Bits565, 31u) == 0xFF0000FFu && one(Bits565, 63u << 5u) == 0xFF00FF00u && one(Bits565, 31u << 11u) == 0xFFFF0000u);
+			CHECK(one(Bits555, 31u) == 0xFF0000FFu && one(Bits555, 31u << 5u) == 0xFF00FF00u && one(Bits555, 31u << 10u) == 0xFFFF0000u && one(Bits555, 1u << 15u) == 0xFF000000u);
+			CHECK(one(Bits24, 0x332211u) == 0xFF332211u && one(Bits32, 0x44332211u) == 0xFF332211u);
+			for (uint32_t v = 1u; v < 64u; ++v)
+				CHECK((one(Bits565, v << 5u) >> 8u & 255u) > (one(Bits565, (v - 1u) << 5u) >> 8u & 255u));
+			const uint8_t two[6]{ 1u, 2u, 3u, 4u, 5u, 6u };
+			uint32_t out[2]{};
+			Widen(Bits24, two, out, 2u);
+			CHECK(out[0] == 0xFF030201u && out[1] == 0xFF060504u);
 		}
 		{
 			// Whose memory a counter of Windows' is about, and what is said of them

@@ -29,6 +29,7 @@ DWORD WINAPI Begin(void*)
 		StartScene();
 	InstallOpenGlFront();
 	InstallVulkanFront();
+	InstallD3d8Front();
 	InstallD3d9Front();
 	InstallDxgiFront();
 	return 0u;

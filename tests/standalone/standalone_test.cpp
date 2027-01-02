@@ -7,7 +7,7 @@
 // Windows' own WARP can crash in its shader compiler on the optical flow (OptiScaler-F5's nr_flow_motion_fill_gpu.cpp saw it too), so a
 // newer one is used when there is one: warp\x64 and warp\win32 beside this, from the NuGet package Microsoft.Direct3D.WARP.
 //
-//   standalone_test64.exe <d3d9|d3d9ex|d3d10|d3d10interface|d3d11|d3d12|opengl|openglinterface> [seconds]      next to the standalone's files
+//   standalone_test64.exe <d3d8|d3d9|d3d9ex|d3d10|d3d10interface|d3d11|d3d12|opengl|openglinterface> [seconds]      next to the standalone's files
 //   standalone_test64.exe <d3d11scene|d3d12scene>                               the search for a game's depth and motion vectors
 //   UnityUpscalerBridge-test.exe <unity11|unity12>                               a game that calls for DLSS as that bridge does: a copy of the same program
 //
@@ -33,6 +33,7 @@
 #endif
 
 #include "../../src/NGX.h"
+#include "../../src/standalone/front/Direct3D8.h"
 #include "../../src/standalone/scene/KnownTaa.h"
 
 #include <algorithm>
@@ -679,6 +680,91 @@ private:
 	HWND window = nullptr;
 	ComPtr<IDirect3D9> parent;
 	ComPtr<IDirect3DDevice9> device;
+};
+
+// Windows has Direct3D 8 for 32-bit programs only. whole: the game asks for the full screen in 16 bits a pixel, as most of its time did, and gets a window
+class Game8 final : public Game
+{
+public:
+	Game8(bool o, bool f) : overlay(o), whole(f) {}
+	~Game8() override
+	{
+		if (!device)
+			return;
+		const ULONG left = device.Detach()->Release(); // the standalone's surfaces must not keep it
+		Check("the device goes when the game lets it go", left == 0u, std::to_string(left) + " references left");
+	}
+	bool Start(HWND w, UINT width8, UINT height8) override
+	{
+		width = width8;
+		height = height8;
+		window = w;
+		const HMODULE dll = LoadLibraryW(L"d3d8.dll");
+		const auto create = dll ? reinterpret_cast<direct3d8::CreateFn>(GetProcAddress(dll, "Direct3DCreate8")) : nullptr;
+		parent.Attach(create ? create(direct3d8::kSdkVersion) : nullptr);
+		direct3d8::PresentParameters p = Parameters();
+		const HRESULT hr = parent ? parent->CreateDevice(0u, direct3d8::kHardware, window, direct3d8::kSoftwareVertices, &p, &device) : E_NOINTERFACE;
+		std::printf("Direct3D 8: 0x%08lx\n", static_cast<unsigned long>(hr));
+		missing = FAILED(hr) || !device;
+		return !missing;
+	}
+	bool Frame(int x) override
+	{
+		const auto color = [](const BYTE* c) { return 0xFF000000u | static_cast<DWORD>(c[0]) << 16u | static_cast<DWORD>(c[1]) << 8u | c[2]; };
+		const direct3d8::Rect bar{ x, 0, (std::min)(x + kBar, static_cast<int>(width)), static_cast<LONG>(height) };
+		device->Clear(0u, nullptr, 1u, color(kDark), 1.0f, 0u);
+		device->Clear(1u, &bar, 1u, color(kLight), 1.0f, 0u);
+		if (overlay && SUCCEEDED(device->BeginScene()))
+		{
+			struct Corner { float x, y, z, w; DWORD color; };
+			const auto over = [&](float left, float top, float right, float bottom, DWORD c, bool blended) {
+				const Corner corners[4] = { { left, top, 0.5f, 1.0f, c }, { right, top, 0.5f, 1.0f, c }, { left, bottom, 0.5f, 1.0f, c }, { right, bottom, 0.5f, 1.0f, c } };
+				device->SetRenderState(direct3d8::kAlphaBlend, blended);
+				device->DrawPrimitiveUP(5u, 2u, corners, sizeof(Corner)); // D3DPT_TRIANGLESTRIP
+			};
+			device->SetRenderState(direct3d8::kZEnable, 0u);
+			device->SetRenderState(direct3d8::kLighting, 0u);
+			device->SetRenderState(direct3d8::kCullMode, 1u);
+			device->SetRenderState(direct3d8::kSrcBlend, 5u);
+			device->SetRenderState(direct3d8::kDestBlend, 6u);
+			device->SetVertexShader(0x44u); // D3DFVF_XYZRHW | D3DFVF_DIFFUSE
+			const auto& box = Game9::kInterface;
+			over(0.0f, 0.0f, 10.0f, 10.0f, 0xFF102030u, false); // the last thing of the scene
+			over(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0x40FF0000u, true);
+			over(static_cast<float>(box[0]), static_cast<float>(box[1]), static_cast<float>(box[2]), static_cast<float>(box[3]), 0xC000FF00u, true);
+			device->EndScene();
+		}
+		return SUCCEEDED(Came(device->Present(nullptr, nullptr, nullptr, nullptr), x));
+	}
+	bool Resize(UINT w, UINT h) override
+	{
+		width = w;
+		height = h;
+		direct3d8::PresentParameters p = Parameters();
+		const HRESULT hr = device->Reset(&p);
+		if (FAILED(hr))
+			std::printf("Direct3D 8: Reset 0x%08lx\n", static_cast<unsigned long>(hr));
+		return SUCCEEDED(hr);
+	}
+	bool missing = false; // no device of this kind here
+
+private:
+	direct3d8::PresentParameters Parameters() const
+	{
+		direct3d8::PresentParameters p{};
+		p.width = width;
+		p.height = height;
+		p.format = whole ? direct3d8::kR5G6B5 : direct3d8::kX8R8G8B8;
+		p.count = 1u;
+		p.swapEffect = direct3d8::kSwapDiscard;
+		p.window = window;
+		p.windowed = whole ? FALSE : TRUE;
+		return p;
+	}
+	bool overlay, whole;
+	HWND window = nullptr;
+	ComPtr<direct3d8::Direct3D> parent;
+	ComPtr<direct3d8::Device> device;
 };
 
 bool Game10::Make()
@@ -1853,6 +1939,8 @@ int main(int argc, char** argv)
 			gFailed += Another(other, seconds);
 	if ((api == "d3d9" || api == "d3d9ex") && !cards)
 		gFailed += Another(api == "d3d9" ? L"d3d9interface" : L"d3d9exinterface", seconds);
+	if (api == "d3d8" && !cards)
+		gFailed += Another(L"d3d8interface", seconds) + Another(L"d3d8full", seconds);
 	if (api == "d3d9" && !cards)
 		gFailed += Another(L"d3d9interface_cards", seconds);
 	if (cards)
@@ -1878,7 +1966,7 @@ int main(int argc, char** argv)
 	const bool vulkanWaits = api == "vulkanwaits", waitsOff = api == "d3d11waitsoff", queues = api == "d3d11waits" || waitsOff || api == "d3d12waits", kept = api == "d3d12waits" || vulkanWaits;
 	gChainFlags = queues ? static_cast<UINT>(DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) : 0u;
 	const bool taa = api == "d3d11taa", vulkan = api == "vulkan" || api == "dxvk" || vulkanWaits, scene = (vulkan && !vulkanWaits) || api == "d3d11scene" || api == "d3d12scene" || api == "d3d12queues" || api == "d3d12camera" || two, latches = api == "d3d11looklate", looking = api == "d3d11look" || latches, twice = api == "d3d11twice", steady = api == "d3d11steady", slowly = api == "d3d11slow", laid = api == "d3d11overlaid",
-		overlaid = api == "d3d9interface" || api == "d3d9exinterface" || api == "d3d10interface" || api == "openglinterface", waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
+		overlaid = api == "d3d8interface" || api == "d3d9interface" || api == "d3d9exinterface" || api == "d3d10interface" || api == "openglinterface", waits = api == "d3d12ahead", unity = api == "unity11" || api == "unity12", within = api == "d3d12built";
 	// The scene feed only believes motion vectors after comparing 2000 places of a picture, one in 8 x 8 pixels
 	const UINT startWidth = scene || unity || within ? 800u : taa ? 576u : 320u, startHeight = scene || unity || within ? 450u : taa ? 324u : 200u;
 	const auto set = [&](const wchar_t* key, const std::wstring& value) { WritePrivateProfileStringW(L"Standalone", key, value.c_str(), (folder + L"XeMFG-Standalone.ini").c_str()); };
@@ -2034,6 +2122,7 @@ int main(int argc, char** argv)
 	std::unique_ptr<Game> game;
 	DebugMessages* twelve = nullptr;
 	Game12* plain = nullptr;
+	Game8* eight = nullptr;
 	Game9* nine = nullptr;
 	GameGl* gl = nullptr;
 	LookGame11* look = nullptr;
@@ -2100,6 +2189,12 @@ int main(int argc, char** argv)
 		gl = g.get();
 		game = std::move(g);
 	}
+	else if (api == "d3d8" || api == "d3d8interface" || api == "d3d8full")
+	{
+		auto g = std::make_unique<Game8>(overlaid, api == "d3d8full");
+		eight = g.get();
+		game = std::move(g);
+	}
 	else if (api == "d3d9" || api == "d3d9ex" || overlaid)
 	{
 		auto g = std::make_unique<Game9>(api.rfind("d3d9ex", 0) == 0, overlaid);
@@ -2113,6 +2208,11 @@ int main(int argc, char** argv)
 	}
 	if (!game || !window || !game->Start(window, startWidth, startHeight))
 	{
+		if (eight && eight->missing)
+		{
+			NotRun("the game starts", sizeof(void*) == 8u ? "Windows has no Direct3D 8 for 64-bit programs" : "there is no Direct3D 8 device here");
+			return gFailed;
+		}
 		if (nine && nine->missing)
 		{
 			NotRun("the game starts", "there is no Direct3D 9 device here");
@@ -2288,6 +2388,18 @@ int main(int argc, char** argv)
 	const bool started = until(scene || taa || unity || within ? 120000.0 : 40000.0, [&] { return shownFrames() >= (scene || taa || unity || within ? 12u : 24u); });
 	Check("the host shows its frames", started && Count(Text(log), "host: showing") >= 1u && Count(Text(hostLog), "host: showing") >= 1u, std::to_string(shownFrames()) + " frames, " +
 		std::to_string(n) + " pictures");
+	if (api == "d3d8full")
+	{
+		MONITORINFO screen{ sizeof(screen) };
+		RECT r{};
+		GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY), &screen);
+		GetWindowRect(window, &r);
+		const size_t before = shownFrames();
+		Check("a game that asks for the full screen gets a window that fills it, in the desktop's format", EqualRect(&r, &screen.rcMonitor) && Count(Text(log), "through system memory, 32 bits a pixel") >= 1u,
+			std::to_string(r.right - r.left) + "x" + std::to_string(r.bottom - r.top));
+		Check("its frames go on", started && play(24, nullptr) && shownFrames() > before + 12u, std::to_string(shownFrames() - before) + " frames for 24 pictures");
+		return finish();
+	}
 	if (laid)
 	{
 		const size_t before = shownFrames();
