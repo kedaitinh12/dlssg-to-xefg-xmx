@@ -3,3 +3,4 @@ third_party/xefg_mfg_programs/vulkan/** -text
 third_party/glslang/*.exe -text
 
 third_party/delta_fg/networks/** -text
+src/MfgPort/Aco/rdna2/** -text

@@ -12,7 +12,8 @@
 #       amd_ext_early   (RDNA 4, a second set whose waves wait less for memory, the same tiles)
 #       amd_ext_emu, amd_ext_early_emu (these two with the matrix intrinsics emulated, for the check on WARP)
 #       amd_ext_rdna3   (RDNA 3, cs_6_6 -DRDNA3=1)
-#       amd_ext_rdna3_emu (optional emulated RDNA 3, cs_6_6 -DRDNA3=1 -DEMULATE_RDNA3=1)
+#       amd_ext_rdna3_small (RDNA 3, a second set in small tiles, which need fewer registers)
+#       amd_ext_rdna3_emu, amd_ext_rdna3_small_emu (these two with the matrix intrinsics emulated, for the check on WARP)
 #     and in each of these unet_first.dxil, step 0 on a tensor instead of XeFG's texture, for a part of the size
 #       linalg          (SM 6.10 dx::linalg, cs_6_10 -DLINALG=1, requires DXC 1.10.2611+)
 
@@ -116,6 +117,16 @@ $agsEarlyFlags = @(
     "4rw 4r - - - 4 4 4 - 4 4 4xw"
 )
 
+# RDNA 3 in small tiles: a matrix multiply takes it 32 cycles and RDNA 4 8, so what counts there is how many waves the registers leave room for, not how
+# much one wave gets through. FakeMichau's for its layout on Vulkan (dlssg-to-xefg-linux, 1a0c593, unet_configs["CoopRdna3"]), which he picked on an RX 9070 XT whose
+# multiplies were slowed down to RDNA 3's. No RDNA 3 card has timed them: the mod does, in the game. 4 and r as above, b: BLOCKS
+$smallConfigs = @(
+    "2/1/2/3 2/1/2/3 2/1/4/1 2/1/4/2 1/1/2/1 2/1/4/1 1/1/4/1 1/2/4/1 1/1/8/1 2/1/4/1 2/1/4/1 2/1/4/1",
+    "2/1/2/1 2/2/4/1 2/1/4/1 2/1/4/2 1/1/4/1 1/1/4/1 1/1/4/1 2/1/4/1 2/1/2/2 2/1/2/1 4/1/2/1 4/1/4/1",
+    "2/1/2/1 2/1/2/1 2/1/4/1 2/1/4/2 1/1/4/1 1/1/4/1 1/2/8/1 2/1/4/2 2/1/4/2 4/1/4/1 2/1/2/1 4/1/2/1"
+)
+$smallFlags = @("4r 4r 4r 4r b - b - - - - -") * 3
+
 $linAlgConfigs = @(
     "2/1/2/3 2/1/2/3 2/2/2/1 2/1/2/3 1/1/2/3 2/2/2/2 2/1/2/3 1/2/4/3 1/1/2/1 2/1/2/3 2/1/2/3 1/1/2/3",
     "2/1/2/3 2/1/2/3 2/2/2/2 2/1/2/2 1/1/8/3 2/2/2/3 1/2/2/3 2/1/2/3 2/1/2/3 2/1/2/3 2/1/2/1 1/1/2/1",
@@ -130,7 +141,8 @@ function Build-UNetBackend {
         [int]$LinAlgFlag,
         [string[]]$Configs,
         [string[]]$ExtraArgs,
-        [string[]]$Early = @()
+        [string[]]$Early = @(),
+        [switch]$Small # $Early has b where BLOCKS belongs, which the other second set has in every layer
     )
     $outDir = Join-Path $unetRoot $SubDir
     New-Item -ItemType Directory -Path $outDir -Force | Out-Null
@@ -163,9 +175,10 @@ function Build-UNetBackend {
                 "-DMT=$mt", "-DNT=$nt", "-DWAVES=$waves", "-DKSPLIT=1", "-DBATCH=$batch"
             ) + $ExtraArgs
             if ($layerFlags.Count) {
-                $defArgs += "-DBLOCKS=1"
+                if (-not $Small) { $defArgs += "-DBLOCKS=1" }
                 foreach ($c in $layerFlags[$i].ToCharArray()) {
                     switch ([string]$c) {
+                        "b" { $defArgs += "-DBLOCKS=1" }
                         "4" { $defArgs += "-DLOAD4=1" }
                         "r" { $defArgs += "-DPOOL_REGS=1" }
                         "w" { $defArgs += "-DWT_BASE=1" }
@@ -199,7 +212,8 @@ function Build-UNetBackend {
             "-DCIN=16", "-DCOUT=16", "-DPOOL=1", "-DIN_TEX=0", "-DOUT_TEX=0", "-DUP=0", "-DSKIP_TEX=0", "-DLO=0", "-DLINALG=0",
             "-DMT=2", "-DNT=1", "-DWAVES=2", "-DKSPLIT=1", "-DBATCH=3"
         ) + $ExtraArgs
-        if ($Early.Count) { $firstArgs += @("-DBLOCKS=1", "-DLOAD4=1", "-DPOOL_REGS=1") }
+        if ($Early.Count -and -not $Small) { $firstArgs += @("-DBLOCKS=1", "-DLOAD4=1", "-DPOOL_REGS=1") }
+        if ($Small) { $firstArgs += @("-DLOAD4=1", "-DPOOL_REGS=1") }
         Invoke-Dxc -Profile $Profile -ExtraArgs $firstArgs -OutFile (Join-Path $outDir "unet_first.dxil") -InFile $convSrc
     }
     Write-Host "Built $uniqueIdx unique U-Net chain shaders (3x12 manifest) [$Label] into $outDir"
@@ -218,10 +232,12 @@ if ($Backend -eq "amd_ext_rdna4_emu") {
 
 if ($Backend -eq "amd_ext" -or $Backend -eq "amd_ext_rdna3" -or $Backend -eq "both") {
     Build-UNetBackend -SubDir "amd_ext_rdna3" -Label "unet-amd-ext-rdna3" -Profile "cs_6_6" -LinAlgFlag 0 -Configs $agsConfigs -ExtraArgs @("-DRDNA3=1")
+    Build-UNetBackend -SubDir "amd_ext_rdna3_small" -Label "unet-amd-ext-rdna3-small" -Profile "cs_6_6" -LinAlgFlag 0 -Configs $smallConfigs -ExtraArgs @("-DRDNA3=1") -Early $smallFlags -Small
 }
 
 if ($Backend -eq "amd_ext_rdna3_emu" -or $IncludeRdna3Emu) {
     Build-UNetBackend -SubDir "amd_ext_rdna3_emu" -Label "unet-amd-ext-rdna3-emu" -Profile "cs_6_6" -LinAlgFlag 0 -Configs $agsConfigs -ExtraArgs @("-DRDNA3=1", "-DEMULATE_RDNA3=1")
+    Build-UNetBackend -SubDir "amd_ext_rdna3_small_emu" -Label "unet-amd-ext-rdna3-small-emu" -Profile "cs_6_6" -LinAlgFlag 0 -Configs $smallConfigs -ExtraArgs @("-DRDNA3=1", "-DEMULATE_RDNA3=1") -Early $smallFlags -Small
 }
 
 if ($Backend -eq "linalg" -or $Backend -eq "both") {

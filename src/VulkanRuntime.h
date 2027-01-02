@@ -139,7 +139,7 @@ namespace VulkanRuntime
 	void SetOpticalComposeMeasureSuspended(bool off) noexcept;
 	void SetDeltaWarpMeasureSuspended(bool off) noexcept;
 	struct SkipWaitsStatus { bool active = false; uint32_t lastAsked = 0; uint32_t lastSkipped = 0; };
-	struct FastNetworksStatus { bool active = false; std::string reason = "off_in_menu"; };
+	struct FastNetworksStatus { bool active = false; std::string reason = "off_in_menu"; bool others = false; }; // others: a card that isn't RDNA 2
 	SkipWaitsStatus GetSkipWaitsStatus() noexcept;
 	FastNetworksStatus GetFastNetworksStatus() noexcept;
 	void SetSkipWaitsMeasureSuspended(bool off) noexcept;

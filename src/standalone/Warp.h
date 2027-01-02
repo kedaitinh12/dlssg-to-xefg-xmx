@@ -71,6 +71,8 @@ public:
 	const char* State() const noexcept { return state; }            // for the menu
 	const char* News() noexcept;                                      // for the log: null if there are none
 
+	bool heapTarget = false; // before Prepare: what it draws to goes into a heap of its own (TargetMemory.h)
+
 private:
 	static constexpr uint32_t kGridX = 32u, kGridY = 18u, kPlaces = kGridX * kGridY;
 	static constexpr uint32_t kSlotViews = 9u, kViews = kGroups * 2u + kSlots * kSlotViews, kCopies = kGroups + 1u;

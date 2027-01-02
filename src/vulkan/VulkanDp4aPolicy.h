@@ -1419,6 +1419,7 @@ struct FastNetworksGateInput
 	bool isRdna2 = false;
 	bool isRdna3 = false;    // DX12: upstream's own kernels in waves of 64 against those in waves of 32. On RDNA 2 they come after Delta-FG's
 	bool takesWave64 = false; // RDNA 3 has no others
+	bool others = false;     // any other card: the kernels that were made for RDNA 2 run on all that take waves of 32, and the clock says whether they are faster
 	uint32_t waveSize = 0u;
 	bool hasFastPayload = false;
 	bool pipelineFailed = false;
@@ -1437,7 +1438,7 @@ inline constexpr FastNetworksGateDecision ResolveFastNetworksGate(const FastNetw
 	if (in.envSet && !in.envValue) return { false, "env_off" };
 	const bool requested = in.envSet ? in.envValue : in.iniEnabled;
 	if (!requested) return { false, "off_in_menu" };
-	if (!in.isRdna2 && !in.isRdna3) return { false, "not_rdna2" };
+	if (!in.isRdna2 && !in.isRdna3 && !in.others) return { false, "not_rdna2" };
 	if (in.waveSize != 32u) return { false, "not_wave32" };
 	if (in.llpcKernels) return { false, "amd_driver_has_its_own" };
 	if (in.isRdna3 && !in.takesWave64) return { false, "no_wave64" };

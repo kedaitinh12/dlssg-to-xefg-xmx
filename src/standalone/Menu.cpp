@@ -573,7 +573,8 @@ void Menu::Own(const Block& block, HostSettings& s, bool& on, const MenuNews& ne
 			s.fsrShaders = static_cast<uint32_t>(shaders);
 		Tip("AMD's dll has FSR 4 for the RX 9000 and FSR 3.1 for the others. fsr4-shader-performance-overrides has FSR 4 with rewritten, quicker shaders for the\n"
 			"older ones. The package has it for all of them; else put the folders exact and lossy of its archive for your card into XeMFG-SR. Exact makes AMD's own\n"
-			"picture. Lossy is quicker and a little softer, and what gets brighter follows a few frames late. Leave it at AMD's with an RX 9000.\n\n"
+			"picture. Lossy is quicker and a little softer, and what gets brighter follows a few frames late. Leave it at AMD's with an RX 9000.\n"
+			"On an Intel card with matrix units (Arc A and B, 130T, 140V and the like) the one in XeMFG-SR\\arc goes before them.\n\n"
 			"These are changed files: only for games without anti-cheat.\n\n"
 			"Performance: not measured here. Its author says 3.14 ms for exact in place of 4.83 ms (RX 7800 XT, 3840x2160).");
 	}

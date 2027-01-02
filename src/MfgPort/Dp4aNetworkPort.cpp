@@ -15,6 +15,8 @@
 // - So does this port, for each of the three networks: where it takes longer than what the card ran before, the dispatches go through untouched.
 
 #include "Dp4aNetworkPort.h"
+#include "Aco/AcoRdna2Policy.h"
+#include "Aco/AcoUNetD3d12.h"
 #include "AdapterArch.h"
 #include "Cuda/cuda_route.h"
 #include "DeltaFgPayload.h"
@@ -24,6 +26,7 @@
 #include "KernelCreate.h"
 #include "KernelTimes.h"
 #include "KernelTrialPolicy.h"
+#include "Sha256.h"
 #include "UNetProducts.h"
 #include "../Timing/FeatureMeasure.h"
 
@@ -127,12 +130,16 @@ inline constexpr PortUNetVariant PortUNetLinAlgK32EmuRtx50Layers[3][12]{};
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <fstream>
+#include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -278,9 +285,10 @@ struct Untouched
 };
 
 // The sets of kernels that a part can run, by their numbers in KernelContest. Vulkan has one faster set, which is 1 whatever it is
-constexpr uint32_t kUsual = 0u, kDeltaFg = 1u, kWave64 = 2u, kLoops = 3u, kSets = 4u; // kLoops: Delta-FG's for the motion networks with loops (kLoopItems)
+constexpr uint32_t kUsual = 0u, kDeltaFg = 1u, kWave64 = 2u, kLoops = 3u, kAco = 4u, kSets = 5u; // kLoops: Delta-FG's for the motion networks with loops (kLoopItems)
+// kAco: machine code for RDNA 2 by ACO, Mesa's compiler (Aco/AcoRdna2Policy.h), which AMD's driver takes as it is. All of the layers but those with XeFG's textures
 static_assert(kSets <= xefg_dp4a_perf::KernelContest::kMost);
-constexpr const char* kSetNames[kSets] = { "usual", "delta_fg", "wave64", "loops" }; // for the log
+constexpr const char* kSetNames[kSets] = { "usual", "delta_fg", "wave64", "loops", "aco" }; // for the log
 constexpr uint8_t SetBit(uint32_t set) noexcept { return static_cast<uint8_t>(1u << set); }
 
 struct Recording
@@ -311,6 +319,10 @@ struct Kernel
 {
 	ComPtr<ID3D12RootSignature> rootSignature;
 	ComPtr<ID3D12PipelineState> pso;
+	const xefg_aco::AcoRdna2Kernel* aco = nullptr; // it is machine code: everything that it is given is among 48 root constants
+	bool standIn = false;                          // but for a test on Windows' software renderer, where the usual kernel of its layer is in its place
+	PortDotConv usualConv{};                       // that one's shape
+	PortUNetDotVariant usualUNet{};
 };
 
 struct Tensor
@@ -391,8 +403,8 @@ struct FirstRuns
 	enum class State : uint8_t { New, Allowed, LeftOut, Running, Over } state = State::New;
 	uint32_t recorded = 0u;
 };
-constexpr const char* kRuns[kParts][kSets] = { { "run_coarse", "run_coarse_faster", "run_coarse_wave64", "run_coarse_loops" },
-	{ "run_refine", "run_refine_faster", "run_refine_wave64", "run_refine_loops" }, { "run_unet", "run_unet_faster", "run_unet_wave64", "run_unet_loops" } };
+constexpr const char* kRuns[kParts][kSets] = { { "run_coarse", "run_coarse_faster", "run_coarse_wave64", "run_coarse_loops", "run_coarse_aco" },
+	{ "run_refine", "run_refine_faster", "run_refine_wave64", "run_refine_loops", "run_refine_aco" }, { "run_unet", "run_unet_faster", "run_unet_wave64", "run_unet_loops", "run_unet_aco" } };
 
 // Vulkan's faster kernels without those that the driver crashed in. The usual one is in the place of each
 struct AllowedTables
@@ -428,6 +440,7 @@ struct Port
 	UINT increment = 0;
 	uint32_t dotTable = 0; // 0 = wave32, 1 = wave64
 	xefg_dp4a_fast::Kernels wide; // upstream's in waves of 64, for the sizes of the recording that is on (Widen)
+	xefg_dp4a_fast::Kernels aco;  // and ACO's (ByAco)
 	ComPtr<ID3D12Resource> magic; // dummy 4 KiB UAV buffer for UNet layer 0 in / layer 11 out
 	std::unordered_map<const uint8_t*, Kernel> kernels;
 	std::unordered_set<const uint8_t*> failedBlobs;
@@ -525,6 +538,7 @@ struct FastNetworks
 	std::atomic<uint8_t> partsReady[kSets]{};  // parts whose kernels are all compiled on the current device
 	std::atomic<uint8_t> partsProven[kSets]{}; // and those whose kernels gave the usual ones' bytes there
 	std::atomic<uint32_t> test{ 0u };          // XEFG_FAST_NETWORKS_TEST, see KernelTest
+	std::atomic<bool> others{ false };         // the last recording's card is neither RDNA 2 nor RDNA 3
 	std::atomic<const char*> reason{ "off_in_menu" };
 	std::mutex mutex;                          // the members below; taken before nothing else
 	std::filesystem::path dir;
@@ -534,6 +548,14 @@ struct FastNetworks
 	std::vector<uint8_t> loopFiles[xefg_dp4a_fast::kLoopItemCount];
 	xefg_dp4a_fast::Kernels loops = xefg_dp4a_fast::WithoutUNet();
 	bool hasLoops = false;
+	std::atomic<bool> acoWanted{ false };      // SetAcoKernels
+	std::atomic<uint8_t> acoParts{ 0u };       // the parts whose last recording ran on them
+	bool acoRead = false;
+	std::atomic<bool> acoReady{ false };       // the four below are there, and never change after that
+	std::vector<uint8_t> acoFile;              // aco_rdna2.bin
+	xefg_aco::Pack acoPack;                    // empty: it isn't there, or isn't what it should be
+	xefg_aco::Chip acoChip;                    // of the card that it was read for
+	bool acoStandIns = false;                  // Kernel::standIn
 };
 FastNetworks& gFast = *new FastNetworks;
 
@@ -648,12 +670,28 @@ std::string NamesOf(uint8_t sets)
 	return names;
 }
 
+// Whether that is the machine code of one of ACO's kernels, by where it is in their file
+const xefg_aco::AcoRdna2Kernel* AcoKernelOf(const uint8_t* data) noexcept
+{
+	if (!data || !gFast.acoReady.load(std::memory_order_acquire))
+		return nullptr;
+	const auto& file = gFast.acoFile;
+	if (std::less<>{}(data, file.data()) || !std::less<>{}(data, file.data() + file.size()))
+		return nullptr;
+	for (size_t i = 0u; i < xefg_aco::kRdna2Kernels; ++i)
+		if (gFast.acoPack.Find(i, gFast.acoChip.machine).elf.data() == data)
+			return &xefg_aco::kAcoRdna2Kernels[i];
+	return nullptr;
+}
+
 // What a kernel is called in the crash latch. Vulkan's and Delta-FG's have names, the ones in the dll go by what they are, which is the same as long as the
 // build is, and so is the latch
 std::string KernelName(const Blob& blob)
 {
 	if (blob.IsVulkanVariant())
 		return blob.variant;
+	if (const auto* const aco = AcoKernelOf(blob.data))
+		return std::string("rdna2_") + aco->name; // Vulkan has the same names for its own
 	for (uint32_t i = 0u; blob.fast && i < xefg_dp4a_fast::kItemCount; ++i) // read once and never changed after that
 		if (gFast.files[i].data() == blob.data)
 			return xefg_dp4a_fast::kItems[i].name;
@@ -716,8 +754,49 @@ HRESULT CreatePipeline(const Job& job, const void* data, size_t size, Kernel& ke
 	return result;
 }
 
+// One of ACO's: AMD's driver gets the machine code, with the root signature that the other cards' kernels of ACO's have
+constexpr uint32_t kCoarseRow = 0u, kCoarseDownRow = 1u, kRefineRow = 2u, kRefineDownRow = 3u; // of PortDotDxilConvs, as UpstreamConvRow has them
+KernelCreateResult CreateAcoKernel(const Job& job, const xefg_aco::AcoRdna2Kernel& aco, Kernel& kernel) noexcept
+{
+	kernel.aco = &aco;
+	if (gFast.acoStandIns)
+	{
+		using What = xefg_aco::AcoRdna2Kernel;
+		Blob usual = B(PortUNetUp);
+		if (aco.what == What::Motion)
+		{
+			const bool halves = std::string_view(aco.name).ends_with("Stride2"), refine = std::string_view(aco.name).find("Refine") != std::string_view::npos;
+			kernel.usualConv = PortDotDxilConvs[0][refine ? (halves ? kRefineDownRow : kRefineRow) : (halves ? kCoarseDownRow : kCoarseRow)][0];
+			usual = { kernel.usualConv.blob, kernel.usualConv.size };
+		}
+		else if (aco.what == What::UNet)
+		{
+			// Those that enlarge what they read by themselves are Delta-FG's
+			kernel.usualUNet = aco.TW != 0u ? gFast.kernels.unet[aco.layer] : PortUNetDotDxilLayers[0][0][aco.layer];
+			usual = { kernel.usualUNet.blob, kernel.usualUNet.size };
+		}
+		kernel.standIn = true;
+		if (!usual.data)
+			return { false, "stand_in", E_FAIL };
+		if (const HRESULT hr = CreateRootSignature(job, usual.data, usual.size, kernel); FAILED(hr) || !kernel.rootSignature)
+			return { false, "root_signature", hr };
+		const HRESULT hr = CreatePipeline(job, usual.data, usual.size, kernel);
+		return FAILED(hr) || !kernel.pso ? KernelCreateResult{ false, "pso", hr } : KernelCreateResult{ true, "", S_OK };
+	}
+	if (const HRESULT hr = xefg_aco::MakeRoot(job.device.Get(), kernel.rootSignature); FAILED(hr) || !kernel.rootSignature)
+		return { false, "root_signature", hr };
+	const std::string latched = KernelName(job.blob);
+	xefg_dp4a_perf::KernelEnter(latched);
+	CrashTest(latched);
+	const HRESULT hr = xefg_aco::MakeFromElf(job.device.Get(), gFast.acoChip, { job.blob.data, job.blob.size }, aco.threads, kernel.pso.ReleaseAndGetAddressOf());
+	xefg_dp4a_perf::KernelLeave(latched);
+	return FAILED(hr) || !kernel.pso ? KernelCreateResult{ false, "aco_elf", hr } : KernelCreateResult{ true, "", S_OK };
+}
+
 KernelCreateResult CreateKernel(const Job& job, Kernel& kernel) noexcept
 {
+	if (const auto* const aco = job.variant.empty() ? AcoKernelOf(job.blob.data) : nullptr)
+		return CreateAcoKernel(job, *aco, kernel);
 	if (!job.variant.empty())
 	{
 		if (!job.readVulkanVariant)
@@ -1173,15 +1252,18 @@ std::vector<Blob> FastOf(const xefg_dp4a_fast::Kernels& fast, uint32_t set, uint
 		add(fast.refineConv);
 	}
 	else
+	{
 		for (const auto& v : fast.unet)
 			add(v);
+		add(fast.up);
+	}
 	return found;
 }
 
 // What sums up the output of a part's layers on DX12, for the trial of its faster kernels. Without these none of them runs, so they count as such
 std::vector<Blob> SumsOf(uint32_t part)
 {
-	constexpr uint8_t kAll = SetBit(kDeltaFg) | SetBit(kWave64) | SetBit(kLoops);
+	constexpr uint8_t kAll = SetBit(kDeltaFg) | SetBit(kWave64) | SetBit(kLoops) | SetBit(kAco);
 	std::vector<Blob> sums{ { PortTensorSums, sizeof(PortTensorSums), nullptr, kAll } };
 	if (part == xefg_dp4a_perf::kDotPortPartUNet)
 		sums.push_back({ PortTextureSums, sizeof(PortTextureSums), nullptr, kAll });
@@ -1198,8 +1280,8 @@ void SetReady(uint32_t set, uint32_t part)
 		return;
 	sLogged |= SetBit(set);
 	const bool wide = set == kWave64;
-	EmitLog("dp4a_fast_networks", "\"api\":\"d3d12\",\"state\":\"on\",\"kernels\":" + std::to_string(wide ? 4u + kUNetLayers : set == kLoops ? xefg_dp4a_fast::kLoopItemCount : xefg_dp4a_fast::kItemCount) +
-		(wide ? ",\"wave\":64" : set == kLoops ? ",\"with\":\"loops\"" : ""));
+	EmitLog("dp4a_fast_networks", "\"api\":\"d3d12\",\"state\":\"on\",\"kernels\":" + std::to_string(wide ? 4u + kUNetLayers : set == kAco ? 5u + kUNetLayers - 2u : set == kLoops ? xefg_dp4a_fast::kLoopItemCount : xefg_dp4a_fast::kItemCount) +
+		(wide ? ",\"wave\":64" : set == kAco ? ",\"with\":\"aco\"" : set == kLoops ? ",\"with\":\"loops\"" : ""));
 }
 
 // Whether a part runs its faster kernels in this recording: all of them are compiled. The ones that aren't go to the worker, behind
@@ -1299,6 +1381,8 @@ const PortDotConv& DotConv(ConvKind kind, int sizeClass, const xefg_dp4a_fast::K
 }
 
 #ifndef XEFG_LINUX_SYNTAX_CHECK // The real tables. A kernel of another conv reads past the weights and writes a flow that means nothing
+static_assert(UpstreamConvRow(ConvKind::In224) == kCoarseRow && UpstreamConvRow(ConvKind::Stride2In112) == kCoarseDownRow && UpstreamConvRow(ConvKind::In64) == kRefineRow &&
+	UpstreamConvRow(ConvKind::Stride2In32) == kRefineDownRow);
 static_assert(PortDotDxilConvs[0][UpstreamConvRow(ConvKind::In224)][0].blob == PortConvDotDxil32In224Small &&
 	PortDotDxilConvs[0][UpstreamConvRow(ConvKind::Stride2In112)][0].blob == PortConvDotDxil32Stride2In112Small &&
 	PortDotDxilConvs[0][UpstreamConvRow(ConvKind::In64)][0].blob == PortConvDotDxil32In64Small &&
@@ -1502,6 +1586,49 @@ void Use(const Recording& r, const Kernel& kernel) noexcept
 	r.orig.bind(r.list, kernel.pso.Get());
 }
 
+struct Given
+{
+	uint32_t binding; // of the kernel's GLSL
+	ID3D12Resource* buffer;
+	uint64_t at = 0u;
+};
+
+// A layer on one of ACO's kernels, which makes width x height x channels. k: what the usual kernel has for constants
+void RunAco(const Recording& r, const Kernel& kernel, std::span<const uint32_t> k, std::initializer_list<Given> buffers, uint32_t width, uint32_t height, uint32_t channels) noexcept
+{
+	using What = xefg_aco::AcoRdna2Kernel;
+	const What& aco = *kernel.aco;
+	xefg_aco::Rdna2Words words;
+	words.Constants(k);
+	for (const Given& b : buffers)
+		words.Buffer(b.binding, gFast.acoChip, { b.buffer->GetGPUVirtualAddress() + b.at, b.buffer->GetDesc().Width - b.at });
+	if (!words.valid) // nothing is written then, and the comparison sees it
+		return;
+	Use(r, kernel);
+	const auto groups = [&](const auto& conv, const auto& unet) noexcept {
+		return aco.what == What::Motion ? xefg_network_port::ConvDotGroups(conv, width, height, channels) : aco.what == What::UNet ?
+			xefg_network_port::UNetDotGroups(unet, width, height, channels) : xefg_network_port::DotGroups{ (width * height + 63u) / 64u, channels / 16u };
+	};
+	if (kernel.standIn)
+	{
+		// The same from the 48 constants: what is wrong in them makes another picture
+		r.orig.setConstants(r.list, 0, 12, words.words, 0);
+		for (const Given& b : buffers)
+		{
+			const uint32_t* const d = words.words + 16u + 4u * b.binding;
+			const D3D12_GPU_VIRTUAL_ADDRESS va = uint64_t{ d[1] } << 32u | d[0];
+			const bool read = aco.what == What::Motion ? b.binding == 2u || b.binding == 3u : aco.what == What::UNet && b.binding >= 2u && b.binding <= 4u;
+			(read ? r.orig.setRootSrv : r.orig.setRootUav)(r.list, b.binding, va);
+		}
+		const auto g = groups(kernel.usualConv, kernel.usualUNet);
+		r.orig.dispatch(r.list, g.x, g.y, 1);
+		return;
+	}
+	r.orig.setConstants(r.list, 0, words.used, words.words, 0);
+	const auto g = groups(aco, aco);
+	r.orig.dispatch(r.list, aco.channelsFirst ? g.y : g.x, aco.channelsFirst ? g.x : g.y, 1);
+}
+
 bool EnsureTensor(Tensor& t, uint32_t width, uint32_t height, uint32_t channels, uint32_t halo = 2u) noexcept
 {
 	if (t.buffer && t.width == width && t.height == height && t.channels == channels && t.rows == height + halo)
@@ -1566,6 +1693,13 @@ void RecordConv(const Recording& r, const Kernel& kernel, ConvKind kind, int siz
 	const Tensor& src, const Tensor& dst, ID3D12Resource* weights, ID3D12Resource* params,
 	uint32_t posScale, uint32_t shifts, uint32_t clamp) noexcept
 {
+	if (kernel.aco)
+	{
+		const uint32_t k[9] = { dst.width, dst.height, dst.padded, posScale, shifts, 0u, src.height, src.padded, clamp };
+		RunAco(r, kernel, k, { { 1u, src.buffer.Get() }, { 2u, weights }, { 3u, params }, { 4u, dst.buffer.Get() } }, dst.width, dst.height, dst.channels);
+		UavBarrier(r);
+		return;
+	}
 	Use(r, kernel);
 	const bool linAlg = IsLinAlg(r.cfg);
 	const auto laCfg = linAlg
@@ -2116,6 +2250,45 @@ bool Widen(const Recording& r, uint32_t part) noexcept
 	return true;
 }
 
+// ACO's kernels for the sizes of the recording that is on. False: the part won't be recorded at all
+bool ByAco(const Recording& r, uint32_t part) noexcept
+{
+	xefg_dp4a_fast::Kernels& aco = gPort.aco;
+	const bool unet = part == xefg_dp4a_perf::kDotPortPartUNet;
+	const std::vector<uint32_t>* const k = r.captured.size() > 1u ? Constants(r.captured[unet ? 0u : 1u]) : nullptr;
+	if (!k || k->size() < (unet ? 2u : 6u))
+		return false;
+	const auto elf = [](int8_t kernel) noexcept { return gFast.acoPack.Find(static_cast<size_t>(kernel), gFast.acoChip.machine).elf; };
+	const auto conv = [&](int8_t kernel) noexcept -> PortDotConv {
+		const auto& a = xefg_aco::kAcoRdna2Kernels[kernel];
+		return { elf(kernel).data(), elf(kernel).size(), a.OC, a.PX, a.LANES, a.WAVES, a.KSPLIT };
+	};
+	if (unet)
+	{
+		const int32_t scale = WantedUNetScale();
+		const auto& size = xefg_aco::kAcoRdna2Sizes[UNetSizeClass(xefg_network_port::ScaledUNetSize((*k)[0], scale), xefg_network_port::ScaledUNetSize((*k)[1], scale))];
+		for (uint32_t i = 0u; i < kUNetLayers; ++i)
+		{
+			aco.unet[i] = {};
+			if (size.unet[i] < 0)
+				continue;
+			const auto& a = xefg_aco::kAcoRdna2Kernels[size.unet[i]];
+			aco.unet[i] = { elf(size.unet[i]).data(), elf(size.unet[i]).size(), a.OC, a.PX, a.LANES, a.WAVES, a.OSPLIT, a.BSPLIT, a.TW, a.patch, a.TW != 0u };
+		}
+		aco.up = { elf(xefg_aco::kAcoRdna2Up).data(), elf(xefg_aco::kAcoRdna2Up).size() };
+		return true;
+	}
+	if (part == xefg_dp4a_perf::kDotPortPartCoarse)
+	{
+		aco.coarseDown = conv(xefg_aco::kAcoRdna2CoarseDown);
+		aco.coarseConv = conv(xefg_aco::kAcoRdna2Sizes[CoarseSizeClass((*k)[4])].coarse);
+		return true;
+	}
+	aco.refineDown = conv(xefg_aco::kAcoRdna2RefineDown);
+	aco.refineConv = conv(xefg_aco::kAcoRdna2Refine);
+	return true;
+}
+
 // The faster sets that a part can be recorded by, a bit for each
 uint32_t RivalsOf(const Recording& r, uint32_t part)
 {
@@ -2124,7 +2297,7 @@ uint32_t RivalsOf(const Recording& r, uint32_t part)
 	uint32_t rivals = 0u;
 	for (uint32_t set = kUsual + 1u; set < kSets; ++set)
 	{
-		if (!r.sets[set] || (gFast.failedSets.load(std::memory_order_acquire) & SetBit(set)) != 0 || !MayRun(part, set) || (set == kWave64 && !Widen(r, part)))
+		if (!r.sets[set] || (gFast.failedSets.load(std::memory_order_acquire) & SetBit(set)) != 0 || !MayRun(part, set) || (set == kWave64 && !Widen(r, part)) || (set == kAco && !ByAco(r, part)))
 			continue;
 		const std::vector<Blob> kernels = FastOf(*r.sets[set], set, part), sums = SumsOf(part);
 		if (kernels.empty()) // all of them are left out, and nothing is waited for
@@ -3177,16 +3350,21 @@ Result RecordUNet(Recording& r)
 		if (d.kind == UNetKind::Up && !isFused)
 		{
 			const Tensor& up = part.ups[i];
-			Use(r, skip ? K(upsample) : K(PortUNetUpTex));
 			const uint32_t ku[12] = { up.width, up.height, up.padded, up.rows, in->padded, in->rows,
 				skip ? skip->padded : 0u, skip ? skip->rows : 0u, 0u, 0u, 0u, 0u };
-			r.orig.setConstants(r.list, 0, 12, ku, 0);
-			r.orig.setRootUav(r.list, 1, in->buffer->GetGPUVirtualAddress());
-			r.orig.setRootUav(r.list, 2, (skip ? skip : in)->buffer->GetGPUVirtualAddress());
-			r.orig.setRootUav(r.list, 3, up.buffer->GetGPUVirtualAddress());
-			if (!skip)
-				r.orig.setRootTable(r.list, 4, input);
-			r.orig.dispatch(r.list, (up.width * up.height + 63u) / 64u, d.cin / 16u, 1);
+			if (fast && skip && r.fast->up.blob)
+				RunAco(r, K(r.fast->up.blob), ku, { { 1u, in->buffer.Get() }, { 2u, skip->buffer.Get() }, { 3u, up.buffer.Get() } }, up.width, up.height, d.cin);
+			else
+			{
+				Use(r, skip ? K(upsample) : K(PortUNetUpTex));
+				r.orig.setConstants(r.list, 0, 12, ku, 0);
+				r.orig.setRootUav(r.list, 1, in->buffer->GetGPUVirtualAddress());
+				r.orig.setRootUav(r.list, 2, (skip ? skip : in)->buffer->GetGPUVirtualAddress());
+				r.orig.setRootUav(r.list, 3, up.buffer->GetGPUVirtualAddress());
+				if (!skip)
+					r.orig.setRootTable(r.list, 4, input);
+				r.orig.dispatch(r.list, (up.width * up.height + 63u) / 64u, d.cin / 16u, 1);
+			}
 			UavBarrier(r);
 			in = &up;
 		}
@@ -3229,6 +3407,14 @@ Result RecordUNet(Recording& r)
 				bind(kernel, fewer->params->GetGPUVirtualAddress() + products->paramsAt, uint64_t{ d.cout } * 8u);
 				r.orig.dispatch(r.list, (outW + products->entry.wide - 1u) / products->entry.wide, (outH + products->entry.tall - 1u) / products->entry.tall, 1);
 			}
+			UavBarrier(r);
+			continue;
+		}
+		if (const Kernel& kernel = K(blobOf(i)); kernel.aco) // these have neither of XeFG's textures
+		{
+			ID3D12Resource* const params = part.params[i].Get();
+			const Given in1{ 1u, in->buffer.Get() }, biases{ 4u, params, uint64_t{ d.cout } * 4u };
+			RunAco(r, kernel, kc, { in1, { 2u, part.weights[i].Get() }, { 3u, params }, biases, { 5u, out->buffer.Get() }, isFused ? Given{ 6u, skip->buffer.Get() } : in1 }, outW, outH, d.cout);
 			UavBarrier(r);
 			continue;
 		}
@@ -3561,16 +3747,67 @@ const xefg_dp4a_fast::Kernels* ReadFastKernels() noexcept
 	return gFast.valid ? &gFast.kernels : nullptr;
 }
 
+// ACO's kernels for the card of this device, read the first time that they may run. Null: there are none for it, or the file isn't the one of this build.
+// standIns: for the test on Windows' software renderer
+const xefg_dp4a_fast::Kernels* ReadAcoKernels(ID3D12Device* device, bool standIns) noexcept
+{
+	const auto card = adapter_arch::ClassifyAdapterInfo(device->GetAdapterLuid());
+	const xefg_aco::Chip chip = xefg_aco::Rdna2ChipOf(standIns ? 0x1002u : card.vendorId, standIns ? 0x73bfu : card.deviceId);
+	std::scoped_lock guard(gFast.mutex);
+	if (!chip || gFast.dir.empty())
+		return nullptr;
+	if (!gFast.acoRead)
+	{
+		gFast.acoRead = true;
+		gFast.acoChip = chip;
+		gFast.acoStandIns = standIns;
+		try
+		{
+			std::ifstream file(gFast.dir.parent_path() / L"wmma" / L"unet_chain" / L"aco" / L"aco_rdna2.bin", std::ios::binary);
+			std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), {});
+			xefg_aco::PackHead head;
+			sha256_util::Digest sum;
+			if (xefg_aco::Pack::Head(bytes, head) && sha256_util::Compute(xefg_aco::Pack::Summed(bytes).data(), xefg_aco::Pack::Summed(bytes).size(), sum) &&
+				std::memcmp(sum.data(), head.sha256, sum.size()) == 0)
+				gFast.acoFile = std::move(bytes);
+			bool whole = !gFast.acoFile.empty() && gFast.acoPack.Open(gFast.acoFile, xefg_aco::kRdna2Kernels);
+			for (size_t i = 0u; whole && i < xefg_aco::kRdna2Kernels; ++i)
+			{
+				const auto object = gFast.acoPack.Find(i, chip.machine);
+				whole = !object.elf.empty() && object.threads == xefg_aco::kAcoRdna2Kernels[i].threads;
+			}
+			gFast.acoReady.store(whole, std::memory_order_release);
+			EmitLog("dp4a_aco", std::string("\"chip\":\"") + chip.name + "\",\"file\":\"" + (whole ? "read" : "missing_or_damaged") + "\"" + (standIns ? ",\"stand_ins\":true" : ""));
+		}
+		catch (...)
+		{
+		}
+	}
+	return gFast.acoReady.load(std::memory_order_acquire) && chip.machine == gFast.acoChip.machine ? &gPort.aco : nullptr;
+}
+
 // XEFG_FAST_NETWORKS_TEST, only on Windows' software renderer: it takes the kernels for RDNA 2, as a device that is the CPU does on Vulkan. With 1 to 3 those
 // are Delta-FG's alone, with 4 it takes those for RDNA 3. From 5 on it's an RX 6000 as they are, which has waves of 64, too: these are the quickest, Delta-FG's
-// are, or with 7 the ones in waves of 64 write something else. With 8 the ones with loops are the quickest
+// are, or with 7 the ones in waves of 64 write something else. With 8 the ones with loops are the quickest, with 9 ACO's are, for which the usual kernels stand in.
+// With 10 it's a card that is neither RDNA 2 nor RDNA 3, whose waves are of 32
 uint32_t KernelTest(ID3D12Device* device) noexcept
 {
 	static const uint32_t sAsked = []() noexcept {
 		wchar_t buf[8]{};
-		return GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS_TEST", buf, 8u) == 1u && buf[0] >= L'1' && buf[0] <= L'8' ? static_cast<uint32_t>(buf[0] - L'0') : 0u;
+		const DWORD n = GetEnvironmentVariableW(L"XEFG_FAST_NETWORKS_TEST", buf, 8u);
+		return n == 1u && buf[0] >= L'1' && buf[0] <= L'9' ? static_cast<uint32_t>(buf[0] - L'0') : n == 2u && std::wcscmp(buf, L"10") == 0 ? 10u : 0u;
 	}();
 	return sAsked != 0u && adapter_arch::ClassifyAdapterInfo(device->GetAdapterLuid()).vendorId == 0x1414u ? sAsked : 0u;
+}
+
+// The option for ACO's kernels, which XEFG_ACO_UNET goes before. Wine's Direct3D has no driver of AMD's below it, and Linux' own compiles by ACO anyway
+bool AcoWanted() noexcept
+{
+	static const int sEnv = []() noexcept {
+		wchar_t buf[8]{};
+		return GetEnvironmentVariableW(L"XEFG_ACO_UNET", buf, 8u) == 1u && buf[0] >= L'0' && buf[0] <= L'2' ? buf[0] - L'0' : -1;
+	}();
+	return sEnv >= 0 ? sEnv != 0 : gFast.acoWanted.load(std::memory_order_acquire);
 }
 
 // Windows' software renderer. On Vulkan the caller says it
@@ -3614,21 +3851,27 @@ void FindFastKernels(Recording& r) noexcept
 				cfg.takes[kDeltaFg] = test == 3u ? 2.0 : 0.5;
 				cfg.takes[kWave64] = test == 4u ? 0.5 : test == 5u ? 0.25 : 1.0;
 				cfg.takes[kLoops] = test == 8u ? 0.25 : 1.0;
+				cfg.takes[kAco] = test == 9u ? 0.25 : 1.0;
 			}
-			const auto arch = test == 0u ? adapter_arch::ClassifyAdapter(device->GetAdapterLuid()) : test == 4u ? VulkanPolicy::AmdArch::Rdna3 : VulkanPolicy::AmdArch::Rdna2;
+			const auto arch = test == 0u ? adapter_arch::ClassifyAdapter(device->GetAdapterLuid()) : test == 4u ? VulkanPolicy::AmdArch::Rdna3 : test == 10u ?
+				VulkanPolicy::AmdArch::Unknown : VulkanPolicy::AmdArch::Rdna2;
 			in.isRdna2 = arch == VulkanPolicy::AmdArch::Rdna2;
 			in.isRdna3 = arch == VulkanPolicy::AmdArch::Rdna3;
+			// NVIDIA's, Intel's and AMD's older and newer ones. Windows' software renderer has nothing to gain, and each set that it tries costs it minutes
+			in.others = !in.isRdna2 && !in.isRdna3 && (test != 0u || adapter_arch::ClassifyAdapterInfo(device->GetAdapterLuid()).vendorId != 0x1414u);
+			gFast.others.store(in.others, std::memory_order_release);
 			D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
-			in.takesWave64 = (test == 0u || test >= 4u) && SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves))) &&
+			in.takesWave64 = (test == 0u || (test >= 4u && test != 10u)) && SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves))) &&
 				waves.WaveLaneCountMin <= 64u && waves.WaveLaneCountMax >= 64u;
 		}
 		if (in.waveSize == 32u)
 		{
-			sets[kDeltaFg] = in.isRdna2 ? ReadFastKernels() : nullptr;
+			sets[kDeltaFg] = in.isRdna2 || in.others || (in.isRdna3 && test == 0u) ? ReadFastKernels() : nullptr;
 			sets[kLoops] = sets[kDeltaFg] && gFast.hasLoops && (test == 0u || test == 8u) ? &gFast.loops : nullptr;
-			sets[kWave64] = (in.isRdna2 || in.isRdna3) && in.takesWave64 ? &gPort.wide : nullptr;
+			sets[kWave64] = in.takesWave64 ? &gPort.wide : nullptr;
+			sets[kAco] = in.isRdna2 && sets[kDeltaFg] && (test == 9u || (test == 0u && AcoWanted())) ? ReadAcoKernels(device.Get(), test == 9u) : nullptr;
 		}
-		const uint32_t has = (sets[kDeltaFg] ? SetBit(kDeltaFg) : 0u) | (sets[kWave64] ? SetBit(kWave64) : 0u) | (sets[kLoops] ? SetBit(kLoops) : 0u);
+		const uint32_t has = (sets[kDeltaFg] ? SetBit(kDeltaFg) : 0u) | (sets[kWave64] ? SetBit(kWave64) : 0u) | (sets[kLoops] ? SetBit(kLoops) : 0u) | (sets[kAco] ? SetBit(kAco) : 0u);
 		in.hasFastPayload = has != 0u;
 		if (has != 0u)
 			gFast.sets.store(static_cast<uint8_t>(has), std::memory_order_release);
@@ -3851,9 +4094,37 @@ bool IsTestingFastNetworks() noexcept
 	return gFast.test.load(std::memory_order_acquire) != 0u;
 }
 
+bool AreFastNetworksForOthers() noexcept
+{
+	return gFast.others.load(std::memory_order_acquire);
+}
+
 bool AreFastNetworksWide() noexcept
 {
 	return gFast.test.load(std::memory_order_acquire) == 4u;
+}
+
+void SetAcoKernels(bool on) noexcept
+{
+	gFast.acoWanted.store(on, std::memory_order_release);
+}
+
+std::string GetAcoStatus()
+{
+	if (!AcoWanted() && gFast.test.load(std::memory_order_acquire) != 9u)
+		return "off";
+	if (std::strcmp(gFast.reason.load(std::memory_order_acquire), "on") != 0)
+		return "off: the faster networks are off";
+	if ((gFast.sets.load(std::memory_order_acquire) & SetBit(kAco)) == 0u)
+		return "off: aco_rdna2.bin is missing or damaged, or has nothing for this card";
+	if ((gFast.failedSets.load(std::memory_order_acquire) & SetBit(kAco)) != 0u)
+		return "off: AMD's driver doesn't take them, or they write something else";
+	if (gFast.partsReady[kAco].load(std::memory_order_acquire) != xefg_dp4a_fast::kAllParts)
+		return "getting ready";
+	if (gFast.partsProven[kAco].load(std::memory_order_acquire) != xefg_dp4a_fast::kAllParts)
+		return "being compared with the usual shaders";
+	const int parts = std::popcount(gFast.acoParts.load(std::memory_order_relaxed));
+	return parts == 0 ? "timed, other shaders are as quick or quicker on this card" : "on for " + std::to_string(parts) + " of the 3 networks, same image";
 }
 
 FastNetworksStatus GetFastNetworksStatus() noexcept
@@ -4131,6 +4402,10 @@ bool OnDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z) noexcep
 			EndTurn(*r, part, gPort.settled[part]);
 			if (gPort.settled[part])
 				gPort.runs[part] = r->faster ? r->set : kUsual;
+				if (const uint8_t bit = static_cast<uint8_t>(1u << part); gPort.runs[part] == kAco)
+					gFast.acoParts.fetch_or(bit, std::memory_order_relaxed);
+				else
+					gFast.acoParts.fetch_and(static_cast<uint8_t>(~bit), std::memory_order_relaxed);
 		}
 
 		gPartPorted[part].store(res == Result::Done, std::memory_order_release);

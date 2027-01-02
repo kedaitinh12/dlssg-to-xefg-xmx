@@ -30,3 +30,6 @@ down and you started it again, `XeMFG-Standalone.previous.log` is the one to sen
 
 **Make a report to send** under *Diagnostics* in the mod's own tab puts the logs of both, the ini, the mod's newest crash dumps, your card and driver and the files' checksums into one zip, without your name
 and the computer's. The line below the button says where it is. A crash dump has pieces of the game's memory, in which something else of yours can be.
+
+If the whole screen froze or went black, start the game once more before you send the log: it then has what Windows wrote of the graphics driver in the last 30 minutes, in the lines with *Windows' log*.
+The names of your computer and account aren't in them.

@@ -29,6 +29,16 @@ then **FSR's shaders**:
 
 On an RX 9000 leave it at *AMD's*. An RX 5000 or older only gets a black picture from it. These are changed files of AMD's: never in a game with anti-cheat.
 
+## FSR 4 and DLSS on Intel Arc
+
+XeSS is made for an Arc: try it first. The package also has an `nvngx.dll` (`XeMFG-SR\arc`) that runs FSR 4 and DLSS's networks on the Arc's matrix units. It is for the Arc A and B cards and for the
+graphics of processors that have these units (Arc 130T, 140T, 130V, 140V and newer). The mod takes it on those only. An *Arc Graphics* of a Core Ultra 100 has none.
+
+- FSR 4: choose FSR, and **FSR's shaders** *Exact*. If it doesn't run, the package's own FSR 4 does it.
+- DLSS: double-click `Get-files.bat`, choice *Intel Arc*, and choose DLSS. It reads the networks from NVIDIA's `nvngx_dlss.dll`, which has to be beside it in `XeMFG-SR\arc`.
+
+It isn't made by this mod's author and hasn't been tried with this mod on a card yet. It has no signature, so a virus scanner may ask about it. Only in games without anti-cheat.
+
 ## DLSS on a Radeon
 
 OpenSR is in this package (`XeMFG-SR\OpenSrRuntime.dll`). It runs NVIDIA's network on an RX 9000, and as an experiment on an RX 7000 and RX 6000. It reads the network from

@@ -7,8 +7,10 @@
 // Nothing is dispatched. After Valarck's experiments/aco-win-rdna2/compile_null.cpp (GPL-3.0), see NOTICE.md.
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <vector>
@@ -45,7 +47,15 @@ int main(int argc, char** argv)
 	VkPhysicalDeviceVulkan13Features f13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &matrix };
 	f13.shaderIntegerDotProduct = f13.subgroupSizeControl = f13.computeFullSubgroups = f13.maintenance4 = VK_TRUE;
 	const char* const names[] = { VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME };
-	const VkDeviceCreateInfo di{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f13, 0, 1, &queue, 0, nullptr, 1, names, &features };
+	// RDNA 2 has no matrix cores
+	uint32_t count = 0u;
+	CHECK(vkEnumerateDeviceExtensionProperties(card, nullptr, &count, nullptr));
+	std::vector<VkExtensionProperties> extensions(count);
+	CHECK(vkEnumerateDeviceExtensionProperties(card, nullptr, &count, extensions.data()));
+	const bool cores = std::any_of(extensions.begin(), extensions.end(), [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, names[0]) == 0; });
+	if (!cores)
+		f13.pNext = &f12;
+	const VkDeviceCreateInfo di{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f13, 0, 1, &queue, 0, nullptr, cores ? 1u : 0u, names, &features };
 	VkDevice device;
 	CHECK(vkCreateDevice(card, &di, nullptr, &device));
 

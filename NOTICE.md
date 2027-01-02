@@ -357,7 +357,8 @@ Fork arithmetic modifications in W1c (only two locations):
 ### The U-Net in one chain on AMD's matrix cores (upstream dlssg-to-xefg)
 - `src/MfgPort/Wmma/unet_chain` is `PortUNetConv.hlsl`, `PortUNetUp.hlsl` and `PortCoarse.hlsl` of **dlssg-to-xefg** by **FakeMichau** (GPL-3.0), whose
   kernels run model 18. RDNA 4's second set (`amd_ext_early`: `BLOCKS`, `LOAD4`, `POOL_REGS`, `WT_BASE`, `LANE_XOR` and which layer has which) is that of
-  build 33. How that chain runs at a part of its size (step 0 on a tensor, step 11 by step 9's kernel) is after **Valarck**'s v22.1
+  build 33. RDNA 3's second set (`amd_ext_rdna3_small`: its tiles, `BLOCKS` and `POOL_REGS` for that layout) is that of his
+  **dlssg-to-xefg-linux** (commit `1a0c593`, `PortUNetConv.comp` and `build.py`, GPL-3.0). That the two take turns in the game (`TileTrials.h`) is this mod's. How that chain runs at a part of its size (step 0 on a tensor, step 11 by step 9's kernel) is after **Valarck**'s v22.1
   (`build_unet_wmma.py`, GPL-3.0), with the two passes named under *The U-Net at a part of its size*. The emulation for WARP and the check against plain sums (`tools/VerifyXeFgUNetChain.cpp`) are this mod's.
 
 ### The U-Net's machine code from ACO for RDNA 3, 3.5 and 4 (Overclockers' XeFG-Native-ACO)
@@ -381,6 +382,10 @@ Fork arithmetic modifications in W1c (only two locations):
   camera, all of its buffers by address. That the step waits for the composition, is recorded late if another one comes (`src/MfgPort/Aco/AcoCompose.h`), and how both
   pictures are compared, are after `DeferTail`, `LateTail` and `MeasureCompose` of Valarck's `src/TunedNative.inl` (GPL-3.0), `tests/aco/compose.h` after
   `check_overclockers.cpp`.
+- `src/MfgPort/Aco/aco_rdna2.bin`, for RX 6000 and the other chips of RDNA 2, is what `tools/aco/BuildAcoRdna2.py` makes with the same compiler of this mod's kernels for these cards on Vulkan
+  (see above, in shapes of Valarck's) and of his layers 7 and 9 (`third_party/delta_fg/networks`). That ACO's code for such kernels can be given to AMD's Direct3D 12 driver, the metadata that an
+  RX 6000's driver takes, and the layers in plain sums of `tests/aco/aco_rdna2_test.cpp` are from `experiments/aco-win-rdna2` and `src/aco` of **Valarck's dlssg-to-xefg** (GPL-3.0). None of his
+  compiled objects is used.
 
 ### The U-Net in one chain on tensor cores (upstream dlssg-to-xefg after build 25)
 - `src/MfgPort/Cuda/xefg_cuda_chain.cu` (the kernels, how weights and tensors lie in memory), `xefg_cuda_chain_variants.inc` and
@@ -494,6 +499,15 @@ Fork arithmetic modifications in W1c (only two locations):
 - `src/LongFrames.h`, the few frames that took far longer than usual and whose work that was, is after `render/slow.rs` of **Bloody** 1.0.8 (GPL-3.0-or-later).
   That Direct3D's memory usage still counts what Windows has moved off the card (`VramGuardState` in `src/vulkan/VulkanPolicy.h`) is what **LarpSandwich
   Native**'s `render/residency.rs` found (GPL-3.0-or-later). No code of either is used.
+- `FrontBudget` in `src/vulkan/VulkanPolicy.h`, that Windows promises a program less of the card while its window isn't in front, and by how much, is what
+  **Tequila** 1.2.0-rc2 measured (`native/crates/tequila-pc/src/render/limit.rs`, GPL-3.0-or-later). No code of it is used.
+- `src/DriverEvents.h`, what Windows' System log says of the graphics driver after it was lost, is after **Tequila** 2.0.0-rc1
+  (`native/crates/tequila-pc/src/system/event_log.rs`, GPL-3.0-or-later), written anew in C++.
+- `src/host/HostShown.h`, that what Intel's swap chain showed is counted by its own status and not by the multiplier that was asked for, is after the XeFG
+  route of **OrangTua**'s EngineHook (`orangtua_xefg/timeline.rs`, GPL-3.0-or-later). No code of it is used.
+- `src/standalone/TargetMemory.h`, textures that are drawn to in heaps of their own on cards whose driver takes more memory for them otherwise, is after
+  **Pint**'s `placed.rs` by way of nv_placed_rt (`src/placed.rs`, GPL-3.0-or-later), which comes with a patch for Tequila. That the host looks at what they
+  take first is its own.
 - `src/EvenSteps.h` and `src/StepWatch.cpp`, how evenly the picture moves through the generated frames, follow **Darner** (`render/steps.rs`, GPL-3.0):
   some rows of a pair now and then, and the share that each step has of what all of them change. No code of it is used.
 - The names that the anti-cheat check looks for are from **MFG-Unlocker** (`census_policy.h`, dashdogy, MIT). The start guard follows the

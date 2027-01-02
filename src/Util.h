@@ -14,6 +14,14 @@
 #include <vector>
 #include "vulkan/VulkanPolicy.h"
 
+// One of this program's windows has the player's keys
+inline bool IsGameInFront() noexcept
+{
+	DWORD owner = 0u;
+	const HWND front = GetForegroundWindow();
+	return front && GetWindowThreadProcessId(front, &owner) && owner == GetCurrentProcessId();
+}
+
 // Keeps objects a recorded command list may still use alive until every submitting D3D12 command queue's private
 // fence completes (or, when queue-fence tracking is unavailable, for `Delay` evaluations).
 // - Multiple Evaluate() calls on the same open (unsubmitted) command list coalesce onto one recording FenceSignal.

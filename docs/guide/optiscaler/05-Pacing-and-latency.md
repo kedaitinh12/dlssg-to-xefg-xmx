@@ -28,6 +28,9 @@ Intel's swap chain shows the frames, and the mod works inside of it. **XeFG outp
 - **The mod's passes in XeFG's XMX network**: Intel Arc, 3x and 4x.
 - Frame Warp: guide 06.
 
+With OptiScaler's **FG Output = XeFG** the mod's tab has a line *Shown by Intel's swap chain*, by that swap chain's own count. A yellow one with pictures without a generated frame is worth
+sending with the log.
+
 ## RX 9000: let AMD's driver time the frames
 
 AMD's driver can hold each frame until it is due, which is more even than any program and needs less waiting. It is OptiScaler's output *Flip Meter*, with this mod making the frames. For Direct3D 12
@@ -50,6 +53,7 @@ and this mod's frames with it, nobody has measured yet.
 ## Memory and 6x
 
 - **Adaptive VRAM guard**, on: with little video memory left, 4x becomes 3x and then 2x, instead of a game that stutters. It goes up again when there is room.
+  Windows promises a game less memory while you click on another screen. That alone doesn't lower it any more.
 - **AMD RDNA 4 Flip Meter**: an RX 9000 needs a setting in Windows' registry for more than 2x by the driver. **Apply 6x FlipMeter (Admin)** sets it, **Revert** takes it back.
   Restart the computer after it.
 

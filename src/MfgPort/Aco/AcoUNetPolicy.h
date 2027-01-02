@@ -24,7 +24,7 @@ namespace xefg_aco
 inline constexpr uint32_t kSteps = 12u, kLastStep = kSteps - 1u;
 
 // How a wave holds a matrix, which the kernels are written for. RDNA 3.5 does as RDNA 3
-enum class Family : uint8_t { None, Rdna3, Rdna4 };
+enum class Family : uint8_t { None, Rdna3, Rdna4, Rdna2 }; // RDNA 2 has no matrix cores, and other kernels (AcoRdna2Policy.h)
 
 struct Chip
 {
@@ -34,7 +34,7 @@ struct Chip
 
 	// The last word of a raw buffer's descriptor. GFX11 has no RESOURCE_LEVEL. GFX12: COMPRESSION_EN without WRITE_COMPRESS_ENABLE, right whether the
 	// driver compresses a buffer's memory or not
-	constexpr uint32_t Format() const noexcept { return family == Family::Rdna3 ? 0x30016FACu : 0x32016FACu; }
+	constexpr uint32_t Format() const noexcept { return family == Family::Rdna3 ? 0x30016FACu : family == Family::Rdna2 ? 0x31016FACu : 0x32016FACu; }
 	constexpr explicit operator bool() const noexcept { return machine != 0u; }
 };
 
@@ -317,7 +317,7 @@ public:
 	}
 
 	// file stays the caller's, and has to be there for as long as this is used
-	bool Open(std::span<const uint8_t> file) noexcept
+	bool Open(std::span<const uint8_t> file, size_t kernels = kKernels) noexcept
 	{
 		PackHead head;
 		file_ = {};
@@ -326,7 +326,7 @@ public:
 		for (uint32_t i = 0u; i < head.entries; ++i)
 		{
 			const PackEntry e = At(file, i);
-			if (e.kernel >= kKernels || e.threads == 0u || e.at % 8u != 0u || e.at > file.size() || e.bytes > file.size() - e.at || e.bytes < 64u ||
+			if (e.kernel >= kernels || e.threads == 0u || e.at % 8u != 0u || e.at > file.size() || e.bytes > file.size() - e.at || e.bytes < 64u ||
 				std::memcmp(file.data() + e.at, "\177ELF\2\1\1\101", 8u) != 0) // 64 bits, for AMD's PAL
 				return false;
 		}
@@ -341,10 +341,11 @@ public:
 		uint32_t threads = 0u;
 	};
 	static constexpr size_t kMachineAt = 48u; // in the ELF: has to be set to the card's, as another one's code can be the same
-	Object Find(Kernel kernel, uint8_t machine) const noexcept
+	Object Find(Kernel kernel, uint8_t machine) const noexcept { return Find(static_cast<size_t>(kernel), machine); }
+	Object Find(size_t kernel, uint8_t machine) const noexcept
 	{
 		for (uint32_t i = 0u; i < entries_; ++i)
-			if (const PackEntry e = At(file_, i); e.kernel == static_cast<uint8_t>(kernel) && e.machine == machine)
+			if (const PackEntry e = At(file_, i); e.kernel == kernel && e.machine == machine)
 				return { file_.subspan(e.at, e.bytes), e.threads };
 		return {};
 	}

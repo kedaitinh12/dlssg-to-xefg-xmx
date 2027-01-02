@@ -331,6 +331,7 @@ private:
 	ComPtr<IDXGIAdapter3> vramAdapter;
 	bool vramAdapterChecked = false;
 	VulkanPolicy::VramGuardState vramGuard;
+	VulkanPolicy::FrontBudget frontBudget;
 	uint32_t vramPollCounter = 0;
 	xefg_card::SpillWatch movedOff;
 	xefg_card::PromiseWatch promised;

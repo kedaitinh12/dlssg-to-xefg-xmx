@@ -526,6 +526,12 @@ own (`ShareFlows=0`). Meant for 2x and 3x. How much time it saves on a graphics 
 model on machine code that ACO, the compiler of Linux' driver for AMD, has made of Overclockers' kernels for these cards. **It is off, and nobody has run it on a real
 card yet**: the machine code has only run on an emulated processor. See [Trying ACO's kernels](#trying-acos-kernels-rx-7000-and-rx-9000).
 
+**Networks by ACO's kernels (DX12, RX 6000, Experimental)** is the same option on RX 6000 and the integrated graphics of RDNA 2 (the Steam Deck's, 680M, 610M). There are kernels for all
+three networks, for DP4A Performance and, with the setting below, for the XMX model: 29 of them, for every layer but those that read or write XeFG's textures. They are
+one more set for *Faster networks (DX12, RDNA 2)*, which has to be on: the mod compares every byte of what they write with the usual ones' output, then times them in the game against the
+other sets, and each network keeps the quickest. **Off, and nobody has run it on a real card yet.** The line beside it says what came of it, and the log has the lines with
+`dp4a_aco` and `dp4a_fast_networks`.
+
 **Faster networks for the XMX model** (`Model16UNet=1`, DX12 and Vulkan): the paths that run XeFG's XMX model on graphics cards without Intel's matrix cores (RX 6000,
 RTX and others) take the kernels of DP4A Performance for its U-Net and its two motion networks, too. The U-Net is the same network there with other
 weights, the motion networks have two layers more and a last layer of their own. The picture stays the same. On RX 6000 cards
@@ -539,7 +545,9 @@ less time on your card. On DX12 the two motion networks have a third kind in thi
 them less than half as long that way, and the longest of the others doesn't fit into these cards' instruction cache. The line beside the setting says what came of it, and the log has the numbers (`dp4a_fast_networks`, `"state":"timed"`).
 On RX 7000 cards with DX12 the setting is called **Faster networks (DX12, RDNA 3)**: there DP4A Performance runs its shaders with 32 pixels side by side,
 and these cards can also take 64. Which is quicker isn't known beforehand, so the mod compares and times both in the same way. Vulkan takes 64 on
-these cards already. Nobody has measured it yet.
+these cards already. Nobody has measured it yet. The kernels that were made for the RX 6000 take part there, too.
+Every other card, NVIDIA's, Intel's and AMD's older ones, can run those kernels as well, and there the setting is called **Faster networks (DX12)** or **(Vulkan)**. They only
+need waves of 32. Nobody has measured them there, so it goes as above: compared byte for byte first, then timed in your game, and where they aren't faster the usual ones stay.
 RX 7000 and 9000 have a version of their own already, and on Vulkan it is only for cards without matrix cores. It is off by default until somebody has measured it: write `model16_unet` into
 `dlssg_to_xefg_measure.txt`.
 
@@ -622,6 +630,13 @@ crashes during its first launches, the whole CUDA path is off at the next start,
 To compare, stand still in one scene, wait until the menu says `on`, then note the FPS with the option on, off, off and on again.
 **Measure features** in the menu does this by itself and lists it as `cuda_chain`, see [Measuring features in-game (M1)](#measuring-features-in-game-m1).
 
+### Small tiles on RX 7000
+
+For the XMX model on matrix cores in DX12 (*D3D12 Native WMMA*), RX 7000 cards have a second set of kernels (`wmma\unet_chain\amd_ext_rdna3_small`). A matrix multiply takes them 32 cycles and an RX 9000 8, so
+what counts is how many waves the registers leave room for, and smaller tiles leave more. Both sets write the same bytes. In the game they take turns for some seconds, for each size of the network by
+itself, and the one that takes less time on your card stays. Nobody has timed them on an RX 7000 yet. The log says what came of it: `"state":"small_tiles"`, with `"runs":"small"` or `"usual"`. To compare by hand set
+`XEFG_UNET_SMALL_TILES`: `0` never, `2` always. On Vulkan the mod has a choice of its own for these cards, *Time both matrix shaders (RX 7000)*.
+
 ### Trying ACO's kernels (RX 7000 and RX 9000)
 
 For AMD's own driver on Windows, a DX12 game and the XMX model on matrix cores without Vulkan. There are kernels for RX 7000 and RX 9000 cards and for the integrated
@@ -656,6 +671,8 @@ rest on Mesa's software renderer with stand-ins for them. The log has the lines 
 
 `tools/aco` makes the file with the kernels, `xefg_mfg_programs\wmma\unet_chain\aco\aco_unet.bin`, out of `src/MfgPort/Aco/kernels` with Mesa 25.2.8, and `aco.yml` checks on every
 change that the committed one is exactly that and that each kernel does on all ten chips (gfx1100 to gfx1103, gfx1150 to gfx1153, gfx1200 and gfx1201) what the layer has to.
+`aco_rdna2.bin` beside it has RX 6000's, which are the DP4A kernels of this mod, Valarck and Delta-FG by the same compiler (`BuildAcoRdna2.py`). `aco.yml` checks these on an emulated
+processor, too: they write what the SPIR-V they are made of has to, byte for byte.
 
 ### Trying the tensor-core path
 

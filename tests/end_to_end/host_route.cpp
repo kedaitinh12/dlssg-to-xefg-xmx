@@ -571,6 +571,12 @@ int main(int argc, char** argv)
 		std::printf("against %s: %zu pictures of the same places, at most %.0f levels, %.4f %% by two or more\n", against.c_str(), both / other.size(), most, percent);
 		if (both < enough || (atMostLevels >= 0.0 && (most > atMostLevels || percent > atMostPercent))) ok = false;
 	}
+	// The mod's own count of what Intel's swap chain shows, which it has after 16 pictures
+	if (games >= 24u && !Says(folder, "XeFG host: Intel's swap chain showed "))
+	{
+		std::printf("FAIL: the log doesn't say how many frames Intel's swap chain showed\n");
+		ok = false;
+	}
 	for (const std::string& text : inTheLog)
 	{
 		const bool there = Says(folder, text);
