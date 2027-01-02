@@ -993,6 +993,7 @@ template<size_t I>
 void STDMETHODCALLTYPE HookSetComputeRootDescriptorTable(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
                                                          D3D12_GPU_DESCRIPTOR_HANDLE baseDescriptor)
 {
+    FlushBarriers(list); // What its descriptors show has to be in its state by now, not only at the kernel: they are static where a root signature doesn't say otherwise
     if (gRecording && gRecording->list == list)
     {
         gRecording->hostRootState.OnSetTable(rootParamIndex, baseDescriptor);
@@ -1074,6 +1075,7 @@ template<size_t I>
 void STDMETHODCALLTYPE HookSetComputeRootShaderResourceView(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
                                                             D3D12_GPU_VIRTUAL_ADDRESS bufferLocation)
 {
+    FlushBarriers(list);
     if (gRecording && gRecording->list == list)
     {
         gRecording->hostRootState.OnSetSrv(rootParamIndex, bufferLocation);
@@ -1087,6 +1089,7 @@ template<size_t I>
 void STDMETHODCALLTYPE HookSetComputeRootUnorderedAccessView(ID3D12GraphicsCommandList* list, UINT rootParamIndex,
                                                              D3D12_GPU_VIRTUAL_ADDRESS bufferLocation)
 {
+    FlushBarriers(list);
     if (gRecording && gRecording->list == list)
     {
         gRecording->hostRootState.OnSetUav(rootParamIndex, bufferLocation);

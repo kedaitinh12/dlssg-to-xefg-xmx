@@ -4,7 +4,7 @@
 // How XeFG spaces its waits in Direct3D 12. The graphics card finishes its work at every call of ResourceBarrier, so several calls between two kernels cost more than one call with all of them.
 // XeFG makes two for each kernel, one for the access and one for the states: 97 calls for the 46 kernels of a frame with the XMX model, on WARP.
 // Count tells how many could go together, and Held puts them together, as d4r does with DLSS-G's (fg/dlssg/host/cubin_d3d12.cpp, holdBarriers and flushHeld, Copyright 2026 itchyfeetleech,
-// project dlssg-amd, GPL-3.0-only), which gained it 2.5 to 3.2 % on an RX 9070 XT. They wait for the next kernel, or for anything else that is recorded, and go before it in one call.
+// project dlssg-amd, GPL-3.0-only), which gained it 2.5 to 3.2 % on an RX 9070 XT. They wait for the next kernel's descriptors, or for anything else that is recorded, and go before it in one call.
 
 #include <array>
 #include <atomic>
