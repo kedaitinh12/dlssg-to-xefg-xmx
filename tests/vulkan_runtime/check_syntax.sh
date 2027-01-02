@@ -50,6 +50,9 @@ sources=(
 	src/GameReadsDonePolicy.h
 	src/GamePause.h
 	src/StackRoom.h
+	src/rr/RrSizes.h
+	src/rr/RrCamera.h
+	src/rr/StreamlineCamera.cpp
 	src/WarpProbePolicy.h
 	src/WarpProbe.h
 	src/QueueProbePolicy.h

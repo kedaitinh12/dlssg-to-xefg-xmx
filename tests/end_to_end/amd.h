@@ -22,6 +22,13 @@ struct Seen
 	const char* wrong = nullptr;
 	ID3D12Resource* spoiled = nullptr; // for the test to set: 8x8 points that the denoiser gives in the place of its own, at 16,16 of the diffuse and 20,16 of the specular light
 };
+// And as Streamline's interposer
+struct SeenStreamline
+{
+	static constexpr uint32_t kAnswer = 0x1234u;
+	uint32_t told = 0u;
+	const void *values = nullptr, *frame = nullptr, *viewport = nullptr;
+};
 // And as OpenRR's runtime
 struct SeenOpenRr
 {

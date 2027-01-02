@@ -23,6 +23,8 @@
 #include "SkipHint.h"
 #include "MfgPort/Wmma/BarrierCount.h"
 #include "rr/RrSwitches.h"
+#include "rr/RrSizes.h"
+#include "rr/RrCamera.h"
 
 #include <cmath>
 #include "XeFgEnabler.h"
@@ -13742,6 +13744,166 @@ int main()
 		CHECK(run(always, 30u, false) == News::None && run(always, 2u, true) == News::Paused); // once it shows its own, its word counts
 		for (const News n : { News::Paused, News::Resumed, News::NotGoneBy }) CHECK(game_pause::Say(n) != nullptr);
 		CHECK(game_pause::Say(News::None) == nullptr);
+	}
+
+	{
+		// How large a game's pictures are for ray reconstruction (rr/RrSizes.h)
+		using namespace rr;
+		const Said usual = SizesOf(2258u, 1270u, 3840u, 2160u), turned = SizesOf(3840u, 2160u, 1920u, 1080u), same = SizesOf(1920u, 1080u, 1920u, 1080u);
+		CHECK((usual.drawn == Size{ 2258u, 1270u }) && (usual.out == Size{ 3840u, 2160u }) && !usual.turned && CanBe(usual));
+		CHECK((turned.drawn == Size{ 1920u, 1080u }) && (turned.out == Size{ 3840u, 2160u }) && turned.turned && CanBe(turned));
+		CHECK((same.drawn == same.out) && !same.turned && CanBe(same));
+		CHECK(!CanBe(SizesOf(1920u, 1080u, 0u, 0u)) && !CanBe(SizesOf(4u, 1080u, 3840u, 2160u)) && !CanBe(SizesOf(1920u, 1080u, 16385u, 2160u)) && !CanBe(SizesOf(0u, 0u, 0u, 0u)));
+
+		// Crimson Desert: 14 and 10 more than it said. It gets those and no more
+		Size taken;
+		Room room{ usual.drawn };
+		CHECK(room.Takes(usual.drawn) && Take({ 2272u, 1280u }, usual.out, taken) && (taken == Size{ 2272u, 1280u }) && !room.Takes(taken));
+		CHECK((room.Grow(taken, usual.out) == Size{ 2272u, 1280u }) && room.Takes(taken) && room.Takes({ 1u, 1u }) && !room.Takes({ 2273u, 1280u }) && !room.Takes({ 2272u, 1281u }));
+		// A resolution that goes on rising: a quarter more each time, never more than the output, and a smaller one takes nothing away
+		CHECK((room.Grow({ 2400u, 1200u }, usual.out) == Size{ 3000u, 1280u }) && (room.Grow({ 3200u, 1800u }, usual.out) == Size{ 3840u, 2160u }) && room.grown == 3u);
+		{
+			Room rising{ { 960u, 540u } };
+			for (uint32_t w = 960u; w <= 3840u; w += 16u)
+				if (const Size s{ w, w * 9u / 16u }; !rising.Takes(s))
+					rising.Grow(s, usual.out);
+			CHECK(rising.Takes(usual.out) && rising.grown <= 8u && (rising.has == usual.out));
+		}
+		// Whole blocks in the output's own size: 1088 lines for 1080. What is beside the output is left out. Far more than the output isn't a picture for it
+		CHECK(Take({ 1920u, 1088u }, same.out, taken) && (taken == same.out) && Take({ 1951u, 1111u }, same.out, taken) && (taken == same.out));
+		CHECK(!Take({ 1952u, 1080u }, same.out, taken) && !Take({ 1920u, 1112u }, same.out, taken) && !Take({ 3840u, 2160u }, same.out, taken));
+		CHECK(Take({ 1280u, 720u }, same.out, taken) && (taken == Size{ 1280u, 720u }));
+	}
+
+	{
+		// Where a picture's camera comes from (rr/RrCamera.h). The camera is turned by 0.3 about the world's up and is at 4, 1.5, -7
+		using namespace rr;
+		constexpr float kNone = (std::numeric_limits<float>::max)();
+		const auto near_ = [](double a, double b, double by = 1e-5) { return std::abs(a - b) <= by * (std::max)(1.0, std::abs(b)); };
+		struct Point { double x, y, z, w; };
+		const auto go = [](const Matrix& m, Point p) {
+			const double v[4] = { p.x, p.y, p.z, p.w };
+			double to[4]{};
+			for (size_t c = 0; c < 4u; ++c) for (size_t k = 0; k < 4u; ++k) to[c] += v[k] * m[k * 4u + c];
+			return Point{ to[0], to[1], to[2], to[3] };
+		};
+		const double turn = 0.3, c = std::cos(turn), sn = std::sin(turn);
+		const auto camera = [&](bool rightHanded) {
+			ToldCamera t;
+			const double forward[3] = { sn, 0.0, c }, right[3] = { c, 0.0, -sn };
+			for (size_t i = 0; i < 3u; ++i)
+			{
+				t.forward[i] = static_cast<float>(forward[i]);
+				t.right[i] = static_cast<float>(rightHanded ? -right[i] : right[i]); // the same world, whose x goes the other way
+			}
+			t.up[1] = 1.0f;
+			t.place[0] = 4.0f; t.place[1] = 1.5f; t.place[2] = -7.0f;
+			t.nearPlane = 0.1f; t.farPlane = 500.0f; t.fov = 1.0f; t.aspect = 1.5f;
+			for (float& v : t.viewToClip) v = kNone;
+			return t;
+		};
+		for (const bool rightHanded : { false, true })
+			for (const bool inverted : { false, true })
+				for (const float farPlane : { 500.0f, 0.0f, kNone, std::numeric_limits<float>::infinity() })
+				{
+					ToldCamera t = camera(rightHanded);
+					t.farPlane = farPlane;
+					const double side = rightHanded ? -1.0 : 1.0;
+					CHECK(SideOf(t) == side);
+					const FoundCamera f = FindCamera(nullptr, nullptr, &t, inverted, 0.0);
+					CHECK(f.Whole() && f.view == CameraFrom::Streamline && f.clip == CameraFrom::Angles);
+					// 10 in front of it, 2 to its right and 3 above it
+					Point world{ 0.0, 0.0, 0.0, 1.0 };
+					double* const at[3] = { &world.x, &world.y, &world.z };
+					for (size_t i = 0; i < 3u; ++i) *at[i] = double(t.place[i]) + 10.0 * t.forward[i] + 2.0 * t.right[i] + 3.0 * t.up[i];
+					const Point v = go(f.worldToView, world);
+					CHECK(near_(v.x, 2.0) && near_(v.y, 3.0) && near_(v.z, 10.0 * side) && near_(v.w, 1.0));
+					const Point p = go(f.viewToClip, v);
+					CHECK(near_(p.w, 10.0) && near_(p.y / p.w, 0.3 / std::tan(0.5)) && near_(p.x / p.w, 0.2 / std::tan(0.5) / 1.5));
+					// The depth at the near plane, at the far one and at 10
+					const auto depth = [&](double z) { const Point q = go(f.viewToClip, { 0.0, 0.0, z * side, 1.0 }); return q.z / q.w; };
+					const bool ends = farPlane == 500.0f;
+					CHECK(near_(depth(0.1f), inverted ? 1.0 : 0.0));
+					if (ends) CHECK(near_(depth(500.0), inverted ? 0.0 : 1.0));
+					const double n = 0.1f, usual = ends ? 500.0 / (500.0 - n) * (1.0 - n / 10.0) : 1.0 - n / 10.0;
+					CHECK(near_(depth(10.0), inverted ? (ends ? n / (500.0 - n) * (500.0 / 10.0 - 1.0) : n / 10.0) : usual));
+					const Camera seen = CameraOf(f.viewToClip, inverted);
+					CHECK(seen.side == float(side) && near_(seen.nearPlane, 0.1f, 1e-4) && near_(seen.verticalFov, 1.0) && near_(seen.farPlane, ends ? 500.0 : 1.0e5, 1e-3));
+				}
+		{
+			// What it says as a projection counts more than the angles, and a game's own matrices more than either
+			ToldCamera t = camera(true);
+			const float lens[16] = { 1.25f, 0, 0, 0, 0, 2.0f, 0, 0, 0, 0, 0, -1.0f, 0, 0, 0.25f, 0 };
+			std::copy(std::begin(lens), std::end(lens), t.viewToClip);
+			FoundCamera f = FindCamera(nullptr, nullptr, &t, true, 0.0);
+			CHECK(f.clip == CameraFrom::Streamline && f.viewToClip == ToMatrix(lens) && f.view == CameraFrom::Streamline && f.worldToView[14] != 0.0);
+			float own[16] = { 1.5f, 0, 0, 0, 0, 3.0f, 0, 0, 0, 0, 0, 1.0f, 0, 0, 0.5f, 0 }, place[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1 };
+			CHECK(IsEnough(place, own));
+			f = FindCamera(place, own, &t, true, 0.0);
+			CHECK(f.view == CameraFrom::Game && f.clip == CameraFrom::Game && f.viewToClip == ToMatrix(own) && f.worldToView == ToMatrix(place));
+			// Only one of the two. Its z goes to the side that the game's own projection looks to
+			CHECK(!IsEnough(nullptr, own) && !IsEnough(place, nullptr));
+			f = FindCamera(nullptr, own, &t, true, 0.0);
+			CHECK(f.clip == CameraFrom::Game && f.view == CameraFrom::Streamline);
+			CHECK(near_(f.worldToView[2], t.forward[0]) && near_(f.worldToView[10], t.forward[2]));
+			f = FindCamera(place, nullptr, &t, true, 0.0);
+			CHECK(f.view == CameraFrom::Game && f.clip == CameraFrom::Streamline);
+			// Streamline's "not given", a number that is none, all 0, and one that can't be turned round
+			for (const float bad : { kNone, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), 0.0f })
+			{
+				float m[16];
+				std::fill(std::begin(m), std::end(m), bad);
+				CHECK(!IsEnough(place, m) && !IsEnough(m, own));
+				f = FindCamera(m, m, &t, true, 0.0);
+				CHECK(f.view == CameraFrom::Streamline && f.clip == CameraFrom::Streamline);
+				f = FindCamera(m, m, nullptr, true, 0.0);
+				CHECK(f.view == CameraFrom::Nowhere && f.clip == CameraFrom::Nowhere && f.viewToClip == Matrix{} && f.worldToView == Matrix{});
+				std::copy(std::begin(m), std::end(m), t.viewToClip);
+				f = FindCamera(nullptr, nullptr, &t, true, 0.0);
+				CHECK(f.view == CameraFrom::Streamline && f.clip == CameraFrom::Angles && near_(f.viewToClip[11], -1.0));
+				std::copy(std::begin(lens), std::end(lens), t.viewToClip);
+			}
+			// An identity matrix is no projection, but it was handed on before, and is where nothing else is there
+			const float same[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+			CHECK(!IsEnough(place, same) && FindCamera(place, same, &t, true, 0.0).clip == CameraFrom::Streamline && FindCamera(place, same, nullptr, true, 0.0).clip == CameraFrom::Game);
+		}
+		{
+			ToldCamera t = camera(false);
+			t.fov = 57.29578f; // in degrees
+			t.aspect = kNone;
+			std::swap(t.nearPlane, t.farPlane);
+			FoundCamera f = FindCamera(nullptr, nullptr, &t, true, 2.0);
+			const Camera seen = CameraOf(f.viewToClip, true);
+			CHECK(f.clip == CameraFrom::Angles && near_(f.viewToClip[5] / f.viewToClip[0], 2.0) && near_(seen.verticalFov, 1.0) && near_(seen.nearPlane, 0.1f, 1e-4) && near_(seen.farPlane, 500.0, 1e-3));
+			CHECK(FindCamera(nullptr, nullptr, &t, true, 0.0).clip == CameraFrom::Nowhere); // no aspect anywhere
+			t.flat = true;
+			CHECK(FindCamera(nullptr, nullptr, &t, true, 2.0).clip == CameraFrom::Nowhere);
+			t = camera(false);
+			t.fov = kNone;
+			f = FindCamera(nullptr, nullptr, &t, true, 2.0);
+			CHECK(f.clip == CameraFrom::Nowhere && f.view == CameraFrom::Streamline);
+			std::fill(std::begin(t.up), std::end(t.up), 0.0f); // directions that are none
+			CHECK(SideOf(t) == 0.0 && FindCamera(nullptr, nullptr, &t, true, 2.0).view == CameraFrom::Nowhere);
+			t = {};
+			f = FindCamera(nullptr, nullptr, &t, true, 2.0);
+			CHECK(f.view == CameraFrom::Nowhere && f.clip == CameraFrom::Nowhere);
+			CameraNews news;
+			CHECK(news.Next(f) && !news.Next(f) && !news.Next(f));
+			int lines = 0;
+			for (int i = 0; i < 100; ++i)
+			{
+				f.clip = i % 2 ? CameraFrom::Game : CameraFrom::Angles;
+				lines += news.Next(f) != nullptr;
+			}
+			CHECK(lines == 11);
+			for (const CameraFrom view : { CameraFrom::Nowhere, CameraFrom::Game, CameraFrom::Streamline })
+				for (const CameraFrom clip : { CameraFrom::Nowhere, CameraFrom::Game, CameraFrom::Streamline, CameraFrom::Angles })
+				{
+					f.view = view;
+					f.clip = clip;
+					CHECK(Say(f) != nullptr);
+				}
+		}
 	}
 
 	std::printf("%d checks, %d failed\n", checks, failures);

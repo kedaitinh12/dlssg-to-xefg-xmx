@@ -5,6 +5,7 @@
 
 #include "../ChoiceTrial.h"
 #include "../NGX.h"
+#include "RrSizes.h"
 
 #include <Windows.h>
 #include <d3d12.h>
@@ -81,6 +82,19 @@ public:
 	Trying& operator=(const Trying&) = delete;
 	bool made = false;
 };
+
+inline Said SizesOf(const NGXParameter& p)
+{
+	return SizesOf(p.GetOr<uint32_t>("Width", 0u), p.GetOr<uint32_t>("Height", 0u), p.GetOr<uint32_t>("OutWidth", 0u), p.GetOr<uint32_t>("OutHeight", 0u));
+}
+// For the log
+inline constexpr char kTurned[] = " (the game gave the screen's size as the one that it draws in, and the other way round)";
+inline std::string TooLarge(Size drawn, Size out) { return std::format("the game draws {}x{}, more than the {}x{} of its output", drawn.width, drawn.height, out.width, out.height); }
+inline std::string Larger(Size drawn, Size had, Size has)
+{
+	std::string line = std::format("the game draws {}x{}, more than the {}x{} that there was room for", drawn.width, drawn.height, had.width, had.height);
+	return has == drawn ? line : line + std::format(". It has {}x{} from here on", has.width, has.height);
+}
 
 inline ID3D12Resource* Resource(const NGXParameter& p, const char* name) noexcept
 {

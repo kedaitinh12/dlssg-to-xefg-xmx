@@ -472,6 +472,11 @@ ComPtr<ID3D12Resource> Buffer(ID3D12Device* device, uint64_t bytes, D3D12_HEAP_T
 	ComPtr<ID3D12Resource> r;
 	return SUCCEEDED(device->CreateCommittedResource(&h, D3D12_HEAP_FLAG_NONE, &d, state, nullptr, IID_PPV_ARGS(&r))) ? r : nullptr;
 }
+uint64_t Allocated(ID3D12Device* device, ID3D12Resource* r)
+{
+	const D3D12_RESOURCE_DESC d = r->GetDesc();
+	return device->GetResourceAllocationInfo(0u, 1u, &d).SizeInBytes;
+}
 // The game's output may be written once more, or read as it is
 void Written(ID3D12GraphicsCommandList* list, ID3D12Resource* out)
 {
@@ -484,6 +489,69 @@ void Written(ID3D12GraphicsCommandList* list, ID3D12Resource* out)
 double Transfer(double y) noexcept { return 1.92653254e-01 * std::log(y + 6.26026094e-03) + 9.98620152e-01; }
 } // namespace
 
+// width, height: the most that is drawn
+bool Filter::Put(uint32_t i, uint32_t width, uint32_t height)
+{
+	D3D12_RESOURCE_DESC d{};
+	d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+	d.DepthOrArraySize = d.MipLevels = 1u;
+	d.SampleDesc.Count = 1u;
+	d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+	d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	d.Width = width;
+	d.Height = height;
+	if (i == TakenDiffuse || i == TakenSpecular)
+		d.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+	else if (i == TakenDepth || i == DepthA || i == DepthB || i == Bins || i == Exposure)
+		d.Format = DXGI_FORMAT_R32_FLOAT;
+	if (i == Bins)
+	{
+		d.Width = (width + 15u) / 16u;
+		d.Height = (height + 15u) / 16u;
+	}
+	else if (i == Exposure)
+		d.Width = d.Height = 1u;
+	else if (i >= Warped && i <= Hidden)
+	{
+		d.Width = outWidth;
+		d.Height = outHeight;
+	}
+	else if (i >= Level0)
+	{
+		const uint32_t level = i >= Filtered1 ? i - Filtered1 + 1u : i - Level0;
+		d.Width = paddedWidth >> level;
+		d.Height = paddedHeight >> level;
+	}
+	const D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
+	state[i] = kRead;
+	if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, kRead, nullptr, IID_PPV_ARGS(&texture[i]))))
+		return false;
+	texture[i]->SetName(L"dlssg-to-xefg own ray reconstruction");
+	memory += Allocated(device.Get(), texture[i].Get());
+	return true;
+}
+
+bool Filter::Grow(ID3D12GraphicsCommandList* list, uint32_t width, uint32_t height, std::vector<ComPtr<ID3D12Resource>>& old, std::string& why)
+{
+	const Texture depth = pictures & 1u ? DepthB : DepthA; // that Run reads next
+	To(list, { depth }, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	const ComPtr<ID3D12Resource> from = texture[depth];
+	for (uint32_t i = 0; i < kTextures; ++i)
+	{
+		if (!Drawn(i))
+			continue;
+		memory -= Allocated(device.Get(), texture[i].Get());
+		old.push_back(std::move(texture[i]));
+		if (!Put(i, width, height))
+			return why = "out of video memory", false;
+	}
+	To(list, { depth }, D3D12_RESOURCE_STATE_COPY_DEST);
+	const D3D12_TEXTURE_COPY_LOCATION source{ from.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, target{ texture[depth].Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+	list->CopyTextureRegion(&target, 0u, 0u, 0u, &source, nullptr);
+	To(list, { depth }, kRead);
+	return true;
+}
+
 bool Filter::Make(ID3D12Device* on, const Weights& w, uint32_t width, uint32_t height, uint32_t wide, uint32_t high, std::string& why)
 {
 	device = on;
@@ -495,49 +563,9 @@ bool Filter::Make(ID3D12Device* on, const Weights& w, uint32_t width, uint32_t h
 	threshold = w.threshold;
 	network = std::make_unique<Network>(w, paddedWidth / 2u, paddedHeight / 2u);
 
-	const auto count = [&](ID3D12Resource* r) {
-		const D3D12_RESOURCE_DESC d = r->GetDesc();
-		memory += device->GetResourceAllocationInfo(0u, 1u, &d).SizeInBytes;
-	};
-	const D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
 	for (uint32_t i = 0; i < kTextures; ++i)
-	{
-		D3D12_RESOURCE_DESC d{};
-		d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-		d.DepthOrArraySize = d.MipLevels = 1u;
-		d.SampleDesc.Count = 1u;
-		d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-		d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-		d.Width = width;
-		d.Height = height;
-		if (i == TakenDiffuse || i == TakenSpecular)
-			d.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
-		else if (i == TakenDepth || i == DepthA || i == DepthB || i == Bins || i == Exposure)
-			d.Format = DXGI_FORMAT_R32_FLOAT;
-		if (i == Bins)
-		{
-			d.Width = (width + 15u) / 16u;
-			d.Height = (height + 15u) / 16u;
-		}
-		else if (i == Exposure)
-			d.Width = d.Height = 1u;
-		else if (i >= Warped && i <= Hidden)
-		{
-			d.Width = outWidth;
-			d.Height = outHeight;
-		}
-		else if (i >= Level0)
-		{
-			const uint32_t level = i >= Filtered1 ? i - Filtered1 + 1u : i - Level0;
-			d.Width = paddedWidth >> level;
-			d.Height = paddedHeight >> level;
-		}
-		state[i] = kRead;
-		if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, kRead, nullptr, IID_PPV_ARGS(&texture[i]))))
+		if (!Put(i, width, height))
 			return why = "out of video memory", false;
-		texture[i]->SetName(L"dlssg-to-xefg own ray reconstruction");
-		count(texture[i].Get());
-	}
 	dataBytes = (w.data.size() + 255u) & ~size_t{ 255u };
 	const uint64_t embedBytes = (w.embed.size() * sizeof(float) + 255u) & ~uint64_t{ 255u };
 	scratch = Buffer(device.Get(), network->Memory(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, true);
@@ -551,8 +579,7 @@ bool Filter::Make(ID3D12Device* on, const Weights& w, uint32_t width, uint32_t h
 		return why = "out of video memory", false;
 	descriptor = device->GetDescriptorHandleIncrementSize(hd.Type);
 	scratch->SetName(L"dlssg-to-xefg own ray reconstruction, network");
-	count(scratch.Get());
-	count(weights.Get());
+	memory += Allocated(device.Get(), scratch.Get()) + Allocated(device.Get(), weights.Get());
 	const D3D12_RANGE none{};
 	void* mapped = nullptr;
 	if (FAILED(upload->Map(0u, &none, &mapped)))

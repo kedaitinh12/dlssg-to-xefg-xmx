@@ -148,6 +148,8 @@ public:
 	};
 
 	bool Make(ID3D12Device* device, const Weights& weights, uint32_t width, uint32_t height, uint32_t outWidth, uint32_t outHeight, std::string& why);
+	// For pictures that are larger than width and height were. What is known of the one before goes on. old: what the graphics card may still be at
+	bool Grow(ID3D12GraphicsCommandList* list, uint32_t width, uint32_t height, std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>>& old, std::string& why);
 	uint64_t Memory() const noexcept { return memory; } // bytes
 
 	void Take(ID3D12GraphicsCommandList* list, const Pipelines& pipelines, const Game& game);
@@ -186,6 +188,9 @@ private:
 	static constexpr uint32_t kSlots = 16u; // pictures until the graphics card can't be at one any more
 	static constexpr uint32_t kReads = 9u, kWrites = 6u, kPasses = 16u;
 
+	// Those that are as large as what is drawn; the others go by the output
+	static bool Drawn(uint32_t t) noexcept { return t < Warped && t != Exposure; }
+	bool Put(uint32_t t, uint32_t width, uint32_t height);
 	View Own(Texture t) const noexcept { return { texture[t].Get(), DXGI_FORMAT_UNKNOWN }; }
 	Shared Start(const Frame& frame) const;
 	void Begin(ID3D12GraphicsCommandList* list, const Pipelines& pipelines, const void* constants, uint32_t bytes) const;
