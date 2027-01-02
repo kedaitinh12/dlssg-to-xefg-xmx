@@ -1175,6 +1175,12 @@ msgid ""
 "Pure DX12 games skip loading them to avoid start-up I/O overhead."
 msgstr "Model Vulkan chỉ được đọc và kiểm tra khi dùng tới vulkan-1.dll hoặc cầu WMMA D3D12-Vulkan. Game chỉ dùng DX12 thì bỏ qua để mở game nhanh hơn."
 
+msgid "Vulkan models: made on this PC from libxess_fg.dll"
+msgstr "Model Vulkan: tạo ngay trên máy này từ libxess_fg.dll"
+
+msgid "XeFG's shaders are translated for Vulkan when it asks for them. That takes a fraction of a second, once per start."
+msgstr "Shader của XeFG được dịch sang Vulkan khi cần tới. Mỗi lần mở game mất chưa tới một giây."
+
 msgid "Vulkan models: not installed"
 msgstr "Model Vulkan: chưa cài"
 

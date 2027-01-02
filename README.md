@@ -142,6 +142,10 @@ are created with (API version, the features and the extension above), nothing el
 
 ### The Vulkan models
 
+The dll can make them by itself: XeFG's shaders come out of the `libxess_fg.dll` that is loaded, and the dll translates them to SPIR-V ([dxil-spirv](https://github.com/HansKristian-Work/dxil-spirv)).
+It does that for every shader that the folder below has no translation of, so another version of `libxess_fg.dll` works too, and so does a dll without the folder. `XEFG_VULKAN_TRANSLATE=1` in the
+environment does it for all of them. The log has a line `translated "dxil"` for each. Building it in takes dxil-spirv's static libraries, which `.github/actions/dxil-spirv` makes, and `DXIL_SPIRV_DIR`.
+
 `xefg_mfg_programs\vulkan` has to be `custom\XeMFG XMX\dlssg\xefg_mfg_programs\vulkan\programs.tsv` with the 83 `<id>.spv`
 beside it (and the three `input_copy_<n>.spv`, a copy of the shaders built into the dll, which it doesn't need). The dll reads the
 folder when OptiScaler loads it and checks every program against the SHA-256 in `programs.tsv`. The log then says

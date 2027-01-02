@@ -50,6 +50,9 @@ jobs:
         id: vulkan
         uses: ./.github/actions/vulkan-headers
 
+      - name: dxil-spirv
+        uses: ./.github/actions/dxil-spirv
+
       - name: Cache D3D12 WMMA shaders
         uses: actions/cache@v5
         with:
@@ -902,6 +905,7 @@ jobs:
           Copy-Item third_party\minhook\LICENSE.txt (Join-Path $dlssg "LICENSE-MinHook.txt")
           Copy-Item third_party\fsr1\LICENSE.txt (Join-Path $dlssg "LICENSE-FSR1.txt")
           Copy-Item third_party\imgui\LICENSE.txt (Join-Path $dlssg "LICENSE-DearImGui.txt")
+          Copy-Item third_party\dxil_spirv\LICENSE.txt (Join-Path $dlssg "LICENSE-dxil-spirv.txt")
 
           $needed = @("programs.tsv", "LICENSE", "xefg_cuda_layers.fatbin")
           if ("${{ steps.cuda_rebuild.outputs.rebuilt }}" -eq "true") { $needed += "xefg_cuda_chain.fatbin" }
@@ -3002,6 +3006,23 @@ jobs:
             $over = $quads + $cleaner + ("-set", "CleanTrails=1", "-bits", "8", "-motion", "full")
             Run "Copied, Cleaner UI and GhostBuster, 8 bits" ($over + ("-save", "e2e\copied.bin"))
             Run "Into the game's picture, Cleaner UI and GhostBuster, 8 bits" ($over + $into + ("-against", "e2e\copied.bin", "-atmost", "0", "0"))
+          }
+          # XeFG's shaders out of libxess_fg.dll, translated by the mod (src/vulkan/DxilSpirv.cpp), against the files that were made before. With the mod's own kernels off
+          # XeFG's networks run too. Without programs.tsv there are no files for the mod
+          Part 12 {
+            $files = "e2e\xefg_mfg_programs\vulkan"
+            $env:XEFG_DOT_PORT = "0"
+            foreach ($model in @{ name = "model 16"; path = 0 }, @{ name = "model 18"; path = 2 }) {
+              $plain = "-set", "HudTierMode=5", "-set", "NetworkPath=$($model.path)"
+              Run "XeFG's shaders from the files, $($model.name)" ($plain + ("-save", "e2e\files.bin"))
+              Rename-Item "$files\programs.tsv" "programs.off"
+              Run "XeFG's shaders translated by the mod, $($model.name)" ($plain + ("-against", "e2e\files.bin", "-atmost", "0", "0"))
+              Rename-Item "$files\programs.off" "programs.tsv"
+              $made = @(Get-ChildItem e2e\*.log | Select-String "translated `"dxil`"")
+              $made | Select-Object -Last 3 | ForEach-Object { Write-Host $_.Line }
+              if ($made.Count -lt 10 -or ($made -match "not translated")) { $failed += "$($model.name): $($made.Count) shaders were translated, or one wasn't" }
+            }
+            Remove-Item env:XEFG_DOT_PORT
           }
           if ($failed) { throw "Failed: $($failed -join '; ')" }
 

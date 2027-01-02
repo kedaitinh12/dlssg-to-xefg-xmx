@@ -17,6 +17,7 @@
 #include "../VulkanPrograms.h"
 #include "../XeFG.h"
 #include "xvk.h"
+#include "DxilSpirv.h"
 #include "VulkanCoopMat.h"
 #include "VulkanHost.h"
 #include "VulkanPolicy.h"
@@ -3026,7 +3027,7 @@ bool InstallLocked(ID3D12Device* d3dDevice, std::string& reason) noexcept
 	if (!d3dDevice)
 		return fail("no_d3d12_device");
 
-	if (!VulkanPrograms::Installed().Usable())
+	if (!VulkanPrograms::Installed().Usable() && !xvk::CanTranslateDxil())
 		return fail("no_vulkan_models");
 
 	struct ScopedVulkanHostBypass

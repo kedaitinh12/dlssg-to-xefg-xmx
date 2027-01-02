@@ -251,6 +251,10 @@ public:
     const Program* Find(const std::string& sha256);
     const Program* FindForRoot(const std::string& sha256, const RootLayout& root);
     const Program* FindStockForRoot(const std::string& sha256, const RootLayout& root);
+    // What none of the files has a translation of is translated here (DxilSpirv.h), from the DXIL that was handed over. XEFG_VULKAN_TRANSLATE=1: XeFG's all are.
+    // Null, and said once, if it can't be
+    const Program* Translated(const std::string& sha256, const void* dxil, size_t bytes, const RootLayout& root);
+    size_t TranslatedCount() const noexcept { return translations_.load(std::memory_order_relaxed); }
     const Program* FlowUpProgram() const noexcept { return flowUpProgram_.get(); }
     // XeFG's motion vector splat with padded edges (src/MfgPort/XeFGSplatPadded.hlsl), in place of the one by that hash. None if it isn't one
     const Program* PaddedSplat(const std::string& sha256) const;
@@ -312,6 +316,9 @@ private:
     std::unordered_map<std::string, std::unique_ptr<Program>> overridePrograms_; // optional SPIR-V overrides keyed by native DXIL SHA-256
     std::vector<std::unique_ptr<Program>> retiredOverrides_; // keeps removed overrides alive until ~ProgramSet
     std::unordered_map<std::string, std::unique_ptr<Program>> loaded_;
+    std::unordered_map<std::string, std::unique_ptr<Program>> translated_; // null: it can't be
+    std::atomic<size_t> translations_{0};
+    bool translateAll_ = false;
     std::unique_ptr<Program> flowUpProgram_;
     std::unordered_map<std::string, std::unique_ptr<Program>> paddedSplats_; // by XeFG's
     bool dp4aPayloadReady_ = false;

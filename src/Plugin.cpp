@@ -955,6 +955,13 @@ namespace
 			return;
 		}
 
+		if (!set->present && VulkanRuntime::TranslatesShaders())
+		{
+			api->Text("Vulkan models: made on this PC from libxess_fg.dll");
+			api->ItemTooltip("XeFG's shaders are translated for Vulkan when it asks for them. That takes a fraction of a second, once per start.");
+			return;
+		}
+
 		if (!set->present)
 		{
 			api->TextDisabled("Vulkan models: not installed");

@@ -1049,6 +1049,7 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
         rootSignature = Own<RootSignature>(embedded);
     }
     const Program* program = programs_.FindForRoot(sha, rootSignature->layout());
+    if (!program) program = programs_.Translated(sha, desc->CS.pShaderBytecode, desc->CS.BytecodeLength, rootSignature->layout());
     if (!program) {
         if (embedded) embedded->Release();
         NoteMissingProgram(sha, desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
@@ -1084,8 +1085,9 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
                     varInfo->program, static_cast<unsigned>(varInfo->model), varInfo->packed ? 1u : 0u);
             }
         }
-        if (const Program* stockProgram = programs_.FindForRoot(sha, rootSignature->layout());
-            stockProgram && !stockProgram->isDeltaWarp) {
+        const Program* stockProgram = programs_.FindForRoot(sha, rootSignature->layout());
+        if (!stockProgram) stockProgram = programs_.Translated(sha, desc->CS.pShaderBytecode, desc->CS.BytecodeLength, rootSignature->layout());
+        if (stockProgram && !stockProgram->isDeltaWarp) {
             pso->Release();
             pso = new PipelineState(this);
             pso->SetTensorLayer(xefg_cuda::LayerForSha256(sha));
@@ -1127,8 +1129,9 @@ HRESULT STDMETHODCALLTYPE Device::CreateComputePipelineState(const D3D12_COMPUTE
         else if (isSplat4000) pso->SetOpticalRole(PipelineState::OpticalRole::Splat4000);
 
         if (isWarp7423 && program->isDeltaWarp && xefg_measure::WantsRewrittenWarpDualPipeline()) {
-            if (const Program* stockProgram = programs_.FindStockForRoot(sha, rootSignature->layout());
-                stockProgram && !stockProgram->isDeltaWarp) {
+            const Program* stockProgram = programs_.FindStockForRoot(sha, rootSignature->layout());
+            if (!stockProgram) stockProgram = programs_.Translated(sha, desc->CS.pShaderBytecode, desc->CS.BytecodeLength, rootSignature->layout());
+            if (stockProgram && !stockProgram->isDeltaWarp) {
                 auto stockPso = std::make_unique<PipelineState>(this);
                 if (SUCCEEDED(stockPso->Init(rootSignature, *stockProgram))) {
                     pso->SetStockWarpFallback(std::move(stockPso));
