@@ -21,6 +21,7 @@
 #include "../CleanTrails.h"
 #include "../CleanTrailsPolicy.h"
 #include "../HudByAlpha.h"
+#include "../HudGrain.h"
 #include "../HudPanels.h"
 #include "../LensInputs.h"
 #include "../MvEdgeFixPolicy.h"
@@ -357,6 +358,10 @@ namespace
 		VkPipelineLayout hudAlphaPipelineLayout = VK_NULL_HANDLE;
 		VkPipeline hudAlphaPipelines[2] = {};
 		bool hudAlphaReady = false;
+		VkPipeline hudGrainPipelines[2] = {}; // whether there is a film grain (src/HudGrain.h), with the layout of hudPipelines. What goes by it is hudAlphaPipelines
+		bool hudGrainReady = false;
+		VkPipeline hudGrainedPipelines[2] = {}; // the picture without interface with that grain, for Cleaner UI
+		bool hudGrainedReady = false;
 		// Cleaner trails (CleanTrails.h): the tiles and what is around them, then into a frame of rgba8/bgra8 or rgb10a2
 		VkDescriptorSetLayout trailSetLayout = VK_NULL_HANDLE;
 		VkPipelineLayout trailPipelineLayout = VK_NULL_HANDLE;
@@ -496,6 +501,7 @@ namespace
 		bool hasHudless = false;
 		bool hasUi = false;
 		bool rawHudRecheckRecorded = false;
+		bool grained = false; // hudless has the film grain of backbuffer (RecordGrained)
 		bool reset = false;
 		float view[16]{};
 		float projection[16]{};
@@ -545,6 +551,7 @@ namespace
 		uint32_t cleanerUiRealPair = 0;
 		// The game's pictures without interface that Cleaner UI goes by, of the pair's older frame and its newer one, or neither. Slots' own
 		ID3D12Resource* cleanerUiImages[2]{};
+		bool cleanerUiGrained = false; // both of them have the shown ones' film grain
 		bool cleanerUiAlone = false; // by them or not at all
 		bool cleanerUiByAlpha = false; // they are made of the shown ones' alphas
 		OpticalD3d12Policy::HudBareWait cleanerUiWait;
@@ -564,6 +571,11 @@ namespace
 		bool hudReadbackHasDiff[VulkanPolicy::kVkHudReadbackSlots]{};
 		bool hudReadbackDiffFromToneMatch[VulkanPolicy::kVkHudReadbackSlots]{};
 		bool hudReadbackHasStatic[VulkanPolicy::kVkHudReadbackSlots]{};
+		bool hudReadbackLooked[VulkanPolicy::kVkHudReadbackSlots]{};  // for a film grain
+		bool hudReadbackByGrain[VulkanPolicy::kVkHudReadbackSlots]{}; // it was left alone there
+		HudTier::HudGrainWatch hudGrain;
+		ComPtr<ID3D12Resource> grained; // the picture without interface with that grain, on its way back to the slot's
+		VkImageView grainedView = VK_NULL_HANDLE;
 		uint64_t hudRealFrameCount = 0;
 		EvalDiag::Tracker evalDiag;
 		EvalDiag::ExecuteErrorDeduper execErrDedup;
@@ -1042,7 +1054,7 @@ namespace
 
 	// Tier 2 with what is behind a translucent interface: all as big as the picture, the last two are of the frame before
 	void RecordHudAlphaDispatch(const Device& d, VkCommandBuffer command, VkPipeline pipeline, VkBuffer counterBuf,
-		const std::array<VkImageView, 5>& views, uint32_t width, uint32_t height, uint32_t flags) noexcept
+		const std::array<VkImageView, 5>& views, uint32_t width, uint32_t height, uint32_t flags, float tolerance = 0.02f) noexcept
 	{
 		std::array<VkDescriptorImageInfo, 5> images{};
 		const VkDescriptorBufferInfo counter{ counterBuf, 0, 16 };
@@ -1059,7 +1071,7 @@ namespace
 		d.vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
 		d.vkCmdPushDescriptorSetKHR(command, VK_PIPELINE_BIND_POINT_COMPUTE, d.hudAlphaPipelineLayout, 0,
 			static_cast<uint32_t>(writes.size()), writes.data());
-		const VkHudPushConstants pc{ width, height, 0.02f, flags };
+		const VkHudPushConstants pc{ width, height, tolerance, flags };
 		d.vkCmdPushConstants(command, d.hudAlphaPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
 		d.vkCmdDispatch(command, (width + 7u) / 8u, (height + 7u) / 8u, 1u);
 	}
@@ -1334,6 +1346,10 @@ namespace
 			};
 			d.hudAlphaReady = d.vkCreatePipelineLayout(d.device, &alphaLayoutInfo, nullptr, &d.hudAlphaPipelineLayout) == VK_SUCCESS &&
 				CreateHudPipelinePair(d, hudDir, kAlphaNames, d.hudAlphaPipelineLayout, d.hudAlphaPipelines);
+			static constexpr const char* kGrainNames[2] = { "hud_grain_look_rgba8.spv", "hud_grain_look_rgb10a2.spv" };
+			d.hudGrainReady = d.hudAlphaReady && CreateHudPipelinePair(d, hudDir, kGrainNames, d.hudPipelineLayout, d.hudGrainPipelines);
+			static constexpr const char* kGrainedNames[2] = { "hud_grained_rgba8.spv", "hud_grained_rgb10a2.spv" };
+			d.hudGrainedReady = d.hudGrainReady && CreateHudPipelinePair(d, hudDir, kGrainedNames, d.hudPipelineLayout, d.hudGrainedPipelines);
 		}
 
 		// Optional Tier 3 Hybrid Tone-Map Matcher pipelines (6 SPIR-V files in the same hud/ directory).
@@ -2217,7 +2233,9 @@ namespace
 			f.hudReadbackHasDiff[i] = false;
 			f.hudReadbackDiffFromToneMatch[i] = false;
 			f.hudReadbackHasStatic[i] = false;
+			f.hudReadbackLooked[i] = f.hudReadbackByGrain[i] = false;
 		}
+		f.hudGrain = {};
 		f.hudRealFrameCount = 0;
 		f.hudDiffGuardFrameCounter = 0;
 		f.hudReadbackSlot = 0;
@@ -3232,6 +3250,74 @@ namespace
 		now.byAlpha = true;
 	}
 
+	// Tier 2's and 3's pictures with a film grain that the game adds after its picture without interface (src/HudGrain.h)
+	bool LooksForGrain(const Device& d) noexcept { return d.hudGrainReady && Plugin::options.hudGrain.load(std::memory_order_relaxed); }
+
+	// The counters of what differs, before a pass that counts, and after it into this frame's place. look: with those of a grain. byGrain: that was left alone
+	void ZeroHudDiff(const Device& d, const Feature& f, VkCommandBuffer command, bool look) noexcept
+	{
+		d.vkCmdFillBuffer(command, f.hudCounterGpuBuf, 0, 4, 0u);
+		if (look)
+			d.vkCmdFillBuffer(command, f.hudCounterGpuBuf, 8, 8, 0u);
+	}
+	void KeepHudDiff(const Device& d, Feature& f, VkCommandBuffer command, bool matched, bool look, bool byGrain) noexcept
+	{
+		const VkBufferCopy copy[2] = { { 0, 0, 4 }, { 8, 8, 8 } };
+		d.vkCmdCopyBuffer(command, f.hudCounterGpuBuf, f.hudCounterReadbackBuf[f.hudReadbackSlot], look ? 2u : 1u, copy);
+		f.hudReadbackHasDiff[f.hudReadbackSlot] = true;
+		f.hudReadbackDiffFromToneMatch[f.hudReadbackSlot] = matched;
+		f.hudReadbackLooked[f.hudReadbackSlot] = look;
+		f.hudReadbackByGrain[f.hudReadbackSlot] = byGrain;
+	}
+	// One tile in sixteen, beside a pass that counts
+	void RecordGrainLook(const Device& d, const Feature& f, VkCommandBuffer command, int format, VkImageView real, VkImageView hudless, uint32_t flags = 0u) noexcept
+	{
+		static_assert(HudTier::HudGrainWatch::kCell == 4u * 8u);
+		RecordHudDispatch(d, command, d.hudGrainPipelines[format], real, hudless, real, f.hudCounterGpuBuf, f.width, f.height, HudTier::kGrainMost, flags, 4u);
+	}
+
+	// Cleaner UI takes each pixel that isn't as in the shown picture for interface, and with a film grain over that one it's all of them: nothing would be
+	// of use. So where the grain has been seen, the slot's picture without interface gets it, as all that isn't interface is the shown one's there
+	// False if it isn't looked for
+	bool RecordGrained(const Device& d, Feature& f, VkCommandBuffer command, Slot& slot) noexcept
+	{
+		slot.grained = false;
+		if (!f.hudDecision.runCleanerUi || !f.hudDecision.cleanerUiByImage || !slot.hasHudless || !slot.bbView || !slot.hudlessView || !d.hudGrainedReady || !LooksForGrain(d))
+			return false;
+		const int format = f.format == DXGI_FORMAT_R10G10B10A2_UNORM ? 1 : 0;
+		ZeroHudDiff(d, f, command, true);
+		StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+		RecordGrainLook(d, f, command, format, slot.bbView, slot.hudlessView, HudTier::kHudFlagFine);
+		if (f.hudGrain.On())
+		{
+			const D3D12_RESOURCE_DESC own = slot.hudless->GetDesc();
+			const D3D12_RESOURCE_DESC there = f.grained ? f.grained->GetDesc() : D3D12_RESOURCE_DESC{};
+			if (!f.grained || there.Width != own.Width || there.Height != own.Height || there.Format != own.Format)
+			{
+				f.grainedView = VK_NULL_HANDLE;
+				f.grained.Reset();
+				if (SUCCEEDED(CreateTexture(d.d3d.Get(), static_cast<uint32_t>(own.Width), own.Height, own.Format, f.grained)))
+					f.grainedView = xvk::StorageImageView(f.grained.Get(), static_cast<VkFormat>(
+						VulkanPolicy::ColorStorageViewFormat(static_cast<uint32_t>(f.format), gDevice.bgra8StorageSupported)));
+			}
+			slot.grained = f.grainedView != VK_NULL_HANDLE;
+			if (slot.grained)
+			{
+				RecordHudDispatch(d, command, d.hudGrainedPipelines[format], slot.bbView, slot.hudlessView, f.grainedView, f.hudCounterGpuBuf, f.width, f.height, f.hudGrain.Limit(), 0u);
+				HudTier::NoteHudGrain(GetTickCount64(), f.hudGrain.Steps());
+			}
+		}
+		StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+			VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+		KeepHudDiff(d, f, command, false, true, false);
+		f.hudReadbackHasDiff[f.hudReadbackSlot] = false; // what differs isn't counted here
+		if (slot.grained)
+			CopyImage(d, command, xvk::ImageOf(f.grained.Get()), VK_IMAGE_LAYOUT_GENERAL, xvk::ImageOf(slot.hudless.Get()), VK_IMAGE_LAYOUT_GENERAL, f.width, f.height);
+		StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+			VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+		return true;
+	}
+
 	// A thin mark that stays while a panel slides, into the generated frames of a recording
 	void StampPanels(const Device& d, const Feature& f, VkCommandBuffer command, const VulkanPolicy::OutputRange& range) noexcept
 	{
@@ -3767,7 +3853,7 @@ namespace
 		if (d.d3d)
 		{
 			xvk::SetCleanerUiPair(d.d3d.Get(), cleanerUiPair ? f.cleanerUiRealPair : 0u, f.cleanerUiImages[0], f.cleanerUiImages[1], f.cleanerUiShown[0],
-				f.cleanerUiShown[1], f.cleanerUiAlone, f.cleanerUiByAlpha);
+				f.cleanerUiShown[1], f.cleanerUiAlone, f.cleanerUiByAlpha, f.cleanerUiGrained);
 			cleanerUiFrames = cleanerUi ? xvk::GetSharpHudStats(d.d3d.Get()).cleanerUiFrames : 0u;
 			composed = xvk::OpticalComposeCommitCount(d.d3d.Get());
 		}
@@ -3897,6 +3983,7 @@ namespace
 			const int fmtIdx = (f.format == DXGI_FORMAT_R10G10B10A2_UNORM) ? 1 : 0;
 			const Slot& curSlot = f.slots[f.activeBatchSlot];
 			const bool debugMagenta = Plugin::options.hudDebugMagenta.load(std::memory_order_relaxed);
+			const bool mayHaveGrain = LooksForGrain(d), grain = mayHaveGrain && f.hudGrain.On();
 			bool dispatched = false;
 
 			for (uint32_t k = 0; k < range.count; ++k)
@@ -3909,13 +3996,13 @@ namespace
 				VkImageView compositeHudlessView = useMatched ? curSlot.matchedHudlessView : curSlot.hudlessView;
 				const bool canRunDiff = (f.hudDecision.runHudDiffComposite || interfaceMissing) && curSlot.bbView && compositeHudlessView;
 				const bool canRunStatic = f.hudDecision.runStaticHudComposite && curSlot.bbView && f.staticCountView;
-				if (canRunDiff && canRunStatic && d.hudHybridReady)
+				if (canRunDiff && canRunStatic && d.hudHybridReady && !grain)
 				{
 					// Single fused Tier 3 Hybrid pass: 1/2 VRAM bandwidth, 0 intermediate compute barrier per generated frame.
 					const bool updateCounter = (outIdx == 0) && !curSlot.rawHudRecheckRecorded;
 					if (updateCounter)
 					{
-						d.vkCmdFillBuffer(command, f.hudCounterGpuBuf, 0, 4, 0u);
+						ZeroHudDiff(d, f, command, mayHaveGrain);
 						StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
 							VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 					}
@@ -3926,12 +4013,11 @@ namespace
 					dispatched = true;
 					if (updateCounter)
 					{
+						if (mayHaveGrain)
+							RecordGrainLook(d, f, command, fmtIdx, curSlot.bbView, compositeHudlessView);
 						StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
 							VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-						const VkBufferCopy copy{ 0, 0, 4 };
-						d.vkCmdCopyBuffer(command, f.hudCounterGpuBuf, f.hudCounterReadbackBuf[f.hudReadbackSlot], 1, &copy);
-						f.hudReadbackHasDiff[f.hudReadbackSlot] = true;
-						f.hudReadbackDiffFromToneMatch[f.hudReadbackSlot] = useMatched;
+						KeepHudDiff(d, f, command, useMatched, mayHaveGrain, false);
 					}
 				}
 				else
@@ -3941,7 +4027,7 @@ namespace
 						const bool updateCounter = (outIdx == 0) && !curSlot.rawHudRecheckRecorded;
 						if (updateCounter)
 						{
-							d.vkCmdFillBuffer(command, f.hudCounterGpuBuf, 0, 4, 0u);
+							ZeroHudDiff(d, f, command, mayHaveGrain);
 							StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
 								VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 						}
@@ -3961,21 +4047,28 @@ namespace
 								RecordHudAlphaDispatch(d, command, d.hudAlphaPipelines[fmtIdx], f.hudCounterGpuBuf,
 									{ curSlot.bbView, curSlot.hudlessView, f.outputViews[outIdx], before.bbView, before.hudlessView },
 									f.width, f.height,
-									flags | (Plugin::options.hudDebugAlphaGray.load(std::memory_order_relaxed) ? HudTier::kHudFlagDebugAlphaGray : 0u));
+									flags | (Plugin::options.hudDebugAlphaGray.load(std::memory_order_relaxed) ? HudTier::kHudFlagDebugAlphaGray : 0u) |
+										(grain ? HudTier::kHudFlagGrain : 0u), grain ? f.hudGrain.Limit() : 0.02f);
 						}
-						if (!blended)
+						if (grain)
+							HudTier::NoteHudGrain(GetTickCount64(), f.hudGrain.Steps());
+						// What differs little goes along with the generated frame, which this pass reads. Nothing reads the last two
+						if (grain && !blended)
+							RecordHudAlphaDispatch(d, command, d.hudAlphaPipelines[fmtIdx], f.hudCounterGpuBuf,
+								{ curSlot.bbView, compositeHudlessView, f.outputViews[outIdx], curSlot.bbView, compositeHudlessView },
+								f.width, f.height, flags | HudTier::kHudFlagGrain | HudTier::kHudFlagOneFrame, f.hudGrain.Limit());
+						else if (!blended)
 							RecordHudDispatch(d, command, d.hudPipelines[1][fmtIdx],
 								curSlot.bbView, compositeHudlessView, f.outputViews[outIdx], f.hudCounterGpuBuf,
 								f.width, f.height, 0.02f, flags);
 						dispatched = true;
 						if (updateCounter)
 						{
+							if (mayHaveGrain)
+								RecordGrainLook(d, f, command, fmtIdx, curSlot.bbView, compositeHudlessView);
 							StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
 								VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-							const VkBufferCopy copy{ 0, 0, 4 };
-							d.vkCmdCopyBuffer(command, f.hudCounterGpuBuf, f.hudCounterReadbackBuf[f.hudReadbackSlot], 1, &copy);
-							f.hudReadbackHasDiff[f.hudReadbackSlot] = true;
-							f.hudReadbackDiffFromToneMatch[f.hudReadbackSlot] = useMatched;
+							KeepHudDiff(d, f, command, useMatched, mayHaveGrain, grain);
 						}
 					}
 					// In Tier 3 Hybrid fallback, Static HUD Mask runs alongside Tone-Map Match to lock fixed UI sharp.
@@ -4277,6 +4370,19 @@ namespace
 			const uint64_t sampledTotal = static_cast<uint64_t>((f.width + 3u) / 4u) * static_cast<uint64_t>((f.height + 3u) / 4u);
 			if (sampledTotal > 0 && f.hudMappedReadback[rslot])
 			{
+				if (f.hudReadbackLooked[rslot])
+				{
+					const uint32_t tiles = f.hudMappedReadback[rslot][2];
+					const bool was = f.hudGrain.On();
+					f.hudGrain.Look(tiles, f.hudMappedReadback[rslot][3], f.width, f.height);
+					if (f.hudGrain.On() != was)
+						Log::Info("hud_grain \"state\":\"{}\",\"steps\":{},\"tiles\":{},\"of\":{},\"api\":\"vulkan\"", was ? "gone" : "seen", f.hudGrain.Steps(), tiles,
+							HudTier::HudGrainWatch::Tiles(f.width, f.height));
+					// The grain was counted as interface
+					if (f.hudGrain.Spoils(f.hudReadbackByGrain[rslot]))
+						f.hudReadbackHasDiff[rslot] = f.hudReadbackDiffFromToneMatch[rslot] = false;
+					f.hudReadbackLooked[rslot] = false;
+				}
 				if (f.hudReadbackHasDiff[rslot])
 				{
 					const float frac = std::clamp(static_cast<float>(f.hudMappedReadback[rslot][0]) / static_cast<float>(sampledTotal), 0.0f, 1.0f);
@@ -4642,12 +4748,13 @@ namespace
 
 		// Record inline Tier 3 Hybrid Tone-Map Match, Tier 1 Pixel-Diff Guard, and/or Tier 3 Static-HUD update (0 extra submits / 0 PCL)
 		f.activeBatchSlot = f.current;
-		slot.rawHudRecheckRecorded = false;
+		slot.rawHudRecheckRecorded = slot.grained = false;
 		if (d.hudPipelinesReady && f.hudResourcesReady)
 		{
 			++f.hudRealFrameCount;
 			f.hudReadbackSlot = VulkanPolicy::VkHudReadbackWriteSlot(f.hudRealFrameCount);
 			const int fmtIdx = (f.format == DXGI_FORMAT_R10G10B10A2_UNORM) ? 1 : 0;
+			const bool lookedForCleanerUi = RecordGrained(d, f, command, slot);
 
 			if (f.hudDecision.runToneMapMatch && toneMatchHudless && toneMatchHudless->imageView && in.backbuffer->imageView)
 			{
@@ -4666,7 +4773,12 @@ namespace
 			{
 				const VkDeviceSize fillOffset = doDiffGuard ? 0 : 4;
 				const VkDeviceSize fillSize = (doDiffGuard && doStaticUpdate) ? 8 : 4;
+				// It stands in for Tier 2's pass, which would leave a film grain alone
+				const bool mayHaveGrain = doDiffGuard && !runRawRecheck && f.hudDecision.activeTier == HudTier::ActiveTier::Tier2DiffComposite && LooksForGrain(d);
+				const bool grain = mayHaveGrain && f.hudGrain.On();
 				d.vkCmdFillBuffer(command, f.hudCounterGpuBuf, fillOffset, fillSize, 0u);
+				if (mayHaveGrain)
+					d.vkCmdFillBuffer(command, f.hudCounterGpuBuf, 8, 8, 0u);
 				StageBarrier(d, command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
 					VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 
@@ -4676,9 +4788,13 @@ namespace
 					// never the backbuffer-substituted input handed to XeFG during an overlay.
 					RecordHudDispatch(d, command, d.hudPipelines[0][fmtIdx],
 						slot.bbView, slot.hudlessView, slot.bbView, f.hudCounterGpuBuf,
-						f.width, f.height, 0.02f, 1u, 4u);
+						f.width, f.height, grain ? f.hudGrain.Limit() / 0.65f : 0.02f, 1u, 4u); // it takes 0.65 of that for how much lighter or darker a pixel may be
+					if (mayHaveGrain)
+						RecordGrainLook(d, f, command, fmtIdx, slot.bbView, slot.hudlessView);
 					f.hudReadbackHasDiff[f.hudReadbackSlot] = true;
 					f.hudReadbackDiffFromToneMatch[f.hudReadbackSlot] = false;
+					f.hudReadbackLooked[f.hudReadbackSlot] = mayHaveGrain || lookedForCleanerUi;
+					f.hudReadbackByGrain[f.hudReadbackSlot] = grain || slot.grained; // and the guard has measured that picture then
 				}
 				if (doStaticUpdate)
 				{
@@ -4698,8 +4814,8 @@ namespace
 					: static_cast<VkAccessFlags>(VK_ACCESS_TRANSFER_READ_BIT);
 				StageBarrier(d, command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
 					dstStages, dstAccess);
-				const VkBufferCopy copy{ fillOffset, fillOffset, fillSize };
-				d.vkCmdCopyBuffer(command, f.hudCounterGpuBuf, f.hudCounterReadbackBuf[f.hudReadbackSlot], 1, &copy);
+				const VkBufferCopy copy[2] = { { fillOffset, fillOffset, fillSize }, { 8, 8, 8 } };
+				d.vkCmdCopyBuffer(command, f.hudCounterGpuBuf, f.hudCounterReadbackBuf[f.hudReadbackSlot], mayHaveGrain ? 2u : 1u, copy);
 			}
 		}
 
@@ -4812,6 +4928,7 @@ namespace
 		// Once they are known to be of use, XeFG's networks work on them. An interface that stands still in a picture that moves puts the motion that
 		// they find beside it off, most of all beside something thin, as a crosshair
 		const auto seen = d.d3d ? xvk::GetSharpHudStats(d.d3d.Get()) : xvk::SharpHudStats{};
+		f.cleanerUiGrained = slot.grained && previous.grained;
 		const bool feeds = f.cleanerUiImages[0] && f.cleanerUiImages[1] && !f.cleanerUiByAlpha && !f.cleanerUiWaits && f.hudDecision.runCleanerUi && seen.cleanerUiActive &&
 			seen.cleanerUiBy == HudTier::CleanerUiBy::Hudless && d.hudPipelinesReady && f.hudResourcesReady && slot.bbView && slot.hudlessView;
 		f.cleanerUiShown[0] = feeds ? previous.backbuffer.Get() : nullptr;

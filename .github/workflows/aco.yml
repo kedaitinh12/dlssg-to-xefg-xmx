@@ -89,6 +89,13 @@ jobs:
           g++ -std=c++23 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -I tests/vulkan_runtime/stubs -o "$RUNNER_TEMP/aco_vulkan_driver_test" tests/aco/aco_vulkan_driver_test.cpp
           "$RUNNER_TEMP/aco_vulkan_driver_test" src/MfgPort/Aco/aco_unet.bin
 
+      - name: One new kernel at a time
+        if: ${{ !cancelled() }}
+        run: |
+          g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Wno-missing-field-initializers -I tests/vulkan_runtime/stubs \
+            -o "$RUNNER_TEMP/aco_first_run_test" tests/aco/aco_first_run_test.cpp
+          "$RUNNER_TEMP/aco_first_run_test" src/MfgPort/Aco/aco_unet.bin
+
       # Those of the made-up Vulkan game (build.yml, aco-vulkan)
       - name: The stand-ins for Vulkan compile
         if: ${{ !cancelled() }}
@@ -149,13 +156,17 @@ jobs:
       - name: When they are used, and that no other picture is shown
         shell: pwsh
         run: |
-          $jobs = foreach ($group in "answers", "sizes", "times", "ways") {
-            Copy-Item obj\aco\wmma "obj\aco\$group" -Recurse
-            Start-Process obj\aco\aco_chain_test.exe -ArgumentList "obj\aco\$group", "src\MfgPort\Aco\aco_unet.bin", "tests\aco\stand_in.hlsl", $group `
-              -NoNewWindow -PassThru -RedirectStandardOutput "obj\aco\$group.txt" -RedirectStandardError "obj\aco\$group.err"
+          # In "times" the clock decides, so nothing else runs beside it: on a slow computer a picture took more than a second that way, which the mod takes
+          # for no time at all
+          foreach ($together in @(@("answers", "sizes", "ways"), @("times"))) {
+            $jobs = foreach ($group in $together) {
+              Copy-Item obj\aco\wmma "obj\aco\$group" -Recurse
+              Start-Process obj\aco\aco_chain_test.exe -ArgumentList "obj\aco\$group", "src\MfgPort\Aco\aco_unet.bin", "tests\aco\stand_in.hlsl", $group `
+                -NoNewWindow -PassThru -RedirectStandardOutput "obj\aco\$group.txt" -RedirectStandardError "obj\aco\$group.err"
+            }
+            $jobs | ForEach-Object { $null = $_.Handle }
+            $jobs | Wait-Process -Timeout 1200
           }
-          $jobs | ForEach-Object { $null = $_.Handle }
-          $jobs | Wait-Process -Timeout 1500
           $failed = $false
           foreach ($group in "answers", "sizes", "times", "ways") {
             Write-Host "== $group"

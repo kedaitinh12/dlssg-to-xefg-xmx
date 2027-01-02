@@ -1429,7 +1429,7 @@ namespace find_hudless
 
 			gSize.store(Packed(width, height, format), std::memory_order_relaxed);
 			gSource.store(all.trial.Rests() ? kNoSource : all.trial.Source(), std::memory_order_relaxed);
-			gUntil.store(GetTickCount64() + 1000u, std::memory_order_relaxed);
+			gUntil.store(GetTickCount64() + find_hudless::kFollowsMs, std::memory_order_relaxed);
 			const bool found = all.trial.Sure() && !all.trial.Doubts();
 			Say(found ? State::Found : all.trial.Sure() ? State::Covered : all.trial.Rounds() ? State::NotFound : State::Looking, all.trial.Source());
 			return found ? picture : nullptr;

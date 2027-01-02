@@ -1344,6 +1344,42 @@ void TestHudlessColors()
 	auto torn = frame(grade, true, 6u);
 	for (size_t i = 0; i < torn.size(); ++i) torn[i].shown = torn[(i * 7919u + 13u) % torn.size()].shown;
 	CHECK(!Learn(torn).Known());
+	// A film grain over the frame, of as many steps at most, by itself and with other colors (HudGrain.h). Without interface all of it is as the map says,
+	// which is when the pass takes the shown one's pixel
+	const auto grainy = [&](const auto& change, bool interface, float steps, bool colored, uint32_t seed) {
+		auto samples = frame(change, interface, seed);
+		uint32_t state = seed * 31u + 7u;
+		const auto dot = [&] { state = state * 1664525u + 1013904223u; return (float(state >> 8) / float(1u << 24) * 2.0f - 1.0f) * steps / 255.0f; };
+		for (auto& s : samples)
+		{
+			Color c = Unpack(s.shown);
+			const float one = dot();
+			for (float& v : c) v += colored ? dot() : one;
+			s.shown = pack(c);
+		}
+		return samples;
+	};
+	for (const float steps : { 2.0f, 6.0f, 12.0f })
+	{
+		const bool colored = steps == 6.0f;
+		const auto map = Learn(grainy(same, true, steps, colored, 8u));
+		CHECK(map.Known() && !map.Plain() && map.over && map.grain == (steps > 3.0f));
+		CHECK(map.slack > steps / 255.0f && map.slack <= 0.065f);
+		CHECK(map.Fits(grainy(same, false, steps, colored, 9u)) > 0.98f);
+		// Without regard to it, as it was before: with more than a few steps the picture is of no use
+		CHECK(Learn(grainy(same, true, steps, colored, 8u), false).Known() == (steps < 3.0f));
+	}
+	CHECK(Learn(grainy(grade, true, 12.0f, true, 10u)).Known());
+	// That's not what it is where the shown one is only ever darker there, as under a shadow or a dirty glass, nor with far more than a grain
+	auto darker = frame(same, true, 11u);
+	for (size_t i = 0; i < darker.size(); ++i)
+	{
+		Color c = Unpack(darker[i].shown);
+		for (float& v : c) v -= i % 3u == 0u ? 0.08f : 0.0f;
+		darker[i].shown = pack(c);
+	}
+	CHECK(!Learn(darker).grain);
+	CHECK(!Learn(grainy(same, true, 40.0f, false, 12u)).Known());
 }
 
 void TestComposeWave32Gate()

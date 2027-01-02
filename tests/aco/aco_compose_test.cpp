@@ -637,7 +637,17 @@ void Answers()
 	Check(settled == 1u, "a refusal isn't a crash");
 	takes = true;
 	compose.Again();
+	// One of the U-Net's kernels is in its first run, as at another size in the same list (AcoFirstRun.h): this one waits until the graphics card is through with it
+	const uint32_t other = xefg_aco::TheFirstRun().Begin();
+	Check(other != 0u, "another kernel's first run");
+	for (uint32_t i = 0u; i < 20u; ++i)
+		Check(Picture().both == 0u, "it runs for the first time beside another kernel that never ran");
+	Check(made == 1u && compose.Is().stage == Stage::Comparing, "it doesn't wait for the other one");
+	xefg_aco::TheFirstRun().Done(other);
 	const uint32_t after = Until(Stage::On, 400u, "the same picture");
+	const uint32_t next = xefg_aco::TheFirstRun().Begin();
+	Check(next != 0u, "its own first run has no end");
+	xefg_aco::TheFirstRun().Done(next);
 	Check(made == 1u && logs.find("\"state\":\"alike\"") != std::string::npos, "it's used without a comparison: " + logs);
 	Together(20u, "the same picture");
 	std::printf("PASS the same picture: in use after %u pictures\n", after);
