@@ -1587,7 +1587,10 @@ private:
             const auto& d = kUNetDefs[i];
             if (i + 1u < kUNetSteps && !allocTensor(outW[i], outH[i], d.cout, "xefg_unet_priv_t", i, at.privT[i]))
                 return false;
-            if (d.kind == UNetKind::Up && !TilesOf(at, i).fused &&
+            // RDNA 3's second set may have the up pass in front of a step that the first one fuses it into
+            const uint32_t like = scale && i == kUNetSteps - 1u ? kUNetSteps - 3u : i;
+            const bool alone = !manifest_[at.sizeClass][like].fused || (tiles_.Is() != TileTrials::Mode::Off && !small_[at.sizeClass][like].fused);
+            if (d.kind == UNetKind::Up && alone &&
                 !allocTensor(outW[i], outH[i], d.cin, "xefg_unet_priv_up", i, at.privUp[i]))
                 return false;
         }

@@ -723,6 +723,56 @@ void Ways(const std::filesystem::path& folder)
 	Check(rooted == 0u && handedOut.size() == 12u && says("\"with_root_signature\":false"), "after a crash the root signature stays away: " + logs);
 }
 
+std::string Differs(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b)
+{
+	size_t count = 0u, first = a.size();
+	int most = 0;
+	for (size_t i = 0u; i < a.size(); ++i)
+		if (a[i] != b[i])
+		{
+			++count, first = (std::min)(first, i);
+			most = (std::max)(most, std::abs(int(int8_t(a[i])) - int(int8_t(b[i]))));
+		}
+	if (count == 0u)
+		return "the same";
+	return std::to_string(count) + " of " + std::to_string(a.size()) + " bytes, by " + std::to_string(most) + " at most, the first at " + std::to_string(first / 16u % kPictureW) +
+		", " + std::to_string(first / 16u / kPictureW) + " channel " + std::to_string(first % 16u);
+}
+
+// The small set is another picture: with which of its steps? A set that has one of them, and the first set's kernels for the others
+template <class F>
+void WhichStep(const std::filesystem::path& folder, F&& start)
+{
+	const auto small = folder / L"unet_chain" / L"amd_ext_rdna3_small", usual = folder / L"unet_chain" / L"amd_ext_rdna3";
+	const auto read = [](const std::filesystem::path& p) {
+		std::ifstream in(p);
+		std::vector<std::string> lines;
+		for (std::string line; std::getline(in, line);)
+			lines.push_back(line);
+		return lines;
+	};
+	const auto ofSmall = read(small / L"unet_chain.tsv");
+	auto ofUsual = read(usual / L"unet_chain.tsv");
+	for (size_t i = 1u; i < ofUsual.size(); ++i)
+		if (const size_t at = ofUsual[i].find("unet_"); at != std::string::npos)
+		{
+			const std::string file = ofUsual[i].substr(at, ofUsual[i].find('\t', at) - at);
+			std::filesystem::copy_file(usual / file, small / ("usual_" + file), std::filesystem::copy_options::overwrite_existing);
+			ofUsual[i].insert(at, "usual_");
+		}
+	for (size_t step = 0u; step < kUNetSteps; ++step)
+	{
+		std::ofstream out(small / L"unet_chain.tsv", std::ios::binary);
+		for (size_t i = 0u; i < ofSmall.size(); ++i)
+			out << (i == step + 1u ? ofSmall[i] : ofUsual[i]) << '\n';
+		out.close();
+		start(2);
+		std::vector<uint8_t> shown;
+		const bool made = Picture(&shown);
+		std::printf("  step %zu alone in small tiles: %s\n", step, made ? Differs(shown, ordinary).c_str() : "no picture");
+	}
+}
+
 // RDNA 3's two sets of ordinary kernels, in the tiles of RDNA 4 and in small ones, which take turns until the clock has said which stays. Both are emulated
 void Tiles(const std::filesystem::path& folder)
 {
@@ -745,8 +795,14 @@ void Tiles(const std::filesystem::path& folder)
 	Check(Picture(&shown) && shown == ordinary && ordinaryGroups == usual, "the first set, once more");
 
 	start(2);
-	Check(Picture(&shown) && shown == ordinary, "small tiles make another picture");
+	const bool made = Picture(&shown);
 	const uint64_t other = ordinaryGroups;
+	if (!made || shown != ordinary)
+	{
+		std::printf("  small tiles: %s\n", made ? Differs(shown, ordinary).c_str() : "no picture");
+		WhichStep(folder, start);
+		Check(false, "small tiles make another picture");
+	}
 	Check(other != usual, "small tiles aren't what ran");
 	std::printf("PASS small tiles make the same picture, in %llu groups instead of %llu\n", static_cast<unsigned long long>(other), static_cast<unsigned long long>(usual));
 	// At a part of the size step 11 runs step 9's kernel, of the set that is on
