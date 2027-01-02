@@ -573,11 +573,10 @@ void Uses(uint32_t steps, uint32_t most, const std::string& what)
 	std::printf("PASS %s: in use after %u pictures\n", what.c_str(), after);
 }
 void Want(Mode mode) { runtime.WantAco(mode); }
-// Until the log says it, while every picture is the ordinary one and ACO's kernels stay in use
-void Says(const char* what, uint32_t most, const std::string& why)
+// Until the log says it, from that place in it on, while every picture is the ordinary one and ACO's kernels stay in use
+void Says(const char* what, uint32_t most, const std::string& why, size_t from = logs.size())
 {
 	std::vector<uint8_t> shown;
-	const size_t from = logs.size();
 	uint32_t i = 0u;
 	for (; i < most && logs.find(what, from) == std::string::npos; ++i)
 	{
@@ -654,9 +653,10 @@ void Answers(const std::filesystem::path& folder)
 			Install(folder);
 		Anew();
 		wrongSweep = refused ? 0u : 2u, refuseSweep = refused;
+		const size_t from = logs.size(); // a refusal comes with the first picture that they are in use for
 		runtime.TryAcoAgain();
 		Uses(0xFFFu, 200u, "before the other kernels");
-		Says(refused ? "\"row_by_row_off\",\"step\":1,\"reason\":\"driver\"" : "\"row_by_row_off\",\"step\":1,\"reason\":\"different\"", 200u, refused ? "another kernel that the driver doesn't take" : "another kernel that is wrong");
+		Says(refused ? "\"row_by_row_off\",\"reason\":\"driver\",\"step\":1" : "\"row_by_row_off\",\"reason\":\"different\",\"step\":1", 200u, refused ? "another kernel that the driver doesn't take" : "another kernel that is wrong", from);
 		Same(50u, 0xFFFu, "without the other kernels");
 		Check(sweptSteps == 0u && runtime.Aco().done == 0u, "another kernel is in use after it was given up");
 	}

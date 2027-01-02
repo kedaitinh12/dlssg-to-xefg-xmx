@@ -426,27 +426,28 @@ private:
 	}
 	void MakeSweep(ID3D12Device* device, uint32_t step) noexcept
 	{
+		const std::string at = ",\"step\":" + std::to_string(step);
 		// The crash latch has to know of these too, also where the others have run for long
 		if (settled_)
 		{
 			settled_ = false;
 			used_ = 0u;
 			if (hooks_.begin && !hooks_.begin())
-				return NoSweeps(step, "crashed_before");
+				return NoSweeps("crashed_before", at);
 		}
 		const Kernel kernel = SweepOf(step);
 		const auto object = pack_.Find(kernel, hooks_.chip.machine);
 		if (object.elf.empty())
-			return NoSweeps(step, "no_kernel");
+			return NoSweeps("no_kernel", at);
 		making_ = step | 1u << 16u;
 		const HRESULT hr = way_(device, hooks_.chip, root_.Get(), object.elf, object.threads, pipelines_[static_cast<size_t>(kernel)].ReleaseAndGetAddressOf());
 		if (FAILED(hr) || !Pipeline(kernel))
-			NoSweeps(step, "driver", ",\"hr\":\"" + Number(hr) + "\"");
+			NoSweeps("driver", at + ",\"hr\":\"" + Number(hr) + "\"");
 	}
-	void NoSweeps(uint32_t step, const char* why, const std::string& more = {}) noexcept
+	void NoSweeps(const char* why, const std::string& more) noexcept
 	{
 		sweeps_ = false;
-		Say("\"state\":\"row_by_row_off\",\"step\":" + std::to_string(step) + ",\"reason\":\"" + why + "\"" + more);
+		Say(std::string("\"state\":\"row_by_row_off\",\"reason\":\"") + why + "\"" + more);
 	}
 
 	// One pipeline at most. True once all of them are there
@@ -553,7 +554,7 @@ private:
 				std::to_string(static_cast<int32_t>(f.y)) + ",\"channel\":" + std::to_string(f.channel) + ",\"ordinary\":" + std::to_string(f.ordinary) + ",\"aco\":" + std::to_string(f.aco) +
 				",\"in_use\":" + (was ? "true" : "false");
 			if (sweep)
-				return answer == Check::Answer::Wrong ? NoSweeps(s.sent.step, "different", more) : Say("\"state\":\"different_once\",\"row_by_row\":true" + more), true;
+				return answer == Check::Answer::Wrong ? NoSweeps("different", more) : Say("\"state\":\"different_once\",\"row_by_row\":true" + more), true;
 			if (answer == Check::Answer::Wrong && !was && Alone())
 				return Say("\"state\":\"different_with_root_signature\"" + more), false;
 			if (answer == Check::Answer::Wrong)
